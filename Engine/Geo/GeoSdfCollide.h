@@ -64,6 +64,7 @@ NATRON_NAMESPACE_ENTER
  **/
 class GeoSdfField;
 class GeoSdfVelocity;
+class NanoVdbGrid;
 
 /**
  * @brief The distance field of @p collider: the grid of its first float or double VDB primitive,
@@ -98,6 +99,22 @@ bool geoSdfFieldIsUnsigned(const GeoSdfField& field);
 /** @brief The distance @p field gives at @p position, trilinearly interpolated. */
 double geoSdfFieldDistance(const GeoSdfField& field,
                            const std::array<double, 3>& position);
+
+/** @brief The surface velocity @p velocity gives at @p position, trilinearly interpolated. */
+std::array<double, 3> geoSdfVelocityAt(const GeoSdfVelocity& velocity,
+                                       const std::array<double, 3>& position);
+
+/**
+ * @brief The NanoVDB copy of @p field's distance grid (see nanoVdbConvert()), made on the first
+ * call and kept with the field, so it lives as long as the field's cache entry. Null with @p error
+ * set when NanoVDB cannot hold the grid as it is.
+ **/
+std::shared_ptr<const NanoVdbGrid> geoSdfFieldNanoVdb(const GeoSdfField& field,
+                                                      std::string* error);
+
+/** @brief geoSdfFieldNanoVdb() for the velocity grid of a moving collider. */
+std::shared_ptr<const NanoVdbGrid> geoSdfVelocityNanoVdb(const GeoSdfVelocity& velocity,
+                                                         std::string* error);
 
 /**
  * @brief The velocity of every point of @p collider in units per second, by point offset: its

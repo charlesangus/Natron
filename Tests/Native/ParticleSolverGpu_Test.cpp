@@ -26,6 +26,7 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -60,6 +61,8 @@
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoParticles.h"
 #include "Engine/Geo/GeoPointTree.h"
+#include "Engine/Geo/GeoSdfCollide.h"
+#include "Engine/Geo/NanoVdbUpload.h"
 #include "Engine/Geo/ParticleGpuState.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/Kernel/KernelGpuCodegen.h"
@@ -1968,5 +1971,298 @@ TEST_F(ParticleSolverGpuGraphTest, AnAbortDropsTheFrame)
     EXPECT_LT(solved, (std::uint64_t)(last - 1));
     // The start frame and every whole frame, but not the one the abort cut short.
     EXPECT_EQ(solved + 1, end->getSimCache().ramFrameCount());
+#endif
+}
+
+namespace {
+
+typedef std::array<double, 3> SdfVec;
+
+const double kSdfVoxel = 0.05;
+
+// The box lo..hi of six outward-facing quads, turned by angle radians about the y axis.
+GeoDetail
+sdfBox(const SdfVec& lo,
+       const SdfVec& hi,
+       double angle)
+{
+    GeoDetailBuilder builder;
+    const GeoOffset first = builder.appendPoints(8);
+    const double c = std::cos(angle);
+    const double s = std::sin(angle);
+
+    for (int i = 0; i < 8; ++i) {
+        const double x = (i & 1) ? hi[0] : lo[0];
+        const double z = (i & 4) ? hi[2] : lo[2];
+        builder.setPointPosition(first + i, c * x + s * z, (i & 2) ? hi[1] : lo[1], -s * x + c * z);
+    }
+    const int faces[6][4] = { { 0, 4, 6, 2 }, { 1, 3, 7, 5 }, { 0, 1, 5, 4 }, { 2, 6, 7, 3 }, { 0, 2, 3, 1 }, { 4, 5, 7, 6 } };
+    for (const auto& face : faces) {
+        const GeoOffset points[4] = { first + face[0], first + face[1], first + face[2], first + face[3] };
+        builder.appendPrimitive(eGeoPrimitivePolygon, std::span<const GeoOffset>(points, 4));
+    }
+
+    return builder.finish();
+}
+
+// One open quad at height y, whose field is unsigned.
+GeoDetail
+sdfPlane(double y)
+{
+    GeoDetailBuilder builder;
+    const GeoOffset first = builder.appendPoints(4);
+    const double corners[4][2] = { { -0.8, -0.7 }, { 0.75, -0.7 }, { 0.75, 0.65 }, { -0.8, 0.65 } };
+
+    for (int i = 0; i < 4; ++i) {
+        builder.setPointPosition(first + i, corners[i][0], y, corners[i][1]);
+    }
+    const GeoOffset points[4] = { first, first + 1, first + 2, first + 3 };
+    builder.appendPrimitive(eGeoPrimitivePolygon, std::span<const GeoOffset>(points, 4));
+
+    return builder.finish();
+}
+
+std::shared_ptr<const GeoSdfField>
+sdfField(const GeoDetail& collider)
+{
+    std::string info;
+    std::string error;
+    std::shared_ptr<const GeoSdfField> field = geoBuildSdfField(collider, kSdfVoxel, &info, &error);
+
+    EXPECT_TRUE(field != NULL) << info << error;
+
+    return field;
+}
+
+#ifdef NATRON_HAVE_GPU
+
+const double kSdfTolerance = 1e-5;
+
+// Float positions, three per point, around the box lo..hi: inside it, within a few voxels of its
+// faces, around it, far beyond any grid built for it, and on voxel corners, where the GPU's float
+// world-to-index may land on either side of a cell boundary.
+std::vector<float>
+sdfPositions(const SdfVec& lo,
+             const SdfVec& hi)
+{
+    std::mt19937 rng(409);
+    std::vector<float> out;
+    const auto push = [&out](double x,
+                             double y,
+                             double z) {
+        out.push_back((float)x);
+        out.push_back((float)y);
+        out.push_back((float)z);
+    };
+    const auto uniform = [&rng](double a,
+                                double b) {
+        return std::uniform_real_distribution<double>(a, b)(rng);
+    };
+
+    for (int i = 0; i < 64; ++i) {
+        push(uniform(lo[0], hi[0]), uniform(lo[1], hi[1]), uniform(lo[2], hi[2]));
+    }
+    for (int i = 0; i < 192; ++i) {
+        SdfVec p = { uniform(lo[0], hi[0]), uniform(lo[1], hi[1]), uniform(lo[2], hi[2]) };
+        const int axis = i % 3;
+        p[axis] = (((i / 3) % 2) ? hi[axis] : lo[axis]) + uniform(-4. * kSdfVoxel, 4. * kSdfVoxel);
+        push(p[0], p[1], p[2]);
+    }
+    for (int i = 0; i < 64; ++i) {
+        push(uniform(lo[0] - 0.5, hi[0] + 0.5), uniform(lo[1] - 0.5, hi[1] + 0.5), uniform(lo[2] - 0.5, hi[2] + 0.5));
+    }
+    for (int i = 0; i < 32; ++i) {
+        const double sign = (i % 2) ? 1. : -1.;
+        push(sign * uniform(3., 50.), uniform(-40., 40.), -sign * uniform(3., 50.));
+    }
+    for (int i = 0; i < 32; ++i) {
+        const int k = (int)uniform(-15., 15.);
+        push(k * kSdfVoxel, (k % 7) * kSdfVoxel, (k % 5) * kSdfVoxel);
+    }
+
+    return out;
+}
+
+bool
+sdfTransfer(gpu::GpuRuntime& runtime,
+            gpu::GpuBuffer& buffer,
+            void* data,
+            std::size_t bytes,
+            bool toDevice)
+{
+    gpu::TimelineValue done;
+    const gpu::HostRange range { data, bytes };
+    gpu::GpuStatus s = toDevice ? runtime.upload(range, buffer, 0, done) : runtime.download(buffer, 0, range, done);
+    if (s) {
+        s = runtime.wait(done);
+    }
+    EXPECT_TRUE(bool(s)) << s.message;
+
+    return bool(s);
+}
+
+// Mirrors NanoVdbTestParams in Kernels/nanovdb_test.slang.
+struct NanoVdbTestParams {
+    std::uint32_t count;
+    std::uint32_t distanceGrid;
+    std::uint32_t velocityGrid;
+    std::uint32_t flags;
+};
+static_assert(sizeof(NanoVdbTestParams) == 16);
+
+// kNanoVdbTestHasVelocity in Kernels/nanovdb_test.slang.
+const std::uint32_t kNanoVdbTestHasVelocity = 1u;
+
+// Four floats per position: the distance grid's sample, then the velocity grid's or zeros.
+bool
+nanoVdbSamples(GpuParityRuntime& runtime,
+               const NanoVdbDeviceGrids& grids,
+               std::uint32_t distanceGrid,
+               std::uint32_t velocityGrid,
+               const std::vector<float>& positionsIn,
+               std::vector<float>* out)
+{
+    gpu::GpuRuntime& vk = runtime.runtime();
+    std::vector<float> positions = positionsIn;
+    const std::size_t count = positions.size() / 3;
+    std::vector<float> samples(count * 4, std::numeric_limits<float>::quiet_NaN());
+
+    gpu::GpuBuffer* positionBuffer = runtime.buffer(0, positions.size());
+    gpu::GpuBuffer* sampleBuffer = runtime.buffer(1, samples.size());
+    if (!grids.buffer() || !positionBuffer || !sampleBuffer) {
+        ADD_FAILURE() << "no device buffers";
+
+        return false;
+    }
+    if (!sdfTransfer(vk, *positionBuffer, positions.data(), positions.size() * sizeof(float), true)
+        || !sdfTransfer(vk, *sampleBuffer, samples.data(), samples.size() * sizeof(float), true)) {
+        return false;
+    }
+
+    NanoVdbTestParams p {};
+    p.count = (std::uint32_t)count;
+    p.distanceGrid = distanceGrid;
+    p.velocityGrid = velocityGrid;
+    p.flags = (velocityGrid != NanoVdbDeviceGrids::kNoGrid) ? kNanoVdbTestHasVelocity : 0u;
+
+    std::unique_ptr<gpu::GpuRecordContext> context;
+    const gpu::GpuStatus created = vk.newRecordContext(context);
+    EXPECT_TRUE(bool(created)) << created.message;
+    if (!created) {
+        return false;
+    }
+    const gpu::GpuStatus dispatched = context->dispatch(gpu::GpuKernelId::nanovdb_test, { grids.buffer(), positionBuffer, sampleBuffer }, p, { p.count, 1, 1 });
+    EXPECT_TRUE(bool(dispatched)) << dispatched.message;
+    if (!dispatched) {
+        return false;
+    }
+    const gpu::GpuStatus submitted = context->submitAndWait();
+    EXPECT_TRUE(bool(submitted)) << submitted.message;
+    context.reset();
+    if (!submitted || !sdfTransfer(vk, *sampleBuffer, samples.data(), samples.size() * sizeof(float), false)) {
+        return false;
+    }
+    *out = samples;
+
+    return true;
+}
+
+// The GPU samples of field and velocity at positions against geoSdfFieldDistance() and
+// geoSdfVelocityAt() at the same float positions.
+void
+expectSamplesMatch(const std::vector<float>& positions,
+                   const std::vector<float>& samples,
+                   const GeoSdfField& field,
+                   const GeoSdfVelocity* velocity,
+                   const std::string& what)
+{
+    ASSERT_EQ(positions.size() / 3 * 4, samples.size()) << what;
+    int failures = 0;
+    for (std::size_t i = 0; (i < positions.size() / 3) && (failures < 8); ++i) {
+        const SdfVec p = { positions[3 * i], positions[3 * i + 1], positions[3 * i + 2] };
+        const std::string where = what + " at (" + std::to_string(p[0]) + ", " + std::to_string(p[1]) + ", " + std::to_string(p[2]) + ")";
+        const double distance = geoSdfFieldDistance(field, p);
+        const SdfVec v = velocity ? geoSdfVelocityAt(*velocity, p) : SdfVec { 0., 0., 0. };
+        bool ok = std::abs((double)samples[4 * i] - distance) <= kSdfTolerance;
+        for (int c = 0; c < 3; ++c) {
+            ok = ok && (std::abs((double)samples[4 * i + 1 + c] - v[c]) <= kSdfTolerance);
+        }
+        if (!ok) {
+            ++failures;
+            ADD_FAILURE() << where << ": GPU distance " << samples[4 * i] << ", CPU " << distance << "; GPU velocity (" << samples[4 * i + 1] << ", "
+                          << samples[4 * i + 2] << ", " << samples[4 * i + 3] << "), CPU (" << v[0] << ", " << v[1] << ", " << v[2] << ")";
+        }
+    }
+}
+
+#endif // NATRON_HAVE_GPU
+
+} // namespace
+
+TEST_F(ParticleSolverGpuTest, NanoVdbSamplesMatchTheCpuField)
+{
+    const SdfVec lo = { -0.52, -0.41, -0.33 };
+    const SdfVec hi = { 0.61, 0.47, 0.38 };
+    const double angle = 0.08;
+    const GeoDetail before = sdfBox(lo, hi, 0.);
+    const GeoDetail after = sdfBox(lo, hi, angle);
+    const GeoDetail plane = sdfPlane(0.13);
+
+    const std::shared_ptr<const GeoSdfField> boxField = sdfField(before);
+    const std::shared_ptr<const GeoSdfField> planeField = sdfField(plane);
+    ASSERT_TRUE(boxField != NULL);
+    ASSERT_TRUE(planeField != NULL);
+    EXPECT_FALSE(geoSdfFieldIsUnsigned(*boxField));
+    EXPECT_TRUE(geoSdfFieldIsUnsigned(*planeField));
+    const std::shared_ptr<const GeoSdfVelocity> boxVelocity = geoBuildSdfVelocity(before, *boxField, geoColliderPointVelocities(before, &after, 1. / 24.));
+    ASSERT_TRUE(boxVelocity != NULL);
+
+    std::string error;
+    const std::shared_ptr<const NanoVdbGrid> boxNano = geoSdfFieldNanoVdb(*boxField, &error);
+    ASSERT_TRUE(boxNano != NULL) << error;
+    const std::shared_ptr<const NanoVdbGrid> velocityNano = geoSdfVelocityNanoVdb(*boxVelocity, &error);
+    ASSERT_TRUE(velocityNano != NULL) << error;
+    const std::shared_ptr<const NanoVdbGrid> planeNano = geoSdfFieldNanoVdb(*planeField, &error);
+    ASSERT_TRUE(planeNano != NULL) << error;
+    EXPECT_EQ(eNanoVdbGridFloat, boxNano->type());
+    EXPECT_EQ(eNanoVdbGridVec3f, velocityNano->type());
+    EXPECT_TRUE(geoSdfFieldNanoVdb(*boxField, &error) == boxNano);
+    EXPECT_TRUE(geoSdfVelocityNanoVdb(*boxVelocity, &error) == velocityNano);
+
+    std::string nullError;
+    EXPECT_TRUE(nanoVdbConvert(GeoVDBGridBaseConstPtr(), &nullError) == NULL);
+    EXPECT_FALSE(nullError.empty());
+
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    // A null grid among them, so that the grids after it sit at offsets other than 0.
+    const std::shared_ptr<const NanoVdbGrid> held[4] = { planeNano, std::shared_ptr<const NanoVdbGrid>(), boxNano, velocityNano };
+    const std::span<const std::shared_ptr<const NanoVdbGrid>> list(held, 4);
+    std::unique_ptr<NanoVdbDeviceGrids> grids = NanoVdbDeviceGrids::upload(runtime->runtime(), list, &error);
+    ASSERT_TRUE(grids != NULL) << error;
+    EXPECT_TRUE(grids->holds(list));
+    EXPECT_FALSE(grids->holds(list.first(3)));
+    EXPECT_EQ(0u, grids->offset(0));
+    EXPECT_EQ(NanoVdbDeviceGrids::kNoGrid, grids->offset(1));
+    EXPECT_EQ(NanoVdbDeviceGrids::kNoGrid, grids->offset(4));
+    for (std::size_t i : { std::size_t(2), std::size_t(3) }) {
+        EXPECT_NE(NanoVdbDeviceGrids::kNoGrid, grids->offset(i));
+        EXPECT_NE(0u, grids->offset(i));
+        EXPECT_EQ(0u, grids->offset(i) % 32u);
+    }
+
+    const std::vector<float> positions = sdfPositions(lo, hi);
+    std::vector<float> samples;
+    if (nanoVdbSamples(*runtime, *grids, grids->offset(2), grids->offset(3), positions, &samples)) {
+        expectSamplesMatch(positions, samples, *boxField, boxVelocity.get(), "closed box");
+    }
+    if (nanoVdbSamples(*runtime, *grids, grids->offset(0), NanoVdbDeviceGrids::kNoGrid, positions, &samples)) {
+        expectSamplesMatch(positions, samples, *planeField, NULL, "open plane");
+    }
 #endif
 }

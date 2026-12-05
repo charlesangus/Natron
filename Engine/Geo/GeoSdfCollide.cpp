@@ -36,6 +36,7 @@
 #include <initializer_list>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -59,6 +60,7 @@
 #include "Engine/Geo/GeoPage.h"
 #include "Engine/Geo/GeoVDB.h"
 #include "Engine/Geo/GeoVDBConvert.h"
+#include "Engine/Geo/NanoVdbUpload.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -75,11 +77,17 @@ public:
     openvdb::Vec3d lo { 0. };
     openvdb::Vec3d hi { 0. };
     std::string note;
+    mutable std::once_flag nanoOnce;
+    mutable std::shared_ptr<const NanoVdbGrid> nano;
+    mutable std::string nanoError;
 };
 
 class GeoSdfVelocity {
 public:
     openvdb::Vec3SGrid::ConstPtr grid;
+    mutable std::once_flag nanoOnce;
+    mutable std::shared_ptr<const NanoVdbGrid> nano;
+    mutable std::string nanoError;
 };
 
 namespace {
@@ -1028,6 +1036,40 @@ geoSdfFieldDistance(const GeoSdfField& field,
     FieldReader reader(field);
 
     return reader.raw(toVec(position));
+}
+
+std::array<double, 3>
+geoSdfVelocityAt(const GeoSdfVelocity& velocity,
+                 const std::array<double, 3>& position)
+{
+    VelocityReader reader(velocity);
+    const Vec3 v = reader.at(toVec(position));
+
+    return { v[0], v[1], v[2] };
+}
+
+std::shared_ptr<const NanoVdbGrid>
+geoSdfFieldNanoVdb(const GeoSdfField& field,
+                   std::string* error)
+{
+    std::call_once(field.nanoOnce, [&field]() { field.nano = nanoVdbConvert(field.grid, &field.nanoError); });
+    if (!field.nano && error) {
+        *error = field.nanoError;
+    }
+
+    return field.nano;
+}
+
+std::shared_ptr<const NanoVdbGrid>
+geoSdfVelocityNanoVdb(const GeoSdfVelocity& velocity,
+                      std::string* error)
+{
+    std::call_once(velocity.nanoOnce, [&velocity]() { velocity.nano = nanoVdbConvert(velocity.grid, &velocity.nanoError); });
+    if (!velocity.nano && error) {
+        *error = velocity.nanoError;
+    }
+
+    return velocity.nano;
 }
 
 std::vector<std::array<double, 3>>

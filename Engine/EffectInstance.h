@@ -1290,6 +1290,16 @@ public:
                                          FrameRequestMap & request);
 
     /**
+     * @brief Caches the RoD and components of treeRoot at time/view/mipmapLevel and of every input frame/view it needs,
+     * inputs first, the way the request pass warms them, so a later query on treeRoot finds its inputs cached instead
+     * of recursing the depth of the graph on the calling thread's stack. Implem is in ParallelRenderArgs.cpp
+     **/
+    static void warmRegionsOfDefinition(double time,
+                                        ViewIdx view,
+                                        unsigned int mipmapLevel,
+                                        const NodePtr& treeRoot);
+
+    /**
      * @brief Runs the request pass from each of roots in turn against request, which may already hold a pass's
      * entries: an entry reached again has its final RoI grown to the union of the regions requested from it, as the
      * planned pass does, and only what a root adds is walked upstream. When newWork is set, appends to it each region

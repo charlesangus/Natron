@@ -1621,6 +1621,32 @@ EffectInstance::computeRequestPass(double time,
     return eStatusOK;
 }
 
+void
+EffectInstance::warmRegionsOfDefinition(double time,
+                                        ViewIdx view,
+                                        unsigned int mipmapLevel,
+                                        const NodePtr& treeRoot)
+{
+    if (!treeRoot || !treeRoot->getEffectInstance()) {
+        return;
+    }
+    // No context of its own: the root answers under whatever context the caller's own query on it runs under.
+    RequestPassItem root;
+    root.kind = RequestPassItem::eKindWarmRoD;
+    root.node = treeRoot;
+    root.time = time;
+    root.view = view;
+    root.mipmapLevel = mipmapLevel;
+
+    std::vector<RequestPassItem> stack(1, root);
+    WarmedRoDSet warmed;
+    while (!stack.empty()) {
+        const RequestPassItem item = std::move(stack.back());
+        stack.pop_back();
+        warmRoDItem(item, &warmed, &stack);
+    }
+}
+
 StatusEnum
 EffectInstance::extendRequestPass(const std::vector<RequestPassRoot>& roots,
                                   FrameRequestMap& request,
@@ -2100,12 +2126,12 @@ ParallelRenderArgsSetter::setMetadataSnapshotHookForTests(const MetadataSnapshot
  * @brief Builds a list with all nodes upstream of the given node (including this node) and all its dependencies through expressions as well (which
  * also may be recursive)
  **/
-static void
-getAllUpstreamNodesRecursiveWithDependencies_internal(const NodePtr& node,
-                                                      FindDependenciesMap& finalNodes)
+static bool
+enterUpstreamDependencyNode(const NodePtr& node,
+                            FindDependenciesMap& finalNodes)
 {
     if ( !node || !node->isNodeCreated() ) {
-        return;
+        return false;
     }
 
     {
@@ -2114,7 +2140,7 @@ getAllUpstreamNodesRecursiveWithDependencies_internal(const NodePtr& node,
             if (found->second.recursed) {
                 ++found->second.visitCounter;
 
-                return;
+                return false;
             }
             finalNodes.erase(found);
         }
@@ -2143,19 +2169,58 @@ getAllUpstreamNodesRecursiveWithDependencies_internal(const NodePtr& node,
         finalNodes.insert(std::make_pair(dep, n));
     }
 
-    int maxInputs = node->getNInputs();
-    for (int i = 0; i < maxInputs; ++i) {
-        NodePtr inputNode = node->getInput(i);
-        if (inputNode) {
-            getAllUpstreamNodesRecursiveWithDependencies_internal(inputNode, finalNodes);
-        }
-    }
+    return true;
+}
 
-    // An identity of an internal source renders it in place of any input, so the source needs
-    // the frame args its inputs get.
-    const EffectInstancePtr internalSource = node->getEffectInstance()->getInternalIdentitySource();
-    if (internalSource) {
-        getAllUpstreamNodesRecursiveWithDependencies_internal(internalSource->getNode(), finalNodes);
+/**
+ * @brief Builds a list with all nodes upstream of the given node (including this node) and all its dependencies through expressions as well (which
+ * also may be recursive)
+ **/
+static void
+getAllUpstreamNodesRecursiveWithDependencies_internal(const NodePtr& root,
+                                                      FindDependenciesMap& finalNodes)
+{
+    // Iterative pre-order walk: a chain of tens of thousands of nodes must not grow the scheduler thread's stack.
+    struct Frame {
+        NodePtr node;
+        int nextInput;
+        int maxInputs;
+        bool internalDone;
+    };
+    std::vector<Frame> stack;
+
+    if (!enterUpstreamDependencyNode(root, finalNodes)) {
+        return;
+    }
+    stack.push_back(Frame { root, 0, root->getNInputs(), false });
+
+    while (!stack.empty()) {
+        NodePtr child;
+        {
+            Frame& top = stack.back();
+            if (top.nextInput < top.maxInputs) {
+                child = top.node->getInput(top.nextInput);
+                ++top.nextInput;
+                if (!child) {
+                    continue;
+                }
+            } else if (!top.internalDone) {
+                top.internalDone = true;
+                // An identity of an internal source renders it in place of any input, so the source needs
+                // the frame args its inputs get.
+                const EffectInstancePtr internalSource = top.node->getEffectInstance()->getInternalIdentitySource();
+                if (!internalSource) {
+                    continue;
+                }
+                child = internalSource->getNode();
+            } else {
+                stack.pop_back();
+                continue;
+            }
+        }
+        if (enterUpstreamDependencyNode(child, finalNodes)) {
+            stack.push_back(Frame { child, 0, child->getNInputs(), false });
+        }
     }
 } // getAllUpstreamNodesRecursiveWithDependencies_internal
 
@@ -2236,8 +2301,35 @@ ParallelRenderArgsSetter::buildArgsMap(double time,
         }
     };
 
-    std::map<const EffectInstance*, bool> frameVaryingMemo;
+    // Only nodes the render pulls through inputs get the frame-varying value and a snapshot: walking upstream of an
+    // expression dependency, or of the lone root when upstream args are skipped, would visit nodes this setter never
+    // collected.
     std::set<NodePtr> renderedNodes;
+    if (setUpstreamArgs) {
+        for (FindDependenciesMap::iterator it = dependenciesMap.begin(); it != dependenciesMap.end(); ++it) {
+            if (!it->second.recursed) {
+                continue;
+            }
+            renderedNodes.insert(it->first);
+            RotoContextPtr roto = it->first->getRotoContext();
+            if (roto) {
+                NodesList rotoPaintNodes;
+                roto->getRotoPaintTreeNodes(&rotoPaintNodes);
+                renderedNodes.insert(rotoPaintNodes.begin(), rotoPaintNodes.end());
+            }
+        }
+    }
+    const std::vector<NodePtr> order = upstreamFirstOrder(renderedNodes);
+    // Cold, a node's time-invariant metadata derives its inputs' first, recursing the depth of the graph; the
+    // frame-varying walk below reads it for every node it reaches.
+    for (std::vector<NodePtr>::const_iterator it = order.begin(); it != order.end(); ++it) {
+        const EffectInstancePtr effect = (*it)->getEffectInstance();
+        if (effect) {
+            ignore_result(effect->getTimeInvariantMetadata());
+        }
+    }
+
+    std::map<const EffectInstance*, bool> frameVaryingMemo;
     for (FindDependenciesMap::iterator it = dependenciesMap.begin(); it != dependenciesMap.end(); ++it) {
 
         const NodePtr& node = it->first;
@@ -2263,13 +2355,9 @@ ParallelRenderArgsSetter::buildArgsMap(double time,
                                                               abortInfo, treeRoot, it->second.visitCounter, NodeFrameRequestPtr(), glContext, textureIndex, timeline, isAnalysis, duringPaintStrokeCreation, rotoPaintNodes, safety, glSupport, draftMode, stats);
             add(node, nodeArgs);
         }
-        // Only nodes the render pulls through inputs get the value: walking upstream of an expression dependency, or
-        // of the lone root when upstream args are skipped, would visit nodes this setter never collected.
         if (setUpstreamArgs && it->second.recursed) {
             nodeArgs->isFrameVaryingOrAnimated = liveInstance->isFrameVaryingOrAnimated_Recursive(&frameVaryingMemo);
             nodeArgs->frameVaryingComputed = true;
-            renderedNodes.insert(node);
-            renderedNodes.insert(rotoPaintNodes.begin(), rotoPaintNodes.end());
         }
         for (NodesList::iterator it2 = rotoPaintNodes.begin(); it2 != rotoPaintNodes.end(); ++it2) {
             U64 nodeHash = (*it2)->getHashValue();
@@ -2303,7 +2391,6 @@ ParallelRenderArgsSetter::buildArgsMap(double time,
     // Only for a frame that renders upstream: the setters giving args to the root alone do not
     // render it through these args, and a query they make is answered live.
     if (setUpstreamArgs && !renderedNodes.empty()) {
-        const std::vector<NodePtr> order = upstreamFirstOrder(renderedNodes);
         std::vector<NodePtr> moved;
         snapshotMetadata(time, view, order, *out, &moved);
         for (int retry = 0; !moved.empty() && (retry < kMaxMetadataSnapshotRetries); ++retry) {

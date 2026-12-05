@@ -2278,6 +2278,8 @@ DefaultScheduler::runWriterView(WriterFrame& frame,
         // another's layout.
         const U64 activeInputToRenderHash = activeInputToRender->getRenderHash();
         const NodeMetadataConstPtr renderMetadata = activeInputToRender->getRenderMetadata(time, view);
+        // Cold, the query recurses two frames per node upstream, which a long chain overflows this thread's stack with.
+        EffectInstance::warmRegionsOfDefinition(time, view, mipmapLevel, activeInputNode);
         StatusEnum stat = activeInputToRender->getRegionOfDefinition_public(activeInputToRenderHash, time, scale, view, &rod, &isProjectFormat);
         if (stat == eStatusFailed) {
             frame.fail("Error caught while rendering");

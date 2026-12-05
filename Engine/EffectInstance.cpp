@@ -7869,29 +7869,70 @@ curveContextVariesOverFrames(const RotoCurveContextPtr& context)
 }
 
 static bool
-isFrameVaryingOrAnimated_impl(const EffectInstance* node,
+isFrameVaryingOrAnimatedOwn(const EffectInstance* node)
+{
+    return const_cast<EffectInstance*>(node)->getTimeInvariantMetadata()->getIsFrameVarying() || node->getHasAnimation() || curveContextVariesOverFrames(node->getNode()->getCurveContext());
+}
+
+static bool
+isFrameVaryingOrAnimated_impl(const EffectInstance* root,
                               std::map<const EffectInstance*, bool>& memo)
 {
-    std::map<const EffectInstance*, bool>::iterator found = memo.find(node);
-    if (found != memo.end()) {
-        return found->second;
-    }
-    // Inserted as false before recursing so a node reached again while its inputs are still being walked does not loop.
-    std::map<const EffectInstance*, bool>::iterator slot = memo.insert(std::make_pair(node, false)).first;
-    bool ret = const_cast<EffectInstance*>(node)->getTimeInvariantMetadata()->getIsFrameVarying() || node->getHasAnimation() || curveContextVariesOverFrames(node->getNode()->getCurveContext());
-    if (!ret) {
-        int maxInputs = node->getNInputs();
-        for (int i = 0; i < maxInputs; ++i) {
-            EffectInstancePtr input = node->getInput(i);
-            if (input && isFrameVaryingOrAnimated_impl(input.get(), memo)) {
-                ret = true;
-                break;
-            }
+    typedef std::map<const EffectInstance*, bool> Memo;
+    {
+        Memo::iterator found = memo.find(root);
+        if (found != memo.end()) {
+            return found->second;
         }
     }
-    slot->second = ret;
 
-    return ret;
+    // Iterative so a chain of tens of thousands of nodes does not grow the caller's stack; the visit order and
+    // short-circuit match a depth-first recursion, so the memo ends up with the same entries and values.
+    struct Frame {
+        const EffectInstance* node;
+        EffectInstancePtr holder;
+        Memo::iterator slot;
+        int nextInput;
+        int maxInputs;
+        bool ret;
+    };
+    std::vector<Frame> stack;
+
+    const auto push = [&memo, &stack](const EffectInstance* node, const EffectInstancePtr& holder) {
+        // Inserted as false before walking the inputs so a node reached again while its inputs are still being walked does not loop.
+        Memo::iterator slot = memo.insert(std::make_pair(node, false)).first;
+        const bool own = isFrameVaryingOrAnimatedOwn(node);
+        stack.push_back(Frame { node, holder, slot, 0, own ? 0 : node->getNInputs(), own });
+    };
+
+    push(root, EffectInstancePtr());
+    bool childResult = false;
+    while (true) {
+        Frame& top = stack.back();
+        if (!top.ret && top.nextInput < top.maxInputs) {
+            EffectInstancePtr input = top.node->getInput(top.nextInput);
+            ++top.nextInput;
+            if (!input) {
+                continue;
+            }
+            Memo::iterator found = memo.find(input.get());
+            if (found != memo.end()) {
+                top.ret = found->second;
+                continue;
+            }
+            push(input.get(), input);
+            continue;
+        }
+        top.slot->second = top.ret;
+        childResult = top.ret;
+        stack.pop_back();
+        if (stack.empty()) {
+            break;
+        }
+        stack.back().ret = childResult;
+    }
+
+    return childResult;
 }
 
 bool

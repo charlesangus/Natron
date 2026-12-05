@@ -10,8 +10,8 @@ The script checks:
     and the box renders reddish;
   - Display > Lighting > Headlight lights with the headlight instead: SceneLit false, no reddish
     pixels; Display > Lighting > Scene Lights brings the red light back;
-  - natronScenePurposes starts at [proxy, render, guide] = [on, off, off] and the render-purpose
-    sphere is not drawn; Display > Purposes > Render draws it;
+  - natronScenePurposes starts at [proxy, render, guide] = [on, on, on] and the render-purpose
+    sphere is drawn; Display > Purposes > Render hides it;
   - Ctrl+4, Ctrl+5 and Ctrl+6 select the wireframe, shaded and unshaded draw modes, and Ctrl+G
     toggles the grid (natronSceneDrawMode, natronSceneShowGrid).
 
@@ -272,16 +272,16 @@ try:
         check(red < MIN_PIXELS, "the box renders neutral under the headlight (%d reddish pixels)" % red)
 
         section("purposes")
-        check(purposes() == [True, False, False], "purposes start at proxy on, render off, guide off (%r)" % (purposes(),))
+        check(purposes() == [True, True, True], "purposes start with proxy, render and guide all on (%r)" % (purposes(),))
         blue = count(image, bluish)
-        check(blue < MIN_PIXELS, "the render-purpose sphere is not drawn (%d bluish pixels)" % blue)
+        check(blue >= MIN_PIXELS, "the render-purpose sphere is drawn (%d bluish pixels)" % blue)
         yield from with_menu(v, "Purposes", "render", "scene-display-purposes-menu")
-        check(purposes() == [True, True, False], "Display > Purposes > Render shows render purpose (%r)" % (purposes(),))
+        check(purposes() == [True, False, True], "Display > Purposes > Render hides render purpose (%r)" % (purposes(),))
         key(v, Qt.Key_A)
         yield settle()
         image = save_view("scene-display-render-purpose")
         blue = count(image, bluish)
-        check(blue >= MIN_PIXELS, "the render-purpose sphere is drawn (%d bluish pixels)" % blue)
+        check(blue < MIN_PIXELS, "the render-purpose sphere is not drawn (%d bluish pixels)" % blue)
 
         yield from with_menu(v, "Lighting", "scene", "scene-display-lighting-menu-scene")
         check(v.property("natronSceneLighting") == "scene", "Display > Lighting > Scene Lights selects scene")

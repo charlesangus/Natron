@@ -1437,6 +1437,53 @@ Settings::initializeKnobsViewers()
     _viewer3DGuideSize->setDisplayMinimum(0.1);
     _viewer3DGuideSize->setDisplayMaximum(100.);
     _viewersTab->addKnob(_viewer3DGuideSize);
+    _viewer3DHandleSize = AppManager::createKnob<KnobDouble>(this, tr("Viewer 3D Handle Size"));
+    _viewer3DHandleSize->setName("viewer3DHandleSize");
+    _viewer3DHandleSize->setHintToolTip(tr("How many times their usual size the transform handles are drawn in the viewer's 3D view. "
+                                           "The 3D view's Bigger and Smaller Transform Handle shortcuts change it."));
+    _viewer3DHandleSize->setMinimum(0.1);
+    _viewer3DHandleSize->setDisplayMinimum(0.25);
+    _viewer3DHandleSize->setDisplayMaximum(4.);
+    _viewersTab->addKnob(_viewer3DHandleSize);
+    _viewer3DSnap = AppManager::createKnob<KnobBool>(this, tr("Viewer 3D Snap"));
+    _viewer3DSnap->setName("viewer3DSnap");
+    _viewer3DSnap->setHintToolTip(tr("Whether drags of the transform handles in the viewer's 3D view snap, as the Viewer 3D Snap Mode says. "
+                                     "Holding the 3D view's Snap (Hold) key turns it the other way while held; holding Ctrl during a drag "
+                                     "snaps to increments either way."));
+    _viewersTab->addKnob(_viewer3DSnap);
+    _viewer3DSnapMode = AppManager::createKnob<KnobChoice>(this, tr("Viewer 3D Snap Mode"));
+    _viewer3DSnapMode->setName("viewer3DSnapMode");
+    {
+        std::vector<ChoiceOption> entries;
+        entries.push_back(ChoiceOption("grid", "Grid", tr("A move lands the handle on the 3D view's grid, at the spacing it is drawn with. "
+                                                          "Turns and scales are free.")
+                                                           .toStdString()));
+        entries.push_back(ChoiceOption("increments", "Increments", tr("Moves, turns and scales go in steps of the translate, rotate and scale steps.").toStdString()));
+        _viewer3DSnapMode->populateChoices(entries);
+    }
+    _viewer3DSnapMode->setHintToolTip(tr("What drags of the 3D view's transform handles snap to while snapping is on."));
+    _viewersTab->addKnob(_viewer3DSnapMode);
+    _viewer3DSnapTranslateStep = AppManager::createKnob<KnobDouble>(this, tr("Viewer 3D Snap Translate Step"));
+    _viewer3DSnapTranslateStep->setName("viewer3DSnapTranslateStep");
+    _viewer3DSnapTranslateStep->setHintToolTip(tr("How far an increment snapped move steps, in the translate units of the value it changes."));
+    _viewer3DSnapTranslateStep->setMinimum(1e-6);
+    _viewer3DSnapTranslateStep->setDisplayMinimum(0.01);
+    _viewer3DSnapTranslateStep->setDisplayMaximum(100.);
+    _viewersTab->addKnob(_viewer3DSnapTranslateStep);
+    _viewer3DSnapRotateStep = AppManager::createKnob<KnobDouble>(this, tr("Viewer 3D Snap Rotate Step"));
+    _viewer3DSnapRotateStep->setName("viewer3DSnapRotateStep");
+    _viewer3DSnapRotateStep->setHintToolTip(tr("How far an increment snapped turn steps, in degrees."));
+    _viewer3DSnapRotateStep->setMinimum(1e-3);
+    _viewer3DSnapRotateStep->setDisplayMinimum(1.);
+    _viewer3DSnapRotateStep->setDisplayMaximum(90.);
+    _viewersTab->addKnob(_viewer3DSnapRotateStep);
+    _viewer3DSnapScaleStep = AppManager::createKnob<KnobDouble>(this, tr("Viewer 3D Snap Scale Step"));
+    _viewer3DSnapScaleStep->setName("viewer3DSnapScaleStep");
+    _viewer3DSnapScaleStep->setHintToolTip(tr("How far an increment snapped scale steps the factor the scale is multiplied by."));
+    _viewer3DSnapScaleStep->setMinimum(1e-6);
+    _viewer3DSnapScaleStep->setDisplayMinimum(0.01);
+    _viewer3DSnapScaleStep->setDisplayMaximum(1.);
+    _viewersTab->addKnob(_viewer3DSnapScaleStep);
 
     _viewer3DPolygonBudget = AppManager::createKnob<KnobBool>(this, tr("Viewer 3D Polygon Budget"));
     _viewer3DPolygonBudget->setName("viewer3DPolygonBudget");
@@ -1499,18 +1546,28 @@ Settings::initializeKnobsViewers()
     _viewer3DTransformTarget->setName("viewer3DTransformTarget");
     {
         std::vector<ChoiceOption> entries;
-        entries.push_back(ChoiceOption("owner", "Owner, Else Edit Node", tr("The translate, rotate and scale of the node that made the prim, when it is in the viewed branch; "
-                                                                            "otherwise the USDEditTransform whose panel is open and that targets the prim, or a new one.")
+        entries.push_back(ChoiceOption("owner", "Owner, Else Edit Node", tr("On a stage: the translate, rotate and scale of the node that made the prim, when it is in the "
+                                                                            "viewed branch; otherwise the USDEditTransform whose panel is open and that targets the prim, "
+                                                                            "or a new one. On geometry: the nearest enabled GeoTransform above the viewed node whose "
+                                                                            "group is exactly the selection (an empty group moves everything). The search follows "
+                                                                            "single geometry inputs only and stops at a node fed by several, such as a merge. "
+                                                                            "Geometry has no fallback: when no GeoTransform matches, nothing moves.")
                                                                              .toStdString()));
-        entries.push_back(ChoiceOption("openEdit", "Open Edit Node", tr("The USDEditTransform whose panel is open, its pattern extended to the selection; a new one "
-                                                                        "when no panel is open.")
+        entries.push_back(ChoiceOption("openEdit", "Open Edit Node", tr("On a stage: the USDEditTransform whose panel is open, its pattern extended to the selection; "
+                                                                        "a new one when no panel is open. On geometry: the handle of the GeoTransform, GeoUVProject "
+                                                                        "or GeoPrimitive whose panel is open; nothing moves when no such panel is open.")
                                                                          .toStdString()));
-        entries.push_back(ChoiceOption("alwaysEdit", "Always Edit Node", tr("A USDEditTransform after the viewed node, reused while the selection stays the same.").toStdString()));
+        entries.push_back(ChoiceOption("alwaysEdit", "Always Edit Node", tr("On a stage: a USDEditTransform after the viewed node, reused while the selection stays the "
+                                                                            "same. On geometry: the viewed GeoTransform when it is enabled and its group is exactly "
+                                                                            "the selection; otherwise a new GeoTransform after the viewed node, grouping the "
+                                                                            "selection, with its pivot at the centre of what it moves.")
+                                                                             .toStdString()));
         _viewer3DTransformTarget->populateChoices(entries);
     }
-    _viewer3DTransformTarget->setHintToolTip(tr("Where a drag of the viewer's 3D transform handles writes the change. A new USDEditTransform "
-                                                "is inserted after the viewed node, its pattern naming the dragged prims. Each drag is one "
-                                                "undo step."));
+    _viewer3DTransformTarget->setHintToolTip(tr("Where a drag of the viewer's 3D transform handles writes the change. A node the drag creates "
+                                                "is inserted after the viewed node: on a stage a USDEditTransform whose pattern names the "
+                                                "dragged prims, on geometry a GeoTransform whose group selects the dragged components. "
+                                                "Each drag is one undo step."));
     _viewersTab->addKnob(_viewer3DTransformTarget);
 
     _viewer3DLighting = AppManager::createKnob<KnobChoice>(this, tr("Viewer 3D Lighting"));
@@ -2122,6 +2179,12 @@ Settings::setDefaultValues()
     _rotoShapeDragRender->setDefaultValue((int)eRotoShapeDragRenderAdaptive);
     _viewer3DNavigation->setDefaultValue((int)eViewer3DNavigationNuke);
     _viewer3DGuideSize->setDefaultValue(3.);
+    _viewer3DHandleSize->setDefaultValue(1.);
+    _viewer3DSnap->setDefaultValue(false);
+    _viewer3DSnapMode->setDefaultValue((int)eViewer3DSnapModeIncrements);
+    _viewer3DSnapTranslateStep->setDefaultValue(0.1);
+    _viewer3DSnapRotateStep->setDefaultValue(15.);
+    _viewer3DSnapScaleStep->setDefaultValue(0.1);
     _viewer3DPolygonBudget->setDefaultValue(true);
     _viewer3DPolygonLimit->setDefaultValue(20000000);
     _viewer3DLoadBudget->setDefaultValue(false);
@@ -3063,6 +3126,84 @@ double
 Settings::getViewer3DGuideSize() const
 {
     return _viewer3DGuideSize->getValue();
+}
+
+double
+Settings::getViewer3DHandleSize() const
+{
+    return _viewer3DHandleSize->getValue();
+}
+
+void
+Settings::setViewer3DHandleSize(double size)
+{
+    _viewer3DHandleSize->setValue(size);
+    saveSetting(_viewer3DHandleSize.get());
+}
+
+bool
+Settings::getViewer3DSnap() const
+{
+    return _viewer3DSnap->getValue();
+}
+
+void
+Settings::setViewer3DSnap(bool snap)
+{
+    _viewer3DSnap->setValue(snap);
+    saveSetting(_viewer3DSnap.get());
+}
+
+Settings::Viewer3DSnapModeEnum
+Settings::getViewer3DSnapMode() const
+{
+    return (Viewer3DSnapModeEnum)_viewer3DSnapMode->getValue();
+}
+
+void
+Settings::setViewer3DSnapMode(Viewer3DSnapModeEnum mode)
+{
+    _viewer3DSnapMode->setValue((int)mode);
+    saveSetting(_viewer3DSnapMode.get());
+}
+
+double
+Settings::getViewer3DSnapTranslateStep() const
+{
+    return _viewer3DSnapTranslateStep->getValue();
+}
+
+void
+Settings::setViewer3DSnapTranslateStep(double step)
+{
+    _viewer3DSnapTranslateStep->setValue(step);
+    saveSetting(_viewer3DSnapTranslateStep.get());
+}
+
+double
+Settings::getViewer3DSnapRotateStep() const
+{
+    return _viewer3DSnapRotateStep->getValue();
+}
+
+void
+Settings::setViewer3DSnapRotateStep(double step)
+{
+    _viewer3DSnapRotateStep->setValue(step);
+    saveSetting(_viewer3DSnapRotateStep.get());
+}
+
+double
+Settings::getViewer3DSnapScaleStep() const
+{
+    return _viewer3DSnapScaleStep->getValue();
+}
+
+void
+Settings::setViewer3DSnapScaleStep(double step)
+{
+    _viewer3DSnapScaleStep->setValue(step);
+    saveSetting(_viewer3DSnapScaleStep.get());
 }
 
 bool

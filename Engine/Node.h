@@ -1824,7 +1824,22 @@ public:
 
     void findPluginFormatKnobs();
 
+    /**
+     * @brief Called with every detail this node's geometry evaluation returns outside a loop
+     * iteration or solver step: summarises it for
+     * getLastGeometrySummary() unless it is the detail summarised last. Thread-safe.
+     **/
+    void recordGeometryOutput(const GeoDetailConstPtr& detail);
+
+    /**
+     * @brief The group summary of the detail this node last output, or null when it has output
+     * none yet. Never evaluates anything, so the GUI may call it at any time.
+     **/
+    GeoGroupSummaryConstPtr getLastGeometrySummary() const;
+
 private:
+    // Declares on the native node's geometry group knob which input and group type knob it reads.
+    void declareGeoGroupHint();
 
     void initializeDefaultKnobs(bool loadingSerialization);
 

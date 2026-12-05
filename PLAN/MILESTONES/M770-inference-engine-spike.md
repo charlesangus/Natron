@@ -40,6 +40,8 @@ Measures whether ncnn can replace ONNX Runtime (ORT) for every E16 - AI Tools mo
 
 - 2026-12-05 — Published ncnn-models-1 on natron-models: denoise-nind, rawdenoise-nind (bayer+linear, fp32 only), upscale-bsrgan (x4 only). Reconversion was byte-identical to the bench run; sha256s in tools/ai/ncnn-manifest-fragment.json (57dfcebf1a).
 
+- 2026-12-05 — PR review round 1 (Claude Opus; Codex quota spent): 15 findings, all fixed in 6f7bd0ab26 — ncnn verdict judged on Vulkan fp32 only, fp16/fp16-storage verdicts per model against the node-test tolerances, outlier-robust mean check, offline `--refilter`, converter error paths and version pins. VM re-bench (cloud-gpu-20261205T202430Z): all four published models kept, fp32-only; packages byte-identical.
+
 ## Phase 770.1: Convert
 
 - [x] M770.P1.T1 — Write the ncnn conversion script

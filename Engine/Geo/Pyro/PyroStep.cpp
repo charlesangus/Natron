@@ -31,7 +31,6 @@
 #include <cstdint>
 #include <exception>
 #include <stdexcept>
-#include <unordered_set>
 #include <utility>
 
 #include "Engine/Geo/Sparse/SparseTileVDB.h"
@@ -72,38 +71,37 @@ sameTiles(const SparseTileField& field,
 }
 
 // Reassigning the topology, even to the same tiles, forces the device copy to be uploaded again.
-void
+// Returns whether the tiles were reassigned, which is when the previous-slot maps describe this
+// resize.
+bool
 applyBounds(SparseTileField& field,
             const SparseTileResizeSettings& bounds)
 {
     if (sameTiles(field, sparseTileResizeActiveSet(field, bounds))) {
-        return;
+        return false;
     }
     (void)sparseTileResize(field, bounds);
+
+    return true;
 }
 
-std::unordered_set<SparseTileCoord, SparseTileCoordHash>
-coordSet(const SparseTileTopology& topology)
-{
-    return std::unordered_set<SparseTileCoord, SparseTileCoordHash>(topology.coords().begin(), topology.coords().end());
-}
-
-// Sets the reset fields back to their background in the tiles absent from the sets taken before
-// the resize.
+// Sets the reset fields back to their background in the tiles the last resize added. A velocity
+// face tile that became a core tile counts as added: the resize already dropped its values and
+// extrapolated into it like any other entering tile.
 void
 resetEnteredTiles(SparseTileField& field,
-                  const std::vector<std::string>& names,
-                  const std::unordered_set<SparseTileCoord, SparseTileCoordHash>& before,
-                  const std::unordered_set<SparseTileCoord, SparseTileCoordHash>& velocityBefore)
+                  const std::vector<std::string>& names)
 {
     const std::size_t voxels = static_cast<std::size_t>(kSparseTileVoxels);
+    const std::vector<std::int32_t>& previous = field.previousSlots();
+    const std::vector<std::int32_t>& velocityPrevious = field.velocityPreviousSlots();
     for (const std::string& name : names) {
         const int scalar = field.scalarFieldIndex(name);
         if (scalar >= 0) {
             const float background = field.scalarBackground(scalar);
             float* data = field.scalarData(scalar);
             for (std::size_t slot = 0; slot < field.tileCount(); ++slot) {
-                if (!before.count(field.topology().coordOf(static_cast<std::int32_t>(slot)))) {
+                if (previous[slot] < 0) {
                     std::fill(data + slot * voxels, data + (slot + 1) * voxels, background);
                 }
             }
@@ -113,7 +111,7 @@ resetEnteredTiles(SparseTileField& field,
             const SparseTileVec3f background = field.vectorBackground(vector);
             float* data = field.vectorData(vector);
             for (std::size_t slot = 0; slot < field.tileCount(); ++slot) {
-                if (before.count(field.topology().coordOf(static_cast<std::int32_t>(slot)))) {
+                if (previous[slot] >= 0) {
                     continue;
                 }
                 for (std::size_t v = slot * voxels; v < (slot + 1) * voxels; ++v) {
@@ -124,7 +122,7 @@ resetEnteredTiles(SparseTileField& field,
         if (name == kSparseTileVelocityGridName) {
             const SparseTileVec3f background = field.velocityBackground();
             for (std::size_t slot = 0; slot < field.velocityTileCount(); ++slot) {
-                if (velocityBefore.count(field.velocityTopology().coordOf(static_cast<std::int32_t>(slot)))) {
+                if (velocityPrevious[slot] >= 0) {
                     continue;
                 }
                 for (int axis = 0; axis < 3; ++axis) {
@@ -373,16 +371,10 @@ PyroStepper::substep(const PyroStepSettings& settings,
                 const bool resetEntered = !settings.resetFields.empty()
                     && ((settings.resetRule == PyroResetRule::eNewlyOccupied)
                         || (settings.resetRule == PyroResetRule::eNewlyOccupiedOrDeoccupied));
-                std::unordered_set<SparseTileCoord, SparseTileCoordHash> before;
-                std::unordered_set<SparseTileCoord, SparseTileCoordHash> velocityBefore;
-                if (resetEntered) {
-                    before = coordSet(_field.topology());
-                    velocityBefore = coordSet(_field.velocityTopology());
-                }
-                applyBounds(_field, settings.bounds);
+                const bool resized = applyBounds(_field, settings.bounds);
                 _bounded = true;
-                if (resetEntered) {
-                    resetEnteredTiles(_field, settings.resetFields, before, velocityBefore);
+                if (resetEntered && resized) {
+                    resetEnteredTiles(_field, settings.resetFields);
                 }
             }
             if (hooks.forces && !settings.sourceOnly) {

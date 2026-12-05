@@ -31,7 +31,6 @@
 #include <cstdint>
 #include <memory>
 #include <string>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -222,30 +221,29 @@ TEST(PyroStep, NewlyOccupiedResetsListedFieldsInNewTiles)
     settings.bounds.blendwidth = 10.;
     settings.resetFields = { kSparseTileVelocityGridName };
 
-    const auto run = [&](PyroResetRule rule,
-                         std::unordered_set<SparseTileCoord, SparseTileCoordHash>* before) {
+    const auto run = [&](PyroResetRule rule) {
         SparseTileField field = ballField(3);
         for (int axis = 0; axis < 3; ++axis) {
             float* data = field.velocityData(axis);
             std::fill(data, data + field.velocityTileCount() * (std::size_t)kSparseTileVoxels, axis == 0 ? 1.f : 0.f);
         }
-        for (const SparseTileCoord& c : field.velocityTopology().coords()) {
-            before->insert(c);
-        }
+        const std::size_t tilesBefore = field.velocityTileCount();
         PyroStepper stepper(std::move(field));
         settings.resetRule = rule;
         std::string error;
         EXPECT_EQ(PyroStepResult::eOk, stepper.step(1, settings, PyroStepHooks(), NULL, &error)) << error;
         EXPECT_TRUE(stepper.syncHost(&error)) << error;
         const SparseTileField& out = stepper.field();
-        EXPECT_GT(out.velocityTileCount(), before->size());
+        EXPECT_GT(out.velocityTileCount(), tilesBefore);
 
-        // The largest |vel.x| over the new tiles, and the smallest over the old ones.
+        // The largest |vel.x| over the new tiles, and the smallest over the old ones. A face tile
+        // that became a core tile is new even though its coordinate was already active.
         float newMax = 0.f;
         float oldMin = 1.f;
         const float* vx = out.velocityData(0);
+        const std::vector<std::int32_t>& previous = out.velocityPreviousSlots();
         for (std::size_t slot = 0; slot < out.velocityTileCount(); ++slot) {
-            const bool old = before->count(out.velocityTopology().coordOf(static_cast<std::int32_t>(slot))) > 0;
+            const bool old = previous[slot] >= 0;
             for (std::size_t v = slot * (std::size_t)kSparseTileVoxels; v < (slot + 1) * (std::size_t)kSparseTileVoxels; ++v) {
                 if (old) {
                     oldMin = std::min(oldMin, std::abs(vx[v]));
@@ -257,12 +255,11 @@ TEST(PyroStep, NewlyOccupiedResetsListedFieldsInNewTiles)
 
         return std::make_pair(newMax, oldMin);
     };
-    std::unordered_set<SparseTileCoord, SparseTileCoordHash> kept;
-    const std::pair<float, float> extrapolated = run(PyroResetRule::eDisabled, &kept);
+    const std::pair<float, float> extrapolated = run(PyroResetRule::eDisabled);
     EXPECT_GT(extrapolated.first, 0.f);
+    EXPECT_EQ(1.f, extrapolated.second);
 
-    std::unordered_set<SparseTileCoord, SparseTileCoordHash> reset;
-    const std::pair<float, float> cleared = run(PyroResetRule::eNewlyOccupied, &reset);
+    const std::pair<float, float> cleared = run(PyroResetRule::eNewlyOccupied);
     EXPECT_EQ(0.f, cleared.first);
     EXPECT_EQ(1.f, cleared.second);
 }

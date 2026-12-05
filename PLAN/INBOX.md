@@ -1,6 +1,11 @@
 ## Pending
 
 
+### 2026-12-05T18:00:00Z — change-request
+- refs: M748
+- New milestone, "Cycles Cancel Without Blocking Teardown" (E14). Found in M748 - USDRender Progressive Viewer: cancelling the first pass of a fresh Cycles engine at a large frame (2048²) takes about 1.2 s to return, for refine and non-refine renders alike. The cancel itself is prompt: the refine loop polls every 10 ms and Hydra `Render()` returns at once. The time is `discardEngine` destroying the engine on the render thread. `~HdCyclesRenderPass` calls `session->cancel(true)`, then `~Session` joins a session thread that is still in setup steps that don't check for cancel, and frees 2048² buffers (HydraRenderImpl.cpp ~2919-2944). Existing cancel tests only use 64² frames, so they miss it. Goal: an aborted render returns within the established bound whatever the frame size and engine age. Likely approach: hand cancelled path-tracer engines to a reaper thread that destroys them off the render thread, with a cap on how many reaped engines can pile up. A new engine for the same request must not wait on the reaper, and VRAM/RAM pressure must be accounted for. Test: cancel 300 ms into the first pass of a fresh 2048² Cycles engine and require a return within 1 s, on Cycles and on MoonRay where available. Fits the "renders cancel fast" rule.
+
+
 ### 2026-12-05T17:20:00Z — change-request
 - refs: M624
 - Follow-up for F41 - Native Geometry Scene Index: hovering over a native-geometry prim in the scene viewer draws no bounds box, because the hover code (`Gui/SceneViewport.cpp` ~4715) measures only the `UsdStage`, and since the M624 cutover native geometry is served by `GeoSceneIndex` instead of the stage. ec25b4289d added `servedGeometryRange(const GeoSceneIndex&, const SdfPath&)` for framing; the hover box should use it the same way. Verify with a GUI script that hovers a native sphere and checks the drawn bounds match `geoDetailBounds`.

@@ -35,7 +35,7 @@ COLLECTION_ID_ROLE = 0x0100 + 2
 try:
     import NatronGui
     from PySide6.QtCore import QEvent, QItemSelectionModel, QPointF, Qt, QTimer
-    from PySide6.QtGui import QAction, QColor, QDropEvent, QImage, QKeyEvent
+    from PySide6.QtGui import QAction, QColor, QDragEnterEvent, QDragMoveEvent, QDropEvent, QImage, QKeyEvent
     from PySide6.QtWidgets import (QApplication, QComboBox, QGraphicsView, QListView, QListWidget,
                                    QPushButton, QSpinBox, QToolButton, QTreeView, QWidget)
 
@@ -310,8 +310,12 @@ try:
         target = item_of(manual_tree, manual_id)
         if check(mime is not None and target is not None, "the tile drags and the collection is a drop target"):
             point = QPointF(manual_tree.visualRect(target).center())
-            QApplication.sendEvent(manual_tree.viewport(),
-                                   QDropEvent(point, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier, QEvent.Drop))
+            # QApplication routes a Drop only to the widget that accepted the preceding DragEnter, so a
+            # bare Drop never reaches the sidebar.
+            viewport = manual_tree.viewport()
+            QApplication.sendEvent(viewport, QDragEnterEvent(point.toPoint(), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+            QApplication.sendEvent(viewport, QDragMoveEvent(point.toPoint(), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+            QApplication.sendEvent(viewport, QDropEvent(point, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
             yield ("sleep", SETTLE_MS)
             yield from show_collection(manual_tree, manual_id, 2, "the manual collection after the drop")
             check(names() == ["img_001.jpg", "img_004.jpg"], "the dropped image joined it (%s)" % names())

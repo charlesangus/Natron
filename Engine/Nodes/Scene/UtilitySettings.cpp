@@ -301,7 +301,7 @@ make()
 
     deepAlphaCull.key = kUtilitySettingDeepAlphaCull;
     deepAlphaCull.name = "deepAlphaCull";
-    deepAlphaCull.tooltip = "Samples of the deep AOV whose alpha is at or below this are dropped.";
+    deepAlphaCull.tooltip = "Samples of the deep AOV whose alpha is below this are dropped.";
     deepAlphaCull.defaultValue = VtValue(0.f);
     deepAlphaCull.hasRange = true;
     deepAlphaCull.minimum = 0;

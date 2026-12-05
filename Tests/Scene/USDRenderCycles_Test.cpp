@@ -85,6 +85,9 @@
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Deep/DeepFromImage.h"
+#include "Engine/Nodes/Deep/DeepMerge.h"
+#include "Engine/Nodes/Deep/DeepToImage.h"
 #include "Engine/Nodes/Generator/CheckerBoard.h"
 #include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Generator/Ramp.h"
@@ -3626,15 +3629,17 @@ protected:
     }
 
     /**
-     * Renders sceneText through /World/Cam, size x size, with Cycles at 64 samples, its denoiser off
-     * and settings added, asking for its deep AOV besides colour (the opacity only channels when
-     * opacityOnly). Whether the render succeeded; the deep AOV may still have failed.
+     * Renders sceneText through /World/Cam, size x size (size x height when height is given), with
+     * Cycles at 64 samples, its denoiser off and settings added, asking for its deep AOV besides
+     * colour (the opacity only channels when opacityOnly). Whether the render succeeded; the deep AOV
+     * may still have failed.
      **/
     bool renderDeepResult(const std::string& sceneText,
                           int size,
                           const std::map<std::string, PXR_NS::VtValue>& settings,
                           bool opacityOnly,
-                          HydraRender::Result* result)
+                          HydraRender::Result* result,
+                          int height = 0)
     {
         QTemporaryDir tmp;
         if (!tmp.isValid()) {
@@ -3669,7 +3674,7 @@ protected:
             return false;
         }
         request.width = size;
-        request.height = size;
+        request.height = (height > 0) ? height : size;
         HydraRender::Aov deepAov;
         deepAov.name = CyclesAovs::deepAov();
         if (opacityOnly) {
@@ -3772,6 +3777,102 @@ protected:
         }
 
         return worst;
+    }
+
+    // text written to name in tmp, its path; empty after a gtest failure.
+    static std::string writeScene(const QTemporaryDir& tmp,
+                                  const char* name,
+                                  const std::string& text)
+    {
+        const std::string path = (tmp.path() + QString::fromUtf8("/") + QString::fromUtf8(name)).toStdString();
+        std::ofstream file(path.c_str());
+        file << text;
+        file.close();
+        if (!file) {
+            ADD_FAILURE() << "cannot write " << path;
+
+            return std::string();
+        }
+
+        return path;
+    }
+
+    NodePtr createAfter(const char* pluginID,
+                        const NodePtr& input,
+                        int inputNb = 0)
+    {
+        NodePtr node = createNode(QString::fromUtf8(pluginID));
+        if (!node) {
+            ADD_FAILURE() << pluginID << " is not registered";
+
+            return NodePtr();
+        }
+        connectNodes(input, node, inputNb, true);
+
+        return node;
+    }
+
+    // An opaque card of colour (r, g, b) at depth, from a Constant through a DeepFromImage.
+    NodePtr createDeepCard(double r,
+                           double g,
+                           double b,
+                           double depth)
+    {
+        NodePtr constant = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+        KnobColor* color = constant ? knob<KnobColor>(constant, kConstantParamColor) : nullptr;
+        if (!color) {
+            ADD_FAILURE() << "no Constant";
+
+            return NodePtr();
+        }
+        color->setValue(r, ViewSpec::all(), 0);
+        color->setValue(g, ViewSpec::all(), 1);
+        color->setValue(b, ViewSpec::all(), 2);
+        color->setValue(1., ViewSpec::all(), 3);
+        NodePtr card = createAfter(PLUGINID_NATRON_DEEPFROMIMAGE, constant);
+        KnobDouble* depthKnob = card ? knob<KnobDouble>(card, "depth") : nullptr;
+        if (!depthKnob) {
+            return NodePtr();
+        }
+        depthKnob->setValue(depth);
+
+        return card;
+    }
+
+    // DeepMerge's operation of a and b, flattened by a DeepToImage.
+    NodePtr createFlattenedMerge(const NodePtr& a,
+                                 const NodePtr& b,
+                                 const char* operation)
+    {
+        NodePtr merge = createAfter(PLUGINID_NATRON_DEEPMERGE, a, 0);
+        if (!merge) {
+            return NodePtr();
+        }
+        connectNodes(b, merge, 1, true);
+        KnobChoice* operationKnob = knob<KnobChoice>(merge, "operation");
+        if (!operationKnob) {
+            return NodePtr();
+        }
+        operationKnob->setValueFromID(operation, 0);
+
+        return createAfter(PLUGINID_NATRON_DEEPTOIMAGE, merge);
+    }
+
+    static bool renderRgba(const NodePtr& node,
+                           RenderedPlane* plane)
+    {
+        std::list<ImageLayerDesc> layers;
+        layers.push_back(ImageLayerDesc::getRGBAComponents());
+        std::vector<RenderedPlane> planes;
+        std::string error;
+        const bool ok = renderNodePlanesDirect(node, 1., ViewIdx(0), 0, RectI(0, 0, kSize, kSize), layers, &planes, &error);
+        EXPECT_TRUE(ok) << error;
+        if (!ok || planes.empty() || (planes[0].channels.size() != 4) || (planes[0].pixels.size() != (std::size_t)kSize * kSize * 4)) {
+            return false;
+        }
+        *plane = planes[0];
+
+        return true;
     }
 };
 
@@ -4298,4 +4399,145 @@ TEST_F(USDRenderCyclesDeepTest, AFogHeldOutByACardMatchesTheFogInFrontOfIt)
     }
     EXPECT_GT(cut.rgba[(pixels / 2) * 4 + 3], 0.3f);
     EXPECT_LE(worst, 2e-3);
+}
+
+// A deep card behind the whole scene, combined with Cycles' deep render and flattened, is the colour
+// pass over the card; held out by the render, it is the card through what the colour pass's alpha
+// lets by. The colour pass comes from a render with the deep AOV, as the node's, so that both trace
+// the same paths.
+TEST_F(USDRenderCyclesDeepTest, ADeepCardCompsWithTheRenderAsItsColourPassSays)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    const std::size_t pixels = (std::size_t)kSize * kSize;
+    HydraRender::Result flat;
+    ASSERT_TRUE(renderDeepResult(deepCardsScene(), kSize, std::map<std::string, PXR_NS::VtValue>(), false, &flat));
+    ASSERT_EQ(pixels * 4, flat.rgba.size());
+
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr node = createDeepRender(tmp);
+    ASSERT_TRUE(bool(node));
+    const double card[3] = { 0.2, 0.6, 0.9 };
+    const double cardDepth = 20.;
+    NodePtr behind = createDeepCard(card[0], card[1], card[2], cardDepth);
+    ASSERT_TRUE(bool(behind));
+    NodePtr combined = createFlattenedMerge(node, behind, "combine");
+    ASSERT_TRUE(bool(combined));
+    NodePtr heldCard = createDeepCard(card[0], card[1], card[2], cardDepth);
+    ASSERT_TRUE(bool(heldCard));
+    NodePtr held = createFlattenedMerge(heldCard, node, "holdout");
+    ASSERT_TRUE(bool(held));
+    NodePtr alone = createAfter(PLUGINID_NATRON_DEEPTOIMAGE, node);
+    ASSERT_TRUE(bool(alone));
+    RenderedPlane alonePlane;
+    ASSERT_TRUE(renderRgba(alone, &alonePlane));
+    RenderedPlane combinedPlane;
+    ASSERT_TRUE(renderRgba(combined, &combinedPlane));
+    RenderedPlane heldPlane;
+    ASSERT_TRUE(renderRgba(held, &heldPlane));
+
+    std::size_t partial = 0;
+    double aloneWorst = 0.;
+    double combinedWorst = 0.;
+    double heldWorst = 0.;
+    for (std::size_t p = 0; p < pixels; ++p) {
+        const double alpha = flat.rgba[p * 4 + 3];
+        partial += ((alpha > 0.01) && (alpha < 0.99)) ? 1 : 0;
+        for (int c = 0; c < 4; ++c) {
+            const double colour = flat.rgba[p * 4 + c];
+            const double cardValue = (c < 3) ? card[c] : 1.;
+            aloneWorst = std::max(aloneWorst, std::abs(colour - (double)alonePlane.pixels[p * 4 + c]));
+            combinedWorst = std::max(combinedWorst, std::abs(colour + (1. - alpha) * cardValue - (double)combinedPlane.pixels[p * 4 + c]));
+            heldWorst = std::max(heldWorst, std::abs((1. - alpha) * cardValue - (double)heldPlane.pixels[p * 4 + c]));
+        }
+    }
+    EXPECT_GT(partial, pixels / 16) << "the cards do not show as partly transparent";
+    EXPECT_LE(aloneWorst, 2e-3) << "the node's deep render does not flatten to the colour pass";
+    EXPECT_LE(combinedWorst, 2e-3);
+    EXPECT_LE(heldWorst, 2e-3);
+}
+
+// Aborting a render with the deep AOV bound returns within a second. Its release leaves no engine,
+// deep buffers and all, and the next deep render of the scene succeeds.
+TEST_F(USDRenderCyclesDeepTest, AnAbortedDeepRenderReturnsWithinASecond)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    HydraRender::setRendererSettings(kRenderDelegateCyclesId, fixedSampling(1000000));
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string path = writeScene(tmp, "deep-cards.usda", deepCardsScene());
+    ASSERT_FALSE(path.empty());
+    NodePtr reader;
+    NodePtr node = createGraph(&reader, path.c_str());
+    ASSERT_TRUE(bool(node));
+    static const int owner = 0;
+    HydraRender::Request request;
+    ASSERT_TRUE(cyclesRequest(reader, &owner, &request));
+    HydraRender::Aov deepAov;
+    deepAov.name = CyclesAovs::deepAov();
+    request.aovs.push_back(deepAov);
+
+    typedef std::chrono::steady_clock Clock;
+    const Clock::time_point start = Clock::now();
+    Clock::time_point abortedAt;
+    bool abortSeen = false;
+    request.aborted = [&]() {
+        if (!abortSeen && (Clock::now() - start > std::chrono::milliseconds(500))) {
+            abortSeen = true;
+            abortedAt = Clock::now();
+        }
+
+        return abortSeen;
+    };
+    HydraRender::Result result;
+    std::string error;
+    EXPECT_FALSE(HydraRender::render(request, &result, &error));
+    const Clock::time_point returnedAt = Clock::now();
+    ASSERT_TRUE(abortSeen) << "the render ended before it was aborted: " << error;
+    EXPECT_NE(std::string::npos, error.find("cancelled")) << error;
+    EXPECT_LT(std::chrono::duration<double>(returnedAt - abortedAt).count(), 1.);
+    HydraRender::release(&owner);
+    EXPECT_EQ(0u, HydraRender::getCpuEngineCount());
+
+    HydraRender::setRendererSettings(kRenderDelegateCyclesId, fixedSampling(16));
+    request.aborted = []() {
+        return false;
+    };
+    HydraRender::Result after;
+    error.clear();
+    EXPECT_TRUE(HydraRender::render(request, &after, &error)) << error;
+    EXPECT_TRUE(after.deep.valid()) << after.deepFailure;
+    HydraRender::release(&owner);
+}
+
+// The deep buffers of a 1920x1080 frame at one sample, Full and Opacity Only, printed for the
+// milestone's memory figures; Opacity Only's are the smaller, and Full's within the working samples.
+TEST_F(USDRenderCyclesDeepTest, ReportsTheDeepBuffersOfA1080pFrame)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    const int width = 1920;
+    const int height = 1080;
+    std::map<std::string, PXR_NS::VtValue> settings;
+    settings["cycles:samples"] = PXR_NS::VtValue(1);
+    HydraRender::Result full;
+    ASSERT_TRUE(renderDeepResult(deepCardsScene(), width, settings, false, &full, height));
+    ASSERT_TRUE(full.deep.valid()) << full.deepFailure;
+    const std::int64_t fullBytes = full.trace.deepBytes;
+    full = HydraRender::Result();
+    HydraRender::Result opacity;
+    ASSERT_TRUE(renderDeepResult(deepCardsScene(), width, settings, true, &opacity, height));
+    ASSERT_TRUE(opacity.deep.valid()) << opacity.deepFailure;
+    const std::int64_t opacityBytes = opacity.trace.deepBytes;
+
+    std::cout << "[ deep   ] " << width << "x" << height << " deep buffers: Full " << fullBytes << " bytes, Opacity Only " << opacityBytes << " bytes" << std::endl;
+    const std::int64_t pixels = (std::int64_t)width * height;
+    EXPECT_GT(opacityBytes, 0);
+    EXPECT_LT(opacityBytes, fullBytes);
+    EXPECT_LE(fullBytes, pixels * (16 * 32 + (std::int64_t)sizeof(std::uint32_t)));
 }

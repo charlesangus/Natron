@@ -1018,99 +1018,71 @@ tracedPreviewKernels(const Optics::Prescription& lens,
 
 namespace {
 
-std::shared_ptr<const BokehApertureMap>
-apertureMapOfImage(const ImagePtr& image,
-                   const RectI& frame,
-                   const Optics::ApertureParams& p,
-                   const std::function<bool()>& cancelled)
-{
-    if (!image || (frame.width() <= 0) || (frame.height() <= 0)) {
-        return std::shared_ptr<const BokehApertureMap>();
-    }
-
-    const int nComps = (int)image->getComponentsCount();
-    const int channels = (nComps >= 3) ? 3 : 1;
-    const int width = frame.width();
-    const int height = frame.height();
-    const std::size_t row = (std::size_t)width * channels;
-    std::vector<float> pixels(row * (std::size_t)height, 0.f);
-    std::vector<float> line((std::size_t)width, 0.f);
-    const RectI bounds = image->getBounds();
-    Image::ReadAccess access(image.get());
-    for (int y = 0; y < height; ++y) {
-        if (cancelled && cancelled()) {
-            return std::shared_ptr<const BokehApertureMap>();
-        }
-        for (int c = 0; c < channels; ++c) {
-            PassExec::readChannelRow(image.get(), &access, bounds, nComps, c, frame.x1, frame.y1 + y, width, 0.f, line.data());
-            for (int x = 0; x < width; ++x) {
-                pixels[(std::size_t)y * row + (std::size_t)x * channels + c] = line[(std::size_t)x];
-            }
-        }
-    }
-
-    return BokehApertureMap::make(p, pixels.data(), width, height, channels, 1);
-}
-
-} // anonymous namespace
-
-StatusEnum
-readApertureMap(EffectInstance& effect,
+// The levels a side input is read at: the coarsest whose longer side keeps kSize pixels, into key's
+// level the render's when it is no coarser, so that the image the render already asked for serves.
+bool
+sideInputLevels(EffectInstance& effect,
                 int inputNb,
                 double time,
                 ViewIdx view,
-                const Optics::ApertureParams& p,
-                std::shared_ptr<const BokehApertureMap>* map,
-                const std::function<bool()>& cancelled)
+                unsigned int renderLevel,
+                RectD* rod,
+                unsigned int* bakeLevel,
+                SideInputReadKey* key)
 {
-    map->reset();
     EffectInstancePtr input = effect.getInput(inputNb);
     if (!input) {
-        return eStatusOK;
+        return false;
     }
-    RectD rod;
+    const U64 hash = input->getRenderHash();
     bool isProjectFormat = false;
-    if (input->getRegionOfDefinition_public(input->getRenderHash(), time, RenderScale::identity, view, &rod, &isProjectFormat) != eStatusOK) {
-        return eStatusOK;
+    if ((input->getRegionOfDefinition_public(hash, time, RenderScale::identity, view, rod, &isProjectFormat) != eStatusOK) || rod->isNull()) {
+        return false;
     }
-    RectI frame;
-    ImagePtr image = effect.getImage(inputNb, time, RenderScale::identity, view, &rod, NULL, true /*mapToClipPrefs*/, false /*dontUpscale*/, eStorageModeRAM, NULL, &frame);
-    if (!image) {
-        return eStatusOK;
+    const NodeMetadataConstPtr metadata = effect.getRenderMetadata(time, view);
+    const double ratio = metadata ? metadata->getPixelAspectRatio(inputNb) : 1.;
+    const double par = (ratio > 0.) ? ratio : 1.;
+    unsigned int level = 0;
+    // Past 30, the shift that scales a level overflows.
+    while (level < 30) {
+        const RectI next = rod->toPixelEnclosing(level + 1, par);
+        if (std::max(next.width(), next.height()) < BokehApertureMap::kSize) {
+            break;
+        }
+        ++level;
     }
-    if (!PassExec::isFloatImage(image)) {
-        return eStatusFailed;
-    }
-    *map = apertureMapOfImage(image, frame, p, cancelled);
+    *bakeLevel = level;
+    key->hash = hash;
+    key->time = time;
+    key->view = (int)view;
+    key->level = std::min(renderLevel, level);
 
-    return eStatusOK;
+    return true;
 }
 
+// Input inputNb over rod fetched at fetchLevel and box-averaged down to bakeLevel: width x height
+// texels of channels (1 or 3) floats, rows from the bottom. Empty when the input has no image, or when
+// cancelled() returned true between two rows.
 StatusEnum
-readFrontFilterImage(EffectInstance& effect,
-                     int inputNb,
-                     double time,
-                     ViewIdx view,
-                     BokehFrontFilter* filter,
-                     bool* blocksAll,
-                     const std::function<bool()>& cancelled)
+readSideInputPixels(EffectInstance& effect,
+                    int inputNb,
+                    double time,
+                    ViewIdx view,
+                    const RectD& rod,
+                    unsigned int bakeLevel,
+                    unsigned int fetchLevel,
+                    const std::function<bool()>& cancelled,
+                    std::vector<float>* pixels,
+                    int* width,
+                    int* height,
+                    int* channels)
 {
-    *blocksAll = false;
-    filter->image.reset();
-    filter->imageWidth = 0;
-    filter->imageHeight = 0;
-    filter->imageHash = 0;
-    EffectInstancePtr input = effect.getInput(inputNb);
-    if (!input) {
-        return eStatusOK;
-    }
-    RectD rod;
-    bool isProjectFormat = false;
-    if (input->getRegionOfDefinition_public(input->getRenderHash(), time, RenderScale::identity, view, &rod, &isProjectFormat) != eStatusOK) {
-        return eStatusOK;
-    }
+    pixels->clear();
+    *width = 0;
+    *height = 0;
+    *channels = 0;
     RectI frame;
-    ImagePtr image = effect.getImage(inputNb, time, RenderScale::identity, view, &rod, NULL, true /*mapToClipPrefs*/, false /*dontUpscale*/, eStorageModeRAM, NULL, &frame);
+    ImagePtr image = effect.getImage(inputNb, time, RenderScale::fromMipmapLevel(fetchLevel), view, &rod, NULL, true /*mapToClipPrefs*/, false /*dontUpscale*/, eStorageModeRAM, NULL, &frame);
     if (!image || (frame.width() <= 0) || (frame.height() <= 0)) {
         return eStatusOK;
     }
@@ -1119,23 +1091,59 @@ readFrontFilterImage(EffectInstance& effect,
     }
 
     const int nComps = (int)image->getComponentsCount();
-    const int channels = (nComps >= 3) ? 3 : 1;
-    const int width = frame.width();
-    const int height = frame.height();
-    std::vector<float> sum((std::size_t)width * (std::size_t)height, 0.f);
-    std::vector<float> line((std::size_t)width, 0.f);
+    const int nChannels = (nComps >= 3) ? 3 : 1;
+    const int factor = 1 << (bakeLevel - fetchLevel);
+    const int srcWidth = frame.width();
+    const int srcHeight = frame.height();
+    const int outWidth = (srcWidth + factor - 1) / factor;
+    const int outHeight = (srcHeight + factor - 1) / factor;
+    const std::size_t row = (std::size_t)outWidth * nChannels;
+    std::vector<double> sum(row * (std::size_t)outHeight, 0.);
+    std::vector<float> line((std::size_t)srcWidth, 0.f);
     const RectI bounds = image->getBounds();
     Image::ReadAccess access(image.get());
-    for (int c = 0; c < channels; ++c) {
-        for (int y = 0; y < height; ++y) {
-            if (cancelled && cancelled()) {
-                return eStatusOK;
+    for (int y = 0; y < srcHeight; ++y) {
+        if (cancelled && cancelled()) {
+            return eStatusOK;
+        }
+        double* out = sum.data() + (std::size_t)(y / factor) * row;
+        for (int c = 0; c < nChannels; ++c) {
+            PassExec::readChannelRow(image.get(), &access, bounds, nComps, c, frame.x1, frame.y1 + y, srcWidth, 0.f, line.data());
+            for (int x = 0; x < srcWidth; ++x) {
+                out[(std::size_t)(x / factor) * nChannels + c] += line[(std::size_t)x];
             }
-            PassExec::readChannelRow(image.get(), &access, bounds, nComps, c, frame.x1, frame.y1 + y, width, 0.f, line.data());
-            float* out = sum.data() + (std::size_t)y * width;
-            for (int x = 0; x < width; ++x) {
-                out[x] += line[(std::size_t)x];
+        }
+    }
+    pixels->resize(sum.size());
+    for (int j = 0; j < outHeight; ++j) {
+        const int rows = std::min(factor, srcHeight - j * factor);
+        for (int i = 0; i < outWidth; ++i) {
+            const int cols = std::min(factor, srcWidth - i * factor);
+            const double norm = 1. / ((double)rows * (double)cols);
+            for (int c = 0; c < nChannels; ++c) {
+                const std::size_t k = (std::size_t)j * row + (std::size_t)i * nChannels + c;
+                (*pixels)[k] = (float)(sum[k] * norm);
             }
+        }
+    }
+    *width = outWidth;
+    *height = outHeight;
+    *channels = nChannels;
+
+    return eStatusOK;
+} // readSideInputPixels
+
+// The front filter image of width x height texels of channels floats, as readFrontFilterImage() gives it.
+FrontFilterImageRead
+frontFilterOfPixels(const std::vector<float>& pixels,
+                    int width,
+                    int height,
+                    int channels)
+{
+    std::vector<float> sum((std::size_t)width * (std::size_t)height, 0.f);
+    for (std::size_t k = 0; k < sum.size(); ++k) {
+        for (int c = 0; c < channels; ++c) {
+            sum[k] += pixels[k * (std::size_t)channels + (std::size_t)c];
         }
     }
     const float norm = 1.f / (float)channels;
@@ -1182,13 +1190,153 @@ readFrontFilterImage(EffectInstance& effect,
             total += t;
         }
     }
-    if (!(total > 0.)) {
-        *blocksAll = true;
+    FrontFilterImageRead read;
+    read.blocksAll = !(total > 0.);
+    read.image = std::make_shared<const std::vector<float>>(std::move(plane));
+    read.width = planeWidth;
+    read.height = planeHeight;
+    read.hash = BokehRunCache::imageHash(read.image->data(), planeWidth, planeHeight);
+
+    return read;
+} // frontFilterOfPixels
+
+} // anonymous namespace
+
+bool
+sideInputRegionAtLevel(EffectInstance& effect,
+                       int inputNb,
+                       double time,
+                       ViewIdx view,
+                       unsigned int renderLevel,
+                       RectD* rod)
+{
+    RectD region;
+    unsigned int bakeLevel = 0;
+    SideInputReadKey key;
+    if (!sideInputLevels(effect, inputNb, time, view, renderLevel, &region, &bakeLevel, &key) || (key.level != renderLevel)) {
+        return false;
     }
-    filter->image = std::make_shared<const std::vector<float>>(std::move(plane));
-    filter->imageWidth = planeWidth;
-    filter->imageHeight = planeHeight;
-    filter->imageHash = BokehRunCache::imageHash(filter->image->data(), planeWidth, planeHeight);
+    *rod = region;
+
+    return true;
+}
+
+void
+setSideInputRegions(EffectInstance& effect,
+                    const std::vector<std::pair<int, RectD>>& regions,
+                    RoIMap* ret)
+{
+    std::vector<EffectInstancePtr> others;
+    for (int i = 0; i < effect.getNInputs(); ++i) {
+        const bool side = std::any_of(regions.begin(), regions.end(), [i](const std::pair<int, RectD>& r) {
+            return r.first == i;
+        });
+        EffectInstancePtr input = side ? EffectInstancePtr() : effect.getInput(i);
+        if (input) {
+            others.push_back(input);
+        }
+    }
+    for (const std::pair<int, RectD>& r : regions) {
+        EffectInstancePtr input = effect.getInput(r.first);
+        if (input && (std::find(others.begin(), others.end(), input) == others.end())) {
+            ret->erase(input);
+        }
+    }
+    for (const std::pair<int, RectD>& r : regions) {
+        EffectInstancePtr input = effect.getInput(r.first);
+        if (!input || r.second.isNull()) {
+            continue;
+        }
+        RoIMap::iterator at = ret->find(input);
+        if (at != ret->end()) {
+            at->second.merge(r.second);
+        } else {
+            ret->insert(std::make_pair(input, r.second));
+        }
+    }
+}
+
+StatusEnum
+readApertureMap(EffectInstance& effect,
+                int inputNb,
+                double time,
+                ViewIdx view,
+                unsigned int renderLevel,
+                const Optics::ApertureParams& p,
+                SideInputReadCache<std::shared_ptr<const BokehApertureMap>>* cache,
+                std::shared_ptr<const BokehApertureMap>* map,
+                const std::function<bool()>& cancelled)
+{
+    map->reset();
+    RectD rod;
+    unsigned int bakeLevel = 0;
+    SideInputReadKey key;
+    if (!sideInputLevels(effect, inputNb, time, view, renderLevel, &rod, &bakeLevel, &key)) {
+        return eStatusOK;
+    }
+    key.a = p.imageFit;
+    key.b = p.imageRotation;
+    if (cache && cache->find(key, map)) {
+        return eStatusOK;
+    }
+    std::vector<float> pixels;
+    int width = 0;
+    int height = 0;
+    int channels = 0;
+    const StatusEnum status = readSideInputPixels(effect, inputNb, time, view, rod, bakeLevel, key.level, cancelled, &pixels, &width, &height, &channels);
+    if ((status != eStatusOK) || pixels.empty()) {
+        return status;
+    }
+    *map = BokehApertureMap::make(p, pixels.data(), width, height, channels, appPTR->getNCPUsAvailableForEffect());
+    if (*map && cache) {
+        cache->store(key, *map);
+    }
+
+    return eStatusOK;
+}
+
+StatusEnum
+readFrontFilterImage(EffectInstance& effect,
+                     int inputNb,
+                     double time,
+                     ViewIdx view,
+                     unsigned int renderLevel,
+                     SideInputReadCache<FrontFilterImageRead>* cache,
+                     BokehFrontFilter* filter,
+                     bool* blocksAll,
+                     const std::function<bool()>& cancelled)
+{
+    *blocksAll = false;
+    filter->image.reset();
+    filter->imageWidth = 0;
+    filter->imageHeight = 0;
+    filter->imageHash = 0;
+    RectD rod;
+    unsigned int bakeLevel = 0;
+    SideInputReadKey key;
+    if (!sideInputLevels(effect, inputNb, time, view, renderLevel, &rod, &bakeLevel, &key)) {
+        return eStatusOK;
+    }
+    FrontFilterImageRead read;
+    if (!cache || !cache->find(key, &read)) {
+        std::vector<float> pixels;
+        int width = 0;
+        int height = 0;
+        int channels = 0;
+        const StatusEnum status = readSideInputPixels(effect, inputNb, time, view, rod, bakeLevel, key.level, cancelled, &pixels, &width, &height, &channels);
+        if ((status != eStatusOK) || pixels.empty()) {
+            return status;
+        }
+        read = frontFilterOfPixels(pixels, width, height, channels);
+        if (cache) {
+            cache->store(key, read);
+        }
+    }
+    *blocksAll = read.blocksAll;
+    filter->image = read.image;
+    filter->imageWidth = read.width;
+    filter->imageHeight = read.height;
+    filter->imageHash = read.hash;
 
     return eStatusOK;
 }

@@ -429,6 +429,7 @@ private:
     KnobDoubleWPtr _objectDistance;
     TracedLensKnobs _tracedLensKnobs;
     TracedLensError _lensError;
+    SideInputReadCaches _sideInputCaches;
 
     BokehKnobs _bokehKnobs;
     LensCreativeKnobs _creativeKnobs;

@@ -574,6 +574,7 @@ private:
     Optics::ApertureKnobs _apertureKnobs;
     TracedLensKnobs _tracedLensKnobs;
     TracedLensError _lensError;
+    SideInputReadCaches _sideInputCaches;
 
     struct KernelCache;
     std::unique_ptr<KernelCache> _kernelCache;

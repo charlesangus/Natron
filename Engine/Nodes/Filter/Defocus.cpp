@@ -645,7 +645,7 @@ Defocus::getInputHint(int inputNb) const
     case kDefocusInputKernel:
         return tr("The Kernel: with the Image kernel type, the bokeh's shape, its Kernel Channel over its region of definition.").toStdString();
     case kDefocusInputAperture:
-        return tr("The Aperture: an image whose red, green and blue are the light the aperture passes, fitted into the iris by its Map Fit and turned with the Rotation.").toStdString();
+        return tr("The Aperture: an image whose red, green and blue are the light the aperture passes, fitted into the iris by its Aperture Map Fit and turned with the Rotation.").toStdString();
     case kDefocusInputFrontFilter:
         return tr("The Front Filter: with the Image front filter shape, a filter, dirt or a matte box in front of the lens, its transmission over its region of definition.").toStdString();
     }
@@ -1859,7 +1859,7 @@ Defocus::readSideInputs(double time,
     };
     inputs->scale = scale;
     if (params->apertureMap) {
-        const StatusEnum status = readApertureMap(*this, kDefocusInputAperture, time, view, params->shape.aperture, &inputs->mask, cancelled);
+        const StatusEnum status = readApertureMap(*this, kDefocusInputAperture, time, view, scale.toMipmapLevel(), params->shape.aperture, &_sideInputCaches.apertureMap, &inputs->mask, cancelled);
         if (status != eStatusOK) {
             return status;
         }
@@ -1877,7 +1877,7 @@ Defocus::readSideInputs(double time,
     }
     if (params->frontFilterImage) {
         bool blocksAll = false;
-        const StatusEnum status = readFrontFilterImage(*this, kDefocusInputFrontFilter, time, view, &inputs->frontFilter, &blocksAll, cancelled);
+        const StatusEnum status = readFrontFilterImage(*this, kDefocusInputFrontFilter, time, view, scale.toMipmapLevel(), &_sideInputCaches.frontFilter, &inputs->frontFilter, &blocksAll, cancelled);
         if (status != eStatusOK) {
             return status;
         }
@@ -2081,39 +2081,25 @@ Defocus::getRegionsOfInterest(double time,
 {
     StagedImageEffect::getRegionsOfInterest(time, scale, outputRoD, renderWindow, view, ret);
 
-    for (const int imageInput : { kDefocusInputAperture, kDefocusInputFrontFilter }) {
-        EffectInstancePtr aperture = getInput(imageInput);
-        if (aperture) {
-            // The whole Aperture or FrontFilter, whatever the window.
-            RectD apertureRod;
-            bool apertureFormat = false;
-            if (aperture->getRegionOfDefinition_public(aperture->getRenderHash(), time, scale, view, &apertureRod, &apertureFormat) == eStatusOK) {
-                RoIMap::iterator at = ret->find(aperture);
-                if (at != ret->end()) {
-                    at->second.merge(apertureRod);
-                } else {
-                    ret->insert(std::make_pair(aperture, apertureRod));
-                }
-            }
-        }
+    // The whole of each side input the render reads, whatever the window, and nothing of the others.
+    const DefocusParams params = getParams(time, view);
+    const unsigned int level = scale.toMipmapLevel();
+    RectD aperture;
+    RectD frontFilter;
+    RectD kernel;
+    if (params.apertureMap && !sideInputRegionAtLevel(*this, kDefocusInputAperture, time, view, level, &aperture)) {
+        aperture = RectD();
+    }
+    if (params.frontFilterImage && !sideInputRegionAtLevel(*this, kDefocusInputFrontFilter, time, view, level, &frontFilter)) {
+        frontFilter = RectD();
     }
     EffectInstancePtr input = getInput(kDefocusInputKernel);
-    if (!input || !isImageKernel(time, view)) {
-        return;
-    }
-    // The whole Kernel image, whatever the window.
-    RectD rod;
     bool isProjectFormat = false;
-    if (input->getRegionOfDefinition_public(input->getRenderHash(), time, scale, view, &rod, &isProjectFormat) != eStatusOK) {
-        return;
+    if (input && (params.shape.shape == BokehShape::Image)
+        && (input->getRegionOfDefinition_public(input->getRenderHash(), time, scale, view, &kernel, &isProjectFormat) != eStatusOK)) {
+        kernel = RectD();
     }
-    // The Kernel may be the same effect as the source or the mask, which then needs both regions.
-    RoIMap::iterator found = ret->find(input);
-    if (found != ret->end()) {
-        found->second.merge(rod);
-    } else {
-        ret->insert(std::make_pair(input, rod));
-    }
+    setSideInputRegions(*this, { { kDefocusInputAperture, aperture }, { kDefocusInputFrontFilter, frontFilter }, { kDefocusInputKernel, kernel } }, ret);
 }
 
 void

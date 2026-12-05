@@ -114,7 +114,7 @@ public:
     /// Enables the knobs with a kernel that is not an Image, Mode with a traced lens, and Phase Strength in the Pupil Phase mode.
     void refresh(KnobHolder* holder, bool imageKernel, bool tracedLens) const;
 
-    /// True when k is one of the group's knobs.
+    /// True when k is the Mode knob, the only one of the group whose value refresh() depends on.
     bool knobChanged(KnobI* k) const WARN_UNUSED_RETURN;
 
 private:

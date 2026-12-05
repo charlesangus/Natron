@@ -29,10 +29,12 @@
 #include "Global/Macros.h"
 
 #include <array>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Engine/EngineFwd.h"
@@ -43,6 +45,8 @@
 #include "Engine/Nodes/Image/PassExecutor.h"
 #include "Engine/Optics/ApertureKnobs.h"
 #include "Engine/Optics/LensKnobs.h"
+#include "Engine/ParallelRenderArgs.h"
+#include "Engine/RectD.h"
 #include "Engine/ViewIdx.h"
 
 #define kTracedLensModelProcedural "procedural"
@@ -407,31 +411,129 @@ bool tracedPreviewKernels(const Optics::Prescription& lens,
                           std::string* error);
 
 /**
+ * @brief What a side input's map or image was read from: the input's render hash, the time, view and
+ * mipmap level it was fetched at, and the two numbers of the reader's own that shape the result.
+ **/
+struct SideInputReadKey {
+    U64 hash = 0;
+    double time = 0.;
+    int view = 0;
+    unsigned int level = 0;
+    double a = 0.;
+    double b = 0.;
+
+    bool operator==(const SideInputReadKey& o) const
+    {
+        return (hash == o.hash) && (time == o.time) && (view == o.view) && (level == o.level) && (a == o.a) && (b == o.b);
+    }
+};
+
+/**
+ * @brief The last value read from one side input, so that the renders and tiles of an unchanged
+ * input reuse it rather than fetching and resampling it again. Thread-safe.
+ **/
+template <typename Value>
+class SideInputReadCache {
+public:
+    bool find(const SideInputReadKey& key,
+              Value* value) const
+    {
+        const std::lock_guard<std::mutex> lock(_mutex);
+        if (!_valid || !(_key == key)) {
+            return false;
+        }
+        *value = _value;
+
+        return true;
+    }
+
+    void store(const SideInputReadKey& key,
+               const Value& value)
+    {
+        const std::lock_guard<std::mutex> lock(_mutex);
+        _key = key;
+        _value = value;
+        _valid = true;
+    }
+
+private:
+    mutable std::mutex _mutex;
+    bool _valid = false;
+    SideInputReadKey _key;
+    Value _value;
+};
+
+/// A front filter image as readFrontFilterImage() makes it.
+struct FrontFilterImageRead {
+    std::shared_ptr<const std::vector<float>> image;
+    int width = 0;
+    int height = 0;
+    uint64_t hash = 0;
+    bool blocksAll = false;
+};
+
+/// The caches of the Aperture and FrontFilter inputs of one effect.
+struct SideInputReadCaches {
+    SideInputReadCache<std::shared_ptr<const BokehApertureMap>> apertureMap;
+    SideInputReadCache<FrontFilterImageRead> frontFilter;
+};
+
+/**
+ * @brief The whole region of definition, in canonical coordinates, that a render at renderLevel asks
+ * of effect's Aperture or FrontFilter input inputNb at time: such an input is read at the render's
+ * level unless that leaves its longer side under BokehApertureMap::kSize pixels, and is then read at
+ * the finer level that still gives that many, outside the render's request. False, with *rod
+ * untouched, when the input is disconnected, has no region, or is not read at renderLevel.
+ **/
+bool sideInputRegionAtLevel(EffectInstance& effect,
+                            int inputNb,
+                            double time,
+                            ViewIdx view,
+                            unsigned int renderLevel,
+                            RectD* rod) WARN_UNUSED_RETURN;
+
+/**
+ * @brief Sets ret's regions for effect's side inputs, each paired with the region a render reads of
+ * it, null when it reads none: an unread side input is dropped from ret unless one of effect's other
+ * inputs is the same effect, and a read one gets its region merged in.
+ **/
+void setSideInputRegions(EffectInstance& effect,
+                         const std::vector<std::pair<int, RectD>>& regions,
+                         RoIMap* ret);
+
+/**
  * @brief The aperture map of effect's input inputNb at time, under p's fit and rotation: its red,
- * green and blue (or its one channel) over its whole region of definition at full scale, whatever
- * the render's. *map is null when the input has no image, or when cancelled() returned true between
- * two rows. eStatusFailed when the image is not float.
+ * green and blue (or its one channel) over its whole region of definition, reduced to the coarsest
+ * mipmap level whose longer side keeps BokehApertureMap::kSize pixels whatever the render's level
+ * renderLevel, and fetched at renderLevel when that is no coarser. *map is null when the input has
+ * no image, or when cancelled() returned true between two rows. eStatusFailed when the image is not
+ * float. cache, when given, keeps the last map.
  **/
 StatusEnum readApertureMap(EffectInstance& effect,
                            int inputNb,
                            double time,
                            ViewIdx view,
+                           unsigned int renderLevel,
                            const Optics::ApertureParams& p,
+                           SideInputReadCache<std::shared_ptr<const BokehApertureMap>>* cache,
                            std::shared_ptr<const BokehApertureMap>* map,
                            const std::function<bool()>& cancelled = std::function<bool()>()) WARN_UNUSED_RETURN;
 
 /**
  * @brief The front filter image of effect's input inputNb at time: the input's whole region of
- * definition at full scale, whatever the render's, as one transmission (the mean of its colour
+ * definition, read as readApertureMap() reads its map, as one transmission (the mean of its colour
  * channels, clamped to 0..1) per pixel of a BokehApertureMap::kSize square, its longer side fitted
  * and centred, clear outside the image. Sets filter's image, size and hash; leaves it without an
  * image when the input has none, or when cancelled() returned true between two rows. eStatusFailed when
- * the image is not float. *blocksAll is set when the image passes no light.
+ * the image is not float. *blocksAll is set when the image passes no light. cache, when given, keeps
+ * the last image.
  **/
 StatusEnum readFrontFilterImage(EffectInstance& effect,
                                 int inputNb,
                                 double time,
                                 ViewIdx view,
+                                unsigned int renderLevel,
+                                SideInputReadCache<FrontFilterImageRead>* cache,
                                 BokehFrontFilter* filter,
                                 bool* blocksAll,
                                 const std::function<bool()>& cancelled = std::function<bool()>()) WARN_UNUSED_RETURN;

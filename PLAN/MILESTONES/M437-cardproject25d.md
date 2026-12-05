@@ -70,7 +70,7 @@ Scouted 2026-11-14 on `origin/main`:
 
 ## Phase 437.1: Core node
 
-- [ ] M437.P1.T1 — Node skeleton, inputs and knobs
+- [x] M437.P1.T1 — Node skeleton, inputs and knobs
   - files: new `Engine/Nodes/Transform/CardProject25D.{h,cpp,reg.inc}`, `Engine/AppManager.cpp` (registration), CMake source list, `Tests/CardProject25D_Test.cpp`
   - approach:
     - Native effect with the five inputs and all knobs listed in `## Scope` In. Knob labels follow the script names.
@@ -80,7 +80,7 @@ Scouted 2026-11-14 on `origin/main`:
   - verify: gtest — the node instantiates with defaults; the knob script names and defaults match the `## Scope` list; an unresolved camera path gives the error naming it.
   - size: M
 
-- [ ] M437.P1.T2 — Projection homography maths
+- [x] M437.P1.T2 — Projection homography maths
   - files: new `Engine/Nodes/Transform/CardProjectMath.{h,cpp}`, `Tests/CardProject25D_Test.cpp`
   - approach:
     - From both cameras' `GfCamera` at their times (fit mode applied) and the card's world matrix, build H_proj (Source canonical → card-plane coordinates by ray–plane intersection) and H_render (card plane → render canonical).
@@ -89,7 +89,7 @@ Scouted 2026-11-14 on `origin/main`:
   - verify: gtest — identical cameras and a card filling the frustum give H = identity within 1e-9; a 10° render-camera pan gives the analytic rotation homography; a card behind the camera is flagged invalid.
   - size: M
 
-- [ ] M437.P1.T3 — CPU render with lens maps and frame hold
+- [x] M437.P1.T3 — CPU render with lens maps and frame hold
   - files: `Engine/Nodes/Transform/CardProject25D.cpp`, `Tests/CardProject25D_Test.cpp`
   - approach:
     - Per output pixel: Redistort-map inverse lookup → H⁻¹ → Undistort-map lookup → sample Source with the chosen filter.
@@ -100,7 +100,7 @@ Scouted 2026-11-14 on `origin/main`:
   - verify: gtest — a Grid source with identical cameras renders identical to the source (≤1e-4); with an STMap pair that cancels, identical; one map plus its numerical inverse matches the two-map result within 0.5 px; Hold Source with an animated source uses the held frame.
   - size: L
 
-- [ ] M437.P1.T4 — Motion blur
+- [x] M437.P1.T4 — Motion blur
   - files: `Engine/Nodes/Transform/CardProject25D.cpp`, `Tests/CardProject25D_Test.cpp`
   - approach: Transform's knob set and shutter sampling. Per sample, build H at the sample time and accumulate. Bypass `getTransform` concatenation when motion blur is on.
   - verify: gtest — a static setup with motion blur on equals off; a panning render camera with 0.5 shutter blurs a vertical edge to the analytic width within 1 px.
@@ -158,3 +158,4 @@ Scouted 2026-11-14 on `origin/main`:
 - 2026-11-14 — One Frame Hold knob set controls both modes: Frame Hold on/off, Projection Frame, Hold Source on/off (user, grill).
 - 2026-11-14 — Motion blur by shutter samples, off by default (user, grill).
 - 2026-11-14 — Member of F25 - Overlay Flow, so it builds on M433 - Overlay Point Maps without waiting for the Feature to land (user).
+- 2026-12-05 — Phase 437.1 done (3d910654cf). Gate m437-p1gate run 47511881044: every CardProject25D test passed; the one failure was EdgePolicyTest (no edge policy matrix row for the new node), fixed with phase 2. Defaults kept: Outside = Black (first listed option); the Rotation Order control is labelled 'Rotate Order' after its script name rotateOrder.

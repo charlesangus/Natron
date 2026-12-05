@@ -57,7 +57,7 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 
 ## Phase 542.3: Solving and output
 
-- [ ] M542.P3.T1 — Solving, Sparse Solve and Export Fields
+- [x] M542.P3.T1 — Solving, Sparse Solve and Export Fields
   - files: `Engine/Nodes/Pyro/PyroSolver.{h,cpp}`, `Tests/Native/PyroSolver_Test.cpp`, `Engine/Nodes/Pyro/docs/PyroSolver.md`
   - approach: Frames Before Solve warms up sources; Quantize To Max Substeps rounds substeps; Single V-Cycle maps to M541's mode; Reset Rule clears listed fields in newly occupied or deoccupied tiles; the export list picks which fields become output primitives. Node docs written fresh, naming no other application.
   - verify: `PyroSolver_Test`: exporting only `density` outputs one primitive; Reset Rule "Newly Occupied" zeroes listed fields in new tiles.
@@ -65,7 +65,7 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 
 ## Phase 542.4: Proof
 
-- [ ] M542.P4.T1 — GUI check: smoke plume
+- [x] M542.P4.T1 — GUI check: smoke plume
   - files: `Tests/gui/m542_pyro_smoke.py`
   - approach: `GeoPrimitive` sphere → `VDBFromPolygons` fog → `PyroSolver` → `GeoToUSD` → viewer; play 1–48, scrub back to 10, edit Buoyancy Scale and check the reset; repeat with Use GPU Off.
   - verify: the script passes under Xvfb; screenshots of frames 12, 24 and 48 sent with SendUserFile for the Feature's UAT.
@@ -82,3 +82,5 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 - 2026-12-05 — Phase 1 gate g1 green on ad72c924dd (full ctest, 1267/1267, PyroSolverTest and PyroStep pass).
 - 2026-12-05 — **Phase 2 defaults where the spec is silent (implementer; confirm at F35 UAT):** source entries apply in list order (Source Rank); default entries are density Maximum, temperature Maximum, vel Pull (Acceleration 1, Deceleration 0; strength 1 closes 1−1/e of the gap per 1/24 s); temperature is normalised (0 = Ambient Temp, 1 = Reference Temp, default 590 K); Terminal Velocity 0 means no limit and caps only the density-weighted gravity; wind pulls at rate 1/s and air outside the active tiles moves with the wind; source-created fields are output but not advected; Source Instances place copies at unused input points (P, orient, pivot), overlaps adding. Minimal GPU forces Limit Source Range on and caches each source frame once (animated entry knobs ignored). Code: 3379dbf662.
 - 2026-12-05 — Watch: a density-only input gets no lift and logs one "no volume named temperature" info message with the default entries; the P4 GUI smoke script needs a temperature source. GPU mode with wind or force volumes copies the field to the host each substep.
+- 2026-12-05 — Phase 2 gate g4 green (1273/1273) on 1728d68680. The PyroSourcing Pull failure was the test (strength 1 hits float resolution by substep 18), not the code. Use Vector Length applies to Maximum/Minimum only, never Pull.
+- 2026-12-05 — **Phase 3 choices (implementer; confirm at F35 UAT):** Export Fields Visualization (Smoke/Invisible) only changes the grid class (Invisible = "unknown" on scalars; vectors and staggered `vel` never touched); default export list is density (Smoke), temperature (Invisible), vel (Invisible), and source-created fields are not output unless listed; Newly Deoccupied needs no action since tiles leaving the bounds already drop to the background; quantised substeps may exceed the CFL count; editing an Export Fields knob restarts the sim like any knob (could be made hash-exempt since output is filtered after the cache). Minimal GPU Solve / Enable Sparse Solving are disabled, unsaved mirrors of Simulation Type. Code: 2e131eca3c.

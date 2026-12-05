@@ -25,7 +25,7 @@ A native **EdgeSmear** node, part of the edge-extend family (`PLAN/DECISIONS/202
 
 ## Phase 592.1: CPU
 
-- [ ] M592.P1.T1 — EdgeSmear node, UV push-pull and resample (CPU)
+- [x] M592.P1.T1 — EdgeSmear node, UV push-pull and resample (CPU)
   - files: `Engine/Nodes/Filter/EdgeSmear.{h,cpp,reg.inc}` (new), `Engine/Nodes/Filter/EdgePush.{h,cpp}` (factor the pyramid into a function over N weighted channels if T4 of M238 left it colour-only), `Engine/Nodes/Transform/STMap.{h,cpp}` (reuse the sampler), CMake, `Tests/Native/NativeEdgeSmear_Test.cpp` (new)
   - approach: kit weight, then the pyramid over (x, y) weighted by w, then sample the EdgePush colour fill at the normalised (x, y) with STMap's filter.
   - verify: solid pixels unchanged; a noise texture inside a disc keeps its variance in the smeared band within 10% (a colour push-pull loses it); nothing solid gives black; a tiled render equals a whole-frame render bit-exact.
@@ -33,12 +33,12 @@ A native **EdgeSmear** node, part of the edge-extend family (`PLAN/DECISIONS/202
 
 ## Phase 592.2: GPU and sign-off
 
-- [ ] M592.P2.T1 — EdgeSmear on the GPU
+- [x] M592.P2.T1 — EdgeSmear on the GPU
   - files: `Engine/Gpu/Kernels/edgesmear.{slang,cmake}` (new; imports `edgefillkit` and reuses `edgepush` entries), `Engine/Gpu/Kernels/stmap.slang` (sampler reuse), `Engine/Nodes/Filter/EdgeSmear.cpp`, `Tests/Native/NativeEdgeSmearGpu_Test.cpp` (new)
   - approach: run the pyramid on the coordinates, then one resample pass; resident, no CPU fallback; set gpuWeight.
   - verify: `ctest -R NativeEdgeSmearGpu` within 1e-4 relative on RADV for each filter.
   - size: L
-- [ ] M592.P2.T2 — Goldens, docs and GUI check
+- [x] M592.P2.T2 — Goldens, docs and GUI check
   - files: `Tests/Native/NativeGolden_Test.cpp`, `Tests/fixtures/native-golden/EdgeSmear/`, `Engine/Nodes/Filter/docs/EdgeSmear.md` (new), `Tests/gui/m592_edgesmear.py` (new)
   - approach: golden cases for a textured disc and erode (≤256 px crops); a doc naming every knob, with an "extend" search tag; GUI check at 1920x1080 with screenshots.
   - verify: `ctest -R NativeGolden`; the GUI check passes on the remote runner.

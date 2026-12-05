@@ -46,12 +46,12 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
 
 ## Phase 406.2: Interaction and wrangle
 
-- [ ] M406.P2.T1 — `PopInteract`
+- [x] M406.P2.T1 — `PopInteract`
   - files: `Engine/Nodes/Particles/PopInteract.{h,cpp,reg.inc}`, `Engine/Geo/GeoHashGrid.{h,cpp}`, `Tests/Native/PopInteract_Test.cpp`
   - approach: Per substep, build a uniform hash grid over `P` with cell = interaction radius (check whether `GeoPointTree` radius queries, `GeoPointTree.h:75`, can replace a new grid; if the hash grid stays, M409 mirrors it on the GPU); separation force (repulsion inside `pscale`-scaled radius) and optional attraction band, symmetric so momentum is conserved. Parallel over pages, gather-only (each particle sums its neighbours) for determinism.
   - verify: `PopInteract_Test`: two particles closer than the radius separate symmetrically; a 100k cloud's total momentum is conserved within float tolerance; results identical at 1 and 8 threads.
   - size: L
-- [ ] M406.P2.T2 — `PopWrangle` (thin `GeoWrangle` variant)
+- [x] M406.P2.T2 — `PopWrangle` (thin `GeoWrangle` variant)
   - files: `Engine/Nodes/Particles/PopWrangle.{h,cpp,reg.inc}`, `Engine/Nodes/Particles/docs/PopWrangle.md`, `Tests/Native/PopWrangle_Test.cpp`
   - approach: A thin `GeoWrangle` subclass or preset in the Particles menu: run-over fixed to points, the Second input available, and the snippet defaulting to a `v@force` line. No edit to `GeoKernelBinding.{h,cpp}`; `@TimeInc`, Time/Frame, `ch()` and Create Parameters are inherited. Docs written fresh. Bundled gtest constraints apply (`INSTANTIATE_TEST_CASE_P` only, no `GTEST_SKIP`).
   - verify: `PopWrangle_Test`: same result as a `GeoWrangle` carrying the same snippet (e.g. `v@force += {0,-9.8,0};` matches `PopForce` gravity); `@TimeInc` equals `loop.dt`/fps.
@@ -59,7 +59,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
 
 ## Phase 406.3: Proof
 
-- [ ] M406.P3.T1 — GUI check and docs
+- [x] M406.P3.T1 — GUI check and docs
   - files: `Tests/gui/m406_pop_forces.py`, `Engine/Nodes/Particles/docs/*.md`
   - approach: A fountain with gravity, wind, curl noise and interaction; check playback and that toggling each force changes the result. Docs written fresh for every node.
   - verify: the script passes under Xvfb; a frame-48 screenshot sent with SendUserFile for the Feature's UAT.
@@ -69,6 +69,8 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
 
 ## Decisions
 
+- 2026-12-05 — **PopInteract at 1M particles: 2655 ms per substep** on a 4-vCPU CI runner (cube side 6, radius 0.1, attraction radius 0.2, ~37 particles per cell; gate run on 4be1d95a2a), down from 21.7 s after the cell-ordered gather rewrite. No threshold.
+- 2026-12-05 — **PopSpeedLimit Scale Attribute is a 0–1 blend** toward the clamped velocity, so 0 turns the limit off for that particle (review round 1).
 - 2026-12-05 — **PopWrangle stays as a thin variant:** a Particles-menu `GeoWrangle` preset/subclass that runs over points, has the Second input and starts with a `v@force` snippet; no `GeoKernelBinding` changes. (user)
 - 2026-11-12 — **Core and field forces plus `PopInteract` (user, /cat-plan grill).**
 

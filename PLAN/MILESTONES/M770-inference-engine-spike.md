@@ -58,6 +58,6 @@ Measures whether ncnn can replace ONNX Runtime (ORT) for every E16 - AI Tools mo
   - files: release `ncnn-models-1` on `charlesangus/natron-models` (assets only); `tools/ai/convert-ncnn-models.py` (writes a manifest fragment)
   - approach: after the user's answer, upload every successfully converted `.ncnn.dtmodel` with `gh release upload`; have the script emit `ncnn-manifest-fragment.json` (id, package, files, url, sha256, size, licences copied from the source entry) that M772 - ncnn Inference Backend merges into the manifest. Commit the fragment beside the script.
   - verify: `curl -sIL` each uploaded URL returns 200; `sha256sum` of each downloaded asset equals the fragment's value.
-  - size: S
+  - size: M
 
 **Verification gate:** every manifest model has a conversion outcome and parity/timing numbers in the report; the user has answered the OpenVINO question (recorded under `## Decisions`); converted packages are downloadable from `natron-models` with sha256s matching the committed fragment. No app build is needed — the diff is tools only — but PR CI's lint must pass.

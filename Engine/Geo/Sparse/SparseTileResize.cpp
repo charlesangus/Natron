@@ -174,20 +174,20 @@ extrapolateVelocity(SparseTileField& field,
 {
     const SparseTileTopology& vt = field.velocityTopology();
     const std::vector<std::int32_t>& prev = field.velocityPreviousSlots();
-    const std::size_t slots = vt.tileCount();
-    const std::size_t total = slots * kSparseTileVoxels;
+    const std::size_t tileTotal = vt.tileCount();
+    const std::size_t total = tileTotal * kSparseTileVoxels;
     const double vs = field.velocityVoxelSize();
     const double band = s.blendwidth * effectivePadding(s);
     const double reach = band / vs;
     const int maxLayers = reach >= static_cast<double>(INT_MAX) ? INT_MAX : static_cast<int>(std::ceil(reach));
-    if (slots == 0 || maxLayers <= 0) {
+    if (tileTotal == 0 || maxLayers <= 0) {
         return 0;
     }
 
     std::vector<std::int32_t> dist(total, -1);
     bool anyKnown = false;
     bool anyNew = false;
-    for (std::size_t slot = 0; slot < slots; ++slot) {
+    for (std::size_t slot = 0; slot < tileTotal; ++slot) {
         if (prev[slot] >= 0) {
             anyKnown = true;
             std::fill(dist.begin() + static_cast<std::ptrdiff_t>(slot * kSparseTileVoxels), dist.begin() + static_cast<std::ptrdiff_t>((slot + 1) * kSparseTileVoxels), 0);
@@ -204,11 +204,11 @@ extrapolateVelocity(SparseTileField& field,
         ext[c].assign(field.velocityData(c), field.velocityData(c) + total);
     }
     std::vector<std::uint8_t> mark(total);
-    std::vector<std::size_t> reached(slots);
+    std::vector<std::size_t> reached(tileTotal);
 
     for (int layer = 1; layer <= maxLayers; ++layer) {
         std::fill(mark.begin(), mark.end(), 0);
-        geoParallelFor(slots, [&](std::size_t slot) {
+        geoParallelFor(tileTotal, [&](std::size_t slot) {
             if (prev[slot] >= 0) {
                 return;
             }
@@ -249,7 +249,7 @@ extrapolateVelocity(SparseTileField& field,
                 }
             } }, kMinParallelSlots);
 
-        geoParallelFor(slots, [&](std::size_t slot) {
+        geoParallelFor(tileTotal, [&](std::size_t slot) {
             std::size_t count = 0;
             for (std::size_t v = slot * kSparseTileVoxels; v < (slot + 1) * kSparseTileVoxels; ++v) {
                 if (mark[v]) {
@@ -312,8 +312,8 @@ sparseTileResizeActiveSet(const SparseTileField& field,
     }
 
     const double vox = field.voxelSize();
-    const std::size_t slots = field.tileCount();
-    std::vector<SlotSeed> seeds(slots);
+    const std::size_t tileTotal = field.tileCount();
+    std::vector<SlotSeed> seeds(tileTotal);
 
     field.forEachTile([&](std::int32_t slot) {
         SlotSeed& seed = seeds[static_cast<std::size_t>(slot)];
@@ -373,8 +373,8 @@ sparseTileResizeActiveSet(const SparseTileField& field,
         }
     });
 
-    std::vector<std::vector<SparseTileCoord>> perSlot(slots);
-    geoParallelFor(slots, [&](std::size_t slot) {
+    std::vector<std::vector<SparseTileCoord>> perSlot(tileTotal);
+    geoParallelFor(tileTotal, [&](std::size_t slot) {
         const SlotSeed& seed = seeds[slot];
         const SparseTileCoord tc = field.topology().coordOf(static_cast<std::int32_t>(slot));
         std::vector<SparseTileCoord>& mine = perSlot[slot];

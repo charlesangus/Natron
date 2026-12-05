@@ -326,10 +326,10 @@ TEST(SparseTileField, ResultsAreIdenticalAtOneAndEightThreads)
         coords.erase(coords.begin() + 80);
         field.setActiveTiles(coords);
 
-        const std::vector<SparseTileCoord>& slots = field.topology().coords();
+        const std::vector<SparseTileCoord>& tileCoords = field.topology().coords();
         float* src = field.scalarData(source);
         field.forEachTile([&](std::int32_t slot) {
-            const SparseTileCoord c = slots[static_cast<std::size_t>(slot)];
+            const SparseTileCoord c = tileCoords[static_cast<std::size_t>(slot)];
             for (int v = 0; v < kSparseTileVoxels; ++v) {
                 const int x = v >> 6, y = (v >> 3) & 7, z = v & 7;
                 src[static_cast<std::size_t>(slot) * kSparseTileVoxels + v] = static_cast<float>(hashNoise(c.x * 8 + x, c.y * 8 + y, c.z * 8 + z) & 0xffff) / 65535.f;
@@ -337,7 +337,7 @@ TEST(SparseTileField, ResultsAreIdenticalAtOneAndEightThreads)
         });
         float* dst = field.scalarData(out);
         field.forEachTile([&](std::int32_t slot) {
-            const SparseTileCoord c = slots[static_cast<std::size_t>(slot)];
+            const SparseTileCoord c = tileCoords[static_cast<std::size_t>(slot)];
             for (int v = 0; v < kSparseTileVoxels; ++v) {
                 const int x = v >> 6, y = (v >> 3) & 7, z = v & 7;
                 const SparseTileVec3d p { c.x * 8 + x + 1.3, c.y * 8 + y - 2.6, c.z * 8 + z + 0.45 };

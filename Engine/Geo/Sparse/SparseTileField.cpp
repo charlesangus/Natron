@@ -563,17 +563,17 @@ SparseTileField::sampleLattice(const SparseTileTopology& topology,
     for (int a = 0; a < 3; ++a) {
         spill[a] = (base[a] & kTileMask) + taps > kSparseTileDim;
     }
-    std::int32_t slots[2][2][2];
+    std::int32_t cornerSlots[2][2][2];
     const std::int32_t baseSlot = topology.slotOf(baseTile);
     for (int dx = 0; dx < 2; ++dx) {
         for (int dy = 0; dy < 2; ++dy) {
             for (int dz = 0; dz < 2; ++dz) {
                 if ((dx && !spill[0]) || (dy && !spill[1]) || (dz && !spill[2])) {
-                    slots[dx][dy][dz] = -1;
+                    cornerSlots[dx][dy][dz] = -1;
                 } else if (baseSlot >= 0) {
-                    slots[dx][dy][dz] = topology.neighbour(baseSlot, dx, dy, dz);
+                    cornerSlots[dx][dy][dz] = topology.neighbour(baseSlot, dx, dy, dz);
                 } else {
-                    slots[dx][dy][dz] = topology.slotOf({ baseTile.x + dx, baseTile.y + dy, baseTile.z + dz });
+                    cornerSlots[dx][dy][dz] = topology.slotOf({ baseTile.x + dx, baseTile.y + dy, baseTile.z + dz });
                 }
             }
         }
@@ -589,7 +589,7 @@ SparseTileField::sampleLattice(const SparseTileTopology& topology,
             for (int z = 0; z < taps; ++z) {
                 const int k = base[2] + z;
                 const int dk = (k >> kSparseTileLog2) - baseTile.z;
-                const std::int32_t slot = slots[di][dj][dk];
+                const std::int32_t slot = cornerSlots[di][dj][dk];
                 if (slot < 0) {
                     v[x][y][z] = background;
                 } else {

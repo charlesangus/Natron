@@ -65,4 +65,10 @@ Render MaterialX materials in MoonRay, in `USDRender` and the progressive viewer
   - verify: the script passes under Xvfb at 1920x1080; one screenshot of the viewer is sent to the user; the doc's unsupported list matches `moonray-unsupported.json`.
   - size: M
 
+- [ ] M442.P2.T3 — Measure hdMtlx's per-material standard-library copy
+  - files: `Tests/Scene/` (a benchmark-style test or `tools/bench/` script beside the MaterialX tests), `Engine/Nodes/Scene/` MaterialX translation code (where `HdMtlxCreateMtlxDocumentFromHdMaterialNetworkInterface` is called)
+  - approach: From M440 - MaterialX Translation Core's review (PR #516, finding 5): hdMtlx may deep-copy the whole MaterialX standard library into a new document for every material terminal it converts. With this backend registered, time translation on a generated scene with thousands of materials, cold sync and a single-parameter edit. If the copy dominates, build each per-material document against one shared library with `setDataLibrary` instead. Record the numbers in `## Decisions` either way.
+  - verify: the measurement is recorded; if the shared library was adopted, the same scene's cold sync is measurably faster and `MtlxMoonRayBackend_Test` / `MtlxParityMoonRay_Test` still pass.
+  - size: M
+
 **Verification gate:** release gate green per `.local/build-mode`; `USDRenderMoonRayMtlx_Test`, `MtlxMoonRayBackend_Test`, `MtlxParityMoonRay_Test` and `MtlxCoverage_Test` pass; `scene_mtlx_moonray.py` passes under Xvfb. The user's sign-off on references, screenshots and the unsupported list is collected at the UAT of F26 - MaterialX Rendering.

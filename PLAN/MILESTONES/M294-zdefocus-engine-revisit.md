@@ -16,6 +16,10 @@ Deps: M291 - Defocus Reference Harness (results), M292 - Traced Lens Bokeh, M293
 
 Blocked on: nothing; M291 - Defocus Reference Harness settled the direction on 2026-11-22 (user): keep layers, port fill + edge split, prototype on the CPU and re-run the harness first; reframed eclipsedBokeh; acceptance better in four scenes, no worse on grazingFloor and sharpFgBlurBg.
 
+Inputs found during M475 - Aperture Maps And Front Filter (natron-executor-6, 2026-12-04), to measure and decide while elaborating:
+- **Kernel quantisation drops asymmetric tails.** `BokehKernel::quantised` (kTextureLevels = 32) rounds traced and textured kernel weights to multiples of peak/32 and drops tails below about peak/64 (for 3–17× fewer runs). On asymmetric kernels (Pupil Phase, coma, cat-eye) only part of the true centroid shift survives, against the rule that traced bokeh keeps its accurate character. Candidates: error-diffused quantisation, more levels for traced kernels, or a separate low-weight tail pass.
+- **The gather does not conserve light for asymmetric kernels.** A lone highlight on black totals 1.973 without and 1.865 with a Pupil Phase ramp (−5.5%), with the centre-cell kernel weight exactly 1 in both; on a constant-alpha background the same phase reads +2.5%, and even the plain highlight loses ~1.3%. Decide whether the depth/coverage-normalised gather should conserve energy (scatter-equivalent normalisation).
+
 Acceptance sketch:
 - The harness's edge-band RMSE and halo/hole energy improve on today's ZDefocus for every fixture scene, at the chosen quality settings.
 - Eclipsed bokeh: in M291's eclipsedBokeh scene, background discs are cut along the defocused foreground's edge as in the truth, not blended through it (user, 2026-11-16, Higx Optics parity).

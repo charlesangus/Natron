@@ -807,6 +807,23 @@ future core work has solid ground to build on.
 | M744 | AttribInterpolate And PointsFromVolume | todo | M742, M743 |  | E9 | F48 | | [M744-attribinterpolate-and-pointsfromvolume.md](PLAN/MILESTONES/M744-attribinterpolate-and-pointsfromvolume.md) |
 | M745 | GeoScatterAlign | todo | M742 |  | E9 | F48 | | [M745-geoscatteralign.md](PLAN/MILESTONES/M745-geoscatteralign.md) |
 | M748 | USDRender Progressive Viewer | todo | - |  | E9 |  | | [M748-usdrender-progressive-viewer.md](PLAN/MILESTONES/M748-usdrender-progressive-viewer.md) |
+| M749 | USDRender Settings Freshness | todo | - |  | E9 |  | | [M749-usdrender-settings-freshness.md](PLAN/MILESTONES/M749-usdrender-settings-freshness.md) |
+| M750 | USDRender Settings Without A Camera | todo | - |  | E9 |  | | [M750-usdrender-settings-without-a-camera.md](PLAN/MILESTONES/M750-usdrender-settings-without-a-camera.md) |
+| M751 | Traced Lens Off-Axis And Virtual Focus | todo | M473, M476 |  | E24 | F13 | | [M751-traced-lens-off-axis-and-virtual-focus.md](PLAN/MILESTONES/M751-traced-lens-off-axis-and-virtual-focus.md) |
+| M752 | Finish App-Names Docs Sweep | todo | - |  | E3 |  | | [M752-finish-app-names-docs-sweep.md](PLAN/MILESTONES/M752-finish-app-names-docs-sweep.md) |
+| M753 | Time Nodes On Geometry | todo | M726 |  | E9 |  | | [M753-time-nodes-on-geometry.md](PLAN/MILESTONES/M753-time-nodes-on-geometry.md) |
+| M754 | Time Nodes On USD Scenes | todo | M726, M753 |  | E9 |  | | [M754-time-nodes-on-usd-scenes.md](PLAN/MILESTONES/M754-time-nodes-on-usd-scenes.md) |
+| M755 | hdMoonray Image Counter | todo | M725 |  | E9 |  | | [M755-hdmoonray-image-counter.md](PLAN/MILESTONES/M755-hdmoonray-image-counter.md) |
+| M756 | EdgePush GPU Edge Mask | todo | M238 |  | E3 | F39 | | [M756-edgepush-gpu-edge-mask.md](PLAN/MILESTONES/M756-edgepush-gpu-edge-mask.md) |
+| M757 | ONNX Runtime Live Source | todo | - |  | E2 |  | | [M757-onnx-runtime-live-source.md](PLAN/MILESTONES/M757-onnx-runtime-live-source.md) |
+| M758 | Skip-Latest Abort-Everything Fix | todo | M712 |  | E14 |  | | [M758-skip-latest-abort-everything-fix.md](PLAN/MILESTONES/M758-skip-latest-abort-everything-fix.md) |
+| M759 | RawDemosaic Zoomed-Out Mask Note | todo | - |  | E17 |  | | [M759-rawdemosaic-zoomed-out-mask-note.md](PLAN/MILESTONES/M759-rawdemosaic-zoomed-out-mask-note.md) |
+| M760 | Utility Renderer Volumes | todo | - |  | E19 |  | | [M760-utility-renderer-volumes.md](PLAN/MILESTONES/M760-utility-renderer-volumes.md) |
+| M761 | USDWrite String Texture Export | todo | M355 |  | E9 |  | | [M761-usdwrite-string-texture-export.md](PLAN/MILESTONES/M761-usdwrite-string-texture-export.md) |
+| M762 | Storm Volume Stripes | todo | - |  | E9 |  | | [M762-storm-volume-stripes.md](PLAN/MILESTONES/M762-storm-volume-stripes.md) |
+| M763 | MoonRay Shading Errors Reach Warning | todo | M729 |  | E14 |  | | [M763-moonray-shading-errors-reach-warning.md](PLAN/MILESTONES/M763-moonray-shading-errors-reach-warning.md) |
+| M764 | Gate Timing Flakes | todo | - |  | E14 |  | | [M764-gate-timing-flakes.md](PLAN/MILESTONES/M764-gate-timing-flakes.md) |
+| M765 | Warp Chain Abort Latency | todo | - |  | E14 |  | | [M765-warp-chain-abort-latency.md](PLAN/MILESTONES/M765-warp-chain-abort-latency.md) |
 
 # Epics
 

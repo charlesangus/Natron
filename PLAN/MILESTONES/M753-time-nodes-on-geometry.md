@@ -1,0 +1,79 @@
+# M753 - Time Nodes On Geometry
+
+TimeWarp and Retime accept geometry (VDB volumes included), not only images. M726 - Polymorphic FrameHold
+And TimeOffset made the two pure route nodes polymorphic through `TimeRouteNode` and left the
+sampling time nodes for a follow-up; this is it (user decision 2026-12-03 during F21 - Geometry Operators
+UAT, "hybrid time nodes"; inbox 2026-12-03T14:00 from bosley-executor-2, refs M726). A single-sample
+result (Nearest, Fractional, or Blend/Box landing on a whole frame) routes the geometry to the input at
+that time, as FrameHold and TimeOffset do. Blend and Box build a geometry frame blend: P and the other
+numeric attributes are interpolated between the input frames when their topology matches, and the
+result falls back to Nearest when it changes. Velocity is rescaled by the node's speed at that frame.
+`TimeSampledEffect` (`Engine/Nodes/Time/TimeSampledEffect.h` ~84-140) is image-only and its `route`,
+`getFramesNeeded`, `isOpIdentity` and render entry points are `FINAL` today. Epic E9.
+
+## Scope
+
+**In:**
+- `TimeSampledEffect` nodes TimeWarp and Retime declare a polymorphic Source and output (images, deep, raw data, geometry incl. VDB), and refuse a USD scene with the same behaviour and message pattern as `TimeRouteNode` (connection refused, an edge that comes to carry a scene puts the node in error, `renderScene` fails, wiring the output into a scene input is refused).
+- Single-sample results route every kind through the existing identity-at-time hop (`EffectInstanceRenderGeometry.cpp` ~355-403 for geometry; the deep path as M726 verified).
+- Geometry frame blend for `Sample::eBlend` (Blend between two whole frames; Box over the shutter's whole frames, up to `kMaxBoxSpan`): weighted mean of point P and every numeric float attribute on every class (point, vertex, primitive, detail) when every frame's topology and attribute set match; integer and string attributes, groups and topology from the frame with the largest weight; normals and `orient`-style unit attributes renormalised after the mean.
+- Fallback to Nearest (the frame with the largest weight, earlier on a tie) when topology, point count or attribute layout differ between the frames, or when any frame holds a volume primitive.
+- Velocity rescale: a point (or vertex) `v` attribute is multiplied by the node's signed speed at the output frame (Retime: its speed; TimeWarp: the slope of Lookup), in single-sample and blended results alike. At speed 1 a single-sample result stays a pure route.
+- Docs for TimeWarp and Retime (`Engine/Nodes/Time/docs/TimeWarp.md`, `Retime.md`) and their node descriptions: what each filter does on geometry.
+
+**Out:**
+- USD scene inputs: M754 - Time Nodes On USD Scenes (until then they are refused, as M726 does).
+- TimeBlur on geometry: averaging positions over a shutter gives a mean pose, not motion blur; geometry motion blur comes from velocity or USD time samples in the renderer (planner call, see Decisions). TimeBlur stays image/deep-only.
+- Voxel-wise blending of VDB grids between frames: volumes route with Nearest in Blend/Box (see Decisions).
+- Blending deep images between frames: deep routes single samples; Blend/Box on deep fall back to Nearest (see Decisions).
+- Topology-changing interpolation (point matching by id across frames).
+
+**Edge cases:**
+- Fractional filter: the input is cooked at a fractional frame, so every output frame of a slow retime cooks a distinct sub-frame upstream (no cache sharing). Documented in the node docs; Blend cooks only whole frames, which upstream caches share across output frames.
+- Box over many frames: each frame's detail is evaluated, accumulated into the running sum and released before the next, so memory stays at about two details; cancel is checked between frames and every few thousand points so renders cancel fast.
+- Retime "Black" outside the range and TimeWarp landing outside the source: an empty detail, as `Route::black()` gives today.
+- Reverse / negative TimeWarp slope: speed is negative, so `v` flips sign. A held section (slope 0): `v` becomes 0.
+- A frame whose detail fails to evaluate: the node fails with that frame's error (no silent fallback).
+- Attribute present on one frame only: layout mismatch → Nearest.
+- Disconnected Source: black for images, empty detail for geometry, as today.
+
+**Assumptions:**
+- `GeoDetail::topology()` exposes enough to compare two details' topologies cheaply (vertex→point and primitive→vertex tables, primitive types); if no equality helper exists, P2.T1 adds one beside `GeoTopology`.
+- The geometry evaluator already evaluates every input at every time `getFramesNeeded()` lists before `renderGeometry()` runs (`EffectInstance.h` ~2010-2027), so `TimeSampledEffect::getFramesNeeded` (~208) already drives the blend's pulls.
+
+## Decisions
+
+- 2026-12-03 — Hybrid time nodes (user, F21 UAT): TimeWarp/Retime on geometry interpolate matching topology and fall back to Nearest otherwise; USD time remapping is a separate Feature (M754).
+- 2026-12-04 — TimeBlur excluded (planner; "other TimeSampledEffect nodes where sensible" in the request): its only job is a shutter average, which on geometry is a mean pose; planner to confirm with the user.
+- 2026-12-04 — VDB and deep take Nearest under Blend/Box (planner): the request asks for P and attribute interpolation; voxel blending (VDBCombine-style) and deep sample blending are larger, separate features. Raise as follow-ups if the user wants them.
+- 2026-12-04 — Speed-1 single samples stay pure routes (planner): rescaling `v` needs a copy-on-write render; at speed 1 it would cost a copy for nothing.
+
+## Phase 753.1: Polymorphic routing and velocity
+
+- [ ] M753.P1.T1 — TimeWarp and Retime take every kind and refuse scenes
+  - files: `Engine/Nodes/Time/TimeSampledEffect.h` (~84-140), `Engine/Nodes/Time/TimeSampledEffect.cpp` (`route` ~191-205, `getFramesNeeded` ~208, `isOpIdentity` ~273, `renderOp` ~282), `Engine/Nodes/Time/TimeRouteNode.h` (move the scene refusal ~65-120 into a reusable helper both use), `Engine/Nodes/Time/Retime.h` (`kRetimeInputs` ~64, `kRetimeNodeSpec` ~68), `Engine/Nodes/Time/TimeWarp.h` (`kTimeWarpInputs` ~43 and its NodeSpec), `Engine/Nodes/README.md` (polymorphic section), `Tests/TimeRouteKinds_Test.cpp`
+  - approach: give TimeWarp and Retime `kTimeRouteInputs`-style polymorphic Source and `outputKind = eDataKindPolymorphic` (TimeBlur keeps its image Source). Factor `TimeRouteNode`'s `route` scene check, `canRefuseInputKinds`, `inputRefusesDataKind`, `renderScene` and `sceneRefusal` into a small mixin or free helpers so `TimeSampledEffect` gets identical behaviour without duplicating text. In `route()`, a Source that `producesSceneData()` returns `Route::none()`. For a non-image Source whose sample is `eBlend`, temporarily answer the Nearest route (P2.T1 replaces it for geometry; deep and volumes keep it). Image behaviour is unchanged bit for bit.
+  - verify: new tests in `Tests/TimeRouteKinds_Test.cpp` (reuse its GeoFileCache fixture ~120-135): `RetimeNearestRoutesGeometry` (speed 0.5, Nearest: output at frame t equals the source at round(t·0.5) by content hash), `TimeWarpRoutesGeometryAtTheLookup`, `RetimeRoutesDeep`, `ARetimeRefusesAScene` and `ATimeWarpRefusesAScene` (mirroring `ASceneIsRefused` ~385 and `EvaluatingASceneThroughATimeNodeFailsWithTheMessage` ~513); `NativeRetime*`, `NativeRetimeGpu*`, `NativeTimeWarp*`, `NativeTimeBlur*` unchanged.
+  - size: M
+
+- [ ] M753.P1.T2 — Rescale velocity by the node's speed
+  - files: `Engine/Nodes/Time/TimeSampledEffect.h/.cpp` (new virtual `double speed(double time, ViewIdx view) const`, default 1; a `renderGeometry` override), `Engine/Nodes/Time/Retime.cpp` (speed from `kRetimeParamSpeed` or the in/out mapping, signed by Reverse), `Engine/Nodes/Time/TimeWarp.cpp` (slope of `kTimeWarpParamLookup` ~67-78 at the frame, central difference over ±0.5 frame or the curve derivative if the knob exposes one), `Tests/TimeRouteKinds_Test.cpp`
+  - approach: when the Source is geometry, the sample is single, the detail has a `v` attribute (point or vertex; see `Engine/Geo/GeoVDBConvert.cpp` ~1229 and `GeoCopyToPoints.cpp` ~1098 for the name and layout) and speed ≠ 1, make `isOpIdentity` say no for geometry and render through `NativeEffectBase::renderGeometryFromInput` at the sampled time, scaling `v` in the builder (only `v`'s pages detach). Otherwise keep the pure route. Do not touch image or deep paths.
+  - verify: `RetimeScalesVelocityBySpeed` (speed 2 doubles `v`, P unchanged; Reverse flips its sign), `TimeWarpHoldZeroesVelocity` (flat Lookup → `v` = 0), `SpeedOneKeepsTheRoute` (content hash of the output equals the input's).
+  - size: M
+
+## Phase 753.2: Geometry frame blend
+
+- [ ] M753.P2.T1 — Blend geometry between frames when topology matches
+  - files: `Engine/Nodes/Time/TimeSampledEffect.cpp` (`renderGeometry` for `Sample::eBlend`), new `Engine/Nodes/Time/GeoTimeBlend.h/.cpp` (the blend itself, unit-testable without a node), `Engine/Geo/GeoTopology.h` (an equality helper if none exists), `Engine/GeoDetail.h` (~146-213, read-only use), `Tests/GeoTimeBlend_Test.cpp` (new, registered in `Tests/CMakeLists.txt`), `Tests/TimeRouteKinds_Test.cpp`
+  - approach: for each `times[i]` / `weights[i]`, take the input's detail at that time (already evaluated, see Assumptions). If every detail matches the first in topology, point/vertex/primitive counts and attribute layout (names, classes, storage, tuple size) and none holds a volume primitive, build the output from the largest-weight frame with `GeoDetailBuilder` and replace each float attribute (P included) by the weighted mean, accumulated one frame at a time; renormalise attributes whose type info says normal or unit quaternion; leave integer/string attributes and groups as the largest-weight frame has them; then apply P1.T2's velocity scale. Otherwise return the largest-weight frame (Nearest fallback). Check cancellation between frames and inside the per-attribute loops (chunked). Record nothing in a cache beyond what the geometry cache already keys by node hash and time.
+  - verify: `GeoTimeBlend_Test.cpp`: two frames of a moving box at weights (0.25, 0.75) give P at the lerp to 1e-6 and a float point attribute likewise; normals stay unit; an int attribute comes from the heavier frame; a changed point count, a changed primitive type and an attribute present in one frame only each return the heavier frame unchanged (content hash); a detail with a VDB volume returns the heavier frame; a 31-frame Box over a translating point gives the mean position; a cancel flagged mid-blend returns within 100 ms. In `TimeRouteKinds_Test.cpp`: `RetimeBlendInterpolatesGeometry` (speed 0.5, Blend, frame 3 → halfway between source frames 1 and 2) and `RetimeBlendFallsBackWhenTopologyChanges`.
+  - size: L
+
+- [ ] M753.P2.T2 — Document geometry behaviour of TimeWarp and Retime
+  - files: `Engine/Nodes/Time/docs/TimeWarp.md`, `Engine/Nodes/Time/docs/Retime.md`, the `description` strings in `Engine/Nodes/Time/Retime.h` (~68-80) and `Engine/Nodes/Time/TimeWarp.h`, the Filter knob tooltip in `TimeSampledEffect.cpp` `createFilterKnobs` (~139)
+  - approach: add a short "Geometry, VDB and deep" section to each page: what Nearest/Fractional/Blend/Box do per kind, the topology fallback, the velocity rescale, the sub-frame cooking cost of Fractional, and that USD scenes are refused. Add "Works on images, deep images, geometry and raw data." to the descriptions, as FrameHold's says. No other application names; no port-audit tables.
+  - verify: `git grep -n -i -E "geometry" Engine/Nodes/Time/docs/TimeWarp.md Engine/Nodes/Time/docs/Retime.md` shows the new sections; the docs build/registration test that checks node docs (if any, `git grep -l "docs/" Tests`) passes.
+  - size: M
+
+**Verification gate:** build + ctest `TimeRouteKinds*`, `GeoTimeBlend*`, `NativeRetime*`, `NativeRetimeGpu*`, `NativeTimeWarp*`, `NativeTimeBlur*`, `GeoTrailGraph*` pass; PR CI green; a UAT AppImage with its steps `.md` (TimeWarp and Retime on an animated GeoFile and on a VDB, Blend on matching and changing topology, a USD input refused) accepted by the user.

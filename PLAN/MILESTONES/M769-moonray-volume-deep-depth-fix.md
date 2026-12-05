@@ -36,3 +36,5 @@ MoonRay volume deep segments come out too long on slanted pixels. The fork's `De
   - size: M
 
 **Verification gate:** on the published image, the fog probe and `variants.sh` pass as in M769.P1.T1, and `ctest -R MoonRay` is green.
+
+- 2026-12-05 — **Also in scope: false hard-surface blocking of volume rays (found in M258's gate).** In the `openexr2.0` deep format the sampler isn't the 8x8 grid, so rays' subpixel mask bits (`DeepBuffer.cc` ~198, ~457) collide; a ray that missed a presence surface can be treated as blocked by it (`isBlockedByHardSurface`, `DeepBuffer.h` ~249-267) and leaves the volume average. M258 made colour skip the same rays as alpha (moonray 814bd8e), so the result is consistent but averages fewer rays at presence edges. Fix: record per ray whether it actually hit the surface (or non-colliding masks), without changing hard-surface output.

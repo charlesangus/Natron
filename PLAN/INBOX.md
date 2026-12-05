@@ -1,5 +1,11 @@
 ## Pending
 
+### 2026-12-04T22:00:00Z — change-request — Tablet pen Ctrl+press sets the 3D clone source
+- refs: F11
+- from: natron-executor-3 (F11 - Texture Painting UAT round 3)
+
+Ctrl+click now sets the clone/reveal source for USDTexturePaint and GeoTexturePaint in the 3D viewer, but only on the mouse path (`SceneViewport::mousePressEvent` offers an exact Ctrl+left press to `USDTexturePaintInteract::setCloneSource` before tumble). The `TabletPress` path is unchanged, so with a pen Ctrl+press still tumbles and there is no way to set the clone source from a tablet. Route Ctrl+pen-press through the same clone-source arbitration (Clone or Reveal tool selected, no stroke open; otherwise navigation as now), and cover it in a GUI check using the `natronScenePaintCloneSource` property. Small, E9.
+
 ### 2026-12-03T23:30:00Z — change-request
 - refs: none
 - Flaky test on main (priority, affects every gate): `USDRenderRendererTest.SceneDefaultFallsBackToNatronUtilityThenStorm` (Tests/Scene/USDRender_Test.cpp ~:1502, added by M285 - Utility Renderer AOVs, PR #513) fails under parallel ctest load — with Natron Utility forced unavailable it still reads `HdNatronUtilityRendererPlugin` — and passes on the serial rerun (seen in M286's gate run 47212644685). Likely the forced-unavailable flag (`RenderDelegates::setUtilityUnavailableForFallback`) races the node's cached settings summary or a settings-worker read, so the resolved renderer is read before/after the toggle lands. Fix the test to settle the settings worker after toggling (or read the fallback directly), and check the production path re-resolves when availability changes. Found by natron-executor-5.

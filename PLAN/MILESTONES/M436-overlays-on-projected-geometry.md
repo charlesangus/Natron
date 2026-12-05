@@ -121,3 +121,4 @@ Scouted 2026-11-14 on `origin/main`:
 - 2026-11-14 — Occluded parts are drawn dimmed, not hidden (user, grill): handles are never lost entirely.
 - 2026-11-14 — Editable in both views (user, grill), the same rule as M432 - Overlays Off The Render Path.
 - 2026-12-05 — Phase 436.1 done: 8ed7d4a875 + test fix 92500a4d5e (bindings report the material composed under the card). Gate m436-p1gate run 47508610683: 1259/1260, the only failure was that test's expected material path; re-gated with phase 2.
+- 2026-12-05 — Phase 436.2 written (ffd21d8fb3). Decisions (PM): the render leg's occlusion BVH covers every mesh in the render's stage, so other geometry in front hides the overlay as it hides the image in the render; the render camera's near/far clip does not hide overlay vertices for now. Not handled: UDIM tiles past 0, Geometry projection space (unmappable).

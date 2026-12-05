@@ -32,6 +32,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -1173,6 +1174,8 @@ expectNodeMatches(gpu::GpuRuntime& runtime,
             PopForceCommonParams common;
             common.group = group;
             common.scaleAttribute = scale;
+            // A driver crash in the submit ends the process before gtest names the failing body.
+            std::fprintf(stderr, "%s group '%s' scale '%s'\n", what.c_str(), group, scale);
             expectBodyMatches(
                 runtime, source, [&](GeoDetailBuilder& b, std::string* e) { return cpu(b, common, e); },
                 [&](ParticleGpuState& st, gpu::GpuRecordContext& x, std::string* e) { return gpu(st, x, common, e); }, {},

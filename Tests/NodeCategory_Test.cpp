@@ -245,6 +245,10 @@ TEST(NodeCategoryDomain, SplitGroupingResolvesDomainCategories)
     grouping.push_back(PLUGIN_GROUP_DEEP);
     ASSERT_TRUE(Node::domainCategoryFromGrouping(grouping, &category));
     EXPECT_EQ(eNodeCategoryDeep, category);
+
+    grouping.push_back("Color");
+    ASSERT_TRUE(Node::domainCategoryFromGrouping(grouping, &category));
+    EXPECT_EQ(eNodeCategoryDeep, category);
 }
 
 TEST(NodeCategoryDomain, GeometryGroupingIsNative3D)
@@ -255,6 +259,16 @@ TEST(NodeCategoryDomain, GeometryGroupingIsNative3D)
     grouping.push_back(PLUGIN_GROUP_GEOMETRY);
     ASSERT_TRUE(Node::domainCategoryFromGrouping(grouping, &category));
     EXPECT_EQ(eNodeCategoryNative3D, category);
+}
+
+TEST(NodeCategoryDomain, VDBGroupingIsVDB)
+{
+    NodeCategoryEnum category = eNodeCategoryOther;
+    std::list<std::string> grouping;
+
+    grouping.push_back(PLUGIN_GROUP_VDB);
+    ASSERT_TRUE(Node::domainCategoryFromGrouping(grouping, &category));
+    EXPECT_EQ(eNodeCategoryVDB, category);
 }
 
 TEST(NodeCategoryDomain, NonDomainGroupingIsNotADomainCategory)

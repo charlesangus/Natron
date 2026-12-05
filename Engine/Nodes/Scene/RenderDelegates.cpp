@@ -25,6 +25,7 @@
 
 #include "RenderDelegates.h"
 
+#include <atomic>
 #include <functional>
 #include <mutex>
 
@@ -163,6 +164,28 @@ find(const std::string& id,
     }
 
     return false;
+}
+
+namespace {
+    std::atomic<bool> gUtilityUnavailableForFallback(false);
+} // namespace
+
+void
+setUtilityUnavailableForFallback(bool unavailable)
+{
+    gUtilityUnavailableForFallback = unavailable;
+}
+
+std::string
+sceneDefaultFallback()
+{
+    Delegate utility;
+
+    if (!gUtilityUnavailableForFallback && find(kRenderDelegateUtilityId, &utility) && utility.available) {
+        return kRenderDelegateUtilityId;
+    }
+
+    return kRenderDelegateStormId;
 }
 
 std::string

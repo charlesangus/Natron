@@ -25,6 +25,8 @@
 
 #include "GeoCameraProjection.h"
 
+#include <functional>
+
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneProjectionCameras.h"
@@ -34,6 +36,77 @@
 NATRON_NAMESPACE_ENTER
 
 namespace GeoCameraProjection {
+namespace {
+    typedef std::function<bool(const PXR_NS::UsdStageRefPtr& stage,
+                               const PXR_NS::SdfPath& path,
+                               PXR_NS::UsdTimeCode time,
+                               HydraRender::FitModeEnum fit)>
+        CameraBody;
+
+    bool
+    withCamera(const ScenePayload& scene,
+               const std::string& cameraPath,
+               double frame,
+               double framesPerSecond,
+               int fitMode,
+               std::string* usedPath,
+               std::string* errorMessage,
+               const SceneLoadSetPtr& loadSet,
+               const CameraBody& body)
+    {
+        if (scene.isEmpty()) {
+            *errorMessage = "The camera input holds no scene.";
+
+            return false;
+        }
+        const SceneLoadSetPtr cameraLoadSet = cameraPath.empty() ? loadSet : SceneLoadSet::withPaths(loadSet, std::vector<std::string>(1, cameraPath));
+        SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(scene, cameraLoadSet, errorMessage);
+        const PXR_NS::UsdStageRefPtr stage = lease.getStage();
+        if (!stage) {
+            if (errorMessage->empty()) {
+                *errorMessage = "USD could not compose the camera scene.";
+            }
+
+            return false;
+        }
+        std::string path = cameraPath;
+        if (path.empty()) {
+            const std::vector<PXR_NS::SdfPath> cameras = HydraRender::cameraPaths(stage);
+            if (cameras.empty()) {
+                *errorMessage = "The camera input has no camera to project through.";
+
+                return false;
+            }
+            path = cameras.front().GetString();
+        }
+        if (!PXR_NS::SdfPath::IsValidPathString(path)) {
+            *errorMessage = "\"" + path + "\" is not a valid prim path.";
+
+            return false;
+        }
+        const HydraRender::FitModeEnum fit = (fitMode >= (int)HydraRender::eFitModeFill) && (fitMode <= (int)HydraRender::eFitModeVertical)
+            ? (HydraRender::FitModeEnum)fitMode
+            : HydraRender::eFitModeFill;
+        const PXR_NS::UsdTimeCode time(SceneOps::frameToTimeCode(scene, frame, framesPerSecond));
+        if (!body(stage, PXR_NS::SdfPath(path), time, fit)) {
+            return false;
+        }
+        *usedPath = path;
+
+        return true;
+    } // withCamera
+
+    void
+    copyMatrix(const PXR_NS::GfMatrix4d& from,
+               std::array<double, 16>* to)
+    {
+        const double* data = from.GetArray();
+        for (int i = 0; i < 16; ++i) {
+            (*to)[(std::size_t)i] = data[i];
+        }
+    }
+} // anonymous namespace
+
 bool
 worldToFrame(const ScenePayload& scene,
              const std::string& cameraPath,
@@ -46,54 +119,48 @@ worldToFrame(const ScenePayload& scene,
              std::string* errorMessage,
              const SceneLoadSetPtr& loadSet)
 {
-    if (scene.isEmpty()) {
-        *errorMessage = "The camera input holds no scene.";
+    return withCamera(scene, cameraPath, frame, framesPerSecond, fitMode, usedPath, errorMessage, loadSet,
+                      [aspect, matrix, errorMessage](const PXR_NS::UsdStageRefPtr& stage, const PXR_NS::SdfPath& path,
+                                                     PXR_NS::UsdTimeCode time, HydraRender::FitModeEnum fit) {
+                          PXR_NS::GfMatrix4d worldToProjector;
+                          PXR_NS::GfVec4f origin;
+                          if (!SceneProjectionCameras::computeProjector(stage, path, time, aspect, fit, &worldToProjector, &origin, errorMessage)) {
+                              return false;
+                          }
+                          copyMatrix(worldToProjector, matrix);
 
-        return false;
-    }
-    const SceneLoadSetPtr cameraLoadSet = cameraPath.empty() ? loadSet : SceneLoadSet::withPaths(loadSet, std::vector<std::string>(1, cameraPath));
-    SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(scene, cameraLoadSet, errorMessage);
-    const PXR_NS::UsdStageRefPtr stage = lease.getStage();
-    if (!stage) {
-        if (errorMessage->empty()) {
-            *errorMessage = "USD could not compose the camera scene.";
-        }
+                          return true;
+                      });
+}
 
-        return false;
-    }
-    std::string path = cameraPath;
-    if (path.empty()) {
-        const std::vector<PXR_NS::SdfPath> cameras = HydraRender::cameraPaths(stage);
-        if (cameras.empty()) {
-            *errorMessage = "The camera input has no camera to project through.";
+bool
+cameraMatrices(const ScenePayload& scene,
+               const std::string& cameraPath,
+               double frame,
+               double framesPerSecond,
+               double aspect,
+               int fitMode,
+               std::array<double, 16>* cameraToWorld,
+               std::array<double, 16>* cameraToFrame,
+               std::string* usedPath,
+               std::string* errorMessage,
+               const SceneLoadSetPtr& loadSet)
+{
+    return withCamera(scene, cameraPath, frame, framesPerSecond, fitMode, usedPath, errorMessage, loadSet,
+                      [aspect, cameraToWorld, cameraToFrame, errorMessage](const PXR_NS::UsdStageRefPtr& stage, const PXR_NS::SdfPath& path,
+                                                                           PXR_NS::UsdTimeCode time, HydraRender::FitModeEnum fit) {
+                          PXR_NS::GfMatrix4d worldToProjector;
+                          PXR_NS::GfVec4f origin;
+                          PXR_NS::GfMatrix4d viewInverse;
+                          if (!SceneProjectionCameras::computeProjector(stage, path, time, aspect, fit, &worldToProjector, &origin, errorMessage, &viewInverse)) {
+                              return false;
+                          }
+                          copyMatrix(viewInverse, cameraToWorld);
+                          copyMatrix(viewInverse * worldToProjector, cameraToFrame);
 
-            return false;
-        }
-        path = cameras.front().GetString();
-    }
-    if (!PXR_NS::SdfPath::IsValidPathString(path)) {
-        *errorMessage = "\"" + path + "\" is not a valid prim path.";
-
-        return false;
-    }
-    const HydraRender::FitModeEnum fit = (fitMode >= (int)HydraRender::eFitModeFill) && (fitMode <= (int)HydraRender::eFitModeVertical)
-        ? (HydraRender::FitModeEnum)fitMode
-        : HydraRender::eFitModeFill;
-    const PXR_NS::UsdTimeCode time(SceneOps::frameToTimeCode(scene, frame, framesPerSecond));
-    PXR_NS::GfMatrix4d worldToProjector;
-    PXR_NS::GfVec4f origin;
-    if (!SceneProjectionCameras::computeProjector(stage, PXR_NS::SdfPath(path), time, aspect, fit, &worldToProjector, &origin,
-                                                  errorMessage)) {
-        return false;
-    }
-    const double* data = worldToProjector.GetArray();
-    for (int i = 0; i < 16; ++i) {
-        (*matrix)[(std::size_t)i] = data[i];
-    }
-    *usedPath = path;
-
-    return true;
-} // worldToFrame
+                          return true;
+                      });
+}
 
 std::vector<std::string>
 cameraPaths(const ScenePayload& scene,

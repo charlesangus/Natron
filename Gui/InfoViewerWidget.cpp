@@ -37,7 +37,6 @@
 #include <QCoreApplication>
 
 #include "Engine/AppInstance.h"
-#include "Engine/DeepPixelOps.h"
 #include "Engine/Image.h"
 #include "Engine/Lut.h"
 #include "Engine/Project.h"
@@ -90,10 +89,7 @@ InfoViewerWidget::InfoViewerWidget(const QString& description,
                             "Also sometimes you may notice the tilde '~' before the colors: it indicates whether the color indicated is the true "
                             "color in the image (no tilde) or this is an approximated mipmap that has been filtered with a box filter (tilde), "
                             "in which case this may not reflect exactly the underlying internal image. <br />"
-                            "<font color=orange>HSVL:</font>  For convenience the RGBA color is also displayed as HSV(L)<br />"
-                            "<font color=orange>deep:</font>  (Deep inputs only) The number of deep samples at the current mouse location and their depth range, "
-                            "exactly as the source stores them. Hover this label to list every sample. A dash means the samples cannot be read at this "
-                            "zoom level until the viewer has rendered it."
+                            "<font color=orange>HSVL:</font>  For convenience the RGBA color is also displayed as HSV(L)"
                             ""));
     setToolTip(tt);
 
@@ -183,14 +179,6 @@ InfoViewerWidget::InfoViewerWidget(const QString& description,
         hvl_lastOption->setMinimumWidth(width);
     }
 
-    deepValues = new Label(this);
-    {
-        QFontMetrics fm = deepValues->fontMetrics();
-        int width = fm.horizontalAdvance(QString::fromUtf8("deep: 000 smp  Z 00000.00-00000.00"));
-        deepValues->setMinimumWidth(width);
-        deepValues->hide();
-    }
-
     layout->addWidget(descriptionLabel);
     layout->addWidget(imageFormat);
     layout->addWidget(resolution);
@@ -202,7 +190,6 @@ InfoViewerWidget::InfoViewerWidget(const QString& description,
     layout->addWidget(rgbaValues);
     layout->addWidget(color);
     layout->addWidget(hvl_lastOption);
-    layout->addWidget(deepValues);
 }
 
 QSize
@@ -278,102 +265,7 @@ InfoViewerWidget::hideColorInfo()
     colorSource->hide();
     rgbaValues->hide();
     color->hide();
-    deepValues->hide();
 }
-
-void
-InfoViewerWidget::hideDeepInfo()
-{
-    deepValues->hide();
-}
-
-QString
-InfoViewerWidget::getDeepSamplesToolTip() const
-{
-    return deepValues->isHidden() ? QString() : deepValues->toolTip();
-}
-
-void
-InfoViewerWidget::setDeepSamplesUnavailable()
-{
-    const QFont& font = deepValues->font();
-    QString text = QString::fromUtf8("<font face=\"%1\" size=%2>deep: %3</font>")
-                       .arg(font.family())
-                       .arg(font.pixelSize())
-                       .arg(QChar(0x2013));
-
-    deepValues->setText(text);
-    deepValues->setToolTip(QString());
-    deepValues->show();
-}
-
-void
-InfoViewerWidget::setDeepSamples(const std::vector<std::string>& channelNames,
-                                 const std::vector<DeepSample>& samples)
-{
-    const QFont& font = deepValues->font();
-    QString summary = QString::fromUtf8("deep: %1 smp").arg(samples.size());
-    if (!samples.empty()) {
-        float zMin = samples[0].z;
-        float zMax = std::max(samples[0].z, samples[0].zback);
-        for (std::size_t s = 1; s < samples.size(); ++s) {
-            zMin = std::min(zMin, samples[s].z);
-            zMax = std::max(zMax, std::max(samples[s].z, samples[s].zback));
-        }
-        summary.append(QString::fromUtf8("  Z %1%2%3")
-                           .arg(QString::number(zMin, 'f', 2))
-                           .arg(QChar(0x2013))
-                           .arg(QString::number(zMax, 'f', 2)));
-    }
-    deepValues->setText(QString::fromUtf8("<font face=\"%1\" size=%2>%3</font>")
-                            .arg(font.family())
-                            .arg(font.pixelSize())
-                            .arg(summary));
-
-    // Colour and alpha first, then whatever else the file carries, since a probe reads
-    // "Z / ZBack / A / R G B" far more often than it reads an AOV
-    std::vector<std::size_t> columns;
-    const char* const preferred[] = { "A", "R", "G", "B" };
-    for (std::size_t p = 0; p < sizeof(preferred) / sizeof(preferred[0]); ++p) {
-        for (std::size_t c = 0; c < channelNames.size(); ++c) {
-            if (channelNames[c] == preferred[p]) {
-                columns.push_back(c);
-            }
-        }
-    }
-    for (std::size_t c = 0; c < channelNames.size(); ++c) {
-        if (std::find(columns.begin(), columns.end(), c) == columns.end()) {
-            columns.push_back(c);
-        }
-    }
-
-    const int columnWidth = 10;
-    QString header = QString::fromUtf8("Z").rightJustified(columnWidth) + QString::fromUtf8("ZBack").rightJustified(columnWidth);
-    for (std::size_t i = 0; i < columns.size(); ++i) {
-        header.append(QString::fromUtf8(channelNames[columns[i]].c_str()).toHtmlEscaped().rightJustified(columnWidth));
-    }
-    QString rows;
-    const std::size_t maxListed = 16;
-    const std::size_t listed = std::min(samples.size(), maxListed);
-    for (std::size_t s = 0; s < listed; ++s) {
-        const DeepSample& sample = samples[s];
-        QString row = QString::number(sample.z, 'g', 6).rightJustified(columnWidth) + QString::number(sample.zback, 'g', 6).rightJustified(columnWidth);
-        for (std::size_t i = 0; i < columns.size(); ++i) {
-            const std::size_t c = columns[i];
-            row.append((c < sample.channels.size() ? QString::number(sample.channels[c], 'g', 6) : QString::fromUtf8("?")).rightJustified(columnWidth));
-        }
-        rows.append(QString::fromUtf8("\n")).append(row);
-    }
-    if (samples.size() > listed) {
-        rows.append(QString::fromUtf8("\n")).append(tr("... and %1 more").arg(samples.size() - listed));
-    }
-    if (samples.empty()) {
-        deepValues->setToolTip(tr("No deep samples at this pixel"));
-    } else {
-        deepValues->setToolTip(QString::fromUtf8("<pre>%1%2</pre>").arg(header, rows));
-    }
-    deepValues->show();
-} // setDeepSamples
 
 bool
 InfoViewerWidget::mouseVisible()

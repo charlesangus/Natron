@@ -139,6 +139,7 @@ struct EdgePrivate
     bool isRotoMask;
     bool isMask;
     DataKindEnum dataKind;
+    NodeCategoryEnum sourceCategory;
     bool hasKindTint;
     QColor kindTint;
     QPointF middlePoint; //updated only when dest && source are valid
@@ -179,6 +180,7 @@ struct EdgePrivate
         , isRotoMask(false)
         , isMask(false)
         , dataKind(eDataKindPolymorphic)
+        , sourceCategory(eNodeCategoryOther)
         , hasKindTint(false)
         , kindTint()
         , middlePoint()
@@ -1248,20 +1250,35 @@ Edge::isNearbyBendPoint(const QPointF & scenePoint)
 // Colour is the only data-kind channel on edges, so it does not need a second (e.g. width)
 // channel to stay legible. The dash pattern below is unrelated: it signals edge activity (mask /
 // hidden input), an orthogonal, simultaneously-possible state. The actual colours are user-facing
-// Preferences knobs (Settings::getEdgeKindColor), defaulting to colours that stay
+// Preferences knobs (Settings::getEdgeColor), defaulting to colours that stay
 // distinguishable from each other under the common forms of colour-vision deficiency.
+// A source in a domain category with its own edge colour (VDB, whose grids travel as
+// geometry) overrides the colour of the kind it outputs.
 static bool
 kindTintColor(DataKindEnum kind,
+              NodeCategoryEnum sourceCategory,
               QColor* color)
 {
     float r, g, b;
 
-    if (!appPTR->getCurrentSettings()->getEdgeKindColor(kind, &r, &g, &b)) {
+    if (!appPTR->getCurrentSettings()->getEdgeColor(kind, sourceCategory, &r, &g, &b)) {
         return false;
     }
     color->setRgbF(r, g, b);
 
     return true;
+}
+
+// Only the domain half of Node::getNodeCategory(): it is all getEdgeColor() distinguishes, and
+// it skips the label heuristic on a path that runs on every line refresh.
+static NodeCategoryEnum
+sourceDomainCategory(const NodePtr& node)
+{
+    std::list<std::string> grouping;
+    node->getPluginGrouping(&grouping);
+    NodeCategoryEnum category;
+
+    return Node::domainCategoryFromGrouping(grouping, &category) ? category : eNodeCategoryOther;
 }
 
 void
@@ -1280,10 +1297,12 @@ Edge::refreshDataKindPenNow(bool force)
 {
     NodeGuiPtr src = _imp->source.lock();
     DataKindEnum kind = eDataKindPolymorphic;
+    NodeCategoryEnum sourceCategory = eNodeCategoryOther;
 
     if (src) {
         NodePtr srcNode = src->getNode();
         kind = srcNode ? srcNode->getEffectiveOutputDataKind() : eDataKindPolymorphic;
+        sourceCategory = srcNode ? sourceDomainCategory(srcNode) : eNodeCategoryOther;
     } else if (!_imp->isOutputEdge) {
         // No source to take a kind from: fall back to what this input itself accepts, so a
         // dangling pipe into a Deep-only input still reads as deep. An input declaring
@@ -1297,12 +1316,13 @@ Edge::refreshDataKindPenNow(bool force)
         }
     }
 
-    if ((kind == _imp->dataKind) && !force) {
+    if ((kind == _imp->dataKind) && (sourceCategory == _imp->sourceCategory) && !force) {
         return;
     }
     _imp->dataKind = kind;
+    _imp->sourceCategory = sourceCategory;
     // Cached rather than read in paint() so the colour only follows saved Preferences.
-    _imp->hasKindTint = kindTintColor(kind, &_imp->kindTint);
+    _imp->hasKindTint = kindTintColor(kind, sourceCategory, &_imp->kindTint);
     appearanceChanged();
 }
 

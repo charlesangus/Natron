@@ -381,9 +381,14 @@ deviceColorFragmentShader()
  * frame, onto the framebuffer, around displayFunction, which defines vec4 toDisplay(vec4). The
  * colour is premultiplied over a transparent clear, and a display transform is not linear, so each
  * pixel is graded unpremultiplied (gain, toDisplay, then gamma, as the 2D viewer applies them) and
- * premultiplied again for the blend over the ungraded background. Light that covers nothing, at
- * alpha 0, such as a light Cycles sees straight from the camera, is graded as it is and added to
- * the background. Pixels nothing was rendered to are left to the background. The colour's depth
+ * premultiplied again for the blend over the ungraded background, backgroundLinear as displayed.
+ * Colour above alpha is light the coverage cannot hold, as an emissive volume of low density
+ * gives: unpremultiplying it and premultiplying again would scale it down to about alpha. That
+ * excess is taken as light spread evenly over the pixel. Over the covered part it adds to the
+ * surface's unpremultiplied colour; over the rest it adds to the background in linear, graded as
+ * the change it makes to the background's grade, so it fades into the plain background as it goes
+ * to 0 and leaves the background itself ungraded. At alpha 1 there is no rest and the pixel is
+ * graded as it is. Pixels nothing was rendered to are left to the background. The colour's depth
  * goes with it, for the grid and guides drawn after; without one, what was rendered stays in
  * front of them. A colour of another size than the view is stretched over it, filtered.
  **/
@@ -398,25 +403,47 @@ gradeFragmentShader(const std::string& displayFunction)
                          "uniform vec2 viewSize;\n"
                          "uniform float gain;\n"
                          "uniform float gamma;\n"
+                         "uniform float backgroundLinear;\n"
                          "\n";
     source += displayFunction;
     source += "\n"
+              "vec3 graded(vec3 linear) {\n"
+              "    vec3 shown = toDisplay(vec4(linear, 1.0)).rgb;\n"
+              "    if (gamma <= 0.0) {\n"
+              "        return vec3(greaterThanEqual(shown, vec3(1.0)));\n"
+              "    }\n"
+              "    return pow(max(shown, vec3(0.0)), vec3(1.0 / gamma));\n"
+              "}\n"
+              "\n"
+              // NaN reads as 0 and +-Inf as +-65504, so a bad pixel never reaches the display transform.
+              "vec4 finiteOnly(vec4 v) {\n"
+              "    v = vec4(isnan(v.x) ? 0.0 : v.x, isnan(v.y) ? 0.0 : v.y, isnan(v.z) ? 0.0 : v.z, isnan(v.w) ? 0.0 : v.w);\n"
+              "    return clamp(v, vec4(-65504.0), vec4(65504.0));\n"
+              "}\n"
+              "\n"
               "void main() {\n"
               "    ivec2 p = ivec2(gl_FragCoord.xy);\n"
-              "    vec4 c = stretched ? texture(colorAov, gl_FragCoord.xy / viewSize) : texelFetch(colorAov, p, 0);\n"
+              "    vec2 uv = gl_FragCoord.xy / viewSize;\n"
+              "    vec4 c = finiteOnly(stretched ? texture(colorAov, uv) : texelFetch(colorAov, p, 0));\n"
               "    float a = clamp(c.a, 0.0, 1.0);\n"
               "    if ((a <= 0.0) && (max(max(c.r, c.g), c.b) <= 0.0)) {\n"
               "        discard;\n"
               "    }\n"
-              "    float cover = (a > 0.0) ? a : 1.0;\n"
-              "    vec3 shown = toDisplay(vec4(c.rgb / cover * gain, 1.0)).rgb;\n"
-              "    if (gamma <= 0.0) {\n"
-              "        shown = vec3(greaterThanEqual(shown, vec3(1.0)));\n"
-              "    } else {\n"
-              "        shown = pow(max(shown, vec3(0.0)), vec3(1.0 / gamma));\n"
+              "    vec3 excess = max(c.rgb - vec3(a), vec3(0.0));\n"
+              "    vec3 covered = vec3(0.0);\n"
+              "    if (a > 0.0) {\n"
+              // c / a - excess * (1 - a) / a, not min(c, a) / a + excess: exactly c at alpha 1.
+              "        covered = graded((c.rgb / a - excess * ((1.0 - a) / a)) * gain) * a;\n"
               "    }\n"
-              "    gl_FragColor = vec4(shown * cover, a);\n"
-              "    gl_FragDepth = hasDepth ? texelFetch(depthAov, p, 0).r : 0.0;\n"
+              "    vec3 light = vec3(0.0);\n"
+              "    if (any(greaterThan(excess, vec3(0.0)))) {\n"
+              "        vec3 background = vec3(backgroundLinear);\n"
+              "        light = (graded(background + excess * gain) - graded(background)) * (1.0 - a);\n"
+              "    }\n"
+              "    gl_FragColor = vec4(covered + light, a);\n"
+              "    ivec2 depthSize = textureSize(depthAov, 0);\n"
+              "    ivec2 depthTexel = stretched ? ivec2(uv * vec2(depthSize)) : p;\n"
+              "    gl_FragDepth = hasDepth ? texelFetch(depthAov, clamp(depthTexel, ivec2(0), depthSize - ivec2(1)), 0).r : 0.0;\n"
               "}\n";
 
     return source;
@@ -3559,6 +3586,7 @@ struct SceneViewportRenderer::Implementation {
         glUniform2f(glGetUniformLocation(gradeProgram, "viewSize"), (GLfloat)width, (GLfloat)height);
         glUniform1f(glGetUniformLocation(gradeProgram, "gain"), (GLfloat)gain);
         glUniform1f(glGetUniformLocation(gradeProgram, "gamma"), (GLfloat)gamma);
+        glUniform1f(glGetUniformLocation(gradeProgram, "backgroundLinear"), kBackgroundLinear);
         for (std::size_t i = 0; i < gradeLuts.size(); ++i) {
             const GLint unit = kFirstLutUnit + (GLint)i;
             glActiveTexture((GLenum)(GL_TEXTURE0 + unit));
@@ -5744,7 +5772,7 @@ SceneViewportRenderer::syncScene(const ScenePayload& payload,
         std::shared_lock<std::shared_mutex> lock = _imp->lockShared();
         unchanged = _imp->sceneStage && _imp->sceneStage->isValid() && _imp->loadRulesMade && (_imp->shown == !payload.isEmpty())
             && !((serial != 0) && (serial > _imp->previewClearAfter.load())) && _imp->sceneStage->isSyncedTo(staged)
-            && !(editor && editor->hasPendingEdits());
+            && (_imp->sceneStage->getEditCount() == _imp->stageEditCount) && !(editor && editor->hasPendingEdits());
     }
     if (unchanged) {
         if (!_imp->takeSyncLoadSet(payload)) {
@@ -5800,12 +5828,15 @@ SceneViewportRenderer::syncScene(const ScenePayload& payload,
         before.renderSettingsPrimPath.clear();
         after.renderSettingsPrimPath.clear();
         StageChangePaths changes(_imp->sceneStage->getStage());
+        // A layer of the stack refreshed in place leaves the stack as it is: sync() edits nothing.
+        const bool editedOutside = _imp->sceneStage->getEditCount() != _imp->stageEditCount;
         if (_imp->sceneStage->sync(staged)) {
             // An edit of the render settings prims alone restarts nothing here: what of it the
             // render takes, the active prim's settings for its renderer, reaches it through
             // ProgressiveRender::setSettings(), which makes the engine again when they differ.
             restart = changes.outsideRender || !changes.any || (before != after);
         }
+        restart = restart || editedOutside;
         bool renderChanged = false;
         if (editor && editor->editStage(*_imp->sceneStage, &renderChanged)) {
             _imp->sceneStage->noteLayerEdit();
@@ -5854,11 +5885,16 @@ SceneViewportRenderer::refreshStageEdits()
     bool renderChanged = false;
     {
         const std::unique_lock<std::shared_mutex> lock = _imp->lockExclusive();
-        if (!_imp->sceneStage || !_imp->sceneStage->isValid() || !editor->editStage(*_imp->sceneStage, &renderChanged)) {
+        if (!_imp->sceneStage || !_imp->sceneStage->isValid()) {
+            return false;
+        }
+        const bool editedOutside = _imp->sceneStage->getEditCount() != _imp->stageEditCount;
+        if (!editor->editStage(*_imp->sceneStage, &renderChanged)) {
             return false;
         }
         _imp->sceneStage->noteLayerEdit();
         _imp->stageEditCount = _imp->sceneStage->getEditCount();
+        renderChanged = renderChanged || editedOutside;
     }
     if (renderChanged) {
         _imp->progressive->invalidate();
@@ -6904,9 +6940,11 @@ SceneViewportRenderer::serviceStageLoads(const std::function<bool()>& cancelled)
                 before.renderSettingsPrimPath.clear();
                 after.renderSettingsPrimPath.clear();
                 StageChangePaths changes(imp->sceneStage->getStage());
+                const bool editedOutside = imp->sceneStage->getEditCount() != imp->stageEditCount;
                 if (imp->sceneStage->sync(payload)) {
                     *restart = changes.outsideRender || !changes.any || (before != after);
                 }
+                *restart = *restart || editedOutside;
                 const SceneMetadata& metadata = payload.getMetadata();
                 imp->zUp = (metadata.upAxis == SceneMetadata::eUpAxisZ);
                 imp->metersPerUnit = metadata.metersPerUnit;
@@ -12400,6 +12438,14 @@ SceneViewport::SceneViewport(QWidget* parent)
     _imp->renderer.setRefineListener([this, imp = _imp.get()]() {
         imp->postToView([this]() { update(); });
     });
+    // A level set's isosurface meshed for the view reaches the stage as a stage edit.
+    _imp->geoDisplay->setMeshListener([imp = _imp.get()]() {
+        {
+            std::lock_guard<std::mutex> lock(imp->queueMutex);
+            imp->pendingStageEdit = true;
+        }
+        imp->queueChanged.notify_one();
+    });
 #ifdef NATRON_HAVE_GPU
     // A view's GL hand-off keeps the GPU from being recreated; a hidden view never paints to let a lost one go.
     static std::once_flag lossReleaser;
@@ -12435,6 +12481,7 @@ SceneViewport::~SceneViewport()
     _imp->closeView();
     _imp->drawStates.reset();
     _imp->renderer.setRefineListener(std::function<void()>());
+    _imp->geoDisplay->setMeshListener(std::function<void()>());
     // Every thread is told before any is waited for: the worker's sync may wait for a frame, and
     // the load batch gives up on the files it is opening.
     {
@@ -16808,6 +16855,8 @@ SceneViewport::paintGL()
         setProperty("natronGeoLabels", labels);
         setProperty("natronGeoRefreshes", QVariant::fromValue<qulonglong>(_imp->geoDisplay->getRefreshCount()));
         setProperty("natronGeoRefreshResyncs", QVariant::fromValue<qulonglong>(_imp->geoDisplay->getRefreshResyncCount()));
+        setProperty("natronGeoSdfMeshes", _imp->geoDisplay->getSdfSurfaceCount());
+        setProperty("natronGeoSdfPending", _imp->geoDisplay->getSdfPendingCount());
         int geoFrame = 0;
         setProperty("natronGeoFrame", _imp->geoDisplay->getRefreshFrame(&geoFrame) ? QVariant(geoFrame) : QVariant());
         if (property("natronGeoPublishBounds").toBool()) {

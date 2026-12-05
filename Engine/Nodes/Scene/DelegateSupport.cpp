@@ -25,6 +25,7 @@
 
 #include "DelegateSupport.h"
 
+#include "Engine/Nodes/Scene/StormVolumeDefaultMaterial.h"
 #include "Engine/Nodes/Scene/VolumeFields.h"
 
 #include <algorithm>
@@ -51,6 +52,7 @@
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/MoonRayAovs.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
+#include "Engine/Nodes/Scene/Utility/UtilityAovs.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -247,6 +249,7 @@ namespace {
     const char* const kSkipsFields = " volume fields and skips: ";
     const char* const kDownsamples = " shows these volume fields at a lower resolution to fit its Volume Max Texture Memory Per Field setting; raise the setting to see them in full, as a final render does: ";
     const char* const kSeveralFiles = " reads each volume's fields from one file and cannot render volumes whose fields span several: ";
+    const char* const kWrongType = " renders volumes without the fields whose grid type it cannot use (";
 } // anon namespace
 
 Support
@@ -347,6 +350,8 @@ availableAovs(const std::string& rendererId)
         return published.empty() ? MoonRayAovs::catalogue() : published;
     } else if (RenderDelegates::isStorm(rendererId)) {
         return stormAovs();
+    } else if (rendererId == kRenderDelegateUtilityId) {
+        return utilityAovChecklistNames();
     }
 
     return std::vector<std::string>();
@@ -459,8 +464,51 @@ VolumeLimits::moonRay()
     VolumeLimits limits;
     limits.singleFile = true;
     limits.fieldNames = { TfToken("density"), TfToken("emission"), TfToken("velocity") };
+    // MoonRay's VdbGeometry drops the volume when its density grid is not a FloatGrid or its
+    // emission grid not a Vec3SGrid; a velocity grid of another type it ignores.
+    limits.gridTypes[TfToken("density")] = "float";
+    limits.gridTypes[TfToken("emission")] = "vec3s";
+    limits.densityFallback = true;
 
     return limits;
+}
+
+FieldPlan
+planFields(const std::vector<FieldGrid>& fields,
+           const VolumeLimits& limits)
+{
+    static const TfToken kDensity("density");
+    static const TfToken kFloat("float");
+    FieldPlan plan;
+    bool hasDensity = false;
+    const std::map<TfToken, std::string>::const_iterator densityType = limits.gridTypes.find(kDensity);
+    std::vector<StormVolumeDefaultMaterial::Field> candidates;
+    for (const FieldGrid& field : fields) {
+        const std::map<TfToken, std::string>::const_iterator type = limits.gridTypes.find(field.name);
+        if ((type != limits.gridTypes.end()) && !field.valueType.empty() && (field.valueType != type->second)) {
+            plan.leftOut.push_back(field.name);
+            continue;
+        }
+        if (field.name == kDensity) {
+            hasDensity = true;
+        }
+        if (contains(limits.fieldNames, field.name)) {
+            continue;
+        }
+        const bool fits = field.valueType.empty() || (densityType == limits.gridTypes.end()) || (field.valueType == densityType->second);
+        if (fits) {
+            StormVolumeDefaultMaterial::Field candidate;
+            candidate.name = field.name;
+            candidate.dataType = field.valueType.empty() ? TfToken() : kFloat;
+            candidate.isLevelSet = field.isLevelSet;
+            candidates.push_back(candidate);
+        }
+    }
+    if (limits.densityFallback && !hasDensity) {
+        plan.density = StormVolumeDefaultMaterial::chooseField(candidates);
+    }
+
+    return plan;
 }
 
 std::vector<SdfPath>
@@ -512,6 +560,7 @@ volumeWarningText(const UsdStageRefPtr& stage,
         bool read = false;
         std::string error;
         std::set<std::string> names;
+        std::vector<VolumeFields::Grid> grids;
     };
     std::map<std::string, FileGrids> files;
     std::vector<std::string> notOpenVdb;
@@ -521,6 +570,7 @@ volumeWarningText(const UsdStageRefPtr& stage,
     std::vector<std::string> noGrid;
     std::vector<std::string> unnamed;
     std::vector<std::string> severalFiles;
+    std::vector<std::string> wrongType;
 
     for (const SdfPath& path : volumes) {
         if (isCancelled(cancel)) {
@@ -531,11 +581,20 @@ volumeWarningText(const UsdStageRefPtr& stage,
             continue;
         }
         std::set<std::string> volumeFiles;
+        std::vector<FieldGrid> fieldGrids;
+        std::map<TfToken, std::string> gridNames;
+        TfTokenVector outsideLimits;
+        const auto labelOf = [&path](const TfToken& name) { return path.GetString() + " (" + name.GetString() + ")"; };
         for (const std::pair<const TfToken, SdfPath>& field : volume.GetFieldPaths()) {
-            const std::string label = path.GetString() + " (" + field.first.GetString() + ")";
+            const std::string label = labelOf(field.first);
             if (!limits.fieldNames.empty() && !contains(limits.fieldNames, field.first)) {
-                appendName(&unnamed, label);
+                outsideLimits.push_back(field.first);
             }
+            // A field whose grid cannot be read is weighed as one of unknown type, as the filters
+            // that act on planFields() weigh it.
+            fieldGrids.emplace_back();
+            FieldGrid& fieldGrid = fieldGrids.back();
+            fieldGrid.name = field.first;
             const UsdPrim fieldPrim = stage->GetPrimAtPath(field.second);
             if (!fieldPrim) {
                 appendName(&noFieldPrim, label + ": " + field.second.GetString());
@@ -565,6 +624,7 @@ volumeWarningText(const UsdStageRefPtr& stage,
                     for (const VolumeFields::Grid& grid : read) {
                         grids.names.insert(grid.name);
                     }
+                    grids.grids.swap(read);
                 }
             }
             if (!grids.error.empty()) {
@@ -576,6 +636,31 @@ volumeWarningText(const UsdStageRefPtr& stage,
             // With no grid named, which grid is read is the renderer's choice.
             if (!gridName.IsEmpty() && !grids.names.count(gridName.GetString())) {
                 appendName(&noGrid, label + ": " + gridName.GetString() + " in " + resolved);
+            }
+            if (!gridName.IsEmpty()) {
+                int index = -1;
+                if (!asset.GetFieldIndexAttr().Get(&index, time)) {
+                    index = -1;
+                }
+                const std::vector<const VolumeFields::Grid*> bound = VolumeFields::boundGrids(grids.grids, gridName.GetString(), index);
+                if (!bound.empty()) {
+                    fieldGrid.valueType = bound.front()->valueType;
+                    fieldGrid.isLevelSet = (bound.front()->gridClass == "level set");
+                }
+            }
+            gridNames[field.first] = gridName.GetString();
+        }
+        const FieldPlan plan = planFields(fieldGrids, limits);
+        for (const TfToken& name : plan.leftOut) {
+            for (const FieldGrid& fieldGrid : fieldGrids) {
+                if (fieldGrid.name == name) {
+                    appendName(&wrongType, labelOf(name) + ": " + gridNames[name] + " is " + fieldGrid.valueType);
+                }
+            }
+        }
+        for (const TfToken& name : outsideLimits) {
+            if (name != plan.density) {
+                appendName(&unnamed, labelOf(name));
             }
         }
         if (limits.singleFile && (volumeFiles.size() > 1)) {
@@ -605,6 +690,13 @@ volumeWarningText(const UsdStageRefPtr& stage,
             names += (i ? ((i + 1 == limits.fieldNames.size()) ? " and " : ", ") : "") + limits.fieldNames[i].GetString();
         }
         lines.push_back(rendererName + kRendersOnly + names + kSkipsFields + joinNames(unnamed));
+    }
+    if (!wrongType.empty()) {
+        std::string needs;
+        for (const std::pair<const TfToken, std::string>& type : limits.gridTypes) {
+            needs += (needs.empty() ? "" : ", ") + type.first.GetString() + " needs " + type.second;
+        }
+        lines.push_back(rendererName + kWrongType + needs + "): " + joinNames(wrongType));
     }
     if (!severalFiles.empty()) {
         lines.push_back(rendererName + kSeveralFiles + joinNames(severalFiles));
@@ -732,7 +824,7 @@ downsampleText(const UsdStageRefPtr& stage,
 bool
 isVolumeWarningLine(const std::string& line)
 {
-    for (const char* phrase : { kNoFieldPrim, kNoFile, kUnreadable, kNoGrid, kNotOpenVdb, kSeveralFiles }) {
+    for (const char* phrase : { kNoFieldPrim, kNoFile, kUnreadable, kNoGrid, kNotOpenVdb, kSeveralFiles, kWrongType }) {
         if (line.find(phrase) != std::string::npos) {
             return true;
         }

@@ -256,6 +256,13 @@ DeepFlatten::getSamplesAtPixel(const DeepImage& src,
         return false;
     }
 
+    // A pixel with no samples is inside the data even when the image holds no channel storage at all.
+    const std::size_t pixelIndex = pixelIndexInBounds(bounds, x, y);
+    const U32 sampleCount = src.getSampleTable().getCount(pixelIndex);
+    if (sampleCount == 0) {
+        return true;
+    }
+
     const DeepChannelBuffer* zBuffer = src.getChannel(kDeepChannelZ);
     if (!zBuffer || !zBuffer->data()) {
         return false;
@@ -274,12 +281,6 @@ DeepFlatten::getSamplesAtPixel(const DeepImage& src,
         }
         channelNames->push_back(it->first);
         channelPtrs.push_back(it->second.data());
-    }
-
-    const std::size_t pixelIndex = pixelIndexInBounds(bounds, x, y);
-    const U32 sampleCount = src.getSampleTable().getCount(pixelIndex);
-    if (sampleCount == 0) {
-        return true;
     }
 
     const U64 offset = src.getSampleTable().getOffset(pixelIndex);

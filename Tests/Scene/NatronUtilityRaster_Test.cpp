@@ -377,16 +377,16 @@ public:
                 const bool hit = tile.hitGeometry[index] != Tracer::kNoHit;
                 const float w = tile.weight ? tile.weight[index] : 1.f;
 
-                if (hit && tile.color) {
-                    color[pixel] += w * GfVec4f(tile.color[4 * index], tile.color[4 * index + 1], tile.color[4 * index + 2], tile.color[4 * index + 3]);
+                if (hit && tile.color()) {
+                    color[pixel] += w * GfVec4f(tile.color()[4 * index], tile.color()[4 * index + 1], tile.color()[4 * index + 2], tile.color()[4 * index + 3]);
                 }
                 weight[pixel] += w;
                 if (w > heaviest[pixel]) {
                     heaviest[pixel] = w;
                     geometry[pixel] = tile.hitGeometry[index];
-                    depth[pixel] = hit && tile.depth ? tile.depth[index] : 0.f;
-                    primId[pixel] = hit && tile.primId ? tile.primId[index] : -1;
-                    instanceId[pixel] = hit && tile.instanceId ? tile.instanceId[index] : -1;
+                    depth[pixel] = hit && tile.depth() ? tile.depth()[index] : 0.f;
+                    primId[pixel] = hit && tile.primId() ? tile.primId()[index] : -1;
+                    instanceId[pixel] = hit && tile.instanceId() ? tile.instanceId()[index] : -1;
                 }
             }
         }
@@ -1218,11 +1218,7 @@ public:
 
     virtual WavefrontAovs aovs() const override
     {
-        WavefrontAovs wanted;
-
-        wanted.depth = false;
-        wanted.primId = false;
-        wanted.instanceId = false;
+        WavefrontAovs wanted(utilityAovBit(UtilityAov::Color));
 
         return wanted;
     }
@@ -1553,11 +1549,7 @@ public:
 
     virtual WavefrontAovs aovs() const override
     {
-        WavefrontAovs aovs;
-
-        aovs.depth = false;
-        aovs.primId = false;
-        aovs.instanceId = false;
+        WavefrontAovs aovs(utilityAovBit(UtilityAov::Color));
 
         return aovs;
     }
@@ -1726,7 +1718,7 @@ public:
 
     virtual WavefrontAovs aovs() const override
     {
-        return WavefrontAovs();
+        return wavefrontBaseAovs();
     }
 
     virtual void frameDrawn() override

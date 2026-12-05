@@ -35,12 +35,6 @@
 NATRON_NAMESPACE_ENTER
 
 namespace {
-bool
-isDepthChannel(const std::string& name)
-{
-    return name == "Z" || name == "ZBack" || name == "Zback";
-}
-
 int
 bareColorBit(const std::string& name)
 {
@@ -132,7 +126,7 @@ DeepLayers::groupDeepChannels(const std::vector<std::string>& names,
     std::vector<std::string> rest;
     for (std::size_t i = 0; i < names.size(); ++i) {
         const std::string& name = names[i];
-        if (isDepthChannel(name) || bareColorBit(name) >= 0) {
+        if (isDeepDepthChannelName(name) || bareColorBit(name) >= 0) {
             continue;
         }
         if (name == "I" || name == "Y") {

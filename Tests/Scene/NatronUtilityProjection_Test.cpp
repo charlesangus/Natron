@@ -229,10 +229,10 @@ public:
                 const std::size_t pixel = static_cast<std::size_t>((tile.rect.y + row) * _width + tile.rect.x + column);
                 const bool hit = tile.hitGeometry[index] != Tracer::kNoHit;
 
-                _primIds[pixel] = hit ? tile.primId[index] : -1;
-                _depths[pixel] = (hit && tile.depth) ? tile.depth[index] : -1.f;
-                if (tile.color) {
-                    _colors[pixel] = (hit || tile.background) ? GfVec4f(tile.color + index * 4) : GfVec4f(0.f);
+                _primIds[pixel] = hit ? tile.primId()[index] : -1;
+                _depths[pixel] = (hit && tile.depth()) ? tile.depth()[index] : -1.f;
+                if (tile.color()) {
+                    _colors[pixel] = (hit || tile.background) ? GfVec4f(tile.color() + index * 4) : GfVec4f(0.f);
                 }
             }
         }
@@ -1030,7 +1030,7 @@ public:
 
         for (int row = 0; row < tile.rect.height; ++row) {
             for (int column = 0; column < tile.rect.width; ++column, ++index) {
-                const int primId = tile.primId[index];
+                const int primId = tile.primId()[index];
 
                 if (tile.hitGeometry[index] != Tracer::kNoHit && primId > 0 && primId < 32) {
                     _faces[static_cast<std::size_t>((tile.rect.y + row) * _width + tile.rect.x + column)] |= 1u << primId;

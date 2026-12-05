@@ -3513,7 +3513,7 @@ PhotoCatalog::createKeyword(const std::string& path)
     if (path.find_first_not_of('|') == std::string::npos) {
         return "A keyword path needs at least one non-empty level";
     }
-    return editKeywordTree([&](std::vector<std::int64_t>*, std::vector<std::int64_t>*) {
+    return editKeywordTree([&](std::vector<std::int64_t>*, std::vector<std::int64_t>*) -> std::string {
         KeywordLinker linker(_db);
         if (!linker.ok()) {
             return "Cannot edit the photo catalog: " + linker.error();
@@ -3533,7 +3533,7 @@ PhotoCatalog::renameKeyword(const std::string& path, const std::string& newName)
     if (name.find('|') != std::string::npos) {
         return "A keyword name cannot contain \"|\"";
     }
-    return editKeywordTree([&](std::vector<std::int64_t>* images, std::vector<std::int64_t>* collections) {
+    return editKeywordTree([&](std::vector<std::int64_t>* images, std::vector<std::int64_t>* collections) -> std::string {
         KeywordLinker linker(_db);
         if (!linker.ok()) {
             return "Cannot edit the photo catalog: " + linker.error();
@@ -3589,7 +3589,7 @@ PhotoCatalog::renameKeyword(const std::string& path, const std::string& newName)
 std::string
 PhotoCatalog::moveKeyword(const std::string& path, const std::string& newParentPath)
 {
-    return editKeywordTree([&](std::vector<std::int64_t>* images, std::vector<std::int64_t>* collections) {
+    return editKeywordTree([&](std::vector<std::int64_t>* images, std::vector<std::int64_t>* collections) -> std::string {
         KeywordLinker linker(_db);
         if (!linker.ok()) {
             return "Cannot edit the photo catalog: " + linker.error();
@@ -3735,7 +3735,7 @@ PhotoCatalog::mergeKeywordRows(std::int64_t source, std::int64_t target)
 std::string
 PhotoCatalog::mergeKeyword(const std::string& path, const std::string& intoPath)
 {
-    return editKeywordTree([&](std::vector<std::int64_t>* images, std::vector<std::int64_t>* collections) {
+    return editKeywordTree([&](std::vector<std::int64_t>* images, std::vector<std::int64_t>* collections) -> std::string {
         KeywordLinker linker(_db);
         if (!linker.ok()) {
             return "Cannot edit the photo catalog: " + linker.error();
@@ -3881,7 +3881,7 @@ PhotoCatalog::insertCollection(std::int64_t parentId, const std::string& name, C
         return "Unknown collection kind " + std::to_string(static_cast<int>(kind));
     }
     std::int64_t newId = 0;
-    const std::string error = editCollections([&](Change* change) {
+    const std::string error = editCollections([&](Change* change) -> std::string {
         std::string e = checkCollectionParent(parentId);
         if (e.empty()) {
             e = checkCollectionName(parentId, name, 0);
@@ -3932,7 +3932,7 @@ PhotoCatalog::createSmartCollection(std::int64_t parentId, const std::string& na
 std::string
 PhotoCatalog::renameCollection(std::int64_t id, const std::string& name)
 {
-    return editCollections([&](Change* change) {
+    return editCollections([&](Change* change) -> std::string {
         CollectionRow row;
         bool found = false;
         std::string e = collectionInfo(id, &row, &found);
@@ -3962,7 +3962,7 @@ PhotoCatalog::renameCollection(std::int64_t id, const std::string& name)
 std::string
 PhotoCatalog::moveCollection(std::int64_t id, std::int64_t newParentId)
 {
-    return editCollections([&](Change* change) {
+    return editCollections([&](Change* change) -> std::string {
         CollectionRow row;
         bool found = false;
         std::string e = collectionInfo(id, &row, &found);
@@ -4015,7 +4015,7 @@ PhotoCatalog::moveCollection(std::int64_t id, std::int64_t newParentId)
 std::string
 PhotoCatalog::deleteCollection(std::int64_t id)
 {
-    return editCollections([&](Change* change) {
+    return editCollections([&](Change* change) -> std::string {
         Statement remove(_db, "DELETE FROM collections WHERE id = ?1");
         remove.bindInt(1, id);
         remove.step();
@@ -4034,7 +4034,7 @@ PhotoCatalog::deleteCollection(std::int64_t id)
 std::string
 PhotoCatalog::addToCollection(std::int64_t id, const std::vector<std::int64_t>& imageIds)
 {
-    return editCollections([&](Change* change) {
+    return editCollections([&](Change* change) -> std::string {
         CollectionRow row;
         bool found = false;
         std::string e = collectionInfo(id, &row, &found);
@@ -4078,7 +4078,7 @@ PhotoCatalog::addToCollection(std::int64_t id, const std::vector<std::int64_t>& 
 std::string
 PhotoCatalog::removeFromCollection(std::int64_t id, const std::vector<std::int64_t>& imageIds)
 {
-    return editCollections([&](Change* change) {
+    return editCollections([&](Change* change) -> std::string {
         CollectionRow row;
         bool found = false;
         std::string e = collectionInfo(id, &row, &found);
@@ -4116,7 +4116,7 @@ PhotoCatalog::removeFromCollection(std::int64_t id, const std::vector<std::int64
 std::string
 PhotoCatalog::setSmartFilter(std::int64_t id, const PhotoFilter& filter)
 {
-    return editCollections([&](Change* change) {
+    return editCollections([&](Change* change) -> std::string {
         CollectionRow row;
         bool found = false;
         std::string e = collectionInfo(id, &row, &found);

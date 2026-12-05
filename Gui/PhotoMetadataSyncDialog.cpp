@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <vector>
 
+#include <QtCore/QStringList>
 #include <QtWidgets/QCheckBox>
 #include <QtWidgets/QDialogButtonBox>
 #include <QtWidgets/QGridLayout>

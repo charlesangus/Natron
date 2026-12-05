@@ -2,8 +2,8 @@
 draws the scene, and Display > Purposes > Render shows a render-purpose prim through it.
 
 Graph: USDRead into Viewer1, of a stage with a grey default-purpose box and a blue render-purpose ball
-in front of it. The viewer's purposes start with Render off, so the ball must be absent until the
-toggle and absent again after it, under Natron Utility and then under Storm.
+in front of it. The viewer's purposes start all on; Render is turned off first, so the ball must be
+absent until the toggle and absent again after it, under Natron Utility and then under Storm.
 
 Under Natron Utility it also measures the longest gap between ticks of a main-thread timer while a
 USDXformPrim is edited repeatedly over a heavy mesh in a large view, once the mesh's first sync is done.
@@ -724,12 +724,14 @@ try:
         require(ok, "the scene view shows the scene (%r)" % (v.property("natronSceneError") if v else None,))
         report("NOTE scene view %dx%d" % (v.width(), v.height()))
         check(prop("natronSceneRenderer") == STORM_ID, "the view starts on Storm (%r)" % (prop("natronSceneRenderer"),))
-        check(not bool(prop("natronScenePurposes")[1]), "the view starts with Render off")
+        check(prop("natronScenePurposes") is not None and all(bool(x) for x in prop("natronScenePurposes")),
+              "the view starts with every purpose on (%r)" % (prop("natronScenePurposes"),))
         check(prop("natronSceneLighting") == "headlight", "the view uses the headlight (%r)" % (prop("natronSceneLighting"),))
         key(v, Qt.Key_G, Qt.ControlModifier)
         check(not prop("natronSceneShowGrid"), "the grid is hidden")
         key(v, Qt.Key_A)
         yield settle()
+        yield from set_render_purpose(v, False)
 
         section("Natron Utility")
         yield from pick_renderer(v, "Natron Utility", UTILITY_ID)

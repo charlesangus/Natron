@@ -267,7 +267,12 @@ TEST(SparseTileResize, MovingBlobIsFollowedAndStaysInsideTheBox)
 
         sparseTileResize(field, s);
         const TileSpan span = spanOf(field);
-        ASSERT_GT(field.tileCount(), 0u);
+        const bool paddedBlobTouchesBox = (cx - 3 - 4) <= (boxHi << kSparseTileLog2) + kSparseTileDim - 1;
+        if (!paddedBlobTouchesBox) {
+            EXPECT_EQ(field.tileCount(), 0u) << "frame " << frame;
+            continue;
+        }
+        ASSERT_GT(field.tileCount(), 0u) << "frame " << frame;
         EXPECT_GE(span.lo[0], boxLo);
         EXPECT_LE(span.hi[0], boxHi);
         if (cx <= 64) {

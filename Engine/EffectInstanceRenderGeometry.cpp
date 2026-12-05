@@ -273,6 +273,26 @@ EffectInstance::evaluateGeometry(const EvaluateGeometryArgs& args,
                                  GeoDetailConstPtr* outputDetail,
                                  std::string* errorMessage)
 {
+    const RenderRoIRetCode ret = evaluateGeometryUnrecorded(args, outputDetail, errorMessage);
+
+    // A loop iteration or a solver step is not the node's output: summarising each would cost a
+    // pass per piece and keep whichever piece finished last.
+    const RenderContextPtr context = args.context ? args.context : getCurrentRenderContext();
+    const bool topLevel = !renderContextHasLoopVariables(context) && !renderContextHasOneUseVariables(context);
+    if ((ret == eRenderRoIRetCodeOk) && topLevel && outputDetail && *outputDetail) {
+        if (NodePtr node = getNode()) {
+            node->recordGeometryOutput(*outputDetail);
+        }
+    }
+
+    return ret;
+}
+
+EffectInstance::RenderRoIRetCode
+EffectInstance::evaluateGeometryUnrecorded(const EvaluateGeometryArgs& args,
+                                           GeoDetailConstPtr* outputDetail,
+                                           std::string* errorMessage)
+{
     assert(outputDetail);
     if (!outputDetail) {
         return eRenderRoIRetCodeFailed;
@@ -513,6 +533,6 @@ EffectInstance::evaluateGeometry(const EvaluateGeometryArgs& args,
     *outputDetail = detail;
 
     return eRenderRoIRetCodeOk;
-} // EffectInstance::evaluateGeometry
+} // EffectInstance::evaluateGeometryUnrecorded
 
 NATRON_NAMESPACE_EXIT

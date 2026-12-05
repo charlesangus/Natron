@@ -56,6 +56,7 @@ SPAN_GAP = 8
 MIN_SPAN_WIDTH = 4
 # How far red and green may sit above blue before a pixel counts as the yellow guide or its antialiasing.
 GUIDE_TINT = 30
+STORM_ID = "HdStormRendererPlugin"
 CYCLES_ID = "HdCyclesPlugin"
 MOONRAY_ID = "HdMoonrayRendererPlugin"
 # Path-traced delegates refine up to this many samples; a few are enough to show an absorbing volume.
@@ -98,6 +99,12 @@ try:
     require(merge.connectInput(1, cam), "connect VolumeCam into the merge")
     render = make("USDRender", 75, 360)
     require(render.connectInput(0, merge), "connect the USDRender to the merge")
+    # Scene Default resolves to Natron Utility, which does not draw volumes.
+    renderer = render.getParam("renderer")
+    require(renderer is not None, "USDRender has a renderer parameter")
+    storm = [i for i in range(renderer.getNumOptions()) if renderer.getOption(i) == STORM_ID]
+    require(len(storm) == 1, "USDRender's Renderer lists Storm")
+    renderer.setValue(storm[0])
     viewer = app.getNode("Viewer1")
     if viewer is None:
         viewer = app.createNode("Viewer")

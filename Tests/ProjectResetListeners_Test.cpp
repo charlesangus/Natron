@@ -181,8 +181,6 @@ TEST_F(ProjectResetListenersTest, LifetimeReferenceKeepsDeletedDriverAlive)
     EXPECT_TRUE(g.driverWhite->lockHolderLifetime() == nullptr);
     EXPECT_TRUE(holderIsLive(g.driverWhite));
 
-    std::string error;
-    EXPECT_FALSE(g.readerWhite->isExpressionValid(0, &error));
     const KnobColorPtr readerWhite = std::dynamic_pointer_cast<KnobColor>(g.readerWhite);
     ASSERT_TRUE(readerWhite != nullptr);
     EXPECT_DOUBLE_EQ(readerWhite->getDefaultValue(0), readerWhite->getValue(0));

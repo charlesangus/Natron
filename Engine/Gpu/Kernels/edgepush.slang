@@ -15,7 +15,7 @@
 // where the CPU rounds each operation. Parity with the CPU is a tolerance, not bit-exact: the
 // device's sqrt is not correctly rounded.
 //
-// EdgePushParams mirrors EdgePushGpuParams in Engine/Nodes/Filter/EdgePush.cpp.
+// EdgePushParams mirrors EdgePushGpu::Params in Engine/Nodes/Filter/EdgePushGpu.h.
 
 import nearestseed;
 
@@ -67,7 +67,7 @@ RWStructuredBuffer<float> outBuf;
 
 [[vk::push_constant]] ConstantBuffer<EdgePushParams> params;
 
-// Mirrored in Engine/Nodes/Filter/EdgePush.cpp.
+// Mirrored in Engine/Nodes/Filter/EdgePushGpu.h.
 static const uint kFlagSourcePremultiplied = 1;
 static const uint kFlagPremultiplyOutput = 2;
 // composite: fill the extent, rather than pass the source through.

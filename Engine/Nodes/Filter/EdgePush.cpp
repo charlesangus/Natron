@@ -60,6 +60,7 @@
 #include <span>
 
 #include "Engine/Gpu/GpuRecord.h"
+#include "Engine/Nodes/Filter/EdgePushGpu.h"
 #include "Engine/Nodes/Image/GpuRender.h"
 #endif
 
@@ -74,14 +75,19 @@ const int kAlphaPlane = 3;
 // WholeFrameCache's default sized for one plane; two still cover a viewer and a second render.
 const std::size_t kFillCacheCapacity = 2;
 
+} // anonymous namespace
+
 float
-straightColour(float colour,
-               float alpha,
-               bool sourcePremultiplied)
+EdgePushFill::straightColour(float colour,
+                             float alpha,
+                             bool sourcePremultiplied)
 {
     return (sourcePremultiplied && (alpha > EdgePush::kAlphaEpsilon)) ? (colour / alpha) : colour;
 }
 
+namespace {
+
+using EdgePushFill::straightColour;
 using EdgePushMath::kNoSeed;
 
 // The seam blur's default spread, how fast the blend between two pushed colours widens with a
@@ -218,12 +224,60 @@ spreadPlane(std::vector<float>* plane,
     });
 }
 
+} // anonymous namespace
+
+bool
+EdgePushFill::fillFromSeeds(const std::vector<uint32_t>& seeds,
+                            int width,
+                            int height,
+                            int nChannels,
+                            const std::function<void(uint32_t seed, float* values)>& seedValues,
+                            float spread,
+                            std::vector<float>* planes,
+                            int nThreads,
+                            RenderCancellation& cancel)
+{
+    const std::size_t n = (std::size_t)width * height;
+
+    for (int p = 0; p < nChannels; ++p) {
+        planes[p].assign(n, 0.f);
+    }
+    std::vector<float> distances(n, 0.f);
+    if (!EdgeFillKit::forEachRow(height, (std::size_t)width * nChannels, nThreads, cancel, [&](int y) {
+            std::vector<float> values(nChannels);
+            const std::size_t end = (std::size_t)(y + 1) * width;
+            for (std::size_t i = (std::size_t)y * width; i < end; ++i) {
+                const uint32_t s = seeds[i];
+                if (s == kNoSeed) {
+                    continue;
+                }
+                const int64_t dx = (int64_t)(s % (uint32_t)width) - (int64_t)(i % (std::size_t)width);
+                const int64_t dy = (int64_t)(s / (uint32_t)width) - y;
+                distances[i] = std::sqrt((float)(dx * dx + dy * dy));
+                seedValues(s, values.data());
+                for (int p = 0; p < nChannels; ++p) {
+                    planes[p][i] = values[p];
+                }
+            }
+        })) {
+        return false;
+    }
+    for (int p = 0; p < nChannels; ++p) {
+        if (!spreadPlane(&planes[p], distances, width, height, spread, nThreads, cancel)) {
+            return false;
+        }
+    }
+
+    return true;
+} // EdgePushFill::fillFromSeeds
+
+namespace {
+
 // The fill: every pixel takes the straight colour of its nearest seed, the solid pixel at the
 // boundary of the solid region, and the result is blurred by a box that widens with the pixel's
 // distance to its seed, so that a colour reaches however far a pixel is from the matte, a seam
-// between two is crisp at the edge and softer the further out it lies. The nearest seed is exact, the lowest index when two are equally near. Each
-// value is computed by one thread in a fixed order, so the same weights always give the same fill
-// whatever nThreads. With no seed the fill is black.
+// between two is crisp at the edge and softer the further out it lies. With no seed the fill is
+// black.
 bool
 nearestEdgeFill(const std::vector<float>& weights,
                 const float* source,
@@ -242,34 +296,11 @@ nearestEdgeFill(const std::vector<float>& weights,
     if (!EdgePushFill::nearestSeeds(weights, width, height, &seeds, nThreads, cancel)) {
         return false;
     }
-    for (int p = 0; p < kAlphaPlane; ++p) {
-        fill[p].assign(n, 0.f);
-    }
-    std::vector<float> distances(n, 0.f);
-    if (!EdgeFillKit::forEachRow(height, (std::size_t)width * kAlphaPlane, nThreads, cancel, [&](int y) {
-            const std::size_t end = (std::size_t)(y + 1) * width;
-            for (std::size_t i = (std::size_t)y * width; i < end; ++i) {
-                const uint32_t s = seeds[i];
-                if (s == kNoSeed) {
-                    continue;
-                }
-                const int64_t dx = (int64_t)(s % (uint32_t)width) - (int64_t)(i % (std::size_t)width);
-                const int64_t dy = (int64_t)(s / (uint32_t)width) - y;
-                distances[i] = std::sqrt((float)(dx * dx + dy * dy));
-                for (int p = 0; p < kAlphaPlane; ++p) {
-                    fill[p][i] = straightColour(source[(std::size_t)p * n + s], alpha[s], sourcePremultiplied);
-                }
-            }
-        })) {
-        return false;
-    }
-    for (int p = 0; p < kAlphaPlane; ++p) {
-        if (!spreadPlane(&fill[p], distances, width, height, spread, nThreads, cancel)) {
-            return false;
-        }
-    }
 
-    return true;
+    return EdgePushFill::fillFromSeeds(seeds, width, height, kAlphaPlane, [source, alpha, n, sourcePremultiplied](uint32_t s, float* values) {
+        for (int p = 0; p < kAlphaPlane; ++p) {
+            values[p] = straightColour(source[(std::size_t)p * n + s], alpha[s], sourcePremultiplied);
+        } }, spread, fill, nThreads, cancel);
 } // nearestEdgeFill
 
 // The output rows: w * straight + (1 - w) * fill, times the source's alpha with premultiplyOutput;
@@ -318,101 +349,11 @@ fillWorker(const EdgeFillParams& fill,
     };
 } // fillWorker
 
-PassList
-edgePushPasses(const EdgePushParams& params,
-               const WholeFrameCache::Result& filled = WholeFrameCache::Result(),
-               const RectI& extent = RectI(0, 0, 0, 0))
-{
-    PassList list;
-    // Past the source its colour and alpha are 0, and the scratch is the window within the region
-    // of definition, the fill extent.
-    list.edgeMode = EdgeMode::Black;
-    list.clipToRegion = true;
-    list.scratchSlots = 1;
-    list.resultSlot = 0;
-    list.passes.push_back(Pass::point(false /*perPlane*/, fillWorker(params.fill, filled, extent)));
-
-    return list;
-}
-
-// A list that only sizes a scratch: its halo makes the scratch the whole fill extent.
-PassList
-wholeExtentList()
-{
-    PassList list = edgePushPasses(EdgePushParams());
-    Pass halo = Pass::gather(EdgeFillKit::kWholeExtentHalo, EdgeFillKit::kWholeExtentHalo, false /*perPlane*/, std::function<PassRowFn(const PassScratch&)>());
-
-    halo.growX = 0;
-    halo.growY = 0;
-    list.passes.push_back(std::move(halo));
-
-    return list;
-}
-
 #ifdef NATRON_HAVE_GPU
-// Mirrors EdgePushParams in Kernels/edgepush.slang.
-struct EdgePushGpuParams {
-    int32_t extX1 = 0;
-    int32_t extY1 = 0;
-    uint32_t extWidth = 0;
-    uint32_t extHeight = 0;
-    uint32_t inWidth = 0;
-    uint32_t inHeight = 0;
-    uint32_t outWidth = 0;
-    uint32_t outHeight = 0;
-    float seamSpread = 0.f;
-    uint32_t pad0 = 0;
-    uint32_t flags = 0;
-    int32_t srcX1 = 0;
-    int32_t srcY1 = 0;
-    int32_t srcX2 = 0;
-    int32_t srcY2 = 0;
-    uint32_t srcOffset = 0;
-    uint32_t srcStride = 0;
-    uint32_t srcChannels = 0;
-    int32_t outX1 = 0;
-    int32_t outY1 = 0;
-    uint32_t dstOffset = 0;
-    uint32_t dstStride = 0;
-    uint32_t dstChannels = 0;
-    uint32_t pad = 0;
-};
-static_assert(sizeof(EdgePushGpuParams) == 96);
-
-// Mirrored in Kernels/edgepush.slang.
-const uint32_t kGpuFlagSourcePremultiplied = 1;
-const uint32_t kGpuFlagPremultiplyOutput = 2;
-const uint32_t kGpuFlagFill = 4;
-
-// The device's integer arithmetic is 32 bits: the exact nearest-seed search's squared distances
-// and the envelope's cross-multiplied terms must fit in an int, which bounds a side; a larger
-// extent renders on the CPU.
-const int kGpuMaxSide = 32767;
-static_assert(2LL * (kGpuMaxSide - 1) * (kGpuMaxSide - 1) + 2LL * (kGpuMaxSide - 1) <= INT32_MAX, "kGpuMaxSide overflows the device's 32-bit integers");
-
-// Every kernel of Kernels/edgepush.slang binds these, in this order.
-struct EdgePushGpuBuffers {
-    const gpu::GpuBuffer* source = nullptr;
-    const gpu::GpuBuffer* weights = nullptr;
-    const gpu::GpuBuffer* in = nullptr;
-    const gpu::GpuBuffer* flags = nullptr;
-    const gpu::GpuBuffer* out = nullptr;
-};
-
-bool
-dispatchEdgePush(gpu::GpuRecordContext& ctx,
-                 gpu::GpuKernelId kernel,
-                 const EdgePushGpuBuffers& b,
-                 const EdgePushGpuParams& p,
-                 uint32_t width,
-                 uint32_t height)
-{
-    if (!width || !height) {
-        return true;
-    }
-
-    return (bool)ctx.dispatch(kernel, { b.source, b.weights, b.in, b.flags, b.out }, p, { width, height, 1 });
-}
+using EdgePushGpu::kFlagFill;
+using EdgePushGpu::kFlagPremultiplyOutput;
+using EdgePushGpu::kFlagSourcePremultiplied;
+using EdgePushGpu::kMaxSide;
 
 // Records renderOp()'s colour output into io.filtered over io.output: EdgeFillKit's weights over
 // the whole extent, io.domain, which the pass list's halo makes it; the nearest-edge fill, kept on
@@ -432,9 +373,9 @@ recordEdgePushGpu(const PassGpuIO& io,
     RectI overlap;
     const bool fills = (io.nComps == kNPlanes) && io.channels.all() && !PassExec::isEmptyRect(extent) && PassExec::intersectRects(io.output, extent, &overlap) && !PassExec::isEmptyRect(overlap);
 
-    EdgePushGpuParams p;
+    EdgePushGpu::Params p;
     p.seamSpread = seamSpread;
-    p.flags = (fill.sourcePremultiplied ? kGpuFlagSourcePremultiplied : 0u) | (fill.premultiplyOutput ? kGpuFlagPremultiplyOutput : 0u);
+    p.flags = (fill.sourcePremultiplied ? kFlagSourcePremultiplied : 0u) | (fill.premultiplyOutput ? kFlagPremultiplyOutput : 0u);
     p.extX1 = extent.x1;
     p.extY1 = extent.y1;
     p.extWidth = fills ? (uint32_t)extent.width() : 0u;
@@ -468,7 +409,7 @@ recordEdgePushGpu(const PassGpuIO& io,
         return eStatusFailed;
     }
 
-    EdgePushGpuBuffers b;
+    EdgePushGpu::Buffers b;
     b.source = hasSource ? io.source.buffer : flags;
     b.weights = flags;
     b.in = flags;
@@ -478,11 +419,11 @@ recordEdgePushGpu(const PassGpuIO& io,
         p.outWidth = (uint32_t)io.output.width();
         p.outHeight = (uint32_t)io.output.height();
 
-        return dispatchEdgePush(ctx, gpu::GpuKernelId::edgepush_composite, b, p, p.outWidth, p.outHeight) ? eStatusOK : eStatusFailed;
+        return EdgePushGpu::dispatch(ctx, gpu::GpuKernelId::edgepush_composite, b, p, p.outWidth, p.outHeight) ? eStatusOK : eStatusFailed;
     }
 
     const uint64_t pixels = (uint64_t)extent.width() * (uint64_t)extent.height();
-    if ((pixels * EdgePushFill::kGpuBufferFloats > UINT32_MAX) || (extent.width() > kGpuMaxSide) || (extent.height() > kGpuMaxSide)) {
+    if ((pixels * EdgePushFill::kGpuBufferFloats > UINT32_MAX) || (extent.width() > kMaxSide) || (extent.height() > kMaxSide)) {
         return eStatusFailed;
     }
     gpu::GpuBuffer* weights = nullptr;
@@ -508,44 +449,30 @@ recordEdgePushGpu(const PassGpuIO& io,
     p.outHeight = p.extHeight;
     b.weights = weights;
 
-    // Each step reads the buffer the last one wrote: the seeds of each column, the nearest seed of
-    // each pixel, then the colours with their distances, and their running totals and blur; cur is
-    // the one the next step reads. The seed and scan steps run one thread a line, so they dispatch
-    // one thread along x for each row or column.
-    int cur = 0;
-    const auto step = [&](gpu::GpuKernelId kernel, uint32_t width, uint32_t height) {
-        b.in = buffers[cur];
-        b.out = buffers[1 - cur];
-        if (!dispatchEdgePush(ctx, kernel, b, p, width, height)) {
-            return false;
-        }
-        ctx.computeBarrier();
-        cur = 1 - cur;
-
-        return true;
-    };
-
+    // The seeds of each column then the nearest seed of each pixel, in buffers[1]; the colours with
+    // their distances, in buffers[0]; and their running totals and blur, which end there.
     b.in = flags;
+    if (!EdgePushGpu::recordSeeds(ctx, b, p, buffers[0], buffers[1])) {
+        return eStatusFailed;
+    }
+    b.in = buffers[1];
     b.out = buffers[0];
-    if (!dispatchEdgePush(ctx, gpu::GpuKernelId::edgepush_seed_cols, b, p, p.extWidth, 1)) {
+    if (!EdgePushGpu::dispatch(ctx, gpu::GpuKernelId::edgepush_resolve, b, p, p.extWidth, p.extHeight)) {
         return eStatusFailed;
     }
     ctx.computeBarrier();
-    if (!step(gpu::GpuKernelId::edgepush_seed_rows, p.extHeight, 1) || !step(gpu::GpuKernelId::edgepush_resolve, p.extWidth, p.extHeight)) {
-        return eStatusFailed;
-    }
-    if (!step(gpu::GpuKernelId::edgepush_scan_rows, p.extHeight, 1) || !step(gpu::GpuKernelId::edgepush_spread_rows, p.extWidth, p.extHeight) || !step(gpu::GpuKernelId::edgepush_scan_cols, p.extWidth, 1) || !step(gpu::GpuKernelId::edgepush_spread_cols, p.extWidth, p.extHeight)) {
+    if (!EdgePushGpu::recordSpread(ctx, b, p, buffers[0], buffers[1])) {
         return eStatusFailed;
     }
 
-    EdgePushGpuParams composite = p;
-    composite.flags |= kGpuFlagFill;
+    EdgePushGpu::Params composite = p;
+    composite.flags |= kFlagFill;
     composite.outWidth = (uint32_t)io.output.width();
     composite.outHeight = (uint32_t)io.output.height();
-    b.in = buffers[cur];
+    b.in = buffers[0];
     b.out = io.filtered.buffer;
 
-    return dispatchEdgePush(ctx, gpu::GpuKernelId::edgepush_composite, b, composite, composite.outWidth, composite.outHeight) ? eStatusOK : eStatusFailed;
+    return EdgePushGpu::dispatch(ctx, gpu::GpuKernelId::edgepush_composite, b, composite, composite.outWidth, composite.outHeight) ? eStatusOK : eStatusFailed;
 } // recordEdgePushGpu
 #endif // NATRON_HAVE_GPU
 
@@ -560,6 +487,132 @@ exactKey(double v)
 }
 
 } // anonymous namespace
+
+PassList
+EdgePushFill::compositePasses(const EdgeFillParams& fill,
+                              const WholeFrameCache::Result& filled,
+                              const RectI& extent)
+{
+    PassList list;
+    // Past the source its colour and alpha are 0, and the scratch is the window within the region
+    // of definition, the fill extent.
+    list.edgeMode = EdgeMode::Black;
+    list.clipToRegion = true;
+    list.scratchSlots = 1;
+    list.resultSlot = 0;
+    list.passes.push_back(Pass::point(false /*perPlane*/, fillWorker(fill, filled, extent)));
+
+    return list;
+}
+
+PassList
+EdgePushFill::wholeExtentPasses()
+{
+    PassList list = compositePasses(EdgeFillParams());
+    Pass halo = Pass::gather(EdgeFillKit::kWholeExtentHalo, EdgeFillKit::kWholeExtentHalo, false /*perPlane*/, std::function<PassRowFn(const PassScratch&)>());
+
+    halo.growX = 0;
+    halo.growY = 0;
+    list.passes.push_back(std::move(halo));
+
+    return list;
+}
+
+bool
+EdgePushFill::readSourcePlanes(const ImagePtr& src,
+                               const RectI& extent,
+                               int nThreads,
+                               RenderCancellation& cancel,
+                               std::vector<float>* planes)
+{
+    const int width = extent.width();
+    const std::size_t n = (std::size_t)width * (std::size_t)extent.height();
+
+    planes->assign(n * kNPlanes, 0.f);
+    if (!src) {
+        return true;
+    }
+    const Image::ReadAccess access(src.get());
+    const RectI bounds = src->getBounds();
+    const int srcNComps = (int)src->getComponentsCount();
+    float* out = planes->data();
+
+    return EdgeFillKit::forEachRow(extent.height(), (std::size_t)width * kNPlanes, nThreads, cancel, [&](int r) {
+        std::vector<float> row((std::size_t)width * kNPlanes);
+        PassExec::readSourceRow(src.get(), &access, bounds, srcNComps, extent.x1, extent.y1 + r, width, kNPlanes, row.data());
+        const std::size_t first = (std::size_t)r * width;
+        for (int i = 0; i < width; ++i) {
+            for (int p = 0; p < kNPlanes; ++p) {
+                out[(std::size_t)p * n + first + i] = row[(std::size_t)i * kNPlanes + p];
+            }
+        }
+    });
+}
+
+#ifdef NATRON_HAVE_GPU
+bool
+EdgePushGpu::dispatch(gpu::GpuRecordContext& ctx,
+                      gpu::GpuKernelId kernel,
+                      const Buffers& b,
+                      const Params& p,
+                      uint32_t width,
+                      uint32_t height)
+{
+    if (!width || !height) {
+        return true;
+    }
+
+    return (bool)ctx.dispatch(kernel, { b.source, b.weights, b.in, b.flags, b.out }, p, { width, height, 1 });
+}
+
+bool
+EdgePushGpu::recordSeeds(gpu::GpuRecordContext& ctx,
+                         Buffers b,
+                         const Params& p,
+                         gpu::GpuBuffer* scratch,
+                         gpu::GpuBuffer* seeds)
+{
+    // The seed and scan steps run one thread a line, so they dispatch one thread along x for each
+    // row or column.
+    b.out = scratch;
+    if (!dispatch(ctx, gpu::GpuKernelId::edgepush_seed_cols, b, p, p.extWidth, 1)) {
+        return false;
+    }
+    ctx.computeBarrier();
+    b.in = scratch;
+    b.out = seeds;
+    if (!dispatch(ctx, gpu::GpuKernelId::edgepush_seed_rows, b, p, p.extHeight, 1)) {
+        return false;
+    }
+    ctx.computeBarrier();
+
+    return true;
+}
+
+bool
+EdgePushGpu::recordSpread(gpu::GpuRecordContext& ctx,
+                          Buffers b,
+                          const Params& p,
+                          gpu::GpuBuffer* values,
+                          gpu::GpuBuffer* scratch)
+{
+    gpu::GpuBuffer* buffers[2] = { values, scratch };
+    int cur = 0;
+    const auto step = [&](gpu::GpuKernelId kernel, uint32_t width, uint32_t height) {
+        b.in = buffers[cur];
+        b.out = buffers[1 - cur];
+        if (!dispatch(ctx, kernel, b, p, width, height)) {
+            return false;
+        }
+        ctx.computeBarrier();
+        cur = 1 - cur;
+
+        return true;
+    };
+
+    return step(gpu::GpuKernelId::edgepush_scan_rows, p.extHeight, 1) && step(gpu::GpuKernelId::edgepush_spread_rows, p.extWidth, p.extHeight) && step(gpu::GpuKernelId::edgepush_scan_cols, p.extWidth, 1) && step(gpu::GpuKernelId::edgepush_spread_cols, p.extWidth, p.extHeight);
+}
+#endif // NATRON_HAVE_GPU
 
 float
 EdgePushFill::seamSpread()
@@ -656,9 +709,9 @@ PassList
 EdgePushOp::passes(const Params& params,
                    const PassContext& context) const
 {
-    PassList list = wholeExtentList();
+    PassList list = EdgePushFill::wholeExtentPasses();
 
-    list.passes.front() = edgePushPasses(params).passes.front();
+    list.passes.front() = EdgePushFill::compositePasses(params.fill).passes.front();
 #ifdef NATRON_HAVE_GPU
     double erodeX = 0.;
     double erodeY = 0.;
@@ -678,7 +731,7 @@ EdgePushOp::passes(const Params& params,
         EffectInstance* effect = const_cast<EffectInstance*>(dynamic_cast<const EffectInstance*>(node));
         RectI extent;
 
-        return effect && EdgeFillKit::fillExtentPixels(*effect, query.time, query.view, query.mappedScale, &extent) && (extent.width() <= kGpuMaxSide) && (extent.height() <= kGpuMaxSide) && wholeFrameFitsGpu(extent, EdgePushFill::kGpuBufferFloats, query.maxScratchBytes);
+        return effect && EdgeFillKit::fillExtentPixels(*effect, query.time, query.view, query.mappedScale, &extent) && (extent.width() <= kMaxSide) && (extent.height() <= kMaxSide) && wholeFrameFitsGpu(extent, EdgePushFill::kGpuBufferFloats, query.maxScratchBytes);
     };
     const EdgeFillParams fill = params.fill;
     const float seamSpread = EdgePushFill::seamSpread();
@@ -814,7 +867,7 @@ EdgePush::renderOp(const RenderActionArgs& args,
 
     const EdgePushParams params = _baker.bake(KnobReader(args.time, args.view));
     RectI extent;
-    if (!passScratchRect(*this, plan, wholeExtentList(), args.roi, args.time, args.mappedScale, args.view, &extent)) {
+    if (!passScratchRect(*this, plan, EdgePushFill::wholeExtentPasses(), args.roi, args.time, args.mappedScale, args.view, &extent)) {
         return eStatusFailed;
     }
 
@@ -838,7 +891,7 @@ EdgePush::renderOp(const RenderActionArgs& args,
     const bool needsMask = !maskPlanes.empty() && overlapsExtent && hasFrame;
     const RectI noExtent(0, 0, 0, 0);
     if (!needsFill && !needsMask) {
-        StatusEnum status = colourArgs.outputLayers.empty() ? eStatusOK : runPassesCpu(*this, plan, colourArgs, edgePushPasses(params));
+        StatusEnum status = colourArgs.outputLayers.empty() ? eStatusOK : runPassesCpu(*this, plan, colourArgs, EdgePushFill::compositePasses(params.fill));
         for (const ImagePtr& dst : maskPlanes) {
             if (status == eStatusOK) {
                 status = EdgeFillKit::writeEdgeMaskPlane(dst, args.roi, noExtent, noExtent, nullptr, ImagePtr());
@@ -896,27 +949,9 @@ EdgePush::renderOp(const RenderActionArgs& args,
             return WholeFrameCache::Job();
         }
 
-        // The source's planes over the extent, read past its image as black, as the scratch reads it.
-        const int width = extent.width();
-        const std::size_t n = (std::size_t)width * (std::size_t)extent.height();
-        std::shared_ptr<std::vector<float>> source = std::make_shared<std::vector<float>>(n * kNPlanes, 0.f);
-        if (src) {
-            const Image::ReadAccess access(src.get());
-            const RectI bounds = src->getBounds();
-            const int srcNComps = (int)src->getComponentsCount();
-            float* planes = source->data();
-            if (!EdgeFillKit::forEachRow(extent.height(), (std::size_t)width * kNPlanes, nThreads, cancel, [&](int r) {
-                    std::vector<float> row((std::size_t)width * kNPlanes);
-                    PassExec::readSourceRow(src.get(), &access, bounds, srcNComps, extent.x1, extent.y1 + r, width, kNPlanes, row.data());
-                    const std::size_t first = (std::size_t)r * width;
-                    for (int i = 0; i < width; ++i) {
-                        for (int p = 0; p < kNPlanes; ++p) {
-                            planes[(std::size_t)p * n + first + i] = row[(std::size_t)i * kNPlanes + p];
-                        }
-                    }
-                })) {
-                return WholeFrameCache::Job();
-            }
+        std::shared_ptr<std::vector<float>> source = std::make_shared<std::vector<float>>();
+        if (!EdgePushFill::readSourcePlanes(src, extent, nThreads, cancel, source.get())) {
+            return WholeFrameCache::Job();
         }
 
         const EdgeFillParams fill = params.fill;
@@ -934,7 +969,7 @@ EdgePush::renderOp(const RenderActionArgs& args,
         return eStatusFailed;
     }
 
-    StatusEnum status = colourArgs.outputLayers.empty() ? eStatusOK : (needsFill ? runPassesCpu(*this, plan, colourArgs, edgePushPasses(params, filled, extent)) : runPassesCpu(*this, plan, colourArgs, edgePushPasses(params)));
+    StatusEnum status = colourArgs.outputLayers.empty() ? eStatusOK : (needsFill ? runPassesCpu(*this, plan, colourArgs, EdgePushFill::compositePasses(params.fill, filled, extent)) : runPassesCpu(*this, plan, colourArgs, EdgePushFill::compositePasses(params.fill)));
     if (!maskPlanes.empty()) {
         RectI valid = noExtent;
         if (!PassExec::intersectRects(sourceFrame, extent, &valid)) {

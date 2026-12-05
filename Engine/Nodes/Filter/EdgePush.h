@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <cstdint>
+#include <functional>
 #include <list>
 #include <optional>
 #include <vector>
@@ -85,6 +86,59 @@ bool nearestSeeds(const std::vector<float>& weights,
                   std::vector<uint32_t>* seeds,
                   int nThreads,
                   RenderCancellation& cancel) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The colour the fill reads from a source pixel: colour divided by alpha with
+ * sourcePremultiplied where alpha exceeds EdgePush::kAlphaEpsilon, colour otherwise.
+ **/
+float straightColour(float colour,
+                     float alpha,
+                     bool sourcePremultiplied);
+
+/**
+ * @brief The fill of nChannels values from seeds (nearestSeeds()) over a width x height extent:
+ * every pixel takes the values seedValues(seed, values) gives its seed, 0 with no seed, and each
+ * of the planes, planes[0] to planes[nChannels - 1], is then blurred along its rows and then its
+ * columns by a box whose half-width is spread times the pixel's distance to its seed. Each value is
+ * computed by one thread in a fixed order, so the planes do not depend on nThreads, and each plane
+ * is the same whatever the other channels. Returns false if cancel was set, planes unspecified.
+ **/
+bool fillFromSeeds(const std::vector<uint32_t>& seeds,
+                   int width,
+                   int height,
+                   int nChannels,
+                   const std::function<void(uint32_t seed, float* values)>& seedValues,
+                   float spread,
+                   std::vector<float>* planes,
+                   int nThreads,
+                   RenderCancellation& cancel) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The red, green, blue and alpha planes of src over extent, one after the other, each
+ * extent.width() x extent.height() floats from the bottom row, read past src as black, as the
+ * pass scratch reads it; all zeros without src. Returns false if cancel was set.
+ **/
+bool readSourcePlanes(const ImagePtr& src,
+                      const RectI& extent,
+                      int nThreads,
+                      RenderCancellation& cancel,
+                      std::vector<float>* planes) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The composite pass of a fill result laid out as compute() lays it out, the weights then
+ * a red, green and blue fill over extent: w * straight + (1 - w) * fill, times the source's alpha
+ * with premultiplyOutput, and the source's alpha. Without filled, or unless the four channels are
+ * processed, the source passes through.
+ **/
+PassList compositePasses(const EdgeFillParams& fill,
+                         const WholeFrameCache::Result& filled = WholeFrameCache::Result(),
+                         const RectI& extent = RectI(0, 0, 0, 0));
+
+/**
+ * @brief compositePasses() followed by a gather whose halo makes the scratch, and the GPU's
+ * domain, the whole fill extent.
+ **/
+PassList wholeExtentPasses();
 
 /**
  * @brief The solid weights and the nearest-edge fill of the extent, the work every window of a frame

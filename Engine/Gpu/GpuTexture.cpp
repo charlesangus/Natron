@@ -99,6 +99,13 @@ GpuStatus
 GpuTexture::createAttachment(GpuDevice& device, uint32_t width, uint32_t height, VkFormat format,
                              std::unique_ptr<GpuTexture>& out)
 {
+    return createAttachment(device, width, height, format, 1, out);
+}
+
+GpuStatus
+GpuTexture::createAttachment(GpuDevice& device, uint32_t width, uint32_t height, VkFormat format, uint32_t samples,
+                             std::unique_ptr<GpuTexture>& out)
+{
     uint32_t channels = 0;
     switch (format) {
     case VK_FORMAT_R32_SFLOAT:
@@ -114,23 +121,30 @@ GpuTexture::createAttachment(GpuDevice& device, uint32_t width, uint32_t height,
     default:
         return fail(VK_ERROR_INITIALIZATION_FAILED, "GpuTexture::createAttachment: invalid attachment description");
     }
-    return createTarget(device, width, height, format, channels, false, out);
+    return createTarget(device, width, height, format, channels, false, samples, out);
 }
 
 GpuStatus
 GpuTexture::createDepthAttachment(GpuDevice& device, uint32_t width, uint32_t height, std::unique_ptr<GpuTexture>& out)
 {
-    return createTarget(device, width, height, VK_FORMAT_D32_SFLOAT, 1, true, out);
+    return createTarget(device, width, height, VK_FORMAT_D32_SFLOAT, 1, true, 1, out);
+}
+
+GpuStatus
+GpuTexture::createDepthAttachment(GpuDevice& device, uint32_t width, uint32_t height, uint32_t samples,
+                                  std::unique_ptr<GpuTexture>& out)
+{
+    return createTarget(device, width, height, VK_FORMAT_D32_SFLOAT, 1, true, samples, out);
 }
 
 GpuStatus
 GpuTexture::createTarget(GpuDevice& device, uint32_t width, uint32_t height, VkFormat format, uint32_t channels,
-                         bool depth, std::unique_ptr<GpuTexture>& out)
+                         bool depth, uint32_t samples, std::unique_ptr<GpuTexture>& out)
 {
     if (device.isLost()) {
         return fail(VK_ERROR_DEVICE_LOST, "GpuTexture::createAttachment: device lost");
     }
-    if (width == 0 || height == 0) {
+    if (width == 0 || height == 0 || samples == 0 || samples > 64 || (samples & (samples - 1)) != 0) {
         return fail(VK_ERROR_INITIALIZATION_FAILED, "GpuTexture::createAttachment: invalid attachment description");
     }
     const bool uintFormat = format == VK_FORMAT_R32G32_UINT || format == VK_FORMAT_R32G32B32A32_UINT;
@@ -143,6 +157,10 @@ GpuTexture::createTarget(GpuDevice& device, uint32_t width, uint32_t height, VkF
         need = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT
             | (uintFormat ? 0 : VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT);
         usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        if (samples > 1) {
+            need |= VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+            usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
+        }
     }
     if ((fp.optimalTilingFeatures & need) != need) {
         return fail(VK_ERROR_FORMAT_NOT_SUPPORTED,
@@ -156,6 +174,9 @@ GpuTexture::createTarget(GpuDevice& device, uint32_t width, uint32_t height, VkF
     if (fr != VK_SUCCESS || width > ifp.maxExtent.width || height > ifp.maxExtent.height) {
         return fail(VK_ERROR_FORMAT_NOT_SUPPORTED, "GpuTexture::createAttachment: the device does not support a " + std::to_string(width) + "x" + std::to_string(height) + " attachment");
     }
+    if (!(ifp.sampleCounts & samples)) {
+        return fail(VK_ERROR_FORMAT_NOT_SUPPORTED, "GpuTexture::createAttachment: the device does not offer " + std::to_string(samples) + " samples per texel for the format");
+    }
 
     GpuTextureDesc desc;
     desc.dimensions = 2;
@@ -167,6 +188,7 @@ GpuTexture::createTarget(GpuDevice& device, uint32_t width, uint32_t height, VkF
     t->format_ = format;
     t->attachment_ = !depth;
     t->depthAttachment_ = depth;
+    t->samples_ = samples;
 
     VkImageCreateInfo ici { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
     ici.imageType = VK_IMAGE_TYPE_2D;
@@ -174,7 +196,7 @@ GpuTexture::createTarget(GpuDevice& device, uint32_t width, uint32_t height, VkF
     ici.extent = { width, height, 1 };
     ici.mipLevels = 1;
     ici.arrayLayers = 1;
-    ici.samples = VK_SAMPLE_COUNT_1_BIT;
+    ici.samples = static_cast<VkSampleCountFlagBits>(samples);
     ici.tiling = VK_IMAGE_TILING_OPTIMAL;
     ici.usage = usage;
     ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;

@@ -63,7 +63,8 @@ float edgeFillOrient(uint matte, float v)
 
 // EdgeFillKit::solidWeight(): 0 up to lo = threshold - softness / 2, 1 from hi = threshold +
 // softness / 2, linear between; with a softness of 0 a step that gives 1 at the threshold. The ends
-// are compared first so that a value at or beyond one gives exactly 0 or 1.
+// are compared first so that a value at or beyond one gives exactly 0 or 1; the ramp stays below 1 so
+// that a weight of 1 means exactly value >= hi, whatever the division's accuracy.
 float edgeFillSolidWeight(float value, float threshold, float lo, float hi, float softness)
 {
     if (!(softness > 0.0))
@@ -74,7 +75,7 @@ float edgeFillSolidWeight(float value, float threshold, float lo, float hi, floa
         return 1.0;
     precise float d = value - lo;
     precise float t = d / softness;
-    return (t >= 1.0) ? 1.0 : t;
+    return min(t, 0x1.fffffep-1f);
 }
 
 // EdgeFillKit::edgeMaskRow(): the part of the source's alpha that is not solid.

@@ -59,6 +59,7 @@
 #include "Engine/LayerRegistry.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Filter/EdgePush.h"
+#include "Engine/Nodes/Filter/EdgePushMath.h"
 #include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Image/EdgeModeKnob.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
@@ -613,6 +614,90 @@ TEST(NativeEdgePushNearestSeeds, MatchesBruteForce)
     EXPECT_EQ(0, badCases);
 }
 
+// The running totals of a long line of mixed-sign values give any window's sum to within float
+// epsilon of that window's values, however far along the line the window lies.
+TEST(NativeEdgePushMath, CompensatedWindowSumMatchesDoubleReference)
+{
+    const int n = 100000;
+    unsigned state = 987654321u;
+    const auto next = [&state]() {
+        state = state * 1664525u + 1013904223u;
+        return (double)(state >> 8) / (double)(1u << 24);
+    };
+    std::vector<float> values((std::size_t)n);
+    for (int i = 0; i < n; ++i) {
+        const double magnitude = 0.5 + next();
+        values[(std::size_t)i] = (float)(((i % 3) == 0 ? -1. : 1.) * (next() < 0.5 ? magnitude : 1. + 1e-3 * (next() - 0.5)));
+    }
+    std::vector<EdgePushMath::CompensatedTotal> totals((std::size_t)n);
+    std::vector<double> prefix((std::size_t)n + 1, 0.);
+    std::vector<double> prefixAbs((std::size_t)n + 1, 0.);
+    EdgePushMath::CompensatedSum sum;
+    for (int i = 0; i < n; ++i) {
+        totals[(std::size_t)i] = sum.add(values[(std::size_t)i]);
+        prefix[(std::size_t)i + 1] = prefix[(std::size_t)i] + (double)values[(std::size_t)i];
+        prefixAbs[(std::size_t)i + 1] = prefixAbs[(std::size_t)i] + std::fabs((double)values[(std::size_t)i]);
+    }
+
+    int checked = 0;
+    for (int size : { 1, 2, 7, 64, 1000, 25000, 100000 }) {
+        for (int start : { 0, 1, 12345, n / 2, n - size - 1, n - size }) {
+            if ((start < 0) || (start + size > n)) {
+                continue;
+            }
+            const int last = start + size - 1;
+            const EdgePushMath::CompensatedTotal none;
+            const double want = prefix[(std::size_t)last + 1] - prefix[(std::size_t)start];
+            const double scale = prefixAbs[(std::size_t)last + 1] - prefixAbs[(std::size_t)start];
+            const float got = EdgePushMath::windowSum(totals[(std::size_t)last], (start > 0) ? totals[(std::size_t)start - 1] : none);
+            EXPECT_NEAR(want, (double)got, 2e-7 * scale + 1e-6) << "window " << start << " + " << size;
+            ++checked;
+        }
+    }
+    EXPECT_GT(checked, 30);
+}
+
+// A dense random seed set, 30% of a 200 x 200 extent, against brute force by seed index.
+TEST(NativeEdgePushNearestSeeds, DenseRandomSeedsMatchBruteForce)
+{
+    const int w = 200;
+    const int h = 200;
+    unsigned state = 2468013579u;
+    std::vector<float> weights((std::size_t)w * h, 0.f);
+    std::vector<int> seeds;
+    for (int i = 0; i < w * h; ++i) {
+        state = state * 1664525u + 1013904223u;
+        if (((state >> 8) % 100u) < 30u) {
+            weights[(std::size_t)i] = 0.5f;
+            seeds.push_back(i);
+        }
+    }
+    ASSERT_GT(seeds.size(), (std::size_t)10000);
+    std::vector<uint32_t> nearest;
+    RenderCancellation never([]() { return false; });
+    ASSERT_TRUE(EdgePushFill::nearestSeeds(weights, w, h, &nearest, 1, never));
+    ASSERT_EQ((std::size_t)w * h, nearest.size());
+
+    int bad = 0;
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            long best = -1;
+            int want = -1;
+            for (int s : seeds) {
+                const long dx = s % w - x;
+                const long dy = s / w - y;
+                const long d = dx * dx + dy * dy;
+                if ((best < 0) || (d < best)) {
+                    best = d;
+                    want = s;
+                }
+            }
+            bad += (nearest[(std::size_t)y * w + x] != (uint32_t)want) ? 1 : 0;
+        }
+    }
+    EXPECT_EQ(0, bad);
+}
+
 // With no solid pixel, here eroded away, the replaced colour is black, never NaN, and the render
 // succeeds; the alpha is the source's.
 TEST_F(NativeEdgePushTest, NothingSolidIsBlack)
@@ -852,6 +937,41 @@ TEST_F(NativeEdgePushTest, TiledRenderMatchesWholeFrame)
     for (int y = rod.y1; y < rod.y2; ++y) {
         const RenderedPlane& part = (y < half) ? bottom : top;
         for (int x = rod.x1; x < rod.x2; ++x) {
+            for (int c = 0; c < 4; ++c) {
+                ASSERT_EQ(at(all, x, y, c), at(part, x, y, c)) << "(" << x << "," << y << ") channel " << c;
+            }
+        }
+    }
+}
+
+// The same, split by columns: the fill reads the whole extent whatever the window, so the left and
+// right parts rendered apart equal the whole frame, bit for bit.
+TEST_F(NativeEdgePushTest, ColumnSplitTilesMatchWholeFrame)
+{
+    resetProject();
+    const RectI strip(0, 0, 8, kHeight);
+    const RectI corner(54, 40, kWidth, kHeight);
+    NodePtr matte = makeOver(makeMatte(), makeConstant({ 0.9, 0.2, 0.1, 1. }, &strip));
+    NodePtr source = makeOver(matte, makeConstant({ 0.1, 0.3, 0.9, 1. }, &corner));
+    ASSERT_TRUE(bool(source));
+    NodePtr tiled = makeEdgePush(source);
+    NodePtr whole = makeEdgePush(source);
+    ASSERT_TRUE(bool(tiled) && bool(whole));
+    for (const NodePtr& node : { tiled, whole }) {
+        ASSERT_TRUE(setKnobValues(node, kEdgeFillParamErode, { 1.5 }));
+        ASSERT_TRUE(setKnobValues(node, kEdgeFillParamSoftness, { 0.2 }));
+    }
+
+    const RectI rod = pixelRoD(whole);
+    ASSERT_EQ(rod, pixelRoD(tiled));
+    const int half = (rod.x1 + rod.x2) / 2;
+    RenderedPlane left, right, all;
+    ASSERT_TRUE(renderRGBA(tiled, RectI(rod.x1, rod.y1, half, rod.y2), &left));
+    ASSERT_TRUE(renderRGBA(tiled, RectI(half, rod.y1, rod.x2, rod.y2), &right));
+    ASSERT_TRUE(renderRGBA(whole, rod, &all));
+    for (int y = rod.y1; y < rod.y2; ++y) {
+        for (int x = rod.x1; x < rod.x2; ++x) {
+            const RenderedPlane& part = (x < half) ? left : right;
             for (int c = 0; c < 4; ++c) {
                 ASSERT_EQ(at(all, x, y, c), at(part, x, y, c)) << "(" << x << "," << y << ") channel " << c;
             }

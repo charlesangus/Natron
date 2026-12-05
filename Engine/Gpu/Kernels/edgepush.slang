@@ -5,14 +5,15 @@
 // straight colour and its distance; a blur of the colour by a box whose half-width grows with that
 // distance; and the composite of the fill with the source.
 //
-// The seed and scan kernels run one thread a line. Every buffer is tightly packed, four floats a
+// The seed and scan kernels run one thread a line, in groups of 64 lines. Every buffer is tightly packed, four floats a
 // pixel from its bottom row: a seed is held as its x and y within the extent, -1 for none, and a
 // colour as red, green and blue with, from the resolve on, the distance to its seed in the fourth.
 // The running totals of a colour are kept to double-float precision: their high parts in the first
 // buffer's layout and their low parts, three floats a pixel in four, after it. The blur runs its
 // rows then its columns, as the CPU does, each a scan of the line's totals and then a box read from
 // them; the arithmetic is `precise` so that nothing is reassociated or fused where the CPU rounds
-// each operation.
+// each operation. Parity with the CPU is a tolerance, not bit-exact: the device's sqrt is not
+// correctly rounded.
 //
 // EdgePushParams mirrors EdgePushGpuParams in Engine/Nodes/Filter/EdgePush.cpp.
 
@@ -118,10 +119,10 @@ bool isSeed(int x, int y)
 // The nearest seed within each column, as its y, -1 for none, the lower one when two are equally
 // near; the second component is scratch. One thread a column, from the weights.
 [shader("compute")]
-[numthreads(8, 8, 1)]
+[numthreads(64, 1, 1)]
 void edgepush_seed_cols(uint3 tid : SV_DispatchThreadID)
 {
-    if (tid.x >= params.extWidth || tid.y != 0u)
+    if (tid.x >= params.extWidth)
         return;
     const uint x = tid.x;
     int last = -1;
@@ -152,12 +153,12 @@ void edgepush_seed_cols(uint3 tid : SV_DispatchThreadID)
 // the candidate's x and the first x it is nearest from, which the results, written to the first
 // two, leave alone. One thread a row.
 [shader("compute")]
-[numthreads(8, 8, 1)]
+[numthreads(64, 1, 1)]
 void edgepush_seed_rows(uint3 tid : SV_DispatchThreadID)
 {
-    if (tid.x != 0u || tid.y >= params.extHeight)
+    if (tid.x >= params.extHeight)
         return;
-    const uint y = tid.y;
+    const uint y = tid.x;
     const int width = int(params.extWidth);
     const uint rowBase = y * params.extWidth;
     int n = 0;
@@ -294,19 +295,19 @@ void scanLine(uint line, bool alongX)
 }
 
 [shader("compute")]
-[numthreads(8, 8, 1)]
+[numthreads(64, 1, 1)]
 void edgepush_scan_rows(uint3 tid : SV_DispatchThreadID)
 {
-    if (tid.x != 0u || tid.y >= params.extHeight)
+    if (tid.x >= params.extHeight)
         return;
-    scanLine(tid.y, true);
+    scanLine(tid.x, true);
 }
 
 [shader("compute")]
-[numthreads(8, 8, 1)]
+[numthreads(64, 1, 1)]
 void edgepush_scan_cols(uint3 tid : SV_DispatchThreadID)
 {
-    if (tid.x >= params.extWidth || tid.y != 0u)
+    if (tid.x >= params.extWidth)
         return;
     scanLine(tid.x, false);
 }

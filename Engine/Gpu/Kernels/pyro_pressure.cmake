@@ -1,0 +1,16 @@
+# Pyro pressure: the passes PyroPressureGpu.cpp records. -fp-mode precise keeps slangc from contracting
+# a * b + c, which the C++ never fuses, and from folding the compensated region sums.
+slang_add_kernel(pyro_pressure_smooth Kernels/pyro_pressure.slang ENTRY pyro_pressure_smooth REGISTRY NatronGpu FLAGS -fp-mode precise)
+slang_add_kernel(pyro_pressure_residual Kernels/pyro_pressure.slang ENTRY pyro_pressure_residual REGISTRY NatronGpu FLAGS -fp-mode precise)
+slang_add_kernel(pyro_pressure_restrict Kernels/pyro_pressure.slang ENTRY pyro_pressure_restrict REGISTRY NatronGpu FLAGS -fp-mode precise)
+slang_add_kernel(pyro_pressure_prolong Kernels/pyro_pressure.slang ENTRY pyro_pressure_prolong REGISTRY NatronGpu FLAGS -fp-mode precise)
+slang_add_kernel(pyro_pressure_axpy Kernels/pyro_pressure.slang ENTRY pyro_pressure_axpy REGISTRY NatronGpu FLAGS -fp-mode precise)
+slang_add_kernel(pyro_pressure_tile_reduce Kernels/pyro_pressure.slang ENTRY pyro_pressure_tile_reduce REGISTRY NatronGpu FLAGS -fp-mode precise)
+slang_add_kernel(pyro_pressure_reduce Kernels/pyro_pressure.slang ENTRY pyro_pressure_reduce REGISTRY NatronGpu FLAGS -fp-mode precise)
+slang_add_kernel(pyro_pressure_scalar Kernels/pyro_pressure.slang ENTRY pyro_pressure_scalar REGISTRY NatronGpu FLAGS -fp-mode precise)
+slang_add_kernel(pyro_pressure_region_partials Kernels/pyro_pressure.slang ENTRY pyro_pressure_region_partials REGISTRY NatronGpu FLAGS -fp-mode precise)
+slang_add_kernel(pyro_pressure_region_means Kernels/pyro_pressure.slang ENTRY pyro_pressure_region_means REGISTRY NatronGpu FLAGS -fp-mode precise)
+slang_add_kernel(pyro_pressure_region_subtract Kernels/pyro_pressure.slang ENTRY pyro_pressure_region_subtract REGISTRY NatronGpu FLAGS -fp-mode precise)
+slang_add_kernel(pyro_pressure_rhs Kernels/pyro_pressure.slang ENTRY pyro_pressure_rhs REGISTRY NatronGpu FLAGS -fp-mode precise)
+slang_add_kernel(pyro_pressure_velocity Kernels/pyro_pressure.slang ENTRY pyro_pressure_velocity REGISTRY NatronGpu FLAGS -fp-mode precise)
+slang_add_kernel(pyro_pressure_scale Kernels/pyro_pressure.slang ENTRY pyro_pressure_scale REGISTRY NatronGpu FLAGS -fp-mode precise)

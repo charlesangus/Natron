@@ -1182,9 +1182,9 @@ clamp01(float v)
 
 } // namespace
 
-PyroPressureStats
-PyroPressureSolver::project(SparseTileField& field,
-                            const PyroPressureSettings& settings)
+PyroPressureSystem
+pyroPressureSystem(const SparseTileField& field,
+                   const PyroPressureSettings& settings)
 {
     checkField(settings.solidFractionField, field.scalarFieldCount(), "solid fraction");
     checkField(settings.goalDivergenceField, field.scalarFieldCount(), "goal divergence");
@@ -1193,7 +1193,6 @@ PyroPressureSolver::project(SparseTileField& field,
     const SparseTileTopology& topology = field.velocityTopology();
     const std::size_t tiles = topology.tileCount();
     const std::size_t cells = tiles * kVoxels;
-    const double hv = field.velocityVoxelSize();
     const PyroMultigridWalls& walls = settings.walls;
     const CellSampler fraction(field, settings.solidFractionField);
     const CellSampler goal(field, settings.goalDivergenceField);
@@ -1315,6 +1314,41 @@ PyroPressureSolver::project(SparseTileField& field,
         }
     });
 
+    PyroPressureSystem system;
+    system.cellTypes = std::move(types);
+    system.faceWeights = std::move(weights);
+    system.fixedFlux = std::move(fixedFlux);
+    system.goals = std::move(goals);
+
+    return system;
+}
+
+PyroMultigridSettings
+pyroPressureMultigridSettings(const PyroPressureSettings& settings)
+{
+    PyroMultigridSettings mg;
+    mg.walls = settings.walls;
+    mg.maxLevels = settings.maxLevels;
+    mg.smoothingSweeps = settings.smoothingSweeps;
+    mg.coarsestSweeps = settings.coarsestSweeps;
+
+    return mg;
+}
+
+PyroPressureStats
+PyroPressureSolver::project(SparseTileField& field,
+                            const PyroPressureSettings& settings)
+{
+    PyroPressureSystem system = pyroPressureSystem(field, settings);
+    const SparseTileTopology& topology = field.velocityTopology();
+    const std::size_t tiles = topology.tileCount();
+    const std::size_t cells = tiles * kVoxels;
+    const double hv = field.velocityVoxelSize();
+    const std::vector<std::uint8_t>& types = system.cellTypes;
+    const std::array<std::vector<float>, 3>& weights = system.faceWeights;
+    const std::array<std::vector<float>, 3>& fixedFlux = system.fixedFlux;
+    const std::vector<float>& goals = system.goals;
+
     // Divergence of the velocity as the faces will hold it, w u + (1 - w) u_solid.
     std::vector<float> rhs(cells, 0.f);
     const auto faceFlux = [&](int a, std::size_t i) {
@@ -1343,12 +1377,7 @@ PyroPressureSolver::project(SparseTileField& field,
         }
     });
 
-    PyroMultigridSettings mg;
-    mg.walls = walls;
-    mg.maxLevels = settings.maxLevels;
-    mg.smoothingSweeps = settings.smoothingSweeps;
-    mg.coarsestSweeps = settings.coarsestSweeps;
-    _multigrid.build(topology, std::move(types), std::move(weights), mg);
+    _multigrid.build(topology, std::move(system.cellTypes), std::move(system.faceWeights), pyroPressureMultigridSettings(settings));
     const PyroMultigridLevel& level = _multigrid.level(0);
 
     const std::vector<float> original = rhs;

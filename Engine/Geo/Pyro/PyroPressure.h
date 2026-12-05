@@ -304,6 +304,28 @@ struct PyroPressureStats {
     std::size_t fluidCells = 0;
 };
 
+/**
+ * @brief The level-0 tables of one projection, in the field's velocity topology: what
+ * PyroPressureSolver::project() hands the multigrid and what it builds the right-hand side and the
+ * velocity update from. Reads the field's topology, solid fraction, goal divergence and solid
+ * velocity, never its velocity.
+ **/
+struct PyroPressureSystem {
+    std::vector<std::uint8_t> cellTypes;
+    std::array<std::vector<float>, 3> faceWeights;
+    /** @brief Per axis and velocity voxel: (1 - w) times the solid velocity on that lower face. */
+    std::array<std::vector<float>, 3> fixedFlux;
+    /** @brief The goal divergence at each cell centre; 0 without a goal field. */
+    std::vector<float> goals;
+};
+
+/** @brief Throws std::invalid_argument when a field index of @p settings names no field. */
+PyroPressureSystem pyroPressureSystem(const SparseTileField& field,
+                                      const PyroPressureSettings& settings);
+
+/** @brief The multigrid settings project() builds with. */
+PyroMultigridSettings pyroPressureMultigridSettings(const PyroPressureSettings& settings);
+
 class PyroPressureSolver {
 public:
     /**

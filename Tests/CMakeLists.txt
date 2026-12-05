@@ -248,6 +248,7 @@ set(Tests_SOURCES
     Gpu/GpuSplitWork_Test.cpp
     Gpu/SparseTileFieldGpu_Test.cpp
     Gpu/PyroAdvectGpu_Test.cpp
+    Gpu/PyroPressureGpu_Test.cpp
     Ai/AiSettings_Test.cpp
     Ai/OrtLoader_Test.cpp
     Ai/OrtTelemetry_Test.cpp

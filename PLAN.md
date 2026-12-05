@@ -203,7 +203,7 @@ future core work has solid ground to build on.
 | M243 | Startup Pane Paint On NVIDIA | todo | - |  | E10 | | | [M243-startup-pane-paint-on-nvidia.md](PLAN/MILESTONES/M243-startup-pane-paint-on-nvidia.md) |
 | M244 | NVIDIA Test Fixes | todo | M239 |  | E5 | | | [M244-nvidia-test-fixes.md](PLAN/MILESTONES/M244-nvidia-test-fixes.md) |
 | M245 | Write Path Variables | done | - | bosley-native-nodes | E3 | | | [M245-write-path-variables.md](PLAN/MILESTONES/M245-write-path-variables.md) |
-| M246 | Vulkan Inference Provider | todo | M203, M204 | | E16 | | | [M246-vulkan-inference-provider.md](PLAN/MILESTONES/M246-vulkan-inference-provider.md) |
+| M246 | ~~Vulkan Inference Provider~~ | cancelled | M203, M204 | | E16 | | | [M246-vulkan-inference-provider.md](PLAN/MILESTONES/M246-vulkan-inference-provider.md) |
 | M247 | Project User Knobs And Root | todo | M16, M373 |  | E14 | | | [M247-project-user-knobs-and-root.md](PLAN/MILESTONES/M247-project-user-knobs-and-root.md) |
 | M248 | Render Delegate Selection | done | M20 |  | E9 | | | [M248-render-delegate-selection.md](PLAN/MILESTONES/M248-render-delegate-selection.md) |
 | M249 | Bundle Cycles Delegate | done | M19, M248 | misty-marten | E9 | F3 | | [M249-bundle-cycles-delegate.md](PLAN/MILESTONES/M249-bundle-cycles-delegate.md) |
@@ -219,6 +219,13 @@ future core work has solid ground to build on.
 | M461 | MoonRay DeepFrame Over Arras | done | M255, M286 | natron-executor-5 | E8 | F24 | | [M461-moonray-deepframe-over-arras.md](PLAN/MILESTONES/M461-moonray-deepframe-over-arras.md) |
 | M258 | MoonRay Deep Output | doing | M255, M286, M460, M461 | natron-executor-5 | E8 | F24 | | [M258-moonray-deep-output.md](PLAN/MILESTONES/M258-moonray-deep-output.md) |
 | M769 | MoonRay Volume Deep Depth Fix | todo | M258 |  | E8 | F24 | | [M769-moonray-volume-deep-depth-fix.md](PLAN/MILESTONES/M769-moonray-volume-deep-depth-fix.md) |
+| M770 | Inference Engine Spike | todo | - |  | E16 |  |  | [M770-inference-engine-spike.md](PLAN/MILESTONES/M770-inference-engine-spike.md) |
+| M771 | Inference Backend Interface | todo | - |  | E16 |  |  | [M771-inference-backend-interface.md](PLAN/MILESTONES/M771-inference-backend-interface.md) |
+| M772 | ncnn Inference Backend | todo | M770, M771 |  | E16 | F49 |  | [M772-ncnn-inference-backend.md](PLAN/MILESTONES/M772-ncnn-inference-backend.md) |
+| M773 | OpenVINO CPU Backend | todo | M770, M772 |  | E16 | F49 |  | [M773-openvino-cpu-backend.md](PLAN/MILESTONES/M773-openvino-cpu-backend.md) |
+| M774 | Remove ONNX Runtime | todo | M772 |  | E16 | F49 |  | [M774-remove-onnx-runtime.md](PLAN/MILESTONES/M774-remove-onnx-runtime.md) |
+| M775 | Build Download Mirror | todo | M757 |  | E2 |  |  | [M775-build-download-mirror.md](PLAN/MILESTONES/M775-build-download-mirror.md) |
+| M776 | Asset Cache Resilience | todo | M775 |  | E2 |  |  | [M776-asset-cache-resilience.md](PLAN/MILESTONES/M776-asset-cache-resilience.md) |
 | M259 | GPU Placement Under Render Contexts | done | M180, M181, M182 | bosley-native-nodes | E15 | | | [M259-gpu-placement-under-render-contexts.md](PLAN/MILESTONES/M259-gpu-placement-under-render-contexts.md) |
 | M52 | USD Layer-Stack Completion | done | M226 | bosley-native-nodes | E9 | | | [M52-usd-layer-stack-completion.md](PLAN/MILESTONES/M52-usd-layer-stack-completion.md) |
 | M53 | Projected Texture Painting | done | M52, M233, M311 | bosley-native-nodes | E9 | F11 | | [M53-projected-texture-painting.md](PLAN/MILESTONES/M53-projected-texture-painting.md) |
@@ -848,7 +855,7 @@ future core work has solid ground to build on.
 | E13 | RFV | Add Reverse-flow Variable feature - arbitrary data that travels up the graph, like frame context. |
 | E14 | Architecture | Solidify architecture, considering correctness, performance, robustness, etc. |
 | E15 | Loops And I-Nodes | Let a Map drive any effect per pixel, through exact native I-nodes and a Houdini-style loop block over any subgraph. |
-| E16 | AI Tools | Bring darktable's ONNX-based AI tools in as scene-linear-safe nodes and a Roto object-select tool, on an on-demand model manager. |
+| E16 | AI Tools | Bring darktable's AI tools in as scene-linear-safe nodes and a Roto object-select tool, run on ncnn with an on-demand model manager. |
 | E17 | darktable Image Tools | Port darktable's scene-referred image modules as native nodes on a shared edge-aware filter library. |
 | E18 | Motion Vectors | Generate dense motion vectors natively and move Roto, paint and SplineWarp curves along them. |
 | E19 | Utility Renderer | Ship Nucleon Utility, a GPU-native ray-traced Hydra utility renderer with CPU fallback, AOVs, motion blur, subdivision and deep output. |
@@ -915,6 +922,7 @@ future core work has solid ground to build on.
 | F46 | UV Editor | open |  |  | feature/f46-uv-editor | A UV mode in the viewer with UDIM grid, texture and stretch display, and a full native UV editor: select and transform, pins with interactive flatten, align, straighten and snap. |
 | F47 | Geometry Pin Alignment | open |  |  | feature/f47-geometry-pin-alignment | Align geometry or a camera to a plate by pinning and dragging points on the mesh while looking through the camera over the plate, with keyed solves and a baked camera export. |
 | F48 | Scatter Toolkit | open |  |  | feature/f48-scatter-toolkit | Houdini-parity scattering: every Scatter control on surfaces, curves and VDB volumes with any-attribute transfer, plus Attribute Interpolate, Points From Volume and Scatter and Align. |
+| F49 | ncnn Inference Switch | open |  |  | feature/f49-ncnn-inference-switch | Replace ONNX Runtime with ncnn (CPU and Vulkan), optionally OpenVINO on CPU, in one accepted switch. |
 
 # Open questions
 

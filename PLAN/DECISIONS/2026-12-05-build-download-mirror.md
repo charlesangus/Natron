@@ -1,0 +1,3 @@
+# Builds fetch from a project mirror first
+
+2026-12-05 (user). Every pinned build input lives in a release asset on `charlesangus/natron-deps` and is fetched mirror-first, then upstream, with sha256 enforced on both (M775 - Build Download Mirror). The inputs are release tarballs, git snapshots of pinned commits, CImg, ORT/ncnn, the dev image's downloads, and the lint tools. The Docker base image is copied to GHCR and pinned by digest. The NatronGitHub submodules are forked under `charlesangus`. New external downloads must be added to `tools/ci/deps/pins.json` and mirrored, never fetched by a bare URL. There is no upstream canary. GitHub release assets guard against a repo or account vanishing, but not against a GitHub-wide outage.

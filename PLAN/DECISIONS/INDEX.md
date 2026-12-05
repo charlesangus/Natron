@@ -158,3 +158,5 @@
 - 2026-11-30 — photo-library-design: catalog-first SQLite library, explicit sidecar-only XMP via exiv2, versioned take projects, dockable panel, Render Output node → DECISIONS/2026-11-30-photo-library-design.md
 - 2026-12-01 — f21-members-merge-past-known-render-flakes: F21 members merge past the known intermittent Hydra render crashes when their own gate is green → DECISIONS/2026-12-01-f21-members-merge-past-known-render-flakes.md
 - 2026-12-01 — deep-tier2-full-deepc-parity: M21 ports all of DeepC (user) → DECISIONS/2026-12-01-deep-tier2-full-deepc-parity.md
+- 2026-12-05 — ncnn-replaces-onnx-runtime: ncnn (CPU+Vulkan) replaces ORT; models converted and hosted by us; OpenVINO optional; ORT removed → DECISIONS/2026-12-05-ncnn-replaces-onnx-runtime.md
+- 2026-12-05 — build-download-mirror: all pinned build inputs mirror-first from charlesangus/natron-deps, sha256 always; base image and submodules owned → DECISIONS/2026-12-05-build-download-mirror.md

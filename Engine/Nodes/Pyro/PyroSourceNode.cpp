@@ -340,7 +340,7 @@ surfaceScatter(const GeoDetail& source,
     const std::uint64_t key = seedKey(params.seed);
     geoParallelFor((std::size_t)count, [&](std::size_t i) {
         // Stratifying the area-weighted pick covers the surface more evenly than independent picks.
-        const double pick = ((double)i + unitRandom(key, i * 3)) / (double)natural * total;
+        const double pick = ((double)i + unitRandom(key, i * 3)) / (double)count * total;
         std::size_t t = (std::size_t)(std::upper_bound(cumulative.begin(), cumulative.end(), pick) - cumulative.begin());
         t = std::min(t, out.triangles.size() - 1);
         const double s = std::sqrt(unitRandom(key, i * 3 + 1));

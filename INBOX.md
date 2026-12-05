@@ -1,2 +1,2 @@
 
-- **A VDB volume renders nothing in M257's deep Cycles test setup (natron-executor-5, 2026-12-04, from M257 - Cycles Deep Output):** `USDRenderCyclesDeepTest.AVdbFogGivesSegments` renders flat alpha 0 and no deep samples, bound or unbound, with a resolved absolute path and no warning; the same VDB renders in VolumeRenderCycles and USDVolumeMaterialCycles (which set request.camera/Expand fit and request no deep AOV). Being isolated in M257 with a diagnostic test; an unbound VDB on Cycles in general does render.
+

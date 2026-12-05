@@ -24,7 +24,7 @@ sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd
 
 STARTUP_TIMEOUT_S = 60.0
 POLL_TIMEOUT_S = 30.0
-SETTLE_MS = 2500
+CHANGE_PICKUP_MS = 400
 PLUGIN_ID = "LensFlare"
 LIT_SAMPLES_MIN = 20
 LIGHT_X = 960.0
@@ -71,6 +71,18 @@ try:
         origin = w.mapToGlobal(w.rect().topLeft())
         image = QGuiApplication.primaryScreen().grabWindow(0).toImage()
         return image.copy(origin.x(), origin.y(), w.width(), w.height())
+
+    def viewer_rendered():
+        w = viewer_widget()
+        return w is not None and not bool(w.property("natronViewerStale"))
+
+    def wait_rendered(what):
+        yield ("sleep", CHANGE_PICKUP_MS)
+        ok = yield ("until", viewer_rendered, POLL_TIMEOUT_S)
+        require(ok, "the viewer finished rendering %s within %d s (still stale)" % (what, int(POLL_TIMEOUT_S)))
+        yield ("sleep", CHANGE_PICKUP_MS)
+        ok = yield ("until", viewer_rendered, POLL_TIMEOUT_S)
+        require(ok, "the viewer stayed rendered after %s" % what)
 
     def save_image(image, name):
         path = os.path.join(gt.OUT, name + ".png")
@@ -189,7 +201,7 @@ try:
         require(ok, "the viewer is up")
 
         set_zoom("100%")
-        yield ("sleep", SETTLE_MS)
+        yield from wait_rendered("the default LensFlare")
         defaults = grab_viewer()
         check(defaults is not None and lit_samples(defaults) >= LIT_SAMPLES_MIN,
               "the default LensFlare draws a lit star at the centre of the frame")
@@ -211,9 +223,8 @@ try:
             p = node.getParam("starburstApertureBlades")
             require(p is not None, "the Starburst Aperture Blades knob exists")
             p.setValue(blades)
-            yield ("sleep", SETTLE_MS)
+            yield from wait_rendered("%d blades" % blades)
             ok = yield ("until", lambda: find_core(grab_viewer()) is not None, POLL_TIMEOUT_S)
-            yield ("sleep", SETTLE_MS)
             image = grab_viewer()
             core = find_core(image)
             check(ok and core is not None, "the viewer draws a lit core for the highlight at %d blades" % blades)

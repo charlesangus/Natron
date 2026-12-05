@@ -4365,6 +4365,26 @@ ViewerInstance::wantsRefinementFollowUp(const EffectInstancePtr& source)
     return !render || !render->refinementPaused();
 }
 
+void
+ViewerInstance::noteRefinementProgress(const EffectInstancePtr& source,
+                                       UpdateViewerParams* params)
+{
+    params->refineSamples = -1;
+    params->refineTargetSamples = -1;
+    params->refinePaused = false;
+    const USDRender* render = dynamic_cast<const USDRender*>(source.get());
+    if (!render || !params->refining) {
+        return;
+    }
+    const USDRender::RefinementProgress progress = render->refinementProgress();
+    if (!progress.partial || (progress.samples < 0) || (progress.targetSamples <= 1)) {
+        return;
+    }
+    params->refineSamples = progress.samples;
+    params->refineTargetSamples = progress.targetSamples;
+    params->refinePaused = render->refinementPaused();
+}
+
 ViewerInstance::ViewerRenderRetCode
 ViewerInstance::getRenderViewerArgsAndCheckCache(SequenceTime time,
                                                  bool isSequential,
@@ -5145,6 +5165,7 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
                 inArgs.params->colorImage = colorImage;
             }
             inArgs.params->refining = inArgs.params->abortInfo && inArgs.params->abortInfo->isRefining();
+            noteRefinementProgress(getDirectRefinementSource(inArgs.activeInputToRender, inArgs.params->time), inArgs.params.get());
             if (!colorImage && !hasDeviceColor) {
                 if (retCode == EffectInstance::eRenderRoIRetCodeFailed) {
                     return eViewerRenderRetCodeFail;
@@ -6936,6 +6957,7 @@ ViewerInstance::ViewerInstancePrivate::showFrame(const UpdateViewerParamsPtr& pa
 
     if (!params->isPartialRect) {
         viewer->setDisplayedEdgeMode(params->textureIndex, params->edgeMode);
+        viewer->setRefinementOverlay(params->textureIndex, params->refineSamples, params->refineTargetSamples, params->refinePaused);
     }
     viewer->endTransferBufferFromRAMToGPU(params->textureIndex, texture, originalImage, params->time, params->rod, params->pixelAspectRatio, depth, params->mipmapLevel, params->gain, params->gamma, params->offset, params->recenterViewport, params->viewportCenter, params->isPartialRect);
 

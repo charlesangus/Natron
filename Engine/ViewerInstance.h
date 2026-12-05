@@ -443,6 +443,12 @@ public:
      **/
     static bool wantsRefinementFollowUp(const EffectInstancePtr& source);
 
+    /**
+     * @brief Sets the sample counts and paused state of params from source, the node getDirectRefinementSource()
+     * gave, when params is a refining pass of a USDRender; clears them otherwise.
+     **/
+    static void noteRefinementProgress(const EffectInstancePtr& source, UpdateViewerParams* params);
+
     typedef std::function<void(const FrameRenderContextPtr& context, std::map<ImageLayerDesc, ImagePtr>* rootPlanes)>
         SchedulerResultHook;
 

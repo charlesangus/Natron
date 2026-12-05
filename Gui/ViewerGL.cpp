@@ -623,6 +623,20 @@ ViewerGL::paintGL()
             renderText(pos.x(), pos.y(), tr("Overlays off"), QColor(200, 0, 0), f);
         }
 
+        {
+            const QString& counter = _imp->refinementOverlay[0].isEmpty() ? _imp->refinementOverlay[1] : _imp->refinementOverlay[0];
+            if (!counter.isEmpty()) {
+                const QFont& f = font();
+                QFontMetrics fm(f);
+                QPointF pos;
+                {
+                    QMutexLocker k(&_imp->zoomCtxMutex);
+                    pos = _imp->zoomCtx.toZoomCoordinates(10, 2 * fm.height());
+                }
+                renderText(pos.x(), pos.y(), counter, _imp->textRenderingColor, f);
+            }
+        }
+
         if (_imp->ms == eMouseStateSelecting) {
             _imp->drawSelectionRectangle();
         }
@@ -3654,6 +3668,18 @@ double
 ViewerGL::getPAR(int texIndex) const
 {
     return _imp->displayTextures[texIndex].pixelAspectRatio;
+}
+
+void
+ViewerGL::setRefinementOverlay(int textureIndex,
+                               int samples,
+                               int targetSamples,
+                               bool paused)
+{
+    assert(qApp && qApp->thread() == QThread::currentThread());
+    assert(textureIndex == 0 || textureIndex == 1);
+    const QString text = (samples < 0 || targetSamples <= 0) ? QString() : (paused ? tr("%1 / %2 samples (paused)") : tr("%1 / %2 samples")).arg(samples).arg(targetSamples);
+    _imp->refinementOverlay[textureIndex] = text;
 }
 
 void

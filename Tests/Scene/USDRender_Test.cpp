@@ -104,6 +104,7 @@
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
 #include "Engine/TimeLine.h"
+#include "Engine/UpdateViewerParams.h"
 #include "Engine/ViewIdx.h"
 #include "Engine/ViewerInstance.h"
 #include "RenderBothWays.h"
@@ -3950,6 +3951,55 @@ TEST_F(USDRenderViewerRefineTest, AViewerRequestTakesPartialPassesUntilTheFinalS
     EXPECT_FALSE(progress.partial);
     EXPECT_EQ(kRefineSamples, progress.samples);
     EXPECT_EQ(std::string::npos, persistentMessage(node).find("engine was lost")) << persistentMessage(node);
+}
+
+TEST_F(USDRenderViewerRefineTest, ViewerParamsCarryTheCountsOfAPartialPassAndClearOnTheFinalOne)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr node = createCyclesRender(tmp);
+    ASSERT_TRUE(bool(node));
+    USDRender* render = renderOf(node);
+    ASSERT_TRUE(render != nullptr);
+    KnobBool* pause = dynamic_cast<KnobBool*>(node->getKnobByName(kUSDRenderParamPauseRefinement).get());
+    ASSERT_TRUE(pause != nullptr);
+
+    AbortableRenderInfoPtr info = renderForViewer(node);
+    ASSERT_TRUE(bool(info));
+    ASSERT_TRUE(info->isRefining());
+    const USDRender::RefinementProgress progress = render->refinementProgress();
+
+    UpdateViewerParams params;
+    params.refining = info->isRefining();
+    ViewerInstance::noteRefinementProgress(node->getEffectInstance(), &params);
+    EXPECT_EQ(progress.samples, params.refineSamples);
+    EXPECT_EQ(kRefineSamples, params.refineTargetSamples);
+    EXPECT_GT(params.refineSamples, 0);
+    EXPECT_LT(params.refineSamples, params.refineTargetSamples);
+    EXPECT_FALSE(params.refinePaused);
+
+    pause->setValue(true);
+    ViewerInstance::noteRefinementProgress(node->getEffectInstance(), &params);
+    EXPECT_TRUE(params.refinePaused);
+    pause->setValue(false);
+
+    params.refining = false;
+    ViewerInstance::noteRefinementProgress(node->getEffectInstance(), &params);
+    EXPECT_EQ(-1, params.refineSamples);
+    EXPECT_EQ(-1, params.refineTargetSamples);
+    EXPECT_FALSE(params.refinePaused);
+
+    for (int pass = 0; info->isRefining() && (pass < 4 * kRefineSamples); ++pass) {
+        info = renderForViewer(node);
+        ASSERT_TRUE(bool(info));
+    }
+    ASSERT_FALSE(info->isRefining());
+    params.refining = info->isRefining();
+    ViewerInstance::noteRefinementProgress(node->getEffectInstance(), &params);
+    EXPECT_EQ(-1, params.refineSamples);
 }
 
 TEST_F(USDRenderViewerRefineTest, WithProgressiveOffAViewerRequestTakesTheFinalSamples)

@@ -495,7 +495,7 @@ STMap::prepareOverlayMap(double time,
     }
     RectI domain;
     if (!getSourceDomain(time, view, RenderScale::identity, &domain)) {
-        return OverlayPointMap::resultLeg(OverlayPointMap::eUnmappable, false);
+        return OverlayPointMap::resultLeg(OverlayPointMap::eUnmappable, true);
     }
     Settings settings;
     readSettings(time, view, &settings);
@@ -532,7 +532,8 @@ STMap::prepareOverlayMap(double time,
     if (!channels.empty()) {
         uv = OverlayMapFetch::fetch(self, kSTMapInputUV, time, view, channels, &fetched);
         if (!uv) {
-            return OverlayPointMap::resultLeg(fetched, false);
+            // Only a fetch in flight can still change for this hash.
+            return OverlayPointMap::resultLeg(fetched, fetched != OverlayPointMap::ePending);
         }
     }
     const NodeMetadataConstPtr metadata = getMetadata(time, view);
@@ -541,10 +542,14 @@ STMap::prepareOverlayMap(double time,
     const bool mapped = (bool)getInput(kSTMapInputMap);
     const MapOverlaySampler mapSampler = _map.overlaySampler(self, kSTMapInputMap, time, view);
     if (mapped && (mapSampler.status() == OverlayPointMap::eUnmappable)) {
-        return OverlayPointMap::resultLeg(OverlayPointMap::eUnmappable, false);
+        return OverlayPointMap::resultLeg(OverlayPointMap::eUnmappable, true);
     }
     // A pending Map leaves the point unmoved until its copy arrives.
     const bool mapPending = mapped && (mapSampler.status() == OverlayPointMap::ePending);
+    if (uv && mapPending) {
+        // A pending leg passes every point through, so scanning the UV copy for seeds would be wasted.
+        return OverlayPointMap::resultLeg(OverlayPointMap::ePending, false);
+    }
     const OverlayPointMap::PointFn toSource = [uv, alphaIndex, uIndex, vIndex, settings, domain, mapped, mapSampler, outputPar, sourcePar](const Point& p, Point* s) {
         float values[3] = { 0.f, 0.f, 1.f };
         if (uv && !uv->sample(p.x, p.y, values)) {
@@ -637,19 +642,18 @@ STMap::prepareOverlayMap(double time,
 
         return std::shared_ptr<const OverlayPointMap::SeedGrid>(grid);
     };
-    // A grid scattered with the Map read as 1 is wrong once the Map arrives, so it is not kept.
-    const std::shared_ptr<const OverlayPointMap::SeedGrid> seeds = mapPending ? buildSeeds() : uv->seedGrid(key, buildSeeds);
+    const std::shared_ptr<const OverlayPointMap::SeedGrid> seeds = uv->seedGrid(key, buildSeeds);
 
-    const OverlayPointMap::LegFn fn = [toSource, seeds, mapPending](OverlayPointMap::Direction direction,
-                                                                    const Point& in,
-                                                                    Point* out) {
+    const OverlayPointMap::LegFn fn = [toSource, seeds](OverlayPointMap::Direction direction,
+                                                        const Point& in,
+                                                        Point* out) {
         OverlayPointMap::Result result;
         if (direction == OverlayPointMap::eDirectionInverse) {
             result = toSource(in, out);
         } else {
             Point seed = *out;
             if (seeds && !seeds->lookup(in, &seed)) {
-                return mapPending ? OverlayPointMap::ePending : OverlayPointMap::eUnmappable;
+                return OverlayPointMap::eUnmappable;
             }
             OverlayPointMap::InvertOptions options;
             // The UV copy holds floats, which bounds how closely the polish can land.
@@ -657,10 +661,10 @@ STMap::prepareOverlayMap(double time,
             result = OverlayPointMap::invertNumerically(toSource, in, seed, out, options);
         }
 
-        return mapPending ? OverlayPointMap::ePending : result;
+        return result;
     };
 
-    return OverlayPointMap::makePreparedLeg(fn, !mapPending);
+    return OverlayPointMap::makePreparedLeg(fn);
 } // STMap::prepareOverlayMap
 
 OverlayPointMap::Kind

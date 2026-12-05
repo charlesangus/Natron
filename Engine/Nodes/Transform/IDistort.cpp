@@ -414,14 +414,15 @@ IDistort::prepareOverlayMap(double time,
     OverlayPointMap::Result fetched = OverlayPointMap::eUnmappable;
     const OverlayMapFetch::MapImageConstPtr uv = OverlayMapFetch::fetch(self, kIDistortInputUV, time, view, channels, &fetched);
     if (!uv) {
-        return OverlayPointMap::resultLeg(fetched, false);
+        // Only a fetch in flight can still change for this hash.
+        return OverlayPointMap::resultLeg(fetched, fetched != OverlayPointMap::ePending);
     }
     const NodeMetadataConstPtr metadata = getMetadata(time, view);
     const double par = metadata ? metadata->getPixelAspectRatio(-1) : 1.;
     const bool mapped = (bool)getInput(kIDistortInputMap);
     const MapOverlaySampler mapSampler = _map.overlaySampler(self, kIDistortInputMap, time, view);
     if (mapped && (mapSampler.status() == OverlayPointMap::eUnmappable)) {
-        return OverlayPointMap::resultLeg(OverlayPointMap::eUnmappable, false);
+        return OverlayPointMap::resultLeg(OverlayPointMap::eUnmappable, true);
     }
     const bool mapPending = mapped && (mapSampler.status() == OverlayPointMap::ePending);
     const bool uvStretch = (stageInputEdgeMode(*this, kIDistortInputUV, time, view) == EdgeMode::Stretch);

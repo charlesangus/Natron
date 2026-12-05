@@ -643,7 +643,7 @@ IWarp::prepareOverlayMap(double time,
     const TransformInterp::MatrixFn toSourceAt = canonicalMatrixFn(time, view, settings.invert);
     const MapOverlaySampler mapSampler = _map.overlaySampler(self, kIWarpInputMap, time, view);
     if (mapSampler.status() == OverlayPointMap::eUnmappable) {
-        return OverlayPointMap::resultLeg(OverlayPointMap::eUnmappable, false);
+        return OverlayPointMap::resultLeg(OverlayPointMap::eUnmappable, true);
     }
     const bool mapPending = (mapSampler.status() == OverlayPointMap::ePending);
 

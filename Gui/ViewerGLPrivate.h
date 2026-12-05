@@ -300,7 +300,7 @@ struct ViewerGL::Implementation
     };
     std::map<const Node*, OverlayTextureEntry> overlayTextures;
     std::set<const Node*> overlayTexturesDrawn;
-    std::set<const Node*> overlayApproximationNoted;
+    std::set<NodeWPtr, std::owner_less<NodeWPtr>> overlayApproximationNoted;
     QString overlayNote;
     QElapsedTimer overlayNoteTimer;
     bool pixelScaleOverridden = false;

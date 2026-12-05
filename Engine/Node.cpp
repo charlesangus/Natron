@@ -3980,7 +3980,7 @@ Node::quitAnyProcessing_blocking(bool allowThreadsToRestart)
         OverlayMapFetch::abortFetches(_imp->effect.get(), true);
         // A fetch renders everything upstream of its input, so it reaches this node without being
         // owned by it or reading it directly; none may still run on the graph while a node leaves it.
-        OverlayMapFetch::abortAppFetches(_imp->effect->getApp().get(), true);
+        OverlayMapFetch::abortAppFetches(_imp->effect->getApp().get(), true, _imp->effect.get());
     }
 
     {
@@ -6008,7 +6008,7 @@ Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
         GraphEditRecorder::onNodeDeactivating(this);
     }
     _imp->effect->quitBackgroundWork(true);
-    OverlayMapFetch::abortAppFetches(_imp->effect->getApp().get(), false);
+    OverlayMapFetch::abortAppFetches(_imp->effect->getApp().get(), false, _imp->effect.get());
     //first tell the gui to clear any persistent message linked to this node
     clearPersistentMessage(false);
 

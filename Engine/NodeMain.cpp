@@ -866,6 +866,8 @@ Node::destroyNode(bool blockingDestroy, bool autoReconnect)
     if (!_imp->effect) {
         return;
     }
+    // Compared only: the effect may be released below before the app's fetches are aborted.
+    const EffectInstance* const leaving = _imp->effect.get();
 
     {
         QMutexLocker k(&_imp->isBeingDestroyedMutex);
@@ -897,7 +899,7 @@ Node::destroyNode(bool blockingDestroy, bool autoReconnect)
             quitAnyProcessing_blocking(false);
         }
         // A fetch renders everything upstream of its input, so it may run through this node unseen by it.
-        OverlayMapFetch::abortAppFetches(_imp->teardownApp, true);
+        OverlayMapFetch::abortAppFetches(_imp->teardownApp, true, leaving);
         doDestroyNodeInternalEnd(autoReconnect);
     } else if (!_imp->renderWatcher) {
         NodeGroup* isGrp = dynamic_cast<NodeGroup*>( _imp->effect.get() );

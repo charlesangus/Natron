@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <map>
+#include <memory>
 #include <set>
 #include <vector>
 
@@ -246,17 +247,37 @@ struct ViewerTabPrivate
     mutable OverlayPathCache overlayPathCache;
 
     // Per overlay node placed through a non-linear chain, where the pen last mapped back to: the
-    // seeds and fold choice for the next event, the position held while the pen is unmappable, and
-    // the pixel scale handed to key events.
+    // seeds and fold choice for the next event, the position held while a drag is unmappable, the
+    // pixel scale handed to key events, and the legs last prepared for the pen.
     struct PenInverse {
+        // The last mapping, at time and view.
         bool valid = false;
+        double time = 0.;
+        int view = 0;
         Point position;
         std::vector<Point> seeds;
         bool hasPixelScale = false;
         double pixelScaleX = 1.;
         double pixelScaleY = 1.;
+        // The current drag mapped at least once, so its position stands in while the pen is unmappable.
+        bool dragMapped = false;
+        // The chain last asked to prepare for the pen, and the legs last found prepared.
+        OverlayPointMap::OverlayMapChain requested;
+        OverlayPointMap::OverlayMapChain preparedChain;
+        OverlayPointMap::PreparedOverlayMapChainConstPtr forward;
+        OverlayPointMap::PreparedOverlayMapChainConstPtr inverse;
+        double preparedTime = 0.;
+        int preparedView = 0;
     };
-    std::map<const Node*, PenInverse> penInverses;
+    std::map<NodeWPtr, PenInverse, std::owner_less<NodeWPtr>> penInverses;
+
+    // The held state of node, or null.
+    const PenInverse* penInverseOf(const NodePtr& node) const;
+
+    // A pen press starts a gesture: no position of an earlier one is held into it.
+    void beginPenGesture();
+
+    void endPenGesture();
 
     ViewerTabPrivate(ViewerTab* publicInterface,
                      ViewerInstance* node);
@@ -299,7 +320,9 @@ struct ViewerTabPrivate
     /**
      * @brief Maps pos, in the viewed node's canonical space, back through placement's chain into
      * node's overlay space, and sets the viewer's pixel scale override to the chain's local scale
-     * there. Holds the last position while pos is unmappable; false when there is none.
+     * there. Never prepares the chain on this thread: legs not prepared yet are prepared on the
+     * pool, and the event is unmappable meanwhile. During a drag that mapped, the drag's last
+     * position stands in while pos is unmappable; otherwise false.
      **/
     bool mapPenThroughChain(const NodePtr& node,
                             const OverlayPathResult& placement,

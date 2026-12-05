@@ -1309,6 +1309,92 @@ TEST_F(OverlayPointMapTest, DestroyingAnUpstreamNodeAbortsAFetchRenderingThrough
     EXPECT_TRUE(OverlayMapFetch::waitForFetches(kFetchTimeoutMs));
 }
 
+TEST_F(OverlayPointMapTest, DestroyingAnUpstreamNodeKeepsOtherMapsAndTellsTheAbortedOwner)
+{
+    NodePtr field = constant(0.25, 0.5, 0., 1.);
+    NodePtr source = dot(40, 30);
+    NodePtr kept = node(PLUGINID_NATRON_IDISTORT, PLUGIN_MAJOR_NATRON_IDISTORT, source, kIDistortInputSource);
+    NodePtr blocking = createNodeAtMajor(getApp(), kTestPluginIDOverlayBlocking, -1);
+    NodePtr relay = node(PLUGINID_NATRON_IDISTORT, PLUGIN_MAJOR_NATRON_IDISTORT, blocking, kIDistortInputSource);
+    NodePtr aborted = node(PLUGINID_NATRON_IDISTORT, PLUGIN_MAJOR_NATRON_IDISTORT, source, kIDistortInputSource);
+    ASSERT_TRUE(field && source && kept && blocking && relay && aborted);
+    connectNodes(field, kept, kIDistortInputUV, true);
+    connectNodes(relay, aborted, kIDistortInputUV, true);
+
+    OverlayMapFetch::Channel channel;
+    channel.layer = ImageLayerDesc::getRGBAComponents();
+    channel.index = 0;
+    const std::vector<OverlayMapFetch::Channel> channels(1, channel);
+    OverlayPointMap::Result result = OverlayPointMap::eMapped;
+    EXPECT_FALSE(bool(OverlayMapFetch::fetch(kept->getEffectInstance(), kIDistortInputUV, kTime, ViewIdx(0), channels, &result)));
+    ASSERT_TRUE(OverlayMapFetch::waitForFetches(kFetchTimeoutMs));
+    ASSERT_TRUE(bool(OverlayMapFetch::fetch(kept->getEffectInstance(), kIDistortInputUV, kTime, ViewIdx(0), channels, &result)));
+    ASSERT_EQ(OverlayPointMap::eMapped, result);
+
+    blockingRenderStarted = false;
+    blockingRenderAborted = false;
+    std::atomic<int> notified(0);
+    const QMetaObject::Connection connection = QObject::connect(aborted.get(), &Node::overlayMapChanged, [&notified]() { ++notified; });
+    EXPECT_FALSE(bool(OverlayMapFetch::fetch(aborted->getEffectInstance(), kIDistortInputUV, kTime, ViewIdx(0), channels, &result)));
+    EXPECT_EQ(OverlayPointMap::ePending, result);
+    const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kFetchTimeoutMs);
+    while (!blockingRenderStarted && (std::chrono::steady_clock::now() < deadline)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_TRUE(blockingRenderStarted.load());
+
+    blocking->destroyNode(true, false);
+    EXPECT_TRUE(blockingRenderAborted.load());
+    EXPECT_GE(notified.load(), 1);
+    QObject::disconnect(connection);
+
+    // The map read nothing of the destroyed node, so it is still served without a fetch.
+    result = OverlayPointMap::ePending;
+    EXPECT_TRUE(bool(OverlayMapFetch::fetch(kept->getEffectInstance(), kIDistortInputUV, kTime, ViewIdx(0), channels, &result)));
+    EXPECT_EQ(OverlayPointMap::eMapped, result);
+    EXPECT_TRUE(OverlayMapFetch::waitForFetches(kFetchTimeoutMs));
+}
+
+TEST_F(OverlayPointMapTest, FetchDuringATeardownIsPendingAndTellsTheOwnerWhenItEnds)
+{
+    NodePtr field = constant(0.25, 0.5, 0., 1.);
+    NodePtr source = dot(40, 30);
+    NodePtr idistort = node(PLUGINID_NATRON_IDISTORT, PLUGIN_MAJOR_NATRON_IDISTORT, source, kIDistortInputSource);
+    ASSERT_TRUE(field && source && idistort);
+    connectNodes(field, idistort, kIDistortInputUV, true);
+
+    OverlayMapFetch::Channel red;
+    red.layer = ImageLayerDesc::getRGBAComponents();
+    red.index = 0;
+    OverlayMapFetch::Channel green = red;
+    green.index = 1;
+    const std::vector<OverlayMapFetch::Channel> cached(1, red);
+    const std::vector<OverlayMapFetch::Channel> uncached(1, green);
+    OverlayPointMap::Result result = OverlayPointMap::eMapped;
+    EXPECT_FALSE(bool(OverlayMapFetch::fetch(idistort->getEffectInstance(), kIDistortInputUV, kTime, ViewIdx(0), cached, &result)));
+    ASSERT_TRUE(OverlayMapFetch::waitForFetches(kFetchTimeoutMs));
+
+    std::atomic<int> notified(0);
+    const QMetaObject::Connection connection = QObject::connect(idistort.get(), &Node::overlayMapChanged, [&notified]() { ++notified; });
+    const AppInstance* app = getApp().get();
+    OverlayMapFetch::beginAppTeardown(app);
+    result = OverlayPointMap::ePending;
+    EXPECT_TRUE(bool(OverlayMapFetch::fetch(idistort->getEffectInstance(), kIDistortInputUV, kTime, ViewIdx(0), cached, &result)));
+    EXPECT_EQ(OverlayPointMap::eMapped, result);
+    EXPECT_FALSE(bool(OverlayMapFetch::fetch(idistort->getEffectInstance(), kIDistortInputUV, kTime, ViewIdx(0), uncached, &result)));
+    EXPECT_EQ(OverlayPointMap::ePending, result);
+    EXPECT_FALSE(OverlayMapFetch::hasAppFetches(app));
+    EXPECT_EQ(0, notified.load());
+    OverlayMapFetch::endAppTeardown(app);
+    EXPECT_GE(notified.load(), 1);
+    QObject::disconnect(connection);
+
+    EXPECT_FALSE(bool(OverlayMapFetch::fetch(idistort->getEffectInstance(), kIDistortInputUV, kTime, ViewIdx(0), uncached, &result)));
+    ASSERT_TRUE(OverlayMapFetch::waitForFetches(kFetchTimeoutMs));
+    EXPECT_TRUE(bool(OverlayMapFetch::fetch(idistort->getEffectInstance(), kIDistortInputUV, kTime, ViewIdx(0), uncached, &result)));
+    EXPECT_EQ(OverlayPointMap::eMapped, result);
+}
+
 TEST_F(OverlayPointMapTest, ITransformIsAMatrixUntilAMapIsConnected)
 {
     NodePtr source = dot(40, 30);
@@ -1713,6 +1799,73 @@ TEST_F(PreparedOverlayMapTest, PrepareOrDeferCallsEveryWaiterWithThePreparedChai
         EXPECT_EQ(got[0].get(), got[t].get()) << "thread " << t;
     }
     EXPECT_EQ(got[0].get(), chain.prepare(kTime, ViewIdx(0)).get());
+}
+
+TEST_F(PreparedOverlayMapTest, PreparedIfReadyNeverPreparesAndABackgroundPrepareFillsIt)
+{
+    build();
+    ASSERT_TRUE(source && lens && warp && stmap);
+
+    const OverlayPointMap::OverlayMapChain chain = threeLegs();
+    const unsigned long long before = OverlayPointMap::preparedLegCount();
+    EXPECT_FALSE(bool(chain.preparedIfReady(kTime, ViewIdx(0))));
+    EXPECT_FALSE(bool(chain.preparedIfReady(kTime, ViewIdx(0), true)));
+    EXPECT_EQ(before, OverlayPointMap::preparedLegCount());
+    EXPECT_TRUE(chain.sameLegs(threeLegs()));
+    EXPECT_FALSE(chain.sameLegs(chainOf({ { lens, kLensDistortionInputSource } })));
+
+    chain.prepareInBackground(kTime, ViewIdx(0));
+    const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kFetchTimeoutMs);
+    OverlayPointMap::PreparedOverlayMapChainConstPtr ready;
+    while (!(ready = chain.preparedIfReady(kTime, ViewIdx(0))) && (std::chrono::steady_clock::now() < deadline)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_TRUE(bool(ready));
+    ASSERT_TRUE(ready->settled());
+    while (chain.isPreparing() && (std::chrono::steady_clock::now() < deadline)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    EXPECT_FALSE(chain.isPreparing());
+    EXPECT_EQ(ready.get(), chain.prepare(kTime, ViewIdx(0)).get());
+}
+
+TEST_F(PreparedOverlayMapTest, DeferredWaiterRunsOffThePreparingThread)
+{
+    build();
+    ASSERT_TRUE(source && lens && warp && stmap);
+
+    const OverlayPointMap::OverlayMapChain chain = threeLegs();
+    std::atomic<bool> workerDone(false);
+    std::thread::id workerId;
+    std::thread worker([&]() {
+        (void)chain.prepare(kTime, ViewIdx(0));
+        workerDone = true;
+    });
+    workerId = worker.get_id();
+    while (!chain.isPreparing() && !workerDone.load()) {
+        std::this_thread::yield();
+    }
+
+    std::mutex mutex;
+    std::condition_variable doneCondition;
+    bool called = false;
+    std::thread::id calledOn;
+    bool deferred = false;
+    const OverlayPointMap::OverlayMapChain::PreparedFn then = [&](const OverlayPointMap::PreparedOverlayMapChainConstPtr& /*prepared*/,
+                                                                  bool /*retry*/) {
+        std::lock_guard<std::mutex> lock(mutex);
+        calledOn = std::this_thread::get_id();
+        called = true;
+        doneCondition.notify_all();
+    };
+    (void)chain.prepareOrDefer(kTime, ViewIdx(0), 0, then, &deferred);
+    if (deferred) {
+        std::unique_lock<std::mutex> lock(mutex);
+        ASSERT_TRUE(doneCondition.wait_for(lock, std::chrono::milliseconds(kFetchTimeoutMs), [&]() { return called; }));
+        EXPECT_NE(workerId, calledOn);
+        EXPECT_NE(std::this_thread::get_id(), calledOn);
+    }
+    worker.join();
 }
 
 // The warp leg keeps its field across an upstream edit, so it must still follow its own warp.

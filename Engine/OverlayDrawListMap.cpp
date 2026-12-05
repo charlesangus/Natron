@@ -25,6 +25,7 @@
 
 #include "OverlayDrawListMap.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -810,6 +811,12 @@ Mapper::Job::map(bool* landed,
     if (probing && prepared) {
         record.mapMs = OverlayDrawProbe::nowMs() - mapStartMs;
         record.evals = evals.load();
+    }
+    if (!prepared) {
+        // The chain cannot be prepared, as when one of its nodes is gone: nothing is drawn, and
+        // nothing is mapped again until the key moves.
+        static const MappedGeometryConstPtr nothing = std::make_shared<const MappedGeometry>();
+        std::fill(results.begin(), results.end(), nothing);
     }
     {
         std::lock_guard<std::mutex> lock(state->mutex);

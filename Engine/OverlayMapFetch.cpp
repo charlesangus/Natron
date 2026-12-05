@@ -119,6 +119,8 @@ namespace {
         std::map<SlotKey, Slot> slots;
         U64 clock = 0;
         std::map<const AppInstance*, int> teardowns;
+        // Owners whose fetch a teardown refused or aborted, told once the app's last teardown ends.
+        std::map<const AppInstance*, std::map<const EffectInstance*, EffectInstanceWPtr>> toldAfterTeardown;
     };
 
     Cache&
@@ -182,27 +184,66 @@ namespace {
 
     typedef std::function<bool(const EffectInstance* owner, const EffectInstance* input, const AppInstance* app)> Matcher;
 
-    // Aborts the running fetches match selects, drops their queued ones and their cached maps.
     void
-    abortMatching(const Matcher& match,
-                  bool wait)
+    tellOwners(const std::vector<EffectInstanceWPtr>& owners)
+    {
+        for (const EffectInstanceWPtr& weak : owners) {
+            const EffectInstancePtr owner = weak.lock();
+            const NodePtr node = owner ? owner->getNode() : NodePtr();
+            if (node && node->isActivated()) {
+                node->notifyOverlayMapChanged();
+            }
+        }
+    }
+
+    // Under the mutex: the owner is told now, or when the app's teardown ends if one runs.
+    void
+    tellOwnerLater(Cache& c,
+                   const Job& job,
+                   std::vector<EffectInstanceWPtr>* now)
+    {
+        if (c.teardowns.find(job.app) != c.teardowns.end()) {
+            c.toldAfterTeardown[job.app][job.key.owner] = job.owner;
+        } else {
+            now->push_back(job.owner);
+        }
+    }
+
+    /**
+     * Aborts the running fetches abort selects and drops their queued ones; drops the maps drop
+     * selects. With tell, the owners of aborted fetches are told their map changed, so a viewer
+     * showing them fetches again rather than waiting on a fetch that will never land.
+     **/
+    void
+    abortMatching(const Matcher& abort,
+                  const Matcher& drop,
+                  bool wait,
+                  bool tell)
     {
         Cache& c = cache();
+        std::vector<EffectInstanceWPtr> told;
         std::unique_lock<std::mutex> lock(c.mutex);
 
         for (std::map<SlotKey, Slot>::iterator it = c.slots.begin(); it != c.slots.end(); ++it) {
             Slot& slot = it->second;
-            if (slot.queued && match(slot.queued->key.owner, slot.queued->inputRaw, slot.queued->app)) {
+            if (slot.queued && abort(slot.queued->key.owner, slot.queued->inputRaw, slot.queued->app)) {
+                if (tell) {
+                    tellOwnerLater(c, *slot.queued, &told);
+                }
                 eraseEntryOf(c, *slot.queued);
                 slot.queued.reset();
             }
-            if (slot.running && match(slot.running->key.owner, slot.running->inputRaw, slot.running->app)) {
+            if (slot.running && abort(slot.running->key.owner, slot.running->inputRaw, slot.running->app) && !slot.running->abortInfo->isAborted()) {
+                if (tell) {
+                    tellOwnerLater(c, *slot.running, &told);
+                }
                 slot.running->abortInfo->setAborted();
             }
         }
         for (std::map<Key, Entry>::iterator it = c.entries.begin(); it != c.entries.end();) {
-            if (match(it->first.owner, it->second.input, it->second.app)) {
-                if ((it->second.state == eEntryStateRunning) && it->second.abortInfo) {
+            const bool finished = isFinished(it->second);
+            if ((!finished && abort(it->first.owner, it->second.input, it->second.app)) || drop(it->first.owner, it->second.input, it->second.app)) {
+                if (!finished && it->second.abortInfo) {
                     it->second.abortInfo->setAborted();
                 }
                 it = c.entries.erase(it);
@@ -210,19 +251,20 @@ namespace {
                 ++it;
             }
         }
-        if (!wait) {
-            return;
-        }
-        c.idle.wait(lock, [&c, &match]() {
-            for (std::map<SlotKey, Slot>::const_iterator it = c.slots.begin(); it != c.slots.end(); ++it) {
-                const JobPtr& running = it->second.running;
-                if (running && match(running->key.owner, running->inputRaw, running->app)) {
-                    return false;
+        if (wait) {
+            c.idle.wait(lock, [&c, &abort]() {
+                for (std::map<SlotKey, Slot>::const_iterator it = c.slots.begin(); it != c.slots.end(); ++it) {
+                    const JobPtr& running = it->second.running;
+                    if (running && abort(running->key.owner, running->inputRaw, running->app)) {
+                        return false;
+                    }
                 }
-            }
 
-            return true;
-        });
+                return true;
+            });
+        }
+        lock.unlock();
+        tellOwners(told);
     }
 
     void runJob(const JobPtr& job);
@@ -536,12 +578,15 @@ fetch(const EffectInstancePtr& owner,
     JobPtr launch;
     {
         std::lock_guard<std::mutex> lock(c.mutex);
-        if (c.teardowns.find(app.get()) != c.teardowns.end()) {
-            *result = OverlayPointMap::eUnmappable;
+        std::map<Key, Entry>::iterator found = c.entries.find(key);
+        const bool tearingDown = (c.teardowns.find(app.get()) != c.teardowns.end());
+        if (tearingDown && ((found == c.entries.end()) || (found->second.state != eEntryStateDone))) {
+            // Nothing may render through a node leaving the graph; the owner fetches again once it has left.
+            c.toldAfterTeardown[app.get()][owner.get()] = owner;
+            *result = OverlayPointMap::ePending;
 
             return MapImageConstPtr();
         }
-        std::map<Key, Entry>::iterator found = c.entries.find(key);
         if (found != c.entries.end()) {
             Entry& entry = found->second;
             entry.lastUse = ++c.clock;
@@ -615,18 +660,28 @@ abortFetches(const EffectInstance* effect,
         return (owner == effect) || (input == effect);
     };
 
-    abortMatching(match, wait);
+    abortMatching(match, match, wait, false);
 }
 
 void
 abortAppFetches(const AppInstance* app,
-                bool wait)
+                bool wait,
+                const EffectInstance* leaving)
 {
-    const Matcher match = [app](const EffectInstance*, const EffectInstance*, const AppInstance* jobApp) {
+    const Matcher inApp = [app](const EffectInstance*, const EffectInstance*, const AppInstance* jobApp) {
         return jobApp == app;
     };
 
-    abortMatching(match, wait);
+    if (!leaving) {
+        abortMatching(inApp, inApp, wait, false);
+
+        return;
+    }
+    const Matcher readsLeaving = [app, leaving](const EffectInstance* owner, const EffectInstance* input, const AppInstance* jobApp) {
+        return (jobApp == app) && ((owner == leaving) || (input == leaving));
+    };
+
+    abortMatching(inApp, readsLeaving, wait, true);
 }
 
 void
@@ -636,7 +691,7 @@ abortAllFetches(bool wait)
         return true;
     };
 
-    abortMatching(match, wait);
+    abortMatching(match, match, wait, false);
 }
 
 bool
@@ -684,12 +739,23 @@ void
 endAppTeardown(const AppInstance* app)
 {
     Cache& c = cache();
-    std::lock_guard<std::mutex> lock(c.mutex);
-    std::map<const AppInstance*, int>::iterator found = c.teardowns.find(app);
-
-    if ((found != c.teardowns.end()) && (--found->second <= 0)) {
+    std::vector<EffectInstanceWPtr> told;
+    {
+        std::lock_guard<std::mutex> lock(c.mutex);
+        std::map<const AppInstance*, int>::iterator found = c.teardowns.find(app);
+        if ((found == c.teardowns.end()) || (--found->second > 0)) {
+            return;
+        }
         c.teardowns.erase(found);
+        std::map<const AppInstance*, std::map<const EffectInstance*, EffectInstanceWPtr>>::iterator waiting = c.toldAfterTeardown.find(app);
+        if (waiting != c.toldAfterTeardown.end()) {
+            for (const auto& owner : waiting->second) {
+                told.push_back(owner.second);
+            }
+            c.toldAfterTeardown.erase(waiting);
+        }
     }
+    tellOwners(told);
 }
 
 bool

@@ -122,8 +122,13 @@ MapImageConstPtr fetch(const EffectInstancePtr& owner,
  **/
 void abortFetches(const EffectInstance* effect, bool wait);
 
-// The same for every fetch of the app's nodes.
-void abortAppFetches(const AppInstance* app, bool wait);
+/**
+ * @brief Aborts every running and queued fetch of the app's nodes. Without leaving the project is
+ * closing and every map of the app is dropped. With leaving, that node is leaving the graph and the
+ * rest stays: only the maps owned by or read from leaving are dropped, and the owners of the aborted
+ * fetches emit overlayMapChanged, once no teardown of the app remains, so they fetch again.
+ **/
+void abortAppFetches(const AppInstance* app, bool wait, const EffectInstance* leaving = nullptr);
 
 // The same for every fetch, before the AppManager goes away.
 void abortAllFetches(bool wait);
@@ -134,7 +139,8 @@ bool hasFetches(const EffectInstance* effect);
 // True while a fetch of the app's nodes runs, whichever node of its graph it renders through.
 bool hasAppFetches(const AppInstance* app);
 
-// While an app has a node in teardown, fetch() starts nothing for it and gives eUnmappable.
+// While an app has a node in teardown, fetch() starts nothing for it and gives ePending unless the
+// map is already cached; the owners it refused emit overlayMapChanged when the last teardown ends.
 // Calls pair; they nest.
 void beginAppTeardown(const AppInstance* app);
 void endAppTeardown(const AppInstance* app);

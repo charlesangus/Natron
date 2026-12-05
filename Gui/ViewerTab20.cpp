@@ -179,7 +179,7 @@ ViewerTab::drawOverlays(double time,
         // texture that is bent through the chain.
         if (!placement.chain.empty() && effect->hasOverlay() && !effect->hasOverlayDrawList() && std::dynamic_pointer_cast<OfxEffectInstance>(effect)) {
             if (!hidden) {
-                _imp->viewer->drawOverlayThroughTexture(placement.chain, time, view, placement.matrix, it->get(), drawEffect);
+                _imp->viewer->drawOverlayThroughTexture(placement.chain, time, view, placement.matrix, *it, drawEffect);
             }
             continue;
         }
@@ -283,14 +283,36 @@ ViewerTab::overlayTime(const NodePtr& node,
     }
     if (!placement.chain.empty()) {
         // A key acts where the pen last was, so it gets the pixel scale the pen had there.
-        std::map<const Node*, ViewerTabPrivate::PenInverse>::const_iterator found = _imp->penInverses.find(node.get());
-        if ((found != _imp->penInverses.end()) && found->second.hasPixelScale) {
-            _imp->viewer->setPixelScaleOverride(found->second.pixelScaleX, found->second.pixelScaleY);
+        const ViewerTabPrivate::PenInverse* held = _imp->penInverseOf(node);
+        if (held && held->valid && held->hasPixelScale && (held->time == placement.time) && (held->view == (int)getCurrentView())) {
+            _imp->viewer->setPixelScaleOverride(held->pixelScaleX, held->pixelScaleY);
         }
     }
     *time = placement.time;
 
     return true;
+}
+
+const ViewerTabPrivate::PenInverse*
+ViewerTabPrivate::penInverseOf(const NodePtr& node) const
+{
+    std::map<NodeWPtr, PenInverse, std::owner_less<NodeWPtr>>::const_iterator found = penInverses.find(NodeWPtr(node));
+
+    return (found != penInverses.end()) ? &found->second : 0;
+}
+
+void
+ViewerTabPrivate::beginPenGesture()
+{
+    for (auto& entry : penInverses) {
+        entry.second.dragMapped = false;
+    }
+}
+
+void
+ViewerTabPrivate::endPenGesture()
+{
+    beginPenGesture();
 }
 
 bool
@@ -303,16 +325,66 @@ ViewerTabPrivate::mapPenThroughChain(const NodePtr& node,
 {
     // How near a drawn handle the pen must be for that handle to pick the preimage at a fold.
     const double kHandleSeedRadiusPx = 10.;
-    PenInverse& state = penInverses[node.get()];
+
+    for (auto it = penInverses.begin(); it != penInverses.end();) {
+        if (it->first.expired()) {
+            it = penInverses.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    PenInverse& state = penInverses[NodeWPtr(node)];
+    if (state.valid && ((state.time != time) || (state.view != (int)view) || !state.preparedChain.sameLegs(placement.chain))) {
+        // Seeds and positions of another frame, view or chain say nothing about this one.
+        state.valid = false;
+        state.dragMapped = false;
+        state.hasPixelScale = false;
+        state.seeds.clear();
+    }
     Point target;
 
     target.x = pos.x();
     target.y = pos.y();
 
-    // Leg by leg through the inverted chain, as a pending leg moves no point: inverting the whole
-    // forward chain numerically would search through every leg at once and could land on any fold.
-    const OverlayPointMap::PreparedOverlayMapChainConstPtr inverse = placement.chain.inverted().prepare(time, view);
-    const OverlayPointMap::PreparedOverlayMapChainConstPtr forward = placement.chain.prepare(time, view);
+    /*
+     * Preparing may build a warp field or wait for another thread building one, so the pen only
+     * uses legs already prepared: those of this chain, else the newest the pen asked for before at
+     * this time, which lag an edit by at most an event. Missing legs are prepared on the pool.
+     */
+    OverlayPointMap::PreparedOverlayMapChainConstPtr forward = placement.chain.preparedIfReady(time, view);
+    OverlayPointMap::PreparedOverlayMapChainConstPtr inverse;
+    if (forward) {
+        inverse = placement.chain.inverted().preparedIfReady(time, view);
+        state.preparedChain = placement.chain;
+    } else {
+        const bool sameRequest = state.requested.sameLegs(placement.chain);
+        if (sameRequest) {
+            forward = state.requested.preparedIfReady(time, view, true);
+            inverse = forward ? state.requested.inverted().preparedIfReady(time, view, true) : inverse;
+            if (forward && inverse) {
+                state.preparedChain = state.requested;
+            }
+        }
+        // One prepare at a time per overlay, as a drag makes a new chain every event.
+        if (!sameRequest || !state.requested.isPreparing()) {
+            placement.chain.prepareInBackground(time, view);
+            state.requested = placement.chain;
+        }
+    }
+    if (!forward || !inverse) {
+        if (state.forward && state.inverse && state.preparedChain.sameLegs(placement.chain) && (state.preparedTime == time) && (state.preparedView == (int)view)) {
+            forward = state.forward;
+            inverse = state.inverse;
+        } else {
+            forward.reset();
+            inverse.reset();
+        }
+    }
+    state.forward = forward;
+    state.inverse = inverse;
+    state.preparedTime = time;
+    state.preparedView = (int)view;
+
     std::vector<std::vector<Point>> seedSets;
     Point reference;
     bool hasReference = false;
@@ -340,8 +412,11 @@ ViewerTabPrivate::mapPenThroughChain(const NodePtr& node,
     const bool usable = inverse && OverlayPointMap::isUsable(OverlayPointMap::invertPoint(*inverse, target, seedSets, hasReference ? &reference : 0, &mapped, &seeds, &pendingLegs));
     if (usable) {
         state.valid = true;
+        state.time = time;
+        state.view = (int)view;
         state.position = mapped;
         state.seeds = seeds;
+        state.dragMapped = hasPenDown;
         double pixelX = 1., pixelY = 1.;
         viewer->getPixelScale(pixelX, pixelY);
         double scaleX = 1., scaleY = 1.;
@@ -350,7 +425,7 @@ ViewerTabPrivate::mapPenThroughChain(const NodePtr& node,
             state.pixelScaleX = scaleX;
             state.pixelScaleY = scaleY;
         }
-    } else if (!state.valid) {
+    } else if (!(hasPenDown && state.dragMapped && state.valid)) {
         return false;
     }
     if (state.hasPixelScale) {
@@ -427,6 +502,7 @@ ViewerTab::notifyOverlaysPenDown(const RenderScale & renderScale,
     _imp->hasPenDown = true;
     _imp->hasCaughtPenMotionWhileDragging = false;
     _imp->penDownOverlay.reset();
+    _imp->beginPenGesture();
 
     NodesList nodes;
     getGui()->getNodesEntitledForOverlays(nodes);
@@ -743,10 +819,10 @@ ViewerTab::notifyOverlaysPenUp(const RenderScale & renderScale,
         if (!overlayTimeAndPosition(penDownOverlay, pos, &time, &transformPos, true)) {
             double x = pos.x();
             double y = pos.y();
-            std::map<const Node*, ViewerTabPrivate::PenInverse>::const_iterator held = _imp->penInverses.find(penDownOverlay.get());
-            if (!_imp->penDownPlacement.chain.empty() && (held != _imp->penInverses.end()) && held->second.valid) {
-                x = held->second.position.x;
-                y = held->second.position.y;
+            const ViewerTabPrivate::PenInverse* held = _imp->penInverseOf(penDownOverlay);
+            if (!_imp->penDownPlacement.chain.empty() && held && held->valid && held->dragMapped) {
+                x = held->position.x;
+                y = held->position.y;
             } else {
                 mapToOverlaySpace(_imp->penDownPlacement, pos.x(), pos.y(), true, &x, &y);
             }
@@ -759,6 +835,7 @@ ViewerTab::notifyOverlaysPenUp(const RenderScale & renderScale,
             didSomething |= effect->onOverlayPenUp_public(time, renderScale, view, viewportPos, transformPos, pressure, timestamp);
         }
     }
+    _imp->endPenGesture();
 
     if ( !mustTriggerRender && !didSomething && (getGui()->getApp()->getOverlayRedrawRequestsCount() > 0) ) {
         getGui()->getApp()->redrawAllViewers();

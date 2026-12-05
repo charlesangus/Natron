@@ -33,6 +33,8 @@
 #include <cstring>
 #include <limits>
 
+#include <QThreadPool>
+
 #include "Engine/EffectInstance.h"
 #include "Engine/Node.h"
 #include "Engine/Transform.h"
@@ -50,6 +52,11 @@ namespace {
     // chord passes within this fraction of the tolerance are not sampled: the subdivision still
     // bends each chord to the map, and the drawn shape moves by at most that fraction.
     const double kSourceSimplifyFraction = 1. / 16.;
+    // A warp magnifying the dropped vertices past this fraction of the tolerance has its span
+    // simplified again at the magnified scale. Above the fraction above, so an ordinary warp costs
+    // no extra samples.
+    const double kMagnifiedSimplifyFraction = 1. / 4.;
+    const double kMaxMagnification = 1e4;
 
     thread_local unsigned long long s_threadEvaluations = 0;
 
@@ -96,28 +103,79 @@ namespace {
         return distance(p, q);
     }
 
-    // The vertices of points that a chord through the others would miss by more than epsilon
-    // (Douglas-Peucker), ends kept; a closed one also keeps the vertex farthest from its first so
-    // it never folds to a segment. Points with a non-finite vertex come back whole.
-    std::vector<Point>
+    // The largest distance from a vertex strictly between lo and hi to the chord lo-hi.
+    double
+    spanDeviation(const std::vector<Point>& points,
+                  std::size_t lo,
+                  std::size_t hi)
+    {
+        double worst = 0.;
+
+        for (std::size_t i = lo + 1; i < hi; ++i) {
+            worst = std::max(worst, segmentDistance(points[i], points[lo], points[hi]));
+        }
+
+        return worst;
+    }
+
+    // Douglas-Peucker over the vertices between lo and hi: marks in keep those a chord through the
+    // others would miss by more than epsilon.
+    void
+    simplifySpan(const std::vector<Point>& points,
+                 std::size_t lo,
+                 std::size_t hi,
+                 double epsilon,
+                 std::vector<char>* keep)
+    {
+        std::vector<std::pair<std::size_t, std::size_t>> spans(1, std::make_pair(lo, hi));
+
+        while (!spans.empty()) {
+            const std::size_t a = spans.back().first;
+            const std::size_t b = spans.back().second;
+            spans.pop_back();
+            double worst = -1.;
+            std::size_t at = a;
+            for (std::size_t i = a + 1; i < b; ++i) {
+                const double d = segmentDistance(points[i], points[a], points[b]);
+                if (d > worst) {
+                    worst = d;
+                    at = i;
+                }
+            }
+            if ((at > a) && (worst > epsilon)) {
+                (*keep)[at] = 1;
+                spans.push_back(std::make_pair(a, at));
+                spans.push_back(std::make_pair(at, b));
+            }
+        }
+    }
+
+    // The indices of the vertices of points that a chord through the others would miss by more than
+    // epsilon (Douglas-Peucker), ends kept; a closed one also keeps the vertex farthest from its
+    // first so it never folds to a segment. Points with a non-finite vertex are kept whole.
+    std::vector<std::size_t>
     simplifyPolyline(const std::vector<Point>& points,
                      bool closed,
                      double epsilon)
     {
         const std::size_t n = points.size();
+        std::vector<std::size_t> kept;
+        bool whole = (n < 3) || !(epsilon > 0.);
 
-        if ((n < 3) || !(epsilon > 0.)) {
-            return points;
+        for (std::size_t i = 0; !whole && (i < n); ++i) {
+            whole = !isFinite(points[i]);
         }
-        for (const Point& p : points) {
-            if (!isFinite(p)) {
-                return points;
+        if (whole) {
+            kept.resize(n);
+            for (std::size_t i = 0; i < n; ++i) {
+                kept[i] = i;
             }
+
+            return kept;
         }
         std::vector<char> keep(n, 0);
         keep[0] = 1;
         keep[n - 1] = 1;
-        std::vector<std::pair<std::size_t, std::size_t>> spans;
         std::size_t far = n - 1;
         if (closed) {
             double farthest = -1.;
@@ -130,33 +188,13 @@ namespace {
             }
             keep[far] = 1;
         }
-        spans.push_back(std::make_pair((std::size_t)0, far));
+        simplifySpan(points, 0, far, epsilon, &keep);
         if (far < n - 1) {
-            spans.push_back(std::make_pair(far, n - 1));
+            simplifySpan(points, far, n - 1, epsilon, &keep);
         }
-        while (!spans.empty()) {
-            const std::size_t lo = spans.back().first;
-            const std::size_t hi = spans.back().second;
-            spans.pop_back();
-            double worst = -1.;
-            std::size_t at = lo;
-            for (std::size_t i = lo + 1; i < hi; ++i) {
-                const double d = segmentDistance(points[i], points[lo], points[hi]);
-                if (d > worst) {
-                    worst = d;
-                    at = i;
-                }
-            }
-            if ((at > lo) && (worst > epsilon)) {
-                keep[at] = 1;
-                spans.push_back(std::make_pair(lo, at));
-                spans.push_back(std::make_pair(at, hi));
-            }
-        }
-        std::vector<Point> kept;
         for (std::size_t i = 0; i < n; ++i) {
             if (keep[i]) {
-                kept.push_back(points[i]);
+                kept.push_back(i);
             }
         }
 
@@ -478,18 +516,43 @@ mapPolyline(const SeededPointFn& fn,
     }
     const double scale = (viewportScale > 0.) ? viewportScale : 1.;
     const double tolerance = std::max(tolerancePx, 1e-6) / scale;
-    const std::vector<Point> points = simplifyPolyline(source, closed, tolerance * kSourceSimplifyFraction);
+    const double epsilon = tolerance * kSourceSimplifyFraction;
+    const std::vector<std::size_t> kept = simplifyPolyline(source, closed, epsilon);
     PolylineBuilder builder(fn, tolerance, runs);
-    Sample previous = builder.sample(points[0], points[0]);
+    Sample previous = builder.sample(source[kept[0]], source[kept[0]]);
     const Sample first = previous;
     builder.emit(previous);
-    for (std::size_t i = 1; i < points.size(); ++i) {
-        const Point seed = isUsable(previous.result) ? previous.mapped : points[i];
-        const Sample next = builder.sample(points[i], seed);
+    std::vector<char> keep;
+    for (std::size_t k = 1; k < kept.size(); ++k) {
+        const std::size_t lo = kept[k - 1];
+        const std::size_t hi = kept[k];
+        const Point seed = isUsable(previous.result) ? previous.mapped : source[hi];
+        const Sample next = builder.sample(source[hi], seed);
+        /*
+         * The vertices dropped between lo and hi lie within epsilon of the source chord, but the map
+         * stretches that by its magnification there, read off the chord's two mapped ends: where the
+         * dropped detail would move the drawn curve too far, the span is simplified again finer.
+         */
+        const double sourceLength = distance(source[lo], source[hi]);
+        if ((hi > lo + 1) && isUsable(previous.result) && isUsable(next.result) && (sourceLength > 0.)) {
+            const double magnification = std::min(distance(previous.mapped, next.mapped) / sourceLength, kMaxMagnification);
+            if (magnification * spanDeviation(source, lo, hi) > tolerance * kMagnifiedSimplifyFraction) {
+                keep.assign(source.size(), 0);
+                simplifySpan(source, lo, hi, epsilon / magnification, &keep);
+                for (std::size_t i = lo + 1; i < hi; ++i) {
+                    if (!keep[i]) {
+                        continue;
+                    }
+                    const Sample inner = builder.sample(source[i], isUsable(previous.result) ? previous.mapped : source[i]);
+                    builder.subdivide(previous, inner, 0);
+                    previous = inner;
+                }
+            }
+        }
         builder.subdivide(previous, next, 0);
         previous = next;
     }
-    if (closed && (points.size() > 2)) {
+    if (closed && (kept.size() > 2)) {
         builder.subdivide(previous, first, 0);
     }
     builder.closeRun();
@@ -1005,6 +1068,95 @@ OverlayMapChain::prepareOrDefer(double time,
 }
 
 PreparedOverlayMapChainConstPtr
+OverlayMapChain::preparedIfReady(double time,
+                                 ViewIdx view,
+                                 bool anyHash) const
+{
+    const std::size_t n = _legs.size();
+    const U64 hash = appendedHash();
+
+    if (!hash) {
+        return PreparedOverlayMapChainConstPtr();
+    }
+    std::vector<double> times(n);
+    for (std::size_t a = 0; a < n; ++a) {
+        const Leg& leg = _legs[_inverted ? n - 1 - a : a];
+        times[a] = leg.timed ? leg.time : time;
+    }
+    const int orientation = _inverted ? 1 : 0;
+    PreparedCache& cache = *_cache;
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    const bool unsettled = (anyHash || (cache.unsettledHash == hash)) && (cache.unsettledTimes == times) && (cache.unsettledView == (int)view) && (cache.unsettledLegs.size() == n);
+    // Unsettled legs are only kept while newer than the settled ones.
+    if (unsettled && anyHash) {
+        return chainOf(cache.unsettledLegs, times, view);
+    }
+    if ((anyHash || (cache.hash == hash)) && (cache.times == times) && ((int)cache.view == (int)view) && (cache.legs.size() == n)) {
+        if (!cache.chains[orientation]) {
+            cache.chains[orientation] = chainOf(cache.legs, times, view);
+        }
+
+        return cache.chains[orientation];
+    }
+    if (unsettled) {
+        return chainOf(cache.unsettledLegs, times, view);
+    }
+
+    return PreparedOverlayMapChainConstPtr();
+}
+
+bool
+OverlayMapChain::sameLegs(const OverlayMapChain& other) const
+{
+    if (_legs.size() != other._legs.size()) {
+        return false;
+    }
+    for (std::size_t k = 0; k < _legs.size(); ++k) {
+        const Leg& a = _legs[k];
+        const Leg& b = other._legs[k];
+        const EffectInstancePtr effect = a.effect.lock();
+        if (!effect || (effect != b.effect.lock()) || (a.inputNb != b.inputNb) || (a.direction != b.direction) || (a.timed != b.timed) || (a.timed && (a.time != b.time))) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+void
+OverlayMapChain::prepareInBackground(double time,
+                                     ViewIdx view) const
+{
+    if (!appendedHash()) {
+        return;
+    }
+    {
+        PreparedCache& cache = *_cache;
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        if (cache.preparing || cache.backgroundQueued) {
+            return;
+        }
+        cache.backgroundQueued = true;
+    }
+    const OverlayMapChain chain = *this;
+    QThreadPool::globalInstance()->start([chain, time, view]() {
+        bool deferred = false;
+        // A thread that claimed the chain meanwhile prepares it; nothing is left to do here then.
+        (void)chain.prepareOrDefer(time, view, 0, [](const PreparedOverlayMapChainConstPtr&, bool) { }, &deferred);
+        std::lock_guard<std::mutex> lock(chain._cache->mutex);
+        chain._cache->backgroundQueued = false;
+    });
+}
+
+bool
+OverlayMapChain::isPreparing() const
+{
+    std::lock_guard<std::mutex> lock(_cache->mutex);
+
+    return _cache->preparing || _cache->backgroundQueued;
+}
+
+PreparedOverlayMapChainConstPtr
 OverlayMapChain::prepareImpl(double time,
                              ViewIdx view,
                              PrepareStats* stats,
@@ -1031,8 +1183,8 @@ OverlayMapChain::prepareImpl(double time,
         times[a] = leg.timed ? leg.time : time;
     }
     PreparedCache& cache = *_cache;
+    // Under cache.mutex.
     const auto cached = [&]() {
-        std::lock_guard<std::mutex> lock(cache.mutex);
         if ((cache.hash != hash) || (cache.times != times) || ((int)cache.view != (int)view) || (cache.legs.size() != n)) {
             return PreparedOverlayMapChainConstPtr();
         }
@@ -1050,41 +1202,38 @@ OverlayMapChain::prepareImpl(double time,
         }
     };
 
-    PreparedOverlayMapChainConstPtr ret = cached();
-    if (ret) {
-        finish(true);
-
-        return ret;
-    }
-    if (then) {
-        std::lock_guard<std::mutex> lock(cache.mutex);
-        // The preparing thread clears the flag and takes the waiters under this lock, so a waiter
-        // left here is always called.
-        if (cache.preparing) {
-            PreparedCache::Waiter waiter;
-            waiter.hash = hash;
-            waiter.times = times;
-            waiter.view = (int)view;
-            waiter.orientation = orientation;
-            waiter.then = *then;
-            cache.waiters.push_back(std::move(waiter));
-            if (deferred) {
-                *deferred = true;
-            }
-
-            return PreparedOverlayMapChainConstPtr();
-        }
-    }
-    std::unique_lock<std::mutex> preparing(cache.prepareMutex);
-    ret = cached();
-    if (ret) {
-        finish(true);
-
-        return ret;
-    }
+    PreparedOverlayMapChainConstPtr ret;
     {
-        std::lock_guard<std::mutex> lock(cache.mutex);
-        cache.preparing = true;
+        // A thread claims the preparing under the lock, so a deferring caller never waits for one.
+        std::unique_lock<std::mutex> lock(cache.mutex);
+        for (;;) {
+            ret = cached();
+            if (ret) {
+                lock.unlock();
+                finish(true);
+
+                return ret;
+            }
+            if (!cache.preparing) {
+                cache.preparing = true;
+                break;
+            }
+            if (then) {
+                PreparedCache::Waiter waiter;
+                waiter.hash = hash;
+                waiter.times = times;
+                waiter.view = (int)view;
+                waiter.orientation = orientation;
+                waiter.then = *then;
+                cache.waiters.push_back(std::move(waiter));
+                if (deferred) {
+                    *deferred = true;
+                }
+
+                return PreparedOverlayMapChainConstPtr();
+            }
+            cache.prepared.wait(lock);
+        }
     }
     const auto release = [&](const PreparedOverlayMapChainConstPtr& result) {
         std::vector<PreparedCache::Waiter> waiters;
@@ -1093,10 +1242,13 @@ OverlayMapChain::prepareImpl(double time,
             cache.preparing = false;
             waiters.swap(cache.waiters);
         }
-        preparing.unlock();
-        for (const PreparedCache::Waiter& w : waiters) {
+        cache.prepared.notify_all();
+        // The waiters continue on the pool, never on the preparing thread, which may be one that must not block.
+        for (PreparedCache::Waiter& w : waiters) {
             const bool same = (w.hash == hash) && (w.times == times) && (w.view == (int)view) && (w.orientation == orientation);
-            w.then(same ? result : PreparedOverlayMapChainConstPtr(), !same);
+            const PreparedOverlayMapChainConstPtr given = same ? result : PreparedOverlayMapChainConstPtr();
+            const PreparedFn continuation = std::move(w.then);
+            QThreadPool::globalInstance()->start([continuation, given, same]() { continuation(given, !same); });
         }
     };
     try {
@@ -1169,14 +1321,20 @@ OverlayMapChain::prepareLegs(ViewIdx view,
         }
     }
     const PreparedOverlayMapChainConstPtr ret = chainOf(legs, times, view);
+    std::lock_guard<std::mutex> lock(cache.mutex);
     if (ret->settled()) {
-        std::lock_guard<std::mutex> lock(cache.mutex);
         cache.hash = hash;
         cache.times = times;
         cache.view = view;
         cache.legs = legs;
         cache.chains[orientation] = ret;
         cache.chains[1 - orientation].reset();
+        cache.unsettledLegs.clear();
+    } else {
+        cache.unsettledHash = hash;
+        cache.unsettledTimes = times;
+        cache.unsettledView = (int)view;
+        cache.unsettledLegs = legs;
     }
 
     return ret;

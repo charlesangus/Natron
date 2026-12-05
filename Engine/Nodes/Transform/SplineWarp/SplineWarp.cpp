@@ -1655,11 +1655,12 @@ SplineWarp::prepareOverlayMap(double time,
     return OverlayPointMap::makePreparedLeg([warp, field, scaleX, fieldResolution, options, legId, tiles](OverlayPointMap::Direction direction,
                                                                                                           const Point& in,
                                                                                                           Point* out) {
+        // Weak, so a thread that last mapped through a leg keeps none of its fields alive.
         struct Tile {
             unsigned long long leg = 0;
             int x = 0;
             int y = 0;
-            SplineWarpFieldConstPtr field;
+            std::weak_ptr<const SplineWarpField> field;
         };
         static thread_local Tile tile;
         const int kTileSize = 16;
@@ -1678,7 +1679,11 @@ SplineWarp::prepareOverlayMap(double time,
             } else {
                 const int tx = (int)std::floor((double)x / kTileSize);
                 const int ty = (int)std::floor((double)y / kTileSize);
-                if (!tile.field || (tile.leg != legId) || (tile.x != tx) || (tile.y != ty)) {
+                SplineWarpFieldConstPtr current;
+                if ((tile.leg == legId) && (tile.x == tx) && (tile.y == ty)) {
+                    current = tile.field.lock();
+                }
+                if (!current) {
                     const std::uint64_t key = ((std::uint64_t)(std::uint32_t)tx << 32) | (std::uint64_t)(std::uint32_t)ty;
                     SplineWarpFieldConstPtr found;
                     {
@@ -1702,8 +1707,9 @@ SplineWarp::prepareOverlayMap(double time,
                     tile.leg = legId;
                     tile.x = tx;
                     tile.y = ty;
+                    current = found;
                 }
-                *source = tile.field->getSource(p.x, p.y);
+                *source = current->getSource(p.x, p.y);
             }
 
             return OverlayPointMap::eMapped;

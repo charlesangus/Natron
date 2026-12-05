@@ -452,7 +452,7 @@ public:
                                    double time,
                                    ViewIdx view,
                                    const Transform::Matrix3x3& matrix,
-                                   const Node* node,
+                                   const NodePtr& node,
                                    const std::function<void()>& drawOverlay);
 
     /**

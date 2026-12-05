@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <condition_variable>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -121,8 +122,9 @@ std::vector<Point> sampleGrid(const RectD& region, double step);
  * @brief Maps a polyline through fn into runs of mapped points, subdividing each segment until the
  * mapped midpoint lies within tolerancePx of the mapped chord, to a depth of 8. viewportScale is
  * screen pixels per canonical unit of the mapped space. A run ends at an unmappable sample.
- * Vertices that a chord through their neighbours passes within a sixteenth of the tolerance are
- * not sampled, so a finely tessellated curve costs what its shape needs.
+ * Vertices that a chord through their neighbours passes within a sixteenth of the tolerance, as
+ * scaled by the map's magnification across the chord, are not sampled, so a finely tessellated
+ * curve costs what its shape needs.
  * seededFn receives the previous sample's mapped point as a seed for numeric inverses.
  **/
 typedef std::function<Result(const Point& in, const Point& seed, Point* out)> SeededPointFn;
@@ -338,14 +340,35 @@ public:
 
     /**
      * @brief As prepare(), but where another thread is preparing, returns null at once with *deferred
-     * set, and calls then on that thread when it is done. A pool job uses it so that it does not hold
-     * a pool thread while waiting: the leg being prepared may want every pool thread for itself.
+     * set, and calls then from a pool job once that thread is done. A pool job uses it so that it
+     * does not hold a pool thread while waiting: the leg being prepared may want every pool thread
+     * for itself.
      **/
     PreparedOverlayMapChainConstPtr prepareOrDefer(double time,
                                                    ViewIdx view,
                                                    PrepareStats* stats,
                                                    const PreparedFn& then,
                                                    bool* deferred) const;
+
+    /**
+     * @brief The legs as last prepared for time and view, or null when they never were or the hash
+     * or a leg's time moved since. With anyHash, the legs last prepared at time and view whatever
+     * the hash was then. Prepares nothing and never waits for a thread preparing them, so the GUI
+     * thread may call it. The chain may hold unsettled legs.
+     **/
+    PreparedOverlayMapChainConstPtr preparedIfReady(double time, ViewIdx view, bool anyHash = false) const;
+
+    // The same nodes, inputs, directions and leg times as other, in the same order.
+    bool sameLegs(const OverlayMapChain& other) const;
+
+    /**
+     * @brief Prepares the legs for time and view on the pool, unless they are prepared already or
+     * a thread prepares this chain; preparedIfReady() then gives them.
+     **/
+    void prepareInBackground(double time, ViewIdx view) const;
+
+    // A thread prepares this chain or one copied from it, or prepareInBackground() is about to.
+    bool isPreparing() const;
 
     /**
      * @brief Folds in through every leg. A pending leg passes the point through unchanged so the
@@ -369,10 +392,11 @@ private:
     // from, if any, so that a chain and its inverse share them.
     struct PreparedCache {
         std::mutex mutex;
-        // Held while preparing, so concurrent callers prepare once.
-        std::mutex prepareMutex;
-        // Under mutex: whether a thread prepares, and the callers of prepareOrDefer waiting on it.
+        // Under mutex: whether a thread prepares, so concurrent callers prepare once, and the
+        // callers of prepareOrDefer waiting on it; prepared wakes the callers of prepare().
         bool preparing = false;
+        bool backgroundQueued = false;
+        std::condition_variable prepared;
         struct Waiter {
             U64 hash = 0;
             std::vector<double> times;
@@ -396,6 +420,11 @@ private:
         std::vector<LegSlot> legSlots;
         // Per orientation: as appended, and inverted.
         PreparedOverlayMapChainConstPtr chains[2];
+        // The last legs prepared while one was unsettled, which are never cached above.
+        U64 unsettledHash = 0;
+        std::vector<double> unsettledTimes;
+        int unsettledView = -1;
+        std::vector<PreparedLegConstPtr> unsettledLegs;
     };
 
     // The hash of the legs in their appended order and directions.

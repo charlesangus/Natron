@@ -31,6 +31,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring> // for std::memcpy, std::memset, std::strcmp, std::strchr
+#include <iterator>
 #include <limits>
 #include <stdexcept>
 
@@ -4675,7 +4676,7 @@ ViewerGL::drawOverlayThroughTexture(const OverlayPointMap::OverlayMapChain& chai
                                     double time,
                                     ViewIdx view,
                                     const Transform::Matrix3x3& matrix,
-                                    const Node* node,
+                                    const NodePtr& node,
                                     const std::function<void()>& drawOverlay)
 {
     // always running in the main thread
@@ -4717,8 +4718,8 @@ ViewerGL::drawOverlayThroughTexture(const OverlayPointMap::OverlayMapChain& chai
     }
     connectOverlayMapChanged(chain);
 
-    Implementation::OverlayTextureEntry& entry = _imp->overlayTextures[node];
-    _imp->overlayTexturesDrawn.insert(node);
+    Implementation::OverlayTextureEntry& entry = _imp->overlayTextures[node.get()];
+    _imp->overlayTexturesDrawn.insert(node.get());
     if (!entry.mapper) {
         entry.mapper.reset(new OverlayTextureGrid::GridMapper());
         ViewerGL* viewer = this;
@@ -4824,6 +4825,9 @@ ViewerGL::drawOverlayThroughTexture(const OverlayPointMap::OverlayMapChain& chai
         glPopMatrix();
     }
 
+    for (auto it = _imp->overlayApproximationNoted.begin(); it != _imp->overlayApproximationNoted.end();) {
+        it = it->expired() ? _imp->overlayApproximationNoted.erase(it) : std::next(it);
+    }
     if (_imp->overlayApproximationNoted.insert(node).second) {
         const QString label = QString::fromStdString(node->getLabel_mt_safe());
         _imp->overlayNote = tr("The overlay of %1 is approximated through the warp").arg(label);

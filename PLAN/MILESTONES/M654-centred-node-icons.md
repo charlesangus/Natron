@@ -64,3 +64,4 @@ under Xvfb, and the user approves toolbar and menu screenshots of Blur, EdgeDete
 USD prims.
 - 2026-12-04 — **User feedback on screenshots:** toolbar submenu icons look too small and too far from their text; recentring also moved icons that are off-centre by design (e.g. EdgeDetect). Fix the menu sizing/spacing, keep intentionally asymmetric icons as drawn (skip list in the check), user picks from a before/after sheet.
 - 2026-12-04 — **Plugin icons are fixed in the plugin forks (user).** Off-centre OFX icons (ChromaBlur, CImg Blur, …) are recentred in one sweep in the openfx-misc fork (and other icon-shipping forks), with the pin bumped here; one cold asset rebuild.
+- 2026-12-04 — **Approved (user).** Menu icon spacing and the recentred icons, with EdgeBlur and the Erode pair kept off-centre.

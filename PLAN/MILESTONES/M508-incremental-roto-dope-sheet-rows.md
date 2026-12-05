@@ -33,7 +33,7 @@ Adding, removing or renaming one Roto item rebuilds the Dope Sheet rows of every
 
 ## Phase 508.2: Incremental rows
 
-- [ ] M508.P2.T1 — Index shape rows and item-knob rows
+- [x] M508.P2.T1 — Index shape rows and item-knob rows
   - files: `Gui/DopeSheet.cpp`, `Gui/DopeSheet.h`
   - approach: add maps to `DopeSheetPrivate`, `const Bezier*` → `DSKnobWPtr` and (`const KnobI*`, dimension) → `DSKnobWPtr`. Register and unregister entries where `DSNode` inserts and erases `itemKnobMap` entries, mirroring `registerPaintedFrameRow`/`unregisterPaintedFrameRows`. `findShapeDSKnob` and `findDSKnob` look up the map first. On a hit, check the row still points at the same object, to guard against address reuse. Keep the scan only as the path for knobs of non-Roto nodes if they are not indexed.
   - verify: phase build. `Tests/gui/m261_roto_keys_editors.py`, `m124_dope_sheet_time.py` and `m421_stroke_markers.py` pass under Xvfb.

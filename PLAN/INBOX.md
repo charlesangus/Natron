@@ -1,6 +1,11 @@
 ## Pending
 
 
+### 2026-12-05T20:45:00Z — change-request
+- refs: F2
+- Two small follow-ups from the F2 - Native Shader Networks Feature review (PR #568), deferred out of F2. They could be folded into "Shader Network File Knobs" (filed 2026-12-05T16:30). (1) USDMaterialBuilder has no icon of its own: it is registered with NativeNodes/USDPreviewSurface.png (Engine/AppManager.cpp ~2284), though M352's scope asked for a dedicated one. Add an icon in the project's icon style. Docs no longer depend on the icon name, since the Help lookup now goes by plugin id. (2) MoonRay DwaMaterial glitter textures (`glitter_texture_A/B`, `fallback_glitter_texture_A/B` on about 10 Dwa*Material shaders) are image file paths but are not marked `image_inputs` in moonray_layout.json, so they can't take a live Natron image. Confirm MoonRay's glitter loader resolves `natron://` URIs through the live texture resolver before marking them, and add a render test. Marking them adds new ports to those materials.
+
+
 ### 2026-12-05T19:30:00Z — change-request
 - refs: M625
 - New milestone in F41 - Native Geometry Scene Index (E9), "Native Geometry Viewer Volumes". User decision 2026-12-05: volumes are served natively, not staged. Since the M624 cutover, while GeoSceneIndex serves under Storm, VDB fog volumes are drawn nowhere: `GeoDisplay::stagedPayload` closes the geometry layer, so no `UsdVolVolume` is staged, and GeoSceneIndex has no volume case in `servedKind` (`Engine/.../GeoSceneIndex.cpp` ~116). Volume guides (`SceneGuides`) and picking (`pickVolume`) read only staged `UsdVolVolume` prims, so they break too. `Tests/gui/f22_sdf_display.py` "fog volume stays a volume" fails on F41. Goal: GeoSceneIndex serves Hydra Volume prims plus OpenVDBAsset field prims that point at the VDB files GeoUsdConvert already writes, with transforms and field names matching the staged path; volume guides and volume picking come from the scene index (the M625 guide overlay plus an `HdPrimOriginSchema` with the volume path, as d20db17fa9 does for isosurfaces). Research Storm's volume field data sources (pxr hdSt/usdImaging volume adapters, Houdini/Solaris) before designing. Verify: `f22_sdf_display` passes in full under Storm, and `m417_vdb_primitive`/`m418_vdb_conversion`/`m419_vdb_sdf_ops` pass. Deps: M625. Size: L.

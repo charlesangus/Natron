@@ -3678,7 +3678,7 @@ TEST_F(USDRenderAovTest, ACyclesPassOfAnAovEveryRenderHasRendersToItsLayer)
 
 // A viewer's request for a path-traced frame takes each pass the renderer gathers until its
 // samples are in; only the final frame enters the cache.
-class USDRenderRefineTest
+class USDRenderViewerRefineTest
     : public USDRenderAovTest {
 protected:
     static constexpr int kRefineSamples = 64;
@@ -3785,7 +3785,7 @@ protected:
     }
 };
 
-TEST_F(USDRenderRefineTest, AViewerRequestTakesPartialPassesUntilTheFinalSamples)
+TEST_F(USDRenderViewerRefineTest, AViewerRequestTakesPartialPassesUntilTheFinalSamples)
 {
     if (!CyclesTestUtils::cyclesOrSkip()) {
         return;
@@ -3823,7 +3823,7 @@ TEST_F(USDRenderRefineTest, AViewerRequestTakesPartialPassesUntilTheFinalSamples
     EXPECT_EQ(std::string::npos, persistentMessage(node).find("engine was lost")) << persistentMessage(node);
 }
 
-TEST_F(USDRenderRefineTest, WithProgressiveOffAViewerRequestTakesTheFinalSamples)
+TEST_F(USDRenderViewerRefineTest, WithProgressiveOffAViewerRequestTakesTheFinalSamples)
 {
     if (!CyclesTestUtils::cyclesOrSkip()) {
         return;
@@ -3843,7 +3843,7 @@ TEST_F(USDRenderRefineTest, WithProgressiveOffAViewerRequestTakesTheFinalSamples
     EXPECT_FALSE(info->isRefining());
 }
 
-TEST_F(USDRenderRefineTest, AnEngineLostTwiceRendersTheFinalSamplesWithAWarning)
+TEST_F(USDRenderViewerRefineTest, AnEngineLostTwiceRendersTheFinalSamplesWithAWarning)
 {
     if (!CyclesTestUtils::cyclesOrSkip()) {
         return;

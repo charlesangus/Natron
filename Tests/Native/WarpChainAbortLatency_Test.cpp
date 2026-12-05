@@ -258,7 +258,7 @@ protected:
     void buildChain(Chain* chain)
     {
         const AppInstancePtr app = getApp();
-        chain->plate = createConstantIn(app, app->getProject(), frameWindow(), { 0.2, 0.3, 0.4, 1. });
+        chain->plate = CacheStress::createConstantIn(app, app->getProject(), frameWindow(), { 0.2, 0.3, 0.4, 1. });
         ASSERT_NE(chain->plate, nullptr);
 
         chain->roto = makeNode(PLUGINID_NATRON_ROTO, -1);
@@ -297,7 +297,7 @@ protected:
         ASSERT_NE(SplineWarpTestCurves::linkQuad(warpContext, 900., 100., 40., 0., 0.), nullptr);
         ASSERT_NE(SplineWarpTestCurves::linkQuad(warpContext, 1700., 850., 40., 0., 0.), nullptr);
 
-        chain->uvPlate = createConstantIn(app, app->getProject(), frameWindow(), { 0., 0., 0., 1. });
+        chain->uvPlate = CacheStress::createConstantIn(app, app->getProject(), frameWindow(), { 0., 0., 0., 1. });
         ASSERT_NE(chain->uvPlate, nullptr);
         chain->uv = makeNode(PLUGINID_NATRON_LENSDISTORTION, PLUGIN_MAJOR_NATRON_LENSDISTORTION);
         ASSERT_NE(chain->uv, nullptr);
@@ -362,7 +362,7 @@ protected:
         }
 
         if (!warmUpstream || (target == &Chain::roto)) {
-            clearEverything(getApp());
+            CacheStress::clearEverything(getApp());
         }
         if (!warmUpstream || targetIsWarp) {
             ASSERT_TRUE(setKnobValues(chain.warp, kSplineWarpParamFieldResolution, { kTimedFieldResolution }));
@@ -379,7 +379,7 @@ protected:
         double delayMs = unabortedMs * 0.5;
         for (int attempt = 0; attempt < 3; ++attempt) {
             if (!warmUpstream || (target == &Chain::roto)) {
-                clearEverything(getApp());
+                CacheStress::clearEverything(getApp());
             }
             outcome = renderAndAbort(node, delayMs);
             if (!outcome.finishedFirst) {
@@ -402,10 +402,10 @@ protected:
         if (HasFatalFailure()) {
             return;
         }
-        clearEverything(getApp());
+        CacheStress::clearEverything(getApp());
         RenderedPlane expected;
         ASSERT_TRUE(render(reference.*target, true, &expected));
-        EXPECT_EQ(std::string(), compareExact(expected, afterAbort)) << stage;
+        EXPECT_EQ(std::string(), CacheStress::compareExact(expected, afterAbort)) << stage;
     } // measure
 };
 

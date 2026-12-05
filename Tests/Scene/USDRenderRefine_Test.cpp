@@ -32,6 +32,7 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -39,6 +40,7 @@
 #include <cstring>
 #include <map>
 #include <string>
+#include <thread>
 
 #include <gtest/gtest.h>
 
@@ -109,8 +111,6 @@ def Xform "World"
 )";
 
 const int kSize = 64;
-// A frame this large draws no sample of Cycles' before the cancel comes.
-const int kSlowSize = 2048;
 const int kMaxRequests = 100000;
 
 bool
@@ -380,34 +380,52 @@ TEST_F(USDRenderRefineTest, CyclesCancelledRequestKeepsTheRefiningEngine)
     EXPECT_GT(next.samples, reached);
 }
 
+// A viewer cancels the frame it refines on a warm engine. The render fault hook holds the continuing
+// request's first pass until the abort, polled every 20 ms, is seen, so that the abort lands inside it.
 TEST_F(USDRenderRefineTest, CyclesCancelDuringAPassReturnsPromptly)
 {
     if (!CyclesTestUtils::cyclesOrSkip()) {
         return;
     }
     HydraRender::Request request;
-    ASSERT_TRUE(refineRequest(this, kRenderDelegateCyclesId, cyclesSamples(1000000), 1, kSlowSize, &request));
-    request.sequence = 1;
+    ASSERT_TRUE(refineRequest(this, kRenderDelegateCyclesId, cyclesSamples(1000000), 1, kSize, &request));
+    std::uint64_t sequence = 0;
+    ASSERT_GT(refineTo(request, 1, &sequence), 0);
+    const std::uint64_t builds = HydraRender::getEngineBuildCount();
 
     typedef std::chrono::steady_clock Clock;
-    const Clock::time_point start = Clock::now();
+    std::atomic<int> passes(0);
+    std::atomic<bool> abortSeen(false);
+    RenderDelegates::setRenderFaultHook([&passes, &abortSeen]() {
+        ++passes;
+        const Clock::time_point until = Clock::now() + std::chrono::seconds(5);
+        while (!abortSeen.load() && (Clock::now() < until)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    });
     Clock::time_point abortedAt;
-    bool abortSeen = false;
+    request.sequence = ++sequence;
     request.aborted = [&]() {
-        if (!abortSeen && (Clock::now() - start > std::chrono::milliseconds(300))) {
-            abortSeen = true;
+        if (!abortSeen.load() && (passes.load() >= 1)) {
             abortedAt = Clock::now();
+            abortSeen = true;
         }
 
-        return abortSeen;
+        return abortSeen.load();
     };
     HydraRender::Result result;
     std::string error;
     const bool rendered = HydraRender::render(request, &result, &error);
-    ASSERT_TRUE(abortSeen) << "the request returned before it was cancelled, partial " << result.partial;
+    const Clock::time_point returnedAt = Clock::now();
+    RenderDelegates::setRenderFaultHook(nullptr);
+
+    ASSERT_TRUE(abortSeen.load()) << "the request returned before it was cancelled, partial " << result.partial;
     EXPECT_FALSE(rendered);
-    EXPECT_LT(std::chrono::duration<double>(Clock::now() - abortedAt).count(), 1.);
+    const double seconds = std::chrono::duration<double>(returnedAt - abortedAt).count();
+    std::printf("[ ABORT    ] Cycles refining: render() returned %.3f s after the abort\n", seconds);
+    EXPECT_LT(seconds, 1.);
     EXPECT_NE(std::string::npos, error.find("cancelled")) << error;
+    EXPECT_EQ(builds, HydraRender::getEngineBuildCount()) << "the refining engine did not survive the cancel";
 }
 
 TEST_F(USDRenderRefineTest, MoonRayRefinesUpToTheSettingsSamples)

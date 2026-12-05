@@ -2711,7 +2711,10 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         // count last returned, which a frame begun again, on a new engine or after an edit, counts from nothing.
         const bool moonRay = MoonRayAovs::isMoonRay(renderer);
         const bool tracerRefines = (cycles || moonRay) && request.refine && request.interactive;
-        const int targetSamples = tracerRefines ? targetSamplesOf(engine, moonRay) : -1;
+        // A frame of a refinement key rendered to final without refining, after its engine was lost twice, still
+        // reports the samples it holds.
+        const bool tracerCounts = (cycles || moonRay) && request.interactive && (request.refine || (request.refineKey != 0));
+        const int targetSamples = tracerCounts ? targetSamplesOf(engine, moonRay) : -1;
         int publishedSamples = continuing ? entry.partialSamples : 0;
         int samples = -1;
         bool tracerFinished = false;
@@ -2785,14 +2788,14 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 entry.trace.resetsConverged = countOf(stats, "resetsConverged");
                 entry.trace.converged = converged;
                 int counted = -1;
-                if (tracerRefines) {
+                if (tracerCounts) {
                     counted = moonRay ? (moonRayProgressed(stats) ? moonRaySamplesOf(stats, targetSamples, true, converged, samples) : -1) : samplesOf(stats, targetSamples);
                     if (restartSeen && (counted >= 0)) {
                         samples = counted;
                     }
                 }
                 if (restartSeen && restartWatch.converged() && converged && !(cancel && cancel->requested())) {
-                    tracerFinished = tracerRefines;
+                    tracerFinished = tracerCounts;
                     break;
                 }
                 // A MoonRay session that could not start or broke never converges.
@@ -2943,7 +2946,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         entry.partialPasses = shown.passes;
         entry.partialSamples = partial ? samples : 0;
         entry.partialSequence = request.sequence;
-        if (tracerRefines) {
+        if (tracerCounts) {
             const std::map<const void*, std::uint64_t>::iterator last = _refining.find(request.owner);
             entry.engineLost = (last != _refining.end()) && (last->second == request.refineKey) && (freshEngine || remade);
             entry.targetSamples = targetSamples;

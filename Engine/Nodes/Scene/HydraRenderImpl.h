@@ -284,7 +284,8 @@ struct Request {
     // of one request copies the same pass of a refining frame, and only a later request advances it.
     std::uint64_t sequence = 0;
     // What the caller refines, as its render hash, frame and render scale: a refining Cycles or MoonRay render of the
-    // key its last partial result was for, whose engine had to be made again, reports Result::engineLost.
+    // key its last partial result was for, whose engine had to be made again, reports Result::engineLost. An
+    // interactive Cycles or MoonRay request that sets it reports its sample counts in Result even without refine.
     std::uint64_t refineKey = 0;
 };
 
@@ -344,7 +345,7 @@ struct Result {
     // Set for a request that refines when the frame copied has not converged yet.
     bool partial = false;
     // The samples per pixel the frame copied holds and the delegate's settings ask for, -1 where unknown: set for a
-    // Cycles or MoonRay request that refines, and for a partial Natron Utility frame, in passes.
+    // Cycles or MoonRay request that refines or has a refineKey, and for a partial Natron Utility frame, in passes.
     int samples = -1;
     int targetSamples = -1;
     // Whether a Cycles or MoonRay request that refines found the engine its last partial result came from gone, so

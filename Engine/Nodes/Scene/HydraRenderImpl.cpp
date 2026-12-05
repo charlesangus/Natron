@@ -99,6 +99,7 @@
 #define emit
 #endif
 
+#include "Engine/DeepCompaction.h"
 #include "Engine/Nodes/Scene/AovLayers.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/DelegateSupport.h"
@@ -2168,6 +2169,84 @@ readDeepResource(const EngineEntry& entry,
     return true;
 }
 
+// *deep with every pixel compacted by settings, into samples of its own; false when cancel is set
+// first.
+bool
+compactDeep(const DeepCompaction::Settings& settings,
+            const RenderCancel* cancel,
+            HydraDeepBuffer* deep)
+{
+    const std::size_t kPixelsPerCancelCheck = 16384;
+    const int zIndex = deep->channelIndex("Z");
+    const int zBackIndex = deep->channelIndex("ZBack");
+    if (settings.isNoOp() || (zIndex < 0)) {
+        return true;
+    }
+    std::vector<int> sources;
+    std::unique_ptr<bool[]> isId(new bool[deep->channelNames.size()]);
+    int alphaChannelIndex = -1;
+    for (std::size_t c = 0; c < deep->channelNames.size(); ++c) {
+        if (((int)c == zIndex) || ((int)c == zBackIndex)) {
+            continue;
+        }
+        if (deep->channelNames[c] == "A") {
+            alphaChannelIndex = (int)sources.size();
+        }
+        isId[sources.size()] = DeepCompaction::isIdChannelName(deep->channelNames[c]);
+        sources.push_back((int)c);
+    }
+    const HydraDeepSamples& in = *deep->samples;
+    std::shared_ptr<HydraDeepSamples> out = std::make_shared<HydraDeepSamples>();
+    const std::size_t pixels = in.sampleCounts.size();
+    out->sampleCounts.resize(pixels);
+    out->offsets.resize(pixels);
+    out->channels.resize(in.channels.size());
+    std::vector<float> z;
+    std::vector<float> zback;
+    std::vector<std::vector<float>> scratch(sources.size());
+    std::vector<float*> pointers(sources.size());
+    std::uint64_t total = 0;
+    for (std::size_t i = 0; i < pixels; ++i) {
+        if (cancel && ((i % kPixelsPerCancelCheck) == 0) && cancel->requested()) {
+            return false;
+        }
+        const std::uint64_t offset = in.offsets[i];
+        const int count = (int)in.sampleCounts[i];
+        z.assign(in.channels[(std::size_t)zIndex].begin() + offset, in.channels[(std::size_t)zIndex].begin() + offset + count);
+        const int zBackSource = (zBackIndex >= 0) ? zBackIndex : zIndex;
+        zback.assign(in.channels[(std::size_t)zBackSource].begin() + offset, in.channels[(std::size_t)zBackSource].begin() + offset + count);
+        for (std::size_t c = 0; c < sources.size(); ++c) {
+            const std::vector<float>& channel = in.channels[(std::size_t)sources[c]];
+            scratch[c].assign(channel.begin() + offset, channel.begin() + offset + count);
+            pointers[c] = scratch[c].data();
+        }
+        int kept = count;
+        if (count > 0) {
+            MutableDeepPixelView view;
+            view.z = z.data();
+            view.zback = zback.data();
+            view.channels = pointers.data();
+            view.numChannels = (int)sources.size();
+            view.alphaChannelIndex = alphaChannelIndex;
+            view.numSamples = count;
+            kept = DeepCompaction::compactSamples(settings, view, isId.get());
+        }
+        out->sampleCounts[i] = (std::uint32_t)kept;
+        out->offsets[i] = total;
+        out->channels[(std::size_t)zIndex].insert(out->channels[(std::size_t)zIndex].end(), z.begin(), z.begin() + kept);
+        if (zBackIndex >= 0) {
+            out->channels[(std::size_t)zBackIndex].insert(out->channels[(std::size_t)zBackIndex].end(), zback.begin(), zback.begin() + kept);
+        }
+        for (std::size_t c = 0; c < sources.size(); ++c) {
+            out->channels[(std::size_t)sources[c]].insert(out->channels[(std::size_t)sources[c]].end(), scratch[c].begin(), scratch[c].begin() + kept);
+        }
+        total += (std::uint64_t)kept;
+    }
+    deep->samples = out;
+
+    return true;
+}
+
 // The request's AOVs of entry's last render, the pixels of those in aovPixels (of all when it is
 // null), and the metadata its delegate's stats hold for them; false when cancel is set before
 // they are all read.
@@ -2189,6 +2268,10 @@ readAovs(const EngineEntry& entry,
         if (aov.name == kDeepAovName) {
             if (!readDeepResource(entry, aov.name, &result->deep, &result->deepFailure)) {
                 result->rejectedAovs.push_back(aov.name);
+                continue;
+            }
+            if (MoonRayAovs::isMoonRay(entry.renderer) && !compactDeep(MoonRayAovs::deepCompaction(entry.settings), cancel, &result->deep)) {
+                return false;
             }
             continue;
         }

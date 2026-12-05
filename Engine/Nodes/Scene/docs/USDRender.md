@@ -118,8 +118,19 @@ The other delegates (Cycles, MoonRay) render on the CPU on their own threads.
     named as the flat layer is (`N.X`, `primId.id`). A layer's channels are
     per-sample values, and an id is the one of the contributor that covered most
     of the sample. A layer the renderer gives no deep values for is 0.
-  - Only Natron Utility renders deep data. With another renderer chosen, the
-    node is an error that names it.
+  - Natron Utility and MoonRay render deep data. With another renderer chosen,
+    the node is an error that names it.
+  - MoonRay records every surface and every stretch of volume along the
+    camera ray; a volume's samples run from Z to a ZBack behind it. Its deep
+    output is the final frame only, sent once the last pass is done, and it is
+    never denoised. Natron compacts each pixel's samples: those within half
+    of Deep Z Tolerance (`moonrayDeepZTolerance`) of each other merge, Deep
+    Max Samples (`moonrayDeepMaxSamples`) caps how many a pixel keeps, merging
+    the closest in depth, Deep Alpha Cull (`moonrayDeepAlphaCull`) drops
+    samples whose alpha is below it, and Deep Occlusion Cutoff
+    (`moonrayDeepOcclusionCutoff`) drops samples behind surfaces that cover
+    that much of their pixel. Their defaults, 0, 0 and 1, leave the samples
+    as they are.
   - Deep output takes the same camera, resolution and renderer settings as the
     flat one; Natron Utility's deep merge settings choose how its samples are
     merged.

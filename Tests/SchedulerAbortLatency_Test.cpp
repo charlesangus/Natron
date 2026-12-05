@@ -1772,6 +1772,144 @@ TEST(SchedulerAbortLatencyStopWindow, AnAbortOfEverythingAsASkippingThreadGoesId
 
 namespace {
 
+// The first numbered task runs held while a second is queued behind it, then a cancel is sent, optionally followed by
+// a third, and the held one is let go. Returns the runs once the thread is idle and a later task has run.
+std::vector<QueuedAbortScheduler::Run>
+runsAfterACancelOfTheRunningTaskWithOneQueued(QueuedAbortScheduler& scheduler,
+                                              bool keepOldestRender,
+                                              bool abortQueuedTask,
+                                              bool queueTaskAfterTheCancel,
+                                              std::size_t runsBeforeTheLastTask,
+                                              bool queueTaskBeforeTheCancel = true,
+                                              bool cancelTwice = false)
+{
+    scheduler.holdTask(0);
+    EXPECT_TRUE(scheduler.startTask(std::make_shared<NumberedTask>(0)));
+    scheduler.waitForTaskHeld();
+    if (queueTaskBeforeTheCancel) {
+        EXPECT_TRUE(scheduler.startTask(std::make_shared<NumberedTask>(1)));
+    }
+    scheduler.abortThreadedTaskIfWorking(keepOldestRender, abortQueuedTask);
+    if (cancelTwice) {
+        scheduler.abortThreadedTaskIfWorking(keepOldestRender, abortQueuedTask);
+    }
+    if (queueTaskAfterTheCancel) {
+        EXPECT_TRUE(scheduler.startTask(std::make_shared<NumberedTask>(2)));
+    }
+    scheduler.releaseHeldTask();
+
+    EXPECT_EQ(runsBeforeTheLastTask, scheduler.waitForRunsFor(runsBeforeTheLastTask, 10000).size());
+    scheduler.waitUntilNotActive([]() { return false; });
+    EXPECT_TRUE(scheduler.startTask(std::make_shared<NumberedTask>(3)));
+
+    return scheduler.waitForRunsFor(runsBeforeTheLastTask + 1, 10000);
+}
+
+} // namespace
+
+// An abort of everything while a task runs reaches the task queued before it on a skipping thread, which has nothing
+// newer to run, so that the work the caller cancelled does not run whole.
+TEST(SchedulerAbortLatencyStopWindow, AnAbortOfEverythingAsASkippingThreadRunsAbortsTheTaskQueuedBeforeIt)
+{
+    QueuedAbortScheduler scheduler(GenericSchedulerThread::eTaskQueueBehaviorSkipToMostRecent);
+    Watchdog watchdog("an abort of everything while a skipping thread runs");
+
+    const std::vector<QueuedAbortScheduler::Run> runs = runsAfterACancelOfTheRunningTaskWithOneQueued(scheduler, false, true, false, 2);
+
+    ASSERT_EQ(3u, runs.size());
+    EXPECT_EQ(0, runs[0].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateAborted, runs[0].state);
+    EXPECT_EQ(1, runs[1].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateAborted, runs[1].state) << "the task queued before the abort ran unaborted";
+    EXPECT_TRUE(runs[1].aborting);
+    EXPECT_EQ(3, runs[2].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateActive, runs[2].state) << "the abort reached a task queued after it";
+    EXPECT_FALSE(runs[2].aborting);
+}
+
+TEST(SchedulerAbortLatencyStopWindow, AnAbortOfEverythingAsASkippingThreadRunsLeavesTheTaskQueuedAfterItToRun)
+{
+    QueuedAbortScheduler scheduler(GenericSchedulerThread::eTaskQueueBehaviorSkipToMostRecent);
+    Watchdog watchdog("an abort of everything with a task queued after it");
+
+    const std::vector<QueuedAbortScheduler::Run> runs = runsAfterACancelOfTheRunningTaskWithOneQueued(scheduler, false, true, true, 2);
+
+    ASSERT_EQ(3u, runs.size());
+    EXPECT_EQ(0, runs[0].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateAborted, runs[0].state);
+    EXPECT_EQ(2, runs[1].number) << "the task queued before the abort ran, or the later one did not";
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateActive, runs[1].state) << "the abort reached the task queued after it";
+    EXPECT_FALSE(runs[1].aborting);
+    EXPECT_EQ(3, runs[2].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateActive, runs[2].state);
+    EXPECT_FALSE(runs[2].aborting);
+}
+
+TEST(SchedulerAbortLatencyStopWindow, AnAbortOfEverythingTwiceAsASkippingThreadRunsAbortsTheTaskQueuedBeforeItOnce)
+{
+    QueuedAbortScheduler scheduler(GenericSchedulerThread::eTaskQueueBehaviorSkipToMostRecent);
+    Watchdog watchdog("two aborts of everything while a skipping thread runs");
+
+    const std::vector<QueuedAbortScheduler::Run> runs = runsAfterACancelOfTheRunningTaskWithOneQueued(scheduler, false, true, false, 2, true, true);
+
+    ASSERT_EQ(3u, runs.size());
+    EXPECT_EQ(0, runs[0].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateAborted, runs[0].state);
+    EXPECT_EQ(1, runs[1].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateAborted, runs[1].state) << "the task queued before the aborts ran unaborted";
+    EXPECT_TRUE(runs[1].aborting);
+    EXPECT_EQ(3, runs[2].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateActive, runs[2].state) << "the mark carried to the next task";
+    EXPECT_FALSE(runs[2].aborting);
+}
+
+TEST(SchedulerAbortLatencyStopWindow, AnAbortOfEverythingAsASkippingThreadRunsWithNothingQueuedLeavesTheNextTaskToRun)
+{
+    QueuedAbortScheduler scheduler(GenericSchedulerThread::eTaskQueueBehaviorSkipToMostRecent);
+    Watchdog watchdog("an abort of everything with nothing queued");
+
+    const std::vector<QueuedAbortScheduler::Run> runs = runsAfterACancelOfTheRunningTaskWithOneQueued(scheduler, false, true, false, 1, false);
+
+    ASSERT_EQ(2u, runs.size());
+    EXPECT_EQ(0, runs[0].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateAborted, runs[0].state);
+    EXPECT_EQ(3, runs[1].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateActive, runs[1].state) << "the abort reached a task queued after it";
+    EXPECT_FALSE(runs[1].aborting);
+}
+
+TEST(SchedulerAbortLatencyStopWindow, ACancelAsASkippingThreadRunsLeavesTheTaskQueuedBeforeItToRun)
+{
+    QueuedAbortScheduler scheduler(GenericSchedulerThread::eTaskQueueBehaviorSkipToMostRecent);
+    Watchdog watchdog("a cancel while a skipping thread runs");
+
+    const std::vector<QueuedAbortScheduler::Run> runs = runsAfterACancelOfTheRunningTaskWithOneQueued(scheduler, true, false, false, 2);
+
+    ASSERT_EQ(3u, runs.size());
+    EXPECT_EQ(0, runs[0].number);
+    EXPECT_EQ(1, runs[1].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateActive, runs[1].state) << "a cancel that leaves queued tasks alone aborted one";
+    EXPECT_FALSE(runs[1].aborting);
+    EXPECT_EQ(3, runs[2].number);
+    EXPECT_FALSE(runs[2].aborting);
+}
+
+TEST(SchedulerAbortLatencyStopWindow, AnAbortOfEverythingAsAnInOrderThreadRunsDropsTheTaskQueuedBeforeIt)
+{
+    QueuedAbortScheduler scheduler(GenericSchedulerThread::eTaskQueueBehaviorProcessInOrder);
+    Watchdog watchdog("an abort of everything while an in-order thread runs");
+
+    const std::vector<QueuedAbortScheduler::Run> runs = runsAfterACancelOfTheRunningTaskWithOneQueued(scheduler, false, true, false, 1);
+
+    ASSERT_EQ(2u, runs.size());
+    EXPECT_EQ(0, runs[0].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateAborted, runs[0].state);
+    EXPECT_EQ(3, runs[1].number) << "the task queued before the abort ran";
+    EXPECT_FALSE(runs[1].aborting);
+}
+
+namespace {
+
 // A task queued while the abort of the running task is being processed goes to the thread once that abort is through.
 // A second abort of everything in that window runs it aborted; a second abort that keeps the oldest render leaves it to
 // run, as a repeated cancel must not reach the render queued after the cancelled one.

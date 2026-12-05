@@ -76,6 +76,15 @@ try:
                 continue
         return None
 
+    def roto_panel_open():
+        for w in gt.widgets_of("RotoPanel"):
+            try:
+                if w.isVisible():
+                    return True
+            except RuntimeError:
+                continue
+        return False
+
     def mapping():
         value = state["gl"].property("natronCanonicalToWidget")
         if not value or len(value) != 4:
@@ -213,22 +222,17 @@ try:
         bg = app.createNode("Constant")
         gt.require(bg is not None, "create a Constant", gt.plugin_problem("Constant"))
         bg.getParam("color").set(0.5, 0.5, 0.5, 1.0)
-        props = {"CreateNodeArgsPropSettingsOpened": NatronEngine.BoolNodeCreationProperty(True)}
+        # While the Roto's panel is open the dope sheet rebuilds the rows of every shape on each
+        # shape created, so the shapes are all made before the panel opens.
+        props = {"CreateNodeArgsPropSettingsOpened": NatronEngine.BoolNodeCreationProperty(False)}
         roto = app.createNode("Roto", -1, None, props)
         gt.require(roto is not None, "create a Roto", gt.plugin_problem("Roto"))
         bg.setPosition(0, 0)
         roto.setPosition(0, 150)
         viewer.setPosition(0, 300)
         gt.require(roto.connectInput(0, bg), "the Constant feeds the Roto")
-        gt.require(viewer.connectInput(0, roto), "the Roto feeds the viewer")
         context = hold(roto.getRotoContext())
         gt.require(context is not None, "the Roto has a roto context")
-        ok = yield ("until", lambda: visible_viewer() is not None, STARTUP_TIMEOUT_S)
-        gt.require(ok, "a viewer is up")
-        state["gl"] = visible_viewer()
-        ok = yield ("until", lambda: mapping() is not None, POLL_TIMEOUT_S)
-        gt.require(ok, "the viewer publishes natronCanonicalToWidget")
-        gt.require(uploads() is not None, "the viewer publishes natronOverlayUploads")
 
         gt.section("scene")
         closed = hold(context.createBezier(100.0, 700.0, TIME))
@@ -244,8 +248,6 @@ try:
         picked = hold(context.createEllipse(picked_centre[0], picked_centre[1], 220.0, True, TIME))
         hovered = hold(context.createEllipse(hovered_centre[0], hovered_centre[1], 220.0, True, TIME))
         gt.require(picked is not None and hovered is not None, "created the ellipses")
-        # With the viewer connected every createRectangle triggers a viewer refresh; detached, 500 take seconds.
-        viewer.disconnectInput(0)
         made = 0
         for i in range(SQUARE_COLUMNS * SQUARE_ROWS):
             square = hold(context.createRectangle(60.0 + 70.0 * (i % SQUARE_COLUMNS),
@@ -253,7 +255,20 @@ try:
             if square is not None:
                 made += 1
         gt.require(made == SQUARE_COLUMNS * SQUARE_ROWS, "created %d squares" % made)
-        gt.require(viewer.connectInput(0, roto), "the Roto feeds the viewer again")
+        gt.require(viewer.connectInput(0, roto), "the Roto feeds the viewer")
+        graphs = gt.widgets_of("NodeGraph")
+        gt.require(len(graphs) > 0, "the node graph exists")
+        app.selectNode(roto, True)
+        # The slot does not need the graph on screen, so any NodeGraph will do.
+        QMetaObject.invokeMethod(graphs[0], "showSelectedNodeSettingsPanel")
+        ok = yield ("until", roto_panel_open, POLL_TIMEOUT_S)
+        gt.require(ok, "the Roto's settings panel is open")
+        ok = yield ("until", lambda: visible_viewer() is not None, STARTUP_TIMEOUT_S)
+        gt.require(ok, "a viewer is up")
+        state["gl"] = visible_viewer()
+        ok = yield ("until", lambda: mapping() is not None, POLL_TIMEOUT_S)
+        gt.require(ok, "the viewer publishes natronCanonicalToWidget")
+        gt.require(uploads() is not None, "the viewer publishes natronOverlayUploads")
         yield ("sleep", RENDER_MS)
         fit_viewer()
         yield ("sleep", RENDER_MS)

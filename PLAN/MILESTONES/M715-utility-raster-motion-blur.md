@@ -34,13 +34,13 @@ Acceptance sketch:
 
 ## Phase 715.1: Measurement spike
 
-- [ ] M715.P1.T1 — Multisample uint/depth raster in the GPU layer
+- [x] M715.P1.T1 — Multisample uint/depth raster in the GPU layer
   - files: `Engine/Gpu/GpuRaster.{h,cpp}`, `Engine/Gpu/GpuTexture.{h,cpp}`, `Engine/Gpu/GpuDevice.{h,cpp}`, `Engine/Gpu/GpuRecord.h`, a GpuRaster test
   - approach: add a sample count and sample shading to `GpuRasterDesc` and the pipeline-cache key; multisample attachments; device info for `sampleRateShading` and per-format sample counts; a kernel that reads per-sample ids into a buffer (multisample images can't be copied to buffers).
   - verify: a GPU test draws one triangle at 4x and 8x (where supported) and the per-sample ids match the standard sample positions.
   - size: L
 
-- [ ] M715.P1.T2 — Stochastic visibility prototype behind `NATRON_UTILITY_STOCHASTIC_RASTER=<S>`
+- [x] M715.P1.T2 — Stochastic visibility prototype behind `NATRON_UTILITY_STOCHASTIC_RASTER=<S>`
   - files: new `Engine/Nodes/Scene/Utility/Kernels/RasterStochastic.slang`, a `RasterHits.slang` variant, `GpuTracer.cpp`, `WavefrontGpu.cpp`, `Wavefront.cpp` (pass loop ~2006)
   - approach: hull = screen box of the triangle's corners at the segment ends plus rotation sub-steps; the fragment runs per sample at a permuted time, does a ray-triangle test at `worldCorners(t)` and writes `SV_Depth`; S hits per pixel go to shading; ceil(N/S) passes; cutout or near-plane prims make the frame per-pass.
   - verify: GPU tests mirroring the translating quad, spin and stripe smear tests in `Tests/Scene/NatronUtilityRaster_Test.cpp` pass in the new mode within a noise bound.

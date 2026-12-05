@@ -653,7 +653,15 @@ private:
             return true;
         }
         claimInterface(interfaceName, parameter.get(), "the builder parameter " + parameter->getName());
-        if (!checkName(attribute, nodeName) || !_stage) {
+        if (!checkName(attribute, nodeName)) {
+            return true;
+        }
+        if (!interfaceReads(interfaceName, type, type, attribute, nodeName)) {
+            *promoted = false;
+
+            return true;
+        }
+        if (!_stage) {
             return true;
         }
         std::map<std::string, PXR_NS::UsdShadeInput>::const_iterator found = _interface.find(interfaceName);
@@ -666,11 +674,6 @@ private:
             }
             found = _interface.insert(std::make_pair(interfaceName, created)).first;
         }
-        if (!interfaceReads(found->second, type, attribute, nodeName)) {
-            *promoted = false;
-
-            return true;
-        }
         const PXR_NS::UsdShadeInput input = shader.CreateInput(inputToken(attribute.name), type);
         if (!input || !input.ConnectToSource(found->second)) {
             *errorMessage = "Could not connect the input " + attribute.name + " of " + nodeName + " to the interface input " + interfaceName;
@@ -682,20 +685,24 @@ private:
     } // authorPromoted
 
     /**
-     * @brief Whether the input attribute of the shader nodeName, of type type, can read the
-     * interface input interfaceInput; when it cannot, warns that the input keeps its own value.
-     * Types compare by value type, not role, so a color3f input reads a float3 interface input.
+     * @brief Whether the input attribute of the shader nodeName, of type readType, can read the
+     * interface input name; when it cannot, warns that the input keeps its own value. The first
+     * reader fixes the interface input's type, createdType, which is tracked here rather than read
+     * from the stage because the preview authors no stage. Types compare by value type, not role,
+     * so a color3f input reads a float3 interface input.
      **/
-    bool interfaceReads(const PXR_NS::UsdShadeInput& interfaceInput,
-                        const PXR_NS::SdfValueTypeName& type,
+    bool interfaceReads(const std::string& name,
+                        const PXR_NS::SdfValueTypeName& createdType,
+                        const PXR_NS::SdfValueTypeName& readType,
                         const NetworkAttribute& attribute,
                         const std::string& nodeName)
     {
-        if (interfaceInput.GetTypeName().GetType() == type.GetType()) {
+        const std::map<std::string, PXR_NS::SdfValueTypeName>::const_iterator known = _interfaceTypes.insert(std::make_pair(name, createdType)).first;
+        if (known->second.GetType() == readType.GetType()) {
             return true;
         }
-        warn("The material's input " + interfaceInput.GetBaseName().GetString() + " is a " + interfaceInput.GetTypeName().GetAsToken().GetString()
-             + ", which the input " + attribute.name + " of " + nodeName + " reads as a " + type.GetAsToken().GetString()
+        warn("The material's input " + name + " is a " + known->second.GetAsToken().GetString()
+             + ", which the input " + attribute.name + " of " + nodeName + " reads as a " + readType.GetAsToken().GetString()
              + ": the input keeps its own value.");
 
         return false;
@@ -784,6 +791,11 @@ private:
             return true;
         }
         claimInterface(interfaceName, value.get(), "the Parameter " + parameterNode);
+        if (!interfaceReads(interfaceName, type, shaderType, attribute, nodeName)) {
+            *connected = false;
+
+            return true;
+        }
         if (!_stage) {
             return true;
         }
@@ -799,11 +811,6 @@ private:
                 return false;
             }
             found = _interface.insert(std::make_pair(interfaceName, created)).first;
-        }
-        if (!interfaceReads(found->second, shaderType, attribute, nodeName)) {
-            *connected = false;
-
-            return true;
         }
         const PXR_NS::UsdShadeInput input = shader.CreateInput(inputToken(attribute.name), shaderType);
         if (!input || !input.ConnectToSource(found->second)) {
@@ -981,6 +988,7 @@ private:
     std::map<const Node*, ShaderAuthoring::ParameterFeed> _feeds;
     // The material's interface inputs, by name.
     std::map<std::string, PXR_NS::UsdShadeInput> _interface;
+    std::map<std::string, PXR_NS::SdfValueTypeName> _interfaceTypes;
     // The knob each interface input takes its value from, and who that is in a warning, by name.
     std::map<std::string, std::pair<const KnobI*, std::string>> _interfaceSources;
 };

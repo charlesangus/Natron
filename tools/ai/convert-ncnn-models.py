@@ -9,7 +9,7 @@ usage: python3 -I convert-ncnn-models.py --out <dir> [--models <id|package>,...]
 
 Needs a venv holding the pinned pnnx wheel plus onnx and numpy:
     pip install pnnx==20261020 onnx==1.23.2 numpy
-Run it with that venv's python; pnnx is found next to the interpreter, or pass --pnnx.
+Run it with that venv's python; the ELF inside the installed pnnx package is used, or pass --pnnx.
 
 For each package it downloads the asset into a fresh empty directory, checks its sha256 and size,
 unpacks it with zipfile (nothing in it is ever executed), runs pnnx on every .onnx and writes
@@ -27,6 +27,7 @@ converted at their own size.
 
 import argparse
 import hashlib
+import importlib.metadata
 import json
 import os
 import shutil
@@ -43,7 +44,7 @@ from pathlib import Path
 PNNX_VERSION = "20261020"
 PNNX_WHEEL_SHA256 = "d50d921e5897293d616444191c1a2dc5366423c81bdb4bd22a985fe8071cf17c"
 PNNX_WHEEL = "pnnx-20261020-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
-PNNX_BIN_SHA256 = "92f420939fcb3a01b1285974961550220cb3ffc789366c1d6b0aa10743cf4b67"
+PNNX_BIN_SHA256 = "4db234cb90a27dc15e04e0d0edf5706c7a488ab8e6235cf8c146c6ec80fd9355"
 ONNX_VERSION = "1.23.2"
 
 REPO = Path(__file__).resolve().parent.parent.parent
@@ -222,8 +223,22 @@ def write_zip(path, package, files):
             z.writestr(zi, f.read_bytes(), compresslevel=6)
 
 
+def installed_pnnx():
+    # The bin/pnnx console script is a wrapper whose shebang names the venv, so its hash differs per machine.
+    try:
+        dist = importlib.metadata.distribution("pnnx")
+    except importlib.metadata.PackageNotFoundError:
+        return None
+    for f in dist.files or []:
+        if f.parts == ("pnnx", "pnnx"):
+            return Path(dist.locate_file(f))
+    return None
+
+
 def find_pnnx(arg):
-    path = Path(arg) if arg else Path(sys.executable).parent / "pnnx"
+    path = Path(arg) if arg else installed_pnnx()
+    if path is None:
+        sys.exit("pnnx package not installed (install pnnx==%s in the venv or pass --pnnx)" % PNNX_VERSION)
     if not path.is_file():
         sys.exit("pnnx not found at %s (install pnnx==%s in the venv or pass --pnnx)" % (path, PNNX_VERSION))
     got = sha256_file(path)
@@ -239,7 +254,7 @@ def main():
     ap.add_argument("--models", default="", help="comma list of manifest ids or package names; default all")
     ap.add_argument("--tile-sizes", default="256,512", help="trace size and inputshape2 size for dynamic-shape models")
     ap.add_argument("--cache-dir", type=Path, help="keeps verified downloads, keyed by sha256, between runs")
-    ap.add_argument("--pnnx", help="pnnx executable; default is the one beside this interpreter")
+    ap.add_argument("--pnnx", help="pnnx ELF binary; default is the one in the installed pnnx package")
     ap.add_argument("--weights-fp16", action="store_true", help="store weights as fp16 (pnnx's own default); halves the size, costs parity")
     ap.add_argument("--timeout", type=int, default=3600, help="seconds allowed per pnnx run")
     ap.add_argument("--fragment-out", type=Path, help="write the manifest fragment here (needs --release-base-url)")

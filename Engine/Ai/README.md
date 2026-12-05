@@ -333,7 +333,9 @@ OpenVINO CPU for parity and speed. Neither touches the app; they run in a throwa
     venv/bin/python -I tools/ai/bench-inference.py --converted build/ai-spike/ncnn \
         [--models ...] [--reps 3] [--skip-vulkan]
 
-The converter checks the downloaded pnnx executable's sha256 against the pin at the top of the script,
+The converter runs the prebuilt ELF shipped inside the installed `pnnx` package (`site-packages/pnnx/pnnx`, not
+the `venv/bin/pnnx` console-script wrapper, whose hash differs per machine) and checks its sha256 against the
+pin at the top of the script (`--pnnx <path>` overrides the location and is checked the same way),
 downloads each package into a fresh directory and checks its sha256, and unpacks it with `zipfile`
 only. It writes `packages/<package>.ncnn.dtmodel`, the loose `.ncnn.param`/`.ncnn.bin` files,
 `src/` (the original models the bench reads) and `convert-report.json`, which lists per file the

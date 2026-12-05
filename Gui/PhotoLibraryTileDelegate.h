@@ -24,6 +24,7 @@
 
 #include <QtCore/QRect>
 #include <QtCore/QSize>
+#include <QtGui/QColor>
 #include <QtWidgets/QStyledItemDelegate>
 
 NATRON_NAMESPACE_ENTER
@@ -42,6 +43,9 @@ public:
     /// The side of the thumbnail square in pixels.
     void setTileSize(int size) { _tileSize = size; }
     int tileSize() const { return _tileSize; }
+
+    /// The colour drawn for a PhotoColorLabel value; invalid for no label.
+    static QColor labelColor(int label);
 
     /// Where the take count badge of an image tile sits inside the tile's item rectangle.
     QRectF takeBadgeRect(const QRect& itemRect) const;

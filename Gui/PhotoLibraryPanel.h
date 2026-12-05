@@ -61,6 +61,15 @@ class PhotoLibraryModel;
  * (photos shown, 0 when closed), natronPhotoLibraryLoupeSources, natronPhotoLibraryLoupeInputs
  * (the Viewer inputs they are on), natronPhotoLibraryLoupeSizes and natronPhotoLibraryLoupeError.
  *
+ * The grid lists what the filter bar above it matches within the sidebar's selection: a folder
+ * subtree, a manual collection or a smart collection (whose own filter applies too). Scripts read
+ * natronPhotoLibraryFilter (the bar's filter as JSON), natronPhotoLibraryScope ("catalog",
+ * "folder:<id>" or "collection:<id>"), natronPhotoLibraryUnknownKeywords (keyword paths the shown
+ * filters name that the catalog lacks), natronPhotoLibraryFilterBarOpen,
+ * natronPhotoLibraryCollections (one "<set|manual|smart> <id> <parent id> <name>" per collection)
+ * and natronPhotoLibraryCollectionWarnings (smart collections naming a deleted keyword). Tiles
+ * dragged onto a manual collection join it.
+ *
  * Selecting one tile shows it in the active Viewer, two tiles compare in its A/B wipe, and Esc or
  * an empty selection puts the Viewer back (see PhotoLoupe).
  **/

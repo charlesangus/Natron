@@ -371,6 +371,21 @@ public:
     /// Every catalog folder, ordered by path.
     std::string listFolders(std::vector<FolderRow>* folders);
 
+    struct KeywordRow {
+        std::int64_t id = 0;
+        std::int64_t parentId = 0; ///< 0 at the top level
+        std::string name;
+        std::string path; ///< the levels from the top joined by "|", as PhotoFilter::keywords names it
+    };
+
+    /// Every keyword, ordered by path.
+    std::string listKeywords(std::vector<KeywordRow>* keywords);
+
+    /// The distinct camera names (PhotoFilter::cameraNameSql) and lens names the images carry,
+    /// sorted, without the empty name. Each reads an index, not the image rows.
+    std::string listCameras(std::vector<std::string>* names);
+    std::string listLenses(std::vector<std::string>* names);
+
     /// An encoded thumbnail as stored; the catalog does not interpret the bytes.
     struct ThumbnailData {
         std::string sourceKey; ///< what the caller recorded in storeThumbnail
@@ -438,6 +453,9 @@ private:
     /// The condition selecting the images of a collection scope; appends to unknown the keyword
     /// paths of its smart collections that do not resolve. *found is false for an unknown id.
     std::string collectionCondition(std::int64_t id, PhotoSqlFragment* condition, std::set<std::string>* unknown, bool* found);
+
+    /// The distinct non-empty values of expression over the images, sorted.
+    std::string listDistinct(const std::string& expression, std::vector<std::string>* values);
 
     /// The keyword paths of filter that do not name a keyword, added to unknown.
     std::string collectUnknownKeywords(const PhotoFilter& filter, std::set<std::string>* unknown);

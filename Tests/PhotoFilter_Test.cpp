@@ -48,24 +48,26 @@ using Ids = std::vector<std::int64_t>;
 using Filter = PhotoFilter;
 
 // Images, by id:
-//   1 /a       beach.jpg     2024-01-05  X100V 23mm  rating 5 picked   red    title "Sunset"      France
-//   2 /a       city.jpg      2024-02-10  X100V 23mm  rating 3 -        none   caption "Paris..."  Paris, sidecar newer, take "bw"
-//   3 /a/sub   forest.jpg    2024-03-15  A7IV  50mm  rating 1 rejected green  missing             Trees
-//   4 /a/sub   lake.jpg      (no time)   A7IV  85mm  rating 0 -        blue                       Water, main take rated 5 picked purple
-//   5 /b       mountain.jpg  2023-12-31  -     -     rating 4 picked   red    title "Peak_1"      Nature
-//   6 /ab      other.png     2022-06-01  -     -     rating 0 -        none
+//   1 /a       beach.jpg     2024-01-05  FUJIFILM X100V 23mm  rating 5 picked   red    title "Sunset"      France
+//   2 /a       city.jpg      2024-02-10  FUJIFILM X100V 23mm  rating 3 -        none   caption "Paris..."  Paris, sidecar newer, take "bw"
+//   3 /a/sub   forest.jpg    2024-03-15  Canon EOS R5   50mm  rating 1 rejected green  missing             Trees
+//   4 /a/sub   lake.jpg      (no time)   Canon EOS R5   85mm  rating 0 -        blue                       Water, main take rated 5 picked purple
+//   5 /b       mountain.jpg  2023-12-31  Canon          -     rating 4 picked   red    title "Peak_1"      Nature
+//   6 /ab      other.png     2022-06-01  -              -     rating 0 -        none
+// Camera columns: 1-2 make "FUJIFILM" model "X100V"; 3-4 make "CANON" model "Canon EOS R5"; 5 make
+// "Canon" and no model.
 // Keywords: Places > France > Paris, Nature > Trees, Water.
 // Collections: 1 set "Set" holding 2 manual "Manual" {3, 5} and 3 smart "Red" (labels red).
 const char* const kFixtureSql = R"sql(
 PRAGMA foreign_keys=ON;
 INSERT INTO folders (id, path) VALUES (1, '/a'), (2, '/a/sub'), (3, '/b'), (4, '/ab');
-INSERT INTO images (id, folder_id, filename, capture_time, model, lens, rating, pick, label, title, caption, missing, sidecar_newer) VALUES
-    (1, 1, 'beach.jpg', '2024-01-05T10:00:00', 'X100V', '23mm', 5, 1, 1, 'Sunset', '', 0, 0),
-    (2, 1, 'city.jpg', '2024-02-10T12:00:00', 'X100V', '23mm', 3, 0, 0, '', 'Paris at night', 0, 1),
-    (3, 2, 'forest.jpg', '2024-03-15T08:30:00', 'A7IV', '50mm', 1, -1, 3, '', '', 1, 0),
-    (4, 2, 'lake.jpg', '', 'A7IV', '85mm', 0, 0, 4, '', '', 0, 0),
-    (5, 3, 'mountain.jpg', '2023-12-31T23:59:59', '', '', 4, 1, 1, 'Peak_1', '', 0, 0),
-    (6, 4, 'other.png', '2022-06-01T00:00:00', '', '', 0, 0, 0, '', '', 0, 0);
+INSERT INTO images (id, folder_id, filename, capture_time, make, model, lens, rating, pick, label, title, caption, missing, sidecar_newer) VALUES
+    (1, 1, 'beach.jpg', '2024-01-05T10:00:00', 'FUJIFILM', 'X100V', '23mm', 5, 1, 1, 'Sunset', '', 0, 0),
+    (2, 1, 'city.jpg', '2024-02-10T12:00:00', 'FUJIFILM', 'X100V', '23mm', 3, 0, 0, '', 'Paris at night', 0, 1),
+    (3, 2, 'forest.jpg', '2024-03-15T08:30:00', 'CANON', 'Canon EOS R5', '50mm', 1, -1, 3, '', '', 1, 0),
+    (4, 2, 'lake.jpg', '', 'CANON', 'Canon EOS R5', '85mm', 0, 0, 4, '', '', 0, 0),
+    (5, 3, 'mountain.jpg', '2023-12-31T23:59:59', 'Canon', '', '', 4, 1, 1, 'Peak_1', '', 0, 0),
+    (6, 4, 'other.png', '2022-06-01T00:00:00', '', '', '', 0, 0, 0, '', '', 0, 0);
 INSERT INTO keywords (id, parent_id, name) VALUES
     (1, NULL, 'Places'), (2, 1, 'France'), (3, 2, 'Paris'), (4, NULL, 'Nature'), (5, 4, 'Trees'), (6, NULL, 'Water');
 INSERT INTO image_keywords (image_id, keyword_id) VALUES (2, 3), (1, 2), (3, 5), (4, 6), (5, 4);
@@ -259,11 +261,54 @@ TEST_F(PhotoFilterFixtureTest, UnknownKeywordsMatchNothingAndAreReported)
 TEST_F(PhotoFilterFixtureTest, CameraAndLens)
 {
     Filter f;
+    f.cameras = { "FUJIFILM X100V" };
+    EXPECT_EQ((Ids { 1, 2 }), query(f)) << "make and model joined";
     f.cameras = { "X100V" };
-    EXPECT_EQ((Ids { 1, 2 }), query(f));
+    EXPECT_EQ(Ids(), query(f)) << "the model alone is not the camera name";
+    f.cameras = { "Canon EOS R5" };
+    EXPECT_EQ((Ids { 3, 4 }), query(f)) << "a model starting with the make, in any case, is the name";
+    f.cameras = { "Canon", "FUJIFILM X100V" };
+    EXPECT_EQ((Ids { 1, 2, 5 }), query(f)) << "a make with no model is the name";
     f = Filter();
     f.lenses = { "85mm", "50mm" };
     EXPECT_EQ((Ids { 3, 4 }), query(f));
+}
+
+TEST_F(PhotoFilterFixtureTest, PickerListsComeFromTheCatalog)
+{
+    std::vector<std::string> names;
+    ASSERT_EQ("", _catalog.listCameras(&names));
+    EXPECT_EQ((std::vector<std::string> { "Canon", "Canon EOS R5", "FUJIFILM X100V" }), names);
+    for (const std::string& name : names) {
+        Filter f;
+        f.cameras = { name };
+        EXPECT_FALSE(query(f).empty()) << "a listed camera name matches its images: " << name;
+    }
+
+    ASSERT_EQ("", _catalog.listLenses(&names));
+    EXPECT_EQ((std::vector<std::string> { "23mm", "50mm", "85mm" }), names);
+
+    std::vector<PhotoCatalog::KeywordRow> keywords;
+    ASSERT_EQ("", _catalog.listKeywords(&keywords));
+    std::vector<std::string> paths;
+    for (const PhotoCatalog::KeywordRow& row : keywords) {
+        paths.push_back(row.path);
+    }
+    EXPECT_EQ((std::vector<std::string> { "Nature", "Nature|Trees", "Places", "Places|France", "Places|France|Paris", "Water" }), paths);
+    ASSERT_EQ(6u, keywords.size());
+    EXPECT_EQ(1, keywords[3].parentId) << "France sits under Places";
+    EXPECT_EQ("France", keywords[3].name);
+}
+
+TEST_F(PhotoFilterFixtureTest, PickerListsAreRefusedWhileAnImportHoldsTheCatalog)
+{
+    PhotoCatalog::ImageWriter writer(_catalog);
+    ASSERT_EQ("", writer.error());
+    std::vector<std::string> names;
+    EXPECT_EQ(PhotoCatalog::busyError(), _catalog.listCameras(&names));
+    EXPECT_EQ(PhotoCatalog::busyError(), _catalog.listLenses(&names));
+    std::vector<PhotoCatalog::KeywordRow> keywords;
+    EXPECT_EQ(PhotoCatalog::busyError(), _catalog.listKeywords(&keywords));
 }
 
 TEST_F(PhotoFilterFixtureTest, CaptureDateRange)
@@ -325,7 +370,7 @@ TEST_F(PhotoFilterFixtureTest, CombinedCriteria)
 {
     Filter f = rating(Filter::RatingOp::eAtLeast, 3);
     f.labels = { PhotoColorLabel::eRed };
-    f.cameras = { "X100V" };
+    f.cameras = { "FUJIFILM X100V" };
     EXPECT_EQ((Ids { 1 }), query(f));
 
     f = rating(Filter::RatingOp::eAtLeast, 2);
@@ -441,9 +486,10 @@ TEST_F(PhotoFilterPerf, Query100kUnder200ms)
                       "INSERT INTO keywords (id, parent_id, name) VALUES (1, NULL, 'Places'), (2, 1, 'France'), (3, 2, 'Paris'),"
                       " (4, NULL, 'Nature'), (5, 4, 'Trees'), (6, NULL, 'Water');"
                       "WITH RECURSIVE n(x) AS (SELECT 0 UNION ALL SELECT x + 1 FROM n WHERE x < 99999) "
-                      "INSERT INTO images (folder_id, filename, capture_time, model, lens, rating, pick, label, title) "
+                      "INSERT INTO images (folder_id, filename, capture_time, make, model, lens, rating, pick, label, title) "
                       "SELECT 1 + x % 4, 'IMG_' || x || '.CR3', printf('20%02d-%02d-%02dT10:%02d:00', 10 + x % 15, 1 + x % 12, 1 + x % 28, x % 60),"
-                      " CASE x % 3 WHEN 0 THEN 'X100V' WHEN 1 THEN 'A7IV' ELSE 'R5' END, CASE x % 2 WHEN 0 THEN '23mm' ELSE '50mm' END,"
+                      " CASE x % 3 WHEN 0 THEN 'FUJIFILM' WHEN 1 THEN 'SONY' ELSE 'Canon' END,"
+                      " CASE x % 3 WHEN 0 THEN 'X100V' WHEN 1 THEN 'ILCE-7M4' ELSE 'Canon EOS R5' END, CASE x % 2 WHEN 0 THEN '23mm' ELSE '50mm' END,"
                       " x % 6, x % 3 - 1, (x / 7) % 6, CASE WHEN x % 10 = 0 THEN 'Sunset ' || x ELSE '' END FROM n;"
                       "INSERT INTO image_keywords (image_id, keyword_id) SELECT id, 1 + id % 6 FROM images;"
                       "INSERT INTO image_keywords (image_id, keyword_id) SELECT id, 1 + (id / 5) % 6 FROM images WHERE (id / 5) % 6 <> id % 6;"
@@ -455,7 +501,7 @@ TEST_F(PhotoFilterPerf, Query100kUnder200ms)
     f.matchTakes = true;
     f.labels = { PhotoColorLabel::eRed, PhotoColorLabel::eGreen, PhotoColorLabel::eBlue };
     f.keywords = { "Places", "Nature" };
-    f.cameras = { "X100V", "A7IV" };
+    f.cameras = { "FUJIFILM X100V", "SONY ILCE-7M4" };
     f.captureFrom = "2012";
 
     // Best of three, so a scheduling hiccup on a shared runner does not decide the result.
@@ -479,4 +525,15 @@ TEST_F(PhotoFilterPerf, Query100kUnder200ms)
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
     EXPECT_EQ(100000u, all.size());
     std::printf("PhotoFilterPerf: unfiltered 100000 images in %.1f ms\n", ms);
+
+    std::vector<std::string> cameras;
+    std::vector<std::string> lenses;
+    const auto listStarted = std::chrono::steady_clock::now();
+    ASSERT_EQ("", _catalog.listCameras(&cameras));
+    ASSERT_EQ("", _catalog.listLenses(&lenses));
+    const double listMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - listStarted).count();
+    EXPECT_EQ((std::vector<std::string> { "Canon EOS R5", "FUJIFILM X100V", "SONY ILCE-7M4" }), cameras);
+    EXPECT_EQ((std::vector<std::string> { "23mm", "50mm" }), lenses);
+    std::printf("PhotoFilterPerf: camera and lens lists over 100000 images in %.1f ms\n", listMs);
+    EXPECT_LT(listMs, 200.) << "picker lists took " << listMs << " ms";
 }

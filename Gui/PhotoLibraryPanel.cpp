@@ -38,11 +38,17 @@
 #include <QtCore/QDir>
 #include <QtCore/QFileInfo>
 #include <QtCore/QFutureWatcher>
+#include <QtCore/QMetaObject>
+#include <QtCore/QMimeData>
+#include <QtCore/QPointer>
 #include <QtCore/QSettings>
+#include <QtCore/QSignalBlocker>
 #include <QtCore/QStringList>
 #include <QtCore/QTimer>
 #include <QtCore/QVariant>
 #include <QtGui/QAction>
+#include <QtGui/QDropEvent>
+#include <QtGui/QFont>
 #include <QtGui/QKeyEvent>
 #include <QtGui/QMouseEvent>
 #include <QtGui/QStandardItemModel>
@@ -53,6 +59,7 @@
 #include <QtWidgets/QFileDialog>
 #include <QtWidgets/QFormLayout>
 #include <QtWidgets/QHBoxLayout>
+#include <QtWidgets/QInputDialog>
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QLineEdit>
 #include <QtWidgets/QListView>
@@ -64,6 +71,8 @@
 #include <QtWidgets/QSlider>
 #include <QtWidgets/QSplitter>
 #include <QtWidgets/QStackedWidget>
+#include <QtWidgets/QStyle>
+#include <QtWidgets/QToolButton>
 #include <QtWidgets/QTreeView>
 #include <QtWidgets/QVBoxLayout>
 
@@ -71,6 +80,7 @@
 #include "Engine/Photo/PhotoCatalog.h"
 #include "Engine/Photo/PhotoImport.h"
 #include "Gui/Gui.h"
+#include "Gui/PhotoFilterBar.h"
 #include "Gui/PhotoLibraryModel.h"
 #include "Gui/PhotoLibraryTileDelegate.h"
 #include "Gui/PhotoLoupe.h"
@@ -80,6 +90,9 @@ NATRON_NAMESPACE_ENTER
 namespace {
 constexpr int kMaxRecentCatalogs = 10;
 constexpr int kFolderIdRole = Qt::UserRole + 1;
+constexpr int kCollectionIdRole = Qt::UserRole + 2;
+constexpr int kCollectionKindRole = Qt::UserRole + 3;
+constexpr int kSidebarRetryMs = 250;
 constexpr const char* kRecentKey = "photoRecentCatalogs";
 constexpr const char* kLastKey = "photoLastCatalog";
 constexpr const char* kTileSizeKey = "photoLibraryTileSize";
@@ -102,6 +115,36 @@ QString
 fromStd(const std::string& s)
 {
     return QString::fromStdString(s);
+}
+
+QString
+scopeText(const PhotoCatalog::QueryScope& scope)
+{
+    switch (scope.kind) {
+    case PhotoCatalog::QueryScope::Kind::eFolder:
+        return QStringLiteral("folder:%1").arg(scope.id);
+    case PhotoCatalog::QueryScope::Kind::eCollection:
+        return QStringLiteral("collection:%1").arg(scope.id);
+    case PhotoCatalog::QueryScope::Kind::eCatalog:
+        break;
+    }
+
+    return QStringLiteral("catalog");
+}
+
+QString
+collectionKindText(PhotoCatalog::CollectionKind kind)
+{
+    switch (kind) {
+    case PhotoCatalog::CollectionKind::eSet:
+        return QStringLiteral("set");
+    case PhotoCatalog::CollectionKind::eSmart:
+        return QStringLiteral("smart");
+    case PhotoCatalog::CollectionKind::eManual:
+        break;
+    }
+
+    return QStringLiteral("manual");
 }
 
 QString
@@ -264,6 +307,16 @@ struct PhotoLibraryPanel::Implementation {
     QListView* view;
     QTreeView* folders;
     QStandardItemModel* folderModel;
+    PhotoFilterBar* filterBar = nullptr;
+    QTreeView* collections = nullptr;
+    QStandardItemModel* collectionModel = nullptr;
+    QTreeView* smartCollections = nullptr;
+    QStandardItemModel* smartModel = nullptr;
+    QToolButton* newCollection = nullptr;
+    QToolButton* newSmartCollection = nullptr;
+    QTimer* sidebarTimer = nullptr;
+    std::uint64_t subscription = 0;
+    std::vector<PhotoCatalog::CollectionRow> collectionRows;
     QSlider* tileSize;
     QCheckBox* autoAdvance;
     QProgressBar* progress;
@@ -317,8 +370,28 @@ struct PhotoLibraryPanel::Implementation {
     bool busy() const { return watcher && watcher->isRunning(); }
 
     void buildUi();
+    QTreeView* addSidebarSection(QSplitter* sidebar, const QString& title, const QString& objectName, QStandardItemModel* items, QToolButton* button);
     void buildActions(QMenu* fileMenu);
     void rebuildFolders();
+    void rebuildCollections();
+    void refreshChoices();
+    void subscribeTo(PhotoCatalog* next);
+    void showScope(const PhotoCatalog::QueryScope& scope, QTreeView* from);
+    const PhotoCatalog::CollectionRow* collectionRow(std::int64_t id) const;
+    QString collectionPath(std::int64_t id) const;
+    bool isNestedIn(std::int64_t id, std::int64_t ancestor) const;
+    std::vector<std::pair<QString, std::int64_t>> collectionsOfKind(PhotoCatalog::CollectionKind kind) const;
+    std::int64_t manualCollectionAt(const QPoint& pos) const;
+    bool askName(const QString& title, const QString& label, const QString& initial, QString* name);
+    bool succeeded(const std::string& error);
+    void createCollection(std::int64_t parentId, PhotoCatalog::CollectionKind kind);
+    void saveSmartCollection(std::int64_t parentId);
+    void renameCollection(std::int64_t id);
+    void deleteCollection(std::int64_t id);
+    void moveCollection(std::int64_t id, std::int64_t parentId);
+    void changeMembers(std::int64_t id, bool add, const std::vector<std::int64_t>& imageIds);
+    void showCollectionMenu(QTreeView* tree, const QPoint& pos);
+    std::vector<std::int64_t> selectedImageIds() const;
     void rebuildRecentMenu();
     void updateState();
     void showMessage(const QString& text);
@@ -377,23 +450,78 @@ PhotoLibraryPanel::Implementation::buildUi()
     QObject::connect(openButton, &QPushButton::clicked, panel, &PhotoLibraryPanel::openCatalog);
 
     QSplitter* splitter = new QSplitter(Qt::Horizontal, stack);
+    QSplitter* sidebar = new QSplitter(Qt::Vertical, splitter);
+    sidebar->setObjectName(QStringLiteral("photoLibrarySidebar"));
+    sidebar->setChildrenCollapsible(false);
     folderModel = new QStandardItemModel(panel);
-    folders = new QTreeView(splitter);
-    folders->setObjectName(QStringLiteral("photoLibraryFolders"));
-    folders->setModel(folderModel);
-    folders->setHeaderHidden(true);
-    folders->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    folders = addSidebarSection(sidebar, tr("Folders"), QStringLiteral("photoLibraryFolders"), folderModel, nullptr);
     folders->setMinimumWidth(120);
+
+    newCollection = new QToolButton(panel);
+    newCollection->setObjectName(QStringLiteral("photoLibraryNewCollection"));
+    newCollection->setText(tr("New..."));
+    newCollection->setToolTip(tr("Create a collection; the arrow also offers a collection set, which groups collections"));
+    newCollection->setAutoRaise(true);
+    newCollection->setPopupMode(QToolButton::MenuButtonPopup);
+    QMenu* newMenu = new QMenu(newCollection);
+    newMenu->setObjectName(QStringLiteral("photoLibraryNewCollectionMenu"));
+    newMenu->addAction(tr("New Collection..."), panel, [this]() { createCollection(0, PhotoCatalog::CollectionKind::eManual); });
+    newMenu->addAction(tr("New Collection Set..."), panel, [this]() { createCollection(0, PhotoCatalog::CollectionKind::eSet); });
+    newCollection->setMenu(newMenu);
+    QObject::connect(newCollection, &QToolButton::clicked, panel, [this]() { createCollection(0, PhotoCatalog::CollectionKind::eManual); });
+    collectionModel = new QStandardItemModel(panel);
+    collections = addSidebarSection(sidebar, tr("Collections"), QStringLiteral("photoLibraryCollections"), collectionModel, newCollection);
+    collections->viewport()->setAcceptDrops(true);
+    collections->viewport()->installEventFilter(panel);
+
+    newSmartCollection = new QToolButton(panel);
+    newSmartCollection->setObjectName(QStringLiteral("photoLibraryNewSmartCollection"));
+    newSmartCollection->setText(tr("New..."));
+    newSmartCollection->setToolTip(tr("Save the current filter as a smart collection"));
+    newSmartCollection->setAutoRaise(true);
+    QObject::connect(newSmartCollection, &QToolButton::clicked, panel, [this]() { saveSmartCollection(0); });
+    smartModel = new QStandardItemModel(panel);
+    smartCollections = addSidebarSection(sidebar, tr("Smart Collections"), QStringLiteral("photoLibrarySmartCollections"), smartModel, newSmartCollection);
+    sidebar->setSizes({ 260, 160, 120 });
+
+    for (QTreeView* tree : { collections, smartCollections }) {
+        tree->setContextMenuPolicy(Qt::CustomContextMenu);
+        QObject::connect(tree, &QWidget::customContextMenuRequested, panel, [this, tree](const QPoint& pos) { showCollectionMenu(tree, pos); });
+        QObject::connect(tree->selectionModel(), &QItemSelectionModel::currentChanged, panel, [this, tree](const QModelIndex& current) {
+            if (!current.isValid() || !catalog) {
+                return;
+            }
+            const auto kind = static_cast<PhotoCatalog::CollectionKind>(current.data(kCollectionKindRole).toInt());
+            if (kind == PhotoCatalog::CollectionKind::eSet) {
+                return;
+            }
+            PhotoCatalog::QueryScope scope;
+            scope.kind = PhotoCatalog::QueryScope::Kind::eCollection;
+            scope.id = current.data(kCollectionIdRole).toLongLong();
+            showScope(scope, tree);
+        });
+    }
+
+    QWidget* grid = new QWidget(splitter);
+    QVBoxLayout* gridLayout = new QVBoxLayout(grid);
+    gridLayout->setContentsMargins(0, 0, 0, 0);
+    gridLayout->setSpacing(0);
+    filterBar = new PhotoFilterBar(grid);
+    gridLayout->addWidget(filterBar);
 
     model = new PhotoLibraryModel(panel);
     delegate = new PhotoLibraryTileDelegate(panel);
-    view = new QListView(splitter);
+    view = new QListView(grid);
+    gridLayout->addWidget(view, 1);
     view->setObjectName(QStringLiteral("photoLibraryView"));
     view->setModel(model);
     view->setItemDelegate(delegate);
     view->setViewMode(QListView::IconMode);
     view->setResizeMode(QListView::Adjust);
     view->setMovement(QListView::Static);
+    view->setDragEnabled(true);
+    view->setDragDropMode(QAbstractItemView::DragOnly);
+    view->setDefaultDropAction(Qt::CopyAction);
     view->setUniformItemSizes(true);
     view->setLayoutMode(QListView::Batched);
     view->setBatchSize(256);
@@ -405,8 +533,8 @@ PhotoLibraryPanel::Implementation::buildUi()
     view->viewport()->installEventFilter(panel);
     QObject::connect(view, &QWidget::customContextMenuRequested, panel, [this](const QPoint& pos) { showContextMenu(pos); });
 
-    splitter->addWidget(folders);
-    splitter->addWidget(view);
+    splitter->addWidget(sidebar);
+    splitter->addWidget(grid);
     splitter->setStretchFactor(0, 0);
     splitter->setStretchFactor(1, 1);
     splitter->setSizes({ 200, 600 });
@@ -455,10 +583,29 @@ PhotoLibraryPanel::Implementation::buildUi()
         if (!current.isValid() || !catalog) {
             return;
         }
-        selectedFolder = current.data(kFolderIdRole).toLongLong();
+        PhotoCatalog::QueryScope scope;
+        const std::int64_t id = current.data(kFolderIdRole).toLongLong();
+        if (id != 0) {
+            scope.kind = PhotoCatalog::QueryScope::Kind::eFolder;
+            scope.id = id;
+        }
+        showScope(scope, folders);
+    });
+    QObject::connect(filterBar, &PhotoFilterBar::filterChanged, panel, [this]() {
         message.clear();
-        model->setFolderFilter(selectedFolder, true);
+        model->setFilter(filterBar->filter());
         updateState();
+    });
+    QObject::connect(filterBar, &PhotoFilterBar::choicesWanted, panel, [this]() { refreshChoices(); });
+    QObject::connect(filterBar, &PhotoFilterBar::saveAsSmartCollectionRequested, panel, [this]() { saveSmartCollection(0); });
+    QObject::connect(filterBar, &PhotoFilterBar::expandedChanged, panel, [this]() { updateState(); });
+    QObject::connect(model, &PhotoLibraryModel::loaded, panel, [this]() { updateState(); });
+    sidebarTimer = new QTimer(panel);
+    sidebarTimer->setSingleShot(true);
+    sidebarTimer->setInterval(0);
+    QObject::connect(sidebarTimer, &QTimer::timeout, panel, [this]() {
+        rebuildCollections();
+        refreshChoices();
     });
     QObject::connect(view->selectionModel(), &QItemSelectionModel::selectionChanged, panel, [this]() {
         updateState();
@@ -591,6 +738,10 @@ PhotoLibraryPanel::Implementation::rebuildFolders()
         }
     }
     folders->expandAll();
+    if (model->scope().kind == PhotoCatalog::QueryScope::Kind::eCollection) {
+        selectedFolder = 0;
+        return;
+    }
     QSignalBlocker blocker(folders->selectionModel());
     folders->setCurrentIndex(restore->index());
     selectedFolder = restore->data(kFolderIdRole).toLongLong();
@@ -598,6 +749,464 @@ PhotoLibraryPanel::Implementation::rebuildFolders()
     if (selectedFolder != wanted) {
         model->setFolderFilter(selectedFolder, true);
     }
+}
+
+QTreeView*
+PhotoLibraryPanel::Implementation::addSidebarSection(QSplitter* sidebar, const QString& title, const QString& objectName, QStandardItemModel* items, QToolButton* button)
+{
+    QWidget* section = new QWidget(sidebar);
+    QVBoxLayout* layout = new QVBoxLayout(section);
+    layout->setContentsMargins(0, 2, 0, 0);
+    layout->setSpacing(1);
+    QHBoxLayout* header = new QHBoxLayout();
+    header->setContentsMargins(4, 0, 0, 0);
+    QLabel* label = new QLabel(title, section);
+    QFont font = label->font();
+    font.setBold(true);
+    label->setFont(font);
+    header->addWidget(label);
+    header->addStretch();
+    if (button) {
+        header->addWidget(button);
+    }
+    layout->addLayout(header);
+    QTreeView* tree = new QTreeView(section);
+    tree->setObjectName(objectName);
+    tree->setModel(items);
+    tree->setHeaderHidden(true);
+    tree->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    layout->addWidget(tree, 1);
+    sidebar->addWidget(section);
+
+    return tree;
+}
+
+void
+PhotoLibraryPanel::Implementation::subscribeTo(PhotoCatalog* next)
+{
+    if (subscription != 0 && catalog) {
+        catalog->unsubscribe(subscription);
+    }
+    subscription = 0;
+    if (!next) {
+        return;
+    }
+    QPointer<QTimer> timer(sidebarTimer);
+    subscription = next->subscribe([timer](const PhotoCatalog::Change& change) {
+        const bool relevant = change.kind == PhotoCatalog::ItemKind::eCollection || (change.fields & PhotoCatalog::eFieldKeywords) != 0;
+        if (!relevant || !timer) {
+            return;
+        }
+        QMetaObject::invokeMethod(timer.data(), [timer]() {
+            if (timer) {
+                timer->start(0);
+            } }, Qt::QueuedConnection);
+    });
+}
+
+const PhotoCatalog::CollectionRow*
+PhotoLibraryPanel::Implementation::collectionRow(std::int64_t id) const
+{
+    for (const PhotoCatalog::CollectionRow& row : collectionRows) {
+        if (row.id == id) {
+            return &row;
+        }
+    }
+
+    return nullptr;
+}
+
+QString
+PhotoLibraryPanel::Implementation::collectionPath(std::int64_t id) const
+{
+    QStringList names;
+    const PhotoCatalog::CollectionRow* row = collectionRow(id);
+    for (std::size_t guard = 0; row && guard <= collectionRows.size(); ++guard) {
+        names.push_front(fromStd(row->name));
+        row = row->parentId != 0 ? collectionRow(row->parentId) : nullptr;
+    }
+
+    return names.join(QStringLiteral(" > "));
+}
+
+bool
+PhotoLibraryPanel::Implementation::isNestedIn(std::int64_t id, std::int64_t ancestor) const
+{
+    const PhotoCatalog::CollectionRow* row = collectionRow(id);
+    for (std::size_t guard = 0; row && guard <= collectionRows.size(); ++guard) {
+        if (row->id == ancestor) {
+            return true;
+        }
+        row = row->parentId != 0 ? collectionRow(row->parentId) : nullptr;
+    }
+
+    return false;
+}
+
+std::vector<std::pair<QString, std::int64_t>>
+PhotoLibraryPanel::Implementation::collectionsOfKind(PhotoCatalog::CollectionKind kind) const
+{
+    std::vector<std::pair<QString, std::int64_t>> out;
+    for (const PhotoCatalog::CollectionRow& row : collectionRows) {
+        if (row.kind == kind) {
+            out.emplace_back(collectionPath(row.id), row.id);
+        }
+    }
+    std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return QString::localeAwareCompare(a.first, b.first) < 0; });
+
+    return out;
+}
+
+std::int64_t
+PhotoLibraryPanel::Implementation::manualCollectionAt(const QPoint& pos) const
+{
+    const QModelIndex index = collections->indexAt(pos);
+    if (!index.isValid() || static_cast<PhotoCatalog::CollectionKind>(index.data(kCollectionKindRole).toInt()) != PhotoCatalog::CollectionKind::eManual) {
+        return 0;
+    }
+
+    return index.data(kCollectionIdRole).toLongLong();
+}
+
+void
+PhotoLibraryPanel::Implementation::rebuildCollections()
+{
+    if (!catalog) {
+        collectionRows.clear();
+        collectionModel->clear();
+        smartModel->clear();
+        panel->setProperty("natronPhotoLibraryCollections", QStringList());
+        panel->setProperty("natronPhotoLibraryCollectionWarnings", QStringList());
+        return;
+    }
+    if (busy()) {
+        // finishJob() rebuilds once the job lets go of the catalog.
+        return;
+    }
+    std::vector<PhotoCatalog::CollectionRow> rows;
+    const std::string error = catalog->listCollections(&rows);
+    if (error == PhotoCatalog::busyError()) {
+        sidebarTimer->start(kSidebarRetryMs);
+        return;
+    }
+    if (!error.empty()) {
+        showMessage(fromStd(error));
+        return;
+    }
+    collectionRows = std::move(rows);
+
+    std::map<std::int64_t, std::vector<const PhotoCatalog::CollectionRow*>> children;
+    std::set<std::int64_t> setsWithSmart;
+    QStringList listing;
+    QStringList warnings;
+    for (const PhotoCatalog::CollectionRow& row : collectionRows) {
+        children[row.parentId].push_back(&row);
+        listing.push_back(QStringLiteral("%1 %2 %3 %4").arg(collectionKindText(row.kind)).arg(row.id).arg(row.parentId).arg(fromStd(row.name)));
+        if (row.kind == PhotoCatalog::CollectionKind::eSmart) {
+            if (row.unknownKeywords) {
+                warnings.push_back(fromStd(row.name));
+            }
+            const PhotoCatalog::CollectionRow* up = row.parentId != 0 ? collectionRow(row.parentId) : nullptr;
+            for (std::size_t guard = 0; up && guard <= collectionRows.size(); ++guard) {
+                setsWithSmart.insert(up->id);
+                up = up->parentId != 0 ? collectionRow(up->parentId) : nullptr;
+            }
+        }
+    }
+
+    const QStyle* style = panel->style();
+    const QIcon setIcon = style->standardIcon(QStyle::SP_DirIcon);
+    const QIcon warningIcon = style->standardIcon(QStyle::SP_MessageBoxWarning);
+    auto makeItem = [&](const PhotoCatalog::CollectionRow& row) {
+        QStandardItem* item = new QStandardItem(fromStd(row.name));
+        item->setData(QVariant::fromValue<qlonglong>(row.id), kCollectionIdRole);
+        item->setData(static_cast<int>(row.kind), kCollectionKindRole);
+        if (row.kind == PhotoCatalog::CollectionKind::eSet) {
+            item->setIcon(setIcon);
+            item->setFlags(Qt::ItemIsEnabled);
+        } else if (row.kind == PhotoCatalog::CollectionKind::eManual) {
+            item->setText(tr("%1 (%2)").arg(fromStd(row.name)).arg(row.imageCount));
+            item->setToolTip(tr("%n image(s)", "", row.imageCount));
+            item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+        } else {
+            item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+            if (row.unknownKeywords) {
+                item->setIcon(warningIcon);
+                item->setToolTip(tr("The filter names keywords the catalog no longer has; those terms match no image."));
+            }
+        }
+        return item;
+    };
+    std::function<void(QStandardItem*, std::int64_t, bool)> fill = [&](QStandardItem* parent, std::int64_t parentId, bool smart) {
+        const auto found = children.find(parentId);
+        if (found == children.end()) {
+            return;
+        }
+        for (const PhotoCatalog::CollectionRow* row : found->second) {
+            const bool isSet = row->kind == PhotoCatalog::CollectionKind::eSet;
+            const bool wanted = smart ? (row->kind == PhotoCatalog::CollectionKind::eSmart || (isSet && setsWithSmart.count(row->id)))
+                                      : row->kind != PhotoCatalog::CollectionKind::eSmart;
+            if (!wanted) {
+                continue;
+            }
+            QStandardItem* item = makeItem(*row);
+            parent->appendRow(item);
+            if (isSet) {
+                fill(item, row->id, smart);
+            }
+        }
+    };
+
+    const PhotoCatalog::QueryScope& scope = model->scope();
+    const bool showingCollection = scope.kind == PhotoCatalog::QueryScope::Kind::eCollection;
+    {
+        QSignalBlocker collectionsBlocker(collections->selectionModel());
+        QSignalBlocker smartBlocker(smartCollections->selectionModel());
+        collectionModel->clear();
+        smartModel->clear();
+        fill(collectionModel->invisibleRootItem(), 0, false);
+        fill(smartModel->invisibleRootItem(), 0, true);
+        collections->expandAll();
+        smartCollections->expandAll();
+    }
+    panel->setProperty("natronPhotoLibraryCollections", listing);
+    panel->setProperty("natronPhotoLibraryCollectionWarnings", warnings);
+    if (!showingCollection) {
+        return;
+    }
+    const PhotoCatalog::CollectionRow* shown = collectionRow(scope.id);
+    if (!shown) {
+        QSignalBlocker blocker(folders->selectionModel());
+        if (folderModel->rowCount() > 0) {
+            folders->setCurrentIndex(folderModel->index(0, 0));
+        }
+        blocker.unblock();
+        showScope(PhotoCatalog::QueryScope(), folders);
+        return;
+    }
+    QTreeView* tree = shown->kind == PhotoCatalog::CollectionKind::eSmart ? smartCollections : collections;
+    QStandardItemModel* items = tree == smartCollections ? smartModel : collectionModel;
+    const QModelIndexList match = items->match(items->index(0, 0), kCollectionIdRole, QVariant::fromValue<qlonglong>(shown->id), 1, Qt::MatchExactly | Qt::MatchRecursive);
+    if (!match.isEmpty()) {
+        QSignalBlocker blocker(tree->selectionModel());
+        tree->setCurrentIndex(match.front());
+    }
+}
+
+void
+PhotoLibraryPanel::Implementation::refreshChoices()
+{
+    if (!catalog || busy()) {
+        return;
+    }
+    std::vector<std::string> cameras;
+    std::vector<std::string> lenses;
+    std::vector<PhotoCatalog::KeywordRow> keywords;
+    if (!catalog->listCameras(&cameras).empty() || !catalog->listLenses(&lenses).empty() || !catalog->listKeywords(&keywords).empty()) {
+        return;
+    }
+    filterBar->setChoices(cameras, lenses, keywords);
+}
+
+void
+PhotoLibraryPanel::Implementation::showScope(const PhotoCatalog::QueryScope& scope, QTreeView* from)
+{
+    for (QTreeView* tree : { folders, collections, smartCollections }) {
+        if (tree != from) {
+            QSignalBlocker blocker(tree->selectionModel());
+            tree->selectionModel()->clear();
+            tree->viewport()->update();
+        }
+    }
+    selectedFolder = scope.kind == PhotoCatalog::QueryScope::Kind::eFolder ? scope.id : 0;
+    message.clear();
+    model->setScope(scope);
+    updateState();
+}
+
+std::vector<std::int64_t>
+PhotoLibraryPanel::Implementation::selectedImageIds() const
+{
+    std::set<std::int64_t> ids;
+    const QModelIndexList indexes = view->selectionModel()->selectedIndexes();
+    for (const QModelIndex& index : indexes) {
+        ids.insert(index.data(PhotoLibraryModel::ImageIdRole).toLongLong());
+    }
+
+    return std::vector<std::int64_t>(ids.begin(), ids.end());
+}
+
+bool
+PhotoLibraryPanel::Implementation::askName(const QString& title, const QString& label, const QString& initial, QString* name)
+{
+    QInputDialog dialog(panel);
+    dialog.setObjectName(QStringLiteral("PhotoCollectionNameDialog"));
+    dialog.setInputMode(QInputDialog::TextInput);
+    dialog.setWindowTitle(title);
+    dialog.setLabelText(label);
+    dialog.setTextValue(initial);
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    *name = dialog.textValue().trimmed();
+
+    return !name->isEmpty();
+}
+
+bool
+PhotoLibraryPanel::Implementation::succeeded(const std::string& error)
+{
+    if (error.empty()) {
+        return true;
+    }
+    if (error == PhotoCatalog::busyError()) {
+        showMessage(tr("The catalog is busy; try again when the import or rescan finishes."));
+    } else {
+        showError(fromStd(error));
+    }
+
+    return false;
+}
+
+void
+PhotoLibraryPanel::Implementation::createCollection(std::int64_t parentId, PhotoCatalog::CollectionKind kind)
+{
+    if (!catalog || busy()) {
+        return;
+    }
+    const bool set = kind == PhotoCatalog::CollectionKind::eSet;
+    QString name;
+    if (!askName(set ? tr("New Collection Set") : tr("New Collection"), set ? tr("Set name:") : tr("Collection name:"), QString(), &name)) {
+        return;
+    }
+    if (succeeded(catalog->createCollection(parentId, name.toStdString(), kind))) {
+        showMessage(set ? tr("Collection set %1 created").arg(name) : tr("Collection %1 created").arg(name));
+    }
+}
+
+void
+PhotoLibraryPanel::Implementation::saveSmartCollection(std::int64_t parentId)
+{
+    if (!catalog || busy()) {
+        return;
+    }
+    const PhotoFilter filter = filterBar->filter();
+    QString name;
+    if (!askName(tr("Save as Smart Collection"), tr("Smart collection name:"), QString(), &name)) {
+        return;
+    }
+    if (succeeded(catalog->createSmartCollection(parentId, name.toStdString(), filter))) {
+        showMessage(tr("Smart collection %1 saved").arg(name));
+    }
+}
+
+void
+PhotoLibraryPanel::Implementation::renameCollection(std::int64_t id)
+{
+    const PhotoCatalog::CollectionRow* row = collectionRow(id);
+    if (!catalog || busy() || !row) {
+        return;
+    }
+    QString name;
+    if (!askName(tr("Rename"), tr("New name:"), fromStd(row->name), &name)) {
+        return;
+    }
+    succeeded(catalog->renameCollection(id, name.toStdString()));
+}
+
+void
+PhotoLibraryPanel::Implementation::deleteCollection(std::int64_t id)
+{
+    const PhotoCatalog::CollectionRow* row = collectionRow(id);
+    if (!catalog || busy() || !row) {
+        return;
+    }
+    const QString name = fromStd(row->name);
+    QMessageBox box(QMessageBox::Question, tr("Delete"),
+                    row->kind == PhotoCatalog::CollectionKind::eSet ? tr("Delete the set %1 and everything in it? The images stay in the catalog.").arg(name)
+                                                                    : tr("Delete %1? The images stay in the catalog.").arg(name),
+                    QMessageBox::Yes | QMessageBox::Cancel, panel);
+    box.setObjectName(QStringLiteral("PhotoCollectionDeleteDialog"));
+    if (box.exec() != QMessageBox::Yes) {
+        return;
+    }
+    succeeded(catalog->deleteCollection(id));
+}
+
+void
+PhotoLibraryPanel::Implementation::moveCollection(std::int64_t id, std::int64_t parentId)
+{
+    if (!catalog || busy()) {
+        return;
+    }
+    succeeded(catalog->moveCollection(id, parentId));
+}
+
+void
+PhotoLibraryPanel::Implementation::changeMembers(std::int64_t id, bool add, const std::vector<std::int64_t>& imageIds)
+{
+    if (!catalog || busy() || imageIds.empty()) {
+        return;
+    }
+    const std::string error = add ? catalog->addToCollection(id, imageIds) : catalog->removeFromCollection(id, imageIds);
+    if (!succeeded(error)) {
+        return;
+    }
+    const QString name = collectionPath(id);
+    const int n = static_cast<int>(imageIds.size());
+    showMessage(add ? tr("%n image(s) added to %1", "", n).arg(name) : tr("%n image(s) removed from %1", "", n).arg(name));
+}
+
+void
+PhotoLibraryPanel::Implementation::showCollectionMenu(QTreeView* tree, const QPoint& pos)
+{
+    if (!catalog || busy()) {
+        return;
+    }
+    const QModelIndex index = tree->indexAt(pos);
+    const PhotoCatalog::CollectionRow* row = index.isValid() ? collectionRow(index.data(kCollectionIdRole).toLongLong()) : nullptr;
+    const std::int64_t parentForNew = !row ? 0 : row->kind == PhotoCatalog::CollectionKind::eSet ? row->id
+                                                                                                 : row->parentId;
+    const QString where = parentForNew != 0 ? tr(" in %1").arg(collectionPath(parentForNew)) : QString();
+
+    QMenu menu(tree);
+    menu.setObjectName(QStringLiteral("photoLibraryCollectionMenu"));
+    menu.addAction(tr("New Collection%1...").arg(where), panel, [this, parentForNew]() { createCollection(parentForNew, PhotoCatalog::CollectionKind::eManual); });
+    menu.addAction(tr("New Collection Set%1...").arg(where), panel, [this, parentForNew]() { createCollection(parentForNew, PhotoCatalog::CollectionKind::eSet); });
+    menu.addAction(tr("Save Current Filter as Smart Collection%1...").arg(where), panel, [this, parentForNew]() { saveSmartCollection(parentForNew); });
+    if (row) {
+        const std::int64_t id = row->id;
+        menu.addSeparator();
+        if (row->kind == PhotoCatalog::CollectionKind::eManual) {
+            const bool selected = view->selectionModel()->hasSelection();
+            menu.addAction(tr("Add Selected Tiles"), panel, [this, id]() { changeMembers(id, true, selectedImageIds()); })->setEnabled(selected);
+            menu.addAction(tr("Remove Selected Tiles"), panel, [this, id]() { changeMembers(id, false, selectedImageIds()); })->setEnabled(selected);
+            menu.addSeparator();
+        } else if (row->kind == PhotoCatalog::CollectionKind::eSmart) {
+            menu.addAction(tr("Load Filter into Filter Bar"), panel, [this, id]() {
+                PhotoFilter filter;
+                if (succeeded(catalog->smartFilter(id, &filter))) {
+                    filterBar->setFilter(filter);
+                    filterBar->setExpanded(true);
+                }
+            });
+            menu.addAction(tr("Replace Filter with Current Filter"), panel, [this, id]() { succeeded(catalog->setSmartFilter(id, filterBar->filter())); });
+            menu.addSeparator();
+        }
+        menu.addAction(tr("Rename..."), panel, [this, id]() { renameCollection(id); });
+        QMenu* move = menu.addMenu(tr("Move To"));
+        move->setObjectName(QStringLiteral("photoLibraryMoveCollectionMenu"));
+        move->addAction(tr("Top Level"), panel, [this, id]() { moveCollection(id, 0); })->setEnabled(row->parentId != 0);
+        for (const auto& entry : collectionsOfKind(PhotoCatalog::CollectionKind::eSet)) {
+            const std::int64_t setId = entry.second;
+            if (isNestedIn(setId, id)) {
+                continue;
+            }
+            move->addAction(entry.first, panel, [this, id, setId]() { moveCollection(id, setId); })->setEnabled(setId != row->parentId);
+        }
+        menu.addAction(tr("Delete..."), panel, [this, id]() { deleteCollection(id); });
+    }
+    menu.exec(tree->viewport()->mapToGlobal(pos));
 }
 
 void
@@ -622,6 +1231,11 @@ PhotoLibraryPanel::Implementation::updateState()
     const bool idle = !busy();
     stack->setCurrentIndex(open ? 1 : 0);
     folders->setEnabled(idle);
+    collections->setEnabled(idle);
+    smartCollections->setEnabled(idle);
+    newCollection->setEnabled(open && idle);
+    newSmartCollection->setEnabled(open && idle);
+    filterBar->setEnabled(open && idle);
     if (actionNew) {
         actionNew->setEnabled(idle);
         actionOpen->setEnabled(idle);
@@ -638,6 +1252,15 @@ PhotoLibraryPanel::Implementation::updateState()
     panel->setProperty("natronPhotoLibraryBusy", !idle);
     panel->setProperty("natronPhotoLibraryThumbsRequested", model->requestedThumbnailCount());
     panel->setProperty("natronPhotoLibraryThumbsLoaded", model->loadedThumbnailCount());
+    panel->setProperty("natronPhotoLibraryFilter", fromStd(model->filter().toJson()));
+    panel->setProperty("natronPhotoLibraryScope", scopeText(model->scope()));
+    panel->setProperty("natronPhotoLibraryUnknownKeywords", model->unknownKeywords());
+    panel->setProperty("natronPhotoLibraryFilterBarOpen", filterBar->isExpanded());
+    QStringList unknown;
+    for (const QString& path : model->unknownKeywords()) {
+        unknown.push_back(path.split(QLatin1Char('|'), Qt::SkipEmptyParts).join(QStringLiteral(" > ")));
+    }
+    filterBar->setWarning(unknown.isEmpty() ? QString() : tr("Not in the catalog, so matching no image: %1").arg(unknown.join(QStringLiteral(", "))));
     if (open && idle && message.isEmpty()) {
         status->setText(tr("%1 items").arg(model->rowCount()));
     }
@@ -868,6 +1491,20 @@ PhotoLibraryPanel::Implementation::showContextMenu(const QPoint& pos)
         const bool expanded = model->isStackExpanded(under.data(PhotoLibraryModel::ImageIdRole).toLongLong());
         menu.addAction(expanded ? tr("Collapse Takes") : tr("Expand Takes"), panel, [this, under]() { toggleStack(under); });
     }
+    menu.addSeparator();
+    QMenu* addTo = menu.addMenu(tr("Add to Collection"));
+    addTo->setObjectName(QStringLiteral("photoLibraryAddToCollectionMenu"));
+    for (const auto& entry : collectionsOfKind(PhotoCatalog::CollectionKind::eManual)) {
+        const std::int64_t id = entry.second;
+        addTo->addAction(entry.first, panel, [this, id]() { changeMembers(id, true, selectedImageIds()); });
+    }
+    addTo->menuAction()->setEnabled(!addTo->isEmpty());
+    const PhotoCatalog::QueryScope& scope = model->scope();
+    const PhotoCatalog::CollectionRow* shown = scope.kind == PhotoCatalog::QueryScope::Kind::eCollection ? collectionRow(scope.id) : nullptr;
+    if (shown && shown->kind == PhotoCatalog::CollectionKind::eManual) {
+        const std::int64_t id = shown->id;
+        menu.addAction(tr("Remove from %1").arg(fromStd(shown->name)), panel, [this, id]() { changeMembers(id, false, selectedImageIds()); });
+    }
     menu.exec(view->viewport()->mapToGlobal(pos));
 }
 
@@ -968,6 +1605,8 @@ PhotoLibraryPanel::Implementation::finishJob()
     message.clear();
     model->refresh();
     rebuildFolders();
+    rebuildCollections();
+    refreshChoices();
     if (result.error.isEmpty()) {
         showMessage(result.summary);
     } else {
@@ -1016,6 +1655,7 @@ PhotoLibraryPanel::~PhotoLibraryPanel()
     }
     _imp->watcher->disconnect();
     _imp->watcher->waitForFinished();
+    _imp->subscribeTo(nullptr);
     _imp->model->setCatalog(nullptr);
 }
 
@@ -1049,13 +1689,18 @@ PhotoLibraryPanel::openCatalogFile(const QString& path, bool create)
         return error;
     }
     _imp->closeLoupe();
+    _imp->subscribeTo(nullptr);
     _imp->model->setCatalog(nullptr);
     _imp->catalog = std::move(next);
     _imp->selectedFolder = 0;
     _imp->message.clear();
+    _imp->filterBar->setFilter(PhotoFilter());
     _imp->model->setFolderFilter(0, true);
     _imp->model->setCatalog(_imp->catalog.get());
+    _imp->subscribeTo(_imp->catalog.get());
     _imp->rebuildFolders();
+    _imp->rebuildCollections();
+    _imp->refreshChoices();
     _imp->rememberCatalog(path);
     _imp->updateState();
 
@@ -1277,6 +1922,25 @@ PhotoLibraryPanel::eventFilter(QObject* watched, QEvent* e)
                 return true;
             }
         }
+    } else if (watched == _imp->collections->viewport()
+               && (e->type() == QEvent::DragEnter || e->type() == QEvent::DragMove || e->type() == QEvent::Drop)) {
+        QDropEvent* drop = static_cast<QDropEvent*>(e);
+        const bool ours = drop->mimeData() && drop->mimeData()->hasFormat(PhotoLibraryModel::imageIdsMimeType());
+        const std::int64_t target = ours && _imp->catalog && !_imp->busy() ? _imp->manualCollectionAt(drop->position().toPoint()) : 0;
+        if (e->type() == QEvent::DragEnter && ours) {
+            // Accepted on entry whatever lies under the cursor, or no move events follow while it
+            // crosses sets and empty space towards a collection.
+            drop->acceptProposedAction();
+        } else if (target == 0) {
+            drop->ignore();
+        } else {
+            drop->acceptProposedAction();
+            if (e->type() == QEvent::Drop) {
+                _imp->changeMembers(target, true, PhotoLibraryModel::imageIdsFromMime(drop->mimeData()));
+            }
+        }
+
+        return true;
     } else if (watched == _imp->view->viewport() && e->type() == QEvent::MouseButtonPress) {
         const QMouseEvent* mouse = static_cast<QMouseEvent*>(e);
         if (mouse->button() == Qt::LeftButton) {

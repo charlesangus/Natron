@@ -92,7 +92,6 @@ CREATE INDEX images_original ON images(original_filename, file_size);
 CREATE INDEX IF NOT EXISTS images_rating ON images(rating);
 CREATE INDEX IF NOT EXISTS images_pick ON images(pick);
 CREATE INDEX IF NOT EXISTS images_label ON images(label);
-CREATE INDEX IF NOT EXISTS images_model ON images(model);
 CREATE INDEX IF NOT EXISTS images_lens ON images(lens);
 CREATE INDEX IF NOT EXISTS images_missing ON images(missing) WHERE missing = 1;
 CREATE INDEX IF NOT EXISTS images_sidecar_newer ON images(sidecar_newer) WHERE sidecar_newer = 1;
@@ -423,6 +422,10 @@ PhotoCatalog::createSchema()
     std::string error = exec("BEGIN");
     if (error.empty()) {
         error = exec(kSchemaSql);
+    }
+    if (error.empty()) {
+        const std::string cameraIndex = "CREATE INDEX images_camera ON images(" + PhotoFilter::cameraNameSql(std::string()) + ")";
+        error = exec(cameraIndex.c_str());
     }
     if (error.empty()) {
         Statement insert(_db, "INSERT INTO meta (schema_version) VALUES (?)");
@@ -2378,6 +2381,88 @@ PhotoCatalog::listFolders(std::vector<FolderRow>* folders)
         }
     }
     return std::string();
+}
+
+std::string
+PhotoCatalog::listKeywords(std::vector<KeywordRow>* keywords)
+{
+    keywords->clear();
+    Lease lease(*this);
+    if (!lease.ok()) {
+        return std::string(kCatalogBusyText);
+    }
+    if (!_db) {
+        return "The photo catalog is not open";
+    }
+    Statement select(_db, "SELECT id, COALESCE(parent_id, 0), name FROM keywords");
+    if (!select.ok()) {
+        return "Cannot read the photo catalog: " + select.error();
+    }
+    std::map<std::int64_t, KeywordRow> byId;
+    while (select.step()) {
+        KeywordRow row;
+        row.id = select.columnInt(0);
+        row.parentId = select.columnInt(1);
+        row.name = select.columnText(2);
+        byId[row.id] = row;
+    }
+    if (!select.error().empty()) {
+        return select.error();
+    }
+    for (auto& entry : byId) {
+        KeywordRow& row = entry.second;
+        row.path = row.name;
+        std::set<std::int64_t> seen { row.id };
+        for (std::int64_t up = row.parentId; up != 0 && seen.insert(up).second;) {
+            const auto parent = byId.find(up);
+            if (parent == byId.end()) {
+                break;
+            }
+            row.path = parent->second.name + "|" + row.path;
+            up = parent->second.parentId;
+        }
+        keywords->push_back(row);
+    }
+    std::sort(keywords->begin(), keywords->end(), [](const KeywordRow& a, const KeywordRow& b) { return a.path < b.path; });
+    return std::string();
+}
+
+std::string
+PhotoCatalog::listDistinct(const std::string& expression, std::vector<std::string>* values)
+{
+    values->clear();
+    Lease lease(*this);
+    if (!lease.ok()) {
+        return std::string(kCatalogBusyText);
+    }
+    if (!_db) {
+        return "The photo catalog is not open";
+    }
+    const std::string sql = "SELECT DISTINCT " + expression + " FROM images WHERE " + expression + " <> '' ORDER BY 1";
+    Statement select(_db, sql.c_str());
+    if (!select.ok()) {
+        return "Cannot read the photo catalog: " + select.error();
+    }
+    while (select.step()) {
+        values->push_back(select.columnText(0));
+    }
+    if (!select.error().empty()) {
+        values->clear();
+        return select.error();
+    }
+    return std::string();
+}
+
+std::string
+PhotoCatalog::listCameras(std::vector<std::string>* names)
+{
+    return listDistinct(PhotoFilter::cameraNameSql(std::string()), names);
+}
+
+std::string
+PhotoCatalog::listLenses(std::vector<std::string>* names)
+{
+    return listDistinct("lens", names);
 }
 
 std::string

@@ -30,6 +30,8 @@
 #include <utility>
 
 #include <QtCore/QBuffer>
+#include <QtCore/QDataStream>
+#include <QtCore/QIODevice>
 #include <QtCore/QMetaObject>
 #include <QtCore/QPointer>
 #include <QtCore/QRunnable>
@@ -46,6 +48,7 @@ namespace {
 constexpr int kMaxQueuedThumbnails = 512;
 constexpr int kMaxCachedThumbnails = 4096;
 constexpr int kCatalogHitsPerTick = 32;
+constexpr int kLoadRetryMs = 250;
 
 constexpr unsigned kDisplayedFields = PhotoCatalog::eFieldRating | PhotoCatalog::eFieldPick | PhotoCatalog::eFieldLabel | PhotoCatalog::eFieldSidecarState | PhotoCatalog::eFieldTakes;
 
@@ -71,6 +74,9 @@ PhotoLibraryModel::PhotoLibraryModel(QObject* parent)
     _renderRetryTimer.setSingleShot(true);
     _renderRetryTimer.setInterval(PhotoThumbnailRenderer::kStartRetryMs);
     connect(&_renderRetryTimer, &QTimer::timeout, this, [this]() { expireRetryableErrors(); });
+    _loadRetryTimer.setSingleShot(true);
+    _loadRetryTimer.setInterval(kLoadRetryMs);
+    connect(&_loadRetryTimer, &QTimer::timeout, this, [this]() { load(); });
     connect(&_renderer, &PhotoThumbnailRenderer::thumbnailFailed, this, [this](qlonglong imageId, qlonglong requestedTakeId, const QString& error, bool retryable) {
         onRenderFailed(imageId, requestedTakeId, error, retryable);
         setProperty("natronPhotoLibraryRenderFailed", property("natronPhotoLibraryRenderFailed").toInt() + 1);
@@ -133,11 +139,32 @@ PhotoLibraryModel::setCatalog(PhotoCatalog* catalog)
 void
 PhotoLibraryModel::setFolderFilter(std::int64_t folderId, bool includeSubfolders)
 {
-    if (folderId == _folderFilter && includeSubfolders == _includeSubfolders) {
+    PhotoCatalog::QueryScope scope;
+    if (folderId != 0) {
+        scope.kind = PhotoCatalog::QueryScope::Kind::eFolder;
+        scope.id = folderId;
+        scope.includeSubfolders = includeSubfolders;
+    }
+    setScope(scope);
+}
+
+void
+PhotoLibraryModel::setScope(const PhotoCatalog::QueryScope& scope)
+{
+    if (scope.kind == _scope.kind && scope.id == _scope.id && scope.includeSubfolders == _scope.includeSubfolders) {
         return;
     }
-    _folderFilter = folderId;
-    _includeSubfolders = includeSubfolders;
+    _scope = scope;
+    load();
+}
+
+void
+PhotoLibraryModel::setFilter(const PhotoFilter& filter)
+{
+    if (filter == _filter) {
+        return;
+    }
+    _filter = filter;
     load();
 }
 
@@ -203,6 +230,17 @@ PhotoLibraryModel::takeRowsOf(const Row& image)
 void
 PhotoLibraryModel::load()
 {
+    _loadRetryTimer.stop();
+    std::vector<PhotoCatalog::ImageRow> images;
+    PhotoCatalog::QueryInfo info;
+    std::string error;
+    if (_catalog) {
+        error = _catalog->queryImages(_filter, _scope, &images, &info);
+        if (error == PhotoCatalog::busyError()) {
+            _loadRetryTimer.start();
+            return;
+        }
+    }
     beginResetModel();
     _queue.clear();
     _requested.clear();
@@ -210,12 +248,14 @@ PhotoLibraryModel::load()
     _folders.clear();
     _folderIndexByPath.clear();
     _lastError.clear();
+    _unknownKeywords.clear();
     if (_catalog) {
-        std::vector<PhotoCatalog::ImageRow> images;
-        const std::string error = _catalog->listImages(_folderFilter, _includeSubfolders, &images);
         if (!error.empty()) {
             _lastError = QString::fromStdString(error);
         } else {
+            for (const std::string& path : info.unknownKeywords) {
+                _unknownKeywords.push_back(QString::fromStdString(path));
+            }
             _rows.reserve(images.size());
             for (const PhotoCatalog::ImageRow& image : images) {
                 _rows.push_back(makeImageRow(image));
@@ -230,6 +270,7 @@ PhotoLibraryModel::load()
     }
     rebuildIndex();
     endResetModel();
+    Q_EMIT loaded();
 }
 
 void
@@ -332,6 +373,12 @@ PhotoLibraryModel::syncStack(std::int64_t imageId)
 void
 PhotoLibraryModel::applyChange(const PhotoCatalog::Change& change)
 {
+    if (_catalog && change.kind == PhotoCatalog::ItemKind::eCollection) {
+        if (_scope.kind == PhotoCatalog::QueryScope::Kind::eCollection) {
+            load();
+        }
+        return;
+    }
     if (!_catalog || !(change.fields & kDisplayedFields)) {
         return;
     }
@@ -431,6 +478,76 @@ PhotoLibraryModel::roleNames() const
     names[ThumbnailErrorRole] = "thumbnailError";
     names[TakeNameRole] = "takeName";
     return names;
+}
+
+Qt::ItemFlags
+PhotoLibraryModel::flags(const QModelIndex& index) const
+{
+    Qt::ItemFlags f = QAbstractListModel::flags(index);
+    if (index.isValid()) {
+        f |= Qt::ItemIsDragEnabled;
+    }
+    return f;
+}
+
+QString
+PhotoLibraryModel::imageIdsMimeType()
+{
+    return QStringLiteral("application/x-natron-photo-image-ids");
+}
+
+std::vector<std::int64_t>
+PhotoLibraryModel::imageIdsFromMime(const QMimeData* data)
+{
+    std::vector<std::int64_t> ids;
+    if (!data || !data->hasFormat(imageIdsMimeType())) {
+        return ids;
+    }
+    QDataStream stream(data->data(imageIdsMimeType()));
+    QList<qlonglong> list;
+    stream >> list;
+    for (qlonglong id : list) {
+        ids.push_back(id);
+    }
+    return ids;
+}
+
+QStringList
+PhotoLibraryModel::mimeTypes() const
+{
+    return QStringList { imageIdsMimeType() };
+}
+
+QMimeData*
+PhotoLibraryModel::mimeData(const QModelIndexList& indexes) const
+{
+    QList<qlonglong> ids;
+    QSet<qlonglong> seen;
+    for (const QModelIndex& index : indexes) {
+        if (!index.isValid() || index.row() >= static_cast<int>(_rows.size())) {
+            continue;
+        }
+        const qlonglong id = _rows[index.row()].imageId;
+        if (!seen.contains(id)) {
+            seen.insert(id);
+            ids.push_back(id);
+        }
+    }
+    if (ids.isEmpty()) {
+        return nullptr;
+    }
+    QByteArray bytes;
+    QDataStream stream(&bytes, QIODevice::WriteOnly);
+    stream << ids;
+    QMimeData* data = new QMimeData();
+    data->setData(imageIdsMimeType(), bytes);
+    return data;
+}
+
+Qt::DropActions
+PhotoLibraryModel::supportedDragActions() const
+{
+    return Qt::CopyAction;
 }
 
 QVariant

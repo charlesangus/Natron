@@ -41,9 +41,10 @@ NATRON_NAMESPACE_ENTER
 namespace {
 constexpr int kMargin = 6;
 constexpr int kFooterHeight = 34;
+} // namespace
 
 QColor
-labelColor(int label)
+PhotoLibraryTileDelegate::labelColor(int label)
 {
     switch (static_cast<PhotoColorLabel>(label)) {
     case PhotoColorLabel::eRed:
@@ -62,6 +63,8 @@ labelColor(int label)
 
     return QColor();
 }
+
+namespace {
 
 QPolygonF
 star(const QPointF& centre, qreal radius)

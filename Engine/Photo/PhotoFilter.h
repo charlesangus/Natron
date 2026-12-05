@@ -84,7 +84,7 @@ struct PhotoFilter {
     KeywordMatch keywordMatch = KeywordMatch::eAny;
     bool includeChildKeywords = true; ///< a path also matches images holding a keyword below it
 
-    std::vector<std::string> cameras; ///< camera model names, any of them; empty accepts every camera
+    std::vector<std::string> cameras; ///< camera names as cameraNameSql forms them, any of them; empty accepts every camera
     std::vector<std::string> lenses; ///< lens names, any of them; empty accepts every lens
 
     /// Inclusive bounds on the capture time, each a prefix of "YYYY-MM-DDTHH:MM:SS" ("2024",
@@ -118,6 +118,12 @@ struct PhotoFilter {
     /// The criteria as one boolean SQL expression over "images i" joined to "folders f"; "1"
     /// when the filter is empty.
     PhotoSqlFragment condition() const;
+
+    /// The camera name shown for an image: make and model joined by a space, or the model alone
+    /// when it already starts with the make (ignoring ASCII case), or whichever of the two is set.
+    /// alias is the images table alias ("i") or empty for bare column names; both forms are the
+    /// same expression to SQLite, so the catalog's index on it serves the filter.
+    static std::string cameraNameSql(const std::string& alias);
 
     /// Images whose folder is folderId, or lies below it when includeSubfolders.
     static PhotoSqlFragment folderCondition(std::int64_t folderId, bool includeSubfolders);

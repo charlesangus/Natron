@@ -528,7 +528,7 @@ PhotoFilter::condition() const
     }
 
     if (!cameras.empty()) {
-        terms.push_back(textList("i.model", cameras));
+        terms.push_back(textList(cameraNameSql("i").c_str(), cameras));
     }
     if (!lenses.empty()) {
         terms.push_back(textList("i.lens", lenses));
@@ -586,6 +586,16 @@ PhotoFilter::condition() const
         out.sql += ")";
     }
     return out;
+}
+
+std::string
+PhotoFilter::cameraNameSql(const std::string& alias)
+{
+    const std::string prefix = alias.empty() ? std::string() : alias + ".";
+    const std::string make = prefix + "make";
+    const std::string model = prefix + "model";
+    return "(CASE WHEN " + make + " = '' THEN " + model + " WHEN " + model + " = '' THEN " + make + " WHEN lower(substr(" + model + ", 1, length("
+        + make + "))) = lower(" + make + ") THEN " + model + " ELSE " + make + " || ' ' || " + model + " END)";
 }
 
 PhotoSqlFragment

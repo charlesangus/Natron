@@ -31,6 +31,7 @@
 #include <QtCore/QAbstractListModel>
 #include <QtCore/QByteArray>
 #include <QtCore/QHash>
+#include <QtCore/QMimeData>
 #include <QtCore/QSet>
 #include <QtCore/QString>
 #include <QtCore/QStringList>
@@ -60,8 +61,9 @@ NATRON_NAMESPACE_ENTER
  * any other error stands until the row's takes change.
  *
  * The catalog must outlive the model, or be detached with setCatalog(nullptr) first. The model
- * follows the catalog's change notifications for rating, pick, label, sidecar state and takes;
- * imports and rescans do not notify, so the owner calls refresh() when they finish.
+ * follows the catalog's change notifications for rating, pick, label, sidecar state and takes,
+ * and reloads when the collections change while it shows a collection; imports and rescans do
+ * not notify, so the owner calls refresh() when they finish.
  **/
 class PhotoLibraryModel : public QAbstractListModel {
     Q_OBJECT
@@ -95,8 +97,23 @@ public:
     /// Folder 0 shows the whole catalog.
     void setFolderFilter(std::int64_t folderId, bool includeSubfolders);
 
+    /// Where the listing looks (the sidebar's folder or collection) and what it must match; each
+    /// reloads when it changes. A collection's contents, and a filter's matches, are evaluated
+    /// on every load, not followed as images are edited, so a tile being culled stays put.
+    void setScope(const PhotoCatalog::QueryScope& scope);
+    const PhotoCatalog::QueryScope& scope() const { return _scope; }
+    void setFilter(const PhotoFilter& filter);
+    const PhotoFilter& filter() const { return _filter; }
+
+    /// Keyword paths the last load's filter or smart collection named that the catalog lacks.
+    const QStringList& unknownKeywords() const { return _unknownKeywords; }
+
     /// Reloads the listing from the catalog (a model reset). Expanded stacks stay expanded.
+    /// While an import holds the catalog the current rows stay and the load is retried.
     void refresh();
+
+    /// A load is waiting for the catalog to be released.
+    bool loadPending() const { return _loadRetryTimer.isActive(); }
 
     /// Shows or hides the take rows of an image that has takes; no effect on any other image.
     void setStackExpanded(std::int64_t imageId, bool expanded);
@@ -118,9 +135,22 @@ public:
 
     PhotoThumbnailRenderer& thumbnailRenderer() { return _renderer; }
 
+    /// The drag format: the image ids of the dragged tiles (a take tile gives its image), each
+    /// once, as a list of qlonglong in a QDataStream.
+    static QString imageIdsMimeType();
+    static std::vector<std::int64_t> imageIdsFromMime(const QMimeData* data);
+
     int rowCount(const QModelIndex& parent = QModelIndex()) const override;
     QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
     QHash<int, QByteArray> roleNames() const override;
+    Qt::ItemFlags flags(const QModelIndex& index) const override;
+    QStringList mimeTypes() const override;
+    QMimeData* mimeData(const QModelIndexList& indexes) const override;
+    Qt::DropActions supportedDragActions() const override;
+
+Q_SIGNALS:
+    /// A load reached the catalog: the rows, or lastError(), are current.
+    void loaded();
 
 private:
     struct Row {
@@ -170,8 +200,10 @@ private:
     PhotoCatalog* _catalog = nullptr;
     std::uint64_t _subscription = 0;
     std::uint64_t _generation = 0;
-    std::int64_t _folderFilter = 0;
-    bool _includeSubfolders = true;
+    PhotoCatalog::QueryScope _scope;
+    PhotoFilter _filter;
+    QStringList _unknownKeywords;
+    QTimer _loadRetryTimer;
     QString _lastError;
 
     std::vector<Row> _rows;

@@ -337,6 +337,37 @@ TEST_F(ShaderParameterTest, AParameterNamedAsAPromotedParameterWarns)
     EXPECT_NE(std::string::npos, warningOf(parameter).find("already has a parameter named surfaceRoughness")) << warningOf(parameter);
 }
 
+// A promoted parameter named as a Parameter of another type is refused the way a Parameter is: the
+// shader input is left unconnected and the builder warns. base_color comes before roughness in the
+// Principled BSDF's layout, so the Parameter's colour input is the one the material holds.
+TEST_F(ShaderParameterTest, APromotedParameterNamedAsAParameterOfAnotherTypeKeepsItsOwnValue)
+{
+    NodePtr bsdf = create(kPrincipledBsdf);
+    NodePtr parameter = createParameter(ShaderParameterType::Color, "surfaceRoughness");
+    ASSERT_TRUE(_output && bsdf && parameter);
+    ASSERT_TRUE(connectShaderPort(bsdf, _output, "cycles_surface"));
+    ASSERT_TRUE(shaderEffect(bsdf)->showPort("base_color"));
+    ASSERT_TRUE(connectShaderPort(parameter, bsdf, "base_color"));
+    KnobDoublePtr bsdfRoughness = attributeKnob<KnobDouble>(bsdf, "roughness");
+    ASSERT_TRUE(bsdfRoughness != nullptr);
+    KnobIPtr promoted = bsdfRoughness->createDuplicateOnHolder(_builder->getEffectInstance().get(), KnobPagePtr(), KnobGroupPtr(), -1, true, "surfaceRoughness",
+                                                               bsdfRoughness->getLabel(), bsdfRoughness->getHintToolTip(), true, true);
+    ASSERT_TRUE(bool(promoted));
+
+    const PXR_NS::UsdStageRefPtr stage = compose();
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdShadeMaterial material(stage->GetPrimAtPath(PXR_NS::SdfPath("/Wood")));
+    ASSERT_TRUE(bool(material));
+    EXPECT_EQ(1u, material.GetInterfaceInputs().size());
+    EXPECT_EQ(PXR_NS::SdfValueTypeNames->Color3f, material.GetInput(PXR_NS::TfToken("surfaceRoughness")).GetTypeName());
+    expectConnectedTo(material, shaderInput(stage, "cycles", bsdf, "base_color"), "surfaceRoughness");
+    const PXR_NS::UsdShadeInput roughness = shaderInput(stage, "cycles", bsdf, "roughness");
+    EXPECT_FALSE(roughness && PXR_NS::UsdShadeConnectableAPI::HasConnectedSource(roughness));
+    const std::string warning = warningOf(_builder);
+    EXPECT_NE(std::string::npos, warning.find("the input roughness of " + bsdf->getScriptName())) << warning;
+    EXPECT_NE(std::string::npos, warning.find("keeps its own value")) << warning;
+}
+
 TEST_F(ShaderParameterTest, ShowOnBuilderPanelAddsAControlThatEditsTheParameter)
 {
     NodePtr bsdf = create(kPrincipledBsdf);

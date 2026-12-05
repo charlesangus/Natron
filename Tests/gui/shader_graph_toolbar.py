@@ -1,4 +1,4 @@
-"""A GUI test that the left toolbar follows the active graph: inside a USD Material Builder it has
+"""A GUI test that the left toolbar follows the active graph: inside a USDMaterialBuilder it has
 one button per target of the builder, each listing that target's shader nodes in one submenu per
 manifest kind, alphabetically, and a button for Backdrop, Dot, Input and Parameter, and none of the main graph's groupings;
 Shift+Tab in the tab menu changes the tab menu's target only, not the toolbar; back on the main

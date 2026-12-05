@@ -48,6 +48,7 @@
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDMaterialBuilder.h"
+#include "Engine/Nodes/Scene/USDShaderTweak.h"
 #include "Engine/Project.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
@@ -63,6 +64,7 @@ const char* const kPrincipledBsdf = "cycles_principled_bsdf";
 const char* const kImageTexture = "cycles_image_texture";
 const char* const kDwaBaseMaterial = "DwaBaseMaterial";
 const char* const kImageMap = "ImageMap";
+const char* const kTriplanarMap = "ProjectTriplanarMap_v2";
 
 /*
  * There is no preview terminal, so Storm never draws a builder's material: these tests check the
@@ -288,6 +290,42 @@ TEST_F(USDMaterialBuilderTextureTest, AMoonRayImageMapReadsTheImageWithItsGammaO
     EXPECT_EQ(0u, text(mapShader, "texture").find(std::string(kLiveTextureScheme) + "://" + constant->getFullyQualifiedName()));
     EXPECT_EQ("off", text(mapShader, "gamma"));
     EXPECT_EQ((std::size_t)1, SceneOps::getLiveTextures(payload).size());
+}
+
+// Every face texture of a triplanar map takes an image, read with the map's gamma off, and a swap
+// row accepts each of them; an OpenVDB map's texture is a volume file, not an image.
+TEST_F(USDMaterialBuilderTextureTest, AMoonRayTriplanarMapReadsTheImageWithItsGammaOff)
+{
+    NodePtr dwa = create(kDwaBaseMaterial);
+    NodePtr map = create(kTriplanarMap);
+    NodePtr input = create(PLUGINID_NATRON_INPUT);
+    NodePtr constant = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    ASSERT_TRUE(_output && dwa && map && input && constant);
+    ASSERT_TRUE(shaderEffect(map)->showPort("negative_z_texture"));
+    ASSERT_TRUE(connectShaderPort(map, dwa, "albedo"));
+    ASSERT_TRUE(connectShaderPort(dwa, _output, "moonray_surface"));
+    ASSERT_TRUE(connectShaderPort(input, map, "negative_z_texture"));
+    ASSERT_TRUE(_builder->connectInput(constant, 0));
+
+    ScenePayload payload;
+    ASSERT_TRUE(evaluate(&payload));
+    const PXR_NS::UsdStageRefPtr stage = SceneOps::compose(payload);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdShadeShader mapShader = shaderAt(stage, "moonray", map);
+    ASSERT_TRUE(bool(mapShader));
+    EXPECT_EQ(0u, text(mapShader, "negative_z_texture").find(std::string(kLiveTextureScheme) + "://" + constant->getFullyQualifiedName()));
+    EXPECT_EQ("off", text(mapShader, "gamma"));
+    EXPECT_EQ((std::size_t)1, SceneOps::getLiveTextures(payload).size());
+
+    const char* const faces[] = { "positive_x_texture", "positive_y_texture", "positive_z_texture",
+                                  "negative_x_texture", "negative_y_texture", "negative_z_texture" };
+    for (const char* face : faces) {
+        EXPECT_TRUE(USDShaderTweak::acceptsImageSwap(kTriplanarMap, "string", face)) << face;
+        EXPECT_TRUE(USDShaderTweak::acceptsImageSwap("ProjectTriplanarNormalMap_v2", "string", face)) << face;
+    }
+    EXPECT_TRUE(USDShaderTweak::acceptsImageSwap("ProjectCameraMap_v2", "string", "texture"));
+    EXPECT_TRUE(USDShaderTweak::acceptsImageSwap("ProjectPlanarNormalMap", "string", "texture"));
+    EXPECT_FALSE(USDShaderTweak::acceptsImageSwap("OpenVdbMap_v2", "string", "texture"));
 }
 
 TEST_F(USDMaterialBuilderTextureTest, AWarningAboutADotFedByAnInputNamesTheInput)

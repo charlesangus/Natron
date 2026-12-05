@@ -1,4 +1,4 @@
-"""A GUI test of promoting a shader parameter to a USD Material Builder's panel. It is driven by
+"""A GUI test of promoting a shader parameter to a USDMaterialBuilder's panel. It is driven by
 Tests/gui/run-gui-test.sh (1920x1080), not ctest.
 
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh):

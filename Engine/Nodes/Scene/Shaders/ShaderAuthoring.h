@@ -109,10 +109,10 @@ ParameterFeed parameterFeed(const NodePtr& parameter);
 PXR_NS::SdfValueTypeName shaderInputType(const NetworkAttribute& attribute);
 
 /**
- * @brief Whether the Parameter node parameter feeds the input attribute of network: the
- * connection is one checkConnection() accepts and parameterFeed() does not refuse.
+ * @brief Whether the Parameter node parameter, whose parameterFeed() is feed, feeds the input
+ * attribute of network: the connection is one checkConnection() accepts and feed does not refuse.
  **/
-bool parameterFeeds(const NodePtr& parameter, const NetworkNode& network, const std::string& attribute);
+bool parameterFeeds(const NodePtr& parameter, const ParameterFeed& feed, const NetworkNode& network, const std::string& attribute);
 
 // The value at frame of knob, the value of a Parameter of type, as a target value; empty when it does not convert.
 PXR_NS::VtValue parameterValue(ShaderParameterType type, const KnobIPtr& knob, const PXR_NS::TfType& target, double frame);

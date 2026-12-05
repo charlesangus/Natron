@@ -472,3 +472,20 @@ TEST_F(USDMaterialBuilderTest, AnInputUSDCannotNameLeavesWhatFeedsItUnauthored)
     EXPECT_FALSE(shaderAt(stage, "cycles", texture).GetPrim().IsValid());
     EXPECT_NE(std::string::npos, warning().find(kBadInputName)) << warning();
 }
+
+TEST_F(USDMaterialBuilderTest, TheHelpPagesCarryTheBundledReferences)
+{
+    const QString builderPage = _builder->makeDocumentation(false);
+    EXPECT_TRUE(builderPage.contains(QString::fromUtf8("## Promoted parameters"))) << builderPage.toStdString();
+    EXPECT_FALSE(builderPage.contains(QString::fromUtf8("Tolerance:"))) << builderPage.toStdString();
+
+    NodePtr texture = create(kImageTexture);
+    ASSERT_TRUE(texture != nullptr);
+    const QString texturePage = texture->makeDocumentation(false);
+    EXPECT_TRUE(texturePage.contains(QString::fromUtf8("Cycles texture `cycles_image_texture`"))) << texturePage.toStdString();
+
+    NodePtr uvTexture = create("preview_UsdUVTexture");
+    ASSERT_TRUE(uvTexture != nullptr);
+    const QString uvTexturePage = uvTexture->makeDocumentation(false);
+    EXPECT_TRUE(uvTexturePage.contains(QString::fromUtf8("USD Preview texture `UsdUVTexture`"))) << uvTexturePage.toStdString();
+}

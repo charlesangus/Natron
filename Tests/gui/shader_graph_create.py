@@ -1,4 +1,4 @@
-"""A GUI test of every way a user creates a shader node inside a USD Material Builder: the tab menu
+"""A GUI test of every way a user creates a shader node inside a USDMaterialBuilder: the tab menu
 with a typed filter and Enter, the tab menu's row clicked, and the graph's right-click menu's Create
 Node, each asserting the node lands inside the builder. The right-click menu's node submenus offer
 no shader, and a shader action of the network nodes menu triggered over the main graph creates

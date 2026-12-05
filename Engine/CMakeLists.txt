@@ -293,7 +293,13 @@ set(NatronEngine_NODE_DOCS
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoPeak.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Geometry/docs/GeoCopyToPoints.md
     ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/ShaderParameter.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDMaterialBuilder.md
+    ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/USDShaderTweak.md
 )
+# tools/shaders/audit_shader_nodes.py names each shader's page after its plug-in ID.
+file(GLOB NatronEngine_SHADER_NODE_DOCS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/docs/shaders/*/*.md")
+list(SORT NatronEngine_SHADER_NODE_DOCS)
+list(APPEND NatronEngine_NODE_DOCS ${NatronEngine_SHADER_NODE_DOCS})
 foreach(nodeDoc IN LISTS NatronEngine_NODE_DOCS)
     get_filename_component(nodeDocName ${nodeDoc} NAME)
     set_source_files_properties(${nodeDoc} PROPERTIES QT_RESOURCE_ALIAS ${nodeDocName})

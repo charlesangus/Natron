@@ -18,7 +18,7 @@ Generated from the MoonRay shader manifest by `tools/shaders/audit_shader_nodes.
 | Project On Back Faces | `project_on_back_faces` | Bool | off | knob only | Toggles whether camera projections appear on back faces. |
 | Black Outside Projection | `black_outside_projection` | Bool | on | knob only | Toggles whether projections appear outside the 0-1 uv range of the projector |
 | Use Reference Space | `use_reference_space` | Bool | off | knob only | Use reference space |
-| Texture | `texture` | String |  | knob only | Filename that points to a texture .exr or .tx file (must be mip-mapped and tiled with maketx). |
+| Texture | `texture` | String |  | can take an image | Filename that points to a texture .exr or .tx file (must be mip-mapped and tiled with maketx). |
 | Alpha Only | `alpha_only` | Bool | off | knob only | When enabled, the alpha channel is returned instead of RGB |
 | Unpremultiply | `unpremultiply` | Bool | off | knob only | When enabled, the rgb channels are divided by the alpha channel (where non-zero) |
 | Aspect Ratio Source | `aspect_ratio_source` | Int | from texture | knob only | Whether to use the image and pixel aspect ratio of the texture being projected, or a custom aspect ratio Options: from texture, custom. |

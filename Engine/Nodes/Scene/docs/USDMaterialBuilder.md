@@ -57,8 +57,11 @@ The translation is an approximation:
 
 Connect an image to one of the builder's inputs and, inside, an Input node to
 the file port of an image shader: Cycles' Image Texture and Environment Texture,
-MoonRay's ImageMap, ImageNormalMap and UsdUVTexture, or the USD Preview Usd UV
-Texture. Only those file ports take an Input, and an Input feeds nothing else. The port authors a `natron://`
+MoonRay's ImageMap, ImageNormalMap, UsdUVTexture and the projection maps
+(ProjectCameraMap_v2, ProjectCameraNormalMap, ProjectPlanarNormalMap and the
+ProjectTriplanarMap and ProjectTriplanarNormalMap face textures), or the USD
+Preview Usd UV Texture. An OpenVdbMap reads a volume file, not an image, so its
+texture takes no Input. Only those file ports take an Input, and an Input feeds nothing else. The port authors a `natron://`
 URI for the image, which changes with the image's content, so renderers read
 the current image without writing a file. The image shader is told its texels
 are linear, as Natron images already are: Cycles' colour space is `raw`,
@@ -73,6 +76,9 @@ input of the material itself (`inputs:<name>`), with the builder's value or its
 animation as time samples; the shader input connects to it and holds no value
 of its own. To drive another shader parameter of the same type from it,
 right-click that parameter and choose it under Connect to builder parameter.
+When the material already has an input of that name of another type, from a
+Parameter node or another promoted parameter, the shader input is not connected:
+it keeps its own value, and the builder warns, naming the input and its shader.
 
 A Parameter node (Shader > Parameter) does the same from inside the network: wire
 its output into as many shader inputs as it should drive, in any renderer's

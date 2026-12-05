@@ -1,4 +1,4 @@
-"""A GUI test that shader nodes inside a USD Material Builder are drawn as port lists. It is driven
+"""A GUI test that shader nodes inside a USDMaterialBuilder are drawn as port lists. It is driven
 by Tests/gui/run-gui-test.sh (1920x1080), not ctest.
 
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh):

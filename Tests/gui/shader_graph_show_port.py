@@ -1,5 +1,5 @@
 """A GUI test of showing and hiding a shader node's parameter from its settings panel, inside
-a USD Material Builder. It is driven by Tests/gui/run-gui-test.sh (1920x1080), not ctest.
+a USDMaterialBuilder. It is driven by Tests/gui/run-gui-test.sh (1920x1080), not ctest.
 
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
     docker exec natron-dev bash -c 'cd /home/bosley/git/Natron && \

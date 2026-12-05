@@ -1,4 +1,4 @@
-"""A GUI test of the tab menu inside a USD Material Builder: Tab lists only the shader nodes of the
+"""A GUI test of the tab menu inside a USDMaterialBuilder: Tab lists only the shader nodes of the
 builder's current target, and Backdrop, Dot, Input and Parameter; Shift+Tab makes the builder's next target current, which
 the menu names; the main graph's Tab offers the builder and no shader. It is driven by
 Tests/gui/run-gui-test.sh (1920x1080), not ctest.

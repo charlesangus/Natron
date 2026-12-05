@@ -665,9 +665,11 @@ private:
                 return false;
             }
             found = _interface.insert(std::make_pair(interfaceName, created)).first;
-        } else if (found->second.GetTypeName() != type) {
-            warn("The builder parameter " + interfaceName + " feeds inputs of different types; " + attribute.name + " of " + nodeName
-                 + " reads it as " + found->second.GetTypeName().GetAsToken().GetString() + ".");
+        }
+        if (!interfaceReads(found->second, type, attribute, nodeName)) {
+            *promoted = false;
+
+            return true;
         }
         const PXR_NS::UsdShadeInput input = shader.CreateInput(inputToken(attribute.name), type);
         if (!input || !input.ConnectToSource(found->second)) {
@@ -678,6 +680,26 @@ private:
 
         return true;
     } // authorPromoted
+
+    /**
+     * @brief Whether the input attribute of the shader nodeName, of type type, can read the
+     * interface input interfaceInput; when it cannot, warns that the input keeps its own value.
+     * Types compare by value type, not role, so a color3f input reads a float3 interface input.
+     **/
+    bool interfaceReads(const PXR_NS::UsdShadeInput& interfaceInput,
+                        const PXR_NS::SdfValueTypeName& type,
+                        const NetworkAttribute& attribute,
+                        const std::string& nodeName)
+    {
+        if (interfaceInput.GetTypeName().GetType() == type.GetType()) {
+            return true;
+        }
+        warn("The material's input " + interfaceInput.GetBaseName().GetString() + " is a " + interfaceInput.GetTypeName().GetAsToken().GetString()
+             + ", which the input " + attribute.name + " of " + nodeName + " reads as a " + type.GetAsToken().GetString()
+             + ": the input keeps its own value.");
+
+        return false;
+    }
 
     /**
      * @brief Records that source, described by who, is what the interface input name holds, warning
@@ -778,9 +800,7 @@ private:
             }
             found = _interface.insert(std::make_pair(interfaceName, created)).first;
         }
-        if (found->second.GetTypeName().GetType() != shaderType.GetType()) {
-            warn("The material's input " + interfaceName + " is a " + found->second.GetTypeName().GetAsToken().GetString() + ", which the input "
-                 + attribute.name + " of " + nodeName + " reads as a " + shaderType.GetAsToken().GetString() + ": the input keeps its own value.");
+        if (!interfaceReads(found->second, shaderType, attribute, nodeName)) {
             *connected = false;
 
             return true;
@@ -1186,6 +1206,7 @@ parameterFeed(const NodePtr& parameter)
 
 bool
 parameterFeeds(const NodePtr& parameter,
+               const ParameterFeed& feed,
                const NetworkNode& network,
                const std::string& attribute)
 {
@@ -1194,7 +1215,6 @@ parameterFeeds(const NodePtr& parameter,
     if (!own || (NetworkNode::checkConnection(*own, network.getOutputForInput(attribute), network, attribute) != NetworkNode::eConnectionOk)) {
         return false;
     }
-    const ParameterFeed feed = parameterFeed(parameter);
     const NodePtr node = network.getNode();
     for (const std::pair<NodePtr, std::string>& refused : feed.refused) {
         if ((refused.first == node) && (refused.second == attribute)) {

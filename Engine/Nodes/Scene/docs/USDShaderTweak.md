@@ -1,5 +1,7 @@
 # USDShaderTweak
 
+Tolerance: none recorded.
+
 Edits the inputs of the shaders of existing materials, as overs in the node's
 own layer, without touching the layers it reads. It suits a published asset
 whose looks need a different roughness, a brighter colour or another texture
@@ -33,6 +35,12 @@ Each row of Tweaks edits one input:
 - Image, shown in place of Value on a Swap Image row, is the Image input whose
   image the texture reads.
 
+A shader input that reads one of the material's own interface inputs, as the
+inputs of a USDMaterialBuilder's promoted knobs and Parameter nodes do, has no
+value of its own to edit: a row on it edits the interface input instead, so
+every shader input reading that interface input changes with it. Pick Input
+shows such an input with the interface input's value.
+
 Rows on the same input apply in list order, each starting from what the rows
 above it left. Add Tweak appends an empty row. Its Value takes the input's type
 once Shader and Input name an input that a render finds, and so does the Value
@@ -64,7 +72,8 @@ manifest describes:
 - a `UsdUVTexture` `file` gets `sourceColorSpace` `raw`;
 - a Cycles `image_texture` `filename` gets `colorspace` `raw` and `alpha_type`
   `channel_packed`;
-- a MoonRay `ImageMap` `texture` gets `gamma` off.
+- a MoonRay `ImageMap` `texture`, `ProjectCameraMap_v2` `texture` or
+  `ProjectTriplanarMap` face texture gets `gamma` off.
 
 A row of its own on one of these inputs wins over the setting. The setting
 follows only when the last row on the texture file input is a Swap Image row:
@@ -81,7 +90,8 @@ A row is left out, with a warning that names it, when:
 
 - the shader path or input name is not valid, or the material has no such
   shader or input (no warning with Ignore Missing on);
-- the input is connected to another shader's output, which overrides its value;
+- the input is connected to another shader's output, which overrides its
+  value, or reads an interface input that is itself connected;
 - the shader is inside an instance, whose prims cannot be edited;
 - the input is an array;
 - the value cannot be converted to the input's type;
@@ -92,5 +102,3 @@ A row is left out, with a warning that names it, when:
 
 The other rows still apply. The node lists at most 12 warnings and counts the
 rest.
-
-Tolerance: none recorded.

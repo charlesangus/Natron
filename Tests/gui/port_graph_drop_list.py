@@ -1,4 +1,4 @@
-"""A GUI test of dropping a pipe on a shader node's body inside a USD Material Builder. It is driven
+"""A GUI test of dropping a pipe on a shader node's body inside a USDMaterialBuilder. It is driven
 by Tests/gui/run-gui-test.sh (1920x1080), not ctest.
 
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh):

@@ -1,4 +1,4 @@
-"""A GUI test of a shader whose plug-in is missing inside a USD Material Builder: loaded from a
+"""A GUI test of a shader whose plug-in is missing inside a USDMaterialBuilder: loaded from a
 project naming an unknown shader ID, the placeholder draws the ports it was saved with, its inputs
 and the outputs its readers named, so its pipes stay where they were; saving keeps every
 connection and output name. It is driven by Tests/gui/run-gui-test.sh (1920x1080), not ctest.

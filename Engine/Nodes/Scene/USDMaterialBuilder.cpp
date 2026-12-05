@@ -30,6 +30,9 @@
 #include <string>
 #include <vector>
 
+#include <QString>
+#include <QStringList>
+
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/ContentHasher.h"
@@ -79,6 +82,15 @@ USDMaterialBuilder::getPluginDescription() const
            "Preview Surface terminal is connected, the material also gets a USD Preview Surface "
            "translated from its Cycles surface, or its MoonRay surface when Cycles has none, which "
            "the viewport and renderers without a network of their own draw.";
+}
+
+void
+USDMaterialBuilder::getPluginGrouping(std::list<std::string>* grouping) const
+{
+    const QStringList levels = QString::fromUtf8(PLUGIN_GROUP_USD_MATERIALS).split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    for (const QString& level : levels) {
+        grouping->push_back(level.toStdString());
+    }
 }
 
 void

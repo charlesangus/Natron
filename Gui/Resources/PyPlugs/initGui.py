@@ -5,8 +5,8 @@
 # the toolbox, the node graph's right-click menu and the tab menu all show. A preset is the Merge node with its operation set,
 # not a plug-in of its own, so projects only ever hold Merge.
 #
-# Adds the material builder presets to the nodes menu's USD/Materials submenu: each is a USD Material
-# Builder with a renderer's surface shader already wired to its Output node's surface terminal.
+# Adds the material builder presets to the nodes menu's USD/Materials submenu: each is a USDMaterialBuilder
+# with a renderer's surface shader already wired to its Output node's surface terminal.
 #
 # Every initGui.py runs in the __main__ namespace, so everything here lives inside functions and
 # only _natronMergePresetActions and _natronMaterialBuilderPresetActions are left behind.
@@ -124,7 +124,6 @@ def _natronAddMaterialBuilderPresets():
         ("USD MoonRay Dwa Base Builder", "USDMoonRayDwaBaseBuilder", "DwaBaseMaterial", "moonray_surface"),
     ]
     presetProperty = "natronMaterialBuilderPreset"
-    # The horizontal gap between the shader and the Output node, in graph units.
     gap = 80
 
     def createBuilder(shaderId, terminal):

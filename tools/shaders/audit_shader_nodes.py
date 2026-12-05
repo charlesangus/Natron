@@ -8,8 +8,8 @@ alone: a knob (its script name, label, type, dimensions and default), a port, or
   of both renderers by ID and compares each node's knobs, ports and defaults with what its
   manifest entry asks for, returning one line per problem. An attribute without its knob or port
   is a "missing" problem; the audit passes with none of any kind.
-- --docs writes one Markdown page per shader under Engine/Nodes/Scene/docs/shaders/<renderer>/,
-  and --check-docs fails when a committed page differs from what the manifests give.
+- --docs writes one Markdown page per shader, named after its plug-in ID, under
+  Engine/Nodes/Scene/docs/shaders/<renderer>/, and --check-docs fails when a committed page differs from what the manifests give.
 
 Run outside Natron, the script only writes or checks docs:
 
@@ -567,7 +567,7 @@ def docs(manifest_dir=MANIFEST_DIR):
     for renderer in RENDERERS:
         manifest, layout = load(renderer, manifest_dir)
         for node in manifest["nodes"]:
-            ret[os.path.join(renderer, node["id"] + ".md")] = node_doc(renderer, node, layout.get(node["id"], {}))
+            ret[os.path.join(renderer, (node.get("plugin_id") or node["id"]) + ".md")] = node_doc(renderer, node, layout.get(node["id"], {}))
     return ret
 
 

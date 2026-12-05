@@ -114,6 +114,18 @@ def Scope "Other"
             float inputs:roughness = 0.9
         }
     }
+    def Material "D"
+    {
+        float inputs:gloss = 0.3
+        token outputs:surface.connect = </Other/D/Surface.outputs:surface>
+        def Shader "Surface"
+        {
+            uniform token info:id = "UsdPreviewSurface"
+            float inputs:roughness.connect = </Other/D.inputs:gloss>
+            float inputs:metallic.connect = </Other/D.inputs:gloss>
+            token outputs:surface
+        }
+    }
 }
 class Scope "Proto"
 {
@@ -429,7 +441,7 @@ TEST_F(USDShaderTweakTest, RefusedRowsWarnByName)
     const QString warning = getWarning(node);
     EXPECT_TRUE(warning.contains(QString::fromUtf8("Tweak %1:").arg(token))) << warning.toStdString();
     EXPECT_TRUE(warning.contains(QString::fromUtf8("inputs:wrapS"))) << warning.toStdString();
-    EXPECT_TRUE(warning.contains(QString::fromUtf8("connected"))) << warning.toStdString();
+    EXPECT_TRUE(warning.contains(QString::fromUtf8("another shader's output"))) << warning.toStdString();
     PXR_NS::UsdStageRefPtr stage = SceneOps::compose(payload);
     ASSERT_TRUE(stage != nullptr);
     EXPECT_EQ(PXR_NS::TfToken("repeat"), getInput<PXR_NS::TfToken>(stage, "/Looks/A/Normal", "wrapS"));
@@ -445,6 +457,37 @@ TEST_F(USDShaderTweakTest, RefusedRowsWarnByName)
     stage = SceneOps::compose(replaced);
     ASSERT_TRUE(stage != nullptr);
     EXPECT_EQ(PXR_NS::TfToken("clamp"), getInput<PXR_NS::TfToken>(stage, "/Looks/A/Normal", "wrapS"));
+}
+
+// A shader input that reads the material's interface input is tweaked through that input, and two
+// rows on shader inputs reading the same interface input stack on it in list order.
+TEST_F(USDShaderTweakTest, AnInputReadingTheInterfaceTweaksTheInterfaceInput)
+{
+    NodePtr node = createTweak("/Other/D");
+    ASSERT_TRUE(node != nullptr);
+    std::shared_ptr<USDShaderTweak> effect = effectOf(node);
+    ASSERT_TRUE(effect != nullptr);
+    const int added = effect->addTweak("Surface", "roughness", "float", std::vector<double> { 0.2 });
+    setMode(node, added, USDShaderTweak::eModeAdd);
+    const int multiplied = effect->addTweak("Surface", "metallic", "float", std::vector<double> { 2. });
+    setMode(node, multiplied, USDShaderTweak::eModeMultiply);
+
+    ScenePayload payload;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &payload));
+    EXPECT_FALSE(node->hasPersistentMessage()) << getWarning(node).toStdString();
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(payload);
+    ASSERT_TRUE(stage != nullptr);
+    EXPECT_NEAR(1.f, getInput<float>(stage, "/Other/D", "gloss"), 1e-6);
+    const PXR_NS::UsdShadeShader surface(stage->GetPrimAtPath(PXR_NS::SdfPath("/Other/D/Surface")));
+    ASSERT_TRUE(bool(surface));
+    EXPECT_TRUE(PXR_NS::UsdShadeConnectableAPI::HasConnectedSource(surface.GetInput(PXR_NS::TfToken("roughness"))));
+    EXPECT_TRUE(PXR_NS::UsdShadeConnectableAPI::HasConnectedSource(surface.GetInput(PXR_NS::TfToken("metallic"))));
+
+    PXR_NS::SdfLayerRefPtr layer = getTopLayer(payload);
+    ASSERT_TRUE(layer != nullptr);
+    EXPECT_TRUE(bool(layer->GetAttributeAtPath(PXR_NS::SdfPath("/Other/D.inputs:gloss"))));
+    EXPECT_FALSE(bool(layer->GetAttributeAtPath(PXR_NS::SdfPath("/Other/D/Surface.inputs:roughness"))));
+    EXPECT_FALSE(bool(layer->GetAttributeAtPath(PXR_NS::SdfPath("/Other/D/Surface.inputs:metallic"))));
 }
 
 TEST_F(USDShaderTweakTest, AddAndMultiplyOnAssetAndStringInputsAreRefused)
@@ -691,4 +734,13 @@ TEST_F(USDShaderTweakTest, RemovingARowDropsItsTweakFromTheLayer)
     ASSERT_TRUE(stage != nullptr);
     expectColor(PXR_NS::GfVec3f(0.2f, 0.4f, 0.6f), getInput<PXR_NS::GfVec3f>(stage, "/Looks/A/Surface", "diffuseColor"), "A diffuse");
     EXPECT_NEAR(0.3f, getInput<float>(stage, "/Looks/A/Surface", "roughness"), 1e-6);
+}
+
+TEST_F(USDShaderTweakTest, TheHelpPageCarriesTheBundledReference)
+{
+    NodePtr node = createTweak("/Looks/A");
+    ASSERT_TRUE(node != nullptr);
+    const QString page = node->makeDocumentation(false);
+    EXPECT_TRUE(page.contains(QString::fromUtf8("## Image swaps"))) << page.toStdString();
+    EXPECT_FALSE(page.contains(QString::fromUtf8("Tolerance:"))) << page.toStdString();
 }

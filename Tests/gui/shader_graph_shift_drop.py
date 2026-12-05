@@ -1,4 +1,4 @@
-"""A GUI test of shift-dropping a pipe on empty space inside a USD Material Builder: the tab menu
+"""A GUI test of shift-dropping a pipe on empty space inside a USDMaterialBuilder: the tab menu
 opens listing only the shader nodes that can take the pipe, the node chosen lands at the drop point
 connected by its first compatible port, with its compatible ports highlighted, and the down key
 moves the connection to the next one. One undo removes the node and its connection, and redo

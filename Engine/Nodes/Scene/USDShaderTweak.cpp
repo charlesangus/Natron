@@ -230,6 +230,11 @@ struct Target {
     PXR_NS::SdfValueTypeName type;
     bool uniform = false;
     PXR_NS::UsdAttribute upstream;
+    // The shader input the row names. It differs from prim and name when that input reads the
+    // material's interface input, whose value the node authors instead; the manifest's image
+    // settings still go on the shader.
+    PXR_NS::SdfPath shader;
+    PXR_NS::TfToken shaderInput;
     PXR_NS::TfToken shaderId;
     std::vector<Op> ops;
     std::vector<Setting> settings;
@@ -1442,15 +1447,35 @@ USDShaderTweak::renderScene(const SceneRenderActionArgs& args,
                     break;
                 }
             }
-            if (PXR_NS::UsdShadeConnectableAPI::HasConnectedSource(PXR_NS::UsdShadeInput(attribute))) {
-                warnings += tr("%1: %2.%3 is connected to another shader's output, which overrides its value; it is left as "
-                               "it is.")
-                                .arg(rowName)
-                                .arg(shaderText)
-                                .arg(inputText);
-                continue;
+            PXR_NS::UsdAttribute valueAttribute = attribute;
+            PXR_NS::SdfPath valuePath = shaderPath;
+            PXR_NS::UsdShadeConnectableAPI source;
+            PXR_NS::TfToken sourceName;
+            PXR_NS::UsdShadeAttributeType sourceType;
+            if (PXR_NS::UsdShadeInput(attribute).GetConnectedSource(&source, &sourceName, &sourceType)) {
+                const bool fromInterface = (shaderPath != material) && (source.GetPath() == material) && (sourceType == PXR_NS::UsdShadeAttributeType::Input);
+                if (!fromInterface) {
+                    warnings += tr("%1: %2.%3 is connected to another shader's output, which overrides its value; it is left "
+                                   "as it is.")
+                                    .arg(rowName)
+                                    .arg(shaderText)
+                                    .arg(inputText);
+                    continue;
+                }
+                const PXR_NS::UsdShadeInput interfaceInput = source.GetInput(sourceName);
+                if (!interfaceInput || PXR_NS::UsdShadeConnectableAPI::HasConnectedSource(interfaceInput)) {
+                    warnings += tr("%1: %2.%3 reads the material's interface input %4, which is connected elsewhere; it is "
+                                   "left as it is.")
+                                    .arg(rowName)
+                                    .arg(shaderText)
+                                    .arg(inputText)
+                                    .arg(QString::fromStdString(kInputsPrefix + sourceName.GetString()));
+                    continue;
+                }
+                valueAttribute = interfaceInput.GetAttr();
+                valuePath = material;
             }
-            const PXR_NS::SdfValueTypeName inputType = attribute.GetTypeName();
+            const PXR_NS::SdfValueTypeName inputType = valueAttribute.GetTypeName();
             const QString inputTypeText = QString::fromStdString(inputType.GetAsToken().GetString());
             if (inputType.IsArray()) {
                 warnings += tr("%1: %2.%3 is an array (%4), which the node does not edit.").arg(rowName).arg(shaderText).arg(inputText).arg(inputTypeText);
@@ -1484,20 +1509,22 @@ USDShaderTweak::renderScene(const SceneRenderActionArgs& args,
                                 .arg(QString::fromStdString(rowType.GetAsToken().GetString()));
                 continue;
             }
-            if (isArithmeticMode(row.mode) && !attribute.HasValue()) {
+            if (isArithmeticMode(row.mode) && !valueAttribute.HasValue()) {
                 warnings += tr("%1: %2.%3 has no value to add to or multiply.").arg(rowName).arg(shaderText).arg(inputText);
                 continue;
             }
-            const PXR_NS::SdfPath attributePath = shaderPath.AppendProperty(name);
+            const PXR_NS::SdfPath attributePath = valuePath.AppendProperty(valueAttribute.GetName());
             std::map<PXR_NS::SdfPath, std::size_t>::const_iterator known = targetIndex.find(attributePath);
             std::size_t index;
             if (known == targetIndex.end()) {
                 Target target;
-                target.prim = shaderPath;
-                target.name = name;
+                target.prim = valuePath;
+                target.name = valueAttribute.GetName();
                 target.type = inputType;
-                target.uniform = (attribute.GetVariability() == PXR_NS::SdfVariabilityUniform);
-                target.upstream = attribute;
+                target.uniform = (valueAttribute.GetVariability() == PXR_NS::SdfVariabilityUniform);
+                target.upstream = valueAttribute;
+                target.shader = shaderPath;
+                target.shaderInput = name;
                 (void)PXR_NS::UsdShadeShader(prim).GetShaderId(&target.shaderId);
                 index = targets.size();
                 targets.push_back(target);
@@ -1521,10 +1548,10 @@ USDShaderTweak::renderScene(const SceneRenderActionArgs& args,
     // of its shader says how.
     for (Target& target : targets) {
         std::vector<ShaderAuthoring::ImageSetting> settings;
-        if ((target.ops.back().mode != eModeSwapImage) || !ShaderAuthoring::findImageSettings(target.shaderId.GetString(), target.name.GetString().substr(kInputsPrefix.size()), &settings)) {
+        if ((target.ops.back().mode != eModeSwapImage) || !ShaderAuthoring::findImageSettings(target.shaderId.GetString(), target.shaderInput.GetString().substr(kInputsPrefix.size()), &settings)) {
             continue;
         }
-        const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(target.prim);
+        const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(target.shader);
         for (const ShaderAuthoring::ImageSetting& setting : settings) {
             if (!PXR_NS::SdfPath::IsValidNamespacedIdentifier(kInputsPrefix + setting.input)) {
                 continue;
@@ -1537,7 +1564,7 @@ USDShaderTweak::renderScene(const SceneRenderActionArgs& args,
             authored.value = convertSetting(setting.value, authored.type.GetType());
             if (authored.value.IsEmpty()) {
                 warnings += tr("%1.%2 is a %3 input, which cannot be set to read the swapped image as it is.")
-                                .arg(QString::fromStdString(target.prim.GetString()))
+                                .arg(QString::fromStdString(target.shader.GetString()))
                                 .arg(QString::fromStdString(authored.name.GetString()))
                                 .arg(QString::fromStdString(authored.type.GetAsToken().GetString()));
                 continue;
@@ -1586,6 +1613,7 @@ USDShaderTweak::renderScene(const SceneRenderActionArgs& args,
         anyAnimated = anyAnimated || animated[i];
         facts.appendString(target.prim.GetString());
         facts.appendString(target.name.GetString());
+        facts.appendString(target.shader.GetString());
         facts.appendU64(target.ops.size());
         for (const Op& op : target.ops) {
             facts.appendU64((U64)op.rowId);
@@ -1618,14 +1646,14 @@ USDShaderTweak::renderScene(const SceneRenderActionArgs& args,
         // Before the rows' values, so that a row on a setting input wins over the setting.
         for (const Target& target : targets) {
             for (const Setting& setting : target.settings) {
-                const PXR_NS::UsdPrim prim = layerStage->OverridePrim(target.prim);
+                const PXR_NS::UsdPrim prim = layerStage->OverridePrim(target.shader);
                 const PXR_NS::UsdAttribute attribute = prim ? prim.CreateAttribute(setting.name, setting.type, false,
                                                                                    setting.uniform ? PXR_NS::SdfVariabilityUniform : PXR_NS::SdfVariabilityVarying)
                                                             : PXR_NS::UsdAttribute();
                 if (!attribute || !attribute.Set(setting.value)) {
                     *error = tr("USD could not author %1 on %2.")
                                  .arg(QString::fromStdString(setting.name.GetString()))
-                                 .arg(QString::fromStdString(target.prim.GetString()))
+                                 .arg(QString::fromStdString(target.shader.GetString()))
                                  .toStdString();
 
                     return false;

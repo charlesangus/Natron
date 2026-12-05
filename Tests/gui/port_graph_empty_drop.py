@@ -1,4 +1,4 @@
-"""A GUI test of dropping a pipe on empty space inside a USD Material Builder. A Shift-drop of a
+"""A GUI test of dropping a pipe on empty space inside a USDMaterialBuilder. A Shift-drop of a
 Cycles closure output opens the Tab menu filtered to the Cycles nodes that take a closure; the node
 chosen lands at the drop point wired to its first compatible port, and one undo removes it and the
 connection. A plain drop of a lifted connection on empty space disconnects it. It is driven by

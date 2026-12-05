@@ -95,6 +95,87 @@
         "tangent_space_normal_texture": {}
       }
     },
+    "ProjectCameraMap_v2": {
+      "image_inputs": {
+        "texture": {
+          "gamma": "off"
+        }
+      }
+    },
+    "ProjectCameraNormalMap": {
+      "image_inputs": {
+        "texture": {}
+      }
+    },
+    "ProjectPlanarNormalMap": {
+      "image_inputs": {
+        "texture": {}
+      }
+    },
+    "ProjectTriplanarMap": {
+      "image_inputs": {
+        "positive_x_texture": {
+          "gamma": "off"
+        },
+        "positive_y_texture": {
+          "gamma": "off"
+        },
+        "positive_z_texture": {
+          "gamma": "off"
+        },
+        "negative_x_texture": {
+          "gamma": "off"
+        },
+        "negative_y_texture": {
+          "gamma": "off"
+        },
+        "negative_z_texture": {
+          "gamma": "off"
+        }
+      }
+    },
+    "ProjectTriplanarMap_v2": {
+      "image_inputs": {
+        "positive_x_texture": {
+          "gamma": "off"
+        },
+        "positive_y_texture": {
+          "gamma": "off"
+        },
+        "positive_z_texture": {
+          "gamma": "off"
+        },
+        "negative_x_texture": {
+          "gamma": "off"
+        },
+        "negative_y_texture": {
+          "gamma": "off"
+        },
+        "negative_z_texture": {
+          "gamma": "off"
+        }
+      }
+    },
+    "ProjectTriplanarNormalMap": {
+      "image_inputs": {
+        "positive_x_texture": {},
+        "positive_y_texture": {},
+        "positive_z_texture": {},
+        "negative_x_texture": {},
+        "negative_y_texture": {},
+        "negative_z_texture": {}
+      }
+    },
+    "ProjectTriplanarNormalMap_v2": {
+      "image_inputs": {
+        "positive_x_texture": {},
+        "positive_y_texture": {},
+        "positive_z_texture": {},
+        "negative_x_texture": {},
+        "negative_y_texture": {},
+        "negative_z_texture": {}
+      }
+    },
     "UsdUVTexture": {
       "image_inputs": {
         "file": {

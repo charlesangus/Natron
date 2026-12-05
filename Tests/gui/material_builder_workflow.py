@@ -1,4 +1,4 @@
-"""A GUI test of the USD Material Builder workflow from end to end. It is driven by
+"""A GUI test of the USDMaterialBuilder workflow from end to end. It is driven by
 Tests/gui/run-gui-test.sh (1920x1080), not ctest.
 
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh):

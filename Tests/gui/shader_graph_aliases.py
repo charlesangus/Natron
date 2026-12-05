@@ -1,4 +1,4 @@
-"""A GUI test of the type-name search aliases of the shader tab menu: inside a USD Material Builder,
+"""A GUI test of the type-name search aliases of the shader tab menu: inside a USDMaterialBuilder,
 typing "float", "color", "vector" and their synonyms offers each target's constant nodes for the
 type, and the rows still show the node's own name. The aliases come from the shader layout tables,
 so the expectations are read from them. It is driven by Tests/gui/run-gui-test.sh (1920x1080), not

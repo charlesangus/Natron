@@ -15,7 +15,7 @@ Generated from the MoonRay shader manifest by `tools/shaders/audit_shader_nodes.
 | Label | Script name | Type | Default | Port | Description |
 | --- | --- | --- | --- | --- | --- |
 | Use Reference Space | `use_reference_space` | Bool | off | knob only | Use reference space position (ref_P) and normals (ref_N) |
-| Texture | `texture` | String |  | knob only | Filename that points to a texture .exr or .tx file (must be mip-mapped and tiled with maketx). |
+| Texture | `texture` | String |  | can take an image | Filename that points to a texture .exr or .tx file (must be mip-mapped and tiled with maketx). |
 | Wrap Around | `wrap_around` | Bool | on | knob only | Controls whether to repeat (true) or clamp (false) the texture |
 | Normal Encoding | `normal_encoding` | Int | [0,1] | knob only | Most normal maps are encoded [0,1].   Only certain rare floating point normal maps are encoded [-1,1] Options: [0,1], [-1,1]. |
 | Projection Mode | `projection_mode` | Int | projector | knob only | Source parameters to use for projection transform Options: projector, projection_matrix, TRS. |

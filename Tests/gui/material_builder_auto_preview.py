@@ -1,4 +1,4 @@
-"""Storm draws a USD Material Builder's automatic preview: the translated colour and plate of a
+"""Storm draws a USDMaterialBuilder's automatic preview: the translated colour and plate of a
 Cycles look and of a MoonRay look, neither with a Preview Surface wired. Driven by
 Tests/gui/run-gui-test.sh (1920x1080), not ctest.
 

@@ -318,24 +318,6 @@ knobComponent(const KnobIPtr& knob,
     return 0.;
 }
 
-// The knob attribute's preview value comes from when upstream feeds it: the value of a Parameter,
-// which the renderers read through the material's input, else valueKnob().
-KnobIPtr
-upstreamValueKnob(const NodePtr& upstream,
-                  const NetworkNode& network,
-                  const std::string& attribute)
-{
-    const EffectInstancePtr effect = upstream ? upstream->getEffectInstance() : EffectInstancePtr();
-    const ShaderParameter* parameter = dynamic_cast<const ShaderParameter*>(effect.get());
-    // A Parameter the material does not connect leaves the shader its own value there too.
-    if (!parameter || !ShaderAuthoring::parameterFeeds(upstream, network, attribute)) {
-        return valueKnob(network, attribute);
-    }
-    const KnobIPtr control = parameter->getBuilderControl();
-
-    return control ? control : parameter->getValueKnob();
-}
-
 bool
 isNumeric(const KnobIPtr& knob)
 {
@@ -461,6 +443,32 @@ public:
     }
 
 private:
+    // The knob attribute's preview value comes from when upstream feeds it: the value of a Parameter,
+    // which the renderers read through the material's input, else valueKnob().
+    KnobIPtr upstreamValueKnob(const NodePtr& upstream,
+                               const NetworkNode& network,
+                               const std::string& attribute)
+    {
+        const EffectInstancePtr effect = upstream ? upstream->getEffectInstance() : EffectInstancePtr();
+        const ShaderParameter* parameter = dynamic_cast<const ShaderParameter*>(effect.get());
+        if (!parameter) {
+            return valueKnob(network, attribute);
+        }
+        // parameterFeed() walks every input the Parameter is wired to, so it runs once per Parameter
+        // for the whole preview rather than once per rule.
+        std::map<const Node*, ShaderAuthoring::ParameterFeed>::const_iterator feed = _feeds.find(upstream.get());
+        if (feed == _feeds.end()) {
+            feed = _feeds.insert(std::make_pair(upstream.get(), ShaderAuthoring::parameterFeed(upstream))).first;
+        }
+        // A Parameter the material does not connect leaves the shader its own value there too.
+        if (!ShaderAuthoring::parameterFeeds(upstream, feed->second, network, attribute)) {
+            return valueKnob(network, attribute);
+        }
+        const KnobIPtr control = parameter->getBuilderControl();
+
+        return control ? control : parameter->getValueKnob();
+    }
+
     bool authorConstant(const InputRule& rule,
                         std::string* errorMessage)
     {
@@ -710,6 +718,7 @@ private:
     // By texture node and, for a scaled texture, the input scaling it.
     std::map<std::pair<const Node*, std::string>, PXR_NS::UsdShadeShader> _textureShaders;
     std::set<std::string> _textureNames;
+    std::map<const Node*, ShaderAuthoring::ParameterFeed> _feeds;
     ShaderAuthoring::InputTextures _ownRecorded;
     // The textures recorded in _edit, by the Input bringing each in.
     ShaderAuthoring::InputTextures& _recorded;

@@ -6,7 +6,7 @@ Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
         NATRON_GUI_TEST_OUT=build/m516-gui/group-look GUI_TEST_TIMEOUT=300 \
         Tests/gui/run-gui-test.sh Tests/gui/port_graph_group_look.py <AppImage or build/fast/App/Natron>'
 
-A Principled BSDF in a USD Material Builder shows ports in several groups: Base, Sheen and
+A Principled BSDF in a USDMaterialBuilder shows ports in several groups: Base, Sheen and
 Specular open, Coat and Emission collapsed. One texture feeds base_color in the open Base group,
 another emission_color in the collapsed Emission group. The script checks that the pipes land on
 the port and on the collapsed row, then saves port_graph_group_look.png cropped to the node and

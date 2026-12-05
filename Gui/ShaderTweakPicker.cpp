@@ -167,11 +167,24 @@ addInputs(QTreeWidgetItem* parent,
     for (const PXR_NS::UsdShadeInput& input : inputs) {
         const QString name = QString::fromStdString(input.GetBaseName().GetString());
         const QString type = QString::fromStdString(input.GetTypeName().GetAsToken().GetString());
-        const bool connected = PXR_NS::UsdShadeConnectableAPI::HasConnectedSource(input);
+        PXR_NS::UsdShadeConnectableAPI source;
+        PXR_NS::TfToken sourceName;
+        PXR_NS::UsdShadeAttributeType sourceType;
+        PXR_NS::UsdShadeInput valueInput = input;
+        QString interfaceName;
+        bool connected = input.GetConnectedSource(&source, &sourceName, &sourceType);
+        if (connected && !shader.isEmpty() && (sourceType == PXR_NS::UsdShadeAttributeType::Input) && (QString::fromStdString(source.GetPath().GetString()) == material)) {
+            const PXR_NS::UsdShadeInput interfaceInput = source.GetInput(sourceName);
+            if (interfaceInput && !PXR_NS::UsdShadeConnectableAPI::HasConnectedSource(interfaceInput)) {
+                valueInput = interfaceInput;
+                interfaceName = QString::fromStdString(interfaceInput.GetFullName().GetString());
+                connected = false;
+            }
+        }
         QVariantList numbers;
         QString text;
         PXR_NS::VtValue value;
-        if (input.Get(&value, time)) {
+        if (valueInput.Get(&value, time)) {
             describeValue(value, &numbers, &text);
         }
         QTreeWidgetItem* item = new QTreeWidgetItem(parent);
@@ -188,6 +201,8 @@ addInputs(QTreeWidgetItem* parent,
         item->setData(eColumnName, eItemRoleImageFile, USDShaderTweak::acceptsImageSwap(shaderId, type.toStdString(), name.toStdString()));
         if (connected) {
             item->setToolTip(eColumnName, ShaderTweakPicker::tr("Connected to another shader's output, which overrides its value."));
+        } else if (!interfaceName.isEmpty()) {
+            item->setToolTip(eColumnName, ShaderTweakPicker::tr("Reads the material's interface input %1, which a row on this input edits.").arg(interfaceName));
         }
         ++*count;
     }

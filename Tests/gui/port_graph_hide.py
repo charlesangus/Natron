@@ -1,4 +1,4 @@
-"""A GUI test of hiding and showing single ports of a shader node inside a USD Material Builder. It
+"""A GUI test of hiding and showing single ports of a shader node inside a USDMaterialBuilder. It
 is driven by Tests/gui/run-gui-test.sh (1920x1080), not ctest.
 
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh):

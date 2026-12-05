@@ -212,8 +212,10 @@ that is not an image input of its layout table.
 ## Node docs and the coverage audit
 
 `tools/shaders/audit_shader_nodes.py --docs` writes one page per shader under
-`Engine/Nodes/Scene/docs/shaders/<renderer>/<id>.md`: its outputs, and per page every attribute
-with its label, script name, type, default and whether it is a knob, a port or both.
+`Engine/Nodes/Scene/docs/shaders/<renderer>/<PluginID>.md`: its outputs, and per page every
+attribute with its label, script name, type, default and whether it is a knob, a port or both.
+The build bundles every page as `:/Docs/Nodes/<PluginID>.md`, so it reaches the shader node's
+Help page.
 `--check-docs` (ctest `ShaderDocsPython`) fails when a committed page differs from the manifests;
 regenerate the pages whenever a manifest or layout table changes.
 

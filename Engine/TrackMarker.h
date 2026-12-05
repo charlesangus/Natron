@@ -115,6 +115,11 @@ public:
     
     virtual ~TrackMarker();
 
+    virtual std::weak_ptr<KnobHolder> getLifetimeReference() OVERRIDE FINAL
+    {
+        return weak_from_this();
+    }
+
     void clone(const TrackMarker& other);
 
     /**

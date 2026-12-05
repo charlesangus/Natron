@@ -101,9 +101,7 @@ listens(const KnobIPtr& driver,
 bool
 holderIsLive(const KnobIPtr& knob)
 {
-    KnobHolder* holder = 0;
-
-    return !knob->getHolder() || (EffectInstance::lockHolder(*knob, &holder) != nullptr);
+    return !knob->getHolder() || (knob->lockHolderLifetime() != nullptr);
 }
 
 std::string
@@ -158,6 +156,64 @@ TEST_F(ProjectResetListenersTest, ResetFreesAReaderWhoseKnobLivesOn)
     g = ReaderOverDriver();
     getApp()->getProject()->reset(false, true);
     EXPECT_TRUE(holderIsLive(detached));
+}
+
+// A render thread reading the driver's knob through the reader's expression pins the driver while the
+// driver's node is deleted.
+TEST_F(ProjectResetListenersTest, LifetimeReferenceKeepsDeletedDriverAlive)
+{
+    ReaderOverDriver g;
+    ASSERT_TRUE(build(getApp(), &g));
+    ASSERT_NO_THROW(g.readerWhite->setExpression(0, readExpression(g.driver, kGradeParamWhite), false, true));
+    ASSERT_TRUE(listens(g.driverWhite, g.readerWhite, 0));
+
+    const EffectInstanceWPtr w = g.driver->getEffectInstance();
+    KnobHolderPtr pin = g.driverWhite->lockHolderLifetime();
+    ASSERT_TRUE(pin != nullptr);
+    EXPECT_TRUE(pin.get() == static_cast<KnobHolder*>(w.lock().get()));
+
+    g.driver->destroyNode(true, false);
+    g.driver.reset();
+    EXPECT_FALSE(w.expired());
+
+    pin.reset();
+    EXPECT_TRUE(w.expired());
+    EXPECT_TRUE(g.driverWhite->lockHolderLifetime() == nullptr);
+    EXPECT_TRUE(holderIsLive(g.driverWhite));
+
+    std::string error;
+    EXPECT_FALSE(g.readerWhite->isExpressionValid(0, &error));
+    const KnobColorPtr readerWhite = std::dynamic_pointer_cast<KnobColor>(g.readerWhite);
+    ASSERT_TRUE(readerWhite != nullptr);
+    EXPECT_DOUBLE_EQ(readerWhite->getDefaultValue(0), readerWhite->getValue(0));
+}
+
+TEST_F(ProjectResetListenersTest, DeletedDriverIsGoneWithoutALifetimeReference)
+{
+    ReaderOverDriver g;
+    ASSERT_TRUE(build(getApp(), &g));
+    ASSERT_NO_THROW(g.readerWhite->setExpression(0, readExpression(g.driver, kGradeParamWhite), false, true));
+
+    const EffectInstanceWPtr w = g.driver->getEffectInstance();
+    g.driver->destroyNode(true, false);
+    g.driver.reset();
+    EXPECT_TRUE(w.expired());
+    EXPECT_TRUE(g.driverWhite->lockHolderLifetime() == nullptr);
+}
+
+// The project lives as long as its app: its knobs give their holder without a reference.
+TEST_F(ProjectResetListenersTest, ProjectKnobHolderIsNotPinned)
+{
+    const ProjectPtr project = getApp()->getProject();
+    const KnobsVec& knobs = project->getKnobs();
+    ASSERT_FALSE(knobs.empty());
+    const KnobHelper* helper = dynamic_cast<const KnobHelper*>(knobs.front().get());
+    ASSERT_TRUE(helper != nullptr);
+
+    KnobHolderPtr pin;
+    EXPECT_TRUE(helper->pinHolder(&pin) == static_cast<KnobHolder*>(project.get()));
+    EXPECT_TRUE(pin == nullptr);
+    EXPECT_TRUE(helper->lockHolderLifetime() == nullptr);
 }
 
 TEST_F(ProjectResetListenersTest, DeletedKnobLeavesItsMasters)

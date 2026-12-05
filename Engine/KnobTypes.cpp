@@ -512,11 +512,10 @@ KnobDouble::denormalize(const int dimension,
                         const double time,
                         const double value) const
 {
-    EffectInstance* effect = dynamic_cast<EffectInstance*>( getHolder() );
+    KnobHolderPtr pin;
+    EffectInstance* effect = dynamic_cast<EffectInstance*>(pinHolder(&pin));
 
-    assert(effect);
     if (!effect) {
-        // coverity[dead_error_line]
         return value;
     }
     RectD rod;
@@ -537,11 +536,10 @@ KnobDouble::normalize(const int dimension,
                       const double time,
                       const double value) const
 {
-    EffectInstance* effect = dynamic_cast<EffectInstance*>( getHolder() );
+    KnobHolderPtr pin;
+    EffectInstance* effect = dynamic_cast<EffectInstance*>(pinHolder(&pin));
 
-    assert(effect);
     if (!effect) {
-        // coverity[dead_error_line]
         return value;
     }
     RectD rod;

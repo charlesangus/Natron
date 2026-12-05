@@ -346,6 +346,11 @@ public:
      **/
     static EffectInstancePtr lockHolder(const KnobI& knob, KnobHolder** holder);
 
+    virtual std::weak_ptr<KnobHolder> getLifetimeReference() OVERRIDE FINAL
+    {
+        return weak_from_this();
+    }
+
     virtual bool canHandleEvaluateOnChangeInOtherThread() const OVERRIDE
     {
         return true;

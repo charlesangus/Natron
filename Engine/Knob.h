@@ -999,6 +999,13 @@ public:
     virtual void setHolder(KnobHolder* holder) = 0;
 
     /**
+     * @brief The holder, kept alive for as long as the returned pointer is held. Null when the knob has
+     * no holder, when it is being destroyed, or when it is not owned through a shared pointer (the
+     * project, the settings and panels live as long as their app).
+     **/
+    virtual KnobHolderPtr lockHolderLifetime() const = 0;
+
+    /**
      * @brief Get the knob dimension. MT-safe as it is static and never changes.
      **/
     virtual int getDimension() const = 0;
@@ -2133,6 +2140,13 @@ public:
     virtual const std::string& getIconLabel(bool checked = false) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual KnobHolder* getHolder() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void setHolder(KnobHolder* holder) OVERRIDE FINAL;
+    virtual KnobHolderPtr lockHolderLifetime() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The holder, null when it is gone. pin keeps it alive while held; it stays null for a
+     * holder that lives as long as its app, which is then returned as is.
+     **/
+    KnobHolder* pinHolder(KnobHolderPtr* pin) const WARN_UNUSED_RETURN;
     virtual int getDimension() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void setAddNewLine(bool newLine) OVERRIDE FINAL;
     virtual void setAddSeparator(bool addSep) OVERRIDE FINAL;
@@ -3489,6 +3503,21 @@ protected:
     void detachKnobs();
 
 public:
+    /**
+     * @brief The reference knobs pin this holder through. Empty for a holder not owned by a shared
+     * pointer, or not yet owned by one.
+     **/
+    virtual std::weak_ptr<KnobHolder> getLifetimeReference()
+    {
+        return std::weak_ptr<KnobHolder>();
+    }
+
+    /**
+     * @brief Gives the knobs created before a shared pointer owned this holder the reference to pin it
+     * through. Must run before another thread can reach them.
+     **/
+    void adoptKnobLifetimes();
+
     void setPanelPointer(DockablePanelI* gui);
 
     void discardPanelPointer();

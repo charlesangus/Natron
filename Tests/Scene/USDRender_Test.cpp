@@ -3795,9 +3795,9 @@ TEST_F(USDRenderRefineTest, AViewerRequestTakesPartialPassesUntilTheFinalSamples
     NodePtr node = createCyclesRender(tmp);
     ASSERT_TRUE(bool(node));
     USDRender* render = renderOf(node);
-    ASSERT_TRUE(render);
+    ASSERT_TRUE(render != nullptr);
     KnobBool* progressive = dynamic_cast<KnobBool*>(node->getKnobByName(kUSDRenderParamProgressive).get());
-    ASSERT_TRUE(progressive);
+    ASSERT_TRUE(progressive != nullptr);
     EXPECT_TRUE(progressive->getValue());
 
     AbortableRenderInfoPtr info = renderForViewer(node);
@@ -3833,7 +3833,7 @@ TEST_F(USDRenderRefineTest, WithProgressiveOffAViewerRequestTakesTheFinalSamples
     NodePtr node = createCyclesRender(tmp);
     ASSERT_TRUE(bool(node));
     KnobBool* progressive = dynamic_cast<KnobBool*>(node->getKnobByName(kUSDRenderParamProgressive).get());
-    ASSERT_TRUE(progressive);
+    ASSERT_TRUE(progressive != nullptr);
     const U64 hash = node->getHashValue();
     progressive->setValue(false);
     EXPECT_EQ(hash, node->getHashValue());
@@ -3853,7 +3853,7 @@ TEST_F(USDRenderRefineTest, AnEngineLostTwiceRendersTheFinalSamplesWithAWarning)
     NodePtr node = createCyclesRender(tmp);
     ASSERT_TRUE(bool(node));
     USDRender* render = renderOf(node);
-    ASSERT_TRUE(render);
+    ASSERT_TRUE(render != nullptr);
 
     AbortableRenderInfoPtr info = renderForViewer(node);
     ASSERT_TRUE(bool(info));
@@ -3879,7 +3879,7 @@ TEST_F(USDRenderRefineTest, AnEngineLostTwiceRendersTheFinalSamplesWithAWarning)
 
     // A new hash clears it.
     KnobBool* headlight = dynamic_cast<KnobBool*>(node->getKnobByName(kUSDRenderParamHeadlight).get());
-    ASSERT_TRUE(headlight);
+    ASSERT_TRUE(headlight != nullptr);
     headlight->setValue(!headlight->getValue());
     info = renderForViewer(node);
     ASSERT_TRUE(bool(info));

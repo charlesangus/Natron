@@ -2913,7 +2913,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
             *error = "The " + entry.rendererName + " render was cancelled.";
             // A viewer cancels the frame it refines at every pan or zoom: neither delegate can stop, so the engine
             // goes on drawing that frame, and the next request for it continues from there.
-            if (tracerRefines && continuing && !remade && !cancel->exportCut()) {
+            if (tracerRefines && continuing && !remade && !(cancel && cancel->exportCut())) {
                 entry.rendered = true;
 
                 return nullptr;
@@ -5406,6 +5406,7 @@ struct ProgressiveRender::Implementation {
             return false;
         }
         const int cap = targetSamplesOf(made.get(), moonRay);
+        const TfToken key = moonRay ? TfToken(MoonRaySettings::samplesKey()) : samplesSettingKey(made->GetRendererSettingsList());
         // Before the first render, which populates the render index, so seeding sends nothing.
         const SceneDrawFilter::WeakPtr filter = filterId.empty() ? SceneDrawFilter::WeakPtr() : SceneDrawFilter::find(filterId);
         if (SceneDrawFilter* f = get_pointer(filter)) {

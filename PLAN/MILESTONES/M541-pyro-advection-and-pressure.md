@@ -41,7 +41,7 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
   - approach: Build coarse levels by halving tile coordinates of the active set; cell types fluid / vacuum / solid from activation and the solid-fraction field; red-black Gauss-Seidel smoother, full-weighting restriction, trilinear prolongation; V-cycle as a CG preconditioner, or alone in single-V-cycle mode; goal divergence on the right-hand side; tolerance and max iterations.
   - verify: `PyroPressure_Test`: a known Poisson problem converges to tolerance; projection leaves max |divergence| below tolerance in fluid cells; a solid box with velocity v gives zero relative normal flux on its faces; vacuum cells end at pressure 0.
   - size: L
-- [ ] M541.P2.T2 — The same pressure solve on the GPU
+- [x] M541.P2.T2 — The same pressure solve on the GPU
   - files: `Engine/Geo/Pyro/PyroPressureGpu.{h,cpp}`, `Engine/Gpu/Kernels/pyro_pressure.slang`, `Engine/Gpu/Kernels/pyro_pressure.cmake`, `Tests/Gpu/PyroPressureGpu_Test.cpp`
   - approach: Mirror P2.T1's hierarchy as device buffers built from the CPU-built level tables; smoother, residual, restriction, prolongation and the CG dot products (reduction kernels) in Slang; record through `GpuRecordContext`.
   - verify: `PyroPressureGpu_Test` on lavapipe: the problems from P2.T1 converge, and the projected velocity matches the CPU within 1e-4 relative.
@@ -49,7 +49,7 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 
 ## Phase 541.3: Projection extras
 
-- [ ] M541.P3.T1 — Advection-reflection, viscosity and hourglass filtering
+- [x] M541.P3.T1 — Advection-reflection, viscosity and hourglass filtering
   - files: `Engine/Geo/Pyro/PyroProject.{h,cpp}`, `Engine/Gpu/Kernels/pyro_project.slang`, `Engine/Gpu/Kernels/pyro_project.cmake`, `Tests/Native/PyroProject_Test.cpp`, `Tests/Gpu/PyroProjectGpu_Test.cpp`
   - approach: A step function composing advect and project in Disabled, Single-Project (carry the removed component to the next step, scaled by reflection amount) and Double-Project orders; implicit viscosity solved with the P2 multigrid on each velocity component; hourglass filtering on the staggered velocity, scaled by absolute or relative divergence.
   - verify: CPU test: a vortex ring keeps more kinetic energy over 100 steps with Single-Project than Disabled, and the result stays bounded with reflection amount 1; viscosity damps a shear layer at the analytic rate within 10 %; GPU matches CPU within 1e-4 relative after 5 steps.
@@ -61,3 +61,4 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 
 - 2026-12-05 — Freshness check at claim: M540 - Sparse Tile Field Core merged as planned (8ac6abd4b5); no scope change. Velocity components sit on each voxel's lower face, so the +x/+y/+z face of the last active cell lives in an inactive velocity tile. The pressure projection writes that face (a fluid cell next to vacuum), so P2.T1 grows the velocity tile set to cover it rather than dropping the face; advection reads it through the same tiles. P1.T1 and P2.T1 touch disjoint files and run side by side; P1.T1 adds the `Engine/Geo/Pyro` CMake block with the same text as M546 - PyroSource And Rasterize so the two merge cleanly.
 - 2026-12-05 — P1.T1 and P2.T1 done at dc5696720f; gate g1 green (run 47496381570, 9/9 incl. PyroAdvectGpu on lavapipe). Trace Method is the reference's five options: Forward Euler, Average of Two, Explicit Midpoint, Runge-Kutta 3, Runge-Kutta 4 (default Explicit Midpoint). The velocity tile set now also holds the upper faces of the last active cells (`velocityCoreTiles()` gives the old set); a face tile that becomes a core tile on resize starts from the background velocity.
+- 2026-12-05 — All tasks done at 3402451854; full gate g3 green (run 47502082157, 1255/1255; PyroAdvectGpu 63 s, PyroProjectGpu 19 s, PyroProject 11 s on lavapipe/runner). Advection-reflection advects the reflected velocity through the projected one (new carrier-velocity advection entry point, CPU and GPU). GPU viscosity solves on device buffers with per-axis hierarchies cached until the topology changes. Relative Divergence is divergence relative to speed (reference meaning). GPU parity compares velocity relative to the larger of the output and input peaks, since a closed domain projects to near zero.

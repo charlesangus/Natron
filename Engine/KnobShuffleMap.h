@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -138,6 +139,80 @@ struct ShuffleMapRow {
 };
 
 /**
+ * @brief The in1, in2, out1, out2 and mapping knobs of a node holding a KnobShuffleMap, and the
+ * slot, output and source resolution the knob, its matrix interface and the node's render all
+ * read, so that every Shuffle kind resolves them the same way.
+ **/
+class ShuffleMapHolder {
+public:
+    virtual ~ShuffleMapHolder()
+    {
+    }
+
+    /**
+     * @brief The layer ID slot (1 or 2) reads, empty for None.
+     **/
+    std::string getSlotLayer(int slot) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The layer ID output slot (1 or 2) writes, empty for None. out2 resolves to None
+     * when it names the same layer as out1, or when both are colour views sharing a channel bit
+     * (rgba and alpha overlap; rgb and alpha do not, and merge into the one colour plane).
+     **/
+    std::string getOutputLayer(int slot) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The source outSlot's channel outIndex actually renders from. A mapping row is
+     * returned as stored. Without one the source is implicit: 0 when slot K (K = outSlot) is
+     * None. When outK and slot K are both colour views, it is the slot's channel on the same
+     * colour bit (alpha's A reads rgba's A, xy's X reads rgba's R), or 0 when the slot's view
+     * does not cover that bit. Otherwise it is inK.i (i = outIndex), even when slot K's layer
+     * lacks that channel, so that the render fails on it instead of silently writing 0.
+     **/
+    ShuffleSource getEffectiveSource(int outSlot, int outIndex, double time, ViewIdx view) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief When outLayer and slotLayer are both colour views, sets *src to slot outSlot's
+     * channel on the colour bit outIndex occupies in outLayer, or 0 when slotLayer lacks that
+     * bit, and returns true. False, leaving *src untouched, otherwise.
+     **/
+    static bool colorViewSource(const std::string& outLayer,
+                                const std::string& slotLayer,
+                                int outSlot,
+                                int outIndex,
+                                ShuffleSource* src) WARN_UNUSED_RETURN;
+
+protected:
+    static void configureLayerSelect(const KnobLayerSelectPtr& knob,
+                                     const std::string& name,
+                                     bool allowNone,
+                                     bool defaultNone);
+
+    bool isSlotOrOutputKnob(const KnobI* k) const WARN_UNUSED_RETURN;
+
+    bool isMappingKnob(const KnobI* k) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The node-graph sub-label text (unparenthesized): for each output, the slot layers
+     * some of its channels read, an arrow and the output layer. An output fed only by the slot
+     * of its own layer, or by no slot at all, is left out. Node wraps and displays it, turning
+     * "\n" into a line break.
+     **/
+    std::string buildShuffleSubLabel(double time, ViewIdx view) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The number of channels output layer layerID has at (time, view), -1 when unknown.
+     **/
+    virtual int outputChannelCount(const std::string& layerID, double time, ViewIdx view) const WARN_UNUSED_RETURN = 0;
+
+    KnobLayerSelectWPtr _in1;
+    KnobLayerSelectWPtr _in2;
+    KnobLayerSelectWPtr _out1;
+    KnobLayerSelectWPtr _out2;
+    std::weak_ptr<KnobShuffleMap> _mapping;
+};
+
+/**
  * @brief A table mapping Shuffle output channels to their sources.
  *
  * Rows are persisted as one KnobTable string with the columns Out/Src, e.g.
@@ -219,11 +294,10 @@ public:
 
     /**
      * @brief (outSlot, outIndex)'s implicit source absent any stored row: defaultSource()
-     * ordinarily, but when this knob's holder is a Shuffle node whose outSlot output and
-     * slot are both colour views (rgba, rgb, alpha, xy), the slot's channel on the colour
-     * bit outIndex occupies in the output view instead -- the same bit wiring
-     * Shuffle::getEffectiveSource() falls back to when there is no explicit row, so the two
-     * always agree on which value is redundant. setSource() uses this, not defaultSource(),
+     * ordinarily, but when this knob's holder is a ShuffleMapHolder whose outSlot output and
+     * slot are both colour views (rgba, rgb, alpha, xy), ShuffleMapHolder::colorViewSource() --
+     * the same bit wiring ShuffleMapHolder::getEffectiveSource() falls back to when there is no
+     * explicit row, so the two always agree on which value is redundant. setSource() uses this, not defaultSource(),
      * to decide whether a row is worth storing.
      **/
     ShuffleSource implicitDefault(int outSlot, int outIndex) const WARN_UNUSED_RETURN;

@@ -28,35 +28,86 @@
 
 #include "Global/Macros.h"
 
+#include <array>
+#include <functional>
+#include <map>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include <QString>
+
+#include "Engine/Geo/GeoVDBDisplayMesh.h"
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
+#include "Engine/ViewerMarkers.h"
 #include "Gui/SceneStageEditor.h"
 
 class QPainter;
 
 NATRON_NAMESPACE_ENTER
 
+// A group of the shown detail drawn in its own colour: points as markers, edges and primitives as lines.
+struct GeoHighlightGroup {
+    GeoComponentEnum type = eGeoComponentPoints;
+    std::string name;
+    std::array<float, 3> colour = { 1.f, 0.4f, 0.1f };
+
+    bool operator==(const GeoHighlightGroup&) const = default;
+};
+
 struct GeoDisplayOptions {
-    bool pointMarkers = false;
-    bool pointNumbers = false;
-    bool primitiveNumbers = false;
-    bool normals = false;
-    // The length, in scene units, a normal of length 1 is drawn at.
-    double normalScale = 0.1;
-    // A point group, else a primitive group, of that name is highlighted. Empty for none.
-    std::string highlightGroup;
+    ViewerMarkerOptions markers;
+    std::vector<GeoHighlightGroup> highlightGroups;
+    // How far the isosurface an SDF is shown as merges polygons on flat parts, 0 to 1.
+    double sdfAdaptivity = kGeoVDBDisplayAdaptivity;
 
     bool operator==(const GeoDisplayOptions&) const = default;
 };
 
+// What a paint of the labels drew, for scripts to check.
+struct GeoLabelPaint {
+    struct Label {
+        std::string kind;
+        QString text;
+        double x = 0.;
+        double y = 0.;
+    };
+
+    int painted = 0;
+    // How many labels of each kind were painted.
+    std::map<std::string, int> kinds;
+    // The tallest label's line height, in logical pixels.
+    int height = 0;
+    // Filled only when set beforehand, as the labels of a dense view are many.
+    bool keepLabels = false;
+    std::vector<Label> labels;
+};
+
+// A guide prim of the display layer as last authored.
+struct GeoGuideSummary {
+    int count = 0;
+    float width = 0.f;
+    // Bumped each time the guide's points are authored again, and not when its width alone changes.
+    U64 version = 0;
+};
+
 /**
- * @brief What a 3D view shows of the geometry it views besides the geometry: point markers,
- * normals, a highlighted group and the bounds of packed USD primitives, as guide-purpose prims of
- * a layer of its own stacked over the payload, and point and primitive numbers painted over the
- * frame.
+ * @brief What a 3D view shows of the geometry it views besides the geometry: point and vertex
+ * markers, point and primitive normals, hulls, tinted back faces, a highlighted group and the
+ * bounds of packed USD primitives, as guide-purpose prims of a layer of its own stacked over the
+ * payload, and numbers, uvs and positions painted over the frame.
+ *
+ * Each element takes the marker settings of its category: Selected for the selected components,
+ * Displayed for the rest. When the two differ, a guide is split into a prim for each, so that each
+ * is drawn at its own size.
+ *
+ * In the same layer, a volume whose grids include a level set and no fog volume is shown as the
+ * zero isosurface of its level sets: an over of the volume's prim retypes it as a mesh, so it is
+ * lit, shaded and picked as the VDB primitives it was made from. The view alone shows it so; a
+ * render of the stage gets the volume. Isosurfaces are meshed off the syncing thread and cached
+ * by grid content and adaptivity; until a volume's are ready, its bounding box is drawn as a
+ * guide, over the isosurface shown before if there was one.
  *
  * The stage editing runs in the view's syncs; the options, labels and picks are for the main
  * thread.
@@ -84,17 +135,39 @@ public:
 
     bool showsGuidePurpose() const override;
 
+    std::shared_ptr<const SceneOverlayLines> overlayLines() const override;
+
     /**
-     * @brief Paints the point and primitive numbers turned on that land in view, over a widget of
-     * @p width by @p height logical pixels drawn with @p viewProjection, a row-major matrix taking
-     * a world-space row vector to clip space. At most a fixed number of labels per paint, from
-     * the parts of the geometry in view, and a bounded number of anchors looked at to find them;
-     * nothing hides a label behind geometry. Returns how many it painted.
+     * @brief Paints the labels turned on that land in view, over a widget of @p width by @p height
+     * logical pixels drawn with @p viewProjection, a row-major matrix taking a world-space row
+     * vector to clip space. At most a fixed number of labels per paint, of every kind together,
+     * from the parts of the geometry in view, and a bounded number of anchors looked at to find
+     * them; nothing hides a label behind geometry. Returns how many it painted.
+     *
+     * The view is also what markers shown near the pointer are measured in.
      **/
     int paintLabels(QPainter& painter,
                     const double viewProjection[16],
                     int width,
-                    int height) const;
+                    int height,
+                    GeoLabelPaint* paint = nullptr) const;
+
+    /**
+     * @brief The pointer's position over the view in logical pixels, or that it left the view.
+     * True if a marker shown near the pointer is on, so the view needs painting.
+     **/
+    bool setPointer(bool inside,
+                    double x,
+                    double y);
+
+    /**
+     * @brief Whether the guides shown near the pointer are owed a rebuild for the pointer or view
+     * the last paint saw, which the view's next sync makes.
+     **/
+    bool nearPointerEditOwed() const;
+
+    // The guide prims last authored, by prim name.
+    std::map<std::string, GeoGuideSummary> getGuideSummary() const;
 
     // How many syncs brought the viewed geometry's layers to a new detail in place.
     U64 getRefreshCount() const;
@@ -108,6 +181,16 @@ public:
     // Whether any geometry has been synced since the view last showed none.
     bool hasGeometry() const;
 
+    // The volumes the last sync showed as an isosurface, and those still waiting for theirs.
+    int getSdfSurfaceCount() const;
+    int getSdfPendingCount() const;
+
+    /**
+     * @brief Called on a meshing thread when an isosurface is ready, which the next editStage()
+     * authors. Clearing it waits for a call in progress.
+     **/
+    void setMeshListener(const std::function<void()>& listener);
+
     // The primitives the prim at @p primPath of the geometry last synced was made from.
     bool pickPrimitives(const std::string& primPath,
                         GeoViewerLayer::Pick* pick) const;
@@ -119,6 +202,13 @@ public:
      **/
     bool setComponentState(GeoComponentEnum mode,
                            const GeoComponentSelection& selection);
+
+    /**
+     * @brief Points a drag moves partly, as point numbers with the share of the move each takes,
+     * drawn coloured from blue for little to the selection colour for all of it; empty for none.
+     * True if that changes what the next sync authors.
+     **/
+    bool setFalloff(std::vector<std::pair<GeoIndex, float>> weights);
 
     /**
      * @brief The conversion of the geometry last synced when it is the only geometry viewed, which

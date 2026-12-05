@@ -367,6 +367,7 @@ KnobGuiValue::~KnobGuiValue()
 void
 KnobGuiValue::removeSpecificGui()
 {
+    removeExtraGui();
     // The column, when there is one, owns "container" as a child, so deleting it is enough.
     if (_imp->belowRowColumn) {
         _imp->belowRowColumn->deleteLater();
@@ -2301,9 +2302,10 @@ KnobGuiValue::refreshDimensionName(int dim)
 }
 
 KnobGuiDouble::KnobGuiDouble(KnobIPtr knob,
-                             KnobGuiContainerI *container)
+                             KnobGuiContainerI* container)
     : KnobGuiValue(knob, container)
-    , _knob( std::dynamic_pointer_cast<KnobDouble>(knob) )
+    , _knob(std::dynamic_pointer_cast<KnobDouble>(knob))
+    , _positionPickerButton(NULL)
 {
 }
 
@@ -2388,6 +2390,101 @@ KnobGuiDouble::connectKnobSignalSlots()
     QObject::connect( knob.get(), SIGNAL(incrementChanged(double,int)), this, SLOT(onIncrementChanged(double,int)) );
     QObject::connect( knob.get(), SIGNAL(decimalsChanged(int,int)), this, SLOT(onDecimalsChanged(int,int)) );
     QObject::connect(knob.get(), SIGNAL(matrixVisibleExtentChanged()), this, SLOT(onMatrixVisibleExtentChanged()));
+    if (knob->isPositionPicker()) {
+        QObject::connect(knob.get(), &KnobDouble::positionPickingEnabled, this, [this](bool enabled) {
+            onPositionPickingEnabled(enabled);
+        });
+    }
+}
+
+void
+KnobGuiDouble::addExtraWidgets(QHBoxLayout* containerLayout)
+{
+    KnobDoublePtr knob = _knob.lock();
+
+    if (!knob || !knob->isPositionPicker()) {
+        return;
+    }
+    QSize medSize(TO_DPIX(NATRON_MEDIUM_BUTTON_SIZE), TO_DPIY(NATRON_MEDIUM_BUTTON_SIZE));
+    QSize medIconSize(TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE), TO_DPIY(NATRON_MEDIUM_BUTTON_ICON_SIZE));
+    QIcon pickerIcon;
+    appPTR->getIcon(NATRON_PIXMAP_COLOR_PICKER, NATRON_MEDIUM_BUTTON_ICON_SIZE, &pickerIcon);
+
+    _positionPickerButton = new Button(pickerIcon, QString(), containerLayout->widget());
+    _positionPickerButton->setFocusPolicy(Qt::NoFocus);
+    _positionPickerButton->setCheckable(true);
+    _positionPickerButton->setFixedSize(medSize);
+    _positionPickerButton->setIconSize(medIconSize);
+    _positionPickerButton->setToolTip(NATRON_NAMESPACE::convertFromPlainText(tr("To pick on a viewer, click this and then press control + left click on any viewer.\n"
+                                                                                "To deselect the picker left click anywhere."),
+                                                                             NATRON_NAMESPACE::WhiteSpaceNormal));
+    QObject::connect(_positionPickerButton, &QAbstractButton::toggled, this, [this](bool checked) {
+        onPositionPickerToggled(checked);
+    });
+    containerLayout->addWidget(_positionPickerButton);
+}
+
+void
+KnobGuiDouble::setEnabledExtraGui(bool enabled)
+{
+    if (_positionPickerButton) {
+        _positionPickerButton->setEnabled(enabled);
+    }
+    if (!enabled) {
+        releasePositionPicker();
+    }
+}
+
+void
+KnobGuiDouble::removeExtraGui()
+{
+    releasePositionPicker();
+    _positionPickerButton = NULL;
+}
+
+void
+KnobGuiDouble::releasePositionPicker()
+{
+    if (!_positionPickerButton || !_positionPickerButton->isChecked()) {
+        return;
+    }
+    bool wasBlocked = _positionPickerButton->blockSignals(true);
+    _positionPickerButton->setChecked(false);
+    _positionPickerButton->blockSignals(wasBlocked);
+
+    KnobDoublePtr knob = _knob.lock();
+    Gui* gui = getGui();
+    if (knob && gui) {
+        gui->removePositionPicker(knob);
+    }
+}
+
+void
+KnobGuiDouble::onPositionPickerToggled(bool checked)
+{
+    KnobDoublePtr knob = _knob.lock();
+    Gui* gui = getGui();
+
+    if (!knob || !gui) {
+        return;
+    }
+    if (checked) {
+        gui->registerNewPositionPicker(knob);
+    } else {
+        gui->removePositionPicker(knob);
+    }
+}
+
+void
+KnobGuiDouble::onPositionPickingEnabled(bool enabled)
+{
+    if (!_positionPickerButton) {
+        return;
+    }
+    // Blocked so that turning the button off from the registry does not call back into it.
+    bool wasBlocked = _positionPickerButton->blockSignals(true);
+    _positionPickerButton->setChecked(enabled);
+    _positionPickerButton->blockSignals(wasBlocked);
 }
 
 void

@@ -37,17 +37,21 @@ bool
 isToolHandle(SceneTransform::ToolEnum tool,
              int handle)
 {
-    if ((handle < 0) || (handle >= SceneGizmo::kNumHandles)) {
+    if (!SceneGizmo::isHandle(handle)) {
         return false;
     }
+    const SceneGizmo::HandleKindEnum kind = SceneGizmo::getHandleKind(handle);
     switch (tool) {
     case SceneTransform::eToolTranslate:
-        return SceneGizmo::getHandleKind(handle) == SceneGizmo::eHandleKindTranslate;
+        return kind == SceneGizmo::eHandleKindTranslate;
     case SceneTransform::eToolRotate:
-        return SceneGizmo::getHandleKind(handle) == SceneGizmo::eHandleKindRotate;
+        return kind == SceneGizmo::eHandleKindRotate;
     case SceneTransform::eToolScale:
-        return SceneGizmo::getHandleKind(handle) == SceneGizmo::eHandleKindScale;
+        return kind == SceneGizmo::eHandleKindScale;
+    case SceneTransform::eToolTransform:
+        return true;
     case SceneTransform::eToolSelect:
+    case SceneTransform::eToolNodeHandle:
         break;
     }
 
@@ -118,7 +122,8 @@ computeFrame(const std::vector<UsdPrim>& prims,
              double timeCode,
              SceneTransform::SpaceEnum space,
              SceneTransform::PivotEnum pivot,
-             SceneGizmo::Frame* frame)
+             SceneGizmo::Frame* frame,
+             const GfVec3d* editedOrigin)
 {
     if (prims.empty()) {
         return false;
@@ -128,13 +133,14 @@ computeFrame(const std::vector<UsdPrim>& prims,
     const GfMatrix4d current = xforms.GetLocalToWorldTransform(prims.back());
 
     GfVec3d axes[3] = { GfVec3d(1., 0., 0.), GfVec3d(0., 1., 0.), GfVec3d(0., 0., 1.) };
-    if (space == SceneTransform::eSpaceLocal) {
-        // The current prim's axes, made orthonormal so that a sheared or scaled prim still turns
-        // and stretches about square axes; a degenerate one keeps the world's.
+    if ((space == SceneTransform::eSpaceLocal) || (space == SceneTransform::eSpaceParent)) {
+        // The current prim's axes, or its parent's, made orthonormal so that a sheared or scaled
+        // prim still turns and stretches about square axes; a degenerate one keeps the world's.
+        const GfMatrix4d basis = (space == SceneTransform::eSpaceLocal) ? current : xforms.GetParentToWorldTransform(prims.back());
         GfVec3d local[3];
         bool ok = true;
         for (int i = 0; (i < 3) && ok; ++i) {
-            local[i] = GfVec3d(current[i][0], current[i][1], current[i][2]);
+            local[i] = GfVec3d(basis[i][0], basis[i][1], basis[i][2]);
             for (int j = 0; j < i; ++j) {
                 local[i] -= GfDot(local[i], local[j]) * local[j];
             }
@@ -150,7 +156,9 @@ computeFrame(const std::vector<UsdPrim>& prims,
     }
 
     GfVec3d origin = current.ExtractTranslation();
-    if (pivot == SceneTransform::ePivotSelectionCentre) {
+    if ((pivot == SceneTransform::ePivotEdited) && editedOrigin) {
+        origin = *editedOrigin;
+    } else if (pivot == SceneTransform::ePivotSelectionCentre) {
         UsdGeomBBoxCache bboxes(time, { UsdGeomTokens->default_, UsdGeomTokens->proxy }, true);
         GfRange3d range;
         for (const UsdPrim& prim : prims) {
@@ -180,9 +188,10 @@ computeFrame(const std::vector<UsdPrim>& prims,
 GfMatrix4d
 computeDelta(const SceneGizmo::Frame& frame,
              int handle,
-             double change)
+             double change,
+             double second)
 {
-    if ((handle < 0) || (handle >= SceneGizmo::kNumHandles)) {
+    if (!SceneGizmo::isHandle(handle)) {
         return GfMatrix4d(1.);
     }
     const int axis = SceneGizmo::getHandleAxis(handle);
@@ -213,6 +222,18 @@ computeDelta(const SceneGizmo::Frame& frame,
                 stretch[r][c] += (change - 1.) * a[r] * a[c];
             }
         }
+
+        return toOrigin * stretch * fromOrigin;
+    }
+    case SceneGizmo::eHandleKindPlane: {
+        GfMatrix4d move(1.);
+        move.SetTranslate(frame.axes[SceneGizmo::getPlaneFirstAxis(axis)] * change + frame.axes[SceneGizmo::getPlaneSecondAxis(axis)] * second);
+
+        return move;
+    }
+    case SceneGizmo::eHandleKindUniformScale: {
+        GfMatrix4d stretch(1.);
+        stretch.SetScale(change);
 
         return toOrigin * stretch * fromOrigin;
     }

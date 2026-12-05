@@ -856,6 +856,8 @@ onlyUtilityFrameSettingsDiffer(const RendererSettings& a,
         kUtilitySettingReflectionDepth,
         kUtilitySettingRefractionDepth,
         kUtilitySettingMaxCutouts,
+        kUtilitySettingMotionVectorMode,
+        kUtilitySettingCryptomatteDepth,
     };
 
     if (a.size() != b.size()) {

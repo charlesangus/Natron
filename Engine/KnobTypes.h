@@ -369,6 +369,29 @@ public:
 
     virtual bool useHostOverlayHandle() const OVERRIDE { return getHasHostOverlayHandle(); }
 
+    /**
+     * @brief Gives a two-dimensional knob a viewer picker button: while it is on, a point pick in a
+     * viewer sets the knob to the canonical position picked, as a user edit. Call before the knob's
+     * GUI is created.
+     **/
+    void setPositionPicker(bool picker)
+    {
+        _positionPicker = picker;
+    }
+
+    bool isPositionPicker() const
+    {
+        return _positionPicker;
+    }
+
+    /**
+     * @brief Turns the knob's viewer picker button on or off in its GUI.
+     **/
+    void setPositionPickingEnabled(bool enabled)
+    {
+        Q_EMIT positionPickingEnabled(enabled);
+    }
+
     void setAsRectangle()
     {
         if (getDimension() == 4) {
@@ -528,6 +551,8 @@ Q_SIGNALS:
 
     void matrixVisibleExtentChanged();
 
+    void positionPickingEnabled(bool);
+
 private:
 
     virtual bool computeValuesHaveModifications(int dimension,
@@ -574,6 +599,7 @@ private:
     ///This SHOULD NOT bet set for old deprecated < OpenFX 1.2 normalized parameters.
     bool _defaultValuesAreNormalized;
     bool _hasHostOverlayHandle;
+    bool _positionPicker;
     static const std::string _typeNameStr;
 };
 
@@ -1206,6 +1232,38 @@ public:
         return _primPathHint;
     }
 
+    // The field holds a geometry group pattern read against the detail on input geoGroupInput;
+    // geoGroupTypeKnob, when set, names the choice knob whose option id picks the element class.
+    void setGeoGroupHint(const std::string& geoGroupTypeKnob,
+                         int geoGroupInput,
+                         unsigned int geoGroupClasses)
+    {
+        _geoGroupHint = true;
+        _geoGroupTypeKnob = geoGroupTypeKnob;
+        _geoGroupInput = geoGroupInput;
+        _geoGroupClasses = geoGroupClasses;
+    }
+
+    bool hasGeoGroupHint() const
+    {
+        return _geoGroupHint;
+    }
+
+    const std::string& getGeoGroupTypeKnob() const
+    {
+        return _geoGroupTypeKnob;
+    }
+
+    int getGeoGroupInput() const
+    {
+        return _geoGroupInput;
+    }
+
+    unsigned int getGeoGroupClasses() const
+    {
+        return _geoGroupClasses;
+    }
+
     virtual bool supportsInViewerContext() const OVERRIDE FINAL WARN_UNUSED_RETURN
     {
         return !_multiLine;
@@ -1231,6 +1289,10 @@ private:
     bool _isLabel;
     bool _isCustom;
     PrimPathHintEnum _primPathHint = ePrimPathHintNone;
+    bool _geoGroupHint = false;
+    std::string _geoGroupTypeKnob;
+    int _geoGroupInput = 0;
+    unsigned int _geoGroupClasses = 0;
 };
 
 /******************************KnobGroup**************************************/
@@ -1666,6 +1728,15 @@ public:
         return getColumnLabel(col);
     }
 
+    /**
+     * @brief The values a cell of column "col" may take, for a column edited by picking one of
+     * them; empty for a column of free text.
+     **/
+    virtual std::vector<std::string> getColumnChoices(int /*col*/) const
+    {
+        return std::vector<std::string>();
+    }
+
     virtual bool isCellEnabled(int row, int col, const QStringList& values) const = 0;
     virtual bool isCellBracketDecorated(int /*row*/,
                                         int /*col*/) const
@@ -1847,6 +1918,85 @@ public:
     {
         return false;
     }
+
+    static const std::string& typeNameStatic() WARN_UNUSED_RETURN;
+
+private:
+    virtual const std::string& typeName() const OVERRIDE FINAL
+    {
+        return typeNameStatic();
+    }
+
+    static const std::string _typeNameStr;
+};
+
+/**
+ * @brief Ordered rules choosing attributes by name and how each is applied: an enabled flag
+ * ("on" or "off"), a name pattern, the class the attributes go to (points, vertices or
+ * primitives) and the method (copy, multiply, add, subtract or nothing). Every cell but the
+ * pattern is picked from getColumnChoices().
+ **/
+class KnobAttributeRules
+    : public KnobTable {
+    Q_DECLARE_TR_FUNCTIONS(KnobAttributeRules)
+
+public:
+    enum ColumnEnum {
+        eColumnEnabled = 0,
+        eColumnAttributes,
+        eColumnApplyTo,
+        eColumnApplyMethod,
+        eColumnCount
+    };
+
+    static KnobHelper* BuildKnob(KnobHolder* holder,
+                                 const std::string& label,
+                                 int dimension,
+                                 bool declaredByPlugin = true)
+    {
+        return new KnobAttributeRules(holder, label, dimension, declaredByPlugin);
+    }
+
+    KnobAttributeRules(KnobHolder* holder,
+                       const std::string& description,
+                       int dimension,
+                       bool declaredByPlugin)
+        : KnobTable(holder, description, dimension, declaredByPlugin)
+    {
+    }
+
+    virtual ~KnobAttributeRules()
+    {
+    }
+
+    virtual int getColumnsCount() const OVERRIDE FINAL
+    {
+        return eColumnCount;
+    }
+
+    virtual std::string getColumnLabel(int col) const OVERRIDE FINAL;
+    virtual std::string getColumnTag(int col) const OVERRIDE FINAL;
+    virtual std::vector<std::string> getColumnChoices(int col) const OVERRIDE FINAL;
+
+    virtual bool isCellEnabled(int /*row*/,
+                               int /*col*/,
+                               const QStringList& /*values*/) const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return true;
+    }
+
+    virtual bool isColumnEditable(int /*col*/) OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return true;
+    }
+
+    virtual bool useEditButton() const OVERRIDE FINAL
+    {
+        return false;
+    }
+
+    /** @brief The row a new rule starts as: enabled, no attribute selected, points, copy. */
+    static std::vector<std::string> defaultRow();
 
     static const std::string& typeNameStatic() WARN_UNUSED_RETURN;
 

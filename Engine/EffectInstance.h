@@ -743,6 +743,24 @@ public:
         return false;
     }
 
+    /**
+     * @brief Whether polymorphic input inputNb refuses kind although it accepts any other, with
+     * in *reason what the user should read about it. A refused kind is held to the rules of a
+     * mismatched declared kind: the connection is refused, and an edge that comes to carry it
+     * puts the node in error.
+     **/
+    virtual bool canRefuseInputKinds() const WARN_UNUSED_RETURN
+    {
+        return false;
+    }
+
+    virtual bool inputRefusesDataKind(int /*inputNb*/,
+                                      DataKindEnum /*kind*/,
+                                      std::string* /*reason*/) const WARN_UNUSED_RETURN
+    {
+        return false;
+    }
+
     virtual bool getMakeSettingsPanel() const { return true; }
 
     // False for a node that is saved back exactly as it was read, where any change would be lost.
@@ -1003,16 +1021,10 @@ public:
      * Requires the thread-local frame args a render set up by the scheduler provides: the cache
      * key has to be the hash the scheduler assigned this node, not one derived after the fact.
      *
-     * When outputDeepImage is given, it receives the deep image the flattened one was made from,
-     * fetched back through renderDeepRoI() when the flattened image itself was a cache hit. It
-     * may be left NULL on eRenderRoIRetCodeOk if that fetch fails: the flattened image is still
-     * valid, only the per-sample view of it is unavailable.
-     *
      * This overload flattens the colour plane as RGBA.
      **/
     RenderRoIRetCode renderDeepRoIFlattened(const RenderDeepRoIArgs& args,
-                                            ImagePtr* outputImage,
-                                            DeepImagePtr* outputDeepImage = NULL) WARN_UNUSED_RETURN;
+                                            ImagePtr* outputImage) WARN_UNUSED_RETURN;
 
     /**
      * @brief As above, flattening each of layers into its own float Image: outputImages receives
@@ -1025,8 +1037,7 @@ public:
      **/
     RenderRoIRetCode renderDeepRoIFlattened(const RenderDeepRoIArgs& args,
                                             const std::list<ImageLayerDesc>& layers,
-                                            std::list<ImagePtr>* outputImages,
-                                            DeepImagePtr* outputDeepImage = NULL) WARN_UNUSED_RETURN;
+                                            std::list<ImagePtr>* outputImages) WARN_UNUSED_RETURN;
 
     /**
      * @brief Whether what this effect puts on its output is a scene, as the graph around it
@@ -4253,6 +4264,10 @@ protected:
 
 private:
     bool hasAnyOverlay() const;
+
+    RenderRoIRetCode evaluateGeometryUnrecorded(const EvaluateGeometryArgs& args,
+                                                GeoDetailConstPtr* outputDetail,
+                                                std::string* errorMessage) WARN_UNUSED_RETURN;
 
     bool onOverlayDrawListPenDown(double time, ViewIdx view, const QPointF& pos);
     bool onOverlayDrawListPenMotion(double time, ViewIdx view, const QPointF& pos);

@@ -122,6 +122,75 @@ namespace YamlDetail {
             return view;
         }
 
+        const std::pair<const char*, bool ViewerBarsSerialization::*> kViewerBarFlags[] = {
+            { "toolBar2D", &ViewerBarsSerialization::toolBar2D },
+            { "toolBar3D", &ViewerBarsSerialization::toolBar3D },
+            { "displayBar2D", &ViewerBarsSerialization::displayBar2D },
+            { "displayBar3D", &ViewerBarsSerialization::displayBar3D },
+            { "topBar3D", &ViewerBarsSerialization::topBar3D },
+        };
+
+        void
+        emitViewerBars(YAML::Emitter& em,
+                       const ViewerBarsSerialization& bars)
+        {
+            em << YAML::BeginMap;
+            for (const auto& flag : kViewerBarFlags) {
+                emitKey(em, flag.first);
+                em << YAML::Value;
+                emitBool(em, bars.*(flag.second));
+            }
+            if (!bars.groupColours.empty()) {
+                emitKey(em, "groupColours");
+                em << YAML::Value << YAML::BeginSeq;
+                for (const ViewerGroupColourSerialization& colour : bars.groupColours) {
+                    em << YAML::Flow << YAML::BeginMap;
+                    emitKey(em, "group");
+                    em << YAML::Value;
+                    emitString(em, colour.group);
+                    emitFloatTriple(em, "colour", colour.r, colour.g, colour.b);
+                    em << YAML::EndMap;
+                }
+                em << YAML::EndSeq;
+            }
+            em << YAML::EndMap;
+        }
+
+        ViewerBarsSerialization
+        readViewerBars(const YAML::Node& node,
+                       const std::string& context,
+                       YamlWarnings* warnings)
+        {
+            ViewerBarsSerialization bars;
+            MapReader reader(node, context, warnings);
+            for (const auto& flag : kViewerBarFlags) {
+                if (YAML::Node value = reader.get(flag.first)) {
+                    bars.*(flag.second) = readBool(value, context + "." + flag.first);
+                }
+            }
+            if (YAML::Node colours = reader.get("groupColours")) {
+                const std::string listContext = context + ".groupColours";
+                if (!colours.IsSequence()) {
+                    fail(colours, listContext, "expected a list of coloured groups");
+                }
+                for (std::size_t i = 0; i < colours.size(); ++i) {
+                    const std::string entryContext = listContext + "[" + std::to_string(i) + "]";
+                    MapReader entry(colours[i], entryContext, warnings);
+                    ViewerGroupColourSerialization colour;
+                    colour.group = readString(entry.get("group"), entryContext + ".group");
+                    const std::vector<float> rgb = readFloatTriple(entry.get("colour"), entryContext + ".colour");
+                    colour.r = rgb[0];
+                    colour.g = rgb[1];
+                    colour.b = rgb[2];
+                    entry.finish();
+                    bars.groupColours.push_back(colour);
+                }
+            }
+            reader.finish();
+
+            return bars;
+        }
+
         void
         emitNode(YAML::Emitter& em,
                  const NodeSerialization& node,
@@ -206,6 +275,11 @@ namespace YamlDetail {
                 emitKey(em, "sceneView");
                 em << YAML::Value;
                 emitSceneView(em, node.sceneView);
+            }
+            if (!node.viewerBars.isDefault()) {
+                emitKey(em, "viewerBars");
+                em << YAML::Value;
+                emitViewerBars(em, node.viewerBars);
             }
             BlobEncodeContext blobs { &sink, fullName, usedPaths };
             if (node.hasRotoContext) {
@@ -307,6 +381,9 @@ namespace YamlDetail {
             }
             if (YAML::Node sceneView = reader.get("sceneView")) {
                 data.sceneView = readSceneView(sceneView, context + ".sceneView", warnings);
+            }
+            if (YAML::Node viewerBars = reader.get("viewerBars")) {
+                data.viewerBars = readViewerBars(viewerBars, context + ".viewerBars", warnings);
             }
             if (YAML::Node roto = reader.get("roto")) {
                 data.hasRotoContext = true;

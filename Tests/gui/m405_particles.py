@@ -150,6 +150,7 @@ try:
     require(gravity.connectInput(0, source), "connect the PopSource into the gravity wrangle")
     param(gravity, "runOver").setValue(RUN_OVER_POINTS)
     param(gravity, "snippet").setValue(GRAVITY)
+    end.disconnectInput(0)
     require(end.connectInput(0, gravity), "connect the gravity wrangle into the ParticleSolverEnd")
 
     to_usd = make("GeoToUSD", 0, 600)

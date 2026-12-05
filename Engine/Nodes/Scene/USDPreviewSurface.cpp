@@ -594,7 +594,8 @@ USDPreviewSurface::authorLayer(const SceneLayerEdit& edit,
         if (t.live) {
             live = SceneNodeAuthoring::recordLiveTexture(edit, *t.live);
             authorFile = [&edit, &live](const PXR_NS::UsdAttribute& file) {
-                return authorValue(file, edit, live.varying, [&live](double frame) { return PXR_NS::SdfAssetPath(live.getUri(frame)); });
+                return authorValue(file, edit, live.varying, [&live](double frame) { return PXR_NS::SdfAssetPath(live.getUri(frame)); })
+                    && SceneNodeAuthoring::markLiveTexture(file.GetPrim(), live);
             };
         } else if (!t.file.empty()) {
             const std::string path = t.file;

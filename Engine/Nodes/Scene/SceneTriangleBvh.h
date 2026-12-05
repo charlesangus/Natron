@@ -117,6 +117,16 @@ public:
                                                    const std::string& uvPrimvar,
                                                    const std::atomic<bool>* stop = nullptr);
 
+    // The meshes buildFromStage() builds over; incomplete when stop turns true.
+    static std::vector<Mesh> meshesFromStage(const PXR_NS::UsdStageRefPtr& stage,
+                                             const std::vector<PXR_NS::SdfPath>& prims,
+                                             PXR_NS::UsdTimeCode time,
+                                             const std::string& uvPrimvar,
+                                             const std::atomic<bool>* stop = nullptr);
+
+    // Equal for meshes that build the same hierarchies, whatever else differs in their stages.
+    static U64 digest(const std::vector<Mesh>& meshes);
+
     const std::vector<PXR_NS::SdfPath>& getPrims() const;
 
     std::size_t getTriangleCount() const;
@@ -175,6 +185,11 @@ namespace SceneTriangleBvhCache {
  * build this call started or joined ends, so its owner asks again. Keyed by the payload's
  * content, the load set, time, prims and uvPrimvar; bounded, least recently used dropped first.
  * building, when given, tells a hierarchy still building from one that failed.
+ *
+ * A key differing only in what the meshes do not hold, such as the version of a texture on
+ * them, reads the meshes again but reuses the hierarchy built over equal ones. A new key for the
+ * same load set, prims and uvPrimvar stops the builds of earlier ones still under way, whose
+ * onReady then runs once the new build ends.
  **/
 SceneTriangleBvhConstPtr get(const ScenePayload& payload,
                              const SceneLoadSetPtr& loadSet,
@@ -184,7 +199,7 @@ SceneTriangleBvhConstPtr get(const ScenePayload& payload,
                              const std::function<void()>& onReady,
                              bool* building = nullptr);
 
-// For tests: whether every build ended within timeoutMs.
+// Whether every build ended within timeoutMs.
 bool waitForBuilds(int timeoutMs);
 
 // Stops the running builds and drops every hierarchy.

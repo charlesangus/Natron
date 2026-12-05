@@ -49,17 +49,29 @@ namespace {
         return uri.substr(0, uri.rfind('=') + 1);
     }
 
+    // The source of texture's uri, the one of the node texture names among those of one image.
     const LiveTextureSource*
     findSource(const std::vector<std::pair<std::string, const LiveTextureSource*>>& prefixes,
-               const std::string& uri)
+               const std::string& uri,
+               const PXR_NS::UsdPrim& texture)
     {
+        std::string consumerName;
+        int inputNb = -1;
+        const bool marked = SceneNodeAuthoring::readLiveTextureMark(texture, &consumerName, &inputNb);
+        const LiveTextureSource* first = nullptr;
         for (const std::pair<std::string, const LiveTextureSource*>& prefix : prefixes) {
-            if (uri.compare(0, prefix.first.size(), prefix.first) == 0) {
+            if (uri.compare(0, prefix.first.size(), prefix.first) != 0) {
+                continue;
+            }
+            if (!marked || ((prefix.second->consumerName == consumerName) && (prefix.second->inputNb == inputNb))) {
                 return prefix.second;
+            }
+            if (!first) {
+                first = prefix.second;
             }
         }
 
-        return nullptr;
+        return first;
     }
 
     bool
@@ -215,7 +227,6 @@ namespace {
         return true;
     }
 
-    // Under construction: the binding and the key that makes it unique.
     struct Candidate {
         std::tuple<std::string, std::string, int, std::string> key;
         SceneOverlayBinding binding;
@@ -271,7 +282,7 @@ list(const ScenePayload& payload,
         if (!fileInput || !fileInput.Get(&file, time)) {
             continue;
         }
-        const LiveTextureSource* source = findSource(prefixes, file.GetAssetPath());
+        const LiveTextureSource* source = findSource(prefixes, file.GetAssetPath(), prim);
         const PXR_NS::UsdShadeMaterial material = source ? getMaterialOf(prim) : PXR_NS::UsdShadeMaterial();
         if (!material) {
             continue;

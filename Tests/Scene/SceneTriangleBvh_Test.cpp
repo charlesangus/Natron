@@ -242,3 +242,14 @@ TEST(SceneTriangleBvh, AHundredThousandTrianglesBuild)
     ASSERT_EQ((std::size_t)1, hits.size());
     EXPECT_NEAR(100.3, hits[0].position[0], 1e-9);
 }
+
+TEST(SceneTriangleBvh, TheDigestFollowsTheMeshesAlone)
+{
+    const std::vector<SceneTriangleBvh::Mesh> cube(1, makeCube(PXR_NS::GfVec3f(0.f)));
+    EXPECT_EQ(SceneTriangleBvh::digest(cube), SceneTriangleBvh::digest(std::vector<SceneTriangleBvh::Mesh>(1, makeCube(PXR_NS::GfVec3f(0.f)))));
+    EXPECT_NE(SceneTriangleBvh::digest(cube), SceneTriangleBvh::digest(std::vector<SceneTriangleBvh::Mesh>(1, makeCube(PXR_NS::GfVec3f(0.f, 0.f, 1.f)))));
+
+    std::vector<SceneTriangleBvh::Mesh> flipped = cube;
+    flipped[0].flipped = true;
+    EXPECT_NE(SceneTriangleBvh::digest(cube), SceneTriangleBvh::digest(flipped));
+}

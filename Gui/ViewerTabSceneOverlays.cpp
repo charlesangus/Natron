@@ -306,7 +306,6 @@ ViewerTab::refreshSceneOverlays()
             gl->clearPixelScaleOverride();
             const OverlayDrawState state = effect->getOverlayDrawState();
 
-            // Samples about every two pixels at the scale found, in a power-of-two step.
             const double step = OverlaySurfaceDraw::stepFor(1. / std::max(1e-9, std::min(scaleX, scaleY)), 2.);
             for (std::size_t i = 0; i < lists.size(); ++i) {
                 ViewerTabPrivate::SceneOverlayEntry& entry = _imp->sceneOverlays[std::make_pair(node.get(), (int)i)];
@@ -323,6 +322,7 @@ ViewerTab::refreshSceneOverlays()
                     });
                 }
                 entry.shown = path ? entry.mapper->update(lists[i], path, step) : entry.mapper->mapped();
+                entry.pending = !path || entry.mapper->pending();
                 entry.state = state;
                 entry.used = true;
             }
@@ -339,19 +339,23 @@ ViewerTab::refreshSceneOverlays()
 
     std::vector<const void*> posted;
     std::vector<float> colors;
+    bool pending = false;
     for (const auto& entry : _imp->sceneOverlays) {
+        pending = pending || entry.second.pending;
         posted.push_back(entry.second.shown.get());
         colors.push_back(entry.second.state.nodeR);
         colors.push_back(entry.second.state.nodeG);
         colors.push_back(entry.second.state.nodeB);
     }
-    if ((posted == _imp->sceneOverlaysPosted) && (colors == _imp->sceneOverlayColorsPosted)) {
+    if ((posted == _imp->sceneOverlaysPosted) && (colors == _imp->sceneOverlayColorsPosted) && (pending == _imp->sceneOverlaysPendingPosted)) {
         return;
     }
     _imp->sceneOverlaysPosted = posted;
     _imp->sceneOverlayColorsPosted = colors;
+    _imp->sceneOverlaysPendingPosted = pending;
 
     std::shared_ptr<SceneSurfaceOverlays> overlays = std::make_shared<SceneSurfaceOverlays>();
+    overlays->pending = pending;
     for (const auto& entry : _imp->sceneOverlays) {
         const OverlaySurfaceDraw::MappedConstPtr& mapped = entry.second.shown;
         if (!mapped) {
@@ -389,7 +393,7 @@ ViewerTab::refreshSceneOverlays()
             overlays->marks.push_back(mark);
         }
     }
-    const bool empty = overlays->lines.empty() && overlays->marks.empty();
+    const bool empty = overlays->lines.empty() && overlays->marks.empty() && !overlays->pending;
     viewport->setSurfaceOverlays(empty ? std::shared_ptr<const SceneSurfaceOverlays>() : overlays);
 } // ViewerTab::refreshSceneOverlays
 
@@ -405,8 +409,10 @@ ViewerTab::onSceneOverlayPen(const SceneOverlayPenEvent& event)
     const QPointF viewportPos(event.x, event.y);
 
     NodePtr node;
+    Point handle;
+    handle.x = 0.;
+    handle.y = 0.;
     if (event.kind == SceneOverlayPenEvent::eKindPress) {
-        // The overlay takes the press only on one of its handles, the nearest.
         double best = kSceneHandleRadiusPx;
         for (const auto& entry : _imp->sceneOverlays) {
             NodePtr candidate = entry.second.node.lock();
@@ -422,6 +428,8 @@ ViewerTab::onSceneOverlayPen(const SceneOverlayPenEvent& event)
                 if (d <= best) {
                     best = d;
                     node = candidate;
+                    handle.x = anchor.source.x;
+                    handle.y = anchor.source.y;
                 }
             }
         }
@@ -442,8 +450,10 @@ ViewerTab::onSceneOverlayPen(const SceneOverlayPenEvent& event)
     }
     const OverlayPathResult& placement = _imp->scenePenPlacement;
     const OverlayPointMap::PreparedSurfacePathConstPtr path = _imp->surfacePathOf(node, *placement.surface, view);
-    Point mapped;
-    const bool usable = path && OverlayPointMap::isUsable(path->invertRay(pickRay(event), &mapped));
+    Point mapped = handle;
+    // A press lands on the handle picked: a projection reaches several surfaces, and the ray
+    // through the pixel inverts to the image point of the nearest, which may be another handle's.
+    const bool usable = path && ((event.kind == SceneOverlayPenEvent::eKindPress) || OverlayPointMap::isUsable(path->invertRay(pickRay(event), &mapped)));
     if (usable) {
         _imp->scenePenPosition = QPointF(mapped.x, mapped.y);
         _imp->scenePenHasScale = pixelScaleAt(*path, mapped, viewProjection, event.width, event.height, &_imp->scenePenScaleX, &_imp->scenePenScaleY);

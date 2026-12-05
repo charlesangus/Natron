@@ -49,6 +49,7 @@
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/USDCard.h"
+#include "Engine/Nodes/Scene/USDMerge.h"
 #include "Engine/Nodes/Scene/USDPreviewSurface.h"
 #include "Engine/Nodes/Scene/USDProject3D.h"
 #include "Engine/Project.h"
@@ -245,6 +246,45 @@ TEST_F(SceneOverlayBindingsTest, ATextureOnACardIsListedWithItsPrimvarAndInput)
     EXPECT_EQ(getComposedPath(card, material), binding.material);
     ASSERT_EQ((std::size_t)1, binding.prims.size());
     EXPECT_EQ(getNodePath(card), binding.prims[0]);
+}
+
+// One image textures two cards through two materials: each card's binding is its own material's.
+TEST_F(SceneOverlayBindingsTest, AnImageFeedingTwoMaterialsIsListedOncePerMaterial)
+{
+    createFormat();
+    NodePtr plate = createPlate("Diffuse1");
+    NodePtr firstMaterial = createNode(QString::fromUtf8(PLUGINID_NATRON_USDPREVIEWSURFACE));
+    NodePtr secondMaterial = createNode(QString::fromUtf8(PLUGINID_NATRON_USDPREVIEWSURFACE));
+    NodePtr firstCard = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCARD));
+    NodePtr secondCard = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCARD));
+    NodePtr merge = createNode(QString::fromUtf8(PLUGINID_NATRON_USDMERGE));
+    ASSERT_TRUE(bool(plate) && bool(firstMaterial) && bool(secondMaterial) && bool(firstCard) && bool(secondCard) && bool(merge));
+    ASSERT_TRUE(firstMaterial->connectInput(plate, kUSDPreviewSurfaceInputDiffuseColor));
+    ASSERT_TRUE(secondMaterial->connectInput(plate, kUSDPreviewSurfaceInputEmissiveColor));
+    ASSERT_TRUE(firstCard->connectInput(firstMaterial, 0));
+    ASSERT_TRUE(secondCard->connectInput(secondMaterial, 0));
+    ASSERT_TRUE(merge->connectInput(firstCard, 0));
+    ASSERT_TRUE(merge->connectInput(secondCard, 1));
+
+    const SceneOverlayBindingList bindings = listBindings(merge);
+    ASSERT_EQ((std::size_t)2, bindings.size());
+    const NodePtr materials[] = { firstMaterial, secondMaterial };
+    const NodePtr cards[] = { firstCard, secondCard };
+    const int inputs[] = { kUSDPreviewSurfaceInputDiffuseColor, kUSDPreviewSurfaceInputEmissiveColor };
+    for (int i = 0; i < 2; ++i) {
+        const SceneOverlayBinding* binding = nullptr;
+        for (const SceneOverlayBinding& candidate : bindings) {
+            if (candidate.material == getComposedPath(cards[i], materials[i])) {
+                binding = &candidate;
+            }
+        }
+        ASSERT_TRUE(binding != nullptr);
+        EXPECT_EQ(plate, binding->source.lock());
+        EXPECT_EQ(materials[i], binding->consumer.lock());
+        EXPECT_EQ(inputs[i], binding->inputNb);
+        ASSERT_EQ((std::size_t)1, binding->prims.size());
+        EXPECT_EQ(getNodePath(cards[i]), binding->prims[0]);
+    }
 }
 
 TEST_F(SceneOverlayBindingsTest, ASceneWithoutLiveTexturesHasNoBindings)

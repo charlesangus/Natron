@@ -36,6 +36,7 @@
 
 #include <QtConcurrentRun> // QtCore on Qt4, QtConcurrent on Qt5
 
+#include "Engine/ContentHasher.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 
 NATRON_NAMESPACE_ENTER
@@ -451,13 +452,31 @@ SceneTriangleBvh::buildFromStage(const PXR_NS::UsdStageRefPtr& stage,
     if (!stage) {
         return SceneTriangleBvhConstPtr();
     }
+    const std::vector<Mesh> meshes = meshesFromStage(stage, prims, time, uvPrimvar, stop);
+    if (stop && stop->load(std::memory_order_relaxed)) {
+        return SceneTriangleBvhConstPtr();
+    }
+
+    return build(meshes, stop);
+}
+
+std::vector<SceneTriangleBvh::Mesh>
+SceneTriangleBvh::meshesFromStage(const PXR_NS::UsdStageRefPtr& stage,
+                                  const std::vector<PXR_NS::SdfPath>& prims,
+                                  PXR_NS::UsdTimeCode time,
+                                  const std::string& uvPrimvar,
+                                  const std::atomic<bool>* stop)
+{
+    if (!stage) {
+        return std::vector<Mesh>();
+    }
     PXR_NS::UsdGeomXformCache xforms(time);
     const PXR_NS::TfToken uvName = uvPrimvar.empty() ? PXR_NS::TfToken() : PXR_NS::TfToken(uvPrimvar);
     std::vector<Mesh> meshes(prims.size());
 
     for (std::size_t i = 0; i < prims.size(); ++i) {
         if (stop && stop->load(std::memory_order_relaxed)) {
-            return SceneTriangleBvhConstPtr();
+            return meshes;
         }
         Mesh& mesh = meshes[i];
         mesh.path = prims[i];
@@ -511,8 +530,31 @@ SceneTriangleBvh::buildFromStage(const PXR_NS::UsdStageRefPtr& stage,
         }
     }
 
-    return build(meshes, stop);
-} // SceneTriangleBvh::buildFromStage
+    return meshes;
+} // SceneTriangleBvh::meshesFromStage
+
+U64
+SceneTriangleBvh::digest(const std::vector<Mesh>& meshes)
+{
+    ContentHasher h;
+
+    h.appendU64(meshes.size());
+    for (const Mesh& mesh : meshes) {
+        h.appendString(mesh.path.GetString());
+        h.appendU64(mesh.points.size());
+        h.appendBytes(mesh.points.cdata(), mesh.points.size() * sizeof(PXR_NS::GfVec3f));
+        h.appendU64(mesh.faceVertexCounts.size());
+        h.appendBytes(mesh.faceVertexCounts.cdata(), mesh.faceVertexCounts.size() * sizeof(int));
+        h.appendU64(mesh.faceVertexIndices.size());
+        h.appendBytes(mesh.faceVertexIndices.cdata(), mesh.faceVertexIndices.size() * sizeof(int));
+        h.appendBool(mesh.flipped);
+        h.appendU64(mesh.uvs.size());
+        h.appendBytes(mesh.uvs.cdata(), mesh.uvs.size() * sizeof(PXR_NS::GfVec2f));
+        h.appendU64((U64)mesh.uvInterpolation);
+    }
+
+    return h.finalize();
+}
 
 const std::vector<PXR_NS::SdfPath>&
 SceneTriangleBvh::getPrims() const
@@ -696,6 +738,8 @@ namespace {
 
     struct Entry {
         SceneTriangleBvhConstPtr bvh;
+        // Of the meshes bvh was built over, 0 until it is.
+        U64 digest = 0;
         bool building = true;
         std::shared_ptr<std::atomic<bool>> stop;
         std::vector<std::function<void()>> waiting;
@@ -736,6 +780,27 @@ namespace {
         }
     }
 
+    bool
+    sameLineage(const Key& a,
+                const Key& b)
+    {
+        return (std::get<1>(a) == std::get<1>(b)) && (std::get<3>(a) == std::get<3>(b)) && (std::get<4>(a) == std::get<4>(b));
+    }
+
+    // A finished hierarchy built over meshes of digest. Called with the mutex held.
+    SceneTriangleBvhConstPtr
+    findBuilt(const Cache& c,
+              U64 digest)
+    {
+        for (const std::pair<const Key, Entry>& entry : c.entries) {
+            if (!entry.second.building && entry.second.bvh && (entry.second.digest == digest)) {
+                return entry.second.bvh;
+            }
+        }
+
+        return SceneTriangleBvhConstPtr();
+    }
+
     void
     runBuild(const Key& key,
              const ScenePayload& payload,
@@ -743,23 +808,38 @@ namespace {
              PXR_NS::UsdTimeCode time,
              const std::shared_ptr<std::atomic<bool>>& stop)
     {
+        Cache& c = cache();
         SceneTriangleBvhConstPtr bvh;
+        U64 digest = 0;
         if (!stop->load()) {
-            std::string error;
-            SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(payload, loadSet, &error);
-            const PXR_NS::UsdStageRefPtr stage = lease.getStage();
-            if (stage) {
-                bvh = SceneTriangleBvh::buildFromStage(stage, std::get<4>(key), time, std::get<3>(key), stop.get());
+            std::vector<SceneTriangleBvh::Mesh> meshes;
+            {
+                std::string error;
+                SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(payload, loadSet, &error);
+                const PXR_NS::UsdStageRefPtr stage = lease.getStage();
+                if (stage) {
+                    meshes = SceneTriangleBvh::meshesFromStage(stage, std::get<4>(key), time, std::get<3>(key), stop.get());
+                }
+            }
+            if (!stop->load()) {
+                digest = SceneTriangleBvh::digest(meshes);
+                {
+                    std::lock_guard<std::mutex> lock(c.mutex);
+                    bvh = findBuilt(c, digest);
+                }
+                if (!bvh) {
+                    bvh = SceneTriangleBvh::build(meshes, stop.get());
+                }
             }
         }
 
-        Cache& c = cache();
         std::vector<std::function<void()>> waiting;
         {
             std::lock_guard<std::mutex> lock(c.mutex);
             std::map<Key, Entry>::iterator found = c.entries.find(key);
             if ((found != c.entries.end()) && (found->second.stop == stop)) {
                 found->second.bvh = bvh;
+                found->second.digest = bvh ? digest : 0;
                 found->second.building = false;
                 waiting.swap(found->second.waiting);
                 evict(c);
@@ -808,9 +888,21 @@ get(const ScenePayload& payload,
 
             return SceneTriangleBvhConstPtr();
         }
+        // Scrubbing or editing asks for a new key at every step: only the latest one is built.
+        std::vector<std::function<void()>> superseded;
+        for (std::map<Key, Entry>::iterator it = c.entries.begin(); it != c.entries.end();) {
+            if (it->second.building && sameLineage(it->first, key)) {
+                it->second.stop->store(true);
+                superseded.insert(superseded.end(), it->second.waiting.begin(), it->second.waiting.end());
+                it = c.entries.erase(it);
+            } else {
+                ++it;
+            }
+        }
         Entry& entry = c.entries[key];
         entry.lastUse = ++c.clock;
         entry.stop = std::make_shared<std::atomic<bool>>(false);
+        entry.waiting.swap(superseded);
         if (onReady) {
             entry.waiting.push_back(onReady);
         }

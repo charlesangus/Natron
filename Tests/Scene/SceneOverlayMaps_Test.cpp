@@ -28,6 +28,7 @@
 #include "Global/Macros.h"
 
 #include <cmath>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -45,6 +46,7 @@
 #include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
+#include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneOverlayBindings.h"
 #include "Engine/Nodes/Scene/SceneOverlayMaps.h"
 #include "Engine/Nodes/Scene/SceneProjectionCameras.h"
@@ -59,6 +61,8 @@
 #include "Engine/OverlayPointMap.h"
 #include "Engine/Project.h"
 #include "Engine/RectD.h"
+#include "Engine/SceneLoadSet.h"
+#include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
 
 NATRON_NAMESPACE_USING
@@ -280,6 +284,10 @@ TEST_F(SceneOverlayMapsTest, AUvMappedPlaneShowsTheImageCentreAtItsCentre)
     ASSERT_EQ(OverlayPointMap::eMapped, leg->fromSurface(surface[0], &back));
     EXPECT_NEAR(1000., back.x, 1e-6);
     EXPECT_NEAR(500., back.y, 1e-6);
+
+    // No place a texture repeats at is nearer than another, so none is drawn faint.
+    EXPECT_FALSE(leg->firstIsNearest());
+    EXPECT_TRUE(SceneOverlayMaps::projectionLeg(projectionBinding(), kPlate, buildCard())->firstIsNearest());
 }
 
 TEST_F(SceneOverlayMapsTest, ALegIsPendingUntilItsHierarchyIsBuilt)
@@ -357,4 +365,46 @@ TEST_F(SceneOverlayMapsTest, RenderedThroughATurnedCameraTheCornersMapToItsProje
         EXPECT_NEAR(corner.x, back.x, 0.5);
         EXPECT_NEAR(corner.y, back.y, 0.5);
     }
+}
+
+// A new plate image changes the scene's content but not its meshes, so the hierarchy is not built again.
+TEST_F(SceneOverlayMapsTest, ANewImageOnTheSameGeometryReusesTheHierarchy)
+{
+    createFormat();
+    NodePtr plate = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    NodePtr camera = createCamera(0., kDistance, 0.);
+    NodePtr projector = createNode(QString::fromUtf8(PLUGINID_NATRON_USDPROJECT3D));
+    NodePtr card = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCARD));
+    ASSERT_TRUE(bool(plate) && bool(camera) && bool(projector) && bool(card));
+    ASSERT_TRUE(projector->connectInput(plate, kUSDProject3DInputImage));
+    ASSERT_TRUE(projector->connectInput(camera, kUSDProject3DInputCamera));
+    ASSERT_TRUE(card->connectInput(projector, 0));
+    KnobColor* color = getKnob<KnobColor>(plate, kConstantParamColor);
+    ASSERT_TRUE(color != NULL);
+    const std::vector<PXR_NS::SdfPath> prims(1, PXR_NS::SdfPath("/" + card->getScriptName_mt_safe()));
+
+    const auto buildFor = [&card, &prims](ScenePayload* payload) {
+        std::string error;
+        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, card->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), payload, &error)) << error;
+        const PXR_NS::UsdTimeCode time(SceneOps::frameToTimeCode(*payload, 1., 24.));
+        SceneTriangleBvhConstPtr bvh = SceneTriangleBvhCache::get(*payload, SceneLoadSet::everything(), time, prims, std::string(), std::function<void()>());
+        if (!bvh) {
+            EXPECT_TRUE(SceneTriangleBvhCache::waitForBuilds(30000));
+            bvh = SceneTriangleBvhCache::get(*payload, SceneLoadSet::everything(), time, prims, std::string(), std::function<void()>());
+        }
+
+        return bvh;
+    };
+
+    color->setValue(0.25, ViewSpec::all(), 0);
+    ScenePayload before;
+    const SceneTriangleBvhConstPtr first = buildFor(&before);
+    ASSERT_TRUE(bool(first));
+    EXPECT_LT((std::size_t)0, first->getTriangleCount());
+
+    color->setValue(0.75, ViewSpec::all(), 0);
+    ScenePayload after;
+    const SceneTriangleBvhConstPtr second = buildFor(&after);
+    EXPECT_NE(before.getContentHash(), after.getContentHash());
+    EXPECT_EQ(first.get(), second.get());
 }

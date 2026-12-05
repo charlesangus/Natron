@@ -544,6 +544,13 @@ public:
     {
         return true;
     }
+
+    // Whether toSurface() gives a single point nearest a projector first; texture coordinates
+    // show every point they repeat at alike.
+    virtual bool firstIsNearest() const
+    {
+        return true;
+    }
 };
 
 typedef std::shared_ptr<const PreparedSurfaceLeg> PreparedSurfaceLegConstPtr;
@@ -577,7 +584,8 @@ typedef std::shared_ptr<const PreparedViewLeg> PreparedViewLegConstPtr;
 PreparedSurfaceLegConstPtr resultSurfaceLeg(Result result, bool settled);
 PreparedViewLegConstPtr resultViewLeg(Result result, bool settled);
 
-// One image of an overlay point in a view. nearest: the surface point nearest the projector.
+// One image of an overlay point in a view. nearest: the surface point nearest the projector, or
+// any when the surface leg has none (PreparedSurfaceLeg::firstIsNearest()).
 struct ViewPoint {
     Point point;
     bool hidden = false;
@@ -625,6 +633,12 @@ public:
 
     // Whether every leg is settled, and so whether the path may be kept for later mappings.
     bool settled() const;
+
+    // As PreparedSurfaceLeg::firstIsNearest() of the surface leg.
+    bool firstIsNearest() const
+    {
+        return _surface->firstIsNearest();
+    }
 
 private:
     static Result applyForward(const Part& part, const Point& in, Point* out);

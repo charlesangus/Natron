@@ -1415,7 +1415,8 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
             for (const char* name : { kUSDProject3DTextureName, kSceneProjectionCyclesPlateTexture, kSceneProjectionMoonRayPlateTexture }) {
                 PXR_NS::UsdShadeShader owner(stage->GetPrimAtPath(path.AppendChild(PXR_NS::TfToken(name))));
                 const PXR_NS::UsdShadeInput file = owner ? owner.CreateInput(PXR_NS::TfToken("file"), PXR_NS::SdfValueTypeNames->Asset) : PXR_NS::UsdShadeInput();
-                ok = ok && file && SceneNodeAuthoring::authorValue(file.GetAttr(), edit, live.varying, [&live](double frame) { return PXR_NS::SdfAssetPath(live.getUri(frame)); });
+                ok = ok && file && SceneNodeAuthoring::authorValue(file.GetAttr(), edit, live.varying, [&live](double frame) { return PXR_NS::SdfAssetPath(live.getUri(frame)); })
+                    && SceneNodeAuthoring::markLiveTexture(owner.GetPrim(), live);
             }
             const auto windowAt = [&live](double frame) {
                 double scale[2];

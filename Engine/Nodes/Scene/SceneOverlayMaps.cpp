@@ -41,6 +41,7 @@
 #include "Engine/Hash64.h"
 #include "Engine/Node.h"
 #include "Engine/NodeMetadata.h"
+#include "Engine/Nodes/Scene/SceneCaches.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/USDRender.h"
 #include "Engine/Project.h"
@@ -396,6 +397,11 @@ namespace {
             *out = surfacePointOf(hits.front().hit.position, hits.front().hit.triangle, hits.front().hit.barycentrics);
 
             return OverlayPointMap::eMapped;
+        }
+
+        virtual bool firstIsNearest() const OVERRIDE FINAL
+        {
+            return false;
         }
 
     private:
@@ -922,5 +928,16 @@ clear()
     }
 }
 } // namespace SceneOverlayMaps
+
+namespace SceneCaches {
+bool
+releaseOverlayMaps(int waitMs)
+{
+    SceneTriangleBvhCache::clear();
+    SceneOverlayMaps::clear();
+
+    return SceneTriangleBvhCache::waitForBuilds(waitMs);
+}
+} // namespace SceneCaches
 
 NATRON_NAMESPACE_EXIT

@@ -83,6 +83,50 @@ class SceneTransformTarget;
 struct SceneTransformDrag;
 
 /**
+ * @brief The overlays of 2D nodes on the surfaces their images are projected or textured onto, in
+ * world space, as the viewer draws them over the scene. Parts away from the surface nearest the
+ * projector come with their alpha already faint.
+ **/
+struct SceneSurfaceOverlays {
+    struct Line {
+        // x, y and z of each vertex.
+        std::vector<double> points;
+        float color[4] = { 1.f, 1.f, 1.f, 1.f };
+        float width = 1.f;
+    };
+    // A point, handle or text anchor, drawn screen-sized at its point.
+    struct Mark {
+        double point[3] = { 0., 0., 0. };
+        float color[4] = { 1.f, 1.f, 1.f, 1.f };
+        float size = 5.f;
+        bool handle = false;
+    };
+    std::vector<Line> lines;
+    std::vector<Mark> marks;
+    // Whether some of the overlays are still being mapped, and not shown yet.
+    bool pending = false;
+};
+
+/**
+ * @brief A pen event for the overlays on surfaces, offered before the transform handles get it. x
+ * and y are in device pixels of the width x height view drawn with viewProjection, row vectors.
+ **/
+struct SceneOverlayPenEvent {
+    enum KindEnum {
+        eKindPress = 0,
+        eKindMove,
+        eKindRelease
+    };
+    KindEnum kind = eKindPress;
+    double x = 0.;
+    double y = 0.;
+    int width = 0;
+    int height = 0;
+    double viewProjection[16];
+    double timestamp = 0.;
+};
+
+/**
  * @brief Draws a scene with Storm (UsdImagingGLEngine on HgiGL) into a framebuffer of the GL
  * context current when its methods run, with a ground grid and an op's transform handles over it,
  * and picks prims at pixels.
@@ -111,48 +155,6 @@ struct SceneTransformDrag;
  * it; it reads only what prepareBackgroundFrame() copied. Everything else is for one thread at a
  * time, normally the main thread; render() and pick() may run on another while that thread waits.
  **/
-/**
- * @brief The overlays of 2D nodes on the surfaces their images are projected or textured onto, in
- * world space, as the viewer draws them over the scene. Parts away from the surface nearest the
- * projector come with their alpha already faint.
- **/
-struct SceneSurfaceOverlays {
-    struct Line {
-        // x, y and z of each vertex.
-        std::vector<double> points;
-        float color[4] = { 1.f, 1.f, 1.f, 1.f };
-        float width = 1.f;
-    };
-    // A point, handle or text anchor, drawn screen-sized at its point.
-    struct Mark {
-        double point[3] = { 0., 0., 0. };
-        float color[4] = { 1.f, 1.f, 1.f, 1.f };
-        float size = 5.f;
-        bool handle = false;
-    };
-    std::vector<Line> lines;
-    std::vector<Mark> marks;
-};
-
-/**
- * @brief A pen event for the overlays on surfaces, offered before the transform handles get it. x
- * and y are in device pixels of the width x height view drawn with viewProjection, row vectors.
- **/
-struct SceneOverlayPenEvent {
-    enum KindEnum {
-        eKindPress = 0,
-        eKindMove,
-        eKindRelease
-    };
-    KindEnum kind = eKindPress;
-    double x = 0.;
-    double y = 0.;
-    int width = 0;
-    int height = 0;
-    double viewProjection[16];
-    double timestamp = 0.;
-};
-
 class SceneViewportRenderer {
 public:
     enum DrawModeEnum {

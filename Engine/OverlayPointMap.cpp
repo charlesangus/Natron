@@ -1729,7 +1729,7 @@ PreparedSurfacePath::mapPoint(const Point& in,
         if (!isUsable(shown)) {
             continue;
         }
-        view.nearest = (i == 0);
+        view.nearest = (i == 0) || !_surface->firstIsNearest();
         out->push_back(view);
         result = eMapped;
     }

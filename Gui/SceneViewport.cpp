@@ -15205,6 +15205,7 @@ SceneViewport::setSurfaceOverlays(const std::shared_ptr<const SceneSurfaceOverla
     _imp->renderer.setSurfaceOverlays(overlays);
     setProperty("natronSceneOverlayLines", overlays ? (int)overlays->lines.size() : 0);
     setProperty("natronSceneOverlayMarks", overlays ? (int)overlays->marks.size() : 0);
+    setProperty("natronSceneOverlayPending", overlays && overlays->pending);
     update();
 }
 
@@ -17106,6 +17107,10 @@ SceneViewport::paintGL()
     if (!_imp->armedPick.isEmpty()) {
         painter.setPen(QColor(240, 170, 80));
         painter.drawText(rect().adjusted(8, 6, -8, -28), Qt::AlignHCenter | Qt::AlignBottom, tr("Pick for %1: select prims, Enter writes them, Esc cancels").arg(_imp->armedPick));
+    }
+    if (_imp->surfaceOverlays && _imp->surfaceOverlays->pending) {
+        painter.setPen(QColor(200, 200, 0));
+        painter.drawText(rect().adjusted(8, 6, -8, -6), Qt::AlignRight | Qt::AlignBottom, tr("Overlay mapping pending"));
     }
     if (_imp->dragging && (_imp->dragRole == Implementation::eDragRoleMarquee)) {
         painter.setPen(QPen(QColor(230, 230, 230), 1., Qt::DashLine));

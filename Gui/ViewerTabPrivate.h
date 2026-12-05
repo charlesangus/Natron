@@ -294,11 +294,14 @@ struct ViewerTabPrivate
         OverlaySurfaceDraw::MappedConstPtr shown;
         OverlayDrawState state;
         bool used = false;
+        // What shown lacks is still being mapped.
+        bool pending = false;
     };
     std::map<std::pair<const Node*, int>, SceneOverlayEntry> sceneOverlays;
     // What was last handed to the 3D view, so an unchanged gathering hands nothing.
     std::vector<const void*> sceneOverlaysPosted;
     std::vector<float> sceneOverlayColorsPosted;
+    bool sceneOverlaysPendingPosted = false;
     // The node whose overlay took the 3D view's drag under way, with its placement and last position.
     NodeWPtr scenePenNode;
     OverlayPathResult scenePenPlacement;

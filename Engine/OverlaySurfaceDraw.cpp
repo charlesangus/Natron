@@ -192,7 +192,7 @@ namespace {
                     run.line.primitive = primitive.index;
                     run.line.color = primitive.source->color;
                     run.line.width = primitive.source->width;
-                    run.line.nearest = (h == 0);
+                    run.line.nearest = (h == 0) || !path.firstIsNearest();
                     run.line.points.push_back(hits[h]);
                     next.push_back(std::move(run));
                 }
@@ -377,7 +377,7 @@ mapList(const OverlayPointMap::PreparedSurfacePath& path,
                 anchor.primitive = i;
                 anchor.point = hits[h];
                 anchor.source = source;
-                anchor.nearest = (h == 0);
+                anchor.nearest = (h == 0) || !path.firstIsNearest();
                 anchor.type = primitive.type;
                 anchor.color = primitive.color;
                 anchor.size = primitive.width;

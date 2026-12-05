@@ -2713,11 +2713,26 @@ USDRender::getOverlayCamera(double time,
     camera->time = active.time;
     camera->camera = cameraPath;
     camera->format = Format(format, par).toCanonicalFormat();
+    // The meshes the render draws: instanced ones too, hidden ones and purposes turned off not.
     camera->meshes.clear();
-    for (const PXR_NS::UsdPrim& prim : active.stage->Traverse()) {
-        if (prim.IsA<PXR_NS::UsdGeomMesh>()) {
-            camera->meshes.push_back(prim.GetPath());
+    const unsigned purposes = primIdPurposesOf(_renderPurpose, _proxyPurpose, _guidePurpose);
+    const PXR_NS::UsdPrimRange range(active.stage->GetPseudoRoot(), PXR_NS::UsdTraverseInstanceProxies(PXR_NS::UsdPrimDefaultPredicate));
+    for (PXR_NS::UsdPrimRange::iterator it = range.begin(); it != range.end(); ++it) {
+        const PXR_NS::UsdGeomImageable imageable(*it);
+        PXR_NS::TfToken visibility;
+        if (imageable && imageable.GetVisibilityAttr().Get(&visibility, active.time) && (visibility == PXR_NS::UsdGeomTokens->invisible)) {
+            it.PruneChildren();
+            continue;
         }
+        if (!it->IsA<PXR_NS::UsdGeomMesh>()) {
+            continue;
+        }
+        const PXR_NS::TfToken purpose = imageable.ComputePurpose();
+        if (((purpose == PXR_NS::UsdGeomTokens->render) && !(purposes & ePrimIdPurposeRender)) || ((purpose == PXR_NS::UsdGeomTokens->proxy) && !(purposes & ePrimIdPurposeProxy))
+            || ((purpose == PXR_NS::UsdGeomTokens->guide) && !(purposes & ePrimIdPurposeGuide))) {
+            continue;
+        }
+        camera->meshes.push_back(it->GetPath());
     }
 
     return true;

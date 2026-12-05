@@ -234,6 +234,22 @@ setCpuForces(GeoDetailBuilder& builder,
     });
 }
 
+// Equal infinities and two NaNs match, since their difference is NaN however close the values are.
+bool
+closeEnough(float expected,
+            float got,
+            double scale)
+{
+    if (std::isnan(expected) || std::isnan(got)) {
+        return std::isnan(expected) && std::isnan(got);
+    }
+    if (std::isinf(expected) || std::isinf(got)) {
+        return expected == got;
+    }
+
+    return std::fabs((double)expected - (double)got) <= kRelative * std::max(scale, std::fabs((double)expected));
+}
+
 void
 expectSameParticles(const GeoDetail& cpu,
                     const GeoDetail& gpu,
@@ -258,8 +274,7 @@ expectSameParticles(const GeoDetail& cpu,
             std::size_t mismatches = 0;
             std::size_t first = 0;
             for (std::size_t i = 0; i < values; ++i) {
-                const double d = std::fabs((double)e[i] - (double)g[i]);
-                if (!(d <= kRelative * std::max(1., std::fabs((double)e[i])))) {
+                if (!closeEnough(e[i], g[i], 1.)) {
                     if (mismatches++ == 0) {
                         first = i;
                     }
@@ -533,8 +548,7 @@ expectSameForces(const std::vector<float>& cpu,
     std::size_t mismatches = 0;
     std::size_t first = 0;
     for (std::size_t i = 0; i < cpu.size(); ++i) {
-        const double d = std::fabs((double)cpu[i] - (double)gpu[i]);
-        if (!(d <= kRelative * std::max(scale, std::fabs((double)cpu[i])))) {
+        if (!closeEnough(cpu[i], gpu[i], scale)) {
             if (mismatches++ == 0) {
                 first = i;
             }

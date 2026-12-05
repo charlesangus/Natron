@@ -139,7 +139,7 @@ public:
         PXR_NS::SdfPath prefix;
     };
 
-    // Called under the reader's lock, at the end of each units pass that read a stage.
+    // Called under the reader's lock, at the end of each units pass, with or without a stage.
     using NativeReader = std::function<NativeGeometry()>;
 
     using Prototype = SceneViewBudget::Prototype;

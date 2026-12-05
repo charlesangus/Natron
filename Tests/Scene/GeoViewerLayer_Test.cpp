@@ -34,8 +34,13 @@
 
 #include <gtest/gtest.h>
 
+#include "Engine/Geo/GeoOpenVDBTools.h"
+
+#include <openvdb/tools/LevelSetSphere.h>
+
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoPacked.h"
+#include "Engine/Geo/GeoVDB.h"
 #include "Engine/Nodes/Geometry/GeoSdfData.h"
 #include "Engine/Nodes/Geometry/GeoSdfFileFormat.h"
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
@@ -93,6 +98,20 @@ makePackedUsdDetail()
     moved[3] = 10.;
     const GeoOffset pivot = b.appendPoints(1);
     geoAppendPackedUSD(b, pivot, "/geo/packed", geoMatrixIdentity(), moved, GeoBounds { { 0., 0., 0. }, { 1., 1., 0. } });
+
+    return std::make_shared<const GeoDetail>(b.finish());
+}
+
+// A level-set sphere of radius 2 at the origin, as the volume of /geo/vol.
+GeoDetailConstPtr
+makeLevelSetDetail()
+{
+    GeoDetailBuilder b;
+    geoAppendVDB(b, openvdb::tools::createLevelSetSphere<openvdb::FloatGrid>(2.f, openvdb::Vec3f(0.f, 0.f, 0.f), 0.1f), "surface");
+    GeoAttributeDesc pathDesc;
+    pathDesc.name = "path";
+    pathDesc.storage = eGeoStorageString;
+    b.addAttribute(eGeoAttribClassPrimitive, pathDesc).setString(0, "/geo/vol");
 
     return std::make_shared<const GeoDetail>(b.finish());
 }
@@ -529,4 +548,26 @@ TEST(GeoViewerLayer, PartitionBoundsMatchPrimBoundsForOnePartition)
     EXPECT_TRUE(sawOverride);
     GeoBounds bounds;
     EXPECT_FALSE(GeoViewerLayer::partitionBounds(*convert, convert->partitionCount(), &bounds));
+}
+
+TEST(GeoViewerLayer, PrimBoundsOfAVolumeCoverItsGrid)
+{
+    const GeoDetailConstPtr detail = makeLevelSetDetail();
+    const GeoUsdConvert convert(detail, GeoUsdConvertOptions());
+    const GeoBounds grid = geoVDBBounds(*detail, GeoOffset(0));
+    ASSERT_GT(grid.max[0] - grid.min[0], 3.);
+
+    bool sawVolume = false;
+    for (std::size_t partition = 0; partition < convert.partitionCount(); ++partition) {
+        if (convert.partitionKind(partition) != eGeoUsdPrimVolume) {
+            continue;
+        }
+        sawVolume = true;
+        GeoBounds byPartition, byPrim;
+        ASSERT_TRUE(GeoViewerLayer::partitionBounds(convert, partition, &byPartition));
+        expectBounds(byPartition, grid.min, grid.max);
+        ASSERT_TRUE(GeoViewerLayer::primBounds(convert, convert.partitionPath(partition).GetString(), &byPrim));
+        expectBounds(byPrim, grid.min, grid.max);
+    }
+    EXPECT_TRUE(sawVolume);
 }

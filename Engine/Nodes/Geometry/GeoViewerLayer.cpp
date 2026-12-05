@@ -35,6 +35,7 @@
 
 #include "Engine/AppManager.h"
 #include "Engine/Geo/GeoPacked.h"
+#include "Engine/Geo/GeoVDB.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/Settings.h"
 
@@ -382,9 +383,10 @@ GeoViewerLayer::partitionBounds(const GeoUsdConvert& convert,
         if ((primitive >= primitives.offsetSize()) || !primitives.isLive(primitive)) {
             continue;
         }
-        if (geoPrimitiveIsPacked(detail.primitiveType(primitive))) {
-            const GeoBounds packed = geoPackedWorldBounds(detail, primitive);
-            out = any ? geoUnionBounds(out, packed) : packed;
+        const GeoPrimitiveTypeEnum type = detail.primitiveType(primitive);
+        if (geoPrimitiveIsPacked(type) || (type == eGeoPrimitiveVDB)) {
+            const GeoBounds nested = (type == eGeoPrimitiveVDB) ? geoVDBBounds(detail, primitive) : geoPackedWorldBounds(detail, primitive);
+            out = any ? geoUnionBounds(out, nested) : nested;
             any = true;
             continue;
         }

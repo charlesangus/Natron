@@ -2030,6 +2030,9 @@ SceneDrawBoxes::countUnits(const Request& taken)
         _reader([&](const UsdStageRefPtr& stage, U64 version, U64 loadVersion) {
             if (!stage) {
                 units.clear();
+                if (_native) {
+                    native = _native();
+                }
                 done = true;
 
                 return;

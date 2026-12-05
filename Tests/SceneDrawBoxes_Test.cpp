@@ -1364,3 +1364,28 @@ TEST(SceneDrawBoxes, TheUnitsCountTheNativeGeometryAfterTheStage)
     EXPECT_EQ(units->units[units->units.size() - 2].path.GetParentPath(), SdfPath("/geo"));
     EXPECT_EQ(units->units.back().path.GetParentPath(), SdfPath("/geo"));
 }
+
+TEST(SceneDrawBoxes, TheUnitsCountTheNativeGeometryWithoutAStage)
+{
+    const std::shared_ptr<const GeoUsdConvert> convert = nativeConvert();
+    const std::unique_ptr<SceneDrawBoxes> boxes(new SceneDrawBoxes(
+        [](const SceneDrawBoxes::StageRead& read) { read(UsdStageRefPtr(), 0, 0); },
+        std::function<bool()>(),
+        std::function<void()>(),
+        SceneDrawBoxes::RowLister(),
+        [convert]() {
+            SceneDrawBoxes::NativeGeometry native;
+            native.convert = convert;
+            native.prefix = SdfPath::AbsoluteRootPath();
+
+            return native;
+        }));
+
+    boxes->setCounting(true);
+    const SceneDrawBoxes::UnitsPtr units = latestUnits(*boxes);
+    ASSERT_NE(units, nullptr);
+    EXPECT_EQ(units->nativeCount, 2u);
+    EXPECT_EQ(units->units.size(), 2u);
+    EXPECT_NE(unitOf(units, "/geo/a"), nullptr);
+    EXPECT_NE(unitOf(units, "/geo/b"), nullptr);
+}

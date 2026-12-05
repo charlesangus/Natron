@@ -24,17 +24,30 @@
 
 #include "Global/Macros.h"
 
+#include <chrono>
 #include <cmath>
 #include <map>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include "Engine/Geo/GeoOpenVDBTools.h"
+
+#pragma push_macro("foreach")
+#pragma push_macro("emit")
+#undef foreach
+#undef emit
+#include <openvdb/tools/LevelSetSphere.h>
+#pragma pop_macro("emit")
+#pragma pop_macro("foreach")
+
 #include <QImage>
 #include <QPainter>
 
+#include "Engine/Geo/GeoVDB.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/Nodes/Geometry/GeoSceneIndex.h"
 #include "Engine/Nodes/Geometry/GeoSdfFileFormat.h"
@@ -43,9 +56,15 @@
 #include "Engine/ViewerMarkers.h"
 #include "Gui/GeoDisplay.h"
 
+#include <pxr/imaging/hd/meshSchema.h>
+#include <pxr/imaging/hd/meshTopologySchema.h>
+#include <pxr/imaging/hd/primOriginSchema.h>
+#include <pxr/imaging/hd/primvarSchema.h>
+#include <pxr/imaging/hd/primvarsSchema.h>
 #include <pxr/imaging/hd/retainedSceneIndex.h>
 #include <pxr/imaging/hd/sceneIndexObserver.h>
 #include <pxr/imaging/hd/tokens.h>
+#include <pxr/imaging/hd/xformSchema.h>
 #include <pxr/usd/sdf/path.h>
 
 NATRON_NAMESPACE_USING
@@ -64,6 +83,20 @@ makeQuad()
     b.setPointPosition(first + 3, 0., 1., 0.);
     const GeoOffset corners[4] = { first, first + 1, first + 2, first + 3 };
     b.appendPrimitive(eGeoPrimitivePolygon, corners);
+
+    return std::make_shared<const GeoDetail>(b.finish());
+}
+
+// A level-set sphere of radius 1 at the origin, as the volume of /geo/vol.
+GeoDetailConstPtr
+makeLevelSet()
+{
+    GeoDetailBuilder b;
+    geoAppendVDB(b, openvdb::tools::createLevelSetSphere<openvdb::FloatGrid>(1.f, openvdb::Vec3f(0.f, 0.f, 0.f), 0.1f), "surface");
+    GeoAttributeDesc pathDesc;
+    pathDesc.name = "path";
+    pathDesc.storage = eGeoStorageString;
+    b.addAttribute(eGeoAttribClassPrimitive, pathDesc).setString(0, "/geo/vol");
 
     return std::make_shared<const GeoDetail>(b.finish());
 }
@@ -155,6 +188,20 @@ protected:
         const std::map<std::string, GeoGuideSummary>::const_iterator it = summary.find(name);
 
         return (it == summary.end()) ? GeoGuideSummary() : it->second;
+    }
+
+    // Syncs until the meshing thread has landed every isosurface the detail asks for.
+    bool syncUntilSurfacesLand()
+    {
+        for (int attempt = 0; attempt < 3000; ++attempt) {
+            sync();
+            if ((_display.getSdfPendingCount() == 0) && (_display.getSdfSurfaceCount() > 0)) {
+                return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+
+        return false;
     }
 
     bool hasGuide(const std::string& name) const
@@ -507,4 +554,73 @@ TEST_F(GeoDisplayMarkersTest, StormGuidesAreOverlayPrimsEditedInPlace)
     index->overlay()->RemoveObserver(PXR_NS::HdSceneIndexObserverPtr(&counter));
     _display.setGeometrySceneIndex(nullptr);
     EXPECT_FALSE(index->overlay()->GetPrim(markers).dataSource);
+}
+
+TEST_F(GeoDisplayMarkersTest, LevelSetIsosurfaceIsAnOverlayMeshPickedAsTheVolume)
+{
+    const GeoSceneIndexRefPtr index = GeoSceneIndex::New();
+    _display.setGeometrySceneIndex(get_pointer(index));
+    serve(makeLevelSet());
+    ASSERT_TRUE(syncUntilSurfacesLand());
+    EXPECT_EQ(_display.getSdfSurfaceCount(), 1);
+    EXPECT_FALSE(_display.stagesGeometryLayer());
+
+    const std::shared_ptr<const GeoUsdConvert> convert = _display.componentConvert();
+    ASSERT_TRUE(convert != nullptr);
+    PXR_NS::SdfPath volume;
+    for (std::size_t partition = 0; partition < convert->partitionCount(); ++partition) {
+        if (convert->partitionKind(partition) == eGeoUsdPrimVolume) {
+            volume = convert->partitionPath(partition);
+        }
+    }
+    ASSERT_FALSE(volume.IsEmpty());
+    const PXR_NS::SdfPath path = index->indexPath(volume);
+
+    const PXR_NS::HdSceneIndexPrim prim = index->overlay()->GetPrim(path);
+    ASSERT_TRUE(bool(prim.dataSource));
+    EXPECT_EQ(prim.primType, PXR_NS::HdPrimTypeTokens->mesh);
+
+    PXR_NS::HdMeshTopologySchema topology = PXR_NS::HdMeshSchema::GetFromParent(prim.dataSource).GetTopology();
+    ASSERT_TRUE(bool(topology.GetFaceVertexCounts()));
+    ASSERT_TRUE(bool(topology.GetFaceVertexIndices()));
+    const PXR_NS::VtIntArray counts = topology.GetFaceVertexCounts()->GetTypedValue(0.f);
+    const PXR_NS::VtIntArray indices = topology.GetFaceVertexIndices()->GetTypedValue(0.f);
+    EXPECT_FALSE(counts.empty());
+    EXPECT_FALSE(indices.empty());
+
+    PXR_NS::HdPrimvarsSchema primvars = PXR_NS::HdPrimvarsSchema::GetFromParent(prim.dataSource);
+    ASSERT_TRUE(bool(primvars.GetPrimvar(PXR_NS::HdPrimvarsSchemaTokens->points).GetPrimvarValue()));
+    ASSERT_TRUE(bool(primvars.GetPrimvar(PXR_NS::HdTokens->normals).GetPrimvarValue()));
+    const PXR_NS::VtValue points = primvars.GetPrimvar(PXR_NS::HdPrimvarsSchemaTokens->points).GetPrimvarValue()->GetValue(0.f);
+    const PXR_NS::VtValue normals = primvars.GetPrimvar(PXR_NS::HdTokens->normals).GetPrimvarValue()->GetValue(0.f);
+    ASSERT_TRUE(points.IsHolding<PXR_NS::VtVec3fArray>());
+    ASSERT_TRUE(normals.IsHolding<PXR_NS::VtVec3fArray>());
+    const std::size_t pointCount = points.UncheckedGet<PXR_NS::VtVec3fArray>().size();
+    EXPECT_GT(pointCount, 0u);
+    EXPECT_EQ(normals.UncheckedGet<PXR_NS::VtVec3fArray>().size(), pointCount);
+    for (int vertex : indices) {
+        ASSERT_LT(std::size_t(vertex), pointCount);
+    }
+
+    PXR_NS::HdPrimOriginSchema origin = PXR_NS::HdPrimOriginSchema::GetFromParent(prim.dataSource);
+    EXPECT_EQ(origin.GetOriginPath(PXR_NS::HdPrimOriginSchemaTokens->scenePath), volume);
+
+    PXR_NS::HdXformSchema xform = PXR_NS::HdXformSchema::GetFromParent(prim.dataSource);
+    ASSERT_TRUE(bool(xform.GetMatrix()));
+    ASSERT_TRUE(bool(xform.GetResetXformStack()));
+    EXPECT_EQ(xform.GetMatrix()->GetTypedValue(0.f), PXR_NS::GfMatrix4d(1.0));
+    EXPECT_TRUE(xform.GetResetXformStack()->GetTypedValue(0.f));
+
+    // A detail without the volume takes its isosurface away.
+    serve(makeQuad());
+    sync();
+    EXPECT_FALSE(index->overlay()->GetPrim(path).dataSource);
+    EXPECT_EQ(_display.getSdfSurfaceCount(), 0);
+
+    // So does taking the display off the index.
+    serve(makeLevelSet());
+    ASSERT_TRUE(syncUntilSurfacesLand());
+    ASSERT_TRUE(bool(index->overlay()->GetPrim(path).dataSource));
+    _display.setGeometrySceneIndex(nullptr);
+    EXPECT_FALSE(index->overlay()->GetPrim(path).dataSource);
 }

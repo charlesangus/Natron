@@ -39,7 +39,9 @@
 #define NATRON_GEOSCENEINDEX_RESTORE_EMIT
 #undef emit
 #endif
+#include <pxr/base/gf/matrix4d.h>
 #include <pxr/base/tf/refPtr.h>
+#include <pxr/imaging/hd/dataSource.h>
 #include <pxr/imaging/hd/retainedSceneIndex.h>
 #include <pxr/imaging/hd/sceneIndex.h>
 #include <pxr/usd/sdf/path.h>
@@ -149,6 +151,16 @@ public:
 
     /** @brief Where the prim for the convert's @p convertPath sits in this scene index. */
     PXR_NS::SdfPath indexPath(const PXR_NS::SdfPath& convertPath) const;
+
+    /** @brief The primOrigin container a prim standing for the convert's @p convertPath carries. */
+    static PXR_NS::HdContainerDataSourceHandle primOriginSource(const PXR_NS::SdfPath& convertPath);
+
+    /**
+     * @brief The flattened world transform of the convert's prim at @p convertPath, as a served
+     * prim's xform carries it, whether or not that prim is served.
+     **/
+    static PXR_NS::GfMatrix4d convertWorld(const GeoUsdConvert& convert,
+                                           const PXR_NS::SdfPath& convertPath);
 
     /**
      * @brief Serves @p next instead of the current convert. It first adopts the current convert's

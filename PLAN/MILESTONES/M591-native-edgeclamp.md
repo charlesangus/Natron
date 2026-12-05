@@ -6,29 +6,28 @@ A native **EdgeClamp** node, part of the edge-extend family (`PLAN/DECISIONS/202
 
 **In:**
 - **Kit stages:** Matte input and `matte`, Source Premultiplied and Premultiply Output (both default off), Threshold and Softness, Erode, Fill Extent, Edge Mask Layer.
-- **Nearest-seed fill:** 1+JFA (jump flooding, Rong & Tan 2006) over the pixels with `w > 0`, taking the seed's straight colour. The same algorithm runs on CPU and GPU, so the two match.
+- **Nearest-seed fill:** M238's exact separable Euclidean nearest-seed transform (shared as `EdgeFillKit::nearestSeeds` and `nearestseed.slang`) over the pixels with `w > 0`, taking the seed's straight colour; lower index wins ties, identically on CPU and GPU.
 - **`smoothing`** (px, default 0): a distance-scaled blur over the fill. At distance d it uses radius `min(smoothing, d)/√2`, which is Blender Inpaint's seam hiding.
 - **Output:** `w·src + (1 − w)·fill`, with the source's alpha.
 
 **Out:**
-- **Exact distance transform:** CPU and GPU would differ where seeds tie, so it is out.
 - **Detail restoration:** M595 - Native EdgeDetail.
 
 **Edge cases:**
 - **Nothing solid:** black, no error (the kit rule).
 - **Ties between equidistant seeds:** decided the same way on CPU and GPU (lowest index), so parity holds.
-- **RoI:** the whole fill extent; jump flooding is global.
+- **RoI:** the whole fill extent; the nearest-seed transform is global.
 
 ## Phase 591.1: CPU
 
-- [x] M591.P1.T1 — EdgeClamp node with a jump-flood nearest fill (CPU)
-  - files: `Engine/Nodes/Filter/EdgeClamp.{h,cpp,reg.inc}` (new), `Engine/Nodes/Filter/JumpFlood.{h,cpp}` (new, reusable), CMake, `Tests/Native/NativeEdgeClamp_Test.cpp` (new)
-  - approach: kit knobs and weight, then a 1+JFA seed propagation (one pass at step 1, then steps N/2 … 1), copying the seed colour. Panel order: the kit order, with Smoothing after Erode.
-  - verify: each replaced pixel gets the colour of its true nearest seed on synthetic seeds, within the 1+JFA error tested against brute force on small images; solid pixels unchanged; nothing solid gives black.
+- [x] M591.P1.T1 — EdgeClamp node with an exact nearest-seed fill (CPU)
+  - files: `Engine/Nodes/Filter/EdgeClamp.{h,cpp,reg.inc}` (new), `Engine/Nodes/Filter/EdgeFillKit.{h,cpp}` (shared `nearestSeeds`), CMake, `Tests/Native/NativeEdgeClamp_Test.cpp` (new)
+  - approach: kit knobs and weight, then the exact nearest-seed transform, copying the seed colour. Panel order: the kit order, with Smoothing after Erode.
+  - verify: each replaced pixel gets the colour of its true nearest seed on synthetic seeds, exactly, against brute force; solid pixels unchanged; nothing solid gives black.
   - size: L
 - [x] M591.P1.T2 — Smoothing (CPU)
   - files: `Engine/Nodes/Filter/EdgeClamp.{h,cpp}`, `Tests/Native/NativeEdgeClamp_Test.cpp`
-  - approach: a separable variable-radius Gaussian over the fill, with σ from `min(smoothing, d)/√2`, where d comes from the jump flood. 0 is skipped.
+  - approach: a separable variable-radius Gaussian over the fill, with σ from `min(smoothing, d)/√2`, where d comes from the nearest-seed transform. 0 is skipped.
   - verify: 0 is bit-identical to no smoothing; a raised value removes the seam step between two seeds of different colour.
   - size: M
 
@@ -36,7 +35,7 @@ A native **EdgeClamp** node, part of the edge-extend family (`PLAN/DECISIONS/202
 
 - [x] M591.P2.T1 — EdgeClamp on the GPU
   - files: `Engine/Gpu/Kernels/edgeclamp.{slang,cmake}` (new; imports `edgefillkit`), `Engine/Nodes/Filter/EdgeClamp.cpp`, `Tests/Native/NativeEdgeClampGpu_Test.cpp` (new)
-  - approach: jump-flood passes and the variable blur, all resident, no CPU fallback; set gpuWeight.
+  - approach: nearest-seed passes (`nearestseed.slang`) and the variable blur, all resident, no CPU fallback; set gpuWeight.
   - verify: `ctest -R NativeEdgeClampGpu` within 1e-4 relative on RADV, smoothing 0 and >0.
   - size: L
 - [x] M591.P2.T2 — Goldens, docs and GUI check

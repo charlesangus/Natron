@@ -1,5 +1,9 @@
 ## Pending
 
+### 2026-12-05T18:40:00Z — change-request
+- refs: M771
+- Flaky test: `USDRenderMoonRaySubdivisionTest` (ctest 1006) hit the ctest timeout in PR CI's debug Test job (run 47539258279, job 145742005160, PR #557 - M771 - Inference Backend Interface, which touches only AI code), while its in-job retry passed all 6 cases in 11.4 s. The log shows repeated MoonRay `{dispatcherExit} ... socket was disconnected` lines, so the hang is likely in MoonRay engine teardown or the progmcrt dispatcher rather than the render. Investigate with `--repeat-test USDRenderMoonRaySubdivisionTest:50` on the debug preset, capture a stack of the hang (eu-stack), and fix the teardown so it can't block; fits the "renders cancel fast" rule.
+
 
 ### 2026-12-05T18:00:00Z — change-request
 - refs: M748

@@ -42,7 +42,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
-#include "Engine/Nodes/Scene/SceneOverlayMaps.h"
+#include "Engine/Nodes/Scene/SceneOverlayPrepare.h"
 #include "Engine/OfxEffectInstance.h"
 #include "Engine/OverlayDrawProbe.h"
 #include "Engine/Settings.h"
@@ -180,7 +180,7 @@ ViewerTab::drawOverlays(double time,
         if (placement.surface) {
             // The 3D view draws overlays on the surfaces themselves; raw GL cannot be put on them.
             const bool rawGL = effect->hasOverlay() && !effect->hasOverlayDrawList() && std::dynamic_pointer_cast<OfxEffectInstance>(effect);
-            if (!placement.surface->render || hidden || rawGL) {
+            if (placement.surface->render.expired() || hidden || rawGL) {
                 continue;
             }
             for (const EffectInstanceWPtr& weak : { placement.surface->consumer, placement.surface->render }) {
@@ -275,7 +275,7 @@ ViewerTab::overlayTimeAndPosition(const NodePtr& node,
     double x = 0., y = 0.;
     if (placement.surface) {
         QPointF mapped;
-        if (!placement.surface->render || !_imp->mapPenThroughSurface(node, placement, getCurrentView(), pos, &mapped)) {
+        if (placement.surface->render.expired() || !_imp->mapPenThroughSurface(node, placement, getCurrentView(), pos, &mapped)) {
             return false;
         }
         x = mapped.x();

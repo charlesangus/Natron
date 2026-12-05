@@ -33,7 +33,7 @@
 #include "Engine/AppInstance.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Node.h"
-#include "Engine/Nodes/Scene/SceneOverlayMaps.h"
+#include "Engine/Nodes/Scene/SceneOverlayPrepare.h"
 #include "Engine/OfxEffectInstance.h"
 #include "Engine/RenderScale.h"
 #include "Engine/TimeLine.h"
@@ -43,31 +43,107 @@
 #include "Gui/SceneViewport.h"
 #include "Gui/ViewerGL.h"
 
-#include <pxr/base/gf/matrix4d.h>
-#include <pxr/base/gf/vec3d.h>
-
 NATRON_NAMESPACE_ENTER
 
 namespace {
 // How near a drawn handle, in device pixels, a press must be for the overlay to take it.
 const double kSceneHandleRadiusPx = 10.;
 
-PXR_NS::GfMatrix4d
+// A row-major 4x4 matrix applied to row vectors, as the viewer hands its view projection over.
+struct Mat4 {
+    double m[16];
+};
+
+Mat4
 matrixOf(const double m[16])
 {
-    return PXR_NS::GfMatrix4d(m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], m[12], m[13], m[14], m[15]);
+    Mat4 r;
+    std::copy(m, m + 16, r.m);
+
+    return r;
+}
+
+Mat4
+identityMatrix()
+{
+    Mat4 r = {};
+    r.m[0] = r.m[5] = r.m[10] = r.m[15] = 1.;
+
+    return r;
+}
+
+// Gauss-Jordan with partial pivoting; the identity when m is singular.
+Mat4
+inverseOf(const Mat4& m)
+{
+    double a[4][8];
+    for (int i = 0; i < 4; ++i) {
+        for (int j = 0; j < 4; ++j) {
+            a[i][j] = m.m[i * 4 + j];
+            a[i][4 + j] = (i == j) ? 1. : 0.;
+        }
+    }
+    for (int c = 0; c < 4; ++c) {
+        int pivot = c;
+        for (int r = c + 1; r < 4; ++r) {
+            if (std::abs(a[r][c]) > std::abs(a[pivot][c])) {
+                pivot = r;
+            }
+        }
+        if (a[pivot][c] == 0.) {
+            return identityMatrix();
+        }
+        for (int j = 0; j < 8; ++j) {
+            std::swap(a[c][j], a[pivot][j]);
+        }
+        const double d = a[c][c];
+        for (int j = 0; j < 8; ++j) {
+            a[c][j] /= d;
+        }
+        for (int r = 0; r < 4; ++r) {
+            if (r == c) {
+                continue;
+            }
+            const double f = a[r][c];
+            for (int j = 0; j < 8; ++j) {
+                a[r][j] -= f * a[c][j];
+            }
+        }
+    }
+    Mat4 r;
+    for (int i = 0; i < 4; ++i) {
+        for (int j = 0; j < 4; ++j) {
+            r.m[i * 4 + j] = a[i][4 + j];
+        }
+    }
+
+    return r;
+}
+
+// The row vector (x, y, z, 1) times m, before any divide by w.
+void
+transformRow(const Mat4& m,
+             double x,
+             double y,
+             double z,
+             double out[4])
+{
+    for (int j = 0; j < 4; ++j) {
+        out[j] = x * m.m[j] + y * m.m[4 + j] + z * m.m[8 + j] + m.m[12 + j];
+    }
 }
 
 // The device pixel of world point p in a width x height view drawn with viewProjection.
 bool
-projectToPixel(const PXR_NS::GfMatrix4d& viewProjection,
+projectToPixel(const Mat4& viewProjection,
                int width,
                int height,
                const OverlayPointMap::SurfacePoint& p,
                double* x,
                double* y)
 {
-    const PXR_NS::GfVec4d clip = PXR_NS::GfVec4d(p.x, p.y, p.z, 1.) * viewProjection;
+    double clip[4];
+    transformRow(viewProjection, p.x, p.y, p.z, clip);
     if (!(clip[3] > 0.)) {
         return false;
     }
@@ -81,15 +157,19 @@ projectToPixel(const PXR_NS::GfMatrix4d& viewProjection,
 OverlayPointMap::SurfaceRay
 pickRay(const SceneOverlayPenEvent& event)
 {
-    const PXR_NS::GfMatrix4d inverse = matrixOf(event.viewProjection).GetInverse();
+    const Mat4 inverse = inverseOf(matrixOf(event.viewProjection));
     const double ndcX = 2. * event.x / std::max(1, event.width) - 1.;
     const double ndcY = 1. - 2. * event.y / std::max(1, event.height);
-    const PXR_NS::GfVec3d nearPoint = inverse.Transform(PXR_NS::GfVec3d(ndcX, ndcY, -1.));
-    const PXR_NS::GfVec3d farPoint = inverse.Transform(PXR_NS::GfVec3d(ndcX, ndcY, 1.));
+    double nearPoint[4];
+    double farPoint[4];
+    transformRow(inverse, ndcX, ndcY, -1., nearPoint);
+    transformRow(inverse, ndcX, ndcY, 1., farPoint);
     OverlayPointMap::SurfaceRay ray;
     for (int i = 0; i < 3; ++i) {
-        ray.origin[i] = nearPoint[i];
-        ray.dir[i] = farPoint[i] - nearPoint[i];
+        const double n = nearPoint[i] / nearPoint[3];
+        const double f = farPoint[i] / farPoint[3];
+        ray.origin[i] = n;
+        ray.dir[i] = f - n;
     }
 
     return ray;
@@ -102,7 +182,7 @@ pickRay(const SceneOverlayPenEvent& event)
 bool
 pixelScaleAt(const OverlayPointMap::PreparedSurfacePath& path,
              const Point& p,
-             const PXR_NS::GfMatrix4d& viewProjection,
+             const Mat4& viewProjection,
              int width,
              int height,
              double* scaleX,
@@ -183,7 +263,7 @@ ViewerTab::refreshSceneOverlays()
         double viewProjection[16];
         int width = 0, height = 0;
         const bool hasView = viewport->getRenderer().getDrawnView(viewProjection, &width, &height);
-        const PXR_NS::GfMatrix4d drawn = hasView ? matrixOf(viewProjection) : PXR_NS::GfMatrix4d(1.);
+        const Mat4 drawn = hasView ? matrixOf(viewProjection) : identityMatrix();
         NodesList nodes;
         getGui()->getNodesEntitledForOverlays(nodes);
         gl->makeCurrent();
@@ -191,7 +271,7 @@ ViewerTab::refreshSceneOverlays()
             const NodePtr& node = *it;
             const OverlayPathResult placement = _imp->resolveOverlay(time, view, node);
             EffectInstancePtr effect = node->getEffectInstance();
-            if (!effect || !placement.visible || !placement.surface || placement.surface->render || _imp->isOverlayHiddenByViewerSlot(node)) {
+            if (!effect || !placement.visible || !placement.surface || !placement.surface->render.expired() || _imp->isOverlayHiddenByViewerSlot(node)) {
                 continue;
             }
             if (effect->hasOverlay() && !effect->hasOverlayDrawList() && std::dynamic_pointer_cast<OfxEffectInstance>(effect)) {
@@ -320,7 +400,7 @@ ViewerTab::onSceneOverlayPen(const SceneOverlayPenEvent& event)
     if (!app || app->isClosing() || app->isShowingDialog() || !_imp->viewer) {
         return false;
     }
-    const PXR_NS::GfMatrix4d viewProjection = matrixOf(event.viewProjection);
+    const Mat4 viewProjection = matrixOf(event.viewProjection);
     const ViewIdx view = getCurrentView();
     const QPointF viewportPos(event.x, event.y);
 

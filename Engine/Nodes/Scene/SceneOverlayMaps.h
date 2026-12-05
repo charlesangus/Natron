@@ -33,6 +33,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/Scene/SceneOverlayBindings.h"
+#include "Engine/Nodes/Scene/SceneOverlayPrepare.h"
 #include "Engine/Nodes/Scene/SceneTriangleBvh.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/OverlayPath.h"
@@ -88,31 +89,6 @@ OverlayPointMap::PreparedViewLegConstPtr renderLeg(const SceneRenderCamera& came
 RectD imageFormat(const EffectInstancePtr& consumer,
                   int inputNb,
                   double time);
-
-/**
- * @brief route prepared for view: its 2D parts, the binding of its consumer's input on its scene
- * and the hierarchies the legs map through, which are built on worker threads. Pending legs stand
- * for those still building; the consumer and the render emit overlayMapChanged once they are
- * built. A path that is settled is kept for preparedIfReady(). Evaluates the scene, so never on
- * the GUI thread. Null with *error set when the route cannot map (a node gone, no binding).
- **/
-OverlayPointMap::PreparedSurfacePathConstPtr prepare(const OverlaySurfaceRoute& route,
-                                                     ViewIdx view,
-                                                     std::string* error);
-
-// The path last prepared for route and view while no node on it changed, or null. Never waits.
-OverlayPointMap::PreparedSurfacePathConstPtr preparedIfReady(const OverlaySurfaceRoute& route,
-                                                             ViewIdx view);
-
-/**
- * @brief prepare() on the pool unless a thread prepares route already; the consumer and the
- * render emit overlayMapChanged when it is done.
- **/
-void prepareInBackground(const OverlaySurfaceRoute& route,
-                         ViewIdx view);
-
-// Drops every kept path.
-void clear();
 } // namespace SceneOverlayMaps
 
 NATRON_NAMESPACE_EXIT

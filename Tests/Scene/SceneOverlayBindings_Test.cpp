@@ -73,6 +73,14 @@ getNodePath(const NodePtr& node)
     return PXR_NS::SdfPath("/" + node->getScriptName_mt_safe());
 }
 
+// A card composes its material input under its own prim, not at the root.
+PXR_NS::SdfPath
+getComposedPath(const NodePtr& card,
+                const NodePtr& material)
+{
+    return getNodePath(card).AppendChild(PXR_NS::TfToken(material->getScriptName_mt_safe()));
+}
+
 PXR_NS::GfVec2d
 projectThrough(const PXR_NS::GfMatrix4d& worldToProjector,
                const PXR_NS::GfVec3d& p)
@@ -179,7 +187,7 @@ TEST_F(SceneOverlayBindingsTest, AProjectionOntoACardIsListedWithItsCameraAndInp
     EXPECT_EQ(std::string("Plate1"), binding.sourceName);
     EXPECT_EQ(projector, binding.consumer.lock());
     EXPECT_EQ(kUSDProject3DInputImage, binding.inputNb);
-    EXPECT_EQ(PXR_NS::SdfPath("/Project1"), binding.material);
+    EXPECT_EQ(getComposedPath(card, projector), binding.material);
     ASSERT_EQ((std::size_t)1, binding.prims.size());
     EXPECT_EQ(getNodePath(card), binding.prims[0]);
 
@@ -234,7 +242,7 @@ TEST_F(SceneOverlayBindingsTest, ATextureOnACardIsListedWithItsPrimvarAndInput)
     EXPECT_EQ(material, binding.consumer.lock());
     EXPECT_EQ(kUSDPreviewSurfaceInputDiffuseColor, binding.inputNb);
     EXPECT_EQ(std::string("st"), binding.primvar);
-    EXPECT_EQ(getNodePath(material), binding.material);
+    EXPECT_EQ(getComposedPath(card, material), binding.material);
     ASSERT_EQ((std::size_t)1, binding.prims.size());
     EXPECT_EQ(getNodePath(card), binding.prims[0]);
 }

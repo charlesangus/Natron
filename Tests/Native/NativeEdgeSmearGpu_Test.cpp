@@ -50,6 +50,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/LayerRegistry.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Color/Grade.h"
 #include "Engine/Nodes/Filter/EdgeFillKit.h"
 #include "Engine/Nodes/Filter/EdgePush.h"
 #include "Engine/Nodes/Filter/EdgeSmear.h"
@@ -421,7 +422,9 @@ TEST_F(NativeEdgeSmearGpuTest, TileMatchesTheWholeFrame)
     EXPECT_EQ(0u, diff.mismatches) << "first at float " << diff.firstMismatchIndex << ", worst " << diff.worstAbsolute;
 }
 
-// With an edge mask layer the colour planes still render on the GPU and match the CPU.
+// With an edge mask layer, a consumer that asks for colour only still gets it from the GPU: the
+// node as the frame's root would be asked for the mask plane too, which only the CPU renders, and
+// the engine places a node's planes together.
 TEST_F(NativeEdgeSmearGpuTest, MatchesTheCpuWithAnEdgeMaskLayer)
 {
     addMaskLayer();
@@ -430,7 +433,25 @@ TEST_F(NativeEdgeSmearGpuTest, MatchesTheCpuWithAnEdgeMaskLayer)
     ASSERT_TRUE(bool(node));
     ASSERT_TRUE(setKnobValue(node, kEdgeFillParamFillExtent, std::string(kEdgeFillExtentSourceRoDAndFormat)));
     setMaskLayer(node, kEdgeMaskLayerID);
-    (void)expectParity({ source, node }, node, kFormatExtent, "edge mask layer");
+    NodePtr grade = createNode(QString::fromUtf8(PLUGINID_NATRON_GRADE));
+    ASSERT_TRUE(bool(grade));
+    connectNodes(node, grade, 0, true);
+    ASSERT_TRUE(setKnobValues(grade, "multiply", std::vector<double>(4, 1.5)));
+
+    const EndToEndResult result = renderEndToEnd(std::vector<NodePtr>({ source, node, grade }), grade, kFormatExtent, kTime);
+    if (result.skipped) {
+        return;
+    }
+    ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_TRUE(result.ranInRegion(node));
+    EXPECT_EQ(1u, result.gpuTasksPerNode.count(node->getScriptName_mt_safe())) << "the region fell back to the CPU";
+    ASSERT_EQ(result.cpu.size(), result.gpu.size());
+    EXPECT_EQ((std::size_t)kFormatExtent.area() * 4, result.gpu.size());
+    const ImageDiff diff = compareImages(result.cpu, result.gpu, kTolerance);
+    EXPECT_GT(diff.compared, 0u);
+    if (diff.mismatches) {
+        ADD_FAILURE() << describeGpuMismatch(result, std::vector<float>(), kTolerance);
+    }
 }
 
 #ifdef NATRON_HAVE_GPU

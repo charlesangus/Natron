@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <iostream>
 #include <limits>
 #include <list>
 #include <mutex>
@@ -220,13 +221,15 @@ fillParams()
     return params;
 }
 
-// The variance of the red, green and blue of result's colour planes over the pixels band picks,
-// the three channels pooled.
+// The variance of the red, green and blue planes of result, the first at plane firstPlane, over the
+// pixels band picks, the three channels pooled: firstPlane is 1 for a fill result, whose first plane
+// is the weights, and 0 for a source.
 double
 bandVariance(const std::vector<float>& result,
              std::size_t n,
              const std::function<bool(std::size_t)>& band,
-             std::size_t* count)
+             std::size_t* count,
+             int firstPlane = 1)
 {
     double sum = 0.;
     double squares = 0.;
@@ -235,7 +238,7 @@ bandVariance(const std::vector<float>& result,
         if (!band(i)) {
             continue;
         }
-        for (int c = 1; c <= 3; ++c) {
+        for (int c = firstPlane; c < firstPlane + 3; ++c) {
             const double v = result[(std::size_t)c * n + i];
             sum += v;
             squares += v * v;
@@ -502,7 +505,8 @@ TEST(NativeEdgeSmearFill, NoSeamBlurMatchesBruteForceNearestSeed)
 // within 10% of the disc's, where EdgePush's colour fill, which averages the edge, loses it. With
 // the default Cubic the coordinates the seam blur moves off the pixel centres interpolate between
 // neighbours, so its band is the first ring of pixels; Impulse reads whole pixels, and keeps it over
-// four.
+// four. The disc's variance is the source's: EdgePush's fill planes hold the nearest edge colour
+// inside the disc too, not the source. Every filter's ratio, ring by ring, is printed.
 TEST(NativeEdgeSmearFill, NoiseKeepsVarianceInBand)
 {
     const RectI extent(0, 0, 256, 256);
@@ -517,16 +521,51 @@ TEST(NativeEdgeSmearFill, NoiseKeepsVarianceInBand)
     };
     const auto inside = [&](std::size_t i) { return distance(i) < radius - 2.f; };
 
+    std::size_t count = 0;
+    const double disc = bandVariance(source, n, inside, &count, 0);
+    ASSERT_GT(count, (std::size_t)10000);
+    ASSERT_GT(disc, 0.05);
+
     EdgeFillParams params;
     std::vector<float> pushed;
     {
         RenderCancellation never([]() { return false; });
         ASSERT_TRUE(EdgePushFill::compute(params, kFillLuma, nullptr, extent, source.data(), 0., 0., 1, never, &pushed));
     }
-    std::size_t count = 0;
-    const double disc = bandVariance(pushed, n, inside, &count);
-    ASSERT_GT(count, (std::size_t)10000);
-    ASSERT_GT(disc, 0.05);
+
+    const int kRings = 4;
+    const auto ring = [&](float from, float to) {
+        return [&distance, radius, from, to](std::size_t i) {
+            const float d = distance(i);
+
+            return (d >= radius + from) && (d < radius + to);
+        };
+    };
+    double pushRing[kRings + 1];
+    double pushBand[kRings + 1];
+    for (int k = 1; k <= kRings; ++k) {
+        std::size_t ringCount = 0;
+        pushRing[k] = bandVariance(pushed, n, ring((float)(k - 1), (float)k), &ringCount) / disc;
+        pushBand[k] = bandVariance(pushed, n, ring(0.f, (float)k), &ringCount) / disc;
+    }
+
+    const std::vector<Resampler::ChoiceOption>& options = Resampler::filterOptions();
+    for (int f = 0; f < (int)options.size(); ++f) {
+        const Resampler::FilterEnum filter = (Resampler::FilterEnum)f;
+        RenderCancellation never([]() { return false; });
+        std::vector<float> smeared;
+        ASSERT_TRUE(EdgeSmearFill::compute(params, kFillLuma, nullptr, extent, source.data(), 0., 0., Resampler::FilterSpec(filter), false, 1, never, &smeared)) << options[f].id;
+        for (int k = 1; k <= kRings; ++k) {
+            std::size_t ringCount = 0;
+            const double smearRing = bandVariance(smeared, n, ring((float)(k - 1), (float)k), &ringCount) / disc;
+            std::size_t bandCount = 0;
+            const double smearBand = bandVariance(smeared, n, ring(0.f, (float)k), &bandCount) / disc;
+            std::cout << "[EdgeSmear variance] filter=" << options[f].id << " ring=" << k << "px"
+                      << " variance_ratio=" << smearRing << " edgepush_ratio=" << pushRing[k]
+                      << " band_0_to_" << k << "px_ratio=" << smearBand << " edgepush_band_ratio=" << pushBand[k]
+                      << " disc_variance=" << disc << std::endl;
+        }
+    }
 
     const struct {
         Resampler::FilterEnum filter;
@@ -536,13 +575,13 @@ TEST(NativeEdgeSmearFill, NoiseKeepsVarianceInBand)
         RenderCancellation never([]() { return false; });
         std::vector<float> smeared;
         ASSERT_TRUE(EdgeSmearFill::compute(params, kFillLuma, nullptr, extent, source.data(), 0., 0., Resampler::FilterSpec(c.filter), false, 1, never, &smeared));
-        const auto band = [&](std::size_t i) { return (distance(i) >= radius) && (distance(i) < radius + c.width); };
+        const auto band = ring(0.f, c.width);
         std::size_t bandCount = 0;
         const double smear = bandVariance(smeared, n, band, &bandCount);
         ASSERT_GT(bandCount, (std::size_t)1000);
-        EXPECT_NEAR(1., smear / disc, 0.1) << "filter " << (int)c.filter;
+        EXPECT_NEAR(1., smear / disc, 0.1) << "filter " << options[c.filter].id;
         std::size_t pushCount = 0;
-        EXPECT_GT(smear, bandVariance(pushed, n, band, &pushCount)) << "filter " << (int)c.filter;
+        EXPECT_GT(smear, bandVariance(pushed, n, band, &pushCount)) << "filter " << options[c.filter].id;
     }
 }
 

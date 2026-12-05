@@ -52,6 +52,7 @@
 #include "Engine/ViewerInstance.h"
 
 #include "Gui/ActionShortcuts.h"
+#include "Gui/ChannelColor.h"
 #include "Gui/CurveEditor.h"
 #include "Gui/FloatingWidget.h"
 #include "Gui/GuiAppInstance.h"
@@ -226,6 +227,7 @@ Gui::loadStyleSheet()
                       .arg(qcolor_to_qstring(lightSelCol)) // %11 = mouse over selection color
                       .arg(qcolor_to_qstring(disabledTxtCol)) // %12 = disabled text colour
                       .arg(qcolor_to_qstring(linkCol)); // %13 = link colour, for linked parameter names
+        content += getChannelButtonStyleRules();
         // Every GUI instance reloads on a theme change, and applying a stylesheet repolishes
         // every widget even when nothing in it changed.
         if (qApp->styleSheet() != content) {
@@ -1231,13 +1233,20 @@ Gui::createNewViewer()
 
 std::string
 Gui::popOpenFileDialog(bool sequenceDialog,
-                       const std::vector<std::string> & initialfilters,
-                       const std::string & initialDir,
-                       bool allowRelativePaths)
+                       const std::vector<std::string>& initialfilters,
+                       const std::string& initialDir,
+                       bool allowRelativePaths,
+                       std::optional<std::pair<int, int>>* frameRange)
 {
     SequenceFileDialog dialog(this, initialfilters, sequenceDialog, SequenceFileDialog::eFileDialogModeOpen, initialDir, this, allowRelativePaths);
 
+    if (frameRange) {
+        frameRange->reset();
+    }
     if ( dialog.exec() ) {
+        if (frameRange) {
+            *frameRange = dialog.selectedSequenceRange();
+        }
         if (sequenceDialog) {
             _imp->_lastLoadSequenceOpenedDir = dialog.currentDirectory().absolutePath();
         } else {
@@ -1250,13 +1259,13 @@ Gui::popOpenFileDialog(bool sequenceDialog,
 }
 
 std::string
-Gui::openImageSequenceDialog()
+Gui::openImageSequenceDialog(std::optional<std::pair<int, int>>* frameRange)
 {
     std::vector<std::string> filters;
 
     appPTR->getSupportedReaderFileFormats(&filters);
 
-    return popOpenFileDialog(true, filters, _imp->_lastLoadSequenceOpenedDir.toStdString(), true);
+    return popOpenFileDialog(true, filters, _imp->_lastLoadSequenceOpenedDir.toStdString(), true, frameRange);
 }
 
 std::string

@@ -25,6 +25,8 @@
 #include "CountingTestEffect.h"
 #include "CurveHostTestEffect.h"
 #include "DataKindTestEffect.h"
+#include "DeepColorOpTestEffect.h"
+#include "DeepMatteOpTestEffect.h"
 #include "DeepRenderTestEffect.h"
 #include "Engine/Nodes/Test/OverlayTestNode.h"
 #include "GeoRenderTestEffect.h"
@@ -43,6 +45,9 @@
 #include "TestOfxPluginPath.h"
 #include "TestPlaneChoiceTakeOvers.h"
 #include "TestRetiredOfxIds.h"
+// Registers the fatal-signal stack dump and the stall dump for every suite, not only the ones
+// that start a TestWatchdog.
+#include "TestWatchdog.h"
 #include "TwoPlaneTestEffect.h"
 
 using namespace NATRON_NAMESPACE;
@@ -119,6 +124,8 @@ registerDeepRenderTestPlugins()
     registerTestBuiltInPlugin<DeepSyntheticSource>();
     registerTestBuiltInPlugin<DeepLayersStub>();
     registerTestBuiltInPlugin<ImageRenderTestSource>();
+    registerTestBuiltInPlugin<DeepColorOpTest>();
+    registerTestBuiltInPlugin<DeepMatteOpTest>();
 }
 
 void
@@ -301,6 +308,8 @@ GTEST_API_ int main(int argc, char **argv)
     // A renderer whose library is missing, for the tests of unavailable delegates. Hydra
     // discovers its renderers once, so it is registered before anything can ask for them.
     RenderDelegates::registerPluginDirectory(NATRON_TESTS_FIXTURES_DIR "/renderDelegates");
+    // Custom kinds for the kind walk tests; USD reads kinds when it first asks for one.
+    RenderDelegates::registerPluginDirectory(NATRON_TESTS_FIXTURES_DIR "/sceneKinds");
     appendTestOfxPluginDir();
     applyTestRetiredOfxIds();
     applyTestPlaneChoiceTakeOvers();

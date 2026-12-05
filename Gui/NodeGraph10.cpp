@@ -26,6 +26,7 @@
 #include "NodeGraph.h"
 #include "NodeGraphPrivate.h"
 
+#include <algorithm> // max
 #include <cmath>
 #include <cstddef>
 #include <stdexcept>
@@ -49,6 +50,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Engine/CreateNodeArgs.h"
 
 #include "Gui/BackdropGui.h"
+#include "Gui/DotGui.h"
 #include "Gui/Edge.h"
 #include "Gui/GpuOverlay.h"
 #include "Gui/Gui.h"
@@ -56,6 +58,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/GuiMacros.h"
 #include "Gui/NodeGraphLowDetailLayer.h"
+#include "Gui/NodeGraphRectItem.h"
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
 
@@ -133,6 +136,12 @@ collectItemsMeetingQuery(QGraphicsItem* item,
     QRectF itemRect = item->boundingRect();
     adjustDegenerateRect(&itemRect);
     QRectF subtreeRect = item->mapRectToParent(itemRect.united(item->childrenBoundingRect()));
+    // The halo of a node above the pipes is its sibling, and reaches past the margin.
+    const NodeGui* node = dynamic_cast<const NodeGui*>(item);
+    if (node && node->isStateIndicatorSibling()) {
+        const NodeGraphRectItem* halo = node->getStateIndicator();
+        subtreeRect = subtreeRect.united(halo->mapRectToParent(halo->boundingRect()));
+    }
     adjustDegenerateRect(&subtreeRect);
     if (!subtreeRect.intersects(queryParent)) {
         return;
@@ -162,6 +171,12 @@ gridRectOf(QGraphicsItem* item)
     QRectF itemRect = item->boundingRect();
     adjustDegenerateRect(&itemRect);
     QRectF subtreeRect = item->mapRectToParent(itemRect.united(item->childrenBoundingRect()));
+    // The halo of a node above the pipes is its sibling, and reaches past the margin.
+    const NodeGui* node = dynamic_cast<const NodeGui*>(item);
+    if (node && node->isStateIndicatorSibling()) {
+        const NodeGraphRectItem* halo = node->getStateIndicator();
+        subtreeRect = subtreeRect.united(halo->mapRectToParent(halo->boundingRect()));
+    }
     adjustDegenerateRect(&subtreeRect);
 
     return subtreeRect.adjusted(-margin, -margin, margin, margin);
@@ -330,6 +345,29 @@ NodeGraphPrivate::applyDetailLevel()
             }
             NodeGraphLowDetailLayer::applyDetailLevel(node->getOutputArrow(), false, lowDetail);
         }
+    }
+}
+
+void
+NodeGraph::refreshDotRingZoom()
+{
+    const double zoom = std::abs(transform().m11());
+    if (zoom == _imp->dotRingZoom) {
+        return;
+    }
+    _imp->dotRingZoom = zoom;
+    std::vector<Edge*> rings;
+    {
+        QMutexLocker l(&_imp->_nodesMutex);
+        for (NodesGuiList::const_iterator it = _imp->_nodes.begin(); it != _imp->_nodes.end(); ++it) {
+            Edge* output = dynamic_cast<DotGui*>(it->get()) ? (*it)->getOutputArrow() : 0;
+            if (output && output->isDotRing()) {
+                rings.push_back(output);
+            }
+        }
+    }
+    for (std::vector<Edge*>::const_iterator it = rings.begin(); it != rings.end(); ++it) {
+        (*it)->initLine();
     }
 }
 
@@ -536,11 +574,18 @@ NodeGraph::hasItemNearbyMouse(const QPoint& mousePosViewport,
     // if mouse is exactly on node, select it
     // do not select text that may go beyond the Node box
     // see https://github.com/MrKepzie/Natron/issues/1604
-    // The broad-phase square reaches as far as the largest grab radius below (an unconnected
-    // input stub's) on every side of the cursor. It still runs against each edge's drawn shape;
-    // the radii that decide which one actually wins are applied afterwards, against the nearest
-    // point on its line.
-    double tolerance = TO_DPIX(18.);
+    // The broad-phase square reaches as far as the largest grab radius below (a dangling edge's)
+    // on every side of the cursor; a Dot ring's shape is its whole hit area, so it needs no more. It still runs against each edge's drawn
+    // shape; the radii that decide which one actually wins are applied afterwards, against the
+    // nearest point on its line.
+    // Grab radii are kept in viewport pixels (not scene units) so they don't shrink when the
+    // graph is zoomed out. An arrowhead grows with the zoom, so the radius never falls short of
+    // half its width in scene units.
+    refreshDotRingZoom();
+    const double zoomFactor = transform().mapRect(QRectF(0, 0, 1, 1)).width();
+    assert(zoomFactor != 0);
+    const double headReach = Edge::arrowheadWidthPixels() / 2.;
+    double tolerance = std::max(Edge::grabRadiusPixels(true), headReach * zoomFactor);
     QRect toleranceRect(mousePosViewport.x() - tolerance,
                         mousePosViewport.y() - tolerance,
                         2. * tolerance,
@@ -576,6 +621,12 @@ NodeGraph::hasItemNearbyMouse(const QPoint& mousePosViewport,
         if ((*it)->isVisible()) {
             BackdropGui* isBd = dynamic_cast<BackdropGui*>(*it);
             if (!isBd) {
+                // A selected Dot's indicator reaches past its disk over the arrowheads of its
+                // inputs, which must stay grabbable: only the disk picks a Dot. contains() would
+                // accept a padded square around the disk, which covers the arrowheads' tips.
+                if (dynamic_cast<DotGui*>(*it) && !(*it)->shape().contains((*it)->mapFromScene(mapToScene(mousePosViewport)))) {
+                    continue;
+                }
                 *node = *it;
 
                 return eNearbyItemNode;
@@ -602,13 +653,8 @@ NodeGraph::hasItemNearbyMouse(const QPoint& mousePosViewport,
     if (!edges.empty()) {
         QPointF scenePos = mapToScene(mousePosViewport);
 
-        // Grab radii are kept in viewport pixels (not scene units) so they don't shrink when the
-        // graph is zoomed out. An unconnected input has no pipe to click along, only its stub and
-        // free tail, so it gets a bigger one than a connected pipe or an output edge.
-        double zoomFactor = transform().mapRect(QRectF(0, 0, 1, 1)).width();
-        assert(zoomFactor != 0);
-        double grabRadius = TO_DPIX(10.) / zoomFactor;
-        double unconnectedInputGrabRadius = TO_DPIX(18.) / zoomFactor;
+        double grabRadius = std::max(Edge::grabRadiusPixels(false) / zoomFactor, headReach);
+        double danglingGrabRadius = std::max(Edge::grabRadiusPixels(true) / zoomFactor, headReach);
 
         std::vector<Edge*> edgeList(edges.begin(), edges.end());
         std::vector<EdgeNearbyCandidate> candidates;
@@ -616,11 +662,14 @@ NodeGraph::hasItemNearbyMouse(const QPoint& mousePosViewport,
         for (std::vector<Edge*>::const_iterator it = edgeList.begin(); it != edgeList.end(); ++it) {
             EdgeNearbyCandidate candidate;
             candidate.line = QLineF((*it)->mapToScene((*it)->line().p1()), (*it)->mapToScene((*it)->line().p2()));
-            candidate.isUnconnectedInput = !(*it)->isOutputEdge() && !(*it)->hasSource();
+            candidate.isDangling = (*it)->isDangling();
+            candidate.onNub = (*it)->isScenePointOnNub(scenePos);
+            candidate.onArrowhead = (*it)->isScenePointOnArrowhead(scenePos);
+            candidate.isDotRing = (*it)->isDotRing();
             candidates.push_back(candidate);
         }
 
-        int nearestIndex = pickNearestEdgeCandidate(scenePos, candidates, grabRadius, unconnectedInputGrabRadius);
+        int nearestIndex = pickNearestEdgeCandidate(scenePos, candidates, grabRadius, danglingGrabRadius);
         if (nearestIndex == -1) {
             return eNearbyItemNone;
         }
@@ -652,6 +701,7 @@ NodeGraph::mousePressEvent(QMouseEvent* e)
     _imp->_dragClock.start();
     _imp->_deltaSinceMousePress = QPointF(0, 0);
     _imp->_dragPickupPositions.clear();
+    setHoverEdge(0);
     if ( buttonDownIsMiddle(e) ) {
         _imp->_evtState = eEventStateMovingArea;
 

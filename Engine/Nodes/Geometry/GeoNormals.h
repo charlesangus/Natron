@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <array>
+#include <set>
 #include <string>
 
 #include "Engine/EngineFwd.h"
@@ -65,6 +66,9 @@ struct GeoNormalsParams {
     GeoNormalsWeightingEnum weighting = eGeoNormalsWeightingArea;
     double cuspAngleDegrees = 60.;
     bool reverse = false;
+    // Vertex normals only: polygons that meet along one of these edges never share a normal at
+    // its points, whatever the angle between them. Must outlive the call.
+    const std::set<GeoEdge>* hardEdges = nullptr;
 };
 
 /**
@@ -94,12 +98,14 @@ public:
                        "the primitives. Vertex normals keep edges sharper than the cusp angle "
                        "hard. Polygons face the side from which their vertices turn "
                        "counter-clockwise.",
-        .grouping = PLUGIN_GROUP_3D,
+        .grouping = PLUGIN_GROUP_GEOMETRY,
         .majorVersion = 1,
         .minorVersion = 0,
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,
+        .geoGroupKnob = kGeoNormalsParamGroup,
+        .geoGroupClasses = eGeoGroupClassPrimitives,
     };
 
     static EffectInstance* BuildEffect(NodePtr node)

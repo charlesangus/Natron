@@ -26,11 +26,13 @@
 #include "GeoKernelBinding.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -38,6 +40,7 @@
 #include <type_traits>
 #include <utility>
 
+#include "Engine/Geo/GeoBVH.h"
 #include "Engine/Geo/GeoKernelTopology.h"
 #include "Engine/Geo/GeoPointTree.h"
 #include "Engine/Kernel/KernelParser.h"
@@ -60,6 +63,7 @@ enum class Builtin : std::int32_t {
     eNumelem,
     eFrame,
     eTime,
+    eTimeInc,
 };
 
 enum class Fn : std::uint8_t {
@@ -72,6 +76,10 @@ enum class Fn : std::uint8_t {
     eNVertices,
     eNearPoint,
     eNearPoints,
+    eXyzDist,
+    eMinPos,
+    eIntersect,
+    ePrimUV,
     eInPointGroup,
     eInPrimGroup,
     eSetPointGroup,
@@ -105,6 +113,14 @@ KernelParameter
 param(KernelType t)
 {
     return KernelParameter { t, false };
+}
+
+KernelParameter
+outputParam(KernelType t)
+{
+    KernelParameter p { t, false };
+    p.output = true;
+    return p;
 }
 
 std::vector<FnEntry>
@@ -142,6 +158,22 @@ buildFunctionTable()
     add("nearpoint", Fn::eNearPoint, i, { constantParam(i), param(v), param(f) }, false);
     add("nearpoints", Fn::eNearPoints, iarr, { constantParam(i), param(v), param(f) }, false);
     add("nearpoints", Fn::eNearPoints, iarr, { constantParam(i), param(v), param(f), param(i) }, false);
+    add("xyzdist", Fn::eXyzDist, f, { constantParam(i), param(v) }, false);
+    add("xyzdist", Fn::eXyzDist, f, { constantParam(i), constantParam(s), param(v) }, false);
+    add("xyzdist", Fn::eXyzDist, f, { constantParam(i), param(v), outputParam(i), outputParam(v) }, false);
+    add("xyzdist", Fn::eXyzDist, f, { constantParam(i), param(v), outputParam(i), outputParam(v), param(f) }, false);
+    add("xyzdist", Fn::eXyzDist, f, { constantParam(i), constantParam(s), param(v), outputParam(i), outputParam(v) }, false);
+    add("xyzdist", Fn::eXyzDist, f, { constantParam(i), constantParam(s), param(v), outputParam(i), outputParam(v), param(f) }, false);
+    add("intersect", Fn::eIntersect, i, { constantParam(i), param(v), param(v), outputParam(v), outputParam(v) }, false);
+    add("intersect", Fn::eIntersect, i, { constantParam(i), constantParam(s), param(v), param(v), outputParam(v), outputParam(v) }, false);
+    add("minpos", Fn::eMinPos, v, { constantParam(i), param(v) }, false);
+    add("minpos", Fn::eMinPos, v, { constantParam(i), param(v), param(f) }, false);
+    add("minpos", Fn::eMinPos, v, { constantParam(i), constantParam(s), param(v) }, false);
+    add("minpos", Fn::eMinPos, v, { constantParam(i), constantParam(s), param(v), param(f) }, false);
+    static const B interpolable[] = { B::eFloat, B::eInt, B::eVector2, B::eVector, B::eVector4, B::eMatrix3, B::eMatrix };
+    for (B t : interpolable) {
+        add("primuv", Fn::ePrimUV, KernelType(t), { constantParam(i), constantParam(s), param(i), param(v) }, false);
+    }
     add("inpointgroup", Fn::eInPointGroup, i, { constantParam(i), constantParam(s), param(i) }, false);
     add("inprimgroup", Fn::eInPrimGroup, i, { constantParam(i), constantParam(s), param(i) }, false);
     add("setpointgroup", Fn::eSetPointGroup, i, { constantParam(i), constantParam(s), param(i), param(i) }, true);
@@ -182,6 +214,29 @@ isParameterReader(Fn fn)
 {
     return fn == Fn::eChFloat || fn == Fn::eChInt || fn == Fn::eChVector || fn == Fn::eChString || fn == Fn::eChRamp;
 }
+
+std::optional<Fn>
+parameterReaderFn(std::string_view function)
+{
+    if (function == "ch" || function == "chf") {
+        return Fn::eChFloat;
+    }
+    if (function == "chi") {
+        return Fn::eChInt;
+    }
+    if (function == "chv") {
+        return Fn::eChVector;
+    }
+    if (function == "chs") {
+        return Fn::eChString;
+    }
+    if (function == "chramp") {
+        return Fn::eChRamp;
+    }
+    return std::nullopt;
+}
+
+void readParameterAs(Fn fn, const KernelCall& call, const GeoKernelParameter& parameter);
 
 bool
 parameterReadable(Fn fn, GeoKernelParameterKind kind)
@@ -286,7 +341,7 @@ clampInt32(std::int64_t value)
 bool
 isNumericStorage(GeoStorageEnum storage)
 {
-    return storage != eGeoStorageString;
+    return storage != eGeoStorageString && storage != eGeoStorageDict;
 }
 
 double
@@ -301,6 +356,7 @@ readFloat(const GeoAttribute& a, GeoOffset offset, int component)
         return double(a.get<float>(std::size_t(offset), component));
     case eGeoStorageFloat64:
         return a.get<double>(std::size_t(offset), component);
+    case eGeoStorageDict:
     case eGeoStorageString:
         break;
     }
@@ -319,6 +375,7 @@ readInt(const GeoAttribute& a, GeoOffset offset, int component)
         return toInt32(a.get<float>(std::size_t(offset), component));
     case eGeoStorageFloat64:
         return toInt32(a.get<double>(std::size_t(offset), component));
+    case eGeoStorageDict:
     case eGeoStorageString:
         break;
     }
@@ -348,6 +405,7 @@ readNumericArray(const GeoAttribute& a, GeoOffset offset, std::vector<double>& o
     case eGeoStorageFloat64:
         take(double());
         break;
+    case eGeoStorageDict:
     case eGeoStorageString:
         break;
     }
@@ -381,6 +439,7 @@ writeNumericArray(GeoAttribute& a, GeoOffset offset, const std::vector<double>& 
     case eGeoStorageFloat64:
         put(double());
         break;
+    case eGeoStorageDict:
     case eGeoStorageString:
         break;
     }
@@ -418,7 +477,7 @@ descFor(const std::string& name, KernelType type)
 bool
 canRead(const GeoAttribute& a, KernelType type)
 {
-    return a.isArray() == type.array && (a.storage() == eGeoStorageString) == (type.base == B::eString);
+    return a.storage() != eGeoStorageDict && a.isArray() == type.array && (a.storage() == eGeoStorageString) == (type.base == B::eString);
 }
 
 bool
@@ -433,7 +492,8 @@ canWrite(const GeoAttribute& a, KernelType type)
 std::string
 typeMismatch(const std::string& name, GeoAttribClassEnum cls, const GeoAttribute& a, KernelType type)
 {
-    std::string stored = a.storage() == eGeoStorageString ? "string" : std::to_string(a.tupleSize()) + "-component number";
+    std::string stored = a.storage() == eGeoStorageDict ? "dict" : a.storage() == eGeoStorageString ? "string"
+                                                                                                    : std::to_string(a.tupleSize()) + "-component number";
     if (a.isArray()) {
         stored += " array";
     }
@@ -477,6 +537,9 @@ struct CallSite {
     std::int32_t groupId = -1;
     std::int32_t groupMode = 0;
     std::shared_ptr<const GeoPointTree> tree;
+    std::shared_ptr<const GeoBVH> bvh;
+    // A named primitive group the input lacks: no primitive matches.
+    bool noPrimitives = false;
     GeoPrimitiveTypeEnum primitiveType = eGeoPrimitivePolygon;
     const GeoKernelParameter* parameter = nullptr;
 };
@@ -513,6 +576,7 @@ withStorage(GeoStorageEnum storage, F&& f)
 {
     switch (storage) {
     case eGeoStorageInt32:
+    case eGeoStorageDict:
     case eGeoStorageString:
         f(std::int32_t());
         break;
@@ -545,7 +609,9 @@ private:
     void gatherSlot(std::size_t slot, std::size_t first, int laneCount, KernelRegisters& registers);
     void scatterSlot(std::size_t slot, std::size_t first, int laneCount, const KernelRegisters& registers);
     void readElement(const KernelCall& call, const CallSite& site);
-    void readParameter(const KernelCall& call, const GeoKernelParameter& parameter);
+    void surfaceQuery(const KernelCall& call, const CallSite& site);
+    void rayQuery(const KernelCall& call, const CallSite& site);
+    void interpolatePrimitive(const KernelCall& call, const CallSite& site);
     GeoKernelEdit& queueEdit(GeoKernelEditKind kind, int lane);
 
     GeoKernelRun& _run;
@@ -797,7 +863,7 @@ GeoKernelRun::prepareCall(std::uint32_t instruction, const KernelInstruction& in
         site.detail = input(handle);
         const std::string attribute = constantString(args[1], name);
         site.attribute = site.detail ? site.detail->findAttribute(site.cls, attribute) : nullptr;
-        if (site.attribute && (site.attribute->isArray() || (site.attribute->storage() == eGeoStorageString) != (function.signature.result.base == B::eString))) {
+        if (site.attribute && (site.attribute->isArray() || site.attribute->storage() == eGeoStorageDict || (site.attribute->storage() == eGeoStorageString) != (function.signature.result.base == B::eString))) {
             throw KernelRunError(typeMismatch(attribute, site.cls, *site.attribute, function.signature.result));
         }
         break;
@@ -812,6 +878,44 @@ GeoKernelRun::prepareCall(std::uint32_t instruction, const KernelInstruction& in
             site.tree = GeoPointTree::forDetail(*site.detail);
         }
         break;
+    case Fn::eXyzDist:
+    case Fn::eMinPos:
+    case Fn::eIntersect: {
+        site.detail = input(handle);
+        if (!site.detail) {
+            break;
+        }
+        site.bvh = GeoBVH::forDetail(*site.detail);
+        if (function.signature.params.size() > 1 && function.signature.params[1].type.base == B::eString) {
+            const std::string group = constantString(args[1], name);
+            if (!group.empty()) {
+                site.group = site.detail->findGroup(eGeoAttribClassPrimitive, group);
+                site.noPrimitives = !site.group;
+            }
+        }
+        break;
+    }
+    case Fn::ePrimUV: {
+        site.detail = input(handle);
+        if (!site.detail) {
+            break;
+        }
+        const std::string attribute = constantString(args[1], name);
+        static const GeoAttribClassEnum order[] = { eGeoAttribClassVertex, eGeoAttribClassPoint, eGeoAttribClassPrimitive, eGeoAttribClassDetail };
+        for (GeoAttribClassEnum cls : order) {
+            if ((site.attribute = site.detail->findAttribute(cls, attribute))) {
+                site.cls = cls;
+                break;
+            }
+        }
+        if (site.attribute && (site.attribute->isArray() || !isNumericStorage(site.attribute->storage()))) {
+            throw KernelRunError(typeMismatch(attribute, site.cls, *site.attribute, function.signature.result));
+        }
+        if (site.attribute && (site.cls == eGeoAttribClassVertex || site.cls == eGeoAttribClassPoint)) {
+            site.bvh = GeoBVH::forDetail(*site.detail);
+        }
+        break;
+    }
     case Fn::eInPointGroup:
     case Fn::eInPrimGroup:
         site.detail = input(handle);
@@ -983,9 +1087,12 @@ GeoKernelWorker::gatherSlot(std::size_t s, std::size_t first, int laneCount, Ker
     const GeoDetail& in = _run._input;
 
     if (slot.builtin) {
-        if (slot.builtinId == Builtin::eFrame || slot.builtinId == Builtin::eTime) {
+        if (slot.builtinId == Builtin::eFrame || slot.builtinId == Builtin::eTime || slot.builtinId == Builtin::eTimeInc) {
             float* out = registers.f(b.registers[0]);
-            const float v = float(slot.builtinId == Builtin::eFrame ? _run._options.frame : _run._options.time);
+            const double value = slot.builtinId == Builtin::eFrame ? _run._options.frame
+                : slot.builtinId == Builtin::eTime                 ? _run._options.time
+                                                                   : _run._options.timeInc;
+            const float v = float(value);
             std::fill(out, out + laneCount, v);
             return;
         }
@@ -1030,6 +1137,7 @@ GeoKernelWorker::gatherSlot(std::size_t s, std::size_t first, int laneCount, Ker
                 break;
             case Builtin::eFrame:
             case Builtin::eTime:
+            case Builtin::eTimeInc:
                 break;
             }
             out[l] = clampInt32(v);
@@ -1323,6 +1431,16 @@ GeoKernelWorker::call(const KernelCall& call)
         }
         return;
     }
+    case Fn::eXyzDist:
+    case Fn::eMinPos:
+        surfaceQuery(call, site);
+        return;
+    case Fn::eIntersect:
+        rayQuery(call, site);
+        return;
+    case Fn::ePrimUV:
+        interpolatePrimitive(call, site);
+        return;
     case Fn::eInPointGroup:
     case Fn::eInPrimGroup: {
         const std::int32_t* elements = argI(2);
@@ -1446,16 +1564,147 @@ GeoKernelWorker::call(const KernelCall& call)
     case Fn::eChVector:
     case Fn::eChString:
     case Fn::eChRamp:
-        readParameter(call, *site.parameter);
+        readParameterAs(site.fn, call, *site.parameter);
         return;
     }
 }
 
 void
-GeoKernelWorker::readParameter(const KernelCall& call, const GeoKernelParameter& parameter)
+GeoKernelWorker::surfaceQuery(const KernelCall& call, const CallSite& site)
 {
     KernelRegisters& r = call.registers;
-    const Fn fn = functionTable()[std::size_t(call.function.signature.id)].fn;
+    const std::vector<KernelParameter>& params = call.function.signature.params;
+    const std::size_t groupArgs = params[1].type.base == B::eString ? 1 : 0;
+    const std::size_t at = 1 + groupArgs;
+    const bool outputs = std::any_of(params.begin(), params.end(), [](const KernelParameter& p) { return p.output; });
+    const std::size_t values = std::size_t(std::count_if(params.begin(), params.end(), [](const KernelParameter& p) { return !p.output; }));
+    const bool limited = values > 2 + groupArgs;
+    const float* x = r.f(call.arguments[at].reg);
+    const float* y = r.f(call.arguments[at + 1].reg);
+    const float* z = r.f(call.arguments[at + 2].reg);
+    const float* maxDistance = limited ? r.f(call.arguments[at + 3].reg) : nullptr;
+    const bool searchable = site.bvh && !site.noPrimitives;
+    for (int l = 0; l < call.laneCount; ++l) {
+        if (!call.mask[l]) {
+            continue;
+        }
+        const std::array<double, 3> p { x[l], y[l], z[l] };
+        GeoBVH::Hit hit;
+        if (searchable) {
+            hit = site.bvh->closest(p, maxDistance ? double(maxDistance[l]) : std::numeric_limits<double>::infinity(), site.group);
+        }
+        if (site.fn == Fn::eXyzDist) {
+            r.f(call.results[0].reg)[l] = hit.primitive < 0 ? -1.f : float(hit.distance);
+            if (outputs) {
+                const bool found = hit.primitive >= 0;
+                r.i(call.results[1].reg)[l] = found ? std::int32_t(hit.primitive) : -1;
+                r.f(call.results[2].reg)[l] = found ? float(hit.uv[0]) : 0.f;
+                r.f(call.results[3].reg)[l] = found ? float(hit.uv[1]) : 0.f;
+                r.f(call.results[4].reg)[l] = 0.f;
+            }
+            continue;
+        }
+        const std::array<double, 3>& found = hit.primitive < 0 ? p : hit.position;
+        for (std::size_t c = 0; c < 3; ++c) {
+            r.f(call.results[c].reg)[l] = float(found[c]);
+        }
+    }
+}
+
+void
+GeoKernelWorker::rayQuery(const KernelCall& call, const CallSite& site)
+{
+    KernelRegisters& r = call.registers;
+    const std::size_t at = call.function.signature.params[1].type.base == B::eString ? 2 : 1;
+    const bool searchable = site.bvh && !site.noPrimitives;
+    for (int l = 0; l < call.laneCount; ++l) {
+        if (!call.mask[l]) {
+            continue;
+        }
+        std::array<double, 3> origin;
+        std::array<double, 3> direction;
+        for (std::size_t c = 0; c < 3; ++c) {
+            origin[c] = r.f(call.arguments[at + c].reg)[l];
+            direction[c] = r.f(call.arguments[at + 3 + c].reg)[l];
+        }
+        GeoBVH::Hit hit;
+        if (searchable) {
+            // The direction's length is the ray's: it reaches no further than origin + direction.
+            hit = site.bvh->intersect(origin, direction, 1., site.group);
+        }
+        const bool found = hit.primitive >= 0;
+        r.i(call.results[0].reg)[l] = found ? std::int32_t(hit.primitive) : -1;
+        for (std::size_t c = 0; c < 3; ++c) {
+            r.f(call.results[1 + c].reg)[l] = float(found ? hit.position[c] : origin[c] + direction[c]);
+        }
+        r.f(call.results[4].reg)[l] = found ? float(hit.uv[0]) : 0.f;
+        r.f(call.results[5].reg)[l] = found ? float(hit.uv[1]) : 0.f;
+        r.f(call.results[6].reg)[l] = 0.f;
+    }
+}
+
+void
+GeoKernelWorker::interpolatePrimitive(const KernelCall& call, const CallSite& site)
+{
+    KernelRegisters& r = call.registers;
+    const KernelType result = call.function.signature.result;
+    const int components = kernelComponentCount(result.base);
+    const std::int32_t* primitives = r.i(call.arguments[2].reg);
+    const float* u = r.f(call.arguments[3].reg);
+    const float* v = r.f(call.arguments[4].reg);
+    const int tuple = site.attribute ? site.attribute->tupleSize() : 0;
+    for (int l = 0; l < call.laneCount; ++l) {
+        if (!call.mask[l]) {
+            continue;
+        }
+        std::array<GeoOffset, 3> offsets { GeoIndexMap::kInvalidOffset, GeoIndexMap::kInvalidOffset, GeoIndexMap::kInvalidOffset };
+        std::array<double, 3> weights { 0., 0., 0. };
+        if (site.attribute) {
+            switch (site.cls) {
+            case eGeoAttribClassVertex:
+            case eGeoAttribClassPoint:
+                if (site.bvh && site.bvh->vertexWeights(primitives[l], { double(u[l]), double(v[l]) }, offsets, weights)) {
+                    if (site.cls == eGeoAttribClassPoint) {
+                        for (GeoOffset& o : offsets) {
+                            o = site.detail->vertexPoint(o);
+                        }
+                    }
+                } else {
+                    offsets[0] = GeoIndexMap::kInvalidOffset;
+                }
+                break;
+            case eGeoAttribClassPrimitive:
+                offsets[0] = offsetOf(*site.detail, eGeoAttribClassPrimitive, primitives[l]);
+                weights[0] = 1.;
+                break;
+            case eGeoAttribClassDetail:
+                offsets[0] = 0;
+                weights[0] = 1.;
+                break;
+            }
+        }
+        for (int c = 0; c < components; ++c) {
+            double value = 0.;
+            if (offsets[0] >= 0 && c < tuple) {
+                for (std::size_t k = 0; k < 3; ++k) {
+                    if (weights[k] != 0.) {
+                        value += weights[k] * readFloat(*site.attribute, offsets[k], c);
+                    }
+                }
+            }
+            if (result.base == B::eInt) {
+                r.i(call.results[std::size_t(c)].reg)[l] = toInt32(std::round(value));
+            } else {
+                r.f(call.results[std::size_t(c)].reg)[l] = float(value);
+            }
+        }
+    }
+}
+
+void
+readParameterAs(Fn fn, const KernelCall& call, const GeoKernelParameter& parameter)
+{
+    KernelRegisters& r = call.registers;
     if (fn == Fn::eChString) {
         std::string* out = r.s(call.results[0].reg);
         for (int l = 0; l < call.laneCount; ++l) {
@@ -1510,11 +1759,35 @@ builtinTable()
         { "numelem", { Builtin::eNumelem, B::eInt } },
         { "Frame", { Builtin::eFrame, B::eFloat } },
         { "Time", { Builtin::eTime, B::eFloat } },
+        { "TimeInc", { Builtin::eTimeInc, B::eFloat } },
     };
     return table;
 }
 
 } // namespace
+
+std::string
+geoKernelParameterError(const GeoKernelParameters* parameters,
+                        std::string_view function,
+                        const std::string& name)
+{
+    const std::optional<Fn> fn = parameterReaderFn(function);
+    if (!fn) {
+        return "'" + std::string(function) + "' does not read parameters";
+    }
+    return parameterError(parameters, *fn, std::string(function).c_str(), name);
+}
+
+void
+geoKernelReadParameter(const KernelCall& call,
+                       const GeoKernelParameter& parameter)
+{
+    const std::optional<Fn> fn = parameterReaderFn(call.function.signature.name);
+    if (!fn) {
+        throw KernelRunError("'" + call.function.signature.name + "' does not read parameters");
+    }
+    readParameterAs(*fn, call, parameter);
+}
 
 GeoKernelBinding::GeoKernelBinding(GeoAttribClassEnum runOver,
                                    const GeoKernelParameters* parameters)

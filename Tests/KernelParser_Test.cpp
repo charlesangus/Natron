@@ -25,7 +25,9 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <optional>
@@ -99,6 +101,17 @@ public:
             sig.sideEffects = true;
             sig.id = 2;
             overloads.push_back(sig);
+        } else if (name == "probe") {
+            KernelFunctionSignature sig;
+            sig.name = "probe";
+            sig.result = i;
+            KernelParameter count { i, false };
+            count.output = true;
+            KernelParameter direction { KernelType(KernelBaseType::eVector), false };
+            direction.output = true;
+            sig.params = { { i, true }, { KernelType(KernelBaseType::eVector), false }, count, direction };
+            sig.id = 3;
+            overloads.push_back(sig);
         }
     }
 };
@@ -154,6 +167,29 @@ expectError(const std::string& source, int line, std::string_view marker, std::s
     EXPECT_EQ(static_cast<int>(at - lineStart) + 1, c.error.column) << source << "\n"
                                                                     << c.error.message;
     EXPECT_NE(std::string::npos, c.error.message.find(message)) << c.error.message;
+}
+
+// The registers holding, at the end of a program that only moves values after the instruction at
+// pc, the value register src held there. mov is the move opcode of src's bank.
+std::vector<std::int32_t>
+copiesAfter(const KernelProgram& program, std::size_t pc, KernelOp mov, std::int32_t src)
+{
+    std::vector<std::int32_t> holding { src };
+    const auto holds = [&](std::int32_t r) { return std::find(holding.begin(), holding.end(), r) != holding.end(); };
+    for (std::size_t k = pc + 1; k < program.instructions.size(); ++k) {
+        const KernelInstruction& in = program.instructions[k];
+        if (in.op != mov) {
+            continue;
+        }
+        if (holds(in.a)) {
+            if (!holds(in.d)) {
+                holding.push_back(in.d);
+            }
+        } else {
+            holding.erase(std::remove(holding.begin(), holding.end(), in.d), holding.end());
+        }
+    }
+    return holding;
 }
 
 std::vector<std::string>
@@ -346,6 +382,72 @@ TEST(KernelParserTest, BindingFunctionsResolveByExpectedType)
     EXPECT_EQ(3u, countOps(c.program, KernelOp::eCall));
 }
 
+TEST(KernelParserTest, OutputArgumentsAreWrittenBack)
+{
+    Compiled c;
+    compile("int n = 5;\nvector d = {1, 2, 3};\nint hit = probe(0, @P, n, d);\ni@count = n;\nv@dir = d;", c);
+    ASSERT_TRUE(c.ok) << c.error.message;
+    ASSERT_EQ(1u, countOps(c.program, KernelOp::eCall));
+    std::size_t pc = 0;
+    while (c.program.instructions[pc].op != KernelOp::eCall) {
+        ++pc;
+    }
+    for (std::size_t k = pc + 1; k < c.program.instructions.size(); ++k) {
+        const KernelOp op = c.program.instructions[k].op;
+        EXPECT_TRUE(op == KernelOp::eIMov || op == KernelOp::eFMov) << k;
+    }
+    const KernelInstruction& call = c.program.instructions[pc];
+    ASSERT_EQ(5, call.b);
+    ASSERT_EQ(9u, call.operandCount);
+    const KernelOperand* results = c.program.operands.data() + call.operandBegin;
+    EXPECT_EQ(KernelBank::eInt, results[0].bank);
+    EXPECT_EQ(KernelBank::eInt, results[1].bank);
+    for (int k = 2; k < 5; ++k) {
+        EXPECT_EQ(KernelBank::eFloat, results[k].bank);
+    }
+
+    const KernelProgramBinding* count = c.program.findBinding("count");
+    const KernelProgramBinding* dir = c.program.findBinding("dir");
+    ASSERT_NE(nullptr, count);
+    ASSERT_NE(nullptr, dir);
+    ASSERT_EQ(1u, count->registers.size());
+    ASSERT_EQ(3u, dir->registers.size());
+    const std::vector<std::int32_t> n = copiesAfter(c.program, pc, KernelOp::eIMov, results[1].reg);
+    EXPECT_NE(n.end(), std::find(n.begin(), n.end(), count->registers[0]));
+    for (int k = 0; k < 3; ++k) {
+        const std::vector<std::int32_t> d = copiesAfter(c.program, pc, KernelOp::eFMov, results[2 + k].reg);
+        EXPECT_NE(d.end(), std::find(d.begin(), d.end(), dir->registers[std::size_t(k)])) << k;
+    }
+}
+
+TEST(KernelParserTest, OutputArgumentsBindAttributesForWriting)
+{
+    Compiled c;
+    compile("int hit = probe(0, @P, i@hits, v@dir);", c);
+    ASSERT_TRUE(c.ok) << c.error.message;
+    for (const char* name : { "hits", "dir" }) {
+        const KernelProgramBinding* b = c.program.findBinding(name);
+        ASSERT_NE(nullptr, b) << name;
+        EXPECT_TRUE(b->written) << name;
+        EXPECT_FALSE(b->read) << name;
+    }
+    const KernelProgramBinding* p = c.program.findBinding("P");
+    ASSERT_NE(nullptr, p);
+    EXPECT_FALSE(p->written);
+    for (const KernelAttributeRequest& r : c.binding.requests) {
+        EXPECT_EQ(r.name != "P", r.write) << r.name;
+    }
+}
+
+TEST(KernelParserTest, OutputArgumentsMustBeWritablePlacesOfTheirType)
+{
+    expectError("vector d;\nint hit = probe(0, @P, 3, d);", 2, "3,", "must be a variable or an attribute");
+    expectError("int n;\nint hit = probe(0, @P, n, {1, 2, 3});", 2, "{1", "must be a variable or an attribute");
+    expectError("float n;\nvector d;\nint hit = probe(0, @P, n, d);", 3, "n, d", "cannot be a float");
+    expectError("int n;\nvector4 d;\nint hit = probe(0, @P, n, d);", 3, "d)", "cannot be a vector4");
+    expectError("int n;\nvector d;\nint hit = probe(0, @P, @ptnum, d);", 3, "@ptnum", "read-only");
+}
+
 TEST(KernelParserTest, ValidCorpusCompiles)
 {
     const char* const corpus[] = {
@@ -407,6 +509,29 @@ TEST(KernelParserTest, ErrorsCarryLineAndColumn)
     expectError("float x = @missing;", 1, "@missing", "no attribute 'missing' here");
     expectError("float x = 1;\nfloat x = 2;", 2, "x", "already declared");
     expectError("vector v = 1;\nv = v + \"s\";", 2, "+", "cannot be applied");
+}
+
+TEST(KernelParserTest, Noise4FunctionsTakeAnyPositionAndOptionalFractalArguments)
+{
+    const char* const corpus[] = {
+        "f@a = pnoise(@P.x) + xnoise(@uv.xy) + valuenoise(@P) + wnoise(@orient);",
+        "v@Cd = pnoise(@P); vector c = wnoise(set(@P.x, @P.y, @P.z, @Time));",
+        "f@a = onoise(@P) + onoise(@P, 3) + onoise(@P, 3, 2.5) + onoise(@P, 3.7, 2, 0.4);",
+        "f@a = anoise(@P, @ptnum % 4, 2, 0.5); v@b = anoise(@P);",
+        "@v = curlnoise(@P) + curlnoise(@P, 2) + curlnoise(set(1, 2, 3, @Time), 3, 2, 0.5);",
+    };
+    for (const char* source : corpus) {
+        Compiled c;
+        compile(source, c);
+        EXPECT_TRUE(c.ok) << source << "\n"
+                          << c.error.line << ":" << c.error.column << " " << c.error.message;
+    }
+
+    expectError("f@a = pnoise(@P, 2);", 1, "pnoise", "'pnoise' takes 1 argument, not 2");
+    expectError("f@a = onoise(@P, 1, 2, 3, 4);", 1, "onoise", "'onoise' takes 1 to 4 arguments, not 5");
+    expectError("f@a = xnoise(\"P\");", 1, "\"P\"", "'xnoise' takes a float or a vector");
+    expectError("f@a = onoise(@P, {1, 2, 3});", 1, "{1", "expected an int");
+    expectError("f@a = snoise(@P);", 1, "snoise", "function 'snoise' is not supported");
 }
 
 TEST(KernelParserTest, KernelDirectoryIncludesNoGeometryHeaders)

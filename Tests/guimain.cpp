@@ -38,9 +38,14 @@
 #include "Engine/CLArgs.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 
+#include "Gui/SceneViewport.h"
+
 #include "PerProcessUserDirs.h"
 #include "TestOfxPluginPath.h"
 #include "TestPlaneChoiceTakeOvers.h"
+// Registers the fatal-signal stack dump and the stall dump for every suite, not only the ones
+// that start a TestWatchdog.
+#include "TestWatchdog.h"
 
 using namespace NATRON_NAMESPACE;
 
@@ -102,6 +107,9 @@ main(int argc, char** argv)
     RenderDelegates::registerPluginDirectory(NATRON_TESTS_FIXTURES_DIR "/renderDelegates");
     appendTestOfxPluginDir();
     applyTestPlaneChoiceTakeOvers();
+    // Before load(), which makes the engine's scene index registrations, as GuiApplicationManager
+    // adds it.
+    SceneViewportRenderer::addSceneIndexRegistration();
     {
         WidgetTestAppManager manager;
 

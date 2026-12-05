@@ -226,6 +226,7 @@ protected:
     virtual void _hide() OVERRIDE;
     virtual void _show() OVERRIDE;
     virtual void setEnabledExtraGui(bool /*enabled*/) {}
+    virtual void removeExtraGui() { }
 
     virtual void onDimensionsFolded() {}
 
@@ -269,6 +270,14 @@ private:
                               const std::vector<double>& maxs);
     void setDimensionLinesRightInset(QHBoxLayout* containerLayout);
     void seekDimensionSlidersToSpinBoxes();
+    void ensureDimensionSliders();
+    SpinBox* createDimensionSpinBox(int dimension, QWidget* parent,
+                                    const std::vector<double>& increments,
+                                    const std::vector<int>& decimals);
+    /**
+     * @brief Builds the fields a folded row left unbuilt, applying what was set on them meanwhile.
+     **/
+    void ensureDimensionWidgets();
     void dimensionSliderEditingEnd(int dimension, double d);
     void onDimensionSliderValueChanged(int dimension, double d);
     void onDimensionSliderEditingFinished(int dimension, bool hasMovedOnce);
@@ -299,6 +308,7 @@ class KnobGuiDouble
     : public KnobGuiValue
 {
     KnobDoubleWPtr _knob;
+    Button* _positionPickerButton;
 
 public:
 
@@ -312,6 +322,11 @@ public:
                   KnobGuiContainerI *container);
 
     virtual ~KnobGuiDouble() {}
+
+protected:
+    virtual void addExtraWidgets(QHBoxLayout* containerLayout) OVERRIDE;
+    virtual void setEnabledExtraGui(bool enabled) OVERRIDE;
+    virtual void removeExtraGui() OVERRIDE;
 
 private:
 
@@ -327,6 +342,10 @@ private:
     virtual void disableSlider() OVERRIDE FINAL;
     virtual void getIncrements(std::vector<double>* increments) const OVERRIDE FINAL;
     virtual void getDecimals(std::vector<int>* decimals) const OVERRIDE FINAL;
+
+    void onPositionPickerToggled(bool checked);
+    void onPositionPickingEnabled(bool enabled);
+    void releasePositionPicker();
 };
 
 class KnobGuiInt

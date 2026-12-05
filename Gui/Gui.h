@@ -28,6 +28,9 @@
 
 #include "Global/Macros.h"
 
+#include <optional>
+#include <utility>
+
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
 #include <QtGlobal> // for Q_OS_*
@@ -279,11 +282,12 @@ public:
      **/
     QWidget* getCentralWidget() const;
     std::string popOpenFileDialog(bool sequenceDialog,
-                                  const std::vector<std::string> & initialfilters, const std::string & initialDir,
-                                  bool allowRelativePaths);
+                                  const std::vector<std::string>& initialfilters, const std::string& initialDir,
+                                  bool allowRelativePaths,
+                                  std::optional<std::pair<int, int>>* frameRange = nullptr);
     std::string popSaveFileDialog(bool sequenceDialog, const std::vector<std::string>& initialfilters, const std::string& initialDir,
                                   bool allowRelativePaths, const std::string& suggestedFileName = std::string());
-    std::string openImageSequenceDialog();
+    std::string openImageSequenceDialog(std::optional<std::pair<int, int>>* frameRange = nullptr);
     std::string saveImageSequenceDialog();
 
     void setDraftRenderEnabled(bool b);
@@ -316,6 +320,12 @@ public:
     void removeColorPicker(KnobColorPtr knob);
 
     void clearColorPickers();
+
+    void registerNewPositionPicker(KnobDoublePtr knob);
+
+    void removePositionPicker(KnobDoublePtr knob);
+
+    void setPositionPickersPosition(double x, double y);
 
     bool hasPickers() const;
 
@@ -359,6 +369,8 @@ public:
     // The first Scene Graph panel, "sceneGraph", which closing only hides.
     SceneGraphPanel* getSceneGraphPanel() const;
 
+    GeoSpreadsheetPanel* getGeoSpreadsheetPanel() const;
+
     // A further Scene Graph panel following the active viewer, not yet in a pane. scriptName, a
     // layout's sceneGraph<N> with N >= 2, is used when no tab has it; otherwise the lowest free N is.
     SceneGraphPanel* addNewSceneGraphPanel(const std::string& scriptName = std::string());
@@ -399,13 +411,8 @@ public:
     void setUndoRedoStackLimit(int limit);
 
     /**
-     * @brief Make a new viewer interface for the given node.
-     * This will create new widgets and enrich the interface of the viewer tab.
-     **/
-    void createNodeViewerInterface(const NodeGuiPtr& n);
-
-    /**
-     * @brief Set the viewer interface for a plug-in to be the one of the node n to be active on all viewers.
+     * @brief Set the viewer interface for a plug-in to be the one of the node n to be active on all viewers,
+     * creating the node's interface on a viewer that has none yet.
      **/
     void setNodeViewerInterface(const NodeGuiPtr& n);
 
@@ -430,6 +437,8 @@ public:
 
     void addVisibleDockablePanel(DockablePanel* panel);
     void removeVisibleDockablePanel(DockablePanel* panel);
+
+    void notifyPanelForegroundChanged() const;
 
     const std::list<DockablePanel*>& getVisiblePanels() const;
     std::list<DockablePanel*> getVisiblePanels_mt_safe() const;

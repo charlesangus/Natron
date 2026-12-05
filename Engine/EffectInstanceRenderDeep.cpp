@@ -115,55 +115,6 @@ collectFramesNeededForInput(const FramesNeededMap& framesNeeded,
     }
 }
 
-// Pops the fallback frame args renderDeepRoI() pushes when it is called outside of a render
-// set up by the scheduler. Without this, a second direct call would find the first call's
-// stale hash and time still on the thread and key its cache lookup with them.
-class ScopedFallbackFrameArgs {
-public:
-    explicit ScopedFallbackFrameArgs(const EffectInstance::EffectTLSDataPtr& tls)
-        : _tls(tls)
-    {
-    }
-
-    ~ScopedFallbackFrameArgs()
-    {
-        if (_tls && !_tls->frameArgs.empty()) {
-            _tls->frameArgs.pop_back();
-        }
-    }
-
-private:
-    EffectInstance::EffectTLSDataPtr _tls;
-};
-
-bool
-lookupCachedDeepImage(const DeepImageKey& key,
-                      const RectI& roi,
-                      DeepImagePtr* outputDeepImage)
-{
-    std::list<DeepImageCacheEntryPtr> cached;
-    if (!appPTR->getDeepImage(key, &cached)) {
-        return false;
-    }
-    for (std::list<DeepImageCacheEntryPtr>::const_iterator it = cached.begin(); it != cached.end(); ++it) {
-        if (!(*it)->isFullyRendered()) {
-            // Another thread claimed this entry and has not finished populating it yet.
-            continue;
-        }
-        const DeepImagePtr& entryImage = (*it)->getDeepImage();
-        if (!entryImage) {
-            continue;
-        }
-        if (entryImage->getBounds().contains(roi)) {
-            *outputDeepImage = DeepImageCacheEntry::pinnedDeepImage(*it);
-
-            return true;
-        }
-    }
-
-    return false;
-}
-
 const ImageLayerDesc&
 flattenedLayerStorage(const ImageLayerDesc& layer)
 {
@@ -259,11 +210,11 @@ EffectInstance::renderDeepRoI(const RenderDeepRoIArgs& args,
 
     PullFreshRecorder freshRecorder;
 
-    EffectTLSDataPtr tls = _imp->tlsData->getOrCreateTLSData();
-    assert(tls);
-    ParallelRenderArgsPtr frameArgs;
-    std::unique_ptr<ScopedFallbackFrameArgs> fallbackFrameArgs;
-    if (tls->frameArgs.empty()) {
+    ParallelRenderArgsPtr frameArgs = getFrameArgs();
+    // Popped when the call returns: a second direct call would otherwise find this call's stale
+    // hash and time still on the thread and key its cache lookup with them.
+    FrameArgsToken fallbackFrameArgs;
+    if (!frameArgs) {
         // No pre-pass set this render up (a direct call, e.g. from a test or a script). Build the
         // minimal frame args renderRoI() builds in the same situation so that the hash used for
         // the cache key and the abort flag both have somewhere to live.
@@ -278,10 +229,7 @@ EffectInstance::renderDeepRoI(const RenderDeepRoIArgs& args,
         frameArgs->view = args.view;
         frameArgs->isSequentialRender = false;
         frameArgs->isRenderResponseToUserInteraction = true;
-        tls->frameArgs.push_back(frameArgs);
-        fallbackFrameArgs.reset(new ScopedFallbackFrameArgs(tls));
-    } else {
-        frameArgs = tls->frameArgs.back();
+        fallbackFrameArgs = FrameArgsToken(this, frameArgs);
     }
     const CacheRetentionSignalsPtr retention = getNode()->getRetentionSignals();
     const AbortableRenderInfoPtr retentionAbortInfo = frameArgs->abortInfo.lock();
@@ -632,8 +580,7 @@ EffectInstance::renderDeepRoI(const RenderDeepRoIArgs& args,
 
 EffectInstance::RenderRoIRetCode
 EffectInstance::renderDeepRoIFlattened(const RenderDeepRoIArgs& args,
-                                       ImagePtr* outputImage,
-                                       DeepImagePtr* outputDeepImage)
+                                       ImagePtr* outputImage)
 {
     assert(outputImage);
     if (!outputImage) {
@@ -642,7 +589,7 @@ EffectInstance::renderDeepRoIFlattened(const RenderDeepRoIArgs& args,
     outputImage->reset();
 
     std::list<ImagePtr> images;
-    const RenderRoIRetCode code = renderDeepRoIFlattened(args, std::list<ImageLayerDesc>(1, ImageLayerDesc::getRGBAComponents()), &images, outputDeepImage);
+    const RenderRoIRetCode code = renderDeepRoIFlattened(args, std::list<ImageLayerDesc>(1, ImageLayerDesc::getRGBAComponents()), &images);
     if (!images.empty()) {
         *outputImage = images.front();
     }
@@ -653,36 +600,31 @@ EffectInstance::renderDeepRoIFlattened(const RenderDeepRoIArgs& args,
 EffectInstance::RenderRoIRetCode
 EffectInstance::renderDeepRoIFlattened(const RenderDeepRoIArgs& args,
                                        const std::list<ImageLayerDesc>& layers,
-                                       std::list<ImagePtr>* outputImages,
-                                       DeepImagePtr* outputDeepImage)
+                                       std::list<ImagePtr>* outputImages)
 {
     assert(outputImages);
     if (!outputImages) {
         return eRenderRoIRetCodeFailed;
     }
     outputImages->clear();
-    if (outputDeepImage) {
-        outputDeepImage->reset();
-    }
 
     if (args.roi.isNull()) {
         return eRenderRoIRetCodeOk;
     }
 
     if (_imp->mainInstance) {
-        return _imp->mainInstance->renderDeepRoIFlattened(args, layers, outputImages, outputDeepImage);
+        return _imp->mainInstance->renderDeepRoIFlattened(args, layers, outputImages);
     }
 
-    EffectTLSDataPtr tls = _imp->tlsData->getOrCreateTLSData();
     // No fallback frame args here, deliberately, unlike renderDeepRoI(): the hash this keys the
     // flattened Image with must be the one the scheduler assigned this node, the content hash of
     // the state being rendered. A hash read here instead could name a state the node has moved
     // to since, and the entry would then be served for a state it was not rendered in.
-    assert(tls && !tls->frameArgs.empty());
-    if (!tls || tls->frameArgs.empty()) {
+    const ParallelRenderArgsPtr frameArgs = getFrameArgs();
+    assert(frameArgs);
+    if (!frameArgs) {
         return eRenderRoIRetCodeFailed;
     }
-    const ParallelRenderArgsPtr frameArgs = tls->frameArgs.back();
 
     if (aborted()) {
         return eRenderRoIRetCodeAborted;
@@ -782,10 +724,6 @@ EffectInstance::renderDeepRoIFlattened(const RenderDeepRoIArgs& args,
     }
 
     if (!anyLayerToFlatten) {
-        if (outputDeepImage && !distinct.empty()) {
-            const DeepImageKey deepKey(getNode().get(), nodeHash, args.time, args.view, args.scale);
-            lookupCachedDeepImage(deepKey, args.roi, outputDeepImage);
-        }
         publishImages();
 
         return eRenderRoIRetCodeOk;
@@ -884,10 +822,6 @@ EffectInstance::renderDeepRoIFlattened(const RenderDeepRoIArgs& args,
     }
 
     if (targets.empty()) {
-        if (outputDeepImage) {
-            const DeepImageKey deepKey(getNode().get(), nodeHash, args.time, args.view, args.scale);
-            lookupCachedDeepImage(deepKey, args.roi, outputDeepImage);
-        }
         publishImages();
 
         return eRenderRoIRetCodeOk;
@@ -940,9 +874,6 @@ EffectInstance::renderDeepRoIFlattened(const RenderDeepRoIArgs& args,
         layer.image->markForRendered(boundsToRender);
     }
     publishImages();
-    if (outputDeepImage) {
-        *outputDeepImage = deepImage;
-    }
 
     return eRenderRoIRetCodeOk;
 } // EffectInstance::renderDeepRoIFlattened

@@ -84,6 +84,7 @@
         <file>Resources/Icons/lucide/box.svg</file>
         <file>Resources/Icons/lucide/brush-cleaning.svg</file>
         <file>Resources/Icons/lucide/brush.svg</file>
+        <file>Resources/Icons/lucide/camera.svg</file>
         <file>Resources/Icons/lucide/chevron-down.svg</file>
         <file>Resources/Icons/lucide/chevron-right.svg</file>
         <file>Resources/Icons/lucide/chevrons-down-up.svg</file>
@@ -117,6 +118,7 @@
         <file>Resources/Icons/lucide/fullscreen.svg</file>
         <file>Resources/Icons/lucide/glasses.svg</file>
         <file>Resources/Icons/lucide/hard-drive.svg</file>
+        <file>Resources/Icons/lucide/house.svg</file>
         <file>Resources/Icons/lucide/image.svg</file>
         <file>Resources/Icons/lucide/info.svg</file>
         <file>Resources/Icons/lucide/italic.svg</file>
@@ -127,6 +129,7 @@
         <file>Resources/Icons/lucide/list-checks.svg</file>
         <file>Resources/Icons/lucide/list-filter.svg</file>
         <file>Resources/Icons/lucide/list-x.svg</file>
+        <file>Resources/Icons/lucide/list.svg</file>
         <file>Resources/Icons/lucide/locate-fixed.svg</file>
         <file>Resources/Icons/lucide/lock-open.svg</file>
         <file>Resources/Icons/lucide/lock.svg</file>
@@ -136,6 +139,7 @@
         <file>Resources/Icons/lucide/monitor.svg</file>
         <file>Resources/Icons/lucide/mouse-pointer-2.svg</file>
         <file>Resources/Icons/lucide/move.svg</file>
+        <file>Resources/Icons/lucide/package-open.svg</file>
         <file>Resources/Icons/lucide/package.svg</file>
         <file>Resources/Icons/lucide/paint-bucket.svg</file>
         <file>Resources/Icons/lucide/palette.svg</file>
@@ -174,6 +178,7 @@
         <file>Resources/Icons/lucide/step-forward.svg</file>
         <file>Resources/Icons/lucide/sun.svg</file>
         <file>Resources/Icons/lucide/swatch-book.svg</file>
+        <file>Resources/Icons/lucide/table.svg</file>
         <file>Resources/Icons/lucide/tags.svg</file>
         <file>Resources/Icons/lucide/tangent.svg</file>
         <file>Resources/Icons/lucide/timer.svg</file>
@@ -192,7 +197,54 @@
         <file>Resources/Icons/natron/clear-anim-fw.svg</file>
         <file>Resources/Icons/natron/clone-stamp.svg</file>
         <file>Resources/Icons/natron/cusp-point.svg</file>
+        <file>Resources/Icons/natron/deep-add.svg</file>
+        <file>Resources/Icons/natron/deep-add-layers.svg</file>
+        <file>Resources/Icons/natron/deep-adjust-bbox.svg</file>
+        <file>Resources/Icons/natron/deep-blur.svg</file>
+        <file>Resources/Icons/natron/deep-clamp.svg</file>
+        <file>Resources/Icons/natron/deep-color-lookup.svg</file>
+        <file>Resources/Icons/natron/deep-color-matrix.svg</file>
+        <file>Resources/Icons/natron/deep-constant.svg</file>
+        <file>Resources/Icons/natron/deep-copy-bbox.svg</file>
+        <file>Resources/Icons/natron/deep-crop.svg</file>
+        <file>Resources/Icons/natron/deep-depth-blur.svg</file>
+        <file>Resources/Icons/natron/deep-expression.svg</file>
+        <file>Resources/Icons/natron/deep-from-image.svg</file>
+        <file>Resources/Icons/natron/deep-gamma.svg</file>
+        <file>Resources/Icons/natron/deep-grade.svg</file>
+        <file>Resources/Icons/natron/deep-group-channel.svg</file>
+        <file>Resources/Icons/natron/deep-group-color.svg</file>
+        <file>Resources/Icons/natron/deep-group-filter.svg</file>
+        <file>Resources/Icons/natron/deep-group-matte.svg</file>
+        <file>Resources/Icons/natron/deep-group-merge.svg</file>
+        <file>Resources/Icons/natron/deep-group-transform.svg</file>
+        <file>Resources/Icons/natron/deep-group-utility.svg</file>
+        <file>Resources/Icons/natron/deep-hue-shift.svg</file>
+        <file>Resources/Icons/natron/deep-id-matte.svg</file>
+        <file>Resources/Icons/natron/deep-info.svg</file>
+        <file>Resources/Icons/natron/deep-invert.svg</file>
+        <file>Resources/Icons/natron/deep-keymix.svg</file>
+        <file>Resources/Icons/natron/deep-merge.svg</file>
+        <file>Resources/Icons/natron/deep-multiply.svg</file>
+        <file>Resources/Icons/natron/deep-noise.svg</file>
+        <file>Resources/Icons/natron/deep-normal-matte.svg</file>
+        <file>Resources/Icons/natron/deep-position-matte.svg</file>
+        <file>Resources/Icons/natron/deep-posterize.svg</file>
+        <file>Resources/Icons/natron/deep-read.svg</file>
+        <file>Resources/Icons/natron/deep-recolor.svg</file>
+        <file>Resources/Icons/natron/deep-reformat.svg</file>
+        <file>Resources/Icons/natron/deep-remove-layers.svg</file>
+        <file>Resources/Icons/natron/deep-sample.svg</file>
+        <file>Resources/Icons/natron/deep-saturation.svg</file>
+        <file>Resources/Icons/natron/deep-shuffle.svg</file>
+        <file>Resources/Icons/natron/deep-slice.svg</file>
+        <file>Resources/Icons/natron/deep-thinner.svg</file>
+        <file>Resources/Icons/natron/deep-to-image.svg</file>
+        <file>Resources/Icons/natron/deep-transform.svg</file>
+        <file>Resources/Icons/natron/deep-world-position.svg</file>
+        <file>Resources/Icons/natron/deep-write.svg</file>
         <file>Resources/Icons/natron/deep.svg</file>
+        <file>Resources/Icons/natron/usd.svg</file>
         <file>Resources/Icons/natron/ellipse-handles.svg</file>
         <file>Resources/Icons/natron/filter.svg</file>
         <file>Resources/Icons/natron/gamma.svg</file>
@@ -214,6 +266,7 @@
         <file>Resources/Icons/natron/layout-anchor.svg</file>
         <file>Resources/Icons/natron/link-cursor.svg</file>
         <file>Resources/Icons/natron/link-mult-cursor.svg</file>
+        <file>Resources/Icons/natron/loop.svg</file>
         <file>Resources/Icons/natron/marker-break.svg</file>
         <file>Resources/Icons/natron/marker-c.svg</file>
         <file>Resources/Icons/natron/marker-constant.svg</file>
@@ -240,6 +293,7 @@
         <file>Resources/Icons/natron/track-all-keys.svg</file>
         <file>Resources/Icons/natron/track-current-key.svg</file>
         <file>Resources/Icons/natron/track-range.svg</file>
+        <file>Resources/Icons/natron/vdb.svg</file>
         <file>Resources/Images/backdrop_icon.png</file>
         <file>Resources/Images/checkbox.png</file>
         <file>Resources/Images/checkbox_animation1_checked.png</file>

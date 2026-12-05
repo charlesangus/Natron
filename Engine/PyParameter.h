@@ -34,6 +34,7 @@
  **/
 
 #include <map>
+#include <memory>
 #include <string>
 
 #include "Engine/EngineFwd.h"
@@ -47,6 +48,43 @@ NATRON_PYTHON_NAMESPACE_ENTER;
 // Python writes bypass the enabled state the GUI honours, so every Python entry point that
 // modifies a node calls this: it raises a ValueError and returns false for a read-only node.
 bool checkHolderIsEditable(const KnobHolder* holder);
+
+/**
+ * @brief Raises a RuntimeError saying that the named object ("node", "parameter") no longer exists.
+ **/
+void raiseNoLongerExists(const char* what);
+
+/**
+ * @brief Python handles only hold weak references, so a script can keep one past the node or parameter
+ * it stands for, which a project reset or load deletes. Every binding method resolves its object through
+ * this: it returns null and raises a RuntimeError when the object is gone. A binding whose return value
+ * takes ownership must check for the null before Shiboken's ownership transfer, which clears the error.
+ **/
+template <typename T>
+std::shared_ptr<T>
+lockOrRaise(const std::weak_ptr<T>& handle,
+            const char* what)
+{
+    std::shared_ptr<T> object = handle.lock();
+
+    if (!object) {
+        raiseNoLongerExists(what);
+    }
+
+    return object;
+}
+
+/**
+ * @brief True if handle never referred to an object, as opposed to referring to one that was deleted.
+ **/
+template <typename T>
+bool
+isUnsetReference(const std::weak_ptr<T>& handle)
+{
+    const std::weak_ptr<T> unset;
+
+    return !handle.owner_before(unset) && !unset.owner_before(handle);
+}
 
 class Param
 {
@@ -72,6 +110,11 @@ public:
     virtual ~Param();
 
     KnobIPtr getInternalKnob() const { return _knob.lock(); }
+
+    /**
+     * @brief getInternalKnob() through lockOrRaise().
+     **/
+    KnobIPtr getLiveKnob() const { return lockOrRaise(_knob, "parameter"); }
 
     /**
      * @brief Returns the parent of this parameter if any. If the parameter has no parent it is assumed to be a top-level
@@ -1178,6 +1221,39 @@ public:
     void getTable(std::list<std::vector<std::string> >* table) const;
 };
 
+/////////////////RenderVarsParam
+
+class RenderVarsParam
+    : public StringParamBase {
+    KnobRenderVarsWPtr _tKnob;
+
+public:
+    RenderVarsParam(const KnobRenderVarsPtr& knob);
+
+    virtual ~RenderVarsParam();
+
+    /**
+     * @brief One [name, sourceType, dataType, layer] row per RenderVar. sourceType is "raw",
+     * "primvar" or "lpe" (empty is raw); dataType and layer may be empty.
+     **/
+    void getTable(std::list<std::vector<std::string>>* table) const;
+
+    /**
+     * @brief Replaces every row. Raises ValueError when a row does not have 4 cells.
+     **/
+    void setTable(const std::list<std::vector<std::string>>& table);
+
+    /**
+     * @brief Raises ValueError when the row does not have 4 cells.
+     **/
+    void appendRow(const std::vector<std::string>& row);
+
+    /**
+     * @brief Raises ValueError when index is out of range.
+     **/
+    void removeRow(int index);
+};
+
 /////////////////ChannelSetParam
 
 class ChannelSetParam
@@ -1309,7 +1385,7 @@ public:
     void disconnect(const QString& dst);
 
     /**
-     * @brief dst's effective source (the node's Shuffle::getEffectiveSource), in the same
+     * @brief dst's effective source (ShuffleMapHolder::getEffectiveSource), in the same
      * syntax connect() takes: by channel name, or by index when the source slot has no channel
      * of that index (e.g. "in2.#3" once in2 is None). Never an empty string. Raises ValueError
      * when dst does not resolve.
@@ -1344,6 +1420,86 @@ public:
  **/
 std::map<std::string, std::string> getShuffleMapModifiedConnections(const KnobShuffleMapPtr& mappingKnob);
 
+/////////////////ColorWarpPinsParam
+
+/**
+ * @brief The pins of a ColorWarp node. Pins are addressed by index in the list, 0 first; a bad
+ * index raises IndexError. Values that may be animated are read at frame; a setter writes a key
+ * at frame when that value is animated and the static value otherwise, while the setXxxKey()
+ * setters always write a key. Each call is one undo step.
+ **/
+class ColorWarpPinsParam
+    : public StringParamBase {
+    KnobColorWarpPinsWPtr _tKnob;
+
+public:
+    ColorWarpPinsParam(const KnobColorWarpPinsPtr& knob);
+
+    virtual ~ColorWarpPinsParam();
+
+    int getPinCount() const;
+
+    /**
+     * @brief Adds a pin mapping (r, g, b) to itself, picked at canonical (x, y) on frame, and
+     * returns its index.
+     **/
+    int addPin(double r, double g, double b, double x, double y, double frame);
+
+    void removePin(int index);
+
+    QString getPinName(int index) const;
+    void setPinName(int index, const QString& name);
+
+    bool getPinEnabled(int index) const;
+    void setPinEnabled(int index, bool enabled);
+
+    ColorTuple getPinSource(int index) const;
+
+    /**
+     * @brief Moves the pin onto a new source colour, keeping its target - source shift.
+     **/
+    void setPinSource(int index, double r, double g, double b);
+
+    Double2DTuple getPinPosition(int index) const;
+    double getPinFrame(int index) const;
+
+    ColorTuple getPinTarget(int index, double frame) const;
+    void setPinTarget(int index, double r, double g, double b, double frame);
+    void setPinTargetKey(int index, double r, double g, double b, double frame);
+
+    double getPinStrength(int index, double frame) const;
+    void setPinStrength(int index, double strength, double frame);
+    void setPinStrengthKey(int index, double strength, double frame);
+
+    double getPinFalloff(int index, double frame) const;
+    void setPinFalloff(int index, double falloff, double frame);
+    void setPinFalloffKey(int index, double falloff, double frame);
+
+    /**
+     * @brief Whether any of the pin's target, strength or falloff has a key at frame.
+     **/
+    bool getPinHasKey(int index, double frame) const;
+
+    /**
+     * @brief Removes the pin's target, strength and falloff keys at frame.
+     **/
+    void removePinKeys(int index, double frame);
+
+    /**
+     * @brief The index of the selected pin, or -1.
+     **/
+    int getSelectedPin() const;
+
+    /**
+     * @brief Selects the pin at index, or none for -1. Not an undo step.
+     **/
+    void setSelectedPin(int index);
+
+private:
+    bool beginEdit(int index, ColorWarpPinSet* pins);
+    bool readPin(int index, ColorWarpPinData* pin) const;
+};
+
 /////////////////ButtonParam
 
 class ButtonParam
@@ -1360,6 +1516,14 @@ public:
 
 
     void trigger();
+
+    /**
+     * @brief The Python script a user button runs when pressed, before the node's
+     * onParamChanged callback, with thisNode, thisParam, thisGroup and app declared.
+     **/
+    void setScript(const QString& script);
+
+    QString getScript() const;
 };
 
 

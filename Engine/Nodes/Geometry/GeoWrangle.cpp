@@ -36,6 +36,7 @@
 #include <set>
 #include <span>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include <QString>
@@ -57,6 +58,7 @@
 #include "Engine/NodeMetadata.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/PythonUndoCommands.h"
+#include "Engine/RenderContext.h"
 #include "Engine/UndoRecorder.h"
 
 NATRON_NAMESPACE_ENTER
@@ -162,6 +164,152 @@ geoWrangleParameterCalls(const std::string& source)
     return calls;
 }
 
+std::vector<std::string>
+geoWrangleCreateParameters(EffectInstance& effect,
+                           const std::string& snippet)
+{
+    std::vector<GeoWrangleParameterCall> missing;
+    for (const GeoWrangleParameterCall& call : geoWrangleParameterCalls(snippet)) {
+        const KnobIPtr existing = effect.getKnobByName(call.name);
+        if (!(existing && existing->isUserKnob()) && geoWrangleParameterNameProblem(effect, call.name).empty()) {
+            missing.push_back(call);
+        }
+    }
+    if (missing.empty()) {
+        return {};
+    }
+
+    std::vector<std::string> added;
+    {
+        UndoStepGuard step(effect.getApp(), EffectInstance::tr("Create Parameters").toStdString());
+        PythonUserKnobsUndoGuard undo(&effect);
+        for (const GeoWrangleParameterCall& call : missing) {
+            const std::string label = readableLabel(call.name);
+            KnobIPtr knob;
+            if (call.function == "chi") {
+                knob = effect.createIntKnob(call.name, label, 1);
+            } else if (call.function == "chv") {
+                knob = effect.createDoubleKnob(call.name, label, 3);
+            } else if (call.function == "chs") {
+                knob = effect.createStringKnob(call.name, label);
+            } else if (call.function == "chramp") {
+                KnobParametricPtr ramp = effect.createParametricKnob(call.name, label, 1);
+                if (ramp) {
+                    StatusEnum first = ramp->addControlPoint(eValueChangedReasonPluginEdited, 0, 0., 0., eKeyframeTypeLinear);
+                    StatusEnum second = ramp->addControlPoint(eValueChangedReasonPluginEdited, 0, 1., 1., eKeyframeTypeLinear);
+                    Q_UNUSED(first);
+                    Q_UNUSED(second);
+                    ramp->setDefaultCurvesFromCurves();
+                }
+                knob = ramp;
+            } else {
+                knob = effect.createDoubleKnob(call.name, label, 1);
+            }
+            if (!knob) {
+                continue;
+            }
+            KnobPagePtr userPage = knob->getParentKnob() ? KnobPagePtr() : effect.getOrCreateUserPageKnob();
+            if (userPage) {
+                userPage->addKnob(knob);
+            }
+            added.push_back(call.name);
+        }
+        effect.recreateUserKnobs(true);
+        // recreateUserKnobs() only declares the knobs to Python when a settings panel exists.
+        if (NodePtr node = effect.getNode()) {
+            node->declarePythonFields();
+        }
+    }
+
+    return added;
+}
+
+std::string
+geoWrangleParameterNameProblem(const KnobHolder& holder,
+                               const std::string& name)
+{
+    const std::string friendly = NATRON_PYTHON_NAMESPACE::makeNameScriptFriendly(name);
+    if (friendly != name) {
+        return "'" + name + "' cannot name a parameter: a parameter name is letters, digits and underscores, such as '"
+            + (friendly.empty() ? std::string("value") : friendly) + "'";
+    }
+    const KnobIPtr existing = holder.getKnobByName(name);
+    if (existing && !existing->isUserKnob()) {
+        return "'" + name + "' is the name of a built-in control of this node; give the parameter another name";
+    }
+
+    return std::string();
+}
+
+bool
+geoWrangleCheckParameterNames(const KnobHolder& holder,
+                              const std::string& snippet,
+                              const GeoKernelParameters& parameters,
+                              KernelCompileError* error)
+{
+    for (const GeoWrangleParameterCall& call : geoWrangleParameterCalls(snippet)) {
+        if (parameters.count(call.name)) {
+            continue;
+        }
+        std::string problem = geoWrangleParameterNameProblem(holder, call.name);
+        if (!problem.empty()) {
+            if (error) {
+                *error = KernelCompileError { call.line, call.column, std::move(problem) };
+            }
+
+            return false;
+        }
+    }
+
+    return true;
+}
+
+GeoKernelParameters
+geoWrangleReadParameters(const KnobHolder& holder,
+                         double time,
+                         ViewIdx view)
+{
+    GeoKernelParameters parameters;
+    for (const KnobIPtr& knob : holder.getKnobs_mt_safe()) {
+        if (!knob || !knob->isUserKnob()) {
+            continue;
+        }
+        GeoKernelParameter p;
+        if (KnobParametric* ramp = dynamic_cast<KnobParametric*>(knob.get())) {
+            CurvePtr curve = ramp->getParametricCurve(0);
+            if (!curve) {
+                continue;
+            }
+            // A copy, so a curve edit during the render does not race the worker threads.
+            std::shared_ptr<const Curve> copy = std::make_shared<const Curve>(*curve);
+            p.kind = GeoKernelParameterKind::eRamp;
+            p.ramp = [copy](double x) { return copy->getValueAt(x); };
+        } else if (KnobDoubleBase* number = dynamic_cast<KnobDoubleBase*>(knob.get())) {
+            p.components = std::min(number->getDimension(), 3);
+            for (int d = 0; d < p.components; ++d) {
+                p.values[std::size_t(d)] = number->getValueAtTime(time, d, view);
+            }
+        } else if (KnobInt* integer = dynamic_cast<KnobInt*>(knob.get())) {
+            p.components = std::min(integer->getDimension(), 3);
+            for (int d = 0; d < p.components; ++d) {
+                p.values[std::size_t(d)] = integer->getValueAtTime(time, d, view);
+            }
+        } else if (KnobChoice* choice = dynamic_cast<KnobChoice*>(knob.get())) {
+            p.values[0] = choice->getValueAtTime(time, 0, view);
+        } else if (KnobBool* boolean = dynamic_cast<KnobBool*>(knob.get())) {
+            p.values[0] = boolean->getValueAtTime(time, 0, view) ? 1. : 0.;
+        } else if (KnobString* string = dynamic_cast<KnobString*>(knob.get())) {
+            p.kind = GeoKernelParameterKind::eString;
+            p.string = string->getValueAtTime(time, 0, view);
+        } else {
+            continue;
+        }
+        parameters.emplace(knob->getName(), std::move(p));
+    }
+
+    return parameters;
+}
+
 GeoWrangle::GeoWrangle(NodePtr node)
     : NativeEffectBase(node)
 {
@@ -239,87 +387,33 @@ GeoWrangle::knobChanged(KnobI* k,
         return true;
     }
     _editGeneration.fetch_add(1, std::memory_order_relaxed);
+    if (k && (k == _snippet.lock().get())) {
+        invalidateRenderContextReads();
+    }
 
     return false;
+}
+
+RenderContextReadSet
+GeoWrangle::getExtraContextReads() const
+{
+    RenderContextReadSet reads;
+    KnobStringPtr snippet = _snippet.lock();
+
+    // A text match rather than a compile: it may read loop.dt when it does not, never the reverse.
+    if (snippet && (snippet->getValue().find("TimeInc") != std::string::npos)) {
+        reads.add(RenderContextName::loop("dt"));
+    }
+
+    return reads;
 }
 
 std::vector<std::string>
 GeoWrangle::createParameters()
 {
     KnobStringPtr snippet = _snippet.lock();
-    if (!snippet) {
-        return {};
-    }
-    std::vector<GeoWrangleParameterCall> missing;
-    for (const GeoWrangleParameterCall& call : geoWrangleParameterCalls(snippet->getValue())) {
-        const KnobIPtr existing = getKnobByName(call.name);
-        if (!(existing && existing->isUserKnob()) && parameterNameProblem(call.name).empty()) {
-            missing.push_back(call);
-        }
-    }
-    if (missing.empty()) {
-        return {};
-    }
 
-    std::vector<std::string> added;
-    {
-        UndoStepGuard step(getApp(), tr("Create Parameters").toStdString());
-        PythonUserKnobsUndoGuard undo(this);
-        for (const GeoWrangleParameterCall& call : missing) {
-            const std::string label = readableLabel(call.name);
-            KnobIPtr knob;
-            if (call.function == "chi") {
-                knob = createIntKnob(call.name, label, 1);
-            } else if (call.function == "chv") {
-                knob = createDoubleKnob(call.name, label, 3);
-            } else if (call.function == "chs") {
-                knob = createStringKnob(call.name, label);
-            } else if (call.function == "chramp") {
-                KnobParametricPtr ramp = createParametricKnob(call.name, label, 1);
-                if (ramp) {
-                    StatusEnum first = ramp->addControlPoint(eValueChangedReasonPluginEdited, 0, 0., 0., eKeyframeTypeLinear);
-                    StatusEnum second = ramp->addControlPoint(eValueChangedReasonPluginEdited, 0, 1., 1., eKeyframeTypeLinear);
-                    Q_UNUSED(first);
-                    Q_UNUSED(second);
-                    ramp->setDefaultCurvesFromCurves();
-                }
-                knob = ramp;
-            } else {
-                knob = createDoubleKnob(call.name, label, 1);
-            }
-            if (!knob) {
-                continue;
-            }
-            KnobPagePtr userPage = knob->getParentKnob() ? KnobPagePtr() : getOrCreateUserPageKnob();
-            if (userPage) {
-                userPage->addKnob(knob);
-            }
-            added.push_back(call.name);
-        }
-        recreateUserKnobs(true);
-        // recreateUserKnobs() only declares the knobs to Python when a settings panel exists.
-        if (NodePtr node = getNode()) {
-            node->declarePythonFields();
-        }
-    }
-
-    return added;
-}
-
-std::string
-GeoWrangle::parameterNameProblem(const std::string& name) const
-{
-    const std::string friendly = NATRON_PYTHON_NAMESPACE::makeNameScriptFriendly(name);
-    if (friendly != name) {
-        return "'" + name + "' cannot name a parameter: a parameter name is letters, digits and underscores, such as '"
-            + (friendly.empty() ? std::string("value") : friendly) + "'";
-    }
-    const KnobIPtr existing = getKnobByName(name);
-    if (existing && !existing->isUserKnob()) {
-        return "'" + name + "' is the name of a built-in control of this node; give the parameter another name";
-    }
-
-    return std::string();
+    return snippet ? geoWrangleCreateParameters(*this, snippet->getValue()) : std::vector<std::string>();
 }
 
 GeoAttribClassEnum
@@ -329,51 +423,6 @@ GeoWrangle::runOver() const
     const int index = knob ? knob->getValue() : 0;
 
     return index >= 0 && index < int(std::size(kRunOverClasses)) ? kRunOverClasses[index] : eGeoAttribClassPoint;
-}
-
-GeoKernelParameters
-GeoWrangle::readParameters(double time,
-                           ViewIdx view) const
-{
-    GeoKernelParameters parameters;
-    for (const KnobIPtr& knob : getKnobs_mt_safe()) {
-        if (!knob || !knob->isUserKnob()) {
-            continue;
-        }
-        GeoKernelParameter p;
-        if (KnobParametric* ramp = dynamic_cast<KnobParametric*>(knob.get())) {
-            CurvePtr curve = ramp->getParametricCurve(0);
-            if (!curve) {
-                continue;
-            }
-            // A copy, so a curve edit during the render does not race the worker threads.
-            std::shared_ptr<const Curve> copy = std::make_shared<const Curve>(*curve);
-            p.kind = GeoKernelParameterKind::eRamp;
-            p.ramp = [copy](double x) { return copy->getValueAt(x); };
-        } else if (KnobDoubleBase* number = dynamic_cast<KnobDoubleBase*>(knob.get())) {
-            p.components = std::min(number->getDimension(), 3);
-            for (int d = 0; d < p.components; ++d) {
-                p.values[std::size_t(d)] = number->getValueAtTime(time, d, view);
-            }
-        } else if (KnobInt* integer = dynamic_cast<KnobInt*>(knob.get())) {
-            p.components = std::min(integer->getDimension(), 3);
-            for (int d = 0; d < p.components; ++d) {
-                p.values[std::size_t(d)] = integer->getValueAtTime(time, d, view);
-            }
-        } else if (KnobChoice* choice = dynamic_cast<KnobChoice*>(knob.get())) {
-            p.values[0] = choice->getValueAtTime(time, 0, view);
-        } else if (KnobBool* boolean = dynamic_cast<KnobBool*>(knob.get())) {
-            p.values[0] = boolean->getValueAtTime(time, 0, view) ? 1. : 0.;
-        } else if (KnobString* string = dynamic_cast<KnobString*>(knob.get())) {
-            p.kind = GeoKernelParameterKind::eString;
-            p.string = string->getValueAtTime(time, 0, view);
-        } else {
-            continue;
-        }
-        parameters.emplace(knob->getName(), std::move(p));
-    }
-
-    return parameters;
 }
 
 std::shared_ptr<const GeoWrangle::Compiled>
@@ -390,19 +439,7 @@ GeoWrangle::compile(const std::string& snippet,
     }
 
     std::shared_ptr<Compiled> compiled = std::make_shared<Compiled>();
-    bool namesValid = true;
-    for (const GeoWrangleParameterCall& call : geoWrangleParameterCalls(snippet)) {
-        if (parameters.count(call.name)) {
-            continue;
-        }
-        std::string problem = parameterNameProblem(call.name);
-        if (!problem.empty()) {
-            compiled->error = KernelCompileError { call.line, call.column, std::move(problem) };
-            namesValid = false;
-            break;
-        }
-    }
-    if (namesValid) {
+    if (geoWrangleCheckParameterNames(*this, snippet, parameters, &compiled->error)) {
         const GeoKernelBinding binding(runOver, &parameters);
         std::shared_ptr<KernelProgram> program = std::make_shared<KernelProgram>();
         if (kernelCompile(snippet, binding, *program, compiled->error)) {
@@ -446,7 +483,7 @@ GeoWrangle::getPreferredMetadataAt(double time,
         return eStatusOK;
     }
     // @Frame and @Time change the output every frame with nothing animated.
-    const std::shared_ptr<const Compiled> compiled = compile(source, runOver(), readParameters(time, view));
+    const std::shared_ptr<const Compiled> compiled = compile(source, runOver(), geoWrangleReadParameters(*this, time, view));
     if (compiled->program && geoKernelReadsTime(*compiled->program)) {
         metadata.setIsFrameVarying(true);
     }
@@ -463,7 +500,7 @@ GeoWrangle::renderGeometry(const GeoRenderActionArgs& args,
     KnobStringPtr groupKnob = _group.lock();
     const std::string snippet = snippetKnob ? snippetKnob->getValue() : std::string();
     const GeoAttribClassEnum cls = runOver();
-    const GeoKernelParameters parameters = readParameters(args.time, args.view);
+    const GeoKernelParameters parameters = geoWrangleReadParameters(*this, args.time, args.view);
 
     const std::shared_ptr<const Compiled> compiled = compile(snippet, cls, parameters);
     if (!compiled->program) {
@@ -483,12 +520,22 @@ GeoWrangle::renderGeometry(const GeoRenderActionArgs& args,
     options.frame = args.time;
     const double fps = getApp() ? getApp()->getProjectFrameRate() : 0.;
     options.time = fps > 0. ? args.time / fps : 0.;
+    {
+        // loop.dt is the frames a geometry solver substep covers; outside one a step is a frame.
+        double frames = 1.;
+        const RenderContextPtr context = getCurrentRenderContext();
+        const RenderContextValue* dt = context ? context->find(RenderContextName::loop("dt")) : NULL;
+        if (const double* value = dt ? std::get_if<double>(dt) : NULL) {
+            frames = *value;
+        }
+        options.timeInc = fps > 0. ? frames / fps : 0.;
+    }
     options.group = cls == eGeoAttribClassDetail || !groupKnob ? std::string() : trimmed(groupKnob->getValue());
     options.parameters = &parameters;
     // The kernel polls from pool threads, where this node's abort state is not visible: they read
     // the render's abort info, and the stop latched by the render thread, which also runs batches
     // and can ask aborted(). An edit stops the run even when none of those exist.
-    const ParallelRenderArgsPtr frameArgs = getParallelRenderArgsTLS();
+    const ParallelRenderArgsPtr frameArgs = getFrameArgs();
     const AbortableRenderInfoPtr render = frameArgs ? frameArgs->abortInfo.lock() : AbortableRenderInfoPtr();
     const QThread* const renderThread = QThread::currentThread();
     const std::uint64_t generation = _editGeneration.load(std::memory_order_relaxed);

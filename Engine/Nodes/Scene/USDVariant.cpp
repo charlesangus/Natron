@@ -107,6 +107,12 @@ USDVariant::~USDVariant()
 {
 }
 
+void
+USDVariant::quitBackgroundWork(bool blocking)
+{
+    _menuRefresh.quit(blocking);
+}
+
 const NodeSpec*
 USDVariant::nodeSpec() const
 {

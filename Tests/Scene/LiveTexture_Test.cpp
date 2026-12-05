@@ -59,6 +59,7 @@
 #include "CountingTestEffect.h"
 
 #include "Engine/AppInstance.h"
+#include "Engine/Bezier.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
 #include "Engine/KnobChannelSet.h"
@@ -75,6 +76,7 @@
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
 #include "Engine/Project.h"
+#include "Engine/RotoContext.h"
 #include "Engine/ViewIdx.h"
 
 NATRON_NAMESPACE_USING
@@ -414,6 +416,109 @@ TEST_F(LiveTextureTest, AVaryingSourceHasOneUriPerHeldFrame)
     EXPECT_EQ(source.getUri(10.), source.getUri(25.));
     EXPECT_DOUBLE_EQ(2., source.getSourceFrame(2.5));
     EXPECT_EQ(0u, source.getUri(1.).find("natron://Read1/rgba?v="));
+}
+
+namespace {
+// Constant -> Roto with one square keyed at frame 1, read as a texture over frames 1 to 5.
+struct KeyedRoto {
+    NodePtr roto;
+    RotoContextPtr context;
+    BezierPtr shape;
+
+    bool build(const NodePtr& constant,
+               const NodePtr& rotoNode)
+    {
+        roto = rotoNode;
+        if (!constant || !roto || !roto->connectInput(constant, 0)) {
+            return false;
+        }
+        context = roto->getRotoContext();
+        if (!context) {
+            return false;
+        }
+        context->setAutoKeyingEnabled(false);
+        shape = context->makeSquare(20., 20., 60., 1.);
+        if (!shape) {
+            return false;
+        }
+        shape->setKeyframe(1.);
+        context->refreshRotoPaintTree();
+
+        return true;
+    }
+
+    LiveTextureSource source() const
+    {
+        LiveTextureSource s;
+        s.node = roto;
+        s.nodeName = roto->getFullyQualifiedName();
+        s.layer = "rgba";
+        s.contentHash = roto->getEffectInstance()->getHash();
+        s.varying = roto->getEffectInstance()->isFrameVaryingOrAnimated_Recursive();
+        s.firstFrame = 1.;
+        s.lastFrame = 5.;
+
+        return s;
+    }
+};
+} // anonymous namespace
+
+TEST_F(LiveTextureTest, AOneKeyRotoHasOneUriAndRendersOnce)
+{
+    KeyedRoto scene;
+    ASSERT_TRUE(scene.build(createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT)), createNode(QString::fromUtf8(PLUGINID_NATRON_ROTO))));
+    ASSERT_EQ(1, scene.shape->getKeyframesCount());
+
+    const LiveTextureSource source = scene.source();
+    EXPECT_FALSE(source.varying);
+    const std::string uri = source.getUri(1.);
+    for (int f = 2; f <= 5; ++f) {
+        EXPECT_EQ(uri, source.getUri(f)) << "frame " << f;
+    }
+
+    ASSERT_EQ(0, prepareOffMainThread(LiveTextureSourceList(1, source), 1.));
+    const LiveTextureBufferConstPtr buffer = LiveTextureStore::instance().find(uri);
+    ASSERT_TRUE(bool(buffer));
+    for (int f = 2; f <= 5; ++f) {
+        ASSERT_EQ(0, prepareOffMainThread(LiveTextureSourceList(1, source), f));
+        EXPECT_EQ(buffer, LiveTextureStore::instance().find(uri)) << "frame " << f;
+    }
+}
+
+TEST_F(LiveTextureTest, ARotoKeyedTwiceWithOneShapeHasOneUri)
+{
+    KeyedRoto scene;
+    ASSERT_TRUE(scene.build(createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT)), createNode(QString::fromUtf8(PLUGINID_NATRON_ROTO))));
+    scene.shape->setKeyframe(5.);
+    ASSERT_EQ(2, scene.shape->getKeyframesCount());
+
+    const LiveTextureSource source = scene.source();
+    EXPECT_FALSE(source.varying);
+    EXPECT_EQ(source.getUri(1.), source.getUri(5.));
+}
+
+TEST_F(LiveTextureTest, ARotoKeyedTwiceWithDifferentShapesHasAUriPerFrame)
+{
+    KeyedRoto scene;
+    ASSERT_TRUE(scene.build(createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT)), createNode(QString::fromUtf8(PLUGINID_NATRON_ROTO))));
+    scene.context->setAutoKeyingEnabled(true);
+    scene.shape->movePointByIndex(0, 5., 10., 0.);
+    scene.context->setAutoKeyingEnabled(false);
+    ASSERT_EQ(2, scene.shape->getKeyframesCount());
+
+    const LiveTextureSource source = scene.source();
+    EXPECT_TRUE(source.varying);
+    const std::string first = source.getUri(1.);
+    const std::string last = source.getUri(5.);
+    EXPECT_NE(first, last);
+
+    ASSERT_EQ(0, prepareOffMainThread(LiveTextureSourceList(1, source), 1.));
+    ASSERT_EQ(0, prepareOffMainThread(LiveTextureSourceList(1, source), 5.));
+    const LiveTextureBufferConstPtr firstBuffer = LiveTextureStore::instance().find(first);
+    const LiveTextureBufferConstPtr lastBuffer = LiveTextureStore::instance().find(last);
+    ASSERT_TRUE(bool(firstBuffer));
+    ASSERT_TRUE(bool(lastBuffer));
+    EXPECT_NE(firstBuffer, lastBuffer);
 }
 
 TEST_F(LiveTextureTest, PrepareRendersAMissingTextureOnce)

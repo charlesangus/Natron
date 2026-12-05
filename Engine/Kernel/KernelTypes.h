@@ -280,7 +280,7 @@ enum class KernelOp : std::uint8_t {
     eJumpIfNone, // to imm when I[a] is 0 on every lane
 
     // Call program.functions[imm] under mask I[a]. The first b operands receive the results, one per
-    // component, and the rest are the arguments.
+    // component (the return value, then any output parameters), and the rest are the arguments.
     eCall,
 };
 
@@ -309,6 +309,21 @@ enum class KernelCoreFunction : std::int32_t {
     eQuaternionAxisAngle, // quaternion(float angle, vector axis) -> vector4
     eQuaternionMultiply, // qmultiply(vector4, vector4) -> vector4
     eQuaternionRotate, // qrotate(vector4, vector) -> vector
+    // The FastNoise2 family over a vector4 position. A vector result is three fields with their own
+    // seeds. The fractal forms also take int octaves, float lacunarity and float gain.
+    ePerlinNoise4, // pnoise(vector4) -> float
+    ePerlinNoise4ToVector, // pnoise(vector4) -> vector
+    eSimplexNoise4, // xnoise(vector4) -> float
+    eSimplexNoise4ToVector, // xnoise(vector4) -> vector
+    eValueNoise4, // valuenoise(vector4) -> float
+    eValueNoise4ToVector, // valuenoise(vector4) -> vector
+    eWorleyNoise4, // wnoise(vector4) -> float
+    eWorleyNoise4ToVector, // wnoise(vector4) -> vector
+    eFbmNoise4, // onoise(vector4, int, float, float) -> float
+    eFbmNoise4ToVector, // onoise(vector4, int, float, float) -> vector
+    eTurbulenceNoise4, // anoise(vector4, int, float, float) -> float
+    eTurbulenceNoise4ToVector, // anoise(vector4, int, float, float) -> vector
+    eCurlNoise4, // curlnoise(vector4, int, float, float) -> vector
 };
 
 struct KernelOperand {
@@ -372,6 +387,10 @@ struct KernelParameter {
     KernelType type;
     // The argument must be a literal, such as an attribute name a provider resolves when it binds.
     bool constant = false;
+    // The argument must be a writable variable or attribute of exactly this type. The function
+    // writes it as a result: the call's results list the outputs after the return value, in
+    // parameter order, and the arguments leave them out.
+    bool output = false;
 };
 
 struct KernelFunctionSignature {

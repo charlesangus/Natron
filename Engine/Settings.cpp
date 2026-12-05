@@ -355,7 +355,6 @@ Settings::initializeKnobsThreading()
     _numberOfThreads->setDisplayMinimum(-1);
     _threadingPage->addKnob(_numberOfThreads);
 
-#ifndef NATRON_PLAYBACK_USES_THREAD_POOL
     _numberOfParallelRenders = AppManager::createKnob<KnobInt>( this, tr("Number of parallel renders (0=\"guess\")") );
     _numberOfParallelRenders->setHintToolTip( tr("Controls the number of parallel frame that will be rendered at the same time by the renderer. "
                                                  "A value of 0 indicate that %1 should automatically determine "
@@ -367,7 +366,6 @@ Settings::initializeKnobsThreading()
     _numberOfParallelRenders->setMinimum(0);
     _numberOfParallelRenders->disableSlider();
     _threadingPage->addKnob(_numberOfParallelRenders);
-#endif
 
     _useThreadPool = AppManager::createKnob<KnobBool>( this, tr("Effects use the thread-pool") );
     _useThreadPool->setName("useThreadPool");
@@ -392,25 +390,6 @@ Settings::initializeKnobsThreading()
     _nThreadsPerEffect->setMinimum(0);
     _nThreadsPerEffect->disableSlider();
     _threadingPage->addKnob(_nThreadsPerEffect);
-
-    _renderSchedulerMode = AppManager::createKnob<KnobChoice>(this, tr("Render scheduler"));
-    _renderSchedulerMode->setName("renderSchedulerMode");
-    {
-        std::vector<ChoiceOption> entries;
-        assert(entries.size() == (int)eRenderSchedulerModeLegacy);
-        entries.push_back(ChoiceOption("legacy",
-                                       tr("Legacy pull").toStdString(),
-                                       tr("Render the nodes of a frame recursively, each node pulling its inputs.").toStdString()));
-        assert(entries.size() == (int)eRenderSchedulerModeTaskGraph);
-        entries.push_back(ChoiceOption("taskgraph",
-                                       tr("Task graph").toStdString(),
-                                       tr("Schedule the nodes of a frame as tasks on the shared thread pool.").toStdString()));
-        _renderSchedulerMode->populateChoices(entries);
-    }
-    _renderSchedulerMode->setHintToolTip(tr("How the nodes of a frame are scheduled. \"Task graph\" (the default) schedules them on the shared thread pool, "
-                                            "while \"Legacy pull\" renders them recursively and is the fallback. "
-                                            "The NATRON_RENDER_SCHEDULER environment variable (legacy or taskgraph) takes precedence over this setting."));
-    _threadingPage->addKnob(_renderSchedulerMode);
 
     _queueRenders = AppManager::createKnob<KnobBool>( this, tr("Append new renders to queue") );
     _queueRenders->setHintToolTip( tr("When checked, renders will be queued in the Progress Panel and will start only when all "
@@ -1149,6 +1128,12 @@ Settings::initializeKnobsNodeGraphColors()
     _defaultUsd3DGroupColor->setHintToolTip(tr("The color used for newly created USD 3D nodes."));
     _nodegraphColorsTab->addKnob(_defaultUsd3DGroupColor);
 
+    _defaultVDBGroupColor = AppManager::createKnob<KnobColor>(this, tr("VDB group"), 3);
+    _defaultVDBGroupColor->setName("vdbNodesColor");
+    _defaultVDBGroupColor->setSimplified(true);
+    _defaultVDBGroupColor->setHintToolTip(tr("The color used for newly created VDB nodes."));
+    _nodegraphColorsTab->addKnob(_defaultVDBGroupColor);
+
     _edgeDeepColor = AppManager::createKnob<KnobColor>(this, tr("Deep edges"), 3);
     _edgeDeepColor->setName("edgeDeepColor");
     _edgeDeepColor->setSimplified(true);
@@ -1167,11 +1152,11 @@ Settings::initializeKnobsNodeGraphColors()
     _edgeRawColor->setHintToolTip(tr("The color used to tint node graph edges carrying camera Raw data, connected or not."));
     _nodegraphColorsTab->addKnob(_edgeRawColor);
 
-    _edgeGeometryColor = AppManager::createKnob<KnobColor>(this, tr("Geometry edges"), 3);
-    _edgeGeometryColor->setName("edgeGeometryColor");
-    _edgeGeometryColor->setSimplified(true);
-    _edgeGeometryColor->setHintToolTip(tr("The color used to tint node graph edges carrying Geometry data, connected or not."));
-    _nodegraphColorsTab->addKnob(_edgeGeometryColor);
+    _edgeVDBColor = AppManager::createKnob<KnobColor>(this, tr("VDB edges"), 3);
+    _edgeVDBColor->setName("edgeVDBColor");
+    _edgeVDBColor->setSimplified(true);
+    _edgeVDBColor->setHintToolTip(tr("The color used to tint node graph edges leaving a VDB node."));
+    _nodegraphColorsTab->addKnob(_edgeVDBColor);
 
     _linkLineColor = AppManager::createKnob<KnobColor>(this, tr("Link lines"), 3);
     _linkLineColor->setName("linkLineColor");
@@ -1452,6 +1437,64 @@ Settings::initializeKnobsViewers()
     _viewer3DGuideSize->setDisplayMinimum(0.1);
     _viewer3DGuideSize->setDisplayMaximum(100.);
     _viewersTab->addKnob(_viewer3DGuideSize);
+
+    _viewer3DPolygonBudget = AppManager::createKnob<KnobBool>(this, tr("Viewer 3D Polygon Budget"));
+    _viewer3DPolygonBudget->setName("viewer3DPolygonBudget");
+    _viewer3DPolygonBudget->setHintToolTip(ViewerInstance::getPolygonBudgetHint(kViewerParamPolygonBudget) + tr(" A new Viewer starts from this.").toStdString());
+    _viewersTab->addKnob(_viewer3DPolygonBudget);
+    _viewer3DPolygonLimit = AppManager::createKnob<KnobDouble>(this, tr("Viewer 3D Polygon Limit"));
+    _viewer3DPolygonLimit->setName("viewer3DPolygonLimit");
+    _viewer3DPolygonLimit->setHintToolTip(ViewerInstance::getPolygonBudgetHint(kViewerParamPolygonLimit) + tr(" A new Viewer starts from this.").toStdString());
+    _viewer3DPolygonLimit->setMinimum(0);
+    _viewer3DPolygonLimit->setDecimals(0);
+    _viewer3DPolygonLimit->setIncrement(1.);
+    _viewer3DPolygonLimit->setDisplayMinimum(0);
+    _viewer3DPolygonLimit->setDisplayMaximum(100000000);
+    _viewersTab->addKnob(_viewer3DPolygonLimit);
+    _viewer3DLoadBudget = AppManager::createKnob<KnobBool>(this, tr("Viewer 3D Load Budget"));
+    _viewer3DLoadBudget->setName("viewer3DLoadBudget");
+    _viewer3DLoadBudget->setHintToolTip(ViewerInstance::getPolygonBudgetHint(kViewerParamLoadBudget) + tr(" A new Viewer starts from this.").toStdString());
+    _viewersTab->addKnob(_viewer3DLoadBudget);
+    _viewer3DLoadLimit = AppManager::createKnob<KnobDouble>(this, tr("Viewer 3D Load Limit"));
+    _viewer3DLoadLimit->setName("viewer3DLoadLimit");
+    _viewer3DLoadLimit->setHintToolTip(ViewerInstance::getPolygonBudgetHint(kViewerParamLoadLimit) + tr(" A new Viewer starts from this.").toStdString());
+    _viewer3DLoadLimit->setMinimum(0);
+    _viewer3DLoadLimit->setDecimals(0);
+    _viewer3DLoadLimit->setIncrement(1.);
+    _viewer3DLoadLimit->setDisplayMinimum(0);
+    _viewer3DLoadLimit->setDisplayMaximum(1000000000);
+    _viewersTab->addKnob(_viewer3DLoadLimit);
+    _viewer3DCountWholeScene = AppManager::createKnob<KnobBool>(this, tr("Viewer 3D Count Whole Scene"));
+    _viewer3DCountWholeScene->setName("viewer3DCountWholeScene");
+    _viewer3DCountWholeScene->setHintToolTip(ViewerInstance::getPolygonBudgetHint(kViewerParamCountWholeScene) + tr(" A new Viewer starts from this.").toStdString());
+    _viewersTab->addKnob(_viewer3DCountWholeScene);
+    _viewer3DCullDistance = AppManager::createKnob<KnobDouble>(this, tr("Viewer 3D Cull Distance"));
+    _viewer3DCullDistance->setName("viewer3DCullDistance");
+    _viewer3DCullDistance->setHintToolTip(ViewerInstance::getPolygonBudgetHint(kViewerParamCullDistance) + tr(" A new Viewer starts from this.").toStdString());
+    _viewer3DCullDistance->setMinimum(0.);
+    _viewer3DCullDistance->setDisplayMinimum(0.);
+    _viewer3DCullDistance->setDisplayMaximum(10000.);
+    _viewersTab->addKnob(_viewer3DCullDistance);
+    _viewer3DFractionDistance = AppManager::createKnob<KnobDouble>(this, tr("Viewer 3D Fraction Distance"));
+    _viewer3DFractionDistance->setName("viewer3DFractionDistance");
+    _viewer3DFractionDistance->setHintToolTip(ViewerInstance::getPolygonBudgetHint(kViewerParamFractionDistance) + tr(" A new Viewer starts from this.").toStdString());
+    _viewer3DFractionDistance->setMinimum(0.);
+    _viewer3DFractionDistance->setDisplayMinimum(0.);
+    _viewer3DFractionDistance->setDisplayMaximum(10000.);
+    _viewersTab->addKnob(_viewer3DFractionDistance);
+    _viewer3DFractionPercent = AppManager::createKnob<KnobDouble>(this, tr("Viewer 3D Fraction Percent"));
+    _viewer3DFractionPercent->setName("viewer3DFractionPercent");
+    _viewer3DFractionPercent->setHintToolTip(ViewerInstance::getPolygonBudgetHint(kViewerParamFractionPercent) + tr(" A new Viewer starts from this.").toStdString());
+    _viewer3DFractionPercent->setMinimum(0.);
+    _viewer3DFractionPercent->setMaximum(100.);
+    _viewer3DFractionPercent->setDisplayMinimum(0.);
+    _viewer3DFractionPercent->setDisplayMaximum(100.);
+    _viewersTab->addKnob(_viewer3DFractionPercent);
+    _viewer3DBudgetBoxes = AppManager::createKnob<KnobChoice>(this, tr("Viewer 3D Budget Boxes"));
+    _viewer3DBudgetBoxes->setName("viewer3DBudgetBoxes");
+    _viewer3DBudgetBoxes->setHintToolTip(ViewerInstance::getPolygonBudgetHint(kViewerParamBudgetBoxes) + tr(" A new Viewer starts from this.").toStdString());
+    _viewer3DBudgetBoxes->populateChoices(ViewerInstance::getBudgetBoxesChoices());
+    _viewersTab->addKnob(_viewer3DBudgetBoxes);
     _viewer3DTransformTarget = AppManager::createKnob<KnobChoice>(this, tr("Viewer 3D Transform Target"));
     _viewer3DTransformTarget->setName("viewer3DTransformTarget");
     {
@@ -1475,7 +1518,7 @@ Settings::initializeKnobsViewers()
     {
         std::vector<ChoiceOption> entries;
         entries.push_back(ChoiceOption("auto", "Auto", tr("The scene's lights when it has any, else a light at the camera.").toStdString()));
-        entries.push_back(ChoiceOption("scene", "Scene Lights", tr("Only the scene's lights: a scene with none shows its lit surfaces black, as USDRender does by default.").toStdString()));
+        entries.push_back(ChoiceOption("scene", "Scene Lights", tr("Only the scene's lights: a scene with none shows as USDRender renders it, its lit surfaces black in Storm and lit by the renderer's own world in Cycles and MoonRay.").toStdString()));
         entries.push_back(ChoiceOption("headlight", "Headlight", tr("Only a light at the camera.").toStdString()));
         _viewer3DLighting->populateChoices(entries);
     }
@@ -1524,7 +1567,7 @@ Settings::initializeKnobsViewers()
         entries.push_back(ChoiceOption("models", "Per Model", tr("One box per model prim, whose kind is component, assembly or group. Models nest, and so "
                                                                  "do their boxes. A stage without models gets one per draw state row instead.")
                                                                   .toStdString()));
-        entries.push_back(ChoiceOption("rows", "Per Draw State Row", tr("One box per row that has a draw state, and per row a Children row boxes; with no draw "
+        entries.push_back(ChoiceOption("rows", "Per Draw State Row", tr("One box per row that has a draw state, and per row a Pass Through row boxes; with no draw "
                                                                         "state set, one per top-level prim.")
                                                                          .toStdString()));
         _sceneStandInBoxes->populateChoices(entries);
@@ -1575,12 +1618,60 @@ Settings::initializeKnobsNodeGraph()
                                      "allowing to re-use the RAM for other purposes."));
     _nodegraphTab->addKnob(_maxUndoSteps);
 
-    _disconnectedArrowLength = AppManager::createKnob<KnobInt>( this, tr("Disconnected arrow length") );
-    _disconnectedArrowLength->setName("disconnectedArrowLength");
-    _disconnectedArrowLength->setHintToolTip( tr("The size of a disconnected node input arrow in pixels.") );
-    _disconnectedArrowLength->disableSlider();
+    _pipeWidth = AppManager::createKnob<KnobInt>(this, tr("Pipe Width"));
+    _pipeWidth->setName("pipeWidth");
+    _pipeWidth->setHintToolTip(tr("The width in pixels of the pipes between nodes, connected or not. Arrowheads are sized "
+                                  "in multiples of it, and the distance from which a pipe can be grabbed grows with it."));
+    _pipeWidth->disableSlider();
+    _pipeWidth->setMinimum(1);
+    _nodegraphTab->addKnob(_pipeWidth);
 
+    _arrowheadWidth = AppManager::createKnob<KnobDouble>(this, tr("Arrowhead Width"));
+    _arrowheadWidth->setName("arrowheadWidth");
+    _arrowheadWidth->setHintToolTip(tr("How wide the arrowhead at the end of a pipe is across its base, as a multiple of the "
+                                       "Pipe Width. A pipe can be grabbed from anywhere on its arrowhead."));
+    _arrowheadWidth->disableSlider();
+    _arrowheadWidth->setMinimum(1.);
+    _nodegraphTab->addKnob(_arrowheadWidth);
+
+    _arrowheadLength = AppManager::createKnob<KnobDouble>(this, tr("Arrowhead Length"));
+    _arrowheadLength->setName("arrowheadLength");
+    _arrowheadLength->setHintToolTip(tr("How long the arrowhead at the end of a pipe is from its tip to its base, as a multiple "
+                                        "of the Pipe Width."));
+    _arrowheadLength->disableSlider();
+    _arrowheadLength->setMinimum(1.);
+    _nodegraphTab->addKnob(_arrowheadLength);
+
+    _disconnectedArrowLength = AppManager::createKnob<KnobInt>(this, tr("Disconnected Arrow Length"));
+    _disconnectedArrowLength->setName("disconnectedArrowLength");
+    _disconnectedArrowLength->setHintToolTip(tr("The length in pixels of a disconnected node input arrow."));
+    _disconnectedArrowLength->disableSlider();
+    _disconnectedArrowLength->setMinimum(0);
     _nodegraphTab->addKnob(_disconnectedArrowLength);
+
+    _outputStubLength = AppManager::createKnob<KnobInt>(this, tr("Output Stub Length"));
+    _outputStubLength->setName("outputStubLength");
+    _outputStubLength->setHintToolTip(tr("How far in pixels the output stub of the Arrow output style reaches below the node. The "
+                                         "nub of the Nub style is sized from it too."));
+    _outputStubLength->disableSlider();
+    _outputStubLength->setMinimum(1);
+    _nodegraphTab->addKnob(_outputStubLength);
+
+    _outputStyle = AppManager::createKnob<KnobChoice>(this, tr("Output Style"));
+    _outputStyle->setName("outputStyle");
+    {
+        std::vector<ChoiceOption> entries;
+        entries.push_back(ChoiceOption("arrow", "Arrow", tr("A short pipe with an arrow head, Output Stub Length long, shown "
+                                                            "while the node feeds nothing.")
+                                                             .toStdString()));
+        entries.push_back(ChoiceOption("nub", "Nub", tr("A filled half circle under the node's bottom edge, sized from the "
+                                                        "Output Stub Length, shown whether or not the node feeds anything.")
+                                                         .toStdString()));
+        _outputStyle->populateChoices(entries);
+    }
+    _outputStyle->setHintToolTip(tr("How the output of a node is drawn. Either one is grabbed to drag a new connection from the "
+                                    "node; the nub also adds a connection to a node that already feeds others."));
+    _nodegraphTab->addKnob(_outputStyle);
 
     _useInputAForMergeAutoConnect = AppManager::createKnob<KnobBool>( this, tr("Merge node connect to A input") );
     _useInputAForMergeAutoConnect->setName("mergeConnectToA");
@@ -1955,12 +2046,9 @@ Settings::setDefaultValues()
 
     // General/Threading
     _numberOfThreads->setDefaultValue(0, 0);
-#ifndef NATRON_PLAYBACK_USES_THREAD_POOL
     _numberOfParallelRenders->setDefaultValue(0, 0);
-#endif
     _useThreadPool->setDefaultValue(true);
     _nThreadsPerEffect->setDefaultValue(0);
-    _renderSchedulerMode->setDefaultValue((int)eRenderSchedulerModeTaskGraph);
     _queueRenders->setDefaultValue(false);
 
     // General/Rendering
@@ -2034,8 +2122,17 @@ Settings::setDefaultValues()
     _rotoShapeDragRender->setDefaultValue((int)eRotoShapeDragRenderAdaptive);
     _viewer3DNavigation->setDefaultValue((int)eViewer3DNavigationNuke);
     _viewer3DGuideSize->setDefaultValue(3.);
+    _viewer3DPolygonBudget->setDefaultValue(true);
+    _viewer3DPolygonLimit->setDefaultValue(20000000);
+    _viewer3DLoadBudget->setDefaultValue(false);
+    _viewer3DLoadLimit->setDefaultValue(200000000);
+    _viewer3DCountWholeScene->setDefaultValue(false);
+    _viewer3DCullDistance->setDefaultValue(0.);
+    _viewer3DFractionDistance->setDefaultValue(0.);
+    _viewer3DFractionPercent->setDefaultValue(25.);
+    _viewer3DBudgetBoxes->setDefaultValue((int)ViewerInstance::eBudgetBoxesBoxWire);
     _viewer3DTransformTarget->setDefaultValue((int)eViewer3DTransformTargetOwner);
-    _viewer3DLighting->setDefaultValue((int)eViewer3DLightingScene);
+    _viewer3DLighting->setDefaultValue((int)eViewer3DLightingAuto);
     _sceneStandInMode->setDefaultValue((int)eSceneStandInModeInteraction);
     _sceneStandInBudget->setDefaultValue(33);
     _sceneStandInBoxes->setDefaultValue((int)eSceneStandInBoxesModels);
@@ -2046,7 +2143,12 @@ Settings::setDefaultValues()
     _autoTurbo->setDefaultValue(false);
     _snapNodesToConnections->setDefaultValue(true);
     _maxUndoSteps->setDefaultValue(200, 0);
-    _disconnectedArrowLength->setDefaultValue(30);
+    _pipeWidth->setDefaultValue(4);
+    _arrowheadWidth->setDefaultValue(5.5);
+    _arrowheadLength->setDefaultValue(5.);
+    _disconnectedArrowLength->setDefaultValue(35);
+    _outputStubLength->setDefaultValue(20);
+    _outputStyle->setDefaultValue((int)eOutputStyleNub);
     _useInputAForMergeAutoConnect->setDefaultValue(true);
     _showLinkLines->setDefaultValue(true);
     _showExpressionLines->setDefaultValue(true);
@@ -2244,6 +2346,9 @@ Settings::setDefaultValues()
     _defaultUsd3DGroupColor->setDefaultValue(0.20, 0);
     _defaultUsd3DGroupColor->setDefaultValue(0.55, 1);
     _defaultUsd3DGroupColor->setDefaultValue(0.55, 2);
+    _defaultVDBGroupColor->setDefaultValue(0.42, 0); // slate smoke grey
+    _defaultVDBGroupColor->setDefaultValue(0.49, 1);
+    _defaultVDBGroupColor->setDefaultValue(0.56, 2);
     _edgeDeepColor->setDefaultValue(0. / 255., 0); // Okabe-Ito blue
     _edgeDeepColor->setDefaultValue(114. / 255., 1);
     _edgeDeepColor->setDefaultValue(178. / 255., 2);
@@ -2255,9 +2360,10 @@ Settings::setDefaultValues()
     _edgeRawColor->setDefaultValue(204. / 255., 0); // Okabe-Ito reddish purple
     _edgeRawColor->setDefaultValue(121. / 255., 1);
     _edgeRawColor->setDefaultValue(167. / 255., 2);
-    _edgeGeometryColor->setDefaultValue(0. / 255., 0); // Okabe-Ito bluish green
-    _edgeGeometryColor->setDefaultValue(158. / 255., 1);
-    _edgeGeometryColor->setDefaultValue(115. / 255., 2);
+    // The VDB node colour made lighter, so it reads against the graph background.
+    _edgeVDBColor->setDefaultValue(158. / 255., 0);
+    _edgeVDBColor->setDefaultValue(178. / 255., 1);
+    _edgeVDBColor->setDefaultValue(198. / 255., 2);
     _linkLineColor->setDefaultValue(70. / 255., 0); // also the colour of linked parameter names
     _linkLineColor->setDefaultValue(140. / 255., 1);
     _linkLineColor->setDefaultValue(255. / 255., 2);
@@ -2783,8 +2889,6 @@ Settings::onKnobValueChanged(KnobI* k,
         }
         // The nodes fold the trait into their hash, which must not be read back from before it changed.
         Node::invalidateAllHashes("the Zoomed-Out Demosaic preference changed", k);
-    } else if (k == _renderSchedulerMode.get()) {
-        appPTR->onRenderSchedulerModeSettingChanged(getRenderSchedulerMode());
     } else if (k == _cacheAdmissionPolicy.get()) {
         CacheRetention::setAdmissionPolicySetting((CacheRetention::AdmissionPolicyEnum)_cacheAdmissionPolicy->getValue());
     } else if ((k == _ocioConfigKnob.get()) || (k == _customOcioConfigFile.get())) {
@@ -2961,6 +3065,60 @@ Settings::getViewer3DGuideSize() const
     return _viewer3DGuideSize->getValue();
 }
 
+bool
+Settings::getViewer3DPolygonBudget() const
+{
+    return _viewer3DPolygonBudget->getValue();
+}
+
+double
+Settings::getViewer3DPolygonLimit() const
+{
+    return _viewer3DPolygonLimit->getValue();
+}
+
+bool
+Settings::getViewer3DLoadBudget() const
+{
+    return _viewer3DLoadBudget->getValue();
+}
+
+double
+Settings::getViewer3DLoadLimit() const
+{
+    return _viewer3DLoadLimit->getValue();
+}
+
+bool
+Settings::getViewer3DCountWholeScene() const
+{
+    return _viewer3DCountWholeScene->getValue();
+}
+
+double
+Settings::getViewer3DCullDistance() const
+{
+    return _viewer3DCullDistance->getValue();
+}
+
+double
+Settings::getViewer3DFractionDistance() const
+{
+    return _viewer3DFractionDistance->getValue();
+}
+
+double
+Settings::getViewer3DFractionPercent() const
+{
+    return _viewer3DFractionPercent->getValue();
+}
+
+int
+Settings::getViewer3DBudgetBoxes() const
+{
+    return _viewer3DBudgetBoxes->getValue();
+}
+
 void
 Settings::setViewer3DNavigation(Viewer3DNavigationEnum navigation)
 {
@@ -3055,12 +3213,6 @@ Settings::getGpuTextureBudgetMB() const
 }
 
 ///////////////////////////////////////////////////////
-RenderSchedulerModeEnum
-Settings::getRenderSchedulerMode() const
-{
-    return (RenderSchedulerModeEnum)_renderSchedulerMode->getValue();
-}
-
 // "Caching" pane
 
 double
@@ -3674,6 +3826,16 @@ Settings::getUsd3DGroupColor(float* r,
 }
 
 void
+Settings::getVDBGroupColor(float* r,
+                           float* g,
+                           float* b) const
+{
+    *r = _defaultVDBGroupColor->getValue(0);
+    *g = _defaultVDBGroupColor->getValue(1);
+    *b = _defaultVDBGroupColor->getValue(2);
+}
+
+void
 Settings::getNodeCategoryColor(NodeCategoryEnum category,
                                float* r,
                                float* g,
@@ -3725,6 +3887,9 @@ Settings::getNodeCategoryColor(NodeCategoryEnum category,
     case eNodeCategoryUsd3D:
         getUsd3DGroupColor(r, g, b);
         break;
+    case eNodeCategoryVDB:
+        getVDBGroupColor(r, g, b);
+        break;
     case eNodeCategoryOther:
     default:
         getDefaultNodeColor(r, g, b);
@@ -3763,13 +3928,13 @@ Settings::getEdgeRawColor(float* r,
 }
 
 void
-Settings::getEdgeGeometryColor(float* r,
-                               float* g,
-                               float* b) const
+Settings::getEdgeVDBColor(float* r,
+                          float* g,
+                          float* b) const
 {
-    *r = _edgeGeometryColor->getValue(0);
-    *g = _edgeGeometryColor->getValue(1);
-    *b = _edgeGeometryColor->getValue(2);
+    *r = _edgeVDBColor->getValue(0);
+    *g = _edgeVDBColor->getValue(1);
+    *b = _edgeVDBColor->getValue(2);
 }
 
 void
@@ -3833,7 +3998,7 @@ Settings::getEdgeKindColor(DataKindEnum kind,
         getEdgeRawColor(r, g, b);
         return true;
     case eDataKindGeometry:
-        getEdgeGeometryColor(r, g, b);
+        getNative3DGroupColor(r, g, b);
         return true;
     case eDataKindImage:
     case eDataKindPolymorphic:
@@ -3842,10 +4007,55 @@ Settings::getEdgeKindColor(DataKindEnum kind,
     }
 }
 
+bool
+Settings::getEdgeColor(DataKindEnum kind,
+                       NodeCategoryEnum sourceCategory,
+                       float* r,
+                       float* g,
+                       float* b) const
+{
+    if (sourceCategory == eNodeCategoryVDB) {
+        getEdgeVDBColor(r, g, b);
+        return true;
+    }
+
+    return getEdgeKindColor(kind, r, g, b);
+}
+
 int
 Settings::getDisconnectedArrowLength() const
 {
     return _disconnectedArrowLength->getValue();
+}
+
+int
+Settings::getPipeWidth() const
+{
+    return _pipeWidth->getValue();
+}
+
+double
+Settings::getArrowheadWidth() const
+{
+    return _arrowheadWidth->getValue();
+}
+
+double
+Settings::getArrowheadLength() const
+{
+    return _arrowheadLength->getValue();
+}
+
+int
+Settings::getOutputStubLength() const
+{
+    return _outputStubLength->getValue();
+}
+
+Settings::OutputStyleEnum
+Settings::getOutputStyle() const
+{
+    return (OutputStyleEnum)_outputStyle->getValue();
 }
 
 std::string
@@ -4031,21 +4241,13 @@ Settings::isAutoFixRelativeFilePathEnabled() const
 int
 Settings::getNumberOfParallelRenders() const
 {
-#ifndef NATRON_PLAYBACK_USES_THREAD_POOL
-
     return _numberOfParallelRenders->getValue();
-#else
-
-    return 1;
-#endif
 }
 
 void
 Settings::setNumberOfParallelRenders(int nb)
 {
-#ifndef NATRON_PLAYBACK_USES_THREAD_POOL
     _numberOfParallelRenders->setValue(nb);
-#endif
 }
 
 bool

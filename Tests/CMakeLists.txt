@@ -21,6 +21,10 @@
 set(NATRON_TEST_OFX_PLUGIN_DIR ${CMAKE_BINARY_DIR}/Tests/TestPlugins)
 
 set(Tests_HEADERS Ai/AiModelTestEffect.h BaseTest.h CacheMemoryPressureGuard.h CacheStress.h CacheStressTestEffect.h ContextTestEffects.h ContinuationTestEffects.h CountingTestEffect.h CurveHostTestEffect.h DataKindTestEffect.h DeepRenderTestEffect.h FlatExrReader.h Flow/FlowTestPlate.h GeoRenderTestEffect.h IdentityHopTestEffect.h InputChangedFetchTestEffect.h MultiplanarTestEffect.h Native/KeyerMatteReference.h Native/NativeBlurRange.h Native/NativeGolden.h Native/NativeGpuParity.h Native/NativeTimeNodesTest.h NativeMetadataTestEffect.h NativeParity.h PerProcessUserDirs.h RenderBothWays.h SceneTestEffect.h TestWatchdog.h SplineWarpHostTestEffect.h Native/SplineWarpTestCurves.h TestOfxPluginPath.h TestRetiredOfxIds.h TwoPlaneTestEffect.h ViewerInstanceTestAccess.h)
+list(APPEND Tests_HEADERS DeepColorOpTestEffect.h)
+list(APPEND Tests_HEADERS DeepMatteOpTestEffect.h)
+list(APPEND Tests_HEADERS DeepColorNodesTestSupport.h)
+list(APPEND Tests_HEADERS DeepTestSamples.h)
 set(Tests_SOURCES
     google-test/src/gtest-all.cc
     google-mock/src/gmock-all.cc
@@ -49,17 +53,27 @@ set(Tests_SOURCES
     DataKindGroup_Test.cpp
     GroupDirectRender_Test.cpp
     DataKindProjectLoad_Test.cpp
+    DeepBlur_Test.cpp
     DeepChannelNodes_Test.cpp
+    DeepChannelMerge_Test.cpp
+    DeepColorNodes_Test.cpp
     DeepExpressionEvaluator_Test.cpp
     DeepFlatten_Test.cpp
+    DeepHueMatrixLookup_Test.cpp
+    DeepHoldoutOutputs_Test.cpp
     DeepImage_Test.cpp
     DeepImageCache_Test.cpp
+    DeepInfo_Test.cpp
     DeepLayers_Test.cpp
+    DeepMattesAndNoise_Test.cpp
     DeepNodes_Test.cpp
     DeepPipeline_Test.cpp
     DeepPixelOps_Test.cpp
     DeepReadWrite_Test.cpp
     DeepRenderPipeline_Test.cpp
+    DeepSample_Test.cpp
+    DeepTransform_Test.cpp
+    DeepWorldSampleTools_Test.cpp
     DefaultChannelSet_Test.cpp
     ExpressionFrameVarying_Test.cpp
     FileSystemModel_Test.cpp
@@ -67,29 +81,76 @@ set(Tests_SOURCES
     FrameRenderContext_Test.cpp
     FrameStoreHandoff_Test.cpp
     GeneratorLayer_Test.cpp
+    GeoAttribCreate_Test.cpp
+    GeoAttribPromote_Test.cpp
+    GeoAttribOps_Test.cpp
+    GeoAttribTransfer_Test.cpp
     GeoAttribute_Test.cpp
+    GeoBVH_Test.cpp
+    GeoBend_Test.cpp
+    GeoBezier_Test.cpp
+    GeoBench_Test.cpp
+    GeoClean_Test.cpp
+    GeoBoolean_Test.cpp
+    GeoConvert_Test.cpp
     GeoCopyToPoints_Test.cpp
     GeoDetail_Test.cpp
     GeoDetailCache_Test.cpp
+    GeoHalfEdge_Test.cpp
+    GeoDict_Test.cpp
+    GeoDictOps_Test.cpp
+    GeoDeformCapture_Test.cpp
     GeoDelete_Test.cpp
     GeoDisplace_Test.cpp
+    GeoDivide_Test.cpp
+    GeoFileFormat_Test.cpp
+    GeoFileCache_Test.cpp
+    GeoFile_Test.cpp
+    GeoEdit_Test.cpp
+    GeoFuse_Test.cpp
     GeoGroup_Test.cpp
+    GeoGroupOps_Test.cpp
     GeoImportOBJ_Test.cpp
     GeoIndexMap_Test.cpp
     GeoKernelRunner_Test.cpp
     GeoKernelTopology_Test.cpp
+    GeoMeasure_Test.cpp
     GeoMerge_Test.cpp
+    GeoMeshArrangement_Test.cpp
     GeoNormals_Test.cpp
+    GeoOpUtils_Test.cpp
     GeoPacked_Test.cpp
+    GeoPolyBevel_Test.cpp
+    GeoPolyReduce_Test.cpp
+    GeoRemesh_Test.cpp
+    GeoPolyExtrude_Test.cpp
     GeoPrimitive_Test.cpp
     GeoPython_Test.cpp
+    GeoRay_Test.cpp
     GeoRender_Test.cpp
+    GeoResample_Test.cpp
     GeoScatter_Test.cpp
+    GeoSmooth_Test.cpp
+    GeoSpreadsheet_Test.cpp
     GeoSubdivide_Test.cpp
+    GeoTrail_Test.cpp
+    GeoTrailGraph_Test.cpp
+    GeoSweep_Test.cpp
     GeoTransform_Test.cpp
+    GeoTriangulate_Test.cpp
     GeoUVProject_Test.cpp
+    GeoVDB_Test.cpp
+    GeoVDBConvert_Test.cpp
+    VDBConvert_Test.cpp
+    VDBFrom_Test.cpp
+    VDBRead_Test.cpp
+    VDBRename_Test.cpp
+    VDBSdfOps_Test.cpp
+    VDBWrite_Test.cpp
+    GeoVDBDisplayMesh_Test.cpp
     GeoWrangleParams_Test.cpp
     GeoWrangle_Test.cpp
+    VolumeWrangle_Test.cpp
     GLScheduler_Test.cpp
     KnobChangeGLContext_Test.cpp
     GlobalModeKind_Test.cpp
@@ -120,13 +181,18 @@ set(Tests_SOURCES
     KnobShuffleMap_Test.cpp
     KnobContentHash_Test.cpp
     KnobDriver_Test.cpp
+    KnobExpressionCache_Test.cpp
+    KnobExpressionCall_Test.cpp
+    KnobExpressionSiblings_Test.cpp
     KnobLinkGroup_Test.cpp
     KnobNoOpWrite_Test.cpp
+    KnobSetValueAtTime_Test.cpp
     KnobQueuedValueChange_Test.cpp
     LazyHash_Test.cpp
     LinkedNode_Test.cpp
     NodeContentHash_Test.cpp
     NodeDestroyWatcher_Test.cpp
+    NodeConvert_Test.cpp
     NodeId_Test.cpp
     GraphOpApply_Test.cpp
     GraphEditRecorder_Test.cpp
@@ -151,9 +217,14 @@ set(Tests_SOURCES
     RippleEditModes_Test.cpp
     RotoUndoGesture_Test.cpp
     RotoDragUndo_Test.cpp
+    RotoInsertPointDrag_Test.cpp
     RotoOverlayHomography_Test.cpp
     RotoDragRenderThrottle_Test.cpp
     RotoKeyDuringRender_Test.cpp
+    RotoRenderProfile_Test.cpp
+    RotoMaskCache_Test.cpp
+    RotoPaintDirectComposite_Test.cpp
+    RotoStrokeBands_Test.cpp
     RotoPaintExtraBgRoD_Test.cpp
     StrokeRenderCoalescer_Test.cpp
     Knob_Test.cpp
@@ -164,6 +235,7 @@ set(Tests_SOURCES
     MemoryInfo_Test.cpp
     Metadata_Test.cpp
     NativeParity.cpp
+    Native/ColorWarpCompare.cpp
     Native/NativeGolden.cpp
     Native/NativeGpuParity.cpp
     Gpu/RawRegionGpu_Test.cpp
@@ -194,6 +266,7 @@ set(Tests_SOURCES
     NodeColorSampler_Test.cpp
     OSGLContext_Test.cpp
     PersistentMessage_Test.cpp
+    PlaybackTimer_Test.cpp
     PluginIdentity_Test.cpp
     ImagePasteBands_Test.cpp
     PoolParallelFor_Test.cpp
@@ -215,6 +288,7 @@ set(Tests_SOURCES
     PyKeyTangents_Test.cpp
     PyVectorFollow_Test.cpp
     PyLinks_Test.cpp
+    PyStaleHandles_Test.cpp
     PyPlugExport_Test.cpp
     PyPlugInstantiate_Test.cpp
     PySetExpressionEvaluates_Test.cpp
@@ -242,7 +316,6 @@ set(Tests_SOURCES
     RenderRange_Test.cpp
     RenderScheduler_Test.cpp
     RenderSchedulerAbort_Test.cpp
-    RenderSchedulerMode_Test.cpp
     RotoFeatherBanding_Test.cpp
     RotoFeatherDrag_Test.cpp
     RotoLayer_Test.cpp
@@ -252,15 +325,19 @@ set(Tests_SOURCES
     Shuffle_Test.cpp
     ShufflePluginList_Test.cpp
     ShuffleRender_Test.cpp
+    TimeRouteKinds_Test.cpp
     TimeVaryingLayers_Test.cpp
     TrackerLayer_Test.cpp
     Tracker_Test.cpp
     TwoPlaneRender_Test.cpp
     TypedPassthrough_Test.cpp
+    UserKnobEdit_Test.cpp
+    ViewerUiContextLoss_Test.cpp
     WeightedInterpolation_Test.cpp
     WriteAllLayers_Test.cpp
     ImageConvert_Test.cpp
     ImageMetadata_Test.cpp
+    NativeKnobRepeat_Test.cpp
     NativeMetadata_Test.cpp
     NativeMetadataPolicy_Test.cpp
     PerFrameMetadata_Test.cpp
@@ -272,6 +349,7 @@ set(Tests_SOURCES
     OverlayDrawList_Test.cpp
     OverlayImage_Test.cpp
     OverlayPath_Test.cpp
+    TestExitReport.cpp
     wmain.cpp
 )
 # Per-node native tests are picked up without editing this list; CONFIGURE_DEPENDS re-globs on
@@ -304,11 +382,17 @@ target_link_libraries(Tests
         lensfun::lensfun
         # The scene tests inspect payloads through USD directly; NatronEngine links it privately.
         ${NATRON_USD_ENGINE_LIBRARIES}
+        # Scene/StormVolumeDefaultMaterial_Test.cpp writes the .vdb files it reads.
+        OpenVDB::openvdb
+        # Its half-float grids need Imath, which the OpenVDB stand-in target does not carry.
+        Imath::Imath
 )
 natron_link_embedded_python(Tests)
 # Ai/OrtTelemetry_Test.cpp defines these to watch the dlopen()ed ONNX Runtime's network calls; an
 # executable only exports what a linked library happens to reference unless told to.
 target_link_options(Tests PRIVATE "LINKER:--export-dynamic-symbol=getaddrinfo,--export-dynamic-symbol=connect")
+# TestExitReport.cpp replaces these for the libraries too.
+target_link_options(Tests PRIVATE "LINKER:--export-dynamic-symbol=_exit,--export-dynamic-symbol=_Exit")
 if(NATRON_GPU)
     include(${CMAKE_SOURCE_DIR}/cmake/FetchSlang.cmake)
     include(${CMAKE_SOURCE_DIR}/cmake/SlangKernels.cmake)
@@ -383,9 +467,12 @@ set(GuiTests_SOURCES
     ComboBox_Test.cpp
     CurveTangentJoin_Test.cpp
     CurveWeightedTangent_Test.cpp
+    DeepMenuIcons_Test.cpp
     DisplayLegendColour_Test.cpp
     EdgeGeometry_Test.cpp
     EdgeNearbyGrab_Test.cpp
+    ExportPreviewModel_Test.cpp
+    GeoSpreadsheetModel_Test.cpp
     GlobalModeTargeting_Test.cpp
     GpuOverlayMapping_Test.cpp
     GuiGLRequirements_Test.cpp
@@ -399,6 +486,7 @@ set(GuiTests_SOURCES
     NodeGraphConnect_Test.cpp
     NodeGraphDeleteLinks_Test.cpp
     NodeGraphItemGrid_Test.cpp
+    QtEnumConvertMnemonics_Test.cpp
     NodeGraphKiss_Test.cpp
     NodeGraphPickUp_Test.cpp
     NodeGraphShake_Test.cpp
@@ -427,18 +515,21 @@ set(GuiTests_SOURCES
     ThemedIcon_Test.cpp
     TransformGroupGlobalModeTarget_Test.cpp
     UndoHistory_Test.cpp
+    USDVolumeUndo_Test.cpp
     ValueKnobEditSession_Test.cpp
     ValueKnobGlobalModeTarget_Test.cpp
     ViewerPixelGrid_Test.cpp
     ViewerStaleCueTiming_Test.cpp
+    ViewerZoomLadder_Test.cpp
     WindowPlacement_Test.cpp
+    TestExitReport.cpp
     guimain.cpp
 )
 # QAbstractItemModelTester checks the item models.
 find_package(Qt6 6.8 CONFIG REQUIRED COMPONENTS Test)
 add_executable(GuiTests ${GuiTests_SOURCES})
 # Build their scenes with OpenUSD, whose headers need the full Python API.
-set_source_files_properties(SceneDrawBoxes_Test.cpp SceneDrawFilter_Test.cpp SceneGizmo_Test.cpp SceneGraphModel_Test.cpp SceneGuides_Test.cpp SceneSelectionTasks_Test.cpp SceneViewport_Test.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
+set_source_files_properties(ExportPreviewModel_Test.cpp SceneDrawBoxes_Test.cpp SceneDrawFilter_Test.cpp SceneGizmo_Test.cpp SceneGraphModel_Test.cpp SceneGuides_Test.cpp SceneSelectionTasks_Test.cpp SceneViewport_Test.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
 target_link_libraries(GuiTests
     PRIVATE
         NatronGui
@@ -448,8 +539,11 @@ target_link_libraries(GuiTests
         Qt::Test
         Python3::Python
         ${NATRON_USD_ENGINE_LIBRARIES}
+        usdVol
 )
 natron_link_embedded_python(GuiTests)
+# TestExitReport.cpp replaces these for the libraries too.
+target_link_options(GuiTests PRIVATE "LINKER:--export-dynamic-symbol=_exit,--export-dynamic-symbol=_Exit")
 target_compile_definitions(GuiTests
     PRIVATE
         NATRON_TESTS_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures"
@@ -476,8 +570,9 @@ include(NatronGtestSuites)
 # TIMEOUT 300 turns a scheduler wait that never returns (OutputSchedulerThread.cpp's
 # bufEmptyCondition wait has no predicate, loop or timeout) into a failed suite instead of a process
 # that never exits; SuiteProperties.cmake raises it for the suites that run longer than that.
-natron_add_gtest_suites(Tests PROPERTIES TIMEOUT 300)
-natron_add_gtest_suites(GuiTests PROPERTIES TIMEOUT 300)
+set(NATRON_TEST_DEFAULT_TIMEOUT_S 300)
+natron_add_gtest_suites(Tests PROPERTIES TIMEOUT ${NATRON_TEST_DEFAULT_TIMEOUT_S})
+natron_add_gtest_suites(GuiTests PROPERTIES TIMEOUT ${NATRON_TEST_DEFAULT_TIMEOUT_S})
 # Per-suite properties go in an include that ctest runs after the includes registered above, once
 # their add_test() calls have run.
 # SuiteProperties.cmake runs at ctest time and cannot see configure-time variables, so what it needs
@@ -496,7 +591,7 @@ if(EXISTS "${NATRON_USD_PREFIX}/plugin/usd/hdCycles.so")
 else()
     set(NATRON_CYCLES_BUNDLED OFF)
 endif()
-file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/SuiteConfigure.cmake "set(NATRON_CYCLES_BUNDLED ${NATRON_CYCLES_BUNDLED})\nset(NATRON_MOONRAY_BUNDLED ${NATRON_MOONRAY_BUNDLED})\n")
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/SuiteConfigure.cmake "set(NATRON_CYCLES_BUNDLED ${NATRON_CYCLES_BUNDLED})\nset(NATRON_MOONRAY_BUNDLED ${NATRON_MOONRAY_BUNDLED})\nset(NATRON_TEST_DEFAULT_TIMEOUT_S ${NATRON_TEST_DEFAULT_TIMEOUT_S})\n")
 set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES ${CMAKE_CURRENT_BINARY_DIR}/SuiteConfigure.cmake)
 set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES ${CMAKE_CURRENT_SOURCE_DIR}/SuiteProperties.cmake)
 

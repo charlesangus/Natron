@@ -351,6 +351,15 @@ public:
                        int majorVersion = -1,
                        Group* group = 0,
                        const NodeCreationPropertyMap& props = NodeCreationPropertyMap()) const;
+    /**
+     * @brief Creates a loop's begin and end nodes together, the end fed by the begin and placed
+     * below it, both selected, as one undo step. kind is one of "GeoForEach", "GeoSolver" and
+     * "Loop". Returns [begin, end], or an empty list when kind names no loop pair or a node could
+     * not be created. group is as for createNode().
+     **/
+    std::list<Effect*> createLoopPair(const QString& kind,
+                                      Group* group = 0) const;
+
     Effect* createReader(const QString& filename,
                          Group* group = 0,
                          const NodeCreationPropertyMap& props = NodeCreationPropertyMap()) const;
@@ -452,6 +461,9 @@ protected:
     void renderInternal(bool forceBlocking, const std::list<Effect*>& effects, const std::list<int>& firstFrames, const std::list<int>& lastFrames,
                         const std::list<int>& frameSteps);
 
+    /**
+     * @brief Null, with a RuntimeError raised, when group is a deleted node.
+     **/
     NodeCollectionPtr getCollectionFromGroup(Group* group) const;
 
     /**

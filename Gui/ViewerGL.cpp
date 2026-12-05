@@ -43,26 +43,25 @@
 
 GCC_DIAG_UNUSED_PRIVATE_FIELD_OFF
 // /opt/local/include/QtGui/qmime.h:119:10: warning: private field 'type' is not used [-Wunused-private-field]
-#include <QHelpEvent>
 #include <QKeyEvent>
 #include <QMouseEvent>
-#include <QToolTip>
 GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include <QTreeWidget>
 #include <QTabBar>
 
 #include <QOpenGLShaderProgram>
 
-#include "Engine/DeepFlatten.h"
-#include "Engine/DeepImage.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Image.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Lut.h"
 #include "Engine/Node.h"
 #include "Engine/NodeColorSampler.h"
+#include "Engine/NodeCreationStageLog.h"
 #include "Engine/NodeGuiI.h"
 #include "Engine/NodeMetadata.h"
+#include "Engine/Nodes/Color/ColorWarp/ColorWarp.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/OfxOverlayInteract.h"
 #include "Engine/Project.h"
 #include "Engine/RotoLatencyProbe.h"
@@ -75,6 +74,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Engine/ViewerInstance.h"
 
 #include "Gui/ActionShortcuts.h" // kShortcutGroupViewer ...
+#include "Gui/ColorSpaceView.h"
 #include "Gui/CurveWidget.h"
 #include "Gui/Gui.h"
 #include "Gui/GuiAppInstance.h"
@@ -83,14 +83,16 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/GuiMacros.h" // buttonDownIsLeft...
 #include "Gui/Histogram.h"
 #include "Gui/InfoViewerWidget.h"
+#include "Gui/KnobGuiParametric.h"
 #include "Gui/Menu.h"
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
-#include "Gui/KnobGuiParametric.h"
 #include "Gui/NodeSettingsPanel.h"
 #include "Gui/Shaders.h"
+#include "Gui/StaleCueLook.h"
 #include "Gui/TabWidget.h"
 #include "Gui/ViewerTab.h"
+#include "Gui/ViewerZoomLadder.h"
 
 #include <QOpenGLContext>
 #include <QRegularExpression>
@@ -122,6 +124,22 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
    Everything related to OpenGL will (almost always) be in this class */
 
 NATRON_NAMESPACE_ENTER
+
+// The colour space inset: 40% of the viewer's width within [240, 640] logical pixels, 4:3 unless
+// that is taller than 60% of the viewer, inset from the corner by a margin.
+static QRect
+colorSpaceInsetRect(int viewerWidth,
+                    int viewerHeight,
+                    ColorWarpViewCornerEnum corner)
+{
+    const int margin = 10;
+    const int width = std::max(1, std::min(viewerWidth - 2 * margin, std::clamp((int)std::lround(viewerWidth * 0.4), 240, 640)));
+    const int height = std::max(1, std::min((int)std::lround(width * 0.75), (int)std::lround(viewerHeight * 0.6)));
+    const bool left = (corner == eColorWarpViewCornerTopLeft) || (corner == eColorWarpViewCornerBottomLeft);
+    const bool top = (corner == eColorWarpViewCornerTopLeft) || (corner == eColorWarpViewCornerTopRight);
+
+    return QRect(left ? margin : (viewerWidth - margin - width), top ? margin : (viewerHeight - margin - height), width, height);
+}
 
 static bool
 resolvePickOutput(const Gui* gui,
@@ -321,16 +339,16 @@ drawStaleCue(StaleCueStyleEnum style,
     const double py = pixel.y();
     switch (style) {
     case eStaleCueStyleSubtleOutline:
-        glColor4d(1., 0.7, 0., 0.4);
-        fillStaleCueFrame(left, right, bottom, top, px, py);
+        glColor4d(StaleCueLook::kRed, StaleCueLook::kGreen, StaleCueLook::kBlue, StaleCueLook::kOutlineAlpha);
+        fillStaleCueFrame(left, right, bottom, top, StaleCueLook::kOutlineWidth * px, StaleCueLook::kOutlineWidth * py);
         break;
     case eStaleCueStyleCornerDot: {
-        const double radius = 4.;
-        const double inset = 10.;
+        const double radius = StaleCueLook::kDotRadius;
+        const double inset = StaleCueLook::kDotInset;
         const double cx = right - (inset + radius) * px;
         const double cy = top - (inset + radius) * py;
         const int segments = 32;
-        glColor4d(1., 0.7, 0., 1.);
+        glColor4d(StaleCueLook::kRed, StaleCueLook::kGreen, StaleCueLook::kBlue, StaleCueLook::kDotAlpha);
         glBegin(GL_TRIANGLE_FAN);
         glVertex2d(cx, cy);
         for (int i = 0; i <= segments; ++i) {
@@ -348,8 +366,11 @@ drawStaleCue(StaleCueStyleEnum style,
 void
 ViewerGL::paintGL()
 {
+    NodeCreationStageLog::Scope creationStage("viewerPaint");
     // always running in the main thread
     assert( qApp && qApp->thread() == QThread::currentThread() );
+    // Qt swaps the buffers after paintGL returns: the span's end is the last host step of a frame.
+    const utilityProfile::Span timed("viewer_paint");
 
     //if app is closing, just return
     if ( !_imp->viewerTab->getGui() ) {
@@ -607,6 +628,10 @@ ViewerGL::paintGL()
         }
         if (_imp->staleCueVisible) {
             drawStaleCue(_imp->staleCueStyle, _imp->glShadow, zoomLeft, zoomRight, zoomBottom, zoomTop);
+        }
+        refreshColorSpaceInset();
+        if (_imp->colorSpaceViewActive) {
+            _imp->colorSpaceView->paint(_imp->clearColor, *_imp->_textFont, _imp->textRenderer);
         }
         glCheckErrorAssert();
     } // GLProtectAttrib a(GL_TRANSFORM_BIT);
@@ -1754,14 +1779,9 @@ ViewerGL::endTransferBufferFromRAMToGPU(int textureIndex,
                 TextureInfo& info = _imp->displayTextures[textureIndex];
                 for (std::size_t i = 0; i < info.lastRenderedTiles.size(); ++i) {
                     info.lastRenderedTiles[i].reset();
-                    info.lastRenderedDeepTiles[i].reset();
 #ifdef NATRON_HAVE_GPU
                     info.lastRenderedDeviceTiles[i].reset();
 #endif
-                }
-                if (info.memoryHeldByLastRenderedDeepImages > 0) {
-                    internalNode->unregisterPluginMemory(info.memoryHeldByLastRenderedDeepImages);
-                    info.memoryHeldByLastRenderedDeepImages = 0;
                 }
                 info.imageOnDemand = true;
                 info.onDemandLayer = internalNode->getActiveLayer();
@@ -1782,39 +1802,6 @@ ViewerGL::endTransferBufferFromRAMToGPU(int textureIndex,
     // reaches the cached line.
     _imp->viewerTab->refreshTimelineCacheLineIfStale();
 } // ViewerGL::endTransferBufferFromRAMToGPU
-
-void
-ViewerGL::setLastRenderedDeepImage(int textureIndex,
-                                   unsigned int mipmapLevel,
-                                   const DeepImagePtr& deepImage)
-{
-    // always running in the main thread
-    assert(qApp && qApp->thread() == QThread::currentThread());
-    assert(textureIndex == 0 || textureIndex == 1);
-
-    ViewerInstance* internalNode = getInternalNode();
-    QMutexLocker k(&_imp->lastRenderedImageMutex);
-    TextureInfo& info = _imp->displayTextures[textureIndex];
-    std::vector<DeepImagePtr>& tiles = info.lastRenderedDeepTiles;
-
-    if (info.memoryHeldByLastRenderedDeepImages > 0) {
-        internalNode->unregisterPluginMemory(info.memoryHeldByLastRenderedDeepImages);
-        info.memoryHeldByLastRenderedDeepImages = 0;
-    }
-
-    // getDeepSamplesAt() never reads another level than the one displayed, so a level left over
-    // from an earlier frame could only ever be read as that frame's samples by mistake.
-    for (std::size_t i = 0; i < tiles.size(); ++i) {
-        tiles[i].reset();
-    }
-    if (mipmapLevel < tiles.size()) {
-        tiles[mipmapLevel] = deepImage;
-        if (deepImage) {
-            info.memoryHeldByLastRenderedDeepImages = deepImage->getSizeInBytes();
-            internalNode->registerPluginMemory(info.memoryHeldByLastRenderedDeepImages);
-        }
-    }
-}
 
 NATRON_NAMESPACE_ANONYMOUS_ENTER
 
@@ -1954,18 +1941,14 @@ ViewerGL::handoffRung() const
     return _imp->handoff ? _imp->handoff->rung() : ViewerHandoffRung::Cpu;
 }
 
-ViewerHandoffResult
-ViewerGL::prepareHandoff(const ProjectColorManagement::DisplayProcessorPtr& processor,
-                         ViewerHandoffFormat format)
+ViewerHandoffPrepareFn
+ViewerGL::handoffPreparer()
 {
     if (!_imp->handoff) {
-        ViewerHandoffResult refused;
-        refused.reason = "rung cpu";
-
-        return refused;
+        return OpenGLViewerI::handoffPreparer();
     }
 
-    return _imp->handoff->prepare(processor, format);
+    return _imp->handoff->preparer();
 }
 
 void
@@ -1979,7 +1962,7 @@ ViewerGL::prepareHandoffAhead()
     }
     const ImageBitDepthEnum depth = getBitDepth();
 
-    // The format and processor ViewerInstance hands prepareHandoff() for its frames.
+    // The format and processor ViewerInstance hands handoffPreparer()'s function for its frames.
     const ViewerHandoffFormat processFormat = (depth == eImageBitDepthFloat) ? ViewerHandoffFormat::Rgba32F : ViewerHandoffFormat::Bgra8;
     std::string key;
     ViewerHandoffProcessorFn processor;
@@ -2188,9 +2171,6 @@ ViewerGL::clearLastRenderedImage()
         for (U32 j = 0; j < _imp->displayTextures[i].lastRenderedTiles.size(); ++j) {
             _imp->displayTextures[i].lastRenderedTiles[j].reset();
         }
-        for (U32 j = 0; j < _imp->displayTextures[i].lastRenderedDeepTiles.size(); ++j) {
-            _imp->displayTextures[i].lastRenderedDeepTiles[j].reset();
-        }
         {
             QMutexLocker k(&_imp->lastRenderedImageMutex);
             _imp->displayTextures[i].imageOnDemand = false;
@@ -2206,10 +2186,6 @@ ViewerGL::clearLastRenderedImage()
         if (_imp->displayTextures[i].memoryHeldByLastRenderedImages > 0) {
             internalNode->unregisterPluginMemory(_imp->displayTextures[i].memoryHeldByLastRenderedImages);
             _imp->displayTextures[i].memoryHeldByLastRenderedImages = 0;
-        }
-        if (_imp->displayTextures[i].memoryHeldByLastRenderedDeepImages > 0) {
-            internalNode->unregisterPluginMemory(_imp->displayTextures[i].memoryHeldByLastRenderedDeepImages);
-            _imp->displayTextures[i].memoryHeldByLastRenderedDeepImages = 0;
         }
     }
 }
@@ -2278,6 +2254,14 @@ ViewerGL::mousePressEvent(QMouseEvent* e)
     }
 
     _imp->viewerTab->onMousePressCalledInViewer();
+
+    if (isOverColorSpaceInset(e->position())) {
+        _imp->colorSpaceViewCapture = true;
+        _imp->colorSpaceView->mousePress(e);
+        e->accept();
+
+        return;
+    }
 
     _imp->hasMovedSincePress = false;
     _imp->pressureOnRelease = 1.;
@@ -2413,6 +2397,9 @@ ViewerGL::mousePressEvent(QMouseEvent* e)
             mustRedraw = true;
             overlaysCaught = true;
         }
+        // On the press only: a position pick may start a render, which a drag would repeat per move.
+        // A failed colour pick still places lastPickerPos, and a position picker reads its own input.
+        _imp->viewerTab->getGui()->setPositionPickersPosition(_imp->lastPickerPos.x(), _imp->lastPickerPos.y());
     }
 
     if (!overlaysCaught && isMouseShortcut(kShortcutGroupViewer, kShortcutIDMousePickAlternateColor, modifiers, button) && displayingImage()) {
@@ -2424,6 +2411,7 @@ ViewerGL::mousePressEvent(QMouseEvent* e)
             mustRedraw = true;
             overlaysCaught = true;
         }
+        _imp->viewerTab->getGui()->setPositionPickersPosition(_imp->lastPickerPos.x(), _imp->lastPickerPos.y());
     }
 
     const bool rectanglePickDefault = isMouseShortcut(kShortcutGroupViewer, kShortcutIDMouseRectanglePick, modifiers, button);
@@ -2570,6 +2558,18 @@ ViewerGL::mouseReleaseEvent(QMouseEvent* e)
         return;
     }
 
+    if (_imp->colorSpaceViewCapture) {
+        if (e->buttons() == Qt::NoButton) {
+            _imp->colorSpaceViewCapture = false;
+        }
+        if (_imp->colorSpaceView) {
+            _imp->colorSpaceView->mouseRelease(e);
+        }
+        e->accept();
+
+        return;
+    }
+
     _imp->pressureOnPress = 1;
     _imp->pointerTypeOnPress = ePenTypeLMB;
 
@@ -2660,6 +2660,12 @@ ViewerGL::mouseMoveEvent(QMouseEvent* e)
     if (RotoLatencyProbe* probe = RotoLatencyProbe::instance()) {
         probe->noteInputEvent();
     }
+    if (_imp->colorSpaceViewCapture && _imp->colorSpaceView) {
+        _imp->colorSpaceView->mouseMove(e);
+        e->accept();
+
+        return;
+    }
     if ( !penMotionInternal(e->position().x(), e->position().y(), /*pressure=*/ 1., currentTimeForEvent(e), e) ) {
         QOpenGLWidget::mouseMoveEvent(e);
     }
@@ -2670,6 +2676,12 @@ ViewerGL::tabletEvent(QTabletEvent* e)
 {
     if (RotoLatencyProbe* probe = RotoLatencyProbe::instance()) {
         probe->noteInputEvent();
+    }
+    if (_imp->colorSpaceViewCapture || isOverColorSpaceInset(e->position())) {
+        // Ignored, the event comes back as a mouse event, which the colour space view handles.
+        e->ignore();
+
+        return;
     }
     qreal pressure = e->pressure();
     if (pressure <= 0.) {
@@ -3097,6 +3109,11 @@ ViewerGL::penMotionInternal(int x,
 void
 ViewerGL::mouseDoubleClickEvent(QMouseEvent* e)
 {
+    if (isOverColorSpaceInset(e->position())) {
+        e->accept();
+
+        return;
+    }
     QPointF pos_opengl;
     {
         QMutexLocker l(&_imp->zoomCtxMutex);
@@ -3165,7 +3182,6 @@ ViewerGL::updateColorPicker(int textureIndex,
         if ( _imp->infoViewer[textureIndex]->colorVisible() ) {
             _imp->infoViewer[textureIndex]->hideColorInfo();
         }
-        _imp->infoViewer[textureIndex]->hideDeepInfo();
         if (textureIndex == 0) {
             setParametricParamsPickerColor(OfxRGBAColourD(), false, false);
         }
@@ -3257,7 +3273,6 @@ ViewerGL::updateColorPicker(int textureIndex,
             }
         }
     }
-    updateDeepProbe(textureIndex, imgPosCanonical.x(), imgPosCanonical.y(), picked);
 } // updateColorPicker
 
 void
@@ -3331,6 +3346,13 @@ ViewerGL::wheelEvent(QWheelEvent* e)
     if (!_imp->viewerTab) {
         return QOpenGLWidget::wheelEvent(e);
     }
+    if (isOverColorSpaceInset(e->position())) {
+        if (!_imp->colorSpaceView->wheel(e)) {
+            e->ignore();
+        }
+
+        return;
+    }
 
     // delta=120 is a standard wheel mouse click, but mice may be more accurate
     // - Apple Trackpad has an accuracy of delta=2
@@ -3385,44 +3407,73 @@ ViewerGL::wheelEvent(QWheelEvent* e)
     NodeGuiPtr nodeGui = std::dynamic_pointer_cast<NodeGui>(nodeGui_i);
     gui->selectNode(nodeGui);
 
-    double zoomFactor;
-    unsigned int oldMipmapLevel, newMipmapLevel;
-    double scaleFactor = std::pow( NATRON_WHEEL_ZOOM_PER_DELTA, e->angleDelta().y() );
+    double oldZoomFactor, zoomFactor;
     {
         QMutexLocker l(&_imp->zoomCtxMutex);
-        QPointF zoomCenter = _imp->zoomCtx.toZoomCoordinates( e->position().x(), e->position().y() );
-
+        oldZoomFactor = _imp->zoomCtx.factor();
+        // Fit, the menu or the +/- actions moved the zoom since the last wheel step.
+        if (std::fabs(oldZoomFactor - _imp->wheelZoomFactor) > 1e-9 * oldZoomFactor) {
+            _imp->wheelZoomRaw = oldZoomFactor;
+        }
+        const ViewerWheelZoom z = wheelZoomSnap(_imp->wheelZoomRaw, std::pow(NATRON_WHEEL_ZOOM_PER_DELTA, e->angleDelta().y()),
+                                                _imp->zoomCtx.minFactor(), _imp->zoomCtx.maxFactor());
+        _imp->wheelZoomRaw = z.raw;
+        if (z.factor != oldZoomFactor) {
+            const QPointF zoomCenter = _imp->zoomCtx.toZoomCoordinates(e->position().x(), e->position().y());
+            _imp->zoomCtx.zoom(zoomCenter.x(), zoomCenter.y(), z.factor / oldZoomFactor);
+            _imp->zoomOrPannedSinceLastFit = true;
+        }
         zoomFactor = _imp->zoomCtx.factor();
-        //oldMipmapLevel = std::log( zoomFactor >= 1 ? 1 : ipow( 2, -std::ceil(std::log(zoomFactor) / M_LN2) ) ) / M_LN2;
-        oldMipmapLevel = zoomFactor >= 1 ? 0 : -std::ceil(std::log(zoomFactor) / M_LN2);
+        _imp->wheelZoomFactor = zoomFactor;
+    }
+    if (zoomFactor != oldZoomFactor) {
+        onZoomStepped(oldZoomFactor, zoomFactor);
+    }
+}
 
-        _imp->zoomCtx.zoom(zoomCenter.x(), zoomCenter.y(), scaleFactor);
+void
+ViewerGL::stepZoomPresets(int steps,
+                          const QPointF& pivot)
+{
+    assert(qApp && qApp->thread() == QThread::currentThread());
+
+    double oldZoomFactor, zoomFactor;
+    {
+        QMutexLocker l(&_imp->zoomCtxMutex);
+        oldZoomFactor = _imp->zoomCtx.factor();
+        const double target = stepZoomPreset(oldZoomFactor, steps, _imp->zoomCtx.minFactor(), _imp->zoomCtx.maxFactor());
+        if (target == oldZoomFactor) {
+            return;
+        }
+        const QPointF zoomCenter = _imp->zoomCtx.toZoomCoordinates(pivot.x(), pivot.y());
+        _imp->zoomCtx.zoom(zoomCenter.x(), zoomCenter.y(), target / oldZoomFactor);
         zoomFactor = _imp->zoomCtx.factor();
+        _imp->zoomOrPannedSinceLastFit = true;
     }
-    //newMipmapLevel = std::log( zoomFactor >= 1 ? 1 : std::pow( 2, -std::ceil(std::log(zoomFactor) / M_LN2) ) ) / M_LN2;
-    newMipmapLevel = zoomFactor >= 1 ? 0 : -std::ceil(std::log(zoomFactor) / M_LN2);
-    _imp->zoomOrPannedSinceLastFit = true;
-    int zoomValue = (int)(100 * zoomFactor);
-    if (zoomValue == 0) {
-        zoomValue = 1; // sometimes, floor(100*0.01) makes 0
-    }
-    assert(zoomValue > 0);
-    Q_EMIT zoomChanged(zoomValue);
+    onZoomStepped(oldZoomFactor, zoomFactor);
+}
 
-    if ( _imp->viewerTab->isViewersSynchroEnabled() ) {
+void
+ViewerGL::onZoomStepped(double oldZoomFactor,
+                        double zoomFactor)
+{
+    const unsigned int oldMipmapLevel = oldZoomFactor >= 1 ? 0 : -std::ceil(std::log(oldZoomFactor) / M_LN2);
+    const unsigned int newMipmapLevel = zoomFactor >= 1 ? 0 : -std::ceil(std::log(zoomFactor) / M_LN2);
+    Q_EMIT zoomChanged(std::max(1, (int)std::lround(100 * zoomFactor)));
+
+    if (_imp->viewerTab && _imp->viewerTab->isViewersSynchroEnabled()) {
         _imp->viewerTab->synchronizeOtherViewersProjection();
     }
 
     checkIfViewPortRoIValidOrRender();
 
-
     ///Clear green cached line so the user doesn't expect to see things in the cache
     ///since we're changing the zoom factor
-    if (oldMipmapLevel != newMipmapLevel) {
+    if (_imp->viewerTab && oldMipmapLevel != newMipmapLevel) {
         _imp->viewerTab->clearTimelineCacheLine();
     }
     update();
-} // ViewerGL::wheelEvent
+}
 
 void
 ViewerGL::zoomSlot(double v)
@@ -3735,24 +3786,26 @@ ViewerGL::enterEvent(QEnterEvent* e)
 bool
 ViewerGL::event(QEvent* e)
 {
+    // Test the event type before touching _imp: the Implementation constructor parents its
+    // context menu to this widget, so a ChildAdded event arrives while _imp is still unset.
+    const QEvent::Type type = e->type();
+    // Space reaches the inset only while the pointer is over it or a drag in it runs, so that it
+    // keeps its viewer binding elsewhere; a release always does, to end a hold begun there.
+    const bool colorSpaceKeyDown = (type == QEvent::ShortcutOverride) || (type == QEvent::KeyPress);
+    const bool colorSpaceViewEvent = (type == QEvent::KeyRelease) || (type == QEvent::FocusOut) || (colorSpaceKeyDown && _imp && isColorSpaceInsetUnderPointer());
+    if (colorSpaceViewEvent && _imp && _imp->colorSpaceView && _imp->colorSpaceView->event(e)) {
+        return true;
+    }
     if ((e->type() == QEvent::ShortcutOverride) && _imp->viewerTab && _imp->viewerTab->claimShortcutOverride(static_cast<QKeyEvent*>(e))) {
         return true;
     }
-    if (e->type() == QEvent::ToolTip) {
-        // The deep sample list lives in the info bar label's tooltip, which can never be
-        // hovered while probing: pop the same list up over the pixel being probed instead.
-        for (int i = 0; i < 2; ++i) {
-            const QString samples = _imp->infoViewer[i]->getDeepSamplesToolTip();
-            if (!samples.isEmpty()) {
-                QToolTip::showText(static_cast<QHelpEvent*>(e)->globalPos(), samples, this);
-                e->accept();
-
-                return true;
-            }
-        }
+    const bool handled = QOpenGLWidget::event(e);
+    // Hiding the viewer's tab hides this widget too; the colour space view stops fetching for it.
+    if (((type == QEvent::Show) || (type == QEvent::Hide)) && _imp && _imp->colorSpaceView) {
+        _imp->colorSpaceView->onWidgetVisibilityChanged();
     }
 
-    return QOpenGLWidget::event(e);
+    return handled;
 }
 
 void
@@ -4058,6 +4111,101 @@ ViewerGL::setProjection(double zoomLeft,
     QMutexLocker l(&_imp->zoomCtxMutex);
     _imp->zoomCtx.setZoom(zoomLeft, zoomBottom, zoomFactor, zoomAspectRatio);
     Q_EMIT zoomChanged(100 * zoomFactor);
+}
+
+void
+ViewerGL::refreshColorSpaceInset()
+{
+    // always running in the main thread
+    assert(qApp && qApp->thread() == QThread::currentThread());
+    NodePtr shown;
+    ColorWarp* colorWarp = nullptr;
+    Gui* gui = _imp->viewerTab ? _imp->viewerTab->getGui() : nullptr;
+    if (gui && _imp->overlay && !_imp->viewerTab->isShowingScene()) {
+        NodesList nodes;
+        gui->getNodesEntitledForOverlays(nodes);
+        for (const NodePtr& node : nodes) {
+            ColorWarp* cw = (node && node->isActivated()) ? dynamic_cast<ColorWarp*>(node->getEffectInstance().get()) : nullptr;
+            if (cw && cw->isShowing3DView()) {
+                shown = node;
+                colorWarp = cw;
+                break;
+            }
+        }
+    }
+    if (!shown) {
+        _imp->colorSpaceViewActive = false;
+        _imp->colorSpaceViewCapture = false;
+        if (_imp->colorSpaceView) {
+            _imp->colorSpaceView->setActive(false);
+        }
+
+        return;
+    }
+    if (!_imp->colorSpaceView) {
+        _imp->colorSpaceView.reset(new ColorSpaceView(this, [this]() -> ColorSpaceView::DisplayConverter {
+            const ProjectColorManagement::DisplayProcessorPtr processor = _imp->getDisplayProcessor();
+            if (!processor || !processor->cpu) {
+                return ColorSpaceView::DisplayConverter();
+            }
+
+            return [processor](float* rgba, int count) {
+                processor->applyForEightBitOutput(rgba, count);
+            }; }, [this]() { return getCurrentView(); }));
+    }
+    _imp->colorSpaceView->setViewportRect(colorSpaceInsetRect(width(), height(), colorWarp->get3DViewCorner()));
+    _imp->colorSpaceView->setNode(shown);
+    _imp->colorSpaceView->setShowOutput(colorWarp->is3DViewShowingOutput());
+    _imp->colorSpaceView->setActive(true);
+    _imp->colorSpaceViewActive = true;
+}
+
+bool
+ViewerGL::isOverColorSpaceInset(const QPointF& widgetPos) const
+{
+    return _imp->colorSpaceViewActive && _imp->colorSpaceView && _imp->colorSpaceView->contains(widgetPos);
+}
+
+bool
+ViewerGL::isColorSpaceInsetUnderPointer() const
+{
+    return _imp->colorSpaceViewCapture || isOverColorSpaceInset(mapFromGlobal(QCursor::pos()));
+}
+
+bool
+ViewerGL::frameColorSpaceViewUnderPointer()
+{
+    if (!isOverColorSpaceInset(mapFromGlobal(QCursor::pos()))) {
+        return false;
+    }
+    _imp->colorSpaceView->frameAll();
+    update();
+
+    return true;
+}
+
+QVariantMap
+ViewerGL::colorSpaceViewState() const
+{
+    return (_imp->colorSpaceViewActive && _imp->colorSpaceView) ? _imp->colorSpaceView->state() : QVariantMap();
+}
+
+QVariantMap
+ViewerGL::colorSpaceViewProbe(double r,
+                              double g,
+                              double b) const
+{
+    return (_imp->colorSpaceViewActive && _imp->colorSpaceView) ? _imp->colorSpaceView->probe(r, g, b) : QVariantMap();
+}
+
+QVariantList
+ViewerGL::viewProjection() const
+{
+    double left, bottom, factor, aspect;
+
+    getProjection(&left, &bottom, &factor, &aspect);
+
+    return QVariantList { left, bottom, factor, aspect };
 }
 
 RectD
@@ -4425,7 +4573,6 @@ ViewerGL::pickColorInternal(double x,
             _imp->infoViewer[i]->setColorValid(false);
             setParametricParamsPickerColor(OfxRGBAColourD(), false, false);
         }
-        updateDeepProbe(i, imgPos.x(), imgPos.y(), picked);
     }
 
     return ret;
@@ -4497,7 +4644,6 @@ ViewerGL::updateInfoWidgetColorPickerInternal(const QPointF& imgPos,
                  if ( _imp->infoViewer[texIndex]->colorVisible() && _imp->pickerState == ePickerStateInactive) {
                      _imp->infoViewer[texIndex]->hideColorInfo();
                  }
-                 _imp->infoViewer[texIndex]->hideDeepInfo();
                  for (std::list<Histogram*>::const_iterator it = histograms.begin(); it != histograms.end(); ++it) {
                      if ( (*it)->getViewerTextureInputDisplayed() == texIndex ) {
                          (*it)->hideViewerCursor();
@@ -4528,7 +4674,6 @@ ViewerGL::updateInfoWidgetColorPickerInternal(const QPointF& imgPos,
         if ( _imp->infoViewer[texIndex]->colorVisible() && _imp->pickerState == ePickerStateInactive) {
             _imp->infoViewer[texIndex]->hideColorInfo();
         }
-        _imp->infoViewer[texIndex]->hideDeepInfo();
         for (std::list<Histogram*>::const_iterator it = histograms.begin(); it != histograms.end(); ++it) {
             if ( (*it)->getViewerTextureInputDisplayed() == texIndex ) {
                 (*it)->hideViewerCursor();
@@ -4598,7 +4743,6 @@ ViewerGL::updateRectangleColorPickerInternal(bool pickOutput)
             _imp->infoViewer[i]->setColorValid(false);
             setParametricParamsPickerColor(OfxRGBAColourD(), false, false);
         }
-        _imp->infoViewer[i]->hideDeepInfo();
     }
 }
 
@@ -4803,9 +4947,6 @@ ViewerGL::clearLastRenderedTexture()
             for (U32 j = 0; j < _imp->displayTextures[i].lastRenderedTiles.size(); ++j) {
                 _imp->displayTextures[i].lastRenderedTiles[j].reset();
             }
-            for (U32 j = 0; j < _imp->displayTextures[i].lastRenderedDeepTiles.size(); ++j) {
-                _imp->displayTextures[i].lastRenderedDeepTiles[j].reset();
-            }
             _imp->displayTextures[i].imageOnDemand = false;
 #ifdef NATRON_HAVE_GPU
             for (U32 j = 0; j < _imp->displayTextures[i].lastRenderedDeviceTiles.size(); ++j) {
@@ -4813,7 +4954,6 @@ ViewerGL::clearLastRenderedTexture()
             }
 #endif
             toUnRegister += _imp->displayTextures[i].memoryHeldByLastRenderedImages;
-            toUnRegister += _imp->displayTextures[i].memoryHeldByLastRenderedDeepImages;
         }
         if (toUnRegister > 0) {
             getInternalNode()->unregisterPluginMemory(toUnRegister);
@@ -5074,81 +5214,6 @@ ViewerGL::getColorAt(double x,
 
     return gotval;
 } // getColorAt
-
-bool
-ViewerGL::isLastRenderedImageDeep(int textureIndex) const
-{
-    // always running in the main thread
-    assert(qApp && qApp->thread() == QThread::currentThread());
-    assert(textureIndex == 0 || textureIndex == 1);
-
-    QMutexLocker l(&_imp->lastRenderedImageMutex);
-    const std::vector<DeepImagePtr>& tiles = _imp->displayTextures[textureIndex].lastRenderedDeepTiles;
-    for (std::size_t i = 0; i < tiles.size(); ++i) {
-        if (tiles[i]) {
-            return true;
-        }
-    }
-
-    return false;
-}
-
-bool
-ViewerGL::getDeepSamplesAt(double x,
-                           double y, // x and y in canonical coordinates
-                           int textureIndex,
-                           std::vector<std::string>* channelNames,
-                           std::vector<DeepSample>* samples) const
-{
-    // always running in the main thread
-    assert(qApp && qApp->thread() == QThread::currentThread());
-    assert(channelNames && samples);
-    assert(textureIndex == 0 || textureIndex == 1);
-
-    if (!getInternalNode()->getNode()->isActivated()) {
-        return false;
-    }
-
-    const unsigned int mipmapLevel = (unsigned int)getMipmapLevelCombinedToZoomFactor();
-    DeepImagePtr deepImage;
-    {
-        QMutexLocker l(&_imp->lastRenderedImageMutex);
-        const std::vector<DeepImagePtr>& tiles = _imp->displayTextures[textureIndex].lastRenderedDeepTiles;
-        if (mipmapLevel < tiles.size()) {
-            deepImage = tiles[mipmapLevel];
-        }
-    }
-    if (!deepImage) {
-        return false;
-    }
-
-    const double par = _imp->displayTextures[textureIndex].pixelAspectRatio;
-    const double scale = 1. / (1 << deepImage->getRenderScale().toMipmapLevel());
-    const int xPixel = std::floor(x * scale / par);
-    const int yPixel = std::floor(y * scale);
-
-    return DeepFlatten::getSamplesAtPixel(*deepImage, xPixel, yPixel, channelNames, samples);
-} // getDeepSamplesAt
-
-void
-ViewerGL::updateDeepProbe(int textureIndex,
-                          double x,
-                          double y,
-                          bool picked)
-{
-    if (!isLastRenderedImageDeep(textureIndex)) {
-        _imp->infoViewer[textureIndex]->hideDeepInfo();
-
-        return;
-    }
-    std::vector<std::string> channelNames;
-    std::vector<DeepSample> samples;
-    if (picked && getDeepSamplesAt(x, y, textureIndex, &channelNames, &samples)) {
-        _imp->infoViewer[textureIndex]->setDeepSamples(channelNames, samples);
-    } else {
-        _imp->infoViewer[textureIndex]->setDeepSamplesUnavailable();
-    }
-}
 
 bool
 ViewerGL::getColorAtRect(const RectD& rect, // rectangle in canonical coordinates

@@ -133,7 +133,7 @@ public:
                        "Append adds the transform after each prim's existing ops, in its local space; Replace discards "
                        "the existing ops and the parent transform. The transform turns and scales about a pivot. "
                        "While its settings panel is open, the Viewer's 3D view shows move, rotate and scale handles.",
-        .grouping = PLUGIN_GROUP_3D_USD,
+        .grouping = PLUGIN_GROUP_USD_EDIT,
         .majorVersion = 1,
         .minorVersion = 0,
         .icon = NATRON_IMAGES_PATH "NativeNodes/USDEditTransform.png",
@@ -214,6 +214,7 @@ public:
 
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual void quitBackgroundWork(bool blocking) OVERRIDE FINAL;
     virtual void initializeKnobs() OVERRIDE FINAL;
     virtual void onScriptNameChanged(const std::string& fullyQualifiedName) OVERRIDE FINAL;
     virtual bool knobChanged(KnobI* k,
@@ -222,6 +223,12 @@ private:
                              double time,
                              bool originatedFromMainThread) OVERRIDE FINAL;
     virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE FINAL;
+    // Its layer holds xform ops on prims that already exist and nothing else.
+    virtual bool mayAuthorRenderSettingsScope() const OVERRIDE FINAL
+    {
+        return false;
+    }
+
     virtual StatusEnum renderScene(const SceneRenderActionArgs& args,
                                    ScenePayload* outputScene,
                                    std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;

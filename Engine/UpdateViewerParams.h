@@ -100,7 +100,6 @@ public:
         , tileSize(0)
         , nbCachedTile(0)
         , colorImage()
-        , deepImage()
 #ifdef NATRON_HAVE_GPU
         , deviceColor()
         , deviceProcess()
@@ -114,6 +113,7 @@ public:
         , abortInfo()
         , isSequential(false)
         , isPartialRect(false)
+        , refining(false)
         , isViewerPaused(false)
         , recenterViewport(false)
         , viewportCenter()
@@ -159,9 +159,6 @@ public:
     // The image which was used to make the texture
     ImagePtr colorImage;
 
-    // The deep image colorImage was flattened from; NULL unless the input is a deep stream
-    DeepImagePtr deepImage;
-
 #ifdef NATRON_HAVE_GPU
     // The colour plane in device memory, for the viewer process to run on the GPU; the tiles then hold no RAM buffer
     // and colorImage is null.
@@ -200,6 +197,9 @@ public:
 
     // Is this a marker overlay used when tracking ?
     bool isPartialRect;
+
+    // The frame is a pass of a render still refining: shown, never cached, and asked for again once shown.
+    bool refining;
 
     // Is the viewer paused ?
     bool isViewerPaused;

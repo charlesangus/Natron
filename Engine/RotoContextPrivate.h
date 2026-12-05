@@ -372,6 +372,8 @@ enum RotoPaintItemLifeTimeTypeEnum
 
 NATRON_NAMESPACE_ENTER
 
+class RenderCancellation;
+
 struct RotoFeatherVertex
 {
     double x,y;
@@ -724,13 +726,131 @@ struct RotoItemPrivate
 
 typedef std::list<RotoItemPtr> RotoItems;
 
+// The transform knob set shapes and layers share, so the node's proxies reach both by name.
+struct RotoTransformKnobs {
+    Q_DECLARE_TR_FUNCTIONS(RotoDrawableItem)
+
+public:
+    KnobDoublePtr translate;
+    KnobDoublePtr rotate;
+    KnobDoublePtr scale;
+    KnobBoolPtr scaleUniform;
+    KnobDoublePtr skewX;
+    KnobDoublePtr skewY;
+    KnobChoicePtr skewOrder;
+    KnobDoublePtr center;
+    KnobDoublePtr extraMatrix;
+
+    void create(std::list<KnobIPtr>* knobs)
+    {
+        translate = std::make_shared<KnobDouble>((KnobHolder*)NULL, tr(kRotoDrawableItemTranslateParamLabel), 2, true);
+        translate->setName(kRotoDrawableItemTranslateParam);
+        translate->setHintToolTip(tr(kRotoDrawableItemTranslateParamHint));
+        translate->populate();
+        knobs->push_back(translate);
+
+        rotate = std::make_shared<KnobDouble>((KnobHolder*)NULL, tr(kRotoDrawableItemRotateParamLabel), 1, true);
+        rotate->setName(kRotoDrawableItemRotateParam);
+        rotate->setHintToolTip(tr(kRotoDrawableItemRotateParamHint));
+        rotate->populate();
+        knobs->push_back(rotate);
+
+        scale = std::make_shared<KnobDouble>((KnobHolder*)NULL, tr(kRotoDrawableItemScaleParamLabel), 2, true);
+        scale->setName(kRotoDrawableItemScaleParam);
+        scale->setHintToolTip(tr(kRotoDrawableItemScaleParamHint));
+        scale->populate();
+        scale->setDefaultValue(1, 0);
+        scale->setDefaultValue(1, 1);
+        knobs->push_back(scale);
+
+        scaleUniform = std::make_shared<KnobBool>((KnobHolder*)NULL, tr(kRotoDrawableItemScaleUniformParamLabel), 1, true);
+        scaleUniform->setName(kRotoDrawableItemScaleUniformParam);
+        scaleUniform->setHintToolTip(tr(kRotoDrawableItemScaleUniformParamHint));
+        scaleUniform->populate();
+        scaleUniform->setDefaultValue(true);
+        knobs->push_back(scaleUniform);
+
+        skewX = std::make_shared<KnobDouble>((KnobHolder*)NULL, tr(kRotoDrawableItemSkewXParamLabel), 1, true);
+        skewX->setName(kRotoDrawableItemSkewXParam);
+        skewX->setHintToolTip(tr(kRotoDrawableItemSkewXParamHint));
+        skewX->populate();
+        knobs->push_back(skewX);
+
+        skewY = std::make_shared<KnobDouble>((KnobHolder*)NULL, tr(kRotoDrawableItemSkewYParamLabel), 1, true);
+        skewY->setName(kRotoDrawableItemSkewYParam);
+        skewY->setHintToolTip(tr(kRotoDrawableItemSkewYParamHint));
+        skewY->populate();
+        knobs->push_back(skewY);
+
+        skewOrder = std::make_shared<KnobChoice>((KnobHolder*)NULL, tr(kRotoDrawableItemSkewOrderParamLabel), 1, true);
+        skewOrder->setName(kRotoDrawableItemSkewOrderParam);
+        skewOrder->setHintToolTip(tr(kRotoDrawableItemSkewOrderParamHint));
+        skewOrder->populate();
+        knobs->push_back(skewOrder);
+        {
+            std::vector<ChoiceOption> choices;
+            choices.push_back(ChoiceOption("XY"));
+            choices.push_back(ChoiceOption("YX"));
+            skewOrder->populateChoices(choices);
+        }
+
+        center = std::make_shared<KnobDouble>((KnobHolder*)NULL, tr(kRotoDrawableItemCenterParamLabel), 2, true);
+        center->setName(kRotoDrawableItemCenterParam);
+        center->setHintToolTip(tr(kRotoDrawableItemCenterParamHint));
+        center->populate();
+        knobs->push_back(center);
+
+        extraMatrix = std::make_shared<KnobDouble>((KnobHolder*)NULL, tr(kRotoDrawableItemExtraMatrixParamLabel), 9, true);
+        extraMatrix->setName(kRotoDrawableItemExtraMatrixParam);
+        extraMatrix->setHintToolTip(tr(kRotoDrawableItemExtraMatrixParamHint));
+        extraMatrix->populate();
+        extraMatrix->setDefaultValue(1, 0);
+        extraMatrix->setDefaultValue(1, 4);
+        extraMatrix->setDefaultValue(1, 8);
+        knobs->push_back(extraMatrix);
+    }
+
+    void getMatrixAtTime(double time,
+                         Transform::Matrix3x3* matrix) const
+    {
+        double tx = translate->getValueAtTime(time, 0);
+        double ty = translate->getValueAtTime(time, 1);
+        double sx = scale->getValueAtTime(time, 0);
+        double sy = scaleUniform->getValueAtTime(time) ? sx : scale->getValueAtTime(time, 1);
+        double skx = skewX->getValueAtTime(time, 0);
+        double sky = skewY->getValueAtTime(time, 0);
+        double rot = Transform::toRadians(rotate->getValueAtTime(time, 0));
+        double centerX = center->getValueAtTime(time, 0);
+        double centerY = center->getValueAtTime(time, 1);
+        bool skewOrderYX = skewOrder->getValueAtTime(time) == 1;
+        *matrix = Transform::matTransformCanonical(tx, ty, sx, sy, skx, sky, skewOrderYX, rot, centerX, centerY);
+
+        Transform::Matrix3x3 extraMat;
+        extraMat.a = extraMatrix->getValueAtTime(time, 0);
+        extraMat.b = extraMatrix->getValueAtTime(time, 1);
+        extraMat.c = extraMatrix->getValueAtTime(time, 2);
+        extraMat.d = extraMatrix->getValueAtTime(time, 3);
+        extraMat.e = extraMatrix->getValueAtTime(time, 4);
+        extraMat.f = extraMatrix->getValueAtTime(time, 5);
+        extraMat.g = extraMatrix->getValueAtTime(time, 6);
+        extraMat.h = extraMatrix->getValueAtTime(time, 7);
+        extraMat.i = extraMatrix->getValueAtTime(time, 8);
+        *matrix = Transform::matMul(*matrix, extraMat);
+    }
+};
+
 struct RotoLayerPrivate
 {
     RotoItems items;
+    RotoTransformKnobs transform;
+    std::list<KnobIPtr> knobs;
 
     RotoLayerPrivate()
         : items()
+        , transform()
+        , knobs()
     {
+        transform.create(&knobs);
     }
 };
 
@@ -934,9 +1054,6 @@ public:
 #endif
     std::list<KnobIPtr> knobs; //< list for easy access to all knobs
 
-    //Used to prevent 2 threads from writing the same image in the rotocontext
-    mutable QReadWriteLock cacheAccessMutex;
-
     // The knob part of the item's content hash, one entry per knob in list order, memoized against
     // knobsGeneration, which every content change of the knobs moves. A knob reading another knob
     // through a master link or an expression changes with it, so it is kept live and rehashed on
@@ -951,6 +1068,11 @@ public:
     mutable std::vector<KnobHashEntry> knobsHashEntries;
     mutable U64 knobsHashGeneration = 0;
     mutable bool knobsHashValid = false;
+
+    // isMaskFrameInvariant()'s answer for the content hash it was computed under, 0 for none.
+    mutable QMutex frameInvarianceMutex;
+    mutable U64 frameInvarianceHash = 0;
+    mutable bool frameInvariant = false;
 
     void observeKnob(const KnobIPtr& knob)
     {
@@ -1008,7 +1130,6 @@ public:
         , timeOffset()
         , timeOffsetMode()
         , knobs()
-        , cacheAccessMutex()
     {
         opacity = std::make_shared<KnobDouble>((KnobHolder*)NULL, tr(kRotoOpacityParamLabel), 1, true);
         opacity->setHintToolTip( tr(kRotoOpacityHint) );
@@ -1102,72 +1223,19 @@ public:
         compOperator->populate();
         knobs.push_back(compOperator);
 
-
-        translate = std::make_shared<KnobDouble>((KnobHolder*)NULL, tr(kRotoDrawableItemTranslateParamLabel), 2, true);
-        translate->setName(kRotoDrawableItemTranslateParam);
-        translate->setHintToolTip( tr(kRotoDrawableItemTranslateParamHint) );
-        translate->populate();
-        knobs.push_back(translate);
-
-        rotate = std::make_shared<KnobDouble>((KnobHolder*)NULL, tr(kRotoDrawableItemRotateParamLabel), 1, true);
-        rotate->setName(kRotoDrawableItemRotateParam);
-        rotate->setHintToolTip( tr(kRotoDrawableItemRotateParamHint) );
-        rotate->populate();
-        knobs.push_back(rotate);
-
-        scale = std::make_shared<KnobDouble>((KnobHolder*)NULL, tr(kRotoDrawableItemScaleParamLabel), 2, true);
-        scale->setName(kRotoDrawableItemScaleParam);
-        scale->setHintToolTip( tr(kRotoDrawableItemScaleParamHint) );
-        scale->populate();
-        scale->setDefaultValue(1, 0);
-        scale->setDefaultValue(1, 1);
-        knobs.push_back(scale);
-
-        scaleUniform = std::make_shared<KnobBool>((KnobHolder*)NULL, tr(kRotoDrawableItemScaleUniformParamLabel), 1, true);
-        scaleUniform->setName(kRotoDrawableItemScaleUniformParam);
-        scaleUniform->setHintToolTip( tr(kRotoDrawableItemScaleUniformParamHint) );
-        scaleUniform->populate();
-        scaleUniform->setDefaultValue(true);
-        knobs.push_back(scaleUniform);
-
-        skewX = std::make_shared<KnobDouble>((KnobHolder*)NULL, tr(kRotoDrawableItemSkewXParamLabel), 1, true);
-        skewX->setName(kRotoDrawableItemSkewXParam);
-        skewX->setHintToolTip( tr(kRotoDrawableItemSkewXParamHint) );
-        skewX->populate();
-        knobs.push_back(skewX);
-
-        skewY = std::make_shared<KnobDouble>((KnobHolder*)NULL, tr(kRotoDrawableItemSkewYParamLabel), 1, true);
-        skewY->setName(kRotoDrawableItemSkewYParam);
-        skewY->setHintToolTip( tr(kRotoDrawableItemSkewYParamHint) );
-        skewY->populate();
-        knobs.push_back(skewY);
-
-        skewOrder = std::make_shared<KnobChoice>((KnobHolder*)NULL, tr(kRotoDrawableItemSkewOrderParamLabel), 1, true);
-        skewOrder->setName(kRotoDrawableItemSkewOrderParam);
-        skewOrder->setHintToolTip( tr(kRotoDrawableItemSkewOrderParamHint) );
-        skewOrder->populate();
-        knobs.push_back(skewOrder);
         {
-            std::vector<ChoiceOption> choices;
-            choices.push_back(ChoiceOption("XY"));
-            choices.push_back(ChoiceOption("YX"));
-            skewOrder->populateChoices(choices);
+            RotoTransformKnobs transform;
+            transform.create(&knobs);
+            translate = transform.translate;
+            rotate = transform.rotate;
+            scale = transform.scale;
+            scaleUniform = transform.scaleUniform;
+            skewX = transform.skewX;
+            skewY = transform.skewY;
+            skewOrder = transform.skewOrder;
+            center = transform.center;
+            extraMatrix = transform.extraMatrix;
         }
-
-        center = std::make_shared<KnobDouble>((KnobHolder*)NULL, tr(kRotoDrawableItemCenterParamLabel), 2, true);
-        center->setName(kRotoDrawableItemCenterParam);
-        center->setHintToolTip( tr(kRotoDrawableItemCenterParamHint) );
-        center->populate();
-        knobs.push_back(center);
-
-        extraMatrix = std::make_shared<KnobDouble>((KnobHolder*)NULL, tr(kRotoDrawableItemExtraMatrixParamLabel), 9, true);
-        extraMatrix->setName(kRotoDrawableItemExtraMatrixParam);
-        extraMatrix->setHintToolTip( tr(kRotoDrawableItemExtraMatrixParamHint) );
-        extraMatrix->populate();
-        extraMatrix->setDefaultValue(1, 0);
-        extraMatrix->setDefaultValue(1, 4);
-        extraMatrix->setDefaultValue(1, 8);
-        knobs.push_back(extraMatrix);
 
         brushSize = std::make_shared<KnobDouble>((KnobHolder*)NULL, tr(kRotoBrushSizeParamLabel), 1, true);
         brushSize->setName(kRotoBrushSizeParam);
@@ -1591,6 +1659,9 @@ public:
     std::list<RotoItemPtr> selectedThroughLayer;
     // The selected item the node's item knobs show.
     RotoDrawableItemWPtr mirroredItem;
+    // The selected layer the node's transform knobs show and edit instead, when it is the one
+    // transform tied to them and the layers own transforms.
+    RotoLayerWPtr mirroredLayer;
     // Above zero while the node's item knobs are made to show an item or an edit on them is
     // replayed on the selected items, so that neither echoes back.
     int proxySyncDepth = 0;
@@ -1783,7 +1854,7 @@ public:
      * @brief Creates the Stroke, Clone and Transform pages of a paint context, after the knobs
      * of the constructor. Their order in the node is the one projects are saved in.
      **/
-    void createPaintKnobs()
+    void createPaintKnobs(const std::function<bool(double, Transform::Matrix3x3*)>& transformFrame)
     {
         EffectInstancePtr effect = node.lock()->getEffectInstance();
 
@@ -2137,7 +2208,7 @@ public:
 
         node.lock()->addTransformInteract(translateKnob.lock(), scaleKnob.lock(), scaleUniformKnob.lock(), rotateKnob.lock(),
                                           skewXKnob.lock(), skewYKnob.lock(), skewOrderKnob.lock(), centerKnob.lock(),
-                                          KnobBoolPtr() /*invert*/);
+                                          KnobBoolPtr() /*invert*/, transformFrame);
 
 #ifdef NATRON_ROTO_ENABLE_MOTION_BLUR
         KnobPagePtr mbPage = AppManager::createKnob<KnobPage>(effect.get(), tr("Motion Blur"), 1, true);
@@ -2481,6 +2552,62 @@ public:
                                double opacity,
                                double time,
                                unsigned int mipmapLevel);
+
+    struct StrokeDab {
+        Point center;
+        double pressure;
+        double internalRadius;
+        double externalRadius;
+        int stops;
+    };
+
+    /**
+     * @brief A stroke's dabs in drawing order, in the pixel coordinates of its mip level. Each dab
+     * names its radial opacity stops in stopLists, which dabs drawn with equal stops share; an
+     * empty list draws the dab flat at the stroke's opacity.
+     **/
+    struct StrokeDabs {
+        std::vector<StrokeDab> dabs;
+        std::vector<std::vector<std::pair<double, double>>> stopLists;
+    };
+
+    /**
+     * @brief The dabs renderStroke() draws for strokes, read from the item's knobs at time on the
+     * calling thread, appended to dabs. Returns the distance left to the next dab, as
+     * renderStroke() does.
+     **/
+    static double evaluateStrokeDabs(const std::list<std::list<std::pair<Point, double>>>& strokes,
+                                     double distToNext,
+                                     const RotoDrawableItem* stroke,
+                                     double opacity,
+                                     double time,
+                                     unsigned int mipmapLevel,
+                                     StrokeDabs* dabs);
+
+    typedef std::function<void(const RectI& band, cairo_surface_t* surface)> StrokeBandSink;
+
+    /**
+     * @brief Draws dabs over roi, the way renderStroke() draws them on one cairo surface of format
+     * covering roi, in nBands bands of rows run in parallel, each on its own surface holding only
+     * its rows, so the result does not depend on nBands. Once every band is drawn, hands them to
+     * sink on the calling thread in increasing rows: surface is band.width() x band.height(),
+     * row 0 at band.y1. Returns false, without calling sink, when cancel reports an abort or a
+     * surface could not be had. Must be called on the thread that built cancel.
+     **/
+    static bool renderStrokeDabsInBands(const StrokeDabs& dabs,
+                                        const RectI& roi,
+                                        cairo_format_t format,
+                                        bool doBuildUp,
+                                        double opacity,
+                                        int nBands,
+                                        RenderCancellation& cancel,
+                                        const StrokeBandSink& sink);
+
+    /**
+     * @brief The bands renderStrokeDabsInBands() splits roi into, from the threads this render
+     * may use, with a floor on the rows per band so small masks stay on one thread.
+     **/
+    static int strokeBandCount(const RectI& roi);
     typedef std::function<void(const RectI& tile, const float* alpha)> AlphaTileSink;
 
     /**

@@ -131,9 +131,10 @@ private:
                        "alpha is part of every sample: removing rgba or rgb drops R, G and B, removing alpha "
                        "changes nothing, and A is always kept. Z and ZBack are always kept. A layer the input "
                        "does not have is ignored.",
-        .grouping = PLUGIN_GROUP_DEEP,
+        .grouping = PLUGIN_GROUP_DEEP_CHANNEL,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-remove-layers.svg",
         .outputKind = eDataKindDeep,
         .inputs = kDeepRemoveLayersInputs,
     };

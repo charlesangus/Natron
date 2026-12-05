@@ -67,7 +67,7 @@ public:
         .id = PLUGINID_NATRON_USDSETATTRIBUTE,
         .label = "USDSetAttribute",
         .description = "Set an attribute of any name and type, or a constant primvar, on the prims a pattern matches.",
-        .grouping = PLUGIN_GROUP_3D_USD,
+        .grouping = PLUGIN_GROUP_USD_EDIT,
         .majorVersion = 1,
         .minorVersion = 0,
         .icon = NATRON_IMAGES_PATH "NativeNodes/USDSetAttribute.png",
@@ -98,6 +98,7 @@ private:
                              bool originatedFromMainThread) OVERRIDE FINAL;
     virtual void onKnobsAboutToBeLoaded(const Serialization::NodeSerializationPtr& serialization) OVERRIDE FINAL;
     virtual void onKnobsLoaded() OVERRIDE FINAL;
+    virtual void onInputChanged(int inputNo) OVERRIDE FINAL;
     virtual StatusEnum renderScene(const SceneRenderActionArgs& args,
                                    ScenePayload* outputScene,
                                    std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -106,6 +107,9 @@ private:
 
     // Replaces the Value knob with one for the selected type, when it is not the one built.
     void rebuildValueKnob();
+
+    // Looks the attribute up on the input's stage on a worker; a found, supported type becomes the Value Type.
+    void startTypeLookup();
 
     PrimSelector _primPattern;
     KnobStringWPtr _attributeName;
@@ -118,6 +122,8 @@ private:
     std::string _builtType;
     KnobIPtr _value;
     std::atomic<bool> _guiRefreshPending;
+    // Drops the result of a lookup an edit has since superseded.
+    std::atomic<int> _lookupGeneration;
 };
 
 NATRON_NAMESPACE_EXIT

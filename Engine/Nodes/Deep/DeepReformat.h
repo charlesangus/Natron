@@ -100,9 +100,10 @@ private:
                        "and with no filtering: every sample is copied across exactly as it came "
                        "in. Centre puts the input's format in the middle of the new one; with it "
                        "off the input stays at the origin and only the format changes.",
-        .grouping = PLUGIN_GROUP_DEEP,
+        .grouping = PLUGIN_GROUP_DEEP_TRANSFORM,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-reformat.svg",
         .outputKind = eDataKindDeep,
         .inputs = kDeepReformatInputs,
     };

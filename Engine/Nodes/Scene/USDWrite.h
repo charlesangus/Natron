@@ -29,9 +29,18 @@
 #include "Global/Macros.h"
 
 #include <atomic>
+#include <mutex>
+#include <vector>
+
+#include <QFuture>
+#include <QString>
+#include <QStringList>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/KnobExportPreview.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+
+class QTimer;
 
 // Free of USD: NativeRegistryAll.inc includes every node header into translation units that keep
 // Py_LIMITED_API, which USD's headers cannot be compiled under.
@@ -46,8 +55,13 @@
 #define kUSDWriteParamFirstFrame "firstFrame"
 #define kUSDWriteParamLastFrame "lastFrame"
 #define kUSDWriteParamExportLiveTextures "exportLiveTextures"
+#define kUSDWriteParamStripLayersAboveBreaks "stripLayersAboveBreaks"
+#define kUSDWriteParamSaveCollisions "saveCollisions"
+#define kUSDWriteParamPreview "preview"
 
 NATRON_NAMESPACE_ENTER
+
+struct ExportSettings;
 
 /**
  * @brief Writes its input scene to one .usd, .usda or .usdc file per render, whatever the frame
@@ -55,21 +69,41 @@ NATRON_NAMESPACE_ENTER
  * the time samples of the whole range. Its output is its input, unchanged.
  *
  * Layered mode flattens every layer Natron authored into the file and keeps the files those
- * layers bring in (USDRead's) as sublayers, as Solaris's USD ROP does with Flatten Implicit
- * Layers. Flattened mode bakes the whole composed stage, external files included, into the one
- * layer. Asset paths are written relative to the output file, or absolute.
+ * layers bring in (USDRead's) as sublayers. The layer regions a USDConfigureLayer names a file for (SceneLayerEntry::region) are
+ * written to those files, which the file of the region around them sublayers in their place.
+ * Flatten Layers mode flattens the whole layer stack, read files included, into the one layer and
+ * keeps its composition arcs, the scenes the nodes reference inlined under /_references. Flattened
+ * mode bakes the whole composed stage, external files included, into the one layer. Asset paths
+ * are written relative to the written file, or absolute.
+ *
+ * With Strip Layers Above Breaks, every mode leaves out the scene's context layers, those above a
+ * USDLayerBreak (SceneLayerEntry::context), and the files they read: the file holds only the edits
+ * made after the break. The stage metadata still comes from the whole composed scene.
  *
  * Live textures (natron:// URIs a USDPreviewSurface's image inputs author) are rendered, with Export
  * Live Textures, to OpenEXR files in <file's base name>_textures beside it, one per frame for an
  * image that changes over time, and the paths point at them; without it they are written as they
  * are, with a warning that only the Natron session that wrote them can read them.
+ *
+ * Whenever its input, anything upstream or a control the export plan reads changes, the node plans
+ * the export off the main thread, without writing, and shows why it would fail as its error before
+ * anyone renders it.
+ *
+ * Its Preview page lists the prims the export writes, by file and by authoring node, computed off
+ * the main thread from the same plan while the page shows.
  **/
 class USDWrite
     : public NativeEffectBase {
 public:
     enum ExportModeEnum {
         eExportModeLayered = 0,
+        eExportModeFlattenLayers,
         eExportModeFlattened
+    };
+
+    enum SaveCollisionsEnum {
+        eSaveCollisionsError = 0,
+        eSaveCollisionsMerge
     };
 
     enum PathModeEnum {
@@ -90,9 +124,11 @@ public:
         .id = PLUGINID_NATRON_USDWRITE,
         .label = "USDWrite",
         .description = "Write the input scene to a USD file (.usd, .usda, .usdc), once per render, with the time "
-                       "samples of the frame range. Layered mode keeps the files the scene reads as sublayers and "
-                       "flattens what Natron authored; Flattened mode bakes everything into one layer.",
-        .grouping = PLUGIN_GROUP_3D_USD,
+                       "samples of the frame range. Layered mode keeps the files the scene reads as sublayers, "
+                       "flattens what Natron authored and writes the layer regions USDConfigureLayer names to "
+                       "their own files; Flatten Layers mode flattens every layer into one file, keeping "
+                       "references, payloads and variants; Flattened mode bakes everything into one layer.",
+        .grouping = PLUGIN_GROUP_USD_IO,
         .majorVersion = 1,
         .minorVersion = 0,
         .icon = NATRON_IMAGES_PATH "NativeNodes/USDWrite.png",
@@ -140,17 +176,80 @@ private:
     virtual StatusEnum renderScene(const SceneRenderActionArgs& args,
                                    ScenePayload* outputScene,
                                    std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual void onInputChanged(int inputNo) OVERRIDE FINAL;
+    virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
+    virtual void onSettingsPanelOpened() OVERRIDE FINAL;
+    virtual void quitBackgroundWork(bool blocking) OVERRIDE FINAL;
 
     void refreshFrameRangeKnobs();
+
+    /**
+     * @brief Fills *settings from the controls and the project for a write of [firstFrame,
+     * lastFrame], returning why File names nothing USDWrite can write, or an empty string.
+     **/
+    QString getExportSettings(int firstFrame,
+                              int lastFrame,
+                              ViewIdx view,
+                              ExportSettings* settings) const;
+
+    /**
+     * @brief Main thread: the controls' settings for a check or a preview of the export, over the
+     * frame range a render would write. False, with nothing to check, while File is empty; *error
+     * is why File names nothing USDWrite can write.
+     **/
+    bool getPlannedExportSettings(ExportSettings* settings,
+                                  QString* error) WARN_UNUSED_RETURN;
+
+    // Main thread: the Preview knob's job, over the controls as they are now.
+    KnobExportPreview::Job makeExportPreviewJob();
+
+    // Any thread: (re)starts the debounce of the export check.
+    void scheduleExportCheck();
+    // Main thread.
+    void launchExportCheck();
+    // On a pool thread.
+    void runExportCheck(U64 generation,
+                        U64 quits,
+                        const ExportSettings& settings);
+    // Main thread.
+    void applyExportCheck(U64 generation,
+                          const QStringList& errors);
+    bool isExportCheckSuperseded(U64 generation) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Any thread: abort info for a background evaluation, which quitBackgroundWork()
+     * aborts; already aborted when a quit came after quits read _quitCount.
+     **/
+    AbortableRenderInfoPtr startAbortableEvaluation(U64 quits);
 
     KnobOutputFileWPtr _filename;
     KnobChoiceWPtr _exportMode;
     KnobChoiceWPtr _pathMode;
     KnobBoolWPtr _exportLiveTextures;
+    KnobBoolWPtr _stripLayersAboveBreaks;
+    KnobChoiceWPtr _saveCollisions;
     KnobChoiceWPtr _frameRange;
     KnobIntWPtr _firstFrame;
     KnobIntWPtr _lastFrame;
+    KnobExportPreviewWPtr _preview;
     std::atomic<U64> _writeCount;
+
+    // Bumped by every request and by a quit: a check started under an older value is stale.
+    std::atomic<U64> _checkGeneration;
+    std::atomic<bool> _checkRequestPending;
+    // Main thread. Reads the node's own hash while the settings panel shows, since an upstream
+    // edit only marks hashes and nothing else reads this one; stops itself once the panel hides.
+    QTimer* _panelPollTimer;
+    std::atomic<U64> _quitCount;
+    std::mutex _evaluationsMutex;
+    std::vector<AbortableRenderInfoWPtr> _evaluations;
+    // Main thread only, as is everything below.
+    bool _checkRunning;
+    // A debounced request came due while a check ran: it starts once that one is done.
+    bool _checkRerun;
+    QFuture<void> _checkFuture;
+    // The errors the check last posted, so that it only ever clears its own message.
+    QStringList _checkErrors;
 };
 
 NATRON_NAMESPACE_EXIT

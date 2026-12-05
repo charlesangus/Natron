@@ -46,6 +46,7 @@
 #include <QHeaderView>
 #include <QItemSelectionModel>
 #include <QLabel>
+#include <QLocale>
 #include <QPalette>
 #include <QPlainTextEdit>
 #include <QStringList>
@@ -56,9 +57,16 @@
 #include <QTreeView>
 #include <QVBoxLayout>
 
+#include <pxr/usd/sdf/assetPath.h>
+#include <pxr/usd/usd/stage.h>
+#include <pxr/usd/usdVol/openVDBAsset.h>
+#include <pxr/usd/usdVol/volume.h>
+
 #include "Engine/Node.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneStage.h"
+#include "Engine/Nodes/Scene/VolumeFields.h"
+#include "Gui/GeoSpreadsheet.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -404,6 +412,153 @@ readOpinions(const ScenePrimInspectorRead& read,
     return true;
 }
 
+// A field of a volume as the stage authors it at a frame.
+struct VolumeFieldSpec {
+    std::string field;
+    std::string schema;
+    std::string gridName;
+    bool hasGridIndex = false;
+    int gridIndex = 0;
+    std::string filePath;
+    std::string resolvedPath;
+};
+
+// The fields of the Volume at path, or the field it is when an asset prim; empty when neither.
+std::vector<VolumeFieldSpec>
+volumeFieldsOf(const SceneStage& stage,
+               const std::string& path,
+               double frame,
+               double framesPerSecond)
+{
+    std::vector<VolumeFieldSpec> fields;
+    const PXR_NS::UsdStageRefPtr& usdStage = stage.getStage();
+
+    if (!usdStage || !PXR_NS::SdfPath::IsValidPathString(path)) {
+        return fields;
+    }
+    const PXR_NS::UsdPrim prim = usdStage->GetPrimAtPath(PXR_NS::SdfPath(path));
+    if (!prim) {
+        return fields;
+    }
+    const PXR_NS::UsdTimeCode time(SceneOps::frameToTimeCode(stage.getPayload(), frame, framesPerSecond));
+    const auto specOf = [&time](const std::string& field, const PXR_NS::UsdPrim& fieldPrim) {
+        VolumeFieldSpec spec;
+        spec.field = field;
+        spec.schema = fieldPrim ? fieldPrim.GetTypeName().GetString() : std::string();
+        const PXR_NS::UsdVolOpenVDBAsset asset(fieldPrim);
+        if (asset) {
+            PXR_NS::SdfAssetPath filePath;
+            asset.GetFilePathAttr().Get(&filePath, time);
+            spec.filePath = filePath.GetAssetPath();
+            spec.resolvedPath = filePath.GetResolvedPath();
+            PXR_NS::TfToken gridName;
+            asset.GetFieldNameAttr().Get(&gridName, time);
+            spec.gridName = gridName.GetString();
+            const PXR_NS::UsdAttribute index = asset.GetFieldIndexAttr();
+            spec.hasGridIndex = index.HasAuthoredValue() && index.Get(&spec.gridIndex, time);
+        }
+
+        return spec;
+    };
+    const PXR_NS::UsdVolVolume volume(prim);
+    if (volume) {
+        for (const std::pair<const PXR_NS::TfToken, PXR_NS::SdfPath>& field : volume.GetFieldPaths()) {
+            fields.push_back(specOf(field.first.GetString(), usdStage->GetPrimAtPath(field.second)));
+        }
+    } else if (prim.IsA<PXR_NS::UsdVolFieldAsset>()) {
+        fields.push_back(specOf(prim.GetName().GetString(), prim));
+    }
+
+    return fields;
+} // volumeFieldsOf
+
+QString
+voxelSizeText(const VolumeFields::Grid& grid)
+{
+    if ((grid.voxelSize[0] == grid.voxelSize[1]) && (grid.voxelSize[1] == grid.voxelSize[2])) {
+        return QString::number(grid.voxelSize[0], 'g', 6);
+    }
+
+    return QString::fromUtf8("%1 %2 %3").arg(QString::number(grid.voxelSize[0], 'g', 6), QString::number(grid.voxelSize[1], 'g', 6), QString::number(grid.voxelSize[2], 'g', 6));
+}
+
+// Reads the grids' metadata only, outside the stage lock: a grid of any size reads as fast, and
+// a missing or unreadable file gives a row naming the failure.
+bool
+readVolume(const ScenePrimInspectorRead& read,
+           std::vector<InspectorRow>* rows)
+{
+    const std::string path = read.getPath().toStdString();
+    std::vector<VolumeFieldSpec> fields;
+
+    if (!read.readStage([&](const SceneStage* stage) {
+            if (stage) {
+                fields = volumeFieldsOf(*stage, path, read.getFrame(), read.getFramesPerSecond());
+            }
+        })) {
+        return false;
+    }
+    const QString unknown = QString::fromUtf8("-");
+    for (const VolumeFieldSpec& field : fields) {
+        if (read.isCancelled()) {
+            return false;
+        }
+        InspectorCell file = cellOf(QString::fromStdString(field.filePath));
+        if (!field.resolvedPath.empty()) {
+            file.tip = QString::fromStdString(field.resolvedPath);
+        }
+        const auto noteRow = [&](const QString& note) {
+            rows->push_back({ cellOf(QString::fromStdString(field.field)),
+                              cellOf(QString::fromStdString(field.gridName)),
+                              cellOf(unknown),
+                              cellOf(unknown),
+                              cellOf(unknown),
+                              cellOf(unknown),
+                              file,
+                              cellOf(note) });
+        };
+        if (field.schema != "OpenVDBAsset") {
+            noteRow(field.schema.empty() ? ScenePrimInspector::tr("The field's prim is missing.")
+                                         : ScenePrimInspector::tr("%1 fields are not read.").arg(QString::fromStdString(field.schema)));
+            continue;
+        }
+        if (field.filePath.empty()) {
+            noteRow(ScenePrimInspector::tr("No file path is authored."));
+            continue;
+        }
+        if (field.resolvedPath.empty()) {
+            noteRow(ScenePrimInspector::tr("File not found."));
+            continue;
+        }
+        std::vector<VolumeFields::Grid> grids;
+        std::string error;
+        if (!VolumeFields::readGridsCached(field.resolvedPath, &grids, &error)) {
+            noteRow(QString::fromStdString(error));
+            continue;
+        }
+        const std::vector<const VolumeFields::Grid*> shown = VolumeFields::boundGrids(grids, field.gridName, field.hasGridIndex ? field.gridIndex : -1);
+        if (shown.empty()) {
+            noteRow(field.hasGridIndex ? ScenePrimInspector::tr("The file has no grid %1 at index %2.").arg(QString::fromStdString(field.gridName)).arg(field.gridIndex)
+                                       : ScenePrimInspector::tr("The file has no grid %1.").arg(QString::fromStdString(field.gridName)));
+            continue;
+        }
+        for (const VolumeFields::Grid* grid : shown) {
+            InspectorCell type = cellOf(QString::fromStdString(grid->valueType));
+            type.tip = QString::fromStdString(grid->gridClass);
+            rows->push_back({ cellOf(QString::fromStdString(field.field)),
+                              cellOf(QString::fromStdString(grid->name)),
+                              type,
+                              cellOf(voxelSizeText(*grid)),
+                              cellOf((grid->activeVoxelCount < 0) ? unknown : QLocale::c().toString((qlonglong)grid->activeVoxelCount)),
+                              cellOf((grid->memoryBytes < 0) ? unknown : QLocale().formattedDataSize((qint64)grid->memoryBytes)),
+                              file,
+                              cellOf(QString()) });
+        }
+    }
+
+    return true;
+} // readVolume
+
 QString
 arcLabel(ScenePrimArc::Type type)
 {
@@ -605,7 +760,7 @@ private:
 class FullValueWindow
     : public QDialog {
 public:
-    FullValueWindow(const InspectorCell& cell,
+    FullValueWindow(const std::function<QString(const std::atomic<bool>* cancelled)>& full,
                     QWidget* parent)
         : QDialog(parent)
         , _text(new QPlainTextEdit(this))
@@ -623,12 +778,12 @@ public:
         QVBoxLayout* layout = new QVBoxLayout(this);
         layout->setContentsMargins(0, 0, 0, 0);
         layout->addWidget(_text);
-        _worker = std::thread([this, value = cell.value, tip = cell.tip]() {
-            const QString full = value.IsEmpty() ? tip : QString::fromStdString(SceneOps::valueText(value, std::numeric_limits<std::size_t>::max(), &_cancelled));
+        _worker = std::thread([this, full]() {
+            const QString text = full(&_cancelled);
             if (_cancelled) {
                 return;
             }
-            const std::shared_ptr<const QString> wrapped = std::make_shared<const QString>(wrappedForTip(full, &_cancelled));
+            const std::shared_ptr<const QString> wrapped = std::make_shared<const QString>(wrappedForTip(text, &_cancelled));
             if (_cancelled) {
                 return;
             }
@@ -786,7 +941,9 @@ public:
                     _openNode(node);
                 }
             } else if (cell->cut) {
-                (new FullValueWindow(*cell, _view))->show();
+                openScenePrimFullValue(_view, [value = cell->value, tip = cell->tip](const std::atomic<bool>* cancelled) {
+                    return value.IsEmpty() ? tip : QString::fromStdString(SceneOps::valueText(value, std::numeric_limits<std::size_t>::max(), cancelled));
+                });
             }
         });
         QObject::connect(_view->selectionModel(), &QItemSelectionModel::selectionChanged, _view, [this]() {
@@ -942,7 +1099,7 @@ public:
         _requestRead = requestRead;
     }
 
-    bool readsWithoutPrim() const override
+    bool readsWithoutPrim(const NodePtr& /*node*/) const override
     {
         return _modeValue == eLayerModeNodeContribution;
     }
@@ -1119,6 +1276,13 @@ private:
 
 } // anon namespace
 
+void
+openScenePrimFullValue(QWidget* parent,
+                       const std::function<QString(const std::atomic<bool>* cancelled)>& full)
+{
+    (new FullValueWindow(full, parent))->show();
+}
+
 ScenePrimInspectorRead::ScenePrimInspectorRead(const SceneGraphStageSourcePtr& source,
                                                const QString& path,
                                                const QString& property,
@@ -1126,7 +1290,8 @@ ScenePrimInspectorRead::ScenePrimInspectorRead(const SceneGraphStageSourcePtr& s
                                                double framesPerSecond,
                                                const std::atomic<U64>& latestGeneration,
                                                U64 generation,
-                                               const NodePtr& node)
+                                               const NodePtr& node,
+                                               const ViewerInstancePtr& viewer)
     : _source(source)
     , _path(path)
     , _property(property)
@@ -1135,6 +1300,7 @@ ScenePrimInspectorRead::ScenePrimInspectorRead(const SceneGraphStageSourcePtr& s
     , _latestGeneration(latestGeneration)
     , _generation(generation)
     , _node(node)
+    , _viewer(viewer)
 {
 }
 
@@ -1154,6 +1320,12 @@ const NodePtr&
 ScenePrimInspectorRead::getNode() const
 {
     return _node;
+}
+
+const ViewerInstancePtr&
+ScenePrimInspectorRead::getViewer() const
+{
+    return _viewer;
 }
 
 const SceneGraphStageSourcePtr&
@@ -1211,6 +1383,7 @@ struct ScenePrimInspector::Implementation {
         double frame = 0.;
         double framesPerSecond = 24.;
         NodePtr node;
+        ViewerInstancePtr viewer;
         ScenePrimInspectorTab* tab = nullptr;
         U64 generation = 0;
     };
@@ -1224,6 +1397,7 @@ struct ScenePrimInspector::Implementation {
     SceneGraphStageSourcePtr source;
     QString path;
     NodePtr node;
+    ViewerInstanceWPtr viewer;
     // The property the Opinions tab lists the specs of, besides the prim's.
     QString property;
     std::function<void(const NodePtr&)> openNode;
@@ -1310,7 +1484,7 @@ struct ScenePrimInspector::Implementation {
 
     bool readUnderWayIsFor(const ScenePrimInspectorTab* tab) const
     {
-        return running.tab && (running.tab == tab) && (running.source == source) && (running.path == path) && (running.property == property) && (running.node == node) && (runningEditCount == source->getEditCount());
+        return running.tab && (running.tab == tab) && (running.source == source) && (running.path == path) && (running.property == property) && (running.node == node) && (running.viewer == viewer.lock()) && (runningEditCount == source->getEditCount());
     }
 
     void startRead()
@@ -1335,7 +1509,7 @@ struct ScenePrimInspector::Implementation {
         }
         readOwed = false;
         const int current = tabWidget->currentIndex();
-        if (!source || (current < 0) || (path.isEmpty() && !tabs[current]->readsWithoutPrim())) {
+        if (!source || (current < 0) || (path.isEmpty() && !tabs[current]->readsWithoutPrim(node))) {
             busy = false;
             greyTimer.stop();
             for (const std::unique_ptr<ScenePrimInspectorTab>& tab : tabs) {
@@ -1357,6 +1531,7 @@ struct ScenePrimInspector::Implementation {
             request.source = source;
             request.path = path;
             request.node = node;
+            request.viewer = viewer.lock();
             request.property = property;
             request.frame = frame;
             request.framesPerSecond = framesPerSecond;
@@ -1415,11 +1590,12 @@ struct ScenePrimInspector::Implementation {
             }
             std::function<void()> show;
             if (next.generation == generation) {
-                const ScenePrimInspectorRead read(next.source, next.path, next.property, next.frame, next.framesPerSecond, generation, next.generation, next.node);
+                const ScenePrimInspectorRead read(next.source, next.path, next.property, next.frame, next.framesPerSecond, generation, next.generation, next.node, next.viewer);
                 show = next.tab->read(read);
             }
             next.source.reset();
             next.node.reset();
+            next.viewer.reset();
             const U64 readGeneration = next.generation;
             const QString readPath = next.path;
             QMetaObject::invokeMethod(inspector, [this, readGeneration, readPath, show]() { onReadEnded(readGeneration, readPath, show); }, Qt::QueuedConnection);
@@ -1484,6 +1660,9 @@ ScenePrimInspector::ScenePrimInspector(QWidget* parent)
     addTableTab(tr("Opinions"), "sceneGraphOpinions",
                 QStringList() << tr("Opinion") << tr("Authored By") << tr("Layer") << tr("Value") << tr("Layer Offset"), readOpinions, false, true);
     addTab(std::make_unique<LayerTextTab>(&_imp->definitionReads));
+    addTab(createScenePrimSpreadsheetTab());
+    addTableTab(tr("Volume"), "sceneGraphVolume",
+                QStringList() << tr("Field") << tr("Grid") << tr("Type") << tr("Voxel Size") << tr("Active Voxels") << tr("Memory") << tr("File") << tr("Notes"), readVolume, false, true);
     _imp->publishState();
     _imp->worker = std::thread([this]() { _imp->run(); });
 }
@@ -1514,9 +1693,11 @@ ScenePrimInspector::setNodeOpener(const std::function<void(const NodePtr& node)>
 }
 
 void
-ScenePrimInspector::setNode(const NodePtr& node)
+ScenePrimInspector::setNode(const NodePtr& node,
+                            const ViewerInstancePtr& viewer)
 {
     _imp->node = node;
+    _imp->viewer = viewer;
 }
 
 void

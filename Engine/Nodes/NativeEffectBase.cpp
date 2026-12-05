@@ -45,6 +45,7 @@
 #include "Engine/AppManager.h"
 #include "Engine/ContentHasher.h"
 #include "Engine/DeepImage.h"
+#include "Engine/FrameArgsOverlay.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/IsolatedJob.h"
 #include "Engine/Node.h"
@@ -168,12 +169,6 @@ allocateDeepChannel(const DeepImagePtr& image,
     }
 
     return buf.dataForWriting();
-}
-
-bool
-isDepthChannelName(const std::string& name)
-{
-    return (name == "Z") || (name == "ZBack");
 }
 
 // Calls pixel(x, y, pixelIndex) for every pixel of chunk, pixelIndex being its index into the
@@ -685,12 +680,14 @@ NativeEffectBase::forEachDeepChunk(const std::vector<RectI>& chunks,
 {
     QThread* const callingThread = QThread::currentThread();
     const FrameRenderContext* const frameContext = AppTLS::currentFrameContext();
+    const FrameArgsOverlayPtr frameArgsHead = FrameArgsOverlay::currentHead();
     const IsolatedJob* const job = IsolatedJob::current();
+    const bool scheduledTask = AppTLS::isRunningScheduledTask();
     RenderCancellation cancel(this);
     std::atomic<int> chunksRun(0);
 
     const std::function<void(int)> runChunk = [&](int i) {
-        AppTLS::SpawnedThreadScope spawnedThreadTLS(callingThread, frameContext, job, AppTLS::eSpawnKindHostFrameThreading);
+        AppTLS::SpawnedThreadScope spawnedThreadTLS(callingThread, frameContext, frameArgsHead, job, AppTLS::eSpawnKindHostFrameThreading, scheduledTask);
 
         if (!aborted()) {
             body(chunks[i]);
@@ -799,7 +796,7 @@ NativeEffectBase::copyDeepInputOverOutputBounds(const DeepRenderActionArgs& args
     std::vector<const float*> inputChannels;
     int alphaChannelIndex = -1;
     for (std::map<std::string, DeepChannelBuffer>::const_iterator it = input->getChannels().begin(); it != input->getChannels().end(); ++it) {
-        if (isDepthChannelName(it->first) || (std::find(dropNames.begin(), dropNames.end(), it->first) != dropNames.end())) {
+        if (isDeepDepthChannelName(it->first) || (std::find(dropNames.begin(), dropNames.end(), it->first) != dropNames.end())) {
             continue;
         }
         if (it->first == "A") {
@@ -809,7 +806,7 @@ NativeEffectBase::copyDeepInputOverOutputBounds(const DeepRenderActionArgs& args
         inputChannels.push_back(it->second.data());
     }
     for (std::size_t c = 0; c < extraNames.size(); ++c) {
-        if (!isDepthChannelName(extraNames[c]) && (std::find(copyNames.begin(), copyNames.end(), extraNames[c]) == copyNames.end())) {
+        if (!isDeepDepthChannelName(extraNames[c]) && (std::find(copyNames.begin(), copyNames.end(), extraNames[c]) == copyNames.end())) {
             copyNames.push_back(extraNames[c]);
         }
     }
@@ -867,7 +864,7 @@ NativeEffectBase::renderDeepFromInput(const DeepRenderActionArgs& args,
     std::vector<const float*> inputChannels;
     int inputAlphaChannelIndex = -1;
     for (std::map<std::string, DeepChannelBuffer>::const_iterator it = input->getChannels().begin(); it != input->getChannels().end(); ++it) {
-        if (isDepthChannelName(it->first)) {
+        if (isDeepDepthChannelName(it->first)) {
             continue;
         }
         if (it->first == "A") {
@@ -975,7 +972,7 @@ NativeEffectBase::renderDeepReshapingChannels(const DeepRenderActionArgs& args,
 
     if (out->aliasContentsOf(*input)) {
         for (std::size_t c = 0; c < drop.size(); ++c) {
-            if (!isDepthChannelName(drop[c])) {
+            if (!isDeepDepthChannelName(drop[c])) {
                 out->removeChannel(drop[c]);
             }
         }
@@ -987,7 +984,7 @@ NativeEffectBase::renderDeepReshapingChannels(const DeepRenderActionArgs& args,
     }
 
     for (std::size_t c = 0; c < addZero.size(); ++c) {
-        if (!isDepthChannelName(addZero[c]) && !out->hasChannel(addZero[c])) {
+        if (!isDeepDepthChannelName(addZero[c]) && !out->hasChannel(addZero[c])) {
             out->getChannelForWriting(addZero[c]);
         }
     }
@@ -1126,13 +1123,24 @@ NativeEffectBase::emitSceneLayer(const ScenePayload& upstream,
         return false;
     }
 
-    const SceneLayerMemo::KeyCheckFunc keyStillValid = [this, reads](const SceneLayerMemo::Key& authoredUnder) {
+    // Values read before an edit that landed ahead of key would be memoized under the edit's key.
+    // The fields reads sets are the caller's own and need not match the pre-read key's.
+    bool valuesPredateKey = false;
+    if (reads.valuesRead) {
+        SceneLayerMemo::Key readUnder = reads.valuesReadUnder;
+        readUnder.upstreamRead = key.upstreamRead;
+        readUnder.factsDigest = key.factsDigest;
+        readUnder.readsFrameRange = key.readsFrameRange;
+        valuesPredateKey = (readUnder != key);
+    }
+    const SceneLayerMemo::KeyCheckFunc keyStillValid = [this, reads, valuesPredateKey](const SceneLayerMemo::Key& authoredUnder) {
         SceneLayerMemo::Key now;
 
-        return getSceneLayerKey(reads, &now, 0) && (now == authoredUnder);
+        return !valuesPredateKey && getSceneLayerKey(reads, &now, 0) && (now == authoredUnder);
     };
 
     _sceneLayerMemo.setOwner(getNode());
+    _sceneLayerMemo.setLineage(reads.lineage);
 
     return _sceneLayerMemo.produce(key, upstream, getScriptName_mt_safe(), author, output, errorMessage, keyStillValid);
 }

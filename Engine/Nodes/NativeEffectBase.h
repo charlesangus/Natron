@@ -209,6 +209,16 @@ public:
     virtual std::string getSublabel() const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     /**
+     * @brief Whether this node's output at a frame depends on its output at the previous frame,
+     * as a simulation's does, so that a geometry cache writing frames downstream of it must write
+     * them one at a time and in order.
+     **/
+    virtual bool needsOrderedFrames() const WARN_UNUSED_RETURN
+    {
+        return false;
+    }
+
+    /**
      * @brief The node's static description, which every query above answers from. A node
      * returns staticNodeSpec<kSpec>() of a constexpr spec, which rejects an invalid spec at
      * compile time. The spec must outlive the node and never change.
@@ -671,6 +681,12 @@ protected:
         // For eUpstreamReadFacts: a hash of every upstream fact the author reads.
         U64 factsDigest = 0;
         bool frameRange = true;
+        // For an author handed values read before emitSceneLayer(): getSceneLayerKey() taken
+        // before those reads. A knob or project edit after it leaves the layer unmemoized.
+        bool valuesRead = false;
+        SceneLayerMemo::Key valuesReadUnder;
+        // The node's layers form a lineage (SceneLayerMemo::setLineage()).
+        bool lineage = false;
     };
 
     /**

@@ -43,6 +43,7 @@
 #include "Engine/Nodes/Scene/SceneDrawStates.h"
 #include "Engine/Nodes/Scene/SceneLayerMemo.h"
 #include "Engine/Nodes/Scene/ScenePayloadImpl.h"
+#include "Engine/Nodes/Scene/ScenePrimElements.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
@@ -79,6 +80,9 @@ struct SceneLayerEdit {
     // What layer composes from outside the stack, such as the stack layer of another input it
     // references (createStackLayer()): the author sets it, and the layer's entry holds it.
     std::shared_ptr<const SceneLayerDependencies>* dependencies = nullptr;
+    // The node authoring the layer, which its entry records. Null for a layer no node owns.
+    NodeWPtr author;
+    std::string authorName;
 };
 
 /**
@@ -108,6 +112,8 @@ struct SceneReparentArgs {
     SceneLayerMemo::Key overridesKey;
     // Names the authored layers, for debugging.
     std::string layerTag;
+    // The node grafting, which every entry of the result records as its author.
+    NodePtr author;
     // The context each input was evaluated on, index for index with inputs, whose load set its
     // roots and links are read with and whose reach gathers where loads change those reads.
     // Empty: SceneEvaluationContext::current() for every input.
@@ -188,7 +194,8 @@ PXR_NS::SdfLayerRefPtr createNodeLayer(const std::string& tag);
  **/
 ScenePayload appendLayer(const ScenePayload& base,
                          const PXR_NS::SdfLayerRefPtr& layer,
-                         U64 layerHash);
+                         U64 layerHash,
+                         const NodePtr& author = NodePtr());
 
 /**
  * @brief The properties layer authors whose relationship targets or attribute connections lie
@@ -196,6 +203,14 @@ ScenePayload appendLayer(const ScenePayload& base,
  * what it sublayers or references.
  **/
 SceneLinkIndex findLayerLinks(const PXR_NS::SdfLayerRefPtr& layer);
+
+/**
+ * @brief Whether a and b hold the same specs with the same fields and values: what a stage
+ * composing one would compose from the other. Reads every spec of both, nothing they sublayer
+ * or reference; false when either is null.
+ **/
+bool sameLayerContent(const PXR_NS::SdfLayerHandle& a,
+                      const PXR_NS::SdfLayerHandle& b);
 
 /**
  * @brief findLayerLinks() over layer's layer stack: layer and every layer it sublayers,
@@ -211,7 +226,8 @@ SceneLinkIndex getLinks(const ScenePayload& payload);
 /**
  * @brief appendLayer() for an entry taken from another payload, keeping what it depends on alive
  * in the stack it returns too. Code that restacks layers goes through here, so a graft layer
- * never loses the wrapper it references.
+ * never loses the wrapper it references. An entry without a region goes into base's innermost
+ * open region, and the regions open on base stay open on the result.
  **/
 ScenePayload appendEntry(const ScenePayload& base,
                          const SceneLayerEntry& entry);
@@ -337,6 +353,118 @@ PXR_NS::SdfLayerRefPtr createStackLayer(const ScenePayload& input,
  * @brief The payload's layers, weakest first.
  **/
 std::vector<SceneLayerEntry> getLayers(const ScenePayload& payload);
+
+/**
+ * @brief payload's stack with every entry flagged as context (SceneLayerEntry::context): the same
+ * layers, composing the same stage with the same metadata, under another stack hash, and no
+ * region left open.
+ **/
+ScenePayload markContext(const ScenePayload& payload);
+
+/**
+ * @brief True when an entry of payload is flagged as context.
+ **/
+bool hasContext(const ScenePayload& payload);
+
+/**
+ * @brief payload's stack without its context entries, the others in order, keeping payload's
+ * metadata: the edits after a break, composed under the stage metadata of the whole scene. Empty
+ * when every entry is context.
+ **/
+ScenePayload stripContext(const ScenePayload& payload);
+
+/**
+ * @brief The regions open on payload, outermost first: appendEntry() puts an entry that has none
+ * into the innermost.
+ **/
+std::vector<SceneLayerRegionPtr> getOpenRegions(const ScenePayload& payload);
+
+// The innermost region open on payload, null when none is.
+SceneLayerRegionPtr getInnermostOpenRegion(const ScenePayload& payload);
+
+/**
+ * @brief The region of each of payload's entries, weakest first, null for an entry outside every
+ * region.
+ **/
+std::vector<SceneLayerRegionPtr> regionsOf(const ScenePayload& payload);
+
+// True when region is ancestor or nested in it.
+bool isRegionWithin(const SceneLayerRegion* region,
+                    const SceneLayerRegion* ancestor);
+
+// How many of payload's entries lie in region or a region nested in it.
+std::size_t countRegionEntries(const ScenePayload& payload,
+                               const SceneLayerRegion* region);
+
+/**
+ * @brief True when entry's layer is a file or sublayers one, as a USDRead's does: a boundary
+ * claimPreceding() stops at, since flattening layers on both sides of a file into one would change
+ * their strength against it.
+ **/
+bool isFileEntry(const SceneLayerEntry& entry);
+
+/**
+ * @brief payload with a new region, authored by node, open inside its innermost one: the entries
+ * appended next go into it. The layers are unchanged.
+ **/
+ScenePayload openRegion(const ScenePayload& payload,
+                        const std::string& node,
+                        const SceneLayerRegionSettings& settings);
+
+// payload with its innermost region closed; payload itself when none is open.
+ScenePayload closeRegion(const ScenePayload& payload);
+
+// payload with no region open, as a merge, a break or a re-parenting node leaves it.
+ScenePayload closeAllRegions(const ScenePayload& payload);
+
+/**
+ * @brief payload with settings merged into its innermost open region (stronger), the entries
+ * already in it and the regions nested in it moved to the region replacing it. payload itself
+ * when no region is open.
+ **/
+ScenePayload setOpenRegionSettings(const ScenePayload& payload,
+                                   const SceneLayerRegionSettings& settings);
+
+/**
+ * @brief The indices, weakest first, of the entries a USDConfigureLayer gathering the preceding
+ * layers claims: walking down from the strongest, every entry of the innermost open region (or of
+ * none) until a boundary: a file entry, a context entry, or an entry of another region. Below a
+ * merge's strongest layer the walk goes on through every input, skipping the entries sealed
+ * behind a boundary of their own input.
+ **/
+std::vector<std::size_t> getPrecedingRun(const ScenePayload& payload);
+
+/**
+ * @brief payload with getPrecedingRun()'s entries moved into a new region, authored by node,
+ * nested in the innermost open region. payload itself when the run is empty.
+ **/
+ScenePayload claimPreceding(const ScenePayload& payload,
+                            const std::string& node,
+                            const SceneLayerRegionSettings& settings);
+
+/**
+ * @brief Parses one custom data row into datum: a namespaced identifier name, type one of
+ * KnobLayerCustomData::typeNames(), and text read by it. Array items are separated by whitespace;
+ * a String Array item may be quoted to hold spaces. Float is a double and Integer an int. False,
+ * with error saying what is wrong, when the row does not parse.
+ **/
+bool parseCustomDatum(const std::string& name,
+                      const std::string& type,
+                      const std::string& text,
+                      SceneLayerCustomDatum* datum,
+                      std::string* error);
+
+/**
+ * @brief A digest of what in the payload decides which prims its stage composes and what a prim
+ * pattern or a binding walk reads of them: prim paths and order, specifiers, types, applied
+ * schemas, kinds, activation, instancing, variant selections and material binding properties,
+ * and the stage metadata. Attribute values, transforms included, are left out: two stacks that
+ * differ only in those digest equal. A layer that composes anything from outside itself
+ * (references, payloads, sublayers, inherits, specializes, variant sets), authors a field the
+ * digest does not know or is too large to walk counts by its hash instead. Each layer's part is
+ * remembered by layer and hash. 0 only for the empty payload.
+ **/
+U64 getStructureDigest(const ScenePayload& payload);
 
 /**
  * @brief Every live texture the payload's layers record, those of the stacks they compose from
@@ -474,9 +602,9 @@ double frameToTimeCode(const ScenePayload& payload,
 /**
  * @brief Parses text as the USD path expression a prim selector holds (SdfPathExpression): paths
  * whose names may hold glob wildcards (/World/*, /World/B?x), // for any depth (/World//*,
- * //*Light*), predicates in braces ({isa:Mesh}), and the set operators: whitespace or + for union,
- * & for intersection, - for difference, ~ for complement, with parentheses. Blank text is the empty
- * expression, which selects nothing. Returns false with *errorMessage naming the failure when
+ * //*Light*), predicates in braces ({isa:Mesh}, {purpose:proxy}: ScenePredicates::library()),
+ * and the set operators: whitespace or + for union, & for intersection, - for difference, ~ for
+ * complement, with parentheses. Blank text is the empty expression, which selects nothing. Returns false with *errorMessage naming the failure when
  * text does not parse, holds a relative path, or references a collection (%name), which a node's
  * selector has nothing to resolve against.
  **/
@@ -488,8 +616,8 @@ bool parsePrimExpression(const std::string& text,
  * @brief The prims of stage that expression (parsePrimExpression()) selects, in depth-first stage
  * order. Only active, loaded, defined, non-abstract prims are visited, so a prim under an inactive one
  * never matches. Returns false with *errorMessage set, and *paths empty, when expression does not
- * parse; blank text selects nothing. With traverseInstanceProxies, prims inside native instances
- * are visited and can match too.
+ * parse or names a predicate ScenePredicates::library() lacks; blank text selects nothing. With
+ * traverseInstanceProxies, prims inside native instances are visited and can match too.
  **/
 bool selectPrims(const PXR_NS::UsdStageRefPtr& stage,
                  const std::string& expression,
@@ -689,6 +817,10 @@ std::size_t authorMetricsCorrection(const PXR_NS::SdfLayerRefPtr& layer,
 void setLayerOwner(const ScenePayload& payload,
                    const NodePtr& owner,
                    bool topOnly);
+
+// Records owner as layer's author, for a layer holding content one of owner's layers authored.
+void setLayerOwner(const PXR_NS::SdfLayerHandle& layer,
+                   const NodePtr& owner);
 
 // The node recorded as layer's author, or null.
 NodePtr getLayerOwner(const PXR_NS::SdfLayerHandle& layer);
@@ -933,6 +1065,18 @@ void flattenPropertyInto(const PXR_NS::UsdStageRefPtr& definition,
                          const SceneStage& stage,
                          const std::string& primPath,
                          const std::string& name);
+
+/**
+ * @brief The element data of the prim at primPath, at frame as readAttribute() reads it. Runs a
+ * ScenePrimElementsRead through readStage, one step per call, so the stage lock is held for one
+ * attribute's Get at a time. Stops as Cancelled when readStage refuses a step or once *cancelled is
+ * set. A prim in a payload that is not loaded reads as NotLoaded and is never loaded.
+ **/
+ScenePrimElements readPrimElements(const ScenePrimElementsStageReader& readStage,
+                                   const std::string& primPath,
+                                   double frame,
+                                   double framesPerSecond,
+                                   const std::atomic<bool>* cancelled = nullptr);
 
 // One address per layer, to tell whether two reads got the same layers.
 std::vector<const void*> getLayerIdentities(const std::vector<PXR_NS::SdfLayerRefPtr>& layers);

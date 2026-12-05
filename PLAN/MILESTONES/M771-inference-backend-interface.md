@@ -22,19 +22,19 @@ Today ORT is hidden behind `InferenceSession` except for `OrtLoader`, which leak
 
 ## Phase 771.1: Neutral API
 
-- [ ] M771.P1.T1 — Introduce the backend interface with an ORT implementation
+- [x] M771.P1.T1 — Introduce the backend interface with an ORT implementation
   - files: `Engine/Ai/InferenceBackend.h`/`.cpp` (new), `Engine/Ai/InferenceSession.h`/`.cpp`, `Engine/Ai/OrtBackend.cpp` (new, ORT parts moved from `InferenceSession.cpp`), `Engine/Ai/OrtLoader.h`/`.cpp`, `Engine/CMakeLists.txt`
   - approach: define `class InferenceBackend` with `static std::shared_ptr<const InferenceBackend> process()` (the configured backend, today always ORT), `bool available() const`, `std::string unavailableReason() const`, `std::vector<AiDeviceEnum> devices() const`, and session creation used by `InferenceSession::open`. Make `InferenceSession` a thin engine-neutral class (pimpl or abstract base with an ORT subclass); `InferenceSession.h` must no longer mention any `Ort*` type. Keep `open()`'s two overloads, replacing the `OrtLoader` parameter with `InferenceBackend`. Keep cache semantics (`kCacheCapacity`, key = path + mtime + options + backend). No behaviour change.
   - verify: `tools/ci/local/syntax-check.py` on the touched TUs; `grep -n "Ort" Engine/Ai/InferenceSession.h` is empty; the existing `InferenceSession`, `TiledInference` and `OrtLoader` tests compile against the new API (updated in P1.T3) at the gate.
   - size: L
 
-- [ ] M771.P1.T2 — Move every caller onto the neutral API
+- [x] M771.P1.T2 — Move every caller onto the neutral API
   - files: `Engine/Nodes/Filter/NeuralDenoise.cpp`, `Engine/Nodes/Transform/NeuralUpscale.cpp`, `Engine/Nodes/Time/VectorGenerator.cpp`, `Engine/Nodes/Raw/RawNeuralDenoise.cpp`, `Engine/Nodes/Raw/RawDevelop.cpp`, `Engine/Ai/Segmentation.h`/`.cpp`, `Engine/RotoObjectSelect.h`/`.cpp`, `Engine/Flow/FlowEstimate.h`, `Engine/Settings.cpp`, `Gui/AiModelsPage.cpp`
   - approach: replace `OrtLoader::process()` with `InferenceBackend::process()` and its `available()`/`unavailableReason()`; `Segmentation` takes `shared_ptr<const InferenceBackend>`. `Settings.cpp`'s detected-providers text comes from `devices()`; the `aiOrtLibraryPath` knob stays (ORT-specific, removed by M774 - Remove ONNX Runtime) and is passed to the ORT backend only. After this, `grep -rln OrtLoader Engine Gui` lists only `Engine/Ai/OrtLoader.*`, `Engine/Ai/OrtBackend.cpp` and `Engine/Ai/InferenceBackend.cpp`.
   - verify: the grep above; syntax-check on every touched TU.
   - size: M
 
-- [ ] M771.P1.T3 — Update the AI tests to the neutral API
+- [x] M771.P1.T3 — Update the AI tests to the neutral API
   - files: `Tests/AiTestSupport.h`, `Tests/InferenceSession_Test.cpp`, `Tests/TiledInference_Test.cpp`, `Tests/Segmentation_Test.cpp`, `Tests/OpticalFlow_Test.cpp`, `Tests/OrtLoader_Test.cpp`, `Tests/Native/NativeNeuralDenoise_Test.cpp`, `Tests/Native/NativeNeuralUpscale_Test.cpp`, `Tests/Native/NativeRawNeuralDenoise_Test.cpp`, `Tests/Native/NativeVectorGeneratorNeural_Test.cpp` (check exact names with `git ls-files Tests | grep -i -e ai -e neural -e ort -e segment -e flow`)
   - approach: mechanical API update only; `OrtLoader_Test` keeps testing the loader directly. Add one test that `InferenceBackend::process()` reports unavailable with the disabled reason when AI is off in Preferences. Bundled gtest is old: `INSTANTIATE_TEST_CASE_P`, no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`.
   - verify: syntax-check of the test TUs; the gate's ctest run.

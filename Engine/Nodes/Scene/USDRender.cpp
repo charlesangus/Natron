@@ -2793,6 +2793,7 @@ USDRender::render(const RenderActionArgs& args)
         key.appendI64((std::int64_t)args.mappedScale.toMipmapLevel());
         request.refineKey = key.finalize();
         request.refine = engineLosses(request.refineKey, false) < 2;
+        request.hold = refinementPaused();
         request.sequence = refinement->getRenderSequence();
     }
     // Cycles and MoonRay make their engine again under a new count, so they get the preferences' count
@@ -3315,6 +3316,7 @@ USDRender::renderGpu(const GpuRenderArgs& args)
         setup.request.interactive = rendersForViewer();
         if (args.refinement && args.refinement->isDirectSource(getNode().get())) {
             setup.request.refine = setup.request.interactive;
+            setup.request.hold = refinementPaused();
             setup.request.sequence = args.refinement->getRenderSequence();
         }
         HydraRender::Result info;

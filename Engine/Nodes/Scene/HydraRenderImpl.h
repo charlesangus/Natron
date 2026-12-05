@@ -280,6 +280,9 @@ struct Request {
     // does for the frame on screen: Natron Utility then returns after the next pass it shows, and Cycles and MoonRay
     // once their sample count passes the count last returned, rather than at convergence. Only with interactive.
     bool refine = false;
+    // With refine, whether a frame left refining is returned as it stands, at the samples or passes it was last
+    // returned at, rather than taken to its next pass, whatever the sequence. A frame not refining renders as without.
+    bool hold = false;
     // The render request the caller renders for (AbortableRenderInfo::getRenderSequence()), 0 for none. Every window
     // of one request copies the same pass of a refining frame, and only a later request advances it.
     std::uint64_t sequence = 0;

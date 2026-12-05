@@ -6960,10 +6960,21 @@ ViewerInstance::ViewerInstancePrivate::requestRefinement(const UpdateViewerParam
     }
     // Forcing the render would bypass the scheduler the device frame comes through: the pass shown is in no cache,
     // so a plain request renders it again.
-    QTimer::singleShot(0, this, [this]() {
+    const double time = params->time;
+    QTimer::singleShot(0, this, [this, time]() {
         const bool wanted = refinement.take();
         ViewerInstance* viewer = const_cast<ViewerInstance*>(instance);
         if (!wanted || viewer->isDoingSequentialRender()) {
+            return;
+        }
+        // Pause can turn on after the pass was shown and before this runs.
+        int active[2] = { -1, -1 };
+        viewer->getActiveInputs(active[0], active[1]);
+        bool followed = false;
+        for (int i = 0; i < 2; ++i) {
+            followed = followed || ((active[i] >= 0) && ViewerInstance::wantsRefinementFollowUp(ViewerInstance::getDirectRefinementSource(viewer->getInput(active[i]), time)));
+        }
+        if (!followed) {
             return;
         }
         viewer->renderCurrentFrame(true);

@@ -2524,8 +2524,13 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     const U64 writeCount = SceneWriteBarrier::getWriteCount();
     entry.lastUse = ++_useSerial;
     const bool sameRender = entry.rendered && !edited && (entry.writeCount == writeCount) && (entry.time == request.time) && (entry.view == view) && (entry.projection == projection) && (entry.width == width) && (entry.height == height) && (entry.framing == framing) && !cameraMoved && (entry.showRender == request.showRender) && (entry.showProxy == request.showProxy) && (entry.showGuides == request.showGuides) && (entry.cameraMotion == request.cameraMotion);
-    // The windows of one request all copy the same pass of a frame still refining.
-    if (sameRender && (!entry.partial || (request.refine && (request.sequence != 0) && (request.sequence == entry.partialSequence)))) {
+    // The windows of one request all copy the same pass of a frame still refining, as does a request that holds it.
+    if (sameRender && (!entry.partial || (request.refine && (request.hold || ((request.sequence != 0) && (request.sequence == entry.partialSequence)))))) {
+        // A loss was reported with the pass that found it; held again, it would count as another.
+        if (entry.partial && request.hold && (request.sequence != entry.partialSequence)) {
+            entry.engineLost = false;
+        }
+
         return &entry;
     }
     // A frame left refining is still drawing in the delegate: the passes below take it further, never from the start.
@@ -4452,9 +4457,10 @@ recordDeviceWindow(const Request& request,
             frame->depth.releaseIfLost();
             frame->primId.releaseIfLost();
         }
-        // A pass of a refining frame is the frame only for the request it was taken for: any other request takes the
-        // engine on to its next pass, or to convergence when it does not refine, with every plane taken again.
-        const bool samePass = !frame->partial || (request.refine && (request.sequence != 0) && (frame->sequence == request.sequence));
+        // A pass of a refining frame is the frame only for the request it was taken for, or one that holds it: any other
+        // request takes the engine on to its next pass, or to convergence when it does not refine, with every plane taken
+        // again.
+        const bool samePass = !frame->partial || (request.refine && (request.hold || ((request.sequence != 0) && (frame->sequence == request.sequence))));
         if (!frame->valid || !(frame->key == key) || !samePass) {
             // The engine's next frame goes into these films when nothing else holds them.
             frame->valid = false;

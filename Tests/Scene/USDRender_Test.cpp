@@ -3961,6 +3961,16 @@ TEST_F(USDRenderViewerRefineTest, PausingHoldsTheNextPassAndUnpausingContinuesFr
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
 
+    // A request of its own while paused, as a zoom or a redraw makes, is served at the samples gathered.
+    info = renderForViewer(node, RectI(kWidth / 4, kHeight / 4, kWidth / 2, kHeight / 2));
+    ASSERT_TRUE(bool(info));
+    EXPECT_TRUE(info->isRefining());
+    EXPECT_EQ(secondPass, render->refinementProgress().samples);
+    info = renderForViewer(node);
+    ASSERT_TRUE(bool(info));
+    EXPECT_TRUE(info->isRefining());
+    EXPECT_EQ(secondPass, render->refinementProgress().samples);
+
     // Neither knob restarts the frame or moves its hash.
     (void)playback->setValueFromID(kUSDRenderPlaybackFinalSamplesId, 0);
     EXPECT_EQ(hash, node->getHashValue());

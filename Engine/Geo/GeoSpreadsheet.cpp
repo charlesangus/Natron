@@ -693,7 +693,7 @@ GeoDetailSpreadsheetSource::fullValue(GeoAttribClassEnum cls,
 
 namespace {
 
-constexpr std::size_t kOrderChunk = 65536;
+constexpr std::size_t kOrderChunk = kGeoSpreadsheetOrderChunk;
 
 // Negative when a goes before b in view order. Descending reverses every comparison but NaN's, which stays after
 // every number either way so that missing values never crowd the top of a column.

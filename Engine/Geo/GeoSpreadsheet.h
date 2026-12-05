@@ -172,6 +172,9 @@ private:
 GeoElementMask geoSpreadsheetRowMask(const GeoIndexMap& map,
                                      const GeoElementMask& offsets);
 
+// The most rows geoSpreadsheetBuildOrder() works through on one thread between two looks at its cancel flag.
+constexpr std::size_t kGeoSpreadsheetOrderChunk = 65536;
+
 /**
  * @brief The element numbers of one class in view order: the elements @p mask keeps (every element when null; an
  * element past the mask's size is dropped), sorted by column @p sortColumn (unsorted when negative). @p mask is

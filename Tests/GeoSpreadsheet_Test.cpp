@@ -46,6 +46,7 @@
 #include "Engine/Geo/GeoPacked.h"
 #include "Engine/Geo/GeoSpreadsheet.h"
 #include "Engine/Geo/GeoVDB.h"
+#include "Engine/TLSHolder.h"
 
 NATRON_NAMESPACE_USING
 
@@ -482,22 +483,74 @@ TEST(GeoSpreadsheetOrderTest, MaskKeepsOnlyItsElementsAndNoSortKeepsElementOrder
     EXPECT_EQ(buildOrder(src, nullptr, -1, false), elementRange(1000));
 }
 
+// The work done after a cancel is counted, not timed, wherever the build reads keys: the cancel fires from
+// inside the key read, so a loaded runner cannot stretch the measure. Sorting reads no key, so a cancel that
+// lands there is timed against an uncancelled sort of the same rows on the same runner instead.
 TEST(GeoSpreadsheetOrderTest, CancellingMidSortReturnsPromptly)
 {
     constexpr std::int64_t kRows = 10000000;
-    const FakeSource src(kRows, [](std::int64_t r) { return GeoSpreadsheetSortKey(double((r * 2654435761u) % 1000003)); });
+    // Pins the threads the bound on reads after the cancel scales with, so the bound stays far below kRows.
+    constexpr int kThreads = 8;
+    const AppTLS::ThreadBudgetScope budget(kThreads);
+    const auto nowUs = []() {
+        return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    };
     std::atomic<bool> cancelled(false);
-    std::atomic<std::int64_t> setAt(0);
+    std::atomic<std::int64_t> reads(0);
+    std::atomic<std::int64_t> cancelAtRead(0);
+    std::atomic<std::int64_t> cancelledAt(0);
+    std::atomic<std::int64_t> keysReadAt(0);
+    const FakeSource src(kRows, [&](std::int64_t r) {
+        const std::int64_t n = ++reads;
+        if (n == cancelAtRead.load()) {
+            cancelledAt = nowUs();
+            cancelled = true;
+        }
+        if (n == kRows) {
+            keysReadAt = nowUs();
+        }
+        return GeoSpreadsheetSortKey(double((r * 2654435761u) % 1000003));
+    });
+    const auto reset = [&](std::int64_t cancelAt) {
+        cancelled = false;
+        reads = 0;
+        cancelAtRead = cancelAt;
+        cancelledAt = 0;
+        keysReadAt = 0;
+    };
+
+    reset(0);
+    const auto whole = geoSpreadsheetBuildOrder(src, eGeoAttribClassPoint, nullptr, 0, false, cancelled);
+    const std::int64_t sortUs = nowUs() - keysReadAt.load();
+    ASSERT_TRUE(whole != nullptr);
+    ASSERT_EQ(std::size_t(kRows), whole->size());
+
+    constexpr std::int64_t kCancelAt = kRows / 20;
+    reset(kCancelAt);
+    const std::int64_t keyStart = nowUs();
+    const auto cancelledInKeys = geoSpreadsheetBuildOrder(src, eGeoAttribClassPoint, nullptr, 0, false, cancelled);
+    const std::int64_t keyDone = nowUs();
+    EXPECT_FALSE(cancelledInKeys);
+    EXPECT_LT(reads.load() - kCancelAt, std::int64_t((kThreads + 1) * kGeoSpreadsheetOrderChunk * 2));
+    EXPECT_LT(keyDone - keyStart, 5000000);
+
+    reset(0);
+    std::atomic<bool> built(false);
     std::thread canceller([&]() {
-        std::this_thread::sleep_for(std::chrono::milliseconds(150));
-        setAt = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        while (reads.load() < kRows && !built.load()) {
+            std::this_thread::yield();
+        }
+        cancelledAt = nowUs();
         cancelled = true;
     });
-    const auto order = geoSpreadsheetBuildOrder(src, eGeoAttribClassPoint, nullptr, 0, false, cancelled);
-    const std::int64_t doneAt = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    const auto cancelledInSort = geoSpreadsheetBuildOrder(src, eGeoAttribClassPoint, nullptr, 0, false, cancelled);
+    const std::int64_t sortDone = nowUs();
+    built = true;
     canceller.join();
-    EXPECT_FALSE(order);
-    EXPECT_LT(doneAt - setAt.load(), 100000);
+    EXPECT_FALSE(cancelledInSort);
+    EXPECT_EQ(kRows, reads.load());
+    EXPECT_LT(sortDone - cancelledAt.load(), sortUs / 4) << "an uncancelled sort took " << sortUs << " us";
+    EXPECT_LT(sortDone - cancelledAt.load(), 5000000);
 }
 
 TEST(GeoSpreadsheetOrderTest, NaNSortsLastAscendingAndDescending)

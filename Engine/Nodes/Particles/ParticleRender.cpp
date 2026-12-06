@@ -37,6 +37,7 @@
 #include <vector>
 
 #include <QtCore/QString>
+#include <QtCore/QStringList>
 
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
@@ -163,6 +164,196 @@ sampleCentre(const ParticleRenderParticle& p,
     return std::isfinite(*x) && std::isfinite(*y);
 }
 
+bool
+cardsDrawn(const ParticleRenderParams& params)
+{
+    return (params.orientation == eParticleRenderOrientationCard) && params.useCamera;
+}
+
+// Auto resolved for whether a usable sprite is drawn.
+ParticleRenderParams
+withResolvedSize(const ParticleRenderParams& params,
+                 bool haveSprite)
+{
+    ParticleRenderParams resolved = params;
+    if (resolved.sizeMode == eParticleRenderSizeAuto) {
+        resolved.sizeMode = haveSprite ? eParticleRenderSizePscale : eParticleRenderSizePointSize;
+    }
+
+    return resolved;
+}
+
+// The radius p is drawn at, in canonical units; Auto counts as Point Size.
+double
+drawnRadius(const ParticleRenderParticle& p,
+            const ParticleRenderParams& params)
+{
+    if (params.sizeMode == eParticleRenderSizePscale) {
+        return (double)p.radius;
+    }
+
+    return 0.5 * params.pointSize;
+}
+
+// A uniform value in [0, 1) that depends only on id.
+double
+hashUnit(std::int64_t id)
+{
+    std::uint64_t z = (std::uint64_t)id + 0x9E3779B97F4A7C15ull;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    z ^= z >> 31;
+
+    return (double)(z >> 11) * (1. / 9007199254740992.);
+}
+
+double
+randomTurn(const ParticleRenderParticle& p,
+           const ParticleRenderParams& params)
+{
+    return (params.rotationRandom != 0.) ? params.rotationRandom * (hashUnit(p.id) - 0.5) : 0.;
+}
+
+// The direction p moves on the frame at time, in the pixel space at the render scale, of any
+// length; false when it does not move on it.
+bool
+screenDirection(const ParticleRenderParticle& p,
+                const ParticleRenderParams& params,
+                double time,
+                double* dx,
+                double* dy)
+{
+    if (!params.useCamera) {
+        *dx = p.vx * params.scaleX;
+        *dy = p.vy * params.scaleY;
+    } else {
+        const double seconds = (params.fps > 0.) ? time / params.fps : 0.;
+        const double at[3] = { p.x + p.vx * seconds, p.y + p.vy * seconds, p.z + p.vz * seconds };
+        const double v[3] = { p.vx, p.vy, p.vz };
+        const std::array<double, 16>& m = params.camera.worldToFrame;
+        double clip[4];
+        double rate[4];
+        for (std::size_t c = 0; c < 4; ++c) {
+            clip[c] = at[0] * m[c] + at[1] * m[4 + c] + at[2] * m[8 + c] + m[12 + c];
+            rate[c] = v[0] * m[c] + v[1] * m[4 + c] + v[2] * m[8 + c];
+        }
+        if (!(clip[3] > 0.)) {
+            return false;
+        }
+        // The derivative of clip / w, less its positive 1 / w^2.
+        *dx = (rate[0] * clip[3] - clip[0] * rate[3]) * params.camera.frameWidth * params.scaleX;
+        *dy = (rate[1] * clip[3] - clip[1] * rate[3]) * params.camera.frameHeight * params.scaleY;
+    }
+
+    return std::isfinite(*dx) && std::isfinite(*dy) && ((*dx != 0.) || (*dy != 0.));
+}
+
+// Below this many square pixels a card is edge on.
+const double kMinCardArea = 1e-6;
+
+// A card as one motion blur sample projects it: the map from (u, v, 1) on its uv square to
+// homogeneous coordinates in the pixel space at the render scale, row by row, its adjugate, and
+// the box of its corners.
+struct CardMap {
+    double h[9];
+    double inverse[9];
+    double minX = 0.;
+    double maxX = 0.;
+    double minY = 0.;
+    double maxY = 0.;
+};
+
+// False when the card is not drawn at that sample: a corner is behind the camera or it is edge on.
+bool
+cardMapAt(const ParticleRenderParticle& p,
+          const ParticleRenderParams& params,
+          double time,
+          CardMap* map)
+{
+    const ParticleRenderCamera& camera = params.camera;
+    const double seconds = (params.fps > 0.) ? time / params.fps : 0.;
+    const double centre[3] = { p.x + p.vx * seconds, p.y + p.vy * seconds, p.z + p.vz * seconds };
+    const double signs[4][2] = { { -1., -1. }, { 1., -1. }, { 1., 1. }, { -1., 1. } };
+    double corners[4][2];
+
+    for (int k = 0; k < 4; ++k) {
+        double world[3];
+        for (int c = 0; c < 3; ++c) {
+            world[c] = centre[c] + signs[k][0] * p.cardU[c] + signs[k][1] * p.cardV[c];
+        }
+        double fx = 0.;
+        double fy = 0.;
+        if (!frameOf(camera, world[0], world[1], world[2], &fx, &fy)) {
+            return false;
+        }
+        corners[k][0] = fx * params.scaleX;
+        corners[k][1] = fy * params.scaleY;
+    }
+    double twiceArea = 0.;
+    for (int k = 0; k < 4; ++k) {
+        const int n = (k + 1) % 4;
+        twiceArea += corners[k][0] * corners[n][1] - corners[n][0] * corners[k][1];
+    }
+    if (!(0.5 * std::abs(twiceArea) >= kMinCardArea)) {
+        return false;
+    }
+
+    const std::array<double, 16>& m = camera.worldToFrame;
+    const auto clipOf = [&](const double* d, double w, double out[4]) {
+        for (std::size_t c = 0; c < 4; ++c) {
+            out[c] = d[0] * m[c] + d[1] * m[4 + c] + d[2] * m[8 + c] + w * m[12 + c];
+        }
+    };
+    double a[4];
+    double b[4];
+    double o[4];
+    clipOf(p.cardU, 0., a);
+    clipOf(p.cardV, 0., b);
+    clipOf(centre, 1., o);
+    // (u, v) is at centre + (2u - 1) cardU + (2v - 1) cardV; projection is linear in homogeneous
+    // coordinates, so this map is exact.
+    const double sx = camera.frameWidth * params.scaleX;
+    const double sy = camera.frameHeight * params.scaleY;
+    double* h = map->h;
+    h[0] = sx * 2. * a[0];
+    h[1] = sx * 2. * b[0];
+    h[2] = sx * (o[0] - a[0] - b[0]);
+    h[3] = sy * 2. * a[1];
+    h[4] = sy * 2. * b[1];
+    h[5] = sy * (o[1] - a[1] - b[1]);
+    h[6] = 2. * a[3];
+    h[7] = 2. * b[3];
+    h[8] = o[3] - a[3] - b[3];
+    double* inv = map->inverse;
+    inv[0] = h[4] * h[8] - h[5] * h[7];
+    inv[1] = h[2] * h[7] - h[1] * h[8];
+    inv[2] = h[1] * h[5] - h[2] * h[4];
+    inv[3] = h[5] * h[6] - h[3] * h[8];
+    inv[4] = h[0] * h[8] - h[2] * h[6];
+    inv[5] = h[2] * h[3] - h[0] * h[5];
+    inv[6] = h[3] * h[7] - h[4] * h[6];
+    inv[7] = h[1] * h[6] - h[0] * h[7];
+    inv[8] = h[0] * h[4] - h[1] * h[3];
+    const double det = h[0] * inv[0] + h[1] * inv[3] + h[2] * inv[6];
+    if (!(std::abs(det) > 0.) || !std::isfinite(det)) {
+        return false;
+    }
+    map->minX = map->maxX = corners[0][0];
+    map->minY = map->maxY = corners[0][1];
+    for (int k = 1; k < 4; ++k) {
+        map->minX = std::min(map->minX, corners[k][0]);
+        map->maxX = std::max(map->maxX, corners[k][0]);
+        map->minY = std::min(map->minY, corners[k][1]);
+        map->maxY = std::max(map->maxY, corners[k][1]);
+    }
+
+    return true;
+}
+
+// Pixels past a card's corners that its shape can still reach: a gaussian's tail beyond its
+// radius, up to 1.5, and the half pixel of smoothing.
+const double kCardSupport = 2.;
+
 enum FootprintKindEnum {
     eFootprintDisc = 0,
     eFootprintGaussian,
@@ -177,7 +368,36 @@ footprintOf(const ParticleRenderParticle& p,
             FootprintKindEnum kind)
 {
     Footprint f;
-    const double radius = (double)p.radius * params.scaleX;
+
+    if (cardsDrawn(params)) {
+        if (!(p.alpha > 0.f) || !std::isfinite(p.alpha)) {
+            return f;
+        }
+        f.support = kCardSupport;
+        const int samples = sampleCount(params);
+        for (int s = 0; s < samples; ++s) {
+            CardMap map;
+            if (!cardMapAt(p, params, sampleTime(params, s, samples), &map)) {
+                continue;
+            }
+            if (!f.valid) {
+                f.minX = map.minX;
+                f.maxX = map.maxX;
+                f.minY = map.minY;
+                f.maxY = map.maxY;
+                f.valid = true;
+                continue;
+            }
+            f.minX = std::min(f.minX, map.minX);
+            f.maxX = std::max(f.maxX, map.maxX);
+            f.minY = std::min(f.minY, map.minY);
+            f.maxY = std::max(f.maxY, map.maxY);
+        }
+
+        return f;
+    }
+
+    const double radius = drawnRadius(p, params) * params.scaleX;
 
     if (!(radius > 0.) || !std::isfinite(radius) || !(p.alpha > 0.f) || !std::isfinite(p.alpha)) {
         return f;
@@ -323,8 +543,92 @@ struct TileDrawer {
         }
     }
 
+    // Adds the card's coverage at one motion blur sample to the scratch over box.
+    void drawCardSample(const ParticleRenderParticle& p,
+                        const CardMap& map,
+                        const RectI& box,
+                        FootprintKindEnum kind,
+                        const float premult[3],
+                        float weight,
+                        double fitU,
+                        double fitV)
+    {
+        const double par = params.pixelAspect;
+        const double* inv = map.inverse;
+        const double* h = map.h;
+        RectI sub;
+
+        if (!pixelsWithin(map.minX, map.maxX, map.minY, map.maxY, kCardSupport, par, box, &sub)) {
+            return;
+        }
+        for (int y = sub.y1; y < sub.y2; ++y) {
+            const double py = (double)y + 0.5;
+            float* out = scratchAt(sub.x1, y);
+            for (int x = sub.x1; x < sub.x2; ++x, out += 4) {
+                const double px = ((double)x + 0.5) * par;
+                const double ww = inv[6] * px + inv[7] * py + inv[8];
+                if (!(ww != 0.)) {
+                    continue;
+                }
+                const double u = (inv[0] * px + inv[1] * py + inv[2]) / ww;
+                const double v = (inv[3] * px + inv[4] * py + inv[5]) / ww;
+                // The card's plane beyond its edges can run behind the camera, where the map
+                // folds back onto the frame.
+                if (!((h[6] * u + h[7] * v + h[8]) > 0.) || !std::isfinite(u) || !std::isfinite(v)) {
+                    continue;
+                }
+                const double eu = u - 0.5;
+                const double ev = v - 0.5;
+                if (sprite) {
+                    float texel[4];
+                    spriteTexel(*sprite, 0.5 + eu * fitU, 0.5 + ev * fitV, texel);
+                    for (int c = 0; c < 3; ++c) {
+                        out[c] += texel[c] * premult[c] * weight;
+                    }
+                    out[3] += texel[3] * p.alpha * weight;
+                    continue;
+                }
+                // The shape is measured in pixels through the map's local scale, so that its edge
+                // is smoothed over one pixel however the card is turned.
+                const double duX = (inv[0] - u * inv[6]) / ww;
+                const double duY = (inv[1] - u * inv[7]) / ww;
+                const double dvX = (inv[3] - v * inv[6]) / ww;
+                const double dvY = (inv[4] - v * inv[7]) / ww;
+                const double rho = std::sqrt(eu * eu + ev * ev);
+                double gradient;
+                if (rho > 1e-9) {
+                    gradient = std::sqrt((eu * duX + ev * dvX) * (eu * duX + ev * dvX) + (eu * duY + ev * dvY) * (eu * duY + ev * dvY)) / rho;
+                } else {
+                    gradient = std::sqrt(0.5 * (duX * duX + duY * duY + dvX * dvX + dvY * dvY));
+                }
+                if (!(gradient > 0.) || !std::isfinite(gradient)) {
+                    continue;
+                }
+                const double radius = 0.5 / gradient;
+                const double distance = rho / gradient;
+                double coverage;
+                if (kind == eFootprintGaussian) {
+                    const double s0 = radius / 3.;
+                    const double sigma2 = s0 * s0 + 0.25;
+                    if (distance * distance > 9. * sigma2) {
+                        continue;
+                    }
+                    coverage = s0 * s0 / sigma2 * std::exp(-0.5 * distance * distance / sigma2);
+                } else {
+                    coverage = std::clamp(radius + 0.5 - distance, 0., 1.);
+                }
+                const float w = (float)coverage * weight;
+                for (int c = 0; c < 3; ++c) {
+                    out[c] += premult[c] * w;
+                }
+                out[3] += p.alpha * w;
+            }
+        }
+    }
+
     void draw(const ParticleRenderParticle& p)
     {
+        const bool card = cardsDrawn(params);
         const FootprintKindEnum kind = sprite ? eFootprintSprite : ((params.shape == eParticleRenderShapeGaussian) ? eFootprintGaussian : eFootprintDisc);
         const Footprint f = footprintOf(p, params, kind);
         const double par = params.pixelAspect;
@@ -340,59 +644,78 @@ struct TileDrawer {
         const int samples = sampleCount(params);
         const float weight = 1.f / (float)samples;
         const float premult[3] = { p.colour[0] * p.alpha, p.colour[1] * p.alpha, p.colour[2] * p.alpha };
-        const double angle = (double)p.angle * M_PI / 180.;
-        const double cosA = std::cos(angle);
-        const double sinA = std::sin(angle);
-        double fitX = 0.;
-        double fitY = 0.;
+        // The sprite's longer side, in square pixels, spans the diameter, or the card's side.
+        double longest = 0.;
+        double spriteWidth = 1.;
         if (sprite) {
-            // The sprite's longer side, in square pixels, spans the diameter.
             const double spritePar = (sprite->pixelAspect > 0.) ? sprite->pixelAspect : 1.;
-            const double spriteWidth = (double)sprite->width * spritePar;
-            const double fit = std::max(spriteWidth, (double)sprite->height) / (2. * f.radius);
-            fitX = fit / spriteWidth;
-            fitY = fit / (double)sprite->height;
+            spriteWidth = (double)sprite->width * spritePar;
+            longest = std::max(spriteWidth, (double)sprite->height);
         }
-        const double support2 = f.support * f.support;
 
-        for (int s = 0; s < samples; ++s) {
-            double cx = 0.;
-            double cy = 0.;
-            RectI sub;
-            if (!sampleCentre(p, params, sampleTime(params, s, samples), &cx, &cy) || !pixelsWithin(cx, cx, cy, cy, f.support, par, box, &sub)) {
-                continue;
+        if (card) {
+            const double fitU = longest / spriteWidth;
+            const double fitV = sprite ? longest / (double)sprite->height : 1.;
+            for (int s = 0; s < samples; ++s) {
+                CardMap map;
+                if (cardMapAt(p, params, sampleTime(params, s, samples), &map)) {
+                    drawCardSample(p, map, box, kind, premult, weight, fitU, fitV);
+                }
             }
-            for (int y = sub.y1; y < sub.y2; ++y) {
-                const double dy = (double)y + 0.5 - cy;
-                float* out = scratchAt(sub.x1, y);
-                for (int x = sub.x1; x < sub.x2; ++x, out += 4) {
-                    const double dx = ((double)x + 0.5) * par - cx;
-                    if (sprite) {
-                        const double ru = dx * cosA + dy * sinA;
-                        const double rv = -dx * sinA + dy * cosA;
-                        float texel[4];
-                        spriteTexel(*sprite, 0.5 + ru * fitX, 0.5 + rv * fitY, texel);
-                        for (int c = 0; c < 3; ++c) {
-                            out[c] += texel[c] * premult[c] * weight;
+        } else {
+            const double fitX = sprite ? longest / (2. * f.radius) / spriteWidth : 0.;
+            const double fitY = sprite ? longest / (2. * f.radius) / (double)sprite->height : 0.;
+            const double baseAngle = particleRenderSpriteAngle(p, params);
+            const double support2 = f.support * f.support;
+
+            for (int s = 0; s < samples; ++s) {
+                const double time = sampleTime(params, s, samples);
+                double cx = 0.;
+                double cy = 0.;
+                RectI sub;
+                if (!sampleCentre(p, params, time, &cx, &cy) || !pixelsWithin(cx, cx, cy, cy, f.support, par, box, &sub)) {
+                    continue;
+                }
+                double angle = baseAngle;
+                double moveX = 0.;
+                double moveY = 0.;
+                if (sprite && params.alignToVelocity && screenDirection(p, params, time, &moveX, &moveY)) {
+                    angle += std::atan2(moveY, moveX) * 180. / M_PI;
+                }
+                const double cosA = std::cos(angle * M_PI / 180.);
+                const double sinA = std::sin(angle * M_PI / 180.);
+                for (int y = sub.y1; y < sub.y2; ++y) {
+                    const double dy = (double)y + 0.5 - cy;
+                    float* out = scratchAt(sub.x1, y);
+                    for (int x = sub.x1; x < sub.x2; ++x, out += 4) {
+                        const double dx = ((double)x + 0.5) * par - cx;
+                        if (sprite) {
+                            const double ru = dx * cosA + dy * sinA;
+                            const double rv = -dx * sinA + dy * cosA;
+                            float texel[4];
+                            spriteTexel(*sprite, 0.5 + ru * fitX, 0.5 + rv * fitY, texel);
+                            for (int c = 0; c < 3; ++c) {
+                                out[c] += texel[c] * premult[c] * weight;
+                            }
+                            out[3] += texel[3] * p.alpha * weight;
+                            continue;
                         }
-                        out[3] += texel[3] * p.alpha * weight;
-                        continue;
+                        const double d2 = dx * dx + dy * dy;
+                        if (d2 > support2) {
+                            continue;
+                        }
+                        double coverage;
+                        if (kind == eFootprintGaussian) {
+                            coverage = f.peak * std::exp(-0.5 * d2 / f.sigma2);
+                        } else {
+                            coverage = std::clamp(f.radius + 0.5 - std::sqrt(d2), 0., 1.);
+                        }
+                        const float w = (float)coverage * weight;
+                        for (int c = 0; c < 3; ++c) {
+                            out[c] += premult[c] * w;
+                        }
+                        out[3] += p.alpha * w;
                     }
-                    const double d2 = dx * dx + dy * dy;
-                    if (d2 > support2) {
-                        continue;
-                    }
-                    double coverage;
-                    if (kind == eFootprintGaussian) {
-                        coverage = f.peak * std::exp(-0.5 * d2 / f.sigma2);
-                    } else {
-                        coverage = std::clamp(f.radius + 0.5 - std::sqrt(d2), 0., 1.);
-                    }
-                    const float w = (float)coverage * weight;
-                    for (int c = 0; c < 3; ++c) {
-                        out[c] += premult[c] * w;
-                    }
-                    out[3] += p.alpha * w;
                 }
             }
         }
@@ -471,13 +794,49 @@ particleRenderCamera(const std::array<double, 16>& cameraToWorld,
     for (int j = 0; j < 3; ++j) {
         camera->right[(std::size_t)j] = r(0, j) / length;
     }
+    const double upLength = std::sqrt(r(1, 0) * r(1, 0) + r(1, 1) * r(1, 1) + r(1, 2) * r(1, 2));
+    if (!(upLength > 0.) || !std::isfinite(upLength)) {
+        return false;
+    }
+    for (int j = 0; j < 3; ++j) {
+        camera->up[(std::size_t)j] = r(1, j) / upLength;
+    }
     camera->frameWidth = frameWidth;
     camera->frameHeight = frameHeight;
 
     return true;
 }
 
+double
+particleRenderSpriteAngle(const ParticleRenderParticle& p,
+                          const ParticleRenderParams& params)
+{
+    return (double)p.angle + params.spriteRotation + randomTurn(p, params);
+}
+
 namespace {
+// Turns p's card axes into its half-axes: its own or the camera's, spun about the card's normal
+// by the sprite rotation and the random turn, and of its world radius.
+void
+setCardHalfAxes(ParticleRenderParticle& p,
+                const ParticleRenderParams& params)
+{
+    double u[3];
+    double v[3];
+    for (std::size_t c = 0; c < 3; ++c) {
+        u[c] = p.hasCardAxes ? p.cardU[c] : params.camera.right[c];
+        v[c] = p.hasCardAxes ? p.cardV[c] : params.camera.up[c];
+    }
+    const double spin = (params.spriteRotation + randomTurn(p, params)) * M_PI / 180.;
+    const double cosS = std::cos(spin);
+    const double sinS = std::sin(spin);
+    const double r = (double)p.radius;
+    for (std::size_t c = 0; c < 3; ++c) {
+        p.cardU[c] = r * (u[c] * cosS + v[c] * sinS);
+        p.cardV[c] = r * (v[c] * cosS - u[c] * sinS);
+    }
+}
+
 // Sets p's depth and canonical radius from where the camera sees it: at the rendered frame when it
 // is in front of the camera there, otherwise at the first motion blur sample that is. False when
 // the camera sees none of them.
@@ -500,6 +859,9 @@ projectParticle(ParticleRenderParticle& p,
             continue;
         }
         p.depth = depthOf(camera, x, y, z);
+        if (cardsDrawn(params)) {
+            setCardHalfAxes(p, params);
+        }
         // The size the camera sees a sphere of the radius at: its extent across the frame.
         const double r = (double)p.radius;
         double ex = 0.;
@@ -689,14 +1051,15 @@ splatProjected(const std::vector<ParticleRenderParticle>& drawn,
     if (area.isNull()) {
         return !cancel.check();
     }
+    const GeoImageSampler* usedSprite = isSpriteUsable(sprite) ? sprite : nullptr;
+    const ParticleRenderParams drawParams = withResolvedSize(params, usedSprite != nullptr);
     ParticleRenderBins bins;
-    if (!particleRenderBin(drawn, params, area, &bins, cancel, maxThreads)) {
+    if (!particleRenderBin(drawn, drawParams, area, &bins, cancel, maxThreads)) {
         return false;
     }
-    const GeoImageSampler* usedSprite = isSpriteUsable(sprite) ? sprite : nullptr;
 
     parallelForCancellable(bins.tilesX * bins.tilesY, maxThreads, cancel, [&](int t) {
-        TileDrawer drawer { params, usedSprite, target, bins.tileRect(t), std::vector<float>() };
+        TileDrawer drawer { drawParams, usedSprite, target, bins.tileRect(t), std::vector<float>() };
         drawer.scratch.assign((std::size_t)drawer.tile.width() * (std::size_t)drawer.tile.height() * 4, 0.f);
         drawer.clear();
         const std::size_t end = bins.offsets[(std::size_t)t + 1];
@@ -805,7 +1168,7 @@ namespace {
 bool
 recordProjected(gpu::GpuRecordContext& context,
                 const std::vector<ParticleRenderParticle>& projected,
-                const ParticleRenderParams& params,
+                const ParticleRenderParams& chosenParams,
                 const RectI& window,
                 const GpuImageView& output,
                 RenderCancellation& cancel,
@@ -813,6 +1176,8 @@ recordProjected(gpu::GpuRecordContext& context,
                 std::string* errorMessage)
 {
     errorMessage->clear();
+    ParticleRenderParams params = withResolvedSize(chosenParams, false);
+    params.orientation = eParticleRenderOrientationScreenFacing;
     const RectI& area = window;
     if (area.isNull()) {
         return !cancel.check();
@@ -863,7 +1228,7 @@ recordProjected(gpu::GpuRecordContext& context,
         out[3] = (float)p.vx;
         out[4] = (float)p.vy;
         out[5] = (float)p.vz;
-        out[6] = p.radius;
+        out[6] = (float)drawnRadius(p, params);
         out[7] = p.colour[0];
         out[8] = p.colour[1];
         out[9] = p.colour[2];
@@ -1026,10 +1391,89 @@ readPointAttribute(const GeoDetail& detail,
 
     return true;
 }
+
+bool
+normalise(double v[3])
+{
+    const double length = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    if (!(length > 0.) || !std::isfinite(length)) {
+        return false;
+    }
+    for (int c = 0; c < 3; ++c) {
+        v[c] /= length;
+    }
+
+    return true;
+}
+
+void
+cross(const double a[3],
+      const double b[3],
+      double out[3])
+{
+    out[0] = a[1] * b[2] - a[2] * b[1];
+    out[1] = a[2] * b[0] - a[0] * b[2];
+    out[2] = a[0] * b[1] - a[1] * b[0];
+}
+
+// The card axes of the quaternion (x, y, z, w): its rotation of world X and Y.
+void
+setAxesFromOrient(ParticleRenderParticle& p,
+                  const double* q)
+{
+    const double length = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+    if (!(length > 0.) || !std::isfinite(length)) {
+        return;
+    }
+    const double x = q[0] / length;
+    const double y = q[1] / length;
+    const double z = q[2] / length;
+    const double w = q[3] / length;
+    p.cardU[0] = 1. - 2. * (y * y + z * z);
+    p.cardU[1] = 2. * (x * y + w * z);
+    p.cardU[2] = 2. * (x * z - w * y);
+    p.cardV[0] = 2. * (x * y - w * z);
+    p.cardV[1] = 1. - 2. * (x * x + z * z);
+    p.cardV[2] = 2. * (y * z + w * x);
+    p.hasCardAxes = true;
+}
+
+// The card axes of normal and up, up being null when absent.
+void
+setAxesFromNormal(ParticleRenderParticle& p,
+                  const double* normal,
+                  const double* up)
+{
+    double n[3] = { normal[0], normal[1], normal[2] };
+    if (!normalise(n)) {
+        return;
+    }
+    double u[3];
+    if (up) {
+        const double given[3] = { up[0], up[1], up[2] };
+        cross(given, n, u);
+    }
+    if (!up || !normalise(u)) {
+        const bool alongY = std::abs(n[1]) > 1. - 1e-9;
+        const double fallback[3] = { 0., alongY ? 0. : 1., alongY ? 1. : 0. };
+        cross(fallback, n, u);
+        if (!normalise(u)) {
+            return;
+        }
+    }
+    double v[3];
+    cross(n, u, v);
+    for (int c = 0; c < 3; ++c) {
+        p.cardU[c] = u[c];
+        p.cardV[c] = v[c];
+    }
+    p.hasCardAxes = true;
+}
 } // namespace
 
 bool
 particleRenderGather(const GeoDetail& detail,
+                     const ParticleRenderAttributes& attributes,
                      std::vector<ParticleRenderParticle>* particles,
                      std::string* errorMessage)
 {
@@ -1049,11 +1493,14 @@ particleRenderGather(const GeoDetail& detail,
     }
 
     // One attribute is held at a time: each is read, applied and released before the next.
-    const auto apply = [&](const char* name,
+    const auto apply = [&](const std::string& name,
                            const std::function<void(ParticleRenderParticle&, const double*, int)>& set) {
+        if (name.empty()) {
+            return true;
+        }
         std::vector<double> values;
         int stride = 0;
-        if (!readPointAttribute(detail, name, &values, &stride, errorMessage)) {
+        if (!readPointAttribute(detail, name.c_str(), &values, &stride, errorMessage)) {
             return false;
         }
         if (stride == 0) {
@@ -1062,6 +1509,39 @@ particleRenderGather(const GeoDetail& detail,
         std::size_t k = 0;
         detail.pointMap().forEachLive([&](GeoIndex, GeoOffset offset) {
             set((*particles)[k++], values.data() + (std::size_t)offset * (std::size_t)stride, stride);
+        });
+
+        return true;
+    };
+    // The orient quaternion when there is one, the normal and up otherwise.
+    const auto readCardAxes = [&]() {
+        const auto present = [&](const std::string& name, int minimumStride) {
+            const GeoAttribute* attribute = name.empty() ? nullptr : detail.findAttribute(eGeoAttribClassPoint, name.c_str());
+            return attribute && (attribute->tupleSize() >= minimumStride);
+        };
+        if (present(attributes.orient, 4)) {
+            return apply(attributes.orient, [](ParticleRenderParticle& p, const double* v, int) {
+                setAxesFromOrient(p, v);
+            });
+        }
+        if (!present(attributes.normal, 3)) {
+            return true;
+        }
+        std::vector<double> normals;
+        std::vector<double> ups;
+        int normalStride = 0;
+        int upStride = 0;
+        if (!readPointAttribute(detail, attributes.normal.c_str(), &normals, &normalStride, errorMessage)) {
+            return false;
+        }
+        if (present(attributes.up, 3) && !readPointAttribute(detail, attributes.up.c_str(), &ups, &upStride, errorMessage)) {
+            return false;
+        }
+        std::size_t k = 0;
+        detail.pointMap().forEachLive([&](GeoIndex, GeoOffset offset) {
+            const std::size_t o = (std::size_t)offset;
+            const double* up = (upStride >= 3) ? ups.data() + o * (std::size_t)upStride : nullptr;
+            setAxesFromNormal((*particles)[k++], normals.data() + o * (std::size_t)normalStride, up);
         });
 
         return true;
@@ -1077,7 +1557,7 @@ particleRenderGather(const GeoDetail& detail,
         && apply(kGeoParticleAttrAlpha, [](ParticleRenderParticle& p, const double* v, int) {
                           p.alpha = (float)v[0];
                       })
-        && apply(kParticleRenderAttrAngle, [](ParticleRenderParticle& p, const double* v, int) {
+        && apply(attributes.rotation, [](ParticleRenderParticle& p, const double* v, int) {
                           p.angle = (float)v[0];
                       })
         && apply(kGeoParticleAttrVelocity, [](ParticleRenderParticle& p, const double* v, int stride) {
@@ -1091,7 +1571,8 @@ particleRenderGather(const GeoDetail& detail,
                       })
         && apply(kGeoParticleAttrId, [](ParticleRenderParticle& p, const double* v, int) {
                           p.id = (std::int64_t)std::llround(v[0]);
-                      });
+                      })
+        && (!attributes.card || readCardAxes());
     if (!read) {
         particles->clear();
     }
@@ -1175,8 +1656,7 @@ ParticleRender::initializeKnobs()
 
     KnobChoicePtr shape = createKnob<KnobChoice>(tr("Shape").toStdString());
     shape->setName(kParticleRenderParamShape);
-    shape->setHintToolTip(tr("How each particle is drawn when no Sprite is connected. Its radius in pixels is its "
-                             "pscale.")
+    shape->setHintToolTip(tr("How each particle is drawn when no Sprite is connected, at the size Size Mode gives.")
                               .toStdString());
     {
         std::vector<ChoiceOption> options;
@@ -1190,6 +1670,44 @@ ParticleRender::initializeKnobs()
     shape->setAnimationEnabled(false);
     page->addKnob(shape);
     _shape = shape;
+
+    KnobChoicePtr sizeMode = createKnob<KnobChoice>(tr("Size Mode").toStdString());
+    sizeMode->setName(kParticleRenderParamSizeMode);
+    sizeMode->setHintToolTip(tr("What sets the size each particle is drawn at. Cards are always their pscale in "
+                                "world units.")
+                                 .toStdString());
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("auto", tr("Auto").toStdString(),
+                                       tr("Point Size without a Sprite, or with one whose channels a sprite cannot "
+                                          "use; Pscale with a usable Sprite.")
+                                           .toStdString()));
+        options.push_back(ChoiceOption("pointSize", tr("Point Size").toStdString(),
+                                       tr("Every particle is Point Size pixels across, whatever its pscale and, in "
+                                          "3D, its distance.")
+                                           .toStdString()));
+        options.push_back(ChoiceOption("pscale", tr("Pscale").toStdString(),
+                                       tr("Each particle's radius is its pscale: in pixels in 2D, in world units in "
+                                          "3D, shrinking with distance.")
+                                           .toStdString()));
+        sizeMode->populateChoices(options);
+    }
+    sizeMode->setDefaultValue((int)eParticleRenderSizeAuto);
+    sizeMode->setAnimationEnabled(false);
+    page->addKnob(sizeMode);
+    _sizeMode = sizeMode;
+
+    KnobDoublePtr pointSize = createKnob<KnobDouble>(tr("Point Size").toStdString());
+    pointSize->setName(kParticleRenderParamPointSize);
+    pointSize->setHintToolTip(tr("The diameter of every particle in Point Size mode, in pixels of the full-resolution "
+                                 "image, so it scales with the render scale.")
+                                  .toStdString());
+    pointSize->setDefaultValue(1.);
+    pointSize->setMinimum(0.);
+    pointSize->setDisplayMinimum(0.);
+    pointSize->setDisplayMaximum(20.);
+    page->addKnob(pointSize);
+    _pointSize = pointSize;
 
     KnobChoicePtr blend = createKnob<KnobChoice>(tr("Blend").toStdString());
     blend->setName(kParticleRenderParamBlend);
@@ -1206,10 +1724,108 @@ ParticleRender::initializeKnobs()
                                            .toStdString()));
         blend->populateChoices(options);
     }
-    blend->setDefaultValue((int)eParticleRenderBlendOver);
+    blend->setDefaultValue((int)eParticleRenderBlendAdditive);
     blend->setAnimationEnabled(false);
     page->addKnob(blend);
     _blend = blend;
+
+    KnobChoicePtr orientation = createKnob<KnobChoice>(tr("Sprite Orientation").toStdString());
+    orientation->setName(kParticleRenderParamSpriteOrientation);
+    orientation->setHintToolTip(tr("How each particle's sprite or shape faces the camera.").toStdString());
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("screenFacing", tr("Screen Facing").toStdString(),
+                                       tr("Flat on the image, turned by the rotation controls.").toStdString()));
+        options.push_back(ChoiceOption("card", tr("Card").toStdString(),
+                                       tr("A square of side twice the pscale in world space, turned in 3D by the "
+                                          "Orient Attribute, or else by the Normal Attribute and Up Attribute, or "
+                                          "else facing the camera, and seen through it in perspective. Sprite "
+                                          "Rotation and Rotation Random spin it about its normal. Cards need Space "
+                                          "3D; in 2D the sprites face the screen. Cards are drawn on the CPU.")
+                                           .toStdString()));
+        orientation->populateChoices(options);
+    }
+    orientation->setDefaultValue((int)eParticleRenderOrientationScreenFacing);
+    orientation->setAnimationEnabled(false);
+    page->addKnob(orientation);
+    _spriteOrientation = orientation;
+
+    KnobStringPtr rotationAttribute = createKnob<KnobString>(tr("Rotation Attribute").toStdString());
+    rotationAttribute->setName(kParticleRenderParamRotationAttribute);
+    rotationAttribute->setDefaultValue(std::string(kParticleRenderAttrAngle));
+    rotationAttribute->setAnimationEnabled(false);
+    rotationAttribute->setHintToolTip(tr("The point attribute holding each screen-facing sprite's angle, in degrees "
+                                         "counter-clockwise. Empty, or an attribute the particles lack, turns none.")
+                                          .toStdString());
+    page->addKnob(rotationAttribute);
+    _rotationAttribute = rotationAttribute;
+
+    KnobDoublePtr spriteRotation = createKnob<KnobDouble>(tr("Sprite Rotation").toStdString());
+    spriteRotation->setName(kParticleRenderParamSpriteRotation);
+    spriteRotation->setHintToolTip(tr("Degrees counter-clockwise added to every sprite's angle, or spun about every "
+                                      "card's normal.")
+                                       .toStdString());
+    spriteRotation->setDefaultValue(0.);
+    spriteRotation->setDisplayMinimum(-180.);
+    spriteRotation->setDisplayMaximum(180.);
+    page->addKnob(spriteRotation);
+    _spriteRotation = spriteRotation;
+
+    KnobDoublePtr rotationRandom = createKnob<KnobDouble>(tr("Rotation Random").toStdString());
+    rotationRandom->setName(kParticleRenderParamRotationRandom);
+    rotationRandom->setHintToolTip(tr("Turns each sprite or card by its own amount, up to half this many degrees "
+                                      "either way. The amount comes from the particle's id, so it stays with the "
+                                      "particle from frame to frame.")
+                                       .toStdString());
+    rotationRandom->setDefaultValue(0.);
+    rotationRandom->setMinimum(0.);
+    rotationRandom->setDisplayMinimum(0.);
+    rotationRandom->setDisplayMaximum(360.);
+    page->addKnob(rotationRandom);
+    _rotationRandom = rotationRandom;
+
+    KnobBoolPtr alignToVelocity = createKnob<KnobBool>(tr("Align To Velocity").toStdString());
+    alignToVelocity->setName(kParticleRenderParamAlignToVelocity);
+    alignToVelocity->setHintToolTip(tr("Turns each screen-facing sprite further by the direction it moves in on the "
+                                       "image, at every motion blur sample, so its x axis points along its motion. "
+                                       "A particle that does not move on the image keeps its angle.")
+                                        .toStdString());
+    alignToVelocity->setDefaultValue(false);
+    alignToVelocity->setAnimationEnabled(false);
+    page->addKnob(alignToVelocity);
+    _alignToVelocity = alignToVelocity;
+
+    KnobStringPtr orientAttribute = createKnob<KnobString>(tr("Orient Attribute").toStdString());
+    orientAttribute->setName(kParticleRenderParamOrientAttribute);
+    orientAttribute->setDefaultValue(std::string(kParticleRenderAttrOrient));
+    orientAttribute->setAnimationEnabled(false);
+    orientAttribute->setHintToolTip(tr("The point attribute holding each card's rotation, a quaternion of 4 values "
+                                       "x, y, z, w turning the card's x and y axes from world X and Y. Takes "
+                                       "precedence over the Normal Attribute.")
+                                        .toStdString());
+    page->addKnob(orientAttribute);
+    _orientAttribute = orientAttribute;
+
+    KnobStringPtr normalAttribute = createKnob<KnobString>(tr("Normal Attribute").toStdString());
+    normalAttribute->setName(kParticleRenderParamNormalAttribute);
+    normalAttribute->setDefaultValue(std::string(kParticleRenderAttrNormal));
+    normalAttribute->setAnimationEnabled(false);
+    normalAttribute->setHintToolTip(tr("The point attribute holding the direction each card faces, used when there "
+                                       "is no Orient Attribute. Without either, cards face the camera.")
+                                        .toStdString());
+    page->addKnob(normalAttribute);
+    _normalAttribute = normalAttribute;
+
+    KnobStringPtr upAttribute = createKnob<KnobString>(tr("Up Attribute").toStdString());
+    upAttribute->setName(kParticleRenderParamUpAttribute);
+    upAttribute->setDefaultValue(std::string(kParticleRenderAttrUp));
+    upAttribute->setAnimationEnabled(false);
+    upAttribute->setHintToolTip(tr("The point attribute holding the direction a card's y axis leans toward, about "
+                                   "its normal. Without it, or along the normal, world +Y is up, or +Z for a card "
+                                   "facing along Y.")
+                                    .toStdString());
+    page->addKnob(upAttribute);
+    _upAttribute = upAttribute;
 
     KnobIntPtr samples = createKnob<KnobInt>(tr("Motion Blur Samples").toStdString());
     samples->setName(kParticleRenderParamMotionBlurSamples);
@@ -1255,6 +1871,25 @@ ParticleRender::readParams(double time,
     if (const KnobChoicePtr blend = _blend.lock()) {
         p.blend = (blend->getValueAtTime(time, 0, view) == (int)eParticleRenderBlendAdditive) ? eParticleRenderBlendAdditive : eParticleRenderBlendOver;
     }
+    if (const KnobChoicePtr sizeMode = _sizeMode.lock()) {
+        const int mode = sizeMode->getValueAtTime(time, 0, view);
+        p.sizeMode = (mode == (int)eParticleRenderSizePointSize) ? eParticleRenderSizePointSize : ((mode == (int)eParticleRenderSizePscale) ? eParticleRenderSizePscale : eParticleRenderSizeAuto);
+    }
+    if (const KnobDoublePtr pointSize = _pointSize.lock()) {
+        p.pointSize = std::max(0., pointSize->getValueAtTime(time, 0, view));
+    }
+    if (const KnobDoublePtr spriteRotation = _spriteRotation.lock()) {
+        p.spriteRotation = spriteRotation->getValueAtTime(time, 0, view);
+    }
+    if (const KnobDoublePtr rotationRandom = _rotationRandom.lock()) {
+        p.rotationRandom = std::max(0., rotationRandom->getValueAtTime(time, 0, view));
+    }
+    if (const KnobBoolPtr alignToVelocity = _alignToVelocity.lock()) {
+        p.alignToVelocity = alignToVelocity->getValueAtTime(time, 0, view);
+    }
+    if (cardsChosen(time, view)) {
+        p.orientation = eParticleRenderOrientationCard;
+    }
     if (const KnobIntPtr samples = _motionBlurSamples.lock()) {
         p.motionBlurSamples = std::max(1, (int)samples->getValueAtTime(time, 0, view));
     }
@@ -1273,6 +1908,15 @@ ParticleRender::readParams(double time,
     }
 
     return p;
+}
+
+bool
+ParticleRender::cardsChosen(double time,
+                            ViewIdx view) const
+{
+    const KnobChoicePtr orientation = _spriteOrientation.lock();
+
+    return orientation && (orientation->getValueAtTime(time, 0, view) == (int)eParticleRenderOrientationCard);
 }
 
 double
@@ -1510,7 +2154,21 @@ ParticleRender::fetchParticles(double time,
 
         return false;
     }
-    if (detail && !particleRenderGather(*detail, particles, &error)) {
+    ParticleRenderAttributes attributes;
+    if (const KnobStringPtr rotation = _rotationAttribute.lock()) {
+        attributes.rotation = rotation->getValue();
+    }
+    attributes.card = cardsChosen(time, view);
+    if (const KnobStringPtr orient = _orientAttribute.lock()) {
+        attributes.orient = orient->getValue();
+    }
+    if (const KnobStringPtr normal = _normalAttribute.lock()) {
+        attributes.normal = normal->getValue();
+    }
+    if (const KnobStringPtr up = _upAttribute.lock()) {
+        attributes.up = up->getValue();
+    }
+    if (detail && !particleRenderGather(*detail, attributes, particles, &error)) {
         setPersistentMessage(eMessageTypeError, error);
 
         return false;
@@ -1593,13 +2251,21 @@ ParticleRender::prepareDraw(double time,
             return false;
         }
         clearPersistentMessage(false);
-    } else if (getInput(kInputCamera)) {
-        setPersistentMessage(eMessageTypeInfo, tr("Space is 2D, so the camera on Camera is ignored and the particles "
-                                                  "are drawn in image coordinates. Set Space to 3D to see them through "
-                                                  "it.")
-                                                   .toStdString());
     } else {
-        clearPersistentMessage(false);
+        QStringList notes;
+        if (getInput(kInputCamera)) {
+            notes << tr("Space is 2D, so the camera on Camera is ignored and the particles are drawn in image "
+                        "coordinates. Set Space to 3D to see them through it.");
+        }
+        if (params->orientation == eParticleRenderOrientationCard) {
+            notes << tr("Sprite Orientation is Card, but cards are only seen through a camera in Space 3D, so the "
+                        "sprites face the screen.");
+        }
+        if (notes.isEmpty()) {
+            clearPersistentMessage(false);
+        } else {
+            setPersistentMessage(eMessageTypeInfo, notes.join(QLatin1Char(' ')).toStdString());
+        }
     }
 
     return true;
@@ -1683,7 +2349,13 @@ ParticleRender::canRenderOnGpu(const GpuQuery& query) const
         return false;
     }
 
-    return !getInput(kInputSprite);
+    if (getInput(kInputSprite)) {
+        return false;
+    }
+    const KnobChoicePtr space = _space.lock();
+    const bool in3D = space && (space->getValueAtTime(query.time, 0, query.view) == (int)eGeoParticleSpace3D);
+
+    return !(in3D && cardsChosen(query.time, query.view));
 #else
     Q_UNUSED(query);
 

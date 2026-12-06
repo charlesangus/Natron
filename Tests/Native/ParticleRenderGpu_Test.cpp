@@ -132,36 +132,47 @@ testCamera(const std::array<double, 3>& offset = { 0., 0., 0. })
     return camera;
 }
 
+// Over, each particle at its pscale.
+ParticleRenderParams
+overAtPscale()
+{
+    ParticleRenderParams params;
+    params.blend = eParticleRenderBlendOver;
+    params.sizeMode = eParticleRenderSizePscale;
+
+    return params;
+}
+
 std::vector<ParityCase>
 parityCases()
 {
     std::vector<ParityCase> cases;
     {
-        ParityCase c { "disc", ParticleRenderParams(), randomParticles(false, false) };
+        ParityCase c { "disc", overAtPscale(), randomParticles(false, false) };
         cases.push_back(c);
     }
     {
-        ParityCase c { "gaussian additive", ParticleRenderParams(), randomParticles(false, false) };
+        ParityCase c { "gaussian additive", overAtPscale(), randomParticles(false, false) };
         c.params.shape = eParticleRenderShapeGaussian;
         c.params.blend = eParticleRenderBlendAdditive;
         cases.push_back(c);
     }
     {
-        ParityCase c { "over", ParticleRenderParams(), randomParticles(false, false) };
+        ParityCase c { "over", overAtPscale(), randomParticles(false, false) };
         c.params.shape = eParticleRenderShapeGaussian;
         c.params.pixelAspect = 2.;
         c.params.scaleX = c.params.scaleY = 0.5;
         cases.push_back(c);
     }
     {
-        ParityCase c { "motion blur", ParticleRenderParams(), randomParticles(false, true) };
+        ParityCase c { "motion blur", overAtPscale(), randomParticles(false, true) };
         c.params.motionBlurSamples = 5;
         c.params.shutterOpen = -0.5;
         c.params.shutterClose = 0.5;
         cases.push_back(c);
     }
     {
-        ParityCase c { "camera with motion blur", ParticleRenderParams(), randomParticles(true, true) };
+        ParityCase c { "camera with motion blur", overAtPscale(), randomParticles(true, true) };
         c.params.useCamera = true;
         c.params.camera = testCamera();
         c.params.motionBlurSamples = 4;
@@ -170,7 +181,7 @@ parityCases()
     {
         // Positions this far out keep only a hundredth of a unit in float.
         const std::array<double, 3> offset = { 1e5, -1e5, 1e5 };
-        ParityCase c { "camera far from the origin", ParticleRenderParams(), randomParticles(true, true) };
+        ParityCase c { "camera far from the origin", overAtPscale(), randomParticles(true, true) };
         for (ParticleRenderParticle& p : c.particles) {
             p.x += offset[0];
             p.y += offset[1];
@@ -178,6 +189,24 @@ parityCases()
         }
         c.params.useCamera = true;
         c.params.camera = testCamera(offset);
+        c.params.motionBlurSamples = 4;
+        cases.push_back(c);
+    }
+    {
+        ParityCase c { "point size", ParticleRenderParams(), randomParticles(false, true) };
+        c.params.pointSize = 6.;
+        c.params.pixelAspect = 2.;
+        c.params.scaleX = c.params.scaleY = 0.5;
+        c.params.motionBlurSamples = 3;
+        cases.push_back(c);
+    }
+    {
+        ParityCase c { "point size through a camera", ParticleRenderParams(), randomParticles(true, true) };
+        c.params.sizeMode = eParticleRenderSizePointSize;
+        c.params.pointSize = 4.;
+        c.params.shape = eParticleRenderShapeGaussian;
+        c.params.useCamera = true;
+        c.params.camera = testCamera();
         c.params.motionBlurSamples = 4;
         cases.push_back(c);
     }
@@ -352,7 +381,7 @@ TEST_F(ParticleRenderGpuTest, OverIsTheSameOnEveryRun)
     if (!createRuntime(runtime)) {
         return;
     }
-    ParityCase c { "over", ParticleRenderParams(), randomParticles(false, true) };
+    ParityCase c { "over", overAtPscale(), randomParticles(false, true) };
     c.params.motionBlurSamples = 3;
     std::vector<float> first;
     std::vector<float> second;

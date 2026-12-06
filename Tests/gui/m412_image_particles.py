@@ -97,6 +97,7 @@ SOLVER_SPACE_2D = 1
 RENDER_SPACE_3D = 0
 RENDER_SPACE_2D = 1
 BLEND_ADDITIVE = 1
+SIZE_MODE_PSCALE = 2
 PAIR_KIND = "ParticleLoop"
 BEGIN_ID = "ParticleLoopBegin"
 END_ID = "ParticleLoopEnd"
@@ -202,6 +203,7 @@ try:
     require(render_a.connectInput(0, end_a), "connect the ParticleLoopEnd into the ParticleRender")
     param(render_a, "space").setValue(RENDER_SPACE_2D)
     param(render_a, "blend").setValue(BLEND_ADDITIVE)
+    param(render_a, "sizeMode").setValue(SIZE_MODE_PSCALE)
     param(render_a, "motionBlurSamples").setValue(MOTION_BLUR_SAMPLES)
     plate = make("Constant", 500, 900)
     param(plate, "color").set(*PLATE)
@@ -244,6 +246,7 @@ try:
     require(render_b.connectInput(0, end_b), "connect the ParticleLoopEnd into the ParticleRender")
     require(render_b.connectInput(2, camera), "connect the camera into the ParticleRender's Camera input")
     param(render_b, "space").setValue(RENDER_SPACE_3D)
+    param(render_b, "sizeMode").setValue(SIZE_MODE_PSCALE)
 
     viewer = app.getNode("Viewer1")
     if viewer is None:

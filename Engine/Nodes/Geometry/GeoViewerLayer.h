@@ -82,6 +82,10 @@ struct GeoComponentSelection {
  * owner calls refreshLayer(), with the lock it holds over the stage composing the layer taken
  * exclusively. No other stage composes the layer, so that lock is all a refresh needs: the layers
  * GeoToUSD serves to scene nodes are separate layers and never see these edits.
+ *
+ * The layer is converted with the default GeoUsdConvertOptions, placeAtSource off, so it shows
+ * the detail's positions exactly as they are, never placed back where geometry read from USD
+ * came from.
  **/
 class GeoViewerLayer {
 public:

@@ -214,6 +214,8 @@ public:
         // with one: a delegate that cannot renders the stage's lights instead.
         bool headlightAsked = false;
         bool headlight = false;
+        // What the delegate could not take of the scene as of its last pass, empty if nothing.
+        QString warning;
     };
 
     /**
@@ -1281,6 +1283,10 @@ public:
     void getGeometryNoticeCounts(U64* removed,
                                  U64* added) const;
 
+    // The segments of the hovered prim's bounds box as resolved for the hover now; empty when
+    // there is none. For scripts, through natronSceneHoverBox.
+    std::vector<std::array<double, 3>> getHoverBoxSegments() const;
+
     // The delegate rendering: the one chosen, or for Scene Default the one the prim names as of
     // the last render.
     std::string getActiveRendererId() const;
@@ -1603,8 +1609,6 @@ public:
     void setGeoDisplayOptions(const GeoDisplayOptions& options);
 
     void setLookThroughCamera(const QString& path);
-
-    void frameScene();
 
     void frameSelection();
 
@@ -2021,6 +2025,10 @@ public:
 public Q_SLOTS:
     // Replaces the selection. A slot, so that scripts reach it through the meta object.
     void selectPaths(const QStringList& paths);
+
+    // A slot, so that scripts reach it through the meta object; natronSceneFramedBounds then
+    // holds the bounds it framed.
+    void frameScene();
 
     // Prim paths. A slot, so that scripts reach it through the meta object.
     void requestLoad(const QStringList& paths, bool withDescendants);

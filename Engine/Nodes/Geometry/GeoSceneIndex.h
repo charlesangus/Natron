@@ -216,6 +216,13 @@ public:
     std::size_t removedNoticeCount() const;
     std::size_t addedNoticeCount() const;
 
+    /**
+     * @brief How many times update() has swapped the served convert. Unlike the notice counts it
+     * rises for an edit that moves no prim, such as a radius, so a reader that cached a measure
+     * of the served geometry knows to take it again. Any thread.
+     **/
+    std::size_t generation() const;
+
     PXR_NS::HdSceneIndexPrim GetPrim(const PXR_NS::SdfPath& primPath) const override;
     PXR_NS::SdfPathVector GetChildPrimPaths(const PXR_NS::SdfPath& primPath) const override;
 
@@ -233,6 +240,7 @@ private:
     std::shared_ptr<const Snapshot> _snapshot;
     std::atomic<std::size_t> _removedNotices { 0 };
     std::atomic<std::size_t> _addedNotices { 0 };
+    std::atomic<std::size_t> _generation { 0 };
 };
 
 NATRON_NAMESPACE_EXIT

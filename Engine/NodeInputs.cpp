@@ -48,6 +48,8 @@
 #include "Engine/NodeGroup.h"
 #include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Loop/LoopEnd.h"
+#include "Engine/Nodes/Network/NetworkBuilder.h"
+#include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/OpenGLViewerI.h"
 #include "Engine/PrecompNode.h"
 #include "Engine/Project.h"
@@ -168,7 +170,7 @@ applyNodeRedirectionsUpstream(const NodePtr& node,
     if (!node) {
         return node;
     }
-    NodeGroup* isGrp = node->isEffectGroup();
+    NodeGroup* isGrp = node->isPassThroughGroup();
     if (isGrp) {
         //The node is a group, instead jump directly to the output node input of the  group
         return applyNodeRedirectionsUpstream(isGrp->getOutputNodeInput(useGuiInput), useGuiInput);
@@ -206,7 +208,7 @@ applyNodeRedirectionsDownstream(int recurseCounter,
                                 bool useGuiOutputs,
                                 NodesList& translated)
 {
-    NodeGroup* isGrp = node->isEffectGroup();
+    NodeGroup* isGrp = node->isPassThroughGroup();
 
     if (isGrp) {
         //The node is a group, meaning it should not be taken into account, instead jump directly to the input nodes output of the group
@@ -228,7 +230,7 @@ applyNodeRedirectionsDownstream(int recurseCounter,
             return;
         }
         isGrp = dynamic_cast<NodeGroup*>( collection.get() );
-        if (isGrp) {
+        if (isGrp && isGrp->isPassThrough()) {
             NodesWList groupOutputs;
             if (useGuiOutputs) {
                 groupOutputs = isGrp->getNode()->getGuiOutputs();
@@ -286,12 +288,18 @@ Node::getOutputsWithGroupRedirection(NodesList& outputs) const
     if ( !redirections.empty() ) {
         outputs.insert( outputs.begin(), redirections.begin(), redirections.end() );
     } else {
-        QMutexLocker l(&_imp->outputsMutex);
-        for (NodesWList::const_iterator it = _imp->outputs.begin(); it != _imp->outputs.end(); ++it) {
-            NodePtr output = it->lock();
-            if (output) {
-                outputs.push_back(output);
+        {
+            QMutexLocker l(&_imp->outputsMutex);
+            for (NodesWList::const_iterator it = _imp->outputs.begin(); it != _imp->outputs.end(); ++it) {
+                NodePtr output = it->lock();
+                if (output) {
+                    outputs.push_back(output);
+                }
             }
+        }
+        NodePtr builder = getBuilderOfResultNode();
+        if (builder) {
+            outputs.push_back(std::move(builder));
         }
     }
 }
@@ -302,14 +310,20 @@ Node::appendOutputsWithGroupRedirection(std::vector<NodePtr>* outputs) const
     // The redirections only start at a group, a GroupOutput or a precomp's output node; any
     // other node's outputs are its own, and the downstream walks of every edit read them.
     const EffectInstance* effect = _imp->effect.get();
-    const bool mayRedirect = isEffectGroup() || dynamic_cast<const GroupOutput*>(effect) || _imp->precomp.lock();
+    const bool mayRedirect = isPassThroughGroup() || dynamic_cast<const GroupOutput*>(effect) || _imp->precomp.lock();
     if (!mayRedirect) {
-        QMutexLocker l(&_imp->outputsMutex);
-        for (NodesWList::const_iterator it = _imp->outputs.begin(); it != _imp->outputs.end(); ++it) {
-            NodePtr output = it->lock();
-            if (output) {
-                outputs->push_back(std::move(output));
+        {
+            QMutexLocker l(&_imp->outputsMutex);
+            for (NodesWList::const_iterator it = _imp->outputs.begin(); it != _imp->outputs.end(); ++it) {
+                NodePtr output = it->lock();
+                if (output) {
+                    outputs->push_back(std::move(output));
+                }
             }
+        }
+        NodePtr builder = getBuilderOfResultNode();
+        if (builder) {
+            outputs->push_back(std::move(builder));
         }
 
         return;
@@ -325,7 +339,7 @@ Node::appendDraftFlagDependents(std::vector<NodePtr>* dependents) const
     appendOutputsWithGroupRedirection(dependents);
     // The flag is read through raw inputs, so a container's own outputs read it even where the
     // redirection skips them for the nodes inside.
-    const bool redirected = isEffectGroup() || dynamic_cast<const GroupOutput*>(_imp->effect.get()) || _imp->precomp.lock();
+    const bool redirected = isPassThroughGroup() || dynamic_cast<const GroupOutput*>(_imp->effect.get()) || _imp->precomp.lock();
     if (redirected) {
         QMutexLocker l(&_imp->outputsMutex);
         for (NodesWList::const_iterator it = _imp->outputs.begin(); it != _imp->outputs.end(); ++it) {
@@ -363,13 +377,13 @@ Node::appendOutputsThroughOneRedirection(std::vector<NodePtr>* outputs) const
     };
     const std::size_t start = outputs->size();
 
-    if (NodeGroup* isGrp = isEffectGroup()) {
+    if (NodeGroup* isGrp = isPassThroughGroup()) {
         NodesList inputsOutputs;
         isGrp->getInputsOutputs(&inputsOutputs, false);
         outputs->insert(outputs->end(), inputsOutputs.begin(), inputsOutputs.end());
     } else if (dynamic_cast<const GroupOutput*>(_imp->effect.get())) {
         NodeGroup* group = dynamic_cast<NodeGroup*>(getGroup().get());
-        NodePtr groupNode = group ? group->getNode() : NodePtr();
+        NodePtr groupNode = (group && group->isPassThrough()) ? group->getNode() : NodePtr();
         if (groupNode) {
             appendOutputsOf(*groupNode);
         }
@@ -393,6 +407,18 @@ Node::isPrecompOutputNode() const
     PrecompNodePtr precomp = _imp->precomp.lock();
 
     return precomp && (precomp->getOutputNode().get() == this);
+}
+
+NodePtr
+Node::getBuilderOfResultNode() const
+{
+    const NetworkNode* network = dynamic_cast<const NetworkNode*>(_imp->effect.get());
+    if (!network || !network->layout().builderResult) {
+        return NodePtr();
+    }
+    const NetworkBuilder* builder = dynamic_cast<const NetworkBuilder*>(getGroup().get());
+
+    return builder ? builder->getNode() : NodePtr();
 }
 
 NodePtr
@@ -977,7 +1003,7 @@ Node::canConnectInput(const NodePtr& input,
         }
     }
 
-    NodeGroup* isGrp = input->isEffectGroup();
+    NodeGroup* isGrp = input->isPassThroughGroup();
     if ( isGrp && !isGrp->getOutputNode(true) ) {
         return eCanConnectInput_groupHasNoOutput;
     }
@@ -1050,6 +1076,11 @@ Node::canConnectInput(const NodePtr& input,
         if (kindRet != eCanConnectInput_ok) {
             return kindRet;
         }
+    }
+
+    // Unlike kinds, this judges the two nodes alone, so it holds while loading too.
+    if (NetworkNode::checkInputConnection(input, *this, inputNumber) != NetworkNode::eConnectionOk) {
+        return eCanConnectInput_incompatiblePorts;
     }
 
     return eCanConnectInput_ok;
@@ -1993,6 +2024,7 @@ Node::onInputChanged(int inputNb,
     }
 
     refreshMaskEnabledNess(inputNb);
+    _imp->effect->onInputConnectionChanged(inputNb);
 
     InspectorNode* isInspector = dynamic_cast<InspectorNode*>(this);
     if (isInspector) {

@@ -1,0 +1,25 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    subLayers = [
+        @./scene-cycles-looks-stage.usda@
+    ]
+    upAxis = "Y"
+)
+
+over "World"
+{
+    # A 5 x 5 card tilted back, with st running 0..1 along x and y.
+    def Mesh "Plane"
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-2.5, -2.5, 0), (2.5, -2.5, 0), (2.5, 2.5, 0), (-2.5, 2.5, 0)]
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (
+            interpolation = "vertex"
+        )
+        uniform token subdivisionScheme = "none"
+        float3 xformOp:rotateXYZ = (-40, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+}

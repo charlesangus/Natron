@@ -3,7 +3,7 @@ name: Remote build
 # The "what ran" part is format('build{0}{1}{2}{3}{4}{5}', ...) where each
 # conditional fragment carries its own leading ", ", so no trailing separator
 # can appear. A from_run dispatch builds nothing and replaces the list.
-run-name: ${{ github.event_name == 'push' && format('Remote build · fast · {0} (cache warm)', github.ref_name) || format('Remote build · {0} · {1}{2}{3}', inputs.preset, inputs.from_run != '' && format('GUI only (from run {0})', inputs.from_run) || format('build{0}{1}{2}{3}{4}{5}', inputs.tests && ', tests' || '', inputs.appimage && ', AppImage' || '', inputs.gui_scripts != '' && ', GUI' || '', inputs.record_goldens && ', goldens' || '', inputs.cmake_args != '' && format(', cmake:{0}', inputs.cmake_args) || '', inputs.ctest_regex != '' && format(', ctest -R {0}', inputs.ctest_regex) || ''), inputs.label != '' && format(' · {0}', inputs.label) || '', inputs.token != '' && format(' · {0}', inputs.token) || '') }}
+run-name: ${{ github.event_name == 'push' && format('Remote build · fast · {0} (cache warm)', github.ref_name) || format('Remote build · {0} · {1}{2}{3}', inputs.preset, inputs.from_run != '' && format('GUI only (from run {0})', inputs.from_run) || format('build{0}{1}{2}{3}{4}{5}{6}', inputs.tests && ', tests' || '', inputs.appimage && ', AppImage' || '', inputs.gui_scripts != '' && ', GUI' || '', inputs.record_goldens && ', goldens' || '', inputs.cmake_args != '' && format(', cmake:{0}', inputs.cmake_args) || '', inputs.ctest_regex != '' && format(', ctest -R {0}', inputs.ctest_regex) || '', inputs.measure_link_memory && ', link memory' || ''), inputs.label != '' && format(' · {0}', inputs.label) || '', inputs.token != '' && format(' · {0}', inputs.token) || '') }}
 
 on:
   # A push run builds fast with no tests and no AppImage; it exists to
@@ -102,6 +102,16 @@ on:
         required: false
         type: boolean
         default: false
+      measure_link_memory:
+        description: 'Debug preset only: after the build, re-link Tests under each candidate linker option and upload the peak-memory table (link-memory-debug-<sha>); builds a plain -g baseline tree first, which adds a full build'
+        required: false
+        type: boolean
+        default: false
+      measure_split_dwarf:
+        description: 'With measure_link_memory: also build a -gsplit-dwarf debug tree and measure its Tests link (adds another full build)'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -148,7 +158,7 @@ jobs:
       CCACHE_COMPILERCHECK: content
       # One compile per vCPU of the hosted runner; build.sh's default of 3 suits the dev machine.
       NATRON_BUILD_JOBS: 4
-      # Debug links are large enough that several at once, beside the compiles, exhaust the runner's memory. Release links go one at a time too: the release Tests executable ran out of memory with two concurrent links.
+      # The debug Tests link peaks near 6.5 GB even with split DWARF and mold (NATRON_DEBUG_LINK_LOW_MEMORY), so two at once beside the compiles would still crowd the runner. Release links go one at a time too: the release Tests executable ran out of memory with two concurrent links.
       NATRON_LINK_JOBS: ${{ (inputs.preset == 'debug' || inputs.preset == 'release') && '1' || '' }}
     outputs:
       tree: ${{ steps.upload_tree.outcome }}
@@ -252,6 +262,31 @@ jobs:
             ln -sfn "$(basename "$BUILD_DIR")" "build/$PRESET"
           fi
 
+      # Also after a failed build, since a Tests link killed for memory is the case being
+      # measured. Measurement only, so its failure leaves the job's result alone.
+      - name: Measure Tests link memory
+        if: >-
+          !cancelled() && inputs.measure_link_memory && inputs.preset == 'debug'
+        continue-on-error: true
+        env:
+          BUILD_DIR: ${{ steps.build.outputs.build_dir }}
+          SPLIT_DWARF: ${{ inputs.measure_split_dwarf && '1' || '' }}
+        run: >-
+          tools/ci/local/measure-link-memory.sh --build-dir "${BUILD_DIR:-build/$PRESET}"
+          --out build/link-memory ${SPLIT_DWARF:+--split-dwarf}
+
+      - name: Upload Tests link memory table
+        if: >-
+          !cancelled() && inputs.measure_link_memory && inputs.preset == 'debug'
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: link-memory-debug-${{ github.sha }}
+          path: |
+            build/link-memory/link-memory.md
+            build/link-memory/logs
+          if-no-files-found: warn
+          retention-days: 7
+
       # Runs before the ctest job so they replay the references just recorded.
       - name: Record native goldens
         if: inputs.tests && inputs.record_goldens && steps.build.outcome == 'success'
@@ -336,6 +371,7 @@ jobs:
       # A tar because artifacts drop the executable bit. Object files and static archives are
       # only build inputs, and Testing/ holds this job's golden-recording run. An extra-argument
       # build packs its real tree next to the build/<preset> link, which tar stores as a link.
+      # A debug tree's .dwo files must ship: with -gsplit-dwarf they hold its debug info.
       - name: Pack build tree
         if: >-
           (inputs.tests || (inputs.appimage && inputs.preset != 'debug'))

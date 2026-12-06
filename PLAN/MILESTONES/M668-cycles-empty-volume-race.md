@@ -64,4 +64,7 @@ This milestone builds on F1 - VDB Volumes (`feature/f1-vdb-volumes`), where the 
   - size: M
 
 **Verification gate:** on F1 with any new Cycles pin, P1's load harness runs `VolumeRenderCycles.ALiveFieldEditMovesTheVolume` and `CyclesDelegate.DrawFilterHidesPrimsAndLights`, `VolumeRenderCycles.TheStageRateScalesTheVelocity` and `VolumeRenderCycles.VelocityBlursTheVolume` 300 times each with 0 failures; ctest VolumeRender, CyclesDelegate, USDRenderCycles and ProgressiveRender pass.
+
+## Decisions
+
 - 2026-12-06 — **Claimed despite file overlap with M811 - Cycles Volume Shutter Test Race (user, 2026-12-06):** both touch `Tests/Scene/VolumeRender_Test.cpp` and `HydraRenderImpl.cpp`; M811 (natron-executor-4) covers `TheStageRateScalesTheVelocity`, which P1.T3 also lists. Coordinate rather than duplicate: P1.T3's velocity-blur reproduction defers to M811 for that test if M811 has fixed it by then. F1 has landed, so this works on `main`.

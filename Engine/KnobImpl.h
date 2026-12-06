@@ -3366,46 +3366,50 @@ Knob<T>::computeValuesHaveModifications(int /*dimension*/,
 }
 
 template <typename T>
+bool
+Knob<T>::dimensionDiffersFromDefault(int dimension) const
+{
+    if (!getExpression(dimension).empty()) {
+        return true;
+    }
+    CurvePtr c = getCurve(ViewIdx(0), dimension);
+    if (c && c->isAnimated()) {
+        return true;
+    }
+    if (getMaster(dimension).second) {
+        return true;
+    }
+    {
+        QMutexLocker k(&_valueMutex);
+        if (computeValuesHaveModifications(dimension, _values[dimension], _defaultValues[dimension].value)) {
+            return true;
+        }
+    }
+
+    return hasModificationsVirtual(dimension);
+}
+
+template <typename T>
+bool
+Knob<T>::differsFromDefault() const
+{
+    for (int i = 0; i < getDimension(); ++i) {
+        if (dimensionDiffersFromDefault(i)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+template <typename T>
 void
 Knob<T>::computeHasModifications()
 {
     bool oneChanged = false;
 
     for (int i = 0; i < getDimension(); ++i) {
-        bool hasModif = false;
-        std::string expr = getExpression(i);
-        if ( !expr.empty() ) {
-            hasModif = true;
-        }
-
-        if (!hasModif) {
-            CurvePtr c = getCurve(ViewIdx(0), i);
-            if ( c && c->isAnimated() ) {
-                hasModif = true;
-            }
-        }
-
-        if (!hasModif) {
-            std::pair<int, KnobIPtr> master = getMaster(i);
-            if (master.second) {
-                hasModif = true;
-            }
-        }
-
-        ///Check expressions too in the future
-        if (!hasModif) {
-            QMutexLocker k(&_valueMutex);
-            if ( computeValuesHaveModifications(i, _values[i], _defaultValues[i].value) ) {
-                hasModif = true;
-            }
-        }
-
-
-        if (!hasModif) {
-            hasModif |= hasModificationsVirtual(i);
-        }
-
-        oneChanged |= setHasModifications(i, hasModif, true);
+        oneChanged |= setHasModifications(i, dimensionDiffersFromDefault(i), true);
     }
     if (oneChanged && _signalSlotHandler) {
         _signalSlotHandler->s_hasModificationsChanged();

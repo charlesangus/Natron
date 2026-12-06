@@ -58,8 +58,9 @@
 #                              <name> is a regex that must match exactly one ctest
 #                              test; the matched name and command line are printed.
 #                              The command comes from `ctest --show-only=json-v1`
-#                              and runs with that test's ENVIRONMENT and
-#                              WORKING_DIRECTORY. Stops at the first failing
+#                              and runs with that test's ENVIRONMENT,
+#                              ENVIRONMENT_MODIFICATION and WORKING_DIRECTORY, but
+#                              NATRON_TEST_CTEST_TIMEOUT_S follows the limit below. Stops at the first failing
 #                              iteration, prints its number and complete output
 #                              (the SIGSEGV handler's instruction pointer is enough
 #                              for addr2line) and exits non-zero. Every iteration's
@@ -352,7 +353,7 @@ case "${SUBCOMMAND}" in
         # Emits shell assignments for the one matching test, so the command line survives
         # quoting intact.
         python3 -I - "${REPEAT_NAME}" > "${SELECTION}" <<'PY'
-import json, re, shlex, subprocess, sys
+import json, os, re, shlex, subprocess, sys
 
 pattern = sys.argv[1]
 tests = json.loads(subprocess.check_output(["ctest", "--show-only=json-v1"]))["tests"]
@@ -367,13 +368,52 @@ print("REPEAT_TEST=%s" % shlex.quote(test["name"]))
 # ctest -E takes a CMake regex, whose metacharacters differ from Python's.
 print("REPEAT_EXCLUDE=%s" % shlex.quote("^" + re.sub(r"([][\\^$.|?*+()])", r"\\\1", test["name"]) + "$"))
 print("REPEAT_CMD=(%s)" % " ".join(shlex.quote(a) for a in test["command"]))
-print("REPEAT_ENV=(%s)" % " ".join(shlex.quote(e) for e in props.get("ENVIRONMENT", [])))
+# ctest applies ENVIRONMENT, then ENVIRONMENT_MODIFICATION in order; the iterations get the
+# result as env arguments, unsets first since env applies -u before any assignment.
+env = dict(os.environ)
+for entry in props.get("ENVIRONMENT", []):
+    name, _, value = entry.partition("=")
+    env[name] = value
+base = dict(env)
+touched = {e.partition("=")[0] for e in props.get("ENVIRONMENT", [])}
+for entry in props.get("ENVIRONMENT_MODIFICATION", []):
+    name, _, rest = entry.partition("=")
+    op, _, value = rest.partition(":")
+    touched.add(name)
+    current = env.get(name, "")
+    sep = {"path_list": ":", "cmake_list": ";"}.get(op.rsplit("_", 1)[0], "")
+    if op == "set":
+        env[name] = value
+    elif op == "unset":
+        env.pop(name, None)
+    elif op == "reset":
+        if name in base:
+            env[name] = base[name]
+        else:
+            env.pop(name, None)
+    elif op.endswith("_append"):
+        env[name] = current + (sep if current and sep else "") + value
+    elif op.endswith("_prepend"):
+        env[name] = value + (sep if current and sep else "") + current
+    else:
+        print("test.sh: %s: unknown ENVIRONMENT_MODIFICATION operation '%s'" % (test["name"], op), file=sys.stderr)
+        sys.exit(2)
+args = ["--unset=%s" % n for n in sorted(touched) if n not in env]
+args += ["%s=%s" % (n, env[n]) for n in sorted(touched) if n in env]
+print("REPEAT_ENV=(%s)" % " ".join(shlex.quote(a) for a in args))
 print("REPEAT_CWD=%s" % shlex.quote(props.get("WORKING_DIRECTORY", ".")))
 PY
         # shellcheck disable=SC1090
         source "${SELECTION}"
         rm -f "${SELECTION}"
         REPEAT_TIMEOUT="${REPEAT_TIMEOUT_OVERRIDE}"
+        # The watchdog fires WATCHDOG_LEAD seconds before ctest's own TIMEOUT so the stacks are
+        # taken from a hung process that is still alive; a short timeout gets half of itself as lead.
+        WATCHDOG_LEAD=$((REPEAT_TIMEOUT / 2 < 20 ? REPEAT_TIMEOUT / 2 : 20))
+        WATCHDOG_SECONDS=$((REPEAT_TIMEOUT > WATCHDOG_LEAD ? REPEAT_TIMEOUT - WATCHDOG_LEAD : 1))
+        # The process times its own stall dump from this (Tests/TestWatchdog.h); left at the suite's
+        # ctest TIMEOUT, the dump would freeze an iteration that is still inside its repeat budget.
+        REPEAT_ENV+=("NATRON_TEST_CTEST_TIMEOUT_S=${WATCHDOG_SECONDS}")
         echo "== test.sh: repeat ${REPEAT_TEST} x ${REPEAT_COUNT}, ${REPEAT_PARALLEL} at a time, ${REPEAT_TIMEOUT} s each (${BUILD_TYPE}) =="
         echo "+ cd ${REPEAT_CWD} && env ${REPEAT_ENV[*]} ${REPEAT_CMD[*]}"
 
@@ -418,11 +458,6 @@ PY
             fi
         }
         trap stop_all EXIT
-
-        # The watchdog fires WATCHDOG_LEAD seconds before ctest's own TIMEOUT so the stacks are
-        # taken from a hung process that is still alive; a short timeout gets half of itself as lead.
-        WATCHDOG_LEAD=$((REPEAT_TIMEOUT / 2 < 20 ? REPEAT_TIMEOUT / 2 : 20))
-        WATCHDOG_SECONDS=$((REPEAT_TIMEOUT > WATCHDOG_LEAD ? REPEAT_TIMEOUT - WATCHDOG_LEAD : 1))
 
         # Writes every thread's stack of $1 to $2. Returns non-zero when ptrace is refused, a tool
         # hangs past its timeout, or no stack tool is installed.

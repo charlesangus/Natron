@@ -53,6 +53,10 @@
 
 #include <gtest/gtest.h>
 
+#include <pxr/imaging/hd/tokens.h>
+#include <pxr/usd/sdf/layer.h>
+#include <pxr/usd/usd/stage.h>
+
 #include <QByteArray>
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -375,6 +379,66 @@ TEST(USDRenderPrimId, HashesAreCryptomattesAndAlwaysFiniteNormalFloats)
         std::memcpy(&bits, &value, sizeof(bits));
         EXPECT_EQ(hash, bits);
     }
+}
+
+// A material whose only authored shading is for another renderer is named. One with a surface or
+// a volume for this renderer is no warning.
+TEST(DelegateSupport, AMaterialWithNoSurfaceForTheRendererIsNamed)
+{
+    const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::CreateInMemory();
+    ASSERT_TRUE(stage->GetRootLayer()->ImportFromString(R"usda(#usda 1.0
+def Mesh "OtherSurface" (prepend apiSchemas = ["MaterialBindingAPI"])
+{
+    rel material:binding = </Looks/OtherSurface>
+}
+def Mesh "OwnSurface" (prepend apiSchemas = ["MaterialBindingAPI"])
+{
+    rel material:binding = </Looks/OwnSurface>
+}
+def Mesh "VolumeAlone" (prepend apiSchemas = ["MaterialBindingAPI"])
+{
+    rel material:binding = </Looks/VolumeAlone>
+}
+def Scope "Looks"
+{
+    def Material "OtherSurface"
+    {
+        token outputs:moonray:surface.connect = </Looks/OtherSurface/Surface.outputs:out>
+        def Shader "Surface"
+        {
+            uniform token info:id = "DwaBaseMaterial"
+            token outputs:out
+        }
+    }
+    def Material "OwnSurface"
+    {
+        token outputs:cycles:surface.connect = </Looks/OwnSurface/Diffuse.outputs:BSDF>
+        def Shader "Diffuse"
+        {
+            uniform token info:id = "cycles_diffuse_bsdf"
+            token outputs:BSDF
+        }
+    }
+    def Material "VolumeAlone"
+    {
+        token outputs:cycles:volume.connect = </Looks/VolumeAlone/Volume.outputs:volume>
+        def Shader "Volume"
+        {
+            uniform token info:id = "cycles_principled_volume"
+            token outputs:volume
+        }
+    }
+}
+)usda"));
+    DelegateSupport::Support support;
+    support.primTypes = { PXR_NS::HdPrimTypeTokens->mesh, PXR_NS::HdPrimTypeTokens->material };
+    support.materialRenderContexts = { PXR_NS::TfToken("cycles") };
+
+    const std::string warning = DelegateSupport::warningText(stage, support, "Cycles");
+    EXPECT_NE(std::string::npos, warning.find("finds no surface or volume")) << warning;
+    EXPECT_NE(std::string::npos, warning.find("/Looks/OtherSurface")) << warning;
+    EXPECT_EQ(std::string::npos, warning.find("/Looks/OwnSurface")) << warning;
+    EXPECT_EQ(std::string::npos, warning.find("/Looks/VolumeAlone")) << warning;
 }
 
 TEST(USDRenderCamera, AnUnknownCameraIsAnErrorNamingItsPath)
@@ -1196,6 +1260,11 @@ TEST_F(USDRenderNodeTest, ASettingsScopeWithAFileIsEvaluatedOncePerFrame)
     EXPECT_EQ((double)kHeight, rodAt(node, 2.).y2);
     EXPECT_LT(evaluations, USDRender::settingsSummaryEvaluationCount());
 
+    // A summary read while a menu filled is not kept for the scope, as the node's hash moved under
+    // it: the ones the edit looks for are read once the graph is at rest.
+    settleSceneJobs();
+    (void)rodAt(node, 1.);
+    (void)rodAt(node, 2.);
     settleSceneJobs();
     evaluations = USDRender::settingsSummaryEvaluationCount();
     translate->setValue(1., ViewSpec::all(), 0);

@@ -1,0 +1,64 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    upAxis = "Y"
+)
+
+def Xform "World"
+{
+    def Mesh "Box" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+        int[] faceVertexIndices = [0, 1, 3, 2, 2, 3, 5, 4, 4, 5, 7, 6, 6, 7, 1, 0, 1, 7, 5, 3, 6, 0, 2, 4]
+        rel material:binding = </World/Looks/Bad>
+        point3f[] points = [(-1.5, -1.5, 1.5), (1.5, -1.5, 1.5), (-1.5, 1.5, 1.5), (1.5, 1.5, 1.5), (-1.5, 1.5, -1.5), (1.5, 1.5, -1.5), (-1.5, -1.5, -1.5), (1.5, -1.5, -1.5)]
+        uniform token subdivisionScheme = "none"
+        float3 xformOp:rotateXYZ = (20, 30, 0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+
+    def Scope "Looks"
+    {
+        # Every part of this material is something Cycles cannot take: a parameter its node lacks,
+        # a menu value it does not have, a node type it does not have and two settings it rejects.
+        def Material "Bad"
+        {
+            token config:cycles:displacement_method = "sideways"
+            int config:cycles:no_such_setting = 1
+            token outputs:cycles:surface.connect = </World/Looks/Bad/Mixer.outputs:closure>
+
+            def Shader "Mixer"
+            {
+                uniform token info:id = "cycles_mix_closure"
+                token inputs:closure1.connect = </World/Looks/Bad/Glossy.outputs:BSDF>
+                token inputs:closure2.connect = </World/Looks/Bad/Ghost.outputs:BSDF>
+                token outputs:closure
+            }
+
+            def Shader "Glossy"
+            {
+                uniform token info:id = "cycles_glossy_bsdf"
+                token inputs:distribution = "not_a_distribution"
+                float inputs:not_a_socket = 1
+                token outputs:BSDF
+            }
+
+            def Shader "Ghost"
+            {
+                uniform token info:id = "cycles_no_such_node"
+                token outputs:BSDF
+            }
+        }
+    }
+
+    def Camera "Cam"
+    {
+        float focalLength = 35
+        float horizontalAperture = 20.955
+        float verticalAperture = 20.955
+        double3 xformOp:translate = (0, 0, 10)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+}

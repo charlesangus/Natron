@@ -87,6 +87,7 @@ NODES = {
     "edgepush": ("EdgePush", {"threshold": 0.5, "softness": 0.2, "erode": 2.0}, False),
     "edgeclamp": ("EdgeClamp", {"threshold": 0.5, "softness": 0.2, "erode": 2.0, "smoothing": 16.0}, False),
     "edgesmear": ("EdgeSmear", {"threshold": 0.5, "softness": 0.2, "erode": 2.0}, False),
+    "edgepushvector": ("EdgePushVector", {"threshold": 0.5, "softness": 0.2, "erode": 2.0}, False),
     "bloom": ("Bloom", {"size": (24.0, 24.0), "ratio": 2.0, "count": 5}, False),
     "glow": ("Glow", {"threshold": 0.25, "knee": 0.2, "size": 24.0, "count": 7, "brightness": 1.5,
                       "tint": (1.0, 0.9, 0.8, 1.0)}, False),

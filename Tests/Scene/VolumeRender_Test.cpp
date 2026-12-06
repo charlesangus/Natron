@@ -753,31 +753,34 @@ expectALiveStageRateEditChangesTheBlur(const std::string& renderer)
     EXPECT_LT(darkened48, 0.8f * darkened24) << renderer << ": the edit to 48 a second blurs as far as 24 did" << traceOf(at48) << at48.errors;
 }
 
-// Sets an environment variable for the scope.
-class ScopedEnv {
+// "<grid>:<reads>": Cycles engines made while this lasts fail the first reads of that grid, counted
+// afresh for each engine, as a read that fails under load does. It takes the place of
+// RendererSettings' Cycles settings, and puts them back when it ends.
+class FieldLoadFailures {
 public:
-    ScopedEnv(const char* name,
-              const char* value)
-        : _name(name)
+    explicit FieldLoadFailures(const std::string& spec)
     {
-        ::setenv(name, value, 1);
+        HydraRender::setRendererSettings(kRenderDelegateCyclesId, withFailures(spec));
     }
 
-    ~ScopedEnv()
+    ~FieldLoadFailures()
     {
-        ::unsetenv(_name);
+        HydraRender::setRendererSettings(kRenderDelegateCyclesId, CyclesTestUtils::fixedSampling(16));
     }
 
-    ScopedEnv(const ScopedEnv&) = delete;
-    ScopedEnv& operator=(const ScopedEnv&) = delete;
+    FieldLoadFailures(const FieldLoadFailures&) = delete;
+    FieldLoadFailures& operator=(const FieldLoadFailures&) = delete;
 
 private:
-    const char* _name;
+    static std::map<std::string, PXR_NS::VtValue> withFailures(const std::string& spec)
+    {
+        std::map<std::string, PXR_NS::VtValue> settings = CyclesTestUtils::fixedSampling(16);
+        settings["natron:testFieldLoadFailures"] = PXR_NS::VtValue(spec);
+
+        return settings;
+    }
 };
 
-// "<grid>:<reads>:<tag>": the delegate fails the first reads of that grid, counted afresh for each
-// value, as a read that fails under load does.
-const char* const kFieldLoadFailures = "HDCYCLES_TEST_FIELD_LOAD_FAILURES";
 const char* const kVelocityField = "/World/Smoke/velocity";
 
 // A velocity grid whose first read fails is read again: the render blurs as it would have, and
@@ -790,7 +793,7 @@ expectAVelocityFieldThatFailsOnceIsLoadedAgain(const std::string& renderer)
     ASSERT_TRUE(renderScene(renderer, 1., kDilatedVelocity, &still));
     Render blurred;
     {
-        const ScopedEnv failures(kFieldLoadFailures, "velocity:1:once");
+        const FieldLoadFailures failures("velocity:1");
         ASSERT_TRUE(renderScene(renderer, 1., kDilatedVelocityOpenShutter, &blurred));
     }
     const float stillTrail = meanOf(still, kTrailX0, kTrailX1);
@@ -811,7 +814,7 @@ expectAVelocityFieldThatNeverLoadsFailsTheRender(const std::string& renderer)
     bool failed = false;
     bool rendered = false;
     {
-        const ScopedEnv failures(kFieldLoadFailures, "velocity:1000000:always");
+        const FieldLoadFailures failures("velocity:1000000");
         rendered = session.tryRender(1., &render, &error, &failed);
     }
     ASSERT_FALSE(failed);
@@ -893,6 +896,20 @@ TEST(VolumeRenderCycles, AWrongGridNameDrawsNothing)
         return;
     }
     expectAWrongGridNameDrawsNothing(kRenderDelegateCyclesId);
+}
+
+// A grid that is not in its file is not a read that failed: the render goes on without it, and
+// says so as a warning rather than an error.
+TEST(VolumeRenderCycles, AnAbsentGridIsAWarningNotAFailure)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    const RendererSettings settings(kRenderDelegateCyclesId);
+    Render wrong;
+    ASSERT_TRUE(renderScene(kRenderDelegateCyclesId, 1., kWrongGridName, &wrong));
+    EXPECT_NE(std::string::npos, wrong.warning.find("A volume renders without a field whose grid is not there: /World/Smoke/density")) << wrong.warning;
+    EXPECT_TRUE(wrong.errors.empty()) << wrong.errors;
 }
 
 TEST(VolumeRenderCycles, ASurfaceOnlyMaterialKeepsTheDefaultVolume)

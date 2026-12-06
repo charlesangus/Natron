@@ -716,6 +716,8 @@ public:
         std::uint64_t unseenRemakes = 0;
         // Of those, the ones made again because a MoonRay session's progress held still.
         std::uint64_t stallRemakes = 0;
+        // Of those, the ones made again because a Cycles frame converged on less than was asked.
+        std::uint64_t mismatchRemakes = 0;
         std::uint64_t frames = 0;
         // Whether the view of the last pass asked for a light at the camera (View::headlight), and
         // whether the engine has one: MoonRay without a distant light renders the stage's lights instead.

@@ -1686,6 +1686,8 @@ struct SceneViewportRenderer::Implementation {
     double guidesTimeCode = 0.;
     double guidesLength = 0.;
     std::uint64_t guidesVolumeGeneration = 0;
+    // The served volume guides the guides were built with.
+    std::shared_ptr<const std::vector<SceneGuides::Guide>> guidesServedVolumes;
     std::atomic<double> guideSize { 1. };
     std::vector<DrawnGuide> drawnGuides;
     bool recordDrawnGuides = false;
@@ -2159,13 +2161,24 @@ struct SceneViewportRenderer::Implementation {
         const std::shared_ptr<const StageSummary> summary = getStageSummary();
         const double time = timeCode();
         const double length = guideLength();
+        const std::shared_ptr<SceneStageEditor> editor = getStageEditor();
+        const std::shared_ptr<const std::vector<SceneGuides::Guide>> servedVolumes = editor ? editor->servedVolumeGuides() : std::shared_ptr<const std::vector<SceneGuides::Guide>>();
         std::unique_lock<std::mutex> rulesLock(rulesMutex);
         const U64 rulesVersion = drawRulesVersion;
         // Before the build, so that a box landing during it builds them again.
         const std::uint64_t volumeGeneration = volumeFiles ? volumeFiles->generation() : 0;
-        if (!guidesValid || (guidesSummary != summary) || (guidesTimeCode != time) || (guidesLength != length) || (guidesRulesVersion != rulesVersion) || (guidesVolumeGeneration != volumeGeneration)) {
+        if (!guidesValid || (guidesSummary != summary) || (guidesTimeCode != time) || (guidesLength != length) || (guidesRulesVersion != rulesVersion) || (guidesVolumeGeneration != volumeGeneration) || (guidesServedVolumes != servedVolumes)) {
             const UsdStageRefPtr stage = currentStage();
             guides.clear();
+            // Served volumes are on no stage, so a Hidden row is matched against their paths here.
+            std::vector<SceneGuides::Guide> served;
+            if (stage && servedVolumes) {
+                for (const SceneGuides::Guide& guide : *servedVolumes) {
+                    if (!SceneDrawFilter::isUnderHiddenRow(drawRules, SdfPath(guide.path))) {
+                        served.push_back(guide);
+                    }
+                }
+            }
             if (stage && summary) {
                 // A Hidden row takes its cameras' and lights' guides with it.
                 std::vector<SceneGuides::GuidePrim> shown;
@@ -2178,6 +2191,8 @@ struct SceneViewportRenderer::Implementation {
                 rulesLock.unlock();
                 guides = SceneGuides::buildGuides(stage, shown, UsdTimeCode(time), length, volumeFiles.get());
             }
+            guides.insert(guides.end(), served.begin(), served.end());
+            guidesServedVolumes = servedVolumes;
             guidesRulesVersion = rulesVersion;
             guidesVolumeGeneration = volumeGeneration;
             guidesSummary = summary;

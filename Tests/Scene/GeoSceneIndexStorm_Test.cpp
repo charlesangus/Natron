@@ -27,6 +27,8 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -40,7 +42,10 @@
 
 #include <gtest/gtest.h>
 
+#include <QTemporaryDir>
+
 #include <pxr/base/gf/frustum.h>
+#include <pxr/base/gf/half.h>
 #include <pxr/base/gf/rect2i.h>
 #include <pxr/base/gf/vec2i.h>
 #include <pxr/imaging/cameraUtil/framing.h>
@@ -202,6 +207,58 @@ public:
         return paths;
     }
 
+    // The colour AOV of one frame at the centre of the view, straight from the render buffer.
+    GfVec4f centreColour()
+    {
+        StormGLSection section;
+        section.collectWith(_engine->GetHgi());
+        const GfFrustum frustum = viewFrustum();
+        _engine->SetRenderBufferSize(GfVec2i(kSize, kSize));
+        _engine->SetFraming(CameraUtilFraming(GfRect2i(GfVec2i(0, 0), kSize, kSize)));
+        _engine->SetCameraState(frustum.ComputeViewMatrix(), frustum.ComputeProjectionMatrix());
+        const UsdImagingGLRenderParams params = renderParams();
+        for (int pass = 0; pass < 8; ++pass) {
+            _engine->Render(_stage->GetPseudoRoot(), params);
+            if (_engine->IsConverged()) {
+                break;
+            }
+        }
+        GfVec4f colour(0.f);
+        HdRenderBuffer* buffer = _engine->GetAovRenderBuffer(HdAovTokens->color);
+        if (!buffer) {
+            _error = "Storm rendered no colour AOV";
+
+            return colour;
+        }
+        buffer->Resolve();
+        const std::size_t width = buffer->GetWidth();
+        const std::size_t pixel = (buffer->GetHeight() / 2) * width + width / 2;
+        const HdFormat format = buffer->GetFormat();
+        const unsigned char* const data = static_cast<const unsigned char*>(buffer->Map());
+        if (!data) {
+            _error = "the colour AOV could not be read back";
+
+            return colour;
+        }
+        const unsigned char* const at = data + pixel * HdDataSizeOfFormat(format);
+        for (int c = 0; c < 4; ++c) {
+            if (format == HdFormatFloat16Vec4) {
+                GfHalf h;
+                std::memcpy(&h, at + c * sizeof(GfHalf), sizeof(h));
+                colour[c] = float(h);
+            } else if (format == HdFormatFloat32Vec4) {
+                std::memcpy(&colour[c], at + c * sizeof(float), sizeof(float));
+            } else if (format == HdFormatUNorm8Vec4) {
+                colour[c] = float(at[c]) / 255.f;
+            } else {
+                _error = "the colour AOV has an unexpected format";
+            }
+        }
+        buffer->Unmap();
+
+        return colour;
+    }
+
     // The prim paths a pick over the whole view reports, as the viewer's prim and marquee picks
     // read them.
     std::set<std::string> pickedPaths()
@@ -323,4 +380,34 @@ TEST(GeoSceneIndexStorm, UnarmedEngineDrawsNoNativePrims)
     ASSERT_TRUE(view.error().empty()) << view.error();
     EXPECT_TRUE(view.drawnPaths().empty());
     EXPECT_TRUE(view.error().empty()) << view.error();
+}
+
+TEST(GeoSceneIndexStorm, AServedFogVolumeDrawsAtItsCentre)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    std::vector<GeoVDBGridBaseConstPtr> grids;
+    std::string error;
+    ASSERT_TRUE(geoReadVDBFile(NATRON_TESTS_FIXTURES_DIR "/m417-fog-sphere.vdb", "*", &grids, &error)) << error;
+    ASSERT_EQ(grids.size(), 1u);
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    GeoUsdConvertOptions options;
+    options.volumeDirectory = dir.path().toStdString();
+    const std::shared_ptr<GeoUsdConvert> fog = std::make_shared<GeoUsdConvert>(GeoSceneIndexFixtures::makeVolume({ { grids.front(), "density" } }), options);
+
+    const GeoSceneIndexRefPtr geometry = GeoSceneIndex::New();
+    StormView view(geometry);
+    ASSERT_TRUE(view.error().empty()) << view.error();
+    const GfVec4f empty = view.centreColour();
+    ASSERT_TRUE(view.error().empty()) << view.error();
+    geometry->update(fog);
+    const GfVec4f drawn = view.centreColour();
+    ASSERT_TRUE(view.error().empty()) << view.error();
+    float difference = 0.f;
+    for (int c = 0; c < 4; ++c) {
+        difference = std::max(difference, std::abs(drawn[c] - empty[c]));
+    }
+    EXPECT_GT(difference, 0.01f) << "empty " << empty << ", with the fog volume " << drawn;
 }

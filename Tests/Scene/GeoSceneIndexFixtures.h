@@ -26,9 +26,12 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "Engine/Geo/GeoOpenVDB.h"
 #include "Engine/Geo/GeoPacked.h"
+#include "Engine/Geo/GeoVDB.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
 
 namespace GeoSceneIndexFixtures {
@@ -288,6 +291,41 @@ makeRetyped(bool polyline,
         path.setString(std::size_t(below), "/geo/a/m");
     }
     b.addGroup(eGeoAttribClassPrimitive, "sel").add(primitive);
+
+    return finish(b);
+}
+
+// A fog volume grid: a cube of 4x4x4 voxels of @p value, of size 0.25, about the origin shifted by @p x.
+inline openvdb::FloatGrid::Ptr
+fogCube(float value = 1.f,
+        double x = 0.)
+{
+    NATRON_NAMESPACE::geoInitializeOpenVDB();
+    openvdb::FloatGrid::Ptr grid = openvdb::FloatGrid::create(0.f);
+    grid->setTransform(openvdb::math::Transform::createLinearTransform(0.25));
+    grid->transform().postTranslate(openvdb::Vec3d(x, 0., 0.));
+    grid->tree().fill(openvdb::CoordBBox(openvdb::Coord(-2), openvdb::Coord(1)), value, true);
+    grid->setGridClass(openvdb::GRID_FOG_VOLUME);
+
+    return grid;
+}
+
+inline openvdb::FloatGrid::Ptr
+levelSetSphere(float radius = 1.f)
+{
+    NATRON_NAMESPACE::geoInitializeOpenVDB();
+
+    return openvdb::tools::createLevelSetSphere<openvdb::FloatGrid>(radius, openvdb::Vec3f(0.f, 0.f, 0.f), 0.25f);
+}
+
+// One volume of @p grids, each under its name.
+inline NATRON_NAMESPACE::GeoDetailConstPtr
+makeVolume(const std::vector<std::pair<NATRON_NAMESPACE::GeoVDBGridBaseConstPtr, std::string>>& grids)
+{
+    NATRON_NAMESPACE::GeoDetailBuilder b;
+    for (const auto& grid : grids) {
+        NATRON_NAMESPACE::geoAppendVDB(b, grid.first, grid.second);
+    }
 
     return finish(b);
 }

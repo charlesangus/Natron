@@ -198,6 +198,9 @@ public:
     // the scene index. Any thread.
     bool stagesGeometryLayer() const;
 
+    // Built again each time the convert the scene index serves changes.
+    std::shared_ptr<const std::vector<SceneGuides::Guide>> servedVolumeGuides() const override;
+
     // The volumes the last sync showed as an isosurface, and those still waiting for theirs.
     int getSdfSurfaceCount() const;
     int getSdfPendingCount() const;

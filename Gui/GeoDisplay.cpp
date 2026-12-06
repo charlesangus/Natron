@@ -56,6 +56,7 @@
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneStage.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
+#include "Gui/SceneGuides.h"
 
 #ifdef emit
 #define NATRON_GEODISPLAY_RESTORE_EMIT
@@ -2460,23 +2461,16 @@ collectSdfSurfaces(const std::vector<std::shared_ptr<const GeoUsdConvert>>& conv
             if (convert->partitionKind(partition) != eGeoUsdPrimVolume) {
                 continue;
             }
+            // GeoSceneIndex serves the other volumes by the same test, so each is drawn once.
+            if (!geoVDBVolumeDisplaysAsSurface(detail, convert->partitionPrimitives(partition))) {
+                continue;
+            }
             std::vector<std::pair<GeoOffset, GeoVDBGridConstPtr>> levelSets;
-            bool fog = false;
             for (std::size_t offset : convert->partitionPrimitives(partition)) {
                 const GeoVDBGridConstPtr& grid = geoVDB(detail, GeoOffset(offset));
-                if (!grid || !grid->grid()) {
-                    continue;
-                }
-                if (geoVDBIsFogVolume(*grid->grid())) {
-                    fog = true;
-                    break;
-                }
-                if (geoVDBDisplaysAsSurface(*grid->grid())) {
+                if (grid && grid->grid() && geoVDBDisplaysAsSurface(*grid->grid())) {
                     levelSets.emplace_back(GeoOffset(offset), grid);
                 }
-            }
-            if (fog || levelSets.empty()) {
-                continue;
             }
             SdfSurface surface;
             surface.path = convert->partitionPath(partition);
@@ -2554,6 +2548,9 @@ struct GeoDisplay::Implementation {
     // The points the selected point guide was last authored with, in its order.
     std::vector<GeoIndex> selectedPoints;
     GeoSceneIndex* sceneIndex = nullptr;
+    // The convert the served volume guides were built from, and the guides. Needs mutex.
+    std::shared_ptr<const GeoUsdConvert> volumeGuidesConvert;
+    std::shared_ptr<const std::vector<SceneGuides::Guide>> volumeGuides = std::make_shared<const std::vector<SceneGuides::Guide>>();
     // The overlay scene index the guide prims and surfaces were last added to, and whether it
     // holds any of them.
     HdRetainedSceneIndexRefPtr guideOverlay;
@@ -2607,6 +2604,35 @@ struct GeoDisplay::Implementation {
     bool widthsValid = false;
     float markerWidth = 0.f;
     float lineWidth = 0.f;
+
+    // Builds the guides of the volumes index serves from served again, when that is a convert
+    // they were not built from. The field files it reads are the ones the convert has just
+    // written, so their metadata is read in this sync.
+    void refreshServedVolumeGuides(const GeoSceneIndex* index,
+                                   const std::shared_ptr<const GeoUsdConvert>& served)
+    {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (served == volumeGuidesConvert) {
+                return;
+            }
+        }
+        std::vector<SceneGuides::Guide> built;
+        if (index && served) {
+            for (std::size_t partition = 0; partition < served->partitionCount(); ++partition) {
+                if (served->partitionKind(partition) != eGeoUsdPrimVolume) {
+                    continue;
+                }
+                SceneGuides::Guide guide;
+                if (SceneGuides::buildServedVolumeGuide(*index, index->indexPath(served->partitionPath(partition)), &guide)) {
+                    built.push_back(std::move(guide));
+                }
+            }
+        }
+        std::lock_guard<std::mutex> lock(mutex);
+        volumeGuidesConvert = served;
+        volumeGuides = std::make_shared<const std::vector<SceneGuides::Guide>>(std::move(built));
+    }
 
     GeoSceneIndex* targetIndex() const
     {
@@ -2894,6 +2920,9 @@ GeoDisplay::editStage(SceneStage& stage,
         _imp->summary.clear();
         _imp->authoredSurfaces.clear();
     }
+    if (!fromIndex) {
+        _imp->refreshServedVolumeGuides(nullptr, nullptr);
+    }
     if (!_imp->staged || (!guideOverlay && !layer)) {
         if (renderChanged) {
             *renderChanged = edited;
@@ -2914,6 +2943,7 @@ GeoDisplay::editStage(SceneStage& stage,
             }
         }
         convert = index->convert();
+        _imp->refreshServedVolumeGuides(index, convert);
     } else if (index == _imp->stagedIndex) {
         ResyncCounter counter(stage.getStage());
         bool layerEdited = false;
@@ -3567,6 +3597,14 @@ GeoDisplay::hasGeometry() const
     std::lock_guard<std::mutex> lock(_imp->mutex);
 
     return !_imp->converts.empty();
+}
+
+std::shared_ptr<const std::vector<SceneGuides::Guide>>
+GeoDisplay::servedVolumeGuides() const
+{
+    std::lock_guard<std::mutex> lock(_imp->mutex);
+
+    return _imp->volumeGuides;
 }
 
 int

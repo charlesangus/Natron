@@ -25,6 +25,8 @@
 
 #include "GeoSceneIndex.h"
 
+#include "Engine/Geo/GeoVDBDisplayMesh.h"
+
 #include <algorithm>
 #include <functional>
 #include <iterator>
@@ -65,12 +67,17 @@
 #include <pxr/imaging/hd/sceneIndexObserver.h>
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/hd/visibilitySchema.h>
+#include <pxr/imaging/hd/volumeFieldBindingSchema.h>
+#include <pxr/imaging/hd/volumeFieldSchema.h>
 #include <pxr/imaging/hd/xformSchema.h>
+#include <pxr/usd/ar/resolver.h>
+#include <pxr/usd/sdf/assetPath.h>
 #include <pxr/usd/sdf/listOp.h>
 #include <pxr/usd/sdf/reference.h>
 #include <pxr/usd/sdf/schema.h>
 #include <pxr/usd/usdGeom/tokens.h>
 #include <pxr/usd/usdGeom/xformOp.h>
+#include <pxr/usd/usdVol/tokens.h>
 #include <pxr/usdImaging/usdImaging/primvarUtils.h>
 #ifdef NATRON_GEOSCENEINDEX_CPP_RESTORE_EMIT
 #undef NATRON_GEOSCENEINDEX_CPP_RESTORE_EMIT
@@ -85,12 +92,27 @@ namespace {
 
 const std::string kPrimvarsPrefix("primvars:");
 const std::string kIndicesSuffix(":indices");
+const std::string kFieldPrefix("field:");
+
+const TfToken&
+openvdbAssetType()
+{
+    static const TfToken type("openvdbAsset");
+
+    return type;
+}
 
 // The Hydra prim type of a spec's typeName; empty for the prims only served as ancestors.
 TfToken
 hydraType(const TfToken& usdType)
 {
-    static const TfToken mesh("Mesh"), curves("BasisCurves"), points("Points"), subset("GeomSubset"), instancer("PointInstancer");
+    static const TfToken mesh("Mesh"), curves("BasisCurves"), points("Points"), subset("GeomSubset"), instancer("PointInstancer"), volume("Volume"), field("OpenVDBAsset");
+    if (usdType == volume) {
+        return HdPrimTypeTokens->volume;
+    }
+    if (usdType == field) {
+        return openvdbAssetType();
+    }
     if (usdType == instancer) {
         return HdPrimTypeTokens->instancer;
     }
@@ -114,7 +136,7 @@ bool
 servedKind(GeoUsdPrimKindEnum kind)
 {
     return kind == eGeoUsdPrimMesh || kind == eGeoUsdPrimCurves || kind == eGeoUsdPrimBezierCurves || kind == eGeoUsdPrimBezierCurvesClosed || kind == eGeoUsdPrimPoints
-        || kind == eGeoUsdPrimInstancer || kind == eGeoUsdPrimNativeInstances;
+        || kind == eGeoUsdPrimInstancer || kind == eGeoUsdPrimNativeInstances || kind == eGeoUsdPrimVolume;
 }
 
 bool
@@ -184,6 +206,50 @@ attributeAs(const GeoUsdConvert& convert,
     *out = v.UncheckedGet<T>();
 
     return true;
+}
+
+// The file of the field prim at @p field, resolved as UsdImaging resolves an asset attribute, since
+// Storm opens the resolved path only. Empty when the field has no file or it resolves to nothing.
+SdfAssetPath
+fieldFile(const GeoUsdConvert& convert,
+          const GeoUsdValueMap* values,
+          const SdfPath& field)
+{
+    SdfAssetPath file;
+    if (!attributeAs(convert, values, field.AppendProperty(UsdVolTokens->filePath), &file) || file.GetAssetPath().empty()) {
+        return SdfAssetPath();
+    }
+    const std::string resolved = ArGetResolver().Resolve(file.GetAssetPath()).GetPathString();
+    if (resolved.empty()) {
+        return SdfAssetPath();
+    }
+
+    return SdfAssetPath(file.GetAssetPath(), resolved);
+}
+
+// The Hydra type the spec at @p path of type @p usdType is served as, empty when it is not served.
+// Volumes are served only from their own partitions, where the detail's grids are, and only when
+// they draw as volumes: GeoDisplay draws the others as isosurfaces at the volume's path. A field
+// with no file to read is left out, as Storm would find nothing to draw from it.
+TfToken
+servedType(const GeoUsdConvert& convert,
+           const SdfPath& path,
+           int partition,
+           const TfToken& usdType)
+{
+    const TfToken type = hydraType(usdType);
+    if (type != HdPrimTypeTokens->volume && type != openvdbAssetType()) {
+        return type;
+    }
+    const std::size_t p = std::size_t(partition);
+    if (convert.partitionKind(p) != eGeoUsdPrimVolume || geoVDBVolumeDisplaysAsSurface(*convert.detail(), convert.partitionPrimitives(p))) {
+        return TfToken();
+    }
+    if (type == openvdbAssetType() && fieldFile(convert, convert.partitionValues(p).get(), path).GetAssetPath().empty()) {
+        return TfToken();
+    }
+
+    return type;
 }
 
 // The flattened local transform of the prim spec at @p path, from its xformOpOrder.
@@ -283,6 +349,15 @@ locatorOf(const TfToken& type,
 
         return true;
     }
+    if (type == openvdbAssetType()) {
+        *locator = HdVolumeFieldSchema::GetDefaultLocator();
+
+        return true;
+    }
+    if (type == HdPrimTypeTokens->volume && TfStringStartsWith(s, kFieldPrefix)) {
+        // The binding also depends on which fields are served, so update() compares it whole.
+        return false;
+    }
     if (type == HdPrimTypeTokens->mesh) {
         if (property == UsdGeomTokens->faceVertexCounts || property == UsdGeomTokens->faceVertexIndices || property == UsdGeomTokens->holeIndices || property == UsdGeomTokens->orientation) {
             *locator = HdMeshSchema::GetTopologyLocator();
@@ -341,6 +416,17 @@ partitionLocators(const TfToken& type)
     HdDataSourceLocatorSet set;
     if (type == HdPrimTypeTokens->geomSubset) {
         set.insert(HdGeomSubsetSchema::GetDefaultLocator());
+
+        return set;
+    }
+    if (type == openvdbAssetType()) {
+        set.insert(HdVolumeFieldSchema::GetDefaultLocator());
+
+        return set;
+    }
+    if (type == HdPrimTypeTokens->volume) {
+        set.insert(HdExtentSchema::GetDefaultLocator());
+        set.insert(HdVolumeFieldBindingSchema::GetDefaultLocator());
 
         return set;
     }
@@ -644,6 +730,8 @@ struct GeoSceneIndex::Prim {
     // A stand-in prototype: how it draws the prototype rooted at lodPrototype (an index path).
     ViewportLodEnum lod = eViewportLodFull;
     SdfPath lodPrototype;
+    // A volume: each served field's name, from its field:<name> relationship, and index path.
+    std::vector<std::pair<TfToken, SdfPath>> fieldBinding;
 
     mutable std::once_flag built;
     mutable HdContainerDataSourceHandle dataSource;
@@ -666,6 +754,7 @@ struct GeoSceneIndex::Snapshot {
     HdContainerDataSourceHandle buildInstancePrimvars(const Prim& prim, const GeoUsdValueMap* values) const;
     HdContainerDataSourceHandle buildInstancerTopology(const Prim& prim, const VtIntArray& protoIndices) const;
     HdContainerDataSourceHandle buildStandIn(const Prim& prim) const;
+    HdContainerDataSourceHandle buildVolumeField(const Prim& prim) const;
     void gatherNested(const SdfPath& instancerPath,
                       const GfMatrix4d& toRoot,
                       const std::function<void(const SdfPath&, const SdfPath&, const GfMatrix4d&)>& gather) const;
@@ -1055,6 +1144,33 @@ GeoSceneIndex::Snapshot::buildStandIn(const Prim& prim) const
 }
 
 HdContainerDataSourceHandle
+GeoSceneIndex::Snapshot::buildVolumeField(const Prim& prim) const
+{
+    const GeoUsdConvert& c = *convert;
+    const std::shared_ptr<const GeoUsdValueMap> values = c.partitionValues(std::size_t(prim.partition));
+    TfTokenVector names;
+    std::vector<HdDataSourceBaseHandle> sources;
+    names.push_back(HdVolumeFieldSchemaTokens->filePath);
+    sources.push_back(HdRetainedTypedSampledDataSource<SdfAssetPath>::New(fieldFile(c, values.get(), prim.source)));
+    // UsdImaging serves every OpenVDBAsset attribute under volumeField, fieldClass included.
+    for (const TfToken& property : prim.properties) {
+        if (property == UsdVolTokens->filePath) {
+            continue;
+        }
+        const VtValue value = attributeValue(c, values.get(), prim.source.AppendProperty(property));
+        if (value.IsHolding<TfToken>()) {
+            names.push_back(property);
+            sources.push_back(HdRetainedTypedSampledDataSource<TfToken>::New(value.UncheckedGet<TfToken>()));
+        } else if (value.IsHolding<int>()) {
+            names.push_back(property);
+            sources.push_back(HdRetainedTypedSampledDataSource<int>::New(value.UncheckedGet<int>()));
+        }
+    }
+
+    return HdRetainedContainerDataSource::New(names.size(), names.data(), sources.data());
+}
+
+HdContainerDataSourceHandle
 GeoSceneIndex::Snapshot::build(const Prim& prim) const
 {
     if (prim.source.IsEmpty()) {
@@ -1071,6 +1187,12 @@ GeoSceneIndex::Snapshot::build(const Prim& prim) const
     if (!prim.instancer.IsEmpty()) {
         names.push_back(HdInstancedBySchema::GetSchemaToken());
         sources.push_back(instancedBySource(prim.instancer, prim.prototypeRoot));
+    }
+    if (prim.type == openvdbAssetType()) {
+        names.push_back(HdVolumeFieldSchema::GetSchemaToken());
+        sources.push_back(buildVolumeField(prim));
+
+        return HdRetainedContainerDataSource::New(names.size(), names.data(), sources.data());
     }
     if (prim.type == HdPrimTypeTokens->geomSubset) {
         TfToken elementType = UsdGeomTokens->face;
@@ -1135,6 +1257,18 @@ GeoSceneIndex::Snapshot::build(const Prim& prim) const
                               .SetMin(HdRetainedTypedSampledDataSource<GfVec3d>::New(GfVec3d(extent[0])))
                               .SetMax(HdRetainedTypedSampledDataSource<GfVec3d>::New(GfVec3d(extent[1])))
                               .Build());
+    }
+    if (prim.type == HdPrimTypeTokens->volume) {
+        TfTokenVector fieldNames;
+        std::vector<HdDataSourceBaseHandle> fieldPaths;
+        for (const std::pair<TfToken, SdfPath>& field : prim.fieldBinding) {
+            fieldNames.push_back(field.first);
+            fieldPaths.push_back(HdRetainedTypedSampledDataSource<SdfPath>::New(field.second));
+        }
+        names.push_back(HdVolumeFieldBindingSchema::GetSchemaToken());
+        sources.push_back(HdVolumeFieldBindingSchema::BuildRetained(fieldNames.size(), fieldNames.data(), fieldPaths.data()));
+
+        return HdRetainedContainerDataSource::New(names.size(), names.data(), sources.data());
     }
     names.push_back(HdPrimvarsSchema::GetSchemaToken());
     sources.push_back(buildPrimvars(prim, v));
@@ -1325,11 +1459,12 @@ GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next)
             if (partition >= 0 && servedKind(c.partitionKind(std::size_t(partition)))) {
                 TfToken usdType;
                 fieldAs(c, path, SdfFieldKeys->TypeName, &usdType);
+                const TfToken type = servedType(c, path, partition, usdType);
                 NativeInstancing native;
                 if (hydraType(usdType).IsEmpty() && nativeInstancing(c, path, &native)) {
                     natives.emplace(path, std::move(native));
                 }
-                if (!hydraType(usdType).IsEmpty() || natives.count(path)) {
+                if (!type.IsEmpty() || natives.count(path)) {
                     for (SdfPath p = path; p.IsPrimPath() && kept.insert(p).second; p = p.GetParentPath()) {
                     }
                 }
@@ -1351,10 +1486,22 @@ GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next)
             TfToken usdType;
             fieldAs(c, source, SdfFieldKeys->TypeName, &usdType);
             if (partition >= 0 && servedKind(c.partitionKind(std::size_t(partition)))) {
-                prim->type = hydraType(usdType);
+                prim->type = servedType(c, source, partition, usdType);
                 prim->partition = partition;
             }
             fieldAs(c, source, SdfChildrenKeys->PropertyChildren, &prim->properties);
+            if (prim->type == HdPrimTypeTokens->volume) {
+                for (const TfToken& property : prim->properties) {
+                    SdfPathListOp targets;
+                    if (!TfStringStartsWith(property.GetString(), kFieldPrefix) || !fieldAs(c, source.AppendProperty(property), SdfFieldKeys->TargetPaths, &targets)) {
+                        continue;
+                    }
+                    const SdfPathVector& items = targets.GetExplicitItems();
+                    if (items.size() == 1 && kept.count(items.front())) {
+                        prim->fieldBinding.emplace_back(TfToken(property.GetString().substr(kFieldPrefix.size())), indexPath(items.front()));
+                    }
+                }
+            }
 
             const SdfPath path = indexPath(source);
             const auto native = natives.find(source);
@@ -1479,6 +1626,9 @@ GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next)
             }
             if (a->purpose != b.purpose) {
                 locators.insert(HdPurposeSchema::GetDefaultLocator());
+            }
+            if (a->fieldBinding != b.fieldBinding) {
+                locators.insert(HdVolumeFieldBindingSchema::GetDefaultLocator());
             }
             // Typeless prims, such as a prototype's root, serve nothing from their partition.
             if (b.partition >= 0 && !b.type.IsEmpty()) {

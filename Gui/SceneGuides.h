@@ -41,11 +41,15 @@
 #include <pxr/base/gf/bbox3d.h>
 #include <pxr/base/gf/ray.h>
 
+PXR_NAMESPACE_OPEN_SCOPE
+class HdSceneIndexBase;
+PXR_NAMESPACE_CLOSE_SCOPE
+
 // The scene viewer's camera, light and volume guides, free of GL: which prims get one, their shapes
 // as world-space line segments at a time, and which guide a pixel is on. Storm draws neither cameras
 // nor lights, so the viewer draws these over its image; a volume's guide is its bounding box, which
-// the viewer draws only while the volume is selected. Includes USD, so only SceneViewport.cpp and
-// tests include it.
+// the viewer draws only while the volume is selected. Includes USD, so only SceneViewport.cpp,
+// GeoDisplay.cpp and tests include it.
 
 NATRON_NAMESPACE_ENTER
 
@@ -189,6 +193,15 @@ std::vector<Guide> buildGuides(const PXR_NS::UsdStageRefPtr& stage,
                                PXR_NS::UsdTimeCode time,
                                double length,
                                VolumeFileBounds* volumeFiles = nullptr);
+
+// The guide of the volume prim index holds at path, for a volume served with no stage behind it:
+// the box its bound fields' files record around their grids, through the prim's xform, at the path
+// its primOrigin scenePath names (the prim's own path without one). Reads each file's grid metadata
+// through VolumeFields' cache on the calling thread. False, and no guide, when the prim is no
+// visible volume or none of its fields' grids has bounds.
+bool buildServedVolumeGuide(const PXR_NS::HdSceneIndexBase& index,
+                            const PXR_NS::SdfPath& path,
+                            Guide* guide);
 
 // The index of the guide nearest pixel within kHitTolerancePixels, or -1; *world is the point hit.
 // Guides at skipPath are ignored, as are volume guides: hitVolume() picks a volume by its inside. A

@@ -47,6 +47,22 @@
 
 #include "Engine/Nodes/Scene/VolumeFields.h"
 
+#ifdef emit
+#define NATRON_SCENEGUIDES_RESTORE_EMIT
+#undef emit
+#endif
+#include <pxr/imaging/hd/primOriginSchema.h>
+#include <pxr/imaging/hd/sceneIndex.h>
+#include <pxr/imaging/hd/tokens.h>
+#include <pxr/imaging/hd/visibilitySchema.h>
+#include <pxr/imaging/hd/volumeFieldBindingSchema.h>
+#include <pxr/imaging/hd/volumeFieldSchema.h>
+#include <pxr/imaging/hd/xformSchema.h>
+#ifdef NATRON_SCENEGUIDES_RESTORE_EMIT
+#undef NATRON_SCENEGUIDES_RESTORE_EMIT
+#define emit
+#endif
+
 PXR_NAMESPACE_USING_DIRECTIVE
 
 NATRON_NAMESPACE_ENTER
@@ -981,6 +997,67 @@ hitVolume(const GfRay& ray,
     }
 
     return best;
+}
+
+bool
+buildServedVolumeGuide(const HdSceneIndexBase& index,
+                       const SdfPath& path,
+                       Guide* guide)
+{
+    const HdSceneIndexPrim prim = index.GetPrim(path);
+    if ((prim.primType != HdPrimTypeTokens->volume) || !prim.dataSource) {
+        return false;
+    }
+    if (const HdBoolDataSourceHandle visibility = HdVisibilitySchema::GetFromParent(prim.dataSource).GetVisibility()) {
+        if (!visibility->GetTypedValue(0.f)) {
+            return false;
+        }
+    }
+    GfMatrix4d localToWorld(1.);
+    if (const HdMatrixDataSourceHandle matrix = HdXformSchema::GetFromParent(prim.dataSource).GetMatrix()) {
+        localToWorld = matrix->GetTypedValue(0.f);
+    }
+    const HdVolumeFieldBindingSchema binding = HdVolumeFieldBindingSchema::GetFromParent(prim.dataSource);
+    GfRange3d box;
+    for (const TfToken& name : binding.GetVolumeFieldBindingNames()) {
+        const HdPathDataSourceHandle target = binding.GetVolumeFieldBinding(name);
+        if (!target) {
+            continue;
+        }
+        const HdSceneIndexPrim field = index.GetPrim(target->GetTypedValue(0.f));
+        const HdVolumeFieldSchema schema = HdVolumeFieldSchema::GetFromParent(field.dataSource);
+        const HdAssetPathDataSourceHandle filePath = schema.GetFilePath();
+        if (!filePath) {
+            continue;
+        }
+        FieldFile file;
+        file.path = filePath->GetTypedValue(0.f).GetResolvedPath();
+        if (file.path.empty()) {
+            continue;
+        }
+        if (const HdTokenDataSourceHandle fieldName = schema.GetFieldName()) {
+            file.gridName = fieldName->GetTypedValue(0.f).GetString();
+        }
+        if (const HdIntDataSourceHandle fieldIndex = schema.GetFieldIndex()) {
+            file.gridIndex = fieldIndex->GetTypedValue(0.f);
+        }
+        std::vector<VolumeFields::Grid> grids;
+        std::string error;
+        if (VolumeFields::readGridsCached(file.path, &grids, &error)) {
+            uniteGridBounds(grids, file, &box);
+        }
+    }
+    if (box.IsEmpty()) {
+        return false;
+    }
+    const SdfPath origin = HdPrimOriginSchema::GetFromParent(prim.dataSource).GetOriginPath(HdPrimOriginSchemaTokens->scenePath);
+    guide->path = origin.IsEmpty() ? path.GetString() : origin.GetString();
+    guide->kind = eGuideKindVolume;
+    guide->segments.clear();
+    buildBoxLines(box, localToWorld, &guide->segments);
+    guide->bounds = GfBBox3d(box, localToWorld);
+
+    return true;
 }
 } // namespace SceneGuides
 

@@ -55,6 +55,7 @@
 #include "Engine/Nodes/Scene/SceneStage.h"
 #include "Engine/ViewerMarkers.h"
 #include "Gui/GeoDisplay.h"
+#include "Gui/SceneGuides.h"
 
 #include <pxr/imaging/hd/meshSchema.h>
 #include <pxr/imaging/hd/meshTopologySchema.h>
@@ -64,8 +65,13 @@
 #include <pxr/imaging/hd/retainedSceneIndex.h>
 #include <pxr/imaging/hd/sceneIndexObserver.h>
 #include <pxr/imaging/hd/tokens.h>
+#include <pxr/imaging/hd/volumeFieldBindingSchema.h>
+#include <pxr/imaging/hd/volumeFieldSchema.h>
 #include <pxr/imaging/hd/xformSchema.h>
 #include <pxr/usd/sdf/path.h>
+#include <pxr/usd/usd/stage.h>
+#include <pxr/usd/usdVol/openVDBAsset.h>
+#include <pxr/usd/usdVol/volume.h>
 
 NATRON_NAMESPACE_USING
 
@@ -97,6 +103,27 @@ makeLevelSet()
     pathDesc.name = "path";
     pathDesc.storage = eGeoStorageString;
     b.addAttribute(eGeoAttribClassPrimitive, pathDesc).setString(0, "/geo/vol");
+
+    return std::make_shared<const GeoDetail>(b.finish());
+}
+
+// A fog cube of 4 voxels a side, 0.25 apart, centred near (2.875, -0.125, -0.125), as the volume
+// of /geo/fog.
+GeoDetailConstPtr
+makeFog()
+{
+    geoInitializeOpenVDB();
+    openvdb::FloatGrid::Ptr grid = openvdb::FloatGrid::create(0.f);
+    grid->setTransform(openvdb::math::Transform::createLinearTransform(0.25));
+    grid->transform().postTranslate(openvdb::Vec3d(3., 0., 0.));
+    grid->tree().fill(openvdb::CoordBBox(openvdb::Coord(-2), openvdb::Coord(1)), 1.f, true);
+    grid->setGridClass(openvdb::GRID_FOG_VOLUME);
+    GeoDetailBuilder b;
+    geoAppendVDB(b, grid, "density");
+    GeoAttributeDesc pathDesc;
+    pathDesc.name = "path";
+    pathDesc.storage = eGeoStorageString;
+    b.addAttribute(eGeoAttribClassPrimitive, pathDesc).setString(0, "/geo/fog");
 
     return std::make_shared<const GeoDetail>(b.finish());
 }
@@ -623,4 +650,79 @@ TEST_F(GeoDisplayMarkersTest, LevelSetIsosurfaceIsAnOverlayMeshPickedAsTheVolume
     ASSERT_TRUE(bool(index->overlay()->GetPrim(path).dataSource));
     _display.setGeometrySceneIndex(nullptr);
     EXPECT_FALSE(index->overlay()->GetPrim(path).dataSource);
+}
+
+TEST_F(GeoDisplayMarkersTest, ServedFogVolumeGetsAVolumeGuideAtItsPath)
+{
+    const GeoSceneIndexRefPtr index = GeoSceneIndex::New();
+    _display.setGeometrySceneIndex(get_pointer(index));
+    serve(makeFog());
+    sync();
+    EXPECT_EQ(_display.getSdfSurfaceCount(), 0);
+
+    const std::shared_ptr<const GeoUsdConvert> convert = _display.componentConvert();
+    ASSERT_TRUE(convert != nullptr);
+    PXR_NS::SdfPath volume;
+    for (std::size_t partition = 0; partition < convert->partitionCount(); ++partition) {
+        if (convert->partitionKind(partition) == eGeoUsdPrimVolume) {
+            volume = convert->partitionPath(partition);
+        }
+    }
+    ASSERT_FALSE(volume.IsEmpty());
+    const PXR_NS::SdfPath path = index->indexPath(volume);
+    const PXR_NS::HdSceneIndexPrim prim = index->GetPrim(path);
+    ASSERT_EQ(prim.primType, PXR_NS::HdPrimTypeTokens->volume);
+
+    const std::shared_ptr<const std::vector<SceneGuides::Guide>> served = _display.servedVolumeGuides();
+    ASSERT_TRUE(served != nullptr);
+    ASSERT_EQ(served->size(), 1u);
+    const SceneGuides::Guide& guide = served->front();
+    EXPECT_EQ(guide.kind, SceneGuides::eGuideKindVolume);
+    EXPECT_EQ(guide.path, volume.GetString());
+    EXPECT_EQ(guide.segments.size(), 24u);
+    const PXR_NS::GfRange3d world = guide.bounds.ComputeAlignedRange();
+    ASSERT_FALSE(world.IsEmpty());
+    EXPECT_TRUE(world.Contains(PXR_NS::GfVec3d(2.875, -0.125, -0.125))) << world;
+    EXPECT_GT(world.GetMin()[0], 2.) << world;
+    EXPECT_LT(world.GetMax()[0], 3.75) << world;
+
+    // A click through the volume's centre picks it by its guide.
+    PXR_NS::GfVec3d entering, leaving;
+    const PXR_NS::GfRay ray(PXR_NS::GfVec3d(2.875, -0.125, 10.), PXR_NS::GfVec3d(0., 0., -1.));
+    EXPECT_EQ(SceneGuides::hitVolume(ray, *served, &entering, &leaving), 0);
+
+    // A staged volume naming the same field file keeps its guide from the stage, with the same box.
+    const PXR_NS::HdVolumeFieldBindingSchema binding = PXR_NS::HdVolumeFieldBindingSchema::GetFromParent(prim.dataSource);
+    const PXR_NS::TfTokenVector names = binding.GetVolumeFieldBindingNames();
+    ASSERT_EQ(names.size(), 1u);
+    ASSERT_TRUE(bool(binding.GetVolumeFieldBinding(names.front())));
+    const PXR_NS::HdSceneIndexPrim field = index->GetPrim(binding.GetVolumeFieldBinding(names.front())->GetTypedValue(0.f));
+    const PXR_NS::HdVolumeFieldSchema fieldSchema = PXR_NS::HdVolumeFieldSchema::GetFromParent(field.dataSource);
+    ASSERT_TRUE(bool(fieldSchema.GetFilePath()));
+    ASSERT_TRUE(bool(fieldSchema.GetFieldName()));
+    const std::string file = fieldSchema.GetFilePath()->GetTypedValue(0.f).GetResolvedPath();
+    ASSERT_FALSE(file.empty());
+    const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::CreateInMemory();
+    const PXR_NS::UsdVolVolume stagedVolume = PXR_NS::UsdVolVolume::Define(stage, PXR_NS::SdfPath("/staged"));
+    const PXR_NS::UsdVolOpenVDBAsset asset = PXR_NS::UsdVolOpenVDBAsset::Define(stage, PXR_NS::SdfPath("/staged/density"));
+    asset.CreateFilePathAttr().Set(PXR_NS::SdfAssetPath(file));
+    asset.CreateFieldNameAttr().Set(fieldSchema.GetFieldName()->GetTypedValue(0.f));
+    stagedVolume.CreateFieldRelationship(PXR_NS::TfToken("density"), asset.GetPath());
+    const std::vector<SceneGuides::Guide> staged = SceneGuides::buildGuides(stage, SceneGuides::findGuidePrims(stage), PXR_NS::UsdTimeCode::Default(), 1.);
+    ASSERT_EQ(staged.size(), 1u);
+    EXPECT_EQ(staged.front().kind, SceneGuides::eGuideKindVolume);
+    EXPECT_EQ(staged.front().path, "/staged");
+    EXPECT_EQ(staged.front().bounds.ComputeAlignedRange(), world);
+
+    // Geometry without the volume takes its guide away, as does taking the display off the index.
+    serve(makeQuad());
+    sync();
+    ASSERT_TRUE(_display.servedVolumeGuides() != nullptr);
+    EXPECT_TRUE(_display.servedVolumeGuides()->empty());
+    serve(makeFog());
+    sync();
+    ASSERT_EQ(_display.servedVolumeGuides()->size(), 1u);
+    _display.setGeometrySceneIndex(nullptr);
+    sync();
+    EXPECT_TRUE(_display.servedVolumeGuides()->empty());
 }

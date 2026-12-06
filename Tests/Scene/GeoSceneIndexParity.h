@@ -44,6 +44,8 @@
 #include <pxr/imaging/hd/primvarsSchema.h>
 #include <pxr/imaging/hd/sceneIndex.h>
 #include <pxr/imaging/hd/tokens.h>
+#include <pxr/imaging/hd/volumeFieldBindingSchema.h>
+#include <pxr/imaging/hd/volumeFieldSchema.h>
 #include <pxr/imaging/hd/xformSchema.h>
 #include <pxr/usd/sdf/path.h>
 
@@ -180,6 +182,49 @@ namespace detail {
         }
     }
 
+    // Every child of the field prims' volumeField container, which UsdImaging fills from each
+    // OpenVDBAsset attribute, fieldClass included.
+    inline void
+    compareVolumeField(const PXR_NS::HdContainerDataSourceHandle& ours,
+                       const PXR_NS::HdContainerDataSourceHandle& reference,
+                       Report& report)
+    {
+        using namespace PXR_NS;
+        const HdContainerDataSourceHandle a = HdVolumeFieldSchema::GetFromParent(ours).GetContainer();
+        const HdContainerDataSourceHandle b = HdVolumeFieldSchema::GetFromParent(reference).GetContainer();
+        if (!a || !b) {
+            if (a || b) {
+                report.missing("volumeField", a ? "UsdImaging" : "ours");
+            }
+            return;
+        }
+        std::set<TfToken> names;
+        for (const TfToken& n : a->GetNames()) {
+            names.insert(n);
+        }
+        for (const TfToken& n : b->GetNames()) {
+            names.insert(n);
+        }
+        for (const TfToken& name : names) {
+            report.equal("volumeField/" + name.GetString(), valueOf(HdSampledDataSource::Cast(a->Get(name))), valueOf(HdSampledDataSource::Cast(b->Get(name))));
+        }
+    }
+
+    // A volume's field names, each with the field prim it binds, as a path under the root.
+    inline std::map<PXR_NS::TfToken, PXR_NS::SdfPath>
+    fieldBinding(const PXR_NS::HdContainerDataSourceHandle& prim,
+                 const PXR_NS::SdfPath& prefix)
+    {
+        using namespace PXR_NS;
+        std::map<TfToken, SdfPath> binding;
+        const HdVolumeFieldBindingSchema schema = HdVolumeFieldBindingSchema::GetFromParent(prim);
+        for (const TfToken& name : schema.GetVolumeFieldBindingNames()) {
+            binding[name] = typedOr(schema.GetVolumeFieldBinding(name), SdfPath()).ReplacePrefix(prefix, SdfPath::AbsoluteRootPath());
+        }
+
+        return binding;
+    }
+
     inline void
     compareGprim(const PXR_NS::TfToken& type,
                  const PXR_NS::HdContainerDataSourceHandle& ours,
@@ -195,6 +240,21 @@ namespace detail {
             report.equal("geomSubset/indices", typedOr(a.GetIndices(), VtIntArray()), typedOr(b.GetIndices(), VtIntArray()));
 
             return;
+        }
+        if (type == TfToken("openvdbAsset")) {
+            compareVolumeField(ours, reference, report);
+
+            return;
+        }
+        if (type == HdPrimTypeTokens->volume) {
+            std::string a, b;
+            for (const auto& [name, path] : fieldBinding(ours, options.prefix)) {
+                a += name.GetString() + "=" + path.GetString() + " ";
+            }
+            for (const auto& [name, path] : fieldBinding(reference, SdfPath::AbsoluteRootPath())) {
+                b += name.GetString() + "=" + path.GetString() + " ";
+            }
+            report.equal("volumeFieldBinding", a, b);
         }
         comparePrimvars(ours, reference, report);
 
@@ -250,8 +310,8 @@ namespace detail {
  * @brief Every difference between @p ours and @p reference (UsdImaging's scene index over the
  * same geometry), one message per field, each naming the reference prim path and the field:
  * prims of options.types present on one side only or with another type, then per prim the
- * primvars (value, interpolation, role, elementSize), topology, world xform, extent and geomSubset
- * type and indices. Empty when they match.
+ * primvars (value, interpolation, role, elementSize), topology, world xform, extent, geomSubset
+ * type and indices, a volume's field binding and a field's volumeField. Empty when they match.
  **/
 inline std::vector<std::string>
 compare(const PXR_NS::HdSceneIndexBase& ours,

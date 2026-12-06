@@ -59,6 +59,13 @@ set(_natron_long_suite_timeouts
     GraphScalingConnectTest 900
     # About 147 s alone; see the serial list above.
     RotoPaintDirectCompositeTest 600
+    # Debug under load: every case renders the chain several times, and one pass of the suite
+    # takes minutes. The stall dump fires 75 s before the timeout and stops the process while it
+    # attaches, which also trips the cases' wall-clock guards.
+    WarpChainAbortLatencyTest 900
+    # The default 300 s for the other cases, plus the MoonRay stall case's own watchdog limit of
+    # about 1100 s, the sum of its staged waits, so that a slow wait fails that case, not the suite.
+    ProgressiveRenderTest 1500
 )
 
 set(_natron_long_suites "")
@@ -158,7 +165,10 @@ set_tests_properties(USDRenderSingleSampleTest PROPERTIES ENVIRONMENT "HDX_MSAA_
 # discovery regression in a build that does carry MoonRay.
 if(NATRON_MOONRAY_BUNDLED)
     foreach(_suite MoonRayDelegate MoonRayCamera VolumeRenderMoonRay USDVolumeMaterialMoonRay
-            USDRenderMoonRayPreviewRefractionTest)
+            USDRenderMoonRayPreviewRefractionTest
+            USDRenderMoonRayEveryShader1Test USDRenderMoonRayEveryShader2Test USDRenderMoonRayEveryShader3Test
+            USDRenderMoonRayEveryShader4Test USDRenderMoonRayShadersTest USDRenderMoonRayBindingsTest
+            USDRenderMoonRayLooksTest USDRenderMoonRayTerminalsTest)
         if(NOT "${_suite}" IN_LIST NATRON_GTEST_SUITE_TESTS)
             message(FATAL_ERROR "SuiteProperties.cmake: '${_suite}' is not a registered test; "
                                 "update the suite name or it would silently lose its properties.")

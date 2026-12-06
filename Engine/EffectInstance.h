@@ -1679,6 +1679,16 @@ public:
      **/
     bool isFrameVaryingOrAnimated_Recursive(std::map<const EffectInstance*, bool>* memo) const;
 
+    /**
+     * @brief Whether the output stays the same at every frame however the inputs vary, because
+     * the effect reads its inputs at a fixed frame. isFrameVaryingOrAnimated_Recursive() then
+     * looks at this node's own animation and metadata only, not at its inputs.
+     **/
+    virtual bool isOutputTimeInvariantWhateverInputs() const
+    {
+        return false;
+    }
+
     ///////////////////////End Metadatas related////////////////////////
 
 
@@ -3074,6 +3084,12 @@ public:
      * @brief Called everytimes an input connection is changed
      **/
     virtual void onInputChanged(int inputNo);
+
+    /**
+     * @brief Called every time an input connection is changed, including while a project or node
+     * tree is loading, when onInputChanged() is not called.
+     **/
+    virtual void onInputConnectionChanged(int /*inputNo*/) { }
 
     /**
      * @brief Called when deleting the node named sourceName left input inputNo empty. Disconnecting

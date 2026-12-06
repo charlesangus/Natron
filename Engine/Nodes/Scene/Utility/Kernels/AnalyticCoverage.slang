@@ -11,7 +11,8 @@ public static const uint kAnalyticMaxBins = 64;
 // KernelAnalyticFrame in UtilityKernels.h mirrors this: what RasterAnalytic's fragments and RasterAnalyticResolve
 // share. The six vectors are cameraRay()'s and the window its size in pixels. slots is how many entries each
 // pixel's list holds. jitters hold the offsets of the four rays from the pixel's centre, in pixels, the first two in
-// jitters01 and the others in jitters23, and jitterWeights the filter weight of each.
+// jitters01 and the others in jitters23, and jitterWeights the filter weight of each. passBins holds the bin each
+// pass of the frame draws, a byte each, pass p's in byte p % 4 of word p / 4.
 public struct AnalyticFrame
 {
     public float3 nearAtCentre;
@@ -29,6 +30,7 @@ public struct AnalyticFrame
     public float4 jitters01;
     public float4 jitters23;
     public float4 jitterWeights;
+    public uint4 passBins[4];
 };
 
 public float2 analyticJitter(AnalyticFrame frame, uint jitter)

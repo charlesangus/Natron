@@ -75,6 +75,8 @@ std::uint64_t utilityGpuBudget();
 // What WavefrontGpu::useAnalyticRaster()'s lists drew since the executor was made: the frames drawn from them, the
 // frames that asked for them and were drawn pass by pass instead, the tiles of their lists, the tiles whose lists
 // ran out of slots or held a triangle reaching the near plane, and the tiles drawn pass by pass for either reason.
+// shadedPasses counts the passes of the frames drawn from lists that shaded anything, skippedPasses those that did
+// not, as their pixels' fewer samples were all shaded by then.
 struct WavefrontAnalyticStats {
     std::size_t frames = 0;
     std::size_t framesFallenBack = 0;
@@ -82,7 +84,31 @@ struct WavefrontAnalyticStats {
     std::size_t overflowTiles = 0;
     std::size_t nearPlaneTiles = 0;
     std::size_t fallbackTiles = 0;
+    std::size_t shadedPasses = 0;
+    std::size_t skippedPasses = 0;
 };
+
+// How a frame drawn from lists shades its pixels, every variant seeing exactly what the bins see. EveryBin shades
+// every bin. Middle shades each surface a pixel sees once, at the bin nearest the middle of those that see it,
+// weighing all of them. Ends shades it at the first and the last of them, blending the two linearly across the bins
+// between. Buckets cuts the shutter into buckets runs of bins and shades each surface once in each run as Middle
+// does. Coarse cuts the shutter into 16 bins only, each shaded once.
+enum class WavefrontAnalyticShading {
+    EveryBin,
+    Middle,
+    Ends,
+    Buckets,
+    Coarse,
+};
+
+const std::uint32_t kWavefrontAnalyticCoarseBins = 16;
+
+// Reads NATRON_UTILITY_ANALYTIC_RASTER's form, <slots>[,<variant>[,<buckets>]], the variant one of a to e for
+// EveryBin to Coarse and buckets 8 when not given. False, leaving the outputs alone, for anything else.
+bool wavefrontParseAnalyticRaster(const char* text,
+                                  std::uint32_t& slotCount,
+                                  WavefrontAnalyticShading& shading,
+                                  std::uint32_t& buckets);
 
 /**
  * @brief Draws frames on the device with the SPIR-V builds of the kernels WavefrontCpu runs on the CPU,
@@ -202,8 +228,11 @@ public:
     // Draws the passes of a motion-blurred Raster frame from lists of up to slotCount triangles per pixel, made by
     // one draw over the whole shutter, rather than from a visibility buffer drawn per pass; 0 draws every pass.
     // A tile whose lists ran short, or a frame the lists cannot draw, is drawn pass by pass. The executor starts
-    // with the value of NATRON_UTILITY_ANALYTIC_RASTER, 0 when it is unset or not a number.
-    void useAnalyticRaster(std::uint32_t slotCount);
+    // with the value of NATRON_UTILITY_ANALYTIC_RASTER, read by wavefrontParseAnalyticRaster(), 0 slots when it is
+    // unset or not of that form. shading is how the lists' pixels are shaded, buckets used by Buckets only.
+    void useAnalyticRaster(std::uint32_t slotCount,
+                           WavefrontAnalyticShading shading = WavefrontAnalyticShading::EveryBin,
+                           std::uint32_t buckets = 8);
 
     WavefrontAnalyticStats analyticRasterStats() const;
 

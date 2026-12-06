@@ -26,6 +26,7 @@
 #include "WavefrontGpu.h"
 
 #include <atomic>
+#include <cctype>
 #include <chrono>
 
 #include "Engine/AppManager.h"
@@ -944,14 +945,15 @@ struct WavefrontGpu::Implementation {
     std::unique_ptr<gpu::GpuTexture> visibilityDepth;
     std::uint32_t rasterTileLimit = 0;
     bool alwaysTraceRaster = false;
-    // useAnalyticRaster()'s slots per pixel, 0 to draw every pass.
+    // useAnalyticRaster()'s slots per pixel, 0 to draw every pass, and its shading.
     std::uint32_t analyticSlots = 0;
+    WavefrontAnalyticShading analyticShading = WavefrontAnalyticShading::EveryBin;
+    std::uint32_t analyticBuckets = 8;
     WavefrontAnalyticKernels analyticKernels;
     WavefrontAnalyticStats analyticStats;
-    // The lists of the frame renderPasses() draws, null when its passes draw one by one, and the bin of the pass
-    // it records.
+    // The lists of the frame renderPasses() draws, null when its passes draw one by one, and the pass it records.
     std::shared_ptr<WavefrontAnalyticLists> analytic;
-    std::uint32_t analyticBin = 0;
+    std::uint32_t analyticPass = 0;
     // Whether the frame render() draws is a Raster one whose pixels its camera hits decide alone.
     bool untraced = false;
     const std::shared_ptr<void> runtimeHold;
@@ -2349,7 +2351,7 @@ WavefrontGpu::Implementation::rasterHits(const WavefrontFrame& frame,
         target.hitValues = &hitValues;
         target.hitIds = &hitIds;
         target.cutouts = cutouts;
-        target.bin = analyticBin;
+        target.pass = analyticPass;
         if (cutouts) {
             target.cutoutTables = { &tables.addresses.buffer(), &tables.materials.buffer(), &tables.textureBindings.buffer(),
                                     &tables.images.buffer(), &tables.projections.buffer() };
@@ -2583,6 +2585,8 @@ WavefrontGpu::Implementation::buildAnalytic(const UtilityScene::Snapshot& snapsh
     build.tracer = &tracer;
     build.kernels = analyticKernels;
     build.slotCount = analyticSlots;
+    build.shading = analyticShading;
+    build.buckets = analyticBuckets;
     build.tileLimit = rasterTileLimit;
     build.spans = wavefrontAnalyticSpans(snapshot, static_cast<std::uint32_t>(bins.size()));
     // As rasterHits() is told for each pass.
@@ -3142,12 +3146,7 @@ WavefrontGpu::WavefrontGpu(gpu::GpuKernelRegistry& registry,
     Implementation& imp = *_imp;
 
     if (const char* requested = std::getenv("NATRON_UTILITY_ANALYTIC_RASTER")) {
-        char* end = nullptr;
-        const unsigned long long parsed = std::strtoull(requested, &end, 10);
-
-        if (end != requested && *end == '\0') {
-            imp.analyticSlots = static_cast<std::uint32_t>(std::min<unsigned long long>(parsed, std::numeric_limits<std::uint32_t>::max()));
-        }
+        wavefrontParseAnalyticRaster(requested, imp.analyticSlots, imp.analyticShading, imp.analyticBuckets);
     }
     const Tracer::Outcome tracerStatus = imp.tracer.status();
 
@@ -3577,10 +3576,14 @@ WavefrontGpu::renderPasses(const UtilityScene::Snapshot& snapshot,
             } else if (imp.open && !pass.passesMayRun && !imp.finishPasses(&stop)) {
                 return false;
             }
+            const bool draws = !imp.analytic || wavefrontAnalyticPassDraws(*imp.analytic, static_cast<std::uint32_t>(i));
+
             if (imp.analytic) {
-                imp.analyticBin = imp.analytic->passBins[static_cast<std::size_t>(i)];
+                imp.analyticPass = static_cast<std::uint32_t>(i);
+                ++(draws ? imp.analyticStats.shadedPasses : imp.analyticStats.skippedPasses);
             }
-            if (!recordPass(pass, film, stop)) {
+            // A pass that draws nothing still counts as drawn, so that the film ends the frame as it would.
+            if (draws && !recordPass(pass, film, stop)) {
                 return false;
             }
         }
@@ -3627,9 +3630,77 @@ WavefrontGpu::renderPassesOneByOne(bool on)
 }
 
 void
-WavefrontGpu::useAnalyticRaster(std::uint32_t slotCount)
+WavefrontGpu::useAnalyticRaster(std::uint32_t slotCount,
+                                WavefrontAnalyticShading shading,
+                                std::uint32_t buckets)
 {
     _imp->analyticSlots = slotCount;
+    _imp->analyticShading = shading;
+    _imp->analyticBuckets = buckets;
+}
+
+bool
+wavefrontParseAnalyticRaster(const char* text,
+                             std::uint32_t& slotCount,
+                             WavefrontAnalyticShading& shading,
+                             std::uint32_t& buckets)
+{
+    const auto number = [](const char*& at, std::uint32_t& value) {
+        char* end = nullptr;
+        const unsigned long long parsed = std::strtoull(at, &end, 10);
+
+        if (end == at || *at == '-' || *at == '+') {
+            return false;
+        }
+        value = static_cast<std::uint32_t>(std::min<unsigned long long>(parsed, std::numeric_limits<std::uint32_t>::max()));
+        at = end;
+
+        return true;
+    };
+    const char* at = text;
+    std::uint32_t parsedSlots = 0;
+    WavefrontAnalyticShading variant = WavefrontAnalyticShading::EveryBin;
+    std::uint32_t count = 8;
+
+    if (!text || !number(at, parsedSlots)) {
+        return false;
+    }
+    if (*at == ',') {
+        switch (std::tolower(static_cast<unsigned char>(at[1]))) {
+        case 'a':
+            variant = WavefrontAnalyticShading::EveryBin;
+            break;
+        case 'b':
+            variant = WavefrontAnalyticShading::Middle;
+            break;
+        case 'c':
+            variant = WavefrontAnalyticShading::Ends;
+            break;
+        case 'd':
+            variant = WavefrontAnalyticShading::Buckets;
+            break;
+        case 'e':
+            variant = WavefrontAnalyticShading::Coarse;
+            break;
+        default:
+            return false;
+        }
+        at += 2;
+        if (*at == ',') {
+            ++at;
+            if (!number(at, count) || count == 0) {
+                return false;
+            }
+        }
+    }
+    if (*at != '\0') {
+        return false;
+    }
+    slotCount = parsedSlots;
+    shading = variant;
+    buckets = count;
+
+    return true;
 }
 
 WavefrontAnalyticStats

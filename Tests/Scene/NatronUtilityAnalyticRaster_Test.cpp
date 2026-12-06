@@ -503,7 +503,7 @@ protected:
 
             s = ctx->dispatch(_resolve,
                               { &frameBuffer, &counts, &keys, &masks, &rays, &weights, &hitValues, &hitIds, &statics, &unread,
-                                &unread, &unread, &unread, &unread },
+                                &unread, &unread, &unread, &unread, &unread },
                               params, { static_cast<std::uint32_t>(rayCount), 1, 1 });
             ASSERT_TRUE(s.ok()) << s.message;
         }

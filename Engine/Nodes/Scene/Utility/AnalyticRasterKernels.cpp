@@ -37,7 +37,7 @@ NATRON_NAMESPACE_ENTER
 static_assert(sizeof(KernelAnalyticParams) == utility_raster_analytic_push_bytes && utility_raster_analytic_storage_buffers == 5,
               "KernelAnalyticParams must match AnalyticParams in Kernels/RasterAnalytic.slang");
 static_assert(sizeof(KernelAnalyticResolveParams) == utility_raster_analytic_resolve_push_bytes
-                  && utility_raster_analytic_resolve_storage_buffers == 14,
+                  && utility_raster_analytic_resolve_storage_buffers == 15,
               "KernelAnalyticResolveParams must match AnalyticResolveParams in Kernels/RasterAnalyticResolve.slang");
 
 gpu::GpuRasterDesc

@@ -1011,8 +1011,8 @@ def analytic_records(lines):
 
 
 def analytic_table(records):
-    head = "%-34s %-16s %6s %7s %8s %9s %9s %9s %9s %9s %9s %6s %6s" % (
-        "scene", "mode", "passes", "submits", "seconds", "rmse", "mean_err", "overlap", "edge",
+    head = "%-34s %-16s %6s %6s %7s %8s %9s %9s %9s %9s %9s %9s %6s %6s" % (
+        "scene", "mode", "passes", "shaded", "submits", "seconds", "rmse", "mean_err", "overlap", "edge",
         "raster_ms", "gpu_ms", "tiles", "fallbk")
     log(head)
     for r in records:
@@ -1022,8 +1022,9 @@ def analytic_table(records):
         total = "%9.2f" % r["frame_gpu_ms"] if r.get("profiled") else "%9s" % "-"
         tiles = "%6d" % r["tiles"] if r["slots"] else "%6s" % "-"
         fallback = "%6d" % r["fallback_tiles"] if r["slots"] else "%6s" % "-"
-        log("%-34s %-16s %6d %7d %8.3f %9.5f %9.5f %s %s %s %s %s %s" % (
-            r["scene"], r["mode"], r["passes"], r["submits"], r["seconds"], r["rmse"], r["mean_error"],
+        shaded = "%6.1f" % r["shading_samples_per_pixel"] if "shading_samples_per_pixel" in r else "%6s" % "-"
+        log("%-34s %-16s %6d %s %7d %8.3f %9.5f %9.5f %s %s %s %s %s %s" % (
+            r["scene"], r["mode"], r["passes"], shaded, r["submits"], r["seconds"], r["rmse"], r["mean_error"],
             overlap, edge, raster, total, tiles, fallback))
     for r in records:
         if r["slots"] and r["analytic_frames_fallen_back"]:

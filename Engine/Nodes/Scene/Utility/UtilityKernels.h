@@ -145,9 +145,10 @@ struct KernelAnalyticFrame {
     std::uint32_t padding1;
     float jitters[kKernelAnalyticJitters][2];
     float jitterWeights[kKernelAnalyticJitters];
+    std::uint32_t passBins[kKernelAnalyticMaxBins / 4];
 };
 
-static_assert(sizeof(KernelAnalyticFrame) == 144, "KernelAnalyticFrame must match AnalyticFrame");
+static_assert(sizeof(KernelAnalyticFrame) == 208, "KernelAnalyticFrame must match AnalyticFrame");
 
 // Mirrors AnalyticParams in Kernels/RasterAnalytic.slang, whose comments say what each field holds.
 struct KernelAnalyticParams {
@@ -183,9 +184,22 @@ struct KernelAnalyticResolveParams {
     std::uint32_t listTexels;
     std::uint32_t cutouts;
     float footprint[2];
+    std::uint32_t mode;
+    std::uint32_t shading;
+    std::uint32_t buckets;
+    std::uint32_t planSamples;
+    std::uint32_t planSample;
 };
 
-static_assert(sizeof(KernelAnalyticResolveParams) == 64, "KernelAnalyticResolveParams must match AnalyticResolveParams");
+// Mirror the modes and shadings in Kernels/RasterAnalyticResolve.slang.
+const std::uint32_t kKernelResolveBins = 0;
+const std::uint32_t kKernelResolveSamples = 1;
+const std::uint32_t kKernelResolvePlan = 2;
+const std::uint32_t kKernelShadeMiddle = 1;
+const std::uint32_t kKernelShadeEnds = 2;
+const std::uint32_t kKernelShadeBuckets = 3;
+
+static_assert(sizeof(KernelAnalyticResolveParams) == 84, "KernelAnalyticResolveParams must match AnalyticResolveParams");
 
 // Mirrors RayGenParams in Kernels/RayGen.slang, where each position is a float3 with the scalar after
 // it in the same 16 bytes.

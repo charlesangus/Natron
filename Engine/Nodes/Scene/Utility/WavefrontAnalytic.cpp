@@ -176,8 +176,34 @@ wavefrontBuildAnalyticLists(const WavefrontAnalyticBuild& build,
     const WavefrontRect& window = frame.window;
     const std::uint32_t binCount = static_cast<std::uint32_t>(passes.size());
     const std::uint32_t slotsPerTexel = build.slotCount;
-    const std::uint32_t spans = std::clamp<std::uint32_t>(build.spans, 1, binCount);
     std::shared_ptr<WavefrontAnalyticLists> lists = std::make_shared<WavefrontAnalyticLists>();
+
+    lists->shading = build.shading;
+    if (lists->shading == WavefrontAnalyticShading::Coarse && binCount <= kWavefrontAnalyticCoarseBins) {
+        lists->shading = WavefrontAnalyticShading::EveryBin;
+    }
+    lists->bins = lists->shading == WavefrontAnalyticShading::Coarse ? kWavefrontAnalyticCoarseBins : binCount;
+    lists->buckets = std::clamp<std::uint32_t>(build.buckets, 1, binCount);
+    // As many samples as a pixel's plan can need, so that none is ever cut: one for each candidate the resolve can
+    // find, the list's slots and the static one, and one for the background; Ends two for each candidate, and
+    // Buckets one more for each bucket, its plan halving the buckets of a pixel that sees too many candidates.
+    switch (lists->shading) {
+    case WavefrontAnalyticShading::Middle:
+        lists->planSamples = std::min(binCount, slotsPerTexel + 2);
+        break;
+    case WavefrontAnalyticShading::Ends:
+        lists->planSamples = std::min(binCount, 2 * slotsPerTexel + 3);
+        break;
+    case WavefrontAnalyticShading::Buckets:
+        lists->planSamples = std::min(binCount, lists->buckets + slotsPerTexel + 2);
+        break;
+    default:
+        lists->planSamples = 0;
+        break;
+    }
+    lists->shadingPasses = lists->planSamples > 0 ? lists->planSamples : lists->bins;
+
+    const std::uint32_t spans = std::clamp<std::uint32_t>(build.spans, 1, lists->bins);
 
     if (window.width <= 0 || window.height <= 0) {
         return WavefrontAnalyticOutcome::FallBack;
@@ -203,9 +229,10 @@ wavefrontBuildAnalyticLists(const WavefrontAnalyticBuild& build,
         return stop.load(std::memory_order_relaxed);
     });
 
-    // The keys, the masks and the four jitters' statics are each bound whole, so the largest of them must bind.
+    // The keys, the masks, the four jitters' statics and the plan are each bound whole, so the largest of them must
+    // bind.
     const std::uint64_t bindable = std::min(ctx->maxScratchBytes(), ctx->maxStorageBufferBytes());
-    const std::uint64_t widestPerTexel = static_cast<std::uint64_t>(std::max<std::uint32_t>(slotsPerTexel, kKernelAnalyticJitters)) * 2 * sizeof(std::uint32_t);
+    const std::uint64_t widestPerTexel = static_cast<std::uint64_t>(std::max({ slotsPerTexel, kKernelAnalyticJitters, lists->planSamples })) * 2 * sizeof(std::uint32_t);
     std::uint64_t side = std::max<std::uint32_t>(device.info().maxImageDimension2D, 1);
 
     if (build.tileLimit > 0) {
@@ -217,7 +244,8 @@ wavefrontBuildAnalyticLists(const WavefrontAnalyticBuild& build,
     }
 
     const std::uint64_t texels = static_cast<std::uint64_t>(window.width) * static_cast<std::uint64_t>(window.height);
-    const std::uint64_t bytesPerTexel = sizeof(std::uint32_t) + 4ull * slotsPerTexel * sizeof(std::uint32_t) + 2ull * kKernelAnalyticJitters * sizeof(std::uint32_t);
+    const std::uint64_t bytesPerTexel = sizeof(std::uint32_t) + 4ull * slotsPerTexel * sizeof(std::uint32_t) + 2ull * kKernelAnalyticJitters * sizeof(std::uint32_t)
+        + 2ull * lists->planSamples * sizeof(std::uint32_t);
     const std::uint64_t budget = pool.budget();
     const std::uint64_t live = pool.stats().liveBytes;
 
@@ -243,7 +271,7 @@ wavefrontBuildAnalyticLists(const WavefrontAnalyticBuild& build,
     std::copy(std::begin(rayGen.farAtCentre), std::end(rayGen.farAtCentre), analyticFrame.farAtCentre);
     std::copy(std::begin(rayGen.farPerX), std::end(rayGen.farPerX), analyticFrame.farPerX);
     std::copy(std::begin(rayGen.farPerY), std::end(rayGen.farPerY), analyticFrame.farPerY);
-    analyticFrame.bins = binCount;
+    analyticFrame.bins = lists->bins;
     analyticFrame.slotCount = slotsPerTexel;
     analyticFrame.windowWidth = window.width;
     analyticFrame.windowHeight = window.height;
@@ -255,6 +283,9 @@ wavefrontBuildAnalyticLists(const WavefrontAnalyticBuild& build,
         analyticFrame.jitters[j][1] = pass.jitter[1];
         analyticFrame.jitterWeights[j] = pass.weight;
         pad = std::max({ pad, 1.f + std::fabs(pass.jitter[0]), 1.f + std::fabs(pass.jitter[1]) });
+    }
+    for (std::uint32_t i = 0; i < binCount; ++i) {
+        analyticFrame.passBins[i / 4] |= bins[i] << (8 * (i % 4));
     }
     lists->passBins = bins;
     lists->cutouts = build.cutouts;
@@ -332,6 +363,11 @@ wavefrontBuildAnalyticLists(const WavefrontAnalyticBuild& build,
         }
         if (gpu::GpuStatus s = pool.acquire(kKernelAnalyticJitters * jitterBytes, tile.statics); !s) {
             return failWith(s, stop, error);
+        }
+        if (lists->planSamples > 0) {
+            if (gpu::GpuStatus s = pool.acquire(tileTexels * lists->planSamples * 2 * sizeof(std::uint32_t), tile.plan); !s) {
+                return failWith(s, stop, error);
+            }
         }
 
         gpu::GpuBuffer* overflow = nullptr;
@@ -462,11 +498,20 @@ wavefrontBuildAnalyticLists(const WavefrontAnalyticBuild& build,
             tile.keys = gpu::GpuBufferHandle();
             tile.masks = gpu::GpuBufferHandle();
             tile.statics = gpu::GpuBufferHandle();
+            tile.plan = gpu::GpuBufferHandle();
+            lists->anyFallback = true;
         }
     }
     out = std::move(lists);
 
     return WavefrontAnalyticOutcome::Built;
+}
+
+bool
+wavefrontAnalyticPassDraws(const WavefrontAnalyticLists& lists,
+                           std::uint32_t pass)
+{
+    return pass < lists.shadingPasses || lists.anyFallback;
 }
 
 gpu::GpuStatus
@@ -517,7 +562,6 @@ wavefrontRecordAnalyticHits(gpu::GpuRecordContext& ctx,
         splitAddress(lists->hitTables, params.tablesLow, params.tablesHigh);
         params.count = static_cast<std::uint32_t>(static_cast<std::uint64_t>(rect.width) * rect.height);
         params.sliceStride = 0;
-        params.firstBin = target.bin;
         params.binCount = 1;
         params.batchRow = batchRow;
         params.tileX = part.x;
@@ -529,22 +573,59 @@ wavefrontRecordAnalyticHits(gpu::GpuRecordContext& ctx,
         params.cutouts = target.cutouts ? 1u : 0u;
         params.footprint[0] = lists->footprint[0];
         params.footprint[1] = lists->footprint[1];
+        params.buckets = lists->buckets;
+        params.planSamples = lists->planSamples;
+        switch (lists->shading) {
+        case WavefrontAnalyticShading::EveryBin:
+            params.mode = kKernelResolveBins;
+            params.firstBin = target.pass < lists->passBins.size() ? lists->passBins[target.pass] : lists->bins;
+            break;
+        case WavefrontAnalyticShading::Coarse:
+            params.mode = kKernelResolveBins;
+            params.firstBin = target.pass;
+            break;
+        case WavefrontAnalyticShading::Middle:
+        case WavefrontAnalyticShading::Ends:
+        case WavefrontAnalyticShading::Buckets:
+            params.mode = kKernelResolveSamples;
+            params.shading = lists->shading == WavefrontAnalyticShading::Middle ? kKernelShadeMiddle
+                : lists->shading == WavefrontAnalyticShading::Ends              ? kKernelShadeEnds
+                                                                                : kKernelShadeBuckets;
+            params.planSample = target.pass;
+            break;
+        }
 
-        // Without cutouts the kernel reads none of the cutout tables, and any buffer stands in for them.
+        // Without cutouts the kernel reads none of the cutout tables, nor without a plan the plan, and any buffer
+        // stands in for them.
         const auto cutoutTable = [&target, &frameBuffer](std::size_t i) -> const gpu::GpuBuffer& {
             return (target.cutouts && target.cutoutTables[i]) ? *target.cutoutTables[i] : frameBuffer;
         };
-        const std::array<gpu::GpuBinding, 14> bindings = {
+        const gpu::GpuBuffer& plan = tile.plan ? tile.plan.buffer() : frameBuffer;
+        const std::array<gpu::GpuBinding, 15> bindings = {
             gpu::GpuBinding::storage(0, frameBuffer), gpu::GpuBinding::storage(1, tile.counts.buffer()),
             gpu::GpuBinding::storage(2, tile.keys.buffer()), gpu::GpuBinding::storage(3, tile.masks.buffer()),
             gpu::GpuBinding::storage(4, *target.rays), gpu::GpuBinding::storage(5, *target.weights),
             gpu::GpuBinding::storage(6, *target.hitValues), gpu::GpuBinding::storage(7, *target.hitIds),
             gpu::GpuBinding::storage(8, tile.statics.buffer()), gpu::GpuBinding::storage(9, cutoutTable(0)),
             gpu::GpuBinding::storage(10, cutoutTable(1)), gpu::GpuBinding::storage(11, cutoutTable(2)),
-            gpu::GpuBinding::storage(12, cutoutTable(3)), gpu::GpuBinding::storage(13, cutoutTable(4))
+            gpu::GpuBinding::storage(12, cutoutTable(3)), gpu::GpuBinding::storage(13, cutoutTable(4)),
+            gpu::GpuBinding::storage(14, plan)
         };
         const std::uint32_t threads = static_cast<std::uint32_t>(part.width) * static_cast<std::uint32_t>(part.height);
 
+        // The first pass plans every pixel's samples, which the later passes, recorded after it on the same queue,
+        // read.
+        if (params.mode == kKernelResolveSamples && target.pass == 0) {
+            KernelAnalyticResolveParams planParams = params;
+
+            planParams.mode = kKernelResolvePlan;
+            if (gpu::GpuStatus s = ctx.dispatchBindings(kernels.resolve, bindings, std::as_bytes(std::span(&planParams, 1)), { threads, 1, 1 }); !s) {
+                stopped = s.aborted || stop.load(std::memory_order_relaxed);
+
+                return s;
+            }
+            ctx.computeBarrier();
+        }
         if (gpu::GpuStatus s = ctx.dispatchBindings(kernels.resolve, bindings, std::as_bytes(std::span(&params, 1)), { threads, 1, 1 }); !s) {
             stopped = s.aborted || stop.load(std::memory_order_relaxed);
 

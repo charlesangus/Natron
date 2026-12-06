@@ -2593,6 +2593,24 @@ protected:
         EXPECT_EQ(0, mismatches);
         EXPECT_GT(compared, kFrameSize * kFrameSize / 2);
     }
+
+    // Draws the frame's 32 passes from lists of slotCount entries a pixel, shaded as shading and buckets say.
+    void drawShaded(const UtilityScene& scene,
+                    WavefrontFrame frame,
+                    std::uint32_t slotCount,
+                    WavefrontAnalyticShading shading,
+                    std::uint32_t buckets,
+                    AovFilm& film,
+                    WavefrontAnalyticStats& stats)
+    {
+        WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+
+        frame.raster = true;
+        frame.rasterSamples = kAnalyticPasses;
+        executor.useAnalyticRaster(slotCount, shading, buckets);
+        ASSERT_TRUE(drawPasses(executor, scene, frame, openShutter(), film));
+        stats = executor.analyticRasterStats();
+    }
 };
 } // anon namespace
 
@@ -2807,6 +2825,82 @@ GPU_TEST_F(NatronUtilityRasterPart5, AStopWhileListsAreDrawnEndsTheFrameQuickly)
     EXPECT_EQ(Tracer::Status::Stopped, executor.status().status) << executor.status().message;
     EXPECT_LT(took.count(), bound.count());
     EXPECT_EQ(0u, executor.analyticRasterStats().framesFallenBack);
+}
+
+// Each cheaper shading sees what the bins see and shades fewer of them, so a translating quad stays near its
+// passes while fewer passes shade anything. Shading each surface once a pixel loses the most, the bins between the
+// passes' times blending into one.
+GPU_TEST_F(NatronUtilityRasterPart5, CheaperShadingsDrawATranslatingQuadNearItsPasses)
+{
+    struct Variant {
+        const char* name;
+        WavefrontAnalyticShading shading;
+        std::uint32_t buckets;
+        double bound;
+    };
+    const Variant variants[] = {
+        { "middle", WavefrontAnalyticShading::Middle, 8, 0.02 },
+        { "ends", WavefrontAnalyticShading::Ends, 8, 0.01 },
+        { "8 buckets", WavefrontAnalyticShading::Buckets, 8, 0.01 },
+        { "16 buckets", WavefrontAnalyticShading::Buckets, 16, 0.01 },
+        { "coarse", WavefrontAnalyticShading::Coarse, 8, 0.01 },
+    };
+    UtilityScene scene;
+
+    movingSquare(scene, translation(-4., 0., 0.), translation(4., 0., 0.));
+
+    AovFilm passes;
+    WavefrontAnalyticStats passStats;
+
+    ASSERT_NO_FATAL_FAILURE(drawShaded(scene, pixelFrame(), 0, WavefrontAnalyticShading::EveryBin, 8, passes, passStats));
+    EXPECT_EQ(0u, passStats.frames);
+    for (const Variant& variant : variants) {
+        AovFilm film;
+        WavefrontAnalyticStats stats;
+
+        ASSERT_NO_FATAL_FAILURE(drawShaded(scene, pixelFrame(), 4, variant.shading, variant.buckets, film, stats));
+
+        const double mean = meanDifference(film, passes);
+
+        std::printf("[   NOTE   ] %s shading from passes: %.5f, %zu passes shaded\n", variant.name, mean, stats.shadedPasses);
+        EXPECT_LT(mean, variant.bound) << variant.name;
+        EXPECT_EQ(1u, stats.frames) << variant.name;
+        EXPECT_EQ(0u, stats.fallbackTiles) << variant.name;
+        EXPECT_LT(stats.shadedPasses, static_cast<std::size_t>(kAnalyticPasses)) << variant.name;
+        EXPECT_EQ(static_cast<std::size_t>(kAnalyticPasses), stats.shadedPasses + stats.skippedPasses) << variant.name;
+        EXPECT_EQ(kAnalyticPasses, film.passes) << variant.name;
+    }
+}
+
+// With a bucket for every bin, each bin is shaded once at its own weight and in the passes' order, so the frame is
+// the one shading every bin draws, to the bit.
+GPU_TEST_F(NatronUtilityRasterPart5, AsManyBucketsAsBinsDrawEveryBinExactly)
+{
+    UtilityScene scene;
+
+    movingSquare(scene, spin(0.), spin(40.));
+
+    AovFilm everyBin;
+    AovFilm buckets;
+    WavefrontAnalyticStats everyBinStats;
+    WavefrontAnalyticStats bucketStats;
+
+    ASSERT_NO_FATAL_FAILURE(drawShaded(scene, pixelFrame(), 4, WavefrontAnalyticShading::EveryBin, 8, everyBin, everyBinStats));
+    ASSERT_NO_FATAL_FAILURE(drawShaded(scene, pixelFrame(), 4, WavefrontAnalyticShading::Buckets, kAnalyticPasses, buckets, bucketStats));
+    EXPECT_EQ(1u, everyBinStats.frames);
+    EXPECT_EQ(1u, bucketStats.frames);
+    EXPECT_EQ(0u, bucketStats.fallbackTiles);
+    EXPECT_EQ(static_cast<std::size_t>(kAnalyticPasses), bucketStats.shadedPasses);
+
+    std::size_t differing = 0;
+
+    for (std::size_t pixel = 0; pixel < everyBin.color.size(); ++pixel) {
+        const bool same = everyBin.color[pixel] == buckets.color[pixel] && everyBin.weight[pixel] == buckets.weight[pixel]
+            && everyBin.geometry[pixel] == buckets.geometry[pixel] && everyBin.primId[pixel] == buckets.primId[pixel];
+
+        differing += same ? 0 : 1;
+    }
+    EXPECT_EQ(0u, differing);
 }
 
 namespace {
@@ -3042,11 +3136,14 @@ struct BenchCost {
 };
 
 // One way to draw the frame: samples passes, each from a visibility buffer of its own when slotCount is 0 and otherwise
-// from lists of that many triangles a pixel. A line of benchModes() is all a new mode takes.
+// from lists of that many triangles a pixel, shaded as shading and buckets say. A line of benchModes() is all a new
+// mode takes.
 struct BenchMode {
     std::string name;
     int samples;
     std::uint32_t slotCount;
+    WavefrontAnalyticShading shading = WavefrontAnalyticShading::EveryBin;
+    std::uint32_t buckets = 8;
 };
 
 std::vector<BenchMode>
@@ -3059,6 +3156,16 @@ benchModes()
         { "analytic-8x-32", 32, 8 },
         { "analytic-4x-64", 64, 4 },
         { "analytic-8x-64", 64, 8 },
+        { "middle-4x-32", 32, 4, WavefrontAnalyticShading::Middle },
+        { "ends-4x-32", 32, 4, WavefrontAnalyticShading::Ends },
+        { "buckets8-4x-32", 32, 4, WavefrontAnalyticShading::Buckets, 8 },
+        { "buckets16-4x-32", 32, 4, WavefrontAnalyticShading::Buckets, 16 },
+        { "coarse-4x-32", 32, 4, WavefrontAnalyticShading::Coarse },
+        { "middle-4x-64", 64, 4, WavefrontAnalyticShading::Middle },
+        { "ends-4x-64", 64, 4, WavefrontAnalyticShading::Ends },
+        { "buckets8-4x-64", 64, 4, WavefrontAnalyticShading::Buckets, 8 },
+        { "buckets16-4x-64", 64, 4, WavefrontAnalyticShading::Buckets, 16 },
+        { "coarse-4x-64", 64, 4, WavefrontAnalyticShading::Coarse },
     };
 }
 
@@ -3089,6 +3196,8 @@ benchStatsSince(const WavefrontAnalyticStats& now,
     delta.overflowTiles = now.overflowTiles - before.overflowTiles;
     delta.nearPlaneTiles = now.nearPlaneTiles - before.nearPlaneTiles;
     delta.fallbackTiles = now.fallbackTiles - before.fallbackTiles;
+    delta.shadedPasses = now.shadedPasses - before.shadedPasses;
+    delta.skippedPasses = now.skippedPasses - before.skippedPasses;
 
     return delta;
 }
@@ -3156,11 +3265,11 @@ GPU_TEST_F(NatronUtilityRasterPart5, BenchAnalyticRasterQualityAndCost)
         }
 
         WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
-        const auto draw = [&](int samples, std::uint32_t slotCount, BenchFilm& film, BenchCost& cost) {
+        const auto draw = [&](int samples, const BenchMode& mode, BenchFilm& film, BenchCost& cost) {
             WavefrontFrame drawn = frame;
 
             drawn.rasterSamples = samples;
-            executor.useAnalyticRaster(slotCount);
+            executor.useAnalyticRaster(mode.slotCount, mode.shading, mode.buckets);
 
             const WavefrontAnalyticStats before = executor.analyticRasterStats();
             const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
@@ -3211,14 +3320,14 @@ GPU_TEST_F(NatronUtilityRasterPart5, BenchAnalyticRasterQualityAndCost)
             BenchFilm warm(width, height);
             BenchCost unused;
 
-            draw(1, 0, warm, unused);
+            draw(1, BenchMode { "warm", 1, 0 }, warm, unused);
         }
         for (const BenchMode& mode : modes) {
             BenchFilm warm(width, height);
             BenchCost unused;
 
             if (mode.slotCount > 0) {
-                draw(8, mode.slotCount, warm, unused);
+                draw(8, mode, warm, unused);
             }
         }
         EXPECT_TRUE(WavefrontGpu::waitForWarmUps(*_device, std::chrono::milliseconds(60000)));
@@ -3226,7 +3335,7 @@ GPU_TEST_F(NatronUtilityRasterPart5, BenchAnalyticRasterQualityAndCost)
         BenchFilm reference(width, height);
         BenchCost referenceCost;
 
-        ASSERT_TRUE(draw(referencePasses, 0, reference, referenceCost));
+        ASSERT_TRUE(draw(referencePasses, BenchMode { "reference", referencePasses, 0 }, reference, referenceCost));
 
         const auto record = [&](const std::string& modeName, int samples, std::uint32_t slotCount, const BenchFilm& film, const BenchCost& cost) {
             double squared = 0.;
@@ -3257,6 +3366,8 @@ GPU_TEST_F(NatronUtilityRasterPart5, BenchAnalyticRasterQualityAndCost)
             }
 
             const double values = 3. * pixels;
+            // The passes that shaded anything, each shading every pixel once, whether with a sample or a miss.
+            const double shadingSamples = cost.lists.frames > 0 ? static_cast<double>(cost.lists.shadedPasses) / cost.lists.frames : static_cast<double>(samples);
             std::string line = "{\"record\":\"utility_raster_analytic\"";
             char numbers[1024];
 
@@ -3267,7 +3378,8 @@ GPU_TEST_F(NatronUtilityRasterPart5, BenchAnalyticRasterQualityAndCost)
                           ",\"seconds\":%.4f,\"rmse\":%.6f,\"mean_error\":%.6f,\"bias\":%.6f,\"overlap_rmse\":%.6f,\"overlap_pixels\":%zu"
                           ",\"edge_rmse\":%.6f,\"edge_pixels\":%zu,\"profiled\":%s,\"raster_gpu_ms\":%.3f,\"compute_gpu_ms\":%.3f"
                           ",\"frame_gpu_ms\":%.3f,\"raster_stage_ms\":%.3f,\"analytic_frames\":%zu,\"analytic_frames_fallen_back\":%zu"
-                          ",\"tiles\":%zu,\"overflow_tiles\":%zu,\"near_plane_tiles\":%zu,\"fallback_tiles\":%zu",
+                          ",\"tiles\":%zu,\"overflow_tiles\":%zu,\"near_plane_tiles\":%zu,\"fallback_tiles\":%zu"
+                          ",\"shading_samples_per_pixel\":%.3f",
                           width,
                           height,
                           samples,
@@ -3293,7 +3405,8 @@ GPU_TEST_F(NatronUtilityRasterPart5, BenchAnalyticRasterQualityAndCost)
                           cost.lists.tiles,
                           cost.lists.overflowTiles,
                           cost.lists.nearPlaneTiles,
-                          cost.lists.fallbackTiles);
+                          cost.lists.fallbackTiles,
+                          shadingSamples);
             line += numbers;
             line += ",\"stages\":{" + cost.stages + "}}";
             std::printf("[   BENCH  ] %s\n", line.c_str());
@@ -3304,7 +3417,7 @@ GPU_TEST_F(NatronUtilityRasterPart5, BenchAnalyticRasterQualityAndCost)
             BenchFilm film(width, height);
             BenchCost cost;
 
-            if (draw(mode.samples, mode.slotCount, film, cost)) {
+            if (draw(mode.samples, mode, film, cost)) {
                 record(mode.name, mode.samples, mode.slotCount, film, cost);
                 if (mode.slotCount > 0) {
                     EXPECT_EQ(1u, cost.lists.frames) << name << ", " << mode.name << " was drawn pass by pass";
@@ -3354,6 +3467,36 @@ TEST(NatronUtilityRasterPasses, WeighTheSameAndDrawTheirJitterFromTheFilter)
             EXPECT_LT(spread, 0.75 * boxSpread);
         }
     }
+}
+
+TEST(NatronUtilityRasterAnalytic, ReadsItsSlotsShadingAndBucketsFromTheEnvironmentsForm)
+{
+    std::uint32_t slotCount = 7;
+    WavefrontAnalyticShading shading = WavefrontAnalyticShading::Coarse;
+    std::uint32_t buckets = 3;
+
+    EXPECT_TRUE(wavefrontParseAnalyticRaster("4", slotCount, shading, buckets));
+    EXPECT_EQ(4u, slotCount);
+    EXPECT_TRUE(shading == WavefrontAnalyticShading::EveryBin);
+    EXPECT_EQ(8u, buckets);
+    EXPECT_TRUE(wavefrontParseAnalyticRaster("8,B", slotCount, shading, buckets));
+    EXPECT_EQ(8u, slotCount);
+    EXPECT_TRUE(shading == WavefrontAnalyticShading::Middle);
+    EXPECT_TRUE(wavefrontParseAnalyticRaster("4,d,16", slotCount, shading, buckets));
+    EXPECT_EQ(4u, slotCount);
+    EXPECT_TRUE(shading == WavefrontAnalyticShading::Buckets);
+    EXPECT_EQ(16u, buckets);
+    EXPECT_TRUE(wavefrontParseAnalyticRaster("2,e", slotCount, shading, buckets));
+    EXPECT_TRUE(shading == WavefrontAnalyticShading::Coarse);
+    EXPECT_EQ(8u, buckets);
+
+    const char* refused[] = { "", "x", "4,", "4,f", "4,d,", "4,d,0", "4,d,8,", "-4", "4 " };
+
+    for (const char* text : refused) {
+        EXPECT_FALSE(wavefrontParseAnalyticRaster(text, slotCount, shading, buckets)) << text;
+    }
+    EXPECT_EQ(2u, slotCount);
+    EXPECT_TRUE(shading == WavefrontAnalyticShading::Coarse);
 }
 
 TEST(NatronUtilityRasterSupport, NamesWhatTheGpuLacks)

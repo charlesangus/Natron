@@ -60,8 +60,8 @@ struct WavefrontAnalyticKernels {
 };
 
 // One tile of a frame's lists, its rect in pixels from the window's corner, with RasterAnalytic.slang's counts, keys
-// and masks and RasterAnalyticResolve.slang's statics. A tile whose lists cannot be trusted is drawn pass by pass,
-// and holds no buffers.
+// and masks and RasterAnalyticResolve.slang's statics and, when the frame shades fewer samples than it has bins, its
+// plan. A tile whose lists cannot be trusted is drawn pass by pass, and holds no buffers.
 struct WavefrontAnalyticTile {
     WavefrontRect rect;
     bool overflowed = false;
@@ -71,14 +71,25 @@ struct WavefrontAnalyticTile {
     gpu::GpuBufferHandle keys;
     gpu::GpuBufferHandle masks;
     gpu::GpuBufferHandle statics;
+    gpu::GpuBufferHandle plan;
 };
 
 // A frame's lists, kept from its first pass to its last because the film takes the passes one after the other:
-// the KernelAnalyticFrame, the tiles, each pass's bin, and what the resolve reads besides.
+// the KernelAnalyticFrame, the tiles, each pass's bin, and what the resolve reads besides. shading is how the
+// frame's pixels are shaded: with Middle, Ends or Buckets, each pixel's planSamples samples are planned on the first
+// pass and shaded one a pass; with Coarse the lists hold bins bins, one a pass. shadingPasses is how many passes
+// draw anything from the lists; the others leave their pixels out of the film, but a frame with a tile drawn pass
+// by pass still draws every pass.
 struct WavefrontAnalyticLists {
     gpu::GpuBufferHandle frame;
     std::vector<WavefrontAnalyticTile> tiles;
     std::vector<std::uint32_t> passBins;
+    WavefrontAnalyticShading shading = WavefrontAnalyticShading::EveryBin;
+    std::uint32_t bins = 0;
+    std::uint32_t buckets = 0;
+    std::uint32_t planSamples = 0;
+    std::uint32_t shadingPasses = 0;
+    bool anyFallback = false;
     std::uint64_t hitTables = 0;
     bool cutouts = false;
     float footprint[2] = { 0.f, 0.f };
@@ -101,7 +112,7 @@ std::uint32_t wavefrontAnalyticSpans(const UtilityScene::Snapshot& snapshot,
 // space onto one tile, given its column, its row in the window, its width and its height. With cutouts, a frame
 // whose surfaces may have holes, every placement goes into the lists, as a hole's place may depend on the time;
 // otherwise the placements that hold still are drawn once per jitter into the statics, and only the others into
-// the lists.
+// the lists. shading and buckets are useAnalyticRaster()'s.
 struct WavefrontAnalyticBuild {
     gpu::GpuDevice* device = nullptr;
     gpu::GpuKernelRegistry* registry = nullptr;
@@ -113,6 +124,8 @@ struct WavefrontAnalyticBuild {
     std::uint32_t tileLimit = 0;
     std::uint32_t spans = 1;
     bool cutouts = false;
+    WavefrontAnalyticShading shading = WavefrontAnalyticShading::EveryBin;
+    std::uint32_t buckets = 0;
     std::function<PXR_NS::GfMatrix4d(int, int, int, int)> tileClip;
 };
 
@@ -143,10 +156,15 @@ struct WavefrontAnalyticTarget {
     const gpu::GpuBuffer* hitIds = nullptr;
     std::array<const gpu::GpuBuffer*, 5> cutoutTables {};
     bool cutouts = false;
-    std::uint32_t bin = 0;
+    std::uint32_t pass = 0;
 };
 
-// Records into ctx the hits of the batch rect of the frame for the pass at bin target.bin, from the lists of every
+// Whether the frame's pass draws anything, a pass past the lists' shadingPasses drawing nothing unless some tile
+// is drawn pass by pass.
+bool wavefrontAnalyticPassDraws(const WavefrontAnalyticLists& lists,
+                                std::uint32_t pass);
+
+// Records into ctx the hits of the batch rect of the frame for its pass target.pass, from the lists of every
 // tile that has them, and holds the lists until ctx is done. Appends to fallback the parts of the batch, in pixels
 // from its corner, whose tiles are drawn pass by pass instead. stopped is set when stop ended the recording.
 gpu::GpuStatus wavefrontRecordAnalyticHits(gpu::GpuRecordContext& ctx,

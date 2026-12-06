@@ -762,7 +762,7 @@ future core work has solid ground to build on.
 | M781 | Light Group Authoring | todo | M778 |  | E27 | F38 | | [M781-light-group-authoring.md](PLAN/MILESTONES/M781-light-group-authoring.md) |
 | M782 | Geometry Light Node | todo | M778, M781 |  | E27 | F38 | | [M782-geometry-light-node.md](PLAN/MILESTONES/M782-geometry-light-node.md) |
 | M665 | Python Destroy Auto-Reconnect | done | - | bosley-executor-2 | E14 |  | | [M665-python-destroy-auto-reconnect.md](PLAN/MILESTONES/M665-python-destroy-auto-reconnect.md) |
-| M666 | Viewer UI Context Teardown Race | doing | - | natron-executor-4 | E14 |  | | [M666-viewer-ui-context-teardown-race.md](PLAN/MILESTONES/M666-viewer-ui-context-teardown-race.md) |
+| M666 | Viewer UI Context Teardown Race | done | - | natron-executor-4 | E14 |  | | [M666-viewer-ui-context-teardown-race.md](PLAN/MILESTONES/M666-viewer-ui-context-teardown-race.md) |
 | M667 | Stable Cycles Thread Count | done | - | bosley-executor-2 | E6 |  | | [M667-stable-cycles-thread-count.md](PLAN/MILESTONES/M667-stable-cycles-thread-count.md) |
 | M668 | Cycles Empty Volume Race | doing | M652 | natron-executor-7 | E9 |  | | [M668-cycles-empty-volume-race.md](PLAN/MILESTONES/M668-cycles-empty-volume-race.md) |
 | M669 | Layered Read Breakout | todo | M79 |  | E3 |  | | [M669-layered-read-breakout.md](PLAN/MILESTONES/M669-layered-read-breakout.md) |

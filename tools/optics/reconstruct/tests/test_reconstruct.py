@@ -8,6 +8,7 @@ import pytest
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
+import calibrate as C  # noqa: E402
 import reconstruct as R  # noqa: E402
 import trace as T  # noqa: E402
 
@@ -100,3 +101,46 @@ def test_hypergonar_seed_transcribed():
     assert T.angular_magnification(lens, "x") == pytest.approx(0.506, rel=0.01)
     assert T.angular_magnification(lens, "y") == pytest.approx(1.0, rel=1e-9)
     assert 1 / T.angular_magnification(lens, "x") == pytest.approx(1.974, rel=0.01)
+
+
+def calibration_spec(name):
+    return R.Spec(json.loads((HERE.parent / "specs" / "calibration" / name).read_text()))
+
+
+def test_aim_reaches_the_stop_at_the_edge_of_an_anamorphic_field():
+    spec = calibration_spec("cooke-anamorphic-i-40mm-compose.json")
+    c = spec.data["compose"]
+    prime = T.load(c["prime"])
+    prime = prime.scaled(spec.efl / T.paraxial(prime, "y")["efl"])
+    lens, _ = R.assemble(T.load(c["attachment"]), prime, 2.0, 3, spec)
+    R.solve_stop(lens, spec.fnum)
+    py, px = T.paraxial(lens, "y"), T.paraxial(lens, "x")
+    tracer = T.Tracer(lens)
+    P, D = T.field_rays(lens, spec.gate[0] / 2 / px["efl"], 0.0, np.zeros((1, 2)), py, px)
+    assert not tracer.trace(P, D, [1], upto=lens.stop)[2][0]
+    hit, _, ok, _ = tracer.trace(T.aim(tracer, [(P, D)])[0], D, [1], upto=lens.stop)
+    assert ok[0] and np.hypot(*hit[0, :2]) < 1e-3 * lens.surfaces[lens.stop].sd
+
+
+def test_lost_ray_overshoot_grows_smoothly_past_the_edge():
+    lens = T.Lens([T.Surface(c=0.1, t=12.0), T.Surface(kind="STOP", t=20.0)], image_distance=20.0)
+    tracer = T.Tracer(lens)
+    heights = np.array([9.0, 10.5, 11.0, 12.0])
+    P = np.stack([np.zeros(4), heights, np.full(4, -5.0)], 1)
+    D = np.tile([0.0, 0.0, 1.0], (4, 1))
+    _, _, valid, _, over = tracer.trace(P, D, np.ones(4, int), overshoot=True)
+    assert valid.tolist() == [True, False, False, False]
+    assert over[0] == 0.0
+    assert over[1:] - T.MISS_FLOOR == pytest.approx(heights[1:] - 10.0)
+
+
+def test_astigmatism_matches_calibrate():
+    spec = R.Spec(json.loads((DATA / "optimise-speed-panchro-40mm.json").read_text()))
+    lens = T.load(spec.data["seed"])
+    lens = lens.scaled(spec.efl / T.paraxial(lens, "y")["efl"])
+    R.solve_stop(lens, spec.fnum)
+    py, px = T.paraxial(lens, "y"), T.paraxial(lens, "x")
+    astig = R.astigmatism(lens, T.Tracer(lens), spec, py, px)
+    probe = C.Probe(lens, spec.gate)
+    want = [a - b for a, b in (probe.foci(m, f) for m in "yx" for f in R.ASTIG_FIELDS)]
+    assert astig == pytest.approx(want, abs=1e-6)

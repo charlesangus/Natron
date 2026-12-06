@@ -9,9 +9,11 @@
   },
   "compose": {
     "attachment": "tools/optics/reconstruct/seeds/hypergonar-us1962892-table1.zmx",
-    "prime": "tools/optics/patent-lenses/Zeiss/master-prime-50mm-t1.3.zmx",
-    "gap": 3
+    "prime": "tools/optics/patent-lenses/Zeiss/biotar-50mm-f1.4.zmx",
+    "gap": 3,
+    "free": [7, 8, 9, 10, 11]
   },
+  "seedCharacter": "Biotar double-Gauss: a compact fast prime (rim index 1.12) whose track fits the 183 mm package with the attachment in front; the Master Prime's 200 mm track and back focus alone overrun it. Its rear group is freed because the attachment's field curvature in y is the prime's to correct.",
   "maxEvaluations": 300,
   "sources": [
     "https://www.arri.com/en/cine-lenses/arri-zeiss-fujinon-lenses/master-anamorphics/arri-master-anamorphic-technical-data",
@@ -19,11 +21,11 @@
   ],
   "calibration": {
     "reference": "tools/optics/patent-lenses/Zeiss/master-anamorphic-50mm-t1.9.zmx",
-    "seed": "tools/optics/patent-lenses/Zeiss/master-prime-50mm-t1.3.zmx"
+    "seed": "tools/optics/patent-lenses/Zeiss/biotar-50mm-f1.4.zmx"
   },
   "meta": {
     "product": "Calibration: blind 50mm T1.9 2x front anamorphic",
-    "basis": "US 1,962,892 Table I + Master Prime 50mm",
+    "basis": "US 1,962,892 Table I + Biotar 50mm",
     "character": "Plausible design matching published specs; not the manufacturer's prescription. Calibration only.",
     "notes": "Product specs only: 50mm, T1.9, 2x, 183 mm mount to front, 95 mm barrel (clear taken as 0.8 of it), ALEV III 4:3 gate."
   }

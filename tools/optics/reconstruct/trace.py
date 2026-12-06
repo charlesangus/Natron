@@ -624,6 +624,29 @@ def intersect(s, vz, P, D):
     return _quadric(P, D, vz + radius, radius, mx, my)
 
 
+# A lost ray costs at least this (mm), so a loss the geometry below cannot measure still counts.
+MISS_FLOOR = 0.05
+# Converts the total internal reflection deficit, 1 - k in refract(), to mm of overshoot.
+TIR_SCALE = 10.0
+
+
+def miss_overshoot(s, vz, P, D):
+    """How far (mm) rays from P along D are from meeting surface s at vertex z vz: past the edge of
+    its sphere or cylinder where they cross the vertex plane, or already behind its sag where they
+    start, which is a negative edge thickness at their height."""
+    x, y = _plane(P, D, vz)[0][:, :2].T
+    cx, cy = abs(paraxial_curvature(s, "x")), abs(paraxial_curvature(s, "y"))
+    edge = np.maximum(np.abs(x) - (1 / cx if cx else np.inf), np.abs(y) - (1 / cy if cy else np.inf))
+    behind = P[:, 2] - (vz + surface_sag(s, P[:, 0], P[:, 1]))
+    return np.maximum(np.maximum(np.nan_to_num(edge, nan=0.0, neginf=0.0), np.nan_to_num(behind, nan=0.0)), 0.0) + MISS_FLOOR
+
+
+def tir_overshoot(d, n, eta):
+    cosi = _dot(n, d)
+    k = 1 - eta * eta * (1 - cosi * cosi)
+    return np.maximum(-k, 0.0) * TIR_SCALE + MISS_FLOOR
+
+
 def refract(d, n, eta):
     cosi = _dot(n, d)
     k = 1 - eta * eta * (1 - cosi * cosi)
@@ -647,19 +670,23 @@ class Tracer:
             f = paraxial(lens, "y", [s.nd if s.nd > 1 else 1.0 for s in lens.surfaces])
             self.image_z = f["backFocusZ"] if f else float(self.vertices[-1])
 
-    def trace(self, P, D, w, image_z=None, upto=None):
+    def trace(self, P, D, w, image_z=None, upto=None, overshoot=False):
         """Rays from P along D at wavelength indices w. Returns image-plane positions, directions,
         validity and the |xy| at each surface (surfaces x rays, 0 once a ray is lost); with upto, the positions are where
-        the rays meet surface upto."""
+        the rays meet surface upto. With overshoot, a fifth array gives each lost ray's distance
+        (mm) from getting through, from miss_overshoot and tir_overshoot, and 0 for the others."""
         P = np.array(P, dtype=float)
         D = _normalised(np.array(D, dtype=float))
         w = np.asarray(w, dtype=int)
         valid = np.ones(len(P), bool)
         heights = np.zeros((len(self.lens.surfaces), len(P)))
+        over = np.zeros(len(P))
         with np.errstate(all="ignore"):
             for i, s in enumerate(self.lens.surfaces):
                 p, n, ok = intersect(s, self.vertices[i], P, D)
                 missed = valid & ~ok
+                if overshoot and missed.any():
+                    over = np.where(missed, miss_overshoot(s, self.vertices[i], P, D), over)
                 valid &= ok
                 P = np.where(valid[:, None], p, P)
                 if i == upto:
@@ -672,10 +699,16 @@ class Tracer:
                 n2 = self.ior[i][w]
                 bend = n1 != n2
                 d, ok = refract(D, n, n1 / n2)
+                if overshoot:
+                    over = np.where(valid & bend & ~ok, tir_overshoot(D, n, n1 / n2), over)
                 valid &= ok | ~bend
                 D = np.where((bend & valid)[:, None], d, D)
             p, _, ok = _plane(P, D, self.image_z if image_z is None else image_z)
+        if overshoot:
+            over = np.where(valid & ~ok, MISS_FLOOR, over)
         valid &= ok
+        if overshoot:
+            return p, D, valid, heights, over
         return p, D, valid, heights
 
 
@@ -705,30 +738,80 @@ def field_rays(lens, tan_x, tan_y, grid, py_=None, px_=None, start_z=None):
     return P, D
 
 
-def aim(tracer, bundles, iterations=3):
-    """Shifts each (P, D) bundle sideways so its first ray (the pupil centre) crosses the stop at
-    the axis: real-ray pupil aiming, since an anamorphic attachment's pupil distortion moves the
-    real chief ray a long way from the paraxial one at the edge of the field."""
-    k = len(bundles)
-    P0 = np.repeat(np.array([P[0] for P, _ in bundles]), 3, axis=0)
-    D0 = np.repeat(np.array([D[0] for _, D in bundles]), 3, axis=0)
+def _aim_chief(tracer, P0, D0, offset, iterations):
+    """Newton steps on the sideways offsets of chief rays (P0, D0) towards the stop centre, stopping
+    early once every ray is within AIM_CONVERGED of it. Returns the offsets and the per-ray miss at
+    the stop (inf when the ray does not reach it)."""
+    k = len(P0)
+    P3 = np.repeat(P0, 3, axis=0)
+    D3 = np.repeat(D0, 3, axis=0)
     w = np.full(3 * k, len(tracer.wavelengths) // 2)
     step = np.tile([[0.0, 0.0], [1e-3, 0.0], [0.0, 1e-3]], (k, 1))
-    offset = np.zeros((k, 2))
+    offset = offset.copy()
     for _ in range(iterations):
-        probe = P0.copy()
+        probe = P3.copy()
         probe[:, :2] += np.repeat(offset, 3, axis=0) + step
-        hit, _, ok, _ = tracer.trace(probe, D0, w, upto=tracer.lens.stop)
+        hit, _, ok, _ = tracer.trace(probe, D3, w, upto=tracer.lens.stop)
         hit = hit[:, :2].reshape(k, 3, 2)
         ok = ok.reshape(k, 3).all(axis=1)
+        r = hit[:, 0]
+        miss = np.where(ok, np.hypot(r[:, 0], r[:, 1]), np.inf)
+        if (miss < AIM_CONVERGED).all():
+            return offset, miss
         J = np.stack([hit[:, 1] - hit[:, 0], hit[:, 2] - hit[:, 0]], axis=2) / 1e-3
         det = J[:, 0, 0] * J[:, 1, 1] - J[:, 0, 1] * J[:, 1, 0]
         ok &= np.abs(det) > 1e-12
         safe = np.where(ok, det, 1.0)
-        r = hit[:, 0]
         dx = (J[:, 1, 1] * r[:, 0] - J[:, 0, 1] * r[:, 1]) / safe
         dy = (-J[:, 1, 0] * r[:, 0] + J[:, 0, 0] * r[:, 1]) / safe
         offset -= np.where(ok[:, None], np.stack([dx, dy], 1), 0.0)
+    probe = P0.copy()
+    probe[:, :2] += offset
+    hit, _, ok, _ = tracer.trace(probe, D0, np.full(k, len(tracer.wavelengths) // 2), upto=tracer.lens.stop)
+    return offset, np.where(ok, np.hypot(hit[:, 0], hit[:, 1]), np.inf)
+
+
+# Converged chief rays cross the stop this close (mm) to its centre. It is far below what the
+# optimiser's finite differences resolve, so a warm-started aim gives the same rays as a cold one.
+AIM_CONVERGED = 1e-9
+AIM_STEPS = 6
+
+
+def aim(tracer, bundles, iterations=3, guess=None):
+    """Shifts each (P, D) bundle sideways so its first ray (the pupil centre) crosses the stop at
+    the axis: real-ray pupil aiming, since an anamorphic attachment's pupil distortion moves the
+    real chief ray a long way from the paraxial one at the edge of the field. guess, one sideways
+    offset per bundle, is where to start, for example the last solution for a nearby lens.
+
+    The first ray must be the chief ray of a bundle from field_rays, so that scaling its sideways
+    start and direction together gives the chief ray of a smaller field. When the guess does not
+    reach the stop, the aim starts again from the paraxial pupil, and failing that walks out from
+    a small field, each step starting from the last one's offset."""
+    P0 = np.array([P[0] for P, _ in bundles], dtype=float)
+    D0 = np.array([D[0] for _, D in bundles], dtype=float)
+    tolerance = 1e-3 * max(tracer.lens.surfaces[tracer.lens.stop].sd, 1.0)
+    zero = np.zeros((len(bundles), 2))
+    offset, miss = _aim_chief(tracer, P0, D0, zero if guess is None else np.asarray(guess, dtype=float), iterations + 2)
+    lost = np.flatnonzero(~(miss < tolerance))
+    if len(lost) and guess is not None:
+        o, m = _aim_chief(tracer, P0[lost], D0[lost], zero[lost], iterations)
+        offset[lost] = np.where((m < miss[lost])[:, None], o, offset[lost])
+        miss[lost] = np.minimum(m, miss[lost])
+        lost = lost[~(m < tolerance)]
+    if len(lost):
+        best = offset[lost].copy()
+        guess = np.zeros((len(lost), 2))
+        prev = 0.0
+        for s in np.arange(1, AIM_STEPS + 1) / AIM_STEPS:
+            P, D = P0[lost].copy(), D0[lost].copy()
+            P[:, :2] *= s
+            D[:, :2] *= s
+            start = guess * (s / prev if prev else 0.0)
+            o, m = _aim_chief(tracer, P, D, start, iterations + 2)
+            guess = np.where((m < tolerance)[:, None], o, start)
+            prev = s
+        _, m = _aim_chief(tracer, P0[lost], D0[lost], guess, 0)
+        offset[lost] = np.where((m < tolerance)[:, None], guess, best)
     out = []
     for (P, _), o in zip(bundles, offset):
         P = P.copy()

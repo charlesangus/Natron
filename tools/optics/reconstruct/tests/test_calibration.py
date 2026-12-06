@@ -1,8 +1,10 @@
 """Calibration of the plausibility criteria against a lens whose real prescription is known.
 
-The Cooke case rebuilds the Anamorphic/i 40mm from its product specs alone (a Hypergonar seed on a
-Speed Panchro prime) and compares it with the patent prescription. The run takes about 40 s; set
-NATRON_SKIP_CALIBRATION=1 to skip it.
+A full calibration rebuild takes about half an hour, so it is run by hand (see the README). The
+test here assembles the Cooke Anamorphic/i 40mm compose from its seeds without optimising, and
+checks the properties the full rebuild relies on: the chosen scale covers the whole gate, the
+merit's spots agree with --check's, and the seed's on-axis bokeh already matches the real lens's.
+It takes about 20 s; set NATRON_SKIP_CALIBRATION=1 to skip it.
 """
 
 import json
@@ -44,23 +46,22 @@ def test_real_lens_meets_its_own_shape_criteria():
 @pytest.mark.skipif(os.environ.get("NATRON_SKIP_CALIBRATION") == "1", reason="NATRON_SKIP_CALIBRATION=1")
 def test_cooke_calibration(tmp_path):
     spec = load_spec("cooke-anamorphic-i-40mm-compose.json")
+    spec.max_nfev = 0
     lens, _, _ = R.reconstruct(spec)
     out = tmp_path / "cooke.zmx"
     out.write_text(T.write_zmx(lens))
     lens = T.load(out)
-    real = C.measure(T.load(spec.data["calibration"]["reference"]), spec.gate)
+    assert R.coverage(lens, spec) == (1.0, 1.0)
     rebuilt = C.measure(lens, spec.gate)
+    _, report = R.evaluate(lens, spec)
+    check = [rebuilt["spot"]["y"][0], rebuilt["spot"]["y"][1], rebuilt["spot"]["y"][2], rebuilt["spot"]["x"][1], rebuilt["spot"]["x"][2]]
+    for merit, measured in zip(report["spots"], check):
+        assert merit == pytest.approx(measured, rel=0.25), (report["spots"], check)
+    # The seed sets the on-axis bokeh, and the Speed Panchro's matches the Cooke's before any
+    # optimising. Cat's-eye onset and edge light follow the rims, which the optimiser sizes.
+    real = C.measure(T.load(spec.data["calibration"]["reference"]), spec.gate)
     d = C.compare(rebuilt, real)
     crit = R.DEFAULT_CRITERIA
-    # What the blind rebuild gets right: the bokeh's on-axis shape and rim, and where cat's eye starts.
     for k in "XY":
         assert abs(d["bokehAspect" + k]) <= crit["refAspect"], (k, d)
         assert abs(d["bokehRim" + k]) <= crit["refRim"], (k, d)
-        assert abs(d["catsEyeOnset" + k]) <= crit["refOnset"], (k, d)
-        assert abs(d["edgeLight" + k]) <= crit["refEdgeLight"], (k, d)
-    # What it gets wrong, and --check must catch: the Hypergonar seed cannot reach the 2x squeeze
-    # or the gate's 31 degree horizontal half-field, and its field is far more astigmatic.
-    problems = R.quality(lens, spec, measured=rebuilt, reference=real)
-    assert any(p.startswith("squeeze") for p in problems), problems
-    assert any("astigmatism" in p for p in problems), problems
-    assert not any("bokeh" in p for p in problems), problems

@@ -6,7 +6,7 @@
 #META character: Plausible design matching published specs; not the manufacturer's prescription.
 #META efl: 40
 #META fnum: 2
-#META notes: stop: from T-stop, T2.2 at a T/F ratio of 1.1; Traced: fY 40.01 mm, fX 40.01 mm, squeeze 1, F# 2 in y, BFD 26 mm. X/Y focus split 0 mm at infinity and 0 mm at 5 m; focus is by image-plane shift only.; Test fixture for the reconstruction tool.
+#META notes: stop: from T-stop, T2.2 at a T/F ratio of 1.1; Traced: fY 40.04 mm, fX 40.04 mm, squeeze 1, F# 2 in y, BFD 26 mm. X/Y focus split 0 mm at infinity and 0 mm at 5 m; focus is by image-plane shift only.; Test fixture for the reconstruction tool.
 VERS 161019 507 33785
 MODE SEQ
 NAME Reconstruction: US 1,955,591
@@ -18,66 +18,66 @@ SURF 0
   DISZ INFINITY
 SURF 1
   TYPE STANDARD
-  CURV 0.02641938126 0 0 0 0 ""
-  DISZ 4.048
+  CURV 0.02936426369 0 0 0 0 ""
+  DISZ 4.0442
   GLAS ___BLANK 1 0 1.61 53.3 0 0 0 0 0 0
-  DIAM 15.015 1 0 0 1 ""
+  DIAM 14.9 1 0 0 1 ""
 SURF 2
   TYPE STANDARD
-  CURV -0.002479851209 0 0 0 0 ""
+  CURV 0.0004321521175 0 0 0 0 ""
   DISZ 0.20012
-  DIAM 14.682 1 0 0 1 ""
+  DIAM 14.558 1 0 0 1 ""
 SURF 3
   TYPE STANDARD
   CURV 0.06230917814 0 0 0 0 ""
   DISZ 6.0035
   GLAS ___BLANK 1 0 1.615 56.1 0 0 0 0 0 0
-  DIAM 10.956 1 0 0 1 ""
+  DIAM 11.054 1 0 0 1 ""
 SURF 4
   TYPE STANDARD
   CURV 0.02414059482 0 0 0 0 ""
   DISZ 1.761
   GLAS ___BLANK 1 0 1.6134 36.9 0 0 0 0 0 0
-  DIAM 8.6134 1 0 0 1 ""
+  DIAM 8.7643 1 0 0 1 ""
 SURF 5
   TYPE STANDARD
   CURV 0.09721952168 0 0 0 0 ""
   DISZ 4.4026
-  DIAM 6.6691 1 0 0 1 ""
+  DIAM 6.6601 1 0 0 1 ""
 SURF 6
   STOP
   TYPE STANDARD
   CURV 0.0 0 0 0 0 ""
   DISZ 4.4026
-  DIAM 6.3959 1 0 0 1 ""
+  DIAM 6.3529 1 0 0 1 ""
 SURF 7
   TYPE STANDARD
   CURV -0.08059966148 0 0 0 0 ""
   DISZ 1.8011
   GLAS ___BLANK 1 0 1.6469 33.7 0 0 0 0 0 0
-  DIAM 6.0604 1 0 0 1 ""
+  DIAM 6.0337 1 0 0 1 ""
 SURF 8
   TYPE STANDARD
   CURV 0.04997001799 0 0 0 0 ""
-  DISZ 6.2738
+  DISZ 6.4003
   GLAS ___BLANK 1 0 1.6437 48.3 0 0 0 0 0 0
-  DIAM 9.0753 1 0 0 1 ""
+  DIAM 9.1703 1 0 0 1 ""
 SURF 9
   TYPE STANDARD
   CURV -0.06020469597 0 0 0 0 ""
   DISZ 0.20012
-  DIAM 9.7643 1 0 0 1 ""
+  DIAM 9.8686 1 0 0 1 ""
 SURF 10
   TYPE STANDARD
-  CURV 0.00445990545 0 0 0 0 ""
+  CURV -0.002509095471 0 0 0 0 ""
   DISZ 3.2419
   GLAS N-LAK34 1 0 1.72916 54.5 0 0 0 0 0 0
-  DIAM 11.617 1 0 0 1 ""
+  DIAM 11.524 1 0 0 1 ""
 SURF 11
   TYPE STANDARD
-  CURV -0.03088612286 0 0 0 0 ""
-  DISZ 26
-  DIAM 11.821 1 0 0 1 ""
+  CURV -0.03758974552 0 0 0 0 ""
+  DISZ 25.999
+  DIAM 11.752 1 0 0 1 ""
 SURF 12
   TYPE STANDARD
   CURV 0.0 0 0 0 0 ""

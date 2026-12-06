@@ -61,7 +61,8 @@ For compose mode, that is the attachment followed by the prime.
     "bfdMin": 30, "flange": 0, "length": 210, "frontDiameter": 100,
     "gate": [21.95, 18.6], "closeFocus": 5000, "offAxisPupil": 0.7
   },
-  "compose": {"attachment": "<attachment.zmx>", "prime": "<prime.zmx>", "gap": 3},
+  "compose": {"attachment": "<attachment.zmx>", "prime": "<prime.zmx>", "gap": 3, "free": []},
+  "seedCharacter": "<why this seed: its aberration character, see Choosing a seed>",
   "variables": {"curv": [], "curvx": [], "thick": [], "glass": []},
   "weights": {},
   "bounds": {"minRadius": 12.5, "maxThickness": 50, "nd": [1.45, 2.0], "vd": [18, 95]},
@@ -88,8 +89,8 @@ For compose mode, that is the attachment followed by the prime.
   or from a comparable lens.
 - `flange`: subtracted from the length, so that `length` can be a body length measured from the
   mount (track + BFD − flange). Leave it at 0 to use the full front-vertex-to-image length.
-- `length`, `frontDiameter`: the target length and front *clear* diameter in mm. Each is matched
-  within ±10%. The front diameter is that of the traced beam plus 2% rim, not of the barrel.
+- `length`, `frontDiameter`: the target length and front *clear* diameter in mm. They are
+  constraints, matched within 10% and 7% (see below). The front diameter is that of the traced beam plus 2% rim, not of the barrel.
 - `gate`: the image width and height in mm used for the field (default Super 35, 24.89 × 18.66).
   For an anamorphic lens, give the gate the lens covers, for example 21.95 × 18.6.
 - `closeFocus`: the distance in mm at which the X/Y focus split is reported (default 5000).
@@ -97,19 +98,66 @@ For compose mode, that is the attachment followed by the prime.
   vignetting the rims are sized for (default 0.7).
 
 The merit also keeps every element at least 1 mm thick at the centre and 0.8 mm at the edge, and
-every air gap at least 0.1 mm. It rejects surfaces that are too steep for their rim, and penalises
-lost rays and the polychromatic RMS spot at 0, 0.7 and 1.0 of the gate along y and along x.
+every air gap at least 0.1 mm. It rejects surfaces that are too steep for their rim. It penalises
+the polychromatic RMS spot at 0, 0.7 and 1.0 of the gate along y and along x, and the gap between
+the tangential and sagittal foci (astigmatism) of a narrow bundle at 0.5, 0.7, 0.85 and 1.0 of the
+gate in each meridian. A spot alone lets a lens trade astigmatism for a small average blur; the
+calibration rebuilds without this term had 5 to 20 times the real lenses' T-S.
+
+The spot is taken as `--check` takes it: over the whole pupil on a square grid, less the rays that
+the written rims (traced heights plus 2%) cut. The rims are sized for `offAxisPupil`, but a wider
+ray that happens to clear every rim still reaches the image. A spot over the `offAxisPupil` bundle
+alone let the optimiser leave those rays badly aberrated, and the calibration rebuilds then failed
+`--check` on spots that the merit put at half the measured size. A ray's weight ramps up over its
+first 0.05 mm inside the tightest rim, so a ray crossing a rim does not make the merit jump.
+
+A ray that does not get through costs its distance from getting through: how far it passes beyond
+the edge of the surface it misses, or how far behind that surface it starts (a negative edge
+thickness at its height), or how far past the critical angle it is. That cost shrinks smoothly as
+the ray comes back, so the optimiser can follow it. A flat cost per lost ray left it nothing to
+follow, and a whole lost bundle stalled it.
+
+Every bundle is aimed with real rays so that its chief ray crosses the centre of the stop. When the
+paraxial guess misses the stop, as it does at the edge of a wide anamorphic field, the aim walks out
+from a small field.
+
 `weights` scale the terms: `efl`, `squeeze`, `fnum`, `focus`, `bfd`, `length`, `front`, `spot`,
-`edge`, `rays` and `glass`.
+`astig`, `edge`, `rays` and `glass`.
+
+#### Length, front diameter and back focus are constraints
+
+`length` and `frontDiameter` cost nothing within 10% and 7% of their targets, and `bfdMin` nothing
+above it. These bands sit inside `--check`'s tolerances. When a solve ends outside one, that term's
+weight is multiplied by 10 and the solve continues from where it stopped, up to three times, each
+time with half the evaluations. The image terms shape the design first, and the constraint is then
+pushed only as hard as it has to be. A heavy weight from the start traded image quality for the
+band: in the calibration, a length weight of 10 brought length in and made every spot five times
+larger.
+
+`--verbose` prints each solve's evaluations, cost and the constraints it ended outside.
 
 ### Compose mode
 
 `compose` puts an anamorphic attachment in front of a prime. The prime is scaled to `efl` and
-frozen. The attachment is scaled so its traced front beam fills `frontDiameter`, unless
-`attachmentScale` is given. One of its air gaps (`afocalGap`, a surface number; by default the
-longest) is solved so the attachment is afocal. `gap` is the air between the attachment and the
-prime. If `variables` is empty, the optimiser varies the attachment's curvatures, its air gaps and
-the gap to the prime.
+frozen. One of the attachment's air gaps (`afocalGap`, a surface number; by default the longest) is
+solved so the attachment is afocal. `gap` is the air between the attachment and the prime.
+
+Before it scales the attachment, compose checks its field coverage: at scales from 0.5 to 8, how far
+out into the gate every ray of the vignetted bundles gets through. Of the scales that pass the whole
+gate, it picks the one whose traced front beam fills `frontDiameter`. If none passes the whole
+gate, it says how much of the gate the best one covers and leaves the rest to the optimiser. If
+filling the gate takes a beam larger than `frontDiameter`, it says so and uses the smallest scale
+that covers it. `attachmentScale` skips the search.
+
+A frozen prime sets the back focus and much of the length. `"free": [n, ...]`, numbered in the
+prime's own `.zmx`, lets those prime surfaces' curvatures and the spacings after them vary, for
+example the rear group or the last air gaps, so that `bfdMin` and `length` can be met.
+
+If `variables` is empty, the optimiser varies the attachment's curvatures, its air gaps, its glass
+thicknesses, the gap to the prime and the free prime surfaces.
+
+`"maxEvaluations": 0` skips the optimiser and writes the lens as assembled, which shows what the
+seeds and the chosen scale give before any optimising.
 
 ### Optimise mode
 
@@ -149,8 +197,8 @@ of its light past 0.8 of its radius over that of a uniform disc: above 1 is a br
 is `"check": {"seed": "<path>"}` if set, else the optimise seed or the compose prime, scaled to the
 target efl and stopped to the target F#.
 
-`rimDelta` is off because a seed from another family sets the rim, and its rim is not evidence of
-the target's. Set it when the seed is a close relative of the lens being rebuilt.
+`rimDelta` is off because a seed from another family is no evidence of the target's rim. Set it
+when the seed is a close relative of the lens being rebuilt, or when its rim is why it was chosen.
 
 ### Calibration
 
@@ -164,12 +212,63 @@ cat's-eye onset (`refOnset`, 0.2 of the field) and edge light (`refEdgeLight`, 0
 python3 tools/optics/reconstruct/calibrate.py <rebuilt.zmx> <real.zmx> --gate W H [--json out.json]
 ```
 
-prints both lenses' measures and their differences. `tests/test_calibration.py` rebuilds the Cooke
-case (about 35 s). Set `NATRON_SKIP_CALIBRATION=1` to skip it.
+prints both lenses' measures and their differences. Each calibration spec takes 20 to 60 minutes
+on the dev host, so they are run by hand:
 
-The calibration found that a blind rebuild can match the paraxial targets and the on-axis bokeh
-shape, but not the field. Its astigmatism runs 5 to 20 times the real lens's. Its cat's-eye
-onset is set by the seed's rims, not the target's.
+```
+python3 tools/optics/reconstruct/reconstruct.py tools/optics/reconstruct/specs/calibration/<spec>.json --out /tmp/<spec>.zmx --check --verbose
+```
+
+`tests/test_calibration.py` assembles the Cooke compose from its seeds without optimising (about
+20 s) and checks what the full rebuilds rely on: the chosen scale covers the whole gate, the merit's
+spots agree with `--check`'s, and the seed's on-axis bokeh matches the real lens's. Set
+`NATRON_SKIP_CALIBRATION=1` to skip it.
+
+With the merit above (astigmatism term, continuous lost-ray cost, spots as `--check` takes them,
+length and front as constraints), three of the four calibration rebuilds come within the defaults
+or within a hair of them; none of the defaults was changed:
+
+| Rebuild | Seed | `--check` |
+| --- | --- | --- |
+| Cooke 40mm, optimise | Sirui 1.33x 24mm | passes; T-S under 0.03 mm, spots 0.023 to 0.045 mm |
+| Master Anamorphic 50mm, optimise | Atlas Mercury 42mm | passes; T-S under 0.02 mm, spots 0.048 to 0.054 mm |
+| Master Anamorphic 50mm, compose | Hypergonar + Biotar 50mm | fails by one spot: 0.0635 mm at the x edge against 0.06 |
+| Cooke 40mm, compose | Hypergonar + Speed Panchro 50mm | fails: field spots 0.20 to 0.29 mm, T-S 0.43 mm |
+
+The Cooke compose fails because its seeds cannot fill the package. The Hypergonar on the Speed
+Panchro assembles to 122 mm against a 205 mm length, and the attachment scale that fills the 88 mm
+front leaves the gap. The optimiser can only reach the length band by thickening glass and opening
+spacings, which widens the beam through the rear group and wrecks the field. Without the length
+target, it still ends with 0.10 to 0.14 mm field spots and 0.23 mm T-S, because the two-group
+Hypergonar does not hold the Cooke's 62.8° horizontal field at that front diameter. A rebuild of
+this lens needs an attachment seed with more groups, or the optimise mode, which passes.
+
+The Master Anamorphic compose uses a Biotar 50mm as its prime. The Master Prime 50 alone is 200 mm
+of track and back focus, so with the attachment in front it ran 280 mm against 183.
+
+All four rebuilds miss some of the reference-only comparisons (rim, onset, edge light or aspect):
+they match the specs, not the real lens's character. See Choosing a seed.
+
+## Choosing a seed
+
+The seed sets the layout and the starting aberration balance, and with them the bokeh character
+before optimising: the Hypergonar on the Speed Panchro, as assembled, has the Speed Panchro's
+bright rim (index 1.30, the Cooke's is 1.39) and the Cooke's bokeh aspect. The optimiser then
+moves the rim as it corrects the field. In the calibration the rim index went from 0.74 to 1.72
+(Sirui seed), 0.85 to 0.39 (Mercury), 1.12 to 1.70 (Biotar compose) and 1.30 to 0.58 (Speed
+Panchro compose). Cat's-eye onset follows the rims the optimiser sizes, so it moves too.
+
+So choose the seed for the target's layout and aberration character: a vintage-looking lens wants
+a seed with undercorrected spherical aberration (bright-rimmed bokeh, rim index above 1), a modern,
+clean one a corrected seed (soft rim). Write the reason in the spec's `seedCharacter`; it goes into
+the output's notes. When the rim matters, set `rimDelta` so that `--check` fails a rebuild whose
+rim has left the seed's.
+
+Bokeh aspect does not tell seeds apart. Natron focuses by moving the image plane, so a front
+anamorphic's out-of-focus aspect at 5 m is dominated by its X/Y focus split there, which an afocal
+front attachment of a given squeeze largely fixes: the four calibration rebuilds landed at 1.00 to
+1.11 whatever their seed. It is reported, not used to choose a seed. None of them reached the real
+Master Anamorphic's 0.79.
 
 ## What the output says
 

@@ -10,9 +10,10 @@
   },
   "variables": {
     "curvx": [1, 2, 5, 6],
-    "curv": [7, 9, 11, 12, 14, 16, 17, 19],
-    "thick": [4, 12, 13]
+    "curv": [7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 20],
+    "thick": [4, 12, 13, 14, 16, 18]
   },
+  "seedCharacter": "Atlas Mercury: a corrected front anamorphic, soft bokeh rim (index 0.85 at 50 mm F/1.73). Chosen for its front-cylinder layout, not its rim.",
   "maxEvaluations": 300,
   "sources": [
     "https://www.arri.com/en/cine-lenses/arri-zeiss-fujinon-lenses/master-anamorphics/arri-master-anamorphic-technical-data",

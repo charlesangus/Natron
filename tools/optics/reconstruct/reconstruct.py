@@ -28,6 +28,18 @@ MIN_EDGE = 0.8
 MIN_AIR = 0.1
 CHECK_TOLERANCE = 0.005
 FAIL = 1e3
+# The spot a bundle with too few rays through counts as (mm), and the largest T - S counted (mm).
+SPOT_LOST = 0.5
+SPOT_RAMP = 0.05
+# The written clear semi-diameters are the traced rims times this, so they do not graze the beam.
+RIM_MARGIN = 1.02
+# Pupil sampling of the merit's spots: an area-uniform square grid like --check's, since a polar
+# grid's outer ring sits right on the vignetting edge and flips in and out of the rims as a whole.
+SPOT_GRID = 13
+ASTIG_LOST = 2.0
+ASTIG_FIELDS = (0.5, 0.7, 0.85, 1.0)
+# Pupil fraction of the narrow bundles that find the tangential and sagittal foci, as in calibrate.
+ASTIG_PUPIL = 0.15
 # Typical step sizes of each kind of variable, so the trust region treats them alike.
 SCALES = {"curv": 1e-3, "curvx": 1e-3, "thick": 1.0, "nd": 0.01, "vd": 1.0}
 
@@ -40,7 +52,18 @@ DEFAULT_CRITERIA = {
     "refAspect": 0.2, "refRim": 0.2, "refOnset": 0.2, "refEdgeLight": 0.15,
 }
 
-DEFAULT_WEIGHTS = {"efl": 10, "squeeze": 10, "fnum": 10, "focus": 10, "bfd": 10, "length": 1, "front": 1, "spot": 1, "edge": 10, "rays": 100, "glass": 1}
+DEFAULT_WEIGHTS = {"efl": 10, "squeeze": 10, "fnum": 10, "focus": 10, "bfd": 10, "length": 1, "front": 1, "spot": 1, "astig": 1, "edge": 10, "rays": 10, "glass": 1}
+# Length and front diameter are free within these bands (fractions of their targets), inside
+# --check's 15% and 10%, and cost only outside them.
+LENGTH_BAND = 0.1
+FRONT_BAND = 0.07
+# A solve ending this far (a fraction of the target) past a band has met it, as far as growing the
+# band's weight could tell: the residual there is too small to steer by.
+BAND_SLACK = 0.01
+# When a solve ends with a band or bfdMin missed, its weight is multiplied by this and the solve
+# continues from where it stopped, up to CONSTRAINT_STAGES times in all.
+CONSTRAINT_GROWTH = 10.0
+CONSTRAINT_STAGES = 3
 
 
 class Spec:
@@ -75,47 +98,120 @@ def _hinge(v):
     return max(0.0, v)
 
 
+_aims = {}
+
+
+def aimed(tracer, bundles, tag):
+    """T.aim, starting from the offsets it found for the same bundles of the last lens evaluated:
+    the optimiser's lenses differ little from one evaluation to the next, and a cold aim at the
+    edge of an anamorphic field has to walk out from a small field."""
+    guess = _aims.get(tag)
+    P = T.aim(tracer, bundles, guess=guess if guess is not None and len(guess) == len(bundles) else None)
+    _aims[tag] = np.array([p[0, :2] - b[0][0, :2] for p, b in zip(P, bundles)])
+    return P
+
+
 def rims(lens, tracer, spec, py, px):
     """Per-surface clear semi-diameter for the full aperture on axis and the vignetted bundles out to
-    the corners of the gate, at every wavelength, and the share of rays lost."""
+    the corners of the gate, at every wavelength, and the RMS overshoot (mm) of the rays lost."""
     grid = T.pupil_grid(3)
     ty, tx = spec.gate[1] / 2 / py["efl"], spec.gate[0] / 2 / px["efl"]
     fields = ((0, 0), (0, 1), (1, 0), (1, 1), (0, -1), (-1, 0))
-    bundles = [T.field_rays(lens, fx * tx, fy * ty, grid * (1 if fx == fy == 0 else spec.pupil), py, px) for fx, fy in fields]
+    bundles = [T.field_rays(lens, fx * tx, fy * ty, grid * (1 if fx == fy == 0 else spec.pupil), py, px, start_z=start_z(lens)) for fx, fy in fields]
     Ps, Ds, Ws = [], [], []
-    for P, (_, D) in zip(T.aim(tracer, bundles), bundles):
+    for P, (_, D) in zip(aimed(tracer, bundles, "rims"), bundles):
         for w in range(len(tracer.wavelengths)):
             Ps.append(P)
             Ds.append(D)
             Ws.append(np.full(len(P), w))
-    _, _, valid, heights = tracer.trace(np.concatenate(Ps), np.concatenate(Ds), np.concatenate(Ws))
+    _, _, valid, heights, over = tracer.trace(np.concatenate(Ps), np.concatenate(Ds), np.concatenate(Ws), overshoot=True)
     if not valid.any():
-        return None, 1.0
-    return np.maximum(heights.max(axis=1), 0.5), 1 - valid.mean()
+        return None, float(np.sqrt((over ** 2).mean()))
+    return np.maximum(heights.max(axis=1), 0.5), float(np.sqrt((over ** 2).mean()))
 
 
-def spots(lens, tracer, spec, py, px, image_z):
-    """Polychromatic RMS spot radius at 0, 0.7 and 1.0 of the gate along y and along x, with the
-    off-axis bundles vignetted as for the rims."""
-    grid = T.pupil_grid(4)
+def start_z(lens):
+    """A start plane in front of every point of the first surface that the beam can reach, so that a
+    rim larger than the seed's does not start rays behind a concave front."""
+    s = lens.surfaces[0]
+    c = max(abs(T.paraxial_curvature(s, "x")), abs(T.paraxial_curvature(s, "y")))
+    return -(1 / c if c else 0.0) - max(s.sd, 1.0) - 1.0
+
+
+def spots(lens, tracer, spec, py, px, image_z, rim):
+    """Polychromatic RMS spot radius at 0, 0.7 and 1.0 of the gate along y and along x, over the
+    full pupil less what the rims cut, and per bundle the RMS overshoot (mm) of the rays lost. A
+    bundle with under three rays through gets SPOT_LOST, so that the overshoot, which shrinks
+    smoothly as the bundle comes back, is what the optimiser follows.
+
+    The rims are sized for bundles filling only spec.pupil, but a full-pupil ray that happens to
+    clear every rim still lands in the image, and --check counts it; a merit over the narrower
+    bundle let the optimiser leave those rays badly aberrated. Each ray's weight ramps from 0 to 1
+    over its first SPOT_RAMP of clearance inside the tightest rim, so a ray crossing a rim moves
+    the spot smoothly instead of in a step."""
+    grid = np.vstack([[0.0, 0.0], C.square_grid(SPOT_GRID)])
     ty, tx = spec.gate[1] / 2 / py["efl"], spec.gate[0] / 2 / px["efl"]
     fields = [(0, 0), (0, 0.7 * ty), (0, ty), (0.7 * tx, 0), (tx, 0)]
-    bundles = [T.field_rays(lens, fx, fy, grid * (1 if fx == fy == 0 else spec.pupil), py, px) for fx, fy in fields]
+    bundles = [T.field_rays(lens, fx, fy, grid, py, px, start_z=start_z(lens)) for fx, fy in fields]
     nw, n = len(tracer.wavelengths), len(grid)
-    P = np.concatenate([np.tile(P, (nw, 1)) for P in T.aim(tracer, bundles)])
+    P = np.concatenate([np.tile(P, (nw, 1)) for P in aimed(tracer, bundles, "spots")])
     D = np.concatenate([np.tile(D, (nw, 1)) for _, D in bundles])
     W = np.tile(np.repeat(np.arange(nw), n), len(fields))
-    p, _, valid, _ = tracer.trace(P, D, W, image_z)
-    out, lost = [], 0.0
+    p, _, valid, heights, over = tracer.trace(P, D, W, image_z, overshoot=True)
+    if rim is None:
+        weight = valid.astype(float)
+    else:
+        sd = np.asarray(rim) * RIM_MARGIN
+        sd[lens.stop] = lens.surfaces[lens.stop].sd
+        clearance = (sd[:, None] * (1 + 1e-9) - heights).min(axis=0)
+        weight = np.where(valid, np.clip(clearance / SPOT_RAMP, 0.0, 1.0), 0.0)
+    # Off axis, a ray outside the pupil fraction the rims are sized for may miss a surface without
+    # harm, as the rims would cut it anyway; only the inner rays' overshoot is a lost-ray cost.
+    inner = np.tile(np.hypot(grid[:, 0], grid[:, 1]) <= spec.pupil + 1e-9, nw)
+    out, lost = [], []
     for k in range(len(fields)):
-        q, v = p[k * nw * n:(k + 1) * nw * n, :2], valid[k * nw * n:(k + 1) * nw * n]
-        lost += 1 - v.mean()
-        if v.sum() < 3:
-            out.append(FAIL)
+        sl = slice(k * nw * n, (k + 1) * nw * n)
+        q, v = p[sl, :2], weight[sl]
+        lost.append(float(np.sqrt((over[sl][inner if k else slice(None)] ** 2).mean())))
+        if (v > 0).sum() < 3:
+            out.append(SPOT_LOST)
             continue
-        q = q[v]
-        out.append(float(np.sqrt(((q - q.mean(axis=0)) ** 2).sum(axis=1).mean())))
-    return out, lost / len(fields)
+        q, v = q[v > 0], v[v > 0]
+        mean = (q * v[:, None]).sum(axis=0) / v.sum()
+        out.append(float(np.sqrt((((q - mean) ** 2).sum(axis=1) * v).sum() / v.sum())))
+    return out, lost
+
+
+def astigmatism(lens, tracer, spec, py, px):
+    """Tangential minus sagittal focus (mm) of a narrow bundle at ASTIG_FIELDS of the gate along y,
+    then along x, measured as calibrate.Probe.foci does. A bundle that does not get through gives
+    ASTIG_LOST."""
+    ty, tx = spec.gate[1] / 2 / py["efl"], spec.gate[0] / 2 / px["efl"]
+    p0 = ASTIG_PUPIL
+    bundles, axes = [], []
+    for m in "yx":
+        t_axis = 1 if m == "y" else 0
+        grid = np.zeros((5, 2))
+        grid[1, t_axis], grid[2, t_axis] = p0, -p0
+        grid[3, 1 - t_axis], grid[4, 1 - t_axis] = p0, -p0
+        for f in ASTIG_FIELDS:
+            bundles.append(T.field_rays(lens, f * tx if m == "x" else 0.0, f * ty if m == "y" else 0.0, grid, py, px, start_z=start_z(lens)))
+            axes.append(t_axis)
+    P = np.concatenate(aimed(tracer, bundles, "astigmatism"))
+    D = np.concatenate([D for _, D in bundles])
+    p, d, valid, _ = tracer.trace(P, D, np.full(len(P), len(tracer.wavelengths) // 2), py["backFocusZ"])
+    out = []
+    for k, t_axis in enumerate(axes):
+        q, e, v = p[5 * k + 1:5 * k + 5], d[5 * k + 1:5 * k + 5], valid[5 * k + 1:5 * k + 5]
+        if not v.all():
+            out.append(ASTIG_LOST)
+            continue
+        z = []
+        for a, b, axis in ((0, 1, t_axis), (2, 3, 1 - t_axis)):
+            slope = e[a, axis] / e[a, 2] - e[b, axis] / e[b, 2]
+            z.append(-(q[a, axis] - q[b, axis]) / slope if abs(slope) > 1e-15 else ASTIG_LOST)
+        out.append(float(np.clip(z[0] - z[1], -ASTIG_LOST, ASTIG_LOST)))
+    return out
 
 
 def edges(lens, rim, frozen=()):
@@ -167,7 +263,7 @@ def solve_stop(lens, fnum):
 def evaluate(lens, spec, cauchy=()):
     """Residuals and a report of the lens against the spec's targets."""
     w = spec.weights
-    n_res = 9 + 5 + 2 * len(lens.surfaces) - 1 + len(cauchy)
+    n_res = 8 + 5 + 5 + 2 * len(ASTIG_FIELDS) + 2 * len(lens.surfaces) - 1 + len(cauchy)
     with np.errstate(all="ignore"):
         py, px = T.paraxial(lens, "y"), T.paraxial(lens, "x")
         if py is None or px is None or py["efl"] <= 0 or px["efl"] <= 0 or lens.stop < 0:
@@ -178,7 +274,8 @@ def evaluate(lens, spec, cauchy=()):
         rim, lost_rim = rims(lens, tracer, spec, py, px)
         if rim is None:
             return np.full(n_res, FAIL), None
-        spot, lost = spots(lens, tracer, spec, py, px, py["backFocusZ"])
+        spot, lost = spots(lens, tracer, spec, py, px, py["backFocusZ"], rim)
+        astig = astigmatism(lens, tracer, spec, py, px)
     f = spec.efl
     squeeze = py["efl"] / px["efl"]
     length = lens.total_track() + py["bfd"] - spec.flange
@@ -189,20 +286,36 @@ def evaluate(lens, spec, cauchy=()):
         w["fnum"] * (py["fNumber"] - spec.fnum) / (1e-3 * spec.fnum),
         w["focus"] * (px["backFocusZ"] - py["backFocusZ"]) / (1e-4 * f),
         w["bfd"] * _hinge(spec.bfd_min - py["bfd"]) / 0.01,
-        w["length"] * (_hinge(abs(length - spec.length) - 0.1 * spec.length) / (0.01 * spec.length) if spec.length else 0.0),
-        w["front"] * (_hinge(abs(front - spec.front) - 0.1 * spec.front) / (0.01 * spec.front) if spec.front else 0.0),
-        w["rays"] * 100 * lost,
-        w["rays"] * 100 * lost_rim,
+        w["length"] * (_hinge(abs(length - spec.length) - LENGTH_BAND * spec.length) / (0.01 * spec.length) if spec.length else 0.0),
+        w["front"] * (_hinge(abs(front - spec.front) - FRONT_BAND * spec.front) / (0.01 * spec.front) if spec.front else 0.0),
+        w["rays"] * lost_rim / 0.01,
     ]
-    r += [w["spot"] * s / 0.01 for s in spot]
+    r += [w["rays"] * x / 0.01 for x in lost]
+    r += [w["spot"] * x / 0.01 for x in spot]
+    r += [w["astig"] * x / 0.02 for x in astig]
     r += [w["edge"] * _hinge(-e) / 0.01 for e in edges(lens, rim, spec.frozen)]
     r += [w["glass"] * glass_distance(lens.surfaces[i], spec.vendor) / 0.01 for i in sorted(cauchy)]
     report = {
         "efl": py["efl"], "eflX": px["efl"], "squeeze": squeeze, "fnum": py["fNumber"], "bfd": py["bfd"],
         "focusSplit": px["backFocusZ"] - py["backFocusZ"], "length": length, "frontDiameter": front,
-        "spots": spot, "rim": rim, "lostRays": lost,
+        "spots": spot, "astigmatism": astig, "rim": rim, "lostRays": max(lost + [lost_rim]),
     }
     return np.nan_to_num(np.array(r), nan=FAIL, posinf=FAIL, neginf=-FAIL), report
+
+
+def violations(report, spec):
+    """The hard constraints a solution misses, by weight name: BFD under bfdMin, and length and front
+    diameter outside their bands."""
+    out = []
+    if report is None:
+        return out
+    if report["bfd"] < spec.bfd_min - 0.05:
+        out.append("bfd")
+    if spec.length and abs(report["length"] / spec.length - 1) > LENGTH_BAND + BAND_SLACK:
+        out.append("length")
+    if spec.front and abs(report["frontDiameter"] / spec.front - 1) > FRONT_BAND + BAND_SLACK:
+        out.append("front")
+    return out
 
 
 # Variables: (kind, surface index) with kind curv, curvx, thick, nd or vd.
@@ -234,10 +347,14 @@ def bounds_for(lens, v, spec):
 
 
 def optimise(lens, spec, variables, cauchy=()):
-    if not variables:
+    """Least squares on the variables. Length, front diameter and bfdMin act as hard constraints:
+    free inside their bands, and when a solve ends outside one, its weight grows and the solve goes
+    on from there. A heavy weight from the start would pull the design into the band before the
+    image terms have shaped it."""
+    if not variables or spec.max_nfev <= 0:
         return lens
     lo, hi = zip(*(bounds_for(lens, v, spec) for v in variables))
-    x0 = np.clip([get(lens, v) for v in variables], lo, hi)
+    x = np.clip([get(lens, v) for v in variables], lo, hi)
     work = lens.copy()
 
     def residuals(x):
@@ -245,11 +362,29 @@ def optimise(lens, spec, variables, cauchy=()):
             put(work, v, value)
         return evaluate(work, spec, cauchy)[0]
 
-    result = least_squares(residuals, x0, bounds=(lo, hi), method="trf", x_scale=[SCALES[v[0]] for v in variables], max_nfev=spec.max_nfev, xtol=1e-12, ftol=1e-12)
-    if spec.verbose:
-        print("least_squares: %d evaluations, cost %.4g -> %.4g, %s" % (result.nfev, 0.5 * (residuals(x0) ** 2).sum(), result.cost, result.message), file=sys.stderr)
+    weights = dict(spec.weights)
+    budget = spec.max_nfev
+    try:
+        for stage in range(CONSTRAINT_STAGES + 1):
+            start = 0.5 * (residuals(x) ** 2).sum()
+            result = least_squares(residuals, x, bounds=(lo, hi), method="trf", x_scale=[SCALES[v[0]] for v in variables], max_nfev=budget, xtol=1e-12, ftol=1e-12)
+            x = result.x
+            residuals(x)
+            missed = violations(evaluate(work.copy(), spec, cauchy)[1], spec)
+            if spec.verbose:
+                print("least_squares: %d evaluations, cost %.4g -> %.4g, %s%s" % (result.nfev, start, result.cost, result.message, "; outside: " + ", ".join(missed) if missed else ""), file=sys.stderr)
+            # A constraint stage that ends inside every band but out of evaluations has spent them
+            # pulling the design in; the grown weights cost nothing inside the bands, so the solve
+            # goes on with them to win back the image quality the pull cost.
+            if stage == CONSTRAINT_STAGES or not missed and (stage == 0 or result.status != 0):
+                break
+            for k in missed:
+                spec.weights[k] *= CONSTRAINT_GROWTH
+            budget = max(spec.max_nfev // 2, 20)
+    finally:
+        spec.weights = weights
     out = lens.copy()
-    for v, value in zip(variables, result.x):
+    for v, value in zip(variables, x):
         put(out, v, value)
     return out
 
@@ -315,6 +450,66 @@ def front_rim(lens, spec):
     return rim[0] if rim is not None else math.inf
 
 
+COVERAGE_STEPS = 20
+
+
+def coverage(lens, spec):
+    """The largest fractions of the gate's half width and half height, in steps of 1/COVERAGE_STEPS,
+    out to which every ray of the vignetted bundles gets through, as (x, y)."""
+    with np.errstate(all="ignore"):
+        solve_stop(lens, spec.fnum)
+        py, px = T.paraxial(lens, "y"), T.paraxial(lens, "x")
+        if py is None or px is None:
+            return 0.0, 0.0
+        tracer = T.Tracer(lens, spec.wavelengths, spec.vendor)
+        grid = T.pupil_grid(3) * spec.pupil
+        fractions = np.arange(1, COVERAGE_STEPS + 1) / COVERAGE_STEPS
+        ty, tx = spec.gate[1] / 2 / py["efl"], spec.gate[0] / 2 / px["efl"]
+        bundles = [T.field_rays(lens, f * tx, 0.0, grid, py, px, start_z=start_z(lens)) for f in fractions]
+        bundles += [T.field_rays(lens, 0.0, f * ty, grid, py, px, start_z=start_z(lens)) for f in fractions]
+        P = np.concatenate(T.aim(tracer, bundles))
+        D = np.concatenate([D for _, D in bundles])
+        valid = tracer.trace(P, D, np.full(len(P), len(tracer.wavelengths) // 2))[2]
+    reach = []
+    for ok in valid.reshape(2, COVERAGE_STEPS, len(grid)).all(axis=2):
+        lost = np.flatnonzero(~ok)
+        reach.append(float(fractions[lost[0]] - 1 / COVERAGE_STEPS) if len(lost) else 1.0)
+    return tuple(reach)
+
+
+def choose_scale(attachment, prime, gap, spec):
+    """The attachment scale whose beam fills the front diameter, among the scales at which the whole
+    gate gets through. The beam grows with the scale, but so do the attachment's surfaces, so how
+    much of the field passes changes little with scale and is checked over a range first."""
+    scales = np.exp(np.linspace(math.log(0.5), math.log(8.0), 17))
+    reach = [coverage(assemble(attachment, prime, k, gap, spec)[0], spec) for k in scales]
+    covered = [k for k, r in zip(scales, reach) if min(r) >= 1.0]
+    if not covered:
+        best = max(range(len(scales)), key=lambda i: min(reach[i]))
+        print("reconstruct.py: the attachment passes only %.2g of the gate's half width and %.2g of its half height at any scale; "
+              "the optimiser has to open it up" % reach[best], file=sys.stderr)
+        covered = [scales[best]]
+    lo, hi = math.log(min(covered)), math.log(max(covered))
+    if not spec.front:
+        return math.exp(min(max(0.0, lo), hi))
+
+    def fits(k):
+        return front_rim(assemble(attachment, prime, math.exp(k), gap, spec)[0], spec) * 2 <= spec.front
+
+    if not fits(lo):
+        print("reconstruct.py: covering the gate takes a front clear diameter over %g" % spec.front, file=sys.stderr)
+        return math.exp(lo)
+    if fits(hi):
+        return math.exp(hi)
+    for _ in range(20):
+        mid = 0.5 * (lo + hi)
+        if fits(mid):
+            lo = mid
+        else:
+            hi = mid
+    return math.exp(lo)
+
+
 def compose(spec):
     c = spec.data["compose"]
     prime = T.load(c["prime"])
@@ -322,31 +517,24 @@ def compose(spec):
     attachment = T.load(c["attachment"])
     n = len(attachment.surfaces)
     air = [i for i in range(n - 1) if not attachment.surfaces[i].is_glass]
+    glass = [i for i in range(n - 1) if attachment.surfaces[i].is_glass]
     gap = int(c["afocalGap"]) - 1 if "afocalGap" in c else max(air, key=lambda i: attachment.surfaces[i].t)
-    if "attachmentScale" in c:
-        scale = float(c["attachmentScale"])
-    elif spec.front:
-        # The beam at the front grows with the attachment's length, so the scale whose own beam just
-        # fills the front diameter is found by bisection rather than from the seed's rims.
-        lo, hi = math.log(0.2), math.log(10.0)
-        for _ in range(20):
-            mid = 0.5 * (lo + hi)
-            lens, _ = assemble(attachment, prime, math.exp(mid), gap, spec)
-            if front_rim(lens, spec) * 2 > spec.front:
-                hi = mid
-            else:
-                lo = mid
-        scale = math.exp(lo)
-    else:
-        scale = 1.0
+    scale = float(c["attachmentScale"]) if "attachmentScale" in c else choose_scale(attachment, prime, gap, spec)
     lens, air = assemble(attachment, prime, scale, gap, spec)
-    spec.frozen = set(range(n, len(lens.surfaces)))
-    variables, glass = spec_variables(lens, spec)
+    m = len(lens.surfaces)
+    free = [n + k - 1 for k in c.get("free", [])]
+    for i in free:
+        if not n <= i < m:
+            raise SystemExit("reconstruct.py: compose free surface %d is not a surface of the prime" % (i - n + 1))
+    spec.frozen = set(range(n, m)) - set(free)
+    variables, glass_vars = spec_variables(lens, spec)
     if not variables:
         variables = [("curvx", i) for i in range(n) if lens.surfaces[i].cx != 0]
         variables += [("curv", i) for i in range(n) if lens.surfaces[i].kind != "BICONICX" and lens.surfaces[i].c != 0]
-        variables += [("thick", i) for i in air + [n - 1]]
-    return run_phases(lens, spec, variables, glass)
+        variables += [("thick", i) for i in air + [n - 1] + glass]
+        variables += [("curv", i) for i in free if lens.surfaces[i].c != 0 and lens.surfaces[i].kind != "STOP"]
+        variables += [("thick", i) for i in free if i < m - 1]
+    return run_phases(lens, spec, variables, glass_vars)
 
 
 def optimise_mode(spec):
@@ -381,7 +569,7 @@ def finish(lens, spec):
     _, report = evaluate(lens, spec)
     for i, s in enumerate(lens.surfaces):
         if i != lens.stop:
-            s.sd = T.sig(report["rim"][i] * 1.02)
+            s.sd = T.sig(report["rim"][i] * RIM_MARGIN)
     stop = lens.surfaces[lens.stop]
     stop.sd = T.sig(stop.sd)
     lens.image_distance = T.sig(T.paraxial(lens, "y")["bfd"])
@@ -402,7 +590,8 @@ def describe(lens, spec):
 def output_meta(lens, spec, summary):
     m = spec.data["meta"]
     stop_note = "stop: from T-stop, T%g at a T/F ratio of %g" % (spec.data["targets"]["tstop"], spec.data["targets"].get("tfRatio", 1.0)) if "tstop" in spec.data["targets"] else "stop: from F#"
-    notes = "; ".join(x for x in (stop_note, summary, m.get("notes", "")) if x)
+    seed_note = "seed character: " + spec.data["seedCharacter"] if spec.data.get("seedCharacter") else ""
+    notes = "; ".join(x for x in (stop_note, summary, seed_note, m.get("notes", "")) if x)
     meta = [
         ("product", m["product"]),
         ("confidence", "reconstructed"),
@@ -498,6 +687,7 @@ def quality(lens, spec, measured=None, seed=None, reference=None):
 
 
 def reconstruct(spec):
+    _aims.clear()
     mode = spec.data["mode"]
     if mode == "compose":
         lens = compose(spec)
@@ -517,8 +707,10 @@ def main(argv=None):
     parser.add_argument("--out")
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--quiet", action="store_true")
+    parser.add_argument("--verbose", action="store_true", help="print each solve's progress")
     args = parser.parse_args(argv)
     spec = Spec(json.loads(Path(args.spec).read_text()), args.spec)
+    spec.verbose = args.verbose
     lens, meta, summary = reconstruct(spec)
     out = Path(args.out) if args.out else T.REPO / "tools" / "optics" / "patent-lenses" / spec.data["vendor"] / (spec.data["name"] + ".zmx")
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -527,6 +719,7 @@ def main(argv=None):
         _, report = evaluate(lens.copy(), spec)
         print("%s\n%s" % (out, summary))
         print("RMS spot (mm) at 0, 0.7y, 1.0y, 0.7x, 1.0x: %s" % ", ".join("%.4f" % s for s in report["spots"]))
+        print("T - S (mm) at %s of y, then of x: %s" % (", ".join("%g" % f for f in ASTIG_FIELDS), ", ".join("%.3f" % a for a in report["astigmatism"])))
         print("length %.4g mm, front clear diameter %.4g mm" % (report["length"], report["frontDiameter"]))
     if args.check:
         problems = check(out, T.load(out), spec)

@@ -51,6 +51,8 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
 
 - 2026-12-06 — Run 5 (8b623deebb, Xvfb/llvmpipe): all 40 strokes land and are adopted (one live version, prepare count 1, ~83 dabs per stroke, constant). RSS stays at ~3.3 GB (+153 MB over strokes 5–40, was OOM at stroke 12–15), settle is ~1.0–1.2 s flat (p50 1.13 s, p95 2.5 s, first stroke 3.8 s), and there is no "Updating scene" cue after stroke 0. The seven paint GUI scripts and ctest pass. P2.T2 and P2.T3 are cancelled as negligible. Remaining: P1.T5 (dab-to-display measure for the 16 ms target), P2.T4, P2.T5, P3, then the GPU-VM bench for the timing gate. Data: build/m819/run5/.
 
+- 2026-12-06 — P3.T2: LiveTextureStore un-premultiplies on purpose, because Storm re-multiplies through opacity. But SceneDisplayBinding authors no opacity, so the 3D view showed straight colour. Paint Only sources (`isPremultipliedPaintSource`) are now flagged premultiplied in SceneDisplayBinding, and in USDPreviewSurface and USDEmissiveMaterial when that input doesn't feed opacity. Over Base and other alpha sources are unchanged (same latent issue, out of scope).
+
 ## Phase 819.1: Measure
 
 - [x] M819.P1.T1 — Expose paint performance counters on the viewport and the store
@@ -141,7 +143,7 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
   - verify: a gtest checks the binding against every binding in all four navigation presets with no overlap; a GUI check confirms Ctrl+drag tumbles while a Clone brush is selected.
   - size: M
 
-- [ ] M819.P3.T2 — Show Paint Only output premultiplied in every consumer
+- [x] M819.P3.T2 — Show Paint Only output premultiplied in every consumer
   - files: `Engine/Nodes/Scene/USDPreviewSurface.cpp` (~595), `Engine/Nodes/Scene/USDEmissiveMaterial.cpp` (~242), `Engine/Nodes/Scene/SceneDisplayBinding.cpp` (~94), `Engine/Nodes/Scene/LiveTextureStore.cpp`
   - approach: set `live.premultiplied` wherever the paint node's output is premultiplied, so the store skips its unpremult/colour-fill pass on it.
   - verify: a GUI pixel check: a 50%-coverage stroke over black reads paint×0.5 in the viewer readback.

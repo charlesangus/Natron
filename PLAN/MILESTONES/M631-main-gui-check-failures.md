@@ -21,6 +21,10 @@ Failing checks (all in `Tests/gui/`):
 **Edge cases:**
 - **Flaky only under load:** a check that passes 10 of 10 locally but fails remotely gets its wait made condition-based, never a longer sleep.
 
+## Decisions
+
+- 2026-12-05 — Freshness at claim: `m121_routing_mix.py`'s `[adjustbbox]` failure is M643 - AdjustBBox Zero Pixels Fix's whole scope (doing, another PM), so P2.T1 is cancelled here and m121 leaves this milestone's gate. Triage (P1.T1) runs remotely on current main (5dede733f9) via `build.sh fast --gui` with the four remaining scripts; this session has no Docker for local Xvfb runs.
+
 ## Phase 631.1: Reproduce and triage
 
 - [ ] M631.P1.T1 — Reproduce each failure on main under Xvfb and classify it
@@ -31,7 +35,7 @@ Failing checks (all in `Tests/gui/`):
 
 ## Phase 631.2: Fix
 
-- [ ] M631.P2.T1 — Fix m121's AdjustBBox Num Pixels 0 centre
+- [ ] ~~M631.P2.T1 — Fix m121's AdjustBBox Num Pixels 0 centre~~ (cancelled: M643 - AdjustBBox Zero Pixels Fix owns this bug)
   - files: `Engine/Nodes/Transform/AdjustBBox.cpp`, `Engine/Gpu/Kernels/adjustbbox.slang`, `Tests/` AdjustBBox test
   - approach: per T1's verdict. If the product is wrong, Num Pixels 0 must pass the input through unchanged on CPU and GPU. Add a unit test for 0 on both paths.
   - verify: the unit test passes on CPU and GPU paths; `m121_routing_mix.py` `[adjustbbox]` passes
@@ -57,4 +61,4 @@ Failing checks (all in `Tests/gui/`):
   - verify: `m52_layer_stack.py` passes 3 of 3
   - size: M
 
-**Verification gate:** full build and ctest green; all five scripts pass on a remote GUI run of this branch.
+**Verification gate:** full build and ctest green; the four remaining scripts (m52, m600_nodes_selection, m146_panel_viewer_slot, m275) pass on a remote GUI run of this branch.

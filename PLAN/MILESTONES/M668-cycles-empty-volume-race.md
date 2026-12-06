@@ -25,7 +25,7 @@ This milestone builds on F1 - VDB Volumes (`feature/f1-vdb-volumes`), where the 
 
 ## Phase 668.1: Reproduce
 
-- [ ] M668.P1.T1 — Reproduce the empty volume under load with Cycles debug logging
+- [x] M668.P1.T1 — Reproduce the empty volume under load with Cycles debug logging
   - files: `build/m668/repro.sh` (new, not committed), this file's `## Decisions`
   - approach: On the dev container with the F1 build, run `ctest`'s VolumeRender binary filtered to `VolumeRenderCycles.ALiveFieldEditMovesTheVolume` with `--gtest_repeat=300`. Run it under CPU load (a parallel `ctest -j$(nproc)` of other Scene tests, or `stress-ng --cpu 0` if present), with `CYCLES_LOGGING_LEVEL=debug` and stderr kept per iteration. On a failure, keep that iteration's log, and diff it against a passing iteration for:
     - the volume's "Total ... voxels" / octree build lines and the volume mesh bounds;
@@ -34,7 +34,7 @@ This milestone builds on F1 - VDB Volumes (`feature/f1-vdb-volumes`), where the 
     Record the failure rate, and which of "empty octree / zero-bounds mesh" or "missing voxel attributes" or "converged before the volume synced" the log shows, in `## Decisions`. If 300 repeats don't fail, raise the load and repeat once more before recording "not reproduced", with the rate bound.
   - verify: `## Decisions` holds the failure rate, the run conditions and the log evidence (excerpts with timestamps) for one failing and one passing iteration, or the "not reproduced" bound.
   - size: M
-- [ ] M668.P1.T2 — Reproduce the black lit frame of DrawFilterHidesPrimsAndLights under load
+- [x] M668.P1.T2 — Reproduce the black lit frame of DrawFilterHidesPrimsAndLights under load
   - files: `build/m668/repro.sh`, this file's `## Decisions`
   - approach: Same harness as P1.T1, for `CyclesDelegate.DrawFilterHidesPrimsAndLights`, on a debug build as in PR #415's CI and on release. On a failure, check in the log whether the light's sync (`HdCyclesLight` sync, the light added to the Cycles scene) came after the first sample of the lit frame, and whether `IsConverged` was true before any sample of the post-sync scene. Record the rate and the evidence in `## Decisions`, and whether it matches P1.T1's cause.
   - verify: `## Decisions` holds the rate, the conditions and the log evidence, plus a one-line verdict of "same cause as P1.T1" or "different".
@@ -48,7 +48,7 @@ This milestone builds on F1 - VDB Volumes (`feature/f1-vdb-volumes`), where the 
 
 ## Phase 668.2: Fix
 
-- [ ] M668.P2.T1 — Never converge on a scene that misses synced prims or volume data
+- [x] M668.P2.T1 — Never converge on a scene that misses synced prims or volume data
   - files: Cycles fork `src/hydra/` (`render_pass.cpp`, `session.cpp`, `volume.cpp`/`field.cpp`), or `Engine/Nodes/Scene/HydraRenderImpl.cpp` (convergence check), `tools/ci/local/Dockerfile` (Cycles pin) if the fork changes, `Tests/Scene/VolumeRender_Test.cpp`, `Tests/Scene/CyclesDelegate_Test.cpp`
   - approach: Fix the cause P1 recorded. The two candidates, and the evidence that picks between them:
     - **(A) Volume data race.** The octree is built, or voxel attributes are attached, before the field's grid finished loading, so the volume mesh has zero bounds or no density attribute. Evidence: the failing log shows the volume built with 0 voxels, or no density attribute, while the same grid loads non-empty on the passing run. Fix in the fork: make the volume's geometry update wait on its fields' grids being loaded (or re-tag the volume for update when a field's grid finishes), so a synced volume is never built from an unloaded grid.
@@ -72,3 +72,4 @@ This milestone builds on F1 - VDB Volumes (`feature/f1-vdb-volumes`), where the 
 - 2026-12-06 — **Cause of the black DrawFilter frame: test scene, not Cycles.** `DelegateDrawFilterProbe.h` ~133-143 normalised its distant key only for MoonRay, on the stale belief that hdCycles reads intensity as irradiance. With `natron:matchLightLevels` on (the default) Cycles follows UsdLux, so an unnormalised distant light at intensity 3 with a 0.53° cone gives irradiance ≈ 3 × 6.7e-5 sr ≈ 2e-4, and a frame mean of ≈ 7e-6 — exactly the logged value. The delegate is correct (CyclesLightLevels_Test holds it to Storm/MoonRay levels). Fix: normalise for every probe kind. The old assertions (`red > 0`, "light-hidden darker") could only catch an absent light; the c3920548c0 lit-fraction checks are the first real lit/unlit guard. The DrawFilter half of the milestone therefore needs no P2.T1 cause-B fix.
 - 2026-12-06 — **P1.T1 run 1:** remote fast preset, c3920548c0, `Repeat.VolumeRenderCycles` (`ALiveFieldEditMovesTheVolume` with Cycles debug logging) x300 at 4 in parallel under ctest load: **300/300 passed**, new coverage check satisfied every time. Raising to 8 in parallel once (run r4) before recording 'not reproduced'.
 - 2026-12-06 — **P1.T1 verdict: not reproduced.** `Repeat.VolumeRenderCycles` (`ALiveFieldEditMovesTheVolume`, Cycles debug logging) passed 300/300 at 4 in parallel (c3920548c0) and 300/300 at 8 in parallel (5132f2ce3a), remote fast preset under ctest load: 0 failures in 600, rate bound < ~0.5% under these conditions. The new coverage guard (fails loudly on an empty volume, with grid voxel count and the pass timeline) stays as the regression guard. The full ctest suite also passed with the DrawFilter probe fix.
+- 2026-12-06 — **Scope narrowed (PM, on the evidence):** P1.T3 and P2.T2 (the velocity-blur tests) are covered by M811 - Cycles Volume Shutter Test Race (natron-executor-4), whose design retries and surfaces failed field loads and handles stage-rate edits — not duplicated here. P2.T1's two candidate fixes have no reproduced failure to fix (empty volume 0/600; the DrawFilter black frame was the unnormalised probe light), so P2.T1 reduces to the guards already in: coverage and lit-fraction checks that fail loudly with the pass timeline and grid voxel count. If the empty volume recurs, the guard's message names cause A or B for a follow-up. Gate for this milestone: full ctest green and `Repeat.CyclesDelegate` clean with the probe fix.

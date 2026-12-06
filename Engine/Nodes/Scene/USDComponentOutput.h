@@ -70,11 +70,24 @@
 #define kUSDComponentOutputParamThumbnailMode "thumbnailMode"
 #define kUSDComponentOutputParamThumbnailFile "thumbnailFile"
 #define kUSDComponentOutputParamThumbnailFrame "thumbnailFrame"
+#define kUSDComponentOutputParamThumbnailYaw "thumbnailYaw"
+#define kUSDComponentOutputParamThumbnailPitch "thumbnailPitch"
+#define kUSDComponentOutputParamThumbnailPadding "thumbnailPadding"
+#define kUSDComponentOutputParamThumbnailResolution "thumbnailResolution"
+#define kUSDComponentOutputParamThumbnailCamera "thumbnailCamera"
+#define kUSDComponentOutputParamThumbnailDefaultLights "thumbnailDefaultLights"
+#define kUSDComponentOutputParamThumbnailBackground "thumbnailBackground"
+#define kUSDComponentOutputParamThumbnailBackgroundColor "thumbnailBackgroundColor"
 
 #define kUSDComponentOutputInputScene 0
 #define kUSDComponentOutputInputThumbnail 1
+#define kUSDComponentOutputInputThumbnailScene 2
 
 NATRON_NAMESPACE_ENTER
+
+namespace ComponentThumbnail {
+struct Scene;
+}
 
 /**
  * @brief Assembles a USD component from the parts tagged in its Scene input: the input's layers,
@@ -109,6 +122,7 @@ public:
     static constexpr InputSpec kInputs[] = {
         InputSpec { .label = "Scene", .kind = eDataKindScene },
         InputSpec { .label = "Thumbnail", .kind = eDataKindImage, .role = InputRole::Aux, .optional = true, .time = InputTime::Any },
+        InputSpec { .label = "Thumbnail Scene", .kind = eDataKindScene, .role = InputRole::Aux, .optional = true },
     };
 
     static constexpr NodeSpec kNodeSpec = {
@@ -131,6 +145,11 @@ public:
         eThumbnailModeFile,
         eThumbnailModeInput,
         eThumbnailModeAutomatic,
+    };
+
+    enum ThumbnailBackgroundEnum {
+        eThumbnailBackgroundTransparent = 0,
+        eThumbnailBackgroundColour,
     };
 
     static EffectInstance* BuildEffect(NodePtr node)
@@ -165,6 +184,17 @@ public:
      * Returns whether it did. Main thread.
      **/
     bool applyVariantMenus(const std::shared_ptr<SceneMenuJob>& job);
+
+    /**
+     * @brief Builds, with ComponentThumbnail::buildScene(), the scene Thumbnail Mode Automatic
+     * renders the component written at topPath in, from the Thumbnail knobs and the scene of the
+     * Thumbnail Scene input at Thumbnail Frame. Returns false, adding to warnings why nothing can
+     * be rendered, when it cannot, or when the node's write was aborted. It evaluates the
+     * Thumbnail Scene input.
+     **/
+    bool buildThumbnailScene(const QString& topPath,
+                             ComponentThumbnail::Scene* scene,
+                             QStringList* warnings);
 
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -207,10 +237,12 @@ private:
     void refreshKnobsEnabled();
     void scheduleMenuRefresh();
     /**
-     * @brief Writes the thumbnail at path as Thumbnail Mode says, adding to warnings why it could
-     * not. Returns false only when the write was aborted.
+     * @brief Writes the thumbnail at path, beside the component's top file at topPath, as
+     * Thumbnail Mode says, adding to warnings why it could not. Returns false only when the write
+     * was aborted.
      **/
-    bool writeThumbnail(const QString& path,
+    bool writeThumbnail(const QString& topPath,
+                        const QString& path,
                         QStringList* warnings);
 
     KnobStringWPtr _rootPrim;
@@ -238,6 +270,14 @@ private:
     KnobChoiceWPtr _thumbnailMode;
     KnobFileWPtr _thumbnailFile;
     KnobIntWPtr _thumbnailFrame;
+    KnobDoubleWPtr _thumbnailYaw;
+    KnobDoubleWPtr _thumbnailPitch;
+    KnobDoubleWPtr _thumbnailPadding;
+    KnobIntWPtr _thumbnailResolution;
+    KnobStringWPtr _thumbnailCamera;
+    KnobBoolWPtr _thumbnailDefaultLights;
+    KnobChoiceWPtr _thumbnailBackground;
+    KnobColorWPtr _thumbnailBackgroundColor;
     std::atomic<bool> _menuRefreshPending;
     SceneMenuRefresh _menuRefresh;
 

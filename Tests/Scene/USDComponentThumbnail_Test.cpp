@@ -56,6 +56,7 @@
 #include "Engine/Nodes/IO/IoColorSpace.h"
 #include "Engine/Nodes/Scene/ComponentThumbnail.h"
 #include "Engine/Nodes/Scene/ComponentThumbnailCamera.h"
+#include "Engine/Nodes/Scene/ComponentThumbnailScene.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDAssignMaterial.h"
 #include "Engine/Nodes/Scene/USDComponentGeometry.h"
@@ -76,6 +77,33 @@ const char* const kChairWithMaterial = "#usda 1.0\n"
                                        "def Scope \"mats\"\n{\n"
                                        "    def Material \"Cloth\"\n    {\n    }\n"
                                        "}\n";
+
+// The chair with a seat that has bounds: x and z in [-1, 1], y in [0, 0.5].
+const char* const kChairWithBounds = "#usda 1.0\n"
+                                     "def Xform \"chair\"\n{\n"
+                                     "    def Mesh \"seat\"\n    {\n"
+                                     "        float3[] extent = [(-1, 0, -1), (1, 0.5, 1)]\n"
+                                     "        int[] faceVertexCounts = [4]\n"
+                                     "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                                     "        point3f[] points = [(-1, 0.5, -1), (1, 0.5, -1), (1, 0.5, 1), (-1, 0, 1)]\n"
+                                     "    }\n"
+                                     "}\n"
+                                     "def Scope \"mats\"\n{\n"
+                                     "    def Material \"Cloth\"\n    {\n    }\n"
+                                     "}\n";
+
+// A backdrop scene: its own default prim and up axis, a light and a camera.
+const char* const kStudio = "#usda 1.0\n"
+                            "(\n"
+                            "    defaultPrim = \"lamp\"\n"
+                            "    upAxis = \"Z\"\n"
+                            ")\n"
+                            "def SphereLight \"lamp\"\n{\n"
+                            "}\n"
+                            "def Camera \"thumbCam\"\n{\n"
+                            "    double3 xformOp:translate = (0, 1, 10)\n"
+                            "    uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                            "}\n";
 
 const char* const kLayerFiles[] = { "chair.usd", "payload.usdc", "geo.usdc", "mtl.usdc" };
 
@@ -237,13 +265,13 @@ protected:
 
     // A chair component, geometry and one material variant, into a USDComponentOutput whose
     // Location is <test dir>/assets/chair/chair.usd.
-    NodePtr chairOutput()
+    NodePtr chairOutput(const char* render = kChairWithMaterial)
     {
         EXPECT_TRUE(_dir.isValid());
         const QString renderPath = _dir.filePath(QString::fromUtf8("render.usda"));
         QFile renderFile(renderPath);
         EXPECT_TRUE(renderFile.open(QIODevice::WriteOnly | QIODevice::Truncate));
-        renderFile.write(kChairWithMaterial);
+        renderFile.write(render);
         renderFile.close();
 
         NodePtr reader = make(PLUGINID_NATRON_USDREAD);
@@ -321,6 +349,44 @@ protected:
         renderThread.join();
 
         return status;
+    }
+
+    QString topPath() const
+    {
+        return folder().filePath(QString::fromUtf8("chair.usd"));
+    }
+
+    // A USDRead of kStudio, to connect to the Thumbnail Scene input.
+    NodePtr studio()
+    {
+        const QString path = _dir.filePath(QString::fromUtf8("studio.usda"));
+        QFile file(path);
+        EXPECT_TRUE(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        file.write(kStudio);
+        file.close();
+        NodePtr reader = make(PLUGINID_NATRON_USDREAD);
+        if (!reader) {
+            return NodePtr();
+        }
+        KnobFile* knob = getKnob<KnobFile>(reader, kUSDReadParamFile);
+        EXPECT_TRUE(knob != NULL);
+        if (knob) {
+            knob->setValue(path.toStdString());
+        }
+
+        return reader;
+    }
+
+    static bool buildScene(const NodePtr& node,
+                           ComponentThumbnail::Scene* scene,
+                           QStringList* warnings,
+                           const QString& top)
+    {
+        USDComponentOutput* writer = dynamic_cast<USDComponentOutput*>(node->getEffectInstance().get());
+
+        EXPECT_TRUE(writer != NULL);
+
+        return writer && writer->buildThumbnailScene(top, scene, warnings);
     }
 
     void expectLayerFilesWritten()
@@ -454,7 +520,7 @@ TEST_F(USDComponentThumbnailTest, ABadThumbnailFileWarnsAndWritesEveryLayer)
 
 TEST_F(USDComponentThumbnailTest, AutomaticIsNotAvailableYet)
 {
-    NodePtr output = chairOutput();
+    NodePtr output = chairOutput(kChairWithBounds);
     ASSERT_TRUE(bool(output));
     setMode(output, USDComponentOutput::eThumbnailModeAutomatic);
 
@@ -464,6 +530,159 @@ TEST_F(USDComponentThumbnailTest, AutomaticIsNotAvailableYet)
     EXPECT_EQ((int)eMessageTypeWarning, type);
     EXPECT_TRUE(text.contains(QString::fromUtf8("not available yet"))) << text.toStdString();
     expectLayerFilesWritten();
+}
+
+TEST_F(USDComponentThumbnailTest, AutomaticKnobsAreLabelledAndEnabledInAutomaticOnly)
+{
+    NodePtr output = chairOutput();
+    ASSERT_TRUE(bool(output));
+    const std::pair<const char*, const char*> knobs[] = {
+        { kUSDComponentOutputParamThumbnailYaw, "Thumbnail Yaw" },
+        { kUSDComponentOutputParamThumbnailPitch, "Thumbnail Pitch" },
+        { kUSDComponentOutputParamThumbnailPadding, "Thumbnail Padding" },
+        { kUSDComponentOutputParamThumbnailResolution, "Thumbnail Resolution" },
+        { kUSDComponentOutputParamThumbnailCamera, "Thumbnail Camera" },
+        { kUSDComponentOutputParamThumbnailDefaultLights, "Thumbnail Default Lights" },
+        { kUSDComponentOutputParamThumbnailBackground, "Thumbnail Background" },
+    };
+    setMode(output, USDComponentOutput::eThumbnailModeInput);
+    for (const std::pair<const char*, const char*>& entry : knobs) {
+        KnobIPtr knob = output->getKnobByName(entry.first);
+        ASSERT_TRUE(bool(knob)) << entry.first;
+        EXPECT_EQ(std::string(entry.second), knob->getLabel());
+        EXPECT_FALSE(knob->isEnabled(0)) << entry.first;
+    }
+    setMode(output, USDComponentOutput::eThumbnailModeAutomatic);
+    for (const std::pair<const char*, const char*>& entry : knobs) {
+        EXPECT_TRUE(output->getKnobByName(entry.first)->isEnabled(0)) << entry.first;
+    }
+    KnobInt* resolution = getKnob<KnobInt>(output, kUSDComponentOutputParamThumbnailResolution);
+    ASSERT_TRUE(resolution != NULL);
+    EXPECT_EQ(512, resolution->getValue(0));
+    EXPECT_EQ(512, resolution->getValue(1));
+
+    KnobIPtr color = output->getKnobByName(kUSDComponentOutputParamThumbnailBackgroundColor);
+    ASSERT_TRUE(bool(color));
+    EXPECT_EQ(std::string("Thumbnail Background Color"), color->getLabel());
+    EXPECT_FALSE(color->isEnabled(0));
+    KnobChoice* background = getKnob<KnobChoice>(output, kUSDComponentOutputParamThumbnailBackground);
+    ASSERT_TRUE(background != NULL);
+    background->setValue((int)USDComponentOutput::eThumbnailBackgroundColour);
+    EXPECT_TRUE(color->isEnabled(0));
+}
+
+TEST_F(USDComponentThumbnailTest, AutomaticSceneHoldsTheComponentUnderItsDefaultPrimWithTheDefaultLights)
+{
+    NodePtr output = chairOutput(kChairWithBounds);
+    ASSERT_TRUE(bool(output));
+    setMode(output, USDComponentOutput::eThumbnailModeAutomatic);
+    ASSERT_EQ(eStatusOK, write(output));
+
+    ComponentThumbnail::Scene scene;
+    QStringList warnings;
+    ASSERT_TRUE(buildScene(output, &scene, &warnings, topPath())) << warnings.join(QLatin1Char('\n')).toStdString();
+    ASSERT_TRUE(bool(scene.stage));
+    const PXR_NS::UsdPrim root = scene.stage->GetDefaultPrim();
+    ASSERT_TRUE(root.IsValid());
+    EXPECT_EQ(std::string("/chair"), root.GetPath().GetString());
+    EXPECT_EQ(root.GetPath(), scene.rootPath);
+    PXR_NS::TfToken kind;
+    EXPECT_TRUE(PXR_NS::UsdModelAPI(root).GetKind(&kind));
+    EXPECT_EQ(PXR_NS::KindTokens->component, kind);
+    bool hasMesh = false;
+    for (const PXR_NS::UsdPrim& prim : PXR_NS::UsdPrimRange(root)) {
+        hasMesh = hasMesh || bool(PXR_NS::UsdGeomMesh(prim));
+    }
+    EXPECT_TRUE(hasMesh);
+    EXPECT_FALSE(scene.bounds.IsEmpty());
+    EXPECT_GT(scene.bounds.GetSize().GetLength(), 0.);
+    EXPECT_TRUE(scene.camera.IsEmpty());
+
+    const PXR_NS::SdfPath rig(ComponentThumbnail::kRigPath);
+    EXPECT_TRUE(bool(PXR_NS::UsdLuxDomeLight(scene.stage->GetPrimAtPath(rig.AppendChild(PXR_NS::TfToken(ComponentThumbnail::kRigFillName))))));
+    EXPECT_TRUE(bool(PXR_NS::UsdLuxDistantLight(scene.stage->GetPrimAtPath(rig.AppendChild(PXR_NS::TfToken(ComponentThumbnail::kRigKeyName))))));
+}
+
+TEST_F(USDComponentThumbnailTest, DefaultLightsOffLeavesTheRigOut)
+{
+    NodePtr output = chairOutput(kChairWithBounds);
+    ASSERT_TRUE(bool(output));
+    setMode(output, USDComponentOutput::eThumbnailModeAutomatic);
+    KnobBool* lights = getKnob<KnobBool>(output, kUSDComponentOutputParamThumbnailDefaultLights);
+    ASSERT_TRUE(lights != NULL);
+    lights->setValue(false);
+    ASSERT_EQ(eStatusOK, write(output));
+
+    ComponentThumbnail::Scene scene;
+    QStringList warnings;
+    ASSERT_TRUE(buildScene(output, &scene, &warnings, topPath())) << warnings.join(QLatin1Char('\n')).toStdString();
+    ASSERT_TRUE(bool(scene.stage));
+    EXPECT_TRUE(scene.stage->GetPrimAtPath(PXR_NS::SdfPath("/chair")).IsValid());
+    EXPECT_FALSE(scene.stage->GetPrimAtPath(PXR_NS::SdfPath(ComponentThumbnail::kRigPath)).IsValid());
+}
+
+TEST_F(USDComponentThumbnailTest, ThumbnailSceneBringsItsLightAndCameraAndKeepsTheComponentsMetadata)
+{
+    NodePtr output = chairOutput(kChairWithBounds);
+    NodePtr reader = studio();
+    ASSERT_TRUE(output && reader);
+    ASSERT_TRUE(output->connectInput(reader, kUSDComponentOutputInputThumbnailScene));
+    setMode(output, USDComponentOutput::eThumbnailModeAutomatic);
+    ASSERT_EQ(eStatusOK, write(output));
+
+    ComponentThumbnail::Scene scene;
+    QStringList warnings;
+    ASSERT_TRUE(buildScene(output, &scene, &warnings, topPath())) << warnings.join(QLatin1Char('\n')).toStdString();
+    ASSERT_TRUE(bool(scene.stage));
+    EXPECT_EQ(PXR_NS::TfToken("SphereLight"), scene.stage->GetPrimAtPath(PXR_NS::SdfPath("/lamp")).GetTypeName());
+    EXPECT_TRUE(bool(PXR_NS::UsdGeomCamera(scene.stage->GetPrimAtPath(PXR_NS::SdfPath("/thumbCam")))));
+    EXPECT_TRUE(scene.stage->GetPrimAtPath(PXR_NS::SdfPath(ComponentThumbnail::kRigPath)).IsValid());
+    EXPECT_EQ(std::string("/chair"), scene.stage->GetDefaultPrim().GetPath().GetString());
+    const PXR_NS::UsdStageRefPtr top = PXR_NS::UsdStage::Open(topPath().toStdString(), PXR_NS::UsdStage::LoadNone);
+    ASSERT_TRUE(bool(top));
+    EXPECT_EQ(PXR_NS::UsdGeomGetStageUpAxis(top), PXR_NS::UsdGeomGetStageUpAxis(scene.stage));
+
+    setString(output, kUSDComponentOutputParamThumbnailCamera, "/thumbCam");
+    warnings.clear();
+    ASSERT_TRUE(buildScene(output, &scene, &warnings, topPath())) << warnings.join(QLatin1Char('\n')).toStdString();
+    EXPECT_EQ(std::string("/thumbCam"), scene.camera.GetString());
+}
+
+TEST_F(USDComponentThumbnailTest, AnEmptyAssetHasNothingToFrame)
+{
+    NodePtr output = chairOutput();
+    ASSERT_TRUE(bool(output));
+    setMode(output, USDComponentOutput::eThumbnailModeAutomatic);
+
+    ASSERT_EQ(eStatusOK, write(output));
+    int type = 0;
+    const QString text = message(output, &type);
+    EXPECT_EQ((int)eMessageTypeWarning, type);
+    EXPECT_TRUE(text.contains(QString::fromUtf8("nothing to frame"))) << text.toStdString();
+    EXPECT_FALSE(text.contains(QString::fromUtf8("not available yet"))) << text.toStdString();
+    EXPECT_FALSE(QFileInfo::exists(thumbnailPath()));
+    expectLayerFilesWritten();
+}
+
+TEST_F(USDComponentThumbnailTest, ABadThumbnailCameraWarns)
+{
+    NodePtr output = chairOutput(kChairWithBounds);
+    ASSERT_TRUE(bool(output));
+    setMode(output, USDComponentOutput::eThumbnailModeAutomatic);
+    setString(output, kUSDComponentOutputParamThumbnailCamera, "/nowhere/cam");
+
+    ASSERT_EQ(eStatusOK, write(output));
+    int type = 0;
+    const QString text = message(output, &type);
+    EXPECT_EQ((int)eMessageTypeWarning, type);
+    EXPECT_TRUE(text.contains(QString::fromUtf8("/nowhere/cam"))) << text.toStdString();
+    EXPECT_FALSE(QFileInfo::exists(thumbnailPath()));
+    expectLayerFilesWritten();
+
+    ComponentThumbnail::Scene scene;
+    QStringList warnings;
+    EXPECT_FALSE(buildScene(output, &scene, &warnings, topPath()));
+    EXPECT_TRUE(scene.camera.IsEmpty());
 }
 
 namespace {

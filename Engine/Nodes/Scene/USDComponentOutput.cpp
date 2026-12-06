@@ -52,6 +52,7 @@
 #include "Engine/NodeColorSampler.h"
 #include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Scene/ComponentThumbnail.h"
+#include "Engine/Nodes/Scene/ComponentThumbnailScene.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneComponent.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
@@ -665,8 +666,10 @@ USDComponentOutput::initializeKnobs()
                                           "definition. With nothing connected no thumbnail is written.")
                                            .toStdString()));
         options.push_back(ChoiceOption("automatic", tr("Automatic").toStdString(),
-                                       tr("A render of the written component. Not available yet: no thumbnail is "
-                                          "written.")
+                                       tr("A render of the written component at Thumbnail Frame, through a camera "
+                                          "fitted to its bounds or Thumbnail Camera, lit by the default lights and "
+                                          "whatever the Thumbnail Scene input adds. Not available yet: no thumbnail "
+                                          "is written.")
                                            .toStdString()));
         thumbnailMode->populateChoices(options);
     }
@@ -684,13 +687,113 @@ USDComponentOutput::initializeKnobs()
 
     KnobIntPtr thumbnailFrame = createKnob<KnobInt>(tr("Thumbnail Frame"));
     thumbnailFrame->setName(kUSDComponentOutputParamThumbnailFrame);
-    thumbnailFrame->setHintToolTip(tr("The frame of the Thumbnail input the thumbnail shows. It starts at the project's first "
-                                      "frame."));
+    thumbnailFrame->setHintToolTip(tr("The frame of the Thumbnail input, or of the component in Automatic mode, the thumbnail "
+                                      "shows. It starts at the project's first frame."));
     thumbnailFrame->setDefaultValue(0);
     thumbnailFrame->setAnimationEnabled(false);
     thumbnailFrame->disableSlider();
     thumbnailPage->addKnob(thumbnailFrame);
     _thumbnailFrame = thumbnailFrame;
+
+    KnobDoublePtr thumbnailYaw = createKnob<KnobDouble>(tr("Thumbnail Yaw"));
+    thumbnailYaw->setName(kUSDComponentOutputParamThumbnailYaw);
+    thumbnailYaw->setHintToolTip(tr("In Automatic mode, the angle in degrees the fitted camera turns about the up axis: at 0 "
+                                    "it looks along the scene's default view direction, -Z for a Y-up scene, +Y for a Z-up "
+                                    "one."));
+    thumbnailYaw->setDefaultValue(35.);
+    thumbnailYaw->setDisplayMinimum(-180.);
+    thumbnailYaw->setDisplayMaximum(180.);
+    thumbnailYaw->setAnimationEnabled(false);
+    thumbnailPage->addKnob(thumbnailYaw);
+    _thumbnailYaw = thumbnailYaw;
+
+    KnobDoublePtr thumbnailPitch = createKnob<KnobDouble>(tr("Thumbnail Pitch"));
+    thumbnailPitch->setName(kUSDComponentOutputParamThumbnailPitch);
+    thumbnailPitch->setHintToolTip(tr("In Automatic mode, the angle in degrees the fitted camera looks down on the component "
+                                      "from above the horizon; negative looks up from below."));
+    thumbnailPitch->setDefaultValue(20.);
+    thumbnailPitch->setMinimum(-89.9);
+    thumbnailPitch->setMaximum(89.9);
+    thumbnailPitch->setDisplayMinimum(-89.9);
+    thumbnailPitch->setDisplayMaximum(89.9);
+    thumbnailPitch->setAnimationEnabled(false);
+    thumbnailPage->addKnob(thumbnailPitch);
+    _thumbnailPitch = thumbnailPitch;
+
+    KnobDoublePtr thumbnailPadding = createKnob<KnobDouble>(tr("Thumbnail Padding"));
+    thumbnailPadding->setName(kUSDComponentOutputParamThumbnailPadding);
+    thumbnailPadding->setHintToolTip(tr("In Automatic mode, the fraction of the image's half-width and half-height the fitted "
+                                        "camera leaves empty around the component's bounds."));
+    thumbnailPadding->setDefaultValue(0.1);
+    thumbnailPadding->setMinimum(0.);
+    thumbnailPadding->setMaximum(0.95);
+    thumbnailPadding->setDisplayMinimum(0.);
+    thumbnailPadding->setDisplayMaximum(0.5);
+    thumbnailPadding->setAnimationEnabled(false);
+    thumbnailPage->addKnob(thumbnailPadding);
+    _thumbnailPadding = thumbnailPadding;
+
+    KnobIntPtr thumbnailResolution = createKnob<KnobInt>(tr("Thumbnail Resolution"), 2);
+    thumbnailResolution->setName(kUSDComponentOutputParamThumbnailResolution);
+    thumbnailResolution->setHintToolTip(tr("In Automatic mode, the width and height in pixels of the rendered thumbnail."));
+    thumbnailResolution->setDefaultValue(512, 0);
+    thumbnailResolution->setDefaultValue(512, 1);
+    thumbnailResolution->setMinimum(1, 0);
+    thumbnailResolution->setMinimum(1, 1);
+    thumbnailResolution->setDisplayMinimum(1, 0);
+    thumbnailResolution->setDisplayMinimum(1, 1);
+    thumbnailResolution->setDisplayMaximum(2048, 0);
+    thumbnailResolution->setDisplayMaximum(2048, 1);
+    thumbnailResolution->setAnimationEnabled(false);
+    thumbnailPage->addKnob(thumbnailResolution);
+    _thumbnailResolution = thumbnailResolution;
+
+    KnobStringPtr thumbnailCamera = createKnob<KnobString>(tr("Thumbnail Camera"));
+    thumbnailCamera->setName(kUSDComponentOutputParamThumbnailCamera);
+    thumbnailCamera->setHintToolTip(tr("In Automatic mode, the path of a camera to render through, such as one the "
+                                       "Thumbnail Scene input brings, its aperture grown to Thumbnail Resolution's aspect. Empty, a camera is "
+                                       "fitted to the component's bounds by Thumbnail Yaw, Thumbnail Pitch and Thumbnail "
+                                       "Padding."));
+    thumbnailCamera->setAnimationEnabled(false);
+    thumbnailPage->addKnob(thumbnailCamera);
+    _thumbnailCamera = thumbnailCamera;
+
+    KnobBoolPtr thumbnailDefaultLights = createKnob<KnobBool>(tr("Thumbnail Default Lights"));
+    thumbnailDefaultLights->setName(kUSDComponentOutputParamThumbnailDefaultLights);
+    thumbnailDefaultLights->setHintToolTip(tr("In Automatic mode, adds a dome light as fill and a distant light as key, from "
+                                              "above and to the left of the camera, to whatever lights the Thumbnail Scene "
+                                              "input brings."));
+    thumbnailDefaultLights->setDefaultValue(true);
+    thumbnailDefaultLights->setAnimationEnabled(false);
+    thumbnailPage->addKnob(thumbnailDefaultLights);
+    _thumbnailDefaultLights = thumbnailDefaultLights;
+
+    KnobChoicePtr thumbnailBackground = createKnob<KnobChoice>(tr("Thumbnail Background"));
+    thumbnailBackground->setName(kUSDComponentOutputParamThumbnailBackground);
+    thumbnailBackground->setHintToolTip(tr("In Automatic mode, what the thumbnail shows where nothing is rendered."));
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("transparent", tr("Transparent").toStdString(),
+                                       tr("The thumbnail is transparent there.").toStdString()));
+        options.push_back(ChoiceOption("colour", tr("Colour").toStdString(),
+                                       tr("The render is laid over Thumbnail Background Color, opaque.").toStdString()));
+        thumbnailBackground->populateChoices(options);
+    }
+    thumbnailBackground->setDefaultValue(eThumbnailBackgroundTransparent);
+    thumbnailBackground->setAnimationEnabled(false);
+    thumbnailPage->addKnob(thumbnailBackground);
+    _thumbnailBackground = thumbnailBackground;
+
+    KnobColorPtr thumbnailBackgroundColor = createKnob<KnobColor>(tr("Thumbnail Background Color"), 3);
+    thumbnailBackgroundColor->setName(kUSDComponentOutputParamThumbnailBackgroundColor);
+    thumbnailBackgroundColor->setHintToolTip(tr("The colour the render is laid over when Thumbnail Background is Colour, in "
+                                                "the project's working space."));
+    for (int i = 0; i < 3; ++i) {
+        thumbnailBackgroundColor->setDefaultValue(0.18, i);
+    }
+    thumbnailBackgroundColor->setAnimationEnabled(false);
+    thumbnailPage->addKnob(thumbnailBackgroundColor);
+    _thumbnailBackgroundColor = thumbnailBackgroundColor;
 
     refreshKnobsEnabled();
 } // USDComponentOutput::initializeKnobs
@@ -726,7 +829,18 @@ USDComponentOutput::refreshKnobsEnabled()
         thumbnailFile->setAllDimensionsEnabled(mode == eThumbnailModeFile);
     }
     if (KnobIntPtr thumbnailFrame = _thumbnailFrame.lock()) {
-        thumbnailFrame->setAllDimensionsEnabled(mode == eThumbnailModeInput);
+        thumbnailFrame->setAllDimensionsEnabled((mode == eThumbnailModeInput) || (mode == eThumbnailModeAutomatic));
+    }
+    const bool automatic = mode == eThumbnailModeAutomatic;
+    const KnobIPtr automaticKnobs[] = { _thumbnailYaw.lock(), _thumbnailPitch.lock(), _thumbnailPadding.lock(), _thumbnailResolution.lock(), _thumbnailCamera.lock(), _thumbnailDefaultLights.lock(), _thumbnailBackground.lock() };
+    for (const KnobIPtr& knob : automaticKnobs) {
+        if (knob) {
+            knob->setAllDimensionsEnabled(automatic);
+        }
+    }
+    KnobChoicePtr background = _thumbnailBackground.lock();
+    if (KnobColorPtr backgroundColor = _thumbnailBackgroundColor.lock()) {
+        backgroundColor->setAllDimensionsEnabled(automatic && background && (background->getValue() == eThumbnailBackgroundColour));
     }
 }
 
@@ -762,7 +876,7 @@ USDComponentOutput::knobChanged(KnobI* k,
 
         return true;
     }
-    const KnobIPtr toggles[] = { _setDefaultVariants.lock(), _variantLayers.lock(), _thumbnailMode.lock() };
+    const KnobIPtr toggles[] = { _setDefaultVariants.lock(), _variantLayers.lock(), _thumbnailMode.lock(), _thumbnailBackground.lock() };
     for (const KnobIPtr& toggle : toggles) {
         if (toggle && (k == toggle.get())) {
             refreshKnobsEnabled();
@@ -927,6 +1041,10 @@ USDComponentOutput::getSceneInputContext(int inputNb,
                                          double /*time*/,
                                          ViewIdx /*view*/) const
 {
+    // Only a write reads the Thumbnail Scene, in a context of its own: the output holds none of it.
+    if (inputNb == kUSDComponentOutputInputThumbnailScene) {
+        return SceneEvaluationContext(ctx.id, std::make_shared<const SceneLoadSet>(SceneLoadSet::none()));
+    }
     if (inputNb != kUSDComponentOutputInputScene) {
         return ctx;
     }
@@ -946,6 +1064,11 @@ USDComponentOutput::mapSceneInputReach(int inputNb,
                                        const std::vector<std::string>& in,
                                        std::vector<std::string>* out) const
 {
+    if (inputNb == kUSDComponentOutputInputThumbnailScene) {
+        out->clear();
+
+        return;
+    }
     if (inputNb != kUSDComponentOutputInputScene) {
         *out = in;
 
@@ -1228,9 +1351,6 @@ USDComponentOutput::writeFrameRange(int firstFrame,
     KnobChoicePtr thumbnailModeKnob = _thumbnailMode.lock();
     const bool writesThumbnail = thumbnailModeKnob && (thumbnailModeKnob->getValue() != eThumbnailModeNone);
     const QString thumbnailPath = QDir::cleanPath(QDir(dir).absoluteFilePath(QString::fromUtf8(ComponentThumbnail::kFileName)));
-    if (writesThumbnail && !writeThumbnail(thumbnailPath, &warnings)) {
-        return eStatusFailed;
-    }
 
     std::set<QString> written;
     written.insert(UsdExportLayout::comparisonPath(topPath));
@@ -1277,6 +1397,10 @@ USDComponentOutput::writeFrameRange(int firstFrame,
     if (!open.empty() && !SceneOps::reloadFileLayers(open, &reloadError)) {
         return fail(tr("The component was written, but the files open in this session could not be read again: %1").arg(QString::fromStdString(reloadError)));
     }
+    // After the reload: an automatic thumbnail composes the files just written.
+    if (writesThumbnail && !writeThumbnail(topPath, thumbnailPath, &warnings)) {
+        return eStatusFailed;
+    }
 
     clearPersistentMessage(false);
     if (!warnings.isEmpty()) {
@@ -1287,7 +1411,8 @@ USDComponentOutput::writeFrameRange(int firstFrame,
 } // USDComponentOutput::writeFrameRange
 
 bool
-USDComponentOutput::writeThumbnail(const QString& path,
+USDComponentOutput::writeThumbnail(const QString& topPath,
+                                   const QString& path,
                                    QStringList* warnings)
 {
     KnobChoicePtr modeKnob = _thumbnailMode.lock();
@@ -1316,10 +1441,22 @@ USDComponentOutput::writeThumbnail(const QString& path,
     }
     case eThumbnailModeInput:
         break;
-    case eThumbnailModeAutomatic:
-        warn(tr("Thumbnail Mode is Automatic, which is not available yet."));
+    case eThumbnailModeAutomatic: {
+        ComponentThumbnail::Scene scene;
+        QStringList reasons;
+        const bool built = buildThumbnailScene(topPath, &scene, &reasons);
+        if (aborted()) {
+            return false;
+        }
+        for (const QString& reason : reasons) {
+            warn(reason);
+        }
+        if (built) {
+            warn(tr("Thumbnail Mode is Automatic, which is not available yet."));
+        }
 
-        return !aborted();
+        return true;
+    }
     default:
         return !aborted();
     }
@@ -1399,6 +1536,54 @@ USDComponentOutput::writeThumbnail(const QString& path,
 
     return !aborted();
 } // USDComponentOutput::writeThumbnail
+
+bool
+USDComponentOutput::buildThumbnailScene(const QString& topPath,
+                                        ComponentThumbnail::Scene* scene,
+                                        QStringList* warnings)
+{
+    KnobIntPtr frameKnob = _thumbnailFrame.lock();
+    KnobDoublePtr yawKnob = _thumbnailYaw.lock();
+    KnobDoublePtr pitchKnob = _thumbnailPitch.lock();
+    KnobDoublePtr paddingKnob = _thumbnailPadding.lock();
+    KnobIntPtr resolutionKnob = _thumbnailResolution.lock();
+    KnobStringPtr cameraKnob = _thumbnailCamera.lock();
+    KnobBoolPtr lightsKnob = _thumbnailDefaultLights.lock();
+    AppInstancePtr app = getApp();
+    const ProjectPtr project = app ? app->getProject() : ProjectPtr();
+    if (!frameKnob || !yawKnob || !pitchKnob || !paddingKnob || !resolutionKnob || !cameraKnob || !lightsKnob || !project) {
+        *warnings += tr("the node is being destroyed.");
+
+        return false;
+    }
+
+    ComponentThumbnail::SceneSettings settings;
+    settings.topPath = topPath;
+    settings.frame = frameKnob->getValue();
+    settings.framesPerSecond = project->getProjectFrameRate();
+    settings.yawDeg = yawKnob->getValue();
+    settings.pitchDeg = pitchKnob->getValue();
+    settings.padding = paddingKnob->getValue();
+    settings.width = resolutionKnob->getValue(0);
+    settings.height = resolutionKnob->getValue(1);
+    settings.camera = cameraKnob->getValue();
+    settings.defaultLights = lightsKnob->getValue();
+
+    if (const EffectInstancePtr input = getInput(kUSDComponentOutputInputThumbnailScene)) {
+        std::string error;
+        const RenderRoIRetCode code = input->evaluateScene(EvaluateSceneArgs(settings.frame, ViewIdx(0)), &settings.extraScene, &error);
+        if (aborted() || (code == eRenderRoIRetCodeAborted)) {
+            return false;
+        }
+        if (code != eRenderRoIRetCodeOk) {
+            *warnings += tr("the Thumbnail Scene input could not be evaluated%1").arg(error.empty() ? QString::fromUtf8(".") : QString::fromUtf8(": ") + QString::fromStdString(error));
+
+            return false;
+        }
+    }
+
+    return ComponentThumbnail::buildScene(settings, scene, warnings);
+}
 
 StatusEnum
 USDComponentOutput::renderScene(const SceneRenderActionArgs& args,

@@ -60,6 +60,9 @@ set(_natron_long_suite_timeouts
     # takes minutes. The stall dump fires 75 s before the timeout and stops the process while it
     # attaches, which also trips the cases' wall-clock guards.
     WarpChainAbortLatencyTest 900
+    # The default 300 s for the other cases, plus the MoonRay stall case's own watchdog limit of
+    # about 1100 s, the sum of its staged waits, so that a slow wait fails that case, not the suite.
+    ProgressiveRenderTest 1500
 )
 
 set(_natron_long_suites "")

@@ -29,8 +29,10 @@
 #include "Global/Macros.h"
 
 #include <list>
+#include <map>
 #include <memory>
 #include <unordered_set>
+#include <vector>
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
@@ -148,10 +150,47 @@ public:
     bool containsNodeContext() const;
 
     /**
-     * @brief Recreates the rows of the node's curve-context items (one per drawable, each with
-     * a Shape row for a Bezier and rows for the item's animatable knobs). No-op without a context.
+     * @brief Brings the rows of the node's curve-context items (one per drawable, each with a
+     * Shape row for a Bezier and rows for the item's animatable knobs that have keys) in line with the context:
+     * rows of gone items are deleted, new items get rows and surviving rows are moved into
+     * render order, keeping their expansion, visibility and selection. Appends the item rows it
+     * created or moved to addedOrMoved when given. Returns whether any rows were deleted.
+     * No-op without a context.
      **/
-    void rebuildItemRows();
+    bool syncItemRows(std::vector<QTreeWidgetItem*>* addedOrMoved = nullptr);
+
+    /**
+     * @brief Gives the row of the item inserted at indexInLayer of its layer its place, when the
+     * context has only its base layer and that item is the only one without a row. Returns
+     * whether it did; when it did not, syncItemRows() must bring the rows in line instead.
+     **/
+    bool insertItemRow(int indexInLayer, std::vector<QTreeWidgetItem*>* added);
+
+    void setItemRowLabel(const RotoItemPtr& item);
+
+    // An item knob has rows only while it has keys, placed in the item's knob order.
+    bool ownsItemKnob(const KnobI* knob) const;
+    // Creates the knob's rows if it has keys and none yet. Returns its item's row when it did.
+    QTreeWidgetItem* addItemKnobRows(const KnobIPtr& knob);
+    // Deletes the knob's rows if it has no keys. Returns its item's row when it did.
+    QTreeWidgetItem* removeUnkeyedItemKnobRows(const KnobIPtr& knob);
+
+    void setItemRowShown(QTreeWidgetItem* itemRow, bool shown);
+    bool hasShownItemRows() const;
+
+    // The rows of the node's own knobs and their drivers, without the curve-context item rows
+    const std::vector<DSKnobPtr>& getNodeKnobRows() const;
+
+    /**
+     * @brief Key times, with how many shown rows have a key there, of the rows under one item
+     * row, and of the rows under all of them. Recounted on read for the item rows marked stale.
+     **/
+    const std::map<double, int>& getItemRowKeyTimes(QTreeWidgetItem* itemRow);
+    const std::map<double, int>& getItemKeyTimes();
+
+    // Marks stale the key times of the item row holding row, if any
+    void markKeyTimesStale(QTreeWidgetItem* row);
+    void markAllKeyTimesStale();
 
 private:
     std::unique_ptr<DSNodePrivate> _imp;
@@ -425,7 +464,6 @@ public:
     DSNodePtr findDSNode(Node *node) const;
     DSNodePtr findDSNode(const KnobIPtr &knob) const;
     DSKnobPtr findDSKnob(const KnobGui* knobGui) const;
-    DSKnobPtr findDSKnob(const KnobIPtr& knob, int dimension) const;
     DSKnobPtr findShapeDSKnob(const Bezier* bezier) const;
 
     bool isPartOfGroup(DSNode *dsNode) const;
@@ -474,6 +512,13 @@ public:
     void registerPaintedFrameRow(const KnobIPtr& frameKnob, const DSKnobPtr& row);
     void unregisterPaintedFrameRows(const std::unordered_set<const DSKnob*>& rows);
 
+    // Index a Roto item's shape or knob row for findShapeDSKnob and findDSNode
+    void registerItemRow(const DSKnobPtr& row);
+    void unregisterItemRow(const DSKnobPtr& row);
+
+    // Index the top row of a node's own knob for findDSKnob and findDSNode
+    void registerNodeKnobRow(const DSKnobPtr& row);
+
     // Other
     SequenceTime getCurrentFrame() const;
 
@@ -486,8 +531,8 @@ Q_SIGNALS:
     void nodeRemoved(DSNode *dsNode);
     void keyframeSetOrRemoved(DSKnob *dsKnob);
 
-    // The node's curve-context item rows were recreated; the old DSKnobs are gone
-    void itemRowsRebuilt(DSNode* dsNode);
+    // The node's curve-context item rows were synced; the DSKnobs of removed items are gone
+    void itemRowsRebuilt(DSNode* dsNode, const std::vector<QTreeWidgetItem*>& addedOrMoved);
 
 private: /* functions */
     DSNodePtr createDSNode(const NodeGuiPtr &nodeGui, DopeSheetItemType itemType);
@@ -498,6 +543,8 @@ private Q_SLOTS:
     void onDriverChanged();
     void onNodeNameEditDialogFinished();
     void onCurveContextItemsChanged();
+    void onCurveContextItemInserted(int indexInLayer, int reason);
+    void onCurveContextItemLabelChanged(const RotoItemPtr& item);
     void onShapeKeyframesChanged();
     void onPaintedFrameChanged();
     void onItemKnobKeyframesChanged();

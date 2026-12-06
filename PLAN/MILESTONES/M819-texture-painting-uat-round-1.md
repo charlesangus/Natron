@@ -55,6 +55,8 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
 
 - 2026-12-06 — P2.T4 and P2.T5 (973177683c). One `PaintMemory` budget now covers TexelPages, live versions and Direct journals. The planned formula (RAM/2 minus the Natron cache) is 0 at the default 50% cache, so the budget is max(RAM/16, 64 pages, (RAM − cache RAM limit)/2), which is RAM/4 at defaults and re-read on every check. Eviction is coldest first on one clock: pages spill to file, versions drop, and journals lose their oldest entries (undo then replays). Pinned, last-prepared and newest versions and the newest page are never dropped. Buffer model: the open, unfrozen session is left out of the tile key and laid sessions until close, then baked once. While a Buffer session is open, output renders (Write, 2D viewer) don't show it; only the 3D overlay does.
 
+- 2026-12-06 — Gate run 47692976105 (973177683c): full ctest green except `PaintOnlyLiveTextureIsServedPremultipliedWhereTheConsumerReadsNoOpacity`, a test bug: its helper looked up the UDIM set URI, which the store never holds (buffers live under per-tile URIs). 7ea0d01e2a counts per tile; run 47700574530 passes USDTexturePaintTest. GUI groups were green on 973177683c. Next: GPU-VM bench for the timing gate.
+
 ## Phase 819.1: Measure
 
 - [x] M819.P1.T1 — Expose paint performance counters on the viewport and the store

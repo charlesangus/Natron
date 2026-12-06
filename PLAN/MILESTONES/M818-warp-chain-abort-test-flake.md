@@ -1,0 +1,29 @@
+# M818 - Warp Chain Abort Test Flake
+
+`WarpChainAbortLatencyTest.RotoFeatherStopsWithinAnAbortCheckOfTheAbort` (`Tests/Native/WarpChainAbortLatency_Test.cpp` ~592, added by M765 - Warp Chain Abort Latency) fails, then times out the whole test binary at 300 s, in PR CI's debug Test job. It does so on main itself (runs 47584335675, 47585721328) and on unrelated PRs (47584380239 on milestone/m764, 47589802307 on M508 - Incremental Roto Dope Sheet Rows), and it blocks their merges. This milestone finds why the Roto feather raster does not stop within one abort check in the debug build, fixes the cause (the product's abort polling, or the test's bound or how it aborts), and proves the fix with a repeat run on the debug preset. Origin: user, 2026-12-05.
+
+## Scope
+
+**In:**
+- The failing test and the Roto feather raster's abort polling (`Engine/RotoFeatherRaster.cpp`, `Engine/RotoDrawableItem.cpp`, as M765 changed them).
+- Why the failed test then hangs the binary until ctest's 300 s timeout.
+
+**Out:**
+- The other WarpChainAbortLatency cases, unless they share the cause.
+- Making the Roto render faster.
+
+**Edge cases:**
+- The debug build is unoptimised and defines NDEBUG. A bound written in rows or chunks holds there; a bound in milliseconds may not.
+- CI runners are loaded and shared: the bound must hold under contention.
+
+## Phase 818.1: Fix
+
+- [ ] M818.P1.T1 — Find the cause and fix it
+  - files: `Tests/Native/WarpChainAbortLatency_Test.cpp`, `Engine/RotoFeatherRaster.cpp`, `Engine/RotoDrawableItem.cpp`, and whatever the cause points at
+  - approach: read the test and the failing CI log (job 145896120624 of run 47589802307, `gh api repos/charlesangus/Natron/actions/jobs/145896120624/logs`). Decide whether the feather loop misses an abort check on some path, or the test's bound or abort timing assumes release speed. If the product misses a check, add it, per row or chunk and never per pixel. If the test is wrong, express the bound in abort checks, not wall time. Also fix whatever turns the failure into a 300 s hang: a failed assertion must end the test promptly. Record the cause in Decisions.
+  - verify: `--repeat-test WarpChainAbortLatency:20` on the debug preset ends with zero FAILED lines (count FAILED, not PASSED), and the release tests stay green.
+  - size: M
+
+**Verification gate:** a debug-preset repeat of WarpChainAbortLatency ×20 with zero FAILED lines; a full release ctest that stays green.
+
+## Decisions

@@ -155,6 +155,8 @@ struct LookSource {
     PXR_NS::SdfLayerRefPtr layer;
     // The file, when the look is one; Sublayer mode sublayers it as it is.
     PXR_NS::SdfLayerRefPtr file;
+    // The Look input below its breaks, when the look is not a file; Reference mode refers to it.
+    ScenePayload scene;
     PXR_NS::SdfPath defaultPrim;
     U64 key = 0;
 };
@@ -224,7 +226,8 @@ USDApplyLook::initializeKnobs()
                                            .toStdString()));
         options.push_back(ChoiceOption("reference", tr("Reference").toStdString(),
                                        tr("A reference to the look on every matched prim, weaker than the prim's own "
-                                          "opinions. Not available yet.")
+                                          "opinions. Works on instanceable prims. The look's materials must sit under the "
+                                          "source root.")
                                            .toStdString()));
         mode->populateChoices(options);
     }
@@ -414,12 +417,6 @@ USDApplyLook::renderScene(const SceneRenderActionArgs& args,
         return eStatusFailed;
     }
     const ModeEnum mode = getMode();
-    if (mode == eModeReference) {
-        *errorMessage = tr("Reference mode is not available yet.").toStdString();
-        setPersistentMessage(eMessageTypeError, *errorMessage);
-
-        return eStatusFailed;
-    }
     if (SceneOps::getLayers(upstream).empty()) {
         *errorMessage = tr("Connect a scene to apply the look to.").toStdString();
         setPersistentMessage(eMessageTypeError, *errorMessage);
@@ -438,6 +435,7 @@ USDApplyLook::renderScene(const SceneRenderActionArgs& args,
 
             return eStatusFailed;
         }
+        look.scene = lookScene;
         ContentHasher h;
         h.appendString("input");
         h.appendU64(lookScene.getStackHash());
@@ -540,7 +538,8 @@ USDApplyLook::renderScene(const SceneRenderActionArgs& args,
     PXR_NS::SdfPath sourceRoot;
     PXR_NS::SdfPathVector targets;
     SceneLayerMemo::AuthorFunc author;
-    if (mode == eModeLayer) {
+    std::vector<PXR_NS::SdfPath> outside;
+    if (mode != eModeSublayer) {
         if (sourceRootKnob->getValue().empty()) {
             if (look.defaultPrim.IsEmpty()) {
                 *errorMessage = tr("The look has no default prim: set Source Root to the prim of the look to apply.").toStdString();
@@ -556,6 +555,21 @@ USDApplyLook::renderScene(const SceneRenderActionArgs& args,
         }
         if (!look.layer->GetPrimAtPath(sourceRoot)) {
             *errorMessage = tr("The look holds nothing at %1.").arg(QString::fromStdString(sourceRoot.GetString())).toStdString();
+            setPersistentMessage(eMessageTypeError, *errorMessage);
+
+            return eStatusFailed;
+        }
+
+        for (const PXR_NS::SdfPrimSpecHandle& root : look.layer->GetPseudoRoot()->GetNameChildren()) {
+            collectOutsideMaterials(root, sourceRoot, &outside);
+        }
+        // USD drops a reference's relationship targets that lie outside the referenced prim.
+        if ((mode == eModeReference) && !outside.empty()) {
+            *errorMessage = tr("Reference mode can only apply materials under the source root %1, and the look holds these "
+                               "outside it: %2. Use Layer mode, or bake the look with its materials under the root.")
+                                .arg(QString::fromStdString(sourceRoot.GetString()))
+                                .arg(nameSome(outside, outside.size()))
+                                .toStdString();
             setPersistentMessage(eMessageTypeError, *errorMessage);
 
             return eStatusFailed;
@@ -586,13 +600,49 @@ USDApplyLook::renderScene(const SceneRenderActionArgs& args,
         for (const PXR_NS::SdfPath& target : targets) {
             facts.appendString(target.GetString());
         }
-        const PXR_NS::SdfLayerRefPtr lookLayer = look.layer;
-        author = [lookLayer, sourceRoot, targets](const SceneLayerEdit& edit,
-                                                  std::string* error) {
-            SceneNodeAuthoring::authorLayerMetadata(edit);
+        if (mode == eModeReference) {
+            const std::string assetPath = look.file ? look.file->GetIdentifier() : std::string();
+            const ScenePayload lookScene = look.scene;
+            const std::string layerTag = getScriptName_mt_safe();
+            author = [assetPath, lookScene, layerTag, sourceRoot, targets](const SceneLayerEdit& edit,
+                                                                           std::string* error) {
+                SceneNodeAuthoring::authorLayerMetadata(edit);
+                std::string asset = assetPath;
+                if (!lookScene.isEmpty()) {
+                    // The look has no file, so the reference points at a layer holding its stack.
+                    PXR_NS::SdfLayerRefPtr stackLayer = SceneOps::createStackLayer(lookScene, layerTag + "-look");
+                    if (!stackLayer || !edit.dependencies) {
+                        *error = tr("USD could not create a layer for the Look input.").toStdString();
 
-            return SceneLook::remapLook(lookLayer, sourceRoot, targets, edit.layer, nullptr, error);
-        };
+                        return false;
+                    }
+                    std::shared_ptr<SceneLayerDependencies> dependencies = std::make_shared<SceneLayerDependencies>();
+                    dependencies->layers.push_back(stackLayer);
+                    dependencies->stacks.push_back(lookScene);
+                    *edit.dependencies = dependencies;
+                    asset = stackLayer->GetIdentifier();
+                }
+                for (const PXR_NS::SdfPath& target : targets) {
+                    const PXR_NS::SdfPrimSpecHandle spec = PXR_NS::SdfCreatePrimInLayer(edit.layer, target);
+                    if (!spec) {
+                        *error = tr("USD could not author %1.").arg(QString::fromStdString(target.GetString())).toStdString();
+
+                        return false;
+                    }
+                    spec->GetReferenceList().Prepend(PXR_NS::SdfReference(asset, sourceRoot));
+                }
+
+                return true;
+            };
+        } else {
+            const PXR_NS::SdfLayerRefPtr lookLayer = look.layer;
+            author = [lookLayer, sourceRoot, targets](const SceneLayerEdit& edit,
+                                                      std::string* error) {
+                SceneNodeAuthoring::authorLayerMetadata(edit);
+
+                return SceneLook::remapLook(lookLayer, sourceRoot, targets, edit.layer, nullptr, error);
+            };
+        }
     } else if (look.file) {
         const PXR_NS::SdfLayerRefPtr fileLayer = look.file;
         author = [fileLayer](const SceneLayerEdit& edit,
@@ -657,10 +707,6 @@ USDApplyLook::renderScene(const SceneRenderActionArgs& args,
         if (mode == eModeLayer) {
             std::vector<PXR_NS::SdfPath> instanceable;
             std::vector<PXR_NS::SdfPath> existing;
-            std::vector<PXR_NS::SdfPath> outside;
-            for (const PXR_NS::SdfPrimSpecHandle& root : look.layer->GetPseudoRoot()->GetNameChildren()) {
-                collectOutsideMaterials(root, sourceRoot, &outside);
-            }
             // A scene that cannot be composed only skips these two warnings.
             std::string unchecked;
             SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(upstream, args.context.loadSet, &unchecked);
@@ -701,11 +747,16 @@ USDApplyLook::renderScene(const SceneRenderActionArgs& args,
             return eStatusFailed;
         }
         LookCheckReport report;
-        if (mode == eModeLayer) {
+        if (mode != eModeSublayer) {
             LookMapping mapping;
             mapping.sourceRoot = sourceRoot;
             mapping.targets = targets;
             report = SceneLook::checkLook(stage, look.layer, mapping);
+            if (mode == eModeReference) {
+                // The arc sits on the instance root, so the bindings below it are inside the instance, not blocked.
+                report.instanceBlockedPrims.clear();
+                report.instanceBlockedCount = 0;
+            }
         } else {
             for (const PXR_NS::SdfPrimSpecHandle& root : look.layer->GetPseudoRoot()->GetNameChildren()) {
                 LookMapping mapping;

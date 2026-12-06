@@ -453,3 +453,76 @@ TEST_F(USDApplyLookTest, SublayerNeedsMatchingPaths)
     EXPECT_FALSE(message(moved).isEmpty());
     EXPECT_TRUE(message(moved).contains(QString::fromUtf8("/chair"))) << message(moved).toStdString();
 }
+
+// Reference mode puts the arc on the instance root, so an instanceable chair gets the look, its
+// bindings resolve inside the instance, and the node raises no instance warning.
+TEST_F(USDApplyLookTest, ReferenceModeOnInstanceableRoot)
+{
+    const QString proto = QString::fromUtf8("def Xform \"proto\"\n{\n"
+                                            "    def Mesh \"seat\"\n    {\n    }\n"
+                                            "    def Mesh \"legs\"\n    {\n    }\n}\n");
+    const QString instance = QString::fromUtf8("        def Xform \"chair_01\" (\n"
+                                               "            instanceable = true\n"
+                                               "            prepend references = </proto>\n"
+                                               "        )\n        {\n        }\n");
+    NodePtr node = apply(read("shot.usda", shotUsda(instance, proto)), bakedLook(), "/set/chairs/chair_01");
+    ASSERT_TRUE(bool(node));
+    setMode(node, USDApplyLook::eModeReference);
+
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(evaluate(node));
+    ASSERT_TRUE(bool(stage));
+    EXPECT_TRUE(stage->GetPrimAtPath(PXR_NS::SdfPath("/set/chairs/chair_01")).IsInstance());
+    EXPECT_EQ(movedTo(_seatMaterial, "/set/chairs/chair_01"), boundMaterial(stage, "/set/chairs/chair_01/seat"));
+    EXPECT_EQ(movedTo(_legsMaterial, "/set/chairs/chair_01"), boundMaterial(stage, "/set/chairs/chair_01/legs"));
+    EXPECT_TRUE(message(node).isEmpty()) << message(node).toStdString();
+}
+
+// A look whose materials were kept at their own paths holds some outside the source root, which a
+// reference would drop: the node errors and names them.
+TEST_F(USDApplyLookTest, ReferenceModeRejectsOutOfRootMaterials)
+{
+    NodePtr seat = assign(read("asset.usda", kAsset), "/chair/seat", "/materials/Cloth");
+    NodePtr legs = assign(seat, "/chair/legs", "/materials/Wood");
+    NodePtr bake = after(PLUGINID_NATRON_USDBAKELOOK, after(PLUGINID_NATRON_USDLAYERBREAK, legs));
+    ASSERT_TRUE(bool(bake));
+    setString(bake, kUSDBakeLookParamRootPrim, "/chair");
+    KnobChoice* location = dynamic_cast<KnobChoice*>(bake->getKnobByName(kUSDBakeLookParamMaterialsLocation).get());
+    ASSERT_TRUE(location != NULL);
+    location->setValue((int)USDBakeLook::eMaterialsLocationKeepPaths);
+
+    NodePtr node = apply(read("shot.usda", shotUsda(chair("chair_01"))), bake, "/set/chairs/chair_01");
+    ASSERT_TRUE(bool(node));
+    setMode(node, USDApplyLook::eModeReference);
+
+    ScenePayload payload;
+    std::string error;
+    EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk,
+              node->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error));
+    EXPECT_NE(std::string::npos, error.find("/materials/Cloth")) << error;
+    EXPECT_NE(std::string::npos, error.find("/materials/Wood")) << error;
+    EXPECT_TRUE(message(node).contains(QString::fromUtf8("/materials/Cloth"))) << message(node).toStdString();
+}
+
+// A reference is weaker than the prim's own opinions: the local binding wins, and the warning
+// lists it, while the binding the prim has no opinion on comes from the look.
+TEST_F(USDApplyLookTest, ReferenceWeakerThanLocal)
+{
+    const QString bound = QString::fromUtf8("        def Xform \"chair_01\"\n        {\n"
+                                            "            def Mesh \"seat\" (\n"
+                                            "                prepend apiSchemas = [\"MaterialBindingAPI\"]\n"
+                                            "            )\n            {\n"
+                                            "                rel material:binding = </shotMaterials/Red>\n"
+                                            "            }\n"
+                                            "            def Mesh \"legs\"\n            {\n            }\n"
+                                            "        }\n");
+    NodePtr node = apply(read("local.usda", shotUsda(bound)), bakedLook(), "/set/chairs/chair_01");
+    ASSERT_TRUE(bool(node));
+    setMode(node, USDApplyLook::eModeReference);
+
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(evaluate(node));
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ("/shotMaterials/Red", boundMaterial(stage, "/set/chairs/chair_01/seat"));
+    EXPECT_EQ(movedTo(_legsMaterial, "/set/chairs/chair_01"), boundMaterial(stage, "/set/chairs/chair_01/legs"));
+    EXPECT_TRUE(message(node).contains(QString::fromUtf8("stronger opinion"))) << message(node).toStdString();
+    EXPECT_TRUE(message(node).contains(QString::fromUtf8("/set/chairs/chair_01/seat"))) << message(node).toStdString();
+}

@@ -57,8 +57,11 @@ NATRON_NAMESPACE_ENTER
  * scene. The look is the Look input's layers below any USDLayerBreak flattened into one, else the
  * File. Layer mode copies the look into the node's own layer once per prim the pattern matches,
  * every path under the source root moved to that prim (SceneLook::remapLook); Sublayer mode
- * stacks the look unchanged, so it only binds where the scene has the look's own paths. Either
- * way the look's opinions sit at the node's place in the stack. The node then checks the result
+ * stacks the look unchanged, so it only binds where the scene has the look's own paths;
+ * Reference mode prepends a reference to the look's source root on every matched prim, a file as
+ * itself and a Look input through a layer holding its stack, which is weaker than the prim's own
+ * opinions and works on instanceable prims. In the first two the look's opinions sit at the
+ * node's place in the stack. The node then checks the result
  * (SceneLook::checkLook) and warns about the prims the look binds that are missing, inside
  * instances, or bound to another material by a stronger opinion.
  **/
@@ -81,7 +84,8 @@ public:
         .label = "USDApplyLook",
         .description = "Apply a look, the materials and bindings a USDBakeLook gathered, to the input scene: from the "
                        "Look input or a file. Layer mode moves the look from its source root onto every prim the pattern "
-                       "matches; Sublayer mode stacks it unchanged, for a scene with the look's own paths.",
+                       "matches; Sublayer mode stacks it unchanged, for a scene with the look's own paths; Reference mode "
+                       "references it on the matched prims, which suits instanceable ones.",
         .grouping = PLUGIN_GROUP_USD_MATERIALS,
         .majorVersion = 1,
         .minorVersion = 0,

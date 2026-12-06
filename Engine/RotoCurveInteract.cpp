@@ -117,6 +117,12 @@ RotoCurveInteract::RotoCurveInteract(EffectInstance* host)
     , _dragRender()
     , _dragRenderWatch()
     , _dragRenderGesture(0)
+    , _curvesOverlaySelection()
+    , _curvesOverlaySelectionValid(false)
+    , _curvesOverlaySelectionItemsGeneration(0)
+    , _curvesOverlaySelectionCpsGeneration(0)
+    , _curvesOverlaySelectionShapes()
+    , _curvesOverlaySelectionBuilds(0)
 {
 }
 
@@ -904,7 +910,7 @@ RotoCurveInteract::removeItemFromSelection(const RotoDrawableItemPtr& b)
     RotoCurveContextPtr ctx = getCurveContext();
 
     assert(ctx);
-    for (SelectedItems::iterator fb = selectedItems.begin(); fb != selectedItems.end(); ++fb) {
+    for (SelectedItems::const_iterator fb = selectedItems.begin(); fb != selectedItems.end(); ++fb) {
         if (fb->get() == b.get()) {
             ctx->deselect(*fb, RotoItem::eSelectionReasonOverlayInteract);
             selectedItems.erase(fb);
@@ -1933,7 +1939,7 @@ RotoCurveInteract::onKnobChanged(KnobI* k,
     } else if ((k == rippleRangeStartSpinBox.lock().get()) || (k == rippleRangeEndSpinBox.lock().get())) {
         ctx->setRippleEditRange(rippleRangeStartSpinBox.lock()->getValue(), rippleRangeEndSpinBox.lock()->getValue());
     } else if (k == addKeyframeButton.lock().get()) {
-        for (SelectedItems::iterator it = selectedItems.begin(); it != selectedItems.end(); ++it) {
+        for (SelectedItems::const_iterator it = selectedItems.begin(); it != selectedItems.end(); ++it) {
             Bezier* isBezier = dynamic_cast<Bezier*>(it->get());
             if (!isBezier) {
                 continue;
@@ -1942,7 +1948,7 @@ RotoCurveInteract::onKnobChanged(KnobI* k,
         }
         getCurveContext()->evaluateChange();
     } else if (k == removeKeyframeButton.lock().get()) {
-        for (SelectedItems::iterator it = selectedItems.begin(); it != selectedItems.end(); ++it) {
+        for (SelectedItems::const_iterator it = selectedItems.begin(); it != selectedItems.end(); ++it) {
             Bezier* isBezier = dynamic_cast<Bezier*>(it->get());
             if (!isBezier) {
                 continue;
@@ -1953,9 +1959,9 @@ RotoCurveInteract::onKnobChanged(KnobI* k,
     } else if (k == removeItemsMenuAction.lock().get()) {
         /// if control points are selected, delete them, otherwise delete the selected beziers
         if (!selectedCps.empty()) {
-            pushUndoCommand(new RemovePointUndoCommand(shared_from_this(), selectedCps));
+            pushUndoCommand(new RemovePointUndoCommand(shared_from_this(), selectedCps.list()));
         } else if (!selectedItems.empty()) {
-            pushUndoCommand(new RemoveCurveUndoCommand(shared_from_this(), selectedItems));
+            pushUndoCommand(new RemoveCurveUndoCommand(shared_from_this(), selectedItems.list()));
         }
     } else if (k == smoothItemMenuAction.lock().get()) {
         if (!smoothSelectedCurve()) {
@@ -2021,7 +2027,7 @@ RotoCurveInteract::onKnobChanged(KnobI* k,
         } else {
             /// select all the control points of all selected beziers
             selectedCps.clear();
-            for (SelectedItems::iterator it = selectedItems.begin(); it != selectedItems.end(); ++it) {
+            for (SelectedItems::const_iterator it = selectedItems.begin(); it != selectedItems.end(); ++it) {
                 Bezier* isBezier = dynamic_cast<Bezier*>(it->get());
                 if (!isBezier) {
                     continue;
@@ -2051,7 +2057,7 @@ RotoCurveInteract::onKnobChanged(KnobI* k,
     } else if ((k == showInCurveEditorMenuAction.lock().get()) || (k == removeFromCurveEditorMenuAction.lock().get())) {
         const bool show = (k == showInCurveEditorMenuAction.lock().get());
         std::map<BezierPtr, std::list<BezierCPPtr>> pointsPerShape;
-        for (SelectedCPs::iterator it = selectedCps.begin(); it != selectedCps.end(); ++it) {
+        for (SelectedCPs::const_iterator it = selectedCps.begin(); it != selectedCps.end(); ++it) {
             // A selected feather point stands for its control point.
             const BezierCPPtr& cp = (it->first && it->first->isFeatherPoint()) ? it->second : it->first;
             BezierPtr shape = cp ? cp->getBezier() : BezierPtr();
@@ -2135,7 +2141,7 @@ RotoCurveInteract::computeSelectedCpsBBOX()
     // The box is drawn and dragged where the points are drawn, through their shape's transform.
     const Bezier* lastCurve = 0;
     Transform::Matrix3x3 transform;
-    for (SelectedCPs::iterator it = selectedCps.begin(); it != selectedCps.end(); ++it) {
+    for (SelectedCPs::const_iterator it = selectedCps.begin(); it != selectedCps.end(); ++it) {
         const BezierPtr curve = it->first->getBezier();
         if (curve.get() != lastCurve) {
             curve->getTransformAtTime(time, &transform);
@@ -2157,7 +2163,7 @@ RotoCurveInteract::computeSelectedCpsBBOX()
 QPointF
 RotoCurveInteract::getSelectedCpsBBOXCenter()
 {
-    if (cpsPivotSet && (cpsPivotSelection != selectedCps)) {
+    if (cpsPivotSet && (cpsPivotSelection != selectedCps.list())) {
         cpsPivotSet = false;
         cpsPivotSelection.clear();
     }
@@ -2168,7 +2174,7 @@ RotoCurveInteract::getSelectedCpsBBOXCenter()
 QPointF
 RotoCurveInteract::getSelectedCpsPivot() const
 {
-    if (cpsPivotSet && (cpsPivotSelection == selectedCps)) {
+    if (cpsPivotSet && (cpsPivotSelection == selectedCps.list())) {
         return cpsPivot;
     }
 
@@ -2187,7 +2193,7 @@ RotoCurveInteract::handleItemSelection(const RotoDrawableItemPtr& curve)
     /// find out if the bezier is already selected.
     bool found = false;
 
-    for (SelectedItems::iterator it = selectedItems.begin(); it != selectedItems.end(); ++it) {
+    for (SelectedItems::const_iterator it = selectedItems.begin(); it != selectedItems.end(); ++it) {
         if (it->get() == curve.get()) {
             found = true;
             break;
@@ -2212,9 +2218,9 @@ RotoCurveInteract::handleControlPointSelection(const std::pair<BezierCPPtr,
                                                                BezierCPPtr>& p)
 {
     /// find out if the cp is already selected.
-    SelectedCPs::iterator foundCP = selectedCps.end();
+    SelectedCPs::const_iterator foundCP = selectedCps.end();
 
-    for (SelectedCPs::iterator it = selectedCps.begin(); it != selectedCps.end(); ++it) {
+    for (SelectedCPs::const_iterator it = selectedCps.begin(); it != selectedCps.end(); ++it) {
         if (p.first == it->first) {
             foundCP = it;
             break;
@@ -2815,7 +2821,7 @@ RotoCurveInteract::setSelection(const std::list<RotoDrawableItemPtr>& drawables,
             selectedCps.push_back(*it);
         }
     }
-    getCurveContext()->select(selectedItems, RotoItem::eSelectionReasonOverlayInteract);
+    getCurveContext()->select(selectedItems.list(), RotoItem::eSelectionReasonOverlayInteract);
     computeSelectedCpsBBOX();
 }
 
@@ -2841,8 +2847,8 @@ void
 RotoCurveInteract::getSelection(std::list<RotoDrawableItemPtr>* beziers,
                                 std::list<std::pair<BezierCPPtr, BezierCPPtr>>* points)
 {
-    *beziers = selectedItems;
-    *points = selectedCps;
+    *beziers = selectedItems.list();
+    *points = selectedCps.list();
 }
 
 void
@@ -3101,7 +3107,7 @@ RotoCurveInteract::removeFeatherForSelectedCurve()
 bool
 RotoCurveInteract::increaseFeatherForSelection(bool keepTangents)
 {
-    std::list<std::pair<BezierCPPtr, BezierCPPtr>> points = selectedCps;
+    std::list<std::pair<BezierCPPtr, BezierCPPtr>> points = selectedCps.list();
     if (points.empty()) {
         for (SelectedItems::const_iterator it = selectedItems.begin(); it != selectedItems.end(); ++it) {
             BezierPtr bezier = std::dynamic_pointer_cast<Bezier>(*it);
@@ -3144,7 +3150,7 @@ bool
 RotoCurveInteract::lockSelectedCurves()
 {
     /// Make a copy because setLocked will change the selection internally and invalidate the iterator
-    SelectedItems selection = selectedItems;
+    SelectedItems selection = selectedItems.list();
 
     if (selection.empty()) {
         return false;
@@ -3164,7 +3170,7 @@ RotoCurveInteract::moveSelectedCpsWithKeyArrows(int x,
     std::list<std::pair<BezierCPPtr, BezierCPPtr>> points;
 
     if (!selectedCps.empty()) {
-        points = selectedCps;
+        points = selectedCps.list();
     } else {
         for (SelectedItems::const_iterator it = selectedItems.begin(); it != selectedItems.end(); ++it) {
             BezierPtr bezier = std::dynamic_pointer_cast<Bezier>(*it);
@@ -3209,7 +3215,7 @@ RotoCurveInteract::onCurveLockedChangedRecursive(const RotoItemPtr& item,
 
     if (b) {
         if (item->isLockedRecursive()) {
-            for (SelectedItems::iterator fb = selectedItems.begin(); fb != selectedItems.end(); ++fb) {
+            for (SelectedItems::const_iterator fb = selectedItems.begin(); fb != selectedItems.end(); ++fb) {
                 if (fb->get() == b.get()) {
                     /// if the curve was selected, wipe the selection CP bbox
                     clearCPSSelection();
@@ -3221,7 +3227,7 @@ RotoCurveInteract::onCurveLockedChangedRecursive(const RotoItemPtr& item,
         } else {
             /// Explanation: This change has been made in result to a user click on the settings panel.
             /// We have to reselect the bezier overlay hence put a reason different of eSelectionReasonOverlayInteract
-            SelectedItems::iterator found = std::find(selectedItems.begin(), selectedItems.end(), b);
+            SelectedItems::const_iterator found = std::find(selectedItems.begin(), selectedItems.end(), b);
             if (found == selectedItems.end()) {
                 selectedItems.push_back(b);
                 getCurveContext()->select(b, RotoItem::eSelectionReasonSettingsPanel);
@@ -3279,25 +3285,49 @@ appendPointer(ContentHasher& hasher,
 
 } // anonymous namespace
 
-void
-RotoCurveInteract::getCurvesOverlaySelection(CurvesOverlaySelection* selection) const
+const RotoCurveInteract::CurvesOverlaySelection&
+RotoCurveInteract::getCurvesOverlaySelection()
 {
-    for (SelectedItems::const_iterator it = selectedItems.begin(); it != selectedItems.end(); ++it) {
-        selection->items.insert(it->get());
+    CurvesOverlaySelection& selection = _curvesOverlaySelection;
+    bool current = _curvesOverlaySelectionValid && (_curvesOverlaySelectionItemsGeneration == selectedItems.generation()) && (_curvesOverlaySelectionCpsGeneration == selectedCps.generation());
+    for (std::size_t i = 0; current && (i < _curvesOverlaySelectionShapes.size()); ++i) {
+        current = !_curvesOverlaySelectionShapes[i].expired();
     }
-    for (SelectedCPs::const_iterator it = selectedCps.begin(); it != selectedCps.end(); ++it) {
-        const Bezier* first = it->first ? it->first->getBezier().get() : nullptr;
-        const Bezier* second = it->second ? it->second->getBezier().get() : nullptr;
-        if (first) {
-            selection->cps[first].push_back(&*it);
+    if (!current) {
+        ++_curvesOverlaySelectionBuilds;
+        selection.items.clear();
+        selection.cps.clear();
+        _curvesOverlaySelectionShapes.clear();
+        for (SelectedItems::const_iterator it = selectedItems.begin(); it != selectedItems.end(); ++it) {
+            selection.items.insert(it->get());
         }
-        if (second && (second != first)) {
-            selection->cps[second].push_back(&*it);
+        for (SelectedCPs::const_iterator it = selectedCps.begin(); it != selectedCps.end(); ++it) {
+            const BezierPtr first = it->first ? it->first->getBezier() : BezierPtr();
+            const BezierPtr second = it->second ? it->second->getBezier() : BezierPtr();
+            if (first) {
+                std::vector<const SelectedCP*>& cps = selection.cps[first.get()];
+                if (cps.empty()) {
+                    _curvesOverlaySelectionShapes.push_back(first);
+                }
+                cps.push_back(&*it);
+            }
+            if (second && (second != first)) {
+                std::vector<const SelectedCP*>& cps = selection.cps[second.get()];
+                if (cps.empty()) {
+                    _curvesOverlaySelectionShapes.push_back(second);
+                }
+                cps.push_back(&*it);
+            }
         }
+        _curvesOverlaySelectionItemsGeneration = selectedItems.generation();
+        _curvesOverlaySelectionCpsGeneration = selectedCps.generation();
+        _curvesOverlaySelectionValid = true;
     }
-    selection->hoveredFeatherBar = bezierOf(featherBarBeingHovered);
-    selection->draggedFeatherBar = bezierOf(featherBarBeingDragged);
-    selection->draggedTangent = tangentBeingDragged ? tangentBeingDragged->getBezier().get() : nullptr;
+    selection.hoveredFeatherBar = bezierOf(featherBarBeingHovered);
+    selection.draggedFeatherBar = bezierOf(featherBarBeingDragged);
+    selection.draggedTangent = tangentBeingDragged ? tangentBeingDragged->getBezier().get() : nullptr;
+
+    return selection;
 }
 
 void
@@ -3307,7 +3337,7 @@ RotoCurveInteract::appendCurveItemSignature(double time,
                                             const CurvesOverlaySelection& selection,
                                             const std::pair<double, double>& pixelScale,
                                             std::vector<BezierOverlayPolygonsConstPtr>* polygons,
-                                            std::unordered_map<const Bezier*, BezierOverlayPolygonsConstPtr>* selectedCpsPolygons,
+                                            std::unordered_map<const Bezier*, SelectedCpsWalkShape>* selectedCpsShapes,
                                             ContentHasher* hasherOut) const
 {
     ContentHasher& hasher = *hasherOut;
@@ -3352,11 +3382,16 @@ RotoCurveInteract::appendCurveItemSignature(double time,
         }
         hasher.appendBool(isBezier->isOpenBezier());
         hasher.appendBool(isBezier->isCurveFinished());
-        BezierOverlayPolygonsConstPtr p = isBezier->getOverlayPolygons(time, featherVisible);
+        Transform::Matrix3x3 transform;
+        const U64 transformId = isBezier->getOverlayTransformAtTime(time, &transform);
+        bool trackLinked = false;
+        BezierOverlayPolygonsConstPtr p = isBezier->getOverlayPolygons(time, featherVisible, transform, &trackLinked);
         appendPointer(hasher, p.get());
         polygons->push_back(p);
         if (selection.cpsOf(isBezier)) {
-            (*selectedCpsPolygons)[isBezier] = p;
+            SelectedCpsWalkShape& walked = (*selectedCpsShapes)[isBezier];
+            walked.polygons = p;
+            walked.transformId = transformId;
         }
         if (!locked && selected) {
             // The interact state only shows on the selected shapes' points, tangents and feather bars.
@@ -3394,7 +3429,7 @@ RotoCurveInteract::appendCurveItemSignature(double time,
             hasher.appendU64(cps.size());
             for (std::list<BezierCPPtr>::const_iterator itCp = cps.begin(); itCp != cps.end(); ++itCp) {
                 appendPointer(hasher, itCp->get());
-                const bool linked = (*itCp)->isLinkedToTrack();
+                const bool linked = trackLinked && (*itCp)->isLinkedToTrack();
                 hasher.appendBool(linked);
                 if (linked) {
                     hasher.appendBool((bool)(*itCp)->getResolvedTrack());
@@ -3874,17 +3909,16 @@ RotoCurveInteract::keySelectedCpsBox(double time)
         }
         lastCurve = curve.get();
         // A shape the walk did not read (hidden or inactive) has no polygons to stand for its points.
-        std::unordered_map<const Bezier*, BezierOverlayPolygonsConstPtr>::const_iterator found = _selectedCpsBoxWalkPolygons.find(lastCurve);
-        if ((found == _selectedCpsBoxWalkPolygons.end()) || !found->second) {
+        std::unordered_map<const Bezier*, SelectedCpsWalkShape>::const_iterator found = _selectedCpsBoxWalkPolygons.find(lastCurve);
+        if ((found == _selectedCpsBoxWalkPolygons.end()) || !found->second.polygons) {
             return;
         }
-        _selectedCpsBoxPassPolygons.push_back(found->second);
-        Transform::Matrix3x3 transform;
-        _selectedCpsBoxPassTransformIds.push_back(curve->getOverlayTransformAtTime(time, &transform));
+        _selectedCpsBoxPassPolygons.push_back(found->second.polygons);
+        _selectedCpsBoxPassTransformIds.push_back(found->second.transformId);
     }
     _selectedCpsBoxPassKeyed = true;
     _selectedCpsBoxPassTime = time;
-    _selectedCpsBoxPassCurrent = _selectedCpsBoxKey.valid && (_selectedCpsBoxKey.time == time) && (_selectedCpsBoxKey.polygons == _selectedCpsBoxPassPolygons) && (_selectedCpsBoxKey.transformIds == _selectedCpsBoxPassTransformIds) && (_selectedCpsBoxKey.cps == selectedCps);
+    _selectedCpsBoxPassCurrent = _selectedCpsBoxKey.valid && (_selectedCpsBoxKey.time == time) && (_selectedCpsBoxKey.polygons == _selectedCpsBoxPassPolygons) && (_selectedCpsBoxKey.transformIds == _selectedCpsBoxPassTransformIds) && (_selectedCpsBoxKey.cpsGeneration == selectedCps.generation());
 } // RotoCurveInteract::keySelectedCpsBox
 
 void
@@ -3906,9 +3940,8 @@ RotoCurveInteract::drawCurvesOverlay(double time)
     const std::list<RotoDrawableItemPtr> drawables = getCurveContext()->getCurvesByRenderOrder();
 
     const OverlayDrawState drawState = _host->getOverlayDrawState();
-    CurvesOverlaySelection selection;
     const double selectStartMs = drawProbe ? OverlayDrawProbe::nowMs() : 0.;
-    getCurvesOverlaySelection(&selection);
+    const CurvesOverlaySelection& selection = getCurvesOverlaySelection();
     if (drawProbe) {
         drawProbe->noteWalkPart(OverlayDrawProbe::eWalkPartSelect, OverlayDrawProbe::nowMs() - selectStartMs);
     }
@@ -3989,7 +4022,7 @@ RotoCurveInteract::drawOverlay(double /*time*/)
         if (boxKeyed && (_selectedCpsBoxComputes != computesBefore)) {
             _selectedCpsBoxKey.valid = true;
             _selectedCpsBoxKey.time = _selectedCpsBoxPassTime;
-            _selectedCpsBoxKey.cps = selectedCps;
+            _selectedCpsBoxKey.cpsGeneration = selectedCps.generation();
             _selectedCpsBoxKey.polygons.swap(_selectedCpsBoxPassPolygons);
             _selectedCpsBoxKey.transformIds.swap(_selectedCpsBoxPassTransformIds);
         }
@@ -4107,7 +4140,7 @@ RotoCurveInteract::onViewportSelectionUpdated(const RectD& rectangle,
                     if (!featherVisible && ptIt->first->isFeatherPoint()) {
                         continue;
                     }
-                    SelectedCPs::iterator foundCP = std::find(selectedCps.begin(), selectedCps.end(), *ptIt);
+                    SelectedCPs::const_iterator foundCP = std::find(selectedCps.begin(), selectedCps.end(), *ptIt);
                     if (foundCP == selectedCps.end()) {
                         if (!shiftDown || !ctrlDown) {
                             selectedCps.push_back(*ptIt);
@@ -4126,7 +4159,7 @@ RotoCurveInteract::onViewportSelectionUpdated(const RectD& rectangle,
     }
 
     if (!selectedItems.empty()) {
-        ctx->select(selectedItems, RotoItem::eSelectionReasonOverlayInteract);
+        ctx->select(selectedItems.list(), RotoItem::eSelectionReasonOverlayInteract);
     } else if (!stickySel && !shiftDown) {
         ctx->clearSelection(RotoItem::eSelectionReasonOverlayInteract);
     }
@@ -4319,7 +4352,7 @@ RotoCurveInteract::onOverlayPenDown(double time,
     /// in all cases except cusp/smooth if a control point is selected, check if the user clicked on a tangent handle
     /// in which case we go into eEventStateDraggingTangent mode
     if (!nearbyCP.first && (selectedTool != eRotoToolCuspPoints) && (selectedTool != eRotoToolSmoothPoints) && (selectedTool != eRotoToolSelectCurves)) {
-        for (SelectedCPs::iterator it = selectedCps.begin(); it != selectedCps.end(); ++it) {
+        for (SelectedCPs::const_iterator it = selectedCps.begin(); it != selectedCps.end(); ++it) {
             if ((selectedTool == eRotoToolSelectAll) || (selectedTool == eRotoToolDrawBezier)) {
                 int ret = it->first->isNearbyTangent(true, time, ViewIdx(0), pos.x(), pos.y(), tangentSelectionTol);
                 if (ret >= 0) {
@@ -4434,7 +4467,7 @@ RotoCurveInteract::onOverlayPenDown(double time,
                 didSomething = true;
             } else {
                 bool found = false;
-                for (SelectedItems::iterator it = selectedItems.begin(); it != selectedItems.end(); ++it) {
+                for (SelectedItems::const_iterator it = selectedItems.begin(); it != selectedItems.end(); ++it) {
                     if (it->get() == nearbyBezier.get()) {
                         found = true;
                         break;
@@ -4481,7 +4514,7 @@ RotoCurveInteract::onOverlayPenDown(double time,
         if (nearbyBezier) {
             /// If the bezier is already selected and we re-click on it, change the transform mode
             bool found = false;
-            for (SelectedItems::iterator it = selectedItems.begin(); it != selectedItems.end(); ++it) {
+            for (SelectedItems::const_iterator it = selectedItems.begin(); it != selectedItems.end(); ++it) {
                 if (it->get() == nearbyBezier.get()) {
                     found = true;
                     break;
@@ -4512,7 +4545,7 @@ RotoCurveInteract::onOverlayPenDown(double time,
         /// splitting up the targeted segment
         if (nearbyBezier) {
             bool found = false;
-            for (SelectedItems::iterator it = selectedItems.begin(); it != selectedItems.end(); ++it) {
+            for (SelectedItems::const_iterator it = selectedItems.begin(); it != selectedItems.end(); ++it) {
                 if (it->get() == nearbyBezier.get()) {
                     found = true;
                     break;
@@ -4838,9 +4871,9 @@ RotoCurveInteract::onOverlayPenMotion(double time,
             }
             pushDragCommand(std::make_shared<MoveControlPointsUndoCommand>(shared_from_this(), cps, dx, dy, time));
         } else {
-            pushDragCommand(std::make_shared<MoveControlPointsUndoCommand>(shared_from_this(), selectedCps, dx, dy, time));
+            pushDragCommand(std::make_shared<MoveControlPointsUndoCommand>(shared_from_this(), selectedCps.list(), dx, dy, time));
         }
-        if (cpsPivotSet && (cpsPivotSelection == selectedCps)) {
+        if (cpsPivotSet && (cpsPivotSelection == selectedCps.list())) {
             cpsPivot += QPointF(dx, dy);
         }
         evaluateOnPenUp = true;
@@ -4851,7 +4884,7 @@ RotoCurveInteract::onOverlayPenMotion(double time,
     case eEventStateDraggingCpsPivot: {
         cpsPivot = getSelectedCpsPivot() + QPointF(dx, dy);
         cpsPivotSet = true;
-        cpsPivotSelection = selectedCps;
+        cpsPivotSelection = selectedCps.list();
         redraw = true;
         didSomething = true;
         break;
@@ -4939,7 +4972,7 @@ RotoCurveInteract::onOverlayPenMotion(double time,
         if (std::shared_ptr<MoveFeatherBarUndoCommand> open = getOpenDragCommand<MoveFeatherBarUndoCommand>(time)) {
             open->addDelta(dx, dy, featherBarKeepsTangents || (altDown != 0));
         } else {
-            pushDragCommand(std::make_shared<MoveFeatherBarUndoCommand>(shared_from_this(), dx, dy, featherBarBeingDragged, selectedCps, time,
+            pushDragCommand(std::make_shared<MoveFeatherBarUndoCommand>(shared_from_this(), dx, dy, featherBarBeingDragged, selectedCps.list(), time,
                                                                         featherBarKeepsTangents || (altDown != 0)));
         }
         evaluateOnPenUp = true;

@@ -3766,14 +3766,19 @@ Bezier::overlayPolygonsHold(double time,
                             const Transform::Matrix3x3& transform,
                             U64* geometryGeneration,
                             U64* guiEditGeneration,
-                            U64* trackLinkHash) const
+                            U64* trackLinkHash,
+                            bool* trackLinked) const
 {
     // The transform comes from knobs, which edit neither generation.
     *geometryGeneration = getGeometryGeneration();
     *guiEditGeneration = _imp->guiEditGeneration.load(std::memory_order_acquire);
     // Editing a track moves the points linked to it without advancing either generation.
     *trackLinkHash = 0;
-    if (hasTrackLinks()) {
+    const bool linked = hasTrackLinks();
+    if (trackLinked) {
+        *trackLinked = linked;
+    }
+    if (linked) {
         ContentHasher hasher;
         appendLiveContentHash(hasher);
         *trackLinkHash = hasher.finalize();
@@ -3853,9 +3858,21 @@ Bezier::getOverlayPolygons(double time,
 
     Transform::Matrix3x3 transform;
     getOverlayTransformAtTime(time, &transform);
+
+    return getOverlayPolygons(time, withFeather, transform, nullptr);
+}
+
+BezierOverlayPolygonsConstPtr
+Bezier::getOverlayPolygons(double time,
+                           bool withFeather,
+                           const Transform::Matrix3x3& transform,
+                           bool* trackLinked) const
+{
+    assert(QThread::currentThread() == qApp->thread());
+
     U64 geometryGeneration, guiEditGeneration, trackLinkHash;
     const BezierOverlayPolygonsConstPtr& cached = _imp->overlayPolygons;
-    if (overlayPolygonsHold(time, transform, &geometryGeneration, &guiEditGeneration, &trackLinkHash) && (cached->hasFeather || !withFeather)) {
+    if (overlayPolygonsHold(time, transform, &geometryGeneration, &guiEditGeneration, &trackLinkHash, trackLinked) && (cached->hasFeather || !withFeather)) {
         return cached;
     }
 

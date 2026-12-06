@@ -240,6 +240,43 @@ protected:
         return _ui->selectedCpsBoxComputeCount() - before;
     }
 
+    // The position among the lists of the last redraw of the one starting with the shape, -1 if none.
+    int listOf(std::size_t shape) const
+    {
+        for (std::size_t i = 0; i < _viewport.drawn.size(); ++i) {
+            if (shapeAt(_viewport.drawn[i]) == (int)shape) {
+                return (int)i;
+            }
+        }
+
+        return -1;
+    }
+
+    std::vector<unsigned long long> buildIds() const
+    {
+        std::vector<unsigned long long> ids;
+        for (std::size_t i = 0; i < _viewport.drawn.size(); ++i) {
+            ids.push_back(_viewport.drawn[i]->buildId());
+        }
+
+        return ids;
+    }
+
+    // Asserts that of the lists of the last redraw only the one at position changed since before.
+    void expectOnlyListRebuilt(const std::vector<unsigned long long>& before,
+                               int position) const
+    {
+        const std::vector<unsigned long long> after = buildIds();
+        ASSERT_EQ(before.size(), after.size());
+        for (std::size_t i = 0; i < after.size(); ++i) {
+            if ((int)i == position) {
+                EXPECT_NE(before[i], after[i]) << i;
+            } else {
+                EXPECT_EQ(before[i], after[i]) << i;
+            }
+        }
+    }
+
     static std::size_t pointPrimitiveCount(const OverlayDrawList* list)
     {
         std::size_t count = 0;
@@ -507,6 +544,133 @@ translateKnobOf(const std::list<KnobIPtr>& knobs)
 }
 
 } // namespace
+
+TEST_F(RotoCurvesOverlayCacheTest, UnchangedRedrawKeepsTheSelectionSplit)
+{
+    selectPointsOf(1);
+    redraw();
+    const unsigned long long splits = _ui->curvesOverlaySelectionBuildCount();
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_EQ(0u, redraw()) << i;
+    }
+    EXPECT_EQ(splits, _ui->curvesOverlaySelectionBuildCount());
+
+    // Clearing an empty list changes nothing.
+    _ui->clearCPSSelection();
+    redraw();
+    const unsigned long long cleared = _ui->curvesOverlaySelectionBuildCount();
+    EXPECT_EQ(splits + 1, cleared);
+    _ui->clearCPSSelection();
+    EXPECT_EQ(0u, redraw());
+    EXPECT_EQ(cleared, _ui->curvesOverlaySelectionBuildCount());
+}
+
+TEST_F(RotoCurvesOverlayCacheTest, SelectingAndDeselectingAPointRebuildsOnlyItsShape)
+{
+    redraw();
+    ASSERT_EQ(3u, _viewport.drawn.size());
+    const int selectedList = listOf(1);
+    ASSERT_NE(-1, selectedList);
+    std::vector<unsigned long long> before = buildIds();
+    unsigned long long splits = _ui->curvesOverlaySelectionBuildCount();
+    _ui->selectedCps.push_back(std::make_pair(_shapes[1]->getControlPointAtIndex(1), _shapes[1]->getFeatherPointAtIndex(1)));
+    EXPECT_EQ(1u, redraw());
+    expectOnlyListRebuilt(before, selectedList);
+    EXPECT_EQ(splits + 1, _ui->curvesOverlaySelectionBuildCount());
+    EXPECT_EQ(0u, redraw());
+
+    before = buildIds();
+    splits = _ui->curvesOverlaySelectionBuildCount();
+    _ui->clearCPSSelection();
+    EXPECT_EQ(1u, redraw());
+    expectOnlyListRebuilt(before, selectedList);
+    EXPECT_EQ(splits + 1, _ui->curvesOverlaySelectionBuildCount());
+    EXPECT_EQ(0u, redraw());
+}
+
+TEST_F(RotoCurvesOverlayCacheTest, HoveringAndDraggingAFeatherBarRebuildOnlyItsShape)
+{
+    _ui->selectedItems.clear();
+    for (std::size_t i = 0; i < _shapes.size(); ++i) {
+        _ui->selectedItems.push_back(_shapes[i]);
+    }
+    redraw();
+    ASSERT_EQ(3u, _viewport.drawn.size());
+    const int hoveredList = listOf(2);
+    ASSERT_NE(-1, hoveredList);
+    const unsigned long long splits = _ui->curvesOverlaySelectionBuildCount();
+    const SelectedCP bar = std::make_pair(_shapes[2]->getControlPointAtIndex(0), _shapes[2]->getFeatherPointAtIndex(0));
+
+    std::vector<unsigned long long> before = buildIds();
+    _ui->featherBarBeingHovered = bar;
+    EXPECT_EQ(1u, redraw());
+    expectOnlyListRebuilt(before, hoveredList);
+    EXPECT_EQ(0u, redraw());
+
+    before = buildIds();
+    _ui->featherBarBeingHovered = SelectedCP();
+    _ui->featherBarBeingDragged = bar;
+    _ui->state = eEventStateDraggingFeatherBar;
+    EXPECT_EQ(1u, redraw());
+    expectOnlyListRebuilt(before, hoveredList);
+    EXPECT_EQ(0u, redraw());
+
+    before = buildIds();
+    _ui->state = eEventStateNone;
+    _ui->featherBarBeingDragged = SelectedCP();
+    EXPECT_EQ(1u, redraw());
+    expectOnlyListRebuilt(before, hoveredList);
+    EXPECT_EQ(0u, redraw());
+
+    // The hover and drag state is read on every pass; the selection split stays.
+    EXPECT_EQ(splits, _ui->curvesOverlaySelectionBuildCount());
+}
+
+// With every shape and the linked shape's points selected, the track moves one point and only
+// that shape's list is rebuilt.
+TEST_F(RotoCurvesOverlayCacheTest, MovingALinkedTrackRebuildsOnlyItsShapeWithEveryShapeSelected)
+{
+    NodePtr tracker = createNode(QString::fromUtf8(PLUGINID_NATRON_TRACKER));
+    ASSERT_TRUE(tracker != nullptr);
+    ASSERT_TRUE(tracker->getTrackerContext() != nullptr);
+    TrackMarkerPtr marker = tracker->getTrackerContext()->createMarker();
+    ASSERT_TRUE(marker != nullptr);
+    KnobDoublePtr centre = marker->getCenterKnob();
+    ASSERT_TRUE(centre != nullptr);
+    centre->setValueAtTime(_time, 200., ViewSpec::all(), 0);
+    centre->setValueAtTime(_time, 300., ViewSpec::all(), 1);
+    _shapes[1]->linkPointToTrack(0, marker, _time);
+    ASSERT_TRUE(_shapes[1]->hasTrackLinks());
+    EXPECT_FALSE(_shapes[0]->hasTrackLinks());
+    EXPECT_FALSE(_shapes[2]->hasTrackLinks());
+
+    _ui->selectedItems.clear();
+    for (std::size_t i = 0; i < _shapes.size(); ++i) {
+        _ui->selectedItems.push_back(_shapes[i]);
+    }
+    selectPointsOf(1);
+    redraw();
+    ASSERT_EQ(3u, _viewport.drawn.size());
+    const int linkedList = listOf(1);
+    ASSERT_NE(-1, linkedList);
+    EXPECT_EQ(0u, redraw());
+    const unsigned long long splits = _ui->curvesOverlaySelectionBuildCount();
+
+    BezierCPPtr cp = _shapes[1]->getControlPointAtIndex(0);
+    ASSERT_TRUE(cp != nullptr);
+    double x0 = 0., y0 = 0.;
+    ASSERT_TRUE(cp->getPositionAtTime(false, _time, ViewIdx(0), &x0, &y0));
+
+    const std::vector<unsigned long long> before = buildIds();
+    centre->setValueAtTime(_time, 230., ViewSpec::all(), 0);
+    centre->setValueAtTime(_time, 320., ViewSpec::all(), 1);
+    EXPECT_EQ(1u, redraw());
+    expectOnlyListRebuilt(before, linkedList);
+    EXPECT_TRUE(drawsPointNear(_viewport.drawn[linkedList], x0 + 30., y0 + 20.));
+    EXPECT_FALSE(drawsPointNear(_viewport.drawn[linkedList], x0, y0));
+    EXPECT_EQ(splits, _ui->curvesOverlaySelectionBuildCount());
+    EXPECT_EQ(0u, redraw());
+}
 
 // A point linked to a track moves when the track does, with no Roto knob changing: the shape's
 // list is rebuilt and draws the point where the track put it.

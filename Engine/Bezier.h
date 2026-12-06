@@ -576,6 +576,13 @@ public:
     BezierOverlayPolygonsConstPtr getOverlayPolygons(double time, bool withFeather) const;
 
     /**
+     * @brief getOverlayPolygons() for a caller that already has getOverlayTransformAtTime() at time
+     * in transform. Sets *trackLinked, when given, to hasTrackLinks(), which deciding whether the
+     * result still holds reads anyway.
+     **/
+    BezierOverlayPolygonsConstPtr getOverlayPolygons(double time, bool withFeather, const Transform::Matrix3x3& transform, bool* trackLinked) const;
+
+    /**
      * @brief The box around the curve and the feather of the getOverlayPolygons() result kept, padded
      * for rounding, when that result still holds at time and has the feather; false otherwise, with
      * nothing evaluated. Every control point, feather point and point of a curve or feather segment
@@ -771,9 +778,10 @@ private:
 
     /**
      * @brief Whether the kept getOverlayPolygons() result was evaluated at time under transform from
-     * the GUI copy as it is now, setting the keys it is checked against.
+     * the GUI copy as it is now, setting the keys it is checked against and, when given,
+     * *trackLinked to hasTrackLinks().
      **/
-    bool overlayPolygonsHold(double time, const Transform::Matrix3x3& transform, U64* geometryGeneration, U64* guiEditGeneration, U64* trackLinkHash) const;
+    bool overlayPolygonsHold(double time, const Transform::Matrix3x3& transform, U64* geometryGeneration, U64* guiEditGeneration, U64* trackLinkHash, bool* trackLinked = nullptr) const;
 
     void computePolygonOrientation(bool useGuiCurves, double time, bool isStatic) const;
 

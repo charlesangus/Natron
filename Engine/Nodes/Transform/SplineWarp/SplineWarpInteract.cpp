@@ -1274,7 +1274,7 @@ SplineWarpInteract::deselectHiddenCurves()
 {
     std::list<BezierPtr> hidden;
 
-    for (SelectedItems::iterator it = selectedItems.begin(); it != selectedItems.end();) {
+    for (SelectedItems::const_iterator it = selectedItems.begin(); it != selectedItems.end();) {
         BezierPtr curve = std::dynamic_pointer_cast<Bezier>(*it);
         if (curve && !isCurveShown(curve)) {
             hidden.push_back(curve);
@@ -1286,7 +1286,7 @@ SplineWarpInteract::deselectHiddenCurves()
     if (hidden.empty()) {
         return;
     }
-    for (SelectedCPs::iterator it = selectedCps.begin(); it != selectedCps.end();) {
+    for (SelectedCPs::const_iterator it = selectedCps.begin(); it != selectedCps.end();) {
         BezierPtr curve = it->first ? it->first->getBezier() : BezierPtr();
         if (curve && !isCurveShown(curve)) {
             it = selectedCps.erase(it);

@@ -290,6 +290,131 @@ typedef std::pair<BezierCPPtr, BezierCPPtr> SelectedCP;
 typedef std::list<SelectedCP> SelectedCPs;
 typedef std::list<RotoDrawableItemPtr> SelectedItems;
 
+/**
+ * @brief A list whose generation moves on with every change to it, so that what is derived from
+ * it can be kept until it changes. It hands out no mutable element or iterator: a change that
+ * bypassed the generation would not compile.
+ **/
+template <class T>
+class GenerationList {
+public:
+    typedef std::list<T> List;
+    typedef typename List::value_type value_type;
+    typedef typename List::size_type size_type;
+    typedef typename List::const_reference const_reference;
+    typedef typename List::const_iterator const_iterator;
+    typedef typename List::const_reverse_iterator const_reverse_iterator;
+
+    GenerationList()
+        : _list()
+        , _generation(0)
+    {
+    }
+
+    GenerationList& operator=(const List& list)
+    {
+        _list = list;
+        ++_generation;
+
+        return *this;
+    }
+
+    GenerationList& operator=(List&& list)
+    {
+        _list = std::move(list);
+        ++_generation;
+
+        return *this;
+    }
+
+    operator const List&() const
+    {
+        return _list;
+    }
+
+    const List& list() const
+    {
+        return _list;
+    }
+
+    // Different whenever the list may differ from what it was at an earlier read.
+    U64 generation() const
+    {
+        return _generation;
+    }
+
+    const_iterator begin() const
+    {
+        return _list.begin();
+    }
+
+    const_iterator end() const
+    {
+        return _list.end();
+    }
+
+    const_reverse_iterator rbegin() const
+    {
+        return _list.rbegin();
+    }
+
+    const_reverse_iterator rend() const
+    {
+        return _list.rend();
+    }
+
+    bool empty() const
+    {
+        return _list.empty();
+    }
+
+    size_type size() const
+    {
+        return _list.size();
+    }
+
+    const_reference front() const
+    {
+        return _list.front();
+    }
+
+    const_reference back() const
+    {
+        return _list.back();
+    }
+
+    void clear()
+    {
+        if (!_list.empty()) {
+            _list.clear();
+            ++_generation;
+        }
+    }
+
+    void push_back(const T& value)
+    {
+        _list.push_back(value);
+        ++_generation;
+    }
+
+    void push_back(T&& value)
+    {
+        _list.push_back(std::move(value));
+        ++_generation;
+    }
+
+    const_iterator erase(const_iterator position)
+    {
+        ++_generation;
+
+        return _list.erase(position);
+    }
+
+private:
+    List _list;
+    U64 _generation;
+};
+
 enum EventStateEnum {
     eEventStateNone = 0,
     eEventStateDraggingControlPoint,
@@ -414,8 +539,9 @@ class RotoCurveInteract
     Q_DECLARE_TR_FUNCTIONS(RotoCurveInteract)
 
 public:
-    SelectedItems selectedItems;
-    SelectedCPs selectedCps;
+    // Kept as GenerationLists so that the overlay can keep what it derives from them.
+    GenerationList<RotoDrawableItemPtr> selectedItems;
+    GenerationList<SelectedCP> selectedCps;
     QRectF selectedCpsBbox;
     bool showCpsBbox;
     // A pivot the user placed for the selected points' transform box; it applies while the
@@ -557,19 +683,25 @@ private:
     // overlay polygons are the same object only while its time, geometry, GUI edits, track links
     // and transform are, so with the same points, polygons and transform ids the box is the same.
     // The polygons are held so that a set freed and reallocated at the same address cannot look
-    // unchanged; the points are held for the same reason.
+    // unchanged.
     struct SelectedCpsBoxKey {
         bool valid = false;
         double time = 0.;
-        SelectedCPs cps;
+        U64 cpsGeneration = 0;
         // One entry per run of selected points on one shape, in selectedCps order.
         std::vector<BezierOverlayPolygonsConstPtr> polygons;
         std::vector<U64> transformIds;
     };
 
+    // What the curve walk read of a shape with selected points.
+    struct SelectedCpsWalkShape {
+        BezierOverlayPolygonsConstPtr polygons;
+        U64 transformId = 0;
+    };
+
     SelectedCpsBoxKey _selectedCpsBoxKey;
     // Filled by drawCurvesOverlay() for the drawOverlay() that follows it in the same pass.
-    std::unordered_map<const Bezier*, BezierOverlayPolygonsConstPtr> _selectedCpsBoxWalkPolygons;
+    std::unordered_map<const Bezier*, SelectedCpsWalkShape> _selectedCpsBoxWalkPolygons;
     std::vector<BezierOverlayPolygonsConstPtr> _selectedCpsBoxPassPolygons;
     std::vector<U64> _selectedCpsBoxPassTransformIds;
     double _selectedCpsBoxPassTime;
@@ -843,8 +975,29 @@ public:
         }
     };
 
-    void getCurvesOverlaySelection(CurvesOverlaySelection* selection) const;
+    // The selection split as it is now. The split of the items and points is kept until either
+    // list changes; the hover and drag state is read again on every call.
+    const CurvesOverlaySelection& getCurvesOverlaySelection();
 
+    /**
+     * @brief How many times getCurvesOverlaySelection() split the selected items and points again,
+     * for tests.
+     **/
+    unsigned long long curvesOverlaySelectionBuildCount() const
+    {
+        return _curvesOverlaySelectionBuilds;
+    }
+
+private:
+    CurvesOverlaySelection _curvesOverlaySelection;
+    bool _curvesOverlaySelectionValid;
+    U64 _curvesOverlaySelectionItemsGeneration;
+    U64 _curvesOverlaySelectionCpsGeneration;
+    // The split is keyed by shape address, which another shape may take once one dies.
+    std::vector<BezierWPtr> _curvesOverlaySelectionShapes;
+    unsigned long long _curvesOverlaySelectionBuilds;
+
+public:
     bool isDraggingOnePoint() const
     {
         return (selectedCps.size() == 1) && ((state == eEventStateDraggingSelectedControlPoints) || (state == eEventStateDraggingControlPoint));
@@ -857,7 +1010,7 @@ public:
                                   const CurvesOverlaySelection& selection,
                                   const std::pair<double, double>& pixelScale,
                                   std::vector<BezierOverlayPolygonsConstPtr>* polygons,
-                                  std::unordered_map<const Bezier*, BezierOverlayPolygonsConstPtr>* selectedCpsPolygons,
+                                  std::unordered_map<const Bezier*, SelectedCpsWalkShape>* selectedCpsShapes,
                                   ContentHasher* hasher) const;
 
     void buildCurveItemOverlay(double time,

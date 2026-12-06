@@ -37,10 +37,12 @@ the scene, USDWrite writes them out with it and other USD tools can read them.
 - Transparent Background (`transparentBackground`, off by default): hides the
   dome light and the world background from the camera, so the background
   renders with zero alpha while the dome still lights the scene. It authors
-  `cycles:background:transparent` for Cycles and
-  `storm:domeLightCameraVisibility` for Storm, and wins over the Transparent
-  setting on the Cycles tab. Off, it authors neither, and each renderer keeps
-  its own default.
+  `cycles:background:transparent` for Cycles,
+  `storm:domeLightCameraVisibility` for Storm and
+  `natronUtility:domeLightCameraVisibility` for Natron Utility, and wins over
+  the Transparent setting on the Cycles tab. Natron Utility still shows the
+  dome in reflections and through refractive surfaces. Off, it authors none of
+  them, and each renderer keeps its own default.
 - Default Renderer (`defaultRenderer`): the renderer for the prim, authored as
   `natron:renderer`. Storm is the default. If the chosen renderer is not
   installed or cannot run here, it stays chosen and is marked unavailable.

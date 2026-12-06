@@ -57,8 +57,9 @@ knownKeys(const std::string& rendererId)
 {
     std::map<std::string, VtValue> keys;
 
-    // Storm's skydome reads it from the delegate's settings, though Storm declares no such setting.
-    if (RenderDelegates::isStorm(rendererId)) {
+    // Storm's skydome and Natron Utility's misses read it from the delegate's settings, though neither
+    // declares such a setting.
+    if (RenderDelegates::isStorm(rendererId) || (rendererId == kRenderDelegateUtilityId)) {
         keys[HdRenderSettingsTokens->domeLightCameraVisibility.GetString()] = VtValue(true);
     }
     if (const RenderSettingsKnobs::Curated* curated = RenderSettingsKnobs::curatedFor(rendererId)) {
@@ -568,6 +569,24 @@ domeLightCameraVisibility(const UsdStageRefPtr& stage,
     }
 
     return true;
+}
+
+Values
+transparentBackground(const std::string& rendererId)
+{
+    Values out;
+    const auto add = [&out, &rendererId](const std::string& key,
+                                         bool value) {
+        out[keyFromAttribute(rendererId, attributeName(rendererId, key))] = VtValue(value);
+    };
+
+    if (CyclesAovs::isCycles(rendererId)) {
+        add("cycles:background:transparent", true);
+    } else if (RenderDelegates::isStorm(rendererId) || (rendererId == kRenderDelegateUtilityId)) {
+        add(HdRenderSettingsTokens->domeLightCameraVisibility.GetString(), false);
+    }
+
+    return out;
 }
 
 void

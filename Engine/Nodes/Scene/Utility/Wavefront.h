@@ -182,6 +182,9 @@ struct WavefrontFrame {
     std::uint32_t maxRayDepth = kWavefrontDefaultMaxRayDepth;
     std::uint32_t reflectionDepth = kWavefrontDefaultReflectionDepth;
     std::uint32_t refractionDepth = kWavefrontDefaultRefractionDepth;
+    // Off, rays from the camera, and those that go straight on through what they meet, show no dome where they
+    // miss: zero colour and alpha. Reflections and refractions still see the domes, which light the scene either way.
+    bool domeCameraVisibility = true;
     WavefrontSampling sampling;
     // A camera that moves over the shutter, as RayGen.slang's cameraSteps binding takes it; empty for one
     // that does not. wavefrontDrawSamples() fills it in from the motion it draws with.
@@ -752,7 +755,8 @@ private:
 
 /**
  * @brief Whether the frame's misses show the dome lights' background. A UV unwrap's misses are texels
- * no surface covers, which a bake leaves empty rather than filling with the environment.
+ * no surface covers, which a bake leaves empty rather than filling with the environment, and the camera
+ * sees no dome when WavefrontFrame::domeCameraVisibility is off.
  **/
 bool wavefrontShowsBackground(const WavefrontFrame& frame,
                               const WavefrontShadeTables& tables);

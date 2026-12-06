@@ -752,7 +752,7 @@ bool
 UtilityRenderPass::FrameKey::operator==(const FrameKey& other) const
 {
     return device == other.device && maxCutouts == other.maxCutouts && maxRayDepth == other.maxRayDepth && reflectionDepth == other.reflectionDepth
-        && refractionDepth == other.refractionDepth && version == other.version && worldToView == other.worldToView && projection == other.projection
+        && refractionDepth == other.refractionDepth && domeCameraVisibility == other.domeCameraVisibility && version == other.version && worldToView == other.worldToView && projection == other.projection
         && sameWindow(window, other.window) && sameWindow(display, other.display) && mapping == other.mapping && raster == other.raster
         && rasterSamples == other.rasterSamples && unwrap == other.unwrap && motionVectors == other.motionVectors && cryptomatteDepth == other.cryptomatteDepth
         && sameSampling(sampling, other.sampling) && motion == other.motion && bindings == other.bindings;
@@ -878,6 +878,7 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
     frame.maxRayDepth = depthSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingMaxRayDepth)), kWavefrontDefaultMaxRayDepth);
     frame.reflectionDepth = depthSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingReflectionDepth)), kWavefrontDefaultReflectionDepth);
     frame.refractionDepth = depthSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingRefractionDepth)), kWavefrontDefaultRefractionDepth);
+    frame.domeCameraVisibility = GetRenderIndex()->GetRenderDelegate()->GetRenderSetting<bool>(HdRenderSettingsTokens->domeLightCameraVisibility, true);
     frame.window = renderWindow(*renderPassState);
     frame.display = displayWindow(*renderPassState, frame.window);
     frame.mapping = mappingSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingProjection)));
@@ -922,6 +923,7 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
     key.maxRayDepth = frame.maxRayDepth;
     key.reflectionDepth = frame.reflectionDepth;
     key.refractionDepth = frame.refractionDepth;
+    key.domeCameraVisibility = frame.domeCameraVisibility;
     key.sampling = frame.sampling;
     key.motion = motion;
     key.bindings = bindings;

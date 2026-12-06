@@ -116,7 +116,9 @@ do not replace the component's.
 - **Thumbnail Background** is what the thumbnail shows where nothing is
   rendered: **Transparent**, or **Colour**, which lays the render over
   **Thumbnail Background Color**, a colour of the project's working space, and
-  makes the thumbnail opaque.
+  makes the thumbnail opaque. Either way the render's background is
+  transparent, as USDRenderSettings' Transparent Background makes it: dome
+  lights light the component without showing behind it.
 
 The render waits for the renderer to finish; cancelling the write stops it.
 

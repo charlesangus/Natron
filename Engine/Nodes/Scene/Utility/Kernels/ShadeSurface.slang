@@ -15,7 +15,7 @@ import AovData;
 // a path takes by reflection and by refraction. aovs: the bits, at the kAov indices of AovData.slang,
 // of the AOVs in aovOut, the same at every bounce. aovLayout: the camera rays aovOut holds, which every
 // bounce writes at its path's pixel; the light group planes after the AOVs; the plane emission and
-// surfaces that show themselves go to, or kNoLightGroup.
+// surfaces that show themselves go to, or kNoLightGroup; 1 when direct paths' misses hide the domes.
 struct ShadeParams
 {
     float4 projection;
@@ -507,7 +507,8 @@ void writeDataAovs(uint index, GeometryRecord geometry, uint instance, uint prim
         writeAov(kAovPrimvar, index, surfacePrimvar(primvars, triangles, geometry, primitive, u, v));
 }
 
-// A miss sees every dome light behind the scene, opaque as Storm's sky dome draws it.
+// A miss sees every dome light behind the scene, opaque as Storm's sky dome draws it, unless the domes are
+// hidden from the camera and the path has only gone straight on from it.
 void writeBackground(uint index, PathState path)
 {
     const uint count = params.count;
@@ -517,6 +518,8 @@ void writeBackground(uint index, PathState path)
 
     if (params.bounce.x == 0)
         writeNothing(index);
+    if (params.aovLayout.w != 0 && lobeOf(path) == kPathDirect)
+        return;
     for (uint l = 0; l < params.lighting.w; ++l) {
         const LightRecord light = lights[l];
 

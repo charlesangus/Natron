@@ -58,6 +58,7 @@
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
+#include "Engine/Nodes/Scene/RenderSettingsPrim.h"
 #include "Engine/Nodes/Scene/SceneComponent.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -1779,6 +1780,8 @@ USDComponentOutput::renderThumbnail(const ComponentThumbnail::Scene& scene,
     if (request.renderer.empty()) {
         request.renderer = kRenderDelegateUtilityId;
     }
+    // Both backgrounds go under the render, which must leave alpha zero where the default rig's dome would show.
+    request.settings = RenderSettingsPrim::transparentBackground(request.renderer);
 
     HydraRender::Result result;
     std::string error;

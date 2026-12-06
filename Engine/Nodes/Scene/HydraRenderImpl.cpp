@@ -776,6 +776,7 @@ onlyUtilityFrameSettingsDiffer(const RendererSettings& a,
         kUtilitySettingMaxCutouts,
         kUtilitySettingMotionVectorMode,
         kUtilitySettingCryptomatteDepth,
+        HdRenderSettingsTokens->domeLightCameraVisibility.GetText(),
     };
 
     if (a.size() != b.size()) {

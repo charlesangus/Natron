@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -36,7 +37,9 @@
 #include <utility>
 #include <vector>
 
+#include <QDebug>
 #include <QString>
+#include <QThreadPool>
 
 #include <ofxImageEffect.h>
 
@@ -504,12 +507,45 @@ recordTakeSaved(const AppInstancePtr& app, const TakeName& take)
     if (!catalog || !catalog->isOpen()) {
         return std::string();
     }
-    std::int64_t imageId = 0;
-    std::string error = catalog->imageIdForPath(recordedPathOf(take.imagePath), &imageId);
-    if (!error.empty() || imageId == 0) {
+    const std::string imagePath = recordedPathOf(take.imagePath);
+    const std::string takeName = take.take;
+    const int latest = latestOnDisk(take);
+    PhotoCatalog* target = catalog.get();
+    const std::function<std::string()> record = [target, imagePath, takeName, latest]() {
+        std::int64_t imageId = 0;
+        const std::string error = target->imageIdForPath(imagePath, &imageId);
+        if (!error.empty() || imageId == 0) {
+            return error;
+        }
+        return target->setTakeLatestVersion(imageId, takeName, latest, nullptr, true);
+    };
+    const std::string error = record();
+    if (error != PhotoCatalog::busyError()) {
         return error;
     }
-    return catalog->setTakeLatestVersion(imageId, take.take, latestOnDisk(take), nullptr, true);
+    // An import or sidecar job can hold the catalog for minutes; the save has succeeded, so its
+    // record waits for the job on a worker instead of failing or blocking the GUI.
+    QThreadPool::globalInstance()->start([catalog, record]() {
+        const std::string queued = catalog->runQueuedWrite(record);
+        if (!queued.empty() && !catalog->shuttingDown()) {
+            qWarning().noquote() << QString::fromStdString("Cannot record a take save in the photo catalog: " + queued);
+        }
+    });
+
+    return std::string();
+}
+
+bool
+catalogTakeName(const std::string& imagePath, const std::string& takeName, int latestVersion, TakeName* out)
+{
+    if (latestVersion < 1) {
+        return false;
+    }
+    out->imagePath = imagePath;
+    out->take = takeName;
+    out->version = latestVersion;
+
+    return true;
 }
 
 std::string
@@ -531,10 +567,27 @@ openTake(const AppInstancePtr& app, const std::string& imagePath, const std::str
     if (name.version < 1) {
         return std::string(take.empty() ? "The image" : "The take") + " has no project beside " + imagePath;
     }
+
+    return openTake(app, name, opened);
+}
+
+std::string
+openTake(const AppInstancePtr& app, const TakeName& take, AppInstancePtr* opened)
+{
+    namespace fs = std::filesystem;
+    if (opened) {
+        opened->reset();
+    }
+    std::error_code ec;
+    TakeName name = take;
+    name.imagePath = fs::absolute(fs::path(take.imagePath), ec).string();
+    if (name.version < 1 || !fs::is_regular_file(fs::path(name.format()), ec)) {
+        return "The take's project is missing: " + name.format();
+    }
     // Closing first keeps the take in this window: the GUI loadProject opens another window for a non-empty project,
     // and resetProject is where a modified project asks to be saved and can be cancelled.
     if (!app->resetProject()) {
-        return "Opening the take was cancelled";
+        return openTakeCancelled();
     }
     const AppInstancePtr result = app->loadProject(name.format());
     if (!result) {
@@ -548,6 +601,13 @@ openTake(const AppInstancePtr& app, const std::string& imagePath, const std::str
         *opened = result;
     }
     return std::string();
+}
+
+const std::string&
+openTakeCancelled()
+{
+    static const std::string error("Opening the take was cancelled");
+    return error;
 }
 
 std::string

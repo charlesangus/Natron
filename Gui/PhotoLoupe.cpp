@@ -49,7 +49,6 @@
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/IO/RenderOutput.h"
 #include "Engine/Nodes/Image/EdgeModeKnob.h"
-#include "Engine/Photo/PhotoTakes.h"
 #include "Engine/Photo/PhotoThumbnailWorker.h"
 #include "Engine/Project.h"
 #include "Engine/RectD.h"
@@ -108,7 +107,7 @@ bool
 sameSource(const PhotoLoupe::Source& a,
            const PhotoLoupe::Source& b)
 {
-    return a.imagePath == b.imagePath && a.isTake == b.isTake && a.takeName == b.takeName;
+    return a.imagePath == b.imagePath && a.isTake == b.isTake && a.takeFile == b.takeFile;
 }
 
 bool
@@ -308,16 +307,7 @@ std::string
 PhotoLoupe::buildTake(const Source& source,
                       Slot* slot)
 {
-    std::string file;
-    for (const TakeVersions& takeVersions : listTakes(source.imagePath)) {
-        if (takeVersions.take == source.takeName && !takeVersions.versions.empty()) {
-            TakeName name;
-            name.imagePath = source.imagePath;
-            name.take = source.takeName;
-            name.version = takeVersions.versions.back();
-            file = name.format();
-        }
-    }
+    const std::string& file = source.takeFile;
     if (file.empty()) {
         return "The take has no project file beside " + source.imagePath;
     }

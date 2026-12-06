@@ -31,7 +31,6 @@
 #include <QtCore/QEvent>
 #include <QtCore/QFutureWatcher>
 #include <QtCore/QMetaObject>
-#include <QtCore/QPointer>
 #include <QtCore/QStringListModel>
 #include <QtCore/QThreadPool>
 #include <QtCore/QTimer>
@@ -49,6 +48,7 @@
 #include <QtWidgets/QVBoxLayout>
 
 #include "Engine/Photo/PhotoCatalog.h"
+#include "Gui/PhotoCatalogSubscription.h"
 #include "Gui/PhotoKeywordTree.h"
 
 NATRON_NAMESPACE_ENTER
@@ -231,7 +231,7 @@ struct PhotoMetadataPane::Implementation {
     std::shared_ptr<PhotoCatalog> owner;
     PhotoCatalog* catalog = nullptr;
     int catalogGeneration = 0;
-    std::uint64_t subscription = 0;
+    PhotoCatalogSubscription subscription;
 
     std::vector<std::int64_t> imageIds;
     std::vector<std::int64_t> takeIds;
@@ -542,24 +542,12 @@ PhotoMetadataPane::eventFilter(QObject* watched, QEvent* e)
 void
 PhotoMetadataPane::Implementation::subscribe(PhotoCatalog* next)
 {
-    if (subscription != 0 && catalog) {
-        catalog->unsubscribe(subscription);
-    }
-    subscription = 0;
-    if (!next) {
-        return;
-    }
     const unsigned shown = PhotoCatalog::eFieldRating | PhotoCatalog::eFieldPick | PhotoCatalog::eFieldLabel | PhotoCatalog::eFieldTitle | PhotoCatalog::eFieldCaption | PhotoCatalog::eFieldKeywords | PhotoCatalog::eFieldTakes;
-    QPointer<QTimer> timer(reloadTimer);
-    subscription = next->subscribe([timer, shown](const PhotoCatalog::Change& change) {
-        if (change.kind == PhotoCatalog::ItemKind::eCollection || (change.fields & shown) == 0 || !timer) {
-            return;
-        }
-        QMetaObject::invokeMethod(timer.data(), [timer]() {
-            if (timer) {
-                timer->start(kReloadDebounceMs);
-            } }, Qt::QueuedConnection);
-    });
+    QTimer* timer = reloadTimer;
+    subscription.subscribe(
+        next,
+        [shown](const PhotoCatalog::Change& change) { return change.kind != PhotoCatalog::ItemKind::eCollection && (change.fields & shown) != 0; },
+        [timer](const PhotoCatalog::Change&) { timer->start(kReloadDebounceMs); });
 }
 
 void

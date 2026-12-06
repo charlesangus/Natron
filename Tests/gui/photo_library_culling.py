@@ -8,7 +8,12 @@ Asserts, on a catalog of 6 imported images where the first also has the takes ma
   - with Auto-advance checked a rating moves the current tile to the next one, unchecked it stays;
   - Space on the image with takes expands it into two take tiles (main and bw) and Space again
     collapses it; clicking the take badge does the same;
-  - 5 on the bw take tile rates that take only: the main take and the image keep their rating.
+  - 5 on the bw take tile rates that take only: the main take and the image keep their rating;
+  - New Take on an image without takes, answered with an empty name, opens its main take v001 as the
+    project (the window title names it); Version Up then records v002 in the catalog through the
+    window's photo catalog, so the take tile reports version 2;
+  - with a stray v003 written beside the image behind the catalog's back, double-clicking the take
+    tile opens the version the catalog records, v002.
 
 Shot: photo-library-culling.png (the stack expanded, three tiles rated).
 """
@@ -20,11 +25,12 @@ sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd
 
 STARTUP_TIMEOUT_S = 60.0
 SETTLE_MS = 500
-WATCHDOG_S = 150
+WATCHDOG_S = 240
 IMAGE_COUNT = 6
 
 ROLE_BASE = 0x0100 + 1
-IMAGE_ID, TAKE_ID, FILE_NAME, _PATH, _THUMB, RATING, PICK, LABEL, _MISSING, _SIDECAR, TAKE_COUNT, TAKE_NAME = range(ROLE_BASE, ROLE_BASE + 12)
+(IMAGE_ID, TAKE_ID, FILE_NAME, _PATH, _THUMB, RATING, PICK, LABEL, _MISSING, _SIDECAR, TAKE_COUNT, TAKE_NAME,
+ _THUMB_ERROR, TAKE_VERSION) = range(ROLE_BASE, ROLE_BASE + 14)
 YELLOW = 2
 
 try:
@@ -32,7 +38,7 @@ try:
     from PySide6.QtCore import QEvent, QItemSelectionModel, QPointF, Qt, QTimer
     from PySide6.QtGui import QAction, QColor, QImage, QKeyEvent, QMouseEvent
     from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QGraphicsView, QListView,
-                                   QListWidget, QMenu, QWidget)
+                                   QListWidget, QMenu, QMessageBox, QWidget)
 
     import guitest as gt
     from guitest import check, report, require
@@ -196,8 +202,8 @@ try:
                           lambda: "%d rows" % model.rowCount())
         bw_row = first + 2
         check(value(first + 1, TAKE_ID) >= 0 and value(bw_row, TAKE_ID) >= 0, "the take tiles follow the image tile")
-        check(value(first + 1, TAKE_NAME) == "main" and value(bw_row, TAKE_NAME) == "bw",
-              "they are named main and bw (%r, %r)" % (value(first + 1, TAKE_NAME), value(bw_row, TAKE_NAME)))
+        check(value(first + 1, TAKE_NAME) == "" and value(bw_row, TAKE_NAME) == "bw",
+              "they are the main take (no name) and bw (%r, %r)" % (value(first + 1, TAKE_NAME), value(bw_row, TAKE_NAME)))
         select([bw_row])
         press(Qt.Key_5)
         yield from expect(lambda: value(bw_row, RATING) == 5, "5 rates the bw take", lambda: value(bw_row, RATING))
@@ -228,6 +234,59 @@ try:
         click(badge)
         yield from expect(lambda: model.rowCount() == IMAGE_COUNT, "clicking the badge again collapses it",
                           lambda: "%d rows" % model.rowCount())
+
+        gt.section("new and open takes")
+
+        def discard_save_prompt():
+            box = QApplication.activeModalWidget()
+            if isinstance(box, QMessageBox) and "Save changes" in box.text():
+                discard = box.button(QMessageBox.StandardButton.Discard)
+                if discard is not None:
+                    discard.click()
+
+        discard_timer = QTimer()
+        discard_timer.timeout.connect(discard_save_prompt)
+        discard_timer.start(200)
+
+        def title():
+            return gui.windowTitle()
+
+        new_take = action_named(gui, "New Take...")
+        open_take = action_named(gui, "Open Take")
+        require(new_take is not None and open_take is not None, "the File menu has New Take and Open Take")
+        target = row_of("img_002.jpg")
+        require(target >= 0 and value(target, TAKE_COUNT) == 0, "img_002 has no take yet")
+        select([target])
+        yield ("sleep", SETTLE_MS)
+        yield from gt.run_modal(new_take, "PhotoNewTakeDialog", lambda d: d.setTextValue(""))
+        yield from expect(lambda: "img_002.jpg - main - v001" in title(), "New Take opens the main take v001", title, 30.0)
+        check(os.path.exists(os.path.join(photos, "img_002.jpg.v001.ntpz")), "the take's v001 is on disk")
+
+        version_up = action_named(gui, "Version Up")
+        require(version_up is not None, "the File menu has Version Up")
+        version_up.trigger()
+        yield from expect(lambda: "img_002.jpg - main - v002" in title(), "Version Up moves to v002", title, 30.0)
+        yield from expect(lambda: value(row_of("img_002.jpg"), TAKE_COUNT) == 1, "the image shows its take",
+                          lambda: value(row_of("img_002.jpg"), TAKE_COUNT))
+        target = row_of("img_002.jpg")
+        select([target])
+        press(Qt.Key_Space)
+        yield from expect(lambda: model.rowCount() == IMAGE_COUNT + 1, "the stack expands to its take",
+                          lambda: "%d rows" % model.rowCount())
+        take_row = target + 1
+        yield from expect(lambda: value(take_row, TAKE_VERSION) == 2, "the catalog records v002 for the take",
+                          lambda: value(take_row, TAKE_VERSION))
+
+        open(os.path.join(photos, "img_002.jpg.v003.ntpz"), "w").close()
+        require(app.resetProject(), "reset the project so the take is opened afresh")
+        yield from expect(lambda: "img_002.jpg" not in title(), "the reset project is no take", title)
+        select([take_row])
+        yield ("sleep", SETTLE_MS)
+        view.doubleClicked.emit(model.index(take_row, 0))
+        yield ("sleep", SETTLE_MS)
+        yield from expect(lambda: "img_002.jpg - main - v002" in title() and value(take_row, TAKE_VERSION) == 2,
+                          "double-clicking opens the catalog's v002, not the stray v003", title, 30.0)
+        discard_timer.stop()
 
         faulthandler.cancel_dump_traceback_later()
 

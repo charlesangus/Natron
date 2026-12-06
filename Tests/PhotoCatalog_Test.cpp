@@ -904,6 +904,71 @@ TEST_F(PhotoMetadataEditTest, TakesHaveTheirOwnRatingPickLabelAndSidecar)
     EXPECT_EQ(std::vector<std::string>({ "0" }), column("SELECT pick FROM takes"));
 }
 
+TEST_F(PhotoMetadataEditTest, SidecarTransferUnderALeaseCoversImagesAndTakesAndStops)
+{
+    execSql("INSERT INTO takes (id, image_id, name) VALUES (1, " + std::to_string(_idA) + ", 'alt')");
+    PhotoCatalog catalog;
+    ASSERT_EQ("", catalog.open(_path));
+    ASSERT_EQ("", catalog.setRating(PhotoCatalog::ItemKind::eImage, { _idA, _idB }, 2));
+    ASSERT_EQ("", catalog.setRating(PhotoCatalog::ItemKind::eTake, { 1 }, 4));
+    std::vector<PhotoCatalog::Change> seen;
+    catalog.subscribe([&seen](const PhotoCatalog::Change& c) { seen.push_back(c); });
+
+    std::vector<std::pair<std::size_t, std::size_t>> steps;
+    PhotoCatalog::SidecarProgress progress;
+    progress.step = [&steps](std::size_t done, std::size_t total) { steps.emplace_back(done, total); };
+    PhotoCatalog::SidecarResult images;
+    PhotoCatalog::SidecarResult takes;
+    {
+        PhotoCatalog::ImportLease lease(catalog);
+        ASSERT_TRUE(lease.ok());
+        EXPECT_EQ("", catalog.transferSidecars(PhotoCatalog::SidecarTransfer::eSaveToFile, { _idA, _idB, _idA }, { 1 }, &images, &takes, lease, progress));
+        EXPECT_FALSE(lease.ok());
+    }
+    EXPECT_EQ(std::vector<std::int64_t>({ _idA, _idB }), images.succeeded);
+    EXPECT_EQ(std::vector<std::int64_t>({ 1 }), takes.succeeded);
+    EXPECT_EQ((std::vector<std::pair<std::size_t, std::size_t>>({ { 0, 3 }, { 1, 3 }, { 2, 3 } })), steps);
+    EXPECT_TRUE(std::filesystem::exists(PhotoMetadata::sidecarPath(_a)));
+    EXPECT_TRUE(std::filesystem::exists(PhotoMetadata::sidecarPath(_b)));
+    EXPECT_TRUE(std::filesystem::exists(PhotoMetadata::takeSidecarPath(_a, "alt")));
+    ASSERT_EQ(1u, seen.size());
+    EXPECT_EQ(PhotoCatalog::ItemKind::eImage, seen[0].kind);
+
+    PhotoUserFields edited;
+    edited.rating = 5;
+    ASSERT_EQ("", PhotoMetadata::writeSidecar(_a, edited));
+    ASSERT_EQ("", PhotoMetadata::writeSidecar(_b, edited));
+    ASSERT_EQ("", PhotoMetadata::writeSidecar(_a + ".alt", edited));
+    std::atomic<bool> cancel { false };
+    steps.clear();
+    seen.clear();
+    progress.cancel = &cancel;
+    progress.step = [&steps, &cancel](std::size_t done, std::size_t total) {
+        steps.emplace_back(done, total);
+        cancel.store(true);
+    };
+    {
+        PhotoCatalog::ImportLease lease(catalog);
+        ASSERT_TRUE(lease.ok());
+        EXPECT_EQ("", catalog.transferSidecars(PhotoCatalog::SidecarTransfer::eReadFromFile, { _idA, _idB }, { 1 }, &images, &takes, lease, progress));
+    }
+    EXPECT_EQ(std::vector<std::int64_t>({ _idA }), images.succeeded);
+    EXPECT_TRUE(takes.succeeded.empty());
+    EXPECT_EQ((std::vector<std::pair<std::size_t, std::size_t>>({ { 0, 3 } })), steps);
+    ASSERT_EQ(1u, seen.size());
+    EXPECT_EQ(std::vector<std::int64_t>({ _idA }), seen[0].ids);
+
+    PhotoCatalog::ImportLease other(catalog);
+    ASSERT_TRUE(other.ok());
+    PhotoCatalog::ImportLease refused(catalog);
+    EXPECT_EQ(PhotoCatalog::busyError(), catalog.transferSidecars(PhotoCatalog::SidecarTransfer::eSaveToFile, { _idA }, {}, &images, &takes, refused, PhotoCatalog::SidecarProgress()));
+    other.release();
+    catalog.close();
+
+    EXPECT_EQ(std::vector<std::string>({ "5", "2" }), column("SELECT rating FROM images ORDER BY filename"));
+    EXPECT_EQ(std::vector<std::string>({ "4" }), column("SELECT rating FROM takes"));
+}
+
 TEST_F(PhotoImportTest, GpsIsStoredOnImport)
 {
     const std::string located = makeJpeg("src/gps.jpg");

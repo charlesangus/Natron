@@ -40,6 +40,7 @@
 #include <QImage>
 #include <QString>
 #include <QTemporaryDir>
+#include <QThreadPool>
 
 #include <sqlite3.h>
 
@@ -518,6 +519,100 @@ TEST_F(TakeFixture, TakeSavesKeepTheCatalogInStep)
     EXPECT_EQ(std::vector<std::string>({ "|2", "bw|1" }), sqlRows(catalogPath, "SELECT name, latest_version FROM takes ORDER BY name"));
     EXPECT_EQ(std::vector<std::string>({ "0" }), sqlRows(catalogPath, "SELECT count(*) FROM thumbnails"));
     getApp()->setPhotoCatalog(std::shared_ptr<PhotoCatalog>());
+}
+
+TEST(PhotoTakesName, CatalogTakeNameUsesTheRecordedVersion)
+{
+    TakeName name;
+    EXPECT_FALSE(catalogTakeName("/p/a.png", "bw", 0, &name));
+    EXPECT_EQ(std::string(), name.imagePath);
+    ASSERT_TRUE(catalogTakeName("/p/a.png", "bw", 3, &name));
+    EXPECT_EQ("/p/a.png.bw.v003.ntpz", name.format());
+    ASSERT_TRUE(catalogTakeName("/p/a.png", "", 2, &name));
+    EXPECT_EQ("/p/a.png.v002.ntpz", name.format());
+    ASSERT_TRUE(catalogTakeName("/p/a.png", "main", 1, &name));
+    EXPECT_EQ("/p/a.png.main.v001.ntpz", name.format());
+}
+
+TEST_F(TakeFixture, OpenTakeOpensTheVersionAskedFor)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string image = writeImage(dir);
+    ASSERT_EQ(std::string(), createTake(image, "", std::string()));
+    AppInstancePtr opened;
+    ASSERT_EQ(std::string(), openTake(getApp(), image, "", &opened));
+    TakeName saved;
+    ASSERT_EQ(std::string(), versionUpTake(opened, &saved));
+    ASSERT_EQ(2, saved.version);
+
+    TakeName first;
+    ASSERT_TRUE(catalogTakeName(image, "", 1, &first));
+    AppInstancePtr reopened;
+    ASSERT_EQ(std::string(), openTake(opened, first, &reopened));
+    TakeName current;
+    ASSERT_TRUE(reopened->getCurrentTake(&current));
+    EXPECT_EQ(1, current.version);
+
+    TakeName missing;
+    ASSERT_TRUE(catalogTakeName(image, "", 7, &missing));
+    AppInstancePtr none;
+    EXPECT_NE(std::string(), openTake(reopened, missing, &none));
+    EXPECT_TRUE(none == nullptr);
+    ASSERT_TRUE(reopened->getCurrentTake(&current));
+    EXPECT_EQ(1, current.version);
+}
+
+TEST_F(TakeFixture, ATakeSavedWhileTheCatalogIsHeldIsRecordedOnceItIsFree)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string image = writeImage(dir);
+    const std::string folder = std::filesystem::canonical(dir.path().toStdString()).string();
+    const std::string catalogPath = folder + "/lib" + PhotoCatalog::extension();
+
+    std::shared_ptr<PhotoCatalog> catalog(new PhotoCatalog);
+    ASSERT_EQ(std::string(), catalog->create(catalogPath));
+    {
+        PhotoCatalog::ImageWriter writer(*catalog);
+        ASSERT_EQ(std::string(), writer.error());
+        PhotoCatalog::ImageRecord record;
+        record.folder = folder;
+        record.filename = "IMG_0001.png";
+        bool inserted = false;
+        ASSERT_EQ(std::string(), writer.begin());
+        ASSERT_EQ(std::string(), writer.insert(record, &inserted));
+        ASSERT_EQ(std::string(), writer.commit());
+        ASSERT_TRUE(inserted);
+    }
+    std::int64_t imageId = 0;
+    ASSERT_EQ(std::string(), catalog->imageIdForPath(folder + "/IMG_0001.png", &imageId));
+    ASSERT_TRUE(imageId != 0);
+    ASSERT_EQ(std::string(), createTake(*catalog, imageId, "", nullptr));
+
+    getApp()->setPhotoCatalog(catalog);
+    AppInstancePtr opened;
+    ASSERT_EQ(std::string(), openTake(getApp(), image, "", &opened));
+    TakeName saved;
+    {
+        PhotoCatalog::ImportLease held(*catalog);
+        ASSERT_TRUE(held.ok());
+        EXPECT_EQ(std::string(), versionUpTake(opened, &saved));
+        EXPECT_EQ(2, saved.version);
+    }
+    EXPECT_TRUE(QThreadPool::globalInstance()->waitForDone(10000));
+    getApp()->setPhotoCatalog(std::shared_ptr<PhotoCatalog>());
+    ASSERT_EQ(std::string(), catalog->close());
+    EXPECT_EQ(std::vector<std::string>({ "|2" }), sqlRows(catalogPath, "SELECT name, latest_version FROM takes ORDER BY name"));
+}
+
+TEST_F(TakeFixture, TheAppLetsGoOfACatalogItsOwnerDrops)
+{
+    std::shared_ptr<PhotoCatalog> catalog(new PhotoCatalog);
+    getApp()->setPhotoCatalog(catalog);
+    EXPECT_TRUE(getApp()->getPhotoCatalog() == catalog);
+    catalog.reset();
+    EXPECT_TRUE(getApp()->getPhotoCatalog() == nullptr);
 }
 
 namespace {

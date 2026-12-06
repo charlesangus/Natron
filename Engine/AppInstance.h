@@ -646,7 +646,8 @@ public:
 
     /**
      * @brief The open photo catalog that take saves keep in step, null when none is open. The Library
-     * panel sets it. Main thread only.
+     * panel of the window sets it when it opens a catalog; the app holds it weakly, so it turns null
+     * once the panel switches or closes it. Main thread only.
      **/
     std::shared_ptr<PhotoCatalog> getPhotoCatalog() const;
     void setPhotoCatalog(const std::shared_ptr<PhotoCatalog>& catalog);

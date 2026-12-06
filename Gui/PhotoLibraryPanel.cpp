@@ -43,7 +43,6 @@
 #include <QtCore/QItemSelectionModel>
 #include <QtCore/QMetaObject>
 #include <QtCore/QMimeData>
-#include <QtCore/QPointer>
 #include <QtCore/QSettings>
 #include <QtCore/QSignalBlocker>
 #include <QtCore/QStringList>
@@ -87,6 +86,8 @@
 #include "Engine/Photo/PhotoImport.h"
 #include "Engine/Photo/PhotoTakes.h"
 #include "Gui/Gui.h"
+#include "Gui/GuiAppInstance.h"
+#include "Gui/PhotoCatalogSubscription.h"
 #include "Gui/PhotoExportDialog.h"
 #include "Gui/PhotoFilterBar.h"
 #include "Gui/PhotoLibraryModel.h"
@@ -375,7 +376,7 @@ struct PhotoLibraryPanel::Implementation {
     std::shared_ptr<std::atomic<bool>> sidebarCancel;
     bool sidebarQueued = false;
     std::unique_ptr<QThreadPool> sidebarPool;
-    std::uint64_t subscription = 0;
+    PhotoCatalogSubscription subscription;
     std::vector<PhotoCatalog::CollectionRow> collectionRows;
     QSlider* tileSize;
     QCheckBox* autoAdvance;
@@ -395,6 +396,8 @@ struct PhotoLibraryPanel::Implementation {
     QAction* actionPasteMetadata = nullptr;
     QAction* actionSyncMetadata = nullptr;
     QAction* actionExport = nullptr;
+    QAction* actionOpenTake = nullptr;
+    QAction* actionNewTake = nullptr;
     QAction* actionCopyDevelop = nullptr;
     QAction* actionPasteDevelop = nullptr;
     QAction* actionUndoPasteDevelop = nullptr;
@@ -466,6 +469,10 @@ struct PhotoLibraryPanel::Implementation {
     void stopSidebar();
     void rebuildCollections(std::vector<PhotoCatalog::CollectionRow> rows);
     void subscribeTo(PhotoCatalog* next);
+    /// Stops the window's saves recording takes into the catalog this panel is letting go of.
+    void releaseAppCatalog();
+    // Kept apart from gui, which the window tears down before it destroys this panel.
+    AppInstanceWPtr catalogApp;
     void showScope(const PhotoCatalog::QueryScope& scope, QTreeView* from);
     const PhotoCatalog::CollectionRow* collectionRow(std::int64_t id) const;
     QString collectionPath(std::int64_t id) const;
@@ -504,8 +511,10 @@ struct PhotoLibraryPanel::Implementation {
     void showSelectionMetadata();
     void holdSelection();
     void restoreSelection();
-    /// The tile metadata is copied from: the current tile when it is selected, else the first
-    /// selected one. False when nothing is selected.
+    /// The current tile when it is selected, else the first selected one; invalid when nothing is.
+    QModelIndex currentTile() const;
+    /// The tile metadata is copied from and takes open from: currentTile(). False when nothing is
+    /// selected.
     bool sourceTile(PhotoCatalog::ItemKind* kind, std::int64_t* id, QString* name) const;
     bool pickFields(const QString& title, const QString& intro, const QString& applyText, const PhotoCatalog::MetadataFields& fields,
                     const char* settingsKey, unsigned* mask);
@@ -516,6 +525,14 @@ struct PhotoLibraryPanel::Implementation {
     void syncWrittenMetadata();
     void copyDevelop();
     void copyWrittenDevelop();
+    /// The latest version of the tile's take, or of an image tile's default take, as the catalog
+    /// records it. False after reporting a catalog error; *found tells whether there is a take.
+    bool takeOfTile(PhotoCatalog::ItemKind kind, std::int64_t id, TakeName* take, bool* found);
+    void openTileTake();
+    void openWrittenTileTake();
+    void newTileTake();
+    void createWrittenTake(std::int64_t imageId, const std::string& takeName);
+    void openTakeFile(const TakeName& take);
     void pasteDevelop();
     void startPaste(const std::vector<PasteDevelopTarget>& targets);
     void stepPaste();
@@ -655,6 +672,11 @@ PhotoLibraryPanel::Implementation::buildUi()
     view->installEventFilter(panel);
     view->viewport()->installEventFilter(panel);
     QObject::connect(view, &QWidget::customContextMenuRequested, panel, [this](const QPoint& pos) { showContextMenu(pos); });
+    QObject::connect(view, &QAbstractItemView::doubleClicked, panel, [this](const QModelIndex& index) {
+        if (index.isValid() && !index.data(PhotoLibraryModel::MissingRole).toBool()) {
+            openTileTake();
+        }
+    });
 
     metadata = new PhotoMetadataPane(splitter);
     QObject::connect(metadata, &PhotoMetadataPane::editFailed, panel, [this](const QString& error) { succeeded(error.toStdString()); });
@@ -815,6 +837,12 @@ PhotoLibraryPanel::Implementation::buildActions(QMenu* fileMenu)
     actionExport->setObjectName(QStringLiteral("photoLibraryExportAction"));
     actionExport->setToolTip(tr("Renders the selected tiles' takes to files through an export preset."));
     fileMenu->addSeparator();
+    actionOpenTake = fileMenu->addAction(tr("Open Take"), panel, [this]() { openTileTake(); });
+    actionOpenTake->setObjectName(QStringLiteral("photoLibraryOpenTakeAction"));
+    actionOpenTake->setToolTip(tr("Opens the latest version of the current tile's take, or of an image's default take, as the project. Double-clicking a tile does the same."));
+    actionNewTake = fileMenu->addAction(tr("New Take..."), panel, [this]() { newTileTake(); });
+    actionNewTake->setObjectName(QStringLiteral("photoLibraryNewTakeAction"));
+    actionNewTake->setToolTip(tr("Starts a take of the current tile's image from the Photo Default Template and opens it as the project."));
     actionCopyDevelop = fileMenu->addAction(withShortcut(tr("Copy Develop"), kCopyDevelopKey), panel, &PhotoLibraryPanel::copyDevelop);
     actionCopyDevelop->setObjectName(QStringLiteral("photoLibraryCopyDevelopAction"));
     actionCopyDevelop->setToolTip(tr("Keeps the latest version of the current tile's take for Paste Develop."));
@@ -950,24 +978,21 @@ PhotoLibraryPanel::Implementation::addSidebarSection(QSplitter* sidebar, const Q
 void
 PhotoLibraryPanel::Implementation::subscribeTo(PhotoCatalog* next)
 {
-    if (subscription != 0 && catalog) {
-        catalog->unsubscribe(subscription);
+    QTimer* timer = sidebarTimer;
+    subscription.subscribe(
+        next,
+        [](const PhotoCatalog::Change& change) { return change.kind == PhotoCatalog::ItemKind::eCollection || (change.fields & PhotoCatalog::eFieldKeywords) != 0; },
+        [timer](const PhotoCatalog::Change&) { timer->start(kSidebarDebounceMs); });
+}
+
+void
+PhotoLibraryPanel::Implementation::releaseAppCatalog()
+{
+    const AppInstancePtr app = catalogApp.lock();
+    if (app && catalog && app->getPhotoCatalog() == catalog) {
+        app->setPhotoCatalog(std::shared_ptr<PhotoCatalog>());
     }
-    subscription = 0;
-    if (!next) {
-        return;
-    }
-    QPointer<QTimer> timer(sidebarTimer);
-    subscription = next->subscribe([timer](const PhotoCatalog::Change& change) {
-        const bool relevant = change.kind == PhotoCatalog::ItemKind::eCollection || (change.fields & PhotoCatalog::eFieldKeywords) != 0;
-        if (!relevant || !timer) {
-            return;
-        }
-        QMetaObject::invokeMethod(timer.data(), [timer]() {
-            if (timer) {
-                timer->start(kSidebarDebounceMs);
-            } }, Qt::QueuedConnection);
-    });
+    catalogApp.reset();
 }
 
 const PhotoCatalog::CollectionRow*
@@ -1470,6 +1495,8 @@ PhotoLibraryPanel::Implementation::updateState()
         actionPasteMetadata->setEnabled(selected && metadataCopied);
         actionSyncMetadata->setEnabled(selected && view->selectionModel()->selectedIndexes().size() > 1);
         actionExport->setEnabled(exportable);
+        actionOpenTake->setEnabled(selected);
+        actionNewTake->setEnabled(selected);
         actionCopyDevelop->setEnabled(selected);
         actionPasteDevelop->setEnabled(selected && !copiedDevelop.empty());
         actionUndoPasteDevelop->setEnabled(open && idle && lastPaste != nullptr);
@@ -1630,24 +1657,32 @@ PhotoLibraryPanel::Implementation::restoreSelection()
     }
 }
 
+QModelIndex
+PhotoLibraryPanel::Implementation::currentTile() const
+{
+    const QModelIndex index = view->currentIndex();
+    if (index.isValid() && view->selectionModel()->isSelected(index)) {
+        return index;
+    }
+    const QModelIndexList selected = view->selectionModel()->selectedIndexes();
+
+    return selected.isEmpty() ? QModelIndex() : selected.front();
+}
+
 bool
 PhotoLibraryPanel::Implementation::sourceTile(PhotoCatalog::ItemKind* kind, std::int64_t* id, QString* name) const
 {
-    QModelIndex index = view->currentIndex();
-    if (!index.isValid() || !view->selectionModel()->isSelected(index)) {
-        const QModelIndexList selected = view->selectionModel()->selectedIndexes();
-        if (selected.isEmpty()) {
-            return false;
-        }
-        index = selected.front();
+    const QModelIndex index = currentTile();
+    if (!index.isValid()) {
+        return false;
     }
     const std::int64_t takeId = index.data(PhotoLibraryModel::TakeIdRole).toLongLong();
     *kind = takeId >= 0 ? PhotoCatalog::ItemKind::eTake : PhotoCatalog::ItemKind::eImage;
     *id = takeId >= 0 ? takeId : index.data(PhotoLibraryModel::ImageIdRole).toLongLong();
     *name = index.data(PhotoLibraryModel::FileNameRole).toString();
-    const QString take = index.data(PhotoLibraryModel::TakeNameRole).toString();
-    if (takeId >= 0 && !take.isEmpty()) {
-        *name += QStringLiteral(" (%1)").arg(take);
+    if (takeId >= 0) {
+        const QString take = index.data(PhotoLibraryModel::TakeNameRole).toString();
+        *name += QStringLiteral(" (%1)").arg(take.isEmpty() ? tr("main") : take);
     }
 
     return true;
@@ -1918,10 +1953,12 @@ PhotoLibraryPanel::Implementation::refreshLoupe()
         }
         PhotoLoupe::Source source;
         source.imagePath = index.data(PhotoLibraryModel::PathRole).toString().toStdString();
+        TakeName take;
         if (index.data(PhotoLibraryModel::TakeIdRole).toLongLong() >= 0) {
             source.isTake = true;
-            const QString name = index.data(PhotoLibraryModel::TakeNameRole).toString();
-            source.takeName = (name == QLatin1String("main")) ? std::string() : name.toStdString();
+            if (catalogTakeName(source.imagePath, index.data(PhotoLibraryModel::TakeNameRole).toString().toStdString(), index.data(PhotoLibraryModel::TakeVersionRole).toInt(), &take)) {
+                source.takeFile = take.format();
+            }
         } else if (index.data(PhotoLibraryModel::TakeCountRole).toInt() > 0) {
             std::vector<PhotoCatalog::TakeRow> takes;
             const std::string takesError = catalog->takesOfImage(index.data(PhotoLibraryModel::ImageIdRole).toLongLong(), &takes);
@@ -1933,9 +1970,9 @@ PhotoLibraryPanel::Implementation::refreshLoupe()
             }
             if (takesError.empty()) {
                 const PhotoCatalog::TakeRow* chosen = PhotoCatalog::defaultTake(takes);
-                if (chosen && chosen->latestVersion >= 1) {
+                if (chosen && catalogTakeName(source.imagePath, chosen->name, chosen->latestVersion, &take)) {
                     source.isTake = true;
-                    source.takeName = chosen->name;
+                    source.takeFile = take.format();
                 }
             }
         }
@@ -1984,6 +2021,9 @@ PhotoLibraryPanel::Implementation::showContextMenu(const QPoint& pos)
     menu.addSeparator();
     menu.addAction(tr("Export..."), panel, [this]() { exportSelection(); })->setEnabled(!busy());
     menu.addSeparator();
+    menu.addAction(tr("Open Take"), panel, [this]() { openTileTake(); })->setEnabled(!busy());
+    menu.addAction(tr("New Take..."), panel, [this]() { newTileTake(); })->setEnabled(!busy());
+    menu.addSeparator();
     menu.addAction(withShortcut(tr("Copy Develop"), kCopyDevelopKey), panel, [this]() { copyDevelop(); })->setEnabled(!busy());
     menu.addAction(withShortcut(tr("Paste Develop"), kPasteDevelopKey), panel, [this]() { pasteDevelop(); })->setEnabled(!busy() && !copiedDevelop.empty());
     menu.addAction(tr("Undo Paste Develop"), panel, [this]() { undoPasteDevelop(); })->setEnabled(!busy() && lastPaste != nullptr);
@@ -2010,43 +2050,40 @@ PhotoLibraryPanel::Implementation::runSidecar(bool write)
     std::vector<std::int64_t> imageIds;
     std::vector<std::int64_t> takeIds;
     selection(&imageIds, &takeIds);
-    if (!catalog || (imageIds.empty() && takeIds.empty())) {
+    if (!catalog || busy() || (imageIds.empty() && takeIds.empty())) {
         return;
     }
     if (!write && QMessageBox::question(panel, tr("Read Metadata from File"), tr("Replace the catalog's rating, pick, label and keywords of the %1 selected tiles with those in their sidecar files?").arg(imageIds.size() + takeIds.size())) != QMessageBox::Yes) {
         return;
     }
-    std::size_t succeeded = 0;
-    std::size_t failed = 0;
-    QString firstFailure;
-    const std::pair<PhotoCatalog::ItemKind, const std::vector<std::int64_t>*> groups[] = {
-        { PhotoCatalog::ItemKind::eImage, &imageIds },
-        { PhotoCatalog::ItemKind::eTake, &takeIds },
-    };
-    for (const auto& group : groups) {
-        if (group.second->empty()) {
-            continue;
-        }
-        PhotoCatalog::SidecarResult result;
-        const std::string error = write ? catalog->saveMetadataToFile(group.first, *group.second, &result)
-                                        : catalog->readMetadataFromFile(group.first, *group.second, &result);
-        if (!error.empty()) {
-            showError(fromStd(error));
+    PhotoCatalog* target = catalog.get();
+    const PhotoCatalog::SidecarTransfer transfer = write ? PhotoCatalog::SidecarTransfer::eSaveToFile : PhotoCatalog::SidecarTransfer::eReadFromFile;
+    startJob(write ? tr("Saving metadata to files...") : tr("Reading metadata from files..."), true,
+             [target, transfer, write, imageIds, takeIds](const std::shared_ptr<JobShared>& job, PhotoCatalog::ImportLease& lease) {
+                 PhotoCatalog::SidecarProgress progress;
+                 progress.cancel = &job->cancel;
+                 progress.step = [job](std::size_t done, std::size_t total) {
+                     std::lock_guard<std::mutex> lock(job->mutex);
+                     job->done = done;
+                     job->total = total;
+                 };
+                 PhotoCatalog::SidecarResult images;
+                 PhotoCatalog::SidecarResult takes;
+                 JobResult out;
+                 out.error = fromStd(target->transferSidecars(transfer, imageIds, takeIds, &images, &takes, lease, progress));
+                 const std::size_t succeeded = images.succeeded.size() + takes.succeeded.size();
+                 const std::size_t failed = images.failures.size() + takes.failures.size();
+                 out.summary = write ? tr("Saved metadata for %1 of the selected tiles").arg(succeeded) : tr("Read metadata for %1 of the selected tiles").arg(succeeded);
+                 if (failed) {
+                     const std::string& first = images.failures.empty() ? takes.failures.front().second : images.failures.front().second;
+                     out.summary += tr(", %1 failed: %2").arg(failed).arg(fromStd(first));
+                 }
+                 if (job->cancel.load()) {
+                     out.summary += tr(" (stopped)");
+                 }
 
-            return;
-        }
-        succeeded += result.succeeded.size();
-        failed += result.failures.size();
-        if (firstFailure.isEmpty() && !result.failures.empty()) {
-            firstFailure = fromStd(result.failures.front().second);
-        }
-    }
-    QString text = write ? tr("Saved metadata for %1 of the selected tiles").arg(succeeded) : tr("Read metadata for %1 of the selected tiles").arg(succeeded);
-    if (failed) {
-        text += tr(", %1 failed: %2").arg(failed).arg(firstFailure);
-    }
-    showMessage(text);
-    updateState();
+                 return out;
+             });
 }
 
 bool
@@ -2073,26 +2110,14 @@ PhotoLibraryPanel::Implementation::copyWrittenDevelop()
     if (!catalog || busy() || !sourceTile(&kind, &id, &name)) {
         return;
     }
-    std::vector<PhotoCatalog::TakeRow> rows;
-    if (kind == PhotoCatalog::ItemKind::eTake) {
-        if (!succeeded(catalog->takeRows(std::vector<std::int64_t>(1, id), &rows))) {
-            return;
-        }
-    } else if (!succeeded(catalog->takesOfImage(id, &rows))) {
-        return;
-    }
-    const PhotoCatalog::TakeRow* take = kind == PhotoCatalog::ItemKind::eTake ? (rows.empty() ? nullptr : &rows.front()) : PhotoCatalog::defaultTake(rows);
-    std::string imagePath;
-    if (take && !succeeded(catalog->imagePath(take->imageId, &imagePath))) {
+    TakeName latest;
+    bool found = false;
+    if (!takeOfTile(kind, id, &latest, &found)) {
         return;
     }
     std::string file;
-    if (take && !imagePath.empty()) {
-        for (const TakeVersions& versions : listTakes(imagePath)) {
-            if (versions.take == take->name && !versions.latestFile.empty()) {
-                file = QFileInfo(fromStd(imagePath)).absolutePath().toStdString() + "/" + versions.latestFile;
-            }
-        }
+    if (found && QFileInfo::exists(fromStd(latest.format()))) {
+        file = latest.format();
     }
     if (file.empty()) {
         showMessage(tr("%1 has no develop to copy.").arg(name));
@@ -2103,6 +2128,119 @@ PhotoLibraryPanel::Implementation::copyWrittenDevelop()
     panel->setProperty("natronPhotoLibraryCopiedDevelop", fromStd(file));
     showMessage(tr("Copied the develop of %1").arg(name));
     updateState();
+}
+
+bool
+PhotoLibraryPanel::Implementation::takeOfTile(PhotoCatalog::ItemKind kind, std::int64_t id, TakeName* take, bool* found)
+{
+    *found = false;
+    std::vector<PhotoCatalog::TakeRow> rows;
+    if (kind == PhotoCatalog::ItemKind::eTake) {
+        if (!succeeded(catalog->takeRows(std::vector<std::int64_t>(1, id), &rows))) {
+            return false;
+        }
+    } else if (!succeeded(catalog->takesOfImage(id, &rows))) {
+        return false;
+    }
+    const PhotoCatalog::TakeRow* row = kind == PhotoCatalog::ItemKind::eTake ? (rows.empty() ? nullptr : &rows.front()) : PhotoCatalog::defaultTake(rows);
+    if (!row) {
+        return true;
+    }
+    std::string imagePath;
+    if (!succeeded(catalog->imagePath(row->imageId, &imagePath))) {
+        return false;
+    }
+    *found = !imagePath.empty() && catalogTakeName(imagePath, row->name, row->latestVersion, take);
+
+    return true;
+}
+
+void
+PhotoLibraryPanel::Implementation::openTileTake()
+{
+    if (catalog && !busy()) {
+        // Pane edits still on their way hold the catalog, so the take's row would be refused.
+        metadata->whenWritten([this]() { openWrittenTileTake(); });
+    }
+}
+
+void
+PhotoLibraryPanel::Implementation::openWrittenTileTake()
+{
+    PhotoCatalog::ItemKind kind = PhotoCatalog::ItemKind::eImage;
+    std::int64_t id = 0;
+    QString name;
+    if (!catalog || busy() || !sourceTile(&kind, &id, &name)) {
+        return;
+    }
+    TakeName take;
+    bool found = false;
+    if (!takeOfTile(kind, id, &take, &found)) {
+        return;
+    }
+    if (!found) {
+        showMessage(tr("%1 has no take yet; New Take starts one.").arg(name));
+        return;
+    }
+    openTakeFile(take);
+}
+
+void
+PhotoLibraryPanel::Implementation::newTileTake()
+{
+    const QModelIndex index = currentTile();
+    if (!catalog || busy() || !index.isValid()) {
+        return;
+    }
+    const std::int64_t imageId = index.data(PhotoLibraryModel::ImageIdRole).toLongLong();
+    QInputDialog dialog(panel);
+    dialog.setObjectName(QStringLiteral("PhotoNewTakeDialog"));
+    dialog.setWindowTitle(tr("New Take"));
+    dialog.setLabelText(tr("Take name for %1 (letters, digits, _ and -; empty for the main take):").arg(index.data(PhotoLibraryModel::FileNameRole).toString()));
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    const std::string takeName = dialog.textValue().trimmed().toStdString();
+    metadata->whenWritten([this, imageId, takeName]() { createWrittenTake(imageId, takeName); });
+}
+
+void
+PhotoLibraryPanel::Implementation::createWrittenTake(std::int64_t imageId, const std::string& takeName)
+{
+    if (!catalog || busy()) {
+        return;
+    }
+    TakeName created;
+    if (!succeeded(createTake(*catalog, imageId, takeName, &created))) {
+        return;
+    }
+    openTakeFile(created);
+}
+
+void
+PhotoLibraryPanel::Implementation::openTakeFile(const TakeName& take)
+{
+    const GuiAppInstancePtr app = gui->getApp();
+    if (!app) {
+        return;
+    }
+    // The loupe's nodes live in the project the take replaces.
+    closeLoupe();
+    AppInstancePtr opened;
+    const std::string error = openTake(app, take, &opened);
+    if (error == openTakeCancelled()) {
+        loupeTimer->start();
+        return;
+    }
+    if (!succeeded(error)) {
+        loupeTimer->start();
+        return;
+    }
+    const GuiAppInstancePtr openedGui = std::dynamic_pointer_cast<GuiAppInstance>(opened);
+    if (Gui* window = openedGui ? openedGui->getGui() : nullptr) {
+        window->updateTakeUi();
+    }
+    showMessage(tr("Opened %1").arg(QFileInfo(fromStd(take.format())).fileName()));
 }
 
 void
@@ -2412,6 +2550,7 @@ PhotoLibraryPanel::~PhotoLibraryPanel()
     _imp->stopSidebar();
     _imp->metadata->setCatalog(nullptr);
     _imp->model->setCatalog(nullptr);
+    _imp->releaseAppCatalog();
     if (_imp->paste && _imp->catalog) {
         // Without their rows the versions already written would show only after a rescan.
         const std::string error = recordPaste(*_imp->catalog, _imp->paste->batch());
@@ -2456,7 +2595,12 @@ PhotoLibraryPanel::openCatalogFile(const QString& path, bool create)
     _imp->stopSidebar();
     _imp->metadata->setCatalog(nullptr);
     _imp->model->setCatalog(nullptr);
+    _imp->releaseAppCatalog();
     _imp->catalog = std::move(next);
+    if (const GuiAppInstancePtr app = _imp->gui->getApp()) {
+        app->setPhotoCatalog(_imp->catalog);
+        _imp->catalogApp = app;
+    }
     // The batch's image ids name other images in this catalog.
     _imp->lastPaste.reset();
     _imp->selectedFolder = 0;

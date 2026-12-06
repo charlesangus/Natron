@@ -55,7 +55,7 @@ public:
     struct Source {
         std::string imagePath;
         bool isTake = false;
-        std::string takeName; ///< empty for the main take
+        std::string takeFile; ///< with isTake, the take's project file, as catalogTakeName() names it
     };
 
     explicit PhotoLoupe(Gui* gui);

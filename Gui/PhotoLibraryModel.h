@@ -44,6 +44,7 @@
 
 #include "Engine/Photo/PhotoCatalog.h"
 #include "Engine/Photo/PhotoThumbnailRenderer.h"
+#include "Gui/PhotoCatalogSubscription.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -88,11 +89,10 @@ public:
         MissingRole,
         SidecarNewerRole,
         TakeCountRole, ///< takes of the image, on image and take rows alike
-        TakeNameRole, ///< "main" for the take with an empty name; empty on an image row
+        TakeNameRole, ///< the take's own name, empty for the main take and on an image row
         ThumbnailErrorRole, ///< why the rendered thumbnail failed; empty when it did not
+        TakeVersionRole, ///< the catalog's latest version of a take row (catalogTakeName); 0 on an image row
     };
-
-    static constexpr int kThumbnailLongEdge = 512;
 
     explicit PhotoLibraryModel(QObject* parent = nullptr);
     ~PhotoLibraryModel() override;
@@ -127,8 +127,8 @@ public:
     /// load's until loaded().
     bool isLoading() const { return _loading; }
 
-    /// While held, thumbnail loads leave the catalog alone, as they do during a load, so the
-    /// owner's own background reads are not interrupted by them over and over.
+    /// While held, thumbnail loads and the take renderer leave the catalog alone, as they do
+    /// during a load, so the owner's own background reads are not interrupted by them over and over.
     void holdThumbnailReads(bool held);
 
     /// Shows or hides the take rows of an image that has takes; no effect on any other image.
@@ -178,6 +178,7 @@ private:
         int folderIndex = 0;
         QString fileName;
         QString takeName;
+        int takeVersion = 0;
         std::int64_t mtime = 0;
         int rating = 0;
         int pick = 0;
@@ -241,7 +242,7 @@ private:
     static QString sourceKeyFor(std::int64_t mtime, bool embedded = true);
 
     PhotoCatalog* _catalog = nullptr;
-    std::uint64_t _subscription = 0;
+    PhotoCatalogSubscription _subscription;
     std::uint64_t _generation = 0;
     PhotoCatalog::QueryScope _scope;
     PhotoFilter _filter;

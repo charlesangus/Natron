@@ -173,6 +173,18 @@ PhotoThumbnailRenderer::setCatalog(PhotoCatalog* catalog)
 }
 
 void
+PhotoThumbnailRenderer::holdCatalog(bool held)
+{
+    if (held == _catalogHeld) {
+        return;
+    }
+    _catalogHeld = held;
+    if (!held) {
+        schedulePump(0);
+    }
+}
+
+void
 PhotoThumbnailRenderer::setBusyCheck(std::function<bool()> check)
 {
     _busyCheck = check ? std::move(check) : std::function<bool()>(anyViewerRendering);
@@ -320,9 +332,6 @@ PhotoThumbnailRenderer::locate(const Request& request, Resolved* out)
     if (!chosen) {
         return "The image has no such take";
     }
-    if (chosen->latestVersion < 1) {
-        return "The take has no project file";
-    }
     std::string imagePath;
     error = _catalog->imagePath(request.imageId, &imagePath);
     if (!error.empty()) {
@@ -332,9 +341,9 @@ PhotoThumbnailRenderer::locate(const Request& request, Resolved* out)
         return "The image is not in the catalog";
     }
     TakeName name;
-    name.imagePath = imagePath;
-    name.take = chosen->name;
-    name.version = chosen->latestVersion;
+    if (!catalogTakeName(imagePath, chosen->name, chosen->latestVersion, &name)) {
+        return "The take has no project file";
+    }
     out->takeId = chosen->id;
     out->file = name.format();
 
@@ -344,6 +353,9 @@ PhotoThumbnailRenderer::locate(const Request& request, Resolved* out)
 void
 PhotoThumbnailRenderer::pump()
 {
+    if (_catalogHeld) {
+        return;
+    }
     flushStores();
     if (!_catalog || _stage != eIdle) {
         return;
@@ -482,6 +494,11 @@ PhotoThumbnailRenderer::proceed()
         return true;
     }
 
+    if (_catalogHeld) {
+        requeue(_activeRequest);
+
+        return false;
+    }
     PhotoCatalog::ThumbnailData stored;
     bool found = false;
     const std::string error = _catalog->thumbnail(_activeRequest.imageId, _activeResolved.takeId, kLongEdge, &stored, &found);
@@ -807,7 +824,8 @@ PhotoThumbnailRenderer::onJobResult(bool ok, const std::string& message)
     ++_renderCount;
     _errors.erase(_activeResolved.takeId);
 
-    const std::string error = _catalog->storeThumbnail(_activeRequest.imageId, _activeResolved.takeId, kLongEdge, _activeResolved.key, jpeg);
+    const std::string error = _catalogHeld ? std::string(PhotoCatalog::busyError())
+                                           : _catalog->storeThumbnail(_activeRequest.imageId, _activeResolved.takeId, kLongEdge, _activeResolved.key, jpeg);
     if (error == PhotoCatalog::busyError()) {
         if (static_cast<int>(_pendingStores.size()) >= kMaxPendingStores) {
             _pendingStores.erase(_pendingStores.begin());

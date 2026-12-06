@@ -175,19 +175,19 @@ public:
     void unregisterNodeId(const Node* node);
     void onNodeIdChanged(const NodePtr& node, const std::string& previousId);
 
-    /**
-     * @brief Writes a project file at filePath without ever leaving a partial one there:
-     * writeArchive writes the whole archive to a new file in the same directory, beforeReplace
-     * runs once it is complete and synced, then that file replaces filePath. When writeArchive
-     * or the file system fails, filePath is left as it was and std::runtime_error is thrown
-     * (or whatever writeArchive threw).
-     **/
+    /// Thrown by writeProjectFileAtomically with noReplace when filePath already exists.
     struct FileExistsError
         : public std::runtime_error {
         using std::runtime_error::runtime_error;
     };
 
     /**
+     * @brief Writes a project file at filePath without ever leaving a partial one there:
+     * writeArchive writes the whole archive to a new file in the same directory, beforeReplace
+     * runs once it is complete and synced, then that file replaces filePath. When writeArchive
+     * or the file system fails, filePath is left as it was and std::runtime_error is thrown
+     * (or whatever writeArchive threw).
+     *
      * With noReplace the file is published only if filePath does not exist at that moment, and
      * FileExistsError is thrown when it does (or appears meanwhile); beforeReplace is not run.
      **/

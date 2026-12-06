@@ -73,8 +73,11 @@ class PhotoCatalog;
  * changes. A request for the take being worked on is served again once that work ends, so a take
  * re-saved meanwhile is not left with the thumbnail of its previous content.
  *
- * Everything here runs on the owner's thread, which is also the only thread that may use the
- * catalog; it only ever does a few lookups per event-loop turn. Hashing a take file runs on a
+ * Everything here runs on the owner's thread, the GUI thread. Its catalog calls preempt reads that
+ * other threads make under a PhotoCatalog::PreemptibleReads, such as the Library's listing load,
+ * and are refused while another holder (an import, a Library job, an edit queued through
+ * PhotoCatalog::runQueuedWrite) has the catalog. It only ever does a few lookups per event-loop
+ * turn, and none at all while holdCatalog() is on. Hashing a take file runs on a
  * pool thread, and the result is remembered per file, size and modification time. A catalog that
  * is busy (an import holds it) defers the request or the store. Renders wait while a viewer of
  * any open project is rendering; a child already working on a take is stopped (SIGSTOP) until the
@@ -100,6 +103,12 @@ public:
     /// Queues a request; one already queued or running for the same image and take is kept.
     /// Newest requests are served first.
     void request(std::int64_t imageId, std::int64_t takeId);
+
+    /// While held, the renderer makes no catalog call: requests wait in the queue and finished
+    /// renders wait to be stored, so a worker's preemptible read (the Library's listing load) is
+    /// not interrupted by them. Releasing serves the queue again.
+    void holdCatalog(bool held);
+    bool catalogHeld() const { return _catalogHeld; }
 
     /// Replaces the check that holds renders back while the user's viewer is rendering.
     void setBusyCheck(std::function<bool()> check);
@@ -227,6 +236,7 @@ private:
     std::map<std::string, KeyEntry> _keys;
     std::vector<PendingStore> _pendingStores;
     std::function<bool()> _busyCheck;
+    bool _catalogHeld = false;
     QTimer _pumpTimer;
     QTimer _idleTimer;
     QTimer _watchdogTimer;

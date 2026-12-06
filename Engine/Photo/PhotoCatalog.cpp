@@ -90,12 +90,12 @@ CREATE TABLE images (
 );
 CREATE INDEX images_capture_time ON images(capture_time);
 CREATE INDEX images_original ON images(original_filename, file_size);
-CREATE INDEX IF NOT EXISTS images_rating ON images(rating);
-CREATE INDEX IF NOT EXISTS images_pick ON images(pick);
-CREATE INDEX IF NOT EXISTS images_label ON images(label);
-CREATE INDEX IF NOT EXISTS images_lens ON images(lens);
-CREATE INDEX IF NOT EXISTS images_missing ON images(missing) WHERE missing = 1;
-CREATE INDEX IF NOT EXISTS images_sidecar_newer ON images(sidecar_newer) WHERE sidecar_newer = 1;
+CREATE INDEX images_rating ON images(rating);
+CREATE INDEX images_pick ON images(pick);
+CREATE INDEX images_label ON images(label);
+CREATE INDEX images_lens ON images(lens);
+CREATE INDEX images_missing ON images(missing) WHERE missing = 1;
+CREATE INDEX images_sidecar_newer ON images(sidecar_newer) WHERE sidecar_newer = 1;
 
 CREATE TABLE keywords (
     id INTEGER PRIMARY KEY,
@@ -103,7 +103,7 @@ CREATE TABLE keywords (
     name TEXT NOT NULL
 );
 CREATE UNIQUE INDEX keywords_parent_name ON keywords(COALESCE(parent_id, 0), name);
-CREATE INDEX IF NOT EXISTS keywords_parent ON keywords(parent_id);
+CREATE INDEX keywords_parent ON keywords(parent_id);
 
 CREATE TABLE image_keywords (
     image_id INTEGER NOT NULL REFERENCES images(id) ON DELETE CASCADE,
@@ -133,7 +133,7 @@ CREATE TABLE collections (
     kind INTEGER NOT NULL DEFAULT 1,
     smart_query TEXT
 );
-CREATE INDEX IF NOT EXISTS collections_parent ON collections(parent_id);
+CREATE INDEX collections_parent ON collections(parent_id);
 CREATE UNIQUE INDEX collections_parent_name ON collections(COALESCE(parent_id, 0), name);
 
 CREATE TABLE collection_images (
@@ -1983,6 +1983,76 @@ PhotoCatalog::saveMetadataToFile(ItemKind kind, const std::vector<std::int64_t>&
     if (!lease.ok()) {
         return std::string(kCatalogBusyText);
     }
+    std::vector<Change> changes;
+    std::size_t done = 0;
+    const std::string error = writeSidecarFiles(kind, ids, out, SidecarProgress(), &done, ids.size(), &changes);
+    lease.release();
+    for (const Change& change : changes) {
+        notify(change);
+    }
+    return error;
+}
+
+std::string
+PhotoCatalog::readMetadataFromFile(ItemKind kind, const std::vector<std::int64_t>& ids, SidecarResult* result)
+{
+    SidecarResult local;
+    SidecarResult& out = result ? *result : local;
+    out = SidecarResult();
+    Lease lease(*this);
+    if (!lease.ok()) {
+        return std::string(kCatalogBusyText);
+    }
+    std::vector<Change> changes;
+    std::size_t done = 0;
+    const std::string error = readSidecarFiles(kind, ids, out, SidecarProgress(), &done, ids.size(), &changes);
+    lease.release();
+    for (const Change& change : changes) {
+        notify(change);
+    }
+    return error;
+}
+
+std::string
+PhotoCatalog::transferSidecars(SidecarTransfer transfer, const std::vector<std::int64_t>& imageIds, const std::vector<std::int64_t>& takeIds,
+                               SidecarResult* imageResult, SidecarResult* takeResult, ImportLease& lease, const SidecarProgress& progress)
+{
+    *imageResult = SidecarResult();
+    *takeResult = SidecarResult();
+    if (!lease.ok()) {
+        return std::string(kCatalogBusyText);
+    }
+    const std::vector<std::int64_t> images = uniqueIds(imageIds);
+    const std::vector<std::int64_t> takes = uniqueIds(takeIds);
+    const std::size_t total = images.size() + takes.size();
+    std::size_t done = 0;
+    std::vector<Change> changes;
+    std::string error;
+    const std::pair<ItemKind, std::pair<const std::vector<std::int64_t>*, SidecarResult*>> groups[] = {
+        { ItemKind::eImage, { &images, imageResult } },
+        { ItemKind::eTake, { &takes, takeResult } },
+    };
+    for (const auto& group : groups) {
+        if (group.second.first->empty()) {
+            continue;
+        }
+        error = transfer == SidecarTransfer::eSaveToFile ? writeSidecarFiles(group.first, *group.second.first, *group.second.second, progress, &done, total, &changes)
+                                                         : readSidecarFiles(group.first, *group.second.first, *group.second.second, progress, &done, total, &changes);
+        if (!error.empty()) {
+            break;
+        }
+    }
+    lease.release();
+    for (const Change& change : changes) {
+        notify(change);
+    }
+    return error;
+}
+
+std::string
+PhotoCatalog::writeSidecarFiles(ItemKind kind, const std::vector<std::int64_t>& ids, SidecarResult& out, const SidecarProgress& progress,
+                                std::size_t* done, std::size_t total, std::vector<Change>* changes)
+{
     if (!_db) {
         return "The photo catalog is not open";
     }
@@ -2014,6 +2084,13 @@ PhotoCatalog::saveMetadataToFile(ItemKind kind, const std::vector<std::int64_t>&
 
     std::vector<std::pair<std::int64_t, std::int64_t>> written; // image id, sidecar mtime
     for (std::int64_t id : uniqueIds(ids)) {
+        if (progress.cancel && progress.cancel->load()) {
+            break;
+        }
+        if (progress.step) {
+            progress.step(*done, total);
+        }
+        ++*done;
         select.reset();
         select.bindInt(1, id);
         if (!select.step()) {
@@ -2101,21 +2178,14 @@ PhotoCatalog::saveMetadataToFile(ItemKind kind, const std::vector<std::int64_t>&
     change.kind = kind;
     change.ids = out.succeeded;
     change.fields = eFieldSidecarState;
-    lease.release();
-    notify(change);
+    changes->push_back(change);
     return std::string();
 }
 
 std::string
-PhotoCatalog::readMetadataFromFile(ItemKind kind, const std::vector<std::int64_t>& ids, SidecarResult* result)
+PhotoCatalog::readSidecarFiles(ItemKind kind, const std::vector<std::int64_t>& ids, SidecarResult& out, const SidecarProgress& progress,
+                               std::size_t* done, std::size_t total, std::vector<Change>* changes)
 {
-    SidecarResult local;
-    SidecarResult& out = result ? *result : local;
-    out = SidecarResult();
-    Lease lease(*this);
-    if (!lease.ok()) {
-        return std::string(kCatalogBusyText);
-    }
     if (!_db) {
         return "The photo catalog is not open";
     }
@@ -2138,6 +2208,13 @@ PhotoCatalog::readMetadataFromFile(ItemKind kind, const std::vector<std::int64_t
     };
     std::vector<Loaded> loaded;
     for (std::int64_t id : uniqueIds(ids)) {
+        if (progress.cancel && progress.cancel->load()) {
+            break;
+        }
+        if (progress.step) {
+            progress.step(*done, total);
+        }
+        ++*done;
         select.reset();
         select.bindInt(1, id);
         if (!select.step()) {
@@ -2236,8 +2313,7 @@ PhotoCatalog::readMetadataFromFile(ItemKind kind, const std::vector<std::int64_t
             change.fields |= eFieldLocation;
         }
     }
-    lease.release();
-    notify(change);
+    changes->push_back(change);
     return std::string();
 }
 
@@ -2360,26 +2436,6 @@ PhotoCatalog::imageIdForPath(const std::string& path, std::int64_t* imageId)
         *imageId = select.columnInt(0);
     }
     return select.error();
-}
-
-std::string
-PhotoCatalog::invalidateTakeThumbnails(std::int64_t imageId, const std::string& takeName)
-{
-    Lease lease(*this);
-    if (!lease.ok()) {
-        return std::string(kCatalogBusyText);
-    }
-    if (!_db) {
-        return "The photo catalog is not open";
-    }
-    Statement remove(_db, "DELETE FROM thumbnails WHERE image_id = ?1 AND take_id IN (SELECT id FROM takes WHERE image_id = ?1 AND name = ?2)");
-    if (!remove.ok()) {
-        return "Cannot edit the photo catalog: " + remove.error();
-    }
-    remove.bindInt(1, imageId);
-    remove.bindText(2, takeName);
-    remove.step();
-    return remove.error();
 }
 
 std::string

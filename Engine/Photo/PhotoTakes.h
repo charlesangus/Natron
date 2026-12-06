@@ -104,12 +104,25 @@ std::string createTake(PhotoCatalog& catalog, std::int64_t imageId, const std::s
 /// folder only when the name already ends in a version and ".ntpz".
 bool parseTakeProjectFile(const std::string& path, TakeName* take);
 
-/// Opens the latest version of a take of imagePath as the current project of app: it closes the
-/// open project through AppInstance::resetProject, so the usual prompt for a modified project
-/// applies and Cancel leaves everything as it was, then loads the take into the same window and
-/// marks it as that take; the catalog app holds goes with it. An empty take is the main take. *opened receives the instance, null on
-/// failure. Call from the main thread.
+/// The version of a catalog take that the Library shows, renders, exports, copies and opens: the take
+/// row's latest_version (latestVersion) of takeName beside imagePath. The catalog is the one source,
+/// never a scan of the folder, so those agree on one file; take saves (recordTakeSaved) and rescans
+/// keep it current. False, leaving *out alone, when latestVersion is below 1.
+bool catalogTakeName(const std::string& imagePath, const std::string& takeName, int latestVersion, TakeName* out);
+
+/// Opens the latest version found on disk of a take of imagePath as the current project of app,
+/// as the overload below does. An empty take is the main take.
 std::string openTake(const AppInstancePtr& app, const std::string& imagePath, const std::string& take, AppInstancePtr* opened = nullptr);
+
+/// Opens take (with its version) as the current project of app: it closes the open project through
+/// AppInstance::resetProject, so the usual prompt for a modified project applies and Cancel leaves
+/// everything as it was, then loads the take into the same window and marks it as that take; the
+/// catalog app holds goes with it. *opened receives the instance, null on failure. Call from the
+/// main thread. Returns openTakeCancelled() when the user cancels closing the open project.
+std::string openTake(const AppInstancePtr& app, const TakeName& take, AppInstancePtr* opened = nullptr);
+
+/// The error openTake returns when the user keeps the open project.
+const std::string& openTakeCancelled();
 
 /// Writes the open take's project to its current version file, then records it (recordTakeSaved).
 std::string saveTake(const AppInstancePtr& app);
@@ -124,7 +137,9 @@ std::string saveAsTake(const AppInstancePtr& app, const std::string& takeName, T
 
 /// Keeps the catalog app holds in step with a save of take: sets the take's latest_version to the
 /// highest version on disk (at least take.version) and clears its thumbnails. Does nothing, and
-/// succeeds, when app holds no open catalog or the catalog does not hold the image.
+/// succeeds, when app holds no open catalog or the catalog does not hold the image. While another
+/// holder (a Library job) has the catalog, the record is queued on a worker thread through
+/// PhotoCatalog::runQueuedWrite and lands once it lets go; that also succeeds here.
 std::string recordTakeSaved(const AppInstancePtr& app, const TakeName& take);
 
 /// A catalog tile a develop is pasted onto.

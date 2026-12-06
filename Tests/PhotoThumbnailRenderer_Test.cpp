@@ -383,6 +383,40 @@ TEST_F(ThumbnailRendererFixture, NoWorkerExistsUntilAThumbnailIsQueuedAndNoneAft
     renderer.setCatalog(nullptr);
 }
 
+TEST_F(ThumbnailRendererFixture, AHeldCatalogIsLeftAloneUntilReleased)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    Library library;
+    makeLibrary(dir, &library);
+    if (HasFatalFailure()) {
+        return;
+    }
+
+    PhotoThumbnailRenderer renderer;
+    renderer.setBusyCheck([]() { return false; });
+    renderer.setCatalog(library.catalog.get());
+    renderer.holdCatalog(true);
+    EXPECT_TRUE(renderer.catalogHeld());
+
+    bool ready = false;
+    QString failure;
+    QObject::connect(&renderer, &PhotoThumbnailRenderer::thumbnailReady, [&](qlonglong, qlonglong, qlonglong, const QByteArray&) { ready = true; });
+    QObject::connect(&renderer, &PhotoThumbnailRenderer::thumbnailFailed, [&](qlonglong, qlonglong, const QString& error) { failure = error; });
+    renderer.request(library.imageId, PhotoThumbnailRenderer::kDefaultTake);
+    EXPECT_FALSE(waitUntil([&]() { return ready || !failure.isEmpty() || renderer.workerStartCount() > 0; }, 1000));
+    EXPECT_EQ(0, renderer.renderCount());
+
+    renderer.holdCatalog(false);
+    EXPECT_FALSE(renderer.catalogHeld());
+    EXPECT_TRUE(waitUntil([&]() { return ready || !failure.isEmpty(); }, 120000));
+    EXPECT_TRUE(ready) << failure.toStdString();
+    EXPECT_EQ(1, renderer.renderCount());
+
+    QObject::disconnect(&renderer, nullptr, nullptr, nullptr);
+    renderer.setCatalog(nullptr);
+}
+
 TEST_F(ThumbnailRendererFixture, AChildKilledMidRenderIsReplacedAndTheTakeRendered)
 {
     QTemporaryDir dir;

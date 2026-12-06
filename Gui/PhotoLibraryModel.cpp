@@ -34,7 +34,6 @@
 #include <QtCore/QDataStream>
 #include <QtCore/QIODevice>
 #include <QtCore/QMetaObject>
-#include <QtCore/QPointer>
 #include <QtCore/QRunnable>
 #include <QtCore/QThread>
 #include <QtCore/QTimer>
@@ -91,9 +90,7 @@ PhotoLibraryModel::PhotoLibraryModel(QObject* parent)
 
 PhotoLibraryModel::~PhotoLibraryModel()
 {
-    if (_catalog && _subscription) {
-        _catalog->unsubscribe(_subscription);
-    }
+    _subscription.reset();
     stopLoad();
     _pool->clear();
     _pool->waitForDone();
@@ -108,10 +105,7 @@ PhotoLibraryModel::sourceKeyFor(std::int64_t mtime, bool embedded)
 void
 PhotoLibraryModel::setCatalog(PhotoCatalog* catalog)
 {
-    if (_catalog && _subscription) {
-        _catalog->unsubscribe(_subscription);
-    }
-    _subscription = 0;
+    _subscription.reset();
     // The worker reads the old catalog, which may be destroyed as soon as this returns.
     stopLoad();
     _changesDuringLoad.clear();
@@ -142,18 +136,7 @@ PhotoLibraryModel::setCatalog(PhotoCatalog* catalog)
         rebuildIndex();
         endResetModel();
     }
-    if (_catalog) {
-        QPointer<PhotoLibraryModel> self(this);
-        _subscription = _catalog->subscribe([self](const PhotoCatalog::Change& change) {
-            if (!self) {
-                return;
-            }
-            QMetaObject::invokeMethod(self.data(), [self, change]() {
-                if (self) {
-                    self->applyChange(change);
-                } }, Qt::QueuedConnection);
-        });
-    }
+    _subscription.subscribe(_catalog, nullptr, [this](const PhotoCatalog::Change& change) { applyChange(change); });
     load();
 }
 
@@ -229,7 +212,8 @@ PhotoLibraryModel::makeTakeRow(const Row& image, const PhotoCatalog::TakeRow& ta
 {
     Row row = image;
     row.takeId = take.id;
-    row.takeName = take.name.empty() ? QStringLiteral("main") : QString::fromStdString(take.name);
+    row.takeName = QString::fromStdString(take.name);
+    row.takeVersion = take.latestVersion;
     row.rating = take.rating;
     row.pick = take.pick;
     row.label = static_cast<int>(take.label);
@@ -311,6 +295,7 @@ PhotoLibraryModel::holdThumbnailReads(bool held)
         return;
     }
     _thumbnailReadsHeld = held;
+    _renderer.holdCatalog(_loading || _thumbnailReadsHeld);
     if (!held) {
         scheduleThumbnailQueue();
     }
@@ -323,6 +308,8 @@ PhotoLibraryModel::setLoading(bool loading)
         return;
     }
     _loading = loading;
+    // A catalog call on this thread would interrupt the listing query, and an interrupted load starts over.
+    _renderer.holdCatalog(_loading || _thumbnailReadsHeld);
     Q_EMIT loadingChanged(loading);
 }
 
@@ -707,6 +694,7 @@ PhotoLibraryModel::roleNames() const
     names[TakeCountRole] = "takeCount";
     names[ThumbnailErrorRole] = "thumbnailError";
     names[TakeNameRole] = "takeName";
+    names[TakeVersionRole] = "takeVersion";
     return names;
 }
 
@@ -834,6 +822,8 @@ PhotoLibraryModel::data(const QModelIndex& index, int role) const
         return row.takeCount;
     case TakeNameRole:
         return row.takeName;
+    case TakeVersionRole:
+        return row.takeVersion;
     default:
         return QVariant();
     }
@@ -900,7 +890,7 @@ PhotoLibraryModel::processThumbnailQueue()
             PhotoCatalog::ThumbnailData stored;
             bool found = false;
             ++catalogHits;
-            const std::string readError = _catalog->thumbnail(imageId, 0, kThumbnailLongEdge, &stored, &found);
+            const std::string readError = _catalog->thumbnail(imageId, 0, PhotoThumbnailRenderer::kLongEdge, &stored, &found);
             if (readError == PhotoCatalog::busyError()) {
                 // An import or rescan holds the catalog; the owner's refresh() after it requeues.
                 _requested.insert(imageId);
@@ -961,11 +951,11 @@ PhotoLibraryModel::processThumbnailQueue()
             void run() override
             {
                 bool fromEmbedded = true;
-                QImage image = PhotoMetadata::previewImage(_path, kThumbnailLongEdge, &fromEmbedded);
+                QImage image = PhotoMetadata::previewImage(_path, PhotoThumbnailRenderer::kLongEdge, &fromEmbedded);
                 QByteArray jpeg;
                 if (!image.isNull()) {
-                    if (std::max(image.width(), image.height()) > kThumbnailLongEdge) {
-                        image = image.scaled(kThumbnailLongEdge, kThumbnailLongEdge, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+                    if (std::max(image.width(), image.height()) > PhotoThumbnailRenderer::kLongEdge) {
+                        image = image.scaled(PhotoThumbnailRenderer::kLongEdge, PhotoThumbnailRenderer::kLongEdge, Qt::KeepAspectRatio, Qt::SmoothTransformation);
                     }
                     QBuffer buffer(&jpeg);
                     buffer.open(QIODevice::WriteOnly);
@@ -1021,7 +1011,7 @@ PhotoLibraryModel::onDecoded(std::int64_t imageId, std::uint64_t generation, con
         _failed.insert(imageId);
     } else {
         if (_catalog) {
-            const std::string error = _catalog->storeThumbnail(imageId, 0, kThumbnailLongEdge, sourceKey.toStdString(), std::string(jpeg.constData(), static_cast<size_t>(jpeg.size())));
+            const std::string error = _catalog->storeThumbnail(imageId, 0, PhotoThumbnailRenderer::kLongEdge, sourceKey.toStdString(), std::string(jpeg.constData(), static_cast<size_t>(jpeg.size())));
             if (error.empty()) {
                 _cacheUnusable.remove(imageId);
             } else if (error != PhotoCatalog::busyError()) {

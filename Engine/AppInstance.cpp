@@ -274,7 +274,9 @@ public:
     bool quitRequested = false; //< quit() or quitNow() has been called, main thread only
 
     std::unique_ptr<TakeName> currentTake;
-    std::shared_ptr<PhotoCatalog> photoCatalog;
+    // Weak, so switching or closing the Library's catalog releases its file lock even while windows that
+    // opened a take from it stay open.
+    std::weak_ptr<PhotoCatalog> photoCatalog;
 
     AppInstancePrivate(int appID,
                        AppInstance* app)
@@ -3079,7 +3081,7 @@ AppInstance::setCurrentTake(const TakeName& take)
 std::shared_ptr<PhotoCatalog>
 AppInstance::getPhotoCatalog() const
 {
-    return _imp->photoCatalog;
+    return _imp->photoCatalog.lock();
 }
 
 void

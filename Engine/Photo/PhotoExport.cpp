@@ -580,11 +580,8 @@ resolveExportItems(PhotoCatalog& catalog, const std::vector<std::int64_t>& image
         item.imageId = row.id;
         item.imagePath = imageFileOf(row);
         item.label = row.filename;
-        if (take && (take->latestVersion > 0)) {
-            TakeName name;
-            name.imagePath = item.imagePath;
-            name.take = take->name;
-            name.version = take->latestVersion;
+        TakeName name;
+        if (take && catalogTakeName(item.imagePath, take->name, take->latestVersion, &name)) {
             item.takeId = take->id;
             item.takeName = take->name;
             item.version = take->latestVersion;

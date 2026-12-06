@@ -354,6 +354,25 @@ public:
     /// with no readable sidecar is a failure and keeps its fields.
     std::string readMetadataFromFile(ItemKind kind, const std::vector<std::int64_t>& ids, SidecarResult* result = nullptr);
 
+    enum class SidecarTransfer {
+        eSaveToFile, ///< as saveMetadataToFile()
+        eReadFromFile, ///< as readMetadataFromFile()
+    };
+
+    /// Lets a long sidecar transfer report and stop. Set, cancel stops it before the next file and
+    /// keeps what is done; step, when given, is called before each file with the number done so
+    /// far and the total, on the calling thread while the catalog is held.
+    struct SidecarProgress {
+        const std::atomic<bool>* cancel = nullptr;
+        std::function<void(std::size_t done, std::size_t total)> step;
+    };
+
+    /// saveMetadataToFile() or readMetadataFromFile() for the images and the takes together, for a
+    /// caller that reserved the catalog beforehand, as a worker does so the GUI never waits on the
+    /// files. The lease is released before the change notifications.
+    std::string transferSidecars(SidecarTransfer transfer, const std::vector<std::int64_t>& imageIds, const std::vector<std::int64_t>& takeIds,
+                                 SidecarResult* imageResult, SidecarResult* takeResult, ImportLease& lease, const SidecarProgress& progress);
+
     /// The absolute path of an image's file, empty in *path when the id is unknown.
     std::string imagePath(std::int64_t imageId, std::string* path);
 
@@ -367,10 +386,6 @@ public:
     /// The id of the image whose file is at path (absolute, in the catalog's canonical folder
     /// form); 0 in *imageId, and no error, when the catalog does not hold it.
     std::string imageIdForPath(const std::string& path, std::int64_t* imageId);
-
-    /// Drops the cached thumbnails of a take, so the next request renders from its latest
-    /// version. A take with no row or no thumbnails is not an error.
-    std::string invalidateTakeThumbnails(std::int64_t imageId, const std::string& takeName);
 
     /// Deletes the named take's row of an image with its cached thumbnails, as a rescan does once
     /// none of its files is left. A take with no row is not an error and notifies nobody;
@@ -674,6 +689,13 @@ private:
     };
 
     using Lease = ImportLease;
+
+    /// The work of saveMetadataToFile() and readMetadataFromFile() under a lease the caller holds;
+    /// *done counts the files across calls. The change to notify, if any, is appended to changes.
+    std::string writeSidecarFiles(ItemKind kind, const std::vector<std::int64_t>& ids, SidecarResult& out, const SidecarProgress& progress,
+                                  std::size_t* done, std::size_t total, std::vector<Change>* changes);
+    std::string readSidecarFiles(ItemKind kind, const std::vector<std::int64_t>& ids, SidecarResult& out, const SidecarProgress& progress,
+                                 std::size_t* done, std::size_t total, std::vector<Change>* changes);
 
     /// Reads the columns of kImageRowSelect.
     static ImageRow readImageRow(const Statement& select);

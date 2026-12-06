@@ -37,6 +37,8 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
 
 - 2026-12-06 — Re-diagnosis (consultant, opus): the baseline bench wired the Viewer to the USDRead, not the paint node, so the live-texture path never ran, and its counters only refreshed on syncs that never came. The per-stroke RSS step grows ~0.15 GB per earlier stroke, which fits repainting every earlier stroke (one 4K tile of TexelPages ≈ 160 MB) better than one float buffer per stroke, but the code alone doesn't settle it. P1.T3 (UAT wiring, fresh counters) and P1.T4 (per-stroke attribution) come first. Phase 2 order after the rerun is expected to be P2.T6 (no O(n) replay), P2.T4 (one accountant, widened to Direct coverage and pages), P2.T1, P2.T2, P2.T3, P2.T7, P2.T5; any P2 task the rerun shows negligible gets cancelled then.
 
+- 2026-12-06 — Rerun with the UAT wiring (run 47664129713, 5eb518b769). Every stroke landed, with no Direct replays (natronDirectReplayCount and natronDirectPrivateReplayCount stay 0) and paint pages bounded at 140 MB, so P2.T6 and P2.T7 are cancelled. Each stroke costs two `prepare()` calls and two scene syncs, a full 4K tile read (+256 MB of tile reads) and a new live-texture version (up to 7 × 256 MB kept, about the 2 GB store budget), with about 1.4 s of "Updating scene" — the original diagnosis, so P2.T1 is first. RSS growth is allocator retention, not live data: malloc in-use stays 3–4 GB while malloc free bytes climb about 1 GB per stroke (14.5 GB at stroke 11, then the OOM kill), the glibc dynamic mmap threshold sending freed 256 MB buffers into arenas. New P2.T8 fixes that. Settle grows 4 s → 11 s (then 18–47 s under memory pressure). Order: P2.T1, P2.T8, P2.T2, P2.T3, P2.T4, P2.T5. Data: build/m819/rerun-paint-wiring.jsonl.
+
 ## Phase 819.1: Measure
 
 - [x] M819.P1.T1 — Expose paint performance counters on the viewport and the store
@@ -51,13 +53,13 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
   - verify: a remote `build.sh fast --gui Tests/gui/m819_paint_perf.py` run completes and uploads the JSONL (correctness only); then a cloud GPU VM run of the ship-branch AppImage records the baseline numbers in Decisions. The script also records per-dab display latency during a stroke (dab → frame shown).
   - size: M
 
-- [ ] M819.P1.T3 — Bench the UAT wiring and read fresh counters
+- [x] M819.P1.T3 — Bench the UAT wiring and read fresh counters
   - files: `Tests/gui/m819_paint_perf.py`, `Gui/SceneViewport.{h,cpp}` (publishPaintCounters)
   - approach: by default the Viewer views USDTexturePaint in 3D (as m430 `set_a(paint)` does), the UAT path where the display binding puts paint on the meshes as natron:// live textures; a `PAINT_PERF_WIRING=upstream` mode keeps the USDRead wiring. Add a `Q_INVOKABLE refreshPaintCounters()` and call it before each row. Each stroke checks that its paint landed (bake generation advanced, session published) and records `natronCountersAgeMs`.
   - verify: a remote run of both wirings; in the paint wiring natronLivePrepareCount > 0 by stroke 1, and natronPaintPagesBytes > 0 in both.
   - size: M
 
-- [ ] M819.P1.T4 — Per-stroke memory and replay attribution
+- [x] M819.P1.T4 — Per-stroke memory and replay attribution
   - files: `Engine/Nodes/Scene/TexturePaintBase.{h,cpp}`, `Engine/Nodes/Scene/TexelPages.{h,cpp}`, `Gui/SceneViewport.cpp`, `Tests/gui/m819_paint_perf.py`, a gtest in `Tests/Scene/`
   - approach: publish counters for Direct replays, private replays and live restarts (getters exist ~5422/5452/5471), `_directPaints` size, DirectJournals bytes, TexelPages resident bytes by role (base, below, pages), coverage bytes, tile builds and readTile/writeTile calls and bytes, render() calls, Natron image-cache RAM bytes, OIIO cache bytes, `mallinfo2` arena/mmap bytes, and RSS before and after `malloc_trim(0)`. The bench writes per-stroke deltas.
   - verify: a gtest paints 5 strokes and reads every counter; on a remote run the attributed bytes cover ≥ 80% of RSS growth.
@@ -95,16 +97,22 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
   - verify: a gtest shows the tile key is stable across stroke edits and changes at bake; the m53 GUI scripts still pass.
   - size: M
 
-- [ ] M819.P2.T6 — Make Direct pen-up O(stroke), never O(strokes so far)
+- [ ] ~~M819.P2.T6 — Make Direct pen-up O(stroke), never O(strokes so far)~~ (cancelled: the rerun shows no replays and paint pages bounded at 140 MB)
   - files: `Engine/Nodes/Scene/TexturePaintBase.cpp` (getDirectPaintKey, findDirectPaint, reconcileDirectPaint, layDirectPaint, commitStroke/evaluate catch-up)
   - approach: guided by the P1.T4 counters, remove whichever repaint fires: the full replay in reconcileDirectPaint (~4761) or the private `alone` repaint in layDirectPaint (~4920-4940). Keep the Direct key stable across commits and non-paint edits; keep journals alive while their stroke is in the reuse prefix; render() waits for the baker's publish instead of a private repaint.
   - verify: a gtest with 20 commits shows replays = 0, private replays = 0 and per-stroke work independent of the stroke index; the bench settle slope is about 0.
   - size: L
 
-- [ ] M819.P2.T7 — Bound what a stroke keeps to the pages it touched
+- [ ] ~~M819.P2.T7 — Bound what a stroke keeps to the pages it touched~~ (cancelled: the rerun shows no replays and paint pages bounded at 140 MB)
   - files: `Engine/Nodes/Scene/TexturePaintBase.cpp` (USDTexturePaintDirect lifetime, `kDirectPaintsKept`), `Engine/Nodes/Scene/TexelPages.cpp`
   - approach: one Direct paint per session and key; drop superseded ones with their coverage and pages; journals hold only the pages each stroke touched.
   - verify: a gtest shows tracked bytes after N strokes ≤ 2 × (pages touched × kPageBytes) + a fixed cost; the bench RSS growth is within the gate.
+  - size: M
+
+- [ ] M819.P2.T8 — Keep large freed buffers from piling up in the allocator
+  - files: `Engine/AppManager.cpp` (process start; or the earliest Engine init both Natron and NatronRenderer run), `Tests/` (a gtest of the setting)
+  - approach: at startup set glibc `mallopt(M_MMAP_THRESHOLD, 32 MiB)` (a fixed threshold also turns off the dynamic raise that sends later 256 MB buffers into heap arenas, where frees are never returned) and cap arenas with `mallopt(M_ARENA_MAX, …)` sized from the core count. No periodic malloc_trim. Linux/glibc only, which is the only target.
+  - verify: a gtest allocates and frees ten 256 MB buffers on worker threads and natronMallocFreeBytes-equivalent (`mallinfo2().fordblks`) stays below 64 MB; the bench's natronMallocFreeBytes stays flat across strokes.
   - size: M
 
 ## Phase 819.3: Small fixes

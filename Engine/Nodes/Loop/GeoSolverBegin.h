@@ -88,7 +88,7 @@ public:
     explicit GeoSolverBegin(NodePtr node);
     virtual ~GeoSolverBegin();
 
-    /** @brief Whether node is a GeoSolverBegin or a ParticleSolverBegin, which open the same kind of solver. */
+    /** @brief Whether node is a GeoSolverBegin or a ParticleLoopBegin, which open the same kind of solver. */
     static bool isGeoSolverBegin(const NodePtr& node) WARN_UNUSED_RETURN;
 
     GeoSolverBeginMethodEnum getMethod() const WARN_UNUSED_RETURN;

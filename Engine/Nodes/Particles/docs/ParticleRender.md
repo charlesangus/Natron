@@ -8,7 +8,7 @@ control gives. The output is RGBA, premultiplied.
 ## Inputs
 
 - **Particles**: the particles. With Space 2D, `P` is in canonical image coordinates: pixels,
-  with x scaled by the pixel aspect ratio, and z is ignored; a ParticleSolverEnd with Space 2D
+  with x scaled by the pixel aspect ratio, and z is ignored; a ParticleLoopEnd with Space 2D
   keeps them there. With Space 3D, `P` is in world space and the particles are seen through the
   camera on Camera.
 - **Sprite** (optional): an image drawn in place of the Shape at every particle.
@@ -23,7 +23,7 @@ Each particle reads these attributes, each with a default when it is missing:
 - `pscale`: the radius, at full scale: in pixels with Space 2D, so a particle with pscale 5 is a
   disc 10 pixels across; in world units with Space 3D, so a particle twice as far away is drawn
   half as large. 1 by default.
-- `Cd`: the colour, unpremultiplied, as PopSourceImage writes it. A single value is grey. 1 by
+- `Cd`: the colour, unpremultiplied, as ParticleEmitImage writes it. A single value is grey. 1 by
   default.
 - `Alpha`: the opacity. 1 by default. The particle draws `Cd` times `Alpha` in RGB and `Alpha` in
   alpha, times its shape.
@@ -80,6 +80,6 @@ With a Sprite connected, the node renders on the CPU.
 
 ## Example
 
-To render sparks flying off a title, end the PopSourceImage example's solver with a
-ParticleSolverEnd set to Space 2D, connect it to ParticleRender's Particles, set Blend to Additive
+To render sparks flying off a title, end the ParticleEmitImage example's solver with a
+ParticleLoopEnd set to Space 2D, connect it to ParticleRender's Particles, set Blend to Additive
 and Motion Blur Samples to 8, and merge the result over the title.

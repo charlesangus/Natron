@@ -4,8 +4,8 @@
 #
 # tools/bench/particle_gpu_bench.sh runs it twice, CPU then GPU, and prints the comparison.
 #
-# The graph is an emptied cube (the empty stream) -> ParticleSolverBegin -> PopSource (a grid) ->
-# PopForce (gravity) -> PopDrag -> [PopInteract] -> ParticleSolverEnd -> GeoDelete -> GeoFileCache.
+# The graph is an emptied cube (the empty stream) -> ParticleLoopBegin -> ParticleEmit (a grid) ->
+# ParticleForce (gravity) -> ParticleDrag -> [ParticleInteract] -> ParticleLoopEnd -> GeoDelete -> GeoFileCache.
 # Particles live BENCH_RAMP_FRAMES frames and are born at BENCH_PARTICLES / BENCH_RAMP_FRAMES per
 # frame, so the live count reaches BENCH_PARTICLES after BENCH_RAMP_FRAMES frames and stays there,
 # with as many births and deaths every frame after that.
@@ -21,7 +21,7 @@
 #   BENCH_FRAMES         frames rendered (default 100)
 #   BENCH_RAMP_FRAMES    particle life in frames, and so the frames to reach BENCH_PARTICLES (default 10)
 #   BENCH_SUBSTEPS       solver substeps per frame (default 1)
-#   BENCH_INTERACT       1 to add a PopInteract (default 0); it is by far the heaviest node
+#   BENCH_INTERACT       1 to add a ParticleInteract (default 0); it is by far the heaviest node
 #   BENCH_INTERACT_RADIUS  its radius (default 0.01)
 #   BENCH_WORK_DIR       where the GeoFileCache writes (default build/bench/particle-gpu/work)
 #   BENCH_LABEL          free text recorded as "label"
@@ -45,7 +45,7 @@ WORK = os.path.abspath(os.environ.get("BENCH_WORK_DIR") or os.path.join(ROOT, "b
 LABEL = os.environ.get("BENCH_LABEL", "")
 OUT = os.environ.get("BENCH_OUT", "")
 
-# GeoPrimitive's Type, GeoWrangle's Run Over, ParticleSolverBegin's Method, GeoDelete's Group Type.
+# GeoPrimitive's Type, GeoWrangle's Run Over, ParticleLoopBegin's Method, GeoDelete's Group Type.
 SHAPE_GRID = 1
 SHAPE_CUBE = 2
 RUN_OVER_POINTS = 0
@@ -106,15 +106,15 @@ def build():
     param(clear, "runOver").setValue(RUN_OVER_POINTS)
     param(clear, "snippet").setValue(EMPTY_STREAM)
 
-    pair = app.createLoopPair("ParticleSolver")
+    pair = app.createLoopPair("ParticleLoop")
     if len(pair) != 2:
-        raise RuntimeError("createLoopPair(ParticleSolver) returned %d nodes" % len(pair))
+        raise RuntimeError("createLoopPair(ParticleLoop) returned %d nodes" % len(pair))
     begin, end = pair
     connect(begin, 0, clear)
     param(begin, "method").setValue(METHOD_PREV_FRAME)
     param(end, "substeps").setValue(SUBSTEPS)
 
-    source = make("PopSource")
+    source = make("ParticleEmit")
     connect(source, 0, begin)
     connect(source, 1, emitter)
     param(source, "birthRate").setValue(float(PARTICLES) / RAMP * fps)
@@ -124,15 +124,15 @@ def build():
     param(source, "initialVelocity").set(0.0, 2.0, 0.0)
     param(source, "velocityVariance").set(1.0, 1.0, 1.0)
 
-    force = make("PopForce")
+    force = make("ParticleForce")
     connect(force, 0, source)
     param(force, "gravity").set(0.0, -9.8, 0.0)
-    drag = make("PopDrag")
+    drag = make("ParticleDrag")
     connect(drag, 0, force)
     param(drag, "drag").setValue(DRAG)
     last = drag
     if INTERACT:
-        interact = make("PopInteract")
+        interact = make("ParticleInteract")
         connect(interact, 0, drag)
         param(interact, "radius").setValue(INTERACT_RADIUS)
         param(interact, "usePscale").setValue(False)

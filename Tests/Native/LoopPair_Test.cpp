@@ -45,8 +45,8 @@
 #include "Engine/Nodes/Loop/LoopBegin.h"
 #include "Engine/Nodes/Loop/LoopEnd.h"
 #include "Engine/Nodes/Loop/LoopPair.h"
-#include "Engine/Nodes/Particles/ParticleSolverBegin.h"
-#include "Engine/Nodes/Particles/ParticleSolverEnd.h"
+#include "Engine/Nodes/Particles/ParticleLoopBegin.h"
+#include "Engine/Nodes/Particles/ParticleLoopEnd.h"
 #include "Engine/Project.h"
 
 NATRON_NAMESPACE_USING
@@ -72,7 +72,7 @@ endIsPairedTo(const ExpectedPair& pair, const NodePtr& begin, const NodePtr& end
     if (pair.name == "GeoForEach") {
         return GeoForEachEnd::pairedEndOf(begin).get() == effect.get();
     }
-    if ((pair.name == "GeoSolver") || (pair.name == "ParticleSolver")) {
+    if ((pair.name == "GeoSolver") || (pair.name == "ParticleLoop")) {
         return GeoSolverEnd::pairedEndOf(begin).get() == effect.get();
     }
 
@@ -174,7 +174,7 @@ TEST_P(LoopPairTest, TwoPairsAreEachPairedToTheirOwnBegin)
     EXPECT_NE(first.begin->getScriptName(), second.begin->getScriptName());
 }
 
-INSTANTIATE_TEST_CASE_P(Kinds, LoopPairTest, ::testing::Values(ExpectedPair { "GeoForEach", PLUGINID_NATRON_GEOFOREACHBEGIN, PLUGINID_NATRON_GEOFOREACHEND }, ExpectedPair { "GeoSolver", PLUGINID_NATRON_GEOSOLVERBEGIN, PLUGINID_NATRON_GEOSOLVEREND }, ExpectedPair { "Loop", PLUGINID_NATRON_LOOPBEGIN, PLUGINID_NATRON_LOOPEND }, ExpectedPair { "ParticleSolver", PLUGINID_NATRON_PARTICLESOLVERBEGIN, PLUGINID_NATRON_PARTICLESOLVEREND }));
+INSTANTIATE_TEST_CASE_P(Kinds, LoopPairTest, ::testing::Values(ExpectedPair { "GeoForEach", PLUGINID_NATRON_GEOFOREACHBEGIN, PLUGINID_NATRON_GEOFOREACHEND }, ExpectedPair { "GeoSolver", PLUGINID_NATRON_GEOSOLVERBEGIN, PLUGINID_NATRON_GEOSOLVEREND }, ExpectedPair { "Loop", PLUGINID_NATRON_LOOPBEGIN, PLUGINID_NATRON_LOOPEND }, ExpectedPair { "ParticleLoop", PLUGINID_NATRON_PARTICLELOOPBEGIN, PLUGINID_NATRON_PARTICLELOOPEND }));
 
 TEST(LoopPairKinds, ListsEachKindOnce)
 {

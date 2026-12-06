@@ -164,8 +164,8 @@ TEST(GeoParticleBirth, LifeVariesWithinTheVarianceAndNeverGoesBelowZero)
 
 TEST(GeoParticleBirth, TheStepOutsideASolverIsOneFrame)
 {
-    const GeoParticleBirthStep a = GeoParticleBirth::stepFromContext("Group1.PopSource1", 3.75, 24., NULL);
-    const GeoParticleBirthStep b = GeoParticleBirth::stepFromContext("PopSource2", 3.75, 24., NULL);
+    const GeoParticleBirthStep a = GeoParticleBirth::stepFromContext("Group1.ParticleEmit1", 3.75, 24., NULL);
+    const GeoParticleBirthStep b = GeoParticleBirth::stepFromContext("ParticleEmit2", 3.75, 24., NULL);
 
     EXPECT_EQ(3, a.frame);
     EXPECT_EQ(0, a.substep);

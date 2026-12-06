@@ -1,6 +1,0 @@
-slang_add_kernel(popforces_force Kernels/popforces.slang ENTRY popforces_force FLAGS -fp-mode precise REGISTRY NatronGpu)
-slang_add_kernel(popforces_wind Kernels/popforces.slang ENTRY popforces_wind FLAGS -fp-mode precise REGISTRY NatronGpu)
-slang_add_kernel(popforces_drag Kernels/popforces.slang ENTRY popforces_drag FLAGS -fp-mode precise REGISTRY NatronGpu)
-slang_add_kernel(popforces_axis Kernels/popforces.slang ENTRY popforces_axis FLAGS -fp-mode precise REGISTRY NatronGpu)
-slang_add_kernel(popforces_speed_limit Kernels/popforces.slang ENTRY popforces_speed_limit FLAGS -fp-mode precise REGISTRY NatronGpu)
-slang_add_kernel(popforces_kill Kernels/popforces.slang ENTRY popforces_kill FLAGS -fp-mode precise REGISTRY NatronGpu)

@@ -1,0 +1,135 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+#ifndef Engine_Nodes_Particles_ParticleLoopEnd_h
+#define Engine_Nodes_Particles_ParticleLoopEnd_h
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "Engine/EngineFwd.h"
+#include "Engine/Geo/GeoParticles.h"
+#include "Engine/Nodes/Loop/GeoSolverEnd.h"
+
+#define PLUGINID_NATRON_PARTICLELOOPEND "ParticleLoopEnd"
+
+#define kParticleLoopEndParamIntegrator "integrator"
+#define kParticleLoopEndParamSpace "space"
+
+NATRON_NAMESPACE_ENTER
+
+class NanoVdbDeviceGridCache;
+
+/**
+ * @brief Closes a particle solver: a GeoSolverEnd that, after each substep's body, integrates the
+ * points' velocities and positions from their force, advances their age, removes those past
+ * their life or marked dead and clears force (GeoParticles::step()).
+ **/
+class ParticleLoopEnd
+    : public GeoSolverEnd {
+public:
+    static constexpr NodeSpec kNodeSpec = {
+        .id = PLUGINID_NATRON_PARTICLELOOPEND,
+        .label = "ParticleLoopEnd",
+        .description = "Closes a particle solver opened by the ParticleLoopBegin nodes above it. Particles are the "
+                       "points of the geometry. Each frame, or each of Substeps per frame, the nodes between them "
+                       "cook and add to each point's force; this node then moves the points by Integrator, adds "
+                       "the substep's time in seconds to age, removes the points whose age is past their life or "
+                       "whose dead is set, and clears force. An absent mass is 1. Start Frame, Substeps, the "
+                       "simulation cache and the loop variables are those of GeoSolverEnd.",
+        .grouping = PLUGIN_GROUP_3D "/Particles",
+        .majorVersion = 1,
+        .minorVersion = 0,
+        .isWriter = false,
+        .outputKind = eDataKindGeometry,
+        .inputs = GeoSolverEnd::kInputs,
+    };
+
+    static EffectInstance* BuildEffect(NodePtr node)
+    {
+        return new ParticleLoopEnd(node);
+    }
+
+    explicit ParticleLoopEnd(NodePtr node);
+    virtual ~ParticleLoopEnd();
+
+    GeoParticleIntegratorEnum getIntegrator() const WARN_UNUSED_RETURN;
+    GeoParticleSpaceEnum getSpace() const WARN_UNUSED_RETURN;
+
+    /** @brief The innermost particle solver whose body holds @p node; null outside every one. */
+    static std::shared_ptr<ParticleLoopEnd> enclosing(const NodePtr& node) WARN_UNUSED_RETURN;
+
+    /** @brief The Space of enclosing(@p node), 3D outside every particle solver. */
+    static GeoParticleSpaceEnum spaceEnclosing(const NodePtr& node) WARN_UNUSED_RETURN;
+
+    /** @brief The frames this node has solved with the particles resident on the GPU. */
+    std::uint64_t getGpuSolvedFrameCount() const WARN_UNUSED_RETURN;
+
+    /** @brief The frames this node has begun to solve on the GPU, those that went back to the CPU included. */
+    std::uint64_t getGpuAttemptedFrameCount() const WARN_UNUSED_RETURN;
+
+    /** @brief The uploads of ParticleCollide collider grids this node's GPU solves have made. */
+    std::uint64_t getColliderGridUploadCount() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Makes every particle solver whose body can run on the GPU run there, however few
+     * the particles, so tests can compare small simulations.
+     **/
+    static void forceGpuPlacementForTests(bool force);
+
+private:
+    virtual FrameSolveEnum solveFrameElsewhere(const FrameSolve& solve,
+                                               GeoDetailConstPtr* result) OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual void initializeSolverKnobs(const KnobPagePtr& page) OVERRIDE FINAL;
+    virtual StatusEnum finishSubstep(const GeoDetailConstPtr& bodyOutput,
+                                     double frames,
+                                     GeoDetailConstPtr* result,
+                                     std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual void onSimulationReset() OVERRIDE FINAL;
+    virtual void appendExtraHashDependents(std::vector<NodePtr>* dependents) const OVERRIDE FINAL;
+
+    KnobChoiceWPtr _integrator;
+    KnobChoiceWPtr _space;
+    std::atomic<std::uint64_t> _gpuFrames { 0 };
+    std::atomic<std::uint64_t> _gpuAttempts { 0 };
+    // The ParticleCollide collider grids on the device, kept across frames: a still collider is
+    // uploaded once per solve rather than once per frame.
+    std::unique_ptr<NanoVdbDeviceGridCache> _colliderGrids;
+    // The render hash of the series the GPU failed in, which solves on the CPU from then on.
+    std::mutex _gpuRefusedLock;
+    bool _gpuRefused = false;
+    std::uint64_t _gpuRefusedHash = 0;
+};
+
+NATRON_NAMESPACE_EXIT
+
+#endif // Engine_Nodes_Particles_ParticleLoopEnd_h

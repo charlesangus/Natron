@@ -70,6 +70,13 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/Nodes/Merge/Merge.h" // PLUGINID_NATRON_NATIVE_MERGE
 #include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
+#include "Engine/Nodes/Particles/ParticleCollide.h"
+#include "Engine/Nodes/Particles/ParticleEmit.h"
+#include "Engine/Nodes/Particles/ParticleEmitImage.h"
+#include "Engine/Nodes/Particles/ParticleInteract.h"
+#include "Engine/Nodes/Particles/ParticleKill.h"
+#include "Engine/Nodes/Particles/ParticleRender.h"
+#include "Engine/Nodes/Particles/ParticleWrangle.h"
 #include "Engine/Nodes/Scene/SceneTeardown.h"
 #include "Engine/Nodes/Scene/USDShaderTweak.h"
 #include "Engine/Nodes/Transform/Transform.h"
@@ -1835,19 +1842,81 @@ usdSubmenuLessThan(const QAction* lhs,
     return lhsRank != rhsRank ? lhsRank < rhsRank : actionTextLessThan(lhs, rhs);
 }
 
+// The particle menu follows the order a particle loop is built in rather than the alphabet. Each
+// entry names one of a plug-in ID, a loop pair or a submenu grouping; unlisted actions follow, by text.
+struct ParticleMenuEntry {
+    const char* pluginID;
+    const char* loopPair;
+    const char* submenu;
+};
+
+const ParticleMenuEntry particleMenuOrdered[] = {
+    { nullptr, "ParticleLoop", nullptr },
+    { PLUGINID_NATRON_PARTICLEEMIT, nullptr, nullptr },
+    { PLUGINID_NATRON_PARTICLEEMITIMAGE, nullptr, nullptr },
+    { nullptr, nullptr, "Forces" },
+    { PLUGINID_NATRON_PARTICLEINTERACT, nullptr, nullptr },
+    { PLUGINID_NATRON_PARTICLECOLLIDE, nullptr, nullptr },
+    { PLUGINID_NATRON_PARTICLEKILL, nullptr, nullptr },
+    { PLUGINID_NATRON_PARTICLEWRANGLE, nullptr, nullptr },
+    { PLUGINID_NATRON_PARTICLERENDER, nullptr, nullptr },
+};
+const int particleMenuCount = sizeof(particleMenuOrdered) / sizeof(particleMenuOrdered[0]);
+
+bool
+particleMenuEntryMatches(const char* expected,
+                         const QString& actual)
+{
+    return expected && !actual.isEmpty() && (actual == QString::fromUtf8(expected));
+}
+
+int
+particleMenuRank(const QAction* action)
+{
+    const bool isSubmenu = action->menu() != nullptr;
+    const QString pluginID = isSubmenu ? QString() : action->property(kNodesMenuPropPluginID).toString();
+    const QString loopPair = isSubmenu ? QString() : action->property(kNodesMenuPropLoopPair).toString();
+    const QString submenu = isSubmenu ? action->property(kNodesMenuPropGrouping).toString() : QString();
+
+    for (int i = 0; i < particleMenuCount; ++i) {
+        const ParticleMenuEntry& entry = particleMenuOrdered[i];
+        const bool matches = particleMenuEntryMatches(entry.pluginID, pluginID) || particleMenuEntryMatches(entry.loopPair, loopPair) || particleMenuEntryMatches(entry.submenu, submenu);
+        if (matches) {
+            return i;
+        }
+    }
+
+    return particleMenuCount;
+}
+
+bool
+particleMenuLessThan(const QAction* lhs,
+                     const QAction* rhs)
+{
+    const int lhsRank = particleMenuRank(lhs);
+    const int rhsRank = particleMenuRank(rhs);
+
+    return lhsRank != rhsRank ? lhsRank < rhsRank : actionTextLessThan(lhs, rhs);
+}
+
 void
-sortPluginOwnedSubmenus(QMenu* menu)
+sortPluginOwnedSubmenus(QMenu* menu,
+                        const QString& parentPath = QString())
 {
     QList<QAction*> actions = menu->actions();
 
     for (int i = 0; i < actions.size(); ++i) {
         if (actions[i]->menu() && isPluginOwned(actions[i])) {
-            if (actions[i]->property(kNodesMenuPropGrouping).toString() == QString::fromUtf8(PLUGIN_GROUP_USD)) {
+            const QString grouping = actions[i]->property(kNodesMenuPropGrouping).toString();
+            const QString path = parentPath.isEmpty() ? grouping : parentPath + QLatin1Char('/') + grouping;
+            if (grouping == QString::fromUtf8(PLUGIN_GROUP_USD)) {
                 orderPluginOwnedActions(actions[i]->menu(), usdSubmenuLessThan);
+            } else if (path == QString::fromUtf8(PLUGIN_GROUP_3D "/Particles")) {
+                orderPluginOwnedActions(actions[i]->menu(), particleMenuLessThan);
             } else {
                 orderPluginOwnedActions(actions[i]->menu(), actionTextLessThan);
             }
-            sortPluginOwnedSubmenus(actions[i]->menu());
+            sortPluginOwnedSubmenus(actions[i]->menu(), path);
         }
     }
 }

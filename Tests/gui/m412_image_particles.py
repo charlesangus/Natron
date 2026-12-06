@@ -1,21 +1,21 @@
 """Image particles in the GUI: sparks blown off a title in 2D, and the particle fountain seen through a camera.
 
-Scene A, 2D sparks: Text -> PopSourceImage (Emit From Alpha, Image input) inside a ParticleSolver block
-whose ParticleSolverEnd has Space 2D. The body is PopSourceImage -> PopWrangle (pscale and a low Alpha)
--> PopForce (upward lift) -> PopWind (sideways) -> PopCurlNoise. ParticleSolverEnd -> ParticleRender
+Scene A, 2D sparks: Text -> ParticleEmitImage (Emit From Alpha, Image input) inside a ParticleLoop block
+whose ParticleLoopEnd has Space 2D. The body is ParticleEmitImage -> ParticleWrangle (pscale and a low Alpha)
+-> ParticleForce (upward lift) -> ParticleWind (sideways) -> ParticleCurlNoise. ParticleLoopEnd -> ParticleRender
 (Space 2D, Additive, motion blur) -> Merge (A) over the Text merged faintly over a dark Constant (B) ->
-Viewer1. The PopWrangle makes the sparks orange-yellow and half transparent. The same stream goes
+Viewer1. The ParticleWrangle makes the sparks orange-yellow and half transparent. The same stream goes
 through GeoToUSD and a probe USDWrite so pxr can read the particles' P.
 
-Scene B, 3D fountain through a camera: the fountain of m405_particles.py (PopSource from a raised grid)
-with PopWrangle (pscale) and PopForce (gravity) in a second solver block, ParticleSolverEnd Space 3D ->
+Scene B, 3D fountain through a camera: the fountain of m405_particles.py (ParticleEmit from a raised grid)
+with ParticleWrangle (pscale) and ParticleForce (gravity) in a second solver block, ParticleLoopEnd Space 3D ->
 ParticleRender (Space 3D) with a USDCamera on its Camera input.
 
 Images are read by writing a node to a Write: a .pfm (float, linear) when the build writes one, else an
 8-bit .png, for which the energy tolerances are wider.
 
 Checks:
-  - pair: both createLoopPair("ParticleSolver") calls give a ParticleSolverBegin and a ParticleSolverEnd;
+  - pair: both createLoopPair("ParticleLoop") calls give a ParticleLoopBegin and a ParticleLoopEnd;
   - sparks, stage: at SPARK_FRAME the stream holds particles and every P has z == 0;
   - sparks, image: the render has the Text's size; its energy is non-zero where the text was and beyond
     it to the right (the wind) and above it (the lift);
@@ -85,7 +85,7 @@ MARGIN_PX = 20
 # The share of the lit samples left out at each side when framing the sparks, and the room kept around them.
 FRAME_QUANTILE = 0.02
 FRAME_FILL = 0.92
-# GeoPrimitive's Type, GeoWrangle's Run Over, ParticleSolverBegin's Method, the Space menus.
+# GeoPrimitive's Type, GeoWrangle's Run Over, ParticleLoopBegin's Method, the Space menus.
 SHAPE_GRID = 1
 SHAPE_CUBE = 2
 RUN_OVER_POINTS = 0
@@ -94,9 +94,9 @@ SOLVER_SPACE_2D = 1
 RENDER_SPACE_3D = 0
 RENDER_SPACE_2D = 1
 BLEND_ADDITIVE = 1
-PAIR_KIND = "ParticleSolver"
-BEGIN_ID = "ParticleSolverBegin"
-END_ID = "ParticleSolverEnd"
+PAIR_KIND = "ParticleLoop"
+BEGIN_ID = "ParticleLoopBegin"
+END_ID = "ParticleLoopEnd"
 
 try:
     from array import array
@@ -145,7 +145,7 @@ try:
     require(fps > 0.0, "the project has a frame rate (%r)" % fps)
 
     def solver_block(x, empty_type):
-        """An empty point stream into a ParticleSolver pair; returns (begin, end)."""
+        """An empty point stream into a ParticleLoop pair; returns (begin, end)."""
         empty = make("GeoPrimitive", x, 0)
         param(empty, "type").setValue(empty_type)
         clear = make("GeoWrangle", x, 100)
@@ -157,7 +157,7 @@ try:
         begin, end = pair
         begin.setPosition(x, 200)
         end.setPosition(x, 900)
-        require(begin.connectInput(0, clear), "connect the empty stream into the ParticleSolverBegin")
+        require(begin.connectInput(0, clear), "connect the empty stream into the ParticleLoopBegin")
         param(begin, "method").setValue(METHOD_PREV_FRAME)
         end.disconnectInput(0)
         return begin, end
@@ -171,32 +171,32 @@ try:
     param(text, "center").set(*TEXT_CENTER)
 
     begin_a, end_a = solver_block(0, SHAPE_CUBE)
-    sparks = make("PopSourceImage", 0, 300)
-    require(sparks.connectInput(0, begin_a), "connect the ParticleSolverBegin into the PopSourceImage's Particles input")
-    require(sparks.connectInput(1, text), "connect the Text into the PopSourceImage's Image input")
+    sparks = make("ParticleEmitImage", 0, 300)
+    require(sparks.connectInput(0, begin_a), "connect the ParticleLoopBegin into the ParticleEmitImage's Particles input")
+    require(sparks.connectInput(1, text), "connect the Text into the ParticleEmitImage's Image input")
     param(sparks, "emitFrom").setValue(0)  # Alpha
     param(sparks, "birthRate").setValue(SPARK_BIRTH_RATE)
     param(sparks, "life").setValue(SPARK_LIFE)
 
-    size_a = make("PopWrangle", 0, 400)
-    require(size_a.connectInput(0, sparks), "connect the PopSourceImage into the PopWrangle")
+    size_a = make("ParticleWrangle", 0, 400)
+    require(size_a.connectInput(0, sparks), "connect the ParticleEmitImage into the ParticleWrangle")
     param(size_a, "snippet").setValue("f@pscale = %g; f@Alpha = %g; v@Cd = set(%g, %g, %g);"
                                       % ((SPARK_PSCALE, SPARK_ALPHA) + SPARK_COLOUR))
-    lift = make("PopForce", 0, 500)
-    require(lift.connectInput(0, size_a), "connect the PopWrangle into the PopForce")
+    lift = make("ParticleForce", 0, 500)
+    require(lift.connectInput(0, size_a), "connect the ParticleWrangle into the ParticleForce")
     param(lift, "gravity").set(*LIFT)
-    wind = make("PopWind", 0, 600)
-    require(wind.connectInput(0, lift), "connect the PopForce into the PopWind")
+    wind = make("ParticleWind", 0, 600)
+    require(wind.connectInput(0, lift), "connect the ParticleForce into the ParticleWind")
     param(wind, "wind").set(*WIND)
-    curl = make("PopCurlNoise", 0, 700)
-    require(curl.connectInput(0, wind), "connect the PopWind into the PopCurlNoise")
+    curl = make("ParticleCurlNoise", 0, 700)
+    require(curl.connectInput(0, wind), "connect the ParticleWind into the ParticleCurlNoise")
     param(curl, "amplitude").setValue(CURL_AMPLITUDE)
     param(curl, "frequency").set(CURL_FREQUENCY, CURL_FREQUENCY, CURL_FREQUENCY)
-    require(end_a.connectInput(0, curl), "connect the PopCurlNoise into the ParticleSolverEnd")
+    require(end_a.connectInput(0, curl), "connect the ParticleCurlNoise into the ParticleLoopEnd")
     param(end_a, "space").setValue(SOLVER_SPACE_2D)
 
     render_a = make("ParticleRender", 0, 1000)
-    require(render_a.connectInput(0, end_a), "connect the ParticleSolverEnd into the ParticleRender")
+    require(render_a.connectInput(0, end_a), "connect the ParticleLoopEnd into the ParticleRender")
     param(render_a, "space").setValue(RENDER_SPACE_2D)
     param(render_a, "blend").setValue(BLEND_ADDITIVE)
     param(render_a, "motionBlurSamples").setValue(MOTION_BLUR_SAMPLES)
@@ -210,7 +210,7 @@ try:
     require(comp.connectInput(0, title), "connect the title Merge into the Merge's B input")
     require(comp.connectInput(1, render_a), "connect the ParticleRender into the Merge's A input")
     stream_a = make("GeoToUSD", 400, 900)
-    require(stream_a.connectInput(0, end_a), "connect the ParticleSolverEnd into the GeoToUSD")
+    require(stream_a.connectInput(0, end_a), "connect the ParticleLoopEnd into the GeoToUSD")
 
     # Scene B: the fountain through a camera.
     grid = make("GeoPrimitive", 1500, 0)
@@ -220,26 +220,26 @@ try:
     param(raise_grid, "translate").set(0.0, GRID_HEIGHT, 0.0)
 
     begin_b, end_b = solver_block(1000, SHAPE_CUBE)
-    fountain = make("PopSource", 1000, 300)
-    require(fountain.connectInput(0, begin_b), "connect the ParticleSolverBegin into the PopSource's Particles input")
-    require(fountain.connectInput(1, raise_grid), "connect the raised grid into the PopSource's Source input")
+    fountain = make("ParticleEmit", 1000, 300)
+    require(fountain.connectInput(0, begin_b), "connect the ParticleLoopBegin into the ParticleEmit's Particles input")
+    require(fountain.connectInput(1, raise_grid), "connect the raised grid into the ParticleEmit's Source input")
     param(fountain, "birthRate").setValue(BIRTH_RATE)
     param(fountain, "life").setValue(LIFE)
     param(fountain, "lifeVariance").setValue(LIFE_VARIANCE)
     param(fountain, "initialVelocity").set(*INITIAL_VELOCITY)
     param(fountain, "velocityVariance").set(*VELOCITY_VARIANCE)
-    size_b = make("PopWrangle", 1000, 400)
-    require(size_b.connectInput(0, fountain), "connect the PopSource into the PopWrangle")
+    size_b = make("ParticleWrangle", 1000, 400)
+    require(size_b.connectInput(0, fountain), "connect the ParticleEmit into the ParticleWrangle")
     param(size_b, "snippet").setValue("f@pscale = %g;" % FOUNTAIN_PSCALE)
-    gravity = make("PopForce", 1000, 500)
-    require(gravity.connectInput(0, size_b), "connect the PopWrangle into the PopForce")
+    gravity = make("ParticleForce", 1000, 500)
+    require(gravity.connectInput(0, size_b), "connect the ParticleWrangle into the ParticleForce")
     param(gravity, "gravity").set(*GRAVITY)
-    require(end_b.connectInput(0, gravity), "connect the PopForce into the ParticleSolverEnd")
+    require(end_b.connectInput(0, gravity), "connect the ParticleForce into the ParticleLoopEnd")
 
     camera = make("USDCamera", 1400, 1000)
     param(camera, "translate").set(0.0, CAMERA_Y, NEAR_CAMERA_Z)
     render_b = make("ParticleRender", 1000, 1000)
-    require(render_b.connectInput(0, end_b), "connect the ParticleSolverEnd into the ParticleRender")
+    require(render_b.connectInput(0, end_b), "connect the ParticleLoopEnd into the ParticleRender")
     require(render_b.connectInput(2, camera), "connect the camera into the ParticleRender's Camera input")
     param(render_b, "space").setValue(RENDER_SPACE_3D)
 

@@ -50,7 +50,7 @@
 #include "Engine/Nodes/Loop/LoopBegin.h"
 #include "Engine/Nodes/Loop/LoopEnd.h"
 #include "Engine/Nodes/Loop/LoopEndCooks.h"
-#include "Engine/Nodes/Particles/ParticleSolverEnd.h"
+#include "Engine/Nodes/Particles/ParticleLoopEnd.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/ViewerInstance.h"
 
@@ -99,7 +99,7 @@ GeoSolverEnd::isGeoSolverEnd(const NodePtr& node)
     }
     const std::string id = node->getPluginID();
 
-    return (id == PLUGINID_NATRON_GEOSOLVEREND) || (id == PLUGINID_NATRON_PARTICLESOLVEREND);
+    return (id == PLUGINID_NATRON_GEOSOLVEREND) || (id == PLUGINID_NATRON_PARTICLELOOPEND);
 }
 
 std::shared_ptr<GeoSolverEnd>

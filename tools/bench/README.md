@@ -878,8 +878,8 @@ BISECT=noglthread ONLY_LABELS=accept-island,accept-island-loaded DISPLAY=:0 \
 ## Particle GPU bench
 
 `particle_gpu_bench.sh` times the particle solver on the CPU path and on the GPU resident path with
-the same scene: an emptied cube feeding a `ParticleSolverBegin`, a `PopSource` on a grid, `PopForce`
-gravity and `PopDrag` (optionally `PopInteract`), a `ParticleSolverEnd`, then a `GeoDelete` that
+the same scene: an emptied cube feeding a `ParticleLoopBegin`, a `ParticleEmit` on a grid, `ParticleForce`
+gravity and `ParticleDrag` (optionally `ParticleInteract`), a `ParticleLoopEnd`, then a `GeoDelete` that
 drops every point and a `GeoFileCache` that renders the frames, so the time is the solve and not a
 write. Particles live `BENCH_RAMP_FRAMES` (10) frames and are born at `BENCH_PARTICLES` over that
 many frames, so the live count reaches 1M at frame 10 and then holds, with births and deaths every
@@ -895,6 +895,6 @@ the GPU when a hardware device is available. It prints the device name, one row 
 median, p95, first-frame and total time, device memory added from `nvidia-smi`, count of "Ran on the
 CPU" fallback notes) and the CPU over GPU ratios. The first frame is a CPU frame on an empty stream and
 includes the first kernel compile, so read the median and p95 for the steady state. `BENCH_INTERACT=1`
-adds a `PopInteract` (very slow on the CPU at 1M particles; shrink `BENCH_PARTICLES` with it). The
+adds a `ParticleInteract` (very slow on the CPU at 1M particles; shrink `BENCH_PARTICLES` with it). The
 default run is two 100-frame solves, with a 900 s limit each. Results land in
 `<out-dir>/results.jsonl`, logs in `<out-dir>/logs`.

@@ -87,7 +87,7 @@ Acceptance sketch:
   - approach: key reuse on the stage version plus whether each value is time-dependent; a new time sample re-reads only what is animated.
   - verify: `settings_summary_reuse` > 0 on frames 2+; the animated-settings tests stay green.
   - size: M
-- [ ] M715.P3.T3 — Keep shade tables and textures across render-setting changes
+- [x] M715.P3.T3 — Keep shade tables and textures across render-setting changes
   - files: `Wavefront.cpp` (740, 898), `WavefrontGpu.cpp` (1126, 3236-3276, 1329), the snapshot version source
   - approach: Samples, Seed or Mode changes must not bump the material/texture versions; fold the warm-frame single-table upload (`submitAndWait`) into the first pass's submission.
   - verify: a test changes Samples and asserts `shade_tables_uploaded` is unchanged; `uploads` ≤0.5 ms on a warm frame.
@@ -102,7 +102,7 @@ Acceptance sketch:
 
 ## Phase 715.4: Per-pass cost
 
-- [ ] M715.P4.T1 — One pass loop inside the executor
+- [x] M715.P4.T1 — One pass loop inside the executor
   - files: `Wavefront.cpp` (2063-2078), `WavefrontGpu.{h,cpp}`
   - approach: hoist the version, table and tracer checks out of the loop; give `WavefrontGpu` a call that records N passes; only the per-pass camera and time change between passes.
   - verify: output bit-identical to per-pass `render()`; per-pass unstaged ≤0.1 ms.
@@ -134,7 +134,7 @@ Acceptance sketch:
 
 Behind `NATRON_UTILITY_ANALYTIC_RASTER=<L>`. Bounded, binned analytic coverage: one swept-hull draw per tile replaces the N raster passes; the fragment shader solves each triangle's coverage time intervals in closed form (a quadratic per edge for linear vertex motion, per jitter J = 4) and writes a K-bit time mask (K = N bins) into a fixed L-slot per-pixel list (atomic counter, 16 B per slot, compressed merge for same-placement fragments); a compute resolve recomputes depth per bin with `worldCorners`/`planeHit` and writes the same hit buffers `RasterHits.slang` does, so shading and film are unchanged. Static prims draw first into layer 0 and cull moving fragments. Cutouts test `RasterCutout.slang` per bin (no Project3D fallback). Overflow past L and near-plane hulls fall back to per-pass per tile; cancel keeps the per-tile and per-batch abort checks. P6.T1 and P6.T3 are parallel-safe with Phases 715.3-715.4; P6.T2 lands after P4.T1 (same pass loop and `rasterHits`).
 
-- [ ] M715.P6.T1 — Analytic coverage kernel and its GPU test
+- [x] M715.P6.T1 — Analytic coverage kernel and its GPU test
   - files: new `Engine/Nodes/Scene/Utility/Kernels/RasterAnalytic.slang`, `Kernels/RasterAnalyticResolve.slang`, `UtilityKernels.h` (params mirror), `Engine/Nodes/Scene/Utility/CMakeLists.txt`, a new `Tests/Scene` GPU test
   - approach: quadratic edge solve per (pixel, jitter); K-bit masks; L-slot insert with merge; overflow counter; resolve per bin via `worldCorners`/`planeHit`. Fragment storage writes (`GpuDevice.cpp` ~707 `fragmentStores`).
   - verify: on lavapipe, a translating and a rotating triangle produce masks that match a brute-force per-bin `planeHit` exactly; an L-overflow case raises the flag.

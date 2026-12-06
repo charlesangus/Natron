@@ -876,7 +876,7 @@ future core work has solid ground to build on.
 | M814 | Overlay Jobs Before Renders | todo | M766 |  | E23 | F25 |  | [M814-overlay-jobs-before-renders.md](PLAN/MILESTONES/M814-overlay-jobs-before-renders.md) |
 | M815 | Roto Selection Run Cache | todo | M766 |  | E23 | F25 |  | [M815-roto-selection-run-cache.md](PLAN/MILESTONES/M815-roto-selection-run-cache.md) |
 | M816 | Overlay Press Waits For Pen Map | todo | M435 |  | E23 | F25 |  | [M816-overlay-press-waits-for-pen-map.md](PLAN/MILESTONES/M816-overlay-press-waits-for-pen-map.md) |
-| M817 | PopCollide 2D Mode Collisions | doing | M407, M412 | natron-executor-2 | E22 | F19 |  | [M817-popcollide-2d-mode-collisions.md](PLAN/MILESTONES/M817-popcollide-2d-mode-collisions.md) |
+| M817 | PopCollide 2D Mode Collisions | done | M407, M412 | natron-executor-2 | E22 | F19 |  | [M817-popcollide-2d-mode-collisions.md](PLAN/MILESTONES/M817-popcollide-2d-mode-collisions.md) |
 | M818 | Warp Chain Abort Test Flake | doing | M765 | natron-executor-4 | E14 |  |  | [M818-warp-chain-abort-test-flake.md](PLAN/MILESTONES/M818-warp-chain-abort-test-flake.md) |
 
 # Epics
@@ -936,7 +936,7 @@ future core work has solid ground to build on.
 | F16 | User Knob Editor | landed | bosley-executor |  | feature/f16-user-knob-editor | Create and manage user knobs in place on the properties panel, with type changes, undo, button scripts, drag-in links and copy/paste. |
 | F17 | OpenNucleon Flag Day | open |  |  | feature/f17-opennucleon-flag-day | Rename Natron to OpenNucleon/Nucleon throughout, code included, with new art and the GPLv3 relicence, landed in one switchover at a quiet time the user chooses. |
 | F18 | Geometry Loops And Solver | landed | bosley-executor |  | feature/f18-geometry-loops-and-solver | Loop and solve native geometry: For-Each blocks on render contexts, a native geometry file cache, and a Solver SOP with a sim cache. |
-| F19 | Particles | open | natron-executor-2 |  | feature/f19-particles | A POP-style particle system on native geometry, with sources, forces, interaction, collisions, a GPU path and 2D image particles. Waits for F22 - Native VDB to land, for collisions. |
+| F19 | Particles | shipping | natron-executor-2 |  | feature/f19-particles | A POP-style particle system on native geometry, with sources, forces, interaction, collisions, a GPU path and 2D image particles. Waits for F22 - Native VDB to land, for collisions. |
 | F20 | 2D Fluids | open |  |  | feature/f20-2d-fluids | Grid smoke and fire simulated in image space from image sources and motion vectors, with a shading node. |
 | F21 | Geometry Operators | landed | bosley-executor-2 | | feature/f21-geometry-operators | Houdini SOP operator batches: modeling, advanced modeling, attribute, deformer and time ops, PolyExtrude/Boolean/Fuse, and a Bezier curve primitive. |
 | F22 | Native VDB | landed |  |  | feature/f22-native-vdb | An OpenVDB volume primitive in native geometry, bridged to USD, with conversion, SDF ops and a volume wrangle. |

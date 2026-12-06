@@ -3760,6 +3760,35 @@ sameMatrix(const Transform::Matrix3x3& m,
 
 bool overlayHitBoxesEnabled = true;
 
+// Whether bbox holds anything; fewer than two points evaluate no segment and leave a box empty.
+bool
+overlayBBoxUsable(const RectD& bbox)
+{
+    return std::isfinite(bbox.x1) && std::isfinite(bbox.x2) && std::isfinite(bbox.y1) && std::isfinite(bbox.y2) && (bbox.x1 <= bbox.x2) && (bbox.y1 <= bbox.y2);
+}
+
+// The boxes come from the cubic's extrema and hit tests sample it, both in double: allow for rounding.
+void
+padOverlayBBox(RectD* bbox)
+{
+    const double magnitude = std::max(std::max(std::abs(bbox->x1), std::abs(bbox->x2)), std::max(std::abs(bbox->y1), std::abs(bbox->y2)));
+    const double pad = 1e-6 * (1. + magnitude);
+    bbox->x1 -= pad;
+    bbox->y1 -= pad;
+    bbox->x2 += pad;
+    bbox->y2 += pad;
+}
+
+void
+extendOverlayBBox(const Transform::Point3D& p,
+                  RectD* bbox)
+{
+    bbox->x1 = std::min(bbox->x1, p.x);
+    bbox->y1 = std::min(bbox->y1, p.y);
+    bbox->x2 = std::max(bbox->x2, p.x);
+    bbox->y2 = std::max(bbox->y2, p.y);
+}
+
 void
 appendVertices(const std::list<ParametricPoint>& points,
                std::vector<float>* vertices)
@@ -3810,48 +3839,91 @@ Bezier::getCachedOverlayBBox(double time,
                              Transform::Matrix3x3* transform,
                              RectD* bbox) const
 {
-    assert(QThread::currentThread() == qApp->thread());
-
-    getOverlayTransformAtTime(time, transform);
-    if (!overlayHitBoxesEnabled) {
-        return false;
-    }
-    // The polygons divide by w even when it is 0, where hit tests leave the point undivided; an
-    // affine transform keeps w at 1 so both see the same positions.
-    const Transform::Matrix3x3& m = *transform;
-    if ((m.g != 0.) || (m.h != 0.) || (m.i != 1.)) {
-        return false;
-    }
-    U64 geometryGeneration, guiEditGeneration, trackLinkHash;
-    if (!overlayPolygonsHold(time, *transform, &geometryGeneration, &guiEditGeneration, &trackLinkHash)) {
-        return false;
-    }
-    const BezierOverlayPolygons& polygons = *_imp->overlayPolygons;
+    const BezierOverlayPolygons* polygons = getHitTestOverlayPolygons(time, transform);
     // Feather points and feather segments are hit-tested whether or not the feather was drawn.
-    if (!polygons.hasFeather) {
+    if (!polygons || !polygons->hasFeather) {
         return false;
     }
-    const RectD& c = polygons.curveBBox;
-    const RectD& f = polygons.featherBBox;
-    // Fewer than two points evaluate no segment and leave a box empty, though a lone point is still hit.
-    const bool finite = std::isfinite(c.x1) && std::isfinite(c.x2) && std::isfinite(c.y1) && std::isfinite(c.y2) && std::isfinite(f.x1) && std::isfinite(f.x2) && std::isfinite(f.y1) && std::isfinite(f.y2);
-    if (!finite || (c.x1 > c.x2) || (c.y1 > c.y2) || (f.x1 > f.x2) || (f.y1 > f.y2)) {
+    const RectD& c = polygons->curveBBox;
+    const RectD& f = polygons->featherBBox;
+    // A lone point is still hit though it leaves the boxes empty.
+    if (!overlayBBoxUsable(c) || !overlayBBoxUsable(f)) {
         return false;
     }
     bbox->x1 = std::min(c.x1, f.x1);
     bbox->y1 = std::min(c.y1, f.y1);
     bbox->x2 = std::max(c.x2, f.x2);
     bbox->y2 = std::max(c.y2, f.y2);
-    // The box is from the cubic's extrema and hit tests sample it, both in double: allow for rounding.
-    const double magnitude = std::max(std::max(std::abs(bbox->x1), std::abs(bbox->x2)), std::max(std::abs(bbox->y1), std::abs(bbox->y2)));
-    const double pad = 1e-6 * (1. + magnitude);
-    bbox->x1 -= pad;
-    bbox->y1 -= pad;
-    bbox->x2 += pad;
-    bbox->y2 += pad;
+    padOverlayBBox(bbox);
 
     return true;
 } // Bezier::getCachedOverlayBBox
+
+const BezierOverlayPolygons*
+Bezier::getHitTestOverlayPolygons(double time,
+                                  Transform::Matrix3x3* transform) const
+{
+    assert(QThread::currentThread() == qApp->thread());
+
+    getOverlayTransformAtTime(time, transform);
+    if (!overlayHitBoxesEnabled) {
+        return nullptr;
+    }
+    // The polygons divide by w even when it is 0, where hit tests leave the point undivided; an
+    // affine transform keeps w at 1 so both see the same positions.
+    const Transform::Matrix3x3& m = *transform;
+    if ((m.g != 0.) || (m.h != 0.) || (m.i != 1.)) {
+        return nullptr;
+    }
+    U64 geometryGeneration, guiEditGeneration, trackLinkHash;
+    if (!overlayPolygonsHold(time, *transform, &geometryGeneration, &guiEditGeneration, &trackLinkHash)) {
+        return nullptr;
+    }
+
+    return _imp->overlayPolygons.get();
+}
+
+bool
+Bezier::getCachedOverlayHandleBBox(double time,
+                                   Transform::Matrix3x3* transform,
+                                   RectD* bbox) const
+{
+    const BezierOverlayPolygons* polygons = getHitTestOverlayPolygons(time, transform);
+    if (!polygons) {
+        return false;
+    }
+    if (!polygons->handleBBoxFilled) {
+        // The polygons still hold, so the points are where they were when evaluated and the
+        // transform is theirs. Every point and handle is read and transformed as isNearbyTangent()
+        // does, so the box holds the very values it compares.
+        RectD handles(std::numeric_limits<double>::infinity(),
+                      std::numeric_limits<double>::infinity(),
+                      -std::numeric_limits<double>::infinity(),
+                      -std::numeric_limits<double>::infinity());
+        const std::list<BezierCPPtr>* lists[] = { &getControlPoints(), &getFeatherPoints() };
+        for (const std::list<BezierCPPtr>* list : lists) {
+            for (std::list<BezierCPPtr>::const_iterator it = list->begin(); it != list->end(); ++it) {
+                Transform::Point3D p, left, right;
+                p.z = left.z = right.z = 1;
+                (*it)->getPositionAtTime(true, time, ViewIdx(0), &p.x, &p.y);
+                (*it)->getLeftBezierPointAtTime(true, time, ViewIdx(0), &left.x, &left.y);
+                (*it)->getRightBezierPointAtTime(true, time, ViewIdx(0), &right.x, &right.y);
+                extendOverlayBBox(Transform::matApplyProjected(*transform, p), &handles);
+                extendOverlayBBox(Transform::matApplyProjected(*transform, left), &handles);
+                extendOverlayBBox(Transform::matApplyProjected(*transform, right), &handles);
+            }
+        }
+        polygons->handleBBox = handles;
+        polygons->handleBBoxFilled = true;
+    }
+    *bbox = polygons->handleBBox;
+    if (!overlayBBoxUsable(*bbox)) {
+        return false;
+    }
+    padOverlayBBox(bbox);
+
+    return true;
+}
 
 bool
 Bezier::overlayBBoxMisses(const RectD& bbox,

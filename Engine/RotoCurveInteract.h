@@ -676,6 +676,7 @@ private:
     unsigned long long _curvesOverlayRebuilds;
     // The cursor the last hover asked the host for, which the host drops outside an interact action.
     CursorEnum _hoverCursor;
+    unsigned long long _hoverTangentTests;
 
     void setHoverCursor(CursorEnum cursor);
 
@@ -1157,6 +1158,15 @@ public:
     CursorEnum hoverCursor() const
     {
         return _hoverCursor;
+    }
+
+    /**
+     * @brief How many times onOverlayPenMotion() has asked a selected point whether a tangent
+     * handle is nearby, for tests.
+     **/
+    unsigned long long hoverTangentTestCount() const
+    {
+        return _hoverTangentTests;
     }
 
     // The host effect's overlay actions forward to these. drawOverlay() draws what goes over

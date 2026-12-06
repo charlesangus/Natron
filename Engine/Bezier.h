@@ -62,6 +62,11 @@ struct BezierOverlayPolygons {
     RectD curveBBox;
     RectD featherBBox;
     bool hasFeather;
+    // Around every control and feather point and their left and right handles, under the same
+    // transform. Filled on the first hit test that asks for it rather than with the polygons, so
+    // that re-evaluating shapes while they are dragged does not pay for it. Main thread only.
+    mutable RectD handleBBox;
+    mutable bool handleBBoxFilled = false;
 };
 
 typedef std::shared_ptr<const BezierOverlayPolygons> BezierOverlayPolygonsConstPtr;
@@ -625,7 +630,16 @@ public:
     static bool overlayBBoxMisses(const RectD& bbox, double x, double y, double margin);
 
     /**
-     * @brief With false, getCachedOverlayBBox() always returns false so hit tests take their exact
+     * @brief The box around every control point, feather point and their left and right handles,
+     * read as BezierCP::isNearbyTangent() reads them, padded for rounding, when the
+     * getOverlayPolygons() result kept still holds at time; false otherwise. Unlike
+     * getCachedOverlayBBox() it does not need the feather to have been evaluated. transform is
+     * set to getOverlayTransformAtTime() at time either way. Main thread only.
+     **/
+    bool getCachedOverlayHandleBBox(double time, Transform::Matrix3x3* transform, RectD* bbox) const;
+
+    /**
+     * @brief With false, getCachedOverlayBBox() and getCachedOverlayHandleBBox() always return false so hit tests take their exact
      * path. For tests comparing both.
      **/
     static void setOverlayHitBoxesEnabled(bool enabled);
@@ -811,6 +825,12 @@ private:
      * *trackLinked to hasTrackLinks().
      **/
     bool overlayPolygonsHold(double time, const Transform::Matrix3x3& transform, U64* geometryGeneration, U64* guiEditGeneration, U64* trackLinkHash, bool* trackLinked = nullptr) const;
+
+    /**
+     * @brief The kept getOverlayPolygons() result when hit boxes are on, transform is affine and
+     * the result holds at time; null otherwise. Sets transform to getOverlayTransformAtTime().
+     **/
+    const BezierOverlayPolygons* getHitTestOverlayPolygons(double time, Transform::Matrix3x3* transform) const;
 
     void computePolygonOrientation(bool useGuiCurves, double time, bool isStatic) const;
 

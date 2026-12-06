@@ -103,6 +103,7 @@ RotoCurveInteract::RotoCurveInteract(EffectInstance* host)
     , _curvesExtrasOverlay()
     , _curvesOverlayRebuilds(0)
     , _hoverCursor(eCursorDefault)
+    , _hoverTangentTests(0)
     , _selectedCpsBoxKey()
     , _selectedCpsBoxWalkPolygons()
     , _selectedCpsBoxPassPolygons()
@@ -4794,11 +4795,23 @@ RotoCurveInteract::onOverlayPenMotion(double time,
         }
         if (!cursorSet && (state != eEventStateDraggingLeftTangent) && (state != eEventStateDraggingRightTangent)) {
             /// find a nearby tangent
-            for (SelectedCPs::const_iterator it = selectedCps.begin(); it != selectedCps.end(); ++it) {
-                if (it->first->isNearbyTangent(true, time, ViewIdx(0), pos.x(), pos.y(), cpTol) != -1) {
-                    setHoverCursor(eCursorCross);
-                    cursorSet = true;
-                    break;
+            // A hit only sets the cursor, so the points can be visited shape by shape. Every
+            // point is listed under the shape of its first, the one tested; one listed under
+            // another shape as well is tested there too, to the same result.
+            const CurvesOverlaySelection& selection = getCurvesOverlaySelection();
+            for (std::unordered_map<const Bezier*, std::vector<const SelectedCP*>>::const_iterator shape = selection.cps.begin(); !cursorSet && (shape != selection.cps.end()); ++shape) {
+                Transform::Matrix3x3 transform;
+                RectD handles;
+                if (shape->first->getCachedOverlayHandleBBox(time, &transform, &handles) && Bezier::overlayBBoxMisses(handles, pos.x(), pos.y(), cpTol)) {
+                    continue;
+                }
+                for (std::vector<const SelectedCP*>::const_iterator it = shape->second.begin(); it != shape->second.end(); ++it) {
+                    ++_hoverTangentTests;
+                    if ((*it)->first->isNearbyTangent(true, time, ViewIdx(0), pos.x(), pos.y(), cpTol) != -1) {
+                        setHoverCursor(eCursorCross);
+                        cursorSet = true;
+                        break;
+                    }
                 }
             }
         }

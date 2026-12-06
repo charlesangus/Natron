@@ -64,3 +64,7 @@
 ### 2026-12-06T19:30:00Z — change-request
 - refs: none
 - Pre-existing test weakness (found during M586 - USD Component Builder): `NatronUtilityLights.RaysThatMissShowTheDomeBesideGeometry` in `Tests/Scene/NatronUtilityLights_Test.cpp` checks that "the dome lights the ball" at a pixel the unit ball does not cover (rays through the centre pixels pass ~1.1 units from the axis), so it passes off the dome colour of a miss. Fix the scene (a larger ball, as M586 did for its new tests with `kCentreBallRadius = 3`) so the check samples a real hit.
+
+### 2026-12-06T16:30:00-05:00 — change-request
+- refs: none
+- New E9 milestone, suggested name "Live Texture Alpha In The 3D View": `LiveTextureStore` un-premultiplies and colour-fills every live texture unless the consumer sets `live.premultiplied`, because Storm re-multiplies via opacity. `SceneDisplayBinding` (the 3D viewer showing a node's image directly) authors no opacity, so any premultiplied source with partial alpha other than Paint Only (e.g. Over Base paint, Reads of premultiplied EXRs, Roto/Merge outputs) shows straight colour there. M819 - Texture Painting UAT Round 1 flagged only Paint Only sources (`isPremultipliedPaintSource`, SceneNodeAuthoring). Decide per consumer from the source's real premultiplication state and add a viewer readback check.

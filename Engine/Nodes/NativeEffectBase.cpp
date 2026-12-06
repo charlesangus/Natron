@@ -196,7 +196,7 @@ NativeEffectBase::NativeEffectBase(NodePtr node)
     , _metadataCache()
     , _metadataGeneration(0)
     , _metadataCacheHash(0)
-    , _sceneLayerMemo()
+    , _sceneLayer()
     , _sublabelMutex()
     , _sublabel()
 {
@@ -1063,52 +1063,8 @@ NativeEffectBase::getSceneLayerKey(const SceneLayerReads& reads,
                                    SceneLayerMemo::Key* key,
                                    std::string* errorMessage)
 {
-    NodePtr node = getNode();
-    AppInstancePtr app = getApp();
-
-    if (!node || node->isBeingDestroyed() || !app || !app->getProject()) {
-        if (errorMessage) {
-            *errorMessage = "The node is being destroyed";
-        }
-
-        return false;
-    }
-
-    // The node's content hash would serve, but it also folds in the inputs' hashes, so an edit
-    // upstream would re-author every layer below it instead of only where the stack changed.
-    ContentHasher h;
-    h.appendString(getPluginID());
-    h.appendI64(getMajorVersion());
-    h.appendI64(getMinorVersion());
-    bool hasExpression = false;
-    h.appendU64(node->getKnobsContentDigest(&hasExpression));
-    // The knobs the content hash leaves to a namespace author the layer all the same.
-    const std::map<std::string, U64> namespaces = node->getKnobsNamespaceDigests();
-    h.appendU64(namespaces.size());
-    for (std::map<std::string, U64>::const_iterator it = namespaces.begin(); it != namespaces.end(); ++it) {
-        h.appendString(it->first);
-        h.appendU64(it->second);
-    }
-    appendNodeContentHash(h);
-    // Same reason as Node::computeContentHash(): an expression resolves names relative to the
-    // node, so the same expression under another name can author something else.
-    h.appendBool(hasExpression);
-    if (hasExpression) {
-        h.appendString(node->getFullyQualifiedName());
-    }
-
-    key->nodeDigest = h.finalize();
-    app->getProject()->getFrameRange(&key->firstFrame, &key->lastFrame);
-    key->framesPerSecond = app->getProject()->getProjectFrameRate();
-    key->upAxis = app->getProject()->isProjectUpAxisZ() ? SceneMetadata::eUpAxisZ : SceneMetadata::eUpAxisY;
-    key->metersPerUnit = app->getProject()->getProjectMetersPerUnit();
-    key->materialsScope = app->getProject()->getProjectMaterialsScope();
-    key->upstreamRead = reads.upstream;
-    key->factsDigest = reads.factsDigest;
-    key->readsFrameRange = reads.frameRange;
-
-    return true;
-} // NativeEffectBase::getSceneLayerKey
+    return SceneLayerEmitter::getKey(*this, reads, key, errorMessage);
+}
 
 bool
 NativeEffectBase::emitSceneLayer(const ScenePayload& upstream,
@@ -1117,44 +1073,19 @@ NativeEffectBase::emitSceneLayer(const ScenePayload& upstream,
                                  ScenePayload* output,
                                  std::string* errorMessage)
 {
-    SceneLayerMemo::Key key;
-
-    if (!getSceneLayerKey(reads, &key, errorMessage)) {
-        return false;
-    }
-
-    // Values read before an edit that landed ahead of key would be memoized under the edit's key.
-    // The fields reads sets are the caller's own and need not match the pre-read key's.
-    bool valuesPredateKey = false;
-    if (reads.valuesRead) {
-        SceneLayerMemo::Key readUnder = reads.valuesReadUnder;
-        readUnder.upstreamRead = key.upstreamRead;
-        readUnder.factsDigest = key.factsDigest;
-        readUnder.readsFrameRange = key.readsFrameRange;
-        valuesPredateKey = (readUnder != key);
-    }
-    const SceneLayerMemo::KeyCheckFunc keyStillValid = [this, reads, valuesPredateKey](const SceneLayerMemo::Key& authoredUnder) {
-        SceneLayerMemo::Key now;
-
-        return !valuesPredateKey && getSceneLayerKey(reads, &now, 0) && (now == authoredUnder);
-    };
-
-    _sceneLayerMemo.setOwner(getNode());
-    _sceneLayerMemo.setLineage(reads.lineage);
-
-    return _sceneLayerMemo.produce(key, upstream, getScriptName_mt_safe(), author, output, errorMessage, keyStillValid);
+    return _sceneLayer.emitLayer(*this, upstream, reads, author, output, errorMessage);
 }
 
 void
 NativeEffectBase::invalidateSceneLayer()
 {
-    _sceneLayerMemo.invalidate();
+    _sceneLayer.invalidate();
 }
 
 U64
 NativeEffectBase::getSceneLayerAuthorCount() const
 {
-    return _sceneLayerMemo.getAuthorCount();
+    return _sceneLayer.getAuthorCount();
 }
 
 NATRON_NAMESPACE_EXIT

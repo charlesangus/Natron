@@ -1,0 +1,420 @@
+{
+  "schema": 1,
+  "unmapped": {
+    "diffuseColor": [0.5, 0.5, 0.5]
+  },
+  "renderers": {
+    "cycles": {
+      "surfaces": {
+        "cycles_diffuse_bsdf": {
+          "diffuseColor": {
+            "from": "color"
+          },
+          "useSpecularWorkflow": {
+            "value": 1
+          },
+          "specularColor": {
+            "value": [0.0, 0.0, 0.0]
+          }
+        },
+        "cycles_emission": {
+          "diffuseColor": {
+            "value": [0.0, 0.0, 0.0]
+          },
+          "emissiveColor": {
+            "from": "color",
+            "scale_by": "strength"
+          }
+        },
+        "cycles_glass_bsdf": {
+          "diffuseColor": {
+            "from": "color"
+          },
+          "roughness": {
+            "from": "roughness"
+          },
+          "ior": {
+            "from": "IOR"
+          },
+          "opacity": {
+            "value": 0.25
+          }
+        },
+        "cycles_glossy_bsdf": {
+          "diffuseColor": {
+            "from": "color"
+          },
+          "metallic": {
+            "value": 1.0
+          },
+          "roughness": {
+            "from": "roughness"
+          }
+        },
+        "cycles_metallic_bsdf": {
+          "diffuseColor": {
+            "from": "color"
+          },
+          "metallic": {
+            "value": 1.0
+          },
+          "roughness": {
+            "from": "roughness"
+          }
+        },
+        "cycles_principled_bsdf": {
+          "diffuseColor": {
+            "from": "base_color"
+          },
+          "metallic": {
+            "from": "metallic"
+          },
+          "roughness": {
+            "from": "roughness"
+          },
+          "ior": {
+            "from": "ior"
+          },
+          "opacity": {
+            "from": "alpha"
+          },
+          "emissiveColor": {
+            "from": "emission_color",
+            "scale_by": "emission_strength"
+          },
+          "clearcoat": {
+            "from": "coat_weight"
+          },
+          "clearcoatRoughness": {
+            "from": "coat_roughness"
+          }
+        },
+        "cycles_refraction_bsdf": {
+          "diffuseColor": {
+            "from": "color"
+          },
+          "roughness": {
+            "from": "roughness"
+          },
+          "ior": {
+            "from": "IOR"
+          },
+          "opacity": {
+            "value": 0.25
+          }
+        },
+        "cycles_sheen_bsdf": {
+          "diffuseColor": {
+            "from": "color"
+          },
+          "useSpecularWorkflow": {
+            "value": 1
+          },
+          "specularColor": {
+            "value": [0.0, 0.0, 0.0]
+          }
+        },
+        "cycles_subsurface_scattering": {
+          "diffuseColor": {
+            "from": "color"
+          },
+          "ior": {
+            "from": "subsurface_ior"
+          }
+        },
+        "cycles_toon_bsdf": {
+          "diffuseColor": {
+            "from": "color"
+          },
+          "useSpecularWorkflow": {
+            "value": 1
+          },
+          "specularColor": {
+            "value": [0.0, 0.0, 0.0]
+          }
+        },
+        "cycles_translucent_bsdf": {
+          "diffuseColor": {
+            "from": "color"
+          },
+          "useSpecularWorkflow": {
+            "value": 1
+          },
+          "specularColor": {
+            "value": [0.0, 0.0, 0.0]
+          }
+        },
+        "cycles_transparent_bsdf": {
+          "diffuseColor": {
+            "from": "color"
+          },
+          "opacity": {
+            "value": 0.0
+          }
+        }
+      },
+      "layered": {
+        "cycles_add_closure": "closure1",
+        "cycles_mix_closure": "closure1"
+      },
+      "textures": {
+        "cycles_image_texture": {
+          "file": "filename",
+          "outputs": {
+            "color": "rgb",
+            "alpha": "a"
+          }
+        }
+      }
+    },
+    "moonray": {
+      "surfaces": {
+        "DwaBaseMaterial": {
+          "diffuseColor": {
+            "from": "albedo"
+          },
+          "metallic": {
+            "from": "metallic"
+          },
+          "roughness": {
+            "from": "roughness"
+          },
+          "ior": {
+            "from": "refractive_index"
+          },
+          "opacity": {
+            "from": "presence"
+          },
+          "emissiveColor": {
+            "from": "emission",
+            "scale_by": "show_emission"
+          },
+          "clearcoat": {
+            "from": "clearcoat",
+            "scale_by": "show_clearcoat"
+          },
+          "clearcoatRoughness": {
+            "from": "clearcoat_roughness"
+          }
+        },
+        "DwaEmissiveMaterial": {
+          "diffuseColor": {
+            "value": [0.0, 0.0, 0.0]
+          },
+          "emissiveColor": {
+            "from": "emission",
+            "scale_by": "show_emission"
+          },
+          "opacity": {
+            "from": "presence"
+          }
+        },
+        "DwaFabricMaterial": {
+          "diffuseColor": {
+            "from": "albedo"
+          },
+          "roughness": {
+            "from": "warp_roughness"
+          },
+          "opacity": {
+            "from": "presence"
+          },
+          "emissiveColor": {
+            "from": "emission",
+            "scale_by": "show_emission"
+          }
+        },
+        "DwaMetalMaterial": {
+          "diffuseColor": {
+            "from": "metallic_color"
+          },
+          "metallic": {
+            "value": 1.0
+          },
+          "roughness": {
+            "from": "roughness"
+          },
+          "opacity": {
+            "from": "presence"
+          },
+          "emissiveColor": {
+            "from": "emission",
+            "scale_by": "show_emission"
+          }
+        },
+        "DwaRefractiveMaterial": {
+          "diffuseColor": {
+            "from": "transmission_color"
+          },
+          "roughness": {
+            "from": "roughness"
+          },
+          "ior": {
+            "from": "refractive_index"
+          },
+          "opacity": {
+            "value": 0.25
+          },
+          "emissiveColor": {
+            "from": "emission",
+            "scale_by": "show_emission"
+          }
+        },
+        "DwaSkinMaterial": {
+          "diffuseColor": {
+            "from": "albedo"
+          },
+          "roughness": {
+            "from": "roughness"
+          },
+          "ior": {
+            "from": "refractive_index"
+          },
+          "opacity": {
+            "from": "presence"
+          },
+          "emissiveColor": {
+            "from": "emission",
+            "scale_by": "show_emission"
+          }
+        },
+        "DwaSolidDielectricMaterial": {
+          "diffuseColor": {
+            "from": "albedo"
+          },
+          "roughness": {
+            "from": "roughness"
+          },
+          "ior": {
+            "from": "refractive_index"
+          },
+          "opacity": {
+            "from": "presence"
+          },
+          "emissiveColor": {
+            "from": "emission",
+            "scale_by": "show_emission"
+          }
+        },
+        "DwaToonMaterial": {
+          "diffuseColor": {
+            "from": "albedo"
+          },
+          "metallic": {
+            "from": "metallic"
+          },
+          "roughness": {
+            "from": "roughness"
+          },
+          "opacity": {
+            "from": "presence"
+          },
+          "emissiveColor": {
+            "from": "emission",
+            "scale_by": "show_emission"
+          }
+        },
+        "DwaVelvetMaterial_v2": {
+          "diffuseColor": {
+            "from": "albedo"
+          },
+          "opacity": {
+            "from": "presence"
+          },
+          "emissiveColor": {
+            "from": "emission",
+            "scale_by": "show_emission"
+          },
+          "useSpecularWorkflow": {
+            "value": 1
+          },
+          "specularColor": {
+            "value": [0.0, 0.0, 0.0]
+          }
+        },
+        "HairDiffuseMaterial": {
+          "diffuseColor": {
+            "from": "hair_color"
+          },
+          "useSpecularWorkflow": {
+            "value": 1
+          },
+          "specularColor": {
+            "value": [0.0, 0.0, 0.0]
+          }
+        },
+        "HairMaterial_v3": {
+          "diffuseColor": {
+            "from": "hair_color"
+          }
+        },
+        "UsdPreviewSurface": {
+          "diffuseColor": {
+            "from": "diffuseColor"
+          },
+          "emissiveColor": {
+            "from": "emissiveColor"
+          },
+          "useSpecularWorkflow": {
+            "from": "useSpecularWorkflow"
+          },
+          "specularColor": {
+            "from": "specularColor"
+          },
+          "metallic": {
+            "from": "metallic"
+          },
+          "roughness": {
+            "from": "roughness"
+          },
+          "clearcoat": {
+            "from": "clearcoat"
+          },
+          "clearcoatRoughness": {
+            "from": "clearcoatRoughness"
+          },
+          "opacity": {
+            "from": "opacity"
+          },
+          "opacityThreshold": {
+            "from": "opacityThreshold"
+          },
+          "ior": {
+            "from": "ior"
+          },
+          "occlusion": {
+            "from": "occlusion"
+          }
+        }
+      },
+      "layered": {
+        "DwaAdjustMaterial": "input_material",
+        "DwaColorCorrectMaterial": "input_material",
+        "DwaLayerMaterial": "material_A",
+        "DwaMixMaterial": "material0",
+        "DwaSwitchMaterial": "material0",
+        "DwaTwoSidedMaterial": "front_material",
+        "RaySwitchMaterial": "default_material",
+        "SwitchMaterial": "material0"
+      },
+      "textures": {
+        "ImageMap": {
+          "file": "texture",
+          "outputs": {
+            "out": "rgb"
+          }
+        },
+        "UsdUVTexture": {
+          "file": "file",
+          "outputs": {
+            "rgb": "rgb",
+            "r": "r",
+            "g": "g",
+            "b": "b",
+            "a": "a"
+          }
+        }
+      }
+    }
+  }
+}

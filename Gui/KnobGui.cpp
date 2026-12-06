@@ -26,17 +26,24 @@
 
 #include "KnobGui.h"
 
+#include <algorithm>
 #include <cassert>
 #include <memory>
 #include <stdexcept>
 
 #include <QCoreApplication>
+#include <QStatusBar>
 #include <QUndoCommand>
 
 #include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/Nodes/Network/NetworkBuilder.h"
+#include "Engine/Nodes/Network/NetworkNode.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
 #include "Engine/Project.h"
+#include "Engine/PythonUndoCommands.h"
 #include "Engine/RFV.h"
 #include "Engine/TrackMarker.h"
 #include "Engine/TrackerContext.h"
@@ -54,6 +61,8 @@
 
 NATRON_NAMESPACE_ENTER
 
+// How long the status bar keeps the message of a refused hide, as in the node graph.
+static const int kHidePortRefusedTimeoutMs = 5000;
 
 /////////////// KnobGui
 KnobGui::KnobGui(const KnobIPtr& /*knob*/,
@@ -282,6 +291,9 @@ KnobGui::createGUI(QWidget* fieldContainer,
             layout->addWidget(_imp->driverRow);
             _imp->driverRow->refresh();
         }
+        if (!_imp->isInViewerUIKnob) {
+            createNetworkPortButton(layout, fieldContainer);
+        }
     }
 
     // A linked knob's name takes the link colour, and its tool tip says what it is linked to.
@@ -303,6 +315,122 @@ KnobGui::createGUI(QWidget* fieldContainer,
            }*/
     }
 } // KnobGui::createGUI
+
+namespace {
+NetworkNode*
+networkNodeOf(const KnobIPtr& knob)
+{
+    return knob ? dynamic_cast<NetworkNode*>(knob->getHolder()) : nullptr;
+}
+
+// Ramp attributes share one knob, so a knob holding several attributes has no single port to toggle.
+std::string
+portAttributeOf(const NetworkNode& network,
+                const KnobIPtr& knob)
+{
+    std::string found;
+
+    for (const NetworkAttribute& attribute : network.layout().attributes) {
+        if ((network.getAttributeKnob(attribute.name) != knob)) {
+            continue;
+        }
+        if (!found.empty() || !NetworkNode::canHidePort(attribute)) {
+            return std::string();
+        }
+        found = attribute.name;
+    }
+
+    return found;
+}
+
+int
+portIndexOf(const NetworkNode& network,
+            const std::string& attribute)
+{
+    const std::vector<std::string> ports = network.getPorts();
+    const std::vector<std::string>::const_iterator it = std::find(ports.begin(), ports.end(), attribute);
+
+    return (it == ports.end()) ? -1 : (int)(it - ports.begin());
+}
+} // anonymous namespace
+
+void
+KnobGui::createNetworkPortButton(QHBoxLayout* layout,
+                                 QWidget* parent)
+{
+    KnobIPtr knob = getKnob();
+    NetworkNode* network = networkNodeOf(knob);
+
+    if (!network) {
+        return;
+    }
+    const std::string attribute = portAttributeOf(*network, knob);
+    NodePtr node = network->getNode();
+    if (attribute.empty() || !node) {
+        return;
+    }
+    _imp->networkPortAttribute = attribute;
+    QPushButton* button = new QPushButton(parent);
+    button->setObjectName(QString::fromUtf8("networkPort:%1.%2").arg(QString::fromUtf8(node->getFullyQualifiedName().c_str()), QString::fromUtf8(knob->getName().c_str())));
+    button->setCheckable(true);
+    button->setFocusPolicy(Qt::NoFocus);
+    button->setFixedSize(TO_DPIX(NATRON_SMALL_BUTTON_SIZE), TO_DPIY(NATRON_SMALL_BUTTON_SIZE));
+    _imp->networkPortButton = button;
+    layout->addWidget(button);
+    QObject::connect(button, &QPushButton::clicked, this, [this]() { toggleNetworkPort(); });
+    // Showing, hiding and their undo all rebuild the node's inputs.
+    QObject::connect(node.get(), &Node::inputsInitialized, this, [this]() { refreshNetworkPortButton(); });
+    refreshNetworkPortButton();
+}
+
+void
+KnobGui::refreshNetworkPortButton()
+{
+    QPushButton* button = _imp->networkPortButton.data();
+    NetworkNode* network = networkNodeOf(getKnob());
+
+    if (!button || !network) {
+        return;
+    }
+    const bool shown = portIndexOf(*network, _imp->networkPortAttribute) >= 0;
+    button->blockSignals(true);
+    button->setChecked(shown);
+    button->blockSignals(false);
+    button->setText(shown ? QString(QChar(0x25CF)) : QString(QChar(0x25CB)));
+    button->setToolTip(shown ? tr("Hide Port: the parameter is no longer an input of the node.")
+                             : tr("Show Port: the parameter becomes an input of the node, which a connection can drive."));
+}
+
+void
+KnobGui::toggleNetworkPort()
+{
+    KnobIPtr knob = getKnob();
+    NetworkNode* network = networkNodeOf(knob);
+    NodePtr node = network ? network->getNode() : NodePtr();
+
+    if (!node || _imp->networkPortAttribute.empty()) {
+        refreshNetworkPortButton();
+
+        return;
+    }
+    const int index = portIndexOf(*network, _imp->networkPortAttribute);
+    if (index < 0) {
+        showNetworkPort(node, _imp->networkPortAttribute);
+    } else {
+        if (node->getInput(index)) {
+            Gui* gui = getGui();
+            if (gui) {
+                gui->statusBar()->showMessage(tr("Cannot hide %1: it is connected. Disconnect it first.").arg(QString::fromUtf8(_imp->networkPortAttribute.c_str())),
+                                              kHidePortRefusedTimeoutMs);
+            }
+            refreshNetworkPortButton();
+
+            return;
+        }
+        hideNetworkPort(node, _imp->networkPortAttribute);
+    }
+    refreshNetworkPortButton();
+}
 
 void
 KnobGui::updateGuiInternal(int dimension)
@@ -852,10 +980,66 @@ KnobGui::createAnimationMenu(QMenu* menu,
         QObject::connect( unlinkAction, SIGNAL(triggered()), this, SLOT(onUnlinkActionTriggered()) );
         menu->addAction(unlinkAction);
     }
-    if ( isCollecGroup && !knob->getAliasMaster() ) {
-        QAction* createMasterOnGroup = new QAction(tr("Create alias on group"), menu);
+    ShaderParameter* parameter = dynamic_cast<ShaderParameter*>(holder);
+    const KnobBoolPtr parameterShow = (parameter && parameter->isValueKnob(knob.get())) ? parameter->getShowOnBuilderPanelKnob() : KnobBoolPtr();
+    if (isCollecGroup && !knob->getAliasMaster() && parameterShow) {
+        // The Parameter owns its control: promoting through Show lets Show and deletion remove it.
+        QAction* promoteParameter = new QAction(tr("Promote to builder"), menu);
+        const KnobIWPtr weakShow = parameterShow;
+        QObject::connect(promoteParameter, &QAction::triggered, this, [this, weakShow]() {
+            const KnobBoolPtr show = std::dynamic_pointer_cast<KnobBool>(weakShow.lock());
+            if (!show) {
+                return;
+            }
+            UndoHistory* history = getGui() ? getGui()->getUndoHistory() : nullptr;
+            if (history) {
+                history->openStep(tr("Promote to builder"));
+            }
+            recordKnobEdit(show);
+            show->setValue(true);
+            if (history) {
+                history->closeStep();
+            }
+            if (show->getHolder() && show->getHolder()->getApp()) {
+                show->getHolder()->getApp()->triggerAutoSave();
+            }
+        });
+        menu->addAction(promoteParameter);
+    } else if (isCollecGroup && !knob->getAliasMaster()) {
+        const NetworkBuilder* builder = dynamic_cast<NetworkBuilder*>(isCollecGroup);
+        QAction* createMasterOnGroup = new QAction(builder ? tr("Promote to builder") : tr("Create alias on group"), menu);
         QObject::connect( createMasterOnGroup, SIGNAL(triggered()), this, SLOT(onCreateAliasOnGroupActionTriggered()) );
         menu->addAction(createMasterOnGroup);
+        // Several shaders' parameters can read one promoted parameter of the builder.
+        const std::vector<KnobIPtr> promoted = builder ? builder->getConnectableParameters(knob) : std::vector<KnobIPtr>();
+        if (!promoted.empty()) {
+            QMenu* connectMenu = menu->addMenu(tr("Connect to builder parameter"));
+            for (const KnobIPtr& candidate : promoted) {
+                const QString label = QString::fromStdString(candidate->getLabel() + " (" + candidate->getName() + ")");
+                QAction* connectAction = connectMenu->addAction(label);
+                const KnobIWPtr weakCandidate = candidate;
+                const KnobIWPtr weakKnob = knob;
+                QObject::connect(connectAction, &QAction::triggered, this, [this, weakCandidate, weakKnob, label]() {
+                    const KnobIPtr target = weakCandidate.lock();
+                    const KnobIPtr alias = weakKnob.lock();
+                    if (!target || !alias) {
+                        return;
+                    }
+                    UndoHistory* history = getGui() ? getGui()->getUndoHistory() : nullptr;
+                    if (history) {
+                        history->openStep(tr("Connect to %1").arg(label));
+                    }
+                    recordKnobEdit(alias);
+                    const bool connected = alias->setKnobAsAliasOfThis(target, true);
+                    if (history) {
+                        history->closeStep();
+                    }
+                    if (connected && alias->getHolder() && alias->getHolder()->getApp()) {
+                        alias->getHolder()->getApp()->triggerAutoSave();
+                    }
+                });
+            }
+        }
     }
     if (isAppKnob && RFV::isNodeVariable(knob)) {
         menu->addSeparator();

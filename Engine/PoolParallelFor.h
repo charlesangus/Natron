@@ -33,6 +33,7 @@
 #include <exception>
 #include <functional>
 #include <memory>
+#include <vector>
 
 #include <QMutex>
 #include <QMutexLocker>
@@ -153,6 +154,12 @@ const qint64 kMinParallelRowBandArea = 256 * 256;
 void forEachRowBand(const RectI& rect,
                     qint64 minArea,
                     const std::function<void(int y1, int y2)>& fn);
+
+/**
+ * @brief The bands forEachRowBand() splits rect into, top to bottom, for a caller that runs them
+ * through a parallel loop of its own.
+ **/
+std::vector<RectI> rowBandsOf(const RectI& rect, qint64 minArea);
 
 NATRON_NAMESPACE_EXIT
 

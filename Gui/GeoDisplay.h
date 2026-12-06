@@ -172,8 +172,9 @@ public:
 
     /**
      * @brief Display-only geometry nodes give the view, each under the name of the node it is
-     * from: drawn as guide-purpose prims, in world space, in a layer of its own stacked over the
-     * payload, and never part of anything a render of the stage sees. Empty for none. True if
+     * from: drawn in world space, in a layer of its own stacked over the payload, and never part
+     * of anything a render of the stage sees. They are guide-purpose prims over viewer geometry,
+     * and default-purpose ones over any other stage, whose own guides stay hidden. Empty for none. True if
      * that changes what the next sync authors; whether the layer is staged at all can change
      * too, which only a sync of the payload brings, see hasNodeGuideLayer().
      **/

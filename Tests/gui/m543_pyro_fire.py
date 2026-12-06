@@ -182,6 +182,28 @@ try:
         layer = Sdf.Layer.Find(identifier) if identifier else None
         return Usd.Stage.Open(layer) if layer is not None else None
 
+    def active_region_authored():
+        stage = guide_stage()
+        return stage is not None and bool(prims_of(stage, "BasisCurves")) and not prims_of(stage, "Mesh")
+
+    def painted_since_now():
+        """A poll true once the view, its scene current, has painted twice after the call."""
+        v = view()
+        start = int(v.property("natronScenePaintCount") or 0) if v is not None else 0
+
+        def poll():
+            v = view()
+            if v is None or not scene_drawn() or v.property("natronSceneOutOfDate"):
+                if v is not None:
+                    v.update()
+                return False
+            if int(v.property("natronScenePaintCount") or 0) >= start + 2:
+                return True
+            v.update()
+            return False
+
+        return poll
+
     def all_guides(prims):
         return all(UsdGeom.Imageable(prim).ComputePurpose() == UsdGeom.Tokens.guide for prim in prims)
 
@@ -347,9 +369,12 @@ try:
         check_plane()
 
         section("compute guide range")
+        guide_range.set(-2.0, -1.0)
         compute_guide_range.trigger()
+        # The range is computed on a worker and set once it is done.
+        ok = yield ("until", lambda: guide_range.getValue(1) != -1.0, POLL_TIMEOUT_S)
         low, high = guide_range.getValue(0), guide_range.getValue(1)
-        check(high > 0.0 and high >= low, "Compute Guide Range sets the range from the solved temperature (%.4f, %.4f)" % (low, high))
+        check(ok and high > 0.0 and high >= low, "Compute Guide Range sets the range from the solved temperature (%.4f, %.4f)" % (low, high))
         report("NOTE computed guide range: %.4f to %.4f" % (low, high))
 
         section("active region")
@@ -358,6 +383,10 @@ try:
         ok = yield ("until", lambda: guides_settled_at(LAST_FRAME) and guide_version() is not None and guide_version() != before, POLL_TIMEOUT_S)
         check(ok, "switching to the Active Region guide redraws the guide at frame %d without stepping the frames" % LAST_FRAME)
         check(app.timelineGetTime() == LAST_FRAME, "the timeline stays at frame %d" % LAST_FRAME)
+        ok = yield ("until", active_region_authored, POLL_TIMEOUT_S)
+        check(ok, "the Active Region curves reach the view's guide layer")
+        ok = yield ("until", painted_since_now(), POLL_TIMEOUT_S)
+        check(ok, "the scene view paints the Active Region guide")
         yield ("sleep", SETTLE_MS)
         shot("m543_pyro_fire_active_region.png")
         check_active_region()

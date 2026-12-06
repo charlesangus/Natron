@@ -28,8 +28,10 @@
 
 #include "Global/Macros.h"
 
+#include <array>
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -403,7 +405,25 @@ private:
     // posts a message when there is none or it is empty.
     void computeFieldRange(const std::string& fieldName,
                            const KnobDoubleWPtr& range,
-                           const std::string& buttonLabel);
+                           const KnobButtonPtr& button);
+    using RangeCompute = std::function<bool(const GeoDetail& solved,
+                                            const Settings& settings,
+                                            const std::atomic<bool>* cancelled,
+                                            std::array<double, 2>& range)>;
+    // Runs @p compute on the solved frame held in memory on a worker, superseding the job last
+    // started from @p button, and sets @p rangeKnob from it on the main thread. Posts @p missing
+    // and keeps the range when no frame is held or @p compute finds nothing.
+    void startRangeJob(const KnobButtonPtr& button,
+                       const KnobDoubleWPtr& rangeKnob,
+                       const RangeCompute& compute,
+                       const std::string& missing);
+    void finishRangeJob(const KnobI* button,
+                        const std::shared_ptr<std::atomic<bool>>& job,
+                        const KnobDoubleWPtr& rangeKnob,
+                        bool found,
+                        const std::array<double, 2>& range,
+                        const std::string& computing,
+                        const std::string& missing);
     static RepeatedBlockSpec sourceSpec();
     static RepeatedBlockSpec exportSpec();
     void refreshEnabledKnobs();
@@ -416,7 +436,7 @@ private:
     StatusEnum fail(const std::string& message,
                     std::string* errorMessage);
 
-    // The exported fields of the solved state @p solved, and an info message naming the fields it lacks.
+    // The exported fields of the solved state @p solved, and an info message naming those it lacks.
     GeoDetailConstPtr exportOutput(const GeoDetailConstPtr& solved,
                                    int frame,
                                    std::string* note) const;
@@ -557,6 +577,9 @@ private:
     std::atomic<std::uint64_t> _gpuSolvedFrames { 0 };
 
     std::unique_ptr<GeoSimCache> _simCache;
+
+    // The cancel flag of the range job running for each Compute Range button; main thread only.
+    std::map<const KnobI*, std::shared_ptr<std::atomic<bool>>> _rangeJobs;
 
     // The cache holds only details; the solved state a walk can go on from without converting VDB
     // primitives back, and the GPU buffers holding it, live here.

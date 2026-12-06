@@ -27,17 +27,20 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <memory>
 #include <set>
 #include <span>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include <QCoreApplication>
 #include <QString>
 
 #include "BaseTest.h"
@@ -568,4 +571,76 @@ TEST_F(PyroGuidesNodeTest, TheGuideIsDrawnFromSolvedFramesOnly)
     EXPECT_TRUE(guide == NULL);
 
     EXPECT_EQ(2u, pyro->getSolvedFrameCount());
+}
+
+TEST_F(PyroGuidesNodeTest, ComputeControlRangeWithNoSolvedFrameKeepsTheRange)
+{
+    NodePtr node = solverOnSphere();
+    ASSERT_TRUE(node != NULL);
+    setDouble(node, kPyroSolverParamControlRange, 0.25, 0);
+    setDouble(node, kPyroSolverParamControlRange, 0.75, 1);
+    KnobButtonPtr compute = std::dynamic_pointer_cast<KnobButton>(node->getKnobByName(kPyroSolverParamComputeControlRange));
+    ASSERT_TRUE(compute != NULL);
+    KnobDoublePtr range = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(kPyroSolverParamControlRange));
+    ASSERT_TRUE(range != NULL);
+
+    compute->trigger();
+    QCoreApplication::processEvents();
+    EXPECT_DOUBLE_EQ(0.25, range->getValue(0));
+    EXPECT_DOUBLE_EQ(0.75, range->getValue(1));
+    QString message;
+    int type = 0;
+    node->getPersistentMessage(&message, &type, false);
+    EXPECT_FALSE(message.isEmpty());
+    EXPECT_EQ((int)eMessageTypeInfo, type);
+}
+
+TEST_F(PyroGuidesNodeTest, ComputeControlRangeIsSetOnceTheWorkerIsDone)
+{
+    NodePtr node = solverOnSphere();
+    ASSERT_TRUE(node != NULL);
+    setDouble(node, kPyroSolverParamControlRange, -5., 0);
+    setDouble(node, kPyroSolverParamControlRange, -4., 1);
+    KnobButtonPtr compute = std::dynamic_pointer_cast<KnobButton>(node->getKnobByName(kPyroSolverParamComputeControlRange));
+    ASSERT_TRUE(compute != NULL);
+    KnobDoublePtr range = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(kPyroSolverParamControlRange));
+    ASSERT_TRUE(range != NULL);
+    GeoDetailConstPtr detail;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &detail, &error)) << error;
+
+    compute->trigger();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while ((range->getValue(1) == -4.) && (std::chrono::steady_clock::now() < deadline)) {
+        QCoreApplication::processEvents();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    EXPECT_GE(range->getValue(0), 0.);
+    EXPECT_GT(range->getValue(1), range->getValue(0));
+    QString message;
+    int type = 0;
+    node->getPersistentMessage(&message, &type, false);
+    EXPECT_EQ(-1, message.indexOf(QString::fromUtf8("computing"))) << message.toStdString();
+}
+
+// The view's guide worker may still hold the effect when the node goes: it then draws nothing.
+TEST_F(PyroGuidesNodeTest, ADeletedNodeDrawsNoGuide)
+{
+    NodePtr node = solverOnSphere();
+    ASSERT_TRUE(node != NULL);
+    const std::shared_ptr<PyroSolver> pyro = solver(node);
+    ASSERT_TRUE(pyro != NULL);
+    setChoice(node, kPyroSolverParamFieldGuide, (int)PyroFieldGuide::eDensity);
+    GeoDetailConstPtr detail;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &detail, &error)) << error;
+    GeoDetailConstPtr guide;
+    std::string note;
+    ASSERT_TRUE(pyro->getGeoNodeGuides(2., nullptr, &guide, &note)) << note;
+
+    _nodes.pop_back();
+    appPTR->removeAllCacheEntriesForHolder(node.get(), true);
+    node->destroyNode(false, false);
+    EXPECT_FALSE(pyro->getGeoNodeGuides(2., nullptr, &guide, &note));
+    EXPECT_TRUE(guide == NULL);
 }

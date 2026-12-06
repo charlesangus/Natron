@@ -301,6 +301,30 @@ importLattice(SparseTileField& field,
     return true;
 }
 
+template <typename GridT>
+bool
+importTiles(SparseTileField& field,
+            const GeoVDBGridBaseConstPtr& base,
+            std::string* error)
+{
+    typename GridT::ConstPtr source;
+    VoxelShift shift;
+    if (!prepareSource<GridT>(base, scalarLattice(field), &source, &shift, error)) {
+        return false;
+    }
+    std::vector<SparseTileCoord> tiles;
+    if (!tilesOfLeaves(*source, shift, tiles, error)) {
+        return false;
+    }
+    try {
+        field.addTiles(tiles);
+    } catch (const std::invalid_argument& e) {
+        return fail(error, e.what());
+    }
+
+    return true;
+}
+
 template <typename GridT, typename CoordFn, typename FillFn, typename EachFn>
 typename GridT::Ptr
 buildGrid(std::size_t count,
@@ -400,6 +424,22 @@ sparseTileImportVector(SparseTileField& field,
     geoInitializeOpenVDB();
 
     return importLattice<openvdb::Vec3fGrid>(field, grid, 3, vectorDataOf, fieldIndex, error);
+}
+
+bool
+sparseTileImportTiles(SparseTileField& field,
+                      const GeoVDBGridBaseConstPtr& grid,
+                      std::string* error)
+{
+    geoInitializeOpenVDB();
+    if (openvdb::gridConstPtrCast<openvdb::FloatGrid>(grid)) {
+        return importTiles<openvdb::FloatGrid>(field, grid, error);
+    }
+    if (openvdb::gridConstPtrCast<openvdb::Vec3fGrid>(grid)) {
+        return importTiles<openvdb::Vec3fGrid>(field, grid, error);
+    }
+
+    return fail(error, grid ? "The grid is neither a Float nor a Vec3f grid." : "The grid is null.");
 }
 
 bool

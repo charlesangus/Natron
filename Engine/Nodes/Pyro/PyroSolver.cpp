@@ -32,8 +32,11 @@
 #include <chrono>
 #include <cmath>
 #include <exception>
+#include <functional>
 #include <iterator>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -43,6 +46,7 @@
 #include <QtCore/QCoreApplication>
 #include <QtCore/QString>
 #include <QtCore/QThread>
+#include <QtCore/QThreadPool>
 
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
@@ -230,6 +234,9 @@ PyroSolver::PyroSolver(NodePtr node)
 
 PyroSolver::~PyroSolver()
 {
+    for (const auto& job : _rangeJobs) {
+        job.second->store(true);
+    }
 }
 
 const NodeSpec*
@@ -1335,7 +1342,9 @@ PyroSolver::refreshEnabledKnobs()
     setKnobEnabled(_temperatureEmissionScale, temperatureEmits);
     enableRemapKnobs(_temperatureFlame, temperatureEmits);
 
-    const bool expands = on(_addExpansion);
+    const bool expands = flame && on(_addExpansion);
+    setKnobEnabled(_flameLifespan, flame);
+    setKnobEnabled(_addExpansion, flame);
     setKnobEnabled(_flameExpansionRate, expands);
     enableRemapKnobs(_expansionFlame, expands);
 
@@ -1485,7 +1494,7 @@ PyroSolver::knobChanged(KnobI* k,
         const KnobButtonPtr button = c.group.compute.lock();
         if (button && (k == button.get())) {
             const std::string field = c.field ? std::string(c.field) : readFieldSettings(getCurrentTime()).density.control.field;
-            computeFieldRange(field, c.group.range, button->getLabel());
+            computeFieldRange(field, c.group.range, button);
 
             return true;
         }
@@ -1729,7 +1738,9 @@ PyroSolver::readCombustionSettings(double time) const
     PyroCombustionSettings c;
     c.createFlame = geoKnobValueAt<bool>(_createFlameField, c.createFlame, time, view);
     c.flameLifespan = geoKnobValueAt<double>(_flameLifespan, c.flameLifespan, time, view);
-    c.addExpansion = geoKnobValueAt<bool>(_addExpansion, c.addExpansion, time, view);
+    // Expansion comes from the flame alone: without it there is nothing to expand, only a host
+    // round trip per substep.
+    c.addExpansion = c.createFlame && geoKnobValueAt<bool>(_addExpansion, c.addExpansion, time, view);
     c.expansionRate = geoKnobValueAt<double>(_flameExpansionRate, c.expansionRate, time, view);
     c.expansionFlame = readRemap(_expansionFlame, time);
 
@@ -1754,9 +1765,10 @@ PyroSolver::readGuideSettings(double time) const
     for (int d = 0; d < 2; ++d) {
         g.range[d] = geoKnobValueAt<double>(_guideRange, g.range[d], time, view, d);
     }
-    const PyroStepSettings step = readStepSettings(time);
-    if (step.framesPerSecond > 0.) {
-        g.lineSeconds = step.timeScale / step.framesPerSecond;
+    const AppInstancePtr app = getApp();
+    const double framesPerSecond = app ? app->getProjectFrameRate() : 24.;
+    if (framesPerSecond > 0.) {
+        g.lineSeconds = geoKnobValueAt<double>(_timeScale, PyroStepSettings().timeScale, time, view) / framesPerSecond;
     }
 
     return g;
@@ -2158,43 +2170,50 @@ PyroSolver::computeDensityRange()
 void
 PyroSolver::computeFieldRange(const std::string& fieldName,
                               const KnobDoubleWPtr& rangeKnob,
-                              const std::string& buttonLabel)
+                              const KnobButtonPtr& button)
 {
-    const KnobDoublePtr knob = rangeKnob.lock();
-    if (!knob) {
+    if (!button) {
         return;
     }
-    GeoDetailConstPtr output;
-    {
-        std::lock_guard<std::mutex> lock(_residentMutex);
-        if (_resident) {
-            output = _resident->output;
-        }
-    }
-    std::array<double, 2> range = { knob->getValue(0), knob->getValue(1) };
-    bool found = false;
-    if (output) {
-        const Settings s = readSettings();
-        std::string error;
-        const std::unique_ptr<PyroStepper> stepper = stepperFrom(output, s.voxelSize, s.velocityVoxelScale, &error);
-        found = stepper && pyroComputeRange(stepper->field(), fieldName, range);
-    }
-    if (!found) {
-        postMessage(eMessageTypeInfo, getScriptName_mt_safe() + ": " + tr("%1 found no solved %2 field with active tiles in memory, so the range is kept: solve a frame first, or wait for the solve running to finish.").arg(QString::fromUtf8(buttonLabel.c_str())).arg(QString::fromUtf8(fieldName.c_str())).toStdString());
+    const std::string missing = getScriptName_mt_safe() + ": " + tr("%1 found no solved %2 field with active tiles in memory, so the range is kept: solve a frame first, or wait for the solve running to finish.").arg(QString::fromUtf8(button->getLabel().c_str())).arg(QString::fromUtf8(fieldName.c_str())).toStdString();
 
-        return;
-    }
-    knob->setValue(range[0], ViewSpec::all(), 0);
-    knob->setValue(range[1], ViewSpec::all(), 1);
+    startRangeJob(button, rangeKnob, [fieldName](const GeoDetail& solved, const Settings& s, const std::atomic<bool>* cancelled, std::array<double, 2>& range) -> bool {
+        std::string error;
+        const std::unique_ptr<SparseTileField> field = pyroFieldFromSolved(solved, s.voxelSize, s.velocityVoxelScale, fieldName, PyroSolvedVelocity::eSkip, cancelled, &error);
+
+        return field && pyroComputeRange(*field, fieldName, range); }, missing);
 }
 
 void
 PyroSolver::computeGuideRange()
 {
-    const KnobDoublePtr knob = _guideRange.lock();
     const KnobButtonPtr button = _computeGuideRange.lock();
-    if (!knob || !button) {
+    if (!button) {
         return;
+    }
+    const PyroFieldGuide guide = readGuideSettings(getCurrentTime()).guide;
+    const std::string missing = getScriptName_mt_safe() + ": " + tr("%1 found no solved field for the guide with active tiles in memory, so the range is kept: solve a frame first, or wait for the solve running to finish.").arg(QString::fromUtf8(button->getLabel().c_str())).toStdString();
+
+    startRangeJob(button, _guideRange, [guide](const GeoDetail& solved, const Settings& s, const std::atomic<bool>* cancelled, std::array<double, 2>& range) -> bool {
+        std::string error;
+        const std::unique_ptr<SparseTileField> field = pyroGuideFieldFromSolved(solved, s.voxelSize, s.velocityVoxelScale, guide, cancelled, &error);
+
+        return field && pyroGuideComputeRange(*field, guide, range, cancelled); }, missing);
+}
+
+void
+PyroSolver::startRangeJob(const KnobButtonPtr& button,
+                          const KnobDoubleWPtr& rangeKnob,
+                          const RangeCompute& compute,
+                          const std::string& missing)
+{
+    if (!button || !rangeKnob.lock()) {
+        return;
+    }
+    std::shared_ptr<std::atomic<bool>>& running = _rangeJobs[button.get()];
+    if (running) {
+        running->store(true);
+        running.reset();
     }
     GeoDetailConstPtr output;
     {
@@ -2203,18 +2222,73 @@ PyroSolver::computeGuideRange()
             output = _resident->output;
         }
     }
-    const PyroFieldGuide guide = readGuideSettings(getCurrentTime()).guide;
-    std::array<double, 2> range = { knob->getValue(0), knob->getValue(1) };
-    bool found = false;
-    if (output) {
-        const Settings s = readSettings();
-        std::string error;
-        const std::unique_ptr<PyroStepper> stepper = stepperFrom(output, s.voxelSize, s.velocityVoxelScale, &error);
-        found = stepper && pyroGuideComputeRange(stepper->field(), guide, range);
+    if (!output || !QCoreApplication::instance()) {
+        postMessage(eMessageTypeInfo, missing);
+
+        return;
+    }
+    const std::shared_ptr<std::atomic<bool>> job = std::make_shared<std::atomic<bool>>(false);
+    running = job;
+    const std::string computing = getScriptName_mt_safe() + ": " + tr("%1: computing the range from the solved frame held in memory.").arg(QString::fromUtf8(button->getLabel().c_str())).toStdString();
+    // A warning or error showing outlasts the job rather than being replaced by its progress.
+    QString shown;
+    int shownType = (int)eMessageTypeInfo;
+    if (const NodePtr node = getNode()) {
+        node->getPersistentMessage(&shown, &shownType, false);
+    }
+    if (shown.isEmpty() || (shownType == (int)eMessageTypeInfo)) {
+        postMessage(eMessageTypeInfo, computing);
+    }
+    const Settings settings = readSettings();
+    const EffectInstanceWPtr weakSelf = shared_from_this();
+    const KnobI* key = button.get();
+    // The worker holds no reference to the node, so it neither keeps it alive nor touches it.
+    QThreadPool::globalInstance()->start([weakSelf, key, job, output, settings, compute, rangeKnob, computing, missing]() {
+        std::array<double, 2> range = { 0., 0. };
+        const bool found = compute(*output, settings, job.get(), range);
+        if (job->load() || !QCoreApplication::instance()) {
+            return;
+        }
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [weakSelf, key, job, rangeKnob, found, range, computing, missing]() {
+            const EffectInstancePtr self = weakSelf.lock();
+            PyroSolver* solver = dynamic_cast<PyroSolver*>(self.get());
+            if (solver && !job->load()) {
+                solver->finishRangeJob(key, job, rangeKnob, found, range, computing, missing);
+            } }, Qt::QueuedConnection);
+    });
+}
+
+void
+PyroSolver::finishRangeJob(const KnobI* button,
+                           const std::shared_ptr<std::atomic<bool>>& job,
+                           const KnobDoubleWPtr& rangeKnob,
+                           bool found,
+                           const std::array<double, 2>& range,
+                           const std::string& computing,
+                           const std::string& missing)
+{
+    const auto it = _rangeJobs.find(button);
+    if ((it == _rangeJobs.end()) || (it->second != job)) {
+        return;
+    }
+    _rangeJobs.erase(it);
+    const NodePtr node = getNode();
+    if (!node || node->isBeingDestroyed()) {
+        return;
     }
     if (!found) {
-        postMessage(eMessageTypeInfo, getScriptName_mt_safe() + ": " + tr("%1 found no solved field for the guide with active tiles in memory, so the range is kept: solve a frame first, or wait for the solve running to finish.").arg(QString::fromUtf8(button->getLabel().c_str())).toStdString());
+        postMessage(eMessageTypeInfo, missing);
 
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(_messageMutex);
+        if (_posted == computing) {
+            refreshLoopMessage(node, eMessageTypeInfo, std::string(), &_posted);
+        }
+    }
+    const KnobDoublePtr knob = rangeKnob.lock();
+    if (!knob) {
         return;
     }
     knob->setValue(range[0], ViewSpec::all(), 0);
@@ -2232,6 +2306,10 @@ PyroSolver::getGeoNodeGuides(double time,
     const auto superseded = [cancelled]() {
         return cancelled && cancelled->load(std::memory_order_relaxed);
     };
+    const NodePtr node = getNode();
+    if (!node || node->isBeingDestroyed() || superseded()) {
+        return false;
+    }
     const PyroGuideSettings settings = readGuideSettings(time);
     if ((settings.guide == PyroFieldGuide::eNone) || superseded()) {
         return false;
@@ -2250,10 +2328,10 @@ PyroSolver::getGeoNodeGuides(double time,
 
         return false;
     }
+    // A view's request carries no render context, so the series is matched on the hash alone, as
+    // the resident state is, whichever context and view the solver ran it in.
     GeoSimSeries series;
     series.hash = getContextFreeRenderHash();
-    series.contextKey = getCurrentRenderContextKey();
-    series.view = 0;
     GeoDetailConstPtr solved;
     {
         std::lock_guard<std::mutex> lock(_residentMutex);
@@ -2261,11 +2339,13 @@ PyroSolver::getGeoNodeGuides(double time,
             solved = _resident->output;
         }
     }
+    // A peek, so drawing a guide never reads a spilled frame back nor reorders what the solver
+    // keeps in RAM.
     if (!solved && (s.simulationType != ePyroSimulationMinimalGpu)) {
-        solved = _simCache->find(series, frame);
+        solved = _simCache->peek(series, frame, true);
     }
     if (!solved) {
-        *note = tr("No guide at frame %1: the frame is not solved, or no longer held in memory.").arg(frame).toStdString();
+        *note = tr("No guide: the frame is not solved, or no longer held in memory.").toStdString();
 
         return false;
     }
@@ -2273,17 +2353,17 @@ PyroSolver::getGeoNodeGuides(double time,
         return false;
     }
     std::string error;
-    const std::unique_ptr<PyroStepper> stepper = stepperFrom(solved, s.voxelSize, s.velocityVoxelScale, &error);
-    if (!stepper) {
+    const std::unique_ptr<SparseTileField> field = pyroGuideFieldFromSolved(*solved, s.voxelSize, s.velocityVoxelScale, settings.guide, cancelled, &error);
+    if (superseded()) {
+        return false;
+    }
+    if (!field) {
         *note = tr("No guide: the solved frame could not be read back: %1").arg(QString::fromUtf8(error.c_str())).toStdString();
 
         return false;
     }
-    if (superseded()) {
-        return false;
-    }
     GeoDetailBuilder builder;
-    if (!pyroAppendGuide(builder, stepper->field(), settings, note) || superseded()) {
+    if (!pyroAppendGuide(builder, *field, settings, note, cancelled) || superseded()) {
         return false;
     }
     *guide = std::make_shared<const GeoDetail>(builder.finish());

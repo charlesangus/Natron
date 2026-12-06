@@ -912,6 +912,54 @@ TEST_F(GeoSolverTest, LoweringTheBudgetEvictsAtTheNextInsertion)
     EXPECT_TRUE(cache.find(series, 7) != NULL);
 }
 
+TEST_F(GeoSolverTest, PeekLeavesResidencyAndUseOrderAlone)
+{
+    GeoDetailConstPtr detail;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(_cube, 1., &detail, &error)) << error;
+    ASSERT_TRUE(detail != NULL);
+    ASSERT_GT(detail->getSizeInBytes(), 0u);
+    const std::filesystem::path parent = std::filesystem::temp_directory_path() / ("natron-geosolver-peek-" + std::to_string((long)::getpid()));
+    std::error_code ec;
+    std::filesystem::create_directories(parent, ec);
+    {
+        GeoSimCache cache(detail->getSizeInBytes() * 2);
+        cache.setSpillParent(parent.string());
+        GeoSimSeries series;
+        series.hash = 1;
+
+        for (int f = 1; f <= 3; ++f) {
+            cache.insert(series, f, detail);
+        }
+        ASSERT_EQ(2u, cache.ramFrameCount());
+        ASSERT_EQ(1u, cache.spilledFrameCount());
+        EXPECT_TRUE(cache.peek(series, 1) == NULL);
+        EXPECT_EQ(2u, cache.ramFrameCount());
+        EXPECT_EQ(1u, cache.spilledFrameCount());
+        EXPECT_TRUE(cache.peek(series, 2) != NULL);
+        EXPECT_TRUE(cache.peek(series, 9) == NULL);
+        // Had the peek counted as a use, 3 would be evicted here instead of 2.
+        cache.insert(series, 4, detail);
+        std::map<int, bool> kept = cache.frames(series);
+        EXPECT_FALSE(kept[2]);
+        EXPECT_TRUE(kept[3]);
+        EXPECT_TRUE(kept[4]);
+
+        GeoSimSeries inContext;
+        inContext.hash = 2;
+        inContext.contextKey = 7;
+        inContext.view = 1;
+        cache.insert(inContext, 5, detail);
+        GeoSimSeries contextFree;
+        contextFree.hash = 2;
+        EXPECT_TRUE(cache.peek(contextFree, 5) == NULL);
+        EXPECT_TRUE(cache.peek(contextFree, 5, true) != NULL);
+        EXPECT_TRUE(cache.peek(contextFree, 6, true) == NULL);
+        EXPECT_TRUE(cache.peek(series, 5, true) == NULL);
+    }
+    std::filesystem::remove_all(parent, ec);
+}
+
 TEST_F(GeoSolverTest, SpillDirectoriesOfDeadProcessesAreRemoved)
 {
     const std::filesystem::path parent = std::filesystem::temp_directory_path() / ("natron-geosolver-test-" + std::to_string((long)::getpid()));

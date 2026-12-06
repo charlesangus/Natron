@@ -11871,6 +11871,7 @@ lifecycleHoldForTesting()
 struct NodeGuideAsker {
     std::string name;
     QString label;
+    NodeWPtr node;
     std::weak_ptr<NativeEffectBase> effect;
 };
 
@@ -11886,6 +11887,10 @@ struct NodeGuideResult {
     double frame = 0.;
     std::vector<std::pair<std::string, GeoDetailConstPtr>> guides;
     QStringList notes;
+    // The nodes asked, held until the result reaches the main thread so that the last reference
+    // to a node deleted meanwhile is released there, the thread its effect belongs to.
+    std::vector<NodePtr> heldNodes;
+    std::vector<std::shared_ptr<NativeEffectBase>> heldEffects;
 };
 
 /**
@@ -11939,8 +11944,15 @@ runNodeGuideWork(const std::shared_ptr<NodeGuideWork>& work)
             if (request.cancelled->load()) {
                 break;
             }
+            const NodePtr node = asker.node.lock();
             const std::shared_ptr<NativeEffectBase> effect = asker.effect.lock();
-            if (!effect) {
+            if (node) {
+                result->heldNodes.push_back(node);
+            }
+            if (effect) {
+                result->heldEffects.push_back(effect);
+            }
+            if (!node || !effect || node->isBeingDestroyed() || !node->isActivated()) {
                 continue;
             }
             GeoDetailConstPtr guide;
@@ -11952,9 +11964,9 @@ runNodeGuideWork(const std::shared_ptr<NodeGuideWork>& work)
                 result->notes.push_back(asker.label + QString::fromUtf8(": ") + QString::fromStdString(note));
             }
         }
-        if (!request.cancelled->load()) {
-            work->deliver(std::move(result));
-        }
+        // Delivered even when superseded, as only the main thread may release what it holds;
+        // the view drops it by its serial.
+        work->deliver(std::move(result));
     }
 }
 NATRON_NAMESPACE_ANONYMOUS_EXIT
@@ -12271,7 +12283,15 @@ struct SceneViewport::Implementation {
     // What the node guides were last asked under: per node its address, hash marks and knobs
     // content generation, then the frame and the synced serial.
     std::vector<U64> nodeGuideKey;
+    // The part of nodeGuideKey the nodes make, without the frame and the sync.
+    std::vector<U64> nodeGuideNodesKey;
+    // The notes last shown over the view, forgotten when a node or its settings change, so the
+    // same note shown again for every frame played or scrubbed over does not flash anew.
     QString nodeGuideNotes;
+    // The synced serial the guides were last asked under, and the sync the guides' own layer
+    // asked for: that sync lands with the guides already built.
+    U64 nodeGuideSyncedSerial = 0;
+    U64 nodeGuideOwnSync = 0;
     // The latest guide request made; results of earlier ones are dropped.
     U64 nodeGuideSerial = 0;
     std::shared_ptr<NodeGuideWork> nodeGuideWork = std::make_shared<NodeGuideWork>();
@@ -17455,15 +17475,22 @@ SceneViewport::refreshNodeGuides()
             continue;
         }
         askerNodes.push_back(node);
-        request.askers.push_back(NodeGuideAsker { node->getFullyQualifiedName(), QString::fromStdString(node->getLabel_mt_safe()), effect });
+        request.askers.push_back(NodeGuideAsker { node->getFullyQualifiedName(), QString::fromStdString(node->getLabel_mt_safe()), node, effect });
         key.push_back(U64(reinterpret_cast<std::uintptr_t>(node.get())));
         key.push_back(node->getHashMarkCount());
         key.push_back(effect->getKnobsContentGeneration());
     }
+    if (key != _imp->nodeGuideNodesKey) {
+        _imp->nodeGuideNodesKey = key;
+        _imp->nodeGuideNotes.clear();
+    }
+    if ((_imp->syncedSerial > _imp->nodeGuideSyncedSerial) && (_imp->syncedSerial != _imp->nodeGuideOwnSync)) {
+        _imp->nodeGuideSyncedSerial = _imp->syncedSerial;
+    }
     if (!request.askers.empty()) {
         // A solve ending after the frame was first asked about reaches the view as a new sync.
         key.push_back(U64(std::llround(_imp->frame * 1024.)));
-        key.push_back(_imp->syncedSerial);
+        key.push_back(_imp->nodeGuideSyncedSerial);
     }
     if (key == _imp->nodeGuideKey) {
         return;
@@ -17480,7 +17507,7 @@ SceneViewport::refreshNodeGuides()
             if (!app) {
                 return;
             }
-            QMetaObject::invokeMethod(app, [self, result]() {
+            QMetaObject::invokeMethod(app, [self, result = std::move(result)]() {
                 if (self) {
                     self->applyNodeGuides(result->serial, result->frame, result->guides, result->notes);
                 } }, Qt::QueuedConnection);
@@ -17536,8 +17563,8 @@ SceneViewport::applyNodeGuides(U64 serial,
     const QString joined = notes.join(QLatin1Char('\n'));
     if (!joined.isEmpty() && (joined != _imp->nodeGuideNotes)) {
         showTransformMessage(joined);
+        _imp->nodeGuideNotes = joined;
     }
-    _imp->nodeGuideNotes = joined;
     const bool anyGuide = !guides.empty();
     if (!_imp->geoDisplay->setNodeGuides(std::move(guides)) || _imp->requestedPayload.isEmpty()) {
         return;
@@ -17545,6 +17572,7 @@ SceneViewport::applyNodeGuides(U64 serial,
     if (anyGuide && !_imp->geoDisplay->hasNodeGuideLayer()) {
         // The layer joins the stack only through a sync of the payload.
         requestSync(_imp->requestedPayload, _imp->requestedError);
+        _imp->nodeGuideOwnSync = _imp->requestedSerial;
 
         return;
     }

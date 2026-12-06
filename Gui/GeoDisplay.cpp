@@ -1862,6 +1862,9 @@ struct GeoDisplay::Implementation {
     std::atomic<bool> hasRefreshFrame { false };
     std::atomic<U64> authoredPointerVersion { 0 };
     std::atomic<bool> nodeGuidesStaged { false };
+    // Whether the node guides are authored with guide purpose: only while viewer geometry turns
+    // guide purpose on, as over any other stage it would also draw the stage's own guides.
+    std::atomic<bool> nodeGuidesGuidePurpose { false };
     std::atomic<U64> authoredNodeGuideVersion { 0 };
 
     // The syncing thread's. converts holds the details authoredDetails names alive, so a pointer
@@ -1937,6 +1940,7 @@ GeoDisplay::Implementation::authorNodeGuides()
         layer->Clear();
         const SdfPath rootPath = SdfPath::AbsoluteRootPath().AppendChild(TfToken(kNodeGuideRootName));
         const TfToken guidePurpose("guide");
+        const bool purposed = nodeGuidesGuidePurpose;
         for (std::size_t i = 0; i < guides.size(); ++i) {
             const GeoDetailConstPtr& detail = guides[i].second;
             if (!detail) {
@@ -1951,11 +1955,14 @@ GeoDisplay::Implementation::authorNodeGuides()
             }
             // Purpose is set on each prim drawn as well as on the roots: what the view draws as a
             // guide must not depend on how the conversion types the prims between them.
-            std::vector<SdfPath> purposed { convertOptions.rootPath };
-            for (std::size_t partition = 0; partition < convert.partitionCount(); ++partition) {
-                purposed.push_back(convert.partitionPath(partition));
+            std::vector<SdfPath> paths;
+            if (purposed) {
+                paths.push_back(convertOptions.rootPath);
+                for (std::size_t partition = 0; partition < convert.partitionCount(); ++partition) {
+                    paths.push_back(convert.partitionPath(partition));
+                }
             }
-            for (const SdfPath& path : purposed) {
+            for (const SdfPath& path : paths) {
                 const SdfPrimSpecHandle prim = layer->GetPrimAtPath(path);
                 if (prim) {
                     setAttribute(prim, "purpose", SdfValueTypeNames->Token, VtValue(guidePurpose), SdfVariabilityUniform);
@@ -1971,7 +1978,9 @@ GeoDisplay::Implementation::authorNodeGuides()
         }
         if (root) {
             root->SetTypeName("Scope");
-            setAttribute(root, "purpose", SdfValueTypeNames->Token, VtValue(guidePurpose), SdfVariabilityUniform);
+            if (purposed) {
+                setAttribute(root, "purpose", SdfValueTypeNames->Token, VtValue(guidePurpose), SdfVariabilityUniform);
+            }
         }
     }
     authoredNodeGuideVersion = version;
@@ -2029,6 +2038,10 @@ GeoDisplay::stagedPayload(const ScenePayload& payload)
             _imp->nodeGuideLayerIdentifier = _imp->nodeGuideLayer->GetIdentifier();
         }
         _imp->nodeGuidesStaged = true;
+        if (_imp->nodeGuidesGuidePurpose.exchange(geometry) != geometry) {
+            std::lock_guard<std::mutex> lock(_imp->mutex);
+            _imp->authoredNodeGuideVersion = ~U64(0);
+        }
     } else if (_imp->nodeGuidesStaged.exchange(false)) {
         std::lock_guard<std::mutex> lock(_imp->mutex);
         _imp->nodeGuideSummary.clear();
@@ -2651,7 +2664,7 @@ GeoDisplay::editStage(SceneStage& stage,
 bool
 GeoDisplay::showsGuidePurpose() const
 {
-    return _imp->staged || _imp->nodeGuidesStaged;
+    return _imp->staged;
 }
 
 std::shared_ptr<const SceneOverlayLines>

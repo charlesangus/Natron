@@ -26,20 +26,29 @@
 #include "PyroGuides.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
 #include <limits>
+#include <memory>
+#include <set>
 #include <span>
+#include <stdexcept>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "Engine/Geo/GeoAttribute.h"
+#include "Engine/Geo/GeoOpenVDB.h"
 #include "Engine/Geo/GeoTopology.h"
+#include "Engine/Geo/GeoVDB.h"
 #include "Engine/Geo/Pyro/PyroCombustion.h"
 #include "Engine/Geo/Pyro/PyroControlField.h"
 #include "Engine/Geo/Pyro/PyroFields.h"
 #include "Engine/Geo/Pyro/PyroStep.h"
+#include "Engine/Geo/Sparse/SparseTileVDB.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -72,6 +81,12 @@ struct GuideGeometry {
         return (GeoOffset)points.size() - 1;
     }
 };
+
+bool
+isCancelled(const std::atomic<bool>* cancelled)
+{
+    return cancelled && cancelled->load(std::memory_order_relaxed);
+}
 
 struct WorldBox {
     SparseTileVec3d lo;
@@ -264,6 +279,7 @@ planeGuide(GuideGeometry& g,
            const SparseTileField& field,
            const PyroGuideSettings& s,
            const GuideSampler& sample,
+           const std::atomic<bool>* cancelled,
            std::string* note)
 {
     WorldBox box;
@@ -289,6 +305,9 @@ planeGuide(GuideGeometry& g,
     const double sv = (box.hi[b] - box.lo[b]) / dv;
     const bool velocity = (s.guide == PyroFieldGuide::eVelocity);
     for (int j = 0; j < dv; ++j) {
+        if (isCancelled(cancelled)) {
+            return false;
+        }
         for (int i = 0; i < du; ++i) {
             SparseTileVec3d centre;
             centre[a] = box.lo[a] + (i + 0.5) * su;
@@ -324,6 +343,7 @@ volumeGuide(GuideGeometry& g,
             const SparseTileField& field,
             const PyroGuideSettings& s,
             const GuideSampler& sample,
+            const std::atomic<bool>* cancelled,
             std::string* note)
 {
     WorldBox box;
@@ -340,6 +360,9 @@ volumeGuide(GuideGeometry& g,
     }
     for (int k = 0; k < d[2]; ++k) {
         for (int j = 0; j < d[1]; ++j) {
+            if (isCancelled(cancelled)) {
+                return false;
+            }
             for (int i = 0; i < d[0]; ++i) {
                 const SparseTileVec3d p = { box.lo[0] + (i + 0.5) * step[0], box.lo[1] + (j + 0.5) * step[1], box.lo[2] + (k + 0.5) * step[2] };
                 if (!insideActiveTile(field, p)) {
@@ -365,6 +388,7 @@ bool
 boxGuide(GuideGeometry& g,
          const SparseTileField& field,
          PyroFieldGuide guide,
+         const std::atomic<bool>* cancelled,
          std::string* note)
 {
     const std::vector<SparseTileCoord>& coords = field.topology().coords();
@@ -374,8 +398,11 @@ boxGuide(GuideGeometry& g,
         return false;
     }
     if (guide == PyroFieldGuide::eActiveRegion) {
-        for (const SparseTileCoord& c : coords) {
-            addBox(g, tileBox(field, c, c), kActiveRegionColor);
+        for (std::size_t i = 0; i < coords.size(); ++i) {
+            if (((i % 4096) == 0) && isCancelled(cancelled)) {
+                return false;
+            }
+            addBox(g, tileBox(field, coords[i], coords[i]), kActiveRegionColor);
         }
 
         return true;
@@ -488,7 +515,8 @@ bool
 pyroAppendGuide(GeoDetailBuilder& builder,
                 const SparseTileField& field,
                 const PyroGuideSettings& settings,
-                std::string* note)
+                std::string* note,
+                const std::atomic<bool>* cancelled)
 {
     note->clear();
     if (settings.guide == PyroFieldGuide::eNone) {
@@ -496,7 +524,7 @@ pyroAppendGuide(GeoDetailBuilder& builder,
     }
     GuideGeometry g;
     if (!pyroGuideIsField(settings.guide)) {
-        if (!boxGuide(g, field, settings.guide, note)) {
+        if (!boxGuide(g, field, settings.guide, cancelled, note)) {
             return false;
         }
     } else {
@@ -506,12 +534,12 @@ pyroAppendGuide(GeoDetailBuilder& builder,
 
             return false;
         }
-        const bool drawn = (settings.visualizeAs == PyroGuideVisualization::ePlane) ? planeGuide(g, field, settings, sample, note) : volumeGuide(g, field, settings, sample, note);
+        const bool drawn = (settings.visualizeAs == PyroGuideVisualization::ePlane) ? planeGuide(g, field, settings, sample, cancelled, note) : volumeGuide(g, field, settings, sample, cancelled, note);
         if (!drawn) {
             return false;
         }
     }
-    if (g.points.empty()) {
+    if (g.points.empty() || isCancelled(cancelled)) {
         return false;
     }
     appendGeometry(builder, g);
@@ -522,7 +550,8 @@ pyroAppendGuide(GeoDetailBuilder& builder,
 bool
 pyroGuideComputeRange(const SparseTileField& field,
                       PyroFieldGuide guide,
-                      std::array<double, 2>& range)
+                      std::array<double, 2>& range,
+                      const std::atomic<bool>* cancelled)
 {
     GuideSampler sample;
     if (!pyroGuideIsField(guide) || !samplerFor(field, guide, &sample) || (field.tileCount() == 0)) {
@@ -540,6 +569,9 @@ pyroGuideComputeRange(const SparseTileField& field,
     double low = std::numeric_limits<double>::infinity();
     double high = -std::numeric_limits<double>::infinity();
     for (const SparseTileCoord& c : field.topology().coords()) {
+        if (isCancelled(cancelled)) {
+            return false;
+        }
         for (int k = 0; k < kSparseTileDim; ++k) {
             for (int j = 0; j < kSparseTileDim; ++j) {
                 for (int i = 0; i < kSparseTileDim; ++i) {
@@ -559,6 +591,89 @@ pyroGuideComputeRange(const SparseTileField& field,
     range = { low, high };
 
     return true;
+}
+
+std::unique_ptr<SparseTileField>
+pyroFieldFromSolved(const GeoDetail& solved,
+                    double voxelSize,
+                    double velocityVoxelScale,
+                    const std::string& scalar,
+                    PyroSolvedVelocity velocity,
+                    const std::atomic<bool>* cancelled,
+                    std::string* error)
+{
+    std::unique_ptr<SparseTileField> field;
+    try {
+        field.reset(new SparseTileField(voxelSize, { 0., 0., 0. }, velocityVoxelScale));
+    } catch (const std::invalid_argument& e) {
+        *error = e.what();
+
+        return std::unique_ptr<SparseTileField>();
+    }
+    std::vector<std::pair<std::string, GeoVDBGridBaseConstPtr>> grids;
+    std::set<std::string> named;
+    solved.primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+        if (solved.primitiveType(prim) != eGeoPrimitiveVDB) {
+            return;
+        }
+        std::string name(geoVDBName(solved, prim));
+        if (named.insert(name).second) {
+            grids.emplace_back(std::move(name), geoVDBGrid(solved, prim));
+        }
+    });
+    // The solver always holds density and temperature, with 0 outside, whatever a frame carries.
+    const bool baseField = (scalar == kPyroDensityField) || (scalar == kPyroTemperatureField);
+    if (baseField) {
+        (void)field->addScalarField(scalar, 0.f);
+    }
+    GeoVDBGridBaseConstPtr velocityGrid;
+    for (const auto& grid : grids) {
+        if (isCancelled(cancelled)) {
+            return std::unique_ptr<SparseTileField>();
+        }
+        if (grid.first == kSparseTileVelocityGridName) {
+            velocityGrid = grid.second;
+            continue;
+        }
+        const openvdb::FloatGrid::ConstPtr floatGrid = openvdb::gridConstPtrCast<openvdb::FloatGrid>(grid.second);
+        if (!scalar.empty() && (grid.first == scalar) && (floatGrid || baseField)) {
+            const int index = baseField ? field->scalarFieldIndex(scalar) : field->addScalarField(scalar, floatGrid->background());
+            if (!sparseTileImportScalar(*field, index, grid.second, error)) {
+                return std::unique_ptr<SparseTileField>();
+            }
+            continue;
+        }
+        // Every grid a solved frame carries joins the active set, so tiles match the solver's.
+        if (!floatGrid && !openvdb::gridConstPtrCast<openvdb::Vec3fGrid>(grid.second)) {
+            continue;
+        }
+        if (!sparseTileImportTiles(*field, grid.second, error)) {
+            return std::unique_ptr<SparseTileField>();
+        }
+    }
+    const bool wantsVelocity = (velocity == PyroSolvedVelocity::eRead) || ((velocity == PyroSolvedVelocity::eReadWithoutScalar) && (field->scalarFieldIndex(scalar) < 0));
+    if (wantsVelocity && velocityGrid) {
+        if (isCancelled(cancelled) || !sparseTileImportVelocity(*field, velocityGrid, error)) {
+            return std::unique_ptr<SparseTileField>();
+        }
+    }
+
+    return field;
+}
+
+std::unique_ptr<SparseTileField>
+pyroGuideFieldFromSolved(const GeoDetail& solved,
+                         double voxelSize,
+                         double velocityVoxelScale,
+                         PyroFieldGuide guide,
+                         const std::atomic<bool>* cancelled,
+                         std::string* error)
+{
+    const char* scalar = scalarFieldOf(guide);
+    const PyroSolvedVelocity velocity = (guide == PyroFieldGuide::eVelocity) ? PyroSolvedVelocity::eRead : (guide == PyroFieldGuide::eSpeed) ? PyroSolvedVelocity::eReadWithoutScalar
+                                                                                                                                             : PyroSolvedVelocity::eSkip;
+
+    return pyroFieldFromSolved(solved, voxelSize, velocityVoxelScale, scalar ? std::string(scalar) : std::string(), velocity, cancelled, error);
 }
 
 NATRON_NAMESPACE_EXIT

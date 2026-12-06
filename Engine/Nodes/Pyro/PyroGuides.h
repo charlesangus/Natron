@@ -29,6 +29,8 @@
 #include "Global/Macros.h"
 
 #include <array>
+#include <atomic>
+#include <memory>
 #include <string>
 
 #include "Engine/Geo/Sparse/SparseTileField.h"
@@ -112,12 +114,14 @@ bool pyroGuideIsField(PyroFieldGuide guide);
 /**
  * @brief Appends the guide @p settings asks for to @p builder and returns true when it drew
  * anything. When it cannot draw, @p note says why: the field is not simulated, or the field has no
- * active tiles. An empty note with a false return means No Guide, or nothing above the range.
+ * active tiles. An empty note with a false return means No Guide, nothing above the range, or
+ * that @p cancelled turned true, which it watches between rows.
  **/
 bool pyroAppendGuide(GeoDetailBuilder& builder,
                      const SparseTileField& field,
                      const PyroGuideSettings& settings,
-                     std::string* note);
+                     std::string* note,
+                     const std::atomic<bool>* cancelled = nullptr);
 
 /**
  * @brief Sets @p range to the smallest and largest value @p guide draws over the active tiles,
@@ -126,7 +130,38 @@ bool pyroAppendGuide(GeoDetailBuilder& builder,
  **/
 bool pyroGuideComputeRange(const SparseTileField& field,
                            PyroFieldGuide guide,
-                           std::array<double, 2>& range);
+                           std::array<double, 2>& range,
+                           const std::atomic<bool>* cancelled = nullptr);
+
+enum class PyroSolvedVelocity {
+    eSkip,
+    eRead,
+    // Only when the frame has no grid of the scalar field asked for, as speed falls back on it.
+    eReadWithoutScalar,
+};
+
+/**
+ * @brief The part of a solved frame a reader samples: the active tiles of every Float and Vec3f
+ * grid in @p solved, as the solver holds them, but the values of the scalar field @p scalar
+ * only (none when empty), and of the velocity as @p velocity says. A density or temperature
+ * @p scalar is there, 0 outside, even when the frame has no grid of it, as in the solver. Null,
+ * with @p error set, when a grid cannot be read, and null once @p cancelled turns true.
+ **/
+std::unique_ptr<SparseTileField> pyroFieldFromSolved(const GeoDetail& solved,
+                                                     double voxelSize,
+                                                     double velocityVoxelScale,
+                                                     const std::string& scalar,
+                                                     PyroSolvedVelocity velocity,
+                                                     const std::atomic<bool>* cancelled,
+                                                     std::string* error);
+
+/** @brief pyroFieldFromSolved() with what @p guide samples, for pyroAppendGuide() and pyroGuideComputeRange(). */
+std::unique_ptr<SparseTileField> pyroGuideFieldFromSolved(const GeoDetail& solved,
+                                                          double voxelSize,
+                                                          double velocityVoxelScale,
+                                                          PyroFieldGuide guide,
+                                                          const std::atomic<bool>* cancelled,
+                                                          std::string* error);
 
 NATRON_NAMESPACE_EXIT
 

@@ -210,3 +210,25 @@ TEST(PyroCombustion, ExpansionPushesTheGoalDivergenceOutward)
     EXPECT_GT(volume, 0.);
     EXPECT_NEAR(flux, volume, 1e-3 * volume);
 }
+
+// With every side closed the flame's expansion has nowhere to go, so the projection takes the
+// net goal divergence out of the region and says so.
+TEST(PyroCombustion, ExpansionInASealedDomainRemovesTheNetDivergence)
+{
+    const int tiles = 3;
+    const int n = tiles * kSparseTileDim;
+    PyroStepSettings s = boxSettings(tiles);
+    s.combustion.addExpansion = true;
+    s.combustion.expansionRate = 2.;
+    s.project.pressure.tolerance = 1e-6;
+    s.project.pressure.maxIterations = 400;
+    s.project.pressure.walls.enabled = true;
+    s.project.pressure.walls.min = { 0, 0, 0 };
+    s.project.pressure.walls.max = { n, n, n };
+    s.project.pressure.walls.closed = { true, true, true, true, true, true };
+    PyroStepper stepper(flameBall(tiles, 5, 1.f));
+    std::string error;
+    PyroStepStats stats;
+    ASSERT_EQ(PyroStepResult::eOk, stepper.step(1, s, PyroStepHooks(), &stats, &error)) << error;
+    EXPECT_TRUE(stats.removedNetDivergence);
+}

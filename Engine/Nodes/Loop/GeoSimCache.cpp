@@ -34,6 +34,9 @@
 #include <filesystem>
 #include <functional>
 #include <iterator>
+#include <limits>
+#include <map>
+#include <mutex>
 #include <set>
 #include <system_error>
 #include <thread>
@@ -525,6 +528,47 @@ GeoSimCache::latest(const GeoSimSeries& series,
     consider(s->second.spilled);
 
     return found;
+}
+
+GeoDetailConstPtr
+GeoSimCache::peek(const GeoSimSeries& series,
+                  int frame,
+                  bool anyContextOrView) const
+{
+    const auto held = [frame](const Frames& frames) -> GeoDetailConstPtr {
+        const std::map<int, Entry>::const_iterator ram = frames.ram.find(frame);
+        if (ram != frames.ram.end()) {
+            return ram->second.detail;
+        }
+        const std::map<int, Spilling>::const_iterator spilling = frames.spilling.find(frame);
+        if (spilling != frames.spilling.end()) {
+            return spilling->second.detail;
+        }
+
+        return GeoDetailConstPtr();
+    };
+    std::lock_guard<std::mutex> lock(_mutex);
+    const std::map<GeoSimSeries, Frames>::const_iterator s = _series.find(series);
+    if (s != _series.end()) {
+        const GeoDetailConstPtr detail = held(s->second);
+        if (detail || !anyContextOrView) {
+            return detail;
+        }
+    } else if (!anyContextOrView) {
+        return GeoDetailConstPtr();
+    }
+    GeoSimSeries first;
+    first.hash = series.hash;
+    first.contextKey = 0;
+    first.view = std::numeric_limits<int>::min();
+    for (std::map<GeoSimSeries, Frames>::const_iterator it = _series.lower_bound(first); (it != _series.end()) && (it->first.hash == series.hash); ++it) {
+        const GeoDetailConstPtr detail = held(it->second);
+        if (detail) {
+            return detail;
+        }
+    }
+
+    return GeoDetailConstPtr();
 }
 
 std::map<int, bool>

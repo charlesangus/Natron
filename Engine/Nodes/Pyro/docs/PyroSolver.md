@@ -107,8 +107,8 @@ Both are read at the frame Limit Source Range sources. In the part of a Frame Ra
 
 ### Flame
 
-- **Create Flame Field** adds a `flame` field that sources fill. Each voxel burns down by 1 every **Flame Lifespan** seconds. On by default; 0.5 seconds.
-- **Add Expansion** makes burning gas push outward: flame mapped from **Expansion Flame Range** (through **Expansion Flame Ramp** when **Remap Expansion Flame Range** is on), times **Flame Expansion Rate**, is written to a `divergence` field the pressure solve aims for. Expanding gas needs an open side to leave through; in a region with none, the pressure solve removes the mean and the node warns. Off by default; 1.
+- **Create Flame Field** adds a `flame` field that sources fill. Each voxel burns down by 1 every **Flame Lifespan** seconds, which needs Create Flame Field on. On by default; 0.5 seconds.
+- **Add Expansion**, which needs Create Flame Field on, makes burning gas push outward: flame mapped from **Expansion Flame Range** (through **Expansion Flame Ramp** when **Remap Expansion Flame Range** is on), times **Flame Expansion Rate**, is written to a `divergence` field the pressure solve aims for. Expanding gas needs an open side to leave through; in a region with none, the pressure solve removes the mean and the node warns. Off by default; 1.
 
 ### Color
 
@@ -143,7 +143,7 @@ A field guide is geometry the 3D view draws over the output, as a guide, while t
 - **Plane Orientation** is the pair of axes the plane spans: XY, YZ or ZX. XY by default.
 - **Plane Position** is a point on the plane. Only its coordinate along the plane's normal counts; the plane spans the bounds of the active tiles in the other two axes. A plane outside those bounds draws nothing. (0, 0, 0) by default.
 - **Guide Range** maps field values onto the colour ramp, blue at the first value through cyan, green and yellow to red at the second; for Velocity the value is the speed. Values below the first are not drawn, and in 3D values equal to it neither, so empty air stays clear. 0 to 1 by default.
-- **Compute Guide Range** sets Guide Range to the smallest and largest value the guide reads over the active tiles of the last solved frame in memory. With no such frame or no active tiles it keeps the range and says so in the node's message.
+- **Compute Guide Range** sets Guide Range to the smallest and largest value the guide reads over the active tiles of the last solved frame in memory. It reads the frame in the background and sets the range once done, the node's message saying it is computing until then; pressing it again starts over. With no such frame or no active tiles it keeps the range and says so in the node's message.
 - **Guide Divisions** is how many cells the guide samples along x, y and z across the bounds of the active tiles; a plane uses the two along its axes. 40, 40, 40 by default.
 
 ### Advanced

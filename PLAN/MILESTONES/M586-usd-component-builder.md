@@ -110,7 +110,7 @@ Member of F43 - USD Asset Pipeline: branches off and merges into `feature/f43-us
 - [ ] M586.P2.T10 — "Write Thumbnail" button
   - files: `Engine/Nodes/Scene/USDComponentOutput.{h,cpp}`, `Tests/Scene/USDComponentThumbnail_Test.cpp`
   - approach: `writeThumbnail` "Write Thumbnail" button runs the T6/T9 path on a worker (as USDWrite's abortable evaluation) against the existing folder; error if `<name>.usd` is missing; a knob change or a second press cancels.
-  - verify: `USDComponentThumbnail_Test`: thumbnail-only path rewrites `thumbnail.png` and touches no layer file; missing top file errors. UI responsiveness and cancel are checked in M586.P3.T2.
+  - verify: `USDComponentThumbnail_Test`: thumbnail-only path rewrites `thumbnail.png` and touches no layer file; missing top file errors.
   - size: M
 
 ## Phase 586.3: End to end

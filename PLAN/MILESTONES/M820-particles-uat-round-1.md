@@ -201,7 +201,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
 
 ## Phase 820.5: UAT bugs and pixel-scale defaults
 
-- [ ] M820.P5.T1 — Point-pick markers sized in screen pixels
+- [x] M820.P5.T1 — Point-pick markers sized in screen pixels
   - files: `Gui/GeoDisplay.{h,cpp}` (~1875, ~2190-2220, ~2311), `Engine/ViewerMarkers.h` (~125-140), `Gui/SceneViewport.cpp` (`publishGeoMarkers` ~14783 and the paint that calls `paintLabels`), `Tests/GeoDisplayMarkers_Test.cpp`, `Tests/gui/m607_marker_controls.py`, `Tests/gui/m820_point_marker_size.py` (new)
   - approach:
     - Add `GeoDisplay::setViewScale(double worldPerPixel)`, called by SceneViewport whenever the camera, viewport or devicePixelRatio changes. Perspective uses 2·d·tan(fovY/2)/heightLogical at the orbit-pivot distance d; orthographic uses viewHeight/heightLogical.
@@ -211,7 +211,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
     - Publish `natronGeoMarkerPixels` (marker diameter in logical pixels).
   - verify: `GeoDisplayMarkers_Test`: `MarkerWidthFollowsViewScaleNotBounds`, `ViewScaleChangeResizesWithoutReauthoring`. GUI `m607_marker_controls.py` passes. GUI `Tests/gui/m820_point_marker_size.py` passes: a grid then the same grid scaled ×10, and a particle cloud at frames 10 and 48, give the same `natronGeoMarkerPixels` (±0.5); a dolly-in leaves it unchanged while the world width shrinks.
   - size: M
-- [ ] M820.P5.T2 — 2D gravity and velocity defaults at pixel scale
+- [x] M820.P5.T2 — 2D gravity and velocity defaults at pixel scale
   - files: `Engine/Nodes/Particles/ParticleForce.{h,cpp}`, `ParticleEmit.{h,cpp}`, `ParticleEmitImage.{h,cpp}` (~353-364), docs untouched (P7), `Tests/Native/ParticleForces_Test.cpp`, `ParticleEmit_Test.cpp`, `ParticleEmitImage_Test.cpp`, `ParticleLoop2D_Test.cpp`
   - approach:
     - Mirror Pixel Pscale (`PopSource.cpp:557`):
@@ -221,7 +221,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
     - Each tooltip names its Space. Add the Space flag to ParticleForce's hash and GPU form, as the emitters do.
   - verify: `ParticleLoop2D_Test`: `DefaultMotionIsVisibleIn2D` (after 1 s at 24 fps, mean displacement > 50 px and per-frame step > 2 px). `ParticleForces_Test`: `PixelGravityUsedIn2DOnly`. `ParticleEmit_Test`: `PixelInitialVelocityIn2D`. `ParticleLoopGpu_Test` parity passes.
   - size: M
-- [ ] M820.P5.T3 — 2D pixel twins for the other length-unit force knobs
+- [x] M820.P5.T3 — 2D pixel twins for the other length-unit force knobs
   - files: `Engine/Nodes/Particles/Particle{Wind,SpeedLimit,CurlNoise,AxisForce,Kill}.{h,cpp}`, `ParticleGpuForm.cpp` (params upload), `Tests/Native/ParticleForces_Test.cpp`, `ParticleKill_Test.cpp`
   - approach: The same pattern for knobs in scene length or scene length per second:
     - ParticleWind `pixelWind` "Pixel Wind" (100, 0, 0)
@@ -232,7 +232,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
     - Unitless and per-second knobs are untouched. The values are selected by the solver Space on both the CPU and GPU forms.
   - verify: `ParticleForces_Test`: `PixelTwinsUsedIn2DOnly` (one case per node, CPU and GPU form); `SpeedLimitDoesNotClampDefault2DMotion`. `ParticleKill_Test`: `PixelSizeIn2D`.
   - size: M
-- [ ] M820.P5.T4 — Info message for sub-pixel motion blur
+- [x] M820.P5.T4 — Info message for sub-pixel motion blur
   - files: `Engine/Nodes/Particles/ParticleRender.cpp` (~1500-1560), `Tests/Native/ParticleRender_Test.cpp`
   - approach: After projection, when `motionBlurSamples > 1`, compute the max over particles of |projected v| × (shutterClose − shutterOpen) / fps in full-resolution pixels. If it is under 1, set an `eMessageTypeInfo` persistent message saying how long the longest streak is and that blur is not visible at this speed. Clear it otherwise. This runs in both the CPU and GPU render paths.
   - verify: `ParticleRender_Test`: `SubPixelBlurShowsInfo`, `VisibleBlurClearsInfo`, `OneSampleNeverShowsInfo`.
@@ -287,3 +287,5 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
 - 2026-12-06 — Docs and UAT: node docs updated. A GUI script follows the default user path: select grid → Particle Loop → view End → play. `m405_user_path.py` is kept on the new names (user).
 - 2026-12-06 — The build hook runs for `App.createLoopPair` as well as the menu, so scripts and the UI build the same graph. Scripts that added their own emitter switch to the hook's (planner, following the A1 user decision).
 - 2026-12-06 — Sprite rotation and cards are CPU-only, because the GPU path draws no sprites today (`ParticleRender.cpp:1686`). The GPU path gets Size Mode, Point Size, the Additive default and the blur info. GPU sprites would be a follow-up (planner; this narrows the user's "CPU and GPU" to what the GPU path draws).
+- 2026-12-06 — 2D defaults (PM, following the user's "default motion visible" goal): Pixel Initial Velocity (0, 300, 0) against Pixel Gravity (0, -200, 0) reads as a ~225 px fountain; ParticleCurlNoise Pixel Amplitude 10000 (the field scales with frequency); pixel twins also for SpeedLimit minimum speed, AxisForce centre/falloff/speeds and Kill centre.
+- 2026-12-06 — Cards are sized by pscale in world units whatever Size Mode says, and spin only by Sprite Rotation and Rotation Random (orient carries the full rotation) (implementer, reported to the user).

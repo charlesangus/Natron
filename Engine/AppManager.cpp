@@ -848,6 +848,7 @@ AppManager::~AppManager()
     // Overlay map fetches run on the global pool and use the app TLS and the plugins.
     setTeardownStage("waiting for overlay map fetches");
     OverlayMapFetch::abortAllFetches(true);
+    SceneCaches::releaseOverlayMaps(5000);
 
     // The nodes are gone, so every scene job is cancelled; they read the caches, Python and the
     // QApplication torn down below. Bounded: a job stuck past it is left to the process exit.
@@ -1944,6 +1945,7 @@ AppManager::clearCaches(bool inRamOnly)
         _imp->_geoDetailCache->clear();
     }
     SceneCaches::releaseIdleQueryStages();
+    SceneCaches::releaseOverlayMaps(0);
     // Not freeGpuMemory(): the GPU pool's free buffers are what the next renders reuse.
     SceneCaches::releaseRenderEngines();
     SceneCaches::releaseLiveTextures();

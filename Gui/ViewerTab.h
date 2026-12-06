@@ -74,6 +74,9 @@ public:
 
     ViewerGL* getViewer() const;
 
+    // A pen event of the 3D view for the overlays on its surfaces; whether one took it.
+    bool onSceneOverlayPen(const SceneOverlayPenEvent& event);
+
     // The view of a scene input, created the first time the active input is a scene; null before.
     SceneViewport* getSceneViewport() const;
 
@@ -498,6 +501,12 @@ public Q_SLOTS:
     void onSceneOutOfDateChanged(bool outOfDate);
     // Feeds the timing the viewer's staleness, or'ed with the 3D view's while it is shown.
     void applyStaleCueInput();
+
+    /**
+     * @brief Gathers the overlays of the nodes whose images reach the shown scene's surfaces, maps
+     * them onto the surfaces off this thread and hands the 3D view those mapped so far.
+     **/
+    void refreshSceneOverlays();
     void onStaleCueTimeout();
     // Pushes the timing's visibility to the selected style and re-arms the timer at its next deadline.
     void refreshStaleCue();

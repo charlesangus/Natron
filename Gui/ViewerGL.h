@@ -30,6 +30,7 @@
 
 #include <functional>
 #include <limits>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -57,6 +58,8 @@ enum StaleCueStyleEnum : int;
 
 namespace OverlayPointMap {
 class OverlayMapChain;
+class PreparedSurfacePath;
+typedef std::shared_ptr<const PreparedSurfacePath> PreparedSurfacePathConstPtr;
 }
 
 /**
@@ -76,6 +79,8 @@ Q_PROPERTY(QVariantList natronCanonicalToWidget READ canonicalToWidget)
 // How many times this viewer has uploaded overlay draw-list geometry, so that GUI tests can check a
 // redraw of an unchanged overlay uploads nothing.
 Q_PROPERTY(qulonglong natronOverlayUploads READ overlayUploadCount)
+// The anchors of the overlays mapped through surfaces last drawn: [canonical x, y, source x, y] each.
+Q_PROPERTY(QVariantList natronSurfaceOverlayAnchors READ surfaceOverlayAnchors)
 // GUI test scripts read whether the stale cue is drawn, and whether the image it marks is out of
 // date, from these rather than from pixels.
 Q_PROPERTY(bool natronStaleCueVisible READ isStaleCueVisible)
@@ -85,6 +90,7 @@ Q_PROPERTY(int natronViewerStaleTransitions READ staleTransitionCount)
 public:
     QVariantList canonicalToWidget() const;
     qulonglong overlayUploadCount() const;
+    QVariantList surfaceOverlayAnchors() const;
 
     /*3 different constructors, that all take a different parameter related to OpenGL or Qt widget parenting.
        When constructing a viewer for the 1st time in the app, you must pass a NULL shareWidget. Otherwise,you
@@ -442,6 +448,20 @@ public:
     void clearOverlayMapping();
 
     /**
+     * @brief Until clearOverlayMapping(), draw lists are drawn on the surfaces of path, a path
+     * through a scene into this viewer's render, mapped off this thread, with the modelview current
+     * now. A null path is still being prepared: the last mapping of each list is drawn meanwhile.
+     **/
+    void setOverlaySurfaceMapping(const OverlayPointMap::PreparedSurfacePathConstPtr& path, const Node* node);
+
+    /**
+     * @brief Until takeCollectedOverlays(), overlays drawn keep copies of their draw lists in place
+     * of drawing them, for a view that draws them itself; lists drawn in viewport space are left out.
+     **/
+    void beginOverlayCollection();
+    std::vector<OverlayDrawList> takeCollectedOverlays();
+
+    /**
      * @brief Draws an overlay that draws with raw GL, which cannot be mapped point by point, through
      * a non-linear chain: drawOverlay draws into a texture the size of the viewport with matrix
      * applied, and the texture is drawn on a grid forward-mapped through chain, built off this
@@ -475,6 +495,7 @@ public:
 private:
     void releaseUndrawnOverlayRenderers();
     void connectOverlayMapChanged(const OverlayPointMap::OverlayMapChain& chain);
+    void drawOverlayDrawListOnSurfaces(const OverlayDrawList& list, const OverlayDrawState& state);
 
 public:
     /**

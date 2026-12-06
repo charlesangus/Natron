@@ -75,6 +75,7 @@
 NATRON_NAMESPACE_ENTER
 
 class SceneLoadSet;
+struct SceneRenderCamera;
 
 namespace HydraRender {
 struct Result;
@@ -197,6 +198,13 @@ public:
      * a renderer no plug-in has, or the Settings Prim names no RenderSettings prim.
      **/
     bool activeRenderer(double time, ViewIdx view, std::string* rendererId, std::string* error) const;
+
+    /**
+     * @brief The camera a render at time and view renders through, as an overlay maps onto the
+     * output, and the scene it renders. False with *error set where the render would fail to
+     * set up its camera. Evaluates the input, so never on the GUI thread.
+     **/
+    bool getOverlayCamera(double time, ViewIdx view, SceneRenderCamera* camera, std::string* error) const;
 
     // Of every render's setup, how many were read from the input's stage and how many reused one read
     // before for the same time, view, level, renderer, knobs and project format, and the same input

@@ -1523,6 +1523,285 @@ inversePixelScale(const PreparedOverlayMapChain& inverse,
 
     return true;
 } // inversePixelScale
+
+namespace {
+    class ResultSurfaceLeg
+        : public PreparedSurfaceLeg {
+    public:
+        ResultSurfaceLeg(Result result,
+                         bool settled)
+            : _result(result)
+            , _settled(settled)
+        {
+        }
+
+        virtual Result toSurface(const Point& /*in*/,
+                                 std::vector<SurfacePoint>* /*out*/) const OVERRIDE FINAL
+        {
+            return _result;
+        }
+
+        virtual Result fromSurface(const SurfacePoint& /*in*/,
+                                   Point* /*out*/) const OVERRIDE FINAL
+        {
+            return _result;
+        }
+
+        virtual Result pick(const SurfaceRay& /*ray*/,
+                            SurfacePoint* /*out*/) const OVERRIDE FINAL
+        {
+            return _result;
+        }
+
+        virtual bool settled() const OVERRIDE FINAL
+        {
+            return _settled;
+        }
+
+    private:
+        const Result _result;
+        const bool _settled;
+    };
+
+    class ResultViewLeg
+        : public PreparedViewLeg {
+    public:
+        ResultViewLeg(Result result,
+                      bool settled)
+            : _result(result)
+            , _settled(settled)
+        {
+        }
+
+        virtual Result project(const SurfacePoint& /*in*/,
+                               Point* /*out*/,
+                               bool* /*hidden*/) const OVERRIDE FINAL
+        {
+            return _result;
+        }
+
+        virtual Result ray(const Point& /*in*/,
+                           SurfaceRay* /*out*/) const OVERRIDE FINAL
+        {
+            return _result;
+        }
+
+        virtual bool settled() const OVERRIDE FINAL
+        {
+            return _settled;
+        }
+
+    private:
+        const Result _result;
+        const bool _settled;
+    };
+
+    // A pending leg makes the whole mapping pending; otherwise the first failure ends it.
+    Result
+    worstOf(Result a,
+            Result b)
+    {
+        if ((a == ePending) || (b == ePending)) {
+            return ePending;
+        }
+        if (!isUsable(a)) {
+            return a;
+        }
+
+        return isUsable(b) ? eMapped : b;
+    }
+} // anonymous namespace
+
+PreparedSurfaceLegConstPtr
+resultSurfaceLeg(Result result,
+                 bool settled)
+{
+    return std::make_shared<ResultSurfaceLeg>(result, settled);
+}
+
+PreparedViewLegConstPtr
+resultViewLeg(Result result,
+              bool settled)
+{
+    return std::make_shared<ResultViewLeg>(result, settled);
+}
+
+PreparedSurfacePath::PreparedSurfacePath(const Part& before,
+                                         const PreparedSurfaceLegConstPtr& surface,
+                                         const PreparedViewLegConstPtr& view,
+                                         const Part& after)
+    : _before(before)
+    , _surface(surface ? surface : resultSurfaceLeg(eUnmappable, true))
+    , _view(view)
+    , _after(after)
+{
+}
+
+Result
+PreparedSurfacePath::applyForward(const Part& part,
+                                  const Point& in,
+                                  Point* out)
+{
+    if (part.chain) {
+        *out = in;
+        const Result result = part.chain->mapPoint(in, out);
+        if (result == eIdentity) {
+            *out = in;
+        }
+
+        return result;
+    }
+    if (part.matrix.isIdentity()) {
+        *out = in;
+
+        return eIdentity;
+    }
+
+    return applyMatrix(part.matrix, in, out);
+}
+
+Result
+PreparedSurfacePath::applyInverse(const Part& part,
+                                  const Point& in,
+                                  Point* out)
+{
+    if (part.chain) {
+        if (!part.inverse) {
+            return eUnmappable;
+        }
+        *out = in;
+        const Result result = part.inverse->mapPoint(in, out);
+        if (result == eIdentity) {
+            *out = in;
+        }
+
+        return result;
+    }
+    if (part.matrix.isIdentity()) {
+        *out = in;
+
+        return eIdentity;
+    }
+    const double det = Transform::matDeterminant(part.matrix);
+    if (!std::isfinite(det) || (std::fabs(det) < 1e-12)) {
+        return eUnmappable;
+    }
+
+    return applyMatrix(Transform::matInverse(part.matrix, det), in, out);
+}
+
+Result
+PreparedSurfacePath::mapToSurface(const Point& in,
+                                  std::vector<SurfacePoint>* out) const
+{
+    out->clear();
+    Point image = in;
+    const Result before = applyForward(_before, in, &image);
+    if (!isUsable(before)) {
+        return before;
+    }
+
+    return worstOf(eMapped, _surface->toSurface(image, out));
+}
+
+Result
+PreparedSurfacePath::mapPoint(const Point& in,
+                              std::vector<ViewPoint>* out) const
+{
+    out->clear();
+    if (!_view) {
+        return eUnmappable;
+    }
+    std::vector<SurfacePoint> surface;
+    const Result onSurface = mapToSurface(in, &surface);
+    if (!isUsable(onSurface)) {
+        return onSurface;
+    }
+    Result result = eUnmappable;
+    for (std::size_t i = 0; i < surface.size(); ++i) {
+        ViewPoint view;
+        const Result shown = viewPoint(surface[i], &view);
+        if (shown == ePending) {
+            out->clear();
+
+            return ePending;
+        }
+        if (!isUsable(shown)) {
+            continue;
+        }
+        view.nearest = (i == 0) || !_surface->firstIsNearest();
+        out->push_back(view);
+        result = eMapped;
+    }
+
+    return result;
+}
+
+Result
+PreparedSurfacePath::viewPoint(const SurfacePoint& in,
+                               ViewPoint* out) const
+{
+    if (!_view) {
+        return eUnmappable;
+    }
+    Point projected;
+    const Result shown = _view->project(in, &projected, &out->hidden);
+    if (!isUsable(shown)) {
+        return shown;
+    }
+    const Result after = applyForward(_after, projected, &out->point);
+    if (!isUsable(after)) {
+        return after;
+    }
+
+    return isFinite(out->point) ? eMapped : eUnmappable;
+}
+
+Result
+PreparedSurfacePath::invertRay(const SurfaceRay& ray,
+                               Point* out) const
+{
+    SurfacePoint hit;
+    const Result picked = _surface->pick(ray, &hit);
+    if (!isUsable(picked)) {
+        return picked;
+    }
+    Point image;
+    const Result shown = _surface->fromSurface(hit, &image);
+    if (!isUsable(shown)) {
+        return shown;
+    }
+    const Result before = applyInverse(_before, image, out);
+
+    return isUsable(before) ? eMapped : before;
+}
+
+Result
+PreparedSurfacePath::invertPoint(const Point& target,
+                                 Point* out) const
+{
+    if (!_view) {
+        return eUnmappable;
+    }
+    Point viewPoint;
+    const Result after = applyInverse(_after, target, &viewPoint);
+    if (!isUsable(after)) {
+        return after;
+    }
+    SurfaceRay ray;
+    const Result cast = _view->ray(viewPoint, &ray);
+    if (!isUsable(cast)) {
+        return cast;
+    }
+
+    return invertRay(ray, out);
+}
+
+bool
+PreparedSurfacePath::settled() const
+{
+    return _surface->settled() && (!_view || _view->settled()) && (!_before.chain || _before.chain->settled()) && (!_before.inverse || _before.inverse->settled()) && (!_after.chain || _after.chain->settled()) && (!_after.inverse || _after.inverse->settled());
+}
 } // namespace OverlayPointMap
 
 NATRON_NAMESPACE_EXIT

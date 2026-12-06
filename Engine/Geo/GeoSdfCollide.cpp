@@ -1323,17 +1323,6 @@ geoParticleSpacing(const GeoDetail& particles)
 
 namespace {
 
-template <typename T>
-GeoPageView<T>
-readPage(const GeoAttribute& attribute,
-         std::size_t page)
-{
-    const GeoPage& p = *attribute.values().page(page);
-
-    return GeoPageView<T> { page, page << kGeoPageBits, attribute.pageElementCount(page), attribute.tupleSize(), p.isConstant(),
-                            reinterpret_cast<const T*>(p.data()) };
-}
-
 // One page of an attribute, read in place until the first write detaches it, then read and
 // written in the detached page, so pages without a change stay shared.
 template <typename T>
@@ -1345,7 +1334,7 @@ public:
         , _page(page)
     {
         if (attribute) {
-            _view = readPage<T>(*attribute, page);
+            _view = attribute->pageView<T>(page);
         }
     }
 
@@ -1434,8 +1423,8 @@ collidePages(const GeoIndexMap& map,
         StepCollider collider(params, step);
         PageAccess<T> position(columns.position, page);
         PageAccess<float> velocity(columns.velocity, page);
-        const GeoPageView<float> force = columns.force ? readPage<float>(*columns.force, page) : GeoPageView<float> {};
-        const GeoPageView<float> mass = columns.mass ? readPage<float>(*columns.mass, page) : GeoPageView<float> {};
+        const GeoPageView<float> force = columns.force ? columns.force->pageView<float>(page) : GeoPageView<float> {};
+        const GeoPageView<float> mass = columns.mass ? columns.mass->pageView<float>(page) : GeoPageView<float> {};
         PageAccess<std::int32_t> dead(columns.dead, page);
         PageAccess<std::int32_t> stuck(columns.stuck, page);
         PageAccess<std::int32_t> stuckId(columns.stuckId, page);

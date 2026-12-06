@@ -109,17 +109,6 @@ bool selectPoints(const GeoDetail& detail,
                   std::vector<double>* scales,
                   std::string* error);
 
-template <typename T>
-GeoPageView<T>
-readPage(const GeoAttribute& attribute,
-         std::size_t page)
-{
-    const GeoPage& p = *attribute.values().page(page);
-
-    return GeoPageView<T> { page, page << kGeoPageBits, attribute.pageElementCount(page), attribute.tupleSize(), p.isConstant(),
-                            reinterpret_cast<const T*>(p.data()) };
-}
-
 /** @brief Whether any offset of the page is set in @p mask. */
 bool pageSelected(const GeoElementMask& mask,
                   std::size_t page);
@@ -170,10 +159,10 @@ popForceApplySelected(GeoDetailBuilder& builder,
             return;
         }
         float* o = out->pageForWriting<float>(page);
-        const GeoPageView<float> v = writesForce ? PopForceCommon::readPage<float>(*velocity, page) : GeoPageView<float> {};
-        const GeoPageView<float> m = mass ? PopForceCommon::readPage<float>(*mass, page) : GeoPageView<float> {};
-        const GeoPageView<float> p32 = wide ? GeoPageView<float> {} : PopForceCommon::readPage<float>(position, page);
-        const GeoPageView<double> p64 = wide ? PopForceCommon::readPage<double>(position, page) : GeoPageView<double> {};
+        const GeoPageView<float> v = writesForce ? velocity->pageView<float>(page) : GeoPageView<float> {};
+        const GeoPageView<float> m = mass ? mass->pageView<float>(page) : GeoPageView<float> {};
+        const GeoPageView<float> p32 = wide ? GeoPageView<float> {} : position.pageView<float>(page);
+        const GeoPageView<double> p64 = wide ? position.pageView<double>(page) : GeoPageView<double> {};
         GeoIndex skipped = 0;
         map.forEachLiveRunInPage((GeoOffset)page, [&](GeoIndex first, GeoOffset offset, GeoOffset count) {
             for (GeoOffset k = 0; k < count; ++k) {

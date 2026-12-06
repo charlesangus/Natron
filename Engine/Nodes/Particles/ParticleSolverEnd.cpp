@@ -30,7 +30,6 @@
 #include <cstdint>
 #include <exception>
 #include <functional>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -52,6 +51,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Loop/GeoSolverBegin.h"
+#include "Engine/Nodes/Loop/LoopBlock.h"
 #include "Engine/Nodes/Particles/PopCollide.h"
 #include "Engine/Nodes/Particles/PopGpuForm.h"
 #include "Engine/Nodes/Particles/PopInteract.h"
@@ -230,6 +230,7 @@ residentWords(const GeoDetail& detail)
 
 ParticleSolverEnd::ParticleSolverEnd(NodePtr node)
     : GeoSolverEnd(node)
+    , _colliderGrids(new NanoVdbDeviceGridCache)
 {
 }
 
@@ -257,6 +258,27 @@ ParticleSolverEnd::getSpace() const
     KnobChoicePtr space = _space.lock();
 
     return (space && (space->getValue() == (int)eGeoParticleSpace2D)) ? eGeoParticleSpace2D : eGeoParticleSpace3D;
+}
+
+std::shared_ptr<ParticleSolverEnd>
+ParticleSolverEnd::enclosing(const NodePtr& node)
+{
+    for (const NodePtr& end : LoopBlocks::enclosingEnds(node)) {
+        const EffectInstancePtr effect = end ? end->getEffectInstance() : EffectInstancePtr();
+        if (std::shared_ptr<ParticleSolverEnd> solver = std::dynamic_pointer_cast<ParticleSolverEnd>(effect)) {
+            return solver;
+        }
+    }
+
+    return std::shared_ptr<ParticleSolverEnd>();
+}
+
+GeoParticleSpaceEnum
+ParticleSolverEnd::spaceEnclosing(const NodePtr& node)
+{
+    const std::shared_ptr<ParticleSolverEnd> solver = enclosing(node);
+
+    return solver ? solver->getSpace() : eGeoParticleSpace3D;
 }
 
 void
@@ -337,6 +359,37 @@ std::uint64_t
 ParticleSolverEnd::getGpuSolvedFrameCount() const
 {
     return _gpuFrames.load();
+}
+
+std::uint64_t
+ParticleSolverEnd::getGpuAttemptedFrameCount() const
+{
+    return _gpuAttempts.load();
+}
+
+std::uint64_t
+ParticleSolverEnd::getColliderGridUploadCount() const
+{
+    return _colliderGrids->uploadCount();
+}
+
+void
+ParticleSolverEnd::onSimulationReset()
+{
+    _colliderGrids->clear();
+}
+
+void
+ParticleSolverEnd::appendExtraHashDependents(std::vector<NodePtr>* dependents) const
+{
+    GeoSolverEnd::appendExtraHashDependents(dependents);
+    // Space shapes what the body's emitters give birth to, though not every emitter is fed
+    // by a begin.
+    const NodePtr node = getNode();
+    if (node) {
+        const std::vector<NodePtr> body = LoopBlocks::bodyNodes(node);
+        dependents->insert(dependents->end(), body.begin(), body.end());
+    }
 }
 
 void
@@ -453,6 +506,7 @@ ParticleSolverEnd::solveFrameElsewhere(const FrameSolve& solve,
         }
     }
 
+    ++_gpuAttempts;
     std::string error;
     std::unique_ptr<ParticleGpuState> state = ParticleGpuState::upload(*runtime, *solve.previous, &error, ensure);
     if (!state) {
@@ -464,9 +518,6 @@ ParticleSolverEnd::solveFrameElsewhere(const FrameSolve& solve,
     const GeoParticleIntegratorEnum integrator = getIntegrator();
     const bool planar = getSpace() == eGeoParticleSpace2D;
 
-    // Each PopCollide's collider grids, kept from one substep to the next while they are the same,
-    // and dropped with the runtime hold.
-    std::map<const PopCollide*, std::unique_ptr<NanoVdbDeviceGrids>> collideGrids;
     // Whether a substep's step ran on the particles since they were uploaded.
     bool stepped = false;
     std::unique_ptr<gpu::GpuRecordContext> recording;
@@ -538,7 +589,8 @@ ParticleSolverEnd::solveFrameElsewhere(const FrameSolve& solve,
                 emitArgs.context = context;
                 emitArgs.abortInfo = render;
                 emitArgs.aborted = stopped;
-                // The solve on the CPU reports the emitter's own errors.
+                // The solve on the CPU reports the emitter's own errors, and fails the same way
+                // every frame until the inputs change, so the GPU is not tried again before then.
                 GeoDetailBuilder particles { GeoDetail(state->source()) };
                 // Without the next id, births number from the largest live id, and source() still
                 // holds the particles a substep removed. Every emitter that succeeds sets it.
@@ -553,7 +605,7 @@ ParticleSolverEnd::solveFrameElsewhere(const FrameSolve& solve,
                     geoConformAttribute(particles, eGeoAttribClassDetail, desc).set<std::int32_t>(0, (std::int32_t)GeoParticleBirth::nextId(live));
                 }
                 if (!step.emitter->gpuEmit(particles, emitArgs, &error)) {
-                    return stopped() ? eFrameSolveStopped : decline(eMessageTypeInfo, std::string());
+                    return stopped() ? eFrameSolveStopped : refuse(std::string());
                 }
                 const ParticleGpuAppendEnum appended = state->append(particles.finish(), &error);
                 if (appended == eParticleGpuAppendFailed) {
@@ -568,7 +620,7 @@ ParticleSolverEnd::solveFrameElsewhere(const FrameSolve& solve,
                     }
                     GeoDetailBuilder again { std::move(live) };
                     if (!step.emitter->gpuEmit(again, emitArgs, &error)) {
-                        return stopped() ? eFrameSolveStopped : decline(eMessageTypeInfo, std::string());
+                        return stopped() ? eFrameSolveStopped : refuse(std::string());
                     }
                     const GeoDetail next = again.finish();
                     state.reset();
@@ -594,7 +646,7 @@ ParticleSolverEnd::solveFrameElsewhere(const FrameSolve& solve,
             }
             ParticleGpuStatusEnum recorded = eParticleGpuFailed;
             if (const PopCollide* collide = dynamic_cast<const PopCollide*>(step.effect.get())) {
-                recorded = collide->recordGpuCollide(*state, *recording, time, solve.view, solve.byPassCache, !collided, &collideGrids[collide], &error);
+                recorded = collide->recordGpuCollide(*state, *recording, time, solve.view, solve.byPassCache, !collided, _colliderGrids.get(), &error);
                 collided = true;
             } else {
                 recorded = step.form->recordGpuForm(*state, *recording, time, solve.view, solve.byPassCache, &error);

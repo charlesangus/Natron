@@ -55,6 +55,9 @@ struct GeoParticleBirthStep {
     std::uint64_t emitter = 0;
     // The detail attribute holding the fractional birth count carried to the next substep.
     std::string carryAttribute = kGeoParticleDetailCarryPrefix "0";
+    // In a solver set to 2D Space: particles are born with the z of P and v at 0, so the forces
+    // of the substep they are born in act in the plane.
+    bool planar = false;
 };
 
 /**

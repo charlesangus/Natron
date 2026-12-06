@@ -54,8 +54,6 @@
 #define kParticleRenderParamCameraPath "cameraPath"
 #define kParticleRenderParamFitMode "fitMode"
 
-#define kParticleRenderAttrColour "Cd"
-#define kParticleRenderAttrAlpha "Alpha"
 #define kParticleRenderAttrAngle "angle"
 
 NATRON_NAMESPACE_ENTER

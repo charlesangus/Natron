@@ -2341,6 +2341,45 @@ TEST_F(ParticleSolverGpuTest, NanoVdbSamplesMatchTheCpuField)
 #endif
 }
 
+TEST_F(ParticleSolverGpuTest, NanoVdbGridCacheUploadsEachSetOnce)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    std::vector<std::shared_ptr<const NanoVdbGrid>> made;
+    for (std::size_t i = 0; i <= NanoVdbDeviceGridCache::kCapacity; ++i) {
+        made.push_back(std::make_shared<const NanoVdbGrid>(eNanoVdbGridFloat, std::vector<std::uint32_t>(8, (std::uint32_t)i)));
+    }
+    const auto set = [&](std::size_t i) { return std::span<const std::shared_ptr<const NanoVdbGrid>>(&made[i], 1); };
+    std::string error;
+    {
+        NanoVdbDeviceGridCache cache;
+        const std::shared_ptr<NanoVdbDeviceGrids> first = cache.find(runtime->runtime(), set(0), &error);
+        ASSERT_TRUE(first != NULL) << error;
+        EXPECT_TRUE(cache.find(runtime->runtime(), set(0), &error) == first);
+        EXPECT_EQ(1u, cache.uploadCount());
+
+        // Past the capacity, the least recently used upload goes.
+        for (std::size_t i = 1; i <= NanoVdbDeviceGridCache::kCapacity; ++i) {
+            EXPECT_TRUE(cache.find(runtime->runtime(), set(i), &error) != NULL) << error;
+        }
+        EXPECT_EQ(1u + NanoVdbDeviceGridCache::kCapacity, cache.uploadCount());
+        EXPECT_TRUE(cache.find(runtime->runtime(), set(NanoVdbDeviceGridCache::kCapacity), &error) != NULL);
+        EXPECT_EQ(1u + NanoVdbDeviceGridCache::kCapacity, cache.uploadCount());
+        EXPECT_TRUE(cache.find(runtime->runtime(), set(0), &error) != first);
+        EXPECT_EQ(2u + NanoVdbDeviceGridCache::kCapacity, cache.uploadCount());
+
+        cache.clear();
+        EXPECT_TRUE(cache.find(runtime->runtime(), set(0), &error) != NULL);
+        EXPECT_EQ(3u + NanoVdbDeviceGridCache::kCapacity, cache.uploadCount());
+    }
+#endif
+}
+
 namespace {
 
 #ifdef NATRON_HAVE_GPU
@@ -2515,13 +2554,13 @@ expectCollisionsMatch(gpu::GpuRuntime& runtime,
     geoSdfCollideEndStep(cpu);
     GeoParticles::step(cpu, integrator, dt, planar);
 
-    // Outlives the recording, whose commands read the grids.
-    std::vector<std::unique_ptr<NanoVdbDeviceGrids>> grids(calls.size());
+    // Dropped before the runtime, which the GPU context does not own here.
+    NanoVdbDeviceGridCache grids;
     std::unique_ptr<gpu::GpuRecordContext> context;
     gpu::GpuStatus st = runtime.newRecordContext(context);
     ASSERT_TRUE(bool(st) && context != nullptr) << what << ": " << st.message;
     for (std::size_t i = 0; i < calls.size(); ++i) {
-        ASSERT_EQ(eParticleGpuDone, PopCollide::recordGpu(*state, *context, calls[i].params, calls[i].step, i == 0, &grids[i], &error))
+        ASSERT_EQ(eParticleGpuDone, PopCollide::recordGpu(*state, *context, calls[i].params, calls[i].step, i == 0, &grids, &error))
             << what << " collision " << i << ": " << error;
     }
     ASSERT_EQ(eParticleGpuDone, state->recordStep(*context, integrator, dt, planar, &error)) << what << ": " << error;
@@ -2768,5 +2807,92 @@ TEST_F(ParticleSolverGpuGraphTest, CollideMatchesTheCpu)
             return;
         }
     }
+#endif
+}
+
+TEST_F(ParticleSolverGpuGraphTest, AStillColliderIsUploadedOnce)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    ForcedGpuContext gpu;
+    if (!gpu.installed()) {
+        reportNoGpu(gpu.reason());
+
+        return;
+    }
+    ForcedGpuPlacement placement;
+    NodePtr collide = add(PLUGINID_NATRON_POPCOLLIDE);
+    NodePtr cube = primitive(eGeoShapeCube);
+    ASSERT_TRUE(collide != NULL && cube != NULL);
+    NodePtr ground = wrangle(cube, "@P.x = 3.0 * @P.x; @P.z = 3.0 * @P.z; @P.y = 2.0 * (@P.y - 0.5) - 0.3;");
+    ASSERT_TRUE(ground != NULL);
+    connectNodes(ground, collide, 1, true);
+    setDouble(collide, kPopCollideParamVoxelSize, 0.1);
+    NodePtr sim = sourceAndGravity(NodePtr(), collide);
+    ASSERT_TRUE(sim != NULL);
+    const std::shared_ptr<ParticleSolverEnd> end = solver(sim);
+    ASSERT_TRUE(end != NULL);
+
+    const int first = 2;
+    const int last = 8;
+    for (int frame = first; frame <= last; ++frame) {
+        GeoDetailConstPtr result;
+        std::string error;
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, (double)frame, &result, &error)) << error;
+    }
+    EXPECT_EQ((std::uint64_t)(last - first + 1), end->getGpuSolvedFrameCount());
+    EXPECT_EQ(1u, end->getColliderGridUploadCount());
+
+    end->resetSimulation();
+    GeoDetailConstPtr result;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, (double)first, &result, &error)) << error;
+    EXPECT_EQ(2u, end->getColliderGridUploadCount());
+#endif
+}
+
+TEST_F(ParticleSolverGpuGraphTest, AFailingEmitterKeepsTheSolveOnTheCpuUntilItsInputsChange)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    ForcedGpuContext gpu;
+    if (!gpu.installed()) {
+        reportNoGpu(gpu.reason());
+
+        return;
+    }
+    ForcedGpuPlacement placement;
+    NodePtr sim = sourceAndGravity();
+    ASSERT_TRUE(sim != NULL);
+    const std::shared_ptr<ParticleSolverEnd> end = solver(sim);
+    ASSERT_TRUE(end != NULL);
+    NodePtr source;
+    NodePtr grid;
+    for (const NodePtr& node : _nodes) {
+        if (node->getPluginID() == PLUGINID_NATRON_POPSOURCE) {
+            source = node;
+            grid = node->getInput(1);
+        }
+    }
+    ASSERT_TRUE(source != NULL && grid != NULL);
+    disconnectNodes(grid, source, true);
+
+    GeoDetailConstPtr result;
+    std::string error;
+    EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, pull(sim, 2., &result, &error));
+    const std::uint64_t attempted = end->getGpuAttemptedFrameCount();
+    EXPECT_GE(attempted, 1u);
+    error.clear();
+    EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, pull(sim, 2., &result, &error));
+    EXPECT_FALSE(error.empty());
+    EXPECT_EQ(attempted, end->getGpuAttemptedFrameCount());
+    EXPECT_EQ(0u, end->getGpuSolvedFrameCount());
+
+    connectNodes(grid, source, 1, true);
+    error.clear();
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, 2., &result, &error)) << error;
+    EXPECT_GT(end->getGpuSolvedFrameCount(), 0u);
 #endif
 }

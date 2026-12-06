@@ -28,9 +28,13 @@
 #include <algorithm>
 #include <cstring>
 #include <exception>
+#include <iterator>
+#include <list>
+#include <mutex>
 #include <utility>
 
 #include "Engine/Geo/GeoOpenVDB.h"
+#include "Engine/GpuContext.h"
 
 #define NANOVDB_USE_OPENVDB
 #pragma push_macro("foreach")
@@ -259,6 +263,164 @@ gpu::GpuBuffer*
 NanoVdbDeviceGrids::buffer() const
 {
     return _imp->buffer ? &_imp->buffer.buffer() : nullptr;
+}
+
+#endif // NATRON_HAVE_GPU
+
+struct NanoVdbDeviceGridCache::Shared {
+    struct Entry {
+        const void* runtime = nullptr;
+        std::uint64_t generation = 0;
+        std::shared_ptr<NanoVdbDeviceGrids> grids;
+    };
+
+    mutable std::mutex mutex;
+    // Most recently used first.
+    std::list<Entry> entries;
+    std::uint64_t uploads = 0;
+
+    // Returns the entries pred picks rather than destroying them here, so their device memory
+    // is freed outside the lock.
+    template <typename Pred>
+    std::list<Entry> take(Pred pred)
+    {
+        std::list<Entry> taken;
+        std::lock_guard<std::mutex> l(mutex);
+        for (auto it = entries.begin(); it != entries.end();) {
+            const auto next = std::next(it);
+            if (pred(*it)) {
+                taken.splice(taken.end(), entries, it);
+            }
+            it = next;
+        }
+
+        return taken;
+    }
+};
+
+namespace {
+struct GridCaches {
+    std::mutex mutex;
+    std::vector<std::weak_ptr<NanoVdbDeviceGridCache::Shared>> caches;
+};
+
+GridCaches&
+gridCaches()
+{
+    static GridCaches* registry = new GridCaches;
+
+    return *registry;
+}
+
+std::vector<std::shared_ptr<NanoVdbDeviceGridCache::Shared>>
+liveGridCaches()
+{
+    GridCaches& registry = gridCaches();
+    std::lock_guard<std::mutex> l(registry.mutex);
+    std::vector<std::shared_ptr<NanoVdbDeviceGridCache::Shared>> live;
+    std::vector<std::weak_ptr<NanoVdbDeviceGridCache::Shared>> kept;
+    for (const std::weak_ptr<NanoVdbDeviceGridCache::Shared>& weak : registry.caches) {
+        if (std::shared_ptr<NanoVdbDeviceGridCache::Shared> cache = weak.lock()) {
+            live.push_back(cache);
+            kept.push_back(weak);
+        }
+    }
+    registry.caches.swap(kept);
+
+    return live;
+}
+} // anonymous namespace
+
+NanoVdbDeviceGridCache::NanoVdbDeviceGridCache()
+    : _shared(std::make_shared<Shared>())
+{
+    static std::once_flag registered;
+    std::call_once(registered, []() {
+        GpuContext::addLossReleaser([]() {
+            for (const std::shared_ptr<Shared>& cache : liveGridCaches()) {
+                cache->take([](const Shared::Entry&) { return true; });
+            }
+        });
+        GpuContext::addTeardownWaiter([](const gpu::GpuRuntime& runtime) {
+            const void* const gone = &runtime;
+            for (const std::shared_ptr<Shared>& cache : liveGridCaches()) {
+                cache->take([gone](const Shared::Entry& e) { return e.runtime == gone; });
+            }
+
+            return true;
+        });
+    });
+    GridCaches& registry = gridCaches();
+    std::lock_guard<std::mutex> l(registry.mutex);
+    registry.caches.push_back(_shared);
+}
+
+NanoVdbDeviceGridCache::~NanoVdbDeviceGridCache() = default;
+
+void
+NanoVdbDeviceGridCache::clear()
+{
+    _shared->take([](const Shared::Entry&) { return true; });
+}
+
+std::uint64_t
+NanoVdbDeviceGridCache::uploadCount() const
+{
+    std::lock_guard<std::mutex> l(_shared->mutex);
+
+    return _shared->uploads;
+}
+
+#ifndef NATRON_HAVE_GPU
+
+std::shared_ptr<NanoVdbDeviceGrids>
+NanoVdbDeviceGridCache::find(gpu::GpuRuntime&,
+                             std::span<const std::shared_ptr<const NanoVdbGrid>>,
+                             std::string* error)
+{
+    setError(error, "built without the GPU backend");
+
+    return std::shared_ptr<NanoVdbDeviceGrids>();
+}
+
+#else // NATRON_HAVE_GPU
+
+std::shared_ptr<NanoVdbDeviceGrids>
+NanoVdbDeviceGridCache::find(gpu::GpuRuntime& runtime,
+                             std::span<const std::shared_ptr<const NanoVdbGrid>> grids,
+                             std::string* error)
+{
+    const std::uint64_t generation = runtime.generation();
+    {
+        std::lock_guard<std::mutex> l(_shared->mutex);
+        for (auto it = _shared->entries.begin(); it != _shared->entries.end(); ++it) {
+            if ((it->runtime == &runtime) && (it->generation == generation) && it->grids->holds(grids)) {
+                _shared->entries.splice(_shared->entries.begin(), _shared->entries, it);
+
+                return _shared->entries.front().grids;
+            }
+        }
+    }
+
+    // Uploaded unlocked, since it waits for the device.
+    const std::shared_ptr<NanoVdbDeviceGrids> uploaded(NanoVdbDeviceGrids::upload(runtime, grids, error));
+    if (!uploaded) {
+        return uploaded;
+    }
+    // Declared before the lock, so the evicted uploads are freed after it is released.
+    std::list<Shared::Entry> evicted;
+    std::lock_guard<std::mutex> l(_shared->mutex);
+    ++_shared->uploads;
+    // The loss releaser may have run during the upload, before this entry existed.
+    if (runtime.isLost() || (runtime.generation() != generation)) {
+        return uploaded;
+    }
+    _shared->entries.push_front(Shared::Entry { &runtime, generation, uploaded });
+    while (_shared->entries.size() > kCapacity) {
+        evicted.splice(evicted.end(), _shared->entries, std::prev(_shared->entries.end()));
+    }
+
+    return uploaded;
 }
 
 #endif // NATRON_HAVE_GPU

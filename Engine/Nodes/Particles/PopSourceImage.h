@@ -54,9 +54,6 @@
 #define kPopSourceImageParamVelocityScale "velocityScale"
 #define kPopSourceImageParamWriteAlpha "writeAlpha"
 
-#define kPopSourceImageAttrColour "Cd"
-#define kPopSourceImageAttrAlpha "Alpha"
-
 NATRON_NAMESPACE_ENTER
 
 enum PopSourceImageEmitFromEnum {
@@ -98,9 +95,9 @@ struct PopSourceImageResult {
  * proportion: twice the value, twice the particles. Each particle lands anywhere in its pixel,
  * with P in canonical coordinates (x scaled by the pixel aspect ratio) and z = 0, Cd the RGB of
  * the pixel unpremultiplied (divided by its alpha where that is above 0, as is where it is 0) and,
- * with writeAlpha, Alpha its alpha. v is the initial velocity with its variance,
- * plus, when vectors is given, the first two channels of the pixel in vectors, taken as pixels
- * per frame, times fps and velocityScale. The particles already there get Cd 1 and Alpha 1
+ * with writeAlpha, Alpha its alpha. v is the initial velocity with its variance, plus, when
+ * vectors is given, the first two channels of the pixel in vectors, taken as pixels per frame,
+ * times fps and velocityScale; its z is 0 with step.planar. The particles already there get Cd 1 and Alpha 1
  * when this adds them, and the neutral values GeoParticleBirth gives otherwise.
  *
  * Returns false with *errorMessage set for a particle attribute of the wrong type, an image

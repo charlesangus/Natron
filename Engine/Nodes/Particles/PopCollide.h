@@ -53,7 +53,7 @@
 
 NATRON_NAMESPACE_ENTER
 
-class NanoVdbDeviceGrids;
+class NanoVdbDeviceGridCache;
 class ParticleSolverEnd;
 
 class PopCollide
@@ -99,9 +99,8 @@ public:
      * device, as renderGeometry() collides them inside a solver. @p firstInStep says that no
      * collision ran before it in the substep: it then clears the hit attributes and the shift, as
      * geoSdfCollide() does when kGeoParticleAttrCollideShift is absent. @p grids keeps the
-     * collider's device grids from one call to the next, reused while they are the same; the
-     * caller drops it before the runtime can be recreated. Null keeps them only for @p context's
-     * work. The Collision Geometry evaluates with @p byPassCache, and the node shows the notes
+     * collider's device grids from one call to the next, reused while they are the same. Null
+     * keeps them only for @p context's work. The Collision Geometry evaluates with @p byPassCache, and the node shows the notes
      * renderGeometry() shows.
      **/
     ParticleGpuStatusEnum recordGpuCollide(ParticleGpuState& state,
@@ -110,7 +109,7 @@ public:
                                            ViewSpec view,
                                            bool byPassCache,
                                            bool firstInStep,
-                                           std::unique_ptr<NanoVdbDeviceGrids>* grids,
+                                           NanoVdbDeviceGridCache* grids,
                                            std::string* error) const WARN_UNUSED_RETURN;
 
     /**
@@ -124,7 +123,7 @@ public:
                                            const GeoSdfCollideParams& params,
                                            const GeoSdfCollideStep& step,
                                            bool firstInStep,
-                                           std::unique_ptr<NanoVdbDeviceGrids>* grids,
+                                           NanoVdbDeviceGridCache* grids,
                                            std::string* error) WARN_UNUSED_RETURN;
 
 private:

@@ -1069,12 +1069,12 @@ particleRenderGather(const GeoDetail& detail,
     const bool read = apply(kGeoParticleAttrPscale, [](ParticleRenderParticle& p, const double* v, int) {
                           p.radius = (float)v[0];
                       })
-        && apply(kParticleRenderAttrColour, [](ParticleRenderParticle& p, const double* v, int stride) {
+        && apply(kGeoParticleAttrColour, [](ParticleRenderParticle& p, const double* v, int stride) {
                           for (int c = 0; c < 3; ++c) {
                               p.colour[c] = (float)v[(stride >= 3) ? c : 0];
                           }
                       })
-        && apply(kParticleRenderAttrAlpha, [](ParticleRenderParticle& p, const double* v, int) {
+        && apply(kGeoParticleAttrAlpha, [](ParticleRenderParticle& p, const double* v, int) {
                           p.alpha = (float)v[0];
                       })
         && apply(kParticleRenderAttrAngle, [](ParticleRenderParticle& p, const double* v, int) {

@@ -23,7 +23,7 @@ Each new particle gets:
 - `id`, `age` and `life` as from PopSource: ids are never reused, even after particles die.
 - `v`: Initial Velocity, varied by Velocity Variance, plus, with a Velocity Layer, the first two
   channels of that layer at its pixel, read as pixels per frame, turned into canonical units per
-  second and multiplied by Velocity Scale.
+  second and multiplied by Velocity Scale. In a solver whose Space is 2D, its z is 0.
 
 `force` and `dead` start at 0 and `mass` at 1. Particles already in the stream keep living and
 moving as before. When PopSourceImage adds `Cd` or `Alpha` they lack, they get 1, and they get the

@@ -52,6 +52,7 @@
 #include "Engine/Node.h"
 #include "Engine/NodeColorSampler.h"
 #include "Engine/NodeMetadata.h"
+#include "Engine/Nodes/Particles/ParticleSolverEnd.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/RenderContext.h"
 
@@ -169,8 +170,8 @@ popSourceImageBirth(GeoDetailBuilder& particles,
         out.info = "PopSourceImage: no pixel of the image is above the threshold.";
     }
 
-    GeoAttributeDesc colourDesc { kPopSourceImageAttrColour, eGeoStorageFloat32, 3, eGeoTypeInfoColour, false };
-    GeoAttributeDesc alphaDesc { kPopSourceImageAttrAlpha, eGeoStorageFloat32, 1, eGeoTypeInfoNone, false };
+    GeoAttributeDesc colourDesc { kGeoParticleAttrColour, eGeoStorageFloat32, 3, eGeoTypeInfoColour, false };
+    GeoAttributeDesc alphaDesc { kGeoParticleAttrAlpha, eGeoStorageFloat32, 1, eGeoTypeInfoNone, false };
     GeoAttribute* colour = nullptr;
     GeoAttribute* alpha = nullptr;
     try {
@@ -189,8 +190,8 @@ popSourceImageBirth(GeoDetailBuilder& particles,
     const GeoOffset first = (born > 0) ? particles.appendPoints(born) : 0;
     const GeoParticleBirth::Writer writer(particles, true);
     // Appending may have moved the attributes' storage.
-    colour = particles.attributeForWriting(eGeoAttribClassPoint, kPopSourceImageAttrColour);
-    alpha = params.writeAlpha ? particles.attributeForWriting(eGeoAttribClassPoint, kPopSourceImageAttrAlpha) : nullptr;
+    colour = particles.attributeForWriting(eGeoAttribClassPoint, kGeoParticleAttrColour);
+    alpha = params.writeAlpha ? particles.attributeForWriting(eGeoAttribClassPoint, kGeoParticleAttrAlpha) : nullptr;
     GeoAttribute* velocity = particles.attributeForWriting(eGeoAttribClassPoint, kGeoParticleAttrVelocity);
     const double vectorScale = params.velocityScale * fps;
 
@@ -235,7 +236,7 @@ popSourceImageBirth(GeoDetailBuilder& particles,
                 vel[0] += (double)vectors->at(x, y, 0) * rgba.pixelAspect * vectorScale;
                 vel[1] += (double)vectors->at(x, y, 1) * vectorScale;
             }
-            const float vf[3] = { (float)vel[0], (float)vel[1], (float)vel[2] };
+            const float vf[3] = { (float)vel[0], (float)vel[1], step.planar ? 0.f : (float)vel[2] };
             velocity->setTuple<float>(offset, std::span<const float>(vf, 3));
         }
     }
@@ -479,8 +480,11 @@ PopSourceImage::getExtraContextReads() const
 void
 PopSourceImage::appendNodeContentHash(ContentHasher& h) const
 {
-    // The full name tells emitters apart and names the detail attribute of the birth carry.
+    // The full name tells emitters apart and names the detail attribute of the birth carry. The
+    // enclosing solver's space flattens births; ParticleSolverEnd::appendExtraHashDependents()
+    // makes this node hash again when it changes.
     h.appendString(getFullyQualifiedName());
+    h.appendBool(ParticleSolverEnd::spaceEnclosing(getNode()) == eGeoParticleSpace2D);
 }
 
 void
@@ -583,7 +587,8 @@ PopSourceImage::renderGeometry(const GeoRenderActionArgs& args,
     // Outside a particle solver a step is a frame, the frame at the time rendered.
     const double fps = getApp() ? getApp()->getProjectFrameRate() : 0.;
     const RenderContextPtr context = getCurrentRenderContext();
-    const GeoParticleBirthStep step = GeoParticleBirth::stepFromContext(getFullyQualifiedName(), args.time, fps, context.get());
+    GeoParticleBirthStep step = GeoParticleBirth::stepFromContext(getFullyQualifiedName(), args.time, fps, context.get());
+    step.planar = ParticleSolverEnd::spaceEnclosing(getNode()) == eGeoParticleSpace2D;
 
     // The birth loops run on the render thread; the render's abort info is also read in case
     // the stop comes from elsewhere.
@@ -657,7 +662,8 @@ PopSourceImage::gpuEmit(GeoDetailBuilder& particles,
 {
     const PopSourceImageParams params = readParams(args.time, args.view);
     const double fps = getApp() ? getApp()->getProjectFrameRate() : 0.;
-    const GeoParticleBirthStep step = GeoParticleBirth::stepFromContext(getFullyQualifiedName(), args.time, fps, args.context.get());
+    GeoParticleBirthStep step = GeoParticleBirth::stepFromContext(getFullyQualifiedName(), args.time, fps, args.context.get());
+    step.planar = ParticleSolverEnd::spaceEnclosing(getNode()) == eGeoParticleSpace2D;
 
     const GeoIndex births = GeoParticleBirth::count(particles.detail(), step, params.birthRate, params.impulseCount, nullptr);
     GeoImageSampler rgba;

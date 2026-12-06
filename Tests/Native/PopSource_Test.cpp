@@ -30,6 +30,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <set>
 #include <span>
@@ -824,4 +825,107 @@ TEST_F(PopSourceTest, ChangingTheFrameRateSolvesTheBirthsAgain)
     const GeoDetailConstPtr fast = pull(sim, kStartFrame + frames);
     ASSERT_TRUE(fast != NULL);
     EXPECT_NEAR(96. * frames / (2. * fps), (double)fast->pointCount(), 1.);
+}
+
+TEST_F(PopSourceTest, APlanarStepGivesBirthWithZeroZ)
+{
+    // A triangle slanted in z, and a velocity with a z, both of which a planar step flattens.
+    GeoDetailBuilder sourceBuilder;
+    const GeoOffset first = sourceBuilder.appendPoints(3);
+    sourceBuilder.setPointPosition(first, 0., 0., 0.);
+    sourceBuilder.setPointPosition(first + 1, 1., 0., 1.);
+    sourceBuilder.setPointPosition(first + 2, 0., 1., 2.);
+    const GeoOffset corners[3] = { first, first + 1, first + 2 };
+    sourceBuilder.appendPrimitive(eGeoPrimitivePolygon, std::span<const GeoOffset>(corners, 3));
+    const GeoDetail source = sourceBuilder.finish();
+
+    PopSourceParams params;
+    params.birthRate = 200.;
+    params.initialVelocity = { 0., 0., 3. };
+    params.velocityVariance = { 1., 1., 1. };
+    for (bool planar : { false, true }) {
+        GeoDetailBuilder particles;
+        PopSourceStep step = firstStep();
+        step.planar = planar;
+        std::string error;
+        ASSERT_TRUE(popSourceBirth(particles, source, params, step, NULL, &error)) << error;
+        const GeoDetail out = particles.finish();
+        ASSERT_GT(out.pointCount(), (GeoIndex)0);
+        const GeoAttribute* velocity = out.findAttribute(eGeoAttribClassPoint, kGeoParticleAttrVelocity);
+        ASSERT_TRUE(velocity != NULL);
+        double largestZ = 0.;
+        double largestVz = 0.;
+        double largestVx = 0.;
+        out.pointMap().forEachLive([&](GeoIndex,
+                                       GeoOffset point) {
+            largestZ = std::max(largestZ, std::fabs(out.pointPosition(point)[2]));
+            largestVx = std::max(largestVx, std::fabs((double)velocity->get<float>((std::size_t)point, 0)));
+            largestVz = std::max(largestVz, std::fabs((double)velocity->get<float>((std::size_t)point, 2)));
+        });
+        EXPECT_GT(largestVx, 0.) << planar;
+        if (planar) {
+            EXPECT_EQ(0., largestZ);
+            EXPECT_EQ(0., largestVz);
+        } else {
+            EXPECT_GT(largestZ, 0.5);
+            EXPECT_GT(largestVz, 1.);
+        }
+    }
+}
+
+TEST_F(PopSourceTest, AnAbortStopsTheBirths)
+{
+    GeoDetailBuilder sourceBuilder;
+    sourceBuilder.appendPoints(1);
+    const GeoDetail source = sourceBuilder.finish();
+    PopSourceParams params;
+    params.emission = ePopSourceEmissionPoints;
+    params.birthRate = 10000.;
+    GeoDetailBuilder particles;
+    std::string error;
+    int asked = 0;
+    const std::function<bool()> aborted = [&asked]() {
+        ++asked;
+
+        return true;
+    };
+
+    EXPECT_FALSE(popSourceBirth(particles, source, params, firstStep(), NULL, &error, aborted));
+    EXPECT_GT(asked, 0);
+    EXPECT_NE(std::string::npos, error.find("aborted")) << error;
+}
+
+TEST_F(PopSourceTest, BirthsInATwoDimensionalSolverLieInThePlane)
+{
+    NodePtr pop;
+    // The default grid lies in the XZ plane, so births in 3D spread in z.
+    NodePtr sim = birthSolver(&pop);
+    ASSERT_TRUE(sim != NULL);
+    setDouble(pop, kPopSourceParamBirthRate, 200.);
+    // The solver's step flattens every particle after the body, so the z the body sees is
+    // recorded right after the births.
+    NodePtr seen = wrangle(pop, "f@bornz = abs(@P.z);");
+    ASSERT_TRUE(seen != NULL);
+    connectNodes(seen, sim, 0, true);
+    const auto largestZ = [&]() {
+        const GeoDetailConstPtr detail = pull(sim, kStartFrame + 3.);
+        const GeoAttribute* bornz = detail ? detail->findAttribute(eGeoAttribClassPoint, "bornz") : nullptr;
+        double largest = -1.;
+        if (bornz) {
+            detail->pointMap().forEachLive([&](GeoIndex,
+                                               GeoOffset point) {
+                largest = std::max(largest, (double)bornz->get<float>((std::size_t)point));
+            });
+        }
+
+        return largest;
+    };
+
+    EXPECT_GT(largestZ(), 0.1);
+    const U64 popHash = pop->getEffectInstance()->getHash();
+    setChoice(sim, kParticleSolverEndParamSpace, (int)eGeoParticleSpace2D);
+    EXPECT_NE(popHash, pop->getEffectInstance()->getHash());
+    EXPECT_EQ(0., largestZ());
+    setChoice(sim, kParticleSolverEndParamSpace, (int)eGeoParticleSpace3D);
+    EXPECT_GT(largestZ(), 0.1);
 }

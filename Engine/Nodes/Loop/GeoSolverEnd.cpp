@@ -449,6 +449,7 @@ void
 GeoSolverEnd::resetSimulation()
 {
     _simCache->clear();
+    onSimulationReset();
     notifyKeptFramesChanged(0);
     // The output at every frame changes, though no knob that is hashed did.
     ++_resetGeneration;

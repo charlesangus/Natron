@@ -18,6 +18,8 @@ Each new particle gets:
   is born times Inherit Velocity.
 - every source attribute Inherit Attributes lists, interpolated where it is born.
 
+In a solver whose Space is 2D, the z of `P` and `v` is 0 at birth.
+
 `force` and `dead` start at 0, and `mass` at 1 when the stream has a mass attribute. An
 inherited `mass` or `pscale` is stored as a float whatever its type on the source.
 

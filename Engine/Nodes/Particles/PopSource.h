@@ -30,6 +30,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <string>
 
 #include "Engine/EngineFwd.h"
@@ -99,19 +100,21 @@ struct PopSourceResult {
  * detail attribute kPopSourceDetailNextId (or one past the largest id), age 0, life with its
  * variance, v from the initial velocity, its variance and the source's v times inheritVelocity,
  * and the source attributes inheritAttributes names, interpolated where it is born; mass and pscale as float.
+ * With step.planar, P and v are born with z 0.
  * Random numbers depend only on (seed, frame, substep, emitter) and the particle's place among
  * those born. The particles already there get neutral values in every attribute this adds:
  * life +infinity, mass 1 and zero otherwise.
  *
  * Fails with *errorMessage set for a bad group, a density attribute the source lacks or that
- * is not numeric, or a particle attribute of the wrong type.
+ * is not numeric, a particle attribute of the wrong type, or when aborted returns true.
  **/
 bool popSourceBirth(GeoDetailBuilder& particles,
                     const GeoDetail& source,
                     const PopSourceParams& params,
                     const PopSourceStep& step,
                     PopSourceResult* result,
-                    std::string* errorMessage);
+                    std::string* errorMessage,
+                    const std::function<bool()>& aborted = std::function<bool()>());
 
 /**
  * @brief The source at fraction t from a to b: the nearer of the two, with its positions and its

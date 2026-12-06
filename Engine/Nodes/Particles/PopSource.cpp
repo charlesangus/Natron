@@ -31,6 +31,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <functional>
 #include <map>
 #include <memory>
 #include <span>
@@ -38,7 +39,9 @@
 #include <vector>
 
 #include <QtCore/QString>
+#include <QtCore/QThread>
 
+#include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/ContentHasher.h"
@@ -51,6 +54,8 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
+#include "Engine/Nodes/Particles/ParticleSolverEnd.h"
+#include "Engine/ParallelRenderArgs.h"
 #include "Engine/RenderContext.h"
 
 NATRON_NAMESPACE_ENTER
@@ -58,6 +63,9 @@ NATRON_NAMESPACE_ENTER
 namespace {
 // Tries at placing a particle where the density attribute accepts it, before taking the last.
 constexpr int kMaxPlacementAttempts = 32;
+
+// Abort is polled once every 4096 births: a mask of the birth number.
+constexpr std::size_t kAbortCheckBirths = 4095;
 
 // Random dimensions of a particle: its pick, its life, its velocity, then three per placement attempt.
 constexpr std::uint64_t kDimensionPick = 0;
@@ -245,7 +253,7 @@ checkDensityAttribute(const SourceAttribute& density,
 
 // Places count particles over the source, stratified along the weighted pick so they cover it
 // more evenly than independent picks. Returns false with *info set when the source offers no
-// place to put them.
+// place to put them. Stops early, with *stopped set, as soon as aborted returns true.
 bool
 placeParticles(const GeoDetail& source,
                const PopSourceParams& params,
@@ -253,13 +261,21 @@ placeParticles(const GeoDetail& source,
                const SourceAttribute& density,
                const BirthRandom& random,
                GeoIndex count,
+               const std::function<bool()>& aborted,
                std::vector<Placement>* placements,
-               std::string* info)
+               std::string* info,
+               bool* stopped)
 {
     const bool weighted = density.attribute != nullptr;
     const std::string weightNote = weighted ? " where the density attribute '" + params.densityAttribute + "' is above zero" : std::string();
     auto pickFor = [&](GeoIndex i, double total) {
         return ((double)i + random((std::uint64_t)i, kDimensionPick)) / (double)count * total;
+    };
+
+    const auto stop = [&](GeoIndex i) {
+        *stopped = *stopped || (aborted && (((std::size_t)i & kAbortCheckBirths) == 0) && aborted());
+
+        return *stopped;
     };
 
     placements->clear();
@@ -284,7 +300,7 @@ placeParticles(const GeoDetail& source,
 
             return false;
         }
-        for (GeoIndex i = 0; i < count; ++i) {
+        for (GeoIndex i = 0; (i < count) && !stop(i); ++i) {
             Placement placement;
             placement.points[0] = points[pick.find(pickFor(i, pick.total()))];
             placement.p = source.pointPosition(placement.points[0]);
@@ -311,7 +327,7 @@ placeParticles(const GeoDetail& source,
 
             return false;
         }
-        for (GeoIndex i = 0; i < count; ++i) {
+        for (GeoIndex i = 0; (i < count) && !stop(i); ++i) {
             const std::size_t index = sampler.segmentAt(pickFor(i, sampler.total()));
             const GeoSampleSegment& s = sampler.segments()[index];
             Placement placement = segmentPlacement(s);
@@ -355,7 +371,7 @@ placeParticles(const GeoDetail& source,
 
         return false;
     }
-    for (GeoIndex i = 0; i < count; ++i) {
+    for (GeoIndex i = 0; (i < count) && !stop(i); ++i) {
         const std::size_t index = sampler.triangleAt(pickFor(i, sampler.total()));
         const GeoSampleTriangle& t = sampler.triangles()[index];
         Placement placement = trianglePlacement(t);
@@ -429,7 +445,8 @@ popSourceBirth(GeoDetailBuilder& particles,
                const PopSourceParams& params,
                const PopSourceStep& step,
                PopSourceResult* result,
-               std::string* errorMessage)
+               std::string* errorMessage,
+               const std::function<bool()>& aborted)
 {
     PopSourceResult local;
     PopSourceResult& out = result ? *result : local;
@@ -466,8 +483,14 @@ popSourceBirth(GeoDetailBuilder& particles,
 
     const BirthRandom random(params.seed, step.frame, step.substep, step.emitter);
     std::vector<Placement> placements;
-    if ((count > 0) && !placeParticles(source, params, selected, density, random, count, &placements, &out.info)) {
+    bool stopped = false;
+    if ((count > 0) && !placeParticles(source, params, selected, density, random, count, aborted, &placements, &out.info, &stopped)) {
         placements.clear();
+    }
+    if (stopped) {
+        error = "PopSource: aborted.";
+
+        return false;
     }
     const GeoIndex born = (GeoIndex)placements.size();
 
@@ -525,12 +548,17 @@ popSourceBirth(GeoDetailBuilder& particles,
     }
 
     for (GeoIndex i = 0; i < born; ++i) {
+        if (aborted && (((std::size_t)i & kAbortCheckBirths) == 0) && aborted()) {
+            error = "PopSource: aborted.";
+
+            return false;
+        }
         const Placement& placement = placements[(std::size_t)i];
         const GeoOffset point = first + (GeoOffset)i;
         const std::size_t offset = (std::size_t)point;
         const std::uint64_t n = (std::uint64_t)i;
 
-        particles.setPointPosition(point, placement.p[0], placement.p[1], placement.p[2]);
+        particles.setPointPosition(point, placement.p[0], placement.p[1], step.planar ? 0. : placement.p[2]);
         writer.write(offset, nextId + i, GeoParticleBirth::lifeOf(params.life, params.lifeVariance, random(n, kDimensionLife)));
         if (velocity) {
             double v[3];
@@ -550,7 +578,7 @@ popSourceBirth(GeoDetailBuilder& particles,
                     }
                 }
             }
-            const float vf[3] = { (float)v[0], (float)v[1], (float)v[2] };
+            const float vf[3] = { (float)v[0], (float)v[1], step.planar ? 0.f : (float)v[2] };
             velocity->setTuple<float>(offset, std::span<const float>(vf, 3));
         }
         for (std::size_t a = 0; a < inherited.size(); ++a) {
@@ -898,8 +926,11 @@ PopSource::getExtraContextReads() const
 void
 PopSource::appendNodeContentHash(ContentHasher& h) const
 {
-    // The full name tells emitters apart and names the detail attribute of the birth carry.
+    // The full name tells emitters apart and names the detail attribute of the birth carry. The
+    // enclosing solver's space flattens births; ParticleSolverEnd::appendExtraHashDependents()
+    // makes this node hash again when it changes.
     h.appendString(getFullyQualifiedName());
+    h.appendBool(ParticleSolverEnd::spaceEnclosing(getNode()) == eGeoParticleSpace2D);
 }
 
 void
@@ -932,13 +963,22 @@ PopSource::renderGeometry(const GeoRenderActionArgs& args,
 
     // Outside a particle solver a step is a frame, the frame at the time rendered.
     const RenderContextPtr context = getCurrentRenderContext();
-    const PopSourceStep step = GeoParticleBirth::stepFromContext(getFullyQualifiedName(), args.time, getApp() ? getApp()->getProjectFrameRate() : 0., context.get());
+    PopSourceStep step = GeoParticleBirth::stepFromContext(getFullyQualifiedName(), args.time, getApp() ? getApp()->getProjectFrameRate() : 0., context.get());
+    step.planar = ParticleSolverEnd::spaceEnclosing(getNode()) == eGeoParticleSpace2D;
+
+    // The render's abort info is read too, in case the birth runs off the render thread.
+    const ParallelRenderArgsPtr frameArgs = getFrameArgs();
+    const AbortableRenderInfoPtr render = frameArgs ? frameArgs->abortInfo.lock() : AbortableRenderInfoPtr();
+    const QThread* const renderThread = QThread::currentThread();
+    const std::function<bool()> isAborted = [this, render, renderThread]() {
+        return (render && render->isAborted()) || ((QThread::currentThread() == renderThread) && aborted());
+    };
 
     PopSourceResult result;
     const GeoBuildFunc birth = [&](GeoDetailBuilder& particles,
                                    std::string* error) {
         try {
-            return popSourceBirth(particles, *source, params, step, &result, error) ? eStatusOK : eStatusFailed;
+            return popSourceBirth(particles, *source, params, step, &result, error, isAborted) ? eStatusOK : eStatusFailed;
         } catch (const std::exception& e) {
             *error = std::string("PopSource: ") + e.what();
 
@@ -1003,11 +1043,12 @@ PopSource::gpuEmit(GeoDetailBuilder& particles,
         return false;
     }
 
-    const PopSourceStep step = GeoParticleBirth::stepFromContext(getFullyQualifiedName(), args.time, getApp() ? getApp()->getProjectFrameRate() : 0., args.context.get());
+    PopSourceStep step = GeoParticleBirth::stepFromContext(getFullyQualifiedName(), args.time, getApp() ? getApp()->getProjectFrameRate() : 0., args.context.get());
+    step.planar = ParticleSolverEnd::spaceEnclosing(getNode()) == eGeoParticleSpace2D;
     PopSourceResult result;
     bool born = false;
     try {
-        born = popSourceBirth(particles, *source, params, step, &result, error);
+        born = popSourceBirth(particles, *source, params, step, &result, error, args.aborted);
     } catch (const std::exception& e) {
         *error = std::string("PopSource: ") + e.what();
     }

@@ -84,8 +84,8 @@ std::vector<Particle>
 particlesOf(const GeoDetail& detail)
 {
     std::vector<Particle> out;
-    const GeoAttribute* cd = detail.findAttribute(eGeoAttribClassPoint, kPopSourceImageAttrColour);
-    const GeoAttribute* alpha = detail.findAttribute(eGeoAttribClassPoint, kPopSourceImageAttrAlpha);
+    const GeoAttribute* cd = detail.findAttribute(eGeoAttribClassPoint, kGeoParticleAttrColour);
+    const GeoAttribute* alpha = detail.findAttribute(eGeoAttribClassPoint, kGeoParticleAttrAlpha);
     const GeoAttribute* v = detail.findAttribute(eGeoAttribClassPoint, kGeoParticleAttrVelocity);
     const GeoAttribute* id = detail.findAttribute(eGeoAttribClassPoint, kGeoParticleAttrId);
 
@@ -193,7 +193,7 @@ TEST(PopSourceImageBirth, CdIsThePixelEachParticleIsBornIn)
     std::string error;
 
     ASSERT_TRUE(popSourceImageBirth(particles, image, nullptr, params, impulseStep(1), 24., NULL, &error)) << error;
-    EXPECT_TRUE(particles.detail().findAttribute(eGeoAttribClassPoint, kPopSourceImageAttrAlpha) == NULL);
+    EXPECT_TRUE(particles.detail().findAttribute(eGeoAttribClassPoint, kGeoParticleAttrAlpha) == NULL);
     const std::vector<Particle> born = particlesOf(particles.detail());
     ASSERT_EQ(300u, born.size());
     std::size_t brighterHalf = 0;

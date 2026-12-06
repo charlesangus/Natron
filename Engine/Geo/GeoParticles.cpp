@@ -89,17 +89,6 @@ checkTypes(const GeoDetailBuilder& builder)
     checkType(findPointAttribute(builder, kGeoParticleAttrId), eGeoStorageInt32, 1, "an int");
 }
 
-template <typename T>
-GeoPageView<T>
-readPage(const GeoAttribute& attribute,
-         std::size_t page)
-{
-    const GeoPage& p = *attribute.values().page(page);
-
-    return GeoPageView<T> { page, page << kGeoPageBits, attribute.pageElementCount(page), attribute.tupleSize(), p.isConstant(),
-                            reinterpret_cast<const T*>(p.data()) };
-}
-
 // f(page) for every page of points, in parallel. Pages never share an element, so the writes of
 // one page's call never touch another's.
 template <typename F>
@@ -174,8 +163,8 @@ integrateAs(GeoDetailBuilder& builder,
     forEachPointPage(builder, [&](std::size_t page) {
         T* p = position.pageForWriting<T>(page);
         float* v = velocity->pageForWriting<float>(page);
-        const GeoPageView<float> f = readPage<float>(*force, page);
-        const GeoPageView<float> m = mass ? readPage<float>(*mass, page) : GeoPageView<float> {};
+        const GeoPageView<float> f = force->pageView<float>(page);
+        const GeoPageView<float> m = mass ? mass->pageView<float>(page) : GeoPageView<float> {};
         forEachLiveInPage(map, page, [&](std::size_t i, GeoIndex) {
             const float pointMass = mass ? *m.tuple(i) : 1.f;
             const float* pointForce = f.tuple(i);
@@ -314,8 +303,8 @@ markDead(GeoDetailBuilder& builder)
 
     forEachPointPage(builder, [&](std::size_t page) {
         std::int32_t* deads = dead->pageForWriting<std::int32_t>(page);
-        const GeoPageView<float> ages = readPage<float>(*age, page);
-        const GeoPageView<float> lives = readPage<float>(*life, page);
+        const GeoPageView<float> ages = age->pageView<float>(page);
+        const GeoPageView<float> lives = life->pageView<float>(page);
         GeoIndex count = 0;
         forEachLiveInPage(map, page, [&](std::size_t i, GeoIndex) {
             const float pointLife = *lives.tuple(i);
@@ -347,7 +336,7 @@ removeDead(GeoDetailBuilder& builder)
     std::vector<std::vector<GeoOffset>> perPage((std::size_t)map.pageCount());
 
     forEachPointPage(builder, [&](std::size_t page) {
-        const GeoPageView<std::int32_t> deads = readPage<std::int32_t>(*dead, page);
+        const GeoPageView<std::int32_t> deads = dead->pageView<std::int32_t>(page);
         if (deads.constant && (*deads.values == 0)) {
             return;
         }

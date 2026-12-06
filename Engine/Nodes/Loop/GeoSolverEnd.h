@@ -221,12 +221,17 @@ protected:
     void setSolveNote(MessageTypeEnum type,
                       const std::string& note);
 
+    virtual void appendExtraHashDependents(std::vector<NodePtr>* dependents) const OVERRIDE;
+
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
 
     /** @brief Adds a subclass's knobs to page, below Substeps. */
     virtual void initializeSolverKnobs(const KnobPagePtr& page);
+
+    /** @brief Called once resetSimulation() has forgotten every solved frame. */
+    virtual void onSimulationReset() { }
 
     /**
      * @brief The result of a substep from bodyOutput, the body's output for it, where frames is
@@ -256,7 +261,6 @@ private:
                                     ViewIdx view,
                                     const RenderContextPtr& context) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE FINAL;
-    virtual void appendExtraHashDependents(std::vector<NodePtr>* dependents) const OVERRIDE FINAL;
     virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
     virtual void abortCooksStaleAfterEdit() OVERRIDE FINAL;
     virtual StatusEnum renderGeometry(const GeoRenderActionArgs& args,

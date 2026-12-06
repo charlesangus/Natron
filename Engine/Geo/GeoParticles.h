@@ -44,6 +44,8 @@ NATRON_NAMESPACE_ENTER
 #define kGeoParticleAttrForce "force"
 #define kGeoParticleAttrMass "mass"
 #define kGeoParticleAttrPscale "pscale"
+#define kGeoParticleAttrColour "Cd"
+#define kGeoParticleAttrAlpha "Alpha"
 
 enum GeoParticleIntegratorEnum {
     // P += v * dt, then v += force / mass * dt.

@@ -51,7 +51,6 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoNodeKnobUtils.h"
-#include "Engine/Nodes/Loop/LoopBlock.h"
 #include "Engine/Nodes/Particles/ParticleSolverEnd.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/RenderContext.h"
@@ -454,8 +453,9 @@ PopCollide::getExtraContextReads() const
 void
 PopCollide::appendNodeContentHash(ContentHasher& h) const
 {
-    // The enclosing solver's integrator and space shape the predicted step and the response;
-    // GeoSolverEnd marks the body dirty when its knobs change.
+    // The enclosing solver's integrator and space shape the predicted step and the response.
+    // ParticleSolverEnd::appendExtraHashDependents() makes its body, this node included, hash
+    // again when the solver's knobs change.
     h.appendI64((std::int64_t)solverIntegrator());
     h.appendI64((std::int64_t)solverSpace());
     h.appendI64((std::int64_t)colliderId());
@@ -464,14 +464,7 @@ PopCollide::appendNodeContentHash(ContentHasher& h) const
 std::shared_ptr<ParticleSolverEnd>
 PopCollide::enclosingSolver() const
 {
-    for (const NodePtr& end : LoopBlocks::enclosingEnds(getNode())) {
-        const EffectInstancePtr effect = end ? end->getEffectInstance() : EffectInstancePtr();
-        if (std::shared_ptr<ParticleSolverEnd> solver = std::dynamic_pointer_cast<ParticleSolverEnd>(effect)) {
-            return solver;
-        }
-    }
-
-    return std::shared_ptr<ParticleSolverEnd>();
+    return ParticleSolverEnd::enclosing(getNode());
 }
 
 GeoParticleIntegratorEnum
@@ -958,7 +951,7 @@ PopCollide::recordGpuCollide(ParticleGpuState&,
                              ViewSpec,
                              bool,
                              bool,
-                             std::unique_ptr<NanoVdbDeviceGrids>*,
+                             NanoVdbDeviceGridCache*,
                              std::string* error) const
 {
     setGpuError(error, "built without the GPU backend");
@@ -972,7 +965,7 @@ PopCollide::recordGpu(ParticleGpuState&,
                       const GeoSdfCollideParams&,
                       const GeoSdfCollideStep&,
                       bool,
-                      std::unique_ptr<NanoVdbDeviceGrids>*,
+                      NanoVdbDeviceGridCache*,
                       std::string* error)
 {
     setGpuError(error, "built without the GPU backend");
@@ -989,7 +982,7 @@ PopCollide::recordGpuCollide(ParticleGpuState& state,
                              ViewSpec view,
                              bool byPassCache,
                              bool firstInStep,
-                             std::unique_ptr<NanoVdbDeviceGrids>* grids,
+                             NanoVdbDeviceGridCache* grids,
                              std::string* error) const
 {
     const ViewIdx viewIdx = view.isAll() ? ViewIdx(0) : ViewIdx(view.value());
@@ -1068,7 +1061,7 @@ PopCollide::recordGpu(ParticleGpuState& state,
                       const GeoSdfCollideParams& params,
                       const GeoSdfCollideStep& step,
                       bool firstInStep,
-                      std::unique_ptr<NanoVdbDeviceGrids>* grids,
+                      NanoVdbDeviceGridCache* grids,
                       std::string* error)
 {
     std::vector<GeoAttributeDesc> needed = collideAttributes();
@@ -1124,34 +1117,21 @@ PopCollide::recordGpu(ParticleGpuState& state,
         return eParticleGpuFailed;
     }
 
-    std::shared_ptr<NanoVdbDeviceGrids> held;
-    const NanoVdbDeviceGrids* device = nullptr;
+    std::shared_ptr<NanoVdbDeviceGrids> device;
     gpu::GpuBuffer* gridBuffer = nullptr;
     gpu::GpuStatus st;
     if (first) {
         const std::span<const std::shared_ptr<const NanoVdbGrid>> wanted(nano.data(), nano.size());
-        if (grids && *grids && (*grids)->holds(wanted)) {
-            device = grids->get();
-        } else {
-            std::string uploadError;
-            std::unique_ptr<NanoVdbDeviceGrids> uploaded = NanoVdbDeviceGrids::upload(state.runtime(), wanted, &uploadError);
-            if (!uploaded) {
-                setGpuError(error, "PopCollide: " + uploadError);
+        std::string uploadError;
+        device = grids ? grids->find(state.runtime(), wanted, &uploadError)
+                       : std::shared_ptr<NanoVdbDeviceGrids>(NanoVdbDeviceGrids::upload(state.runtime(), wanted, &uploadError));
+        if (!device) {
+            setGpuError(error, "PopCollide: " + uploadError);
 
-                return eParticleGpuFailed;
-            }
-            if (grids) {
-                if (*grids) {
-                    context.hold(std::shared_ptr<NanoVdbDeviceGrids>(std::move(*grids)));
-                }
-                *grids = std::move(uploaded);
-                device = grids->get();
-            } else {
-                held = std::shared_ptr<NanoVdbDeviceGrids>(std::move(uploaded));
-                context.hold(held);
-                device = held.get();
-            }
+            return eParticleGpuFailed;
         }
+        // The cache may drop the upload before the recorded work runs.
+        context.hold(device);
         gridBuffer = device->buffer();
     } else {
         st = context.scratch(VkDeviceSize(16), gridBuffer);

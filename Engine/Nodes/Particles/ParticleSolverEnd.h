@@ -30,8 +30,10 @@
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/GeoParticles.h"
@@ -43,6 +45,8 @@
 #define kParticleSolverEndParamSpace "space"
 
 NATRON_NAMESPACE_ENTER
+
+class NanoVdbDeviceGridCache;
 
 /**
  * @brief Closes a particle solver: a GeoSolverEnd that, after each substep's body, integrates the
@@ -80,8 +84,20 @@ public:
     GeoParticleIntegratorEnum getIntegrator() const WARN_UNUSED_RETURN;
     GeoParticleSpaceEnum getSpace() const WARN_UNUSED_RETURN;
 
+    /** @brief The innermost particle solver whose body holds @p node; null outside every one. */
+    static std::shared_ptr<ParticleSolverEnd> enclosing(const NodePtr& node) WARN_UNUSED_RETURN;
+
+    /** @brief The Space of enclosing(@p node), 3D outside every particle solver. */
+    static GeoParticleSpaceEnum spaceEnclosing(const NodePtr& node) WARN_UNUSED_RETURN;
+
     /** @brief The frames this node has solved with the particles resident on the GPU. */
     std::uint64_t getGpuSolvedFrameCount() const WARN_UNUSED_RETURN;
+
+    /** @brief The frames this node has begun to solve on the GPU, those that went back to the CPU included. */
+    std::uint64_t getGpuAttemptedFrameCount() const WARN_UNUSED_RETURN;
+
+    /** @brief The uploads of PopCollide collider grids this node's GPU solves have made. */
+    std::uint64_t getColliderGridUploadCount() const WARN_UNUSED_RETURN;
 
     /**
      * @brief Makes every particle solver whose body can run on the GPU run there, however few
@@ -98,10 +114,16 @@ private:
                                      double frames,
                                      GeoDetailConstPtr* result,
                                      std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual void onSimulationReset() OVERRIDE FINAL;
+    virtual void appendExtraHashDependents(std::vector<NodePtr>* dependents) const OVERRIDE FINAL;
 
     KnobChoiceWPtr _integrator;
     KnobChoiceWPtr _space;
     std::atomic<std::uint64_t> _gpuFrames { 0 };
+    std::atomic<std::uint64_t> _gpuAttempts { 0 };
+    // The PopCollide collider grids on the device, kept across frames: a still collider is
+    // uploaded once per solve rather than once per frame.
+    std::unique_ptr<NanoVdbDeviceGridCache> _colliderGrids;
     // The render hash of the series the GPU failed in, which solves on the CPU from then on.
     std::mutex _gpuRefusedLock;
     bool _gpuRefused = false;

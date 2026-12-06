@@ -120,6 +120,42 @@ private:
     std::unique_ptr<Impl> _imp;
 };
 
+/**
+ * @brief Uploads of NanoVDB grids kept from one recording to the next, so grids that stay the
+ * same, as those of a still collider do, are uploaded once. Keeps the kCapacity most recently
+ * used. Every cache lets go of a runtime's uploads when that runtime is lost or torn down.
+ * Thread-safe.
+ **/
+class NanoVdbDeviceGridCache {
+public:
+    static constexpr std::size_t kCapacity = 8;
+
+    NanoVdbDeviceGridCache();
+    ~NanoVdbDeviceGridCache();
+
+    NanoVdbDeviceGridCache(const NanoVdbDeviceGridCache&) = delete;
+    NanoVdbDeviceGridCache& operator=(const NanoVdbDeviceGridCache&) = delete;
+
+    /**
+     * @brief The upload of @p grids, in order, on @p runtime: the kept one, or a new one, kept.
+     * Null with @p error set when NanoVdbDeviceGrids::upload() fails. A recording that uses it
+     * must hold it, since the cache may drop it at any time.
+     **/
+    std::shared_ptr<NanoVdbDeviceGrids> find(gpu::GpuRuntime& runtime,
+                                             std::span<const std::shared_ptr<const NanoVdbGrid>> grids,
+                                             std::string* error);
+
+    void clear();
+
+    /** @brief The uploads find() has made. */
+    std::uint64_t uploadCount() const;
+
+    struct Shared;
+
+private:
+    std::shared_ptr<Shared> _shared;
+};
+
 NATRON_NAMESPACE_EXIT
 
 #endif // Engine_Geo_NanoVdbUpload_h

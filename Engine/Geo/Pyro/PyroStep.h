@@ -33,6 +33,8 @@
 #include <vector>
 
 #include "Engine/Geo/Pyro/PyroAdvect.h"
+#include "Engine/Geo/Pyro/PyroCombustion.h"
+#include "Engine/Geo/Pyro/PyroFields.h"
 #include "Engine/Geo/Pyro/PyroProject.h"
 #include "Engine/Geo/Sparse/SparseTileField.h"
 #include "Engine/Geo/Sparse/SparseTileResize.h"
@@ -52,10 +54,12 @@ NATRON_NAMESPACE_ENTER
  * One frame of a pyro simulation on a SparseTileField: Global Substeps equal parts, each split
  * into as many substeps as the CFL condition asks for, up to Max Substeps. Every substep runs
  *
- *   source -> resize (the Bounds) -> forces -> advect the fields -> project the velocity
+ *   source -> resize (the Bounds) -> expansion -> forces -> field updates -> advect the fields ->
+ *   project the velocity -> speed
  *
  * where source and forces are hooks the caller fills, and the fields are advected by the velocity
- * as it stands before the projection step advects it. Times are in seconds: a frame lasts
+ * as it stands before the projection step advects it. The expansion is written on the host, from
+ * the flame as sourced, because the projection reads its goal divergence from the host copy. Times are in seconds: a frame lasts
  * timeScale / framesPerSecond.
  */
 
@@ -95,6 +99,8 @@ struct PyroStepSettings {
     SparseTileResizeSettings bounds;
     PyroAdvectSettings advect;
     PyroProjectSettings project;
+    PyroFieldSettings fields;
+    PyroCombustionSettings combustion;
 };
 
 /** @brief Throws std::invalid_argument for settings no step can run with. */
@@ -126,6 +132,8 @@ struct PyroStepStats {
     // The substeps run; on eAborted, those run before the abort, so 0 leaves the field as it was.
     int substeps = 0;
     bool converged = true;
+    // A projection removed the mean of the goal divergence over a region with no open side.
+    bool removedNetDivergence = false;
 };
 
 enum class PyroStepResult {
@@ -199,6 +207,7 @@ private:
     bool _deviceCurrent = false;
     bool _bounded = false;
     PyroProjectStepper _project;
+    PyroFieldStepper _fields;
 #ifdef NATRON_HAVE_GPU
     SparseTileFieldGpu _device;
     PyroProjectStepperGpu _projectGpu;

@@ -37,6 +37,9 @@
 #include <vector>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Geo/Pyro/PyroCombustion.h"
+#include "Engine/Geo/Pyro/PyroControlField.h"
+#include "Engine/Geo/Pyro/PyroFields.h"
 #include "Engine/Geo/Pyro/PyroForces.h"
 #include "Engine/Geo/Pyro/PyroSource.h"
 #include "Engine/Geo/Pyro/PyroStep.h"
@@ -127,6 +130,56 @@
 #define kPyroSolverParamSingleVCycleForPressureProjection "singleVCycleForPressureProjection"
 #define kPyroSolverParamResetRule "resetRule"
 #define kPyroSolverParamFieldsToReset "fieldsToReset"
+#define kPyroSolverParamDissipation "dissipation"
+#define kPyroSolverParamDissipationRate "dissipationRate"
+#define kPyroSolverParamClampBelow "clampBelow"
+#define kPyroSolverParamClampThreshold "clampThreshold"
+#define kPyroSolverParamUseControlField "useControlField"
+#define kPyroSolverParamControlField "controlField"
+#define kPyroSolverParamControlRange "controlRange"
+#define kPyroSolverParamComputeControlRange "computeControlRange"
+#define kPyroSolverParamRemapControlField "remapControlField"
+#define kPyroSolverParamControlRamp "controlRamp"
+#define kPyroSolverParamEmitDensityFromFlame "emitDensityFromFlame"
+#define kPyroSolverParamDensityOperation "densityOperation"
+#define kPyroSolverParamDensityEmissionScale "densityEmissionScale"
+#define kPyroSolverParamDensityFlameRange "densityFlameRange"
+#define kPyroSolverParamComputeDensityFlameRange "computeDensityFlameRange"
+#define kPyroSolverParamRemapDensityFlameRange "remapDensityFlameRange"
+#define kPyroSolverParamDensityFlameRamp "densityFlameRamp"
+#define kPyroSolverParamTemperatureDiffusion "temperatureDiffusion"
+#define kPyroSolverParamCoolingRate "coolingRate"
+#define kPyroSolverParamEmitTemperatureFromFlame "emitTemperatureFromFlame"
+#define kPyroSolverParamTemperatureOperation "temperatureOperation"
+#define kPyroSolverParamTemperatureStrength "temperatureStrength"
+#define kPyroSolverParamTemperatureEmissionScale "temperatureEmissionScale"
+#define kPyroSolverParamTemperatureFlameRange "temperatureFlameRange"
+#define kPyroSolverParamComputeTemperatureFlameRange "computeTemperatureFlameRange"
+#define kPyroSolverParamRemapTemperatureFlameRange "remapTemperatureFlameRange"
+#define kPyroSolverParamTemperatureFlameRamp "temperatureFlameRamp"
+#define kPyroSolverParamCreateFlameField "createFlameField"
+#define kPyroSolverParamFlameLifespan "flameLifespan"
+#define kPyroSolverParamAddExpansion "addExpansion"
+#define kPyroSolverParamFlameExpansionRate "flameExpansionRate"
+#define kPyroSolverParamExpansionFlameRange "expansionFlameRange"
+#define kPyroSolverParamRemapExpansionFlameRange "remapExpansionFlameRange"
+#define kPyroSolverParamExpansionFlameRamp "expansionFlameRamp"
+#define kPyroSolverParamCreateCdAndAlphaFields "createCdAndAlphaFields"
+#define kPyroSolverParamDefaultColor "defaultColor"
+#define kPyroSolverParamDefaultAlpha "defaultAlpha"
+#define kPyroSolverParamColorDissipation "colorDissipation"
+#define kPyroSolverParamOnlyDissipateAlpha "onlyDissipateAlpha"
+#define kPyroSolverParamColorControlField "colorControlField"
+#define kPyroSolverParamColorControlRange "colorControlRange"
+#define kPyroSolverParamRemapColorControlField "remapColorControlField"
+#define kPyroSolverParamColorControlFieldRamp "colorControlFieldRamp"
+#define kPyroSolverParamBlur "blur"
+#define kPyroSolverParamBlurRadius "blurRadius"
+#define kPyroSolverParamSharpening "sharpening"
+#define kPyroSolverParamSharpenRadius "sharpenRadius"
+#define kPyroSolverParamSharpenThreshold "sharpenThreshold"
+#define kPyroSolverParamCalculateSpeedField "calculateSpeedField"
+#define kPyroSolverParamViscosity "viscosity"
 #define kPyroSolverParamFieldsToExport "fieldsToExport"
 #define kPyroSolverExportGroup "exportField"
 #define kPyroSolverExportEnabled "export"
@@ -179,11 +232,13 @@ public:
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_PYROSOLVER,
         .label = "PyroSolver",
-        .description = "Simulates smoke from source volumes. Each frame after Start Frame is solved from the frame "
+        .description = "Simulates smoke and fire from source volumes. Each frame after Start Frame is solved from the frame "
                        "before: the Source Volumes list merges VDB primitives of Volumes For Sourcing into the fields "
                        "(by default density and temperature take the larger of their value and the source's), the "
                        "simulated region grows and shrinks with the smoke (Bounds), buoyancy, gravity, wind and force "
-                       "volumes push the velocity, and the fields are carried by a velocity kept divergence-free. "
+                       "volumes push the velocity, density dissipates, temperature diffuses and cools, flame burns "
+                       "away and can emit density, heat and expansion, and the fields are carried by a velocity kept "
+                       "divergence-free. "
                        "Before Start Frame the output is empty; from it, one VDB primitive per field the Export Fields "
                        "list names, density, temperature and vel by default. Solved frames are kept, "
                        "in RAM and then on disk, so playing back or scrubbing does not solve them again; an edit to a "
@@ -228,6 +283,12 @@ public:
     /** @brief The Export Fields entries turned on at @p time, in list order, each field once. */
     std::vector<PyroExportField> readExportFields(double time) const WARN_UNUSED_RETURN;
 
+    /** @brief The Density, Temperature, Color and Speed pages at @p time. */
+    PyroFieldSettings readFieldSettings(double time) const WARN_UNUSED_RETURN;
+
+    /** @brief The Flame page at @p time. */
+    PyroCombustionSettings readCombustionSettings(double time) const WARN_UNUSED_RETURN;
+
     /** @brief The step settings at @p time, with the simulation type's restrictions applied. */
     PyroStepSettings readStepSettings(double time) const WARN_UNUSED_RETURN;
 
@@ -256,6 +317,14 @@ public:
 private:
     struct Resident;
     struct GpuChoice;
+
+    // A range, its Compute button, the toggle that turns the ramp on and the ramp, as one group.
+    struct RemapKnobs {
+        KnobDoubleWPtr range;
+        KnobButtonWPtr compute;
+        KnobBoolWPtr remap;
+        KnobParametricWPtr ramp;
+    };
 
     // Leaves @p resident at its last solved frame by dropping the stepper whose field holds part of
     // the next one; a walk taking the resident rebuilds a stepper from its output.
@@ -292,6 +361,28 @@ private:
                               const KnobPagePtr& wind,
                               const KnobPagePtr& external);
     void initializeAdvancedKnobs(const KnobPagePtr& page);
+    void initializeDensityKnobs(const KnobPagePtr& page);
+    void initializeTemperatureKnobs(const KnobPagePtr& page);
+    void initializeFlameKnobs(const KnobPagePtr& page);
+    void initializeColorKnobs(const KnobPagePtr& page);
+    void initializeSpeedAndViscosityKnobs(const KnobPagePtr& page);
+    // Adds the knobs of @p group that are named; a null name skips that knob.
+    void addRemapKnobs(const KnobPagePtr& page,
+                       RemapKnobs& group,
+                       const char* rangeName,
+                       const char* computeName,
+                       const char* remapName,
+                       const char* rampName,
+                       const std::string& what);
+    PyroRemapSettings readRemap(const RemapKnobs& group,
+                                double time) const WARN_UNUSED_RETURN;
+    void enableRemapKnobs(const RemapKnobs& group,
+                          bool enabled);
+    // Sets @p range to the range of the solved field @p fieldName held in memory; leaves it and
+    // posts a message when there is none or it is empty.
+    void computeFieldRange(const std::string& fieldName,
+                           const KnobDoubleWPtr& range,
+                           const std::string& buttonLabel);
     static RepeatedBlockSpec sourceSpec();
     static RepeatedBlockSpec exportSpec();
     void refreshEnabledKnobs();
@@ -386,6 +477,43 @@ private:
     KnobBoolWPtr _singleVCycleForPressureProjection;
     KnobChoiceWPtr _resetRule;
     KnobStringWPtr _fieldsToReset;
+    KnobBoolWPtr _dissipation;
+    KnobDoubleWPtr _dissipationRate;
+    KnobBoolWPtr _clampBelow;
+    KnobDoubleWPtr _clampThreshold;
+    KnobBoolWPtr _useControlField;
+    KnobStringWPtr _controlField;
+    RemapKnobs _control;
+    KnobBoolWPtr _emitDensityFromFlame;
+    KnobChoiceWPtr _densityOperation;
+    KnobDoubleWPtr _densityEmissionScale;
+    RemapKnobs _densityFlame;
+    KnobDoubleWPtr _temperatureDiffusion;
+    KnobDoubleWPtr _coolingRate;
+    KnobBoolWPtr _emitTemperatureFromFlame;
+    KnobChoiceWPtr _temperatureOperation;
+    KnobDoubleWPtr _temperatureStrength;
+    KnobDoubleWPtr _temperatureEmissionScale;
+    RemapKnobs _temperatureFlame;
+    KnobBoolWPtr _createFlameField;
+    KnobDoubleWPtr _flameLifespan;
+    KnobBoolWPtr _addExpansion;
+    KnobDoubleWPtr _flameExpansionRate;
+    RemapKnobs _expansionFlame;
+    KnobBoolWPtr _createCdAndAlphaFields;
+    KnobColorWPtr _defaultColor;
+    KnobDoubleWPtr _defaultAlpha;
+    KnobDoubleWPtr _colorDissipation;
+    KnobBoolWPtr _onlyDissipateAlpha;
+    KnobStringWPtr _colorControlField;
+    RemapKnobs _colorControl;
+    KnobBoolWPtr _blur;
+    KnobDoubleWPtr _blurRadius;
+    KnobDoubleWPtr _sharpening;
+    KnobDoubleWPtr _sharpenRadius;
+    KnobDoubleWPtr _sharpenThreshold;
+    KnobBoolWPtr _calculateSpeedField;
+    KnobDoubleWPtr _viscosity;
     NativeKnobRepeat _exports;
 
     LoopEndCooks _cooks { this };

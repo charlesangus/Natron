@@ -2,7 +2,7 @@
 
 Tolerance: none recorded.
 
-PyroSolver simulates smoke. Its fields (density, temperature and the velocity `vel`) live on a grid of 8x8x8-voxel tiles. Each frame after **Start Frame** is solved from the frame before it: the sources merge into the fields, the forces act on the velocity, the fields move with the velocity, and a pressure solve makes the velocity divergence-free. A frame is split into substeps that each run all of these.
+PyroSolver simulates smoke and fire. Its fields (density, temperature, flame and the velocity `vel`, with optional colour, alpha and speed) live on a grid of 8x8x8-voxel tiles. Each frame after **Start Frame** is solved from the frame before it: the sources merge into the fields, the forces act on the velocity, the fields move with the velocity, and a pressure solve makes the velocity divergence-free. A frame is split into substeps that each run all of these.
 
 Before Start Frame the output is empty. From it, the output holds one VDB primitive per field the **Export Fields** list names: `density`, `temperature` and `vel` by default. Scalar fields are fog volumes and the velocity is a staggered vector grid.
 
@@ -91,6 +91,36 @@ The Bounds controls other than the box are used by Sparse only.
 - **Absolute Forces** names vector volumes holding accelerations that act whatever the density.
 
 Both are read at the frame Limit Source Range sources. In the part of a Frame Range cycle that takes no sources, they are read at the last frame of Source Frame Range and keep acting.
+
+### Density
+
+- **Dissipation** fades density at **Dissipation Rate**, the share lost per second: 0.1 leaves 90% after one second. Off by default; 0.1.
+- **Clamp Below** sets density below **Clamp Threshold** to 0 after dissipation. Off by default; 0.001.
+- **Use Control Field** scales the dissipation voxel by voxel by **Control Field** mapped from **Control Range** to [0, 1], through **Control Ramp** when **Remap Control Field** is on. **Compute Control Range** sets the range to the smallest and largest value over the active tiles of the last solved frame in memory, and keeps it when there is none. Off by default; `density`, 0 to 1.
+- **Emit Density From Flame** turns flame into density: flame mapped from **Density Flame Range** (through **Density Flame Ramp** when **Remap Density Flame Range** is on), times **Density Emission Scale**, is combined by **Density Operation**, Maximum or Add (per second). **Compute Density Flame Range** sets the range from the solved flame. Off by default.
+
+### Temperature
+
+- **Temperature Diffusion** spreads heat to neighbouring voxels, in world units squared per second, with an implicit solve. 0 by default.
+- **Cooling Rate** is the share of temperature lost per second. 0 by default.
+- **Emit Temperature From Flame** turns flame into heat, mapped as for density through the Temperature Flame controls and **Temperature Emission Scale**. **Temperature Operation** Pull raises temperature toward the emission, closing 1 - 1/e of the gap per second at a **Temperature Strength** of 1; Add adds the emission per second. Off by default.
+
+### Flame
+
+- **Create Flame Field** adds a `flame` field that sources fill. Each voxel burns down by 1 every **Flame Lifespan** seconds. On by default; 0.5 seconds.
+- **Add Expansion** makes burning gas push outward: flame mapped from **Expansion Flame Range** (through **Expansion Flame Ramp** when **Remap Expansion Flame Range** is on), times **Flame Expansion Rate**, is written to a `divergence` field the pressure solve aims for. Expanding gas needs an open side to leave through; in a region with none, the pressure solve removes the mean and the node warns. Off by default; 1.
+
+### Color
+
+- **Create Cd And Alpha Fields** adds a colour field `Cd` and an `alpha` field that the smoke carries. **Default Color** and **Default Alpha** are their values outside the smoke. Off by default; white and 0.
+- **Color Dissipation** closes this share of the gap to the defaults per second, alpha only while **Only Dissipate Alpha** is on. With **Remap Color Control Field** on, it is scaled by **Color Control Field** mapped from **Color Control Range** through **Color Control Field Ramp**. 0 by default.
+- **Blur** spreads Cd over **Blur Radius** world units per second.
+- **Sharpening** raises the contrast of Cd by this much per second of its difference from Cd blurred over **Sharpen Radius**, wherever that difference exceeds **Sharpen Threshold**. 0 by default.
+
+### Speed And Viscosity
+
+- **Calculate Speed Field** adds a `speed` field holding the length of the velocity at each voxel centre after the pressure solve. Off by default.
+- **Viscosity** evens out the velocity of neighbouring voxels, in world units squared per second, with an implicit solve. 0 by default.
 
 ### Advanced
 

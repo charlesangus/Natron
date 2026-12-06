@@ -79,6 +79,7 @@ const Viewer3DAction kViewer3DActions[] = {
     { kShortcutIDMouseViewer3DAddToSelection, eMouseGestureClick },
     { kShortcutIDMouseViewer3DToggleSelection, eMouseGestureClick },
     { kShortcutIDMouseViewer3DMarquee, eMouseGestureDrag },
+    { kShortcutIDMouseViewer3DSetCloneSource, eMouseGestureClick },
 };
 
 class ShortcutSettingsTest
@@ -290,6 +291,15 @@ TEST(Viewer3DNavigationPresetTest, PresetsFollowTheirApplications)
     ASSERT_TRUE(getViewer3DNavigationPresetBindings(Settings::eViewer3DNavigationHoudini, QString::fromUtf8(kShortcutIDMouseViewer3DTumble), &b));
     expectBindings({ binding(kShortcutModifierSpace, Qt::LeftButton), binding(Qt::AltModifier, Qt::LeftButton) }, b);
     EXPECT_EQ(QString::fromUtf8("Space+LeftButton"), mouseBindingToString(b.front(), false));
+}
+
+TEST(Viewer3DNavigationPresetTest, CloneSourceIsShiftCtrlLeftInEveryPreset)
+{
+    for (int preset = Settings::eViewer3DNavigationNuke; preset < Settings::eViewer3DNavigationCustom; ++preset) {
+        std::vector<MouseBinding> b;
+        ASSERT_TRUE(getViewer3DNavigationPresetBindings(preset, QString::fromUtf8(kShortcutIDMouseViewer3DSetCloneSource), &b)) << "preset " << preset;
+        expectBindings({ binding(Qt::ShiftModifier | Qt::ControlModifier, Qt::LeftButton) }, b);
+    }
 }
 
 TEST(Viewer3DNavigationPresetTest, ResetGivesTheCurrentPresetsBinding)

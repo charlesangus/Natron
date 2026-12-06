@@ -20351,9 +20351,9 @@ SceneViewport::pressSetsCloneSource(const QPointF& pos,
                                     Qt::MouseButton button,
                                     Qt::KeyboardModifiers modifiers)
 {
-    // Ctrl+click chooses the clone source while a Clone or Reveal brush is selected: the paint node
-    // is offered the press before navigation, which binds Ctrl+drag by default.
-    if ((button != Qt::LeftButton) || (modifiers != Qt::ControlModifier) || _imp->spaceHeld) {
+    // The paint node is offered this press before navigation so a clone-source click is never taken
+    // as a tumble, whatever the preset binds.
+    if (!viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DSetCloneSource, mouseBindingModifiers(modifiers, _imp->spaceHeld), button)) {
         return false;
     }
     NodePtr cloneNode;

@@ -120,9 +120,9 @@ it. Each drag is one undo step and writes the Translate, Rotate and Scale knobs.
 A plain drag anywhere else, including over the image away from the handles,
 paints.
 
-To set where Clone (or Reveal) reads from in the 3D view, Ctrl+click the point to
-clone from while the brush is selected; Ctrl+drag keeps orbiting the view when
-any other tool is selected. A ring and cross mark that point. The next stroke
+To set where Clone (or Reveal) reads from in the 3D view, Shift+Ctrl+click the point
+to clone from while the brush is selected (the Set Clone Source binding in the
+shortcut editor, under Viewer 3D); Ctrl+drag keeps orbiting the view. A ring and cross mark that point. The next stroke
 then starts cloning from it, and later strokes keep the same offset from the
 brush, shown as the ring that follows the cursor. Reset Clone Offset in the
 Viewer toolbar clears the offset.

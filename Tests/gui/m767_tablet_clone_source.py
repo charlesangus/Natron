@@ -1,15 +1,15 @@
-"""A Ctrl+pen press in the Viewer's 3D view sets the clone source of USDTexturePaint and GeoTexturePaint.
+"""A Shift+Ctrl+pen press in the Viewer's 3D view sets the clone source of USDTexturePaint and GeoTexturePaint.
 
 Graphs: USDRead(texture-paint-quad.usda) into USDTexturePaint and into Viewer1, then GeoPrimitive (grid)
 into GeoUVFlatten into GeoTexturePaint with Viewer1 on GeoUVFlatten. Each paint node in turn has the only
 open settings panel, which makes it the node the view paints into. Viewer 3D Navigation preset 0
-(Ctrl+left tumbles).
+(Ctrl+left tumbles, Shift+Ctrl+left sets the clone source).
 
-For each node: with the viewer toolbar's Clone Tool, a Ctrl+pen press, drag and release is sent to the
+For each node: with the viewer toolbar's Clone Tool, a Shift+Ctrl+pen press, drag and release is sent to the
 SceneViewport as QTabletEvents. The view accepts the press, the view's natronScenePaintCloneSource
 property puts the source at the pressed point and the camera does not move. With the Solid Paint Brush
-Tool the same Ctrl+pen drag is not taken by the view and tumbles; back on the Clone Tool the source is
-still the first one. Last, a Ctrl+left mouse click with the Clone Tool still moves the source.
+Tool the Ctrl+pen drag is not taken by the view and tumbles; back on the Clone Tool the source is
+still the first one. Last, a Shift+Ctrl+left mouse click with the Clone Tool still moves the source.
 
 Events sent with sendEvent() skip the mouse events Qt synthesizes from a tablet event nobody accepted,
 so this script sends them itself for every pen event the view leaves unaccepted, as the window system
@@ -46,6 +46,8 @@ try:
     from PySide6.QtCore import QEvent, QMetaObject, QPoint, QPointF, Qt
     from PySide6.QtGui import QMouseEvent, QPointingDevice, QTabletEvent
     from PySide6.QtWidgets import QApplication, QLabel, QLineEdit
+
+    CLONE_SOURCE_MODIFIERS = Qt.ShiftModifier | Qt.ControlModifier
 
     import guitest
     from guitest import (FIXTURES, check, close_all_panels, plugin_problem, report, require, run, section, shot,
@@ -226,14 +228,14 @@ try:
         clicked = centre + QPoint(*MOUSE_AT)
         drag = QPoint(*DRAG)
 
-        section(name + ": Ctrl+pen with the Clone Tool")
+        section(name + ": Shift+Ctrl+pen with the Clone Tool")
         pick_tool(CLONE_TOOL)
         yield ("sleep", SETTLE_MS)
         report("NOTE clone source before any press: %r" % (clone_source(),))
         check(clone_source() is None, "no clone source is drawn before any press")
         camera = free_camera()
-        accepted = pen_drag(v, source, drag, Qt.ControlModifier)
-        check(accepted, "the view accepts the Ctrl+pen press")
+        accepted = pen_drag(v, source, drag, CLONE_SOURCE_MODIFIERS)
+        check(accepted, "the view accepts the Shift+Ctrl+pen press")
         ok = yield ("until", lambda: source_at(source), POLL_TIMEOUT_S)
         report("NOTE pressed at %r, clone source %r" % ((source.x(), source.y()), clone_source()))
         check(ok, "the clone source is drawn at the pressed point")
@@ -257,12 +259,12 @@ try:
         report("NOTE clone source back on the Clone Tool %r" % (clone_source(),))
         check(source_at(source), "the clone source is still the pen's first press")
 
-        section(name + ": Ctrl+left click with the Clone Tool")
+        section(name + ": Shift+Ctrl+left click with the Clone Tool")
         camera = free_camera()
-        mouse_click(v, clicked, Qt.ControlModifier)
+        mouse_click(v, clicked, CLONE_SOURCE_MODIFIERS)
         ok = yield ("until", lambda: source_at(clicked), POLL_TIMEOUT_S)
         report("NOTE clicked at %r, clone source %r" % ((clicked.x(), clicked.y()), clone_source()))
-        check(ok, "a Ctrl+left click still moves the clone source")
+        check(ok, "a Shift+Ctrl+left click still moves the clone source")
         check(free_camera() == camera, "the click did not move the camera")
 
     def steps():

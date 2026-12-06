@@ -1,5 +1,9 @@
 ## Pending
 
+### 2026-12-06T20:55:00Z — change-request
+- refs: F24
+- Flaky test from main, seen gating F24 - Deep Rendering (run 47686442809, release, a17671f468; passed in the previous gate on the same code): `WarpChainAbortLatencyTest.RotoReturnsPromptlyAfterAnAbort` failed at `Tests/Native/WarpChainAbortLatency_Test.cpp:641` with "Roto never reached RotoFeatherRows" (`probe->units == 0`). The abort landed before Roto's feather loop (`Engine/RotoFeatherRaster.cpp:288`, `AbortPollHook::reached`) was entered, so the own-loop probe saw no unit; M818 - Warp Chain Abort Test Flake did not cover this case. Fix in the test: when the probe saw no unit, treat the attempt like a render that finished first (retry with a later abort, or abort from the hook at the first unit as the in-loop tests do) rather than failing. Small E14 follow-up.
+
 
 ### 2026-12-06T17:30:00Z — change-request
 - refs: M722, M748

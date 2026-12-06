@@ -21,7 +21,7 @@ Pausing at a playback loop wrap leaves the view a frame behind (PM, 2026-11-26, 
 
 ## Phase 642.1: Re-render after the pause's abort
 
-- [ ] M642.P1.T1 — Re-render the timeline's frame after a pause aborts it
+- [x] M642.P1.T1 — Re-render the timeline's frame after a pause aborts it
   - files: `Gui/ViewerTab10.cpp` (`startPause` :296-:320, `abortRenderingAutoRestart` ~:502), `Engine/OutputSchedulerThread.cpp` (`ViewerCurrentFrameRequestScheduler` ~:3667), `Gui/TimeLineGui.cpp` (`seek` :969-981); a playback test in `Tests/` (find the one around `getNextFrameToPlay`, or add one) and a GUI script in `Tests/gui/`
   - approach: after the pause's abort, compare the frame each viewer last displayed with the timeline's current frame and request a render of the current frame when they differ. Leave `seek`'s early return, but make it check the displayed frame rather than only the timeline time, so a manual seek to the same frame also recovers. A GUI script plays a short loop with a 3D view, pauses just after a wrap (hook the frame-changed signal), and checks the displayed frame number.
   - verify: the GUI script passes 10 of 10 under Xvfb and fails on main; `ctest -R "Playback|OutputScheduler"` green

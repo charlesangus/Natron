@@ -35,6 +35,8 @@
 
 #include <CDT.h>
 
+#include "Engine/AbortPollHook.h"
+
 NATRON_NAMESPACE_ENTER
 
 namespace {
@@ -354,19 +356,24 @@ SplineWarpMesh::evaluate(double x,
     return splineWarpPoint(x, y);
 }
 
-void
+bool
 SplineWarpMesh::rasterize(int i0,
                           int j0,
                           int nx,
                           int ny,
                           double step,
                           double* sourceX,
-                          double* sourceY) const
+                          double* sourceY,
+                          const SplineWarpAbortProbe& aborted) const
 {
     if ((nx <= 0) || (ny <= 0) || !(step > 0.)) {
-        return;
+        return true;
     }
     for (int j = 0; j < ny; ++j) {
+        AbortPollHook::reached("SplineWarpMeshRows");
+        if (aborted && aborted()) {
+            return false;
+        }
         for (int i = 0; i < nx; ++i) {
             const std::size_t idx = (std::size_t)j * nx + i;
             const Point s = _useFallback ? _fallback.evaluate((i0 + i) * step, (j0 + j) * step) : splineWarpPoint((i0 + i) * step, (j0 + j) * step);
@@ -375,10 +382,14 @@ SplineWarpMesh::rasterize(int i0,
         }
     }
     if (_useFallback) {
-        return;
+        return true;
     }
 
     for (std::size_t t = 0; t < _triangles.size(); ++t) {
+        AbortPollHook::reached("SplineWarpMeshTriangles");
+        if (aborted && aborted()) {
+            return false;
+        }
         const Point& a = _destinations[_triangles[t].v[0]];
         const Point& b = _destinations[_triangles[t].v[1]];
         const Point& c = _destinations[_triangles[t].v[2]];
@@ -434,6 +445,8 @@ SplineWarpMesh::rasterize(int i0,
             }
         }
     }
+
+    return true;
 } // SplineWarpMesh::rasterize
 
 SplineWarpMeshConstPtr

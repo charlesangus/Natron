@@ -5447,6 +5447,7 @@ Node::setEffect(const EffectInstancePtr& effect)
     ////Only called by the main-thread
     assert( QThread::currentThread() == qApp->thread() );
     _imp->effect = effect;
+    _imp->effect->adoptKnobLifetimes();
     _imp->hostedEffect.store(effect.get(), std::memory_order_release);
     _imp->effect->initializeData();
 }

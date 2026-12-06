@@ -18,6 +18,8 @@ Checks:
   - Tab and GeoSubdivide from those 9 points creates it between the GeoPrimitive and the Viewer,
     with Group holding the 4 faces' pattern: points promote to the primitives they entirely cover;
   - one Undo removes the GeoSubdivide and puts the Viewer back on the GeoPrimitive.
+  - with the 9 points still picked, GeoTransform chosen from the nodes menu (the toolbar's and the
+    node graph's) gets them in its Group, with Group Type set to Points, and one Undo removes it.
 
 Shots: m361-tab-menu.png (the menu over the view), m361-tab-transform.png,
 m361-tab-transform-undone.png, m361-tab-subdivide.png and m361-tab-subdivide-undone.png.
@@ -40,7 +42,8 @@ DEFAULT_NAVIGATION_PRESET = 0
 MODES = ("objects", "points", "edges", "primitives")
 TRANSFORM_ID = "GeoTransform"
 SUBDIVIDE_ID = "GeoSubdivide"
-# The index of the Edges option of GeoTransform's Group Type.
+# The indices of the Points and Edges options of GeoTransform's Group Type.
+TRANSFORM_POINTS = 0
 TRANSFORM_EDGES = 2
 
 try:
@@ -219,6 +222,28 @@ try:
             return None
         return next(n for n in app.getChildren() if n.getScriptName() not in names)
 
+    def nodes_menu_action(plugin_id):
+        seen = set()
+
+        def walk(menu):
+            if menu is None or id(menu) in seen:
+                return None
+            seen.add(id(menu))
+            for a in menu.actions():
+                found_id = a.property("natronPluginID")
+                if found_id and str(found_id).endswith(plugin_id):
+                    return a
+                found = walk(menu_of(a))
+                if found is not None:
+                    return found
+            return None
+
+        for w in widgets_of("Menu") + widgets_of("QMenu"):
+            found = walk(w)
+            if found is not None:
+                return found
+        return None
+
     def check_inserted(node, label):
         check(input_name(node) == grid.getScriptName(),
               "the %s reads the GeoPrimitive (got %r)" % (label, input_name(node)))
@@ -301,6 +326,28 @@ try:
         yield from undo_insertion(subdivide.getScriptName(), "GeoSubdivide")
         yield settle()
         shot("m361-tab-subdivide-undone.png")
+
+        points = pattern()
+        ok = yield ("until", lambda: count() == 9 and prop("natronGeoPickMode") == "points", PICK_TIMEOUT_S)
+        require(ok, "the 9 points are still picked (%d)" % count())
+        action = nodes_menu_action(TRANSFORM_ID)
+        require(action is not None, "the nodes menu has a GeoTransform entry")
+        names = script_names()
+        action.trigger()
+        ok = yield ("until", lambda: len(script_names() - names) > 0, POLL_TIMEOUT_S)
+        require(ok, "the nodes menu's GeoTransform entry creates a node")
+        made = next(n for n in app.getChildren() if n.getScriptName() not in names)
+        made_name = made.getScriptName()
+        group = made.getParam("group").getValue()
+        check(group == points, "a GeoTransform made from the nodes menu has the picked points in Group (%r, selection %r)" % (group, points))
+        group_type = made.getParam("groupType").getValue()
+        check(group_type == TRANSFORM_POINTS, "and its Group Type is Points (option %d)" % (group_type,))
+        action = edit_menu_action("undo")
+        require(action is not None and action.isEnabled(), "an enabled Undo action is in the Edit menu")
+        action.trigger()
+        QApplication.processEvents()
+        ok = yield ("until", lambda: made_name not in script_names(), POLL_TIMEOUT_S)
+        check(ok, "one Undo removes the GeoTransform made from the nodes menu")
 
         navigation.setValue(original_navigation)
 

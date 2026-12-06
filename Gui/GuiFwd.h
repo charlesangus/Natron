@@ -140,6 +140,8 @@ class Edge;
 class FileDialogPreviewProvider;
 class FloatingWidget;
 class GeneralProgressDialog;
+class GeoGroupList;
+class GeoGroupMenu;
 class GroupBoxLabel;
 class GroupKnobDialog;
 class Gui;

@@ -53,6 +53,7 @@
 // Before Qt's OpenGL headers.
 #include "Gui/SceneDrawStateQueue.h"
 #include "Gui/SceneGizmo.h"
+#include "Gui/SceneTransformTarget.h"
 #include "Gui/SceneViewport.h"
 #include "Gui/SelectionEngine.h"
 #include "Tests/TestWatchdog.h"
@@ -1360,6 +1361,7 @@ TEST_F(SceneViewportStorm, AutoLightsALightlessShadedSceneAndSceneLightsDoesNot)
         return;
     }
     EXPECT_EQ(SceneViewportRenderer::eLightingModeAuto, _renderer.getLightingMode()) << "a new view lights with Auto";
+    EXPECT_TRUE(_renderer.getShowProxy() && _renderer.getShowRender() && _renderer.getShowGuidePurpose()) << "a new view draws every purpose";
     _renderer.setDrawMode(SceneViewportRenderer::eDrawModeShaded);
 
     const Rgb byDefault = pixel(render(), 128, 128);
@@ -1582,6 +1584,8 @@ TEST_F(SceneViewportStorm, DrawsTransformHandlesOverTheScene)
     handles.primPath = "/World/Box";
     handles.opName = "xformOp:transform:Gizmo";
     _renderer.setTransformHandles(handles);
+    EXPECT_FALSE(_renderer.hasTransformHandles()) << "the select tool draws no node's handles";
+    _renderer.setTransformTool(SceneTransform::eToolNodeHandle);
     ASSERT_TRUE(_renderer.hasTransformHandles());
 
     QImage image = render();

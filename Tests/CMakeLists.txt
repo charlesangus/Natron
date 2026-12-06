@@ -54,6 +54,7 @@ set(Tests_SOURCES
     GroupDirectRender_Test.cpp
     DataKindProjectLoad_Test.cpp
     DeepBlur_Test.cpp
+    DeepChainRender_Test.cpp
     DeepChannelNodes_Test.cpp
     DeepChannelMerge_Test.cpp
     DeepColorNodes_Test.cpp
@@ -110,6 +111,7 @@ set(Tests_SOURCES
     GeoFuse_Test.cpp
     GeoGroup_Test.cpp
     GeoGroupOps_Test.cpp
+    GeoGroupSummary_Test.cpp
     GeoImportOBJ_Test.cpp
     GeoIndexMap_Test.cpp
     GeoKernelRunner_Test.cpp
@@ -276,6 +278,7 @@ set(Tests_SOURCES
     QueuedInputEdit_Test.cpp
     ViewerDisplayTransform_Test.cpp
     ViewerKnobs_Test.cpp
+    ViewerMarkerCategories_Test.cpp
     ViewerScheduler_Test.cpp
     ViewerStaleState_Test.cpp
     ProjectOCIODefaults_Test.cpp
@@ -485,7 +488,9 @@ set(GuiTests_SOURCES
     EdgeGeometry_Test.cpp
     EdgeNearbyGrab_Test.cpp
     ExportPreviewModel_Test.cpp
+    GeoDisplayMarkers_Test.cpp
     GeoSpreadsheetModel_Test.cpp
+    GeoTransformHandles_Test.cpp
     GlobalModeTargeting_Test.cpp
     GpuOverlayMapping_Test.cpp
     GuiGLRequirements_Test.cpp
@@ -516,6 +521,7 @@ set(GuiTests_SOURCES
     SceneGizmo_Test.cpp
     SceneGraphModel_Test.cpp
     SceneGuides_Test.cpp
+    SceneHover_Test.cpp
     ScenePresentPacer_Test.cpp
     SceneSelectionActions_Test.cpp
     SceneSelectionTasks_Test.cpp
@@ -542,7 +548,7 @@ set(GuiTests_SOURCES
 find_package(Qt6 6.8 CONFIG REQUIRED COMPONENTS Test)
 add_executable(GuiTests ${GuiTests_SOURCES})
 # Build their scenes with OpenUSD, whose headers need the full Python API.
-set_source_files_properties(ExportPreviewModel_Test.cpp SceneDrawBoxes_Test.cpp SceneDrawFilter_Test.cpp SceneGizmo_Test.cpp SceneGraphModel_Test.cpp SceneGuides_Test.cpp SceneSelectionTasks_Test.cpp SceneViewport_Test.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
+set_source_files_properties(ExportPreviewModel_Test.cpp GeoDisplayMarkers_Test.cpp SceneDrawBoxes_Test.cpp SceneDrawFilter_Test.cpp SceneGizmo_Test.cpp SceneGraphModel_Test.cpp SceneGuides_Test.cpp SceneSelectionTasks_Test.cpp SceneViewport_Test.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
 target_link_libraries(GuiTests
     PRIVATE
         NatronGui

@@ -2881,6 +2881,38 @@ struct GeoDisplay::Implementation {
         guideOverlay->RemovePrims(entries);
         guideOverlayHasPrims = false;
     }
+
+    // Takes the isosurfaces off the paths @p index is about to serve prims on, such as a level set
+    // turned into fog, before it serves them; authorSurface never puts one where a prim is served.
+    void removeSurfacesUnder(const GeoSceneIndex& index,
+                             const HdSceneIndexObserver::AddedPrimEntries& added)
+    {
+        std::set<SdfPath> served;
+        for (const HdSceneIndexObserver::AddedPrimEntry& entry : added) {
+            if (!entry.primType.IsEmpty()) {
+                served.insert(entry.primPath);
+            }
+        }
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!guideOverlay) {
+            return;
+        }
+        HdSceneIndexObserver::RemovedPrimEntries entries;
+        for (auto it = authoredSurfaces.begin(); it != authoredSurfaces.end();) {
+            const SdfPath overlayPath = index.indexPath(it->first);
+            if (!served.count(overlayPath)) {
+                ++it;
+                continue;
+            }
+            if (surfaceSources.erase(overlayPath)) {
+                entries.push_back(HdSceneIndexObserver::RemovedPrimEntry(overlayPath));
+            }
+            it = authoredSurfaces.erase(it);
+        }
+        if (!entries.empty()) {
+            guideOverlay->RemovePrims(entries);
+        }
+    }
 };
 
 GeoDisplay::GeoDisplay()
@@ -3120,7 +3152,9 @@ GeoDisplay::editStage(SceneStage& stage,
         const GeoDetailConstPtr detail = _imp->stagedGeometry->readDetail();
         const std::shared_ptr<const GeoUsdConvert> served = index->convert();
         if (!served || (served->detail() != detail)) {
-            index->update(std::make_shared<GeoUsdConvert>(detail, GeoUsdConvertOptions()));
+            index->update(std::make_shared<GeoUsdConvert>(detail, GeoUsdConvertOptions()), [&](const HdSceneIndexObserver::AddedPrimEntries& added) {
+                _imp->removeSurfacesUnder(*index, added);
+            });
             edited = true;
             // Showing the geometry at all is not an edit of it in place.
             if (served) {

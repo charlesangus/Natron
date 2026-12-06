@@ -30,6 +30,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <mutex>
 
@@ -44,6 +45,7 @@
 #include <pxr/imaging/hd/dataSource.h>
 #include <pxr/imaging/hd/retainedSceneIndex.h>
 #include <pxr/imaging/hd/sceneIndex.h>
+#include <pxr/imaging/hd/sceneIndexObserver.h>
 #include <pxr/usd/sdf/path.h>
 #ifdef NATRON_GEOSCENEINDEX_RESTORE_EMIT
 #undef NATRON_GEOSCENEINDEX_RESTORE_EMIT
@@ -195,8 +197,15 @@ public:
      * protoIndices or levels of detail, and instancerTopology for a new prototype list, stand-ins
      * included; its prototypes and stand-ins, when built from the same details, send nothing, and a
      * stand-in of a changed prototype is dirtied whole. An identical detail sends nothing.
+     *
+     * @p beforeAdding, when given, is called with the prims about to be added (new or retyped),
+     * before this index serves them or sends any notice. A scene merged with this one takes its own
+     * prims off those paths there: a merge folds prims of different inputs at one path into a single
+     * prim, so adding a volume where the overlay still holds a mesh retypes the mesh in place, and
+     * removing the mesh afterwards removes and re-adds the volume.
      **/
-    void update(std::shared_ptr<GeoUsdConvert> next);
+    void update(std::shared_ptr<GeoUsdConvert> next,
+                const std::function<void(const PXR_NS::HdSceneIndexObserver::AddedPrimEntries&)>& beforeAdding = {});
 
     /**
      * @brief How many prims update() has removed and added since this scene index was made,

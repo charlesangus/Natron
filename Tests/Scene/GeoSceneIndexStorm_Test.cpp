@@ -577,3 +577,66 @@ TEST(GeoSceneIndexStorm, AMeshAtAPackedLevelSetDrawsAtEachInstanceCentre)
     }
     geometry->overlay()->RemovePrims({ HdSceneIndexObserver::RemovedPrimEntry(geometry->indexPath(volume)) });
 }
+
+TEST(GeoSceneIndexStorm, ALevelSetTurnedFogDrawsAtItsCentre)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    std::vector<GeoVDBGridBaseConstPtr> grids;
+    std::string error;
+    ASSERT_TRUE(geoReadVDBFile(NATRON_TESTS_FIXTURES_DIR "/m417-fog-sphere.vdb", "*", &grids, &error)) << error;
+    ASSERT_EQ(grids.size(), 1u);
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    GeoUsdConvertOptions options;
+    options.volumeDirectory = dir.path().toStdString();
+    const std::shared_ptr<GeoUsdConvert> levelSet = std::make_shared<GeoUsdConvert>(GeoSceneIndexFixtures::makeVolume({ { GeoSceneIndexFixtures::levelSetSphere(0.5f), "surface" } }), options);
+    const std::shared_ptr<GeoUsdConvert> fog = std::make_shared<GeoUsdConvert>(GeoSceneIndexFixtures::makeVolume({ { grids.front(), "density" } }), options);
+    SdfPath volume;
+    for (std::size_t partition = 0; partition < levelSet->partitionCount(); ++partition) {
+        if (levelSet->partitionKind(partition) == eGeoUsdPrimVolume) {
+            volume = levelSet->partitionPath(partition);
+        }
+    }
+    ASSERT_FALSE(volume.IsEmpty());
+
+    const GeoSceneIndexRefPtr geometry = GeoSceneIndex::New();
+    StormView view(geometry);
+    ASSERT_TRUE(view.error().empty()) << view.error();
+    const GfVec4f empty = view.centreColour();
+    ASSERT_TRUE(view.error().empty()) << view.error();
+    geometry->update(levelSet);
+    const SdfPath path = geometry->indexPath(volume);
+    // The viewer draws a level set as the mesh it meshes the grid into, at the volume's path.
+    geometry->overlay()->AddPrims({ HdRetainedSceneIndex::AddedPrimEntry { path, HdPrimTypeTokens->mesh, cubeMeshSource(0.4f, volume) } });
+    const GfVec4f surface = view.centreColour();
+    ASSERT_TRUE(view.error().empty()) << view.error();
+    float surfaceDifference = 0.f;
+    for (int c = 0; c < 4; ++c) {
+        surfaceDifference = std::max(surfaceDifference, std::abs(surface[c] - empty[c]));
+    }
+    ASSERT_GT(surfaceDifference, 0.01f) << "empty " << empty << ", with the level set's mesh " << surface;
+
+    // Turned into fog at the same path, the volume is served once the mesh has left, as the viewer
+    // takes it off.
+    bool meshLeft = false;
+    geometry->update(fog, [&](const HdSceneIndexObserver::AddedPrimEntries& added) {
+        for (const HdSceneIndexObserver::AddedPrimEntry& entry : added) {
+            if (entry.primPath == path) {
+                geometry->overlay()->RemovePrims({ HdSceneIndexObserver::RemovedPrimEntry(path) });
+                meshLeft = true;
+            }
+        }
+    });
+    ASSERT_TRUE(meshLeft);
+    ASSERT_EQ(geometry->GetPrim(path).primType, HdPrimTypeTokens->volume);
+    const GfVec4f drawn = view.centreColour();
+    ASSERT_TRUE(view.error().empty()) << view.error();
+    float difference = 0.f;
+    for (int c = 0; c < 4; ++c) {
+        difference = std::max(difference, std::abs(drawn[c] - empty[c]));
+    }
+    EXPECT_GT(difference, 0.01f) << "empty " << empty << ", with the fog volume " << drawn;
+    EXPECT_NE(drawn, surface) << "the level set's mesh is still drawn";
+}

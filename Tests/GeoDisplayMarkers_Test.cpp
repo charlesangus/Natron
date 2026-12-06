@@ -112,9 +112,9 @@ makeLevelSet()
 }
 
 // A fog cube of 4 voxels a side, 0.25 apart, centred near (2.875, -0.125, -0.125), as the volume
-// of /geo/fog.
+// of @p path.
 GeoDetailConstPtr
-makeFog()
+makeFog(const std::string& path = "/geo/fog")
 {
     geoInitializeOpenVDB();
     openvdb::FloatGrid::Ptr grid = openvdb::FloatGrid::create(0.f);
@@ -127,7 +127,7 @@ makeFog()
     GeoAttributeDesc pathDesc;
     pathDesc.name = "path";
     pathDesc.storage = eGeoStorageString;
-    b.addAttribute(eGeoAttribClassPrimitive, pathDesc).setString(0, "/geo/fog");
+    b.addAttribute(eGeoAttribClassPrimitive, pathDesc).setString(0, path);
 
     return std::make_shared<const GeoDetail>(b.finish());
 }
@@ -378,6 +378,49 @@ public:
     }
 
     int notices = 0;
+};
+
+// Every notice a scene index sends about one path, in order: "removed", or "added <type>".
+class PathNotices
+    : public PXR_NS::HdSceneIndexObserver {
+public:
+    explicit PathNotices(const PXR_NS::SdfPath& path)
+        : path(path)
+    {
+    }
+
+    void PrimsAdded(const PXR_NS::HdSceneIndexBase& /*sender*/,
+                    const AddedPrimEntries& entries) override
+    {
+        for (const AddedPrimEntry& entry : entries) {
+            if (entry.primPath == path) {
+                notices.push_back("added " + entry.primType.GetString());
+            }
+        }
+    }
+
+    void PrimsRemoved(const PXR_NS::HdSceneIndexBase& /*sender*/,
+                      const RemovedPrimEntries& entries) override
+    {
+        for (const RemovedPrimEntry& entry : entries) {
+            if (path.HasPrefix(entry.primPath)) {
+                notices.push_back("removed");
+            }
+        }
+    }
+
+    void PrimsDirtied(const PXR_NS::HdSceneIndexBase& /*sender*/,
+                      const DirtiedPrimEntries& /*entries*/) override
+    {
+    }
+
+    void PrimsRenamed(const PXR_NS::HdSceneIndexBase& /*sender*/,
+                      const RenamedPrimEntries& /*entries*/) override
+    {
+    }
+
+    const PXR_NS::SdfPath path;
+    std::vector<std::string> notices;
 };
 
 GeoComponentSelection
@@ -710,6 +753,44 @@ TEST_F(GeoDisplayMarkersTest, LevelSetIsosurfaceIsAnOverlayMeshPickedAsTheVolume
     ASSERT_TRUE(bool(index->overlay()->GetPrim(path).dataSource));
     _display.setGeometrySceneIndex(nullptr);
     EXPECT_FALSE(index->overlay()->GetPrim(path).dataSource);
+}
+
+TEST_F(GeoDisplayMarkersTest, LevelSetTurnedFogLeavesTheOverlayBeforeTheVolumeIsServed)
+{
+    const GeoSceneIndexRefPtr index = GeoSceneIndex::New();
+    _display.setGeometrySceneIndex(get_pointer(index));
+    serve(makeLevelSet());
+    ASSERT_TRUE(syncUntilSurfacesLand());
+    const std::shared_ptr<const GeoUsdConvert> levelSet = _display.componentConvert();
+    ASSERT_TRUE(levelSet != nullptr);
+    PXR_NS::SdfPath volume;
+    for (std::size_t partition = 0; partition < levelSet->partitionCount(); ++partition) {
+        if (levelSet->partitionKind(partition) == eGeoUsdPrimVolume) {
+            volume = levelSet->partitionPath(partition);
+        }
+    }
+    ASSERT_FALSE(volume.IsEmpty());
+    const PXR_NS::SdfPath path = index->indexPath(volume);
+    ASSERT_EQ(index->overlay()->GetPrim(path).primType, PXR_NS::HdPrimTypeTokens->mesh);
+
+    // Storm draws the volume only when the merge sees one clean add; a mesh retyped to a volume in
+    // the merge and then removed and re-added leaves the volume undrawn.
+    const PXR_NS::HdMergingSceneIndexRefPtr merged = PXR_NS::HdMergingSceneIndex::New();
+    merged->AddInputScene(index, PXR_NS::SdfPath::AbsoluteRootPath());
+    merged->AddInputScene(index->overlay(), PXR_NS::SdfPath::AbsoluteRootPath());
+    PathNotices notices(path);
+    merged->AddObserver(PXR_NS::HdSceneIndexObserverPtr(&notices));
+    serve(makeFog("/geo/vol"));
+    sync();
+    merged->RemoveObserver(PXR_NS::HdSceneIndexObserverPtr(&notices));
+
+    const std::vector<std::string> expected { "removed", "added volume" };
+    EXPECT_EQ(notices.notices, expected);
+    EXPECT_FALSE(bool(index->overlay()->GetPrim(path).dataSource));
+    EXPECT_EQ(index->GetPrim(path).primType, PXR_NS::HdPrimTypeTokens->volume);
+    EXPECT_EQ(merged->GetPrim(path).primType, PXR_NS::HdPrimTypeTokens->volume);
+    EXPECT_FALSE(bool(PXR_NS::HdMeshSchema::GetFromParent(merged->GetPrim(path).dataSource).GetTopology().GetFaceVertexCounts()));
+    EXPECT_EQ(_display.getSdfSurfaceCount(), 0);
 }
 
 TEST_F(GeoDisplayMarkersTest, PackedLevelSetIsOneMeshDrawnPerInstance)

@@ -23,6 +23,8 @@ SETTLE_MS = 800
 CLICK_INTERVAL_S = 0.5
 STARTUP_TIMEOUT_S = 60.0
 CORNER_INSET = 6
+PATCH_RADIUS = 4
+FOG_DIFFERENCE = 25
 SPHERE = 3
 CONVERT_TO_VDB = 1
 SDF_TO_FOG = 2
@@ -30,7 +32,7 @@ SDF_TO_FOG = 2
 try:
     import NatronEngine
     from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
-    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtGui import QGuiApplication, QMouseEvent
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
 
@@ -122,6 +124,26 @@ try:
         return (scene_drawn() and prop("natronGeoLayerStaged") is False and (prop("natronGeoSdfMeshes") or 0) == 0
                 and (prop("natronGeoSdfPending") or 0) == 0)
 
+    def up_to_date():
+        v = view()
+        if v is not None:
+            v.update()
+        return scene_drawn() and not v.property("natronSceneOutOfDate")
+
+    def grab(widget):
+        QApplication.processEvents()
+        top_left = widget.mapToGlobal(widget.rect().topLeft())
+        image = QGuiApplication.primaryScreen().grabWindow(0).toImage()
+        return image.copy(top_left.x(), top_left.y(), widget.width(), widget.height())
+
+    def median(image, cx, cy):
+        samples = []
+        for y in range(cy - PATCH_RADIUS, cy + PATCH_RADIUS + 1):
+            for x in range(cx - PATCH_RADIUS, cx + PATCH_RADIUS + 1):
+                c = image.pixelColor(x, y)
+                samples.append((c.red(), c.green(), c.blue()))
+        return tuple(sorted(s[i] for s in samples)[len(samples) // 2] for i in range(3))
+
     def settle():
         v = view()
         if v is not None:
@@ -150,6 +172,16 @@ try:
         ok = yield ("until", clicks_until(lambda w: w.rect().center(), volume_picked), POLL_TIMEOUT_S)
         report("NOTE selection %r, volume guides %r" % (selection(), volume_guides()))
         check(ok, "a click at the centre selects the served volume's path, which draws its volume guide")
+        ok = yield ("until", up_to_date, POLL_TIMEOUT_S)
+        check(ok, "the viewer catches up with the fog volume (stale work %r)" % prop("natronSceneStaleWork"))
+        yield settle()
+        image = grab(view())
+        background = median(image, CORNER_INSET + PATCH_RADIUS, image.height() - CORNER_INSET - PATCH_RADIUS)
+        centre = median(image, image.width() // 2, image.height() // 2)
+        difference = max(abs(a - b) for a, b in zip(centre, background))
+        report("NOTE fog centre %r, background %r" % (centre, background))
+        check(difference > FOG_DIFFERENCE,
+              "the fog volume draws over the centre: it differs from the background by %d levels" % difference)
         shot("m802_served_volume.png")
 
         section("a click on the background clears it")

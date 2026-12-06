@@ -28,6 +28,7 @@ CLICK_INTERVAL_S = 0.5
 STARTUP_TIMEOUT_S = 60.0
 PATCH_RADIUS = 4
 CENTRE_DIFFERENCE = 40
+FOG_DIFFERENCE = 25
 SPHERE = 3
 CONVERT_TO_VDB = 1
 SDF_TO_FOG = 2
@@ -139,6 +140,11 @@ try:
         poke()
         return scene_drawn() and (prop("natronGeoSdfMeshes") or 0) == 0 and (prop("natronGeoSdfPending") or 0) == 0
 
+    def up_to_date():
+        poke()
+        v = view()
+        return scene_drawn() and not v.property("natronSceneOutOfDate")
+
     def settle():
         poke()
         return ("sleep", SETTLE_MS)
@@ -211,7 +217,16 @@ try:
         ok = yield ("until", picks_centre(True), POLL_TIMEOUT_S)
         report("NOTE selection %r, volume guides %r" % (selection(), volume_guides()))
         check(ok, "the fog volume is drawn as a volume, not a mesh: selected, it draws its volume guide")
-        save(view(), "sdf_viewer_fog")
+        ok = yield ("until", up_to_date, POLL_TIMEOUT_S)
+        check(ok, "the viewer catches up with the fog volume (stale work %r)" % prop("natronSceneStaleWork"))
+        yield settle()
+        image = save(view(), "sdf_viewer_fog")
+        background = median(image, 8 + PATCH_RADIUS, image.height() - 8 - PATCH_RADIUS)
+        centre = median(image, image.width() // 2, image.height() // 2)
+        difference = max(abs(a - b) for a, b in zip(centre, background))
+        report("NOTE fog centre %r, background %r" % (centre, background))
+        check(difference > FOG_DIFFERENCE,
+              "the fog volume draws over the centre: it differs from the background by %d levels" % difference)
 
         section("back to the level set")
         yield from show(to_vdb, "VDBFromPolygons")

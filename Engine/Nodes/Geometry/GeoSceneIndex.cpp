@@ -1516,7 +1516,8 @@ GeoSceneIndex::volumePaths() const
 }
 
 void
-GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next)
+GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next,
+                      const std::function<void(const HdSceneIndexObserver::AddedPrimEntries&)>& beforeAdding)
 {
     if (next && next->options().inputScene) {
         TF_CODING_ERROR("GeoSceneIndex cannot serve a convert authored over an input scene");
@@ -1785,6 +1786,9 @@ GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next)
         }
     }
 
+    if (beforeAdding && !added.empty()) {
+        beforeAdding(added);
+    }
     {
         std::lock_guard<std::mutex> lock(_mutex);
         _snapshot = after;

@@ -478,6 +478,9 @@ expectHalfMatchesOiioConversion(const std::string& compression,
     OIIO::ImageSpec spec(1920, 1080, 4, kHalf);
     spec.attribute("compression", compression);
     spec.attribute("oiio:UnassociatedAlpha", 1);
+    // OIIO's EXR writer stamps the current time, to the second, when no DateTime is given, so two
+    // writes either side of a second boundary would differ in the header.
+    spec.attribute("DateTime", "2026:01:01 00:00:00");
     if (tile > 0) {
         spec.tile_width = tile;
         spec.tile_height = tile;

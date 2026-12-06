@@ -43,3 +43,15 @@
   - size: L
 
 **Verification gate:** `--repeat-test VolumeRenderCycles:30` on the debug preset ends with zero FAILED lines (count FAILED lines in the repeat log, not PASSED); the whole `VolumeRender*` and `USDRenderCycles*` ctest legs stay green.
+
+## Decisions
+
+- 2026-12-05 (P1.T2, natron-executor-4, opus consultant): the test makes no live edit. Each of `expectTheRateScalesTheVelocity`'s four renders is a fresh `Session` and engine (`VolumeRender_Test.cpp` ~492, `HydraRenderImpl.cpp` ~4521-4535), and the rate and camera shutter enter the frame key (~4209-4210), so this is a Cycles-delegate product fault on a fresh engine, not a stale frame. "resets requested 2 written 2 converged 2" only proves the buffers belong to the second reset (`output_driver.cpp` 84-101), not that velocity was in the scene. Candidates, most likely first:
+  - (1) The velocity grid failed to load. `HdCyclesVolumeLoader` swallows every exception (`field.cpp` 43-47), so the volume renders unblurred and converges normally. M668.P1.T3 logged that error, and the darkened value is exactly 4.7e-05 in M706, M668 and M811.
+  - (2) The unlocked kernel-load window in `Scene::device_update` (`scene.cpp` 236-241): a Hydra resync there finds `try_lock` busy (`render_pass.cpp` 100) and requests no reset.
+  Separately, a live stage-rate edit never reaches Cycles: metadata is not in `engineChanges` (~2397), and USD publishes the scene-globals rate only before populate. Fix design:
+  - the fork's `GetRenderStats` reports the rendered reset's shutter, rate, volumes with motion and field-load failures;
+  - `RestartWatch::after` accepts convergence only when those match;
+  - a failed field load is retried and surfaced in `Result.errors`;
+  - a rate change remakes the engine.
+  Line numbers come from fork commit 925817b3b, not the pin 3d9d10a. T1's repeat run (47592015799) should name the candidate.

@@ -44,11 +44,17 @@ NATRON_NAMESPACE_ENTER
  * Input layer, and are dynamic otherwise. Outputs carry no shape until a run produces one, and come
  * back with the batch dimension prepended to ncnn's own: [N, W], [N, H, W], [N, C, H, W] or
  * [N, C, D, H, W].
+ *
+ * A model runs with Vulkan when a GPU is asked for, on the CPU otherwise. Every GPU choice, CUDA,
+ * MIGraphX and ROCm included, is a Vulkan device here: eAiDeviceAuto takes the GPU named by
+ * AiSessionOptions::gpuUuid, else ncnn's default, and only a hardware one; an explicit choice
+ * takes the Vulkan device AiSessionOptions::gpuIndex counts to, software devices such as lavapipe
+ * included. Devices are matched to ncnn's own by their Vulkan UUID.
  **/
 class NcnnBackend
     : public InferenceBackend {
 public:
-    // Available, running models on the CPU.
+    // Available, running models with Vulkan or on the CPU.
     NcnnBackend();
 
     // Unavailable for reason, loading nothing.
@@ -61,6 +67,13 @@ public:
 
     // The weights file beside the network description modelPath.
     static std::string weightsPath(const std::string& modelPath);
+
+    /**
+     * @brief Destroys ncnn's Vulkan instance, which is created on the first GPU request, once
+     * every session holding a GPU network is gone; while one is left, ncnn's own exit handler
+     * destroys it instead. Sessions opened afterwards run on the CPU.
+     **/
+    static void releaseGpu();
 
     bool available() const override;
 

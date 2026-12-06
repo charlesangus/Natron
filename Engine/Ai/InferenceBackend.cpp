@@ -214,6 +214,13 @@ InferenceBackend::ncnn()
     return enabledSettings() ? *enabled : *disabled;
 }
 
+void
+InferenceBackend::shutdown()
+{
+    InferenceSession::clearCache();
+    NcnnBackend::releaseGpu();
+}
+
 std::shared_ptr<const InferenceBackend>
 InferenceBackend::forModel(const std::string& modelPath)
 {

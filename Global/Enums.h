@@ -564,6 +564,7 @@ enum AiDeviceEnum {
     eAiDeviceMigraphx,
     eAiDeviceRocm,
     eAiDeviceOpenvino,
+    eAiDeviceVulkan,
 };
 
 enum PenType

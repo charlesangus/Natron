@@ -27,7 +27,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <mutex>
+#include <set>
 #include <string>
+#include <utility>
 
 NATRON_NAMESPACE_ENTER
 
@@ -202,6 +205,23 @@ runPass(const InferenceSession& session,
     return result;
 }
 
+// Every render of a model too large for its GPU falls back, so the warning is given once per model
+// and device rather than once per frame.
+void
+warnCpuFallbackOnce(const InferenceSession& session,
+                    const std::string& failure)
+{
+    static std::mutex mutex;
+    static std::set<std::pair<std::string, int>> warned;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!warned.emplace(session.modelPath(), (int)session.device()).second) {
+            return;
+        }
+    }
+    InferenceSession::logWarning(failure + "; retrying on the CPU");
+}
+
 } // namespace
 
 std::vector<int>
@@ -271,7 +291,7 @@ runTiled(const std::shared_ptr<InferenceSession>& session,
                 continue;
             }
             if (current->isGpu()) {
-                InferenceSession::logWarning(std::string(e.what()) + "; retrying on the CPU");
+                warnCpuFallbackOnce(*current, e.what());
                 AiSessionOptions cpu = current->requestedOptions();
                 cpu.device = eAiDeviceCpu;
                 current = InferenceSession::open(current->modelPath(), cpu, current->backend());

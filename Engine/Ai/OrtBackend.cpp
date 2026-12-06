@@ -166,6 +166,7 @@ appendProvider(const OrtLoader& loader,
     }
     case eAiDeviceAuto:
     case eAiDeviceCpu:
+    case eAiDeviceVulkan:
         break;
     }
 
@@ -564,6 +565,7 @@ public:
             return "intel:" + index;
         case eAiDeviceAuto:
         case eAiDeviceCpu:
+        case eAiDeviceVulkan:
             break;
         }
 

@@ -105,6 +105,8 @@ struct GpuDeviceInfo {
     VkPhysicalDeviceType type = VK_PHYSICAL_DEVICE_TYPE_OTHER;
     uint32_t apiVersion = 0;
     uint32_t physicalDeviceIndex = 0;
+    // VkPhysicalDeviceIDProperties::deviceUUID, which names the same device in every Vulkan instance, ncnn's included.
+    std::array<uint8_t, VK_UUID_SIZE> uuid {};
     std::string driverVersion;
     // Why this device was chosen: the explicit selector that named it, or the ranking that put it first.
     std::string selectionReason;

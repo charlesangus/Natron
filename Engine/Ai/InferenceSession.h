@@ -96,8 +96,20 @@ struct AiSessionOptions {
     // Intra-op threads on the CPU. 0 lets the backend choose.
     int threads = 0;
     AiGraphOptimization optimization = AiGraphOptimization::eAll;
+    /**
+     * @brief The Vulkan device, as 32 lowercase hex characters of its UUID, that ncnn models run on
+     * under eAiDeviceAuto. Empty lets ncnn pick its own default device. An explicit device ignores
+     * it and goes by gpuIndex.
+     **/
+    std::string gpuUuid;
+    // Whether the GPU may store and compute in float16. Off keeps a float32 model's precision.
+    bool float16 = false;
 
-    // device, gpuIndex and threads from Preferences, with its NATRON_AI_DEVICE override applied.
+    /**
+     * @brief device, gpuIndex and threads from Preferences, with its NATRON_AI_DEVICE override
+     * applied, and gpuUuid naming the GPU Natron computes on, or the GPU device Preferences names
+     * while that is not running.
+     **/
     static AiSessionOptions fromPreferences(AiGraphOptimization optimization);
 
     bool operator<(const AiSessionOptions& other) const;
@@ -139,8 +151,8 @@ public:
 
     /**
      * @brief The physical device a run on this device and GPU index occupies, as
-     * InferenceBackend::process() computes it (InferenceBackend::deviceGateKey()). Runs whose keys
-     * match share one device gate.
+     * InferenceBackend::process() computes it (InferenceBackend::deviceGateKey()), or
+     * InferenceBackend::ncnn() for eAiDeviceVulkan. Runs whose keys match share one device gate.
      **/
     static std::string deviceGateKey(AiDeviceEnum device, int gpuIndex);
 

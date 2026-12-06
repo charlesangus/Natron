@@ -98,7 +98,8 @@ public:
     /**
      * @brief The execution providers to try for a requested device, in order, always ending with
      * the CPU. A device the library does not offer is dropped, and *missing (when given) receives
-     * its ONNX Runtime name.
+     * its ONNX Runtime name. eAiDeviceVulkan, which ONNX Runtime has no provider for, is taken as
+     * eAiDeviceAuto, so the order never holds it.
      **/
     static std::vector<AiDeviceEnum> providerOrder(AiDeviceEnum requested,
                                                    const std::vector<std::string>& available,

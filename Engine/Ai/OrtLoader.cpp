@@ -314,6 +314,7 @@ OrtLoader::providerName(AiDeviceEnum device)
         return "OpenVINOExecutionProvider";
     case eAiDeviceAuto:
     case eAiDeviceCpu:
+    case eAiDeviceVulkan:
         break;
     }
 
@@ -330,6 +331,10 @@ OrtLoader::providerOrder(AiDeviceEnum requested,
     };
     std::vector<AiDeviceEnum> order;
 
+    // Vulkan is ncnn's device. Given it, an ONNX model runs where Auto would put it instead.
+    if (requested == eAiDeviceVulkan) {
+        requested = eAiDeviceAuto;
+    }
     if (requested == eAiDeviceAuto) {
         for (AiDeviceEnum device : { eAiDeviceCuda, eAiDeviceMigraphx, eAiDeviceRocm }) {
             if (offered(device)) {

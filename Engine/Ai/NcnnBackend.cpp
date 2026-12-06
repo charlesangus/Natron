@@ -26,20 +26,28 @@
 #include "NcnnBackend.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <mutex>
+#include <optional>
+#include <set>
 #include <sstream>
 #include <system_error>
 #include <utility>
 
 #include <ncnn/cpu.h>
+#include <ncnn/gpu.h>
 #include <ncnn/mat.h>
 #include <ncnn/net.h>
 #include <ncnn/option.h>
+
+#include "Engine/GpuDeviceList.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -66,25 +74,417 @@ throwIfAborted(const AiAbortPredicate& abort)
     }
 }
 
-// ncnn is only offered on the CPU, so every request, Auto and GPU ones included, runs there.
-AiDeviceEnum
-runDevice([[maybe_unused]] AiDeviceEnum requested)
+const uint32_t kVendorNvidia = 0x10de;
+const uint32_t kVendorAmd = 0x1002;
+
+void
+warnOnce(const std::string& message)
 {
-    return eAiDeviceCpu;
+    static std::mutex mutex;
+    static std::set<std::string> warned;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!warned.insert(message).second) {
+            return;
+        }
+    }
+    InferenceSession::logWarning(message);
+}
+
+const char*
+deviceLabel(AiDeviceEnum device)
+{
+    switch (device) {
+    case eAiDeviceAuto:
+        return "Auto";
+    case eAiDeviceCpu:
+        return "CPU";
+    case eAiDeviceCuda:
+        return "CUDA";
+    case eAiDeviceMigraphx:
+        return "MIGraphX";
+    case eAiDeviceRocm:
+        return "ROCm";
+    case eAiDeviceOpenvino:
+        return "OpenVINO";
+    case eAiDeviceVulkan:
+        return "Vulkan";
+    }
+
+    return "Unknown";
+}
+
+// The vendor whose GPUs a CUDA, MIGraphX or ROCm choice means, 0 for any vendor.
+uint32_t
+vendorOf(AiDeviceEnum device)
+{
+    switch (device) {
+    case eAiDeviceCuda:
+        return kVendorNvidia;
+    case eAiDeviceMigraphx:
+    case eAiDeviceRocm:
+        return kVendorAmd;
+    case eAiDeviceAuto:
+    case eAiDeviceCpu:
+    case eAiDeviceOpenvino:
+    case eAiDeviceVulkan:
+        break;
+    }
+
+    return 0;
+}
+
+// Whether ncnn runs a request for device on a GPU at all.
+bool
+wantsGpu(AiDeviceEnum device)
+{
+    switch (device) {
+    case eAiDeviceAuto:
+    case eAiDeviceCuda:
+    case eAiDeviceMigraphx:
+    case eAiDeviceRocm:
+    case eAiDeviceVulkan:
+        return true;
+    case eAiDeviceCpu:
+    case eAiDeviceOpenvino:
+        break;
+    }
+
+    return false;
+}
+
+// One of ncnn's Vulkan devices.
+struct VulkanGpu {
+    // ncnn's index, which need not be the Vulkan enumeration index Natron counts by.
+    int index = -1;
+    // GpuInfo::type(): 0 discrete, 1 integrated, 2 virtual, 3 CPU, -1 anything else.
+    int type = -1;
+    uint32_t vendor = 0;
+    std::string name;
+    // uuidHex() of its VkPhysicalDeviceIDProperties::deviceUUID, empty when the driver cannot tell.
+    std::string uuid;
+};
+
+bool
+isHardware(const VulkanGpu& gpu)
+{
+    return (gpu.type >= 0) && (gpu.type <= 2);
+}
+
+// ncnn keeps the UUID to itself, so it is read from the physical device ncnn holds.
+std::string
+deviceUuid(const ::ncnn::GpuInfo& info)
+{
+    PFN_vkGetPhysicalDeviceProperties2KHR getProperties = nullptr;
+    if (info.api_version() >= VK_MAKE_VERSION(1, 1, 0)) {
+        getProperties = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2KHR>(::ncnn::vkGetInstanceProcAddr(::ncnn::get_gpu_instance(), "vkGetPhysicalDeviceProperties2"));
+    }
+    if (!getProperties && ::ncnn::support_VK_KHR_get_physical_device_properties2) {
+        getProperties = ::ncnn::vkGetPhysicalDeviceProperties2KHR;
+    }
+    if (!getProperties) {
+        return std::string();
+    }
+    VkPhysicalDeviceIDProperties ids;
+    std::memset(&ids, 0, sizeof(ids));
+    ids.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES;
+    VkPhysicalDeviceProperties2KHR properties;
+    std::memset(&properties, 0, sizeof(properties));
+    properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2_KHR;
+    properties.pNext = &ids;
+    getProperties(info.physicalDevice(), &properties);
+
+    std::array<uint8_t, 16> uuid {};
+    std::memcpy(uuid.data(), ids.deviceUUID, uuid.size());
+    if (uuid == std::array<uint8_t, 16> {}) {
+        return std::string();
+    }
+
+    return uuidHex(uuid);
+}
+
+/**
+ * @brief ncnn's Vulkan instance and its devices. The instance is created on the first request for
+ * them, and a GPU network holds a lease for its lifetime, so that the instance is destroyed only
+ * when no network still uses it.
+ **/
+class VulkanState {
+public:
+    static VulkanState& get()
+    {
+        // Never destroyed, like the session cache whose sessions hold leases on it.
+        static VulkanState* state = new VulkanState();
+
+        return *state;
+    }
+
+    // Empty without a usable Vulkan driver, and once released.
+    std::vector<VulkanGpu> devices()
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+
+        if (!_created && !_released) {
+            _created = true;
+            if (::ncnn::create_gpu_instance() == 0) {
+                for (int i = 0; i < ::ncnn::get_gpu_count(); ++i) {
+                    const ::ncnn::GpuInfo& info = ::ncnn::get_gpu_info(i);
+                    VulkanGpu gpu;
+                    gpu.index = i;
+                    gpu.type = info.type();
+                    gpu.vendor = info.vendor_id();
+                    gpu.name = info.device_name() ? info.device_name() : "";
+                    gpu.uuid = deviceUuid(info);
+                    _gpus.push_back(gpu);
+                }
+            }
+        }
+
+        return _released ? std::vector<VulkanGpu>() : _gpus;
+    }
+
+    bool acquire()
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+
+        if (_released) {
+            return false;
+        }
+        ++_leases;
+
+        return true;
+    }
+
+    void releaseLease()
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        --_leases;
+    }
+
+    void release()
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+
+        if (_released) {
+            return;
+        }
+        _released = true;
+        if (!_created) {
+            return;
+        }
+        if (_leases > 0) {
+            InferenceSession::logWarning(std::to_string(_leases) + " ncnn GPU sessions are still open; their Vulkan instance is left to ncnn to destroy at exit");
+
+            return;
+        }
+        ::ncnn::destroy_gpu_instance();
+        _gpus.clear();
+    }
+
+private:
+    VulkanState() = default;
+
+    std::mutex _mutex;
+    bool _created = false;
+    bool _released = false;
+    int _leases = 0;
+    std::vector<VulkanGpu> _gpus;
+};
+
+class GpuLease {
+public:
+    GpuLease() = default;
+
+    // Held, unless the GPU has been released for shutdown.
+    static GpuLease take()
+    {
+        GpuLease lease;
+        lease._held = VulkanState::get().acquire();
+
+        return lease;
+    }
+
+    GpuLease(GpuLease&& other) noexcept
+        : _held(std::exchange(other._held, false))
+    {
+    }
+
+    GpuLease& operator=(GpuLease&& other) noexcept
+    {
+        if (this != &other) {
+            reset();
+            _held = std::exchange(other._held, false);
+        }
+
+        return *this;
+    }
+
+    GpuLease(const GpuLease&) = delete;
+    GpuLease& operator=(const GpuLease&) = delete;
+
+    ~GpuLease()
+    {
+        reset();
+    }
+
+    explicit operator bool() const
+    {
+        return _held;
+    }
+
+private:
+    void reset()
+    {
+        if (_held) {
+            VulkanState::get().releaseLease();
+            _held = false;
+        }
+    }
+
+    bool _held = false;
+};
+
+// Natron's Vulkan devices, numbered as the GPU device menu and the AI GPU Index count them.
+const std::vector<GpuDeviceSummary>&
+natronGpus()
+{
+    static const std::vector<GpuDeviceSummary> devices = enumerateGpuDevices();
+
+    return devices;
+}
+
+/**
+ * @brief The device an explicit GPU choice names among Natron's Vulkan devices: the gpuIndex-th
+ * of them, or of the NVIDIA ones for CUDA and of the AMD ones for MIGraphX and ROCm. Null when
+ * there is no such device.
+ **/
+const GpuDeviceSummary*
+natronGpuFor(AiDeviceEnum device,
+             int gpuIndex)
+{
+    const uint32_t vendor = vendorOf(device);
+    int counted = 0;
+
+    for (const GpuDeviceSummary& summary : natronGpus()) {
+        if ((vendor != 0) && (summary.vendorID != vendor)) {
+            continue;
+        }
+        if (counted++ == gpuIndex) {
+            return &summary;
+        }
+    }
+
+    return nullptr;
+}
+
+std::optional<VulkanGpu>
+explicitGpu(const std::vector<VulkanGpu>& gpus,
+            AiDeviceEnum device,
+            int gpuIndex)
+{
+    // Without Natron's own list the choice counts ncnn's devices, enumerated by the same loader.
+    if (natronGpus().empty()) {
+        const uint32_t vendor = vendorOf(device);
+        int counted = 0;
+        for (const VulkanGpu& gpu : gpus) {
+            if ((vendor != 0) && (gpu.vendor != vendor)) {
+                continue;
+            }
+            if (counted++ == gpuIndex) {
+                return gpu;
+            }
+        }
+
+        return std::nullopt;
+    }
+
+    const GpuDeviceSummary* summary = natronGpuFor(device, gpuIndex);
+    if (!summary) {
+        return std::nullopt;
+    }
+    const std::string uuid = uuidHex(summary->uuid);
+    for (const VulkanGpu& gpu : gpus) {
+        const bool sameUuid = !gpu.uuid.empty() && (gpu.uuid == uuid);
+        const bool samePosition = gpu.uuid.empty() && (gpu.index == summary->index) && (gpu.name == summary->name);
+        if (sameUuid || samePosition) {
+            VulkanGpu matched = gpu;
+            matched.uuid = uuid;
+
+            return matched;
+        }
+    }
+
+    return std::nullopt;
+}
+
+// The GPU named by uuid, else ncnn's default one, as long as it is not a software device.
+std::optional<VulkanGpu>
+autoGpu(const std::vector<VulkanGpu>& gpus,
+        const std::string& uuid)
+{
+    if (!uuid.empty()) {
+        for (const VulkanGpu& gpu : gpus) {
+            if ((gpu.uuid == uuid) && isHardware(gpu)) {
+                return gpu;
+            }
+        }
+    }
+    if (gpus.empty()) {
+        return std::nullopt;
+    }
+    const int fallback = ::ncnn::get_default_gpu_index();
+    for (const VulkanGpu& gpu : gpus) {
+        if ((gpu.index == fallback) && isHardware(gpu)) {
+            return gpu;
+        }
+    }
+
+    return std::nullopt;
+}
+
+// The Vulkan device a request runs on, or none for the CPU.
+std::optional<VulkanGpu>
+runGpu(const AiSessionOptions& options)
+{
+    if (!wantsGpu(options.device)) {
+        return std::nullopt;
+    }
+    const std::vector<VulkanGpu> gpus = VulkanState::get().devices();
+    if (options.device == eAiDeviceAuto) {
+        return autoGpu(gpus, options.gpuUuid);
+    }
+    std::optional<VulkanGpu> gpu = explicitGpu(gpus, options.device, options.gpuIndex);
+    if (!gpu) {
+        warnOnce(std::string("No Vulkan device matches AI Device ") + deviceLabel(options.device) + " with AI GPU Index " + std::to_string(options.gpuIndex) + "; ncnn models run on the CPU instead");
+    }
+
+    return gpu;
+}
+
+std::string
+gateKey(const std::optional<VulkanGpu>& gpu)
+{
+    if (!gpu) {
+        return "cpu";
+    }
+
+    return "vulkan:" + (gpu->uuid.empty() ? "ncnn" + std::to_string(gpu->index) : gpu->uuid);
 }
 
 // Must be applied before the network loads: ncnn builds each layer's pipeline for these options.
 void
 configure(::ncnn::Option& opt,
-          AiDeviceEnum device,
+          const std::optional<VulkanGpu>& gpu,
           const AiSessionOptions& options)
 {
     // ncnn optimises a network when it is converted, not when it loads, so options.optimization
     // has nothing to select here.
     opt.num_threads = (options.threads > 0) ? options.threads : std::max(1, ::ncnn::get_physical_cpu_count());
-    if (device == eAiDeviceCpu) {
-        opt.use_vulkan_compute = false;
-    }
+    opt.use_vulkan_compute = gpu.has_value();
+    // ncnn defaults these on, which would store and run a float32 model at half precision.
+    opt.use_fp16_packed = options.float16;
+    opt.use_fp16_storage = options.float16;
+    opt.use_fp16_arithmetic = options.float16;
+    opt.use_fp16_uniform = options.float16;
 }
 
 /**
@@ -218,12 +618,14 @@ appendValues(const ::ncnn::Mat& mat,
 class NcnnInferenceSession
     : public InferenceBackendSession {
 public:
-    NcnnInferenceSession(std::unique_ptr<::ncnn::Net> net,
+    NcnnInferenceSession(GpuLease lease,
+                         std::unique_ptr<::ncnn::Net> net,
                          const std::string& modelPath,
                          const AiSessionOptions& options,
                          AiDeviceEnum device,
                          const std::string& gateKey)
-        : _net(std::move(net))
+        : _lease(std::move(lease))
+        , _net(std::move(net))
         , _modelPath(modelPath)
         , _options(options)
         , _device(device)
@@ -274,6 +676,8 @@ public:
                             const AiAbortPredicate& abort) const override;
 
 private:
+    // Declared before the network, so that the network releases its Vulkan objects first.
+    GpuLease _lease;
     std::unique_ptr<::ncnn::Net> _net;
     std::string _modelPath;
     AiSessionOptions _options;
@@ -348,6 +752,45 @@ NcnnInferenceSession::run(const std::vector<const Tensor*>& inputs,
     return results;
 }
 
+// Opens modelPath with Vulkan on gpu, or on the CPU without one.
+std::unique_ptr<InferenceBackendSession>
+openOn(const std::string& modelPath,
+       const std::string& weights,
+       const AiSessionOptions& options,
+       const std::optional<VulkanGpu>& gpu,
+       GpuLease lease)
+{
+    std::unique_ptr<::ncnn::Net> net(new ::ncnn::Net);
+    configure(net->opt, gpu, options);
+    if (gpu) {
+        net->set_vulkan_device(gpu->index);
+    }
+    int ret = net->load_param(modelPath.c_str());
+    if (ret != 0) {
+        InferenceBackend::throwFailure(modelPath, "the network description could not be read: " + failureMessage(ret));
+    }
+    // ncnn quietly loads on the CPU when the Vulkan device cannot be created.
+    if (gpu && !net->opt.use_vulkan_compute) {
+        throw AiError(modelPath + ": ncnn could not create a Vulkan device on " + gpu->name);
+    }
+    ret = net->load_model(weights.c_str());
+    if (ret != 0) {
+        InferenceBackend::throwFailure(modelPath, "the weights " + weights + " could not be read: " + failureMessage(ret));
+    }
+
+    const AiDeviceEnum device = gpu ? eAiDeviceVulkan : eAiDeviceCpu;
+    std::unique_ptr<NcnnInferenceSession> session(new NcnnInferenceSession(std::move(lease), std::move(net), modelPath, options, device, gateKey(gpu)));
+    session->loadTensorInfos();
+    if (session->inputs().empty()) {
+        throw AiError(modelPath + ": the network has no Input layer");
+    }
+    if (session->outputs().empty()) {
+        throw AiError(modelPath + ": the network has no output");
+    }
+
+    return session;
+}
+
 } // namespace
 
 NcnnBackend::NcnnBackend()
@@ -403,24 +846,58 @@ NcnnBackend::name() const
 #endif
 }
 
+void
+NcnnBackend::releaseGpu()
+{
+    VulkanState::get().release();
+}
+
 std::vector<AiDeviceEnum>
 NcnnBackend::devices() const
 {
-    return _available ? std::vector<AiDeviceEnum> { eAiDeviceCpu } : std::vector<AiDeviceEnum>();
+    if (!_available) {
+        return std::vector<AiDeviceEnum>();
+    }
+    std::vector<AiDeviceEnum> result { eAiDeviceCpu };
+    if (!VulkanState::get().devices().empty()) {
+        result.push_back(eAiDeviceVulkan);
+    }
+
+    return result;
 }
 
 std::vector<std::string>
 NcnnBackend::detectedProviders() const
 {
-    return _available ? std::vector<std::string> { "CPU" } : std::vector<std::string>();
+    if (!_available) {
+        return std::vector<std::string>();
+    }
+    std::vector<std::string> result { "CPU" };
+    for (const VulkanGpu& gpu : VulkanState::get().devices()) {
+        result.push_back("Vulkan " + std::to_string(gpu.index) + ": " + gpu.name);
+    }
+
+    return result;
 }
 
-// The key every backend gives the CPU, so CPU runs share its cores whichever library runs them.
+/**
+ * @brief Every CPU choice shares the key every backend gives the CPU, so CPU runs share its cores
+ * whichever library runs them. A GPU choice is keyed by the UUID of the Vulkan device it names
+ * among Natron's own, without creating ncnn's instance. Auto is keyed as the CPU, its last resort.
+ **/
 std::string
-NcnnBackend::deviceGateKey([[maybe_unused]] AiDeviceEnum device,
-                           [[maybe_unused]] int gpuIndex) const
+NcnnBackend::deviceGateKey(AiDeviceEnum device,
+                           int gpuIndex) const
 {
-    return "cpu";
+    if (!wantsGpu(device) || (device == eAiDeviceAuto)) {
+        return "cpu";
+    }
+    const GpuDeviceSummary* summary = natronGpuFor(device, gpuIndex);
+    if (summary) {
+        return "vulkan:" + uuidHex(summary->uuid);
+    }
+
+    return std::string("vulkan:") + deviceLabel(device) + std::to_string(gpuIndex);
 }
 
 std::unique_ptr<InferenceBackendSession>
@@ -439,28 +916,19 @@ NcnnBackend::openSession(const std::string& modelPath,
         throw AiError(modelPath + ": its weights " + weights + " are missing");
     }
 
-    const AiDeviceEnum device = runDevice(options.device);
-    std::unique_ptr<::ncnn::Net> net(new ::ncnn::Net);
-    configure(net->opt, device, options);
-    int ret = net->load_param(modelPath.c_str());
-    if (ret != 0) {
-        InferenceBackend::throwFailure(modelPath, "the network description could not be read: " + failureMessage(ret));
-    }
-    ret = net->load_model(weights.c_str());
-    if (ret != 0) {
-        InferenceBackend::throwFailure(modelPath, "the weights " + weights + " could not be read: " + failureMessage(ret));
-    }
-
-    std::unique_ptr<NcnnInferenceSession> session(new NcnnInferenceSession(std::move(net), modelPath, options, device, deviceGateKey(device, options.gpuIndex)));
-    session->loadTensorInfos();
-    if (session->inputs().empty()) {
-        throw AiError(modelPath + ": the network has no Input layer");
-    }
-    if (session->outputs().empty()) {
-        throw AiError(modelPath + ": the network has no output");
+    std::optional<VulkanGpu> gpu = runGpu(options);
+    if (gpu) {
+        GpuLease lease = GpuLease::take();
+        if (lease) {
+            try {
+                return openOn(modelPath, weights, options, gpu, std::move(lease));
+            } catch (const AiError& e) {
+                warnOnce(std::string(e.what()) + "; " + modelPath + " runs on the CPU instead of with Vulkan on " + gpu->name);
+            }
+        }
     }
 
-    return session;
+    return openOn(modelPath, weights, options, std::nullopt, GpuLease());
 }
 
 NATRON_NAMESPACE_EXIT

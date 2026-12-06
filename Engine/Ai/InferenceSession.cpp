@@ -40,6 +40,7 @@
 #include "Engine/Ai/AiLog.h"
 #include "Engine/Ai/InferenceBackend.h"
 #include "Engine/AppManager.h"
+#include "Engine/GpuContext.h"
 #include "Engine/Settings.h"
 
 NATRON_NAMESPACE_ENTER
@@ -121,6 +122,11 @@ AiSessionOptions::fromPreferences(AiGraphOptimization optimization)
         options.device = settings->getAiDevice();
         options.gpuIndex = settings->getAiGpuIndex();
         options.threads = settings->getAiThreads();
+        const GpuContext* gpu = appPTR->getGpuContext();
+        options.gpuUuid = (gpu && gpu->isAvailable()) ? gpu->deviceUuid() : std::string();
+        if (options.gpuUuid.empty()) {
+            options.gpuUuid = settings->getGpuDevice();
+        }
     } else {
         options.device = Settings::resolveAiDevice(eAiDeviceAuto, std::getenv("NATRON_AI_DEVICE"));
     }
@@ -131,14 +137,17 @@ AiSessionOptions::fromPreferences(AiGraphOptimization optimization)
 bool
 AiSessionOptions::operator<(const AiSessionOptions& other) const
 {
-    return std::make_tuple((int)device, gpuIndex, threads, (int)optimization) < std::make_tuple((int)other.device, other.gpuIndex, other.threads, (int)other.optimization);
+    return std::tie(device, gpuIndex, threads, optimization, gpuUuid, float16) < std::tie(other.device, other.gpuIndex, other.threads, other.optimization, other.gpuUuid, other.float16);
 }
 
 std::string
 InferenceSession::deviceGateKey(AiDeviceEnum device,
                                 int gpuIndex)
 {
-    return InferenceBackend::process()->deviceGateKey(device, gpuIndex);
+    // Only ncnn runs on Vulkan, and ONNX Runtime never sees the device.
+    const std::shared_ptr<const InferenceBackend> backend = (device == eAiDeviceVulkan) ? InferenceBackend::ncnn() : InferenceBackend::process();
+
+    return backend->deviceGateKey(device, gpuIndex);
 }
 
 void

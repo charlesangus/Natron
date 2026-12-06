@@ -1,5 +1,9 @@
 ## Pending
 
+### 2026-12-06T01:20:00Z — change-request
+- refs: none
+- Two flaky tests seen on remote gates on 2026-12-05, neither from the milestone gated. (1) `Backends/NatronUtilityCancelLatency.AStopCutsAHugeMeshsFrameShortWithinTheBound/0` (Cpu): a stop 100 ms into the frame took 505.8 ms against the 500 ms bound (run 47568656749, M258 - MoonRay Deep Output's gate); the other stop points took under 4 ms, so it looks like one slow cancel check on a busy runner. (2) `USDRenderMoonRaySubdivisionTest.ADicingCameraThatMissesTheMeshCoarsensIt`: MoonRay's render thread never finished, watchdog dump after 150 s in phase 'render', abort (run 47572316574, iteration 4 of 10; an earlier gate hit a 300 s ctest timeout on the same test). Both need a milestone: find the cancel check that misses the bound, and why MoonRay's render with a dicing camera that misses the mesh can hang.
+
 ### 2026-12-06T00:30:00Z — change-request
 - refs: M689
 - Pre-existing defect found while building M689 - Photo Batch Export Presets: `ProcessHandler` starts a background render with the writer's script name (`-w <name>`), so a Write node inside a group can't be rendered as a background process. Affects every background-render caller, not only photo export. Needs a small new milestone, or a task in whichever milestone owns render scheduling (M601 - Every Render A Scheduler Task area): pass the writer's fully qualified name and resolve it in the render process; check: a project whose only Write sits inside a Group renders in the background.

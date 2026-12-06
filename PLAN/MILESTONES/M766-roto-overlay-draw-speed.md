@@ -185,7 +185,7 @@ The bench case is `overlay_warp` with chain `none`: one Roto node with **every s
 
 ## Phase 766.4: Remaining redraw and hover cost
 
-- [ ] M766.P4.T1 — Probe GPU time, raster and vertex load, the walk's parts and hover handling
+- [x] M766.P4.T1 — Probe GPU time, raster and vertex load, the walk's parts and hover handling
   - files: `Engine/OverlayDrawProbe.{h,cpp}`, `Gui/ViewerGL.cpp`, `Gui/NodeOverlayRenderer.{h,cpp}`, `Engine/RotoCurveInteract.cpp`, `Gui/ViewerTab20.cpp`, `Tests/NodeOverlayRenderer_Test.cpp`, `tools/bench/gui/roto_bench.py`, `tools/bench/gui/README.md`
   - approach: only when the probe is on. GL_TIMESTAMP queries (`glQueryCounter`) at pass start, around the Roto lists and at pass end, read after the closing glFinish (`ViewerGL.cpp` ~912), give `gpu_lists_ms` / `gpu_other_ms`; GL_SAMPLES_PASSED gives `samples`. The renderer counts drawn `vertices` and `draw_calls`. The walk splits into `walk_select_ms` (`getCurvesOverlaySelection`), `walk_sig_ms`, `walk_dispatch_ms` (in `drawOverlayDrawList` outside the renderer), `walk_key_ms` (`keySelectedCpsBox`) and `walk_extras_ms`. Each pen motion logs a `pen` record with `pen_ms` and `roto_hover_ms` (`notifyOverlaysPenMotion`, `ViewerTab20.cpp` ~661). An attribution switch `NATRON_OVERLAY_PROBE_GL=noshadow|nosmooth|nodash`, honoured only with the probe on. `roto_bench.py` spreads the fields and lists stalls beside pen records.
   - verify: a new `NodeOverlayRendererTest` case checks vertex and draw counts for a known list; `RotoOverlayDrawSpeed_Test` and `RotoCurvesOverlayCache_Test` pass; `py_compile roto_bench.py`; remote gate with `--gui` (m434/m435/m766 scripts green, 0 differing pixels with the probe off).

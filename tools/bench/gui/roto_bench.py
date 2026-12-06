@@ -92,6 +92,8 @@ STARTUP_TIMEOUT_S = 120.0
 SETTLE_MS = 300
 RENDER_MS = 1500
 STALL_FLUSH_MS = 120
+# The stall monitor's heartbeat period.
+STALL_HEARTBEAT_MS = 10
 LATENCY_QUIET_MS = 400
 LATENCY_SETTLE_MAX_MS = 30000
 FORMATS = {"2k": "2K_DCP", "4k": "UHD_4K"}
@@ -753,6 +755,11 @@ try:
         if pens:
             spread(record, "pen", [float(r["pen_ms"]) for r in pens])
             spread(record, "pen_roto_hover", [float(r["roto_hover_ms"]) for r in pens])
+            lookups = [int(r["box_lookups"]) for r in pens if "box_lookups" in r]
+            if lookups:
+                record["pen_box_lookups_p50"] = statistics.median(lookups)
+                record["pen_box_lookups_p95"] = p95(lookups)
+                record["pen_box_lookups_max"] = max(lookups)
             record["stall_pen"] = stalls_with_pen(windows, pens)
         lat = latency_stats(windows)
         totals = lat.pop("_totals")
@@ -1285,10 +1292,11 @@ try:
         report("RESULT " + json.dumps(record, sort_keys=True))
         check(False, "%s %s n=%d: error (%s)" % (op, topology, n, text.strip().splitlines()[-1]))
 
-    def overlay_passes(t0, t1):
-        """The draw probe's records for the overlay passes that started between t0 and t1."""
-        return [r for r in read_jsonl(OVERLAY_DRAW_LOG)
-                if r.get("start_ms") is not None and "pen_ms" not in r and t0 <= r["start_ms"] <= t1]
+    def overlay_passes_in(records, windows):
+        """Of records, read from the probe log, the overlay passes that started in one of windows."""
+        return [r for r in records
+                if r.get("start_ms") is not None and "pen_ms" not in r
+                and any(t0 <= r["start_ms"] <= t1 for t0, t1 in windows)]
 
     def overlay_mark():
         """The probe log's record count and the clock now, for overlay_passes_since."""
@@ -1494,6 +1502,7 @@ try:
             if not OVERLAY_DRAW_LOG:
                 raise RuntimeError("NATRON_OVERLAY_DRAW_LOG is not set")
             st["hover"], st["cached"], st["frames"], st["cached_overlay"] = [], [], [], []
+            st["hover_windows"], st["cached_windows"] = [], []
             # The warp chain's view can sit differently from the Roto's when the shapes were laid out.
             vmap = ViewerMap(gl)
             if not vmap.ok:
@@ -1521,7 +1530,9 @@ try:
                 move(gl, QPointF(0.05 * w + 0.9 * w * f, 0.5 * h + 0.4 * h * math.sin(2 * math.pi * f)))
                 timed_repaint(gl, st["overlay"])
                 yield None
-            st["hover"].extend(overlay_passes(h0, mono_ms()))
+            # Only the bounds: reading the probe log here would stall the GUI thread inside the
+            # timed window. teardown reads it once the reps are over.
+            st["hover_windows"].append((h0, mono_ms()))
             move(gl, QPointF(w / 2.0, h / 2.0))
             gl.repaint()
             c0 = mono_ms()
@@ -1530,9 +1541,15 @@ try:
                 gl.repaint()
                 st["frames"].append(mono_ms() - f0)
                 yield None
-            st["cached"].extend(overlay_passes(c0, mono_ms()))
+            st["cached_windows"].append((c0, mono_ms()))
 
         def teardown(st):
+            # A stall is stamped from the last heartbeat before it; letting two pass keeps a stall
+            # the log read below causes clear of the last rep's window.
+            yield ("sleep", 2 * STALL_HEARTBEAT_MS)
+            records = read_jsonl(OVERLAY_DRAW_LOG)
+            st["hover"].extend(overlay_passes_in(records, st.get("hover_windows", [])))
+            st["cached"].extend(overlay_passes_in(records, st.get("cached_windows", [])))
             rec = {"overlay_warp_land_ms": round(st["land"][1], 3) if "land" in st else None}
             rec.update(job_summary("overlay_warp_land", st.get("land_passes", [])))
             cached_passes = st.get("cached", [])

@@ -1257,6 +1257,7 @@ Bezier::clearAllPoints()
         QMutexLocker k(&itemMutex);
         _imp->guiPoints.clear();
         _imp->guiFeatherPoints.clear();
+        _imp->pointListsEdited();
         _imp->guiFinished = false;
         eraseOrientation(true);
         if (!useGuiCurve) {
@@ -1377,6 +1378,7 @@ Bezier::applyClonedLists(std::list<BezierCPPtr>* points,
         _imp->guiIsOpenBezier = isOpen;
         _imp->guiPoints.swap(*points);
         _imp->guiFeatherPoints.swap(*featherPoints);
+        _imp->pointListsEdited();
         _imp->guiFinished = finished;
         eraseOrientation(true);
         if (useGuiCurve) {
@@ -1457,6 +1459,7 @@ Bezier::addControlPoint(double x,
             }
             _imp->guiFeatherPoints.insert(_imp->guiFeatherPoints.end(), fp);
         }
+        _imp->pointListsEdited();
 
         // The other points are untouched: the new ones only have to be copied whole.
         BezierCP* newFp = useFeatherPoints() ? _imp->guiFeatherPoints.back().get() : 0;
@@ -1672,6 +1675,7 @@ Bezier::addControlPointAfterIndex(int index,
                 _imp->guiFeatherPoints.push_front(fp);
             }
         }
+        _imp->pointListsEdited();
 
         // The new point and the tangents of its neighbours changed at every keyframe.
         std::list<BezierCPPtr> changed;
@@ -1744,8 +1748,9 @@ int
 Bezier::isPointOnCurve(double x,
                        double y,
                        double distance,
-                       double *t,
-                       bool* feather) const
+                       double* t,
+                       bool* feather,
+                       OverlayHitLookups* lookups) const
 {
     ///only called on the main-thread
     assert( QThread::currentThread() == qApp->thread() );
@@ -1753,7 +1758,7 @@ Bezier::isPointOnCurve(double x,
     double time = getContext()->getTimelineCurrentTime();
     Transform::Matrix3x3 transform;
     RectD bbox;
-    if (getCachedOverlayBBox(time, &transform, &bbox) && overlayBBoxMisses(bbox, x, y, distance)) {
+    if (getCachedOverlayBBox(time, &transform, &bbox, lookups) && overlayBBoxMisses(bbox, x, y, distance)) {
         return -1;
     }
 
@@ -1904,6 +1909,7 @@ Bezier::removeControlPointByIndex(int index)
             std::advance(itF, index);
             _imp->guiFeatherPoints.erase(itF);
         }
+        _imp->pointListsEdited();
         if (!useGuiCurve) {
             _imp->copyGuiListsToRenderLists();
         }
@@ -3759,6 +3765,7 @@ sameMatrix(const Transform::Matrix3x3& m,
 }
 
 bool overlayHitBoxesEnabled = true;
+U64 overlayHitLookupCount = 0;
 
 // Whether bbox holds anything; fewer than two points evaluate no segment and leave a box empty.
 bool
@@ -3834,12 +3841,19 @@ Bezier::setOverlayHitBoxesEnabled(bool enabled)
     overlayHitBoxesEnabled = enabled;
 }
 
+U64
+Bezier::getOverlayHitLookupCount()
+{
+    return overlayHitLookupCount;
+}
+
 bool
 Bezier::getCachedOverlayBBox(double time,
                              Transform::Matrix3x3* transform,
-                             RectD* bbox) const
+                             RectD* bbox,
+                             OverlayHitLookups* lookups) const
 {
-    const BezierOverlayPolygons* polygons = getHitTestOverlayPolygons(time, transform);
+    const BezierOverlayPolygons* polygons = getHitTestOverlayPolygons(time, transform, lookups);
     // Feather points and feather segments are hit-tested whether or not the feather was drawn.
     if (!polygons || !polygons->hasFeather) {
         return false;
@@ -3861,60 +3875,51 @@ Bezier::getCachedOverlayBBox(double time,
 
 const BezierOverlayPolygons*
 Bezier::getHitTestOverlayPolygons(double time,
-                                  Transform::Matrix3x3* transform) const
+                                  Transform::Matrix3x3* transform,
+                                  OverlayHitLookups* lookups) const
 {
     assert(QThread::currentThread() == qApp->thread());
 
-    getOverlayTransformAtTime(time, transform);
-    if (!overlayHitBoxesEnabled) {
-        return nullptr;
+    if (lookups) {
+        std::unordered_map<const Bezier*, OverlayHitLookups::Lookup>::const_iterator found = lookups->_lookups.find(this);
+        if ((found != lookups->_lookups.end()) && (found->second.time == time)) {
+            *transform = found->second.transform;
+
+            return found->second.polygons.get();
+        }
     }
+
+    ++overlayHitLookupCount;
+    getOverlayTransformAtTime(time, transform);
+    BezierOverlayPolygonsConstPtr polygons;
     // The polygons divide by w even when it is 0, where hit tests leave the point undivided; an
     // affine transform keeps w at 1 so both see the same positions.
     const Transform::Matrix3x3& m = *transform;
-    if ((m.g != 0.) || (m.h != 0.) || (m.i != 1.)) {
-        return nullptr;
+    if (overlayHitBoxesEnabled && (m.g == 0.) && (m.h == 0.) && (m.i == 1.)) {
+        U64 geometryGeneration, guiEditGeneration, trackLinkHash;
+        if (overlayPolygonsHold(time, *transform, &geometryGeneration, &guiEditGeneration, &trackLinkHash)) {
+            polygons = _imp->overlayPolygons;
+        }
     }
-    U64 geometryGeneration, guiEditGeneration, trackLinkHash;
-    if (!overlayPolygonsHold(time, *transform, &geometryGeneration, &guiEditGeneration, &trackLinkHash)) {
-        return nullptr;
+    if (lookups) {
+        OverlayHitLookups::Lookup& lookup = lookups->_lookups[this];
+        lookup.time = time;
+        lookup.transform = *transform;
+        lookup.polygons = polygons;
     }
 
-    return _imp->overlayPolygons.get();
+    return polygons.get();
 }
 
 bool
 Bezier::getCachedOverlayHandleBBox(double time,
                                    Transform::Matrix3x3* transform,
-                                   RectD* bbox) const
+                                   RectD* bbox,
+                                   OverlayHitLookups* lookups) const
 {
-    const BezierOverlayPolygons* polygons = getHitTestOverlayPolygons(time, transform);
+    const BezierOverlayPolygons* polygons = getHitTestOverlayPolygons(time, transform, lookups);
     if (!polygons) {
         return false;
-    }
-    if (!polygons->handleBBoxFilled) {
-        // The polygons still hold, so the points are where they were when evaluated and the
-        // transform is theirs. Every point and handle is read and transformed as isNearbyTangent()
-        // does, so the box holds the very values it compares.
-        RectD handles(std::numeric_limits<double>::infinity(),
-                      std::numeric_limits<double>::infinity(),
-                      -std::numeric_limits<double>::infinity(),
-                      -std::numeric_limits<double>::infinity());
-        const std::list<BezierCPPtr>* lists[] = { &getControlPoints(), &getFeatherPoints() };
-        for (const std::list<BezierCPPtr>* list : lists) {
-            for (std::list<BezierCPPtr>::const_iterator it = list->begin(); it != list->end(); ++it) {
-                Transform::Point3D p, left, right;
-                p.z = left.z = right.z = 1;
-                (*it)->getPositionAtTime(true, time, ViewIdx(0), &p.x, &p.y);
-                (*it)->getLeftBezierPointAtTime(true, time, ViewIdx(0), &left.x, &left.y);
-                (*it)->getRightBezierPointAtTime(true, time, ViewIdx(0), &right.x, &right.y);
-                extendOverlayBBox(Transform::matApplyProjected(*transform, p), &handles);
-                extendOverlayBBox(Transform::matApplyProjected(*transform, left), &handles);
-                extendOverlayBBox(Transform::matApplyProjected(*transform, right), &handles);
-            }
-        }
-        polygons->handleBBox = handles;
-        polygons->handleBBoxFilled = true;
     }
     *bbox = polygons->handleBBox;
     if (!overlayBBoxUsable(*bbox)) {
@@ -4015,6 +4020,24 @@ Bezier::getOverlayPolygons(double time,
                                                          true, nullptr, &points, &polygons->featherBBox, density);
         appendVertices(points, &polygons->feather);
     }
+    // Every point and handle is read and transformed as isNearbyTangent() does, so the box holds
+    // the very values it compares.
+    polygons->handleBBox = empty;
+    {
+        const std::list<BezierCPPtr>* lists[] = { &getControlPoints(), &getFeatherPoints() };
+        for (const std::list<BezierCPPtr>* list : lists) {
+            for (std::list<BezierCPPtr>::const_iterator it = list->begin(); it != list->end(); ++it) {
+                Transform::Point3D p, left, right;
+                p.z = left.z = right.z = 1;
+                (*it)->getPositionAtTime(true, time, ViewIdx(0), &p.x, &p.y);
+                (*it)->getLeftBezierPointAtTime(true, time, ViewIdx(0), &left.x, &left.y);
+                (*it)->getRightBezierPointAtTime(true, time, ViewIdx(0), &right.x, &right.y);
+                extendOverlayBBox(Transform::matApplyProjected(transform, p), &polygons->handleBBox);
+                extendOverlayBBox(Transform::matApplyProjected(transform, left), &polygons->handleBBox);
+                extendOverlayBBox(Transform::matApplyProjected(transform, right), &polygons->handleBBox);
+            }
+        }
+    }
 
     _imp->overlayPolygons = polygons;
     _imp->overlayTime = time;
@@ -4074,14 +4097,15 @@ Bezier::isNearbyControlPoint(double x,
                              double y,
                              double acceptance,
                              ControlPointSelectionPrefEnum pref,
-                             int* index) const
+                             int* index,
+                             OverlayHitLookups* lookups) const
 {
     ///only called on the main-thread
     assert( QThread::currentThread() == qApp->thread() );
     double time = getContext()->getTimelineCurrentTime();
     Transform::Matrix3x3 transform;
     RectD bbox;
-    if (getCachedOverlayBBox(time, &transform, &bbox) && overlayBBoxMisses(bbox, x, y, acceptance)) {
+    if (getCachedOverlayBBox(time, &transform, &bbox, lookups) && overlayBBoxMisses(bbox, x, y, acceptance)) {
         *index = -1;
 
         return std::make_pair(BezierCPPtr(), BezierCPPtr());
@@ -4373,8 +4397,24 @@ Bezier::allPointsLocked() const
 bool
 Bezier::hasTrackLinks() const
 {
+    // Read before the lists: an edit after the read leaves the answer stored against an old key.
+    const U64 epoch = BezierCP::getTrackLinkEpoch();
     QMutexLocker l(&itemMutex);
+    const U64 listGeneration = _imp->pointListGeneration.load(std::memory_order_acquire);
+    if (_imp->trackLinksKnown && (_imp->trackLinksEpoch == epoch) && (_imp->trackLinksListGeneration == listGeneration)) {
+        return _imp->trackLinks;
+    }
+    _imp->trackLinks = anyPointTrackLinkedLocked();
+    _imp->trackLinksEpoch = epoch;
+    _imp->trackLinksListGeneration = listGeneration;
+    _imp->trackLinksKnown = true;
 
+    return _imp->trackLinks;
+}
+
+bool
+Bezier::anyPointTrackLinkedLocked() const
+{
     // Walks the lists in place rather than through allPointsLocked(): the overlay asks every
     // shape on every redraw, and a point listed twice answers the same.
     const BezierCPs* lists[] = { &_imp->points, &_imp->featherPoints, &_imp->guiPoints, &_imp->guiFeatherPoints };

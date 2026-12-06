@@ -57,6 +57,24 @@ NATRON_NAMESPACE_ENTER
 
 ////////////////////////////////////ControlPoint////////////////////////////////////
 
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+std::atomic<U64> trackLinkEpoch(0);
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
+
+void
+BezierCPPrivate::advanceTrackLinkEpoch()
+{
+    trackLinkEpoch.fetch_add(1, std::memory_order_acq_rel);
+}
+
+U64
+BezierCP::getTrackLinkEpoch()
+{
+    return trackLinkEpoch.load(std::memory_order_acquire);
+}
+
 BezierCP::BezierCP()
     : _imp( new BezierCPPrivate( BezierPtr() ) )
 {
@@ -1170,8 +1188,8 @@ BezierCP::clone(const BezierCP & other)
         _imp->broken = other._imp->broken.load();
         _imp->guiBroken = other._imp->broken.load();
 
-        _imp->trackLink = other._imp->trackLink;
-        _imp->guiTrackLink = other._imp->trackLink;
+        _imp->setTrackLink(&_imp->trackLink, other._imp->trackLink);
+        _imp->setTrackLink(&_imp->guiTrackLink, other._imp->trackLink);
         _imp->trackOffsets = other._imp->trackOffsets;
         _imp->guiTrackOffsets = other._imp->trackOffsets;
     }
@@ -1352,9 +1370,9 @@ BezierCP::updateTrackLinkState(double time)
     // The track's state is not an edit: renders take it at once, unless a link change made
     // during one is still waiting to be written back.
     if (_imp->trackLink == link) {
-        _imp->trackLink = updated;
+        _imp->setTrackLink(&_imp->trackLink, updated);
     }
-    _imp->guiTrackLink = updated;
+    _imp->setTrackLink(&_imp->guiTrackLink, updated);
 
     return true;
 }
@@ -1372,10 +1390,10 @@ BezierCP::resolveTrackLink(const TrackMarkerPtr& marker)
         }
         std::shared_ptr<BezierCPTrackLink> link = std::make_shared<BezierCPTrackLink>(**sides[i]);
         link->marker = marker;
-        *sides[i] = link;
+        _imp->setTrackLink(sides[i], link);
     }
     if (shared) {
-        _imp->guiTrackLink = _imp->trackLink;
+        _imp->setTrackLink(&_imp->guiTrackLink, _imp->trackLink);
     }
 }
 
@@ -1418,10 +1436,10 @@ BezierCP::linkToTrack(const TrackMarkerPtr& marker,
 
     QMutexLocker l(&_imp->staticPositionMutex);
     if (!useGuiCurves) {
-        _imp->trackLink = link;
+        _imp->setTrackLink(&_imp->trackLink, link);
         _imp->trackOffsets = offsets[0];
     }
-    _imp->guiTrackLink = link;
+    _imp->setTrackLink(&_imp->guiTrackLink, link);
     _imp->guiTrackOffsets = offsets[1];
 }
 
@@ -1431,9 +1449,9 @@ BezierCP::unlinkFromTrack(bool useGuiCurves)
     QMutexLocker l(&_imp->staticPositionMutex);
 
     if (!useGuiCurves) {
-        _imp->trackLink.reset();
+        _imp->setTrackLink(&_imp->trackLink, BezierCPTrackLinkConstPtr());
     }
-    _imp->guiTrackLink.reset();
+    _imp->setTrackLink(&_imp->guiTrackLink, BezierCPTrackLinkConstPtr());
 }
 
 void
@@ -1456,7 +1474,7 @@ BezierCP::cloneInternalCurvesToGuiCurves()
     _imp->guiRightX = _imp->rightX;
     _imp->guiRightY = _imp->rightY;
     _imp->guiBroken = _imp->broken.load();
-    _imp->guiTrackLink = _imp->trackLink;
+    _imp->setTrackLink(&_imp->guiTrackLink, _imp->trackLink);
     _imp->guiTrackOffsets = _imp->trackOffsets;
 }
 
@@ -1480,7 +1498,7 @@ BezierCP::cloneGuiCurvesToInternalCurves()
     _imp->rightX = _imp->guiRightX;
     _imp->rightY = _imp->guiRightY;
     _imp->broken = _imp->guiBroken.load();
-    _imp->trackLink = _imp->guiTrackLink;
+    _imp->setTrackLink(&_imp->trackLink, _imp->guiTrackLink);
     _imp->trackOffsets = _imp->guiTrackOffsets;
 }
 
@@ -1528,7 +1546,7 @@ BezierCP::cloneGuiState(const BezierCP& other,
         _imp->leftY = guiLeftY;
         _imp->rightX = guiRightX;
         _imp->rightY = guiRightY;
-        _imp->trackLink = trackLink;
+        _imp->setTrackLink(&_imp->trackLink, trackLink);
         _imp->trackOffsets = guiTrackOffsets;
         _imp->broken = broken;
     }
@@ -1539,7 +1557,7 @@ BezierCP::cloneGuiState(const BezierCP& other,
     _imp->guiRightX = guiRightX;
     _imp->guiRightY = guiRightY;
     _imp->guiBroken = broken;
-    _imp->guiTrackLink = trackLink;
+    _imp->setTrackLink(&_imp->guiTrackLink, trackLink);
     _imp->guiTrackOffsets = guiTrackOffsets;
 }
 
@@ -1561,7 +1579,7 @@ BezierCP::cloneInternalCurvesToGuiCurvesAtTime(double time)
     _imp->guiRightX = _imp->rightX;
     _imp->guiRightY = _imp->rightY;
     _imp->guiBroken = _imp->broken.load();
-    _imp->guiTrackLink = _imp->trackLink;
+    _imp->setTrackLink(&_imp->guiTrackLink, _imp->trackLink);
     _imp->guiTrackOffsets = _imp->trackOffsets;
 }
 
@@ -1583,7 +1601,7 @@ BezierCP::cloneGuiCurvesToInternalCurvesAtTime(double time)
     _imp->rightX = _imp->guiRightX;
     _imp->rightY = _imp->guiRightY;
     _imp->broken = _imp->guiBroken.load();
-    _imp->trackLink = _imp->guiTrackLink;
+    _imp->setTrackLink(&_imp->trackLink, _imp->guiTrackLink);
     _imp->trackOffsets = _imp->guiTrackOffsets;
 }
 

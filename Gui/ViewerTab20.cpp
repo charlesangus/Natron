@@ -38,6 +38,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_OFF
 #include <QKeyEvent>
 GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 
+#include "Engine/Bezier.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
@@ -625,6 +626,7 @@ public:
     PenMotionProbe()
         : _probe(OverlayDrawProbe::instance())
         , _startMs(_probe ? OverlayDrawProbe::nowMs() : 0.)
+        , _startLookups(Bezier::getOverlayHitLookupCount())
     {
         s_penRotoHoverMs = 0.;
     }
@@ -632,13 +634,14 @@ public:
     ~PenMotionProbe()
     {
         if (_probe) {
-            _probe->notePen(_startMs, OverlayDrawProbe::nowMs(), s_penRotoHoverMs);
+            _probe->notePen(_startMs, OverlayDrawProbe::nowMs(), s_penRotoHoverMs, Bezier::getOverlayHitLookupCount() - _startLookups);
         }
     }
 
 private:
     OverlayDrawProbe* _probe;
     double _startMs;
+    U64 _startLookups;
 };
 }
 

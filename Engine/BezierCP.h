@@ -208,6 +208,12 @@ public:
     bool isLinkedToTrack(bool useGuiCurves = true) const;
 
     /**
+     * @brief Advanced, after the write, whenever any point's link on either side starts or stops
+     * following a track, so that a count of linked points kept against it stays exact.
+     **/
+    static U64 getTrackLinkEpoch();
+
+    /**
      * @brief The linked track when it can be followed: it still exists, belongs to its tracker
      * and the tracker node is active. Null otherwise.
      **/

@@ -32,6 +32,7 @@
 #include <list>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -46,6 +47,7 @@ CLANG_DIAG_ON(deprecated-declarations)
 #include "Engine/EngineFwd.h"
 #include "Engine/RectI.h"
 #include "Engine/RotoDrawableItem.h"
+#include "Engine/Transform.h"
 #include "Engine/ViewIdx.h"
 
 #define ROTO_BEZIER_EVAL_ITERATIVE
@@ -63,13 +65,34 @@ struct BezierOverlayPolygons {
     RectD featherBBox;
     bool hasFeather;
     // Around every control and feather point and their left and right handles, under the same
-    // transform. Filled on the first hit test that asks for it rather than with the polygons, so
-    // that re-evaluating shapes while they are dragged does not pay for it. Main thread only.
-    mutable RectD handleBBox;
-    mutable bool handleBBoxFilled = false;
+    // transform, read as BezierCP::isNearbyTangent() reads them.
+    RectD handleBBox;
 };
 
 typedef std::shared_ptr<const BezierOverlayPolygons> BezierOverlayPolygonsConstPtr;
+
+class Bezier;
+
+/**
+ * @brief Each shape's hit-test overlay lookup, kept across the hit tests of one pen motion so that
+ * a shape is looked up once however many of them visit it. Only valid while neither the shapes
+ * nor their transforms change. Main thread only.
+ **/
+class OverlayHitLookups {
+public:
+    OverlayHitLookups() = default;
+
+private:
+    friend class Bezier;
+
+    struct Lookup {
+        double time;
+        Transform::Matrix3x3 transform;
+        BezierOverlayPolygonsConstPtr polygons;
+    };
+
+    std::unordered_map<const Bezier*, Lookup> _lookups;
+};
 
 /**
  * @brief How many points a Bezier segment evaluated with nbPointsPerSegment -1 gets: one per
@@ -206,8 +229,9 @@ public:
      * the cubic bezier curve of the feather points or of the control points or not.
      * @returns The index of the starting control point (P0) of the bezier segment on which the given
      * point lies. If the point doesn't belong to any bezier segment of this curve then it will return -1.
+     * lookups, when given, keeps the shape's overlay lookup for the other hit tests of a pen motion.
      **/
-    int isPointOnCurve(double x, double y, double acceptance, double *t, bool* feather) const;
+    int isPointOnCurve(double x, double y, double acceptance, double* t, bool* feather, OverlayHitLookups* lookups = nullptr) const;
 
     /**
      * @brief Set whether the curve is finished or not. A finished curve will have an arc between the first
@@ -621,8 +645,9 @@ public:
      * for, and has the feather; false otherwise, with
      * nothing evaluated. Every control point, feather point and point of a curve or feather segment
      * lies in it; tangent handles need not. transform is set to getOverlayTransformAtTime() at time either way. Main thread only.
+     * lookups, when given, answers from and keeps this shape's lookup there.
      **/
-    bool getCachedOverlayBBox(double time, Transform::Matrix3x3* transform, RectD* bbox) const;
+    bool getCachedOverlayBBox(double time, Transform::Matrix3x3* transform, RectD* bbox, OverlayHitLookups* lookups = nullptr) const;
 
     /**
      * @brief True when (x,y) is farther than margin from bbox along x or y.
@@ -634,15 +659,22 @@ public:
      * read as BezierCP::isNearbyTangent() reads them, padded for rounding, when the
      * getOverlayPolygons() result kept still holds at time; false otherwise. Unlike
      * getCachedOverlayBBox() it does not need the feather to have been evaluated. transform is
-     * set to getOverlayTransformAtTime() at time either way. Main thread only.
+     * set to getOverlayTransformAtTime() at time either way. Main thread only. lookups as for
+     * getCachedOverlayBBox().
      **/
-    bool getCachedOverlayHandleBBox(double time, Transform::Matrix3x3* transform, RectD* bbox) const;
+    bool getCachedOverlayHandleBBox(double time, Transform::Matrix3x3* transform, RectD* bbox, OverlayHitLookups* lookups = nullptr) const;
 
     /**
      * @brief With false, getCachedOverlayBBox() and getCachedOverlayHandleBBox() always return false so hit tests take their exact
      * path. For tests comparing both.
      **/
     static void setOverlayHitBoxesEnabled(bool enabled);
+
+    /**
+     * @brief How many times a hit test has evaluated a shape's overlay transform and checked its
+     * kept polygons, lookups answered from an OverlayHitLookups aside. Main thread only.
+     **/
+    static U64 getOverlayHitLookupCount();
     static void bezierSegmentListBboxUpdate(bool useGuiCurves,
                                             const std::list<BezierCPPtr> & points,
                                             bool finished,
@@ -680,9 +712,9 @@ public:
     /**
      * @brief Returns a pointer to a nearby control point if any. This function  also returns the feather point
      * The first member is the actual point nearby, and the second the counter part (i.e: either the feather point
-     * if the first is a control point, or the other way around).
+     * if the first is a control point, or the other way around). lookups as for isPointOnCurve().
      **/
-    std::pair<BezierCPPtr, BezierCPPtr>isNearbyControlPoint(double x, double y, double acceptance, ControlPointSelectionPrefEnum pref, int* index) const;
+    std::pair<BezierCPPtr, BezierCPPtr> isNearbyControlPoint(double x, double y, double acceptance, ControlPointSelectionPrefEnum pref, int* index, OverlayHitLookups* lookups = nullptr) const;
 
     /**
      * @brief Given the control point in parameter, return its index in the curve's control points list.
@@ -829,8 +861,9 @@ private:
     /**
      * @brief The kept getOverlayPolygons() result when hit boxes are on, transform is affine and
      * the result holds at time; null otherwise. Sets transform to getOverlayTransformAtTime().
+     * With lookups, a lookup of this shape at time kept there is answered without another.
      **/
-    const BezierOverlayPolygons* getHitTestOverlayPolygons(double time, Transform::Matrix3x3* transform) const;
+    const BezierOverlayPolygons* getHitTestOverlayPolygons(double time, Transform::Matrix3x3* transform, OverlayHitLookups* lookups) const;
 
     void computePolygonOrientation(bool useGuiCurves, double time, bool isStatic) const;
 
@@ -864,6 +897,12 @@ private:
      * the points a render reads. itemMutex must be held.
      **/
     std::list<BezierCPPtr> allPointsLocked() const;
+
+    /**
+     * @brief Whether a point of either side's lists follows a track on either side, walked in
+     * full. itemMutex must be held.
+     **/
+    bool anyPointTrackLinkedLocked() const;
 
     /*
      * @brief If the node is currently involved in a render, returns false, otherwise returns true

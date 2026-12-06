@@ -203,9 +203,10 @@ OverlayDrawProbe::noteWalkPart(WalkPart part,
 void
 OverlayDrawProbe::notePen(double startMs,
                           double endMs,
-                          double rotoHoverMs)
+                          double rotoHoverMs,
+                          unsigned long long boxLookups)
 {
-    std::fprintf(_log, "{\"pen\": 1, \"start_ms\": %.3f, \"end_ms\": %.3f, \"pen_ms\": %.4f, \"roto_hover_ms\": %.4f}\n", startMs, endMs, endMs - startMs, rotoHoverMs);
+    std::fprintf(_log, "{\"pen\": 1, \"start_ms\": %.3f, \"end_ms\": %.3f, \"pen_ms\": %.4f, \"roto_hover_ms\": %.4f, \"box_lookups\": %llu}\n", startMs, endMs, endMs - startMs, rotoHoverMs, boxLookups);
     std::fflush(_log);
 }
 

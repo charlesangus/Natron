@@ -429,6 +429,14 @@ struct BezierPrivate
     std::set<BezierCPPtr> guiDirtyPoints;
     // Advanced by each edit of the GUI copy alone, which leaves the content hash as it was.
     std::atomic<U64> guiEditGeneration;
+    // Advanced, after the edit, whenever any of the four lists gains or loses a point.
+    std::atomic<U64> pointListGeneration;
+    // Bezier::hasTrackLinks()'s last answer and the pointListGeneration and
+    // BezierCP::getTrackLinkEpoch() it was computed at. Protected by the item mutex.
+    mutable bool trackLinksKnown;
+    mutable bool trackLinks;
+    mutable U64 trackLinksListGeneration;
+    mutable U64 trackLinksEpoch;
 
     // The last Bezier::getOverlayPolygons() result and what it was evaluated from.
     mutable std::shared_ptr<const BezierOverlayPolygons> overlayPolygons;
@@ -464,6 +472,11 @@ struct BezierPrivate
         , guiDirtyTimes()
         , guiDirtyPoints()
         , guiEditGeneration(0)
+        , pointListGeneration(0)
+        , trackLinksKnown(false)
+        , trackLinks(false)
+        , trackLinksListGeneration(0)
+        , trackLinksEpoch(0)
         , overlayPolygons()
         , overlayTime(0.)
         , overlayGeometryGeneration(0)
@@ -558,6 +571,13 @@ struct BezierPrivate
         featherPoints = guiFeatherPoints;
         finished = guiFinished;
         isOpenBezier = guiIsOpenBezier;
+        pointListsEdited();
+    }
+
+    // Called with the item mutex held after every change of the lists' points.
+    void pointListsEdited()
+    {
+        pointListGeneration.fetch_add(1, std::memory_order_acq_rel);
     }
 
     bool hasKeyframeAtTime(bool useGuiCurves,

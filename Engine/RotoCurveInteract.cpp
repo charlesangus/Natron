@@ -403,11 +403,14 @@ RotoCurveInteract::nearbyShownBezier(const QPointF& pos,
                                      double tolerance,
                                      int* index,
                                      double* t,
-                                     bool* feather) const
+                                     bool* feather,
+                                     OverlayHitLookups* lookups) const
 {
-    return getCurveContext()->isNearbyBezier(pos.x(), pos.y(), tolerance, index, t, feather, [this](const BezierPtr& curve) {
-        return isCurveShown(curve);
-    });
+    return getCurveContext()->isNearbyBezier(
+        pos.x(), pos.y(), tolerance, index, t, feather, [this](const BezierPtr& curve) {
+            return isCurveShown(curve);
+        },
+        lookups);
 }
 
 bool
@@ -2675,7 +2678,8 @@ RotoCurveInteract::isNearbySelectedCpsBoundingBox(const QPointF& pos,
 std::pair<BezierCPPtr, BezierCPPtr>
 RotoCurveInteract::isNearbyFeatherBar(double time,
                                       const std::pair<double, double>& pixelScale,
-                                      const QPointF& pos) const
+                                      const QPointF& pos,
+                                      OverlayHitLookups* lookups) const
 {
     double distFeatherX = 20. * pixelScale.first;
     double acceptance = 10 * pixelScale.second;
@@ -2701,7 +2705,7 @@ RotoCurveInteract::isNearbyFeatherBar(double time,
         // past the control point when they coincide, and is hit within acceptance of that.
         Transform::Matrix3x3 transform;
         RectD bbox;
-        if (isBezier->getCachedOverlayBBox(time, &transform, &bbox) && Bezier::overlayBBoxMisses(bbox, pos.x(), pos.y(), distFeatherX + acceptance)) {
+        if (isBezier->getCachedOverlayBBox(time, &transform, &bbox, lookups) && Bezier::overlayBBoxMisses(bbox, pos.x(), pos.y(), distFeatherX + acceptance)) {
             continue;
         }
 
@@ -4779,12 +4783,15 @@ RotoCurveInteract::onOverlayPenMotion(double time,
     const bool featherVisible = isFeatherVisible();
 
     if ((state == eEventStateNone) && (hoverState == eHoverStateNothing)) {
+        // Nothing below edits a shape or its transform, so each shape is looked up once for all
+        // the hit tests.
+        OverlayHitLookups lookups;
         if ((state != eEventStateDraggingControlPoint) && (state != eEventStateDraggingSelectedControlPoints)) {
             for (SelectedItems::const_iterator it = selectedItems.begin(); it != selectedItems.end(); ++it) {
                 int index = -1;
                 Bezier* isBezier = dynamic_cast<Bezier*>(it->get());
                 if (isBezier) {
-                    std::pair<BezierCPPtr, BezierCPPtr> nb = isBezier->isNearbyControlPoint(pos.x(), pos.y(), cpTol, Bezier::eControlPointSelectionPrefWhateverFirst, &index);
+                    std::pair<BezierCPPtr, BezierCPPtr> nb = isBezier->isNearbyControlPoint(pos.x(), pos.y(), cpTol, Bezier::eControlPointSelectionPrefWhateverFirst, &index, &lookups);
                     if ((index != -1) && ((!nb.first->isFeatherPoint() && !featherVisible) || featherVisible)) {
                         setHoverCursor(eCursorCross);
                         cursorSet = true;
@@ -4802,7 +4809,7 @@ RotoCurveInteract::onOverlayPenMotion(double time,
             for (std::unordered_map<const Bezier*, std::vector<const SelectedCP*>>::const_iterator shape = selection.cps.begin(); !cursorSet && (shape != selection.cps.end()); ++shape) {
                 Transform::Matrix3x3 transform;
                 RectD handles;
-                if (shape->first->getCachedOverlayHandleBBox(time, &transform, &handles) && Bezier::overlayBBoxMisses(handles, pos.x(), pos.y(), cpTol)) {
+                if (shape->first->getCachedOverlayHandleBBox(time, &transform, &handles, &lookups) && Bezier::overlayBBoxMisses(handles, pos.x(), pos.y(), cpTol)) {
                     continue;
                 }
                 for (std::vector<const SelectedCP*>::const_iterator it = shape->second.begin(); it != shape->second.end(); ++it) {
@@ -4820,7 +4827,7 @@ RotoCurveInteract::onOverlayPenMotion(double time,
             double nearbyBezierT;
             int nearbyBezierCPIndex;
             bool isFeather;
-            BezierPtr nearbyBezier = nearbyShownBezier(pos, bezierSelectionTolerance, &nearbyBezierCPIndex, &nearbyBezierT, &isFeather);
+            BezierPtr nearbyBezier = nearbyShownBezier(pos, bezierSelectionTolerance, &nearbyBezierCPIndex, &nearbyBezierT, &isFeather, &lookups);
             if (isFeather && !featherVisible) {
                 nearbyBezier.reset();
             }
@@ -4841,7 +4848,7 @@ RotoCurveInteract::onOverlayPenMotion(double time,
 
         SelectedCP nearbyFeatherBar;
         if (!cursorSet && featherVisible) {
-            nearbyFeatherBar = isNearbyFeatherBar(time, pixelScale, pos);
+            nearbyFeatherBar = isNearbyFeatherBar(time, pixelScale, pos, &lookups);
             if (nearbyFeatherBar.first && nearbyFeatherBar.second) {
                 featherBarBeingHovered = nearbyFeatherBar;
                 redraw = true;

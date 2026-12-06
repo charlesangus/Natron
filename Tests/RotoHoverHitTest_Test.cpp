@@ -791,3 +791,35 @@ TEST_F(RotoHoverHitTest24Points, HoverOver500Selected24PointShapesIsCheap)
               << kPoints << "-point shapes, median " << medianMs << " ms (max " << boxed.back() << ")" << std::endl;
     EXPECT_LE(medianMs, 10.);
 }
+
+// Each of the hover's hit tests visits every shape; they share one overlay lookup per shape.
+TEST_F(RotoHoverHitTest24Points, EmptySpaceHoverLooksEachShapeUpOnce)
+{
+    std::vector<QPointF> lookedUp = emptyPositions();
+    lookedUp.push_back(gapBelowRightOf(50));
+    for (std::size_t i = 0; i < lookedUp.size(); ++i) {
+        const U64 before = Bezier::getOverlayHitLookupCount();
+        timedHover(lookedUp[i]);
+        const U64 lookups = Bezier::getOverlayHitLookupCount() - before;
+        EXPECT_LT((U64)0, lookups) << "at " << lookedUp[i].x() << ", " << lookedUp[i].y();
+        EXPECT_LE(lookups, (U64)kShapes) << "at " << lookedUp[i].x() << ", " << lookedUp[i].y();
+        EXPECT_EQ((int)eCursorDefault, (int)_ui->hoverCursor());
+    }
+}
+
+TEST_F(RotoHoverHitTest24Points, EmptySpaceHoverIsCheap)
+{
+    const std::vector<QPointF> empty = emptyPositions();
+    std::vector<double> times;
+    for (int round = 0; round < 25; ++round) {
+        for (std::size_t i = 0; i < empty.size(); ++i) {
+            times.push_back(timedHover(empty[i]));
+        }
+    }
+    std::sort(times.begin(), times.end());
+    const double medianMs = times[times.size() / 2];
+
+    std::cout << "RotoHoverHitTest24Points: " << times.size() << " empty-space hovers over " << kShapes << " selected "
+              << kPoints << "-point shapes, median " << medianMs << " ms (max " << times.back() << ")" << std::endl;
+    EXPECT_LE(medianMs, 5.);
+}

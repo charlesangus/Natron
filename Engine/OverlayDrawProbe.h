@@ -193,11 +193,12 @@ public:
     void noteHost(double hostMs);
 
     /**
-     * @brief Logs one pen motion on its own line, with pen_ms (all of ViewerTab::notifyOverlaysPenMotion)
-     * and roto_hover_ms (the part spent in Roto nodes' pen motion handlers). A record has pen: 1 and
-     * no duration_ms, so it is not a pass.
+     * @brief Logs one pen motion on its own line, with pen_ms (all of ViewerTab::notifyOverlaysPenMotion),
+     * roto_hover_ms (the part spent in Roto nodes' pen motion handlers) and box_lookups (how many
+     * shape overlay lookups its hit tests made, Bezier::getOverlayHitLookupCount()). A record has
+     * pen: 1 and no duration_ms, so it is not a pass.
      **/
-    void notePen(double startMs, double endMs, double rotoHoverMs);
+    void notePen(double startMs, double endMs, double rotoHoverMs, unsigned long long boxLookups);
 
     /**
      * @brief GPU timestamps and a samples-passed count around the Roto draw lists, read by notePass.

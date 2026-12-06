@@ -1037,7 +1037,8 @@ public:
 
     void buildToolsOverlay(const std::pair<double, double>& pixelScale, OverlayDrawList* list, OverlayDrawList* viewportList);
 
-    std::pair<BezierCPPtr, BezierCPPtr> isNearbyFeatherBar(double time, const std::pair<double, double>& pixelScale, const QPointF& pos) const;
+    // lookups as for Bezier::isPointOnCurve().
+    std::pair<BezierCPPtr, BezierCPPtr> isNearbyFeatherBar(double time, const std::pair<double, double>& pixelScale, const QPointF& pos, OverlayHitLookups* lookups = nullptr) const;
 
     bool isNearbySelectedCpsCrossHair(const QPointF& pos) const;
 
@@ -1229,7 +1230,7 @@ protected:
     virtual void appendOverlayExtrasSignature(double /*time*/, ContentHasher* /*hasher*/) const { }
 
     // The nearest shown curve within tolerance of pos, as RotoCurveContext::isNearbyBezier() finds it.
-    BezierPtr nearbyShownBezier(const QPointF& pos, double tolerance, int* index, double* t, bool* feather) const;
+    BezierPtr nearbyShownBezier(const QPointF& pos, double tolerance, int* index, double* t, bool* feather, OverlayHitLookups* lookups = nullptr) const;
 
     // Called first thing on pen down.
     virtual void onPenDownStarted(PenType /*pen*/) { }

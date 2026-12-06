@@ -443,7 +443,10 @@ Each rep sweeps the mouse across the viewer (`ROTO_BENCH_DRAG_EVENTS + 1` forced
 repaints until a pass reports every mapping landed (up to `ROTO_BENCH_OVERLAY_LAND_TIMEOUT_S`, default 60),
 so the cached redraws never include mapping in flight. After the last rep it changes one knob of the
 chain (k1 of the LensDistortion, the SplineWarp's amount, k1 of the STMap's UV lens), repaints until the
-mapping lands again and puts it back. `none` has no remap step.
+mapping lands again and puts it back. `none` has no remap step. The reps only note when their sweeps
+and redraws began and ended; the probe log, which grows to megabytes, is read once after the last rep,
+after a heartbeat, so the GUI thread's time reading it is neither in a rep's window nor a stall
+attributed to one.
 
 The record has `warp` and `shapes`, and `median_ms`/`p95_ms` are the GUI-thread mapping time per frame
 over the hover and unchanged passes (`headline` is `values`). Fields, each with `_passes`, `_p50_ms`,
@@ -585,10 +588,11 @@ Every pass also carries the paint split, the draw-list split and one entry per o
   fragments those lists passed (`GL_SAMPLES_PASSED`), read after the closing `glFinish`; absent when
   the context has no GL 3.3 query entry points.
 - A pen motion writes its own line, with `pen: 1`, `start_ms`, `end_ms`, `pen_ms` (all of
-  `ViewerTab::notifyOverlaysPenMotion`) and `roto_hover_ms` (the part in Roto nodes' pen motion
-  handlers). It has no `duration_ms`. An op record whose window holds pen motions gets `pen` and
-  `pen_roto_hover` spreads, and `stall_pen`: each stall with the `pen_ms` and `roto_hover_ms` of the pen
-  motions it overlaps.
+  `ViewerTab::notifyOverlaysPenMotion`), `roto_hover_ms` (the part in Roto nodes' pen motion
+  handlers) and `box_lookups` (how many shape overlay lookups its hit tests made: one per shape per
+  hover when nothing repeats a lookup). It has no `duration_ms`. An op record whose window holds pen
+  motions gets `pen` and `pen_roto_hover` spreads, `pen_box_lookups_p50`, `_p95` and `_max`, and
+  `stall_pen`: each stall with the `pen_ms` and `roto_hover_ms` of the pen motions it overlaps.
 - `NATRON_OVERLAY_PROBE_GL=noshadow|nosmooth|nodash`, read when the probe starts: the renderer then
   skips the shadow pass, draws without line and point smoothing, or draws dashed lines solid, to time
   what each costs the GPU. Without the probe the variable does nothing.

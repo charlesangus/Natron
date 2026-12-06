@@ -330,6 +330,9 @@ void popattract_spring(uint3 tid : SV_DispatchThreadID)
         return;
     float qf[3];
     Dbl q[3];
+    // Left as a loop, this fill makes lavapipe (Mesa 25.2 and later) segfault running the kernel
+    // whenever a loop bounded by a push constant, as in the Id and Nearest searches, runs.
+    [ForceUnroll]
     for (uint c = 0u; c < 3u; ++c)
     {
         qf[c] = loadFloat(params.colP + c, e);

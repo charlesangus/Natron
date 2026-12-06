@@ -182,40 +182,65 @@ float weight(float s)
     return ws + s * (constFloat(kConstWeightEnd) - ws);
 }
 
-// The samplers are called from many places: inlined at each, they would make the kernel many
-// times larger.
-[noinline]
-float sampleDistance(uint grid, float3 x)
+// The accessors of the first and second distance and velocity grids, kept across the samples of
+// one particle.
+static pnanovdb_readaccessor_t distanceAccessors[2];
+static pnanovdb_readaccessor_t velocityAccessors[2];
+
+uint colliderCount()
 {
-    return nanoVdbSampleFloat(grids, grid, x);
+    return flag(kHasSecond) ? 2u : 1u;
 }
 
-[noinline]
-float3 sampleVelocity(uint grid, float3 x)
-{
-    return nanoVdbSampleVec3(grids, grid, x);
-}
-
-float firstDistance(float3 x)
-{
-    return sampleDistance(consts[kConstGridFirst], x) - constFloat(kConstShellFirst);
-}
-
-float secondDistance(float3 x)
-{
-    return sampleDistance(consts[kConstGridSecond], x) - constFloat(kConstShellSecond);
-}
-
-[noinline]
-float fieldDistance(float3 x, float s)
+void initAccessors()
 {
     if (!flag(kHasFirst))
+        return;
+    for (uint g = 0u; g < colliderCount(); ++g)
+    {
+        distanceAccessors[g] = nanoVdbAccessor(grids, consts[kConstGridFirst + g]);
+        if (flag(kFirstVelocity << g))
+            velocityAccessors[g] = nanoVdbAccessor(grids, consts[kConstVelocityFirst + g]);
+    }
+}
+
+// Lavapipe inlines every call, so each sampler is reached from as few places as possible: the
+// colliders are sampled in loops rather than one after the other.
+[noinline]
+float sampleDistance(uint g, float3 x)
+{
+    return nanoVdbSampleFloat(grids, consts[kConstGridFirst + g], distanceAccessors[g], x) - constFloat(kConstShellFirst + g);
+}
+
+[noinline]
+float3 sampleVelocity(uint g, float3 x)
+{
+    return nanoVdbSampleVec3(grids, consts[kConstVelocityFirst + g], velocityAccessors[g], x);
+}
+
+// The distances to the first collider and, with a second, to it.
+float2 colliderDistances(float3 x)
+{
+    float2 d = float2(0.0, 0.0);
+    [loop]
+    for (uint g = 0u; g < colliderCount(); ++g)
+        d[g] = sampleDistance(g, x);
+    return d;
+}
+
+// The distance to the field at x, s, and in raw the distances to the first collider and, with a
+// second, to it.
+[noinline]
+float fieldDistance(float3 x, float s, out float2 raw)
+{
+    raw = float2(0.0, 0.0);
+    if (!flag(kHasFirst))
         return infinity();
-    const float d = firstDistance(x);
+    raw = colliderDistances(x);
     if (!flag(kHasSecond))
-        return d;
+        return raw.x;
     const float w = weight(s);
-    precise float blended = (1.0 - w) * d + w * secondDistance(x);
+    precise float blended = (1.0 - w) * raw.x + w * raw.y;
     return blended;
 }
 
@@ -226,52 +251,119 @@ float groundDistance(float3 x)
     return dot3(x - constFloat3(kConstGroundOrigin), constFloat3(kConstGroundNormal));
 }
 
-float distance(float3 x, float s, out bool onGround)
-{
-    const float field = fieldDistance(x, s);
-    const float ground = groundDistance(x);
-    onGround = ground < field;
-    return onGround ? ground : field;
-}
+// When probe() finds the normal as well as the distance.
+static const uint kNormalNever = 0u;
+static const uint kNormalAlways = 1u;
+// Where a particle is put back outside the surface.
+static const uint kNormalBelowOffset = 2u;
+// Where a stuck particle keeps to the surface.
+static const uint kNormalNearSurface = 3u;
 
-float3 normal(float3 x, float s, bool onGround, float3 fallback)
+struct Probe
 {
-    if (onGround || !flag(kHasFirst))
-        return constFloat3(kConstGroundNormal);
-    const float h = 0.5 * constFloat(kConstVoxel);
-    float3 g;
-    for (uint c = 0u; c < 3u; ++c)
-    {
-        float3 e = float3(0.0, 0.0, 0.0);
-        e[c] = h;
-        g[c] = fieldDistance(x + e, s) - fieldDistance(x - e, s);
-    }
+    // The distance to the nearest collider, and whether it is the ground.
+    float d;
+    bool onGround;
+    // The field's distance alone, and its distances to each collider, as motion() takes them.
+    float field;
+    float2 raw;
+    bool hasNormal;
     float3 n;
-    if (normalized(g, n))
-        return n;
-    if (normalized(fallback, n))
-        return n;
-    return float3(0.0, 1.0, 0.0);
+};
+
+// GeoSdfCollide.cpp's distance() at x, s and, as when asks, its normal() there: the centre and the
+// six offsets the normal takes are sampled in one loop.
+Probe probe(float3 x, float s, uint when, float3 fallback)
+{
+    Probe r;
+    r.d = 0.0;
+    r.onGround = false;
+    r.field = 0.0;
+    r.raw = float2(0.0, 0.0);
+    r.hasNormal = false;
+    r.n = float3(0.0, 0.0, 0.0);
+    const float h = 0.5 * constFloat(kConstVoxel);
+    const float ground = groundDistance(x);
+    float3 plus = float3(0.0, 0.0, 0.0);
+    float3 minus = float3(0.0, 0.0, 0.0);
+    [loop]
+    for (uint k = 0u; k < 7u; ++k)
+    {
+        float3 at = x;
+        if (k > 0u)
+        {
+            float3 e = float3(0.0, 0.0, 0.0);
+            e[(k - 1u) >> 1u] = h;
+            at = (((k - 1u) & 1u) == 0u) ? x + e : x - e;
+        }
+        float2 raw;
+        const float field = fieldDistance(at, s, raw);
+        if (k == 0u)
+        {
+            r.field = field;
+            r.raw = raw;
+            r.onGround = ground < field;
+            r.d = r.onGround ? ground : field;
+            if (when == kNormalAlways)
+                r.hasNormal = true;
+            else if (when == kNormalBelowOffset)
+                r.hasNormal = r.d < constFloat(kConstOffset);
+            else if (when == kNormalNearSurface)
+            {
+                const float reach = r.onGround ? kGroundStickReach : kFieldStickReachVoxels * constFloat(kConstVoxel);
+                r.hasNormal = isfinite(r.d) && !(abs(r.d) > reach);
+            }
+            if (!r.hasNormal || r.onGround || !flag(kHasFirst))
+                break;
+        }
+        else if (((k - 1u) & 1u) == 0u)
+            plus[(k - 1u) >> 1u] = field;
+        else
+            minus[(k - 1u) >> 1u] = field;
+    }
+    if (!r.hasNormal)
+        return r;
+    if (r.onGround || !flag(kHasFirst))
+    {
+        r.n = constFloat3(kConstGroundNormal);
+        return r;
+    }
+    const float3 g = plus - minus;
+    if (normalized(g, r.n))
+        return r;
+    if (normalized(fallback, r.n))
+        return r;
+    r.n = float3(0.0, 1.0, 0.0);
+    return r;
 }
 
 float3 colliderVelocity(float3 x, float s, bool onGround)
 {
     if (onGround)
         return float3(0.0, 0.0, 0.0);
-    const float3 a = flag(kFirstVelocity) ? sampleVelocity(consts[kConstVelocityFirst], x) : float3(0.0, 0.0, 0.0);
+    float3 v[2] = { float3(0.0, 0.0, 0.0), float3(0.0, 0.0, 0.0) };
+    if (flag(kHasFirst))
+    {
+        [loop]
+        for (uint g = 0u; g < colliderCount(); ++g)
+        {
+            if (flag(kFirstVelocity << g))
+                v[g] = sampleVelocity(g, x);
+        }
+    }
     if (!flag(kHasSecond))
-        return a;
-    const float3 b = flag(kSecondVelocity) ? sampleVelocity(consts[kConstVelocitySecond], x) : float3(0.0, 0.0, 0.0);
+        return v[0];
     const float w = weight(s);
-    precise float3 blended = a * (1.0 - w) + b * w;
+    precise float3 blended = v[0] * (1.0 - w) + v[1] * w;
     return blended;
 }
 
-float motion(float3 x)
+// How far the surface can move towards the point the field's distances raw were sampled at.
+float motion(float2 raw)
 {
     if (!flag(kHasFirst) || !flag(kHasSecond))
         return 0.0;
-    return abs(secondDistance(x) - firstDistance(x)) * abs(constFloat(kConstWeightEnd) - constFloat(kConstWeightStart));
+    return abs(raw.y - raw.x) * abs(constFloat(kConstWeightEnd) - constFloat(kConstWeightStart));
 }
 
 // The part [s0, s1] of the chord from a to b inside the box where the field can give a distance
@@ -397,66 +489,6 @@ float groundCrossing(Particle q)
     return -1.0;
 }
 
-float fieldAlong(Particle q, float s)
-{
-    return fieldDistance(pathAt(q, s), s);
-}
-
-// The first s in [s0, s1] at which the path enters the distance field, or -1.
-float fieldCrossing(Particle q, float s0, float s1, float reach, float moving)
-{
-    const float h = 0.5 * constFloat(kConstVoxel);
-    const float steps = ceil((s1 - s0) * (reach + moving) / h);
-    uint n = kMaxMarchSteps;
-    if (isfinite(steps))
-        n = (uint)clamp(min(steps, (float)kMaxMarchSteps), 1.0, (float)kMaxMarchSteps);
-    float previous = s0;
-    for (uint k = 1u; k <= n; ++k)
-    {
-        const float s = s0 + (s1 - s0) * ((float)k / (float)n);
-        if (fieldAlong(q, s) < 0.0)
-        {
-            float lo = previous;
-            float hi = s;
-            for (int i = 0; i < kBisections; ++i)
-            {
-                const float mid = 0.5 * (lo + hi);
-                if (fieldAlong(q, mid) < 0.0)
-                    hi = mid;
-                else
-                    lo = mid;
-            }
-            return lo;
-        }
-        previous = s;
-    }
-    return -1.0;
-}
-
-float3 pushOut(float3 x, float s, float3 fallback)
-{
-    const float offset = constFloat(kConstOffset);
-    for (int i = 0; i < kPushOutIterations; ++i)
-    {
-        bool onGround = false;
-        const float d = distance(x, s, onGround);
-        if (!(d < offset))
-            break;
-        x += normal(x, s, onGround, fallback) * (offset - d);
-    }
-    return x;
-}
-
-float3 followSurface(float3 x, float3 fallback)
-{
-    bool onGround = false;
-    const float d = distance(x, 1.0, onGround);
-    const float reach = onGround ? kGroundStickReach : kFieldStickReachVoxels * constFloat(kConstVoxel);
-    if (!isfinite(d) || (abs(d) > reach))
-        return x;
-    return x - normal(x, 1.0, onGround, fallback) * (d - constFloat(kConstOffset));
-}
-
 struct Outcome
 {
     bool moved;
@@ -471,6 +503,18 @@ struct Outcome
     bool stuck;
 };
 
+// The phases of collideOne(): the distances at the start and end of the step, the march along the
+// path and the bisection of its crossing, the point of contact and the pushes out of the collider
+// that come before it, and where the step ends.
+static const uint kPhaseEnds = 0u;
+static const uint kPhaseMarch = 1u;
+static const uint kPhaseContact = 2u;
+static const uint kPhaseLast = 3u;
+
+// geoSdfCollide()'s collision of one particle. Lavapipe inlines every call, and the time it takes to
+// compile the kernel, inside the first submit, grows faster than the number of places a grid is
+// sampled from; so every probe of the collider is one turn of a single loop, and every velocity
+// sample one place in it, in the order GeoSdfCollide.cpp takes them.
 Outcome collideOne(Particle q, bool stuck, int stuckId)
 {
     Outcome out;
@@ -486,6 +530,7 @@ Outcome collideOne(Particle q, bool stuck, int stuckId)
     out.stuck = false;
     const float dt = constFloat(kConstDt);
     const float offset = constFloat(kConstOffset);
+    const float3 zero = float3(0.0, 0.0, 0.0);
 
     if (!finite3(q.p) || !finite3(q.v) || !finite3(q.a) || !finite3(q.shift))
         return out;
@@ -495,107 +540,251 @@ Outcome collideOne(Particle q, bool stuck, int stuckId)
         const int colliderId = asint(consts[kConstColliderId]);
         if ((stuckId != 0) && (stuckId != colliderId))
             return out;
-        bool startOnGround = false;
-        distance(start, 0.0, startOnGround);
-        const float3 vc = colliderVelocity(start, 0.0, startOnGround);
-        out.moved = true;
-        out.stuck = true;
-        out.v = vc;
-        out.p = followSurface(start + vc * dt, -q.v);
-        return out;
     }
-
     const float3 end = pathAt(q, 1.0);
     const float bend = pathBend(q);
     const float reach = length3(end - start) + bend;
-    bool onGround = false;
-    const float startDistance = distance(start, 0.0, onGround);
-    const bool inside = startDistance < 0.0;
+
+    float startDistance = 0.0;
+    float2 startRaw = float2(0.0, 0.0);
+    bool inside = false;
+    float ground = -1.0;
+    // The march over [s0, s1] in n steps, the k-th next, then the bisection of [lo, hi].
+    float s0 = 0.0;
+    float s1 = 1.0;
+    uint n = 1u;
+    uint k = 0u;
+    float previous = 0.0;
+    bool bisecting = false;
+    float lo = 0.0;
+    float hi = 0.0;
+    int bisections = 0;
+    // The contact.
     float hitS = 0.0;
+    float3 xh = start;
+    float3 vh = zero;
+    int pushes = 0;
+    float3 vc = zero;
+    // Where the step ends, and whether the particle keeps to the surface there.
+    float3 target = zero;
+    float3 fallback = zero;
+    bool follow = true;
+    float3 contactNormal = zero;
+    float friction = 0.0;
+    precise float3 v = zero;
 
-    if (!inside)
+    uint phase = stuck ? kPhaseContact : kPhaseEnds;
+    [loop]
+    for (;;)
     {
-        bool endOnGround = false;
-        const float endDistance = distance(end, 1.0, endOnGround);
-        const float moving = max(motion(start), motion(end));
-        const float h = flag(kHasFirst) ? 0.5 * constFloat(kConstVoxel) : 0.0;
-        if ((endDistance >= 0.0) && (min(startDistance, endDistance) > reach + moving + h + offset))
-            return out;
-        const float ground = groundCrossing(q);
-        const float limit = (ground >= 0.0) ? ground : 1.0;
-        float s0 = 0.0;
-        float s1 = 1.0;
-        float field = -1.0;
-        if (fieldSpan(start, end, bend, s0, s1) && (s0 < limit))
-            field = fieldCrossing(q, s0, min(s1, limit), reach, moving);
-        if (field >= 0.0)
-            hitS = field;
-        else if (ground >= 0.0)
-            hitS = ground;
+        float3 x = xh;
+        float s = hitS;
+        uint when = kNormalNever;
+        float3 normalFallback = zero;
+        if (phase == kPhaseEnds)
+        {
+            x = (k == 0u) ? start : end;
+            s = (float)k;
+        }
+        else if (phase == kPhaseMarch)
+        {
+            s = bisecting ? 0.5 * (lo + hi) : s0 + (s1 - s0) * ((float)k / (float)n);
+            x = pathAt(q, s);
+        }
+        else if (phase == kPhaseContact)
+        {
+            when = stuck ? kNormalNever : kNormalAlways;
+            normalFallback = -vh;
+        }
         else
+        {
+            x = target;
+            s = 1.0;
+            when = follow ? kNormalNearSurface : kNormalBelowOffset;
+            normalFallback = fallback;
+        }
+        const Probe r = probe(x, s, when, normalFallback);
+
+        // The march's crossing, -1 for none, once it is known.
+        float crossing = -1.0;
+        bool crossed = false;
+        if (phase == kPhaseEnds)
+        {
+            if (k == 0u)
+            {
+                startDistance = r.d;
+                startRaw = r.raw;
+                inside = startDistance < 0.0;
+                if (!inside)
+                {
+                    k = 1u;
+                    continue;
+                }
+                crossing = 0.0;
+                crossed = true;
+            }
+            else
+            {
+                const float endDistance = r.d;
+                const float moving = max(motion(startRaw), motion(r.raw));
+                const float h = flag(kHasFirst) ? 0.5 * constFloat(kConstVoxel) : 0.0;
+                if ((endDistance >= 0.0) && (min(startDistance, endDistance) > reach + moving + h + offset))
+                    return out;
+                ground = groundCrossing(q);
+                const float limit = (ground >= 0.0) ? ground : 1.0;
+                if (fieldSpan(start, end, bend, s0, s1) && (s0 < limit))
+                {
+                    s1 = min(s1, limit);
+                    const float steps = ceil((s1 - s0) * (reach + moving) / (0.5 * constFloat(kConstVoxel)));
+                    n = kMaxMarchSteps;
+                    if (isfinite(steps))
+                        n = (uint)clamp(min(steps, (float)kMaxMarchSteps), 1.0, (float)kMaxMarchSteps);
+                    k = 1u;
+                    previous = s0;
+                    phase = kPhaseMarch;
+                    continue;
+                }
+                crossed = true;
+            }
+        }
+        else if (phase == kPhaseMarch)
+        {
+            const bool below = r.field < 0.0;
+            if (!bisecting)
+            {
+                if (below)
+                {
+                    bisecting = true;
+                    lo = previous;
+                    hi = s;
+                }
+                else
+                    previous = s;
+                ++k;
+                crossed = !bisecting && (k > n);
+            }
+            else
+            {
+                if (below)
+                    hi = s;
+                else
+                    lo = s;
+                ++bisections;
+                if (bisections >= kBisections)
+                {
+                    crossing = lo;
+                    crossed = true;
+                }
+            }
+            if (!crossed)
+                continue;
+        }
+        if (crossed)
+        {
+            if (crossing >= 0.0)
+                hitS = crossing;
+            else if (ground >= 0.0)
+                hitS = ground;
+            else
+                return out;
+            vh = q.v + q.a * (hitS * dt);
+            xh = pathAt(q, hitS);
+            phase = kPhaseContact;
+            continue;
+        }
+
+        float3 velocityAt = xh;
+        float velocityS = hitS;
+        precise float3 p = target;
+        if (phase == kPhaseContact)
+        {
+            if (inside && (pushes < kPushOutIterations) && (r.d < offset))
+            {
+                xh += r.n * (offset - r.d);
+                ++pushes;
+                continue;
+            }
+        }
+        else if (follow)
+        {
+            out.moved = true;
+            out.stuck = true;
+            out.v = vc;
+            out.p = r.hasNormal ? target - r.n * (r.d - offset) : target;
             return out;
-    }
+        }
+        else
+        {
+            out.moved = true;
+            if (!(r.d < offset))
+            {
+                out.p = p;
+                out.v = v;
+                return out;
+            }
+            p += r.n * (offset - r.d);
+            velocityAt = p;
+            velocityS = 1.0;
+        }
+        const float3 vr = colliderVelocity(velocityAt, velocityS, r.onGround);
 
-    const float3 vh = q.v + q.a * (hitS * dt);
-    float3 xh = pathAt(q, hitS);
-    if (inside)
-        xh = pushOut(xh, 0.0, -vh);
-    distance(xh, hitS, onGround);
-    const float3 n = normal(xh, hitS, onGround, -vh);
-    const float3 vc = colliderVelocity(xh, hitS, onGround);
+        if (phase == kPhaseLast)
+        {
+            const float3 endRelative = v - vr;
+            const float inward = dot3(endRelative, r.n);
+            if (inward < 0.0)
+                v = vr + slowed(endRelative - r.n * inward, friction * -inward);
+            out.p = p;
+            out.v = v;
+            return out;
+        }
 
-    out.hit = true;
-    out.s = hitS;
-    out.hitPos = xh;
-    out.hitN = n;
-    out.hitV = vc;
+        vc = vr;
+        phase = kPhaseLast;
+        if (stuck)
+        {
+            target = start + vc * dt;
+            fallback = -q.v;
+            continue;
+        }
+        contactNormal = r.n;
+        out.hit = true;
+        out.s = hitS;
+        out.hitPos = xh;
+        out.hitN = contactNormal;
+        out.hitV = vc;
 
-    const float rest = (1.0 - hitS) * dt;
-    const uint response = consts[kConstResponse];
-    if (response == kKill)
-    {
-        out.kill = true;
-        return out;
+        const float rest = (1.0 - hitS) * dt;
+        const uint response = consts[kConstResponse];
+        if (response == kKill)
+        {
+            out.kill = true;
+            return out;
+        }
+        if (response == kStick)
+        {
+            target = xh + vc * rest;
+            fallback = -vh;
+            continue;
+        }
+        follow = false;
+        friction = max(0.0, constFloat(kConstFriction));
+        const float3 relative = vh - vc;
+        float normalSpeed = dot3(relative, contactNormal);
+        float3 tangential = relative - contactNormal * normalSpeed;
+        if (normalSpeed < 0.0)
+        {
+            const float restitution = (response == kBounce) ? max(0.0, constFloat(kConstRestitution)) : 0.0;
+            const float bounced = -restitution * normalSpeed;
+            tangential = slowed(tangential, friction * (bounced - normalSpeed));
+            normalSpeed = bounced;
+        }
+        const float3 vd = vc + tangential + contactNormal * normalSpeed;
+        precise float3 landed = xh + contactNormal * offset + vd * rest + q.a * (0.5 * rest * rest);
+        target = landed;
+        v = vd + q.a * rest;
+        fallback = contactNormal;
     }
-    if (response == kStick)
-    {
-        out.moved = true;
-        out.stuck = true;
-        out.v = vc;
-        out.p = followSurface(xh + vc * rest, -vh);
-        return out;
-    }
-
-    const float friction = max(0.0, constFloat(kConstFriction));
-    const float3 relative = vh - vc;
-    float normalSpeed = dot3(relative, n);
-    float3 tangential = relative - n * normalSpeed;
-    if (normalSpeed < 0.0)
-    {
-        const float restitution = (response == kBounce) ? max(0.0, constFloat(kConstRestitution)) : 0.0;
-        const float bounced = -restitution * normalSpeed;
-        tangential = slowed(tangential, friction * (bounced - normalSpeed));
-        normalSpeed = bounced;
-    }
-    const float3 vd = vc + tangential + n * normalSpeed;
-
-    precise float3 p = xh + n * offset + vd * rest + q.a * (0.5 * rest * rest);
-    precise float3 v = vd + q.a * rest;
-    bool endOnGround = false;
-    const float endDistance = distance(p, 1.0, endOnGround);
-    if (endDistance < offset)
-    {
-        const float3 endNormal = normal(p, 1.0, endOnGround, n);
-        p += endNormal * (offset - endDistance);
-        const float3 endVelocity = colliderVelocity(p, 1.0, endOnGround);
-        const float3 endRelative = v - endVelocity;
-        const float inward = dot3(endRelative, endNormal);
-        if (inward < 0.0)
-            v = endVelocity + slowed(endRelative - endNormal * inward, friction * -inward);
-    }
-    out.moved = true;
-    out.p = p;
-    out.v = v;
     return out;
 }
 
@@ -630,6 +819,7 @@ void popcollide_main(uint3 tid : SV_DispatchThreadID)
     q.shift = loadFloat3(params.colShift, e);
     const bool stuck = data[params.colStuck * params.stride + e] != 0u;
     const int stuckId = asint(data[params.colStuckId * params.stride + e]);
+    initAccessors();
 
     const Outcome o = collideOne(q, stuck, stuckId);
     if (o.hit)

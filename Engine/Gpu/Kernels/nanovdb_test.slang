@@ -26,10 +26,14 @@ void nanovdb_test_main(uint3 tid : SV_DispatchThreadID)
     if (i >= params.count)
         return;
     const float3 p = float3(positions[3 * i], positions[3 * i + 1], positions[3 * i + 2]);
-    samples[4 * i] = nanoVdbSampleFloat(grids, params.distanceGrid, p);
+    pnanovdb_readaccessor_t distance = nanoVdbAccessor(grids, params.distanceGrid);
+    samples[4 * i] = nanoVdbSampleFloat(grids, params.distanceGrid, distance, p);
     float3 v = float3(0.0, 0.0, 0.0);
     if ((params.flags & kNanoVdbTestHasVelocity) != 0u)
-        v = nanoVdbSampleVec3(grids, params.velocityGrid, p);
+    {
+        pnanovdb_readaccessor_t velocity = nanoVdbAccessor(grids, params.velocityGrid);
+        v = nanoVdbSampleVec3(grids, params.velocityGrid, velocity, p);
+    }
     samples[4 * i + 1] = v.x;
     samples[4 * i + 2] = v.y;
     samples[4 * i + 3] = v.z;

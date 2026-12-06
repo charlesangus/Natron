@@ -821,8 +821,9 @@ constexpr double kGroundSurfaceOffset = 1e-4;
 // A particle near the collider samples the field up to thousands of times.
 constexpr std::uint64_t kCollideWork = 256u;
 constexpr std::size_t kUpdateBytes = 65536u;
-// The most threads one dispatch of a 64-wide kernel reaches with 65535 workgroups.
-constexpr std::size_t kBand = 65535u * 64u;
+// Small enough that particles marching along a collider split into submits an abort can fall
+// between, each well inside the device timeout.
+constexpr std::size_t kCollideBand = 16384u;
 
 std::uint32_t
 floatBits(double value)
@@ -1200,15 +1201,15 @@ PopCollide::recordGpu(ParticleGpuState& state,
         CollideGpuParams cp = p;
         cp.bound = chunk.bound;
         cp.stride = chunk.capacity;
-        for (std::size_t at = 0; st && at < chunk.bound; at += kBand) {
+        for (std::size_t at = 0; st && at < chunk.bound; at += kCollideBand) {
             cp.first = (std::uint32_t)at;
-            const std::uint32_t threads = (std::uint32_t)std::min<std::size_t>(kBand, chunk.bound - at);
+            const std::uint32_t threads = (std::uint32_t)std::min<std::size_t>(kCollideBand, chunk.bound - at);
             st = context.dispatch(gpu::GpuKernelId::popcollide, std::span<const gpu::GpuBuffer* const>(buffers), std::as_bytes(std::span(&cp, 1)), { threads, 1u, 1u });
+            if (st) {
+                context.computeBarrier();
+                st = context.chargeWork(std::uint64_t(threads) * kCollideWork);
+            }
         }
-    }
-    if (st) {
-        context.computeBarrier();
-        st = context.chargeWork(std::uint64_t(state.liveBound()) * kCollideWork);
     }
     if (!st) {
         setGpuError(error, std::string("the GPU collision could not be recorded") + (st.message.empty() ? std::string() : ": " + st.message));

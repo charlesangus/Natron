@@ -141,8 +141,11 @@ public:
     /**
      * @brief Writes the source of every point (i0 + i, j0 + j) * step, 0 <= i < nx, 0 <= j < ny,
      * row-major into sourceX and sourceY, each holding nx * ny values.
+     * @return False when aborted returned true, which it is asked per grid row and per triangle;
+     * the sources are then partly written.
      **/
-    void rasterize(int i0, int j0, int nx, int ny, double step, double* sourceX, double* sourceY) const;
+    bool rasterize(int i0, int j0, int nx, int ny, double step, double* sourceX, double* sourceY,
+                   const SplineWarpAbortProbe& aborted = SplineWarpAbortProbe()) const;
 
 private:
     bool _useFallback;

@@ -609,9 +609,9 @@ makeVisitItem(const NodePtr& node,
 typedef std::set<std::tuple<const EffectInstance*, double, int, unsigned int, U64>> WarmedRoDSet;
 
 /**
- * @brief Collects a warm item for each input frame/view the effect needs at time/view whose components, or RoD at the
- * level the effect's own RoD query at rodMipmapLevel forwards to its inputs, are not cached, skipping keys already in
- * warmed.
+ * @brief Collects a warm item for each input frame/view the effect needs at time/view whose components (unless
+ * rodOnly) are not cached, or whose RoD at the level the effect's own RoD query at rodMipmapLevel forwards to its
+ * inputs is not known, skipping keys already in warmed when it is set.
  **/
 void
 collectInputRoDWarmItems(const EffectInstancePtr& effect,
@@ -621,7 +621,8 @@ collectInputRoDWarmItems(const EffectInstancePtr& effect,
                          unsigned int framesNeededMipmapLevel,
                          unsigned int rodMipmapLevel,
                          WarmedRoDSet* warmed,
-                         std::vector<RequestPassItem>* warmItems)
+                         std::vector<RequestPassItem>* warmItems,
+                         bool rodOnly = false)
 {
     const FramesNeededMap framesNeeded = effect->getFramesNeeded_public(hash, time, view, framesNeededMipmapLevel);
     // getRegionOfDefinition_public runs the action at scale 1 for effects without render scale support.
@@ -651,12 +652,11 @@ collectInputRoDWarmItems(const EffectInstancePtr& effect,
                     }
                     RenderContextPtr targetContext;
                     const U64 targetKey = acting ? restrictContextToNode(acting, target->getNode(), &targetContext) : 0;
-                    if (!warmed->insert(std::make_tuple(target.get(), f, viewIt->first.value(), inputLevel, targetKey)).second) {
+                    if (warmed && !warmed->insert(std::make_tuple(target.get(), f, viewIt->first.value(), inputLevel, targetKey)).second) {
                         continue;
                     }
                     const U64 targetHash = target->getRenderHash();
-                    RectD rod;
-                    if ((target->getRegionOfDefinitionFromCache(targetHash, f, inputScale, viewIt->first, &rod, NULL) == eStatusOK) && target->hasComponentsNeededInCache(targetHash, f, viewIt->first)) {
+                    if (target->isRegionOfDefinitionKnown(targetHash, f, inputScale, viewIt->first) && (rodOnly || target->hasComponentsNeededInCache(targetHash, f, viewIt->first))) {
                         continue;
                     }
                     RequestPassItem warmItem;
@@ -691,27 +691,26 @@ deferUnderWarmItems(const RequestPassItem& item,
     return true;
 }
 
+/**
+ * @brief Computes the RoD of the item's effect and, unless rodOnly, its components, once its inputs' are known.
+ **/
 void
-warmRoDItem(const RequestPassItem& item,
-            WarmedRoDSet* warmed,
-            std::vector<RequestPassItem>* stack)
+computeWarmItem(const RequestPassItem& item,
+                bool rodOnly)
 {
     const EffectInstancePtr effect = item.node->getEffectInstance();
     const utilityProfile::Span timed("request_pass_warm_rod", [&item]() { return item.node->getScriptName_mt_safe(); });
     // The effect answers under the context of the consumer that needs its RoD.
     ActionContextScope acting(item.contextKey != 0, item.context);
     const U64 hash = effect->getRenderHash();
-    std::vector<RequestPassItem> warmItems;
-
-    collectInputRoDWarmItems(effect, hash, item.time, item.view, item.mipmapLevel, item.mipmapLevel, warmed, &warmItems);
-    if (deferUnderWarmItems(item, warmItems, stack)) {
-        return;
-    }
 
     RectD rod;
     bool isProjectFormat = false;
-    // A failure is cached too, and the visit that needs this RoD reports it.
+    // A failure is known too, and the visit that needs this RoD reports it.
     ignore_result(effect->getRegionOfDefinition_public(hash, item.time, RenderScale::fromMipmapLevel(item.mipmapLevel), item.view, &rod, &isProjectFormat));
+    if (rodOnly) {
+        return;
+    }
 
     // A consumer's isIdentity and layer queries read these through getPresentLayers, keyed on this effect's own hash.
     EffectInstance::ComponentsNeededMap comps;
@@ -722,6 +721,98 @@ warmRoDItem(const RequestPassItem& item,
     EffectInstance::ProcessChannelsPerPlaneMap processChannelsPerPlane;
     int passThroughInputNb = -1;
     effect->getComponentsNeededAndProduced_public(hash, item.time, item.view, &comps, &passThroughLayers, &passThroughTime, &passThroughView, &processChannels, &processChannelsPerPlane, &passThroughInputNb);
+}
+
+void
+warmRoDItem(const RequestPassItem& item,
+            WarmedRoDSet* warmed,
+            std::vector<RequestPassItem>* stack)
+{
+    std::vector<RequestPassItem> warmItems;
+    {
+        const EffectInstancePtr effect = item.node->getEffectInstance();
+        ActionContextScope acting(item.contextKey != 0, item.context);
+        collectInputRoDWarmItems(effect, effect->getRenderHash(), item.time, item.view, item.mipmapLevel, item.mipmapLevel, warmed, &warmItems);
+    }
+    if (deferUnderWarmItems(item, warmItems, stack)) {
+        return;
+    }
+    computeWarmItem(item, false /*rodOnly*/);
+}
+
+/**
+ * @brief Computes each of roots and every item upstream of them that collectInputRoDWarmItems finds missing, in
+ * post-order: each once, and only after everything it reads, so each computation finds its inputs known and goes one
+ * node deep.
+ **/
+void
+warmUpstreamFirst(std::vector<RequestPassItem> roots,
+                  bool rodOnly)
+{
+    const auto keyOf = [](const RequestPassItem& item) {
+        return WarmedRoDSet::value_type(item.node->getEffectInstance().get(), item.time, item.view.value(), item.mipmapLevel, item.contextKey);
+    };
+    struct Entry {
+        RequestPassItem item;
+        bool expanded;
+    };
+    WarmedRoDSet reached;
+    std::vector<Entry> stack;
+    std::vector<RequestPassItem> inputs;
+
+    for (std::vector<RequestPassItem>::iterator it = roots.begin(); it != roots.end(); ++it) {
+        stack.push_back(Entry { std::move(*it), false });
+    }
+    while (!stack.empty()) {
+        if (stack.back().expanded) {
+            const RequestPassItem item = std::move(stack.back().item);
+            stack.pop_back();
+            computeWarmItem(item, rodOnly);
+            continue;
+        }
+        const RequestPassItem item = stack.back().item;
+        // Reached already, by an item computed before or, through a cycle only, by one this item is upstream of.
+        if (!reached.insert(keyOf(item)).second) {
+            stack.pop_back();
+            continue;
+        }
+        stack.back().expanded = true;
+        inputs.clear();
+        {
+            const EffectInstancePtr effect = item.node->getEffectInstance();
+            ActionContextScope acting(item.contextKey != 0, item.context);
+            collectInputRoDWarmItems(effect, effect->getRenderHash(), item.time, item.view, item.mipmapLevel, item.mipmapLevel, NULL, &inputs, rodOnly);
+        }
+        for (std::vector<RequestPassItem>::iterator it = inputs.begin(); it != inputs.end(); ++it) {
+            stack.push_back(Entry { std::move(*it), false });
+        }
+    }
+}
+
+/**
+ * @brief Whether the RoD of each non-mask input of effect at time, which the default RoD query reads, is known.
+ **/
+bool
+directInputRegionsOfDefinitionKnown(EffectInstance* effect,
+                                    double time,
+                                    ViewIdx view,
+                                    unsigned int mipmapLevel)
+{
+    const unsigned int inputLevel = (effect->supportsRenderScaleMaybe() == EffectInstance::eSupportsNo) ? 0 : mipmapLevel;
+    const RenderScale inputScale = RenderScale::fromMipmapLevel(inputLevel);
+
+    for (int i = 0; i < effect->getNInputs(); ++i) {
+        if (effect->isInputMask(i)) {
+            continue;
+        }
+        const EffectInstancePtr input = effect->getInput(i);
+        const EffectInstancePtr target = input ? input->getNearestNonDisabled(time) : EffectInstancePtr();
+        if (target && !target->isRegionOfDefinitionKnown(target->getRenderHash(), time, inputScale, view)) {
+            return false;
+        }
+    }
+
+    return true;
 }
 
 RequestPassItem
@@ -1306,6 +1397,7 @@ runRequestPass(bool useTransforms,
     // run on pool threads with default-sized stacks.
     std::vector<RequestPassItem> stack;
     WarmedRoDSet warmed;
+    const EffectInstance::RegionOfDefinitionFailureScope failures;
     // The frame args the pass runs each entry under a nonzero context key under. Kept apart from
     // the frame's, which are made from the finished entries.
     ContextFrameArgsMap passArgs;
@@ -1619,6 +1711,43 @@ EffectInstance::computeRequestPass(double time,
     }*/
 
     return eStatusOK;
+}
+
+void
+EffectInstance::warmRegionsOfDefinition(double time,
+                                        ViewIdx view,
+                                        unsigned int mipmapLevel,
+                                        const NodePtr& treeRoot)
+{
+    if (!treeRoot || !treeRoot->getEffectInstance()) {
+        return;
+    }
+    // No context of its own: the root answers under whatever context the caller's own query on it runs under.
+    RequestPassItem root;
+    root.kind = RequestPassItem::eKindWarmRoD;
+    root.node = treeRoot;
+    root.time = time;
+    root.view = view;
+    root.mipmapLevel = mipmapLevel;
+
+    const RegionOfDefinitionFailureScope failures;
+    warmUpstreamFirst(std::vector<RequestPassItem>(1, root), false /*rodOnly*/);
+}
+
+void
+EffectInstance::warmInputRegionsOfDefinition(U64 hash,
+                                             double time,
+                                             ViewIdx view,
+                                             unsigned int mipmapLevel)
+{
+    // Within one of this effect's own actions, warming would run its frames-needed action nested in that one.
+    if ((getRecursionLevel() != 0) || directInputRegionsOfDefinitionKnown(this, time, view, mipmapLevel)) {
+        return;
+    }
+
+    std::vector<RequestPassItem> roots;
+    collectInputRoDWarmItems(shared_from_this(), hash, time, view, mipmapLevel, mipmapLevel, NULL, &roots, true /*rodOnly*/);
+    warmUpstreamFirst(std::move(roots), true /*rodOnly*/);
 }
 
 StatusEnum
@@ -2097,15 +2226,15 @@ ParallelRenderArgsSetter::setMetadataSnapshotHookForTests(const MetadataSnapshot
 }
 
 /**
- * @brief Builds a list with all nodes upstream of the given node (including this node) and all its dependencies through expressions as well (which
- * also may be recursive)
+ * @brief Adds node and the nodes its expressions depend on to finalNodes. Returns whether the walk should go on to
+ * node's inputs: false when node is not created or was already walked.
  **/
-static void
-getAllUpstreamNodesRecursiveWithDependencies_internal(const NodePtr& node,
-                                                      FindDependenciesMap& finalNodes)
+static bool
+enterUpstreamDependencyNode(const NodePtr& node,
+                            FindDependenciesMap& finalNodes)
 {
     if ( !node || !node->isNodeCreated() ) {
-        return;
+        return false;
     }
 
     {
@@ -2114,7 +2243,7 @@ getAllUpstreamNodesRecursiveWithDependencies_internal(const NodePtr& node,
             if (found->second.recursed) {
                 ++found->second.visitCounter;
 
-                return;
+                return false;
             }
             finalNodes.erase(found);
         }
@@ -2143,19 +2272,58 @@ getAllUpstreamNodesRecursiveWithDependencies_internal(const NodePtr& node,
         finalNodes.insert(std::make_pair(dep, n));
     }
 
-    int maxInputs = node->getNInputs();
-    for (int i = 0; i < maxInputs; ++i) {
-        NodePtr inputNode = node->getInput(i);
-        if (inputNode) {
-            getAllUpstreamNodesRecursiveWithDependencies_internal(inputNode, finalNodes);
-        }
-    }
+    return true;
+}
 
-    // An identity of an internal source renders it in place of any input, so the source needs
-    // the frame args its inputs get.
-    const EffectInstancePtr internalSource = node->getEffectInstance()->getInternalIdentitySource();
-    if (internalSource) {
-        getAllUpstreamNodesRecursiveWithDependencies_internal(internalSource->getNode(), finalNodes);
+/**
+ * @brief Builds a list with all nodes upstream of the given node (including this node) and all its dependencies through expressions as well (which
+ * also may be recursive)
+ **/
+static void
+getAllUpstreamNodesRecursiveWithDependencies_internal(const NodePtr& root,
+                                                      FindDependenciesMap& finalNodes)
+{
+    // Iterative pre-order walk: a chain of tens of thousands of nodes must not grow the scheduler thread's stack.
+    struct Frame {
+        NodePtr node;
+        int nextInput;
+        int maxInputs;
+        bool internalDone;
+    };
+    std::vector<Frame> stack;
+
+    if (!enterUpstreamDependencyNode(root, finalNodes)) {
+        return;
+    }
+    stack.push_back(Frame { root, 0, root->getNInputs(), false });
+
+    while (!stack.empty()) {
+        NodePtr child;
+        {
+            Frame& top = stack.back();
+            if (top.nextInput < top.maxInputs) {
+                child = top.node->getInput(top.nextInput);
+                ++top.nextInput;
+                if (!child) {
+                    continue;
+                }
+            } else if (!top.internalDone) {
+                top.internalDone = true;
+                // An identity of an internal source renders it in place of any input, so the source needs
+                // the frame args its inputs get.
+                const EffectInstancePtr internalSource = top.node->getEffectInstance()->getInternalIdentitySource();
+                if (!internalSource) {
+                    continue;
+                }
+                child = internalSource->getNode();
+            } else {
+                stack.pop_back();
+                continue;
+            }
+        }
+        if (enterUpstreamDependencyNode(child, finalNodes)) {
+            stack.push_back(Frame { child, 0, child->getNInputs(), false });
+        }
     }
 } // getAllUpstreamNodesRecursiveWithDependencies_internal
 
@@ -2236,8 +2404,35 @@ ParallelRenderArgsSetter::buildArgsMap(double time,
         }
     };
 
-    std::map<const EffectInstance*, bool> frameVaryingMemo;
+    // Only nodes the render pulls through inputs get the frame-varying value and a snapshot: walking upstream of an
+    // expression dependency, or of the lone root when upstream args are skipped, would visit nodes this setter never
+    // collected.
     std::set<NodePtr> renderedNodes;
+    if (setUpstreamArgs) {
+        for (FindDependenciesMap::iterator it = dependenciesMap.begin(); it != dependenciesMap.end(); ++it) {
+            if (!it->second.recursed) {
+                continue;
+            }
+            renderedNodes.insert(it->first);
+            RotoContextPtr roto = it->first->getRotoContext();
+            if (roto) {
+                NodesList rotoPaintNodes;
+                roto->getRotoPaintTreeNodes(&rotoPaintNodes);
+                renderedNodes.insert(rotoPaintNodes.begin(), rotoPaintNodes.end());
+            }
+        }
+    }
+    const std::vector<NodePtr> order = upstreamFirstOrder(renderedNodes);
+    // Cold, a node's time-invariant metadata derives its inputs' first, recursing the depth of the graph; the
+    // frame-varying walk below reads it for every node it reaches.
+    for (std::vector<NodePtr>::const_iterator it = order.begin(); it != order.end(); ++it) {
+        const EffectInstancePtr effect = (*it)->getEffectInstance();
+        if (effect) {
+            ignore_result(effect->getTimeInvariantMetadata());
+        }
+    }
+
+    std::map<const EffectInstance*, bool> frameVaryingMemo;
     for (FindDependenciesMap::iterator it = dependenciesMap.begin(); it != dependenciesMap.end(); ++it) {
 
         const NodePtr& node = it->first;
@@ -2263,13 +2458,9 @@ ParallelRenderArgsSetter::buildArgsMap(double time,
                                                               abortInfo, treeRoot, it->second.visitCounter, NodeFrameRequestPtr(), glContext, textureIndex, timeline, isAnalysis, duringPaintStrokeCreation, rotoPaintNodes, safety, glSupport, draftMode, stats);
             add(node, nodeArgs);
         }
-        // Only nodes the render pulls through inputs get the value: walking upstream of an expression dependency, or
-        // of the lone root when upstream args are skipped, would visit nodes this setter never collected.
         if (setUpstreamArgs && it->second.recursed) {
             nodeArgs->isFrameVaryingOrAnimated = liveInstance->isFrameVaryingOrAnimated_Recursive(&frameVaryingMemo);
             nodeArgs->frameVaryingComputed = true;
-            renderedNodes.insert(node);
-            renderedNodes.insert(rotoPaintNodes.begin(), rotoPaintNodes.end());
         }
         for (NodesList::iterator it2 = rotoPaintNodes.begin(); it2 != rotoPaintNodes.end(); ++it2) {
             U64 nodeHash = (*it2)->getHashValue();
@@ -2303,7 +2494,6 @@ ParallelRenderArgsSetter::buildArgsMap(double time,
     // Only for a frame that renders upstream: the setters giving args to the root alone do not
     // render it through these args, and a query they make is answered live.
     if (setUpstreamArgs && !renderedNodes.empty()) {
-        const std::vector<NodePtr> order = upstreamFirstOrder(renderedNodes);
         std::vector<NodePtr> moved;
         snapshotMetadata(time, view, order, *out, &moved);
         for (int retry = 0; !moved.empty() && (retry < kMaxMetadataSnapshotRetries); ++retry) {

@@ -54,6 +54,7 @@ set(Tests_SOURCES
     GroupDirectRender_Test.cpp
     DataKindProjectLoad_Test.cpp
     DeepBlur_Test.cpp
+    DeepChainRender_Test.cpp
     DeepChannelNodes_Test.cpp
     DeepChannelMerge_Test.cpp
     DeepColorNodes_Test.cpp

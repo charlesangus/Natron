@@ -62,8 +62,7 @@ struct MergedOutputSettings {
 };
 
 struct Candidate {
-    NodePtr output;
-    std::string purpose;
+    std::size_t index = 0; // into the descriptions
     MergedOutputSettings settings;
     std::string baseName;
     std::string path;
@@ -105,23 +104,21 @@ setChoice(const NodePtr& node,
 // A field the overrides set wins; the node fills the fields they leave unset, when it has Use Output
 // Settings on and the field is not at its neutral value.
 MergedOutputSettings
-mergeSettings(const NodePtr& output,
+mergeSettings(const RenderOutputDescription& output,
               const RenderOutputOverrides& overrides)
 {
     MergedOutputSettings s;
-    KnobBool* use = dynamic_cast<KnobBool*>(output->getKnobByName(kRenderOutputParamUseOutputSettings).get());
-    const bool useNode = use && use->getValue();
+    const bool useNode = output.useOutputSettings;
 
     const std::vector<std::string>& extensions = OiioWriteSupport::writableExtensions();
     const bool hasJpg = std::find(extensions.begin(), extensions.end(), "jpg") != extensions.end();
     s.fileType = hasJpg || extensions.empty() ? std::string("jpg") : extensions.front();
     s.quality = overrides.quality;
     if (useNode) {
-        s.fileType = choiceId(output, kRenderOutputParamFileType);
-        s.fileNameTemplate = stringValue(output, kRenderOutputParamFileNameTemplate);
-        KnobInt* quality = dynamic_cast<KnobInt*>(output->getKnobByName(kRenderOutputParamQuality).get());
-        if (quality && !s.quality) {
-            s.quality = quality->getValue();
+        s.fileType = output.fileType;
+        s.fileNameTemplate = output.fileNameTemplate;
+        if (output.quality && !s.quality) {
+            s.quality = output.quality;
         }
     }
     if (overrides.fileType) {
@@ -132,19 +129,15 @@ mergeSettings(const NodePtr& output,
     }
 
     if (useNode) {
-        const std::string resize = choiceId(output, kRenderOutputParamResize);
-        if (resize != kRenderOutputResizeNone) {
-            s.resize = resize;
-            KnobInt* value = dynamic_cast<KnobInt*>(output->getKnobByName(kRenderOutputParamResizeValue).get());
-            s.resizeValue = value ? value->getValue() : 0;
+        if (output.resize != kRenderOutputResizeNone) {
+            s.resize = output.resize;
+            s.resizeValue = output.resizeValue;
         }
-        const std::string bitDepth = choiceId(output, kRenderOutputParamBitDepth);
-        if (bitDepth != kNatronWriteBitDepthAuto) {
-            s.bitDepth = bitDepth;
+        if (output.bitDepth != kNatronWriteBitDepthAuto) {
+            s.bitDepth = output.bitDepth;
         }
-        const std::string colourspace = choiceId(output, kRenderOutputParamOutputColourspace);
-        if (!colourspace.empty() && (colourspace != OcioSpaceKnobs::projectDefaultID())) {
-            s.colourspace = colourspace;
+        if (!output.colourspace.empty() && (output.colourspace != OcioSpaceKnobs::projectDefaultID())) {
+            s.colourspace = output.colourspace;
         }
     }
     if (overrides.resize) {
@@ -163,9 +156,12 @@ mergeSettings(const NodePtr& output,
         return s;
     }
     for (int i = 0; i < 4; ++i) {
-        const std::string n = std::to_string(i + 1);
-        s.contextKeys[i] = stringValue(output, ("contextKey" + n).c_str());
-        s.contextValues[i] = stringValue(output, ("contextValue" + n).c_str());
+        if (i < static_cast<int>(output.contextKeys.size())) {
+            s.contextKeys[i] = output.contextKeys[i];
+        }
+        if (i < static_cast<int>(output.contextValues.size())) {
+            s.contextValues[i] = output.contextValues[i];
+        }
     }
 
     return s;
@@ -261,10 +257,10 @@ expandTemplate(const std::string& tmpl,
 
 // Everything that can be refused without a node, so a refusal leaves the project untouched.
 std::string
-validateSettings(const NodePtr& output,
+validateSettings(const RenderOutputDescription& output,
                  const MergedOutputSettings& s)
 {
-    const std::string name = output->getFullyQualifiedName();
+    const std::string& name = output.fullName;
     const char* const resizes[] = { kRenderOutputResizeNone, kRenderOutputResizeLongEdge, kRenderOutputResizeShortEdge, kRenderOutputResizeWidth, kRenderOutputResizeHeight, kRenderOutputResizePercent };
     if (std::find(std::begin(resizes), std::end(resizes), s.resize) == std::end(resizes)) {
         return name + ": '" + s.resize + "' is not a resize mode";
@@ -279,19 +275,138 @@ validateSettings(const NodePtr& output,
             return name + ": bit depth '" + s.bitDepth + "' is not available for " + s.fileType + " files";
         }
     }
-    if (!s.colourspace.empty()) {
-        // The Write offers the same colourspaces as the RenderOutput's menu, both read from the project's config.
-        KnobChoice* menu = dynamic_cast<KnobChoice*>(output->getKnobByName(kRenderOutputParamOutputColourspace).get());
-        bool found = false;
-        if (menu) {
-            const std::vector<ChoiceOption> entries = menu->getEntries_mt_safe();
-            for (std::size_t i = 0; i < entries.size(); ++i) {
-                found = found || (entries[i].id == s.colourspace);
-            }
+    // The Write offers the same colourspaces as the RenderOutput's menu, both read from the project's config.
+    if (!s.colourspace.empty() && (std::find(output.colourspaces.begin(), output.colourspaces.end(), s.colourspace) == output.colourspaces.end())) {
+        return name + ": colourspace '" + s.colourspace + "' is not available";
+    }
+
+    return std::string();
+}
+
+RenderOutputDescription
+describe(const NodePtr& node)
+{
+    RenderOutputDescription d;
+    d.fullName = node->getFullyQualifiedName();
+    d.scriptName = node->getScriptName_mt_safe();
+    d.purpose = stringValue(node, kRenderOutputParamPurpose);
+    KnobBool* use = dynamic_cast<KnobBool*>(node->getKnobByName(kRenderOutputParamUseOutputSettings).get());
+    d.useOutputSettings = use && use->getValue();
+    d.fileType = choiceId(node, kRenderOutputParamFileType);
+    d.fileNameTemplate = stringValue(node, kRenderOutputParamFileNameTemplate);
+    KnobInt* quality = dynamic_cast<KnobInt*>(node->getKnobByName(kRenderOutputParamQuality).get());
+    if (quality) {
+        d.quality = quality->getValue();
+    }
+    d.resize = choiceId(node, kRenderOutputParamResize);
+    KnobInt* value = dynamic_cast<KnobInt*>(node->getKnobByName(kRenderOutputParamResizeValue).get());
+    d.resizeValue = value ? value->getValue() : 0;
+    d.bitDepth = choiceId(node, kRenderOutputParamBitDepth);
+    d.colourspace = choiceId(node, kRenderOutputParamOutputColourspace);
+    KnobChoice* menu = dynamic_cast<KnobChoice*>(node->getKnobByName(kRenderOutputParamOutputColourspace).get());
+    if (menu) {
+        for (const ChoiceOption& entry : menu->getEntries_mt_safe()) {
+            d.colourspaces.push_back(entry.id);
         }
-        if (!found) {
-            return name + ": colourspace '" + s.colourspace + "' is not available";
+    }
+    for (int i = 0; i < 4; ++i) {
+        const std::string n = std::to_string(i + 1);
+        d.contextKeys.push_back(stringValue(node, ("contextKey" + n).c_str()));
+        d.contextValues.push_back(stringValue(node, ("contextValue" + n).c_str()));
+    }
+
+    return d;
+}
+
+std::vector<NodePtr>
+renderOutputNodes(const ProjectPtr& project)
+{
+    NodesList nodes;
+    project->getNodes_recursive(nodes, true);
+    std::vector<NodePtr> outputs;
+    for (NodesList::const_iterator it = nodes.begin(); it != nodes.end(); ++it) {
+        if (*it && ((*it)->getPluginID() == PLUGINID_NATRON_RENDEROUTPUT)) {
+            outputs.push_back(*it);
         }
+    }
+
+    return outputs;
+}
+
+// Everything attachOutputs decides before it edits the project.
+std::string
+planCandidates(const std::vector<RenderOutputDescription>& outputs,
+               const std::vector<std::string>& purposes,
+               const RenderOutputOverrides& overrides,
+               std::vector<Candidate>* candidates)
+{
+    candidates->clear();
+    if (overrides.folder.empty()) {
+        return "no destination folder";
+    }
+    for (std::size_t i = 0; i < outputs.size(); ++i) {
+        if (!purposes.empty() && (std::find(purposes.begin(), purposes.end(), outputs[i].purpose) == purposes.end())) {
+            continue;
+        }
+        Candidate c;
+        c.index = i;
+        candidates->push_back(c);
+    }
+    if (candidates->empty()) {
+        return "no RenderOutput matches the requested purposes";
+    }
+
+    // The nodes' list order is not stable, the file names must be.
+    std::sort(candidates->begin(), candidates->end(), [&outputs](const Candidate& a, const Candidate& b) {
+        return outputs[a.index].fullName < outputs[b.index].fullName;
+    });
+
+    std::map<std::string, int> uses;
+    for (std::size_t i = 0; i < candidates->size(); ++i) {
+        Candidate& c = (*candidates)[i];
+        const RenderOutputDescription& output = outputs[c.index];
+        c.settings = mergeSettings(output, overrides);
+        const std::string& type = c.settings.fileType;
+        const std::vector<std::string>& writable = OiioWriteSupport::writableExtensions();
+        if (type.empty() || (type.find_first_of("/\\") != std::string::npos) || (!writable.empty() && (std::find(writable.begin(), writable.end(), type) == writable.end()))) {
+            candidates->clear();
+
+            return output.fullName + ": '" + type + "' is not a writable file type";
+        }
+        const std::string failure = validateSettings(output, c.settings);
+        if (!failure.empty()) {
+            candidates->clear();
+
+            return failure;
+        }
+        if (!expandTemplate(c.settings.fileNameTemplate, output.purpose, overrides, &c.baseName)) {
+            candidates->clear();
+
+            return output.fullName + ": the file name template '" + c.settings.fileNameTemplate + "' contains a path separator";
+        }
+        if (c.baseName.empty()) {
+            c.baseName = output.scriptName;
+        }
+        ++uses[c.baseName + "." + c.settings.fileType];
+    }
+
+    std::set<std::string> taken;
+    std::string folder = overrides.folder;
+    while ((folder.size() > 1) && (folder.back() == '/')) {
+        folder.pop_back();
+    }
+    for (std::size_t i = 0; i < candidates->size(); ++i) {
+        Candidate& c = (*candidates)[i];
+        std::string name = c.baseName;
+        if (uses[name + "." + c.settings.fileType] > 1) {
+            name += "_" + fileSafe(outputs[c.index].scriptName);
+        }
+        std::string unique = name;
+        for (int n = 2; taken.count(unique + "." + c.settings.fileType) > 0; ++n) {
+            unique = name + "_" + std::to_string(n);
+        }
+        taken.insert(unique + "." + c.settings.fileType);
+        c.path = folder + "/" + unique + "." + c.settings.fileType;
     }
 
     return std::string();
@@ -350,6 +465,36 @@ attachReformat(const NodePtr& output,
 }
 } // anonymous namespace
 
+std::vector<RenderOutputDescription>
+describeRenderOutputs(const ProjectPtr& project)
+{
+    std::vector<RenderOutputDescription> outputs;
+    if (!project) {
+        return outputs;
+    }
+    for (const NodePtr& node : renderOutputNodes(project)) {
+        outputs.push_back(describe(node));
+    }
+
+    return outputs;
+}
+
+std::string
+planOutputFiles(const std::vector<RenderOutputDescription>& outputs,
+                const std::vector<std::string>& purposes,
+                const RenderOutputOverrides& overrides,
+                std::vector<std::string>* files)
+{
+    files->clear();
+    std::vector<Candidate> candidates;
+    const std::string error = planCandidates(outputs, purposes, overrides, &candidates);
+    for (const Candidate& c : candidates) {
+        files->push_back(c.path);
+    }
+
+    return error;
+}
+
 RenderOutputAttachResult
 attachOutputs(const ProjectPtr& project,
               const std::vector<std::string>& purposes,
@@ -362,115 +507,48 @@ attachOutputs(const ProjectPtr& project,
 
         return result;
     }
-    if (overrides.folder.empty()) {
-        result.error = "no destination folder";
 
-        return result;
+    const std::vector<NodePtr> nodes = renderOutputNodes(project);
+    std::vector<RenderOutputDescription> outputs;
+    for (const NodePtr& node : nodes) {
+        outputs.push_back(describe(node));
     }
-
-    NodesList nodes;
-    project->getNodes_recursive(nodes, true);
-
     std::vector<Candidate> candidates;
-    for (NodesList::const_iterator it = nodes.begin(); it != nodes.end(); ++it) {
-        if (!*it || ((*it)->getPluginID() != PLUGINID_NATRON_RENDEROUTPUT)) {
-            continue;
-        }
-        Candidate c;
-        c.output = *it;
-        c.purpose = stringValue(c.output, kRenderOutputParamPurpose);
-        if (!purposes.empty() && (std::find(purposes.begin(), purposes.end(), c.purpose) == purposes.end())) {
-            continue;
-        }
-        candidates.push_back(c);
-    }
-    if (candidates.empty()) {
-        result.error = "no RenderOutput matches the requested purposes";
-
+    result.error = planCandidates(outputs, purposes, overrides, &candidates);
+    if (!result.error.empty()) {
         return result;
-    }
-
-    // The nodes' list order is not stable, the file names must be.
-    std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
-        return a.output->getFullyQualifiedName() < b.output->getFullyQualifiedName();
-    });
-
-    std::map<std::string, int> uses;
-    for (std::size_t i = 0; i < candidates.size(); ++i) {
-        Candidate& c = candidates[i];
-        c.settings = mergeSettings(c.output, overrides);
-        const std::string& type = c.settings.fileType;
-        const std::vector<std::string>& writable = OiioWriteSupport::writableExtensions();
-        if (type.empty() || (type.find_first_of("/\\") != std::string::npos) || (!writable.empty() && (std::find(writable.begin(), writable.end(), type) == writable.end()))) {
-            result.error = c.output->getFullyQualifiedName() + ": '" + type + "' is not a writable file type";
-
-            return result;
-        }
-        const std::string failure = validateSettings(c.output, c.settings);
-        if (!failure.empty()) {
-            result.error = failure;
-
-            return result;
-        }
-        if (!expandTemplate(c.settings.fileNameTemplate, c.purpose, overrides, &c.baseName)) {
-            result.error = c.output->getFullyQualifiedName() + ": the file name template '" + c.settings.fileNameTemplate + "' contains a path separator";
-
-            return result;
-        }
-        if (c.baseName.empty()) {
-            c.baseName = c.output->getScriptName_mt_safe();
-        }
-        ++uses[c.baseName + "." + c.settings.fileType];
-    }
-
-    std::set<std::string> taken;
-    std::string folder = overrides.folder;
-    while ((folder.size() > 1) && (folder.back() == '/')) {
-        folder.pop_back();
-    }
-    for (std::size_t i = 0; i < candidates.size(); ++i) {
-        Candidate& c = candidates[i];
-        std::string name = c.baseName;
-        if (uses[name + "." + c.settings.fileType] > 1) {
-            name += "_" + fileSafe(c.output->getScriptName_mt_safe());
-        }
-        std::string unique = name;
-        for (int n = 2; taken.count(unique + "." + c.settings.fileType) > 0; ++n) {
-            unique = name + "_" + std::to_string(n);
-        }
-        taken.insert(unique + "." + c.settings.fileType);
-        c.path = folder + "/" + unique + "." + c.settings.fileType;
     }
 
     for (std::size_t i = 0; i < candidates.size(); ++i) {
         const Candidate& c = candidates[i];
+        const NodePtr& output = nodes[c.index];
         const MergedOutputSettings& s = c.settings;
 
-        NodePtr upstream = c.output;
+        NodePtr upstream = output;
         if (s.resize != kRenderOutputResizeNone) {
-            NodePtr reformat = attachReformat(c.output, s);
-            if (!reformat || !NodeCollection::connectNodes(0, c.output, reformat)) {
+            NodePtr reformat = attachReformat(output, s);
+            if (!reformat || !NodeCollection::connectNodes(0, output, reformat)) {
                 result.writers.clear();
                 result.files.clear();
-                result.error = "cannot attach a Reformat after " + c.output->getScriptName_mt_safe();
+                result.error = "cannot attach a Reformat after " + output->getScriptName_mt_safe();
 
                 return result;
             }
             upstream = reformat;
         }
 
-        NodePtr writer = createIn(c.output->getGroup(), PLUGINID_NATRON_WRITE);
+        NodePtr writer = createIn(output->getGroup(), PLUGINID_NATRON_WRITE);
         if (!writer || !NodeCollection::connectNodes(0, upstream, writer)) {
             result.writers.clear();
             result.files.clear();
-            result.error = "cannot attach a Write after " + c.output->getScriptName_mt_safe();
+            result.error = "cannot attach a Write after " + output->getScriptName_mt_safe();
 
             return result;
         }
 
         // The file type comes from the extension and refreshes the bit depth menu, so the path goes first.
         writer->setOutputFilesForWriter(c.path);
-        const std::string name = c.output->getFullyQualifiedName();
+        const std::string name = output->getFullyQualifiedName();
         std::string failure;
         if (!setChoice(writer, kNatronWriteParamBitDepth, s.bitDepth)) {
             failure = name + ": bit depth '" + s.bitDepth + "' is not available for " + s.fileType + " files";

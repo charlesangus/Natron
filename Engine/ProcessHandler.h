@@ -98,6 +98,8 @@ class ProcessHandler
     QString _processLog; //< used to record the log of the process
     QStringList _processArgs;
     QString _projectPath; //< the project file the process loads
+    bool _failedToStart = false;
+    qint64 _pid = 0;
 
 public:
     /**
@@ -122,6 +124,18 @@ public:
     const QString& getProjectPath() const
     {
         return _projectPath;
+    }
+
+    /// Whether the process failed to start, which startProcess() itself may already report.
+    bool failedToStart() const
+    {
+        return _failedToStart;
+    }
+
+    /// The id the process was started with, kept after it ends; 0 when it never started.
+    qint64 startedProcessId() const
+    {
+        return _pid;
     }
 
     /**
@@ -196,6 +210,14 @@ Q_SIGNALS:
      * 2: Crash.
      **/
     void processFinished(int);
+
+    /**
+     * @brief Emitted instead of processFinished when the process could not be started at all,
+     * because Qt never reports such a process as finished. The handler shows no error itself.
+     * May be emitted from inside startProcess(). A listener must not delete the handler
+     * synchronously, nor open a modal dialog, while this signal is being emitted.
+     **/
+    void processFailedToStart();
 };
 
 /**

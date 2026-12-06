@@ -80,6 +80,39 @@ struct RenderOutputAttachResult {
 };
 
 /**
+ * @brief What one RenderOutput holds that decides the file attachOutputs() writes for it, read
+ * from its knobs so the files can be planned away from the node.
+ **/
+struct RenderOutputDescription {
+    std::string fullName; ///< the fully qualified node name
+    std::string scriptName;
+    std::string purpose;
+    bool useOutputSettings = false;
+    std::string fileType;
+    std::string fileNameTemplate;
+    std::optional<int> quality;
+    std::string resize; ///< a kRenderOutputResize* id
+    int resizeValue = 0;
+    std::string bitDepth;
+    std::string colourspace; ///< the colourspace menu's active id
+    std::vector<std::string> colourspaces; ///< every id the colourspace menu offers
+    std::vector<std::string> contextKeys; ///< four of each
+    std::vector<std::string> contextValues;
+};
+
+/// Every RenderOutput of \p project, searching groups. Call from the main thread.
+std::vector<RenderOutputDescription> describeRenderOutputs(const ProjectPtr& project);
+
+/**
+ * @brief The files attachOutputs() would write for the described RenderOutputs, in its order, or
+ * an empty list and the error it would give. Touches no node, so any thread may call it.
+ **/
+std::string planOutputFiles(const std::vector<RenderOutputDescription>& outputs,
+                            const std::vector<std::string>& purposes,
+                            const RenderOutputOverrides& overrides,
+                            std::vector<std::string>* files);
+
+/**
  * @brief Adds, after every RenderOutput of \p project (searching groups) whose purpose is in
  * \p purposes (empty means all), a Reformat when its resize is set and a Write configured from
  * the merged settings. The RenderOutput's own output keeps feeding what it fed before.

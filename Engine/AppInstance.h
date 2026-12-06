@@ -744,7 +744,17 @@ protected:
     }
 
 private:
+    friend struct AppInstancePrivate;
+
     void startNextQueuedRender(OutputEffectInstance* finishedWriter, const ProcessHandler* finishedProcess);
+
+    /**
+     * @brief Ends writer's render run by process, if that handler still exists, which failed to
+     * start and so never finishes; starts the renders queued behind it and reports the failure:
+     * in a dialog for an app with a GUI, in the error log for a background app, whose caller
+     * reports its renders itself.
+     **/
+    void retireFailedRenderProcess(OutputEffectInstance* writer, const std::weak_ptr<ProcessHandler>& process, const QString& writerName);
 
     NodePtr createNodeInternal(CreateNodeArgs& args, CreateNodeStatusEnum* status = nullptr);
 

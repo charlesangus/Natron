@@ -159,7 +159,6 @@ TEST(CyclesDelegate, DrawFilterHidesPrimsAndLights)
     EXPECT_GT(scenario.heldInvisibleAfterBox, 0u);
     std::cout << "Cycles frame red/green means: lit " << scenario.bHidden.red << "/" << scenario.bHidden.green << ", light hidden "
               << scenario.lightHidden.red << "/" << scenario.lightHidden.green << std::endl;
-    // Printed on a pass too, for a passing run's log to set against a failing one's.
     std::cout << "seeded: " << describe(scenario.seeded) << "a boxed: " << describe(scenario.aBoxed) << "b hidden: " << describe(scenario.bHidden)
               << "light hidden: " << describe(scenario.lightHidden) << std::flush;
     // The front face of one cube alone covers about 5% of the frame.

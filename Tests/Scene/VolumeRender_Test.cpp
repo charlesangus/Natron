@@ -393,7 +393,7 @@ diagnosisOf(const Render& render)
 {
     const HydraRender::RenderTrace& t = render.trace;
 
-    return traceOf(render) + "\n  delegate memory " + std::to_string(t.memory) + " bytes, load " + std::to_string(t.loadSeconds) + " s of " + std::to_string(t.totalSeconds) + " s, status \"" + t.status + "\"\n  passes that changed the delegate's state (" + std::to_string(t.timelineDropped) + " more not kept):\n" + t.timeline + "  warning: " + render.warning + "\n  errors: " + render.errors + "\n  coding errors: " + render.codingErrors;
+    return traceOf(render) + "\n  delegate memory " + std::to_string(t.memory) + " bytes, load " + std::to_string(t.loadSeconds) + " s of " + std::to_string(t.totalSeconds) + " s, status \"" + t.status + "\"\n  passes that changed the delegate's state (" + std::to_string(t.timeline.omitted()) + " more not kept):\n" + t.timeline.text() + "  warning: " + render.warning + "\n  errors: " + render.errors + "\n  coding errors: " + render.codingErrors;
 }
 
 // Renders of kScene with overrides layered on top by one owner, whose engine and stage last from
@@ -567,6 +567,9 @@ float
 coverageOf(const Render& render,
            const Render& card)
 {
+    if (render.rgba.size() != card.rgba.size()) {
+        return 0.f;
+    }
     int lit = 0;
     int darkened = 0;
     for (std::size_t i = 0; i + 3 < card.rgba.size(); i += 4) {
@@ -682,7 +685,6 @@ expectALiveFieldEditMovesTheVolume(const std::string& renderer)
     // Checked before the position, so a volume rendered empty fails with its own message.
     const float coverageBefore = coverageOf(before, card);
     const float coverageAfter = coverageOf(after, card);
-    // Printed on a pass too, for a passing run's log to set against a failing one's.
     std::printf("%s live edit: coverage before %g, after %g\nbefore:%s\nafter:%s\n", renderer.c_str(), coverageBefore, coverageAfter, diagnosisOf(before).c_str(), diagnosisOf(after).c_str());
     EXPECT_GT(coverageBefore, kMinCoverage) << renderer << ": the volume rendered empty before the edit, " << coverageBefore << " of the card darkened; " << fileVoxelsOf(kFrame1Grid, "density") << diagnosisOf(before);
     EXPECT_GT(coverageAfter, kMinCoverage) << renderer << ": the volume rendered empty after the edit, " << coverageAfter << " of the card darkened; " << fileVoxelsOf(kFrame2Grid, "density") << diagnosisOf(after);

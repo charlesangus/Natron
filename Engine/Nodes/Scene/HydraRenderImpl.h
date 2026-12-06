@@ -41,6 +41,7 @@
 #include <vector>
 
 #include "Engine/Nodes/Scene/RenderDelegates.h"
+#include "Engine/Nodes/Scene/RenderTimeline.h"
 #include "Engine/Nodes/Scene/SceneDrawFilter.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/ScenePayload.h"
@@ -306,10 +307,8 @@ struct RenderTrace {
     std::string status; // the delegate's progress annotation
     // One entry per pass that changed what the delegate reported, in milliseconds since the render
     // began, so a failing test can tell a frame converged before its scene synced from one that
-    // rendered an incomplete scene. Bounded at kMaxTimelineEntries; the rest are only counted.
-    std::string timeline;
-    int timelineDropped = 0;
-    static const int kMaxTimelineEntries = 32;
+    // rendered an incomplete scene.
+    RenderTimeline timeline;
 };
 
 /**

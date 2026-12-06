@@ -599,6 +599,7 @@ endif()
 # `test.sh repeat` (build.sh --repeat-test Repeat.<suite>:<N>), with Cycles' debug log on so a
 # failing iteration's log shows the delegate's scene updates. Disabled, as a plain ctest run already
 # runs them in their own suites; the repeat runs the registered command itself, whatever DISABLED.
+# Only a build with Cycles bundled runs these cases; elsewhere they skip, so a repeat there proves nothing.
 set(NATRON_REPEAT_ENV "CYCLES_LOGGING=1" "CYCLES_LOGGING_LEVEL=debug")
 if(NATRON_CYCLES_BUNDLED)
     list(APPEND NATRON_REPEAT_ENV "NATRON_TEST_REQUIRE_CYCLES=1")

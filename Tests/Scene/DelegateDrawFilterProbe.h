@@ -35,6 +35,7 @@
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/MoonRayAovs.h"
+#include "Engine/Nodes/Scene/RenderTimeline.h"
 #include "Engine/Nodes/Scene/SceneDrawFilter.h"
 
 #ifdef emit
@@ -72,8 +73,7 @@ struct Frame {
     // One line per Render() pass that changed what the engine reported, in milliseconds since the
     // frame began: whether a frame converged on samples taken before its edit synced shows as
     // converged with no reset requested after the edit, or with samples left over from before it.
-    std::string timeline;
-    int timelineDropped = 0;
+    RenderTimeline timeline;
     int passes = 0;
 };
 
@@ -82,7 +82,7 @@ const double kLitMargin = 0.02;
 inline std::string
 describe(const Frame& frame)
 {
-    return "lit " + std::to_string(frame.litFraction) + " of the frame, red " + std::to_string(frame.red) + ", green " + std::to_string(frame.green) + ", " + std::to_string(frame.passes) + " passes (" + std::to_string(frame.timelineDropped) + " state changes not kept):\n" + frame.timeline;
+    return "lit " + std::to_string(frame.litFraction) + " of the frame, red " + std::to_string(frame.red) + ", green " + std::to_string(frame.green) + ", " + std::to_string(frame.passes) + " passes (" + std::to_string(frame.timeline.omitted()) + " state changes not kept):\n" + frame.timeline.text();
 }
 
 inline const char*
@@ -135,8 +135,9 @@ public:
         // The key's colour tells its light apart from a renderer's own default light, such as the
         // white environment light hdMoonray turns on when its scene has no light left.
         key.GetColorAttr().Set(PXR_NS::GfVec3f(1.f, 0.f, 0.f));
-        // Unnormalized, both delegates read a distant light's intensity as the radiance of its
-        // tiny disk, which leaves the cubes all but black; normalized it is the irradiance.
+        // Unnormalized, a distant light's intensity is read as the radiance of its tiny disk
+        // (Cycles does so with natron:matchLightLevels, on by default), which leaves the cubes
+        // all but black; normalized it is the irradiance that kLitMargin's thresholds assume.
         key.GetNormalizeAttr().Set(true);
 
         PXR_NS::UsdImagingGLEngine::Parameters parameters;
@@ -215,7 +216,6 @@ public:
             log.reset(new NATRON_NAMESPACE::MoonRayAovs::LogCapture);
         }
         const std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
-        std::string lastState;
         for (;;) {
             try {
                 _engine->Render(_stage->GetPseudoRoot(), params);
@@ -226,7 +226,7 @@ public:
             }
             ++frame.passes;
             const bool converged = _engine->IsConverged();
-            record(&frame, &lastState, started, converged);
+            record(&frame, started, converged);
             if (converged) {
                 break;
             }
@@ -250,7 +250,6 @@ public:
 
 private:
     static const int kSize = 96;
-    static const int kMaxTimelineEntries = 32;
 
     static std::int64_t countOf(const PXR_NS::VtDictionary& stats,
                                 const char* key)
@@ -264,7 +263,6 @@ private:
     }
 
     void record(Frame* frame,
-                std::string* last,
                 std::chrono::steady_clock::time_point started,
                 bool converged)
     {
@@ -274,21 +272,19 @@ private:
         if ((found != stats.end()) && found->second.IsHolding<std::string>()) {
             annotation = found->second.UncheckedGet<std::string>();
         }
-        char state[512];
-        std::snprintf(state, sizeof(state), "resets %lld/%lld/%lld, %s, memory %lld, \"%s\"",
-                      (long long)countOf(stats, "resetsRequested"), (long long)countOf(stats, "resetsWritten"), (long long)countOf(stats, "resetsConverged"),
-                      converged ? "converged" : "running", (long long)countOf(stats, "totalMemory"), annotation.c_str());
-        if (*last == state) {
-            return;
-        }
-        *last = state;
-        if (std::count(frame->timeline.begin(), frame->timeline.end(), '\n') >= kMaxTimelineEntries) {
-            ++frame->timelineDropped;
-
+        RenderTimeline::State state;
+        state.requested = countOf(stats, "resetsRequested");
+        state.written = countOf(stats, "resetsWritten");
+        state.convergedResets = countOf(stats, "resetsConverged");
+        state.memory = countOf(stats, "totalMemory");
+        state.converged = converged;
+        state.showsRestart = false;
+        state.phase = RenderTimeline::phaseOf(annotation);
+        if (!frame->timeline.changed(state)) {
             return;
         }
         const long long ms = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
-        frame->timeline += "  pass " + std::to_string(frame->passes) + " +" + std::to_string(ms) + " ms: " + state + "\n";
+        frame->timeline.append(state, frame->passes, ms);
     }
 
     class Mapped {

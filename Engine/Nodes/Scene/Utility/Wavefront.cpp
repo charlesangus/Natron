@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -1983,7 +1984,14 @@ wavefrontDrawSamples(WavefrontExecutor& executor,
 
     drawn.motionCameras = wavefrontMotionCameras(frame, motion);
     // The film is shown only what the device has finished.
+    const auto renderPass = [&executor, &scene, &film, &stop, threads](const WavefrontFrame& pass) -> bool {
+        const utilityProfile::Scope timed(utilityProfile::Stage::PassRender);
+
+        return executor.render(scene, pass, film, stop, threads);
+    };
     const auto passDrawn = [&executor, &film, &stop](bool last) -> bool {
+        const utilityProfile::Scope timed(utilityProfile::Stage::PassDrawn);
+
         if ((film.showsNextPass() || last) && !executor.finishPasses(stop)) {
             return false;
         }
@@ -2010,6 +2018,7 @@ wavefrontDrawSamples(WavefrontExecutor& executor,
 
         for (int i = 0; i < passes; ++i) {
             const utilityProfile::Pass timedPass;
+            std::optional<utilityProfile::Scope> stepTimed(std::in_place, utilityProfile::Stage::CameraSteps);
             WavefrontRasterPass pass = wavefrontRasterPass(frame.sampling, i, passes);
 
             if (!motion.isOpen()) {
@@ -2021,7 +2030,8 @@ wavefrontDrawSamples(WavefrontExecutor& executor,
             atPass.rasterPass = pass;
             atPass.cameraSteps.clear();
             atPass.passesMayRun = true;
-            if (!executor.render(scene, atPass, film, stop, threads) || !passDrawn(i + 1 == passes)) {
+            stepTimed.reset();
+            if (!renderPass(atPass) || !passDrawn(i + 1 == passes)) {
                 return false;
             }
             if (progress) {
@@ -2032,6 +2042,8 @@ wavefrontDrawSamples(WavefrontExecutor& executor,
 
         return true;
     } else {
+        const utilityProfile::Scope timed(utilityProfile::Stage::CameraSteps);
+
         drawn.cameraSteps = wavefrontCameraSteps(frame, motion);
     }
 
@@ -2041,7 +2053,7 @@ wavefrontDrawSamples(WavefrontExecutor& executor,
         const utilityProfile::Pass timedPass;
 
         drawn.sampling.sampleIndex = i;
-        if (!executor.render(scene, drawn, film, stop, threads) || !passDrawn(i + 1 == samples)) {
+        if (!renderPass(drawn) || !passDrawn(i + 1 == samples)) {
             return false;
         }
         if (progress) {

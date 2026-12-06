@@ -64,6 +64,16 @@ enum class Stage : std::size_t {
     GpuSubmitWait,
     WriteTile,
     PublishPass,
+    // The camera of each raster pass at its time in the shutter, or the camera steps of a Ray frame.
+    CameraSteps,
+    // A pass's render() on the executor; its own time is the work no finer stage inside it covers.
+    PassRender,
+    // A pass's end: waiting for the passes the film shows, and handing the pass to the film.
+    PassDrawn,
+    // Opening a record context, and ending one: its final submission's bookkeeping and the release of what it
+    // recorded, apart from the waits under the submit stages.
+    RecorderBegin,
+    RecorderEnd,
     // Outside a frame's draw, on the threads Hydra and its callers run.
     Clear,
     RenderCall,

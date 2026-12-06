@@ -1502,6 +1502,8 @@ WavefrontGpu::Implementation::deviceAovsOf(const WavefrontFilm& film,
 bool
 WavefrontGpu::Implementation::Recorder::begin()
 {
+    const utilityProfile::Scope timed(utilityProfile::Stage::RecorderBegin);
+
     if (gpu::GpuStatus s = gpu::GpuRecordContext::create(_imp.registry, _current, &_imp.pool); !s) {
         return _imp.fail("WavefrontGpu could not create a record context", s);
     }
@@ -1617,6 +1619,8 @@ WavefrontGpu::Implementation::Recorder::reserve(std::uint64_t work)
 bool
 WavefrontGpu::Implementation::Recorder::finish(const std::string& what)
 {
+    const utilityProfile::Scope timed(utilityProfile::Stage::RecorderEnd);
+
     _ended = true;
 
     return submit(what);
@@ -1625,6 +1629,8 @@ WavefrontGpu::Implementation::Recorder::finish(const std::string& what)
 bool
 WavefrontGpu::Implementation::Recorder::defer(const std::string& what)
 {
+    const utilityProfile::Scope timed(utilityProfile::Stage::RecorderEnd);
+
     _ended = true;
 
     if (!_imp.passTimeline) {
@@ -3182,7 +3188,11 @@ WavefrontGpu::render(const UtilityScene::Snapshot& snapshot,
             recorder->ctx().computeBarrier();
             ++imp.batchesJoined;
         } else {
-            recorder.reset();
+            {
+                const utilityProfile::Scope timed(utilityProfile::Stage::RecorderEnd);
+
+                recorder.reset();
+            }
             recorder = std::make_unique<Implementation::Recorder>(imp, stop, imp.recordWorkFor(frame), frame.raster);
             if (!recorder->begin()) {
                 return false;
@@ -3259,6 +3269,10 @@ WavefrontGpu::render(const UtilityScene::Snapshot& snapshot,
     }
     if (recorder && recorder->pending()) {
         imp.open = std::move(recorder);
+    } else if (recorder) {
+        const utilityProfile::Scope timed(utilityProfile::Stage::RecorderEnd);
+
+        recorder.reset();
     }
     dropOpen.keep = true;
 

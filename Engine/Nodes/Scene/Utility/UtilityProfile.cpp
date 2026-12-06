@@ -416,6 +416,16 @@ stageName(Stage stage)
         return "write_tile";
     case Stage::PublishPass:
         return "publish_pass";
+    case Stage::CameraSteps:
+        return "camera_steps";
+    case Stage::PassRender:
+        return "pass_render";
+    case Stage::PassDrawn:
+        return "pass_drawn";
+    case Stage::RecorderBegin:
+        return "recorder_begin";
+    case Stage::RecorderEnd:
+        return "recorder_end";
     case Stage::Clear:
         return "clear";
     case Stage::RenderCall:

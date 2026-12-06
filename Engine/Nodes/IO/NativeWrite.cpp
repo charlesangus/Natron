@@ -69,6 +69,7 @@
 #include "Engine/Nodes/IO/OiioReadSupport.h"
 #include "Engine/Nodes/IO/OiioWriteSupport.h"
 #include "Engine/Nodes/KnobReader.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/OutputSchedulerThread.h"
 #include "Engine/Plugin.h"
 #include "Engine/Project.h"
@@ -2064,6 +2065,7 @@ NativeWrite::renderReadBack(const RenderActionArgs& args,
 StatusEnum
 NativeWrite::render(const RenderActionArgs& args)
 {
+    const utilityProfile::Span timed("write_render", [this]() { return getScriptName_mt_safe(); });
     {
         std::string path;
         const std::shared_ptr<const OiioReadSupport::Header> header = readBackFrame(args.time, args.view, &path);
@@ -2107,6 +2109,7 @@ NativeWrite::render(const RenderActionArgs& args)
     // cached image this render would otherwise already hold a read lock on. A plane is fetched as
     // the input's whole layer, which the input produces, even when the file gets only some of it.
     const auto fetchPlanes = [&](ViewIdx view) {
+        const utilityProfile::Span fetchTimed("write_fetch");
         std::vector<PlaneCopy> planes(plan.planes.size());
         for (std::size_t p = 0; p < plan.planes.size(); ++p) {
             if (!fetched[p]) {
@@ -2134,6 +2137,7 @@ NativeWrite::render(const RenderActionArgs& args)
     // The output is what the file of this frame holds, whether or not the frame is written, so the
     // cache holds the same image for a render to disk and for a pull.
     const auto copyOutput = [&]() {
+        const utilityProfile::Span copyTimed("write_copy_output");
         std::vector<int>::const_iterator planned = outputPlanes.begin();
         for (std::list<std::pair<ImageLayerDesc, ImagePtr>>::const_iterator it = args.outputLayers.begin(); it != args.outputLayers.end(); ++it, ++planned) {
             const ImagePtr& outImage = it->second;
@@ -2248,6 +2252,7 @@ NativeWrite::render(const RenderActionArgs& args)
         }
         OCIO_NAMESPACE::ConstCPUProcessorRcPtr toOutput;
         {
+            const utilityProfile::Span processorTimed("write_colour_processor");
             std::string conversionError;
             if (!IoColorSpace::processor(*getApp()->getProject(), _outputSpace.workingSpace(), outputSpace, _outputSpace.contextVariables(args.time), &toOutput, &conversionError)) {
                 setPersistentMessage(eMessageTypeError, conversionError);
@@ -2276,6 +2281,7 @@ NativeWrite::render(const RenderActionArgs& args)
             } else if (metadataID == kNatronWriteMetadataAll) {
                 mode = OiioWriteSupport::WriteMetadataMode::All;
             }
+            const utilityProfile::Span metadataTimed("write_metadata");
             OiioWriteSupport::applyMetadata(spec, getUpstreamMetadata(args.time, args.view), formatName, mode);
         }
         if (formatName == "openexr") {
@@ -2392,7 +2398,12 @@ NativeWrite::render(const RenderActionArgs& args)
                     }
                 }
             };
-            parallelForCancellable(chunks, nThreads, cancel, body);
+            {
+                // The colour transform runs row by row inside the conversion, so it is told apart by name only.
+                const utilityProfile::Span convertTimed(toOutput ? "write_convert_colour" : "write_convert");
+
+                parallelForCancellable(chunks, nThreads, cancel, body);
+            }
 
             return !cancel.check() && !conversionFailed;
         };

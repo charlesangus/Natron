@@ -49,6 +49,7 @@
 
 #include "Engine/Nodes/IO/OiioReadSupport.h"
 #include "Engine/Nodes/KnobReader.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -404,6 +405,8 @@ namespace {
 
             const int yBegin = spec.y + rowBegin;
             const int yEnd = spec.y + rowEnd;
+            // The format's encode and its writes to the file, which OIIO does not separate.
+            const utilityProfile::Span encodeTimed("write_encode");
             bool ok = true;
             if (tiled) {
                 ok = output.write_tiles(spec.x, spec.x + spec.width, yBegin, yEnd, spec.z, spec.z + 1, OIIO::TypeDesc::FLOAT, band.data(), xStride, yStride, OIIO::AutoStride);
@@ -716,6 +719,7 @@ writeFile(const std::string& path,
     for (int i = 0; i < partCount; ++i) {
         bool opened = false;
         {
+            const utilityProfile::Span timed("write_open");
             const OiioReadSupport::FpTrapGuard guard;
             if (i > 0) {
                 opened = output->open(temporaryName, specs[(std::size_t)i], OIIO::ImageOutput::AppendSubimage);
@@ -736,7 +740,13 @@ writeFile(const std::string& path,
         }
     }
 
-    if (!output->close()) {
+    bool closed = false;
+    {
+        const utilityProfile::Span timed("write_close");
+
+        closed = output->close();
+    }
+    if (!closed) {
         *error = outputError(output.get(), "Cannot finish writing " + temporaryName);
 
         return false;
@@ -750,7 +760,11 @@ writeFile(const std::string& path,
     }
 
     std::error_code ec;
-    std::filesystem::rename(temporary.path(), target, ec);
+    {
+        const utilityProfile::Span timed("write_rename");
+
+        std::filesystem::rename(temporary.path(), target, ec);
+    }
     if (ec) {
         *error = "Cannot rename " + temporaryName + " to " + path + ": " + ec.message();
 

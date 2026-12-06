@@ -96,7 +96,6 @@ ModelConfig parseModelConfig(const std::string& json, const std::string& variant
 // Reads <packageDirectory>/config.json.
 ModelConfig readModelConfig(const std::string& packageDirectory, const std::string& variantFile);
 
-// The ONNX Runtime file of a model.
 bool isOnnxModelFile(const std::string& name);
 
 // The graph of an ncnn model, the file InferenceSession::open takes.

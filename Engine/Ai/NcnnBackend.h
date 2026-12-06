@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <vector>
@@ -47,7 +48,7 @@ NATRON_NAMESPACE_ENTER
  *
  * A model runs with Vulkan when a GPU is asked for, on the CPU otherwise. Every GPU choice, CUDA,
  * MIGraphX and ROCm included, is a Vulkan device here: eAiDeviceAuto takes the GPU named by
- * AiSessionOptions::gpuUuid, else ncnn's default, and only a hardware one; an explicit choice
+ * AiSessionOptions::gpuUuid when it is a hardware one, else the CPU; an explicit choice
  * takes the Vulkan device AiSessionOptions::gpuIndex counts to, software devices such as lavapipe
  * included. Devices are matched to ncnn's own by their Vulkan UUID.
  **/
@@ -62,7 +63,6 @@ public:
 
     ~NcnnBackend() override;
 
-    // Whether modelPath names an ncnn network description, by its .ncnn.param suffix.
     static bool isModelPath(const std::string& modelPath);
 
     // The weights file beside the network description modelPath.
@@ -74,6 +74,13 @@ public:
      * destroys it instead. Sessions opened afterwards run on the CPU.
      **/
     static void releaseGpu();
+
+    /**
+     * @brief Makes every input copy of a session on device larger than maxBytes fail to allocate,
+     * as ncnn reports an exhausted heap, so that out-of-memory recovery can be tested without
+     * exhausting one. 0 removes the limit.
+     **/
+    static void setInputAllocationLimitForTesting(AiDeviceEnum device, std::size_t maxBytes);
 
     bool available() const override;
 

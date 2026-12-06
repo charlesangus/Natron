@@ -614,8 +614,8 @@ Settings::initializeKnobsAi()
 
     _aiDetectedProviders = AppManager::createKnob<KnobString>(this, tr("AI Detected Providers"));
     _aiDetectedProviders->setName("aiDetectedProviders");
-    _aiDetectedProviders->setHintToolTip(tr("The ONNX Runtime in use and the execution providers it offers, or why the AI nodes "
-                                            "cannot run."));
+    _aiDetectedProviders->setHintToolTip(tr("The ONNX Runtime in use and the execution providers it offers, then ncnn and the "
+                                            "devices it runs on, or why either cannot run."));
     _aiDetectedProviders->setIsPersistent(false);
     _aiDetectedProviders->setAsLabel();
     _aiPage->addKnob(_aiDetectedProviders);
@@ -630,17 +630,23 @@ Settings::initializeKnobsAi()
 void
 Settings::refreshAiDetectedProviders()
 {
-    const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::process();
     std::string text;
 
-    if (backend->available()) {
-        text = backend->name() + ": ";
-        const std::vector<std::string> providers = backend->detectedProviders();
-        for (std::size_t i = 0; i < providers.size(); ++i) {
-            text += (i == 0 ? "" : ", ") + providers[i];
+    for (const std::shared_ptr<const InferenceBackend>& backend : { InferenceBackend::process(), InferenceBackend::ncnn() }) {
+        std::string line;
+        if (backend->available()) {
+            line = backend->name() + ": ";
+            const std::vector<std::string> providers = backend->detectedProviders();
+            for (std::size_t i = 0; i < providers.size(); ++i) {
+                line += (i == 0 ? "" : ", ") + providers[i];
+            }
+        } else {
+            line = backend->unavailableReason();
         }
-    } else {
-        text = backend->unavailableReason();
+        // While AI is disabled both backends give the same reason.
+        if (text != line) {
+            text += (text.empty() ? "" : "\n") + line;
+        }
     }
     // A Settings knob change invalidates every node's hash, so an unchanged line is not rewritten.
     if (_aiDetectedProviders->getValue() != text) {

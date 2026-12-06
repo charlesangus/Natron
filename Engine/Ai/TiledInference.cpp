@@ -267,6 +267,10 @@ runTiled(const std::shared_ptr<InferenceSession>& session,
     }
 
     std::shared_ptr<InferenceSession> current = session;
+    if (std::shared_ptr<InferenceSession> cpu = session->cpuFallback()) {
+        current = cpu;
+        info.cpuFallback = true;
+    }
     for (;;) {
         try {
             Tensor result = runPass(*current, roi, spec, info.tile, pack, abort, finish, &info.tiles);
@@ -294,8 +298,14 @@ runTiled(const std::shared_ptr<InferenceSession>& session,
                 warnCpuFallbackOnce(*current, e.what());
                 AiSessionOptions cpu = current->requestedOptions();
                 cpu.device = eAiDeviceCpu;
+                const std::shared_ptr<InferenceSession> gpuSession = current;
                 current = InferenceSession::open(current->modelPath(), cpu, current->backend());
+                // Retrying the GPU on every later frame would repeat the failing allocations, which
+                // some ncnn layers do not survive.
+                gpuSession->setCpuFallback(current);
                 info.cpuFallback = true;
+                info.tile = spec.tile;
+                info.halved = false;
                 continue;
             }
             throw;

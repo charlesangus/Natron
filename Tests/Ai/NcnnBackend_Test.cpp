@@ -27,13 +27,17 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <future>
 #include <iostream>
 #include <map>
+#include <sstream>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -45,6 +49,8 @@
 #include "Engine/Ai/InferenceSession.h"
 #include "Engine/Ai/NcnnBackend.h"
 #include "Engine/Ai/Tensor.h"
+#include "Engine/Ai/TiledInference.h"
+#include "Engine/RectI.h"
 #include "Tests/Ai/AiTestSupport.h"
 
 NATRON_NAMESPACE_USING
@@ -97,6 +103,112 @@ vulkanOptions()
     options.gpuIndex = 0;
 
     return options;
+}
+
+// CI points the Vulkan loader at lavapipe, so a missing Vulkan device there is a broken ncnn build.
+bool
+vulkanRequired()
+{
+    const char* icd = std::getenv("VK_ICD_FILENAMES");
+    if (!icd) {
+        return false;
+    }
+    std::istringstream files(icd);
+    std::string file;
+    while (std::getline(files, file, ':')) {
+        std::error_code ec;
+        if (!file.empty() && std::filesystem::is_regular_file(file, ec)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+bool
+haveVulkan()
+{
+    const std::vector<AiDeviceEnum> devices = AiTest::ncnnBackend()->devices();
+    if (std::find(devices.begin(), devices.end(), eAiDeviceVulkan) != devices.end()) {
+        return true;
+    }
+    if (vulkanRequired()) {
+        ADD_FAILURE() << "VK_ICD_FILENAMES names a Vulkan driver, but ncnn finds no Vulkan device";
+    } else {
+        std::cout << "No Vulkan device is available; the Vulkan check passes vacuously" << std::endl;
+    }
+
+    return false;
+}
+
+class InputLimit {
+public:
+    InputLimit(AiDeviceEnum device,
+               std::size_t maxBytes)
+    {
+        NcnnBackend::setInputAllocationLimitForTesting(device, maxBytes);
+    }
+
+    ~InputLimit()
+    {
+        NcnnBackend::setInputAllocationLimitForTesting(eAiDeviceCpu, 0);
+    }
+
+    InputLimit(const InputLimit&) = delete;
+    InputLimit& operator=(const InputLimit&) = delete;
+};
+
+float
+tileSource(int c,
+           int x,
+           int y)
+{
+    return (float)((x * 13 + y * 7 + c * 5) % 211) * 0.01f - 1.f;
+}
+
+AiTilePack
+packTileSource()
+{
+    return [](const RectI& rect, Tensor& tile) {
+        for (int c = 0; c < 3; ++c) {
+            for (int row = 0; row < rect.height(); ++row) {
+                for (int col = 0; col < rect.width(); ++col) {
+                    tile.at(0, c, row, col) = tileSource(c, rect.x1 + col, rect.y2 - 1 - row);
+                }
+            }
+        }
+    };
+}
+
+AiTileUnpack
+keepResult(Tensor* into)
+{
+    return [into](const RectI&, const Tensor& result) {
+        *into = result;
+    };
+}
+
+// An identity model's tiled result holds the source pixel everywhere.
+std::string
+tileSourceMismatch(const RectI& roi,
+                   const Tensor& result)
+{
+    if (result.shape() != std::vector<int64_t> { 1, 3, roi.height(), roi.width() }) {
+        return "the result is " + Tensor::shapeString(result.shape());
+    }
+    for (int c = 0; c < 3; ++c) {
+        for (int row = 0; row < roi.height(); ++row) {
+            for (int col = 0; col < roi.width(); ++col) {
+                const float expected = tileSource(c, roi.x1 + col, roi.y2 - 1 - row);
+                const float got = result.at(0, c, row, col);
+                if (std::fabs(got - expected) > 1e-5f + 1e-5f * std::fabs(expected)) {
+                    return "channel " + std::to_string(c) + " row " + std::to_string(row) + " column " + std::to_string(col) + " is " + std::to_string(got) + ", not " + std::to_string(expected);
+                }
+            }
+        }
+    }
+
+    return std::string();
 }
 
 class NcnnBackendTest
@@ -299,6 +411,74 @@ TEST_F(NcnnBackendTest, AnInjectedOutOfMemoryIsAiOutOfMemory)
     EXPECT_THROW(session->run(Tensor::image(1, 3, 5, 6)), AiOutOfMemory);
 }
 
+TEST_F(NcnnBackendTest, AFailedInputAllocationIsAiOutOfMemory)
+{
+    std::shared_ptr<InferenceSession> session = openNcnn(AiTest::modelPath("identity.ncnn.param"), AiTest::cpuOptions());
+    InputLimit limit(eAiDeviceCpu, 64);
+
+    EXPECT_THROW(session->run(Tensor::image(1, 3, 5, 6)), AiOutOfMemory);
+    const Tensor small = rampImage(2, 2);
+    EXPECT_EQ(small.values(), session->run(small).values());
+}
+
+TEST_F(NcnnBackendTest, TiledRunHalvesTheTileWhenNcnnRunsOutOfMemory)
+{
+    std::shared_ptr<InferenceSession> session = openNcnn(AiTest::modelPath("identity.ncnn.param"), AiTest::cpuOptions());
+    const RectI roi(-7, 5, 293, 205);
+    AiTileSpec spec;
+    spec.tile = 128;
+    spec.overlap = 16;
+    // Between the bytes of a 64 and a 128 pixel tile's three float channels.
+    InputLimit limit(eAiDeviceCpu, 100000);
+    Tensor result;
+
+    const AiTiledRunInfo info = runTiled(session, roi, spec, packTileSource(), keepResult(&result));
+
+    EXPECT_TRUE(info.halved);
+    EXPECT_FALSE(info.cpuFallback);
+    EXPECT_EQ(64, info.tile);
+    EXPECT_EQ(std::string(), tileSourceMismatch(roi, result));
+}
+
+TEST_F(NcnnBackendTest, ReplacingOnlyTheWeightsReopensTheSession)
+{
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / ("natron-ncnn-weights-" + std::to_string((long)getpid()));
+    std::filesystem::create_directories(dir);
+    const std::filesystem::path param = dir / "weights.ncnn.param";
+    const std::filesystem::path weights = dir / "weights.ncnn.bin";
+    std::filesystem::copy_file(AiTest::modelPath("identity.ncnn.param"), param, std::filesystem::copy_options::overwrite_existing);
+    std::filesystem::copy_file(AiTest::modelPath("identity.ncnn.bin"), weights, std::filesystem::copy_options::overwrite_existing);
+
+    const std::shared_ptr<InferenceSession> first = openNcnn(param.string(), AiTest::cpuOptions());
+    EXPECT_EQ(first.get(), openNcnn(param.string(), AiTest::cpuOptions()).get());
+    std::filesystem::copy_file(AiTest::modelPath("scale2.ncnn.bin"), weights, std::filesystem::copy_options::overwrite_existing);
+    std::filesystem::last_write_time(weights, std::filesystem::last_write_time(weights) + std::chrono::seconds(5));
+    const std::shared_ptr<InferenceSession> second = openNcnn(param.string(), AiTest::cpuOptions());
+
+    EXPECT_NE(first.get(), second.get());
+    const Tensor in = rampImage(3, 4);
+    const Tensor out = second->run(in);
+    ASSERT_EQ(in.shape(), out.shape());
+    for (std::size_t i = 0; i < in.size(); ++i) {
+        ASSERT_EQ(in.data()[i] * 2.f, out.data()[i]) << "element " << i;
+    }
+
+    std::filesystem::remove(param);
+    std::filesystem::remove(weights);
+    std::filesystem::remove(dir);
+}
+
+TEST_F(NcnnBackendTest, AutoRunsOnTheCpuWithoutNatronsHardwareGpu)
+{
+    AiSessionOptions options = AiTest::cpuOptions();
+    options.device = eAiDeviceAuto;
+    options.gpuUuid.clear();
+    EXPECT_EQ(eAiDeviceCpu, openNcnn(AiTest::modelPath("identity.ncnn.param"), options)->device());
+
+    options.gpuUuid = std::string(32, 'f');
+    EXPECT_EQ(eAiDeviceCpu, openNcnn(AiTest::modelPath("identity.ncnn.param"), options)->device());
+}
+
 TEST_F(NcnnBackendTest, NcnnsOutOfMemoryMessageIsClassifiedAsOutOfMemory)
 {
     EXPECT_TRUE(InferenceSession::isOutOfMemoryMessage("ncnn ran out of memory"));
@@ -346,10 +526,7 @@ TEST_F(NcnnBackendTest, AMissingDescriptionFailsToOpen)
 
 TEST_F(NcnnBackendTest, VulkanIdentityRoundTripsOnTheDeviceItAsksFor)
 {
-    const std::vector<AiDeviceEnum> devices = AiTest::ncnnBackend()->devices();
-    if (std::find(devices.begin(), devices.end(), eAiDeviceVulkan) == devices.end()) {
-        std::cout << "No Vulkan device is available; the Vulkan identity check passes vacuously" << std::endl;
-
+    if (!haveVulkan()) {
         return;
     }
 
@@ -364,4 +541,33 @@ TEST_F(NcnnBackendTest, VulkanIdentityRoundTripsOnTheDeviceItAsksFor)
         ASSERT_NEAR(in.data()[i], out.data()[i], 1e-5f + 1e-5f * std::fabs(in.data()[i])) << "element " << i;
     }
     EXPECT_THROW(session->run(Tensor::image(1, 3, 2, 2), []() { return true; }), AiAborted);
+}
+
+TEST_F(NcnnBackendTest, VulkanOutOfMemoryFallsBackToTheCpuForEveryLaterRun)
+{
+    if (!haveVulkan()) {
+        return;
+    }
+    AiSessionOptions options = vulkanOptions();
+    options.threads = 2;
+    std::shared_ptr<InferenceSession> session = openNcnn(AiTest::modelPath("identity.ncnn.param"), options);
+    ASSERT_EQ(eAiDeviceVulkan, session->device());
+    const RectI roi(0, 0, 200, 150);
+    AiTileSpec spec;
+    spec.tile = 128;
+    spec.overlap = 16;
+    InputLimit limit(eAiDeviceVulkan, 1);
+
+    for (int pass = 0; pass < 2; ++pass) {
+        Tensor result;
+        const AiTiledRunInfo info = runTiled(session, roi, spec, packTileSource(), keepResult(&result));
+
+        EXPECT_TRUE(info.cpuFallback) << "pass " << pass;
+        EXPECT_FALSE(info.halved) << "pass " << pass;
+        EXPECT_EQ(128, info.tile) << "pass " << pass;
+        EXPECT_EQ(std::string(), tileSourceMismatch(roi, result)) << "pass " << pass;
+        const std::shared_ptr<InferenceSession> cpu = session->cpuFallback();
+        ASSERT_TRUE(bool(cpu));
+        EXPECT_EQ(eAiDeviceCpu, cpu->device());
+    }
 }

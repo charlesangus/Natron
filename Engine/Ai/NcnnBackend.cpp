@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -41,6 +42,7 @@
 #include <system_error>
 #include <utility>
 
+#include <ncnn/allocator.h>
 #include <ncnn/cpu.h>
 #include <ncnn/gpu.h>
 #include <ncnn/mat.h>
@@ -48,6 +50,7 @@
 #include <ncnn/option.h>
 
 #include "Engine/GpuDeviceList.h"
+#include "Global/FloatingPointExceptions.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -134,7 +137,6 @@ vendorOf(AiDeviceEnum device)
     return 0;
 }
 
-// Whether ncnn runs a request for device on a GPU at all.
 bool
 wantsGpu(AiDeviceEnum device)
 {
@@ -153,7 +155,6 @@ wantsGpu(AiDeviceEnum device)
     return false;
 }
 
-// One of ncnn's Vulkan devices.
 struct VulkanGpu {
     // ncnn's index, which need not be the Vulkan enumeration index Natron counts by.
     int index = -1;
@@ -225,6 +226,7 @@ public:
 
         if (!_created && !_released) {
             _created = true;
+            const boost_adaptbx::floating_point::FpTrapGuard noTraps;
             if (::ncnn::create_gpu_instance() == 0) {
                 for (int i = 0; i < ::ncnn::get_gpu_count(); ++i) {
                     const ::ncnn::GpuInfo& info = ::ncnn::get_gpu_info(i);
@@ -276,6 +278,7 @@ public:
 
             return;
         }
+        const boost_adaptbx::floating_point::FpTrapGuard noTraps;
         ::ncnn::destroy_gpu_instance();
         _gpus.clear();
     }
@@ -416,24 +419,19 @@ explicitGpu(const std::vector<VulkanGpu>& gpus,
     return std::nullopt;
 }
 
-// The GPU named by uuid, else ncnn's default one, as long as it is not a software device.
+/**
+ * @brief Only the GPU Natron computes on, so that inference never lands on a device Natron chose
+ * not to use, such as a discrete GPU while it computes on lavapipe or with GPU compute off.
+ **/
 std::optional<VulkanGpu>
 autoGpu(const std::vector<VulkanGpu>& gpus,
         const std::string& uuid)
 {
-    if (!uuid.empty()) {
-        for (const VulkanGpu& gpu : gpus) {
-            if ((gpu.uuid == uuid) && isHardware(gpu)) {
-                return gpu;
-            }
-        }
-    }
-    if (gpus.empty()) {
+    if (uuid.empty()) {
         return std::nullopt;
     }
-    const int fallback = ::ncnn::get_default_gpu_index();
     for (const VulkanGpu& gpu : gpus) {
-        if ((gpu.index == fallback) && isHardware(gpu)) {
+        if ((gpu.uuid == uuid) && isHardware(gpu)) {
             return gpu;
         }
     }
@@ -441,7 +439,6 @@ autoGpu(const std::vector<VulkanGpu>& gpus,
     return std::nullopt;
 }
 
-// The Vulkan device a request runs on, or none for the CPU.
 std::optional<VulkanGpu>
 runGpu(const AiSessionOptions& options)
 {
@@ -552,15 +549,47 @@ declaredInputShapes(const std::string& paramPath)
     return shapes;
 }
 
+std::atomic<int> inputLimitDevice(-1);
+std::atomic<std::size_t> inputLimitBytes(0);
+
+// Refuses what the input allocation limit set for testing forbids, as an exhausted heap would.
+class LimitedAllocator
+    : public ::ncnn::Allocator {
+public:
+    void* fastMalloc(size_t size) override
+    {
+        if (size > inputLimitBytes.load()) {
+            return nullptr;
+        }
+
+        return ::ncnn::fastMalloc(size);
+    }
+
+    void fastFree(void* ptr) override
+    {
+        ::ncnn::fastFree(ptr);
+    }
+};
+
+::ncnn::Allocator*
+inputAllocator(AiDeviceEnum device)
+{
+    // Never destroyed: a Mat frees its data through the allocator that made it.
+    static LimitedAllocator* limited = new LimitedAllocator();
+
+    return ((inputLimitBytes.load() > 0) && (inputLimitDevice.load() == (int)device)) ? limited : nullptr;
+}
+
 // Batch item n of an NCHW tensor, as a CHW Mat. Empty when it cannot be allocated.
 ::ncnn::Mat
 toMat(const Tensor& tensor,
-      int64_t n)
+      int64_t n,
+      ::ncnn::Allocator* allocator)
 {
     const int channels = (int)tensor.dim(1);
     const int height = (int)tensor.dim(2);
     const int width = (int)tensor.dim(3);
-    ::ncnn::Mat mat(width, height, channels, (std::size_t)4u);
+    ::ncnn::Mat mat(width, height, channels, (std::size_t)4u, allocator);
 
     if (mat.empty()) {
         return mat;
@@ -705,12 +734,16 @@ NcnnInferenceSession::run(const std::vector<const Tensor*>& inputs,
     std::vector<std::vector<float>> values(_outputs.size());
     {
         InferenceBackend::DeviceLock gate(_gateKey, _device, _options.threads, abort);
+        // ncnn's kernels and the Vulkan driver beneath them may raise floating-point exceptions
+        // that render threads trap in debug builds.
+        const boost_adaptbx::floating_point::FpTrapGuard noTraps;
+        ::ncnn::Allocator* const allocator = inputAllocator(_device);
 
         for (int64_t n = 0; n < batch; ++n) {
             // An Extractor holds one run's blobs, so one per call keeps concurrent runs apart.
             ::ncnn::Extractor extractor = _net->create_extractor();
             for (std::size_t i = 0; i < inputs.size(); ++i) {
-                const ::ncnn::Mat mat = toMat(*inputs[i], n);
+                const ::ncnn::Mat mat = toMat(*inputs[i], n, allocator);
                 if (mat.empty()) {
                     InferenceBackend::throwFailure(_modelPath, failureMessage(-100));
                 }
@@ -752,7 +785,6 @@ NcnnInferenceSession::run(const std::vector<const Tensor*>& inputs,
     return results;
 }
 
-// Opens modelPath with Vulkan on gpu, or on the CPU without one.
 std::unique_ptr<InferenceBackendSession>
 openOn(const std::string& modelPath,
        const std::string& weights,
@@ -760,6 +792,8 @@ openOn(const std::string& modelPath,
        const std::optional<VulkanGpu>& gpu,
        GpuLease lease)
 {
+    // Loading builds the Vulkan pipelines, which runs the driver's shader compiler.
+    const boost_adaptbx::floating_point::FpTrapGuard noTraps;
     std::unique_ptr<::ncnn::Net> net(new ::ncnn::Net);
     configure(net->opt, gpu, options);
     if (gpu) {
@@ -847,6 +881,14 @@ NcnnBackend::name() const
 }
 
 void
+NcnnBackend::setInputAllocationLimitForTesting(AiDeviceEnum device,
+                                               std::size_t maxBytes)
+{
+    inputLimitDevice = (int)device;
+    inputLimitBytes = maxBytes;
+}
+
+void
 NcnnBackend::releaseGpu()
 {
     VulkanState::get().release();
@@ -883,7 +925,9 @@ NcnnBackend::detectedProviders() const
 /**
  * @brief Every CPU choice shares the key every backend gives the CPU, so CPU runs share its cores
  * whichever library runs them. A GPU choice is keyed by the UUID of the Vulkan device it names
- * among Natron's own, without creating ncnn's instance. Auto is keyed as the CPU, its last resort.
+ * among Natron's own, without creating ncnn's instance. Auto is keyed as the CPU because the GPU it
+ * takes depends on AiSessionOptions::gpuUuid, which this is not given; sessions gate on the key of
+ * the device they opened on, never on this one.
  **/
 std::string
 NcnnBackend::deviceGateKey(AiDeviceEnum device,

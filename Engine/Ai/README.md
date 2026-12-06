@@ -33,7 +33,9 @@ devices it can run on (`devices()`), everything the engine reports for Preferenc
 `InferenceBackend::process()` wraps `OrtLoader::process()`, and `OrtLoader::backend()` wraps any
 other loader, as the tests do. The per-device gate (`InferenceBackend::DeviceLock`) is shared by
 every backend, and each backend names the physical device a run occupies
-(`InferenceBackend::deviceGateKey()`, reached statically through `InferenceSession::deviceGateKey()`).
+(`InferenceBackend::deviceGateKey()`); each session gates on the key of the device it opened on.
+While ORT and ncnn are both in the tree, an ORT model on CUDA (`nvidia:<n>`) and an ncnn model
+with Vulkan (`vulkan:<uuid>`) on the same GPU hold different gates, so both can run on it at once.
 
 ## Loading the library
 

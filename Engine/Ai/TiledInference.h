@@ -79,16 +79,20 @@ struct AiTiledRunInfo {
     // The tile edge the successful pass used, and how many tiles it ran.
     int tile = 0;
     int tiles = 0;
-    // Out of memory: the tile was halved, then the run moved to the CPU.
+    // Out of memory: the tile was halved on the device the run ended on.
     bool halved = false;
+    // The run went to the CPU, now or in an earlier run of the same GPU session.
     bool cpuFallback = false;
 };
 
 /**
  * @brief Runs a one-input, one-output image model over roi in overlapping tiles. Out of memory,
- * the whole pass restarts once with half the tile, then on the CPU, and then the AiOutOfMemory
- * propagates. Throws AiAborted when abort fires and AiError for any other failure, including an
- * output not shaped as the spec says.
+ * the whole pass is run once more with half the tile; a GPU session out of memory at that size
+ * hands the pass to the CPU at the spec's tile, and any other session lets the AiOutOfMemory
+ * propagate. A GPU session handed to the CPU sends every later run straight to the CPU, so frames
+ * match and the failing allocations are not repeated. Throws
+ * AiAborted when abort fires and AiError for any other failure, including an output not shaped as
+ * the spec says.
  **/
 AiTiledRunInfo runTiled(const std::shared_ptr<InferenceSession>& session,
                         const RectI& roi,

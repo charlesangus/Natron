@@ -35,6 +35,8 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
 
 - 2026-12-06 — Baseline on the remote runner (run 47616644714, ship base plus main, 08a1715e78; llvmpipe, Direct model, 4K, UDIM 1001): RSS grows about 1 GB per stroke (1.25 GB → 14.6 GB by stroke 13), and pen-up → settled grows about 0.75 s per stroke (2.5 s → 13.7 s), so per-stroke cost is O(strokes so far). The OOM killer ended the run at stroke 14. Yet natronLiveTextureBytes, Versions and PrepareCount stayed 0, natronSceneSyncCount stayed 1, and no "Updating scene" cue showed. Either this path doesn't go through LiveTextureStore and syncScene, or the counters were read from a different viewport. Re-diagnosis before P2: the ranking above may not hold. The main merge itself is green: ctest, m680, m604, geometry_toolbar_menu and m314 pass.
 
+- 2026-12-06 — Re-diagnosis (consultant, opus): the baseline bench wired the Viewer to the USDRead, not the paint node, so the live-texture path never ran, and its counters only refreshed on syncs that never came. The per-stroke RSS step grows ~0.15 GB per earlier stroke, which fits repainting every earlier stroke (one 4K tile of TexelPages ≈ 160 MB) better than one float buffer per stroke, but the code alone doesn't settle it. P1.T3 (UAT wiring, fresh counters) and P1.T4 (per-stroke attribution) come first. Phase 2 order after the rerun is expected to be P2.T6 (no O(n) replay), P2.T4 (one accountant, widened to Direct coverage and pages), P2.T1, P2.T2, P2.T3, P2.T7, P2.T5; any P2 task the rerun shows negligible gets cancelled then.
+
 ## Phase 819.1: Measure
 
 - [x] M819.P1.T1 — Expose paint performance counters on the viewport and the store
@@ -47,6 +49,18 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
   - files: `Tests/gui/m819_paint_perf.py` (helpers from `Tests/gui/` and `tools/bench/gui/`)
   - approach: one plane with UDIM 1001 at 4096², USDTexturePaint with the Direct model, 3D viewer at 1920x1080. Drive N=40 strokes with the GUI drag helpers. Per stroke record pen-up → natronSceneSynced with paint idle (ms), time with the "Updating scene" status shown, VmRSS and RssShmem from /proc/self/status, /dev/shm bytes, and the P1.T1 counters. Write JSONL to the output dir; fail only on a crash.
   - verify: a remote `build.sh fast --gui Tests/gui/m819_paint_perf.py` run completes and uploads the JSONL (correctness only); then a cloud GPU VM run of the ship-branch AppImage records the baseline numbers in Decisions. The script also records per-dab display latency during a stroke (dab → frame shown).
+  - size: M
+
+- [ ] M819.P1.T3 — Bench the UAT wiring and read fresh counters
+  - files: `Tests/gui/m819_paint_perf.py`, `Gui/SceneViewport.{h,cpp}` (publishPaintCounters)
+  - approach: by default the Viewer views USDTexturePaint in 3D (as m430 `set_a(paint)` does), the UAT path where the display binding puts paint on the meshes as natron:// live textures; a `PAINT_PERF_WIRING=upstream` mode keeps the USDRead wiring. Add a `Q_INVOKABLE refreshPaintCounters()` and call it before each row. Each stroke checks that its paint landed (bake generation advanced, session published) and records `natronCountersAgeMs`.
+  - verify: a remote run of both wirings; in the paint wiring natronLivePrepareCount > 0 by stroke 1, and natronPaintPagesBytes > 0 in both.
+  - size: M
+
+- [ ] M819.P1.T4 — Per-stroke memory and replay attribution
+  - files: `Engine/Nodes/Scene/TexturePaintBase.{h,cpp}`, `Engine/Nodes/Scene/TexelPages.{h,cpp}`, `Gui/SceneViewport.cpp`, `Tests/gui/m819_paint_perf.py`, a gtest in `Tests/Scene/`
+  - approach: publish counters for Direct replays, private replays and live restarts (getters exist ~5422/5452/5471), `_directPaints` size, DirectJournals bytes, TexelPages resident bytes by role (base, below, pages), coverage bytes, tile builds and readTile/writeTile calls and bytes, render() calls, Natron image-cache RAM bytes, OIIO cache bytes, `mallinfo2` arena/mmap bytes, and RSS before and after `malloc_trim(0)`. The bench writes per-stroke deltas.
+  - verify: a gtest paints 5 strokes and reads every counter; on a remote run the attributed bytes cover ≥ 80% of RSS growth.
   - size: M
 
 ## Phase 819.2: Performance and memory (ranked by expected impact)
@@ -79,6 +93,18 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
   - files: `Engine/Nodes/Scene/TexturePaintBase.cpp` (getTileCacheKey, getLaidSessions)
   - approach: leave the open session out of the tile key; the overlay shows it, and it is composed once at bake.
   - verify: a gtest shows the tile key is stable across stroke edits and changes at bake; the m53 GUI scripts still pass.
+  - size: M
+
+- [ ] M819.P2.T6 — Make Direct pen-up O(stroke), never O(strokes so far)
+  - files: `Engine/Nodes/Scene/TexturePaintBase.cpp` (getDirectPaintKey, findDirectPaint, reconcileDirectPaint, layDirectPaint, commitStroke/evaluate catch-up)
+  - approach: guided by the P1.T4 counters, remove whichever repaint fires: the full replay in reconcileDirectPaint (~4761) or the private `alone` repaint in layDirectPaint (~4920-4940). Keep the Direct key stable across commits and non-paint edits; keep journals alive while their stroke is in the reuse prefix; render() waits for the baker's publish instead of a private repaint.
+  - verify: a gtest with 20 commits shows replays = 0, private replays = 0 and per-stroke work independent of the stroke index; the bench settle slope is about 0.
+  - size: L
+
+- [ ] M819.P2.T7 — Bound what a stroke keeps to the pages it touched
+  - files: `Engine/Nodes/Scene/TexturePaintBase.cpp` (USDTexturePaintDirect lifetime, `kDirectPaintsKept`), `Engine/Nodes/Scene/TexelPages.cpp`
+  - approach: one Direct paint per session and key; drop superseded ones with their coverage and pages; journals hold only the pages each stroke touched.
+  - verify: a gtest shows tracked bytes after N strokes ≤ 2 × (pages touched × kPageBytes) + a fixed cost; the bench RSS growth is within the gate.
   - size: M
 
 ## Phase 819.3: Small fixes

@@ -431,6 +431,8 @@ public:
 #endif
 
     virtual void drawOverlayDrawList(const OverlayDrawList& list, const OverlayDrawState& state) OVERRIDE FINAL;
+    virtual void beginDrawListBatch() OVERRIDE FINAL;
+    virtual void endDrawListBatch() OVERRIDE FINAL;
 
     /**
      * @brief Until clearOverlayMapping(), draw lists are drawn as their copies mapped through chain
@@ -474,6 +476,11 @@ public:
 
 private:
     void releaseUndrawnOverlayRenderers();
+
+    /**
+     * @brief Closes a draw list batch an overlay left open, restoring the state it saved.
+     **/
+    void closeOpenDrawListBatch();
     void connectOverlayMapChanged(const OverlayPointMap::OverlayMapChain& chain);
 
 public:

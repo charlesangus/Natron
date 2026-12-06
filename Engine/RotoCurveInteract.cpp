@@ -3947,6 +3947,7 @@ RotoCurveInteract::drawCurvesOverlay(double time)
     }
     _curvesOverlay.restart();
     _selectedCpsBoxWalkPolygons.clear();
+    OverlayDrawListBatch batch(overlay);
     std::list<RotoDrawableItemPtr>::const_iterator first = drawables.begin();
     while (first != drawables.end()) {
         std::list<RotoDrawableItemPtr>::const_iterator last = first;
@@ -3982,6 +3983,7 @@ RotoCurveInteract::drawCurvesOverlay(double time)
     if (!_curvesExtrasOverlay.list().empty()) {
         overlay->drawOverlayDrawList(_curvesExtrasOverlay.list(), drawState);
     }
+    batch.end();
     if (drawProbe) {
         drawProbe->noteWalkPart(OverlayDrawProbe::eWalkPartExtras, OverlayDrawProbe::nowMs() - extrasStartMs - (drawProbe->rendererMs() - extrasRendererBeforeMs));
         drawProbe->noteWalk(OverlayDrawProbe::nowMs() - walkStartMs - (drawProbe->rendererMs() - rendererBeforeMs));

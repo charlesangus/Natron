@@ -459,3 +459,92 @@ TEST_F(NodeOverlayRendererTest, LineStripsDrawTheSamePixelsAsIndependentLines)
     EXPECT_GT(litPixels(expected), 1000u) << "the reference drew too little to compare";
     EXPECT_EQ(0u, differingPixels(expected, drawn));
 }
+
+TEST_F(NodeOverlayRendererTest, ListsDrawnInOnePassShareOneStateSetup)
+{
+    if (_skip) {
+        return;
+    }
+    const int listCount = 500;
+    std::vector<std::unique_ptr<OverlayDrawList>> lists;
+    std::vector<std::unique_ptr<NodeOverlayRenderer>> renderers;
+    for (int i = 0; i < listCount; ++i) {
+        lists.emplace_back(new OverlayDrawList);
+        const double x = 8. + (i % 25) * 10.;
+        const double y = 8. + (i / 25) * 12.;
+        lists.back()->addPolyline({ OverlayDrawList::Point { x, y }, OverlayDrawList::Point { x + 6., y + 2. }, OverlayDrawList::Point { x + 3., y + 8. } }, true);
+        lists.back()->addPoint(x, y);
+        renderers.emplace_back(new NodeOverlayRenderer);
+    }
+
+    const unsigned long long beforePass = NodeOverlayRenderer::stateSetups();
+    NodeOverlayRenderer::PassState pass;
+    NodeOverlayRenderer::beginPass(&pass, &_viewport);
+    for (int i = 0; i < listCount; ++i) {
+        renderers[i]->draw(*lists[i], OverlayDrawState(), &_viewport, &pass);
+    }
+    NodeOverlayRenderer::endPass(&pass);
+    EXPECT_EQ(beforePass + 1, NodeOverlayRenderer::stateSetups());
+
+    const unsigned long long beforeLists = NodeOverlayRenderer::stateSetups();
+    for (int i = 0; i < listCount; ++i) {
+        renderers[i]->draw(*lists[i], OverlayDrawState(), &_viewport);
+    }
+    EXPECT_EQ(beforeLists + listCount, NodeOverlayRenderer::stateSetups());
+
+    for (const std::unique_ptr<NodeOverlayRenderer>& renderer : renderers) {
+        renderer->releaseGLResources();
+    }
+}
+
+// Lists drawn in a pass inherit the smoothing, widths and arrays the list before left set, which
+// must not show in the pixels.
+TEST_F(NodeOverlayRendererTest, ListsDrawTheSamePixelsInOnePassAsAlone)
+{
+    if (_skip) {
+        return;
+    }
+    Framebuffer framebuffer;
+    ASSERT_TRUE(framebuffer.complete());
+
+    OverlayDrawList wide;
+    wide.addPolyline(circle(110., 120., 60.3, 600), true, OverlayColor::fromRGBA(0.8f, 0.3f, 0.3f, 1.f), 4.f);
+    wide.addPoint(110., 120., OverlayColor::fromRGBA(1.f, 1.f, 0.f, 1.f), 9.f)->smooth = true;
+
+    OverlayDrawList aliased;
+    OverlayDrawList::PrimitiveRef aliasedLine = aliased.addPolyline(circle(140., 130., 50.7, 300), true, OverlayColor::fromRGBA(0.2f, 0.6f, 1.f, 0.8f), 1.f);
+    aliasedLine->smooth = false;
+    OverlayDrawList::PrimitiveRef squarePoint = aliased.addPoint(140., 130., OverlayColor::fromRGBA(0.f, 1.f, 1.f, 1.f), 5.f);
+    squarePoint->smooth = false;
+    aliased.addPolygon({ OverlayDrawList::Point { 120., 100. }, OverlayDrawList::Point { 170., 110. }, OverlayDrawList::Point { 150., 160. } }, OverlayColor::fromRGBA(0.3f, 0.9f, 0.3f, 0.5f));
+
+    OverlayDrawList thin;
+    thin.addPolyline({ OverlayDrawList::Point { 30.25, 40.5 }, OverlayDrawList::Point { 220.75, 200.25 }, OverlayDrawList::Point { 60.5, 230.75 } }, false, OverlayColor::fromRGBA(0.9f, 0.9f, 0.9f, 0.7f), 2.f);
+    thin.addLines({ OverlayDrawList::Point { 20., 200. }, OverlayDrawList::Point { 200., 20. } }, OverlayColor::fromRGBA(1.f, 0.5f, 0.f, 1.f), 1.f);
+
+    const OverlayDrawList* lists[] = { &wide, &aliased, &thin };
+    NodeOverlayRenderer renderers[3];
+
+    Framebuffer::clear();
+    for (int i = 0; i < 3; ++i) {
+        renderers[i].draw(*lists[i], OverlayDrawState(), &_viewport);
+    }
+    const std::vector<std::uint8_t> alone = Framebuffer::read();
+
+    Framebuffer::clear();
+    NodeOverlayRenderer::PassState pass;
+    NodeOverlayRenderer::beginPass(&pass, &_viewport);
+    for (int i = 0; i < 3; ++i) {
+        renderers[i].draw(*lists[i], OverlayDrawState(), &_viewport, &pass);
+    }
+    NodeOverlayRenderer::endPass(&pass);
+    const std::vector<std::uint8_t> inPass = Framebuffer::read();
+
+    EXPECT_GT(litPixels(alone), 1000u) << "the lists drew too little to compare";
+    EXPECT_EQ(0u, differingPixels(alone, inPass));
+    EXPECT_TRUE(alone == inPass);
+
+    for (NodeOverlayRenderer& renderer : renderers) {
+        renderer.releaseGLResources();
+    }
+}

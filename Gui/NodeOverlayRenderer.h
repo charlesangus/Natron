@@ -54,9 +54,77 @@ public:
     ~NodeOverlayRenderer();
 
     /**
+     * @brief The GL state set up once for a run of lists drawn back to back, and a record of the
+     * per-batch state those draws have set, so a call that would set a value already set is
+     * skipped. Between beginPass() and endPass() nothing but draw() with the pass may touch GL
+     * state other than the modelview matrix.
+     **/
+    struct PassState {
+        PassState();
+
+        bool active;
+        double pixelScaleX;
+        double pixelScaleY;
+        double screenPixelRatio;
+        // How far to move GL_PROJECTION to shift the drawing by exactly one screen pixel.
+        double shadowX;
+        double shadowY;
+        bool noSmooth;
+        bool noShadow;
+
+        // What the draws in the pass have left set, each valid only while its known flag is set.
+        struct Current {
+            bool lineSmoothKnown;
+            bool lineSmooth;
+            bool pointSmoothKnown;
+            bool pointSmooth;
+            bool lineWidthKnown;
+            float lineWidth;
+            bool pointSizeKnown;
+            float pointSize;
+            bool arraysEnabled;
+            bool arrayBufferKnown;
+            unsigned int arrayBuffer;
+            bool vertexPointerKnown;
+            unsigned int vertexPointerBuffer;
+            bool colorPointerKnown;
+            unsigned int colorPointerBuffer;
+            std::size_t colorPointerOffset;
+
+            void forget();
+        };
+
+        mutable Current current;
+    };
+
+    /**
+     * @brief Reads the viewport's pixel scale, size and screen pixel ratio and the projection
+     * once, saves the attribute and client-attribute state and sets the enables every list
+     * shares. The context must be current.
+     **/
+    static void beginPass(PassState* pass, OverlaySupport* viewport);
+
+    /**
+     * @brief Restores the state beginPass() saved.
+     **/
+    static void endPass(PassState* pass);
+
+    /**
      * @brief Draws list with the current matrices. The context must be current.
      **/
     void draw(const OverlayDrawList& list, const OverlayDrawState& state, OverlaySupport* viewport);
+
+    /**
+     * @brief Draws list inside pass, using its values and state instead of querying and setting
+     * up its own. With no pass, or one not begun, the same as draw() without one.
+     **/
+    void draw(const OverlayDrawList& list, const OverlayDrawState& state, OverlaySupport* viewport, const PassState* pass);
+
+    /**
+     * @brief How many times any renderer has set up the GL state for drawing, once per pass or
+     * once per draw outside one, for tests.
+     **/
+    static unsigned long long stateSetups();
 
     /**
      * @brief Deletes the vertex buffer. The context must be current.
@@ -117,6 +185,8 @@ public:
                            std::vector<int>* runCounts);
 
 private:
+    void drawInPass(const OverlayDrawList& list, const OverlayDrawState& state, OverlaySupport* viewport, const PassState& pass);
+
     bool isUploaded(const OverlayDrawList& list, const OverlayDrawState& state, double pixelScaleX, double pixelScaleY) const;
 
     unsigned int _vbo;

@@ -245,6 +245,10 @@ struct ViewerGL::Implementation
     // unchanged. Renderers whose list was not drawn in the last overlay pass are dropped.
     std::map<const OverlayDrawList*, std::unique_ptr<NodeOverlayRenderer>> overlayRenderers;
     std::set<const OverlayDrawList*> overlayRenderersDrawn;
+    // The state shared by the draw lists of the open draw list batch, and how deeply batches are
+    // nested; only the outermost sets up and restores it.
+    NodeOverlayRenderer::PassState drawListPass;
+    int drawListBatchDepth = 0;
     unsigned long long overlayUploadsReleased;
     // The placement the overlay being drawn goes through when a leg of it is non-linear.
     struct OverlayMapping {

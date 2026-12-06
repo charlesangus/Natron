@@ -1,0 +1,29 @@
+{
+  "vendor": "Test",
+  "name": "hypergonar-speed-panchro-50mm",
+  "mode": "compose",
+  "targets": {
+    "efl": 50,
+    "squeeze": 2.0,
+    "tstop": 3.1,
+    "tfRatio": 1.1,
+    "bfdMin": 30,
+    "frontDiameter": 100,
+    "length": 210,
+    "gate": [21.95, 18.6]
+  },
+  "compose": {
+    "attachment": "tools/optics/reconstruct/seeds/hypergonar-us1962892-table1.zmx",
+    "prime": "tools/optics/patent-lenses/Cooke/speed-panchro-50mm-f2.zmx",
+    "gap": 3
+  },
+  "topology": {"notes": "Front cylinder attachment (negative cemented triplet, positive cemented doublet) on a spherical prime."},
+  "maxEvaluations": 40,
+  "sources": ["https://patents.google.com/patent/US1962892A/en", "https://patents.google.com/patent/US1955591A/en"],
+  "meta": {
+    "product": "Hypergonar-style 2x on a Speed Panchro-style 50mm",
+    "basis": "US 1,962,892 Table I + US 1,955,591",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription. Front anamorphic, so the X and Y focus split away from infinity.",
+    "notes": "Test fixture for the reconstruction tool."
+  }
+}

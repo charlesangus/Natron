@@ -1,0 +1,24 @@
+{
+  "vendor": "Test",
+  "name": "speed-panchro-style-40mm-t2.2",
+  "mode": "optimise",
+  "seed": "tools/optics/patent-lenses/Cooke/speed-panchro-50mm-f2.zmx",
+  "targets": {
+    "efl": 40,
+    "tstop": 2.2,
+    "tfRatio": 1.1,
+    "bfdMin": 26,
+    "length": 60,
+    "gate": [24.89, 18.66]
+  },
+  "topology": {"notes": "Opic-type double Gauss kept as in the seed."},
+  "variables": {"curv": [1, 2, 10, 11], "thick": [1, 8], "glass": [10]},
+  "maxEvaluations": 30,
+  "sources": ["https://patents.google.com/patent/US1955591A/en"],
+  "meta": {
+    "product": "Speed Panchro-style 40mm T2.2",
+    "basis": "US 1,955,591",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription.",
+    "notes": "Test fixture for the reconstruction tool."
+  }
+}

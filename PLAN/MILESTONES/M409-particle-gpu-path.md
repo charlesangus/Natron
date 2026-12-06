@@ -34,42 +34,42 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
 
 ## Phase 409.1: Resident solver
 
-- [ ] M409.P1.T1 — Resident particle state and the substep step kernels
+- [x] M409.P1.T1 — Resident particle state and the substep step kernels
   - files: `Engine/Gpu/ParticleGpuState.{h,cpp}`, `Engine/Gpu/Kernels/particles.{slang,cmake}`, `Tests/Native/ParticleSolverGpu_Test.cpp`
   - approach: Device columns in M408's word-column layout (`Engine/Geo/GeoKernelGpuRunner.cpp`) for P, v, force, mass, age, life, dead and id, plus any named point attribute, so a wrangle program can bind them directly. Upload from a `GeoDetail`, read back into one; chunk to the storage-buffer limit as `geoKernelRunGpu` does. Kernels mirror `GeoParticles::step`: integrate (all three integrators), planar flatten (force.z ignored, P.z/v.z zeroed), age, mark dead, order-preserving compaction, clear force. A 64-bit-P detail is refused (CPU). Kernels follow the `Engine/Gpu/Kernels/<name>.{slang,cmake}` convention (`slang_add_kernel(... REGISTRY NatronGpu)`); the test uses `Tests/Native/NativeGpuParity.h` like `ParticleRenderGpu_Test.cpp`.
   - verify: `ParticleSolverGpu_Test`: GPU step matches `GeoParticles::step` on a 10k-point detail for each integrator, in 3D and 2D, over 24 steps within 1e-4 relative; deaths keep the order and ids of `removeDead`; a 64-bit-P detail is refused.
   - size: L
-- [ ] M409.P1.T2 — GPU forms of PopForce, PopWind, PopDrag, PopAxisForce, PopSpeedLimit and PopKill
+- [x] M409.P1.T2 — GPU forms of PopForce, PopWind, PopDrag, PopAxisForce, PopSpeedLimit and PopKill
   - files: `Engine/Gpu/Kernels/popforces.{slang,cmake}`, `Engine/Nodes/Particles/PopForceCommon.{h,cpp}`, `PopForce.cpp`, `PopWind.cpp`, `PopDrag.cpp`, `PopAxisForce.cpp`, `PopSpeedLimit.cpp`, `PopKill.{h,cpp}`, `Tests/Native/ParticleSolverGpu_Test.cpp`
   - approach: A GPU-form hook on `PopForceNode` and `PopKill` that takes the node's evaluated params struct and dispatches on T1's resident state. Group mask and scale attribute become uploaded columns. SpeedLimit blends by clamp(scale, 0, 1). Kill covers Group, Region and Attribute modes plus invert.
   - verify: `ParticleSolverGpu_Test`: each node's single-substep GPU result on resident state matches the CPU node within tolerance, including with a group, a scale attribute and massless particles.
   - size: L
-- [ ] M409.P1.T3 — GPU PopInteract
+- [x] M409.P1.T3 — GPU PopInteract
   - files: `Engine/Gpu/Kernels/popinteract.{slang,cmake}`, `Engine/Nodes/Particles/PopInteract.{h,cpp}`, `Tests/Native/ParticleSolverGpu_Test.cpp`
   - approach: Counting-sort hash grid with cells as wide as the widest interaction; gather-only, summing in the same per-particle cell order as the CPU `GeoHashGrid` gather. Use Pscale and the scale attribute are honoured. Abort polled between dispatch batches.
   - verify: `ParticleSolverGpu_Test`: single substep matches the CPU within tolerance on a dense cluster; forces sum to about 0; two runs give identical results.
   - size: L
-- [ ] M409.P1.T4 — Solver runs resident on the GPU: body planner, emission, fallback, readback
+- [x] M409.P1.T4 — Solver runs resident on the GPU: body planner, emission, fallback, readback
   - files: `Engine/Nodes/Particles/ParticleSolverEnd.{h,cpp}`, `Engine/Nodes/Loop/GeoSolverEnd.{h,cpp}` (solveFrame hook), `Engine/Nodes/Particles/PopSource.cpp`, `Engine/Nodes/Particles/PopSourceImage.cpp`, `Tests/Native/ParticleSolverGpu_Test.cpp`
   - approach: Walk input 0 of the body back to `ParticleSolverBegin`; only a linear chain of GPU-form nodes runs resident, anything else (a `Geo*` node, a branch or merge) falls back for the whole block with an info message naming the node. Node params, including loop-driven knobs, are evaluated per substep context on the CPU. Births come from `GeoParticleBirth` on the CPU (next id and carry kept in detail attributes) and are appended to the device state. Placement by `geoKernelGpuPlaced()`/`gpuWeightAccepts()` with the runtime from `GpuContext`. Read back once per frame into the sim cache. Allocation failure falls back to the CPU from that frame with a warning. Abort checked between substeps; the partial frame is dropped.
   - verify: `ParticleSolverGpu_Test`: a body with PopSource and PopForce gravity matches the CPU over 24 frames in 3D and 2D; a body containing a `GeoTransform` falls back with the message; an abort drops the frame.
   - size: L
-- [ ] M409.P1.T5 — GPU PopCurlNoise and PopAttract
+- [x] M409.P1.T5 — GPU PopCurlNoise and PopAttract
   - files: `Engine/Gpu/Kernels/popnoise.{slang,cmake}`, `Engine/Nodes/Particles/PopCurlNoise.cpp`, `Engine/Nodes/Particles/PopAttract.cpp`, `Tests/Native/ParticleSolverGpu_Test.cpp`
   - approach: Port `GeoAttribNoise` to Slang, bit-for-bit where possible. Upload PopAttract's Targets each substep and find the nearest target on the GPU (grid or brute force), matching `GeoPointTree`'s choice and tie-break.
   - verify: `ParticleSolverGpu_Test`: single-substep parity against the CPU for each mode of both nodes; nearest-target choice equals `GeoPointTree`'s.
   - size: L
-- [ ] M409.P1.T6 — PopWrangle on the resident buffer
+- [x] M409.P1.T6 — PopWrangle on the resident buffer
   - files: `Engine/Geo/GeoKernelGpuRunner.{h,cpp}`, `Engine/Nodes/Geometry/GeoWrangle.{h,cpp}`, `Engine/Nodes/Particles/PopWrangle.cpp`, `Tests/Native/ParticleSolverGpu_Test.cpp`
   - approach: A `geoKernelRunGpu` variant that binds resident columns in place (no gather or scatter) and uploads the Second input. A compiler rejection makes PopWrangle report no GPU form, so the block falls back.
   - verify: `ParticleSolverGpu_Test`: a `v@force += {0,-9.8,0}` wrangle equals T2's GPU PopForce gravity; a wrangle reading Second matches the CPU.
   - size: L
-- [ ] M409.P1.T7 — Vendor NanoVDB and upload collider grids
+- [x] M409.P1.T7 — Vendor NanoVDB and upload collider grids
   - files: `libs/nanovdb/` (13.0.0, Apache-2.0), `libs/CMakeLists.txt`, `Engine/Gpu/NanoVdbUpload.{h,cpp}`, `Tests/Native/ParticleSolverGpu_Test.cpp`
   - approach: Vendor NanoVDB 13.0.0 headers (the image's OpenVDB omits them; record the source and sha256). Convert `GeoSdfField`/`GeoSdfVelocity` grids (FloatGrid, Vec3SGrid) to NanoVDB, cached per collider hash, and sample them in Slang through PNanoVDB.
   - verify: `ParticleSolverGpu_Test`: GPU distance and velocity samples at random points equal `geoSdfFieldDistance` and the CPU velocity lookup within 1e-5.
   - size: L
-- [ ] M409.P1.T8 — GPU PopCollide
+- [x] M409.P1.T8 — GPU PopCollide
   - files: `Engine/Gpu/Kernels/popcollide.{slang,cmake}`, `Engine/Nodes/Particles/PopCollide.cpp`, `Engine/Nodes/Particles/ParticleSolverEnd.cpp`, `Tests/Native/ParticleSolverGpu_Test.cpp`
   - approach: Port `geoSdfCollide` (`Engine/Geo/GeoSdfCollide.{h,cpp}`): end-of-step prediction with the solver's integrator (flattened in 2D), the half-voxel swept march with bisection and its step cap, before/after blended fields and velocity grids, the open-mesh shell, the ground plane, Bounce/Slide/Stick/Kill with Coulomb friction, `stuck`/`stuckid`, the hit attributes, and the collide-shift column shared by chained PopCollides and cleared at end of step.
   - verify: `ParticleSolverGpu_Test`: single-substep parity for each response, including a deforming collider and an open mesh; no tunnelling through a 1-voxel wall; two chained PopCollides match the CPU.

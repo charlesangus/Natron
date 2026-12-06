@@ -76,7 +76,7 @@ Adds ncnn as the inference backend behind M771 - Inference Backend Interface, on
 
 ## Phase 772.3: Models and tests
 
-- [ ] M772.P3.T1 — ncnn test fixtures and backend tests
+- [x] M772.P3.T1 — ncnn test fixtures and backend tests
   - files: `tools/ai/make-test-models.py`, `Tests/fixtures/ai/` (new `*.ncnn.param`/`.bin`, kept tiny), `Tests/Ai/NcnnBackend_Test.cpp` (new), `Tests/CMakeLists.txt`, `Tests/Ai/AiTestSupport.h`
   - approach: extend `make-test-models.py` to emit ncnn equivalents of `identity*`, `flow-constant`, `flow-order`, `flow-position`, `flow-iterations` (write the `.param` text directly — these are a few layers — rather than depending on pnnx), and `.dtmodel` packages with them. Tests: CPU identity round-trip, fp16 input, concurrent `run()` from 4 threads, abort before run raises `AiAborted`, Vulkan identity on lavapipe (`VK_ICD_FILENAMES` is set in CI), OOM mapping via an allocator that fails. Point the existing node tests (`Tests/Native/Native*Neural*_Test.cpp`) at the ncnn fixtures for the models that moved to ncnn (denoise, raw denoise, upscale); the flow fixtures stay `.onnx` for VectorGenerator until M806. Bundled gtest is old (`INSTANTIATE_TEST_CASE_P`, no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`).
   - verify: syntax-check of the test TUs; ctest at the gate; fixture files under 64 KB total.

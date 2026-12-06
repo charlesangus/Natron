@@ -293,6 +293,7 @@ struct RenderTrace {
     bool watched = false; // the render waited on the delegate's reset counts
     int passes = 0;
     int remakes = 0; // engines made again after no restart showed
+    int mismatches = 0; // engines made again after Cycles converged on less than was asked
     int samples = -1;
     std::int64_t resetsRequested = -1;
     std::int64_t resetsWritten = -1;

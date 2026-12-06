@@ -65,6 +65,7 @@
 #endif
 #include <pxr/base/gf/half.h>
 #include <pxr/base/gf/rect2i.h>
+#include <pxr/base/gf/vec2f.h>
 #include <pxr/base/gf/vec2i.h>
 #include <pxr/base/gf/vec3d.h>
 #include <pxr/base/gf/vec4d.h>
@@ -91,6 +92,7 @@
 #include <pxr/usd/sdf/schema.h>
 #include <pxr/usd/usd/primRange.h>
 #include <pxr/usd/usd/tokens.h>
+#include <pxr/usd/usdGeom/camera.h>
 #include <pxr/usdImaging/usdImagingGL/engine.h>
 #include <pxr/usdImaging/usdImagingGL/renderParams.h>
 #ifdef NATRON_HYDRARENDER_RESTORE_EMIT
@@ -408,6 +410,85 @@ countOf(const VtDictionary& stats,
     }
 
     return -1;
+}
+
+template <typename T>
+std::optional<T>
+statOf(const VtDictionary& stats,
+       const char* key)
+{
+    const VtDictionary::const_iterator stat = stats.find(key);
+    if ((stat != stats.end()) && stat->second.IsHolding<T>()) {
+        return stat->second.UncheckedGet<T>();
+    }
+
+    return std::nullopt;
+}
+
+std::vector<std::string>
+stringsOf(const VtDictionary& stats,
+          const char* key)
+{
+    const std::optional<VtStringArray> strings = statOf<VtStringArray>(stats, key);
+
+    return strings ? std::vector<std::string>(strings->begin(), strings->end()) : std::vector<std::string>();
+}
+
+/**
+ * What Cycles' converged render left out of what was asked of it, empty if nothing. Its counts show
+ * the buffers belong to the last reset, not that the scene then held what the stage gives it: a
+ * velocity grid that did not load renders a still volume that converges like any other. A Cycles
+ * that reports no record of its reset is trusted, as before its records were read.
+ **/
+std::string
+cyclesRenderMismatch(const VtDictionary& stats,
+                     const UsdStageRefPtr& stage,
+                     const SdfPath& cameraPath,
+                     const UsdTimeCode& time)
+{
+    const std::optional<std::uint64_t> renderedReset = statOf<std::uint64_t>(stats, "renderedReset");
+    if (!renderedReset) {
+        return std::string();
+    }
+    std::vector<std::string> mismatches;
+    for (const std::string& failure : stringsOf(stats, "fieldLoadFailures")) {
+        mismatches.push_back("a volume field did not load, " + failure);
+    }
+    if ((std::int64_t)*renderedReset != countOf(stats, "resetsConverged")) {
+        mismatches.push_back("the frame converged for another reset than the scene was set up for");
+    }
+    double shutterOpen = 0.;
+    double shutterClose = 0.;
+    if (!cameraPath.IsEmpty()) {
+        const UsdGeomCamera camera(stage->GetPrimAtPath(cameraPath));
+        (void)camera.GetShutterOpenAttr().Get(&shutterOpen, time);
+        (void)camera.GetShutterCloseAttr().Get(&shutterClose, time);
+    }
+    const bool motionBlur = statOf<bool>(stats, "motionBlur").value_or(false);
+    const bool shutterOpens = motionBlur && (shutterOpen < shutterClose);
+    // Cycles keeps the shutter as floats.
+    const GfVec2f wanted = shutterOpens ? GfVec2f((float)shutterOpen, (float)shutterClose) : GfVec2f(0.f);
+    const GfVec2f shutter = statOf<GfVec2f>(stats, "motionShutter").value_or(wanted);
+    const float kShutterTolerance = 1e-4f;
+    if ((std::abs(shutter[0] - wanted[0]) > kShutterTolerance) || (std::abs(shutter[1] - wanted[1]) > kShutterTolerance)) {
+        mismatches.push_back("it rendered the shutter " + std::to_string(shutter[0]) + " to " + std::to_string(shutter[1]) + " for the camera's " + std::to_string(wanted[0]) + " to " + std::to_string(wanted[1]));
+    }
+    const int withVelocity = statOf<int>(stats, "volumesWithVelocityField").value_or(0);
+    const int withMotion = statOf<int>(stats, "volumesWithMotion").value_or(0);
+    if (shutterOpens && (withMotion < withVelocity)) {
+        mismatches.push_back(std::to_string(withVelocity - withMotion) + " of its " + std::to_string(withVelocity) + " volumes with a velocity field did not move");
+    }
+    const double rate = statOf<double>(stats, "timeCodesPerSecond").value_or(0.);
+    const double stageRate = stage->GetTimeCodesPerSecond();
+    if ((withMotion > 0) && (std::abs(rate - stageRate) > 1e-6 * stageRate)) {
+        mismatches.push_back("its volumes moved at " + std::to_string(rate) + " time codes a second for the stage's " + std::to_string(stageRate));
+    }
+    std::string text;
+    for (const std::string& mismatch : mismatches) {
+        text += (text.empty() ? std::string() : std::string("; ")) + mismatch;
+    }
+
+    return text;
 }
 
 // Whether a layer the stage composes authors time samples, splines or value clips. Read from the
@@ -1065,6 +1146,11 @@ struct EngineEntry {
     bool stopped = false;
     // The render settings the engine was made with: the request's, setRendererSettings()'s on top.
     std::map<std::string, VtValue> settings;
+    // The stage's rate the engine was made at: the delegate reads the scene's globals only as it
+    // populates, so a volume's velocity keeps the rate it was made with.
+    double timeCodesPerSecond = 0.;
+    // How many of the volume fields Cycles read again after a failure the renders have reported.
+    std::size_t fieldFailuresReported = 0;
     // The thread budget a MoonRay engine was made with: its Arras session takes its cores when it starts.
     int threads = 0;
     // The AOV depth is read from, and whether the delegate renders the normal AOV, which only some
@@ -2327,6 +2413,8 @@ RenderThread::makeEngine(EngineEntry& entry,
     if (entry.headlight) {
         setHeadlight(entry.engine.get());
     }
+    entry.timeCodesPerSecond = entry.stage->getStage()->GetTimeCodesPerSecond();
+    entry.fieldFailuresReported = 0;
 
     return true;
 }
@@ -2395,7 +2483,8 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     const bool settingsChanged = settings != entry.settings;
     const bool settingsInPlace = settingsChanged && entry.engine && (renderer == kRenderDelegateUtilityId) && onlyUtilityFrameSettingsDiffer(settings, entry.settings);
     const bool aovsChanged = (request.aovs != entry.aovs) || (request.builtInAovs != entry.builtInAovs);
-    const bool engineChanges = !entry.engine || rendererChanged || (request.headlight != entry.headlight) || (settingsChanged && !settingsInPlace) || budgetChanged || aovsChanged;
+    const bool rateChanged = entry.engine && (renderer != kRenderDelegateStormId) && (entry.stage->getStage()->GetTimeCodesPerSecond() != entry.timeCodesPerSecond);
+    const bool engineChanges = !entry.engine || rendererChanged || (request.headlight != entry.headlight) || (settingsChanged && !settingsInPlace) || budgetChanged || aovsChanged || rateChanged;
     // A Storm engine is made and goes inside the StormGLSection, which comes after the lifecycle
     // section: see EngineLifecycle.h.
     std::optional<EngineLifecycle::Section> lifecycle;
@@ -2614,6 +2703,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
             restartWatch.before(stats, 0);
         }
         std::string sessionFailure;
+        std::string firstMismatch;
         bool cancelled = false;
         // MoonRay shows no restart for kRestartUnseen to catch, nor a session that went silent.
         const bool watchStall = MoonRayAovs::isMoonRay(renderer);
@@ -2689,7 +2779,26 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 entry.trace.resetsConverged = countOf(stats, "resetsConverged");
                 entry.trace.converged = converged;
                 if (restartSeen && restartWatch.converged() && converged && !(cancel && cancel->requested())) {
-                    break;
+                    const std::string mismatch = cycles ? cyclesRenderMismatch(stats, stage, request.camera, request.time) : std::string();
+                    if (mismatch.empty()) {
+                        break;
+                    }
+                    if (!firstMismatch.empty()) {
+                        sessionFailure = "The " + entry.rendererName + " render did not render what was asked: " + mismatch;
+                        break;
+                    }
+                    // A new engine syncs and resets the whole scene, as no edit to the old one
+                    // would be sure to.
+                    firstMismatch = mismatch;
+                    ++entry.trace.mismatches;
+                    if (!remakeEngine()) {
+                        return nullptr;
+                    }
+                    stall.reset();
+                    restartWatch.restartFresh();
+                    restarted = std::chrono::steady_clock::now();
+                    passRan = false;
+                    continue;
                 }
                 // A MoonRay session that could not start or broke never converges.
                 if (log) {
@@ -2874,6 +2983,20 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 entry.warning += (entry.warning.empty() ? std::string() : std::string("\n")) + logged;
             }
             entry.errors = MoonRayAovs::errorText(stage, notices);
+        }
+        if (cycles) {
+            const std::vector<std::string> recovered = stringsOf(engine->GetRenderStats(), "fieldLoadFailuresRecovered");
+            std::vector<std::string> lines;
+            if (!firstMismatch.empty()) {
+                lines.push_back("The " + entry.rendererName + " render was made again: " + firstMismatch + ".");
+            }
+            for (std::size_t i = std::min(entry.fieldFailuresReported, recovered.size()); i < recovered.size(); ++i) {
+                lines.push_back("A volume field " + entry.rendererName + " read again after it failed to load: " + recovered[i]);
+            }
+            entry.fieldFailuresReported = recovered.size();
+            for (const std::string& line : lines) {
+                entry.errors += (entry.errors.empty() ? std::string() : std::string("\n")) + line;
+            }
         }
     }
 

@@ -25,8 +25,12 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -513,4 +517,227 @@ TEST_F(TakeFixture, TakeSavesKeepTheCatalogInStep)
     EXPECT_EQ(std::vector<std::string>({ "|2", "bw|1" }), sqlRows(catalogPath, "SELECT name, latest_version FROM takes ORDER BY name"));
     EXPECT_EQ(std::vector<std::string>({ "0" }), sqlRows(catalogPath, "SELECT count(*) FROM thumbnails"));
     getApp()->setPhotoCatalog(std::shared_ptr<PhotoCatalog>());
+}
+
+namespace {
+class PasteFixture : public TakeFixture {
+protected:
+    void SetUp() override
+    {
+        TakeFixture::SetUp();
+        ASSERT_TRUE(dir.isValid());
+        folder = std::filesystem::canonical(dir.path().toStdString()).string();
+        catalogPath = folder + "/lib" + PhotoCatalog::extension();
+        catalog.reset(new PhotoCatalog);
+        ASSERT_EQ(std::string(), catalog->create(catalogPath));
+    }
+
+    void TearDown() override
+    {
+        catalog.reset();
+        TakeFixture::TearDown();
+    }
+
+    std::string image(const char* name) const
+    {
+        return folder + "/" + name;
+    }
+
+    std::string writePng(const char* name) const
+    {
+        QImage pixels(8, 8, QImage::Format_RGB32);
+        pixels.fill(Qt::gray);
+        pixels.save(QString::fromStdString(image(name)));
+
+        return image(name);
+    }
+
+    std::int64_t addImage(const char* name)
+    {
+        {
+            PhotoCatalog::ImageWriter writer(*catalog);
+            EXPECT_EQ(std::string(), writer.error());
+            PhotoCatalog::ImageRecord record;
+            record.folder = folder;
+            record.filename = name;
+            bool inserted = false;
+            EXPECT_EQ(std::string(), writer.begin());
+            EXPECT_EQ(std::string(), writer.insert(record, &inserted));
+            EXPECT_EQ(std::string(), writer.commit());
+            EXPECT_TRUE(inserted);
+        }
+        std::int64_t id = 0;
+        EXPECT_EQ(std::string(), catalog->imageIdForPath(image(name), &id));
+        EXPECT_NE(0, id);
+
+        return id;
+    }
+
+    // The source graph: a Read of the source image, a Read of an unrelated overlay and a
+    // RenderOutput, saved as the source image's main take.
+    std::string writeSource(const std::string& sourceImage, const std::string& overlay)
+    {
+        ProjectPtr project = getApp()->getProject();
+        CreateNodeArgs readArgs(PLUGINID_NATRON_READ, project);
+        NodePtr read = getApp()->createNode(readArgs);
+        CreateNodeArgs overlayArgs(PLUGINID_NATRON_READ, project);
+        NodePtr second = getApp()->createNode(overlayArgs);
+        CreateNodeArgs outArgs(PLUGINID_NATRON_RENDEROUTPUT, project);
+        NodePtr output = getApp()->createNode(outArgs);
+        EXPECT_TRUE(read && second && output && output->connectInput(read, 0));
+        if (read && second) {
+            dynamic_cast<KnobFile*>(read->getKnobByName(kOfxImageEffectFileParamName).get())->setValue(sourceImage);
+            dynamic_cast<KnobFile*>(second->getKnobByName(kOfxImageEffectFileParamName).get())->setValue(overlay);
+        }
+        QString saved;
+        EXPECT_TRUE(project->saveProject(QString::fromStdString(folder + "/"), QString::fromStdString(std::filesystem::path(sourceImage).filename().string() + ".v001.ntpz"), &saved));
+
+        return sourceImage + ".v001.ntpz";
+    }
+
+    std::vector<std::string> readerFiles()
+    {
+        std::vector<std::string> files;
+        const NodesList reads = readers();
+        for (NodesList::const_iterator it = reads.begin(); it != reads.end(); ++it) {
+            files.push_back(readerFile(*it));
+        }
+        std::sort(files.begin(), files.end());
+
+        return files;
+    }
+
+    int latestVersion(std::int64_t imageId, const std::string& take, bool* hasRow)
+    {
+        std::vector<PhotoCatalog::TakeRow> rows;
+        EXPECT_EQ(std::string(), catalog->takesOfImage(imageId, &rows));
+        *hasRow = false;
+        for (const PhotoCatalog::TakeRow& row : rows) {
+            if (row.name == take) {
+                *hasRow = true;
+
+                return row.latestVersion;
+            }
+        }
+
+        return 0;
+    }
+
+    static PasteDevelopTarget target(std::int64_t imageId)
+    {
+        PasteDevelopTarget t;
+        t.imageId = imageId;
+
+        return t;
+    }
+
+    QTemporaryDir dir;
+    std::string folder;
+    std::string catalogPath;
+    std::shared_ptr<PhotoCatalog> catalog;
+};
+} // namespace
+
+TEST_F(PasteFixture, PastesTheGraphAsNewVersionsAndUndoesTheBatch)
+{
+    const std::string source = writePng("src.png");
+    const std::string overlay = writePng("overlay.png");
+    const std::string a = writePng("a.png");
+    const std::string b = writePng("b.png");
+    const std::string c = writePng("c.png");
+    addImage("src.png");
+    const std::int64_t aId = addImage("a.png");
+    const std::int64_t bId = addImage("b.png");
+    const std::int64_t cId = addImage("c.png");
+    ASSERT_EQ(std::string(), createTake(*catalog, aId, "", nullptr));
+    const std::string sourceTake = writeSource(source, overlay);
+    ASSERT_TRUE(std::filesystem::exists(sourceTake));
+
+    std::vector<PasteDevelopTarget> targets;
+    targets.push_back(target(aId));
+    targets.push_back(target(bId));
+    targets.push_back(target(cId));
+    PasteDevelopBatch batch;
+    ASSERT_EQ(std::string(), pasteDevelop(*catalog, sourceTake, targets, &batch));
+    EXPECT_TRUE(batch.skipped.empty());
+    ASSERT_EQ(3u, batch.versions.size());
+    EXPECT_EQ(a + ".v002.ntpz", batch.versions[0].take.format());
+    EXPECT_EQ(b + ".v001.ntpz", batch.versions[1].take.format());
+    EXPECT_EQ(c + ".v001.ntpz", batch.versions[2].take.format());
+
+    const std::string images[] = { a, b, c };
+    for (std::size_t i = 0; i < 3; ++i) {
+        const std::string& img = images[i];
+        const std::string file = batch.versions[i].take.format();
+        ASSERT_TRUE(std::filesystem::exists(file)) << file;
+        ASSERT_TRUE(getApp()->loadProject(file) != nullptr) << file;
+        std::vector<std::string> expected;
+        expected.push_back(img);
+        expected.push_back(overlay);
+        std::sort(expected.begin(), expected.end());
+        EXPECT_EQ(expected, readerFiles()) << file;
+        EXPECT_EQ(1u, nodesOf(PLUGINID_NATRON_RENDEROUTPUT).size()) << file;
+    }
+    EXPECT_TRUE(std::filesystem::exists(a + ".v001.ntpz"));
+
+    bool hasRow = false;
+    EXPECT_EQ(2, latestVersion(aId, "", &hasRow));
+    EXPECT_TRUE(hasRow);
+    EXPECT_EQ(1, latestVersion(bId, "", &hasRow));
+    EXPECT_TRUE(hasRow);
+    EXPECT_EQ(1, latestVersion(cId, "", &hasRow));
+    EXPECT_TRUE(hasRow);
+
+    ASSERT_TRUE(getApp()->resetProject());
+    std::vector<std::string> problems;
+    ASSERT_EQ(std::string(), undoPaste(*catalog, batch, &problems));
+    EXPECT_TRUE(problems.empty());
+    EXPECT_FALSE(std::filesystem::exists(a + ".v002.ntpz"));
+    EXPECT_FALSE(std::filesystem::exists(b + ".v001.ntpz"));
+    EXPECT_FALSE(std::filesystem::exists(c + ".v001.ntpz"));
+    EXPECT_TRUE(std::filesystem::exists(a + ".v001.ntpz"));
+    EXPECT_TRUE(std::filesystem::exists(sourceTake));
+    EXPECT_EQ(1, latestVersion(aId, "", &hasRow));
+    EXPECT_TRUE(hasRow);
+    latestVersion(bId, "", &hasRow);
+    EXPECT_FALSE(hasRow);
+    latestVersion(cId, "", &hasRow);
+    EXPECT_FALSE(hasRow);
+}
+
+TEST_F(PasteFixture, SkipsMissingImagesAndMarksTheOpenTake)
+{
+    const std::string source = writePng("src.png");
+    const std::string overlay = writePng("overlay.png");
+    const std::string a = writePng("a.png");
+    const std::string gone = writePng("gone.png");
+    const std::int64_t sourceId = addImage("src.png");
+    const std::int64_t aId = addImage("a.png");
+    const std::int64_t goneId = addImage("gone.png");
+    ASSERT_TRUE(std::filesystem::remove(gone));
+    ASSERT_EQ(std::string(), createTake(*catalog, aId, "", nullptr));
+    const std::string sourceTake = writeSource(source, overlay);
+    ASSERT_EQ(std::string(), catalog->setTakeLatestVersion(sourceId, "", 1));
+
+    ASSERT_TRUE(getApp()->loadProject(a + ".v001.ntpz") != nullptr);
+    TakeName open;
+    ASSERT_TRUE(getApp()->getCurrentTake(&open));
+
+    std::vector<PasteDevelopTarget> targets;
+    targets.push_back(target(aId));
+    targets.push_back(target(goneId));
+    targets.push_back(target(sourceId));
+    PasteDevelopBatch batch;
+    ASSERT_EQ(std::string(), pasteDevelop(*catalog, sourceTake, targets, &batch));
+    ASSERT_EQ(1u, batch.versions.size());
+    EXPECT_EQ(a + ".v002.ntpz", batch.versions[0].take.format());
+    EXPECT_TRUE(batch.versions[0].open);
+    EXPECT_TRUE(std::filesystem::exists(a + ".v002.ntpz"));
+    ASSERT_TRUE(getApp()->getCurrentTake(&open));
+    EXPECT_EQ(1, open.version);
+    ASSERT_EQ(2u, batch.skipped.size());
+    EXPECT_EQ(std::string("gone.png: the image file is missing"), batch.skipped[0]);
+    EXPECT_EQ(0u, batch.skipped[1].find("src.png"));
+    EXPECT_FALSE(std::filesystem::exists(gone + ".v001.ntpz"));
+    EXPECT_FALSE(std::filesystem::exists(source + ".v002.ntpz"));
 }

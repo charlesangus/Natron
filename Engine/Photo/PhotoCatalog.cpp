@@ -2382,6 +2382,57 @@ PhotoCatalog::invalidateTakeThumbnails(std::int64_t imageId, const std::string& 
     return remove.error();
 }
 
+std::string
+PhotoCatalog::removeTake(std::int64_t imageId, const std::string& takeName)
+{
+    Lease lease(*this);
+    if (!lease.ok()) {
+        return std::string(kCatalogBusyText);
+    }
+    if (!_db) {
+        return "The photo catalog is not open";
+    }
+    Statement dropThumbnails(_db, "DELETE FROM thumbnails WHERE image_id = ?1 AND take_id IN (SELECT id FROM takes WHERE image_id = ?1 AND name = ?2)");
+    Statement remove(_db, "DELETE FROM takes WHERE image_id = ?1 AND name = ?2");
+    for (const Statement* statement : { &dropThumbnails, &remove }) {
+        if (!statement->ok()) {
+            return "Cannot edit the photo catalog: " + statement->error();
+        }
+    }
+    Transaction tx(_db);
+    std::string txError = tx.begin();
+    if (!txError.empty()) {
+        return txError;
+    }
+    dropThumbnails.bindInt(1, imageId);
+    dropThumbnails.bindText(2, takeName);
+    dropThumbnails.step();
+    if (!dropThumbnails.error().empty()) {
+        return "Cannot remove take \"" + takeName + "\" of image " + std::to_string(imageId) + ": " + dropThumbnails.error();
+    }
+    remove.bindInt(1, imageId);
+    remove.bindText(2, takeName);
+    remove.step();
+    if (!remove.error().empty()) {
+        return "Cannot remove take \"" + takeName + "\" of image " + std::to_string(imageId) + ": " + remove.error();
+    }
+    const bool removed = sqlite3_changes(_db) > 0;
+    txError = tx.commit();
+    if (!txError.empty()) {
+        return txError;
+    }
+    if (!removed) {
+        return std::string();
+    }
+    Change change;
+    change.kind = ItemKind::eImage;
+    change.ids.push_back(imageId);
+    change.fields = eFieldTakes;
+    lease.release();
+    notify(change);
+    return std::string();
+}
+
 namespace {
 
 const char* const kImageRowSelect = "SELECT i.id, i.folder_id, f.path, i.filename, i.capture_time, i.mtime, i.rating, i.pick, i.label, i.missing, i.sidecar_newer, "

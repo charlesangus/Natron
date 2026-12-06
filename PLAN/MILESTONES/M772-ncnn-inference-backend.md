@@ -68,7 +68,7 @@ Adds ncnn as the inference backend behind M771 - Inference Backend Interface, on
   - verify: syntax-check; P3.T1's Vulkan test on lavapipe at the gate.
   - size: L
 
-- [ ] M772.P2.T3 — Node error reasons and session cache key follow the model's backend
+- [x] M772.P2.T3 — Node error reasons and session cache key follow the model's backend
   - files: `Engine/Ai/InferenceSession.cpp` (cache key), the AI nodes that report `InferenceBackend::process()->unavailableReason()` (NeuralDenoise, NeuralUpscale, RawNeuralDenoise, VectorGenerator neural, Roto object select; grep for `unavailableReason`)
   - approach: each node reports `InferenceBackend::forModel(<its model path>)->unavailableReason()` (or the session's own error) so an ncnn model failure shows the real reason rather than ORT's. The session cache key includes the `.ncnn.bin` sibling's modification time as well as the param's, so replacing only the weights reopens the session. Where a node builds `AiSessionOptions` for a model, carry the registry entry's `fp16`/`fp16Storage` (`AiModelEntry`) into the options field P2.T2 adds, so ncnn's Vulkan fp16 flags follow the manifest. `InferenceSession::deviceGateKey(device, gpuIndex)` (static, no model) still asks ORT, so an ncnn model set to CUDA/MIGraphX/ROCm gets `nvidia:0`-style keys while its session uses `vulkan:<uuid>`: give the static helper the model path (or route callers through the session's key) so one physical GPU has one gate.
   - verify: syntax-check by reading; node and InferenceSession tests at the gate.

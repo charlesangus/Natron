@@ -80,6 +80,8 @@
 #include <pxr/usd/sdf/relationshipSpec.h>
 #include <pxr/usd/sdf/schema.h>
 #include <pxr/usd/sdf/types.h>
+#include <pxr/usd/sdf/variantSetSpec.h>
+#include <pxr/usd/sdf/variantSpec.h>
 #include <pxr/usd/usd/attribute.h>
 #include <pxr/usd/usd/collectionMembershipQuery.h>
 #include <pxr/usd/usd/modelAPI.h>

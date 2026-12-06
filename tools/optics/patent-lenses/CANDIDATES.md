@@ -209,7 +209,7 @@ Feasibility: high = a diagram plus full specs; medium = specs and element counts
 Shipped reconstructions, by row:
 - NA1-R1: 50mm. NA1-R2: not shipped (the 35mm fails to trace inside its image circle).
 - NA1-R19: 50mm (the 32mm fails to trace inside its image circle). NA1-R11: C50, C75, C100 (the C40 fails to trace inside its image circle). NA1-R23: 50, 75, 100mm (the 40mm fails to trace inside its image circle).
-- NB26: 72, 138mm. NB25: 50, 65, 80mm (the 40mm fails to trace inside its image circle). NB33: 45mm. NB37: 100mm.
+- NB26: 72, 138mm. NB25: 40, 50, 65, 80mm. NB33: 45mm. NB37: 100mm.
 - NS-R2, NS-R3, NS-R11, NS-R13, NS-R34 (Mir-2 29mm): as listed. NS-R5: 40, 75mm. NS-R6: 25, 50, 85mm. NS-R31: 28, 75, 100mm.
 - NS-R14: 25, 32, 50, 75mm. NS-R15: 24, 32, 50, 85mm. NS-R19: 50, 75mm. NS-R18: 24, 32, 50, 85mm.
 - Every other row in this section: not shipped.

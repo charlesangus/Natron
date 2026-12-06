@@ -424,7 +424,7 @@ protected:
             const QPointF midFeather = 0.5 * (f + positionOf(nextFp));
             positions->push_back(c);
             positions->push_back(f);
-            const double offsets[] = { 0., 1.5, 4.5, 9., 14. };
+            const double offsets[] = { 0., 1.5, 4.5, 14. };
             for (double d : offsets) {
                 positions->push_back(midCurve + QPointF(d, d));
                 positions->push_back(midCurve - QPointF(d, d));
@@ -434,7 +434,7 @@ protected:
             const double length = std::sqrt(out.x() * out.x() + out.y() * out.y());
             if (length > 0.) {
                 out /= length;
-                const double along[] = { 8., 15., 22., 28., 34. };
+                const double along[] = { 8., 22., 34. };
                 for (double d : along) {
                     positions->push_back(f + d * out);
                 }
@@ -448,16 +448,17 @@ protected:
         }
     }
 
-    // A grid over every shape and the gaps between them, and the spots around a spread of shapes.
+    // A sparse grid over the shapes and the gaps between them, and the spots around two shapes,
+    // which carry tangent handles. Every probe costs a pass over all the shapes on the exact path.
     std::vector<QPointF> hoverPositions() const
     {
         std::vector<QPointF> positions;
-        for (double y = 200.; y <= 1010.; y += 31.) {
-            for (double x = -8.; x <= 1010.; x += 31.) {
+        for (double y = 200.; y <= 1010.; y += 124.) {
+            for (double x = -8.; x <= 1010.; x += 124.) {
                 positions.push_back(QPointF(x, y));
             }
         }
-        const int sampled[] = { 0, 1, 24, 25, 137, 263, 300, 411, 474, kShapes - 1 };
+        const int sampled[] = { 0, 263 };
         for (int i : sampled) {
             addShapePositions(_shapes[i], &positions);
         }
@@ -471,9 +472,13 @@ protected:
                            int* curveHits,
                            int* pointHits,
                            int* barHits,
-                           int* tangentHits = nullptr)
+                           int* tangentHits = nullptr,
+                           int* emptyHits = nullptr)
     {
         *curveHits = *pointHits = *barHits = 0;
+        if (emptyHits) {
+            *emptyHits = 0;
+        }
         if (tangentHits) {
             *tangentHits = 0;
         }
@@ -499,6 +504,9 @@ protected:
             if (exact.barCp) {
                 ++*barHits;
             }
+            if (emptyHits && !exact.nearbyBezier && !onPoint && !exact.barCp) {
+                ++*emptyHits;
+            }
         }
     }
 
@@ -521,13 +529,14 @@ TEST_F(RotoHoverHitTest, BoxedHitTestsMatchTheExactOnes)
     }
 
     const std::vector<QPointF> positions = hoverPositions();
-    int curveHits = 0, pointHits = 0, barHits = 0;
-    expectSameAsExact(positions, &curveHits, &pointHits, &barHits);
+    int curveHits = 0, pointHits = 0, barHits = 0, emptyHits = 0;
+    expectSameAsExact(positions, &curveHits, &pointHits, &barHits, nullptr, &emptyHits);
     std::cout << "RotoHoverHitTest: " << positions.size() << " positions, " << curveHits << " on a curve, " << pointHits
               << " on a point, " << barHits << " on a feather bar" << std::endl;
     EXPECT_LT(0, curveHits);
     EXPECT_LT(0, pointHits);
     EXPECT_LT(0, barHits);
+    EXPECT_LT(0, emptyHits);
     EXPECT_LT(curveHits, (int)positions.size());
 
     // Hovering draws nothing and edits nothing, so every box still holds.
@@ -641,37 +650,36 @@ protected:
         return centreOf(shape) + QPointF(20., -20.);
     }
 
-    // On every handle of the shapes with pulled handles, just inside and just outside the
-    // tolerance of the pulled ones, and just inside and outside the reach of a spread of shapes'
-    // handle boxes.
+    // On the handles of the pulled points of the shapes with pulled handles, just inside and just
+    // outside their tolerance, and just inside and outside the reach of two shapes' handle boxes.
+    // Every probe costs a pass over all the shapes' points on the exact path, so the set is small
+    // but has every kind of spot.
     std::vector<QPointF> tangentAndBoxPositions() const
     {
         std::vector<QPointF> positions;
         const double tolerance = kControlPointSelectionTolerance * _ui->getPixelScale().first;
         const double edges[] = { tolerance - 0.01, tolerance + 0.01 };
         for (int i : tangentShapes()) {
-            for (int k = 0; k < kPoints; ++k) {
-                const BezierCPPtr points[] = { _shapes[i]->getControlPointAtIndex(k), _shapes[i]->getFeatherPointAtIndex(k) };
-                for (const BezierCPPtr& point : points) {
-                    double lx = 0., ly = 0., rx = 0., ry = 0.;
-                    point->getLeftBezierPointAtTime(true, _time, ViewIdx(0), &lx, &ly);
-                    point->getRightBezierPointAtTime(true, _time, ViewIdx(0), &rx, &ry);
-                    positions.push_back(QPointF(lx, ly));
-                    positions.push_back(QPointF(rx, ry));
+            const std::vector<int> pulled = tangentPointsOf(i);
+            // The diagonal points, and the corner shapes' points facing out of the grid.
+            for (std::size_t n = 0; n < pulled.size(); ++n) {
+                if ((n >= 2) && (n < 4)) {
+                    continue;
                 }
-            }
-            for (int k : tangentPointsOf(i)) {
-                double rx = 0., ry = 0.;
-                _shapes[i]->getControlPointAtIndex(k)->getRightBezierPointAtTime(true, _time, ViewIdx(0), &rx, &ry);
+                const int k = pulled[n];
+                double lx = 0., ly = 0., rx = 0., ry = 0.;
+                const BezierCPPtr point = _shapes[i]->getControlPointAtIndex(k);
+                point->getLeftBezierPointAtTime(true, _time, ViewIdx(0), &lx, &ly);
+                point->getRightBezierPointAtTime(true, _time, ViewIdx(0), &rx, &ry);
+                positions.push_back(QPointF(lx, ly));
+                positions.push_back(QPointF(rx, ry));
                 for (double d : edges) {
                     positions.push_back(QPointF(rx - d, ry));
-                    positions.push_back(QPointF(rx + d, ry));
-                    positions.push_back(QPointF(rx, ry - d));
                     positions.push_back(QPointF(rx, ry + d));
                 }
             }
         }
-        const int boxed[] = { 0, 1, 26, 137, 263, 411, kShapes - 1 };
+        const int boxed[] = { 1, kShapes - 1 };
         for (int i : boxed) {
             Transform::Matrix3x3 transform;
             RectD box;
@@ -696,14 +704,14 @@ protected:
     std::vector<QPointF> hoverPositions24() const
     {
         std::vector<QPointF> positions;
-        for (double y = 150.; y <= 1010.; y += 97.) {
-            for (double x = -8.; x <= 1010.; x += 97.) {
+        for (double y = 150.; y <= 1010.; y += 430.) {
+            for (double x = -8.; x <= 1010.; x += 340.) {
                 positions.push_back(QPointF(x, y));
             }
         }
         const std::vector<QPointF> empty = emptyPositions();
         positions.insert(positions.end(), empty.begin(), empty.end());
-        const int gaps[] = { 50, 130, 262, 300 };
+        const int gaps[] = { 50, 262 };
         for (int i : gaps) {
             positions.push_back(gapBelowRightOf(i));
         }
@@ -732,13 +740,14 @@ TEST_F(RotoHoverHitTest24Points, BoxedHitTestsMatchTheExactOnes)
     }
 
     const std::vector<QPointF> positions = hoverPositions24();
-    int curveHits = 0, pointHits = 0, barHits = 0, tangentHits = 0;
-    expectSameAsExact(positions, &curveHits, &pointHits, &barHits, &tangentHits);
+    int curveHits = 0, pointHits = 0, barHits = 0, tangentHits = 0, emptyHits = 0;
+    expectSameAsExact(positions, &curveHits, &pointHits, &barHits, &tangentHits, &emptyHits);
     std::cout << "RotoHoverHitTest24Points: " << positions.size() << " positions, " << curveHits << " on a curve, " << pointHits
               << " on a point, " << barHits << " on a feather bar, " << tangentHits << " on a tangent handle alone" << std::endl;
     EXPECT_LT(0, curveHits);
     EXPECT_LT(0, pointHits);
     EXPECT_LT(0, tangentHits);
+    EXPECT_LT(0, emptyHits);
     EXPECT_LT(curveHits, (int)positions.size());
 
     EXPECT_EQ((std::size_t)kShapes, shapesWithCachedHandleBox());

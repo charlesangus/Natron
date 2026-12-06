@@ -19,6 +19,8 @@ Pausing at a playback loop wrap leaves the view a frame behind (PM, 2026-11-26, 
 
 - 2026-12-05 — Fix (905198ab05): `ViewerTab::renderTimelineFrameWhereStale()` re-renders any non-playing viewer whose displayed frame (`ViewerGL::getCurrentlyDisplayedTime()` in 2D, the geometry layer's served frame in 3D) differs from the timeline, after the pause/stop abort and on a same-time `TimeLineGui::seek`; the decision is `viewerNeedsCurrentFrameRender` in `Engine/DisplayedFrame.h`. A USD scene input has no tracked displayed frame and gets no re-render. "Fails on main" is checked by running the new GUI script against M631's main AppImage via `--from-run`.
 
+- 2026-12-05 — Review round 1 (Claude Opus; Codex 7d quota spent), 10 findings, all fixed in 367d320a20. The first fix skipped the viewer that was playing because its scheduler still read as busy right after the abort. Now `pausePlayback()` records each playing viewer's timeline frame, and `onEngineStopped` restores it once the scheduler is really idle, so the restore lands after the scheduler's own `timelineGoTo(getLastRenderedTime())`. The paused frame wins over the rollback, which also means a mid-playback 2D pause now ends on frame N+1 instead of rolling back to N. The trivial `DisplayedFrame` gtest was removed. The GUI script now requires that the bug condition happened in at least one round; its 2D pass may be timing-sensitive.
+
 ## Phase 642.1: Re-render after the pause's abort
 
 - [x] M642.P1.T1 — Re-render the timeline's frame after a pause aborts it

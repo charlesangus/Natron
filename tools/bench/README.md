@@ -28,6 +28,7 @@ for finding where the time goes. Everything runs in the `natron-dev` container a
 | `admission_bench.sh` | Both cache admission policies over `edit_latency.sh`, alternating run by run, with peak RSS and disk writes; see Admission policy bench. |
 | `reformat_filter_bench.sh`, `reformat_filter_bench.py` | CPU cost of a 4x Reformat downscale with Cubic and Lanczos 3, a main AppImage against a branch AppImage. |
 | `utility_raster_bench.sh`, `utility_raster_bench.py` | Natron Utility Ray mode against Raster mode on a projected card with motion blur, from a Natron AppImage on a GPU: median and p95 frame time per mode and sample count, and the Ray over Raster ratios. |
+| `particle_gpu_bench.sh`, `particle_gpu_bench.py` | Particle solver with 1M live particles over 100 frames, CPU (`NATRON_GPU=off`) against the GPU resident path (`auto`), from a Natron AppImage on a GPU host: per-frame mean, median, p95, first frame and total, device memory added, fallback notes; see Particle GPU bench. |
 | `classify.py` | Prints a boundedness verdict (CPU, bandwidth, IO, RAM, host overhead) per result record. |
 | `bezier_keying_bench.py` | Keys Roto Beziers at 1..K frames in NatronRenderer and prints the keying time per K, the median per-edit cost and the log-log slope against K. |
 | `geo_scale.py` | Times GeoTransform, GeoEdit, GeoDelete, GeoToUSD, `geoEncodePattern` and `geoExpandPoints` on a 10M-point grid with the bench-only `DISABLED_GeoBenchTest` suite (`Tests/GeoBench_Test.cpp`) of two `Tests` binaries, and prints median time and peak RSS per stage, before against after. |
@@ -873,3 +874,27 @@ files take the variants' names, so variants do not overwrite each other. A quick
 BISECT=noglthread ONLY_LABELS=accept-island,accept-island-loaded DISPLAY=:0 \
     tools/bench/heavy_scene_gpu_host.sh acceptance /path/to/Natron.AppImage
 ```
+
+## Particle GPU bench
+
+`particle_gpu_bench.sh` times the particle solver on the CPU path and on the GPU resident path with
+the same scene: an emptied cube feeding a `ParticleSolverBegin`, a `PopSource` on a grid, `PopForce`
+gravity and `PopDrag` (optionally `PopInteract`), a `ParticleSolverEnd`, then a `GeoDelete` that
+drops every point and a `GeoFileCache` that renders the frames, so the time is the solve and not a
+write. Particles live `BENCH_RAMP_FRAMES` (10) frames and are born at `BENCH_PARTICLES` over that
+many frames, so the live count reaches 1M at frame 10 and then holds, with births and deaths every
+frame. Frames render one at a time, in order, each timed around `app.render`.
+
+```
+DISPLAY=:0 XAUTHORITY=$HOME/.Xauthority tools/bench/particle_gpu_bench.sh /path/to/Natron.AppImage [out-dir]
+```
+
+Two NatronRenderer processes run, `NATRON_GPU=off` then `NATRON_GPU=auto` (`BENCH_GPU_MODE`); the
+solver block has no placement knob of its own, the weight-based placement puts a block this large on
+the GPU when a hardware device is available. It prints the device name, one row per run (mean,
+median, p95, first-frame and total time, device memory added from `nvidia-smi`, count of "Ran on the
+CPU" fallback notes) and the CPU over GPU ratios. The first frame is a CPU frame on an empty stream and
+includes the first kernel compile, so read the median and p95 for the steady state. `BENCH_INTERACT=1`
+adds a `PopInteract` (very slow on the CPU at 1M particles; shrink `BENCH_PARTICLES` with it). The
+default run is two 100-frame solves, with a 900 s limit each. Results land in
+`<out-dir>/results.jsonl`, logs in `<out-dir>/logs`.

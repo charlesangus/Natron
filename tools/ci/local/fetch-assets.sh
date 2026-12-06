@@ -945,7 +945,7 @@ fi
 #                                       ncnn and Natron import.
 #   CMAKE_INSTALL_LIBDIR=lib         -- not lib64, so the paths below are fixed.
 GLSLANG_LIB="${GLSLANG_PREFIX}/lib/libglslang.a"
-GLSLANG_CONFIG="${GLSLANG_PREFIX}/lib/cmake/glslang/glslangConfig.cmake"
+GLSLANG_CONFIG="${GLSLANG_PREFIX}/lib/cmake/glslang/glslang-config.cmake"
 GLSLANG_LICENSE="${GLSLANG_PREFIX}/LICENSE.txt"
 
 if [ -f "${GLSLANG_STAMP}" ] && [ "$(cat "${GLSLANG_STAMP}")" = "${GLSLANG_WANT}" ] \
@@ -990,7 +990,7 @@ else
     rm -rf "${GLSLANG_STAGE}"
     cmake --install "${GLSLANG_BUILD}" --prefix "${GLSLANG_STAGE}" > /dev/null
     cp "${GLSLANG_SRC}/LICENSE.txt" "${GLSLANG_STAGE}/LICENSE.txt"
-    for installed in lib/libglslang.a lib/libglslang-default-resource-limits.a lib/cmake/glslang/glslangConfig.cmake include/glslang/Public/ShaderLang.h LICENSE.txt; do
+    for installed in lib/libglslang.a lib/libglslang-default-resource-limits.a lib/cmake/glslang/glslang-config.cmake include/glslang/Public/ShaderLang.h LICENSE.txt; do
         if [ ! -f "${GLSLANG_STAGE}/${installed}" ]; then
             echo "[glslang] ERROR: the install produced no ${installed}" >&2
             exit 1

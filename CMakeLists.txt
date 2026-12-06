@@ -234,7 +234,7 @@ set_target_properties(onnxruntime::headers PROPERTIES
 # that glslang, so the process holds exactly one. ncnn's config file needs the Threads target
 # defined before it is read.
 set(NATRON_GLSLANG_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/build/assets/glslang" CACHE PATH "The glslang install fetch-assets.sh produces")
-if(NOT EXISTS "${NATRON_GLSLANG_ROOT}/lib/cmake/glslang/glslangConfig.cmake")
+if(NOT EXISTS "${NATRON_GLSLANG_ROOT}/lib/cmake/glslang/glslang-config.cmake")
     message(FATAL_ERROR "glslang is not installed at ${NATRON_GLSLANG_ROOT}. Run tools/ci/local/fetch-assets.sh first.")
 endif()
 find_package(glslang 16.6.0 EXACT CONFIG REQUIRED PATHS "${NATRON_GLSLANG_ROOT}/lib/cmake/glslang" NO_DEFAULT_PATH)

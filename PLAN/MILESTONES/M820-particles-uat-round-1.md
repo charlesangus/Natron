@@ -137,7 +137,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
 
 ## Phase 820.3: Volume emission
 
-- [ ] M820.P3.T1 — Volume birth sampler with cached CDFs
+- [x] M820.P3.T1 — Volume birth sampler with cached CDFs
   - files: `Engine/Geo/GeoParticleVolume.{h,cpp}` (new), `Tests/Native/GeoParticleVolume_Test.cpp` (new)
   - approach:
     - `GeoParticleVolumeCdf build(const openvdb::FloatGrid&, mode, densityScale)`. Inside SDF iterates `cbeginValueAll()` over values < 0, covering active voxels plus active and inactive tiles, weighted by voxel count × transform voxel volume. Fog Density weights each active voxel and tile by max(value, 0) × densityScale × voxel volume.
@@ -146,7 +146,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
     - A process-wide cache (mutex, small LRU) keyed by `GeoVDBGrid::contentHash()`, mode and densityScale, holding `shared_ptr<const>` entries.
   - verify: `GeoParticleVolume_Test`: `SdfSamplesAllInside` (sphere level set, every sample has value < 0); `SdfCountsInactiveNegativeTiles` (wide band-less sphere: samples reach the core); `FogFollowsDensity` (two-region fog, 3:1 density → ~3:1 counts within 5% at 20k); `AffineTransformPlacesInWorld`; `EmptyInteriorGivesZeroVolume`; `CacheHitsOnSameContent`.
   - size: L
-- [ ] M820.P3.T2 — ParticleEmit Emission Type "Volume"
+- [x] M820.P3.T2 — ParticleEmit Emission Type "Volume"
   - files: `Engine/Nodes/Particles/ParticleEmit.{h,cpp}`, `Tests/Native/ParticleEmit_Test.cpp`
   - approach:
     - Append `eParticleEmitEmissionVolume` to the enum and the `emissionType` menu.

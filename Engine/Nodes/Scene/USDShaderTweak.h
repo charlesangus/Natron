@@ -170,6 +170,12 @@ public:
     static std::string getRowKnobName(int id,
                                       const char* suffix);
 
+    /**
+     * @brief For tests: called on the evaluating thread once a render has read the rows' knobs and
+     * before it authors its layer. An empty hook removes it.
+     **/
+    static void setRowsReadHookForTesting(const std::function<void()>& hook);
+
 private:
     friend class USDShaderTweakRowCommand;
 

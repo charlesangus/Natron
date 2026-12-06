@@ -27,6 +27,7 @@
 
 #include "Global/Macros.h"
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -461,6 +462,40 @@ TEST_F(USDShaderTweakTest, RefusedRowsWarnByName)
 
 // A shader input that reads the material's interface input is tweaked through that input, and two
 // rows on shader inputs reading the same interface input stack on it in list order.
+TEST_F(USDShaderTweakTest, AModeSwitchedWhileARenderReadsTheRowsIsAppliedOnceOnTheNextRender)
+{
+    NodePtr node = createTweak("/Looks/A");
+    ASSERT_TRUE(node != nullptr);
+    std::shared_ptr<USDShaderTweak> effect = effectOf(node);
+    ASSERT_TRUE(effect != nullptr);
+    const int opacity = effect->addTweak("Surface", "opacity", "float", std::vector<double> { 0.5 });
+
+    struct HookGuard {
+        ~HookGuard() { USDShaderTweak::setRowsReadHookForTesting(std::function<void()>()); }
+    } guard;
+    bool switched = false;
+    USDShaderTweak::setRowsReadHookForTesting([&node, &switched, opacity]() {
+        if (!switched) {
+            switched = true;
+            setMode(node, opacity, USDShaderTweak::eModeMultiply);
+        }
+    });
+
+    ScenePayload raced;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &raced));
+    ASSERT_TRUE(switched);
+    USDShaderTweak::setRowsReadHookForTesting(std::function<void()>());
+
+    // The layer the first render authored from the Replace it read must not stand for Multiply.
+    for (int pass = 0; pass < 2; ++pass) {
+        ScenePayload payload;
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &payload));
+        PXR_NS::UsdStageRefPtr stage = SceneOps::compose(payload);
+        ASSERT_TRUE(stage != nullptr);
+        EXPECT_NEAR(0.4f, getInput<float>(stage, "/Looks/A/Surface", "opacity"), 1e-6) << "pass " << pass;
+    }
+}
+
 TEST_F(USDShaderTweakTest, AnInputReadingTheInterfaceTweaksTheInterfaceInput)
 {
     NodePtr node = createTweak("/Other/D");

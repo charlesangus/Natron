@@ -302,6 +302,26 @@ setKnobValue(const KnobIPtr& knob,
         (void)isString->setValue(text, ViewSpec::all(), 0, eValueChangedReasonNatronInternalEdited, nullptr);
     }
 }
+
+std::atomic<bool> gRowsReadHookSet { false };
+std::mutex gRowsReadHookMutex;
+std::function<void()> gRowsReadHook;
+
+void
+runRowsReadHook()
+{
+    if (!gRowsReadHookSet.load(std::memory_order_acquire)) {
+        return;
+    }
+    std::function<void()> hook;
+    {
+        const std::lock_guard<std::mutex> l(gRowsReadHookMutex);
+        hook = gRowsReadHook;
+    }
+    if (hook) {
+        hook();
+    }
+}
 } // anonymous namespace
 
 USDShaderTweak::USDShaderTweak(NodePtr node)
@@ -320,6 +340,14 @@ const NodeSpec*
 USDShaderTweak::nodeSpec() const
 {
     return staticNodeSpec<kNodeSpec>();
+}
+
+void
+USDShaderTweak::setRowsReadHookForTesting(const std::function<void()>& hook)
+{
+    const std::lock_guard<std::mutex> l(gRowsReadHookMutex);
+    gRowsReadHook = hook;
+    gRowsReadHookSet.store(bool(hook), std::memory_order_release);
 }
 
 void
@@ -1300,6 +1328,15 @@ USDShaderTweak::renderScene(const SceneRenderActionArgs& args,
                             std::string* errorMessage)
 {
     const ScenePayload upstream = args.getInputScene(0);
+
+    // Taken before any knob is read, so that an edit landing during the reads (a row's mode
+    // switched while another thread evaluates) moves the key emitSceneLayer() takes past this one
+    // and the values read are not memoized under the edited key.
+    SceneLayerMemo::Key layerKey;
+    if (!getSceneLayerKey(SceneLayerReads(), &layerKey, errorMessage)) {
+        return eStatusFailed;
+    }
+
     const std::string pattern = _materialPattern.getExpression();
     const KnobBoolPtr ignoreKnob = _ignoreMissing.lock();
     const bool ignoreMissing = ignoreKnob && ignoreKnob->getValue();
@@ -1340,6 +1377,7 @@ USDShaderTweak::renderScene(const SceneRenderActionArgs& args,
             rows.push_back(state);
         }
     }
+    runRowsReadHook();
 
     if (!PrimSelector::validate(pattern, errorMessage)) {
         setPersistentMessage(eMessageTypeError, *errorMessage);
@@ -1713,6 +1751,8 @@ USDShaderTweak::renderScene(const SceneRenderActionArgs& args,
     reads.upstream = SceneLayerMemo::Key::eUpstreamReadFacts;
     reads.factsDigest = facts.finalize();
     reads.frameRange = anyAnimated;
+    reads.valuesRead = true;
+    reads.valuesReadUnder = layerKey;
     if (!emitSceneLayer(upstream, reads, author, outputScene, errorMessage)) {
         setPersistentMessage(eMessageTypeError, *errorMessage);
 

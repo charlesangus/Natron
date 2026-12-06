@@ -13,13 +13,16 @@ file it is a look that can be applied to another stage.
   get a numbered suffix and a warning names both. Keep Paths leaves them at
   their own paths outside the root.
 - **Materials Scope** is the name of the prim under the root that holds those
-  materials. Used by Under Root only.
+  materials. Used by Under Root only, and disabled under Keep Paths.
 - **Include Unbound Materials** also bakes the materials under the root that
   nothing under it binds.
 
 The look is read from the composed scene, so a material the scene arrived with
 is baked as well as one a USDAssignMaterial authored, and a relative texture
-path is written as an absolute one.
+path is written as an absolute one. The node reads the scene with the payloads
+the viewer has loaded and loads no others: the look below an unloaded payload
+is not baked, and the node names those prims in a warning. A USDWrite loads
+every payload, so the look it writes is complete.
 
 The node does not mark anything upstream as context. Place a USDLayerBreak
 before it and a USDWrite with Strip Layers Above Breaks on writes a file holding

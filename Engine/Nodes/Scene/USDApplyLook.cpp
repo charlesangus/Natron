@@ -52,24 +52,6 @@ NATRON_NAMESPACE_ENTER
 
 namespace {
 QString
-nameSome(const std::vector<PXR_NS::SdfPath>& paths,
-         std::size_t total)
-{
-    QStringList named;
-
-    for (std::size_t i = 0; (i < paths.size()) && (i < (std::size_t)kLookMaxPathsNamed); ++i) {
-        named += QString::fromStdString(paths[i].GetString());
-    }
-    QString list = named.join(QLatin1String(", "));
-    const std::size_t shown = (std::size_t)named.size();
-    if (total > shown) {
-        list = EffectInstance::tr("%1 and %2 more").arg(list).arg((qulonglong)(total - shown));
-    }
-
-    return list;
-}
-
-QString
 purposeName(const PXR_NS::TfToken& purpose)
 {
     return purpose.IsEmpty() ? EffectInstance::tr("all purposes") : QString::fromStdString(purpose.GetString());
@@ -95,6 +77,9 @@ mergeCheck(const LookCheckReport& more,
     report->overriddenCount += more.overriddenCount;
     keepSome(&report->instanceBlockedPrims, more.instanceBlockedPrims);
     report->instanceBlockedCount += more.instanceBlockedCount;
+    report->unloadedCount += more.unloadedCount;
+    report->expressionCollections.insert(report->expressionCollections.end(), more.expressionCollections.begin(), more.expressionCollections.end());
+    report->aborted = report->aborted || more.aborted;
 }
 
 QStringList
@@ -104,7 +89,7 @@ describeCheck(const LookCheckReport& report)
 
     if (report.missingCount > 0) {
         lines += EffectInstance::tr("The scene has no prim at these paths the look binds, so their bindings bind nothing: %1")
-                     .arg(nameSome(report.missingPrims, report.missingCount));
+                     .arg(SceneLook::namePaths(report.missingPrims, report.missingCount));
     }
     if (report.overriddenCount > 0) {
         QStringList named;
@@ -125,7 +110,12 @@ describeCheck(const LookCheckReport& report)
     }
     if (report.instanceBlockedCount > 0) {
         lines += EffectInstance::tr("These prims sit inside instances, where USD ignores the look's bindings: %1")
-                     .arg(nameSome(report.instanceBlockedPrims, report.instanceBlockedCount));
+                     .arg(SceneLook::namePaths(report.instanceBlockedPrims, report.instanceBlockedCount));
+    }
+    if (!report.expressionCollections.empty()) {
+        lines += EffectInstance::tr("These collections the look binds select their members by expression, so the prims they "
+                                    "bind are not checked: %1")
+                     .arg(SceneLook::namePaths(report.expressionCollections, report.expressionCollections.size()));
     }
 
     return lines;
@@ -501,27 +491,25 @@ USDApplyLook::renderScene(const SceneRenderActionArgs& args,
         h.appendString(path);
         h.appendU64((U64)SceneOps::getFileLayerReloadCount());
         look.key = h.finalize();
-        if (look.file->GetNumSubLayerPaths() == 0) {
-            look.layer = look.file;
-        } else {
-            {
-                std::lock_guard<std::mutex> lock(_memo->mutex);
-                if ((_memo->lookKey == look.key) && _memo->look) {
-                    look.layer = _memo->look;
-                }
+        {
+            std::lock_guard<std::mutex> lock(_memo->mutex);
+            if ((_memo->lookKey == look.key) && _memo->look) {
+                look.layer = _memo->look;
             }
+        }
+        // Flattened even without sublayers: that anchors the file's relative asset paths, which a
+        // copy into this node's layer would otherwise resolve against the wrong directory.
+        if (!look.layer) {
+            const PXR_NS::UsdStageRefPtr stage = SceneOps::openStage(look.file);
+            look.layer = stage ? PXR_NS::UsdUtilsFlattenLayerStack(stage, "look") : PXR_NS::SdfLayerRefPtr();
             if (!look.layer) {
-                const PXR_NS::UsdStageRefPtr stage = SceneOps::openStage(look.file);
-                look.layer = stage ? PXR_NS::UsdUtilsFlattenLayerStack(stage, "look") : PXR_NS::SdfLayerRefPtr();
-                if (!look.layer) {
-                    *errorMessage = tr("USD could not flatten %1.").arg(QString::fromStdString(path)).toStdString();
-                    setPersistentMessage(eMessageTypeError, *errorMessage);
+                *errorMessage = tr("USD could not flatten %1.").arg(QString::fromStdString(path)).toStdString();
+                setPersistentMessage(eMessageTypeError, *errorMessage);
 
-                    return eStatusFailed;
-                }
-                if (look.file->HasDefaultPrim()) {
-                    look.layer->SetDefaultPrim(look.file->GetDefaultPrim());
-                }
+                return eStatusFailed;
+            }
+            if (look.file->HasDefaultPrim()) {
+                look.layer->SetDefaultPrim(look.file->GetDefaultPrim());
             }
         }
         std::lock_guard<std::mutex> lock(_memo->mutex);
@@ -563,16 +551,34 @@ USDApplyLook::renderScene(const SceneRenderActionArgs& args,
         for (const PXR_NS::SdfPrimSpecHandle& root : look.layer->GetPseudoRoot()->GetNameChildren()) {
             collectOutsideMaterials(root, sourceRoot, &outside);
         }
+        const std::vector<PXR_NS::SdfPath> outsideCollections = SceneLook::collectionsOutsideRoot(look.layer, sourceRoot);
         // USD drops a reference's relationship targets that lie outside the referenced prim.
-        if ((mode == eModeReference) && !outside.empty()) {
-            *errorMessage = tr("Reference mode can only apply materials under the source root %1, and the look holds these "
-                               "outside it: %2. Use Layer mode, or bake the look with its materials under the root.")
+        if ((mode == eModeReference) && (!outside.empty() || !outsideCollections.empty())) {
+            std::vector<PXR_NS::SdfPath> named = outside;
+            named.insert(named.end(), outsideCollections.begin(), outsideCollections.end());
+            *errorMessage = tr("Reference mode can only apply materials and collections under the source root %1, and the "
+                               "look's bindings name these outside it: %2. Use Layer mode, or bake the look with its "
+                               "materials and collections under the root.")
                                 .arg(QString::fromStdString(sourceRoot.GetString()))
-                                .arg(nameSome(outside, outside.size()))
+                                .arg(SceneLook::namePaths(named, named.size()))
                                 .toStdString();
             setPersistentMessage(eMessageTypeError, *errorMessage);
 
             return eStatusFailed;
+        }
+        if (mode == eModeLayer) {
+            // A collection on an ancestor of the source root is not copied with the look.
+            std::vector<PXR_NS::SdfPath> dropped;
+            for (const PXR_NS::SdfPath& collection : outsideCollections) {
+                if (sourceRoot.HasPrefix(collection.GetPrimPath())) {
+                    dropped.push_back(collection);
+                }
+            }
+            if (!dropped.empty()) {
+                warnings += tr("The look's bindings name these collections on ancestors of the source root, which Layer "
+                               "mode does not copy, so they bind only where the scene defines them: %1")
+                                .arg(SceneLook::namePaths(dropped, dropped.size()));
+            }
         }
 
         const std::string pattern = _primPattern.getExpression();
@@ -636,11 +642,13 @@ USDApplyLook::renderScene(const SceneRenderActionArgs& args,
             };
         } else {
             const PXR_NS::SdfLayerRefPtr lookLayer = look.layer;
-            author = [lookLayer, sourceRoot, targets](const SceneLayerEdit& edit,
-                                                      std::string* error) {
+            author = [this, lookLayer, sourceRoot, targets](const SceneLayerEdit& edit,
+                                                            std::string* error) {
                 SceneNodeAuthoring::authorLayerMetadata(edit);
 
-                return SceneLook::remapLook(lookLayer, sourceRoot, targets, edit.layer, nullptr, error);
+                return SceneLook::remapLook(lookLayer, sourceRoot, targets, edit.layer, nullptr, error, [this]() {
+                    return aborted();
+                });
             };
         }
     } else if (look.file) {
@@ -678,6 +686,9 @@ USDApplyLook::renderScene(const SceneRenderActionArgs& args,
     reads.factsDigest = facts.finalize();
     reads.frameRange = false;
     if (!emitSceneLayer(upstream, reads, author, outputScene, errorMessage)) {
+        if (aborted()) {
+            return eStatusFailed;
+        }
         setPersistentMessage(eMessageTypeError, *errorMessage);
 
         return eStatusFailed;
@@ -728,12 +739,12 @@ USDApplyLook::renderScene(const SceneRenderActionArgs& args,
             if (!instanceable.empty()) {
                 lines += tr("These prims are instanceable, so USD ignores the look's bindings below them; Reference mode "
                             "applies a look inside an instance: %1")
-                             .arg(nameSome(instanceable, instanceable.size()));
+                             .arg(SceneLook::namePaths(instanceable, instanceable.size()));
             }
             if (!existing.empty()) {
                 lines += tr("The scene already defines these materials the look holds outside its source root; the look's "
                             "opinions compose over them: %1")
-                             .arg(nameSome(existing, existing.size()));
+                             .arg(SceneLook::namePaths(existing, existing.size()));
             }
         }
         SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(*outputScene, args.context.loadSet, errorMessage);
@@ -747,22 +758,26 @@ USDApplyLook::renderScene(const SceneRenderActionArgs& args,
             return eStatusFailed;
         }
         LookCheckReport report;
+        LookCheckOptions checkOptions;
+        checkOptions.viaReference = (mode == eModeReference);
+        checkOptions.aborted = [this]() {
+            return aborted();
+        };
         if (mode != eModeSublayer) {
             LookMapping mapping;
             mapping.sourceRoot = sourceRoot;
             mapping.targets = targets;
-            report = SceneLook::checkLook(stage, look.layer, mapping);
-            if (mode == eModeReference) {
-                // The arc sits on the instance root, so the bindings below it are inside the instance, not blocked.
-                report.instanceBlockedPrims.clear();
-                report.instanceBlockedCount = 0;
-            }
+            report = SceneLook::checkLook(stage, look.layer, mapping, checkOptions);
         } else {
             for (const PXR_NS::SdfPrimSpecHandle& root : look.layer->GetPseudoRoot()->GetNameChildren()) {
                 LookMapping mapping;
                 mapping.sourceRoot = root->GetPath();
-                mergeCheck(SceneLook::checkLook(stage, look.layer, mapping), &report);
+                mergeCheck(SceneLook::checkLook(stage, look.layer, mapping, checkOptions), &report);
             }
+        }
+        // A cancelled check is not cached, so the next evaluation checks again.
+        if (report.aborted) {
+            return eStatusFailed;
         }
         lines += describeCheck(report);
         findings = lines.join(QLatin1Char('\n')).toStdString();

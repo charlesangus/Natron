@@ -29,8 +29,11 @@
 #include "Global/Macros.h"
 
 #include <cstddef>
+#include <functional>
 #include <string>
 #include <vector>
+
+#include <QString>
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
@@ -63,6 +66,8 @@ struct LookBakeOptions {
     std::string materialsScope = kLookDefaultMaterialsScope;
     // Whether materials under root that nothing under root binds are baked too.
     bool includeUnboundMaterials = true;
+    // Polled while baking; when it returns true the bake stops and fails.
+    std::function<bool()> aborted;
 };
 
 /**
@@ -110,6 +115,8 @@ struct LookReport {
     // not hold.
     std::vector<PXR_NS::SdfPath> unresolvedCollections;
     std::vector<LookCollision> collisions;
+    // Prims under the root whose payloads the stage has not loaded: nothing below them is baked.
+    std::vector<PXR_NS::SdfPath> unloadedPayloads;
 };
 
 /**
@@ -156,6 +163,25 @@ struct LookCheckReport {
     // Prims the look binds that sit inside an instance, where USD ignores the binding.
     std::vector<PXR_NS::SdfPath> instanceBlockedPrims;
     std::size_t instanceBlockedCount = 0;
+    // Prims the look binds below a payload the stage has not loaded, which are not checked.
+    std::size_t unloadedCount = 0;
+    // The look's collections that a collection binding names and that select their members by a
+    // membership expression, whose members are not checked. In path order, at the look's paths.
+    std::vector<PXR_NS::SdfPath> expressionCollections;
+    // The check stopped early because LookCheckOptions::aborted returned true.
+    bool aborted = false;
+};
+
+/**
+ * @brief How SceneLook::checkLook() reads the stage.
+ **/
+struct LookCheckOptions {
+    // The look arrives through a reference on each target rather than as opinions at the bound
+    // prims' own paths, so a bound prim inside an instance does get the look; only a target that
+    // is itself inside an instance, where the reference is ignored, is blocked.
+    bool viaReference = false;
+    // Polled while checking; when it returns true the check stops with the report's aborted set.
+    std::function<bool()> aborted;
 };
 
 /**
@@ -163,6 +189,12 @@ struct LookCheckReport {
  * applying such a layer elsewhere.
  **/
 namespace SceneLook {
+/**
+ * @brief The first kLookMaxPathsNamed of paths, comma-separated, followed by how many more there
+ * are of total.
+ **/
+QString namePaths(const std::vector<PXR_NS::SdfPath>& paths, std::size_t total);
+
 /**
  * @brief Authors into look what stage composes of the look under options.root.
  *
@@ -178,10 +210,14 @@ namespace SceneLook {
  * bindings name (and the collections those include), the MaterialBindingAPI and CollectionAPI:<n>
  * schemas and the order of the collection bindings are authored on over specs.
  *
- * Paths into moved materials are rewritten wherever the look holds them. defaultPrim is set when
- * the root is a root prim. No Natron custom data is written. Returns false with *errorMessage set
- * when the root is not a prim of stage or the options are invalid; look is then left partly
- * authored.
+ * Paths into moved materials are rewritten wherever the look holds them, membership expressions
+ * included. defaultPrim is set when the root is a root prim. No Natron custom data is written.
+ *
+ * A prim whose payload stage has not loaded is not looked into: its own bindings are baked, what
+ * lies below it is not, and it is listed in report->unloadedPayloads.
+ *
+ * Returns false with *errorMessage set when the root is not a prim of stage, the options are
+ * invalid or options.aborted returned true; look is then left partly authored.
  **/
 bool bakeLookInto(const PXR_NS::UsdStageRefPtr& stage,
                   const LookBakeOptions& options,
@@ -201,31 +237,47 @@ PXR_NS::SdfLayerRefPtr bakeLook(const PXR_NS::UsdStageRefPtr& stage,
 /**
  * @brief Authors into out the look remapped from sourceRoot to every target: each target gets
  * its own copy of the subtree under sourceRoot, with every path under sourceRoot in relationship
- * targets, connections, collection includes and excludes and other path-valued fields moved to
- * the target. Prims outside sourceRoot (materials kept at their own paths) are copied once, at
- * their own paths, with the ancestors the look defines for them; an out prim that already
- * defines one of them is reported and its spec replaced. Parents of the targets are created as
- * over specs. Returns false with *errorMessage set when sourceRoot or a target is not a prim
- * path, the look holds nothing at sourceRoot, targets overlap, or USD refuses a copy; out is
- * then left partly authored. look and out must be different layers.
+ * targets, connections, collection includes and excludes, membership expressions and other
+ * path-valued fields moved to the target. Prims outside sourceRoot (materials kept at their own
+ * paths) are copied once, at their own paths, with the ancestors the look defines for them; an
+ * out prim that already defines one of them is reported and its spec replaced. The properties of
+ * the ancestors of sourceRoot are not copied (see collectionsOutsideRoot()). Parents of the
+ * targets are created as over specs. Time samples are scaled from look's time codes per second
+ * to out's, as a sublayer's would be. Returns false with *errorMessage set when sourceRoot or a
+ * target is not a prim path, the look holds nothing at sourceRoot, targets overlap, USD refuses
+ * a copy, or aborted returned true; out is then left partly authored. look and out must be
+ * different layers.
  **/
 bool remapLook(const PXR_NS::SdfLayerHandle& look,
                const PXR_NS::SdfPath& sourceRoot,
                const PXR_NS::SdfPathVector& targets,
                const PXR_NS::SdfLayerHandle& out,
                LookRemapReport* report,
-               std::string* errorMessage);
+               std::string* errorMessage,
+               const std::function<bool()>& aborted = std::function<bool()>());
+
+/**
+ * @brief The collections that the look's collection bindings under sourceRoot name and that lie
+ * outside it, in path order. A remapped copy leaves their paths unchanged, so the scene must hold
+ * them; a reference to sourceRoot drops them.
+ **/
+std::vector<PXR_NS::SdfPath> collectionsOutsideRoot(const PXR_NS::SdfLayerHandle& look,
+                                                    const PXR_NS::SdfPath& sourceRoot);
 
 /**
  * @brief Checks a stage that holds the look applied under mapping. For every prim under
- * mapping.sourceRoot that look binds directly (any purpose present in the look), at every
- * target: a prim the stage does not define is missing; a prim inside an instance is blocked; and
- * a prim whose resolved material for the purpose differs from the one the look binds is
- * overridden. Collection bindings are checked for their prim being present only.
+ * mapping.sourceRoot that look binds (any purpose present in the look), at every target: a prim
+ * the stage does not define is missing, unless it lies below a payload the stage has not loaded,
+ * where it is only counted; a prim inside an instance is blocked (see
+ * LookCheckOptions::viaReference); and a prim whose resolved material for the purpose differs
+ * from the one the look binds is overridden. A collection binding's members, its includes less
+ * its excludes as the look holds them, are checked like direct bindings; a collection selecting
+ * by membership expression is listed instead.
  **/
 LookCheckReport checkLook(const PXR_NS::UsdStageRefPtr& stage,
                           const PXR_NS::SdfLayerHandle& look,
-                          const LookMapping& mapping);
+                          const LookMapping& mapping,
+                          const LookCheckOptions& options = LookCheckOptions());
 } // namespace SceneLook
 
 NATRON_NAMESPACE_EXIT

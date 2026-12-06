@@ -92,16 +92,24 @@ public:
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
+    virtual bool knobChanged(KnobI* k,
+                             ValueChangedReasonEnum reason,
+                             ViewSpec view,
+                             double time,
+                             bool originatedFromMainThread) OVERRIDE FINAL;
+    virtual void onKnobsLoaded() OVERRIDE FINAL;
     virtual StatusEnum renderScene(const SceneRenderActionArgs& args,
                                    ScenePayload* outputScene,
                                    std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    void refreshKnobsEnabled();
 
     KnobStringWPtr _rootPrim;
     KnobChoiceWPtr _materialsLocation;
     KnobStringWPtr _materialsScope;
     KnobBoolWPtr _includeUnboundMaterials;
 
-    // What the bake of one input and settings found, by a digest of both: a memoized layer is not
+    // What the bake of one input, load set and settings found, by a digest of them: a memoized layer is not
     // authored again, so its findings are kept to show the warning on every evaluation.
     std::mutex _findingsMutex;
     std::map<U64, std::string> _findings;

@@ -42,41 +42,29 @@
 NATRON_NAMESPACE_ENTER
 
 namespace {
-QString
-nameSome(const std::vector<PXR_NS::SdfPath>& paths)
-{
-    const int count = (int)paths.size();
-    QStringList named;
-
-    for (int i = 0; i < std::min(count, kLookMaxPathsNamed); ++i) {
-        named += QString::fromStdString(paths[i].GetString());
-    }
-    QString list = named.join(QLatin1String(", "));
-    if (count > kLookMaxPathsNamed) {
-        list = EffectInstance::tr("%1 and %2 more").arg(list).arg(count - kLookMaxPathsNamed);
-    }
-
-    return list;
-}
-
 std::string
 describeFindings(const LookReport& report)
 {
     QStringList lines;
 
+    if (!report.unloadedPayloads.empty()) {
+        lines += EffectInstance::tr("These prims have payloads that are not loaded, so the look below them is not baked: %1. "
+                                    "Load them in the viewer to see it; a USDWrite loads everything and bakes it.")
+                     .arg(SceneLook::namePaths(report.unloadedPayloads, report.unloadedPayloads.size()));
+    }
     if (!report.instanceProxyBindings.empty()) {
         lines += EffectInstance::tr("These bindings sit inside instances, where USD ignores a binding laid over the instanced prim: %1")
-                     .arg(nameSome(report.instanceProxyBindings));
+                     .arg(SceneLook::namePaths(report.instanceProxyBindings, report.instanceProxyBindings.size()));
     }
     if (!report.unresolvedMaterials.empty()) {
         std::vector<PXR_NS::SdfPath> bindings;
         for (const LookUnresolvedMaterial& unresolved : report.unresolvedMaterials) {
             bindings.push_back(unresolved.binding);
         }
-        lines += EffectInstance::tr("These bindings name no material on the stage: %1").arg(nameSome(bindings));
+        lines += EffectInstance::tr("These bindings name no material on the stage: %1").arg(SceneLook::namePaths(bindings, bindings.size()));
     }
     if (!report.unresolvedCollections.empty()) {
-        lines += EffectInstance::tr("These collections are named by a binding but not on the stage: %1").arg(nameSome(report.unresolvedCollections));
+        lines += EffectInstance::tr("These collections are named by a binding but not on the stage: %1").arg(SceneLook::namePaths(report.unresolvedCollections, report.unresolvedCollections.size()));
     }
     for (std::size_t i = 0; i < report.collisions.size() && i < (std::size_t)kLookMaxPathsNamed; ++i) {
         const LookCollision& collision = report.collisions[i];
@@ -106,6 +94,42 @@ const NodeSpec*
 USDBakeLook::nodeSpec() const
 {
     return staticNodeSpec<kNodeSpec>();
+}
+
+void
+USDBakeLook::refreshKnobsEnabled()
+{
+    KnobChoicePtr location = _materialsLocation.lock();
+    KnobStringPtr scope = _materialsScope.lock();
+
+    if (location && scope) {
+        scope->setAllDimensionsEnabled(location->getValue() == (int)eMaterialsLocationUnderRoot);
+    }
+}
+
+bool
+USDBakeLook::knobChanged(KnobI* k,
+                         ValueChangedReasonEnum /*reason*/,
+                         ViewSpec /*view*/,
+                         double /*time*/,
+                         bool /*originatedFromMainThread*/)
+{
+    KnobChoicePtr location = _materialsLocation.lock();
+
+    if (location && (k == location.get())) {
+        refreshKnobsEnabled();
+
+        return true;
+    }
+
+    return false;
+}
+
+void
+USDBakeLook::onKnobsLoaded()
+{
+    NativeEffectBase::onKnobsLoaded();
+    refreshKnobsEnabled();
 }
 
 void
@@ -158,6 +182,8 @@ USDBakeLook::initializeKnobs()
     unbound->setDefaultValue(true);
     page->addKnob(unbound);
     _includeUnboundMaterials = unbound;
+
+    refreshKnobsEnabled();
 }
 
 StatusEnum
@@ -195,16 +221,29 @@ USDBakeLook::renderScene(const SceneRenderActionArgs& args,
     options.materialsLocation = (locationKnob->getValue() == (int)eMaterialsLocationKeepPaths) ? eLookMaterialsLocationKeepPaths : eLookMaterialsLocationUnderRoot;
     options.materialsScope = scopeKnob->getValue();
     options.includeUnboundMaterials = unboundKnob->getValue();
+    options.aborted = [this]() {
+        return aborted();
+    };
+
+    // The bake reads the stage the viewer composes, payloads loaded only as its load set says, so
+    // a layer baked from part of the payloads is never reused for another load set.
+    const SceneLoadSetPtr loadSet = args.context.loadSet;
+    ContentHasher facts;
+    facts.appendU64(upstream.getContentHash());
+    facts.appendBool(args.context.includesEverything());
+    if (!args.context.includesEverything()) {
+        facts.appendU64(loadSet->getHash());
+    }
+    const U64 factsDigest = facts.finalize();
 
     ContentHasher digest;
-    digest.appendU64(upstream.getStackHash());
+    digest.appendU64(factsDigest);
     digest.appendString(options.root.GetString());
     digest.appendU64((U64)options.materialsLocation);
     digest.appendString(options.materialsScope);
     digest.appendBool(options.includeUnboundMaterials);
     const U64 findingsKey = digest.finalize();
 
-    const SceneLoadSetPtr loadSet = args.context.loadSet;
     SceneLayerMemo::AuthorFunc author = [this, options, loadSet, findingsKey](const SceneLayerEdit& edit,
                                                                               std::string* error) {
         SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(edit.upstream, loadSet, error);
@@ -233,8 +272,13 @@ USDBakeLook::renderScene(const SceneRenderActionArgs& args,
     };
 
     SceneLayerReads reads;
+    reads.upstream = SceneLayerMemo::Key::eUpstreamReadFacts;
+    reads.factsDigest = factsDigest;
     reads.frameRange = false;
     if (!emitSceneLayer(upstream, reads, author, outputScene, errorMessage)) {
+        if (aborted()) {
+            return eStatusFailed;
+        }
         setPersistentMessage(eMessageTypeError, *errorMessage);
 
         return eStatusFailed;

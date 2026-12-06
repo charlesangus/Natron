@@ -26,16 +26,20 @@
 #include "SceneLook.h"
 
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <optional>
 #include <set>
 #include <utility>
+
+#include <QStringList>
 
 #include "Engine/EffectInstance.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 
 #include <pxr/usd/sdf/copyUtils.h>
 #include <pxr/usd/sdf/listOp.h>
+#include <pxr/usd/sdf/pathExpression.h>
 #include <pxr/usd/usd/collectionAPI.h>
 #include <pxr/usd/usd/primTypeInfo.h>
 #include <pxr/usd/usd/tokens.h>
@@ -46,6 +50,32 @@ namespace {
 const char* const kMaterialBindingAPI = "MaterialBindingAPI";
 const char* const kCollectionAPIPrefix = "CollectionAPI:";
 const char* const kNatronCustomDataPrefix = "natron:";
+const char* const kMembershipExpression = "membershipExpression";
+// How many steps of a walk run between two polls of an abort callback.
+const unsigned kAbortPollInterval = 256;
+
+// Calls aborted every kAbortPollInterval polls, and stays true once it returned true.
+class AbortPoll {
+public:
+    explicit AbortPoll(const std::function<bool()>& aborted)
+        : _aborted(aborted)
+    {
+    }
+
+    bool operator()()
+    {
+        if (!_hit && _aborted && ((++_count % kAbortPollInterval) == 0)) {
+            _hit = _aborted();
+        }
+
+        return _hit;
+    }
+
+private:
+    const std::function<bool()>& _aborted;
+    unsigned _count = 0;
+    bool _hit = false;
+};
 
 bool
 startsWith(const std::string& s,
@@ -143,6 +173,7 @@ public:
         , _look(look)
         , _report(report)
         , _error(errorMessage)
+        , _poll(_options.aborted)
     {
     }
 
@@ -161,8 +192,19 @@ private:
         return fail(EffectInstance::tr("USD could not author %1 in the look.").arg(QString::fromStdString(path.GetString())));
     }
 
+    bool cancelled()
+    {
+        if (!_poll()) {
+            return false;
+        }
+        fail(EffectInstance::tr("The bake was cancelled."));
+
+        return true;
+    }
+
     PXR_NS::SdfPath remap(const PXR_NS::SdfPath& path) const;
     PXR_NS::SdfPathVector remap(const PXR_NS::SdfPathVector& paths) const;
+    PXR_NS::VtValue remapExpression(const PXR_NS::VtValue& value) const;
     bool gather(const PXR_NS::UsdPrim& rootPrim);
     void placeOutsideMaterials();
     PXR_NS::SdfPrimSpecHandle overAt(const PXR_NS::SdfPath& path);
@@ -182,6 +224,7 @@ private:
     PXR_NS::SdfLayerHandle _look;
     LookReport* _report;
     std::string* _error;
+    AbortPoll _poll;
 
     std::vector<PXR_NS::SdfPath> _rootMaterials;
     std::set<PXR_NS::SdfPath> _boundMaterials;
@@ -221,15 +264,38 @@ LookBaker::remap(const PXR_NS::SdfPathVector& paths) const
     return remapped;
 }
 
+PXR_NS::VtValue
+LookBaker::remapExpression(const PXR_NS::VtValue& value) const
+{
+    if (_moves.empty() || !value.IsHolding<PXR_NS::SdfPathExpression>()) {
+        return value;
+    }
+    PXR_NS::SdfPathExpression expression = value.UncheckedGet<PXR_NS::SdfPathExpression>();
+    // Each source lies outside the root and its destination under it, so no replacement undoes another.
+    for (const std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>& move : _moves) {
+        expression = std::move(expression).ReplacePrefix(move.first, move.second);
+    }
+
+    return PXR_NS::VtValue(expression);
+}
+
 bool
 LookBaker::gather(const PXR_NS::UsdPrim& rootPrim)
 {
-    const PXR_NS::UsdPrimRange range(rootPrim, PXR_NS::UsdTraverseInstanceProxies());
+    // Not UsdPrimIsLoaded: an unloaded payload is reported, not silently left out.
+    const PXR_NS::UsdPrimRange range(rootPrim, PXR_NS::UsdTraverseInstanceProxies(PXR_NS::UsdPrimIsActive && PXR_NS::UsdPrimIsDefined && !PXR_NS::UsdPrimIsAbstract));
 
     for (PXR_NS::UsdPrimRange::iterator it = range.begin(); it != range.end(); ++it) {
         const PXR_NS::UsdPrim& prim = *it;
+        if (cancelled()) {
+            return false;
+        }
         if (prim.IsPseudoRoot()) {
             continue;
+        }
+        if (!prim.IsLoaded()) {
+            _report->unloadedPayloads.push_back(prim.GetPath());
+            it.PruneChildren();
         }
         if (prim.IsA<PXR_NS::UsdShadeMaterial>()) {
             _rootMaterials.push_back(prim.GetPath());
@@ -434,7 +500,7 @@ LookBaker::copyAttribute(const PXR_NS::UsdAttribute& attribute,
     }
     if (hasDefault) {
         PXR_NS::VtValue value;
-        spec->SetDefaultValue(attribute.Get(&value, PXR_NS::UsdTimeCode::Default()) ? anchorAssets(value, defaultAnchor) : PXR_NS::VtValue(PXR_NS::SdfValueBlock()));
+        spec->SetDefaultValue(attribute.Get(&value, PXR_NS::UsdTimeCode::Default()) ? remapExpression(anchorAssets(value, defaultAnchor)) : PXR_NS::VtValue(PXR_NS::SdfValueBlock()));
     }
     std::vector<double> times;
     if (attribute.GetTimeSamples(&times)) {
@@ -487,6 +553,9 @@ LookBaker::copyMaterial(const PXR_NS::SdfPath& source)
         return true;
     }
     for (const PXR_NS::UsdPrim& prim : PXR_NS::UsdPrimRange(material, PXR_NS::UsdTraverseInstanceProxies())) {
+        if (cancelled()) {
+            return false;
+        }
         const PXR_NS::SdfPath path = remap(prim.GetPath());
         const PXR_NS::SdfPrimSpecHandle spec = PXR_NS::SdfCreatePrimInLayer(_look, path);
         if (!spec) {
@@ -553,6 +622,9 @@ LookBaker::copyBindings()
     std::map<PXR_NS::SdfPath, PXR_NS::UsdPrim> collectionBound;
 
     for (const PXR_NS::UsdRelationship& rel : _bindings) {
+        if (cancelled()) {
+            return false;
+        }
         const PXR_NS::UsdPrim prim = rel.GetPrim();
         const PXR_NS::SdfPath path = remap(prim.GetPath());
         const PXR_NS::SdfPrimSpecHandle spec = overAt(path);
@@ -712,8 +784,27 @@ remapPathValue(const PXR_NS::VtValue& value,
 
         return PXR_NS::VtValue(listOp);
     }
+    if (value.IsHolding<PXR_NS::SdfPathExpression>()) {
+        return PXR_NS::VtValue(value.UncheckedGet<PXR_NS::SdfPathExpression>().ReplacePrefix(from, to));
+    }
 
     return PXR_NS::VtValue();
+}
+
+// samples with every time multiplied by scale.
+PXR_NS::VtValue
+scaleTimeSamples(const PXR_NS::VtValue& samples,
+                 double scale)
+{
+    if (!samples.IsHolding<PXR_NS::SdfTimeSampleMap>()) {
+        return PXR_NS::VtValue();
+    }
+    PXR_NS::SdfTimeSampleMap scaled;
+    for (const std::pair<const double, PXR_NS::VtValue>& sample : samples.UncheckedGet<PXR_NS::SdfTimeSampleMap>()) {
+        scaled[sample.first * scale] = sample.second;
+    }
+
+    return PXR_NS::VtValue(scaled);
 }
 
 // Creates the ancestors of path in out, keeping the specifier and type the look gives them.
@@ -766,25 +857,33 @@ collectOutsidePrims(const PXR_NS::SdfPrimSpecHandle& prim,
     }
 }
 
+// Copies the look's subtree at source to target in out, moving the paths under source to target
+// and scaling time samples by timeScale.
 bool
 copySubtree(const PXR_NS::SdfLayerHandle& look,
             const PXR_NS::SdfPath& source,
             const PXR_NS::SdfLayerHandle& out,
-            const PXR_NS::SdfPath& target)
+            const PXR_NS::SdfPath& target,
+            double timeScale)
 {
-    const PXR_NS::SdfShouldCopyValueFn copyValue = [&source, &target](PXR_NS::SdfSpecType specType,
-                                                                      const PXR_NS::TfToken& field,
-                                                                      const PXR_NS::SdfLayerHandle& srcLayer,
-                                                                      const PXR_NS::SdfPath& srcPath,
-                                                                      bool fieldInSrc,
-                                                                      const PXR_NS::SdfLayerHandle& dstLayer,
-                                                                      const PXR_NS::SdfPath& dstPath,
-                                                                      bool fieldInDst,
-                                                                      std::optional<PXR_NS::VtValue>* valueToCopy) {
+    const PXR_NS::SdfShouldCopyValueFn copyValue = [&source, &target, timeScale](PXR_NS::SdfSpecType specType,
+                                                                                 const PXR_NS::TfToken& field,
+                                                                                 const PXR_NS::SdfLayerHandle& srcLayer,
+                                                                                 const PXR_NS::SdfPath& srcPath,
+                                                                                 bool fieldInSrc,
+                                                                                 const PXR_NS::SdfLayerHandle& dstLayer,
+                                                                                 const PXR_NS::SdfPath& dstPath,
+                                                                                 bool fieldInDst,
+                                                                                 std::optional<PXR_NS::VtValue>* valueToCopy) {
         if (!PXR_NS::SdfShouldCopyValue(source, target, specType, field, srcLayer, srcPath, fieldInSrc, dstLayer, dstPath, fieldInDst, valueToCopy)) {
             return false;
         }
-        if (fieldInSrc && !valueToCopy->has_value()) {
+        if (fieldInSrc && (timeScale != 1.) && (field == PXR_NS::SdfFieldKeys->TimeSamples)) {
+            const PXR_NS::VtValue scaled = scaleTimeSamples(valueToCopy->has_value() ? **valueToCopy : srcLayer->GetField(srcPath, field), timeScale);
+            if (!scaled.IsEmpty()) {
+                *valueToCopy = scaled;
+            }
+        } else if (fieldInSrc && !valueToCopy->has_value() && (source != target)) {
             const PXR_NS::VtValue remapped = remapPathValue(srcLayer->GetField(srcPath, field), source, target);
             if (!remapped.IsEmpty()) {
                 *valueToCopy = remapped;
@@ -901,16 +1000,21 @@ lookBindings(const PXR_NS::SdfLayerHandle& look,
 }
 
 // The prims the look's collection at collectionPath includes by name, less those it excludes.
+// *byExpression tells whether the collection selects its members by a membership expression.
 PXR_NS::SdfPathVector
 collectionMembers(const PXR_NS::SdfLayerHandle& look,
-                  const PXR_NS::SdfPath& collectionPath)
+                  const PXR_NS::SdfPath& collectionPath,
+                  bool* byExpression)
 {
     PXR_NS::TfToken name;
 
+    *byExpression = false;
     if (!PXR_NS::UsdCollectionAPI::IsCollectionAPIPath(collectionPath, &name)) {
         return PXR_NS::SdfPathVector();
     }
     const std::string base = PXR_NS::UsdTokens->collection.GetString() + ":" + name.GetString() + ":";
+    const PXR_NS::SdfAttributeSpecHandle expression = look->GetAttributeAtPath(collectionPath.GetPrimPath().AppendProperty(PXR_NS::TfToken(base + kMembershipExpression)));
+    *byExpression = expression && expression->HasDefaultValue();
     const auto targetsOf = [&look, &collectionPath, &base](const char* relationship) {
         const PXR_NS::SdfRelationshipSpecHandle spec = look->GetRelationshipAtPath(collectionPath.GetPrimPath().AppendProperty(PXR_NS::TfToken(base + relationship)));
 
@@ -941,6 +1045,24 @@ noteFinding(std::vector<T>* list,
 } // anonymous namespace
 
 namespace SceneLook {
+QString
+namePaths(const std::vector<PXR_NS::SdfPath>& paths,
+          std::size_t total)
+{
+    QStringList named;
+
+    for (std::size_t i = 0; (i < paths.size()) && (i < static_cast<std::size_t>(kLookMaxPathsNamed)); ++i) {
+        named += QString::fromStdString(paths[i].GetString());
+    }
+    QString list = named.join(QLatin1String(", "));
+    const std::size_t shown = static_cast<std::size_t>(named.size());
+    if (total > shown) {
+        list = EffectInstance::tr("%1 and %2 more").arg(list).arg(static_cast<qulonglong>(total - shown));
+    }
+
+    return list;
+}
+
 bool
 bakeLookInto(const PXR_NS::UsdStageRefPtr& stage,
              const LookBakeOptions& options,
@@ -979,13 +1101,15 @@ bakeLook(const PXR_NS::UsdStageRefPtr& stage,
 
     return look;
 }
+
 bool
 remapLook(const PXR_NS::SdfLayerHandle& look,
           const PXR_NS::SdfPath& sourceRoot,
           const PXR_NS::SdfPathVector& targets,
           const PXR_NS::SdfLayerHandle& out,
           LookRemapReport* report,
-          std::string* errorMessage)
+          std::string* errorMessage,
+          const std::function<bool()>& aborted)
 {
     LookRemapReport scratch;
     LookRemapReport* found = report ? report : &scratch;
@@ -1024,25 +1148,34 @@ remapLook(const PXR_NS::SdfLayerHandle& look,
         }
     }
 
+    // As USD scales a sublayer's samples to the stage's time codes.
+    const double timeScale = out->GetTimeCodesPerSecond() / look->GetTimeCodesPerSecond();
+
     PXR_NS::SdfChangeBlock changes;
     std::vector<PXR_NS::SdfPath> outside;
     for (const PXR_NS::SdfPrimSpecHandle& top : look->GetPseudoRoot()->GetNameChildren()) {
         collectOutsidePrims(top, sourceRoot, &outside);
     }
     for (const PXR_NS::SdfPath& path : outside) {
+        if (aborted && aborted()) {
+            return fail(EffectInstance::tr("Applying the look was cancelled."));
+        }
         if (!defineAncestors(look, out, path)) {
             return fail(EffectInstance::tr("USD could not author the parents of %1.").arg(QString::fromStdString(path.GetString())));
         }
         if (out->GetPrimAtPath(path)) {
             found->existingOutsidePrims.push_back(path);
         }
-        if (!PXR_NS::SdfCopySpec(look, path, out, path)) {
+        if (!copySubtree(look, path, out, path, timeScale)) {
             return fail(EffectInstance::tr("USD could not copy %1.").arg(QString::fromStdString(path.GetString())));
         }
         found->outsidePrims.push_back(path);
     }
     for (const PXR_NS::SdfPath& target : sortedTargets) {
-        if (!defineAncestors(look, out, target) || !copySubtree(look, sourceRoot, out, target)) {
+        if (aborted && aborted()) {
+            return fail(EffectInstance::tr("Applying the look was cancelled."));
+        }
+        if (!defineAncestors(look, out, target) || !copySubtree(look, sourceRoot, out, target, timeScale)) {
             return fail(EffectInstance::tr("USD could not copy the look to %1.").arg(QString::fromStdString(target.GetString())));
         }
         if (target != sourceRoot) {
@@ -1053,12 +1186,32 @@ remapLook(const PXR_NS::SdfLayerHandle& look,
     return true;
 }
 
+std::vector<PXR_NS::SdfPath>
+collectionsOutsideRoot(const PXR_NS::SdfLayerHandle& look,
+                       const PXR_NS::SdfPath& sourceRoot)
+{
+    std::set<PXR_NS::SdfPath> outside;
+
+    if (!look) {
+        return std::vector<PXR_NS::SdfPath>();
+    }
+    for (const LookBindingSpec& binding : lookBindings(look, sourceRoot)) {
+        if (binding.collection && !binding.collectionPath.IsEmpty() && !binding.collectionPath.GetPrimPath().HasPrefix(sourceRoot)) {
+            outside.insert(binding.collectionPath);
+        }
+    }
+
+    return std::vector<PXR_NS::SdfPath>(outside.begin(), outside.end());
+}
+
 LookCheckReport
 checkLook(const PXR_NS::UsdStageRefPtr& stage,
           const PXR_NS::SdfLayerHandle& look,
-          const LookMapping& mapping)
+          const LookMapping& mapping,
+          const LookCheckOptions& options)
 {
     LookCheckReport report;
+    AbortPoll poll(options.aborted);
 
     if (!stage || !look) {
         return report;
@@ -1076,14 +1229,20 @@ checkLook(const PXR_NS::UsdStageRefPtr& stage,
         PXR_NS::SdfPath material;
     };
     std::vector<BoundPrim> bound;
+    std::set<PXR_NS::SdfPath> expressionCollections;
     for (const LookBindingSpec& binding : lookBindings(look, mapping.sourceRoot)) {
         bound.push_back(BoundPrim { binding.prim, binding.purpose, binding.collection ? PXR_NS::SdfPath() : binding.material });
         if (binding.collection && !binding.material.IsEmpty()) {
-            for (const PXR_NS::SdfPath& member : collectionMembers(look, binding.collectionPath)) {
+            bool byExpression = false;
+            for (const PXR_NS::SdfPath& member : collectionMembers(look, binding.collectionPath, &byExpression)) {
                 bound.push_back(BoundPrim { member, binding.purpose, binding.material });
+            }
+            if (byExpression) {
+                expressionCollections.insert(binding.collectionPath);
             }
         }
     }
+    report.expressionCollections.assign(expressionCollections.begin(), expressionCollections.end());
     std::stable_sort(bound.begin(), bound.end(), [](const BoundPrim& a, const BoundPrim& b) {
         return a.prim < b.prim;
     });
@@ -1096,19 +1255,43 @@ checkLook(const PXR_NS::UsdStageRefPtr& stage,
     }
 
     std::set<PXR_NS::SdfPath> missing;
+    std::set<PXR_NS::SdfPath> unloaded;
     std::set<PXR_NS::SdfPath> instanced;
     for (const PXR_NS::SdfPath& target : targets) {
+        if (options.viaReference) {
+            const PXR_NS::UsdPrim targetPrim = stage->GetPrimAtPath(target);
+            if (targetPrim && targetPrim.IsInstanceProxy()) {
+                if (instanced.insert(target).second) {
+                    noteFinding(&report.instanceBlockedPrims, &report.instanceBlockedCount, target);
+                }
+                continue;
+            }
+        }
         std::set<std::pair<PXR_NS::SdfPath, PXR_NS::TfToken>> checked;
         for (const BoundPrim& entry : bound) {
+            if (poll()) {
+                report.aborted = true;
+
+                return report;
+            }
             const PXR_NS::SdfPath path = replaceRoot(entry.prim, mapping.sourceRoot, target);
             const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(path);
             if (!prim || !prim.IsDefined()) {
-                if (missing.insert(path).second) {
+                // What an unloaded payload holds is unknown until it is loaded, so it is not missing.
+                PXR_NS::UsdPrim nearest = prim;
+                for (PXR_NS::SdfPath parent = path.GetParentPath(); !nearest && !parent.IsEmpty() && !parent.IsAbsoluteRootPath(); parent = parent.GetParentPath()) {
+                    nearest = stage->GetPrimAtPath(parent);
+                }
+                if (nearest && nearest.IsActive() && !nearest.IsLoaded()) {
+                    if (unloaded.insert(path).second) {
+                        ++report.unloadedCount;
+                    }
+                } else if (missing.insert(path).second) {
                     noteFinding(&report.missingPrims, &report.missingCount, path);
                 }
                 continue;
             }
-            if (prim.IsInstanceProxy()) {
+            if (prim.IsInstanceProxy() && !options.viaReference) {
                 if (instanced.insert(path).second) {
                     noteFinding(&report.instanceBlockedPrims, &report.instanceBlockedCount, path);
                 }

@@ -349,3 +349,19 @@ TEST_F(USDBakeLookTest, BakeInsideConfigureLayerRegion)
     EXPECT_TRUE(bool(look->GetPrimAtPath(PXR_NS::SdfPath("/materials/M"))));
     EXPECT_TRUE(bool(look->GetPrimAtPath(PXR_NS::SdfPath("/Asset"))));
 }
+
+TEST_F(USDBakeLookTest, MaterialsScopeOnlyEnabledUnderRoot)
+{
+    NodePtr bake = after(PLUGINID_NATRON_USDBAKELOOK, NodePtr());
+    ASSERT_TRUE(bool(bake));
+    KnobChoice* location = dynamic_cast<KnobChoice*>(bake->getKnobByName(kUSDBakeLookParamMaterialsLocation).get());
+    KnobString* scope = dynamic_cast<KnobString*>(bake->getKnobByName(kUSDBakeLookParamMaterialsScope).get());
+    ASSERT_TRUE(location != NULL);
+    ASSERT_TRUE(scope != NULL);
+
+    EXPECT_TRUE(scope->isEnabled(0));
+    location->setValue((int)USDBakeLook::eMaterialsLocationKeepPaths);
+    EXPECT_FALSE(scope->isEnabled(0));
+    location->setValue((int)USDBakeLook::eMaterialsLocationUnderRoot);
+    EXPECT_TRUE(scope->isEnabled(0));
+}

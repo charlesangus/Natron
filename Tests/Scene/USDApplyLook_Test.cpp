@@ -530,3 +530,50 @@ TEST_F(USDApplyLookTest, ReferenceWeakerThanLocal)
     EXPECT_TRUE(message(node).contains(QString::fromUtf8("stronger opinion"))) << message(node).toStdString();
     EXPECT_TRUE(message(node).contains(QString::fromUtf8("/set/chairs/chair_01/seat"))) << message(node).toStdString();
 }
+
+// A collection binding naming a collection on an ancestor of the source root: a reference drops
+// it, so Reference mode errors; Layer mode does not copy it, so it warns.
+TEST_F(USDApplyLookTest, CollectionsOutsideTheSourceRoot)
+{
+    ASSERT_TRUE(_dir.isValid());
+    const QString lookPath = _dir.filePath(QString::fromUtf8("ancestor-look.usda"));
+    {
+        QFile look(lookPath);
+        ASSERT_TRUE(look.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        look.write("#usda 1.0\n"
+                   "over \"group\" (\n    prepend apiSchemas = [\"CollectionAPI:chairs\"]\n)\n{\n"
+                   "    rel collection:chairs:includes = </group/chair/seat>\n"
+                   "    over \"chair\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
+                   "        rel material:binding:collection:chairs = [</group.collection:chairs>, </group/chair/mtl/wood>]\n"
+                   "        def Scope \"mtl\"\n        {\n            def Material \"wood\"\n            {\n            }\n        }\n"
+                   "    }\n}\n");
+    }
+    const auto fromFile = [&](USDApplyLook::ModeEnum mode) {
+        NodePtr node = apply(read("shot.usda", shotUsda(chair("chair_01"))), NodePtr(), "/set/chairs/chair_01");
+        if (node) {
+            setMode(node, mode);
+            setString(node, kUSDApplyLookParamSourceRoot, "/group/chair");
+            KnobFile* file = dynamic_cast<KnobFile*>(node->getKnobByName(kUSDApplyLookParamFile).get());
+            EXPECT_TRUE(file != NULL);
+            if (file) {
+                file->setValue(lookPath.toStdString());
+            }
+        }
+
+        return node;
+    };
+
+    NodePtr referenced = fromFile(USDApplyLook::eModeReference);
+    ASSERT_TRUE(bool(referenced));
+    ScenePayload payload;
+    std::string error;
+    EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk,
+              referenced->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error));
+    EXPECT_NE(std::string::npos, error.find("/group.collection:chairs")) << error;
+
+    NodePtr layered = fromFile(USDApplyLook::eModeLayer);
+    ASSERT_TRUE(bool(layered));
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(evaluate(layered));
+    ASSERT_TRUE(bool(stage));
+    EXPECT_TRUE(message(layered).contains(QString::fromUtf8("/group.collection:chairs"))) << message(layered).toStdString();
+}

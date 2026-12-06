@@ -28,6 +28,7 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -905,4 +906,342 @@ over "b"
     EXPECT_EQ(clean.missingCount, 0u);
     EXPECT_EQ(clean.overriddenCount, 0u);
     EXPECT_EQ(clean.instanceBlockedCount, 1u);
+}
+
+namespace {
+const char* const kPayloadSource = R"usda(
+def Xform "src"
+{
+    def Mesh "seat" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </src/mtl/wood>
+    }
+
+    def Scope "mtl"
+    {
+        def Material "wood"
+        {
+        }
+    }
+}
+)usda";
+
+const char* const kPayloadShot = R"usda(
+def Xform "chair"
+{
+    def Xform "hero"
+    {
+    }
+
+    def Mesh "base" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </chair/mtl/stone>
+    }
+
+    def Scope "mtl"
+    {
+        def Material "stone"
+        {
+        }
+    }
+}
+)usda";
+
+// A stage whose /chair/hero holds source through a payload, loaded or not.
+PXR_NS::UsdStageRefPtr
+payloadStage(const PXR_NS::SdfLayerRefPtr& source,
+             PXR_NS::UsdStage::InitialLoadSet load)
+{
+    const PXR_NS::SdfLayerRefPtr shot = layerFrom(kPayloadShot);
+
+    shot->GetPrimAtPath(PXR_NS::SdfPath("/chair/hero"))->GetPayloadList().Prepend(PXR_NS::SdfPayload(source->GetIdentifier(), PXR_NS::SdfPath("/src")));
+
+    return PXR_NS::UsdStage::Open(shot, load);
+}
+
+const char* const kExpressionLook = R"usda(
+over "chair" (
+    prepend apiSchemas = ["CollectionAPI:legs", "MaterialBindingAPI"]
+)
+{
+    pathExpression collection:legs:membershipExpression = "/chair/leg1 /chair/leg2"
+    rel material:binding:collection:legs = [</chair.collection:legs>, </chair/mtl/metal>]
+
+    def Scope "mtl"
+    {
+        def Material "metal"
+        {
+        }
+    }
+}
+)usda";
+
+const char* const kAncestorCollectionLook = R"usda(
+over "set" (
+    prepend apiSchemas = ["CollectionAPI:chairs"]
+)
+{
+    rel collection:chairs:includes = </set/chair/seat>
+
+    over "chair" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding:collection:chairs = [</set.collection:chairs>, </set/chair/mtl/wood>]
+
+        def Scope "mtl"
+        {
+            def Material "wood"
+            {
+            }
+        }
+    }
+}
+)usda";
+
+const char* const kSeatLook = R"usda(
+over "chair"
+{
+    over "seat" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </chair/mtl/wood>
+    }
+
+    def Scope "mtl"
+    {
+        def Material "wood"
+        {
+        }
+    }
+}
+)usda";
+
+std::string
+manyChildren(const std::string& name,
+             int count)
+{
+    std::string body = "def Xform \"" + name + "\"\n{\n";
+
+    for (int i = 0; i < count; ++i) {
+        body += "    def Xform \"c" + std::to_string(i) + "\"\n    {\n    }\n";
+    }
+
+    return body + "}\n";
+}
+} // anonymous namespace
+
+TEST(SceneLook, NamePathsListsSomeAndCountsTheRest)
+{
+    const std::vector<PXR_NS::SdfPath> paths = { PXR_NS::SdfPath("/a"), PXR_NS::SdfPath("/b"), PXR_NS::SdfPath("/c"), PXR_NS::SdfPath("/d") };
+
+    EXPECT_EQ(SceneLook::namePaths(paths, 5).toStdString(), "/a, /b, /c and 2 more");
+    EXPECT_EQ(SceneLook::namePaths({ PXR_NS::SdfPath("/a") }, 1).toStdString(), "/a");
+}
+
+TEST(SceneLook, BakeReportsUnloadedPayloadsAndLoadsNone)
+{
+    const PXR_NS::SdfLayerRefPtr source = layerFrom(kPayloadSource);
+
+    const PXR_NS::UsdStageRefPtr unloaded = payloadStage(source, PXR_NS::UsdStage::LoadNone);
+    LookReport report;
+    const PXR_NS::SdfLayerRefPtr partial = bake(unloaded, chairOptions(), &report);
+    ASSERT_TRUE(static_cast<bool>(partial));
+    EXPECT_EQ(strings(report.unloadedPayloads), (std::vector<std::string> { "/chair/hero" }));
+    EXPECT_FALSE(unloaded->GetPrimAtPath(PXR_NS::SdfPath("/chair/hero")).IsLoaded());
+    EXPECT_TRUE(hasSpec(partial, "/chair/base.material:binding"));
+    EXPECT_FALSE(hasSpec(partial, "/chair/hero/seat.material:binding"));
+
+    const PXR_NS::UsdStageRefPtr loaded = payloadStage(source, PXR_NS::UsdStage::LoadAll);
+    LookReport full;
+    const PXR_NS::SdfLayerRefPtr complete = bake(loaded, chairOptions(), &full);
+    ASSERT_TRUE(static_cast<bool>(complete));
+    EXPECT_TRUE(full.unloadedPayloads.empty());
+    EXPECT_EQ(targetsOf(complete, "/chair/hero/seat.material:binding"), (std::vector<std::string> { "/chair/hero/mtl/wood" }));
+}
+
+TEST(SceneLook, BakeStopsWhenAborted)
+{
+    const Asset asset = assetWith(kLook);
+    const PXR_NS::UsdStageRefPtr stage = stageOf({ asset.look, layerFrom(manyChildren("chair", 2000)), asset.geometry });
+    LookBakeOptions options = chairOptions();
+    options.aborted = []() {
+        return true;
+    };
+    std::string error;
+
+    EXPECT_FALSE(static_cast<bool>(SceneLook::bakeLook(stage, options, nullptr, &error)));
+    EXPECT_FALSE(error.empty());
+
+    options.aborted = []() {
+        return false;
+    };
+    EXPECT_TRUE(static_cast<bool>(SceneLook::bakeLook(stage, options, nullptr, &error))) << error;
+}
+
+TEST(SceneLook, RemapMovesMembershipExpressions)
+{
+    const PXR_NS::SdfLayerRefPtr look = layerFrom(kExpressionLook);
+    LookRemapReport report;
+    const PXR_NS::SdfLayerRefPtr out = remapped(look, "/chair", { "/set/hero" }, &report);
+
+    const PXR_NS::VtValue expression = infoOf(out, "/set/hero.collection:legs:membershipExpression", PXR_NS::SdfFieldKeys->Default);
+    ASSERT_TRUE(expression.IsHolding<PXR_NS::SdfPathExpression>());
+    EXPECT_EQ(expression.UncheckedGet<PXR_NS::SdfPathExpression>().GetText(), PXR_NS::SdfPathExpression("/set/hero/leg1 /set/hero/leg2").GetText());
+
+    LookMapping mapping;
+    mapping.sourceRoot = PXR_NS::SdfPath("/chair");
+    mapping.targets = { PXR_NS::SdfPath("/set/hero") };
+    const PXR_NS::UsdStageRefPtr stage = stageOf({ out, layerFrom("def Xform \"set\"\n{\n" + geometryTextNamed("hero") + "\n}\n") });
+    const LookCheckReport check = SceneLook::checkLook(stage, look, mapping);
+    EXPECT_EQ(strings(check.expressionCollections), (std::vector<std::string> { "/chair.collection:legs" }));
+    EXPECT_EQ(check.missingCount, 0u);
+}
+
+TEST(SceneLook, RemapScalesTimeSamplesToTheOutputRate)
+{
+    const PXR_NS::SdfLayerRefPtr look = layerFrom(kLook);
+    look->SetTimeCodesPerSecond(48.);
+    const PXR_NS::SdfLayerRefPtr out = PXR_NS::SdfLayer::CreateAnonymous(".usda");
+    out->SetTimeCodesPerSecond(24.);
+    std::string error;
+
+    ASSERT_TRUE(SceneLook::remapLook(look, PXR_NS::SdfPath("/chair"), { PXR_NS::SdfPath("/hero") }, out, nullptr, &error)) << error;
+    const std::set<double> times = out->ListTimeSamplesForPath(PXR_NS::SdfPath("/hero/mtl/wood/surface.inputs:roughness"));
+    EXPECT_EQ(times, (std::set<double> { 0.5, 5. }));
+
+    const PXR_NS::SdfLayerRefPtr same = PXR_NS::SdfLayer::CreateAnonymous(".usda");
+    same->SetTimeCodesPerSecond(48.);
+    ASSERT_TRUE(SceneLook::remapLook(look, PXR_NS::SdfPath("/chair"), { PXR_NS::SdfPath("/hero") }, same, nullptr, &error)) << error;
+    EXPECT_EQ(same->ListTimeSamplesForPath(PXR_NS::SdfPath("/hero/mtl/wood/surface.inputs:roughness")), (std::set<double> { 1., 10. }));
+}
+
+TEST(SceneLook, CollectionsOutsideRootAreListed)
+{
+    const PXR_NS::SdfLayerRefPtr look = layerFrom(kAncestorCollectionLook);
+
+    EXPECT_EQ(strings(SceneLook::collectionsOutsideRoot(look, PXR_NS::SdfPath("/set/chair"))), (std::vector<std::string> { "/set.collection:chairs" }));
+    EXPECT_TRUE(SceneLook::collectionsOutsideRoot(look, PXR_NS::SdfPath("/set")).empty());
+    EXPECT_TRUE(SceneLook::collectionsOutsideRoot(layerFrom(kCollectionLook), PXR_NS::SdfPath("/chair")).empty());
+}
+
+TEST(SceneLook, CheckCountsPrimsBelowUnloadedPayloads)
+{
+    const PXR_NS::SdfLayerRefPtr look = layerFrom(R"usda(
+over "chair"
+{
+    over "hero"
+    {
+        over "seat" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </chair/mtl/stone>
+        }
+    }
+
+    over "ghost" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </chair/mtl/stone>
+    }
+}
+)usda");
+    const PXR_NS::SdfLayerRefPtr source = layerFrom(kPayloadSource);
+    const PXR_NS::UsdStageRefPtr stage = payloadStage(source, PXR_NS::UsdStage::LoadNone);
+    LookMapping mapping;
+    mapping.sourceRoot = PXR_NS::SdfPath("/chair");
+
+    const LookCheckReport report = SceneLook::checkLook(stage, look, mapping);
+    EXPECT_EQ(report.unloadedCount, 1u);
+    EXPECT_EQ(strings(report.missingPrims), (std::vector<std::string> { "/chair/ghost" }));
+
+    stage->Load(PXR_NS::SdfPath("/chair/hero"));
+    const LookCheckReport loaded = SceneLook::checkLook(stage, look, mapping);
+    EXPECT_EQ(loaded.unloadedCount, 0u);
+    EXPECT_EQ(loaded.missingCount, 1u);
+    EXPECT_EQ(loaded.overriddenCount, 1u);
+}
+
+TEST(SceneLook, CheckViaReferenceLooksInsideInstances)
+{
+    const PXR_NS::SdfLayerRefPtr look = layerFrom(kSeatLook);
+    const PXR_NS::SdfLayerRefPtr geometry = layerFrom(R"usda(
+def Xform "a" (
+    instanceable = true
+    references = </src>
+)
+{
+}
+
+def Xform "c" (
+    instanceable = true
+    references = </nest>
+)
+{
+}
+
+def Xform "src"
+{
+    def Mesh "seat"
+    {
+    }
+}
+
+def Xform "nest"
+{
+    def Xform "inner"
+    {
+        def Mesh "seat"
+        {
+        }
+    }
+}
+)usda");
+    const PXR_NS::SdfLayerRefPtr arcs = PXR_NS::SdfLayer::CreateAnonymous(".usda");
+    for (const char* target : { "/a", "/c/inner" }) {
+        PXR_NS::SdfCreatePrimInLayer(arcs, PXR_NS::SdfPath(target))->GetReferenceList().Prepend(PXR_NS::SdfReference(look->GetIdentifier(), PXR_NS::SdfPath("/chair")));
+    }
+    const PXR_NS::UsdStageRefPtr stage = stageOf({ arcs, geometry });
+    ASSERT_TRUE(stage->GetPrimAtPath(PXR_NS::SdfPath("/a/seat")).IsInstanceProxy());
+    EXPECT_EQ(boundTo(stage, "/a/seat"), "/a/mtl/wood");
+
+    LookMapping mapping;
+    mapping.sourceRoot = PXR_NS::SdfPath("/chair");
+    mapping.targets = { PXR_NS::SdfPath("/a"), PXR_NS::SdfPath("/c/inner") };
+    LookCheckOptions options;
+    options.viaReference = true;
+    const LookCheckReport report = SceneLook::checkLook(stage, look, mapping, options);
+    EXPECT_EQ(report.missingCount, 0u);
+    EXPECT_EQ(report.overriddenCount, 0u);
+    EXPECT_EQ(strings(report.instanceBlockedPrims), (std::vector<std::string> { "/c/inner" }));
+    EXPECT_EQ(report.instanceBlockedCount, 1u);
+
+    const LookCheckReport layered = SceneLook::checkLook(stage, look, mapping);
+    EXPECT_EQ(strings(layered.instanceBlockedPrims), (std::vector<std::string> { "/a/seat", "/c/inner/seat" }));
+}
+
+TEST(SceneLook, CheckStopsWhenAborted)
+{
+    const PXR_NS::SdfLayerRefPtr look = layerFrom(kLook);
+    const PXR_NS::UsdStageRefPtr stage = stageOf({ layerFrom(kGeometry) });
+    LookMapping mapping;
+    mapping.sourceRoot = PXR_NS::SdfPath("/chair");
+    for (int i = 0; i < 1000; ++i) {
+        mapping.targets.push_back(PXR_NS::SdfPath("/t" + std::to_string(i)));
+    }
+    LookCheckOptions options;
+    options.aborted = []() {
+        return true;
+    };
+
+    const LookCheckReport report = SceneLook::checkLook(stage, look, mapping, options);
+    EXPECT_TRUE(report.aborted);
+    EXPECT_LT(report.missingCount, 3000u);
 }

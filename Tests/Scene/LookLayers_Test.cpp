@@ -35,6 +35,7 @@
 
 #include <gtest/gtest.h>
 
+#include <QDir>
 #include <QFile>
 #include <QString>
 #include <QTemporaryDir>
@@ -419,6 +420,52 @@ TEST_P(LookLayersTest, LookFileRoundTripEveryBindingResolves)
         ASSERT_TRUE(bool(asset));
         expectChair(asset, "/chair", lookdevBindings, true);
     }
+}
+
+TEST_P(LookLayersTest, LookFileTexturesResolveBesideTheLook)
+{
+    const USDApplyLook::ModeEnum mode = (USDApplyLook::ModeEnum)GetParam();
+    ASSERT_TRUE(_dir.isValid());
+    ASSERT_TRUE(QDir(_dir.path()).mkpath(QString::fromUtf8("look/textures")));
+    ASSERT_TRUE(QDir(_dir.path()).mkpath(QString::fromUtf8("shot")));
+    {
+        QFile texture(_dir.filePath(QString::fromUtf8("look/textures/wood.png")));
+        ASSERT_TRUE(texture.open(QIODevice::WriteOnly));
+    }
+    const QString lookPath = _dir.filePath(QString::fromUtf8("look/look.usda"));
+    {
+        QFile look(lookPath);
+        ASSERT_TRUE(look.open(QIODevice::WriteOnly));
+        look.write(R"usda(#usda 1.0
+(
+    defaultPrim = "chair"
+)
+
+over "chair"
+{
+    def Scope "mtl"
+    {
+        def Material "wood"
+        {
+            def Shader "tex"
+            {
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @./textures/wood.png@
+            }
+        }
+    }
+}
+)usda");
+    }
+
+    PXR_NS::UsdStageRefPtr shot = applyAndReopen(kShotFile, lookPath, mode, "/set/chairs/chair_01", "shot/shot.usda");
+    ASSERT_TRUE(bool(shot));
+    const std::string shader = (mode == USDApplyLook::eModeSublayer) ? "/chair/mtl/wood/tex" : "/set/chairs/chair_01/mtl/wood/tex";
+    const PXR_NS::UsdAttribute file = shot->GetAttributeAtPath(PXR_NS::SdfPath(shader + ".inputs:file"));
+    ASSERT_TRUE(bool(file)) << shader;
+    PXR_NS::SdfAssetPath asset;
+    ASSERT_TRUE(file.Get(&asset));
+    EXPECT_FALSE(asset.GetResolvedPath().empty()) << asset.GetAssetPath();
 }
 
 INSTANTIATE_TEST_CASE_P(Modes,

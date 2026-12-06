@@ -59,6 +59,8 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
 
 - 2026-12-06 — Gate run 47701842406 (7ea0d01e2a): ctest 1309/1309 and the 8 paint GUI scripts pass. GPU-VM bench (RTX 4060 Ti, real Xorg; data .local/vast/runs/cloud-gpu-20261206T215750Z): 40/40 strokes adopted, scene syncs flat at 1, live versions 1, no cue after stroke 0, RSS +54 MB over strokes 5-40, shm 0 — memory and sync gates pass. Latency fails: pen-up → settled p50 1.4 s, p95 3.2 s (strokes 0-7 2.7-4.5 s, then ~1.3 s flat) against 50 ms; dab → frame unmeasured (natronStrokeFrames 0 every stroke, 12 moves). Diagnosis sent to an opus consultant.
 
+- 2026-12-06 — Latency diagnosis (consultant, opus): settle_ms is the whole stroke's paint cost, not tail latency — the bench sends press, 12 moves and release with no event-loop turn, so the baker paints all ~90 dabs after pen-up (~13 ms per dab, CPU-bound: llvmpipe and RTX give the same ~1.2 s), and no frame can be drawn mid-stroke (hence 0 patch frames; the counter itself is wired correctly). Strokes 0-7 add ~1.5 s from fresh pages: each page opens the file and decodes a 4 MB full-width band to use 64×64 texels. Two 50 ms polls (paintIdle, bench) add ~50 ms. New tasks P1.T6, P2.T9, P2.T11, P2.T10 in that order. 50 ms pen-up→paintIdle is not reachable until per-dab cost drops (P2.T10); proposed gate change put to the user.
+
 ## Phase 819.1: Measure
 
 - [x] M819.P1.T1 — Expose paint performance counters on the viewport and the store
@@ -89,6 +91,12 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
   - files: `Gui/SceneViewport.{h,cpp}`, `Tests/gui/m819_paint_perf.py`
   - approach: record a frame-time histogram while a stroke is in progress (time between consecutive frames that carry a live-texture patch upload, and pen-move event → next frame with an upload), published as viewport properties and written per stroke by the bench, so the GPU-VM run can check the 16 ms target.
   - verify: a remote run writes the new fields for every stroke; values are plausible (> 0, below the settle time).
+  - size: M
+
+- [ ] M819.P1.T6 — Pace the bench drag in real time and time each phase
+  - files: `Tests/gui/m819_paint_perf.py` (drag ~152-156), `Gui/SceneViewport.{h,cpp}`, `Engine/Nodes/Scene/TexturePaintBase.cpp`
+  - approach: make `drag` a generator that yields ~16 ms between moves (about 30 moves over ~0.5 s) so the event loop runs during the stroke. Publish per-stroke ms for paintDirect, patchFrozen, completion → commit, and commit → first `paintGL` carrying the final patch (`natronPenUpToFinalFrameMs`); the bench writes them. Keep the paint-idle settle as a secondary measure.
+  - verify: a remote Xvfb run shows natronStrokeFrames > 0 every stroke and the phase sums within 10% of settle_ms.
   - size: M
 
 ## Phase 819.2: Performance and memory (ranked by expected impact)
@@ -140,6 +148,24 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
   - approach: at startup set glibc `mallopt(M_MMAP_THRESHOLD, 32 MiB)` (a fixed threshold also turns off the dynamic raise that sends later 256 MB buffers into heap arenas, where frees are never returned) and cap arenas with `mallopt(M_ARENA_MAX, …)` sized from the core count. No periodic malloc_trim. Linux/glibc only, which is the only target.
   - verify: a gtest allocates and frees ten 256 MB buffers on worker threads and natronMallocFreeBytes-equivalent (`mallinfo2().fordblks`) stays below 64 MB; the bench's natronMallocFreeBytes stays flat across strokes.
   - size: M
+
+- [ ] M819.P2.T9 — Fill paint pages from one decoded band, not one file open per page
+  - files: `Engine/Nodes/Scene/TexelPages.cpp` (fillBase, ~1105-1160), `Engine/Nodes/IO/OiioReadSupport.cpp`
+  - approach: each fresh page currently stats, reads the header, opens the file and decodes a full-width 64-row block (4 MB) to use 64×64 texels. Decode a band once and fill every page in it (or keep a small LRU of decoded bands); hoist stat/header/open out of the per-page path.
+  - verify: a gtest fills 64 pages of one band with one decode; on the bench, strokes 0-7 settle within 20% of strokes 8-39 and natronLargeBufferMaps per fresh stroke ≤ 10.
+  - size: M
+
+- [ ] M819.P2.T11 — Set paintIdle from the completion, not a 50 ms poll
+  - files: `Engine/Nodes/Scene/TexturePaintBase.cpp` (notePaintBusy, pollPaintIdle, the bake completion ~5200-5222, commitStroke)
+  - approach: call `pollPaintIdle()` at the end of the completion and of commitStroke; keep the timer only as a fallback.
+  - verify: a gtest asserts paintIdle is true in the same event-loop turn as the final land.
+  - size: M
+
+- [ ] M819.P2.T10 — Cut per-dab paint and patch cost so the baker keeps up during a stroke
+  - files: `LiveStroke::paint` (TexelSplat), `Engine/Nodes/Scene/TexturePaintBase.cpp` (patchFrozenTextures, changedTexels), `Engine/Nodes/Scene/LiveTextureStore.cpp` (patchFrozen)
+  - approach: guided by the P1.T6 phase timers (~13 ms per dab today on a 2.3 GHz Broadwell): parallelise the dab loop over pages, avoid the half→float→half round trip per dab, merge patch rectangles per page so one paint makes one patch per page.
+  - verify: the paced bench on the GPU VM shows move → frame p95 ≤ 16 ms and pen-up → final frame p95 ≤ 50 ms.
+  - size: L
 
 ## Phase 819.3: Small fixes
 

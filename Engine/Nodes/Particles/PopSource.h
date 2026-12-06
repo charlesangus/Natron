@@ -36,6 +36,7 @@
 #include "Engine/Geo/GeoParticleBirth.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Particles/PopGpuForm.h"
 
 #define PLUGINID_NATRON_POPSOURCE "PopSource"
 
@@ -126,7 +127,8 @@ GeoDetailConstPtr popSourceInterpolate(const GeoDetailConstPtr& a,
  * use between a ParticleSolverBegin and a ParticleSolverEnd.
  **/
 class PopSource
-    : public NativeEffectBase {
+    : public NativeEffectBase,
+      public PopGpuEmitter {
 public:
     static constexpr InputSpec kInputs[] = {
         InputSpec { .label = "Particles", .kind = eDataKindGeometry },
@@ -162,6 +164,10 @@ public:
 
     PopSourceParams readParams(double time,
                                ViewIdx view) const WARN_UNUSED_RETURN;
+
+    virtual bool gpuEmit(GeoDetailBuilder& particles,
+                         const PopGpuEmitArgs& args,
+                         std::string* error) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;

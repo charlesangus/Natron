@@ -31,7 +31,9 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -41,9 +43,17 @@
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/Geo/GeoHashGrid.h"
 #include "Engine/Geo/GeoPage.h"
+#include "Engine/Geo/GeoParticles.h"
+#include "Engine/GeoDetail.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
 #include "Engine/ParallelRenderArgs.h"
+
+#ifdef NATRON_HAVE_GPU
+#include "Engine/Gpu/GpuBuffer.h"
+#include "Engine/Gpu/GpuKernelRegistry.h"
+#include "Engine/Gpu/GpuRecord.h"
+#endif
 
 NATRON_NAMESPACE_ENTER
 
@@ -319,6 +329,406 @@ PopInteract::apply(GeoDetailBuilder& builder,
     return true;
 } // PopInteract::apply
 
+namespace {
+
+void
+setGpuError(std::string* error,
+            const std::string& what)
+{
+    if (error) {
+        *error = what;
+    }
+}
+
+#ifdef NATRON_HAVE_GPU
+
+// popinteract.slang's InteractParams.
+struct InteractGpuParams {
+    std::uint32_t first = 0;
+    std::uint32_t bound = 0;
+    std::uint32_t stride = 0;
+    std::uint32_t base = 0;
+    std::uint32_t options = 0;
+    std::uint32_t colP = 0;
+    std::uint32_t colForce = 0;
+    std::uint32_t colMass = 0;
+    std::uint32_t colScale = 0;
+    std::uint32_t colOrigin = 0;
+    std::uint32_t colPscale = 0;
+    std::uint32_t tokens = 0;
+    std::uint32_t total = 0;
+    std::uint32_t slotMask = 0;
+    std::uint32_t count = 0;
+    std::uint32_t sumsOffset = 0;
+    std::uint32_t blocks = 0;
+    std::uint32_t ctlIndex = 0;
+    float radius = 0.f;
+    float separation = 0.f;
+    float attraction = 0.f;
+    float reach = 0.f;
+};
+static_assert(sizeof(InteractGpuParams) == 88);
+
+constexpr std::uint32_t kHasMass = 1u;
+constexpr std::uint32_t kPscaleColumn = 16u;
+constexpr std::uint32_t kPscaleInt = 32u;
+constexpr std::uint32_t kPscaleStatic = 64u;
+constexpr std::uint32_t kAttracts = 128u;
+
+constexpr std::uint32_t kCtlParticipants = 1u;
+constexpr std::uint32_t kCtlBinned = 2u;
+constexpr std::uint32_t kCtlWords = 4u;
+
+constexpr std::size_t kScanBlock = 256u;
+constexpr std::size_t kUpdateBytes = 65536u;
+// The most threads one dispatch of a 64- or 256-wide kernel reaches with 65535 workgroups.
+constexpr std::size_t kBand = 65535u * 64u;
+constexpr std::size_t kScanBand = 65535u * kScanBlock;
+// Small enough that a dense cluster's gather splits into submits an abort can fall between.
+constexpr std::size_t kGatherBand = 16384u;
+// The charge per particle gathered: its 27 cells and a few neighbours in each.
+constexpr std::uint64_t kGatherWork = 64u;
+
+std::uint32_t
+floatBits(float value)
+{
+    std::uint32_t bits;
+    std::memcpy(&bits, &value, sizeof(bits));
+
+    return bits;
+}
+
+gpu::GpuStatus
+uploadWords(gpu::GpuRecordContext& context,
+            std::span<const std::uint32_t> words,
+            gpu::GpuBuffer*& out)
+{
+    const std::size_t bytes = std::max<std::size_t>(words.size_bytes(), 16u);
+    gpu::GpuStatus st = context.scratch(VkDeviceSize(bytes), out);
+    if (!st || !out) {
+        return st;
+    }
+    const std::span<const std::byte> all = std::as_bytes(words);
+    for (std::size_t at = 0; st && at < all.size(); at += kUpdateBytes) {
+        st = context.updateBuffer(*out, VkDeviceSize(at), all.subspan(at, std::min(kUpdateBytes, all.size() - at)));
+    }
+
+    return st;
+}
+
+// The largest power of two not above n, for n of 1 or more.
+std::uint64_t
+powerOfTwoBelow(std::uint64_t n)
+{
+    std::uint64_t p = 1;
+    while (p <= n / 2) {
+        p <<= 1;
+    }
+
+    return p;
+}
+
+// Records the dispatches of one kernel over count threads in bands, with the band's first
+// thread in params.first.
+gpu::GpuStatus
+dispatchBands(gpu::GpuRecordContext& context,
+              gpu::GpuKernelId kernel,
+              std::span<const gpu::GpuBuffer* const> buffers,
+              InteractGpuParams params,
+              std::size_t count,
+              std::size_t band)
+{
+    gpu::GpuStatus st;
+    for (std::size_t first = 0; st && first < count; first += band) {
+        params.first = (std::uint32_t)first;
+        const std::uint32_t threads = (std::uint32_t)std::min(band, count - first);
+        st = context.dispatch(kernel, buffers, std::as_bytes(std::span(&params, 1)), { threads, 1u, 1u });
+    }
+
+    return st;
+}
+
+// The exclusive prefix sums of count values that kernel scans, each relative to its block of
+// kScanBlock, with the blocks' starts in the control buffer at sumsOffset and the total in its
+// word ctlIndex.
+gpu::GpuStatus
+recordScan(gpu::GpuRecordContext& context,
+           gpu::GpuKernelId kernel,
+           std::span<const gpu::GpuBuffer* const> buffers,
+           InteractGpuParams params,
+           std::uint32_t count,
+           std::uint32_t sumsOffset,
+           std::uint32_t ctlIndex)
+{
+    params.count = count;
+    params.sumsOffset = sumsOffset;
+    params.blocks = (std::uint32_t)((count + kScanBlock - 1) / kScanBlock);
+    params.ctlIndex = ctlIndex;
+    gpu::GpuStatus st = dispatchBands(context, kernel, buffers, params, count, kScanBand);
+    if (st) {
+        context.computeBarrier();
+        params.first = 0;
+        st = context.dispatch(gpu::GpuKernelId::popinteract_scan_sums, buffers, std::as_bytes(std::span(&params, 1)), { (std::uint32_t)kScanBlock, 1u, 1u });
+    }
+    if (st) {
+        context.computeBarrier();
+    }
+
+    return st;
+}
+
+#endif // NATRON_HAVE_GPU
+
+} // anonymous namespace
+
+#ifndef NATRON_HAVE_GPU
+
+ParticleGpuStatusEnum
+PopInteract::recordGpu(ParticleGpuState&,
+                       gpu::GpuRecordContext&,
+                       const PopForceCommonParams&,
+                       const PopInteractParams&,
+                       std::string* error)
+{
+    setGpuError(error, "built without the GPU backend");
+
+    return eParticleGpuFailed;
+}
+
+#else // NATRON_HAVE_GPU
+
+ParticleGpuStatusEnum
+PopInteract::recordGpu(ParticleGpuState& state,
+                       gpu::GpuRecordContext& context,
+                       const PopForceCommonParams& common,
+                       const PopInteractParams& params,
+                       std::string* error)
+{
+    if (!common.enable) {
+        return eParticleGpuDone;
+    }
+    if (!std::isfinite(params.radius) || !std::isfinite(params.attractionRadius)) {
+        setGpuError(error, "Radius and Attraction Radius must be finite");
+
+        return eParticleGpuFailed;
+    }
+    const int colP = state.column(GeoDetail::kPositionName);
+    const int colForce = state.column(kGeoParticleAttrForce);
+    const int colMass = state.column(kGeoParticleAttrMass);
+    if (colP < 0 || colForce < 0 || state.originColumn() < 0) {
+        setGpuError(error, "the particles on the GPU lack P or force");
+
+        return eParticleGpuFailed;
+    }
+
+    PopGpuSelection selection;
+    selection.group = common.group;
+    PopGpuSelectionBuffers selected;
+    const ParticleGpuStatusEnum selectedStatus = PopGpu::recordSelection(state, context, selection, common.scaleAttribute, &selected, error);
+    if (selectedStatus != eParticleGpuDone) {
+        return selectedStatus;
+    }
+
+    const GeoDetail& source = state.source();
+    const GeoAttribute* pscale = params.usePscale ? source.findAttribute(eGeoAttribClassPoint, kGeoParticleAttrPscale) : NULL;
+    if (pscale && !GeoAttribOps::requireNumeric(*pscale, error)) {
+        return eParticleGpuFailed;
+    }
+    const std::size_t total = state.liveBound();
+    if (!(params.radius > 0.) || total < 2 || state.chunkCount() == 0) {
+        context.computeBarrier();
+
+        return eParticleGpuDone;
+    }
+
+    InteractGpuParams p;
+    const bool attracts = (params.attraction != 0.) && (params.attractionRadius > params.radius);
+    p.options = (colMass >= 0 ? kHasMass : 0u) | selected.scaleOptions | (attracts ? kAttracts : 0u);
+    p.colP = (std::uint32_t)colP;
+    p.colForce = (std::uint32_t)colForce;
+    p.colMass = (std::uint32_t)std::max(colMass, 0);
+    p.colScale = selected.colScale;
+    p.colOrigin = (std::uint32_t)state.originColumn();
+    p.tokens = selected.tokens;
+    p.radius = (float)params.radius;
+    p.separation = (float)params.separation;
+    p.attraction = (float)params.attraction;
+    p.reach = (float)(attracts ? params.attractionRadius : params.radius);
+
+    std::vector<std::uint32_t> sizeWords;
+    if (pscale) {
+        const int column = state.column(kGeoParticleAttrPscale, 0);
+        if (column >= 0) {
+            p.colPscale = (std::uint32_t)column;
+            p.options |= kPscaleColumn | (state.columns()[(std::size_t)column].storage == eGeoStorageInt32 ? kPscaleInt : 0u);
+        } else {
+            std::vector<double> values;
+            GeoAttribOps::readAll(*pscale, values);
+            const std::size_t stride = (std::size_t)std::max(1, pscale->tupleSize());
+            sizeWords.resize(values.size() / stride);
+            for (std::size_t i = 0; i < sizeWords.size(); ++i) {
+                sizeWords[i] = floatBits((float)values[i * stride]);
+            }
+            p.options |= kPscaleStatic;
+        }
+    }
+
+    const std::uint64_t slots = std::max<std::uint64_t>(powerOfTwoBelow(total), kScanBlock);
+    const std::uint64_t elementBlocksOffset = kCtlWords + slots / kScanBlock;
+    const std::uint64_t controlWords = elementBlocksOffset + (total + kScanBlock - 1) / kScanBlock;
+    const std::uint64_t limit = context.maxScratchBytes();
+    if (controlWords * 4u > limit || std::uint64_t(total) * 4u > limit || slots * 4u > limit || sizeWords.size() * 4u > limit) {
+        setGpuError(error, "the GPU's storage buffers are too small for the particles' interaction grid");
+
+        return eParticleGpuFailed;
+    }
+    p.total = (std::uint32_t)total;
+    p.slotMask = (std::uint32_t)(slots - 1u);
+
+    // staticSizes, then partX to sorted and flags and ranks of total words, slotCounts and
+    // slotStarts of slots words, and control, as popinteract.slang binds them from 4.
+    enum {
+        eStaticSizes = 0,
+        ePartX,
+        ePartY,
+        ePartZ,
+        ePartSize,
+        ePartWeight,
+        eKeyLow,
+        eKeyHigh,
+        eBinned,
+        eSorted,
+        eSlotCounts,
+        eFlags,
+        eSlotStarts,
+        eRanks,
+        eControl,
+        eScratchCount,
+    };
+    std::array<gpu::GpuBuffer*, eScratchCount> scratch {};
+    gpu::GpuStatus st = uploadWords(context, sizeWords, scratch[eStaticSizes]);
+    for (int b = ePartX; st && scratch[(std::size_t)b - 1] && b < eScratchCount; ++b) {
+        const std::uint64_t words = (b == eSlotCounts || b == eSlotStarts) ? slots : (b == eControl ? controlWords : std::uint64_t(total));
+        st = context.scratch(VkDeviceSize(words * 4u), scratch[(std::size_t)b]);
+    }
+    if (!st || !scratch[eScratchCount - 1]) {
+        setGpuError(error, std::string("the GPU has no room for the particles' interaction grid") + (st.message.empty() ? std::string() : ": " + st.message));
+
+        return st.aborted ? eParticleGpuAborted : eParticleGpuFailed;
+    }
+    st = context.fillBuffer(*scratch[eSlotCounts], VkDeviceSize(slots * 4u), 0u);
+    if (st) {
+        st = context.fillBuffer(*scratch[eControl], VkDeviceSize(kCtlWords * 4u), 0u);
+    }
+
+    std::vector<std::size_t> bases(state.chunkCount());
+    for (std::size_t i = 1; i < bases.size(); ++i) {
+        bases[i] = bases[i - 1] + state.chunk(i - 1).bound;
+    }
+    typedef std::array<const gpu::GpuBuffer*, 5 + eScratchCount - 1> Buffers;
+    const auto buffersOf = [&](const ParticleGpuChunk& chunk) {
+        Buffers buffers {};
+        buffers[0] = chunk.data;
+        buffers[1] = chunk.meta;
+        buffers[2] = selected.program;
+        buffers[3] = selected.staticScales;
+        std::copy(scratch.begin(), scratch.end(), buffers.begin() + 4);
+
+        return buffers;
+    };
+    const auto chunkParams = [&](std::size_t i) {
+        const ParticleGpuChunk chunk = state.chunk(i);
+        InteractGpuParams cp = p;
+        cp.bound = chunk.bound;
+        cp.stride = chunk.capacity;
+        cp.base = (std::uint32_t)bases[i];
+
+        return cp;
+    };
+    const auto overChunks = [&](gpu::GpuKernelId kernel) {
+        gpu::GpuStatus status;
+        for (std::size_t i = 0; status && i < state.chunkCount(); ++i) {
+            const Buffers buffers = buffersOf(state.chunk(i));
+            status = dispatchBands(context, kernel, std::span<const gpu::GpuBuffer* const>(buffers), chunkParams(i), state.chunk(i).bound, kBand);
+        }
+        if (status) {
+            context.computeBarrier();
+        }
+
+        return status;
+    };
+    // The kernels over every chunk's participants at once bind the first chunk, which they do not read.
+    InteractGpuParams global = chunkParams(0);
+    global.count = (std::uint32_t)total;
+    const Buffers globalBuffers = buffersOf(state.chunk(0));
+    const std::span<const gpu::GpuBuffer* const> globalSpan(globalBuffers);
+
+    if (st) {
+        st = overChunks(gpu::GpuKernelId::popinteract_classify);
+    }
+    if (st) {
+        st = recordScan(context, gpu::GpuKernelId::popinteract_scan_flags, globalSpan, global, (std::uint32_t)total, (std::uint32_t)elementBlocksOffset, kCtlParticipants);
+    }
+    if (st) {
+        st = overChunks(gpu::GpuKernelId::popinteract_place);
+    }
+    if (st) {
+        st = recordScan(context, gpu::GpuKernelId::popinteract_scan_slots, globalSpan, global, (std::uint32_t)slots, kCtlWords, kCtlBinned);
+    }
+    if (st) {
+        st = dispatchBands(context, gpu::GpuKernelId::popinteract_bin, globalSpan, global, total, kBand);
+    }
+    if (st) {
+        context.computeBarrier();
+        st = dispatchBands(context, gpu::GpuKernelId::popinteract_sort, globalSpan, global, total, kBand);
+    }
+    if (st) {
+        context.computeBarrier();
+        st = context.chargeWork(std::uint64_t(total) * (16u + selected.tokens));
+    }
+    for (std::size_t i = 0; st && i < state.chunkCount(); ++i) {
+        const Buffers buffers = buffersOf(state.chunk(i));
+        InteractGpuParams cp = chunkParams(i);
+        for (std::size_t at = 0; st && at < cp.bound; at += kGatherBand) {
+            cp.first = (std::uint32_t)at;
+            const std::uint32_t threads = (std::uint32_t)std::min<std::size_t>(kGatherBand, cp.bound - at);
+            st = context.dispatch(gpu::GpuKernelId::popinteract_gather, std::span<const gpu::GpuBuffer* const>(buffers), std::as_bytes(std::span(&cp, 1)), { threads, 1u, 1u });
+            if (st) {
+                context.computeBarrier();
+                st = context.chargeWork(std::uint64_t(threads) * kGatherWork);
+            }
+        }
+    }
+    if (!st) {
+        setGpuError(error, std::string("the GPU particle interaction could not be recorded") + (st.message.empty() ? std::string() : ": " + st.message));
+
+        return st.aborted ? eParticleGpuAborted : eParticleGpuFailed;
+    }
+
+    return eParticleGpuDone;
+} // PopInteract::recordGpu
+
+#endif // NATRON_HAVE_GPU
+
+bool
+PopInteract::gpuFormRuns(double time,
+                         ViewSpec view,
+                         std::string* reason) const
+{
+    return commonGpuFormRuns(time, view, reason);
+}
+
+ParticleGpuStatusEnum
+PopInteract::recordGpuForm(ParticleGpuState& state,
+                           gpu::GpuRecordContext& context,
+                           double time,
+                           ViewSpec view,
+                           bool /*byPassCache*/,
+                           std::string* error) const
+{
+    return recordGpu(state, context, readCommonParams(time, view), readParams(time, view), error);
+}
+
 PopInteract::PopInteract(NodePtr node)
     : PopForceNode(node)
 {
@@ -368,20 +778,29 @@ PopInteract::initializeKnobs()
                                    defaults.usePscale);
 }
 
+PopInteractParams
+PopInteract::readParams(double time,
+                        ViewSpec view) const
+{
+    using GeoAttribOps::valueAt;
+
+    PopInteractParams p;
+    p.radius = valueAt<KnobDouble, double>(_radius, p.radius, time, view);
+    p.separation = valueAt<KnobDouble, double>(_separation, p.separation, time, view);
+    p.attraction = valueAt<KnobDouble, double>(_attraction, p.attraction, time, view);
+    p.attractionRadius = valueAt<KnobDouble, double>(_attractionRadius, p.attractionRadius, time, view);
+    p.usePscale = valueAt<KnobBool, bool>(_usePscale, p.usePscale, time, view);
+
+    return p;
+}
+
 StatusEnum
 PopInteract::renderGeometry(const GeoRenderActionArgs& args,
                             GeoDetailConstPtr* outputDetail,
                             std::string* errorMessage)
 {
-    using GeoAttribOps::valueAt;
-
     const PopForceCommonParams common = readCommonParams(args.time, args.view);
-    PopInteractParams p;
-    p.radius = valueAt<KnobDouble, double>(_radius, p.radius, args.time, args.view);
-    p.separation = valueAt<KnobDouble, double>(_separation, p.separation, args.time, args.view);
-    p.attraction = valueAt<KnobDouble, double>(_attraction, p.attraction, args.time, args.view);
-    p.attractionRadius = valueAt<KnobDouble, double>(_attractionRadius, p.attractionRadius, args.time, args.view);
-    p.usePscale = valueAt<KnobBool, bool>(_usePscale, p.usePscale, args.time, args.view);
+    const PopInteractParams p = readParams(args.time, args.view);
 
     // The gather runs on pool threads, where this node's abort state is not visible: they read the
     // render's abort info, and the stop latched by the render thread, which can ask aborted().

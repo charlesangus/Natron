@@ -542,6 +542,36 @@ GeoSolverEnd::postMessage(MessageTypeEnum type,
     refreshLoopMessage(getNode(), type, message, &_posted);
 }
 
+void
+GeoSolverEnd::setSolveNote(MessageTypeEnum type,
+                           const std::string& note)
+{
+    QMutexLocker k(&_messageMutex);
+
+    _noteType = type;
+    _note = note;
+}
+
+void
+GeoSolverEnd::postSolveNote()
+{
+    MessageTypeEnum type = eMessageTypeInfo;
+    std::string note;
+    {
+        QMutexLocker k(&_messageMutex);
+        type = _noteType;
+        note = _note;
+    }
+    postMessage(type, note);
+}
+
+GeoSolverEnd::FrameSolveEnum
+GeoSolverEnd::solveFrameElsewhere(const FrameSolve& /*solve*/,
+                                  GeoDetailConstPtr* /*result*/)
+{
+    return eFrameSolveDeclined;
+}
+
 StatusEnum
 GeoSolverEnd::fail(const std::string& message,
                    std::string* errorMessage)
@@ -666,6 +696,37 @@ GeoSolverEnd::solveFrame(const LoopEndCooks::Scope& running,
                          GeoDetailConstPtr* result,
                          std::string* errorMessage)
 {
+    const auto stopped = [&]() {
+        return running.editedSinceStart() || aborted() || abortIfSuperseded();
+    };
+    {
+        FrameSolve solve;
+        solve.body = body;
+        solve.view = args.view;
+        solve.byPassCache = args.byPassCache;
+        solve.frame = frame;
+        solve.substeps = s.substeps;
+        solve.previous = previous;
+        solve.context = [&](int substep) {
+            return substepContext(base, loopName, s.startFrame, frame, substep, s.substeps, previous);
+        };
+        solve.stopped = stopped;
+        GeoDetailConstPtr solved;
+        switch (solveFrameElsewhere(solve, &solved)) {
+        case eFrameSolveDone:
+            if (solved) {
+                *result = solved;
+
+                return eStatusOK;
+            }
+            break;
+        case eFrameSolveStopped:
+            return eStatusFailed;
+        case eFrameSolveDeclined:
+            break;
+        }
+    }
+
     // Held across each cook: the published result before is only findable while it lives.
     GeoDetailConstPtr current = previous;
 
@@ -694,7 +755,7 @@ GeoSolverEnd::solveFrame(const LoopEndCooks::Scope& running,
         current = finished;
         // A superseded render is aborted here as well as by an edit: the render thread it holds
         // is where the newer request, a kept frame say, is queued.
-        if (running.editedSinceStart() || aborted() || abortIfSuperseded()) {
+        if (stopped()) {
             return eStatusFailed;
         }
     }
@@ -878,7 +939,7 @@ GeoSolverEnd::renderGeometry(const GeoRenderActionArgs& args,
         if (evaluateSource((frame < s.startFrame) ? args.time : (double)s.startFrame, outputDetail) != eStatusOK) {
             return eStatusFailed;
         }
-        postMessage(eMessageTypeInfo, std::string());
+        postSolveNote();
         {
             QMutexLocker locker(&_outputMutex);
             _outputKept = false;
@@ -906,7 +967,7 @@ GeoSolverEnd::renderGeometry(const GeoRenderActionArgs& args,
     // A frame kept is shown without waiting for a walk of the series to another one.
     *outputDetail = _simCache->find(series, frame);
     if (*outputDetail) {
-        postMessage(eMessageTypeInfo, std::string());
+        postSolveNote();
         recordOutput(series, frame, true);
 
         return eStatusOK;
@@ -919,7 +980,7 @@ GeoSolverEnd::renderGeometry(const GeoRenderActionArgs& args,
         }
         *outputDetail = _simCache->find(series, frame);
         if (*outputDetail) {
-            postMessage(eMessageTypeInfo, std::string());
+            postSolveNote();
             recordOutput(series, frame, true);
 
             return eStatusOK;
@@ -928,7 +989,7 @@ GeoSolverEnd::renderGeometry(const GeoRenderActionArgs& args,
 
     *outputDetail = _simCache->find(series, frame);
     if (*outputDetail) {
-        postMessage(eMessageTypeInfo, std::string());
+        postSolveNote();
         recordOutput(series, frame, true);
 
         return eStatusOK;
@@ -977,7 +1038,7 @@ GeoSolverEnd::renderGeometry(const GeoRenderActionArgs& args,
             return endCancelledRender(errorMessage);
         }
     }
-    postMessage(eMessageTypeInfo, std::string());
+    postSolveNote();
     *outputDetail = previous;
 
     return eStatusOK;

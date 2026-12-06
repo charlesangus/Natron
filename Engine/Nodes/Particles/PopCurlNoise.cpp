@@ -26,14 +26,27 @@
 #include "PopCurlNoise.h"
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <span>
 #include <vector>
 
 #include <QtCore/QString>
 
 #include "Engine/AppManager.h"
+#include "Engine/Geo/GeoParticles.h"
+#include "Engine/GeoDetail.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Generator/NoiseCore.h"
 #include "Engine/Nodes/Geometry/GeoAttribNoise.h"
 #include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
+
+#ifdef NATRON_HAVE_GPU
+#include "Engine/Gpu/GpuBuffer.h"
+#include "Engine/Gpu/GpuKernelRegistry.h"
+#include "Engine/Gpu/GpuRecord.h"
+#endif
 
 NATRON_NAMESPACE_ENTER
 
@@ -103,6 +116,218 @@ PopCurlNoise::apply(GeoDetailBuilder& builder,
 
     return ok;
 } // PopCurlNoise::apply
+
+namespace {
+
+void
+setGpuError(std::string* error,
+            const std::string& what)
+{
+    if (error) {
+        *error = what;
+    }
+}
+
+#ifdef NATRON_HAVE_GPU
+
+// popnoise.slang's CurlNoiseParams.
+struct CurlNoiseGpuParams {
+    NoiseCore::NoiseParams noise;
+    std::uint32_t first = 0;
+    std::uint32_t bound = 0;
+    std::uint32_t stride = 0;
+    std::uint32_t options = 0;
+    std::uint32_t colP = 0;
+    std::uint32_t colV = 0;
+    std::uint32_t colForce = 0;
+    std::uint32_t colMass = 0;
+    std::uint32_t colScale = 0;
+    std::uint32_t colOrigin = 0;
+    std::uint32_t tokens = 0;
+    float w = 0.f;
+};
+static_assert(sizeof(CurlNoiseGpuParams) == 104);
+
+constexpr std::uint32_t kHasMass = 1u;
+constexpr std::uint32_t kVelocity = 16u;
+
+// popnoise.slang's kConst* word indices.
+enum {
+    eConstFrequency = 0,
+    eConstOffset = 6,
+    eConstStep = 12,
+    eConstTwoSteps = 14,
+    eConstAmplitude = 16,
+    eConstBlend = 18,
+    eConstWords = 20,
+};
+
+// GeoAttribNoise's finite-difference step of the curl.
+constexpr double kCurlStep = 0.01;
+
+constexpr std::size_t kUpdateBytes = 65536u;
+// The most threads one dispatch of a 64-wide kernel reaches with 65535 workgroups.
+constexpr std::size_t kBand = 65535u * 64u;
+// The charge per particle: eighteen fractal noise samples.
+constexpr std::uint64_t kCurlWork = 64u;
+
+void
+putDouble(std::vector<std::uint32_t>& words,
+          std::size_t at,
+          double value)
+{
+    std::uint64_t bits;
+    std::memcpy(&bits, &value, sizeof(bits));
+    words[at] = (std::uint32_t)bits;
+    words[at + 1] = (std::uint32_t)(bits >> 32);
+}
+
+gpu::GpuStatus
+uploadWords(gpu::GpuRecordContext& context,
+            std::span<const std::uint32_t> words,
+            gpu::GpuBuffer*& out)
+{
+    const std::size_t bytes = std::max<std::size_t>(words.size_bytes(), 16u);
+    gpu::GpuStatus st = context.scratch(VkDeviceSize(bytes), out);
+    if (!st || !out) {
+        return st;
+    }
+    const std::span<const std::byte> all = std::as_bytes(words);
+    for (std::size_t at = 0; st && at < all.size(); at += kUpdateBytes) {
+        st = context.updateBuffer(*out, VkDeviceSize(at), all.subspan(at, std::min(kUpdateBytes, all.size() - at)));
+    }
+
+    return st;
+}
+
+#endif // NATRON_HAVE_GPU
+
+} // anonymous namespace
+
+#ifndef NATRON_HAVE_GPU
+
+ParticleGpuStatusEnum
+PopCurlNoise::recordGpu(ParticleGpuState&,
+                        gpu::GpuRecordContext&,
+                        const PopForceCommonParams&,
+                        const PopCurlNoiseParams&,
+                        std::string* error)
+{
+    setGpuError(error, "built without the GPU backend");
+
+    return eParticleGpuFailed;
+}
+
+#else // NATRON_HAVE_GPU
+
+ParticleGpuStatusEnum
+PopCurlNoise::recordGpu(ParticleGpuState& state,
+                        gpu::GpuRecordContext& context,
+                        const PopForceCommonParams& common,
+                        const PopCurlNoiseParams& params,
+                        std::string* error)
+{
+    if (!common.enable) {
+        return eParticleGpuDone;
+    }
+    const int colP = state.column(GeoDetail::kPositionName);
+    const int colV = state.column(kGeoParticleAttrVelocity);
+    const int colForce = state.column(kGeoParticleAttrForce);
+    const int colMass = state.column(kGeoParticleAttrMass);
+    if (colP < 0 || colV < 0 || colForce < 0 || state.originColumn() < 0) {
+        setGpuError(error, "the particles on the GPU lack P, v or force");
+
+        return eParticleGpuFailed;
+    }
+
+    PopGpuSelection selection;
+    selection.group = common.group;
+    PopGpuSelectionBuffers selected;
+    const ParticleGpuStatusEnum selectedStatus = PopGpu::recordSelection(state, context, selection, common.scaleAttribute, &selected, error);
+    if (selectedStatus != eParticleGpuDone) {
+        return selectedStatus;
+    }
+
+    std::vector<std::uint32_t> constants(eConstWords, 0u);
+    for (std::size_t c = 0; c < 3; ++c) {
+        putDouble(constants, eConstFrequency + 2 * c, params.frequency[c]);
+        putDouble(constants, eConstOffset + 2 * c, params.offset[c]);
+    }
+    putDouble(constants, eConstStep, kCurlStep);
+    putDouble(constants, eConstTwoSteps, 2. * kCurlStep);
+    putDouble(constants, eConstAmplitude, params.amplitude);
+    putDouble(constants, eConstBlend, params.blend);
+
+    CurlNoiseGpuParams p;
+    p.noise = NoiseCore::defaultNoiseParams();
+    p.noise.type = NoiseCore::kNoiseTypePerlin;
+    p.noise.fractal = NoiseCore::kNoiseFractalFBm;
+    p.noise.octaves = std::clamp(params.octaves, 1, NoiseCore::kNoiseMaxOctaves);
+    p.noise.lacunarity = (float)params.lacunarity;
+    p.noise.gain = (float)params.roughness;
+    p.noise.seed = (std::uint32_t)params.seed;
+    p.options = (colMass >= 0 ? kHasMass : 0u) | selected.scaleOptions | (params.mode == ePopCurlNoiseModeVelocity ? kVelocity : 0u);
+    p.colP = (std::uint32_t)colP;
+    p.colV = (std::uint32_t)colV;
+    p.colForce = (std::uint32_t)colForce;
+    p.colMass = (std::uint32_t)std::max(colMass, 0);
+    p.colScale = selected.colScale;
+    p.colOrigin = (std::uint32_t)state.originColumn();
+    p.tokens = selected.tokens;
+    p.w = (float)(params.time * params.animationSpeed);
+
+    gpu::GpuBuffer* constantBuffer = nullptr;
+    gpu::GpuStatus st = uploadWords(context, constants, constantBuffer);
+    if (st && !constantBuffer) {
+        setGpuError(error, "the GPU has no room for the curl noise's parameters");
+
+        return eParticleGpuFailed;
+    }
+    for (std::size_t i = 0; st && i < state.chunkCount(); ++i) {
+        const ParticleGpuChunk chunk = state.chunk(i);
+        const gpu::GpuBuffer* const buffers[] = { chunk.data, chunk.meta, selected.program, selected.staticDoubles, constantBuffer };
+        CurlNoiseGpuParams cp = p;
+        cp.bound = chunk.bound;
+        cp.stride = chunk.capacity;
+        for (std::size_t first = 0; st && first < chunk.bound; first += kBand) {
+            cp.first = (std::uint32_t)first;
+            const std::uint32_t threads = (std::uint32_t)std::min<std::size_t>(kBand, chunk.bound - first);
+            st = context.dispatch(gpu::GpuKernelId::popnoise_curl, std::span<const gpu::GpuBuffer* const>(buffers), std::as_bytes(std::span(&cp, 1)), { threads, 1u, 1u });
+        }
+    }
+    if (st) {
+        context.computeBarrier();
+        st = context.chargeWork(std::uint64_t(state.liveBound()) * (kCurlWork * (std::uint64_t)p.noise.octaves + selected.tokens));
+    }
+    if (!st) {
+        setGpuError(error, std::string("the GPU curl noise could not be recorded") + (st.message.empty() ? std::string() : ": " + st.message));
+
+        return st.aborted ? eParticleGpuAborted : eParticleGpuFailed;
+    }
+
+    return eParticleGpuDone;
+} // PopCurlNoise::recordGpu
+
+#endif // NATRON_HAVE_GPU
+
+bool
+PopCurlNoise::gpuFormRuns(double time,
+                          ViewSpec view,
+                          std::string* reason) const
+{
+    return commonGpuFormRuns(time, view, reason);
+}
+
+ParticleGpuStatusEnum
+PopCurlNoise::recordGpuForm(ParticleGpuState& state,
+                            gpu::GpuRecordContext& context,
+                            double time,
+                            ViewSpec view,
+                            bool /*byPassCache*/,
+                            std::string* error) const
+{
+    return recordGpu(state, context, readCommonParams(time, view), readParams(time, view), error);
+}
 
 PopCurlNoise::PopCurlNoise(NodePtr node)
     : PopForceNode(node)
@@ -218,32 +443,41 @@ PopCurlNoise::knobChanged(KnobI* k,
     return false;
 }
 
+PopCurlNoiseParams
+PopCurlNoise::readParams(double time,
+                         ViewSpec view) const
+{
+    using GeoAttribOps::valueAt;
+
+    PopCurlNoiseParams p;
+    const int mode = valueAt<KnobChoice, int>(_mode, (int)p.mode, time, view);
+    p.mode = mode == (int)ePopCurlNoiseModeVelocity ? ePopCurlNoiseModeVelocity : ePopCurlNoiseModeForce;
+    p.amplitude = valueAt<KnobDouble, double>(_amplitude, p.amplitude, time, view);
+    p.blend = valueAt<KnobDouble, double>(_blend, p.blend, time, view);
+    for (int d = 0; d < 3; ++d) {
+        const std::size_t k = (std::size_t)d;
+        p.frequency[k] = valueAt<KnobDouble, double>(_frequency, p.frequency[k], time, view, d);
+        p.offset[k] = valueAt<KnobDouble, double>(_offset, p.offset[k], time, view, d);
+    }
+    p.animationSpeed = valueAt<KnobDouble, double>(_animationSpeed, p.animationSpeed, time, view);
+    p.octaves = valueAt<KnobInt, int>(_octaves, p.octaves, time, view);
+    p.lacunarity = valueAt<KnobDouble, double>(_lacunarity, p.lacunarity, time, view);
+    p.roughness = valueAt<KnobDouble, double>(_roughness, p.roughness, time, view);
+    p.seed = valueAt<KnobInt, int>(_seed, p.seed, time, view);
+    // Inside a solver body the time is the substep's own, fractional time.
+    const double fps = framesPerSecond();
+    p.time = fps > 0. ? time / fps : time;
+
+    return p;
+}
+
 StatusEnum
 PopCurlNoise::renderGeometry(const GeoRenderActionArgs& args,
                              GeoDetailConstPtr* outputDetail,
                              std::string* errorMessage)
 {
-    using GeoAttribOps::valueAt;
-
     const PopForceCommonParams common = readCommonParams(args.time, args.view);
-    PopCurlNoiseParams p;
-    const int mode = valueAt<KnobChoice, int>(_mode, (int)p.mode, args.time, args.view);
-    p.mode = mode == (int)ePopCurlNoiseModeVelocity ? ePopCurlNoiseModeVelocity : ePopCurlNoiseModeForce;
-    p.amplitude = valueAt<KnobDouble, double>(_amplitude, p.amplitude, args.time, args.view);
-    p.blend = valueAt<KnobDouble, double>(_blend, p.blend, args.time, args.view);
-    for (int d = 0; d < 3; ++d) {
-        const std::size_t k = (std::size_t)d;
-        p.frequency[k] = valueAt<KnobDouble, double>(_frequency, p.frequency[k], args.time, args.view, d);
-        p.offset[k] = valueAt<KnobDouble, double>(_offset, p.offset[k], args.time, args.view, d);
-    }
-    p.animationSpeed = valueAt<KnobDouble, double>(_animationSpeed, p.animationSpeed, args.time, args.view);
-    p.octaves = valueAt<KnobInt, int>(_octaves, p.octaves, args.time, args.view);
-    p.lacunarity = valueAt<KnobDouble, double>(_lacunarity, p.lacunarity, args.time, args.view);
-    p.roughness = valueAt<KnobDouble, double>(_roughness, p.roughness, args.time, args.view);
-    p.seed = valueAt<KnobInt, int>(_seed, p.seed, args.time, args.view);
-    // Inside a solver body args.time is the substep's own, fractional time.
-    const double fps = framesPerSecond();
-    p.time = fps > 0. ? args.time / fps : args.time;
+    const PopCurlNoiseParams p = readParams(args.time, args.view);
 
     return renderForce(args, [&](GeoDetailBuilder& builder, PopForceResult* result, std::string* error) { return apply(builder, common, p, result, error); }, outputDetail, errorMessage);
 }

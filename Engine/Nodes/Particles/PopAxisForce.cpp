@@ -109,6 +109,59 @@ PopAxisForce::apply(GeoDetailBuilder& builder,
         } }, result, error);
 } // PopAxisForce::apply
 
+ParticleGpuStatusEnum
+PopAxisForce::recordGpu(ParticleGpuState& state,
+                        gpu::GpuRecordContext& context,
+                        const PopForceCommonParams& common,
+                        const PopAxisForceParams& params,
+                        std::string* error)
+{
+    if (!common.enable) {
+        return eParticleGpuDone;
+    }
+    const double length = std::sqrt(params.axis[0] * params.axis[0] + params.axis[1] * params.axis[1] + params.axis[2] * params.axis[2]);
+    if (!(length > 0.) || !std::isfinite(length)) {
+        if (error) {
+            *error = "the axis must have a length";
+        }
+
+        return eParticleGpuFailed;
+    }
+    PopGpuDispatch dispatch;
+    dispatch.kernel = ePopGpuKernelAxis;
+    for (std::size_t c = 0; c < 3; ++c) {
+        dispatch.values[c] = (float)params.center[c];
+        dispatch.values[4 + c] = (float)(params.axis[c] / length);
+    }
+    dispatch.values[3] = (float)params.radius;
+    dispatch.values[7] = (float)params.falloff;
+    dispatch.values[8] = (float)params.orbitSpeed;
+    dispatch.values[9] = (float)params.suctionSpeed;
+    dispatch.values[10] = (float)params.liftSpeed;
+    dispatch.values[11] = (float)params.airResistance;
+
+    return PopForceCommon::recordGpu(state, context, common, dispatch, error);
+}
+
+bool
+PopAxisForce::gpuFormRuns(double time,
+                          ViewSpec view,
+                          std::string* reason) const
+{
+    return commonGpuFormRuns(time, view, reason);
+}
+
+ParticleGpuStatusEnum
+PopAxisForce::recordGpuForm(ParticleGpuState& state,
+                            gpu::GpuRecordContext& context,
+                            double time,
+                            ViewSpec view,
+                            bool /*byPassCache*/,
+                            std::string* error) const
+{
+    return recordGpu(state, context, readCommonParams(time, view), readParams(time, view), error);
+}
+
 PopAxisForce::PopAxisForce(NodePtr node)
     : PopForceNode(node)
 {
@@ -171,26 +224,35 @@ PopAxisForce::initializeKnobs()
                                          1, defaults.airResistance, 0., 10.);
 }
 
+PopAxisForceParams
+PopAxisForce::readParams(double time,
+                         ViewSpec view) const
+{
+    using GeoAttribOps::valueAt;
+
+    PopAxisForceParams p;
+    for (int d = 0; d < 3; ++d) {
+        const std::size_t k = (std::size_t)d;
+        p.center[k] = valueAt<KnobDouble, double>(_center, p.center[k], time, view, d);
+        p.axis[k] = valueAt<KnobDouble, double>(_axis, p.axis[k], time, view, d);
+    }
+    p.radius = valueAt<KnobDouble, double>(_radius, p.radius, time, view);
+    p.falloff = valueAt<KnobDouble, double>(_falloff, p.falloff, time, view);
+    p.orbitSpeed = valueAt<KnobDouble, double>(_orbitSpeed, p.orbitSpeed, time, view);
+    p.suctionSpeed = valueAt<KnobDouble, double>(_suctionSpeed, p.suctionSpeed, time, view);
+    p.liftSpeed = valueAt<KnobDouble, double>(_liftSpeed, p.liftSpeed, time, view);
+    p.airResistance = valueAt<KnobDouble, double>(_airResistance, p.airResistance, time, view);
+
+    return p;
+}
+
 StatusEnum
 PopAxisForce::renderGeometry(const GeoRenderActionArgs& args,
                              GeoDetailConstPtr* outputDetail,
                              std::string* errorMessage)
 {
-    using GeoAttribOps::valueAt;
-
     const PopForceCommonParams common = readCommonParams(args.time, args.view);
-    PopAxisForceParams p;
-    for (int d = 0; d < 3; ++d) {
-        const std::size_t k = (std::size_t)d;
-        p.center[k] = valueAt<KnobDouble, double>(_center, p.center[k], args.time, args.view, d);
-        p.axis[k] = valueAt<KnobDouble, double>(_axis, p.axis[k], args.time, args.view, d);
-    }
-    p.radius = valueAt<KnobDouble, double>(_radius, p.radius, args.time, args.view);
-    p.falloff = valueAt<KnobDouble, double>(_falloff, p.falloff, args.time, args.view);
-    p.orbitSpeed = valueAt<KnobDouble, double>(_orbitSpeed, p.orbitSpeed, args.time, args.view);
-    p.suctionSpeed = valueAt<KnobDouble, double>(_suctionSpeed, p.suctionSpeed, args.time, args.view);
-    p.liftSpeed = valueAt<KnobDouble, double>(_liftSpeed, p.liftSpeed, args.time, args.view);
-    p.airResistance = valueAt<KnobDouble, double>(_airResistance, p.airResistance, args.time, args.view);
+    const PopAxisForceParams p = readParams(args.time, args.view);
 
     return renderForce(args, [&](GeoDetailBuilder& builder, PopForceResult* result, std::string* error) { return apply(builder, common, p, result, error); }, outputDetail, errorMessage);
 }

@@ -46,6 +46,42 @@ PopForce::apply(GeoDetailBuilder& builder,
         } }, result, error);
 }
 
+ParticleGpuStatusEnum
+PopForce::recordGpu(ParticleGpuState& state,
+                    gpu::GpuRecordContext& context,
+                    const PopForceCommonParams& common,
+                    const PopForceParams& params,
+                    std::string* error)
+{
+    PopGpuDispatch dispatch;
+    dispatch.kernel = ePopGpuKernelForce;
+    for (std::size_t c = 0; c < 3; ++c) {
+        dispatch.values[c] = (float)params.gravity[c];
+        dispatch.values[4 + c] = (float)params.force[c];
+    }
+
+    return PopForceCommon::recordGpu(state, context, common, dispatch, error);
+}
+
+bool
+PopForce::gpuFormRuns(double time,
+                      ViewSpec view,
+                      std::string* reason) const
+{
+    return commonGpuFormRuns(time, view, reason);
+}
+
+ParticleGpuStatusEnum
+PopForce::recordGpuForm(ParticleGpuState& state,
+                        gpu::GpuRecordContext& context,
+                        double time,
+                        ViewSpec view,
+                        bool /*byPassCache*/,
+                        std::string* error) const
+{
+    return recordGpu(state, context, readCommonParams(time, view), readParams(time, view), error);
+}
+
 PopForce::PopForce(NodePtr node)
     : PopForceNode(node)
 {
@@ -85,18 +121,27 @@ PopForce::initializeKnobs()
                                                3, 0., -20., 20.);
 }
 
+PopForceParams
+PopForce::readParams(double time,
+                     ViewSpec view) const
+{
+    PopForceParams p;
+    for (int d = 0; d < 3; ++d) {
+        const std::size_t k = (std::size_t)d;
+        p.gravity[k] = GeoAttribOps::valueAt<KnobDouble, double>(_gravity, p.gravity[k], time, view, d);
+        p.force[k] = GeoAttribOps::valueAt<KnobDouble, double>(_force, p.force[k], time, view, d);
+    }
+
+    return p;
+}
+
 StatusEnum
 PopForce::renderGeometry(const GeoRenderActionArgs& args,
                          GeoDetailConstPtr* outputDetail,
                          std::string* errorMessage)
 {
     const PopForceCommonParams common = readCommonParams(args.time, args.view);
-    PopForceParams p;
-    for (int d = 0; d < 3; ++d) {
-        const std::size_t k = (std::size_t)d;
-        p.gravity[k] = GeoAttribOps::valueAt<KnobDouble, double>(_gravity, p.gravity[k], args.time, args.view, d);
-        p.force[k] = GeoAttribOps::valueAt<KnobDouble, double>(_force, p.force[k], args.time, args.view, d);
-    }
+    const PopForceParams p = readParams(args.time, args.view);
 
     return renderForce(args, [&](GeoDetailBuilder& builder, PopForceResult* result, std::string* error) { return apply(builder, common, p, result, error); }, outputDetail, errorMessage);
 }

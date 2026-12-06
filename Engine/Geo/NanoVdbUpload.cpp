@@ -1,0 +1,266 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "NanoVdbUpload.h"
+
+#include <algorithm>
+#include <cstring>
+#include <exception>
+#include <utility>
+
+#include "Engine/Geo/GeoOpenVDB.h"
+
+#define NANOVDB_USE_OPENVDB
+#pragma push_macro("foreach")
+#pragma push_macro("emit")
+#undef foreach
+#undef emit
+#include <nanovdb/tools/CreateNanoGrid.h>
+#pragma pop_macro("emit")
+#pragma pop_macro("foreach")
+
+#ifdef NATRON_HAVE_GPU
+#include "Engine/Gpu/GpuBuffer.h"
+#include "Engine/Gpu/GpuBufferPool.h"
+#include "Engine/Gpu/GpuRecord.h"
+#include "Engine/Gpu/GpuRuntime.h"
+#endif
+
+NATRON_NAMESPACE_ENTER
+
+namespace {
+
+// NanoVDB's own alignment of a grid in memory, which PNanoVDB's node offsets assume.
+constexpr std::uint64_t kGridAlignment = 32;
+
+void
+setError(std::string* error,
+         const std::string& message)
+{
+    if (error) {
+        *error = message;
+    }
+}
+
+template <typename HandleT>
+std::shared_ptr<const NanoVdbGrid>
+copyOf(NanoVdbGridTypeEnum type,
+       const HandleT& handle,
+       std::string* error)
+{
+    const std::uint64_t bytes = handle.bufferSize();
+    if (!handle.data() || (bytes == 0)) {
+        setError(error, "the VDB could not be converted to NanoVDB");
+
+        return std::shared_ptr<const NanoVdbGrid>();
+    }
+    std::vector<std::uint32_t> words((std::size_t)((bytes + sizeof(std::uint32_t) - 1) / sizeof(std::uint32_t)), 0u);
+    std::memcpy(words.data(), handle.data(), (std::size_t)bytes);
+
+    return std::make_shared<const NanoVdbGrid>(type, std::move(words));
+}
+
+#ifdef NATRON_HAVE_GPU
+std::string
+describe(const std::string& what,
+         const gpu::GpuStatus& status)
+{
+    return what + (status.message.empty() ? std::string() : ": " + status.message);
+}
+#endif
+
+} // anonymous namespace
+
+NanoVdbGrid::NanoVdbGrid(NanoVdbGridTypeEnum type,
+                         std::vector<std::uint32_t> words)
+    : _type(type)
+    , _words(std::move(words))
+{
+}
+
+std::shared_ptr<const NanoVdbGrid>
+nanoVdbConvert(const GeoVDBGridBaseConstPtr& grid,
+               std::string* error)
+{
+    if (!grid) {
+        setError(error, "there is no VDB to convert to NanoVDB");
+
+        return std::shared_ptr<const NanoVdbGrid>();
+    }
+    if (!grid->transform().isLinear()) {
+        setError(error, "the VDB " + grid->getName() + " has a transform that is not linear, which NanoVDB cannot hold");
+
+        return std::shared_ptr<const NanoVdbGrid>();
+    }
+    try {
+        if (const openvdb::FloatGrid::ConstPtr floats = openvdb::GridBase::constGrid<openvdb::FloatGrid>(grid)) {
+            return copyOf(eNanoVdbGridFloat, nanovdb::tools::createNanoGrid(*floats, nanovdb::tools::StatsMode::BBox, nanovdb::CheckMode::Disable), error);
+        }
+        if (const openvdb::Vec3SGrid::ConstPtr vectors = openvdb::GridBase::constGrid<openvdb::Vec3SGrid>(grid)) {
+            return copyOf(eNanoVdbGridVec3f, nanovdb::tools::createNanoGrid(*vectors, nanovdb::tools::StatsMode::BBox, nanovdb::CheckMode::Disable), error);
+        }
+    } catch (const std::exception& e) {
+        setError(error, "the VDB " + grid->getName() + " could not be converted to NanoVDB: " + e.what());
+
+        return std::shared_ptr<const NanoVdbGrid>();
+    }
+    setError(error, "the VDB " + grid->getName() + " holds neither floats nor float vectors");
+
+    return std::shared_ptr<const NanoVdbGrid>();
+}
+
+struct NanoVdbDeviceGrids::Impl {
+    std::vector<std::shared_ptr<const NanoVdbGrid>> grids;
+    std::vector<std::uint32_t> offsets;
+#ifdef NATRON_HAVE_GPU
+    gpu::GpuBufferHandle buffer;
+#endif
+};
+
+NanoVdbDeviceGrids::NanoVdbDeviceGrids()
+    : _imp(new Impl)
+{
+}
+
+NanoVdbDeviceGrids::~NanoVdbDeviceGrids() = default;
+
+bool
+NanoVdbDeviceGrids::holds(std::span<const std::shared_ptr<const NanoVdbGrid>> grids) const
+{
+    return std::equal(grids.begin(), grids.end(), _imp->grids.begin(), _imp->grids.end());
+}
+
+std::uint32_t
+NanoVdbDeviceGrids::offset(std::size_t index) const
+{
+    return (index < _imp->offsets.size()) ? _imp->offsets[index] : kNoGrid;
+}
+
+#ifndef NATRON_HAVE_GPU
+
+std::unique_ptr<NanoVdbDeviceGrids>
+NanoVdbDeviceGrids::upload(gpu::GpuRuntime&,
+                           std::span<const std::shared_ptr<const NanoVdbGrid>>,
+                           std::string* error)
+{
+    setError(error, "built without the GPU backend");
+
+    return std::unique_ptr<NanoVdbDeviceGrids>();
+}
+
+gpu::GpuBuffer*
+NanoVdbDeviceGrids::buffer() const
+{
+    return nullptr;
+}
+
+#else // NATRON_HAVE_GPU
+
+std::unique_ptr<NanoVdbDeviceGrids>
+NanoVdbDeviceGrids::upload(gpu::GpuRuntime& runtime,
+                           std::span<const std::shared_ptr<const NanoVdbGrid>> grids,
+                           std::string* error)
+{
+    std::vector<std::uint64_t> offsets;
+    std::uint64_t bytes = 0;
+    for (const std::shared_ptr<const NanoVdbGrid>& grid : grids) {
+        if (!grid) {
+            offsets.push_back(kNoGrid);
+            continue;
+        }
+        bytes = (bytes + kGridAlignment - 1) / kGridAlignment * kGridAlignment;
+        offsets.push_back(bytes);
+        bytes += grid->byteSize();
+    }
+
+    std::uint64_t maxBytes = 0;
+    {
+        std::unique_ptr<gpu::GpuRecordContext> probe;
+        const gpu::GpuStatus st = runtime.newRecordContext(probe);
+        if (!st || !probe) {
+            setError(error, describe("the GPU could not record", st));
+
+            return std::unique_ptr<NanoVdbDeviceGrids>();
+        }
+        maxBytes = probe->maxScratchBytes();
+    }
+    // PNanoVDB addresses bytes with 32 bits, and kNoGrid must name no grid.
+    maxBytes = std::min<std::uint64_t>(maxBytes, kNoGrid);
+    if (bytes > maxBytes) {
+        setError(error, "the collision grids take " + std::to_string(bytes) + " bytes, more than a GPU storage buffer holds (" + std::to_string(maxBytes) + ")");
+
+        return std::unique_ptr<NanoVdbDeviceGrids>();
+    }
+
+    std::unique_ptr<NanoVdbDeviceGrids> out(new NanoVdbDeviceGrids);
+    Impl& imp = *out->_imp;
+    imp.grids.assign(grids.begin(), grids.end());
+    for (std::uint64_t o : offsets) {
+        imp.offsets.push_back((std::uint32_t)o);
+    }
+    gpu::GpuStatus st = runtime.acquire(VkDeviceSize(std::max<std::uint64_t>(bytes, kGridAlignment)), imp.buffer);
+    if (!st || !imp.buffer) {
+        setError(error, describe("the GPU has no room for the collision grids", st));
+
+        return std::unique_ptr<NanoVdbDeviceGrids>();
+    }
+    std::vector<gpu::TimelineValue> done;
+    for (std::size_t i = 0; st && i < imp.grids.size(); ++i) {
+        const std::shared_ptr<const NanoVdbGrid>& grid = imp.grids[i];
+        if (!grid) {
+            continue;
+        }
+        gpu::TimelineValue v;
+        // The transfer only reads the range; the grid stays held until the waits below return.
+        void* src = const_cast<std::uint32_t*>(grid->words().data());
+        st = runtime.upload(gpu::HostRange { src, VkDeviceSize(grid->byteSize()) }, imp.buffer.buffer(), VkDeviceSize(imp.offsets[i]), v);
+        if (st) {
+            done.push_back(v);
+        }
+    }
+    for (const gpu::TimelineValue& v : done) {
+        const gpu::GpuStatus w = runtime.wait(v);
+        if (st && !w) {
+            st = w;
+        }
+    }
+    if (!st) {
+        setError(error, describe("the GPU upload of the collision grids failed", st));
+
+        return std::unique_ptr<NanoVdbDeviceGrids>();
+    }
+
+    return out;
+}
+
+gpu::GpuBuffer*
+NanoVdbDeviceGrids::buffer() const
+{
+    return _imp->buffer ? &_imp->buffer.buffer() : nullptr;
+}
+
+#endif // NATRON_HAVE_GPU
+
+NATRON_NAMESPACE_EXIT

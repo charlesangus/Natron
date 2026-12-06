@@ -72,6 +72,40 @@ PopSpeedLimit::apply(GeoDetailBuilder& builder,
         } }, result, error);
 }
 
+ParticleGpuStatusEnum
+PopSpeedLimit::recordGpu(ParticleGpuState& state,
+                         gpu::GpuRecordContext& context,
+                         const PopForceCommonParams& common,
+                         const PopSpeedLimitParams& params,
+                         std::string* error)
+{
+    PopGpuDispatch dispatch;
+    dispatch.kernel = ePopGpuKernelSpeedLimit;
+    dispatch.values[0] = (float)params.minimumSpeed;
+    dispatch.values[1] = (float)params.maximumSpeed;
+
+    return PopForceCommon::recordGpu(state, context, common, dispatch, error);
+}
+
+bool
+PopSpeedLimit::gpuFormRuns(double time,
+                           ViewSpec view,
+                           std::string* reason) const
+{
+    return commonGpuFormRuns(time, view, reason);
+}
+
+ParticleGpuStatusEnum
+PopSpeedLimit::recordGpuForm(ParticleGpuState& state,
+                             gpu::GpuRecordContext& context,
+                             double time,
+                             ViewSpec view,
+                             bool /*byPassCache*/,
+                             std::string* error) const
+{
+    return recordGpu(state, context, readCommonParams(time, view), readParams(time, view), error);
+}
+
 PopSpeedLimit::PopSpeedLimit(NodePtr node)
     : PopForceNode(node)
 {
@@ -111,15 +145,24 @@ PopSpeedLimit::initializeKnobs()
                                                       1, defaults.maximumSpeed, 0., 100.);
 }
 
+PopSpeedLimitParams
+PopSpeedLimit::readParams(double time,
+                          ViewSpec view) const
+{
+    PopSpeedLimitParams p;
+    p.minimumSpeed = GeoAttribOps::valueAt<KnobDouble, double>(_minimumSpeed, p.minimumSpeed, time, view);
+    p.maximumSpeed = GeoAttribOps::valueAt<KnobDouble, double>(_maximumSpeed, p.maximumSpeed, time, view);
+
+    return p;
+}
+
 StatusEnum
 PopSpeedLimit::renderGeometry(const GeoRenderActionArgs& args,
                               GeoDetailConstPtr* outputDetail,
                               std::string* errorMessage)
 {
     const PopForceCommonParams common = readCommonParams(args.time, args.view);
-    PopSpeedLimitParams p;
-    p.minimumSpeed = GeoAttribOps::valueAt<KnobDouble, double>(_minimumSpeed, p.minimumSpeed, args.time, args.view);
-    p.maximumSpeed = GeoAttribOps::valueAt<KnobDouble, double>(_maximumSpeed, p.maximumSpeed, args.time, args.view);
+    const PopSpeedLimitParams p = readParams(args.time, args.view);
 
     return renderForce(args, [&](GeoDetailBuilder& builder, PopForceResult* result, std::string* error) { return apply(builder, common, p, result, error); }, outputDetail, errorMessage);
 }

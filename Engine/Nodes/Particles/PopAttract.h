@@ -76,7 +76,8 @@ struct PopAttractParams {
  * id or as the nearest.
  **/
 class PopAttract
-    : public PopForceNode {
+    : public PopForceNode,
+      public PopGpuForm {
 public:
     static constexpr InputSpec kInputs[] = {
         InputSpec { .label = "Particles", .kind = eDataKindGeometry, .optional = false },
@@ -119,6 +120,17 @@ public:
                       PopForceResult* result,
                       std::string* error);
 
+    /**
+     * @brief apply() on the particles resident on the device, as PopGpuForm::recordGpuForm()
+     * records it, with the same @p targets, except that no info is shown without target points.
+     **/
+    static ParticleGpuStatusEnum recordGpu(ParticleGpuState& state,
+                                           gpu::GpuRecordContext& context,
+                                           const PopForceCommonParams& common,
+                                           const PopAttractParams& params,
+                                           const GeoDetail* targets,
+                                           std::string* error);
+
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
@@ -133,6 +145,21 @@ private:
     virtual StatusEnum renderGeometry(const GeoRenderActionArgs& args,
                                       GeoDetailConstPtr* outputDetail,
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual bool gpuFormRuns(double time,
+                             ViewSpec view,
+                             std::string* reason) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual bool gpuReadsSideInputs(double time,
+                                    ViewSpec view) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual ParticleGpuStatusEnum recordGpuForm(ParticleGpuState& state,
+                                                gpu::GpuRecordContext& context,
+                                                double time,
+                                                ViewSpec view,
+                                                bool byPassCache,
+                                                std::string* error) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    PopAttractParams readParams(double time,
+                                ViewSpec view) const WARN_UNUSED_RETURN;
 
     void updateVisibility();
 

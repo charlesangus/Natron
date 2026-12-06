@@ -81,7 +81,8 @@ struct PopCurlNoiseParams {
  * noise(P, time) by scale * blend, clamped to [0, 1].
  **/
 class PopCurlNoise
-    : public PopForceNode {
+    : public PopForceNode,
+      public PopGpuForm {
 public:
     static constexpr InputSpec kInputs[] = {
         InputSpec { .label = "Particles", .kind = eDataKindGeometry, .optional = false },
@@ -119,7 +120,27 @@ public:
                       PopForceResult* result,
                       std::string* error);
 
+    /** @brief apply() on the particles resident on the device, as PopGpuForm::recordGpuForm() records it. */
+    static ParticleGpuStatusEnum recordGpu(ParticleGpuState& state,
+                                           gpu::GpuRecordContext& context,
+                                           const PopForceCommonParams& common,
+                                           const PopCurlNoiseParams& params,
+                                           std::string* error);
+
+    virtual bool gpuFormRuns(double time,
+                             ViewSpec view,
+                             std::string* reason) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual ParticleGpuStatusEnum recordGpuForm(ParticleGpuState& state,
+                                                gpu::GpuRecordContext& context,
+                                                double time,
+                                                ViewSpec view,
+                                                bool byPassCache,
+                                                std::string* error) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
 private:
+    PopCurlNoiseParams readParams(double time,
+                                  ViewSpec view) const WARN_UNUSED_RETURN;
+
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
     virtual void onKnobsLoaded() OVERRIDE FINAL;

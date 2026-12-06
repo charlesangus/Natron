@@ -35,6 +35,7 @@
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Particles/PopGpuForm.h"
 
 #define PLUGINID_NATRON_POPKILL "PopKill"
 
@@ -86,7 +87,8 @@ struct PopKillParams {
  * after the substep. Points already marked stay marked.
  **/
 class PopKill
-    : public NativeEffectBase {
+    : public NativeEffectBase,
+      public PopGpuForm {
 public:
     static constexpr InputSpec kInputs[] = {
         InputSpec { .label = "Source", .kind = eDataKindGeometry, .optional = false },
@@ -125,7 +127,32 @@ public:
                      GeoIndex* killed,
                      std::string* error);
 
+    /**
+     * @brief kill() on the particles resident on the device, which must carry an int dead
+     * column, as gpuResidentAttributes() asks for.
+     **/
+    static ParticleGpuStatusEnum recordGpu(ParticleGpuState& state,
+                                           gpu::GpuRecordContext& context,
+                                           const PopKillParams& params,
+                                           std::string* error);
+
+    virtual void gpuResidentAttributes(double time,
+                                       ViewSpec view,
+                                       std::vector<GeoAttributeDesc>* attributes) const OVERRIDE FINAL;
+    virtual bool gpuFormRuns(double time,
+                             ViewSpec view,
+                             std::string* reason) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual ParticleGpuStatusEnum recordGpuForm(ParticleGpuState& state,
+                                                gpu::GpuRecordContext& context,
+                                                double time,
+                                                ViewSpec view,
+                                                bool byPassCache,
+                                                std::string* error) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
 private:
+    PopKillParams readParams(double time,
+                             ViewSpec view) const WARN_UNUSED_RETURN;
+
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
     virtual void onKnobsLoaded() OVERRIDE FINAL;

@@ -397,33 +397,130 @@ PopKill::knobChanged(KnobI* k,
     return false;
 }
 
+PopKillParams
+PopKill::readParams(double time,
+                    ViewSpec view) const
+{
+    PopKillParams p;
+    const int mode = valueAt<int>(_mode, (int)p.mode, time, view);
+    if (mode >= ePopKillModeGroup && mode <= ePopKillModeAttribute) {
+        p.mode = (PopKillModeEnum)mode;
+    }
+    p.group = valueAt<std::string>(_group, p.group, time, view);
+    const int shape = valueAt<int>(_shape, (int)p.shape, time, view);
+    if (shape >= ePopKillShapeBox && shape <= ePopKillShapeSphere) {
+        p.shape = (PopKillShapeEnum)shape;
+    }
+    for (int d = 0; d < 3; ++d) {
+        p.center[d] = valueAt<double>(_center, p.center[d], time, view, d);
+        p.size[d] = valueAt<double>(_size, p.size[d], time, view, d);
+    }
+    p.radius = valueAt<double>(_radius, p.radius, time, view);
+    p.attribute = valueAt<std::string>(_attribute, p.attribute, time, view);
+    const int op = valueAt<int>(_operator, 3, time, view);
+    if (op >= 0 && op < kOperatorCount) {
+        p.op = kOperators[op];
+    }
+    p.value = valueAt<double>(_value, p.value, time, view);
+    p.invert = valueAt<bool>(_invert, p.invert, time, view);
+
+    return p;
+}
+
+ParticleGpuStatusEnum
+PopKill::recordGpu(ParticleGpuState& state,
+                   gpu::GpuRecordContext& context,
+                   const PopKillParams& params,
+                   std::string* error)
+{
+    if ((params.mode == ePopKillModeGroup) && (params.group.find_first_not_of(" \t") == std::string::npos)) {
+        return eParticleGpuDone;
+    }
+    PopGpuDispatch dispatch;
+    dispatch.kernel = ePopGpuKernelKill;
+    dispatch.flags[1] = params.invert ? 1u : 0u;
+    switch (params.mode) {
+    case ePopKillModeGroup:
+        dispatch.flags[0] = 0u;
+        dispatch.selection.group = params.group;
+        break;
+    case ePopKillModeRegion:
+        dispatch.flags[0] = params.shape == ePopKillShapeSphere ? 2u : 1u;
+        for (std::size_t c = 0; c < 3; ++c) {
+            dispatch.values[c] = (float)params.center[c];
+            dispatch.values[4 + c] = (float)(params.size[c] * 0.5);
+        }
+        dispatch.values[3] = (float)(params.radius * params.radius);
+        break;
+    case ePopKillModeAttribute: {
+        dispatch.flags[0] = 0u;
+        dispatch.selection.byCompare = true;
+        GeoAttribCompare& compare = dispatch.selection.compare;
+        compare.op = params.op;
+        if (!geoParseAttribComponent(params.attribute, &compare.attribute, &compare.component)) {
+            if (error) {
+                *error = "'" + params.attribute + "' is not an attribute name";
+            }
+
+            return eParticleGpuFailed;
+        }
+        char text[40];
+        std::snprintf(text, sizeof(text), "%.17g", params.value);
+        compare.value = text;
+        break;
+    }
+    }
+    const int dead = state.column(kGeoParticleAttrDead);
+    if (dead < 0 || state.columns()[(std::size_t)dead].storage != eGeoStorageInt32) {
+        if (error) {
+            *error = std::string("the point attribute '") + kGeoParticleAttrDead + "' must be an int";
+        }
+
+        return eParticleGpuFailed;
+    }
+
+    return PopGpu::record(state, context, dispatch, error);
+}
+
+void
+PopKill::gpuResidentAttributes(double /*time*/,
+                               ViewSpec /*view*/,
+                               std::vector<GeoAttributeDesc>* attributes) const
+{
+    GeoAttributeDesc desc;
+    desc.name = kGeoParticleAttrDead;
+    desc.storage = eGeoStorageInt32;
+    desc.tupleSize = 1;
+    attributes->push_back(desc);
+}
+
+bool
+PopKill::gpuFormRuns(double time,
+                     ViewSpec view,
+                     std::string* reason) const
+{
+    const PopKillParams p = readParams(time, view);
+
+    return p.mode != ePopKillModeGroup || PopGpu::patternRunsOnGpu(p.group, reason);
+}
+
+ParticleGpuStatusEnum
+PopKill::recordGpuForm(ParticleGpuState& state,
+                       gpu::GpuRecordContext& context,
+                       double time,
+                       ViewSpec view,
+                       bool /*byPassCache*/,
+                       std::string* error) const
+{
+    return recordGpu(state, context, readParams(time, view), error);
+}
+
 StatusEnum
 PopKill::renderGeometry(const GeoRenderActionArgs& args,
                         GeoDetailConstPtr* outputDetail,
                         std::string* errorMessage)
 {
-    PopKillParams p;
-    const int mode = valueAt<int>(_mode, (int)p.mode, args.time, args.view);
-    if (mode >= ePopKillModeGroup && mode <= ePopKillModeAttribute) {
-        p.mode = (PopKillModeEnum)mode;
-    }
-    p.group = valueAt<std::string>(_group, p.group, args.time, args.view);
-    const int shape = valueAt<int>(_shape, (int)p.shape, args.time, args.view);
-    if (shape >= ePopKillShapeBox && shape <= ePopKillShapeSphere) {
-        p.shape = (PopKillShapeEnum)shape;
-    }
-    for (int d = 0; d < 3; ++d) {
-        p.center[d] = valueAt<double>(_center, p.center[d], args.time, args.view, d);
-        p.size[d] = valueAt<double>(_size, p.size[d], args.time, args.view, d);
-    }
-    p.radius = valueAt<double>(_radius, p.radius, args.time, args.view);
-    p.attribute = valueAt<std::string>(_attribute, p.attribute, args.time, args.view);
-    const int op = valueAt<int>(_operator, 3, args.time, args.view);
-    if (op >= 0 && op < kOperatorCount) {
-        p.op = kOperators[op];
-    }
-    p.value = valueAt<double>(_value, p.value, args.time, args.view);
-    p.invert = valueAt<bool>(_invert, p.invert, args.time, args.view);
+    const PopKillParams p = readParams(args.time, args.view);
 
     return renderGeometryFromInput(args, 0, [&p](GeoDetailBuilder& detail, std::string* error) {
         try {

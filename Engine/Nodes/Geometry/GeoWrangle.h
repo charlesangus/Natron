@@ -149,6 +149,31 @@ protected:
         return false;
     }
 
+    /** @brief What a cook runs: the snippet's program and the options it runs with. */
+    struct KernelSetup {
+        KernelSetup() = default;
+        KernelSetup(const KernelSetup&) = delete;
+        KernelSetup& operator=(const KernelSetup&) = delete;
+
+        // A blank snippet passes Source through.
+        bool blank = true;
+        GeoAttribClassEnum runOver = eGeoAttribClassPoint;
+        // Null when the snippet does not compile; compileError then says why.
+        std::shared_ptr<const KernelProgram> program;
+        std::string compileError;
+        GeoKernelParameters parameters;
+        // Every option but aborted; options.parameters points at parameters.
+        GeoKernelRunOptions options;
+    };
+
+    /**
+     * @brief Fills setup as a cook at time and view sees it, @TimeInc from the solver substep
+     * open on this thread, if any.
+     **/
+    void kernelSetup(double time,
+                     ViewIdx view,
+                     KernelSetup* setup) const;
+
 private:
     struct Compiled {
         std::shared_ptr<const KernelProgram> program;
@@ -177,6 +202,9 @@ private:
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     GeoAttribClassEnum runOver() const;
+    std::shared_ptr<const Compiled> setupKernel(double time,
+                                                ViewIdx view,
+                                                KernelSetup* setup) const;
     std::shared_ptr<const Compiled> compile(const std::string& snippet,
                                             GeoAttribClassEnum runOver,
                                             const GeoKernelParameters& parameters) const;

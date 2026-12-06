@@ -28,6 +28,9 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
+#include <cstdint>
+#include <mutex>
 #include <string>
 
 #include "Engine/EngineFwd.h"
@@ -77,7 +80,18 @@ public:
     GeoParticleIntegratorEnum getIntegrator() const WARN_UNUSED_RETURN;
     GeoParticleSpaceEnum getSpace() const WARN_UNUSED_RETURN;
 
+    /** @brief The frames this node has solved with the particles resident on the GPU. */
+    std::uint64_t getGpuSolvedFrameCount() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Makes every particle solver whose body can run on the GPU run there, however few
+     * the particles, so tests can compare small simulations.
+     **/
+    static void forceGpuPlacementForTests(bool force);
+
 private:
+    virtual FrameSolveEnum solveFrameElsewhere(const FrameSolve& solve,
+                                               GeoDetailConstPtr* result) OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeSolverKnobs(const KnobPagePtr& page) OVERRIDE FINAL;
     virtual StatusEnum finishSubstep(const GeoDetailConstPtr& bodyOutput,
@@ -87,6 +101,11 @@ private:
 
     KnobChoiceWPtr _integrator;
     KnobChoiceWPtr _space;
+    std::atomic<std::uint64_t> _gpuFrames { 0 };
+    // The render hash of the series the GPU failed in, which solves on the CPU from then on.
+    std::mutex _gpuRefusedLock;
+    bool _gpuRefused = false;
+    std::uint64_t _gpuRefusedHash = 0;
 };
 
 NATRON_NAMESPACE_EXIT

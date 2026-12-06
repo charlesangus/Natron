@@ -46,6 +46,42 @@ PopWind::apply(GeoDetailBuilder& builder,
         } }, result, error);
 }
 
+ParticleGpuStatusEnum
+PopWind::recordGpu(ParticleGpuState& state,
+                   gpu::GpuRecordContext& context,
+                   const PopForceCommonParams& common,
+                   const PopWindParams& params,
+                   std::string* error)
+{
+    PopGpuDispatch dispatch;
+    dispatch.kernel = ePopGpuKernelWind;
+    for (std::size_t c = 0; c < 3; ++c) {
+        dispatch.values[c] = (float)params.wind[c];
+    }
+    dispatch.values[3] = (float)params.airResistance;
+
+    return PopForceCommon::recordGpu(state, context, common, dispatch, error);
+}
+
+bool
+PopWind::gpuFormRuns(double time,
+                     ViewSpec view,
+                     std::string* reason) const
+{
+    return commonGpuFormRuns(time, view, reason);
+}
+
+ParticleGpuStatusEnum
+PopWind::recordGpuForm(ParticleGpuState& state,
+                       gpu::GpuRecordContext& context,
+                       double time,
+                       ViewSpec view,
+                       bool /*byPassCache*/,
+                       std::string* error) const
+{
+    return recordGpu(state, context, readCommonParams(time, view), readParams(time, view), error);
+}
+
 PopWind::PopWind(NodePtr node)
     : PopForceNode(node)
 {
@@ -87,17 +123,26 @@ PopWind::initializeKnobs()
                                                        1, defaults.airResistance, 0., 10.);
 }
 
+PopWindParams
+PopWind::readParams(double time,
+                    ViewSpec view) const
+{
+    PopWindParams p;
+    for (int d = 0; d < 3; ++d) {
+        p.wind[(std::size_t)d] = GeoAttribOps::valueAt<KnobDouble, double>(_wind, p.wind[(std::size_t)d], time, view, d);
+    }
+    p.airResistance = GeoAttribOps::valueAt<KnobDouble, double>(_airResistance, p.airResistance, time, view);
+
+    return p;
+}
+
 StatusEnum
 PopWind::renderGeometry(const GeoRenderActionArgs& args,
                         GeoDetailConstPtr* outputDetail,
                         std::string* errorMessage)
 {
     const PopForceCommonParams common = readCommonParams(args.time, args.view);
-    PopWindParams p;
-    for (int d = 0; d < 3; ++d) {
-        p.wind[(std::size_t)d] = GeoAttribOps::valueAt<KnobDouble, double>(_wind, p.wind[(std::size_t)d], args.time, args.view, d);
-    }
-    p.airResistance = GeoAttribOps::valueAt<KnobDouble, double>(_airResistance, p.airResistance, args.time, args.view);
+    const PopWindParams p = readParams(args.time, args.view);
 
     return renderForce(args, [&](GeoDetailBuilder& builder, PopForceResult* result, std::string* error) { return apply(builder, common, p, result, error); }, outputDetail, errorMessage);
 }

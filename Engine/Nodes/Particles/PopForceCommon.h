@@ -45,6 +45,7 @@
 #include "Engine/Geo/GeoParticles.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Particles/PopGpuForm.h"
 
 #define kPopForceParamEnable "enable"
 #define kPopForceParamGroup "group"
@@ -122,6 +123,16 @@ readPage(const GeoAttribute& attribute,
 /** @brief Whether any offset of the page is set in @p mask. */
 bool pageSelected(const GeoElementMask& mask,
                   std::size_t page);
+
+/**
+ * @brief The GPU form of a force node: PopGpu::record() of @p dispatch selecting common.group
+ * and scaled by common.scaleAttribute. Records nothing when common.enable is false.
+ **/
+ParticleGpuStatusEnum recordGpu(ParticleGpuState& state,
+                                gpu::GpuRecordContext& context,
+                                const PopForceCommonParams& common,
+                                PopGpuDispatch dispatch,
+                                std::string* error);
 } // namespace PopForceCommon
 
 /**
@@ -254,6 +265,14 @@ protected:
 
     PopForceCommonParams readCommonParams(double time,
                                           ViewSpec view) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief PopGpuForm::gpuFormRuns() for a node whose GPU form recordGpu() runs with any of
+     * its own parameters: false when the group pattern names point numbers.
+     **/
+    bool commonGpuFormRuns(double time,
+                           ViewSpec view,
+                           std::string* reason) const WARN_UNUSED_RETURN;
 
     /** @brief The project's frame rate, 0 when there is no project. */
     double framesPerSecond() const WARN_UNUSED_RETURN;

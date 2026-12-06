@@ -460,6 +460,50 @@ GeoWrangle::compile(const std::string& snippet,
     return compiled;
 }
 
+std::shared_ptr<const GeoWrangle::Compiled>
+GeoWrangle::setupKernel(double time,
+                        ViewIdx view,
+                        KernelSetup* setup) const
+{
+    KnobStringPtr snippetKnob = _snippet.lock();
+    KnobStringPtr groupKnob = _group.lock();
+    const std::string snippet = snippetKnob ? snippetKnob->getValue() : std::string();
+    setup->blank = isBlank(snippet);
+    setup->runOver = runOver();
+    setup->parameters = geoWrangleReadParameters(*this, time, view);
+
+    const std::shared_ptr<const Compiled> compiled = compile(snippet, setup->runOver, setup->parameters);
+    setup->program = compiled->program;
+    setup->compileError = compiled->program ? std::string() : compileErrorText(compiled->error);
+
+    GeoKernelRunOptions& options = setup->options;
+    options.frame = time;
+    const double fps = getApp() ? getApp()->getProjectFrameRate() : 0.;
+    options.time = fps > 0. ? time / fps : 0.;
+    {
+        // loop.dt is the frames a geometry solver substep covers; outside one a step is a frame.
+        double frames = 1.;
+        const RenderContextPtr context = getCurrentRenderContext();
+        const RenderContextValue* dt = context ? context->find(RenderContextName::loop("dt")) : NULL;
+        if (const double* value = dt ? std::get_if<double>(dt) : NULL) {
+            frames = *value;
+        }
+        options.timeInc = fps > 0. ? frames / fps : 0.;
+    }
+    options.group = setup->runOver == eGeoAttribClassDetail || !groupKnob ? std::string() : trimmed(groupKnob->getValue());
+    options.parameters = &setup->parameters;
+
+    return compiled;
+}
+
+void
+GeoWrangle::kernelSetup(double time,
+                        ViewIdx view,
+                        KernelSetup* setup) const
+{
+    (void)setupKernel(time, view, setup);
+}
+
 Route
 GeoWrangle::route(double time,
                   ViewIdx /*view*/)
@@ -501,15 +545,11 @@ GeoWrangle::renderGeometry(const GeoRenderActionArgs& args,
                            GeoDetailConstPtr* outputDetail,
                            std::string* errorMessage)
 {
-    KnobStringPtr snippetKnob = _snippet.lock();
-    KnobStringPtr groupKnob = _group.lock();
-    const std::string snippet = snippetKnob ? snippetKnob->getValue() : std::string();
-    const GeoAttribClassEnum cls = runOver();
-    const GeoKernelParameters parameters = geoWrangleReadParameters(*this, args.time, args.view);
-
-    const std::shared_ptr<const Compiled> compiled = compile(snippet, cls, parameters);
+    KernelSetup setup;
+    const std::shared_ptr<const Compiled> compiled = setupKernel(args.time, args.view, &setup);
+    const GeoAttribClassEnum cls = setup.runOver;
     if (!compiled->program) {
-        const std::string message = compileErrorText(compiled->error);
+        const std::string message = setup.compileError;
         setPersistentMessage(eMessageTypeError, message);
         *errorMessage = message;
 
@@ -521,22 +561,7 @@ GeoWrangle::renderGeometry(const GeoRenderActionArgs& args,
     const GeoDetail empty;
     const std::array<const GeoDetail*, 2> inputs = { source ? source.get() : &empty, second.get() };
 
-    GeoKernelRunOptions options;
-    options.frame = args.time;
-    const double fps = getApp() ? getApp()->getProjectFrameRate() : 0.;
-    options.time = fps > 0. ? args.time / fps : 0.;
-    {
-        // loop.dt is the frames a geometry solver substep covers; outside one a step is a frame.
-        double frames = 1.;
-        const RenderContextPtr context = getCurrentRenderContext();
-        const RenderContextValue* dt = context ? context->find(RenderContextName::loop("dt")) : NULL;
-        if (const double* value = dt ? std::get_if<double>(dt) : NULL) {
-            frames = *value;
-        }
-        options.timeInc = fps > 0. ? frames / fps : 0.;
-    }
-    options.group = cls == eGeoAttribClassDetail || !groupKnob ? std::string() : trimmed(groupKnob->getValue());
-    options.parameters = &parameters;
+    GeoKernelRunOptions& options = setup.options;
     // The kernel polls from pool threads, where this node's abort state is not visible: they read
     // the render's abort info, and the stop latched by the render thread, which also runs batches
     // and can ask aborted(). An edit stops the run even when none of those exist.

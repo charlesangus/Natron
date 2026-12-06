@@ -28,10 +28,16 @@
 
 #include "Global/Macros.h"
 
+#include <functional>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <vector>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Kernel/KernelGpuCodegen.h"
 #include "Engine/Nodes/Geometry/GeoWrangle.h"
+#include "Engine/Nodes/Particles/PopGpuForm.h"
 
 #define PLUGINID_NATRON_POPWRANGLE "PopWrangle"
 
@@ -45,7 +51,8 @@ NATRON_NAMESPACE_ENTER
  * included, is GeoWrangle's.
  **/
 class PopWrangle
-    : public GeoWrangle {
+    : public GeoWrangle,
+      public PopGpuForm {
 public:
     static constexpr InputSpec kInputs[] = {
         InputSpec { .label = "Particles", .kind = eDataKindGeometry, .role = InputRole::Source, .optional = false },
@@ -78,10 +85,44 @@ public:
     explicit PopWrangle(NodePtr node);
     virtual ~PopWrangle();
 
+    /** @brief Holds every GPU compile of a snippet back by @p milliseconds before it starts. For tests. */
+    static void delayGpuCompileForTests(int milliseconds);
+
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual std::string defaultSnippet() const OVERRIDE FINAL;
     virtual bool runsOverPointsOnly() const OVERRIDE FINAL;
+
+    virtual void gpuResidentAttributes(double time,
+                                       ViewSpec view,
+                                       std::vector<GeoAttributeDesc>* attributes) const OVERRIDE FINAL;
+    virtual bool gpuReadsSideInputs(double time,
+                                    ViewSpec view) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual bool gpuFormRuns(double time,
+                             ViewSpec view,
+                             std::string* reason) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual ParticleGpuStatusEnum gpuFormReady(double time,
+                                               ViewSpec view,
+                                               const std::function<bool()>& aborted,
+                                               std::string* reason) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual ParticleGpuStatusEnum recordGpuForm(ParticleGpuState& state,
+                                                gpu::GpuRecordContext& context,
+                                                double time,
+                                                ViewSpec view,
+                                                bool byPassCache,
+                                                std::string* error) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    // A program's plan against geoKernelResidentGpuTarget() and its GPU compile.
+    struct Resident;
+
+    /**
+     * @brief The plan of @p program, made once per program and kept for later calls. The
+     * GPU compile of the plan is started separately, by gpuFormReady().
+     **/
+    std::shared_ptr<Resident> resident(const std::shared_ptr<const KernelProgram>& program) const;
+
+    mutable std::mutex _residentLock;
+    mutable std::shared_ptr<Resident> _resident;
 };
 
 NATRON_NAMESPACE_EXIT

@@ -46,6 +46,39 @@ PopDrag::apply(GeoDetailBuilder& builder,
         } }, result, error);
 }
 
+ParticleGpuStatusEnum
+PopDrag::recordGpu(ParticleGpuState& state,
+                   gpu::GpuRecordContext& context,
+                   const PopForceCommonParams& common,
+                   const PopDragParams& params,
+                   std::string* error)
+{
+    PopGpuDispatch dispatch;
+    dispatch.kernel = ePopGpuKernelDrag;
+    dispatch.values[0] = (float)params.drag;
+
+    return PopForceCommon::recordGpu(state, context, common, dispatch, error);
+}
+
+bool
+PopDrag::gpuFormRuns(double time,
+                     ViewSpec view,
+                     std::string* reason) const
+{
+    return commonGpuFormRuns(time, view, reason);
+}
+
+ParticleGpuStatusEnum
+PopDrag::recordGpuForm(ParticleGpuState& state,
+                       gpu::GpuRecordContext& context,
+                       double time,
+                       ViewSpec view,
+                       bool /*byPassCache*/,
+                       std::string* error) const
+{
+    return recordGpu(state, context, readCommonParams(time, view), readParams(time, view), error);
+}
+
 PopDrag::PopDrag(NodePtr node)
     : PopForceNode(node)
 {
@@ -75,14 +108,23 @@ PopDrag::initializeKnobs()
                                               1, PopDragParams().drag, 0., 10.);
 }
 
+PopDragParams
+PopDrag::readParams(double time,
+                    ViewSpec view) const
+{
+    PopDragParams p;
+    p.drag = GeoAttribOps::valueAt<KnobDouble, double>(_drag, p.drag, time, view);
+
+    return p;
+}
+
 StatusEnum
 PopDrag::renderGeometry(const GeoRenderActionArgs& args,
                         GeoDetailConstPtr* outputDetail,
                         std::string* errorMessage)
 {
     const PopForceCommonParams common = readCommonParams(args.time, args.view);
-    PopDragParams p;
-    p.drag = GeoAttribOps::valueAt<KnobDouble, double>(_drag, p.drag, args.time, args.view);
+    const PopDragParams p = readParams(args.time, args.view);
 
     return renderForce(args, [&](GeoDetailBuilder& builder, PopForceResult* result, std::string* error) { return apply(builder, common, p, result, error); }, outputDetail, errorMessage);
 }

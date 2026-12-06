@@ -63,7 +63,8 @@ struct PopInteractParams {
  * it together. Each pair of selected particles with a mass above 0 exerts equal and opposite
  * forces on each other, so the forces sum to zero. Neighbours come from a GeoHashGrid with cells
  * as wide as the widest interaction; each particle sums its own neighbours in a fixed order, so
- * the result does not depend on the number of threads.
+ * the result does not depend on the number of threads. The GPU form builds the same grid on the
+ * device and sums in the same order, in float rather than double.
  *
  * For two particles at distance d, with s the mean pscale of the pair (1 without pscale or with
  * usePscale off), w the mean of their Scale Attribute values, r = radius * s and
@@ -72,7 +73,8 @@ struct PopInteractParams {
  *     -w * attraction * (1 - |2 (d - r) / (R - r) - 1|)  for r <= d < R.
  **/
 class PopInteract
-    : public PopForceNode {
+    : public PopForceNode,
+      public PopGpuForm {
 public:
     static constexpr InputSpec kInputs[] = {
         InputSpec { .label = "Particles", .kind = eDataKindGeometry, .optional = false },
@@ -120,7 +122,32 @@ public:
                       std::string* error,
                       const AbortFunc& aborted = AbortFunc());
 
+    /**
+     * @brief apply() on the particles resident on the device, as PopGpuForm::recordGpuForm()
+     * records it, with the particles of every chunk interacting. Fails where apply() fails, and
+     * when the grid's buffers exceed the device's storage buffer range. A cell width that
+     * overflows float leaves the forces alone where apply() fails.
+     **/
+    static ParticleGpuStatusEnum recordGpu(ParticleGpuState& state,
+                                           gpu::GpuRecordContext& context,
+                                           const PopForceCommonParams& common,
+                                           const PopInteractParams& params,
+                                           std::string* error);
+
+    virtual bool gpuFormRuns(double time,
+                             ViewSpec view,
+                             std::string* reason) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual ParticleGpuStatusEnum recordGpuForm(ParticleGpuState& state,
+                                                gpu::GpuRecordContext& context,
+                                                double time,
+                                                ViewSpec view,
+                                                bool byPassCache,
+                                                std::string* error) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
 private:
+    PopInteractParams readParams(double time,
+                                 ViewSpec view) const WARN_UNUSED_RETURN;
+
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
     virtual StatusEnum renderGeometry(const GeoRenderActionArgs& args,

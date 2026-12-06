@@ -61,6 +61,8 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
 
 - 2026-12-06 — Latency diagnosis (consultant, opus): settle_ms is the whole stroke's paint cost, not tail latency — the bench sends press, 12 moves and release with no event-loop turn, so the baker paints all ~90 dabs after pen-up (~13 ms per dab, CPU-bound: llvmpipe and RTX give the same ~1.2 s), and no frame can be drawn mid-stroke (hence 0 patch frames; the counter itself is wired correctly). Strokes 0-7 add ~1.5 s from fresh pages: each page opens the file and decodes a 4 MB full-width band to use 64×64 texels. Two 50 ms polls (paintIdle, bench) add ~50 ms. New tasks P1.T6, P2.T9, P2.T11, P2.T10 in that order. 50 ms pen-up→paintIdle is not reachable until per-dab cost drops (P2.T10); proposed gate change put to the user.
 
+- 2026-12-06 — Gate latency targets (user): first dab drawn ≤ 33 ms after pen-down for an interactive feel; the viewer settled after a stroke ≤ 50 ms (100 ms is pushing it, > 1 s is far too long). The consultant's proposal to relax settle to 250 ms is rejected. The bench measures natronPenDownToFirstFrameMs, natronPenUpToFinalFrameMs and paint idle with a drag paced at 60 Hz.
+
 ## Phase 819.1: Measure
 
 - [x] M819.P1.T1 — Expose paint performance counters on the viewport and the store
@@ -187,4 +189,4 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
   - verify: a gtest finds knob bgProjection with choice IDs {viewport, camera}; m314 passes.
   - size: M
 
-**Verification gate:** on a cloud GPU VM (cloud-gpu skill, real Xorg) running the branch AppImage, `m819_paint_perf.py` with a 4K texture, 1 UDIM and 40 strokes: dab → displayed frame p95 ≤ 16 ms during a stroke (60 Hz); pen-up → viewer settled p95 ≤ 50 ms with no "Updating scene" status after any stroke; natronSceneSyncCount does not increase during strokes; RSS + /dev/shm growth over strokes 5–40 ≤ 64 MB; natronLiveTextureVersions ≤ 1 per UDIM. The same script passes on the remote Xvfb runner (counters only); the P3 GUI checks pass; ctest green on the ship branch. User-facing checks go to F11's UAT round 2.
+**Verification gate:** on a cloud GPU VM (cloud-gpu skill, real Xorg) running the branch AppImage, `m819_paint_perf.py` with a 4K texture, 1 UDIM and 40 strokes: with a drag paced at 60 Hz: pen-down → first dab drawn p95 ≤ 33 ms; dab → displayed frame p95 ≤ 16 ms during a stroke; pen-up → final frame drawn and viewer settled (paint idle) p95 ≤ 50 ms with no "Updating scene" status after any stroke; natronSceneSyncCount does not increase during strokes; RSS + /dev/shm growth over strokes 5–40 ≤ 64 MB; natronLiveTextureVersions ≤ 1 per UDIM. The same script passes on the remote Xvfb runner (counters only); the P3 GUI checks pass; ctest green on the ship branch. User-facing checks go to F11's UAT round 2.

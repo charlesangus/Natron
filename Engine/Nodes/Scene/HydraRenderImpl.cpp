@@ -410,6 +410,59 @@ countOf(const VtDictionary& stats,
     return -1;
 }
 
+double
+secondsOf(const VtDictionary& stats,
+          const char* key)
+{
+    const VtDictionary::const_iterator seconds = stats.find(key);
+    if ((seconds != stats.end()) && seconds->second.IsHolding<double>()) {
+        return seconds->second.UncheckedGet<double>();
+    }
+
+    return -1.;
+}
+
+std::string
+annotationOf(const VtDictionary& stats)
+{
+    const VtDictionary::const_iterator annotation = stats.find("renderProgressAnnotation");
+    if ((annotation != stats.end()) && annotation->second.IsHolding<std::string>()) {
+        return annotation->second.UncheckedGet<std::string>();
+    }
+
+    return std::string();
+}
+
+// Appends the pass's state to trace's timeline when it differs from the last one appended. The
+// annotation is kept only up to its sample count, which the entry shows apart.
+void
+recordTimeline(HydraRender::RenderTrace* trace,
+               std::string* last,
+               std::chrono::steady_clock::time_point began,
+               bool restartSeen)
+{
+    std::string phase = trace->status;
+    const std::string::size_type sample = phase.find("Sample ");
+    if (sample != std::string::npos) {
+        phase.resize(sample);
+    }
+    char state[512];
+    std::snprintf(state, sizeof(state), "samples %d, resets %lld/%lld/%lld, %s, %s, memory %lld, \"%s\"",
+                  trace->samples, (long long)trace->resetsRequested, (long long)trace->resetsWritten, (long long)trace->resetsConverged,
+                  trace->converged ? "converged" : "running", restartSeen ? "restart seen" : "restart unseen", (long long)trace->memory, phase.c_str());
+    if (*last == state) {
+        return;
+    }
+    *last = state;
+    if (std::count(trace->timeline.begin(), trace->timeline.end(), '\n') >= HydraRender::RenderTrace::kMaxTimelineEntries) {
+        ++trace->timelineDropped;
+
+        return;
+    }
+    const long long ms = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count();
+    trace->timeline += "  pass " + std::to_string(trace->passes) + " +" + std::to_string(ms) + " ms: " + state + "\n";
+}
+
 // Whether a layer the stage composes authors time samples, splines or value clips. Read from the
 // layers, without composing: a stage with none shows the delegate nothing new at another time.
 bool
@@ -2591,6 +2644,8 @@ RenderThread::renderEngine(const HydraRender::Request& request,
             log.reset(new MoonRayAovs::LogCapture);
         }
         std::chrono::steady_clock::time_point restarted = std::chrono::steady_clock::now();
+        const std::chrono::steady_clock::time_point traceBegan = restarted;
+        std::string timelineLast;
         if (entry.stopped) {
             engine->RestartRenderer();
             entry.stopped = false;
@@ -2688,6 +2743,11 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 entry.trace.resetsWritten = countOf(stats, "resetsWritten");
                 entry.trace.resetsConverged = countOf(stats, "resetsConverged");
                 entry.trace.converged = converged;
+                entry.trace.memory = countOf(stats, "totalMemory");
+                entry.trace.loadSeconds = secondsOf(stats, "loadClockTime");
+                entry.trace.totalSeconds = secondsOf(stats, "totalClockTime");
+                entry.trace.status = annotationOf(stats);
+                recordTimeline(&entry.trace, &timelineLast, traceBegan, restartSeen);
                 if (restartSeen && restartWatch.converged() && converged && !(cancel && cancel->requested())) {
                     break;
                 }

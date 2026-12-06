@@ -21,8 +21,10 @@
 
 // Include after Python.h and UsdIncludes.h, as the tests that use it do.
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <functional>
 #include <memory>
@@ -64,8 +66,24 @@ struct Frame {
     double mean = 0.;
     double red = 0.;
     double green = 0.;
+    // The fraction of pixels the key's red lights: red over green by more than kLitMargin.
+    double litFraction = 0.;
     std::string error;
+    // One line per Render() pass that changed what the engine reported, in milliseconds since the
+    // frame began: whether a frame converged on samples taken before its edit synced shows as
+    // converged with no reset requested after the edit, or with samples left over from before it.
+    std::string timeline;
+    int timelineDropped = 0;
+    int passes = 0;
 };
+
+const double kLitMargin = 0.02;
+
+inline std::string
+describe(const Frame& frame)
+{
+    return "lit " + std::to_string(frame.litFraction) + " of the frame, red " + std::to_string(frame.red) + ", green " + std::to_string(frame.green) + ", " + std::to_string(frame.passes) + " passes (" + std::to_string(frame.timelineDropped) + " state changes not kept):\n" + frame.timeline;
+}
 
 inline const char*
 meshA()
@@ -200,6 +218,7 @@ public:
             log.reset(new NATRON_NAMESPACE::MoonRayAovs::LogCapture);
         }
         const std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
+        std::string lastState;
         for (;;) {
             try {
                 _engine->Render(_stage->GetPseudoRoot(), params);
@@ -208,7 +227,10 @@ public:
 
                 return frame;
             }
-            if (_engine->IsConverged()) {
+            ++frame.passes;
+            const bool converged = _engine->IsConverged();
+            record(&frame, &lastState, started, converged);
+            if (converged) {
                 break;
             }
             if (log) {
@@ -231,6 +253,46 @@ public:
 
 private:
     static const int kSize = 96;
+    static const int kMaxTimelineEntries = 32;
+
+    static std::int64_t countOf(const PXR_NS::VtDictionary& stats,
+                                const char* key)
+    {
+        const PXR_NS::VtDictionary::const_iterator count = stats.find(key);
+        if ((count != stats.end()) && count->second.IsHolding<std::uint64_t>()) {
+            return (std::int64_t)count->second.UncheckedGet<std::uint64_t>();
+        }
+
+        return -1;
+    }
+
+    void record(Frame* frame,
+                std::string* last,
+                std::chrono::steady_clock::time_point started,
+                bool converged)
+    {
+        const PXR_NS::VtDictionary stats = _engine->GetRenderStats();
+        std::string annotation;
+        const PXR_NS::VtDictionary::const_iterator found = stats.find("renderProgressAnnotation");
+        if ((found != stats.end()) && found->second.IsHolding<std::string>()) {
+            annotation = found->second.UncheckedGet<std::string>();
+        }
+        char state[512];
+        std::snprintf(state, sizeof(state), "resets %lld/%lld/%lld, %s, memory %lld, \"%s\"",
+                      (long long)countOf(stats, "resetsRequested"), (long long)countOf(stats, "resetsWritten"), (long long)countOf(stats, "resetsConverged"),
+                      converged ? "converged" : "running", (long long)countOf(stats, "totalMemory"), annotation.c_str());
+        if (*last == state) {
+            return;
+        }
+        *last = state;
+        if (std::count(frame->timeline.begin(), frame->timeline.end(), '\n') >= kMaxTimelineEntries) {
+            ++frame->timelineDropped;
+
+            return;
+        }
+        const long long ms = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+        frame->timeline += "  pass " + std::to_string(frame->passes) + " +" + std::to_string(ms) + " ms: " + state + "\n";
+    }
 
     class Mapped {
     public:
@@ -336,11 +398,18 @@ private:
         const std::size_t channels = std::min<std::size_t>(3, PXR_NS::HdGetComponentCount(color.format()));
         const std::size_t componentSize = PXR_NS::HdDataSizeOfFormat(PXR_NS::HdGetComponentFormat(color.format()));
         double sums[3] = { 0., 0., 0. };
+        std::size_t lit = 0;
         for (std::size_t i = 0; i < pixels; ++i) {
+            float values[3] = { 0.f, 0.f, 0.f };
             for (std::size_t c = 0; c < channels; ++c) {
-                sums[c] += component(color.format(), color.pixel(i) + c * componentSize);
+                values[c] = component(color.format(), color.pixel(i) + c * componentSize);
+                sums[c] += values[c];
+            }
+            if (values[0] - values[1] > kLitMargin) {
+                ++lit;
             }
         }
+        frame->litFraction = (double)lit / (double)pixels;
         frame->mean = (sums[0] + sums[1] + sums[2]) / (double)(pixels * std::max<std::size_t>(1, channels));
         frame->red = sums[0] / (double)pixels;
         frame->green = (channels > 1) ? sums[1] / (double)pixels : 0.;

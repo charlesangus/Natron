@@ -159,8 +159,16 @@ TEST(CyclesDelegate, DrawFilterHidesPrimsAndLights)
     EXPECT_GT(scenario.heldInvisibleAfterBox, 0u);
     std::cout << "Cycles frame red/green means: lit " << scenario.bHidden.red << "/" << scenario.bHidden.green << ", light hidden "
               << scenario.lightHidden.red << "/" << scenario.lightHidden.green << std::endl;
-    EXPECT_GT(scenario.bHidden.red, 0.);
-    EXPECT_LT(scenario.bHidden.green, 0.1 * scenario.bHidden.red);
+    // Printed on a pass too, for a passing run's log to set against a failing one's.
+    std::cout << "seeded: " << describe(scenario.seeded) << "a boxed: " << describe(scenario.aBoxed) << "b hidden: " << describe(scenario.bHidden)
+              << "light hidden: " << describe(scenario.lightHidden) << std::flush;
+    // The front face of one cube alone covers about 5% of the frame.
+    const double kMinLit = 0.01;
+    EXPECT_GT(scenario.seeded.litFraction, kMinLit) << "the seeded frame is not lit by the key: " << describe(scenario.seeded);
+    EXPECT_GT(scenario.aBoxed.litFraction, kMinLit) << "the frame with a boxed is not lit by the key: " << describe(scenario.aBoxed);
+    EXPECT_GT(scenario.bHidden.litFraction, kMinLit) << "the lit frame with b hidden is not lit by the key: " << describe(scenario.bHidden);
+    EXPECT_GT(scenario.bHidden.red, 0.) << describe(scenario.bHidden);
+    EXPECT_LT(scenario.bHidden.green, 0.1 * scenario.bHidden.red) << describe(scenario.bHidden);
     // Not darker: a renderer may light a scene with no light of its own, but never in the key's red.
-    EXPECT_LT(scenario.lightHidden.red - scenario.lightHidden.green, 0.1 * (scenario.bHidden.red - scenario.bHidden.green));
+    EXPECT_LT(scenario.lightHidden.red - scenario.lightHidden.green, 0.1 * (scenario.bHidden.red - scenario.bHidden.green)) << "light hidden: " << describe(scenario.lightHidden) << "b hidden: " << describe(scenario.bHidden);
 }

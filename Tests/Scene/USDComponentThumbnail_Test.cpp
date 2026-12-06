@@ -26,8 +26,12 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <thread>
@@ -47,7 +51,9 @@
 
 #include "BaseTest.h"
 
+#include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
+#include "Engine/ChoiceOption.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
@@ -57,12 +63,15 @@
 #include "Engine/Nodes/Scene/ComponentThumbnail.h"
 #include "Engine/Nodes/Scene/ComponentThumbnailCamera.h"
 #include "Engine/Nodes/Scene/ComponentThumbnailScene.h"
+#include "Engine/Nodes/Scene/HydraRenderImpl.h"
+#include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDAssignMaterial.h"
 #include "Engine/Nodes/Scene/USDComponentGeometry.h"
 #include "Engine/Nodes/Scene/USDComponentMaterial.h"
 #include "Engine/Nodes/Scene/USDComponentOutput.h"
 #include "Engine/Nodes/Scene/USDRead.h"
+#include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #include "Engine/Project.h"
 #include "Engine/ProjectColorManagement.h"
 #include "Engine/ViewIdx.h"
@@ -104,6 +113,49 @@ const char* const kStudio = "#usda 1.0\n"
                             "    double3 xformOp:translate = (0, 1, 10)\n"
                             "    uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
                             "}\n";
+
+// The chair as a unit sphere at the origin.
+const char* const kSphereChair = "#usda 1.0\n"
+                                 "def Xform \"chair\"\n{\n"
+                                 "    def Sphere \"seat\"\n    {\n"
+                                 "        double radius = 1\n"
+                                 "        float3[] extent = [(-1, -1, -1), (1, 1, 1)]\n"
+                                 "    }\n"
+                                 "}\n"
+                                 "def Scope \"mats\"\n{\n"
+                                 "    def Material \"Cloth\"\n    {\n    }\n"
+                                 "}\n";
+
+// The chair as a small sphere moving along +X from frame 1 to frame 2.
+const char* const kMovingSphereChair = "#usda 1.0\n"
+                                       "def Xform \"chair\"\n{\n"
+                                       "    double3 xformOp:translate.timeSamples = {\n"
+                                       "        1: (-1, 0, 0),\n"
+                                       "        2: (1, 0, 0),\n"
+                                       "    }\n"
+                                       "    uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                                       "    def Sphere \"seat\"\n    {\n"
+                                       "        double radius = 0.5\n"
+                                       "        float3[] extent = [(-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)]\n"
+                                       "    }\n"
+                                       "}\n"
+                                       "def Scope \"mats\"\n{\n"
+                                       "    def Material \"Cloth\"\n    {\n    }\n"
+                                       "}\n";
+
+// A still camera on +Z looking down -Z at the origin, so a moving object moves in the image.
+const char* const kStillCamera = "#usda 1.0\n"
+                                 "def Camera \"stillCam\"\n{\n"
+                                 "    double3 xformOp:translate = (0, 0, 10)\n"
+                                 "    uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                                 "}\n";
+
+const char* const kNoSuchRenderer = "NatronTestNoSuchRendererPlugin";
+
+typedef std::chrono::steady_clock Clock;
+
+// How long a cancelled write may take to return once its render is aborted.
+const std::chrono::milliseconds kAbortBound(2000);
 
 const char* const kLayerFiles[] = { "chair.usd", "payload.usdc", "geo.usdc", "mtl.usdc" };
 
@@ -215,6 +267,53 @@ centrePixel(const QString& path)
     return std::vector<int> { pixel[0], pixel[1], pixel[2], pixel[3] };
 }
 
+// The 8-bit RGBA image at path, rows top-down. False when it cannot be read as one.
+bool
+readRgba8(const QString& path,
+          int* width,
+          int* height,
+          std::vector<unsigned char>* pixels)
+{
+    std::unique_ptr<OIIO::ImageInput> in = OIIO::ImageInput::open(path.toStdString());
+
+    if (!in) {
+        return false;
+    }
+    const OIIO::ImageSpec spec = in->spec();
+    if (spec.nchannels != 4) {
+        in->close();
+
+        return false;
+    }
+    *width = spec.width;
+    *height = spec.height;
+    pixels->assign(std::size_t(spec.width) * std::size_t(spec.height) * 4, 0);
+    const bool read = in->read_image(0, 0, 0, 4, OIIO::TypeDesc::UINT8, pixels->data());
+    in->close();
+
+    return read;
+}
+
+// The mean x of the pixels of the image with any alpha, weighted by it; -1 when none has.
+double
+alphaCentroidX(int width,
+               int height,
+               const std::vector<unsigned char>& pixels)
+{
+    double sum = 0.;
+    double weight = 0.;
+
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const double alpha = pixels[(std::size_t(y) * std::size_t(width) + std::size_t(x)) * 4 + 3];
+            sum += alpha * x;
+            weight += alpha;
+        }
+    }
+
+    return (weight > 0.) ? (sum / weight) : -1.;
+}
+
 void
 expectWithinOneLsb(const std::vector<int>& expected,
                    const std::vector<int>& actual)
@@ -231,6 +330,9 @@ class USDComponentThumbnailTest
 protected:
     virtual void TearDown() OVERRIDE
     {
+        RenderDelegates::setRenderFaultHook(std::function<void()>());
+        HydraRender::setRendererSettings(kRenderDelegateUtilityId, std::map<std::string, PXR_NS::VtValue>());
+        HydraRender::releaseAllCpuEngines();
         SceneQueryPool::instance().releaseIdle();
 
         BaseTest::TearDown();
@@ -349,6 +451,80 @@ protected:
         renderThread.join();
 
         return status;
+    }
+
+    // As write(), over the frames first to last, under the abort state of abortInfo when set.
+    static StatusEnum writeFrames(const NodePtr& node,
+                                  int first,
+                                  int last,
+                                  const AbortableRenderInfoPtr& abortInfo = AbortableRenderInfoPtr())
+    {
+        USDComponentOutput* writer = dynamic_cast<USDComponentOutput*>(node->getEffectInstance().get());
+
+        EXPECT_TRUE(writer != NULL);
+        if (!writer) {
+            return eStatusFailed;
+        }
+        StatusEnum status = eStatusFailed;
+        std::thread renderThread([&]() {
+            const EffectInstance::InheritedAbortScope scope(false, abortInfo, EffectInstancePtr());
+            status = writer->writeFrameRange(first, last, ViewIdx(0));
+        });
+        renderThread.join();
+
+        return status;
+    }
+
+    // Natron Utility on the CPU, as a machine without a GPU renders, with side x side samples per pixel.
+    static void renderUtilityOnCpu(int side)
+    {
+        std::map<std::string, PXR_NS::VtValue> settings;
+
+        settings[kUtilitySettingDevice] = PXR_NS::VtValue(PXR_NS::TfToken(kUtilityDeviceCpu));
+        settings[kUtilitySettingPixelSamples] = PXR_NS::VtValue(side);
+        HydraRender::setRendererSettings(kRenderDelegateUtilityId, settings);
+    }
+
+    static void setResolution(const NodePtr& node,
+                              int width,
+                              int height)
+    {
+        KnobInt* knob = getKnob<KnobInt>(node, kUSDComponentOutputParamThumbnailResolution);
+
+        ASSERT_TRUE(knob != NULL);
+        knob->setValue(width, ViewSpec::all(), 0);
+        knob->setValue(height, ViewSpec::all(), 1);
+    }
+
+    static void setThumbnailFrame(const NodePtr& node,
+                                  int frame)
+    {
+        KnobInt* knob = getKnob<KnobInt>(node, kUSDComponentOutputParamThumbnailFrame);
+
+        ASSERT_TRUE(knob != NULL);
+        knob->setValue(frame);
+    }
+
+    // A USDRead of the text usda, written to name in the test directory.
+    NodePtr readerOf(const char* name,
+                     const char* usda)
+    {
+        const QString path = _dir.filePath(QString::fromUtf8(name));
+        QFile file(path);
+        EXPECT_TRUE(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        file.write(usda);
+        file.close();
+        NodePtr reader = make(PLUGINID_NATRON_USDREAD);
+        if (!reader) {
+            return NodePtr();
+        }
+        KnobFile* knob = getKnob<KnobFile>(reader, kUSDReadParamFile);
+        EXPECT_TRUE(knob != NULL);
+        if (knob) {
+            knob->setValue(path.toStdString());
+        }
+
+        return reader;
     }
 
     QString topPath() const
@@ -518,18 +694,166 @@ TEST_F(USDComponentThumbnailTest, ABadThumbnailFileWarnsAndWritesEveryLayer)
     expectLayerFilesWritten();
 }
 
-TEST_F(USDComponentThumbnailTest, AutomaticIsNotAvailableYet)
+TEST_F(USDComponentThumbnailTest, AutomaticRendersTheSphereInsideThePaddingOnTheCpu)
 {
-    NodePtr output = chairOutput(kChairWithBounds);
+    renderUtilityOnCpu(1);
+    NodePtr output = chairOutput(kSphereChair);
     ASSERT_TRUE(bool(output));
     setMode(output, USDComponentOutput::eThumbnailModeAutomatic);
+    const int width = 96;
+    const int height = 64;
+    const double padding = 0.25;
+    setResolution(output, width, height);
+    KnobDouble* paddingKnob = getKnob<KnobDouble>(output, kUSDComponentOutputParamThumbnailPadding);
+    ASSERT_TRUE(paddingKnob != NULL);
+    paddingKnob->setValue(padding);
+
+    int type = 0;
+    ASSERT_EQ(eStatusOK, write(output)) << message(output, &type).toStdString();
+    const QString text = message(output, &type);
+    EXPECT_NE((int)eMessageTypeWarning, type) << text.toStdString();
+    EXPECT_NE((int)eMessageTypeError, type) << text.toStdString();
+    expectLayerFilesWritten();
+
+    int readWidth = 0;
+    int readHeight = 0;
+    std::vector<unsigned char> pixels;
+    ASSERT_TRUE(readRgba8(thumbnailPath(), &readWidth, &readHeight, &pixels));
+    ASSERT_EQ(width, readWidth);
+    ASSERT_EQ(height, readHeight);
+    const auto alphaAt = [&pixels, width](int x, int y) {
+        return (int)pixels[(std::size_t(y) * std::size_t(width) + std::size_t(x)) * 4 + 3];
+    };
+    EXPECT_EQ(255, alphaAt(width / 2, height / 2));
+    EXPECT_EQ(0, alphaAt(0, 0));
+    EXPECT_EQ(0, alphaAt(width - 1, 0));
+    EXPECT_EQ(0, alphaAt(0, height - 1));
+    EXPECT_EQ(0, alphaAt(width - 1, height - 1));
+
+    // The padding is a fraction of the half-width and half-height; a pixel of slack for edge coverage.
+    const double marginX = padding * width * 0.5 - 1.;
+    const double marginY = padding * height * 0.5 - 1.;
+    int outside = 0;
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const bool inPaddedFrame = (x >= marginX) && (x < width - marginX) && (y >= marginY) && (y < height - marginY);
+            if ((alphaAt(x, y) > 0) && !inPaddedFrame) {
+                ++outside;
+            }
+        }
+    }
+    EXPECT_EQ(0, outside);
+}
+
+TEST_F(USDComponentThumbnailTest, AColourBackgroundIsLaidUnderTheRender)
+{
+    renderUtilityOnCpu(1);
+    NodePtr output = chairOutput(kSphereChair);
+    ASSERT_TRUE(bool(output));
+    setMode(output, USDComponentOutput::eThumbnailModeAutomatic);
+    setResolution(output, 32, 32);
+    KnobChoice* background = getKnob<KnobChoice>(output, kUSDComponentOutputParamThumbnailBackground);
+    ASSERT_TRUE(background != NULL);
+    background->setValue((int)USDComponentOutput::eThumbnailBackgroundColour);
+    KnobColor* color = getKnob<KnobColor>(output, kUSDComponentOutputParamThumbnailBackgroundColor);
+    ASSERT_TRUE(color != NULL);
+    const float colour[3] = { 0.1f, 0.3f, 0.6f };
+    for (int i = 0; i < 3; ++i) {
+        color->setValue(colour[i], ViewSpec::all(), i);
+    }
+
+    int type = 0;
+    ASSERT_EQ(eStatusOK, write(output)) << message(output, &type).toStdString();
+    int width = 0;
+    int height = 0;
+    std::vector<unsigned char> pixels;
+    ASSERT_TRUE(readRgba8(thumbnailPath(), &width, &height, &pixels));
+    ASSERT_EQ(32, width);
+    ASSERT_EQ(32, height);
+    const std::vector<int> corner { pixels[0], pixels[1], pixels[2], pixels[3] };
+    expectWithinOneLsb(expectedPixel(project(), project().getWorkingColorSpace(), thumbnailPath(), colour), corner);
+    EXPECT_EQ(255, centrePixel(thumbnailPath()).at(3));
+}
+
+TEST_F(USDComponentThumbnailTest, AnUnavailableRendererWarnsAndWritesEveryLayer)
+{
+    NodePtr output = chairOutput(kSphereChair);
+    ASSERT_TRUE(bool(output));
+    setMode(output, USDComponentOutput::eThumbnailModeAutomatic);
+    KnobChoice* renderer = getKnob<KnobChoice>(output, kUSDComponentOutputParamThumbnailRenderer);
+    ASSERT_TRUE(renderer != NULL);
+    renderer->appendChoice(ChoiceOption(kNoSuchRenderer, kNoSuchRenderer, ""));
+    renderer->setValue(renderer->getNumEntries() - 1);
+    ASSERT_EQ(std::string(kNoSuchRenderer), renderer->getActiveEntry().id);
 
     ASSERT_EQ(eStatusOK, write(output));
     int type = 0;
     const QString text = message(output, &type);
     EXPECT_EQ((int)eMessageTypeWarning, type);
-    EXPECT_TRUE(text.contains(QString::fromUtf8("not available yet"))) << text.toStdString();
+    EXPECT_TRUE(text.contains(QString::fromUtf8(kNoSuchRenderer))) << text.toStdString();
+    EXPECT_FALSE(QFileInfo::exists(thumbnailPath()));
     expectLayerFilesWritten();
+}
+
+TEST_F(USDComponentThumbnailTest, AnAbortMidRenderReturnsQuicklyWithoutAThumbnail)
+{
+    // Enough work that the render would run well past the bound if the abort did not stop it.
+    renderUtilityOnCpu(16);
+    NodePtr output = chairOutput(kSphereChair);
+    ASSERT_TRUE(bool(output));
+    setMode(output, USDComponentOutput::eThumbnailModeAutomatic);
+    setResolution(output, 768, 768);
+
+    const AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+    std::atomic<bool> hooked(false);
+    std::atomic<Clock::rep> abortedAt(0);
+    RenderDelegates::setRenderFaultHook([&hooked, &abortedAt, abortInfo]() {
+        if (!hooked.exchange(true)) {
+            abortedAt = Clock::now().time_since_epoch().count();
+            abortInfo->setAborted();
+        }
+    });
+    const StatusEnum status = writeFrames(output, 1, 1, abortInfo);
+    const Clock::time_point returned = Clock::now();
+    RenderDelegates::setRenderFaultHook(std::function<void()>());
+
+    ASSERT_TRUE(hooked.load());
+    EXPECT_EQ(eStatusFailed, status);
+    const Clock::time_point stopped { Clock::duration(abortedAt.load()) };
+    const std::chrono::milliseconds took = std::chrono::duration_cast<std::chrono::milliseconds>(returned - stopped);
+    EXPECT_LT(took.count(), kAbortBound.count());
+    EXPECT_FALSE(QFileInfo::exists(thumbnailPath()));
+}
+
+TEST_F(USDComponentThumbnailTest, ThumbnailFramePicksTheAnimatedSample)
+{
+    renderUtilityOnCpu(1);
+    NodePtr output = chairOutput(kMovingSphereChair);
+    NodePtr camera = readerOf("stillCam.usda", kStillCamera);
+    ASSERT_TRUE(output && camera);
+    ASSERT_TRUE(output->connectInput(camera, kUSDComponentOutputInputThumbnailScene));
+    setMode(output, USDComponentOutput::eThumbnailModeAutomatic);
+    setString(output, kUSDComponentOutputParamThumbnailCamera, "/stillCam");
+    const int size = 64;
+    setResolution(output, size, size);
+
+    double centroids[2] = { -1., -1. };
+    for (int i = 0; i < 2; ++i) {
+        setThumbnailFrame(output, 1 + i);
+        int type = 0;
+        ASSERT_EQ(eStatusOK, writeFrames(output, 1, 2)) << message(output, &type).toStdString();
+        const QString text = message(output, &type);
+        EXPECT_NE((int)eMessageTypeWarning, type) << text.toStdString();
+        int width = 0;
+        int height = 0;
+        std::vector<unsigned char> pixels;
+        ASSERT_TRUE(readRgba8(thumbnailPath(), &width, &height, &pixels));
+        ASSERT_EQ(size, width);
+        centroids[i] = alphaCentroidX(width, height, pixels);
+        ASSERT_GE(centroids[i], 0.) << "frame " << (1 + i) << " shows nothing";
+    }
+    // The sphere moves from x = -1 to x = 1, towards the right of the image.
+    EXPECT_GT(centroids[1] - centroids[0], size / 8.);
 }
 
 TEST_F(USDComponentThumbnailTest, AutomaticKnobsAreLabelledAndEnabledInAutomaticOnly)
@@ -540,6 +864,7 @@ TEST_F(USDComponentThumbnailTest, AutomaticKnobsAreLabelledAndEnabledInAutomatic
         { kUSDComponentOutputParamThumbnailYaw, "Thumbnail Yaw" },
         { kUSDComponentOutputParamThumbnailPitch, "Thumbnail Pitch" },
         { kUSDComponentOutputParamThumbnailPadding, "Thumbnail Padding" },
+        { kUSDComponentOutputParamThumbnailRenderer, "Thumbnail Renderer" },
         { kUSDComponentOutputParamThumbnailResolution, "Thumbnail Resolution" },
         { kUSDComponentOutputParamThumbnailCamera, "Thumbnail Camera" },
         { kUSDComponentOutputParamThumbnailDefaultLights, "Thumbnail Default Lights" },
@@ -560,6 +885,9 @@ TEST_F(USDComponentThumbnailTest, AutomaticKnobsAreLabelledAndEnabledInAutomatic
     ASSERT_TRUE(resolution != NULL);
     EXPECT_EQ(512, resolution->getValue(0));
     EXPECT_EQ(512, resolution->getValue(1));
+    KnobChoice* renderer = getKnob<KnobChoice>(output, kUSDComponentOutputParamThumbnailRenderer);
+    ASSERT_TRUE(renderer != NULL);
+    EXPECT_EQ(std::string(kRenderDelegateUtilityId), renderer->getActiveEntry().id);
 
     KnobIPtr color = output->getKnobByName(kUSDComponentOutputParamThumbnailBackgroundColor);
     ASSERT_TRUE(bool(color));
@@ -659,7 +987,6 @@ TEST_F(USDComponentThumbnailTest, AnEmptyAssetHasNothingToFrame)
     const QString text = message(output, &type);
     EXPECT_EQ((int)eMessageTypeWarning, type);
     EXPECT_TRUE(text.contains(QString::fromUtf8("nothing to frame"))) << text.toStdString();
-    EXPECT_FALSE(text.contains(QString::fromUtf8("not available yet"))) << text.toStdString();
     EXPECT_FALSE(QFileInfo::exists(thumbnailPath()));
     expectLayerFilesWritten();
 }

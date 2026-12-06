@@ -43,6 +43,7 @@
 #include <QStringList>
 
 #include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/ContentHasher.h"
 #include "Engine/CreateNodeArgs.h"
@@ -53,7 +54,9 @@
 #include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Scene/ComponentThumbnail.h"
 #include "Engine/Nodes/Scene/ComponentThumbnailScene.h"
+#include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
+#include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/SceneComponent.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -668,8 +671,8 @@ USDComponentOutput::initializeKnobs()
         options.push_back(ChoiceOption("automatic", tr("Automatic").toStdString(),
                                        tr("A render of the written component at Thumbnail Frame, through a camera "
                                           "fitted to its bounds or Thumbnail Camera, lit by the default lights and "
-                                          "whatever the Thumbnail Scene input adds. Not available yet: no thumbnail "
-                                          "is written.")
+                                          "whatever the Thumbnail Scene input adds, rendered with Thumbnail "
+                                          "Renderer.")
                                            .toStdString()));
         thumbnailMode->populateChoices(options);
     }
@@ -732,6 +735,34 @@ USDComponentOutput::initializeKnobs()
     thumbnailPadding->setAnimationEnabled(false);
     thumbnailPage->addKnob(thumbnailPadding);
     _thumbnailPadding = thumbnailPadding;
+
+    KnobChoicePtr thumbnailRenderer = createKnob<KnobChoice>(tr("Thumbnail Renderer"));
+    thumbnailRenderer->setName(kUSDComponentOutputParamThumbnailRenderer);
+    thumbnailRenderer->setHintToolTip(tr("In Automatic mode, the Hydra render delegate that renders the thumbnail. Natron "
+                                         "Utility, the default, renders on the CPU when there is no GPU, so it works on any "
+                                         "machine, without a display too; Storm needs OpenGL. A renderer that is not "
+                                         "installed or cannot run here writes no thumbnail and warns."));
+    {
+        std::vector<ChoiceOption> options;
+        int utility = 0;
+        for (const RenderDelegates::Delegate& delegate : RenderDelegates::list()) {
+            if (delegate.id == kRenderDelegateUtilityId) {
+                utility = (int)options.size();
+            }
+            if (delegate.available) {
+                options.push_back(ChoiceOption(delegate.id, delegate.displayName, ""));
+            } else {
+                options.push_back(ChoiceOption(delegate.id,
+                                               tr("%1 (unavailable)").arg(QString::fromStdString(delegate.displayName)).toStdString(),
+                                               delegate.error));
+            }
+        }
+        thumbnailRenderer->populateChoices(options);
+        thumbnailRenderer->setDefaultValue(utility);
+    }
+    thumbnailRenderer->setAnimationEnabled(false);
+    thumbnailPage->addKnob(thumbnailRenderer);
+    _thumbnailRenderer = thumbnailRenderer;
 
     KnobIntPtr thumbnailResolution = createKnob<KnobInt>(tr("Thumbnail Resolution"), 2);
     thumbnailResolution->setName(kUSDComponentOutputParamThumbnailResolution);
@@ -832,7 +863,7 @@ USDComponentOutput::refreshKnobsEnabled()
         thumbnailFrame->setAllDimensionsEnabled((mode == eThumbnailModeInput) || (mode == eThumbnailModeAutomatic));
     }
     const bool automatic = mode == eThumbnailModeAutomatic;
-    const KnobIPtr automaticKnobs[] = { _thumbnailYaw.lock(), _thumbnailPitch.lock(), _thumbnailPadding.lock(), _thumbnailResolution.lock(), _thumbnailCamera.lock(), _thumbnailDefaultLights.lock(), _thumbnailBackground.lock() };
+    const KnobIPtr automaticKnobs[] = { _thumbnailYaw.lock(), _thumbnailPitch.lock(), _thumbnailPadding.lock(), _thumbnailRenderer.lock(), _thumbnailResolution.lock(), _thumbnailCamera.lock(), _thumbnailDefaultLights.lock(), _thumbnailBackground.lock() };
     for (const KnobIPtr& knob : automaticKnobs) {
         if (knob) {
             knob->setAllDimensionsEnabled(automatic);
@@ -893,8 +924,29 @@ USDComponentOutput::onKnobsLoaded()
 {
     NativeEffectBase::onKnobsLoaded();
     followRootPrim();
+    keepLoadedThumbnailRenderer();
     refreshKnobsEnabled();
     scheduleMenuRefresh();
+}
+
+void
+USDComponentOutput::keepLoadedThumbnailRenderer()
+{
+    KnobChoicePtr renderer = _thumbnailRenderer.lock();
+
+    if (!renderer) {
+        return;
+    }
+    // Loading an id the menu lacks leaves the index on the default; the menu gains the id so that
+    // the knob, its hash and the next save all name it.
+    const ChoiceOption active = renderer->getActiveEntry();
+    if (active.id.empty() || renderer->isActiveEntryPresentInEntries()) {
+        return;
+    }
+    renderer->appendChoice(ChoiceOption(active.id,
+                                        tr("%1 (not installed)").arg(QString::fromStdString(active.id)).toStdString(),
+                                        RenderDelegates::unavailableMessage(active.id)));
+    renderer->setValue(renderer->getNumEntries() - 1);
 }
 
 void
@@ -1451,11 +1503,11 @@ USDComponentOutput::writeThumbnail(const QString& topPath,
         for (const QString& reason : reasons) {
             warn(reason);
         }
-        if (built) {
-            warn(tr("Thumbnail Mode is Automatic, which is not available yet."));
+        if (!built) {
+            return true;
         }
 
-        return true;
+        return renderThumbnail(scene, path, warnings);
     }
     default:
         return !aborted();
@@ -1536,6 +1588,102 @@ USDComponentOutput::writeThumbnail(const QString& topPath,
 
     return !aborted();
 } // USDComponentOutput::writeThumbnail
+
+bool
+USDComponentOutput::renderThumbnail(const ComponentThumbnail::Scene& scene,
+                                    const QString& path,
+                                    QStringList* warnings)
+{
+    KnobChoicePtr rendererKnob = _thumbnailRenderer.lock();
+    KnobIntPtr resolutionKnob = _thumbnailResolution.lock();
+    KnobChoicePtr backgroundKnob = _thumbnailBackground.lock();
+    KnobColorPtr colorKnob = _thumbnailBackgroundColor.lock();
+    AppInstancePtr app = getApp();
+    const ProjectPtr project = app ? app->getProject() : ProjectPtr();
+    const auto warn = [warnings](const QString& reason) {
+        *warnings += tr("No thumbnail was written: %1").arg(reason);
+    };
+    if (!rendererKnob || !resolutionKnob || !backgroundKnob || !colorKnob || !project) {
+        warn(tr("the node is being destroyed."));
+
+        return !aborted();
+    }
+
+    HydraRender::Request request;
+    request.owner = this;
+    request.scene = scene.payload;
+    request.time = scene.time;
+    request.frustum = scene.frustum;
+    request.camera = scene.camera;
+    request.fit = HydraRender::eFitModeExpand;
+    request.width = resolutionKnob->getValue(0);
+    request.height = resolutionKnob->getValue(1);
+    request.showRender = true;
+    request.showProxy = false;
+    request.showGuides = false;
+    request.renderer = rendererKnob->getActiveEntry().id;
+    request.aborted = [this]() {
+        return aborted();
+    };
+    request.threads = appPTR->getStableNCPUsForEffect();
+    request.interactive = false;
+    request.planes = 1u << HydraRender::ePlaneColor;
+    if (request.renderer.empty()) {
+        request.renderer = kRenderDelegateUtilityId;
+    }
+
+    HydraRender::Result result;
+    std::string error;
+    const bool rendered = HydraRender::render(request, &result, &error);
+    HydraRender::release(this);
+    if (aborted()) {
+        return false;
+    }
+    const QString rendererName = QString::fromStdString(rendererKnob->getActiveEntry().label);
+    if (!rendered) {
+        warn(tr("%1 could not render the component%2").arg(rendererName.isEmpty() ? QString::fromStdString(request.renderer) : rendererName).arg(error.empty() ? QString::fromUtf8(".") : QString::fromUtf8(": ") + QString::fromStdString(error)));
+
+        return true;
+    }
+    const std::size_t width = (std::size_t)request.width;
+    const std::size_t height = (std::size_t)request.height;
+    const std::size_t rowFloats = width * 4;
+    if (result.rgba.size() != rowFloats * height) {
+        warn(tr("%1 rendered no colour.").arg(rendererName));
+
+        return true;
+    }
+
+    const bool overColour = backgroundKnob->getValue() == eThumbnailBackgroundColour;
+    float background[3] = { 0.f, 0.f, 0.f };
+    for (int i = 0; i < 3; ++i) {
+        background[i] = (float)colorKnob->getValue(i);
+    }
+    // The render's rows run bottom-up and its colour is premultiplied, which the over below needs.
+    std::vector<float> rgba(rowFloats * height);
+    for (std::size_t y = 0; y < height; ++y) {
+        const float* from = &result.rgba[(height - 1 - y) * rowFloats];
+        float* to = &rgba[y * rowFloats];
+        for (std::size_t x = 0; x < width; ++x) {
+            const float* in = from + x * 4;
+            float* out = to + x * 4;
+            if (overColour) {
+                const float under = 1.f - std::min(1.f, std::max(0.f, in[3]));
+                for (int c = 0; c < 3; ++c) {
+                    out[c] = in[c] + background[c] * under;
+                }
+                out[3] = 1.f;
+            } else {
+                std::copy(in, in + 4, out);
+            }
+        }
+    }
+    if (!ComponentThumbnail::writePng(rgba.data(), (int)width, (int)height, true, *project, path, &error)) {
+        warn(tr("cannot write %1: %2").arg(path, QString::fromStdString(error)));
+    }
+
+    return !aborted();
+} // USDComponentOutput::renderThumbnail
 
 bool
 USDComponentOutput::buildThumbnailScene(const QString& topPath,

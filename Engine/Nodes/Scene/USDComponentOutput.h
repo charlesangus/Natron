@@ -73,6 +73,7 @@
 #define kUSDComponentOutputParamThumbnailYaw "thumbnailYaw"
 #define kUSDComponentOutputParamThumbnailPitch "thumbnailPitch"
 #define kUSDComponentOutputParamThumbnailPadding "thumbnailPadding"
+#define kUSDComponentOutputParamThumbnailRenderer "thumbnailRenderer"
 #define kUSDComponentOutputParamThumbnailResolution "thumbnailResolution"
 #define kUSDComponentOutputParamThumbnailCamera "thumbnailCamera"
 #define kUSDComponentOutputParamThumbnailDefaultLights "thumbnailDefaultLights"
@@ -236,6 +237,16 @@ private:
     void followRootPrim();
     void refreshKnobsEnabled();
     void scheduleMenuRefresh();
+    // Gives a saved Thumbnail Renderer no plug-in provides an entry of its own, so it stays chosen.
+    void keepLoadedThumbnailRenderer();
+    /**
+     * @brief Renders scene with Thumbnail Renderer at Thumbnail Resolution and writes it at path,
+     * over Thumbnail Background. Returns false only when the write was aborted, adding to
+     * warnings why no thumbnail was written otherwise.
+     **/
+    bool renderThumbnail(const ComponentThumbnail::Scene& scene,
+                         const QString& path,
+                         QStringList* warnings);
     /**
      * @brief Writes the thumbnail at path, beside the component's top file at topPath, as
      * Thumbnail Mode says, adding to warnings why it could not. Returns false only when the write
@@ -273,6 +284,7 @@ private:
     KnobDoubleWPtr _thumbnailYaw;
     KnobDoubleWPtr _thumbnailPitch;
     KnobDoubleWPtr _thumbnailPadding;
+    KnobChoiceWPtr _thumbnailRenderer;
     KnobIntWPtr _thumbnailResolution;
     KnobStringWPtr _thumbnailCamera;
     KnobBoolWPtr _thumbnailDefaultLights;

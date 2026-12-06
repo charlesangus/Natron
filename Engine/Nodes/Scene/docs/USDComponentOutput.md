@@ -66,9 +66,7 @@ Location or layer the input scene reads is an error.
 
 Once the layer files are written, the node writes `thumbnail.png` beside the top
 file: an 8-bit RGBA PNG with straight alpha, in the colourspace the project gives
-8-bit files (the config's file rules first), tagged with it. A thumbnail that
-cannot be written is a warning and the component is written all the same;
-cancelling the render cancels the whole write.
+8-bit files (the config's file rules first), tagged with it.
 
 - **Thumbnail Mode** says where the thumbnail comes from:
   - **None** writes none, and removes a `thumbnail.png` an earlier write left.
@@ -78,10 +76,58 @@ cancelling the render cancels the whole write.
   - **Thumbnail Input**, the default, renders the image connected to the
     **Thumbnail** input at **Thumbnail Frame**, over its region of definition.
     With nothing connected no thumbnail is written, with a warning saying so.
-  - **Automatic** is not available yet: it writes no thumbnail and warns.
+  - **Automatic** renders the component just written, as a USDReference would
+    load it: its payload loaded, its default variants selected, its render
+    purpose shown. See below.
 - **Thumbnail File** is the image File mode makes the thumbnail from.
-- **Thumbnail Frame** is the frame of the Thumbnail input the thumbnail shows. It
-  starts at the project's first frame.
+- **Thumbnail Frame** is the frame the thumbnail shows: of the Thumbnail input,
+  or of the component in Automatic mode, where an animated component shows its
+  time sample at that frame. It starts at the project's first frame.
+
+#### Automatic
+
+The render composes the written top file under its default prim, keeping its
+up axis and other stage metadata, the default lights when they are on, and the
+scene of the **Thumbnail Scene** input at Thumbnail Frame. That input can bring a
+backdrop or a ground plane, lights, and cameras; its own default prim and up axis
+do not replace the component's.
+
+- **Thumbnail Yaw** and **Thumbnail Pitch** place the fitted camera: yaw turns it
+  about the up axis, 0 looking along -Z in a Y-up scene and +Y in a Z-up one;
+  pitch looks down on the component from above the horizon, or up from below
+  when negative.
+- **Thumbnail Padding** is the fraction of the image's half-width and
+  half-height the fitted camera leaves empty around the component's bounds. The
+  camera is fitted to the bounds of the render and default purposes at
+  Thumbnail Frame, however small or large they are.
+- **Thumbnail Renderer** is the Hydra render delegate that renders the thumbnail.
+  Natron Utility, the default, renders on the CPU when there is no GPU, so a
+  publish on a machine without a GPU or a display still gets its thumbnail.
+  Storm needs OpenGL.
+- **Thumbnail Resolution** is the width and height of the thumbnail in pixels,
+  512 x 512 by default.
+- **Thumbnail Camera** is the path of a camera of the composed scene to render
+  through instead, such as one the Thumbnail Scene input brings, its aperture
+  grown to Thumbnail Resolution's aspect. Empty, the fitted camera is used.
+- **Thumbnail Default Lights** adds a dome light as fill and a distant light as
+  key, from above and to the left of the camera, to whatever lights the
+  Thumbnail Scene input brings. Off, only those light the component, and with
+  none its lit surfaces render black.
+- **Thumbnail Background** is what the thumbnail shows where nothing is
+  rendered: **Transparent**, or **Colour**, which lays the render over
+  **Thumbnail Background Color**, a colour of the project's working space, and
+  makes the thumbnail opaque.
+
+The render waits for the renderer to finish; cancelling the write stops it.
+
+#### When no thumbnail can be written
+
+A thumbnail that cannot be written is a warning on the node, and the component is
+written all the same. That includes a component with no extent at Thumbnail
+Frame, a Thumbnail Camera that is not a renderable camera, a Thumbnail Scene
+input that cannot be evaluated, a Thumbnail Renderer that is not installed or
+cannot run here, and a render that fails. Cancelling the render cancels the whole
+write, and no `thumbnail.png` is written.
 
 ### Folder layout
 

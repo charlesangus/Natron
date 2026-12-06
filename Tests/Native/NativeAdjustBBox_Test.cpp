@@ -206,7 +206,10 @@ TEST_F(NativeAdjustBBoxTest, ZeroPadKeepsTheEdgeModeItPasses)
     ASSERT_TRUE(bool(node));
     EXPECT_EQ(RectI(-1200, -800, kParitySourceWidth + 1200, kParitySourceHeight + 800), pixelRoD(node));
     ASSERT_TRUE(setKnobValues(node, kAdjustBBoxParamNumPixels, { 0., 0. }));
-    expectAdjusted(node, RectI(0, 0, kParitySourceWidth, kParitySourceHeight), RectI(-4, -4, kParitySourceWidth + 4, kParitySourceHeight + 4), false);
+    // The region of definition is the source's, so no pixel inside it is an edge fill and the
+    // expected values do not depend on the edge mode.
+    const bool nearest = false;
+    expectAdjusted(node, RectI(0, 0, kParitySourceWidth, kParitySourceHeight), RectI(-4, -4, kParitySourceWidth + 4, kParitySourceHeight + 4), nearest);
     NodeMetadataConstPtr metadata = node->getEffectInstance()->getMetadata(kTime, ViewIdx(0));
     ASSERT_TRUE(metadata.get() != nullptr);
     EXPECT_EQ(EdgeMode::Stretch, metadata->getEdgeMode());

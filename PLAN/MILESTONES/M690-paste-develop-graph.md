@@ -18,12 +18,12 @@ Member of F45 - Photo Library. Copy one take's graph and paste it onto a selecti
 
 ## Phase 690.1: Paste
 
-- [ ] M690.P1.T1 — Paste a take graph onto images as new versions
+- [x] M690.P1.T1 — Paste a take graph onto images as new versions
   - files: Engine/Photo/PhotoTakes.h, Engine/Photo/PhotoTakes.cpp, Tests/PhotoTakes_Test.cpp
   - approach: `pasteDevelop(sourceTakeFile, targets)` loads the source project once, and per target writes the next version of its current take (via M684's naming) with Reads re-pointed as in Edge cases, updating the catalog. Returns a batch record (files written, previous latest versions) for undo; `undoPaste(batch)` deletes those files and restores the catalog rows.
   - verify: gtest: paste onto three images (one with takes, two without) → v002 on the first, v001 on the others, each Read pointing at its own image and a second unrelated Read unchanged; undo removes exactly those files and restores latest versions.
   - size: M
-- [ ] M690.P1.T2 — Copy/Paste Develop actions in the panel
+- [x] M690.P1.T2 — Copy/Paste Develop actions in the panel
   - files: Gui/PhotoLibraryPanel.cpp
   - approach: Actions and panel-scoped shortcuts calling P1.T1 for the current tile and the selection, with an Undo Paste Develop action for the last batch; thumbnails of the targets re-render through M686's invalidation.
   - verify: GUI script under Xvfb: copy develop from a tile, paste onto two → both show a new take version; undo → gone.
@@ -34,3 +34,4 @@ Member of F45 - Photo Library. Copy one take's graph and paste it onto a selecti
 ## Decisions
 
 - 2026-11-30 — Whole-graph paste as a new version (user).
+- 2026-12-06 — **Implementation choices (implementer; confirm at F45 UAT):** a tile with no take gets v001 of its main take; the copied-from tile and duplicates are skipped; the version is one past the higher of the catalog's latest and what is on disk, never overwriting; undo keeps any pasted file changed since and reports it, and points the take back at the highest version left (or deletes a take row the paste created, via a new `PhotoCatalog::removeTake`). Ctrl+Shift+C/V are handled by the tile grid (main-menu shortcuts would fire anywhere). Project load/save must run on the main thread, so files are written on the GUI thread one target per event-loop turn with a progress bar; catalog writes and undo run on the job worker. No modals: skips and the open-window note go to the status line. Known gap: a non-source Read with a relative path would resolve elsewhere when pasted onto an image in another folder. Code: f01dffa9fc.

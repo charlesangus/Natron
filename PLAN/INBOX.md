@@ -68,3 +68,7 @@
 ### 2026-12-06T16:30:00-05:00 — change-request
 - refs: none
 - New E9 milestone, suggested name "Live Texture Alpha In The 3D View": `LiveTextureStore` un-premultiplies and colour-fills every live texture unless the consumer sets `live.premultiplied`, because Storm re-multiplies via opacity. `SceneDisplayBinding` (the 3D viewer showing a node's image directly) authors no opacity, so any premultiplied source with partial alpha other than Paint Only (e.g. Over Base paint, Reads of premultiplied EXRs, Roto/Merge outputs) shows straight colour there. M819 - Texture Painting UAT Round 1 flagged only Paint Only sources (`isPremultipliedPaintSource`, SceneNodeAuthoring). Decide per consumer from the source's real premultiplication state and add a viewer readback check.
+
+### 2026-12-06T21:30:00Z — change-request
+- refs: none
+- Follow-up from merging main (F42 - Geometry USD Bridge Controls) into F41 - Native Geometry Scene Index: `GeoSceneIndex::sameOptions()` (`Engine/Nodes/Geometry/GeoSceneIndex.cpp` ~516) compares only `rootPath`, `packedMode`, `defaultPointWidth` and `inputScene`, ignoring the ~40 `GeoUsdConvertOptions` fields F42 added. Harmless today (the viewer passes only default-option converters), but a non-default converter would be treated as unchanged and serve stale data. Small milestone: compare every option (or an options hash) and add a unit test that a changed option re-serves. Suggested name: "Scene Index Option Compare", epic E9, after F41 lands.

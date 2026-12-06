@@ -792,7 +792,7 @@ future core work has solid ground to build on.
 | M687 | Library Filters And Collections | done | M685 | natron-executor-7 | E29 | F45 | | [M687-library-filters-and-collections.md](PLAN/MILESTONES/M687-library-filters-and-collections.md) |
 | M688 | Keyword And Metadata Editor | done | M685 | natron-executor-7 | E29 | F45 | | [M688-keyword-and-metadata-editor.md](PLAN/MILESTONES/M688-keyword-and-metadata-editor.md) |
 | M689 | Photo Batch Export Presets | done | M683, M684, M685 | natron-executor-7 | E29 | F45 | | [M689-photo-batch-export-presets.md](PLAN/MILESTONES/M689-photo-batch-export-presets.md) |
-| M690 | Paste Develop Graph | todo | M684, M685, M686 |  | E29 | F45 | | [M690-paste-develop-graph.md](PLAN/MILESTONES/M690-paste-develop-graph.md) |
+| M690 | Paste Develop Graph | doing | M684, M685, M686 | natron-executor-7 | E29 | F45 | | [M690-paste-develop-graph.md](PLAN/MILESTONES/M690-paste-develop-graph.md) |
 | M712 | Scheduler Idle Abort Hand-Back | done | - | bosley-executor-2 | E14 |  | | [M712-scheduler-idle-abort-hand-back.md](PLAN/MILESTONES/M712-scheduler-idle-abort-hand-back.md) |
 | M713 | Kernel Dict Attributes | todo | M362 |  | E9 |  | | [M713-kernel-dict-attributes.md](PLAN/MILESTONES/M713-kernel-dict-attributes.md) |
 | M714 | Packed Bezier USD Export | todo | M413 |  | E9 |  | | [M714-packed-bezier-usd-export.md](PLAN/MILESTONES/M714-packed-bezier-usd-export.md) |

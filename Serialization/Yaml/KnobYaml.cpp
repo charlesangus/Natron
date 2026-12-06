@@ -709,10 +709,10 @@ namespace YamlDetail {
             em << YAML::BeginMap;
             emitKey(em, "type");
             em << YAML::Value;
-            emitString(em, knob->typeName);
+            emitString(em, knob.typeName);
             emitKey(em, "dimension");
             em << YAML::Value;
-            emitInt(em, knob->dimension);
+            emitInt(em, knob.dimension);
             emitKey(em, "label");
             em << YAML::Value;
             emitString(em, knob.label);
@@ -735,35 +735,35 @@ namespace YamlDetail {
             emitBool(em, knob.isPersistent);
 
             bool hasDefault = false;
-            for (const KnobDimensionSerialization& dimension : knob->dimensions) {
+            for (const KnobDimensionSerialization& dimension : knob.dimensions) {
                 hasDefault = hasDefault || dimension.defaultValue.has_value();
             }
             if (hasDefault) {
                 emitKey(em, "default");
                 em << YAML::Value;
-                if (knob->dimensions.size() != 1) {
+                if (knob.dimensions.size() != 1) {
                     em << YAML::Flow << YAML::BeginSeq;
                 }
-                for (const KnobDimensionSerialization& dimension : knob->dimensions) {
+                for (const KnobDimensionSerialization& dimension : knob.dimensions) {
                     if (dimension.defaultValue) {
                         emitValue(em, *dimension.defaultValue);
                     } else {
                         em << YAML::Null;
                     }
                 }
-                if (knob->dimensions.size() != 1) {
+                if (knob.dimensions.size() != 1) {
                     em << YAML::EndSeq;
                 }
             }
 
-            if (const KnobChoiceExtraSerialization* choice = std::get_if<KnobChoiceExtraSerialization>(&knob->extraData)) {
+            if (const KnobChoiceExtraSerialization* choice = std::get_if<KnobChoiceExtraSerialization>(&knob.extraData)) {
                 emitKey(em, "entries");
                 em << YAML::Value;
                 emitStringList(em, choice->entries);
                 emitKey(em, "helps");
                 em << YAML::Value;
                 emitStringList(em, choice->helpStrings);
-            } else if (const KnobValueRangeSerialization* range = std::get_if<KnobValueRangeSerialization>(&knob->extraData)) {
+            } else if (const KnobValueRangeSerialization* range = std::get_if<KnobValueRangeSerialization>(&knob.extraData)) {
                 emitKey(em, "range");
                 em << YAML::Value << YAML::Flow << YAML::BeginSeq;
                 emitDouble(em, range->minimum);
@@ -771,19 +771,19 @@ namespace YamlDetail {
                 emitDouble(em, range->displayMinimum);
                 emitDouble(em, range->displayMaximum);
                 em << YAML::EndSeq;
-            } else if (const KnobFileExtraSerialization* file = std::get_if<KnobFileExtraSerialization>(&knob->extraData)) {
+            } else if (const KnobFileExtraSerialization* file = std::get_if<KnobFileExtraSerialization>(&knob.extraData)) {
                 emitKey(em, "sequences");
                 em << YAML::Value;
                 emitBool(em, file->useSequences);
-            } else if (const KnobPathExtraSerialization* path = std::get_if<KnobPathExtraSerialization>(&knob->extraData)) {
+            } else if (const KnobPathExtraSerialization* path = std::get_if<KnobPathExtraSerialization>(&knob.extraData)) {
                 emitKey(em, "multiPath");
                 em << YAML::Value;
                 emitBool(em, path->multiPath);
-            } else if (const KnobLayerSelectExtraSerialization* layerSelect = std::get_if<KnobLayerSelectExtraSerialization>(&knob->extraData)) {
+            } else if (const KnobLayerSelectExtraSerialization* layerSelect = std::get_if<KnobLayerSelectExtraSerialization>(&knob.extraData)) {
                 emitKey(em, "channelButtons");
                 em << YAML::Value;
                 emitBool(em, layerSelect->withChannelButtons);
-            } else if (const KnobTextExtraSerialization* text = std::get_if<KnobTextExtraSerialization>(&knob->extraData)) {
+            } else if (const KnobTextExtraSerialization* text = std::get_if<KnobTextExtraSerialization>(&knob.extraData)) {
                 emitKey(em, "text");
                 em << YAML::Value << YAML::Flow << YAML::BeginMap;
                 emitKey(em, "label");
@@ -796,7 +796,7 @@ namespace YamlDetail {
                 em << YAML::Value;
                 emitBool(em, text->usesRichText);
                 em << YAML::EndMap;
-            } else if (const KnobParametricExtraSerialization* parametric = std::get_if<KnobParametricExtraSerialization>(&knob->extraData)) {
+            } else if (const KnobParametricExtraSerialization* parametric = std::get_if<KnobParametricExtraSerialization>(&knob.extraData)) {
                 emitKey(em, "parametric");
                 em << YAML::Value << YAML::BeginMap;
                 emitKey(em, "labels");
@@ -818,7 +818,7 @@ namespace YamlDetail {
                 emitDouble(em, parametric->rangeMaximum);
                 em << YAML::EndSeq;
                 em << YAML::EndMap;
-            } else if (const KnobButtonExtraSerialization* button = std::get_if<KnobButtonExtraSerialization>(&knob->extraData)) {
+            } else if (const KnobButtonExtraSerialization* button = std::get_if<KnobButtonExtraSerialization>(&knob.extraData)) {
                 emitKey(em, "script");
                 em << YAML::Value;
                 emitString(em, button->script);

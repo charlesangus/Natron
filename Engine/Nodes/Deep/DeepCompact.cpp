@@ -193,7 +193,6 @@ DeepCompact::renderDeep(const DeepRenderActionArgs& args)
     // result lives in the calling thread's scratch, which stays valid until its next call.
     const auto compactAt = [&](int x, int y, bool* ok) -> const DeepPixelScratch* {
         static thread_local DeepPixelScratch compacted;
-        static thread_local DeepPixelScratch tidied;
         static thread_local DeepTidyWorkspace work;
         static thread_local std::vector<const float*> pixelChannels;
 
@@ -218,11 +217,11 @@ DeepCompact::renderDeep(const DeepRenderActionArgs& args)
         view.numChannels = numChannels;
         view.alphaChannelIndex = alphaChannelIndex;
         view.numSamples = (int)count;
-        if (!inputTidy) {
-            DeepPixelOps::tidySamples(view, &tidied, &work);
-            view = tidied.view();
+        if (inputTidy) {
+            (void)DeepCompaction::compactPixel(settings, view, isId.get(), &compacted);
+        } else {
+            (void)DeepCompaction::tidyAndCompactPixel(settings, view, isId.get(), &work, &compacted);
         }
-        DeepCompaction::compactPixel(settings, view, isId.get(), &compacted);
         *ok = true;
 
         return &compacted;

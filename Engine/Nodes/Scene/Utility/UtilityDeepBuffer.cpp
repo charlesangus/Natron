@@ -104,6 +104,29 @@ utilityDeepAovChannels(const WavefrontAovs& aovs,
     return out;
 }
 
+void
+utilityDeepBindingSettings(const HdAovSettingsMap& aovSettings,
+                           UtilityDeepSettings* settings)
+{
+    settings->opacityOnly = false;
+    settings->flatUnread = false;
+
+    const HdAovSettingsMap::const_iterator content = aovSettings.find(TfToken(kHydraDeepAovSettingContent));
+
+    if (content != aovSettings.end()) {
+        const VtValue& value = content->second;
+
+        settings->opacityOnly = (value.IsHolding<std::string>() && value.UncheckedGet<std::string>() == kHydraDeepAovContentOpacity)
+            || (value.IsHolding<TfToken>() && value.UncheckedGet<TfToken>() == TfToken(kHydraDeepAovContentOpacity));
+    }
+
+    const HdAovSettingsMap::const_iterator flatUnread = aovSettings.find(TfToken(kHydraDeepAovSettingFlatUnread));
+
+    if (flatUnread != aovSettings.end() && flatUnread->second.IsHolding<bool>()) {
+        settings->flatUnread = flatUnread->second.UncheckedGet<bool>();
+    }
+}
+
 UtilityDeepBuffer::UtilityDeepBuffer(const SdfPath& id)
     : HdRenderBuffer(id)
 {
@@ -141,6 +164,7 @@ UtilityDeepBuffer::_Deallocate()
     _format = HdFormatInvalid;
     _converged = false;
     _ready = false;
+    _resolveCancelled = false;
     _resolved.reset();
     _bins = WavefrontDeepBins();
     std::vector<float>().swap(_storage);
@@ -164,6 +188,7 @@ UtilityDeepBuffer::Allocate(const GfVec3i& dimensions,
     _format = format;
     _converged = false;
     _ready = false;
+    _resolveCancelled = false;
     _resolved.reset();
     _bins = WavefrontDeepBins();
     std::vector<float>().swap(_storage);
@@ -227,9 +252,6 @@ UtilityDeepBuffer::IsMapped() const
 void
 UtilityDeepBuffer::Resolve()
 {
-    const std::lock_guard<std::mutex> l(_mutex);
-
-    resolveLocked();
 }
 
 bool
@@ -245,9 +267,8 @@ UtilityDeepBuffer::GetResource(bool /*multiSampled*/) const
 {
     const std::lock_guard<std::mutex> l(_mutex);
 
-    resolveLocked();
     if (!_resolved) {
-        return VtValue();
+        return VtValue(describeStateLocked());
     }
 
     return VtValue(*_resolved);
@@ -267,6 +288,7 @@ UtilityDeepBuffer::clear()
     const std::lock_guard<std::mutex> l(_mutex);
 
     _ready = false;
+    _resolveCancelled = false;
     _converged = false;
     _resolved.reset();
 }
@@ -279,6 +301,7 @@ UtilityDeepBuffer::beginFrame(const WavefrontAovs& aovs,
     const std::lock_guard<std::mutex> l(_mutex);
 
     _ready = false;
+    _resolveCancelled = false;
     _resolved.reset();
     _settings = settings;
     _aovChannels = utilityDeepAovChannels(aovs, primvarName);
@@ -305,16 +328,19 @@ UtilityDeepBuffer::restartFrame()
     const std::lock_guard<std::mutex> l(_mutex);
 
     _ready = false;
+    _resolveCancelled = false;
     _resolved.reset();
     std::fill(_storage.begin(), _storage.end(), 0.f);
 }
 
 void
-UtilityDeepBuffer::frameDrawn()
+UtilityDeepBuffer::frameDrawn(const std::atomic<bool>* cancel)
 {
     const std::lock_guard<std::mutex> l(_mutex);
 
     _ready = !_storage.empty();
+    _resolved.reset();
+    _resolveCancelled = !resolveLocked(cancel);
 }
 
 std::string
@@ -322,7 +348,12 @@ UtilityDeepBuffer::describeState() const
 {
     const std::lock_guard<std::mutex> l(_mutex);
 
-    resolveLocked();
+    return describeStateLocked();
+}
+
+std::string
+UtilityDeepBuffer::describeStateLocked() const
+{
     if (_resolved) {
         return std::string();
     }
@@ -332,6 +363,9 @@ UtilityDeepBuffer::describeState() const
     }
     if (!_ready) {
         return "the deep buffer (" + size + ") was never marked drawn, or was cleared or restarted after the draw";
+    }
+    if (_resolveCancelled) {
+        return "the deep frame (" + size + ") was cancelled while its samples were built";
     }
 
     return "the deep buffer (" + size + ") was drawn but resolved to no samples";
@@ -345,11 +379,13 @@ UtilityDeepBuffer::binFloatsPerPixel() const
     return _bins.data ? _bins.pixelFloats() : 0;
 }
 
-void
-UtilityDeepBuffer::resolveLocked() const
+bool
+UtilityDeepBuffer::resolveLocked(const std::atomic<bool>* cancel)
 {
-    if (_resolved || !_ready || !_bins.data) {
-        return;
+    const std::uint32_t kRowsPerCancelCheck = 16;
+
+    if (!_ready || !_bins.data) {
+        return true;
     }
 
     const std::size_t colourChannels = _settings.opacityOnly ? 0 : 3;
@@ -393,6 +429,9 @@ UtilityDeepBuffer::resolveLocked() const
     std::uint64_t total = 0;
 
     for (std::uint32_t y = 0; y < _height; ++y) {
+        if (cancel && ((y % kRowsPerCancelCheck) == 0) && cancel->load()) {
+            return false;
+        }
         for (std::uint32_t x = 0; x < _width; ++x) {
             const std::size_t pixelIndex = std::size_t(y) * _width + x;
             const float* pixel = _bins.pixel(x, y);
@@ -475,6 +514,8 @@ UtilityDeepBuffer::resolveLocked() const
     }
     out->samples = samples;
     _resolved = out;
+
+    return true;
 }
 
 NATRON_NAMESPACE_EXIT

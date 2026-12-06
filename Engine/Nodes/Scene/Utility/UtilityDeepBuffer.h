@@ -28,6 +28,7 @@
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -35,6 +36,7 @@
 #include <string>
 #include <vector>
 
+#include <pxr/imaging/hd/aov.h>
 #include <pxr/imaging/hd/renderBuffer.h>
 
 #include "Global/Macros.h"
@@ -55,10 +57,13 @@ struct UtilityDeepSettings {
     // Whether the samples are only Z, ZBack and A (HydraDeepBuffer::opacityChannelNames()), set by the deep AOV's
     // binding rather than by a render setting.
     bool opacityOnly = false;
+    // Whether the host reads none of the flat AOVs bound beside the deep AOV, so that their pass is not drawn; set by
+    // the deep AOV's binding.
+    bool flatUnread = false;
 
     bool operator==(const UtilityDeepSettings& other) const
     {
-        return opacityOnly == other.opacityOnly && compaction.mergeDistance == other.compaction.mergeDistance && compaction.maxSamples == other.compaction.maxSamples
+        return opacityOnly == other.opacityOnly && flatUnread == other.flatUnread && compaction.mergeDistance == other.compaction.mergeDistance && compaction.maxSamples == other.compaction.maxSamples
             && compaction.alphaCull == other.compaction.alphaCull && compaction.occlusionCutoff == other.compaction.occlusionCutoff
             && workingSamples == other.workingSamples;
     }
@@ -91,6 +96,14 @@ std::vector<UtilityDeepAovChannels> utilityDeepAovChannels(const WavefrontAovs& 
                                                            const std::string& primvarName);
 
 /**
+ * @brief Sets settings' opacityOnly and flatUnread from the aovSettings of the deep AOV's binding: kHydraDeepAovSettingContent
+ * as a string or a token, and kHydraDeepAovSettingFlatUnread as a bool. A key that is missing or holds anything else
+ * leaves its field false.
+ **/
+void utilityDeepBindingSettings(const PXR_NS::HdAovSettingsMap& aovSettings,
+                                UtilityDeepSettings* settings);
+
+/**
  * @brief The render buffer of the `deep` AOV: it keeps no pixels, but the fragments of its frame, which Resolve() turns
  * into the samples of each pixel front to back, compacted, and GetResource() hands out as a HydraDeepBuffer in a VtValue.
  **/
@@ -116,10 +129,11 @@ public:
     virtual void* Map() OVERRIDE;
     virtual void Unmap() OVERRIDE;
     virtual bool IsMapped() const OVERRIDE;
-    // Builds the samples of a frame whose fragments are in, once; a later call or one before the frame is in does nothing.
+    // Nothing to do: frameDrawn() builds the samples, on the frame's thread.
     virtual void Resolve() OVERRIDE;
     virtual bool IsConverged() const OVERRIDE;
-    // A HydraDeepBuffer in a VtValue, resolving first; empty until the frame has drawn all its fragments.
+    // A HydraDeepBuffer in a VtValue once frameDrawn() has built the samples, and until then why there are none, as a
+    // std::string.
     virtual PXR_NS::VtValue GetResource(bool multiSampled) const OVERRIDE;
 
     void setConverged(bool converged);
@@ -140,8 +154,12 @@ public:
     // Zeroes the bins for a frame that starts over, as on the CPU after the GPU gave up part way.
     void restartFrame();
 
-    // The frame has drawn all its fragments: Resolve() may build the samples.
-    void frameDrawn();
+    /**
+     * @brief The frame has drawn all its fragments: builds the samples GetResource() hands out, on the caller's
+     * thread, so that the host's cancel, which sets cancel, cuts it short. A build cut short leaves no samples. cancel
+     * may be null.
+     **/
+    void frameDrawn(const std::atomic<bool>* cancel = nullptr);
 
     // Why GetResource() has nothing, or "" when it has the samples; for the error of a deep frame that gave none.
     std::string describeState() const;
@@ -156,13 +174,16 @@ private:
     PXR_NS::HdFormat _format = PXR_NS::HdFormatInvalid;
     bool _converged = false;
     bool _ready = false;
+    bool _resolveCancelled = false;
     WavefrontDeepBins _bins;
     std::vector<float> _storage;
     std::vector<UtilityDeepAovChannels> _aovChannels;
     UtilityDeepSettings _settings;
-    mutable std::shared_ptr<HydraDeepBuffer> _resolved;
+    std::shared_ptr<HydraDeepBuffer> _resolved;
 
-    void resolveLocked() const;
+    // False when cancel was set before every row was built.
+    bool resolveLocked(const std::atomic<bool>* cancel);
+    std::string describeStateLocked() const;
 
     virtual void _Deallocate() OVERRIDE;
 };

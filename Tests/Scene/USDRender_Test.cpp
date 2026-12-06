@@ -3706,6 +3706,95 @@ def Scope "Render"
     EXPECT_TRUE(image->hasChannel(DeepLayers::channelName(AovLayers::normalLayer(), 2)));
 }
 
+// A deep primId holds what the flat primId holds for the same prim, the hash of its path, so that the two and the
+// primId metadata match: the delegate's own prim indices mean nothing past its render.
+TEST_F(USDRenderDeepTest, DeepPrimIdIsTheFlatPrimId)
+{
+    const std::string scene = deepCubeScene(true) + R"(
+def Scope "Render"
+{
+    def RenderSettings "rendersettings"
+    {
+        rel products = </Render/product>
+    }
+
+    def RenderProduct "product"
+    {
+        rel orderedVars = [</Render/product/primId>]
+
+        def RenderVar "primId"
+        {
+            uniform string sourceName = "primId"
+        }
+    }
+}
+)";
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string path = writeScene(tmp, "deep-primid.usda", scene);
+    ASSERT_FALSE(path.empty());
+    NodePtr flat = createLitRender(path, kRenderDelegateUtilityId, false);
+    NodePtr deep = createDeepRender(path, false);
+    ASSERT_TRUE(flat && deep);
+
+    std::list<ImageLayerDesc> layers;
+    layers.push_back(ImageLayerDesc("primId", std::vector<std::string>(1, "id")));
+    std::vector<RenderedPlane> planes;
+    std::string error;
+    ASSERT_TRUE(renderNodePlanesDirect(flat, 1., ViewIdx(0), 0, RectI(0, 0, kWidth, kHeight), layers, &planes, &error)) << error;
+    ASSERT_EQ(1u, planes.size());
+    const std::vector<float>& flatIds = planes[0].pixels;
+    ASSERT_EQ((std::size_t)kWidth * kHeight, flatIds.size());
+
+    DeepImagePtr image;
+    ASSERT_TRUE(renderDeepImage(deep, &image));
+    const std::string primIdChannel = DeepLayers::channelName(AovLayers::primIdLayer(), 0);
+    ASSERT_TRUE(image->hasChannel(primIdChannel));
+
+    const float left = HydraRender::hashToFloat(HydraRender::primPathHash("/World/Left"));
+    const float right = HydraRender::hashToFloat(HydraRender::primPathHash("/World/Right"));
+    int matched[2] = { 0, 0 };
+    for (int y = 1; y < kHeight - 1; ++y) {
+        for (int x = 1; x < kWidth - 1; ++x) {
+            const float id = flatIds[(std::size_t)y * kWidth + x];
+            if (sameBits(id, 0.f)) {
+                continue;
+            }
+            // Pixels on a silhouette may see another prim first in one render than in the other.
+            bool interior = true;
+            for (int d = 0; interior && (d < 4); ++d) {
+                const int nx = x + (d == 0) - (d == 1);
+                const int ny = y + (d == 2) - (d == 3);
+                interior = sameBits(flatIds[(std::size_t)ny * kWidth + nx], id);
+            }
+            if (!interior) {
+                continue;
+            }
+            std::vector<std::string> names;
+            std::vector<DeepSample> samples;
+            ASSERT_TRUE(DeepFlatten::getSamplesAtPixel(*image, x, y, &names, &samples)) << "pixel " << x << "," << y;
+            ASSERT_FALSE(samples.empty()) << "pixel " << x << "," << y;
+            const std::size_t channel = std::find(names.begin(), names.end(), primIdChannel) - names.begin();
+            ASSERT_LT(channel, names.size());
+            const DeepSample* front = &samples[0];
+            for (const DeepSample& sample : samples) {
+                if (sample.z < front->z) {
+                    front = &sample;
+                }
+            }
+            const float deepId = front->channels[channel];
+            EXPECT_TRUE(sameBits(id, deepId)) << "pixel " << x << "," << y << ": flat " << id << ", deep " << deepId;
+            if (sameBits(deepId, left)) {
+                ++matched[0];
+            } else if (sameBits(deepId, right)) {
+                ++matched[1];
+            }
+        }
+    }
+    EXPECT_GT(matched[0], 0) << "no interior pixel of /World/Left";
+    EXPECT_GT(matched[1], 0) << "no interior pixel of /World/Right";
+}
+
 // A deep merge holdout by a card gives the same coverage with the opacity-only render as with the full one.
 TEST_F(USDRenderDeepTest, OpacityOnlyIsHeldOutLikeFull)
 {

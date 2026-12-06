@@ -1573,7 +1573,7 @@ nudgeCyclesKnob(KnobI* k)
 const std::set<std::string>&
 cyclesHostDeepKeys()
 {
-    static const std::set<std::string> keys = { kCyclesDeepMaxSamplesKey, kCyclesDeepAlphaCullKey, kCyclesDeepOcclusionCutoffKey };
+    static const std::set<std::string> keys = { kHydraDeepMaxSamplesKey, kHydraDeepAlphaCullKey, kHydraDeepOcclusionCutoffKey };
 
     return keys;
 }
@@ -1826,9 +1826,9 @@ TEST_F(USDRenderCyclesTest, MenusStartOnTheDeclaredDefault)
 
     const DeepCompaction::Settings compactionDefaults;
     const std::map<std::string, PXR_NS::VtValue> hostDefaults = {
-        { kCyclesDeepMaxSamplesKey, PXR_NS::VtValue(compactionDefaults.maxSamples) },
-        { kCyclesDeepAlphaCullKey, PXR_NS::VtValue(compactionDefaults.alphaCull) },
-        { kCyclesDeepOcclusionCutoffKey, PXR_NS::VtValue(compactionDefaults.occlusionCutoff) },
+        { kHydraDeepMaxSamplesKey, PXR_NS::VtValue(compactionDefaults.maxSamples) },
+        { kHydraDeepAlphaCullKey, PXR_NS::VtValue(compactionDefaults.alphaCull) },
+        { kHydraDeepOcclusionCutoffKey, PXR_NS::VtValue(compactionDefaults.occlusionCutoff) },
     };
 
     for (const RenderSettingsKnobs::CuratedSetting& c : CyclesSettings::curated().settings) {
@@ -1982,9 +1982,9 @@ TEST_F(USDRenderCyclesTest, CuratedKnobsReachTheDelegate)
     }
     // The compaction settings reach the host's compaction of the deep AOV instead.
     const DeepCompaction::Settings compaction = CyclesAovs::deepCompaction(sent);
-    EXPECT_EQ(PXR_NS::VtValue(compaction.maxSamples), sent[kCyclesDeepMaxSamplesKey]);
-    EXPECT_EQ(PXR_NS::VtValue(compaction.alphaCull), sent[kCyclesDeepAlphaCullKey]);
-    EXPECT_EQ(PXR_NS::VtValue(compaction.occlusionCutoff), sent[kCyclesDeepOcclusionCutoffKey]);
+    EXPECT_EQ(PXR_NS::VtValue(compaction.maxSamples), sent[kHydraDeepMaxSamplesKey]);
+    EXPECT_EQ(PXR_NS::VtValue(compaction.alphaCull), sent[kHydraDeepAlphaCullKey]);
+    EXPECT_EQ(PXR_NS::VtValue(compaction.occlusionCutoff), sent[kHydraDeepOcclusionCutoffKey]);
     EXPECT_EQ(PXR_NS::VtValue(compaction.mergeDistance), sent[kCyclesDeepMergeDistanceKey]);
 
     KnobBool* useDenoise = dynamic_cast<KnobBool*>(settings->knob(kRenderDelegateCyclesId, denoise).get());
@@ -3996,12 +3996,16 @@ TEST_F(USDRenderCyclesDeepTest, DeepMaxSamplesCapsEveryPixel)
 
     const RenderSettingsKnobs* settings = cyclesSettingsOf(node);
     ASSERT_TRUE(settings != nullptr);
-    KnobInt* maxSamples = dynamic_cast<KnobInt*>(settings->knob(kRenderDelegateCyclesId, kCyclesDeepMaxSamplesKey).get());
+    KnobInt* maxSamples = dynamic_cast<KnobInt*>(settings->knob(kRenderDelegateCyclesId, kHydraDeepMaxSamplesKey).get());
     ASSERT_TRUE(maxSamples != nullptr);
+    // The host compacts by Deep Max Samples, which hdCycles never sees: changing it recompacts the frame
+    // without making the engine again.
+    const std::uint64_t builds = HydraRender::getEngineBuildCount();
     maxSamples->setValue(2);
     appPTR->clearAllCaches();
     DeepImagePtr capped;
     ASSERT_TRUE(renderDeepImage(node, &capped));
+    EXPECT_EQ(builds, HydraRender::getEngineBuildCount());
 
     const std::vector<U32>& counts = capped->getSampleTable().getCounts();
     ASSERT_EQ((std::size_t)kSize * (std::size_t)kSize, counts.size());

@@ -38,6 +38,7 @@
 #include <pxr/base/vt/value.h>
 
 #include "Engine/DeepCompaction.h"
+#include "Engine/Nodes/Scene/HydraDeepHost.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
 PXR_NAMESPACE_OPEN_SCOPE
@@ -47,10 +48,6 @@ PXR_NAMESPACE_CLOSE_SCOPE
 // hdMoonray's HdRendererPlugin type name.
 #define kMoonRayRendererId "HdMoonrayRendererPlugin"
 #define kMoonRayDeepZToleranceKey "moonray:sceneVariable:deep_z_tolerance"
-// Deep compaction settings Natron applies to the deep frame itself; hdMoonray does not read them.
-#define kMoonRayDeepMaxSamplesKey "natron:deepMaxSamples"
-#define kMoonRayDeepAlphaCullKey "natron:deepAlphaCull"
-#define kMoonRayDeepOcclusionCutoffKey "natron:deepOcclusionCutoff"
 
 NATRON_NAMESPACE_ENTER
 
@@ -85,13 +82,6 @@ float cameraDepth(float value) WARN_UNUSED_RETURN;
  * Cull and Deep Occlusion Cutoff apply as sent, each at DeepCompaction::Settings' default when not sent.
  **/
 DeepCompaction::Settings deepCompaction(const std::map<std::string, PXR_NS::VtValue>& settings) WARN_UNUSED_RETURN;
-
-/**
- * @brief Removes from settings the deep compaction settings the host applies itself (the
- * natron:deep* keys), which hdMoonray does not read, so that changing them does not make the
- * engine again. deep_z_tolerance stays: MoonRay merges its own samples by it too.
- **/
-void eraseHostSettings(std::map<std::string, PXR_NS::VtValue>* settings);
 
 /**
  * @brief The cores the Arras session leaves free so that MoonRay renders on threadBudget threads of

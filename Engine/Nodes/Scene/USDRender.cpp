@@ -3025,6 +3025,8 @@ USDRender::renderDeep(const DeepRenderActionArgs& args)
         request.aovs.clear();
         deepAov.settings[kHydraDeepAovSettingContent] = PXR_NS::VtValue(std::string(kHydraDeepAovContentOpacity));
     }
+    // The flat AOVs only name the per-sample ones: no pixel of theirs is read, so a delegate need not draw them.
+    deepAov.settings[kHydraDeepAovSettingFlatUnread] = PXR_NS::VtValue(true);
     request.aovs.push_back(deepAov);
     request.aovPixels = std::set<PXR_NS::TfToken>();
     request.planes = 1u << HydraRender::ePlaneColor;

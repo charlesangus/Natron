@@ -884,6 +884,57 @@ TEST_P(NatronUtilityDeep, BindingDeepBesideColourLeavesTheColourUnchanged)
     }
 }
 
+// Until a frame is drawn the buffer hands out why it has no samples, which the host shows as the deep output's error.
+TEST_P(NatronUtilityDeep, AnUndrawnBufferHandsOutWhyItHasNoSamples)
+{
+    if (!available()) {
+        return;
+    }
+    UtilityDeepBuffer buffer(SdfPath("/aov_deep"));
+
+    ASSERT_TRUE(buffer.Allocate(GfVec3i(kSize, kSize, 1), HdFormatFloat32Vec4, false));
+
+    UtilityDeepFilm film(buffer, wavefrontBaseAovs(), std::string(), UtilityDeepSettings());
+
+    buffer.Resolve();
+
+    const VtValue resource = buffer.GetResource(false);
+
+    ASSERT_TRUE(resource.IsHolding<std::string>());
+    EXPECT_FALSE(resource.UncheckedGet<std::string>().empty());
+    EXPECT_EQ(resource.UncheckedGet<std::string>(), buffer.describeState());
+}
+
+// The samples are built when the frame is drawn, on the frame's thread, and a cancel set by then leaves none: the
+// host's read after a cancel never waits on a whole frame's build.
+TEST_P(NatronUtilityDeep, ACancelledFrameBuildsNoSamples)
+{
+    if (!available()) {
+        return;
+    }
+    addCard("A", 0., 0.5f);
+
+    UtilityDeepBuffer buffer(SdfPath("/aov_deep"));
+
+    ASSERT_TRUE(buffer.Allocate(GfVec3i(kSize, kSize, 1), HdFormatFloat32Vec4, false));
+
+    const std::atomic<bool> cancelled(true);
+    UtilityDeepFilm film(buffer, wavefrontBaseAovs(), std::string(), UtilityDeepSettings(), &cancelled);
+
+    film.frameDrawn();
+
+    const VtValue resource = buffer.GetResource(false);
+
+    ASSERT_TRUE(resource.IsHolding<std::string>());
+    EXPECT_NE(std::string::npos, resource.UncheckedGet<std::string>().find("cancelled")) << resource.UncheckedGet<std::string>();
+
+    const std::atomic<bool> running(false);
+    UtilityDeepFilm next(buffer, wavefrontBaseAovs(), std::string(), UtilityDeepSettings(), &running);
+
+    drawFilm(next);
+    EXPECT_TRUE(buffer.GetResource(false).IsHolding<HydraDeepBuffer>());
+}
+
 // Without the Vulkan backend there is no GPU executor to run the Gpu cases on, and the bundled gtest cannot record a
 // skip, so they are not registered rather than passing with nothing run.
 #ifdef NATRON_HAVE_GPU
@@ -934,4 +985,37 @@ TEST(HydraDeepBufferValidity, RejectsOffsetsAndChannelsThatDoNotCoverTheSamples)
     wrapped->offsets[1] = UINT64_MAX;
     overflow.samples = wrapped;
     EXPECT_FALSE(overflow.valid());
+}
+
+// The deep AOV's binding says which channels the delegate gives and whether the flat AOVs beside it are read.
+TEST(UtilityDeepBindingSettings, ReadsTheContentAndFlatUnreadKeys)
+{
+    UtilityDeepSettings settings;
+    HdAovSettingsMap aovSettings;
+
+    settings.opacityOnly = true;
+    settings.flatUnread = true;
+    utilityDeepBindingSettings(aovSettings, &settings);
+    EXPECT_FALSE(settings.opacityOnly);
+    EXPECT_FALSE(settings.flatUnread);
+
+    aovSettings[TfToken(kHydraDeepAovSettingContent)] = VtValue(std::string(kHydraDeepAovContentOpacity));
+    aovSettings[TfToken(kHydraDeepAovSettingFlatUnread)] = VtValue(true);
+    utilityDeepBindingSettings(aovSettings, &settings);
+    EXPECT_TRUE(settings.opacityOnly);
+    EXPECT_TRUE(settings.flatUnread);
+
+    aovSettings[TfToken(kHydraDeepAovSettingContent)] = VtValue(TfToken(kHydraDeepAovContentOpacity));
+    aovSettings[TfToken(kHydraDeepAovSettingFlatUnread)] = VtValue(std::string("true"));
+    utilityDeepBindingSettings(aovSettings, &settings);
+    EXPECT_TRUE(settings.opacityOnly);
+    EXPECT_FALSE(settings.flatUnread);
+
+    aovSettings[TfToken(kHydraDeepAovSettingContent)] = VtValue(std::string("full"));
+    utilityDeepBindingSettings(aovSettings, &settings);
+    EXPECT_FALSE(settings.opacityOnly);
+
+    UtilityDeepSettings unread;
+    unread.flatUnread = true;
+    EXPECT_FALSE(unread == UtilityDeepSettings());
 }

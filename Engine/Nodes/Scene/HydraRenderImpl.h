@@ -262,7 +262,9 @@ struct Request {
     // their channel count and no pixels: converting each pass of a large frame costs time and memory
     // a render asked for a few of its layers does not need.
     std::optional<std::set<PXR_NS::TfToken>> aovPixels;
-    // Whether the result carries deepFlat, which costs a copy of the deep AOV's pixels.
+    // Whether the result carries deepFlat, which costs a copy of the deep AOV's pixels. No node asks for it: it is how
+    // a test holds Cycles' samples to the pixels Cycles composited from them, as the engine's buffers are not
+    // reachable past HydraRender.
     bool deepFlat = false;
     // The camera's shutter:open and shutter:close, in frames relative to time.
     double shutterOpen = 0.;
@@ -301,7 +303,7 @@ struct RenderTrace {
     std::int64_t resetsRequested = -1;
     std::int64_t resetsWritten = -1;
     std::int64_t resetsConverged = -1;
-    // The bytes Cycles' deep buffers hold while it renders.
+    // The bytes Cycles' deep buffers hold while it renders, which only its delegate's stats report.
     std::int64_t deepBytes = -1;
     bool converged = false;
     // The delegate's own figures at the last pass: Cycles' device memory in use, which holds a
@@ -351,8 +353,10 @@ struct Result {
     // The request's aovs it gave no buffer for.
     std::vector<PXR_NS::TfToken> rejectedAovs;
     // The per-sample buffer the resource of the delegate's deep AOV ("deep", Cycles' "cycles:deep")
-    // holds, Cycles' compacted by its deep settings; invalid when the request did not ask for that
-    // AOV or the delegate gave none. That AOV is not in `aovs`.
+    // holds; invalid when the request did not ask for that AOV or the delegate gave none. That AOV is
+    // not in `aovs`. Cycles' and MoonRay's are tidied and compacted by their deep settings here;
+    // Natron Utility's arrive compacted. Utility's and Cycles' primId.id hold the hash the flat primId
+    // holds, as MoonRay's do.
     HydraDeepBuffer deep;
     // Why `deep` is invalid when the request asked for the deep AOV; empty otherwise.
     std::string deepFailure;
@@ -360,7 +364,8 @@ struct Result {
     // HydraDeepBuffer::kLayoutVersion, which leaves `deep` invalid; unset otherwise.
     std::optional<std::uint32_t> deepLayoutVersion;
     // 4 per pixel: Cycles' front-to-back composite of `deep`'s samples before their compaction, the
-    // pixels of its deep AOV; empty for another delegate or a request whose deepFlat is false.
+    // pixels of its deep AOV; empty for another delegate or a request whose deepFlat is false. Only
+    // tests read it (see Request::deepFlat).
     std::vector<float> deepFlat;
     // The dictionary the delegate's render stats hold for an AOV under "aovMetadata:<aov>", by AOV.
     std::map<PXR_NS::TfToken, PXR_NS::VtDictionary> aovMetadata;

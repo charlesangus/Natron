@@ -44,7 +44,6 @@
 #include <optional>
 #include <set>
 #include <thread>
-#include <typeinfo>
 #include <unordered_map>
 #include <utility>
 
@@ -105,6 +104,7 @@
 #include "Engine/Nodes/Scene/DelegateSupport.h"
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/HeadlessGLContext.h"
+#include "Engine/Nodes/Scene/HydraDeepHost.h"
 #include "Engine/Nodes/Scene/HydraGLContext.h"
 #include "Engine/Nodes/Scene/LiveTextureSceneIndex.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
@@ -120,7 +120,6 @@
 #include "Engine/Nodes/Scene/StormIdPass.h"
 #include "Engine/Nodes/Scene/StormPtexBindingFilter.h"
 #include "Engine/Nodes/Scene/StormPtexBudget.h"
-#include "Engine/Nodes/Scene/Utility/UtilityDeepBuffer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #ifdef NATRON_HAVE_GPU
 #include "Engine/AppManager.h"
@@ -1211,8 +1210,8 @@ struct EngineEntry {
     bool stopped = false;
     // The render settings the engine was made with: the request's, setRendererSettings()'s on top.
     std::map<std::string, VtValue> settings;
-    // The last request's MoonRay deep compaction, kept out of settings so that it does not make the
-    // engine again.
+    // The last request's deep compaction for Cycles and MoonRay, whose deep frames the host compacts,
+    // kept out of settings so that changing it recompacts the frame rather than making the engine again.
     DeepCompaction::Settings deepCompaction;
     // The thread budget a MoonRay engine was made with: its Arras session takes its cores when it starts.
     int threads = 0;
@@ -2289,22 +2288,14 @@ readDeepResource(const EngineEntry& entry,
     }
     buffer->Resolve();
     const VtValue resource = buffer->GetResource(false);
-    // Cycles hands out why it has no samples.
+    // A deep buffer with no samples to hand out hands out why instead.
     if (resource.IsHolding<std::string>() && !resource.UncheckedGet<std::string>().empty()) {
         *why = resource.UncheckedGet<std::string>();
 
         return false;
     }
     if (!resource.IsHolding<HydraDeepBuffer>()) {
-        const UtilityDeepBuffer* utilityDeep = dynamic_cast<const UtilityDeepBuffer*>(buffer);
-        if (utilityDeep) {
-            *why = utilityDeep->describeState();
-        } else {
-            *why = std::string("the render buffer bound for the AOV is a ") + typeid(*buffer).name() + ", not a deep buffer (id " + buffer->GetId().GetString() + ")";
-        }
-        if (why->empty()) {
-            *why = "the deep buffer gave no resource";
-        }
+        *why = "the render buffer bound for the AOV holds no deep data (id " + buffer->GetId().GetString() + ")";
 
         return false;
     }
@@ -2326,109 +2317,25 @@ readDeepResource(const EngineEntry& entry,
     return true;
 }
 
-// *deep with every pixel tidied and compacted by settings, into samples of its own; false when
-// cancel is set first.
+// Utility's and Cycles' deep primId.id hold Hydra prim indices and their instanceId.id instance
+// indices, which mean nothing past this engine: primId.id becomes the hash of the prim's path, as the
+// flat primId holds. Both are decoded with the instance index as the delegate hands it out.
 bool
-compactDeep(const DeepCompaction::Settings& settings,
-            const RenderCancel* cancel,
-            HydraDeepBuffer* deep)
+decodeDeepIds(const EngineEntry& entry,
+              const RenderCancel* cancel,
+              HydraDeepBuffer* deep)
 {
-    const std::size_t kPixelsPerCancelCheck = 16384;
-    const int zIndex = deep->channelIndex("Z");
-    const int zBackIndex = deep->channelIndex("ZBack");
-    if (settings.isNoOp() || (zIndex < 0)) {
-        return true;
-    }
-    std::vector<int> sources;
-    std::unique_ptr<bool[]> isId(new bool[deep->channelNames.size()]);
-    int alphaChannelIndex = -1;
-    for (std::size_t c = 0; c < deep->channelNames.size(); ++c) {
-        if (((int)c == zIndex) || ((int)c == zBackIndex)) {
-            continue;
-        }
-        if (deep->channelNames[c] == "A") {
-            alphaChannelIndex = (int)sources.size();
-        }
-        isId[sources.size()] = DeepCompaction::isIdChannelName(deep->channelNames[c]);
-        sources.push_back((int)c);
-    }
-    const HydraDeepSamples& in = *deep->samples;
-    std::shared_ptr<HydraDeepSamples> out = std::make_shared<HydraDeepSamples>();
-    const std::size_t pixels = in.sampleCounts.size();
-    out->sampleCounts.resize(pixels);
-    out->offsets.resize(pixels);
-    out->channels.resize(in.channels.size());
-    std::vector<const float*> pointers(sources.size());
-    DeepTidyWorkspace work;
-    DeepPixelScratch compacted;
-    std::uint64_t total = 0;
-    for (std::size_t i = 0; i < pixels; ++i) {
-        if (cancel && ((i % kPixelsPerCancelCheck) == 0) && cancel->requested()) {
-            return false;
-        }
-        const std::uint64_t offset = in.offsets[i];
-        DeepPixelView view;
-        view.z = in.channels[(std::size_t)zIndex].data() + offset;
-        view.zback = (zBackIndex >= 0) ? in.channels[(std::size_t)zBackIndex].data() + offset : nullptr;
-        for (std::size_t c = 0; c < sources.size(); ++c) {
-            pointers[c] = in.channels[(std::size_t)sources[c]].data() + offset;
-        }
-        view.channels = pointers.data();
-        view.numChannels = (int)sources.size();
-        view.alphaChannelIndex = alphaChannelIndex;
-        view.numSamples = (int)in.sampleCounts[i];
-        const int kept = DeepCompaction::tidyAndCompactPixel(settings, view, isId.get(), &work, &compacted);
-        out->sampleCounts[i] = (std::uint32_t)kept;
-        out->offsets[i] = total;
-        out->channels[(std::size_t)zIndex].insert(out->channels[(std::size_t)zIndex].end(), compacted.z(), compacted.z() + kept);
-        if (zBackIndex >= 0) {
-            out->channels[(std::size_t)zBackIndex].insert(out->channels[(std::size_t)zBackIndex].end(), compacted.zback(), compacted.zback() + kept);
-        }
-        for (std::size_t c = 0; c < sources.size(); ++c) {
-            out->channels[(std::size_t)sources[c]].insert(out->channels[(std::size_t)sources[c]].end(), compacted.channel((int)c), compacted.channel((int)c) + kept);
-        }
-        total += (std::uint64_t)kept;
-    }
-    deep->samples = out;
+    UsdImagingGLEngine* engine = entry.engine.get();
 
-    return true;
-}
+    return HydraDeepHost::decodeIds([engine](std::int32_t prim, std::int32_t instance) {
+        SdfPath path;
+        if (!engine->DecodeIntersection(prim, instance, &path) || path.IsEmpty()) {
+            return 0.f;
+        }
 
-// Cycles' deep primId.id holds Hydra prim indices and its instanceId.id instance indices: primId.id
-// becomes the hash of the prim's path, as the flat primId holds (0 where nothing was hit).
-void
-decodeCyclesDeepIds(const EngineEntry& entry,
-                    HydraDeepBuffer* deep)
-{
-    const int primIndex = deep->channelIndex("primId.id");
-    const int instanceIndex = deep->channelIndex("instanceId.id");
-    if ((primIndex < 0) || (instanceIndex < 0) || !deep->samples) {
-        return;
-    }
-    std::shared_ptr<HydraDeepSamples> samples = std::make_shared<HydraDeepSamples>(*deep->samples);
-    std::vector<float>& prims = samples->channels[(std::size_t)primIndex];
-    const std::vector<float>& instances = samples->channels[(std::size_t)instanceIndex];
-    std::unordered_map<std::uint64_t, float> decoded;
-    for (std::size_t i = 0; i < prims.size(); ++i) {
-        const std::int32_t prim = (std::int32_t)prims[i];
-        if (prim < 0) {
-            prims[i] = 0.f;
-            continue;
-        }
-        const std::int32_t instance = (std::int32_t)instances[i];
-        const std::uint64_t key = ((std::uint64_t)(std::uint32_t)prim << 32) | (std::uint64_t)(std::uint32_t)instance;
-        std::unordered_map<std::uint64_t, float>::const_iterator found = decoded.find(key);
-        if (found == decoded.end()) {
-            SdfPath path;
-            float hash = 0.f;
-            if (entry.engine->DecodeIntersection(prim, instance, &path) && !path.IsEmpty()) {
-                hash = HydraRender::hashToFloat(HydraRender::primPathHash(path.GetString()));
-            }
-            found = decoded.emplace(key, hash).first;
-        }
-        prims[i] = found->second;
-    }
-    deep->samples = samples;
+        return HydraRender::hashToFloat(HydraRender::primPathHash(path.GetString()));
+    },
+                                    cancel ? cancel->requestedFlag() : nullptr, deep);
 }
 
 // The request's AOVs of entry's last render, the pixels of those in aovPixels (of all when it is
@@ -2458,12 +2365,15 @@ readAovs(const EngineEntry& entry,
                 continue;
             }
             if (MoonRayAovs::isMoonRay(entry.renderer)) {
-                if (!compactDeep(entry.deepCompaction, cancel, &result->deep)) {
+                if (!HydraDeepHost::tidyAndCompact(entry.deepCompaction, cancel ? cancel->requestedFlag() : nullptr, &result->deep)) {
                     return false;
                 }
                 continue;
             }
             if (!CyclesAovs::isCycles(entry.renderer)) {
+                if (!decodeDeepIds(entry, cancel, &result->deep)) {
+                    return false;
+                }
                 continue;
             }
             if (deepFlat && (!aovPixels || aovPixels->count(aov.name))) {
@@ -2481,10 +2391,12 @@ readAovs(const EngineEntry& entry,
                     }
                 }
             }
-            if (!compactDeep(CyclesAovs::deepCompaction(entry.settings), cancel, &result->deep)) {
+            if (!HydraDeepHost::tidyAndCompact(entry.deepCompaction, cancel ? cancel->requestedFlag() : nullptr, &result->deep)) {
                 return false;
             }
-            decodeCyclesDeepIds(entry, &result->deep);
+            if (!decodeDeepIds(entry, cancel, &result->deep)) {
+                return false;
+            }
             continue;
         }
         if (std::find(entry.refusedAovs.begin(), entry.refusedAovs.end(), aov.name) != entry.refusedAovs.end()) {
@@ -2737,8 +2649,10 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     }
     if (MoonRayAovs::isMoonRay(renderer)) {
         entry.deepCompaction = MoonRayAovs::deepCompaction(settings);
-        MoonRayAovs::eraseHostSettings(&settings);
+    } else if (CyclesAovs::isCycles(renderer)) {
+        entry.deepCompaction = CyclesAovs::deepCompaction(settings);
     }
+    HydraDeepHost::eraseHostSettings(&settings);
     // The shutter decides which motion samples the delegate syncs, so a new one makes the engine
     // again, as its settings do; the camera's motion is only traced, so it is set on each render.
     if (renderer == kRenderDelegateUtilityId) {
@@ -6857,7 +6771,7 @@ ProgressiveRender::setSettings(const std::map<std::string, VtValue>& settings)
 {
     // The viewer renders no deep frame, so the host's compaction settings would only remake the engine.
     std::map<std::string, VtValue> engineSettings = settings;
-    MoonRayAovs::eraseHostSettings(&engineSettings);
+    HydraDeepHost::eraseHostSettings(&engineSettings);
     std::lock_guard<std::mutex> l(_imp->mutex);
 
     if (engineSettings == _imp->settings) {

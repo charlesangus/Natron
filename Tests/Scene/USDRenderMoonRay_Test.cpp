@@ -1094,7 +1094,7 @@ nudgeMoonRayKnob(KnobI* k)
 const std::set<std::string>&
 moonRayHostDeepKeys()
 {
-    static const std::set<std::string> keys = { kMoonRayDeepMaxSamplesKey, kMoonRayDeepAlphaCullKey, kMoonRayDeepOcclusionCutoffKey };
+    static const std::set<std::string> keys = { kHydraDeepMaxSamplesKey, kHydraDeepAlphaCullKey, kHydraDeepOcclusionCutoffKey };
 
     return keys;
 }
@@ -1121,9 +1121,9 @@ moonRayScriptNames()
         { "denoiseAlbedoGuiding", "moonrayDenoiseAlbedoGuiding" },
         { "denoiseNormalGuiding", "moonrayDenoiseNormalGuiding" },
         { "moonray:sceneVariable:deep_z_tolerance", "moonrayDeepZTolerance" },
-        { kMoonRayDeepMaxSamplesKey, "moonrayDeepMaxSamples" },
-        { kMoonRayDeepAlphaCullKey, "moonrayDeepAlphaCull" },
-        { kMoonRayDeepOcclusionCutoffKey, "moonrayDeepOcclusionCutoff" },
+        { kHydraDeepMaxSamplesKey, "moonrayDeepMaxSamples" },
+        { kHydraDeepAlphaCullKey, "moonrayDeepAlphaCull" },
+        { kHydraDeepOcclusionCutoffKey, "moonrayDeepOcclusionCutoff" },
         { "enableMotionBlur", "moonrayEnableMotionBlur" },
         { "disableLighting", "moonrayDisableLighting" },
         { "cullBackfaces", "moonrayCullBackfaces" },
@@ -1274,9 +1274,9 @@ TEST_F(USDRenderMoonRayTest, TableMatchesTheDelegate)
     }
     const DeepCompaction::Settings compactionDefaults;
     const std::map<std::string, PXR_NS::VtValue> hostDefaults = {
-        { kMoonRayDeepMaxSamplesKey, PXR_NS::VtValue(compactionDefaults.maxSamples) },
-        { kMoonRayDeepAlphaCullKey, PXR_NS::VtValue(compactionDefaults.alphaCull) },
-        { kMoonRayDeepOcclusionCutoffKey, PXR_NS::VtValue(compactionDefaults.occlusionCutoff) },
+        { kHydraDeepMaxSamplesKey, PXR_NS::VtValue(compactionDefaults.maxSamples) },
+        { kHydraDeepAlphaCullKey, PXR_NS::VtValue(compactionDefaults.alphaCull) },
+        { kHydraDeepOcclusionCutoffKey, PXR_NS::VtValue(compactionDefaults.occlusionCutoff) },
     };
 
     for (const RenderSettingsKnobs::CuratedSetting& c : MoonRaySettings::curated().settings) {
@@ -1444,9 +1444,9 @@ TEST_F(USDRenderMoonRayTest, CuratedKnobsReachTheDelegate)
     }
     // The compaction settings reach the host's compaction of the deep frame instead.
     const DeepCompaction::Settings compaction = MoonRayAovs::deepCompaction(sent);
-    EXPECT_EQ(PXR_NS::VtValue(compaction.maxSamples), sent[kMoonRayDeepMaxSamplesKey]);
-    EXPECT_EQ(PXR_NS::VtValue(compaction.alphaCull), sent[kMoonRayDeepAlphaCullKey]);
-    EXPECT_EQ(PXR_NS::VtValue(compaction.occlusionCutoff), sent[kMoonRayDeepOcclusionCutoffKey]);
+    EXPECT_EQ(PXR_NS::VtValue(compaction.maxSamples), sent[kHydraDeepMaxSamplesKey]);
+    EXPECT_EQ(PXR_NS::VtValue(compaction.alphaCull), sent[kHydraDeepAlphaCullKey]);
+    EXPECT_EQ(PXR_NS::VtValue(compaction.occlusionCutoff), sent[kHydraDeepOcclusionCutoffKey]);
     // Every engine is given it, so it is not sent.
     EXPECT_EQ(0u, sent.count("forcePolygon"));
     EXPECT_EQ(1u, std::count(nudged.begin(), nudged.end(), std::string("moonray:sceneVariable:deep_z_tolerance")));
@@ -3108,7 +3108,7 @@ TEST_F(USDRenderMoonRayDeepTest, DeepMaxSamplesCapsEveryPixel)
 
     const RenderSettingsKnobs* settings = moonRaySettingsOf(node);
     ASSERT_TRUE(settings != nullptr);
-    KnobInt* maxSamples = dynamic_cast<KnobInt*>(settings->knob(kMoonRayRendererId, kMoonRayDeepMaxSamplesKey).get());
+    KnobInt* maxSamples = dynamic_cast<KnobInt*>(settings->knob(kMoonRayRendererId, kHydraDeepMaxSamplesKey).get());
     ASSERT_TRUE(maxSamples != nullptr);
     EXPECT_EQ(std::string("moonrayDeepMaxSamples"), maxSamples->getName());
     EXPECT_EQ(std::string("Deep Max Samples"), maxSamples->getLabel());

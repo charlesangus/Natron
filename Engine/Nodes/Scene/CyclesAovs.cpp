@@ -581,28 +581,6 @@ namespace {
 
     std::mutex gSubdivisionMutex;
     std::atomic<bool> gSubdivides(false);
-
-    float
-    numberSetting(const std::map<std::string, VtValue>& settings,
-                  const char* key,
-                  float fallback)
-    {
-        const std::map<std::string, VtValue>::const_iterator found = settings.find(key);
-
-        if (found == settings.end()) {
-            return fallback;
-        }
-        const VtValue& value = found->second;
-        if (value.IsHolding<float>()) {
-            return value.UncheckedGet<float>();
-        } else if (value.IsHolding<double>()) {
-            return static_cast<float>(value.UncheckedGet<double>());
-        } else if (value.IsHolding<int>()) {
-            return static_cast<float>(value.UncheckedGet<int>());
-        }
-
-        return fallback;
-    }
 } // anon namespace
 
 void
@@ -704,14 +682,7 @@ deepAov()
 DeepCompaction::Settings
 deepCompaction(const std::map<std::string, VtValue>& settings)
 {
-    DeepCompaction::Settings out;
-
-    out.mergeDistance = numberSetting(settings, kCyclesDeepMergeDistanceKey, out.mergeDistance);
-    out.maxSamples = static_cast<int>(numberSetting(settings, kCyclesDeepMaxSamplesKey, static_cast<float>(out.maxSamples)));
-    out.alphaCull = numberSetting(settings, kCyclesDeepAlphaCullKey, out.alphaCull);
-    out.occlusionCutoff = numberSetting(settings, kCyclesDeepOcclusionCutoffKey, out.occlusionCutoff);
-
-    return out;
+    return HydraDeepHost::compaction(settings, (float)HydraDeepHost::numberSetting(settings, kCyclesDeepMergeDistanceKey, DeepCompaction::Settings().mergeDistance));
 }
 
 const std::vector<std::string>&

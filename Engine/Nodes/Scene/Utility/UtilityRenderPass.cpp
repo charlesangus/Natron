@@ -203,9 +203,11 @@ UtilityAovFilm::~UtilityAovFilm()
 UtilityDeepFilm::UtilityDeepFilm(UtilityDeepBuffer& buffer,
                                  const WavefrontAovs& flatAovs,
                                  const std::string& primvarName,
-                                 const UtilityDeepSettings& settings)
+                                 const UtilityDeepSettings& settings,
+                                 const std::atomic<bool>* cancel)
     : _buffer(buffer)
     , _aovs(settings.opacityOnly ? WavefrontAovs() : flatAovs)
+    , _cancel(cancel)
 {
     _aovs.mask &= ~(utilityAovBit(UtilityAov::CryptoObject) | utilityAovBit(UtilityAov::CryptoMaterial) | utilityAovBit(UtilityAov::CryptoAsset));
     _aovs.set(UtilityAov::Color, !settings.opacityOnly);
@@ -237,7 +239,7 @@ UtilityDeepFilm::deepBins() const
 void
 UtilityDeepFilm::frameDrawn()
 {
-    _buffer.frameDrawn();
+    _buffer.frameDrawn(_cancel);
 }
 
 void
@@ -527,27 +529,17 @@ boundDeepBuffer(const HdRenderPassAovBindingVector& bindings)
     return nullptr;
 }
 
-// Whether the deep AOV's binding asks for the opacity-only channel set. The binding's settings are the aovSettings the
-// request gave the AOV, as a string or a token.
-bool
-deepBindingIsOpacityOnly(const HdRenderPassAovBindingVector& bindings)
+// The binding of the deep AOV, or null when none is bound.
+const HdRenderPassAovBinding*
+deepBinding(const HdRenderPassAovBindingVector& bindings)
 {
     for (const HdRenderPassAovBinding& binding : bindings) {
-        if (!dynamic_cast<UtilityDeepBuffer*>(binding.renderBuffer)) {
-            continue;
-        }
-        for (const auto& entry : binding.aovSettings) {
-            if (TfToken(entry.first) != TfToken(kHydraDeepAovSettingContent)) {
-                continue;
-            }
-            const VtValue& value = entry.second;
-
-            return (value.IsHolding<std::string>() && value.UncheckedGet<std::string>() == kHydraDeepAovContentOpacity)
-                || (value.IsHolding<TfToken>() && value.UncheckedGet<TfToken>() == TfToken(kHydraDeepAovContentOpacity));
+        if (dynamic_cast<UtilityDeepBuffer*>(binding.renderBuffer)) {
+            return &binding;
         }
     }
 
-    return false;
+    return nullptr;
 }
 
 std::uint32_t
@@ -1002,7 +994,9 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
 
     UtilityDeepBuffer* const deepBuffer = boundDeepBuffer(bindings);
     UtilityDeepSettings deep = deepSettings(*GetRenderIndex()->GetRenderDelegate());
-    deep.opacityOnly = deepBindingIsOpacityOnly(bindings);
+    if (const HdRenderPassAovBinding* binding = deepBinding(bindings)) {
+        utilityDeepBindingSettings(binding->aovSettings, &deep);
+    }
 
     const bool hasCamera = renderPassState->GetCamera() != nullptr;
 
@@ -1115,13 +1109,14 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
         try {
             UtilityAovFilm film(frameBindings, progressive, frame.cryptomatteDepth);
             // The fragments are drawn in a pass of their own, after the flat AOVs', so that binding deep changes none of them.
-            const bool flatDrawn = film.aovs().any() || !deepBuffer;
+            // The flat pass is skipped when the host reads none of its pixels.
+            const bool flatDrawn = (film.aovs().any() && !deep.flatUnread) || !deepBuffer;
             std::unique_ptr<UtilityDeepFilm> deepFilm;
 
             if (deepBuffer) {
                 const TfToken primvarSuffix = boundAovPrimvar(frameBindings);
 
-                deepFilm.reset(new UtilityDeepFilm(*deepBuffer, film.aovs(), primvarSuffix.IsEmpty() ? std::string() : "primvars:" + primvarSuffix.GetString(), deep));
+                deepFilm.reset(new UtilityDeepFilm(*deepBuffer, film.aovs(), primvarSuffix.IsEmpty() ? std::string() : "primvars:" + primvarSuffix.GetString(), deep, &cancel));
             }
             WavefrontFrame drawn = frame;
 

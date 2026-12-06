@@ -244,9 +244,9 @@ make()
         s.engineDefault = true;
         add("deep", s);
     }
-    add("deep", ranged(setting(kCyclesDeepMaxSamplesKey, "deepMaxSamples", "The most samples a pixel of the deep output keeps; the nearest are kept and the closest in depth merge to get there. 0 keeps as many as the pixel has.", VtValue(0)), 0, 32));
-    add("deep", ranged(setting(kCyclesDeepAlphaCullKey, "deepAlphaCull", "Samples of the deep output whose alpha is below this are dropped.", VtValue(0.f)), 0, 1));
-    add("deep", ranged(setting(kCyclesDeepOcclusionCutoffKey, "deepOcclusionCutoff", "Samples of the deep output behind surfaces that cover this much of their pixel are dropped. 1 drops none.", VtValue(1.f)), 0, 1));
+    add("deep", ranged(setting(kHydraDeepMaxSamplesKey, "deepMaxSamples", "The most samples a pixel of the deep output keeps; the nearest are kept and the closest in depth merge to get there. 0 keeps as many as the pixel has.", VtValue(0)), 0, 32));
+    add("deep", ranged(setting(kHydraDeepAlphaCullKey, "deepAlphaCull", "Samples of the deep output whose alpha is below this are dropped.", VtValue(0.f)), 0, 1));
+    add("deep", ranged(setting(kHydraDeepOcclusionCutoffKey, "deepOcclusionCutoff", "Samples of the deep output behind surfaces that cover this much of their pixel are dropped. 1 drops none.", VtValue(1.f)), 0, 1));
     add("deep", ranged(setting("cycles:film:deep_max_samples", "deepWorkingSamples", "The samples each pixel holds while the deep output renders, before it is compacted. Where more surfaces meet in a pixel, a path joins the sample nearest in depth. Memory grows in step with it, for every pixel of the frame.", VtValue(16)), 1, 64));
     add("deep", ranged(setting("cycles:film:deep_peel", "deepPeel", "Camera rays of the deep output pass through the first this many objects they meet, so it holds what lies behind them; those objects still cast shadows and show in reflections. 0 peels none.", VtValue(0)), 0, 8));
 

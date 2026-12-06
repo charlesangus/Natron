@@ -37,6 +37,7 @@
 #include "Engine/DeepCompaction.h"
 #include "Engine/Nodes/Scene/AovLayers.h"
 #include "Engine/Nodes/Scene/DelegateSupport.h"
+#include "Engine/Nodes/Scene/HydraDeepHost.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
 #include <pxr/base/vt/dictionary.h>
@@ -52,12 +53,9 @@ PXR_NAMESPACE_CLOSE_SCOPE
 #define kRenderDelegateCyclesDisplayName "Cycles"
 // The setting Cycles' delegate subdivides meshes by, off by default.
 #define kCyclesSubdivisionSurfacesKey "natron:subdivisionSurfaces"
-// The settings the deep AOV is compacted by. Cycles merges paths within the merge distance as it
-// renders; the host applies all four to what it hands out.
+// The merge distance the deep AOV is compacted by. Cycles merges paths within it as it renders; the
+// host applies it, with HydraDeepHost.h's other three, to what it hands out.
 #define kCyclesDeepMergeDistanceKey "cycles:film:deep_merge_threshold"
-#define kCyclesDeepMaxSamplesKey "natron:deepMaxSamples"
-#define kCyclesDeepAlphaCullKey "natron:deepAlphaCull"
-#define kCyclesDeepOcclusionCutoffKey "natron:deepOcclusionCutoff"
 
 NATRON_NAMESPACE_ENTER
 

@@ -123,12 +123,14 @@ class UtilityDeepFilm : public WavefrontFilm {
 public:
     /**
      * @brief Sizes and zeroes buffer's bins for a frame of flatAovs and the deep AOV. primvarName is the full name the
-     * bound primvar AOV was bound by, or empty.
+     * bound primvar AOV was bound by, or empty. cancel, when not null, is the frame's cancel, which cuts short the
+     * build of the samples once the frame is drawn.
      **/
     UtilityDeepFilm(UtilityDeepBuffer& buffer,
                     const WavefrontAovs& flatAovs,
                     const std::string& primvarName,
-                    const UtilityDeepSettings& settings);
+                    const UtilityDeepSettings& settings,
+                    const std::atomic<bool>* cancel = nullptr);
     virtual ~UtilityDeepFilm();
 
     UtilityDeepFilm(const UtilityDeepFilm&) = delete;
@@ -146,6 +148,7 @@ private:
     UtilityDeepBuffer& _buffer;
     WavefrontAovs _aovs;
     const WavefrontDeepBins* _bins;
+    const std::atomic<bool>* _cancel;
 };
 
 /**

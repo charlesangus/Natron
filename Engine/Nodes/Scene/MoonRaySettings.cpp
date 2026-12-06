@@ -204,9 +204,9 @@ make()
         s.engineDefault = true;
         add("deep", s);
     }
-    add("deep", hostSetting(kMoonRayDeepMaxSamplesKey, "deepMaxSamples", "The most samples a pixel of the deep output keeps; over this, the two neighbouring samples closest in depth merge until the pixel fits. 0 keeps as many as the pixel has.", VtValue(0), 0, 32));
-    add("deep", hostSetting(kMoonRayDeepAlphaCullKey, "deepAlphaCull", "Samples of the deep output whose alpha is below this are dropped.", VtValue(0.f), 0, 1));
-    add("deep", hostSetting(kMoonRayDeepOcclusionCutoffKey, "deepOcclusionCutoff", "Once the samples in front, surfaces and volumes alike, have built up this much alpha, the samples of the deep output behind them are dropped. 1 drops none.", VtValue(1.f), 0, 1));
+    add("deep", hostSetting(kHydraDeepMaxSamplesKey, "deepMaxSamples", "The most samples a pixel of the deep output keeps; over this, the two neighbouring samples closest in depth merge until the pixel fits. 0 keeps as many as the pixel has.", VtValue(0), 0, 32));
+    add("deep", hostSetting(kHydraDeepAlphaCullKey, "deepAlphaCull", "Samples of the deep output whose alpha is below this are dropped.", VtValue(0.f), 0, 1));
+    add("deep", hostSetting(kHydraDeepOcclusionCutoffKey, "deepOcclusionCutoff", "Once the samples in front, surfaces and volumes alike, have built up this much alpha, the samples of the deep output behind them are dropped. 1 drops none.", VtValue(1.f), 0, 1));
 
     add("sceneToggles", declared("enableMotionBlur", "Blurs what moves while the camera's shutter is open; the camera's shutter close must be later than its open. It takes more time and memory. Leave it on for finals and turn it off for faster previews.", VtValue(true)));
     add("sceneToggles", declared("disableLighting", "Sets every light to zero, so only glowing surfaces show. Use it to check emission or to rule out lights while tracking down a problem; leave it off otherwise.", VtValue(false)));

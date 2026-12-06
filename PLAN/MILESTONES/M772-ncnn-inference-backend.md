@@ -37,6 +37,7 @@ Adds ncnn as the inference backend behind M771 - Inference Backend Interface, on
 - 2026-12-05 — Freshness at claim: only 4 of 13 models were published as ncnn (M770 result) and the user kept the other 9 for re-export (M804-M806), so the manifest switch and backend choice are per model while ORT is in the tree; test paths moved to `Tests/Ai/`.
 - 2026-12-05 — No Docker in this session: P1's container verifies (fetch-assets run, configure) move to the remote gate; `bash -n` passed. ncnn's bundled glslang fork clashed with the project's glslang 16.6.0 (duplicate `glslang::` imported/alias targets at configure; two static glslangs with different `SpvOptions` layouts in one binary). Consultant (opus): one glslang — fetch-assets.sh builds and installs 16.6.0, ncnn builds with `NCNN_SYSTEM_GLSLANG=ON` and its submodule deinit'd, Natron links `glslang::glslang` from the same install; `cmake/FetchGlslang.cmake` and the dev image's glslang layer go (5e74d590c9). The dev image tag changes, so CI rebuilds the image.
 - 2026-12-05 — ncnn has no mid-forward cancel: NcnnBackend checks abort while waiting for the device and around each output extract; tiling bounds the latency. A refusing allocator was rejected (some ncnn layers don't check allocation failure). Inputs are always fp32 (ncnn takes float input); the manifest's fp16 flags only drive Vulkan options.
+- 2026-12-05 — Manifest schema 2 replaces the four ncnn models' packages in place under their existing ids; `resolve()` returns the `.ncnn.param` first and hides the `.bin`, so callers are unchanged. `tools/ai/update-manifest.py` still emits only ONNX entries: whoever next regenerates the manifest (M806 - ncnn Flow Model Re-export) must teach it ncnn entries or merge them by hand (README says so).
 
 ## Phase 772.1: Build ncnn
 
@@ -68,7 +69,7 @@ Adds ncnn as the inference backend behind M771 - Inference Backend Interface, on
 
 - [ ] M772.P2.T3 — Node error reasons and session cache key follow the model's backend
   - files: `Engine/Ai/InferenceSession.cpp` (cache key), the AI nodes that report `InferenceBackend::process()->unavailableReason()` (NeuralDenoise, NeuralUpscale, RawNeuralDenoise, VectorGenerator neural, Roto object select; grep for `unavailableReason`)
-  - approach: each node reports `InferenceBackend::forModel(<its model path>)->unavailableReason()` (or the session's own error) so an ncnn model failure shows the real reason rather than ORT's. The session cache key includes the `.ncnn.bin` sibling's modification time as well as the param's, so replacing only the weights reopens the session.
+  - approach: each node reports `InferenceBackend::forModel(<its model path>)->unavailableReason()` (or the session's own error) so an ncnn model failure shows the real reason rather than ORT's. The session cache key includes the `.ncnn.bin` sibling's modification time as well as the param's, so replacing only the weights reopens the session. Where a node builds `AiSessionOptions` for a model, carry the registry entry's `fp16`/`fp16Storage` (`AiModelEntry`) into the options field P2.T2 adds, so ncnn's Vulkan fp16 flags follow the manifest.
   - verify: syntax-check by reading; node and InferenceSession tests at the gate.
   - size: M
 
@@ -80,7 +81,7 @@ Adds ncnn as the inference backend behind M771 - Inference Backend Interface, on
   - verify: syntax-check of the test TUs; ctest at the gate; fixture files under 64 KB total.
   - size: M
 
-- [ ] M772.P3.T2 — Switch the model manifest to ncnn packages
+- [x] M772.P3.T2 — Switch the model manifest to ncnn packages
   - files: `Engine/Ai/data/ai_models.json`, `Engine/Ai/ModelPackage.cpp`, `Engine/Ai/ModelRegistry.cpp`, `Engine/Ai/README.md`, `Tests/Ai/ModelRegistry_Test.cpp`, `Tests/Ai/ModelDownloader_Test.cpp`
   - approach: merge `tools/ai/ncnn-manifest-fragment.json` (M770.P3.T1) into the manifest: `source` becomes `charlesangus/natron-models` `ncnn-models-1`, **only for the four published models** (denoise-nind, rawdenoise-nind bayer and linear, upscale-bsrgan x4): their entries' `files` list `.ncnn.param`/`.ncnn.bin`, `url`/`sha256`/`size` from the fragment, licences and `cardUrl` unchanged, `"fp16": false`/`"fp16Storage": false` as the fragment says. The other nine entries (SAM 2.1 x3, SegNext, NAFNet, RealPLKSR, BSRGAN x2, SEA-RAFT) keep their ORT `.onnx` packages unchanged until M804-M806 re-export them; nothing is dropped. `ModelPackage` accepts either an `.onnx` file or `.ncnn.param`/`.ncnn.bin` pairs; the session opens ncnn models by param path. Bump the manifest `schema` to 2 and refuse schema 1 (no backward compat).
   - verify: `ModelRegistry_Test` and `ModelDownloader_Test` updated and green at the gate; `python3 -I -c "import json;json.load(open('Engine/Ai/data/ai_models.json'))"`.

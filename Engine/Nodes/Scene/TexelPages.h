@@ -217,13 +217,20 @@ public:
      * @brief The base an image file gives texels, a rectangle within a size x size tile, as
      * MaterialBake::readBaseTile() reads the whole tile: the file's pixels when it is that size,
      * else sampled bilinearly at each texel's centre with its edges clamped. Only the part of the
-     * file the texels need is decoded.
+     * file the texels need is decoded: the file is decoded a band of 64 rows at a time, and the
+     * last few bands stay cached, keyed by path and file identity, so the pages of one band cost
+     * one decode and a changed file is never read from them.
      **/
     static bool readFileRegion(const std::string& path,
                                int size,
                                const RectI& texels,
                                float* rgba,
                                std::string* error) WARN_UNUSED_RETURN;
+
+    /// The bands readFileRegion() has decoded so far.
+    static std::uint64_t bandDecodeCount();
+
+    static void clearBandCache();
 
 private:
     struct Implementation;

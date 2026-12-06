@@ -251,6 +251,33 @@ TEST(TexelPages, BaseFileRegionsMatchTheWholeTile)
     }
 }
 
+TEST(TexelPages, PagesOfOneBandShareOneDecode)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string path = dir.path().toStdString() + "/wide.exr";
+    writeRamp(path, 4096, 64);
+
+    const int size = 4096;
+    std::vector<std::vector<float>> shared;
+    std::string error;
+    TexelPages::clearBandCache();
+    const std::uint64_t before = TexelPages::bandDecodeCount();
+    for (int px = 0; px < 64; ++px) {
+        std::vector<float> region((std::size_t)64 * 64 * 4, -1.f);
+        ASSERT_TRUE(TexelPages::readFileRegion(path, size, RectI(px * 64, 0, px * 64 + 64, 64), region.data(), &error)) << error;
+        shared.push_back(region);
+    }
+    EXPECT_EQ(before + 1, TexelPages::bandDecodeCount());
+
+    for (int px = 0; px < 64; ++px) {
+        TexelPages::clearBandCache();
+        std::vector<float> region((std::size_t)64 * 64 * 4, -2.f);
+        ASSERT_TRUE(TexelPages::readFileRegion(path, size, RectI(px * 64, 0, px * 64 + 64, 64), region.data(), &error)) << error;
+        EXPECT_TRUE(region == shared[(std::size_t)px]) << "page " << px;
+    }
+}
+
 TEST(TexelPages, ARestoredSnapshotUndoesAWrite)
 {
     std::atomic<int> calls(0);

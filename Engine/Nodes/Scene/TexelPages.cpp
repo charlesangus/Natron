@@ -115,6 +115,49 @@ expandChannels(const float* raw,
     }
 }
 
+// A page's texels come from a band of this many file rows, decoded once for every page in it.
+const int kBandRows = 64;
+// Bands held across reads; with the width of a file this bounds the memory they hold.
+const std::size_t kMaxBands = 4;
+
+struct FileBand {
+    std::mutex mutex;
+    bool ready = false;
+    std::string path;
+    FileIdentity identity;
+    int width = 0;
+    int height = 0;
+    int channels = 0;
+    RectI window;
+    int row1 = 0;
+    int row2 = 0;
+    std::vector<float> data;
+};
+
+typedef std::shared_ptr<FileBand> FileBandPtr;
+
+std::mutex g_bandMutex;
+// Most recently used first.
+std::list<FileBandPtr> g_bands;
+std::atomic<std::uint64_t> g_bandDecodes(0);
+
+// With g_bandMutex held.
+bool
+findGeometry(const std::string& path,
+             const FileIdentity& identity,
+             const FileBand** geometry)
+{
+    for (const FileBandPtr& band : g_bands) {
+        if ((band->path == path) && (band->identity == identity)) {
+            *geometry = band.get();
+
+            return true;
+        }
+    }
+
+    return false;
+}
+
 // Slots of kPageBytes in an unlinked temporary file. Pages keep their file alive, so the
 // pages a cleared TexelPages handed out stay readable.
 struct SpillFile {
@@ -1099,6 +1142,19 @@ TexelPages::clear()
     _imp->spill = std::make_shared<SpillFile>(_imp->spillDirectory);
 }
 
+std::uint64_t
+TexelPages::bandDecodeCount()
+{
+    return g_bandDecodes.load();
+}
+
+void
+TexelPages::clearBandCache()
+{
+    std::lock_guard<std::mutex> lock(g_bandMutex);
+    g_bands.clear();
+}
+
 bool
 TexelPages::readFileRegion(const std::string& path,
                            int size,
@@ -1109,23 +1165,43 @@ TexelPages::readFileRegion(const std::string& path,
     if ((size <= 0) || texels.isNull()) {
         return fail(error, "The tile is empty.");
     }
-    std::error_code ec;
-    if (!std::filesystem::is_regular_file(path, ec)) {
+    const FileIdentity identity = FileStampRegistry::statNow(path);
+    if (!identity.exists) {
         return fail(error, "The file " + path + " is missing.");
     }
     std::string readError;
-    const std::shared_ptr<const OiioReadSupport::Header> header = OiioReadSupport::readHeader(path, &readError, FilePin::eDisk);
-    if (!header || header->subimages.empty()) {
-        return fail(error, "The file " + path + " could not be read: " + readError);
+    int width = 0;
+    int height = 0;
+    int channels = 0;
+    RectI window;
+    {
+        std::lock_guard<std::mutex> lock(g_bandMutex);
+        const FileBand* known = nullptr;
+        if (findGeometry(path, identity, &known)) {
+            width = known->width;
+            height = known->height;
+            channels = known->channels;
+            window = known->window;
+        }
     }
-    const OIIO::ImageSpec& spec = header->subimages.front();
-    const RectI window = OiioReadSupport::dataWindowOf(spec);
-    const int channels = std::min(spec.nchannels, 4);
-    if (window.isNull() || (channels <= 0)) {
-        return fail(error, "The file " + path + " holds no pixels.");
+    if (width <= 0) {
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(path, ec)) {
+            return fail(error, "The file " + path + " is missing.");
+        }
+        const std::shared_ptr<const OiioReadSupport::Header> header = OiioReadSupport::readHeader(path, &readError, FilePin::eDisk);
+        if (!header || header->subimages.empty()) {
+            return fail(error, "The file " + path + " could not be read: " + readError);
+        }
+        const OIIO::ImageSpec& spec = header->subimages.front();
+        window = OiioReadSupport::dataWindowOf(spec);
+        channels = std::min(spec.nchannels, 4);
+        if (window.isNull() || (channels <= 0)) {
+            return fail(error, "The file " + path + " holds no pixels.");
+        }
+        width = window.width();
+        height = window.height();
     }
-    const int width = window.width();
-    const int height = window.height();
 
     // The file's pixels, relative to its data window, a region of them is decoded into.
     RectI source;
@@ -1154,9 +1230,54 @@ TexelPages::readFileRegion(const std::string& path,
     const std::size_t sw = (std::size_t)source.width();
     const std::size_t sh = (std::size_t)source.height();
     std::vector<float> raw(sw * sh * (std::size_t)channels);
-    const RectI decodeWindow(window.x1 + source.x1, window.y1 + source.y1, window.x1 + source.x2, window.y1 + source.y2);
-    if (!OiioReadSupport::decode(path, 0, 0, channels, decodeWindow, raw.data(), sw * (std::size_t)channels, &readError, FilePin::eDisk)) {
-        return fail(error, "The file " + path + " could not be read: " + readError);
+    for (int row1 = source.y1 / kBandRows * kBandRows; row1 < source.y2; row1 += kBandRows) {
+        FileBandPtr band;
+        {
+            std::lock_guard<std::mutex> lock(g_bandMutex);
+            for (std::list<FileBandPtr>::iterator it = g_bands.begin(); it != g_bands.end(); ++it) {
+                if (((*it)->row1 == row1) && ((*it)->path == path) && ((*it)->identity == identity)) {
+                    band = *it;
+                    g_bands.splice(g_bands.begin(), g_bands, it);
+                    break;
+                }
+            }
+            if (!band) {
+                band = std::make_shared<FileBand>();
+                band->path = path;
+                band->identity = identity;
+                band->width = width;
+                band->height = height;
+                band->channels = channels;
+                band->window = window;
+                band->row1 = row1;
+                band->row2 = std::min(row1 + kBandRows, height);
+                g_bands.push_front(band);
+                while (g_bands.size() > kMaxBands) {
+                    g_bands.pop_back();
+                }
+            }
+        }
+        {
+            // A thread that finds the band being decoded waits for it rather than decoding it again.
+            std::lock_guard<std::mutex> lock(band->mutex);
+            if (!band->ready) {
+                const std::size_t bandRows = (std::size_t)(band->row2 - band->row1);
+                std::vector<float> data((std::size_t)width * bandRows * (std::size_t)channels);
+                const RectI decodeWindow(window.x1, window.y1 + band->row1, window.x2, window.y1 + band->row2);
+                if (!OiioReadSupport::decode(path, 0, 0, channels, decodeWindow, data.data(), (std::size_t)width * (std::size_t)channels, &readError, FilePin::eDisk)) {
+                    return fail(error, "The file " + path + " could not be read: " + readError);
+                }
+                band->data = std::move(data);
+                band->ready = true;
+                ++g_bandDecodes;
+            }
+        }
+        const int y1 = std::max(source.y1, band->row1);
+        const int y2 = std::min(source.y2, band->row2);
+        for (int y = y1; y < y2; ++y) {
+            const float* in = band->data.data() + ((std::size_t)(y - band->row1) * (std::size_t)width + (std::size_t)source.x1) * (std::size_t)channels;
+            std::copy(in, in + sw * (std::size_t)channels, raw.data() + (std::size_t)(y - source.y1) * sw * (std::size_t)channels);
+        }
     }
     const std::size_t outWidth = (std::size_t)texels.width();
     if ((width == size) && (height == size)) {

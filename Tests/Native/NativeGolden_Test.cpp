@@ -65,6 +65,7 @@
 #include "Engine/Nodes/Filter/Bloom.h"
 #include "Engine/Nodes/Filter/Blur.h"
 #include "Engine/Nodes/Filter/EdgeClamp.h"
+#include "Engine/Nodes/Filter/EdgeDetail.h"
 #include "Engine/Nodes/Filter/EdgeDetect.h"
 #include "Engine/Nodes/Filter/EdgeDistort.h"
 #include "Engine/Nodes/Filter/EdgePush.h"
@@ -449,6 +450,49 @@ edgePushVectorEllipseMatte(const GoldenGraph& g,
                                      : (setKnobValue(radial, kNativeGeneratorParamExtent, std::string(kNativeGeneratorExtentSize)) && setKnobValues(radial, kNativeGeneratorParamBottomLeft, bottomLeft) && setKnobValues(radial, kNativeGeneratorParamSize, size));
 
     return extent && setKnobValues(radial, kRadialParamColor0, { 0., 0., 0., 0. }) && setKnobValues(radial, kRadialParamColor1, { 1., 1., 1., 1. }) && setKnobValues(radial, kRadialParamSoftness, { 0. }) && choice(g, kEdgeFillParamMatte, kEdgeFillMatteAlpha);
+}
+
+// Puts an EdgePush between the plate and the EdgeDetail's Source, its Matte a hard-edged disc over
+// transparent black read by alpha, and the plate on the Original. With edgeMask the EdgePush writes
+// its edge mask to the layer the EdgeDetail reads by default.
+bool
+edgeDetailAfterEdgePush(const GoldenGraph& g,
+                        bool edgeMask)
+{
+    const AppInstancePtr app = g.node->getApp();
+    NodePtr push = createNodeAtMajor(app, PLUGINID_NATRON_EDGEPUSH, PLUGIN_MAJOR_NATRON_EDGEPUSH);
+    NodePtr disc = createNodeAtMajor(app, PLUGINID_NATRON_RADIAL, PLUGIN_MAJOR_NATRON_RADIAL);
+    if (!push || !disc) {
+        return false;
+    }
+    if (!NodeCollection::connectNodes(0, g.source, push) || !push->replaceInput(disc, kEdgePushInputMatte) || !g.node->replaceInput(push, kEdgeDetailInputSource) || !g.node->replaceInput(g.source, kEdgeDetailInputOriginal)) {
+        ADD_FAILURE() << "cannot wire an EdgePush into the EdgeDetail";
+
+        return false;
+    }
+    if (!setKnobValue(disc, kNativeGeneratorParamExtent, std::string(kNativeGeneratorExtentSize)) || !setKnobValues(disc, kNativeGeneratorParamBottomLeft, { 12., 6. }) || !setKnobValues(disc, kNativeGeneratorParamSize, { 40., 36. }) || !setKnobValues(disc, kRadialParamColor0, { 0., 0., 0., 0. }) || !setKnobValues(disc, kRadialParamColor1, { 1., 1., 1., 1. }) || !setKnobValues(disc, kRadialParamSoftness, { 0. })) {
+        return false;
+    }
+    if (!setKnobValue(push, kEdgeFillParamMatte, std::string(kEdgeFillMatteAlpha)) || !setKnobValues(push, kEdgeFillParamErode, { 2. })) {
+        return false;
+    }
+    if (!edgeMask) {
+        return true;
+    }
+    std::string error;
+    ProjectPtr project = app->getProject();
+    KnobLayerSelectPtr knob = std::dynamic_pointer_cast<KnobLayerSelect>(push->getEffectInstance()->getKnobByName(kEdgeFillParamEdgeMaskLayer));
+    if (!knob) {
+        return false;
+    }
+    const ImageLayerDesc desc("edge", std::vector<std::string>(1, "mask"));
+    const LayerRegistry::AddResultEnum added = project->addLayer(desc, LayerRegistryEntry::eOriginUser, &error);
+    if (added != LayerRegistry::eAddResultAdded && added != LayerRegistry::eAddResultUnchanged) {
+        return false;
+    }
+    knob->setLayer("edge");
+
+    return true;
 }
 
 } // namespace
@@ -950,6 +994,26 @@ TEST_F(NativeGoldenTest, EdgeDistortVector)
     GoldenNodeSpec spec = filterSpec("EdgeDistortVector", PLUGINID_NATRON_EDGEDISTORT, PLUGIN_MAJOR_NATRON_EDGEDISTORT);
     spec.extraInputs.push_back(kEdgeFillInputMatteLabel);
     spec.extraInputs.push_back(kEdgeDistortInputVectorLabel);
+    run(spec, v);
+}
+
+TEST_F(NativeGoldenTest, EdgeDetail)
+{
+    std::vector<GoldenVariant> v;
+    v.push_back(variant("default", [](const GoldenGraph& g) { return edgeDetailAfterEdgePush(g, true); }));
+    v.push_back(variant("amount", [](const GoldenGraph& g) {
+        return edgeDetailAfterEdgePush(g, true) && num(g, kEdgeDetailParamAmount, { 2. }) && num(g, kEdgeDetailParamSize, { 1. });
+    }));
+    v.push_back(variant("maskAlpha", [](const GoldenGraph& g) {
+        return edgeDetailAfterEdgePush(g, false) && choice(g, kEdgeDetailParamMaskSource, kEdgeDetailMaskSourceMaskAlpha) && g.node->replaceInput(g.inputs[0], kEdgeDetailInputMask);
+    }));
+    v.push_back(variant("premultiplied", [](const GoldenGraph& g) {
+        return edgeDetailAfterEdgePush(g, true) && num(g, kEdgeDetailParamOriginalPremultiplied, { 1. }) && num(g, kEdgeFillParamSourcePremultiplied, { 1. });
+    }));
+    GoldenNodeSpec spec = filterSpec("EdgeDetail", PLUGINID_NATRON_EDGEDETAIL, PLUGIN_MAJOR_NATRON_EDGEDETAIL);
+    spec.maskInput.clear();
+    spec.extraInputs.push_back(kEdgeDetailInputOriginalLabel);
+    spec.extraInputs.push_back(kEdgeDetailInputMaskLabel);
     run(spec, v);
 }
 

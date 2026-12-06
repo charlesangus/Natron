@@ -444,10 +444,10 @@ PyroSolver::initializeBoundsKnobs(const KnobPagePtr& page)
                                 0.2, 0., 2.);
     _referenceFields = geoAddStringKnob(this, page, tr("Reference Fields").toStdString(), kPyroSolverParamReferenceFields,
                                         tr("The fields, separated by spaces, whose voxels above Reference Threshold keep their "
-                                           "surroundings simulated.")
+                                           "surroundings simulated. flame is skipped while Create Flame Field is off.")
                                                 .toStdString()
                                             + sparseOnly,
-                                        kPyroDensityField);
+                                        std::string(kPyroDensityField) + " " + kPyroFlameField);
     _referenceThreshold = geoAddDoubleKnob(this, page, tr("Reference Threshold").toStdString(), kPyroSolverParamReferenceThreshold,
                                            tr("The value a reference field's voxel must exceed to count.").toStdString() + sparseOnly,
                                            0.001, 0., 0.1);
@@ -1792,6 +1792,10 @@ PyroSolver::readStepSettings(double time) const
     }
     b.padding = geoKnobValueAt<double>(_padding, b.padding, time, view);
     b.referenceFields = pyroSplitNames(geoKnobValueAt<std::string>(_referenceFields, std::string(), time, view));
+    if (!p.combustion.createFlame) {
+        // The simulation then holds no flame field, and the resize rejects a field it lacks.
+        b.referenceFields.erase(std::remove(b.referenceFields.begin(), b.referenceFields.end(), std::string(kPyroFlameField)), b.referenceFields.end());
+    }
     b.referenceThreshold = (float)geoKnobValueAt<double>(_referenceThreshold, b.referenceThreshold, time, view);
     b.extraFields = pyroSplitNames(geoKnobValueAt<std::string>(_extraFields, std::string(), time, view));
     b.resizeInFullTiles = geoKnobValueAt<bool>(_resizeInFullTiles, b.resizeInFullTiles, time, view);

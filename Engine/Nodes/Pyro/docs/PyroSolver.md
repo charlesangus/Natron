@@ -49,7 +49,7 @@ Solved frames are kept, in RAM and then on disk, so playing back or scrubbing do
 
 - **Limit Maximum Size** clips the simulated region to the **Size** and **Center** box. Dense and Minimal GPU always do. Off by default; the box is 4 x 6 x 4 around (0, 2, 0).
 - **Padding** is the room kept around the voxels of the reference fields, in world units. 0.2 by default.
-- **Reference Fields** are the fields whose voxels above **Reference Threshold** keep their surroundings simulated. `density` and 0.001 by default.
+- **Reference Fields** are the fields whose voxels above **Reference Threshold** keep their surroundings simulated. `density flame` and 0.001 by default, so a source that only fills flame keeps its region simulated; `flame` is skipped while **Create Flame Field** is off.
 - **Extra Fields** are fields whose tiles holding anything stay simulated, without padding. Empty by default.
 - **Resize In Full Tiles** pads around whole tiles rather than around the voxels above the threshold. Off by default.
 - **Extrapolate Velocity Into New Tiles** fills the tiles the region grows into with the velocity next to them, fading by **Falloff** per world unit over a band of **Blend Width** times the padding. Off by default; Falloff and Blend Width are 0.

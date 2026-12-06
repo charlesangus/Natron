@@ -265,8 +265,9 @@ try:
         return None
 
     def show(frame):
-        """Moves the timeline to frame and waits for the scene view to show it, the frame being solved by then."""
-        asked_ms = now_ms()
+        """Moves the timeline to frame and waits for the scene view to show it, the frame being solved by then.
+        Seeking the frame already shown syncs nothing new, so a sync from before the seek then counts."""
+        asked_ms = 0 if app.timelineGetTime() == frame else now_ms()
         py_viewer.seek(frame)
         ok = yield ("until", lambda: shown(frame, asked_ms), POLL_TIMEOUT_S)
         v = view()

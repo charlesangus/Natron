@@ -191,7 +191,8 @@ TEST(PyroGuides, PlaneTexelsEqualTheFieldSampledAtThePlane)
         std::array<double, 3> centre = { 0., 0., 0. };
         for (const GeoOffset pt : points) {
             const std::array<double, 3> p = detail.pointPosition(pt);
-            EXPECT_NEAR(s.planePosition[2], p[2], 1e-9);
+            // Point positions are stored as float.
+            EXPECT_FLOAT_EQ((float)s.planePosition[2], (float)p[2]);
             for (int a = 0; a < 3; ++a) {
                 centre[a] += 0.25 * p[a];
             }

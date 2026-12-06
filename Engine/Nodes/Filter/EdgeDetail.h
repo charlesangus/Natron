@@ -29,6 +29,8 @@
 #include "Global/Macros.h"
 
 #include <list>
+#include <optional>
+#include <vector>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/Image/StagedImageEffect.h"
@@ -141,10 +143,16 @@ struct EdgeDetailOp {
 
     /**
      * @brief The composite of renderOp()'s detail with the source; without the detail, the source
-     * passes through. No GPU recorder: the node renders on the CPU.
+     * passes through. On the GPU the recorder computes the Original's straight plate over the
+     * detail domain, its FIR Gaussian (GpuBlur's separable blur), then the composite with the
+     * mask (Kernels/edgedetail.slang). The GPU takes the colour planes only, and no Gaussian
+     * wider than gpu::kGpuBlurMaxRadius.
      **/
     PassList passes(const Params& params,
                     const PassContext& context) const;
+
+    std::optional<GpuWeight> gpuWeight(const Params& params,
+                                       const PassContext& context) const;
 
     /**
      * @brief Size along y, and Size over the pixel aspect ratio along x, at context's scale.
@@ -213,7 +221,44 @@ public:
      **/
     bool restoresNothing(const EdgeDetailParams& params) const WARN_UNUSED_RETURN;
 
+    /**
+     * @brief The Source in the Mask Layer's layer too, when the Mask Source reads it.
+     **/
+    virtual bool getGpuExtraInputLayers(int inputNb,
+                                        const ImageLayerDesc& plane,
+                                        double time,
+                                        ViewIdx view,
+                                        std::vector<ImageLayerDesc>* layers) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Every input but the Mask, which only the Mask Alpha and Mask Luminance sources read.
+     **/
+    virtual bool readsGpuInput(int inputNb,
+                               const ImageLayerDesc& plane,
+                               double time,
+                               ViewIdx view) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
 protected:
+    /**
+     * @brief The Mask in the layer renderOp() reads it in; every other input in plane, as
+     * renderOp() maps the Original to the clip's components.
+     **/
+    virtual bool opPassesInputLayer(int inputNb,
+                                    const ImageLayerDesc& plane,
+                                    double time,
+                                    ViewIdx view,
+                                    ImageLayerDesc* layer) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The Original over outputRect grown by the Gaussian's radius; every other input over
+     * outputRect.
+     **/
+    virtual RectI opPassesInputRoI(int inputNb,
+                                   double time,
+                                   ViewIdx view,
+                                   const RectI& outputRect,
+                                   const RenderScale& scale) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
     virtual StatusEnum renderOp(const RenderActionArgs& args,
                                 const StagePlan& plan) OVERRIDE FINAL WARN_UNUSED_RETURN;
 };

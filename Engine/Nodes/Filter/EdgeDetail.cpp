@@ -40,6 +40,7 @@
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
+#include "Engine/GpuWeight.h"
 #include "Engine/Image.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobChannelSelect.h"
@@ -52,6 +53,14 @@
 #include "Engine/Nodes/KnobReader.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/RectD.h"
+
+#ifdef NATRON_HAVE_GPU
+#include <span>
+
+#include "Engine/Gpu/GpuBlur.h"
+#include "Engine/Gpu/GpuRecord.h"
+#include "Engine/Nodes/Image/GpuRender.h"
+#endif
 
 NATRON_NAMESPACE_ENTER
 
@@ -211,6 +220,345 @@ highPass(const ImagePtr& original,
 
     return true;
 } // highPass
+
+#ifdef NATRON_HAVE_GPU
+// Mirrors EdgeDetailParams in Kernels/edgedetail.slang.
+struct EdgeDetailGpuParams {
+    int32_t domX1 = 0;
+    int32_t domY1 = 0;
+    uint32_t domWidth = 0;
+    uint32_t domHeight = 0;
+    uint32_t flags = 0;
+    float amount = 0.f;
+    float lumaR = 0.f;
+    float lumaG = 0.f;
+    float lumaB = 0.f;
+    uint32_t bandFirstRow = 0;
+    int32_t srcX1 = 0;
+    int32_t srcY1 = 0;
+    int32_t srcX2 = 0;
+    int32_t srcY2 = 0;
+    uint32_t srcOffset = 0;
+    uint32_t srcStride = 0;
+    uint32_t srcChannels = 0;
+    int32_t maskX1 = 0;
+    int32_t maskY1 = 0;
+    int32_t maskX2 = 0;
+    int32_t maskY2 = 0;
+    uint32_t maskOffset = 0;
+    uint32_t maskStride = 0;
+    uint32_t maskChannels = 0;
+    uint32_t maskComp = 0;
+    int32_t outX1 = 0;
+    int32_t outY1 = 0;
+    uint32_t outWidth = 0;
+    uint32_t outHeight = 0;
+    uint32_t dstOffset = 0;
+    uint32_t dstStride = 0;
+    uint32_t dstChannels = 0;
+};
+static_assert(sizeof(EdgeDetailGpuParams) == 128);
+
+// Mirrored in Kernels/edgedetail.slang.
+const uint32_t kDetailFlagSourcePremultiplied = 1;
+const uint32_t kDetailFlagOriginalPremultiplied = 2;
+const uint32_t kDetailFlagPremultiplyOutput = 4;
+const uint32_t kDetailFlagPassThrough = 8;
+const uint32_t kDetailFlagHasDetail = 16;
+const uint32_t kDetailFlagMaskInput = 32;
+const uint32_t kDetailFlagMaskLuminance = 64;
+
+// The workgroup height of both kernels, which a band of rows is a multiple of.
+const uint32_t kRowsPerWorkgroup = 8;
+
+// What the recorder needs of the params and the node, resolved when the pass list is built.
+struct EdgeDetailGpuPlan {
+    bool restores = false;
+    EdgeDetailMaskSource maskSource = EdgeDetailMaskSource::SourceLayer;
+    bool sourcePremultiplied = false;
+    bool originalPremultiplied = false;
+    bool premultiplyOutput = false;
+    float amount = 0.f;
+    std::array<double, 3> luma = { 0., 0., 0. };
+    // With the Source Layer mask source, the Source's layer holding the mask and its channel.
+    ImageLayerDesc maskLayer;
+    int maskChannel = -1;
+    int radiusX = 0;
+    int radiusY = 0;
+    std::vector<float> weightsX;
+    std::vector<float> weightsY;
+};
+
+// Both kernels of Kernels/edgedetail.slang bind these, in this order.
+struct EdgeDetailGpuBuffers {
+    const gpu::GpuBuffer* source = nullptr;
+    const gpu::GpuBuffer* mask = nullptr;
+    const gpu::GpuBuffer* plate = nullptr;
+    const gpu::GpuBuffer* blurred = nullptr;
+    const gpu::GpuBuffer* out = nullptr;
+};
+
+bool
+dispatchEdgeDetail(gpu::GpuRecordContext& ctx,
+                   gpu::GpuKernelId kernel,
+                   const EdgeDetailGpuBuffers& b,
+                   const EdgeDetailGpuParams& p,
+                   uint32_t width,
+                   uint32_t height)
+{
+    if (!width || !height) {
+        return true;
+    }
+
+    return (bool)ctx.dispatch(kernel, { b.source, b.mask, b.plate, b.blurred, b.out }, p, { width, height, 1 });
+}
+
+// The rect, first float, row stride and component count of view, which reads 0 past its bounds;
+// all 0 for a view without pixels.
+struct GpuViewFields {
+    RectI bounds;
+    uint32_t offset = 0;
+    uint32_t stride = 0;
+    uint32_t channels = 0;
+};
+
+bool
+gpuViewFields(const GpuImageView& view,
+              GpuViewFields* fields)
+{
+    *fields = GpuViewFields();
+    fields->bounds = RectI(0, 0, 0, 0);
+    if (!EdgeFillKit::gpuViewHasPixels(view)) {
+        return true;
+    }
+    if (!EdgeFillKit::gpuViewFloatIndex(view, view.bounds.x1, view.bounds.y1, &fields->offset)) {
+        return false;
+    }
+    fields->bounds = view.bounds;
+    fields->stride = (uint32_t)view.rowStrideFloats;
+    fields->channels = (uint32_t)view.nComps;
+
+    return true;
+}
+
+void
+setGpuSource(const GpuViewFields& f,
+             EdgeDetailGpuParams* p)
+{
+    p->srcX1 = f.bounds.x1;
+    p->srcY1 = f.bounds.y1;
+    p->srcX2 = f.bounds.x2;
+    p->srcY2 = f.bounds.y2;
+    p->srcOffset = f.offset;
+    p->srcStride = f.stride;
+    p->srcChannels = f.channels;
+}
+
+void
+setGpuMask(const GpuViewFields& f,
+           EdgeDetailGpuParams* p)
+{
+    p->maskX1 = f.bounds.x1;
+    p->maskY1 = f.bounds.y1;
+    p->maskX2 = f.bounds.x2;
+    p->maskY2 = f.bounds.y2;
+    p->maskOffset = f.offset;
+    p->maskStride = f.stride;
+    p->maskChannels = f.channels;
+}
+
+// Records renderOp()'s output into io.filtered over io.output: the Original's straight plate over
+// the detail domain, the output grown by the Gaussian's radius and cut to the Original's region of
+// definition, which io's inputs are already cropped to; its FIR Gaussian, which repeats the
+// domain's edge past it as the CPU's does; then the composite of the Source with the masked
+// detail. Without four processed channels, or with nothing to restore, the source passes through
+// as on the CPU. Every dispatch covers bands of rows sized to about batchWork(), which an abort
+// can fall between.
+StatusEnum
+recordEdgeDetailGpu(const PassGpuIO& io,
+                    const EdgeDetailGpuPlan& plan)
+{
+    gpu::GpuRecordContext& ctx = io.context;
+    const RectI& domain = io.domain;
+    const bool composites = plan.restores && (io.nComps == kNPlanes) && io.channels.all() && !PassExec::isEmptyRect(domain) && domain.contains(io.output);
+
+    if (!EdgeFillKit::gpuViewHasPixels(io.filtered) || !io.filtered.bounds.contains(io.output) || PassExec::isEmptyRect(io.output)) {
+        return eStatusFailed;
+    }
+
+    gpu::GpuBuffer* dummy = nullptr;
+    const std::vector<uint32_t> zero(1, 0u);
+    if (!ctx.scratch((VkDeviceSize)zero.size() * sizeof(uint32_t), dummy) || !dummy || !ctx.updateBuffer(*dummy, 0, std::as_bytes(std::span<const uint32_t>(zero.data(), zero.size())))) {
+        return eStatusFailed;
+    }
+
+    EdgeDetailGpuParams p;
+    p.flags = (plan.sourcePremultiplied ? kDetailFlagSourcePremultiplied : 0u) | (plan.originalPremultiplied ? kDetailFlagOriginalPremultiplied : 0u) | (plan.premultiplyOutput ? kDetailFlagPremultiplyOutput : 0u);
+    p.amount = plan.amount;
+    p.lumaR = (float)plan.luma[0];
+    p.lumaG = (float)plan.luma[1];
+    p.lumaB = (float)plan.luma[2];
+    GpuViewFields source;
+    if (!gpuViewFields(io.source, &source)) {
+        return eStatusFailed;
+    }
+    setGpuSource(source, &p);
+    p.outX1 = io.output.x1;
+    p.outWidth = (uint32_t)io.output.width();
+    p.dstStride = (uint32_t)io.filtered.rowStrideFloats;
+    p.dstChannels = (uint32_t)io.filtered.nComps;
+
+    EdgeDetailGpuBuffers b;
+    b.source = EdgeFillKit::gpuViewHasPixels(io.source) ? io.source.buffer : dummy;
+    b.mask = dummy;
+    b.plate = dummy;
+    b.blurred = dummy;
+    b.out = io.filtered.buffer;
+
+    auto bandRowsFor = [&](uint32_t width,
+                           uint32_t height,
+                           uint64_t reads) {
+        const uint64_t fitting = std::min<uint64_t>(ctx.batchWork() / std::max<uint64_t>((uint64_t)width * reads, 1), height);
+
+        return std::max((uint32_t)fitting / kRowsPerWorkgroup, 1u) * kRowsPerWorkgroup;
+    };
+
+    auto recordCombineBands = [&](const EdgeDetailGpuParams& combine,
+                                  const EdgeDetailGpuBuffers& buffers) -> bool {
+        const uint32_t outHeight = (uint32_t)io.output.height();
+        const uint32_t bandRows = bandRowsFor(combine.outWidth, outHeight, 1);
+        for (uint32_t first = 0; first < outHeight; first += bandRows) {
+            const uint32_t rows = std::min(bandRows, outHeight - first);
+            EdgeDetailGpuParams band = combine;
+            band.outY1 = io.output.y1 + (int)first;
+            band.outHeight = rows;
+            if (!EdgeFillKit::gpuViewFloatIndex(io.filtered, io.output.x1, band.outY1, &band.dstOffset)) {
+                return false;
+            }
+            if (!dispatchEdgeDetail(ctx, gpu::GpuKernelId::edgedetail_combine, buffers, band, band.outWidth, rows)) {
+                return false;
+            }
+            ctx.computeBarrier();
+            if (!ctx.chargeWork((uint64_t)band.outWidth * rows)) {
+                return false;
+            }
+        }
+
+        return true;
+    };
+
+    if (!composites) {
+        p.flags |= kDetailFlagPassThrough;
+
+        return recordCombineBands(p, b) ? eStatusOK : eStatusFailed;
+    }
+
+    // The mask, as renderOp() reads it: a Source layer's channel, or the Mask input's alpha or
+    // luminance, with more than four components an empty matte. An input with no pixels over the
+    // region is not handed over, and reads 0 as on the CPU.
+    GpuImageView maskView;
+    if (readsMaskInput(plan.maskSource)) {
+        maskView = (kEdgeDetailInputMask < (int)io.inputs.size()) ? io.inputs[kEdgeDetailInputMask] : GpuImageView();
+        if (maskView.nComps > 4) {
+            maskView = GpuImageView();
+        }
+        p.flags |= kDetailFlagMaskInput | ((plan.maskSource == EdgeDetailMaskSource::MaskLuminance) ? kDetailFlagMaskLuminance : 0u);
+    } else {
+        for (const GpuLayerInput& layerInput : io.layerInputs) {
+            if ((layerInput.inputNb == kEdgeDetailInputSource) && (layerInput.layer == plan.maskLayer)) {
+                maskView = layerInput.view;
+                break;
+            }
+        }
+        p.maskComp = (uint32_t)plan.maskChannel;
+    }
+    GpuViewFields mask;
+    if (!gpuViewFields(maskView, &mask)) {
+        return eStatusFailed;
+    }
+    setGpuMask(mask, &p);
+
+    const GpuImageView original = (kEdgeDetailInputOriginal < (int)io.inputs.size()) ? io.inputs[kEdgeDetailInputOriginal] : GpuImageView();
+    RectI detailDomain;
+    const bool hasDetail = (mask.channels != 0) && EdgeFillKit::gpuViewHasPixels(original) && (original.nComps <= 4) && PassExec::intersectRects(grownRect(io.output, plan.radiusX, plan.radiusY), original.bounds, &detailDomain) && !PassExec::isEmptyRect(detailDomain);
+    if (!hasDetail) {
+        return recordCombineBands(p, b) ? eStatusOK : eStatusFailed;
+    }
+
+    const uint64_t pixels = (uint64_t)detailDomain.width() * (uint64_t)detailDomain.height();
+    if (pixels * (uint64_t)kColourPlanes > UINT32_MAX) {
+        return eStatusFailed;
+    }
+    p.domX1 = detailDomain.x1;
+    p.domY1 = detailDomain.y1;
+    p.domWidth = (uint32_t)detailDomain.width();
+    p.domHeight = (uint32_t)detailDomain.height();
+
+    gpu::GpuBuffer* plate = nullptr;
+    gpu::GpuBuffer* blurred = nullptr;
+    if (!ctx.scratch((VkDeviceSize)pixels * (VkDeviceSize)kColourPlanes * sizeof(float), plate) || !plate || !ctx.scratch((VkDeviceSize)pixels * (VkDeviceSize)kColourPlanes * sizeof(float), blurred) || !blurred) {
+        return eStatusFailed;
+    }
+
+    EdgeDetailGpuParams plateParams = p;
+    GpuViewFields originalFields;
+    if (!gpuViewFields(original, &originalFields)) {
+        return eStatusFailed;
+    }
+    setGpuSource(originalFields, &plateParams);
+    EdgeDetailGpuBuffers pb = b;
+    pb.source = original.buffer;
+    pb.out = plate;
+    const uint32_t plateRows = bandRowsFor(plateParams.domWidth, plateParams.domHeight, 1);
+    for (uint32_t first = 0; first < plateParams.domHeight; first += plateRows) {
+        const uint32_t rows = std::min(plateRows, plateParams.domHeight - first);
+        EdgeDetailGpuParams band = plateParams;
+        band.bandFirstRow = first;
+        if (!dispatchEdgeDetail(ctx, gpu::GpuKernelId::edgedetail_plate, pb, band, band.domWidth, rows)) {
+            return eStatusFailed;
+        }
+        ctx.computeBarrier();
+        if (!ctx.chargeWork((uint64_t)band.domWidth * rows)) {
+            return eStatusFailed;
+        }
+    }
+
+    gpu::GpuBlurImage plateImage;
+    plateImage.buffer = plate;
+    plateImage.bounds = PassExec::toGpuBlurRect(detailDomain);
+    plateImage.strideFloats = (uint32_t)detailDomain.width() * (uint32_t)kColourPlanes;
+    gpu::GpuBlurImage blurImage = plateImage;
+    blurImage.buffer = blurred;
+    RectI covered;
+    if (!PassExec::intersectRects(io.output, detailDomain, &covered) || PassExec::isEmptyRect(covered)) {
+        return recordCombineBands(p, b) ? eStatusOK : eStatusFailed;
+    }
+    gpu::GpuSeparableBlur blur;
+    blur.src = plateImage;
+    blur.srcValid = plateImage.bounds;
+    blur.edgeMode = EdgeMode::Stretch;
+    blur.dst = blurImage;
+    blur.output = PassExec::toGpuBlurRect(covered);
+    blur.domain = plateImage.bounds;
+    blur.channels = (uint32_t)kColourPlanes;
+    blur.weightsX = plan.weightsX;
+    blur.weightsY = plan.weightsY;
+    if (!gpu::recordSeparableBlur(ctx, blur)) {
+        return eStatusFailed;
+    }
+    ctx.computeBarrier();
+    if (!ctx.chargeWork(pixels * (uint64_t)kColourPlanes * (uint64_t)(plan.weightsX.size() + plan.weightsY.size()))) {
+        return eStatusFailed;
+    }
+
+    p.flags |= kDetailFlagHasDetail;
+    b.mask = mask.channels ? maskView.buffer : dummy;
+    b.plate = plate;
+    b.blurred = blurred;
+
+    return recordCombineBands(p, b) ? eStatusOK : eStatusFailed;
+} // recordEdgeDetailGpu
+#endif // NATRON_HAVE_GPU
 } // anonymous namespace
 
 void
@@ -322,9 +670,52 @@ EdgeDetailOp::isIdentity(const Params& params,
 
 PassList
 EdgeDetailOp::passes(const Params& params,
-                     const PassContext& /*context*/) const
+                     const PassContext& context) const
 {
-    return detailPasses(params);
+    PassList list = detailPasses(params);
+#ifdef NATRON_HAVE_GPU
+    const EdgeDetail* node = dynamic_cast<const EdgeDetail*>(holder);
+    const EdgeDetailGeometry g = geometry(params, context);
+    if (!node || (g.radiusX > (int)gpu::kGpuBlurMaxRadius) || (g.radiusY > (int)gpu::kGpuBlurMaxRadius)) {
+        return list;
+    }
+    std::shared_ptr<EdgeDetailGpuPlan> plan = std::make_shared<EdgeDetailGpuPlan>();
+    plan->restores = !node->restoresNothing(params);
+    plan->maskSource = params.maskSource;
+    plan->sourcePremultiplied = params.sourcePremultiplied;
+    plan->originalPremultiplied = params.originalPremultiplied;
+    plan->premultiplyOutput = params.premultiplyOutput;
+    plan->amount = (float)params.amount;
+    EdgeFillKit::workingLuma(node->getApp(), plan->luma.data());
+    if (!readsMaskInput(params.maskSource) && !node->resolveMaskLayer(params.time, params.view, &plan->maskLayer, &plan->maskChannel)) {
+        plan->restores = false;
+    }
+    plan->radiusX = g.radiusX;
+    plan->radiusY = g.radiusY;
+    plan->weightsX = BlurKernels::LineFilter::firGaussianWeights(g.sigmaX);
+    plan->weightsY = BlurKernels::LineFilter::firGaussianWeights(g.sigmaY);
+    // The composite reads the Source's colour planes, which a query for another plane does not
+    // hand over.
+    list.gpuAccepts = [](const GpuQuery& query) {
+        return query.plane.isColorLayer();
+    };
+    list.gpu = [plan](const PassGpuIO& io) {
+        return recordEdgeDetailGpu(io, *plan);
+    };
+#else
+    (void)context;
+#endif
+
+    return list;
+}
+
+std::optional<GpuWeight>
+EdgeDetailOp::gpuWeight(const Params& params,
+                        const PassContext& context) const
+{
+    const EdgeDetailGeometry g = geometry(params, context);
+
+    return gpuSizeScaledWeight((double)std::max(g.radiusX, g.radiusY));
 }
 
 EdgeDetailGeometry
@@ -455,6 +846,75 @@ EdgeDetail::addInputLayersNeeded(double time,
     if (std::find(needed.begin(), needed.end(), layer) == needed.end()) {
         needed.push_back(layer);
     }
+}
+
+bool
+EdgeDetail::getGpuExtraInputLayers(int inputNb,
+                                   const ImageLayerDesc& plane,
+                                   double time,
+                                   ViewIdx view,
+                                   std::vector<ImageLayerDesc>* layers) const
+{
+    if (!ImageNode<EdgeDetailOp>::getGpuExtraInputLayers(inputNb, plane, time, view, layers)) {
+        return false;
+    }
+    if (inputNb != kEdgeDetailInputSource) {
+        return true;
+    }
+    const EdgeDetailParams params = op().bake(KnobReader(time, view));
+    ImageLayerDesc layer;
+    int channel = -1;
+    if (!readsMaskInput(params.maskSource) && !restoresNothing(params) && resolveMaskLayer(time, view, &layer, &channel)) {
+        layers->push_back(layer);
+    }
+
+    return true;
+}
+
+bool
+EdgeDetail::readsGpuInput(int inputNb,
+                          const ImageLayerDesc& /*plane*/,
+                          double time,
+                          ViewIdx view) const
+{
+    if (inputNb != kEdgeDetailInputMask) {
+        return true;
+    }
+
+    return readsMaskInput(op().bake(KnobReader(time, view)).maskSource);
+}
+
+bool
+EdgeDetail::opPassesInputLayer(int inputNb,
+                               const ImageLayerDesc& plane,
+                               double time,
+                               ViewIdx view,
+                               ImageLayerDesc* layer) const
+{
+    if (inputNb != kEdgeDetailInputMask) {
+        *layer = plane;
+
+        return true;
+    }
+
+    // Resolving only reads knobs and the input's layers.
+    return const_cast<EdgeDetail*>(this)->resolveInputPlaneForRender(inputNb, time, view, layer, NULL);
+}
+
+RectI
+EdgeDetail::opPassesInputRoI(int inputNb,
+                             double time,
+                             ViewIdx view,
+                             const RectI& outputRect,
+                             const RenderScale& scale) const
+{
+    if (inputNb != kEdgeDetailInputOriginal) {
+        return outputRect;
+    }
+    const EdgeDetailParams params = op().bake(KnobReader(time, view));
+    const EdgeDetailGeometry g = EdgeDetailOp::geometry(params, getPassContext(time, view, scale));
+
+    return grownRect(outputRect, g.radiusX, g.radiusY);
 }
 
 StatusEnum

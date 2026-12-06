@@ -834,6 +834,12 @@ public:
     virtual void setExpressionMissingNode(int dimension, const NodePtr& node, const std::string& error) = 0;
 
     /**
+     * @brief Adds to names the script names, at their deactivation, of the nodes whose deactivation
+     * made the expression of dimension invalid.
+     **/
+    virtual void getExpressionMissingNodeNames(int dimension, std::set<std::string>* names) const = 0;
+
+    /**
      * @brief Replaces the node name "oldName" by "newName" in the expression of dimension, if set,
      * where the expression names it in code: whole identifiers and node paths, outside string
      * literals and comments.
@@ -2021,6 +2027,7 @@ public:
     virtual bool isExpressionValid(int dimension, std::string* error) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void setExpressionInvalid(int dimension, bool valid, const std::string& error) OVERRIDE FINAL;
     virtual void setExpressionMissingNode(int dimension, const NodePtr& node, const std::string& error) OVERRIDE FINAL;
+    virtual void getExpressionMissingNodeNames(int dimension, std::set<std::string>* names) const OVERRIDE FINAL;
 
 private:
     // Makes the expression of dimension valid again if only the deactivation of nodes now back

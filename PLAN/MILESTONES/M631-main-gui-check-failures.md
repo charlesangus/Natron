@@ -31,6 +31,8 @@ Failing checks (all in `Tests/gui/`):
 
 - 2026-12-05 — Second run (47603144631, same main AppImage): m146 passes with the script fix and m52 and m600 pass again, but m275 hung at `app.resetProject()` (:612) right after the save, leaving a `.ntpz.lock`. Inferred cause, not proven: an auto-save queued on the thread pool before the user save writes after it, marks the project unsaved, and `resetProject` blocks on the modal "Save changes?" prompt. The fix skips an auto-save requested before the latest completed user save (4f6a6db2b4). The snap-back checks show no read-too-early timing. The gate re-runs all four scripts.
 
+- 2026-12-06 — Gate (run 47606587820): build green; ctest green apart from one `USDRenderMoonRayProjectionTest` timeout that passed on retry (M810's stall); m146, m52 and m600 pass. m275 cleared its reopen hang but failed the drag check because the script read mid-drag before the last move had applied (2.42 during, 2.99 after); the script now waits for the values to settle (fc56c3f1e2), and the re-run passes. P2.T4 and P2.T5 were already fixed on main, so no change. PR #583 is in review.
+
 ## Phase 631.1: Reproduce and triage
 
 - [x] M631.P1.T1 — Reproduce each failure on main under Xvfb and classify it
@@ -56,12 +58,12 @@ Failing checks (all in `Tests/gui/`):
   - approach: per T1's verdict. If M511's eliding hides or reorders the tool combo, fix the hand-off without undoing the 1920x1080 fit.
   - verify: `m146_panel_viewer_slot.py` passes 3 of 3; `m511`'s toolbar check still passes at 1920x1080
   - size: M
-- [ ] M631.P2.T4 — Fix m600's Tab on the Geometry Spreadsheet
+- [x] M631.P2.T4 — Fix m600's Tab on the Geometry Spreadsheet
   - files: per T1 (Geometry Spreadsheet panel in `Gui/`, shortcut routing); `Tests/gui/m600_nodes_selection.py`
   - approach: per T1's verdict: Tab with focus on the spreadsheet opens the node tab menu, and a node picked there is created.
   - verify: `m600_nodes_selection.py` passes 3 of 3
   - size: M
-- [ ] M631.P2.T5 — Fix m52's variant-switch viewer checks
+- [x] M631.P2.T5 — Fix m52's variant-switch viewer checks
   - files: per T1 (viewer refresh after a variant edit, or the script's wait); `Tests/gui/m52_layer_stack.py`
   - approach: per T1's verdict. If the viewer doesn't refresh after a variant switch, fix the invalidation. If only the check reads too early, wait on the viewer's render-done signal.
   - verify: `m52_layer_stack.py` passes 3 of 3

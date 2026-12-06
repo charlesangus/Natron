@@ -87,6 +87,13 @@ try:
     def close(a, b):
         return abs(a - b) < 1e-6
 
+    # An RGBA colour param's set takes four values; its alpha is left as it is.
+    def set_rgb(p, rgb):
+        if p.getNumDimensions() == 4:
+            p.set(rgb[0], rgb[1], rgb[2], p.getValue(3))
+        else:
+            p.set(rgb[0], rgb[1], rgb[2])
+
     def read(p, kind):
         if kind == "choice":
             return choice_id(p)
@@ -104,10 +111,7 @@ try:
         elif kind == "int2":
             p.set(value[0], value[1])
         elif kind == "colour":
-            try:
-                p.set(value[0], value[1], value[2], 1.0)
-            except TypeError:
-                p.set(value[0], value[1], value[2])
+            set_rgb(p, value)
         else:
             p.setValue(value)
 
@@ -187,7 +191,7 @@ try:
     def look(name, colour, y):
         surface = make("USDPreviewSurface", 600, y)
         param(surface, "primPath").setValue("/" + name)
-        param(surface, "diffuseColor").set(colour[0], colour[1], colour[2])
+        set_rgb(param(surface, "diffuseColor"), colour)
         assign = make("USDAssignMaterial", 600, y + 100)
         connect(assign, variants, 0)
         connect(assign, surface, 1)

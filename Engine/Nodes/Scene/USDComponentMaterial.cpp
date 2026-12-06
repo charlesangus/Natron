@@ -176,6 +176,7 @@ bakeFromStage(const PXR_NS::UsdStageRefPtr& stage,
     options.root = root;
     options.materialsLocation = eLookMaterialsLocationUnderRoot;
     options.materialsScope = kComponentMaterialScope;
+    options.includeOvers = true;
     options.aborted = aborted;
     LookReport report;
     baked->layer = SceneLook::bakeLook(stage, options, &report, errorMessage);

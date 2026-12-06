@@ -151,7 +151,9 @@ bool
 LookBaker::gather(const PXR_NS::UsdPrim& rootPrim)
 {
     // Not UsdPrimIsLoaded: an unloaded payload is reported, not silently left out.
-    const PXR_NS::UsdPrimRange range(rootPrim, PXR_NS::UsdTraverseInstanceProxies(PXR_NS::UsdPrimIsActive && PXR_NS::UsdPrimIsDefined && !PXR_NS::UsdPrimIsAbstract));
+    const PXR_NS::Usd_PrimFlagsPredicate walked = _options.includeOvers ? PXR_NS::Usd_PrimFlagsPredicate(PXR_NS::UsdPrimIsActive && !PXR_NS::UsdPrimIsAbstract)
+                                                                        : PXR_NS::Usd_PrimFlagsPredicate(PXR_NS::UsdPrimIsActive && PXR_NS::UsdPrimIsDefined && !PXR_NS::UsdPrimIsAbstract);
+    const PXR_NS::UsdPrimRange range(rootPrim, PXR_NS::UsdTraverseInstanceProxies(walked));
 
     for (PXR_NS::UsdPrimRange::iterator it = range.begin(); it != range.end(); ++it) {
         const PXR_NS::UsdPrim& prim = *it;

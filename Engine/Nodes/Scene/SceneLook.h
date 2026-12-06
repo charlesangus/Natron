@@ -66,6 +66,9 @@ struct LookBakeOptions {
     std::string materialsScope = kLookDefaultMaterialsScope;
     // Whether materials under root that nothing under root binds are baked too.
     bool includeUnboundMaterials = true;
+    // Whether prims only overs author are walked too, as in a baked look read back, which is all
+    // overs but for its materials.
+    bool includeOvers = false;
     // Polled while baking; when it returns true the bake stops and fails.
     std::function<bool()> aborted;
 };

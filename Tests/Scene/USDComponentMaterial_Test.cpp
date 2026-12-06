@@ -254,8 +254,17 @@ TEST_F(USDComponentMaterialTest, AssignChainBecomesMaterialVariant)
     EXPECT_EQ("cloth", layers[1].componentPart.variantName);
     EXPECT_TRUE(layers[2].context);
     ASSERT_TRUE(bool(layers[1].layer));
-    EXPECT_TRUE(bool(layers[1].layer->GetPrimAtPath(PXR_NS::SdfPath("/ASSET{mtl=cloth}geo/chair/seat"))));
-    EXPECT_FALSE(bool(layers[1].layer->GetPrimAtPath(PXR_NS::SdfPath("/ASSET/geo/chair/seat"))));
+    // USDAssignMaterial binds through a collection on the root prim, so the variant holds that
+    // binding and the bound material rather than a spec on the seat.
+    const PXR_NS::SdfPrimSpecHandle variant = layers[1].layer->GetPrimAtPath(PXR_NS::SdfPath("/ASSET{mtl=cloth}"));
+    ASSERT_TRUE(bool(variant));
+    bool variantBinds = false;
+    for (const PXR_NS::SdfRelationshipSpecHandle& relationship : variant->GetRelationships()) {
+        variantBinds = variantBinds || (relationship->GetName().rfind(PXR_NS::UsdShadeTokens->materialBinding.GetString(), 0) == 0);
+    }
+    EXPECT_TRUE(variantBinds);
+    EXPECT_TRUE(bool(layers[1].layer->GetPrimAtPath(PXR_NS::SdfPath("/ASSET{mtl=cloth}geo/mats/Cloth"))));
+    EXPECT_FALSE(bool(layers[1].layer->GetPrimAtPath(PXR_NS::SdfPath("/ASSET/geo/mats/Cloth"))));
 
     std::string error;
     SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(payload, SceneLoadSet::everything(), &error);

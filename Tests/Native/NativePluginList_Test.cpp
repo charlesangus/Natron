@@ -63,6 +63,7 @@
 #include "Engine/Nodes/RFV/RFVRead.h"
 #include "Engine/Nodes/RFV/RFVSet.h"
 #include "Engine/Nodes/RFV/RFVSwitch.h"
+#include "Engine/Nodes/Scene/USDComponentOutput.h"
 #include "Engine/Nodes/Scene/USDWrite.h"
 #include "Engine/OfxRetired.h"
 #include "Engine/Plugin.h"
@@ -354,9 +355,10 @@ TEST_F(NativePluginListTest, NativeWriteIsTheOnlyImageWriter)
     for (const auto& versions : appPTR->getPluginsList()) {
         for (const Plugin* plugin : versions.second) {
             if (plugin->isWriter()) {
-                // isWriter is the render-target role NatronRenderer -w needs. USDWrite writes scenes and
-                // GeoFileCache and VDBWrite write geometry and volume files, none of them an image format.
-                EXPECT_TRUE(versions.first == PLUGINID_NATRON_WRITE || versions.first == PLUGINID_NATRON_DEEPWRITE || versions.first == PLUGINID_NATRON_USDWRITE || versions.first == PLUGINID_NATRON_GEOFILECACHE || versions.first == PLUGINID_NATRON_VDBWRITE) << versions.first;
+                // isWriter is the render-target role NatronRenderer -w needs. USDWrite and USDComponentOutput
+                // write scenes and GeoFileCache and VDBWrite write geometry and volume files, none of them an
+                // image format.
+                EXPECT_TRUE(versions.first == PLUGINID_NATRON_WRITE || versions.first == PLUGINID_NATRON_DEEPWRITE || versions.first == PLUGINID_NATRON_USDWRITE || versions.first == PLUGINID_NATRON_USDCOMPONENTOUTPUT || versions.first == PLUGINID_NATRON_GEOFILECACHE || versions.first == PLUGINID_NATRON_VDBWRITE) << versions.first;
             }
         }
     }

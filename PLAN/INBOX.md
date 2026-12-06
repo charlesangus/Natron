@@ -1,5 +1,9 @@
 ## Pending
 
+### 2026-12-06T09:00:00Z — change-request
+- refs: M637
+- Pre-existing GUI failure found while gating M637 - User Knob Property Persistence: `Tests/gui/m114_rebuild_undo.py` fails 9 of 40 (state tuple's first entry, the plugin-params compare, is False after the rebuild and throughout undo/redo), and fails identically on an AppImage without M637 (from-run 47564976232, script at main 4a5962d6ab). Last green 2026-10-24/25. Edit 1 (Blur Size = 7) does land; likely cause (unconfirmed): deleting the current User tab moves Qt to the Info page, whose refresh rewrites the non-persistent, non-undoable `nodeInfos` (`Gui/KnobGuiContainerHelper.cpp` ~1218-1235, `Engine/Node.cpp` ~9274), which `plugin_values` doesn't exclude. Fits M631 - Main GUI Check Failures, or a small new milestone: print the differing keys, then fix test-side (exclude `nodeInfos`/Info knobs) or product-side (don't refresh Info when the deleted tab was current).
+
 
 ### 2026-12-06T02:40:00Z — change-request
 - refs: M765, M764

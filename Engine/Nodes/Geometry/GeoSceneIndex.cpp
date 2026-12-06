@@ -1541,6 +1541,7 @@ GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next)
         std::lock_guard<std::mutex> lock(_mutex);
         _snapshot = after;
     }
+    ++_generation;
     _removedNotices += removed.size();
     _addedNotices += added.size();
     if (!observed) {
@@ -1567,6 +1568,12 @@ std::size_t
 GeoSceneIndex::addedNoticeCount() const
 {
     return _addedNotices;
+}
+
+std::size_t
+GeoSceneIndex::generation() const
+{
+    return _generation;
 }
 
 NATRON_NAMESPACE_EXIT

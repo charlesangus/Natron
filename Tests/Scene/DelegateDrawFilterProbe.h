@@ -135,12 +135,9 @@ public:
         // The key's colour tells its light apart from a renderer's own default light, such as the
         // white environment light hdMoonray turns on when its scene has no light left.
         key.GetColorAttr().Set(PXR_NS::GfVec3f(1.f, 0.f, 0.f));
-        if (kind == eKindMoonRay) {
-            // hdMoonray reads an unnormalized distant light's intensity as the radiance of its
-            // half-degree disk, which leaves the cubes all but black; hdCycles reads it as
-            // irradiance either way.
-            key.GetNormalizeAttr().Set(true);
-        }
+        // Unnormalized, both delegates read a distant light's intensity as the radiance of its
+        // tiny disk, which leaves the cubes all but black; normalized it is the irradiance.
+        key.GetNormalizeAttr().Set(true);
 
         PXR_NS::UsdImagingGLEngine::Parameters parameters;
         parameters.rendererPluginId = PXR_NS::TfToken(kind == eKindCycles ? "HdCyclesPlugin" : "HdMoonrayRendererPlugin");

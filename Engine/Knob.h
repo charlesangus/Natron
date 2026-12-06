@@ -826,6 +826,12 @@ public:
     virtual void setExpressionMissingNode(int dimension, const NodePtr& node, const std::string& error) = 0;
 
     /**
+     * @brief Adds to names the script names, at their deactivation, of the nodes whose deactivation
+     * made the expression of dimension invalid.
+     **/
+    virtual void getExpressionMissingNodeNames(int dimension, std::set<std::string>* names) const = 0;
+
+    /**
      * @brief Replaces the node name "oldName" by "newName" in the expression of dimension, if set,
      * where the expression names it in code: whole identifiers and node paths, outside string
      * literals and comments.
@@ -2013,6 +2019,7 @@ public:
     virtual bool isExpressionValid(int dimension, std::string* error) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void setExpressionInvalid(int dimension, bool valid, const std::string& error) OVERRIDE FINAL;
     virtual void setExpressionMissingNode(int dimension, const NodePtr& node, const std::string& error) OVERRIDE FINAL;
+    virtual void getExpressionMissingNodeNames(int dimension, std::set<std::string>* names) const OVERRIDE FINAL;
 
 private:
     // Makes the expression of dimension valid again if only the deactivation of nodes now back
@@ -2133,6 +2140,12 @@ public:
     virtual const std::string& getIconLabel(bool checked = false) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual KnobHolder* getHolder() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void setHolder(KnobHolder* holder) OVERRIDE FINAL;
+
+    /**
+     * @brief The holder, null when it is gone. pin keeps it alive while held; it stays null for a
+     * holder that lives as long as its app, which is then returned as is.
+     **/
+    KnobHolder* pinHolder(KnobHolderPtr* pin) const WARN_UNUSED_RETURN;
     virtual int getDimension() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void setAddNewLine(bool newLine) OVERRIDE FINAL;
     virtual void setAddSeparator(bool addSep) OVERRIDE FINAL;
@@ -3488,7 +3501,27 @@ protected:
     // Clears the holder of every knob still attached to this one.
     void detachKnobs();
 
+private:
+    // Makes this the knob's holder unless it already has one, giving it the reference to pin this
+    // through first.
+    void attachKnob(KnobI* knob);
+
 public:
+    /**
+     * @brief The reference knobs pin this holder through. Empty for a holder not owned by a shared
+     * pointer, or not yet owned by one.
+     **/
+    virtual std::weak_ptr<KnobHolder> getLifetimeReference()
+    {
+        return std::weak_ptr<KnobHolder>();
+    }
+
+    /**
+     * @brief Gives the knobs created before a shared pointer owned this holder the reference to pin it
+     * through. Must run before another thread can reach them.
+     **/
+    void adoptKnobLifetimes();
+
     void setPanelPointer(DockablePanelI* gui);
 
     void discardPanelPointer();

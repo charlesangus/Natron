@@ -41,6 +41,7 @@
 #include <vector>
 
 #include "Engine/Nodes/Scene/RenderDelegates.h"
+#include "Engine/Nodes/Scene/RenderTimeline.h"
 #include "Engine/Nodes/Scene/SceneDrawFilter.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/ScenePayload.h"
@@ -298,6 +299,16 @@ struct RenderTrace {
     std::int64_t resetsWritten = -1;
     std::int64_t resetsConverged = -1;
     bool converged = false;
+    // The delegate's own figures at the last pass: Cycles' device memory in use, which holds a
+    // volume's grids, and its seconds spent loading the scene and in all.
+    std::int64_t memory = -1;
+    double loadSeconds = -1.;
+    double totalSeconds = -1.;
+    std::string status; // the delegate's progress annotation
+    // One entry per pass that changed what the delegate reported, in milliseconds since the render
+    // began, so a failing test can tell a frame converged before its scene synced from one that
+    // rendered an incomplete scene.
+    RenderTimeline timeline;
 };
 
 /**
@@ -565,8 +576,9 @@ bool buildCpuEngineForTests(const std::string& renderer,
 // served by the owner's last render.
 std::uint64_t getEngineRenderCount();
 
-// How many times, in this process, a MoonRay render, USDRender's or a progressive one, read its
-// session's progress past zero: the session is connected and its render process is rendering.
+// How many times, in this process, the stall check of a MoonRay render, USDRender's or a
+// progressive one, read its session's progress once it had shown a frame: the session is connected,
+// its render process is rendering, and a silence from then on is held to the mid-render bound.
 std::uint64_t getMoonRayProgressReads();
 
 /**

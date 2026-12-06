@@ -1332,7 +1332,7 @@ USDShaderTweak::renderScene(const SceneRenderActionArgs& args,
             const KnobChoicePtr image = row.image.lock();
             state.image = image ? std::max(0, std::min(image->getValue(), kUSDShaderTweakImageInputCount - 1)) : 0;
             state.typeGeneration = row.typeGeneration;
-            state.untouched = !state.value->hasModifications();
+            state.untouched = !state.value->differsFromDefault();
             state.retypable = (state.mode != eModeSwapImage) && (row.typePending || ((row.typeName == kDefaultTweakType) && state.untouched));
             if (state.input.empty()) {
                 continue;

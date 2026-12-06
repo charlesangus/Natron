@@ -26,6 +26,7 @@
 #include "SceneLayerEmitter.h"
 
 #include <map>
+#include <vector>
 
 #include "Engine/AppInstance.h"
 #include "Engine/ContentHasher.h"
@@ -36,11 +37,12 @@
 
 NATRON_NAMESPACE_ENTER
 
+namespace {
 bool
-SceneLayerEmitter::getKey(const EffectInstance& effect,
-                          const SceneLayerReads& reads,
-                          SceneLayerMemo::Key* key,
-                          std::string* errorMessage)
+computeKey(const EffectInstance& effect,
+           const SceneLayerReads& reads,
+           SceneLayerMemo::Key* key,
+           std::string* errorMessage)
 {
     NodePtr node = effect.getNode();
     AppInstancePtr app = effect.getApp();
@@ -87,7 +89,41 @@ SceneLayerEmitter::getKey(const EffectInstance& effect,
     key->readsFrameRange = reads.frameRange;
 
     return true;
-} // SceneLayerEmitter::getKey
+} // computeKey
+
+// appendNodeContentHash() folds in the stored hashes of the effect's extra hash sources, which an
+// edit of one leaves stale until a hash read refreshes them: a key taken meanwhile still names the
+// state before the edit, though the knobs an author reads already hold the state after it.
+bool
+extraHashSourcesUpToDate(const EffectInstance& effect)
+{
+    std::vector<NodePtr> sources;
+    effect.appendExtraHashSources(&sources);
+    for (const NodePtr& source : sources) {
+        U64 hash = 0;
+        if (source && !source->getHashValueIfUpToDate(&hash)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+} // anon namespace
+
+bool
+SceneLayerEmitter::getKey(const EffectInstance& effect,
+                          const SceneLayerReads& reads,
+                          SceneLayerMemo::Key* key,
+                          std::string* errorMessage)
+{
+    const NodePtr node = effect.getNode();
+    if (node && !node->isBeingDestroyed()) {
+        // Refreshes the extra hash sources' stored hashes along with the node's.
+        (void)node->getContentHash();
+    }
+
+    return computeKey(effect, reads, key, errorMessage);
+}
 
 bool
 SceneLayerEmitter::emitLayer(const EffectInstance& effect,
@@ -117,7 +153,9 @@ SceneLayerEmitter::emitLayer(const EffectInstance& effect,
     const SceneLayerMemo::KeyCheckFunc keyStillValid = [keyed, reads, valuesPredateKey](const SceneLayerMemo::Key& authoredUnder) {
         SceneLayerMemo::Key now;
 
-        return !valuesPredateKey && getKey(*keyed, reads, &now, 0) && (now == authoredUnder);
+        // Checked rather than refreshed: this runs under the memo's lock, and a refresh runs the
+        // hash-change handlers of every node it recomputes.
+        return !valuesPredateKey && extraHashSourcesUpToDate(*keyed) && computeKey(*keyed, reads, &now, 0) && (now == authoredUnder);
     };
 
     _memo.setOwner(effect.getNode());

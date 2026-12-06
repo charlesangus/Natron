@@ -28,6 +28,7 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -46,6 +47,7 @@
 #include "Scene/ShaderManifestTestUtils.h"
 
 #include "Engine/EffectInstance.h"
+#include "Engine/Node.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
@@ -332,6 +334,7 @@ TEST_F(USDRenderCyclesSettingsTest, GoldenSwitchingBumpToTrueDisplacementChanges
     EXPECT_TRUE(bump.warning.empty()) << bump.warning;
 
     ASSERT_TRUE(setText(_output, "cycles_displacement_method", std::string("true")));
+    EXPECT_FALSE(authored("cycles:displacement_method").IsEmpty());
     CyclesRender moved;
     ASSERT_TRUE(render(&moved));
     EXPECT_TRUE(moved.warning.empty()) << moved.warning;
@@ -342,4 +345,41 @@ TEST_F(USDRenderCyclesSettingsTest, GoldenSwitchingBumpToTrueDisplacementChanges
     CyclesRender back;
     ASSERT_TRUE(render(&back));
     EXPECT_LT(meanDifference(bump, back), 1e-3);
+}
+
+// A render can start the moment an edit marks the node's hash, before the edit's notifications have
+// run, and it authors the setting only when the knob differs from its default: by then it must.
+TEST_F(USDRenderCyclesSettingsTest, AnOutputSettingDiffersFromItsDefaultWhenItsEditMarksTheHash)
+{
+    _builder = createShaderNode(getApp(), PLUGINID_NATRON_USDMATERIALBUILDER, getApp()->getProject());
+    _output = builderOutput(_builder);
+    ASSERT_TRUE(_builder && _output);
+    const KnobIPtr knob = shaderEffect(_output)->getAttributeKnob("cycles_displacement_method");
+    ASSERT_TRUE(knob != nullptr);
+    ASSERT_FALSE(knob->differsFromDefault());
+
+    const Node* output = _output.get();
+    const KnobI* watched = knob.get();
+    std::mutex mutex;
+    int marks = 0;
+    int marksBeforeTheValueShows = 0;
+    Node::setHashMarkTraceForTesting([&](const Node* node, const char* /*reason*/, const KnobI* marking) {
+        if ((node != output) || (marking != watched)) {
+            return;
+        }
+        const bool differs = watched->differsFromDefault();
+        std::lock_guard<std::mutex> l(mutex);
+        ++marks;
+        if (!differs) {
+            ++marksBeforeTheValueShows;
+        }
+    });
+    const bool set = setText(_output, "cycles_displacement_method", std::string("true"));
+    Node::setHashMarkTraceForTesting(Node::HashMarkTrace());
+    ASSERT_TRUE(set);
+
+    std::lock_guard<std::mutex> l(mutex);
+    EXPECT_GT(marks, 0);
+    EXPECT_EQ(0, marksBeforeTheValueShows);
+    EXPECT_TRUE(knob->differsFromDefault());
 }

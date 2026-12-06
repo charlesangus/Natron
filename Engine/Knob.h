@@ -580,6 +580,14 @@ public:
     virtual bool hasModificationsForSerialization() const = 0;
 
     /**
+     * @brief Whether a dimension differs from its default, read from the knob's state rather than
+     * from the flag hasModifications() returns. That flag is set by the change's notifications,
+     * which run after the write has marked the node's hash, so a render keyed by that hash can
+     * find the flag of before. What a render authors depends on this one. Any thread.
+     **/
+    virtual bool differsFromDefault() const = 0;
+
+    /**
      * @brief Replaces serialization with everything a project file saves for this knob, as it is now.
      * Not const: reading a value may evaluate an expression and update its cache.
      * @returns Whether a node must save this knob: it carries an expression or a link, or it is
@@ -2836,8 +2844,10 @@ public:
 
 
     virtual void computeHasModifications() OVERRIDE FINAL;
+    virtual bool differsFromDefault() const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
 protected:
+    bool dimensionDiffersFromDefault(int dimension) const WARN_UNUSED_RETURN;
 
     virtual bool computeValuesHaveModifications(int dimension,
                                                 const T& value,

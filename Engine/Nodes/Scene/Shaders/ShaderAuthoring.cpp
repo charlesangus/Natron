@@ -426,7 +426,7 @@ public:
             return true;
         }
         const bool animated = SceneNodeAuthoring::isAnimated(knob);
-        if (!animated && !knob->hasModifications()) {
+        if (!animated && !knob->differsFromDefault()) {
             return true;
         }
         const PXR_NS::UsdAttribute usdAttribute = _material.GetPrim().CreateAttribute(PXR_NS::TfToken("config:" + key), type);
@@ -849,7 +849,7 @@ private:
         // read an empty one as no curve at all. A ramp at its default is left to the renderer's
         // own, which its knob was seeded from; one that cannot be authored gets no warning then.
         const bool authoredAtDefault = (attribute.knob == NetworkKnobKind::Parametric) && attribute.ramp.empty() && type;
-        if (!animated && !knob->hasModifications() && !authoredAtDefault) {
+        if (!animated && !knob->differsFromDefault() && !authoredAtDefault) {
             return true;
         }
         if (!type) {

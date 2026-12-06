@@ -1,0 +1,132 @@
+#META product: Cooke-style S4/i 50mm T2
+#META confidence: reconstructed
+#META basis: archive seed scaled to the published focal length and T-stop
+#META method: optimised
+#META source: https://www.cinelenswiki.com/, https://cookeoptics.com/wp-content/uploads/2021/11/Cooke-Lens-Specs-Brochure.pdf
+#META blades: 8
+#META character: Plausible design matching published specs; not the manufacturer's prescription.
+#META efl: 50
+#META fnum: 1.82
+#META imageCircle: 30
+#META frame: 24x18
+#META notes: stop: from T-stop, T2 at a T/F ratio of 1.1; Traced: fY 50 mm, fX 50 mm, squeeze 1, F# 1.82 in y, BFD 60.39 mm. X/Y focus split 0 mm at infinity and 0 mm at 5 m; focus is by image-plane shift only.; seed character: A 10/8 retrofocus Gauss, moderately corrected; chosen for its element count, close to the published one.; Super 35, 30 mm image circle, 10 elements in 8 groups; the seed's count stands.
+VERS 161019 507 33785
+MODE SEQ
+NAME Reconstruction: archive seed scaled to the published focal length and T-stop
+UNIT MM X W X CM MR CPMM
+FNUM 1.818 0
+SURF 0
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ INFINITY
+SURF 1
+  TYPE STANDARD
+  CURV 0.01531956615 0 0 0 0 ""
+  DISZ 8.5099
+  GLAS ___BLANK 1 0 1.7432 49.4 0 0 0 0 0 0
+  DIAM 21.941 1 0 0 1 ""
+SURF 2
+  TYPE STANDARD
+  CURV 0.005490583649 0 0 0 0 ""
+  DISZ 0.37576
+  DIAM 20.004 1 0 0 1 ""
+SURF 3
+  TYPE STANDARD
+  CURV 0.009384384384 0 0 0 0 ""
+  DISZ 1.6583
+  GLAS ___BLANK 1 0 1.51633 64.1 0 0 0 0 0 0
+  DIAM 19.472 1 0 0 1 ""
+SURF 4
+  TYPE STANDARD
+  CURV 0.04156103238 0 0 0 0 ""
+  DISZ 12.657
+  DIAM 16.904 1 0 0 1 ""
+SURF 5
+  TYPE STANDARD
+  CURV 0.006535093452 0 0 0 0 ""
+  DISZ 3.7308
+  GLAS ___BLANK 1 0 1.51633 64.1 0 0 0 0 0 0
+  DIAM 15.913 1 0 0 1 ""
+SURF 6
+  TYPE STANDARD
+  CURV 0.0277538786 0 0 0 0 ""
+  DISZ 6.692
+  DIAM 15.11 1 0 0 1 ""
+SURF 7
+  TYPE STANDARD
+  CURV 0.01921672624 0 0 0 0 ""
+  DISZ 22.007
+  GLAS ___BLANK 1 0 1.8061 40.9 0 0 0 0 0 0
+  DIAM 17.127 1 0 0 1 ""
+SURF 8
+  TYPE STANDARD
+  CURV -0.03310381356 0 0 0 0 ""
+  DISZ 4.3846
+  GLAS ___BLANK 1 0 1.62588 35.7 0 0 0 0 0 0
+  DIAM 17.523 1 0 0 1 ""
+SURF 9
+  TYPE STANDARD
+  CURV -0.003055861142 0 0 0 0 ""
+  DISZ 5.1591
+  DIAM 17.102 1 0 0 1 ""
+SURF 10
+  STOP
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 4.8249
+  DIAM 15.446 1 0 0 1 ""
+SURF 11
+  TYPE STANDARD
+  CURV -0.01835940369 0 0 0 0 ""
+  DISZ 6.2011
+  GLAS ___BLANK 1 0 1.734 51.5 0 0 0 0 0 0
+  DIAM 16.261 1 0 0 1 ""
+SURF 12
+  TYPE STANDARD
+  CURV -0.03015590603 0 0 0 0 ""
+  DISZ 1.6897
+  GLAS ___BLANK 1 0 1.80518 25.4 0 0 0 0 0 0
+  DIAM 16.573 1 0 0 1 ""
+SURF 13
+  TYPE STANDARD
+  CURV 0.006738090425 0 0 0 0 ""
+  DISZ 4.857
+  DIAM 17.192 1 0 0 1 ""
+SURF 14
+  TYPE STANDARD
+  CURV -0.005693463903 0 0 0 0 ""
+  DISZ 6.0832
+  GLAS ___BLANK 1 0 1.734 51.5 0 0 0 0 0 0
+  DIAM 17.989 1 0 0 1 ""
+SURF 15
+  TYPE STANDARD
+  CURV -0.01973982905 0 0 0 0 ""
+  DISZ 0.28925
+  DIAM 18.681 1 0 0 1 ""
+SURF 16
+  TYPE STANDARD
+  CURV -0.002517116391 0 0 0 0 ""
+  DISZ 5.7462
+  GLAS ___BLANK 1 0 1.713 53.9 0 0 0 0 0 0
+  DIAM 18.86 1 0 0 1 ""
+SURF 17
+  TYPE STANDARD
+  CURV -0.01601383595 0 0 0 0 ""
+  DISZ 1.4457
+  DIAM 19.044 1 0 0 1 ""
+SURF 18
+  TYPE STANDARD
+  CURV 0.004958349861 0 0 0 0 ""
+  DISZ 5.5716
+  GLAS ___BLANK 1 0 1.757 47.9 0 0 0 0 0 0
+  DIAM 18.335 1 0 0 1 ""
+SURF 19
+  TYPE STANDARD
+  CURV -0.005128205128 0 0 0 0 ""
+  DISZ 60.391
+  DIAM 17.941 1 0 0 1 ""
+SURF 20
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 0
+  DIAM 1 0 0 0 1 ""

@@ -1,0 +1,134 @@
+#META product: Technovision-style 50mm f/2 2x
+#META confidence: reconstructed
+#META basis: US 2,821,110 Ex. I + Speed Panchro 50mm f/2 (US 1,955,591)
+#META method: optimised
+#META source: https://www.scheimpflug.com/post/a-history-of-technovision, https://cinelenswiki.com/mfg:technovision, https://patents.google.com/patent/US2821110A/en, https://patents.google.com/patent/US1955591A/en
+#META character: Plausible design matching published specs; not the manufacturer's prescription. Front Galilean cylinder attachment on a Speed Panchro taking lens; vertical oval bokeh. Natron focuses by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects this with its focus mechanism.
+#META efl: 50
+#META fnum: 2
+#META squeeze: 2
+#META imageCircle: 28.8
+#META frame: 21.95x18.6
+#META notes: stop: from F#; Traced: fY 50 mm, fX 25 mm, squeeze 2, F# 2 in y, BFD 31.81 mm. X/Y focus split -7.73e-05 mm at infinity and -0.379 mm at 5 m; focus is by image-plane shift only.; seed character: Speed Panchro: the published taking lens of the 2x fronts, with its vintage undercorrection and bright bokeh rim. Composed with the US 2,821,110 Ex. I cylinder attachment (afocal, scaled to the front) and then freed as a whole.; Published: 2x front cylinder attachment (Shiga Optics) on Cooke Speed Panchro taking lenses, 18x22 mm anamorphic frame, 114 mm front diameter (clear aperture taken as 0.8 of it). No T-stop is published; the stop is the taking lens's f/2. No length is published.
+VERS 161019 507 33785
+MODE SEQ
+NAME Reconstruction: US 2,821,110 Ex. I + Speed Panchro 50mm f/2 (US 1,955,591)
+UNIT MM X W X CM MR CPMM
+FNUM 2 0
+SURF 0
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ INFINITY
+SURF 1
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 443.45
+  PARM 2 0
+  DISZ 9.7745
+  GLAS ___BLANK 1 0 1.6751 31.9 0 0 0 0 0 0
+  DIAM 48.011 1 0 0 1 ""
+SURF 2
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 -175.8
+  PARM 2 0
+  DISZ 3.7457
+  GLAS ___BLANK 1 0 1.5091 64.4 0 0 0 0 0 0
+  DIAM 46.451 1 0 0 1 ""
+SURF 3
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 43.052
+  PARM 2 0
+  DISZ 98.155
+  DIAM 41.718 1 0 0 1 ""
+SURF 4
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 -256.94
+  PARM 2 0
+  DISZ 4.7669
+  GLAS ___BLANK 1 0 1.6743 32 0 0 0 0 0 0
+  DIAM 21.2 1 0 0 1 ""
+SURF 5
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 1881.5
+  PARM 2 0
+  DISZ 7.6656
+  GLAS ___BLANK 1 0 1.5093 64.5 0 0 0 0 0 0
+  DIAM 20.632 1 0 0 1 ""
+SURF 6
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 -71.175
+  PARM 2 0
+  DISZ 12.197
+  DIAM 19.914 1 0 0 1 ""
+SURF 7
+  TYPE STANDARD
+  CURV 0.02588125679 0 0 0 0 ""
+  DISZ 3.545
+  GLAS ___BLANK 1 0 1.61 53.3 0 0 0 0 0 0
+  DIAM 15.294 1 0 0 1 ""
+SURF 8
+  TYPE STANDARD
+  CURV 0.002738975623 0 0 0 0 ""
+  DISZ 0.10008
+  DIAM 15.023 1 0 0 1 ""
+SURF 9
+  TYPE STANDARD
+  CURV 0.04858378273 0 0 0 0 ""
+  DISZ 8.1105
+  GLAS ___BLANK 1 0 1.615 56.1 0 0 0 0 0 0
+  DIAM 12.786 1 0 0 1 ""
+SURF 10
+  TYPE STANDARD
+  CURV 0.002790567881 0 0 0 0 ""
+  DISZ 2.143
+  GLAS ___BLANK 1 0 1.6134 36.9 0 0 0 0 0 0
+  DIAM 10.25 1 0 0 1 ""
+SURF 11
+  TYPE STANDARD
+  CURV 0.07840062721 0 0 0 0 ""
+  DISZ 5.8138
+  DIAM 8.3292 1 0 0 1 ""
+SURF 12
+  STOP
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 6.1897
+  DIAM 7.9288 1 0 0 1 ""
+SURF 13
+  TYPE STANDARD
+  CURV -0.06561249262 0 0 0 0 ""
+  DISZ 2.7983
+  GLAS ___BLANK 1 0 1.6469 33.7 0 0 0 0 0 0
+  DIAM 7.4849 1 0 0 1 ""
+SURF 14
+  TYPE STANDARD
+  CURV 0.03216778718 0 0 0 0 ""
+  DISZ 7.6782
+  GLAS ___BLANK 1 0 1.6437 48.3 0 0 0 0 0 0
+  DIAM 9.6348 1 0 0 1 ""
+SURF 15
+  TYPE STANDARD
+  CURV -0.0486381323 0 0 0 0 ""
+  DISZ 0.22738
+  DIAM 11.005 1 0 0 1 ""
+SURF 16
+  TYPE STANDARD
+  CURV 0.01465888768 0 0 0 0 ""
+  DISZ 3.9413
+  GLAS ___BLANK 1 0 1.6234 56.3 0 0 0 0 0 0
+  DIAM 12.418 1 0 0 1 ""
+SURF 17
+  TYPE STANDARD
+  CURV -0.01941672168 0 0 0 0 ""
+  DISZ 31.808
+  DIAM 12.574 1 0 0 1 ""
+SURF 18
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 0
+  DIAM 1 0 0 0 1 ""

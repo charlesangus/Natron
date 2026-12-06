@@ -1,0 +1,142 @@
+#META product: LOMO-style 35 BAS 4-13 50mm T2.5 2x
+#META confidence: reconstructed
+#META basis: US 1,962,892 Table I + Biotar 50mm f/1.4 (US 1,786,916)
+#META method: optimised
+#META source: https://sites.google.com/site/olexservicelenses/home/anamorphic-prime-lenses/50-mm-f2-0-35-bas-4, https://cinelenswiki.com/lens:lomo35mmt2.835nas10-1, https://patents.google.com/patent/US1962892A/en, https://patents.google.com/patent/US1786916A/en
+#META character: Plausible design matching published specs; not the manufacturer's prescription. Round-front 2x cylinder attachment ahead of a Planar-type base; vertical oval bokeh. Natron focuses by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects this with its focus mechanism.
+#META efl: 50.1
+#META fnum: 2
+#META squeeze: 2.04
+#META imageCircle: 28.9
+#META frame: 22x18.7
+#META notes: stop: from T-stop, T2.5 at a T/F ratio of 1.25; Traced: fY 50.1 mm, fX 24.56 mm, squeeze 2.04, F# 2 in y, BFD 40.31 mm. X/Y focus split 0.000158 mm at infinity and -0.384 mm at 5 m; focus is by image-plane shift only.; seed character: Biotar double-Gauss: undercorrected spherical aberration (bright bokeh rim), the Planar type the catalogue names for the OKS-1-50-1 base, with a back focus (32.7 mm at 50 mm) close to the sheet's 32.4. Composed with the US 1,962,892 Table I cylinder attachment (afocal, scaled to the front) and then freed as a whole.; Catalogue first-order data: f' 50.1, geometric 1:2, effective 1:2.5, Sigma d 153.8, s' 32.1 (length = Sigma d + s'), A 0.49 (2.04x), front clear aperture 60x66 (the larger taken), frame 18.7x22, 2w 51 deg. Base OKS-1-50-1 is a Planar type. Same optics as the BAS 22-2. The drawing shows two cemented cylinder doublets; the reconstruction starts from the US 1,962,892 attachment because the two-doublet seed (US 2,821,110) does not cover the frame inside the published front aperture.
+VERS 161019 507 33785
+MODE SEQ
+NAME Reconstruction: US 1,962,892 Table I + Biotar 50mm f/1.4 (US 1,786,916)
+UNIT MM X W X CM MR CPMM
+FNUM 2 0
+SURF 0
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ INFINITY
+SURF 1
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 -72.783
+  PARM 2 0
+  DISZ 2.2754
+  GLAS ___BLANK 1 0 1.60476 59.1 0 0 0 0 0 0
+  DIAM 31.75 1 0 0 1 ""
+SURF 2
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 65.494
+  PARM 2 0
+  DISZ 15.232
+  GLAS ___BLANK 1 0 1.62176 36 0 0 0 0 0 0
+  DIAM 30.479 1 0 0 1 ""
+SURF 3
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 -65.465
+  PARM 2 0
+  DISZ 2.6159
+  GLAS ___BLANK 1 0 1.60476 59.1 0 0 0 0 0 0
+  DIAM 28.725 1 0 0 1 ""
+SURF 4
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 77.01
+  PARM 2 0
+  DISZ 51.942
+  DIAM 27.598 1 0 0 1 ""
+SURF 5
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 0
+  PARM 2 0
+  DISZ 2.6242
+  GLAS ___BLANK 1 0 1.60489 38.2 0 0 0 0 0 0
+  DIAM 18.299 1 0 0 1 ""
+SURF 6
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 51.252
+  PARM 2 0
+  DISZ 5.9837
+  GLAS ___BLANK 1 0 1.60476 59.1 0 0 0 0 0 0
+  DIAM 17.892 1 0 0 1 ""
+SURF 7
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 -75.192
+  PARM 2 0
+  DISZ 2.8115
+  DIAM 17.734 1 0 0 1 ""
+SURF 8
+  TYPE STANDARD
+  CURV 0.02111575658 0 0 0 0 ""
+  DISZ 5.0224
+  GLAS ___BLANK 1 0 1.64238 48 0 0 0 0 0 0
+  DIAM 15.94 1 0 0 1 ""
+SURF 9
+  TYPE STANDARD
+  CURV 0.007752538957 0 0 0 0 ""
+  DISZ 0.7631
+  DIAM 14.999 1 0 0 1 ""
+SURF 10
+  TYPE STANDARD
+  CURV 0.04314063848 0 0 0 0 ""
+  DISZ 7.3913
+  GLAS ___BLANK 1 0 1.62306 56.9 0 0 0 0 0 0
+  DIAM 13.34 1 0 0 1 ""
+SURF 11
+  TYPE STANDARD
+  CURV -0.001661847309 0 0 0 0 ""
+  DISZ 2.5089
+  GLAS ___BLANK 1 0 1.57566 41.2 0 0 0 0 0 0
+  DIAM 11.659 1 0 0 1 ""
+SURF 12
+  TYPE STANDARD
+  CURV 0.06875687569 0 0 0 0 ""
+  DISZ 5.3541
+  DIAM 9.0727 1 0 0 1 ""
+SURF 13
+  STOP
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 4.1689
+  DIAM 8.9299 1 0 0 1 ""
+SURF 14
+  TYPE STANDARD
+  CURV -0.05204809244 0 0 0 0 ""
+  DISZ 2.4922
+  GLAS ___BLANK 1 0 1.6727 32.2 0 0 0 0 0 0
+  DIAM 8.8414 1 0 0 1 ""
+SURF 15
+  TYPE STANDARD
+  CURV 0.03745178083 0 0 0 0 ""
+  DISZ 10.735
+  GLAS ___BLANK 1 0 1.64238 48 0 0 0 0 0 0
+  DIAM 10.483 1 0 0 1 ""
+SURF 16
+  TYPE STANDARD
+  CURV -0.03656574521 0 0 0 0 ""
+  DISZ 1.11
+  DIAM 12.771 1 0 0 1 ""
+SURF 17
+  TYPE STANDARD
+  CURV 0.01996805112 0 0 0 0 ""
+  DISZ 6.7903
+  GLAS ___BLANK 1 0 1.64238 48 0 0 0 0 0 0
+  DIAM 14.895 1 0 0 1 ""
+SURF 18
+  TYPE STANDARD
+  CURV -0.01739251426 0 0 0 0 ""
+  DISZ 40.314
+  DIAM 15.07 1 0 0 1 ""
+SURF 19
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 0
+  DIAM 1 0 0 0 1 ""

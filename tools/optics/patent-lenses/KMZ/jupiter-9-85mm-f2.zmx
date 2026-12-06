@@ -1,0 +1,82 @@
+#META product: Jupiter-9-style 85mm f/2
+#META confidence: reconstructed
+#META basis: Yakovlev catalogue first-order data on a Bertele Sonnar seed
+#META method: optimised
+#META source: https://www.lallement.com/pictures/files.htm, https://zeissikonveb.de/start/objektive/normalobjektive/sonnar.html, https://patents.google.com/patent/US1998704A
+#META character: Plausible design matching published specs; not the manufacturer's prescription.
+#META efl: 85
+#META fnum: 2
+#META imageCircle: 43.3
+#META frame: 36x24
+#META notes: stop: from F#; Traced: fY 85 mm, fX 85 mm, squeeze 1, F# 2 in y, BFD 39.5 mm. X/Y focus split 0 mm at infinity and 0 mm at 5 m; focus is by image-plane shift only.; seed character: Bertele Sonnar f/2, a 3-group Sonnar with strong spherochromatism and a busy rim; chosen as the Sonnar the Jupiter-9 descends from.; Catalogue vertex length 54.35, back focus 40.71, front clear 43.8, stop 24.7. The Jupiter-9 is 7 elements in 3 groups; the seed has 6 and the tool cannot add one. GOST glass is not in the engine's catalogues, so the seed's glass stands.
+VERS 161019 507 33785
+MODE SEQ
+NAME Reconstruction: Yakovlev catalogue first-order data on a Bertele Sonnar seed
+UNIT MM X W X CM MR CPMM
+FNUM 2 0
+SURF 0
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ INFINITY
+SURF 1
+  TYPE STANDARD
+  CURV 0.02186126839 0 0 0 0 ""
+  DISZ 6.4187
+  GLAS ___BLANK 1 0 1.6185 60.5 0 0 0 0 0 0
+  DIAM 23.906 1 0 0 1 ""
+SURF 2
+  TYPE STANDARD
+  CURV 0.006269985579 0 0 0 0 ""
+  DISZ 0.58816
+  DIAM 23.29 1 0 0 1 ""
+SURF 3
+  TYPE STANDARD
+  CURV 0.02912734475 0 0 0 0 ""
+  DISZ 8.4088
+  GLAS ___BLANK 1 0 1.6711 47.3 0 0 0 0 0 0
+  DIAM 20.334 1 0 0 1 ""
+SURF 4
+  TYPE STANDARD
+  CURV 0.0112174274 0 0 0 0 ""
+  DISZ 4.8312
+  GLAS ___BLANK 1 0 1.4645 65.7 0 0 0 0 0 0
+  DIAM 18.212 1 0 0 1 ""
+SURF 5
+  TYPE STANDARD
+  CURV -0.004709428275 0 0 0 0 ""
+  DISZ 6.1987
+  GLAS ___BLANK 1 0 1.689 31.2 0 0 0 0 0 0
+  DIAM 17.172 1 0 0 1 ""
+SURF 6
+  TYPE STANDARD
+  CURV 0.0470566091 0 0 0 0 ""
+  DISZ 4.77
+  DIAM 13.127 1 0 0 1 ""
+SURF 7
+  STOP
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 8.1832
+  DIAM 12.549 1 0 0 1 ""
+SURF 8
+  TYPE STANDARD
+  CURV 0.0059672992 0 0 0 0 ""
+  DISZ 2.7684
+  GLAS ___BLANK 1 0 1.5647 55.8 0 0 0 0 0 0
+  DIAM 12.102 1 0 0 1 ""
+SURF 9
+  TYPE STANDARD
+  CURV 0.03541578127 0 0 0 0 ""
+  DISZ 11.793
+  GLAS ___BLANK 1 0 1.6711 47.3 0 0 0 0 0 0
+  DIAM 13.001 1 0 0 1 ""
+SURF 10
+  TYPE STANDARD
+  CURV -0.007406310176 0 0 0 0 ""
+  DISZ 39.497
+  DIAM 14.294 1 0 0 1 ""
+SURF 11
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 0
+  DIAM 1 0 0 0 1 ""

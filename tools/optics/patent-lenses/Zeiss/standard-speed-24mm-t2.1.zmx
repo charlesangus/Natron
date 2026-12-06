@@ -1,0 +1,131 @@
+#META product: Zeiss-style Standard Speed 24mm T2.1
+#META confidence: reconstructed
+#META basis: archive seed scaled to the published focal length and T-stop
+#META method: optimised
+#META source: https://www.cinelenswiki.com/
+#META character: Plausible design matching published specs; not the manufacturer's prescription.
+#META efl: 24
+#META fnum: 1.91
+#META imageCircle: 31.1
+#META frame: 24.89x18.66
+#META notes: stop: from T-stop, T2.1 at a T/F ratio of 1.1; Traced: fY 24 mm, fX 24 mm, squeeze 1, F# 1.91 in y, BFD 36.49 mm. X/Y focus split 0 mm at infinity and 0 mm at 5 m; focus is by image-plane shift only.; seed character: A 10/8 f/2 retrofocus; chosen as a Zeiss-era layout at a similar aperture.; Super 35, Planar/Distagon types; counts are not published, so the seed's count stands.
+VERS 161019 507 33785
+MODE SEQ
+NAME Reconstruction: archive seed scaled to the published focal length and T-stop
+UNIT MM X W X CM MR CPMM
+FNUM 1.909 0
+SURF 0
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ INFINITY
+SURF 1
+  TYPE STANDARD
+  CURV 0.02457364722 0 0 0 0 ""
+  DISZ 4.9633
+  GLAS ___BLANK 1 0 1.757 47.9 0 0 0 0 0 0
+  DIAM 16.608 1 0 0 1 ""
+SURF 2
+  TYPE STANDARD
+  CURV 0.008522243054 0 0 0 0 ""
+  DISZ 0.27423
+  DIAM 15.196 1 0 0 1 ""
+SURF 3
+  TYPE STANDARD
+  CURV 0.02102297812 0 0 0 0 ""
+  DISZ 1.8273
+  GLAS ___BLANK 1 0 1.62 60.3 0 0 0 0 0 0
+  DIAM 13.768 1 0 0 1 ""
+SURF 4
+  TYPE STANDARD
+  CURV 0.05625562556 0 0 0 0 ""
+  DISZ 1.9148
+  DIAM 11.162 1 0 0 1 ""
+SURF 5
+  TYPE STANDARD
+  CURV 0.03567988012 0 0 0 0 ""
+  DISZ 1.6543
+  GLAS ___BLANK 1 0 1.62 60.3 0 0 0 0 0 0
+  DIAM 10.967 1 0 0 1 ""
+SURF 6
+  TYPE STANDARD
+  CURV 0.07638252368 0 0 0 0 ""
+  DISZ 2.8029
+  DIAM 9.1979 1 0 0 1 ""
+SURF 7
+  TYPE STANDARD
+  CURV 0.04534530449 0 0 0 0 ""
+  DISZ 1.48
+  GLAS ___BLANK 1 0 1.67 57.3 0 0 0 0 0 0
+  DIAM 8.8387 1 0 0 1 ""
+SURF 8
+  TYPE STANDARD
+  CURV 0.06836204539 0 0 0 0 ""
+  DISZ 3.4153
+  DIAM 8.0436 1 0 0 1 ""
+SURF 9
+  TYPE STANDARD
+  CURV 0.04277525879 0 0 0 0 ""
+  DISZ 1.4088
+  GLAS ___BLANK 1 0 1.773 49.6 0 0 0 0 0 0
+  DIAM 7.7779 1 0 0 1 ""
+SURF 10
+  TYPE STANDARD
+  CURV 0.07367025195 0 0 0 0 ""
+  DISZ 11.277
+  GLAS ___BLANK 1 0 1.596 39.2 0 0 0 0 0 0
+  DIAM 7.9038 1 0 0 1 ""
+SURF 11
+  TYPE STANDARD
+  CURV -0.01784567064 0 0 0 0 ""
+  DISZ 0.95319
+  DIAM 9.0417 1 0 0 1 ""
+SURF 12
+  STOP
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 1.3852
+  DIAM 8.3354 1 0 0 1 ""
+SURF 13
+  TYPE STANDARD
+  CURV -0.009073586789 0 0 0 0 ""
+  DISZ 10.252
+  GLAS ___BLANK 1 0 1.773 49.6 0 0 0 0 0 0
+  DIAM 9.38 1 0 0 1 ""
+SURF 14
+  TYPE STANDARD
+  CURV -0.08000640051 0 0 0 0 ""
+  DISZ 1.4629
+  GLAS ___BLANK 1 0 1.689 31.1 0 0 0 0 0 0
+  DIAM 10.024 1 0 0 1 ""
+SURF 15
+  TYPE STANDARD
+  CURV 0.01806978551 0 0 0 0 ""
+  DISZ 2.1892
+  DIAM 10.423 1 0 0 1 ""
+SURF 16
+  TYPE STANDARD
+  CURV -0.01464750773 0 0 0 0 ""
+  DISZ 2.774
+  GLAS ___BLANK 1 0 1.697 55.6 0 0 0 0 0 0
+  DIAM 10.533 1 0 0 1 ""
+SURF 17
+  TYPE STANDARD
+  CURV -0.04655276756 0 0 0 0 ""
+  DISZ 0.20813
+  DIAM 10.704 1 0 0 1 ""
+SURF 18
+  TYPE STANDARD
+  CURV 0.01163453596 0 0 0 0 ""
+  DISZ 3.733
+  GLAS ___BLANK 1 0 1.697 55.6 0 0 0 0 0 0
+  DIAM 10.998 1 0 0 1 ""
+SURF 19
+  TYPE STANDARD
+  CURV -0.01824118495 0 0 0 0 ""
+  DISZ 36.487
+  DIAM 11.285 1 0 0 1 ""
+SURF 20
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 0
+  DIAM 1 0 0 0 1 ""

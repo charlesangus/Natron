@@ -1,0 +1,97 @@
+#META product: Mir-1-style 37mm f/2.8
+#META confidence: reconstructed
+#META basis: GOI catalogue first-order data on a retrofocus seed
+#META method: optimised
+#META source: https://www.lallement.com/pictures/files.htm
+#META character: Plausible design matching published specs; not the manufacturer's prescription.
+#META efl: 37
+#META fnum: 2.8
+#META imageCircle: 43.3
+#META frame: 36x24
+#META notes: stop: from F#; Traced: fY 37 mm, fX 37 mm, squeeze 1, F# 2.8 in y, BFD 40.73 mm. X/Y focus split 0 mm at infinity and 0 mm at 5 m; focus is by image-plane shift only.; seed character: A compact 6/6 retrofocus with a negative front meniscus and moderate distortion; chosen for the early retrofocus layout the Mir lenses use.; Catalogue vertex length 53, back focus 37.17, front clear 41, stop 11.9, 2w 60 deg. Catalogue glass LK6, TF5, TK11, TF10, TF5, TK14; GOST glass is not in the engine's catalogues, so the seed's glass stands. The seed's element layout is a later retrofocus, not the Mir-1's own.
+VERS 161019 507 33785
+MODE SEQ
+NAME Reconstruction: GOI catalogue first-order data on a retrofocus seed
+UNIT MM X W X CM MR CPMM
+FNUM 2.8 0
+SURF 0
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ INFINITY
+SURF 1
+  TYPE STANDARD
+  CURV 0.01283087622 0 0 0 0 ""
+  DISZ 9.4043
+  GLAS ___BLANK 1 0 1.51633 64.1 0 0 0 0 0 0
+  DIAM 19.464 1 0 0 1 ""
+SURF 2
+  TYPE STANDARD
+  CURV 0.05803830528 0 0 0 0 ""
+  DISZ 12.535
+  DIAM 13.345 1 0 0 1 ""
+SURF 3
+  TYPE STANDARD
+  CURV 0.01393941928 0 0 0 0 ""
+  DISZ 5.1544
+  GLAS ___BLANK 1 0 1.8061 40.8 0 0 0 0 0 0
+  DIAM 12.016 1 0 0 1 ""
+SURF 4
+  TYPE STANDARD
+  CURV 0.001064022217 0 0 0 0 ""
+  DISZ 5.5042
+  DIAM 11.277 1 0 0 1 ""
+SURF 5
+  TYPE STANDARD
+  CURV 0.0298596596 0 0 0 0 ""
+  DISZ 7.7255
+  GLAS ___BLANK 1 0 1.757 47.9 0 0 0 0 0 0
+  DIAM 9.1716 1 0 0 1 ""
+SURF 6
+  TYPE STANDARD
+  CURV -0.01938097176 0 0 0 0 ""
+  DISZ 3.2355
+  DIAM 8.7134 1 0 0 1 ""
+SURF 7
+  STOP
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 1.0394
+  DIAM 7.2525 1 0 0 1 ""
+SURF 8
+  TYPE STANDARD
+  CURV -0.03330557868 0 0 0 0 ""
+  DISZ 2.194
+  GLAS ___BLANK 1 0 1.80518 25.4 0 0 0 0 0 0
+  DIAM 7.5717 1 0 0 1 ""
+SURF 9
+  TYPE STANDARD
+  CURV 0.02671225558 0 0 0 0 ""
+  DISZ 2.1969
+  DIAM 7.4603 1 0 0 1 ""
+SURF 10
+  TYPE STANDARD
+  CURV -0.02813097783 0 0 0 0 ""
+  DISZ 3.3553
+  GLAS ___BLANK 1 0 1.757 47.9 0 0 0 0 0 0
+  DIAM 7.5382 1 0 0 1 ""
+SURF 11
+  TYPE STANDARD
+  CURV -0.05119279205 0 0 0 0 ""
+  DISZ 0.29684
+  DIAM 7.9318 1 0 0 1 ""
+SURF 12
+  TYPE STANDARD
+  CURV 0.00844880027 0 0 0 0 ""
+  DISZ 4.1774
+  GLAS ___BLANK 1 0 1.7432 49.4 0 0 0 0 0 0
+  DIAM 8.3972 1 0 0 1 ""
+SURF 13
+  TYPE STANDARD
+  CURV -0.01360118602 0 0 0 0 ""
+  DISZ 40.726
+  DIAM 9.1451 1 0 0 1 ""
+SURF 14
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 0
+  DIAM 1 0 0 0 1 ""

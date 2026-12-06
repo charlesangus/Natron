@@ -206,6 +206,14 @@ Feasibility: high = a diagram plus full specs; medium = specs and element counts
 | NS-R29, R30, R33 | LOMO 16 mm primes, retrofocus wides, 70 mm primes | optimised | DB / I17 | catalogue specs | NS-P11 | medium/low | Optional. |
 | NS-R20, R21, R23-R28, R35 | Kinoptik Apochromat, Baltar/Super Baltar, S5/i, S7/i, Supreme, Signature, Primo, Ultra/Super Speed, Yakovlev V2 extras | optimised | various | f, T only | various | low | Defer (decisions 3 and 7). |
 
+Shipped reconstructions, by row:
+- NA1-R1: 50mm. NA1-R2: not shipped (the 35mm fails to trace inside its image circle).
+- NA1-R19: 50mm (the 32mm fails to trace inside its image circle). NA1-R11: C50, C75, C100 (the C40 fails to trace inside its image circle). NA1-R23: 50, 75, 100mm (the 40mm fails to trace inside its image circle).
+- NB26: 72, 138mm. NB25: 50, 65, 80mm (the 40mm fails to trace inside its image circle). NB33: 45mm. NB37: 100mm.
+- NS-R2, NS-R3, NS-R11, NS-R13, NS-R34 (Mir-2 29mm): as listed. NS-R5: 40, 75mm. NS-R6: 25, 50, 85mm. NS-R31: 28, 75, 100mm.
+- NS-R14: 25, 32, 50, 75mm. NS-R15: 24, 32, 50, 85mm. NS-R19: 50, 75mm. NS-R18: 24, 32, 50, 85mm.
+- Every other row in this section: not shipped.
+
 ## 4. Excluded
 
 | Product | Reason |

@@ -1,0 +1,158 @@
+#META product: Kowa-style Prominar 50mm T2.3 2x
+#META confidence: reconstructed
+#META basis: US 1,962,892 Table I + Planar 50mm f/1.4 (archive)
+#META method: optimised
+#META source: https://www.vantagefilm.com/file/edee/downloads/rentals/vintage-kowa-anamorphics.pdf, https://www.pstechnik.de/info/documents/8740_kowa_anamorphic/ps-sc-kowa.pdf, https://patents.google.com/patent/US1962892A/en
+#META character: Plausible design matching published specs; not the manufacturer's prescription. Front cylinder groups fixed ahead of a compact spherical rear group; vertical oval bokeh. Natron focuses by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects this with its focus mechanism.
+#META efl: 50
+#META fnum: 2.09
+#META squeeze: 2
+#META imageCircle: 31.1
+#META frame: 21.95x18.6
+#META notes: stop: from T-stop, T2.3 at a T/F ratio of 1.1; Traced: fY 50 mm, fX 25 mm, squeeze 2, F# 2.09 in y, BFD 44.66 mm. X/Y focus split 0.00013 mm at infinity and -2.15 mm at 0.91 m; focus is by image-plane shift only.; seed character: Planar 50/1.4: a compact double-Gauss standing in for the unpublished compact rear spherical group. Composed with the US 1,962,892 Table I cylinder attachment (afocal, scaled to the front) and then freed as a whole.; Published: 50 mm, T2.3 (Vantage), 2x, close focus 0.91 m, image circle 31.1 mm, front diameter 80 mm (clear aperture taken as 0.8 of it), PL mount. The real lens focuses internally; no length or cross-section is published.
+VERS 161019 507 33785
+MODE SEQ
+NAME Reconstruction: US 1,962,892 Table I + Planar 50mm f/1.4 (archive)
+UNIT MM X W X CM MR CPMM
+FNUM 2.091 0
+SURF 0
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ INFINITY
+SURF 1
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 -74.433
+  PARM 2 0
+  DISZ 1.0231
+  GLAS ___BLANK 1 0 1.60476 59.1 0 0 0 0 0 0
+  DIAM 30.973 1 0 0 1 ""
+SURF 2
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 63.801
+  PARM 2 0
+  DISZ 15.092
+  GLAS ___BLANK 1 0 1.62176 36 0 0 0 0 0 0
+  DIAM 29.927 1 0 0 1 ""
+SURF 3
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 -63.812
+  PARM 2 0
+  DISZ 2.6035
+  GLAS ___BLANK 1 0 1.60476 59.1 0 0 0 0 0 0
+  DIAM 28.193 1 0 0 1 ""
+SURF 4
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 79.106
+  PARM 2 0
+  DISZ 51.82
+  DIAM 27.068 1 0 0 1 ""
+SURF 5
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 0
+  PARM 2 0
+  DISZ 2.6023
+  GLAS ___BLANK 1 0 1.60489 38.2 0 0 0 0 0 0
+  DIAM 17.45 1 0 0 1 ""
+SURF 6
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 266.66
+  PARM 2 0
+  DISZ 5.9837
+  GLAS ___BLANK 1 0 1.60476 59.1 0 0 0 0 0 0
+  DIAM 17.187 1 0 0 1 ""
+SURF 7
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 -76.032
+  PARM 2 0
+  DISZ 2.8223
+  DIAM 16.829 1 0 0 1 ""
+SURF 8
+  TYPE STANDARD
+  CURV 0.02010696908 0 0 0 0 ""
+  DISZ 4.7286
+  GLAS ___BLANK 1 0 1.717 47.99 0 0 0 0 0 0
+  DIAM 15.157 1 0 0 1 ""
+SURF 9
+  TYPE STANDARD
+  CURV 0.004267668146 0 0 0 0 ""
+  DISZ 0.1
+  DIAM 14.345 1 0 0 1 ""
+SURF 10
+  TYPE STANDARD
+  CURV 0.04353504571 0 0 0 0 ""
+  DISZ 4.5759
+  GLAS ___BLANK 1 0 1.78831 47.37 0 0 0 0 0 0
+  DIAM 12.769 1 0 0 1 ""
+SURF 11
+  TYPE STANDARD
+  CURV 0.02961120488 0 0 0 0 ""
+  DISZ 1.4418
+  DIAM 11.274 1 0 0 1 ""
+SURF 12
+  TYPE STANDARD
+  CURV 0.02071937676 0 0 0 0 ""
+  DISZ 1.1717
+  GLAS ___BLANK 1 0 1.68893 31.17 0 0 0 0 0 0
+  DIAM 10.728 1 0 0 1 ""
+SURF 13
+  TYPE STANDARD
+  CURV 0.0650026001 0 0 0 0 ""
+  DISZ 7.5974
+  DIAM 9.2577 1 0 0 1 ""
+SURF 14
+  STOP
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 8.1526
+  DIAM 9.2874 1 0 0 1 ""
+SURF 15
+  TYPE STANDARD
+  CURV -0.05802146794 0 0 0 0 ""
+  DISZ 1.1749
+  GLAS ___BLANK 1 0 1.7283 28.68 0 0 0 0 0 0
+  DIAM 9.5017 1 0 0 1 ""
+SURF 16
+  TYPE STANDARD
+  CURV 0.00334694424 0 0 0 0 ""
+  DISZ 5.1583
+  GLAS ___BLANK 1 0 1.78831 47.37 0 0 0 0 0 0
+  DIAM 11.437 1 0 0 1 ""
+SURF 17
+  TYPE STANDARD
+  CURV -0.03225806452 0 0 0 0 ""
+  DISZ 0.64546
+  DIAM 12.521 1 0 0 1 ""
+SURF 18
+  TYPE STANDARD
+  CURV -0.01032002394 0 0 0 0 ""
+  DISZ 4.6623
+  GLAS ___BLANK 1 0 1.78831 47.37 0 0 0 0 0 0
+  DIAM 13.557 1 0 0 1 ""
+SURF 19
+  TYPE STANDARD
+  CURV -0.03599452883 0 0 0 0 ""
+  DISZ 0.8326
+  DIAM 14.138 1 0 0 1 ""
+SURF 20
+  TYPE STANDARD
+  CURV 0.006586747464 0 0 0 0 ""
+  DISZ 2.9938
+  GLAS ___BLANK 1 0 1.744 44.77 0 0 0 0 0 0
+  DIAM 14.727 1 0 0 1 ""
+SURF 21
+  TYPE STANDARD
+  CURV -0.007910766553 0 0 0 0 ""
+  DISZ 44.659
+  DIAM 14.761 1 0 0 1 ""
+SURF 22
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 0
+  DIAM 1 0 0 0 1 ""

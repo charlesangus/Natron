@@ -1,0 +1,87 @@
+#META product: Cooke-style Speed Panchro 75mm T2.3
+#META confidence: reconstructed
+#META basis: US 1,955,591 seed scaled to the published focal length and T-stop
+#META method: optimised
+#META source: https://cookeoptics.com/news-and-events/the-history-of-panchro-part-1/, https://cinelenswiki.com/lens:cke75csp2
+#META character: Plausible design matching published specs; not the manufacturer's prescription.
+#META efl: 75
+#META fnum: 2.09
+#META imageCircle: 27.2
+#META frame: 21.95x16
+#META notes: stop: from T-stop, T2.3 at a T/F ratio of 1.1; Traced: fY 75 mm, fX 75 mm, squeeze 1, F# 2.09 in y, BFD 49.79 mm. X/Y focus split 0 mm at infinity and 0 mm at 5 m; focus is by image-plane shift only.; seed character: Lee's Speed Panchro (US 1,955,591), an Opic-derived 6/4 Gauss with corrected primaries and under-corrected high orders; chosen as the Speed Panchro design itself.; Series II Speed Panchro, Academy 35. No cross-section is published; element count and spacing follow the patent seed.
+VERS 161019 507 33785
+MODE SEQ
+NAME Reconstruction: US 1,955,591 seed scaled to the published focal length and T-stop
+UNIT MM X W X CM MR CPMM
+FNUM 2.091 0
+SURF 0
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ INFINITY
+SURF 1
+  TYPE STANDARD
+  CURV 0.017157073 0 0 0 0 ""
+  DISZ 6.0279
+  GLAS ___BLANK 1 0 1.61 53.3 0 0 0 0 0 0
+  DIAM 19.602 1 0 0 1 ""
+SURF 2
+  TYPE STANDARD
+  CURV 0.003273751064 0 0 0 0 ""
+  DISZ 0.32196
+  DIAM 18.777 1 0 0 1 ""
+SURF 3
+  TYPE STANDARD
+  CURV 0.03288608261 0 0 0 0 ""
+  DISZ 11.338
+  GLAS ___BLANK 1 0 1.615 56.1 0 0 0 0 0 0
+  DIAM 17.052 1 0 0 1 ""
+SURF 4
+  TYPE STANDARD
+  CURV 0.0105215534 0 0 0 0 ""
+  DISZ 3.4924
+  GLAS ___BLANK 1 0 1.6134 36.9 0 0 0 0 0 0
+  DIAM 14.516 1 0 0 1 ""
+SURF 5
+  TYPE STANDARD
+  CURV 0.0518914431 0 0 0 0 ""
+  DISZ 9.7349
+  DIAM 12.246 1 0 0 1 ""
+SURF 6
+  STOP
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 9.2569
+  DIAM 11.609 1 0 0 1 ""
+SURF 7
+  TYPE STANDARD
+  CURV -0.04281555061 0 0 0 0 ""
+  DISZ 3.3388
+  GLAS ___BLANK 1 0 1.6469 33.7 0 0 0 0 0 0
+  DIAM 11.111 1 0 0 1 ""
+SURF 8
+  TYPE STANDARD
+  CURV 0.03114100648 0 0 0 0 ""
+  DISZ 11.694
+  GLAS ___BLANK 1 0 1.6437 48.3 0 0 0 0 0 0
+  DIAM 12.377 1 0 0 1 ""
+SURF 9
+  TYPE STANDARD
+  CURV -0.03206053028 0 0 0 0 ""
+  DISZ 0.69152
+  DIAM 14.114 1 0 0 1 ""
+SURF 10
+  TYPE STANDARD
+  CURV 0.01001051104 0 0 0 0 ""
+  DISZ 6.2447
+  GLAS ___BLANK 1 0 1.6234 56.3 0 0 0 0 0 0
+  DIAM 15.154 1 0 0 1 ""
+SURF 11
+  TYPE STANDARD
+  CURV -0.01358898748 0 0 0 0 ""
+  DISZ 49.794
+  DIAM 15.38 1 0 0 1 ""
+SURF 12
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 0
+  DIAM 1 0 0 0 1 ""

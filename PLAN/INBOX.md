@@ -1,5 +1,9 @@
 ## Pending
 
+### 2026-12-06T21:30:00Z — change-request
+- refs: M766
+- New milestone outside F25 - Overlay Flow (user, 2026-12-06: "merge, file followup, outside of this feature as possible flake"), E23: "Lone Roto Bench Stalls". After M766 - Roto Overlay Draw Speed, the cloud roto bench (`.local/vast/runs/cloud-gpu-20261206T205358Z/out/m766`, EPYC 7K62, `tools/bench/gui/run.sh --host --preset overlay-warp` and `--preset overlay`) shows 2 stalls across all presets (was 33): all/100 one 63.7 ms with hover pen 0.4 ms (not hover), and overlay/100 one 53.4 ms overlapping a single 15 ms roto hover (preset p95 0.45 ms). The previous sitting (20261206T135436Z) had one ~53 ms stall in overlay/30 instead, so they move between presets and may be VM/bench noise. Goal: attribute each from `stalls.jsonl`/`overlay-draw.jsonl`/`natron.log` (GC, Python, cache eviction, X server, the bench's own work), fix any product cause, or show they are bench/VM artifacts and make the bench say so. Follow the user rule that viewer stalls are not a known limitation.
+
 ### 2026-12-06T20:55:00Z — change-request
 - refs: F24
 - Flaky test from main, seen gating F24 - Deep Rendering (run 47686442809, release, a17671f468; passed in the previous gate on the same code): `WarpChainAbortLatencyTest.RotoReturnsPromptlyAfterAnAbort` failed at `Tests/Native/WarpChainAbortLatency_Test.cpp:641` with "Roto never reached RotoFeatherRows" (`probe->units == 0`). The abort landed before Roto's feather loop (`Engine/RotoFeatherRaster.cpp:288`, `AbortPollHook::reached`) was entered, so the own-loop probe saw no unit; M818 - Warp Chain Abort Test Flake did not cover this case. Fix in the test: when the probe saw no unit, treat the attempt like a render that finished first (retry with a later abort, or abort from the hook at the first unit as the in-loop tests do) rather than failing. Small E14 follow-up.

@@ -31,6 +31,7 @@ SPHERE = 3
 RADIUS = 1.0
 NEW_RADIUS = 1.5
 TOL = 1e-4
+SPHERE_SLACK = 0.05
 STAGED_TOL = 1e-3
 
 try:
@@ -134,8 +135,17 @@ try:
     def near(a, b, tol):
         return a is not None and b is not None and all(abs(a[i] - b[i]) < tol for i in range(6))
 
-    def bounds_radius(b):
-        return None if b is None else b[3]
+    def half_extents(b):
+        return None if b is None else [max(abs(b[i]), abs(b[i + 3])) for i in range(3)]
+
+    def has_radius(b, radius):
+        """Whether b bounds a tessellated sphere of this radius.
+
+        The polygons need not touch the sphere on every axis, so only the largest half-extent
+        is exact; the others fall a few percent short.
+        """
+        h = half_extents(b)
+        return h is not None and abs(max(h) - radius) < TOL and all(abs(e - radius) < SPHERE_SLACK * radius for e in h)
 
     def hover_box_follows(want, tol):
         """Whether the drawn hover box equals want, repainting for it."""
@@ -160,7 +170,7 @@ try:
 
         section("hovering a native sphere draws its bounds")
         sphere_bounds = six("natronGeoBounds")
-        check(abs(sphere_bounds[3] - RADIUS) < 1e-3, "the sphere's bounds reach its radius (%r)" % (sphere_bounds,))
+        check(has_radius(sphere_bounds, RADIUS), "the sphere's bounds have its radius (%r)" % (sphere_bounds,))
         hover_centre()
         ok = yield ("until", lambda: hovered().startswith("/"), PICK_TIMEOUT_S)
         require(ok, "resting on the sphere shows a prim path (%r)" % (hovered(),))
@@ -171,9 +181,9 @@ try:
 
         section("the box follows an edit made while hovered")
         ball.getParam("sphereRadius").setValue(NEW_RADIUS)
-        ok = yield ("until", lambda: scene_drawn() and bounds_radius(six("natronGeoBounds")) is not None
-                    and abs(bounds_radius(six("natronGeoBounds")) - NEW_RADIUS) < 1e-3, POLL_TIMEOUT_S)
-        require(ok, "the view shows the larger sphere (%r)" % (prop("natronGeoBounds"),))
+        ok = yield ("until", lambda: scene_drawn() and has_radius(six("natronGeoBounds"), NEW_RADIUS), POLL_TIMEOUT_S)
+        check(ok, "the view shows the larger sphere (%r)" % (prop("natronGeoBounds"),))
+        grown = six("natronGeoBounds")
         grown = six("natronGeoBounds")
         ok = yield ("until", lambda: hover_box_follows(grown, TOL), PICK_TIMEOUT_S)
         check(ok, "after the radius edit the hover box equals the new bounds: %r, want %r" % (prop("natronSceneHoverBox"), grown))

@@ -67,6 +67,7 @@
 #include "Engine/Nodes/Filter/EdgeClamp.h"
 #include "Engine/Nodes/Filter/EdgeDetect.h"
 #include "Engine/Nodes/Filter/EdgePush.h"
+#include "Engine/Nodes/Filter/EdgePushVector.h"
 #include "Engine/Nodes/Filter/EdgeSmear.h"
 #include "Engine/Nodes/Filter/ErodeDilate.h"
 #include "Engine/Nodes/Filter/Glow.h"
@@ -74,6 +75,7 @@
 #include "Engine/Nodes/Generator/CheckerBoard.h"
 #include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Generator/Noise.h"
+#include "Engine/Nodes/Generator/Radial.h"
 #include "Engine/Nodes/Image/EdgeModeKnob.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Image/Resampler.h"
@@ -423,6 +425,29 @@ splineWarpAfterTransform(const GoldenGraph& g)
     SplineWarpContextPtr ctx = splineWarpContext(g);
 
     return ctx && SplineWarpTestCurves::linkQuad(ctx, 26., 18., 10., 2.5, 1.5);
+}
+
+// Puts on the EdgePushVector's Matte, read by its alpha, a hard-edged white ellipse over transparent
+// black: inscribed in the box of the given size from bottomLeft, or with no size in the project
+// format, a wider curve.
+bool
+edgePushVectorEllipseMatte(const GoldenGraph& g,
+                           const std::vector<double>& bottomLeft,
+                           const std::vector<double>& size)
+{
+    NodePtr radial = createNodeAtMajor(g.node->getApp(), PLUGINID_NATRON_RADIAL, PLUGIN_MAJOR_NATRON_RADIAL);
+    if (!radial) {
+        return false;
+    }
+    if (!g.node->replaceInput(radial, kEdgePushVectorInputMatte)) {
+        ADD_FAILURE() << "cannot connect a Radial to the EdgePushVector's Matte";
+
+        return false;
+    }
+    const bool extent = size.empty() ? setKnobValue(radial, kNativeGeneratorParamExtent, std::string(kNativeGeneratorExtentProject))
+                                     : (setKnobValue(radial, kNativeGeneratorParamExtent, std::string(kNativeGeneratorExtentSize)) && setKnobValues(radial, kNativeGeneratorParamBottomLeft, bottomLeft) && setKnobValues(radial, kNativeGeneratorParamSize, size));
+
+    return extent && setKnobValues(radial, kRadialParamColor0, { 0., 0., 0., 0. }) && setKnobValues(radial, kRadialParamColor1, { 1., 1., 1., 1. }) && setKnobValues(radial, kRadialParamSoftness, { 0. }) && choice(g, kEdgeFillParamMatte, kEdgeFillMatteAlpha);
 }
 
 } // namespace
@@ -852,6 +877,27 @@ TEST_F(NativeGoldenTest, EdgePush)
     }));
     v.push_back(filterMaskMix(keep));
     GoldenNodeSpec spec = filterSpec("EdgePush", PLUGINID_NATRON_EDGEPUSH, PLUGIN_MAJOR_NATRON_EDGEPUSH);
+    spec.extraInputs.push_back(kEdgeFillInputMatteLabel);
+    run(spec, v);
+}
+
+TEST_F(NativeGoldenTest, EdgePushVector)
+{
+    const Apply keep = [](const GoldenGraph&) { return true; };
+    std::vector<GoldenVariant> v;
+    v.push_back(variant("default"));
+    v.push_back(variant("disc", [](const GoldenGraph& g) { return edgePushVectorEllipseMatte(g, { 20., 12. }, { 24., 24. }); }));
+    v.push_back(variant("curve", [](const GoldenGraph& g) {
+        return edgePushVectorEllipseMatte(g, {}, {}) && num(g, kEdgePushVectorParamLength, { 2. }) && num(g, kEdgePushVectorParamMatteBlur, { 2. });
+    }));
+    v.push_back(variant("iterations", [](const GoldenGraph& g) {
+        return edgePushVectorEllipseMatte(g, { 20., 12. }, { 24., 24. }) && num(g, kEdgePushVectorParamIterations, { 2. }) && num(g, kEdgePushVectorParamVectorBlur, { 0. });
+    }));
+    v.push_back(variant("erode", [](const GoldenGraph& g) {
+        return num(g, kEdgeFillParamErode, { 2. }) && num(g, kEdgeFillParamSoftness, { 0.3 }) && num(g, kEdgeFillParamThreshold, { 0.5 });
+    }));
+    v.push_back(filterMaskMix(keep));
+    GoldenNodeSpec spec = filterSpec("EdgePushVector", PLUGINID_NATRON_EDGEPUSHVECTOR, PLUGIN_MAJOR_NATRON_EDGEPUSHVECTOR);
     spec.extraInputs.push_back(kEdgeFillInputMatteLabel);
     run(spec, v);
 }

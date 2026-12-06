@@ -821,7 +821,7 @@ future core work has solid ground to build on.
 | M743 | GeoScatter Volumes | todo | M742, M634 |  | E9 | F48 | | [M743-geoscatter-volumes.md](PLAN/MILESTONES/M743-geoscatter-volumes.md) |
 | M744 | AttribInterpolate And PointsFromVolume | todo | M742, M743 |  | E9 | F48 | | [M744-attribinterpolate-and-pointsfromvolume.md](PLAN/MILESTONES/M744-attribinterpolate-and-pointsfromvolume.md) |
 | M745 | GeoScatterAlign | todo | M742 |  | E9 | F48 | | [M745-geoscatteralign.md](PLAN/MILESTONES/M745-geoscatteralign.md) |
-| M748 | USDRender Progressive Viewer | doing | - | natron-executor-1 | E9 |  |  | [M748-usdrender-progressive-viewer.md](PLAN/MILESTONES/M748-usdrender-progressive-viewer.md) |
+| M748 | USDRender Progressive Viewer | doing | - | natron-executor-1 | E9 |  | uat | [M748-usdrender-progressive-viewer.md](PLAN/MILESTONES/M748-usdrender-progressive-viewer.md) |
 | M749 | USDRender Settings Freshness | todo | - |  | E9 |  | | [M749-usdrender-settings-freshness.md](PLAN/MILESTONES/M749-usdrender-settings-freshness.md) |
 | M750 | USDRender Settings Without A Camera | todo | - |  | E9 |  | | [M750-usdrender-settings-without-a-camera.md](PLAN/MILESTONES/M750-usdrender-settings-without-a-camera.md) |
 | M751 | Traced Lens Off-Axis And Virtual Focus | todo | M473, M476 |  | E24 | F13 | | [M751-traced-lens-off-axis-and-virtual-focus.md](PLAN/MILESTONES/M751-traced-lens-off-axis-and-virtual-focus.md) |

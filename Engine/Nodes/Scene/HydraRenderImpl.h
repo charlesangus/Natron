@@ -577,8 +577,9 @@ bool buildCpuEngineForTests(const std::string& renderer,
 // served by the owner's last render.
 std::uint64_t getEngineRenderCount();
 
-// How many times, in this process, a MoonRay render, USDRender's or a progressive one, read its
-// session's progress past zero: the session is connected and its render process is rendering.
+// How many times, in this process, the stall check of a MoonRay render, USDRender's or a
+// progressive one, read its session's progress once it had shown a frame: the session is connected,
+// its render process is rendering, and a silence from then on is held to the mid-render bound.
 std::uint64_t getMoonRayProgressReads();
 
 /**

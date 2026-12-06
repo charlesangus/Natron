@@ -4,7 +4,7 @@ Tolerance: none recorded.
 
 PyroSolver simulates smoke and fire. Its fields (density, temperature, flame and the velocity `vel`, with optional colour, alpha and speed) live on a grid of 8x8x8-voxel tiles. Each frame after **Start Frame** is solved from the frame before it: the sources merge into the fields, the forces act on the velocity, the fields move with the velocity, and a pressure solve makes the velocity divergence-free. A frame is split into substeps that each run all of these.
 
-Before Start Frame the output is empty. From it, the output holds one VDB primitive per field the **Export Fields** list names: `density`, `temperature` and `vel` by default. Scalar fields are fog volumes and the velocity is a staggered vector grid.
+Before Start Frame the output is empty. From it, the output holds one VDB primitive per field the **Export Fields** list names: `density`, `temperature` and `vel` by default. Scalar fields are fog volumes and the velocity is a staggered vector grid. A **Field Guide** is never part of the output.
 
 Solved frames are kept, in RAM and then on disk, so playing back or scrubbing does not solve them again. Any edit to a parameter or an input starts the simulation over from Start Frame.
 
@@ -121,6 +121,30 @@ Both are read at the frame Limit Source Range sources. In the part of a Frame Ra
 
 - **Calculate Speed Field** adds a `speed` field holding the length of the velocity at each voxel centre after the pressure solve. Off by default.
 - **Viscosity** evens out the velocity of neighbouring voxels, in world units squared per second, with an implicit solve. 0 by default.
+
+### Field Guides
+
+A field guide is geometry the 3D view draws over the output, as a guide, while the solver is viewed or its settings panel is open, so you see what the solved frame holds. It is never part of the output: nothing downstream sees it and a render never includes it. It is drawn from the frame the solver already holds in memory, solved fields as they are. Changing a guide control only redraws the guide; nothing is solved again. A frame not solved yet, or no longer in memory, draws no guide until it is solved, and the view says so.
+
+- **Field Guide** chooses what is drawn. No Guide by default.
+  - **Density**, **Temperature** and **Flame** draw that field. Flame draws nothing while Create Flame Field is off.
+  - **Velocity** draws a line from each sample as far as the velocity carries it in one frame, coloured by speed.
+  - **Speed** draws the `speed` field when Calculate Speed Field is on, and the length of the velocity otherwise.
+  - **Divergence** draws the goal divergence of the flame expansion, and nothing while Add Expansion is off.
+  - **Pressure** and **Collision** draw a field named `pressure` or `collision`. Solved frames do not keep the pressure, and no collision field is simulated, so without a source of that name they draw nothing.
+  - **Voxel Size** draws a box one voxel across at the low corner of the active tiles.
+  - **Bounding Box** draws a box around every active tile.
+  - **Active Region** draws a box around each active tile.
+  A guide that cannot draw, for a field the simulation lacks or a frame with no active tiles, draws nothing and the view says why.
+- **Visualize As** chooses how a field guide draws the field:
+  - **3D** puts a point at the centre of each cell of Guide Divisions that lies in an active tile, sized to half a cell, or a velocity line from it.
+  - **Plane** draws a slice: a quad per cell with the colour of the field sampled at its centre, or a velocity line from that centre.
+  Plane by default.
+- **Plane Orientation** is the pair of axes the plane spans: XY, YZ or ZX. XY by default.
+- **Plane Position** is a point on the plane. Only its coordinate along the plane's normal counts; the plane spans the bounds of the active tiles in the other two axes. A plane outside those bounds draws nothing. (0, 0, 0) by default.
+- **Guide Range** maps field values onto the colour ramp, blue at the first value through cyan, green and yellow to red at the second; for Velocity the value is the speed. Values below the first are not drawn, and in 3D values equal to it neither, so empty air stays clear. 0 to 1 by default.
+- **Compute Guide Range** sets Guide Range to the smallest and largest value the guide reads over the active tiles of the last solved frame in memory. With no such frame or no active tiles it keeps the range and says so in the node's message.
+- **Guide Divisions** is how many cells the guide samples along x, y and z across the bounds of the active tiles; a plane uses the two along its axes. 40, 40, 40 by default.
 
 ### Advanced
 

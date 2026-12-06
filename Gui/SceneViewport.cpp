@@ -31,6 +31,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstdint>
 #include <deque>
 #include <fstream>
 #include <iterator>
@@ -95,6 +96,7 @@
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoPacked.h"
 #include "Engine/GpuContext.h"
+#include "Engine/Knob.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeCreationStageLog.h"
@@ -104,6 +106,7 @@
 #include "Engine/Nodes/Geometry/GeoTransform.h"
 #include "Engine/Nodes/Geometry/GeoUVProject.h"
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
+#include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
@@ -12171,6 +12174,11 @@ struct SceneViewport::Implementation {
     U64 previewSerial = 0;
 
     std::function<NodePtr()> viewedNodeProvider;
+    std::function<std::vector<NodePtr>()> openNodesProvider;
+    // What the node guides were last asked under: per node its address, hash marks and knobs
+    // content generation, then the frame and the synced serial.
+    std::vector<U64> nodeGuideKey;
+    QString nodeGuideNotes;
     // The Viewer node holding the polygon budget knobs, and what runs an edit of them.
     std::function<NodePtr()> budgetNodeProvider;
     std::function<void(const QString&, const std::function<void()>&)> budgetEdit;
@@ -14787,6 +14795,7 @@ SceneViewport::publishGeoMarkers(const GeoLabelPaint& paint)
                       QVariantList { entry.second.count, double(entry.second.width), QVariant::fromValue<qulonglong>(entry.second.version) });
     }
     setProperty("natronGeoGuides", guides);
+    setProperty("natronGeoNodeGuideLayer", QString::fromStdString(_imp->geoDisplay->getNodeGuideLayerIdentifier()));
     QVariantMap kinds;
     for (const auto& entry : paint.kinds) {
         kinds.insert(QString::fromStdString(entry.first), entry.second);
@@ -17313,6 +17322,92 @@ SceneViewport::setViewedNodeProvider(const std::function<NodePtr()>& provider)
     _imp->viewedNodeProvider = provider;
 }
 
+void
+SceneViewport::setOpenNodesProvider(const std::function<std::vector<NodePtr>()>& provider)
+{
+    _imp->openNodesProvider = provider;
+    update();
+}
+
+void
+SceneViewport::refreshNodeGuides()
+{
+    std::vector<NodePtr> candidates;
+    if (_imp->viewedNodeProvider) {
+        candidates.push_back(_imp->viewedNodeProvider());
+    }
+    if (_imp->openNodesProvider) {
+        const std::vector<NodePtr> open = _imp->openNodesProvider();
+        candidates.insert(candidates.end(), open.begin(), open.end());
+    }
+    std::vector<std::pair<NodePtr, std::shared_ptr<NativeEffectBase>>> askers;
+    std::vector<U64> key;
+    for (const NodePtr& node : candidates) {
+        if (!node) {
+            continue;
+        }
+        const bool seen = std::any_of(askers.begin(), askers.end(), [&node](const std::pair<NodePtr, std::shared_ptr<NativeEffectBase>>& asker) {
+            return asker.first == node;
+        });
+        const std::shared_ptr<NativeEffectBase> effect = seen ? std::shared_ptr<NativeEffectBase>() : std::dynamic_pointer_cast<NativeEffectBase>(node->getEffectInstance());
+        if (!effect) {
+            continue;
+        }
+        askers.emplace_back(node, effect);
+        key.push_back(U64(reinterpret_cast<std::uintptr_t>(node.get())));
+        key.push_back(node->getHashMarkCount());
+        key.push_back(effect->getKnobsContentGeneration());
+    }
+    if (!askers.empty()) {
+        // A solve ending after the frame was first asked about reaches the view as a new sync.
+        key.push_back(U64(std::llround(_imp->frame * 1024.)));
+        key.push_back(_imp->syncedSerial);
+    }
+    if (key == _imp->nodeGuideKey) {
+        return;
+    }
+    _imp->nodeGuideKey.swap(key);
+    std::vector<std::pair<std::string, GeoDetailConstPtr>> guides;
+    QStringList notes;
+    for (const std::pair<NodePtr, std::shared_ptr<NativeEffectBase>>& asker : askers) {
+        GeoDetailConstPtr guide;
+        std::string note;
+        if (asker.second->getGeoNodeGuides(_imp->frame, &guide, &note) && guide) {
+            guides.emplace_back(asker.first->getFullyQualifiedName(), guide);
+        }
+        if (!note.empty()) {
+            notes.push_back(QString::fromStdString(asker.first->getLabel_mt_safe()) + QString::fromUtf8(": ") + QString::fromStdString(note));
+        }
+    }
+    setProperty("natronGeoNodeGuideNotes", notes);
+    const QString joined = notes.join(QLatin1Char('\n'));
+    if (!joined.isEmpty() && (joined != _imp->nodeGuideNotes)) {
+        // Queued, as this runs from the paint.
+        QMetaObject::invokeMethod(this, [this, joined]() { showTransformMessage(joined); }, Qt::QueuedConnection);
+    }
+    _imp->nodeGuideNotes = joined;
+    const bool anyGuide = !guides.empty();
+    if (!_imp->geoDisplay->setNodeGuides(std::move(guides)) || _imp->requestedPayload.isEmpty()) {
+        return;
+    }
+    if (anyGuide && !_imp->geoDisplay->hasNodeGuideLayer()) {
+        // The layer joins the stack only through a sync of the payload.
+        const auto resync = [this]() {
+            if (!_imp->requestedPayload.isEmpty()) {
+                requestSync(_imp->requestedPayload, _imp->requestedError);
+            }
+        };
+        QMetaObject::invokeMethod(this, resync, Qt::QueuedConnection);
+
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(_imp->queueMutex);
+        _imp->pendingStageEdit = true;
+    }
+    _imp->queueChanged.notify_one();
+}
+
 namespace {
 struct PolygonBudgetKnobs {
     bool on = false;
@@ -18665,6 +18760,7 @@ SceneViewport::paintGL()
         }
     };
     refreshTransformHandles();
+    refreshNodeGuides();
     {
         // The free camera this paint draws with, for scripts: pivot x, y, z, distance, azimuth,
         // elevation and vertical field of view.

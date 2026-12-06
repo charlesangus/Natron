@@ -59,6 +59,7 @@
 #include "Engine/Nodes/Geometry/GeoNodeKnobUtils.h"
 #include "Engine/Nodes/Image/CurveSnapshot.h"
 #include "Engine/Nodes/Loop/LoopBegin.h"
+#include "Engine/Nodes/Pyro/PyroGuides.h"
 #include "Engine/Project.h"
 
 #ifdef NATRON_HAVE_GPU
@@ -282,6 +283,7 @@ PyroSolver::initializeKnobs()
     initializeFlameKnobs(createKnob<KnobPage>(tr("Flame").toStdString()));
     initializeColorKnobs(createKnob<KnobPage>(tr("Color").toStdString()));
     initializeSpeedAndViscosityKnobs(createKnob<KnobPage>(tr("Speed And Viscosity").toStdString()));
+    initializeGuideKnobs(createKnob<KnobPage>(tr("Field Guides").toStdString()));
 
     KnobPagePtr advanced = createKnob<KnobPage>(tr("Advanced").toStdString());
     initializeAdvancedKnobs(advanced);
@@ -1069,6 +1071,103 @@ PyroSolver::initializeSpeedAndViscosityKnobs(const KnobPagePtr& page)
                                   defaults.viscosity, 0., 1.);
 }
 
+void
+PyroSolver::initializeGuideKnobs(const KnobPagePtr& page)
+{
+    const PyroGuideSettings defaults;
+    std::vector<ChoiceOption> guides;
+    guides.push_back(option("none", tr("No Guide"), tr("Draws no guide.")));
+    guides.push_back(option("density", tr("Density"), tr("The density field.")));
+    guides.push_back(option("temperature", tr("Temperature"), tr("The temperature field.")));
+    guides.push_back(option("flame", tr("Flame"), tr("The flame field; draws nothing while Create Flame Field is off.")));
+    guides.push_back(option("velocity", tr("Velocity"), tr("The velocity, as lines as long as it travels in one frame, coloured by speed.")));
+    guides.push_back(option("speed", tr("Speed"), tr("The speed field when Calculate Speed Field is on, the length of the velocity otherwise.")));
+    guides.push_back(option("divergence", tr("Divergence"), tr("The goal divergence of the flame expansion; draws nothing while Add Expansion is off.")));
+    guides.push_back(option("pressure", tr("Pressure"), tr("A field named pressure. Solved frames do not keep the pressure solve's result, so without such a source this draws nothing.")));
+    guides.push_back(option("collision", tr("Collision"), tr("A field named collision. No collision field is simulated, so without such a source this draws nothing.")));
+    guides.push_back(option("voxelSize", tr("Voxel Size"), tr("A box the size of one voxel, at the low corner of the active tiles.")));
+    guides.push_back(option("boundingBox", tr("Bounding Box"), tr("A box around every active tile.")));
+    guides.push_back(option("activeRegion", tr("Active Region"), tr("A box around each active tile.")));
+    _fieldGuide = geoAddChoiceKnob(this, page, labelOf(kPyroSolverParamFieldGuide), kPyroSolverParamFieldGuide,
+                                   tr("Draws guide geometry in the 3D view, over the output, to show what the solved frame "
+                                      "held in memory contains, while this node is viewed or its settings panel is open. The "
+                                      "guide is never part of the output, and editing it only redraws: nothing solves again. "
+                                      "A frame not solved yet draws no guide until it is. A field guide colours values from "
+                                      "blue at the low end of Guide Range to red at the high end. A guide for a field the "
+                                      "simulation does not have draws nothing and the view says why: Flame needs Create Flame "
+                                      "Field, Divergence needs Add Expansion, and Pressure and Collision need a field of that "
+                                      "name.")
+                                       .toStdString(),
+                                   guides, (int)PyroFieldGuide::eNone);
+
+    std::vector<ChoiceOption> visualizations;
+    visualizations.push_back(option("3d", tr("3D"), tr("A point at each cell of Guide Divisions inside the active tiles, or a velocity line from it.")));
+    visualizations.push_back(option("plane", tr("Plane"), tr("A slice through the field: a coloured quad per cell, or a velocity line from its centre.")));
+    _visualizeAs = geoAddChoiceKnob(this, page, labelOf(kPyroSolverParamVisualizeAs), kPyroSolverParamVisualizeAs,
+                                    tr("How a field guide draws the field.").toStdString(), visualizations, (int)defaults.visualizeAs);
+
+    std::vector<ChoiceOption> planes;
+    planes.push_back(option("xy", tr("XY"), tr("The plane spans x and y, at the z of Plane Position.")));
+    planes.push_back(option("yz", tr("YZ"), tr("The plane spans y and z, at the x of Plane Position.")));
+    planes.push_back(option("zx", tr("ZX"), tr("The plane spans z and x, at the y of Plane Position.")));
+    _planeOrientation = geoAddChoiceKnob(this, page, labelOf(kPyroSolverParamPlaneOrientation), kPyroSolverParamPlaneOrientation,
+                                         tr("The axes the guide plane spans.").toStdString(), planes, (int)defaults.plane);
+
+    KnobDoublePtr position = AppManager::createKnob<KnobDouble>(this, labelOf(kPyroSolverParamPlanePosition), 3);
+    position->setName(kPyroSolverParamPlanePosition);
+    position->setHintToolTip(tr("A point on the guide plane. Only its coordinate along the plane's normal counts: the "
+                                "plane spans the active tiles' bounds in the other two. A plane outside those bounds draws "
+                                "nothing.")
+                                 .toStdString());
+    for (int d = 0; d < 3; ++d) {
+        position->setDefaultValue(defaults.planePosition[d], d);
+    }
+    page->addKnob(position);
+    _planePosition = position;
+
+    KnobDoublePtr range = AppManager::createKnob<KnobDouble>(this, labelOf(kPyroSolverParamGuideRange), 2);
+    range->setName(kPyroSolverParamGuideRange);
+    range->setHintToolTip(tr("The values a field guide colours blue and red, speed for Velocity. Values below the first "
+                             "are not drawn; in 3D, values equal to it neither, so empty air stays clear.")
+                              .toStdString());
+    range->setDefaultValue(defaults.range[0], 0);
+    range->setDefaultValue(defaults.range[1], 1);
+    page->addKnob(range);
+    _guideRange = range;
+
+    KnobButtonPtr compute = createKnob<KnobButton>(labelOf(kPyroSolverParamComputeGuideRange));
+    compute->setName(kPyroSolverParamComputeGuideRange);
+    compute->setHashExempt(true);
+    compute->setHintToolTip(tr("Sets Guide Range to the smallest and largest value the field guide reads over the active "
+                               "tiles of the last solved frame held in memory. With no such frame, or no active tiles, the "
+                               "range is kept.")
+                                .toStdString());
+    page->addKnob(compute);
+    _computeGuideRange = compute;
+
+    KnobIntPtr divisions = AppManager::createKnob<KnobInt>(this, labelOf(kPyroSolverParamGuideDivisions), 3);
+    divisions->setName(kPyroSolverParamGuideDivisions);
+    divisions->setHintToolTip(tr("How many cells the guide samples along x, y and z across the active tiles' bounds. A "
+                                 "plane uses the two along its axes.")
+                                  .toStdString());
+    divisions->setAnimationEnabled(false);
+    for (int d = 0; d < 3; ++d) {
+        divisions->setDefaultValue(defaults.divisions[d], d);
+        divisions->setMinimum(1, d);
+        divisions->setDisplayMinimum(1, d);
+        divisions->setDisplayMaximum(200, d);
+    }
+    page->addKnob(divisions);
+    _guideDivisions = divisions;
+
+    const KnobIPtr drawn[] = { _fieldGuide.lock(), _visualizeAs.lock(), _planeOrientation.lock(), position, range, divisions };
+    for (const KnobIPtr& knob : drawn) {
+        if (knob) {
+            knob->setHashExempt(true);
+        }
+    }
+} // PyroSolver::initializeGuideKnobs
+
 namespace {
 
 PyroExportField
@@ -1254,6 +1353,18 @@ PyroSolver::refreshEnabledKnobs()
     setKnobEnabled(_sharpening, color);
     setKnobEnabled(_sharpenRadius, color);
     setKnobEnabled(_sharpenThreshold, color);
+
+    const KnobChoicePtr guideKnob = _fieldGuide.lock();
+    const PyroFieldGuide guide = guideKnob ? (PyroFieldGuide)guideKnob->getValue() : PyroFieldGuide::eNone;
+    const bool fieldGuide = pyroGuideIsField(guide);
+    const KnobChoicePtr visualizeAs = _visualizeAs.lock();
+    const bool plane = fieldGuide && visualizeAs && (visualizeAs->getValue() == (int)PyroGuideVisualization::ePlane);
+    setKnobEnabled(_visualizeAs, fieldGuide);
+    setKnobEnabled(_planeOrientation, plane);
+    setKnobEnabled(_planePosition, plane);
+    setKnobEnabled(_guideRange, fieldGuide);
+    setKnobEnabled(_computeGuideRange, fieldGuide);
+    setKnobEnabled(_guideDivisions, fieldGuide);
 } // PyroSolver::refreshEnabledKnobs
 
 void
@@ -1336,6 +1447,29 @@ PyroSolver::knobChanged(KnobI* k,
         computeDensityRange();
 
         return true;
+    }
+    const KnobButtonPtr computeGuide = _computeGuideRange.lock();
+    if (computeGuide && (k == computeGuide.get())) {
+        computeGuideRange();
+
+        return true;
+    }
+    const KnobIPtr guideKnobs[] = {
+        _fieldGuide.lock(),
+        _visualizeAs.lock(),
+        _planeOrientation.lock(),
+        _planePosition.lock(),
+        _guideRange.lock(),
+        _guideDivisions.lock(),
+    };
+    for (const KnobIPtr& knob : guideKnobs) {
+        if (knob && (k == knob.get())) {
+            refreshEnabledKnobs();
+            // The guide knobs are outside the hash, so no render follows to repaint the 3D view.
+            redrawOverlayInteract();
+
+            return true;
+        }
     }
     // A null field is the Control Field knob's.
     const struct {
@@ -1599,6 +1733,32 @@ PyroSolver::readCombustionSettings(double time) const
     c.expansionFlame = readRemap(_expansionFlame, time);
 
     return c;
+}
+
+PyroGuideSettings
+PyroSolver::readGuideSettings(double time) const
+{
+    const ViewSpec view = ViewSpec::current();
+    PyroGuideSettings g;
+    const int guide = geoKnobValueAt<int>(_fieldGuide, (int)g.guide, time, view);
+    g.guide = ((guide >= (int)PyroFieldGuide::eNone) && (guide <= (int)PyroFieldGuide::eActiveRegion)) ? (PyroFieldGuide)guide : PyroFieldGuide::eNone;
+    const int visualizeAs = geoKnobValueAt<int>(_visualizeAs, (int)g.visualizeAs, time, view);
+    g.visualizeAs = (visualizeAs == (int)PyroGuideVisualization::e3D) ? PyroGuideVisualization::e3D : PyroGuideVisualization::ePlane;
+    const int plane = geoKnobValueAt<int>(_planeOrientation, (int)g.plane, time, view);
+    g.plane = ((plane >= (int)PyroGuidePlane::eXY) && (plane <= (int)PyroGuidePlane::eZX)) ? (PyroGuidePlane)plane : PyroGuidePlane::eXY;
+    for (int d = 0; d < 3; ++d) {
+        g.planePosition[d] = geoKnobValueAt<double>(_planePosition, g.planePosition[d], time, view, d);
+        g.divisions[d] = std::max(1, geoKnobValueAt<int>(_guideDivisions, g.divisions[d], time, view, d));
+    }
+    for (int d = 0; d < 2; ++d) {
+        g.range[d] = geoKnobValueAt<double>(_guideRange, g.range[d], time, view, d);
+    }
+    const PyroStepSettings step = readStepSettings(time);
+    if (step.framesPerSecond > 0.) {
+        g.lineSeconds = step.timeScale / step.framesPerSecond;
+    }
+
+    return g;
 }
 
 PyroStepSettings
@@ -2022,6 +2182,92 @@ PyroSolver::computeFieldRange(const std::string& fieldName,
     knob->setValue(range[0], ViewSpec::all(), 0);
     knob->setValue(range[1], ViewSpec::all(), 1);
 }
+
+void
+PyroSolver::computeGuideRange()
+{
+    const KnobDoublePtr knob = _guideRange.lock();
+    const KnobButtonPtr button = _computeGuideRange.lock();
+    if (!knob || !button) {
+        return;
+    }
+    GeoDetailConstPtr output;
+    {
+        std::lock_guard<std::mutex> lock(_residentMutex);
+        if (_resident) {
+            output = _resident->output;
+        }
+    }
+    const PyroFieldGuide guide = readGuideSettings(getCurrentTime()).guide;
+    std::array<double, 2> range = { knob->getValue(0), knob->getValue(1) };
+    bool found = false;
+    if (output) {
+        const Settings s = readSettings();
+        std::string error;
+        const std::unique_ptr<PyroStepper> stepper = stepperFrom(output, s.voxelSize, s.velocityVoxelScale, &error);
+        found = stepper && pyroGuideComputeRange(stepper->field(), guide, range);
+    }
+    if (!found) {
+        postMessage(eMessageTypeInfo, getScriptName_mt_safe() + ": " + tr("%1 found no solved field for the guide with active tiles in memory, so the range is kept: solve a frame first, or wait for the solve running to finish.").arg(QString::fromUtf8(button->getLabel().c_str())).toStdString());
+
+        return;
+    }
+    knob->setValue(range[0], ViewSpec::all(), 0);
+    knob->setValue(range[1], ViewSpec::all(), 1);
+}
+
+bool
+PyroSolver::getGeoNodeGuides(double time,
+                             GeoDetailConstPtr* guide,
+                             std::string* note) const
+{
+    guide->reset();
+    note->clear();
+    const PyroGuideSettings settings = readGuideSettings(time);
+    if (settings.guide == PyroFieldGuide::eNone) {
+        return false;
+    }
+    const Settings s = readSettings();
+    const int frame = (int)std::floor(time);
+    if (frame < s.startFrame) {
+        *note = tr("No guide before Start Frame, frame %1.").arg(s.startFrame).toStdString();
+
+        return false;
+    }
+    GeoSimSeries series;
+    series.hash = getContextFreeRenderHash();
+    series.contextKey = getCurrentRenderContextKey();
+    series.view = 0;
+    GeoDetailConstPtr solved;
+    {
+        std::lock_guard<std::mutex> lock(_residentMutex);
+        if (_resident && (_resident->series.hash == series.hash) && (_resident->frame == frame)) {
+            solved = _resident->output;
+        }
+    }
+    if (!solved && (s.simulationType != ePyroSimulationMinimalGpu)) {
+        solved = _simCache->find(series, frame);
+    }
+    if (!solved) {
+        *note = tr("No guide at frame %1: the frame is not solved, or no longer held in memory.").arg(frame).toStdString();
+
+        return false;
+    }
+    std::string error;
+    const std::unique_ptr<PyroStepper> stepper = stepperFrom(solved, s.voxelSize, s.velocityVoxelScale, &error);
+    if (!stepper) {
+        *note = tr("No guide: the solved frame could not be read back: %1").arg(QString::fromUtf8(error.c_str())).toStdString();
+
+        return false;
+    }
+    GeoDetailBuilder builder;
+    if (!pyroAppendGuide(builder, stepper->field(), settings, note)) {
+        return false;
+    }
+    *guide = std::make_shared<const GeoDetail>(builder.finish());
+
+    return true;
+} // PyroSolver::getGeoNodeGuides
 
 PyroSolver::GpuChoice
 PyroSolver::chooseGpu(const Settings& s,

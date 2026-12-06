@@ -49,6 +49,7 @@
 #include "Engine/Nodes/Loop/LoopEndCooks.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/NativeKnobRepeat.h"
+#include "Engine/Nodes/Pyro/PyroGuides.h"
 
 #define PLUGINID_NATRON_PYROSOLVER "PyroSolver"
 
@@ -181,6 +182,13 @@
 #define kPyroSolverParamCalculateSpeedField "calculateSpeedField"
 #define kPyroSolverParamViscosity "viscosity"
 #define kPyroSolverParamFieldsToExport "fieldsToExport"
+#define kPyroSolverParamFieldGuide "fieldGuide"
+#define kPyroSolverParamVisualizeAs "visualizeAs"
+#define kPyroSolverParamPlaneOrientation "planeOrientation"
+#define kPyroSolverParamPlanePosition "planePosition"
+#define kPyroSolverParamGuideRange "guideRange"
+#define kPyroSolverParamComputeGuideRange "computeGuideRange"
+#define kPyroSolverParamGuideDivisions "guideDivisions"
 #define kPyroSolverExportGroup "exportField"
 #define kPyroSolverExportEnabled "export"
 #define kPyroSolverExportField "field"
@@ -289,6 +297,9 @@ public:
     /** @brief The Flame page at @p time. */
     PyroCombustionSettings readCombustionSettings(double time) const WARN_UNUSED_RETURN;
 
+    /** @brief The Field Guides page at @p time. */
+    PyroGuideSettings readGuideSettings(double time) const WARN_UNUSED_RETURN;
+
     /** @brief The step settings at @p time, with the simulation type's restrictions applied. */
     PyroStepSettings readStepSettings(double time) const WARN_UNUSED_RETURN;
 
@@ -304,6 +315,14 @@ public:
 
     /** @brief The frame of the solved state held in memory to go on from, false when none is. */
     bool getResidentFrame(int* frame) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The Field Guide of the solved frame at @p time held in memory, drawn from the solved
+     * state as it is; never solves. False, with @p note saying why, when that frame is not held.
+     **/
+    virtual bool getGeoNodeGuides(double time,
+                                  GeoDetailConstPtr* guide,
+                                  std::string* note) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     /**
      * @brief A stepper going on from @p solved, the output of a solved frame, or from an empty
@@ -366,6 +385,7 @@ private:
     void initializeFlameKnobs(const KnobPagePtr& page);
     void initializeColorKnobs(const KnobPagePtr& page);
     void initializeSpeedAndViscosityKnobs(const KnobPagePtr& page);
+    void initializeGuideKnobs(const KnobPagePtr& page);
     // Adds the knobs of @p group that are named; a null name skips that knob.
     void addRemapKnobs(const KnobPagePtr& page,
                        RemapKnobs& group,
@@ -388,13 +408,14 @@ private:
     void refreshEnabledKnobs();
     void refreshSourceKnobs(int block);
     void computeDensityRange();
+    void computeGuideRange();
 
     void postMessage(MessageTypeEnum type,
                      const std::string& message);
     StatusEnum fail(const std::string& message,
                     std::string* errorMessage);
 
-    // The exported fields of the solved state @p solved, and an info message naming those it lacks.
+    // The exported fields of the solved state @p solved, and an info message naming the fields it lacks.
     GeoDetailConstPtr exportOutput(const GeoDetailConstPtr& solved,
                                    int frame,
                                    std::string* note) const;
@@ -514,6 +535,13 @@ private:
     KnobDoubleWPtr _sharpenThreshold;
     KnobBoolWPtr _calculateSpeedField;
     KnobDoubleWPtr _viscosity;
+    KnobChoiceWPtr _fieldGuide;
+    KnobChoiceWPtr _visualizeAs;
+    KnobChoiceWPtr _planeOrientation;
+    KnobDoubleWPtr _planePosition;
+    KnobDoubleWPtr _guideRange;
+    KnobButtonWPtr _computeGuideRange;
+    KnobIntWPtr _guideDivisions;
     NativeKnobRepeat _exports;
 
     LoopEndCooks _cooks { this };

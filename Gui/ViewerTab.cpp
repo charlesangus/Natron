@@ -1645,6 +1645,23 @@ ViewerTab::createSceneViewport()
         return NodePtr();
     };
     _imp->sceneViewport->setTransformNodeProvider(openEditNode);
+    _imp->sceneViewport->setOpenNodesProvider([this]() -> std::vector<NodePtr> {
+        std::vector<NodePtr> nodes;
+        Gui* gui = getGui();
+        if (!gui) {
+            return nodes;
+        }
+        for (DockablePanel* dockable : gui->getVisiblePanels_mt_safe()) {
+            NodeSettingsPanel* panel = dynamic_cast<NodeSettingsPanel*>(dockable);
+            NodeGuiPtr nodeGui = panel ? panel->getNode() : NodeGuiPtr();
+            NodePtr panelNode = nodeGui ? nodeGui->getNode() : NodePtr();
+            if (panelNode && panelNode->isActivated()) {
+                nodes.push_back(panelNode);
+            }
+        }
+
+        return nodes;
+    });
     _imp->sceneViewport->setViewedNodeProvider([this]() -> NodePtr {
         return getSceneViewedNode();
     });

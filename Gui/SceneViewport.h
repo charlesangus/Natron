@@ -1870,6 +1870,15 @@ public:
     void setViewedNodeProvider(const std::function<NodePtr()>& provider);
 
     /**
+     * @brief Sets the function listing the nodes whose settings panels are open. They and the
+     * viewed node are asked for display-only guides (NativeEffectBase::getGeoNodeGuides()), drawn
+     * over the scene and never part of it. For scripts, natronGeoNodeGuideLayer is the identifier
+     * of the layer the guides are authored in, and natronGeoNodeGuideNotes what the nodes said of
+     * their guides.
+     **/
+    void setOpenNodesProvider(const std::function<std::vector<NodePtr>()>& provider);
+
+    /**
      * @brief The Viewer node whose polygon budget knobs the view reads, and what runs an edit of
      * them from the view's menu as one undoable entry. Without a node there is no budget.
      **/
@@ -1933,6 +1942,13 @@ public:
 
     // Reads the handles of the provided node's op from its knobs, at the shown frame.
     void refreshTransformHandles();
+
+    /**
+     * @brief Asks the viewed node and those with open panels for their guides at the shown frame
+     * when one of them, the frame or the synced scene changed since last asked, and hands them to
+     * the geometry display.
+     **/
+    void refreshNodeGuides();
 
     /**
      * @brief Destroys the renderer's engine and the GPU memory it holds, in this widget's context,

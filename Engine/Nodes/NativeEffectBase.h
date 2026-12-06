@@ -298,6 +298,21 @@ public:
     }
 
     /**
+     * @brief Display-only geometry a 3D view draws as guides for the node at @p time, in world
+     * space, coloured through its point attribute Cd. It is never part of the node's output nor
+     * of its hash: the view draws it beside the output, and only from what the node already holds
+     * in memory, never computing anything for it. False, with @p guide left null, when there is
+     * nothing to draw; @p note then says why when the node has a reason to give, and may also
+     * qualify a guide that is drawn.
+     **/
+    virtual bool getGeoNodeGuides(double /*time*/,
+                                  GeoDetailConstPtr* /*guide*/,
+                                  std::string* /*note*/) const WARN_UNUSED_RETURN
+    {
+        return false;
+    }
+
+    /**
      * @brief How much the node weighs when GPU placement groups it into a region, for a render at
      * time and view, mipmapLevel levels below full resolution. By default the weight of the node's
      * OpKind, Heavy for a node without one.

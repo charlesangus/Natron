@@ -675,6 +675,24 @@ const GLenum StormGLStateGuard::kCaps[StormGLStateGuard::kNumCaps] = {
     GL_DEPTH_CLAMP, GL_TEXTURE_CUBE_MAP_SEAMLESS, GL_SAMPLE_ALPHA_TO_COVERAGE, GL_RASTERIZER_DISCARD
 };
 
+/**
+ * Where the stage path @p path sits in the convert a scene index serves under @p prefix, or an
+ * empty path when it holds none of it. An ancestor of the prefix holds all of the geometry.
+ **/
+SdfPath
+nativePathFor(const SdfPath& prefix,
+              const SdfPath& path)
+{
+    if (prefix.HasPrefix(path)) {
+        return SdfPath::AbsoluteRootPath();
+    }
+    if (path.HasPrefix(prefix)) {
+        return path.ReplacePrefix(prefix, SdfPath::AbsoluteRootPath());
+    }
+
+    return SdfPath();
+}
+
 // Published so that a harness can hold the viewer to display states never editing the stage.
 class StageNoticeCounter
     : public TfWeakBase {
@@ -1524,6 +1542,8 @@ struct SceneViewportRenderer::Implementation {
         U64 editCount = 0;
         U64 loadEditCount = 0;
         U64 previewGeneration = 0;
+        // The scene index swaps its convert on every edit, including ones that move no prim.
+        U64 geoGeneration = 0;
         double time = 0.;
         std::vector<std::array<double, 3>> segments;
     };
@@ -4690,13 +4710,14 @@ struct SceneViewportRenderer::Implementation {
         const U64 editCount = sceneStage ? sceneStage->getEditCount() : 0;
         const U64 loadEditCount = sceneStage ? sceneStage->getLoadEditCount() : 0;
         const U64 previewGeneration = sceneStage ? sceneStage->getPreviewGeneration() : 0;
+        const U64 geoGeneration = geoSceneIndex->generation();
         std::string path;
         U64 posted = 0;
         {
             std::lock_guard<std::mutex> lock(hoverMutex);
             const HoverBound& b = hoverBound;
             if (b.valid && (b.posted == hoverPosted) && (b.stage == stageId) && (b.editCount == editCount) && (b.loadEditCount == loadEditCount)
-                && (b.previewGeneration == previewGeneration) && (b.time == time)) {
+                && (b.previewGeneration == previewGeneration) && (b.geoGeneration == geoGeneration) && (b.time == time)) {
                 return;
             }
             path = hoverPrim;
@@ -4709,17 +4730,30 @@ struct SceneViewportRenderer::Implementation {
         resolved.editCount = editCount;
         resolved.loadEditCount = loadEditCount;
         resolved.previewGeneration = previewGeneration;
+        resolved.geoGeneration = geoGeneration;
         resolved.time = time;
-        if (stage && SdfPath::IsValidPathString(path)) {
-            const UsdPrim prim = stage->GetPrimAtPath(SdfPath(path));
+        if (SdfPath::IsValidPathString(path)) {
+            const SdfPath sdfPath(path);
+            const UsdPrim prim = stage ? stage->GetPrimAtPath(sdfPath) : UsdPrim();
+            GfRange3d range;
             if (prim) {
                 UsdGeomBBoxCache bboxes(UsdTimeCode(time), { UsdGeomTokens->default_, UsdGeomTokens->proxy }, true);
-                const GfRange3d range = bboxes.ComputeWorldBound(prim).ComputeAlignedRange();
-                if (!range.IsEmpty()) {
-                    const GfVec3d& low = range.GetMin();
-                    const GfVec3d& high = range.GetMax();
-                    resolved.segments = sceneHoverBoxSegments({ low[0], low[1], low[2] }, { high[0], high[1], high[2] });
-                }
+                range = bboxes.ComputeWorldBound(prim).ComputeAlignedRange();
+            }
+            // The stage and the scene index can both hold prims under one hovered path, as framing
+            // counts them. convert() takes only the index's own short lock, and primBounds reads an
+            // immutable convert, so stageMutex is no obstacle.
+            const std::shared_ptr<const GeoUsdConvert> native = geoSceneIndex->convert();
+            const SdfPath nativePath = nativePathFor(geoSceneIndex->prefix(), sdfPath);
+            GeoBounds nativeBounds;
+            if (native && !nativePath.IsEmpty() && GeoViewerLayer::primBounds(*native, nativePath.GetString(), &nativeBounds)) {
+                range.UnionWith(GfRange3d(GfVec3d(nativeBounds.min[0], nativeBounds.min[1], nativeBounds.min[2]),
+                                          GfVec3d(nativeBounds.max[0], nativeBounds.max[1], nativeBounds.max[2])));
+            }
+            if (!range.IsEmpty()) {
+                const GfVec3d& low = range.GetMin();
+                const GfVec3d& high = range.GetMax();
+                resolved.segments = sceneHoverBoxSegments({ low[0], low[1], low[2] }, { high[0], high[1], high[2] });
             }
         }
         std::lock_guard<std::mutex> lock(hoverMutex);
@@ -8130,13 +8164,7 @@ SceneViewportRenderer::computeFrameBounds(const std::vector<std::string>& select
             }
             const SdfPath sdfPath(path);
             GeoBounds nativeBounds;
-            SdfPath nativePath;
-            if (nativePrefix.HasPrefix(sdfPath)) {
-                // A selected ancestor of the prefix holds all of the scene index's geometry.
-                nativePath = SdfPath::AbsoluteRootPath();
-            } else if (sdfPath.HasPrefix(nativePrefix)) {
-                nativePath = sdfPath.ReplacePrefix(nativePrefix, SdfPath::AbsoluteRootPath());
-            }
+            const SdfPath nativePath = nativePathFor(nativePrefix, sdfPath);
             const bool nativeFound = native && !nativePath.IsEmpty() && GeoViewerLayer::primBounds(*native, nativePath.GetString(), &nativeBounds);
             if (nativeFound) {
                 unionNative(&range, nativeBounds);
@@ -10189,6 +10217,17 @@ SceneViewportRenderer::getGeometryNoticeCounts(U64* removed,
     if (added) {
         *added = _imp->geoSceneIndex->addedNoticeCount();
     }
+}
+
+std::vector<std::array<double, 3>>
+SceneViewportRenderer::getHoverBoxSegments() const
+{
+    std::lock_guard<std::mutex> lock(_imp->hoverMutex);
+    if (_imp->hoverPrim.empty() || !_imp->hoverBound.valid || (_imp->hoverBound.posted != _imp->hoverPosted)) {
+        return std::vector<std::array<double, 3>>();
+    }
+
+    return _imp->hoverBound.segments;
 }
 
 std::string
@@ -19001,6 +19040,21 @@ SceneViewport::paintGL()
         setProperty("natronGeoFrame", _imp->geoDisplay->getRefreshFrame(&geoFrame) ? QVariant(geoFrame) : QVariant());
         if (property("natronGeoPublishBounds").toBool()) {
             publishGeoBounds();
+            // The corners of the hover box drawn, flat as low then high; empty with no box.
+            QVariantList hoverBox;
+            const std::vector<std::array<double, 3>> segments = _imp->renderer.getHoverBoxSegments();
+            if (!segments.empty()) {
+                std::array<double, 3> low = segments.front();
+                std::array<double, 3> high = segments.front();
+                for (const std::array<double, 3>& p : segments) {
+                    for (int i = 0; i < 3; ++i) {
+                        low[i] = std::min(low[i], p[i]);
+                        high[i] = std::max(high[i], p[i]);
+                    }
+                }
+                hoverBox = QVariantList { low[0], low[1], low[2], high[0], high[1], high[2] };
+            }
+            setProperty("natronSceneHoverBox", hoverBox);
         }
     }
     QStringList hudLines;

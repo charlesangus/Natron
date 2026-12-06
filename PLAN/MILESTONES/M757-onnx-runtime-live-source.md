@@ -43,6 +43,8 @@
 
 - 2026-12-06 — Gate 2 green (run 47609762072, cold assets again). Rebased onto main fd8982b928 (M764, test timing only) as ba3826a327; PR #577 is out of draft, and its PR CI is the check on current main.
 
+- 2026-12-06 — PR CI green (run 47619466008, debug and release). Merged as df45251849 (#577).
+
 ## Phase 757.1: Move the pin
 
 - [x] M757.P1.T1 — Confirm the NuGet package and record its URL and sha256

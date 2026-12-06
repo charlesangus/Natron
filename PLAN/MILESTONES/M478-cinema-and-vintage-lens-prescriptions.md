@@ -52,43 +52,43 @@ Deps: M462 - Shared Optics Library, M463 - Bundled Lens Database.
 
 Each batch transcribes about ten approved designs into `tools/optics/patent-lenses/<vendor>/*.zmx` from the approved list's sources, then regenerates the archive. Each batch's verify is the same: every new lens parses; its paraxial EFL is within 2% and its f-number within 5% of the source's stated values (`Tests/Native/OpticsPatentLenses_Test.cpp`, new in batch 1, reads the expected values from `#META efl:`/`fnum:` lines); it focuses at 5 m and bakes a bokeh table (M292). If the approved list runs past four batches, further batches are added as trailing tasks.
 
-- [ ] M478.P2.T1 — Batch 1: the vintage designs
+- [x] M478.P2.T1 — Batch 1: the vintage designs
   - files: `tools/optics/patent-lenses/` (new `.zmx` files), `Gui/Resources/Optics/lenses.zmx.gz`, `Tests/Native/OpticsPatentLenses_Test.cpp` (new)
   - approach: Every intro design not already in the database (Speed Panchro, Helios-44, Biotar, Aero-Ektar, Canon 50/1.2, the Trioplan-type triplet, Kino-Plasmat, Kapella, Tair-11, Jupiter-9, Heliar, Orestor, Goerz Primoplan type, and any of the generic designs missing), using the list's sources. Set the Tair-11's blades to 20 and the Orestor's to 15.
   - verify: as the phase intro says.
   - size: M
 
-- [ ] M478.P2.T2 — Batch 2: Zeiss cine primes
+- [x] M478.P2.T2 — Batch 2: Zeiss cine primes
   - files: `tools/optics/patent-lenses/Zeiss/`, `Gui/Resources/Optics/lenses.zmx.gz`, `Tests/Native/OpticsPatentLenses_Test.cpp`
   - approach: The approved Super Speed, Standard Speed, Ultra Prime, Master Prime and Supreme examples.
   - verify: as the phase intro says.
   - size: M
 
-- [ ] M478.P2.T3 — Batch 3: Cooke and other spherical cine primes
+- [x] M478.P2.T3 — Batch 3: Cooke and other spherical cine primes
   - files: `tools/optics/patent-lenses/` (Cooke, Leica, Canon, Panavision and others), `Gui/Resources/Optics/lenses.zmx.gz`, `Tests/Native/OpticsPatentLenses_Test.cpp`
   - approach: The approved Cooke (Speed Panchro, S4, S5, S7), Summilux-C, K35, Primo and other spherical cine examples.
   - verify: as the phase intro says.
   - size: M
 
-- [ ] M478.P2.T4 — Batch 4: anamorphics
+- [x] M478.P2.T4 — Batch 4: anamorphics
   - files: `tools/optics/patent-lenses/` (anamorphic vendors), `Gui/Resources/Optics/lenses.zmx.gz`, `Tests/Native/OpticsPatentLenses_Test.cpp`
   - approach: The approved cine anamorphic patent examples (CANDIDATES.md section 2.4: Master Anamorphic, Cooke Anamorphic/i, Atlas A28, Scorpiolens A32, Isco A23), using cylinder, biconic and toroidal surfaces. Stops sized from the product T-stop where the patent gives none. The Cooke Anamorphic/i example keeps the product name (40mm) with the patent's 42.47 mm in the details. Afocal attachments are not shipped standalone (seeds for P2.T8 only). Record the squeeze in `#META squeeze:` and check it against `Paraxial`'s per-meridian focal lengths.
   - verify: as the phase intro says, plus each lens's paraxial squeeze within 2% of its `#META squeeze:`.
   - size: M
 
-- [ ] M478.P2.T5 — Reconstructed-lens metadata
+- [x] M478.P2.T5 — Reconstructed-lens metadata
   - files: `tools/optics/convert_lenses.py`, `tools/optics/patent-lenses/README.md`, `Engine/Optics/LensDatabase.{h,cpp}`, `Gui/LensBrowser.{h,cpp}`, `Tests/Native/OpticsDatabase_Test.cpp`
   - approach: Also a metadata overlay for OpticsDatabase lenses (`tools/optics/patent-lenses/overlay.txt`: DB id → keys such as `blades: 15` for the Orestor, and `alias:`/`product:` entries that list K35 24mm and K35 50mm as renamed entries of the existing FD 24/1.4 S.S.C. Aspherical and `JP 1981-075613 Example 1` designs), with `patent` set only when `product`/`patent` is present; fix the ZemaxParser header comment that claims asphere terms beyond the eighth are errors (nothing enforces it). Add the `reconstructed` confidence; `patent`/`example` become optional only for it; add `#META basis:` (seed designs) and `method:` (`composed` or `optimised`). The browser shows the reconstruction tag (wording per the user's list approval) and the patent filter also covers reconstructions. `character` for a reconstruction opens with "Plausible design matching published specs; not the manufacturer's prescription."
   - verify: gtest: a fixture reconstructed lens loads with its metadata; a reconstruction without `basis` is rejected; converter output byte-identical on rerun; `Tests/gui/m463_lens_browser.py` passes.
   - size: M
 
-- [ ] M478.P2.T6 — Reconstruction tool
+- [x] M478.P2.T6 — Reconstruction tool
   - files: `tools/optics/reconstruct/{trace.py,reconstruct.py,README.md}`, `tools/optics/reconstruct/tests/`, `tools/optics/trace_lens.cpp` (new, built like `tools/optics/check_lenses.cpp`)
   - approach: numpy real-ray tracer (sphere, even asphere, CylinderX/Y, biconic, toroidal) and `scipy.optimize.least_squares` driven by `specs/<vendor>/<lens>.json` (targets, seed, topology, variables, bounds, weights, sources). Modes: `compose` (afocal cylinder attachment scaled and re-solved in front of a frozen prime; optimise cylinder radii and gaps for squeeze and coincident X/Y focus at infinity) and `optimise` (seeded from the nearest patent design with the diagram's topology). Merit: per-meridian paraxial EFL and squeeze, Y F# (T-stop to F# ratio stated in the spec), BFD clears the PL flange, length and front diameter within ~10%, RMS spot at 0/0.7/1.0 field at three wavelengths; hard bounds on centre/edge thickness and air gaps. Glass optimised continuous, snapped to `GlassCatalogue::nearest`, frozen, radii re-optimised. Output `.zmx` rounded to 5 significant figures. `trace_lens` prints EFL, F#, squeeze and focus as JSON from the C++ engine; `reconstruct.py --check` fails if Python and C++ disagree by more than 0.5%.
   - verify: pytest: numpy trace matches `trace_lens` within 1e-6 on the biconic fixture and two patent lenses; composing a 2x attachment with a DB 50 mm reaches squeeze within 2%; rerunning a spec reproduces the committed `.zmx` within tolerance.
   - size: L
 
-- [ ] M478.P2.T7 — Calibration: blind reconstruction of known anamorphics
+- [x] M478.P2.T7 — Calibration: blind reconstruction of known anamorphics
   - files: `tools/optics/reconstruct/specs/calibration/` (nothing ships)
   - approach: Rebuild two transcribed anamorphics (Cooke Anamorphic/i 40 and Master Anamorphic 50) from their published specs and diagrams with a different seed, then compare bokeh tables, cat's-eye and field curvature with the transcriptions to set the "plausible" thresholds (RMS spot vs seed, bokeh shape metrics).
   - verify: a report (PR body and `.local`) with the thresholds and side-by-side bokeh bakes.
@@ -124,7 +124,7 @@ Each batch transcribes about ten approved designs into `tools/optics/patent-lens
   - verify: as the phase intro says.
   - size: M
 
-- [ ] M478.P2.T11 — Batch 4b: Sirui anamorphic transcriptions
+- [x] M478.P2.T11 — Batch 4b: Sirui anamorphic transcriptions
   - files: `tools/optics/patent-lenses/Sirui/`, `Gui/Resources/Optics/lenses.zmx.gz`, `Tests/Native/OpticsPatentLenses_Test.cpp`
   - approach: The approved Sirui 1.33x examples (A16-A19), as P2.T4.
   - verify: as P2.T4.

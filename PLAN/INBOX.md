@@ -1,5 +1,9 @@
 ## Pending
 
+### 2026-12-06T10:30:00Z — change-request
+- refs: M689
+- Flaky perf budget: `PhotoFilterPerf.Query100kUnder200ms` (`Tests/PhotoFilter_Test.cpp` ~596, unfiltered 100k query < 500 ms) fails in PR CI's debug build on shared runners — 507 ms on PR #565 (M688), 569.5 ms on PR #572 (M689) — while the same unchanged query runs ~270 ms on other debug runs and the path was confirmed byte-identical. Wall-clock budgets on shared debug runners are noise. Fix in the test: skip the absolute budget in debug builds (or scale it), keep it in release, or compare against a same-run baseline query instead of a fixed ms. Belongs with M764 - Gate Timing Flakes if still open, else a small F45 follow-up.
+
 ### 2026-12-06T09:00:00Z — change-request
 - refs: M766
 - Follow-ups from M766 - Roto Overlay Draw Speed. (1) Adaptive overlay curve density ignores zoom from a downstream linear transform drawn through the GL modelview: under a 2× downstream scale-up, Roto overlay curves get about one point per 8 screen pixels instead of 4. Fold the modelview scale into the pixel size `drawCurvesOverlay` passes to `Bezier::getOverlayPolygons` (needs a viewport accessor in Gui). (2) Two more flaky remote tests: `VolumeRenderCycles.TheStageRateScalesTheVelocity` failed once (run 47614746474) and passed on rerun; `VolumeRenderMoonRay.AnRgbEmissionFieldGlows` hung in MoonRay start-up (`mcrt_computation::Watcher::boot`, phase 'start', 300 s timeout, run 47615702338), the same family as the MoonRay engine hang filed on 2026-12-06T01:20.

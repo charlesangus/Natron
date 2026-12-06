@@ -331,6 +331,21 @@ The last line runs only the blur gate on existing PNGs. The gtest version of the
 without the node graph: `NATRON_UTILITY_RASTER_BENCH=1 build/release/Tests/Tests --gtest_filter='NatronUtilityRasterPart2.Bench*'`.
 On llvmpipe the numbers say nothing about hardware; run it on the GPU host.
 
+Raster motion blur drawn from analytic lists against a pass a time: the `BenchAnalyticRasterQualityAndCost` test
+draws four scenes (overlapping fast quads, a spinning card, a deforming mesh, a static and a moving card carrying a
+projected plate) a pass a time at 32 and 64 passes and from lists of 4 and 8 slots a pixel at 32 and 64 passes, and
+prints one JSON record each (`utility_raster_analytic`) with the RMSE, mean error, and the error where surfaces
+overlap and along edges against a frame drawn a pass a time at 256 passes, with the passes, submissions, raster, compute
+and total GPU time, the raster stage's CPU time, the profile stages, and the lists' tiles, overflowed, near-plane and
+fallback tiles. The lists' resolve has no stage of its own, so its time is inside those. Modes are the lines of
+`benchModes()` in the test. `NATRON_UTILITY_RASTER_BENCH_FULL=1` draws 1920x1080 against 1024 passes. It runs on
+lavapipe too, where only the errors mean anything:
+
+```
+BENCH_ANALYTIC=build/release/Tests/Tests python3 -I tools/bench/utility_raster_bench.py
+BENCH_ANALYTIC_LOG=saved-test-output.txt python3 -I tools/bench/utility_raster_bench.py
+```
+
 ## Page-fault bench
 
 `page_fault_bench.c` faults a fresh anonymous buffer and reports what the kernel did, with no Natron

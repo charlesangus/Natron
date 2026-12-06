@@ -75,6 +75,7 @@
 #include "Engine/Nodes/Scene/Utility/UtilityKernels.h"
 #include "Engine/Nodes/Scene/Utility/UtilityLight.h"
 #include "Engine/Nodes/Scene/Utility/UtilityMaterial.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderBuffer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #include "Engine/Nodes/Scene/Utility/UtilityScene.h"
@@ -2806,6 +2807,514 @@ GPU_TEST_F(NatronUtilityRasterPart5, AStopWhileListsAreDrawnEndsTheFrameQuickly)
     EXPECT_EQ(Tracer::Status::Stopped, executor.status().status) << executor.status().message;
     EXPECT_LT(took.count(), bound.count());
     EXPECT_EQ(0u, executor.analyticRasterStats().framesFallenBack);
+}
+
+namespace {
+// Sums each pixel's colour and filter weight over its samples, and which surfaces, and whether the background, they
+// saw, so that the pixels where two surfaces or a surface and the background meet over the shutter can be told apart.
+class BenchFilm : public WavefrontFilm {
+public:
+    static constexpr std::uint32_t kBackground = 1u << 31;
+
+    BenchFilm(int width,
+              int height)
+        : width(width)
+        , color(static_cast<std::size_t>(width) * height, GfVec3d(0.))
+        , weight(static_cast<std::size_t>(width) * height, 0.)
+        , seen(static_cast<std::size_t>(width) * height, 0u)
+    {
+    }
+
+    virtual void writeTile(const WavefrontTile& tile) override
+    {
+        std::size_t index = 0;
+
+        for (int row = 0; row < tile.rect.height; ++row) {
+            for (int column = 0; column < tile.rect.width; ++column, ++index) {
+                const std::size_t pixel = static_cast<std::size_t>(tile.rect.y + row) * width + tile.rect.x + column;
+                const std::uint32_t geometry = tile.hitGeometry[index];
+                const double w = tile.weight ? tile.weight[index] : 1.;
+
+                if (geometry != Tracer::kNoHit && tile.color()) {
+                    color[pixel] += w * GfVec3d(tile.color()[4 * index], tile.color()[4 * index + 1], tile.color()[4 * index + 2]);
+                }
+                weight[pixel] += w;
+                seen[pixel] |= geometry == Tracer::kNoHit ? kBackground : 1u << (geometry % 31);
+            }
+        }
+    }
+
+    virtual void passDrawn() override
+    {
+        ++passes;
+    }
+
+    virtual WavefrontAovs aovs() const override
+    {
+        WavefrontAovs aovs(utilityAovBit(UtilityAov::Color));
+
+        return aovs;
+    }
+
+    GfVec3d filtered(std::size_t pixel) const
+    {
+        return weight[pixel] > 0. ? color[pixel] / weight[pixel] : GfVec3d(0.);
+    }
+
+    int width;
+    std::vector<GfVec3d> color;
+    std::vector<double> weight;
+    std::vector<std::uint32_t> seen;
+    int passes = 0;
+};
+
+int
+bitsSet(std::uint32_t bits)
+{
+    int count = 0;
+
+    for (; bits; bits &= bits - 1) {
+        ++count;
+    }
+
+    return count;
+}
+
+void
+moveInstanceThrough(UtilityScene& scene,
+                    UtilityScene::GeometryId id,
+                    const std::vector<GfMatrix4d>& keys)
+{
+    std::shared_ptr<UtilityScene::TransformMotion> motion = std::make_shared<UtilityScene::TransformMotion>();
+
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        motion->times.push_back(static_cast<double>(i) / (keys.size() - 1));
+        motion->transforms.push_back({ keys[i] });
+    }
+    scene.setInstances(id, { keys.front() });
+    scene.setTransformMotion(id, motion);
+}
+
+void
+addFlatQuad(UtilityScene& scene,
+            UtilityScene::GeometryId id,
+            float halfWidth,
+            float halfHeight,
+            const GfVec4f& rgba)
+{
+    scene.setTopology(id,
+                      VtVec3fArray { GfVec3f(-halfWidth, -halfHeight, 0.f), GfVec3f(halfWidth, -halfHeight, 0.f), GfVec3f(halfWidth, halfHeight, 0.f), GfVec3f(-halfWidth, halfHeight, 0.f) },
+                      quadTriangles());
+    scene.setColors(id, UtilityScene::eColorBindingConstant, VtVec4fArray { rgba });
+    emitDisplayColor(scene, id);
+}
+
+// Three quads of exclusive colours crossing one another at different depths, each several times its own width
+// over the shutter.
+void
+overlappingFastQuads(UtilityScene& scene)
+{
+    const UtilityScene::GeometryId red = scene.addGeometry(SdfPath("/red"), 1);
+    const UtilityScene::GeometryId green = scene.addGeometry(SdfPath("/green"), 2);
+    const UtilityScene::GeometryId blue = scene.addGeometry(SdfPath("/blue"), 3);
+
+    addFlatQuad(scene, red, 4.f, 6.f, GfVec4f(1.f, 0.f, 0.f, 1.f));
+    addFlatQuad(scene, green, 4.f, 6.f, GfVec4f(0.f, 1.f, 0.f, 1.f));
+    addFlatQuad(scene, blue, 6.f, 3.f, GfVec4f(0.f, 0.f, 1.f, 1.f));
+    moveInstance(scene, red, translation(-22., 2., 0.), translation(18., -2., 0.));
+    moveInstance(scene, green, translation(20., -1., 2.), translation(-20., 3., 2.));
+    moveInstance(scene, blue, translation(-4., -14., 1.), translation(6., 14., 1.));
+}
+
+// A long card with a colour gradient turning two thirds of a circle about its centre.
+void
+spinningCard(UtilityScene& scene)
+{
+    const UtilityScene::GeometryId card = scene.addGeometry(SdfPath("/card"), 1);
+
+    scene.setTopology(card, VtVec3fArray { GfVec3f(-14.f, -3.f, 0.f), GfVec3f(14.f, -3.f, 0.f), GfVec3f(14.f, 3.f, 0.f), GfVec3f(-14.f, 3.f, 0.f) }, quadTriangles());
+    scene.setColors(card, UtilityScene::eColorBindingVertex, VtVec4fArray { GfVec4f(1.f, 0.f, 0.f, 1.f), GfVec4f(0.f, 1.f, 0.f, 1.f), GfVec4f(0.f, 0.f, 1.f, 1.f), GfVec4f(1.f, 1.f, 1.f, 1.f) });
+    emitDisplayColor(scene, card);
+    moveInstanceThrough(scene, card, { spin(0.), spin(60.), spin(120.), spin(180.), spin(240.) });
+}
+
+// A grid whose points ripple across the frame over the shutter, so that its triangles stretch, shear and fold.
+void
+deformingMesh(UtilityScene& scene)
+{
+    const int cells = 16;
+    const UtilityScene::GeometryId mesh = scene.addGeometry(SdfPath("/mesh"), 1);
+    VtVec3fArray open;
+    VtVec3fArray close;
+    VtVec4fArray colors;
+    VtVec3iArray triangles;
+
+    for (int j = 0; j <= cells; ++j) {
+        for (int i = 0; i <= cells; ++i) {
+            const float u = static_cast<float>(i) / cells;
+            const float v = static_cast<float>(j) / cells;
+            const GfVec3f point(-16.f + 32.f * u, -10.f + 20.f * v, 0.f);
+
+            open.push_back(point);
+            close.push_back(point + GfVec3f(8.f * std::sin(6.f * v), 4.f * std::cos(5.f * u), 2.f * std::sin(4.f * (u + v))));
+            colors.push_back(GfVec4f(u, v, (i + j) % 2 ? 1.f : 0.f, 1.f));
+        }
+    }
+    for (int j = 0; j < cells; ++j) {
+        for (int i = 0; i < cells; ++i) {
+            const int corner = j * (cells + 1) + i;
+
+            triangles.push_back(GfVec3i(corner, corner + 1, corner + cells + 2));
+            triangles.push_back(GfVec3i(corner, corner + cells + 2, corner + cells + 1));
+        }
+    }
+    scene.setTopology(mesh, open, triangles);
+    scene.setColors(mesh, UtilityScene::eColorBindingVertex, colors);
+    emitDisplayColor(scene, mesh);
+    scene.setInstances(mesh, { GfMatrix4d(1.) });
+
+    std::shared_ptr<UtilityScene::PointMotion> motion = std::make_shared<UtilityScene::PointMotion>();
+
+    motion->times = { 0., 1. };
+    motion->points = { open, close };
+    scene.setPointMotion(mesh, motion);
+}
+
+// A backdrop standing still and a card sliding and turning in front of it, both carrying a plate projected from a
+// camera that stands still, so that the plate stays sharp on both while the card's silhouette smears.
+bool
+staticAndMovingProjectedPlate(UtilityScene& scene,
+                              const std::string& plate)
+{
+    if (!writeCheckerPlate(plate, 512)) {
+        return false;
+    }
+
+    GfFrustum projector;
+
+    projector.SetPerspective(50., 16. / 9., 1., 100.);
+    projector.SetPosition(GfVec3d(0., 0., 40.));
+
+    GfMatrix4d toUnit(1.);
+
+    toUnit.SetRow(0, GfVec4d(0.5, 0., 0., 0.));
+    toUnit.SetRow(1, GfVec4d(0., 0.5, 0., 0.));
+    toUnit.SetRow(3, GfVec4d(0.5, 0.5, 0., 1.));
+
+    UtilityTextureRef texture;
+
+    texture.asset = plate;
+    texture.colorSpace = UtilityTextureRef::eColorSpaceRaw;
+
+    UtilityMaterialDesc material;
+
+    material.kind = UtilityMaterialDesc::eKindProject3D;
+    material.projection.worldToProjector = projector.ComputeViewMatrix() * projector.ComputeProjectionMatrix() * toUnit;
+    material.projection.projectorOrigin = GfVec4f(0.f, 0.f, 40.f, 1.f);
+    material.projection.plate = 0;
+    material.textureRefs.push_back(texture);
+    scene.setMaterial(SdfPath("/Projection"), std::make_shared<const UtilityMaterialDesc>(material));
+
+    const UtilityScene::GeometryId backdrop = scene.addGeometry(SdfPath("/backdrop"), 1);
+    const UtilityScene::GeometryId card = scene.addGeometry(SdfPath("/card"), 2);
+
+    scene.setTopology(backdrop, VtVec3fArray { GfVec3f(-26.f, -14.f, 0.f), GfVec3f(26.f, -14.f, 0.f), GfVec3f(26.f, 14.f, 0.f), GfVec3f(-26.f, 14.f, 0.f) }, quadTriangles());
+    scene.setMaterialId(backdrop, SdfPath("/Projection"));
+    scene.setInstances(backdrop, { translation(0., 0., -4.) });
+    scene.setTopology(card, VtVec3fArray { GfVec3f(-6.f, -4.f, 0.f), GfVec3f(6.f, -4.f, 0.f), GfVec3f(6.f, 4.f, 0.f), GfVec3f(-6.f, 4.f, 0.f) }, quadTriangles());
+    scene.setMaterialId(card, SdfPath("/Projection"));
+    moveInstance(scene, card, placed(GfVec3d(0., 1., 0.), -30., GfVec3d(-14., 0., 2.)), placed(GfVec3d(0., 1., 0.), 30., GfVec3d(14., 0., 2.)));
+
+    return scene.warnings().empty();
+}
+
+// What a draw cost: the executor's counts and the analytic lists' tiles, and, when NATRON_UTILITY_PROFILE is set,
+// the renderer's profile.
+struct BenchCost {
+    double seconds = 0.;
+    std::size_t submits = 0;
+    WavefrontAnalyticStats lists;
+    bool profiled = false;
+    double rasterGpuMs = 0.;
+    double computeGpuMs = 0.;
+    double rasterStageMs = 0.;
+    std::string stages;
+};
+
+// One way to draw the frame: samples passes, each from a visibility buffer of its own when slotCount is 0 and otherwise
+// from lists of that many triangles a pixel. A line of benchModes() is all a new mode takes.
+struct BenchMode {
+    std::string name;
+    int samples;
+    std::uint32_t slotCount;
+};
+
+std::vector<BenchMode>
+benchModes()
+{
+    return {
+        { "per-pass-32", 32, 0 },
+        { "per-pass-64", 64, 0 },
+        { "analytic-4x-32", 32, 4 },
+        { "analytic-8x-32", 32, 8 },
+        { "analytic-4x-64", 64, 4 },
+        { "analytic-8x-64", 64, 8 },
+    };
+}
+
+std::string
+benchJsonText(const std::string& text)
+{
+    std::string quoted = "\"";
+
+    for (const char c : text) {
+        if (c == '"' || c == '\\') {
+            quoted += '\\';
+        }
+        quoted += static_cast<unsigned char>(c) < 0x20 ? ' ' : c;
+    }
+
+    return quoted + "\"";
+}
+
+WavefrontAnalyticStats
+benchStatsSince(const WavefrontAnalyticStats& now,
+                const WavefrontAnalyticStats& before)
+{
+    WavefrontAnalyticStats delta;
+
+    delta.frames = now.frames - before.frames;
+    delta.framesFallenBack = now.framesFallenBack - before.framesFallenBack;
+    delta.tiles = now.tiles - before.tiles;
+    delta.overflowTiles = now.overflowTiles - before.overflowTiles;
+    delta.nearPlaneTiles = now.nearPlaneTiles - before.nearPlaneTiles;
+    delta.fallbackTiles = now.fallbackTiles - before.fallbackTiles;
+
+    return delta;
+}
+} // anon namespace
+
+// Set NATRON_UTILITY_RASTER_BENCH to run: how far Raster frames drawn from analytic lists, and frames drawn a pass at
+// a time at 32 and 64 passes, are from a frame drawn a pass at a time at many more passes, over four scenes, and
+// what each costs. Small frames and a 256-pass reference unless NATRON_UTILITY_RASTER_BENCH_FULL is set, which draws
+// HD frames against the 1024-pass one. Prints one [   BENCH  ] JSON record a scene and mode, which
+// tools/bench/utility_raster_bench.py tables. The lists' resolve has no stage or timestamp of its own, so its time
+// is in raster_stage_ms and compute_gpu_ms with the rest of the frame's visibility.
+GPU_TEST_F(NatronUtilityRasterPart5, BenchAnalyticRasterQualityAndCost)
+{
+    if (!std::getenv("NATRON_UTILITY_RASTER_BENCH")) {
+        std::printf("[  SKIPPED ] set NATRON_UTILITY_RASTER_BENCH to run the bench\n");
+
+        return;
+    }
+
+    const bool full = std::getenv("NATRON_UTILITY_RASTER_BENCH_FULL") != nullptr;
+    const int width = full ? 1920 : 160;
+    const int height = full ? 1080 : 90;
+    const int referencePasses = full ? 1024 : 256;
+    const double halfWidth = 32.;
+    const double halfHeight = halfWidth * height / width;
+    const gpu::GpuDeviceInfo& info = _device->info();
+    const std::vector<BenchMode> modes = benchModes();
+    QTemporaryDir dir;
+
+    ASSERT_TRUE(dir.isValid());
+
+    GfFrustum camera;
+
+    camera.SetOrthographic(-halfWidth, halfWidth, -halfHeight, halfHeight, 1., 100.);
+    camera.SetPosition(GfVec3d(0., 0., 30.));
+
+    WavefrontFrame frame;
+
+    frame.worldToView = camera.ComputeViewMatrix();
+    frame.projection = camera.ComputeProjectionMatrix();
+    frame.window.width = width;
+    frame.window.height = height;
+    frame.sampling.samplesPerSide = 1;
+    frame.sampling.filter = eKernelPixelFilterBox;
+    frame.sampling.filterWidth = 1.f;
+    frame.sampling.seed = 7;
+    frame.maxRayDepth = 0;
+    frame.raster = true;
+
+    const std::vector<std::string> scenes { "overlapping fast quads", "spinning card", "deforming mesh", "static and moving projected plate" };
+    const WavefrontMotion motion = openShutter();
+    const std::atomic<bool> stop(false);
+
+    for (const std::string& name : scenes) {
+        UtilityScene scene;
+
+        if (name == scenes[0]) {
+            overlappingFastQuads(scene);
+        } else if (name == scenes[1]) {
+            spinningCard(scene);
+        } else if (name == scenes[2]) {
+            deformingMesh(scene);
+        } else {
+            ASSERT_TRUE(staticAndMovingProjectedPlate(scene, dir.filePath(QString::fromUtf8("plate.png")).toStdString()));
+        }
+
+        WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+        const auto draw = [&](int samples, std::uint32_t slotCount, BenchFilm& film, BenchCost& cost) {
+            WavefrontFrame drawn = frame;
+
+            drawn.rasterSamples = samples;
+            executor.useAnalyticRaster(slotCount);
+
+            const WavefrontAnalyticStats before = executor.analyticRasterStats();
+            const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+            bool ok = false;
+
+            {
+                UtilityProfileFrame profile("Raster", info.name, width, height, samples);
+                const std::function<void(std::size_t)> counted = [&](std::size_t) { cost.submits += executor.submissions(); };
+
+                ok = wavefrontDrawSamples(executor, scene.snapshot(), drawn, motion, film, stop, 2, counted);
+
+                const utilityProfile::FrameState* state = utilityProfile::enabled() ? utilityProfile::currentFrame() : nullptr;
+
+                if (state) {
+                    cost.profiled = true;
+                    for (const double ms : state->rasterGpuMs) {
+                        cost.rasterGpuMs += ms;
+                    }
+                    cost.rasterStageMs = state->ms[static_cast<std::size_t>(utilityProfile::Stage::Raster)];
+                    for (std::size_t stage = 0; stage < utilityProfile::kStageCount; ++stage) {
+                        cost.computeGpuMs += state->gpuMs[stage];
+                        if (state->calls[stage] > 0) {
+                            char field[160];
+
+                            std::snprintf(field,
+                                          sizeof(field),
+                                          "%s\"%s\":{\"ms\":%.3f,\"gpu_ms\":%.3f,\"calls\":%llu}",
+                                          cost.stages.empty() ? "" : ",",
+                                          utilityProfile::stageName(static_cast<utilityProfile::Stage>(stage)),
+                                          state->ms[stage],
+                                          state->gpuMs[stage],
+                                          static_cast<unsigned long long>(state->calls[stage]));
+                            cost.stages += field;
+                        }
+                    }
+                }
+            }
+            cost.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+            cost.lists = benchStatsSince(executor.analyticRasterStats(), before);
+            EXPECT_TRUE(ok) << executor.status().message;
+
+            return ok;
+        };
+
+        // Once untimed, a pass at a time and from each slot count's lists, for their kernels' pipelines and the
+        // scene's tables.
+        {
+            BenchFilm warm(width, height);
+            BenchCost unused;
+
+            draw(1, 0, warm, unused);
+        }
+        for (const BenchMode& mode : modes) {
+            BenchFilm warm(width, height);
+            BenchCost unused;
+
+            if (mode.slotCount > 0) {
+                draw(8, mode.slotCount, warm, unused);
+            }
+        }
+        EXPECT_TRUE(WavefrontGpu::waitForWarmUps(*_device, std::chrono::milliseconds(60000)));
+
+        BenchFilm reference(width, height);
+        BenchCost referenceCost;
+
+        ASSERT_TRUE(draw(referencePasses, 0, reference, referenceCost));
+
+        const auto record = [&](const std::string& modeName, int samples, std::uint32_t slotCount, const BenchFilm& film, const BenchCost& cost) {
+            double squared = 0.;
+            double absolute = 0.;
+            double signedSum = 0.;
+            double overlapSquared = 0.;
+            double edgeSquared = 0.;
+            std::size_t overlapPixels = 0;
+            std::size_t edgePixels = 0;
+            const std::size_t pixels = film.color.size();
+
+            for (std::size_t pixel = 0; pixel < pixels; ++pixel) {
+                const GfVec3d difference = film.filtered(pixel) - reference.filtered(pixel);
+                const double pixelSquared = difference.GetLengthSq();
+                const std::uint32_t seen = reference.seen[pixel];
+
+                squared += pixelSquared;
+                absolute += std::fabs(difference[0]) + std::fabs(difference[1]) + std::fabs(difference[2]);
+                signedSum += difference[0] + difference[1] + difference[2];
+                if (bitsSet(seen & ~BenchFilm::kBackground) >= 2) {
+                    overlapSquared += pixelSquared;
+                    ++overlapPixels;
+                }
+                if (bitsSet(seen) >= 2) {
+                    edgeSquared += pixelSquared;
+                    ++edgePixels;
+                }
+            }
+
+            const double values = 3. * pixels;
+            std::string line = "{\"record\":\"utility_raster_analytic\"";
+            char numbers[1024];
+
+            line += ",\"scene\":" + benchJsonText(name) + ",\"mode\":" + benchJsonText(modeName) + ",\"device\":" + benchJsonText(info.name);
+            std::snprintf(numbers,
+                          sizeof(numbers),
+                          ",\"width\":%d,\"height\":%d,\"samples\":%d,\"slots\":%u,\"reference_passes\":%d,\"passes\":%d,\"submits\":%zu"
+                          ",\"seconds\":%.4f,\"rmse\":%.6f,\"mean_error\":%.6f,\"bias\":%.6f,\"overlap_rmse\":%.6f,\"overlap_pixels\":%zu"
+                          ",\"edge_rmse\":%.6f,\"edge_pixels\":%zu,\"profiled\":%s,\"raster_gpu_ms\":%.3f,\"compute_gpu_ms\":%.3f"
+                          ",\"frame_gpu_ms\":%.3f,\"raster_stage_ms\":%.3f,\"analytic_frames\":%zu,\"analytic_frames_fallen_back\":%zu"
+                          ",\"tiles\":%zu,\"overflow_tiles\":%zu,\"near_plane_tiles\":%zu,\"fallback_tiles\":%zu",
+                          width,
+                          height,
+                          samples,
+                          static_cast<unsigned>(slotCount),
+                          referencePasses,
+                          film.passes,
+                          cost.submits,
+                          cost.seconds,
+                          std::sqrt(squared / values),
+                          absolute / values,
+                          signedSum / values,
+                          overlapPixels ? std::sqrt(overlapSquared / (3. * overlapPixels)) : -1.,
+                          overlapPixels,
+                          edgePixels ? std::sqrt(edgeSquared / (3. * edgePixels)) : -1.,
+                          edgePixels,
+                          cost.profiled ? "true" : "false",
+                          cost.rasterGpuMs,
+                          cost.computeGpuMs,
+                          cost.rasterGpuMs + cost.computeGpuMs,
+                          cost.rasterStageMs,
+                          cost.lists.frames,
+                          cost.lists.framesFallenBack,
+                          cost.lists.tiles,
+                          cost.lists.overflowTiles,
+                          cost.lists.nearPlaneTiles,
+                          cost.lists.fallbackTiles);
+            line += numbers;
+            line += ",\"stages\":{" + cost.stages + "}}";
+            std::printf("[   BENCH  ] %s\n", line.c_str());
+        };
+
+        record("reference", referencePasses, 0, reference, referenceCost);
+        for (const BenchMode& mode : modes) {
+            BenchFilm film(width, height);
+            BenchCost cost;
+
+            if (draw(mode.samples, mode.slotCount, film, cost)) {
+                record(mode.name, mode.samples, mode.slotCount, film, cost);
+                if (mode.slotCount > 0) {
+                    EXPECT_EQ(1u, cost.lists.frames) << name << ", " << mode.name << " was drawn pass by pass";
+                    if (name == scenes[3]) {
+                        EXPECT_EQ(0u, cost.lists.fallbackTiles) << name << ", " << mode.name;
+                    }
+                }
+            }
+        }
+    }
 }
 
 #endif // NATRON_HAVE_GPU

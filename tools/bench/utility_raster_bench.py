@@ -59,6 +59,15 @@
 #   BENCH_BLUR_CHECK   space-separated PNG paths: prints each one's blur record and exits 3 if any shows no blur;
 #                      needs no Natron
 #   BENCH_PROFILE_REPORT  a profile JSON-lines file: prints its per-stage tables and fits; needs no Natron
+#   BENCH_ANALYTIC     the Tests binary (build/release/Tests/Tests): runs its BenchAnalyticRasterQualityAndCost
+#                      test, which draws four scenes as Raster frames a pass a time at 32 and 64 passes and from
+#                      analytic lists of 4 and 8 slots at 32 and 64 passes, against a frame drawn a pass a time at
+#                      many passes, then prints each record and tables them; needs no Natron. With
+#                      NATRON_UTILITY_PROFILE unset the renderer's profile goes to a temporary file, so the records
+#                      carry GPU time and stages. NATRON_UTILITY_RASTER_BENCH_FULL=1 makes it HD frames against a
+#                      1024-pass reference. Modes are the lines of benchModes() in the test. Exits 3 when the test
+#                      fails or prints no record
+#   BENCH_ANALYTIC_LOG  the saved output of that test: prints its records and table; needs no Natron
 #
 # A render that comes back with the "Render Mode is Raster, but the frame was rendered in Ray mode" warning, or
 # that errors, is recorded with its message and makes the script exit 3, so a Ray time is never read as Raster.
@@ -979,7 +988,98 @@ def report_profile(path):
     return 0
 
 
+ANALYTIC = os.environ.get("BENCH_ANALYTIC", "")
+ANALYTIC_LOG = os.environ.get("BENCH_ANALYTIC_LOG", "")
+ANALYTIC_MARK = "[   BENCH  ] "
+ANALYTIC_RECORD = "utility_raster_analytic"
+
+
+def analytic_records(lines):
+    records = []
+    for line in lines:
+        at = line.find(ANALYTIC_MARK + "{")
+        if at < 0:
+            continue
+        try:
+            record = json.loads(line[at + len(ANALYTIC_MARK):])
+        except ValueError:
+            log("unparsed bench line: " + line.strip())
+            continue
+        if record.get("record") == ANALYTIC_RECORD:
+            records.append(record)
+    return records
+
+
+def analytic_table(records):
+    head = "%-34s %-16s %6s %7s %8s %9s %9s %9s %9s %9s %9s %6s %6s" % (
+        "scene", "mode", "passes", "submits", "seconds", "rmse", "mean_err", "overlap", "edge",
+        "raster_ms", "gpu_ms", "tiles", "fallbk")
+    log(head)
+    for r in records:
+        overlap = "%9.5f" % r["overlap_rmse"] if r["overlap_pixels"] else "%9s" % "-"
+        edge = "%9.5f" % r["edge_rmse"] if r["edge_pixels"] else "%9s" % "-"
+        raster = "%9.2f" % r["raster_gpu_ms"] if r.get("profiled") else "%9s" % "-"
+        total = "%9.2f" % r["frame_gpu_ms"] if r.get("profiled") else "%9s" % "-"
+        tiles = "%6d" % r["tiles"] if r["slots"] else "%6s" % "-"
+        fallback = "%6d" % r["fallback_tiles"] if r["slots"] else "%6s" % "-"
+        log("%-34s %-16s %6d %7d %8.3f %9.5f %9.5f %s %s %s %s %s %s" % (
+            r["scene"], r["mode"], r["passes"], r["submits"], r["seconds"], r["rmse"], r["mean_error"],
+            overlap, edge, raster, total, tiles, fallback))
+    for r in records:
+        if r["slots"] and r["analytic_frames_fallen_back"]:
+            log("%s, %s: drawn a pass a time, not from lists" % (r["scene"], r["mode"]))
+        elif r["slots"] and r["fallback_tiles"]:
+            log("%s, %s: %d of %d tiles drawn a pass a time (%d overflowed, %d reached the near plane)" % (
+                r["scene"], r["mode"], r["fallback_tiles"], r["tiles"], r["overflow_tiles"], r["near_plane_tiles"]))
+
+
+def report_analytic(lines):
+    records = analytic_records(lines)
+    for record in records:
+        print(json.dumps(record))
+        emit(record)
+    if records:
+        analytic_table(records)
+    return records
+
+
+def run_analytic(binary):
+    import subprocess
+    import tempfile
+
+    env = dict(os.environ)
+    env["NATRON_UTILITY_RASTER_BENCH"] = "1"
+    scratch = None
+    if not env.get("NATRON_UTILITY_PROFILE"):
+        scratch = tempfile.mkdtemp(prefix="utility-raster-bench-")
+        env["NATRON_UTILITY_PROFILE"] = os.path.join(scratch, "profile.jsonl")
+    command = [binary, "--gtest_filter=*BenchAnalyticRasterQualityAndCost*"]
+    log("running " + " ".join(command))
+    process = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+    lines = []
+    for line in process.stdout:
+        lines.append(line)
+        if not line.startswith(ANALYTIC_MARK):
+            sys.stdout.write(line)
+    status = process.wait()
+    records = report_analytic(lines)
+    if scratch:
+        log("profile left in " + env["NATRON_UTILITY_PROFILE"])
+    if status != 0:
+        log("FAILED the test exited %d" % status)
+        return 3
+    if not records:
+        log("FAILED the test printed no record; is a GPU device present?")
+        return 3
+    return 0
+
+
 def main():
+    if ANALYTIC:
+        return run_analytic(ANALYTIC)
+    if ANALYTIC_LOG:
+        with open(ANALYTIC_LOG) as f:
+            return 0 if report_analytic(f.readlines()) else 3
     if BLUR_CHECK:
         return check_blur(BLUR_CHECK)
     if PROFILE_REPORT:

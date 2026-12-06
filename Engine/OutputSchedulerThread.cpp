@@ -2845,6 +2845,11 @@ struct RenderEnginePrivate
     //If true then a current frame render can start playback, protected by abortedRequestedMutex
     bool canAutoRestartPlayback;
     QMutex canAutoRestartPlaybackMutex; // protects abortRequested
+    // Held across a current-frame request's auto-restart check and the restart it queues, and across
+    // abortRenderingNoRestart()'s clear, drop and abort, which may run off the main thread. Nothing taken under it waits
+    // on another thread. Recursive: an abort under it finishes frames on this thread, and nothing keeps their callbacks
+    // from stopping this engine again.
+    QRecursiveMutex playbackRestartMutex;
     OutputEffectInstanceWPtr output;
     mutable QMutex pbModeMutex;
     PlaybackModeEnum pbMode;
@@ -2870,6 +2875,7 @@ struct RenderEnginePrivate
         , scheduler(0)
         , canAutoRestartPlayback(false)
         , canAutoRestartPlaybackMutex()
+        , playbackRestartMutex()
         , output(output)
         , pbModeMutex()
         , pbMode(ePlaybackModeLoop)
@@ -2981,22 +2987,30 @@ RenderEngine::renderCurrentFrameInternal(bool enableRenderStats,
         return;
     }
 
-    ///If the scheduler is already doing playback, continue it
     if (_imp->scheduler) {
-        bool working = _imp->scheduler->isWorking();
-        if (working) {
-            _imp->scheduler->abortThreadedTask();
-        }
-        if ( working || isPlaybackAutoRestartEnabled() ) {
+        QMutexLocker restartLocker(&_imp->playbackRestartMutex);
+        const bool working = _imp->scheduler->isWorking();
+        // A playback still winding down after a stop reads as working until its thread has finished it. Restarting it
+        // then would queue a task that runs once the stop has been seen to complete, so only a playback still meant to
+        // play (auto-restart on) is continued.
+        if (isPlaybackAutoRestartEnabled()) {
+            if (working) {
+                _imp->scheduler->abortThreadedTask();
+            }
             RenderDirectionEnum lastDirection;
             std::vector<ViewIdx> lastViews;
             _imp->scheduler->getLastRunArgs(&lastDirection, &lastViews);
-            _imp->scheduler->renderFromCurrentFrame( enableRenderStats, lastViews,  lastDirection);
+            _imp->scheduler->renderFromCurrentFrame(enableRenderStats, lastViews, lastDirection);
 
             return;
         }
+        // Playing with auto-restart off is a stop under way, or a play-once run restarted just before its predecessor
+        // ended and cleared auto-restart. Either would otherwise play on beside this render, showing frames of the
+        // graph as it was before the change that requested it, and no later change would reach it.
+        if (working) {
+            _imp->scheduler->abortThreadedTask();
+        }
     }
-
 
     {
         QMutexLocker k(&_imp->schedulerCreationLock);
@@ -3109,6 +3123,10 @@ RenderEngine::abortRenderingInternal(bool keepOldestRender)
 bool
 RenderEngine::abortRenderingNoRestart(bool keepOldestRender)
 {
+    QMutexLocker restartLocker(&_imp->playbackRestartMutex);
+    // Cleared first and whatever the abort finds: an abort that finds nothing to stop, or one already under way, must
+    // still keep a later current-frame request from restarting the playback.
+    setPlaybackAutoRestartEnabled(false);
     // A current-frame request during playback restarts it (renderCurrentFrameInternal()) with a task the scheduler holds
     // until its abort is processed. Taken before this stop, it would play on after it, unaborted: an abort already
     // under way is not requested again.
@@ -3116,13 +3134,8 @@ RenderEngine::abortRenderingNoRestart(bool keepOldestRender)
     if (_imp->scheduler && dynamic_cast<ViewerInstance*>(_imp->output.lock().get())) {
         droppedRestart = _imp->scheduler->dropPendingTasks();
     }
-    if (abortRenderingInternal(keepOldestRender) || droppedRestart) {
-        setPlaybackAutoRestartEnabled(false);
 
-        return true;
-    }
-
-    return false;
+    return abortRenderingInternal(keepOldestRender) || droppedRestart;
 }
 
 bool

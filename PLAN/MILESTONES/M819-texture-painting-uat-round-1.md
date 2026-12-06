@@ -41,6 +41,8 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
 
 - 2026-12-06 — P2.T1 (574b027d3f): on a fully patched Direct pen-up with no non-paint change since freeze, the node keeps its freeze-time live address. The guard covers render knobs except bakeGeneration (no expressions), input and extra-source hashes, the project frame range and digest, and the roto curve-context hash. The store keeps the patched buffers under that URI, and `SceneViewport::setScene` skips the worker sync for an identical payload. The node's own render hash still moves, so bakes and downstream see the paint. Undo, redo and non-paint edits break the guard and resync. Risk: the skipped identical-payload sync could stall GUI scripts that wait for a fresh sceneSynced, so the verify run includes the F11 paint GUI scripts.
 
+- 2026-12-06 — Run 3 (47670072681, 574b027d3f with P2.T1 and P2.T8): the paint GUI scripts m314, m315, m427, m430, m53 (both) and m767 pass. Per stroke there is now 1 prepare and 1 sync (was 2), but still a new live version, so adoption is refused every stroke; settle 6.5 s → 34 s. mallinfo2 in-use stays flat at ~4.3 GB while arena bytes grow ~1 GB per stroke (15 GB at stroke 12), and the OOM kill came again, so the mallopt settings don't stop it. Next: find the refusal reason with refusal counters, and the arena churn sizes with a malloc_info dump; fix at the source, likely with a dedicated mmap path for large pixel buffers. Data: build/m819/run3-p2t1-p2t8.jsonl.
+
 ## Phase 819.1: Measure
 
 - [x] M819.P1.T1 — Expose paint performance counters on the viewport and the store

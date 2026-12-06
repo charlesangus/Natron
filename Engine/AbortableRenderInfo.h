@@ -159,22 +159,26 @@ public:
 
     /**
      * @brief Called by a renderer that returned a partial frame under acceptsRefinement(), so the
-     * requester knows the output is not final and must not be cached. Cannot be reversed. Without
-     * a source every output of the request counts as refining; with one, only the source's and the
-     * outputs of the nodes downstream of it.
+     * requester knows the output is not final and must not be cached. Cannot be reversed. The
+     * source's output and the outputs of the nodes downstream of it count as refining. samples and
+     * targetSamples are what the pass holds and what the final frame will, -1 where unknown; a later
+     * call for the same source replaces them.
      **/
-    void markRefining();
-    void markRefining(const Node* source);
+    void markRefining(const Node* source,
+                      int samples = -1,
+                      int targetSamples = -1);
 
     bool isRefining() const;
 
     // Whether node itself returned a partial pass in this request, marked through markRefining(node).
     bool isRefiningSource(const Node* node) const;
 
-    /**
-     * @brief Whether effect's output in this request is not final: effect or a node upstream of it
-     * was marked refining, or the request was marked without a source.
-     **/
+    // The counts node gave markRefining() in this request; false where it marked none.
+    bool refiningSamples(const Node* node,
+                         int* samples,
+                         int* targetSamples) const;
+
+    // Whether effect's output in this request is not final: effect or a node upstream of it was marked refining.
     bool isRefiningOutputOf(const EffectInstance* effect) const;
 
     /**

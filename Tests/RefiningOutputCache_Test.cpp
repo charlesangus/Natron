@@ -95,7 +95,8 @@ protected:
 
     // Renders root's RGBA through the image cache as the viewer's request info would.
     bool renderThroughCache(const NodePtr& root,
-                            const AbortableRenderInfoPtr& info)
+                            const AbortableRenderInfoPtr& info,
+                            std::map<ImageLayerDesc, ImagePtr>* returned = nullptr)
     {
         const double time = 1.;
         ParallelRenderArgsSetter frameArgs(time,
@@ -140,6 +141,9 @@ protected:
             ADD_FAILURE() << "renderRoI failed";
 
             return false;
+        }
+        if (returned) {
+            *returned = planes;
         }
 
         return !planes.empty();
@@ -221,4 +225,49 @@ TEST_F(RefiningOutputCache, RefinementInfoIsOnlyForRequestsThatAcceptIt)
     ASSERT_TRUE(renderThroughCache(source, plain));
     EXPECT_EQ(1, renders->load());
     EXPECT_EQ(0, seen->load());
+}
+
+// A refining pass leaves the cache with its rectangles still marked rendered for its own request's consumers. A request
+// that reached the image before it left must not take those pixels as the node's final output.
+TEST_F(RefiningOutputCache, ARefiningPassServesOnlyItsOwnRequest)
+{
+    NodePtr source = countingNode(kTestPluginIDCounting, 0.25);
+    ASSERT_TRUE(bool(source));
+
+    std::shared_ptr<std::atomic<bool>> refining = std::make_shared<std::atomic<bool>>(true);
+    const Node* sourceNode = source.get();
+    CountingTestRegistry::setRenderHook([refining, sourceNode](const Node* node) {
+        if ((node != sourceNode) || !refining->load()) {
+            return;
+        }
+        const AbortableRenderInfoPtr info = node->getEffectInstance()->getRefinementInfo();
+        if (info) {
+            info->markRefining(node);
+        }
+    });
+
+    AbortableRenderInfoPtr first = AbortableRenderInfo::create(true, 0);
+    first->setAcceptsRefinement();
+    std::map<ImageLayerDesc, ImagePtr> pass;
+    ASSERT_TRUE(renderThroughCache(source, first, &pass));
+    ASSERT_TRUE(first->isRefining());
+    const ImagePtr partial = pass.begin()->second;
+    ASSERT_TRUE(partial != nullptr);
+    ASSERT_TRUE(partial->getEntryHeader() != nullptr);
+    AbortableRenderInfoPtr other = AbortableRenderInfo::create(true, 0);
+    EXPECT_TRUE(partial->getEntryHeader()->servesRequest(first->getRenderSequence()));
+    EXPECT_FALSE(partial->getEntryHeader()->servesRequest(other->getRenderSequence()));
+    EXPECT_FALSE(partial->getEntryHeader()->servesRequest(0));
+
+    refining->store(false);
+    CountingTestRegistry::reset();
+    std::map<ImageLayerDesc, ImagePtr> converged;
+    ASSERT_TRUE(renderThroughCache(source, other, &converged));
+    EXPECT_EQ(1, CountingTestRegistry::renders(source));
+    const ImagePtr finished = converged.begin()->second;
+    ASSERT_TRUE(finished != nullptr);
+    EXPECT_TRUE(finished != partial);
+    ASSERT_TRUE(finished->getEntryHeader() != nullptr);
+    EXPECT_TRUE(finished->getEntryHeader()->servesRequest(0));
+    EXPECT_TRUE(finished->getEntryHeader()->servesRequest(first->getRenderSequence()));
 }

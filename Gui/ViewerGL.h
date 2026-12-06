@@ -707,6 +707,9 @@ private:
      **/
     void drawPersistentMessage();
 
+    // The height in widget pixels of the banner drawPersistentMessage() draws for the messages held.
+    double persistentMessageBannerHeight() const;
+
     bool isNearByUserRoITopEdge(const RectD & roi,
                                 const QPointF & zoomPos,
                                 double zoomScreenPixelWidth,

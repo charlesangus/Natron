@@ -631,8 +631,7 @@ ViewerGL::paintGL()
             const QFont& f = *_imp->_textFont;
             QFontMetrics fm(f);
             const double ratio = _imp->_screenPixelRatio;
-            // Same height formula as drawPersistentMessage, so the counter starts exactly below the banner.
-            const int bannerHeight = _imp->displayPersistentMessage ? (int)std::ceil(_imp->persistentMessages.size() * (fm.height() / ratio + 10)) : 0;
+            const int bannerHeight = _imp->displayPersistentMessage ? (int)std::ceil(persistentMessageBannerHeight()) : 0;
             if (bannerHeight > 0) {
                 bannerRect = QRect(0, 0, width(), bannerHeight);
             }
@@ -663,8 +662,12 @@ ViewerGL::paintGL()
                 }
                 renderText(pos.x(), pos.y(), counter, _imp->textRenderingColor, f);
             }
-            setProperty("natronRefinementOverlayRect", counterRect);
-            setProperty("natronPersistentMessageRect", bannerRect);
+            if (property("natronRefinementOverlayRect").toRect() != counterRect) {
+                setProperty("natronRefinementOverlayRect", counterRect);
+            }
+            if (property("natronPersistentMessageRect").toRect() != bannerRect) {
+                setProperty("natronPersistentMessageRect", bannerRect);
+            }
         }
 
         if (_imp->ms == eMouseStateSelecting) {
@@ -1382,6 +1385,14 @@ wordWrap(const QFontMetrics& fm,
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT
 
+double
+ViewerGL::persistentMessageBannerHeight() const
+{
+    const int lineSpacing = 10;
+    const QFontMetrics fm(*_imp->_textFont);
+
+    return _imp->persistentMessages.size() * (fm.height() / _imp->_screenPixelRatio + lineSpacing);
+}
 
 void
 ViewerGL::drawPersistentMessage()
@@ -1399,7 +1410,7 @@ ViewerGL::drawPersistentMessage()
         double fmHeight = fm.height() / _imp->_screenPixelRatio;
         QMutexLocker l(&_imp->zoomCtxMutex);
         topLeft = _imp->zoomCtx.toZoomCoordinates(0, 0);
-        bottomRight = _imp->zoomCtx.toZoomCoordinates( _imp->zoomCtx.screenWidth(), _imp->persistentMessages.size() * (fmHeight + offset) );
+        bottomRight = _imp->zoomCtx.toZoomCoordinates(_imp->zoomCtx.screenWidth(), persistentMessageBannerHeight());
         offsetZoomCoord = _imp->zoomCtx.toZoomCoordinates(PERSISTENT_MESSAGE_LEFT_OFFSET_PIXELS, offset);
         fmHeightZoomCoord = topLeft.y() - _imp->zoomCtx.toZoomCoordinates( 0, fmHeight ).y();
     }

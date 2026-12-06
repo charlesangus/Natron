@@ -446,8 +446,24 @@ ViewerInstance::isAnyViewerConnected()
 
 NATRON_NAMESPACE_ANONYMOUS_ENTER
 
-// At 20 ms apart, a scheduler still winding down after a second is taken to have started playing again.
-const int kRefineAfterPlaybackAttempts = 50;
+const int kRefineAfterPlaybackIntervalMs = 20;
+// A scheduler still winding down after this many retries, a second in all, is taken to have started playing again.
+const int kRefineAfterPlaybackAttempts = 1000 / kRefineAfterPlaybackIntervalMs;
+
+// Whether an upstream USDRender of either active input of viewer may give a further pass.
+bool
+activeInputsWantRefinement(ViewerInstance* viewer)
+{
+    int active[2] = { -1, -1 };
+    viewer->getActiveInputs(active[0], active[1]);
+    for (int i = 0; i < 2; ++i) {
+        if ((active[i] >= 0) && ViewerInstance::wantsRefinementFollowUp(viewer->getInput(active[i]), AbortableRenderInfoPtr())) {
+            return true;
+        }
+    }
+
+    return false;
+}
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT
 
@@ -4416,7 +4432,9 @@ ViewerInstance::wantsRefinementFollowUp(const EffectInstancePtr& input,
     }
 
     return bool(findUpstream(input, [](const EffectInstancePtr& effect) {
-        return dynamic_cast<const USDRender*>(effect.get()) && !holdsRefinement(effect.get());
+        const USDRender* render = dynamic_cast<const USDRender*>(effect.get());
+
+        return render && render->mayRefine();
     }));
 }
 
@@ -4428,15 +4446,16 @@ ViewerInstance::noteRefinementProgress(const EffectInstancePtr& source,
     params->refineTargetSamples = -1;
     params->refinePaused = false;
     const USDRender* render = dynamic_cast<const USDRender*>(source.get());
-    if (!render || !params->refining) {
+    if (!render || !params->refining || !params->abortInfo) {
         return;
     }
-    const USDRender::RefinementProgress progress = render->refinementProgress();
-    if (!progress.partial || (progress.samples < 0) || (progress.targetSamples <= 1)) {
+    int samples = -1;
+    int targetSamples = -1;
+    if (!params->abortInfo->refiningSamples(render->getNode().get(), &samples, &targetSamples) || (samples < 0) || (targetSamples <= 1)) {
         return;
     }
-    params->refineSamples = progress.samples;
-    params->refineTargetSamples = progress.targetSamples;
+    params->refineSamples = samples;
+    params->refineTargetSamples = targetSamples;
     params->refinePaused = render->refinementPaused();
 }
 
@@ -7084,13 +7103,7 @@ ViewerInstance::ViewerInstancePrivate::requestRefinement(const UpdateViewerParam
             return;
         }
         // Pause can turn on after the pass was shown and before this runs.
-        int active[2] = { -1, -1 };
-        viewer->getActiveInputs(active[0], active[1]);
-        bool followed = false;
-        for (int i = 0; i < 2; ++i) {
-            followed = followed || ((active[i] >= 0) && ViewerInstance::wantsRefinementFollowUp(viewer->getInput(active[i]), AbortableRenderInfoPtr()));
-        }
-        if (!followed) {
+        if (!activeInputsWantRefinement(viewer)) {
             return;
         }
         viewer->renderCurrentFrame(true);
@@ -7172,19 +7185,13 @@ ViewerInstance::ViewerInstancePrivate::refineAfterPlayback(int attempts)
     // start playing again.
     if (viewer->isDoingSequentialRender()) {
         if (attempts > 0) {
-            QTimer::singleShot(20, this, [this, attempts]() { refineAfterPlayback(attempts - 1); });
+            QTimer::singleShot(kRefineAfterPlaybackIntervalMs, this, [this, attempts]() { refineAfterPlayback(attempts - 1); });
         }
 
         return;
     }
     playbackShowedPartial = false;
-    int active[2] = { -1, -1 };
-    viewer->getActiveInputs(active[0], active[1]);
-    bool wanted = false;
-    for (int i = 0; i < 2; ++i) {
-        wanted = wanted || ((active[i] >= 0) && ViewerInstance::wantsRefinementFollowUp(viewer->getInput(active[i]), AbortableRenderInfoPtr()));
-    }
-    if (wanted) {
+    if (activeInputsWantRefinement(viewer)) {
         viewer->renderCurrentFrame(true);
     }
 }

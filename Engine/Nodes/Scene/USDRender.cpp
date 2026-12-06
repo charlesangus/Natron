@@ -407,15 +407,28 @@ USDRender::knobChanged(KnobI* k,
     return settingsPrim && (k == settingsPrim.get());
 }
 
-void
-USDRender::updateRefinementKnobs()
+bool
+USDRender::currentRendererIsStorm() const
 {
     std::string rendererId = rendererOverride();
     if (rendererId == kRenderDelegateSceneDefaultId) {
         const SettingsSummary summary = getSettingsSummary(getCurrentTime(), ViewIdx(0));
         rendererId = summary.read ? summary.renderer : std::string();
     }
-    const bool enabled = rendererId.empty() || !RenderDelegates::isStorm(rendererId);
+
+    return !rendererId.empty() && RenderDelegates::isStorm(rendererId);
+}
+
+bool
+USDRender::mayRefine() const
+{
+    return progressive() && !refinementPaused() && !currentRendererIsStorm();
+}
+
+void
+USDRender::updateRefinementKnobs()
+{
+    const bool enabled = !currentRendererIsStorm();
     const KnobIPtr knobs[] = { _progressive.lock(), _pauseRefinement.lock(), _playbackSamples.lock() };
     for (const KnobIPtr& knob : knobs) {
         if (knob && (knob->isEnabled(0) != enabled)) {
@@ -2859,11 +2872,9 @@ USDRender::render(const RenderActionArgs& args)
 
         return fail(error);
     }
-    if (request.refineKey != 0) {
-        noteRefinement(result);
-        if (result.partial && request.refine) {
-            refinement->markRefining(getNode().get());
-        }
+    noteRefinement((request.refineKey != 0) ? result : HydraRender::Result());
+    if ((request.refineKey != 0) && result.partial && request.refine) {
+        refinement->markRefining(getNode().get(), result.samples, result.targetSamples);
     }
 
     const std::size_t width = (std::size_t)pixels.width();
@@ -3363,8 +3374,9 @@ USDRender::renderGpu(const GpuRenderArgs& args)
         if (!HydraRender::recordDeviceWindow(setup.request, window, args.context, args.output, args.outputRect, &info, &error)) {
             return eStatusFailed;
         }
+        noteRefinement(info);
         if (info.partial && args.refinement) {
-            args.refinement->markRefining(getNode().get());
+            args.refinement->markRefining(getNode().get(), info.samples, info.targetSamples);
         }
         showRenderMessages(setup.warning, info.warning, info.errors, info.device);
 

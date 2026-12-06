@@ -2174,6 +2174,35 @@ TEST_F(USDRenderRendererTest, TheRefinementKnobsLeaveTheHashAloneAndFollowTheRes
     EXPECT_TRUE(playback->isEnabled(0));
 }
 
+// After playback, or once a shown pass's request is gone, the viewer asks again only where a USDRender may give a
+// further pass.
+TEST_F(USDRenderRendererTest, WithoutARequestOnlyARendererThatRefinesIsAskedForAPass)
+{
+    NodePtr node = createRender();
+    ASSERT_TRUE(bool(node));
+    KnobChoice* renderer = rendererKnob(node);
+    KnobBool* progressive = dynamic_cast<KnobBool*>(node->getKnobByName(kUSDRenderParamProgressive).get());
+    KnobBool* pause = dynamic_cast<KnobBool*>(node->getKnobByName(kUSDRenderParamPauseRefinement).get());
+    ASSERT_TRUE(renderer);
+    ASSERT_TRUE(progressive);
+    ASSERT_TRUE(pause);
+    const EffectInstancePtr effect = node->getEffectInstance();
+
+    ASSERT_TRUE(selectRenderer(renderer, kRenderDelegateUtilityId));
+    EXPECT_TRUE(ViewerInstance::wantsRefinementFollowUp(effect, AbortableRenderInfoPtr()));
+
+    pause->setValue(true);
+    EXPECT_FALSE(ViewerInstance::wantsRefinementFollowUp(effect, AbortableRenderInfoPtr()));
+    pause->setValue(false);
+
+    progressive->setValue(false);
+    EXPECT_FALSE(ViewerInstance::wantsRefinementFollowUp(effect, AbortableRenderInfoPtr()));
+    progressive->setValue(true);
+
+    ASSERT_TRUE(selectRenderer(renderer, kRenderDelegateStormId));
+    EXPECT_FALSE(ViewerInstance::wantsRefinementFollowUp(effect, AbortableRenderInfoPtr()));
+}
+
 TEST_F(USDRenderRendererTest, APauseEditHeldBackByARenderReachesTheRenderThreads)
 {
     struct QueueWritesScope {
@@ -4215,6 +4244,7 @@ TEST_F(USDRenderViewerRefineTest, ViewerParamsCarryTheCountsOfAPartialPassAndCle
     const USDRender::RefinementProgress progress = render->refinementProgress();
 
     UpdateViewerParams params;
+    params.abortInfo = info;
     params.refining = info->isRefining();
     ViewerInstance::noteRefinementProgress(node->getEffectInstance(), &params);
     EXPECT_EQ(progress.samples, params.refineSamples);
@@ -4222,6 +4252,19 @@ TEST_F(USDRenderViewerRefineTest, ViewerParamsCarryTheCountsOfAPartialPassAndCle
     EXPECT_GT(params.refineSamples, 0);
     EXPECT_LT(params.refineSamples, params.refineTargetSamples);
     EXPECT_FALSE(params.refinePaused);
+
+    // The counts are the request's own: a pass rendered for another request leaves them as they were.
+    AbortableRenderInfoPtr later = renderForViewer(node);
+    ASSERT_TRUE(bool(later));
+    ASSERT_GT(render->refinementProgress().samples, progress.samples);
+    ViewerInstance::noteRefinementProgress(node->getEffectInstance(), &params);
+    EXPECT_EQ(progress.samples, params.refineSamples);
+    UpdateViewerParams unmarked;
+    unmarked.abortInfo = AbortableRenderInfo::create(true, 0);
+    unmarked.refining = true;
+    ViewerInstance::noteRefinementProgress(node->getEffectInstance(), &unmarked);
+    EXPECT_EQ(-1, unmarked.refineSamples);
+    EXPECT_EQ(-1, unmarked.refineTargetSamples);
 
     pause->setValue(true);
     ViewerInstance::noteRefinementProgress(node->getEffectInstance(), &params);
@@ -4239,6 +4282,7 @@ TEST_F(USDRenderViewerRefineTest, ViewerParamsCarryTheCountsOfAPartialPassAndCle
         ASSERT_TRUE(bool(info));
     }
     ASSERT_FALSE(info->isRefining());
+    params.abortInfo = info;
     params.refining = info->isRefining();
     ViewerInstance::noteRefinementProgress(node->getEffectInstance(), &params);
     EXPECT_EQ(-1, params.refineSamples);
@@ -4513,7 +4557,7 @@ TEST_F(USDRenderViewerRefineTest, ZoomingBetweenPassesKeepsAccumulatingAndAHashC
     EXPECT_LT(render->refinementProgress().samples, zoomed);
 }
 
-// Playback of a directly viewed node shows one uncached pass per frame with First Pass; the frame it
+// Playback shows one uncached pass per frame with First Pass; the frame it
 // stops on then refines as the viewer asks for it again. Playback renders are driven here through the
 // request flags the viewer's playback sets, as a headless test has no viewer playing.
 TEST_F(USDRenderViewerRefineTest, FirstPassPlaybackShowsOneUncachedPassPerFrameAndTheStoppedFrameRefines)

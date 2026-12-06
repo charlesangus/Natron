@@ -251,6 +251,12 @@ public:
     // Whether Pause Refinement is on as last set, also on a render thread while the node renders.
     bool refinementPaused() const;
 
+    /**
+     * @brief Whether a viewer asking again may get a further pass of the current frame: Progressive is on, Pause
+     * Refinement is off, and the renderer that resolves for the current frame is not Storm. Main thread only.
+     **/
+    bool mayRefine() const;
+
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
@@ -517,7 +523,6 @@ private:
     // Shows warning, or clears the node's message when it is empty.
     void showWarning(const std::string& warning);
 
-    // Whether the Progressive knob is on.
     bool progressive() const;
 
     /**
@@ -530,7 +535,9 @@ private:
     // is Storm. Main thread only.
     void updateRefinementKnobs();
 
-    // Keeps result's sample counts for refinementProgress().
+    // Whether the renderer that resolves for the current frame is Storm; false while it is not yet known.
+    bool currentRendererIsStorm() const;
+
     void noteRefinement(const HydraRender::Result& result);
 
     // How many times in a row the engine refining the frame of refineKey was lost, this one counted

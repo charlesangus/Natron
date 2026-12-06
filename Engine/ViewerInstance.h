@@ -440,13 +440,15 @@ public:
     /**
      * @brief Whether the viewer asks for the pass after the one it shows from input: true when a node upstream of
      * input, input included, returned a partial pass in the request of info and does not hold it under Pause
-     * Refinement. With info null, true when an upstream USDRender does not hold its pass.
+     * Refinement. With info null, true when an upstream USDRender may give a further pass (USDRender::mayRefine()).
+     * Main thread only when info is null.
      **/
     static bool wantsRefinementFollowUp(const EffectInstancePtr& input, const AbortableRenderInfoPtr& info);
 
     /**
      * @brief Sets the sample counts and paused state of params from source, the node getRefinementSource()
-     * gave, when params is a refining pass of a USDRender; clears them otherwise.
+     * gave, when params is a refining pass of a USDRender: the counts source gave params->abortInfo, not those
+     * of another request rendering it. Clears them otherwise.
      **/
     static void noteRefinementProgress(const EffectInstancePtr& source, UpdateViewerParams* params);
 

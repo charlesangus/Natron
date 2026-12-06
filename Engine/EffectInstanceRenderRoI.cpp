@@ -479,6 +479,20 @@ public:
         return _pendingRegionsRetracted;
     }
 
+    // Read once the rectangles are reserved: the refining pass of another request marks its images before it publishes
+    // their rectangles, so a reservation that found them rendered sees the mark too.
+    bool holdsAnotherRequestsPass(std::uint64_t sequence) const
+    {
+        for (std::map<ImageLayerDesc, EffectInstance::LayerToRender>::const_iterator it = _image.begin(); it != _image.end(); ++it) {
+            const ImagePtr cacheImage = _renderFullScale ? it->second.fullscaleImage : it->second.downscaleImage;
+            if (cacheImage && cacheImage->getEntryHeader() && !cacheImage->getEntryHeader()->servesRequest(sequence)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     void waitForPendingRegions()
     {
         if (!_isBeingRenderedElseWhere || !_isValid) {
@@ -1358,6 +1372,12 @@ EffectInstance::renderRoI(const RenderRoIArgs& args,
 #if NATRON_ENABLE_TRIMAP
         // scoped_ptr
         guard.reset(new ImageBitMapMarker_RAII(layersToRender->layers, renderFullScaleThenDownscale, roi, this));
+        if (guard->holdsAnotherRequestsPass(renderSequence)) {
+            guard->retract();
+            guard.reset();
+
+            return renderRoI(args, outputLayers);
+        }
         rectsLeftToRender = guard->getRectsToRender();
 #else // !NATRON_ENABLE_TRIMAP
         isLayerCached->getRestToRender(roi, rectsLeftToRender);
@@ -1683,6 +1703,12 @@ EffectInstance::renderRoI(const RenderRoIArgs& args,
         if (!guard) {
             // scoped_ptr
             guard.reset(new ImageBitMapMarker_RAII(layersToRender->layers, renderFullScaleThenDownscale, roi, this));
+            if (guard->holdsAnotherRequestsPass(renderSequence)) {
+                guard->retract();
+                guard.reset();
+
+                return renderRoI(args, outputLayers);
+            }
         }
 #endif // NATRON_ENABLE_TRIMAP
     } // hasSomethingToRender
@@ -1851,8 +1877,13 @@ EffectInstance::renderRoI(const RenderRoIArgs& args,
             rendered.insert(layersToRender->onTheFlyPlanes->images.begin(), layersToRender->onTheFlyPlanes->images.end());
         }
         for (std::set<ImagePtr>::const_iterator it = rendered.begin(); it != rendered.end(); ++it) {
-            if (*it) {
-                appPTR->removeFromNodeCache(*it);
+            if (!*it) {
+                continue;
+            }
+            appPTR->removeFromNodeCache(*it);
+            // Marked only once out of the cache, so the render again of a request that finds the mark misses it.
+            if (!staleOutput && (*it)->getEntryHeader()) {
+                (*it)->getEntryHeader()->refiningPassOf.store(renderSequence);
             }
         }
     }

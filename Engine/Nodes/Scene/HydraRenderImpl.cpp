@@ -4636,6 +4636,8 @@ namespace {
         // Whether the frame is a pass of a render still refining, and the request (Request::sequence) it was taken for.
         bool partial = false;
         std::uint64_t sequence = 0;
+        int samples = -1;
+        int targetSamples = -1;
         // Each plane is taken off the engine when a window first asks for it.
         UtilityDeviceResource film;
         UtilityDevicePicks depth;
@@ -4731,6 +4733,8 @@ recordDeviceWindow(const Request& request,
             // The engine's next frame goes into these films when nothing else holds them.
             frame->valid = false;
             frame->partial = false;
+            frame->samples = -1;
+            frame->targetSamples = -1;
             frame->film = UtilityDeviceResource();
             frame->depth = UtilityDevicePicks();
             frame->primId = UtilityDevicePicks();
@@ -4837,6 +4841,8 @@ recordDeviceWindow(const Request& request,
                     renderedInfo.warning = entry->warning;
                     renderedInfo.errors = entry->errors;
                     renderedInfo.device = entry->device;
+                    renderedInfo.samples = entry->samples;
+                    renderedInfo.targetSamples = entry->targetSamples;
                     ok = true;
                 } catch (const std::exception& e) {
                     *error = std::string("Hydra failed: ") + e.what();
@@ -4869,6 +4875,8 @@ recordDeviceWindow(const Request& request,
             frame->key = key;
             frame->partial = renderedPartial;
             frame->sequence = request.sequence;
+            frame->samples = renderedInfo.samples;
+            frame->targetSamples = renderedInfo.targetSamples;
             frame->warning = renderedInfo.warning;
             frame->errors = renderedInfo.errors;
             frame->device = renderedInfo.device;
@@ -4882,6 +4890,8 @@ recordDeviceWindow(const Request& request,
         info->errors = frame->errors;
         info->device = frame->device;
         info->partial = frame->partial;
+        info->samples = frame->samples;
+        info->targetSamples = frame->targetSamples;
         if (window.plane == ePlanePrimId) {
             info->primPaths = frame->primPaths;
         }

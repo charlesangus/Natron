@@ -81,27 +81,27 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
 
 ## Phase 820.1: Rename
 
-- [ ] M820.P1.T1 — Rename the solver pair to ParticleLoopBegin/ParticleLoopEnd
+- [x] M820.P1.T1 — Rename the solver pair to ParticleLoopBegin/ParticleLoopEnd
   - files: `Engine/Nodes/Particles/ParticleSolver{Begin,End}.{h,cpp,reg.inc}` → `ParticleLoop{Begin,End}.*`; `Engine/Nodes/Particles/docs/ParticleSolver{Begin,End}.md` → `ParticleLoop{Begin,End}.md`; `Engine/Nodes/Loop/LoopPair.cpp` (kind `ParticleSolver` → `ParticleLoop`); `Engine/Nodes/Loop/GeoSolverBegin.{h,cpp}` (comments); every `ParticleSolverEnd::`/`PLUGINID_NATRON_PARTICLESOLVER*` user in `Engine/Nodes/Particles/*`; `Tests/Native/ParticleSolver{,2D,Gpu}_Test.cpp` → `ParticleLoop{,2D,Gpu}_Test.cpp`; `Tests/Native/LoopPair_Test.cpp`; `Tests/gui/m405_*.py`, `m406_pop_forces.py`, `m407_pop_collide.py`, `m412_image_particles.py`; `tools/bench/particle_gpu_bench.py`, `tools/bench/README.md`
   - approach: Use `git mv` for the files. Rename the class, the `PLUGINID_NATRON_PARTICLELOOPBEGIN`/`END` constants (IDs `ParticleLoopBegin`/`ParticleLoopEnd`), the `kParticleLoopEndParam*` macros, labels, descriptions and test fixture/class names. The Native test sources are globbed (`Tests/CMakeLists.txt:360`), so no list edit is needed. Scripts change only IDs, labels and the `createLoopPair("ParticleLoop")` kind string.
   - verify: `ParticleLoop_Test`, `ParticleLoop2D_Test`, `ParticleLoopGpu_Test`, `LoopPair_Test` pass. `rg -n "ParticleSolver|PARTICLESOLVER"` over the tree returns nothing.
   - size: M
-- [ ] M820.P1.T2 — Rename the emitters to ParticleEmit and ParticleEmitImage
+- [x] M820.P1.T2 — Rename the emitters to ParticleEmit and ParticleEmitImage
   - files: `Engine/Nodes/Particles/PopSource{,Image}.{h,cpp,reg.inc}` → `ParticleEmit{,Image}.*`; `docs/PopSource{,Image}.md` → `ParticleEmit{,Image}.md`; references in `Engine/Nodes/Particles/*`, `Engine/Geo/GeoParticleBirth.h` (comments); `Tests/Native/PopSource{,Image}_Test.cpp` → `ParticleEmit{,Image}_Test.cpp`; `Tests/Native/GeoParticleBirth_Test.cpp`, `ParticleLoopGpu_Test.cpp`; GUI scripts and bench tools as in T1
   - approach: Rename the class, `PLUGINID`, `kPopSourceParam*` → `kParticleEmitParam*`, `kPopSourceDetailNextId`, `PopSourceParams/Step/Result/EmissionEnum` → `ParticleEmit*`, and the free functions `popSourceBirth`/`popSourceInterpolate` → `particleEmitBirth`/`particleEmitInterpolate`. The ParticleEmitImage equivalents follow the same pattern. Knob script names are unchanged.
   - verify: `ParticleEmit_Test`, `ParticleEmitImage_Test`, `GeoParticleBirth_Test`, `ParticleLoopGpu_Test` pass. `rg -n "PopSource|popSource|POPSOURCE"` returns nothing.
   - size: M
-- [ ] M820.P1.T3 — Rename the force nodes and their kernels
+- [x] M820.P1.T3 — Rename the force nodes and their kernels
   - files: `Engine/Nodes/Particles/Pop{Force,Wind,Drag,SpeedLimit,CurlNoise,Attract,AxisForce}.{h,cpp,reg.inc}` → `Particle*`; matching `docs/*.md`; `Engine/Gpu/Kernels/popforces.{slang,cmake}` → `particleforces.*`, `popnoise.*` → `particlecurlnoise.*`, `popattract.*` → `particleattract.*`; `Tests/Native/PopForces_Test.cpp` → `ParticleForces_Test.cpp`; `ParticleLoopGpu_Test.cpp`; `Tests/gui/m406_pop_forces.py` → `m406_particle_forces.py`; `tools/bench/*`
   - approach: Rename classes, IDs, param macros, `*Params` structs, kernel files and `slang_add_kernel` target/ENTRY names (`popforces_force` → `particleforces_force`, and so on) together with their C++ lookups. Kernel fragments are globbed (`Engine/Gpu/CMakeLists.txt:25`).
   - verify: `ParticleForces_Test`, `ParticleLoopGpu_Test` pass. GUI `Tests/gui/m406_particle_forces.py` passes. `rg -n "\bPop(Force|Wind|Drag|SpeedLimit|CurlNoise|Attract|AxisForce)\b|popforces|popnoise|popattract"` returns nothing.
   - size: M
-- [ ] M820.P1.T4 — Rename Interact, Collide, Kill, Wrangle and the shared helpers
+- [x] M820.P1.T4 — Rename Interact, Collide, Kill, Wrangle and the shared helpers
   - files: `Engine/Nodes/Particles/Pop{Interact,Collide,Kill,Wrangle}.{h,cpp,reg.inc}` → `Particle*`; `PopForceCommon.{h,cpp}` → `ParticleForceCommon.*`; `PopGpuForm.{h,cpp}` → `ParticleGpuForm.*` (incl. `PopGpuEmitter`, `PopGpuEmitArgs`); `Engine/Gpu/Kernels/pop{interact,collide,select}.*` → `particle{interact,collide,select}.*`; `Engine/Geo/GeoSdfCollide.{h,cpp}` (comments); matching docs; `Tests/Native/Pop{Interact,Collide,Kill,Wrangle}_Test.cpp` → `Particle*_Test.cpp`; `Tests/gui/m407_pop_collide.py` → `m407_particle_collide.py`; remaining tools
   - approach: Same pattern as T3. Finish with a tree-wide sweep of `\bPop[A-Z]\w*`, `\bpop[a-z]+_`, `kPop`, `POP` identifiers and "Pop" in particle docs and tooltips. Leave Qt "Popup" hits alone.
   - verify: `ParticleInteract_Test`, `ParticleCollide_Test`, `ParticleKill_Test`, `ParticleWrangle_Test`, `ParticleLoopGpu_Test` pass. GUI `m405_particles.py`, `m405_user_path.py`, `m407_particle_collide.py`, `m412_image_particles.py` pass. The sweep `rg` (excluding `Popup`) returns nothing.
   - size: M
-- [ ] M820.P1.T5 — Order 3D/Particles and add the Forces submenu
+- [x] M820.P1.T5 — Order 3D/Particles and add the Forces submenu
   - files: the seven force nodes' `NodeSpec.grouping` (`PLUGIN_GROUP_3D "/Particles/Forces"`); `Gui/GuiApplicationManager.cpp` (`sortPluginOwnedSubmenus` ~1839, `addNodesMenuLoopPairActions` ~2173); `Tests/gui/m820_particle_menu.py` (new)
   - approach: Add a `particleMenuOrdered[]` rank table keyed by plugin ID, with loop-pair name and grouping, mirroring `usdSubmenusOrdered` (~1808). Apply it in `sortPluginOwnedSubmenus` when the grouping is `3D/Particles`. The order is ParticleLoop pair action, ParticleEmit, ParticleEmitImage, Forces, ParticleInteract, ParticleCollide, ParticleKill, ParticleWrangle, ParticleRender, then anything unlisted alphabetically. The loop-pair action becomes plugin-owned and ranked, not appended. Forces stays alphabetical.
   - verify: GUI `Tests/gui/m820_particle_menu.py` walks the Nodes menu as `m158_nodes_menu.py` does and asserts the exact order and the Forces submenu contents. `m158_nodes_menu.py` passes.

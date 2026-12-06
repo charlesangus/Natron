@@ -29,3 +29,8 @@
 ### 2026-12-06T00:30:00Z — change-request
 - refs: none
 - Follow-up (from M409 - Particle GPU Path): pipeline warm-up in the GPU framework. lavapipe (CI) and possibly real drivers compile a compute pipeline at its first submit, inside `GpuRecordContext::submitAndWait`'s 30 s device timeout. A large kernel (PopCollide's before it was slimmed) timed out on first use and silently fell back to the CPU. Proposal: create/compile pipelines ahead of the first timed submit (or exclude pipeline creation from the timeout, or give the first submit of a pipeline a longer limit), so a big kernel never fails or falls back on its first frame. Engine-wide `Engine/Gpu` change; affects every kernel.
+
+### 2026-12-06T02:19:38Z — change-request
+- from: natron-executor-networked-1
+- refs: M478
+- body: New milestone "Lens Focus Groups And Breathing" (E24, after M478 - Cinema And Vintage Lens Prescriptions). Traced lenses currently focus by shifting the image plane only, so focus breathing and close-focus behaviour of real lenses (moving inner/floating groups, front-anamorphic focusing cylinders that keep X and Y focus together) are not modelled; M478's anamorphic reconstructions show an X/Y focus split at close focus as a result. Goal: support multi-position focus in prescriptions (the patent tables' variable gaps per focus distance, as in the Leitz Prime and Master Prime examples, and Zemax multi-configuration focus) in Engine/Optics, the bundled lens format/converter, the lens tables and ZDefocus's focus control, so breathing and close-focus aberrations follow the real design. User asked for this follow-up on 2026-12-05.

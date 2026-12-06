@@ -154,6 +154,11 @@ Behind `NATRON_UTILITY_ANALYTIC_RASTER=<L>`. Bounded, binned analytic coverage: 
   - approach: the user asked for these on 2026-12-05. Every variant keeps exact analytic visibility and shades less often. B: one shade per (pixel, slot) at the middle of its covered interval, weighted by bit count. C: shade at the interval's first and last covered bin and blend linearly across the covered bins, keeping part of the texture and highlight smear. D: decoupled shading, with visibility at K bins but shading at S < K (8, 16) time buckets per slot, each bucket's result reused by the bins it covers. E: coarser masks (K = 16) with the same per-bin shading. Pick each variant per frame through the env switch; output passes through the same film path.
   - verify: each variant runs on the 4 bench scenes, and the bench reports error against the 1024-pass reference, shading invocations per pixel, and total frame GPU ms for each, next to per-pass 32/64 and full analytic.
   - size: L
+- [ ] M715.P6.T6 — Analytic raster modes as experimental render settings, for interactive trial
+  - files: the Natron Utility render settings (`UtilityRenderDelegate.{h,cpp}` setting descriptors, and the USDRenderSettings knobs that mirror them), `WavefrontGpu.{h,cpp}` (setters already exist: `useAnalyticRaster`, `setAnalyticTileSide`, `setAnalyticJitters`), `Tests/Scene` (settings round trip), a UAT steps `.md`
+  - approach: add Raster Motion Blur settings: Mode (Per Pass, Analytic, Analytic Middle, Analytic Ends, Analytic Buckets, Analytic Coarse), Slots (L), Shading Buckets (S), Jitters (J, 0 = one per sample), Tile Size (0 = auto). Each is a render setting, so a change re-renders without rebuilding tables (P3.T3). Labels are readable script names, and the settings are greyed when the mode doesn't use them. Overflow fallback is shown in the render's stats or a viewer warning, so the user can see when lists overflow.
+  - verify: a test sets each mode through the settings and checks the executor used it (analytic stats); the knobs round-trip through project save/load; UAT AppImage with steps.
+  - size: M
 - [ ] M715.P6.T4 — RTX 3060 VM run and user decision
   - files: this file's Decisions
   - approach: cloud-gpu, 1080p, before and after in one sitting, 2 reps, N = 32/64; present the full analytic mode and the cheaper variants (B-E) against per-pass to the user: ship one, combine, or drop.
@@ -167,6 +172,7 @@ Behind `NATRON_UTILITY_ANALYTIC_RASTER=<L>`. Bounded, binned analytic coverage: 
 - Answered 2026-12-05 by the user's decision to drop the stochastic path (see Decisions): the MSAA-free variant, the frame-level fallback and the knob question no longer apply.
 
 ## Decisions
+- 2026-12-06 (user): wants to try the analytic options interactively before deciding. New task P6.T6 exposes them as experimental Natron Utility render settings, with a UAT AppImage and steps.
 - 2026-12-06 (P6.T4 run 2, RTX 4060 Ti, 1080p, 2 reps, 256 px tiles, `.local/vast/runs/cloud-gpu-20261206T141215Z`). Full analytic (J = passes) matches per-pass accuracy but saves no GPU time: shading dominates (per-pass-32 GPU 480-600 ms against analytic 506-608 ms; build 26-67 ms plus resolve 22-58 ms replace a raster of ~26 ms). The cheaper variants are the win, because visibility at K bins is decoupled from shading:
   - Spinning card: buckets8 at K=64 has GPU 336 ms and rmse 0.00257, against per-pass-32 at 481 ms and 0.00360. It is both faster and more accurate; per-pass-64 is 971 ms and 0.00184.
   - Fast quads (flat-shaded): middle at K=64 has GPU 251 ms with per-pass-64 accuracy (0.00292), against per-pass-32 at 590 ms and 0.00625.

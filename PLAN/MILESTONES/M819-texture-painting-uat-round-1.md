@@ -43,6 +43,8 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
 
 - 2026-12-06 — Run 3 (47670072681, 574b027d3f with P2.T1 and P2.T8): the paint GUI scripts m314, m315, m427, m430, m53 (both) and m767 pass. Per stroke there is now 1 prepare and 1 sync (was 2), but still a new live version, so adoption is refused every stroke; settle 6.5 s → 34 s. mallinfo2 in-use stays flat at ~4.3 GB while arena bytes grow ~1 GB per stroke (15 GB at stroke 12), and the OOM kill came again, so the mallopt settings don't stop it. Next: find the refusal reason with refusal counters, and the arena churn sizes with a malloc_info dump; fix at the source, likely with a dedicated mmap path for large pixel buffers. Data: build/m819/run3-p2t1-p2t8.jsonl.
 
+- 2026-12-06 — a10e78ea65: adoption was refused because `RotoDrawableItem::isFrameInvariant` ignored the static-mode "ignore lifetimes" setting. It reported every one-frame stroke as frame-varying, so the paint node counted as varying. Fixed. commitStroke now counts the refusal reason per condition (natronLiveAdopt* properties). Memory: MallocDefaults now also runs at program load, before any thread, and checks mallopt's results. Buffers of 1 MB and up in the live store and the OIIO read/write blocks go through a direct-mmap `LargeBuffer` allocator. The bench dumps malloc_info XML after strokes 0, 5 and the last. Which buffers churn is still unproven until that run.
+
 ## Phase 819.1: Measure
 
 - [x] M819.P1.T1 — Expose paint performance counters on the viewport and the store

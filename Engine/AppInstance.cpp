@@ -1772,7 +1772,7 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
                 setGroupLabelIDAndVersion(node, modulePath, moduleName);
             }
             onGroupCreationFinished(node, serialization, autoConnect);
-        } else if ( createInitialNodes && !serialization  && createGui && !_imp->_creatingGroup && (isGrp->getPluginID() == PLUGINID_NATRON_GROUP) ) {
+        } else if (createInitialNodes && !serialization && createGui && !_imp->_creatingGroup && (isGrp->getPluginID() == PLUGINID_NATRON_GROUP)) {
             //if the node is a group and we're not loading the project, create one input and one output
             NodePtr input, output;
 

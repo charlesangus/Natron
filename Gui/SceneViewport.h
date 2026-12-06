@@ -1594,8 +1594,6 @@ public:
 
     void setLookThroughCamera(const QString& path);
 
-    void frameScene();
-
     void frameSelection();
 
     enum PickwalkEnum {
@@ -2011,6 +2009,10 @@ public:
 public Q_SLOTS:
     // Replaces the selection. A slot, so that scripts reach it through the meta object.
     void selectPaths(const QStringList& paths);
+
+    // A slot, so that scripts reach it through the meta object; natronSceneFramedBounds then
+    // holds the bounds it framed.
+    void frameScene();
 
     // Prim paths. A slot, so that scripts reach it through the meta object.
     void requestLoad(const QStringList& paths, bool withDescendants);

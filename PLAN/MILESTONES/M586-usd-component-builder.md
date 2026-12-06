@@ -130,6 +130,7 @@ Member of F43 - USD Asset Pipeline: branches off and merges into `feature/f43-us
 
 ## Decisions
 
+- 2026-12-06 — **Thumbnail transparency through the existing transparent-background render setting (user):** the dome fill rendered as an opaque backdrop on Natron Utility; the automatic thumbnail enables the RenderSettings transparent-background setting (as USDRenderSettings authors it) for Transparent and Colour backgrounds, and Natron Utility is fixed to honour it with dome lights present (misses transparent, dome still lights the object).
 - 2026-12-06 — **Geometry capture follows the load set (PM, payload rule):** the elaboration had USDComponentGeometry load every payload for the copy; that would load payloads in the viewer without user action. It now uses the evaluation's load set, warns naming unloaded prims, and keys its layer on the load set so a publish captures everything.
 - 2026-12-06 — **Go-ahead given (user):** the user asked to pick up F43 - USD Asset Pipeline; M582 - Look Layers is merged into the Feature branch and F27 - USD Layer Authoring has landed.
 - 2026-12-06 — **Elaborated at claim (opus consultant):** four nodes on a shared `SceneComponent` library, matching the reference component builder; Output writes through USDWrite's export engine, extracted into `UsdExport::writeScene` with named stack files.

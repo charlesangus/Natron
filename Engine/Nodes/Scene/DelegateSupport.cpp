@@ -164,22 +164,6 @@ namespace {
         return text;
     }
 
-    void
-    collectShaders(const UsdShadeShader& shader,
-                   std::set<SdfPath>* visited,
-                   std::vector<UsdShadeShader>* shaders)
-    {
-        if (!shader || !visited->insert(shader.GetPath()).second) {
-            return;
-        }
-        shaders->push_back(shader);
-        for (const UsdShadeInput& input : shader.GetInputs()) {
-            for (const UsdAttribute& source : input.GetValueProducingAttributes(true)) {
-                collectShaders(UsdShadeShader(source.GetPrim()), visited, shaders);
-            }
-        }
-    }
-
     bool
     isCancelled(const std::atomic<bool>* cancel)
     {
@@ -410,7 +394,6 @@ warningText(const UsdStageRefPtr& stage,
         }
     }
 
-    std::map<std::string, std::vector<std::string>> byShader;
     std::vector<std::string> noSurface;
     TfTokenVector contexts = support.materialRenderContexts;
     contexts.push_back(UsdShadeTokens->universalRenderContext);
@@ -419,32 +402,24 @@ warningText(const UsdStageRefPtr& stage,
     const TfTokenVector mtlxContexts { TfToken("mtlx") };
     for (const SdfPath& path : materials) {
         const UsdShadeMaterial material(stage->GetPrimAtPath(path));
-        const UsdShadeShader surface = material.ComputeSurfaceSource(contexts);
-        const UsdShadeShader volume = material.ComputeVolumeSource(contexts);
-        if (!surface && !volume) {
-            // The scene index translates a MaterialX network into the delegate's own context, so a
-            // material authored only for MaterialX is not missing a surface; what it cannot
-            // translate is reported from the translation.
-            if (mtlxTranslated && (material.ComputeSurfaceSource(mtlxContexts) || material.ComputeVolumeSource(mtlxContexts))) {
-                continue;
-            }
-            // One with no surface or volume output at all is not authored for another renderer.
-            if (!material.GetSurfaceOutputs().empty() || !material.GetVolumeOutputs().empty()) {
+        if (material.ComputeSurfaceSource(contexts) || material.ComputeVolumeSource(contexts)) {
+            continue;
+        }
+        // The scene index translates a MaterialX network into the delegate's own context, so a
+        // material authored only for MaterialX is not missing a surface; what it cannot
+        // translate is reported from the translation.
+        if (mtlxTranslated && (material.ComputeSurfaceSource(mtlxContexts) || material.ComputeVolumeSource(mtlxContexts))) {
+            continue;
+        }
+        // One with no surface or volume at all is not authored for another renderer. The schema
+        // gives every material an unauthored outputs:surface, so only an authored output counts.
+        std::vector<UsdShadeOutput> outputs = material.GetSurfaceOutputs();
+        const std::vector<UsdShadeOutput> volumeOutputs = material.GetVolumeOutputs();
+        outputs.insert(outputs.end(), volumeOutputs.begin(), volumeOutputs.end());
+        for (const UsdShadeOutput& output : outputs) {
+            if (output.GetAttr().IsAuthored()) {
                 appendName(&noSurface, path.GetString());
-            }
-            continue;
-        }
-        if (!support.takesShader) {
-            continue;
-        }
-        std::set<SdfPath> visited;
-        std::vector<UsdShadeShader> shaders;
-        collectShaders(surface, &visited, &shaders);
-        collectShaders(volume, &visited, &shaders);
-        for (const UsdShadeShader& shader : shaders) {
-            TfToken id;
-            if (shader.GetShaderId(&id) && !id.IsEmpty() && !support.takesShader(id)) {
-                appendName(&byShader[id.GetString()], path.GetString());
+                break;
             }
         }
     }
@@ -452,9 +427,6 @@ warningText(const UsdStageRefPtr& stage,
     std::vector<std::string> lines;
     for (const std::pair<const std::string, std::vector<std::string>>& kind : byType) {
         lines.push_back(rendererName + " cannot render prims of type " + kind.first + ": " + joinNames(kind.second));
-    }
-    for (const std::pair<const std::string, std::vector<std::string>>& kind : byShader) {
-        lines.push_back(rendererName + " cannot build shader " + kind.first + " in materials: " + joinNames(kind.second));
     }
     if (!noSurface.empty()) {
         lines.push_back(rendererName + " finds no surface or volume for its render contexts in materials: " + joinNames(noSurface));

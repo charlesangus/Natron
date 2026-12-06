@@ -634,6 +634,9 @@ NodeGraph::deleteNodePermanantly(const NodeGuiPtr& n)
     }
     // A node destroyed outright never passes through moveToTrash, so its loop block goes here.
     scheduleLoopBlockRefresh(true);
+    if (getGui()) {
+        getGui()->refreshNodesToolBoxContextLater(this);
+    }
 } // deleteNodePermanantly
 
 void
@@ -722,6 +725,8 @@ briefConnectFailureReason(Node::CanConnectInputReturnValue ret)
         return QCoreApplication::translate("NodeGraph", "multi-resolution isn't supported");
     case Node::eCanConnectInput_incompatibleDataKind:
         return QCoreApplication::translate("NodeGraph", "incompatible data kind");
+    case Node::eCanConnectInput_incompatiblePorts:
+        return QCoreApplication::translate("NodeGraph", "incompatible ports");
     case Node::eCanConnectInput_givenNodeNotConnectable:
         return QCoreApplication::translate("NodeGraph", "it can't be connected to");
     case Node::eCanConnectInput_indexOutOfRange:

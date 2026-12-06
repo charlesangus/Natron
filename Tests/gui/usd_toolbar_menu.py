@@ -26,7 +26,7 @@ SUBMENUS = [
     ("Prims", ["USDCard", "USDCube", "USDCylinder", "USDSphere", "USDScopePrim", "USDVolume", "USDXformPrim"]),
     ("Lights", ["USDLight"]),
     ("Cameras", ["USDCamera", "USDProject3D", "USDProjectUV"]),
-    ("Materials", ["USDAssignMaterial", "USDEmissiveMaterial", "USDPreviewSurface", "USDVolumeMaterial"]),
+    ("Materials", ["USDAssignMaterial", "USDEmissiveMaterial", "USDMaterialBuilder", "USDPreviewSurface", "USDShaderTweak", "USDVolumeMaterial"]),
     ("Composition", ["USDMerge", "USDReference", "USDVariant", "USDPrune", "USDExpandHierarchy",
                      "USDLayerBreak", "USDLayerBegin", "USDLayerEnd", "USDConfigureLayer"]),
     ("Edit", ["USDEditPrim", "USDEditTransform", "USDSetAttribute"]),

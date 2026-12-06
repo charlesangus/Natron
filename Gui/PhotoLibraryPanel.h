@@ -121,6 +121,13 @@ public Q_SLOTS:
     /// Applies fields picked from the current tile to the rest of the selection, in one transaction.
     void syncMetadata();
 
+    /// Keeps the latest version of the current tile's take for pasteDevelop().
+    void copyDevelop();
+    /// Saves the copied develop as the next version of each selected tile's take.
+    void pasteDevelop();
+    /// Takes back the files and catalog rows of the last pasteDevelop().
+    void undoPasteDevelop();
+
 protected:
     void notifyGuiClosing() override;
     void enterEvent(QEnterEvent* e) override;

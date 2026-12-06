@@ -26,6 +26,7 @@
 
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -125,6 +126,94 @@ std::string saveAsTake(const AppInstancePtr& app, const std::string& takeName, T
 /// highest version on disk (at least take.version) and clears its thumbnails. Does nothing, and
 /// succeeds, when app holds no open catalog or the catalog does not hold the image.
 std::string recordTakeSaved(const AppInstancePtr& app, const TakeName& take);
+
+/// A catalog tile a develop is pasted onto.
+struct PasteDevelopTarget {
+    std::int64_t imageId = 0; ///< ignored when takeId is set
+    std::int64_t takeId = 0; ///< 0: imageId's current take (PhotoCatalog::defaultTake), or its main take when it has none; otherwise this take
+};
+
+/// What a paste wrote, which undoPaste() takes back.
+struct PasteDevelopBatch {
+    struct Version {
+        std::int64_t imageId = 0;
+        std::string label; ///< the image file name, and the take's name when it has one
+        TakeName take; ///< the version written
+        bool hadRow = false; ///< the catalog held the take before the paste
+        int previousLatest = 0; ///< the take's latest version in the catalog before the paste
+        std::int64_t mtime = 0; ///< the file's as written, in PhotoCatalog::modificationTime() units
+        bool open = false; ///< the take is the project open in a window, which was left as it was
+    };
+
+    std::string sourceTakeFile;
+    std::string catalogPath; ///< PhotoCatalog::path() of the catalog the targets were read from
+    std::vector<Version> versions;
+    std::vector<std::string> skipped; ///< "<label>: <why>" for each target nothing was written for
+};
+
+/**
+ * @brief Pastes the graph of one take onto catalog tiles, one target per step(). Each target gets
+ * the whole source project as the next version of its take, numbered past the catalog's latest
+ * version and every version on disk, never replacing a file. The Read nodes whose file is the
+ * source image are re-pointed at the target's image; a source with no such Read is refused, as
+ * every version would read the source image. Every other file parameter keeps naming the same
+ * file: a path relative to the source's folder, bare or through [Project] or a variable resting
+ * on it, is written absolute. A target whose image is missing, or that is the source take
+ * itself, is skipped and described; one naming the same take as an earlier target is left out.
+ * A target that is the take open in a window is written all the same and marked open: the window
+ * is not reloaded.
+ *
+ * Each step() reads its target from the catalog, so a long selection never stalls one event-loop
+ * turn. Writes no catalog row: recordPaste() does that once the files are written. Create, step
+ * and destroy on the main thread; catalog must outlive the object.
+ **/
+class PhotoDevelopPaste {
+public:
+    /// Loads sourceTakeFile into a project of its own; the targets are read from catalog by step().
+    PhotoDevelopPaste(PhotoCatalog& catalog, const std::string& sourceTakeFile, const std::vector<PasteDevelopTarget>& targets);
+    ~PhotoDevelopPaste();
+    PhotoDevelopPaste(const PhotoDevelopPaste&) = delete;
+    PhotoDevelopPaste& operator=(const PhotoDevelopPaste&) = delete;
+
+    /// Why the paste stopped: the source cannot be pasted, or a catalog read failed. The versions
+    /// written before it stay in batch().
+    const std::string& error() const;
+
+    /// Targets given, and those handled so far, skipped ones included.
+    int count() const;
+    int done() const;
+
+    /// Reads the next target and writes its version; false once every target is done or error()
+    /// is set.
+    bool step();
+
+    const PasteDevelopBatch& batch() const;
+
+private:
+    struct Implementation;
+    std::unique_ptr<Implementation> _imp;
+};
+
+/// Records each version of batch in catalog: its take's latest version (the highest on disk, at
+/// least the version written) and cleared thumbnails, so the tiles render the new version. Every
+/// call goes through PhotoCatalog::runQueuedWrite, so a worker thread may record while the GUI
+/// thread reads. Returns the first error; the versions after it are still recorded. A batch made
+/// in another catalog is refused, its image ids naming other images there.
+std::string recordPaste(PhotoCatalog& catalog, const PasteDevelopBatch& batch);
+
+/// PhotoDevelopPaste over every target, then recordPaste() of what was written, even when the
+/// paste stopped early. Returns the paste's error, else the recording's. *batch receives what was
+/// written. Call from the main thread.
+std::string pasteDevelop(PhotoCatalog& catalog, const std::string& sourceTakeFile, const std::vector<PasteDevelopTarget>& targets,
+                         PasteDevelopBatch* batch);
+
+/// Takes a paste back: deletes each file it wrote and returns its take's catalog row to the
+/// highest version left on disk, or to the row as it was when no file is left, removing a row
+/// the paste added. A file modified since the paste is kept, its row untouched, and described in
+/// *problems, as is a file that cannot be deleted. Catalog calls go through runQueuedWrite, as
+/// recordPaste's do. Returns the first catalog error. A batch made in another catalog is refused
+/// before any file is touched.
+std::string undoPaste(PhotoCatalog& catalog, const PasteDevelopBatch& batch, std::vector<std::string>* problems = nullptr);
 
 NATRON_NAMESPACE_EXIT
 

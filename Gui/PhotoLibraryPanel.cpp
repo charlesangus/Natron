@@ -32,9 +32,11 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <string>
 #include <vector>
 
 #include <QtConcurrent/QtConcurrentRun>
+#include <QtCore/QDebug>
 #include <QtCore/QDir>
 #include <QtCore/QFileInfo>
 #include <QtCore/QFutureWatcher>
@@ -52,6 +54,7 @@
 #include <QtGui/QDropEvent>
 #include <QtGui/QFont>
 #include <QtGui/QKeyEvent>
+#include <QtGui/QKeySequence>
 #include <QtGui/QMouseEvent>
 #include <QtGui/QStandardItemModel>
 #include <QtWidgets/QCheckBox>
@@ -82,6 +85,7 @@
 #include "Engine/Photo/PhotoCatalog.h"
 #include "Engine/Photo/PhotoExport.h"
 #include "Engine/Photo/PhotoImport.h"
+#include "Engine/Photo/PhotoTakes.h"
 #include "Gui/Gui.h"
 #include "Gui/PhotoExportDialog.h"
 #include "Gui/PhotoFilterBar.h"
@@ -106,6 +110,8 @@ constexpr const char* kLastKey = "photoLastCatalog";
 constexpr const char* kTileSizeKey = "photoLibraryTileSize";
 constexpr const char* kPasteFieldsKey = "photoLibraryPasteMetadataFields";
 constexpr const char* kSyncFieldsKey = "photoLibrarySyncMetadataFields";
+constexpr QKeyCombination kCopyDevelopKey(Qt::ControlModifier | Qt::ShiftModifier, Qt::Key_C);
+constexpr QKeyCombination kPasteDevelopKey(Qt::ControlModifier | Qt::ShiftModifier, Qt::Key_V);
 
 /// What a worker thread tells the GUI thread while it holds the catalog.
 struct JobShared {
@@ -119,6 +125,7 @@ struct JobShared {
 struct JobResult {
     QString error;
     QString summary;
+    bool errorOnStatusLine = false;
 };
 
 /// The sidebar's collections and the filter pickers' lists, read together on a worker.
@@ -155,6 +162,14 @@ QString
 fromStd(const std::string& s)
 {
     return QString::fromStdString(s);
+}
+
+// The tile view handles these keys itself, so the actions carry them as text only: a real
+// shortcut on a main-menu action would fire wherever the focus is.
+QString
+withShortcut(const QString& text, QKeyCombination key)
+{
+    return text + QLatin1Char('\t') + QKeySequence(key).toString(QKeySequence::NativeText);
 }
 
 QString
@@ -380,11 +395,21 @@ struct PhotoLibraryPanel::Implementation {
     QAction* actionPasteMetadata = nullptr;
     QAction* actionSyncMetadata = nullptr;
     QAction* actionExport = nullptr;
+    QAction* actionCopyDevelop = nullptr;
+    QAction* actionPasteDevelop = nullptr;
+    QAction* actionUndoPasteDevelop = nullptr;
     QPushButton* exportButton = nullptr;
     PhotoExportQueue* exportQueue = nullptr;
     bool metadataCopied = false;
     PhotoCatalog::MetadataFields copiedMetadata;
     QString copiedFrom;
+    std::string copiedDevelop;
+    QString copiedDevelopFrom;
+    // Project loads and saves need the main thread, so the files are written here one target per
+    // event-loop turn; only the catalog writes go to the job worker.
+    std::unique_ptr<PhotoDevelopPaste> paste;
+    bool pasteStopped = false;
+    std::shared_ptr<PasteDevelopBatch> lastPaste;
 
     std::shared_ptr<JobShared> shared;
     QFutureWatcher<JobResult>* watcher;
@@ -466,6 +491,12 @@ struct PhotoLibraryPanel::Implementation {
     using JobWork = std::function<JobResult(const std::shared_ptr<JobShared>&, PhotoCatalog::ImportLease&)>;
     void startJob(const QString& label, bool cancellable, const JobWork& work);
     void runJob(const QString& label, bool cancellable, const JobWork& work);
+    // For work whose catalog calls all go through runQueuedWrite: it needs no lease, so it is
+    // never refused by another holder.
+    using QueuedWork = std::function<JobResult()>;
+    void startQueuedJob(const QString& label, const QueuedWork& work);
+    void runQueuedJob(const QString& label, const QueuedWork& work);
+    void launchJob(const QString& label, bool cancellable, const std::function<JobResult(const std::shared_ptr<JobShared>&)>& work);
     void finishJob();
     void pollJob();
     void selection(std::vector<std::int64_t>* imageIds, std::vector<std::int64_t>* takeIds) const;
@@ -483,6 +514,15 @@ struct PhotoLibraryPanel::Implementation {
     void pasteMetadata();
     void syncMetadata();
     void syncWrittenMetadata();
+    void copyDevelop();
+    void copyWrittenDevelop();
+    void pasteDevelop();
+    void startPaste(const std::vector<PasteDevelopTarget>& targets);
+    void stepPaste();
+    void finishPaste();
+    void undoPasteDevelop();
+    /// True for the keys of the develop actions, which the tile view takes before any shortcut.
+    static bool isDevelopKey(const QKeyEvent* e);
     /// Writes on the job worker: keywords for thousands of tiles take long enough to stall the GUI.
     void applyMetadataJob(const QString& label, const std::vector<std::int64_t>& imageIds, const std::vector<std::int64_t>& takeIds,
                           const PhotoCatalog::MetadataFields& fields, unsigned mask, const QString& summary);
@@ -735,7 +775,10 @@ PhotoLibraryPanel::Implementation::buildUi()
     watcher = new QFutureWatcher<JobResult>(panel);
     QObject::connect(watcher, &QFutureWatcher<JobResult>::finished, panel, [this]() { finishJob(); });
     QObject::connect(cancel, &QPushButton::clicked, panel, [this]() {
-        if (shared) {
+        if (paste) {
+            pasteStopped = true;
+            cancel->setEnabled(false);
+        } else if (shared) {
             shared->cancel.store(true);
             cancel->setEnabled(false);
         }
@@ -771,6 +814,16 @@ PhotoLibraryPanel::Implementation::buildActions(QMenu* fileMenu)
     actionExport = fileMenu->addAction(tr("Export..."), panel, [this]() { exportSelection(); });
     actionExport->setObjectName(QStringLiteral("photoLibraryExportAction"));
     actionExport->setToolTip(tr("Renders the selected tiles' takes to files through an export preset."));
+    fileMenu->addSeparator();
+    actionCopyDevelop = fileMenu->addAction(withShortcut(tr("Copy Develop"), kCopyDevelopKey), panel, &PhotoLibraryPanel::copyDevelop);
+    actionCopyDevelop->setObjectName(QStringLiteral("photoLibraryCopyDevelopAction"));
+    actionCopyDevelop->setToolTip(tr("Keeps the latest version of the current tile's take for Paste Develop."));
+    actionPasteDevelop = fileMenu->addAction(withShortcut(tr("Paste Develop"), kPasteDevelopKey), panel, &PhotoLibraryPanel::pasteDevelop);
+    actionPasteDevelop->setObjectName(QStringLiteral("photoLibraryPasteDevelopAction"));
+    actionPasteDevelop->setToolTip(tr("Saves the copied develop as the next version of each selected tile's take, its Reads of the copied image pointing at the tile's own image. A tile without a take gets its first."));
+    actionUndoPasteDevelop = fileMenu->addAction(tr("Undo Paste Develop"), panel, &PhotoLibraryPanel::undoPasteDevelop);
+    actionUndoPasteDevelop->setObjectName(QStringLiteral("photoLibraryUndoPasteDevelopAction"));
+    actionUndoPasteDevelop->setToolTip(tr("Deletes the versions the last Paste Develop wrote, unless they were changed since, and puts their takes back as they were."));
     updateState();
 }
 
@@ -1417,7 +1470,11 @@ PhotoLibraryPanel::Implementation::updateState()
         actionPasteMetadata->setEnabled(selected && metadataCopied);
         actionSyncMetadata->setEnabled(selected && view->selectionModel()->selectedIndexes().size() > 1);
         actionExport->setEnabled(exportable);
+        actionCopyDevelop->setEnabled(selected);
+        actionPasteDevelop->setEnabled(selected && !copiedDevelop.empty());
+        actionUndoPasteDevelop->setEnabled(open && idle && lastPaste != nullptr);
     }
+    panel->setProperty("natronPhotoLibraryCanUndoPaste", open && idle && lastPaste != nullptr);
     panel->setProperty("natronPhotoLibraryCatalog", catalog ? fromStd(catalog->path()) : QString());
     panel->setProperty("natronPhotoLibraryRows", model->rowCount());
     panel->setProperty("natronPhotoLibraryBusy", !idle);
@@ -1927,6 +1984,10 @@ PhotoLibraryPanel::Implementation::showContextMenu(const QPoint& pos)
     menu.addSeparator();
     menu.addAction(tr("Export..."), panel, [this]() { exportSelection(); })->setEnabled(!busy());
     menu.addSeparator();
+    menu.addAction(withShortcut(tr("Copy Develop"), kCopyDevelopKey), panel, [this]() { copyDevelop(); })->setEnabled(!busy());
+    menu.addAction(withShortcut(tr("Paste Develop"), kPasteDevelopKey), panel, [this]() { pasteDevelop(); })->setEnabled(!busy() && !copiedDevelop.empty());
+    menu.addAction(tr("Undo Paste Develop"), panel, [this]() { undoPasteDevelop(); })->setEnabled(!busy() && lastPaste != nullptr);
+    menu.addSeparator();
     QMenu* addTo = menu.addMenu(tr("Add to Collection"));
     addTo->setObjectName(QStringLiteral("photoLibraryAddToCollectionMenu"));
     for (const auto& entry : collectionsOfKind(PhotoCatalog::CollectionKind::eManual)) {
@@ -1988,6 +2049,221 @@ PhotoLibraryPanel::Implementation::runSidecar(bool write)
     updateState();
 }
 
+bool
+PhotoLibraryPanel::Implementation::isDevelopKey(const QKeyEvent* e)
+{
+    return (e->modifiers() & ~Qt::KeypadModifier) == (Qt::ControlModifier | Qt::ShiftModifier) && (e->key() == Qt::Key_C || e->key() == Qt::Key_V);
+}
+
+void
+PhotoLibraryPanel::Implementation::copyDevelop()
+{
+    if (catalog && !busy()) {
+        // A catalog read on this thread is refused while the pane's queued edits hold the catalog.
+        metadata->whenWritten([this]() { copyWrittenDevelop(); });
+    }
+}
+
+void
+PhotoLibraryPanel::Implementation::copyWrittenDevelop()
+{
+    PhotoCatalog::ItemKind kind = PhotoCatalog::ItemKind::eImage;
+    std::int64_t id = 0;
+    QString name;
+    if (!catalog || busy() || !sourceTile(&kind, &id, &name)) {
+        return;
+    }
+    std::vector<PhotoCatalog::TakeRow> rows;
+    if (kind == PhotoCatalog::ItemKind::eTake) {
+        if (!succeeded(catalog->takeRows(std::vector<std::int64_t>(1, id), &rows))) {
+            return;
+        }
+    } else if (!succeeded(catalog->takesOfImage(id, &rows))) {
+        return;
+    }
+    const PhotoCatalog::TakeRow* take = kind == PhotoCatalog::ItemKind::eTake ? (rows.empty() ? nullptr : &rows.front()) : PhotoCatalog::defaultTake(rows);
+    std::string imagePath;
+    if (take && !succeeded(catalog->imagePath(take->imageId, &imagePath))) {
+        return;
+    }
+    std::string file;
+    if (take && !imagePath.empty()) {
+        for (const TakeVersions& versions : listTakes(imagePath)) {
+            if (versions.take == take->name && !versions.latestFile.empty()) {
+                file = QFileInfo(fromStd(imagePath)).absolutePath().toStdString() + "/" + versions.latestFile;
+            }
+        }
+    }
+    if (file.empty()) {
+        showMessage(tr("%1 has no develop to copy.").arg(name));
+        return;
+    }
+    copiedDevelop = file;
+    copiedDevelopFrom = name;
+    panel->setProperty("natronPhotoLibraryCopiedDevelop", fromStd(file));
+    showMessage(tr("Copied the develop of %1").arg(name));
+    updateState();
+}
+
+void
+PhotoLibraryPanel::Implementation::pasteDevelop()
+{
+    if (!catalog || busy() || copiedDevelop.empty()) {
+        return;
+    }
+    std::vector<std::int64_t> imageIds;
+    std::vector<std::int64_t> takeIds;
+    selection(&imageIds, &takeIds);
+    std::vector<PasteDevelopTarget> targets;
+    for (std::int64_t imageId : imageIds) {
+        PasteDevelopTarget target;
+        target.imageId = imageId;
+        targets.push_back(target);
+    }
+    for (std::int64_t takeId : takeIds) {
+        PasteDevelopTarget target;
+        target.takeId = takeId;
+        targets.push_back(target);
+    }
+    if (targets.empty()) {
+        return;
+    }
+    // Counted as a waiting job from here until the files are written, so the pane stays locked
+    // and no other job or paste starts meanwhile.
+    ++waitingJobs;
+    showMessage(tr("Pasting the develop of %1").arg(copiedDevelopFrom));
+    updateState();
+    metadata->whenWritten([this, targets]() { startPaste(targets); });
+}
+
+void
+PhotoLibraryPanel::Implementation::startPaste(const std::vector<PasteDevelopTarget>& targets)
+{
+    if (!catalog) {
+        --waitingJobs;
+        updateState();
+        return;
+    }
+    paste.reset(new PhotoDevelopPaste(*catalog, copiedDevelop, targets));
+    if (!paste->error().empty()) {
+        const QString error = fromStd(paste->error());
+        paste.reset();
+        --waitingJobs;
+        showMessage(error);
+        updateState();
+        return;
+    }
+    pasteStopped = false;
+    progress->setRange(0, paste->count());
+    progress->setValue(0);
+    progress->setVisible(true);
+    cancel->setEnabled(true);
+    cancel->setVisible(true);
+    QTimer::singleShot(0, panel, [this]() { stepPaste(); });
+}
+
+void
+PhotoLibraryPanel::Implementation::stepPaste()
+{
+    if (!paste) {
+        return;
+    }
+    if (pasteStopped || !paste->step()) {
+        finishPaste();
+        return;
+    }
+    progress->setValue(paste->done());
+    showMessage(tr("Pasting the develop of %1: %2 of %3").arg(copiedDevelopFrom).arg(paste->done()).arg(paste->count()));
+    QTimer::singleShot(0, panel, [this]() { stepPaste(); });
+}
+
+namespace {
+QString
+pasteReport(const PasteDevelopBatch& batch, const QString& stopped, QStringList* notes)
+{
+    if (!stopped.isEmpty()) {
+        notes->push_back(stopped);
+    }
+    QStringList open;
+    for (const PasteDevelopBatch::Version& version : batch.versions) {
+        if (version.open) {
+            open.push_back(fromStd(version.label));
+        }
+    }
+    for (const std::string& skipped : batch.skipped) {
+        notes->push_back(fromStd(skipped));
+    }
+    if (!open.isEmpty()) {
+        notes->push_back(PhotoLibraryPanel::tr("%1: open in a window, which still shows the version it opened; reopen the take to see the paste").arg(open.join(QStringLiteral(", "))));
+    }
+    QString text = PhotoLibraryPanel::tr("Pasted the develop onto %1 tiles").arg(batch.versions.size());
+    if (!notes->isEmpty()) {
+        text += QStringLiteral(". ") + notes->join(QStringLiteral(". "));
+    }
+
+    return text;
+}
+} // namespace
+
+void
+PhotoLibraryPanel::Implementation::finishPaste()
+{
+    std::shared_ptr<PasteDevelopBatch> batch = std::make_shared<PasteDevelopBatch>(paste->batch());
+    QString stopped;
+    if (!paste->error().empty()) {
+        stopped = fromStd(paste->error());
+    } else if (pasteStopped && paste->done() < paste->count()) {
+        stopped = tr("Stopped after %1 of %2 tiles").arg(paste->done()).arg(paste->count());
+    }
+    paste.reset();
+    pasteStopped = false;
+    std::shared_ptr<PhotoCatalog> target = catalog;
+    progress->setVisible(false);
+    cancel->setVisible(false);
+    --waitingJobs;
+    QStringList notes;
+    const QString summary = pasteReport(*batch, stopped, &notes);
+    panel->setProperty("natronPhotoLibraryPasteReport", notes);
+    if (batch->versions.empty()) {
+        message.clear();
+        showMessage(summary);
+        updateState();
+        return;
+    }
+    lastPaste = batch;
+    runQueuedJob(tr("Recording the pasted develop"), [target, batch, summary]() {
+        JobResult out;
+        out.error = fromStd(recordPaste(*target, *batch));
+        out.summary = summary;
+        out.errorOnStatusLine = true;
+
+        return out;
+    });
+}
+
+void
+PhotoLibraryPanel::Implementation::undoPasteDevelop()
+{
+    if (!catalog || busy() || !lastPaste) {
+        return;
+    }
+    std::shared_ptr<PasteDevelopBatch> batch = lastPaste;
+    lastPaste.reset();
+    std::shared_ptr<PhotoCatalog> target = catalog;
+    startQueuedJob(tr("Undoing the pasted develop"), [target, batch]() {
+        std::vector<std::string> problems;
+        JobResult out;
+        out.errorOnStatusLine = true;
+        out.error = fromStd(undoPaste(*target, *batch, &problems));
+        out.summary = PhotoLibraryPanel::tr("Undid the pasted develop");
+        for (const std::string& problem : problems) {
+            out.summary += QStringLiteral(". ") + fromStd(problem);
+        }
+
+        return out;
+    });
+}
+
 void
 PhotoLibraryPanel::Implementation::startJob(const QString& label, bool cancellable, const JobWork& work)
 {
@@ -2013,6 +2289,35 @@ PhotoLibraryPanel::Implementation::runJob(const QString& label, bool cancellable
 
         return;
     }
+    launchJob(label, cancellable, [work, lease](const std::shared_ptr<JobShared>& job) {
+        const JobResult result = work(job, *lease);
+        lease->release();
+
+        return result;
+    });
+}
+
+void
+PhotoLibraryPanel::Implementation::startQueuedJob(const QString& label, const QueuedWork& work)
+{
+    ++waitingJobs;
+    showMessage(label);
+    updateState();
+    metadata->whenWritten([this, label, work]() {
+        --waitingJobs;
+        runQueuedJob(label, work);
+    });
+}
+
+void
+PhotoLibraryPanel::Implementation::runQueuedJob(const QString& label, const QueuedWork& work)
+{
+    launchJob(label, false, [work](const std::shared_ptr<JobShared>&) { return work(); });
+}
+
+void
+PhotoLibraryPanel::Implementation::launchJob(const QString& label, bool cancellable, const std::function<JobResult(const std::shared_ptr<JobShared>&)>& work)
+{
     shared = std::make_shared<JobShared>();
     shared->text = label;
     progress->setRange(0, 0);
@@ -2021,12 +2326,7 @@ PhotoLibraryPanel::Implementation::runJob(const QString& label, bool cancellable
     cancel->setVisible(cancellable);
     showMessage(label);
     std::shared_ptr<JobShared> job = shared;
-    watcher->setFuture(QtConcurrent::run([work, job, lease]() {
-        const JobResult result = work(job, *lease);
-        lease->release();
-
-        return result;
-    }));
+    watcher->setFuture(QtConcurrent::run([work, job]() { return work(job); }));
     pollTimer->start();
     updateState();
 }
@@ -2059,6 +2359,8 @@ PhotoLibraryPanel::Implementation::finishJob()
     metadata->refresh();
     if (result.error.isEmpty()) {
         showMessage(result.summary);
+    } else if (result.errorOnStatusLine) {
+        showMessage(result.error);
     } else {
         showError(result.error);
     }
@@ -2110,6 +2412,14 @@ PhotoLibraryPanel::~PhotoLibraryPanel()
     _imp->stopSidebar();
     _imp->metadata->setCatalog(nullptr);
     _imp->model->setCatalog(nullptr);
+    if (_imp->paste && _imp->catalog) {
+        // Without their rows the versions already written would show only after a rescan.
+        const std::string error = recordPaste(*_imp->catalog, _imp->paste->batch());
+        if (!error.empty()) {
+            qDebug() << "Photo Library: cannot record the pasted develop:" << QString::fromStdString(error);
+        }
+        _imp->paste.reset();
+    }
 }
 
 PhotoCatalog*
@@ -2147,6 +2457,8 @@ PhotoLibraryPanel::openCatalogFile(const QString& path, bool create)
     _imp->metadata->setCatalog(nullptr);
     _imp->model->setCatalog(nullptr);
     _imp->catalog = std::move(next);
+    // The batch's image ids name other images in this catalog.
+    _imp->lastPaste.reset();
     _imp->selectedFolder = 0;
     _imp->message.clear();
     _imp->filterBar->setFilter(PhotoFilter());
@@ -2339,6 +2651,24 @@ PhotoLibraryPanel::syncMetadata()
 }
 
 void
+PhotoLibraryPanel::copyDevelop()
+{
+    _imp->copyDevelop();
+}
+
+void
+PhotoLibraryPanel::pasteDevelop()
+{
+    _imp->pasteDevelop();
+}
+
+void
+PhotoLibraryPanel::undoPasteDevelop()
+{
+    _imp->undoPasteDevelop();
+}
+
+void
 PhotoLibraryPanel::enterEvent(QEnterEvent* e)
 {
     enterEventBase();
@@ -2393,6 +2723,19 @@ PhotoLibraryPanel::eventFilter(QObject* watched, QEvent* e)
                 return _imp->handleKey(key);
             }
             if (ours) {
+                return true;
+            }
+            if (_imp->catalog && Implementation::isDevelopKey(key)) {
+                if (type == QEvent::ShortcutOverride) {
+                    e->accept();
+                } else if (!key->isAutoRepeat()) {
+                    if (key->key() == Qt::Key_C) {
+                        _imp->copyDevelop();
+                    } else {
+                        _imp->pasteDevelop();
+                    }
+                }
+
                 return true;
             }
         }

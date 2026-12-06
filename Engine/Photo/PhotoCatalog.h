@@ -372,6 +372,11 @@ public:
     /// version. A take with no row or no thumbnails is not an error.
     std::string invalidateTakeThumbnails(std::int64_t imageId, const std::string& takeName);
 
+    /// Deletes the named take's row of an image with its cached thumbnails, as a rescan does once
+    /// none of its files is left. A take with no row is not an error and notifies nobody;
+    /// otherwise notifies one eImage change of eFieldTakes for the image.
+    std::string removeTake(std::int64_t imageId, const std::string& takeName);
+
     /// Read API. Like every other call these are for one thread at a time, and they return the
     /// busy error while an import holds the catalog. Off the GUI thread they belong under a
     /// PreemptibleReads. They never notify.

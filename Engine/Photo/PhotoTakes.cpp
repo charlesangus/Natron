@@ -29,8 +29,12 @@
 #include <cstdio>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <set>
+#include <string>
 #include <system_error>
+#include <utility>
+#include <vector>
 
 #include <QString>
 
@@ -41,6 +45,7 @@
 #include "Engine/CLArgs.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/Knob.h"
 #include "Engine/KnobFile.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
@@ -604,6 +609,415 @@ saveAsTake(const AppInstancePtr& app, const std::string& takeName, TakeName* sav
         *saved = name;
     }
     return error;
+}
+
+namespace {
+std::string
+canonicalPath(const std::string& path)
+{
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path absolute = fs::absolute(fs::path(path), ec);
+    if (ec) {
+        return path;
+    }
+    const fs::path canonical = fs::weakly_canonical(absolute, ec);
+    return ec ? absolute.string() : canonical.string();
+}
+
+bool
+namesImage(KnobFile* knob, const std::string& canonicalImage)
+{
+    const std::string value = knob->getValue();
+    if (value.empty()) {
+        return false;
+    }
+    if (std::filesystem::path(value).is_absolute() && canonicalPath(value) == canonicalImage) {
+        return true;
+    }
+    const std::string resolved = knob->getSingleFilePath();
+    return !resolved.empty() && canonicalPath(resolved) == canonicalImage;
+}
+
+std::string
+takeLabel(const std::string& fileName, const std::string& take)
+{
+    return take.empty() ? fileName : fileName + " (" + take + ")";
+}
+
+int
+highestOnDisk(TakeName take)
+{
+    take.version = 0;
+    return latestOnDisk(take);
+}
+bool
+sameCatalog(const PhotoCatalog& catalog, const PasteDevelopBatch& batch)
+{
+    return canonicalPath(batch.catalogPath) == canonicalPath(catalog.path());
+}
+
+std::string
+otherCatalogError(const PasteDevelopBatch& batch)
+{
+    return "The pasted develop was made in another catalog, " + batch.catalogPath;
+}
+
+// A value whose file moves with the project folder: bare relative, or spelled through [Project]
+// or through a variable that is itself relative. Other variables stay as written, as they name
+// places that do not depend on where the take is saved.
+bool
+followsProjectFolder(const std::string& value, const std::map<std::string, std::string>& env)
+{
+    if (value.empty() || !Project::isRelative(value)) {
+        return false;
+    }
+    if (value[0] != '[') {
+        return true;
+    }
+    const std::string::size_type close = value.find(']');
+    if (close == std::string::npos) {
+        return true;
+    }
+    const std::string name = value.substr(1, close - 1);
+    if (name == NATRON_PROJECT_ENV_VAR_NAME) {
+        return true;
+    }
+    const std::map<std::string, std::string>::const_iterator found = env.find(name);
+
+    return found != env.end() && Project::isRelative(found->second);
+}
+} // namespace
+
+struct PhotoDevelopPaste::Implementation {
+    PhotoCatalog* catalog = nullptr;
+    std::string error;
+    PasteDevelopBatch batch;
+    std::vector<PasteDevelopTarget> targets;
+    std::size_t next = 0;
+    std::set<std::pair<std::string, std::string>> openTakes;
+    std::pair<std::string, std::string> sourceKey;
+    std::set<std::pair<std::int64_t, std::string>> seen;
+    std::unique_ptr<PhotoScratchApp> scratch;
+    std::vector<KnobFilePtr> sourceReads;
+
+    std::string resolve(const PasteDevelopTarget& target, PasteDevelopBatch::Version* version, bool* paste);
+    std::string load(const std::string& sourceTakeFile, const std::string& sourceImage);
+    void write(PasteDevelopBatch::Version version);
+};
+
+std::string
+PhotoDevelopPaste::Implementation::resolve(const PasteDevelopTarget& target, PasteDevelopBatch::Version* version, bool* paste)
+{
+    namespace fs = std::filesystem;
+    *paste = false;
+    std::int64_t imageId = target.imageId;
+    const PhotoCatalog::TakeRow* take = nullptr;
+    std::vector<PhotoCatalog::TakeRow> takes;
+    std::string error;
+    if (target.takeId != 0) {
+        error = catalog->takeRows(std::vector<std::int64_t>(1, target.takeId), &takes);
+        if (!error.empty()) {
+            return error;
+        }
+        if (takes.empty()) {
+            batch.skipped.push_back("A take is no longer in the catalog");
+            return std::string();
+        }
+        take = &takes.front();
+        imageId = take->imageId;
+    }
+    PhotoCatalog::ImageRow row;
+    bool found = false;
+    error = catalog->imageRow(imageId, &row, &found);
+    if (!error.empty()) {
+        return error;
+    }
+    if (!found) {
+        batch.skipped.push_back("An image is no longer in the catalog");
+        return std::string();
+    }
+    if (target.takeId == 0) {
+        error = catalog->takesOfImage(imageId, &takes);
+        if (!error.empty()) {
+            return error;
+        }
+        take = PhotoCatalog::defaultTake(takes);
+    }
+
+    version->imageId = imageId;
+    version->take.imagePath = row.folder + "/" + row.filename;
+    version->take.take = take ? take->name : std::string();
+    version->hadRow = take != nullptr;
+    version->previousLatest = take ? take->latestVersion : 0;
+    version->label = takeLabel(row.filename, version->take.take);
+    if (!seen.insert(std::make_pair(imageId, version->take.take)).second) {
+        return std::string();
+    }
+    std::error_code ec;
+    if (row.missing || !fs::is_regular_file(fs::path(version->take.imagePath), ec)) {
+        batch.skipped.push_back(version->label + ": the image file is missing");
+        return std::string();
+    }
+    const std::pair<std::string, std::string> key(canonicalPath(version->take.imagePath), version->take.take);
+    if (key == sourceKey) {
+        batch.skipped.push_back(version->label + ": the develop was copied from it");
+        return std::string();
+    }
+    version->open = openTakes.count(key) > 0;
+    *paste = true;
+
+    return std::string();
+}
+
+std::string
+PhotoDevelopPaste::Implementation::load(const std::string& sourceTakeFile, const std::string& sourceImage)
+{
+    Project::OpenTarget open;
+    QString refusal;
+    if (!Project::classifyOpenTarget(QString::fromStdString(sourceTakeFile), &open, &refusal)) {
+        return refusal.toStdString();
+    }
+    scratch.reset(new PhotoScratchApp);
+    const AppInstancePtr app = scratch->app();
+    if (!app) {
+        return "Cannot create a project for the paste";
+    }
+    const ProjectPtr project = app->getProject();
+    const bool loaded = project->loadProject(QString(), open.source);
+    scratch->restoreTopLevel();
+    if (!loaded) {
+        return "Cannot load " + sourceTakeFile;
+    }
+    const std::string image = canonicalPath(sourceImage);
+    NodesList nodes;
+    project->getNodes_recursive(nodes, true);
+    for (const NodePtr& node : nodes) {
+        if (!node || !node->getEffectInstance() || !node->getEffectInstance()->isReader()) {
+            continue;
+        }
+        const KnobFilePtr knob = std::dynamic_pointer_cast<KnobFile>(node->getKnobByName(kOfxImageEffectFileParamName));
+        if (knob && namesImage(knob.get(), image)) {
+            sourceReads.push_back(knob);
+        }
+    }
+    if (sourceReads.empty()) {
+        return "The copied develop has no Read of " + std::filesystem::path(sourceImage).filename().string() + ", so the pasted versions could not read their own images";
+    }
+
+    // Saving into the target's folder moves [Project] there, and only values spelled through
+    // [Project] are rewritten to follow, and only while the auto-fix preference is on.
+    std::map<std::string, std::string> env;
+    project->getEnvironmentVariables(env);
+    for (const NodePtr& node : nodes) {
+        if (!node) {
+            continue;
+        }
+        const std::vector<KnobIPtr>& knobs = node->getKnobs();
+        for (const KnobIPtr& knob : knobs) {
+            const KnobFilePtr file = std::dynamic_pointer_cast<KnobFile>(knob);
+            if (!file || file->isAnimated(0) || std::find(sourceReads.begin(), sourceReads.end(), file) != sourceReads.end()) {
+                continue;
+            }
+            const std::string value = file->getValue();
+            if (!followsProjectFolder(value, env)) {
+                continue;
+            }
+            std::string resolved = value;
+            project->canonicalizePath(resolved);
+            if (resolved != value && !Project::isRelative(resolved)) {
+                file->setValue(resolved);
+            }
+        }
+    }
+
+    return std::string();
+}
+
+void
+PhotoDevelopPaste::Implementation::write(PasteDevelopBatch::Version version)
+{
+    namespace fs = std::filesystem;
+    for (const KnobFilePtr& knob : sourceReads) {
+        knob->setValue(version.take.imagePath);
+    }
+    const ProjectPtr project = scratch->app()->getProject();
+    version.take.version = version.previousLatest;
+    version.take.version = latestOnDisk(version.take);
+    for (;;) {
+        ++version.take.version;
+        const fs::path file(version.take.format());
+        QString savedPath;
+        bool exists = false;
+        const bool saved = project->saveNewProject(QString::fromStdString(file.parent_path().string() + "/"), QString::fromStdString(file.filename().string()), &savedPath, &exists);
+        if (exists) {
+            continue;
+        }
+        std::error_code ec;
+        if (!saved || !fs::exists(file, ec)) {
+            batch.skipped.push_back(version.label + ": cannot save " + file.string());
+            return;
+        }
+        version.mtime = PhotoCatalog::modificationTime(file.string());
+        batch.versions.push_back(version);
+        return;
+    }
+}
+
+PhotoDevelopPaste::PhotoDevelopPaste(PhotoCatalog& catalog, const std::string& sourceTakeFile, const std::vector<PasteDevelopTarget>& targets)
+    : _imp(new Implementation)
+{
+    _imp->catalog = &catalog;
+    _imp->batch.sourceTakeFile = sourceTakeFile;
+    _imp->batch.catalogPath = catalog.path();
+    _imp->targets = targets;
+    TakeName source;
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(std::filesystem::path(sourceTakeFile), ec)) {
+        _imp->error = "The develop to paste, " + sourceTakeFile + ", no longer exists";
+        return;
+    }
+    if (!parseTakeProjectFile(sourceTakeFile, &source)) {
+        _imp->error = sourceTakeFile + " is not a take of an image beside it";
+        return;
+    }
+    if (targets.empty()) {
+        return;
+    }
+    for (const AppInstancePtr& app : appPTR->getAppInstances()) {
+        TakeName current;
+        if (app && app->getCurrentTake(&current)) {
+            _imp->openTakes.insert(std::make_pair(canonicalPath(current.imagePath), current.take));
+        }
+    }
+    _imp->sourceKey = std::make_pair(canonicalPath(source.imagePath), source.take);
+    _imp->error = _imp->load(sourceTakeFile, source.imagePath);
+}
+
+PhotoDevelopPaste::~PhotoDevelopPaste() = default;
+
+const std::string&
+PhotoDevelopPaste::error() const
+{
+    return _imp->error;
+}
+
+int
+PhotoDevelopPaste::count() const
+{
+    return static_cast<int>(_imp->targets.size());
+}
+
+int
+PhotoDevelopPaste::done() const
+{
+    return static_cast<int>(_imp->next);
+}
+
+bool
+PhotoDevelopPaste::step()
+{
+    if (!_imp->error.empty() || _imp->next >= _imp->targets.size()) {
+        return false;
+    }
+    PasteDevelopBatch::Version version;
+    bool paste = false;
+    _imp->error = _imp->resolve(_imp->targets[_imp->next], &version, &paste);
+    if (!_imp->error.empty()) {
+        return false;
+    }
+    if (paste) {
+        _imp->write(version);
+    }
+    ++_imp->next;
+
+    return true;
+}
+
+const PasteDevelopBatch&
+PhotoDevelopPaste::batch() const
+{
+    return _imp->batch;
+}
+
+std::string
+recordPaste(PhotoCatalog& catalog, const PasteDevelopBatch& batch)
+{
+    if (!sameCatalog(catalog, batch)) {
+        return otherCatalogError(batch);
+    }
+    std::string first;
+    for (const PasteDevelopBatch::Version& version : batch.versions) {
+        const int latest = latestOnDisk(version.take);
+        const std::string error = catalog.runQueuedWrite([&catalog, &version, latest]() {
+            return catalog.setTakeLatestVersion(version.imageId, version.take.take, latest, nullptr, true);
+        });
+        if (first.empty() && !error.empty()) {
+            first = error;
+        }
+    }
+    return first;
+}
+
+std::string
+pasteDevelop(PhotoCatalog& catalog, const std::string& sourceTakeFile, const std::vector<PasteDevelopTarget>& targets, PasteDevelopBatch* batch)
+{
+    std::string error;
+    {
+        PhotoDevelopPaste paste(catalog, sourceTakeFile, targets);
+        while (paste.step()) {
+        }
+        error = paste.error();
+        *batch = paste.batch();
+    }
+    const std::string recorded = recordPaste(catalog, *batch);
+
+    return error.empty() ? recorded : error;
+}
+
+std::string
+undoPaste(PhotoCatalog& catalog, const PasteDevelopBatch& batch, std::vector<std::string>* problems)
+{
+    namespace fs = std::filesystem;
+    if (!sameCatalog(catalog, batch)) {
+        return otherCatalogError(batch);
+    }
+    std::string first;
+    for (const PasteDevelopBatch::Version& version : batch.versions) {
+        const std::string file = version.take.format();
+        std::error_code ec;
+        if (fs::exists(fs::path(file), ec)) {
+            if (PhotoCatalog::modificationTime(file) != version.mtime) {
+                if (problems) {
+                    problems->push_back(version.label + ": " + file + " was changed after the paste and is kept");
+                }
+                continue;
+            }
+            if (!fs::remove(fs::path(file), ec) && ec) {
+                if (problems) {
+                    problems->push_back(version.label + ": cannot delete " + file + ": " + ec.message());
+                }
+                continue;
+            }
+        }
+        const int left = highestOnDisk(version.take);
+        std::string error;
+        if (left > 0) {
+            error = catalog.runQueuedWrite([&catalog, &version, left]() {
+                return catalog.setTakeLatestVersion(version.imageId, version.take.take, left, nullptr, true);
+            });
+        } else if (version.hadRow) {
+            error = catalog.runQueuedWrite([&catalog, &version]() {
+                return catalog.setTakeLatestVersion(version.imageId, version.take.take, version.previousLatest, nullptr, true);
+            });
+        } else {
+            error = catalog.runQueuedWrite([&catalog, &version]() { return catalog.removeTake(version.imageId, version.take.take); });
+        }
+        if (first.empty() && !error.empty()) {
+            first = error;
+        }
+    }
+    return first;
 }
 
 NATRON_NAMESPACE_EXIT

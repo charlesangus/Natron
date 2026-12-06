@@ -119,7 +119,7 @@ the 2D counterpart of M254 - Progressive Viewer Render, which covers the 3D view
   - approach: remove the direct-source rule (`isDirectSource`, `getDirectRefinementSource`, `showsRefinementOf`). When Progressive is on, a viewer request refines whatever sits downstream, and each pass re-renders the viewed chain. The counter shows when any USDRender upstream of the viewer is refining. Partial passes stay out of the cache downstream as well.
   - verify: Viewer<-Merge<-USDRender refines and shows the counter; downstream outputs of partial passes are not cached; the GUI script is updated to expect it.
   - size: M
-- [ ] M748.P4.T3 — Node selection highlights draw at the node
+- [ ] ~~M748.P4.T3 — Node selection highlights draw at the node~~ (cancelled 2026-12-06: a main regression from M722, filed to the inbox; not M748)
   - files: to be found (`Gui/NodeGraph*`/`Gui/NodeGui*` selection drawing, or the M748 `ViewerGL` overlay changes)
   - approach: diagnose first. If a main build without M748 shows the same thing, it isn't this milestone's bug: file it and report. Otherwise fix the M748 cause.
   - verify: a GUI script selects nodes and checks the highlight sits on the node (screenshot).

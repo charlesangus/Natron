@@ -31,7 +31,9 @@
 #include <cstdint>
 #include <exception>
 #include <stdexcept>
+#include <string>
 #include <utility>
+#include <vector>
 
 #include "Engine/Geo/Sparse/SparseTileVDB.h"
 
@@ -162,6 +164,8 @@ pyroValidateStepSettings(const PyroStepSettings& settings)
     }
     pyroValidateAdvectSettings(settings.advect);
     pyroValidateProjectSettings(settings.project);
+    pyroValidateFieldSettings(settings.fields);
+    pyroValidateCombustionSettings(settings.combustion);
 }
 
 SparseTileField
@@ -215,6 +219,7 @@ PyroStepper::~PyroStepper()
 {
 #ifdef NATRON_HAVE_GPU
     _projectGpu.release();
+    _fields.releaseGpu();
     _device.release();
 #endif
 }
@@ -260,6 +265,7 @@ PyroStepper::releaseGpu()
 {
 #ifdef NATRON_HAVE_GPU
     _projectGpu.release();
+    _fields.releaseGpu();
     _device.release();
 #endif
     _deviceCurrent = false;
@@ -306,7 +312,9 @@ PyroStepper::substep(const PyroStepSettings& settings,
                      std::string* error)
 {
     const bool resize = !(settings.staticBounds && _bounded);
-    if (hooks.source || hooks.forces || resize) {
+    const bool expand = settings.combustion.addExpansion && !settings.sourceOnly;
+    int expansion = -1;
+    if (hooks.source || hooks.forces || resize || expand) {
         if (!hostStage(error)) {
             return false;
         }
@@ -324,6 +332,9 @@ PyroStepper::substep(const PyroStepSettings& settings,
                     resetEnteredTiles(_field, settings.resetFields);
                 }
             }
+            if (expand) {
+                expansion = pyroApplyExpansion(_field, settings.combustion);
+            }
             if (hooks.forces && !settings.sourceOnly) {
                 hooks.forces(_field, sub);
             }
@@ -334,7 +345,17 @@ PyroStepper::substep(const PyroStepSettings& settings,
     if (settings.sourceOnly || (sub.dt <= 0.) || (_field.tileCount() == 0)) {
         return true;
     }
-    const std::vector<std::string> names = pyroAdvectFieldNames(settings.advect);
+    std::vector<std::string> names = pyroAdvectFieldNames(settings.advect);
+    for (const std::string& name : pyroFieldAdvectNames(settings.fields)) {
+        if (std::find(names.begin(), names.end(), name) == names.end()) {
+            names.push_back(name);
+        }
+    }
+    PyroProjectSettings project = settings.project;
+    if (expansion >= 0) {
+        project.pressure.goalDivergenceField = expansion;
+    }
+    const bool speed = settings.fields.calculateSpeed;
 #ifdef NATRON_HAVE_GPU
     if (_runtime) {
         if (!deviceStage(error)) {
@@ -346,6 +367,20 @@ PyroStepper::substep(const PyroStepSettings& settings,
             s = hooks.forcesGpu(*ctx, _field, _device, sub);
         }
         if (s) {
+            s = pyroApplyFieldsGpu(*ctx, _field, _device, sub.dt, settings.fields, settings.combustion);
+        }
+        PyroSolveStats diffused;
+        diffused.converged = true;
+        if (s && pyroDiffusesTemperature(settings.fields.temperature, sub.dt)) {
+            s = ctx->submitAndWait();
+            if (s) {
+                s = _fields.diffuseGpu(*_runtime, _field, _device, sub.dt, settings.fields.temperature, diffused);
+            }
+            if (s) {
+                s = _runtime->newRecordContext(ctx);
+            }
+        }
+        if (s) {
             s = pyroAdvectFieldsGpu(*ctx, _field, _device, sub.dt, settings.advect, names);
         }
         if (s) {
@@ -353,24 +388,39 @@ PyroStepper::substep(const PyroStepSettings& settings,
         }
         PyroProjectStats projected;
         if (s) {
-            s = _projectGpu.step(*_runtime, _field, _device, sub.dt, settings.advect, settings.project, projected);
+            s = _projectGpu.step(*_runtime, _field, _device, sub.dt, settings.advect, project, projected);
+        }
+        if (s && speed) {
+            s = _runtime->newRecordContext(ctx);
+            if (s) {
+                s = pyroCalculateSpeedGpu(*ctx, _field, _device);
+            }
+            if (s) {
+                s = ctx->submitAndWait();
+            }
         }
         _hostCurrent = false;
         if (!s) {
             return fail(error, "pyro step: the GPU solve failed: " + s.message);
         }
         if (stats) {
-            stats->converged = stats->converged && projected.converged;
+            stats->converged = stats->converged && projected.converged && diffused.converged;
+            stats->removedNetDivergence = stats->removedNetDivergence || projected.pressure.removedNetDivergence;
         }
 
         return true;
     }
 #endif
     try {
+        const PyroSolveStats diffused = _fields.apply(_field, sub.dt, settings.fields, settings.combustion);
         pyroAdvectFields(_field, sub.dt, settings.advect, names);
-        const PyroProjectStats projected = _project.step(_field, sub.dt, settings.advect, settings.project);
+        const PyroProjectStats projected = _project.step(_field, sub.dt, settings.advect, project);
+        if (speed) {
+            pyroCalculateSpeed(_field);
+        }
         if (stats) {
-            stats->converged = stats->converged && projected.converged;
+            stats->converged = stats->converged && projected.converged && diffused.converged;
+            stats->removedNetDivergence = stats->removedNetDivergence || projected.pressure.removedNetDivergence;
         }
     } catch (const std::exception& e) {
         return fail(error, e.what());
@@ -396,6 +446,18 @@ PyroStepper::step(int frame,
     PyroStepStats local;
     PyroStepStats* out = stats ? stats : &local;
     *out = PyroStepStats();
+    if (pyroFieldsMissing(_field, settings.fields, settings.combustion)) {
+        if (!hostStage(error)) {
+            return PyroStepResult::eFailed;
+        }
+        try {
+            (void)pyroAddFields(_field, settings.fields, settings.combustion);
+        } catch (const std::exception& e) {
+            (void)fail(error, e.what());
+
+            return PyroStepResult::eFailed;
+        }
+    }
 
     const double globalDt = settings.timeScale / settings.framesPerSecond / settings.globalSubsteps;
     int index = 0;

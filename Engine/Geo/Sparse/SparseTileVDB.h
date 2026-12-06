@@ -102,6 +102,15 @@ bool sparseTileImportVector(SparseTileField& field,
                             std::string* error);
 
 /**
+ * @brief Adds to the active set the tiles a scalar or vector grid would add, without reading its
+ * values into any field, so a reader can keep the topology of grids it does not sample. Fails as
+ * the imports do, or when the grid is neither a Float nor a Vec3f grid.
+ **/
+bool sparseTileImportTiles(SparseTileField& field,
+                           const GeoVDBGridBaseConstPtr& grid,
+                           std::string* error);
+
+/**
  * @brief Reads a Vec3f staggered grid into the velocity lattice, whose tiles are those the scalar
  * active set implies; it never changes the active set. A grid on the lattice writes only the
  * voxels it has leaves for. Any other grid is sampled at every face of every velocity tile,

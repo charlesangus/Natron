@@ -38,6 +38,7 @@
 
 #include <QString>
 
+#include "Engine/EngineFwd.h"
 #include "Engine/Geo/GeoVDBDisplayMesh.h"
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/ViewerMarkers.h"
@@ -169,6 +170,22 @@ public:
     // The guide prims last authored, by prim name.
     std::map<std::string, GeoGuideSummary> getGuideSummary() const;
 
+    /**
+     * @brief Display-only geometry nodes give the view, each under the name of the node it is
+     * from: drawn as guide-purpose prims, in world space, in a layer of its own stacked over the
+     * payload, and never part of anything a render of the stage sees. Over a stage that is not
+     * viewer geometry, the stage's own guides show while any node guide does. Empty for none. True if
+     * that changes what the next sync authors; whether the layer is staged at all can change
+     * too, which only a sync of the payload brings, see hasNodeGuideLayer().
+     **/
+    bool setNodeGuides(std::vector<std::pair<std::string, GeoDetailConstPtr>> guides);
+
+    // Whether the last staged payload holds the layer setNodeGuides() authors.
+    bool hasNodeGuideLayer() const;
+
+    // The identifier of the layer setNodeGuides() authors, empty before the first is staged.
+    std::string getNodeGuideLayerIdentifier() const;
+
     // How many syncs brought the viewed geometry's layers to a new detail in place.
     U64 getRefreshCount() const;
 
@@ -225,6 +242,11 @@ public:
                           GeoComponentSelection* selection) const;
 
 private:
+    // stagedPayload() for the geometry display layer alone, @p geometry telling whether the
+    // payload holds viewer geometry layers.
+    ScenePayload stagedGeometryPayload(const ScenePayload& payload,
+                                       bool geometry);
+
     struct Implementation;
 
     const std::unique_ptr<Implementation> _imp;

@@ -28,8 +28,10 @@
 
 #include "Global/Macros.h"
 
+#include <array>
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -37,6 +39,9 @@
 #include <vector>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Geo/Pyro/PyroCombustion.h"
+#include "Engine/Geo/Pyro/PyroControlField.h"
+#include "Engine/Geo/Pyro/PyroFields.h"
 #include "Engine/Geo/Pyro/PyroForces.h"
 #include "Engine/Geo/Pyro/PyroSource.h"
 #include "Engine/Geo/Pyro/PyroStep.h"
@@ -46,6 +51,7 @@
 #include "Engine/Nodes/Loop/LoopEndCooks.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/NativeKnobRepeat.h"
+#include "Engine/Nodes/Pyro/PyroGuides.h"
 
 #define PLUGINID_NATRON_PYROSOLVER "PyroSolver"
 
@@ -127,7 +133,64 @@
 #define kPyroSolverParamSingleVCycleForPressureProjection "singleVCycleForPressureProjection"
 #define kPyroSolverParamResetRule "resetRule"
 #define kPyroSolverParamFieldsToReset "fieldsToReset"
+#define kPyroSolverParamDissipation "dissipation"
+#define kPyroSolverParamDissipationRate "dissipationRate"
+#define kPyroSolverParamClampBelow "clampBelow"
+#define kPyroSolverParamClampThreshold "clampThreshold"
+#define kPyroSolverParamUseControlField "useControlField"
+#define kPyroSolverParamControlField "controlField"
+#define kPyroSolverParamControlRange "controlRange"
+#define kPyroSolverParamComputeControlRange "computeControlRange"
+#define kPyroSolverParamRemapControlField "remapControlField"
+#define kPyroSolverParamControlRamp "controlRamp"
+#define kPyroSolverParamEmitDensityFromFlame "emitDensityFromFlame"
+#define kPyroSolverParamDensityOperation "densityOperation"
+#define kPyroSolverParamDensityEmissionScale "densityEmissionScale"
+#define kPyroSolverParamDensityFlameRange "densityFlameRange"
+#define kPyroSolverParamComputeDensityFlameRange "computeDensityFlameRange"
+#define kPyroSolverParamRemapDensityFlameRange "remapDensityFlameRange"
+#define kPyroSolverParamDensityFlameRamp "densityFlameRamp"
+#define kPyroSolverParamTemperatureDiffusion "temperatureDiffusion"
+#define kPyroSolverParamCoolingRate "coolingRate"
+#define kPyroSolverParamEmitTemperatureFromFlame "emitTemperatureFromFlame"
+#define kPyroSolverParamTemperatureOperation "temperatureOperation"
+#define kPyroSolverParamTemperatureStrength "temperatureStrength"
+#define kPyroSolverParamTemperatureEmissionScale "temperatureEmissionScale"
+#define kPyroSolverParamTemperatureFlameRange "temperatureFlameRange"
+#define kPyroSolverParamComputeTemperatureFlameRange "computeTemperatureFlameRange"
+#define kPyroSolverParamRemapTemperatureFlameRange "remapTemperatureFlameRange"
+#define kPyroSolverParamTemperatureFlameRamp "temperatureFlameRamp"
+#define kPyroSolverParamCreateFlameField "createFlameField"
+#define kPyroSolverParamFlameLifespan "flameLifespan"
+#define kPyroSolverParamAddExpansion "addExpansion"
+#define kPyroSolverParamFlameExpansionRate "flameExpansionRate"
+#define kPyroSolverParamExpansionFlameRange "expansionFlameRange"
+#define kPyroSolverParamRemapExpansionFlameRange "remapExpansionFlameRange"
+#define kPyroSolverParamExpansionFlameRamp "expansionFlameRamp"
+#define kPyroSolverParamCreateCdAndAlphaFields "createCdAndAlphaFields"
+#define kPyroSolverParamDefaultColor "defaultColor"
+#define kPyroSolverParamDefaultAlpha "defaultAlpha"
+#define kPyroSolverParamColorDissipation "colorDissipation"
+#define kPyroSolverParamOnlyDissipateAlpha "onlyDissipateAlpha"
+#define kPyroSolverParamColorControlField "colorControlField"
+#define kPyroSolverParamColorControlRange "colorControlRange"
+#define kPyroSolverParamRemapColorControlField "remapColorControlField"
+#define kPyroSolverParamColorControlFieldRamp "colorControlFieldRamp"
+#define kPyroSolverParamBlur "blur"
+#define kPyroSolverParamBlurRadius "blurRadius"
+#define kPyroSolverParamSharpening "sharpening"
+#define kPyroSolverParamSharpenRadius "sharpenRadius"
+#define kPyroSolverParamSharpenThreshold "sharpenThreshold"
+#define kPyroSolverParamCalculateSpeedField "calculateSpeedField"
+#define kPyroSolverParamViscosity "viscosity"
 #define kPyroSolverParamFieldsToExport "fieldsToExport"
+#define kPyroSolverParamFieldGuide "fieldGuide"
+#define kPyroSolverParamVisualizeAs "visualizeAs"
+#define kPyroSolverParamPlaneOrientation "planeOrientation"
+#define kPyroSolverParamPlanePosition "planePosition"
+#define kPyroSolverParamGuideRange "guideRange"
+#define kPyroSolverParamComputeGuideRange "computeGuideRange"
+#define kPyroSolverParamGuideDivisions "guideDivisions"
 #define kPyroSolverExportGroup "exportField"
 #define kPyroSolverExportEnabled "export"
 #define kPyroSolverExportField "field"
@@ -179,11 +242,13 @@ public:
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_PYROSOLVER,
         .label = "PyroSolver",
-        .description = "Simulates smoke from source volumes. Each frame after Start Frame is solved from the frame "
+        .description = "Simulates smoke and fire from source volumes. Each frame after Start Frame is solved from the frame "
                        "before: the Source Volumes list merges VDB primitives of Volumes For Sourcing into the fields "
                        "(by default density and temperature take the larger of their value and the source's), the "
                        "simulated region grows and shrinks with the smoke (Bounds), buoyancy, gravity, wind and force "
-                       "volumes push the velocity, and the fields are carried by a velocity kept divergence-free. "
+                       "volumes push the velocity, density dissipates, temperature diffuses and cools, flame burns "
+                       "away and can emit density, heat and expansion, and the fields are carried by a velocity kept "
+                       "divergence-free. "
                        "Before Start Frame the output is empty; from it, one VDB primitive per field the Export Fields "
                        "list names, density, temperature and vel by default. Solved frames are kept, "
                        "in RAM and then on disk, so playing back or scrubbing does not solve them again; an edit to a "
@@ -228,6 +293,15 @@ public:
     /** @brief The Export Fields entries turned on at @p time, in list order, each field once. */
     std::vector<PyroExportField> readExportFields(double time) const WARN_UNUSED_RETURN;
 
+    /** @brief The Density, Temperature, Color and Speed pages at @p time. */
+    PyroFieldSettings readFieldSettings(double time) const WARN_UNUSED_RETURN;
+
+    /** @brief The Flame page at @p time. */
+    PyroCombustionSettings readCombustionSettings(double time) const WARN_UNUSED_RETURN;
+
+    /** @brief The Field Guides page at @p time. */
+    PyroGuideSettings readGuideSettings(double time) const WARN_UNUSED_RETURN;
+
     /** @brief The step settings at @p time, with the simulation type's restrictions applied. */
     PyroStepSettings readStepSettings(double time) const WARN_UNUSED_RETURN;
 
@@ -245,6 +319,15 @@ public:
     bool getResidentFrame(int* frame) const WARN_UNUSED_RETURN;
 
     /**
+     * @brief The Field Guide of the solved frame at @p time held in memory, drawn from the solved
+     * state as it is; never solves. False, with @p note saying why, when that frame is not held.
+     **/
+    virtual bool getGeoNodeGuides(double time,
+                                  const std::atomic<bool>* cancelled,
+                                  GeoDetailConstPtr* guide,
+                                  std::string* note) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /**
      * @brief A stepper going on from @p solved, the output of a solved frame, or from an empty
      * field when it is null. Null, with @p error set, when @p solved cannot be read back.
      **/
@@ -256,6 +339,14 @@ public:
 private:
     struct Resident;
     struct GpuChoice;
+
+    // A range, its Compute button, the toggle that turns the ramp on and the ramp, as one group.
+    struct RemapKnobs {
+        KnobDoubleWPtr range;
+        KnobButtonWPtr compute;
+        KnobBoolWPtr remap;
+        KnobParametricWPtr ramp;
+    };
 
     // Leaves @p resident at its last solved frame by dropping the stepper whose field holds part of
     // the next one; a walk taking the resident rebuilds a stepper from its output.
@@ -270,6 +361,7 @@ private:
                              bool originatedFromMainThread) OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void onKnobsAboutToBeLoaded(const Serialization::NodeSerializationPtr& serialization) OVERRIDE FINAL;
     virtual void onKnobsLoaded() OVERRIDE FINAL;
+    virtual void quitBackgroundWork(bool blocking) OVERRIDE FINAL;
     virtual bool needsOrderedFrames() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual StatusEnum getPreferredMetadataAt(double time,
                                               ViewIdx view,
@@ -292,11 +384,54 @@ private:
                               const KnobPagePtr& wind,
                               const KnobPagePtr& external);
     void initializeAdvancedKnobs(const KnobPagePtr& page);
+    void initializeDensityKnobs(const KnobPagePtr& page);
+    void initializeTemperatureKnobs(const KnobPagePtr& page);
+    void initializeFlameKnobs(const KnobPagePtr& page);
+    void initializeColorKnobs(const KnobPagePtr& page);
+    void initializeSpeedAndViscosityKnobs(const KnobPagePtr& page);
+    void initializeGuideKnobs(const KnobPagePtr& page);
+    // Adds the knobs of @p group that are named; a null name skips that knob.
+    void addRemapKnobs(const KnobPagePtr& page,
+                       RemapKnobs& group,
+                       const char* rangeName,
+                       const char* computeName,
+                       const char* remapName,
+                       const char* rampName,
+                       const std::string& what);
+    PyroRemapSettings readRemap(const RemapKnobs& group,
+                                double time) const WARN_UNUSED_RETURN;
+    void enableRemapKnobs(const RemapKnobs& group,
+                          bool enabled);
+    // Starts a range job for the solved field @p fieldName held in memory; the range is set later
+    // on the main thread, or left with a message posted when there is none or it is empty.
+    void computeFieldRange(const std::string& fieldName,
+                           const KnobDoubleWPtr& range,
+                           const KnobButtonPtr& button);
+    using RangeCompute = std::function<bool(const GeoDetail& solved,
+                                            const Settings& settings,
+                                            const std::atomic<bool>* cancelled,
+                                            std::array<double, 2>& range)>;
+    // Runs @p compute on the solved frame held in memory on a worker, superseding the job last
+    // started from @p button, and sets @p rangeKnob from it on the main thread. Posts @p missing
+    // and keeps the range when no frame is held or @p compute finds nothing.
+    void cancelRangeJobs();
+    void startRangeJob(const KnobButtonPtr& button,
+                       const KnobDoubleWPtr& rangeKnob,
+                       const RangeCompute& compute,
+                       const std::string& missing);
+    void finishRangeJob(const KnobI* button,
+                        const std::shared_ptr<std::atomic<bool>>& job,
+                        const KnobDoubleWPtr& rangeKnob,
+                        bool found,
+                        const std::array<double, 2>& range,
+                        const std::string& computing,
+                        const std::string& missing);
     static RepeatedBlockSpec sourceSpec();
     static RepeatedBlockSpec exportSpec();
     void refreshEnabledKnobs();
     void refreshSourceKnobs(int block);
     void computeDensityRange();
+    void computeGuideRange();
 
     void postMessage(MessageTypeEnum type,
                      const std::string& message);
@@ -386,6 +521,50 @@ private:
     KnobBoolWPtr _singleVCycleForPressureProjection;
     KnobChoiceWPtr _resetRule;
     KnobStringWPtr _fieldsToReset;
+    KnobBoolWPtr _dissipation;
+    KnobDoubleWPtr _dissipationRate;
+    KnobBoolWPtr _clampBelow;
+    KnobDoubleWPtr _clampThreshold;
+    KnobBoolWPtr _useControlField;
+    KnobStringWPtr _controlField;
+    RemapKnobs _control;
+    KnobBoolWPtr _emitDensityFromFlame;
+    KnobChoiceWPtr _densityOperation;
+    KnobDoubleWPtr _densityEmissionScale;
+    RemapKnobs _densityFlame;
+    KnobDoubleWPtr _temperatureDiffusion;
+    KnobDoubleWPtr _coolingRate;
+    KnobBoolWPtr _emitTemperatureFromFlame;
+    KnobChoiceWPtr _temperatureOperation;
+    KnobDoubleWPtr _temperatureStrength;
+    KnobDoubleWPtr _temperatureEmissionScale;
+    RemapKnobs _temperatureFlame;
+    KnobBoolWPtr _createFlameField;
+    KnobDoubleWPtr _flameLifespan;
+    KnobBoolWPtr _addExpansion;
+    KnobDoubleWPtr _flameExpansionRate;
+    RemapKnobs _expansionFlame;
+    KnobBoolWPtr _createCdAndAlphaFields;
+    KnobColorWPtr _defaultColor;
+    KnobDoubleWPtr _defaultAlpha;
+    KnobDoubleWPtr _colorDissipation;
+    KnobBoolWPtr _onlyDissipateAlpha;
+    KnobStringWPtr _colorControlField;
+    RemapKnobs _colorControl;
+    KnobBoolWPtr _blur;
+    KnobDoubleWPtr _blurRadius;
+    KnobDoubleWPtr _sharpening;
+    KnobDoubleWPtr _sharpenRadius;
+    KnobDoubleWPtr _sharpenThreshold;
+    KnobBoolWPtr _calculateSpeedField;
+    KnobDoubleWPtr _viscosity;
+    KnobChoiceWPtr _fieldGuide;
+    KnobChoiceWPtr _visualizeAs;
+    KnobChoiceWPtr _planeOrientation;
+    KnobDoubleWPtr _planePosition;
+    KnobDoubleWPtr _guideRange;
+    KnobButtonWPtr _computeGuideRange;
+    KnobIntWPtr _guideDivisions;
     NativeKnobRepeat _exports;
 
     LoopEndCooks _cooks { this };
@@ -400,6 +579,9 @@ private:
     std::atomic<std::uint64_t> _gpuSolvedFrames { 0 };
 
     std::unique_ptr<GeoSimCache> _simCache;
+
+    // The cancel flag of the range job running for each Compute Range button; main thread only.
+    std::map<const KnobI*, std::shared_ptr<std::atomic<bool>>> _rangeJobs;
 
     // The cache holds only details; the solved state a walk can go on from without converting VDB
     // primitives back, and the GPU buffers holding it, live here.

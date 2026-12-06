@@ -2,9 +2,9 @@
 
 Tolerance: none recorded.
 
-PyroSolver simulates smoke. Its fields (density, temperature and the velocity `vel`) live on a grid of 8x8x8-voxel tiles. Each frame after **Start Frame** is solved from the frame before it: the sources merge into the fields, the forces act on the velocity, the fields move with the velocity, and a pressure solve makes the velocity divergence-free. A frame is split into substeps that each run all of these.
+PyroSolver simulates smoke and fire. Its fields (density, temperature, flame and the velocity `vel`, with optional colour, alpha and speed) live on a grid of 8x8x8-voxel tiles. Each frame after **Start Frame** is solved from the frame before it: the sources merge into the fields, the forces act on the velocity, the fields move with the velocity, and a pressure solve makes the velocity divergence-free. A frame is split into substeps that each run all of these.
 
-Before Start Frame the output is empty. From it, the output holds one VDB primitive per field the **Export Fields** list names: `density`, `temperature` and `vel` by default. Scalar fields are fog volumes and the velocity is a staggered vector grid.
+Before Start Frame the output is empty. From it, the output holds one VDB primitive per field the **Export Fields** list names: `density`, `temperature` and `vel` by default. Scalar fields are fog volumes and the velocity is a staggered vector grid. A **Field Guide** is never part of the output.
 
 Solved frames are kept, in RAM and then on disk, so playing back or scrubbing does not solve them again. Any edit to a parameter or an input starts the simulation over from Start Frame.
 
@@ -49,7 +49,7 @@ Solved frames are kept, in RAM and then on disk, so playing back or scrubbing do
 
 - **Limit Maximum Size** clips the simulated region to the **Size** and **Center** box. Dense and Minimal GPU always do. Off by default; the box is 4 x 6 x 4 around (0, 2, 0).
 - **Padding** is the room kept around the voxels of the reference fields, in world units. 0.2 by default.
-- **Reference Fields** are the fields whose voxels above **Reference Threshold** keep their surroundings simulated. `density` and 0.001 by default.
+- **Reference Fields** are the fields whose voxels above **Reference Threshold** keep their surroundings simulated. `density flame` and 0.001 by default, so a source that only fills flame keeps its region simulated; `flame` is skipped while **Create Flame Field** is off.
 - **Extra Fields** are fields whose tiles holding anything stay simulated, without padding. Empty by default.
 - **Resize In Full Tiles** pads around whole tiles rather than around the voxels above the threshold. Off by default.
 - **Extrapolate Velocity Into New Tiles** fills the tiles the region grows into with the velocity next to them, fading by **Falloff** per world unit over a band of **Blend Width** times the padding. Off by default; Falloff and Blend Width are 0.
@@ -91,6 +91,60 @@ The Bounds controls other than the box are used by Sparse only.
 - **Absolute Forces** names vector volumes holding accelerations that act whatever the density.
 
 Both are read at the frame Limit Source Range sources. In the part of a Frame Range cycle that takes no sources, they are read at the last frame of Source Frame Range and keep acting.
+
+### Density
+
+- **Dissipation** fades density at **Dissipation Rate**, the share lost per second: 0.1 leaves 90% after one second. Off by default; 0.1.
+- **Clamp Below** sets density below **Clamp Threshold** to 0 after dissipation. Off by default; 0.001.
+- **Use Control Field** scales the dissipation voxel by voxel by **Control Field** mapped from **Control Range** to [0, 1], through **Control Ramp** when **Remap Control Field** is on. **Compute Control Range** sets the range to the smallest and largest value over the active tiles of the last solved frame in memory, and keeps it when there is none. Off by default; `density`, 0 to 1.
+- **Emit Density From Flame** turns flame into density: flame mapped from **Density Flame Range** (through **Density Flame Ramp** when **Remap Density Flame Range** is on), times **Density Emission Scale**, is combined by **Density Operation**, Maximum or Add (per second). **Compute Density Flame Range** sets the range from the solved flame. Off by default.
+
+### Temperature
+
+- **Temperature Diffusion** spreads heat to neighbouring voxels, in world units squared per second, with an implicit solve. 0 by default.
+- **Cooling Rate** is the share of temperature lost per second. 0 by default.
+- **Emit Temperature From Flame** turns flame into heat, mapped as for density through the Temperature Flame controls and **Temperature Emission Scale**. **Temperature Operation** Pull raises temperature toward the emission, closing 1 - 1/e of the gap per second at a **Temperature Strength** of 1; Add adds the emission per second. Off by default.
+
+### Flame
+
+- **Create Flame Field** adds a `flame` field that sources fill. Each voxel burns down by 1 every **Flame Lifespan** seconds, which needs Create Flame Field on. On by default; 0.5 seconds.
+- **Add Expansion**, which needs Create Flame Field on, makes burning gas push outward: flame mapped from **Expansion Flame Range** (through **Expansion Flame Ramp** when **Remap Expansion Flame Range** is on), times **Flame Expansion Rate**, is written to a `divergence` field the pressure solve aims for. Expanding gas needs an open side to leave through; in a region with none, the pressure solve removes the mean and the node warns. Off by default; 1.
+
+### Color
+
+- **Create Cd And Alpha Fields** adds a colour field `Cd` and an `alpha` field that the smoke carries. **Default Color** and **Default Alpha** are their values outside the smoke. Off by default; white and 0.
+- **Color Dissipation** closes this share of the gap to the defaults per second, alpha only while **Only Dissipate Alpha** is on. With **Remap Color Control Field** on, it is scaled by **Color Control Field** mapped from **Color Control Range** through **Color Control Field Ramp**. 0 by default.
+- **Blur** spreads Cd over **Blur Radius** world units per second.
+- **Sharpening** raises the contrast of Cd by this much per second of its difference from Cd blurred over **Sharpen Radius**, wherever that difference exceeds **Sharpen Threshold**. 0 by default.
+
+### Speed And Viscosity
+
+- **Calculate Speed Field** adds a `speed` field holding the length of the velocity at each voxel centre after the pressure solve. Off by default.
+- **Viscosity** evens out the velocity of neighbouring voxels, in world units squared per second, with an implicit solve. 0 by default.
+
+### Field Guides
+
+A field guide is geometry the 3D view draws over the output, as a guide, while the solver is viewed or its settings panel is open, so you see what the solved frame holds. It is never part of the output: nothing downstream sees it and a render never includes it. It is drawn from the frame the solver already holds in memory, solved fields as they are. Changing a guide control only redraws the guide; nothing is solved again. A frame not solved yet, or no longer in memory, draws no guide until it is solved, and the view says so.
+
+- **Field Guide** chooses what is drawn. No Guide by default.
+  - **Density**, **Temperature** and **Flame** draw that field. Flame draws nothing while Create Flame Field is off.
+  - **Velocity** draws a line from each sample as far as the velocity carries it in one frame, coloured by speed.
+  - **Speed** draws the `speed` field when Calculate Speed Field is on, and the length of the velocity otherwise.
+  - **Divergence** draws the goal divergence of the flame expansion, and nothing while Add Expansion is off.
+  - **Pressure** and **Collision** draw a field named `pressure` or `collision`. Solved frames do not keep the pressure, and no collision field is simulated, so without a source of that name they draw nothing.
+  - **Voxel Size** draws a box one voxel across at the low corner of the active tiles.
+  - **Bounding Box** draws a box around every active tile.
+  - **Active Region** draws a box around each active tile.
+  A guide that cannot draw, for a field the simulation lacks or a frame with no active tiles, draws nothing and the view says why.
+- **Visualize As** chooses how a field guide draws the field:
+  - **3D** puts a point at the centre of each cell of Guide Divisions that lies in an active tile, sized to half a cell, or a velocity line from it.
+  - **Plane** draws a slice: a quad per cell with the colour of the field sampled at its centre, or a velocity line from that centre.
+  Plane by default.
+- **Plane Orientation** is the pair of axes the plane spans: XY, YZ or ZX. XY by default.
+- **Plane Position** is a point on the plane. Only its coordinate along the plane's normal counts; the plane spans the bounds of the active tiles in the other two axes. A plane outside those bounds draws nothing. (0, 0, 0) by default.
+- **Guide Range** maps field values onto the colour ramp, blue at the first value through cyan, green and yellow to red at the second; for Velocity the value is the speed. Values below the first are not drawn, and in 3D values equal to it neither, so empty air stays clear. 0 to 1 by default.
+- **Compute Guide Range** sets Guide Range to the smallest and largest value the guide reads over the active tiles of the last solved frame in memory. It reads the frame in the background and sets the range once done, the node's message saying it is computing until then; pressing it again starts over. With no such frame or no active tiles it keeps the range and says so in the node's message.
+- **Guide Divisions** is how many cells the guide samples along x, y and z across the bounds of the active tiles; a plane uses the two along its axes. 40, 40, 40 by default.
 
 ### Advanced
 

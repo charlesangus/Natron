@@ -597,6 +597,9 @@ Q_SIGNALS:
     // A node or a connection of a node graph came or went.
     void nodeGraphTopologyChanged();
 
+    // A settings panel was opened or closed.
+    void settingsPanelsChanged();
+
     void s_doProgressStartOnMainThread(KnobHolder* effect, const QString &message, const QString &messageid, bool canCancel);
 
     void s_doProgressEndOnMainThread(KnobHolder* effect);

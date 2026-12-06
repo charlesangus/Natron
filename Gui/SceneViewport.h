@@ -34,6 +34,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Global/GLIncludes.h" // must come before qopengl.h
@@ -1870,6 +1871,16 @@ public:
     void setViewedNodeProvider(const std::function<NodePtr()>& provider);
 
     /**
+     * @brief Sets the function listing the nodes whose settings panels are open. They and the
+     * viewed node are asked for display-only guides (NativeEffectBase::getGeoNodeGuides()), drawn
+     * over the scene and never part of it. For scripts, natronGeoNodeGuideLayer is the identifier
+     * of the layer the guides are authored in, natronGeoNodeGuideNotes what the nodes said of
+     * their guides, natronGeoNodeGuideFrame the frame they were built at, and
+     * natronGeoNodeGuidePending whether newer guides are being built.
+     **/
+    void setOpenNodesProvider(const std::function<std::vector<NodePtr>()>& provider);
+
+    /**
      * @brief The Viewer node whose polygon budget knobs the view reads, and what runs an edit of
      * them from the view's menu as one undoable entry. Without a node there is no budget.
      **/
@@ -1933,6 +1944,14 @@ public:
 
     // Reads the handles of the provided node's op from its knobs, at the shown frame.
     void refreshTransformHandles();
+
+    /**
+     * @brief Asks the viewed node and those with open panels for their guides at the shown frame
+     * when one of them, the frame or the synced scene changed since last asked. The guides are
+     * built off the main thread, a newer request cancelling an older one, and handed to the
+     * geometry display once built; the previous guides stay drawn meanwhile.
+     **/
+    void refreshNodeGuides();
 
     /**
      * @brief Destroys the renderer's engine and the GPU memory it holds, in this widget's context,
@@ -2315,6 +2334,15 @@ private:
 
     // Shows message over the view for a few seconds.
     void showTransformMessage(const QString& message);
+
+    /**
+     * @brief Main thread: hands the guides and notes the request serial made at frame to the
+     * geometry display, unless a later request was made since.
+     **/
+    void applyNodeGuides(U64 serial,
+                         double frame,
+                         std::vector<std::pair<std::string, GeoDetailConstPtr>> guides,
+                         const QStringList& notes);
 
     // A menu of the cameras at paths, under the pointer: the one picked is looked through, locked.
     void showLockCameraMenu(const std::vector<std::string>& paths);

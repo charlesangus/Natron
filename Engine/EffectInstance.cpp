@@ -38,6 +38,7 @@
 #include <optional>
 #include <sstream> // stringstream
 #include <stdexcept>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -5822,6 +5823,51 @@ EffectInstance::isRegionOfDefinitionInfinite(double time,
     return ((stat == eStatusOK) || (stat == eStatusReplyDefault)) && rod.isInfinite();
 }
 
+namespace {
+
+struct RegionOfDefinitionFailure {
+    StatusEnum status;
+    RectD rod;
+};
+
+typedef std::map<std::tuple<const EffectInstance*, U64, double, int, unsigned int>, RegionOfDefinitionFailure> RegionOfDefinitionFailureMap;
+
+thread_local RegionOfDefinitionFailureMap* regionOfDefinitionFailures = nullptr;
+
+} // namespace
+
+EffectInstance::RegionOfDefinitionFailureScope::RegionOfDefinitionFailureScope()
+    : _outermost(regionOfDefinitionFailures == nullptr)
+{
+    if (_outermost) {
+        regionOfDefinitionFailures = new RegionOfDefinitionFailureMap;
+    }
+}
+
+EffectInstance::RegionOfDefinitionFailureScope::~RegionOfDefinitionFailureScope()
+{
+    if (_outermost) {
+        delete regionOfDefinitionFailures;
+        regionOfDefinitionFailures = nullptr;
+    }
+}
+
+bool
+EffectInstance::isRegionOfDefinitionKnown(U64 hash,
+                                          double time,
+                                          const RenderScale& scale,
+                                          ViewIdx view) const
+{
+    const unsigned int mipmapLevel = scale.toMipmapLevel();
+    RectD rod;
+
+    if (_imp->actionsCache->getRoDResult(hash, time, view, mipmapLevel, &rod)) {
+        return true;
+    }
+
+    return regionOfDefinitionFailures && (regionOfDefinitionFailures->count(std::make_tuple(this, hash, time, view.value(), mipmapLevel)) != 0);
+}
+
 StatusEnum
 EffectInstance::getRegionOfDefinition_public(U64 hash,
                                              double time,
@@ -5870,6 +5916,20 @@ EffectInstance::getRegionOfDefinition_public(U64 hash,
             return preferredInput->getEffectInstance()->getRegionOfDefinition_public(preferredInput->getEffectInstance()->getRenderHash(), time, scale, view, rod, isProjectFormat);
         }
 
+        const RegionOfDefinitionFailureScope failures;
+        const std::tuple<const EffectInstance*, U64, double, int, unsigned int> failureKey(this, hash, time, view.value(), mipmapLevel);
+        {
+            RegionOfDefinitionFailureMap::const_iterator failed = regionOfDefinitionFailures->find(failureKey);
+            if (failed != regionOfDefinitionFailures->end()) {
+                *rod = failed->second.rod;
+
+                return failed->second.status;
+            }
+        }
+
+        // Cold, each input's query recurses into its own inputs, a stack frame chain as deep as the graph.
+        warmInputRegionsOfDefinition(hash, time, view, mipmapLevel);
+
         const CleanHashSnapshot clean(getNode(), getCurrentRestrictedRenderContext());
         StatusEnum ret;
         {
@@ -5883,6 +5943,7 @@ EffectInstance::getRegionOfDefinition_public(U64 hash,
                 // a content hash is reached again whenever its state is, so a cached failure would
                 // replay there. Only a successfully computed empty RoD is cached.
                 _imp->actionsCache->clearResults(hash);
+                (*regionOfDefinitionFailures)[failureKey] = RegionOfDefinitionFailure { ret, *rod };
 
                 return ret;
             }
@@ -7869,29 +7930,70 @@ curveContextVariesOverFrames(const RotoCurveContextPtr& context)
 }
 
 static bool
-isFrameVaryingOrAnimated_impl(const EffectInstance* node,
+isFrameVaryingOrAnimatedOwn(const EffectInstance* node)
+{
+    return const_cast<EffectInstance*>(node)->getTimeInvariantMetadata()->getIsFrameVarying() || node->getHasAnimation() || curveContextVariesOverFrames(node->getNode()->getCurveContext());
+}
+
+static bool
+isFrameVaryingOrAnimated_impl(const EffectInstance* root,
                               std::map<const EffectInstance*, bool>& memo)
 {
-    std::map<const EffectInstance*, bool>::iterator found = memo.find(node);
-    if (found != memo.end()) {
-        return found->second;
-    }
-    // Inserted as false before recursing so a node reached again while its inputs are still being walked does not loop.
-    std::map<const EffectInstance*, bool>::iterator slot = memo.insert(std::make_pair(node, false)).first;
-    bool ret = const_cast<EffectInstance*>(node)->getTimeInvariantMetadata()->getIsFrameVarying() || node->getHasAnimation() || curveContextVariesOverFrames(node->getNode()->getCurveContext());
-    if (!ret && !node->isOutputTimeInvariantWhateverInputs()) {
-        int maxInputs = node->getNInputs();
-        for (int i = 0; i < maxInputs; ++i) {
-            EffectInstancePtr input = node->getInput(i);
-            if (input && isFrameVaryingOrAnimated_impl(input.get(), memo)) {
-                ret = true;
-                break;
-            }
+    typedef std::map<const EffectInstance*, bool> Memo;
+    {
+        Memo::iterator found = memo.find(root);
+        if (found != memo.end()) {
+            return found->second;
         }
     }
-    slot->second = ret;
 
-    return ret;
+    // Iterative so a chain of tens of thousands of nodes does not grow the caller's stack.
+    struct Frame {
+        const EffectInstance* node;
+        EffectInstancePtr holder;
+        Memo::iterator slot;
+        int nextInput;
+        int maxInputs;
+        bool ret;
+    };
+    std::vector<Frame> stack;
+
+    const auto push = [&memo, &stack](const EffectInstance* node, const EffectInstancePtr& holder) {
+        // Inserted as false before walking the inputs so a node reached again while its inputs are still being walked does not loop.
+        Memo::iterator slot = memo.insert(std::make_pair(node, false)).first;
+        const bool own = isFrameVaryingOrAnimatedOwn(node);
+        const bool walkInputs = !own && !node->isOutputTimeInvariantWhateverInputs();
+        stack.push_back(Frame { node, holder, slot, 0, walkInputs ? node->getNInputs() : 0, own });
+    };
+
+    push(root, EffectInstancePtr());
+    bool childResult = false;
+    while (true) {
+        Frame& top = stack.back();
+        if (!top.ret && top.nextInput < top.maxInputs) {
+            EffectInstancePtr input = top.node->getInput(top.nextInput);
+            ++top.nextInput;
+            if (!input) {
+                continue;
+            }
+            Memo::iterator found = memo.find(input.get());
+            if (found != memo.end()) {
+                top.ret = found->second;
+                continue;
+            }
+            push(input.get(), input);
+            continue;
+        }
+        top.slot->second = top.ret;
+        childResult = top.ret;
+        stack.pop_back();
+        if (stack.empty()) {
+            break;
+        }
+        stack.back().ret = childResult;
+    }
+
+    return childResult;
 }
 
 bool

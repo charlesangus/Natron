@@ -72,3 +72,7 @@ Render MaterialX materials in MoonRay, in `USDRender` and the progressive viewer
   - size: M
 
 **Verification gate:** release gate green per `.local/build-mode`; `USDRenderMoonRayMtlx_Test`, `MtlxMoonRayBackend_Test`, `MtlxParityMoonRay_Test` and `MtlxCoverage_Test` pass; `scene_mtlx_moonray.py` passes under Xvfb. The user's sign-off on references, screenshots and the unsupported list is collected at the UAT of F26 - MaterialX Rendering.
+
+## Decisions
+
+- 2026-12-06 — **Takes over the `natron://` live-texture case from M441 - MoonRay MaterialX Shaders Build:** an `ND_image_color3` (and `ND_tiledimage_*`) reading a `natron://` texture must render and update when its source changes. Needs `Engine/Nodes/Scene/LiveTextureSceneIndex.cpp` to rewrite `natron://` for `ND_image_*`/`ND_tiledimage_*` inputs (today only UsdUVTexture and Cycles image nodes), plus a test case in `Tests/Scene/USDRenderMoonRayMtlxShaders_Test.cpp`. Add it as a task when this milestone starts.

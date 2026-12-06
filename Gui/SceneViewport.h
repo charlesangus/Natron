@@ -2577,6 +2577,9 @@ private:
     // What refreshPaintCounters() adds to publishPaintCounters(), too costly for every sync.
     void publishPaintAttribution();
 
+    // Where the last stroke's paint time went, and pen-up to its last frame carrying a patch.
+    void publishStrokePhases();
+
     // Publishes the dab-to-display timings of the stroke that just ended, or clears them at pen-down.
     void publishStrokeTiming(bool finished);
 

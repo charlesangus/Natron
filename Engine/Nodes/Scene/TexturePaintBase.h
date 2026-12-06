@@ -437,6 +437,19 @@ public:
     };
 
     static LiveAdoptStats getLiveAdoptStats() WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Over the process, nanoseconds summed since start: inside paintDirect() (including any
+     * wait for its texel set), inside patchFrozenTextures(), and inside the commitStroke() that
+     * ends a frozen stroke. Any thread.
+     **/
+    struct PaintPhaseStats {
+        quint64 paintDirectNs = 0;
+        quint64 patchFrozenNs = 0;
+        quint64 commitStrokeNs = 0;
+    };
+
+    static PaintPhaseStats getPaintPhaseStats() WARN_UNUSED_RETURN;
     // The digest parts that differed at the last nonPaint refusal or guard break, comma-separated.
     static std::string getLiveAdoptLastChange() WARN_UNUSED_RETURN;
 

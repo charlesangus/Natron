@@ -453,7 +453,53 @@ paintNodes()
 
     return nodes;
 }
+
+// Written by the baker thread and the main thread, read by the benches.
+struct PaintPhaseCounters {
+    std::atomic<quint64> paintDirectNs { 0 };
+    std::atomic<quint64> patchFrozenNs { 0 };
+    std::atomic<quint64> commitStrokeNs { 0 };
+};
+
+PaintPhaseCounters&
+paintPhaseCounters()
+{
+    static PaintPhaseCounters counters;
+
+    return counters;
+}
+
+// Adds the time of its scope to a counter.
+class PhaseTimer {
+public:
+    explicit PhaseTimer(std::atomic<quint64>& total)
+        : _total(total)
+        , _start(std::chrono::steady_clock::now())
+    {
+    }
+
+    ~PhaseTimer()
+    {
+        _total += (quint64)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - _start).count();
+    }
+
+private:
+    std::atomic<quint64>& _total;
+    const std::chrono::steady_clock::time_point _start;
+};
 } // anon namespace
+
+TexturePaintBase::PaintPhaseStats
+TexturePaintBase::getPaintPhaseStats()
+{
+    const PaintPhaseCounters& counters = paintPhaseCounters();
+    PaintPhaseStats stats;
+    stats.paintDirectNs = counters.paintDirectNs.load();
+    stats.patchFrozenNs = counters.patchFrozenNs.load();
+    stats.commitStrokeNs = counters.commitStrokeNs.load();
+
+    return stats;
+}
 
 TexturePaintBase::TexturePaintBase(NodePtr node)
     : NativeEffectBase(node)
@@ -4755,6 +4801,7 @@ TexturePaintBase::paintDirect(USDTexturePaintDirect& direct,
                               const U64* unlessPast,
                               std::string* error)
 {
+    PhaseTimer phase(paintPhaseCounters().paintDirectNs);
     std::vector<RotoDrawableItemPtr> items;
     std::vector<U64> hashes;
     const U64 strokes = getDirectStrokes(session, &items, &hashes);
@@ -5270,6 +5317,7 @@ TexturePaintBase::landDirectPaint(bool final)
 void
 TexturePaintBase::patchFrozenTextures(USDTexturePaintDirect& direct)
 {
+    PhaseTimer phase(paintPhaseCounters().patchFrozenNs);
     const Node* const node = _frozenNode.load();
 
     if (!node || !_strokeFrozen.load()) {
@@ -5474,6 +5522,7 @@ TexturePaintBase::commitStroke(bool land,
     if (!_strokeFrozen.exchange(false)) {
         return;
     }
+    PhaseTimer phase(paintPhaseCounters().commitStrokeNs);
     const Node* const frozen = _frozenNode.exchange(nullptr);
     U64 address = 0;
     bool varying = true;

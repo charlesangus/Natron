@@ -14,7 +14,11 @@ One JSON object per line goes to $NATRON_GUI_TEST_OUT/m819_paint_perf.jsonl: a h
 wiring and GL renderer, a baseline row (stroke -1) read before the first stroke, then one object per stroke
 with settle_ms (pen-up to settled), cue_ms (how long the stale cue was seen, sampled at the 50 ms poll),
 landed, bake_generation, the process's VmRSS and RssShmem in kB, shm_bytes (everything under /dev/shm) and
-the view's properties in PROPERTIES, null where the view does not set one. Before each row the script calls
+the view's properties in PROPERTIES, null where the view does not set one. The drag is paced in real time (30
+moves, 16 ms apart) so frames draw mid-stroke. Six properties time a stroke's phases: natronStrokePaintDirectInStrokeMs
+and natronStrokePaintDirectAfterPenUpMs (time inside paintDirect before and after pen-up), natronStrokePatchFrozenMs
+(patching the frozen textures), natronStrokeCommitMs (commitStroke), natronPenDownToFirstFrameMs (pen-down to the
+first frame carrying a live patch) and natronPenUpToFinalFrameMs (pen-up to the last such frame). Before each row the script calls
 the view's refreshPaintCounters(), since the view publishes its counters only on syncs; natronCountersAgeMs
 is how old the counters were before that call. Every row but the baseline has "delta", the change of each
 numeric field since the row before, and attributed_bytes, the sum of the ATTRIBUTED properties: what the
@@ -49,12 +53,16 @@ DIRECT = 1
 TILE_4K = 2
 GROWTH_FROM_STROKE = 5
 STALE_CUE = "Updating scene"
+DRAG_STEPS = 30
+DRAG_STEP_MS = 16
 PROPERTIES = ("natronSceneSyncCount", "natronLastSyncMs", "natronLiveTextureBytes", "natronLiveTextureVersions",
               "natronLiveTextureMaxVersionsPerKey", "natronPaintPagesBytes", "natronPaintPagesLimitBytes",
               "natronLivePrepareCount",
               "natronStrokeFrames", "natronStrokeMoves",
               "natronStrokeFrameIntervalP50Ms", "natronStrokeFrameIntervalP95Ms", "natronStrokeFrameIntervalMaxMs",
               "natronStrokeMoveToFrameP50Ms", "natronStrokeMoveToFrameP95Ms", "natronStrokeMoveToFrameMaxMs",
+              "natronStrokePaintDirectInStrokeMs", "natronStrokePaintDirectAfterPenUpMs", "natronStrokePatchFrozenMs",
+              "natronStrokeCommitMs", "natronPenUpToFinalFrameMs", "natronPenDownToFirstFrameMs",
               "natronPaintNodes", "natronPaintRenderCount", "natronPaintTileBuildCount", "natronPaintStrokeCommits",
               "natronDirectReplayCount", "natronDirectPrivateReplayCount", "natronDirectLiveRestartCount", "natronDirectDabsLaidCount",
               "natronDirectPaints", "natronDirectPublishCount", "natronDirectBusy", "natronDirectJournalBytes",
@@ -150,10 +158,13 @@ try:
         QApplication.sendEvent(v, QMouseEvent(kind, QPointF(pos), QPointF(v.mapToGlobal(pos)), button, buttons,
                                               Qt.NoModifier))
 
-    def drag(v, start, delta, steps=12):
+    def drag(v, start, delta, steps=DRAG_STEPS):
+        # The event loop runs between moves, as it does under a real pen, so frames draw mid-stroke.
         mouse(v, QEvent.MouseButtonPress, start, Qt.LeftButton, Qt.LeftButton)
         for i in range(1, steps + 1):
+            yield ("sleep", DRAG_STEP_MS)
             mouse(v, QEvent.MouseMove, start + delta * (i / float(steps)), Qt.NoButton, Qt.LeftButton)
+        yield ("sleep", DRAG_STEP_MS)
         mouse(v, QEvent.MouseButtonRelease, start + delta, Qt.LeftButton, Qt.NoButton)
 
     held = []
@@ -342,7 +353,7 @@ try:
             y = int(height * (0.3 + 0.4 * ((n % 8) / 7.)))
             start = QPoint(int(width * 0.4), y)
             delta = QPoint(int(width * 0.2), 0)
-            drag(v, start, delta)
+            yield from drag(v, start, delta)
             released = time.time()
             QApplication.processEvents()
             cue_seen_s = [0.]

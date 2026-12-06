@@ -12114,6 +12114,18 @@ struct SceneViewport::Implementation {
         Clock::time_point oldestMove;
         Clock::time_point lastFrame;
         quint64 seenUploads = 0;
+        // Unlike the frame samples, these outlive the stroke: pen-up to the last frame that carried
+        // a patch, which is the final one once painting has gone idle.
+        bool begun = false;
+        bool penUp = false;
+        bool havePatchFrame = false;
+        bool haveFirstFrame = false;
+        Clock::time_point penDownAt;
+        Clock::time_point firstPatchFrame;
+        Clock::time_point penUpAt;
+        Clock::time_point lastPatchFrame;
+        TexturePaintBase::PaintPhaseStats phaseAtBegin;
+        TexturePaintBase::PaintPhaseStats phaseAtPenUp;
 
         StrokeTiming()
         {
@@ -12133,6 +12145,12 @@ struct SceneViewport::Implementation {
 
         void begin(quint64 uploads)
         {
+            begun = true;
+            penUp = false;
+            haveFirstFrame = false;
+            penDownAt = Clock::now();
+            havePatchFrame = false;
+            phaseAtBegin = TexturePaintBase::getPaintPhaseStats();
             intervals.clear();
             latencies.clear();
             intervalNext = 0;
@@ -12143,6 +12161,14 @@ struct SceneViewport::Implementation {
             haveFrame = false;
             seenUploads = uploads;
             active = true;
+        }
+
+        void notePenUp()
+        {
+            penUp = true;
+            havePatchFrame = false;
+            penUpAt = Clock::now();
+            phaseAtPenUp = TexturePaintBase::getPaintPhaseStats();
         }
 
         void noteMove()
@@ -12161,6 +12187,14 @@ struct SceneViewport::Implementation {
         {
             const bool carried = (uploads != seenUploads);
             seenUploads = uploads;
+            if (begun && !haveFirstFrame && carried) {
+                firstPatchFrame = Clock::now();
+                haveFirstFrame = true;
+            }
+            if (penUp && carried) {
+                lastPatchFrame = Clock::now();
+                havePatchFrame = true;
+            }
             if (!active || !carried) {
                 return;
             }
@@ -14624,6 +14658,8 @@ SceneViewport::publishPaintAttribution()
     publish("natronLargeBufferMappedBytes", large.mappedBytes);
     publish("natronLargeBufferMaps", large.maps);
 
+    publishStrokePhases();
+
     const struct mallinfo2 heap = mallinfo2();
     publish("natronMallocArenaBytes", heap.arena);
     publish("natronMallocMmapBytes", heap.hblkhd);
@@ -14649,6 +14685,43 @@ SceneViewport::publishStrokeTiming(bool finished)
     setProperty("natronStrokeMoveToFrameP50Ms", percentile(timing.latencies, 0.5));
     setProperty("natronStrokeMoveToFrameP95Ms", percentile(timing.latencies, 0.95));
     setProperty("natronStrokeMoveToFrameMaxMs", maximum(timing.latencies));
+}
+
+void
+SceneViewport::publishStrokePhases()
+{
+    const Implementation::StrokeTiming& timing = _imp->strokeTiming;
+    const auto ms = [](quint64 ns) {
+        return QVariant(static_cast<double>(ns) / 1e6);
+    };
+    QVariant paintInStroke;
+    QVariant paintAfterPenUp;
+    QVariant patchFrozen;
+    QVariant commit;
+    QVariant penUpToFinal;
+    QVariant penDownToFirst;
+    if (timing.begun) {
+        if (timing.haveFirstFrame) {
+            penDownToFirst = std::chrono::duration<double, std::milli>(timing.firstPatchFrame - timing.penDownAt).count();
+        }
+        const TexturePaintBase::PaintPhaseStats now = TexturePaintBase::getPaintPhaseStats();
+        const TexturePaintBase::PaintPhaseStats& begin = timing.phaseAtBegin;
+        patchFrozen = ms(now.patchFrozenNs - begin.patchFrozenNs);
+        commit = ms(now.commitStrokeNs - begin.commitStrokeNs);
+        if (timing.penUp) {
+            paintInStroke = ms(timing.phaseAtPenUp.paintDirectNs - begin.paintDirectNs);
+            paintAfterPenUp = ms(now.paintDirectNs - timing.phaseAtPenUp.paintDirectNs);
+            if (timing.havePatchFrame) {
+                penUpToFinal = std::chrono::duration<double, std::milli>(timing.lastPatchFrame - timing.penUpAt).count();
+            }
+        }
+    }
+    setProperty("natronStrokePaintDirectInStrokeMs", paintInStroke);
+    setProperty("natronStrokePaintDirectAfterPenUpMs", paintAfterPenUp);
+    setProperty("natronStrokePatchFrozenMs", patchFrozen);
+    setProperty("natronStrokeCommitMs", commit);
+    setProperty("natronPenUpToFinalFrameMs", penUpToFinal);
+    setProperty("natronPenDownToFirstFrameMs", penDownToFirst);
 }
 
 void
@@ -20943,6 +21016,7 @@ SceneViewport::endPaint()
     _imp->paintNode.reset();
     if (painting) {
         _imp->strokeTiming.active = false;
+        _imp->strokeTiming.notePenUp();
         publishStrokeTiming(true);
     }
     if (painting && effect) {

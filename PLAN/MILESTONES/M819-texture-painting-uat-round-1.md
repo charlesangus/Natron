@@ -135,7 +135,7 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
 
 ## Phase 819.3: Small fixes
 
-- [ ] M819.P3.T1 — Make the 3D clone source a navigation-safe binding
+- [x] M819.P3.T1 — Make the 3D clone source a navigation-safe binding
   - files: `Gui/ActionShortcuts.{h,cpp}`, `Gui/SceneViewport.cpp` (pressSetsCloneSource and the tablet path), node docs
   - approach: add a Viewer3D "Set Clone Source" mouse binding (default Shift+Ctrl+LMB, user); the mouse and tablet paths both match it instead of a bare Ctrl.
   - verify: a gtest checks the binding against every binding in all four navigation presets with no overlap; a GUI check confirms Ctrl+drag tumbles while a Clone brush is selected.

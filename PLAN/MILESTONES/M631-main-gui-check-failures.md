@@ -33,6 +33,8 @@ Failing checks (all in `Tests/gui/`):
 
 - 2026-12-06 — Gate (run 47606587820): build green; ctest green apart from one `USDRenderMoonRayProjectionTest` timeout that passed on retry (M810's stall); m146, m52 and m600 pass. m275 cleared its reopen hang but failed the drag check because the script read mid-drag before the last move had applied (2.42 during, 2.99 after); the script now waits for the values to settle (fc56c3f1e2), and the re-run passes. P2.T4 and P2.T5 were already fixed on main, so no change. PR #583 is in review.
 
+- 2026-12-06 — Review round 1 (Claude Opus): 5 findings, all fixed in aaa4e0c60b. Load and reset now also invalidate queued auto-saves, the m275 settle-wait requires that the values have moved, and m146 counts hidden tool buttons. Regate green (1265/1265, all four scripts); PR CI green (debug and release). Merged as 00a02fbf91 (#583).
+
 ## Phase 631.1: Reproduce and triage
 
 - [x] M631.P1.T1 — Reproduce each failure on main under Xvfb and classify it

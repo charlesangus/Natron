@@ -17,15 +17,20 @@ Some user-knob properties are not saved, and are lost on save/load, copy/paste a
 
 ## Phase 637.1: Serialize
 
-- [ ] M637.P1.T1 — Add the missing properties to user-knob serialization, both directions
+- [x] M637.P1.T1 — Add the missing properties to user-knob serialization, both directions
   - files: `Serialization/KnobSerialization.{h,cpp}` (`KnobUserPropertiesSerialization`, range fields), `Engine/KnobSerializationConvert.cpp` (:520-567, :1141), the YAML encode/decode for those structs; `Tests/Serialization/KnobYaml_Test.cpp` (:601), `Tests/Serialization/ProjectBundleRoundTrip_Test.cpp` (:140)
   - approach: add increments, decimals, matrix display, primPathHint and customHTMLText to the struct, and per-dimension min/max lists alongside the existing pair (written only when dimensions differ). Convert both ways. Extend the round-trip tests with a knob carrying each property at a non-default value.
   - verify: round-trip tests show every property restored after save/load; `ctest -R "KnobYaml|ProjectBundle|NodeConvert"` green
   - size: M
-- [ ] M637.P1.T2 — Carry the properties through copy/paste and Ctrl-drop copy
+- [x] M637.P1.T2 — Carry the properties through copy/paste and Ctrl-drop copy
   - files: `Engine/UserKnobEdit.cpp` (`copyUserKnobs` :1632 and the paste/drop paths), `Tests/UserKnobEdit_Test.cpp` (:366)
   - approach: route copy through the same serialization as T1, or add the missing fields where it copies by hand, including parametric min/max. Add tests for copy/paste and the drop-copy path with every property set.
   - verify: the new copy tests pass; `ctest -R UserKnobEdit` green
   - size: M
 
 **Verification gate:** full build and ctest green; GUI check: make a user knob with every property set, save, reload, copy it to another node, and confirm in the editor (Xvfb screenshot sent to the user).
+
+## Decisions
+
+- 2026-12-06 — Implemented in 09533f42cc. Copy/paste and drop-copy already went through the serialization, so T2 needed no path change; it added that the editor no longer flattens untouched per-dimension ranges, and a dimension-only change drops per-dimension properties. Parametric curve ranges are now applied on load (before: saved but never applied).
+- 2026-12-06 — Known limits, not in scope: the user-knob editor form neither shows nor edits increments/decimals/matrix/hint/HTML, and editing the range in the form still applies it to every dimension; matrix display can't be turned off on a reused `KnobDouble`. No Python bindings exist for these properties, so the GUI check pastes user-page YAML.

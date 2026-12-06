@@ -27,9 +27,11 @@ Failing checks (all in `Tests/gui/`):
 
 - 2026-12-05 — Triage on main 5dede733f9 (remote run 47592099900, one run per script): `m52_layer_stack.py` and `m600_nodes_selection.py` pass, so P2.T5 and P2.T4 are already fixed on main (verify with a 3-run repeat at the gate before closing them); `m146_panel_viewer_slot.py` still fails the same 4 checks (artifacts in build/m631/g1); m275 pending.
 
+- 2026-12-05 — m275 also passes on main (run 47592099900, group 2), so only m146 fails. m146 is a script bug, not M511: F8 - Motion Vectors (9e73c7d496) removed the node-name label from the viewer node context, and the check looked for that label. The check now tells Roto and RotoPaint apart by their toolbar tool groups (2e070c9614). P2.T2/T4/T5 need no change unless the gate run fails them.
+
 ## Phase 631.1: Reproduce and triage
 
-- [ ] M631.P1.T1 — Reproduce each failure on main under Xvfb and classify it
+- [x] M631.P1.T1 — Reproduce each failure on main under Xvfb and classify it
   - files: read-only: the five scripts above; notes to `build/m631/triage.md`
   - approach: build or download a main AppImage, run each script under Xvfb (recipe in build/deeprepro/run-gui.sh; pre-seed checkForUpdates=false) three times. Per failing check, record pass rate, a screenshot at the failure, and a verdict: product regression (with the suspect commit, bisecting if needed), script bug, or timing. Remote GUI checks (`build.sh --from-run <id> --gui "<scripts>"`) may stand in for the local run.
   - verify: triage.md has a verdict and evidence for every listed check
@@ -47,7 +49,7 @@ Failing checks (all in `Tests/gui/`):
   - approach: per T1's verdict and suspect commit: the value set on release must persist.
   - verify: `m275_viewer_widget_editing.py` passes 3 of 3 under Xvfb
   - size: M
-- [ ] M631.P2.T3 — Fix m146's Roto/RotoPaint viewer interface and slot hand-off
+- [x] M631.P2.T3 — Fix m146's Roto/RotoPaint viewer interface and slot hand-off
   - files: per T1 (`Gui/ViewerTab*.cpp`, the viewer toolbar from M511); `Tests/gui/m146_panel_viewer_slot.py`
   - approach: per T1's verdict. If M511's eliding hides or reorders the tool combo, fix the hand-off without undoing the 1920x1080 fit.
   - verify: `m146_panel_viewer_slot.py` passes 3 of 3; `m511`'s toolbar check still passes at 1920x1080

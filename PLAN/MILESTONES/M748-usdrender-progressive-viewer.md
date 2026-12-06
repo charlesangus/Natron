@@ -133,6 +133,7 @@ the 2D counterpart of M254 - Progressive Viewer Render, which covers the 3D view
 **Verification gate:** PR CI green; the UAT round 1 fixes (Phase 748.4) in; a remote gate with `--gui` running `m748_usdrender_progressive.py` passes; the four screenshots (early pass, converged, paused overlay, knob panel) are sent to the user one file each and approved; a UAT AppImage with its steps `.md` is accepted by the user.
 
 ## Decisions
+- 2026-12-06 (user): UAT round 2 approved on 77d31f8000 (gate run 47680154334).
 - 2026-12-06 (user, UAT round 1): (1) bug: playback renders at the project format instead of the render settings' resolution; (2) design change, reversing P2.T2: the Progressive flag always forces progressive rendering, including through downstream nodes the viewer shows (they recompute each pass), so the direct-view rule goes; (3) node selection highlights draw around the viewer, not the node (to diagnose: this build or older); (4) bug: paused time counts against Cycles' time limit, when only refining time should.
 
 - 2026-12-04 — Renderers (user): Cycles and MoonRay. Storm stays one-shot; Natron Utility already refines.

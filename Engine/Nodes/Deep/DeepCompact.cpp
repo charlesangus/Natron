@@ -57,7 +57,7 @@ DeepCompact::initializeKnobs()
     mergeDistance->setMaximum(1e30);
     mergeDistance->setDisplayMinimum(0.);
     mergeDistance->setDisplayMaximum(10.);
-    mergeDistance->setHintToolTip(tr("Samples whose depths are within this distance, in scene units, are merged into one. 0 turns the merge off."));
+    mergeDistance->setHintToolTip(tr("Point samples whose depths are within this distance, in scene units, are merged into one. Volume samples are not merged by distance, so a volume keeps its depth profile; only Max Samples merges them. 0 turns the merge off."));
     page->addKnob(mergeDistance);
     _mergeDistance = mergeDistance;
 

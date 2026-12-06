@@ -79,7 +79,39 @@ sample(float z,
     return s;
 }
 
+CompactionSample
+volume(float z,
+       float zback,
+       float r,
+       float g,
+       float b,
+       float a)
+{
+    CompactionSample s = sample(z, r, g, b, a);
+
+    s.zback = zback;
+
+    return s;
+}
+
 typedef std::vector<CompactionSample> CompactionPixel;
+
+// samples, front to back, as R, G, B and A in pixel.
+void
+fillPixel(const CompactionPixel& samples,
+          DeepPixelScratch* pixel)
+{
+    pixel->reset(4, 3);
+    pixel->setSampleCount((int)samples.size());
+    for (std::size_t s = 0; s < samples.size(); ++s) {
+        pixel->z()[s] = samples[s].z;
+        pixel->zback()[s] = samples[s].zback;
+        pixel->channel(0)[s] = samples[s].r;
+        pixel->channel(1)[s] = samples[s].g;
+        pixel->channel(2)[s] = samples[s].b;
+        pixel->channel(3)[s] = samples[s].a;
+    }
+}
 
 std::vector<std::string>
 rgbaNames()
@@ -324,6 +356,73 @@ TEST(DeepCompactionTest, MergeDistanceJoinsNearbySamplesOnly)
     EXPECT_NEAR(0.1f + 0.2f * 0.8f, channelOf(*dst, "R")[0], 1e-6f);
     EXPECT_NEAR(0.2f + 0.4f * 0.8f, channelOf(*dst, "A")[0], 1e-6f);
     EXPECT_EQ(0.3f, channelOf(*dst, "R")[1]);
+}
+
+TEST(DeepCompactionTest, AVolumeSampleHoldingAPointSampleIsSplitAtItAndKeepsItsTotals)
+{
+    const float volumeColour[4] = { 0.3f, 0.15f, 0.06f, 0.6f };
+    const float pointColour[4] = { 0.4f, 0.2f, 0.1f, 0.5f };
+    DeepPixelScratch source;
+    fillPixel({ volume(1.f, 3.f, volumeColour[0], volumeColour[1], volumeColour[2], volumeColour[3]),
+                sample(2.f, pointColour[0], pointColour[1], pointColour[2], pointColour[3]) },
+              &source);
+    DeepCompaction::Settings settings = allOff();
+    settings.mergeDistance = 0.5f;
+    DeepTidyWorkspace work;
+    DeepPixelScratch out;
+    const int count = DeepCompaction::tidyAndCompactPixel(settings, source.view(), nullptr, &work, &out);
+
+    ASSERT_EQ(3, count);
+    ASSERT_EQ(3, out.getSampleCount());
+    EXPECT_EQ(1.f, out.z()[0]);
+    EXPECT_EQ(2.f, out.zback()[0]);
+    EXPECT_EQ(2.f, out.z()[1]);
+    EXPECT_EQ(2.f, out.zback()[1]);
+    EXPECT_EQ(2.f, out.z()[2]);
+    EXPECT_EQ(3.f, out.zback()[2]);
+    // Each half of the volume holds 1 - (1 - 0.6)^0.5 of alpha.
+    const float pieceAlpha = 1.f - std::sqrt(1.f - volumeColour[3]);
+    EXPECT_NEAR(pieceAlpha, out.channel(3)[0], 1e-6f);
+    EXPECT_NEAR(pieceAlpha, out.channel(3)[2], 1e-6f);
+    float flattened[4];
+    DeepPixelOps::flattenFrontToBack(out.view(), flattened);
+    for (int c = 0; c < 4; ++c) {
+        EXPECT_EQ(pointColour[c], out.channel(c)[1]) << "channel " << c;
+        const float piece = volumeColour[c] * pieceAlpha / volumeColour[3];
+        EXPECT_NEAR(volumeColour[c], out.channel(c)[0] + out.channel(c)[2] * (1.f - out.channel(3)[0]), 1e-6f) << "channel " << c;
+        EXPECT_NEAR(piece + (1.f - pieceAlpha) * (pointColour[c] + (1.f - pointColour[3]) * piece), flattened[c], 1e-6f) << "channel " << c;
+    }
+}
+
+TEST(DeepCompactionTest, ContiguousVolumeSegmentsSurviveAPositiveMergeDistance)
+{
+    DeepPixelScratch pixel;
+    fillPixel({ volume(1.f, 1.5f, 0.1f, 0.f, 0.f, 0.2f),
+                volume(1.5f, 2.f, 0.f, 0.3f, 0.f, 0.4f),
+                volume(2.f, 2.5f, 0.f, 0.f, 0.05f, 0.1f),
+                volume(2.5f, 3.f, 0.2f, 0.2f, 0.2f, 0.5f) },
+              &pixel);
+    float before[4];
+    DeepPixelOps::flattenFrontToBack(pixel.view(), before);
+    DeepCompaction::Settings settings = allOff();
+    settings.mergeDistance = 1.f;
+
+    ASSERT_EQ(4, DeepCompaction::compactSamples(settings, pixel.view(), nullptr));
+    for (int s = 0; s < 4; ++s) {
+        EXPECT_EQ(1.f + 0.5f * (float)s, pixel.z()[s]) << "sample " << s;
+        EXPECT_EQ(1.5f + 0.5f * (float)s, pixel.zback()[s]) << "sample " << s;
+    }
+
+    // Deep Max Samples still merges them when the pixel is over it.
+    settings.maxSamples = 2;
+    ASSERT_EQ(2, DeepCompaction::compactSamples(settings, pixel.view(), nullptr));
+    pixel.setSampleCount(2);
+    EXPECT_EQ(3.f, pixel.zback()[1]);
+    float after[4];
+    DeepPixelOps::flattenFrontToBack(pixel.view(), after);
+    for (int c = 0; c < 4; ++c) {
+        EXPECT_NEAR(before[c], after[c], 1e-6f) << "channel " << c;
+    }
 }
 
 TEST(DeepCompactionTest, MergedSampleKeepsTheIdOfTheHigherCoverageContributor)

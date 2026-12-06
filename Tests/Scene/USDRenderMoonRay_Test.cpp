@@ -72,14 +72,21 @@
 
 #include "BaseTest.h"
 
+#include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
+#include "Engine/DeepCompaction.h"
+#include "Engine/DeepFlatten.h"
+#include "Engine/DeepImage.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Deep/DeepFromImage.h"
+#include "Engine/Nodes/Deep/DeepMerge.h"
+#include "Engine/Nodes/Deep/DeepToImage.h"
 #include "Engine/Nodes/Generator/CheckerBoard.h"
 #include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Generator/Ramp.h"
@@ -106,7 +113,10 @@
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Nodes/Scene/USDRender.h"
 #include "Engine/Nodes/Scene/USDRenderSettings.h"
+#include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
+#include "Engine/RenderStats.h"
+#include "Engine/TimeLine.h"
 #include "Engine/ViewIdx.h"
 #include "ProjectionTestUtils.h"
 #include "RenderBothWays.h"
@@ -905,6 +915,16 @@ nudgeMoonRayKnob(KnobI* k)
 
     return true;
 }
+// The deep compaction settings Natron applies to MoonRay's deep frame: hdMoonray neither declares
+// nor reads them.
+const std::set<std::string>&
+moonRayHostDeepKeys()
+{
+    static const std::set<std::string> keys = { kMoonRayDeepMaxSamplesKey, kMoonRayDeepAlphaCullKey, kMoonRayDeepOcclusionCutoffKey };
+
+    return keys;
+}
+
 // The script name of each declared key's knob. Saved projects and scripts name these knobs, so a
 // layout must not rename one.
 const std::map<std::string, std::string>&
@@ -927,6 +947,9 @@ moonRayScriptNames()
         { "denoiseAlbedoGuiding", "moonrayDenoiseAlbedoGuiding" },
         { "denoiseNormalGuiding", "moonrayDenoiseNormalGuiding" },
         { "moonray:sceneVariable:deep_z_tolerance", "moonrayDeepZTolerance" },
+        { kMoonRayDeepMaxSamplesKey, "moonrayDeepMaxSamples" },
+        { kMoonRayDeepAlphaCullKey, "moonrayDeepAlphaCull" },
+        { kMoonRayDeepOcclusionCutoffKey, "moonrayDeepOcclusionCutoff" },
         { "enableMotionBlur", "moonrayEnableMotionBlur" },
         { "disableLighting", "moonrayDisableLighting" },
         { "cullBackfaces", "moonrayCullBackfaces" },
@@ -968,7 +991,7 @@ moonRayLayout()
         { "moonrayDepth", "moonray", true, { "moonrayMaxDepth", "moonrayMaxDiffuseDepth", "moonrayMaxGlossyDepth", "moonrayMaxMirrorDepth", "moonrayMaxVolumeDepth" } },
         { "moonrayFiltering", "moonray", true, { "moonrayPixelFilter", "moonrayPixelFilterWidth" } },
         { "moonrayDenoise", "moonray", true, { "moonrayEnableDenoise", "moonrayEnableOIDN", "moonrayDenoiseAlbedoGuiding", "moonrayDenoiseNormalGuiding" } },
-        { "moonrayDeep", "moonray", false, { "moonrayDeepZTolerance" } },
+        { "moonrayDeep", "moonray", false, { "moonrayDeepZTolerance", "moonrayDeepMaxSamples", "moonrayDeepAlphaCull", "moonrayDeepOcclusionCutoff" } },
         { "moonraySceneToggles", "moonray", false, { "moonrayEnableMotionBlur", "moonrayDisableLighting", "moonrayCullBackfaces", "moonrayDecodeNormals", "moonrayPrune" } },
         { "moonrayPrune", "moonraySceneToggles", false, { "moonrayPruneWillow", "moonrayPruneFurDeform", "moonrayPruneVolume", "moonrayPruneWrapDeform", "moonrayPruneCurveDeform" } },
         { "moonraySubdivision", "moonray", false, { "moonraySubdivisionSurfaces", "moonrayMeshResolution", "moonrayAdaptiveError", "moonrayDicingCamera" } },
@@ -1075,10 +1098,22 @@ TEST_F(USDRenderMoonRayTest, TableMatchesTheDelegate)
     for (const RenderSettingsKnobs::Descriptor& d : RenderSettingsKnobs::descriptors(kMoonRayRendererId)) {
         declared[d.key] = d.defaultValue;
     }
+    const DeepCompaction::Settings compactionDefaults;
+    const std::map<std::string, PXR_NS::VtValue> hostDefaults = {
+        { kMoonRayDeepMaxSamplesKey, PXR_NS::VtValue(compactionDefaults.maxSamples) },
+        { kMoonRayDeepAlphaCullKey, PXR_NS::VtValue(compactionDefaults.alphaCull) },
+        { kMoonRayDeepOcclusionCutoffKey, PXR_NS::VtValue(compactionDefaults.occlusionCutoff) },
+    };
 
     for (const RenderSettingsKnobs::CuratedSetting& c : MoonRaySettings::curated().settings) {
         KnobIPtr k = settings->knob(kMoonRayRendererId, c.key);
         ASSERT_TRUE(bool(k)) << c.key;
+        if (moonRayHostDeepKeys().count(c.key)) {
+            EXPECT_EQ(0u, declared.count(c.key)) << c.key;
+            ASSERT_EQ(1u, hostDefaults.count(c.key)) << c.key;
+            EXPECT_EQ(hostDefaults.at(c.key), c.defaultValue) << c.key;
+            continue;
+        }
         if (declared.count(c.key) == 0) {
             // A scene variable, which hdMoonray takes without declaring.
             EXPECT_NE(c.key.find("moonray:sceneVariable:"), std::string::npos) << c.key;
@@ -1228,8 +1263,16 @@ TEST_F(USDRenderMoonRayTest, CuratedKnobsReachTheDelegate)
     RenderSettingsKnobs::Values sent = settings->values(kMoonRayRendererId);
     for (const std::string& key : nudged) {
         ASSERT_EQ(1u, sent.count(key)) << key << " is not sent";
+        if (moonRayHostDeepKeys().count(key)) {
+            continue;
+        }
         EXPECT_EQ(sent[key], moonRayReported(node, key)) << key << " sent " << RenderSettingsKnobs::valueText(sent[key]);
     }
+    // The compaction settings reach the host's compaction of the deep frame instead.
+    const DeepCompaction::Settings compaction = MoonRayAovs::deepCompaction(sent);
+    EXPECT_EQ(PXR_NS::VtValue(compaction.maxSamples), sent[kMoonRayDeepMaxSamplesKey]);
+    EXPECT_EQ(PXR_NS::VtValue(compaction.alphaCull), sent[kMoonRayDeepAlphaCullKey]);
+    EXPECT_EQ(PXR_NS::VtValue(compaction.occlusionCutoff), sent[kMoonRayDeepOcclusionCutoffKey]);
     // Every engine is given it, so it is not sent.
     EXPECT_EQ(0u, sent.count("forcePolygon"));
     EXPECT_EQ(1u, std::count(nudged.begin(), nudged.end(), std::string("moonray:sceneVariable:deep_z_tolerance")));
@@ -1504,6 +1547,15 @@ TEST_F(USDRenderMoonRayTest, EveryDeclaredSettingHasAKnob)
         if (reach.second != "(set by Natron)") {
             EXPECT_TRUE(names.insert(reach.second).second) << reach.second << " reaches two settings";
         }
+        EXPECT_EQ(0u, moonRayHostDeepKeys().count(reach.first)) << reach.first << " is declared";
+    }
+    const std::map<std::string, std::string>& scriptNames = moonRayScriptNames();
+    for (const std::string& key : moonRayHostDeepKeys()) {
+        ASSERT_EQ(1u, scriptNames.count(key)) << key;
+        KnobIPtr k = settings->knob(kMoonRayRendererId, key);
+        ASSERT_TRUE(bool(k)) << key;
+        EXPECT_EQ(scriptNames.at(key), k->getName()) << key;
+        EXPECT_EQ(0u, names.count(k->getName())) << key;
     }
 }
 
@@ -2548,4 +2600,829 @@ TEST_F(USDRenderMoonRayProjectionTest, AHeldProjectionOnTwoCardsRendersThePlateO
     ASSERT_TRUE(renderProjection(graph.render, 1., &rgba));
     EXPECT_FALSE(graph.render->hasPersistentMessage()) << messageOf(graph.render);
     EXPECT_PROJECTS(checkProjection(rgba, kProjectionPlaneWidth, 0.));
+}
+
+namespace {
+/*
+ * Scenes for MoonRay's deep output, seen through /World/Cam from (0, 0, 8) down -Z with a 35 mm lens
+ * over a 20.955 mm square aperture. The Veil, a card of presence 0.5 at z = 1.5 (6.5 along the
+ * view), covers the frame right of x = -1, about column 8 onwards; the columns left of it see
+ * through. Presence, not UsdPreviewSurface opacity, makes MoonRay record a surface and go on
+ * through it, so the cards carry a DwaBaseMaterial on outputs:moonray:surface.
+ */
+const double kVeilPresence = 0.5;
+const double kVeilDistance = 6.5;
+// The fog's front face, z = -1, and its extinction per unit: emission-only, so no light reaches it
+// but its own.
+const double kFogFront = 9.;
+const double kFogExtinction = 0.25;
+
+std::string
+cardMesh(const char* name,
+         const char* points,
+         const char* look)
+{
+    return std::string("    def Mesh \"") + name + "\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
+                                                   "        int[] faceVertexCounts = [4]\n        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                                                   "        point3f[] points = ["
+        + points + "]\n"
+                   "        uniform token subdivisionScheme = \"none\"\n        uniform bool doubleSided = 1\n"
+                   "        rel material:binding = </World/Looks/"
+        + look + ">\n    }\n";
+}
+
+std::string
+dwaLook(const char* name,
+        const char* albedo,
+        double presence)
+{
+    return std::string("        def Material \"") + name + "\"\n        {\n"
+                                                           "            token outputs:moonray:surface.connect = </World/Looks/"
+        + name + "/Dwa.outputs:surface>\n"
+                 "            def Shader \"Dwa\"\n            {\n"
+                 "                uniform token info:id = \"DwaBaseMaterial\"\n"
+                 "                color3f inputs:albedo = "
+        + albedo + "\n"
+                   "                float inputs:roughness = 0.6\n"
+                   "                float inputs:presence = "
+        + std::to_string(presence) + "\n"
+                                     "                token outputs:surface\n            }\n        }\n";
+}
+
+/**
+ * The Veil, with a Back card of presence backPresence at z = -4 (12 along the view) left of
+ * x = 0.5 when back is set, and when fogBack is below -1 a homogeneous fog box filling the view
+ * from z = -1 back to z = fogBack: a closed mesh whose material has only a MoonRay BaseVolume.
+ **/
+std::string
+deepScene(bool back,
+          double fogBack,
+          double backPresence = 1.)
+{
+    std::string text = "#usda 1.0\n(\n    defaultPrim = \"World\"\n    upAxis = \"Y\"\n)\n\ndef Xform \"World\"\n{\n";
+    text += cardMesh("Veil", "(-1, -3, 1.5), (3, -3, 1.5), (3, 3, 1.5), (-1, 3, 1.5)", "Veil");
+    if (back) {
+        text += cardMesh("Back", "(-3, -3, -4), (0.5, -3, -4), (0.5, 3, -4), (-3, 3, -4)", "Back");
+    }
+    if (fogBack < -1.) {
+        const std::string zb = std::to_string(fogBack);
+        text += "    def Mesh \"Fog\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
+                "        int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]\n"
+                "        int[] faceVertexIndices = [0, 3, 2, 1, 4, 5, 6, 7, 0, 1, 5, 4, 3, 7, 6, 2, 0, 4, 7, 3, 1, 2, 6, 5]\n"
+                "        point3f[] points = [(-6, -6, "
+            + zb + "), (6, -6, " + zb + "), (6, 6, " + zb + "), (-6, 6, " + zb + "), "
+                                                                                 "(-6, -6, -1), (6, -6, -1), (6, 6, -1), (-6, 6, -1)]\n"
+                                                                                 "        uniform token subdivisionScheme = \"none\"\n"
+                                                                                 "        rel material:binding = </World/Looks/Fog>\n    }\n";
+    }
+    text += "    def Scope \"Looks\"\n    {\n";
+    text += dwaLook("Veil", "(0.8, 0.3, 0.2)", kVeilPresence);
+    text += dwaLook("Back", "(0.2, 0.7, 0.3)", backPresence);
+    text += "        def Material \"Fog\"\n        {\n"
+            "            token outputs:moonray:volume.connect = </World/Looks/Fog/Volume.outputs:volume>\n"
+            "            def Shader \"Volume\"\n            {\n"
+            "                uniform token info:id = \"BaseVolume\"\n"
+            "                color3f inputs:diffuse_color = (0, 0, 0)\n"
+            "                float inputs:attenuation_intensity = "
+        + std::to_string(kFogExtinction) + "\n"
+                                           "                color3f inputs:emission_color = (1, 0.5, 0.25)\n"
+                                           "                float inputs:emission_intensity = 1\n"
+                                           "                token outputs:volume\n            }\n        }\n";
+    text += "    }\n";
+    text += "    def DistantLight \"Sun\"\n    {\n        float inputs:intensity = 3\n"
+            "        float3 xformOp:rotateXYZ = (-35, 25, 0)\n        uniform token[] xformOpOrder = [\"xformOp:rotateXYZ\"]\n    }\n";
+    text += "    def Camera \"Cam\"\n    {\n        float focalLength = 35\n"
+            "        float horizontalAperture = 20.955\n        float verticalAperture = 20.955\n"
+            "        float2 clippingRange = (0.1, 100)\n        double3 xformOp:translate = (0, 0, 8)\n"
+            "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n    }\n}\n";
+
+    return text;
+}
+
+std::string
+writeDeepScene(const QTemporaryDir& dir,
+               const char* name,
+               const std::string& text)
+{
+    const std::string path = dir.path().toStdString() + "/" + name;
+    std::ofstream out(path.c_str());
+    out << text;
+    out.close();
+    if (!out) {
+        ADD_FAILURE() << "cannot write " << path;
+
+        return std::string();
+    }
+
+    return path;
+}
+} // anon namespace
+
+class USDRenderMoonRayDeepTest
+    : public USDRenderMoonRayTest {
+protected:
+    // fixture through a MoonRay USDRender whose Output is deep. Null after a gtest failure; *reader
+    // gets the USDRead.
+    NodePtr createDeepGraph(const std::string& fixture,
+                            NodePtr* reader = nullptr)
+    {
+        NodePtr node = createGraph(fixture.c_str(), reader);
+        if (!node || !setOutput(node, true)) {
+            return NodePtr();
+        }
+
+        return node;
+    }
+
+    static bool setOutput(const NodePtr& node,
+                          bool deep)
+    {
+        KnobChoice* outputKind = knob<KnobChoice>(node, kUSDRenderParamOutputKind);
+        if (!outputKind) {
+            return false;
+        }
+        outputKind->setValueFromID(deep ? "deep" : "image", 0);
+        EXPECT_EQ(deep ? eDataKindDeep : eDataKindImage, node->getEffectiveOutputDataKind());
+
+        return true;
+    }
+
+    NodePtr createAfter(const char* pluginID,
+                        const NodePtr& input,
+                        int inputNb = 0)
+    {
+        NodePtr node = createNode(QString::fromUtf8(pluginID));
+        if (!node) {
+            ADD_FAILURE() << pluginID << " is not registered";
+
+            return NodePtr();
+        }
+        connectNodes(input, node, inputNb, true);
+
+        return node;
+    }
+
+    // An opaque card of colour (r, g, b) at depth, from a Constant through a DeepFromImage.
+    NodePtr createDeepCard(double r,
+                           double g,
+                           double b,
+                           double depth)
+    {
+        NodePtr constant = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+        KnobColor* color = constant ? knob<KnobColor>(constant, kConstantParamColor) : nullptr;
+        if (!color) {
+            ADD_FAILURE() << "no Constant";
+
+            return NodePtr();
+        }
+        color->setValue(r, ViewSpec::all(), 0);
+        color->setValue(g, ViewSpec::all(), 1);
+        color->setValue(b, ViewSpec::all(), 2);
+        color->setValue(1., ViewSpec::all(), 3);
+        NodePtr card = createAfter(PLUGINID_NATRON_DEEPFROMIMAGE, constant);
+        KnobDouble* depthKnob = card ? knob<KnobDouble>(card, "depth") : nullptr;
+        if (!depthKnob) {
+            return NodePtr();
+        }
+        depthKnob->setValue(depth);
+
+        return card;
+    }
+
+    // DeepMerge's Holdout of held by holder, flattened by a DeepToImage.
+    NodePtr createHoldout(const NodePtr& held,
+                          const NodePtr& holder)
+    {
+        NodePtr merge = createAfter(PLUGINID_NATRON_DEEPMERGE, held, 0);
+        if (!merge) {
+            return NodePtr();
+        }
+        connectNodes(holder, merge, 1, true);
+        KnobChoice* operation = knob<KnobChoice>(merge, "operation");
+        if (!operation) {
+            return NodePtr();
+        }
+        operation->setValueFromID("holdout", 0);
+
+        return createAfter(PLUGINID_NATRON_DEEPTOIMAGE, merge);
+    }
+
+    static bool renderRgba(const NodePtr& node,
+                           RenderedPlane* plane)
+    {
+        std::list<ImageLayerDesc> layers;
+        layers.push_back(ImageLayerDesc::getRGBAComponents());
+        std::vector<RenderedPlane> planes;
+        std::string error;
+        TestWatchdog::setPhase("render");
+        const bool ok = renderNodePlanesDirect(node, 1., ViewIdx(0), 0, RectI(0, 0, kSize, kSize), layers, &planes, &error);
+        TestWatchdog::setPhase("test body");
+        EXPECT_TRUE(ok) << error;
+        if (!ok || planes.empty() || (planes[0].channels.size() != 4) || (planes[0].pixels.size() != (std::size_t)kSize * kSize * 4)) {
+            return false;
+        }
+        *plane = planes[0];
+
+        return true;
+    }
+
+    // node's deep data over the frame, rendered as the scheduler does.
+    bool renderDeepImage(const NodePtr& node,
+                         DeepImagePtr* image)
+    {
+        AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+        ParallelRenderArgsSetter frameRenderArgs(1., ViewIdx(0), true, false, abortInfo, node, 0, getApp()->getTimeLine().get(), NodePtr(), false, false, RenderStatsPtr());
+        EffectInstance::RenderDeepRoIArgs args(1., RenderScale::identity, 0, ViewIdx(0), false, RectI(0, 0, kSize, kSize), RectD(), 0, 1.);
+        TestWatchdog::setPhase("render deep");
+        const bool ok = node->getEffectInstance()->renderDeepRoI(args, image) == EffectInstance::eRenderRoIRetCodeOk;
+        TestWatchdog::setPhase("test body");
+        QString message;
+        int messageType = 0;
+        if (!ok && node->hasPersistentMessage()) {
+            node->getPersistentMessage(&message, &messageType, false);
+        }
+        EXPECT_TRUE(ok) << message.toStdString();
+
+        return ok && (*image != nullptr);
+    }
+
+    static std::set<std::string> channelNames(const DeepImage& image)
+    {
+        std::set<std::string> names;
+        for (const std::pair<const std::string, DeepChannelBuffer>& channel : image.getChannels()) {
+            names.insert(channel.first);
+        }
+
+        return names;
+    }
+
+    // The coverage of pixel (x, y) of image: its samples' alphas composited.
+    static double flattenedAlpha(const DeepImage& image,
+                                 int x,
+                                 int y)
+    {
+        std::vector<std::string> names;
+        std::vector<DeepSample> samples;
+        if (!DeepFlatten::getSamplesAtPixel(image, x, y, &names, &samples)) {
+            return 0.;
+        }
+        const std::size_t alphaIndex = std::find(names.begin(), names.end(), "A") - names.begin();
+        if (alphaIndex >= names.size()) {
+            return 0.;
+        }
+        double transparency = 1.;
+        for (const DeepSample& sample : samples) {
+            transparency *= 1. - sample.channels[alphaIndex];
+        }
+
+        return 1. - transparency;
+    }
+};
+
+// MoonRay's deep output holds colour, alpha and both depths, a sample for each card a pixel sees.
+TEST_F(USDRenderMoonRayDeepTest, DeepOutputHasColourAlphaAndDepths)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string path = writeDeepScene(tmp, "veil-back.usda", deepScene(true, 0.));
+    ASSERT_FALSE(path.empty());
+    NodePtr node = createDeepGraph(path);
+    ASSERT_TRUE(bool(node));
+    DeepImagePtr image;
+    ASSERT_TRUE(renderDeepImage(node, &image));
+
+    EXPECT_EQ((std::set<std::string> { "R", "G", "B", "A", "Z", "ZBack" }), channelNames(*image));
+    // Column 12 sees the Veil and the Back card behind it.
+    std::vector<std::string> names;
+    std::vector<DeepSample> samples;
+    ASSERT_TRUE(DeepFlatten::getSamplesAtPixel(*image, 12, kSize / 2, &names, &samples));
+    ASSERT_GE(samples.size(), (std::size_t)2);
+    float nearest = samples[0].z;
+    float farthest = samples[0].z;
+    for (const DeepSample& sample : samples) {
+        nearest = std::min(nearest, sample.z);
+        farthest = std::max(farthest, sample.z);
+    }
+    EXPECT_NEAR(kVeilDistance, nearest, 0.05);
+    EXPECT_NEAR(12., farthest, 0.05);
+    EXPECT_NEAR(1., flattenedAlpha(*image, 12, kSize / 2), 1e-3);
+}
+
+// Deep Max Samples 1 leaves no pixel with more than one sample, where the same render without it
+// has the Veil and the Back card behind it, and the merged sample keeps the pixel's coverage.
+TEST_F(USDRenderMoonRayDeepTest, DeepMaxSamplesCapsEveryPixel)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string path = writeDeepScene(tmp, "veil-back.usda", deepScene(true, 0.));
+    ASSERT_FALSE(path.empty());
+    NodePtr node = createDeepGraph(path);
+    ASSERT_TRUE(bool(node));
+    DeepImagePtr uncapped;
+    ASSERT_TRUE(renderDeepImage(node, &uncapped));
+    const int x = 12;
+    const int y = kSize / 2;
+    const std::vector<U32>& uncappedCounts = uncapped->getSampleTable().getCounts();
+    ASSERT_EQ((std::size_t)kSize * (std::size_t)kSize, uncappedCounts.size());
+    EXPECT_GE(uncappedCounts[(std::size_t)y * kSize + x], 2u);
+
+    const RenderSettingsKnobs* settings = moonRaySettingsOf(node);
+    ASSERT_TRUE(settings != nullptr);
+    KnobInt* maxSamples = dynamic_cast<KnobInt*>(settings->knob(kMoonRayRendererId, kMoonRayDeepMaxSamplesKey).get());
+    ASSERT_TRUE(maxSamples != nullptr);
+    EXPECT_EQ(std::string("moonrayDeepMaxSamples"), maxSamples->getName());
+    EXPECT_EQ(std::string("Deep Max Samples"), maxSamples->getLabel());
+    EXPECT_EQ(0, maxSamples->getDefaultValue(0));
+    maxSamples->setValue(1);
+    appPTR->clearAllCaches();
+    DeepImagePtr capped;
+    ASSERT_TRUE(renderDeepImage(node, &capped));
+
+    const std::vector<U32>& counts = capped->getSampleTable().getCounts();
+    ASSERT_EQ((std::size_t)kSize * (std::size_t)kSize, counts.size());
+    for (std::size_t i = 0; i < counts.size(); ++i) {
+        EXPECT_LE(counts[i], 1u) << "pixel " << (i % kSize) << "," << (i / kSize);
+    }
+    EXPECT_EQ(1u, counts[(std::size_t)y * kSize + x]);
+    EXPECT_NEAR(flattenedAlpha(*uncapped, x, y), flattenedAlpha(*capped, x, y), 1e-3);
+}
+
+// Opacity Only gives exactly A, Z and ZBack, and the coverage Full gives.
+TEST_F(USDRenderMoonRayDeepTest, OpacityOnlyHasOnlyAlphaAndDepthsAndTheCoverageOfFull)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string path = writeDeepScene(tmp, "veil-back.usda", deepScene(true, 0.));
+    ASSERT_FALSE(path.empty());
+    NodePtr node = createDeepGraph(path);
+    ASSERT_TRUE(bool(node));
+    DeepImagePtr full;
+    ASSERT_TRUE(renderDeepImage(node, &full));
+    // The same node, so the engine is made again rather than a second one beside it.
+    KnobChoice* content = knob<KnobChoice>(node, kUSDRenderParamDeepContent);
+    ASSERT_TRUE(content != nullptr);
+    content->setValueFromID("opacity", 0);
+    DeepImagePtr opacity;
+    ASSERT_TRUE(renderDeepImage(node, &opacity));
+
+    EXPECT_EQ((std::set<std::string> { "A", "Z", "ZBack" }), channelNames(*opacity));
+    int covered = 0;
+    double worst = 0.;
+    for (int y = 0; y < kSize; ++y) {
+        for (int x = 0; x < kSize; ++x) {
+            const double fullAlpha = flattenedAlpha(*full, x, y);
+            covered += (fullAlpha > 0.) ? 1 : 0;
+            worst = std::max(worst, std::abs(flattenedAlpha(*opacity, x, y) - fullAlpha));
+        }
+    }
+    EXPECT_GT(covered, kSize * kSize / 2);
+    EXPECT_LE(worst, 1e-4);
+}
+
+// An opaque card behind the Veil, held out by MoonRay's deep render, keeps what the Veil lets
+// through: the card times one minus the flat render's alpha.
+TEST_F(USDRenderMoonRayDeepTest, ACardBehindAHalfPresenceCardIsHeldOutAsTheFlatRenderSays)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string path = writeDeepScene(tmp, "veil.usda", deepScene(false, 0.));
+    ASSERT_FALSE(path.empty());
+    NodePtr node = createGraph(path.c_str());
+    ASSERT_TRUE(bool(node));
+    ASSERT_TRUE(setOutput(node, false));
+    RenderedPlane flat;
+    ASSERT_TRUE(renderRgba(node, &flat));
+
+    // The flat render's engine went with the caches; the deep one is the test's only one now.
+    ASSERT_TRUE(setOutput(node, true));
+    const double card[3] = { 0.2, 0.6, 0.9 };
+    NodePtr cardNode = createDeepCard(card[0], card[1], card[2], 10.);
+    ASSERT_TRUE(bool(cardNode));
+    NodePtr held = createHoldout(cardNode, node);
+    ASSERT_TRUE(bool(held));
+    RenderedPlane result;
+    ASSERT_TRUE(renderRgba(held, &result));
+
+    int veiled = 0;
+    int clear = 0;
+    double worst = 0.;
+    for (std::size_t p = 0; p < (std::size_t)kSize * kSize; ++p) {
+        const double alpha = flat.pixels[p * 4 + 3];
+        const double expected[4] = { card[0] * (1. - alpha), card[1] * (1. - alpha), card[2] * (1. - alpha), 1. - alpha };
+        for (int c = 0; c < 4; ++c) {
+            worst = std::max(worst, std::abs(expected[c] - (double)result.pixels[p * 4 + c]));
+        }
+        veiled += (std::abs(alpha - kVeilPresence) < 0.01) ? 1 : 0;
+        clear += (alpha < 1e-3) ? 1 : 0;
+    }
+    EXPECT_GT(veiled, kSize * kSize / 2) << "the Veil does not show at presence " << kVeilPresence;
+    EXPECT_GT(clear, kSize * 4) << "the Veil covers the whole frame";
+    EXPECT_LE(worst, 2e-3);
+}
+
+// Aborting a render with the deep AOV bound returns within a second. The deep frame is sent once
+// the final pass is done, so the abort lands while it is awaited, not mid-band; the wait and the
+// host's compaction both poll the cancel.
+TEST_F(USDRenderMoonRayDeepTest, AnAbortedDeepRenderReturnsWithinASecond)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    HydraRender::setRendererSettings(kMoonRayRendererId, pixelSamples(4096));
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string path = writeDeepScene(tmp, "veil-back.usda", deepScene(true, 0.));
+    ASSERT_FALSE(path.empty());
+    NodePtr reader;
+    NodePtr node = createGraph(path.c_str(), &reader);
+    ASSERT_TRUE(bool(node));
+    static const int owner = 0;
+    HydraRender::Request request;
+    ASSERT_TRUE(moonRayRequest(reader, &owner, &request));
+    HydraRender::Aov deep;
+    deep.name = PXR_NS::TfToken("deep");
+    request.aovs.push_back(deep);
+
+    typedef std::chrono::steady_clock Clock;
+    const Clock::time_point start = Clock::now();
+    Clock::time_point abortedAt;
+    bool abortSeen = false;
+    request.aborted = [&]() {
+        if (!abortSeen && (Clock::now() - start > std::chrono::milliseconds(500))) {
+            abortSeen = true;
+            abortedAt = Clock::now();
+        }
+
+        return abortSeen;
+    };
+    HydraRender::Result result;
+    std::string error;
+    TestWatchdog::setPhase("render until abort");
+    EXPECT_FALSE(HydraRender::render(request, &result, &error));
+    const Clock::time_point returnedAt = Clock::now();
+    TestWatchdog::setPhase("test body");
+    ASSERT_TRUE(abortSeen) << "the render ended before it was aborted: " << error;
+    EXPECT_NE(std::string::npos, error.find("cancelled")) << error;
+    EXPECT_LT(std::chrono::duration<double>(returnedAt - abortedAt).count(), 1.);
+    HydraRender::release(&owner);
+}
+
+// A fog box behind the Veil is a run of segments, each ZBack behind its Z, within the box. Held
+// out by an opaque deep card inside the fog, it flattens to the flat render of the same scene
+// with the box cut at the card.
+TEST_F(USDRenderMoonRayDeepTest, FogBehindAPresenceCardHeldOutByACardMatchesTheFlatRenderOfTheCutFog)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    HydraRender::setRendererSettings(kMoonRayRendererId, pixelSamples(4));
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const double fogBack = -5.;
+    const double cardDepth = 11.;
+    const std::string whole = writeDeepScene(tmp, "veil-fog.usda", deepScene(false, fogBack));
+    const std::string cut = writeDeepScene(tmp, "veil-fog-cut.usda", deepScene(false, 8. - cardDepth));
+    ASSERT_FALSE(whole.empty() || cut.empty());
+    NodePtr reader;
+    NodePtr node = createDeepGraph(whole, &reader);
+    ASSERT_TRUE(bool(node));
+
+    DeepImagePtr image;
+    ASSERT_TRUE(renderDeepImage(node, &image));
+    // MoonRay spans a pixel's volume segments over the union of its camera rays' distances along
+    // the ray, then turns distance into depth with their mean direction, so a slanted pixel's
+    // segments reach past the box by the spread of ray directions across the pixel filter.
+    const double halfTangent = 20.955 / (2. * 35.);
+    // Half of MoonRay's default pixel_filter_width of 3.
+    const double filterHalfWidth = 1.5;
+    const double kFloatDepth = 1e-3;
+    const double fogEnd = 8. - fogBack;
+    int withSegments = 0;
+    for (int y = 0; y < kSize; ++y) {
+        for (int x = 0; x < kSize; ++x) {
+            double nearest[2];
+            double farthest[2];
+            const int at[2] = { x, y };
+            for (int a = 0; a < 2; ++a) {
+                const double centre = (((double)at[a] + 0.5) / kSize * 2. - 1.) * halfTangent;
+                const double reach = filterHalfWidth * 2. * halfTangent / kSize;
+                nearest[a] = (std::abs(centre) <= reach) ? 0. : std::abs(centre) - reach;
+                farthest[a] = std::abs(centre) + reach;
+            }
+            const double steepest = std::sqrt(1. + nearest[0] * nearest[0] + nearest[1] * nearest[1]);
+            const double shallowest = std::sqrt(1. + farthest[0] * farthest[0] + farthest[1] * farthest[1]);
+            const double spread = shallowest / steepest;
+            std::vector<std::string> names;
+            std::vector<DeepSample> samples;
+            ASSERT_TRUE(DeepFlatten::getSamplesAtPixel(*image, x, y, &names, &samples));
+            bool segment = false;
+            for (const DeepSample& sample : samples) {
+                if (sample.zback > sample.z + 1e-3f) {
+                    segment = true;
+                    EXPECT_GE(sample.z, kFogFront / spread - kFloatDepth) << "pixel " << x << "," << y;
+                    EXPECT_LE(sample.zback, fogEnd * spread + kFloatDepth) << "pixel " << x << "," << y;
+                }
+            }
+            withSegments += segment ? 1 : 0;
+        }
+    }
+    EXPECT_EQ(kSize * kSize, withSegments) << "pixels the fog fills without a segment";
+
+    const double card[3] = { 0.1, 0.1, 0.1 };
+    NodePtr cardNode = createDeepCard(card[0], card[1], card[2], cardDepth);
+    ASSERT_TRUE(bool(cardNode));
+    NodePtr held = createHoldout(node, cardNode);
+    ASSERT_TRUE(bool(held));
+    RenderedPlane result;
+    ASSERT_TRUE(renderRgba(held, &result));
+
+    // The same node again, so one engine serves the whole test.
+    KnobFile* file = knob<KnobFile>(reader, kUSDReadParamFile);
+    ASSERT_TRUE(file != nullptr);
+    file->setValue(cut);
+    ASSERT_TRUE(setOutput(node, false));
+    RenderedPlane flat;
+    ASSERT_TRUE(renderRgba(node, &flat));
+
+    double worst = 0.;
+    std::size_t worstAt = 0;
+    double sum = 0.;
+    for (std::size_t i = 0; i < flat.pixels.size(); ++i) {
+        const double d = std::abs((double)flat.pixels[i] - (double)result.pixels[i]);
+        if (d > worst) {
+            worst = d;
+            worstAt = i;
+        }
+        sum += d;
+    }
+    const int worstX = (int)((worstAt / 4) % kSize);
+    const int worstY = (int)((worstAt / 4) / kSize);
+    // The worst pixel's deep samples, to tell a bin split from a coverage or depth error.
+    std::ostringstream worstReport;
+    worstReport << "worst at pixel " << worstX << "," << worstY << " channel " << "RGBA"[worstAt % 4]
+                << ": flat " << flat.pixels[worstAt] << ", held out " << result.pixels[worstAt]
+                << "; flat rgba";
+    for (int c = 0; c < 4; ++c) {
+        worstReport << " " << flat.pixels[worstAt - worstAt % 4 + c];
+    }
+    worstReport << ", held out rgba";
+    for (int c = 0; c < 4; ++c) {
+        worstReport << " " << result.pixels[worstAt - worstAt % 4 + c];
+    }
+    {
+        std::vector<std::string> names;
+        std::vector<DeepSample> samples;
+        if (DeepFlatten::getSamplesAtPixel(*image, worstX, worstY, &names, &samples)) {
+            worstReport << "; deep samples (z zback";
+            for (const std::string& name : names) {
+                worstReport << " " << name;
+            }
+            worstReport << "):";
+            for (const DeepSample& sample : samples) {
+                worstReport << " [" << sample.z << " " << sample.zback;
+                for (float value : sample.channels) {
+                    worstReport << " " << value;
+                }
+                worstReport << "]";
+            }
+        }
+    }
+    // Column 4 of the middle row, left of the Veil, sees the cut fog alone, crossing its depth at a
+    // slant: the 20.955 mm aperture over the 35 mm lens spans the square frame.
+    const int column = 4;
+    const double tx = (((double)column + 0.5) / kSize * 2. - 1.) * halfTangent;
+    const double ty = (((double)(kSize / 2) + 0.5) / kSize * 2. - 1.) * halfTangent;
+    const double fogAlpha = 1. - std::exp(-kFogExtinction * (cardDepth - kFogFront) * std::sqrt(1. + tx * tx + ty * ty));
+    EXPECT_NEAR(fogAlpha, flat.pixels[pixel(kSize / 2, column) * 4 + 3], 0.02) << "the cut fog's alpha left of the Veil";
+    EXPECT_LE(worst, 2e-2) << worstReport.str();
+    EXPECT_LE(sum / (double)flat.pixels.size(), 5e-3) << worstReport.str();
+}
+
+// A half-presence card inside the fog box lies inside one of MoonRay's volume segments. Held out
+// by an opaque deep card behind it, still inside the box, the render flattens to its own deep
+// samples cut at the holder: the samples in front kept, those behind dropped, and the segment
+// across the holder split by optical depth.
+TEST_F(USDRenderMoonRayDeepTest, ACardInsideFogHeldOutBehindItMatchesItsOwnDeepSamplesCutAtTheHolder)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    HydraRender::setRendererSettings(kMoonRayRendererId, pixelSamples(4));
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const double backPresence = 0.5;
+    const double holderDepth = 13.;
+    const std::string whole = writeDeepScene(tmp, "back-in-fog.usda", deepScene(true, -9., backPresence));
+    ASSERT_FALSE(whole.empty());
+    NodePtr reader;
+    NodePtr node = createDeepGraph(whole, &reader);
+    ASSERT_TRUE(node && reader);
+    // A USDRead's hash is a placeholder until an evaluation walks the file it names, which the
+    // settings worker does off the main thread at a time of its own. A walk during the deep render
+    // below refuses its store, and one after it moves the hash off the key it was stored under:
+    // either way the held render would render the scene again. Walking here and letting the
+    // workers finish leaves the hash final before the deep render takes it.
+    {
+        ScenePayload scene;
+        std::string error;
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, reader->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &scene, &error)) << error;
+    }
+    ASSERT_TRUE(SceneWorker::waitAllIdle(30000)) << "the scene workers were still busy after 30 s";
+    DeepImagePtr image;
+    ASSERT_TRUE(renderDeepImage(node, &image));
+    NodePtr holder = createDeepCard(0.1, 0.1, 0.1, holderDepth);
+    ASSERT_TRUE(bool(holder));
+    NodePtr held = createHoldout(node, holder);
+    ASSERT_TRUE(bool(held));
+    // Two MoonRay renders of the fog differ by more than the comparison below allows, so the held
+    // render must read `image` from the cache: it is rendered over the whole frame first, and the
+    // held render, which needs no more of it, keeps the cache.
+    node->takeExecutionCount(Node::eExecutionDeviceCpu);
+    node->takeExecutionCount(Node::eExecutionDeviceGpu);
+    RenderedPlane result;
+    {
+        std::list<ImageLayerDesc> layers;
+        layers.push_back(ImageLayerDesc::getRGBAComponents());
+        std::vector<RenderedPlane> planes;
+        std::string error;
+        TestWatchdog::setPhase("render");
+        const bool ok = renderNodePlanesDirect(held, 1., ViewIdx(0), 0, RectI(0, 0, kSize, kSize), layers, &planes, &error, false);
+        TestWatchdog::setPhase("test body");
+        ASSERT_TRUE(ok) << error;
+        ASSERT_EQ(1u, planes.size());
+        ASSERT_EQ(4u, planes[0].channels.size());
+        ASSERT_EQ((std::size_t)kSize * kSize * 4, planes[0].pixels.size());
+        result = planes[0];
+    }
+    const int executions = node->takeExecutionCount(Node::eExecutionDeviceCpu) + node->takeExecutionCount(Node::eExecutionDeviceGpu);
+    DeepImagePtr again;
+    ASSERT_TRUE(renderDeepImage(node, &again));
+    ASSERT_TRUE(executions == 0 && again.get() == image.get())
+        << "the held render did not reuse the deep render; the comparison would be across two MoonRay renders ("
+        << executions << " renders of the scene during the held render)";
+
+    const auto describeSamples = [](const DeepImage& deep,
+                                    int x,
+                                    int y) {
+        std::ostringstream text;
+        std::vector<std::string> names;
+        std::vector<DeepSample> samples;
+        if (!DeepFlatten::getSamplesAtPixel(deep, x, y, &names, &samples)) {
+            return std::string(" none");
+        }
+        text << " (z zback";
+        for (const std::string& name : names) {
+            text << " " << name;
+        }
+        text << "):";
+        for (const DeepSample& sample : samples) {
+            text << " [" << sample.z << " " << sample.zback;
+            for (float value : sample.channels) {
+                text << " " << value;
+            }
+            text << "]";
+        }
+
+        return text.str();
+    };
+
+    // Column 4 of the middle row, left of the Veil, sees the fog with the Back card at 12 inside
+    // it. The fog is emission (1, 0.5, 0.25) over extinction; only the card's lit colour, its
+    // deep surface sample, is not analytic.
+    const double halfTangent = 20.955 / (2. * 35.);
+    const int column = 4;
+    const int row = kSize / 2;
+    const double tx = (((double)column + 0.5) / kSize * 2. - 1.) * halfTangent;
+    const double ty = (((double)row + 0.5) / kSize * 2. - 1.) * halfTangent;
+    const double slant = std::sqrt(1. + tx * tx + ty * ty);
+    const double backDepth = 12.;
+    const double frontTransmittance = std::exp(-kFogExtinction * (backDepth - kFogFront) * slant);
+    const double behindTransmittance = std::exp(-kFogExtinction * (holderDepth - backDepth) * slant);
+    const double emission[3] = { 1., 0.5, 0.25 };
+    {
+        std::vector<std::string> names;
+        std::vector<DeepSample> samples;
+        ASSERT_TRUE(DeepFlatten::getSamplesAtPixel(*image, column, row, &names, &samples));
+        const char* const channelName[3] = { "R", "G", "B" };
+        std::size_t index[3];
+        for (int c = 0; c < 3; ++c) {
+            index[c] = std::find(names.begin(), names.end(), channelName[c]) - names.begin();
+            ASSERT_LT(index[c], names.size()) << "no " << channelName[c] << " in the deep render";
+        }
+        std::vector<const DeepSample*> surfaces;
+        for (const DeepSample& sample : samples) {
+            if (sample.zback - sample.z < 1e-3f) {
+                surfaces.push_back(&sample);
+            }
+        }
+        ASSERT_EQ(1u, surfaces.size()) << "surfaces at the probe, deep" << describeSamples(*image, column, row);
+        const std::size_t at = pixel(row, column) * 4;
+        for (int c = 0; c < 3; ++c) {
+            const double front = emission[c] / kFogExtinction * (1. - frontTransmittance);
+            const double behind = emission[c] / kFogExtinction * (1. - behindTransmittance);
+            const double expected = front + frontTransmittance * (surfaces[0]->channels[index[c]] + (1. - backPresence) * behind);
+            EXPECT_NEAR(expected, result.pixels[at + c], 0.02) << "the held out " << channelName[c]
+                                                               << " of the fog with the Back card inside it, left of the Veil; deep"
+                                                               << describeSamples(*image, column, row);
+        }
+        EXPECT_NEAR(1. - frontTransmittance * (1. - backPresence) * behindTransmittance, result.pixels[at + 3], 0.02)
+            << "the held out alpha of the fog with the Back card inside it, left of the Veil";
+    }
+
+    // The reference is the holdout's own deep input rather than a render of the scene cut at the
+    // holder: MoonRay bins a volume differently when it ends elsewhere, most of all around a
+    // part-present card. A point sample at the holder's depth keeps half, as in the holdout.
+    const float holderZ = (float)holderDepth;
+    const auto cutAtHolder = [holderZ](std::vector<DeepSample> samples,
+                                       const std::size_t index[4],
+                                       double rgba[4]) {
+        std::stable_sort(samples.begin(), samples.end(), [](const DeepSample& a, const DeepSample& b) {
+            if (a.z != b.z) {
+                return a.z < b.z;
+            }
+
+            return (a.zback <= a.z) && (b.zback > b.z);
+        });
+        bool overlaps = false;
+        double transmittance = 1.;
+        for (int c = 0; c < 4; ++c) {
+            rgba[c] = 0.;
+        }
+        for (std::size_t s = 0; s < samples.size(); ++s) {
+            const DeepSample& sample = samples[s];
+            overlaps = overlaps || ((s > 0) && (sample.z < samples[s - 1].zback));
+            const double alpha = sample.channels[index[3]];
+            double scale = 0.;
+            if (sample.zback <= sample.z) {
+                scale = (sample.z < holderZ) ? 1. : ((sample.z == holderZ) ? 0.5 : 0.);
+            } else if (sample.zback <= holderZ) {
+                scale = 1.;
+            } else if ((sample.z < holderZ) && (alpha > 0.)) {
+                const double fraction = ((double)holderZ - sample.z) / ((double)sample.zback - sample.z);
+                scale = (1. - std::pow(1. - alpha, fraction)) / alpha;
+            }
+            for (int c = 0; c < 4; ++c) {
+                rgba[c] += transmittance * scale * sample.channels[index[c]];
+            }
+            transmittance *= 1. - scale * alpha;
+        }
+
+        return !overlaps;
+    };
+
+    const char* const rgbaName[4] = { "R", "G", "B", "A" };
+    double worst = 0.;
+    std::size_t worstAt = 0;
+    double worstReference = 0.;
+    double sum = 0.;
+    int overlapping = 0;
+    for (int y = 0; y < kSize; ++y) {
+        for (int x = 0; x < kSize; ++x) {
+            std::vector<std::string> names;
+            std::vector<DeepSample> samples;
+            ASSERT_TRUE(DeepFlatten::getSamplesAtPixel(*image, x, y, &names, &samples));
+            double expected[4] = { 0., 0., 0., 0. };
+            if (!samples.empty()) {
+                std::size_t index[4];
+                for (int c = 0; c < 4; ++c) {
+                    index[c] = std::find(names.begin(), names.end(), rgbaName[c]) - names.begin();
+                    ASSERT_LT(index[c], names.size()) << "no " << rgbaName[c] << " in the deep render";
+                }
+                overlapping += cutAtHolder(samples, index, expected) ? 0 : 1;
+            }
+            for (int c = 0; c < 4; ++c) {
+                const std::size_t i = pixel(y, x) * 4 + c;
+                const double d = std::abs(expected[c] - (double)result.pixels[i]);
+                sum += d;
+                if (d > worst) {
+                    worst = d;
+                    worstAt = i;
+                    worstReference = expected[c];
+                }
+            }
+        }
+    }
+    const int worstX = (int)((worstAt / 4) % kSize);
+    const int worstY = (int)((worstAt / 4) / kSize);
+    std::ostringstream worstReport;
+    worstReport << "worst at pixel " << worstX << "," << worstY << " channel " << rgbaName[worstAt % 4]
+                << ": deep cut at the holder " << worstReference << ", held out " << result.pixels[worstAt]
+                << "; deep" << describeSamples(*image, worstX, worstY);
+    EXPECT_EQ(0, overlapping) << "pixels whose deep samples overlap, which the reference does not tidy";
+    // Both sides read the samples of the one cached deep render, so only the float rounding of the
+    // holdout's split and flatten, near 1e-5 at these colours, separates them.
+    EXPECT_LE(worst, 2e-3) << worstReport.str();
+    EXPECT_LE(sum / (double)result.pixels.size(), 2e-4) << worstReport.str();
 }

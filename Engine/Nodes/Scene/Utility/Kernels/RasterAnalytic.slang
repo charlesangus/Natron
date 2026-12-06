@@ -28,7 +28,7 @@ struct AnalyticParams
     uint movingOnly;
 };
 
-[[vk::binding(0, 0)]] StructuredBuffer<AnalyticFrame> frames;
+[[vk::binding(0, 0)]] StructuredBuffer<AnalyticFrameTables> frames;
 [[vk::binding(1, 0)]] RWStructuredBuffer<uint> counts;
 [[vk::binding(2, 0)]] RWStructuredBuffer<uint> keys;
 [[vk::binding(3, 0)]] RWStructuredBuffer<uint> masks;
@@ -158,17 +158,17 @@ bool insideAt(float3 edge0, float3 edge1, float3 edge2, float u)
     return ((a >= 0.0 && b >= 0.0 && c >= 0.0) || (a <= 0.0 && b <= 0.0 && c <= 0.0)) && a + b + c != 0.0;
 }
 
-// The bins of the span, of the jitter's ray, in which the triangle, its corners moving linearly from from to to,
-// covers that ray. Coverage only changes where an edge determinant does, so between sorted roots it is constant
-// and one evaluation inside each interval decides it.
-uint2 spanMask(AnalyticFrame frame, int2 pixel, uint jitter, float3 from[3], float3 to[3], float t0, float t1,
-               uint spanFirst, uint spanEnd)
+// The bins of the span among ofJitter, those of the ray through the pixel offset by jitter, in which the triangle,
+// its corners moving linearly from from to to, covers that ray. Coverage only changes where an edge determinant
+// does, so between sorted roots it is constant and one evaluation inside each interval decides it.
+uint2 spanMask(AnalyticFrame frame, int2 pixel, float2 jitter, uint2 ofJitter, float3 from[3], float3 to[3], float t0,
+               float t1, uint spanFirst, uint spanEnd)
 {
     float3 origin;
     float3 direction;
     float tMax;
     cameraRay(frame.nearAtCentre, frame.nearPerX, frame.nearPerY, frame.farAtCentre, frame.farPerX, frame.farPerY,
-              analyticJitter(frame, jitter), int2(frame.windowWidth, frame.windowHeight), pixel, origin, direction, tMax);
+              jitter, int2(frame.windowWidth, frame.windowHeight), pixel, origin, direction, tMax);
 
     float3 a[3];
     float3 b[3];
@@ -196,7 +196,6 @@ uint2 spanMask(AnalyticFrame frame, int2 pixel, uint jitter, float3 from[3], flo
     }
 
     uint2 mask = uint2(0, 0);
-    const uint2 ofJitter = jitterBins(jitter);
     for (uint i = 0; i <= count; ++i) {
         const float low = i == 0 ? 0.0 : roots[i - 1];
         const float high = i == count ? 1.0 : roots[i];
@@ -240,7 +239,7 @@ void insert(uint list, uint slots, uint placement, uint primitive, uint2 mask)
 [shader("fragment")]
 uint2 analyticFragment(AnalyticVarying input) : SV_Target
 {
-    const AnalyticFrame frame = frames[0];
+    const AnalyticFrame frame = frames[0].frame;
     const uint spans = max(params.spans, 1u);
     const uint spanFirst = firstBinOfSpan(input.span, spans, frame.bins);
     const uint spanEnd = firstBinOfSpan(input.span + 1, spans, frame.bins);
@@ -258,9 +257,15 @@ uint2 analyticFragment(AnalyticVarying input) : SV_Target
     worldCorners(tables, t0, placement, input.primitive, from);
     worldCorners(tables, t1, placement, input.primitive, to);
 
+    const uint2 inSpan = binRange(spanFirst, spanEnd);
+    const uint jitterCount = min(frame.jitterCount, kAnalyticMaxJitters);
     uint2 mask = uint2(0, 0);
-    for (uint jitter = 0; jitter < kAnalyticJitters; ++jitter)
-        mask |= spanMask(frame, pixel, jitter, from, to, t0, t1, spanFirst, spanEnd);
+    for (uint jitter = 0; jitter < jitterCount; ++jitter) {
+        const uint2 ofJitter = frames[0].jitterMasks[jitter] & inSpan;
+        if (all(ofJitter == uint2(0, 0)))
+            continue;
+        mask |= spanMask(frame, pixel, frames[0].jitters[jitter], ofJitter, from, to, t0, t1, spanFirst, spanEnd);
+    }
 
     if (any(mask != uint2(0, 0)) && input.behind != 0)
         InterlockedOr(overflow[1], 1u);

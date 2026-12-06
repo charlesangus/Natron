@@ -1010,10 +1010,14 @@ def analytic_records(lines):
     return records
 
 
+def analytic_ms(record, key):
+    return "%8.2f" % record[key] if record.get("profiled") and key in record else "%8s" % "-"
+
+
 def analytic_table(records):
-    head = "%-34s %-16s %6s %6s %7s %8s %9s %9s %9s %9s %9s %9s %6s %6s" % (
+    head = "%-34s %-18s %6s %6s %7s %8s %9s %9s %9s %9s %9s %9s %6s %6s %4s %5s %8s %8s %8s %8s" % (
         "scene", "mode", "passes", "shaded", "submits", "seconds", "rmse", "mean_err", "overlap", "edge",
-        "raster_ms", "gpu_ms", "tiles", "fallbk")
+        "raster_ms", "gpu_ms", "tiles", "fallbk", "J", "tile", "build", "build_gp", "resolve", "resol_gp")
     log(head)
     for r in records:
         overlap = "%9.5f" % r["overlap_rmse"] if r["overlap_pixels"] else "%9s" % "-"
@@ -1023,12 +1027,28 @@ def analytic_table(records):
         tiles = "%6d" % r["tiles"] if r["slots"] else "%6s" % "-"
         fallback = "%6d" % r["fallback_tiles"] if r["slots"] else "%6s" % "-"
         shaded = "%6.1f" % r["shading_samples_per_pixel"] if "shading_samples_per_pixel" in r else "%6s" % "-"
-        log("%-34s %-16s %6d %s %7d %8.3f %9.5f %9.5f %s %s %s %s %s %s" % (
+        jitters = "%4d" % r["analytic_jitters"] if r["slots"] and "analytic_jitters" in r else "%4s" % "-"
+        tile = "%5d" % r["analytic_tile"] if r["slots"] and "analytic_tile" in r else "%5s" % "-"
+        resolve = "-"
+        resolve_gpu = "-"
+        if r.get("profiled") and "analytic_resolve_ms" in r:
+            resolve = "%.2f" % (r["analytic_plan_ms"] + r["analytic_resolve_ms"])
+            resolve_gpu = "%.2f" % (r["analytic_plan_gpu_ms"] + r["analytic_resolve_gpu_ms"])
+        log("%-34s %-18s %6d %s %7d %8.3f %9.5f %9.5f %s %s %s %s %s %s %s %s %s %s %8s %8s" % (
             r["scene"], r["mode"], r["passes"], shaded, r["submits"], r["seconds"], r["rmse"], r["mean_error"],
-            overlap, edge, raster, total, tiles, fallback))
+            overlap, edge, raster, total, tiles, fallback, jitters, tile, analytic_ms(r, "analytic_build_ms"),
+            analytic_ms(r, "analytic_build_gpu_ms"), resolve, resolve_gpu))
     for r in records:
         if r["slots"] and r["analytic_frames_fallen_back"]:
-            log("%s, %s: drawn a pass a time, not from lists" % (r["scene"], r["mode"]))
+            reasons = []
+            for key, why in (("frames_unbinned", "its passes share no bins"),
+                             ("frames_over_budget", "its lists outgrow the memory budget"),
+                             ("frames_over_vertices", "its hulls outgrow the vertex budget")):
+                if r.get(key):
+                    reasons.append("%d %s" % (r[key], why))
+            log("%s, %s: %d frames drawn a pass a time, not from lists%s" % (
+                r["scene"], r["mode"], r["analytic_frames_fallen_back"],
+                " (" + "; ".join(reasons) + ")" if reasons else ""))
         elif r["slots"] and r["fallback_tiles"]:
             log("%s, %s: %d of %d tiles drawn a pass a time (%d overflowed, %d reached the near plane)" % (
                 r["scene"], r["mode"], r["fallback_tiles"], r["tiles"], r["overflow_tiles"], r["near_plane_tiles"]))

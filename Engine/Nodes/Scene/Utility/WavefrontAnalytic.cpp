@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <initializer_list>
 #include <limits>
 #include <span>
 #include <string>
@@ -41,6 +42,7 @@
 #include "Engine/Nodes/Scene/Utility/AnalyticRasterKernels.h"
 #include "Engine/Nodes/Scene/Utility/Tracer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityKernels.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -167,6 +169,8 @@ wavefrontBuildAnalyticLists(const WavefrontAnalyticBuild& build,
 {
     out.reset();
     if (passes.empty() || bins.size() != passes.size() || build.slotCount == 0) {
+        ++stats.framesUnbinned;
+
         return WavefrontAnalyticOutcome::FallBack;
     }
 
@@ -206,6 +210,8 @@ wavefrontBuildAnalyticLists(const WavefrontAnalyticBuild& build,
     const std::uint32_t spans = std::clamp<std::uint32_t>(build.spans, 1, lists->bins);
 
     if (window.width <= 0 || window.height <= 0) {
+        ++stats.framesUnbinned;
+
         return WavefrontAnalyticOutcome::FallBack;
     }
     if (gpu::GpuStatus s = build.tracer->rasterScene(lists->scene); !s) {
@@ -216,6 +222,8 @@ wavefrontBuildAnalyticLists(const WavefrontAnalyticBuild& build,
 
     for (const GpuTracer::RasterGeometry& geometry : scene.geometries) {
         if (6ull * geometry.triangleCount * spans > std::numeric_limits<std::uint32_t>::max()) {
+            ++stats.framesOverVertices;
+
             return WavefrontAnalyticOutcome::FallBack;
         }
     }
@@ -228,29 +236,55 @@ wavefrontBuildAnalyticLists(const WavefrontAnalyticBuild& build,
     ctx->setAbortCheck([&stop]() {
         return stop.load(std::memory_order_relaxed);
     });
+    if (build.timestamps != VK_NULL_HANDLE) {
+        if (device.info().hostQueryReset) {
+            vkResetQueryPool(device.device(), build.timestamps, build.firstTimestamp, 2);
+        } else {
+            ctx->resetQueries(build.timestamps, build.firstTimestamp, 2);
+        }
+        ctx->writeTimestamp(build.timestamps, build.firstTimestamp);
+    }
 
-    // The keys, the masks, the four jitters' statics and the plan are each bound whole, so the largest of them must
-    // bind.
+    const std::uint64_t texels = static_cast<std::uint64_t>(window.width) * static_cast<std::uint64_t>(window.height);
+    const std::uint64_t budget = pool.budget();
+    const std::uint64_t live = pool.stats().liveBytes;
+    // Half the free memory, as batchRaysFor() takes: the passes' own batches need the rest.
+    const std::uint64_t spare = budget > live ? (budget - live) / 2 : 0;
+    const std::uint64_t jitterBytesPerTexel = 2ull * sizeof(std::uint32_t);
+    const std::uint64_t fixedBytesPerTexel = sizeof(std::uint32_t) + 4ull * slotsPerTexel * sizeof(std::uint32_t) + 2ull * lists->planSamples * sizeof(std::uint32_t);
+    const std::uint32_t mostJitters = std::min(lists->bins, kKernelAnalyticMaxJitters);
+    std::uint32_t jitters = build.jitters > 0 ? std::min(build.jitters, mostJitters) : mostJitters;
+    // A frame with cutouts draws no statics, so a single empty one stands in for every jitter's.
+    std::uint32_t staticJitters = build.cutouts ? 1 : jitters;
+
+    if (texels * (fixedBytesPerTexel + staticJitters * jitterBytesPerTexel) > spare) {
+        const std::uint64_t perTexel = spare / texels;
+        const std::uint64_t fit = perTexel > fixedBytesPerTexel ? (perTexel - fixedBytesPerTexel) / jitterBytesPerTexel : 0;
+
+        if (build.cutouts || fit == 0) {
+            ++stats.framesOverBudget;
+
+            return WavefrontAnalyticOutcome::FallBack;
+        }
+        jitters = static_cast<std::uint32_t>(std::min<std::uint64_t>(jitters, fit));
+        staticJitters = jitters;
+    }
+
+    // The keys, the masks, the statics and the plan are each bound whole, so the largest of them must bind.
     const std::uint64_t bindable = std::min(ctx->maxScratchBytes(), ctx->maxStorageBufferBytes());
-    const std::uint64_t widestPerTexel = static_cast<std::uint64_t>(std::max({ slotsPerTexel, kKernelAnalyticJitters, lists->planSamples })) * 2 * sizeof(std::uint32_t);
+    const std::uint64_t widestPerTexel = static_cast<std::uint64_t>(std::max({ slotsPerTexel, staticJitters, lists->planSamples })) * 2 * sizeof(std::uint32_t);
     std::uint64_t side = std::max<std::uint32_t>(device.info().maxImageDimension2D, 1);
 
     if (build.tileLimit > 0) {
         side = std::min<std::uint64_t>(side, build.tileLimit);
     }
+    if (build.tileSide > 0) {
+        side = std::min<std::uint64_t>(side, build.tileSide);
+    }
     side = std::min(side, static_cast<std::uint64_t>(std::floor(std::sqrt(static_cast<double>(bindable / widestPerTexel)))));
     if (side == 0) {
-        return WavefrontAnalyticOutcome::FallBack;
-    }
+        ++stats.framesOverBudget;
 
-    const std::uint64_t texels = static_cast<std::uint64_t>(window.width) * static_cast<std::uint64_t>(window.height);
-    const std::uint64_t bytesPerTexel = sizeof(std::uint32_t) + 4ull * slotsPerTexel * sizeof(std::uint32_t) + 2ull * kKernelAnalyticJitters * sizeof(std::uint32_t)
-        + 2ull * lists->planSamples * sizeof(std::uint32_t);
-    const std::uint64_t budget = pool.budget();
-    const std::uint64_t live = pool.stats().liveBytes;
-
-    // Half the free memory, as batchRaysFor() takes: the passes' own batches need the rest.
-    if (texels * bytesPerTexel > (budget > live ? (budget - live) / 2 : 0)) {
         return WavefrontAnalyticOutcome::FallBack;
     }
 
@@ -275,19 +309,31 @@ wavefrontBuildAnalyticLists(const WavefrontAnalyticBuild& build,
     analyticFrame.slotCount = slotsPerTexel;
     analyticFrame.windowWidth = window.width;
     analyticFrame.windowHeight = window.height;
-    // Bin b takes jitter b % 4, so the first four bins' passes keep their own jitters.
-    for (std::uint32_t j = 0; j < kKernelAnalyticJitters; ++j) {
-        const WavefrontRasterPass& pass = passes[passOfBin[std::min(j, binCount - 1)]].rasterPass;
+    analyticFrame.jitterCount = jitters;
+    analyticFrame.staticJitters = staticJitters;
+    // The passes' jitters are a low-discrepancy sequence, so the first passes' spread over the pixel evenly. A bin
+    // takes the jitter of its own pass, when there are as many as bins, so that the lists see what the passes would.
+    for (std::uint32_t j = 0; j < jitters; ++j) {
+        const WavefrontRasterPass& pass = passes[j].rasterPass;
 
         analyticFrame.jitters[j][0] = pass.jitter[0];
         analyticFrame.jitters[j][1] = pass.jitter[1];
         analyticFrame.jitterWeights[j] = pass.weight;
         pad = std::max({ pad, 1.f + std::fabs(pass.jitter[0]), 1.f + std::fabs(pass.jitter[1]) });
     }
+
+    std::vector<std::uint32_t> binJitter(lists->bins, 0);
+
+    for (std::uint32_t b = 0; b < lists->bins; ++b) {
+        binJitter[b] = (lists->shading == WavefrontAnalyticShading::Coarse ? b : passOfBin[b]) % jitters;
+    }
+    setAnalyticBinJitters(analyticFrame, binJitter.data(), lists->bins);
     for (std::uint32_t i = 0; i < binCount; ++i) {
         analyticFrame.passBins[i / 4] |= bins[i] << (8 * (i % 4));
     }
     lists->passBins = bins;
+    lists->jitters = jitters;
+    lists->tileSide = static_cast<std::uint32_t>(side);
     lists->cutouts = build.cutouts;
     lists->footprint[0] = shade.pixelFootprint[0];
     lists->footprint[1] = shade.pixelFootprint[1];
@@ -361,7 +407,7 @@ wavefrontBuildAnalyticLists(const WavefrontAnalyticBuild& build,
         if (gpu::GpuStatus s = pool.acquire(slotBytes, tile.masks); !s) {
             return failWith(s, stop, error);
         }
-        if (gpu::GpuStatus s = pool.acquire(kKernelAnalyticJitters * jitterBytes, tile.statics); !s) {
+        if (gpu::GpuStatus s = pool.acquire(staticJitters * jitterBytes, tile.statics); !s) {
             return failWith(s, stop, error);
         }
         if (lists->planSamples > 0) {
@@ -394,11 +440,11 @@ wavefrontBuildAnalyticLists(const WavefrontAnalyticBuild& build,
         const PXR_NS::GfMatrix4d tileViewProjection = viewProjection * build.tileClip(tile.rect.x, tile.rect.y, tile.rect.width, tile.rect.height);
 
         if (build.cutouts) {
-            if (gpu::GpuStatus s = ctx->fillBuffer(tile.statics.buffer(), kKernelAnalyticJitters * jitterBytes, Tracer::kNoHit); !s) {
+            if (gpu::GpuStatus s = ctx->fillBuffer(tile.statics.buffer(), staticJitters * jitterBytes, Tracer::kNoHit); !s) {
                 return failWith(s, stop, error);
             }
         } else {
-            for (std::uint32_t j = 0; j < kKernelAnalyticJitters; ++j) {
+            for (std::uint32_t j = 0; j < staticJitters; ++j) {
                 GpuTracer::VisibilityPass pass;
                 gpu::GpuBuffer* visibility = nullptr;
 
@@ -477,6 +523,9 @@ wavefrontBuildAnalyticLists(const WavefrontAnalyticBuild& build,
     if (depth) {
         ctx->hold(std::shared_ptr<gpu::GpuTexture>(std::move(depth)));
     }
+    if (build.timestamps != VK_NULL_HANDLE) {
+        ctx->writeTimestamp(build.timestamps, build.firstTimestamp + 1);
+    }
     if (gpu::GpuStatus s = ctx->submitAndWait(30'000'000'000ull, [&stop]() { return stop.load(std::memory_order_relaxed); }); !s) {
         return failWith(s, stop, error);
     }
@@ -502,6 +551,8 @@ wavefrontBuildAnalyticLists(const WavefrontAnalyticBuild& build,
             lists->anyFallback = true;
         }
     }
+    stats.jitters = lists->jitters;
+    stats.tileSide = lists->tileSide;
     out = std::move(lists);
 
     return WavefrontAnalyticOutcome::Built;
@@ -531,8 +582,20 @@ wavefrontRecordAnalyticHits(gpu::GpuRecordContext& ctx,
     const int batchRow = rect.y - window.y;
     const int batchEnd = batchRow + rect.height;
     const gpu::GpuBuffer& frameBuffer = lists->frame.buffer();
-    bool recorded = false;
+    struct Dispatch {
+        KernelAnalyticResolveParams params;
+        std::array<gpu::GpuBinding, 15> bindings;
+        std::uint32_t threads;
+    };
+    std::vector<Dispatch> dispatches;
+    const bool timed = target.timestamps != VK_NULL_HANDLE;
 
+    // Reset even when nothing is dispatched, so that a reader finds the pair unwritten rather than its last use.
+    for (const std::uint32_t timestamp : { target.planTimestamp, target.resolveTimestamp }) {
+        if (timed && timestamp != kWavefrontAnalyticNoTimestamp) {
+            ctx.resetQueries(target.timestamps, timestamp, 2);
+        }
+    }
     for (const WavefrontAnalyticTile& tile : lists->tiles) {
         const int top = std::max(tile.rect.y, batchRow);
         const int bottom = std::min(tile.rect.y + tile.rect.height, batchEnd);
@@ -611,31 +674,50 @@ wavefrontRecordAnalyticHits(gpu::GpuRecordContext& ctx,
             gpu::GpuBinding::storage(12, cutoutTable(3)), gpu::GpuBinding::storage(13, cutoutTable(4)),
             gpu::GpuBinding::storage(14, plan)
         };
-        const std::uint32_t threads = static_cast<std::uint32_t>(part.width) * static_cast<std::uint32_t>(part.height);
+        dispatches.push_back(Dispatch { params, bindings, static_cast<std::uint32_t>(part.width) * static_cast<std::uint32_t>(part.height) });
+    }
+    if (dispatches.empty()) {
+        return {};
+    }
 
-        // The first pass plans every pixel's samples, which the later passes, recorded after it on the same queue,
-        // read.
-        if (params.mode == kKernelResolveSamples && target.pass == 0) {
-            KernelAnalyticResolveParams planParams = params;
+    const auto dispatchAll = [&](std::uint32_t mode, std::uint32_t timestamp) -> gpu::GpuStatus {
+        if (timed && timestamp != kWavefrontAnalyticNoTimestamp) {
+            ctx.writeTimestamp(target.timestamps, timestamp);
+        }
+        for (const Dispatch& dispatch : dispatches) {
+            KernelAnalyticResolveParams params = dispatch.params;
 
-            planParams.mode = kKernelResolvePlan;
-            if (gpu::GpuStatus s = ctx.dispatchBindings(kernels.resolve, bindings, std::as_bytes(std::span(&planParams, 1)), { threads, 1, 1 }); !s) {
+            params.mode = mode;
+            if (gpu::GpuStatus s = ctx.dispatchBindings(kernels.resolve, dispatch.bindings, std::as_bytes(std::span(&params, 1)), { dispatch.threads, 1, 1 }); !s) {
                 stopped = s.aborted || stop.load(std::memory_order_relaxed);
 
                 return s;
             }
-            ctx.computeBarrier();
         }
-        if (gpu::GpuStatus s = ctx.dispatchBindings(kernels.resolve, bindings, std::as_bytes(std::span(&params, 1)), { threads, 1, 1 }); !s) {
-            stopped = s.aborted || stop.load(std::memory_order_relaxed);
+        if (timed && timestamp != kWavefrontAnalyticNoTimestamp) {
+            ctx.writeTimestamp(target.timestamps, timestamp + 1);
+        }
 
+        return {};
+    };
+
+    // The first pass plans every pixel's samples, which the later passes, recorded after it on the same queue, read.
+    if (dispatches.front().params.mode == kKernelResolveSamples && target.pass == 0) {
+        const utilityProfile::Scope timed(utilityProfile::Stage::AnalyticPlan);
+
+        if (gpu::GpuStatus s = dispatchAll(kKernelResolvePlan, target.planTimestamp); !s) {
             return s;
         }
-        recorded = true;
+        ctx.computeBarrier();
     }
-    if (recorded) {
-        ctx.hold(lists);
+    {
+        const utilityProfile::Scope timed(utilityProfile::Stage::AnalyticResolve);
+
+        if (gpu::GpuStatus s = dispatchAll(dispatches.front().params.mode, target.resolveTimestamp); !s) {
+            return s;
+        }
     }
+    ctx.hold(lists);
 
     return {};
 }

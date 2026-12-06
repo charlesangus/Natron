@@ -124,12 +124,12 @@ struct KernelRasterHitsParams {
 
 static_assert(sizeof(KernelRasterHitsParams) == 128, "KernelRasterHitsParams must match RasterHitsParams");
 
-// Mirror kAnalyticJitters and kAnalyticMaxBins in Kernels/AnalyticCoverage.slang.
-const std::uint32_t kKernelAnalyticJitters = 4;
+// Mirror kAnalyticMaxBins and kAnalyticMaxJitters in Kernels/AnalyticCoverage.slang.
 const std::uint32_t kKernelAnalyticMaxBins = 64;
+const std::uint32_t kKernelAnalyticMaxJitters = 64;
 
-// Mirrors AnalyticFrame in Kernels/AnalyticCoverage.slang, whose comments say what each field holds. Each position
-// takes four floats, the fourth holding the field after it.
+// Mirrors AnalyticFrameTables in Kernels/AnalyticCoverage.slang, the AnalyticFrame fields first, whose comments say
+// what each field holds. Each position takes four floats, the fourth holding the field after it.
 struct KernelAnalyticFrame {
     float nearAtCentre[3];
     std::uint32_t bins;
@@ -140,15 +140,31 @@ struct KernelAnalyticFrame {
     float farAtCentre[3];
     std::int32_t windowHeight;
     float farPerX[3];
-    std::uint32_t padding0;
+    std::uint32_t jitterCount;
     float farPerY[3];
-    std::uint32_t padding1;
-    float jitters[kKernelAnalyticJitters][2];
-    float jitterWeights[kKernelAnalyticJitters];
+    std::uint32_t staticJitters;
     std::uint32_t passBins[kKernelAnalyticMaxBins / 4];
+    float jitters[kKernelAnalyticMaxJitters][2];
+    float jitterWeights[kKernelAnalyticMaxJitters];
+    std::uint32_t binJitters[kKernelAnalyticMaxBins / 4];
+    std::uint32_t jitterMasks[kKernelAnalyticMaxJitters][2];
 };
 
-static_assert(sizeof(KernelAnalyticFrame) == 208, "KernelAnalyticFrame must match AnalyticFrame");
+static_assert(sizeof(KernelAnalyticFrame) == 1504, "KernelAnalyticFrame must match AnalyticFrameTables");
+
+// Gives each of the frame's bins the jitter binJitter[b], below jitterCount, filling binJitters and jitterMasks.
+inline void
+setAnalyticBinJitters(KernelAnalyticFrame& frame,
+                      const std::uint32_t* binJitter,
+                      std::uint32_t bins)
+{
+    for (std::uint32_t b = 0; b < bins && b < kKernelAnalyticMaxBins; ++b) {
+        const std::uint32_t j = binJitter[b];
+
+        frame.binJitters[b / 4] |= j << (8 * (b % 4));
+        frame.jitterMasks[j][b / 32] |= 1u << (b % 32);
+    }
+}
 
 // Mirrors AnalyticParams in Kernels/RasterAnalytic.slang, whose comments say what each field holds.
 struct KernelAnalyticParams {

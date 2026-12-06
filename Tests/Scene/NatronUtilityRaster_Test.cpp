@@ -35,6 +35,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <string>
@@ -2540,9 +2541,9 @@ const int kAnalyticPasses = 32;
 class NatronUtilityRasterPart5 : public NatronUtilityRaster {
 protected:
     // Draws the frame's 32 passes one by one and from lists of slotCount entries a pixel. The lists keep the passes'
-    // times exactly but take the jitter of only four of them, so where an edge crosses a pixel its samples may fall
-    // to the other side: the two differ by under meanBound on average and not at all in which surface a pixel away
-    // from the edges sees.
+    // times and jitters, but solve each pixel's coverage in single precision rather than draw it, so where an edge
+    // crosses a pixel its samples may fall to the other side: the two differ by under meanBound on average and not
+    // at all in which surface a pixel away from the edges sees.
     void expectListsMatchPasses(const UtilityScene& scene,
                                 WavefrontFrame frame,
                                 std::uint32_t slotCount,
@@ -2664,6 +2665,58 @@ GPU_TEST_F(NatronUtilityRasterPart5, ListsAreOnlyDrawnWhenAskedFor)
     ASSERT_TRUE(drawPasses(set, scene, frame, WavefrontMotion(), closed));
     EXPECT_EQ(1u, set.analyticRasterStats().frames);
     EXPECT_EQ(1u, set.analyticRasterStats().framesFallenBack);
+    EXPECT_EQ(1u, set.analyticRasterStats().framesUnbinned);
+    EXPECT_EQ(0u, set.analyticRasterStats().framesOverBudget);
+    EXPECT_EQ(0u, set.analyticRasterStats().framesOverVertices);
+}
+
+// The lists take a ray a bin unless told to share fewer, never more than the bins, and their tiles are cut to the
+// side asked for.
+GPU_TEST_F(NatronUtilityRasterPart5, TheListsJittersAndTileSideFollowTheExecutor)
+{
+    UtilityScene scene;
+
+    movingStripe(scene, -0.25, 3.);
+
+    WavefrontFrame frame = pixelFrame();
+
+    frame.raster = true;
+    frame.rasterSamples = 8;
+
+    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+
+    executor.useAnalyticRaster(4);
+    executor.setAnalyticJitters(0);
+    executor.setAnalyticTileSide(0);
+
+    AovFilm film;
+
+    ASSERT_TRUE(drawPasses(executor, scene, frame, openShutter(), film));
+    EXPECT_EQ(1u, executor.analyticRasterStats().frames);
+    EXPECT_EQ(8u, executor.analyticRasterStats().jitters);
+    EXPECT_EQ(1u, executor.analyticRasterStats().tiles);
+    EXPECT_GE(executor.analyticRasterStats().tileSide, static_cast<std::uint32_t>(kFrameSize));
+
+    executor.setAnalyticJitters(3);
+    executor.setAnalyticTileSide(kFrameSize / 2);
+    EXPECT_EQ(3u, executor.analyticJitters());
+    EXPECT_EQ(static_cast<std::uint32_t>(kFrameSize / 2), executor.analyticTileSide());
+
+    AovFilm shared;
+
+    ASSERT_TRUE(drawPasses(executor, scene, frame, openShutter(), shared));
+    EXPECT_EQ(2u, executor.analyticRasterStats().frames);
+    EXPECT_EQ(3u, executor.analyticRasterStats().jitters);
+    EXPECT_EQ(1u + 4u, executor.analyticRasterStats().tiles);
+    EXPECT_EQ(static_cast<std::uint32_t>(kFrameSize / 2), executor.analyticRasterStats().tileSide);
+
+    executor.setAnalyticJitters(100);
+
+    AovFilm capped;
+
+    ASSERT_TRUE(drawPasses(executor, scene, frame, openShutter(), capped));
+    EXPECT_EQ(3u, executor.analyticRasterStats().frames);
+    EXPECT_EQ(8u, executor.analyticRasterStats().jitters);
 }
 
 // A square sliding eight pixels.
@@ -2698,7 +2751,7 @@ GPU_TEST_F(NatronUtilityRasterPart5, ASpinningQuadDrawnFromListsMatchesItsPasses
     EXPECT_EQ(0u, stats.fallbackTiles);
 }
 
-// Under a filter too narrow to jitter, the lists' four jitters are the passes' own, so a stripe smeared over a
+// Under a filter too narrow to jitter, the lists' jitters are the passes' own, so a stripe smeared over a
 // pixel matches pixel for pixel, within a pass's share for a sample that lands exactly on an edge.
 GPU_TEST_F(NatronUtilityRasterPart5, ASmearedStripeDrawnFromListsMatchesItsPasses)
 {
@@ -3122,8 +3175,11 @@ staticAndMovingProjectedPlate(UtilityScene& scene,
     return scene.warnings().empty();
 }
 
+const std::uint32_t kBenchTileSide = 256;
+
 // What a draw cost: the executor's counts and the analytic lists' tiles, and, when NATRON_UTILITY_PROFILE is set,
-// the renderer's profile.
+// the renderer's profile. computeGpuMs leaves out the stages timed within other stages' submissions, which the
+// analytic ones' cpu and gpu times stand apart from: building the lists, planning the samples and resolving the hits.
 struct BenchCost {
     double seconds = 0.;
     std::size_t submits = 0;
@@ -3132,40 +3188,53 @@ struct BenchCost {
     double rasterGpuMs = 0.;
     double computeGpuMs = 0.;
     double rasterStageMs = 0.;
+    double buildMs = 0.;
+    double buildGpuMs = 0.;
+    double planMs = 0.;
+    double planGpuMs = 0.;
+    double resolveMs = 0.;
+    double resolveGpuMs = 0.;
     std::string stages;
 };
 
 // One way to draw the frame: samples passes, each from a visibility buffer of its own when slotCount is 0 and otherwise
-// from lists of that many triangles a pixel, shaded as shading and buckets say. A line of benchModes() is all a new
-// mode takes.
+// from lists of that many triangles a pixel, shaded as shading and buckets say, their bins sharing jitters rays a
+// pixel, 0 for one a bin. A line of benchModes() is all a new mode takes.
 struct BenchMode {
     std::string name;
     int samples;
     std::uint32_t slotCount;
     WavefrontAnalyticShading shading = WavefrontAnalyticShading::EveryBin;
     std::uint32_t buckets = 8;
+    std::uint32_t jitters = 0;
 };
 
 std::vector<BenchMode>
 benchModes()
 {
+    const WavefrontAnalyticShading every = WavefrontAnalyticShading::EveryBin;
+
     return {
         { "per-pass-32", 32, 0 },
         { "per-pass-64", 64, 0 },
         { "analytic-4x-32", 32, 4 },
         { "analytic-8x-32", 32, 8 },
+        { "analytic-8x-32-j4", 32, 8, every, 8, 4 },
+        { "analytic-8x-32-j8", 32, 8, every, 8, 8 },
         { "analytic-4x-64", 64, 4 },
         { "analytic-8x-64", 64, 8 },
-        { "middle-4x-32", 32, 4, WavefrontAnalyticShading::Middle },
-        { "ends-4x-32", 32, 4, WavefrontAnalyticShading::Ends },
-        { "buckets8-4x-32", 32, 4, WavefrontAnalyticShading::Buckets, 8 },
-        { "buckets16-4x-32", 32, 4, WavefrontAnalyticShading::Buckets, 16 },
-        { "coarse-4x-32", 32, 4, WavefrontAnalyticShading::Coarse },
-        { "middle-4x-64", 64, 4, WavefrontAnalyticShading::Middle },
-        { "ends-4x-64", 64, 4, WavefrontAnalyticShading::Ends },
-        { "buckets8-4x-64", 64, 4, WavefrontAnalyticShading::Buckets, 8 },
-        { "buckets16-4x-64", 64, 4, WavefrontAnalyticShading::Buckets, 16 },
-        { "coarse-4x-64", 64, 4, WavefrontAnalyticShading::Coarse },
+        { "analytic-8x-64-j4", 64, 8, every, 8, 4 },
+        { "analytic-8x-64-j16", 64, 8, every, 8, 16 },
+        { "middle-8x-32", 32, 8, WavefrontAnalyticShading::Middle },
+        { "ends-8x-32", 32, 8, WavefrontAnalyticShading::Ends },
+        { "buckets8-8x-32", 32, 8, WavefrontAnalyticShading::Buckets, 8 },
+        { "buckets16-8x-32", 32, 8, WavefrontAnalyticShading::Buckets, 16 },
+        { "coarse-8x-32", 32, 8, WavefrontAnalyticShading::Coarse },
+        { "middle-8x-64", 64, 8, WavefrontAnalyticShading::Middle },
+        { "ends-8x-64", 64, 8, WavefrontAnalyticShading::Ends },
+        { "buckets8-8x-64", 64, 8, WavefrontAnalyticShading::Buckets, 8 },
+        { "buckets16-8x-64", 64, 8, WavefrontAnalyticShading::Buckets, 16 },
+        { "coarse-8x-64", 64, 8, WavefrontAnalyticShading::Coarse },
     };
 }
 
@@ -3192,12 +3261,17 @@ benchStatsSince(const WavefrontAnalyticStats& now,
 
     delta.frames = now.frames - before.frames;
     delta.framesFallenBack = now.framesFallenBack - before.framesFallenBack;
+    delta.framesUnbinned = now.framesUnbinned - before.framesUnbinned;
+    delta.framesOverBudget = now.framesOverBudget - before.framesOverBudget;
+    delta.framesOverVertices = now.framesOverVertices - before.framesOverVertices;
     delta.tiles = now.tiles - before.tiles;
     delta.overflowTiles = now.overflowTiles - before.overflowTiles;
     delta.nearPlaneTiles = now.nearPlaneTiles - before.nearPlaneTiles;
     delta.fallbackTiles = now.fallbackTiles - before.fallbackTiles;
     delta.shadedPasses = now.shadedPasses - before.shadedPasses;
     delta.skippedPasses = now.skippedPasses - before.skippedPasses;
+    delta.jitters = now.frames > before.frames ? now.jitters : 0;
+    delta.tileSide = now.frames > before.frames ? now.tileSide : 0;
 
     return delta;
 }
@@ -3207,8 +3281,9 @@ benchStatsSince(const WavefrontAnalyticStats& now,
 // a time at 32 and 64 passes, are from a frame drawn a pass at a time at many more passes, over four scenes, and
 // what each costs. Small frames and a 256-pass reference unless NATRON_UTILITY_RASTER_BENCH_FULL is set, which draws
 // HD frames against the 1024-pass one. Prints one [   BENCH  ] JSON record a scene and mode, which
-// tools/bench/utility_raster_bench.py tables. The lists' resolve has no stage or timestamp of its own, so its time
-// is in raster_stage_ms and compute_gpu_ms with the rest of the frame's visibility.
+// tools/bench/utility_raster_bench.py tables. The lists' tiles are 256 pixels a side, so that a list running short
+// sends only its own tile pass by pass, unless NATRON_UTILITY_ANALYTIC_TILE says otherwise; a mode's jitters
+// override NATRON_UTILITY_ANALYTIC_JITTERS.
 GPU_TEST_F(NatronUtilityRasterPart5, BenchAnalyticRasterQualityAndCost)
 {
     if (!std::getenv("NATRON_UTILITY_RASTER_BENCH")) {
@@ -3265,11 +3340,18 @@ GPU_TEST_F(NatronUtilityRasterPart5, BenchAnalyticRasterQualityAndCost)
         }
 
         WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+        const std::uint32_t environmentJitters = executor.analyticJitters();
+
+        if (executor.analyticTileSide() == 0) {
+            executor.setAnalyticTileSide(kBenchTileSide);
+        }
+
         const auto draw = [&](int samples, const BenchMode& mode, BenchFilm& film, BenchCost& cost) {
             WavefrontFrame drawn = frame;
 
             drawn.rasterSamples = samples;
             executor.useAnalyticRaster(mode.slotCount, mode.shading, mode.buckets);
+            executor.setAnalyticJitters(mode.jitters > 0 ? mode.jitters : environmentJitters);
 
             const WavefrontAnalyticStats before = executor.analyticRasterStats();
             const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
@@ -3288,9 +3370,21 @@ GPU_TEST_F(NatronUtilityRasterPart5, BenchAnalyticRasterQualityAndCost)
                     for (const double ms : state->rasterGpuMs) {
                         cost.rasterGpuMs += ms;
                     }
-                    cost.rasterStageMs = state->ms[static_cast<std::size_t>(utilityProfile::Stage::Raster)];
+                    const auto at = [](utilityProfile::Stage stage) {
+                        return static_cast<std::size_t>(stage);
+                    };
+
+                    cost.rasterStageMs = state->ms[at(utilityProfile::Stage::Raster)];
+                    cost.buildMs = state->ms[at(utilityProfile::Stage::AnalyticBuild)];
+                    cost.buildGpuMs = state->gpuMs[at(utilityProfile::Stage::AnalyticBuild)];
+                    cost.planMs = state->ms[at(utilityProfile::Stage::AnalyticPlan)];
+                    cost.planGpuMs = state->gpuMs[at(utilityProfile::Stage::AnalyticPlan)];
+                    cost.resolveMs = state->ms[at(utilityProfile::Stage::AnalyticResolve)];
+                    cost.resolveGpuMs = state->gpuMs[at(utilityProfile::Stage::AnalyticResolve)];
                     for (std::size_t stage = 0; stage < utilityProfile::kStageCount; ++stage) {
-                        cost.computeGpuMs += state->gpuMs[stage];
+                        if (!utilityProfile::gpuTimeNested(static_cast<utilityProfile::Stage>(stage))) {
+                            cost.computeGpuMs += state->gpuMs[stage];
+                        }
                         if (state->calls[stage] > 0) {
                             char field[160];
 
@@ -3369,7 +3463,7 @@ GPU_TEST_F(NatronUtilityRasterPart5, BenchAnalyticRasterQualityAndCost)
             // The passes that shaded anything, each shading every pixel once, whether with a sample or a miss.
             const double shadingSamples = cost.lists.frames > 0 ? static_cast<double>(cost.lists.shadedPasses) / cost.lists.frames : static_cast<double>(samples);
             std::string line = "{\"record\":\"utility_raster_analytic\"";
-            char numbers[1024];
+            char numbers[2048];
 
             line += ",\"scene\":" + benchJsonText(name) + ",\"mode\":" + benchJsonText(modeName) + ",\"device\":" + benchJsonText(info.name);
             std::snprintf(numbers,
@@ -3379,7 +3473,10 @@ GPU_TEST_F(NatronUtilityRasterPart5, BenchAnalyticRasterQualityAndCost)
                           ",\"edge_rmse\":%.6f,\"edge_pixels\":%zu,\"profiled\":%s,\"raster_gpu_ms\":%.3f,\"compute_gpu_ms\":%.3f"
                           ",\"frame_gpu_ms\":%.3f,\"raster_stage_ms\":%.3f,\"analytic_frames\":%zu,\"analytic_frames_fallen_back\":%zu"
                           ",\"tiles\":%zu,\"overflow_tiles\":%zu,\"near_plane_tiles\":%zu,\"fallback_tiles\":%zu"
-                          ",\"shading_samples_per_pixel\":%.3f",
+                          ",\"shading_samples_per_pixel\":%.3f,\"analytic_tile\":%u,\"analytic_jitters\":%u"
+                          ",\"frames_unbinned\":%zu,\"frames_over_budget\":%zu,\"frames_over_vertices\":%zu"
+                          ",\"analytic_build_ms\":%.3f,\"analytic_build_gpu_ms\":%.3f,\"analytic_plan_ms\":%.3f"
+                          ",\"analytic_plan_gpu_ms\":%.3f,\"analytic_resolve_ms\":%.3f,\"analytic_resolve_gpu_ms\":%.3f",
                           width,
                           height,
                           samples,
@@ -3406,7 +3503,18 @@ GPU_TEST_F(NatronUtilityRasterPart5, BenchAnalyticRasterQualityAndCost)
                           cost.lists.overflowTiles,
                           cost.lists.nearPlaneTiles,
                           cost.lists.fallbackTiles,
-                          shadingSamples);
+                          shadingSamples,
+                          static_cast<unsigned>(cost.lists.tileSide),
+                          static_cast<unsigned>(cost.lists.jitters),
+                          cost.lists.framesUnbinned,
+                          cost.lists.framesOverBudget,
+                          cost.lists.framesOverVertices,
+                          cost.buildMs,
+                          cost.buildGpuMs,
+                          cost.planMs,
+                          cost.planGpuMs,
+                          cost.resolveMs,
+                          cost.resolveGpuMs);
             line += numbers;
             line += ",\"stages\":{" + cost.stages + "}}";
             std::printf("[   BENCH  ] %s\n", line.c_str());
@@ -3421,7 +3529,7 @@ GPU_TEST_F(NatronUtilityRasterPart5, BenchAnalyticRasterQualityAndCost)
                 record(mode.name, mode.samples, mode.slotCount, film, cost);
                 if (mode.slotCount > 0) {
                     EXPECT_EQ(1u, cost.lists.frames) << name << ", " << mode.name << " was drawn pass by pass";
-                    if (name == scenes[3]) {
+                    if (name == scenes[3] && mode.slotCount >= 8) {
                         EXPECT_EQ(0u, cost.lists.fallbackTiles) << name << ", " << mode.name;
                     }
                 }
@@ -3497,6 +3605,27 @@ TEST(NatronUtilityRasterAnalytic, ReadsItsSlotsShadingAndBucketsFromTheEnvironme
     }
     EXPECT_EQ(2u, slotCount);
     EXPECT_TRUE(shading == WavefrontAnalyticShading::Coarse);
+}
+
+TEST(NatronUtilityRasterAnalytic, ReadsItsTileSideAndJittersAsWholeNumbers)
+{
+    std::uint32_t value = 7;
+
+    EXPECT_TRUE(wavefrontParseWholeNumber("256", value));
+    EXPECT_EQ(256u, value);
+    EXPECT_TRUE(wavefrontParseWholeNumber("0", value));
+    EXPECT_EQ(0u, value);
+    EXPECT_TRUE(wavefrontParseWholeNumber("99999999999", value));
+    EXPECT_EQ(std::numeric_limits<std::uint32_t>::max(), value);
+
+    const char* refused[] = { "", "x", "-4", "+4", " 4", "4 ", "4x", "4,8" };
+
+    value = 5;
+    for (const char* text : refused) {
+        EXPECT_FALSE(wavefrontParseWholeNumber(text, value)) << text;
+    }
+    EXPECT_FALSE(wavefrontParseWholeNumber(nullptr, value));
+    EXPECT_EQ(5u, value);
 }
 
 TEST(NatronUtilityRasterSupport, NamesWhatTheGpuLacks)

@@ -462,11 +462,23 @@ stageName(Stage stage)
         return "pass_execute";
     case Stage::SceneSnapshot:
         return "scene_snapshot";
+    case Stage::AnalyticBuild:
+        return "analytic_build";
+    case Stage::AnalyticPlan:
+        return "analytic_plan";
+    case Stage::AnalyticResolve:
+        return "analytic_resolve";
     case Stage::Count:
         break;
     }
 
     return "unknown";
+}
+
+bool
+gpuTimeNested(Stage stage)
+{
+    return stage == Stage::AnalyticPlan || stage == Stage::AnalyticResolve;
 }
 
 bool
@@ -603,7 +615,11 @@ UtilityProfileFrame::write()
     const std::vector<double>& passes = _state.passMs;
     const double passSum = std::accumulate(passes.begin(), passes.end(), 0.);
     const double staged = std::accumulate(_state.ms.begin(), _state.ms.end(), 0.);
-    const double gpu = std::accumulate(_state.gpuMs.begin(), _state.gpuMs.end(), 0.);
+    double gpu = 0.;
+
+    for (std::size_t i = 0; i < kStageCount; ++i) {
+        gpu += gpuTimeNested(static_cast<Stage>(i)) ? 0. : _state.gpuMs[i];
+    }
     const double rasterGpu = std::accumulate(_state.rasterGpuMs.begin(), _state.rasterGpuMs.end(), 0.);
     const double drawn = passes.empty() ? 1. : static_cast<double>(passes.size());
     const std::uint64_t submits = _state.calls[static_cast<std::size_t>(Stage::GpuSubmitWait)] + _state.calls[static_cast<std::size_t>(Stage::RasterSubmitWait)];

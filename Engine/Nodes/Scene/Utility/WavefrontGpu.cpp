@@ -628,6 +628,8 @@ struct DeferredPass {
     std::uint32_t timestamp = kNoTimestamp;
     // The pairs the visibility draws it waits for wrote on the graphics queue, read once it is done.
     std::vector<std::uint32_t> rasterTimestamps;
+    // The pairs it wrote around work timed apart from the rest of it, on the compute queue, and the stage of each.
+    std::vector<std::pair<std::uint32_t, utilityProfile::Stage>> stageTimestamps;
 };
 } // anon namespace
 
@@ -784,6 +786,12 @@ struct WavefrontGpu::Implementation {
         bool raster() const { return _raster; }
         // Notes the timestamp pair of a visibility draw what it records waits for.
         void addRasterTimestamp(std::uint32_t pair) { _rasterTimestamps.push_back(pair); }
+        // Notes a pair of timestamps of the compute queue's that what it records writes around stage's work.
+        void addStageTimestamp(std::uint32_t pair,
+                               utilityProfile::Stage stage)
+        {
+            _stageTimestamps.emplace_back(pair, stage);
+        }
         // Whether the device can skip work whose flag word is zero, so that loops ending on a flag are recorded to
         // their bound instead of waiting to read the flag.
         bool gates() const { return _imp.device.supportsConditionalRendering(); }
@@ -810,6 +818,7 @@ struct WavefrontGpu::Implementation {
         bool _ended = false;
         bool _tableCopies = false;
         std::vector<std::uint32_t> _rasterTimestamps;
+        std::vector<std::pair<std::uint32_t, utilityProfile::Stage>> _stageTimestamps;
         std::vector<std::pair<const gpu::GpuBuffer*, std::uint32_t>> _gates;
     };
 
@@ -909,6 +918,8 @@ struct WavefrontGpu::Implementation {
     // The device time of the visibility draws whose pairs these are, each added to the profile; the pairs are
     // then cleared, as each is read once.
     std::uint64_t readRasterTimestamps(std::vector<std::uint32_t>& pairs);
+    // Adds the device time of each pair to its stage in the profile; the pairs are then cleared.
+    void readStageTimestamps(std::vector<std::pair<std::uint32_t, utilityProfile::Stage>>& pairs);
     std::uint64_t readPair(VkQueryPool pool,
                            std::uint32_t pair,
                            std::uint64_t mask) const;
@@ -949,6 +960,9 @@ struct WavefrontGpu::Implementation {
     std::uint32_t analyticSlots = 0;
     WavefrontAnalyticShading analyticShading = WavefrontAnalyticShading::EveryBin;
     std::uint32_t analyticBuckets = 8;
+    // setAnalyticTileSide()'s and setAnalyticJitters()'s.
+    std::uint32_t analyticTileSide = 0;
+    std::uint32_t analyticJitters = 0;
     WavefrontAnalyticKernels analyticKernels;
     WavefrontAnalyticStats analyticStats;
     // The lists of the frame renderPasses() draws, null when its passes draw one by one, and the pass it records.
@@ -1611,6 +1625,7 @@ WavefrontGpu::Implementation::Recorder::submit(const std::string& what)
     _tableCopies = false;
     _imp.readTimestamp(_timestamp);
     _imp.readRasterTimestamps(_rasterTimestamps);
+    _imp.readStageTimestamps(_stageTimestamps);
     _imp.learnSubmitWork(_recorded, static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - begin).count()));
 
     return true;
@@ -1758,6 +1773,8 @@ WavefrontGpu::Implementation::Recorder::defer(const std::string& what)
     pass->timestamp = _timestamp;
     pass->rasterTimestamps.swap(_rasterTimestamps);
     _rasterTimestamps.clear();
+    pass->stageTimestamps.swap(_stageTimestamps);
+    _stageTimestamps.clear();
     if (_timestamp != kNoTimestamp) {
         _current->writeTimestamp(_imp.timestamps, 2 * _timestamp + 1);
     }
@@ -2012,9 +2029,24 @@ WavefrontGpu::Implementation::readRasterTimestamps(std::vector<std::uint32_t>& p
 }
 
 void
+WavefrontGpu::Implementation::readStageTimestamps(std::vector<std::pair<std::uint32_t, utilityProfile::Stage>>& pairs)
+{
+    for (const std::pair<std::uint32_t, utilityProfile::Stage>& pair : pairs) {
+        const std::uint64_t ns = readPair(timestamps, pair.first, timestampMask);
+
+        if (ns > 0) {
+            utilityProfile::addGpuTime(pair.second, static_cast<double>(ns) / 1e6);
+        }
+    }
+    pairs.clear();
+}
+
+void
 WavefrontGpu::Implementation::learnPassNs(DeferredPass& pass,
                                           std::uint64_t ns)
 {
+    readStageTimestamps(pass.stageTimestamps);
+
     const std::uint64_t rasterNs = readRasterTimestamps(pass.rasterTimestamps);
     double& learned = passNsPerWork[pass.raster ? 1 : 0];
 
@@ -2352,6 +2384,21 @@ WavefrontGpu::Implementation::rasterHits(const WavefrontFrame& frame,
         target.hitIds = &hitIds;
         target.cutouts = cutouts;
         target.pass = analyticPass;
+        if (utilityProfile::enabled()) {
+            const bool plans = analyticPass == 0 && analytic->planSamples > 0;
+            const std::uint32_t plan = plans ? takeTimestamp() : kNoTimestamp;
+            const std::uint32_t resolve = takeTimestamp();
+
+            target.timestamps = timestamps;
+            if (plan != kNoTimestamp) {
+                target.planTimestamp = 2 * plan;
+                rec.addStageTimestamp(plan, utilityProfile::Stage::AnalyticPlan);
+            }
+            if (resolve != kNoTimestamp) {
+                target.resolveTimestamp = 2 * resolve;
+                rec.addStageTimestamp(resolve, utilityProfile::Stage::AnalyticResolve);
+            }
+        }
         if (cutouts) {
             target.cutoutTables = { &tables.addresses.buffer(), &tables.materials.buffer(), &tables.textureBindings.buffer(),
                                     &tables.images.buffer(), &tables.projections.buffer() };
@@ -2570,6 +2617,7 @@ WavefrontGpu::Implementation::buildAnalytic(const UtilityScene::Snapshot& snapsh
     analytic.reset();
     if (!wavefrontAnalyticBins(passes, bins)) {
         ++analyticStats.framesFallenBack;
+        ++analyticStats.framesUnbinned;
 
         return true;
     }
@@ -2588,6 +2636,8 @@ WavefrontGpu::Implementation::buildAnalytic(const UtilityScene::Snapshot& snapsh
     build.shading = analyticShading;
     build.buckets = analyticBuckets;
     build.tileLimit = rasterTileLimit;
+    build.tileSide = analyticTileSide;
+    build.jitters = analyticJitters;
     build.spans = wavefrontAnalyticSpans(snapshot, static_cast<std::uint32_t>(bins.size()));
     // As rasterHits() is told for each pass.
     build.cutouts = untraced && shadeTables.hasHoles();
@@ -2595,13 +2645,30 @@ WavefrontGpu::Implementation::buildAnalytic(const UtilityScene::Snapshot& snapsh
         return tileClip(window, column, row, width, height);
     };
 
+    const std::uint32_t timestamp = utilityProfile::enabled() ? takeRasterTimestamp() : kNoTimestamp;
+
+    if (timestamp != kNoTimestamp) {
+        build.timestamps = rasterTimestamps;
+        build.firstTimestamp = 2 * timestamp;
+    }
+
     std::shared_ptr<WavefrontAnalyticLists> lists;
     gpu::GpuStatus error;
+    WavefrontAnalyticOutcome outcome;
 
-    switch (wavefrontBuildAnalyticLists(build, passes, bins, stop, lists, analyticStats, error)) {
+    {
+        const utilityProfile::Scope timed(utilityProfile::Stage::AnalyticBuild);
+
+        outcome = wavefrontBuildAnalyticLists(build, passes, bins, stop, lists, analyticStats, error);
+    }
+    switch (outcome) {
     case WavefrontAnalyticOutcome::Built:
         analytic = std::move(lists);
         ++analyticStats.frames;
+        // The lists' draw was waited for, so its pair is written and free again.
+        if (const std::uint64_t ns = readPair(rasterTimestamps, timestamp, rasterTimestampMask); ns > 0) {
+            utilityProfile::addGpuTime(utilityProfile::Stage::AnalyticBuild, static_cast<double>(ns) / 1e6);
+        }
 
         return true;
     case WavefrontAnalyticOutcome::FallBack:
@@ -3148,6 +3215,12 @@ WavefrontGpu::WavefrontGpu(gpu::GpuKernelRegistry& registry,
     if (const char* requested = std::getenv("NATRON_UTILITY_ANALYTIC_RASTER")) {
         wavefrontParseAnalyticRaster(requested, imp.analyticSlots, imp.analyticShading, imp.analyticBuckets);
     }
+    if (const char* requested = std::getenv("NATRON_UTILITY_ANALYTIC_TILE")) {
+        wavefrontParseWholeNumber(requested, imp.analyticTileSide);
+    }
+    if (const char* requested = std::getenv("NATRON_UTILITY_ANALYTIC_JITTERS")) {
+        wavefrontParseWholeNumber(requested, imp.analyticJitters);
+    }
     const Tracer::Outcome tracerStatus = imp.tracer.status();
 
     if (tracerStatus.status != Tracer::Status::Ok) {
@@ -3637,6 +3710,49 @@ WavefrontGpu::useAnalyticRaster(std::uint32_t slotCount,
     _imp->analyticSlots = slotCount;
     _imp->analyticShading = shading;
     _imp->analyticBuckets = buckets;
+}
+
+void
+WavefrontGpu::setAnalyticTileSide(std::uint32_t pixels)
+{
+    _imp->analyticTileSide = pixels;
+}
+
+std::uint32_t
+WavefrontGpu::analyticTileSide() const
+{
+    return _imp->analyticTileSide;
+}
+
+void
+WavefrontGpu::setAnalyticJitters(std::uint32_t jitters)
+{
+    _imp->analyticJitters = jitters;
+}
+
+std::uint32_t
+WavefrontGpu::analyticJitters() const
+{
+    return _imp->analyticJitters;
+}
+
+bool
+wavefrontParseWholeNumber(const char* text,
+                          std::uint32_t& value)
+{
+    if (!text || !std::isdigit(static_cast<unsigned char>(*text))) {
+        return false;
+    }
+
+    char* end = nullptr;
+    const unsigned long long parsed = std::strtoull(text, &end, 10);
+
+    if (*end != '\0') {
+        return false;
+    }
+    value = static_cast<std::uint32_t>(std::min<unsigned long long>(parsed, std::numeric_limits<std::uint32_t>::max()));
+
+    return true;
 }
 
 bool

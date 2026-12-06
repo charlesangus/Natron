@@ -79,7 +79,8 @@ struct WavefrontAnalyticTile {
 // frame's pixels are shaded: with Middle, Ends or Buckets, each pixel's planSamples samples are planned on the first
 // pass and shaded one a pass; with Coarse the lists hold bins bins, one a pass. shadingPasses is how many passes
 // draw anything from the lists; the others leave their pixels out of the film, but a frame with a tile drawn pass
-// by pass still draws every pass.
+// by pass still draws every pass. jitters is how many rays through each pixel its bins share, and tileSide the
+// side of its tiles in pixels.
 struct WavefrontAnalyticLists {
     gpu::GpuBufferHandle frame;
     std::vector<WavefrontAnalyticTile> tiles;
@@ -89,6 +90,8 @@ struct WavefrontAnalyticLists {
     std::uint32_t buckets = 0;
     std::uint32_t planSamples = 0;
     std::uint32_t shadingPasses = 0;
+    std::uint32_t jitters = 0;
+    std::uint32_t tileSide = 0;
     bool anyFallback = false;
     std::uint64_t hitTables = 0;
     bool cutouts = false;
@@ -112,7 +115,9 @@ std::uint32_t wavefrontAnalyticSpans(const UtilityScene::Snapshot& snapshot,
 // space onto one tile, given its column, its row in the window, its width and its height. With cutouts, a frame
 // whose surfaces may have holes, every placement goes into the lists, as a hole's place may depend on the time;
 // otherwise the placements that hold still are drawn once per jitter into the statics, and only the others into
-// the lists. shading and buckets are useAnalyticRaster()'s.
+// the lists. shading and buckets are useAnalyticRaster()'s, tileSide setAnalyticTileSide()'s and jitters
+// setAnalyticJitters()'s. With timestamps set, the draw writes the device time it starts at into query
+// firstTimestamp of that pool and the time it ends at into the next one.
 struct WavefrontAnalyticBuild {
     gpu::GpuDevice* device = nullptr;
     gpu::GpuKernelRegistry* registry = nullptr;
@@ -122,11 +127,15 @@ struct WavefrontAnalyticBuild {
     WavefrontAnalyticKernels kernels;
     std::uint32_t slotCount = 0;
     std::uint32_t tileLimit = 0;
+    std::uint32_t tileSide = 0;
+    std::uint32_t jitters = 0;
     std::uint32_t spans = 1;
     bool cutouts = false;
     WavefrontAnalyticShading shading = WavefrontAnalyticShading::EveryBin;
     std::uint32_t buckets = 0;
     std::function<PXR_NS::GfMatrix4d(int, int, int, int)> tileClip;
+    VkQueryPool timestamps = VK_NULL_HANDLE;
+    std::uint32_t firstTimestamp = 0;
 };
 
 enum class WavefrontAnalyticOutcome {
@@ -138,7 +147,7 @@ enum class WavefrontAnalyticOutcome {
 };
 
 // Draws the lists of every tile of the frame and waits for them, then marks for drawing pass by pass the tiles
-// whose lists ran out of slots or met the near plane, counting them in stats. passes are the frame's passes and
+// whose lists ran out of slots or met the near plane, counting them in stats, and on FallBack counts why. passes are the frame's passes and
 // bins their wavefrontAnalyticBins(). error says why on Failed.
 WavefrontAnalyticOutcome wavefrontBuildAnalyticLists(const WavefrontAnalyticBuild& build,
                                                      const std::vector<WavefrontFrame>& passes,
@@ -148,7 +157,12 @@ WavefrontAnalyticOutcome wavefrontBuildAnalyticLists(const WavefrontAnalyticBuil
                                                      WavefrontAnalyticStats& stats,
                                                      gpu::GpuStatus& error);
 
+const std::uint32_t kWavefrontAnalyticNoTimestamp = ~0u;
+
 // Where a pass's hits go, as RasterHits writes them, and RasterCutout.slang's tables when the frame has cutouts.
+// With timestamps set, the device times the first pass's planning of the pixels' samples between query
+// planTimestamp of that pool and the next one, and the hits between resolveTimestamp and the next, the queries
+// left unwritten when there is nothing to time; kWavefrontAnalyticNoTimestamp times nothing.
 struct WavefrontAnalyticTarget {
     const gpu::GpuBuffer* rays = nullptr;
     const gpu::GpuBuffer* weights = nullptr;
@@ -157,6 +171,9 @@ struct WavefrontAnalyticTarget {
     std::array<const gpu::GpuBuffer*, 5> cutoutTables {};
     bool cutouts = false;
     std::uint32_t pass = 0;
+    VkQueryPool timestamps = VK_NULL_HANDLE;
+    std::uint32_t planTimestamp = kWavefrontAnalyticNoTimestamp;
+    std::uint32_t resolveTimestamp = kWavefrontAnalyticNoTimestamp;
 };
 
 // Whether the frame's pass draws anything, a pass past the lists' shadingPasses drawing nothing unless some tile

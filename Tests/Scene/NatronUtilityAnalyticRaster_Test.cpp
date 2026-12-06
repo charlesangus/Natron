@@ -61,7 +61,7 @@ constexpr std::uint32_t kNoHit = 0xffffffffu;
 constexpr std::uint32_t kWidth = 32;
 constexpr std::uint32_t kHeight = 32;
 constexpr std::uint32_t kTexels = kWidth * kHeight;
-constexpr std::uint32_t kJitters = kKernelAnalyticJitters;
+constexpr std::uint32_t kJitters = 4;
 // The camera looks down -z, a world unit to a pixel, from the near plane at z = kNear to the far one at z = kFar.
 constexpr double kNear = 10.;
 constexpr double kFar = -10.;
@@ -399,11 +399,20 @@ protected:
         frame.slotCount = slotCount;
         frame.windowWidth = kWidth;
         frame.windowHeight = kHeight;
+        frame.jitterCount = kJitters;
+        frame.staticJitters = kJitters;
         for (std::uint32_t j = 0; j < kJitters; ++j) {
             frame.jitters[j][0] = static_cast<float>(kJitter[j][0]);
             frame.jitters[j][1] = static_cast<float>(kJitter[j][1]);
             frame.jitterWeights[j] = kJitterWeight[j];
         }
+
+        std::uint32_t binJitter[kKernelAnalyticMaxBins];
+
+        for (std::uint32_t b = 0; b < kKernelAnalyticMaxBins; ++b) {
+            binJitter[b] = b % kJitters;
+        }
+        setAnalyticBinJitters(frame, binJitter, bins);
 
         gpu::GpuBuffer frameBuffer;
 

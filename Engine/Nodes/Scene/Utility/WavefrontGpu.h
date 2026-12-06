@@ -75,17 +75,26 @@ std::uint64_t utilityGpuBudget();
 // What WavefrontGpu::useAnalyticRaster()'s lists drew since the executor was made: the frames drawn from them, the
 // frames that asked for them and were drawn pass by pass instead, the tiles of their lists, the tiles whose lists
 // ran out of slots or held a triangle reaching the near plane, and the tiles drawn pass by pass for either reason.
-// shadedPasses counts the passes of the frames drawn from lists that shaded anything, skippedPasses those that did
-// not, as their pixels' fewer samples were all shaded by then.
+// Of the frames drawn pass by pass, framesUnbinned are those whose passes the lists cannot draw, not one camera's
+// at the bins' times, framesOverBudget those whose lists did not fit the free memory or one binding, and
+// framesOverVertices those drawing more hull vertices than one draw takes. shadedPasses counts the passes of the
+// frames drawn from lists that shaded anything, skippedPasses those that did not, as their pixels' fewer samples
+// were all shaded by then. jitters and tileSide are those of the last frame drawn from lists: how many rays each
+// pixel's bins share, and the side of its tiles in pixels.
 struct WavefrontAnalyticStats {
     std::size_t frames = 0;
     std::size_t framesFallenBack = 0;
+    std::size_t framesUnbinned = 0;
+    std::size_t framesOverBudget = 0;
+    std::size_t framesOverVertices = 0;
     std::size_t tiles = 0;
     std::size_t overflowTiles = 0;
     std::size_t nearPlaneTiles = 0;
     std::size_t fallbackTiles = 0;
     std::size_t shadedPasses = 0;
     std::size_t skippedPasses = 0;
+    std::uint32_t jitters = 0;
+    std::uint32_t tileSide = 0;
 };
 
 // How a frame drawn from lists shades its pixels, every variant seeing exactly what the bins see. EveryBin shades
@@ -109,6 +118,11 @@ bool wavefrontParseAnalyticRaster(const char* text,
                                   std::uint32_t& slotCount,
                                   WavefrontAnalyticShading& shading,
                                   std::uint32_t& buckets);
+
+// NATRON_UTILITY_ANALYTIC_TILE's and NATRON_UTILITY_ANALYTIC_JITTERS' form: a whole number and nothing else, which
+// sets value, clamped to the largest it holds. False, leaving value, for any other text.
+bool wavefrontParseWholeNumber(const char* text,
+                               std::uint32_t& value);
 
 /**
  * @brief Draws frames on the device with the SPIR-V builds of the kernels WavefrontCpu runs on the CPU,
@@ -233,6 +247,19 @@ public:
     void useAnalyticRaster(std::uint32_t slotCount,
                            WavefrontAnalyticShading shading = WavefrontAnalyticShading::EveryBin,
                            std::uint32_t buckets = 8);
+
+    // Caps the side of the analytic lists' tiles in pixels below what memory and the device allow, so that a list
+    // running short sends only its own tile pass by pass; 0 leaves the tiles as large as allowed. The executor
+    // starts with the value of NATRON_UTILITY_ANALYTIC_TILE, 0 when it is unset or not a whole number.
+    void setAnalyticTileSide(std::uint32_t pixels);
+    std::uint32_t analyticTileSide() const;
+
+    // How many rays through each pixel the analytic lists' bins share, ray j the jitter of the frame's pass j and the
+    // bin of pass p taking ray p % jitters; never more than the bins, and fewer when the statics for that many do
+    // not fit the free memory. 0 takes one for each bin, every bin then seeing what its pass alone would. The executor starts with the value of NATRON_UTILITY_ANALYTIC_JITTERS, 0 when it is unset
+    // or not a whole number.
+    void setAnalyticJitters(std::uint32_t jitters);
+    std::uint32_t analyticJitters() const;
 
     WavefrontAnalyticStats analyticRasterStats() const;
 

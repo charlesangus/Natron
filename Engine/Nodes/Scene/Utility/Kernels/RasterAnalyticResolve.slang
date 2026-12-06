@@ -62,7 +62,7 @@ struct AnalyticResolveParams
     uint planSample;
 };
 
-[[vk::binding(0, 0)]] StructuredBuffer<AnalyticFrame> frames;
+[[vk::binding(0, 0)]] StructuredBuffer<AnalyticFrameTables> frames;
 [[vk::binding(1, 0)]] StructuredBuffer<uint> counts;
 [[vk::binding(2, 0)]] StructuredBuffer<uint> keys;
 [[vk::binding(3, 0)]] StructuredBuffer<uint> masks;
@@ -70,9 +70,9 @@ struct AnalyticResolveParams
 [[vk::binding(5, 0)]] RWStructuredBuffer<float> weights;
 [[vk::binding(6, 0)]] RWStructuredBuffer<float> hitValues;
 [[vk::binding(7, 0)]] RWStructuredBuffer<uint> hitIds;
-// Per jitter, the tile's visibility buffer of the placements that hold still, as RasterVisibility draws one: the
-// placement and triangle nearest to the jitter's ray through texel i at entry jitter * listTexels + i, two words
-// each, kNoHit where none is. Their triangles have no entries in the lists.
+// Per jitter, the first AnalyticFrame::staticJitters of them, the tile's visibility buffer of the placements that hold
+// still, as RasterVisibility draws one: the placement and triangle nearest to the jitter's ray through texel i at
+// entry jitter * listTexels + i, two words each, kNoHit where none is. Their triangles have no entries in the lists.
 [[vk::binding(8, 0)]] StructuredBuffer<uint> statics;
 // RasterCutout.slang's tables, read only with cutouts.
 [[vk::binding(9, 0)]] StructuredBuffer<uint2> tableAddresses;
@@ -83,6 +83,16 @@ struct AnalyticResolveParams
 // The tile's shading samples, read only in modes kResolvePlan and kResolveSamples.
 [[vk::binding(14, 0)]] RWStructuredBuffer<uint> plan;
 [[vk::push_constant]] ConstantBuffer<AnalyticResolveParams> params;
+
+uint binJitter(uint bin)
+{
+    return packedByte(frames[0].binJitters[bin / 4], bin);
+}
+
+float binWeight(uint bin)
+{
+    return frames[0].jitterWeights[binJitter(bin)];
+}
 
 property GeometryTable geometries { get { return GeometryTable(tableAddresses[kTableGeometries]); } }
 property Float4Table colors { get { return Float4Table(tableAddresses[kTableColors]); } }
@@ -130,7 +140,7 @@ BinHit missAt(AnalyticFrame frame, int2 pixel, uint bin)
     BinHit hit;
     hit.time = binTime(bin, frame.bins);
     cameraRay(frame.nearAtCentre, frame.nearPerX, frame.nearPerY, frame.farAtCentre, frame.farPerX, frame.farPerY,
-              analyticJitter(frame, bin % kAnalyticJitters), int2(frame.windowWidth, frame.windowHeight), pixel,
+              frames[0].jitters[binJitter(bin)], int2(frame.windowWidth, frame.windowHeight), pixel,
               hit.origin, hit.direction, hit.tMax);
     hit.t = 1.0 / 0.0;
     hit.barycentrics = float2(0.0);
@@ -147,7 +157,7 @@ BinHit missAt(AnalyticFrame frame, int2 pixel, uint bin)
 BinHit resolveBin(AnalyticFrame frame, uint listTexel, int2 pixel, uint bin)
 {
     BinHit hit = missAt(frame, pixel, bin);
-    const uint jitter = bin % kAnalyticJitters;
+    const uint jitter = min(binJitter(bin), max(frame.staticJitters, 1u) - 1);
     const Uint4Table tables = Uint4Table(params.tables);
     const uint base = listTexel * frame.slots;
     const uint stored = min(counts[listTexel], frame.slots);
@@ -250,7 +260,7 @@ void shareMiddle(AnalyticFrame frame, uint seen[kAnalyticMaxBins], uint group, u
             continue;
         low = min(low, b);
         high = b;
-        total += analyticJitterWeight(frame, b % kAnalyticJitters);
+        total += binWeight(b);
     }
     if (low == end)
         return;
@@ -282,7 +292,7 @@ void shareEnds(AnalyticFrame frame, uint seen[kAnalyticMaxBins], uint group, ino
     if (low == frame.bins)
         return;
     if (low == high) {
-        share[low] = analyticJitterWeight(frame, low % kAnalyticJitters);
+        share[low] = binWeight(low);
         return;
     }
 
@@ -293,7 +303,7 @@ void shareEnds(AnalyticFrame frame, uint seen[kAnalyticMaxBins], uint group, ino
         if (seen[b] != group)
             continue;
         const float along = float(b - low) / float(high - low);
-        const float weight = analyticJitterWeight(frame, b % kAnalyticJitters);
+        const float weight = binWeight(b);
         atLow += (1.0 - along) * weight;
         atHigh += along * weight;
     }
@@ -303,7 +313,7 @@ void shareEnds(AnalyticFrame frame, uint seen[kAnalyticMaxBins], uint group, ino
 
 uint passBin(AnalyticFrame frame, uint pass)
 {
-    return (frame.passBins[pass / 16][(pass / 4) % 4] >> (8 * (pass % 4))) & 0xffu;
+    return packedByte(frame.passBins[pass / 16][(pass / 4) % 4], pass);
 }
 
 void planTexel(AnalyticFrame frame, uint listTexel, int2 pixel)
@@ -370,7 +380,7 @@ void utilityRasterAnalyticResolve(uint3 id : SV_DispatchThreadID)
     const uint tileTexels = width * uint(params.tileHeight);
     if (id.x >= tileTexels * params.binCount)
         return;
-    const AnalyticFrame frame = frames[0];
+    const AnalyticFrame frame = frames[0].frame;
     const uint texel = id.x % tileTexels;
     const uint slice = id.x / tileTexels;
     const int column = params.tileX + int(texel % width);
@@ -400,5 +410,5 @@ void utilityRasterAnalyticResolve(uint3 id : SV_DispatchThreadID)
         return;
     }
 
-    writeHit(ray, resolveBin(frame, listTexel, pixel, bin), analyticJitterWeight(frame, bin % kAnalyticJitters));
+    writeHit(ray, resolveBin(frame, listTexel, pixel, bin), binWeight(bin));
 }

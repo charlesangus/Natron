@@ -2,17 +2,17 @@ module AnalyticCoverage;
 
 import UtilityTypes;
 
-// A pixel's shutter is cut into bins time bins, bin b at time (b + 0.5) / bins, and takes kAnalyticJitters rays
-// through it, bin b along the ray of jitter b % kAnalyticJitters. Its time mask has bit b set where a triangle
-// covers that ray at that time: bits 0 to 31 in x, 32 to 63 in y.
-public static const uint kAnalyticJitters = 4;
+// A pixel's shutter is cut into bins time bins, bin b at time (b + 0.5) / bins, and takes jitterCount rays through
+// it, bin b along the ray of jitter binJitters' byte b. Its time mask has bit b set where a triangle covers that ray
+// at that time: bits 0 to 31 in x, 32 to 63 in y.
 public static const uint kAnalyticMaxBins = 64;
+public static const uint kAnalyticMaxJitters = 64;
 
 // KernelAnalyticFrame in UtilityKernels.h mirrors this: what RasterAnalytic's fragments and RasterAnalyticResolve
 // share. The six vectors are cameraRay()'s and the window its size in pixels. slots is how many entries each
-// pixel's list holds. jitters hold the offsets of the four rays from the pixel's centre, in pixels, the first two in
-// jitters01 and the others in jitters23, and jitterWeights the filter weight of each. passBins holds the bin each
-// pass of the frame draws, a byte each, pass p's in byte p % 4 of word p / 4.
+// pixel's list holds. staticJitters is how many jitters the statics hold a visibility buffer for: jitterCount, or 1
+// for a frame whose statics are all empty. passBins holds the bin each pass of the frame draws, a byte each, pass p's
+// in byte p % 4 of word p / 4.
 public struct AnalyticFrame
 {
     public float3 nearAtCentre;
@@ -24,41 +24,28 @@ public struct AnalyticFrame
     public float3 farAtCentre;
     public int windowHeight;
     public float3 farPerX;
-    public uint padding0;
+    public uint jitterCount;
     public float3 farPerY;
-    public uint padding1;
-    public float4 jitters01;
-    public float4 jitters23;
-    public float4 jitterWeights;
+    public uint staticJitters;
     public uint4 passBins[4];
 };
 
-public float2 analyticJitter(AnalyticFrame frame, uint jitter)
+// The frame and its jitter tables, as the kernels' frames buffer holds them. The kernels copy only frame and read
+// the tables from the buffer, which spares each thread a copy of them. jitters hold the offsets of the rays from the
+// pixel's centre, in pixels, and jitterWeights the filter weight of each. binJitters holds the jitter of each bin, a
+// byte each, bin b's in byte b % 4 of word b / 4, and jitterMasks the bits of the bins that take each jitter's ray.
+public struct AnalyticFrameTables
 {
-    switch (jitter) {
-    case 0:
-        return frame.jitters01.xy;
-    case 1:
-        return frame.jitters01.zw;
-    case 2:
-        return frame.jitters23.xy;
-    default:
-        return frame.jitters23.zw;
-    }
-}
+    public AnalyticFrame frame;
+    public float2 jitters[kAnalyticMaxJitters];
+    public float jitterWeights[kAnalyticMaxJitters];
+    public uint binJitters[kAnalyticMaxBins / 4];
+    public uint2 jitterMasks[kAnalyticMaxJitters];
+};
 
-public float analyticJitterWeight(AnalyticFrame frame, uint jitter)
+public uint packedByte(uint word, uint index)
 {
-    switch (jitter) {
-    case 0:
-        return frame.jitterWeights.x;
-    case 1:
-        return frame.jitterWeights.y;
-    case 2:
-        return frame.jitterWeights.z;
-    default:
-        return frame.jitterWeights.w;
-    }
+    return (word >> (8 * (index % 4))) & 0xffu;
 }
 
 public float binTime(uint bin, uint bins)
@@ -96,13 +83,6 @@ uint wordRange(uint first, uint end, uint base)
 public uint2 binRange(uint first, uint end)
 {
     return uint2(wordRange(first, end, 0), wordRange(first, end, 32));
-}
-
-// The bits of the bins that take the ray of a jitter.
-public uint2 jitterBins(uint jitter)
-{
-    const uint word = 0x11111111u << jitter;
-    return uint2(word, word);
 }
 
 public bool hasBin(uint2 mask, uint bin)

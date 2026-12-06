@@ -97,12 +97,22 @@ enum class Stage : std::size_t {
     // The render pass's Execute on the calling thread, up to handing the frame to its own thread.
     PassExecute,
     SceneSnapshot,
+    // A Raster frame's analytic lists: drawing them, on the graphics queue in a submission of their own, and on the
+    // compute queue, inside the passes' submissions, planning each pixel's shading samples and resolving the bins'
+    // hits from them.
+    AnalyticBuild,
+    AnalyticPlan,
+    AnalyticResolve,
     Count
 };
 
 inline constexpr std::size_t kStageCount = static_cast<std::size_t>(Stage::Count);
 
 const char* stageName(Stage stage);
+
+// Whether the device time of stage falls within that of other stages' submissions, timed apart from them, so that
+// a frame's device time leaves it out of its sum.
+bool gpuTimeNested(Stage stage);
 
 bool enabledFromEnvironment();
 

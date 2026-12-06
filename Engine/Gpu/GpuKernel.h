@@ -49,8 +49,6 @@ struct GpuKernelBinding {
     uint32_t blockBytes = 0;
     // The image dimensionality for COMBINED_IMAGE_SAMPLER and SAMPLED_IMAGE bindings.
     VkImageViewType viewType = VK_IMAGE_VIEW_TYPE_MAX_ENUM;
-    // A 2D SAMPLED_IMAGE of several samples per texel, read sample by sample.
-    bool multisampled = false;
 };
 
 // Host-visible uniform buffer filled once at creation. Move-only; it must outlive the
@@ -105,8 +103,6 @@ struct GpuBinding {
     VkImageView view = VK_NULL_HANDLE;
     VkSampler sampler = VK_NULL_HANDLE;
     VkImageViewType viewType = VK_IMAGE_VIEW_TYPE_MAX_ENUM;
-    // A multisampled attachment, which only a multisampled SAMPLED_IMAGE binding takes.
-    bool multisampled = false;
     // With ranged, the descriptor covers bufferSize bytes from offset instead of the whole buffer.
     VkDeviceSize offset = 0;
     bool ranged = false;

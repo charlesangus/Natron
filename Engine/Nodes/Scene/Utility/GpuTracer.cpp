@@ -63,7 +63,6 @@
 #include "utility_intersect_spirv.h"
 #include "utility_occluded_spirv.h"
 #include "utility_raster_cutout_spirv.h"
-#include "utility_raster_stochastic_spirv.h"
 #include "utility_raster_visibility_spirv.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -689,10 +688,6 @@ struct GpuTracer::Implementation {
     // Registered with registry when the device has GpuDeviceInfo::rasterVisibility.
     gpu::GpuRasterId visibilityRaster {};
     gpu::GpuRasterId cutoutRaster {};
-    // The stochastic raster at 2, 4, 8 and 16 samples a texel, those the device draws having their bit in
-    // stochasticSamples.
-    std::array<gpu::GpuRasterId, 4> stochasticRasters {};
-    std::uint32_t stochasticSamples = 0;
     bool rasterizes = false;
     bool usable = false;
     std::size_t maxInstancesPerStructure = 0;
@@ -1375,26 +1370,6 @@ GpuTracer::GpuTracer(gpu::GpuKernelRegistry& registry,
         };
 
         imp.cutoutRaster = imp.registry.registerRaster(cutoutDesc);
-        if (imp.device.info().sampleRateShading) {
-            for (std::size_t index = 0; index < imp.stochasticRasters.size(); ++index) {
-                const std::uint32_t samples = 2u << index;
-
-                if (!(imp.device.info().rasterSampleCounts & samples)) {
-                    continue;
-                }
-
-                gpu::GpuRasterDesc stochasticDesc {
-                    utility_raster_stochastic_vertex_spirv, utility_raster_stochastic_vertex_spirv_words,
-                    utility_raster_stochastic_fragment_spirv, utility_raster_stochastic_fragment_spirv_words,
-                    utility_raster_stochastic_entry, utility_raster_stochastic_storage_buffers, utility_raster_stochastic_push_bytes
-                };
-
-                stochasticDesc.samples = samples;
-                stochasticDesc.sampleShading = true;
-                imp.stochasticRasters[index] = imp.registry.registerRaster(stochasticDesc);
-                imp.stochasticSamples |= samples;
-            }
-        }
         imp.rasterizes = true;
     }
     imp.usable = true;
@@ -1997,7 +1972,6 @@ GpuTracer::recordOccludedFiltered(gpu::GpuRecordContext& ctx,
 
 static_assert(sizeof(KernelVisibilityParams) == utility_raster_visibility_push_bytes, "KernelVisibilityParams must match VisibilityParams in Kernels/RasterDraw.slang");
 static_assert(sizeof(KernelCutoutParams) == utility_raster_cutout_push_bytes, "KernelCutoutParams must match CutoutParams in Kernels/RasterCutout.slang");
-static_assert(sizeof(KernelStochasticParams) == utility_raster_stochastic_push_bytes && utility_raster_stochastic_storage_buffers == 1, "KernelStochasticParams must match StochasticParams in Kernels/RasterStochastic.slang");
 
 gpu::GpuStatus
 GpuTracer::Implementation::buildRasterTables(std::shared_ptr<const RasterTables>& out) const
@@ -2238,86 +2212,6 @@ GpuTracer::recordVisibility(gpu::GpuRecordContext& ctx,
         cutoutParams.draw = params;
         // The context's abort check runs before each draw, so a cancelled render stops between geometries.
         if (gpu::GpuStatus s = ctx.drawIndexedIndirect(cutouts ? imp.cutoutRaster : imp.visibilityRaster, gpu::GpuRasterBlend::Replace, pass.cutoutBuffers, push, *geometry.indices, *scene->commands, 1, static_cast<std::uint32_t>(g)); !s) {
-            return s;
-        }
-    }
-
-    return {};
-}
-
-bool
-GpuTracer::drawsStochastic(std::uint32_t samples) const
-{
-    const Implementation& imp = *_imp;
-
-    return imp.usable && imp.rasterizes && std::has_single_bit(samples) && (imp.stochasticSamples & samples) != 0;
-}
-
-gpu::GpuStatus
-GpuTracer::recordStochasticVisibility(gpu::GpuRecordContext& ctx,
-                                      const StochasticPass& pass) const
-{
-    const Implementation& imp = *_imp;
-
-    if (!imp.usable) {
-        return { VK_ERROR_FEATURE_NOT_PRESENT, imp.outcome.message };
-    }
-    if (&ctx.registry() != &imp.registry) {
-        return { VK_ERROR_INITIALIZATION_FAILED, "GpuTracer::recordStochasticVisibility needs a context of the tracer's own kernel registry" };
-    }
-
-    const gpu::GpuTexture* attachment = ctx.rasterAttachment();
-
-    if (!attachment || attachment->format() != VK_FORMAT_R32G32_UINT || !ctx.rasterDepthAttachment() || !pass.frame) {
-        return { VK_ERROR_INITIALIZATION_FAILED, "GpuTracer::recordStochasticVisibility needs an open raster pass into an R32G32_UINT attachment with depth, and a frame" };
-    }
-
-    const std::uint32_t samples = attachment->samples();
-
-    if (!drawsStochastic(samples)) {
-        return { VK_ERROR_FEATURE_NOT_PRESENT, "GpuTracer: the GPU cannot draw stochastic visibility at " + std::to_string(samples) + " samples" };
-    }
-
-    std::shared_ptr<const RasterScene> scene;
-
-    if (gpu::GpuStatus s = rasterScene(scene); !s) {
-        return s;
-    }
-    if (scene->geometries.empty()) {
-        return {};
-    }
-    if (!scene->hitTables) {
-        return { VK_ERROR_INITIALIZATION_FAILED, "GpuTracer: the raster scene has no hit tables to draw hulls from" };
-    }
-    ctx.hold(std::const_pointer_cast<RasterScene>(scene));
-
-    KernelStochasticParams params {};
-
-    std::memcpy(params.viewProjection, pass.viewProjection, sizeof(params.viewProjection));
-
-    const VkDeviceAddress instances = scene->instances->deviceAddress(imp.device);
-    const VkDeviceAddress hitTables = scene->hitTables->deviceAddress(imp.device);
-
-    params.instancesLow = static_cast<std::uint32_t>(instances & 0xffffffffull);
-    params.instancesHigh = static_cast<std::uint32_t>(instances >> 32);
-    params.tablesLow = static_cast<std::uint32_t>(hitTables & 0xffffffffull);
-    params.tablesHigh = static_cast<std::uint32_t>(hitTables >> 32);
-    params.origin[0] = pass.origin[0];
-    params.origin[1] = pass.origin[1];
-    params.pad = pass.pad;
-    params.size[0] = attachment->desc().width;
-    params.size[1] = attachment->desc().height;
-
-    const gpu::GpuRasterId raster = imp.stochasticRasters[static_cast<std::size_t>(std::countr_zero(samples) - 1)];
-    const std::array<const gpu::GpuBuffer*, 1> buffers = { pass.frame };
-
-    for (const RasterGeometry& geometry : scene->geometries) {
-        if (geometry.instanceCount == 0 || geometry.triangleCount == 0) {
-            continue;
-        }
-        params.firstInstance = geometry.firstInstance;
-        // The context's abort check runs before each draw, so a cancelled render stops between geometries.
-        if (gpu::GpuStatus s = ctx.draw(raster, gpu::GpuRasterBlend::Replace, buffers, std::as_bytes(std::span(&params, 1)), 6 * geometry.triangleCount, geometry.instanceCount); !s) {
             return s;
         }
     }

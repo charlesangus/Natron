@@ -169,7 +169,7 @@ struct KernelFilmScatterParams {
     std::uint32_t width;
     std::uint32_t count;
     std::uint32_t background;
-    std::uint32_t samples;
+    std::uint32_t padding1;
 };
 
 struct KernelFilmPackParams {
@@ -2429,8 +2429,7 @@ UtilityRenderBuffer::recordDeviceBatch(gpu::GpuRecordContext& context,
                                        int y,
                                        int width,
                                        int height,
-                                       bool background,
-                                       std::uint32_t samples)
+                                       bool background)
 {
     std::shared_ptr<UtilityDeviceFilm> film;
     KernelFilmScatterParams params = {};
@@ -2454,8 +2453,7 @@ UtilityRenderBuffer::recordDeviceBatch(gpu::GpuRecordContext& context,
         return gpu::GpuStatus();
     }
 
-    const std::uint32_t pixels = static_cast<std::uint32_t>(width) * static_cast<std::uint32_t>(height);
-    const std::uint32_t count = pixels * std::max(samples, 1u);
+    const std::uint32_t count = static_cast<std::uint32_t>(width) * static_cast<std::uint32_t>(height);
 
     const std::uint32_t bandRows = filmBandRows(context, film->width, film->height);
 
@@ -2468,7 +2466,6 @@ UtilityRenderBuffer::recordDeviceBatch(gpu::GpuRecordContext& context,
     params.width = static_cast<std::uint32_t>(width);
     params.count = count;
     params.background = background ? 1u : 0u;
-    params.samples = std::max(samples, 1u);
 
     context.computeBarrier();
     // Each band's dispatch skips the rays of the batch's pixels outside it, as the kernel skips those off the film.
@@ -2489,7 +2486,7 @@ UtilityRenderBuffer::recordDeviceBatch(gpu::GpuRecordContext& context,
             filmAccumulationBand(4, lease.accumulation.buffer(), film->width, first, rows),
         };
 
-        if (gpu::GpuStatus s = context.dispatchBindings(lease.kernels->scatter, bindings, std::as_bytes(std::span(&params, 1)), { pixels, 1, 1 }); !s) {
+        if (gpu::GpuStatus s = context.dispatchBindings(lease.kernels->scatter, bindings, std::as_bytes(std::span(&params, 1)), { count, 1, 1 }); !s) {
             return s;
         }
     }

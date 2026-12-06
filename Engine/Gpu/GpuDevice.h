@@ -155,13 +155,6 @@ struct GpuDeviceInfo {
     // formats are never blended, so it does not imply rasterFloatBlend. Raster users take their CPU path when it
     // is false.
     bool rasterVisibility = false;
-    // The sampleRateShading feature, enabled whenever the device offers it: a fragment shader that runs once per
-    // sample rather than once per texel.
-    bool sampleRateShading = false;
-    // The sample counts, as VkSampleCountFlags, of a visibility buffer: an R32G32_UINT colour attachment that a
-    // compute kernel reads sample by sample, behind a D32_SFLOAT depth attachment of as many samples. Always
-    // holds VK_SAMPLE_COUNT_1_BIT when rasterVisibility does; 0 otherwise.
-    uint32_t rasterSampleCounts = 0;
     // Vulkan 1.2 hostQueryReset, enabled whenever the device offers it: query pools reset with vkResetQueryPool
     // from the host instead of through a submission waited for.
     bool hostQueryReset = false;

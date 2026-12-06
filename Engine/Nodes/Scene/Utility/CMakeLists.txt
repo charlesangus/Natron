@@ -46,11 +46,4 @@ if(NATRON_GPU)
     # Rebuilds a raster pass's hits from its visibility buffer; device addresses keep it off the CPU.
     slang_add_kernel(utility_raster_hits ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/RasterHits.slang ENTRY utilityRasterHits)
     target_link_libraries(NatronEngine PRIVATE utility_raster_hits)
-    # Raster motion blur drawn once a pass for many samples a pixel, each at its own time, and the hits rebuilt
-    # from it.
-    slang_add_raster(utility_raster_stochastic ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/RasterStochastic.slang
-                     VERTEX stochasticVertex FRAGMENT stochasticFragment)
-    slang_add_kernel(utility_raster_hits_stochastic ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/RasterHitsStochastic.slang
-                     ENTRY utilityRasterHitsStochastic)
-    target_link_libraries(NatronEngine PRIVATE utility_raster_stochastic utility_raster_hits_stochastic)
 endif()

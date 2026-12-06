@@ -62,21 +62,10 @@ public:
     static GpuStatus createAttachment(GpuDevice& device, uint32_t width, uint32_t height, VkFormat format,
                                       std::unique_ptr<GpuTexture>& out);
 
-    // The same with `samples` samples per texel, a power of two. Above one it cannot be copied from: a compute
-    // kernel reads its samples instead, so it is also a sampled image, which a raster pass leaves in
-    // SHADER_READ_ONLY_OPTIMAL. Fails with VK_ERROR_FORMAT_NOT_SUPPORTED for a count the device does not offer
-    // for the format; GpuDeviceInfo::rasterSampleCounts tells beforehand for the visibility formats.
-    static GpuStatus createAttachment(GpuDevice& device, uint32_t width, uint32_t height, VkFormat format,
-                                      uint32_t samples, std::unique_ptr<GpuTexture>& out);
-
     // A 2D D32_SFLOAT depth attachment, in VK_IMAGE_LAYOUT_UNDEFINED and cleared by the raster pass that
     // uses it. Fails with VK_ERROR_FORMAT_NOT_SUPPORTED when the device cannot use the format as one at
     // that extent; GpuDeviceInfo::rasterVisibility tells beforehand.
     static GpuStatus createDepthAttachment(GpuDevice& device, uint32_t width, uint32_t height,
-                                           std::unique_ptr<GpuTexture>& out);
-
-    // The same with `samples` samples per texel, for a colour attachment of as many.
-    static GpuStatus createDepthAttachment(GpuDevice& device, uint32_t width, uint32_t height, uint32_t samples,
                                            std::unique_ptr<GpuTexture>& out);
 
     ~GpuTexture();
@@ -93,8 +82,6 @@ public:
     bool isAttachment() const { return attachment_; }
     // Whether it is a depth attachment, from createDepthAttachment().
     bool isDepth() const { return depthAttachment_; }
-    // The samples per texel of an attachment; 1 for every other texture.
-    uint32_t samples() const { return samples_; }
     // Bytes of the tightly packed texels, as a copy into a buffer writes them.
     VkDeviceSize packedBytes() const;
 
@@ -108,7 +95,7 @@ private:
     GpuStatus upload(std::span<const float> texels);
 
     static GpuStatus createTarget(GpuDevice& device, uint32_t width, uint32_t height, VkFormat format,
-                                  uint32_t channels, bool depth, uint32_t samples, std::unique_ptr<GpuTexture>& out);
+                                  uint32_t channels, bool depth, std::unique_ptr<GpuTexture>& out);
 
     GpuDevice& device_;
     GpuTextureDesc desc_;
@@ -119,7 +106,6 @@ private:
     VkSampler sampler_ = VK_NULL_HANDLE;
     bool attachment_ = false;
     bool depthAttachment_ = false;
-    uint32_t samples_ = 1;
 };
 
 // Device textures kept under a caller's key, so that texels many dispatches sample unchanged, such

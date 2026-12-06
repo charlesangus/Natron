@@ -94,10 +94,6 @@ struct WavefrontRasterPass {
     float jitter[2] = { 0.f, 0.f };
     float weight = 1.f;
     float time = 0.5f;
-    // Which of how many passes this is. A stochastic pass draws each pixel's samples at times and offsets of their
-    // own from these and the seed instead of the jitter and time above.
-    int index = 0;
-    int passes = 1;
 };
 
 // The default for WavefrontFrame::rasterSamples.
@@ -203,11 +199,6 @@ struct WavefrontFrame {
     bool raster = false;
     int rasterSamples = kWavefrontDefaultRasterSamples;
     WavefrontRasterPass rasterPass;
-    // Asks a Raster frame over an open shutter for this many samples a pixel in each pass, every one at its own
-    // time, so that ceil(rasterSamples / rasterStochastic) passes draw it; 0 takes the count from
-    // NATRON_UTILITY_STOCHASTIC_RASTER, and the frame draws a time a pass when neither asks or the executor cannot.
-    // wavefrontDrawSamples() sets it, in the frame each pass renders, to the count the executor took, or to 0.
-    int rasterStochastic = 0;
     // Set by wavefrontDrawSamples(), which calls WavefrontExecutor::finishPasses() before the film shows a pass:
     // render() may then return with the pass's last submission still running on the device, or with the pass
     // recorded and not yet submitted, to go in one submission with the passes after it.
@@ -444,26 +435,6 @@ public:
                         const std::atomic<bool>& stop,
                         int threads)
         = 0;
-
-    /**
-     * @brief How many samples a pixel each pass of the Raster frame over the shutter snapshot can draw at times of
-     * their own, wanted being the most asked for; 0 when it can only draw a time a pass, for this frame or at all.
-     * Called before the frame's first render(), with the scene and film that render() is then given.
-     **/
-    virtual int stochasticRasterSamples(const UtilityScene::Snapshot& snapshot,
-                                        const WavefrontFrame& frame,
-                                        const WavefrontFilm& film,
-                                        int wanted,
-                                        const std::atomic<bool>& stop)
-    {
-        (void)snapshot;
-        (void)frame;
-        (void)film;
-        (void)wanted;
-        (void)stop;
-
-        return 0;
-    }
 
     /**
      * @brief Submits what the frame's render() calls recorded and left unsubmitted, then waits for the work they

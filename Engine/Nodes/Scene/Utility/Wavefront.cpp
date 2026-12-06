@@ -30,7 +30,6 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <set>
@@ -1541,8 +1540,6 @@ wavefrontRasterPass(const WavefrontSampling& sampling,
     const std::uint32_t i = static_cast<std::uint32_t>(std::clamp(index, 0, static_cast<int>(n) - 1));
     const std::uint32_t seedHash = pcgHash(sampling.seed);
 
-    pass.index = static_cast<int>(i);
-    pass.passes = static_cast<int>(n);
     pass.time = (static_cast<float>(permute(i, n, pcgHash(seedHash ^ 0x2c1b3c6du))) + 0.5f) / static_cast<float>(n);
     if (n == 1) {
         return pass;
@@ -1959,43 +1956,6 @@ WavefrontExecutor::shutterSnapshot(const UtilityScene::Snapshot& snapshot,
     return &_shuttered;
 }
 
-namespace {
-
-// The samples a pixel each pass of a Raster frame asks for when the frame itself does not ask.
-int
-stochasticRasterFromEnvironment()
-{
-    const char* value = std::getenv("NATRON_UTILITY_STOCHASTIC_RASTER");
-
-    if (!value) {
-        return 0;
-    }
-
-    const int samples = std::atoi(value);
-
-    return samples == 2 || samples == 4 || samples == 8 || samples == 16 ? samples : 0;
-}
-
-// A stochastic pass gives every sample its own time but not its own camera.
-bool
-cameraHoldsStill(const WavefrontMotion& motion)
-{
-    for (std::size_t i = 1; i < motion.cameraViews.size(); ++i) {
-        if (motion.cameraViews[i] != motion.cameraViews[0]) {
-            return false;
-        }
-    }
-    for (std::size_t i = 1; i < motion.cameraProjections.size(); ++i) {
-        if (motion.cameraProjections[i] != motion.cameraProjections[0]) {
-            return false;
-        }
-    }
-
-    return true;
-}
-
-} // anon namespace
-
 bool
 wavefrontDrawSamples(WavefrontExecutor& executor,
                      const UtilityScene::Snapshot& snapshot,
@@ -2046,19 +2006,7 @@ wavefrontDrawSamples(WavefrontExecutor& executor,
         }
         drawn.unwrap = unwrap;
     } else if (frame.raster) {
-        const int samples = std::max(1, frame.rasterSamples);
-        const int wanted = frame.rasterStochastic > 0 ? frame.rasterStochastic : stochasticRasterFromEnvironment();
-        int stochastic = 0;
-
-        drawn.rasterStochastic = 0;
-        if (wanted > 1 && blurred && cameraHoldsStill(motion)) {
-            stochastic = std::min(executor.stochasticRasterSamples(scene, drawn, film, wanted, stop), wanted);
-            if (stop.load(std::memory_order_relaxed)) {
-                return false;
-            }
-        }
-
-        const int passes = stochastic > 1 ? (samples + stochastic - 1) / stochastic : samples;
+        const int passes = std::max(1, frame.rasterSamples);
 
         for (int i = 0; i < passes; ++i) {
             const utilityProfile::Pass timedPass;
@@ -2068,18 +2016,16 @@ wavefrontDrawSamples(WavefrontExecutor& executor,
                 pass.time = 0.5f;
             }
 
-            const bool cameraAtPassTime = stochastic <= 1 && motion.isOpen();
-            WavefrontFrame atPass = cameraAtPassTime ? wavefrontFrameAt(drawn, motion, motion.open + pass.time * (motion.close - motion.open)) : drawn;
+            WavefrontFrame atPass = motion.isOpen() ? wavefrontFrameAt(drawn, motion, motion.open + pass.time * (motion.close - motion.open)) : drawn;
 
             atPass.rasterPass = pass;
-            atPass.rasterStochastic = stochastic > 1 ? stochastic : 0;
             atPass.cameraSteps.clear();
             atPass.passesMayRun = true;
             if (!executor.render(scene, atPass, film, stop, threads) || !passDrawn(i + 1 == passes)) {
                 return false;
             }
             if (progress) {
-                progress(static_cast<std::size_t>(stochastic > 1 ? std::min(samples, (i + 1) * stochastic) : i + 1));
+                progress(static_cast<std::size_t>(i) + 1);
             }
         }
         film.frameDrawn();

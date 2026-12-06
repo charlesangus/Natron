@@ -194,7 +194,6 @@ GpuBinding::texture(uint32_t binding, const GpuTexture& texture)
     b.view = texture.view();
     b.sampler = texture.sampler();
     b.viewType = texture.viewType();
-    b.multisampled = texture.samples() > 1;
     return b;
 }
 
@@ -327,14 +326,8 @@ GpuKernel::reflectLayout()
             out.type = b->descriptor_type == SPV_REFLECT_DESCRIPTOR_TYPE_SAMPLED_IMAGE
                 ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE
                 : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-            if (b->image.arrayed) {
-                return reflectError(what + " is an arrayed image, which is not supported");
-            }
-            if (b->image.ms) {
-                if (b->descriptor_type != SPV_REFLECT_DESCRIPTOR_TYPE_SAMPLED_IMAGE || b->image.dim != SpvDim2D) {
-                    return reflectError(what + " is a multisampled image that is not a separate 2D image, which is not supported");
-                }
-                out.multisampled = true;
+            if (b->image.arrayed || b->image.ms) {
+                return reflectError(what + " is an arrayed or multisampled image, which is not supported");
             }
             switch (b->image.dim) {
             case SpvDim1D:
@@ -673,9 +666,6 @@ GpuKernel::recordBindings(VkCommandBuffer cmd, std::span<const GpuBinding> bindi
             }
             if (needsView && b.viewType != decl.viewType) {
                 return fail(VK_ERROR_INITIALIZATION_FAILED, where + " binds a texture of the wrong dimensionality");
-            }
-            if (needsView && b.multisampled != decl.multisampled) {
-                return fail(VK_ERROR_INITIALIZATION_FAILED, where + (decl.multisampled ? " needs a multisampled attachment" : " binds a multisampled attachment"));
             }
             imageInfos.push_back({ needsSampler ? b.sampler : VK_NULL_HANDLE, needsView ? b.view : VK_NULL_HANDLE,
                                    needsView ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED });

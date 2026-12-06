@@ -23,12 +23,6 @@ struct GpuRasterDesc {
     const char* entry = "main";
     uint32_t storageBufferCount = 0;
     uint32_t pushConstantBytes = 0;
-    // The samples per texel of the attachments it draws into, a power of two. Above one each sample keeps the
-    // nearest fragment of its own position, and GpuRecordContext::copySamplesToBuffer() reads them.
-    uint32_t samples = 1;
-    // Runs the fragment stage once per covered sample rather than once per texel, which a fragment stage that
-    // depends on its sample's position needs; it needs GpuDeviceInfo::sampleRateShading.
-    bool sampleShading = false;
 };
 
 enum class GpuRasterBlend {
@@ -47,7 +41,7 @@ enum class GpuRasterDepth {
 };
 
 // A graphics pipeline for dynamic rendering into one colour attachment: triangle lists, no culling,
-// desc.samples samples, no stencil, viewport and scissor set when recording. Float attachments (R32_SFLOAT,
+// one sample, no stencil, viewport and scissor set when recording. Float attachments (R32_SFLOAT,
 // R32G32B32A32_SFLOAT) take either blend; uint attachments (R32G32_UINT, R32G32B32A32_UINT) hold ids,
 // which cannot blend, so only Replace. It must not be destroyed while recorded work still uses it, and
 // must be destroyed before its GpuDevice.
@@ -57,8 +51,7 @@ public:
 
     // Fails with VK_ERROR_FEATURE_NOT_PRESENT when the device lacks GpuDeviceInfo::rasterFloatBlend for a
     // float attachment, or GpuDeviceInfo::rasterVisibility for a uint attachment or a depth test, and with
-    // VK_ERROR_FORMAT_NOT_SUPPORTED for another attachment format or a uint one with Additive. Above one sample
-    // it takes a uint attachment with a depth test, at a count in GpuDeviceInfo::rasterSampleCounts.
+    // VK_ERROR_FORMAT_NOT_SUPPORTED for another attachment format or a uint one with Additive.
     // `pipelineCache`, when not null, is passed to vkCreateGraphicsPipelines.
     static GpuStatus create(GpuDevice& device, const GpuRasterDesc& desc, VkFormat colourFormat, GpuRasterBlend blend,
                             GpuRasterDepth depth, std::unique_ptr<GpuRasterPipeline>& out,

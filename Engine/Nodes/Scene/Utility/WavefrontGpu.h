@@ -114,15 +114,6 @@ public:
                         const std::atomic<bool>& stop,
                         int threads) OVERRIDE;
 
-    // Takes the most samples up to wanted that the device draws in one pass, or 0 when the frame needs a pass per
-    // time: its depth and ids stay on the device, it splits light groups, a Raster frame that traces nothing leaves
-    // holes undrawn, or a moving surface reaches the camera's near plane.
-    virtual int stochasticRasterSamples(const UtilityScene::Snapshot& snapshot,
-                                        const WavefrontFrame& frame,
-                                        const WavefrontFilm& film,
-                                        int wanted,
-                                        const std::atomic<bool>& stop) OVERRIDE;
-
     // Waits for the passes render() left running; false when stop ended the wait or the device failed.
     virtual bool finishPasses(const std::atomic<bool>& stop) OVERRIDE;
 

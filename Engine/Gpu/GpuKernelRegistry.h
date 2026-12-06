@@ -85,9 +85,6 @@ public:
     // Command buffers of work left retiring on the device that are not freed yet.
     size_t retiredCommandBufferCountForTests() const;
 
-    // The kernel GpuRecordContext::copySamplesToBuffer() dispatches, registered on the first call.
-    GpuKernelId rasterSamplesKernel();
-
 private:
     friend class GpuRecordContext;
 
@@ -126,8 +123,6 @@ private:
     std::deque<GpuKernelDesc> registered_;
     std::deque<GpuRasterDesc> registeredRasters_;
     std::deque<RuntimeModule> runtimeModules_;
-    bool rasterSamplesRegistered_ = false;
-    GpuKernelId rasterSamplesKernel_ {};
     std::vector<std::weak_ptr<GpuKernel>> external_;
     std::map<std::pair<std::thread::id, uint32_t>, VkCommandPool> pools_;
     struct RetiredCommandBuffers {

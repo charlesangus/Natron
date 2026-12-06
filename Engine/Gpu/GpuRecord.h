@@ -72,7 +72,7 @@ public:
 
     // Starts rendering into `attachment`, a float GpuTexture::createAttachment() texture that outlives the
     // context's work, cleared to `clear` (one value per channel, the first for R32_SFLOAT). With `depth`, a
-    // GpuTexture::createDepthAttachment() texture of the same extent and samples that also outlives the work, cleared to
+    // GpuTexture::createDepthAttachment() texture of the same extent that also outlives the work, cleared to
     // `depthClear`, the pass's draws test and write depth with GpuRasterDepth::Less; without, they test none.
     // Storage and transfer writes recorded before it are visible to the draws. Until endRaster() the context
     // records only draws. Raster contexts only.
@@ -80,8 +80,7 @@ public:
                           const GpuTexture* depth = nullptr, float depthClear = 1.0f);
 
     // The same for a uint attachment (R32G32_UINT or R32G32B32A32_UINT), whose texels are ids rather than
-    // values, cleared to `clear`. A separate name, since a braced clear would otherwise fit either. Only a uint
-    // attachment, with depth, may have several samples; the pass's rasters are of its sample count.
+    // values, cleared to `clear`. A separate name, since a braced clear would otherwise fit either.
     GpuStatus beginRasterUint(const GpuTexture& attachment, const std::array<uint32_t, 4>& clear,
                               const GpuTexture* depth = nullptr, float depthClear = 1.0f);
 
@@ -122,13 +121,8 @@ public:
 
     // Copies the attachment of the last endRaster() into the start of `dst`, texels tightly packed as
     // GpuTexture::packedBytes() counts them, visible to later dispatches, draws and copies and to the host
-    // once the work is done. A single-sample attachment only.
+    // once the work is done.
     GpuStatus copyToImage(const GpuBuffer& dst);
-
-    // The same for a multisampled uint attachment, which cannot be copied: a dispatch writes, row by row, each
-    // texel's samples in sample index order, each sample's channels as uint32. `dst` holds at least
-    // GpuTexture::packedBytes() times samples() bytes.
-    GpuStatus copySamplesToBuffer(const GpuBuffer& dst);
 
     // The halves of a queue-family ownership transfer of a buffer range between a compute context and a raster
     // context: the context that used the range last releases it, and the one that uses it next, submitted to

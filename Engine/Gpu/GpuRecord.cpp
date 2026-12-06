@@ -315,8 +315,7 @@ GpuRecordContext::checkTextureBindings(const char* where, std::span<const GpuBin
         return {};
     }
     for (const GpuBinding& b : bindings) {
-        // A multisampled texture is a raster attachment, which lives on the raster queue's family already.
-        if (b.kind == GpuBinding::Kind::Texture && !b.multisampled) {
+        if (b.kind == GpuBinding::Kind::Texture) {
             return { VK_ERROR_INITIALIZATION_FAILED, std::string(where) + ": a raster context outside the compute family samples no textures; textures belong to the compute family" };
         }
     }
@@ -725,19 +724,11 @@ GpuRecordContext::openRaster(const char* where, const GpuTexture& attachment, co
     if (depth && (!depth->isDepth() || depth->desc().width != width || depth->desc().height != height)) {
         return { VK_ERROR_INITIALIZATION_FAILED, std::string(where) + ": the depth texture is not a depth attachment of the colour attachment's extent" };
     }
-    if (attachment.samples() > 1 && (!GpuRasterPipeline::isUintFormat(attachment.format()) || !depth)) {
-        return { VK_ERROR_INITIALIZATION_FAILED, std::string(where) + ": only a uint attachment with depth may have several samples" };
-    }
-    if (depth && depth->samples() != attachment.samples()) {
-        return { VK_ERROR_INITIALIZATION_FAILED, std::string(where) + ": the depth attachment's samples differ from the colour attachment's" };
-    }
 
     // The draws read vertex, index and indirect data that earlier dispatches and copies wrote. The attachments'
     // old texels are discarded, so an earlier pass's writes and copies need only finish first.
     VkImageMemoryBarrier2 toAttachment[2] = {
-        attachmentBarrier(attachment,
-                          VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_COPY_BIT
-                              | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+        attachmentBarrier(attachment, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_COPY_BIT,
                           VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
                           VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                           VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
@@ -863,9 +854,6 @@ GpuRecordContext::bindRaster(const char* where, GpuRasterId raster, GpuRasterBle
         return s;
     }
     const GpuRasterDesc& desc = pipeline->desc();
-    if (desc.samples != rasterTarget_->samples()) {
-        return { VK_ERROR_INITIALIZATION_FAILED, std::string(where) + ": a raster of " + std::to_string(desc.samples) + " samples into an attachment of " + std::to_string(rasterTarget_->samples()) };
-    }
     if (buffers.size() != desc.storageBufferCount) {
         return { VK_ERROR_INITIALIZATION_FAILED, std::string(where) + ": " + std::to_string(buffers.size()) + " buffers for " + std::to_string(desc.storageBufferCount) + " storage bindings" };
     }
@@ -989,13 +977,10 @@ GpuRecordContext::endRaster()
         return { VK_ERROR_INITIALIZATION_FAILED, "GpuRecordContext::endRaster: no raster pass is open" };
     }
     vkCmdEndRendering(cmd_);
-    const bool sampled = rasterTarget_->samples() > 1;
     const VkImageMemoryBarrier2 toCopy = attachmentBarrier(
         *rasterTarget_, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-        sampled ? VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT : VK_PIPELINE_STAGE_2_COPY_BIT,
-        sampled ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT : VK_ACCESS_2_TRANSFER_READ_BIT,
-        sampled ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
+        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     memoryBarrier(cmd_, kDrawStages, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                   VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
                   VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
@@ -1019,9 +1004,6 @@ GpuRecordContext::copyToImage(const GpuBuffer& dst)
     if (!rendered_) {
         return { VK_ERROR_INITIALIZATION_FAILED, "GpuRecordContext::copyToImage: no raster pass was ended" };
     }
-    if (rendered_->samples() > 1) {
-        return { VK_ERROR_INITIALIZATION_FAILED, "GpuRecordContext::copyToImage: a multisampled attachment needs copySamplesToBuffer()" };
-    }
     if (!dst || dst.size() < rendered_->packedBytes()) {
         return { VK_ERROR_INITIALIZATION_FAILED, "GpuRecordContext::copyToImage: the buffer is smaller than the attachment" };
     }
@@ -1034,49 +1016,6 @@ GpuRecordContext::copyToImage(const GpuBuffer& dst)
     touched_.push_back(dst.buffer());
     vkCmdCopyImageToBuffer(cmd_, rendered_->image(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst.buffer(), 1, &region);
     memoryBarrier(cmd_, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                  VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT | kDrawStages
-                      | VK_PIPELINE_STAGE_2_HOST_BIT,
-                  VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT
-                      | VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT
-                      | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT | VK_ACCESS_2_HOST_READ_BIT);
-    return {};
-}
-
-GpuStatus
-GpuRecordContext::copySamplesToBuffer(const GpuBuffer& dst)
-{
-    const char* where = "GpuRecordContext::copySamplesToBuffer";
-    if (!isRaster()) {
-        return { VK_ERROR_FEATURE_NOT_PRESENT, std::string(where) + ": not a raster context" };
-    }
-    if (GpuStatus s = recordable(where); !s) {
-        return s;
-    }
-    if (!rendered_) {
-        return { VK_ERROR_INITIALIZATION_FAILED, std::string(where) + ": no raster pass was ended" };
-    }
-    if (rendered_->samples() < 2 || !GpuRasterPipeline::isUintFormat(rendered_->format())) {
-        return { VK_ERROR_INITIALIZATION_FAILED, std::string(where) + ": the attachment is not a multisampled uint one" };
-    }
-    const uint32_t width = rendered_->desc().width;
-    const uint32_t height = rendered_->desc().height;
-    const uint32_t samples = rendered_->samples();
-    if (!dst || dst.size() < rendered_->packedBytes() * samples) {
-        return { VK_ERROR_INITIALIZATION_FAILED, std::string(where) + ": the buffer is smaller than the attachment's samples" };
-    }
-    const struct {
-        uint32_t width;
-        uint32_t height;
-        uint32_t samples;
-        uint32_t channels;
-    } params { width, height, samples, rendered_->desc().channels };
-    const GpuBinding bindings[2] = { GpuBinding::texture(0, *rendered_), GpuBinding::storage(1, dst) };
-    if (GpuStatus s = dispatchBindings(registry_.rasterSamplesKernel(), bindings, std::as_bytes(std::span(&params, 1)),
-                                       { width * height, 1, 1 });
-        !s) {
-        return s;
-    }
-    memoryBarrier(cmd_, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                   VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT | kDrawStages
                       | VK_PIPELINE_STAGE_2_HOST_BIT,
                   VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT

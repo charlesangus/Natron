@@ -558,7 +558,6 @@ public:
      * height pixels from (x, y), to their pixels with the rays' filter weights, as addSample() does;
      * a miss adds the clear value or, with background, the batch's colour. hitIds and color are laid
      * out as the shading kernel reads and writes them, weights as the ray generation writes them.
-     * With samples above 1 the batch holds that many rays a pixel, each sample's rays after the last's.
      * After beginDeviceFrame() only.
      **/
     /**
@@ -576,8 +575,7 @@ public:
                                      int y,
                                      int width,
                                      int height,
-                                     bool background = false,
-                                     std::uint32_t samples = 1);
+                                     bool background = false);
 #endif
 
 private:

@@ -1,7 +1,5 @@
 #include "GpuKernelRegistry.h"
 
-#include "raster_samples_spirv.h"
-
 #include <array>
 #include <atomic>
 #include <tuple>
@@ -63,25 +61,6 @@ GpuKernelRegistry::registerRaster(const GpuRasterDesc& desc)
     std::lock_guard<std::mutex> lock(mutex_);
     registeredRasters_.push_back(desc);
     return static_cast<GpuRasterId>(kGeneratedRasterCount + registeredRasters_.size() - 1);
-}
-
-GpuKernelId
-GpuKernelRegistry::rasterSamplesKernel()
-{
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (!rasterSamplesRegistered_) {
-        GpuKernelDesc desc;
-        desc.spirv = raster_samples_spirv;
-        desc.spirvWords = raster_samples_spirv_words;
-        desc.entry = raster_samples_entry;
-        desc.groupSize = { raster_samples_group_size[0], raster_samples_group_size[1], raster_samples_group_size[2] };
-        desc.reflect = true;
-        registered_.push_back(desc);
-        slots_.emplace_back();
-        rasterSamplesKernel_ = static_cast<GpuKernelId>(kGeneratedCount + registered_.size() - 1);
-        rasterSamplesRegistered_ = true;
-    }
-    return rasterSamplesKernel_;
 }
 
 const GpuRasterDesc*

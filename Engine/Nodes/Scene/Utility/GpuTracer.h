@@ -209,30 +209,6 @@ public:
     gpu::GpuStatus recordVisibility(gpu::GpuRecordContext& ctx,
                                     const VisibilityPass& pass) const;
 
-    // What recordStochasticVisibility() draws with.
-    struct StochasticPass {
-        // As VisibilityPass's; the samples' own offsets replace a jitter.
-        float viewProjection[4][4] = { { 1.f, 0.f, 0.f, 0.f }, { 0.f, 1.f, 0.f, 0.f }, { 0.f, 0.f, 1.f, 0.f }, { 0.f, 0.f, 0.f, 1.f } };
-        // Holds one KernelStochasticFrame, which gives every sample its time and its camera ray.
-        const gpu::GpuBuffer* frame = nullptr;
-        // The window pixel of the attachment's first texel.
-        int origin[2] = { 0, 0 };
-        // How many pixels each hull is widened by, to cover the samples' offsets.
-        float pad = 1.f;
-    };
-
-    // Whether recordStochasticVisibility() draws into attachments of that many samples a texel.
-    bool drawsStochastic(std::uint32_t samples) const;
-
-    /**
-     * @brief As recordVisibility(), into multisampled attachments of a count drawsStochastic() takes, every
-     * sample at its own time and through its own ray, as the frame buffer's KernelStochasticFrame gives them:
-     * each triangle is drawn as the screen box it sweeps over the shutter, and its fragments, run per sample, keep
-     * the samples whose ray hits it at their time, at the depth along the ray. No cutouts. One draw per geometry.
-     **/
-    gpu::GpuStatus recordStochasticVisibility(gpu::GpuRecordContext& ctx,
-                                              const StochasticPass& pass) const;
-
     // Lowers the instances one top-level structure takes, so that tests split small scenes. Never raises it.
     void limitInstancesPerStructure(std::size_t count);
 

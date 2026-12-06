@@ -57,15 +57,6 @@ GpuRasterPipeline::create(GpuDevice& device, const GpuRasterDesc& desc, VkFormat
         || !desc.entry || desc.pushConstantBytes > kMaxPushConstantBytes || desc.pushConstantBytes % 4 != 0) {
         return fail(VK_ERROR_INITIALIZATION_FAILED, "GpuRasterPipeline::create: invalid raster description");
     }
-    if (desc.samples == 0 || (desc.samples & (desc.samples - 1)) != 0) {
-        return fail(VK_ERROR_INITIALIZATION_FAILED, "GpuRasterPipeline::create: the sample count is not a power of two");
-    }
-    if (desc.samples > 1 && (!uintFormat || depth == GpuRasterDepth::None || !(device.info().rasterSampleCounts & desc.samples))) {
-        return fail(VK_ERROR_FEATURE_NOT_PRESENT, "GpuRasterPipeline::create: the device cannot raster uint ids behind a depth test at " + std::to_string(desc.samples) + " samples");
-    }
-    if (desc.sampleShading && !device.info().sampleRateShading) {
-        return fail(VK_ERROR_FEATURE_NOT_PRESENT, "GpuRasterPipeline::create: the device cannot shade per sample");
-    }
     std::unique_ptr<GpuRasterPipeline> p(new GpuRasterPipeline(device, desc, colourFormat, blend, depth));
     // As for compute kernels: pipelines are built on render threads, where debug builds trap the
     // floating-point exceptions Mesa's compilers raise of their own doing.
@@ -150,9 +141,7 @@ GpuRasterPipeline::createPipeline(VkPipelineCache pipelineCache)
     raster.lineWidth = 1.0f;
 
     VkPipelineMultisampleStateCreateInfo multisample { VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
-    multisample.rasterizationSamples = static_cast<VkSampleCountFlagBits>(desc_.samples);
-    multisample.sampleShadingEnable = desc_.sampleShading ? VK_TRUE : VK_FALSE;
-    multisample.minSampleShading = desc_.sampleShading ? 1.0f : 0.0f;
+    multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
 
     VkPipelineColorBlendAttachmentState attachment {};
     // The mask names exactly the format's components: one that it lacks is invalid to write.

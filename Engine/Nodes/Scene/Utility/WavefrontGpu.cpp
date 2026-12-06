@@ -51,9 +51,6 @@
 #include <utility>
 #include <vector>
 
-#include <pxr/base/gf/range3d.h>
-#include <pxr/base/gf/vec4d.h>
-
 #include "Engine/Gpu/GpuBuffer.h"
 #include "Engine/Gpu/GpuBufferPool.h"
 #include "Engine/Gpu/GpuKernel.h"
@@ -69,7 +66,6 @@
 #include "Engine/Nodes/Scene/Utility/UtilityRenderBuffer.h"
 
 #include "utility_raster_hits_spirv.h"
-#include "utility_raster_hits_stochastic_spirv.h"
 #include "utility_raygen_spirv.h"
 #include "utility_raygen_uv_spirv.h"
 #include "utility_resolve_hits_spirv.h"
@@ -161,7 +157,6 @@ static_assert(sizeof(KernelResolveParams) == utility_resolve_hits_push_bytes);
 static_assert(utility_raygen_storage_buffers == 3 && utility_shade_surface_storage_buffers == 24 && utility_shade_lights_storage_buffers == 5);
 static_assert(utility_resolve_hits_storage_buffers == 15);
 static_assert(sizeof(KernelRasterHitsParams) == utility_raster_hits_push_bytes && utility_raster_hits_storage_buffers == 5);
-static_assert(sizeof(KernelRasterHitsStochasticParams) == utility_raster_hits_stochastic_push_bytes && utility_raster_hits_stochastic_storage_buffers == 6);
 static_assert(sizeof(KernelPathState) == 32);
 static_assert(sizeof(KernelLightRecord) == 144);
 static_assert(sizeof(KernelGeometryRecord) == 80);
@@ -279,13 +274,6 @@ tileClip(const WavefrontRect& window,
                               -centreX * scaleX, -centreY * scaleY, 0.5, 1.);
 }
 
-// The rays a pixel takes in each of the frame's batches.
-std::uint32_t
-rasterSamplesOf(const WavefrontFrame& frame)
-{
-    return frame.raster && frame.rasterStochastic > 1 ? static_cast<std::uint32_t>(frame.rasterStochastic) : 1u;
-}
-
 void
 storeAddress(VkDeviceAddress address,
              std::uint32_t& low,
@@ -293,14 +281,6 @@ storeAddress(VkDeviceAddress address,
 {
     low = static_cast<std::uint32_t>(address & 0xffffffffull);
     high = static_cast<std::uint32_t>(address >> 32);
-}
-
-gpu::GpuKernelDesc
-rasterHitsStochasticDesc()
-{
-    return gpu::GpuKernelDesc {
-        utility_raster_hits_stochastic_spirv, utility_raster_hits_stochastic_spirv_words, utility_raster_hits_stochastic_entry, utility_raster_hits_stochastic_storage_buffers, utility_raster_hits_stochastic_push_bytes, { utility_raster_hits_stochastic_group_size[0], utility_raster_hits_stochastic_group_size[1], utility_raster_hits_stochastic_group_size[2] }
-    };
 }
 
 gpu::GpuKernelDesc
@@ -857,16 +837,6 @@ struct WavefrontGpu::Implementation {
                        const gpu::GpuBuffer& blocked,
                        const gpu::GpuBuffer& rayLights,
                        const gpu::GpuBuffer& shadowContributions);
-    // A Raster frame takes its camera hits from the visibility buffer, so only cutouts, shadows and bounces
-    // trace; without them the structures, whose builds outweigh the draws, are left for a frame that does. When
-    // no light or bounce changes a pixel, its cutouts are left undrawn by the visibility pass instead. After
-    // shadeTables has the frame's scene.
-    bool drawsUntraced(const WavefrontFrame& frame) const
-    {
-        const bool unlit = shadeTables.shadesUnlit() || (shadeTables.lightCount() == 0 && wavefrontBounceLimit(frame, shadeTables.hasTransmission()) == 0);
-
-        return frame.raster && frame.mapping == WavefrontMapping::Camera && unlit && !alwaysTraceRaster;
-    }
     bool rasterHits(const WavefrontFrame& frame,
                     const WavefrontRect& rect,
                     Recorder& rec,
@@ -948,8 +918,6 @@ struct WavefrontGpu::Implementation {
     std::shared_ptr<gpu::GpuKernel> resolveKernel;
     // Null when the device cannot draw visibility buffers.
     std::shared_ptr<gpu::GpuKernel> rasterHitsKernel;
-    // Null when it cannot draw them a sample at a time either.
-    std::shared_ptr<gpu::GpuKernel> rasterHitsStochasticKernel;
     // The visibility buffer's attachments, kept while the tiles keep their size.
     std::unique_ptr<gpu::GpuTexture> visibilityColour;
     std::unique_ptr<gpu::GpuTexture> visibilityDepth;
@@ -1034,9 +1002,6 @@ WavefrontGpu::Implementation::warm(const std::atomic<bool>& stop)
         kernels.insert(kernels.end(), { rayGenKernel, rayGenUvKernel, shadeKernel, shadeLightsKernel, resolveKernel });
         if (rasterHitsKernel) {
             kernels.push_back(rasterHitsKernel);
-        }
-        if (rasterHitsStochasticKernel) {
-            kernels.push_back(rasterHitsStochasticKernel);
         }
         if (filmKernels) {
             const std::vector<std::shared_ptr<gpu::GpuKernel>> film = utilityFilmKernelList(*filmKernels);
@@ -2225,8 +2190,7 @@ WavefrontGpu::Implementation::rasterHits(const WavefrontFrame& frame,
     }
 
     const WavefrontRect& window = frame.window;
-    const std::uint32_t samples = rasterSamplesOf(frame);
-    const std::size_t count = static_cast<std::size_t>(rect.width) * rect.height * samples;
+    const std::size_t count = static_cast<std::size_t>(rect.width) * rect.height;
     const WavefrontRasterPass& pass = frame.rasterPass;
     const KernelRayGenParams rayGen = makeRayGenParams(frame, rect);
     KernelRasterHitsParams params {};
@@ -2286,38 +2250,8 @@ WavefrontGpu::Implementation::rasterHits(const WavefrontFrame& frame,
     }
 
     std::array<const gpu::GpuBuffer*, 6> cutoutBuffers {};
-    gpu::GpuBuffer* stochasticFrame = nullptr;
-    KernelRasterHitsStochasticParams stochasticParams {};
 
-    if (samples > 1) {
-        KernelStochasticFrame stochastic {};
-
-        std::copy(std::begin(params.nearAtCentre), std::end(params.nearAtCentre), stochastic.nearAtCentre);
-        std::copy(std::begin(params.nearPerX), std::end(params.nearPerX), stochastic.nearPerX);
-        std::copy(std::begin(params.nearPerY), std::end(params.nearPerY), stochastic.nearPerY);
-        std::copy(std::begin(params.farAtCentre), std::end(params.farAtCentre), stochastic.farAtCentre);
-        std::copy(std::begin(params.farPerX), std::end(params.farPerX), stochastic.farPerX);
-        std::copy(std::begin(params.farPerY), std::end(params.farPerY), stochastic.farPerY);
-        stochastic.seed = frame.sampling.seed;
-        stochastic.pass = static_cast<std::uint32_t>(std::max(0, pass.index));
-        stochastic.passes = static_cast<std::uint32_t>(std::max(1, pass.passes));
-        stochastic.samples = samples;
-        stochastic.filter = static_cast<std::uint32_t>(frame.sampling.filter);
-        stochastic.filterWidth = frame.sampling.filterWidth;
-        stochastic.windowWidth = window.width;
-        stochastic.windowHeight = window.height;
-        if (gpu::GpuStatus s = ctx->scratch(sizeof(stochastic), stochasticFrame); !s) {
-            return fail("WavefrontGpu could not hold the samples of a visibility pass", s);
-        }
-        if (gpu::GpuStatus s = ctx->updateBuffer(*stochasticFrame, 0, std::as_bytes(std::span(&stochastic, 1))); !s) {
-            return failUnlessStopped("WavefrontGpu could not set the samples of a visibility pass", s);
-        }
-        stochasticParams.count = static_cast<std::uint32_t>(count);
-        stochasticParams.batchRow = params.batchRow;
-        stochasticParams.tablesLow = params.tablesLow;
-        stochasticParams.tablesHigh = params.tablesHigh;
-    }
-    if (cutouts && samples == 1) {
+    if (cutouts) {
         KernelCutoutFrame cutoutFrame {};
         const KernelShadeParams shade = makeShadeParams(frame, static_cast<std::uint32_t>(count));
         gpu::GpuBuffer* frameBuffer = nullptr;
@@ -2351,8 +2285,7 @@ WavefrontGpu::Implementation::rasterHits(const WavefrontFrame& frame,
             if (stop.load(std::memory_order_relaxed)) {
                 return stopped();
             }
-            if (!visibilityColour || visibilityColour->desc().width != static_cast<std::uint32_t>(tileWidth) || visibilityColour->desc().height != static_cast<std::uint32_t>(tileHeight)
-                || visibilityColour->samples() != samples) {
+            if (!visibilityColour || visibilityColour->desc().width != static_cast<std::uint32_t>(tileWidth) || visibilityColour->desc().height != static_cast<std::uint32_t>(tileHeight)) {
                 // The tiles before this one drew into the attachments the context has recorded so far.
                 if (visibilityColour) {
                     ctx->hold(std::shared_ptr<gpu::GpuTexture>(std::move(visibilityColour)));
@@ -2362,10 +2295,10 @@ WavefrontGpu::Implementation::rasterHits(const WavefrontFrame& frame,
                 }
                 visibilityColour.reset();
                 visibilityDepth.reset();
-                if (gpu::GpuStatus s = gpu::GpuTexture::createAttachment(device, tileWidth, tileHeight, VK_FORMAT_R32G32_UINT, samples, visibilityColour); !s) {
+                if (gpu::GpuStatus s = gpu::GpuTexture::createAttachment(device, tileWidth, tileHeight, VK_FORMAT_R32G32_UINT, visibilityColour); !s) {
                     return fail("WavefrontGpu could not hold a visibility buffer", s);
                 }
-                if (gpu::GpuStatus s = gpu::GpuTexture::createDepthAttachment(device, tileWidth, tileHeight, samples, visibilityDepth); !s) {
+                if (gpu::GpuStatus s = gpu::GpuTexture::createDepthAttachment(device, tileWidth, tileHeight, visibilityDepth); !s) {
                     visibilityColour.reset();
 
                     return fail("WavefrontGpu could not hold the depth of a visibility buffer", s);
@@ -2374,53 +2307,12 @@ WavefrontGpu::Implementation::rasterHits(const WavefrontFrame& frame,
 
             gpu::GpuBuffer* visibility = nullptr;
 
-            if (gpu::GpuStatus s = ctx->scratch(texels * samples * 2 * sizeof(std::uint32_t), visibility); !s) {
+            if (gpu::GpuStatus s = ctx->scratch(texels * 2 * sizeof(std::uint32_t), visibility); !s) {
                 return fail("WavefrontGpu could not hold the visibility of " + std::to_string(texels) + " pixels", s);
             }
 
-            const PXR_NS::GfMatrix4d tileViewProjection = viewProjection * tileClip(window, tileX, rect.y - window.y + tileY, tileWidth, tileHeight);
-
-            if (samples > 1) {
-                GpuTracer::StochasticPass stochasticPass;
-
-                for (int r = 0; r < 4; ++r) {
-                    for (int c = 0; c < 4; ++c) {
-                        stochasticPass.viewProjection[r][c] = static_cast<float>(tileViewProjection[r][c]);
-                    }
-                }
-                stochasticPass.frame = stochasticFrame;
-                stochasticPass.origin[0] = tileX;
-                stochasticPass.origin[1] = params.batchRow + tileY;
-                stochasticPass.pad = 0.5f * frame.sampling.filterWidth + 1.f;
-                if (gpu::GpuStatus s = ctx->beginRasterUint(*visibilityColour, { Tracer::kNoHit, Tracer::kNoHit, 0u, 0u }, visibilityDepth.get(), 1.0f); !s) {
-                    return failUnlessStopped("WavefrontGpu could not begin a visibility pass", s);
-                }
-                if (gpu::GpuStatus s = tracer.recordStochasticVisibility(*ctx, stochasticPass); !s) {
-                    return failUnlessStopped("WavefrontGpu could not draw a visibility pass", s);
-                }
-                if (gpu::GpuStatus s = ctx->endRaster(); !s) {
-                    return failUnlessStopped("WavefrontGpu could not end a visibility pass", s);
-                }
-                if (gpu::GpuStatus s = ctx->copySamplesToBuffer(*visibility); !s) {
-                    return failUnlessStopped("WavefrontGpu could not read a visibility buffer", s);
-                }
-                stochasticParams.tileX = tileX;
-                stochasticParams.tileY = tileY;
-                stochasticParams.tileWidth = tileWidth;
-                stochasticParams.tileHeight = tileHeight;
-
-                const std::array<gpu::GpuBinding, 6> bindings = {
-                    gpu::GpuBinding::storage(0, rays), gpu::GpuBinding::storage(1, weights), gpu::GpuBinding::storage(2, hitValues),
-                    gpu::GpuBinding::storage(3, hitIds), gpu::GpuBinding::storage(4, *visibility), gpu::GpuBinding::storage(5, *stochasticFrame)
-                };
-
-                if (gpu::GpuStatus s = ctx->dispatchBindings(rasterHitsStochasticKernel, bindings, std::as_bytes(std::span(&stochasticParams, 1)), { static_cast<std::uint32_t>(texels * samples), 1, 1 }); !s) {
-                    return failUnlessStopped("WavefrontGpu could not rebuild the hits of a visibility pass", s);
-                }
-                continue;
-            }
-
             GpuTracer::VisibilityPass visibilityPass;
+            const PXR_NS::GfMatrix4d tileViewProjection = viewProjection * tileClip(window, tileX, rect.y - window.y + tileY, tileWidth, tileHeight);
 
             for (int r = 0; r < 4; ++r) {
                 for (int c = 0; c < 4; ++c) {
@@ -2508,10 +2400,7 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
                                           UtilityDeviceAovs* deviceAovs,
                                           std::uint32_t& deepest)
 {
-    // A stochastic pass's rays are one pixel order of rays for each sample, the samples one after another.
-    const std::uint32_t samples = rasterSamplesOf(frame);
-    const std::size_t pixels = static_cast<std::size_t>(rect.width) * rect.height;
-    const std::size_t count = pixels * samples;
+    const std::size_t count = static_cast<std::size_t>(rect.width) * rect.height;
     const std::array<std::uint32_t, 3> threads = { static_cast<std::uint32_t>(count), 1, 1 };
     WavefrontAovs aovs = film.aovs();
 
@@ -2907,7 +2796,7 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
     if (deviceColor) {
         const utilityProfile::Scope timed(utilityProfile::Stage::FilmAccumulate);
 
-        if (gpu::GpuStatus s = deviceColor->recordDeviceBatch(rec.ctx(), *hitIds, *color, *weights, rect.x, rect.y, rect.width, rect.height, wavefrontShowsBackground(frame, shadeTables), samples); !s) {
+        if (gpu::GpuStatus s = deviceColor->recordDeviceBatch(rec.ctx(), *hitIds, *color, *weights, rect.x, rect.y, rect.width, rect.height, wavefrontShowsBackground(frame, shadeTables)); !s) {
             return fail("WavefrontGpu could not write a batch's colours to the film", s);
         }
     }
@@ -3018,26 +2907,6 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
     const utilityProfile::Scope timed(utilityProfile::Stage::WriteTile);
 
     film.writeTile(tile);
-    // Each further sample's rays are a tile of their own; light groups, laid out a group at a time, never get here.
-    for (std::uint32_t sample = 1; sample < samples; ++sample) {
-        if (rec.stop().load(std::memory_order_relaxed)) {
-            return stopped();
-        }
-
-        WavefrontTile sampleTile = tile;
-        const std::size_t first = sample * pixels;
-
-        sampleTile.hitGeometry = tile.hitGeometry + first;
-        sampleTile.weight = tile.weight + first;
-        for (std::size_t index = 0; index < kUtilityAovCount; ++index) {
-            const UtilityAov aov = static_cast<UtilityAov>(index);
-
-            if (const void* plane = tile.plane(aov)) {
-                sampleTile.setPlane(aov, static_cast<const std::byte*>(plane) + first * wavefrontTilePlaneBytes(aov));
-            }
-        }
-        film.writeTile(sampleTile);
-    }
 
     return true;
 }
@@ -3092,9 +2961,6 @@ WavefrontGpu::WavefrontGpu(gpu::GpuKernelRegistry& registry,
     // Without it the executor still renders in Ray mode, and a frame in Raster mode fails.
     if (missingRasterSupport(imp.device.info()).empty() && gpu::GpuKernel::create(imp.device, rasterHitsDesc(), kernel)) {
         imp.rasterHitsKernel = std::move(kernel);
-        if (imp.device.info().sampleRateShading && gpu::GpuKernel::create(imp.device, rasterHitsStochasticDesc(), kernel)) {
-            imp.rasterHitsStochasticKernel = std::move(kernel);
-        }
     }
     // Made with the executor rather than with the first film on the device, so that warm() compiles them too.
     imp.filmKernelsTried = true;
@@ -3243,7 +3109,13 @@ WavefrontGpu::render(const UtilityScene::Snapshot& snapshot,
         }
     }
 
-    imp.untraced = imp.drawsUntraced(frame);
+    // A Raster frame takes its camera hits from the visibility buffer, so only cutouts, shadows and bounces
+    // trace; without them the structures, whose builds outweigh the draws, are left for a frame that does. When
+    // no light or bounce changes a pixel, its cutouts are left undrawn by the visibility pass instead.
+    const bool unlit = imp.shadeTables.shadesUnlit()
+        || (imp.shadeTables.lightCount() == 0 && wavefrontBounceLimit(frame, imp.shadeTables.hasTransmission()) == 0);
+
+    imp.untraced = frame.raster && frame.mapping == WavefrontMapping::Camera && unlit && !imp.alwaysTraceRaster;
 
     const bool traces = !frame.raster || (!imp.untraced && (imp.shadeTables.hasHoles() || imp.shadeTables.lightCount() > 0 || wavefrontBounceLimit(frame, imp.shadeTables.hasTransmission()) > 0));
     bool updated = false;
@@ -3291,11 +3163,6 @@ WavefrontGpu::render(const UtilityScene::Snapshot& snapshot,
     }
     if (frame.raster && !imp.rasterHitsKernel) {
         imp.outcome = Tracer::Outcome { Tracer::Status::Unsupported, "WavefrontGpu cannot draw in Raster mode: " + missingRasterSupport() };
-
-        return false;
-    }
-    if (rasterSamplesOf(frame) > 1 && (!imp.rasterHitsStochasticKernel || !imp.tracer.drawsStochastic(rasterSamplesOf(frame)) || film.deviceAovs())) {
-        imp.outcome = Tracer::Outcome { Tracer::Status::Unsupported, "WavefrontGpu cannot draw " + std::to_string(frame.rasterStochastic) + " samples a pixel in one pass for this frame" };
 
         return false;
     }
@@ -3363,10 +3230,9 @@ WavefrontGpu::render(const UtilityScene::Snapshot& snapshot,
         const std::uint64_t widest = std::max<std::uint64_t>(kRayArrays, wavefrontAovFloats(filmAovs)) * sizeof(float);
         const std::uint64_t bindable = std::min(rec.ctx().maxScratchBytes(), rec.ctx().maxStorageBufferBytes()) / widest;
         // A row too wide for the memory or the latency cap still goes in one batch, so that any width renders.
-        const std::uint64_t samples = rasterSamplesOf(frame);
-        const std::uint64_t wanted = std::max(imp.batchRaysFor(frame, filmAovs), samples * static_cast<std::uint64_t>(window.width));
+        const std::uint64_t wanted = std::max(imp.batchRaysFor(frame, filmAovs), static_cast<std::uint64_t>(window.width));
         const std::uint64_t batchRays = std::min({ bindable, kUtilityMaxDispatchRays, wanted });
-        const std::uint64_t rows = std::min<std::uint64_t>(batchRays / samples / static_cast<std::uint64_t>(window.width), window.height - row);
+        const std::uint64_t rows = std::min<std::uint64_t>(batchRays / static_cast<std::uint64_t>(window.width), window.height - row);
 
         if (rows == 0) {
             imp.outcome = Tracer::Outcome { Tracer::Status::Failed, "WavefrontGpu: the device binds no storage buffer large enough for the rays of one row of " + std::to_string(window.width) + " pixels" };
@@ -3397,110 +3263,6 @@ WavefrontGpu::render(const UtilityScene::Snapshot& snapshot,
     dropOpen.keep = true;
 
     return true;
-}
-
-namespace {
-
-// Whether a corner of any instance's bounds comes to or behind the camera's near plane at one of times over the
-// shutter, as the hulls of the stochastic raster sample them; false too when stop cut the walk short.
-bool
-reachesNearPlane(const UtilityScene::Snapshot& snapshot,
-                 const PXR_NS::GfMatrix4d& viewProjection,
-                 const std::atomic<bool>& stop)
-{
-    std::map<UtilityScene::GeometryId, PXR_NS::GfRange3d> bounds;
-
-    for (const auto& entry : snapshot.geometries) {
-        const UtilityScene::Geometry& geometry = entry.second;
-        PXR_NS::GfRange3d range;
-
-        if (stop.load(std::memory_order_relaxed)) {
-            return false;
-        }
-        for (const PXR_NS::GfVec3f& point : geometry.points) {
-            range.UnionWith(PXR_NS::GfVec3d(point));
-        }
-        for (const PXR_NS::VtVec3fArray& step : geometry.pointSteps) {
-            if (stop.load(std::memory_order_relaxed)) {
-                return false;
-            }
-            for (const PXR_NS::GfVec3f& point : step) {
-                range.UnionWith(PXR_NS::GfVec3d(point));
-            }
-        }
-        bounds[entry.first] = range;
-    }
-    for (const UtilityScene::Instance& instance : snapshot.instances) {
-        const auto found = bounds.find(instance.geometry);
-
-        if (stop.load(std::memory_order_relaxed)) {
-            return false;
-        }
-        if (found == bounds.end() || found->second.IsEmpty()) {
-            continue;
-        }
-
-        const PXR_NS::GfRange3d& range = found->second;
-        const std::size_t steps = std::max<std::size_t>(instance.transformSteps.size(), 1);
-        const std::size_t times = (steps - 1) * 8;
-
-        for (std::size_t i = 0; i <= times; ++i) {
-            const PXR_NS::GfMatrix4d toClip = UtilityScene::transformAt(instance, times > 0 ? static_cast<double>(i) / times : 0.5) * viewProjection;
-
-            for (int corner = 0; corner < 8; ++corner) {
-                const PXR_NS::GfVec3d p = range.GetCorner(corner);
-                const PXR_NS::GfVec4d clip = PXR_NS::GfVec4d(p[0], p[1], p[2], 1.) * toClip;
-
-                if (clip[3] <= 0. || clip[2] < -clip[3]) {
-                    return true;
-                }
-            }
-        }
-    }
-
-    return false;
-}
-
-} // anon namespace
-
-int
-WavefrontGpu::stochasticRasterSamples(const UtilityScene::Snapshot& snapshot,
-                                      const WavefrontFrame& frame,
-                                      const WavefrontFilm& film,
-                                      int wanted,
-                                      const std::atomic<bool>& stop)
-{
-    Implementation& imp = *_imp;
-    int samples = 0;
-
-    if (!frame.raster || frame.mapping != WavefrontMapping::Camera || !imp.rasterHitsKernel || !imp.rasterHitsStochasticKernel) {
-        return 0;
-    }
-    for (int count = 16; count > 1; count /= 2) {
-        if (count <= wanted && imp.tracer.drawsStochastic(static_cast<std::uint32_t>(count))) {
-            samples = count;
-            break;
-        }
-    }
-    if (samples == 0 || film.deviceAovs() || wavefrontLightGroupCount(film.aovs()) > 0) {
-        return 0;
-    }
-    // The tables of another scene may still be read by the passes left running.
-    if ((imp.deferredVersion != snapshot.version) && !imp.settlePasses()) {
-        return 0;
-    }
-    imp.deferredVersion = snapshot.version;
-    if (!imp.shadeTables.update(snapshot, &stop)) {
-        return 0;
-    }
-    if (imp.drawsUntraced(frame) && imp.shadeTables.hasHoles()) {
-        return 0;
-    }
-    if (reachesNearPlane(snapshot, frame.worldToView * frame.projection, stop)) {
-        return 0;
-    }
-
-    return samples;
 }
 
 bool

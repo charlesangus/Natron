@@ -111,7 +111,7 @@ private:
     };
     // (registry serial, raster id, format, blend, depth). Ids past GpuRasterId::Count are registered per registry, so
     // they are keyed by its serial; generated ids name one table in every registry and use serial 0.
-    using RasterKey = std::tuple<uint64_t, uint32_t, VkFormat, GpuRasterBlend, GpuRasterDepth, uint32_t, bool>;
+    using RasterKey = std::tuple<uint64_t, uint32_t, VkFormat, GpuRasterBlend, GpuRasterDepth>;
     std::map<RasterKey, std::shared_ptr<GpuRasterPipeline>> rasters_;
     std::map<RasterKey, std::shared_future<RasterResult>> rasterInflight_;
     Stats stats_;

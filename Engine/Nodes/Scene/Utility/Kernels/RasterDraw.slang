@@ -1,7 +1,6 @@
 module RasterDraw;
 
 import UtilityTypes;
-import PixelSampling;
 
 // KernelVisibilityParams in UtilityKernels.h mirrors this. One draw covers the instances of one geometry: its
 // triangles come from the index buffer the draw binds, and each instance's entry in the instances table, from
@@ -160,94 +159,4 @@ public bool planeHit(float3 origin, float3 direction, float tMax, float3 p0, flo
     t = clamp(dot(e2, q) * inverse, 0.0, tMax);
     barycentrics = float2(u, v);
     return true;
-}
-
-// KernelStochasticFrame in UtilityKernels.h mirrors this: what RasterStochastic's fragments and
-// RasterHitsStochastic share to make the same ray for each sample of a pixel. Each of the frame's passes draws
-// samples samples a pixel; the six vectors are cameraRay()'s, seed is the frame's sampling seed, and filter
-// and filterWidth are the pixel filter's, as KernelPixelFilter numbers them and in pixels.
-public struct StochasticFrame
-{
-    public float3 nearAtCentre;
-    public uint seed;
-    public float3 nearPerX;
-    public uint pass;
-    public float3 nearPerY;
-    public uint passes;
-    public float3 farAtCentre;
-    public uint samples;
-    public float3 farPerX;
-    public uint filter;
-    public float3 farPerY;
-    public float filterWidth;
-    public int windowWidth;
-    public int windowHeight;
-    public uint padding0;
-    public uint padding1;
-};
-
-// Vulkan's standard sample positions, used only as a pattern spread evenly over a pixel: the hull covers whole
-// pixels, so where the device puts its samples never decides which ray a sample takes.
-float2 standardSamplePosition(uint samples, uint index)
-{
-    static const float2 two[2] = { float2(0.75, 0.75), float2(0.25, 0.25) };
-    static const float2 four[4] = { float2(0.375, 0.125), float2(0.875, 0.375), float2(0.125, 0.625), float2(0.625, 0.875) };
-    static const float2 eight[8] = { float2(0.5625, 0.3125), float2(0.4375, 0.6875), float2(0.8125, 0.5625), float2(0.3125, 0.1875),
-                                     float2(0.1875, 0.8125), float2(0.0625, 0.4375), float2(0.6875, 0.9375), float2(0.9375, 0.0625) };
-    static const float2 sixteen[16] = { float2(0.5625, 0.5625), float2(0.4375, 0.3125), float2(0.3125, 0.625), float2(0.75, 0.4375),
-                                        float2(0.1875, 0.375), float2(0.625, 0.8125), float2(0.8125, 0.6875), float2(0.6875, 0.1875),
-                                        float2(0.375, 0.875), float2(0.5, 0.0625), float2(0.25, 0.125), float2(0.125, 0.75),
-                                        float2(0.0, 0.5), float2(0.9375, 0.25), float2(0.875, 0.9375), float2(0.0625, 0.0) };
-    switch (samples) {
-    case 2:
-        return two[index & 1];
-    case 4:
-        return four[index & 3];
-    case 8:
-        return eight[index & 7];
-    case 16:
-        return sixteen[index & 15];
-    default:
-        return float2(0.5, 0.5);
-    }
-}
-
-// The time, sub-pixel offset and filter weight of a window pixel's sample in the frame's pass. Over the passes
-// each pixel takes every one of the passes * samples strata of the shutter once, in an order of its own; each
-// pass turns the sample pattern by an offset of the pixel's own, so its positions stay spread over the filter.
-public void stochasticSample(StochasticFrame frame, int2 pixel, uint sample, out float time, out float2 offset, out float weight)
-{
-    const uint key = pcgHash((uint(pixel.y) * uint(frame.windowWidth) + uint(pixel.x)) ^ frame.seed);
-    const uint total = max(frame.passes * frame.samples, 1u);
-    time = (float(permute(frame.pass * frame.samples + sample, total, key)) + 0.5) / float(total);
-
-    const uint turn = pcgHash(key ^ (frame.pass * 0x9e3779b9u));
-    const float2 rotation = float2(unitFloat(turn), unitFloat(pcgHash(turn ^ 0x68e31da4u)));
-    const float2 position = frac(standardSamplePosition(frame.samples, sample) + rotation);
-    offset = (position - 0.5) * frame.filterWidth;
-    weight = filterWeight(position.x, frame.filter) * filterWeight(position.y, frame.filter);
-}
-
-// Whether the ray hits the triangle between 0 and tMax, at t. Edges count as inside, so the triangles either side
-// of one leave no sample between them uncovered.
-public bool triangleHit(float3 origin, float3 direction, float tMax, float3 p0, float3 p1, float3 p2, out float t)
-{
-    t = 0.0;
-    const float3 e1 = p1 - p0;
-    const float3 e2 = p2 - p0;
-    const float3 pv = cross(direction, e2);
-    const float determinant = dot(e1, pv);
-    if (determinant == 0.0 || isnan(determinant))
-        return false;
-    const float inverse = 1.0 / determinant;
-    const float3 s = origin - p0;
-    const float u = dot(s, pv) * inverse;
-    if (u < 0.0 || u > 1.0)
-        return false;
-    const float3 q = cross(s, e1);
-    const float v = dot(direction, q) * inverse;
-    if (v < 0.0 || u + v > 1.0)
-        return false;
-    t = dot(e2, q) * inverse;
-    return t >= 0.0 && t <= tMax;
 }

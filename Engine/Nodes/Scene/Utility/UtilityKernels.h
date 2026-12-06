@@ -124,59 +124,6 @@ struct KernelRasterHitsParams {
 
 static_assert(sizeof(KernelRasterHitsParams) == 128, "KernelRasterHitsParams must match RasterHitsParams");
 
-// Mirrors StochasticFrame in Kernels/RasterDraw.slang, whose comments say what each field holds. Each position
-// and step takes four floats, the fourth holding the field after it.
-struct KernelStochasticFrame {
-    float nearAtCentre[3];
-    std::uint32_t seed;
-    float nearPerX[3];
-    std::uint32_t pass;
-    float nearPerY[3];
-    std::uint32_t passes;
-    float farAtCentre[3];
-    std::uint32_t samples;
-    float farPerX[3];
-    std::uint32_t filter;
-    float farPerY[3];
-    float filterWidth;
-    std::int32_t windowWidth;
-    std::int32_t windowHeight;
-    std::uint32_t padding0;
-    std::uint32_t padding1;
-};
-
-static_assert(sizeof(KernelStochasticFrame) == 112, "KernelStochasticFrame must match StochasticFrame");
-
-// Mirrors StochasticParams in Kernels/RasterStochastic.slang, whose comments say what each field holds.
-struct KernelStochasticParams {
-    float viewProjection[4][4];
-    std::uint32_t instancesLow;
-    std::uint32_t instancesHigh;
-    std::uint32_t tablesLow;
-    std::uint32_t tablesHigh;
-    std::int32_t origin[2];
-    std::uint32_t firstInstance;
-    float pad;
-    std::uint32_t size[2];
-};
-
-static_assert(sizeof(KernelStochasticParams) == 104, "KernelStochasticParams must match StochasticParams");
-
-// Mirrors RasterHitsStochasticParams in Kernels/RasterHitsStochastic.slang, whose comments say what each field
-// holds.
-struct KernelRasterHitsStochasticParams {
-    std::uint32_t count;
-    std::int32_t batchRow;
-    std::int32_t tileX;
-    std::int32_t tileY;
-    std::int32_t tileWidth;
-    std::int32_t tileHeight;
-    std::uint32_t tablesLow;
-    std::uint32_t tablesHigh;
-};
-
-static_assert(sizeof(KernelRasterHitsStochasticParams) == 32, "KernelRasterHitsStochasticParams must match RasterHitsStochasticParams");
-
 // Mirrors RayGenParams in Kernels/RayGen.slang, where each position is a float3 with the scalar after
 // it in the same 16 bytes.
 struct KernelRayGenParams {

@@ -74,7 +74,6 @@ target_link_libraries(NatronGpu
     PRIVATE
         glslang
         glslang-default-resource-limits
-        raster_samples
 )
 target_compile_options(NatronGpu PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 set_target_properties(NatronGpu PROPERTIES POSITION_INDEPENDENT_CODE ON)

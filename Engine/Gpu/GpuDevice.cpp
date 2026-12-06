@@ -649,22 +649,17 @@ GpuDevice::create(const GpuDeviceOptions& options, std::unique_ptr<GpuDevice>& o
         optional(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME, dev->info_.pushDescriptor);
     }
 
-    VkSampleCountFlags idSampleCounts = 0;
     {
         VkPhysicalDeviceExternalMemoryHostPropertiesEXT hostProps {
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT
         };
         VkPhysicalDeviceVulkan11Properties p11 { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES };
-        VkPhysicalDeviceVulkan12Properties p12 { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES };
         VkPhysicalDeviceProperties2 p2 { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
         p2.pNext = &p11;
-        p11.pNext = &p12;
         if (dev->info_.externalMemoryHost) {
-            p12.pNext = &hostProps;
+            p11.pNext = &hostProps;
         }
         vkGetPhysicalDeviceProperties2(dev->physical_, &p2);
-        idSampleCounts = p12.framebufferIntegerColorSampleCounts & p2.properties.limits.framebufferDepthSampleCounts
-            & p2.properties.limits.sampledImageIntegerSampleCounts;
 
         uint64_t range = p2.properties.limits.maxStorageBufferRange;
         if (options.maxStorageBufferRange != 0) {
@@ -725,26 +720,6 @@ GpuDevice::create(const GpuDeviceOptions& options, std::unique_ptr<GpuDevice>& o
             && formatHasFeatures(dev->physical_, VK_FORMAT_R32G32_UINT, idTarget)
             && formatHasFeatures(dev->physical_, VK_FORMAT_R32G32B32A32_UINT, idTarget);
     }
-    dev->info_.sampleRateShading = avail.f2.features.sampleRateShading == VK_TRUE;
-    if (dev->info_.rasterVisibility) {
-        VkImageFormatProperties ids {};
-        VkImageFormatProperties depth {};
-        const bool idsOffered = vkGetPhysicalDeviceImageFormatProperties(
-                                    dev->physical_, VK_FORMAT_R32G32_UINT, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL,
-                                    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT
-                                        | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                                    0, &ids)
-            == VK_SUCCESS;
-        const bool depthOffered = vkGetPhysicalDeviceImageFormatProperties(
-                                      dev->physical_, VK_FORMAT_D32_SFLOAT, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL,
-                                      VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, 0, &depth)
-            == VK_SUCCESS;
-        const bool idsSampled = formatHasFeatures(dev->physical_, VK_FORMAT_R32G32_UINT, VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT);
-        dev->info_.rasterSampleCounts = VK_SAMPLE_COUNT_1_BIT;
-        if (idsOffered && depthOffered && idsSampled) {
-            dev->info_.rasterSampleCounts |= idSampleCounts & ids.sampleCounts & depth.sampleCounts;
-        }
-    }
 
     Features want;
     want.f11.storageBuffer16BitAccess = VK_TRUE;
@@ -771,7 +746,6 @@ GpuDevice::create(const GpuDeviceOptions& options, std::unique_ptr<GpuDevice>& o
     want.f2.features.vertexPipelineStoresAndAtomics = avail.f2.features.vertexPipelineStoresAndAtomics;
     want.f2.features.fragmentStoresAndAtomics = avail.f2.features.fragmentStoresAndAtomics;
     want.f2.features.geometryShader = avail.f2.features.geometryShader;
-    want.f2.features.sampleRateShading = avail.f2.features.sampleRateShading;
 
     const float prios[3] = { 1.0f, 1.0f, 1.0f };
     std::vector<VkDeviceQueueCreateInfo> qcis;

@@ -72,8 +72,8 @@ public:
     }
 
     /**
-     * @brief The vertices and glDrawArrays calls draw() has submitted so far, shadow and colour
-     * passes both, for tests and the draw probe.
+     * @brief The vertices and draw calls (glDrawArrays or glMultiDrawArrays) draw() has submitted
+     * so far, shadow and colour passes both, for tests and the draw probe.
      **/
     unsigned long long drawnVertices() const
     {
@@ -92,13 +92,18 @@ public:
         float width;
         bool smooth;
         bool shadow;
+        // GL_LINE_STRIP batches: their strips' firsts and counts, [runFirst, runFirst + runCount) of
+        // the run arrays tessellate() fills.
+        int runFirst;
+        int runCount;
     };
 
     /**
      * @brief Turns list into vertices and the draw calls over them, merging neighbouring
      * primitives drawn with the same state into one call, for a view where one screen pixel is
      * pixelScaleX by pixelScaleY canonical units. Positions are xy pairs, colours rgba;
-     * shadowColors are the colours black with the same alphas.
+     * shadowColors are the colours black with the same alphas. Lines come out as GL_LINE_STRIP
+     * batches, each one glMultiDrawArrays call over the strips in runFirsts and runCounts.
      **/
     static void tessellate(const OverlayDrawList& list,
                            const OverlayDrawState& state,
@@ -107,7 +112,9 @@ public:
                            std::vector<float>* positions,
                            std::vector<float>* colors,
                            std::vector<float>* shadowColors,
-                           std::vector<Batch>* batches);
+                           std::vector<Batch>* batches,
+                           std::vector<int>* runFirsts,
+                           std::vector<int>* runCounts);
 
 private:
     bool isUploaded(const OverlayDrawList& list, const OverlayDrawState& state, double pixelScaleX, double pixelScaleY) const;
@@ -129,6 +136,8 @@ private:
     std::vector<float> _colors;
     std::vector<float> _shadowColors;
     std::vector<Batch> _batches;
+    std::vector<int> _runFirsts;
+    std::vector<int> _runCounts;
 };
 
 NATRON_NAMESPACE_EXIT

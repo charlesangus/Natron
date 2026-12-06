@@ -25,6 +25,8 @@
 
 #include "Global/Macros.h"
 
+#include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -114,6 +116,177 @@ public:
 
     virtual int getStringWidthForCurrentFont(const std::string& string) const OVERRIDE FINAL { return (int)string.size() * 6; }
 };
+
+// A closed polyline of n points on a circle, finer than a pixel per segment as a roto curve is.
+std::vector<OverlayDrawList::Point>
+circle(double cx,
+       double cy,
+       double radius,
+       int n)
+{
+    std::vector<OverlayDrawList::Point> points;
+    for (int i = 0; i < n; ++i) {
+        const double a = 2. * 3.14159265358979323846 * i / n;
+        points.push_back(OverlayDrawList::Point { cx + radius * std::cos(a), cy + radius * std::sin(a) });
+    }
+
+    return points;
+}
+
+// The list drawn as the renderer drew it before it joined segments into strips: every primitive's
+// segments as independent GL_LINES from client arrays, shadow pass then colour pass.
+void
+drawAsIndependentLines(const OverlayDrawList& list,
+                       double pixelScaleX,
+                       double pixelScaleY,
+                       double viewportW,
+                       double viewportH)
+{
+    GLdouble projection[16];
+    glGetDoublev(GL_PROJECTION_MATRIX, projection);
+    const double shadowX = 2. / (projection[0] * viewportW);
+    const double shadowY = 2. / (projection[5] * viewportH);
+
+    glPushAttrib(GL_ENABLE_BIT | GL_LINE_BIT | GL_POINT_BIT | GL_CURRENT_BIT | GL_COLOR_BUFFER_BIT | GL_HINT_BIT);
+    glPushClientAttrib(GL_CLIENT_VERTEX_ARRAY_BIT);
+    glDisable(GL_LINE_STIPPLE);
+    glDisable(GL_TEXTURE_2D);
+    glEnable(GL_LINE_SMOOTH);
+    glHint(GL_LINE_SMOOTH_HINT, GL_DONT_CARE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glEnableClientState(GL_COLOR_ARRAY);
+    glMatrixMode(GL_PROJECTION);
+    glPushMatrix();
+    glMatrixMode(GL_MODELVIEW);
+
+    std::vector<OverlayDrawList::Point> segments, filled;
+    std::vector<float> positions, colors;
+    for (int pass = 0; pass < 2; ++pass) {
+        const bool shadowPass = (pass == 0);
+        glMatrixMode(GL_PROJECTION);
+        if (shadowPass) {
+            glTranslated(shadowX, -shadowY, 0);
+        } else {
+            glTranslated(-shadowX, shadowY, 0);
+        }
+        glMatrixMode(GL_MODELVIEW);
+        for (std::size_t index : list.drawOrder()) {
+            const OverlayDrawList::Primitive& p = list.primitives()[index];
+            if (shadowPass && !p.shadow) {
+                continue;
+            }
+            segments.clear();
+            filled.clear();
+            OverlayDrawList::expandGeometry(p, list, pixelScaleX, pixelScaleY, &segments, &filled);
+            if (segments.empty()) {
+                continue;
+            }
+            positions.clear();
+            colors.clear();
+            for (const OverlayDrawList::Point& v : segments) {
+                positions.push_back((float)v.x);
+                positions.push_back((float)v.y);
+                colors.push_back(shadowPass ? 0.f : p.color.r);
+                colors.push_back(shadowPass ? 0.f : p.color.g);
+                colors.push_back(shadowPass ? 0.f : p.color.b);
+                colors.push_back(p.color.a);
+            }
+            if (p.smooth) {
+                glEnable(GL_LINE_SMOOTH);
+            } else {
+                glDisable(GL_LINE_SMOOTH);
+            }
+            glLineWidth(p.width);
+            glVertexPointer(2, GL_FLOAT, 0, positions.data());
+            glColorPointer(4, GL_FLOAT, 0, colors.data());
+            glDrawArrays(GL_LINES, 0, (GLsizei)(positions.size() / 2));
+        }
+    }
+
+    glMatrixMode(GL_PROJECTION);
+    glPopMatrix();
+    glMatrixMode(GL_MODELVIEW);
+    glPopClientAttrib();
+    glPopAttrib();
+}
+
+// An RGBA8 framebuffer the size of the test viewport, bound while it lives.
+class Framebuffer {
+public:
+    Framebuffer()
+    {
+        glGenFramebuffers(1, &_framebuffer);
+        glGenRenderbuffers(1, &_colour);
+        glBindRenderbuffer(GL_RENDERBUFFER, _colour);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, 256, 256);
+        glBindFramebuffer(GL_FRAMEBUFFER, _framebuffer);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, _colour);
+        _complete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    }
+
+    ~Framebuffer()
+    {
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glDeleteRenderbuffers(1, &_colour);
+        glDeleteFramebuffers(1, &_framebuffer);
+    }
+
+    bool complete() const
+    {
+        return _complete;
+    }
+
+    static void clear()
+    {
+        glClearColor(0.f, 0.f, 0.f, 0.f);
+        glClear(GL_COLOR_BUFFER_BIT);
+    }
+
+    static std::vector<std::uint8_t> read()
+    {
+        glFinish();
+        std::vector<std::uint8_t> rgba(256 * 256 * 4);
+        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        glReadPixels(0, 0, 256, 256, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+
+        return rgba;
+    }
+
+private:
+    GLuint _framebuffer = 0;
+    GLuint _colour = 0;
+    bool _complete = false;
+};
+
+std::size_t
+differingPixels(const std::vector<std::uint8_t>& a,
+                const std::vector<std::uint8_t>& b)
+{
+    std::size_t differing = 0;
+    for (std::size_t i = 0; (i + 3 < a.size()) && (i + 3 < b.size()); i += 4) {
+        if (std::memcmp(&a[i], &b[i], 4) != 0) {
+            ++differing;
+        }
+    }
+
+    return differing;
+}
+
+std::size_t
+litPixels(const std::vector<std::uint8_t>& rgba)
+{
+    std::size_t lit = 0;
+    for (std::size_t i = 3; i < rgba.size(); i += 4) {
+        if (rgba[i] != 0) {
+            ++lit;
+        }
+    }
+
+    return lit;
+}
 
 class NodeOverlayRendererTest
     : public ::testing::Test {
@@ -237,4 +410,52 @@ TEST_F(NodeOverlayRendererTest, CountsVerticesAndDrawCallsOfAKnownList)
     drawAt(list, 1., 1.);
     EXPECT_EQ(12u, _renderer.drawnVertices());
     EXPECT_EQ(4u, _renderer.drawCalls());
+}
+
+// A solid polyline is one strip of its points plus the closing one, not two vertices a segment, and
+// neighbouring polylines drawn alike share one call.
+TEST_F(NodeOverlayRendererTest, PolylinesAreDrawnAsStripsInOneCall)
+{
+    if (_skip) {
+        return;
+    }
+    OverlayDrawList list;
+    list.addPolyline(circle(80., 128., 40., 100), true);
+    list.addPolyline(circle(176., 128., 40., 100), true);
+
+    drawAt(list, 1., 1.);
+    EXPECT_EQ(2u * (101u + 101u), _renderer.drawnVertices());
+    EXPECT_EQ(2u, _renderer.drawCalls());
+}
+
+TEST_F(NodeOverlayRendererTest, LineStripsDrawTheSamePixelsAsIndependentLines)
+{
+    if (_skip) {
+        return;
+    }
+    Framebuffer framebuffer;
+    ASSERT_TRUE(framebuffer.complete());
+
+    OverlayDrawList list;
+    list.addPolyline(circle(70., 70., 50.3, 2376), true, OverlayColor::fromRGBA(0.8f, 0.3f, 0.3f, 1.f));
+    OverlayDrawList::PrimitiveRef dashed = list.addPolyline(circle(70.4, 70.2, 50.3, 2376), true, OverlayColor::fromRGBA(0.3f, 0.8f, 0.3f, 1.f));
+    dashed->dashOn = 2.;
+    dashed->dashOff = 2.;
+    dashed->shadow = false;
+    list.addPolyline({ OverlayDrawList::Point { 140.25, 20.5 }, OverlayDrawList::Point { 230.75, 60.25 }, OverlayDrawList::Point { 160.5, 120.75 } }, false, OverlayColor::fromRGBA(0.9f, 0.9f, 0.2f, 0.7f), 3.f);
+    OverlayDrawList::PrimitiveRef aliased = list.addPolyline(circle(190., 190., 35.7, 400), true, OverlayColor::fromRGBA(0.2f, 0.6f, 1.f, 1.f), 1.f);
+    aliased->smooth = false;
+    list.addLines({ OverlayDrawList::Point { 20., 200. }, OverlayDrawList::Point { 120., 240. }, OverlayDrawList::Point { 120., 240. }, OverlayDrawList::Point { 30., 150. } }, OverlayColor::fromRGBA(1.f, 1.f, 1.f, 0.5f));
+    list.addAnchoredShape(200., 60., OverlayDrawList::AnchoredShape::circle(9.), OverlayColor::fromRGBA(1.f, 0.5f, 0.f, 1.f));
+
+    Framebuffer::clear();
+    drawAsIndependentLines(list, 1., 1., 256., 256.);
+    const std::vector<std::uint8_t> expected = Framebuffer::read();
+
+    Framebuffer::clear();
+    drawAt(list, 1., 1.);
+    const std::vector<std::uint8_t> drawn = Framebuffer::read();
+
+    EXPECT_GT(litPixels(expected), 1000u) << "the reference drew too little to compare";
+    EXPECT_EQ(0u, differingPixels(expected, drawn));
 }

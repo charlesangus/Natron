@@ -58,11 +58,15 @@ public:
     Tessellator(std::vector<float>* positions,
                 std::vector<float>* colors,
                 std::vector<float>* shadowColors,
-                std::vector<NodeOverlayRenderer::Batch>* batches)
+                std::vector<NodeOverlayRenderer::Batch>* batches,
+                std::vector<int>* runFirsts,
+                std::vector<int>* runCounts)
         : _positions(positions)
         , _colors(colors)
         , _shadowColors(shadowColors)
         , _batches(batches)
+        , _runFirsts(runFirsts)
+        , _runCounts(runCounts)
     {
     }
 
@@ -78,7 +82,34 @@ public:
                 return;
             }
         }
-        _batches->push_back(NodeOverlayRenderer::Batch { mode, first, 0, width, smooth, shadow });
+        _batches->push_back(NodeOverlayRenderer::Batch { mode, first, 0, width, smooth, shadow, (int)_runFirsts->size(), 0 });
+    }
+
+    /*
+     * Draws the segments, pairs of endpoints, as line strips: a segment starting exactly where the
+     * one before it ended continues that strip. Each segment is still rasterized on its own, from
+     * the same two vertices, so the pixels are those of drawing the pairs as GL_LINES, from about
+     * half the vertices on a finely tessellated curve.
+     */
+    void lineStrips(const std::vector<OverlayDrawList::Point>& segments,
+                    const Rgba& c,
+                    float width,
+                    bool smooth,
+                    bool shadow)
+    {
+        if (segments.size() < 2) {
+            return;
+        }
+        begin(GL_LINE_STRIP, width, smooth, shadow);
+        for (std::size_t i = 0; i + 1 < segments.size(); i += 2) {
+            if ((i == 0) || !sameVertex(segments[i - 1], segments[i])) {
+                _runFirsts->push_back((int)(_positions->size() / 2));
+                _runCounts->push_back(0);
+                ++_batches->back().runCount;
+                vertex(segments[i], c);
+            }
+            vertex(segments[i + 1], c);
+        }
     }
 
     void vertex(const OverlayDrawList::Point& p,
@@ -94,14 +125,26 @@ public:
         _shadowColors->push_back(0.f);
         _shadowColors->push_back(0.f);
         _shadowColors->push_back(c.a);
-        ++_batches->back().count;
+        NodeOverlayRenderer::Batch& batch = _batches->back();
+        ++batch.count;
+        if (batch.mode == GL_LINE_STRIP) {
+            ++_runCounts->back();
+        }
     }
 
 private:
+    static bool sameVertex(const OverlayDrawList::Point& a,
+                           const OverlayDrawList::Point& b)
+    {
+        return ((float)a.x == (float)b.x) && ((float)a.y == (float)b.y);
+    }
+
     std::vector<float>* _positions;
     std::vector<float>* _colors;
     std::vector<float>* _shadowColors;
     std::vector<NodeOverlayRenderer::Batch>* _batches;
+    std::vector<int>* _runFirsts;
+    std::vector<int>* _runCounts;
 };
 
 } // anon namespace
@@ -146,14 +189,18 @@ NodeOverlayRenderer::tessellate(const OverlayDrawList& list,
                                 std::vector<float>* positions,
                                 std::vector<float>* colors,
                                 std::vector<float>* shadowColors,
-                                std::vector<Batch>* batches)
+                                std::vector<Batch>* batches,
+                                std::vector<int>* runFirsts,
+                                std::vector<int>* runCounts)
 {
     positions->clear();
     colors->clear();
     shadowColors->clear();
     batches->clear();
+    runFirsts->clear();
+    runCounts->clear();
 
-    Tessellator t(positions, colors, shadowColors, batches);
+    Tessellator t(positions, colors, shadowColors, batches, runFirsts, runCounts);
     const std::vector<OverlayDrawList::Point>& pts = list.points();
     const std::vector<OverlayDrawList::Primitive>& primitives = list.primitives();
     std::vector<std::size_t> triangles;
@@ -185,12 +232,7 @@ NodeOverlayRenderer::tessellate(const OverlayDrawList& list,
             segments.clear();
             filled.clear();
             OverlayDrawList::expandGeometry(p, list, pixelScaleX, pixelScaleY, &segments, &filled);
-            if (!segments.empty()) {
-                t.begin(GL_LINES, p.width, p.smooth, p.shadow);
-                for (const OverlayDrawList::Point& v : segments) {
-                    t.vertex(v, color);
-                }
-            }
+            t.lineStrips(segments, color, p.width, p.smooth, p.shadow);
             if (!filled.empty()) {
                 t.begin(GL_TRIANGLES, 0.f, false, p.shadow);
                 for (const OverlayDrawList::Point& v : filled) {
@@ -287,7 +329,7 @@ NodeOverlayRenderer::draw(const OverlayDrawList& list,
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
     if (!isUploaded(list, state, pixelScaleX, pixelScaleY)) {
-        tessellate(list, state, pixelScaleX, pixelScaleY, &_positions, &_colors, &_shadowColors, &_batches);
+        tessellate(list, state, pixelScaleX, pixelScaleY, &_positions, &_colors, &_shadowColors, &_batches, &_runFirsts, &_runCounts);
         _uploadedPositionBytes = _positions.size() * sizeof(float);
         _uploadedColorBytes = _colors.size() * sizeof(float);
         if (!_positions.empty()) {
@@ -362,7 +404,7 @@ NodeOverlayRenderer::draw(const OverlayDrawList& list,
                         glDisable(GL_POINT_SMOOTH);
                     }
                     glPointSize(b.width * (float)screenPixelRatio);
-                } else if (b.mode == GL_LINES) {
+                } else if (b.mode == GL_LINE_STRIP) {
                     if (b.smooth && !noSmooth) {
                         glEnable(GL_LINE_SMOOTH);
                     } else {
@@ -370,7 +412,11 @@ NodeOverlayRenderer::draw(const OverlayDrawList& list,
                     }
                     glLineWidth(b.width * (float)screenPixelRatio);
                 }
-                glDrawArrays(b.mode, b.first, b.count);
+                if (b.mode == GL_LINE_STRIP) {
+                    glMultiDrawArrays(GL_LINE_STRIP, _runFirsts.data() + b.runFirst, _runCounts.data() + b.runFirst, b.runCount);
+                } else {
+                    glDrawArrays(b.mode, b.first, b.count);
+                }
                 ++_drawCalls;
                 _drawnVertices += (unsigned long long)b.count;
             }

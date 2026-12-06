@@ -1,0 +1,367 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <future>
+#include <iostream>
+#include <map>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <unistd.h>
+
+#include <gtest/gtest.h>
+
+#include "Engine/Ai/InferenceBackend.h"
+#include "Engine/Ai/InferenceSession.h"
+#include "Engine/Ai/NcnnBackend.h"
+#include "Engine/Ai/Tensor.h"
+#include "Tests/Ai/AiTestSupport.h"
+
+NATRON_NAMESPACE_USING
+
+namespace {
+
+// Values a float16 holds exactly.
+Tensor
+halfExactImage(int64_t height,
+               int64_t width,
+               int seed = 0)
+{
+    Tensor t = Tensor::image(1, 3, height, width);
+
+    for (std::size_t i = 0; i < t.size(); ++i) {
+        t.data()[i] = (float)((int)((i + (std::size_t)seed * 31) % 97) - 48) * 0.125f;
+    }
+
+    return t;
+}
+
+// Arbitrary float32 values, distinct per element.
+Tensor
+rampImage(int64_t height,
+          int64_t width,
+          int seed = 0)
+{
+    Tensor t = Tensor::image(1, 3, height, width);
+
+    for (std::size_t i = 0; i < t.size(); ++i) {
+        t.data()[i] = 0.001f * (float)i - 1.7f + 0.3f * (float)seed + 1e-7f * (float)(i * i % 13);
+    }
+
+    return t;
+}
+
+std::shared_ptr<InferenceSession>
+openNcnn(const std::string& path,
+         const AiSessionOptions& options)
+{
+    return InferenceSession::open(path, options, AiTest::ncnnBackend());
+}
+
+AiSessionOptions
+vulkanOptions()
+{
+    AiSessionOptions options;
+
+    options.device = eAiDeviceVulkan;
+    options.gpuIndex = 0;
+
+    return options;
+}
+
+class NcnnBackendTest
+    : public ::testing::Test {
+protected:
+    void SetUp() override
+    {
+        ASSERT_TRUE(AiTest::ncnnBackend()->available()) << AiTest::ncnnBackend()->unavailableReason();
+    }
+};
+
+} // namespace
+
+TEST_F(NcnnBackendTest, ModelPathsAreRecognisedBySuffix)
+{
+    EXPECT_TRUE(NcnnBackend::isModelPath("dir/model.ncnn.param"));
+    EXPECT_FALSE(NcnnBackend::isModelPath("dir/model.onnx"));
+    EXPECT_FALSE(NcnnBackend::isModelPath("dir/model.ncnn.bin"));
+    EXPECT_FALSE(NcnnBackend::isModelPath("dir/model.param"));
+    EXPECT_EQ("dir/model.ncnn.bin", NcnnBackend::weightsPath("dir/model.ncnn.param"));
+}
+
+TEST_F(NcnnBackendTest, ForModelRoutesNcnnDescriptionsToNcnnAndOnnxToOrt)
+{
+    const std::shared_ptr<const InferenceBackend> ncnn = InferenceBackend::ncnn();
+    const std::shared_ptr<const InferenceBackend> ort = InferenceBackend::process();
+
+    ASSERT_TRUE(ncnn != nullptr);
+    ASSERT_TRUE(ort != nullptr);
+    EXPECT_NE(ncnn.get(), ort.get());
+    EXPECT_EQ(ncnn.get(), InferenceBackend::forModel(AiTest::modelPath("identity.ncnn.param")).get());
+    EXPECT_EQ(ort.get(), InferenceBackend::forModel(AiTest::modelPath("identity.onnx")).get());
+}
+
+TEST_F(NcnnBackendTest, ReportsItselfAndTheCpu)
+{
+    const std::shared_ptr<const InferenceBackend>& backend = AiTest::ncnnBackend();
+
+    EXPECT_EQ(0u, backend->name().find("ncnn")) << backend->name();
+    const std::vector<AiDeviceEnum> devices = backend->devices();
+    EXPECT_NE(devices.end(), std::find(devices.begin(), devices.end(), eAiDeviceCpu));
+}
+
+TEST_F(NcnnBackendTest, CpuIdentityRoundTripsValuesAndShapes)
+{
+    std::shared_ptr<InferenceSession> session = openNcnn(AiTest::modelPath("identity.ncnn.param"), AiTest::cpuOptions());
+
+    EXPECT_EQ(eAiDeviceCpu, session->device());
+    EXPECT_FALSE(session->isGpu());
+    ASSERT_EQ(1u, session->inputs().size());
+    EXPECT_EQ("image", session->inputs()[0].name);
+    EXPECT_FALSE(session->inputs()[0].float16);
+    const std::vector<int64_t> dynamicShape { -1, -1, -1, -1 };
+    EXPECT_EQ(dynamicShape, session->inputs()[0].shape);
+    ASSERT_EQ(1u, session->outputs().size());
+    EXPECT_EQ("output", session->outputs()[0].name);
+
+    for (const std::pair<int64_t, int64_t>& size : std::vector<std::pair<int64_t, int64_t>> { { 7, 5 }, { 1, 1 }, { 16, 33 } }) {
+        const Tensor in = rampImage(size.first, size.second);
+        const Tensor out = session->run(in);
+        EXPECT_EQ(in.shape(), out.shape());
+        EXPECT_EQ(in.values(), out.values());
+    }
+}
+
+TEST_F(NcnnBackendTest, CpuRunsABatchOneItemAtATime)
+{
+    std::shared_ptr<InferenceSession> session = openNcnn(AiTest::modelPath("identity.ncnn.param"), AiTest::cpuOptions());
+    Tensor in = Tensor::image(3, 3, 4, 6);
+    for (std::size_t i = 0; i < in.size(); ++i) {
+        in.data()[i] = (float)i * 0.5f - 20.f;
+    }
+
+    const Tensor out = session->run(in);
+
+    EXPECT_EQ(in.shape(), out.shape());
+    EXPECT_EQ(in.values(), out.values());
+}
+
+TEST_F(NcnnBackendTest, ScaleNetworkUsesItsWeights)
+{
+    std::shared_ptr<InferenceSession> session = openNcnn(AiTest::modelPath("scale2.ncnn.param"), AiTest::cpuOptions());
+    const Tensor in = rampImage(4, 9);
+
+    const Tensor out = session->run(in);
+
+    ASSERT_EQ(in.shape(), out.shape());
+    for (std::size_t i = 0; i < in.size(); ++i) {
+        ASSERT_EQ(in.data()[i] * 2.f, out.data()[i]) << "element " << i;
+    }
+}
+
+TEST_F(NcnnBackendTest, NearestUpscaleRepeatsEachPixel)
+{
+    std::shared_ptr<InferenceSession> session = openNcnn(AiTest::modelPath("upscale4-nearest.ncnn.param"), AiTest::cpuOptions());
+    const Tensor in = rampImage(3, 5);
+
+    const Tensor out = session->run(in);
+
+    ASSERT_EQ((std::vector<int64_t> { 1, 3, 12, 20 }), out.shape());
+    for (int64_t c = 0; c < 3; ++c) {
+        for (int64_t y = 0; y < 12; ++y) {
+            for (int64_t x = 0; x < 20; ++x) {
+                ASSERT_EQ(in.plane(0, c)[(y / 4) * 5 + x / 4], out.plane(0, c)[y * 20 + x]) << c << " " << x << " " << y;
+            }
+        }
+    }
+}
+
+TEST_F(NcnnBackendTest, DeclaredInputSizeIsKnownAndEnforced)
+{
+    std::shared_ptr<InferenceSession> session = openNcnn(AiTest::modelPath("identity-64.ncnn.param"), AiTest::cpuOptions());
+
+    ASSERT_EQ(1u, session->inputs().size());
+    EXPECT_EQ((std::vector<int64_t> { -1, 3, 64, 64 }), session->inputs()[0].shape);
+    const Tensor in = rampImage(64, 64);
+    EXPECT_EQ(in.values(), session->run(in).values());
+    EXPECT_THROW(session->run(rampImage(32, 32)), AiError);
+}
+
+TEST_F(NcnnBackendTest, Float16FlagStillRoundTripsWithinTolerance)
+{
+    AiSessionOptions options = AiTest::cpuOptions();
+    options.float16 = true;
+    std::shared_ptr<InferenceSession> session = openNcnn(AiTest::modelPath("identity.ncnn.param"), options);
+    const Tensor in = halfExactImage(9, 11);
+
+    const Tensor out = session->run(in);
+
+    ASSERT_EQ(in.shape(), out.shape());
+    for (std::size_t i = 0; i < in.size(); ++i) {
+        ASSERT_NEAR(in.data()[i], out.data()[i], 1e-3f + 1e-3f * std::fabs(in.data()[i])) << "element " << i;
+    }
+
+    const Tensor ramp = rampImage(6, 6);
+    const Tensor rampOut = session->run(ramp);
+    for (std::size_t i = 0; i < ramp.size(); ++i) {
+        ASSERT_NEAR(ramp.data()[i], rampOut.data()[i], 5e-3f + 5e-3f * std::fabs(ramp.data()[i])) << "element " << i;
+    }
+}
+
+TEST_F(NcnnBackendTest, ConcurrentRunsOnOneSessionStayApart)
+{
+    std::shared_ptr<InferenceSession> session = openNcnn(AiTest::modelPath("scale2.ncnn.param"), AiTest::cpuOptions());
+    const int threads = 4;
+    const int runsPerThread = 12;
+    std::vector<std::future<std::string>> workers;
+
+    for (int t = 0; t < threads; ++t) {
+        workers.push_back(std::async(std::launch::async, [session, t, runsPerThread]() {
+            for (int r = 0; r < runsPerThread; ++r) {
+                const Tensor in = rampImage(5 + t, 7 + r % 3, t * 100 + r);
+                const Tensor out = session->run(in);
+                if (out.shape() != in.shape()) {
+                    return std::string("wrong shape for thread ") + std::to_string(t);
+                }
+                for (std::size_t i = 0; i < in.size(); ++i) {
+                    if (out.data()[i] != in.data()[i] * 2.f) {
+                        return std::string("wrong value for thread ") + std::to_string(t) + " run " + std::to_string(r);
+                    }
+                }
+            }
+
+            return std::string();
+        }));
+    }
+    for (std::future<std::string>& worker : workers) {
+        EXPECT_EQ(std::string(), worker.get());
+    }
+}
+
+TEST_F(NcnnBackendTest, AnAbortBeforeTheRunThrowsAiAborted)
+{
+    std::shared_ptr<InferenceSession> session = openNcnn(AiTest::modelPath("identity.ncnn.param"), AiTest::cpuOptions());
+
+    EXPECT_THROW(session->run(Tensor::image(1, 3, 2, 2), []() { return true; }), AiAborted);
+}
+
+TEST_F(NcnnBackendTest, AnAbortDuringAFastRunDiscardsItsOutputs)
+{
+    std::shared_ptr<InferenceSession> session = openNcnn(AiTest::modelPath("identity.ncnn.param"), AiTest::cpuOptions());
+    std::atomic<bool> abort(false);
+    // The hook runs after the pre-run abort check, so the abort is seen by the backend alone.
+    AiTest::InjectorGuard guard([&abort](const InferenceSession&, const std::vector<std::vector<int64_t>>&) {
+        abort = true;
+
+        return std::string();
+    });
+
+    EXPECT_THROW(session->run(Tensor::image(1, 3, 2, 2), [&abort]() { return abort.load(); }), AiAborted);
+}
+
+TEST_F(NcnnBackendTest, AnInjectedOutOfMemoryIsAiOutOfMemory)
+{
+    std::shared_ptr<InferenceSession> session = openNcnn(AiTest::modelPath("identity.ncnn.param"), AiTest::cpuOptions());
+    AiTest::InjectorGuard guard([](const InferenceSession&, const std::vector<std::vector<int64_t>>&) {
+        return std::string("ncnn ran out of memory");
+    });
+
+    EXPECT_THROW(session->run(Tensor::image(1, 3, 5, 6)), AiOutOfMemory);
+}
+
+TEST_F(NcnnBackendTest, NcnnsOutOfMemoryMessageIsClassifiedAsOutOfMemory)
+{
+    EXPECT_TRUE(InferenceSession::isOutOfMemoryMessage("ncnn ran out of memory"));
+    EXPECT_FALSE(InferenceSession::isOutOfMemoryMessage("ncnn failed with error -1"));
+}
+
+TEST_F(NcnnBackendTest, AnyOtherInjectedFailureIsAPlainAiError)
+{
+    std::shared_ptr<InferenceSession> session = openNcnn(AiTest::modelPath("identity.ncnn.param"), AiTest::cpuOptions());
+    AiTest::InjectorGuard guard([](const InferenceSession&, const std::vector<std::vector<int64_t>>&) {
+        return std::string("ncnn failed with error -1");
+    });
+
+    bool threwError = false;
+    bool threwOutOfMemory = false;
+    try {
+        session->run(Tensor::image(1, 3, 2, 2));
+    } catch (const AiOutOfMemory&) {
+        threwOutOfMemory = true;
+    } catch (const AiError&) {
+        threwError = true;
+    }
+    EXPECT_TRUE(threwError);
+    EXPECT_FALSE(threwOutOfMemory);
+}
+
+TEST_F(NcnnBackendTest, ADescriptionWithoutItsWeightsFailsToOpen)
+{
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / ("natron-ncnn-test-" + std::to_string((long)getpid()));
+    std::filesystem::create_directories(dir);
+    const std::filesystem::path param = dir / "lonely.ncnn.param";
+    std::filesystem::copy_file(AiTest::modelPath("identity.ncnn.param"), param, std::filesystem::copy_options::overwrite_existing);
+
+    EXPECT_THROW(AiTest::ncnnBackend()->openSession(param.string(), AiTest::cpuOptions()), AiError);
+    EXPECT_THROW(openNcnn(param.string(), AiTest::cpuOptions()), AiError);
+
+    std::filesystem::remove(param);
+    std::filesystem::remove(dir);
+}
+
+TEST_F(NcnnBackendTest, AMissingDescriptionFailsToOpen)
+{
+    EXPECT_THROW(openNcnn(AiTest::modelPath("absent.ncnn.param"), AiTest::cpuOptions()), AiError);
+}
+
+TEST_F(NcnnBackendTest, VulkanIdentityRoundTripsOnTheDeviceItAsksFor)
+{
+    const std::vector<AiDeviceEnum> devices = AiTest::ncnnBackend()->devices();
+    if (std::find(devices.begin(), devices.end(), eAiDeviceVulkan) == devices.end()) {
+        std::cout << "No Vulkan device is available; the Vulkan identity check passes vacuously" << std::endl;
+
+        return;
+    }
+
+    std::shared_ptr<InferenceSession> session = openNcnn(AiTest::modelPath("identity.ncnn.param"), vulkanOptions());
+
+    EXPECT_EQ(eAiDeviceVulkan, session->device());
+    EXPECT_TRUE(session->isGpu());
+    const Tensor in = rampImage(13, 17);
+    const Tensor out = session->run(in);
+    ASSERT_EQ(in.shape(), out.shape());
+    for (std::size_t i = 0; i < in.size(); ++i) {
+        ASSERT_NEAR(in.data()[i], out.data()[i], 1e-5f + 1e-5f * std::fabs(in.data()[i])) << "element " << i;
+    }
+    EXPECT_THROW(session->run(Tensor::image(1, 3, 2, 2), []() { return true; }), AiAborted);
+}

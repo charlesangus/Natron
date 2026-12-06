@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Write Tests/fixtures/ai/identity.dtmodel and upscale.dtmodel, the packages the tests install.
+"""Write Tests/fixtures/ai/identity.dtmodel, identity-ncnn.dtmodel and upscale.dtmodel, the packages the tests install.
 
 usage: make-test-dtmodel.py [--out <dir>] [--check]
 
 Each package is laid out like a darktable-ai release asset: a zip whose
 deflated members sit under a folder named after the package, holding
 config.json and the models from make-test-models.py. identity.dtmodel
-(test-identity) holds identity.onnx as model.onnx; upscale.dtmodel
-(test-upscale) holds upscale2-nearest.onnx and upscale4-nearest.onnx as
-model_x2.onnx and model_x4.onnx, as darktable's upscale packages name them.
+(test-identity) holds identity.onnx as model.onnx; identity-ncnn.dtmodel
+(test-identity-ncnn) holds identity.ncnn.param and identity.ncnn.bin as
+model.ncnn.param and model.ncnn.bin; upscale.dtmodel (test-upscale) holds the
+upscale2-nearest and upscale4-nearest ncnn networks as model_x2.ncnn.* and
+model_x4.ncnn.*, as darktable's upscale packages name them.
 Timestamps and attributes are fixed, so the same zlib writes byte-identical
 files; the tests pin the results' sha256. --check writes nothing and exits
 non-zero when a committed package differs.
@@ -21,14 +23,14 @@ import os
 import sys
 import zipfile
 
-def identity_config():
+def identity_config(package="test-identity", backend="onnx"):
     return {
-        "id": "test-identity",
+        "id": package,
         "name": "test identity",
         "description": "float32 identity, for Tests/Ai",
         "task": "denoise",
         "arch": "identity",
-        "backend": "onnx",
+        "backend": backend,
         "version": "1.0",
         "tiling": True,
         "model_card": {
@@ -48,7 +50,7 @@ def upscale_config():
         "description": "float32 nearest-neighbour 2x and 4x, for Tests/Native",
         "task": "upscale",
         "arch": "nearest",
-        "backend": "onnx",
+        "backend": "ncnn",
         "version": "1.0",
         "tiling": True,
         "model_card": {
@@ -64,8 +66,13 @@ def upscale_config():
 # Output file: (package, config, [(member name, fixture model)]).
 PACKAGES = {
     "identity.dtmodel": ("test-identity", identity_config, [("model.onnx", "identity.onnx")]),
+    "identity-ncnn.dtmodel": ("test-identity-ncnn", lambda: identity_config("test-identity-ncnn", "ncnn"),
+                              [("model.ncnn.param", "identity.ncnn.param"), ("model.ncnn.bin", "identity.ncnn.bin")]),
     "upscale.dtmodel": ("test-upscale", upscale_config,
-                        [("model_x2.onnx", "upscale2-nearest.onnx"), ("model_x4.onnx", "upscale4-nearest.onnx")]),
+                        [("model_x2.ncnn.param", "upscale2-nearest.ncnn.param"),
+                         ("model_x2.ncnn.bin", "upscale2-nearest.ncnn.bin"),
+                         ("model_x4.ncnn.param", "upscale4-nearest.ncnn.param"),
+                         ("model_x4.ncnn.bin", "upscale4-nearest.ncnn.bin")]),
 }
 
 

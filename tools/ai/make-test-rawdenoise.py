@@ -3,14 +3,14 @@
 
 usage: make-test-rawdenoise.py [--out <dir>] [--check]
 
-Two stand-ins for RawNIND's Bayer model, shaped like it: a static [1, 4, 128, 128] input of
+Three ncnn stand-ins for RawNIND's Bayer model, shaped like it: a static [1, 4, 128, 128] input of
 packed R, G, G, B planes and a [1, 3, 256, 256] output. Each 2x2 block of the output is its
 block's (R, (G1 + G2) / 2, B), so the result depends on no neighbour and no tile placement.
 
-- model_bayer.onnx returns that times 1000, under output_scale match_gain, which brings a grey
+- model_bayer.ncnn.param returns that times 1000, under output_scale match_gain, which brings a grey
   field back to its input level.
-- model_bayer_absolute.onnx returns it as is, under output_scale absolute.
-- model_bayer_planes.onnx, under output_scale absolute, reads a 3x3 block neighbourhood with a
+- model_bayer_absolute.ncnn.param returns it as is, under output_scale absolute.
+- model_bayer_planes.ncnn.param, under output_scale absolute, reads a 3x3 block neighbourhood with a
   different tap for each of the four planes and each of the four directions, so a swapped green
   plane, a shifted block grid or a wrong mirror at the image edge changes the result. Every site
   of an output block takes the block's (R, G, B); PLANE_TAPS lists the taps.
@@ -27,12 +27,9 @@ import os
 import sys
 import zipfile
 
-import onnx
-from onnx import TensorProto, helper
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ncnn_fixtures
 
-OPSET = 17
-IR_VERSION = 8
-PRODUCER = "Natron tools/ai/make-test-rawdenoise.py"
 PACKAGE = "test-rawdenoise"
 TILE = 128
 
@@ -49,7 +46,7 @@ CONFIG = {
     "description": "per-block Bayer superpixel, for Tests/Native",
     "task": "rawdenoise",
     "arch": "superpixel",
-    "backend": "onnx",
+    "backend": "ncnn",
     "version": "1.0",
     "tiling": True,
     "model_card": {
@@ -73,42 +70,23 @@ PLANE_TAPS = [
 ]
 
 
-def convolution(name, weights, kernel):
-    w = helper.make_tensor("w", TensorProto.FLOAT, [12, 4, kernel, kernel], weights)
-    nodes = [
-        helper.make_node("Conv", ["input", "w"], ["blocks"], pads=[kernel // 2] * 4),
-        helper.make_node("DepthToSpace", ["blocks"], ["output"], blocksize=2, mode="CRD"),
-    ]
-    graph = helper.make_graph(nodes, name,
-                              [helper.make_tensor_value_info("input", TensorProto.FLOAT, [1, 4, TILE, TILE])],
-                              [helper.make_tensor_value_info("output", TensorProto.FLOAT, [1, 3, 2 * TILE, 2 * TILE])],
-                              initializer=[w])
-    m = helper.make_model(graph,
-                          opset_imports=[helper.make_opsetid("", OPSET)],
-                          producer_name=PRODUCER,
-                          ir_version=IR_VERSION)
-    onnx.checker.check_model(m, full_check=True)
-    return m.SerializeToString()
-
-
-def planes(name):
+def planes():
     weights = [0.] * (12 * 4 * 9)
     for colour, taps in enumerate(PLANE_TAPS):
         for plane, down, right, weight in taps:
             for site in range(4):
                 weights[(((colour * 4 + site) * 4 + plane) * 3 + 1 + down) * 3 + 1 + right] = weight
-    return convolution(name, weights, 3)
+    return ncnn_fixtures.packed_blocks(weights, 3)
 
 
-def superpixel(name, gain):
-    # Output channel c * 4 + k of the 1x1 convolution lands on site k of colour c's 2x2 block
-    # (DepthToSpace, CRD).
+def superpixel(gain):
+    # Output channel c * 4 + k of the 1x1 convolution lands on site k of colour c's 2x2 block.
     rows = [[gain, 0., 0., 0.], [0., 0.5 * gain, 0.5 * gain, 0.], [0., 0., 0., gain]]
     weights = []
     for row in rows:
         for _ in range(4):
             weights.extend(row)
-    return convolution(name, weights, 1)
+    return ncnn_fixtures.packed_blocks(weights, 1)
 
 
 def member(name):
@@ -123,9 +101,11 @@ def build():
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
         archive.writestr(member("config.json"), json.dumps(CONFIG, indent=4) + "\n")
-        archive.writestr(member("model_bayer.onnx"), superpixel("model_bayer", 1000.))
-        archive.writestr(member("model_bayer_absolute.onnx"), superpixel("model_bayer_absolute", 1.))
-        archive.writestr(member("model_bayer_planes.onnx"), planes("model_bayer_planes"))
+        for name, (param, weights) in (("model_bayer", superpixel(1000.)),
+                                       ("model_bayer_absolute", superpixel(1.)),
+                                       ("model_bayer_planes", planes())):
+            archive.writestr(member(name + ".ncnn.param"), param)
+            archive.writestr(member(name + ".ncnn.bin"), weights)
     return buffer.getvalue()
 
 

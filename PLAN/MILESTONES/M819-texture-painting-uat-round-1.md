@@ -57,6 +57,8 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
 
 - 2026-12-06 — Gate run 47692976105 (973177683c): full ctest green except `PaintOnlyLiveTextureIsServedPremultipliedWhereTheConsumerReadsNoOpacity`, a test bug: its helper looked up the UDIM set URI, which the store never holds (buffers live under per-tile URIs). 7ea0d01e2a counts per tile; run 47700574530 passes USDTexturePaintTest. GUI groups were green on 973177683c. Next: GPU-VM bench for the timing gate.
 
+- 2026-12-06 — Gate run 47701842406 (7ea0d01e2a): ctest 1309/1309 and the 8 paint GUI scripts pass. GPU-VM bench (RTX 4060 Ti, real Xorg; data .local/vast/runs/cloud-gpu-20261206T215750Z): 40/40 strokes adopted, scene syncs flat at 1, live versions 1, no cue after stroke 0, RSS +54 MB over strokes 5-40, shm 0 — memory and sync gates pass. Latency fails: pen-up → settled p50 1.4 s, p95 3.2 s (strokes 0-7 2.7-4.5 s, then ~1.3 s flat) against 50 ms; dab → frame unmeasured (natronStrokeFrames 0 every stroke, 12 moves). Diagnosis sent to an opus consultant.
+
 ## Phase 819.1: Measure
 
 - [x] M819.P1.T1 — Expose paint performance counters on the viewport and the store

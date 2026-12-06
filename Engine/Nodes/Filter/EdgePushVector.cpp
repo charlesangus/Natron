@@ -364,8 +364,6 @@ recordEdgePushVectorGpu(const PassGpuIO& io,
     const bool pushes = (settings.length > 0.f);
     int current = 0;
     for (int i = 0; pushes && (i < settings.iterations); ++i) {
-        // The coverage, blurred by the matte's taps into coverage; its gradient, blurred by the
-        // vector's taps, into gradient.
         if (!dispatchBlurAxis(ctx, vb, matteBlur, state[current], kStateChannels, kCoverage, 1, false, blurred) || !dispatchBlurAxis(ctx, vb, matteBlur, blurred, 2, 0, 1, true, coverage)) {
             return eStatusFailed;
         }
@@ -387,7 +385,7 @@ recordEdgePushVectorGpu(const PassGpuIO& io,
         current = 1 - current;
     }
 
-    // The fill, in the layout edgepush_composite reads, into the other state.
+    // edgepush_composite reads the fill in this layout.
     vb.in = state[current];
     vb.out = state[1 - current];
     if (!dispatchPush(ctx, gpu::GpuKernelId::edgepushvector_resolve, vb, s, 1)) {
@@ -440,7 +438,10 @@ EdgePushVectorFill::reach(const Settings& settings,
                           double erodeY)
 {
     const double erode = std::ceil(std::max(std::fabs(erodeX), std::fabs(erodeY)));
-    const double push = (settings.length > 0.f) ? (std::ceil((double)settings.length) + 1.) : 0.;
+    if (!(settings.length > 0.f)) {
+        return (int)std::min(erode, (double)(INT_MAX / 4));
+    }
+    const double push = std::ceil((double)settings.length) + 1.;
     const double perIteration = push + (double)gaussianRadius(settings.matteSigma) + 1. + (double)gaussianRadius(settings.vectorSigma);
     const double total = erode + (double)std::max(settings.iterations, 0) * perIteration;
 
@@ -494,6 +495,7 @@ EdgePushVectorFill::compute(const EdgeFillParams& params,
     const std::vector<float> vectorTaps = gaussianTaps(settings.vectorSigma);
     const bool pushes = (settings.length > 0.f);
     const float length = settings.length;
+    const float lengthSq = length * length;
     const int steps = LineSampler::steps(length, 1, INT_MAX);
     std::vector<float> next(pushes ? n * kStateChannels : 0);
     std::vector<float> coverage(pushes ? n : 0);
@@ -564,6 +566,13 @@ EdgePushVectorFill::compute(const EdgeFillParams& params,
                             if ((xs[corner] < 0) || (ys[corner] < 0) || (xs[corner] >= width) || (ys[corner] >= height)) {
                                 continue;
                             }
+                            // A pixel further than Length away is never read, so that each push
+                            // moves the colour no further than Length.
+                            const int ox = xs[corner] - x;
+                            const int oy = ys[corner] - row;
+                            if ((float)(ox * ox + oy * oy) > lengthSq) {
+                                continue;
+                            }
                             const float* p = from + ((std::size_t)ys[corner] * width + xs[corner]) * kStateChannels;
                             for (int c = 0; c < kStateChannels; ++c) {
                                 v[c] += ws[corner] * p[c];
@@ -612,7 +621,7 @@ EdgePushVectorOp::createKnobs(KnobHolder* holder,
     KnobDoublePtr lengthKnob = AppManager::createKnob<KnobDouble>(holder, EffectInstance::tr("Length"));
     lengthKnob->setName(kEdgePushVectorParamLength);
     lengthKnob->setValueRole(eValueRoleSize);
-    lengthKnob->setHintToolTip(EffectInstance::tr("How far, in pixels, each iteration pushes the colour along the matte's normal: every pixel that is not solid averages the colour over this many pixels towards the solid side. The colour reaches Length times Iterations pixels from the edge. The size follows the render scale. 0 pushes nothing."));
+    lengthKnob->setHintToolTip(EffectInstance::tr("How far, at most, in pixels, each iteration pushes the colour along the matte's normal: every pixel that is not solid averages the colour over this many pixels towards the solid side, reading no pixel further than Length away. The colour reaches at most Length times Iterations pixels from the edge; with both blurs 0 it moves about one pixel an iteration, and below 1 it does not move. The size follows the render scale. 0 pushes nothing."));
     lengthKnob->setSpatial(true);
     lengthKnob->setMinimum(0.);
     lengthKnob->setMaximum(kMaxLength);

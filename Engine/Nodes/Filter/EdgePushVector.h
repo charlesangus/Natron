@@ -76,7 +76,8 @@ std::vector<float> gaussianTaps(float sigma) WARN_UNUSED_RETURN;
 
 /**
  * @brief How far, in pixels, the fill of a pixel reads: the erosion, then for each iteration the
- * matte blur, the gradient, the vector blur and the push with its bilinear taps.
+ * matte blur, the gradient, the vector blur and the push with its bilinear taps; only the erosion
+ * when length is not positive, as no iteration runs then.
  **/
 int reach(const Settings& settings,
           double erodeX,
@@ -91,8 +92,9 @@ int reach(const Settings& settings,
  * blurs A by a Gaussian of matteSigma, takes its central-difference gradient, blurs the gradient by
  * a Gaussian of vectorSigma and normalises it into n, the direction towards the solid side. Every
  * pixel whose A is below 1 averages P and A over LineSampler's steps along the segment from its
- * centre c to c + length * n, ceil(length) of them, each a bilinear tap that is 0 outside window,
- * and puts the averages Pp and Ap under its own: P += (1 - A) * Pp, A += (1 - A) * Ap. A gradient of
+ * centre c to c + length * n, ceil(length) of them, each a bilinear tap that is 0 outside window
+ * and skips the pixels whose centres lie further than length from c, so that no push moves the
+ * colour further than length (and one shorter than a pixel moves none), and puts the averages Pp and Ap under its own: P += (1 - A) * Pp, A += (1 - A) * Ap. A gradient of
  * zero, or not finite, pushes nothing. The blurs and the gradient clamp their reads to window. The
  * fill is P / A where A exceeds EdgePush::kAlphaEpsilon, 0 elsewhere.
  *
@@ -141,7 +143,7 @@ struct EdgePushVectorOp {
                        "\n"
                        "The solid pixels are chosen by the Matte (default Source Alpha): the source's alpha (or its inverse), the luminance or alpha (or the inverse) of the optional Matte input, or none, which makes every pixel solid. A pixel whose matte value is at least the Threshold (default 1, the opaque core) is solid; Softness (default 0, a hard step) ramps from clear to solid across a range centred on the Threshold, and Erode (default 0) shrinks (or, negative, grows) the solid region first. The colour of the solid pixels is kept. A Matte option with no Matte connected has no solid pixels, and with no solid pixels the output colour is black.\n"
                        "\n"
-                       "Length (default 3) is how far, in pixels, each step pushes the colour, and Iterations (default 5) how many steps are taken: the colour reaches Length times Iterations pixels out from the edge, and past that the output colour is black. Matte Blur (default 1) softens the weight before its slope is taken, which smooths the direction of the push and lets it reach pixels further from the edge; Vector Blur (default 1) smooths the directions themselves. A pixel where the slope is flat, as in a thin gap or a concave corner, is not pushed in that step. The sizes follow the render scale.\n"
+                       "Length (default 3) is how far, at most, in pixels, each step pushes the colour, and Iterations (default 5) how many steps are taken. A step reads no pixel further than Length away, so the colour reaches at most Length times Iterations pixels out from the edge, and past that the output colour is black; a Length below 1 moves no colour. Matte Blur (default 1) softens the weight before its slope is taken, which smooths the direction of the push and lets it reach pixels further from the edge; Vector Blur (default 1) smooths the directions themselves. A step only reaches pixels where the slope is not flat, which with both blurs 0 is about one pixel past the colour, so the colour then moves about one pixel a step whatever the Length. A pixel where the slope is flat, as in a thin gap or a concave corner, is not pushed in that step. The sizes follow the render scale.\n"
                        "\n"
                        "Fill Extent sets the output's region: Source RoD (default), or Source RoD And Format, which adds the project format; there the colour and alpha past the source are 0 before the fill. Only the pixels within reach of the rendered window are read.\n"
                        "\n"

@@ -22,7 +22,9 @@ Search tags: extend, edge extend, push, vector, directional fill.
    4. Every pixel whose coverage is below 1 averages `P` and `A` over `ceil(Length)` evenly spaced
       bilinear taps along the segment from its centre to Length pixels along the direction, and
       adds the averages under its own: `P += (1 - A) * average P` and `A += (1 - A) * average A`.
-      A pixel whose gradient is zero is not pushed.
+      A tap skips the pixels whose centres lie further than Length from the pushed pixel's, so a
+      push never moves the colour further than Length. A pixel whose gradient is zero is not
+      pushed.
 6. **Fill.** The fill is `P / A` where `A` exceeds 1e-6, black elsewhere.
 7. **Composite.** The output colour is `w * straight source + (1 - w) * fill`, so there is no hard
    line at the threshold. The straight source is the input's colour, unpremultiplied first when
@@ -43,9 +45,12 @@ Search tags: extend, edge extend, push, vector, directional fill.
 - **Softness** (default 0): the width of the ramp from clear to solid, centred on the Threshold.
 - **Erode** (default 0): pixels to shrink the solid region by, before the Threshold. Negative values
   grow it. Fractional values blend between whole pixels, and the size follows the render scale.
-- **Length** (default 3): how far, in pixels, each iteration pushes the colour. 0 pushes nothing.
-- **Iterations** (default 5): how many pushes are made. The colour reaches about Length times
-  Iterations pixels from the edge, and past that the fill is black. 0 leaves the fill black.
+- **Length** (default 3): how far, at most, in pixels, each iteration pushes the colour. A push
+  reads no pixel further than Length away, so a Length below 1 moves no colour, and a fractional
+  Length moves it no further than Length. 0 pushes nothing.
+- **Iterations** (default 5): how many pushes are made. The colour reaches at most Length times
+  Iterations pixels from the edge (see Reach), and past that the fill is black. 0 leaves the fill
+  black.
 - **Matte Blur** (default 1): the standard deviation, in pixels, of the blur of the coverage before
   its gradient is taken. More smooths the direction around small details. 0 takes the gradient of
   the coverage itself.
@@ -65,14 +70,18 @@ stages.
 
 ## Reach
 
-A pixel's fill reads the source within its reach: the erosion, then for each iteration Length plus
-one pixel for the bilinear taps, three times each blur's standard deviation, and one pixel for the
-gradient. The source and the Matte are read over the rendered window grown by the reach, so a
+A pixel's fill reads the source within its reach: the erosion, then for each iteration Length
+rounded up, plus one pixel, three times each blur's standard deviation, and one pixel for the
+gradient. With Length 0 no iteration runs, and the reach is the erosion alone. The source and the Matte are read over the rendered window grown by the reach, so a
 tiled render matches a whole-frame render bit for bit.
 
-A push reaches a pixel only where the blurred coverage has a slope, which ends about three times
-Matte Blur plus three times Vector Blur plus one pixel past the pixels already covered. With a
-Length longer than that, a push stops short of Length; with the defaults it does not.
+The colour moves at most Length a push, since no push reads further, so it stops within Length
+times Iterations of the edge. A push also reaches a pixel only where the blurred coverage has a
+slope, which ends about three times Matte Blur plus three times Vector Blur plus one pixel past
+the pixels already covered. With a Length longer than that, a push stops short of Length; with the
+defaults it does not. With both blurs 0 the slope ends one pixel past the covered pixels, so the
+colour moves about one pixel an iteration whatever the Length. With Length 0, or below 1, no
+colour moves.
 
 ## Edge cases
 

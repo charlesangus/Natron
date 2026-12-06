@@ -267,7 +267,7 @@ TEST_F(NativeEdgePushVectorGpuTest, ExtentPastTheScratchLimitRendersOnTheCpu)
 }
 
 // The node weighs as a filter of the size of its reach, Length x Iterations and the blurs, so a
-// longer push weighs more.
+// longer push weighs more, and no push weighs as the erosion alone.
 TEST_F(NativeEdgePushVectorGpuTest, GpuWeightFollowsTheReach)
 {
     NodePtr source = makeSource(kSourceX, kSourceY, false);
@@ -285,6 +285,10 @@ TEST_F(NativeEdgePushVectorGpuTest, GpuWeightFollowsTheReach)
     const GpuWeight longer = effect->gpuWeight(kTime, ViewIdx(0), 0);
     EXPECT_EQ(GpuWeight::Class::Filter, longer.weightClass);
     EXPECT_GT(longer.weight, byDefault.weight);
+
+    ASSERT_TRUE(setKnobValues(node, kEdgePushVectorParamLength, { 0. }));
+    const GpuWeight still = effect->gpuWeight(kTime, ViewIdx(0), 0);
+    EXPECT_EQ(gpuSizeScaledWeight(0.).weight, still.weight) << "no push runs no iteration";
 }
 
 // The Matte is read in the layer the CPU reads it in, over the window grown by the reach.

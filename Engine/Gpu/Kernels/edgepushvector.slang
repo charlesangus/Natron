@@ -169,6 +169,13 @@ void edgepushvector_gradient(uint3 tid : SV_DispatchThreadID)
     outBuf[i * 2u + 1u] = gy;
 }
 
+// Whether the pixel (ox, oy) from the pushed one is within Length of it. The push never reads a
+// farther one, so that it moves the colour no further than Length, as on the CPU.
+bool withinLength(int ox, int oy, float lengthSq)
+{
+    return !(float(ox * ox + oy * oy) > lengthSq);
+}
+
 // The push of a pixel that is not solid: the average of the state over the steps along its
 // normal, put under its own.
 [shader("compute")]
@@ -197,6 +204,7 @@ void edgepushvector_push(uint3 tid : SV_DispatchThreadID)
     // every domain that holds the pixel.
     const float cx = float(params.extX1 + int(tid.x)) + 0.5;
     const float cy = float(params.extY1 + int(tid.y)) + 0.5;
+    precise float lengthSq = params.length * params.length;
     precise float4 acc = float4(0.0, 0.0, 0.0, 0.0);
     for (int s = 0; s < params.steps; ++s) {
         const float t = lineStepPosition(s, params.steps);
@@ -205,11 +213,17 @@ void edgepushvector_push(uint3 tid : SV_DispatchThreadID)
         const LineTap tap = lineTap(sx, sy);
         const int x0 = tap.corner.x - params.extX1;
         const int y0 = tap.corner.y - params.extY1;
+        const int ox = x0 - int(tid.x);
+        const int oy = y0 - int(tid.y);
         precise float4 v = float4(0.0, 0.0, 0.0, 0.0);
-        v += tap.weights.x * stateAt(x0, y0);
-        v += tap.weights.y * stateAt(x0 + 1, y0);
-        v += tap.weights.z * stateAt(x0, y0 + 1);
-        v += tap.weights.w * stateAt(x0 + 1, y0 + 1);
+        if (withinLength(ox, oy, lengthSq))
+            v += tap.weights.x * stateAt(x0, y0);
+        if (withinLength(ox + 1, oy, lengthSq))
+            v += tap.weights.y * stateAt(x0 + 1, y0);
+        if (withinLength(ox, oy + 1, lengthSq))
+            v += tap.weights.z * stateAt(x0, y0 + 1);
+        if (withinLength(ox + 1, oy + 1, lengthSq))
+            v += tap.weights.w * stateAt(x0 + 1, y0 + 1);
         acc += v;
     }
     precise float4 pushed = acc / float(params.steps);

@@ -369,8 +369,7 @@ TEST_F(NativeEdgePushVectorTest, InputsAndKnobs)
 
 // Around an opaque disc of one colour the fill is that colour out to Length x Iterations from the
 // edge, less the last push, whose coverage thins towards its tip, and black past Length x
-// Iterations plus the one pixel each push's bilinear taps reach beyond it. Fewer iterations stop
-// the colour sooner.
+// Iterations plus a pixel for the disc's pixel edge. Fewer iterations stop the colour sooner.
 TEST(NativeEdgePushVectorFill, DiscReachIsLengthTimesIterations)
 {
     const RectI extent(0, 0, 96, 96);
@@ -387,7 +386,7 @@ TEST(NativeEdgePushVectorFill, DiscReachIsLengthTimesIterations)
         ASSERT_EQ(n * 4, result.size());
 
         const float reached = settings.length * (float)(iterations - 1);
-        const float stop = (settings.length + 1.f) * (float)iterations;
+        const float stop = settings.length * (float)iterations + 1.f;
         float furthest = 0.f;
         for (std::size_t i = 0; i < n; ++i) {
             const float d = discDistance(extent, radius, i);
@@ -411,6 +410,53 @@ TEST(NativeEdgePushVectorFill, DiscReachIsLengthTimesIterations)
         }
         EXPECT_GT(furthest, settings.length * (float)iterations - 1.f) << iterations << " iterations";
         EXPECT_LE(furthest, stop) << iterations << " iterations";
+    }
+}
+
+// A push never reads further than Length, so with a fractional Length the colour around an
+// opaque disc still stops within Length x Iterations, plus a pixel for the disc's pixel edge, and a
+// Length below a pixel moves no colour at all, however many iterations.
+TEST(NativeEdgePushVectorFill, FractionalLengthReachStopsAtLengthTimesIterations)
+{
+    struct Case {
+        float length;
+        int iterations;
+        int side;
+    };
+    const Case cases[] = { { 0.5f, 100, 160 }, { 4.5f, 5, 96 } };
+    const float radius = 16.f;
+    const float colour[3] = { 0.8f, 0.4f, 0.2f };
+
+    for (const Case& test : cases) {
+        const RectI extent(0, 0, test.side, test.side);
+        const std::vector<float> source = discSource(extent, radius, colour);
+        const std::size_t n = (std::size_t)extent.area();
+        EdgePushVectorFill::Settings settings;
+        settings.length = test.length;
+        settings.iterations = test.iterations;
+        std::vector<float> result;
+        ASSERT_TRUE(computeFill(EdgeFillParams(), extent, source, settings, &result));
+        ASSERT_EQ(n * 4, result.size());
+
+        const float stop = test.length * (float)test.iterations + 1.f;
+        ASSERT_LT(stop + 4.f, 0.5f * (float)test.side - radius) << "length " << test.length << ": the frame must leave room for an overreach";
+        float furthest = 0.f;
+        for (std::size_t i = 0; i < n; ++i) {
+            const float d = discDistance(extent, radius, i);
+            if ((d <= 0.f) || (result[n + i] == 0.f)) {
+                continue;
+            }
+            furthest = std::max(furthest, d);
+            for (int c = 0; c < 3; ++c) {
+                ASSERT_NEAR(colour[c], result[(std::size_t)(c + 1) * n + i], 1e-4 * colour[c]) << "length " << test.length << ", pixel " << i << " channel " << c;
+            }
+        }
+        EXPECT_LE(furthest, stop) << "length " << test.length;
+        if (test.length >= 1.f) {
+            EXPECT_GT(furthest, std::floor(test.length) * (float)(test.iterations - 1)) << "length " << test.length;
+        } else {
+            EXPECT_EQ(0.f, furthest) << "length " << test.length;
+        }
     }
 }
 
@@ -556,7 +602,7 @@ TEST(NativeEdgePushVectorFill, FillIsTheSameOnAnyThreadCount)
 }
 
 // The reach covers every read: the erosion, and for each iteration the blurs, the gradient and the
-// push with its bilinear taps; no blur reads nothing.
+// push with its bilinear taps; no blur reads nothing, and with no push no iteration runs.
 TEST(NativeEdgePushVectorFill, ReachCoversEveryRead)
 {
     EdgePushVectorFill::Settings settings;
@@ -565,7 +611,9 @@ TEST(NativeEdgePushVectorFill, ReachCoversEveryRead)
     EXPECT_EQ(5 * (4 + 3 + 1 + 3), EdgePushVectorFill::reach(settings, 0., 0.));
     EXPECT_EQ(2 + 5 * (4 + 3 + 1 + 3), EdgePushVectorFill::reach(settings, -1.5, 0.5));
     settings.length = 0.f;
-    EXPECT_EQ(5 * (3 + 1 + 3), EdgePushVectorFill::reach(settings, 0., 0.));
+    EXPECT_EQ(0, EdgePushVectorFill::reach(settings, 0., 0.));
+    EXPECT_EQ(2, EdgePushVectorFill::reach(settings, -1.5, 0.5));
+    settings.length = 3.f;
     settings.iterations = 0;
     EXPECT_EQ(0, EdgePushVectorFill::reach(settings, 0., 0.));
 
@@ -578,6 +626,30 @@ TEST(NativeEdgePushVectorFill, ReachCoversEveryRead)
     }
     EXPECT_NEAR(1., sum, 1e-6);
     EXPECT_EQ(std::vector<float>(1, 1.f), EdgePushVectorFill::gaussianTaps(0.f));
+}
+
+// At half scale every size halves: Length 6 pushes 3 pixels, the blurs of 2 and 4 are Gaussians
+// of 1 and 2, and Erode 3 erodes 1.5, rounded up to 2 in the halo. Each value differs at full
+// scale, so a size that ignored the scale changes the halo.
+TEST(NativeEdgePushVectorFill, SizesFollowTheRenderScale)
+{
+    EdgePushVectorParams params;
+    params.fill.erode = 3.;
+    params.length = 6.;
+    params.iterations = 4;
+    params.matteBlur = 2.;
+    params.vectorBlur = 4.;
+    PassContext context;
+    context.scale = RenderScale::fromMipmapLevel(1);
+
+    const EdgePushVectorFill::Settings settings = EdgePushVectorOp::settings(params, context);
+    EXPECT_EQ(3.f, settings.length);
+    EXPECT_EQ(4, settings.iterations);
+    EXPECT_EQ(1.f, settings.matteSigma);
+    EXPECT_EQ(2.f, settings.vectorSigma);
+    // Erosion 2, then per iteration the push 3 + 1, the matte blur 3, the gradient 1 and the
+    // vector blur 6.
+    EXPECT_EQ(2 + 4 * ((3 + 1) + 3 + 1 + 6), EdgePushVectorOp::halo(params, context));
 }
 
 // Solid pixels keep their colour bit for bit and every alpha is the source's.

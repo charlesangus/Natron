@@ -235,7 +235,9 @@ PyroSolver::PyroSolver(NodePtr node)
 PyroSolver::~PyroSolver()
 {
     for (const auto& job : _rangeJobs) {
-        job.second->store(true);
+        if (job.second) {
+            job.second->store(true);
+        }
     }
 }
 
@@ -2210,10 +2212,12 @@ PyroSolver::startRangeJob(const KnobButtonPtr& button,
     if (!button || !rangeKnob.lock()) {
         return;
     }
-    std::shared_ptr<std::atomic<bool>>& running = _rangeJobs[button.get()];
-    if (running) {
-        running->store(true);
-        running.reset();
+    const auto superseded = _rangeJobs.find(button.get());
+    if (superseded != _rangeJobs.end()) {
+        if (superseded->second) {
+            superseded->second->store(true);
+        }
+        _rangeJobs.erase(superseded);
     }
     GeoDetailConstPtr output;
     {
@@ -2228,7 +2232,7 @@ PyroSolver::startRangeJob(const KnobButtonPtr& button,
         return;
     }
     const std::shared_ptr<std::atomic<bool>> job = std::make_shared<std::atomic<bool>>(false);
-    running = job;
+    _rangeJobs[button.get()] = job;
     const std::string computing = getScriptName_mt_safe() + ": " + tr("%1: computing the range from the solved frame held in memory.").arg(QString::fromUtf8(button->getLabel().c_str())).toStdString();
     // A warning or error showing outlasts the job rather than being replaced by its progress.
     QString shown;

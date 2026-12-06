@@ -603,6 +603,8 @@ struct USDProject3D::CameraSamples {
     // When missing, the project frames that stage reads the camera at: the hold, or the range when
     // the camera may move there.
     std::vector<double> deferredFrames;
+    // The camera read, the first one of the scene when Camera Path is empty.
+    std::string cameraPath;
     U64 digest = 0;
 };
 
@@ -1046,6 +1048,7 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
         const auto missingSamples = [&layerKey, &cameraPath, aspect, fitValue, useFrameHold, frameHold]() {
             std::shared_ptr<CameraSamples> missing = std::make_shared<CameraSamples>();
             missing->missing = true;
+            missing->cameraPath = cameraPath;
             missing->worldToProjector.push_back(PXR_NS::GfMatrix4d(0.));
             missing->origin.push_back(PXR_NS::GfVec4f(0.f, 0.f, 0.f, 1.f));
             if (useFrameHold) {
@@ -1114,6 +1117,7 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
                 range.firstFrame = layerKey.firstFrame;
                 range.lastFrame = layerKey.lastFrame;
                 computed = std::make_shared<CameraSamples>();
+                computed->cameraPath = cameraPath;
                 // Frames empty means one sample, authored as the default value.
                 std::vector<double> readFrames;
                 if (useFrameHold) {
@@ -1125,6 +1129,7 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
                     readFrames.push_back(range.firstFrame);
                 }
                 ContentHasher digest;
+                digest.appendString(cameraPath);
                 digest.appendU64(readFrames.size());
                 for (double frame : readFrames) {
                     const PXR_NS::UsdTimeCode time(SceneOps::frameToTimeCode(cameraScene, frame, fps));
@@ -1163,6 +1168,7 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
     facts.appendU64(samples->digest);
     facts.appendString(shaderPath);
     facts.appendU64((U64)space);
+    facts.appendI64(fitValue);
     facts.appendBool(useFrameHold);
     if (useFrameHold) {
         facts.appendDouble(frameHold);
@@ -1378,6 +1384,14 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
                 *edit.deferredProjections = true;
             }
         }
+        if (ok) {
+            const PXR_NS::UsdPrim prim = shader.GetPrim();
+            prim.SetCustomDataByKey(PXR_NS::TfToken(kUSDProject3DDataCamera), PXR_NS::VtValue(samples->cameraPath));
+            prim.SetCustomDataByKey(PXR_NS::TfToken(kUSDProject3DDataFitMode), PXR_NS::VtValue(fitValue));
+            if (useFrameHold) {
+                prim.SetCustomDataByKey(PXR_NS::TfToken(kUSDProject3DDataHold), PXR_NS::VtValue(frameHold));
+            }
+        }
         // Read by the geometry node the material is grafted under, which takes itself at the same frame.
         if (ok && (space == (int)eProjectionSpaceGeometry) && useFrameHold) {
             const PXR_NS::UsdAttribute hold = shader.GetPrim().CreateAttribute(PXR_NS::TfToken(kUSDProject3DAttrFrameHold), PXR_NS::SdfValueTypeNames->Double, true);
@@ -1401,7 +1415,8 @@ USDProject3D::renderScene(const SceneRenderActionArgs& args,
             for (const char* name : { kUSDProject3DTextureName, kSceneProjectionCyclesPlateTexture, kSceneProjectionMoonRayPlateTexture }) {
                 PXR_NS::UsdShadeShader owner(stage->GetPrimAtPath(path.AppendChild(PXR_NS::TfToken(name))));
                 const PXR_NS::UsdShadeInput file = owner ? owner.CreateInput(PXR_NS::TfToken("file"), PXR_NS::SdfValueTypeNames->Asset) : PXR_NS::UsdShadeInput();
-                ok = ok && file && SceneNodeAuthoring::authorValue(file.GetAttr(), edit, live.varying, [&live](double frame) { return PXR_NS::SdfAssetPath(live.getUri(frame)); });
+                ok = ok && file && SceneNodeAuthoring::authorValue(file.GetAttr(), edit, live.varying, [&live](double frame) { return PXR_NS::SdfAssetPath(live.getUri(frame)); })
+                    && SceneNodeAuthoring::markLiveTexture(owner.GetPrim(), live);
             }
             const auto windowAt = [&live](double frame) {
                 double scale[2];

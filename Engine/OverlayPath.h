@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <map>
+#include <memory>
 #include <vector>
 
 #include "Global/GlobalDefines.h"
@@ -54,6 +55,30 @@ enum class OverlayPathRelation {
 };
 
 /**
+ * @brief Where a downstream path crosses a scene: the overlay's image enters the scene at input
+ * inputNb of consumer (a projection or a live texture), and scene is the node whose output scene
+ * holds the surfaces showing it. render is the USDRender that renders that scene into the viewed
+ * node's path, null when the viewed node is scene itself, as a 3D view shows it. before is the
+ * path from the overlay's space to that input, after the path from render's output to the viewed
+ * node, each a matrix and, where a leg is non-linear, a chain as OverlayPathResult has.
+ **/
+struct OverlaySurfaceRoute {
+    EffectInstanceWPtr consumer;
+    int inputNb = -1;
+    double consumerTime = 0.;
+    EffectInstanceWPtr scene;
+    double sceneTime = 0.;
+    EffectInstanceWPtr render;
+    double renderTime = 0.;
+    Transform::Matrix3x3 beforeMatrix;
+    OverlayPointMap::OverlayMapChain before;
+    Transform::Matrix3x3 afterMatrix;
+    OverlayPointMap::OverlayMapChain after;
+};
+
+typedef std::shared_ptr<const OverlaySurfaceRoute> OverlaySurfaceRouteConstPtr;
+
+/**
  * @brief Where an overlay is drawn in a viewer and at which of its node's frames.
  * matrix maps the overlay node's canonical space to the viewed node's canonical space; time is
  * the overlay node's frame matching the viewer's; visible is false when the overlay cannot be
@@ -68,6 +93,8 @@ enum class OverlayPathRelation {
  * chain is the same path leg by leg, each leg mapping at its own node's time, when a leg of it is
  * non-linear; it is then the map from the overlay node's space to the viewed node's, and matrix
  * holds only what the legs' matrices compose to. Empty when every leg is a matrix.
+ * surface, when set, is the same path through a scene, which matrix and chain take as the
+ * identity: an overlay drawn on the surfaces, or on their render, goes through it instead.
  **/
 struct OverlayPathResult {
     OverlayPathRelation relation = OverlayPathRelation::eUnrelated;
@@ -76,6 +103,7 @@ struct OverlayPathResult {
     double time = 0.;
     bool visible = true;
     bool held = false;
+    OverlaySurfaceRouteConstPtr surface;
 };
 
 /**

@@ -2647,6 +2647,8 @@ getLiveTextureSource(const EffectInstance& consumer,
         }
         source->node.reset();
         source->consumer = consumer.getNode();
+        source->inputNb = inputNb;
+        source->consumerName = source->consumer.lock() ? source->consumer.lock()->getFullyQualifiedName() : std::string();
         source->nodeName = found->second;
         source->layer = layer;
         source->contentHash = 0;
@@ -2666,6 +2668,8 @@ getLiveTextureSource(const EffectInstance& consumer,
     }
     source->node = node;
     source->consumer = consumer.getNode();
+    source->inputNb = inputNb;
+    source->consumerName = source->consumer.lock() ? source->consumer.lock()->getFullyQualifiedName() : std::string();
     source->nodeName = node->getFullyQualifiedName();
     source->layer = layer;
     source->contentHash = input->getHash();
@@ -2699,6 +2703,37 @@ appendLiveTextureSource(const LiveTextureSource& source,
     h->appendString(source.layer);
     h->appendU64(source.contentHash);
     h->appendBool(source.varying);
+    h->appendString(source.consumerName);
+    h->appendI64(source.inputNb);
+}
+
+bool
+markLiveTexture(const PXR_NS::UsdPrim& texture,
+                const LiveTextureSource& source)
+{
+    if (!texture) {
+        return false;
+    }
+    texture.SetCustomDataByKey(PXR_NS::TfToken(kLiveTextureConsumerKey), PXR_NS::VtValue(source.consumerName));
+    texture.SetCustomDataByKey(PXR_NS::TfToken(kLiveTextureInputKey), PXR_NS::VtValue(source.inputNb));
+
+    return true;
+}
+
+bool
+readLiveTextureMark(const PXR_NS::UsdPrim& texture,
+                    std::string* consumerName,
+                    int* inputNb)
+{
+    const PXR_NS::VtValue name = texture ? texture.GetCustomDataByKey(PXR_NS::TfToken(kLiveTextureConsumerKey)) : PXR_NS::VtValue();
+    const PXR_NS::VtValue input = texture ? texture.GetCustomDataByKey(PXR_NS::TfToken(kLiveTextureInputKey)) : PXR_NS::VtValue();
+    if (!name.IsHolding<std::string>() || !input.IsHolding<int>()) {
+        return false;
+    }
+    *consumerName = name.UncheckedGet<std::string>();
+    *inputNb = input.UncheckedGet<int>();
+
+    return true;
 }
 
 LiveTextureSource

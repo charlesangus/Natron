@@ -178,38 +178,42 @@ namespace {
 using LiveTextureSceneIndex::TextureHolds;
 
 const TfToken&
-textureType()
+usdTextureType()
 {
     static const TfToken token("UsdUVTexture");
 
     return token;
 }
 
-const TfToken&
-fileParameter()
+// The parameter naming the file a node of type reads, null for a type that reads none.
+const TfToken*
+fileParameter(const TfToken& type)
 {
-    static const TfToken token("file");
+    static const std::map<TfToken, TfToken> files = {
+        { usdTextureType(), TfToken("file") },
+        { TfToken("cycles_image_texture"), TfToken("filename") },
+        { TfToken("cycles_environment_texture"), TfToken("filename") },
+        { TfToken("cycles_mx_hextiledimage"), TfToken("filename") },
+        { TfToken("cycles_mx_hextilednormalmap"), TfToken("filename") },
+        { TfToken("ImageMap"), TfToken("texture") },
+        { TfToken("ImageNormalMap"), TfToken("tangent_space_normal_texture") },
+    };
+    const std::map<TfToken, TfToken>::const_iterator found = files.find(type);
 
-    return token;
+    return (found == files.end()) ? nullptr : &found->second;
 }
 
-// The image nodes the MaterialX backend for Cycles makes, whose file is a filename.
+// The Cycles image nodes whose colour space and alpha are their own sockets, not the
+// sourceColorSpace hdCycles maps from a UsdUVTexture.
 bool
 isCyclesTextureType(const TfToken& type)
 {
     static const TfToken image("cycles_image_texture");
+    static const TfToken environment("cycles_environment_texture");
     static const TfToken hexTiledImage("cycles_mx_hextiledimage");
     static const TfToken hexTiledNormalMap("cycles_mx_hextilednormalmap");
 
-    return type == image || type == hexTiledImage || type == hexTiledNormalMap;
-}
-
-const TfToken&
-cyclesFileParameter()
-{
-    static const TfToken token("filename");
-
-    return token;
+    return type == image || type == environment || type == hexTiledImage || type == hexTiledNormalMap;
 }
 
 VtValue
@@ -217,14 +221,15 @@ missingOutput(const GfVec4f& colour,
               const TfToken& output)
 {
     static const TfToken rgb("rgb");
-    static const TfToken cyclesColour("color");
-    static const TfToken cyclesAlpha("alpha");
+    static const TfToken color("color");
+    static const TfToken out("out");
+    static const TfToken alpha("alpha");
     static const char* const channels = "rgba";
 
-    if (output == rgb || output == cyclesColour) {
+    if ((output == rgb) || (output == color) || (output == out)) {
         return VtValue(GfVec3f(colour[0], colour[1], colour[2]));
     }
-    if (output == cyclesAlpha) {
+    if (output == alpha) {
         return VtValue(colour[3]);
     }
     if (output.size() == 1) {
@@ -314,27 +319,30 @@ filterNetwork(HdMaterialNetworkInterface* network,
 
     for (const TfToken& node : network->GetNodeNames()) {
         const TfToken type = network->GetNodeType(node);
-        const bool native = isCyclesTextureType(type);
-        if (type != textureType() && !native) {
+        const TfToken* const parameter = fileParameter(type);
+        if (!parameter) {
             continue;
         }
-        const TfToken& fileName = native ? cyclesFileParameter() : fileParameter();
-        const VtValue file = network->GetNodeParameterValue(node, fileName);
-        if (!file.IsHolding<SdfAssetPath>()) {
+        const bool native = isCyclesTextureType(type);
+        const VtValue file = network->GetNodeParameterValue(node, *parameter);
+        // A renderer's own image node can type its file as a string, which the renderer opens as
+        // it is, so a string gets the file's path in place of the URI.
+        const bool text = file.IsHolding<std::string>();
+        if (!text && !file.IsHolding<SdfAssetPath>()) {
             continue;
         }
         // Not the resolved path: that is empty whenever the store has let the texture go.
-        const std::string& uri = file.UncheckedGet<SdfAssetPath>().GetAssetPath();
+        const std::string uri = text ? file.UncheckedGet<std::string>() : file.UncheckedGet<SdfAssetPath>().GetAssetPath();
         if (uri.compare(0, prefix.size(), prefix) != 0) {
             continue;
         }
         const LiveTextureBufferConstPtr buffer = holds.get(network->GetMaterialPrimPath(), node, uri);
         if (buffer) {
-            network->SetNodeParameterValue(node, fileName, VtValue(SdfAssetPath(uri, buffer->getFilePath())));
+            network->SetNodeParameterValue(node, *parameter, text ? VtValue(buffer->getFilePath()) : VtValue(SdfAssetPath(uri, buffer->getFilePath())));
             if (native) {
                 network->SetNodeParameterValue(node, cyclesColourSpace, VtValue(std::string(raw.GetString())));
                 network->SetNodeParameterValue(node, alphaType, VtValue(std::string(channelPacked.GetString())));
-            } else if (cycles) {
+            } else if (cycles && (type == usdTextureType())) {
                 // Any other space converts from the one it names into Cycles' scene linear, which is
                 // the working space only while that is the configuration's scene_linear role.
                 network->SetNodeParameterValue(node, sourceColorSpace, VtValue(raw));

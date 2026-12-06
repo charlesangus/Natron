@@ -216,6 +216,8 @@ public:
         // with one: a delegate that cannot renders the stage's lights instead.
         bool headlightAsked = false;
         bool headlight = false;
+        // What the delegate could not take of the scene as of its last pass, empty if nothing.
+        QString warning;
     };
 
     /**

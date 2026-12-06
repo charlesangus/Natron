@@ -45,8 +45,14 @@
 #include "Engine/AppInstance.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/ContentHasher.h"
+#include "Engine/CreateNodeArgs.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/NodeColorSampler.h"
+#include "Engine/NodeMetadata.h"
+#include "Engine/Nodes/Scene/ComponentThumbnail.h"
+#include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneComponent.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -55,6 +61,9 @@
 #include "Engine/Nodes/Scene/USDWriteFiles.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/Project.h"
+#include "Engine/RectD.h"
+#include "Engine/RectI.h"
+#include "Engine/RenderScale.h"
 #include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
@@ -637,6 +646,52 @@ USDComponentOutput::initializeKnobs()
     outputPage->addKnob(recordDependencies);
     _recordDependencies = recordDependencies;
 
+    KnobPagePtr thumbnailPage = createKnob<KnobPage>(tr("Thumbnail"));
+
+    KnobChoicePtr thumbnailMode = createKnob<KnobChoice>(tr("Thumbnail Mode"));
+    thumbnailMode->setName(kUSDComponentOutputParamThumbnailMode);
+    thumbnailMode->setHintToolTip(tr("Where the thumbnail.png the folder holds beside the top file comes from. A thumbnail "
+                                     "that cannot be written is a warning: the component is written all the same."));
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("none", tr("None").toStdString(),
+                                       tr("No thumbnail: a thumbnail.png an earlier write left is removed.").toStdString()));
+        options.push_back(ChoiceOption("file", tr("File").toStdString(),
+                                       tr("Thumbnail File: a PNG is copied as it is, any other image is converted to an "
+                                          "8-bit PNG.")
+                                           .toStdString()));
+        options.push_back(ChoiceOption("input", tr("Thumbnail Input").toStdString(),
+                                       tr("The image of the Thumbnail input at Thumbnail Frame, over its region of "
+                                          "definition. With nothing connected no thumbnail is written.")
+                                           .toStdString()));
+        options.push_back(ChoiceOption("automatic", tr("Automatic").toStdString(),
+                                       tr("A render of the written component. Not available yet: no thumbnail is "
+                                          "written.")
+                                           .toStdString()));
+        thumbnailMode->populateChoices(options);
+    }
+    thumbnailMode->setDefaultValue(eThumbnailModeInput);
+    thumbnailMode->setAnimationEnabled(false);
+    thumbnailPage->addKnob(thumbnailMode);
+    _thumbnailMode = thumbnailMode;
+
+    KnobFilePtr thumbnailFile = createKnob<KnobFile>(tr("Thumbnail File"));
+    thumbnailFile->setName(kUSDComponentOutputParamThumbnailFile);
+    thumbnailFile->setHintToolTip(tr("The image the thumbnail is made from when Thumbnail Mode is File."));
+    thumbnailFile->setAnimationEnabled(false);
+    thumbnailPage->addKnob(thumbnailFile);
+    _thumbnailFile = thumbnailFile;
+
+    KnobIntPtr thumbnailFrame = createKnob<KnobInt>(tr("Thumbnail Frame"));
+    thumbnailFrame->setName(kUSDComponentOutputParamThumbnailFrame);
+    thumbnailFrame->setHintToolTip(tr("The frame of the Thumbnail input the thumbnail shows. It starts at the project's first "
+                                      "frame."));
+    thumbnailFrame->setDefaultValue(0);
+    thumbnailFrame->setAnimationEnabled(false);
+    thumbnailFrame->disableSlider();
+    thumbnailPage->addKnob(thumbnailFrame);
+    _thumbnailFrame = thumbnailFrame;
+
     refreshKnobsEnabled();
 } // USDComponentOutput::initializeKnobs
 
@@ -663,6 +718,15 @@ USDComponentOutput::refreshKnobsEnabled()
         if (knob) {
             knob->setAllDimensionsEnabled(writesVariants);
         }
+    }
+
+    KnobChoicePtr thumbnailMode = _thumbnailMode.lock();
+    const int mode = thumbnailMode ? thumbnailMode->getValue() : (int)eThumbnailModeNone;
+    if (KnobFilePtr thumbnailFile = _thumbnailFile.lock()) {
+        thumbnailFile->setAllDimensionsEnabled(mode == eThumbnailModeFile);
+    }
+    if (KnobIntPtr thumbnailFrame = _thumbnailFrame.lock()) {
+        thumbnailFrame->setAllDimensionsEnabled(mode == eThumbnailModeInput);
     }
 }
 
@@ -698,7 +762,7 @@ USDComponentOutput::knobChanged(KnobI* k,
 
         return true;
     }
-    const KnobIPtr toggles[] = { _setDefaultVariants.lock(), _variantLayers.lock() };
+    const KnobIPtr toggles[] = { _setDefaultVariants.lock(), _variantLayers.lock(), _thumbnailMode.lock() };
     for (const KnobIPtr& toggle : toggles) {
         if (toggle && (k == toggle.get())) {
             refreshKnobsEnabled();
@@ -717,6 +781,21 @@ USDComponentOutput::onKnobsLoaded()
     followRootPrim();
     refreshKnobsEnabled();
     scheduleMenuRefresh();
+}
+
+void
+USDComponentOutput::onEffectCreated(bool /*mayCreateFileDialog*/,
+                                    const CreateNodeArgs& args)
+{
+    KnobIntPtr thumbnailFrame = _thumbnailFrame.lock();
+    AppInstancePtr app = getApp();
+    if (!thumbnailFrame || !app || !app->getProject() || args.getProperty<Serialization::NodeSerializationPtr>(kCreateNodeArgsPropNodeSerialization)) {
+        return;
+    }
+    double first = 0.;
+    double last = 0.;
+    app->getProject()->getFrameRange(&first, &last);
+    thumbnailFrame->setValue((int)std::floor(first));
 }
 
 void
@@ -1146,6 +1225,13 @@ USDComponentOutput::writeFrameRange(int firstFrame,
         }
     }
 
+    KnobChoicePtr thumbnailModeKnob = _thumbnailMode.lock();
+    const bool writesThumbnail = thumbnailModeKnob && (thumbnailModeKnob->getValue() != eThumbnailModeNone);
+    const QString thumbnailPath = QDir::cleanPath(QDir(dir).absoluteFilePath(QString::fromUtf8(ComponentThumbnail::kFileName)));
+    if (writesThumbnail && !writeThumbnail(thumbnailPath, &warnings)) {
+        return eStatusFailed;
+    }
+
     std::set<QString> written;
     written.insert(UsdExportLayout::comparisonPath(topPath));
     for (const QString& path : report.files) {
@@ -1157,6 +1243,9 @@ USDComponentOutput::writeFrameRange(int firstFrame,
     QStringList stale;
     if (!partLayers[eExtra]) {
         stale += layerPaths[eExtra];
+    }
+    if (!writesThumbnail) {
+        stale += thumbnailPath;
     }
     if (variantDirValid && QDir(variantDir).exists()) {
         const QRegularExpression variantLayerName(QString::fromUtf8("^") + QRegularExpression::escape(baseName + QLatin1Char('_')) + QString::fromUtf8(".+\\.usd$"));
@@ -1196,6 +1285,120 @@ USDComponentOutput::writeFrameRange(int firstFrame,
 
     return eStatusOK;
 } // USDComponentOutput::writeFrameRange
+
+bool
+USDComponentOutput::writeThumbnail(const QString& path,
+                                   QStringList* warnings)
+{
+    KnobChoicePtr modeKnob = _thumbnailMode.lock();
+    KnobFilePtr fileKnob = _thumbnailFile.lock();
+    KnobIntPtr frameKnob = _thumbnailFrame.lock();
+    AppInstancePtr app = getApp();
+    const ProjectPtr project = app ? app->getProject() : ProjectPtr();
+    if (!modeKnob || !fileKnob || !frameKnob || !project) {
+        return !aborted();
+    }
+    const auto warn = [warnings](const QString& reason) {
+        *warnings += tr("No thumbnail was written: %1").arg(reason);
+    };
+
+    std::string error;
+    switch (modeKnob->getValue()) {
+    case eThumbnailModeFile: {
+        const QString source = QString::fromStdString(SceneNodeAuthoring::getAnchoredFilePath(fileKnob));
+        if (source.isEmpty()) {
+            warn(tr("Thumbnail Mode is File and Thumbnail File is empty."));
+        } else if (!ComponentThumbnail::writeFromFile(*project, source, path, &error)) {
+            warn(tr("%1 could not be made the thumbnail: %2").arg(source, QString::fromStdString(error)));
+        }
+
+        return !aborted();
+    }
+    case eThumbnailModeInput:
+        break;
+    case eThumbnailModeAutomatic:
+        warn(tr("Thumbnail Mode is Automatic, which is not available yet."));
+
+        return !aborted();
+    default:
+        return !aborted();
+    }
+
+    const EffectInstancePtr connected = getInput(kUSDComponentOutputInputThumbnail);
+    if (!connected) {
+        warn(tr("Thumbnail Mode is Thumbnail Input and nothing is connected to the Thumbnail input."));
+
+        return true;
+    }
+    const int frame = frameKnob->getValue();
+    // A disabled node renders as its pass-through input, as the engine renders it.
+    const NodePtr node = resolveDisabledNode(connected->getNode(), frame);
+    const EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
+    if (!effect) {
+        warn(tr("the node connected to the Thumbnail input is disabled and passes no input through."));
+
+        return true;
+    }
+    const QString nodeName = QString::fromStdString(node->getFullyQualifiedName());
+    RectD rod;
+    const StatusEnum rodStatus = effect->getRegionOfDefinition_public(effect->getRenderHash(), frame, RenderScale::identity, ViewIdx(0), &rod, nullptr);
+    if ((rodStatus == eStatusFailed) || rod.isNull()) {
+        warn(tr("the image of %1 is empty at frame %2.").arg(nodeName).arg(frame));
+
+        return !aborted();
+    }
+    if (rod.isInfinite()) {
+        warn(tr("the image of %1 is infinite at frame %2.").arg(nodeName).arg(frame));
+
+        return !aborted();
+    }
+    const NodeMetadataConstPtr metadata = effect->getRenderMetadata(frame, ViewIdx(0));
+    const RectI window = rod.toPixelEnclosing(0, metadata ? metadata->getPixelAspectRatio(-1) : 1.);
+
+    LiveTextureSource source;
+    source.node = node;
+    source.nodeName = node->getFullyQualifiedName();
+    source.layer = "thumbnail";
+    source.contentHash = effect->getHash();
+    // Varying, so the URI names the frame: the content hash does not.
+    source.varying = true;
+    source.firstFrame = frame;
+    source.lastFrame = frame;
+    source.windows.push_back(LiveTextureWindow { window, window });
+
+    LiveTextureStore& store = LiveTextureStore::instance();
+    const std::string uri = source.getUri(frame);
+    LiveTextureBufferConstPtr buffer = store.find(uri);
+    if (!buffer) {
+        store.prepare(LiveTextureSourceList(1, source), frame, [this]() {
+            return aborted();
+        });
+        if (aborted()) {
+            return false;
+        }
+        buffer = store.find(uri);
+    }
+    if (!buffer) {
+        const std::string failure = store.getFailure(uri);
+        warn(tr("the image of %1 at frame %2 could not be rendered%3").arg(nodeName).arg(frame).arg(failure.empty() ? QString::fromUtf8(".") : QString::fromUtf8(": ") + QString::fromStdString(failure)));
+
+        return true;
+    }
+
+    // The buffer's rows run bottom-up, the file's top-down; its colour is not premultiplied.
+    const int width = buffer->getWidth();
+    const int height = buffer->getHeight();
+    std::vector<float> rgba(std::size_t(width) * std::size_t(height) * 4);
+    for (int y = 0; y < height; ++y) {
+        const float* row = buffer->getRow(height - 1 - y);
+        std::copy(row, row + std::size_t(width) * 4, rgba.begin() + (std::ptrdiff_t)(std::size_t(y) * std::size_t(width) * 4));
+    }
+    if (!ComponentThumbnail::writePng(rgba.data(), width, height, false, *project, path, &error)) {
+        warn(tr("cannot write %1: %2").arg(path, QString::fromStdString(error)));
+    }
+
+    return !aborted();
+} // USDComponentOutput::writeThumbnail
 
 StatusEnum
 USDComponentOutput::renderScene(const SceneRenderActionArgs& args,

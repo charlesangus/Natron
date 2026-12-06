@@ -62,6 +62,27 @@ in memory first: when a check fails, no file is written.
 Two layer names that are the same file, a layer named like Location, or a
 Location or layer the input scene reads is an error.
 
+### Thumbnail
+
+Once the layer files are written, the node writes `thumbnail.png` beside the top
+file: an 8-bit RGBA PNG with straight alpha, in the colourspace the project gives
+8-bit files (the config's file rules first), tagged with it. A thumbnail that
+cannot be written is a warning and the component is written all the same;
+cancelling the render cancels the whole write.
+
+- **Thumbnail Mode** says where the thumbnail comes from:
+  - **None** writes none, and removes a `thumbnail.png` an earlier write left.
+  - **File** takes **Thumbnail File**. A PNG is copied byte for byte; any other
+    image is read, converted from the colourspace a Read would take for it, and
+    written as a PNG.
+  - **Thumbnail Input**, the default, renders the image connected to the
+    **Thumbnail** input at **Thumbnail Frame**, over its region of definition.
+    With nothing connected no thumbnail is written, with a warning saying so.
+  - **Automatic** is not available yet: it writes no thumbnail and warns.
+- **Thumbnail File** is the image File mode makes the thumbnail from.
+- **Thumbnail Frame** is the frame of the Thumbnail input the thumbnail shows. It
+  starts at the project's first frame.
+
 ### Folder layout
 
 With the default names, a component whose Location is `<dir>/<name>.usd`:
@@ -73,6 +94,7 @@ With the default names, a component whose Location is `<dir>/<name>.usd`:
 | `<dir>/geo.usdc` | the geometry under `/ASSET` | `ASSET` |
 | `<dir>/mtl.usdc` | the materials under `/ASSET` | `ASSET` |
 | `<dir>/extra.usdc` | every other edit under `/ASSET`; written only when there are some | `ASSET` |
+| `<dir>/thumbnail.png` | the thumbnail, unless Thumbnail Mode is None or it could not be written | |
 | `<dir>/<name>_textures/` | the live textures, when exported | |
 | `<dir>/<name>_layerN.usd` | layers the parts keep arcs to, when they have any (the extension is Location's) | |
 | `<dir>/variants/<name>_<variant>.usd` | with Variant Layers: sublayers `../<name>.usd` and selects `<variant>` on `/<name>` | `<name>` |
@@ -83,7 +105,7 @@ everything else, rather than looking for the other files by name.
 
 Writing again overwrites the files the node names. It removes only the files it
 wrote before that it no longer produces: the Extra Layer file when there are no
-extra edits, `<name>_<variant>.usd` files in Variant Layers Directory that this
+extra edits, `thumbnail.png` when Thumbnail Mode is None, `<name>_<variant>.usd` files in Variant Layers Directory that this
 write did not produce, and the `<name>_layerN` files beside the top file. Every
 other file in the folder is left alone. A layer knob renamed since the last write
 leaves the file of its old name behind. The written files that are open in the

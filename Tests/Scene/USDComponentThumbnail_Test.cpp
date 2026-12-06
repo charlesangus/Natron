@@ -1,0 +1,466 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <memory>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include <OpenColorIO/OpenColorIO.h>
+#include <OpenImageIO/imageio.h>
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QString>
+#include <QTemporaryDir>
+
+#include "BaseTest.h"
+
+#include "Engine/AppInstance.h"
+#include "Engine/EffectInstance.h"
+#include "Engine/KnobFile.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/Nodes/Generator/Constant.h"
+#include "Engine/Nodes/IO/IoColorSpace.h"
+#include "Engine/Nodes/Scene/ComponentThumbnail.h"
+#include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/USDAssignMaterial.h"
+#include "Engine/Nodes/Scene/USDComponentGeometry.h"
+#include "Engine/Nodes/Scene/USDComponentMaterial.h"
+#include "Engine/Nodes/Scene/USDComponentOutput.h"
+#include "Engine/Nodes/Scene/USDRead.h"
+#include "Engine/Project.h"
+#include "Engine/ProjectColorManagement.h"
+#include "Engine/ViewIdx.h"
+
+NATRON_NAMESPACE_USING
+
+namespace {
+const char* const kChairWithMaterial = "#usda 1.0\n"
+                                       "def Xform \"chair\"\n{\n"
+                                       "    def Mesh \"seat\"\n    {\n    }\n"
+                                       "}\n"
+                                       "def Scope \"mats\"\n{\n"
+                                       "    def Material \"Cloth\"\n    {\n    }\n"
+                                       "}\n";
+
+const char* const kLayerFiles[] = { "chair.usd", "payload.usdc", "geo.usdc", "mtl.usdc" };
+
+template <typename KNOB>
+KNOB*
+getKnob(const NodePtr& node,
+        const char* name)
+{
+    return dynamic_cast<KNOB*>(node->getKnobByName(name).get());
+}
+
+void
+setString(const NodePtr& node,
+          const char* name,
+          const std::string& value)
+{
+    KnobString* knob = getKnob<KnobString>(node, name);
+
+    ASSERT_TRUE(knob != NULL) << name;
+    knob->setValue(value);
+}
+
+QByteArray
+readBytes(const QString& path)
+{
+    QFile file(path);
+
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+// Writes a width x height RGBA image of one colour to path, as type.
+bool
+writeImage(const QString& path,
+           OIIO::TypeDesc type,
+           const float colour[4])
+{
+    const int width = 4;
+    const int height = 3;
+    const std::string file = path.toStdString();
+    std::vector<float> pixels;
+
+    for (int i = 0; i < width * height; ++i) {
+        pixels.insert(pixels.end(), colour, colour + 4);
+    }
+    std::unique_ptr<OIIO::ImageOutput> out = OIIO::ImageOutput::create(file);
+    if (!out) {
+        return false;
+    }
+    OIIO::ImageSpec spec(width, height, 4, type);
+    spec.alpha_channel = 3;
+
+    return out->open(file, spec) && out->write_image(OIIO::TypeDesc::FLOAT, pixels.data()) && out->close();
+}
+
+/**
+ * @brief The 8-bit RGBA pixel the thumbnail holds for the opaque colour rgb in the colourspace
+ * from, converted as the thumbnail is to the 8-bit output space of path.
+ **/
+std::vector<int>
+expectedPixel(const Project& project,
+              const std::string& from,
+              const QString& path,
+              const float rgb[3])
+{
+    const std::string to = IoColorSpace::defaultOutputSpace(project, path.toStdString(), eFileColorCategory8Bit);
+    OCIO_NAMESPACE::ConstCPUProcessorRcPtr processor;
+    std::string error;
+    float pixel[4] = { rgb[0], rgb[1], rgb[2], 1.f };
+
+    EXPECT_TRUE(IoColorSpace::processor(project, from, to, std::vector<std::pair<std::string, std::string>>(), &processor, &error)) << error;
+    if (processor) {
+        EXPECT_TRUE(IoColorSpace::convertRow(*processor, pixel, 1, 4, &error)) << error;
+    }
+    std::vector<int> result;
+    for (float value : pixel) {
+        const float clamped = std::min(1.f, std::max(0.f, value));
+        result.push_back((int)std::floor(clamped * 255.f + 0.5f));
+    }
+
+    return result;
+}
+
+// The pixel of the 8-bit RGBA image at path at its centre, empty when it cannot be read as one.
+std::vector<int>
+centrePixel(const QString& path)
+{
+    std::unique_ptr<OIIO::ImageInput> in = OIIO::ImageInput::open(path.toStdString());
+
+    if (!in) {
+        ADD_FAILURE() << "cannot open " << path.toStdString();
+
+        return std::vector<int>();
+    }
+    const OIIO::ImageSpec spec = in->spec();
+    EXPECT_EQ(4, spec.nchannels);
+    EXPECT_TRUE(spec.format == OIIO::TypeDesc::UINT8);
+    if (spec.nchannels != 4) {
+        return std::vector<int>();
+    }
+    std::vector<unsigned char> pixels(std::size_t(spec.width) * std::size_t(spec.height) * 4);
+    const bool read = in->read_image(0, 0, 0, 4, OIIO::TypeDesc::UINT8, pixels.data());
+    in->close();
+    EXPECT_TRUE(read);
+    if (!read) {
+        return std::vector<int>();
+    }
+    const unsigned char* pixel = &pixels[(std::size_t(spec.height / 2) * std::size_t(spec.width) + std::size_t(spec.width / 2)) * 4];
+
+    return std::vector<int> { pixel[0], pixel[1], pixel[2], pixel[3] };
+}
+
+void
+expectWithinOneLsb(const std::vector<int>& expected,
+                   const std::vector<int>& actual)
+{
+    ASSERT_EQ(expected.size(), actual.size());
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        EXPECT_LE(std::abs(expected[i] - actual[i]), 1) << "channel " << i << ": expected " << expected[i] << ", got " << actual[i];
+    }
+}
+} // anonymous namespace
+
+class USDComponentThumbnailTest
+    : public BaseTest {
+protected:
+    virtual void TearDown() OVERRIDE
+    {
+        SceneQueryPool::instance().releaseIdle();
+
+        BaseTest::TearDown();
+    }
+
+    static QString message(const NodePtr& node,
+                           int* type)
+    {
+        QString text;
+
+        *type = 0;
+        if (node->hasPersistentMessage()) {
+            node->getPersistentMessage(&text, type, false);
+        }
+
+        return text;
+    }
+
+    NodePtr make(const char* pluginID)
+    {
+        NodePtr node = createNode(QString::fromUtf8(pluginID));
+
+        EXPECT_TRUE(bool(node)) << pluginID;
+
+        return node;
+    }
+
+    const Project& project() const
+    {
+        return *getApp()->getProject();
+    }
+
+    // A chair component, geometry and one material variant, into a USDComponentOutput whose
+    // Location is <test dir>/assets/chair/chair.usd.
+    NodePtr chairOutput()
+    {
+        EXPECT_TRUE(_dir.isValid());
+        const QString renderPath = _dir.filePath(QString::fromUtf8("render.usda"));
+        QFile renderFile(renderPath);
+        EXPECT_TRUE(renderFile.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        renderFile.write(kChairWithMaterial);
+        renderFile.close();
+
+        NodePtr reader = make(PLUGINID_NATRON_USDREAD);
+        NodePtr geometry = make(PLUGINID_NATRON_USDCOMPONENTGEOMETRY);
+        NodePtr assign = make(PLUGINID_NATRON_USDASSIGNMATERIAL);
+        NodePtr material = make(PLUGINID_NATRON_USDCOMPONENTMATERIAL);
+        NodePtr output = make(PLUGINID_NATRON_USDCOMPONENTOUTPUT);
+        if (!reader || !geometry || !assign || !material || !output) {
+            return NodePtr();
+        }
+        KnobFile* file = getKnob<KnobFile>(reader, kUSDReadParamFile);
+        EXPECT_TRUE(file != NULL);
+        if (file) {
+            file->setValue(renderPath.toStdString());
+        }
+        EXPECT_TRUE(geometry->connectInput(reader, kUSDComponentGeometryInputRender));
+        EXPECT_TRUE(assign->connectInput(geometry, kUSDAssignMaterialInputScene));
+        setString(assign, kUSDAssignMaterialParamPrimPattern, "/ASSET/geo/chair/seat");
+        setString(assign, kUSDAssignMaterialParamMaterialPath, "/ASSET/geo/mats/Cloth");
+        EXPECT_TRUE(material->connectInput(geometry, kUSDComponentMaterialInputScene));
+        EXPECT_TRUE(material->connectInput(assign, kUSDComponentMaterialInputLook));
+        setString(material, kUSDComponentMaterialParamVariantName, "cloth");
+
+        EXPECT_TRUE(output->connectInput(material, kUSDComponentOutputInputScene));
+        setString(output, kUSDComponentOutputParamRootPrim, "chair");
+        KnobOutputFile* location = getKnob<KnobOutputFile>(output, kUSDComponentOutputParamLocation);
+        EXPECT_TRUE(location != NULL);
+        if (location) {
+            location->setValue(folder().filePath(QString::fromUtf8("chair.usd")).toStdString());
+        }
+
+        return output;
+    }
+
+    QDir folder() const
+    {
+        return QDir(_dir.filePath(QString::fromUtf8("assets/chair")));
+    }
+
+    QString thumbnailPath() const
+    {
+        return folder().filePath(QString::fromUtf8(ComponentThumbnail::kFileName));
+    }
+
+    static void setMode(const NodePtr& node,
+                        USDComponentOutput::ThumbnailModeEnum mode)
+    {
+        KnobChoice* knob = getKnob<KnobChoice>(node, kUSDComponentOutputParamThumbnailMode);
+
+        ASSERT_TRUE(knob != NULL);
+        knob->setValue((int)mode);
+    }
+
+    static void setThumbnailFile(const NodePtr& node,
+                                 const QString& path)
+    {
+        KnobFile* knob = getKnob<KnobFile>(node, kUSDComponentOutputParamThumbnailFile);
+
+        ASSERT_TRUE(knob != NULL);
+        knob->setValue(path.toStdString());
+    }
+
+    // A write runs on a render thread, and the Thumbnail input is not rendered on the main
+    // thread, which the tests run on.
+    static StatusEnum write(const NodePtr& node)
+    {
+        USDComponentOutput* writer = dynamic_cast<USDComponentOutput*>(node->getEffectInstance().get());
+
+        EXPECT_TRUE(writer != NULL);
+        if (!writer) {
+            return eStatusFailed;
+        }
+        StatusEnum status = eStatusFailed;
+        std::thread renderThread([&]() { status = writer->writeFrameRange(1, 1, ViewIdx(0)); });
+        renderThread.join();
+
+        return status;
+    }
+
+    void expectLayerFilesWritten()
+    {
+        for (const char* name : kLayerFiles) {
+            EXPECT_TRUE(QFileInfo(folder().filePath(QString::fromUtf8(name))).isFile()) << name;
+        }
+    }
+
+    QTemporaryDir _dir;
+};
+
+TEST_F(USDComponentThumbnailTest, FileModeCopiesAPngByteForByte)
+{
+    NodePtr output = chairOutput();
+    ASSERT_TRUE(bool(output));
+    const QString source = _dir.filePath(QString::fromUtf8("picture.png"));
+    const float colour[4] = { 0.25f, 0.5f, 0.75f, 1.f };
+    ASSERT_TRUE(writeImage(source, OIIO::TypeDesc::UINT8, colour));
+    setMode(output, USDComponentOutput::eThumbnailModeFile);
+    setThumbnailFile(output, source);
+
+    int type = 0;
+    ASSERT_EQ(eStatusOK, write(output)) << message(output, &type).toStdString();
+    const QString text = message(output, &type);
+    EXPECT_NE((int)eMessageTypeWarning, type) << text.toStdString();
+    EXPECT_NE((int)eMessageTypeError, type) << text.toStdString();
+    const QByteArray expected = readBytes(source);
+    ASSERT_FALSE(expected.isEmpty());
+    EXPECT_TRUE(expected == readBytes(thumbnailPath()));
+}
+
+TEST_F(USDComponentThumbnailTest, FileModeConvertsAnExrToAnEightBitPng)
+{
+    NodePtr output = chairOutput();
+    ASSERT_TRUE(bool(output));
+    const QString source = _dir.filePath(QString::fromUtf8("picture.exr"));
+    const float colour[4] = { 0.18f, 0.5f, 0.9f, 1.f };
+    ASSERT_TRUE(writeImage(source, OIIO::TypeDesc::HALF, colour));
+    setMode(output, USDComponentOutput::eThumbnailModeFile);
+    setThumbnailFile(output, source);
+
+    int type = 0;
+    ASSERT_EQ(eStatusOK, write(output)) << message(output, &type).toStdString();
+    const QString text = message(output, &type);
+    EXPECT_NE((int)eMessageTypeWarning, type) << text.toStdString();
+    ASSERT_TRUE(QFileInfo(thumbnailPath()).isFile());
+
+    std::unique_ptr<OIIO::ImageInput> in = OIIO::ImageInput::open(source.toStdString());
+    ASSERT_TRUE(in != nullptr);
+    const std::string inputSpace = IoColorSpace::defaultInputSpace(project(), source.toStdString(), in->spec());
+    in->close();
+    expectWithinOneLsb(expectedPixel(project(), inputSpace, thumbnailPath(), colour), centrePixel(thumbnailPath()));
+}
+
+TEST_F(USDComponentThumbnailTest, InputModeWritesTheConstantsColour)
+{
+    NodePtr output = chairOutput();
+    NodePtr constant = make(PLUGINID_NATRON_CONSTANT);
+    ASSERT_TRUE(output && constant);
+    KnobColor* color = getKnob<KnobColor>(constant, kConstantParamColor);
+    ASSERT_TRUE(color != NULL);
+    const float colour[4] = { 0.2f, 0.4f, 0.6f, 1.f };
+    for (int i = 0; i < 4; ++i) {
+        color->setValue(colour[i], ViewSpec::all(), i);
+    }
+    ASSERT_TRUE(output->connectInput(constant, kUSDComponentOutputInputThumbnail));
+    setMode(output, USDComponentOutput::eThumbnailModeInput);
+
+    int type = 0;
+    ASSERT_EQ(eStatusOK, write(output)) << message(output, &type).toStdString();
+    const QString text = message(output, &type);
+    EXPECT_NE((int)eMessageTypeWarning, type) << text.toStdString();
+    ASSERT_TRUE(QFileInfo(thumbnailPath()).isFile());
+    expectWithinOneLsb(expectedPixel(project(), project().getWorkingColorSpace(), thumbnailPath(), colour), centrePixel(thumbnailPath()));
+}
+
+TEST_F(USDComponentThumbnailTest, InputModeWithNothingConnectedWarns)
+{
+    NodePtr output = chairOutput();
+    ASSERT_TRUE(bool(output));
+    setMode(output, USDComponentOutput::eThumbnailModeInput);
+
+    ASSERT_EQ(eStatusOK, write(output));
+    int type = 0;
+    const QString text = message(output, &type);
+    EXPECT_EQ((int)eMessageTypeWarning, type);
+    EXPECT_TRUE(text.contains(QString::fromUtf8("Thumbnail input"))) << text.toStdString();
+    EXPECT_FALSE(QFileInfo::exists(thumbnailPath()));
+    expectLayerFilesWritten();
+}
+
+TEST_F(USDComponentThumbnailTest, NoneRemovesTheStaleThumbnail)
+{
+    NodePtr output = chairOutput();
+    ASSERT_TRUE(bool(output));
+    const QString source = _dir.filePath(QString::fromUtf8("picture.png"));
+    const float colour[4] = { 1.f, 0.f, 0.f, 1.f };
+    ASSERT_TRUE(writeImage(source, OIIO::TypeDesc::UINT8, colour));
+    setMode(output, USDComponentOutput::eThumbnailModeFile);
+    setThumbnailFile(output, source);
+    ASSERT_EQ(eStatusOK, write(output));
+    ASSERT_TRUE(QFileInfo(thumbnailPath()).isFile());
+    const QString notes = folder().filePath(QString::fromUtf8("notes.png"));
+    ASSERT_TRUE(QFile::copy(source, notes));
+
+    setMode(output, USDComponentOutput::eThumbnailModeNone);
+    int type = 0;
+    ASSERT_EQ(eStatusOK, write(output)) << message(output, &type).toStdString();
+    EXPECT_FALSE(QFileInfo::exists(thumbnailPath()));
+    EXPECT_TRUE(QFileInfo(notes).isFile());
+    EXPECT_TRUE(QFileInfo(source).isFile());
+    expectLayerFilesWritten();
+}
+
+TEST_F(USDComponentThumbnailTest, ABadThumbnailFileWarnsAndWritesEveryLayer)
+{
+    NodePtr output = chairOutput();
+    ASSERT_TRUE(bool(output));
+    setMode(output, USDComponentOutput::eThumbnailModeFile);
+    setThumbnailFile(output, _dir.filePath(QString::fromUtf8("missing/picture.exr")));
+
+    ASSERT_EQ(eStatusOK, write(output));
+    int type = 0;
+    const QString text = message(output, &type);
+    EXPECT_EQ((int)eMessageTypeWarning, type);
+    EXPECT_TRUE(text.contains(QString::fromUtf8("missing/picture.exr"))) << text.toStdString();
+    EXPECT_FALSE(QFileInfo::exists(thumbnailPath()));
+    expectLayerFilesWritten();
+}
+
+TEST_F(USDComponentThumbnailTest, AutomaticIsNotAvailableYet)
+{
+    NodePtr output = chairOutput();
+    ASSERT_TRUE(bool(output));
+    setMode(output, USDComponentOutput::eThumbnailModeAutomatic);
+
+    ASSERT_EQ(eStatusOK, write(output));
+    int type = 0;
+    const QString text = message(output, &type);
+    EXPECT_EQ((int)eMessageTypeWarning, type);
+    EXPECT_TRUE(text.contains(QString::fromUtf8("not available yet"))) << text.toStdString();
+    expectLayerFilesWritten();
+}

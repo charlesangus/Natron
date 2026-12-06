@@ -33,6 +33,9 @@
 #include <string>
 #include <vector>
 
+#include <QString>
+#include <QStringList>
+
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
@@ -64,8 +67,12 @@
 #define kUSDComponentOutputParamVariantLayersSet "variantLayersSet"
 #define kUSDComponentOutputParamVariantLayersDirectory "variantLayersDirectory"
 #define kUSDComponentOutputParamRecordDependencies "recordDependencies"
+#define kUSDComponentOutputParamThumbnailMode "thumbnailMode"
+#define kUSDComponentOutputParamThumbnailFile "thumbnailFile"
+#define kUSDComponentOutputParamThumbnailFrame "thumbnailFrame"
 
 #define kUSDComponentOutputInputScene 0
+#define kUSDComponentOutputInputThumbnail 1
 
 NATRON_NAMESPACE_ENTER
 
@@ -89,6 +96,8 @@ NATRON_NAMESPACE_ENTER
  * Directory, each sublayering the top file with that variant selected. Everything is checked and
  * built before a file is written; afterwards the node removes the files of its own an earlier
  * write left that this one did not produce, and reloads the written files open in the session.
+ * Once the layer files are written, the thumbnail is written as Thumbnail Mode says
+ * (ComponentThumbnail): a thumbnail that cannot be written is a warning, and the write succeeds.
  *
  * Default Geometry Variant and Default Material Variant list the variants of the geometry's and
  * the materials' variant sets, filled on a worker from the input scene. Every other variant set
@@ -99,6 +108,7 @@ class USDComponentOutput
 public:
     static constexpr InputSpec kInputs[] = {
         InputSpec { .label = "Scene", .kind = eDataKindScene },
+        InputSpec { .label = "Thumbnail", .kind = eDataKindImage, .role = InputRole::Aux, .optional = true, .time = InputTime::Any },
     };
 
     static constexpr NodeSpec kNodeSpec = {
@@ -114,6 +124,13 @@ public:
         .isWriter = true,
         .outputKind = eDataKindScene,
         .inputs = kInputs,
+    };
+
+    enum ThumbnailModeEnum {
+        eThumbnailModeNone = 0,
+        eThumbnailModeFile,
+        eThumbnailModeInput,
+        eThumbnailModeAutomatic,
     };
 
     static EffectInstance* BuildEffect(NodePtr node)
@@ -160,6 +177,9 @@ private:
                              double time,
                              bool originatedFromMainThread) OVERRIDE FINAL;
     virtual void onKnobsLoaded() OVERRIDE FINAL;
+    // Starts Thumbnail Frame at the project's first frame.
+    virtual void onEffectCreated(bool mayCreateFileDialog,
+                                 const CreateNodeArgs& args) OVERRIDE FINAL;
     virtual void onInputChanged(int inputNo) OVERRIDE FINAL;
     virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
     virtual void getFrameRange(double* first,
@@ -186,6 +206,12 @@ private:
     void followRootPrim();
     void refreshKnobsEnabled();
     void scheduleMenuRefresh();
+    /**
+     * @brief Writes the thumbnail at path as Thumbnail Mode says, adding to warnings why it could
+     * not. Returns false only when the write was aborted.
+     **/
+    bool writeThumbnail(const QString& path,
+                        QStringList* warnings);
 
     KnobStringWPtr _rootPrim;
     KnobBoolWPtr _classInherits;
@@ -209,6 +235,9 @@ private:
     KnobStringWPtr _variantLayersSet;
     KnobStringWPtr _variantLayersDirectory;
     KnobBoolWPtr _recordDependencies;
+    KnobChoiceWPtr _thumbnailMode;
+    KnobFileWPtr _thumbnailFile;
+    KnobIntWPtr _thumbnailFrame;
     std::atomic<bool> _menuRefreshPending;
     SceneMenuRefresh _menuRefresh;
 

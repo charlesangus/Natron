@@ -101,7 +101,7 @@ the 2D counterpart of M254 - Progressive Viewer Render, which covers the 3D view
 
 ## Phase 748.3: GUI check
 
-- [ ] M748.P3.T1 — GUI script for progressive USDRender in the 2D viewer
+- [x] M748.P3.T1 — GUI script for progressive USDRender in the 2D viewer
   - files: `Tests/gui/m748_usdrender_progressive.py`, fixtures under `Tests/fixtures/` (a tiny USD scene; reuse an existing one where possible)
   - approach: under the Xvfb harness (`Tests/gui/guitest.py`, `run-gui-test.sh`), with Cycles at low resolution and a sample count of about 64: the viewer on USDRender shows the overlay counter rising and the image changing between passes; it stops at the target and the overlay disappears; Pause Refinement holds the count and unpausing continues; a knob edit restarts; Viewer←Merge←USDRender shows no partial; First Pass playback over 3 frames then refines the stopped frame; Storm greys the knobs. Save screenshots of an early pass, the converged frame, the paused overlay and the knob panel, one file each.
   - verify: the script passes in the remote gate's `--gui` run, and the screenshots are saved.

@@ -64,7 +64,7 @@ fail(std::string* errorMessage,
 }
 
 QString
-quoted(const std::string& s)
+fromStd(const std::string& s)
 {
     return QString::fromStdString(s);
 }
@@ -247,11 +247,11 @@ checkVariantNames(const std::vector<SceneLayerEntry>& entries,
         }
         std::string whyNot;
         if (!PXR_NS::SdfSchema::IsValidVariantIdentifier(part.variantSet).IsAllowed(&whyNot)) {
-            findings->push_back(ComponentFinding { true, EffectInstance::tr("%1 authors the variant set \"%2\", which is not a valid variant set name: %3").arg(quoted(entry.authorName)).arg(quoted(part.variantSet)).arg(quoted(whyNot)) });
+            findings->push_back(ComponentFinding { true, EffectInstance::tr("%1 authors the variant set \"%2\", which is not a valid variant set name: %3").arg(fromStd(entry.authorName)).arg(fromStd(part.variantSet)).arg(fromStd(whyNot)) });
             continue;
         }
         if (!PXR_NS::SdfSchema::IsValidVariantIdentifier(part.variantName).IsAllowed(&whyNot)) {
-            findings->push_back(ComponentFinding { true, EffectInstance::tr("%1 authors the variant \"%2\", which is not a valid variant name: %3").arg(quoted(entry.authorName)).arg(quoted(part.variantName)).arg(quoted(whyNot)) });
+            findings->push_back(ComponentFinding { true, EffectInstance::tr("%1 authors the variant \"%2\", which is not a valid variant name: %3").arg(fromStd(entry.authorName)).arg(fromStd(part.variantName)).arg(fromStd(whyNot)) });
             continue;
         }
         const std::pair<std::string, std::string> key(part.variantSet, part.variantName);
@@ -260,7 +260,7 @@ checkVariantNames(const std::vector<SceneLayerEntry>& entries,
             seen[key] = &entry;
             continue;
         }
-        findings->push_back(ComponentFinding { true, EffectInstance::tr("%1 and %2 both author the %3 variant \"%4\" of the variant set \"%5\".").arg(quoted(first->second->authorName)).arg(quoted(entry.authorName)).arg(partLabel(part.part)).arg(quoted(part.variantName)).arg(quoted(part.variantSet)) });
+        findings->push_back(ComponentFinding { true, EffectInstance::tr("%1 and %2 both author the %3 variant \"%4\" of the variant set \"%5\".").arg(fromStd(first->second->authorName)).arg(fromStd(entry.authorName)).arg(partLabel(part.part)).arg(fromStd(part.variantName)).arg(fromStd(part.variantSet)) });
     }
 } // checkVariantNames
 } // anonymous namespace
@@ -283,7 +283,7 @@ copyComposedRoots(const PXR_NS::UsdStageRefPtr& stage,
         return fail(errorMessage, EffectInstance::tr("USD could not copy the scene: there is no stage to read or layer to write."));
     }
     if (!scope.IsAbsolutePath() || !scope.IsPrimPath() || scope.ContainsPrimVariantSelection()) {
-        return fail(errorMessage, EffectInstance::tr("\"%1\" is not an absolute prim path.").arg(quoted(scope.GetString())));
+        return fail(errorMessage, EffectInstance::tr("\"%1\" is not an absolute prim path.").arg(fromStd(scope.GetString())));
     }
     const PXR_NS::Usd_PrimFlagsConjunction predicate = PXR_NS::UsdPrimIsActive && PXR_NS::UsdPrimIsDefined && !PXR_NS::UsdPrimIsAbstract;
     std::vector<PXR_NS::UsdPrim> roots;
@@ -312,7 +312,7 @@ copyComposedRoots(const PXR_NS::UsdStageRefPtr& stage,
             spec = PXR_NS::SdfCreatePrimInLayer(layer, ancestor);
         }
         if (!spec) {
-            return fail(errorMessage, EffectInstance::tr("USD could not author %1.").arg(quoted(ancestor.GetString())));
+            return fail(errorMessage, EffectInstance::tr("USD could not author %1.").arg(fromStd(ancestor.GetString())));
         }
         if (spec->GetSpecifier() == PXR_NS::SdfSpecifierOver) {
             spec->SetSpecifier(PXR_NS::SdfSpecifierDef);
@@ -329,7 +329,7 @@ copyComposedRoots(const PXR_NS::UsdStageRefPtr& stage,
             }
             const PXR_NS::SdfPath path = copier.remap(prim.GetPath());
             if (!copier.copyPrim(prim, path)) {
-                return fail(errorMessage, EffectInstance::tr("USD could not author %1.").arg(quoted(copier.failedPath().GetString())));
+                return fail(errorMessage, EffectInstance::tr("USD could not author %1.").arg(fromStd(copier.failedPath().GetString())));
             }
             if (prim.IsInstance()) {
                 report->instances.push_back(prim.GetPath());
@@ -362,27 +362,27 @@ authorVariant(const PXR_NS::SdfLayerHandle& layer,
     std::string whyNot;
 
     if (!PXR_NS::SdfSchema::IsValidVariantIdentifier(set).IsAllowed(&whyNot)) {
-        return fail(errorMessage, EffectInstance::tr("\"%1\" is not a valid variant set name: %2").arg(quoted(set)).arg(quoted(whyNot)));
+        return fail(errorMessage, EffectInstance::tr("\"%1\" is not a valid variant set name: %2").arg(fromStd(set)).arg(fromStd(whyNot)));
     }
     if (!PXR_NS::SdfSchema::IsValidVariantIdentifier(name).IsAllowed(&whyNot)) {
-        return fail(errorMessage, EffectInstance::tr("\"%1\" is not a valid variant name: %2").arg(quoted(name)).arg(quoted(whyNot)));
+        return fail(errorMessage, EffectInstance::tr("\"%1\" is not a valid variant name: %2").arg(fromStd(name)).arg(fromStd(whyNot)));
     }
     if (!layer || !src) {
         return fail(errorMessage, EffectInstance::tr("USD could not author the variant: there is no layer to read or write."));
     }
     if (!prim.IsAbsolutePath() || !prim.IsPrimOrPrimVariantSelectionPath()) {
-        return fail(errorMessage, EffectInstance::tr("\"%1\" is not an absolute prim path.").arg(quoted(prim.GetString())));
+        return fail(errorMessage, EffectInstance::tr("\"%1\" is not an absolute prim path.").arg(fromStd(prim.GetString())));
     }
     const PXR_NS::SdfPrimSpecHandle source = src->GetPrimAtPath(srcPath);
     if (!source) {
-        return fail(errorMessage, EffectInstance::tr("The layer holds no prim at %1.").arg(quoted(srcPath.GetString())));
+        return fail(errorMessage, EffectInstance::tr("The layer holds no prim at %1.").arg(fromStd(srcPath.GetString())));
     }
 
     PXR_NS::SdfChangeBlock changes;
     if (!layer->GetPrimAtPath(prim)) {
         const PXR_NS::SdfPrimSpecHandle spec = PXR_NS::SdfCreatePrimInLayer(layer, prim);
         if (!spec) {
-            return fail(errorMessage, EffectInstance::tr("USD could not author %1.").arg(quoted(prim.GetString())));
+            return fail(errorMessage, EffectInstance::tr("USD could not author %1.").arg(fromStd(prim.GetString())));
         }
         // A variant spec carries no specifier or type; its owning prim does.
         const PXR_NS::SdfPrimSpecHandle owner = srcPath.IsPrimVariantSelectionPath() ? src->GetPrimAtPath(srcPath.GetPrimPath()) : source;
@@ -396,11 +396,11 @@ authorVariant(const PXR_NS::SdfLayerHandle& layer,
         }
     }
     if (!PXR_NS::SdfCreateVariantInLayer(layer, prim, set, name)) {
-        return fail(errorMessage, EffectInstance::tr("USD could not author the variant \"%1\" of the variant set \"%2\" on %3.").arg(quoted(name)).arg(quoted(set)).arg(quoted(prim.GetString())));
+        return fail(errorMessage, EffectInstance::tr("USD could not author the variant \"%1\" of the variant set \"%2\" on %3.").arg(fromStd(name)).arg(fromStd(set)).arg(fromStd(prim.GetString())));
     }
     const PXR_NS::SdfPath variantPath = prim.AppendVariantSelection(set, name);
     if (!PXR_NS::SdfCopySpec(src, srcPath, layer, variantPath)) {
-        return fail(errorMessage, EffectInstance::tr("USD could not copy %1 into the variant \"%2\" of the variant set \"%3\".").arg(quoted(srcPath.GetString())).arg(quoted(name)).arg(quoted(set)));
+        return fail(errorMessage, EffectInstance::tr("USD could not copy %1 into the variant \"%2\" of the variant set \"%3\".").arg(fromStd(srcPath.GetString())).arg(fromStd(name)).arg(fromStd(set)));
     }
     stripVariantSelections(layer, variantPath);
 
@@ -495,7 +495,7 @@ assembleComponent(const ComponentParts& parts,
     const std::string& name = options.name;
 
     if (!PXR_NS::SdfPath::IsValidIdentifier(name) || (name == kComponentClassScope)) {
-        fail(errorMessage, EffectInstance::tr("\"%1\" is not a valid root prim name.").arg(quoted(name)));
+        fail(errorMessage, EffectInstance::tr("\"%1\" is not a valid root prim name.").arg(fromStd(name)));
 
         return ComponentLayers();
     }
@@ -544,7 +544,7 @@ assembleComponent(const ComponentParts& parts,
     const PXR_NS::SdfPath rootPath = PXR_NS::SdfPath::AbsoluteRootPath().AppendChild(PXR_NS::TfToken(name));
     const PXR_NS::SdfPrimSpecHandle root = PXR_NS::SdfCreatePrimInLayer(layers.top, rootPath);
     if (!root) {
-        fail(errorMessage, EffectInstance::tr("USD could not author %1.").arg(quoted(rootPath.GetString())));
+        fail(errorMessage, EffectInstance::tr("USD could not author %1.").arg(fromStd(rootPath.GetString())));
 
         return ComponentLayers();
     }
@@ -555,7 +555,7 @@ assembleComponent(const ComponentParts& parts,
         const PXR_NS::SdfPath classPath = PXR_NS::SdfPath::AbsoluteRootPath().AppendChild(PXR_NS::TfToken(kComponentClassScope)).AppendChild(PXR_NS::TfToken(name));
         const PXR_NS::SdfPrimSpecHandle classPrim = PXR_NS::SdfCreatePrimInLayer(layers.top, classPath);
         if (!classPrim) {
-            fail(errorMessage, EffectInstance::tr("USD could not author %1.").arg(quoted(classPath.GetString())));
+            fail(errorMessage, EffectInstance::tr("USD could not author %1.").arg(fromStd(classPath.GetString())));
 
             return ComponentLayers();
         }
@@ -633,12 +633,12 @@ validateComponent(const ComponentPartEntries& entries,
     for (const std::pair<std::string, std::string>& selection : options.defaultVariants) {
         std::string whyNot;
         if (!PXR_NS::SdfSchema::IsValidVariantIdentifier(selection.first).IsAllowed(&whyNot) || !PXR_NS::SdfSchema::IsValidVariantIdentifier(selection.second).IsAllowed(&whyNot)) {
-            errors.push_back(ComponentFinding { true, EffectInstance::tr("The default selection \"%1\" { %2 } is not a valid variant selection: %3").arg(quoted(selection.first)).arg(quoted(selection.second)).arg(quoted(whyNot)) });
+            errors.push_back(ComponentFinding { true, EffectInstance::tr("The default selection \"%1\" { %2 } is not a valid variant selection: %3").arg(fromStd(selection.first)).arg(fromStd(selection.second)).arg(fromStd(whyNot)) });
             continue;
         }
         const VariantMap::const_iterator set = variants.find(selection.first);
         if ((set == variants.end()) || (set->second.count(selection.second) == 0)) {
-            errors.push_back(ComponentFinding { true, EffectInstance::tr("The default variant \"%1\" of the variant set \"%2\" does not exist.").arg(quoted(selection.second)).arg(quoted(selection.first)) });
+            errors.push_back(ComponentFinding { true, EffectInstance::tr("The default variant \"%1\" of the variant set \"%2\" does not exist.").arg(fromStd(selection.second)).arg(fromStd(selection.first)) });
         }
     }
 

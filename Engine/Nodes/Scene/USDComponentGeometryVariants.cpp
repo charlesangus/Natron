@@ -100,7 +100,7 @@ makeOptions(const std::vector<std::string>& names)
 }
 
 QString
-quoted(const std::string& text)
+fromStd(const std::string& text)
 {
     return QString::fromStdString(text);
 }
@@ -306,17 +306,17 @@ USDComponentGeometryVariants::renderScene(const SceneRenderActionArgs& args,
         variant.entries = withoutContext(input);
         std::string geometryName;
         if (!strongestGeometryName(variant.entries, &geometryName)) {
-            problem = tr("%1 has no geometry part: connect the output of a USDComponentGeometry node.").arg(quoted(variant.inputName)).toStdString();
+            problem = tr("%1 has no geometry part: connect the output of a USDComponentGeometry node.").arg(fromStd(variant.inputName)).toStdString();
             break;
         }
         variant.name = prefix + geometryName;
         if (!PXR_NS::SdfSchema::IsValidVariantIdentifier(variant.name).IsAllowed(&whyNot)) {
-            problem = tr("%1 has the variant name \"%2\", which is not a valid variant name: %3").arg(quoted(variant.inputName)).arg(quoted(variant.name)).arg(quoted(whyNot)).toStdString();
+            problem = tr("%1 has the variant name \"%2\", which is not a valid variant name: %3").arg(fromStd(variant.inputName)).arg(fromStd(variant.name)).arg(fromStd(whyNot)).toStdString();
             break;
         }
         for (const InputVariant& other : variants) {
             if (other.name == variant.name) {
-                problem = tr("%1 and %2 both give the variant \"%3\".").arg(quoted(other.inputName)).arg(quoted(variant.inputName)).arg(quoted(variant.name)).toStdString();
+                problem = tr("%1 and %2 both give the variant \"%3\".").arg(fromStd(other.inputName)).arg(fromStd(variant.inputName)).arg(fromStd(variant.name)).toStdString();
                 break;
             }
         }
@@ -330,7 +330,7 @@ USDComponentGeometryVariants::renderScene(const SceneRenderActionArgs& args,
         problem = tr("Connect the USDComponentGeometry nodes whose geometry makes the variants.").toStdString();
     }
     if (problem.empty() && !PXR_NS::SdfSchema::IsValidVariantIdentifier(variantSet).IsAllowed(&whyNot)) {
-        problem = tr("\"%1\" is not a valid variant set name: %2").arg(quoted(variantSet)).arg(quoted(whyNot)).toStdString();
+        problem = tr("\"%1\" is not a valid variant set name: %2").arg(fromStd(variantSet)).arg(fromStd(whyNot)).toStdString();
     }
     if (!problem.empty()) {
         *errorMessage = problem;
@@ -371,7 +371,7 @@ USDComponentGeometryVariants::renderScene(const SceneRenderActionArgs& args,
         for (const InputVariant& variant : variants) {
             const PXR_NS::SdfLayerRefPtr flat = SceneComponent::flattenEntries(variant.entries);
             if (!flat || !flat->GetPrimAtPath(assetPath)) {
-                *error = tr("%1 has no /%2 prim to make a variant of.").arg(quoted(variant.inputName)).arg(QString::fromUtf8(kComponentWorkingRoot)).toStdString();
+                *error = tr("%1 has no /%2 prim to make a variant of.").arg(fromStd(variant.inputName)).arg(QString::fromUtf8(kComponentWorkingRoot)).toStdString();
 
                 return false;
             }

@@ -28,6 +28,8 @@
  * "#LENSID <vendor>/<file stem>" line, a "#SOURCE <path in OpticsDatabase>" line and the lens's
  * .zmx lines up to the next #LENSID. Patent lenses (tools/optics/patent-lenses) follow the
  * OpticsDatabase ones with no #SOURCE line and "#META <key>: <value>" lines after the #LENSID line.
+ * The overlay in that directory adds #META lines after the #SOURCE line of an OpticsDatabase lens
+ * and aliases: a second entry with the same #SOURCE and lines under its own #LENSID.
  */
 
 #include <map>
@@ -66,14 +68,19 @@ namespace Optics {
         // Any cylindrical surface.
         bool anamorphic = false;
 
-        // A transcribed patent example; the fields below come from its #META lines.
+        // A transcribed patent example, a reconstruction or an OpticsDatabase lens given a product name;
+        // the fields below come from its #META lines.
         bool patent = false;
         // The product the patent design stands for.
         std::string product;
         std::string patentNumber;
         std::string patentExample;
-        // "confirmed" or "likely".
+        // "confirmed", "likely" or "reconstructed".
         std::string confidence;
+        // A reconstruction's seed designs, and how they became the prescription: "composed" or
+        // "optimised".
+        std::string basis;
+        std::string method;
         std::string sourceUrl;
         // One-line note on the lens's rendering character.
         std::string character;
@@ -89,7 +96,11 @@ namespace Optics {
         std::string notes;
     };
 
-    // The name the browser lists: the product with a "(patent)" tag for a patent lens, otherwise name.
+    // True for a lens whose confidence is "reconstructed".
+    bool isReconstruction(const LensInfo& lens);
+
+    // The name the browser lists: the product with a "(reconstruction)" tag for a reconstruction or a
+    // "(patent)" tag for a lens with a patent number, otherwise name.
     std::string lensDisplayName(const LensInfo& lens);
 
     class LensDatabase {

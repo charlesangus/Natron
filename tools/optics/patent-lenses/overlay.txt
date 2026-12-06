@@ -1,0 +1,14 @@
+# Metadata for OpticsDatabase lenses; the format is in README.md.
+
+lens Meyer/Meyer Optik Gorlitz 135mm F2.8 Orestor
+blades: 15
+
+alias Canon/Canon K35 24mm T1.5
+from: Canon/Canon FD24mm f1.4 SSC Aspherical
+product: Canon K35 24mm T1.5
+notes: The K35 24mm is based on this design, the FD 24mm f/1.4 S.S.C. Aspherical; this is that prescription under the cine lens's name.
+
+alias Canon/Canon K35 50mm T1.3
+from: Canon/Canon FD50mm f1.2L
+product: Canon K35 50mm T1.3
+notes: The K35 50mm is based on this design, JP 1981-075613 Example 1 (the FD 50mm f/1.2L); this is that prescription under the cine lens's name.

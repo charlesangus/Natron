@@ -620,7 +620,7 @@ LensBrowser::LensBrowser(const KnobStringPtr& lens,
     filterLayout->addRow(tr("Aspheric"), _imp->aspheric);
     _imp->patent = flag("patentFilter");
     filterLayout->addRow(tr("Anamorphic"), _imp->anamorphic);
-    filterLayout->addRow(tr("Patent"), _imp->patent);
+    filterLayout->addRow(tr("Patents and Reconstructions"), _imp->patent);
     centreLayout->addWidget(filters);
 
     _imp->model = new QStandardItemModel(0, eColumnCount, this);
@@ -894,6 +894,12 @@ LensBrowser::onSelectionChanged()
         if (!info->patentNumber.empty()) {
             row(tr("Patent"), QString::fromStdString(info->patentNumber));
         }
+        if (!info->basis.empty()) {
+            row(tr("Basis"), QString::fromStdString(info->basis));
+        }
+        if (!info->method.empty()) {
+            row(tr("Method"), QString::fromStdString(info->method));
+        }
         if (!info->patentExample.empty()) {
             row(tr("Patent Example"), QString::fromStdString(info->patentExample));
         }
@@ -908,6 +914,9 @@ LensBrowser::onSelectionChanged()
         }
         if (!info->sourceUrl.empty()) {
             row(tr("Patent Source"), QString::fromStdString(info->sourceUrl));
+        }
+        if (!info->notes.empty()) {
+            row(tr("Notes"), QString::fromStdString(info->notes));
         }
     }
     if (!info->source.empty()) {

@@ -22,6 +22,9 @@ OpticsDatabase lenses, sorted by id, as "#LENSID <vendor>/<file stem>" with thei
 header lines in a fixed key order and no #SOURCE line. An id already taken by an OpticsDatabase lens is
 an error.
 
+tools/optics/patent-lenses/overlay.txt (see the README there) adds "#META" lines to OpticsDatabase lenses
+and adds renamed alias entries that copy an OpticsDatabase lens's prescription under a new id.
+
 The checkout is only read as data: nothing in it is executed or imported.
 """
 import argparse
@@ -37,8 +40,11 @@ SOURCE_URL = "https://github.com/amegahed/OpticsDatabase"
 PINNED_COMMIT = "1b007269eda014b9e4d23670d5d5d7dd2dfe6de5"
 PHOTOGRAPHY = os.path.join("Optics", "Photography")
 PATENT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "patent-lenses")
-META_KEYS = ("product", "patent", "example", "confidence", "source", "blades", "character", "efl", "fnum", "squeeze", "notes")
+META_KEYS = ("product", "patent", "example", "confidence", "basis", "method", "source", "blades", "character", "efl", "fnum", "squeeze", "notes")
 META_REQUIRED = ("product", "patent", "example", "confidence", "source")
+RECONSTRUCTED_REQUIRED = ("product", "confidence", "basis", "method", "source")
+METHODS = (b"composed", b"optimised")
+OVERLAY_NAME = "overlay.txt"
 META_PREFIX = b"#META "
 
 # The keys ZemaxParser.cpp reads before the first surface, and inside one.
@@ -139,6 +145,98 @@ def positive_number(value):
     return math.isfinite(number) and number > 0
 
 
+def validate_meta(where, meta, complete):
+    """Exits naming where when meta breaks the key rules; complete asks for the keys a patent lens needs."""
+    reconstructed = meta.get("confidence") == b"reconstructed"
+    if complete:
+        for key in RECONSTRUCTED_REQUIRED if reconstructed else META_REQUIRED:
+            if not meta.get(key):
+                raise SystemExit("convert_lenses.py: %s: missing #META %s" % (where, key))
+    if "confidence" in meta and meta["confidence"] not in (b"confirmed", b"likely", b"reconstructed"):
+        raise SystemExit("convert_lenses.py: %s: #META confidence is confirmed, likely or reconstructed" % where)
+    if reconstructed:
+        for key in ("basis", "method"):
+            if not meta.get(key):
+                raise SystemExit("convert_lenses.py: %s: a reconstructed lens needs #META %s" % (where, key))
+    if "method" in meta and meta["method"] not in METHODS:
+        raise SystemExit("convert_lenses.py: %s: #META method is composed or optimised" % where)
+    if "blades" in meta and not (meta["blades"].isdigit() and int(meta["blades"]) > 0):
+        raise SystemExit("convert_lenses.py: %s: #META blades is a positive integer" % where)
+    for key in ("efl", "fnum", "squeeze"):
+        if key in meta and not positive_number(meta[key]):
+            raise SystemExit("convert_lenses.py: %s: #META %s is a positive number" % (where, key))
+
+
+def meta_lines(meta):
+    return [META_PREFIX + key.encode("utf-8") + b": " + meta[key] for key in META_KEYS if key in meta]
+
+
+def parse_overlay(path):
+    """Overlay entries as [(kind, id, source id or None, meta)] from a "lens <id>" or "alias <id>" block.
+
+    Blocks are separated by blank lines; the lines after the header are "key: value", and an alias
+    also has "from: <OpticsDatabase lens id>". Lines starting with "#" are comments.
+    """
+    entries = []
+    current = None
+    with open(path, "rb") as f:
+        text = f.read().decode("utf-8")
+    for number, raw in enumerate(text.split("\n"), 1):
+        line = raw.strip()
+        where = "%s:%d" % (path, number)
+        if line.startswith("#"):
+            continue
+        if not line:
+            current = None
+            continue
+        kind, space, rest = line.partition(" ")
+        if kind in ("lens", "alias") and space and current is None:
+            current = [kind, rest.strip(), None, {}]
+            entries.append(current)
+            continue
+        if current is None:
+            raise SystemExit("convert_lenses.py: %s: expected \"lens <id>\" or \"alias <id>\"" % where)
+        key, colon, value = line.partition(":")
+        key = key.strip()
+        value = value.strip()
+        if not colon or not value:
+            raise SystemExit("convert_lenses.py: %s: bad line %r" % (where, line))
+        if key == "from" and current[0] == "alias":
+            current[2] = value
+        elif key in META_KEYS and key not in current[3]:
+            current[3][key] = value.encode("utf-8")
+        else:
+            raise SystemExit("convert_lenses.py: %s: unknown or repeated key %r" % (where, key))
+    for kind, lens_id, source, meta in entries:
+        where = "%s: %s %s" % (path, kind, lens_id)
+        if kind == "alias" and (not source or "product" not in meta):
+            raise SystemExit("convert_lenses.py: %s: an alias needs from and product" % where)
+        validate_meta(where, meta, False)
+    return [tuple(entry) for entry in entries]
+
+
+def apply_overlay(entries, lenses):
+    """Adds each entry's #META lines to its OpticsDatabase lens, or the alias as a copy under its own id.
+
+    Returns {id: meta lines}. A copy keeps the original's #SOURCE path.
+    """
+    overlay = {}
+    for kind, lens_id, source, meta in entries:
+        if kind == "lens":
+            if lens_id not in lenses or lens_id in overlay:
+                raise SystemExit("convert_lenses.py: overlay: lens %s is not an OpticsDatabase lens or is listed twice" % lens_id)
+            overlay[lens_id] = meta_lines(meta)
+    for kind, lens_id, source, meta in entries:
+        if kind == "alias":
+            if source not in lenses:
+                raise SystemExit("convert_lenses.py: overlay: alias %s: %s is not an OpticsDatabase lens" % (lens_id, source))
+            if lens_id in lenses:
+                raise SystemExit("convert_lenses.py: overlay: alias %s: the id is already taken" % lens_id)
+            lenses[lens_id] = lenses[source]
+            overlay[lens_id] = meta_lines(meta)
+    return overlay
+
+
 def parse_meta(path, text):
     """The "#META key: value" lines of a patent lens as canonical archive lines, and the file's other lines."""
     meta = {}
@@ -156,16 +254,7 @@ def parse_meta(path, text):
         if key in meta:
             raise SystemExit("convert_lenses.py: %s: #META %s given twice" % (path, key))
         meta[key] = value
-    for key in META_REQUIRED:
-        if not meta.get(key):
-            raise SystemExit("convert_lenses.py: %s: missing #META %s" % (path, key))
-    if meta["confidence"] not in (b"confirmed", b"likely"):
-        raise SystemExit("convert_lenses.py: %s: #META confidence is confirmed or likely" % path)
-    if "blades" in meta and not (meta["blades"].isdigit() and int(meta["blades"]) > 0):
-        raise SystemExit("convert_lenses.py: %s: #META blades is a positive integer" % path)
-    for key in ("efl", "fnum", "squeeze"):
-        if key in meta and not positive_number(meta[key]):
-            raise SystemExit("convert_lenses.py: %s: #META %s is a positive number" % (path, key))
+    validate_meta(path, meta, True)
     lines = [META_PREFIX + key.encode("utf-8") + b": " + meta[key] for key in META_KEYS if key in meta]
 
     return lines, rest
@@ -197,12 +286,13 @@ def collect_patents(directory, taken):
     return lenses
 
 
-def archive(lenses, commit, patents=None):
+def archive(lenses, commit, patents=None, overlay=None):
     out = [("#OPTICSDATABASE %s %s" % (commit, SOURCE_URL)).encode("utf-8")]
     for lens_id in sorted(lenses):
         source, lines = lenses[lens_id]
         out.append(("#LENSID %s" % lens_id).encode("utf-8"))
         out.append(("#SOURCE %s" % source.replace(os.sep, "/")).encode("utf-8"))
+        out.extend((overlay or {}).get(lens_id, []))
         out.extend(lines)
     for lens_id in sorted(patents or {}):
         meta, lines = patents[lens_id]
@@ -256,9 +346,11 @@ def main():
         sys.stderr.write("convert_lenses.py: warning: excluded %s: a second file with the same vendor and stem\n" % lens_id)
     found = len(lenses) + len(duplicates)
 
+    overlay_path = os.path.join(args.patent_lenses, OVERLAY_NAME)
+    overlay = apply_overlay(parse_overlay(overlay_path), lenses) if os.path.isfile(overlay_path) else {}
     patents = collect_patents(args.patent_lenses, lenses)
 
-    excluded = check(args.checker, archive(lenses, commit, patents), args.checkout)
+    excluded = check(args.checker, archive(lenses, commit, patents, overlay), args.checkout)
     failed = sorted(lens_id for lens_id in excluded if lens_id in patents)
     if failed:
         for lens_id in failed:
@@ -268,7 +360,7 @@ def main():
         sys.stderr.write("convert_lenses.py: warning: excluded %s: %s\n" % (lens_id, excluded[lens_id]))
         lenses.pop(lens_id, None)
         patents.pop(lens_id, None)
-    data = archive(lenses, commit, patents)
+    data = archive(lenses, commit, patents, overlay)
     again = check(args.checker, data, args.checkout)
     if again:
         for lens_id in sorted(again):

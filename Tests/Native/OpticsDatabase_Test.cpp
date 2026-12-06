@@ -204,7 +204,7 @@ TEST(OpticsDatabase, PatentLensesCarryTheirMetadata)
     std::string error;
     ASSERT_TRUE(db.load(&error)) << error;
     EXPECT_TRUE(db.loadFailures().empty()) << db.loadFailures().front();
-    ASSERT_EQ(size_t(11), db.lenses().size());
+    ASSERT_EQ(size_t(12), db.lenses().size());
 
     const LensInfo* alpha = db.find("Alpha/fixture-triplet-50mm");
     ASSERT_NE(nullptr, alpha);
@@ -251,7 +251,7 @@ TEST(OpticsDatabase, OtherLensesAreNotPatentLenses)
     EXPECT_EQ(nikon->name, lensDisplayName(*nikon));
     EXPECT_EQ(0, nikon->blades);
     for (const LensInfo& lens : database().lenses()) {
-        if (!lens.sourcePath.empty() || lens.vendor == kClassicDesignsVendor) {
+        if ((!lens.sourcePath.empty() || lens.vendor == kClassicDesignsVendor) && lens.product.empty()) {
             EXPECT_FALSE(lens.patent) << lens.id;
         }
     }
@@ -268,4 +268,72 @@ TEST(OpticsDatabase, LensesWithoutAnOpticsDatabaseSourceArePatentLenses)
         }
     }
     EXPECT_GT(patents, 0);
+}
+
+TEST(OpticsDatabase, AReconstructionCarriesItsBasisAndMethod)
+{
+    LensDatabase db(kPatentArchive);
+    std::string error;
+    ASSERT_TRUE(db.load(&error)) << error;
+    const LensInfo* lens = db.find("Gamma/fixture-reconstruction");
+    ASSERT_NE(nullptr, lens);
+    EXPECT_TRUE(lens->patent);
+    EXPECT_TRUE(isReconstruction(*lens));
+    EXPECT_EQ(std::string("reconstructed"), lens->confidence);
+    EXPECT_EQ(std::string("US 0000001 Example 1 + US 0000002 Example 2"), lens->basis);
+    EXPECT_EQ(std::string("composed"), lens->method);
+    EXPECT_TRUE(lens->patentNumber.empty());
+    EXPECT_EQ(std::string("Fixture-style Triplet 50mm T4 (reconstruction)"), lensDisplayName(*lens));
+
+    const LensInfo* alpha = db.find("Alpha/fixture-triplet-50mm");
+    ASSERT_NE(nullptr, alpha);
+    EXPECT_FALSE(isReconstruction(*alpha));
+    EXPECT_TRUE(alpha->basis.empty());
+    EXPECT_TRUE(alpha->method.empty());
+}
+
+TEST(OpticsDatabase, BladesOnlyMetadataDoesNotMakeAPatentLens)
+{
+    const LensInfo* orestor = database().find("Meyer/Meyer Optik Gorlitz 135mm F2.8 Orestor");
+    ASSERT_NE(nullptr, orestor);
+    EXPECT_EQ(15, orestor->blades);
+    EXPECT_FALSE(orestor->patent);
+    EXPECT_EQ(orestor->name, lensDisplayName(*orestor));
+}
+
+TEST(OpticsDatabase, CinemaAliasesShareTheirOpticsDatabaseLensPrescription)
+{
+    struct Alias {
+        const char* id;
+        const char* product;
+        const char* original;
+    };
+    const Alias aliases[] = {
+        { "Canon/Canon K35 24mm T1.5", "Canon K35 24mm T1.5", "Canon/Canon FD24mm f1.4 SSC Aspherical" },
+        { "Canon/Canon K35 50mm T1.3", "Canon K35 50mm T1.3", "Canon/Canon FD50mm f1.2L" },
+    };
+    for (const Alias& alias : aliases) {
+        const LensInfo* info = database().find(alias.id);
+        const LensInfo* original = database().find(alias.original);
+        ASSERT_NE(nullptr, info) << alias.id;
+        ASSERT_NE(nullptr, original) << alias.original;
+        EXPECT_TRUE(info->patent) << alias.id;
+        EXPECT_FALSE(original->patent) << alias.original;
+        EXPECT_EQ(std::string(alias.product), info->product);
+        EXPECT_EQ(std::string(alias.product), lensDisplayName(*info));
+        EXPECT_FALSE(info->notes.empty());
+        EXPECT_EQ(original->sourcePath, info->sourcePath);
+        EXPECT_EQ(original->focalLength, info->focalLength);
+        EXPECT_EQ(original->elementCount, info->elementCount);
+
+        Prescription a, b;
+        std::string error;
+        ASSERT_TRUE(database().prescription(alias.id, &a, &error)) << error;
+        ASSERT_TRUE(database().prescription(alias.original, &b, &error)) << error;
+        ASSERT_EQ(b.surfaces.size(), a.surfaces.size());
+        for (size_t i = 0; i < a.surfaces.size(); ++i) {
+            EXPECT_EQ(b.surfaces[i].curvature, a.surfaces[i].curvature) << alias.id << " surface " << i;
+            EXPECT_EQ(b.surfaces[i].spacing, a.surfaces[i].spacing) << alias.id << " surface " << i;
+        }
+    }
 }

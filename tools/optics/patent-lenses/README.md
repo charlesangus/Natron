@@ -8,10 +8,12 @@ Metadata goes in `#META <key>: <value>` lines at the top of the file, one key pe
 
 | Key | Required | Meaning |
 | --- | --- | --- |
-| `product` | yes | The product the design stands for, for example `Master Prime 50mm T1.3`. The browser lists it as `<product> (patent)`. |
-| `patent` | yes | The patent number, for example `US 2007/0236805`. |
-| `example` | yes | The example within the patent, for example `Example 4`. |
-| `confidence` | yes | `confirmed` or `likely`. `likely` needs a `source` that ties the patent to the product. |
+| `product` | yes | The product the design stands for, for example `Master Prime 50mm T1.3`. The browser lists it as `<product> (patent)`, or `<product> (reconstruction)` for a reconstruction, so a reconstruction's `product` carries the style marker, for example `Kowa-style Prominar 50mm T2.3`. |
+| `patent` | yes, not for `reconstructed` | The patent number, for example `US 2007/0236805`. |
+| `example` | yes, not for `reconstructed` | The example within the patent, for example `Example 4`. |
+| `confidence` | yes | `confirmed`, `likely` or `reconstructed`. `likely` needs a `source` that ties the patent to the product. `reconstructed` marks a design assembled from seed designs rather than transcribed from one patent example. |
+| `basis` | reconstructed only | The seed designs, for example `US 2,821,110 Ex. I + US 2,532,751 Ex. 1`. |
+| `method` | reconstructed only | How the seeds became the prescription: `composed` or `optimised`. |
 | `source` | yes | A URL for the patent and the product link. |
 | `blades` | no | The recommended aperture blade count, a positive integer. The browser shows it; the node's `blades` knob is not set from it. |
 | `character` | no | A one-line note on the lens's rendering character. |
@@ -20,7 +22,7 @@ Metadata goes in `#META <key>: <value>` lines at the top of the file, one key pe
 | `squeeze` | no | The anamorphic squeeze, focal length in Y over focal length in X. The tests expect the paraxial ratio within 2% of this. |
 | `notes` | no | Transcription notes: where the stop came from (`stop: from patent`, `stop: from F#` or `stop: from T-stop`), inferred signs or Abbe numbers, misprints and how they were resolved. |
 
-An unknown key, a repeated key, a missing required key, a `confidence` other than the two above, a `blades` that is not a positive integer, or an `efl`, `fnum` or `squeeze` that is not a positive number, stops the converter with a message naming the file.
+An unknown key, a repeated key, a missing required key, a `confidence` other than the three above, a reconstruction without `basis` or with a `method` other than the two above, a `blades` that is not a positive integer, or an `efl`, `fnum` or `squeeze` that is not a positive number, stops the converter with a message naming the file.
 
 ```
 #META product: Example Prime 50mm T2
@@ -36,3 +38,19 @@ NAME US 0000000 Example 1
 ```
 
 The `NAME` line should hold the patent and example. A glass given only by name takes its index and Abbe number from the glass catalogue; name the vendor in `source`.
+
+## Overlay
+
+`overlay.txt` adds metadata to OpticsDatabase lenses and lists renamed aliases of them. Blocks are separated by blank lines, `#` lines are comments, and the lines after a block's header are `key: value` with the keys above.
+
+```
+lens Meyer/Meyer Optik Gorlitz 135mm F2.8 Orestor
+blades: 15
+
+alias Canon/Canon K35 24mm T1.5
+from: Canon/Canon FD24mm f1.4 SSC Aspherical
+product: Canon K35 24mm T1.5
+notes: ...
+```
+
+A `lens <id>` block names an OpticsDatabase lens, which gets the keys as `#META` lines. An `alias <new id>` block needs `from:` (an OpticsDatabase lens id) and `product`; the archive gets a second entry under the new id with the same prescription and `#SOURCE` and the block's keys. A lens counts as a patent lens only when it has `product` or `patent`, so a `blades`-only block leaves the lens as it was. An alias with `product` but no `patent` is listed under its product name with no tag. An unknown id, a repeated key, an alias id that is already taken or a bad value stops the converter with a message naming the line.

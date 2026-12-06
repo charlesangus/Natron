@@ -20,8 +20,8 @@
  * Ported from realflare (https://github.com/beatreichenbach/realflare v1.0.3,
  * flare/adapters/database/parsers/zemax.py), GPL-3.0-or-later; this port is GPL-3.0-or-later.
  * Departures: unknown surface types and lens units, catalogue glass names, malformed or non-finite
- * numbers, surfaces without DISZ, a stop without DIAM and nonzero aspheric terms beyond the eighth
- * are errors instead of being skipped or truncated; the object surface is always dropped; PARM /
+ * numbers, surfaces without DISZ and a stop without DIAM are errors instead of being skipped or
+ * truncated; the object surface is always dropped; PARM /
  * XDAT are applied by the surface's final type; lengths are converted from the UNIT line to mm;
  * extended asphere coefficients start at XDAT 3, as OpticStudio writes them (realflare reads XDAT 3
  * as a term mode and starts at XDAT 4), stop at the XDAT 1 term count and are scaled by the XDAT 2

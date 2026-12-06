@@ -138,11 +138,14 @@ namespace Optics {
             }
             const std::string key = trimmed(line.substr(0, colon));
             const std::string value = trimmed(line.substr(colon + 1));
-            info->patent = true;
             if (key == "product") {
                 info->product = value;
             } else if (key == "patent") {
                 info->patentNumber = value;
+            } else if (key == "basis") {
+                info->basis = value;
+            } else if (key == "method") {
+                info->method = value;
             } else if (key == "example") {
                 info->patentExample = value;
             } else if (key == "confidence") {
@@ -162,6 +165,8 @@ namespace Optics {
             } else if (key == "notes") {
                 info->notes = value;
             }
+            // Metadata such as blades on an OpticsDatabase lens does not make it a patent lens.
+            info->patent = !info->product.empty() || !info->patentNumber.empty();
         }
 
         std::mutex&
@@ -439,6 +444,12 @@ namespace Optics {
         return true;
     }
 
+    bool
+    isReconstruction(const LensInfo& lens)
+    {
+        return lens.confidence == "reconstructed";
+    }
+
     std::string
     lensDisplayName(const LensInfo& lens)
     {
@@ -446,7 +457,12 @@ namespace Optics {
             return lens.name;
         }
 
-        return (lens.product.empty() ? lens.name : lens.product) + " (patent)";
+        const std::string& title = lens.product.empty() ? lens.name : lens.product;
+        if (isReconstruction(lens)) {
+            return title + " (reconstruction)";
+        }
+
+        return lens.patentNumber.empty() ? title : title + " (patent)";
     }
 
     bool

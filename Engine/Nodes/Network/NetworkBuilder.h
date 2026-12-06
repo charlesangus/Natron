@@ -1,0 +1,143 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+#ifndef Engine_Nodes_Network_NetworkBuilder_h
+#define Engine_Nodes_Network_NetworkBuilder_h
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <string>
+#include <vector>
+
+#include "Engine/NodeGroup.h"
+
+NATRON_NAMESPACE_ENTER
+
+/**
+ * @brief A group whose sub-graph is a network: the nodes inside are network nodes wired by their
+ * ports, and the builder turns them into one result for its targets. Users dive into it like any
+ * group. One a user creates starts with populateNewGraph(); one loaded from a project holds what was saved.
+ **/
+class NetworkBuilder
+    : public NodeGroup {
+public:
+    NetworkBuilder(const NodePtr& node,
+                   const std::vector<std::string>& targets);
+
+    virtual ~NetworkBuilder();
+
+    // The targets the network is built for, in the order their stripes are drawn.
+    const std::vector<std::string>& getTargets() const
+    {
+        return _targets;
+    }
+
+    bool supportsTarget(const std::string& target) const;
+
+    /**
+     * @brief Whether pluginId is a network node type (see NetworkNode::registerPlugin()) with one of
+     * this builder's targets: the types a user creates inside its graph, though they are for
+     * internal use only.
+     **/
+    bool hostsPlugin(const std::string& pluginId) const;
+
+    /**
+     * @brief Whether a node of pluginId may live in this builder's graph: any network node type
+     * (see NetworkNode::registerPlugin()), a builder (see registerBuilderPlugin()) sharing one of
+     * this builder's targets, plus Dots, Backdrops, the placeholder of a missing plug-in and
+     * Inputs, which bring images in for image file ports. Compositing nodes do not.
+     **/
+    bool acceptsPlugin(const std::string& pluginId) const;
+
+    /**
+     * @brief The active node of the graph the result is read from, one of a
+     * NetworkNodeLayout::builderResult type; null when there is none. Any thread.
+     **/
+    NodePtr getResultNode() const;
+
+    /**
+     * @brief The result node and every node of this builder's graph it reads from through its
+     * inputs, each once, the result first and every node ahead of the nodes it reads. Empty with
+     * no result node. Any thread.
+     **/
+    std::vector<NodePtr> getResultUpstreamNodes() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Whether a node of pluginId, which acceptsPlugin() accepts, is refused here now: a
+     * result node when the graph holds one already. *reason, if given, receives why.
+     **/
+    bool refusesNewNode(const std::string& pluginId,
+                        std::string* reason) const;
+
+    /**
+     * @brief The parameters of this builder a knob of a node inside may be connected to as their
+     * alias: user knobs of its type and dimension; for a choice, only those with the same entries,
+     * since connecting gives the parameter the knob's menu. Main thread.
+     **/
+    std::vector<KnobIPtr> getConnectableParameters(const KnobIPtr& knob) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Records pluginId as a NetworkBuilder subclass building for targets, so that it can
+     * be nested inside builders sharing one of them. Called once per builder type at startup.
+     **/
+    static void registerBuilderPlugin(const std::string& pluginId,
+                                      const std::vector<std::string>& targets);
+
+    /**
+     * @brief Creates the nodes a builder the user creates starts with; never called for one loaded
+     * from a project. Nothing by default.
+     **/
+    virtual void populateNewGraph() { }
+
+    virtual bool isSubGraphUserVisible() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return true;
+    }
+
+    virtual bool isPassThrough() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return false;
+    }
+
+    virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE;
+    virtual void appendExtraHashSources(std::vector<NodePtr>* sources) const OVERRIDE;
+    virtual void appendHashLeafDependents(std::vector<NodePtr>* leaves) const OVERRIDE;
+
+protected:
+    virtual bool isIdentity(double time,
+                            const RenderScale& scale,
+                            const RectI& roi,
+                            ViewIdx view,
+                            double* inputTime,
+                            ViewIdx* inputView,
+                            int* inputNb) OVERRIDE WARN_UNUSED_RETURN;
+
+private:
+    const std::vector<std::string> _targets;
+};
+
+NATRON_NAMESPACE_EXIT
+
+#endif // Engine_Nodes_Network_NetworkBuilder_h

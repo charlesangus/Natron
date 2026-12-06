@@ -11,7 +11,7 @@
 
 #define PNANOVDB_HLSL
 #define PNANOVDB_BUF_HLSL_RW
-#include "/home/bosley/git/Natron/.worktrees/m409/libs/nanovdb/nanovdb/PNanoVDB.h"
+#include "../../../libs/nanovdb/nanovdb/PNanoVDB.h"
 
 pnanovdb_grid_handle_t nanoVdbGrid(uint byteOffset)
 {

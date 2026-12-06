@@ -73,3 +73,12 @@ VDB fog volumes are drawn nowhere while the scene viewer serves geometry through
 ## Decisions
 
 - 2026-12-05 — Volumes are served natively by `GeoSceneIndex`, not staged (user): staging a `UsdVolVolume` layer again would undo the M624 - Native Geometry Viewer Cutover, which leaves no staged geometry.
+- 2026-12-05 (P1.T1, natron-executor-4, opus implementer; paths under `.local/tmp/openusd-v25.08/pxr/imaging`): the prim types are `volume` and `openvdbAsset` (hd `dataSourceLegacyPrim.cpp:93`, `hdSt/field.cpp:16-24, 95-109`; `HdPrimTypeTokens` has no `openvdbAsset`, so the code uses `TfToken("openvdbAsset")`).
+  - The volume prim carries primOrigin, xform, visibility, purpose, extent and `volumeFieldBinding`, a container that maps each field name to an `HdPathDataSource` (`sceneIndexAdapterSceneDelegate.cpp:975-1013`).
+  - The field prim carries `volumeField` (filePath, fieldName, fieldIndex, fieldDataType, vectorDataRoleHint; `hd/volumeFieldSchema.h:35-41`). Storm reads fieldIndex as an int (`hdSt/field.cpp:40-86`).
+  - Storm's volume box comes from the field textures, falling back to the authored extent (`hdSt/volume.cpp:432, 605-616`). No material is needed, since `StormVolumeDefaultMaterial` binds one.
+  - Dirty locators: `volumeFieldBinding` → DirtyVolumeField (`dirtyBitsTranslator.cpp:214, 786-789`) and `volumeField` → DirtyParams (`:455-457, 1184-1185`). Storm passes field changes on to the volume (`hdSt/dependencySceneIndexPlugin.cpp:124-175`).
+- 2026-12-05 (P2-P3): the fog-or-isosurface decision is one shared function, `geoVDBVolumeDisplaysAsSurface`, used by both the scene index and the mesher, so each volume is drawn once. Volumes inside packed prototypes and fields whose file doesn't resolve are not served.
+  - The guide overlay holds Hydra prims, not guide boxes, so served volume guides come from `SceneGuides::buildServedVolumeGuide`. It reads the field files through `VolumeFields::readGridsCached` and takes the prim's xform and primOrigin path. The guides are exposed by `SceneStageEditor::servedVolumeGuides()` and appended in `currentGuides()`, and `pickVolume` is unchanged.
+  - m417, m418 and m419 view volumes through GeoToUSD and a stage, so they don't use the served path.
+  - Code da4e277ae5, gate m802-g1 run 47596274277.

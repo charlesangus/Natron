@@ -253,7 +253,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
 
 ## Phase 820.7: Docs and user path
 
-- [ ] M820.P7.T1 — Update the particle node docs
+- [x] M820.P7.T1 — Update the particle node docs
   - files: `Engine/Nodes/Particles/docs/*.md` (all 16), NodeSpec descriptions where they repeat doc text
   - approach:
     - ParticleLoopBegin/End: building from the selection, `ParticleLoop<N>` naming, Initial Particles, the single mode.
@@ -263,7 +263,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
     - New names throughout; knob labels as written in P2-P5. No external product names.
   - verify: `rg -n "Pop[A-Z]|ParticleSolver|PopSource" Engine/Nodes/Particles/docs` is empty. Every knob script name added in P2-P5 appears in its node's doc (`rg` per name, listed in the task report).
   - size: M
-- [ ] M820.P7.T2 — GUI user path on defaults
+- [x] M820.P7.T2 — GUI user path on defaults
   - files: `Tests/gui/m820_particle_loop_defaults.py` (new), `Tests/gui/m405_user_path.py`
   - approach:
     - Case 3D: create the default GeoPrimitive grid, select it, trigger the Nodes menu "ParticleLoop" action, view `ParticleLoop1End`, play 1-48. Assert the three nodes and their wiring, no node errors, and scene pixels at frame 48 clearly above frame 1 (reuse `drawn_pixels` from `m405_user_path.py`). Assert `natronGeoMarkerPixels` stays within ±0.5 between frames 10 and 48.

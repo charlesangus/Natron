@@ -830,7 +830,7 @@ TEST_F(ParticleRenderTest, TheNodeDrawsItsParticlesInItsFormat)
     ASSERT_TRUE(styled != NULL);
     NodePtr render = add(PLUGINID_NATRON_PARTICLERENDER);
     ASSERT_TRUE(render != NULL);
-    connectNodes(styled, render, ParticleRender::kInputParticles, true);
+    connect(styled, render);
     KnobIntPtr size = std::dynamic_pointer_cast<KnobInt>(render->getKnobByName(kNatronParamFormatSize));
     KnobDoublePtr par = std::dynamic_pointer_cast<KnobDouble>(render->getKnobByName(kNatronParamFormatPar));
     ASSERT_TRUE(size != NULL);
@@ -1368,6 +1368,7 @@ namespace {
 NodePtr
 movingParticleRender(const std::function<NodePtr(const char*)>& add,
                      const std::function<NodePtr(const NodePtr&, const std::string&)>& wrangle,
+                     const std::function<void(const NodePtr&, const NodePtr&)>& connect,
                      const std::string& velocity,
                      int motionBlurSamples)
 {
@@ -1454,6 +1455,7 @@ TEST_F(ParticleRenderTest, SubPixelBlurShowsInfo)
 
     NodePtr render = movingParticleRender([this](const char* id) { return add(id); },
                                           [this](const NodePtr& in, const std::string& code) { return wrangle(in, code); },
+                                          [this](const NodePtr& from, const NodePtr& to) { connectNodes(from, to, ParticleRender::kInputParticles, true); },
                                           "12, 0, 0", 4);
     ASSERT_TRUE(render != NULL);
     std::string failure;
@@ -1477,6 +1479,7 @@ TEST_F(ParticleRenderTest, VisibleBlurClearsInfo)
 
     NodePtr render = movingParticleRender([this](const char* id) { return add(id); },
                                           [this](const NodePtr& in, const std::string& code) { return wrangle(in, code); },
+                                          [this](const NodePtr& from, const NodePtr& to) { connectNodes(from, to, ParticleRender::kInputParticles, true); },
                                           "12, 0, 0", 4);
     ASSERT_TRUE(render != NULL);
     std::string failure;
@@ -1505,6 +1508,7 @@ TEST_F(ParticleRenderTest, OneSampleNeverShowsInfo)
 {
     NodePtr render = movingParticleRender([this](const char* id) { return add(id); },
                                           [this](const NodePtr& in, const std::string& code) { return wrangle(in, code); },
+                                          [this](const NodePtr& from, const NodePtr& to) { connectNodes(from, to, ParticleRender::kInputParticles, true); },
                                           "12, 0, 0", 1);
     ASSERT_TRUE(render != NULL);
     std::string failure;
@@ -1515,6 +1519,7 @@ TEST_F(ParticleRenderTest, OneSampleNeverShowsInfo)
 
     NodePtr still = movingParticleRender([this](const char* id) { return add(id); },
                                          [this](const NodePtr& in, const std::string& code) { return wrangle(in, code); },
+                                         [this](const NodePtr& from, const NodePtr& to) { connectNodes(from, to, ParticleRender::kInputParticles, true); },
                                          "0, 0, 0", 1);
     ASSERT_TRUE(still != NULL);
     ASSERT_TRUE(renderOnce(still, &failure)) << failure;

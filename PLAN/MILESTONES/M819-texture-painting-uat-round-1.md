@@ -109,7 +109,7 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
   - verify: a gtest shows tracked bytes after N strokes ≤ 2 × (pages touched × kPageBytes) + a fixed cost; the bench RSS growth is within the gate.
   - size: M
 
-- [ ] M819.P2.T8 — Keep large freed buffers from piling up in the allocator
+- [x] M819.P2.T8 — Keep large freed buffers from piling up in the allocator
   - files: `Engine/AppManager.cpp` (process start; or the earliest Engine init both Natron and NatronRenderer run), `Tests/` (a gtest of the setting)
   - approach: at startup set glibc `mallopt(M_MMAP_THRESHOLD, 32 MiB)` (a fixed threshold also turns off the dynamic raise that sends later 256 MB buffers into heap arenas, where frees are never returned) and cap arenas with `mallopt(M_ARENA_MAX, …)` sized from the core count. No periodic malloc_trim. Linux/glibc only, which is the only target.
   - verify: a gtest allocates and frees ten 256 MB buffers on worker threads and natronMallocFreeBytes-equivalent (`mallinfo2().fordblks`) stays below 64 MB; the bench's natronMallocFreeBytes stays flat across strokes.

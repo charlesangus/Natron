@@ -5359,8 +5359,8 @@ liveAdoptCounters()
 }
 
 void
-noteLiveAdoptChange(const TexturePaintBase::NonPaintParts& before,
-                    const TexturePaintBase::NonPaintParts& after)
+noteLiveAdoptChange(const std::vector<std::pair<std::string, U64>>& before,
+                    const std::vector<std::pair<std::string, U64>>& after)
 {
     std::map<std::string, U64> was(before.begin(), before.end());
     std::string changed;

@@ -790,7 +790,7 @@ future core work has solid ground to build on.
 | M685 | Library Panel Grid And Culling | done | M682 | natron-executor-7 | E29 | F45 | | [M685-library-panel-grid-and-culling.md](PLAN/MILESTONES/M685-library-panel-grid-and-culling.md) |
 | M686 | Library Thumbnails And Loupe | done | M684, M685 | natron-executor-7 | E29 | F45 | | [M686-library-thumbnails-and-loupe.md](PLAN/MILESTONES/M686-library-thumbnails-and-loupe.md) |
 | M687 | Library Filters And Collections | done | M685 | natron-executor-7 | E29 | F45 | | [M687-library-filters-and-collections.md](PLAN/MILESTONES/M687-library-filters-and-collections.md) |
-| M688 | Keyword And Metadata Editor | doing | M685 | natron-executor-7 | E29 | F45 | | [M688-keyword-and-metadata-editor.md](PLAN/MILESTONES/M688-keyword-and-metadata-editor.md) |
+| M688 | Keyword And Metadata Editor | done | M685 | natron-executor-7 | E29 | F45 | | [M688-keyword-and-metadata-editor.md](PLAN/MILESTONES/M688-keyword-and-metadata-editor.md) |
 | M689 | Photo Batch Export Presets | todo | M683, M684, M685 |  | E29 | F45 | | [M689-photo-batch-export-presets.md](PLAN/MILESTONES/M689-photo-batch-export-presets.md) |
 | M690 | Paste Develop Graph | todo | M684, M685, M686 |  | E29 | F45 | | [M690-paste-develop-graph.md](PLAN/MILESTONES/M690-paste-develop-graph.md) |
 | M712 | Scheduler Idle Abort Hand-Back | done | - | bosley-executor-2 | E14 |  | | [M712-scheduler-idle-abort-hand-back.md](PLAN/MILESTONES/M712-scheduler-idle-abort-hand-back.md) |

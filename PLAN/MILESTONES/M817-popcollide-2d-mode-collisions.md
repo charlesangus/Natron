@@ -36,3 +36,7 @@ Nothing tests PopCollide with the particle solver in 2D mode: `Tests/Native/PopC
   - size: M
 
 **Verification gate:** `ctest -R PopCollide` passes with the 2D-mode test included, and `ParticleSolver2D_Test` still passes.
+
+## Decisions
+
+- 2026-12-06 — **Done during F19 - Particles' ship, before UAT (user); starts after M409 - Particle GPU Path merges:** M409 ports `geoSdfCollide` to the GPU (`Engine/Gpu/Kernels/popcollide.slang`, `PopCollide::recordGpu`), and both touch PopCollide's step setup. If M817.P2.T1 changes the response, the GPU kernel gets the same projection, and the 2D test also runs through `ParticleSolverGpu_Test`'s collide parity helpers.

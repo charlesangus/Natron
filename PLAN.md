@@ -875,7 +875,7 @@ future core work has solid ground to build on.
 | M814 | Overlay Jobs Before Renders | todo | M766 |  | E23 | F25 |  | [M814-overlay-jobs-before-renders.md](PLAN/MILESTONES/M814-overlay-jobs-before-renders.md) |
 | M815 | Roto Selection Run Cache | todo | M766 |  | E23 | F25 |  | [M815-roto-selection-run-cache.md](PLAN/MILESTONES/M815-roto-selection-run-cache.md) |
 | M816 | Overlay Press Waits For Pen Map | todo | M435 |  | E23 | F25 |  | [M816-overlay-press-waits-for-pen-map.md](PLAN/MILESTONES/M816-overlay-press-waits-for-pen-map.md) |
-| M817 | PopCollide 2D Mode Collisions | todo | M407, M412 |  | E22 | F19 |  | [M817-popcollide-2d-mode-collisions.md](PLAN/MILESTONES/M817-popcollide-2d-mode-collisions.md) |
+| M817 | PopCollide 2D Mode Collisions | doing | M407, M412 | natron-executor-2 | E22 | F19 |  | [M817-popcollide-2d-mode-collisions.md](PLAN/MILESTONES/M817-popcollide-2d-mode-collisions.md) |
 
 # Epics
 

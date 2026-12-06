@@ -1309,7 +1309,11 @@ USDRender::readSettingsSummary(U64 hash,
     } guard { this, reading, owns };
 
     const SettingsSummary summary = summarizeSettings(time, view, eSettingsLoadSettingsPrim);
-    storeSettingsSummary(hash, time, view, summary);
+    // A read the request cancelled says nothing of the settings, and stored it would give every later
+    // reader of this frame the project's format.
+    if (summary.read || !aborted()) {
+        storeSettingsSummary(hash, time, view, summary);
+    }
 
     return summary;
 }
@@ -1340,8 +1344,11 @@ USDRender::storeSettingsSummary(U64 hash,
             _settingsSummaries.clear();
         }
         _settingsSummaries[key] = summary;
-        _lastSettingsSummary = summary;
-        _hasLastSettingsSummary = true;
+        // The stand-in for frames not read yet: a failed read of one frame says nothing of the others.
+        if (summary.read) {
+            _lastSettingsSummary = summary;
+            _hasLastSettingsSummary = true;
+        }
         if (givenForHash) {
             differs = !(given->second.summary == summary);
             _settingsSummariesGiven.erase(given);
@@ -1864,7 +1871,7 @@ USDRender::appendNodeContentHash(ContentHasher& h) const
     }
 } // USDRender::appendNodeContentHash
 
-void
+bool
 USDRender::outputFormat(double time,
                         ViewIdx view,
                         RectI* format,
@@ -1887,13 +1894,15 @@ USDRender::outputFormat(double time,
             *format = RectI(0, 0, width, height);
             *par = aspect;
 
-            return;
+            return true;
         }
     }
     Format projectFormat;
     getApp()->getProject()->getProjectDefaultFormat(&projectFormat);
     *format = projectFormat;
     *par = projectFormat.getPixelAspectRatio();
+
+    return summary.read;
 }
 
 StatusEnum
@@ -1925,7 +1934,10 @@ USDRender::getRegionOfDefinition(U64 /*hash*/,
     double par;
     int overscan;
 
-    outputFormat(time, view, &format, &par, &overscan);
+    // A cancelled request reads no settings: the project's format would be cached as this frame's RoD.
+    if (!outputFormat(time, view, &format, &par, &overscan) && aborted()) {
+        return eStatusFailed;
+    }
     *rod = withOverscan(Format(format, par).toCanonicalFormat(), overscan, par);
 
     return eStatusOK;
@@ -2976,7 +2988,7 @@ USDRender::progressive() const
 bool
 USDRender::refines(const AbortableRenderInfoPtr& refinement) const
 {
-    if (!refinement || !refinement->isDirectSource(getNode().get()) || !progressive()) {
+    if (!refinement || !progressive()) {
         return false;
     }
     if (!refinement->isPlaybackFrame()) {
@@ -3351,7 +3363,7 @@ USDRender::renderGpu(const GpuRenderArgs& args)
         if (!HydraRender::recordDeviceWindow(setup.request, window, args.context, args.output, args.outputRect, &info, &error)) {
             return eStatusFailed;
         }
-        if (info.partial && args.refinement && args.refinement->isDirectSource(getNode().get())) {
+        if (info.partial && args.refinement) {
             args.refinement->markRefining(getNode().get());
         }
         showRenderMessages(setup.warning, info.warning, info.errors, info.device);

@@ -1138,6 +1138,12 @@ struct EngineEntry {
     // Whether a request holding the frame paused the delegate's own threads. They stay paused until the engine renders
     // again; a paused Cycles or MoonRay session ends as a running one does, so an engine let go of needs no resume.
     bool paused = false;
+    // When the delegate was last paused, and how many seconds its time limit was raised by, from timeLimitBase, for
+    // the pauses of the frame it is drawing. Cycles counts its limit in wall time from the frame's start, paused or
+    // not; raised by each pause, the limit counts only the time spent drawing.
+    std::chrono::steady_clock::time_point pausedAt;
+    double timeLimitRaise = 0.;
+    double timeLimitBase = 0.;
     // The render settings the engine was made with: the request's, setRendererSettings()'s on top.
     std::map<std::string, VtValue> settings;
     // The thread budget a MoonRay engine was made with: its Arras session takes its cores when it starts.
@@ -1551,6 +1557,7 @@ public:
     {
         if (!entry.paused && entry.engine && entry.engine->IsPauseRendererSupported()) {
             entry.paused = entry.engine->PauseRenderer();
+            entry.pausedAt = std::chrono::steady_clock::now();
         }
     }
 
@@ -1558,9 +1565,52 @@ public:
     static void resumeEngine(EngineEntry& entry)
     {
         if (entry.paused && entry.engine) {
+            // Raised while still paused, so that the delegate's next pass already reads the new limit.
+            raiseTimeLimit(entry, std::chrono::duration<double>(std::chrono::steady_clock::now() - entry.pausedAt).count());
             (void)entry.engine->ResumeRenderer();
         }
         entry.paused = false;
+    }
+
+    static const TfToken& cyclesTimeLimitKey()
+    {
+        static const TfToken key("cycles:time_limit");
+
+        return key;
+    }
+
+    // The time limit entry's delegate stops its frame at, in seconds; 0 when it has none.
+    static double timeLimit(const EngineEntry& entry)
+    {
+        const VtValue limit = VtValue::Cast<double>(entry.engine->GetRendererSetting(cyclesTimeLimitKey()));
+
+        return limit.IsEmpty() ? 0. : limit.UncheckedGet<double>();
+    }
+
+    static void raiseTimeLimit(EngineEntry& entry,
+                               double seconds)
+    {
+        if (!entry.engine || !CyclesAovs::isCycles(entry.renderer) || (seconds <= 0.)) {
+            return;
+        }
+        const double limit = timeLimit(entry);
+        if (limit <= 0.) {
+            return;
+        }
+        if (entry.timeLimitRaise == 0.) {
+            entry.timeLimitBase = limit;
+        }
+        entry.timeLimitRaise += seconds;
+        entry.engine->SetRendererSetting(cyclesTimeLimitKey(), VtValue(entry.timeLimitBase + entry.timeLimitRaise));
+    }
+
+    // A frame begun again has its whole time limit from its own start.
+    static void restoreTimeLimit(EngineEntry& entry)
+    {
+        if ((entry.timeLimitRaise != 0.) && entry.engine) {
+            entry.engine->SetRendererSetting(cyclesTimeLimitKey(), VtValue(entry.timeLimitBase));
+        }
+        entry.timeLimitRaise = 0.;
     }
 
     // Pauses the delegate of owner's frame left refining, keeping its samples; nothing for a frame that converged.
@@ -1608,6 +1658,10 @@ public:
             return false;
         }
         found->second.engine->SetRendererSetting(key, value);
+        // The limit set replaces the one the pauses raised, and a restart must not put that back.
+        if (key == cyclesTimeLimitKey()) {
+            found->second.timeLimitRaise = 0.;
+        }
         found->second.settings[key.GetString()] = value;
         found->second.rendered = false;
 
@@ -2326,6 +2380,7 @@ RenderThread::makeEngine(EngineEntry& entry,
     const bool cycles = CyclesAovs::isCycles(renderer);
     entry.engine.reset();
     entry.paused = false;
+    entry.timeLimitRaise = 0.;
     entry.rendered = false;
     entry.stopped = false;
     entry.throughCamera = false;
@@ -2576,6 +2631,9 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     resumeEngine(entry);
     // A frame left refining is still drawing in the delegate: the passes below take it further, never from the start.
     const bool continuing = sameRender && entry.partial;
+    if (!continuing) {
+        restoreTimeLimit(entry);
+    }
     if (!entry.volumesFound) {
         std::vector<SdfPath> volumes = DelegateSupport::volumePrims(stage, cancel ? cancel->requestedFlag() : nullptr);
         if (cancel && cancel->requested()) {

@@ -272,13 +272,13 @@ public:
     // of both textures share one, and one a newer request superseded asks for nothing.
     void requestRefinement(const UpdateViewerParamsPtr& params);
 
-    // getDirectRefinementSource() of the input texture textureIndex shows now. Main thread only.
-    EffectInstancePtr currentRefinementSource(int textureIndex, double time) const;
+    // The input texture textureIndex shows now. Main thread only.
+    EffectInstancePtr currentRefinementInput(int textureIndex) const;
 
     // Writes the sample counter of params over its texture, none for a pass of what the texture no longer shows.
     void showRefinementOverlay(const UpdateViewerParams& params);
 
-    // Removes the counter of each texture whose input no longer leads to the node the counter counts. Main thread only.
+    // Removes the counter of each texture whose input no longer has the counted node upstream. Main thread only.
     void clearStaleRefinementOverlays();
 
     /**

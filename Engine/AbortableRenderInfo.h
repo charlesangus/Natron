@@ -158,18 +158,6 @@ public:
     bool isPlaybackFrame() const;
 
     /**
-     * @brief Records the node whose image the requester shows as it is, through no node that changes
-     * pixels. A renderer refines only when it is that node.
-     **/
-    void setDirectSource(const Node* source);
-
-    /**
-     * @brief Whether node is where the requester shows its image directly. True when the requester
-     * recorded no source, as for requests that do not come from a viewer.
-     **/
-    bool isDirectSource(const Node* node) const;
-
-    /**
      * @brief Called by a renderer that returned a partial frame under acceptsRefinement(), so the
      * requester knows the output is not final and must not be cached. Cannot be reversed. Without
      * a source every output of the request counts as refining; with one, only the source's and the
@@ -179,6 +167,9 @@ public:
     void markRefining(const Node* source);
 
     bool isRefining() const;
+
+    // Whether node itself returned a partial pass in this request, marked through markRefining(node).
+    bool isRefiningSource(const Node* node) const;
 
     /**
      * @brief Whether effect's output in this request is not final: effect or a node upstream of it

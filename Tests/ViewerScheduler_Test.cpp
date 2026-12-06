@@ -150,13 +150,12 @@ protected:
         return checker;
     }
 
-    // The request a viewer makes for the image input shows, as the refinement rule sees it.
-    static AbortableRenderInfoPtr requestShowing(const NodePtr& input)
+    // A viewer request in which source returned a partial pass.
+    static AbortableRenderInfoPtr requestRefining(const NodePtr& source)
     {
         AbortableRenderInfoPtr info = AbortableRenderInfo::create(true, 0);
         info->setAcceptsRefinement();
-        const EffectInstancePtr direct = ViewerInstance::getDirectRefinementSource(input->getEffectInstance(), 0.);
-        info->setDirectSource(direct ? direct->getNode().get() : NULL);
+        info->markRefining(source.get());
 
         return info;
     }
@@ -315,39 +314,17 @@ TEST_F(ViewerScheduler, FrameArgsScan)
     }
 }
 
-TEST_F(ViewerScheduler, DirectRefinementSourceIsTheViewedNode)
+TEST_F(ViewerScheduler, RefinementSourceIsTheViewedNode)
 {
     NodePtr source = createChecker();
     ASSERT_TRUE(bool(source));
 
-    const AbortableRenderInfoPtr info = requestShowing(source);
-    EXPECT_TRUE(info->isDirectSource(source.get()));
+    const AbortableRenderInfoPtr info = requestRefining(source);
+    EXPECT_TRUE(ViewerInstance::getRefinementSource(source->getEffectInstance(), info) == source->getEffectInstance());
+    EXPECT_TRUE(ViewerInstance::wantsRefinementFollowUp(source->getEffectInstance(), info));
 }
 
-TEST_F(ViewerScheduler, DirectRefinementSourceSeesThroughADot)
-{
-    NodePtr source = createChecker();
-    NodePtr dot = createNode(QString::fromUtf8(PLUGINID_NATRON_DOT));
-    ASSERT_TRUE(source && dot);
-    connectNodes(source, dot, 0, true);
-
-    const AbortableRenderInfoPtr info = requestShowing(dot);
-    EXPECT_TRUE(info->isDirectSource(source.get()));
-    EXPECT_FALSE(info->isDirectSource(dot.get()));
-}
-
-TEST_F(ViewerScheduler, DirectRefinementSourceSeesThroughADisabledNode)
-{
-    NodePtr source = createChecker();
-    NodePtr grade = createGrade(source, 0.5);
-    ASSERT_TRUE(source && grade);
-    grade->setNodeDisabled(true);
-
-    const AbortableRenderInfoPtr info = requestShowing(grade);
-    EXPECT_TRUE(info->isDirectSource(source.get()));
-}
-
-TEST_F(ViewerScheduler, DirectRefinementSourceStopsAtAPixelChangingNode)
+TEST_F(ViewerScheduler, RefinementSourceIsFoundThroughAPixelChangingNode)
 {
     NodePtr source = createChecker();
     NodePtr grade = createGrade(source, 0.5);
@@ -355,12 +332,12 @@ TEST_F(ViewerScheduler, DirectRefinementSourceStopsAtAPixelChangingNode)
     ASSERT_TRUE(source && grade && dot);
     connectNodes(grade, dot, 0, true);
 
-    const AbortableRenderInfoPtr info = requestShowing(dot);
-    EXPECT_FALSE(info->isDirectSource(source.get()));
-    EXPECT_TRUE(info->isDirectSource(grade.get()));
+    const AbortableRenderInfoPtr info = requestRefining(source);
+    EXPECT_TRUE(ViewerInstance::getRefinementSource(dot->getEffectInstance(), info) == source->getEffectInstance());
+    EXPECT_TRUE(ViewerInstance::wantsRefinementFollowUp(dot->getEffectInstance(), info));
 }
 
-TEST_F(ViewerScheduler, DirectRefinementSourceStopsAtAMerge)
+TEST_F(ViewerScheduler, RefinementSourceIsFoundThroughAMerge)
 {
     NodePtr source = createChecker();
     NodePtr other = createChecker();
@@ -369,13 +346,24 @@ TEST_F(ViewerScheduler, DirectRefinementSourceStopsAtAMerge)
     connectNodes(other, merge, 0, true);
     connectNodes(source, merge, 1, true);
 
-    const AbortableRenderInfoPtr info = requestShowing(merge);
-    EXPECT_FALSE(info->isDirectSource(source.get()));
-    EXPECT_FALSE(info->isDirectSource(other.get()));
-    EXPECT_TRUE(info->isDirectSource(merge.get()));
+    const AbortableRenderInfoPtr info = requestRefining(source);
+    EXPECT_TRUE(ViewerInstance::getRefinementSource(merge->getEffectInstance(), info) == source->getEffectInstance());
+    EXPECT_TRUE(ViewerInstance::wantsRefinementFollowUp(merge->getEffectInstance(), info));
 }
 
-TEST_F(ViewerScheduler, DirectRefinementSourceOfTheBInput)
+TEST_F(ViewerScheduler, TheNearestRefiningSourceIsCounted)
+{
+    NodePtr source = createChecker();
+    NodePtr closer = createGrade(source, 0.5);
+    NodePtr viewed = createGrade(closer, 2.);
+    ASSERT_TRUE(source && closer && viewed);
+
+    const AbortableRenderInfoPtr info = requestRefining(source);
+    info->markRefining(closer.get());
+    EXPECT_TRUE(ViewerInstance::getRefinementSource(viewed->getEffectInstance(), info) == closer->getEffectInstance());
+}
+
+TEST_F(ViewerScheduler, RefinementSourceOfTheBInput)
 {
     NodePtr sourceA = createChecker();
     NodePtr sourceB = createChecker();
@@ -383,40 +371,44 @@ TEST_F(ViewerScheduler, DirectRefinementSourceOfTheBInput)
     ASSERT_TRUE(sourceA && sourceB && dotB);
     connectNodes(sourceB, dotB, 0, true);
 
-    const AbortableRenderInfoPtr infoA = requestShowing(sourceA);
-    const AbortableRenderInfoPtr infoB = requestShowing(dotB);
-    EXPECT_TRUE(infoA->isDirectSource(sourceA.get()));
-    EXPECT_FALSE(infoA->isDirectSource(sourceB.get()));
-    EXPECT_TRUE(infoB->isDirectSource(sourceB.get()));
-    EXPECT_FALSE(infoB->isDirectSource(sourceA.get()));
+    const AbortableRenderInfoPtr infoA = requestRefining(sourceA);
+    const AbortableRenderInfoPtr infoB = requestRefining(sourceB);
+    EXPECT_TRUE(ViewerInstance::getRefinementSource(sourceA->getEffectInstance(), infoA) == sourceA->getEffectInstance());
+    EXPECT_FALSE(bool(ViewerInstance::getRefinementSource(dotB->getEffectInstance(), infoA)));
+    EXPECT_TRUE(ViewerInstance::getRefinementSource(dotB->getEffectInstance(), infoB) == sourceB->getEffectInstance());
+    EXPECT_FALSE(bool(ViewerInstance::getRefinementSource(sourceA->getEffectInstance(), infoB)));
 }
 
-TEST_F(ViewerScheduler, RequestWithoutASourceCountsEveryNodeAsDirect)
+TEST_F(ViewerScheduler, NoPassFollowsOnceTheRefiningSourceIsNoLongerUpstream)
+{
+    NodePtr source = createChecker();
+    NodePtr other = createChecker();
+    NodePtr grade = createGrade(other, 0.5);
+    ASSERT_TRUE(source && other && grade);
+
+    const AbortableRenderInfoPtr info = requestRefining(source);
+    EXPECT_FALSE(bool(ViewerInstance::getRefinementSource(grade->getEffectInstance(), info)));
+    EXPECT_FALSE(ViewerInstance::wantsRefinementFollowUp(grade->getEffectInstance(), info));
+    EXPECT_FALSE(ViewerInstance::wantsRefinementFollowUp(EffectInstancePtr(), info));
+}
+
+TEST_F(ViewerScheduler, ARequestThatDidNotRefineHasNoRefinementSource)
 {
     NodePtr source = createChecker();
     ASSERT_TRUE(bool(source));
 
-    const AbortableRenderInfoPtr info = AbortableRenderInfo::create(true, 0);
-    EXPECT_TRUE(info->isDirectSource(source.get()));
+    AbortableRenderInfoPtr info = AbortableRenderInfo::create(true, 0);
+    info->setAcceptsRefinement();
+    EXPECT_FALSE(bool(ViewerInstance::getRefinementSource(source->getEffectInstance(), info)));
+    EXPECT_FALSE(bool(ViewerInstance::getRefinementSource(source->getEffectInstance(), AbortableRenderInfoPtr())));
+    EXPECT_FALSE(ViewerInstance::wantsRefinementFollowUp(source->getEffectInstance(), info));
 }
 
-TEST_F(ViewerScheduler, APassShowsRefinementOnlyWhileTheViewerStillShowsItsSource)
+TEST_F(ViewerScheduler, WithoutARequestOnlyAnUpstreamRendererIsAskedForAPass)
 {
     NodePtr source = createChecker();
-    NodePtr other = createChecker();
-    NodePtr merge = createNode(QString::fromUtf8("Merge"));
-    NodePtr dot = createNode(QString::fromUtf8(PLUGINID_NATRON_DOT));
-    ASSERT_TRUE(source && other && merge && dot);
-    connectNodes(other, merge, 0, true);
-    connectNodes(source, merge, 1, true);
-    connectNodes(source, dot, 0, true);
+    NodePtr grade = createGrade(source, 0.5);
+    ASSERT_TRUE(source && grade);
 
-    const AbortableRenderInfoPtr info = requestShowing(source);
-    const EffectInstancePtr throughDot = ViewerInstance::getDirectRefinementSource(dot->getEffectInstance(), 0.);
-    const EffectInstancePtr throughMerge = ViewerInstance::getDirectRefinementSource(merge->getEffectInstance(), 0.);
-    EXPECT_TRUE(ViewerInstance::showsRefinementOf(info, source->getEffectInstance()));
-    EXPECT_TRUE(ViewerInstance::showsRefinementOf(info, throughDot));
-    EXPECT_FALSE(ViewerInstance::showsRefinementOf(info, throughMerge));
-    EXPECT_FALSE(ViewerInstance::showsRefinementOf(info, EffectInstancePtr()));
-    EXPECT_FALSE(ViewerInstance::showsRefinementOf(AbortableRenderInfoPtr(), source->getEffectInstance()));
+    EXPECT_FALSE(ViewerInstance::wantsRefinementFollowUp(grade->getEffectInstance(), AbortableRenderInfoPtr()));
 }

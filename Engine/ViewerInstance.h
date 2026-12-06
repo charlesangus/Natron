@@ -432,31 +432,26 @@ public:
     static bool isFrameEligibleForScheduler(const SchedulerEligibility& eligibility, const char** reason);
 
     /**
-     * @brief The node whose image the viewer shows as it is when it renders input: input itself, or what
-     * lies behind it through only Dots and disabled nodes. Null when input is null.
+     * @brief The node nearest to input, input included, among input and the nodes upstream of it, that returned
+     * a partial pass in the request of info. Null when none did.
      **/
-    static EffectInstancePtr getDirectRefinementSource(const EffectInstancePtr& input, double time);
+    static EffectInstancePtr getRefinementSource(const EffectInstancePtr& input, const AbortableRenderInfoPtr& info);
 
     /**
-     * @brief Whether the viewer asks for the pass after the one shown from source, the node getDirectRefinementSource()
-     * gave. False while source is a USDRender whose Pause Refinement is on.
+     * @brief Whether the viewer asks for the pass after the one it shows from input: true when a node upstream of
+     * input, input included, returned a partial pass in the request of info and does not hold it under Pause
+     * Refinement. With info null, true when an upstream USDRender does not hold its pass.
      **/
-    static bool wantsRefinementFollowUp(const EffectInstancePtr& source);
+    static bool wantsRefinementFollowUp(const EffectInstancePtr& input, const AbortableRenderInfoPtr& info);
 
     /**
-     * @brief Whether a pass of the request of info refines what the viewer texture shows now, current being
-     * getDirectRefinementSource() of the texture's input: false once the input led elsewhere since the request.
-     **/
-    static bool showsRefinementOf(const AbortableRenderInfoPtr& info, const EffectInstancePtr& current);
-
-    /**
-     * @brief Sets the sample counts and paused state of params from source, the node getDirectRefinementSource()
+     * @brief Sets the sample counts and paused state of params from source, the node getRefinementSource()
      * gave, when params is a refining pass of a USDRender; clears them otherwise.
      **/
     static void noteRefinementProgress(const EffectInstancePtr& source, UpdateViewerParams* params);
 
     /**
-     * @brief Sets the paused mark of the counter on each viewer texture whose direct source is source, without
+     * @brief Sets the paused mark of the counter on each viewer texture whose counter counts source, without
      * rendering. Does nothing off the main thread.
      **/
     static void noteRefinementPauseChanged(const EffectInstancePtr& source, bool paused);

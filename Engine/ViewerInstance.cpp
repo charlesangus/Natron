@@ -33,6 +33,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstring> // for std::memcpy
+#include <deque>
 #include <iterator> // size
 #include <limits>
 #include <list>
@@ -4340,36 +4341,75 @@ ViewerInstance::getRoDAndLookupCache(const bool useOnlyRoDCache,
     return eViewerRenderRetCodeRender;
 } // ViewerInstance::getRoDAndLookupCache
 
-EffectInstancePtr
-ViewerInstance::getDirectRefinementSource(const EffectInstancePtr& input,
-                                          double time)
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+// Whether effect gives back its last pass rather than the next one, so asking it again shows nothing new.
+bool
+holdsRefinement(const EffectInstance* effect)
 {
-    EffectInstancePtr current = input ? input->getNearestNonDisabled(time) : EffectInstancePtr();
-    EffectInstancePtr direct = current ? current : input;
-    while (current && current->getPluginID() == PLUGINID_NATRON_DOT) {
-        const EffectInstancePtr behind = current->getInput(0);
-        current = behind ? behind->getNearestNonDisabled(time) : EffectInstancePtr();
-        if (current) {
-            direct = current;
+    const USDRender* render = dynamic_cast<const USDRender*>(effect);
+
+    return render && render->refinementPaused();
+}
+
+// The first node of input and the nodes upstream of it, nearest first, for which found returns true.
+template <typename Found>
+EffectInstancePtr
+findUpstream(const EffectInstancePtr& input,
+             Found found)
+{
+    std::set<const EffectInstance*> visited;
+    std::deque<EffectInstancePtr> pending;
+    if (input) {
+        pending.push_back(input);
+    }
+    while (!pending.empty()) {
+        const EffectInstancePtr current = pending.front();
+        pending.pop_front();
+        if (!visited.insert(current.get()).second) {
+            continue;
+        }
+        if (found(current)) {
+            return current;
+        }
+        const int inputs = current->getNInputs();
+        for (int i = 0; i < inputs; ++i) {
+            const EffectInstancePtr upstream = current->getInput(i);
+            if (upstream) {
+                pending.push_back(upstream);
+            }
         }
     }
 
-    return direct;
+    return EffectInstancePtr();
+}
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
+
+EffectInstancePtr
+ViewerInstance::getRefinementSource(const EffectInstancePtr& input,
+                                    const AbortableRenderInfoPtr& info)
+{
+    if (!info || !info->isRefining()) {
+        return EffectInstancePtr();
+    }
+
+    return findUpstream(input, [&info](const EffectInstancePtr& effect) { return info->isRefiningSource(effect->getNode().get()); });
 }
 
 bool
-ViewerInstance::wantsRefinementFollowUp(const EffectInstancePtr& source)
+ViewerInstance::wantsRefinementFollowUp(const EffectInstancePtr& input,
+                                        const AbortableRenderInfoPtr& info)
 {
-    const USDRender* render = dynamic_cast<const USDRender*>(source.get());
+    if (info) {
+        return bool(findUpstream(input, [&info](const EffectInstancePtr& effect) {
+            return info->isRefiningSource(effect->getNode().get()) && !holdsRefinement(effect.get());
+        }));
+    }
 
-    return !render || !render->refinementPaused();
-}
-
-bool
-ViewerInstance::showsRefinementOf(const AbortableRenderInfoPtr& info,
-                                  const EffectInstancePtr& current)
-{
-    return info && current && info->isDirectSource(current->getNode().get());
+    return bool(findUpstream(input, [](const EffectInstancePtr& effect) {
+        return dynamic_cast<const USDRender*>(effect.get()) && !holdsRefinement(effect.get());
+    }));
 }
 
 void
@@ -4399,18 +4439,16 @@ ViewerInstance::noteRefinementPauseChanged(const EffectInstancePtr& source,
     if (!source || (QThread::currentThread() != qApp->thread())) {
         return;
     }
-    const double time = source->getCurrentTime();
+    const NodePtr node = source->getNode();
     std::list<ViewerInstance*> viewers;
-    source->getNode()->hasViewersConnected(&viewers);
+    node->hasViewersConnected(&viewers);
     for (ViewerInstance* viewer : viewers) {
         OpenGLViewerI* ui = viewer->getUiContext();
         if (!ui) {
             continue;
         }
-        int active[2];
-        viewer->getActiveInputs(active[0], active[1]);
         for (int i = 0; i < 2; ++i) {
-            if ((active[i] >= 0) && (getDirectRefinementSource(viewer->getInput(active[i]), time) == source)) {
+            if (viewer->_imp->refinementCounterShown[i] && (viewer->_imp->refinementCounterSource[i].lock() == node)) {
                 ui->setRefinementPaused(i, paused);
             }
         }
@@ -4465,10 +4503,6 @@ ViewerInstance::getRenderViewerArgsAndCheckCache(SequenceTime time,
     outArgs->activeInputToRender.reset();
     if (upstreamInput) {
         outArgs->activeInputToRender = upstreamInput->getNearestNonDisabled(time);
-    }
-    if (abortInfo && abortInfo->acceptsRefinement()) {
-        const EffectInstancePtr direct = getDirectRefinementSource(upstreamInput, time);
-        abortInfo->setDirectSource(direct ? direct->getNode().get() : NULL);
     }
     // Detection only: this runs on the main thread, where the resolved kind is a memoized read
     // and no render may be started.
@@ -5197,7 +5231,7 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
                 inArgs.params->colorImage = colorImage;
             }
             inArgs.params->refining = inArgs.params->abortInfo && inArgs.params->abortInfo->isRefining();
-            noteRefinementProgress(getDirectRefinementSource(inArgs.activeInputToRender, inArgs.params->time), inArgs.params.get());
+            noteRefinementProgress(getRefinementSource(inArgs.activeInputToRender, inArgs.params->abortInfo), inArgs.params.get());
             if (!colorImage && !hasDeviceColor) {
                 if (retCode == EffectInstance::eRenderRoIRetCodeFailed) {
                     return eViewerRenderRetCodeFail;
@@ -5631,11 +5665,16 @@ ViewerInstance::preparePlaybackFrame(PlaybackFrame* frame)
         eViewerRenderRetCodeFail, eViewerRenderRetCodeFail
     };
     bool clearTexture[2] = { false, false };
+    bool failedByAbort = false;
     for (int i = 0; i < 2; ++i) {
         args[i] = std::make_shared<ViewerArgs>();
         status[i] = getRenderViewerArgsAndCheckCache_public(time, true, view, i, frame->viewerHash, true, NodePtr(), stats, args[i].get());
         clearTexture[i] = (status[i] == eViewerRenderRetCodeFail) || (status[i] == eViewerRenderRetCodeBlack);
         if (status[i] == eViewerRenderRetCodeFail) {
+            // A request superseded mid-setup fails its reads; that is a dropped frame, not a broken graph.
+            if (args[i]->params && args[i]->params->abortInfo && args[i]->params->abortInfo->isAborted()) {
+                failedByAbort = true;
+            }
             args[i]->params.reset();
             args[i].reset();
         } else if (status[i] == eViewerRenderRetCodeBlack) {
@@ -5649,7 +5688,9 @@ ViewerInstance::preparePlaybackFrame(PlaybackFrame* frame)
     }
 
     if ((status[0] == eViewerRenderRetCodeFail) && (status[1] == eViewerRenderRetCodeFail)) {
-        disconnectViewer();
+        if (!failedByAbort) {
+            disconnectViewer();
+        }
 
         return ePlaybackFrameStageDone;
     }
@@ -7018,10 +7059,9 @@ ViewerInstance::ViewerInstancePrivate::requestRefinement(const UpdateViewerParam
     if (!params->refining || params->isPartialRect || params->isSequential || !params->abortInfo || params->abortInfo->isSuperseded()) {
         return;
     }
-    const EffectInstancePtr source = currentRefinementSource(params->textureIndex, params->time);
     // A pass in flight when the node is paused is shown, and no pass follows it; nor does one follow a pass of
-    // a node the viewer no longer shows directly.
-    if (!ViewerInstance::showsRefinementOf(params->abortInfo, source) || !ViewerInstance::wantsRefinementFollowUp(source)) {
+    // a node no longer upstream of the input.
+    if (!ViewerInstance::wantsRefinementFollowUp(currentRefinementInput(params->textureIndex), params->abortInfo)) {
         return;
     }
     if (!refinement.note(params->textureIndex, params->abortInfo)) {
@@ -7029,8 +7069,7 @@ ViewerInstance::ViewerInstancePrivate::requestRefinement(const UpdateViewerParam
     }
     // Forcing the render would bypass the scheduler the device frame comes through: the pass shown is in no cache,
     // so a plain request renders it again.
-    const double time = params->time;
-    QTimer::singleShot(0, this, [this, time]() {
+    QTimer::singleShot(0, this, [this]() {
         const bool wanted = refinement.take();
         ViewerInstance* viewer = const_cast<ViewerInstance*>(instance);
         if (!wanted || viewer->isDoingSequentialRender()) {
@@ -7041,7 +7080,7 @@ ViewerInstance::ViewerInstancePrivate::requestRefinement(const UpdateViewerParam
         viewer->getActiveInputs(active[0], active[1]);
         bool followed = false;
         for (int i = 0; i < 2; ++i) {
-            followed = followed || ((active[i] >= 0) && ViewerInstance::wantsRefinementFollowUp(ViewerInstance::getDirectRefinementSource(viewer->getInput(active[i]), time)));
+            followed = followed || ((active[i] >= 0) && ViewerInstance::wantsRefinementFollowUp(viewer->getInput(active[i]), AbortableRenderInfoPtr()));
         }
         if (!followed) {
             return;
@@ -7051,14 +7090,13 @@ ViewerInstance::ViewerInstancePrivate::requestRefinement(const UpdateViewerParam
 }
 
 EffectInstancePtr
-ViewerInstance::ViewerInstancePrivate::currentRefinementSource(int textureIndex,
-                                                               double time) const
+ViewerInstance::ViewerInstancePrivate::currentRefinementInput(int textureIndex) const
 {
     int active[2] = { -1, -1 };
     instance->getActiveInputs(active[0], active[1]);
     const int input = active[(textureIndex == 0) ? 0 : 1];
 
-    return (input >= 0) ? ViewerInstance::getDirectRefinementSource(instance->getInput(input), time) : EffectInstancePtr();
+    return (input >= 0) ? instance->getInput(input) : EffectInstancePtr();
 }
 
 void
@@ -7074,12 +7112,11 @@ ViewerInstance::ViewerInstancePrivate::showRefinementOverlay(const UpdateViewerP
     bool paused = params.refinePaused;
     EffectInstancePtr source;
     if (samples >= 0) {
-        source = currentRefinementSource(index, params.time);
-        if (ViewerInstance::showsRefinementOf(params.abortInfo, source)) {
+        source = ViewerInstance::getRefinementSource(currentRefinementInput(index), params.abortInfo);
+        if (source) {
             // Read here rather than when the pass rendered: Pause Refinement may have turned on or off since.
-            paused = !ViewerInstance::wantsRefinementFollowUp(source);
+            paused = holdsRefinement(source.get());
         } else {
-            source.reset();
             samples = -1;
             targetSamples = -1;
             paused = false;
@@ -7097,15 +7134,13 @@ ViewerInstance::ViewerInstancePrivate::clearStaleRefinementOverlays()
     if (!viewer || (QThread::currentThread() != qApp->thread())) {
         return;
     }
-    const double time = instance->getApp()->getTimeLine()->currentFrame();
     bool cleared = false;
     for (int i = 0; i < 2; ++i) {
         if (!refinementCounterShown[i]) {
             continue;
         }
         const NodePtr counted = refinementCounterSource[i].lock();
-        const EffectInstancePtr current = currentRefinementSource(i, time);
-        if (counted && current && (current->getNode() == counted)) {
+        if (counted && findUpstream(currentRefinementInput(i), [&counted](const EffectInstancePtr& effect) { return effect->getNode() == counted; })) {
             continue;
         }
         refinementCounterShown[i] = false;
@@ -7135,12 +7170,11 @@ ViewerInstance::ViewerInstancePrivate::refineAfterPlayback(int attempts)
         return;
     }
     playbackShowedPartial = false;
-    const double time = viewer->getTimeline()->currentFrame();
     int active[2] = { -1, -1 };
     viewer->getActiveInputs(active[0], active[1]);
     bool wanted = false;
     for (int i = 0; i < 2; ++i) {
-        wanted = wanted || ((active[i] >= 0) && ViewerInstance::wantsRefinementFollowUp(ViewerInstance::getDirectRefinementSource(viewer->getInput(active[i]), time)));
+        wanted = wanted || ((active[i] >= 0) && ViewerInstance::wantsRefinementFollowUp(viewer->getInput(active[i]), AbortableRenderInfoPtr()));
     }
     if (wanted) {
         viewer->renderCurrentFrame(true);

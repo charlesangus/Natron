@@ -785,6 +785,84 @@ TEST_F(USDRenderNodeTest, ThePrimsResolutionIsTheFormat)
 }
 
 namespace {
+// The region of definition of node at time as a viewer request reads it on a render thread: a playback
+// frame when playback is set, a request already cancelled when cancelled is. The interaction flag
+// makes it a viewer's request, the tree's root being node rather than a viewer.
+StatusEnum
+viewerRequestRodAt(const NodePtr& node,
+                   double time,
+                   bool playback,
+                   bool cancelled,
+                   RectD* rod)
+{
+    USDRender* render = dynamic_cast<USDRender*>(node->getEffectInstance().get());
+    if (!render) {
+        ADD_FAILURE() << "not a USDRender";
+
+        return eStatusFailed;
+    }
+    const U64 hash = node->getHashValue();
+
+    return std::async(std::launch::async, [&]() {
+        AbortableRenderInfoPtr info = AbortableRenderInfo::create(true, 0);
+        info->setAcceptsRefinement();
+        if (playback) {
+            info->setPlaybackFrame();
+        }
+        if (cancelled) {
+            info->setAborted();
+        }
+        ParallelRenderArgsSetter frameArgs(time,
+                                           ViewIdx(0),
+                                           true /*isRenderUserInteraction*/,
+                                           playback /*isSequential*/,
+                                           info,
+                                           node,
+                                           0 /*textureIndex*/,
+                                           node->getApp()->getTimeLine().get(),
+                                           NodePtr(),
+                                           false /*isAnalysis*/,
+                                           false /*draftMode*/,
+                                           RenderStatsPtr());
+
+        return render->getRegionOfDefinition(hash, time, RenderScale::identity, ViewIdx(0), rod); }).get();
+}
+} // anonymous namespace
+
+TEST_F(USDRenderNodeTest, PlaybackAndStillFramesTakeTheSettingsResolution)
+{
+    NodePtr settings;
+    NodePtr node = createRender(kFixture, &settings);
+    ASSERT_TRUE(node != nullptr);
+    ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, "/World/Cam", 64, 32, 2.));
+    Format project;
+    node->getApp()->getProject()->getProjectDefaultFormat(&project);
+    ASSERT_FALSE((project.width() == 64) && (project.height() == 32));
+
+    const RectD expected(0., 0., 128., 32.);
+
+    // A playback frame cancelled before its settings were read, as stopping playback cancels the
+    // frames in flight, gives no format, and leaves none behind for the frame's later readers. First,
+    // so that no summary of the settings is known yet and the cancelled request reads them.
+    RectD cancelled;
+    if (viewerRequestRodAt(node, 1., true, true, &cancelled) == eStatusOK) {
+        EXPECT_EQ(expected, cancelled);
+    }
+
+    RectD still;
+    ASSERT_EQ(eStatusOK, viewerRequestRodAt(node, 1., false, false, &still));
+    EXPECT_EQ(expected, still);
+    RectD playback;
+    ASSERT_EQ(eStatusOK, viewerRequestRodAt(node, 1., true, false, &playback));
+    EXPECT_EQ(expected, playback);
+    ASSERT_EQ(eStatusOK, viewerRequestRodAt(node, 2., true, false, &playback));
+    EXPECT_EQ(expected, playback);
+    ASSERT_EQ(eStatusOK, viewerRequestRodAt(node, 3., false, false, &still));
+    EXPECT_EQ(expected, still);
+    EXPECT_EQ(expected, rodAt(node, 1.));
+}
+
+namespace {
 // The output metadata as a reader off the main thread derives it: the main thread is only served
 // the primId table a render or such a reader stored.
 ImageMetadata
@@ -3815,8 +3893,11 @@ class USDRenderViewerRefineTest
 protected:
     static constexpr int kRefineSamples = 64;
 
-    // A Cycles USDRender of the box at kRefineSamples samples; null after a gtest failure.
-    NodePtr createCyclesRender(const QTemporaryDir& tmp)
+    // A Cycles USDRender of the box at samples samples, stopping after timeLimit seconds where that is not 0; null
+    // after a gtest failure.
+    NodePtr createCyclesRender(const QTemporaryDir& tmp,
+                               int sampleCount = kRefineSamples,
+                               double timeLimit = 0.)
     {
         const std::string scene = writeScene(tmp, "refine.usda", kAovWorld);
         NodePtr settingsNode;
@@ -3834,7 +3915,16 @@ protected:
 
             return NodePtr();
         }
-        samples->setValue(kRefineSamples);
+        samples->setValue(sampleCount);
+        if (timeLimit != 0.) {
+            KnobDouble* limit = dynamic_cast<KnobDouble*>(knobs->knob(kRenderDelegateCyclesId, "cycles:time_limit").get());
+            if (!limit) {
+                ADD_FAILURE() << "the settings node has no cycles:time_limit knob";
+
+                return NodePtr();
+            }
+            limit->setValue(timeLimit);
+        }
         if (KnobBool* adaptive = dynamic_cast<KnobBool*>(knobs->knob(kRenderDelegateCyclesId, "cycles:integrator:use_adaptive_sampling").get())) {
             adaptive->setValue(false);
         }
@@ -3986,6 +4076,54 @@ TEST_F(USDRenderViewerRefineTest, AViewerRequestTakesPartialPassesUntilTheFinalS
     EXPECT_FALSE(progress.partial);
     EXPECT_EQ(kRefineSamples, progress.samples);
     EXPECT_EQ(std::string::npos, persistentMessage(node).find("engine was lost")) << persistentMessage(node);
+}
+
+TEST_F(USDRenderViewerRefineTest, AViewerRequestThroughAMergeRefinesAndCachesOnlyTheFinalPass)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr node = createCyclesRender(tmp);
+    ASSERT_TRUE(bool(node));
+    USDRender* render = renderOf(node);
+    ASSERT_TRUE(render != nullptr);
+    NodePtr merge = createNode(QString::fromUtf8("Merge"));
+    ASSERT_TRUE(bool(merge));
+    connectNodes(node, merge, 0, true);
+    const EffectInstancePtr viewed = merge->getEffectInstance();
+
+    AbortableRenderInfoPtr info = renderForViewer(merge);
+    ASSERT_TRUE(bool(info));
+    EXPECT_TRUE(info->isRefining());
+    EXPECT_TRUE(info->isRefiningSource(node.get()));
+    EXPECT_TRUE(info->isRefiningOutputOf(viewed.get()));
+    EXPECT_TRUE(ViewerInstance::getRefinementSource(viewed, info) == node->getEffectInstance());
+    EXPECT_TRUE(ViewerInstance::wantsRefinementFollowUp(viewed, info));
+    int lastSamples = render->refinementProgress().samples;
+    EXPECT_GT(lastSamples, 0);
+    EXPECT_LT(lastSamples, kRefineSamples);
+
+    // Each request renders the next pass: no partial output of the Merge or the render was cached.
+    for (int pass = 0; info->isRefining() && (pass < 4 * kRefineSamples); ++pass) {
+        const std::uint64_t renders = HydraRender::getEngineRenderCount();
+        info = renderForViewer(merge);
+        ASSERT_TRUE(bool(info));
+        EXPECT_LT(renders, HydraRender::getEngineRenderCount()) << "pass " << pass;
+        EXPECT_GE(render->refinementProgress().samples, lastSamples);
+        lastSamples = render->refinementProgress().samples;
+    }
+    EXPECT_FALSE(info->isRefining());
+    EXPECT_FALSE(ViewerInstance::wantsRefinementFollowUp(viewed, info));
+    EXPECT_EQ(kRefineSamples, render->refinementProgress().samples);
+
+    // The final pass is cached.
+    const std::uint64_t converged = HydraRender::getEngineRenderCount();
+    info = renderForViewer(merge);
+    ASSERT_TRUE(bool(info));
+    EXPECT_FALSE(info->isRefining());
+    EXPECT_EQ(converged, HydraRender::getEngineRenderCount());
 }
 
 TEST_F(USDRenderViewerRefineTest, ViewerParamsCarryTheCountsOfAPartialPassAndClearOnTheFinalOne)
@@ -4155,7 +4293,7 @@ TEST_F(USDRenderViewerRefineTest, PausingHoldsTheNextPassAndUnpausingContinuesFr
     ASSERT_TRUE(bool(info));
     ASSERT_TRUE(info->isRefining());
     const int secondPass = render->refinementProgress().samples;
-    EXPECT_TRUE(ViewerInstance::wantsRefinementFollowUp(source));
+    EXPECT_TRUE(ViewerInstance::wantsRefinementFollowUp(source, info));
 
     // The pass shown when the node is paused stays the last one: the viewer asks for no other.
     const U64 hash = node->getHashValue();
@@ -4163,7 +4301,7 @@ TEST_F(USDRenderViewerRefineTest, PausingHoldsTheNextPassAndUnpausingContinuesFr
     EXPECT_EQ(hash, node->getHashValue());
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     while (std::chrono::steady_clock::now() < deadline) {
-        EXPECT_FALSE(ViewerInstance::wantsRefinementFollowUp(source));
+        EXPECT_FALSE(ViewerInstance::wantsRefinementFollowUp(source, info));
         EXPECT_EQ(secondPass, render->refinementProgress().samples);
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
@@ -4184,7 +4322,7 @@ TEST_F(USDRenderViewerRefineTest, PausingHoldsTheNextPassAndUnpausingContinuesFr
     EXPECT_EQ(secondPass, render->refinementProgress().samples);
 
     pause->setValue(false);
-    EXPECT_TRUE(ViewerInstance::wantsRefinementFollowUp(source));
+    EXPECT_TRUE(ViewerInstance::wantsRefinementFollowUp(source, info));
     info = renderForViewer(node);
     ASSERT_TRUE(bool(info));
     EXPECT_GT(render->refinementProgress().samples, secondPass);
@@ -4227,6 +4365,44 @@ TEST_F(USDRenderViewerRefineTest, TurningPauseOnPausesTheRendererAtTheSamplesSho
     ASSERT_TRUE(bool(info));
     EXPECT_FALSE(HydraRender::enginePaused(render));
     EXPECT_GT(render->refinementProgress().samples, secondPass);
+}
+
+TEST_F(USDRenderViewerRefineTest, TimePausedDoesNotCountAgainstTheTimeLimit)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    // More samples than the limit leaves time for: only the limit ends the frame.
+    const double limitSeconds = 3.;
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr node = createCyclesRender(tmp, 100000, limitSeconds);
+    ASSERT_TRUE(bool(node));
+    USDRender* render = renderOf(node);
+    ASSERT_TRUE(render != nullptr);
+    KnobBool* pause = dynamic_cast<KnobBool*>(node->getKnobByName(kUSDRenderParamPauseRefinement).get());
+    ASSERT_TRUE(pause != nullptr);
+
+    AbortableRenderInfoPtr info = renderForViewer(node);
+    ASSERT_TRUE(bool(info));
+    ASSERT_TRUE(info->isRefining());
+    const int beforePause = render->refinementProgress().samples;
+
+    pause->setValue(true);
+    ASSERT_TRUE(HydraRender::enginePaused(render));
+    std::this_thread::sleep_for(std::chrono::duration<double>(limitSeconds + 2.));
+    pause->setValue(false);
+
+    // Counted in wall time the limit would have passed during the pause, the frame ending at the samples it had.
+    info = renderForViewer(node);
+    ASSERT_TRUE(bool(info));
+    EXPECT_TRUE(info->isRefining());
+    const USDRender::RefinementProgress afterPause = render->refinementProgress();
+    EXPECT_TRUE(afterPause.partial);
+    EXPECT_GE(afterPause.samples, beforePause);
+    info = renderForViewer(node);
+    ASSERT_TRUE(bool(info));
+    EXPECT_GT(render->refinementProgress().samples, afterPause.samples);
 }
 
 TEST_F(USDRenderViewerRefineTest, ZoomingBetweenPassesKeepsAccumulatingAndAHashChangeRestarts)

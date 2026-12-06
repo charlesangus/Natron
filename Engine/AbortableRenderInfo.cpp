@@ -53,8 +53,6 @@ struct AbortableRenderInfoPrivate {
     std::atomic<bool> superseded;
     std::atomic<bool> acceptsRefinement;
     std::atomic<bool> playbackFrame;
-    std::atomic<bool> hasDirectSource;
-    std::atomic<const Node*> directSource;
     std::atomic<bool> refining;
     std::atomic<bool> refiningEverywhere;
     mutable QMutex refiningSourcesMutex;
@@ -73,8 +71,6 @@ struct AbortableRenderInfoPrivate {
         , superseded(false)
         , acceptsRefinement(false)
         , playbackFrame(false)
-        , hasDirectSource(false)
-        , directSource(NULL)
         , refining(false)
         , refiningEverywhere(false)
         , refiningSourcesMutex()
@@ -165,19 +161,6 @@ AbortableRenderInfo::isPlaybackFrame() const
 }
 
 void
-AbortableRenderInfo::setDirectSource(const Node* source)
-{
-    _imp->directSource.store(source);
-    _imp->hasDirectSource.store(true);
-}
-
-bool
-AbortableRenderInfo::isDirectSource(const Node* node) const
-{
-    return !_imp->hasDirectSource.load() || (_imp->directSource.load() == node);
-}
-
-void
 AbortableRenderInfo::markRefining()
 {
     _imp->refiningEverywhere.store(true);
@@ -198,6 +181,17 @@ bool
 AbortableRenderInfo::isRefining() const
 {
     return _imp->refining.load();
+}
+
+bool
+AbortableRenderInfo::isRefiningSource(const Node* node) const
+{
+    if (!_imp->refining.load() || !node) {
+        return false;
+    }
+    QMutexLocker k(&_imp->refiningSourcesMutex);
+
+    return _imp->refiningSources.count(node) > 0;
 }
 
 bool

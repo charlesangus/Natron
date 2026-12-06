@@ -521,8 +521,8 @@ private:
     bool progressive() const;
 
     /**
-     * @brief Whether the render for refinement, the request's getRefinementInfo(), may return a partial pass: the
-     * node is its direct source and Progressive is on, and for a playback frame, Playback Samples is First Pass.
+     * @brief Whether the render for refinement, the request's getRefinementInfo(), may return a partial pass:
+     * Progressive is on, and for a playback frame, Playback Samples is First Pass.
      **/
     bool refines(const AbortableRenderInfoPtr& refinement) const;
 
@@ -556,8 +556,9 @@ private:
 
     // The output format in pixels and its pixel aspect ratio: the active prim's resolution and
     // pixel aspect ratio, the project's format without one. *overscan, when given, is the pixels a
-    // Natron Utility render adds on every side of it.
-    void outputFormat(double time, ViewIdx view, RectI* format, double* par, int* overscan = nullptr) const;
+    // Natron Utility render adds on every side of it. False when the render settings could not be
+    // read, the project's format then standing in for theirs.
+    bool outputFormat(double time, ViewIdx view, RectI* format, double* par, int* overscan = nullptr) const;
 
     // The primId table of the output at time and view (every key under kUSDRenderMetadataPrimIdPrefix)
     // under primIdTableHash(), when a render or a reader off the main thread has stored it. Without

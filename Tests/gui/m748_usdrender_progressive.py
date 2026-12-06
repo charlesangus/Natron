@@ -11,7 +11,8 @@ run is skipped (exit 0). It then checks, in order:
   - a Cycles Samples edit restarts the refinement from a low count (the hash changed);
   - Pause Refinement shows "(paused)", holds the count, and unpausing continues past it without
     dropping back (screenshot: paused counter);
-  - Viewer <- Merge <- USDRender shows no counter while its final image is rendered;
+  - Viewer <- Merge <- USDRender refines too: its counter appears, rises and disappears at the
+    target, and Pause Refinement holds it (screenshot: a pass through the Merge);
   - First Pass playback over frames 1 to 3 shows counted passes below the target, and the frame
     playback stops on then refines;
   - Storm as the Renderer greys Progressive, Pause Refinement and Playback Samples, and Cycles
@@ -237,16 +238,35 @@ try:
         check(ok, "unpausing continues past the held count (%d -> %d)" % (held, count()))
 
         section("comp")
-        samples.set(MERGE_SAMPLES)
         require(merge.connectInput(0, render), "connect the Merge to the USDRender")
         viewer.disconnectInput(0)
         require(viewer.connectInput(0, merge), "connect the Viewer to the Merge")
-        samples.set(MERGE_SAMPLES + 1)
-        seen = []
-        yield from watch_counts(seen, WATCH_MS)
-        check(not any(seen), "Viewer <- Merge <- USDRender shows no partial pass (%r)" % ([s for s in seen if s][:3],))
+        samples.set(MERGE_SAMPLES)
+        ok = yield ("until", lambda: counter() is not None and counter()[1] == MERGE_SAMPLES, REFINE_TIMEOUT_S)
+        require(ok, "Viewer <- Merge <- USDRender shows a samples counter (%r)" % (overlay(),))
+        first = count()
+        shot("m748-merge-pass.png")
+        ok = yield ("until", lambda: count() > first or counter() is None, REFINE_TIMEOUT_S)
+        check(ok, "the count rises through the Merge (%d -> %r)" % (first, overlay()))
+        ok = yield ("until", lambda: counter() is None, REFINE_TIMEOUT_S)
+        check(ok, "the view through the Merge converges and the counter disappears (%r)" % (overlay(),))
+        samples.set(LONG_SAMPLES)
+        ok = yield ("until", lambda: counter() is not None and counter()[1] == LONG_SAMPLES and count() >= 2, REFINE_TIMEOUT_S)
+        require(ok, "the long render refines through the Merge (%r)" % (overlay(),))
+        render.getParam("pauseRefinement").set(True)
+        ok = yield ("until", lambda: counter() is not None and counter()[2], POLL_TIMEOUT_S)
+        check(ok, "pausing shows (paused) in the counter through the Merge (%r)" % (overlay(),))
+        yield ("sleep", SETTLE_MS)
+        held = count()
+        yield ("sleep", HOLD_MS)
+        check(count() == held and counter() is not None and counter()[2],
+              "the count holds while paused through the Merge (%d -> %d)" % (held, count()))
+        render.getParam("pauseRefinement").set(False)
+        ok = yield ("until", lambda: counter() is not None and not counter()[2] and count() > held, REFINE_TIMEOUT_S)
+        check(ok, "unpausing continues through the Merge (%d -> %d)" % (held, count()))
         viewer.disconnectInput(0)
         require(viewer.connectInput(0, render), "connect the Viewer back to the USDRender")
+        samples.set(SAMPLES)
         ok = yield ("until", lambda: counter() is None, REFINE_TIMEOUT_S)
         check(ok, "the direct view converges again (%r)" % (overlay(),))
 

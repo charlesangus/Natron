@@ -197,7 +197,7 @@ NodeGraph::moveInputArrowDestinationToNode(Edge* arrow,
     if (!source || !oldDest || !target) {
         return false;
     }
-    int preferredInput = target->getNode()->getPreferredInputForConnection();
+    int preferredInput = target->getNode()->getPreferredInputForConnection(source->getNode()->getOutputDataKindIfKnown());
     if (preferredInput == -1) {
         return false;
     }
@@ -231,7 +231,7 @@ NodeGraph::connectSourceToPreferredInput(const NodeGuiPtr& source,
     if (!source || !target || (target == source)) {
         return false;
     }
-    int preferredInput = target->getNode()->getPreferredInputForConnection();
+    int preferredInput = target->getNode()->getPreferredInputForConnection(source->getNode()->getOutputDataKindIfKnown());
     if (preferredInput == -1) {
         return false;
     }

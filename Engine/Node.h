@@ -319,6 +319,11 @@ public:
     EffectInstancePtr getEffectInstance() const;
 
     /**
+     * @brief The kind of data this node outputs, or empty if it has no effect yet.
+     **/
+    std::optional<DataKindEnum> getOutputDataKindIfKnown() const;
+
+    /**
      * @brief Whether effect is this node's effect, or whether it still has one, without racing the
      * teardown that detaches it. A node kept alive past its teardown no longer has one.
      **/

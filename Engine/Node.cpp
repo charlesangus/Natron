@@ -5478,6 +5478,16 @@ Node::getEffectInstance() const
     return _imp->effect;
 }
 
+std::optional<DataKindEnum>
+Node::getOutputDataKindIfKnown() const
+{
+    if (!_imp->effect) {
+        return std::nullopt;
+    }
+
+    return _imp->effect->getOutputDataKind();
+}
+
 namespace {
 std::atomic<U64> downstreamWalkVisits { 0 };
 

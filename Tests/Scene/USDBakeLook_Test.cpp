@@ -278,9 +278,10 @@ TEST_F(USDBakeLookTest, BakeThenWriteHoldsOnlyLook)
     EXPECT_TRUE(bool(layer->GetPrimAtPath(PXR_NS::SdfPath("/materials/N"))));
 
     bool bindsCollection = false;
-    const PXR_NS::SdfPrimSpecHandle geo = layer->GetPrimAtPath(PXR_NS::SdfPath("/Asset/geo"));
-    ASSERT_TRUE(bool(geo));
-    for (const PXR_NS::SdfRelationshipSpecHandle& rel : geo->GetRelationships()) {
+    // USDAssignMaterial authors its collection binding on the pattern's root prim, not on the match.
+    const PXR_NS::SdfPrimSpecHandle root = layer->GetPrimAtPath(PXR_NS::SdfPath("/Asset"));
+    ASSERT_TRUE(bool(root));
+    for (const PXR_NS::SdfRelationshipSpecHandle& rel : root->GetRelationships()) {
         bindsCollection |= (rel->GetName().rfind("material:binding:collection:", 0) == 0);
     }
     EXPECT_TRUE(bindsCollection);
@@ -346,5 +347,5 @@ TEST_F(USDBakeLookTest, BakeInsideConfigureLayerRegion)
     ASSERT_TRUE(bool(look));
     EXPECT_TRUE(holdsOnlyLookSpecs(look));
     EXPECT_TRUE(bool(look->GetPrimAtPath(PXR_NS::SdfPath("/materials/M"))));
-    EXPECT_TRUE(bool(look->GetPrimAtPath(PXR_NS::SdfPath("/Asset/geo"))));
+    EXPECT_TRUE(bool(look->GetPrimAtPath(PXR_NS::SdfPath("/Asset"))));
 }

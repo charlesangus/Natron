@@ -446,7 +446,9 @@ LookBaker::copyAttribute(const PXR_NS::UsdAttribute& attribute,
     if (attribute.HasAuthoredConnections()) {
         PXR_NS::SdfPathVector sources;
         attribute.GetConnections(&sources);
-        spec->SetInfo(PXR_NS::SdfFieldKeys->ConnectionPaths, PXR_NS::VtValue(PXR_NS::SdfPathListOp::CreateExplicit(remap(sources))));
+        // connectionPaths is a read-only field for SetInfo; only the list editor writes it.
+        spec->GetConnectionPathList().ClearEditsAndMakeExplicit();
+        spec->GetConnectionPathList().GetExplicitItems() = remap(sources);
     }
 
     return true;
@@ -468,7 +470,9 @@ LookBaker::copyRelationship(const PXR_NS::UsdRelationship& relationship,
     if (relationship.HasAuthoredTargets()) {
         PXR_NS::SdfPathVector targets;
         relationship.GetTargets(&targets);
-        spec->SetInfo(PXR_NS::SdfFieldKeys->TargetPaths, PXR_NS::VtValue(PXR_NS::SdfPathListOp::CreateExplicit(remap(targets))));
+        // targetPaths is a read-only field for SetInfo; only the list editor writes it.
+        spec->GetTargetPathList().ClearEditsAndMakeExplicit();
+        spec->GetTargetPathList().GetExplicitItems() = remap(targets);
     }
 
     return true;
@@ -830,12 +834,13 @@ fixUpPathLists(const PXR_NS::SdfLayerHandle& out,
     }
 }
 
-struct DirectBindingSpec {
+struct LookBindingSpec {
     PXR_NS::SdfPath prim;
     PXR_NS::TfToken purpose;
     // Empty for a binding that names no material.
     PXR_NS::SdfPath material;
     bool collection = false;
+    PXR_NS::SdfPath collectionPath;
 };
 
 std::vector<std::string>
@@ -856,11 +861,11 @@ splitName(const std::string& name)
     return parts;
 }
 
-std::vector<DirectBindingSpec>
+std::vector<LookBindingSpec>
 lookBindings(const PXR_NS::SdfLayerHandle& look,
              const PXR_NS::SdfPath& sourceRoot)
 {
-    std::vector<DirectBindingSpec> bindings;
+    std::vector<LookBindingSpec> bindings;
     const std::string& binding = PXR_NS::UsdShadeTokens->materialBinding.GetString();
 
     look->Traverse(PXR_NS::SdfPath::AbsoluteRootPath(), [&](const PXR_NS::SdfPath& path) {
@@ -872,7 +877,7 @@ lookBindings(const PXR_NS::SdfLayerHandle& look,
         if (!relationship || (parts.size() < 2) || (parts[0] + ":" + parts[1] != binding)) {
             return;
         }
-        DirectBindingSpec spec;
+        LookBindingSpec spec;
         spec.prim = path.GetPrimPath();
         spec.collection = (parts.size() > 2) && (parts[2] == PXR_NS::UsdTokens->collection.GetString());
         if (spec.collection) {
@@ -880,15 +885,46 @@ lookBindings(const PXR_NS::SdfLayerHandle& look,
             spec.purpose = (parts.size() > 4) ? PXR_NS::TfToken(parts[3]) : PXR_NS::UsdShadeTokens->allPurpose;
         } else {
             spec.purpose = (parts.size() > 2) ? PXR_NS::TfToken(parts[2]) : PXR_NS::UsdShadeTokens->allPurpose;
-            const PXR_NS::SdfPathVector targets = relationship->GetTargetPathList().GetAppliedItems();
-            if (!targets.empty()) {
-                spec.material = targets.front();
-            }
+        }
+        const PXR_NS::SdfPathVector targets = relationship->GetTargetPathList().GetAppliedItems();
+        if (!spec.collection && !targets.empty()) {
+            spec.material = targets.front();
+        } else if (spec.collection && (targets.size() == 2)) {
+            // A collection binding targets the collection, then the material.
+            spec.collectionPath = targets[0];
+            spec.material = targets[1];
         }
         bindings.push_back(spec);
     });
 
     return bindings;
+}
+
+// The prims the look's collection at collectionPath includes by name, less those it excludes.
+PXR_NS::SdfPathVector
+collectionMembers(const PXR_NS::SdfLayerHandle& look,
+                  const PXR_NS::SdfPath& collectionPath)
+{
+    PXR_NS::TfToken name;
+
+    if (!PXR_NS::UsdCollectionAPI::IsCollectionAPIPath(collectionPath, &name)) {
+        return PXR_NS::SdfPathVector();
+    }
+    const std::string base = PXR_NS::UsdTokens->collection.GetString() + ":" + name.GetString() + ":";
+    const auto targetsOf = [&look, &collectionPath, &base](const char* relationship) {
+        const PXR_NS::SdfRelationshipSpecHandle spec = look->GetRelationshipAtPath(collectionPath.GetPrimPath().AppendProperty(PXR_NS::TfToken(base + relationship)));
+
+        return spec ? spec->GetTargetPathList().GetAppliedItems() : PXR_NS::SdfPathVector();
+    };
+    const PXR_NS::SdfPathVector excludes = targetsOf("excludes");
+    PXR_NS::SdfPathVector members;
+    for (const PXR_NS::SdfPath& path : targetsOf("includes")) {
+        if (path.IsPrimPath() && (std::find(excludes.begin(), excludes.end(), path) == excludes.end())) {
+            members.push_back(path);
+        }
+    }
+
+    return members;
 }
 
 template <class T>
@@ -1033,37 +1069,62 @@ checkLook(const PXR_NS::UsdStageRefPtr& stage,
     }
     std::sort(targets.begin(), targets.end());
     targets.erase(std::unique(targets.begin(), targets.end()), targets.end());
-    std::vector<DirectBindingSpec> bindings = lookBindings(look, mapping.sourceRoot);
-    std::stable_sort(bindings.begin(), bindings.end(), [](const DirectBindingSpec& a, const DirectBindingSpec& b) {
+    struct BoundPrim {
+        PXR_NS::SdfPath prim;
+        PXR_NS::TfToken purpose;
+        // Empty when the look authors no material on this prim itself.
+        PXR_NS::SdfPath material;
+    };
+    std::vector<BoundPrim> bound;
+    for (const LookBindingSpec& binding : lookBindings(look, mapping.sourceRoot)) {
+        bound.push_back(BoundPrim { binding.prim, binding.purpose, binding.collection ? PXR_NS::SdfPath() : binding.material });
+        if (binding.collection && !binding.material.IsEmpty()) {
+            for (const PXR_NS::SdfPath& member : collectionMembers(look, binding.collectionPath)) {
+                bound.push_back(BoundPrim { member, binding.purpose, binding.material });
+            }
+        }
+    }
+    std::stable_sort(bound.begin(), bound.end(), [](const BoundPrim& a, const BoundPrim& b) {
         return a.prim < b.prim;
     });
+    // A prim bound by several look bindings resolves to one of them; any of those is the look winning.
+    std::map<std::pair<PXR_NS::SdfPath, PXR_NS::TfToken>, std::set<PXR_NS::SdfPath>> lookMaterials;
+    for (const BoundPrim& entry : bound) {
+        if (!entry.material.IsEmpty()) {
+            lookMaterials[std::make_pair(entry.prim, entry.purpose)].insert(entry.material);
+        }
+    }
 
+    std::set<PXR_NS::SdfPath> missing;
+    std::set<PXR_NS::SdfPath> instanced;
     for (const PXR_NS::SdfPath& target : targets) {
-        PXR_NS::SdfPath lastMissing;
-        for (const DirectBindingSpec& binding : bindings) {
-            const PXR_NS::SdfPath path = replaceRoot(binding.prim, mapping.sourceRoot, target);
+        std::set<std::pair<PXR_NS::SdfPath, PXR_NS::TfToken>> checked;
+        for (const BoundPrim& entry : bound) {
+            const PXR_NS::SdfPath path = replaceRoot(entry.prim, mapping.sourceRoot, target);
             const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(path);
             if (!prim || !prim.IsDefined()) {
-                if (path != lastMissing) {
+                if (missing.insert(path).second) {
                     noteFinding(&report.missingPrims, &report.missingCount, path);
-                    lastMissing = path;
                 }
                 continue;
             }
             if (prim.IsInstanceProxy()) {
-                const bool noted = std::find(report.instanceBlockedPrims.begin(), report.instanceBlockedPrims.end(), path) != report.instanceBlockedPrims.end();
-                if (!noted) {
+                if (instanced.insert(path).second) {
                     noteFinding(&report.instanceBlockedPrims, &report.instanceBlockedCount, path);
                 }
                 continue;
             }
-            if (binding.collection || binding.material.IsEmpty()) {
+            const std::pair<PXR_NS::SdfPath, PXR_NS::TfToken> key(entry.prim, entry.purpose);
+            if (entry.material.IsEmpty() || !checked.insert(key).second) {
                 continue;
             }
-            const PXR_NS::SdfPath authored = replaceRoot(binding.material, mapping.sourceRoot, target);
-            const PXR_NS::SdfPath resolved = PXR_NS::UsdShadeMaterialBindingAPI(prim).ComputeBoundMaterial(binding.purpose).GetPath();
-            if (resolved != authored) {
-                noteFinding(&report.overriddenBindings, &report.overriddenCount, LookOverriddenBinding { path, binding.purpose, authored, resolved });
+            const PXR_NS::SdfPath resolved = PXR_NS::UsdShadeMaterialBindingAPI(prim).ComputeBoundMaterial(entry.purpose).GetPath();
+            bool lookWins = false;
+            for (const PXR_NS::SdfPath& material : lookMaterials[key]) {
+                lookWins = lookWins || (resolved == replaceRoot(material, mapping.sourceRoot, target));
+            }
+            if (!lookWins) {
+                noteFinding(&report.overriddenBindings, &report.overriddenCount, LookOverriddenBinding { path, entry.purpose, replaceRoot(entry.material, mapping.sourceRoot, target), resolved });
             }
         }
     }

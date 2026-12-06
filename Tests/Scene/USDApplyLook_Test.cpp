@@ -503,16 +503,20 @@ TEST_F(USDApplyLookTest, ReferenceModeRejectsOutOfRootMaterials)
     EXPECT_TRUE(message(node).contains(QString::fromUtf8("/materials/Cloth"))) << message(node).toStdString();
 }
 
-// A reference is weaker than the prim's own opinions: the local binding wins, and the warning
-// lists it, while the binding the prim has no opinion on comes from the look.
+// A reference is weaker than the prim's own opinions: the shot's property order on chair_01 puts
+// its own collection binding of the seat ahead of the look's, so the local binding wins and the
+// warning lists it, while the legs, which the shot does not bind, come from the look. A direct
+// binding on the seat would not do: the look's collection bindings on chair_01 are stronger than
+// descendants whatever arc brings them.
 TEST_F(USDApplyLookTest, ReferenceWeakerThanLocal)
 {
-    const QString bound = QString::fromUtf8("        def Xform \"chair_01\"\n        {\n"
-                                            "            def Mesh \"seat\" (\n"
-                                            "                prepend apiSchemas = [\"MaterialBindingAPI\"]\n"
-                                            "            )\n            {\n"
-                                            "                rel material:binding = </shotMaterials/Red>\n"
-                                            "            }\n"
+    const QString bound = QString::fromUtf8("        def Xform \"chair_01\" (\n"
+                                            "            prepend apiSchemas = [\"MaterialBindingAPI\", \"CollectionAPI:local\"]\n"
+                                            "        )\n        {\n"
+                                            "            rel collection:local:includes = </set/chairs/chair_01/seat>\n"
+                                            "            rel material:binding:collection:local = [</set/chairs/chair_01.collection:local>, </shotMaterials/Red>]\n"
+                                            "            reorder properties = [\"material:binding:collection:local\"]\n"
+                                            "            def Mesh \"seat\"\n            {\n            }\n"
                                             "            def Mesh \"legs\"\n            {\n            }\n"
                                             "        }\n");
     NodePtr node = apply(read("local.usda", shotUsda(bound)), bakedLook(), "/set/chairs/chair_01");

@@ -197,6 +197,7 @@ try:
         message = bake.getPersistentMessage() or ""
         check(bool(message), "USDBakeLook warns with no USDLayerBreak above it (%r)" % (message,))
         connect(layer_break, legs)
+        bake.disconnectInput(0)
         connect(bake, layer_break)
         render(probe, scratch_path)
         message = bake.getPersistentMessage() or ""

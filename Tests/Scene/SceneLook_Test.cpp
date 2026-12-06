@@ -132,9 +132,9 @@ over "chair"
 const char* const kCollectionLook = R"usda(
 over "chair" (
     prepend apiSchemas = ["CollectionAPI:legs", "CollectionAPI:others", "CollectionAPI:unrelated", "MaterialBindingAPI"]
-    propertyOrder = ["material:binding:collection:legs", "material:binding:collection:inner"]
 )
 {
+    reorder properties = ["material:binding:collection:legs", "material:binding:collection:inner"]
     uniform token collection:legs:expansionRule = "expandPrims"
     rel collection:legs:excludes = </chair/leg1/inner>
     rel collection:legs:includes = [</chair/leg1>, </chair.collection:others>]
@@ -447,7 +447,9 @@ TEST(SceneLook, BakeKeepsPurposesAndStrength)
     EXPECT_EQ(targetsOf(look, "/chair/seat.material:binding"), (std::vector<std::string> { "/chair/mtl/wood" }));
     EXPECT_EQ(targetsOf(look, "/chair/seat.material:binding:full"), (std::vector<std::string> { "/chair/mtl/wood" }));
     EXPECT_EQ(targetsOf(look, "/chair/seat.material:binding:preview"), (std::vector<std::string> { "/chair/mtl/wood_preview" }));
-    EXPECT_TRUE(infoOf(look, "/chair/seat.material:binding", PXR_NS::UsdShadeTokens->bindMaterialAs).IsEmpty());
+    // GetInfo returns the field's fallback when unauthored, so authorship is checked with HasInfo.
+    ASSERT_TRUE(hasSpec(look, "/chair/seat.material:binding"));
+    EXPECT_FALSE(look->GetObjectAtPath(PXR_NS::SdfPath("/chair/seat.material:binding"))->HasInfo(PXR_NS::UsdShadeTokens->bindMaterialAs));
     EXPECT_EQ(infoOf(look, "/chair/seat.material:binding:full", PXR_NS::UsdShadeTokens->bindMaterialAs), PXR_NS::VtValue(PXR_NS::UsdShadeTokens->weakerThanDescendants));
     EXPECT_EQ(infoOf(look, "/chair/seat.material:binding:preview", PXR_NS::UsdShadeTokens->bindMaterialAs), PXR_NS::VtValue(PXR_NS::UsdShadeTokens->strongerThanDescendants));
     EXPECT_TRUE(contains(prependedSchemas(look, "/chair/seat"), "MaterialBindingAPI"));

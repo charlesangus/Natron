@@ -149,7 +149,7 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
   - verify: a GUI pixel check: a 50%-coverage stroke over black reads paint×0.5 in the viewer readback.
   - size: M
 
-- [ ] M819.P3.T3 — Rename BG<x> Mode to BG<x> Projection with Camera and Viewport
+- [x] M819.P3.T3 — Rename BG<x> Mode to BG<x> Projection with Camera and Viewport
   - files: `Engine/Nodes/Scene/PaintThrough.{h,cpp}` (~163-179), `Engine/Nodes/Scene/TexturePaintBase.cpp`, `Engine/Nodes/Scene/USDTexturePaintInteract.cpp`, `Engine/Nodes/Scene/USDTexturePaintThroughView.cpp`, `Gui/SceneViewport.cpp`, `Tests/gui/m314_paint_through.py`, docs
   - approach: script name prefix+"Projection", label "<Bg> Projection"; enum eModeScreen → eProjectionViewport; choices viewport/Viewport and camera/Camera; update the tooltip. Mechanical rename across the listed users.
   - verify: a gtest finds knob bgProjection with choice IDs {viewport, camera}; m314 passes.

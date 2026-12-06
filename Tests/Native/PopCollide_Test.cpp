@@ -115,6 +115,24 @@ turned(const GeoDetail& source,
     return builder.finish();
 }
 
+// source turned by angle radians about the x axis, which takes the normal (0, 1, 0) to
+// (0, cos, sin).
+GeoDetail
+tippedAboutX(const GeoDetail& source,
+             double angle)
+{
+    GeoDetailBuilder builder(source);
+    const double c = std::cos(angle);
+    const double s = std::sin(angle);
+
+    source.pointMap().forEachLive([&](GeoIndex /*index*/, GeoOffset point) {
+        const Vec p = source.pointPosition(point);
+        builder.setPointPosition(point, p[0], c * p[1] - s * p[2], s * p[1] + c * p[2]);
+    });
+
+    return builder.finish();
+}
+
 std::shared_ptr<const GeoSdfField>
 fieldOf(const GeoDetail& collider)
 {
@@ -246,6 +264,24 @@ collideAndStep(GeoDetailBuilder& particles,
     EXPECT_TRUE(ok) << error;
     geoSdfCollideEndStep(particles);
     GeoParticles::step(particles, step.integrator, (float)step.seconds);
+
+    return ok;
+}
+
+// collideAndStep() in 2D, without gravity.
+bool
+collideAndStepIn2D(GeoDetailBuilder& particles,
+                   const GeoSdfCollideParams& params,
+                   GeoSdfCollideStep step,
+                   GeoSdfCollideResult* result)
+{
+    std::string error;
+
+    step.planar = true;
+    const bool ok = geoSdfCollide(particles, params, step, result, &error);
+    EXPECT_TRUE(ok) << error;
+    geoSdfCollideEndStep(particles);
+    GeoParticles::step(particles, step.integrator, (float)step.seconds, true);
 
     return ok;
 }
@@ -1152,4 +1188,115 @@ TEST_F(PopCollideTest, HashFollowsSolverSpace)
     const U64 before = collide->getHashValue();
     setChoice(sim, kParticleSolverEndParamSpace, (int)eGeoParticleSpace2D);
     EXPECT_NE(before, collide->getHashValue());
+}
+
+// In 2D, a particle starting inside a steep collider is pushed out along the in-plane normal far
+// enough to be outside: the slab's top face, turned 75 degrees about x, meets z = 0 along y = 0,
+// and a move along y gains only cos 75 of its length in distance. Once out it stays out: a still
+// particle there hits nothing on the next step.
+TEST_F(PopCollideTest, TwoDParticleStartingInsideASteepColliderIsPushedOut)
+{
+    const std::shared_ptr<const GeoSdfField> slab = fieldOf(tippedAboutX(box({ -2., -1., -2. }, { 2., 0., 2. }), 75. * M_PI / 180.));
+    ASSERT_TRUE(slab != NULL);
+
+    GeoSdfCollideParams params;
+    params.response = eGeoSdfCollideResponseSlide;
+    GeoDetailBuilder particles;
+    addParticles(particles, { { 0.2, -kVoxel, 0. } }, { { 0., 0., 0. } });
+    GeoSdfCollideResult result;
+
+    ASSERT_TRUE(collideAndStepIn2D(particles, params, staticStep(slab, 1, 0), &result));
+    EXPECT_EQ(1, (int)result.hits);
+    const Vec p = particles.detail().pointPosition(0);
+    EXPECT_EQ(0., p[2]);
+    EXPECT_GE(p[1], 0.);
+    EXPECT_LT(p[1], 0.25 * kVoxel);
+    EXPECT_NEAR(0.2, p[0], 1e-4);
+    const Vec hitN = pointVec(particles.detail(), kGeoParticleAttrHitN, 0);
+    EXPECT_NEAR(1., hitN[1], 1e-3);
+    EXPECT_EQ(0., hitN[2]);
+
+    GeoSdfCollideResult again;
+    ASSERT_TRUE(collideAndStepIn2D(particles, params, staticStep(slab, 1, 1), &again));
+    EXPECT_EQ(0, (int)again.hits);
+    EXPECT_EQ(0., particles.detail().pointPosition(0)[2]);
+}
+
+// In 2D, a slide along a collider moving along z loses friction times the normal speed from the
+// in-plane tangential speed: the collider's z velocity is no part of the slip. Taking it in would
+// spread the loss over a longer tangential vector and leave v.x at about 0.73 instead of 0.4.
+TEST_F(PopCollideTest, TwoDSlideAlongAColliderMovingInZUsesTheInPlaneFriction)
+{
+    const double speed = 2.;
+    const GeoDetail a = box({ -2., -1., -2. }, { 2., 0., 2. });
+    const GeoDetail b = box({ -2., -1., -2. + speed / kFps }, { 2., 0., 2. + speed / kFps });
+
+    GeoSdfCollideParams params;
+    params.response = eGeoSdfCollideResponseSlide;
+    params.friction = 0.2;
+    GeoDetailBuilder particles;
+    addParticles(particles, { { 0., 0.01, 0. } }, { { 1., -3., 0. } });
+    GeoSdfCollideResult result;
+
+    const int substeps = 4;
+    const GeoSdfCollideStep first = movingStep(a, b, substeps);
+    ASSERT_TRUE(first.before.velocity != NULL);
+    ASSERT_TRUE(collideAndStepIn2D(particles, params, first, &result));
+    EXPECT_EQ(1, (int)result.hits);
+    const GeoDetail& d = particles.detail();
+    const Vec v = pointVec(d, kGeoParticleAttrVelocity, 0);
+    EXPECT_NEAR(1. - 0.2 * 3., v[0], 1e-3);
+    EXPECT_NEAR(0., v[1], 1e-3);
+    EXPECT_EQ(0., v[2]);
+    EXPECT_EQ(0., d.pointPosition(0)[2]);
+    EXPECT_EQ(0., pointVec(d, kGeoParticleAttrHitV, 0)[2]);
+}
+
+// In 2D, a surface facing along z has no normal in the plane, so a particle inside it keeps its
+// velocity and moves on as if nothing were there.
+TEST_F(PopCollideTest, TwoDSurfaceFacingAlongZLeavesTheVelocity)
+{
+    const std::shared_ptr<const GeoSdfField> slab = fieldOf(box({ -2., -2., -1. }, { 2., 2., 0.5 * kVoxel }));
+    ASSERT_TRUE(slab != NULL);
+
+    GeoSdfCollideParams params;
+    params.response = eGeoSdfCollideResponseBounce;
+    params.restitution = 0.5;
+    params.friction = 0.2;
+    GeoDetailBuilder particles;
+    addParticles(particles, { { 0.1, 0.2, 0. } }, { { 1., -0.5, 0. } });
+    GeoSdfCollideResult result;
+
+    const GeoSdfCollideStep step = staticStep(slab, 1, 0);
+    ASSERT_TRUE(collideAndStepIn2D(particles, params, step, &result));
+    EXPECT_EQ(1, (int)result.hits);
+    const GeoDetail& d = particles.detail();
+    const Vec p = d.pointPosition(0);
+    const Vec v = pointVec(d, kGeoParticleAttrVelocity, 0);
+    for (int c = 0; c < 3; ++c) {
+        EXPECT_TRUE(std::isfinite(p[c])) << c;
+        EXPECT_TRUE(std::isfinite(v[c])) << c;
+    }
+    EXPECT_NEAR(1., v[0], 1e-6);
+    EXPECT_NEAR(-0.5, v[1], 1e-6);
+    EXPECT_EQ(0., v[2]);
+    EXPECT_NEAR(0.1 + step.seconds, p[0], 1e-6);
+    EXPECT_NEAR(0.2 - 0.5 * step.seconds, p[1], 1e-6);
+    EXPECT_EQ(0., p[2]);
+    const Vec hitN = pointVec(d, kGeoParticleAttrHitN, 0);
+    EXPECT_EQ(0., hitN[0]);
+    EXPECT_EQ(0., hitN[1]);
+    EXPECT_EQ(0., hitN[2]);
+}
+
+// In 2D, a particle that sticks to a surface oblique in z stops where it meets the plane's line on
+// it and stays there.
+TEST_F(PopCollideTest, TwoDStickUsesTheNormalProjectedIntoThePlane)
+{
+    NodePtr collide;
+    NodePtr sim = obliqueStream(&collide);
+    ASSERT_TRUE(sim != NULL);
+    setChoice(collide, kPopCollideParamResponse, (int)eGeoSdfCollideResponseStick);
+
+    expectObliqueStream(sim, { 0., 0., 0. });
 }

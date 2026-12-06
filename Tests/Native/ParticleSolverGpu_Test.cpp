@@ -2617,25 +2617,40 @@ TEST_F(ParticleSolverGpuTest, CollideResponsesMatchTheCpu)
 
     // In 2D, particles in the z = 0 plane under forces with a z part, against a box tipped about
     // the x axis and a ground plane leaning along z, whose normals are projected into the plane.
+    // The steep box's faces gain little distance per in-plane move, so the particles starting
+    // inside it take the longest push-out; the deforming one also moves along z.
     GeoDetailBuilder flat { GeoDetail(source) };
     GeoParticles::flatten(flat);
     const GeoDetail planarSource = flat.finish();
     const std::shared_ptr<const GeoSdfField> tippedField = sdfField(tippedAboutX(box, 0.5));
-    ASSERT_TRUE(tippedField != NULL);
+    const std::shared_ptr<const GeoSdfField> steepField = sdfField(tippedAboutX(box, 1.3));
+    ASSERT_TRUE(tippedField != NULL && steepField != NULL);
+    const GeoDetail movedAlongZ = sdfBox({ lo[0] + 0.1, lo[1], lo[2] + 0.2 }, { hi[0] + 0.1, hi[1], hi[2] + 0.2 }, 0.45);
     for (GeoParticleIntegratorEnum integrator :
          { eGeoParticleIntegratorEuler, eGeoParticleIntegratorSymplecticEuler, eGeoParticleIntegratorConstantAcceleration }) {
-        for (const auto& response : responses) {
-            CollideCall call;
-            call.params.response = response.response;
-            call.params.restitution = 0.6;
-            call.params.friction = 0.4;
-            call.params.colliderId = 7;
-            call.step = stillStep(tippedField, integrator);
-            call.step.planar = true;
-            expectCollisionsMatch(runtime->runtime(), planarSource, { call },
-                                  std::string(integratorName(integrator)) + " 2D tipped box " + response.name);
-            if (::testing::Test::HasFatalFailure()) {
-                return;
+        const struct {
+            GeoSdfCollideStep step;
+            const char* name;
+        } colliders[] = {
+            { stillStep(tippedField, integrator), "tipped box" },
+            { stillStep(steepField, integrator), "steep box" },
+            { deformingStep(tippedAboutX(box, 0.5), tippedAboutX(movedAlongZ, 0.5), integrator), "deforming tipped box" },
+        };
+        for (const auto& collider : colliders) {
+            ASSERT_TRUE(collider.step.before.field != NULL);
+            for (const auto& response : responses) {
+                CollideCall call;
+                call.params.response = response.response;
+                call.params.restitution = 0.6;
+                call.params.friction = 0.4;
+                call.params.colliderId = 7;
+                call.step = collider.step;
+                call.step.planar = true;
+                expectCollisionsMatch(runtime->runtime(), planarSource, { call },
+                                      std::string(integratorName(integrator)) + " 2D " + collider.name + " " + response.name);
+                if (::testing::Test::HasFatalFailure()) {
+                    return;
+                }
             }
         }
     }

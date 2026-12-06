@@ -30,8 +30,6 @@ SETTLE_MS = 300
 FIRST = 1
 LAST = 200
 FRAMES_TO_PLAY = 3
-FORMAT_W = 3840
-FORMAT_H = 2160
 PLUGIN_CHECKER = "CheckerBoard"
 PLUGIN_BLUR = "Blur"
 PLUGIN_VIEWER = "Viewer"
@@ -55,11 +53,10 @@ try:
         return node
 
     def set_uhd():
-        app.addFormat("m666Uhd %dx%d" % (FORMAT_W, FORMAT_H))
         fmt = app.getProjectParam("outputFormat")
         require(fmt is not None, "the project has an output format")
         ids = [str(o) for o in fmt.getOptions()]
-        index = next((i for i, o in enumerate(ids) if "m666Uhd" in o), None)
+        index = next((i for i, o in enumerate(ids) if o == "UHD_4K"), None)
         require(index is not None, "the UHD format is offered", "options %r" % (ids,))
         fmt.setValue(index)
 

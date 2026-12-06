@@ -5,9 +5,9 @@
 #
 # MoonRay comes from Natron's fork of DreamWorks' openmoonray (github.com/charlesangus/openmoonray,
 # on upstream v2026.29.1), Apache-2.0, a super-repository of submodules. It is fetched by commit, and
-# that commit pins every submodule; the forks of arras4_core, moonray, mcrt_dataio and hdMoonray carry
-# Natron's changes as commits, so the build applies no source patches. The other submodules are
-# upstream's, unmodified.
+# that commit pins every submodule; the super-repository itself and the forks of arras4_core, moonray,
+# mcrt_dataio and hdMoonray carry Natron's changes as commits, so the build applies no source patches.
+# The other submodules are upstream's, unmodified.
 # CPU only: OptiX/CUDA (the XPU path) is off. The Qt applications, the unit tests, distributed Arras
 # (arras4_node, minicoord), the Houdini plug-ins, the USD geometry procedural (moonshine_usd), the
 # profile viewer and the shader discovery plug-ins are not built, so their submodules are never
@@ -45,6 +45,15 @@ ispc_url="https://github.com/ispc/ispc/releases/download/${ispc_version}/ispc-${
 
 usd_prefix=/usr/local
 test -f "${usd_prefix}/pxrConfig.cmake"
+
+# materialx_shaders' configure includes rats' RatsTest.cmake, which requires both tools even with
+# testing off.
+for tool in idiff oiiotool; do
+    if ! command -v "$tool" >/dev/null; then
+        echo "build-moonray: ${tool} is not on PATH; the MaterialX shaders cannot be configured" >&2
+        exit 1
+    fi
+done
 
 work="$(mktemp -d /tmp/moonray-build.XXXXXX)"
 src="${work}/src"
@@ -153,15 +162,6 @@ if(NOT TARGET materialx::MaterialXCore)
 endif()
 MTLX_EOF
 
-# materialx_shaders' configure includes rats' RatsTest.cmake, which requires both tools even with
-# testing off.
-for tool in idiff oiiotool; do
-    if ! command -v "$tool" >/dev/null; then
-        echo "build-moonray: ${tool} is not on PATH; the MaterialX shaders cannot be configured" >&2
-        exit 1
-    fi
-done
-
 boost_python="$(find "${usd_prefix}/lib" -maxdepth 1 -name 'libboost_python3*.so' -printf '%f\n' | head -n 1)"
 boost_python="${boost_python#libboost_}"
 boost_python="${boost_python%.so}"
@@ -209,7 +209,8 @@ install -m 0644 "${src}/LICENSE" "${prefix}/LICENSE"
 install -m 0644 "${src}/THIRD-PARTY.md" "${prefix}/THIRD-PARTY.md"
 {
     echo "MoonRay is built from ${repo}, commit ${commit}, with no build-time patches; Natron's"
-    echo "changes are commits on the submodules marked as its forks, and the others are upstream's."
+    echo "changes are commits on that repository and on the submodules marked as its forks, and the"
+    echo "other submodules are upstream's."
     echo "Its submodules:"
     printf '  %s\n' "${submodules[@]}"
     echo "MoonRay is licensed under the Apache License 2.0 (LICENSE); THIRD-PARTY.md lists what it bundles."
@@ -308,7 +309,10 @@ done < <(find "${prefix}/lib64" -maxdepth 1 -name '*.so*' -printf '%f\n')
 # The MaterialX shaders load from MoonRay's own libraries and the image's, nothing else.
 mtlx_raw="$(for elf in "${prefix}/lib64/libmoonray_mtlx_map.so" "${prefix}"/rdl2dso/ND_*.so; do ldd "$elf"; done)"
 stray="$(awk '/=>/ { print $3 }' <<<"$mtlx_raw" | sort -u | while read -r path; do
-    real="$(realpath -e "$path")"
+    if ! real="$(realpath -e "$path" 2>/dev/null)"; then
+        echo "unresolvable: ${path}"
+        continue
+    fi
     case "$real" in
     "${prefix}"/lib64/* | /usr/local/lib/* | /usr/local/lib64/* | /lib64/* | /usr/lib64/*) ;;
     *) echo "$real" ;;

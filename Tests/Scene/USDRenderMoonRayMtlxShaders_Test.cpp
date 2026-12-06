@@ -73,7 +73,7 @@ NATRON_NAMESPACE_USING
  * on a material's moonray render context and read through USDRead into a USDRender set to MoonRay.
  *
  * The camera at (6, 0, 0) looks down -X through a lens whose frame is 3.49 units either side of the
- * axis at the origin. The noise scene's sphere of radius 2 at the origin is a disc of about 18 pixels
+ * axis at the origin. The noise scene's sphere of radius 2 at the origin is a disc of about 19 pixels
  * radius at the centre of the 64 x 64 frame; it is lit by a white dome alone, so a Lambertian albedo
  * comes back unshaded and every change across the sphere is the network's. The texture scene's
  * quad spans z = 3 to -3 at x = 0, u running from the left of the frame to the right.
@@ -212,6 +212,8 @@ imageFileScene(const std::string& texture)
                "            def Shader \"Texture\"\n"
                "            {\n"
                "                uniform token info:id = \"ND_image_color3\"\n"
+               // A string, not an asset: hdMoonray does not convert an asset path into the shader's
+               // String attribute, and an asset here renders the quad black.
                "                string inputs:file = \"")
         + texture + "\"\n"
                     "                color3f outputs:out\n"

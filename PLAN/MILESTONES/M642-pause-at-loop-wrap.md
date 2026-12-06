@@ -23,6 +23,8 @@ Pausing at a playback loop wrap leaves the view a frame behind (PM, 2026-11-26, 
 
 - 2026-12-06 — Gate 3 green (run 47612648083): the bug condition was reached and resynced in every round. Review round 2 (Claude Opus): 1 medium, 6 low. On the medium one the user decided that a pause stops on the frame the timeline reached, usually one past the image on screen, so the current behaviour stays and that finding is declined. The lows are being fixed.
 
+- 2026-12-06 — Review round 2 closed: 5 findings fixed and 2 declined, one on the user's decision and one because the test can't be made deterministic. Gate 4 green, PR CI green (debug and release). Merged as fb72e219b9 (#574).
+
 ## Phase 642.1: Re-render after the pause's abort
 
 - [x] M642.P1.T1 — Re-render the timeline's frame after a pause aborts it

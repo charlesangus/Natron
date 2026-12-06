@@ -32,9 +32,11 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <string>
 #include <vector>
 
 #include <QtConcurrent/QtConcurrentRun>
+#include <QtCore/QDebug>
 #include <QtCore/QDir>
 #include <QtCore/QFileInfo>
 #include <QtCore/QFutureWatcher>
@@ -123,6 +125,7 @@ struct JobShared {
 struct JobResult {
     QString error;
     QString summary;
+    bool errorOnStatusLine = false;
 };
 
 /// The sidebar's collections and the filter pickers' lists, read together on a worker.
@@ -405,6 +408,7 @@ struct PhotoLibraryPanel::Implementation {
     // Project loads and saves need the main thread, so the files are written here one target per
     // event-loop turn; only the catalog writes go to the job worker.
     std::unique_ptr<PhotoDevelopPaste> paste;
+    bool pasteStopped = false;
     std::shared_ptr<PasteDevelopBatch> lastPaste;
 
     std::shared_ptr<JobShared> shared;
@@ -487,6 +491,12 @@ struct PhotoLibraryPanel::Implementation {
     using JobWork = std::function<JobResult(const std::shared_ptr<JobShared>&, PhotoCatalog::ImportLease&)>;
     void startJob(const QString& label, bool cancellable, const JobWork& work);
     void runJob(const QString& label, bool cancellable, const JobWork& work);
+    // For work whose catalog calls all go through runQueuedWrite: it needs no lease, so it is
+    // never refused by another holder.
+    using QueuedWork = std::function<JobResult()>;
+    void startQueuedJob(const QString& label, const QueuedWork& work);
+    void runQueuedJob(const QString& label, const QueuedWork& work);
+    void launchJob(const QString& label, bool cancellable, const std::function<JobResult(const std::shared_ptr<JobShared>&)>& work);
     void finishJob();
     void pollJob();
     void selection(std::vector<std::int64_t>* imageIds, std::vector<std::int64_t>* takeIds) const;
@@ -765,7 +775,10 @@ PhotoLibraryPanel::Implementation::buildUi()
     watcher = new QFutureWatcher<JobResult>(panel);
     QObject::connect(watcher, &QFutureWatcher<JobResult>::finished, panel, [this]() { finishJob(); });
     QObject::connect(cancel, &QPushButton::clicked, panel, [this]() {
-        if (shared) {
+        if (paste) {
+            pasteStopped = true;
+            cancel->setEnabled(false);
+        } else if (shared) {
             shared->cancel.store(true);
             cancel->setEnabled(false);
         }
@@ -2082,7 +2095,7 @@ PhotoLibraryPanel::Implementation::copyWrittenDevelop()
         }
     }
     if (file.empty()) {
-        showError(tr("%1 has no develop to copy.").arg(name));
+        showMessage(tr("%1 has no develop to copy.").arg(name));
         return;
     }
     copiedDevelop = file;
@@ -2136,14 +2149,16 @@ PhotoLibraryPanel::Implementation::startPaste(const std::vector<PasteDevelopTarg
         const QString error = fromStd(paste->error());
         paste.reset();
         --waitingJobs;
-        showError(error);
+        showMessage(error);
         updateState();
         return;
     }
+    pasteStopped = false;
     progress->setRange(0, paste->count());
     progress->setValue(0);
     progress->setVisible(true);
-    cancel->setVisible(false);
+    cancel->setEnabled(true);
+    cancel->setVisible(true);
     QTimer::singleShot(0, panel, [this]() { stepPaste(); });
 }
 
@@ -2153,7 +2168,7 @@ PhotoLibraryPanel::Implementation::stepPaste()
     if (!paste) {
         return;
     }
-    if (!paste->step()) {
+    if (pasteStopped || !paste->step()) {
         finishPaste();
         return;
     }
@@ -2164,8 +2179,11 @@ PhotoLibraryPanel::Implementation::stepPaste()
 
 namespace {
 QString
-pasteReport(const PasteDevelopBatch& batch, QStringList* notes)
+pasteReport(const PasteDevelopBatch& batch, const QString& stopped, QStringList* notes)
 {
+    if (!stopped.isEmpty()) {
+        notes->push_back(stopped);
+    }
     QStringList open;
     for (const PasteDevelopBatch::Version& version : batch.versions) {
         if (version.open) {
@@ -2191,26 +2209,33 @@ void
 PhotoLibraryPanel::Implementation::finishPaste()
 {
     std::shared_ptr<PasteDevelopBatch> batch = std::make_shared<PasteDevelopBatch>(paste->batch());
+    QString stopped;
+    if (!paste->error().empty()) {
+        stopped = fromStd(paste->error());
+    } else if (pasteStopped && paste->done() < paste->count()) {
+        stopped = tr("Stopped after %1 of %2 tiles").arg(paste->done()).arg(paste->count());
+    }
     paste.reset();
+    pasteStopped = false;
     std::shared_ptr<PhotoCatalog> target = catalog;
     progress->setVisible(false);
+    cancel->setVisible(false);
     --waitingJobs;
     QStringList notes;
-    const QString summary = pasteReport(*batch, &notes);
+    const QString summary = pasteReport(*batch, stopped, &notes);
     panel->setProperty("natronPhotoLibraryPasteReport", notes);
     if (batch->versions.empty()) {
         message.clear();
-        showError(summary);
+        showMessage(summary);
         updateState();
         return;
     }
     lastPaste = batch;
-    runJob(tr("Recording the pasted develop"), false, [target, batch, summary](const std::shared_ptr<JobShared>&, PhotoCatalog::ImportLease& lease) {
-        // recordPaste's queued writes wait for the catalog, so they would wait on this lease.
-        lease.release();
+    runQueuedJob(tr("Recording the pasted develop"), [target, batch, summary]() {
         JobResult out;
         out.error = fromStd(recordPaste(*target, *batch));
         out.summary = summary;
+        out.errorOnStatusLine = true;
 
         return out;
     });
@@ -2225,11 +2250,10 @@ PhotoLibraryPanel::Implementation::undoPasteDevelop()
     std::shared_ptr<PasteDevelopBatch> batch = lastPaste;
     lastPaste.reset();
     std::shared_ptr<PhotoCatalog> target = catalog;
-    startJob(tr("Undoing the pasted develop"), false, [target, batch](const std::shared_ptr<JobShared>&, PhotoCatalog::ImportLease& lease) {
-        // undoPaste's queued writes wait for the catalog, so they would wait on this lease.
-        lease.release();
+    startQueuedJob(tr("Undoing the pasted develop"), [target, batch]() {
         std::vector<std::string> problems;
         JobResult out;
+        out.errorOnStatusLine = true;
         out.error = fromStd(undoPaste(*target, *batch, &problems));
         out.summary = PhotoLibraryPanel::tr("Undid the pasted develop");
         for (const std::string& problem : problems) {
@@ -2265,6 +2289,35 @@ PhotoLibraryPanel::Implementation::runJob(const QString& label, bool cancellable
 
         return;
     }
+    launchJob(label, cancellable, [work, lease](const std::shared_ptr<JobShared>& job) {
+        const JobResult result = work(job, *lease);
+        lease->release();
+
+        return result;
+    });
+}
+
+void
+PhotoLibraryPanel::Implementation::startQueuedJob(const QString& label, const QueuedWork& work)
+{
+    ++waitingJobs;
+    showMessage(label);
+    updateState();
+    metadata->whenWritten([this, label, work]() {
+        --waitingJobs;
+        runQueuedJob(label, work);
+    });
+}
+
+void
+PhotoLibraryPanel::Implementation::runQueuedJob(const QString& label, const QueuedWork& work)
+{
+    launchJob(label, false, [work](const std::shared_ptr<JobShared>&) { return work(); });
+}
+
+void
+PhotoLibraryPanel::Implementation::launchJob(const QString& label, bool cancellable, const std::function<JobResult(const std::shared_ptr<JobShared>&)>& work)
+{
     shared = std::make_shared<JobShared>();
     shared->text = label;
     progress->setRange(0, 0);
@@ -2273,12 +2326,7 @@ PhotoLibraryPanel::Implementation::runJob(const QString& label, bool cancellable
     cancel->setVisible(cancellable);
     showMessage(label);
     std::shared_ptr<JobShared> job = shared;
-    watcher->setFuture(QtConcurrent::run([work, job, lease]() {
-        const JobResult result = work(job, *lease);
-        lease->release();
-
-        return result;
-    }));
+    watcher->setFuture(QtConcurrent::run([work, job]() { return work(job); }));
     pollTimer->start();
     updateState();
 }
@@ -2311,6 +2359,8 @@ PhotoLibraryPanel::Implementation::finishJob()
     metadata->refresh();
     if (result.error.isEmpty()) {
         showMessage(result.summary);
+    } else if (result.errorOnStatusLine) {
+        showMessage(result.error);
     } else {
         showError(result.error);
     }
@@ -2362,6 +2412,14 @@ PhotoLibraryPanel::~PhotoLibraryPanel()
     _imp->stopSidebar();
     _imp->metadata->setCatalog(nullptr);
     _imp->model->setCatalog(nullptr);
+    if (_imp->paste && _imp->catalog) {
+        // Without their rows the versions already written would show only after a rescan.
+        const std::string error = recordPaste(*_imp->catalog, _imp->paste->batch());
+        if (!error.empty()) {
+            qDebug() << "Photo Library: cannot record the pasted develop:" << QString::fromStdString(error);
+        }
+        _imp->paste.reset();
+    }
 }
 
 PhotoCatalog*
@@ -2399,6 +2457,8 @@ PhotoLibraryPanel::openCatalogFile(const QString& path, bool create)
     _imp->metadata->setCatalog(nullptr);
     _imp->model->setCatalog(nullptr);
     _imp->catalog = std::move(next);
+    // The batch's image ids name other images in this catalog.
+    _imp->lastPaste.reset();
     _imp->selectedFolder = 0;
     _imp->message.clear();
     _imp->filterBar->setFilter(PhotoFilter());

@@ -8,11 +8,15 @@ img_000 and an unrelated overlay.jpg:
   - Ctrl+Shift+V with img_001 and img_002 selected writes img_001.jpg.v001.ntpz and
     img_002.jpg.v001.ntpz, each reading its own image and still the overlay, and both tiles show a
     take;
-  - Undo Paste Develop deletes both files and both tiles lose their take, img_000's take untouched.
+  - Undo Paste Develop deletes both files and both tiles lose their take, img_000's take untouched;
+  - a develop with no Read of its own image (img_003's take reading img_000) is refused on the
+    status line and writes nothing;
+  - after a paste, opening another catalog turns Undo Paste Develop off and leaves the pasted file.
 
 Shot: photo-library-paste-develop.png (img_001 and img_002 with their pasted takes).
 """
 import os
+import shutil
 import sys
 import traceback
 import zipfile
@@ -102,6 +106,9 @@ try:
         catalog_path = os.path.join(root, "library.ntcat")
         if os.path.exists(catalog_path):
             os.remove(catalog_path)
+        other_catalog_path = os.path.join(root, "other.ntcat")
+        if os.path.exists(other_catalog_path):
+            os.remove(other_catalog_path)
 
         def image(i):
             return os.path.join(photos, "img_%03d.jpg" % i)
@@ -248,6 +255,49 @@ try:
               % ([os.path.exists(take_file(i)) for i in (1, 2)], [takes_of(n) for n in targets]))
         check(os.path.exists(take_file(0)) and takes_of("img_000.jpg") == 1, "img_000's take is untouched")
         check(not prop("natronPhotoLibraryCanUndoPaste") and not undo.isEnabled(), "there is nothing left to undo")
+
+        def develop_keys(key):
+            view.setFocus()
+            QApplication.sendEvent(view, QKeyEvent(QEvent.KeyPress, key, modifiers))
+            QApplication.sendEvent(view, QKeyEvent(QEvent.KeyRelease, key, modifiers))
+
+        gt.section("a develop with no Read of its image is refused")
+        shutil.copy(take_file(0), take_file(3))
+        rescan.trigger()
+        ok = yield ("until", settled(lambda: takes_of("img_003.jpg") == 1 and idle()), 60.0)
+        require(ok, "img_003 has the copied take (%r)" % takes_of("img_003.jpg"))
+        select(["img_003.jpg"])
+        yield ("sleep", SETTLE_MS)
+        develop_keys(Qt.Key_C)
+        ok = yield ("until", lambda: prop("natronPhotoLibraryCopiedDevelop") == take_file(3), POLL_TIMEOUT_S)
+        require(ok, "img_003's take is copied (%r)" % prop("natronPhotoLibraryCopiedDevelop"))
+        select(["img_001.jpg"])
+        yield ("sleep", SETTLE_MS)
+        develop_keys(Qt.Key_V)
+        ok = yield ("until", settled(lambda: "no Read of img_003.jpg" in (prop("natronPhotoLibraryMessage") or "") and idle()), 60.0)
+        check(ok, "the status line says the develop has no Read of img_003 (%r)" % prop("natronPhotoLibraryMessage"))
+        check(QApplication.activeModalWidget() is None, "no dialog opens for the refusal")
+        check(not os.path.exists(take_file(1)), "nothing is written for img_001")
+        check(not prop("natronPhotoLibraryCanUndoPaste"), "there is nothing to undo after the refusal")
+
+        gt.section("undo does not follow into another catalog")
+        select(["img_000.jpg"])
+        yield ("sleep", SETTLE_MS)
+        develop_keys(Qt.Key_C)
+        ok = yield ("until", lambda: prop("natronPhotoLibraryCopiedDevelop") == take_file(0), POLL_TIMEOUT_S)
+        require(ok, "img_000's take is copied again (%r)" % prop("natronPhotoLibraryCopiedDevelop"))
+        select(["img_001.jpg"])
+        yield ("sleep", SETTLE_MS)
+        develop_keys(Qt.Key_V)
+        ok = yield ("until", settled(lambda: os.path.exists(take_file(1)) and idle()
+                                     and prop("natronPhotoLibraryCanUndoPaste")), 60.0)
+        require(ok, "img_001 gets the pasted take (report %r)" % prop("natronPhotoLibraryPasteReport"))
+        yield from gt.run_modal(new_catalog, "PhotoCatalogDialog", gt.fill_file_dialog(other_catalog_path))
+        ok = yield ("until", lambda: prop("natronPhotoLibraryCatalog") == other_catalog_path and idle(), POLL_TIMEOUT_S)
+        require(ok, "the other catalog is open (%r)" % prop("natronPhotoLibraryCatalog"))
+        check(not prop("natronPhotoLibraryCanUndoPaste") and not undo.isEnabled(),
+              "Undo Paste Develop is off in the other catalog")
+        check(os.path.exists(take_file(1)), "the pasted take stays on disk")
 
         faulthandler.cancel_dump_traceback_later()
 

@@ -149,7 +149,7 @@ try:
         return found, out
 
     def image_size(path):
-        m = re.search(r"(\d+) x (\d+)", run_tool(["oiiotool", "--info", path]))
+        m = re.search(r"(\d+)\s*x\s*(\d+)", run_tool(["oiiotool", "--info", path]))
         return (int(m.group(1)), int(m.group(2))) if m else None
 
     def check_output(path, label, channels=3):

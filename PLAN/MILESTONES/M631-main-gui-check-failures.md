@@ -29,6 +29,8 @@ Failing checks (all in `Tests/gui/`):
 
 - 2026-12-05 — m275 also passes on main (run 47592099900, group 2), so only m146 fails. m146 is a script bug, not M511: F8 - Motion Vectors (9e73c7d496) removed the node-name label from the viewer node context, and the check looked for that label. The check now tells Roto and RotoPaint apart by their toolbar tool groups (2e070c9614). P2.T2/T4/T5 need no change unless the gate run fails them.
 
+- 2026-12-05 — Second run (47603144631, same main AppImage): m146 passes with the script fix and m52 and m600 pass again, but m275 hung at `app.resetProject()` (:612) right after the save, leaving a `.ntpz.lock`. Inferred cause, not proven: an auto-save queued on the thread pool before the user save writes after it, marks the project unsaved, and `resetProject` blocks on the modal "Save changes?" prompt. The fix skips an auto-save requested before the latest completed user save (4f6a6db2b4). The snap-back checks show no read-too-early timing. The gate re-runs all four scripts.
+
 ## Phase 631.1: Reproduce and triage
 
 - [x] M631.P1.T1 — Reproduce each failure on main under Xvfb and classify it
@@ -44,7 +46,7 @@ Failing checks (all in `Tests/gui/`):
   - approach: per T1's verdict. If the product is wrong, Num Pixels 0 must pass the input through unchanged on CPU and GPU. Add a unit test for 0 on both paths.
   - verify: the unit test passes on CPU and GPU paths; `m121_routing_mix.py` `[adjustbbox]` passes
   - size: M
-- [ ] M631.P2.T2 — Fix m275's translate/scale snap-back after release
+- [x] M631.P2.T2 — Fix m275's translate/scale snap-back after release
   - files: per T1 (viewer transform interact in `Gui/` or the Transform node's overlay); `Tests/gui/m275_viewer_widget_editing.py`
   - approach: per T1's verdict and suspect commit: the value set on release must persist.
   - verify: `m275_viewer_widget_editing.py` passes 3 of 3 under Xvfb

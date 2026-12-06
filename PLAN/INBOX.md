@@ -39,3 +39,7 @@
 - from: natron-executor-networked-1
 - refs: M478
 - body: New milestone "Lens Focus Groups And Breathing" (E24, after M478 - Cinema And Vintage Lens Prescriptions). Traced lenses currently focus by shifting the image plane only, so focus breathing and close-focus behaviour of real lenses (moving inner/floating groups, front-anamorphic focusing cylinders that keep X and Y focus together) are not modelled; M478's anamorphic reconstructions show an X/Y focus split at close focus as a result. Goal: support multi-position focus in prescriptions (the patent tables' variable gaps per focus distance, as in the Leitz Prime and Master Prime examples, and Zemax multi-configuration focus) in Engine/Optics, the bundled lens format/converter, the lens tables and ZDefocus's focus control, so breathing and close-focus aberrations follow the real design. User asked for this follow-up on 2026-12-05.
+
+### 2026-12-05T23:59:00-05:00 — change-request
+- refs: none
+- New E2 milestone, suggested name "GUI Watchdog Native Stacks": when the GUI-test watchdog (Tests/gui/guitest.py / run-gui-test.sh) times out, it records only Python faulthandler stacks, so a hang inside a C++ call (a modal dialog, a blocking quit) can't be told apart from a deadlock. Also record the active modal widget (QApplication.activeModalWidget() title/text) and, where available, native stacks (eu-stack or gdb batch) of the Natron process. Found in M631 - Main GUI Check Failures, where m275's hang at app.resetProject() had to be diagnosed by inference.

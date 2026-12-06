@@ -35,6 +35,7 @@
 #include <gtest/gtest.h>
 
 #include "Engine/Geo/GeoOpenVDBTools.h"
+#include "Engine/Geo/GeoPacked.h"
 
 #pragma push_macro("foreach")
 #pragma push_macro("emit")
@@ -124,6 +125,25 @@ makeFog()
     pathDesc.name = "path";
     pathDesc.storage = eGeoStorageString;
     b.addAttribute(eGeoAttribClassPrimitive, pathDesc).setString(0, "/geo/fog");
+
+    return std::make_shared<const GeoDetail>(b.finish());
+}
+
+// Three packed copies of makeFog(), moved 2 apart along x, so centred near x = 2.875, 4.875 and
+// 6.875.
+GeoDetailConstPtr
+makeFogCopies()
+{
+    const GeoDetailConstPtr fog = makeFog();
+    GeoDetailBuilder b;
+    for (int i = 0; i < 3; ++i) {
+        const double x = 2. * double(i);
+        const GeoOffset pivot = b.appendPoints(1);
+        b.setPointPosition(pivot, x, 0., 0.);
+        GeoMatrix4 move = geoMatrixIdentity();
+        move[3] = x;
+        geoAppendPackedGeometry(b, pivot, fog, move);
+    }
 
     return std::make_shared<const GeoDetail>(b.finish());
 }
@@ -725,4 +745,40 @@ TEST_F(GeoDisplayMarkersTest, ServedFogVolumeGetsAVolumeGuideAtItsPath)
     _display.setGeometrySceneIndex(nullptr);
     sync();
     EXPECT_TRUE(_display.servedVolumeGuides()->empty());
+}
+
+TEST_F(GeoDisplayMarkersTest, PackedFogVolumeGetsAGuidePerInstance)
+{
+    const GeoSceneIndexRefPtr index = GeoSceneIndex::New();
+    _display.setGeometrySceneIndex(get_pointer(index));
+    serve(makeFogCopies());
+    sync();
+    EXPECT_EQ(_display.getSdfSurfaceCount(), 0);
+
+    const PXR_NS::SdfPathVector volumes = index->volumePaths();
+    ASSERT_EQ(volumes.size(), 1u);
+    const PXR_NS::HdSceneIndexPrim prim = index->GetPrim(volumes.front());
+    ASSERT_EQ(prim.primType, PXR_NS::HdPrimTypeTokens->volume);
+    const PXR_NS::SdfPath origin = PXR_NS::HdPrimOriginSchema::GetFromParent(prim.dataSource).GetOriginPath(PXR_NS::HdPrimOriginSchemaTokens->scenePath);
+    ASSERT_FALSE(origin.IsEmpty());
+
+    const std::shared_ptr<const std::vector<SceneGuides::Guide>> served = _display.servedVolumeGuides();
+    ASSERT_TRUE(served != nullptr);
+    ASSERT_EQ(served->size(), 3u);
+    for (int i = 0; i < 3; ++i) {
+        const SceneGuides::Guide& guide = (*served)[std::size_t(i)];
+        EXPECT_EQ(guide.kind, SceneGuides::eGuideKindVolume) << i;
+        EXPECT_EQ(guide.path, origin.GetString()) << i;
+        EXPECT_EQ(guide.segments.size(), 24u) << i;
+        const double x = 2.875 + 2. * double(i);
+        const PXR_NS::GfRange3d world = guide.bounds.ComputeAlignedRange();
+        EXPECT_TRUE(world.Contains(PXR_NS::GfVec3d(x, -0.125, -0.125))) << i << " " << world;
+        EXPECT_GT(world.GetMin()[0], x - 0.875) << i << " " << world;
+        EXPECT_LT(world.GetMax()[0], x + 0.875) << i << " " << world;
+
+        // A click through an instance's centre picks that instance's guide.
+        PXR_NS::GfVec3d entering, leaving;
+        const PXR_NS::GfRay ray(PXR_NS::GfVec3d(x, -0.125, 10.), PXR_NS::GfVec3d(0., 0., -1.));
+        EXPECT_EQ(SceneGuides::hitVolume(ray, *served, &entering, &leaving), i);
+    }
 }

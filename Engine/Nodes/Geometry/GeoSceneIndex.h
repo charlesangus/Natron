@@ -77,8 +77,9 @@ typedef PXR_NS::TfRefPtr<GeoSceneIndex> GeoSceneIndexRefPtr;
  * whose volumeFieldBinding names each field by its field:<name> relationship, and an openvdbAsset
  * prim per grid at the convert's field path, whose volumeField holds the attributes the convert
  * gives the OpenVDBAsset prim, filePath resolved. A field whose file is absent or resolves to
- * nothing is not served, nor bound. Volumes drawn as isosurfaces, and volumes inside prototypes,
- * are not served.
+ * nothing is not served, nor bound. Volumes drawn as isosurfaces are not served. A volume inside a
+ * prototype is served under the prototype like its other prims, its fields with it, and Storm
+ * draws it once per instance.
  *
  * Native instances are served as UsdImaging's native instancing would draw them: the prim holding
  * them is an instancer whose prototypes are the roots under its class child, each instance adding
@@ -158,6 +159,9 @@ public:
 
     /** @brief Where the prim for the convert's @p convertPath sits in this scene index. */
     PXR_NS::SdfPath indexPath(const PXR_NS::SdfPath& convertPath) const;
+
+    /** @brief The index paths of the volume prims served now, in path order, without building them. */
+    PXR_NS::SdfPathVector volumePaths() const;
 
     /** @brief The primOrigin container a prim standing for the convert's @p convertPath carries. */
     static PXR_NS::HdContainerDataSourceHandle primOriginSource(const PXR_NS::SdfPath& convertPath);

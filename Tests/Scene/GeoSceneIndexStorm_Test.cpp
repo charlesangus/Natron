@@ -28,6 +28,7 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -210,6 +211,25 @@ public:
     // The colour AOV of one frame at the centre of the view, straight from the render buffer.
     GfVec4f centreColour()
     {
+        const std::vector<GfVec4f> colours = coloursAt({ GfVec2i(kSize / 2, kSize / 2) });
+
+        return colours.empty() ? GfVec4f(0.f) : colours.front();
+    }
+
+    // The pixel the view draws the world point @p world at, rows counted from the bottom as the
+    // render buffer stores them.
+    static GfVec2i pixelOf(const GfVec3d& world)
+    {
+        const GfFrustum frustum = viewFrustum();
+        const GfVec3d ndc = (frustum.ComputeViewMatrix() * frustum.ComputeProjectionMatrix()).Transform(world);
+
+        return GfVec2i(int((ndc[0] * 0.5 + 0.5) * kSize), int((ndc[1] * 0.5 + 0.5) * kSize));
+    }
+
+    // The colour AOV of one frame at each of @p pixels, straight from the render buffer; empty
+    // with error() set when it cannot be read.
+    std::vector<GfVec4f> coloursAt(const std::vector<GfVec2i>& pixels)
+    {
         StormGLSection section;
         section.collectWith(_engine->GetHgi());
         const GfFrustum frustum = viewFrustum();
@@ -223,40 +243,50 @@ public:
                 break;
             }
         }
-        GfVec4f colour(0.f);
+        std::vector<GfVec4f> colours;
         HdRenderBuffer* buffer = _engine->GetAovRenderBuffer(HdAovTokens->color);
         if (!buffer) {
             _error = "Storm rendered no colour AOV";
 
-            return colour;
+            return colours;
         }
         buffer->Resolve();
         const std::size_t width = buffer->GetWidth();
-        const std::size_t pixel = (buffer->GetHeight() / 2) * width + width / 2;
+        const std::size_t height = buffer->GetHeight();
         const HdFormat format = buffer->GetFormat();
         const unsigned char* const data = static_cast<const unsigned char*>(buffer->Map());
         if (!data) {
             _error = "the colour AOV could not be read back";
 
-            return colour;
+            return colours;
         }
-        const unsigned char* const at = data + pixel * HdDataSizeOfFormat(format);
-        for (int c = 0; c < 4; ++c) {
-            if (format == HdFormatFloat16Vec4) {
-                GfHalf h;
-                std::memcpy(&h, at + c * sizeof(GfHalf), sizeof(h));
-                colour[c] = float(h);
-            } else if (format == HdFormatFloat32Vec4) {
-                std::memcpy(&colour[c], at + c * sizeof(float), sizeof(float));
-            } else if (format == HdFormatUNorm8Vec4) {
-                colour[c] = float(at[c]) / 255.f;
-            } else {
-                _error = "the colour AOV has an unexpected format";
+        for (const GfVec2i& p : pixels) {
+            if ((p[0] < 0) || (p[1] < 0) || (std::size_t(p[0]) >= width) || (std::size_t(p[1]) >= height)) {
+                _error = "a pixel lies outside the colour AOV";
+                colours.push_back(GfVec4f(0.f));
+                continue;
             }
+            const std::size_t pixel = std::size_t(p[1]) * width + std::size_t(p[0]);
+            const unsigned char* const at = data + pixel * HdDataSizeOfFormat(format);
+            GfVec4f colour(0.f);
+            for (int c = 0; c < 4; ++c) {
+                if (format == HdFormatFloat16Vec4) {
+                    GfHalf h;
+                    std::memcpy(&h, at + c * sizeof(GfHalf), sizeof(h));
+                    colour[c] = float(h);
+                } else if (format == HdFormatFloat32Vec4) {
+                    std::memcpy(&colour[c], at + c * sizeof(float), sizeof(float));
+                } else if (format == HdFormatUNorm8Vec4) {
+                    colour[c] = float(at[c]) / 255.f;
+                } else {
+                    _error = "the colour AOV has an unexpected format";
+                }
+            }
+            colours.push_back(colour);
         }
         buffer->Unmap();
 
-        return colour;
+        return colours;
     }
 
     // The prim paths a pick over the whole view reports, as the viewer's prim and marquee picks
@@ -410,4 +440,44 @@ TEST(GeoSceneIndexStorm, AServedFogVolumeDrawsAtItsCentre)
         difference = std::max(difference, std::abs(drawn[c] - empty[c]));
     }
     EXPECT_GT(difference, 0.01f) << "empty " << empty << ", with the fog volume " << drawn;
+}
+
+TEST(GeoSceneIndexStorm, EachInstanceOfAPackedFogVolumeDrawsAtItsCentre)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    // The fog cube's voxels span [-0.625, 0.375] on each axis; the offsets put the instance
+    // centres at the camera's height and depth 0, across the view.
+    const double centre = -0.125;
+    const double xs[] = { -1.5, 0.3, 2.1 };
+    std::vector<std::array<double, 3>> offsets;
+    std::vector<GfVec2i> pixels;
+    for (const double x : xs) {
+        offsets.push_back({ x - centre, 0.4 - centre, -centre });
+        pixels.push_back(StormView::pixelOf(GfVec3d(x, 0.4, 0.)));
+    }
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    GeoUsdConvertOptions options;
+    options.volumeDirectory = dir.path().toStdString();
+    const std::shared_ptr<GeoUsdConvert> fog = std::make_shared<GeoUsdConvert>(GeoSceneIndexFixtures::makeVolumeCopies(GeoSceneIndexFixtures::fogCube(4.f), offsets), options);
+
+    const GeoSceneIndexRefPtr geometry = GeoSceneIndex::New();
+    StormView view(geometry);
+    ASSERT_TRUE(view.error().empty()) << view.error();
+    const std::vector<GfVec4f> empty = view.coloursAt(pixels);
+    ASSERT_TRUE(view.error().empty()) << view.error();
+    geometry->update(fog);
+    const std::vector<GfVec4f> drawn = view.coloursAt(pixels);
+    ASSERT_TRUE(view.error().empty()) << view.error();
+    ASSERT_EQ(drawn.size(), pixels.size());
+    ASSERT_EQ(empty.size(), pixels.size());
+    for (std::size_t i = 0; i < pixels.size(); ++i) {
+        float difference = 0.f;
+        for (int c = 0; c < 4; ++c) {
+            difference = std::max(difference, std::abs(drawn[i][c] - empty[i][c]));
+        }
+        EXPECT_GT(difference, 0.01f) << "instance " << i << " at pixel " << pixels[i] << ": empty " << empty[i] << ", with the fog volumes " << drawn[i];
+    }
 }

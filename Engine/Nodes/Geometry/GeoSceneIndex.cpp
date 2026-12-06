@@ -228,24 +228,29 @@ fieldFile(const GeoUsdConvert& convert,
 }
 
 // The Hydra type the spec at @p path of type @p usdType is served as, empty when it is not served.
-// Volumes are served only from their own partitions, where the detail's grids are, and only when
-// they draw as volumes: GeoDisplay draws the others as isosurfaces at the volume's path. A field
-// with no file to read is left out, as Storm would find nothing to draw from it.
+// A volume, at the top or inside a prototype, is judged by the partition of the convert that builds
+// it, which holds its grids, and is served only when it draws as a volume: the others are drawn as
+// isosurfaces at the volume's path. A field with no file to read is left out, as Storm would find
+// nothing to draw from it.
 TfToken
 servedType(const GeoUsdConvert& convert,
            const SdfPath& path,
-           int partition,
            const TfToken& usdType)
 {
     const TfToken type = hydraType(usdType);
     if (type != HdPrimTypeTokens->volume && type != openvdbAssetType()) {
         return type;
     }
-    const std::size_t p = std::size_t(partition);
-    if (convert.partitionKind(p) != eGeoUsdPrimVolume || geoVDBVolumeDisplaysAsSurface(*convert.detail(), convert.partitionPrimitives(p))) {
+    const GeoUsdConvert* owner = convert.specOwner(path);
+    const int partition = owner ? owner->specPartition(path) : -1;
+    if (partition < 0) {
         return TfToken();
     }
-    if (type == openvdbAssetType() && fieldFile(convert, convert.partitionValues(p).get(), path).GetAssetPath().empty()) {
+    const std::size_t p = std::size_t(partition);
+    if (owner->partitionKind(p) != eGeoUsdPrimVolume || geoVDBVolumeDisplaysAsSurface(*owner->detail(), owner->partitionPrimitives(p))) {
+        return TfToken();
+    }
+    if (type == openvdbAssetType() && fieldFile(*owner, owner->partitionValues(p).get(), path).GetAssetPath().empty()) {
         return TfToken();
     }
 
@@ -1147,7 +1152,8 @@ HdContainerDataSourceHandle
 GeoSceneIndex::Snapshot::buildVolumeField(const Prim& prim) const
 {
     const GeoUsdConvert& c = *convert;
-    const std::shared_ptr<const GeoUsdValueMap> values = c.partitionValues(std::size_t(prim.partition));
+    // A prototype's values belong to the prototype's own convert, which field() reaches.
+    const std::shared_ptr<const GeoUsdValueMap> values = prim.instancer.IsEmpty() ? c.partitionValues(std::size_t(prim.partition)) : nullptr;
     TfTokenVector names;
     std::vector<HdDataSourceBaseHandle> sources;
     names.push_back(HdVolumeFieldSchemaTokens->filePath);
@@ -1424,6 +1430,20 @@ GeoSceneIndex::GetChildPrimPaths(const SdfPath& primPath) const
     return prim ? prim->children : SdfPathVector();
 }
 
+SdfPathVector
+GeoSceneIndex::volumePaths() const
+{
+    const std::shared_ptr<const Snapshot> s = snapshot();
+    SdfPathVector paths;
+    for (const auto& entry : s->prims) {
+        if (entry.second->type == HdPrimTypeTokens->volume) {
+            paths.push_back(entry.first);
+        }
+    }
+
+    return paths;
+}
+
 void
 GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next)
 {
@@ -1459,7 +1479,7 @@ GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next)
             if (partition >= 0 && servedKind(c.partitionKind(std::size_t(partition)))) {
                 TfToken usdType;
                 fieldAs(c, path, SdfFieldKeys->TypeName, &usdType);
-                const TfToken type = servedType(c, path, partition, usdType);
+                const TfToken type = servedType(c, path, usdType);
                 NativeInstancing native;
                 if (hydraType(usdType).IsEmpty() && nativeInstancing(c, path, &native)) {
                     natives.emplace(path, std::move(native));
@@ -1486,7 +1506,7 @@ GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next)
             TfToken usdType;
             fieldAs(c, source, SdfFieldKeys->TypeName, &usdType);
             if (partition >= 0 && servedKind(c.partitionKind(std::size_t(partition)))) {
-                prim->type = servedType(c, source, partition, usdType);
+                prim->type = servedType(c, source, usdType);
                 prim->partition = partition;
             }
             fieldAs(c, source, SdfChildrenKeys->PropertyChildren, &prim->properties);

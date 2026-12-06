@@ -26,6 +26,7 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <array>
 #include <initializer_list>
 #include <map>
 #include <memory>
@@ -1309,4 +1310,86 @@ TEST(GeoSceneIndex, AFogVolumeTurnedLevelSetIsRemoved)
     EXPECT_FALSE(t.recorder.removed.empty());
     EXPECT_TRUE(t.recorder.added.empty());
     EXPECT_EQ(t.index->GetPrim(volume).dataSource, nullptr);
+}
+
+namespace {
+
+std::vector<std::array<double, 3>>
+threeVolumeOffsets()
+{
+    return { { -1.5, 0., 0. }, { 0.5, 0., 0. }, { 2.5, 0., 0. } };
+}
+
+// The paths of the prims of @p type that @p index serves, in path order.
+SdfPathVector
+servedOfType(const HdSceneIndexBase& index,
+             const TfToken& type)
+{
+    SdfPathVector paths;
+    for (const auto& [path, primType] : pullAll(index)) {
+        if (primType == type) {
+            paths.push_back(path);
+        }
+    }
+
+    return paths;
+}
+
+} // namespace
+
+TEST(GeoSceneIndex, APackedFogVolumeIsServedOnceUnderItsPrototype)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const GeoSceneIndexRefPtr index = serve(makeVolumeCopies(fogCube(), threeVolumeOffsets()), SdfPath::AbsoluteRootPath(), volumeOptions(dir));
+    const std::shared_ptr<const GeoUsdConvert> convert = index->convert();
+    ASSERT_TRUE(convert != nullptr);
+
+    const SdfPathVector volumes = servedOfType(*index, HdPrimTypeTokens->volume);
+    ASSERT_EQ(volumes.size(), 1u);
+    const SdfPath volume = volumes.front();
+    EXPECT_TRUE(volume.HasPrefix(quadRoot())) << volume;
+    EXPECT_EQ(index->volumePaths(), volumes);
+    EXPECT_TRUE(convert->hasSpec(volume));
+
+    const HdSceneIndexPrim prim = index->GetPrim(volume);
+    EXPECT_EQ(originOf(prim), volume);
+    const HdInstancedBySchema instancedBy = HdInstancedBySchema::GetFromParent(prim.dataSource);
+    EXPECT_EQ(typed<VtArray<SdfPath>>(instancedBy.GetPaths()), VtArray<SdfPath>({ instancerPath() }));
+    EXPECT_EQ(typed<VtArray<SdfPath>>(instancedBy.GetPrototypeRoots()), VtArray<SdfPath>({ quadRoot() }));
+    expectIdentityWorld(prim, volume.GetString());
+
+    const HdSceneIndexPrim instancer = index->GetPrim(instancerPath());
+    EXPECT_EQ(HdInstancerTopologySchema::GetFromParent(instancer.dataSource).ComputeInstanceIndicesForProto(volume), VtIntArray({ 0, 1, 2 }));
+    const VtValue translations = primvarValue(instancer, HdInstancerTokens->instanceTranslations);
+    ASSERT_TRUE(translations.IsHolding<VtVec3fArray>());
+    EXPECT_EQ(translations.UncheckedGet<VtVec3fArray>(), VtVec3fArray({ GfVec3f(-1.5f, 0.f, 0.f), GfVec3f(0.5f, 0.f, 0.f), GfVec3f(2.5f, 0.f, 0.f) }));
+
+    const std::map<TfToken, SdfPath> staged = stagedFields(*convert, volume);
+    ASSERT_EQ(staged.size(), 1u);
+    EXPECT_EQ(staged.count(TfToken("density")), 1u);
+    EXPECT_EQ(servedBinding(prim), staged);
+    EXPECT_EQ(servedOfType(*index, TfToken("openvdbAsset")), SdfPathVector({ staged.begin()->second }));
+    for (const auto& [name, field] : staged) {
+        EXPECT_TRUE(field.HasPrefix(quadRoot())) << field;
+        const HdSceneIndexPrim fieldPrim = index->GetPrim(field);
+        EXPECT_EQ(originOf(fieldPrim), field);
+        const HdVolumeFieldSchema schema = HdVolumeFieldSchema::GetFromParent(fieldPrim.dataSource);
+        const VtValue file = convertValue(*convert, field.AppendProperty(UsdVolTokens->filePath));
+        ASSERT_TRUE(file.IsHolding<SdfAssetPath>()) << field;
+        const SdfAssetPath served = typed<SdfAssetPath>(schema.GetFilePath());
+        EXPECT_EQ(served.GetAssetPath(), file.UncheckedGet<SdfAssetPath>().GetAssetPath()) << field;
+        EXPECT_FALSE(served.GetResolvedPath().empty()) << field;
+        EXPECT_EQ(VtValue(typed<TfToken>(schema.GetFieldName())), convertValue(*convert, field.AppendProperty(UsdVolTokens->fieldName))) << field;
+    }
+}
+
+TEST(GeoSceneIndex, APackedVolumeDrawnAsAnIsosurfaceIsNotServed)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const GeoSceneIndexRefPtr index = serve(makeVolumeCopies(levelSetSphere(), threeVolumeOffsets()), SdfPath::AbsoluteRootPath(), volumeOptions(dir));
+    EXPECT_TRUE(servedOfType(*index, HdPrimTypeTokens->volume).empty());
+    EXPECT_TRUE(servedOfType(*index, TfToken("openvdbAsset")).empty());
+    EXPECT_TRUE(index->volumePaths().empty());
 }

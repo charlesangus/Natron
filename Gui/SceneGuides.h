@@ -194,14 +194,16 @@ std::vector<Guide> buildGuides(const PXR_NS::UsdStageRefPtr& stage,
                                double length,
                                VolumeFileBounds* volumeFiles = nullptr);
 
-// The guide of the volume prim index holds at path, for a volume served with no stage behind it:
-// the box its bound fields' files record around their grids, through the prim's xform, at the path
-// its primOrigin scenePath names (the prim's own path without one). Reads each file's grid metadata
-// through VolumeFields' cache on the calling thread. False, and no guide, when the prim is no
-// visible volume or none of its fields' grids has bounds.
-bool buildServedVolumeGuide(const PXR_NS::HdSceneIndexBase& index,
-                            const PXR_NS::SdfPath& path,
-                            Guide* guide);
+// Appends to guides the guides of the volume prim index holds at path, for a volume served with no
+// stage behind it, and returns how many: one per instance Storm draws it at, or one when nothing
+// instances it. Each is the box its bound fields' files record around their grids, through the
+// prim's xform and that instance's transforms, at the path its primOrigin scenePath names (the
+// prim's own path without one), the path a pick of any instance of a served prim reports. Reads
+// each file's grid metadata through VolumeFields' cache on the calling thread. None when the prim
+// is no visible volume or none of its fields' grids has bounds.
+int appendServedVolumeGuides(const PXR_NS::HdSceneIndexBase& index,
+                             const PXR_NS::SdfPath& path,
+                             std::vector<Guide>* guides);
 
 // The index of the guide nearest pixel within kHitTolerancePixels, or -1; *world is the point hit.
 // Guides at skipPath are ignored, as are volume guides: hitVolume() picks a volume by its inside. A

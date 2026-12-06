@@ -2619,14 +2619,8 @@ struct GeoDisplay::Implementation {
         }
         std::vector<SceneGuides::Guide> built;
         if (index && served) {
-            for (std::size_t partition = 0; partition < served->partitionCount(); ++partition) {
-                if (served->partitionKind(partition) != eGeoUsdPrimVolume) {
-                    continue;
-                }
-                SceneGuides::Guide guide;
-                if (SceneGuides::buildServedVolumeGuide(*index, index->indexPath(served->partitionPath(partition)), &guide)) {
-                    built.push_back(std::move(guide));
-                }
+            for (const SdfPath& volume : index->volumePaths()) {
+                SceneGuides::appendServedVolumeGuides(*index, volume, &built);
             }
         }
         std::lock_guard<std::mutex> lock(mutex);

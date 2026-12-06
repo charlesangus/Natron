@@ -2718,6 +2718,17 @@ GeoUsdConvert::specPartition(const SdfPath& path) const
     return e ? int(e->partition) : -1;
 }
 
+const GeoUsdConvert*
+GeoUsdConvert::specOwner(const SdfPath& path) const
+{
+    const SpecEntry* e = findEntry(path);
+    if (!e) {
+        return nullptr;
+    }
+
+    return e->prototype >= 0 ? delegateFor(*e)->specOwner(path) : this;
+}
+
 bool
 GeoUsdConvert::hasSpec(const SdfPath& path) const
 {

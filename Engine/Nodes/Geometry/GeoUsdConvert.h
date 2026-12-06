@@ -319,6 +319,13 @@ public:
      **/
     int specPartition(const PXR_NS::SdfPath& path) const;
 
+    /**
+     * @brief The convert that builds the spec at @p path: this one, or for a spec inside a packed
+     * prototype the prototype's own convert, through every level of nesting; null when absent.
+     * Its specPartition() and partitionKind() say what the spec is made from.
+     **/
+    const GeoUsdConvert* specOwner(const PXR_NS::SdfPath& path) const;
+
     bool hasSpec(const PXR_NS::SdfPath& path) const;
 
     /** @brief SdfSpecTypeUnknown when absent. */

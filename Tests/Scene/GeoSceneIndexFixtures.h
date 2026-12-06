@@ -23,6 +23,7 @@
 // The details the GeoSceneIndex tests and the parity checks run on. Header-only so any scene
 // test can serve the same geometry.
 
+#include <array>
 #include <memory>
 #include <span>
 #include <string>
@@ -325,6 +326,23 @@ makeVolume(const std::vector<std::pair<NATRON_NAMESPACE::GeoVDBGridBaseConstPtr,
     NATRON_NAMESPACE::GeoDetailBuilder b;
     for (const auto& grid : grids) {
         NATRON_NAMESPACE::geoAppendVDB(b, grid.first, grid.second);
+    }
+
+    return finish(b);
+}
+
+// Packed copies of one volume of @p grid, named density, one per offset, each translated by it.
+inline NATRON_NAMESPACE::GeoDetailConstPtr
+makeVolumeCopies(const NATRON_NAMESPACE::GeoVDBGridBaseConstPtr& grid,
+                 const std::vector<std::array<double, 3>>& offsets)
+{
+    using namespace NATRON_NAMESPACE;
+    const GeoDetailConstPtr volume = makeVolume({ { grid, "density" } });
+    GeoDetailBuilder b;
+    for (const std::array<double, 3>& offset : offsets) {
+        const GeoOffset pivot = b.appendPoints(1);
+        b.setPointPosition(pivot, offset[0], offset[1], offset[2]);
+        geoAppendPackedGeometry(b, pivot, volume, translation(offset[0], offset[1], offset[2]));
     }
 
     return finish(b);

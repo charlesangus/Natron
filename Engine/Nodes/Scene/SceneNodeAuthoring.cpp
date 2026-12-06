@@ -67,6 +67,7 @@
 #include "Engine/Nodes/Scene/SceneProjectionCameras.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/SceneTeardown.h"
+#include "Engine/Nodes/Scene/TexturePaintBase.h"
 #include "Engine/Nodes/Scene/USDProject3D.h"
 #include "Engine/Project.h"
 #include "Engine/ViewIdx.h"
@@ -2809,6 +2810,13 @@ getOwnLiveTextureSource(const EffectInstance& sourceEffect,
     if (LiveTextureStore::instance().getFrozen(node.get(), &frozenHash, &frozenVarying)) {
         source->contentHash = frozenHash;
         source->varying = frozenVarying;
+    } else if (const TexturePaintBase* const paint = dynamic_cast<const TexturePaintBase*>(input.get())) {
+        // Strokes committed into the stored textures leave them their address, so that painting
+        // reloads nothing.
+        U64 address;
+        if (paint->getLiveTextureAddress(&address)) {
+            source->contentHash = address;
+        }
     }
     const AppInstancePtr app = consumer.getApp();
     if (app && app->getProject()) {

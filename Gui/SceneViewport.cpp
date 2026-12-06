@@ -12824,9 +12824,11 @@ struct SceneViewport::Implementation {
     U64 pendingSerial = 0;
     SceneLoadSetPtr pendingLoadSet;
     SceneLoadReachPtr pendingReach;
-    // Main thread: what the next requestSync()'s payload was evaluated for.
+    // Main thread: what the next requestSync()'s payload was evaluated for, and the last one's.
     SceneLoadSetPtr requestedLoadSet;
     SceneLoadReachPtr requestedReach;
+    SceneLoadSetPtr sentLoadSet;
+    SceneLoadReachPtr sentReach;
 
     // The draw rules of the scene the worker last matched, and how many times they changed; the
     // load thread matches them again after each load, so a pattern finds what the load brought.
@@ -14410,6 +14412,8 @@ SceneViewport::requestSync(const ScenePayload& payload,
         }
         _imp->pendingLoadSet = payload.isEmpty() ? SceneLoadSetPtr() : _imp->requestedLoadSet;
         _imp->pendingReach = payload.isEmpty() ? SceneLoadReachPtr() : _imp->requestedReach;
+        _imp->sentLoadSet = _imp->pendingLoadSet;
+        _imp->sentReach = _imp->pendingReach;
     }
     _imp->requestedLoadSet.reset();
     _imp->requestedReach.reset();
@@ -16227,18 +16231,46 @@ SceneViewport::cancelPendingLoads()
     noteDrawPolicySettled();
 }
 
+namespace {
+bool
+sameLoadSet(const SceneLoadSetPtr& a,
+            const SceneLoadSetPtr& b)
+{
+    return (a == b) || (a && b && (*a == *b));
+}
+
+bool
+sameReach(const SceneLoadReachPtr& a,
+          const SceneLoadReachPtr& b)
+{
+    return (a == b) || (a && b && (a->getPrefixes() == b->getPrefixes()));
+}
+} // anon namespace
+
 void
 SceneViewport::setScene(const ScenePayload& payload,
                         double frame,
                         double framesPerSecond)
 {
+    const NodePtr viewed = _imp->viewedNodeProvider ? _imp->viewedNodeProvider() : NodePtr();
+    // The very scene asked for last, which a node painting into textures that keep their address
+    // evaluates to again, leaves nothing to sync: the textures were patched in place.
+    const ScenePayload& requested = _imp->requestedPayload;
+    const bool stageCurrent = (_imp->syncedSerial < _imp->requestedSerial) || (_imp->error.isEmpty() && _imp->renderer.hasScene());
+    if (!payload.isEmpty() && payload.isSameStack(requested) && (payload.getStackHash() == requested.getStackHash()) && (payload.getDrawRules() == requested.getDrawRules())
+        && _imp->requestedError.isEmpty() && stageCurrent && (frame == _imp->frame) && (framesPerSecond == _imp->framesPerSecond) && (viewed == _imp->sceneNode.lock())
+        && !_imp->previewAwaitsSync && !_imp->lockedMoveAwaitsSync && sameLoadSet(_imp->requestedLoadSet, _imp->sentLoadSet) && sameReach(_imp->requestedReach, _imp->sentReach)) {
+        _imp->requestedLoadSet.reset();
+        _imp->requestedReach.reset();
+
+        return;
+    }
     _imp->frame = frame;
     _imp->framesPerSecond = framesPerSecond;
     // The same stack as asked for last most likely leaves the stage as it is, so a frame rendering it
     // goes on. It still goes through the worker, which syncs what the stage really holds and
     // passes on what the scene was evaluated for.
     const bool keepsFrame = !payload.isEmpty() && _imp->requestedError.isEmpty() && !_imp->requestedLiveTextures && payload.isSameStack(_imp->requestedPayload);
-    const NodePtr viewed = _imp->viewedNodeProvider ? _imp->viewedNodeProvider() : NodePtr();
     const bool newNode = viewed != _imp->sceneNode.lock();
     _imp->sceneNode = viewed;
     requestSync(payload, QString(), keepsFrame);

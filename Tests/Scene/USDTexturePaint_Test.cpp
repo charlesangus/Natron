@@ -6556,7 +6556,36 @@ TEST_F(USDTexturePaintTest, CheckerboardCubeShowsThePaintOverTheCheckerboardAfte
     EXPECT_TRUE(varies) << "the checkerboard's squares";
 }
 
-TEST_F(USDTexturePaintTest, ADirectPenStrokeKeepsItsTextureAddressUntilPenUp)
+namespace {
+std::vector<RotoStrokeItemPtr>
+allStrokes(const NodePtr& paint)
+{
+    std::vector<RotoStrokeItemPtr> strokes;
+    for (const RotoLayerPtr& layer : paint->getCurveContext()->getLayers()) {
+        for (const RotoItemPtr& item : layer->getItems()) {
+            RotoStrokeItemPtr stroke = std::dynamic_pointer_cast<RotoStrokeItem>(item);
+            if (stroke && (std::find(strokes.begin(), strokes.end(), stroke) == strokes.end())) {
+                strokes.push_back(stroke);
+            }
+        }
+    }
+
+    return strokes;
+}
+
+std::size_t
+totalRenders()
+{
+    std::size_t total = 0;
+    for (const std::pair<const int, std::size_t>& count : LiveTextureStore::instance().getRenderCounts()) {
+        total += count.second;
+    }
+
+    return total;
+}
+} // anon namespace
+
+TEST_F(USDTexturePaintTest, ADirectPenStrokeCommitsIntoItsTextureInPlace)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -6623,6 +6652,7 @@ TEST_F(USDTexturePaintTest, ADirectPenStrokeKeepsItsTextureAddressUntilPenUp)
     }
     ASSERT_FALSE(heldUris.empty());
 
+    const std::vector<RotoStrokeItemPtr> strokesBefore = allStrokes(paint);
     USDTexturePaintInteract* view = effect->getViewInteract();
     ASSERT_TRUE(view != nullptr);
     ASSERT_TRUE(view->penDown(viewCamera(), 1500, 1000, kRedU, 0.5, 1., 1., time));
@@ -6657,18 +6687,78 @@ TEST_F(USDTexturePaintTest, ADirectPenStrokeKeepsItsTextureAddressUntilPenUp)
     EXPECT_TRUE(view->penUp());
     EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint); }, 30000));
     EXPECT_FALSE(effect->isStrokeFrozen());
-
-    LiveTextureSource after;
-    ASSERT_TRUE(readSource(&after));
-    EXPECT_NE(before.contentHash, after.contentHash) << "pen-up moves the texture to a new address";
-    EXPECT_NE(uri, after.getUri(time));
     EXPECT_GT(landings->getValue(), generation);
     const int landed = landings->getValue();
     pumpFor(500);
-    LiveTextureSource settled;
-    ASSERT_TRUE(readSource(&settled));
-    EXPECT_EQ(after.contentHash, settled.contentHash) << "the address changes once";
     EXPECT_EQ(landed, landings->getValue());
+
+    // The stroke's landing moved the node's hash, but not the texture's address.
+    LiveTextureSource after;
+    ASSERT_TRUE(readSource(&after));
+    EXPECT_EQ(before.contentHash, after.contentHash) << "pen-up keeps the texture's address";
+    EXPECT_EQ(uri, after.getUri(time));
+
+    // A viewer preparing the committed scene finds every texture stored.
+    const std::size_t rendersBefore = totalRenders();
+    const LiveTextureStore::Stats statsBefore = LiveTextureStore::instance().getStats();
+    prepared = false;
+    failed = -1;
+    std::thread again([&]() {
+        failed = LiveTextureStore::instance().prepare(LiveTextureSourceList(1, after), time);
+        prepared = true;
+    });
+    EXPECT_TRUE(pumpUntil([&]() { return prepared.load(); }, 60000));
+    again.join();
+    EXPECT_EQ(0, failed.load());
+    EXPECT_EQ(rendersBefore, totalRenders()) << "nothing is rendered again";
+    EXPECT_EQ(statsBefore.versions, LiveTextureStore::instance().getStats().versions);
+
+    // The stored texture holds what the last patch painted.
+    LiveTexturePatch last;
+    {
+        std::lock_guard<std::mutex> lock(heardMutex);
+        ASSERT_FALSE(heard.empty());
+        last = heard.back();
+    }
+    ASSERT_TRUE(bool(last.rgba));
+    ASSERT_FALSE(last.rect.isNull());
+    bool found = false;
+    for (const std::string& held : heldUris) {
+        const LiveTextureBufferConstPtr buffer = LiveTextureStore::instance().find(held);
+        ASSERT_TRUE(bool(buffer)) << held;
+        if ((buffer->getWidth() != last.width) || (buffer->getHeight() != last.height)) {
+            continue;
+        }
+        std::size_t differences = 0;
+        for (int y = last.rect.y1; y < last.rect.y2; ++y) {
+            const float* expected = last.rgba->data() + std::size_t(y - last.rect.y1) * std::size_t(last.rect.width()) * 4;
+            const float* stored = buffer->getRow(y) + std::size_t(last.rect.x1) * 4;
+            for (std::size_t i = 0; i < std::size_t(last.rect.width()) * 4; ++i) {
+                differences += (expected[i] != stored[i]) ? 1 : 0;
+            }
+        }
+        found = found || (differences == 0);
+    }
+    EXPECT_TRUE(found) << "the committed paint is in the stored texture";
+
+    // Undoing the stroke gives the texture a new address.
+    RotoStrokeItemPtr stroke;
+    for (const RotoStrokeItemPtr& candidate : allStrokes(paint)) {
+        if (std::find(strokesBefore.begin(), strokesBefore.end(), candidate) == strokesBefore.end()) {
+            stroke = candidate;
+        }
+    }
+    ASSERT_TRUE(bool(stroke));
+    RotoCurveInteractPtr interact = RotoCurveInteract::create(effect);
+    ASSERT_TRUE(bool(interact));
+    AddStrokeUndoCommand command(interact, stroke);
+    command.redo();
+    command.undo();
+    EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint); }, 30000));
+    LiveTextureSource undone;
+    ASSERT_TRUE(readSource(&undone));
+    EXPECT_NE(before.contentHash, undone.contentHash) << "an undo moves the texture to a new address";
+    EXPECT_NE(uri, undone.getUri(time));
 }
 
 namespace {

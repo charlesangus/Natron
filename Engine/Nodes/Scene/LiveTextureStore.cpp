@@ -1614,13 +1614,20 @@ LiveTextureStore::getFrozen(const Node* node,
     return true;
 }
 
-void
+bool
 LiveTextureStore::thaw(const Node* node)
 {
     // Waits for a patch under way, so that none lands after the node's hash moves on.
     std::lock_guard<std::mutex> patching(_patchMutex);
     std::lock_guard<std::mutex> lock(_mutex);
-    _frozen.erase(node);
+    const std::map<const Node*, Frozen>::iterator found = _frozen.find(node);
+    if (found == _frozen.end()) {
+        return false;
+    }
+    const bool whole = !found->second.incomplete;
+    _frozen.erase(found);
+
+    return whole;
 }
 
 std::vector<LiveTexturePatch>
@@ -1643,9 +1650,16 @@ LiveTextureStore::patchFrozen(const Node* node,
         LiveTextureBufferConstPtr buffer;
     };
     std::vector<Target> targets;
+    const auto markIncomplete = [this, node]() {
+        std::lock_guard<std::mutex> lock(_mutex);
+        const std::map<const Node*, Frozen>::iterator frozen = _frozen.find(node);
+        if (frozen != _frozen.end()) {
+            frozen->second.incomplete = true;
+        }
+    };
     {
         std::lock_guard<std::mutex> lock(_mutex);
-        const std::map<const Node*, Frozen>::const_iterator frozen = _frozen.find(node);
+        const std::map<const Node*, Frozen>::iterator frozen = _frozen.find(node);
         if (frozen == _frozen.end()) {
             return patches;
         }
@@ -1662,6 +1676,9 @@ LiveTextureStore::patchFrozen(const Node* node,
             }
             // A texture in shared memory is mapped read-only.
             if (!entry.second.buffer->getFilePath().empty()) {
+                if (!rect.intersect(origin.window).isNull()) {
+                    frozen->second.incomplete = true;
+                }
                 continue;
             }
             Target target;
@@ -1677,11 +1694,12 @@ LiveTextureStore::patchFrozen(const Node* node,
         const RectI& window = target.origin.window;
         const int width = target.buffer->getWidth();
         const int height = target.buffer->getHeight();
-        if ((window.width() != width) || (window.height() != height)) {
-            continue;
-        }
         RectI painted = rect.intersect(window);
         if (painted.isNull()) {
+            continue;
+        }
+        if ((window.width() != width) || (window.height() != height)) {
+            markIncomplete();
             continue;
         }
         const bool fill = !target.origin.premultiplied;
@@ -1696,6 +1714,7 @@ LiveTextureStore::patchFrozen(const Node* node,
         }
         std::vector<float> texels;
         if (!render(target.origin.tile ? target.origin.tile : tile, target.origin.layer, rendered, &texels) || (texels.size() != std::size_t(rendered.width()) * std::size_t(rendered.height()) * 4)) {
+            markIncomplete();
             continue;
         }
         if (fill) {
@@ -1733,7 +1752,12 @@ LiveTextureStore::patchFrozen(const Node* node,
             std::lock_guard<std::mutex> lock(_mutex);
             const std::map<const Node*, Frozen>::iterator frozen = _frozen.find(node);
             const std::map<std::string, Entry>::iterator entry = _entries.find(target.uri);
-            if ((frozen == _frozen.end()) || (entry == _entries.end()) || (entry->second.buffer != target.buffer)) {
+            if ((frozen == _frozen.end()) || (entry == _entries.end())) {
+                continue;
+            }
+            // Rendered again meanwhile, from paint this patch may postdate.
+            if (entry->second.buffer != target.buffer) {
+                frozen->second.incomplete = true;
                 continue;
             }
             LiveTextureBufferConstPtr buffer = target.buffer;
@@ -1743,6 +1767,7 @@ LiveTextureStore::patchFrozen(const Node* node,
                 if ((uses != _bufferUses.end()) && (uses->second > 1)) {
                     const std::shared_ptr<LiveTextureBuffer> copy = LiveTextureBuffer::create(width, height);
                     if (!copy) {
+                        frozen->second.incomplete = true;
                         continue;
                     }
                     for (int y = 0; y < height; ++y) {

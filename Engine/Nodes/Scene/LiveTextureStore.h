@@ -443,11 +443,14 @@ public:
                    bool* varying = nullptr) const WARN_UNUSED_RETURN;
 
     /**
-     * @brief Ends freeze(). The node's hash must then differ from every one it had while frozen,
-     * as the patched textures, left for renderers still reading them, show what the strokes
-     * painted rather than what their URIs name.
+     * @brief Ends freeze(). The patched textures stay under their URIs, for renderers still
+     * reading them. They show what the strokes painted, so the node either keeps its frozen
+     * address for what it now renders, which they then match, or moves to one that differs from
+     * every address it had while frozen. Returns whether every patch since freeze() was written
+     * in full: false when one was skipped or failed, leaving a stored texture of the frozen
+     * address unlike the node's render.
      **/
-    void thaw(const Node* node);
+    bool thaw(const Node* node);
 
     /**
      * @brief Called with rect, in the pixels of the source's image (of tile for a UDIM tile), and
@@ -535,6 +538,8 @@ private:
         bool varying = false;
         // What patchFrozen() rewrote, owned by this URI alone.
         std::set<LiveTextureBufferConstPtr> patched;
+        // A texture the patched rectangle reaches was left as it was.
+        bool incomplete = false;
     };
     std::map<const Node*, Frozen> _frozen;
     // Held while patchFrozen() writes and while listeners are added or removed.

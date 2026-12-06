@@ -305,9 +305,12 @@ public:
 
     /**
      * @brief Ends freezeStroke(): the node's hash moves on from every one it had while frozen and,
-     * with land, the paint lands and the node is evaluated. Main thread.
+     * with land, the paint lands and the node is evaluated. inPlace is for a Direct stroke whose
+     * last paint was patched into the textures: when every patch was written in full and nothing
+     * but the strokes changed since the freeze, the textures keep their address, now showing what
+     * the node renders, so no renderer reloads them (getLiveTextureAddress()). Main thread.
      **/
-    void commitStroke(bool land);
+    void commitStroke(bool land, bool inPlace = false);
 
     // Ends freezeStroke() for a stroke that began nothing, leaving the hash as it is. Main thread.
     void abandonStroke();
@@ -316,6 +319,13 @@ public:
     {
         return _strokeFrozen.load();
     }
+
+    /**
+     * @brief The address, a hash the node had, that its live textures keep after strokes
+     * committed in place; false when they take the node's hash. It holds until anything else
+     * changes: a stroke undone or redone, a knob, an input, the project. MT-safe.
+     **/
+    bool getLiveTextureAddress(U64* contentHash) const WARN_UNUSED_RETURN;
 
     // Drops the page journal of every Direct session, so that what an undo takes off is replayed.
     void clearDirectJournalsForTesting();
@@ -1355,6 +1365,15 @@ private:
      * the last patch, or since the freeze. The baker.
      **/
     void patchFrozenTextures(USDTexturePaintDirect& direct);
+    /**
+     * @brief A digest of what the node's hash folds but its strokes and the counters their
+     * landing bumps: its other knobs, its inputs and the project. False when a knob has an
+     * expression, which can read what this does not see.
+     **/
+    bool getNonPaintDigest(U64* digest) const WARN_UNUSED_RETURN;
+    // nonPaint with the strokes, which getLiveTextureAddress() holds to.
+    U64 getLiveTextureGuard(U64 nonPaint) const WARN_UNUSED_RETURN;
+    void forgetLiveTextureAddress();
     // Drops the paint-through inputs and samplers of every texel set of session. The baker.
     void dropDirectPaintThrough(const RotoLayerPtr& session);
     // Lands the paint now when final, else once 100 ms passed since the last landing. Main thread.
@@ -1493,6 +1512,15 @@ private:
     std::atomic<quint64> _strokeFreezes { 0 };
     // Bumped by each commit, in the node's hash.
     std::atomic<quint64> _strokeCommits { 0 };
+    // A frozen stroke painted a plane the textures were not patched with.
+    std::atomic<bool> _strokeUnpatched { false };
+    // getNonPaintDigest() when the stroke was frozen; main thread.
+    bool _frozenNonPaintValid = false;
+    U64 _frozenNonPaint = 0;
+    // The address a stroke committed in place left, 0 for none, and getLiveTextureGuard() then.
+    mutable std::mutex _liveAddressMutex;
+    mutable U64 _liveAddress = 0;
+    mutable U64 _liveAddressGuard = 0;
 };
 
 NATRON_NAMESPACE_EXIT

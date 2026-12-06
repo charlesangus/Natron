@@ -478,7 +478,7 @@ TexturePaintBase::~TexturePaintBase()
     }
     // The store compares the node's address, which a later node may take.
     if (const Node* frozen = _frozenNode.exchange(nullptr)) {
-        LiveTextureStore::instance().thaw(frozen);
+        (void)LiveTextureStore::instance().thaw(frozen);
     }
     USDTexturePaintBaker::retire(std::move(_baker));
     USDTexturePaintFileQueue::forgetOwner(_bakeOwnerId);
@@ -5183,7 +5183,7 @@ TexturePaintBase::landDirectPaint(bool final)
     // A frozen stroke lands once, as it ends: until then its paint is patched into the textures.
     if (_strokeFrozen.load()) {
         if (final && !_directPenDown.load()) {
-            commitStroke(true);
+            commitStroke(true, true);
         }
 
         return;
@@ -5241,8 +5241,13 @@ TexturePaintBase::patchFrozenTextures(USDTexturePaintDirect& direct)
             direct.patchedFrom = after->pages;
         }
     }
+    if (!after) {
+        return;
+    }
     // Only colour is patched; any other painted plane shows once the stroke lands.
-    if (!after || !direct.plane.isColorLayer()) {
+    if (!direct.plane.isColorLayer()) {
+        _strokeUnpatched = true;
+
         return;
     }
     const std::map<int, std::vector<RectI>> changed = changedTexels(before, after->pages, direct.size);
@@ -5304,7 +5309,13 @@ TexturePaintBase::freezeStroke()
     if (!node || _strokeFrozen.load()) {
         return false;
     }
-    LiveTextureStore::instance().freeze(node.get(), getHash(), isFrameVaryingOrAnimated_Recursive());
+    U64 address = getHash();
+    if (!getLiveTextureAddress(&address)) {
+        address = getHash();
+    }
+    _frozenNonPaintValid = getNonPaintDigest(&_frozenNonPaint);
+    _strokeUnpatched = false;
+    LiveTextureStore::instance().freeze(node.get(), address, isFrameVaryingOrAnimated_Recursive());
     _frozenNode = node.get();
     const quint64 freezes = ++_strokeFreezes;
     {
@@ -5322,12 +5333,30 @@ TexturePaintBase::freezeStroke()
 }
 
 void
-TexturePaintBase::commitStroke(bool land)
+TexturePaintBase::commitStroke(bool land,
+                               bool inPlace)
 {
     if (!_strokeFrozen.exchange(false)) {
         return;
     }
-    LiveTextureStore::instance().thaw(_frozenNode.exchange(nullptr));
+    const Node* const frozen = _frozenNode.exchange(nullptr);
+    U64 address = 0;
+    bool varying = true;
+    U64 nonPaint = 0;
+    const bool adopt = inPlace && frozen && !_strokeUnpatched.load() && _frozenNonPaintValid
+        && LiveTextureStore::instance().getFrozen(frozen, &address, &varying) && !varying && !isFrameVaryingOrAnimated_Recursive()
+        && getNonPaintDigest(&nonPaint) && (nonPaint == _frozenNonPaint);
+    // Set before the thaw, so that no reader finds the node neither frozen nor at its address.
+    if (adopt) {
+        const U64 guard = getLiveTextureGuard(nonPaint);
+        std::lock_guard<std::mutex> lock(_liveAddressMutex);
+        _liveAddress = address;
+        _liveAddressGuard = guard;
+    }
+    const bool whole = LiveTextureStore::instance().thaw(frozen);
+    if (!adopt || !whole) {
+        forgetLiveTextureAddress();
+    }
     ++_strokeCommits;
     if (const NodePtr node = getNode()) {
         node->markHashDirty();
@@ -5351,8 +5380,105 @@ TexturePaintBase::abandonStroke()
     if (!_strokeFrozen.exchange(false)) {
         return;
     }
-    LiveTextureStore::instance().thaw(_frozenNode.exchange(nullptr));
+    // Whatever was patched meanwhile is in the textures of the address held.
+    forgetLiveTextureAddress();
+    (void)LiveTextureStore::instance().thaw(_frozenNode.exchange(nullptr));
     notePaintBusy();
+}
+
+void
+TexturePaintBase::forgetLiveTextureAddress()
+{
+    std::lock_guard<std::mutex> lock(_liveAddressMutex);
+    _liveAddress = 0;
+    _liveAddressGuard = 0;
+}
+
+bool
+TexturePaintBase::getNonPaintDigest(U64* digest) const
+{
+    const AppInstancePtr app = getApp();
+    const ProjectPtr project = app ? app->getProject() : ProjectPtr();
+    if (!project) {
+        return false;
+    }
+    ContentHasher h;
+    for (const KnobIPtr& knob : getKnobs_mt_safe()) {
+        // A landing bumps the generation without changing what the textures show.
+        if (!knob || !knob->isRenderHashed() || (knob->getName() == kTexturePaintParamBakeGeneration)) {
+            continue;
+        }
+        bool expression = false;
+        bool readsOutside = false;
+        knob->getContentHashDependencies(&expression, &readsOutside);
+        if (expression) {
+            return false;
+        }
+        h.appendString(knob->getName());
+        h.appendU64(knob->getContentHash());
+    }
+    const int inputs = getNInputs();
+    h.appendI64(inputs);
+    for (int i = 0; i < inputs; ++i) {
+        const EffectInstancePtr input = getInput(i);
+        h.appendU64(input ? input->getHash() : 0);
+    }
+    std::vector<NodePtr> extra;
+    appendExtraHashSources(&extra);
+    h.appendU64(extra.size());
+    for (const NodePtr& source : extra) {
+        const EffectInstancePtr effect = source ? source->getEffectInstance() : EffectInstancePtr();
+        h.appendU64(effect ? effect->getHash() : 0);
+    }
+    double first = 0.;
+    double last = 0.;
+    project->getFrameRange(&first, &last);
+    h.appendDouble(first);
+    h.appendDouble(last);
+    h.appendU64(project->getContentDigest());
+    *digest = h.finalize();
+
+    return true;
+}
+
+U64
+TexturePaintBase::getLiveTextureGuard(U64 nonPaint) const
+{
+    const NodePtr node = getNode();
+    const RotoCurveContextPtr strokes = node ? node->getCurveContext() : RotoCurveContextPtr();
+    ContentHasher h;
+    h.appendU64(nonPaint);
+    h.appendU64(strokes ? strokes->getContentHash() : 0);
+
+    return h.finalize();
+}
+
+bool
+TexturePaintBase::getLiveTextureAddress(U64* contentHash) const
+{
+    U64 address = 0;
+    U64 guard = 0;
+    {
+        std::lock_guard<std::mutex> lock(_liveAddressMutex);
+        address = _liveAddress;
+        guard = _liveAddressGuard;
+    }
+    if (address == 0) {
+        return false;
+    }
+    U64 nonPaint = 0;
+    if (getNonPaintDigest(&nonPaint) && (getLiveTextureGuard(nonPaint) == guard)) {
+        *contentHash = address;
+
+        return true;
+    }
+    std::lock_guard<std::mutex> lock(_liveAddressMutex);
+    if (_liveAddress == address) {
+        _liveAddress = 0;
+        _liveAddressGuard = 0;
+    }
+
+    return false;
 }
 
 void
@@ -6121,7 +6247,8 @@ void
 TexturePaintBase::quitBackgroundWork(bool /*blocking*/)
 {
     if (_strokeFrozen.exchange(false)) {
-        LiveTextureStore::instance().thaw(_frozenNode.exchange(nullptr));
+        forgetLiveTextureAddress();
+        (void)LiveTextureStore::instance().thaw(_frozenNode.exchange(nullptr));
         ++_strokeCommits;
         if (const NodePtr node = getNode()) {
             node->markHashDirty();

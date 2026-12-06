@@ -83,6 +83,7 @@ The bench case is `overlay_warp` with chain `none`: one Roto node with **every s
   - `samples` read 4294967295 on every pass: the GL_SAMPLES_PASSED read fails on this driver. Not needed for the cause above; left as is.
 
 - 2026-12-06 — **P4.T5 cause and the pixel-identical cut.** The plain path tessellates every cubic at a fixed 100 points (`ROTO_BEZIER_EVAL_ITERATIVE`) and drew lines as GL_LINES pairs: 7,540 vertices per 24-point bench shape (curve 4,752, dashed feather 2,572, selected points 216). The warped path is not a pixel-equal reference: `mapPolyline` simplifies to 1/16 of the map tolerance. The shadow pass draws nothing for Roto (no pen turns it on). Fix 1be7e3942c: joined segments go out as GL_LINE_STRIP runs in one `glMultiDrawArrays` per batch, ~3,953 vertices per shape (~1.98 M at 500), same segments, pixel-identical by the GL rasterization rules. **User (2026-12-06):** bench the strips first (P4.T7); only if GPU time still misses the targets, come back with adaptive tessellation (about one point per 4 screen pixels; slightly different anti-aliased curves, new references for approval).
+- 2026-12-06 — **Phase 4 code gated** (run 47594436558, 4cc80e1c65): full suite 1260/1260, m766/m434/m435 GUI scripts green, the four m766 screenshots byte-identical to the base references. T6 2b6246fb6a: hover median 5.8 ms over 1,891 positions at 500 selected shapes (exact path 18.3 ms, max 50.4 vs 70.8), results identical to the exact path. T3 6b2af9e7d6: unchanged headless redraw median 1.19 ms (was 1.8 ms on CI after P2). T4 4cc80e1c65: one renderer state setup per Roto pass. T5 1be7e3942c: line strips. P4.T7 sitting queued (job m766-p7bench1, base = P3 base AppImage).
 
 
 ## Phase 766.1: Measure
@@ -215,25 +216,25 @@ The bench case is `overlay_warp` with chain `none`: one Roto node with **every s
   - verify: dated Decisions entry with the numbers, the named GPU cause, the hover cost per move, and which of T3–T6 stay (10% rule).
   - size: M
 
-- [ ] M766.P4.T3 — One transform and selection evaluation per shape per pass
+- [x] M766.P4.T3 — One transform and selection evaluation per shape per pass
   - files: `Engine/RotoCurveInteract.{h,cpp}`, `Engine/Bezier.{h,cpp}`, `Engine/RotoDrawableItem.{h,cpp}`, `Tests/RotoCurvesOverlayCache_Test.cpp`, `Tests/RotoOverlayDrawSpeed_Test.cpp`
   - approach: keep `CurvesOverlaySelection` across passes, keyed on a selection/hover/drag generation bumped by every mutation of `selectedItems`, `selectedCps`, `featherBarBeingHovered/Dragged` and `tangentBeingDragged` (`RotoCurveInteract.cpp` ~3277). Evaluate `getOverlayTransformAtTime` once per shape in the walk and pass the matrix and id to a `getOverlayPolygons` overload (`Bezier.cpp` ~3767) and to `keySelectedCpsBox` (~3874); replace the `selectedCps` list compare (~3877) with the generation. Read active/locked/colour under one lock per shape; skip the per-point `isLinkedToTrack` loop when `hasTrackLinks()` is false. Track links, expressions and time still invalidate.
   - verify: new cache tests (select/deselect a point, hover and drag a feather bar, move a linked track each rebuild the right list); existing cache tests pass; `RotoOverlayDrawSpeed_Test` median before/after in Decisions.
   - size: L
 
-- [ ] M766.P4.T4 — One renderer state setup per Roto pass and no redundant per-batch state
+- [x] M766.P4.T4 — One renderer state setup per Roto pass and no redundant per-batch state
   - files: `Engine/OverlaySupport.h`, `Gui/ViewerGL.{h,cpp}`, `Gui/ViewerGLPrivate.h`, `Gui/NodeOverlayRenderer.{h,cpp}`, `Engine/RotoCurveInteract.cpp`, `Tests/NodeOverlayRenderer_Test.cpp`
   - approach: struck P2.T1's batch API (begin/end around `drawCurvesOverlay`'s run loop; one projection query and attrib push per batch; per-list shadow-then-colour kept), plus a pass-wide shadow of smoothing, width and pointer state so unchanged `glEnable`/`glLineWidth`/`glPointSize` calls are skipped. Kept only if T2 shows plain-path renderer time is not just GPU backlog.
   - verify: setup-count and FBO pixel-identity cases in `NodeOverlayRendererTest`; `m434_overlay_cache.py` green.
   - size: L
 
-- [ ] M766.P4.T5 — Remove the plain path's GPU cost named in T2
+- [x] M766.P4.T5 — Remove the plain path's GPU cost named in T2
   - files: per T2 (likely `Gui/NodeOverlayRenderer.cpp`, `Gui/ViewerGL.cpp`, `Engine/OverlayDrawList.cpp`)
   - approach: a state or sync difference from the warped path → make the plain path issue what the warped path issues. Raster/vertex load (dash expansion, smooth lines, shadow) → draw fewer vertices without changing pixels (e.g. merge consecutive dash segments into one GL_LINES batch per list). No pixel-identical cut → record the floor and put a revised target to the user.
   - verify: `m766_roto_overlay_draw.py` 0 differing pixels against base references; NodeOverlayRenderer FBO identity case; gate green.
   - size: L
 
-- [ ] M766.P4.T6 — Cheap hover hit-testing at 500 selected shapes
+- [x] M766.P4.T6 — Cheap hover hit-testing at 500 selected shapes
   - files: `Engine/RotoCurveInteract.{h,cpp}`, `Engine/RotoCurveContext.cpp`, `Engine/Bezier.{h,cpp}`, new `Tests/RotoHoverHitTest_Test.cpp`, `Tests/CMakeLists.txt`
   - approach: in `onOverlayPenMotion` (~4650–4770), `isNearbyBezier` (`RotoCurveContext.cpp` ~690), `isPointOnCurve` (`Bezier.cpp` ~1746) and `isNearbyFeatherBar` (~2668), use the memoised overlay transform instead of `getTransformAtTime`, and reject shapes whose cached `BezierOverlayPolygons` curve/feather box plus tolerance (and feather-bar length) misses the cursor. Hit order and results unchanged.
   - verify: the new test checks the hover result over a grid of positions on 500 selected shapes matches the unfiltered result, and the pen-motion median is ≤ 10 ms on CI; cache tests pass.

@@ -24,19 +24,19 @@ Build and bundle DreamWorks' `materialx_shaders`: native C++/ISPC MoonRay map sh
 
 ## Phase 441.1: Build and bundle
 
-- [ ] M441.P1.T1 — Restore the submodule in the fork
+- [x] M441.P1.T1 — Restore the submodule in the fork
   - files: charlesangus/openmoonray `natron/v2026.29.1` (`.gitmodules`, `moonray/materialx_shaders` gitlink), `tools/ci/local/Dockerfile`
   - approach: on the fork branch, restore the `moonray/materialx_shaders` entry dropped in `35379cc`, with URL `https://github.com/OpenMoonRay/materialx_shaders.git`, and pin it at `9b83c0051418e09869c14e2a86abe788a7ab7dca`. Push the fork and bump `NATRON_MOONRAY_COMMIT` in the Dockerfile to the new super-repository commit.
   - verify: `git ls-tree <new commit> moonray/materialx_shaders` shows the pinned gitlink, and a fresh shallow fetch of the new commit checks out the submodule.
   - size: M
 
-- [ ] M441.P1.T2 — Build the shaders in the image
+- [x] M441.P1.T2 — Build the shaders in the image
   - files: `tools/ci/local/build-moonray.sh`
   - approach: fetch the submodule with the others and set `-DBUILD_MATERIALX_SHADERS=ON`. MaterialX resolves to the image's, through the existing `natron-mtlx-aliases.cmake` include. Install the `ND_*` DSOs into `rdl2dso/` and `materialx_shaders`' library into `lib64/`, and extend the end-of-build checks so every new `.so` resolves only image or prefix libraries. While in the script, do whichever of the three remaining deferred cleanups M345 - VDB Rendering Fixes or M354 - MoonRay Native Shaders has not already done: fix the header's stale reason for not fetching materialx_shaders (~:12), reword the SOURCE text so the unpatched upstream submodules don't read as Natron forks (~:196), and delete or justify the `check_origin` comment (~:58). Rebuild and publish the dev image.
   - verify: the image build passes its checks; `ls /opt/moonray/rdl2dso | grep -c '^ND_'` is at least 500; `ldd` on three sample DSOs shows no missing libraries.
   - size: L
 
-- [ ] M441.P1.T3 — Bundle the DSOs in the AppImage
+- [x] M441.P1.T3 — Bundle the DSOs in the AppImage
   - files: `tools/ci/local/stage-bundle.sh`
   - approach: confirm the `moonray/` copy carries the new DSOs and `lib64` library, and add them if it copies a fixed list. Keep the bundle relocatable (RUNPATH `$ORIGIN/../lib64`).
   - verify: in an extracted AppImage, `moonray/rdl2dso` holds the same `ND_*` count as the image, and `execComp` loads `ND_noise3d_color3` in a smoke render (P1.T4's test run against the AppImage).
@@ -49,3 +49,9 @@ Build and bundle DreamWorks' `materialx_shaders`: native C++/ISPC MoonRay map sh
   - size: M
 
 **Verification gate:** release gate green per `.local/build-mode` on the rebuilt image; `USDRenderMoonRayMtlxShaders_Test` passes in the build tree and against the AppImage; the image's `ND_*` DSO count is recorded in the milestone report. User acceptance is at the UAT of F26 - MaterialX Rendering.
+
+## Decisions
+
+- 2026-12-06 — **Fork branch:** the openmoonray fork now uses per-milestone branches, so the submodule was restored on `natron/m441-materialx-shaders` (291efb254) off the pinned 8aee2ff, not on the stale `natron/v2026.29.1`. `NATRON_MOONRAY_COMMIT` pinned to 291efb254. No newer MaterialX needed.
+- 2026-12-06 — build-moonray.sh also fetches `rats` (LFS smudge skipped): materialx_shaders' configure includes a CMake test module from it that needs `idiff`/`oiiotool`; the script fails early if they're missing. The shaders' ISA is AVX2 (fine for the supported hardware range). Bundle needed no copy change; stage-bundle.sh now checks the staged `ND_*` count equals the prefix's.
+- 2026-12-06 — **The `natron://` live-texture case of M441.P1.T4 moves to M442 - MoonRay MaterialX Backend:** nothing on this branch can author an ND shader with a live-texture input (shader-builder nodes are on F2), and `LiveTextureSceneIndex.cpp` only rewrites `natron://` for UsdUVTexture and Cycles image nodes, so it needs a Natron change for `ND_image_*`/`ND_tiledimage_*`. T4 here covers the ND noise network and a tiled file texture. Code: f1eca66adb.

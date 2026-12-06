@@ -378,7 +378,7 @@ public:
     // How many times a render found a Direct session's published texels stale and painted its own.
     quint64 getDirectPrivateReplayCount() const WARN_UNUSED_RETURN;
 
-    // How many times a stroke being painted was laid again from its start, counted as it settles.
+    // How many times a stroke being painted was laid again from its start.
     quint64 getDirectLiveRestartCount() const WARN_UNUSED_RETURN;
 
     // How many dabs the Direct paints laid, a stroke laid again from its start counting all of its dabs again.
@@ -1411,6 +1411,8 @@ private:
     void pollPaintIdle();
     // Sets paintIdle now when nothing is left, without waiting for the poll. Main thread.
     void settlePaintIdle();
+    // The catch-up scheduleDirectCatchUp() posted, now rather than when it is delivered. Main thread.
+    void runPostedDirectCatchUp();
     // isPaintIdle() but for a frozen stroke. Main thread.
     bool isPaintWorkIdle() const WARN_UNUSED_RETURN;
     /**

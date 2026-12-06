@@ -7200,6 +7200,79 @@ TEST_F(USDTexturePaintTest, PaintOnlyLiveTextureIsServedPremultipliedWhereTheCon
     EXPECT_FALSE(SceneNodeAuthoring::isPremultipliedPaintSource(overBase));
 }
 
+namespace {
+/**
+ * Paints strokeCount pen strokes with Multi-Stroke on and returns the dabs each one laid. Paced, the
+ * event loop runs after every pen event, as under a real pen, so that the baker paints mid-stroke.
+ **/
+std::vector<quint64>
+paintPenStrokes(const NodePtr& paint,
+                USDTexturePaint* effect,
+                int strokeCount,
+                bool paced)
+{
+    std::vector<quint64> laid;
+    USDTexturePaintInteract* view = effect->getViewInteract();
+    EXPECT_TRUE(view != nullptr);
+    if (!view) {
+        return laid;
+    }
+    const double time = paint->getRotoContext()->getTimelineCurrentTime();
+    const auto pace = [&]() {
+        if (paced) {
+            EXPECT_TRUE(pumpUntil([&]() { return !effect->isBaking(); }, 30000));
+        }
+    };
+    double timestamp = 1.;
+    for (int n = 0; n < strokeCount; ++n) {
+        // The rows repeat after eight strokes, so the later strokes cross pages earlier ones painted.
+        const double v = 0.35 + 0.04 * (double)(n % 8);
+        const quint64 dabsBefore = effect->getDirectDabsLaidCount();
+        EXPECT_TRUE(view->penDown(viewCamera(), 1500, 1000, kRedU - 0.06, v, 1., timestamp, time)) << "stroke " << n;
+        pace();
+        for (int i = 1; i <= 4; ++i) {
+            timestamp += 1.;
+            EXPECT_TRUE(view->penMotion(kRedU - 0.06 + 0.02 * i, v, 1., timestamp)) << "stroke " << n;
+            pace();
+        }
+        EXPECT_TRUE(view->penUp());
+        timestamp += 1.;
+        EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint); }, 30000)) << "stroke " << n;
+        laid.push_back(effect->getDirectDabsLaidCount() - dabsBefore);
+    }
+
+    return laid;
+}
+
+void
+expectEachPenStrokeLaysOnlyItsOwnDabs(const NodePtr& paint,
+                                      bool paced)
+{
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    ASSERT_TRUE(effect != nullptr);
+    setPaintModel(paint, USDTexturePaint::ePaintModelDirect);
+    pickBrush(effect);
+    EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint); }, 30000));
+    const std::vector<float> before = tileTexels(renderTile(paint));
+    const std::size_t itemsBefore = allStrokes(paint).size();
+    const quint64 replays = effect->getDirectReplayCount();
+    const quint64 privateReplays = effect->getDirectPrivateReplayCount();
+    const quint64 restarts = effect->getDirectLiveRestartCount();
+
+    const int strokeCount = 12;
+    const std::vector<quint64> laid = paintPenStrokes(paint, effect, strokeCount, paced);
+
+    EXPECT_EQ(itemsBefore + 1, allStrokes(paint).size()) << "Multi-Stroke keeps the strokes in one item";
+    ASSERT_EQ((std::size_t)strokeCount, laid.size());
+    EXPECT_GT(laid[1], 0u);
+    EXPECT_LE((double)laid.back(), 1.5 * (double)laid[1]) << "the last stroke laid " << laid.back() << " dabs, the second " << laid[1];
+    EXPECT_EQ(replays, effect->getDirectReplayCount());
+    EXPECT_EQ(privateReplays, effect->getDirectPrivateReplayCount());
+    EXPECT_EQ(restarts, effect->getDirectLiveRestartCount()) << "each paint continued the dabs the one before laid";
+    EXPECT_GT(countDifferences(before, tileTexels(renderTile(paint)), 0.f), 0u);
+}
+} // anon namespace
+
 // Multi-Stroke adds every pen stroke to one item, so laying the item again whole would make each
 // stroke cost all the strokes before it.
 TEST_F(USDTexturePaintTest, EachDirectPenStrokeLaysOnlyItsOwnDabs)
@@ -7210,41 +7283,18 @@ TEST_F(USDTexturePaintTest, EachDirectPenStrokeLaysOnlyItsOwnDabs)
     NodePtr paint = createPaintedQuads(dir, &unused);
     ASSERT_TRUE(bool(paint));
     useSmallTiles(paint);
-    USDTexturePaint* effect = getUSDTexturePaint(paint);
-    setPaintModel(paint, USDTexturePaint::ePaintModelDirect);
-    pickBrush(effect);
-    EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint); }, 30000));
-    const std::vector<float> before = tileTexels(renderTile(paint));
-    const std::size_t itemsBefore = allStrokes(paint).size();
-    const quint64 replays = effect->getDirectReplayCount();
-    const quint64 privateReplays = effect->getDirectPrivateReplayCount();
+    expectEachPenStrokeLaysOnlyItsOwnDabs(paint, false);
+}
 
-    USDTexturePaintInteract* view = effect->getViewInteract();
-    ASSERT_TRUE(view != nullptr);
-    const double time = paint->getRotoContext()->getTimelineCurrentTime();
-    const int strokeCount = 12;
-    std::vector<quint64> laid;
-    double timestamp = 1.;
-    for (int n = 0; n < strokeCount; ++n) {
-        // The rows repeat after eight strokes, so the later strokes cross pages earlier ones painted.
-        const double v = 0.35 + 0.04 * (double)(n % 8);
-        const quint64 dabsBefore = effect->getDirectDabsLaidCount();
-        ASSERT_TRUE(view->penDown(viewCamera(), 1500, 1000, kRedU - 0.06, v, 1., timestamp, time)) << "stroke " << n;
-        for (int i = 1; i <= 4; ++i) {
-            timestamp += 1.;
-            EXPECT_TRUE(view->penMotion(kRedU - 0.06 + 0.02 * i, v, 1., timestamp)) << "stroke " << n;
-        }
-        EXPECT_TRUE(view->penUp());
-        timestamp += 1.;
-        EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint); }, 30000)) << "stroke " << n;
-        laid.push_back(effect->getDirectDabsLaidCount() - dabsBefore);
-    }
-
-    EXPECT_EQ(itemsBefore + 1, allStrokes(paint).size()) << "Multi-Stroke keeps the strokes in one item";
-    ASSERT_EQ((std::size_t)strokeCount, laid.size());
-    EXPECT_GT(laid[1], 0u);
-    EXPECT_LE((double)laid.back(), 1.5 * (double)laid[1]) << "the last stroke laid " << laid.back() << " dabs, the second " << laid[1];
-    EXPECT_EQ(replays, effect->getDirectReplayCount());
-    EXPECT_EQ(privateReplays, effect->getDirectPrivateReplayCount());
-    EXPECT_GT(countDifferences(before, tileTexels(renderTile(paint)), 0.f), 0u);
+// A stroke painted while the pen is still down first lays a lone point of it, which must not
+// differ from where the stroke's dabs fall once it grows.
+TEST_F(USDTexturePaintTest, EachDirectPenStrokePaintedMidStrokeLaysOnlyItsOwnDabs)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr unused;
+    NodePtr paint = createPaintedQuads(dir, &unused);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    expectEachPenStrokeLaysOnlyItsOwnDabs(paint, true);
 }

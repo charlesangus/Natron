@@ -4845,11 +4845,10 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
     if (!direct.pages) {
         return true;
     }
-    const auto settle = [this](USDTexturePaintDirect::Laid& entry) {
+    const auto settle = [](USDTexturePaintDirect::Laid& entry) {
         if (!entry.live) {
             return;
         }
-        _directLiveRestarts += (quint64)entry.live->restarts();
         entry.journal = std::make_shared<DirectJournal>(entry.live->takeJournal());
         entry.live.reset();
         DirectJournal::account(entry.journal);
@@ -4959,11 +4958,12 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
                 }
             }
             const std::size_t dabsAfter = entry.live->dabCount();
-            const bool fromStart = (entry.live->restarts() != restartsBefore) || (dabsAfter < dabsBefore);
+            const int restartsAfter = entry.live->restarts();
+            _directLiveRestarts += (quint64)(restartsAfter - restartsBefore);
+            const bool fromStart = (restartsAfter != restartsBefore) || (dabsAfter < dabsBefore);
             _directDabsLaid += (quint64)(fromStart ? dabsAfter : dabsAfter - dabsBefore);
         } else {
             // It draws nothing now: what it laid before comes off.
-            _directLiveRestarts += (quint64)entry.live->restarts();
             std::vector<TexelPages::Snapshot> journal = entry.live->takeJournal();
             if (!direct.pages->restore(journal, error)) {
                 return false;
@@ -5092,10 +5092,20 @@ TexturePaintBase::scheduleDirectCatchUp()
     const std::weak_ptr<TexturePaintBase> weak = weakSelf();
     QMetaObject::invokeMethod(qapp, [weak]() {
         if (const std::shared_ptr<TexturePaintBase> self = weak.lock()) {
-            self->notePaintBusy();
-            self->_directCatchUpPosted = false;
-            self->catchUpDirectPaint();
+            if (self->_directCatchUpPosted.load()) {
+                self->notePaintBusy();
+                self->runPostedDirectCatchUp();
+                self->settlePaintIdle();
+            }
         } }, Qt::QueuedConnection);
+}
+
+void
+TexturePaintBase::runPostedDirectCatchUp()
+{
+    if (_directCatchUpPosted.exchange(false)) {
+        catchUpDirectPaint();
+    }
 }
 
 void
@@ -5786,7 +5796,6 @@ TexturePaintBase::clearDirectJournalsForTesting()
         std::lock_guard<std::mutex> lock(direct->mutex);
         for (USDTexturePaintDirect::Laid& laid : direct->laid) {
             if (laid.live) {
-                _directLiveRestarts += (quint64)laid.live->restarts();
                 laid.journal = std::make_shared<DirectJournal>(laid.live->takeJournal());
                 laid.live.reset();
             }
@@ -6818,6 +6827,7 @@ TexturePaintBase::notePaintBusy()
     const std::weak_ptr<TexturePaintBase> weak = weakSelf();
     QTimer::singleShot(kPaintIdlePollMs, [weak]() {
         if (const std::shared_ptr<TexturePaintBase> self = weak.lock()) {
+            self->_paintIdlePollQueued = false;
             self->pollPaintIdle();
         }
     });
@@ -6826,6 +6836,9 @@ TexturePaintBase::notePaintBusy()
 void
 TexturePaintBase::settlePaintIdle()
 {
+    // A landing sets the bake generation, whose evaluation posts a catch-up that would otherwise
+    // keep the idle back for a turn and then for the next poll, even with nothing left to paint.
+    runPostedDirectCatchUp();
     if (isPaintIdle()) {
         pollPaintIdle();
     }
@@ -6834,7 +6847,6 @@ TexturePaintBase::settlePaintIdle()
 void
 TexturePaintBase::pollPaintIdle()
 {
-    _paintIdlePollQueued = false;
     // A deleted node, kept for its undo, polls again once the undo reactivates it.
     const NodePtr node = getNode();
     if (!node || !node->isActivated()) {
@@ -6845,6 +6857,9 @@ TexturePaintBase::pollPaintIdle()
         if (_strokeFrozen.load() && !_directPenDown.load() && isPaintWorkIdle()) {
             ++liveAdoptCounters().refusedNoFinalPaint;
             commitStroke(true);
+            if (isPaintIdle()) {
+                return;
+            }
         }
         notePaintBusy();
 

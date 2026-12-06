@@ -175,15 +175,28 @@ private:
 class AbortFakeViewerUi
     : public OpenGLViewerI {
 public:
-    bool isViewerUIVisible() const OVERRIDE { return true; }
-    double getZoomFactor() const OVERRIDE { return 1.; }
-    void fitImageToFormat() OVERRIDE { }
-    bool isClippingImageToFormat() const OVERRIDE { return true; }
+    bool isViewerUIVisible() const OVERRIDE
+    {
+        noteCall();
+        return true;
+    }
+    double getZoomFactor() const OVERRIDE
+    {
+        noteCall();
+        return 1.;
+    }
+    void fitImageToFormat() OVERRIDE { noteCall(); }
+    bool isClippingImageToFormat() const OVERRIDE
+    {
+        noteCall();
+        return true;
+    }
 
     RectI getImageRectangleDisplayed(const RectI& pixelRod,
                                      const double /*par*/,
                                      unsigned int /*mipmapLevel*/) OVERRIDE
     {
+        noteCall();
         return pixelRod;
     }
 
@@ -196,6 +209,7 @@ public:
                                                       int* tileSize,
                                                       RectI* roiNotRounded) OVERRIDE
     {
+        noteCall();
         const RectI frame(0, 0, kSize >> mipmapLevel, kSize >> mipmapLevel);
         RectI roi = rod.toPixelEnclosing(mipmapLevel, par);
         roi.clip(frame);
@@ -232,16 +246,29 @@ public:
                                           const double par,
                                           unsigned int mipmapLevel) OVERRIDE
     {
+        noteCall();
         RectI roi = rod.toPixelEnclosing(mipmapLevel, par);
         roi.clip(RectI(0, 0, kSize >> mipmapLevel, kSize >> mipmapLevel));
 
         return roi;
     }
 
-    ImageBitDepthEnum getBitDepth() const OVERRIDE { return appPTR->getCurrentSettings()->getViewersBitDepth(); }
-    bool isUserRegionOfInterestEnabled() const OVERRIDE { return false; }
-    RectD getUserRegionOfInterest() const OVERRIDE { return RectD(); }
-    void clearPartialUpdateTextures() OVERRIDE { }
+    ImageBitDepthEnum getBitDepth() const OVERRIDE
+    {
+        noteCall();
+        return appPTR->getCurrentSettings()->getViewersBitDepth();
+    }
+    bool isUserRegionOfInterestEnabled() const OVERRIDE
+    {
+        noteCall();
+        return false;
+    }
+    RectD getUserRegionOfInterest() const OVERRIDE
+    {
+        noteCall();
+        return RectD();
+    }
+    void clearPartialUpdateTextures() OVERRIDE { noteCall(); }
 
     void transferBufferFromRAMtoGPU(const unsigned char* /*ramBuffer*/,
                                     size_t /*bytesCount*/,
@@ -253,6 +280,7 @@ public:
                                     bool /*isFirstTile*/,
                                     TexturePtr* /*texture*/) OVERRIDE
     {
+        noteCall();
     }
 
     void endTransferBufferFromRAMToGPU(int /*textureIndex*/,
@@ -270,6 +298,7 @@ public:
                                        const Point& /*viewportCenter*/,
                                        bool /*isPartialRect*/) OVERRIDE
     {
+        noteCall();
         std::lock_guard<std::mutex> k(shownMutex);
         shownTimes.push_back(time);
     }
@@ -283,73 +312,132 @@ public:
         return ret;
     }
 
-    void disconnectInputTexture(int /*textureIndex*/, bool /*clearRoD*/) OVERRIDE { }
-    void updateColorPicker(int /*textureIndex*/, int /*x*/, int /*y*/) OVERRIDE { }
+    void disconnectInputTexture(int /*textureIndex*/, bool /*clearRoD*/) OVERRIDE { noteCall(); }
+    void updateColorPicker(int /*textureIndex*/, int /*x*/, int /*y*/) OVERRIDE { noteCall(); }
 
     void getTextureColorAt(int /*x*/, int /*y*/, double* r, double* g, double* b, double* a) OVERRIDE
     {
+        noteCall();
         *r = *g = *b = *a = 0.;
     }
 
-    void makeOpenGLcontextCurrent() OVERRIDE { }
-    void removeGUI() OVERRIDE { }
-    ViewIdx getCurrentView() const OVERRIDE { return ViewIdx(0); }
+    void makeOpenGLcontextCurrent() OVERRIDE { noteCall(); }
+    void removeGUI() OVERRIDE { noteCall(); }
+    ViewIdx getCurrentView() const OVERRIDE
+    {
+        noteCall();
+        return ViewIdx(0);
+    }
 
     int getCurrentlyDisplayedTime() const OVERRIDE
     {
+        noteCall();
         return (int)getTimeline()->currentFrame();
     }
 
     void getViewerFrameRange(int* first, int* last) const OVERRIDE
     {
+        noteCall();
+        std::function<void()> hook;
+        if (QThread::currentThread() == QCoreApplication::instance()->thread()) {
+            std::lock_guard<std::mutex> k(frameRangeHookMutex);
+            hook.swap(frameRangeHook);
+        }
+        if (hook) {
+            hook();
+        }
         *first = rangeFirst.load();
         *last = rangeLast.load();
     }
 
-    ViewerCompositingOperatorEnum getCompositingOperator() const OVERRIDE { return eViewerCompositingOperatorNone; }
-    void setCompositingOperator(ViewerCompositingOperatorEnum /*op*/) OVERRIDE { }
+    // Runs once, the next time the main thread reads the frame range: a playback restart reads it before it queues its
+    // task.
+    void setFrameRangeHook(const std::function<void()>& hook)
+    {
+        std::lock_guard<std::mutex> k(frameRangeHookMutex);
+        frameRangeHook = hook;
+    }
+
+    ViewerCompositingOperatorEnum getCompositingOperator() const OVERRIDE
+    {
+        noteCall();
+        return eViewerCompositingOperatorNone;
+    }
+    void setCompositingOperator(ViewerCompositingOperatorEnum /*op*/) OVERRIDE { noteCall(); }
 
     TimeLinePtr getTimeline() const OVERRIDE
     {
+        noteCall();
         return timeline;
     }
 
-    void saveOpenGLContext() OVERRIDE { }
-    void restoreOpenGLContext() OVERRIDE { }
-    void clearLastRenderedImage() OVERRIDE { }
-    void redrawNow() OVERRIDE { }
-    void toWidgetCoordinates(double* /*x*/, double* /*y*/) const OVERRIDE { }
-    void toCanonicalCoordinates(double* /*x*/, double* /*y*/) const OVERRIDE { }
-    int getWidgetFontHeight() const OVERRIDE { return 10; }
-    int getStringWidthForCurrentFont(const std::string& string) const OVERRIDE { return (int)string.size() * 6; }
-    void swapOpenGLBuffers() OVERRIDE { }
-    void redraw() OVERRIDE { }
+    void saveOpenGLContext() OVERRIDE { noteCall(); }
+    void restoreOpenGLContext() OVERRIDE { noteCall(); }
+    void clearLastRenderedImage() OVERRIDE { noteCall(); }
+    void redrawNow() OVERRIDE { noteCall(); }
+    void toWidgetCoordinates(double* /*x*/, double* /*y*/) const OVERRIDE { noteCall(); }
+    void toCanonicalCoordinates(double* /*x*/, double* /*y*/) const OVERRIDE { noteCall(); }
+    int getWidgetFontHeight() const OVERRIDE
+    {
+        noteCall();
+        return 10;
+    }
+    int getStringWidthForCurrentFont(const std::string& string) const OVERRIDE
+    {
+        noteCall();
+        return (int)string.size() * 6;
+    }
+    void swapOpenGLBuffers() OVERRIDE { noteCall(); }
+    void redraw() OVERRIDE { noteCall(); }
 
     void getViewportSize(double& width, double& height) const OVERRIDE
     {
+        noteCall();
         width = kSize;
         height = kSize;
     }
 
     void getPixelScale(double& xScale, double& yScale) const OVERRIDE
     {
+        noteCall();
         xScale = 1.;
         yScale = 1.;
     }
 
-    double getScreenPixelRatio() const OVERRIDE { return 1.; }
+    double getScreenPixelRatio() const OVERRIDE
+    {
+        noteCall();
+        return 1.;
+    }
 
     void getBackgroundColour(double& r, double& g, double& b) const OVERRIDE
     {
+        noteCall();
         r = g = b = 0.;
     }
 
-    RectD getViewportRect() const OVERRIDE { return RectD(0, 0, kSize, kSize); }
+    RectD getViewportRect() const OVERRIDE
+    {
+        noteCall();
+        return RectD(0, 0, kSize, kSize);
+    }
 
     void getCursorPosition(double& x, double& y) const OVERRIDE
     {
+        noteCall();
         x = 0.;
         y = 0.;
+    }
+
+    // Set while the viewer holds no context, so that a call through a pointer kept past its clear is counted.
+    void setDetached(bool isDetached)
+    {
+        detached = isDetached;
+    }
+
+    int takeCallsWhileDetached()
+    {
+        return callsWhileDetached.exchange(0);
     }
 
     TimeLinePtr timeline;
@@ -358,6 +446,19 @@ public:
     std::mutex shownMutex;
     // The time of every image the viewer was handed for display.
     std::vector<int> shownTimes;
+
+private:
+    void noteCall() const
+    {
+        if (detached.load()) {
+            ++callsWhileDetached;
+        }
+    }
+
+    std::atomic<bool> detached { false };
+    mutable std::atomic<int> callsWhileDetached { 0 };
+    mutable std::mutex frameRangeHookMutex;
+    mutable std::function<void()> frameRangeHook;
 };
 
 // The frames the display scheduler displayed, in order, each with when it did.
@@ -915,6 +1016,10 @@ TEST_F(SchedulerAbortLatency, ViewerPlaybackPreparesNoFrameOnceStopped)
     const bool played = pumpUntil([gate]() { return gate->prepares.load() >= 3; }, kStartGuardMs);
     gate->holdNext = true;
     const bool held = played && pumpUntil([gate]() { return gate->held.load(); }, kStartGuardMs);
+    if (!held) {
+        gate->holdNext = false;
+        gate->release = true;
+    }
 
     engine->abortRenderingNoRestart();
     _viewer->renderCurrentFrame(true);
@@ -937,6 +1042,107 @@ TEST_F(SchedulerAbortLatency, ViewerPlaybackPreparesNoFrameOnceStopped)
     EXPECT_FALSE(engine->isDoingSequentialRender());
 }
 
+namespace {
+
+// A stop made off the main thread, as a render failure makes it, run from inside a current-frame request's restart of
+// the playback, between its read of auto-restart and the task it queues.
+struct OffMainThreadStop {
+    std::thread thread;
+    std::atomic<bool> started { false };
+    std::atomic<bool> finished { false };
+    std::atomic<bool> autoRestartWhenStarted { false };
+
+    void startAndWait(const RenderEnginePtr& engine,
+                      qint64 waitMs)
+    {
+        autoRestartWhenStarted = engine->isPlaybackAutoRestartEnabled();
+        started = true;
+        thread = std::thread([this, engine]() {
+            engine->abortRenderingNoRestart();
+            finished = true;
+        });
+        QElapsedTimer clock;
+        clock.start();
+        while (!finished.load() && (clock.elapsed() < waitMs)) {
+            QThread::msleep(2);
+        }
+    }
+
+    ~OffMainThreadStop()
+    {
+        if (thread.joinable()) {
+            thread.join();
+        }
+    }
+};
+
+} // namespace
+
+// A stop made off the main thread while a current-frame request restarts the playback either lands before the request
+// reads auto-restart, or waits until its restart is queued and drops it. Either way no frame is prepared once the
+// playback has stopped.
+TEST_F(SchedulerAbortLatency, ViewerPlaybackStopOffTheMainThreadDropsARacingRestart)
+{
+    const qint64 kStopWaitMs = 300;
+
+    ASSERT_TRUE(createViewer());
+    setSlowKnobs(5);
+    RenderEnginePtr engine = _viewer->getRenderEngine();
+    ASSERT_TRUE(bool(engine));
+    engine->setPlaybackMode(ePlaybackModeLoop);
+
+    std::shared_ptr<PlaybackPrepareGate> gate = std::make_shared<PlaybackPrepareGate>();
+    CountingTestRegistry::setRegionOfDefinitionHook(PlaybackPrepareGate::hookFor(gate));
+
+    engine->renderFromCurrentFrame(false, std::vector<ViewIdx>(1, ViewIdx(0)), eRenderDirectionForward);
+    const bool played = pumpUntil([gate]() { return gate->prepares.load() >= 3; }, kStartGuardMs);
+
+    // Held in a prepare, the playback thread cannot act on the request's abort, so the restart is queued behind it
+    // whichever way the race goes.
+    gate->holdNext = true;
+    const bool held = played && pumpUntil([gate]() { return gate->held.load(); }, kStartGuardMs);
+    if (!held) {
+        gate->holdNext = false;
+        gate->release = true;
+    }
+
+    bool finishedInsideRestart = false;
+    bool stopped = false;
+    int preparesAtStop = 0;
+    int preparesAfterStop = 0;
+    std::shared_ptr<OffMainThreadStop> stop = std::make_shared<OffMainThreadStop>();
+    if (held) {
+        _ui.setFrameRangeHook([stop, engine]() { stop->startAndWait(engine, kStopWaitMs); });
+        engine->renderCurrentFrame(false, true);
+        // Called here rather than from the event loop, so that no other event reads the frame range first.
+        engine->onCurrentFrameRenderRequestPosted();
+        _ui.setFrameRangeHook(std::function<void()>());
+        finishedInsideRestart = stop->finished.load();
+        if (stop->thread.joinable()) {
+            stop->thread.join();
+        }
+        gate->release = true;
+        stopped = pumpUntil([&engine]() { return !engine->isDoingSequentialRender(); }, kWatchdogMs);
+        preparesAtStop = gate->prepares.load();
+        pumpUntil([]() { return false; }, 500);
+        preparesAfterStop = gate->prepares.load() - preparesAtStop;
+    }
+    if (stop->thread.joinable()) {
+        stop->thread.join();
+    }
+    stopPlayback(engine);
+    CountingTestRegistry::setRegionOfDefinitionHook(CountingTestRegistry::RenderHook());
+
+    ASSERT_TRUE(played) << "the playback prepared " << gate->prepares.load() << " frame(s)";
+    ASSERT_TRUE(held) << "the scheduler thread was never held in a prepare";
+    ASSERT_TRUE(stop->started.load()) << "the request did not restart the playback";
+    EXPECT_TRUE(stop->autoRestartWhenStarted.load()) << "the request restarted a playback with auto-restart off";
+    EXPECT_FALSE(finishedInsideRestart) << "the stop ran between the restart's read of auto-restart and its queued task";
+    EXPECT_TRUE(stopped) << "the playback played on after the stop";
+    EXPECT_EQ(0, preparesAfterStop);
+    EXPECT_FALSE(engine->isPlaybackAutoRestartEnabled());
+}
+
 // The viewer's widget goes away again and again while its playback prepares and renders frames, at a spread of points
 // in the playback. Nothing is handed to the widget once its context is cleared, and the viewer plays again once it has
 // one back.
@@ -955,10 +1161,14 @@ TEST_F(SchedulerAbortLatency, ViewerPlaybackSurvivesItsUiContextClearedInALoop)
     CountingTestRegistry::setRegionOfDefinitionHook(PlaybackPrepareGate::hookFor(gate));
 
     int roundsPrepared = 0;
+    int roundsLeftToTheClear = 0;
+    int roundsEndedByTheClear = 0;
     std::size_t shownAfterClear = 0;
+    int callsAfterClear = 0;
     for (int i = 0; i < kRounds; ++i) {
         // Every round prepares its frames afresh rather than taking them from the cache.
         appPTR->clearAllCaches();
+        _ui.setDetached(false);
         _viewer->setUiContext(&_ui);
         const int preparesBefore = gate->prepares.load();
         const int preparesWanted = 1 + (i % 4);
@@ -967,13 +1177,26 @@ TEST_F(SchedulerAbortLatency, ViewerPlaybackSurvivesItsUiContextClearedInALoop)
             ++roundsPrepared;
         }
         _viewer->invalidateUiContext();
+        _ui.setDetached(true);
         _ui.takeShownTimes();
-        stopPlayback(engine);
+        // Every other round leaves the stop to the clear alone, as closing a viewer in the GUI does.
+        if (i % 2) {
+            ++roundsLeftToTheClear;
+            if (pumpUntil([&engine]() { return !engine->isDoingSequentialRender(); }, kWatchdogMs)) {
+                ++roundsEndedByTheClear;
+            } else {
+                stopPlayback(engine);
+            }
+        } else {
+            stopPlayback(engine);
+        }
         // Frames handed to the main thread before the stop are presented, or dropped, from its event loop.
         pumpUntil([]() { return false; }, 20);
         shownAfterClear += _ui.takeShownTimes().size();
+        callsAfterClear += _ui.takeCallsWhileDetached();
     }
 
+    _ui.setDetached(false);
     _viewer->setUiContext(&_ui);
     std::vector<int> shownTimes;
     engine->renderFromCurrentFrame(false, std::vector<ViewIdx>(1, ViewIdx(0)), eRenderDirectionForward);
@@ -988,7 +1211,9 @@ TEST_F(SchedulerAbortLatency, ViewerPlaybackSurvivesItsUiContextClearedInALoop)
     CountingTestRegistry::setRegionOfDefinitionHook(CountingTestRegistry::RenderHook());
 
     EXPECT_EQ(kRounds, roundsPrepared);
+    EXPECT_EQ(roundsLeftToTheClear, roundsEndedByTheClear) << "the clear alone did not end the playback";
     EXPECT_EQ(0u, shownAfterClear);
+    EXPECT_EQ(0, callsAfterClear) << "the viewer called into its widget once its context was cleared";
     EXPECT_TRUE(played) << "the viewer displayed " << shownTimes.size() << " image(s) once its context was back";
 }
 

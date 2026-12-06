@@ -6,10 +6,15 @@ renders and takes long enough for the viewer to go while one is in flight.
   close-tab     a new Viewer starts playing and its tab is closed after a delay that varies from
                 round to round, ROUNDS times;
   delete-node   the same, but the Viewer node is destroyed instead of its tab being closed;
+  current-frame a new Viewer, not playing, seeks to a frame no case has rendered and is closed, by
+                its tab or by destroying its node in turn, while that one frame renders,
+                FRAME_ROUNDS times;
   play-after    a new Viewer plays: its frame advances and it shows the graph.
 
 After each case the app must still be up with no modal dialog open, and the viewer that plays
-afterwards must show no error message.
+afterwards must show no error message. Most playback rounds must have closed a viewer that was
+playing, read from that viewer's own play button, and no current-frame round may have been
+playing.
 
 Run through Tests/gui/run-gui-test.sh at 1920x1080. Results and a screenshot go to
 $NATRON_GUI_TEST_OUT (default build/gui-test-out/); see guitest.py.
@@ -26,6 +31,7 @@ POLL_TIMEOUT_S = 20.0
 PLAY_TIMEOUT_S = 60.0
 WATCHDOG_S = 280
 ROUNDS = 20
+FRAME_ROUNDS = 10
 SETTLE_MS = 300
 FIRST = 1
 LAST = 200
@@ -38,7 +44,8 @@ try:
     import faulthandler
 
     import NatronEngine
-    from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
+    import shiboken6
+    from PySide6.QtWidgets import QAbstractButton, QApplication, QDialog, QMessageBox
 
     import guitest as gt
     from guitest import check, report, require
@@ -95,7 +102,34 @@ try:
                 continue
         return found
 
+    def play_buttons():
+        """The play-forward button of every viewer, by C++ address."""
+        found = {}
+        for w in QApplication.allWidgets():
+            try:
+                if isinstance(w, QAbstractButton) and w.isCheckable() and "Play forward" in w.toolTip():
+                    found[shiboken6.getCppPointer(w)[0]] = w
+            except RuntimeError:
+                continue
+        return found
+
+    def playing(button):
+        """Whether the play-forward button of a viewer is down. A viewer's own button goes down when its
+        playback starts; a closed viewer's playback never lifts the buttons of the viewers left, so
+        only the button of the viewer being closed says whether it was playing."""
+        return button is not None and shiboken6.isValid(button) and button.isChecked()
+
+    def close_viewer(viewer, how):
+        name = viewer.getScriptName()
+        if how == "close-tab":
+            where = tab_of(name)
+            require(where is not None, "%s still has a tab when it is closed" % name)
+            app.getTabWidget(where[0]).closeTab(where[1])
+        else:
+            viewer.destroy(False)
+
     def new_viewer(source, round_nb):
+        buttons_before = set(play_buttons())
         viewer = create(PLUGIN_VIEWER, 300, 200 + 60 * round_nb)
         require(viewer.connectInput(0, source), "%s shows the Blur" % viewer.getScriptName())
         name = viewer.getScriptName()
@@ -103,23 +137,24 @@ try:
         require(ok, "%s has a tab on screen" % name)
         py_viewer = app.getViewer(name)
         require(py_viewer is not None, "%s has a Python wrapper" % name)
-        return viewer, py_viewer
+        added = [w for address, w in play_buttons().items() if address not in buttons_before]
+        require(len(added) == 1, "%s has one play-forward button of its own" % name, "found %d" % len(added))
+        return viewer, py_viewer, added[0]
 
     def close_rounds(source, how):
         survived = 0
+        closed_playing = 0
         for round_nb in range(ROUNDS):
-            viewer, py_viewer = yield from new_viewer(source, round_nb)
-            name = viewer.getScriptName()
+            viewer, py_viewer, button = yield from new_viewer(source, round_nb)
             py_viewer.seek(FIRST)
             py_viewer.startForward()
             # Spread over a frame's render, so that rounds land before, during and after one.
             yield ("sleep", 60 + 70 * (round_nb % 6))
-            if how == "close-tab":
-                where = tab_of(name)
-                require(where is not None, "%s still has a tab when it is closed" % name)
-                app.getTabWidget(where[0]).closeTab(where[1])
-            else:
-                viewer.destroy(False)
+            if playing(button):
+                closed_playing += 1
+            # Its wrapper would outlive the C++ button the close deletes.
+            button = None
+            close_viewer(viewer, how)
             viewer = None
             py_viewer = None
             yield ("sleep", SETTLE_MS)
@@ -128,7 +163,33 @@ try:
                 check(False, "round %d leaves no dialog open: %r" % (round_nb, dialogs))
                 break
             survived += 1
-        check(survived == ROUNDS, "%d of %d rounds closed a playing viewer with no dialog" % (survived, ROUNDS))
+        report("NOTE %s: %d of %d rounds closed a viewer that was playing" % (how, closed_playing, ROUNDS))
+        check(survived == ROUNDS, "%d of %d rounds closed a viewer with no dialog" % (survived, ROUNDS))
+        check(2 * closed_playing > ROUNDS, "most rounds closed a playing viewer: %d of %d" % (closed_playing, ROUNDS))
+
+    def current_frame_rounds(source):
+        survived = 0
+        closed_playing = 0
+        for round_nb in range(FRAME_ROUNDS):
+            viewer, py_viewer, button = yield from new_viewer(source, ROUNDS + 1 + round_nb)
+            # Counted down from the end, which the playback rounds never reach, so every frame renders afresh.
+            py_viewer.seek(LAST - round_nb)
+            yield ("sleep", 60 + 70 * (round_nb % 6))
+            if playing(button):
+                closed_playing += 1
+            button = None
+            close_viewer(viewer, "close-tab" if round_nb % 2 == 0 else "delete-node")
+            viewer = None
+            py_viewer = None
+            yield ("sleep", SETTLE_MS)
+            dialogs = open_dialogs()
+            if dialogs:
+                check(False, "current-frame round %d leaves no dialog open: %r" % (round_nb, dialogs))
+                break
+            survived += 1
+        check(survived == FRAME_ROUNDS, "%d of %d rounds closed a viewer rendering its frame with no dialog" %
+              (survived, FRAME_ROUNDS))
+        check(closed_playing == 0, "no current-frame round closed a playing viewer: %d did" % closed_playing)
 
     def startup_viewer():
         viewer = app.getNode("Viewer1")
@@ -167,8 +228,13 @@ try:
         yield from close_rounds(blur, "delete-node")
         check(not open_dialogs(), "no dialog is open after the delete rounds")
 
+        gt.section("current-frame")
+        yield from current_frame_rounds(blur)
+        check(not open_dialogs(), "no dialog is open after the current-frame rounds")
+
         gt.section("play-after")
-        viewer, py_viewer = yield from new_viewer(blur, ROUNDS)
+        viewer, py_viewer, button = yield from new_viewer(blur, ROUNDS + FRAME_ROUNDS + 1)
+        button = None
         gt.close_all_panels()
         where = tab_of(viewer.getScriptName())
         app.getTabWidget(where[0]).setCurrentIndex(where[1])

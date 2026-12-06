@@ -30,7 +30,7 @@ Deps: M462 - Shared Optics Library, M463 - Bundled Lens Database.
 
 ## Phase 478.1: Research and format
 
-- [x] M478.P1.T1 — Research the candidate list
+- [x] M478.P1.T1 — Research the candidate list (re-run 2026-12-05 from a networked host: patent full text, published sources and reconstruction inputs; code c1989be879)
   - files: `tools/optics/patent-lenses/CANDIDATES.md` (new)
   - approach: For every lens in the intro, and every other cinema or vintage design found, search Google Patents and Espacenet (US, DE, GB, JP, FR, SU), the classic texts (Kingslake's "A History of the Photographic Lens", Smith's "Modern Lens Design", Laikin's "Lens Design") and lens-history sites. Check the pinned OpticsDatabase commit for existing copies. One row per lens: product, patent and example, confidence with its supporting source, focal length, f-number, surface types needed, source URLs and notes. Never name other products' lens libraries. When done, the PM sets the row's `Needs` to `response` for the user's approval of the list.
   - verify: the file lists all 19 intro designs (or why one is excluded) and at least the Zeiss and Cooke cine families and five anamorphic designs; every row has a source and a confidence; OpticsDatabase duplicates are flagged.
@@ -72,7 +72,7 @@ Each batch transcribes about ten approved designs into `tools/optics/patent-lens
 
 - [ ] M478.P2.T4 — Batch 4: anamorphics
   - files: `tools/optics/patent-lenses/` (anamorphic vendors), `Gui/Resources/Optics/lenses.zmx.gz`, `Tests/Native/OpticsPatentLenses_Test.cpp`
-  - approach: The approved anamorphic examples, using cylinder, biconic and toroidal surfaces. Record the squeeze in `#META squeeze:` and check it against `Paraxial`'s per-meridian focal lengths.
+  - approach: The approved cine anamorphic patent examples (CANDIDATES.md section 2.4: Master Anamorphic, Cooke Anamorphic/i, Atlas A28, Scorpiolens A32, Isco A23), using cylinder, biconic and toroidal surfaces. Stops sized from the product T-stop where the patent gives none. The Cooke Anamorphic/i example keeps the product name (40mm) with the patent's 42.47 mm in the details. Afocal attachments are not shipped standalone (seeds for P2.T8 only). Record the squeeze in `#META squeeze:` and check it against `Paraxial`'s per-meridian focal lengths.
   - verify: as the phase intro says, plus each lens's paraxial squeeze within 2% of its `#META squeeze:`.
   - size: M
 
@@ -102,13 +102,31 @@ Each batch transcribes about ten approved designs into `tools/optics/patent-lens
 
 - [ ] M478.P2.T9 — Batch 6: optimised anamorphic reconstructions
   - files: as T8
-  - approach: The approved rear/in-body anamorphic reconstructions (e.g. Hawk, Atlas, ALFA, Panavision E/G/T, Cooke FF), optimised from the nearest patent seed.
+  - approach: The approved optimised anamorphic reconstructions calibrated on Z8/A1/A28 families (CANDIDATES.md section 6, T9a), optimised from the nearest patent seed.
   - verify: as T8.
   - size: M
 
 - [ ] M478.P2.T10 — Batch 7: spherical cine reconstructions
   - files: as T8
-  - approach: The approved spherical cine primes with no usable patent (e.g. Cooke S4/S5/S7, Ultra Prime, Primo, Signature), optimised from the nearest patent seed.
+  - approach: The approved vintage and Soviet spherical reconstructions (CANDIDATES.md section 6, T10a: Helios, Jupiter, Tair, Mir, OKS), optimised from the nearest patent seed with catalogue first-order data.
+  - verify: as the phase intro says.
+  - size: M
+
+- [ ] M478.P2.T11 — Batch 4b: Sirui anamorphic transcriptions
+  - files: `tools/optics/patent-lenses/Sirui/`, `Gui/Resources/Optics/lenses.zmx.gz`, `Tests/Native/OpticsPatentLenses_Test.cpp`
+  - approach: The approved Sirui 1.33x examples (A16-A19), as P2.T4.
+  - verify: as P2.T4.
+  - size: M
+
+- [ ] M478.P2.T12 — Batch 6b: remaining optimised anamorphic reconstructions
+  - files: as P2.T8
+  - approach: CANDIDATES.md section 6, T9b, as P2.T9.
+  - verify: as P2.T8.
+  - size: M
+
+- [ ] M478.P2.T13 — Batch 7b: cine spherical reconstructions
+  - files: as P2.T8
+  - approach: CANDIDATES.md section 6, T10b (cine primes with specs only, e.g. Cooke S4/i-style, Ultra Prime-style), as P2.T10.
   - verify: as the phase intro says.
   - size: M
 
@@ -133,3 +151,4 @@ Each batch transcribes about ten approved designs into `tools/optics/patent-lens
 - 2026-12-05 — **Patent-only designs as reconstruction seeds (user):** allowed, including attachments not tied to a product (Taylor Hobson, Bell & Howell, CinemaScope, Isco).
 - 2026-12-05 — **Focus breathing (user):** reconstructions focus by image-plane shift only (X/Y focus split at close focus recorded in `character`); moving focus groups are a follow-up milestone, filed to the inbox.
 - 2026-12-05 — **Specs only (user):** reconstructions match published specs; no tuning toward reviewed character.
+- 2026-12-05 — **Candidate list approved (user):** CANDIDATES.md (c1989be879) approved with every section 5 default. Afocal attachments ship only inside composed lenses; patent examples keep the product focal length in their name (Cooke Anamorphic/i "40mm"), the patent value in the details. Batches T4, T9 and T10 split (new P2.T11-T13).

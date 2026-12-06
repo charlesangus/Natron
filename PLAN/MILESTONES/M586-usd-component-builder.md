@@ -6,7 +6,10 @@ Asset publishing: a node set that writes a USD component, meaning a payload, geo
 
 Member of F43 - USD Asset Pipeline. The component's material layer is a look layer from M582 - Look Layers, written through F27 - USD Layer Authoring's layer control.
 
-Blocked on: the user's approval to proceed (user, 2026-11-24: every stub from the feature-gap survey waits for a go-ahead); then M582 - Look Layers and F27 - USD Layer Authoring landing.
 
 Acceptance sketch:
 - An asset built from native geometry and a material publishes as a component folder that USDReference loads with its variants.
+
+## Decisions
+
+- 2026-12-06 — **Go-ahead given (user):** the user asked to pick up F43 - USD Asset Pipeline; M582 - Look Layers is merged into the Feature branch and F27 - USD Layer Authoring has landed.

@@ -20,6 +20,7 @@
 
 #include "Global/Macros.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <list>
@@ -2018,4 +2019,200 @@ TEST_F(UserKnobEdit, ATypeChangeKeepsOnlyThePropertiesTheNewTypeAndDimensionHave
     ASSERT_EQ(eUserKnobTypeChangeConverted, changeUserKnobType(holderOf(blur), widened, KnobInt::typeNameStatic(), 3, false, &retyped, &error)) << error;
     ASSERT_TRUE(bool(retyped));
     EXPECT_EQ("newLine=1 name0=x name1=y name2=z noSlider=0 rectangle=0", userProperties(retyped));
+}
+
+namespace {
+
+template <typename T>
+std::string
+rangesOf(const Knob<T>* knob)
+{
+    std::string ret;
+    for (int i = 0; i < knob->getDimension(); ++i) {
+        ret += " range" + std::to_string(i) + "=" + std::to_string(knob->getMinimum(i)) + "," + std::to_string(knob->getMaximum(i)) + "," + std::to_string(knob->getDisplayMinimum(i)) + "," + std::to_string(knob->getDisplayMaximum(i));
+    }
+
+    return ret;
+}
+
+std::string
+joined(const std::vector<std::string>& values)
+{
+    std::string ret;
+    for (const std::string& value : values) {
+        ret += (ret.empty() ? "" : "|") + value;
+    }
+
+    return ret;
+}
+
+// The properties of knob the user-knob form does not show, as text.
+std::string
+formlessProperties(const KnobIPtr& knob)
+{
+    std::string ret;
+    if (KnobInt* isInt = dynamic_cast<KnobInt*>(knob.get())) {
+        for (std::size_t i = 0; i < isInt->getIncrements().size(); ++i) {
+            ret += " increment" + std::to_string(i) + "=" + std::to_string(isInt->getIncrements()[i]);
+        }
+        ret += rangesOf(isInt);
+    } else if (KnobDouble* isDouble = dynamic_cast<KnobDouble*>(knob.get())) {
+        for (std::size_t i = 0; i < isDouble->getIncrements().size(); ++i) {
+            ret += " increment" + std::to_string(i) + "=" + std::to_string(isDouble->getIncrements()[i]);
+            ret += " decimals" + std::to_string(i) + "=" + std::to_string(isDouble->getDecimals()[i]);
+        }
+        ret += " matrix=" + std::to_string(isDouble->getMatrixRows()) + "x" + std::to_string(isDouble->getMatrixColumns());
+        ret += " rowLabels=" + joined(isDouble->getMatrixRowLabels());
+        ret += " columnLabels=" + joined(isDouble->getMatrixColumnLabels());
+        ret += rangesOf(isDouble);
+    } else if (KnobDoubleBase* isDoubleBase = dynamic_cast<KnobDoubleBase*>(knob.get())) {
+        ret += rangesOf(isDoubleBase);
+    } else if (KnobString* isString = dynamic_cast<KnobString*>(knob.get())) {
+        ret += " primPathHint=" + std::to_string((int)isString->getPrimPathHint());
+        ret += std::string(" customHtml=") + (isString->isCustomHTMLText() ? "1" : "0");
+    }
+
+    return ret;
+}
+
+void
+setRange(KnobDoubleBase* knob,
+         int dimension,
+         double minimum,
+         double maximum,
+         double displayMinimum,
+         double displayMaximum)
+{
+    knob->setMinimum(minimum, dimension);
+    knob->setMaximum(maximum, dimension);
+    knob->setDisplayMinimum(displayMinimum, dimension);
+    knob->setDisplayMaximum(displayMaximum, dimension);
+}
+
+} // anon namespace
+
+class UserKnobFormlessProperties
+    : public UserKnobEdit {
+protected:
+    // Adds to source a user knob of each type with every property the form does not show at a
+    // value other than its default, and a plugin-style parametric knob with curve ranges.
+    std::vector<KnobIPtr> addSources(const NodePtr& source)
+    {
+        KnobIntPtr steps = addTyped<KnobInt>(source, "formlessSteps", 2);
+        KnobColorPtr tint = addTyped<KnobColor>(source, "formlessTint", 3);
+        KnobStringPtr prims = addTyped<KnobString>(source, "formlessPrims");
+        KnobParametricPtr curves = addTyped<KnobParametric>(source, "formlessCurves", 2);
+        KnobPagePtr page = steps ? std::dynamic_pointer_cast<KnobPage>(steps->getParentKnob()) : KnobPagePtr();
+        EXPECT_TRUE(bool(steps && tint && prims && curves && page));
+        if (!(steps && tint && prims && curves && page)) {
+            return std::vector<KnobIPtr>();
+        }
+        // The form creates Doubles of up to 3 dimensions, and a 2 x 2 matrix needs 4.
+        KnobDoublePtr grid = AppManager::createKnob<KnobDouble>(holderOf(source), std::string("Grid"), 4, false);
+        grid->setName("formlessGrid");
+        grid->setAsUserKnob(true);
+        page->addKnob(grid);
+        steps->setIncrement(5, 0);
+        steps->setIncrement(25, 1);
+        steps->setMinimum(0, 0);
+        steps->setMaximum(100, 0);
+        steps->setDisplayMaximum(50, 0);
+        steps->setMinimum(-8, 1);
+        steps->setMaximum(8, 1);
+        steps->setDisplayMinimum(-4, 1);
+        steps->setDisplayMaximum(4, 1);
+        for (int i = 0; i < 4; ++i) {
+            grid->setIncrement(0.125 * (i + 1), i);
+            grid->setDecimals(3 + i, i);
+            setRange(grid.get(), i, -1. - i, 1. + i, -0.5 - i, 0.5 + i);
+        }
+        grid->setMatrixDisplay(2, 2, { "top", "bottom" }, { "left", "right" });
+        setRange(tint.get(), 0, 0., 1., 0., 1.);
+        setRange(tint.get(), 1, 0., 2., 0., 1.5);
+        setRange(tint.get(), 2, 0., 4., 0., 3.);
+        prims->setPrimPathHint(KnobString::ePrimPathHintPath);
+        prims->setAsCustomHTMLText(true);
+        setRange(curves.get(), 0, 0., 1., 0., 1.);
+        setRange(curves.get(), 1, -2., 2., -1., 1.5);
+
+        KnobParametricPtr lookup = AppManager::createKnob<KnobParametric>(holderOf(source), std::string("Lookup"), 3, false);
+        lookup->setName("formlessLookup");
+        for (int i = 0; i < 3; ++i) {
+            setRange(lookup.get(), i, -1. * i, 1. + i, 0., 1.);
+        }
+        EXPECT_FALSE(lookup->isUserKnob());
+
+        return { steps, grid, tint, prims, curves, lookup };
+    }
+};
+
+TEST_F(UserKnobFormlessProperties, SurviveADropCopyAndAnEdit)
+{
+    NodePtr source = createBlur();
+    NodePtr target = createBlur();
+    ASSERT_TRUE(bool(source && target));
+    const std::vector<KnobIPtr> sources = addSources(source);
+    ASSERT_EQ(6u, sources.size());
+
+    for (const KnobIPtr& knob : sources) {
+        const std::string before = formlessProperties(knob);
+        std::string error;
+        KnobIPtr copy = copyKnobToHolder(holderOf(target), knob, KnobIPtr(), -1, &error);
+        ASSERT_TRUE(copy != nullptr) << knob->getName() << ": " << error;
+        EXPECT_TRUE(copy->isUserKnob());
+        EXPECT_EQ(before, formlessProperties(copy)) << "copied " << knob->getName();
+
+        UserKnobSpec spec = specFromKnob(copy);
+        spec.label = "Relabelled";
+        ASSERT_TRUE(applySpec(holderOf(target), copy, spec, &error)) << error;
+        EXPECT_EQ(before, formlessProperties(copy)) << "edited " << knob->getName();
+    }
+
+    KnobDoublePtr grid = std::dynamic_pointer_cast<KnobDouble>(target->getKnobByName("formlessGrid"));
+    ASSERT_TRUE(bool(grid));
+    EXPECT_TRUE(grid->isMatrixDisplay());
+    EXPECT_EQ(std::vector<int>({ 3, 4, 5, 6 }), grid->getDecimals());
+    EXPECT_DOUBLE_EQ(4., grid->getMaximum(3));
+    KnobParametricPtr lookup = std::dynamic_pointer_cast<KnobParametric>(target->getKnobByName("formlessLookup"));
+    ASSERT_TRUE(bool(lookup));
+    EXPECT_DOUBLE_EQ(-2., lookup->getMinimum(2));
+    EXPECT_DOUBLE_EQ(3., lookup->getMaximum(2));
+}
+
+TEST_F(UserKnobFormlessProperties, SurviveCopyAndPaste)
+{
+    NodePtr source = createBlur();
+    NodePtr target = createBlur();
+    ASSERT_TRUE(bool(source && target));
+    const std::vector<KnobIPtr> sources = addSources(source);
+    ASSERT_EQ(6u, sources.size());
+
+    std::list<KnobPage*> pages;
+    holderOf(source)->getUserPages(pages);
+    ASSERT_EQ(1u, pages.size());
+    const std::string text = copyUserKnobs(holderOf(source), { holderOf(source)->getKnobByName(pages.front()->getName()) });
+    std::string error;
+    const std::list<KnobIPtr> created = pasteUserKnobs(holderOf(target), text, KnobIPtr(), -1, &error);
+    ASSERT_EQ(1u, created.size()) << error;
+    for (const KnobIPtr& knob : sources) {
+        if (!knob->isUserKnob()) {
+            continue;
+        }
+        KnobIPtr pasted = target->getKnobByName(knob->getName());
+        ASSERT_TRUE(bool(pasted)) << knob->getName();
+        EXPECT_EQ(formlessProperties(knob), formlessProperties(pasted)) << "pasted " << knob->getName();
+    }
+
+    KnobIntPtr steps = std::dynamic_pointer_cast<KnobInt>(target->getKnobByName("formlessSteps"));
+    ASSERT_TRUE(bool(steps));
+    EXPECT_EQ(std::vector<int>({ 5, 25 }), steps->getIncrements());
+    EXPECT_EQ(-8, steps->getMinimum(1));
+    KnobStringPtr prims = std::dynamic_pointer_cast<KnobString>(target->getKnobByName("formlessPrims"));
+    ASSERT_TRUE(bool(prims));
+    EXPECT_EQ(KnobString::ePrimPathHintPath, prims->getPrimPathHint());
+    EXPECT_TRUE(prims->isCustomHTMLText());
+    KnobParametricPtr curves = std::dynamic_pointer_cast<KnobParametric>(target->getKnobByName("formlessCurves"));
+    ASSERT_TRUE(bool(curves));
+    EXPECT_DOUBLE_EQ(-2., curves->getMinimum(1));
+    EXPECT_DOUBLE_EQ(1.5, curves->getDisplayMaximum(1));
 }

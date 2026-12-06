@@ -28,6 +28,7 @@
 #include <list>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -39,7 +40,10 @@
 #include "SyntheticProjectGraphs.h"
 
 #include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
+#include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Project.h"
 
@@ -118,6 +122,158 @@ protected:
         }
     }
 };
+
+namespace {
+
+// A user knob of each type with a property beyond the user-knob form, each at a value other than
+// its default, on a Group node.
+bool
+buildUserKnobPropertiesGraph(AppInstancePtr app,
+                             std::string* nodeName)
+{
+    CreateNodeArgs args(PLUGINID_NATRON_GROUP, app->getProject());
+    NodePtr node = app->createNode(args);
+    if (!node) {
+        return false;
+    }
+    *nodeName = node->getScriptName();
+    EffectInstancePtr effect = node->getEffectInstance();
+    KnobPagePtr userPage = effect->getOrCreateUserPageKnob();
+    if (!userPage) {
+        return false;
+    }
+
+    KnobIntPtr count = AppManager::createKnob<KnobInt>(effect.get(), std::string("count"), 2, false);
+    count->setName("count");
+    count->setAsUserKnob(true);
+    count->setIncrement(5, 0);
+    count->setIncrement(10, 1);
+    count->setMinimum(0, 0);
+    count->setMaximum(100, 0);
+    count->setDisplayMinimum(0, 0);
+    count->setDisplayMaximum(50, 0);
+    count->setMinimum(-20, 1);
+    count->setMaximum(20, 1);
+    count->setDisplayMinimum(-10, 1);
+    count->setDisplayMaximum(10, 1);
+    userPage->addKnob(count);
+
+    KnobDoublePtr grid = AppManager::createKnob<KnobDouble>(effect.get(), std::string("grid"), 4, false);
+    grid->setName("grid");
+    grid->setAsUserKnob(true);
+    for (int i = 0; i < 4; ++i) {
+        grid->setIncrement(0.25 * (i + 1), i);
+        grid->setDecimals(3 + i, i);
+        grid->setMinimum(-1. - i, i);
+        grid->setMaximum(1. + i, i);
+        grid->setDisplayMinimum(-0.5 - i, i);
+        grid->setDisplayMaximum(0.5 + i, i);
+    }
+    grid->setMatrixDisplay(2, 2, { "top", "bottom" }, { "left", "right" });
+    userPage->addKnob(grid);
+
+    KnobColorPtr tint = AppManager::createKnob<KnobColor>(effect.get(), std::string("tint"), 3, false);
+    tint->setName("tint");
+    tint->setAsUserKnob(true);
+    tint->setMaximum(1., 0);
+    tint->setMaximum(2., 1);
+    tint->setMaximum(4., 2);
+    userPage->addKnob(tint);
+
+    KnobStringPtr prims = AppManager::createKnob<KnobString>(effect.get(), std::string("prims"), 1, false);
+    prims->setName("prims");
+    prims->setAsUserKnob(true);
+    prims->setAsMultiLine();
+    prims->setPrimPathHint(KnobString::ePrimPathHintPattern);
+    prims->setAsCustomHTMLText(true);
+    userPage->addKnob(prims);
+
+    KnobParametricPtr curves = AppManager::createKnob<KnobParametric>(effect.get(), std::string("curves"), 2, false);
+    curves->setName("curves");
+    curves->setAsUserKnob(true);
+    curves->setMinimum(0., 0);
+    curves->setMaximum(1., 0);
+    curves->setMinimum(-2., 1);
+    curves->setMaximum(2., 1);
+    curves->setDisplayMaximum(1.5, 1);
+    userPage->addKnob(curves);
+
+    return true;
+}
+
+template <typename K>
+std::shared_ptr<K>
+userKnobOf(const ProjectPtr& project,
+           const std::string& nodeName,
+           const std::string& knobName)
+{
+    NodePtr node = project->getNodeByName(nodeName);
+    if (!node) {
+        return std::shared_ptr<K>();
+    }
+
+    return std::dynamic_pointer_cast<K>(node->getKnobByName(knobName));
+}
+
+} // anon namespace
+
+TEST_F(ProjectBundleRoundTripTest, UserKnobProperties)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    std::string nodeName;
+    ASSERT_TRUE(buildUserKnobPropertiesGraph(getApp(), &nodeName));
+
+    Serialization::ProjectSerialization loaded;
+    expectRoundTrip(tmp, &loaded);
+
+    ProjectPtr project = getApp()->getProject();
+    KnobIntPtr count = userKnobOf<KnobInt>(project, nodeName, "count");
+    ASSERT_TRUE(bool(count));
+    EXPECT_EQ(std::vector<int>({ 5, 10 }), count->getIncrements());
+    EXPECT_EQ(0, count->getMinimum(0));
+    EXPECT_EQ(100, count->getMaximum(0));
+    EXPECT_EQ(50, count->getDisplayMaximum(0));
+    EXPECT_EQ(-20, count->getMinimum(1));
+    EXPECT_EQ(20, count->getMaximum(1));
+    EXPECT_EQ(-10, count->getDisplayMinimum(1));
+    EXPECT_EQ(10, count->getDisplayMaximum(1));
+
+    KnobDoublePtr grid = userKnobOf<KnobDouble>(project, nodeName, "grid");
+    ASSERT_TRUE(bool(grid));
+    EXPECT_EQ(std::vector<double>({ 0.25, 0.5, 0.75, 1. }), grid->getIncrements());
+    EXPECT_EQ(std::vector<int>({ 3, 4, 5, 6 }), grid->getDecimals());
+    EXPECT_TRUE(grid->isMatrixDisplay());
+    EXPECT_EQ(2, grid->getMatrixRows());
+    EXPECT_EQ(2, grid->getMatrixColumns());
+    EXPECT_EQ(std::vector<std::string>({ "top", "bottom" }), grid->getMatrixRowLabels());
+    EXPECT_EQ(std::vector<std::string>({ "left", "right" }), grid->getMatrixColumnLabels());
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_EQ(-1. - i, grid->getMinimum(i)) << i;
+        EXPECT_EQ(1. + i, grid->getMaximum(i)) << i;
+        EXPECT_EQ(-0.5 - i, grid->getDisplayMinimum(i)) << i;
+        EXPECT_EQ(0.5 + i, grid->getDisplayMaximum(i)) << i;
+    }
+
+    KnobColorPtr tint = userKnobOf<KnobColor>(project, nodeName, "tint");
+    ASSERT_TRUE(bool(tint));
+    EXPECT_EQ(1., tint->getMaximum(0));
+    EXPECT_EQ(2., tint->getMaximum(1));
+    EXPECT_EQ(4., tint->getMaximum(2));
+
+    KnobStringPtr prims = userKnobOf<KnobString>(project, nodeName, "prims");
+    ASSERT_TRUE(bool(prims));
+    EXPECT_EQ(KnobString::ePrimPathHintPattern, prims->getPrimPathHint());
+    EXPECT_TRUE(prims->isCustomHTMLText());
+
+    KnobParametricPtr curves = userKnobOf<KnobParametric>(project, nodeName, "curves");
+    ASSERT_TRUE(bool(curves));
+    EXPECT_EQ(0., curves->getMinimum(0));
+    EXPECT_EQ(1., curves->getMaximum(0));
+    EXPECT_EQ(-2., curves->getMinimum(1));
+    EXPECT_EQ(2., curves->getMaximum(1));
+    EXPECT_EQ(1.5, curves->getDisplayMaximum(1));
+}
 
 TEST_F(ProjectBundleRoundTripTest, GeneratorGradeWrite)
 {

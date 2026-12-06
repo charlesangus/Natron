@@ -267,15 +267,36 @@ makeKnob(const KnobTypeCase& type,
         if (traits.isDouble || traits.isInt) {
             knob.userProperties.sliderDisabled = true;
         }
+        if (traits.isInt) {
+            knob.userProperties.increments = std::vector<double>(type.dimension, 5.);
+        }
         if (traits.isDouble) {
             knob.userProperties.spatial = true;
             knob.userProperties.valueIsNormalized = std::vector<int>(type.dimension, 1);
             knob.userProperties.valueIsNormalized.back() = 2;
             knob.userProperties.dimensionNames = std::vector<std::string>(type.dimension, "side");
+            knob.userProperties.increments = std::vector<double>(type.dimension, 0.25);
+            knob.userProperties.decimals = std::vector<int>(type.dimension, 4);
+            knob.userProperties.matrixRows = 1;
+            knob.userProperties.matrixColumns = type.dimension;
+            knob.userProperties.matrixRowLabels = { "row" };
+            knob.userProperties.matrixColumnLabels = std::vector<std::string>(type.dimension, "column");
         } else if (traits.isColor) {
             knob.userProperties.dimensionNames = { "c", "m", "y", "k" };
         } else if (traits.isString) {
             knob.userProperties.preferredRows = 6;
+            knob.userProperties.primPathHint = 2;
+            knob.userProperties.customHTMLText = true;
+        }
+        if (traits.isDouble || traits.isInt || traits.isColor || traits.isParametric) {
+            for (int i = 0; i < type.dimension; ++i) {
+                Serialization::KnobValueRangeSerialization range;
+                range.minimum = -1. - i;
+                range.maximum = 10. + i;
+                range.displayMinimum = -0.5 * i;
+                range.displayMaximum = 4. + i;
+                knob.userProperties.dimensionRanges.push_back(range);
+            }
         } else if (traits.isLayerSelect) {
             knob.userProperties.allowNone = true;
             knob.userProperties.allowAll = true;
@@ -603,7 +624,7 @@ TEST(KnobYaml, UserKnobPropertiesAreWrittenOnlyWhenTheyDifferFromTheDefaults)
     KnobSerialization plain = makeKnob(kKnobTypes[2], eKnobVariantUserKnob);
     plain.userProperties = Serialization::KnobUserPropertiesSerialization();
     const std::string plainText = Serialization::encodeKnobsYaml({ plain });
-    for (const char* key : { "noSlider", "rectangle", "spatial", "normalized", "rows", "allowNone", "allowAll", "allLabel", "dimensionNames" }) {
+    for (const char* key : { "noSlider", "rectangle", "spatial", "normalized", "rows", "allowNone", "allowAll", "allLabel", "dimensionNames", "increments", "decimals", "matrix", "primPathHint", "customHtml", "ranges" }) {
         EXPECT_EQ(std::string::npos, plainText.find(key)) << key << " in\n"
                                                           << plainText;
     }
@@ -623,6 +644,38 @@ TEST(KnobYaml, UserKnobPropertiesAreWrittenOnlyWhenTheyDifferFromTheDefaults)
     EXPECT_NE(std::string::npos, areaText.find("dimensionNames: [\"w\", \"h\"]")) << areaText;
     EXPECT_TRUE(area.userProperties == decodeOne(areaText).userProperties);
 
+    KnobSerialization grid = plain;
+    grid.userProperties.increments = { 0.5, 1. };
+    grid.userProperties.decimals = { 3, 2 };
+    grid.userProperties.matrixRows = 1;
+    grid.userProperties.matrixColumns = 2;
+    grid.userProperties.matrixRowLabels = { "offset" };
+    grid.userProperties.matrixColumnLabels = { "u", "v" };
+    Serialization::KnobValueRangeSerialization narrow;
+    narrow.minimum = 0.;
+    narrow.maximum = 1.;
+    narrow.displayMinimum = 0.;
+    narrow.displayMaximum = 0.5;
+    Serialization::KnobValueRangeSerialization wide;
+    wide.minimum = -10.;
+    wide.maximum = 10.;
+    wide.displayMinimum = -2.;
+    wide.displayMaximum = 2.;
+    grid.userProperties.dimensionRanges = { narrow, wide };
+    const std::string gridText = Serialization::encodeKnobsYaml({ grid });
+    EXPECT_NE(std::string::npos, gridText.find("increments: [0.5, 1]")) << gridText;
+    EXPECT_NE(std::string::npos, gridText.find("decimals: [3, 2]")) << gridText;
+    EXPECT_NE(std::string::npos, gridText.find("matrix: {rows: 1, columns: 2, rowLabels: [\"offset\"], columnLabels: [\"u\", \"v\"]}")) << gridText;
+    EXPECT_NE(std::string::npos, gridText.find("ranges: [[0, 1, 0, 0.5], [-10, 10, -2, 2]]")) << gridText;
+    EXPECT_TRUE(grid.userProperties == decodeOne(gridText).userProperties);
+
+    std::string badMatrix = gridText;
+    const std::string columnLabels = "columnLabels: [\"u\", \"v\"]";
+    const std::size_t columnsAt = badMatrix.find(columnLabels);
+    ASSERT_NE(std::string::npos, columnsAt);
+    badMatrix.replace(columnsAt, columnLabels.size(), "columnLabels: [\"u\"]");
+    expectDecodeError(badMatrix, "expected a list of 2 strings");
+
     KnobSerialization layer = makeKnob(kKnobTypes[10], eKnobVariantUserKnob);
     layer.userProperties = Serialization::KnobUserPropertiesSerialization();
     layer.userProperties.allowNone = true;
@@ -638,6 +691,22 @@ TEST(KnobYaml, UserKnobPropertiesAreWrittenOnlyWhenTheyDifferFromTheDefaults)
     const std::string noteText = Serialization::encodeKnobsYaml({ note });
     EXPECT_NE(std::string::npos, noteText.find("rows: 4")) << noteText;
     EXPECT_EQ(4, decodeOne(noteText).userProperties.preferredRows);
+
+    KnobSerialization scenePath = note;
+    scenePath.userProperties.preferredRows = 0;
+    scenePath.userProperties.primPathHint = 1;
+    scenePath.userProperties.customHTMLText = true;
+    const std::string scenePathText = Serialization::encodeKnobsYaml({ scenePath });
+    EXPECT_NE(std::string::npos, scenePathText.find("primPathHint: \"path\"")) << scenePathText;
+    EXPECT_NE(std::string::npos, scenePathText.find("customHtml: true")) << scenePathText;
+    EXPECT_TRUE(scenePath.userProperties == decodeOne(scenePathText).userProperties);
+
+    std::string badHint = scenePathText;
+    const std::string hint = "primPathHint: \"path\"";
+    const std::size_t hintAt = badHint.find(hint);
+    ASSERT_NE(std::string::npos, hintAt);
+    badHint.replace(hintAt, hint.size(), "primPathHint: \"prim\"");
+    expectDecodeError(badHint, "expected none, path or pattern, not prim");
 
     std::string badText = areaText;
     const std::string normalized = "normalized: [\"none\", \"y\"]";

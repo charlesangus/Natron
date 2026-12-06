@@ -321,6 +321,24 @@ struct KnobUserPropertiesSerialization {
     // Every type but Parametric, whose curve labels are its dimension names: one name per
     // dimension, or none when every dimension has the name its type gives it.
     std::vector<std::string> dimensionNames;
+    // Int and Double: the step of each dimension, or none when every dimension steps by 1.
+    std::vector<double> increments;
+    // Double: the decimals each dimension shows, or none when every dimension shows 2.
+    std::vector<int> decimals;
+    // Double: the value is shown as a grid of matrixRows x matrixColumns fields with a label beside
+    // each row and over each column, or as usual when matrixRows is 0.
+    int matrixRows;
+    int matrixColumns;
+    std::vector<std::string> matrixRowLabels;
+    std::vector<std::string> matrixColumnLabels;
+    // String: a KnobString::PrimPathHintEnum value, what dropping scene prims on the field puts in it.
+    int primPathHint;
+    // String: a multi-line field whose HTML text cannot be edited in the GUI.
+    bool customHTMLText;
+    // Int, Double and Color: one range per dimension when the dimensions' ranges differ, the
+    // extra data holding the first one; none when every dimension has the extra data's range.
+    // Parametric: one value range per curve, or none when every curve has the type's range.
+    std::vector<KnobValueRangeSerialization> dimensionRanges;
 
     KnobUserPropertiesSerialization()
         : sliderDisabled(false)
@@ -332,6 +350,15 @@ struct KnobUserPropertiesSerialization {
         , allowAll(false)
         , allLabel()
         , dimensionNames()
+        , increments()
+        , decimals()
+        , matrixRows(0)
+        , matrixColumns(0)
+        , matrixRowLabels()
+        , matrixColumnLabels()
+        , primPathHint(0)
+        , customHTMLText(false)
+        , dimensionRanges()
     {
     }
 

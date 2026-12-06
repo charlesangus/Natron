@@ -541,6 +541,34 @@ applyExtra(const KnobIPtr& knob,
     }
 }
 
+template <typename T>
+bool
+firstDimensionHasRange(const Knob<T>* knob,
+                       const Serialization::KnobValueRangeSerialization& range)
+{
+    return (range.minimum == (double)knob->getMinimum(0)) && (range.maximum == (double)knob->getMaximum(0)) && (range.displayMinimum == (double)knob->getDisplayMinimum(0)) && (range.displayMaximum == (double)knob->getDisplayMaximum(0));
+}
+
+// The form edits one range, the first dimension's: while it is unchanged, the other dimensions keep
+// ranges of their own instead of taking it.
+bool
+keepsRange(const KnobIPtr& knob,
+           const Serialization::KnobExtraSerialization& extra)
+{
+    const Serialization::KnobValueRangeSerialization* range = std::get_if<Serialization::KnobValueRangeSerialization>(&extra);
+    if (!range) {
+        return false;
+    }
+    if (const KnobIntBase* isInt = dynamic_cast<const KnobIntBase*>(knob.get())) {
+        return firstDimensionHasRange(isInt, *range);
+    }
+    if (const KnobDoubleBase* isDouble = dynamic_cast<const KnobDoubleBase*>(knob.get())) {
+        return firstDimensionHasRange(isDouble, *range);
+    }
+
+    return false;
+}
+
 struct DimensionExpression {
     std::string expression;
     bool hasRet;
@@ -946,7 +974,9 @@ applySpecInPlace(KnobHolder* holder,
     }
     if (!isPageOrGroupType(spec.typeName)) {
         // The entries before the defaults: a choice's default is one of them.
-        applyExtra(knob, spec.extra);
+        if (!keepsRange(knob, spec.extra)) {
+            applyExtra(knob, spec.extra);
+        }
         applyDefaults(knob, spec);
         KnobDouble* isDouble = dynamic_cast<KnobDouble*>(knob.get());
         if (isDouble && (isDouble->getHasHostOverlayHandle() != spec.useHostOverlayHandle)) {
@@ -1487,6 +1517,13 @@ changeUserKnobType(KnobHolder* holder,
         serialization.userProperties.isRectangle = false;
         serialization.userProperties.valueIsNormalized.clear();
         serialization.userProperties.dimensionNames.clear();
+        serialization.userProperties.increments.clear();
+        serialization.userProperties.decimals.clear();
+        serialization.userProperties.matrixRows = 0;
+        serialization.userProperties.matrixColumns = 0;
+        serialization.userProperties.matrixRowLabels.clear();
+        serialization.userProperties.matrixColumnLabels.clear();
+        serialization.userProperties.dimensionRanges.clear();
     } else {
         serialization.userProperties = Serialization::KnobUserPropertiesSerialization();
     }

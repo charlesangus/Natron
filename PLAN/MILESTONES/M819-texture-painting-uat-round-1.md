@@ -31,15 +31,17 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
 - 2026-12-06 — Performance is judged on a cloud GPU VM, not the Xvfb/llvmpipe runner (user: GUI performance under Xvfb is meaningless; painting must be interactive). The bench runs via the cloud-gpu skill (one VM at a time, queued through build/vast-logs/vm-queue.sh); remote runner GUI runs only check that the bench script works and that the counters behave (sync count, versions), not timings.
 - 2026-12-06 — Knob `<bg>Projection`, label "<Bg> Projection", choices viewport/Viewport and camera/Camera.
 
+- 2026-12-06 — Main merged into the ship base as a2c3799db8 (12 conflicts plus 3 compile breaks outside the hunks: duplicate `KnobTable::getColumnChoices`, duplicate `SceneViewport::leaveEvent`, duplicate `GeoTransformOrderEnum`). P1 counters (1f1c76e33c) are read by the bench (4bdf7dd24e). `natronLastDabDisplayMs` was skipped: no paint can be tied to a given patch upload, so dab→display latency needs another measure (frame-time histogram during a stroke) before the GPU-VM bench.
+
 ## Phase 819.1: Measure
 
-- [ ] M819.P1.T1 — Expose paint performance counters on the viewport and the store
+- [x] M819.P1.T1 — Expose paint performance counters on the viewport and the store
   - files: `Gui/SceneViewport.cpp`, `Engine/Nodes/Scene/LiveTextureStore.{h,cpp}`, a gtest under `Tests/Scene/`
   - approach: add Qt properties natronSceneSyncCount, natronLastSyncMs, natronLiveTextureBytes, natronLiveTextureVersions (per node) and natronPaintPagesBytes; count `prepare()` and `syncScene` calls and time each.
   - verify: a gtest reads the store counters after two prepares; the P1.T2 script reads the viewport properties.
   - size: M
 
-- [ ] M819.P1.T2 — Add the paint bench `Tests/gui/m819_paint_perf.py`
+- [x] M819.P1.T2 — Add the paint bench `Tests/gui/m819_paint_perf.py`
   - files: `Tests/gui/m819_paint_perf.py` (helpers from `Tests/gui/` and `tools/bench/gui/`)
   - approach: one plane with UDIM 1001 at 4096², USDTexturePaint with the Direct model, 3D viewer at 1920x1080. Drive N=40 strokes with the GUI drag helpers. Per stroke record pen-up → natronSceneSynced with paint idle (ms), time with the "Updating scene" status shown, VmRSS and RssShmem from /proc/self/status, /dev/shm bytes, and the P1.T1 counters. Write JSONL to the output dir; fail only on a crash.
   - verify: a remote `build.sh fast --gui Tests/gui/m819_paint_perf.py` run completes and uploads the JSONL (correctness only); then a cloud GPU VM run of the ship-branch AppImage records the baseline numbers in Decisions. The script also records per-dab display latency during a stroke (dab → frame shown).

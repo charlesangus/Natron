@@ -1685,6 +1685,82 @@ TEST_F(PhotoCollectionTest, CancelEndsAWorkerReadWaitingForAnotherWorkerRead)
     EXPECT_TRUE(interrupted);
 }
 
+TEST_F(PhotoCollectionTest, AQueuedWriteWaitsOutAnImportInsteadOfBeingRefused)
+{
+    std::promise<void> holding;
+    std::thread import([this, &holding] {
+        PhotoCatalog::ImportLease lease(_catalog);
+        holding.set_value();
+        // Held well past the wait a worker read allows an import.
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    });
+    holding.get_future().wait();
+    std::string error = "not run";
+    std::thread worker([this, &error] {
+        error = _catalog.runQueuedWrite([this]() { return _catalog.setTitle({ id("a.jpg") }, "Queued"); });
+    });
+    worker.join();
+    import.join();
+    EXPECT_EQ("", error);
+    PhotoCatalog::MetadataFields fields;
+    bool found = false;
+    ASSERT_EQ("", _catalog.metadataOf(PhotoCatalog::ItemKind::eImage, id("a.jpg"), &fields, &found));
+    EXPECT_TRUE(found);
+    EXPECT_EQ("Queued", fields.title);
+}
+
+TEST_F(PhotoCollectionTest, ACallElsewhereInterruptsAQueuedWriteWhichThenRunsAgain)
+{
+    std::vector<std::string> paths;
+    for (int i = 0; i < 400; ++i) {
+        paths.push_back("Many|K" + std::to_string(i));
+    }
+    ASSERT_EQ("", _catalog.addKeywords({ id("b.jpg") }, paths));
+
+    std::atomic<int> attempts { 0 };
+    std::atomic<bool> done { false };
+    std::atomic<bool> giveUp { false };
+    std::string error = "not run";
+    std::thread worker([this, &attempts, &done, &giveUp, &error] {
+        error = _catalog.runQueuedWrite([this, &attempts, &giveUp]() -> std::string {
+            if (++attempts == 1) {
+                // Reads until a call on another thread cuts one short; each read is long enough
+                // for that to land inside it.
+                while (!giveUp.load()) {
+                    std::vector<PhotoCatalog::KeywordRow> keywords;
+                    const std::string readError = _catalog.listKeywords(&keywords);
+                    if (!readError.empty()) {
+                        return readError;
+                    }
+                }
+                return "never interrupted";
+            }
+            return _catalog.setTitle({ id("a.jpg") }, "Again");
+        });
+        done = true;
+    });
+    for (int i = 0; i < 2000 && attempts.load() == 0; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    std::vector<std::string> refusals;
+    for (int i = 0; i < 10000 && !done.load(); ++i) {
+        const std::string rated = _catalog.setRating(PhotoCatalog::ItemKind::eImage, { id("c.jpg") }, i % 5);
+        if (!rated.empty()) {
+            refusals.push_back(rated);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    giveUp = true;
+    worker.join();
+    EXPECT_TRUE(refusals.empty()) << refusals.front();
+    EXPECT_EQ("", error);
+    EXPECT_EQ(2, attempts.load());
+    PhotoCatalog::MetadataFields fields;
+    bool found = false;
+    ASSERT_EQ("", _catalog.metadataOf(PhotoCatalog::ItemKind::eImage, id("a.jpg"), &fields, &found));
+    EXPECT_EQ("Again", fields.title);
+}
+
 TEST_F(PhotoCollectionTest, CollectionsAreRefusedWhileAnImportHoldsTheCatalog)
 {
     std::int64_t manual = 0;
@@ -1700,4 +1776,286 @@ TEST_F(PhotoCollectionTest, CollectionsAreRefusedWhileAnImportHoldsTheCatalog)
     scope.id = manual;
     std::vector<PhotoCatalog::ImageRow> images;
     EXPECT_EQ(PhotoCatalog::busyError(), _catalog.queryImages(PhotoFilter(), scope, &images));
+}
+
+namespace {
+
+class PhotoKeywordTreeTest : public PhotoCollectionTest {
+protected:
+    Names keywordsOf(const std::string& filename)
+    {
+        Names paths;
+        EXPECT_EQ("", _catalog.keywordsOfImage(id(filename), &paths));
+        return paths;
+    }
+
+    Names allPaths()
+    {
+        std::vector<PhotoCatalog::KeywordRow> rows;
+        EXPECT_EQ("", _catalog.listKeywords(&rows));
+        Names paths;
+        for (const PhotoCatalog::KeywordRow& r : rows) {
+            paths.push_back(r.path);
+        }
+        return paths;
+    }
+
+    std::int64_t keywordId(const std::string& path)
+    {
+        std::vector<PhotoCatalog::KeywordRow> rows;
+        EXPECT_EQ("", _catalog.listKeywords(&rows));
+        for (const PhotoCatalog::KeywordRow& r : rows) {
+            if (r.path == path) {
+                return r.id;
+            }
+        }
+        return 0;
+    }
+
+    Names holders(const std::string& path)
+    {
+        PhotoFilter f;
+        f.keywords = { path };
+        f.includeChildKeywords = false;
+        std::vector<PhotoCatalog::ImageRow> rows;
+        EXPECT_EQ("", _catalog.queryImages(f, PhotoCatalog::QueryScope(), &rows));
+        return names(rows);
+    }
+};
+
+} // namespace
+
+TEST_F(PhotoKeywordTreeTest, ReparentMovesTheSubtree)
+{
+    ASSERT_EQ("", _catalog.addKeywords({ id("a.jpg") }, { "Places|France|Paris" }));
+    ASSERT_EQ("", _catalog.addKeywords({ id("b.jpg") }, { "Places|France" }));
+    ASSERT_EQ("", _catalog.createKeyword("Europe"));
+    ASSERT_EQ("", _catalog.createKeyword("Europe"));
+
+    std::vector<PhotoCatalog::Change> seen;
+    _catalog.subscribe([&seen](const PhotoCatalog::Change& c) { seen.push_back(c); });
+    ASSERT_EQ("", _catalog.moveKeyword("Places|France", "Europe"));
+    EXPECT_EQ((Names { "Europe", "Europe|France", "Europe|France|Paris", "Places" }), allPaths());
+    EXPECT_EQ((Names { "Europe|France|Paris" }), keywordsOf("a.jpg"));
+    EXPECT_EQ((Names { "Europe|France" }), keywordsOf("b.jpg"));
+    ASSERT_EQ(1u, seen.size());
+    EXPECT_TRUE(seen[0].kind == PhotoCatalog::ItemKind::eImage);
+    EXPECT_EQ(unsigned(PhotoCatalog::eFieldKeywords), seen[0].fields);
+    std::vector<std::int64_t> expected = { id("a.jpg"), id("b.jpg") };
+    std::sort(expected.begin(), expected.end());
+    EXPECT_EQ(expected, seen[0].ids);
+
+    EXPECT_NE("", _catalog.moveKeyword("Europe", "Europe|France|Paris")) << "a keyword cannot go below itself";
+    EXPECT_NE("", _catalog.moveKeyword("Europe", "Europe"));
+    EXPECT_NE("", _catalog.moveKeyword("Nowhere", ""));
+    EXPECT_NE("", _catalog.moveKeyword("Europe|France", "Nowhere"));
+    ASSERT_EQ("", _catalog.createKeyword("France"));
+    EXPECT_NE("", _catalog.moveKeyword("Europe|France", "")) << "a top-level France already exists";
+
+    ASSERT_EQ("", _catalog.moveKeyword("Europe|France|Paris", ""));
+    EXPECT_EQ((Names { "Paris" }), keywordsOf("a.jpg"));
+    EXPECT_EQ((Names { "Europe", "Europe|France", "France", "Paris", "Places" }), allPaths());
+}
+
+TEST_F(PhotoKeywordTreeTest, RenameShowsOnAllImagesAndSmartCollectionsFollow)
+{
+    ASSERT_EQ("", _catalog.addKeywords({ id("a.jpg"), id("b.jpg"), id("c.jpg") }, { "Pets|Dog" }));
+    ASSERT_EQ("", _catalog.addKeywords({ id("d.jpg") }, { "Pets|Dog|Puppy", "Pets|Cat" }));
+    PhotoFilter f;
+    f.keywords = { "Pets|Dog" };
+    std::int64_t smart = 0;
+    ASSERT_EQ("", _catalog.createSmartCollection(0, "Dogs", f, &smart));
+    const std::int64_t dog = keywordId("Pets|Dog");
+
+    std::vector<PhotoCatalog::Change> seen;
+    _catalog.subscribe([&seen](const PhotoCatalog::Change& c) { seen.push_back(c); });
+    ASSERT_EQ("", _catalog.renameKeyword("Pets|Dog", "  Hound "));
+    EXPECT_EQ(dog, keywordId("Pets|Hound")) << "a rename keeps the row";
+    for (const char* name : { "a.jpg", "b.jpg", "c.jpg" }) {
+        EXPECT_EQ((Names { "Pets|Hound" }), keywordsOf(name)) << name;
+    }
+    EXPECT_EQ((Names { "Pets|Cat", "Pets|Hound|Puppy" }), keywordsOf("d.jpg"));
+    ASSERT_EQ(2u, seen.size());
+    EXPECT_EQ(4u, seen[0].ids.size());
+    EXPECT_TRUE(seen[1].kind == PhotoCatalog::ItemKind::eCollection);
+    EXPECT_EQ(std::vector<std::int64_t> { smart }, seen[1].ids);
+
+    PhotoFilter stored;
+    ASSERT_EQ("", _catalog.smartFilter(smart, &stored));
+    EXPECT_EQ(Names { "Pets|Hound" }, stored.keywords);
+    EXPECT_EQ((Names { "a.jpg", "b.jpg", "c.jpg", "d.jpg" }), inCollection(smart));
+    EXPECT_FALSE(listed(smart).unknownKeywords);
+
+    EXPECT_NE("", _catalog.renameKeyword("Pets|Hound", "Cat")) << "a sibling has the name";
+    EXPECT_NE("", _catalog.renameKeyword("Pets|Hound", ""));
+    EXPECT_NE("", _catalog.renameKeyword("Pets|Hound", "A|B"));
+    EXPECT_NE("", _catalog.renameKeyword("Pets|Dog", "Wolf"));
+    EXPECT_EQ("", _catalog.renameKeyword("Pets|Hound", "Hound"));
+}
+
+TEST_F(PhotoKeywordTreeTest, EditsThatChangeNothingDoNotNotify)
+{
+    ASSERT_EQ("", _catalog.addKeywords({ id("a.jpg") }, { "Pets|Dog" }));
+    ASSERT_EQ("", _catalog.createKeyword("Europe"));
+    std::vector<PhotoCatalog::Change> seen;
+    _catalog.subscribe([&seen](const PhotoCatalog::Change& c) { seen.push_back(c); });
+    ASSERT_EQ("", _catalog.createKeyword("Europe"));
+    ASSERT_EQ("", _catalog.renameKeyword("Pets|Dog", "Dog"));
+    ASSERT_EQ("", _catalog.moveKeyword("Pets|Dog", "Pets"));
+    EXPECT_EQ(0u, seen.size());
+
+    ASSERT_EQ("", _catalog.createKeyword("Europe|France"));
+    ASSERT_EQ(1u, seen.size());
+    EXPECT_TRUE(seen[0].ids.empty());
+}
+
+TEST_F(PhotoKeywordTreeTest, CountsTheImagesUnderAKeyword)
+{
+    ASSERT_EQ("", _catalog.addKeywords({ id("a.jpg"), id("b.jpg") }, { "Places|Paris" }));
+    ASSERT_EQ("", _catalog.addKeywords({ id("b.jpg"), id("c.jpg") }, { "Places" }));
+    ASSERT_EQ("", _catalog.createKeyword("Empty"));
+    int count = -1;
+    ASSERT_EQ("", _catalog.imageCountUnderKeyword("Places", &count));
+    EXPECT_EQ(3, count) << "each image once, whether it holds the keyword or one below it";
+    ASSERT_EQ("", _catalog.imageCountUnderKeyword("Places|Paris", &count));
+    EXPECT_EQ(2, count);
+    ASSERT_EQ("", _catalog.imageCountUnderKeyword("Empty", &count));
+    EXPECT_EQ(0, count);
+    ASSERT_EQ("", _catalog.imageCountUnderKeyword("Nowhere", &count));
+    EXPECT_EQ(0, count);
+}
+
+TEST_F(PhotoKeywordTreeTest, ApplyMetadataRunsUnderAReservedLease)
+{
+    PhotoCatalog::MetadataFields fields;
+    fields.rating = 4;
+    std::vector<PhotoCatalog::Change> seen;
+    _catalog.subscribe([&seen](const PhotoCatalog::Change& c) { seen.push_back(c); });
+    PhotoCatalog::ImportLease lease(_catalog);
+    ASSERT_TRUE(lease.ok());
+    EXPECT_EQ(PhotoCatalog::busyError(), _catalog.applyMetadata({ id("a.jpg") }, {}, fields, PhotoCatalog::eFieldRating));
+    ASSERT_EQ("", _catalog.applyMetadata({ id("a.jpg") }, {}, fields, PhotoCatalog::eFieldRating, lease));
+    EXPECT_FALSE(lease.ok()) << "released before the notification";
+    EXPECT_EQ(1u, seen.size());
+    std::vector<PhotoCatalog::ImageDetails> details;
+    ASSERT_EQ("", _catalog.imageDetails({ id("a.jpg") }, &details));
+    ASSERT_EQ(1u, details.size());
+    EXPECT_EQ(4, details[0].rating);
+}
+
+TEST_F(PhotoKeywordTreeTest, MergeUnitesTwoKeywordsImages)
+{
+    ASSERT_EQ("", _catalog.addKeywords({ id("a.jpg"), id("b.jpg") }, { "Dog" }));
+    ASSERT_EQ("", _catalog.addKeywords({ id("b.jpg"), id("c.jpg") }, { "Animals|Canine" }));
+    ASSERT_EQ("", _catalog.addKeywords({ id("d.jpg") }, { "Dog|Puppy", "Dog|Old|Grey" }));
+    ASSERT_EQ("", _catalog.addKeywords({ id("e.jpg") }, { "Animals|Canine|Old" }));
+    PhotoFilter f;
+    f.keywords = { "Dog|Puppy", "Animals|Canine|Puppy" };
+    std::int64_t smart = 0;
+    ASSERT_EQ("", _catalog.createSmartCollection(0, "Puppies", f, &smart));
+
+    ASSERT_EQ("", _catalog.mergeKeyword("Dog", "Animals|Canine"));
+    EXPECT_EQ((Names { "a.jpg", "b.jpg", "c.jpg" }), holders("Animals|Canine"));
+    EXPECT_EQ((Names { "Animals", "Animals|Canine", "Animals|Canine|Old", "Animals|Canine|Old|Grey", "Animals|Canine|Puppy" }), allPaths());
+    EXPECT_EQ((Names { "Animals|Canine|Old|Grey", "Animals|Canine|Puppy" }), keywordsOf("d.jpg"));
+    EXPECT_EQ((Names { "Animals|Canine|Old" }), keywordsOf("e.jpg"));
+    PhotoFilter stored;
+    ASSERT_EQ("", _catalog.smartFilter(smart, &stored));
+    EXPECT_EQ(Names { "Animals|Canine|Puppy" }, stored.keywords);
+
+    EXPECT_NE("", _catalog.mergeKeyword("Animals", "Animals|Canine"));
+    EXPECT_NE("", _catalog.mergeKeyword("Animals", "Animals"));
+    EXPECT_NE("", _catalog.mergeKeyword("Animals", "Nowhere"));
+
+    // Into an ancestor: the source's child of the same name as itself must not collide with it.
+    ASSERT_EQ("", _catalog.addKeywords({ id("a.jpg") }, { "Animals|Canine|Canine" }));
+    ASSERT_EQ("", _catalog.mergeKeyword("Animals|Canine", "Animals"));
+    EXPECT_EQ((Names { "Animals", "Animals|Canine", "Animals|Old", "Animals|Old|Grey", "Animals|Puppy" }), allPaths());
+    EXPECT_EQ((Names { "Animals", "Animals|Canine" }), keywordsOf("a.jpg"));
+}
+
+TEST_F(PhotoKeywordTreeTest, CountsUsageAndTakesStandForTheirImage)
+{
+    std::int64_t take = 0;
+    ASSERT_EQ("", _catalog.setTakeLatestVersion(id("e.jpg"), "grade", 1, &take));
+    ASSERT_EQ("", _catalog.addKeywords({ id("a.jpg"), id("b.jpg") }, { take }, { "Places|Paris" }));
+    EXPECT_EQ((Names { "Places|Paris" }), keywordsOf("e.jpg"));
+    ASSERT_EQ("", _catalog.addKeywords({ id("a.jpg") }, { "Places" }));
+    EXPECT_NE("", _catalog.addKeywords({}, { 99999 }, { "X" }));
+    const Names paths = allPaths();
+    EXPECT_TRUE(std::find(paths.begin(), paths.end(), "X") == paths.end()) << "a failed call creates nothing";
+
+    std::map<std::int64_t, int> counts;
+    ASSERT_EQ("", _catalog.keywordImageCounts(&counts));
+    EXPECT_EQ(3, counts[keywordId("Places|Paris")]);
+    EXPECT_EQ(1, counts[keywordId("Places")]);
+
+    ASSERT_EQ("", _catalog.keywordUsage({ id("a.jpg"), id("c.jpg"), id("a.jpg"), 99999 }, &counts));
+    EXPECT_EQ(2u, counts.size());
+    EXPECT_EQ(1, counts[keywordId("Places|Paris")]);
+    std::vector<std::int64_t> many;
+    for (int i = 0; i < 1200; ++i) {
+        many.push_back(100000 + i);
+    }
+    many.push_back(id("b.jpg"));
+    ASSERT_EQ("", _catalog.keywordUsage(many, &counts));
+    EXPECT_EQ(1, counts[keywordId("Places|Paris")]);
+
+    ASSERT_EQ("", _catalog.removeKeywords({}, { take }, { "Places|Paris" }));
+    EXPECT_EQ(Names(), keywordsOf("e.jpg"));
+}
+
+TEST_F(PhotoKeywordTreeTest, ApplyMetadataWritesOnlyTheChosenFieldsInOneTransaction)
+{
+    ASSERT_EQ("", _catalog.setRating(PhotoCatalog::ItemKind::eImage, { id("a.jpg") }, 5));
+    ASSERT_EQ("", _catalog.setRating(PhotoCatalog::ItemKind::eImage, { id("b.jpg") }, 2));
+    ASSERT_EQ("", _catalog.setTitle({ id("a.jpg") }, "Source"));
+    ASSERT_EQ("", _catalog.addKeywords({ id("a.jpg") }, { "Places|Paris", "Night" }));
+    ASSERT_EQ("", _catalog.addKeywords({ id("b.jpg") }, { "Old" }));
+    std::int64_t take = 0;
+    ASSERT_EQ("", _catalog.setTakeLatestVersion(id("d.jpg"), "grade", 1, &take));
+
+    PhotoCatalog::MetadataFields copied;
+    bool found = false;
+    ASSERT_EQ("", _catalog.metadataOf(PhotoCatalog::ItemKind::eImage, id("a.jpg"), &copied, &found));
+    ASSERT_TRUE(found);
+    EXPECT_EQ(5, copied.rating);
+    EXPECT_EQ("Source", copied.title);
+    EXPECT_EQ((Names { "Night", "Places|Paris" }), copied.keywords);
+
+    std::vector<PhotoCatalog::Change> seen;
+    _catalog.subscribe([&seen](const PhotoCatalog::Change& c) { seen.push_back(c); });
+    ASSERT_EQ("", _catalog.applyMetadata({ id("b.jpg"), id("c.jpg") }, { take }, copied, PhotoCatalog::eFieldKeywords));
+    for (const char* name : { "b.jpg", "c.jpg", "d.jpg" }) {
+        EXPECT_EQ((Names { "Night", "Places|Paris" }), keywordsOf(name)) << name;
+    }
+    std::vector<PhotoCatalog::ImageDetails> details;
+    ASSERT_EQ("", _catalog.imageDetails({ id("b.jpg"), id("c.jpg") }, &details));
+    ASSERT_EQ(2u, details.size());
+    EXPECT_EQ(2, details[0].rating);
+    EXPECT_EQ("", details[0].title);
+    ASSERT_EQ(1u, seen.size());
+    EXPECT_EQ(unsigned(PhotoCatalog::eFieldKeywords), seen[0].fields);
+    EXPECT_EQ(3u, seen[0].ids.size());
+
+    seen.clear();
+    ASSERT_EQ("", _catalog.applyMetadata({ id("b.jpg") }, { take }, copied, PhotoCatalog::eFieldRating | PhotoCatalog::eFieldTitle));
+    std::vector<PhotoCatalog::TakeRow> takes;
+    ASSERT_EQ("", _catalog.takeRows({ take, 99999 }, &takes));
+    ASSERT_EQ(1u, takes.size());
+    EXPECT_EQ(5, takes[0].rating) << "a take's rating goes to the take row";
+    ASSERT_EQ("", _catalog.imageDetails({ id("d.jpg"), id("b.jpg") }, &details));
+    ASSERT_EQ(2u, details.size());
+    EXPECT_EQ(0, details[0].rating) << "not to its image";
+    EXPECT_EQ("Source", details[0].title) << "its title goes to the image";
+    EXPECT_EQ(5, details[1].rating);
+    EXPECT_EQ("Source", details[1].title);
+    EXPECT_EQ(3u, seen.size());
+
+    PhotoCatalog::MetadataFields bad = copied;
+    bad.rating = 9;
+    EXPECT_NE("", _catalog.applyMetadata({ id("c.jpg") }, {}, bad, PhotoCatalog::eFieldRating));
+    EXPECT_NE("", _catalog.applyMetadata({ id("c.jpg"), 99999 }, {}, copied, PhotoCatalog::eFieldTitle));
+    ASSERT_EQ("", _catalog.imageDetails({ id("c.jpg") }, &details));
+    EXPECT_EQ("", details[0].title) << "a failed call changes nothing";
 }

@@ -53,7 +53,8 @@ class PhotoLibraryModel;
  * busyError() while an import or rescan holds it (the connection is opened with SQLite's
  * serialized mode), and the model, the only GUI-thread reader left running, treats that refusal as
  * "try later" and is refreshed when the job ends. Neither job notifies from the GUI thread, so
- * refresh() after the job is what updates the grid.
+ * refresh() after the job is what updates the grid. A job waits to start until the metadata
+ * pane's queued edits have landed, and the pane is read-only while one waits or runs.
  *
  * Scripts read its state from the natronPhotoLibraryCatalog, natronPhotoLibraryRows,
  * natronPhotoLibraryBusy, natronPhotoLibraryMessage, natronPhotoLibraryThumbsRequested and
@@ -96,7 +97,7 @@ public:
     /// Adds the catalog actions at the end of menu.
     void populateFileMenu(QMenu* menu);
 
-    /// An import or a rescan is running.
+    /// A job (import, rescan, paste or sync) is running or waiting to start.
     bool isBusy() const;
 
     /// Puts the Viewer back as the loupe found it. Runs before the project is reset or another is
@@ -112,6 +113,13 @@ public Q_SLOTS:
     void findMissingFolder();
     void saveMetadataToFile();
     void readMetadataFromFile();
+
+    /// Keeps the current tile's rating, pick, label, title, caption and keywords for pasteMetadata().
+    void copyMetadata();
+    /// Applies fields picked from the copied metadata to the selected tiles, in one transaction.
+    void pasteMetadata();
+    /// Applies fields picked from the current tile to the rest of the selection, in one transaction.
+    void syncMetadata();
 
 protected:
     void notifyGuiClosing() override;

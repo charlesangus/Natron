@@ -1260,6 +1260,7 @@ struct SceneViewportRenderer::Implementation {
     std::mutex livePatchesMutex;
     std::vector<LiveTexturePatch> livePatches;
     std::atomic<bool> livePatchesOwed { false };
+    std::atomic<quint64> livePatchUploads { 0 };
     // The passes the last Storm frame ran, and whether the fill was complete when it began.
     std::atomic<int> lastFramePasses { 0 };
     std::atomic<bool> lastFrameFillComplete { false };
@@ -2690,6 +2691,7 @@ struct SceneViewportRenderer::Implementation {
         }
         if (!patches.empty() && engine && RenderDelegates::isStorm(rendererId)) {
             uploadLiveTexturePatches(engine->GetHgi(), engineInstanceId, patches);
+            livePatchUploads.fetch_add(1, std::memory_order_relaxed);
         }
     }
 
@@ -6657,6 +6659,12 @@ SceneViewportRenderer::queueLiveTexturePatches(const std::vector<LiveTexturePatc
     _imp->livePatchesOwed = true;
 
     return true;
+}
+
+quint64
+SceneViewportRenderer::getLivePatchUploadCount() const
+{
+    return _imp->livePatchUploads.load(std::memory_order_relaxed);
 }
 
 void
@@ -12088,6 +12096,100 @@ struct SceneViewport::Implementation {
     bool painting = false;
     bool tabletPainting = false;
 
+    // Main thread only. Timings are in steady-clock milliseconds; the samples are rings, so a long
+    // stroke keeps its latest kStrokeSamples and the counts stay exact.
+    struct StrokeTiming {
+        static constexpr size_t kStrokeSamples = 4096;
+        using Clock = std::chrono::steady_clock;
+
+        std::vector<double> intervals;
+        std::vector<double> latencies;
+        size_t intervalNext = 0;
+        size_t latencyNext = 0;
+        quint64 frames = 0;
+        quint64 moves = 0;
+        bool active = false;
+        bool moveOwed = false;
+        bool haveFrame = false;
+        Clock::time_point oldestMove;
+        Clock::time_point lastFrame;
+        quint64 seenUploads = 0;
+
+        StrokeTiming()
+        {
+            intervals.reserve(kStrokeSamples);
+            latencies.reserve(kStrokeSamples);
+        }
+
+        static void push(std::vector<double>& ring, size_t& next, double ms)
+        {
+            if (ring.size() < kStrokeSamples) {
+                ring.push_back(ms);
+            } else {
+                ring[next] = ms;
+                next = (next + 1) % kStrokeSamples;
+            }
+        }
+
+        void begin(quint64 uploads)
+        {
+            intervals.clear();
+            latencies.clear();
+            intervalNext = 0;
+            latencyNext = 0;
+            frames = 0;
+            moves = 0;
+            moveOwed = false;
+            haveFrame = false;
+            seenUploads = uploads;
+            active = true;
+        }
+
+        void noteMove()
+        {
+            if (!active) {
+                return;
+            }
+            ++moves;
+            if (!moveOwed) {
+                moveOwed = true;
+                oldestMove = Clock::now();
+            }
+        }
+
+        void noteFrame(quint64 uploads)
+        {
+            const bool carried = (uploads != seenUploads);
+            seenUploads = uploads;
+            if (!active || !carried) {
+                return;
+            }
+            const Clock::time_point now = Clock::now();
+            ++frames;
+            if (haveFrame) {
+                push(intervals, intervalNext, std::chrono::duration<double, std::milli>(now - lastFrame).count());
+            }
+            if (moveOwed) {
+                push(latencies, latencyNext, std::chrono::duration<double, std::milli>(now - oldestMove).count());
+                moveOwed = false;
+            }
+            lastFrame = now;
+            haveFrame = true;
+        }
+
+        // The p-th percentile (0..1, nearest rank) of the samples, or null when there are none.
+        static QVariant percentile(std::vector<double> samples, double p)
+        {
+            if (samples.empty()) {
+                return QVariant();
+            }
+            std::sort(samples.begin(), samples.end());
+            const size_t rank = static_cast<size_t>(std::ceil(p * static_cast<double>(samples.size())));
+
+            return samples[std::min(samples.size() - 1, rank > 0 ? rank - 1 : 0)];
+        }
+    } strokeTiming;
+
     // Painting the GeoAttribPaint node named by its provider.
     std::unique_ptr<GeoAttribPaintTool> attribPaint;
 
@@ -14527,6 +14629,26 @@ SceneViewport::publishPaintAttribution()
     publish("natronMallocMmapBytes", heap.hblkhd);
     publish("natronMallocInUseBytes", heap.uordblks + heap.hblkhd);
     publish("natronMallocFreeBytes", heap.fordblks);
+}
+
+void
+SceneViewport::publishStrokeTiming(bool finished)
+{
+    const Implementation::StrokeTiming& timing = _imp->strokeTiming;
+    const auto percentile = [finished](const std::vector<double>& samples, double p) {
+        return finished ? Implementation::StrokeTiming::percentile(samples, p) : QVariant();
+    };
+    const auto maximum = [finished](const std::vector<double>& samples) {
+        return (finished && !samples.empty()) ? QVariant(*std::max_element(samples.begin(), samples.end())) : QVariant();
+    };
+    setProperty("natronStrokeFrames", QVariant::fromValue<qulonglong>(finished ? timing.frames : 0));
+    setProperty("natronStrokeMoves", QVariant::fromValue<qulonglong>(finished ? timing.moves : 0));
+    setProperty("natronStrokeFrameIntervalP50Ms", percentile(timing.intervals, 0.5));
+    setProperty("natronStrokeFrameIntervalP95Ms", percentile(timing.intervals, 0.95));
+    setProperty("natronStrokeFrameIntervalMaxMs", maximum(timing.intervals));
+    setProperty("natronStrokeMoveToFrameP50Ms", percentile(timing.latencies, 0.5));
+    setProperty("natronStrokeMoveToFrameP95Ms", percentile(timing.latencies, 0.95));
+    setProperty("natronStrokeMoveToFrameMaxMs", maximum(timing.latencies));
 }
 
 void
@@ -19234,6 +19356,11 @@ SceneViewport::resizeEvent(QResizeEvent* e)
 void
 SceneViewport::paintGL()
 {
+    // Every exit counts, as a frame with queued patches may leave early.
+    struct StrokeFrameNote {
+        SceneViewport::Implementation* imp;
+        ~StrokeFrameNote() { imp->strokeTiming.noteFrame(imp->renderer.getLivePatchUploadCount()); }
+    } strokeFrameNote { _imp.get() };
     NodeCreationStageLog::Scope creationStage("sceneViewportPaint");
     _imp->refreshEditedPivot();
     if (_imp->overlayGLReleaseOwed) {
@@ -20780,6 +20907,8 @@ SceneViewport::beginPaint(const QPointF& pos,
     }
     _imp->paintNode = node;
     _imp->painting = true;
+    _imp->strokeTiming.begin(_imp->renderer.getLivePatchUploadCount());
+    publishStrokeTiming(false);
     schedulePaintRefresh();
 
     return true;
@@ -20798,6 +20927,7 @@ SceneViewport::continuePaint(const QPointF& pos,
     const double u = pos.x() / std::max(1, width());
     const double v = 1. - pos.y() / std::max(1, height());
     (void)effect->getViewInteract()->penMotion(u, v, pressure, timestamp);
+    _imp->strokeTiming.noteMove();
     schedulePaintRefresh();
 }
 
@@ -20811,6 +20941,10 @@ SceneViewport::endPaint()
     _imp->painting = false;
     _imp->tabletPainting = false;
     _imp->paintNode.reset();
+    if (painting) {
+        _imp->strokeTiming.active = false;
+        publishStrokeTiming(true);
+    }
     if (painting && effect) {
         (void)effect->getViewInteract()->penUp();
         refreshPaintOverlays();

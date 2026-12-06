@@ -51,7 +51,10 @@ GROWTH_FROM_STROKE = 5
 STALE_CUE = "Updating scene"
 PROPERTIES = ("natronSceneSyncCount", "natronLastSyncMs", "natronLiveTextureBytes", "natronLiveTextureVersions",
               "natronLiveTextureMaxVersionsPerKey", "natronPaintPagesBytes", "natronPaintPagesLimitBytes",
-              "natronLivePrepareCount", "natronLastDabDisplayMs",
+              "natronLivePrepareCount",
+              "natronStrokeFrames", "natronStrokeMoves",
+              "natronStrokeFrameIntervalP50Ms", "natronStrokeFrameIntervalP95Ms", "natronStrokeFrameIntervalMaxMs",
+              "natronStrokeMoveToFrameP50Ms", "natronStrokeMoveToFrameP95Ms", "natronStrokeMoveToFrameMaxMs",
               "natronPaintNodes", "natronPaintRenderCount", "natronPaintTileBuildCount", "natronPaintStrokeCommits",
               "natronDirectReplayCount", "natronDirectPrivateReplayCount", "natronDirectLiveRestartCount", "natronDirectDabsLaidCount",
               "natronDirectPaints", "natronDirectPublishCount", "natronDirectBusy", "natronDirectJournalBytes",
@@ -390,6 +393,16 @@ try:
             len(settles), percentile(settles, 0.5), percentile(settles, 0.95), max(settles)))
         report("NOTE m819 VmRSS growth over strokes %d..%d: %.1f MB; max live texture versions: %s; jsonl: %s" % (
             GROWTH_FROM_STROKE, len(rows), growth_mb, max(versions) if versions else "n/a", jsonl_path))
+        def across(name):
+            values = [r[name] for r in rows if isinstance(r.get(name), (int, float)) and not isinstance(r.get(name), bool)]
+            return "p50 %.1f ms, p95 %.1f ms over %d strokes" % (percentile(values, 0.5), percentile(values, 0.95), len(values)) if values else "no strokes with patch frames"
+
+        report("NOTE m819 per-stroke frame interval p50: %s" % across("natronStrokeFrameIntervalP50Ms"))
+        report("NOTE m819 per-stroke frame interval p95: %s" % across("natronStrokeFrameIntervalP95Ms"))
+        report("NOTE m819 per-stroke pen-move to frame p50: %s" % across("natronStrokeMoveToFrameP50Ms"))
+        report("NOTE m819 per-stroke pen-move to frame p95: %s" % across("natronStrokeMoveToFrameP95Ms"))
+        report("NOTE m819 patch frames per stroke %s, pen moves per stroke %s" % (
+            [r.get("natronStrokeFrames") for r in rows[:8]], [r.get("natronStrokeMoves") for r in rows[:8]]))
         print("m819 p50 %.0f ms p95 %.0f ms rss growth %.1f MB max versions %s -> %s" % (
             percentile(settles, 0.5), percentile(settles, 0.95), growth_mb, max(versions) if versions else "n/a",
             jsonl_path))

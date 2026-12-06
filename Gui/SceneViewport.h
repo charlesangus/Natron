@@ -281,6 +281,11 @@ public:
      **/
     bool queueLiveTexturePatches(const std::vector<LiveTexturePatch>& patches);
 
+    /**
+     * @brief The number of frames that wrote queued live-texture patches into a Storm engine so far.
+     **/
+    quint64 getLivePatchUploadCount() const;
+
     // The shown stage's edit count, without the lock: 0 before the first sync.
     U64 getStageEditCount() const;
 
@@ -2571,6 +2576,9 @@ private:
 
     // What refreshPaintCounters() adds to publishPaintCounters(), too costly for every sync.
     void publishPaintAttribution();
+
+    // Publishes the dab-to-display timings of the stroke that just ended, or clears them at pen-down.
+    void publishStrokeTiming(bool finished);
 
     bool isComposing() const;
 

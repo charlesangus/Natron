@@ -136,9 +136,10 @@ isUnreapedChild(int pid)
 }
 
 /**
- * Stops each execComp this process starts once a render has read its session's progress past
- * zero, so never before its session is connected: one stopped while it connects fails the session's
- * making instead, and leaves Arras a process whose exit reaches a client already gone. On going it
+ * Stops each execComp this process starts once a render's stall check has taken its session as
+ * having shown a frame, so never before its session is connected, and never while the startup bound
+ * still applies to it: one stopped while it connects fails the session's making instead, and leaves
+ * Arras a process whose exit reaches a client already gone. On going it
  * continues the ones it stopped and waits for Arras to reap them, so that none ends its session
  * inside a later test.
  **/
@@ -159,6 +160,13 @@ public:
 
     RenderProcessStopper(const RenderProcessStopper&) = delete;
     RenderProcessStopper& operator=(const RenderProcessStopper&) = delete;
+
+    std::size_t stoppedCount()
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+
+        return _stopped.size();
+    }
 
     // The processes stopped, in the order they were.
     std::vector<int> stopNoMore()

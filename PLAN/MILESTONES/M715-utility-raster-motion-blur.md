@@ -107,7 +107,7 @@ Acceptance sketch:
   - approach: hoist the version, table and tracer checks out of the loop; give `WavefrontGpu` a call that records N passes; only the per-pass camera and time change between passes.
   - verify: output bit-identical to per-pass `render()`; per-pass unstaged ≤0.1 ms.
   - size: M
-- [ ] M715.P4.T2 — Raster and compute in one submission, submissions kept in flight
+- [x] M715.P4.T2 — Raster and compute in one submission, submissions kept in flight
   - files: `WavefrontGpu.cpp` (2465-2495, Recorder, `keepsOpen` ~1760, `recordWorkFor` 1747), `Engine/Gpu/GpuRecord.{h,cpp}`
   - approach: record a pass's draw into the compute recorder when one queue does both (keep the two-queue path as the fallback); keep two submissions in flight with double-buffered rays/hits so CPU recording overlaps GPU work; size submissions against `kSubmitTargetNs` so cancel stays fast; mind VRAM on modest GPUs.
   - verify: submits per pass ≤0.3; a stop test with a time bound; lavapipe green.
@@ -171,7 +171,7 @@ Behind `NATRON_UTILITY_ANALYTIC_RASTER=<L>`. Bounded, binned analytic coverage: 
 
 Survey: `.local/tmp/m715-fast-motion-blur-options.md`. Per-pass cost looks like buffer traffic (~250-300 B per pixel per pass through RasterHits → ShadeSurface → FilmScatter), not shading maths.
 
-- [ ] M715.P7.T1 — Per-stage GPU timing inside a pass, and a constant-colour Project3D switch
+- [x] M715.P7.T1 — Per-stage GPU timing inside a pass, and a constant-colour Project3D switch
   - files: `Engine/Nodes/Scene/Utility/WavefrontGpu.cpp` (`renderBatch` ~2812-3110, timestamps ~1643-1679), `UtilityProfile.{h,cpp}`, `Kernels/Project3D.slang`, `tools/bench` raster bench
   - approach: GPU timestamps around the draw, `RasterHits`, `ShadeSurface` and `FilmScatter` (and the bench's readback) for one pass per batch, reported as per-stage `gpu_ms` in the profile; an env switch that makes Project3D return a constant colour, for an A/B of shading maths against traffic.
   - verify: a test sees non-zero per-stage GPU ms on lavapipe; the bench prints the split; output unchanged with the switch off.

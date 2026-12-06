@@ -13,7 +13,7 @@ Hovering a native-geometry prim in the scene viewer draws no bounds box. The hov
 - Hover for volumes served by the scene index (M802 - Native Geometry Viewer Volumes).
 
 **Edge cases:**
-- A hovered path both staged and served: take the staged measure, as framing does for stage prims; else union nothing twice.
+- A hovered path both staged and served: the box is the union of the staged and served ranges, as framing computes it; served prims are not on the stage, so nothing is counted twice.
 - An empty served range: no box, as for an empty staged range.
 
 **Assumptions:**
@@ -34,3 +34,4 @@ Hovering a native-geometry prim in the scene viewer draws no bounds box. The hov
   - size: M
 
 **Verification gate:** `m803_native_hover_bounds` passes on the remote GUI gate and the existing hover GUI scripts still pass.
+- 2026-12-06 (review round 1, PR #579, Claude opus): 1 major, 3 minor and 2 nit findings, all fixed. Hover now unions the staged and served ranges as `computeFrameBounds` does; the old edge-case wording misread framing. The script proves the staged branch measured the box, using a stale 1.5 radius against a staged radius of 1.0, and checks that hovering empty space draws no box. A staged ancestor holding the served prefix cannot be built in a GUI script, because the index always has the root prefix. T2 is covered by T1's radius-edit section.

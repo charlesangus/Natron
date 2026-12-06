@@ -1,5 +1,10 @@
 ## Pending
 
+
+### 2026-12-06T02:30:00Z — change-request
+- refs: F2
+- New milestone, "Stale Hash Gaps In Scene Layer Keys" (E14). Found while fixing an intermittent render race in F2 - Native Shader Networks. A displacement-method edit sometimes rendered the old bump frame. Two causes were fixed on the F2 branch: authoring read the knob's lagging `hasModifications()` flag, now replaced by `KnobI::differsFromDefault()`; and `SceneLayerEmitter::getKey` folded in stale stored hashes of extra hash sources, now refreshed in `getKey`, with `keyStillValid` refusing reuse while any source is stale. Two gaps remain. (1) A window of a few microseconds between a knob's value store and its hash invalidation; checking `KnobContentWrite::isSettled()` in `keyStillValid` would close it, but the check is global and could defeat layer reuse. (2) `NetworkBuilder.cpp` (`appendNodeContentHash`) and `NodeGroup.cpp` ~1776 also fold in stored hashes, so their callers may have the same stale-hash gap. Goal: an edit can never render as if it hadn't happened, without losing memo reuse. Test: repeat the scene-edit golden tests under parallel load, plus deterministic hash-mark hooks like `Node::setHashMarkTraceForTesting`.
+
 ### 2026-12-06T01:20:00Z — change-request
 - refs: none
 - Two flaky tests seen on remote gates on 2026-12-05, neither from the milestone gated. (1) `Backends/NatronUtilityCancelLatency.AStopCutsAHugeMeshsFrameShortWithinTheBound/0` (Cpu): a stop 100 ms into the frame took 505.8 ms against the 500 ms bound (run 47568656749, M258 - MoonRay Deep Output's gate); the other stop points took under 4 ms, so it looks like one slow cancel check on a busy runner. (2) `USDRenderMoonRaySubdivisionTest.ADicingCameraThatMissesTheMeshCoarsensIt`: MoonRay's render thread never finished, watchdog dump after 150 s in phase 'render', abort (run 47572316574, iteration 4 of 10; an earlier gate hit a 300 s ctest timeout on the same test). Both need a milestone: find the cancel check that misses the bound, and why MoonRay's render with a dicing camera that misses the mesh can hang.

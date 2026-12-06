@@ -134,7 +134,7 @@ struct KernelAnalyticFrame {
     float nearAtCentre[3];
     std::uint32_t bins;
     float nearPerX[3];
-    std::uint32_t slots;
+    std::uint32_t slotCount;
     float nearPerY[3];
     std::int32_t windowWidth;
     float farAtCentre[3];

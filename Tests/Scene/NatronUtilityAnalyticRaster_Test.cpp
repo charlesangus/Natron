@@ -262,13 +262,13 @@ struct Lists {
     std::vector<float> hitValues;
     std::vector<std::uint32_t> hitIds;
 
-    std::uint64_t maskOf(std::uint32_t texel, std::uint32_t slots, std::uint32_t placement, std::uint32_t primitive) const
+    std::uint64_t maskOf(std::uint32_t texel, std::uint32_t slotCount, std::uint32_t placement, std::uint32_t primitive) const
     {
         std::uint64_t mask = 0;
-        const std::uint32_t stored = std::min(counts[texel], slots);
+        const std::uint32_t stored = std::min(counts[texel], slotCount);
 
         for (std::uint32_t i = 0; i < stored; ++i) {
-            const std::uint32_t entry = texel * slots + i;
+            const std::uint32_t entry = texel * slotCount + i;
 
             if (keys[2 * entry] == placement && keys[2 * entry + 1] == primitive) {
                 mask |= std::uint64_t(masks[2 * entry]) | (std::uint64_t(masks[2 * entry + 1]) << 32);
@@ -336,9 +336,9 @@ protected:
         high = static_cast<std::uint32_t>(address >> 32);
     }
 
-    // Draws every triangle of the scene into lists of `slots` entries over `bins` bins and, when range.binCount is not
+    // Draws every triangle of the scene into lists of `slotCount` entries over `bins` bins and, when range.binCount is not
     // 0, resolves that range of bins into hits.
-    void run(const Scene& scene, std::uint32_t bins, std::uint32_t slots, const ResolveRange& range, Lists& out)
+    void run(const Scene& scene, std::uint32_t bins, std::uint32_t slotCount, const ResolveRange& range, Lists& out)
     {
         const std::uint32_t placements = static_cast<std::uint32_t>(scene.size());
         std::vector<gpu::GpuBuffer> points(placements);
@@ -396,7 +396,7 @@ protected:
         std::memcpy(frame.farPerX, perX, sizeof(perX));
         std::memcpy(frame.farPerY, perY, sizeof(perY));
         frame.bins = bins;
-        frame.slots = slots;
+        frame.slotCount = slotCount;
         frame.windowWidth = kWidth;
         frame.windowHeight = kHeight;
         for (std::uint32_t j = 0; j < kJitters; ++j) {
@@ -410,7 +410,7 @@ protected:
         ASSERT_NO_FATAL_FAILURE(stage(&frame, sizeof(frame), frameBuffer));
 
         const std::size_t countBytes = kTexels * sizeof(std::uint32_t);
-        const std::size_t slotBytes = std::size_t(kTexels) * slots * 2 * sizeof(std::uint32_t);
+        const std::size_t slotBytes = std::size_t(kTexels) * slotCount * 2 * sizeof(std::uint32_t);
         gpu::GpuBuffer counts, keys, masks, overflow;
 
         ASSERT_NO_FATAL_FAILURE(deviceBuffer(countBytes, counts));
@@ -516,8 +516,8 @@ protected:
         };
 
         words(countsBack, kTexels, out.counts);
-        words(keysBack, std::size_t(kTexels) * slots * 2, out.keys);
-        words(masksBack, std::size_t(kTexels) * slots * 2, out.masks);
+        words(keysBack, std::size_t(kTexels) * slotCount * 2, out.keys);
+        words(masksBack, std::size_t(kTexels) * slotCount * 2, out.masks);
         std::memcpy(&out.overflow, overflowBack.mapped(), sizeof(std::uint32_t));
         if (range.binCount > 0) {
             floats(raysBack, 9 * rayCount, out.rays);
@@ -529,7 +529,7 @@ protected:
 
     // Every texel's mask for the scene's only triangle against the brute-force test at each bin's time, leaving out
     // the samples too close to an edge to call.
-    void expectMasksMatch(const Scene& scene, std::uint32_t bins, std::uint32_t slots, const Lists& lists)
+    void expectMasksMatch(const Scene& scene, std::uint32_t bins, std::uint32_t slotCount, const Lists& lists)
     {
         std::uint32_t compared = 0;
         std::uint32_t skipped = 0;
@@ -542,7 +542,7 @@ protected:
 
                 expectedMask(scene[0], 0, bins, x, y, expected, ambiguous);
 
-                const std::uint64_t got = lists.maskOf(y * kWidth + x, slots, 0, 0);
+                const std::uint64_t got = lists.maskOf(y * kWidth + x, slotCount, 0, 0);
 
                 EXPECT_EQ(got & ~ambiguous, expected & ~ambiguous) << "texel " << x << ", " << y;
                 for (std::uint32_t b = 0; b < bins; ++b) {
@@ -575,7 +575,7 @@ protected:
 GPU_TEST_F(NatronUtilityAnalyticRaster, ATranslatingTrianglesMasksMatchThePerBinTest)
 {
     const std::uint32_t bins = 32;
-    const std::uint32_t slots = 4;
+    const std::uint32_t slotCount = 4;
     const std::array<Point, 3> start = { Point { 4.31, 5.17, 0. }, Point { 17.73, 8.41, 0. }, Point { 9.12, 19.67, 0. } };
     Scene scene(1);
 
@@ -583,12 +583,12 @@ GPU_TEST_F(NatronUtilityAnalyticRaster, ATranslatingTrianglesMasksMatchThePerBin
 
     Lists lists;
 
-    ASSERT_NO_FATAL_FAILURE(run(scene, bins, slots, ResolveRange(), lists));
+    ASSERT_NO_FATAL_FAILURE(run(scene, bins, slotCount, ResolveRange(), lists));
     EXPECT_EQ(lists.overflow, 0u);
     for (std::uint32_t texel = 0; texel < kTexels; ++texel) {
         EXPECT_LE(lists.counts[texel], 1u) << "texel " << texel;
     }
-    expectMasksMatch(scene, bins, slots, lists);
+    expectMasksMatch(scene, bins, slotCount, lists);
 }
 
 // A triangle turning a quarter circle about a point inside it, as point steps whose spans each draw a hull of their
@@ -597,7 +597,7 @@ GPU_TEST_F(NatronUtilityAnalyticRaster, ARotatingTrianglesMasksMatchThePerBinTes
 {
     const std::uint32_t bins = 64;
     const std::uint32_t steps = 9;
-    const std::uint32_t slots = steps - 1;
+    const std::uint32_t slotCount = steps - 1;
     const Point centre { 16.21, 15.87, 0. };
     const Point offsets[3] = { { -9.33, -4.12, 0. }, { 8.71, -6.23, 0. }, { 1.13, 10.42, 0. } };
     std::vector<std::array<Point, 3>> path;
@@ -620,9 +620,9 @@ GPU_TEST_F(NatronUtilityAnalyticRaster, ARotatingTrianglesMasksMatchThePerBinTes
 
     Lists lists;
 
-    ASSERT_NO_FATAL_FAILURE(run(scene, bins, slots, ResolveRange(), lists));
+    ASSERT_NO_FATAL_FAILURE(run(scene, bins, slotCount, ResolveRange(), lists));
     EXPECT_EQ(lists.overflow, 0u);
-    expectMasksMatch(scene, bins, slots, lists);
+    expectMasksMatch(scene, bins, slotCount, lists);
 }
 
 // Six overlapping triangles over lists of four: each texel counts every triangle that covers it, the texels with more
@@ -630,7 +630,7 @@ GPU_TEST_F(NatronUtilityAnalyticRaster, ARotatingTrianglesMasksMatchThePerBinTes
 GPU_TEST_F(NatronUtilityAnalyticRaster, MoreTrianglesThanSlotsRaiseTheOverflowCount)
 {
     const std::uint32_t bins = 8;
-    const std::uint32_t slots = 4;
+    const std::uint32_t slotCount = 4;
     const std::uint32_t triangles = 6;
     Scene scene(1);
 
@@ -643,7 +643,7 @@ GPU_TEST_F(NatronUtilityAnalyticRaster, MoreTrianglesThanSlotsRaiseTheOverflowCo
 
     Lists lists;
 
-    ASSERT_NO_FATAL_FAILURE(run(scene, bins, slots, ResolveRange(), lists));
+    ASSERT_NO_FATAL_FAILURE(run(scene, bins, slotCount, ResolveRange(), lists));
 
     std::uint32_t overflowing = 0;
     std::uint32_t uncertain = 0;
@@ -667,10 +667,10 @@ GPU_TEST_F(NatronUtilityAnalyticRaster, MoreTrianglesThanSlotsRaiseTheOverflowCo
                 continue;
             }
             EXPECT_EQ(lists.counts[texel], covering) << "texel " << x << ", " << y;
-            overflowing += covering > slots;
-            if (covering <= slots) {
+            overflowing += covering > slotCount;
+            if (covering <= slotCount) {
                 for (std::uint32_t k = 0; k < triangles; ++k) {
-                    EXPECT_EQ(lists.maskOf(texel, slots, 0, k), expected[k]) << "texel " << x << ", " << y << ", triangle " << k;
+                    EXPECT_EQ(lists.maskOf(texel, slotCount, 0, k), expected[k]) << "texel " << x << ", " << y << ", triangle " << k;
                 }
             }
         }
@@ -685,7 +685,7 @@ GPU_TEST_F(NatronUtilityAnalyticRaster, MoreTrianglesThanSlotsRaiseTheOverflowCo
 GPU_TEST_F(NatronUtilityAnalyticRaster, TheResolvePicksTheNearerOfTwoCrossingTriangles)
 {
     const std::uint32_t bins = 16;
-    const std::uint32_t slots = 4;
+    const std::uint32_t slotCount = 4;
     const ResolveRange range { 3, 10 };
     const std::array<Point, 3> rising = { Point { 3.19, 4.27, -3.1 }, Point { 21.63, 7.11, -2.4 }, Point { 8.83, 26.37, -2.9 } };
     const std::array<Point, 3> level = { Point { 10.41, 2.93, 0.4 }, Point { 29.17, 12.09, 0.7 }, Point { 14.57, 29.21, 0.2 } };
@@ -696,7 +696,7 @@ GPU_TEST_F(NatronUtilityAnalyticRaster, TheResolvePicksTheNearerOfTwoCrossingTri
 
     Lists lists;
 
-    ASSERT_NO_FATAL_FAILURE(run(scene, bins, slots, range, lists));
+    ASSERT_NO_FATAL_FAILURE(run(scene, bins, slotCount, range, lists));
     EXPECT_EQ(lists.overflow, 0u);
 
     const std::size_t count = std::size_t(range.binCount) * kTexels;

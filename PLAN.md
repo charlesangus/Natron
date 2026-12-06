@@ -687,7 +687,7 @@ future core work has solid ground to build on.
 | M624 | Native Geometry Viewer Cutover | done | M622, M623 | natron-executor-4 | E9 | F41 | | [M624-native-geometry-viewer-cutover.md](PLAN/MILESTONES/M624-native-geometry-viewer-cutover.md) |
 | M625 | Native Geometry Viewer Stage Readers | done | M622 | natron-executor-4 | E9 | F41 | | [M625-native-geometry-viewer-stage-readers.md](PLAN/MILESTONES/M625-native-geometry-viewer-stage-readers.md) |
 | M626 | Native Geometry Viewer Bench And Checks | todo | M624, M625 |  | E9 | F41 | | [M626-native-geometry-viewer-bench-and-checks.md](PLAN/MILESTONES/M626-native-geometry-viewer-bench-and-checks.md) |
-| M627 | Native Geometry Viewer Cook Fixes | todo | M600 |  | E9 | | | [M627-native-geometry-viewer-cook-fixes.md](PLAN/MILESTONES/M627-native-geometry-viewer-cook-fixes.md) |
+| M627 | Native Geometry Viewer Cook Fixes | doing | M600 | natron-executor-6 | E9 | | | [M627-native-geometry-viewer-cook-fixes.md](PLAN/MILESTONES/M627-native-geometry-viewer-cook-fixes.md) |
 | M601 | Every Render A Scheduler Task | todo | M199 |  | E14 | | | [M601-every-render-a-scheduler-task.md](PLAN/MILESTONES/M601-every-render-a-scheduler-task.md) |
 | M602 | 3D Viewer Toolbars | done | M376, M361 | bosley-executor | E28 | F40 | | [M602-3d-viewer-toolbars.md](PLAN/MILESTONES/M602-3d-viewer-toolbars.md) |
 | M603 | Combined Transform Handle | done | M602 | bosley-executor | E28 | F40 | | [M603-combined-transform-handle.md](PLAN/MILESTONES/M603-combined-transform-handle.md) |
@@ -866,7 +866,7 @@ future core work has solid ground to build on.
 | M805 | ncnn Upscale Denoise Re-exports | todo | M770, M772, M804 |  | E16 | F49 |  | [M805-ncnn-upscale-denoise-re-exports.md](PLAN/MILESTONES/M805-ncnn-upscale-denoise-re-exports.md) |
 | M806 | ncnn Flow Model Re-export | todo | M770, M772, M804, M805 |  | E16 | F49 |  | [M806-ncnn-flow-model-re-export.md](PLAN/MILESTONES/M806-ncnn-flow-model-re-export.md) |
 | M807 | Cycles Cancel Without Blocking Teardown | todo | M748 |  | E14 |  |  | [M807-cycles-cancel-without-blocking-teardown.md](PLAN/MILESTONES/M807-cycles-cancel-without-blocking-teardown.md) |
-| M808 | Deleted Driver Invalidates Expressions | todo | M507 |  | E14 |  |  | [M808-deleted-driver-invalidates-expressions.md](PLAN/MILESTONES/M808-deleted-driver-invalidates-expressions.md) |
+| M808 | Deleted Driver Invalidates Expressions | doing | M507 | natron-executor-6 | E14 |  |  | [M808-deleted-driver-invalidates-expressions.md](PLAN/MILESTONES/M808-deleted-driver-invalidates-expressions.md) |
 | M809 | Produced Planes Keep Channels | todo | M469 |  | E14 |  |  | [M809-produced-planes-keep-channels.md](PLAN/MILESTONES/M809-produced-planes-keep-channels.md) |
 | M810 | MoonRay Startup Stall Bound | todo | - |  | E14 |  |  | [M810-moonray-startup-stall-bound.md](PLAN/MILESTONES/M810-moonray-startup-stall-bound.md) |
 | M811 | Cycles Volume Shutter Test Race | doing | - | natron-executor-4 | E14 |  |  | [M811-cycles-volume-shutter-test-race.md](PLAN/MILESTONES/M811-cycles-volume-shutter-test-race.md) |

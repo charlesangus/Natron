@@ -54,3 +54,4 @@ A native **EdgeDetail** node, the edge-extend family's detail restoration (`PLAN
 
 - 2026-11-24 — Separate node, additive high-pass with Amount and Size (user).
 - 2026-11-24 — The mask defaults to the Source layer `edge.mask`, with a Mask input override (user), so Source + Original is the only wiring needed.
+- 2026-12-06 — P1.T1 code e4fa41036d (unbuilt). The variance check uses a Source that is the Original blurred by the same Gaussian, because a high-pass of size 2 on a flat fill keeps only about 66% of white-noise variance. The Mask input is a plain auxiliary input (no host mix or invert), and pass-through cases skip the premultiply toggles.

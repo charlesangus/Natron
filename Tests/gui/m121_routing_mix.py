@@ -278,6 +278,7 @@ try:
         check(not is_colour(before, "red"), "the small box does not reach the viewer centre (%r)" % (before,))
         adjust = create(PLUGIN_ADJUSTBBOX, 0, 900)
         connect(adjust, 0, source)
+        # Edge Mode options are Input (0), Black (1), Stretch (2).
         param(adjust, "edgeMode").setValue(2)
         param(adjust, "numpixels").set(1200, 800)
         show(adjust)
@@ -285,9 +286,29 @@ try:
         yield from expect_colour("red", "AdjustBBox grew the region of definition to the viewer centre, "
                                         "and Stretch fills it with the edge colour")
         gt.shot("m121-adjustbbox.png")
+        t = app.timelineGetTime()
+
+        def box(node):
+            rod = node.getRegionOfDefinition(t, 0)
+            return (int(round(rod.left())), int(round(rod.bottom())), int(round(rod.right())), int(round(rod.top())))
+
+        small = box(source)
+        grown = (small[0] - 1200, small[1] - 800, small[2] + 1200, small[3] + 800)
+        check(box(adjust) == grown, "AdjustBBox's region of definition is the Crop's box grown by 1200x800 (%r, wanted %r)" % (box(adjust), grown))
         param(adjust, "numpixels").set(0, 0)
+        ok = yield ("until", lambda: box(adjust) == small, POLL_TIMEOUT_S)
+        check(ok, "Num Pixels 0 gives back the Crop's box (%r, wanted %r)" % (box(adjust), small))
+        yield ("sleep", SETTLE_MS * 2)
+        # Stretch is passed on even by the identity, so the viewer still stretches the edge over the centre.
+        yield from expect_colour("red", "Num Pixels 0 with Stretch still fills the viewer with the Crop's edge colour")
+        # What the viewer draws outside every region of definition is not pinned down, so Black is
+        # checked as not-red on two polls a settle apart, which a transient frame cannot satisfy twice.
+        param(adjust, "edgeMode").setValue(1)
         ok = yield ("until", lambda: not is_colour(colour(), "red"), POLL_TIMEOUT_S)
-        check(ok, "Num Pixels 0 leaves the region as it was, so the centre is empty again (%r)" % (colour(),))
+        check(ok, "the viewer centre is no longer red with Edge Mode Black (%r)" % (colour(),))
+        yield ("sleep", SETTLE_MS * 2)
+        check(not is_colour(colour(), "red"), "the viewer centre stays not red once Edge Mode Black settles (%r)" % (colour(),))
+        check(box(adjust) == small, "Edge Mode Black leaves the box itself in place (%r)" % (box(adjust),))
 
     def section_lightwrap():
         gt.section("lightwrap")

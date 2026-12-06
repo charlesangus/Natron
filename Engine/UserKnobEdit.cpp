@@ -28,8 +28,10 @@
 #include <algorithm>
 #include <climits>
 #include <cmath>
+#include <functional>
 #include <map>
 #include <stdexcept>
+#include <vector>
 
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
@@ -367,6 +369,22 @@ clampToInt(double value)
     return std::max((double)INT_MIN, std::min((double)INT_MAX, value));
 }
 
+// A value every dimension shares fits any dimension count; per-dimension values do not.
+template <typename T>
+void
+resizeIfUniform(std::vector<T>* values,
+                int dimension)
+{
+    if (values->empty()) {
+        return;
+    }
+    if (std::adjacent_find(values->begin(), values->end(), std::not_equal_to<T>()) == values->end()) {
+        values->assign(dimension, values->front());
+    } else {
+        values->clear();
+    }
+}
+
 Serialization::KnobSerialization
 serializationFromSpec(const UserKnobSpec& spec)
 {
@@ -538,6 +556,98 @@ applyExtra(const KnobIPtr& knob,
         if (KnobButton* isButton = dynamic_cast<KnobButton*>(knob.get())) {
             isButton->setScript(button->script);
         }
+    }
+}
+
+template <typename T>
+bool
+firstDimensionHasRange(const Knob<T>* knob,
+                       const Serialization::KnobValueRangeSerialization& range)
+{
+    return (range.minimum == (double)knob->getMinimum(0)) && (range.maximum == (double)knob->getMaximum(0)) && (range.displayMinimum == (double)knob->getDisplayMinimum(0)) && (range.displayMaximum == (double)knob->getDisplayMaximum(0));
+}
+
+// The form edits one range, the first dimension's: while it is unchanged, the other dimensions keep
+// ranges of their own instead of taking it.
+bool
+keepsRange(const KnobIPtr& knob,
+           const Serialization::KnobExtraSerialization& extra)
+{
+    const Serialization::KnobValueRangeSerialization* range = std::get_if<Serialization::KnobValueRangeSerialization>(&extra);
+    if (!range) {
+        return false;
+    }
+    if (const KnobIntBase* isInt = dynamic_cast<const KnobIntBase*>(knob.get())) {
+        return firstDimensionHasRange(isInt, *range);
+    }
+    if (const KnobDoubleBase* isDouble = dynamic_cast<const KnobDoubleBase*>(knob.get())) {
+        return firstDimensionHasRange(isDouble, *range);
+    }
+
+    return false;
+}
+
+template <typename T>
+std::vector<Serialization::KnobValueRangeSerialization>
+rangesOfDimensions(const Knob<T>* knob)
+{
+    std::vector<Serialization::KnobValueRangeSerialization> ranges(knob->getDimension());
+    for (int i = 0; i < knob->getDimension(); ++i) {
+        ranges[i].minimum = knob->getMinimum(i);
+        ranges[i].maximum = knob->getMaximum(i);
+        ranges[i].displayMinimum = knob->getDisplayMinimum(i);
+        ranges[i].displayMaximum = knob->getDisplayMaximum(i);
+    }
+
+    return ranges;
+}
+
+// The spec holds only the first dimension's range, so undo and redo need the others from here.
+std::vector<Serialization::KnobValueRangeSerialization>
+dimensionRangesOf(const KnobIPtr& knob)
+{
+    if (const KnobInt* isInt = dynamic_cast<const KnobInt*>(knob.get())) {
+        return rangesOfDimensions(isInt);
+    }
+    if (const KnobDouble* isDouble = dynamic_cast<const KnobDouble*>(knob.get())) {
+        return rangesOfDimensions(isDouble);
+    }
+    if (const KnobColor* isColor = dynamic_cast<const KnobColor*>(knob.get())) {
+        return rangesOfDimensions(isColor);
+    }
+
+    return std::vector<Serialization::KnobValueRangeSerialization>();
+}
+
+template <typename T>
+void
+setRangesOfDimensions(Knob<T>* knob,
+                      const std::vector<Serialization::KnobValueRangeSerialization>& ranges)
+{
+    std::vector<T> minimums, maximums, displayMinimums, displayMaximums;
+    for (const Serialization::KnobValueRangeSerialization& range : ranges) {
+        minimums.push_back(static_cast<T>(range.minimum));
+        maximums.push_back(static_cast<T>(range.maximum));
+        displayMinimums.push_back(static_cast<T>(range.displayMinimum));
+        displayMaximums.push_back(static_cast<T>(range.displayMaximum));
+    }
+    knob->setMinimumsAndMaximums(minimums, maximums);
+    knob->setDisplayMinimumsAndMaximums(displayMinimums, displayMaximums);
+}
+
+void
+setDimensionRanges(const KnobIPtr& knob,
+                   const std::vector<Serialization::KnobValueRangeSerialization>& ranges)
+{
+    if (ranges.empty() || ((int)ranges.size() != knob->getDimension())) {
+        return;
+    }
+    if (KnobInt* isInt = dynamic_cast<KnobInt*>(knob.get())) {
+        setRangesOfDimensions(isInt, ranges);
+    } else if (KnobDouble* isDouble = dynamic_cast<KnobDouble*>(knob.get())) {
+        setRangesOfDimensions(isDouble, ranges);
+    } else if (KnobColor* isColor = dynamic_cast<KnobColor*>(knob.get())) {
+        setRangesOfDimensions(isColor, ranges);
     }
 }
 
@@ -946,7 +1056,9 @@ applySpecInPlace(KnobHolder* holder,
     }
     if (!isPageOrGroupType(spec.typeName)) {
         // The entries before the defaults: a choice's default is one of them.
-        applyExtra(knob, spec.extra);
+        if (!keepsRange(knob, spec.extra)) {
+            applyExtra(knob, spec.extra);
+        }
         applyDefaults(knob, spec);
         KnobDouble* isDouble = dynamic_cast<KnobDouble*>(knob.get());
         if (isDouble && (isDouble->getHasHostOverlayHandle() != spec.useHostOverlayHandle)) {
@@ -1017,38 +1129,47 @@ public:
     UserKnobSpecCommand(KnobHolder* holder,
                         const KnobIPtr& knob,
                         const UserKnobSpec& before,
-                        const UserKnobSpec& after)
+                        const UserKnobSpec& after,
+                        const std::vector<Serialization::KnobValueRangeSerialization>& rangesBefore,
+                        const std::vector<Serialization::KnobValueRangeSerialization>& rangesAfter)
         : UserKnobCommandBase(holder, knob)
         , _before(before)
         , _after(after)
+        , _rangesBefore(rangesBefore)
+        , _rangesAfter(rangesAfter)
     {
     }
 
     virtual void undo() OVERRIDE FINAL
     {
-        apply(_after, _before);
+        apply(_after, _before, _rangesBefore);
     }
 
     virtual void redo() OVERRIDE FINAL
     {
-        apply(_before, _after);
+        apply(_before, _after, _rangesAfter);
     }
 
 private:
     void apply(const UserKnobSpec& from,
-               const UserKnobSpec& to)
+               const UserKnobSpec& to,
+               const std::vector<Serialization::KnobValueRangeSerialization>& toRanges)
     {
         KnobHolder* h = holder();
         KnobIPtr knob = knobNamed(from.name);
         if (!h || !knob || (knob->typeName() != to.typeName) || (knob->getDimension() != to.dimension)) {
             return;
         }
-        applySpecInPlace(h, knob, to, nullptr);
+        if (applySpecInPlace(h, knob, to, nullptr)) {
+            setDimensionRanges(knob, toRanges);
+        }
         reportUserKnobsChanged(h);
     }
 
     UserKnobSpec _before;
     UserKnobSpec _after;
+    std::vector<Serialization::KnobValueRangeSerialization> _rangesBefore;
+    std::vector<Serialization::KnobValueRangeSerialization> _rangesAfter;
 };
 
 class UserKnobMoveCommand
@@ -1331,6 +1452,7 @@ applySpec(KnobHolder* holder,
     if (effectiveSpec(holder, knob, spec, before) == before) {
         return true;
     }
+    const std::vector<Serialization::KnobValueRangeSerialization> rangesBefore = dimensionRangesOf(knob);
     // Creating the missing User page adds a knob, which only a snapshot undoes.
     const bool createsUserPage = (spec.typeName != KnobPage::typeNameStatic()) && spec.parentName.empty() && !holder->getUserPageKnob();
     UserKnobsUndoScope undo(holder, "Edit parameter " + spec.name, createsUserPage);
@@ -1344,7 +1466,7 @@ applySpec(KnobHolder* holder,
     if (createsUserPage) {
         undo.markChanged();
     } else {
-        undo.record(std::make_shared<UserKnobSpecCommand>(holder, knob, before, after));
+        undo.record(std::make_shared<UserKnobSpecCommand>(holder, knob, before, after, rangesBefore, dimensionRangesOf(knob)));
     }
 
     return true;
@@ -1487,6 +1609,13 @@ changeUserKnobType(KnobHolder* holder,
         serialization.userProperties.isRectangle = false;
         serialization.userProperties.valueIsNormalized.clear();
         serialization.userProperties.dimensionNames.clear();
+        resizeIfUniform(&serialization.userProperties.increments, dimension);
+        resizeIfUniform(&serialization.userProperties.decimals, dimension);
+        serialization.userProperties.matrixRows = 0;
+        serialization.userProperties.matrixColumns = 0;
+        serialization.userProperties.matrixRowLabels.clear();
+        serialization.userProperties.matrixColumnLabels.clear();
+        serialization.userProperties.dimensionRanges.clear();
     } else {
         serialization.userProperties = Serialization::KnobUserPropertiesSerialization();
     }

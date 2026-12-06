@@ -25,9 +25,11 @@
 
 #include "Global/Macros.h"
 
+#include <cstddef>
 #include <limits>
 #include <list>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -267,19 +269,44 @@ makeKnob(const KnobTypeCase& type,
         if (traits.isDouble || traits.isInt) {
             knob.userProperties.sliderDisabled = true;
         }
+        if (traits.isInt) {
+            knob.userProperties.increments = std::vector<double>(type.dimension, 5.);
+        }
         if (traits.isDouble) {
             knob.userProperties.spatial = true;
             knob.userProperties.valueIsNormalized = std::vector<int>(type.dimension, 1);
             knob.userProperties.valueIsNormalized.back() = 2;
             knob.userProperties.dimensionNames = std::vector<std::string>(type.dimension, "side");
+            knob.userProperties.increments = std::vector<double>(type.dimension, 0.25);
+            knob.userProperties.decimals = std::vector<int>(type.dimension, 4);
+            knob.userProperties.matrixRows = 1;
+            knob.userProperties.matrixColumns = type.dimension;
+            knob.userProperties.matrixRowLabels = { "row" };
+            knob.userProperties.matrixColumnLabels = std::vector<std::string>(type.dimension, "column");
         } else if (traits.isColor) {
             knob.userProperties.dimensionNames = { "c", "m", "y", "k" };
         } else if (traits.isString) {
             knob.userProperties.preferredRows = 6;
+            knob.userProperties.primPathHint = 2;
+            knob.userProperties.customHTMLText = true;
         } else if (traits.isLayerSelect) {
             knob.userProperties.allowNone = true;
             knob.userProperties.allowAll = true;
             knob.userProperties.allLabel = "Matching";
+        }
+        if (traits.isDouble || traits.isInt || traits.isColor || traits.isParametric) {
+            for (int i = 0; i < type.dimension; ++i) {
+                Serialization::KnobValueRangeSerialization range;
+                range.minimum = -1. - i;
+                range.maximum = 10. + i;
+                range.displayMinimum = -0.5 * i;
+                range.displayMaximum = 4. + i;
+                knob.userProperties.dimensionRanges.push_back(range);
+            }
+            // The reader requires the first dimension's range to be the knob's range.
+            if (const Serialization::KnobValueRangeSerialization* range = std::get_if<Serialization::KnobValueRangeSerialization>(&knob.extraData)) {
+                knob.userProperties.dimensionRanges.front() = *range;
+            }
         }
         break;
     }
@@ -603,7 +630,7 @@ TEST(KnobYaml, UserKnobPropertiesAreWrittenOnlyWhenTheyDifferFromTheDefaults)
     KnobSerialization plain = makeKnob(kKnobTypes[2], eKnobVariantUserKnob);
     plain.userProperties = Serialization::KnobUserPropertiesSerialization();
     const std::string plainText = Serialization::encodeKnobsYaml({ plain });
-    for (const char* key : { "noSlider", "rectangle", "spatial", "normalized", "rows", "allowNone", "allowAll", "allLabel", "dimensionNames" }) {
+    for (const char* key : { "noSlider", "rectangle", "spatial", "normalized", "rows", "allowNone", "allowAll", "allLabel", "dimensionNames", "increments", "decimals", "matrix", "primPathHint", "customHtml", "ranges" }) {
         EXPECT_EQ(std::string::npos, plainText.find(key)) << key << " in\n"
                                                           << plainText;
     }
@@ -623,6 +650,39 @@ TEST(KnobYaml, UserKnobPropertiesAreWrittenOnlyWhenTheyDifferFromTheDefaults)
     EXPECT_NE(std::string::npos, areaText.find("dimensionNames: [\"w\", \"h\"]")) << areaText;
     EXPECT_TRUE(area.userProperties == decodeOne(areaText).userProperties);
 
+    KnobSerialization grid = plain;
+    grid.userProperties.increments = { 0.5, 1. };
+    grid.userProperties.decimals = { 3, 2 };
+    grid.userProperties.matrixRows = 1;
+    grid.userProperties.matrixColumns = 2;
+    grid.userProperties.matrixRowLabels = { "offset" };
+    grid.userProperties.matrixColumnLabels = { "u", "v" };
+    Serialization::KnobValueRangeSerialization narrow;
+    narrow.minimum = 0.;
+    narrow.maximum = 1.;
+    narrow.displayMinimum = 0.;
+    narrow.displayMaximum = 0.5;
+    Serialization::KnobValueRangeSerialization wide;
+    wide.minimum = -10.;
+    wide.maximum = 10.;
+    wide.displayMinimum = -2.;
+    wide.displayMaximum = 2.;
+    grid.userProperties.dimensionRanges = { narrow, wide };
+    grid.extraData = narrow;
+    const std::string gridText = Serialization::encodeKnobsYaml({ grid });
+    EXPECT_NE(std::string::npos, gridText.find("increments: [0.5, 1]")) << gridText;
+    EXPECT_NE(std::string::npos, gridText.find("decimals: [3, 2]")) << gridText;
+    EXPECT_NE(std::string::npos, gridText.find("matrix: {rows: 1, columns: 2, rowLabels: [\"offset\"], columnLabels: [\"u\", \"v\"]}")) << gridText;
+    EXPECT_NE(std::string::npos, gridText.find("ranges: [[0, 1, 0, 0.5], [-10, 10, -2, 2]]")) << gridText;
+    EXPECT_TRUE(grid.userProperties == decodeOne(gridText).userProperties);
+
+    std::string badMatrix = gridText;
+    const std::string columnLabels = "columnLabels: [\"u\", \"v\"]";
+    const std::size_t columnsAt = badMatrix.find(columnLabels);
+    ASSERT_NE(std::string::npos, columnsAt);
+    badMatrix.replace(columnsAt, columnLabels.size(), "columnLabels: [\"u\"]");
+    expectDecodeError(badMatrix, "expected a list of 2 strings");
+
     KnobSerialization layer = makeKnob(kKnobTypes[10], eKnobVariantUserKnob);
     layer.userProperties = Serialization::KnobUserPropertiesSerialization();
     layer.userProperties.allowNone = true;
@@ -639,12 +699,106 @@ TEST(KnobYaml, UserKnobPropertiesAreWrittenOnlyWhenTheyDifferFromTheDefaults)
     EXPECT_NE(std::string::npos, noteText.find("rows: 4")) << noteText;
     EXPECT_EQ(4, decodeOne(noteText).userProperties.preferredRows);
 
+    KnobSerialization scenePath = note;
+    scenePath.userProperties.preferredRows = 0;
+    scenePath.userProperties.primPathHint = 1;
+    scenePath.userProperties.customHTMLText = true;
+    const std::string scenePathText = Serialization::encodeKnobsYaml({ scenePath });
+    EXPECT_NE(std::string::npos, scenePathText.find("primPathHint: \"path\"")) << scenePathText;
+    EXPECT_NE(std::string::npos, scenePathText.find("customHtml: true")) << scenePathText;
+    EXPECT_TRUE(scenePath.userProperties == decodeOne(scenePathText).userProperties);
+
+    std::string badHint = scenePathText;
+    const std::string hint = "primPathHint: \"path\"";
+    const std::size_t hintAt = badHint.find(hint);
+    ASSERT_NE(std::string::npos, hintAt);
+    badHint.replace(hintAt, hint.size(), "primPathHint: \"prim\"");
+    expectDecodeError(badHint, "expected none, path or pattern, not prim");
+
     std::string badText = areaText;
     const std::string normalized = "normalized: [\"none\", \"y\"]";
     const std::size_t at = badText.find(normalized);
     ASSERT_NE(std::string::npos, at);
     badText.replace(at, normalized.size(), "normalized: [\"none\", \"z\"]");
     expectDecodeError(badText, "expected none, x or y, not z");
+}
+
+TEST(KnobYaml, UserKnobPropertiesThatDoNotFitTheKnobAreDecodeErrors)
+{
+    const auto replaced = [](const std::string& text,
+                             const std::string& from,
+                             const std::string& to) -> std::string {
+        const std::size_t at = text.find(from);
+        EXPECT_NE(std::string::npos, at) << from << " not in\n"
+                                         << text;
+        if (at == std::string::npos) {
+            return text;
+        }
+        std::string ret = text;
+        ret.replace(at, from.size(), to);
+
+        return ret;
+    };
+
+    KnobSerialization grid = makeKnob(kKnobTypes[2], eKnobVariantUserKnob);
+    grid.userProperties = Serialization::KnobUserPropertiesSerialization();
+    grid.userProperties.increments = { 0.5, 1. };
+    grid.userProperties.decimals = { 3, 2 };
+    grid.userProperties.matrixRows = 1;
+    grid.userProperties.matrixColumns = 2;
+    grid.userProperties.matrixRowLabels = { "offset" };
+    grid.userProperties.matrixColumnLabels = { "u", "v" };
+    Serialization::KnobValueRangeSerialization narrow;
+    narrow.minimum = 0.;
+    narrow.maximum = 1.;
+    narrow.displayMinimum = 0.;
+    narrow.displayMaximum = 0.5;
+    Serialization::KnobValueRangeSerialization wide;
+    wide.minimum = -10.;
+    wide.maximum = 10.;
+    wide.displayMinimum = -2.;
+    wide.displayMaximum = 2.;
+    grid.userProperties.dimensionRanges = { narrow, wide };
+    grid.extraData = narrow;
+    const std::string gridText = Serialization::encodeKnobsYaml({ grid });
+    EXPECT_TRUE(grid.userProperties == decodeOne(gridText).userProperties);
+
+    const std::string increments = "increments: [0.5, 1]";
+    expectDecodeError(replaced(gridText, increments, "increments: [0.5, 0]"), "increments[1]: an increment is a finite number above 0");
+    expectDecodeError(replaced(gridText, increments, "increments: [0.5, -1]"), "increments[1]: an increment is a finite number above 0");
+    expectDecodeError(replaced(gridText, increments, "increments: [0.5, .inf]"), "increments[1]: an increment is a finite number above 0");
+    expectDecodeError(replaced(gridText, increments, "increments: [0.5]"), "increments: expected a list of 2 numbers");
+    expectDecodeError(replaced(gridText, increments, "increments: [0.5, 1, 2]"), "increments: expected a list of 2 numbers");
+
+    const std::string decimals = "decimals: [3, 2]";
+    expectDecodeError(replaced(gridText, decimals, "decimals: [3, -1]"), "decimals[1]: decimals are from 0 to 15");
+    expectDecodeError(replaced(gridText, decimals, "decimals: [16, 2]"), "decimals[0]: decimals are from 0 to 15");
+    expectDecodeError(replaced(gridText, decimals, "decimals: [3]"), "decimals: expected a list of 2 integers");
+
+    expectDecodeError(replaced(gridText, "matrix: {rows: 1, columns: 2, rowLabels: [\"offset\"], columnLabels: [\"u\", \"v\"]}", "matrix: {rows: 1, columns: 1, rowLabels: [\"offset\"], columnLabels: [\"u\"]}"), "a 1 x 1 matrix does not show 2 dimensions");
+
+    const std::string ranges = "ranges: [[0, 1, 0, 0.5], [-10, 10, -2, 2]]";
+    expectDecodeError(replaced(gridText, ranges, "ranges: [[0, 1, 0, 0.5]]"), "ranges: expected a list of 2 ranges");
+    expectDecodeError(replaced(gridText, ranges, "ranges: [[0, 1, 0, 0.5], [-10, 10, -2, 2], [0, 1, 0, 1]]"), "ranges: expected a list of 2 ranges");
+    expectDecodeError(replaced(gridText, ranges, "ranges: [[0, 1, 0, 0.5], [-10, 10, -2]]"), "ranges[1]: expected a list of 4 numbers");
+    expectDecodeError(replaced(gridText, ranges, "ranges: [[0, 2, 0, 0.5], [-10, 10, -2, 2]]"), "ranges[0]: the first dimension's range differs from range");
+
+    KnobSerialization steps = makeKnob(kKnobTypes[0], eKnobVariantUserKnob);
+    steps.userProperties = Serialization::KnobUserPropertiesSerialization();
+    steps.userProperties.increments = { 2. };
+    const std::string stepsText = Serialization::encodeKnobsYaml({ steps });
+    EXPECT_TRUE(steps.userProperties == decodeOne(stepsText).userProperties);
+    expectDecodeError(replaced(stepsText, "increments: [2]", "increments: [0.4]"), "increments[0]: an Int increment is a whole number");
+    expectDecodeError(replaced(stepsText, "increments: [2]", "increments: [1e+300]"), "increments[0]: an Int increment is a whole number");
+    expectDecodeError(replaced(stepsText, "increments: [2]", "decimals: [3]"), "only Double parameters have decimals");
+    expectDecodeError(replaced(stepsText, "increments: [2]", "matrix: {rows: 1, columns: 1, rowLabels: [\"r\"], columnLabels: [\"c\"]}"), "only Double parameters show a matrix");
+
+    KnobSerialization note = makeKnob(kKnobTypes[4], eKnobVariantUserKnob);
+    note.userProperties = Serialization::KnobUserPropertiesSerialization();
+    note.userProperties.customHTMLText = true;
+    const std::string noteText = Serialization::encodeKnobsYaml({ note });
+    expectDecodeError(replaced(noteText, "customHtml: true", "increments: [1]"), "only Int and Double parameters have increments");
+    expectDecodeError(replaced(noteText, "customHtml: true", "ranges: [[0, 1, 0, 1]]"), "only Int, Double, Color and Parametric parameters have ranges");
 }
 
 TEST(KnobYaml, UnknownKeysAreIgnoredWithWarnings)

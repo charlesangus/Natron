@@ -17571,8 +17571,12 @@ SceneViewport::applyNodeGuides(U64 serial,
     }
     if (anyGuide && !_imp->geoDisplay->hasNodeGuideLayer()) {
         // The layer joins the stack only through a sync of the payload.
+        const bool externalPending = _imp->syncedSerial < _imp->requestedSerial;
         requestSync(_imp->requestedPayload, _imp->requestedError);
-        _imp->nodeGuideOwnSync = _imp->requestedSerial;
+        // A sync still pending is replaced by this one, so its landing must count as external.
+        if (!externalPending) {
+            _imp->nodeGuideOwnSync = _imp->requestedSerial;
+        }
 
         return;
     }

@@ -558,7 +558,7 @@ pyroGuideComputeRange(const SparseTileField& field,
         return false;
     }
     if (sample.scalar >= 0) {
-        const PyroScalarRange r = pyroScalarRange(field, sample.scalar);
+        const PyroScalarRange r = pyroScalarRange(field, sample.scalar, cancelled);
         if (!r.found) {
             return false;
         }

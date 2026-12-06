@@ -117,7 +117,8 @@ pyroValidateRemap(const PyroRemapSettings& settings,
 
 PyroScalarRange
 pyroScalarRange(const SparseTileField& field,
-                int index)
+                int index,
+                const std::atomic<bool>* cancelled)
 {
     PyroScalarRange out;
     if ((index < 0) || (index >= field.scalarFieldCount()) || (field.tileCount() == 0)) {
@@ -128,6 +129,9 @@ pyroScalarRange(const SparseTileField& field,
     std::vector<float> highs(tiles, -std::numeric_limits<float>::infinity());
     const float* data = field.scalarData(index);
     field.forEachTile([&](std::int32_t slot) {
+        if (cancelled && cancelled->load(std::memory_order_relaxed)) {
+            return;
+        }
         const std::size_t s = static_cast<std::size_t>(slot);
         float lo = lows[s];
         float hi = highs[s];
@@ -141,6 +145,9 @@ pyroScalarRange(const SparseTileField& field,
         lows[s] = lo;
         highs[s] = hi;
     });
+    if (cancelled && cancelled->load(std::memory_order_relaxed)) {
+        return out;
+    }
     float lo = std::numeric_limits<float>::infinity();
     float hi = -std::numeric_limits<float>::infinity();
     for (std::size_t s = 0; s < tiles; ++s) {
@@ -159,9 +166,10 @@ pyroScalarRange(const SparseTileField& field,
 bool
 pyroComputeRange(const SparseTileField& field,
                  const std::string& name,
-                 std::array<double, 2>& range)
+                 std::array<double, 2>& range,
+                 const std::atomic<bool>* cancelled)
 {
-    const PyroScalarRange r = pyroScalarRange(field, field.scalarFieldIndex(name));
+    const PyroScalarRange r = pyroScalarRange(field, field.scalarFieldIndex(name), cancelled);
     if (!r.found) {
         return false;
     }

@@ -42,6 +42,7 @@
 
 #include <QCoreApplication>
 #include <QString>
+#include <QThreadPool>
 
 #include "BaseTest.h"
 #include "CacheMemoryPressureGuard.h"
@@ -621,6 +622,60 @@ TEST_F(PyroGuidesNodeTest, ComputeControlRangeIsSetOnceTheWorkerIsDone)
     int type = 0;
     node->getPersistentMessage(&message, &type, false);
     EXPECT_EQ(-1, message.indexOf(QString::fromUtf8("computing"))) << message.toStdString();
+}
+
+// A job superseded by the next press never sets the range, even once its worker has finished.
+TEST_F(PyroGuidesNodeTest, ASupersededRangeJobDoesNotSetTheRange)
+{
+    NodePtr node = solverOnSphere();
+    ASSERT_TRUE(node != NULL);
+    setDouble(node, kPyroSolverParamControlRange, -5., 0);
+    setDouble(node, kPyroSolverParamControlRange, -4., 1);
+    KnobButtonPtr compute = std::dynamic_pointer_cast<KnobButton>(node->getKnobByName(kPyroSolverParamComputeControlRange));
+    ASSERT_TRUE(compute != NULL);
+    KnobDoublePtr range = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(kPyroSolverParamControlRange));
+    ASSERT_TRUE(range != NULL);
+    GeoDetailConstPtr detail;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &detail, &error)) << error;
+
+    compute->trigger();
+    compute->trigger();
+    QThreadPool::globalInstance()->waitForDone();
+    QCoreApplication::processEvents();
+    EXPECT_GT(range->getValue(1), range->getValue(0));
+    EXPECT_GE(range->getValue(0), 0.);
+
+    // Both workers are done, so a delivery from the first job would land on the next drain.
+    setDouble(node, kPyroSolverParamControlRange, -5., 0);
+    setDouble(node, kPyroSolverParamControlRange, -4., 1);
+    QThreadPool::globalInstance()->waitForDone();
+    QCoreApplication::processEvents();
+    EXPECT_DOUBLE_EQ(-5., range->getValue(0));
+    EXPECT_DOUBLE_EQ(-4., range->getValue(1));
+}
+
+// Deleting a node leaves it on the undo stack, so a job still running must not set its range.
+TEST_F(PyroGuidesNodeTest, ARangeJobOfADeactivatedNodeDoesNotSetTheRange)
+{
+    NodePtr node = solverOnSphere();
+    ASSERT_TRUE(node != NULL);
+    setDouble(node, kPyroSolverParamControlRange, -5., 0);
+    setDouble(node, kPyroSolverParamControlRange, -4., 1);
+    KnobButtonPtr compute = std::dynamic_pointer_cast<KnobButton>(node->getKnobByName(kPyroSolverParamComputeControlRange));
+    ASSERT_TRUE(compute != NULL);
+    KnobDoublePtr range = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(kPyroSolverParamControlRange));
+    ASSERT_TRUE(range != NULL);
+    GeoDetailConstPtr detail;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &detail, &error)) << error;
+
+    compute->trigger();
+    node->deactivate(NodesList(), true, false, true, false, true);
+    QThreadPool::globalInstance()->waitForDone();
+    QCoreApplication::processEvents();
+    EXPECT_DOUBLE_EQ(-5., range->getValue(0));
+    EXPECT_DOUBLE_EQ(-4., range->getValue(1));
 }
 
 // The view's guide worker may still hold the effect when the node goes: it then draws nothing.

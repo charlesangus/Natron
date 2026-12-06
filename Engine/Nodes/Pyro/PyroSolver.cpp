@@ -234,11 +234,25 @@ PyroSolver::PyroSolver(NodePtr node)
 
 PyroSolver::~PyroSolver()
 {
+    cancelRangeJobs();
+}
+
+void
+PyroSolver::cancelRangeJobs()
+{
     for (const auto& job : _rangeJobs) {
         if (job.second) {
             job.second->store(true);
         }
     }
+    _rangeJobs.clear();
+}
+
+void
+PyroSolver::quitBackgroundWork(bool blocking)
+{
+    NativeEffectBase::quitBackgroundWork(blocking);
+    cancelRangeJobs();
 }
 
 const NodeSpec*
@@ -2183,7 +2197,7 @@ PyroSolver::computeFieldRange(const std::string& fieldName,
         std::string error;
         const std::unique_ptr<SparseTileField> field = pyroFieldFromSolved(solved, s.voxelSize, s.velocityVoxelScale, fieldName, PyroSolvedVelocity::eSkip, cancelled, &error);
 
-        return field && pyroComputeRange(*field, fieldName, range); }, missing);
+        return field && pyroComputeRange(*field, fieldName, range, cancelled); }, missing);
 }
 
 void
@@ -2277,7 +2291,7 @@ PyroSolver::finishRangeJob(const KnobI* button,
     }
     _rangeJobs.erase(it);
     const NodePtr node = getNode();
-    if (!node || node->isBeingDestroyed()) {
+    if (!node || node->isBeingDestroyed() || !node->isActivated()) {
         return;
     }
     if (!found) {

@@ -361,6 +361,7 @@ private:
                              bool originatedFromMainThread) OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void onKnobsAboutToBeLoaded(const Serialization::NodeSerializationPtr& serialization) OVERRIDE FINAL;
     virtual void onKnobsLoaded() OVERRIDE FINAL;
+    virtual void quitBackgroundWork(bool blocking) OVERRIDE FINAL;
     virtual bool needsOrderedFrames() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual StatusEnum getPreferredMetadataAt(double time,
                                               ViewIdx view,
@@ -401,8 +402,8 @@ private:
                                 double time) const WARN_UNUSED_RETURN;
     void enableRemapKnobs(const RemapKnobs& group,
                           bool enabled);
-    // Sets @p range to the range of the solved field @p fieldName held in memory; leaves it and
-    // posts a message when there is none or it is empty.
+    // Starts a range job for the solved field @p fieldName held in memory; the range is set later
+    // on the main thread, or left with a message posted when there is none or it is empty.
     void computeFieldRange(const std::string& fieldName,
                            const KnobDoubleWPtr& range,
                            const KnobButtonPtr& button);
@@ -413,6 +414,7 @@ private:
     // Runs @p compute on the solved frame held in memory on a worker, superseding the job last
     // started from @p button, and sets @p rangeKnob from it on the main thread. Posts @p missing
     // and keeps the range when no frame is held or @p compute finds nothing.
+    void cancelRangeJobs();
     void startRangeJob(const KnobButtonPtr& button,
                        const KnobDoubleWPtr& rangeKnob,
                        const RangeCompute& compute,

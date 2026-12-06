@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -101,9 +102,13 @@ struct PyroScalarRange {
     double max = 0.;
 };
 
-/** @brief The minimum and maximum of scalar field @p index of @p field over the active tiles, reduced per tile in parallel. */
+/**
+ * @brief The minimum and maximum of scalar field @p index of @p field over the active tiles, reduced
+ * per tile in parallel. Not found once @p cancelled is set, which is checked per tile.
+ **/
 PyroScalarRange pyroScalarRange(const SparseTileField& field,
-                                int index);
+                                int index,
+                                const std::atomic<bool>* cancelled = nullptr);
 
 /**
  * @brief Sets @p range to the minimum and maximum of the scalar field named @p name and returns
@@ -111,7 +116,8 @@ PyroScalarRange pyroScalarRange(const SparseTileField& field,
  **/
 bool pyroComputeRange(const SparseTileField& field,
                       const std::string& name,
-                      std::array<double, 2>& range);
+                      std::array<double, 2>& range,
+                      const std::atomic<bool>* cancelled = nullptr);
 
 NATRON_NAMESPACE_EXIT
 

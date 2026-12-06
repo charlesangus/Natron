@@ -3011,7 +3011,8 @@ nameReachesAnything(const std::string& name)
 }
 
 // The identifiers in the knob's invalid expressions, quoted ones included, with thisNode and
-// thisParam read as the name of the knob's node.
+// thisParam read as the name of the knob's node, and the names of the deactivated nodes that made
+// them invalid, which an expression can reach through code not in its text.
 void
 readInvalidExpressionNames(const KnobIPtr& knob,
                            std::set<std::string>* names,
@@ -3030,6 +3031,7 @@ readInvalidExpressionNames(const KnobIPtr& knob,
         if (knob->isExpressionValid(d, 0)) {
             continue;
         }
+        knob->getExpressionMissingNodeNames(d, names);
         const std::string expr = knob->getExpression(d);
         std::size_t i = 0;
         while (i < expr.size()) {

@@ -72,6 +72,18 @@ std::uint64_t utilityGpuBudget();
 
 #ifdef NATRON_HAVE_GPU
 
+// What WavefrontGpu::useAnalyticRaster()'s lists drew since the executor was made: the frames drawn from them, the
+// frames that asked for them and were drawn pass by pass instead, the tiles of their lists, the tiles whose lists
+// ran out of slots or held a triangle reaching the near plane, and the tiles drawn pass by pass for either reason.
+struct WavefrontAnalyticStats {
+    std::size_t frames = 0;
+    std::size_t framesFallenBack = 0;
+    std::size_t tiles = 0;
+    std::size_t overflowTiles = 0;
+    std::size_t nearPlaneTiles = 0;
+    std::size_t fallbackTiles = 0;
+};
+
 /**
  * @brief Draws frames on the device with the SPIR-V builds of the kernels WavefrontCpu runs on the CPU,
  * tracing with a GpuTracer. Each batch of whole rows, of about a quarter of a million pixels so that a
@@ -186,6 +198,14 @@ public:
     // Makes renderPasses() call render() for each pass, as an executor without its own renderPasses() does, so
     // that tests compare the two.
     void renderPassesOneByOne(bool on);
+
+    // Draws the passes of a motion-blurred Raster frame from lists of up to slotCount triangles per pixel, made by
+    // one draw over the whole shutter, rather than from a visibility buffer drawn per pass; 0 draws every pass.
+    // A tile whose lists ran short, or a frame the lists cannot draw, is drawn pass by pass. The executor starts
+    // with the value of NATRON_UTILITY_ANALYTIC_RASTER, 0 when it is unset or not a number.
+    void useAnalyticRaster(std::uint32_t slotCount);
+
+    WavefrontAnalyticStats analyticRasterStats() const;
 
 private:
     // render()'s work up to its first batch: the scene, its tables, the tracer and the frame's uploads.

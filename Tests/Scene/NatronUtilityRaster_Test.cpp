@@ -2519,6 +2519,295 @@ GPU_TEST_F(NatronUtilityRasterPart3, AFrameThatShadowsOrReflectsIsTraced)
     }
 }
 
+namespace {
+// A white square twelve pixels wide about the origin, moving from open to close over the shutter.
+void
+movingSquare(UtilityScene& scene,
+             const GfMatrix4d& open,
+             const GfMatrix4d& close)
+{
+    const UtilityScene::GeometryId id = scene.addGeometry(SdfPath("/square"), 1);
+
+    scene.setTopology(id, VtVec3fArray { GfVec3f(-6.f, -6.f, 0.f), GfVec3f(6.f, -6.f, 0.f), GfVec3f(6.f, 6.f, 0.f), GfVec3f(-6.f, 6.f, 0.f) }, quadTriangles());
+    scene.setColors(id, UtilityScene::eColorBindingConstant, VtVec4fArray { GfVec4f(1.f, 1.f, 1.f, 1.f) });
+    emitDisplayColor(scene, id);
+    moveInstance(scene, id, open, close);
+}
+
+const int kAnalyticPasses = 32;
+
+class NatronUtilityRasterPart5 : public NatronUtilityRaster {
+protected:
+    // Draws the frame's 32 passes one by one and from lists of slotCount entries a pixel. The lists keep the passes'
+    // times exactly but take the jitter of only four of them, so where an edge crosses a pixel its samples may fall
+    // to the other side: the two differ by under meanBound on average and not at all in which surface a pixel away
+    // from the edges sees.
+    void expectListsMatchPasses(const UtilityScene& scene,
+                                WavefrontFrame frame,
+                                std::uint32_t slotCount,
+                                std::uint32_t tileLimit,
+                                double meanBound,
+                                AovFilm& passes,
+                                AovFilm& lists,
+                                WavefrontAnalyticStats& stats)
+    {
+        WavefrontGpu oneByOne(*_registry, *_pool, std::make_shared<int>(0));
+        WavefrontGpu analytic(*_registry, *_pool, std::make_shared<int>(0));
+
+        frame.raster = true;
+        frame.rasterSamples = kAnalyticPasses;
+        oneByOne.useAnalyticRaster(0);
+        analytic.useAnalyticRaster(slotCount);
+        if (tileLimit > 0) {
+            oneByOne.limitRasterTile(tileLimit);
+            analytic.limitRasterTile(tileLimit);
+        }
+        ASSERT_TRUE(drawPasses(oneByOne, scene, frame, openShutter(), passes));
+        ASSERT_TRUE(drawPasses(analytic, scene, frame, openShutter(), lists));
+        stats = analytic.analyticRasterStats();
+        EXPECT_EQ(0u, oneByOne.analyticRasterStats().frames);
+
+        int compared = 0;
+        int mismatches = 0;
+
+        for (int y = 0; y < kFrameSize; ++y) {
+            for (int x = 0; x < kFrameSize; ++x) {
+                const std::size_t pixel = static_cast<std::size_t>(y) * kFrameSize + x;
+
+                if (!awayFromEdges(passes, x, y)) {
+                    continue;
+                }
+                ++compared;
+                if (passes.geometry[pixel] != lists.geometry[pixel] || passes.primId[pixel] != lists.primId[pixel]) {
+                    ++mismatches;
+                }
+            }
+        }
+
+        const double mean = meanDifference(lists, passes);
+
+        std::printf("[   NOTE   ] lists from passes: %.5f; %d of %d pixels away from edges see another surface; %zu tiles, %zu fell back\n",
+                    mean, mismatches, compared, stats.tiles, stats.fallbackTiles);
+        EXPECT_LT(mean, meanBound);
+        EXPECT_EQ(0, mismatches);
+        EXPECT_GT(compared, kFrameSize * kFrameSize / 2);
+    }
+};
+} // anon namespace
+
+// The lists are off unless the executor or the environment asks for them, and asked for they draw a moving frame.
+GPU_TEST_F(NatronUtilityRasterPart5, ListsAreOnlyDrawnWhenAskedFor)
+{
+    UtilityScene scene;
+
+    movingStripe(scene, -0.25, 3.);
+
+    WavefrontFrame frame = pixelFrame();
+
+    frame.raster = true;
+    frame.rasterSamples = 8;
+
+    const char* const was = std::getenv("NATRON_UTILITY_ANALYTIC_RASTER");
+    const std::string saved = was ? was : "";
+
+    unsetenv("NATRON_UTILITY_ANALYTIC_RASTER");
+
+    WavefrontGpu plain(*_registry, *_pool, std::make_shared<int>(0));
+
+    setenv("NATRON_UTILITY_ANALYTIC_RASTER", "4", 1);
+
+    WavefrontGpu fromEnvironment(*_registry, *_pool, std::make_shared<int>(0));
+
+    if (was) {
+        setenv("NATRON_UTILITY_ANALYTIC_RASTER", saved.c_str(), 1);
+    } else {
+        unsetenv("NATRON_UTILITY_ANALYTIC_RASTER");
+    }
+
+    WavefrontGpu set(*_registry, *_pool, std::make_shared<int>(0));
+    AovFilm plainFilm;
+    AovFilm environmentFilm;
+    AovFilm setFilm;
+
+    set.useAnalyticRaster(4);
+    ASSERT_TRUE(drawPasses(plain, scene, frame, openShutter(), plainFilm));
+    ASSERT_TRUE(drawPasses(fromEnvironment, scene, frame, openShutter(), environmentFilm));
+    ASSERT_TRUE(drawPasses(set, scene, frame, openShutter(), setFilm));
+    EXPECT_EQ(0u, plain.analyticRasterStats().frames);
+    EXPECT_EQ(0u, plain.analyticRasterStats().framesFallenBack);
+    EXPECT_EQ(1u, fromEnvironment.analyticRasterStats().frames);
+    EXPECT_EQ(1u, set.analyticRasterStats().frames);
+    EXPECT_GT(set.analyticRasterStats().tiles, 0u);
+
+    // A closed shutter puts every pass at one time, which bins cannot tell apart.
+    AovFilm closed;
+
+    ASSERT_TRUE(drawPasses(set, scene, frame, WavefrontMotion(), closed));
+    EXPECT_EQ(1u, set.analyticRasterStats().frames);
+    EXPECT_EQ(1u, set.analyticRasterStats().framesFallenBack);
+}
+
+// A square sliding eight pixels.
+GPU_TEST_F(NatronUtilityRasterPart5, ATranslatingQuadDrawnFromListsMatchesItsPasses)
+{
+    UtilityScene scene;
+
+    movingSquare(scene, translation(-4., 0., 0.), translation(4., 0., 0.));
+
+    AovFilm passes;
+    AovFilm lists;
+    WavefrontAnalyticStats stats;
+
+    ASSERT_NO_FATAL_FAILURE(expectListsMatchPasses(scene, pixelFrame(), 4, 0, 0.01, passes, lists, stats));
+    EXPECT_EQ(1u, stats.frames);
+    EXPECT_EQ(0u, stats.fallbackTiles);
+}
+
+// A square turning 40 degrees about its centre, its corners sweeping arcs the hulls split into spans.
+GPU_TEST_F(NatronUtilityRasterPart5, ASpinningQuadDrawnFromListsMatchesItsPasses)
+{
+    UtilityScene scene;
+
+    movingSquare(scene, spin(0.), spin(40.));
+
+    AovFilm passes;
+    AovFilm lists;
+    WavefrontAnalyticStats stats;
+
+    ASSERT_NO_FATAL_FAILURE(expectListsMatchPasses(scene, pixelFrame(), 4, 0, 0.01, passes, lists, stats));
+    EXPECT_EQ(1u, stats.frames);
+    EXPECT_EQ(0u, stats.fallbackTiles);
+}
+
+// Under a filter too narrow to jitter, the lists' four jitters are the passes' own, so a stripe smeared over a
+// pixel matches pixel for pixel, within a pass's share for a sample that lands exactly on an edge.
+GPU_TEST_F(NatronUtilityRasterPart5, ASmearedStripeDrawnFromListsMatchesItsPasses)
+{
+    UtilityScene scene;
+
+    movingStripe(scene, -0.25, 1.);
+
+    WavefrontFrame frame = pixelFrame();
+    AovFilm passes;
+    AovFilm lists;
+    WavefrontAnalyticStats stats;
+
+    frame.sampling.filterWidth = 1e-3f;
+    ASSERT_NO_FATAL_FAILURE(expectListsMatchPasses(scene, frame, 4, 0, 1e-3, passes, lists, stats));
+    EXPECT_EQ(1u, stats.frames);
+    EXPECT_EQ(0u, stats.fallbackTiles);
+
+    const int row = kFrameSize / 2;
+    double total = 0.;
+
+    for (int x = 0; x < kFrameSize; ++x) {
+        const std::size_t pixel = static_cast<std::size_t>(row) * kFrameSize + x;
+
+        EXPECT_NEAR(passes.filtered(pixel)[0], lists.filtered(pixel)[0], 1. / kAnalyticPasses + 1e-3) << "pixel " << x;
+        total += lists.filtered(pixel)[0];
+    }
+    EXPECT_NEAR(1., total, 1. / kAnalyticPasses);
+}
+
+// The projected card's holes are found per bin in the lists, so no tile falls back to drawing pass by pass.
+GPU_TEST_F(NatronUtilityRasterPart5, AProjectedCardWithHolesDrawsFromListsWithNoFallback)
+{
+    QTemporaryDir dir;
+
+    ASSERT_TRUE(dir.isValid());
+
+    const std::string plate = dir.filePath(QString::fromUtf8("plate.png")).toStdString();
+
+    ASSERT_TRUE(writeCheckerPlate(plate, 256));
+
+    UtilityScene scene;
+
+    projectedCardOverBackdrop(scene, plate);
+
+    WavefrontFrame frame = perspectiveFrame();
+    AovFilm passes;
+    AovFilm lists;
+    WavefrontAnalyticStats stats;
+
+    frame.maxRayDepth = kWavefrontDefaultMaxRayDepth;
+    ASSERT_NO_FATAL_FAILURE(expectListsMatchPasses(scene, frame, 8, 0, 0.02, passes, lists, stats));
+    EXPECT_EQ(1u, stats.frames);
+    EXPECT_EQ(0u, stats.framesFallenBack);
+    EXPECT_EQ(0u, stats.overflowTiles);
+    EXPECT_EQ(0u, stats.nearPlaneTiles);
+    EXPECT_EQ(0u, stats.fallbackTiles);
+}
+
+// With one slot a pixel, the texels on the stripe's diagonal, which both its triangles cover, overflow: their tiles
+// fall back to drawing pass by pass, the others still draw from the lists, and the frame matches its passes.
+GPU_TEST_F(NatronUtilityRasterPart5, TilesWhoseListsOverflowFallBackAndStillMatch)
+{
+    UtilityScene scene;
+
+    movingStripe(scene, -0.25, 3.);
+
+    AovFilm passes;
+    AovFilm lists;
+    WavefrontAnalyticStats stats;
+
+    ASSERT_NO_FATAL_FAILURE(expectListsMatchPasses(scene, pixelFrame(), 1, 16, 0.01, passes, lists, stats));
+    EXPECT_EQ(1u, stats.frames);
+    EXPECT_GT(stats.overflowTiles, 0u);
+    EXPECT_GT(stats.fallbackTiles, 0u);
+    EXPECT_LT(stats.fallbackTiles, stats.tiles);
+}
+
+// A stop while the lists of a large frame are drawn ends it within the bound a stop has elsewhere.
+GPU_TEST_F(NatronUtilityRasterPart5, AStopWhileListsAreDrawnEndsTheFrameQuickly)
+{
+    const std::chrono::milliseconds bound(500);
+    UtilityScene scene;
+
+    movingStripe(scene, -0.25, 3.);
+
+    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+
+    executor.useAnalyticRaster(4);
+
+    // The first frame compiles the kernels, which no stop check reaches.
+    WavefrontFrame warm = pixelFrame();
+    AovFilm warmFilm;
+
+    warm.raster = true;
+    warm.rasterSamples = 8;
+    ASSERT_TRUE(drawPasses(executor, scene, warm, openShutter(), warmFilm));
+
+    WavefrontFrame frame = warm;
+
+    frame.window.width = 512;
+    frame.window.height = 512;
+    frame.rasterSamples = kAnalyticPasses;
+    executor.limitRasterTile(32);
+
+    DiscardingFilm film;
+    std::atomic<bool> stop(false);
+    std::chrono::steady_clock::time_point stopped;
+    std::thread stopper([&stop, &stopped]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        stopped = std::chrono::steady_clock::now();
+        stop = true;
+    });
+    const bool finished = wavefrontDrawSamples(executor, scene.snapshot(), frame, openShutter(), film, stop, 2, std::function<void(std::size_t)>());
+    const std::chrono::steady_clock::time_point returned = std::chrono::steady_clock::now();
+
+    stopper.join();
+    if (finished) {
+        GPUTEST_SKIP_TEST() << "the device drew the frame before the stop came";
+    }
+
+    const std::chrono::milliseconds took = std::chrono::duration_cast<std::chrono::milliseconds>(returned - stopped);
+
+    std::printf("[   NOTE   ] a stop while drawing lists took %lld ms\n", static_cast<long long>(took.count()));
+    EXPECT_EQ(Tracer::Status::Stopped, executor.status().status) << executor.status().message;
+    EXPECT_LT(took.count(), bound.count());
+    EXPECT_EQ(0u, executor.analyticRasterStats().framesFallenBack);
+}
+
 #endif // NATRON_HAVE_GPU
 
 #ifdef NATRON_HAVE_GPU

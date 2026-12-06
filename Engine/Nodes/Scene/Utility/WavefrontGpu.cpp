@@ -38,6 +38,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <iterator>
@@ -64,6 +65,7 @@
 #include "Engine/Nodes/Scene/Utility/UtilityKernels.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderBuffer.h"
+#include "Engine/Nodes/Scene/Utility/WavefrontAnalytic.h"
 
 #include "utility_raster_hits_spirv.h"
 #include "utility_raygen_spirv.h"
@@ -860,6 +862,10 @@ struct WavefrontGpu::Implementation {
                     gpu::GpuBuffer& hitValues,
                     gpu::GpuBuffer& hitIds,
                     bool cutouts);
+    // Draws the lists of a frame whose passes are all made, when they can draw it; false when stopped or failed.
+    bool buildAnalytic(const UtilityScene::Snapshot& snapshot,
+                       const std::vector<WavefrontFrame>& passes,
+                       const std::atomic<bool>& stop);
     bool renderBatch(const WavefrontFrame& frame,
                      const WavefrontRect& rect,
                      Recorder& rec,
@@ -938,6 +944,14 @@ struct WavefrontGpu::Implementation {
     std::unique_ptr<gpu::GpuTexture> visibilityDepth;
     std::uint32_t rasterTileLimit = 0;
     bool alwaysTraceRaster = false;
+    // useAnalyticRaster()'s slots per pixel, 0 to draw every pass.
+    std::uint32_t analyticSlots = 0;
+    WavefrontAnalyticKernels analyticKernels;
+    WavefrontAnalyticStats analyticStats;
+    // The lists of the frame renderPasses() draws, null when its passes draw one by one, and the bin of the pass
+    // it records.
+    std::shared_ptr<WavefrontAnalyticLists> analytic;
+    std::uint32_t analyticBin = 0;
     // Whether the frame render() draws is a Raster one whose pixels its camera hits decide alone.
     bool untraced = false;
     const std::shared_ptr<void> runtimeHold;
@@ -2322,6 +2336,53 @@ WavefrontGpu::Implementation::rasterHits(const WavefrontFrame& frame,
     const auto failUnlessStopped = [this, &stop](const std::string& what, const gpu::GpuStatus& s) {
         return (s.aborted || stop.load(std::memory_order_relaxed)) ? stopped() : fail(what, s);
     };
+    // The parts of the batch, in pixels from its corner, drawn from this pass's visibility buffers: all of it, or
+    // with a frame's lists only the tiles whose lists could not be trusted.
+    std::vector<WavefrontRect> parts;
+
+    if (analytic) {
+        WavefrontAnalyticTarget target;
+        bool halted = false;
+
+        target.rays = &rays;
+        target.weights = &weights;
+        target.hitValues = &hitValues;
+        target.hitIds = &hitIds;
+        target.cutouts = cutouts;
+        target.bin = analyticBin;
+        if (cutouts) {
+            target.cutoutTables = { &tables.addresses.buffer(), &tables.materials.buffer(), &tables.textureBindings.buffer(),
+                                    &tables.images.buffer(), &tables.projections.buffer() };
+        }
+        if (gpu::GpuStatus s = wavefrontRecordAnalyticHits(rec.ctx(), analyticKernels, analytic, frame, rect, target, stop, parts, halted); !s || halted) {
+            return halted ? stopped() : failUnlessStopped("WavefrontGpu could not rebuild a pass's hits from its lists", s);
+        }
+        if (parts.empty()) {
+            return true;
+        }
+    } else {
+        WavefrontRect whole;
+
+        whole.width = rect.width;
+        whole.height = rect.height;
+        parts.push_back(whole);
+    }
+
+    std::vector<WavefrontRect> tiles;
+
+    for (const WavefrontRect& part : parts) {
+        for (int y = 0; y < part.height; y += step) {
+            for (int x = 0; x < part.width; x += step) {
+                WavefrontRect tile;
+
+                tile.x = part.x + x;
+                tile.y = part.y + y;
+                tile.width = std::min(step, part.width - x);
+                tile.height = std::min(step, part.height - y);
+                tiles.push_back(tile);
+            }
+        }
+    }
 
     std::unique_ptr<gpu::GpuRecordContext> ctx;
 
@@ -2382,83 +2443,83 @@ WavefrontGpu::Implementation::rasterHits(const WavefrontFrame& frame,
             ctx->hold(tablesCopiedHolder);
         }
     }
-    for (int tileY = 0; tileY < rect.height; tileY += step) {
-        for (int tileX = 0; tileX < rect.width; tileX += step) {
-            const int tileWidth = std::min(step, rect.width - tileX);
-            const int tileHeight = std::min(step, rect.height - tileY);
-            const std::size_t texels = static_cast<std::size_t>(tileWidth) * tileHeight;
+    for (const WavefrontRect& tile : tiles) {
+        const int tileX = tile.x;
+        const int tileY = tile.y;
+        const int tileWidth = tile.width;
+        const int tileHeight = tile.height;
+        const std::size_t texels = static_cast<std::size_t>(tileWidth) * tileHeight;
 
-            if (stop.load(std::memory_order_relaxed)) {
-                return stopped();
+        if (stop.load(std::memory_order_relaxed)) {
+            return stopped();
+        }
+        if (!visibilityColour || visibilityColour->desc().width != static_cast<std::uint32_t>(tileWidth) || visibilityColour->desc().height != static_cast<std::uint32_t>(tileHeight)) {
+            // The tiles before this one drew into the attachments the context has recorded so far.
+            if (visibilityColour) {
+                ctx->hold(std::shared_ptr<gpu::GpuTexture>(std::move(visibilityColour)));
             }
-            if (!visibilityColour || visibilityColour->desc().width != static_cast<std::uint32_t>(tileWidth) || visibilityColour->desc().height != static_cast<std::uint32_t>(tileHeight)) {
-                // The tiles before this one drew into the attachments the context has recorded so far.
-                if (visibilityColour) {
-                    ctx->hold(std::shared_ptr<gpu::GpuTexture>(std::move(visibilityColour)));
-                }
-                if (visibilityDepth) {
-                    ctx->hold(std::shared_ptr<gpu::GpuTexture>(std::move(visibilityDepth)));
-                }
+            if (visibilityDepth) {
+                ctx->hold(std::shared_ptr<gpu::GpuTexture>(std::move(visibilityDepth)));
+            }
+            visibilityColour.reset();
+            visibilityDepth.reset();
+            if (gpu::GpuStatus s = gpu::GpuTexture::createAttachment(device, tileWidth, tileHeight, VK_FORMAT_R32G32_UINT, visibilityColour); !s) {
+                return fail("WavefrontGpu could not hold a visibility buffer", s);
+            }
+            if (gpu::GpuStatus s = gpu::GpuTexture::createDepthAttachment(device, tileWidth, tileHeight, visibilityDepth); !s) {
                 visibilityColour.reset();
-                visibilityDepth.reset();
-                if (gpu::GpuStatus s = gpu::GpuTexture::createAttachment(device, tileWidth, tileHeight, VK_FORMAT_R32G32_UINT, visibilityColour); !s) {
-                    return fail("WavefrontGpu could not hold a visibility buffer", s);
-                }
-                if (gpu::GpuStatus s = gpu::GpuTexture::createDepthAttachment(device, tileWidth, tileHeight, visibilityDepth); !s) {
-                    visibilityColour.reset();
 
-                    return fail("WavefrontGpu could not hold the depth of a visibility buffer", s);
-                }
+                return fail("WavefrontGpu could not hold the depth of a visibility buffer", s);
             }
+        }
 
-            gpu::GpuBuffer* visibility = nullptr;
+        gpu::GpuBuffer* visibility = nullptr;
 
-            if (gpu::GpuStatus s = ctx->scratch(texels * 2 * sizeof(std::uint32_t), visibility); !s) {
-                return fail("WavefrontGpu could not hold the visibility of " + std::to_string(texels) + " pixels", s);
-            }
+        if (gpu::GpuStatus s = ctx->scratch(texels * 2 * sizeof(std::uint32_t), visibility); !s) {
+            return fail("WavefrontGpu could not hold the visibility of " + std::to_string(texels) + " pixels", s);
+        }
 
-            GpuTracer::VisibilityPass visibilityPass;
-            const PXR_NS::GfMatrix4d tileViewProjection = viewProjection * tileClip(window, tileX, rect.y - window.y + tileY, tileWidth, tileHeight);
+        GpuTracer::VisibilityPass visibilityPass;
+        const PXR_NS::GfMatrix4d tileViewProjection = viewProjection * tileClip(window, tileX, rect.y - window.y + tileY, tileWidth, tileHeight);
 
-            for (int r = 0; r < 4; ++r) {
-                for (int c = 0; c < 4; ++c) {
-                    visibilityPass.viewProjection[r][c] = static_cast<float>(tileViewProjection[r][c]);
-                }
+        for (int r = 0; r < 4; ++r) {
+            for (int c = 0; c < 4; ++c) {
+                visibilityPass.viewProjection[r][c] = static_cast<float>(tileViewProjection[r][c]);
             }
-            visibilityPass.jitter[0] = pass.jitter[0];
-            visibilityPass.jitter[1] = pass.jitter[1];
-            visibilityPass.time = pass.time;
-            if (cutouts) {
-                visibilityPass.cutoutBuffers = cutoutBuffers;
-                visibilityPass.origin[0] = tileX;
-                visibilityPass.origin[1] = params.batchRow + tileY;
-            }
-            if (gpu::GpuStatus s = ctx->beginRasterUint(*visibilityColour, { Tracer::kNoHit, Tracer::kNoHit, 0u, 0u }, visibilityDepth.get(), 1.0f); !s) {
-                return failUnlessStopped("WavefrontGpu could not begin a visibility pass", s);
-            }
-            if (gpu::GpuStatus s = tracer.recordVisibility(*ctx, visibilityPass); !s) {
-                return failUnlessStopped("WavefrontGpu could not draw a visibility pass", s);
-            }
-            if (gpu::GpuStatus s = ctx->endRaster(); !s) {
-                return failUnlessStopped("WavefrontGpu could not end a visibility pass", s);
-            }
-            if (gpu::GpuStatus s = ctx->copyToImage(*visibility); !s) {
-                return failUnlessStopped("WavefrontGpu could not read a visibility buffer", s);
-            }
+        }
+        visibilityPass.jitter[0] = pass.jitter[0];
+        visibilityPass.jitter[1] = pass.jitter[1];
+        visibilityPass.time = pass.time;
+        if (cutouts) {
+            visibilityPass.cutoutBuffers = cutoutBuffers;
+            visibilityPass.origin[0] = tileX;
+            visibilityPass.origin[1] = params.batchRow + tileY;
+        }
+        if (gpu::GpuStatus s = ctx->beginRasterUint(*visibilityColour, { Tracer::kNoHit, Tracer::kNoHit, 0u, 0u }, visibilityDepth.get(), 1.0f); !s) {
+            return failUnlessStopped("WavefrontGpu could not begin a visibility pass", s);
+        }
+        if (gpu::GpuStatus s = tracer.recordVisibility(*ctx, visibilityPass); !s) {
+            return failUnlessStopped("WavefrontGpu could not draw a visibility pass", s);
+        }
+        if (gpu::GpuStatus s = ctx->endRaster(); !s) {
+            return failUnlessStopped("WavefrontGpu could not end a visibility pass", s);
+        }
+        if (gpu::GpuStatus s = ctx->copyToImage(*visibility); !s) {
+            return failUnlessStopped("WavefrontGpu could not read a visibility buffer", s);
+        }
 
-            params.tileX = tileX;
-            params.tileY = tileY;
-            params.tileWidth = tileWidth;
-            params.tileHeight = tileHeight;
+        params.tileX = tileX;
+        params.tileY = tileY;
+        params.tileWidth = tileWidth;
+        params.tileHeight = tileHeight;
 
-            const std::array<gpu::GpuBinding, 5> bindings = {
-                gpu::GpuBinding::storage(0, rays), gpu::GpuBinding::storage(1, weights), gpu::GpuBinding::storage(2, hitValues),
-                gpu::GpuBinding::storage(3, hitIds), gpu::GpuBinding::storage(4, *visibility)
-            };
+        const std::array<gpu::GpuBinding, 5> bindings = {
+            gpu::GpuBinding::storage(0, rays), gpu::GpuBinding::storage(1, weights), gpu::GpuBinding::storage(2, hitValues),
+            gpu::GpuBinding::storage(3, hitIds), gpu::GpuBinding::storage(4, *visibility)
+        };
 
-            if (gpu::GpuStatus s = ctx->dispatchBindings(rasterHitsKernel, bindings, std::as_bytes(std::span(&params, 1)), { static_cast<std::uint32_t>(texels), 1, 1 }); !s) {
-                return failUnlessStopped("WavefrontGpu could not rebuild the hits of a visibility pass", s);
-            }
+        if (gpu::GpuStatus s = ctx->dispatchBindings(rasterHitsKernel, bindings, std::as_bytes(std::span(&params, 1)), { static_cast<std::uint32_t>(texels), 1, 1 }); !s) {
+            return failUnlessStopped("WavefrontGpu could not rebuild the hits of a visibility pass", s);
         }
     }
 
@@ -2495,6 +2556,61 @@ WavefrontGpu::Implementation::rasterHits(const WavefrontFrame& frame,
     }
 
     return true;
+}
+
+bool
+WavefrontGpu::Implementation::buildAnalytic(const UtilityScene::Snapshot& snapshot,
+                                            const std::vector<WavefrontFrame>& passes,
+                                            const std::atomic<bool>& stop)
+{
+    std::vector<std::uint32_t> bins;
+
+    analytic.reset();
+    if (!wavefrontAnalyticBins(passes, bins)) {
+        ++analyticStats.framesFallenBack;
+
+        return true;
+    }
+    analyticKernels.registerWith(registry);
+
+    const WavefrontRect window = passes.front().window;
+    WavefrontAnalyticBuild build;
+
+    build.device = &device;
+    build.registry = &registry;
+    build.pool = &pool;
+    build.pipelines = pipelines;
+    build.tracer = &tracer;
+    build.kernels = analyticKernels;
+    build.slotCount = analyticSlots;
+    build.tileLimit = rasterTileLimit;
+    build.spans = wavefrontAnalyticSpans(snapshot, static_cast<std::uint32_t>(bins.size()));
+    // As rasterHits() is told for each pass.
+    build.cutouts = untraced && shadeTables.hasHoles();
+    build.tileClip = [window](int column, int row, int width, int height) {
+        return tileClip(window, column, row, width, height);
+    };
+
+    std::shared_ptr<WavefrontAnalyticLists> lists;
+    gpu::GpuStatus error;
+
+    switch (wavefrontBuildAnalyticLists(build, passes, bins, stop, lists, analyticStats, error)) {
+    case WavefrontAnalyticOutcome::Built:
+        analytic = std::move(lists);
+        ++analyticStats.frames;
+
+        return true;
+    case WavefrontAnalyticOutcome::FallBack:
+        ++analyticStats.framesFallenBack;
+
+        return true;
+    case WavefrontAnalyticOutcome::Stopped:
+        return stopped();
+    case WavefrontAnalyticOutcome::Failed:
+        break;
+    }
+
+    return fail("WavefrontGpu could not draw the lists of a motion-blurred frame", error);
 }
 
 bool
@@ -3024,6 +3140,15 @@ WavefrontGpu::WavefrontGpu(gpu::GpuKernelRegistry& registry,
     : _imp(new Implementation(registry, pool, runtimeHold, pipelines))
 {
     Implementation& imp = *_imp;
+
+    if (const char* requested = std::getenv("NATRON_UTILITY_ANALYTIC_RASTER")) {
+        char* end = nullptr;
+        const unsigned long long parsed = std::strtoull(requested, &end, 10);
+
+        if (end != requested && *end == '\0') {
+            imp.analyticSlots = static_cast<std::uint32_t>(std::min<unsigned long long>(parsed, std::numeric_limits<std::uint32_t>::max()));
+        }
+    }
     const Tracer::Outcome tracerStatus = imp.tracer.status();
 
     if (tracerStatus.status != Tracer::Status::Ok) {
@@ -3415,11 +3540,30 @@ WavefrontGpu::renderPasses(const UtilityScene::Snapshot& snapshot,
     Implementation& imp = *_imp;
     Implementation::FrameGuard guard { imp };
     WavefrontFrame pass = frame;
+    // The lists draw every pass at once, so their frames are all made first.
+    const bool analytic = imp.analyticSlots > 0 && frame.raster && frame.mapping == WavefrontMapping::Camera && passes.count >= 2 && passes.count <= static_cast<int>(kKernelAnalyticMaxBins);
+    std::vector<WavefrontFrame> analyticPasses;
+    // A frame's lists end with it, however it ends.
+    struct AnalyticEnd {
+        Implementation& imp;
+        ~AnalyticEnd() { imp.analytic.reset(); }
+    } analyticEnd { imp };
 
+    if (analytic) {
+        analyticPasses.reserve(static_cast<std::size_t>(passes.count));
+        for (int i = 0; i < passes.count; ++i) {
+            passes.frameAt(i, pass);
+            analyticPasses.push_back(pass);
+        }
+    }
     for (int i = 0; i < passes.count; ++i) {
         const utilityProfile::Pass timedPass;
 
-        passes.frameAt(i, pass);
+        if (analytic) {
+            pass = analyticPasses[static_cast<std::size_t>(i)];
+        } else {
+            passes.frameAt(i, pass);
+        }
         {
             const utilityProfile::Scope timed(utilityProfile::Stage::PassRender);
 
@@ -3427,8 +3571,14 @@ WavefrontGpu::renderPasses(const UtilityScene::Snapshot& snapshot,
                 if (!prepareFrame(snapshot, pass, stop, threads)) {
                     return false;
                 }
+                if (analytic && !imp.buildAnalytic(snapshot, analyticPasses, stop)) {
+                    return false;
+                }
             } else if (imp.open && !pass.passesMayRun && !imp.finishPasses(&stop)) {
                 return false;
+            }
+            if (imp.analytic) {
+                imp.analyticBin = imp.analytic->passBins[static_cast<std::size_t>(i)];
             }
             if (!recordPass(pass, film, stop)) {
                 return false;
@@ -3474,6 +3624,18 @@ void
 WavefrontGpu::renderPassesOneByOne(bool on)
 {
     _imp->passesOneByOne = on;
+}
+
+void
+WavefrontGpu::useAnalyticRaster(std::uint32_t slotCount)
+{
+    _imp->analyticSlots = slotCount;
+}
+
+WavefrontAnalyticStats
+WavefrontGpu::analyticRasterStats() const
+{
+    return _imp->analyticStats;
 }
 
 std::size_t

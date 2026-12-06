@@ -7,7 +7,7 @@ import AnalyticCoverage;
 // vertices each: hull h of a draw is span h % spans of triangle h / spans. tables is the raster scene's hit tables,
 // as RasterHits reads them. viewProjection is VisibilityParams', without the jitter; origin is the window pixel of
 // the attachment's first texel, size the attachment's, and pad how many pixels each hull is widened by, which must
-// reach every jitter of a pixel.
+// reach every jitter of a pixel. With movingOnly non-zero, the triangles of placements that hold still draw no hull.
 //
 // The attachment's texel at column x and row y owns entry y * size.x + x of counts, and slots entries from
 // (y * size.x + x) * AnalyticFrame::slots on of keys and masks, two words each: a triangle's placement and
@@ -25,14 +25,16 @@ struct AnalyticParams
     uint firstInstance;
     uint spans;
     float pad;
-    uint unused;
+    uint movingOnly;
 };
 
 [[vk::binding(0, 0)]] StructuredBuffer<AnalyticFrame> frames;
 [[vk::binding(1, 0)]] RWStructuredBuffer<uint> counts;
 [[vk::binding(2, 0)]] RWStructuredBuffer<uint> keys;
 [[vk::binding(3, 0)]] RWStructuredBuffer<uint> masks;
-// The number of texels whose list ran out of slots.
+// The number of texels whose list ran out of slots, then non-zero once a triangle whose hull reaches the near
+// plane covered a texel: its rays met the triangle's plane on either side of the camera, so the masks are not to
+// be trusted there.
 [[vk::binding(4, 0)]] RWStructuredBuffer<uint> overflow;
 [[vk::push_constant]] ConstantBuffer<AnalyticParams> params;
 
@@ -42,6 +44,7 @@ struct AnalyticVarying
     nointerpolation uint placement : PLACEMENT;
     nointerpolation uint primitive : PRIMITIVE;
     nointerpolation uint span : SPAN;
+    nointerpolation uint behind : BEHIND;
 };
 
 static const uint kHullCorners[6] = { 0, 1, 2, 2, 1, 3 };
@@ -60,6 +63,16 @@ AnalyticVarying analyticVertex(uint vertex : SV_VulkanVertexID, uint instance : 
     const uint drawn = instances[2 * (params.firstInstance + instance)];
     const Uint4Table tables = Uint4Table(params.tables);
     const uint4 placement = tables[1 + drawn];
+
+    if (params.movingOnly != 0 && !placementMoves(tables, placement)) {
+        AnalyticVarying culled;
+        culled.position = float4(0.0, 0.0, -1.0, 1.0);
+        culled.placement = drawn;
+        culled.primitive = triangle;
+        culled.span = span;
+        culled.behind = 0;
+        return culled;
+    }
 
     float2 low = float2(1.0e30, 1.0e30);
     float2 high = float2(-1.0e30, -1.0e30);
@@ -97,6 +110,7 @@ AnalyticVarying analyticVertex(uint vertex : SV_VulkanVertexID, uint instance : 
     o.placement = drawn;
     o.primitive = triangle;
     o.span = span;
+    o.behind = behind ? 1 : 0;
     return o;
 }
 
@@ -248,6 +262,8 @@ uint2 analyticFragment(AnalyticVarying input) : SV_Target
     for (uint jitter = 0; jitter < kAnalyticJitters; ++jitter)
         mask |= spanMask(frame, pixel, jitter, from, to, t0, t1, spanFirst, spanEnd);
 
+    if (any(mask != uint2(0, 0)) && input.behind != 0)
+        InterlockedOr(overflow[1], 1u);
     if (any(mask != uint2(0, 0)))
         insert(uint(texel.y) * params.size.x + uint(texel.x), frame.slots, input.placement, input.primitive, mask);
     return uint2(input.placement, input.primitive);

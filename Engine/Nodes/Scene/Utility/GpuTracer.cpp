@@ -2186,6 +2186,7 @@ GpuTracer::recordVisibility(gpu::GpuRecordContext& ctx,
     params.instancesHigh = static_cast<std::uint32_t>(instances >> 32);
     params.rowsLow = static_cast<std::uint32_t>(transforms & 0xffffffffull);
     params.rowsHigh = static_cast<std::uint32_t>(transforms >> 32);
+    params.staticOnly = pass.staticOnly ? 1u : 0u;
 
     KernelCutoutParams cutoutParams {};
     const bool cutouts = !pass.cutoutBuffers.empty();

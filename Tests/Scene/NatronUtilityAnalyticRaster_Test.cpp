@@ -418,6 +418,14 @@ protected:
         ASSERT_NO_FATAL_FAILURE(deviceBuffer(slotBytes, masks));
         ASSERT_NO_FATAL_FAILURE(deviceBuffer(16, overflow));
 
+        // No triangle is drawn into the statics, and with cutouts off the resolve never reads the cutout tables,
+        // which any buffer stands in for.
+        const std::size_t staticBytes = std::size_t(kJitters) * kTexels * 2 * sizeof(std::uint32_t);
+        gpu::GpuBuffer statics, unread;
+
+        ASSERT_NO_FATAL_FAILURE(deviceBuffer(staticBytes, statics));
+        ASSERT_NO_FATAL_FAILURE(deviceBuffer(16, unread));
+
         const std::size_t rayCount = std::size_t(range.binCount) * kTexels;
         const std::size_t hitCount = std::max<std::size_t>(rayCount, 1);
         gpu::GpuBuffer rays, weights, hitValues, hitIds;
@@ -451,6 +459,8 @@ protected:
         ASSERT_TRUE(ctx->fillBuffer(keys, slotBytes, kNoHit).ok());
         ASSERT_TRUE(ctx->fillBuffer(masks, slotBytes, 0).ok());
         ASSERT_TRUE(ctx->fillBuffer(overflow, 16, 0).ok());
+        ASSERT_TRUE(ctx->fillBuffer(statics, staticBytes, kNoHit).ok());
+        ASSERT_TRUE(ctx->fillBuffer(unread, 16, 0).ok());
 
         s = ctx->beginRasterUint(*colour, { kNoHit, kNoHit, 0u, 0u });
         ASSERT_TRUE(s.ok()) << s.message;
@@ -487,9 +497,14 @@ protected:
             params.binCount = range.binCount;
             params.tileWidth = kWidth;
             params.tileHeight = kHeight;
+            params.firstTexel = 0;
+            params.listTexels = kTexels;
+            params.cutouts = 0;
 
-            s = ctx->dispatch(_resolve, { &frameBuffer, &counts, &keys, &masks, &rays, &weights, &hitValues, &hitIds }, params,
-                              { static_cast<std::uint32_t>(rayCount), 1, 1 });
+            s = ctx->dispatch(_resolve,
+                              { &frameBuffer, &counts, &keys, &masks, &rays, &weights, &hitValues, &hitIds, &statics, &unread,
+                                &unread, &unread, &unread, &unread },
+                              params, { static_cast<std::uint32_t>(rayCount), 1, 1 });
             ASSERT_TRUE(s.ok()) << s.message;
         }
 

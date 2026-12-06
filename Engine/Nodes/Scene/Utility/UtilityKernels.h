@@ -62,7 +62,7 @@ struct KernelVisibilityParams {
     std::uint32_t rowsLow;
     std::uint32_t rowsHigh;
     std::uint32_t pointSteps;
-    std::uint32_t unused;
+    std::uint32_t staticOnly;
 };
 
 static_assert(sizeof(KernelVisibilityParams) == 112, "KernelVisibilityParams must match VisibilityParams");
@@ -161,7 +161,7 @@ struct KernelAnalyticParams {
     std::uint32_t firstInstance;
     std::uint32_t spans;
     float pad;
-    std::uint32_t unused;
+    std::uint32_t movingOnly;
 };
 
 static_assert(sizeof(KernelAnalyticParams) == 112, "KernelAnalyticParams must match AnalyticParams");
@@ -179,10 +179,13 @@ struct KernelAnalyticResolveParams {
     std::int32_t tileY;
     std::int32_t tileWidth;
     std::int32_t tileHeight;
-    std::uint32_t padding;
+    std::uint32_t firstTexel;
+    std::uint32_t listTexels;
+    std::uint32_t cutouts;
+    float footprint[2];
 };
 
-static_assert(sizeof(KernelAnalyticResolveParams) == 48, "KernelAnalyticResolveParams must match AnalyticResolveParams");
+static_assert(sizeof(KernelAnalyticResolveParams) == 64, "KernelAnalyticResolveParams must match AnalyticResolveParams");
 
 // Mirrors RayGenParams in Kernels/RayGen.slang, where each position is a float3 with the scalar after
 // it in the same 16 bytes.

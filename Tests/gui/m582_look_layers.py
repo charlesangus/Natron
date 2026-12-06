@@ -210,14 +210,35 @@ try:
         preview = str(UsdShade.Tokens.preview)
         full = str(UsdShade.Tokens.full)
 
-        def binding_specs(path):
-            prim = look_stage.GetPrimAtPath(path)
-            return [rel.GetName() for rel in prim.GetRelationships() if rel.GetName().startswith("material:binding")] if prim else []
+        def collection_bindings(root):
+            """Maps (material name, purpose) to the prim paths the collection binding on root includes."""
+            prim = look_stage.GetPrimAtPath(root)
+            found = {}
+            if not prim:
+                return found
+            prefix = "material:binding:collection:"
+            for rel in prim.GetRelationships():
+                if not rel.GetName().startswith(prefix):
+                    continue
+                rest = rel.GetName()[len(prefix):]
+                purpose = preview if rest.startswith(preview + ":") else allp
+                collection = rest.split(":")[-1]
+                targets = [str(t) for t in rel.GetTargets()]
+                materials = [t for t in targets if "/materials/" in t]
+                includes_rel = prim.GetRelationship("collection:%s:includes" % collection)
+                includes = sorted(str(t) for t in includes_rel.GetTargets()) if includes_rel else []
+                for material in materials:
+                    found[(material.rsplit("/", 1)[-1], purpose)] = found.get((material.rsplit("/", 1)[-1], purpose), []) + includes
+            return found
 
-        check("material:binding" in binding_specs("/chair/seat"), "the look file binds /chair/seat (%r)" % (binding_specs("/chair/seat"),))
-        check("material:binding" in binding_specs("/chair/back"), "the look file binds /chair/back (%r)" % (binding_specs("/chair/back"),))
-        check(binding_specs("/chair/legs") == ["material:binding:preview"],
-              "the look file binds /chair/legs for the preview purpose only (%r)" % (binding_specs("/chair/legs"),))
+        chair_bindings = collection_bindings("/chair")
+        cloth_all = sorted(chair_bindings.get(("Cloth", allp), []))
+        check("/chair/seat" in cloth_all,
+              "the look binds /chair/seat to Cloth for every purpose through a collection on /chair (%r)" % (chair_bindings,))
+        check("/chair/back" in cloth_all,
+              "the look binds /chair/back to Cloth for every purpose through a collection on /chair (%r)" % (chair_bindings,))
+        check(chair_bindings.get(("Wood", preview)) == ["/chair/legs"] and ("Wood", allp) not in chair_bindings,
+              "the look binds /chair/legs to Wood for the preview purpose only through a collection on /chair (%r)" % (chair_bindings,))
 
         # The look holds only materials and binding overs, so its bindings resolve over the asset.
         composed_root = Sdf.Layer.CreateAnonymous("m582-lookdev.usda")

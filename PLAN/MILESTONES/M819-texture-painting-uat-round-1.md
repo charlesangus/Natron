@@ -53,6 +53,8 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
 
 - 2026-12-06 — P3.T2: LiveTextureStore un-premultiplies on purpose, because Storm re-multiplies through opacity. But SceneDisplayBinding authors no opacity, so the 3D view showed straight colour. Paint Only sources (`isPremultipliedPaintSource`) are now flagged premultiplied in SceneDisplayBinding, and in USDPreviewSurface and USDEmissiveMaterial when that input doesn't feed opacity. Over Base and other alpha sources are unchanged (same latent issue, out of scope).
 
+- 2026-12-06 — P2.T4 and P2.T5 (973177683c). One `PaintMemory` budget now covers TexelPages, live versions and Direct journals. The planned formula (RAM/2 minus the Natron cache) is 0 at the default 50% cache, so the budget is max(RAM/16, 64 pages, (RAM − cache RAM limit)/2), which is RAM/4 at defaults and re-read on every check. Eviction is coldest first on one clock: pages spill to file, versions drop, and journals lose their oldest entries (undo then replays). Pinned, last-prepared and newest versions and the newest page are never dropped. Buffer model: the open, unfrozen session is left out of the tile key and laid sessions until close, then baked once. While a Buffer session is open, output renders (Write, 2D viewer) don't show it; only the 3D overlay does.
+
 ## Phase 819.1: Measure
 
 - [x] M819.P1.T1 — Expose paint performance counters on the viewport and the store
@@ -105,13 +107,13 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
   - verify: a gtest shows a render after a stroke does no readTile/writeTile; pixels match the old path exactly.
   - size: L
 
-- [ ] M819.P2.T4 — One memory accountant for the store, pages and journals
+- [x] M819.P2.T4 — One memory accountant for the store, pages and journals
   - files: `Engine/Nodes/Scene/TexelPages.h`, `Engine/Nodes/Scene/TexturePaintBase.cpp` (~3763 journal budget), `Engine/Nodes/Scene/LiveTextureStore.cpp`
   - approach: a shared budget of RAM/2 minus the Natron cache size; over budget, cold pages and versions spill or evict, coldest first. No cap on user data.
   - verify: a gtest fills all three users past the budget and the total stays at or below it.
   - size: M
 
-- [ ] M819.P2.T5 — Buffer model: stop recomposing the open session on every edit
+- [x] M819.P2.T5 — Buffer model: stop recomposing the open session on every edit
   - files: `Engine/Nodes/Scene/TexturePaintBase.cpp` (getTileCacheKey, getLaidSessions)
   - approach: leave the open session out of the tile key; the overlay shows it, and it is composed once at bake.
   - verify: a gtest shows the tile key is stable across stroke edits and changes at bake; the m53 GUI scripts still pass.

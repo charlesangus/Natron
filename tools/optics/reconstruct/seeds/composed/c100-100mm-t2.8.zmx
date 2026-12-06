@@ -1,0 +1,155 @@
+#META product: Assembly: Panavision-style C100 100mm T2.8 2x
+#META confidence: reconstructed
+#META basis: US 2,932,236 + Xenon 50mm f/2 (archive)
+#META method: composed
+#META source: https://www.filmanddigitaltimes.com/wp-content/uploads/2013/08/Anamorphic-Math-FDTimes.pdf, http://www.fdtimes.com/pdfs/articles/anamorphic/FDTimes-Anamorphic-Special-May2015.pdf, https://patents.google.com/patent/US2932236A/en
+#META character: Plausible design matching published specs; not the manufacturer's prescription. Composed starting assembly for the optimised reconstruction; not shipped.
+#META efl: 100
+#META fnum: 2.55
+#META squeeze: 2
+#META notes: stop: from T-stop, T2.8 at a T/F ratio of 1.1; Traced: fY 100 mm, fX 49.71 mm, squeeze 2.012, F# 2.55 in y, BFD 72.44 mm. X/Y focus split -0.000258 mm at infinity and -5.98 mm at 1.372 m; focus is by image-plane shift only.; seed character: Xenon 2/50: a 1950s double-Gauss of the period's correction (moderate spherical undercorrection), standing in for the unpublished base.; Attachment scaled and re-solved afocal in front of the scaled prime, before any optimising.
+VERS 161019 507 33785
+MODE SEQ
+NAME Reconstruction: US 2,932,236 + Xenon 50mm f/2 (archive)
+UNIT MM X W X CM MR CPMM
+FNUM 2.545 0
+SURF 0
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ INFINITY
+SURF 1
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 0
+  PARM 2 0
+  DISZ 5.7462
+  GLAS ___BLANK 1 0 1.617 54.9 0 0 0 0 0 0
+  DIAM 38.862 1 0 0 1 ""
+SURF 2
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 104.79
+  PARM 2 0
+  DISZ 18.388
+  GLAS ___BLANK 1 0 1.617 36.6 0 0 0 0 0 0
+  DIAM 37.718 1 0 0 1 ""
+SURF 3
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 -104.79
+  PARM 2 0
+  DISZ 5.7462
+  GLAS ___BLANK 1 0 1.617 54.9 0 0 0 0 0 0
+  DIAM 35.991 1 0 0 1 ""
+SURF 4
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 0
+  PARM 2 0
+  DISZ 10.88
+  DIAM 34.915 1 0 0 1 ""
+SURF 5
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 148.7
+  PARM 2 0
+  DISZ 9.4238
+  GLAS ___BLANK 1 0 1.617 54.9 0 0 0 0 0 0
+  DIAM 32.516 1 0 0 1 ""
+SURF 6
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 44.905
+  PARM 2 0
+  DISZ 93.191
+  DIAM 30.968 1 0 0 1 ""
+SURF 7
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 -192.45
+  PARM 2 0
+  DISZ 6.2826
+  GLAS ___BLANK 1 0 1.617 36.6 0 0 0 0 0 0
+  DIAM 20.776 1 0 0 1 ""
+SURF 8
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 143.33
+  PARM 2 0
+  DISZ 10.88
+  GLAS ___BLANK 1 0 1.541 59.9 0 0 0 0 0 0
+  DIAM 20.464 1 0 0 1 ""
+SURF 9
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 -67.346
+  PARM 2 0
+  DISZ 3
+  DIAM 20.215 1 0 0 1 ""
+SURF 10
+  TYPE STANDARD
+  CURV 0.01823918872 0 0 0 0 ""
+  DISZ 6.7096
+  GLAS ___BLANK 1 0 1.67003 47.2 0 0 0 0 0 0
+  DIAM 20.043 1 0 0 1 ""
+SURF 11
+  TYPE STANDARD
+  CURV 0.006400409626 0 0 0 0 ""
+  DISZ 1.2699
+  DIAM 19.385 1 0 0 1 ""
+SURF 12
+  TYPE STANDARD
+  CURV 0.02520923666 0 0 0 0 ""
+  DISZ 8.9294
+  GLAS ___BLANK 1 0 1.69347 53.5 0 0 0 0 0 0
+  DIAM 18.598 1 0 0 1 ""
+SURF 13
+  TYPE STANDARD
+  CURV 0.005941417622 0 0 0 0 ""
+  DISZ 3.5198
+  GLAS ___BLANK 1 0 1.66446 35.9 0 0 0 0 0 0
+  DIAM 16.944 1 0 0 1 ""
+SURF 14
+  TYPE STANDARD
+  CURV 0.03862793572 0 0 0 0 ""
+  DISZ 11.789
+  DIAM 14.708 1 0 0 1 ""
+SURF 15
+  STOP
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 9.4194
+  DIAM 13.765 1 0 0 1 ""
+SURF 16
+  TYPE STANDARD
+  CURV -0.03311477581 0 0 0 0 ""
+  DISZ 3.1698
+  GLAS ___BLANK 1 0 1.6398 34.6 0 0 0 0 0 0
+  DIAM 13.362 1 0 0 1 ""
+SURF 17
+  TYPE STANDARD
+  CURV 0.01108967108 0 0 0 0 ""
+  DISZ 11.879
+  GLAS ___BLANK 1 0 1.65844 50.8 0 0 0 0 0 0
+  DIAM 14.304 1 0 0 1 ""
+SURF 18
+  TYPE STANDARD
+  CURV -0.02388516015 0 0 0 0 ""
+  DISZ 0.20999
+  DIAM 15.312 1 0 0 1 ""
+SURF 19
+  TYPE STANDARD
+  CURV 0.0004238724992 0 0 0 0 ""
+  DISZ 5.2497
+  GLAS ___BLANK 1 0 1.74472 44.7 0 0 0 0 0 0
+  DIAM 15.185 1 0 0 1 ""
+SURF 20
+  TYPE STANDARD
+  CURV -0.0129474979 0 0 0 0 ""
+  DISZ 72.436
+  DIAM 15.086 1 0 0 1 ""
+SURF 21
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 0
+  DIAM 1 0 0 0 1 ""

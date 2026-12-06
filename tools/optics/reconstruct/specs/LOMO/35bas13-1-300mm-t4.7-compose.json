@@ -1,0 +1,35 @@
+{
+  "vendor": "LOMO",
+  "name": "35bas13-1-300mm-t4.7-compose",
+  "mode": "compose",
+  "targets": {
+    "efl": 296.9,
+    "squeeze": 2.0,
+    "tstop": 4.7,
+    "tfRatio": 1.175,
+    "bfdMin": 90,
+    "length": 285.5,
+    "frontDiameter": 80.6,
+    "gate": [
+      22,
+      18.7
+    ]
+  },
+  "compose": {
+    "attachment": "tools/optics/reconstruct/seeds/taylor-hobson-us2821110-example1.zmx",
+    "prime": "archive:Olympus/Olympus 300mm f4.5 F Zuiko Auto-T",
+    "gap": 3
+  },
+  "seedCharacter": "Zuiko 300/4.5: a simple all-spherical telephoto, the layout the catalogue drawing shows behind the attachment, with a back focus (84.8 mm) near the sheet's s' 90.84.",
+  "maxEvaluations": 0,
+  "sources": [
+    "https://sites.google.com/site/olexservicelenses/home/anamorphic-prime-lenses/300-mm-f4-0-35-bas-13-1",
+    "https://patents.google.com/patent/US2821110A/en"
+  ],
+  "meta": {
+    "product": "Assembly: LOMO-style 35 BAS 13-1 300mm T4.7 2x",
+    "basis": "US 2,821,110 Ex. I + Zuiko 300mm f/4.5 (archive)",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription. Composed starting assembly for the optimised reconstruction; not shipped.",
+    "notes": "Attachment scaled and re-solved afocal in front of the scaled prime, before any optimising."
+  }
+}

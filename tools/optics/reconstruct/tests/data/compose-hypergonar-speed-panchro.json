@@ -17,7 +17,6 @@
     "prime": "tools/optics/patent-lenses/Cooke/speed-panchro-50mm-f2.zmx",
     "gap": 3
   },
-  "topology": {"notes": "Front cylinder attachment (negative cemented triplet, positive cemented doublet) on a spherical prime."},
   "maxEvaluations": 40,
   "sources": ["https://patents.google.com/patent/US1962892A/en", "https://patents.google.com/patent/US1955591A/en"],
   "meta": {

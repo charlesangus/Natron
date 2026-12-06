@@ -1,0 +1,73 @@
+{
+  "vendor": "Cooke",
+  "name": "s4i-style-32mm-t2",
+  "mode": "optimise",
+  "targets": {
+    "efl": 32,
+    "tstop": 2.0,
+    "tfRatio": 1.1,
+    "bfdMin": 30,
+    "gate": [
+      24.0,
+      18.0
+    ]
+  },
+  "seed": "archive:Ricoh/Ricoh smc Pentax-M 35mm F1.4",
+  "seedCharacter": "A 10/8 retrofocus Gauss, moderately corrected; chosen for its element count, close to the published one.",
+  "variables": {
+    "curv": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19
+    ],
+    "thick": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18
+    ]
+  },
+  "maxEvaluations": 300,
+  "sources": [
+    "https://www.cinelenswiki.com/",
+    "https://cookeoptics.com/wp-content/uploads/2021/11/Cooke-Lens-Specs-Brochure.pdf"
+  ],
+  "meta": {
+    "product": "Cooke-style S4/i 32mm T2",
+    "basis": "archive seed scaled to the published focal length and T-stop",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription.",
+    "imageCircle": 30.0,
+    "frame": "24x18",
+    "notes": "Super 35, 30 mm image circle, 10 elements in 9 groups; the seed's count stands.",
+    "blades": 8
+  }
+}

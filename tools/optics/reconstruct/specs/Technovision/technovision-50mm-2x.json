@@ -1,0 +1,76 @@
+{
+  "vendor": "Technovision",
+  "name": "technovision-50mm-2x",
+  "mode": "optimise",
+  "targets": {
+    "efl": 50,
+    "squeeze": 2.0,
+    "fnum": 2.0,
+    "bfdMin": 30,
+    "frontDiameter": 91.2,
+    "gate": [
+      21.95,
+      18.6
+    ]
+  },
+  "seed": "tools/optics/reconstruct/seeds/composed/technovision-50mm-2x.zmx",
+  "seedCharacter": "Speed Panchro: the published taking lens of the 2x fronts, with its vintage undercorrection and bright bokeh rim. Composed with the US 2,821,110 Ex. I cylinder attachment (afocal, scaled to the front) and then freed as a whole.",
+  "variables": {
+    "curv": [
+      7,
+      8,
+      9,
+      10,
+      11,
+      13,
+      14,
+      15,
+      16,
+      17
+    ],
+    "curvx": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6
+    ],
+    "thick": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16
+    ]
+  },
+  "bounds": {
+    "minRadius": 11.6
+  },
+  "maxEvaluations": 300,
+  "sources": [
+    "https://www.scheimpflug.com/post/a-history-of-technovision",
+    "https://cinelenswiki.com/mfg:technovision",
+    "https://patents.google.com/patent/US2821110A/en",
+    "https://patents.google.com/patent/US1955591A/en"
+  ],
+  "meta": {
+    "product": "Technovision-style 50mm f/2 2x",
+    "basis": "US 2,821,110 Ex. I + Speed Panchro 50mm f/2 (US 1,955,591)",
+    "imageCircle": 28.8,
+    "frame": "21.95x18.6",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription. Front Galilean cylinder attachment on a Speed Panchro taking lens; vertical oval bokeh. Natron focuses by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects this with its focus mechanism.",
+    "notes": "Published: 2x front cylinder attachment (Shiga Optics) on Cooke Speed Panchro taking lenses, 18x22 mm anamorphic frame, 114 mm front diameter (clear aperture taken as 0.8 of it). No T-stop is published; the stop is the taking lens's f/2. No length is published."
+  }
+}

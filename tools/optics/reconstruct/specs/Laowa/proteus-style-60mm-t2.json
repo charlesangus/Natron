@@ -1,0 +1,79 @@
+{
+  "vendor": "Laowa",
+  "name": "proteus-style-60mm-t2",
+  "mode": "optimise",
+  "seed": "tools/optics/patent-lenses/Zeiss/master-anamorphic-50mm-t1.9.zmx",
+  "targets": {
+    "efl": 60,
+    "squeeze": 2.0,
+    "tstop": 2.0,
+    "tfRatio": 1.1,
+    "bfdMin": 30,
+    "flange": 52,
+    "length": 198,
+    "frontDiameter": 91,
+    "gate": [
+      25.92,
+      21.6
+    ],
+    "closeFocus": 700
+  },
+  "variables": {
+    "curvx": [
+      9,
+      13,
+      29
+    ],
+    "curv": [
+      2,
+      3,
+      6,
+      7,
+      8,
+      11,
+      12,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      23,
+      25,
+      27,
+      28,
+      31,
+      32
+    ],
+    "thick": [
+      2,
+      7,
+      11,
+      17,
+      23,
+      24
+    ]
+  },
+  "seedCharacter": "Master Anamorphic 50mm patent (US 8,858,099): 17 elements, cylinders distributed through the lens, front cylinders with x power, telecentric rear group. Chosen for the family's layout.",
+  "bounds": {
+    "minRadius": 15.0
+  },
+  "glassVendor": "Schott",
+  "maxEvaluations": 300,
+  "sources": [
+    "https://www.laowacine.com",
+    "https://patents.google.com/patent/US8858099B2/en"
+  ],
+  "meta": {
+    "product": "Laowa Proteus-style 60mm T2 2x",
+    "basis": "US 8,858,099 B2 (50 mm example) seed",
+    "imageCircle": 33.7,
+    "frame": "25.92x21.6",
+    "squeeze": 2.0,
+    "efl": 60,
+    "fnum": 1.818,
+    "blades": 10,
+    "character": "Plausible design matching published specs; not the manufacturer's prescription. Focus is by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects that with its focus mechanism.",
+    "notes": "Published specs (Laowa Proteus 2x spec sheet): 60 mm, T2, 2x, Super 35, image area 25.92 x 21.6 mm (matches the stated angle of view H46.7 / V20.4 deg), 17 elements in 13 groups, 198 mm long, 114 mm front (clear taken as 0.8 of it), MOD 700 mm, 10 blades. The seed has the same 17 elements; no diagram is published."
+  }
+}

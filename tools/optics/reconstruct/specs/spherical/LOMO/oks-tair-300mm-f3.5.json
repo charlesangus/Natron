@@ -1,0 +1,47 @@
+{
+  "vendor": "LOMO",
+  "name": "oks-tair-300mm-f3.5",
+  "mode": "optimise",
+  "targets": {
+    "efl": 300,
+    "fnum": 3.5,
+    "bfdMin": 180.7,
+    "gate": [
+      22,
+      16
+    ],
+    "length": 291.04
+  },
+  "seed": "tools/optics/reconstruct/seeds/goi-su78122-ex3.zmx",
+  "seedCharacter": "GOI Tair telephoto of SU 78122 Ex 3 (f/4.5), a long front group, stop and rear meniscus with low contrast wide open; chosen as the Tair scheme itself.",
+  "variables": {
+    "curv": [
+      1,
+      2,
+      3,
+      4,
+      6,
+      7
+    ],
+    "thick": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6
+    ]
+  },
+  "maxEvaluations": 300,
+  "sources": [
+    "https://www.lallement.com/pictures/files.htm"
+  ],
+  "meta": {
+    "product": "LOMO Tair-style 300mm f/3.5",
+    "basis": "Yakovlev catalogue first-order data on the SU 78122 Ex 3 Tair seed",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription.",
+    "imageCircle": 27.2,
+    "frame": "22x16",
+    "notes": "Catalogue vertex length 109.3, back focus 181.74, iris 76.84, 16 x 22 frame; 4 elements (cemented front doublet, positive meniscus, stop, negative rear meniscus with a second fixed stop). The seed has 3 elements and the tool cannot add one. GOST glass is not in the engine's catalogues, so the seed's glass stands. Frame: 35 mm cine."
+  }
+}

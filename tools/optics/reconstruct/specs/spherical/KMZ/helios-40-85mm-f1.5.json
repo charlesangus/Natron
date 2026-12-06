@@ -1,0 +1,56 @@
+{
+  "vendor": "KMZ",
+  "name": "helios-40-85mm-f1.5",
+  "mode": "optimise",
+  "targets": {
+    "efl": 85.0,
+    "fnum": 1.5,
+    "bfdMin": 43.5,
+    "gate": [
+      36,
+      24
+    ],
+    "length": 126.05,
+    "frontDiameter": 55.9
+  },
+  "seed": "tools/optics/patent-lenses/Zeiss/biotar-50mm-f1.4.zmx",
+  "seedCharacter": "Biotar 1:1.4 (US 1,786,916 Ex 2), a 6/4 Gauss with under-corrected zones and soft wide-open contrast; chosen for its 6/4 layout, which the Helios and OKS lenses share.",
+  "variables": {
+    "curv": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "thick": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10
+    ]
+  },
+  "maxEvaluations": 300,
+  "sources": [
+    "https://www.lallement.com/pictures/files.htm"
+  ],
+  "meta": {
+    "product": "Helios-40-style 85mm f/1.5",
+    "basis": "Yakovlev catalogue first-order data on a Biotar seed",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription.",
+    "imageCircle": 43.3,
+    "frame": "36x24",
+    "notes": "Catalogue vertex length 81.53, back focus 44.52, front clear 55.9, stop 33.81, 6/4 Biotar. GOST glass is not in the engine's catalogues, so the seed's glass stands."
+  }
+}

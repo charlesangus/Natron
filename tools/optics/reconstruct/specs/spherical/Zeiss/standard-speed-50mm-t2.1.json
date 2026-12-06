@@ -1,0 +1,61 @@
+{
+  "vendor": "Zeiss",
+  "name": "standard-speed-50mm-t2.1",
+  "mode": "optimise",
+  "targets": {
+    "efl": 50,
+    "tstop": 2.1,
+    "tfRatio": 1.1,
+    "bfdMin": 30,
+    "gate": [
+      24.89,
+      18.66
+    ]
+  },
+  "seed": "archive:Zeiss/Zeiss Planar T f1.4 50mm",
+  "seedCharacter": "Zeiss Planar 50/1.4, a 7/6 Gauss; chosen as a Zeiss-era layout at a similar aperture.",
+  "variables": {
+    "curv": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14
+    ],
+    "thick": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13
+    ]
+  },
+  "maxEvaluations": 300,
+  "sources": [
+    "https://www.cinelenswiki.com/"
+  ],
+  "meta": {
+    "product": "Zeiss-style Standard Speed 50mm T2.1",
+    "basis": "archive seed scaled to the published focal length and T-stop",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription.",
+    "imageCircle": 31.1,
+    "frame": "24.89x18.66",
+    "notes": "Super 35, Planar/Distagon types; counts are not published, so the seed's count stands."
+  }
+}

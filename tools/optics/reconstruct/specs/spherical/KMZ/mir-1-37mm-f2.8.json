@@ -1,0 +1,60 @@
+{
+  "vendor": "KMZ",
+  "name": "mir-1-37mm-f2.8",
+  "mode": "optimise",
+  "targets": {
+    "efl": 37.0,
+    "fnum": 2.8,
+    "bfdMin": 36.5,
+    "gate": [
+      36,
+      24
+    ],
+    "length": 90.17,
+    "frontDiameter": 41.0
+  },
+  "seed": "archive:Ricoh/Ricoh smc Pentax-A 35mm F2.8",
+  "seedCharacter": "A compact 6/6 retrofocus with a negative front meniscus and moderate distortion; chosen for the early retrofocus layout the Mir lenses use.",
+  "variables": {
+    "curv": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13
+    ],
+    "thick": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12
+    ]
+  },
+  "maxEvaluations": 300,
+  "sources": [
+    "https://www.lallement.com/pictures/files.htm"
+  ],
+  "meta": {
+    "product": "Mir-1-style 37mm f/2.8",
+    "basis": "GOI catalogue first-order data on a retrofocus seed",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription.",
+    "imageCircle": 43.3,
+    "frame": "36x24",
+    "notes": "Catalogue vertex length 53, back focus 37.17, front clear 41, stop 11.9, 2w 60 deg. Catalogue glass LK6, TF5, TK11, TF10, TF5, TK14; GOST glass is not in the engine's catalogues, so the seed's glass stands. The seed's element layout is a later retrofocus, not the Mir-1's own."
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "vendor": "Kowa",
+  "name": "prominar-50mm-t2.3-compose",
+  "mode": "compose",
+  "targets": {
+    "efl": 50,
+    "squeeze": 2.0,
+    "tstop": 2.3,
+    "tfRatio": 1.1,
+    "bfdMin": 30,
+    "frontDiameter": 64,
+    "gate": [
+      21.95,
+      18.6
+    ],
+    "closeFocus": 910
+  },
+  "compose": {
+    "attachment": "tools/optics/reconstruct/seeds/hypergonar-us1962892-table1.zmx",
+    "prime": "archive:Zeiss/Zeiss Planar T f1.4 50mm",
+    "gap": 3
+  },
+  "seedCharacter": "Planar 50/1.4: a compact double-Gauss standing in for the unpublished compact rear spherical group.",
+  "maxEvaluations": 0,
+  "sources": [
+    "https://www.vantagefilm.com/file/edee/downloads/rentals/vintage-kowa-anamorphics.pdf",
+    "https://www.pstechnik.de/info/documents/8740_kowa_anamorphic/ps-sc-kowa.pdf",
+    "https://patents.google.com/patent/US1962892A/en"
+  ],
+  "meta": {
+    "product": "Assembly: Kowa-style Prominar 50mm T2.3 2x",
+    "basis": "US 1,962,892 Table I + Planar 50mm f/1.4 (archive)",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription. Composed starting assembly for the optimised reconstruction; not shipped.",
+    "notes": "Attachment scaled and re-solved afocal in front of the scaled prime, before any optimising."
+  }
+}

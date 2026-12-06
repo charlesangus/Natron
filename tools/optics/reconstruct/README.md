@@ -63,19 +63,28 @@ For compose mode, that is the attachment followed by the prime.
   },
   "compose": {"attachment": "<attachment.zmx>", "prime": "<prime.zmx>", "gap": 3, "free": []},
   "seedCharacter": "<why this seed: its aberration character, see Choosing a seed>",
-  "variables": {"curv": [], "curvx": [], "thick": [], "glass": []},
+  "variables": {"curv": [], "curvx": [], "thick": [], "glass": [], "conic": [], "asphere": {}},
+  "glass": {"3": "N-SK16", "5": {"nd": 1.6126, "vd": 58.3, "label": "TK8"}},
+  "holdSag": {"surface": 4, "rMax": 8, "tol": 0.005},
+  "distortion": {"target": -1.5, "field": 1.0, "weight": 1},
   "weights": {},
-  "bounds": {"minRadius": 12.5, "maxThickness": 50, "nd": [1.45, 2.0], "vd": [18, 95]},
+  "bounds": {"minRadius": 12.5, "maxThickness": 50, "nd": [1.45, 2.0], "vd": [18, 95], "conic": [-10, 10], "asphereDeparture": 1.0},
   "glassVendor": "Schott",
   "maxEvaluations": 200,
   "sources": ["<patent URL>", "<spec sheet URL>"],
   "meta": {
-    "product": "...", "basis": "US x,xxx,xxx", "blades": 9,
+    "product": "...", "basis": "US x,xxx,xxx", "blades": 9, "imageCircle": 31.1, "frame": "21.95x18.6",
     "character": "Plausible design matching published specs; not the manufacturer's prescription. ...",
     "notes": "..."
   }
 }
 ```
+
+Every key is checked when the spec loads: a key the format does not have, at any level, stops
+the tool with a message naming it (for example `unknown spec key 'targets.bfdMax'`). The other
+top-level keys are `seed` and `topology` (optimise mode), `check` (see
+[Plausibility checks](#plausibility-checks)), `calibration` (`reference` and `seed`, read by the
+calibration test) and `wavelengths` (nm, default F, d and C).
 
 ### Targets
 
@@ -122,7 +131,27 @@ paraxial guess misses the stop, as it does at the edge of a wide anamorphic fiel
 from a small field.
 
 `weights` scale the terms: `efl`, `squeeze`, `fnum`, `focus`, `bfd`, `length`, `front`, `spot`,
-`astig`, `edge`, `rays` and `glass`.
+`astig`, `edge`, `rays`, `glass`, `sag` (default 10) and `distortion` (default 1).
+
+#### Distortion
+
+`"distortion": {"target": <percent>, "field": <fraction>, "weight": <w>}` adds a residual on the
+chief ray's distortion at `field` (default 1.0) of the gate's half height and, for an anamorphic,
+half width: the real image height on that meridian's paraxial image plane over
+efl × tan(field angle), less one, in percent (negative is barrel). `target` is one number or, per
+meridian, `{"y": .., "x": ..}`; a meridian left out has no residual. A 0.1% miss costs as much as
+`weight` (default the `distortion` weight, 1). `--check` prints the traced distortion and fails only
+when the spec sets `"check": {"distortion": <percent>}`, the largest allowed miss of the target.
+
+#### Holding a surface's inner zone
+
+`"holdSag": {"surface": <n>, "rMax": <mm>, "tol": <mm>}`, or a list of them, keeps surface `n`'s
+sag within `tol` of the working system's before any solve (the seed as scaled, with its topology and
+glass applied), at eight radii out to `rMax` along y and along x. Inside `tol` it costs nothing; past
+it, each sample costs `sag` weight × (departure − tol) / (0.1 × tol), times the entry's optional
+`weight`. A refit can then keep a surface's inner zone and change only its outer zone, for example
+with asphere terms. It is a constraint like the bands below: a solve that ends with a hold missed by
+over 1% of `tol` goes on with the `sag` weight grown. The tool prints each hold's largest departure.
 
 #### Length, front diameter and back focus are constraints
 
@@ -172,11 +201,35 @@ with power in that meridian. Only the surfaces and kinds listed in `variables` c
 - `glass`: a glass element's medium. It is first optimised as a continuous (nd, Vd) pulled towards
   real glasses of `glassVendor`. Then it snaps to the nearest catalogue glass and the other
   variables are re-optimised.
+- `conic`: the conic constant, within `bounds.conic` (default −10 to 10).
+- `asphere`: even-asphere terms, as `{"<surface>": [4, 6, 8]}`, the orders 4 to 16 of the r^n
+  coefficients to vary. Each is bounded so that its term alone departs at most
+  `bounds.asphereDeparture` mm (default 1) at the surface's clear semi-diameter (a quarter of the
+  focal length if the seed gives none).
+
+A surface with a `conic` or `asphere` variable becomes `EVENASPH`, as a `STANDARD` surface traces as
+a sphere whatever its conic; it must be `STANDARD` or `EVENASPH` to begin with. These variables work
+in compose mode too, numbered in the working system.
+
+### Per-surface glass
+
+`"glass": {"<surface>": ...}` sets the medium after a surface before any solve, numbered in the
+working system, in either mode. The surface must already be followed by glass.
+
+- A catalogue name, from any vendor in the engine's catalogue: `"N-SK16"`. A name several vendors
+  use resolves to `glassVendor`'s, or name the vendor: `"Ohara:S-BSL7"`. Listed under
+  `variables.glass`, it is the starting point of that glass's optimisation.
+- Explicit indices, `{"nd": 1.6126, "vd": 58.3, "label": "TK8"}`, for glass no catalogue has, such
+  as a Soviet catalogue grade. The output records the surface, label, nd and Vd in its notes. These
+  stay fixed: a surface given this way is left out of the glass phase and never snaps, even if it is
+  listed under `variables.glass`. The engine matches them to `glassVendor`'s nearest glass for its
+  dispersion, as for any glass given by index.
 
 ## Plausibility checks
 
 `--check` measures the written lens with `calibrate.py` and lists every criterion it misses. A spec
 overrides any default under `"check"`, for example `"check": {"length": 0.25, "spotMax": 0.08}`.
+It also prints the traced distortion (see [Distortion](#distortion)).
 
 | Key | Default | Fails when |
 | --- | --- | --- |
@@ -190,6 +243,7 @@ overrides any default under `"check"`, for example `"check": {"length": 0.25, "s
 | `edgeLight` | 0.5 | the bokeh at the gate edge passes less than this share of the on-axis light |
 | `catsEyeOnset` | 0.2 | the bokeh loses 5% of its light before this field fraction |
 | `rimDelta` | off | the on-axis bokeh rim index differs from the seed's by more than this, or sits on the other side of 1 |
+| `distortion` | off | the traced distortion misses the spec's `distortion` target by more than this (percent), on a meridian it has a target for |
 
 The bokeh is that of a point at infinity with the lens focused at 5 m. Its rim index is the share
 of its light past 0.8 of its radius over that of a uniform disc: above 1 is a bright rim
@@ -273,11 +327,17 @@ Master Anamorphic's 0.79.
 ## What the output says
 
 Every reconstruction is marked `#META confidence: reconstructed`, with `method: composed` or
-`method: optimised`, the `basis` and the `source` URLs. Its `character:` text must start with:
+`method: optimised`, the `basis` and the `source` URLs. Every key of the spec's `meta` goes to the
+output, in the converter's order: those `tools/optics/patent-lenses/README.md` lists, and no others.
+`product`, `basis` and `character` are required. `source`, `efl`, `fnum` and `squeeze` default to the
+spec's `sources` and targets. `confidence` can only be `reconstructed` and `method` must match
+`mode`. A value the converter would reject, such as a `frame` that is not `<width>x<height>` in mm,
+stops the tool when the spec loads. Its `character:` text must start with:
 
 > Plausible design matching published specs; not the manufacturer's prescription.
 
-The `notes` record how the stop was derived and the traced first-order facts.
+The `notes` record how the stop was derived, the traced first-order facts, the seed character, any
+glass given by index, and the spec's own `notes`.
 
 **Front anamorphics focus by image-plane shift only.** Natron focuses a lens by moving the image
 plane. It does not move a focus group inside the attachment. A front anamorphic set afocal at

@@ -1,0 +1,33 @@
+{
+  "vendor": "LOMO",
+  "name": "35bas36-35-2-35mm-f1.4-compose",
+  "mode": "compose",
+  "targets": {
+    "efl": 35.54,
+    "squeeze": 2.0,
+    "tstop": 1.7,
+    "tfRatio": 1.214,
+    "bfdMin": 36.5,
+    "gate": [
+      22,
+      18.7
+    ]
+  },
+  "compose": {
+    "attachment": "tools/optics/reconstruct/seeds/hypergonar-us1962892-table1.zmx",
+    "prime": "archive:Zeiss/Zeiss Distagon T f1.4 35mm Contax",
+    "gap": 3
+  },
+  "seedCharacter": "Distagon 35/1.4: a fast base whose back focus (34.5 mm) is close to the catalogue's s' 36.9; the catalogue gives no base type.",
+  "maxEvaluations": 0,
+  "sources": [
+    "https://sites.google.com/site/olexservicelenses/home/anamorphic-prime-lenses",
+    "https://patents.google.com/patent/US1962892A/en"
+  ],
+  "meta": {
+    "product": "Assembly: LOMO-style 35 BAS 36-35-2 35mm f/1.4 2x",
+    "basis": "US 1,962,892 Table I + Distagon 35mm f/1.4 (archive)",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription. Composed starting assembly for the optimised reconstruction; not shipped.",
+    "notes": "Attachment scaled and re-solved afocal in front of the scaled prime, before any optimising."
+  }
+}

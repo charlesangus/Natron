@@ -1,0 +1,56 @@
+{
+  "vendor": "KMZ",
+  "name": "helios-44-58mm-f2",
+  "mode": "optimise",
+  "targets": {
+    "efl": 58.6,
+    "fnum": 2.0,
+    "bfdMin": 37.0,
+    "gate": [
+      36,
+      24
+    ],
+    "length": 70.45,
+    "frontDiameter": 29.5
+  },
+  "seed": "tools/optics/patent-lenses/Zeiss/biotar-50mm-f1.4.zmx",
+  "seedCharacter": "Biotar 1:1.4 (US 1,786,916 Ex 2), a 6/4 Gauss with under-corrected zones and soft wide-open contrast; chosen for its 6/4 layout, which the Helios and OKS lenses share.",
+  "variables": {
+    "curv": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "thick": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10
+    ]
+  },
+  "maxEvaluations": 300,
+  "sources": [
+    "https://www.lallement.com/pictures/files.htm"
+  ],
+  "meta": {
+    "product": "Helios-44-style 58mm f/2",
+    "basis": "Yakovlev catalogue first-order data on a Biotar seed",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription.",
+    "imageCircle": 43.3,
+    "frame": "36x24",
+    "notes": "Catalogue f' 58.6, vertex length 32.4, back focus 38.05, front clear 29.5, stop 16.4, 2w 40 deg, 6/4 Biotar. The drawing's 59.99/27.59 is a hand-corrected misprint and is not used. Catalogue glass is GOST; GOST glass is not in the engine's catalogues, so the seed's glass stands."
+  }
+}

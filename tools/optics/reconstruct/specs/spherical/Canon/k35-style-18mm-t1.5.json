@@ -1,0 +1,72 @@
+{
+  "vendor": "Canon",
+  "name": "k35-style-18mm-t1.5",
+  "mode": "optimise",
+  "targets": {
+    "efl": 18,
+    "tstop": 1.5,
+    "tfRatio": 1.1,
+    "bfdMin": 30,
+    "gate": [
+      36,
+      24
+    ]
+  },
+  "seed": "archive:Canon/Canon K35 24mm T1.5",
+  "seedCharacter": "Canon's own 24 mm K35 (10/8, one asphere); chosen as the closest Canon-era layout.",
+  "variables": {
+    "curv": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19
+    ],
+    "thick": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18
+    ]
+  },
+  "maxEvaluations": 300,
+  "sources": [
+    "https://www.cinelenswiki.com/"
+  ],
+  "meta": {
+    "product": "Canon-style K35 18mm T1.5",
+    "basis": "archive seed scaled to the published focal length and T-stop",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription.",
+    "imageCircle": 43.0,
+    "frame": "36x24",
+    "notes": "43 mm image circle, 12 elements in 11 groups (Mk III); the seed's count stands.",
+    "blades": 15
+  }
+}

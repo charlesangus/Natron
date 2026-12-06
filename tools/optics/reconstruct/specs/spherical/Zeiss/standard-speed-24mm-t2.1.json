@@ -1,0 +1,71 @@
+{
+  "vendor": "Zeiss",
+  "name": "standard-speed-24mm-t2.1",
+  "mode": "optimise",
+  "targets": {
+    "efl": 24,
+    "tstop": 2.1,
+    "tfRatio": 1.1,
+    "bfdMin": 30,
+    "gate": [
+      24.89,
+      18.66
+    ]
+  },
+  "seed": "archive:Olympus/Olympus 24mm f2 J Zuiko Auto-W",
+  "seedCharacter": "A 10/8 f/2 retrofocus; chosen as a Zeiss-era layout at a similar aperture.",
+  "variables": {
+    "curv": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19
+    ],
+    "thick": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18
+    ]
+  },
+  "maxEvaluations": 300,
+  "sources": [
+    "https://www.cinelenswiki.com/"
+  ],
+  "meta": {
+    "product": "Zeiss-style Standard Speed 24mm T2.1",
+    "basis": "archive seed scaled to the published focal length and T-stop",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription.",
+    "imageCircle": 31.1,
+    "frame": "24.89x18.66",
+    "notes": "Super 35, Planar/Distagon types; counts are not published, so the seed's count stands."
+  }
+}

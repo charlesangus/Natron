@@ -1,0 +1,79 @@
+{
+  "vendor": "Zeiss",
+  "name": "master-anamorphic-style-100mm-t1.9",
+  "mode": "optimise",
+  "seed": "tools/optics/patent-lenses/Zeiss/master-anamorphic-50mm-t1.9.zmx",
+  "targets": {
+    "efl": 100,
+    "squeeze": 2.0,
+    "tstop": 1.9,
+    "tfRatio": 1.1,
+    "bfdMin": 30,
+    "flange": 52,
+    "length": 210,
+    "frontDiameter": 76,
+    "gate": [
+      22.5,
+      18.7
+    ],
+    "closeFocus": 950
+  },
+  "variables": {
+    "curvx": [
+      9,
+      13,
+      29
+    ],
+    "curv": [
+      2,
+      3,
+      6,
+      7,
+      8,
+      11,
+      12,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      23,
+      25,
+      27,
+      28,
+      31,
+      32
+    ],
+    "thick": [
+      2,
+      7,
+      11,
+      17,
+      23,
+      24
+    ]
+  },
+  "seedCharacter": "Master Anamorphic 50mm patent (US 8,858,099): 17 elements, cylinders distributed through the lens, front cylinders with x power, telecentric rear group. Chosen for the family's layout.",
+  "bounds": {
+    "minRadius": 25.0
+  },
+  "glassVendor": "Schott",
+  "maxEvaluations": 300,
+  "sources": [
+    "https://www.arri.com/en/cine-lenses/arri-zeiss-fujinon-lenses/master-anamorphics/arri-master-anamorphic-technical-data",
+    "https://patents.google.com/patent/US8858099B2/en"
+  ],
+  "meta": {
+    "product": "Master Anamorphic-style 100mm T1.9",
+    "basis": "US 8,858,099 B2 (50 mm example) seed",
+    "imageCircle": 29.26,
+    "frame": "22.5x18.7",
+    "squeeze": 2.0,
+    "efl": 100,
+    "fnum": 1.727,
+    "blades": 15,
+    "character": "Plausible design matching published specs; not the manufacturer's prescription. Focus is by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects that with its focus mechanism.",
+    "notes": "Published specs (ARRI leaflet 2015): 100 mm, T1.9, 2x, 210 mm mount to front, 95 mm front (clear taken as 0.8 of it), close focus 0.95 m, image diameter 29.26 mm, Super 35 Cinemascope gate 22.5 x 18.7 mm. Element count not published; the layout is the family's own patent design (the 50 mm), scaled and re-optimised."
+  }
+}

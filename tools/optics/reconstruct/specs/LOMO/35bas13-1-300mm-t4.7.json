@@ -1,0 +1,76 @@
+{
+  "vendor": "LOMO",
+  "name": "35bas13-1-300mm-t4.7",
+  "mode": "optimise",
+  "targets": {
+    "efl": 296.9,
+    "squeeze": 2.0,
+    "tstop": 4.7,
+    "tfRatio": 1.175,
+    "bfdMin": 90,
+    "length": 285.5,
+    "frontDiameter": 80.6,
+    "gate": [
+      22,
+      18.7
+    ]
+  },
+  "seed": "tools/optics/reconstruct/seeds/composed/35bas13-1-300mm-t4.7.zmx",
+  "seedCharacter": "Zuiko 300/4.5: a simple all-spherical telephoto, the layout the catalogue drawing shows behind the attachment, with a back focus (84.8 mm) near the sheet's s' 90.84. Composed with the US 2,821,110 Ex. I cylinder attachment (afocal, scaled to the front) and then freed as a whole.",
+  "variables": {
+    "curv": [
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      15,
+      16,
+      17
+    ],
+    "curvx": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6
+    ],
+    "thick": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16
+    ]
+  },
+  "bounds": {
+    "minRadius": 37.3
+  },
+  "maxEvaluations": 300,
+  "sources": [
+    "https://sites.google.com/site/olexservicelenses/home/anamorphic-prime-lenses/300-mm-f4-0-35-bas-13-1",
+    "https://patents.google.com/patent/US2821110A/en"
+  ],
+  "meta": {
+    "product": "LOMO-style 35 BAS 13-1 300mm T4.7 2x",
+    "basis": "US 2,821,110 Ex. I + Zuiko 300mm f/4.5 (archive)",
+    "imageCircle": 28.9,
+    "frame": "22x18.7",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription. Long round-front 2x: an afocal cylinder attachment ahead of a telephoto base; a narrow field, so mostly axial character; vertical oval bokeh. Natron focuses by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects this with its focus mechanism.",
+    "notes": "Catalogue first-order data: f' 296.9, geometric 1:4, effective 1:4.7, Sigma d 194.7, s' 90.84 (length = Sigma d + s'), A 0.5, front clear aperture d1 80.6, rear d2 33.0, frame 18.7x22, 2w 9 deg 06'. The front focus compensator is afocal at infinity and is not modelled."
+  }
+}

@@ -1,0 +1,56 @@
+{
+  "vendor": "Cooke",
+  "name": "speed-panchro-75mm-t2.3",
+  "mode": "optimise",
+  "targets": {
+    "efl": 75,
+    "tstop": 2.3,
+    "tfRatio": 1.1,
+    "bfdMin": 30,
+    "gate": [
+      21.95,
+      16.0
+    ]
+  },
+  "seed": "tools/optics/patent-lenses/Cooke/speed-panchro-50mm-f2.zmx",
+  "seedCharacter": "Lee's Speed Panchro (US 1,955,591), an Opic-derived 6/4 Gauss with corrected primaries and under-corrected high orders; chosen as the Speed Panchro design itself.",
+  "variables": {
+    "curv": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "thick": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10
+    ]
+  },
+  "maxEvaluations": 300,
+  "sources": [
+    "https://cookeoptics.com/news-and-events/the-history-of-panchro-part-1/",
+    "https://cinelenswiki.com/lens:cke75csp2"
+  ],
+  "meta": {
+    "product": "Cooke-style Speed Panchro 75mm T2.3",
+    "basis": "US 1,955,591 seed scaled to the published focal length and T-stop",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription.",
+    "imageCircle": 27.2,
+    "frame": "21.95x16",
+    "notes": "Series II Speed Panchro, Academy 35. No cross-section is published; element count and spacing follow the patent seed."
+  }
+}

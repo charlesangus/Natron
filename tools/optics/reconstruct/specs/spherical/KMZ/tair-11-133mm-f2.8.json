@@ -1,0 +1,50 @@
+{
+  "vendor": "KMZ",
+  "name": "tair-11-133mm-f2.8",
+  "mode": "optimise",
+  "targets": {
+    "efl": 133.0,
+    "fnum": 2.8,
+    "bfdMin": 77.0,
+    "gate": [
+      36,
+      24
+    ],
+    "length": 136.63,
+    "frontDiameter": 47.6
+  },
+  "seed": "tools/optics/reconstruct/seeds/goi-su78122-ex3.zmx",
+  "seedCharacter": "GOI Tair telephoto of SU 78122 Ex 3 (f/4.5), a long front group, stop and rear meniscus with low contrast wide open; chosen as the Tair scheme itself.",
+  "variables": {
+    "curv": [
+      1,
+      2,
+      3,
+      4,
+      6,
+      7
+    ],
+    "thick": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6
+    ]
+  },
+  "maxEvaluations": 300,
+  "sources": [
+    "https://www.lallement.com/pictures/files.htm",
+    "https://mysku.club/blog/diy/85709.html"
+  ],
+  "meta": {
+    "product": "Tair-11-style 133mm f/2.8",
+    "basis": "Yakovlev catalogue first-order data on the SU 78122 Ex 3 Tair seed",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription.",
+    "imageCircle": 43.3,
+    "frame": "36x24",
+    "notes": "Catalogue vertex length 57.81, stop to rear 25.05, back focus 78.82, clear diameters 47.6/42.2/26.6, 2w 18 deg. The Tair-11 is 4 elements in 3 groups (cemented front doublet, positive meniscus, stop, negative rear meniscus); the f/4.5 seed has 3 elements and the tool cannot add one. GOST glass is not in the engine's catalogues, so the seed's glass stands.",
+    "blades": 20
+  }
+}

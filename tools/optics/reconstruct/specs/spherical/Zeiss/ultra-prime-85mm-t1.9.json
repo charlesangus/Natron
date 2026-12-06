@@ -1,0 +1,68 @@
+{
+  "vendor": "Zeiss",
+  "name": "ultra-prime-85mm-t1.9",
+  "mode": "optimise",
+  "targets": {
+    "efl": 85,
+    "tstop": 1.9,
+    "tfRatio": 1.1,
+    "bfdMin": 30,
+    "gate": [
+      24.89,
+      18.66
+    ]
+  },
+  "seed": "archive:Canon/Canon EF85mm f1.8 USM",
+  "seedCharacter": "A 9/7 Gauss with a rear group; chosen for its element count, close to the published one.",
+  "variables": {
+    "curv": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17
+    ],
+    "thick": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16
+    ]
+  },
+  "maxEvaluations": 300,
+  "sources": [
+    "https://www.nacinc.jp/wp-content/uploads/2014/12/ultraprime_catalog.pdf"
+  ],
+  "meta": {
+    "product": "Zeiss-style Ultra Prime 85mm T1.9",
+    "basis": "archive seed scaled to the published focal length and T-stop",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription.",
+    "imageCircle": 31.1,
+    "frame": "24.89x18.66",
+    "notes": "Super 35, 8/7 elements/groups; the seed's count stands.",
+    "blades": 9
+  }
+}

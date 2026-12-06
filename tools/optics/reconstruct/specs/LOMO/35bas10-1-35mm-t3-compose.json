@@ -1,0 +1,35 @@
+{
+  "vendor": "LOMO",
+  "name": "35bas10-1-35mm-t3-compose",
+  "mode": "compose",
+  "targets": {
+    "efl": 35,
+    "squeeze": 2.08,
+    "tstop": 3,
+    "tfRatio": 1.2,
+    "bfdMin": 21,
+    "length": 140.8,
+    "frontDiameter": 83,
+    "gate": [
+      22,
+      18.7
+    ]
+  },
+  "compose": {
+    "attachment": "tools/optics/reconstruct/seeds/hypergonar-us1962892-table1.zmx",
+    "prime": "archive:Leica/Leica Summilux 35mm F1.4",
+    "gap": 3
+  },
+  "seedCharacter": "Early all-spherical Summilux 35: a compact Gauss-derived wide base with a short back focus (0.54 f) like the 'Uran' base's s' 21.4 at f 35.",
+  "maxEvaluations": 0,
+  "sources": [
+    "https://sites.google.com/site/olexservicelenses/home/anamorphic-prime-lenses/35-mm-f2-5-35-bas-10-2-x",
+    "https://patents.google.com/patent/US1962892A/en"
+  ],
+  "meta": {
+    "product": "Assembly: LOMO-style 35 BAS 10-1 35mm T3 2x",
+    "basis": "US 1,962,892 Table I + Summilux 35mm f/1.4 (archive)",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription. Composed starting assembly for the optimised reconstruction; not shipped.",
+    "notes": "Attachment scaled and re-solved afocal in front of the scaled prime, before any optimising."
+  }
+}

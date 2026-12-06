@@ -1,0 +1,37 @@
+{
+  "vendor": "LOMO",
+  "name": "35bas4-13-50mm-t2.5-compose",
+  "mode": "compose",
+  "targets": {
+    "efl": 50.1,
+    "squeeze": 2.04,
+    "tstop": 2.5,
+    "tfRatio": 1.25,
+    "bfdMin": 31.6,
+    "length": 185.9,
+    "frontDiameter": 66,
+    "gate": [
+      22,
+      18.7
+    ]
+  },
+  "compose": {
+    "attachment": "tools/optics/reconstruct/seeds/hypergonar-us1962892-table1.zmx",
+    "prime": "tools/optics/patent-lenses/Zeiss/biotar-50mm-f1.4.zmx",
+    "gap": 3
+  },
+  "seedCharacter": "Biotar double-Gauss: undercorrected spherical aberration (bright bokeh rim), the Planar type the catalogue names for the OKS-1-50-1 base, with a back focus (32.7 mm at 50 mm) close to the sheet's 32.4.",
+  "maxEvaluations": 0,
+  "sources": [
+    "https://sites.google.com/site/olexservicelenses/home/anamorphic-prime-lenses/50-mm-f2-0-35-bas-4",
+    "https://cinelenswiki.com/lens:lomo35mmt2.835nas10-1",
+    "https://patents.google.com/patent/US1962892A/en",
+    "https://patents.google.com/patent/US1786916A/en"
+  ],
+  "meta": {
+    "product": "Assembly: LOMO-style 35 BAS 4-13 50mm T2.5 2x",
+    "basis": "US 1,962,892 Table I + Biotar 50mm f/1.4 (US 1,786,916)",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription. Composed starting assembly for the optimised reconstruction; not shipped.",
+    "notes": "Attachment scaled and re-solved afocal in front of the scaled prime, before any optimising."
+  }
+}

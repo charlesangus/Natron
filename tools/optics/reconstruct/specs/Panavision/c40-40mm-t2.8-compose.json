@@ -1,0 +1,38 @@
+{
+  "vendor": "Panavision",
+  "name": "c40-40mm-t2.8-compose",
+  "mode": "compose",
+  "targets": {
+    "efl": 40,
+    "squeeze": 2.0,
+    "tstop": 2.8,
+    "tfRatio": 1.1,
+    "bfdMin": 30,
+    "flange": 57.15,
+    "length": 117,
+    "frontDiameter": 81.3,
+    "gate": [
+      21.95,
+      18.6
+    ],
+    "closeFocus": 762
+  },
+  "compose": {
+    "attachment": "tools/optics/reconstruct/seeds/hypergonar-us1962892-table1.zmx",
+    "prime": "archive:Schneider/Schneider Xenon 2  50",
+    "gap": 3
+  },
+  "seedCharacter": "Xenon 2/50: a 1950s double-Gauss of the period's correction (moderate spherical undercorrection), standing in for the unpublished base.",
+  "maxEvaluations": 0,
+  "sources": [
+    "https://www.filmanddigitaltimes.com/wp-content/uploads/2013/08/Anamorphic-Math-FDTimes.pdf",
+    "http://www.fdtimes.com/pdfs/articles/anamorphic/FDTimes-Anamorphic-Special-May2015.pdf",
+    "https://patents.google.com/patent/US1962892A/en"
+  ],
+  "meta": {
+    "product": "Assembly: Panavision-style C40 40mm T2.8 2x",
+    "basis": "US 1,962,892 Table I + Xenon 50mm f/2 (archive)",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription. Composed starting assembly for the optimised reconstruction; not shipped.",
+    "notes": "Attachment scaled and re-solved afocal in front of the scaled prime, before any optimising."
+  }
+}

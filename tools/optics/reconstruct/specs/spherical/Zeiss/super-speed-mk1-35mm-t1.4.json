@@ -1,0 +1,72 @@
+{
+  "vendor": "Zeiss",
+  "name": "super-speed-mk1-35mm-t1.4",
+  "mode": "optimise",
+  "targets": {
+    "efl": 35,
+    "tstop": 1.4,
+    "tfRatio": 1.1,
+    "bfdMin": 30,
+    "gate": [
+      24.89,
+      18.66
+    ]
+  },
+  "seed": "archive:Zeiss/Zeiss Distagon T f1.4 35mm Contax",
+  "seedCharacter": "Zeiss Distagon 35/1.4, a 9-element retrofocus with one asphere; chosen as the closest published layout.",
+  "variables": {
+    "curv": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19
+    ],
+    "thick": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18
+    ]
+  },
+  "maxEvaluations": 300,
+  "sources": [
+    "https://www.pacificrimcamera.com/rl/01386/01386.pdf"
+  ],
+  "meta": {
+    "product": "Zeiss-style Super Speed Mk I 35mm T1.4",
+    "basis": "archive seed scaled to the published focal length and T-stop",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription.",
+    "imageCircle": 31.1,
+    "frame": "24.89x18.66",
+    "notes": "8 elements in 6 groups with one asphere (data sheet cross-section); full aperture 35 mm cine gate. Frame: Super 35.",
+    "blades": 6
+  }
+}

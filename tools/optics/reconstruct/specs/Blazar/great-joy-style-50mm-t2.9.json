@@ -1,0 +1,81 @@
+{
+  "vendor": "Blazar",
+  "name": "great-joy-style-50mm-t2.9",
+  "mode": "optimise",
+  "seed": "tools/optics/patent-lenses/Cooke/anamorphic-i-40mm-t2.3.zmx",
+  "targets": {
+    "efl": 50,
+    "squeeze": 1.8,
+    "tstop": 2.9,
+    "tfRatio": 1.1,
+    "bfdMin": 30,
+    "flange": 18,
+    "length": 162.3,
+    "frontDiameter": 70,
+    "gate": [
+      33.0,
+      24.0
+    ],
+    "closeFocus": 700
+  },
+  "variables": {
+    "curvx": [
+      6,
+      7,
+      12
+    ],
+    "curv": [
+      2,
+      4,
+      9,
+      10,
+      13,
+      14,
+      15,
+      16,
+      17,
+      19,
+      20,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28
+    ],
+    "thick": [
+      2,
+      4,
+      6,
+      8,
+      16,
+      20,
+      21,
+      24
+    ]
+  },
+  "seedCharacter": "Cooke Anamorphic/i 40mm patent (US 9,341,827): 14 elements, a front cylinder group ahead of a spherical prime, 2x. Chosen for its front-cylinder layout.",
+  "bounds": {
+    "minRadius": 12.5
+  },
+  "glassVendor": "Schott",
+  "maxEvaluations": 300,
+  "sources": [
+    "https://www.newsshooter.com/2022/05/11/great-joy-50mm-t2-9-1-8x-anamorphic-lens-review/",
+    "https://www.cined.com/jp/?p=236135",
+    "https://patents.google.com/patent/US9341827B2/en"
+  ],
+  "meta": {
+    "product": "Great Joy-style 50mm T2.9 1.8x",
+    "basis": "US 9,341,827 B2 seed",
+    "imageCircle": 40.8,
+    "frame": "33x24",
+    "squeeze": 1.8,
+    "efl": 50,
+    "fnum": 2.636,
+    "blades": 11,
+    "character": "Plausible design matching published specs; not the manufacturer's prescription. Focus is by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects that with its focus mechanism.",
+    "notes": "Published specs (Great Joy, via Newsshooter and CineD): 50 mm, T2.9, 1.8x, image area 33 x 24 mm, 16 elements in 12 groups, 162.3 mm long in E mount (18 mm flange), 82 mm filter (clear taken as 0.85 of it), close focus 0.70 m, 11 blades. The seed has 14 elements; no diagram is published. Only the 50 mm has a published element count."
+  }
+}

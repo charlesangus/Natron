@@ -1,0 +1,71 @@
+{
+  "vendor": "Sirui",
+  "name": "venus-style-50mm-t2.9",
+  "mode": "optimise",
+  "seed": "tools/optics/reconstruct/seeds/sirui-us10838171-ex1.zmx",
+  "targets": {
+    "efl": 50,
+    "squeeze": 1.6,
+    "tstop": 2.9,
+    "tfRatio": 1.1,
+    "bfdMin": 12,
+    "flange": 18,
+    "length": 140,
+    "frontDiameter": 70,
+    "gate": [
+      36.0,
+      24.0
+    ],
+    "closeFocus": 750
+  },
+  "variables": {
+    "curvx": [
+      1,
+      2,
+      4,
+      5
+    ],
+    "curv": [
+      6,
+      7,
+      8,
+      9,
+      10,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17
+    ],
+    "thick": [
+      2,
+      5,
+      10,
+      11,
+      14
+    ]
+  },
+  "seedCharacter": "Sirui 1.33x patent US 10,838,171 Example 1: 10 elements, front X-cylinder group ahead of a spherical imaging group, f/1.8, short mirrorless back focus.",
+  "bounds": {
+    "minRadius": 12.5
+  },
+  "glassVendor": "Schott",
+  "maxEvaluations": 300,
+  "sources": [
+    "https://store.sirui.com/pages/lens-spec-table",
+    "https://patents.google.com/patent/US10838171B1/en"
+  ],
+  "meta": {
+    "product": "Sirui Venus-style 50mm T2.9 1.6x",
+    "basis": "US 10,838,171 B1 Ex. 1 seed",
+    "imageCircle": 43.3,
+    "frame": "36x24",
+    "squeeze": 1.6,
+    "efl": 50,
+    "fnum": 2.636,
+    "blades": 10,
+    "character": "Plausible design matching published specs; not the manufacturer's prescription. Focus is by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects that with its focus mechanism.",
+    "notes": "Published specs (Sirui lens spec table): 50 mm, T2.9, 1.6x, full frame, 16 elements in 13 groups, 140 mm long (mirrorless, 18 mm flange), M82 filter (clear taken as 0.85 of it), close focus 0.75 m, 10 blades. The seed has fewer elements than the product; no diagram is published."
+  }
+}

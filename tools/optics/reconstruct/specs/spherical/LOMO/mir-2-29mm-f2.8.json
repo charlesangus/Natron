@@ -1,0 +1,58 @@
+{
+  "vendor": "LOMO",
+  "name": "mir-2-29mm-f2.8",
+  "mode": "optimise",
+  "targets": {
+    "efl": 29.0,
+    "fnum": 2.8,
+    "bfdMin": 28.0,
+    "gate": [
+      22,
+      16
+    ]
+  },
+  "seed": "archive:Ricoh/Ricoh smc Pentax-A 35mm F2.8",
+  "seedCharacter": "A compact 6/6 retrofocus with a negative front meniscus and moderate distortion; chosen for the early retrofocus layout the Mir lenses use.",
+  "variables": {
+    "curv": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13
+    ],
+    "thick": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12
+    ]
+  },
+  "maxEvaluations": 300,
+  "sources": [
+    "https://www.lallement.com/pictures/files.htm"
+  ],
+  "meta": {
+    "product": "Mir-2-style 29mm f/2.8",
+    "basis": "GOI catalogue first-order data on a retrofocus seed",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription.",
+    "imageCircle": 27.2,
+    "frame": "22x16",
+    "notes": "Catalogue f' 29, 1:2.8, 2w 52 deg, 16 x 22 frame, back focus about 29; the Mir-1 scheme scaled. Catalogue glass LK, TF5, TK11, TF10, TF5, TK14; GOST glass is not in the engine's catalogues, so the seed's glass stands. Frame: 35 mm cine."
+  }
+}

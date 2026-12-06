@@ -1,0 +1,84 @@
+{
+  "vendor": "Kowa",
+  "name": "prominar-40mm-t2.3",
+  "mode": "optimise",
+  "targets": {
+    "efl": 40,
+    "squeeze": 2.0,
+    "tstop": 2.3,
+    "tfRatio": 1.1,
+    "bfdMin": 30,
+    "frontDiameter": 64,
+    "gate": [
+      21.95,
+      18.6
+    ],
+    "closeFocus": 910
+  },
+  "seed": "tools/optics/reconstruct/seeds/composed/prominar-40mm-t2.3.zmx",
+  "seedCharacter": "Planar 50/1.4: a compact double-Gauss standing in for the unpublished compact rear spherical group. Composed with the US 1,962,892 Table I cylinder attachment (afocal, scaled to the front) and then freed as a whole.",
+  "variables": {
+    "curv": [
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21
+    ],
+    "curvx": [
+      1,
+      2,
+      3,
+      4,
+      6,
+      7
+    ],
+    "thick": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20
+    ]
+  },
+  "bounds": {
+    "minRadius": 10.0
+  },
+  "maxEvaluations": 300,
+  "sources": [
+    "https://www.vantagefilm.com/file/edee/downloads/rentals/vintage-kowa-anamorphics.pdf",
+    "https://www.pstechnik.de/info/documents/8740_kowa_anamorphic/ps-sc-kowa.pdf",
+    "https://patents.google.com/patent/US1962892A/en"
+  ],
+  "meta": {
+    "product": "Kowa-style Prominar 40mm T2.3 2x",
+    "basis": "US 1,962,892 Table I + Planar 50mm f/1.4 (archive)",
+    "imageCircle": 31.1,
+    "frame": "21.95x18.6",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription. Front cylinder groups fixed ahead of a compact spherical rear group; vertical oval bokeh. Natron focuses by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects this with its focus mechanism.",
+    "notes": "Published: 40 mm, T2.3 (Vantage), 2x, close focus 0.91 m, image circle 31.1 mm, front diameter 80 mm (clear aperture taken as 0.8 of it), PL mount. The real lens focuses internally; no length or cross-section is published."
+  }
+}

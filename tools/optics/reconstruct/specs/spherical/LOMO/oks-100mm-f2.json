@@ -1,0 +1,56 @@
+{
+  "vendor": "LOMO",
+  "name": "oks-100mm-f2",
+  "mode": "optimise",
+  "targets": {
+    "efl": 100,
+    "fnum": 2.0,
+    "bfdMin": 64.1,
+    "gate": [
+      22,
+      16
+    ],
+    "length": 145.18,
+    "frontDiameter": 52.5
+  },
+  "seed": "tools/optics/patent-lenses/Zeiss/biotar-50mm-f1.4.zmx",
+  "seedCharacter": "Biotar 1:1.4 (US 1,786,916 Ex 2), a 6/4 Gauss with under-corrected zones and soft wide-open contrast; chosen for its 6/4 layout, which the Helios and OKS lenses share.",
+  "variables": {
+    "curv": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "thick": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10
+    ]
+  },
+  "maxEvaluations": 300,
+  "sources": [
+    "https://www.lallement.com/pictures/files.htm"
+  ],
+  "meta": {
+    "product": "LOMO OKS-style 100mm f/2",
+    "basis": "Yakovlev catalogue first-order data on a Biotar seed",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription.",
+    "imageCircle": 27.2,
+    "frame": "22x16",
+    "notes": "Catalogue vertex length 80.3, back focus 64.88, front clear 52.5, 16 x 22 frame, Biotar type. GOST glass is not in the engine's catalogues, so the seed's glass stands. Frame: 35 mm cine."
+  }
+}

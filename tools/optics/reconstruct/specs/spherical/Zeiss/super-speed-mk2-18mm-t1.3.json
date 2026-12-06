@@ -1,0 +1,74 @@
+{
+  "vendor": "Zeiss",
+  "name": "super-speed-mk2-18mm-t1.3",
+  "mode": "optimise",
+  "targets": {
+    "efl": 18,
+    "tstop": 1.3,
+    "tfRatio": 1.1,
+    "bfdMin": 30,
+    "gate": [
+      24.89,
+      18.66
+    ]
+  },
+  "seed": "archive:Olympus/Olympus Zuiko Auto-W 21mm F2",
+  "seedCharacter": "An 11/9 fast wide retrofocus; chosen as the closest fast wide with room behind the last vertex.",
+  "variables": {
+    "curv": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      10,
+      11,
+      12,
+      13,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21
+    ],
+    "thick": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20
+    ]
+  },
+  "maxEvaluations": 300,
+  "sources": [
+    "https://www.cinelenswiki.com/"
+  ],
+  "meta": {
+    "product": "Zeiss-style Super Speed Mk II 18mm T1.3",
+    "basis": "archive seed scaled to the published focal length and T-stop",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription.",
+    "imageCircle": 31.1,
+    "frame": "24.89x18.66",
+    "notes": "13 elements in 11 groups with a floating group; the seed has 11 and the tool cannot add elements or float a group. Frame: Super 35.",
+    "blades": 6
+  }
+}

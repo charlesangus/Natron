@@ -1,0 +1,78 @@
+{
+  "vendor": "Atlas",
+  "name": "mercury-style-36mm-t2.2",
+  "mode": "optimise",
+  "seed": "tools/optics/patent-lenses/Atlas/mercury-42mm-t2.2.zmx",
+  "targets": {
+    "efl": 36,
+    "squeeze": 1.5,
+    "tstop": 2.2,
+    "tfRatio": 1.1,
+    "bfdMin": 30,
+    "flange": 52,
+    "length": 126,
+    "frontDiameter": 76,
+    "gate": [
+      36.7,
+      25.54
+    ],
+    "closeFocus": 460
+  },
+  "variables": {
+    "curvx": [
+      1,
+      2,
+      5,
+      6
+    ],
+    "curv": [
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20
+    ],
+    "thick": [
+      2,
+      4,
+      6,
+      12,
+      13,
+      14,
+      16,
+      18
+    ]
+  },
+  "seedCharacter": "Atlas Mercury 42mm patent (US 12,379,576 Table 1): 11 elements, a front toroidal cylinder group ahead of a spherical primary lens, 1.5x full frame; corrected, soft bokeh rim. Chosen for its front-cylinder layout.",
+  "bounds": {
+    "minRadius": 9.0
+  },
+  "glassVendor": "Schott",
+  "maxEvaluations": 300,
+  "sources": [
+    "https://atlaslensco.com/mercury/",
+    "https://www.rule.com/?p=2455",
+    "https://www.adorama.com/atlas-mercury-138-mm-t2-6-1-5x-anamorphic-prime-lens-pl-mount/p/atmerc01383s",
+    "https://patents.google.com/patent/US12379576B2/en"
+  ],
+  "meta": {
+    "product": "Atlas Mercury-style 36mm T2.2 1.5x",
+    "basis": "US 12,379,576 B2 Table 1 seed",
+    "imageCircle": 44.7,
+    "frame": "36.7x25.54",
+    "squeeze": 1.5,
+    "efl": 36,
+    "fnum": 2.0,
+    "blades": 14,
+    "character": "Plausible design matching published specs; not the manufacturer's prescription. Focus is by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects that with its focus mechanism.",
+    "notes": "Published specs (Atlas and retailer listings): 36 mm, T2.2, 1.5x, imaging area 36.7 x 25.54 mm, 126 mm long, 95 mm front (clear taken as 0.8 of it), close focus 0.46 m, 14-blade iris. Element count not published; the layout is the family's own patent design (Table 1, which matches the 42 mm), scaled and re-optimised."
+  }
+}

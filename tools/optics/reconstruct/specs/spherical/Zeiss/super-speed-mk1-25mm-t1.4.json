@@ -1,0 +1,72 @@
+{
+  "vendor": "Zeiss",
+  "name": "super-speed-mk1-25mm-t1.4",
+  "mode": "optimise",
+  "targets": {
+    "efl": 25,
+    "tstop": 1.4,
+    "tfRatio": 1.1,
+    "bfdMin": 30,
+    "gate": [
+      24.89,
+      18.66
+    ]
+  },
+  "seed": "archive:Canon/Canon FD24mm f1.4 SSC Aspherical",
+  "seedCharacter": "A 10/8 retrofocus with one asphere; chosen as the closest published layout.",
+  "variables": {
+    "curv": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19
+    ],
+    "thick": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18
+    ]
+  },
+  "maxEvaluations": 300,
+  "sources": [
+    "https://www.pacificrimcamera.com/rl/01386/01386.pdf"
+  ],
+  "meta": {
+    "product": "Zeiss-style Super Speed Mk I 25mm T1.4",
+    "basis": "archive seed scaled to the published focal length and T-stop",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription.",
+    "imageCircle": 31.1,
+    "frame": "24.89x18.66",
+    "notes": "10 elements in 9 groups with one asphere (data sheet cross-section); full aperture 35 mm cine gate. Frame: Super 35.",
+    "blades": 6
+  }
+}

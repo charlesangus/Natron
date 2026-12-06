@@ -1,0 +1,75 @@
+{
+  "vendor": "Blazar",
+  "name": "remus-style-100mm-t2.8",
+  "mode": "optimise",
+  "seed": "tools/optics/patent-lenses/Atlas/mercury-42mm-t2.2.zmx",
+  "targets": {
+    "efl": 100,
+    "squeeze": 1.5,
+    "tstop": 2.8,
+    "tfRatio": 1.1,
+    "bfdMin": 30,
+    "flange": 52,
+    "frontDiameter": 64,
+    "gate": [
+      36.0,
+      24.0
+    ],
+    "closeFocus": 710
+  },
+  "variables": {
+    "curvx": [
+      1,
+      2,
+      5,
+      6
+    ],
+    "curv": [
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20
+    ],
+    "thick": [
+      2,
+      4,
+      6,
+      12,
+      13,
+      14,
+      16,
+      18
+    ]
+  },
+  "seedCharacter": "Atlas Mercury 42mm patent (US 12,379,576 Table 1): 11 elements, a front toroidal cylinder group ahead of a spherical primary lens, 1.5x full frame; corrected, soft bokeh rim. Chosen for its front-cylinder layout.",
+  "bounds": {
+    "minRadius": 25.0
+  },
+  "glassVendor": "Schott",
+  "maxEvaluations": 300,
+  "sources": [
+    "https://www.newsshooter.com/2023/12/05/blazar-remus-1-5x-full-frame-anamorphic-lens-review/",
+    "https://patents.google.com/patent/US12379576B2/en"
+  ],
+  "meta": {
+    "product": "Blazar Remus-style 100mm T2.8 1.5x",
+    "basis": "US 12,379,576 B2 Table 1 seed",
+    "imageCircle": 43.3,
+    "frame": "36x24",
+    "squeeze": 1.5,
+    "efl": 100,
+    "fnum": 2.545,
+    "blades": 16,
+    "character": "Plausible design matching published specs; not the manufacturer's prescription. Focus is by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects that with its focus mechanism.",
+    "notes": "Published specs (Blazar, via Newsshooter): 100 mm, T2.8, 1.5x, full frame 36 x 24 mm, 11 elements in 9 groups, 80 mm outer diameter (clear taken as 0.8 of it), close focus 0.71 m, 16 blades. Length not published. The seed has 11 elements; no diagram is published."
+  }
+}

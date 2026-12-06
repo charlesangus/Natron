@@ -1,0 +1,72 @@
+{
+  "vendor": "Canon",
+  "name": "k35-style-35mm-t1.4",
+  "mode": "optimise",
+  "targets": {
+    "efl": 35,
+    "tstop": 1.4,
+    "tfRatio": 1.1,
+    "bfdMin": 30,
+    "gate": [
+      36,
+      24
+    ]
+  },
+  "seed": "archive:Konica Minolta/Konica Minolta AF 35mm F1.4",
+  "seedCharacter": "A 10/8 retrofocus Gauss with one asphere; chosen as the closest Canon-era layout.",
+  "variables": {
+    "curv": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19
+    ],
+    "thick": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18
+    ]
+  },
+  "maxEvaluations": 300,
+  "sources": [
+    "https://www.cinelenswiki.com/"
+  ],
+  "meta": {
+    "product": "Canon-style K35 35mm T1.4",
+    "basis": "archive seed scaled to the published focal length and T-stop",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription.",
+    "imageCircle": 43.0,
+    "frame": "36x24",
+    "notes": "43 mm image circle, 10 elements in 9 groups; the seed's count stands.",
+    "blades": 15
+  }
+}

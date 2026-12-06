@@ -11,6 +11,7 @@ criterion (spec targets, spot size, field curvature, bokeh; see quality() and RE
 """
 
 import argparse
+import copy
 import json
 import math
 import sys
@@ -41,7 +42,7 @@ ASTIG_FIELDS = (0.5, 0.7, 0.85, 1.0)
 # Pupil fraction of the narrow bundles that find the tangential and sagittal foci, as in calibrate.
 ASTIG_PUPIL = 0.15
 # Typical step sizes of each kind of variable, so the trust region treats them alike.
-SCALES = {"curv": 1e-3, "curvx": 1e-3, "thick": 1.0, "nd": 0.01, "vd": 1.0}
+SCALES = {"curv": 1e-3, "curvx": 1e-3, "thick": 1.0, "nd": 0.01, "vd": 1.0, "conic": 0.1}
 
 # --check's plausibility criteria, overridable per spec under "check". The defaults come from
 # rebuilding two anamorphics with published prescriptions from their specs alone (README.md).
@@ -49,10 +50,10 @@ DEFAULT_CRITERIA = {
     "efl": 0.005, "squeeze": 0.01, "fnum": 0.01, "focusSplit": 0.02, "length": 0.15, "front": 0.1,
     "spotRatio": 2.5, "spotMax": 0.06, "curvatureSlack": 0.03, "astigmatism": 0.25,
     "edgeLight": 0.5, "catsEyeOnset": 0.2, "rimDelta": None,
-    "refAspect": 0.2, "refRim": 0.2, "refOnset": 0.2, "refEdgeLight": 0.15,
+    "refAspect": 0.2, "refRim": 0.2, "refOnset": 0.2, "refEdgeLight": 0.15, "distortion": None,
 }
 
-DEFAULT_WEIGHTS = {"efl": 10, "squeeze": 10, "fnum": 10, "focus": 10, "bfd": 10, "length": 1, "front": 1, "spot": 1, "astig": 1, "edge": 10, "rays": 10, "glass": 1}
+DEFAULT_WEIGHTS = {"efl": 10, "squeeze": 10, "fnum": 10, "focus": 10, "bfd": 10, "length": 1, "front": 1, "spot": 1, "astig": 1, "edge": 10, "rays": 10, "glass": 1, "sag": 10, "distortion": 1}
 # Length and front diameter are free within these bands (fractions of their targets), inside
 # --check's 15% and 10%, and cost only outside them.
 LENGTH_BAND = 0.1
@@ -64,10 +65,165 @@ BAND_SLACK = 0.01
 # continues from where it stopped, up to CONSTRAINT_STAGES times in all.
 CONSTRAINT_GROWTH = 10.0
 CONSTRAINT_STAGES = 3
+# Even-asphere orders a spec may vary; coefficient An multiplies r**n.
+ASPHERE_ORDERS = (4, 6, 8, 10, 12, 14, 16)
+# Default bounds: the conic, and each asphere term's departure (mm) at the surface's rim.
+CONIC_BOUNDS = (-10.0, 10.0)
+ASPHERE_DEPARTURE = 1.0
+# holdSag samples each meridian at this many radii out to rMax.
+HOLD_SAMPLES = 8
+# A chief ray that does not get through counts as this much distortion (percent).
+DISTORTION_LOST = 50.0
+
+# The #META keys tools/optics/patent-lenses accepts, in the order its converter writes them.
+META_KEYS = ("product", "patent", "example", "confidence", "basis", "method", "source", "blades", "character", "efl", "fnum", "squeeze", "imageCircle", "frame", "notes")
+METHODS = {"compose": "composed", "optimise": "optimised"}
+
+# Every key a spec may have, by section. None marks a leaf; a set lists a section's keys.
+SPEC_KEYS = {
+    "vendor": None, "name": None, "mode": None, "seed": None, "seedCharacter": None, "glassVendor": None,
+    "maxEvaluations": None, "sources": None, "wavelengths": None,
+    "targets": {"efl", "squeeze", "tstop", "tfRatio", "fnum", "bfdMin", "flange", "length", "frontDiameter", "gate", "closeFocus", "offAxisPupil"},
+    "compose": {"attachment", "prime", "gap", "free", "afocalGap", "attachmentScale"},
+    "topology": {"cylinders", "meridian"},
+    "variables": {"curv", "curvx", "thick", "glass", "conic", "asphere"},
+    "weights": set(DEFAULT_WEIGHTS),
+    "bounds": {"minRadius", "maxThickness", "nd", "vd", "conic", "asphereDeparture"},
+    "check": set(DEFAULT_CRITERIA) | {"seed", "reference"},
+    "calibration": {"reference", "seed"},
+    "meta": set(META_KEYS),
+    "glass": None,
+    "holdSag": None,
+    "distortion": {"target", "field", "weight"},
+}
+HOLD_KEYS = {"surface", "rMax", "tol", "weight"}
+GLASS_KEYS = {"nd", "vd", "label"}
+
+
+def spec_error(path, text):
+    return SystemExit("reconstruct.py: %s%s" % ("%s: " % path if path else "", text))
+
+
+def _positive(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
+
+
+def _surface_number(key, path, where):
+    try:
+        n = int(key)
+    except (TypeError, ValueError):
+        raise spec_error(path, "%s: %r is not a surface number" % (where, key)) from None
+    if n < 1:
+        raise spec_error(path, "%s: surface %d; surfaces count from 1" % (where, n))
+    return n
+
+
+def validate(data, path=None):
+    """Raises SystemExit naming the first key the spec format does not have, or a value the new
+    keys (meta, glass, holdSag, distortion, conic and asphere variables) cannot use."""
+    if not isinstance(data, dict):
+        raise spec_error(path, "a spec is a JSON object")
+    for key, value in data.items():
+        if key not in SPEC_KEYS:
+            raise spec_error(path, "unknown spec key %r" % key)
+        allowed = SPEC_KEYS[key]
+        if allowed is None:
+            continue
+        if not isinstance(value, dict):
+            raise spec_error(path, "%r must be an object" % key)
+        for sub in value:
+            if sub not in allowed:
+                raise spec_error(path, "unknown spec key %r" % ("%s.%s" % (key, sub)))
+    for key in ("mode", "targets", "meta"):
+        if key not in data:
+            raise spec_error(path, "missing spec key %r" % key)
+    if data["mode"] not in METHODS:
+        raise spec_error(path, "unknown mode %r (compose or optimise)" % data["mode"])
+    if "efl" not in data["targets"] or not ("tstop" in data["targets"] or "fnum" in data["targets"]):
+        raise spec_error(path, "targets need efl and either tstop or fnum")
+    validate_meta(data, path)
+    variables = data.get("variables", {})
+    for kind in ("curv", "curvx", "thick", "glass", "conic"):
+        for n in variables.get(kind, []):
+            _surface_number(n, path, "variables.%s" % kind)
+    asphere = variables.get("asphere", {})
+    if not isinstance(asphere, dict):
+        raise spec_error(path, "variables.asphere maps a surface number to a list of orders, for example {\"3\": [4, 6]}")
+    for key, orders in asphere.items():
+        _surface_number(key, path, "variables.asphere")
+        if not isinstance(orders, list) or not orders or any(o not in ASPHERE_ORDERS for o in orders):
+            raise spec_error(path, "variables.asphere.%s: orders must be a list from %s" % (key, ", ".join(map(str, ASPHERE_ORDERS))))
+    glass = data.get("glass", {})
+    if not isinstance(glass, dict):
+        raise spec_error(path, "'glass' maps a surface number to a catalogue name or {\"nd\": .., \"vd\": ..}")
+    for key, g in glass.items():
+        _surface_number(key, path, "glass")
+        if isinstance(g, str):
+            continue
+        if not isinstance(g, dict):
+            raise spec_error(path, "glass.%s must be a catalogue name or an object" % key)
+        for sub in g:
+            if sub not in GLASS_KEYS:
+                raise spec_error(path, "unknown spec key %r" % ("glass.%s.%s" % (key, sub)))
+        if not (_positive(g.get("nd")) and g["nd"] > 1 and _positive(g.get("vd"))):
+            raise spec_error(path, "glass.%s needs nd above 1 and a positive vd" % key)
+    holds = data.get("holdSag", [])
+    for k, h in enumerate(holds if isinstance(holds, list) else [holds]):
+        where = "holdSag" if isinstance(holds, dict) else "holdSag[%d]" % k
+        if not isinstance(h, dict):
+            raise spec_error(path, "%s must be an object" % where)
+        for sub in h:
+            if sub not in HOLD_KEYS:
+                raise spec_error(path, "unknown spec key %r" % ("%s.%s" % (where, sub)))
+        for sub in ("surface", "rMax", "tol"):
+            if sub not in h:
+                raise spec_error(path, "%s needs %r" % (where, sub))
+        _surface_number(h["surface"], path, where)
+        if not (_positive(h["rMax"]) and _positive(h["tol"])):
+            raise spec_error(path, "%s: rMax and tol must be positive (mm)" % where)
+    d = data.get("distortion")
+    if d is not None:
+        if "target" not in d:
+            raise spec_error(path, "distortion needs 'target' (percent)")
+        target = d["target"]
+        if isinstance(target, dict):
+            for m in target:
+                if m not in ("x", "y"):
+                    raise spec_error(path, "unknown spec key %r" % ("distortion.target.%s" % m))
+        elif not isinstance(target, (int, float)):
+            raise spec_error(path, "distortion.target is a percentage or {\"y\": .., \"x\": ..}")
+        if "field" in d and not _positive(d["field"]):
+            raise spec_error(path, "distortion.field must be a positive fraction of the gate")
+
+
+def validate_meta(data, path):
+    """The checks tools/optics/patent-lenses' converter makes on the keys a reconstruction carries."""
+    m = data["meta"]
+    for key in ("product", "basis", "character"):
+        if not m.get(key):
+            raise spec_error(path, "meta needs %r" % key)
+    if m.get("confidence", "reconstructed") != "reconstructed":
+        raise spec_error(path, "meta.confidence of a reconstruction is 'reconstructed'")
+    if "method" in m and m["method"] != METHODS[data["mode"]]:
+        raise spec_error(path, "meta.method %r does not match mode %r" % (m["method"], data["mode"]))
+    if "blades" in m and not (isinstance(m["blades"], int) and not isinstance(m["blades"], bool) and m["blades"] > 0):
+        raise spec_error(path, "meta.blades must be a positive integer")
+    for key in ("efl", "fnum", "squeeze", "imageCircle"):
+        if key in m and not _positive(m[key]):
+            raise spec_error(path, "meta.%s must be a positive number" % key)
+    if "frame" in m:
+        parts = str(m["frame"]).split("x")
+        try:
+            ok = len(parts) == 2 and all(float(p) > 0 for p in parts)
+        except ValueError:
+            ok = False
+        if not ok:
+            raise spec_error(path, "meta.frame must be <width>x<height> in mm, for example 21.95x18.6")
 
 
 class Spec:
     def __init__(self, data, path=None):
+        validate(data, path)
         self.data = data
         self.path = path
         t = data["targets"]
@@ -89,6 +245,32 @@ class Spec:
         self.max_nfev = int(data.get("maxEvaluations", 200))
         self.verbose = False
         self.frozen = set()
+        self.distortion = data.get("distortion")
+        holds = data.get("holdSag", [])
+        self.hold_specs = holds if isinstance(holds, list) else [holds]
+        # Filled in when the working system exists: (surface index, rMax, tol, weight, seed surface).
+        self.holds = []
+        # Surfaces whose glass the spec gives as explicit nd and Vd, and the notes recording them.
+        self.fixed_glass = set()
+        self.glass_notes = []
+
+    def meridians(self):
+        return "yx" if self.squeeze != 1.0 else "y"
+
+    def distortion_target(self, meridian):
+        target = self.distortion["target"]
+        if isinstance(target, dict):
+            return float(target[meridian]) if meridian in target else None
+        return float(target)
+
+    def distortion_terms(self):
+        """The meridians the distortion residual covers, with their targets (percent)."""
+        if not self.distortion:
+            return []
+        return [(m, t) for m in self.meridians() for t in [self.distortion_target(m)] if t is not None]
+
+    def distortion_field(self):
+        return float((self.distortion or {}).get("field", 1.0))
 
 
 # Merit
@@ -214,6 +396,47 @@ def astigmatism(lens, tracer, spec, py, px):
     return out
 
 
+def distortions(lens, tracer, spec, py, px, tag=None):
+    """Percent distortion of the chief ray at spec.distortion_field() of the gate's half height (y)
+    and half width (x), each on its own meridian's paraxial image plane at infinity: the real
+    image height over efl * tan(field angle), less one."""
+    f = spec.distortion_field()
+    ty, tx = f * spec.gate[1] / 2 / py["efl"], f * spec.gate[0] / 2 / px["efl"]
+    meridians = spec.meridians()
+    bundles = [T.field_rays(lens, tx if m == "x" else 0.0, ty if m == "y" else 0.0, np.zeros((1, 2)), py, px, start_z=start_z(lens)) for m in meridians]
+    P = aimed(tracer, bundles, tag) if tag else T.aim(tracer, bundles)
+    w = len(tracer.wavelengths) // 2
+    out = {}
+    for m, p, (_, D) in zip(meridians, P, bundles):
+        p_ = py if m == "y" else px
+        hit, _, valid, _ = tracer.trace(p, D, [w], p_["backFocusZ"])
+        axis, ideal = (1, p_["efl"] * ty) if m == "y" else (0, p_["efl"] * tx)
+        out[m] = float(np.clip(100 * (hit[0, axis] / ideal - 1), -DISTORTION_LOST, DISTORTION_LOST)) if valid[0] else DISTORTION_LOST
+    return out
+
+
+def make_holds(lens, spec):
+    """spec.holds from the spec's holdSag entries, against the working system as it stands."""
+    out = []
+    for h in spec.hold_specs:
+        i = int(h["surface"]) - 1
+        if not 0 <= i < len(lens.surfaces):
+            raise SystemExit("reconstruct.py: holdSag on surface %d, which the working system does not have" % (i + 1))
+        out.append((i, float(h["rMax"]), float(h["tol"]), float(h.get("weight", 1.0)), copy.deepcopy(lens.surfaces[i])))
+    return out
+
+
+def sag_departures(lens, holds):
+    """Per hold, the surface's sag minus the held seed's at HOLD_SAMPLES radii out to rMax, along y
+    and then along x (mm)."""
+    out = []
+    for i, r_max, _, _, seed in holds:
+        r = r_max * np.arange(1, HOLD_SAMPLES + 1) / HOLD_SAMPLES
+        s, zero = lens.surfaces[i], np.zeros(HOLD_SAMPLES)
+        out.append(np.concatenate([T.surface_sag(s, zero, r) - T.surface_sag(seed, zero, r), T.surface_sag(s, r, zero) - T.surface_sag(seed, r, zero)]))
+    return out
+
+
 def edges(lens, rim, frozen=()):
     """Edge thickness slack per gap (negative is a violation) and rim steepness slack. A frozen
     surface's own shape is out of the optimiser's reach, so a gap between two of them always passes."""
@@ -263,7 +486,8 @@ def solve_stop(lens, fnum):
 def evaluate(lens, spec, cauchy=()):
     """Residuals and a report of the lens against the spec's targets."""
     w = spec.weights
-    n_res = 8 + 5 + 5 + 2 * len(ASTIG_FIELDS) + 2 * len(lens.surfaces) - 1 + len(cauchy)
+    terms = spec.distortion_terms()
+    n_res = 8 + 5 + 5 + 2 * len(ASTIG_FIELDS) + 2 * len(lens.surfaces) - 1 + len(cauchy) + 2 * HOLD_SAMPLES * len(spec.holds) + len(terms)
     with np.errstate(all="ignore"):
         py, px = T.paraxial(lens, "y"), T.paraxial(lens, "x")
         if py is None or px is None or py["efl"] <= 0 or px["efl"] <= 0 or lens.stop < 0:
@@ -276,6 +500,7 @@ def evaluate(lens, spec, cauchy=()):
             return np.full(n_res, FAIL), None
         spot, lost = spots(lens, tracer, spec, py, px, py["backFocusZ"], rim)
         astig = astigmatism(lens, tracer, spec, py, px)
+        distortion = distortions(lens, tracer, spec, py, px, "distortion")
     f = spec.efl
     squeeze = py["efl"] / px["efl"]
     length = lens.total_track() + py["bfd"] - spec.flange
@@ -295,10 +520,17 @@ def evaluate(lens, spec, cauchy=()):
     r += [w["astig"] * x / 0.02 for x in astig]
     r += [w["edge"] * _hinge(-e) / 0.01 for e in edges(lens, rim, spec.frozen)]
     r += [w["glass"] * glass_distance(lens.surfaces[i], spec.vendor) / 0.01 for i in sorted(cauchy)]
+    # A held zone is free within tol and costs steeply past it, like the length and front bands.
+    departures = sag_departures(lens, spec.holds)
+    for (_, _, tol, weight, _), d in zip(spec.holds, departures):
+        r += list(w["sag"] * weight * np.maximum(np.abs(d) - tol, 0.0) / (0.1 * tol))
+    dist_weight = float((spec.distortion or {}).get("weight", w["distortion"]))
+    r += [dist_weight * (distortion[m] - target) / 0.1 for m, target in terms]
     report = {
         "efl": py["efl"], "eflX": px["efl"], "squeeze": squeeze, "fnum": py["fNumber"], "bfd": py["bfd"],
         "focusSplit": px["backFocusZ"] - py["backFocusZ"], "length": length, "frontDiameter": front,
         "spots": spot, "astigmatism": astig, "rim": rim, "lostRays": max(lost + [lost_rim]),
+        "distortion": distortion, "sagDeparture": [float(np.abs(d).max()) for d in departures],
     }
     return np.nan_to_num(np.array(r), nan=FAIL, posinf=FAIL, neginf=-FAIL), report
 
@@ -315,21 +547,49 @@ def violations(report, spec):
         out.append("length")
     if spec.front and abs(report["frontDiameter"] / spec.front - 1) > FRONT_BAND + BAND_SLACK:
         out.append("front")
+    if any(d > h[2] * (1 + BAND_SLACK) for d, h in zip(report["sagDeparture"], spec.holds)):
+        out.append("sag")
     return out
 
 
-# Variables: (kind, surface index) with kind curv, curvx, thick, nd or vd.
+# Variables: (kind, surface index) with kind curv, curvx, thick, nd, vd, conic, or a4 to a16 for
+# the even-asphere coefficient of r**4 to r**16.
+
+ATTRIBUTES = {"curv": "c", "curvx": "cx", "thick": "t", "nd": "nd", "vd": "vd", "conic": "k"}
+
+
+def _order(kind):
+    return int(kind[1:]) if kind[0] == "a" and kind[1:].isdigit() else None
 
 
 def get(lens, v):
     kind, i = v
     s = lens.surfaces[i]
-    return {"curv": s.c, "curvx": s.cx, "thick": s.t, "nd": s.nd, "vd": s.vd}[kind]
+    n = _order(kind)
+    if n is not None:
+        j = n // 2 - 1
+        return s.coef[j] if j < len(s.coef) else 0.0
+    return getattr(s, ATTRIBUTES[kind])
 
 
 def put(lens, v, value):
     kind, i = v
-    setattr(lens.surfaces[i], {"curv": "c", "curvx": "cx", "thick": "t", "nd": "nd", "vd": "vd"}[kind], float(value))
+    s = lens.surfaces[i]
+    n = _order(kind)
+    if n is not None:
+        j = n // 2 - 1
+        if j >= len(s.coef):
+            s.coef = list(s.coef) + [0.0] * (j + 1 - len(s.coef))
+        s.coef[j] = float(value)
+        return
+    setattr(s, ATTRIBUTES[kind], float(value))
+
+
+def rim_radius(lens, i, spec):
+    """The radius an asphere term's bound and step are measured at: the surface's clear
+    semi-diameter, or a quarter of the focal length when the seed gives none."""
+    sd = lens.surfaces[i].sd
+    return sd if sd > 0 else 0.25 * spec.efl
 
 
 def bounds_for(lens, v, spec):
@@ -343,7 +603,22 @@ def bounds_for(lens, v, spec):
         return low, max(float(b.get("maxThickness", spec.efl)), lens.surfaces[i].t * 1.5)
     if kind == "nd":
         return tuple(b.get("nd", (1.45, 2.0)))
-    return tuple(b.get("vd", (18.0, 95.0)))
+    if kind == "vd":
+        return tuple(b.get("vd", (18.0, 95.0)))
+    if kind == "conic":
+        return tuple(b.get("conic", CONIC_BOUNDS))
+    a = float(b.get("asphereDeparture", ASPHERE_DEPARTURE)) / rim_radius(lens, i, spec) ** _order(kind)
+    return -a, a
+
+
+def scale_for(lens, v, spec):
+    """A typical step of the variable, so the trust region treats them alike: for an asphere term,
+    the coefficient that departs 0.01 mm at the rim."""
+    kind, i = v
+    n = _order(kind)
+    if n is not None:
+        return 0.01 / rim_radius(lens, i, spec) ** n
+    return SCALES[kind]
 
 
 def optimise(lens, spec, variables, cauchy=()):
@@ -367,7 +642,7 @@ def optimise(lens, spec, variables, cauchy=()):
     try:
         for stage in range(CONSTRAINT_STAGES + 1):
             start = 0.5 * (residuals(x) ** 2).sum()
-            result = least_squares(residuals, x, bounds=(lo, hi), method="trf", x_scale=[SCALES[v[0]] for v in variables], max_nfev=budget, xtol=1e-12, ftol=1e-12)
+            result = least_squares(residuals, x, bounds=(lo, hi), method="trf", x_scale=[scale_for(lens, v, spec) for v in variables], max_nfev=budget, xtol=1e-12, ftol=1e-12)
             x = result.x
             residuals(x)
             missed = violations(evaluate(work.copy(), spec, cauchy)[1], spec)
@@ -398,11 +673,16 @@ def snap_glass(lens, spec, surfaces):
 
 
 def spec_variables(lens, spec, offset=0):
-    """The spec's variables; surface numbers are the .zmx's (1-based) in the working system."""
+    """The spec's variables; surface numbers are the .zmx's (1-based) in the working system. A
+    surface given a conic or asphere variable becomes EVENASPH, as a STANDARD surface traces as a
+    sphere whatever its conic. A glass the spec fixes by nd and Vd is left out of the glass phase."""
+    spec_vars = spec.data.get("variables", {})
     out = []
-    for kind in ("curv", "curvx", "thick"):
-        out += [(kind, n - 1 + offset) for n in spec.data.get("variables", {}).get(kind, [])]
-    glass = [n - 1 + offset for n in spec.data.get("variables", {}).get("glass", [])]
+    for kind in ("curv", "curvx", "thick", "conic"):
+        out += [(kind, int(n) - 1 + offset) for n in spec_vars.get(kind, [])]
+    for key, orders in sorted(spec_vars.get("asphere", {}).items(), key=lambda kv: int(kv[0])):
+        out += [("a%d" % o, int(key) - 1 + offset) for o in sorted(orders)]
+    glass = [int(n) - 1 + offset for n in spec_vars.get("glass", [])]
     n = len(lens.surfaces)
     for kind, i in out + [("glass", i) for i in glass]:
         if not 0 <= i < n:
@@ -411,10 +691,49 @@ def spec_variables(lens, spec, offset=0):
             raise SystemExit("reconstruct.py: glass variable on surface %d, which is followed by air" % (i + 1))
         if kind == "thick" and i == n - 1:
             raise SystemExit("reconstruct.py: thick variable on the last surface; the back focus is solved, not optimised")
+        if kind == "conic" or _order(kind) is not None:
+            s = lens.surfaces[i]
+            if s.kind not in ("STANDARD", "EVENASPH"):
+                raise SystemExit("reconstruct.py: %s variable on surface %d, a %s surface; conics and aspheres need STANDARD or EVENASPH" % (kind, i + 1, s.kind))
+            s.kind = "EVENASPH"
+    glass = [i for i in glass if i not in spec.fixed_glass]
     return out, glass
 
 
+def find_glass(name, vendor):
+    """A catalogue glass by name, or by "<vendor>:<name>"; a bare name sold by several vendors
+    resolves to the spec's glassVendor."""
+    want_vendor, _, want = name.rpartition(":")
+    matches = [g for g in T.catalogue().glasses if g["name"] == want and (not want_vendor or g["vendor"] == want_vendor)]
+    if not matches:
+        raise SystemExit("reconstruct.py: glass %r is not in the catalogue" % name)
+    own = [g for g in matches if g["vendor"] == vendor]
+    if own:
+        return own[0]
+    if len({(g["nd"], g["vd"]) for g in matches}) > 1:
+        raise SystemExit("reconstruct.py: glass %r is sold by %s; name one as <vendor>:%s" % (name, ", ".join(sorted({g["vendor"] for g in matches})), want))
+    return matches[0]
+
+
+def apply_glass(lens, spec):
+    """Sets the media the spec's "glass" names, numbered in the working system."""
+    spec.fixed_glass, spec.glass_notes = set(), []
+    for key, g in sorted(spec.data.get("glass", {}).items(), key=lambda kv: int(kv[0])):
+        i = int(key) - 1
+        if not 0 <= i < len(lens.surfaces) or not lens.surfaces[i].is_glass:
+            raise SystemExit("reconstruct.py: glass for surface %d, which is not followed by glass in the working system" % (i + 1))
+        s = lens.surfaces[i]
+        if isinstance(g, str):
+            found = find_glass(g, spec.vendor)
+            s.nd, s.vd, s.glass = found["nd"], found["vd"], found["name"]
+            continue
+        s.nd, s.vd, s.glass = float(g["nd"]), float(g["vd"]), ""
+        spec.fixed_glass.add(i)
+        spec.glass_notes.append("surface %d %snd %g, Vd %g" % (i + 1, g["label"] + " " if g.get("label") else "", s.nd, s.vd))
+
+
 def run_phases(lens, spec, variables, glass):
+    spec.holds = make_holds(lens, spec)
     if glass:
         lens = optimise(lens, spec, variables + [(k, i) for i in glass for k in ("nd", "vd")], cauchy=set(glass))
         snap_glass(lens, spec, glass)
@@ -527,6 +846,7 @@ def compose(spec):
         if not n <= i < m:
             raise SystemExit("reconstruct.py: compose free surface %d is not a surface of the prime" % (i - n + 1))
     spec.frozen = set(range(n, m)) - set(free)
+    apply_glass(lens, spec)
     variables, glass_vars = spec_variables(lens, spec)
     if not variables:
         variables = [("curvx", i) for i in range(n) if lens.surfaces[i].cx != 0]
@@ -548,6 +868,7 @@ def optimise_mode(spec):
         c = s.c
         s.kind, s.coef, s.k, s.kx = "BICONICX", [], 0.0, 0.0
         s.c, s.cx = (0.0, c) if meridian == "x" else (c, 0.0)
+    apply_glass(lens, spec)
     variables, glass = spec_variables(lens, spec)
     return run_phases(lens, spec, variables, glass)
 
@@ -588,26 +909,25 @@ def describe(lens, spec):
 
 
 def output_meta(lens, spec, summary):
+    """The #META lines: every key the spec's meta gives, in the converter's order, with confidence,
+    method, source, efl, fnum and squeeze derived from the spec where its meta leaves them out."""
     m = spec.data["meta"]
     stop_note = "stop: from T-stop, T%g at a T/F ratio of %g" % (spec.data["targets"]["tstop"], spec.data["targets"].get("tfRatio", 1.0)) if "tstop" in spec.data["targets"] else "stop: from F#"
     seed_note = "seed character: " + spec.data["seedCharacter"] if spec.data.get("seedCharacter") else ""
-    notes = "; ".join(x for x in (stop_note, summary, seed_note, m.get("notes", "")) if x)
-    meta = [
-        ("product", m["product"]),
-        ("confidence", "reconstructed"),
-        ("basis", m["basis"]),
-        ("method", {"compose": "composed", "optimise": "optimised"}[spec.data["mode"]]),
-        ("source", ", ".join(spec.data.get("sources", []))),
-    ]
-    if "blades" in m:
-        meta.append(("blades", str(m["blades"])))
-    meta.append(("character", m["character"]))
-    meta.append(("efl", "%g" % spec.efl))
-    meta.append(("fnum", "%g" % T.sig(spec.fnum, 3)))
+    glass_note = "glass: " + "; ".join(spec.glass_notes) if spec.glass_notes else ""
+    values = {
+        "confidence": "reconstructed",
+        "method": METHODS[spec.data["mode"]],
+        "source": ", ".join(spec.data.get("sources", [])),
+        "efl": "%g" % spec.efl,
+        "fnum": "%g" % T.sig(spec.fnum, 3),
+    }
     if spec.squeeze != 1.0:
-        meta.append(("squeeze", "%g" % spec.squeeze))
-    meta.append(("notes", notes))
-    return meta
+        values["squeeze"] = "%g" % spec.squeeze
+    for key, value in m.items():
+        values[key] = value if isinstance(value, str) else "%g" % value
+    values["notes"] = "; ".join(x for x in (stop_note, summary, seed_note, glass_note, m.get("notes", "")) if x)
+    return [(key, values[key]) for key in META_KEYS if key in values]
 
 
 def check(path, lens, spec):
@@ -674,6 +994,11 @@ def quality(lens, spec, measured=None, seed=None, reference=None):
         if c["rimDelta"] is not None:
             rim, seed_rim = m["bokeh"][k][0].get("rim", math.nan), s["bokeh"][k][0].get("rim", math.nan)
             need((rim - 1) * (seed_rim - 1) >= 0 and abs(rim - seed_rim) <= c["rimDelta"], "%s bokeh rim %.3g strays from the seed's %.3g" % (k, rim, seed_rim))
+    if c["distortion"] is not None:
+        measured_distortion = measure_distortion(lens, spec)
+        for k, target in spec.distortion_terms():
+            d = measured_distortion[k]
+            need(abs(d - target) <= c["distortion"], "%s distortion %+.3g%% at field %g is more than %g%% off its target %+g%%" % (k, d, spec.distortion_field(), c["distortion"], target))
     if reference is None and spec.data.get("check", {}).get("reference"):
         reference = C.measure(T.load(spec.data["check"]["reference"]), spec.gate, spec.close_focus, spec.vendor)
     if reference is not None:
@@ -684,6 +1009,13 @@ def quality(lens, spec, measured=None, seed=None, reference=None):
             need(abs(d["catsEyeOnset" + k]) <= c["refOnset"], "%s cat's-eye onset is %+.2g field off the reference" % (k, d["catsEyeOnset" + k]))
             need(abs(d["edgeLight" + k]) <= c["refEdgeLight"], "%s edge light is %+.2g off the reference" % (k, d["edgeLight" + k]))
     return problems
+
+
+def measure_distortion(lens, spec):
+    """distortions() of a finished lens, whose stop is already sized."""
+    with np.errstate(all="ignore"):
+        py, px = T.paraxial(lens, "y"), T.paraxial(lens, "x")
+        return distortions(lens, T.Tracer(lens, spec.wavelengths, spec.vendor), spec, py, px)
 
 
 def reconstruct(spec):
@@ -721,9 +1053,16 @@ def main(argv=None):
         print("RMS spot (mm) at 0, 0.7y, 1.0y, 0.7x, 1.0x: %s" % ", ".join("%.4f" % s for s in report["spots"]))
         print("T - S (mm) at %s of y, then of x: %s" % (", ".join("%g" % f for f in ASTIG_FIELDS), ", ".join("%.3f" % a for a in report["astigmatism"])))
         print("length %.4g mm, front clear diameter %.4g mm" % (report["length"], report["frontDiameter"]))
+        for (i, r_max, tol, _, _), d in zip(spec.holds, report["sagDeparture"]):
+            print("surface %d sag departs %.4g mm from the seed's within %g mm of the axis (tol %g)" % (i + 1, d, r_max, tol))
     if args.check:
-        problems = check(out, T.load(out), spec)
-        problems += quality(T.load(out), spec)
+        written = T.load(out)
+        problems = check(out, written, spec)
+        problems += quality(written, spec)
+        if not args.quiet:
+            d = measure_distortion(written, spec)
+            targets = dict(spec.distortion_terms())
+            print("distortion at %g of the gate: %s" % (spec.distortion_field(), ", ".join("%s %+.3f%%%s" % (k, d[k], " (target %+g%%)" % targets[k] if k in targets else "") for k in spec.meridians())))
         if problems:
             print("check failed:\n  " + "\n  ".join(problems), file=sys.stderr)
             return 1

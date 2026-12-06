@@ -1,0 +1,56 @@
+{
+  "vendor": "KMZ",
+  "name": "jupiter-9-85mm-f2",
+  "mode": "optimise",
+  "targets": {
+    "efl": 85.0,
+    "fnum": 2.0,
+    "bfdMin": 39.5,
+    "gate": [
+      36,
+      24
+    ],
+    "length": 95.06,
+    "frontDiameter": 43.8
+  },
+  "seed": "tools/optics/patent-lenses/Zeiss/sonnar-85mm-f2.zmx",
+  "seedCharacter": "Bertele Sonnar f/2, a 3-group Sonnar with strong spherochromatism and a busy rim; chosen as the Sonnar the Jupiter-9 descends from.",
+  "variables": {
+    "curv": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      8,
+      9,
+      10
+    ],
+    "thick": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9
+    ]
+  },
+  "maxEvaluations": 300,
+  "sources": [
+    "https://www.lallement.com/pictures/files.htm",
+    "https://zeissikonveb.de/start/objektive/normalobjektive/sonnar.html",
+    "https://patents.google.com/patent/US1998704A"
+  ],
+  "meta": {
+    "product": "Jupiter-9-style 85mm f/2",
+    "basis": "Yakovlev catalogue first-order data on a Bertele Sonnar seed",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription.",
+    "imageCircle": 43.3,
+    "frame": "36x24",
+    "notes": "Catalogue vertex length 54.35, back focus 40.71, front clear 43.8, stop 24.7. The Jupiter-9 is 7 elements in 3 groups; the seed has 6 and the tool cannot add one. GOST glass is not in the engine's catalogues, so the seed's glass stands."
+  }
+}

@@ -1,0 +1,73 @@
+{
+  "vendor": "LOMO",
+  "name": "35nas4-18-75mm-t2.4",
+  "mode": "optimise",
+  "targets": {
+    "efl": 75,
+    "squeeze": 2.0,
+    "tstop": 2.4,
+    "tfRatio": 1.2,
+    "bfdMin": 31.6,
+    "length": 185.1,
+    "gate": [
+      22,
+      18.7
+    ]
+  },
+  "seed": "tools/optics/reconstruct/seeds/composed/35nas4-18-75mm-t2.4.zmx",
+  "seedCharacter": "Sonnar: a compact f/2 base whose back focus scaled to 75 mm (36 mm) sits above the catalogue's s' 32.1; the catalogue drawing shows a positive-group base behind the attachment, no named type. Composed with the US 2,821,110 Ex. I cylinder attachment (afocal, scaled to the front) and then freed as a whole.",
+  "variables": {
+    "curv": [
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      14,
+      15,
+      16
+    ],
+    "curvx": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6
+    ],
+    "thick": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15
+    ]
+  },
+  "bounds": {
+    "minRadius": 16.0
+  },
+  "maxEvaluations": 300,
+  "sources": [
+    "https://sites.google.com/site/olexservicelenses/home/anamorphic-prime-lenses/75-mm-35-nas-4-18",
+    "https://patents.google.com/patent/US2821110A/en"
+  ],
+  "meta": {
+    "product": "LOMO-style 35 NAS 4-18 75mm T2.4 2x",
+    "basis": "US 2,821,110 Ex. I + Sonnar 85mm f/2",
+    "imageCircle": 28.9,
+    "frame": "22x18.7",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription. Square-front 2x: a cemented negative cylinder doublet, an air space and a positive cylinder doublet (the 35 NAS 4-10 attachment) ahead of a 75 mm base; vertical oval bokeh. Natron focuses by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects this with its focus mechanism.",
+    "notes": "Catalogue figure for the 35 NAS 4-10 attachment with its base lens: Sigma d 153, s' 32.1 (length = Sigma d + s'), effective 1:2.6, 1/A from 1.97 on axis to 2.08 at y' 12 mm. T2.4 is the service sheet's rating; the base OKS-6-75-1 is f/2.0, which sets the T/F ratio. No clear aperture is published."
+  }
+}

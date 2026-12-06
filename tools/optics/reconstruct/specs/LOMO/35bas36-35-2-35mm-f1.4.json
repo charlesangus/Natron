@@ -1,0 +1,91 @@
+{
+  "vendor": "LOMO",
+  "name": "35bas36-35-2-35mm-f1.4",
+  "mode": "optimise",
+  "targets": {
+    "efl": 35.54,
+    "squeeze": 2.0,
+    "tstop": 1.7,
+    "tfRatio": 1.214,
+    "bfdMin": 36.5,
+    "gate": [
+      22,
+      18.7
+    ]
+  },
+  "seed": "tools/optics/reconstruct/seeds/composed/35bas36-35-2-35mm-f1.4.zmx",
+  "seedCharacter": "Distagon 35/1.4: a fast base whose back focus (34.5 mm) is close to the catalogue's s' 36.9; the catalogue gives no base type. Composed with the US 1,962,892 Table I cylinder attachment (afocal, scaled to the front) and then freed as a whole.",
+  "variables": {
+    "curv": [
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26
+    ],
+    "curvx": [
+      1,
+      2,
+      3,
+      4,
+      6,
+      7
+    ],
+    "thick": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25
+    ]
+  },
+  "bounds": {
+    "minRadius": 8.88
+  },
+  "maxEvaluations": 300,
+  "sources": [
+    "https://sites.google.com/site/olexservicelenses/home/anamorphic-prime-lenses",
+    "https://patents.google.com/patent/US1962892A/en"
+  ],
+  "meta": {
+    "product": "LOMO-style 35 BAS 36-35-2 35mm f/1.4 2x",
+    "basis": "US 1,962,892 Table I + Distagon 35mm f/1.4 (archive)",
+    "imageCircle": 28.9,
+    "frame": "22x18.7",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription. Fast round-front 2x: an afocal cylinder attachment ahead of a fast base; vertical oval bokeh. Natron focuses by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects this with its focus mechanism.",
+    "notes": "Catalogue first-order data: f' 35.54, geometric 1:1.4, effective 1:1.7, s' 36.9, image 18.6x22, 2w 68 deg 40'; attachment 108.9 mm long, 3 mm ahead of the base. The sheet gives no optical length or clear aperture (the barrel is 200 mm long, 156 mm across), so neither is targeted. The front focus compensator is afocal at infinity and is not modelled."
+  }
+}

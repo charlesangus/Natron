@@ -1,0 +1,76 @@
+{
+  "vendor": "Atlas",
+  "name": "orion-style-50mm-t2",
+  "mode": "optimise",
+  "seed": "tools/optics/patent-lenses/Atlas/mercury-42mm-t2.2.zmx",
+  "targets": {
+    "efl": 50,
+    "squeeze": 2.0,
+    "tstop": 2.0,
+    "tfRatio": 1.1,
+    "bfdMin": 30,
+    "flange": 52,
+    "length": 178,
+    "frontDiameter": 91,
+    "gate": [
+      24.89,
+      18.66
+    ],
+    "closeFocus": 760
+  },
+  "variables": {
+    "curvx": [
+      1,
+      2,
+      5,
+      6
+    ],
+    "curv": [
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20
+    ],
+    "thick": [
+      2,
+      4,
+      6,
+      12,
+      13,
+      14,
+      16,
+      18
+    ]
+  },
+  "seedCharacter": "Atlas Mercury 42mm patent (US 12,379,576 Table 1): 11 elements, a front toroidal cylinder group ahead of a spherical primary lens, 1.5x full frame; corrected, soft bokeh rim. Chosen for its front-cylinder layout.",
+  "bounds": {
+    "minRadius": 12.5
+  },
+  "glassVendor": "Schott",
+  "maxEvaluations": 300,
+  "sources": [
+    "https://atlaslensco.com",
+    "https://patents.google.com/patent/US12535663B2/en",
+    "https://patents.google.com/patent/US12379576B2/en"
+  ],
+  "meta": {
+    "product": "Atlas Orion-style 50mm T2",
+    "basis": "US 12,379,576 B2 Table 1 seed",
+    "imageCircle": 31.0,
+    "frame": "24.89x18.66",
+    "squeeze": 2.0,
+    "efl": 50,
+    "fnum": 1.818,
+    "character": "Plausible design matching published specs; not the manufacturer's prescription. Focus is by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects that with its focus mechanism.",
+    "notes": "Published specs (Atlas Orion technical data v2): 50 mm, T2, 2x, image circle 31 mm, Super 35 full aperture 24.89 x 18.66 mm, 178 mm long, 114 mm front (clear taken as 0.8 of it), close focus 0.76 m. US 12,535,663 FIG. 7 shows the Orion 80 mm: a front cylinder group ahead of a spherical primary lens, the layout of the Mercury patent seed, re-optimised to 2x."
+  }
+}

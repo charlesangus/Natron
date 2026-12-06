@@ -1,0 +1,77 @@
+{
+  "vendor": "Sirui",
+  "name": "saturn-style-35mm-t2.9",
+  "mode": "optimise",
+  "seed": "tools/optics/reconstruct/seeds/sirui-us10831002-ex1.zmx",
+  "targets": {
+    "efl": 35,
+    "squeeze": 1.6,
+    "tstop": 2.9,
+    "tfRatio": 1.1,
+    "bfdMin": 12,
+    "flange": 18,
+    "length": 102,
+    "frontDiameter": 49,
+    "gate": [
+      36.0,
+      24.0
+    ],
+    "closeFocus": 900
+  },
+  "variables": {
+    "curvx": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "curv": [
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21
+    ],
+    "thick": [
+      2,
+      5,
+      9,
+      12,
+      13,
+      16
+    ]
+  },
+  "seedCharacter": "Sirui 1.33x patent US 10,831,002 Example 1: 12 elements, front X-cylinder group ahead of a spherical imaging group, f/1.8, short mirrorless back focus.",
+  "bounds": {
+    "minRadius": 8.75
+  },
+  "glassVendor": "Schott",
+  "maxEvaluations": 300,
+  "sources": [
+    "https://store.sirui.com/pages/lens-spec-table",
+    "https://patents.google.com/patent/US10831002B1/en"
+  ],
+  "meta": {
+    "product": "Sirui Saturn-style 35mm T2.9 1.6x",
+    "basis": "US 10,831,002 B1 Ex. 1 seed",
+    "imageCircle": 43.3,
+    "frame": "36x24",
+    "squeeze": 1.6,
+    "efl": 35,
+    "fnum": 2.636,
+    "blades": 10,
+    "character": "Plausible design matching published specs; not the manufacturer's prescription. Focus is by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects that with its focus mechanism.",
+    "notes": "Published specs (Sirui lens spec table): 35 mm, T2.9, 1.6x, full frame, 18 elements in 13 groups, 102 mm long in E mount (18 mm flange), M58 filter (clear taken as 0.85 of it), close focus 0.9 m, 10 blades. Only the 35 mm has a published element count. The seed has 12 elements; no diagram is published."
+  }
+}

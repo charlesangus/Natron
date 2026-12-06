@@ -3439,6 +3439,19 @@ TEST_F(USDRenderMoonRayDeepTest, ACardInsideFogHeldOutBehindItMatchesItsOwnDeepS
             ASSERT_TRUE(DeepFlatten::getSamplesAtPixel(*image, x, y, &names, &samples));
             const std::size_t alphaIndex = std::find(names.begin(), names.end(), "A") - names.begin();
             ASSERT_LT(alphaIndex, names.size()) << "no A in the deep render";
+            // The card's own deep sample gives its depth at this pixel; the fog segments either side
+            // of it must reach it, or a bin skipped as too thin or merged away goes unmeasured.
+            double cardZ = std::numeric_limits<double>::max();
+            for (const DeepSample& sample : samples) {
+                if ((sample.zback - sample.z < 1e-3f) && (std::abs(sample.z - backDepth) < std::abs(cardZ - backDepth))) {
+                    cardZ = sample.z;
+                }
+            }
+            ASSERT_LT(std::abs(cardZ - backDepth), 0.1) << "no Back card sample at pixel " << x << "," << y << "; deep"
+                                                        << describeSamples(*image, x, y);
+            const double cardTolerance = 1e-3;
+            bool endsAtCard = false;
+            bool startsAtCard = false;
             int inFront = 0;
             int behind = 0;
             for (const DeepSample& sample : samples) {
@@ -3459,7 +3472,13 @@ TEST_F(USDRenderMoonRayDeepTest, ACardInsideFogHeldOutBehindItMatchesItsOwnDeepS
                 } else {
                     ++behind;
                 }
+                endsAtCard = endsAtCard || (std::abs(sample.zback - cardZ) < cardTolerance);
+                startsAtCard = startsAtCard || (std::abs(sample.z - cardZ) < cardTolerance);
             }
+            EXPECT_TRUE(endsAtCard) << "no measured fog segment ends at the Back card, depth " << cardZ << ", at pixel " << x << "," << y
+                                    << "; deep" << describeSamples(*image, x, y);
+            EXPECT_TRUE(startsAtCard) << "no measured fog segment starts at the Back card, depth " << cardZ << ", at pixel " << x << "," << y
+                                      << "; deep" << describeSamples(*image, x, y);
             EXPECT_GT(inFront, 0) << "no fog segment in front of the Back card at pixel " << x << "," << y << "; deep" << describeSamples(*image, x, y);
             EXPECT_GT(behind, 0) << "no fog segment behind the Back card at pixel " << x << "," << y << "; deep" << describeSamples(*image, x, y);
         }

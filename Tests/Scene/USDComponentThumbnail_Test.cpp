@@ -55,6 +55,7 @@
 #include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/IO/IoColorSpace.h"
 #include "Engine/Nodes/Scene/ComponentThumbnail.h"
+#include "Engine/Nodes/Scene/ComponentThumbnailCamera.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDAssignMaterial.h"
 #include "Engine/Nodes/Scene/USDComponentGeometry.h"
@@ -463,4 +464,84 @@ TEST_F(USDComponentThumbnailTest, AutomaticIsNotAvailableYet)
     EXPECT_EQ((int)eMessageTypeWarning, type);
     EXPECT_TRUE(text.contains(QString::fromUtf8("not available yet"))) << text.toStdString();
     expectLayerFilesWritten();
+}
+
+namespace {
+// Largest |NDC| coordinate over the corners of bounds, and the smallest, so a fit can be checked
+// to be inside the padded frame and to touch it.
+void
+ndcExtent(const PXR_NS::GfRange3d& bounds,
+          const PXR_NS::GfFrustum& frustum,
+          double* maxExtent,
+          double* minDepth)
+{
+    const PXR_NS::GfMatrix4d viewProjection = frustum.ComputeViewMatrix() * frustum.ComputeProjectionMatrix();
+    *maxExtent = 0.;
+    *minDepth = 1e300;
+    for (size_t i = 0; i < 8; ++i) {
+        const PXR_NS::GfVec3d corner = bounds.GetCorner(i);
+        const PXR_NS::GfVec3d ndc = viewProjection.Transform(corner);
+        *maxExtent = std::max(*maxExtent, std::max(std::abs(ndc[0]), std::abs(ndc[1])));
+        *minDepth = std::min(*minDepth, ndc[2]);
+    }
+}
+
+void
+expectTightFit(const PXR_NS::GfRange3d& bounds,
+               ComponentThumbnail::UpAxis upAxis,
+               double yaw,
+               double pitch,
+               double aspect,
+               double fov,
+               double padding)
+{
+    PXR_NS::GfFrustum frustum;
+    ASSERT_TRUE(ComponentThumbnail::fitFrustum(bounds, upAxis, yaw, pitch, aspect, fov, padding, &frustum));
+    double extent = 0.;
+    double depth = 0.;
+    ndcExtent(bounds, frustum, &extent, &depth);
+    EXPECT_LE(extent, 1. - padding + 1e-6);
+    EXPECT_GE(extent, 1. - padding - 1e-6);
+    EXPECT_GE(depth, -1.);
+    EXPECT_LE(depth, 1.);
+}
+} // anonymous namespace
+
+TEST(USDComponentThumbnailCameraTest, UnitCubesFitAtEveryScale)
+{
+    const double scales[] = { 1e-4, 1., 1e6 };
+    for (double scale : scales) {
+        const PXR_NS::GfRange3d cube(PXR_NS::GfVec3d(-0.5 * scale), PXR_NS::GfVec3d(0.5 * scale));
+        expectTightFit(cube, ComponentThumbnail::eUpAxisY, 35., 25., 4. / 3., 35., 0.1);
+        expectTightFit(cube, ComponentThumbnail::eUpAxisZ, -120., 10., 1., 50., 0.);
+    }
+}
+
+TEST(USDComponentThumbnailCameraTest, OffCentreBoundsFit)
+{
+    const PXR_NS::GfRange3d bounds(PXR_NS::GfVec3d(1e5, -3e5, 2e5), PXR_NS::GfVec3d(1e5 + 40., -3e5 + 10., 2e5 + 5.));
+    expectTightFit(bounds, ComponentThumbnail::eUpAxisY, 200., -30., 16. / 9., 40., 0.05);
+}
+
+TEST(USDComponentThumbnailCameraTest, ARodFitsInBothUpAxes)
+{
+    const PXR_NS::GfRange3d rod(PXR_NS::GfVec3d(-50., -0.5, -0.5), PXR_NS::GfVec3d(50., 0.5, 0.5));
+    expectTightFit(rod, ComponentThumbnail::eUpAxisY, 30., 20., 1.5, 35., 0.08);
+    expectTightFit(rod, ComponentThumbnail::eUpAxisZ, 30., 20., 1.5, 35., 0.08);
+    expectTightFit(rod, ComponentThumbnail::eUpAxisY, 90., 0., 0.5, 35., 0.08);
+}
+
+TEST(USDComponentThumbnailCameraTest, APlanarCardFits)
+{
+    const PXR_NS::GfRange3d card(PXR_NS::GfVec3d(-2., 0., -1.), PXR_NS::GfVec3d(2., 0., 1.));
+    expectTightFit(card, ComponentThumbnail::eUpAxisY, 0., 90., 1., 35., 0.1);
+    expectTightFit(card, ComponentThumbnail::eUpAxisY, 45., 30., 2., 35., 0.1);
+}
+
+TEST(USDComponentThumbnailCameraTest, EmptyAndZeroExtentBoundsAreRejected)
+{
+    PXR_NS::GfFrustum frustum;
+    EXPECT_FALSE(ComponentThumbnail::fitFrustum(PXR_NS::GfRange3d(), ComponentThumbnail::eUpAxisY, 0., 0., 1., 35., 0., &frustum));
+    const PXR_NS::GfRange3d point(PXR_NS::GfVec3d(3., 4., 5.), PXR_NS::GfVec3d(3., 4., 5.));
+    EXPECT_FALSE(ComponentThumbnail::fitFrustum(point, ComponentThumbnail::eUpAxisZ, 0., 0., 1., 35., 0., &frustum));
 }

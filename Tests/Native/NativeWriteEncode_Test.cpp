@@ -642,6 +642,52 @@ TEST_F(NativeWriteEncodeTest, TaskGraphRenderHasNoUnplannedPulls)
     }
 }
 
+// The frames of one render to disk share the Write's band memory; each file still holds its own
+// frame, never what an earlier frame left behind.
+TEST_F(NativeWriteEncodeTest, EachFrameOfARenderHoldsItsOwnPixels)
+{
+    KnobColorPtr color0 = std::dynamic_pointer_cast<KnobColor>(knob(_checker, kCheckerBoardParamColor0));
+    ASSERT_TRUE(bool(color0));
+    const double greys[] = { 0.2, 0.6, 0.35 };
+    const int nFrames = (int)(sizeof(greys) / sizeof(greys[0]));
+    for (int frame = 1; frame <= nFrames; ++frame) {
+        for (int dim = 0; dim < 3; ++dim) {
+            color0->setValueAtTime(frame, greys[frame - 1] + 0.1 * dim, ViewSpec::all(), dim);
+        }
+    }
+
+    setFile(pathOf("frames.####.exr"));
+    ASSERT_TRUE(setChoice(_writer, kNatronWriteParamBitDepth, "32f"));
+    ASSERT_TRUE(setChoice(_writer, kNatronWriteParamCompression, "none"));
+    ASSERT_TRUE(setChoice(_writer, kNatronWriteParamFrameRange, kNatronWriteFrameRangeManual));
+    KnobInt* first = dynamic_cast<KnobInt*>(knob(_writer, kNatronWriteParamFirstFrame).get());
+    KnobInt* last = dynamic_cast<KnobInt*>(knob(_writer, kNatronWriteParamLastFrame).get());
+    ASSERT_TRUE(first && last);
+    first->setValue(1);
+    last->setValue(nFrames);
+
+    OutputEffectInstance* effect = dynamic_cast<OutputEffectInstance*>(_writer->getEffectInstance().get());
+    ASSERT_TRUE(effect != NULL);
+    std::list<AppInstance::RenderWork> works;
+    works.push_back(AppInstance::RenderWork(effect, 1, nFrames, 1, false));
+    getApp()->startWritersRendering(eRenderModeBlocking, works);
+
+    std::list<ImageLayerDesc> layers(1, ImageLayerDesc::getRGBAComponents());
+    for (int frame = 1; frame <= nFrames; ++frame) {
+        SCOPED_TRACE("frame " + std::to_string(frame));
+        std::vector<RenderedPlane> planes;
+        std::string error;
+        ASSERT_TRUE(renderNodePlanesDirect(_checker, frame, ViewIdx(0), 0, RectI(0, 0, kWidth, kHeight), layers, &planes, &error)) << error;
+        ASSERT_EQ(1u, planes.size());
+
+        FileImage file;
+        ASSERT_TRUE(readBack(pathOf("frames.000" + std::to_string(frame) + ".exr"), &file, &error)) << error;
+        const Difference d = compare(file, planes[0]);
+        EXPECT_EQ(kWidth * kHeight * 4, d.compared);
+        EXPECT_LE(d.maxError, 1e-6);
+    }
+}
+
 // A 1080p RGBA half EXR holds the input as OIIO's float to half conversion gives it, uncompressed,
 // and a pull of the Write gives the input's own pixels.
 TEST_F(NativeWriteEncodeTest, HalfExrAt1080pHoldsTheInputExactly)

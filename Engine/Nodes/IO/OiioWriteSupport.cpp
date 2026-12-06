@@ -347,6 +347,18 @@ namespace {
         return message.empty() ? fallback : message;
     }
 
+    // Never shrinks, so a scratch reused across writes of varying sizes is cleared at most once
+    // per growth; what the buffer held before is not kept.
+    template <typename T>
+    void growBuffer(std::vector<T>& buffer,
+                    std::size_t size)
+    {
+        if (buffer.size() < size) {
+            buffer.clear();
+            buffer.resize(size);
+        }
+    }
+
     bool writePart(OIIO::ImageOutput& output,
                    int part,
                    const OIIO::ImageSpec& requested,
@@ -377,7 +389,7 @@ namespace {
         const std::size_t rowsPerUnit = tiled ? (std::size_t)spec.tile_height : 1;
         const std::size_t bandRows = std::min(height, std::max<std::size_t>(1, bandBytes / (rowBytes * rowsPerUnit)) * rowsPerUnit);
         try {
-            band.resize(bandRows * rowFloats);
+            growBuffer(band, bandRows * rowFloats);
         } catch (const std::bad_alloc&) {
             *error = "Not enough memory for a band of " + std::to_string(bandRows * rowBytes) + " bytes";
 
@@ -395,7 +407,7 @@ namespace {
         const OIIO::stride_t halfYStride = halfXStride * (OIIO::stride_t)spec.width;
         if (toHalf) {
             try {
-                halfBand.resize(bandRows * (std::size_t)halfYStride);
+                growBuffer(halfBand, bandRows * (std::size_t)halfYStride);
             } catch (const std::bad_alloc&) {
                 *error = "Not enough memory for a band of " + std::to_string(bandRows * (std::size_t)halfYStride) + " bytes";
 
@@ -700,7 +712,8 @@ writeFile(const std::string& path,
           const RowSource& rowSource,
           const CancelCheck& cancelled,
           std::string* error,
-          std::size_t bandBytes)
+          std::size_t bandBytes,
+          WriteScratch* scratch)
 {
     std::string localError;
     if (!error) {
@@ -748,8 +761,9 @@ writeFile(const std::string& path,
     }
 
     const RowOrder order = rowOrderFor(*output, target);
-    std::vector<float> band;
-    std::vector<unsigned char> halfBand;
+    WriteScratch ownScratch;
+    std::vector<float>& band = scratch ? scratch->band : ownScratch.band;
+    std::vector<unsigned char>& halfBand = scratch ? scratch->halfBand : ownScratch.halfBand;
     for (int i = 0; i < partCount; ++i) {
         bool opened = false;
         {

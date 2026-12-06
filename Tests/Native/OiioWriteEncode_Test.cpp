@@ -724,3 +724,64 @@ TEST(OiioWriteEncode, HalfExrIsByteIdenticalToOiiosOwnConversion)
     expectHalfMatchesOiioConversion("zip", 0);
     expectHalfMatchesOiioConversion("none", 64);
 }
+
+// One scratch serves frames of different content and size in turn, as a Write's frames do: what a
+// larger frame left in the bands never reaches a later file, and each file is the bytes a write
+// with bands of its own gives.
+TEST(OiioWriteEncode, AReusedScratchWritesEachFrameAsAFreshWriteDoes)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+
+    struct Frame {
+        int width;
+        int height;
+        OIIO::TypeDesc type;
+        int seed;
+    };
+    const Frame frames[] = {
+        { 1920, 1080, kHalf, 0 },
+        { 640, 360, kHalf, 1 },
+        { 1920, 1080, kHalf, 2 },
+        { 800, 600, kFloat, 3 },
+        { 1920, 1080, kFloat, 4 },
+        { 320, 200, kHalf, 5 },
+    };
+    OiioWriteSupport::WriteScratch scratch;
+    for (std::size_t f = 0; f < sizeof(frames) / sizeof(frames[0]); ++f) {
+        const Frame& frame = frames[f];
+        SCOPED_TRACE("frame " + std::to_string(f));
+        OIIO::ImageSpec spec(frame.width, frame.height, 4, frame.type);
+        spec.attribute("compression", "none");
+        spec.attribute("oiio:UnassociatedAlpha", 1);
+        spec.attribute("DateTime", "2026:01:01 00:00:00");
+        std::vector<WritePart> parts(1);
+        parts[0].spec = spec;
+        const RowSource source = [&frame](int, int rowBegin, int rowEnd, float* band, OIIO::stride_t rowStride) {
+            for (int row = rowBegin; row < rowEnd; ++row) {
+                float* dst = reinterpret_cast<float*>(reinterpret_cast<char*>(band) + (std::ptrdiff_t)(row - rowBegin) * rowStride);
+                for (int col = 0; col < frame.width; ++col) {
+                    for (int c = 0; c < 4; ++c) {
+                        dst[(std::size_t)col * 4 + (std::size_t)c] = edgeValue(row + 977 * frame.seed, col, c);
+                    }
+                }
+            }
+
+            return true;
+        };
+
+        std::string error;
+        const std::string fresh = pathIn(dir, "fresh" + std::to_string(f) + ".exr");
+        ASSERT_TRUE(OiioWriteSupport::writeFile(fresh, parts, source, OiioWriteSupport::CancelCheck(), &error)) << error;
+        const std::string reused = pathIn(dir, "reused" + std::to_string(f) + ".exr");
+        ASSERT_TRUE(OiioWriteSupport::writeFile(reused, parts, source, OiioWriteSupport::CancelCheck(), &error, OiioWriteSupport::kDefaultBandBytes, &scratch)) << error;
+
+        const std::string want = fileContent(fresh);
+        const std::string got = fileContent(reused);
+        ASSERT_FALSE(want.empty());
+        EXPECT_EQ(want.size(), got.size());
+        EXPECT_TRUE(want == got) << "a write through a reused scratch differs from a fresh write";
+    }
+    EXPECT_FALSE(scratch.band.empty());
+    EXPECT_FALSE(scratch.halfBand.empty());
+}

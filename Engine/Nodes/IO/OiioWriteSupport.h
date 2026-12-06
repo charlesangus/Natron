@@ -244,6 +244,17 @@ typedef std::function<bool()> CancelCheck;
 const std::size_t kDefaultBandBytes = (std::size_t)16 << 20;
 
 /**
+ * @brief The band memory of a write. A caller that writes frame after frame passes the same one
+ * to each writeFile(), which then neither allocates nor clears its bands again: the buffers only
+ * grow, and every row of a band is filled by the RowSource before it is read. One scratch serves
+ * one write at a time.
+ **/
+struct WriteScratch {
+    std::vector<float> band;
+    std::vector<unsigned char> halfBand;
+};
+
+/**
  * @brief Encodes `parts` into the file `path`, pulling the pixels from `rowSource` one band of
  * about `bandBytes` at a time; a tiled part's bands are whole rows of tiles. The band, and its
  * conversion to half for a half part, is the only pixel memory held, so the frame size is bounded
@@ -253,13 +264,15 @@ const std::size_t kDefaultBandBytes = (std::size_t)16 << 20;
  * `path` either keeps its previous content or holds the whole new file. On failure or
  * cancellation the temporary is removed, false is returned and `error` says why.
  * Several parts need a format that supports "multiimage".
+ * Without a `scratch` the bands are allocated for this write alone.
  **/
 bool writeFile(const std::string& path,
                const std::vector<WritePart>& parts,
                const RowSource& rowSource,
                const CancelCheck& cancelled,
                std::string* error,
-               std::size_t bandBytes = kDefaultBandBytes);
+               std::size_t bandBytes = kDefaultBandBytes,
+               WriteScratch* scratch = nullptr);
 } // namespace OiioWriteSupport
 
 NATRON_NAMESPACE_EXIT

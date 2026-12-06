@@ -1711,6 +1711,10 @@ NativeWrite::purgeCaches()
         _readBackFiles.clear();
         ++_readBackFilesPurges;
     }
+    {
+        std::lock_guard<std::mutex> lock(_writeScratchMutex);
+        _writeScratch.clear();
+    }
     // The shared header cache parses a file again when its time or size changed; this also
     // catches a file rewritten within one tick of the clock at the same size.
     const KnobOutputFilePtr filename = _filename.lock();
@@ -2177,6 +2181,42 @@ NativeWrite::renderReadBack(const RenderActionArgs& args,
     return eStatusOK;
 }
 
+bool
+NativeWrite::shouldCacheOutput(bool isFrameVaryingOrAnimated,
+                               double time,
+                               ViewIdx view,
+                               int visitsCount) const
+{
+    if (isRenderingOwnSequence()) {
+        return false;
+    }
+
+    return EffectInstance::shouldCacheOutput(isFrameVaryingOrAnimated, time, view, visitsCount);
+}
+
+std::unique_ptr<OiioWriteSupport::WriteScratch>
+NativeWrite::takeWriteScratch()
+{
+    {
+        std::lock_guard<std::mutex> lock(_writeScratchMutex);
+        if (!_writeScratch.empty()) {
+            std::unique_ptr<OiioWriteSupport::WriteScratch> scratch = std::move(_writeScratch.back());
+            _writeScratch.pop_back();
+
+            return scratch;
+        }
+    }
+
+    return std::unique_ptr<OiioWriteSupport::WriteScratch>(new OiioWriteSupport::WriteScratch);
+}
+
+void
+NativeWrite::returnWriteScratch(std::unique_ptr<OiioWriteSupport::WriteScratch> scratch)
+{
+    std::lock_guard<std::mutex> lock(_writeScratchMutex);
+    _writeScratch.push_back(std::move(scratch));
+}
+
 StatusEnum
 NativeWrite::render(const RenderActionArgs& args)
 {
@@ -2249,8 +2289,8 @@ NativeWrite::render(const RenderActionArgs& args)
     };
     const std::vector<PlaneCopy> copies = fetchPlanes(args.view);
 
-    // The output is what the file of this frame holds, whether or not the frame is written, so the
-    // cache holds the same image for a render to disk and for a pull.
+    // A pull's output is what the file of this frame holds. A render to disk at full scale does
+    // not fill it: nothing reads that output, and shouldCacheOutput() keeps it out of the cache.
     const auto copyOutput = [&]() {
         const utilityProfile::Span copyTimed("write_copy_output");
         std::vector<int>::const_iterator planned = outputPlanes.begin();
@@ -2523,7 +2563,9 @@ NativeWrite::render(const RenderActionArgs& args)
             return !cancel.check() && !conversionFailed;
         };
 
-        wrote = OiioWriteSupport::writeFile(path, layout.parts, rowSource, [&]() { return cancel.check(); }, &writeError);
+        std::unique_ptr<OiioWriteSupport::WriteScratch> scratch = takeWriteScratch();
+        wrote = OiioWriteSupport::writeFile(path, layout.parts, rowSource, [&]() { return cancel.check(); }, &writeError, OiioWriteSupport::kDefaultBandBytes, scratch.get());
+        returnWriteScratch(std::move(scratch));
         if (conversionFailed) {
             setPersistentMessage(eMessageTypeError, rowError);
 
@@ -2536,9 +2578,15 @@ NativeWrite::render(const RenderActionArgs& args)
         }
     }
 
-    const StatusEnum stat = copyOutput();
-    if ((stat != eStatusOK) || aborted()) {
-        return stat;
+    // At a coarser level the engine downscales the output after this action, so it must hold the
+    // frame; at full scale nothing reads it, and shouldCacheOutput() keeps it out of the cache.
+    if (!(args.originalScale == RenderScale::identity)) {
+        const StatusEnum stat = copyOutput();
+        if ((stat != eStatusOK) || aborted()) {
+            return stat;
+        }
+    } else if (aborted()) {
+        return eStatusOK;
     }
     if (wrote && warnDropped) {
         setPersistentMessage(eMessageTypeWarning, tr("%1 cannot hold more than four channels: only the colour was written, not %2").arg(QString::fromStdString(formatName), QString::fromStdString(droppedNames)).toStdString());

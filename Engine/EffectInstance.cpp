@@ -5726,7 +5726,7 @@ EffectInstance::isIdentity_public(bool useIdentityCache, // only set to true whe
     RotoDrawableItemPtr rotoItem = getNode()->getAttachedRotoItem();
     if ((rotoItem && !rotoItem->isActivated(time)) || getNode()->isNodeDisabled(time)) {
         ret = true;
-        *inputNb = getNode()->getPreferredInput();
+        *inputNb = getNode()->getDisabledInput();
         *inputTime = time;
         *inputView = view;
     } else if (processesNoChannel(time, view)) {
@@ -5811,7 +5811,7 @@ EffectInstance::isRegionOfDefinitionInfinite(double time,
         return false;
     }
     if (getNode()->isNodeDisabled(time)) {
-        NodePtr preferredInput = getNode()->getPreferredInputNode();
+        NodePtr preferredInput = getNode()->getDisabledInputNode();
 
         return preferredInput && preferredInput->getEffectInstance()->isRegionOfDefinitionInfinite(time, view);
     }
@@ -5908,7 +5908,7 @@ EffectInstance::getRegionOfDefinition_public(U64 hash,
         }
 
         if (getNode()->isNodeDisabled(time)) {
-            NodePtr preferredInput = getNode()->getPreferredInputNode();
+            NodePtr preferredInput = getNode()->getDisabledInputNode();
             if (!preferredInput) {
                 return eStatusFailed;
             }

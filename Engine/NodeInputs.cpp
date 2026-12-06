@@ -50,6 +50,7 @@
 #include "Engine/NodeGroup.h"
 #include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Loop/LoopEnd.h"
+#include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/OpenGLViewerI.h"
@@ -1851,6 +1852,22 @@ Node::getPreferredInputInternal(bool connected,
         }
     }
 
+    const NativeEffectBase* native = dynamic_cast<const NativeEffectBase*>(_imp->effect.get());
+    const NodeSpec* spec = native ? native->nodeSpec() : nullptr;
+    if (spec) {
+        for (int i = 0; i < nInputs; ++i) {
+            const InputSpec* input = spec->resolveInput(i).spec;
+            if (!input || (input->role != InputRole::Source) || !accepts(i)) {
+                continue;
+            }
+            if (!inputs[i]) {
+                inputs[i] = getInput(i);
+            }
+            if ((connected && inputs[i]) || (!connected && !inputs[i])) {
+                return i;
+            }
+        }
+    }
 
     for (int i = 0; i < nInputs; ++i) {
         if (!inputs[i]) {
@@ -1946,6 +1963,32 @@ int
 Node::getPreferredInput() const
 {
     return getPreferredInputInternal(true, std::optional<DataKindEnum>());
+}
+
+int
+Node::getDisabledInput() const
+{
+    const NativeEffectBase* native = dynamic_cast<const NativeEffectBase*>(_imp->effect.get());
+    const NodeSpec* spec = native ? native->nodeSpec() : nullptr;
+
+    if (spec && (spec->disabledInput != -1)) {
+        return spec->disabledInput;
+    }
+
+    return getPreferredInput();
+}
+
+NodePtr
+Node::getDisabledInputNode() const
+{
+    const NativeEffectBase* native = dynamic_cast<const NativeEffectBase*>(_imp->effect.get());
+    const NodeSpec* spec = native ? native->nodeSpec() : nullptr;
+
+    if (spec && (spec->disabledInput != -1)) {
+        return getInput(spec->disabledInput);
+    }
+
+    return getPreferredInputNode();
 }
 
 int

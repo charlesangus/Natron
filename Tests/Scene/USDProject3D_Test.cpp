@@ -692,6 +692,30 @@ TEST_F(USDProject3DTest, ACollectionBindingBindsTheProjectionToGeometry)
     EXPECT_NEAR(0.5, projectThrough(getMatrix(shader), PXR_NS::GfVec3d(0., 0., 0.))[0], 1e-9);
 }
 
+TEST_F(USDProject3DTest, TheImageIsThePreferredInput)
+{
+    NodePtr fresh = createNode(QString::fromUtf8(PLUGINID_NATRON_USDPROJECT3D));
+    ASSERT_TRUE(fresh != nullptr);
+    EXPECT_EQ(kUSDProject3DInputImage, fresh->getPreferredInputForConnection());
+
+    createRig();
+    ASSERT_TRUE(projector != nullptr);
+    EXPECT_EQ(kUSDProject3DInputImage, projector->getPreferredInput());
+}
+
+TEST_F(USDProject3DTest, ADisabledProjectionPassesTheCameraSceneThrough)
+{
+    createRig();
+    ASSERT_TRUE(projector != nullptr);
+    projector->setNodeDisabled(true);
+    EXPECT_EQ(kUSDProject3DInputCamera, projector->getDisabledInput());
+
+    PXR_NS::UsdStageRefPtr stage = composeNode(projector);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_TRUE(stage->GetPrimAtPath(getNodePath(camera)).IsValid()) << getNodePath(camera).GetString();
+    EXPECT_FALSE(stage->GetPrimAtPath(getNodePath(projector)).IsValid());
+}
+
 TEST_F(USDProject3DTest, WithoutACameraTheNodeErrors)
 {
     createRig();

@@ -938,6 +938,18 @@ public:
 
     NodePtr getPreferredInputNode() const;
 
+    /**
+     * @brief The input a disabled node passes through: its NodeSpec's disabledInput for a native
+     * node that names one, otherwise getPreferredInput().
+     **/
+    int getDisabledInput() const;
+
+    /**
+     * @brief The node connected to getDisabledInput(), resolved as getPreferredInputNode() does
+     * when the NodeSpec names no disabledInput.
+     **/
+    NodePtr getDisabledInputNode() const;
+
     void setRenderThreadSafety(RenderSafetyEnum safety);
     RenderSafetyEnum getCurrentRenderThreadSafety() const;
     void revertToPluginThreadSafety();

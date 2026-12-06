@@ -149,9 +149,14 @@ Behind `NATRON_UTILITY_ANALYTIC_RASTER=<L>`. Bounded, binned analytic coverage: 
   - approach: per-pass 32/64 against analytic L = 4/8 (plus variant B: shade once per pixel-slot at the interval middle, weighted by bit count); report RMSE, mean, overlap and edge error, passes, submits, raster GPU ms, resolve ms, peak scratch MB, overflow pixels.
   - verify: lavapipe prints every record; the projected-plate scene runs analytic with no fallback.
   - size: M
+- [ ] M715.P6.T5 — Cheaper variants: shading decoupled from visibility
+  - files: `Engine/Nodes/Scene/Utility/WavefrontAnalytic.cpp`, `Kernels/RasterAnalyticResolve.slang`, the bench modes from P6.T3
+  - approach: the user asked for these on 2026-12-05. Every variant keeps exact analytic visibility and shades less often. B: one shade per (pixel, slot) at the middle of its covered interval, weighted by bit count. C: shade at the interval's first and last covered bin and blend linearly across the covered bins, keeping part of the texture and highlight smear. D: decoupled shading, with visibility at K bins but shading at S < K (8, 16) time buckets per slot, each bucket's result reused by the bins it covers. E: coarser masks (K = 16) with the same per-bin shading. Pick each variant per frame through the env switch; output passes through the same film path.
+  - verify: each variant runs on the 4 bench scenes, and the bench reports error against the 1024-pass reference, shading invocations per pixel, and total frame GPU ms for each, next to per-pass 32/64 and full analytic.
+  - size: L
 - [ ] M715.P6.T4 — RTX 3060 VM run and user decision
   - files: this file's Decisions
-  - approach: cloud-gpu, 1080p, before and after in one sitting, 2 reps, N = 32/64; present ship / variant B / drop to the user.
+  - approach: cloud-gpu, 1080p, before and after in one sitting, 2 reps, N = 32/64; present the full analytic mode and the cheaper variants (B-E) against per-pass to the user: ship one, combine, or drop.
   - verify: the numbers and the user's decision are recorded.
   - size: M
 
@@ -162,6 +167,7 @@ Behind `NATRON_UTILITY_ANALYTIC_RASTER=<L>`. Bounded, binned analytic coverage: 
 - Answered 2026-12-05 by the user's decision to drop the stochastic path (see Decisions): the MSAA-free variant, the frame-level fallback and the knob question no longer apply.
 
 ## Decisions
+- 2026-12-05 (user): also explore cheaper analytic variants. Added P6.T5 (B-E, shading decoupled from visibility), scored in the same bench and VM run.
 - 2026-12-05 (user): "10% of frame time" understates the raster cost. In absolute terms it is ~27-56 ms in production at 32-64 samples, ~60-90 ms on the bench scenes, and it becomes the dominant cost once the overhead is cleared. User asked to spike the analytic time-coverage method too (Phase 715.6, scoped by a consultant), alongside the per-frame and per-pass work.
 - 2026-12-05 (production profile, natron-executor-1): RTX 3060, 1080p Write via utility_raster_bench.sh (`.local/vast/runs/cloud-gpu-20261205T233558Z`). Raster frames 2+: 0.30/0.35/0.45 s at 16/36/64 passes, fit 0.43 s at 32. The renderer fixed cost is about 80 ms (shade_tables ~40-50 ms rebuilt every frame, uploads ~14 ms, unstaged ~16 ms). Per pass is about 2.3 ms (submits 1.65 ms CPU, raster 0.84, gpu_submit_wait 1.29). About 190 ms per frame is outside the renderer and unattributed. The bench's host-film write_tile/idle-gap numbers do not apply in production: the film is on the device and passes pipeline. The bench's viewer section crashed (percentile on an empty list).
 - 2026-12-05 (user): drop stochastic. Keep improving performance in M715, targeting per-pass and per-frame cost. Phases 2-5 are replaced accordingly (consultant draft, then this file).

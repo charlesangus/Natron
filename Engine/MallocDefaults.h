@@ -22,6 +22,8 @@
 
 #include "Global/Macros.h"
 
+#include <cstddef>
+
 NATRON_NAMESPACE_ENTER
 
 /**
@@ -33,6 +35,14 @@ NATRON_NAMESPACE_ENTER
  * @returns true if every setting was accepted.
  **/
 bool applyMallocDefaults();
+
+/**
+ * @brief Gives the free pages inside the heaps back to the OS with malloc_trim(0), unless less
+ * than minFreeBytes is free there or NATRON_MALLOC_DEFAULTS=1. Takes milliseconds on large heaps,
+ * so never on the main thread; a call made while another trims returns at once.
+ * @returns true if it trimmed.
+ **/
+bool trimFreedMemory(std::size_t minFreeBytes = std::size_t(64) << 20);
 
 NATRON_NAMESPACE_EXIT
 

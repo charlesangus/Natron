@@ -22,17 +22,27 @@
 #include <malloc.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <thread>
 
 NATRON_NAMESPACE_ENTER
 
+namespace {
+bool
+keepsGlibcDefaults()
+{
+    const char* keep = std::getenv("NATRON_MALLOC_DEFAULTS");
+
+    return keep && *keep && (std::strcmp(keep, "0") != 0);
+}
+} // anon namespace
+
 bool
 applyMallocDefaults()
 {
-    const char* keep = std::getenv("NATRON_MALLOC_DEFAULTS");
-    if (keep && *keep && std::strcmp(keep, "0") != 0) {
+    if (keepsGlibcDefaults()) {
         return false;
     }
 
@@ -56,6 +66,26 @@ applyMallocDefaults()
     }
 
     return accepted;
+}
+
+bool
+trimFreedMemory(std::size_t minFreeBytes)
+{
+    if (keepsGlibcDefaults()) {
+        return false;
+    }
+    static std::atomic<bool> trimming { false };
+    if (trimming.exchange(true)) {
+        return false;
+    }
+    // Frees below a heap's top leave holes glibc keeps mapped; trimming madvises their pages away.
+    const bool trim = mallinfo2().fordblks >= minFreeBytes;
+    if (trim) {
+        (void)malloc_trim(0);
+    }
+    trimming = false;
+
+    return trim;
 }
 
 namespace {

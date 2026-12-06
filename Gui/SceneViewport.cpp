@@ -14482,6 +14482,7 @@ SceneViewport::publishPaintAttribution()
     publish("natronDirectReplayCount", paint.directReplays);
     publish("natronDirectPrivateReplayCount", paint.directPrivateReplays);
     publish("natronDirectLiveRestartCount", paint.directLiveRestarts);
+    publish("natronDirectDabsLaidCount", paint.directDabsLaid);
     publish("natronDirectPaints", paint.directPaints);
     publish("natronDirectPublishCount", paint.directPublishes);
     publish("natronDirectBusy", paint.directBusy);

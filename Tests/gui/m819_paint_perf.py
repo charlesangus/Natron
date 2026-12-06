@@ -53,7 +53,7 @@ PROPERTIES = ("natronSceneSyncCount", "natronLastSyncMs", "natronLiveTextureByte
               "natronLiveTextureMaxVersionsPerKey", "natronPaintPagesBytes", "natronPaintPagesLimitBytes",
               "natronLivePrepareCount", "natronLastDabDisplayMs",
               "natronPaintNodes", "natronPaintRenderCount", "natronPaintTileBuildCount", "natronPaintStrokeCommits",
-              "natronDirectReplayCount", "natronDirectPrivateReplayCount", "natronDirectLiveRestartCount",
+              "natronDirectReplayCount", "natronDirectPrivateReplayCount", "natronDirectLiveRestartCount", "natronDirectDabsLaidCount",
               "natronDirectPaints", "natronDirectPublishCount", "natronDirectBusy", "natronDirectJournalBytes",
               "natronDirectJournalBudgetBytes", "natronDirectBaseResidentBytes", "natronDirectBelowResidentBytes",
               "natronDirectPagesResidentBytes", "natronDirectPagesSpilledBytes", "natronDirectCoverageBytes",

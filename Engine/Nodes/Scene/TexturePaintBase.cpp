@@ -59,6 +59,7 @@
 #include <QString>
 #include <QStringList>
 #include <QtCore/QThread>
+#include <QtCore/QThreadPool>
 #include <QtCore/QTimer>
 
 #include <SequenceParsing.h>
@@ -77,6 +78,7 @@
 #include "Engine/KnobFile.h"
 #include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/MallocDefaults.h"
 #include "Engine/MemoryInfo.h"
 #include "Engine/Node.h"
 #include "Engine/NodeColorSampler.h"
@@ -4829,6 +4831,8 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
                 return false;
             }
             context.base = (stroke.type == eRotoStrokeTypeEraser) ? direct.below.get() : direct.base.get();
+            const std::size_t dabsBefore = entry.live->dabCount();
+            const int restartsBefore = entry.live->restarts();
             for (std::size_t attempt = 0;; ++attempt) {
                 std::string paintError;
                 // A stroke that fails keeps its hash stale, so that the next reconcile carries on with it.
@@ -4863,6 +4867,9 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
                     direct.leases.push_back(lease);
                 }
             }
+            const std::size_t dabsAfter = entry.live->dabCount();
+            const bool fromStart = (entry.live->restarts() != restartsBefore) || (dabsAfter < dabsBefore);
+            _directDabsLaid += (quint64)(fromStart ? dabsAfter : dabsAfter - dabsBefore);
         } else {
             // It draws nothing now: what it laid before comes off.
             _directLiveRestarts += (quint64)entry.live->restarts();
@@ -4875,12 +4882,11 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
         }
         entry.hash = hashes[i];
         entry.partial = settledOnly;
-        if (!keepLive || (i + 1 < items.size())) {
+        // The last stroke stays live past pen-up: with multi-stroke, the next pen-down adds to the
+        // same item, which then carries on from its dabs instead of being laid again whole.
+        if (i + 1 < items.size()) {
             settle(entry);
         }
-    }
-    if (!keepLive && !direct.laid.empty()) {
-        settle(direct.laid.back());
     }
 
     return true;
@@ -5685,6 +5691,11 @@ TexturePaintBase::clearDirectJournalsForTesting()
     for (const std::shared_ptr<USDTexturePaintDirect>& direct : paints) {
         std::lock_guard<std::mutex> lock(direct->mutex);
         for (USDTexturePaintDirect::Laid& laid : direct->laid) {
+            if (laid.live) {
+                _directLiveRestarts += (quint64)laid.live->restarts();
+                laid.journal = std::make_shared<DirectJournal>(laid.live->takeJournal());
+                laid.live.reset();
+            }
             if (laid.journal) {
                 laid.journal->drop();
             }
@@ -5770,6 +5781,12 @@ TexturePaintBase::getDirectLiveRestartCount() const
     return _directLiveRestarts.load();
 }
 
+quint64
+TexturePaintBase::getDirectDabsLaidCount() const
+{
+    return _directDabsLaid.load();
+}
+
 TexturePaintBase::PaintMemoryStats
 TexturePaintBase::getPaintMemoryStats()
 {
@@ -5786,6 +5803,7 @@ TexturePaintBase::getPaintMemoryStats()
         stats.directReplays += node->_directReplays.load();
         stats.directPrivateReplays += node->_directPrivateReplays.load();
         stats.directLiveRestarts += node->_directLiveRestarts.load();
+        stats.directDabsLaid += node->_directDabsLaid.load();
         std::list<std::shared_ptr<USDTexturePaintDirect>> directs;
         {
             std::lock_guard<std::mutex> lock(node->_directMutex);
@@ -6732,6 +6750,13 @@ TexturePaintBase::pollPaintIdle()
         if (!idle->getValue()) {
             idle->setValue(true);
         }
+    }
+    // A stroke's large temporaries are freed on many threads, leaving holes in their arenas that
+    // glibc keeps; once per landed stroke, and only when idle, so that trimming never slows painting.
+    const quint64 commits = _strokeCommits.load();
+    if (commits != _trimmedCommits) {
+        _trimmedCommits = commits;
+        QThreadPool::globalInstance()->start([]() { (void)trimFreedMemory(); });
     }
 }
 

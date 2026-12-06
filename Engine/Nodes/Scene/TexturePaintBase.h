@@ -374,6 +374,9 @@ public:
     // How many times a stroke being painted was laid again from its start, counted as it settles.
     quint64 getDirectLiveRestartCount() const WARN_UNUSED_RETURN;
 
+    // How many dabs the Direct paints laid, a stroke laid again from its start counting all of its dabs again.
+    quint64 getDirectDabsLaidCount() const WARN_UNUSED_RETURN;
+
     /**
      * @brief What every paint node of the process holds and has done, for attributing memory and
      * time while painting. Bytes are those resident in memory; counts are since each node was made.
@@ -386,6 +389,7 @@ public:
         quint64 directReplays = 0;
         quint64 directPrivateReplays = 0;
         quint64 directLiveRestarts = 0;
+        quint64 directDabsLaid = 0;
         // The Direct sessions' texel sets kept, and the publishes of their texels.
         quint64 directPaints = 0;
         quint64 directPublishes = 0;
@@ -1470,6 +1474,8 @@ private:
     KnobIntWPtr _bakeGeneration;
     KnobBoolWPtr _paintIdle;
     bool _paintIdlePollQueued = false;
+    // The stroke commits when memory was last trimmed. Main thread.
+    quint64 _trimmedCommits = 0;
     KnobIntWPtr _outputTile;
     KnobChoiceWPtr _outputMode;
     PaintThrough::Knobs _paintThrough[kMaxPaintThroughInputs];
@@ -1501,6 +1507,7 @@ private:
     std::atomic<quint64> _directReplays { 0 };
     std::atomic<quint64> _directPrivateReplays { 0 };
     std::atomic<quint64> _directLiveRestarts { 0 };
+    std::atomic<quint64> _directDabsLaid { 0 };
     std::atomic<quint64> _renderCalls { 0 };
     std::atomic<quint64> _tileBuildCalls { 0 };
     // The baker's thread, the one writer of the Direct sessions' texels; set before its first bake.

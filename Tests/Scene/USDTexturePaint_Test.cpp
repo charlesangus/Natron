@@ -6951,3 +6951,52 @@ TEST_F(USDTexturePaintTest, PaintOnlyStrokesStayPremultipliedWhereTheyOverlap)
     EXPECT_GT(soft, 0u) << "soft brushes leave partial coverage";
     EXPECT_EQ(0u, unpremultiplied);
 }
+
+// Multi-Stroke adds every pen stroke to one item, so laying the item again whole would make each
+// stroke cost all the strokes before it.
+TEST_F(USDTexturePaintTest, EachDirectPenStrokeLaysOnlyItsOwnDabs)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr unused;
+    NodePtr paint = createPaintedQuads(dir, &unused);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    setPaintModel(paint, USDTexturePaint::ePaintModelDirect);
+    pickBrush(effect);
+    EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint); }, 30000));
+    const std::vector<float> before = tileTexels(renderTile(paint));
+    const std::size_t itemsBefore = allStrokes(paint).size();
+    const quint64 replays = effect->getDirectReplayCount();
+    const quint64 privateReplays = effect->getDirectPrivateReplayCount();
+
+    USDTexturePaintInteract* view = effect->getViewInteract();
+    ASSERT_TRUE(view != nullptr);
+    const double time = paint->getRotoContext()->getTimelineCurrentTime();
+    const int strokeCount = 12;
+    std::vector<quint64> laid;
+    double timestamp = 1.;
+    for (int n = 0; n < strokeCount; ++n) {
+        // The rows repeat after eight strokes, so the later strokes cross pages earlier ones painted.
+        const double v = 0.35 + 0.04 * (double)(n % 8);
+        const quint64 dabsBefore = effect->getDirectDabsLaidCount();
+        ASSERT_TRUE(view->penDown(viewCamera(), 1500, 1000, kRedU - 0.06, v, 1., timestamp, time)) << "stroke " << n;
+        for (int i = 1; i <= 4; ++i) {
+            timestamp += 1.;
+            EXPECT_TRUE(view->penMotion(kRedU - 0.06 + 0.02 * i, v, 1., timestamp)) << "stroke " << n;
+        }
+        EXPECT_TRUE(view->penUp());
+        timestamp += 1.;
+        EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint); }, 30000)) << "stroke " << n;
+        laid.push_back(effect->getDirectDabsLaidCount() - dabsBefore);
+    }
+
+    EXPECT_EQ(itemsBefore + 1, allStrokes(paint).size()) << "Multi-Stroke keeps the strokes in one item";
+    ASSERT_EQ((std::size_t)strokeCount, laid.size());
+    EXPECT_GT(laid[1], 0u);
+    EXPECT_LE((double)laid.back(), 1.5 * (double)laid[1]) << "the last stroke laid " << laid.back() << " dabs, the second " << laid[1];
+    EXPECT_EQ(replays, effect->getDirectReplayCount());
+    EXPECT_EQ(privateReplays, effect->getDirectPrivateReplayCount());
+    EXPECT_GT(countDifferences(before, tileTexels(renderTile(paint)), 0.f), 0u);
+}

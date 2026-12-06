@@ -23,6 +23,7 @@
 
 #include <malloc.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
@@ -83,4 +84,39 @@ TEST(MallocDefaultsTest, LargeFreedBuffersDoNotPileUp)
 
     const std::size_t limit = std::size_t(64) << 20;
     EXPECT_LT(after > before ? after - before : 0, limit);
+}
+
+TEST(MallocDefaultsTest, TrimsOnlyPastItsThresholdAndUnlessOptedOut)
+{
+    const char* keep = std::getenv("NATRON_MALLOC_DEFAULTS");
+    if (keep && *keep && std::strcmp(keep, "0") != 0) {
+        EXPECT_FALSE(trimFreedMemory(0));
+
+        return;
+    }
+    // Every other 1 MiB block freed: holes below the heap's top, which free() never returns.
+    const std::size_t block = std::size_t(1) << 20;
+    std::vector<char*> blocks;
+    for (int i = 0; i < 256; ++i) {
+        char* p = static_cast<char*>(std::malloc(block));
+        if (p) {
+            std::memset(p, 1, block);
+        }
+        blocks.push_back(p);
+    }
+    for (std::size_t i = 0; i < blocks.size(); i += 2) {
+        std::free(blocks[i]);
+        blocks[i] = nullptr;
+    }
+    const std::size_t holes = mallinfo2().fordblks;
+    EXPECT_FALSE(trimFreedMemory(holes + (std::size_t(1) << 30)));
+    EXPECT_TRUE(trimFreedMemory(std::min<std::size_t>(holes, std::size_t(64) << 20)));
+
+    ASSERT_EQ(0, setenv("NATRON_MALLOC_DEFAULTS", "1", 1));
+    EXPECT_FALSE(trimFreedMemory(0));
+    ASSERT_EQ(0, unsetenv("NATRON_MALLOC_DEFAULTS"));
+
+    for (char* p : blocks) {
+        std::free(p);
+    }
 }

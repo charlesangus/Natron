@@ -806,12 +806,6 @@ TEST_F(GeoCopyToPointsNodeTest, ResetAttributesRestoresTheDefaultRule)
     EXPECT_EQ(defaults, table);
 }
 
-namespace {
-class GeoCopyToPointsNodeTest
-    : public BaseTest {
-};
-} // namespace
-
 TEST_F(GeoCopyToPointsNodeTest, InputsAreLabelledPrototypeThenPoints)
 {
     NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_GEOCOPYTOPOINTS));

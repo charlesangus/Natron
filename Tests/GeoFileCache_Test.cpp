@@ -51,6 +51,8 @@
 #include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Geo/GeoFileFormat.h"
+#include "Engine/Geo/GeoOpenVDB.h"
+#include "Engine/Geo/GeoVDB.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
@@ -59,6 +61,7 @@
 #include "Engine/Nodes/Geometry/GeoFileCache.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
 #include "Engine/Nodes/Geometry/GeoTransform.h"
+#include "Engine/Nodes/Geometry/VDBFromPolygons.h"
 #include "Engine/OutputEffectInstance.h"
 #include "Engine/OutputSchedulerThread.h"
 #include "Engine/ParallelRenderArgs.h"
@@ -419,4 +422,41 @@ TEST_F(GeoFileCacheNodeTest, AFramelessNameCannotHoldSeveralFrames)
     render(2, 2);
     EXPECT_TRUE(QFile::exists(QString::fromStdString(path("single.ngeo"))));
     EXPECT_TRUE(persistentMessage().empty()) << persistentMessage();
+}
+
+TEST_F(GeoFileCacheNodeTest, VdbGridsSurviveSavingAndLoading)
+{
+    disconnectNodes(_transform, _cache, true);
+    NodePtr vdb = createNode(QString::fromUtf8(PLUGINID_NATRON_VDBFROMPOLYGONS));
+    ASSERT_TRUE(vdb != NULL);
+    connectNodes(_transform, vdb, 0, true);
+    connectNodes(vdb, _cache, 0, true);
+
+    GeoDetailConstPtr saved;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(vdb, 1, &saved, &error)) << error;
+    ASSERT_TRUE(saved != nullptr);
+    ASSERT_GE(saved->sharedGrids().size(), 1u);
+
+    render(1, 1);
+    setMode(GeoFileCache::eModeLoad);
+    GeoDetailConstPtr loaded;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(_cache, 1, &loaded, &error)) << error;
+    ASSERT_TRUE(loaded != nullptr);
+    EXPECT_EQ(geoFileNormalized(*saved).contentHash(), loaded->contentHash());
+    ASSERT_EQ(saved->sharedGrids().size(), loaded->sharedGrids().size());
+    for (std::size_t i = 0; i < saved->sharedGrids().size(); ++i) {
+        const openvdb::FloatGrid::ConstPtr want = openvdb::gridConstPtrCast<openvdb::FloatGrid>(saved->sharedGrids()[i]->grid());
+        const openvdb::FloatGrid::ConstPtr got = openvdb::gridConstPtrCast<openvdb::FloatGrid>(loaded->sharedGrids()[i]->grid());
+        ASSERT_TRUE(want != nullptr);
+        ASSERT_TRUE(got != nullptr);
+        EXPECT_EQ(want->activeVoxelCount(), got->activeVoxelCount());
+        openvdb::FloatGrid::ConstAccessor acc = got->getConstAccessor();
+        for (openvdb::FloatGrid::ValueOnCIter it = want->cbeginValueOn(); it; ++it) {
+            EXPECT_EQ(*it, acc.getValue(it.getCoord()));
+        }
+    }
+
+    appPTR->removeAllCacheEntriesForHolder(vdb.get(), true);
+    vdb->destroyNode(false, false);
 }

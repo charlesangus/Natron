@@ -78,6 +78,7 @@
 #include "Engine/Nodes/Scene/USDRender.h"
 #include "Engine/Nodes/Scene/USDRenderSettings.h"
 #include "Engine/Nodes/Scene/USDWrite.h"
+#include "Engine/Nodes/Scene/Utility/UtilityAovs.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #include "Engine/Project.h"
 #include "Engine/ScenePayload.h"
@@ -345,6 +346,19 @@ TEST_F(USDRenderSettingsTest, EveryDeclaredSettingHasAKnob)
                 EXPECT_TRUE(names.insert(reach).second) << reach << " reaches two settings";
             }
         }
+    }
+}
+
+TEST_F(USDRenderSettingsTest, NatronUtilityOffersItsConcreteAovsButNoPatternFamilies)
+{
+    const std::vector<std::string> names = DelegateSupport::availableAovs(kRenderDelegateUtilityId);
+    for (const char* wanted : { "color", "N", "motionFwd", "diffuse", "CryptoObject00", "CryptoMaterial02", "CryptoAsset01" }) {
+        EXPECT_TRUE(std::find(names.begin(), names.end(), std::string(wanted)) != names.end()) << wanted << " is not offered";
+    }
+    for (const std::string& name : names) {
+        EXPECT_TRUE(name.find("lightgroup:") == std::string::npos) << name;
+        EXPECT_TRUE(name.find("primvars:") == std::string::npos) << name;
+        EXPECT_TRUE(utilityAovDescriptor(PXR_NS::TfToken(name)).format != PXR_NS::HdFormatInvalid) << name << " has no descriptor";
     }
 }
 

@@ -2431,9 +2431,10 @@ TEST_F(ProgressiveRenderTest, AMoonRayRenderCountsItsSamplesToConvergence)
 
 // MoonRay's image refines between whole samples per pixel, and each image its session sends is shown.
 // A cap of 2 renders 4 and counts 1 until the render is complete; light and material samples far
-// over their defaults keep it from completing while its frames go on. Its frame rate is raised so
-// three frames fit well inside the render even on a fast machine; at the default 12 a second they
-// need a quarter of a second, about as long as the render.
+// over their defaults keep it from completing while its frames go on. On this small image MoonRay's
+// progress reaches the whole frame's while most of the shading is still to come, so the images of
+// that stretch are told apart by their arrival, not their progress. A higher frame rate sends one
+// for nearly every pass of the worker.
 TEST_F(ProgressiveRenderTest, AMoonRayRenderShowsItsImagesBetweenSampleCounts)
 {
     if (!moonRayOrSkip()) {

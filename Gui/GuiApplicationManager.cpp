@@ -88,10 +88,12 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/NodeGui.h"
 #include "Gui/PreviewThread.h"
 #include "Gui/QtEnumConvert.h"
+#include "Gui/SceneSelectionActions.h"
 #include "Gui/SceneViewport.h"
 #include "Gui/SplashScreen.h"
 #include "Gui/TabMenuBridge.h"
 #include "Gui/ThemedIcon.h"
+#include "Gui/UndoHistory.h"
 
 //All fixed sizes were calculated for a 96 dpi screen
 #ifndef Q_OS_DARWIN
@@ -469,6 +471,9 @@ pixmapEnumToPath(PixmapEnum e)
         break;
     case NATRON_PIXMAP_DEEP_GROUPING:
         path = NATRON_ICONS_PATH "natron/deep.svg";
+        break;
+    case NATRON_PIXMAP_VDB_GROUPING:
+        path = NATRON_ICONS_PATH "natron/vdb.svg";
         break;
     case NATRON_PIXMAP_USD_GROUPING:
         path = NATRON_ICONS_PATH "natron/usd.svg";
@@ -1335,6 +1340,40 @@ GuiApplicationManager::ignorePlugin(Plugin* plugin)
     }
 }
 
+QString
+pluginSubmenuIconPath(const QString& grouping)
+{
+    static const struct
+    {
+        const char* grouping;
+        const char* iconPath;
+    } kSubmenuIcons[] = {
+        { PLUGIN_GROUP_USD_PRIMS, NATRON_ICONS_PATH "lucide/shapes.svg" },
+        { PLUGIN_GROUP_USD_LIGHTS, NATRON_ICONS_PATH "lucide/sun.svg" },
+        { PLUGIN_GROUP_USD_CAMERAS, NATRON_ICONS_PATH "lucide/camera.svg" },
+        { PLUGIN_GROUP_USD_MATERIALS, NATRON_ICONS_PATH "lucide/palette.svg" },
+        { PLUGIN_GROUP_USD_COMPOSITION, NATRON_ICONS_PATH "lucide/layers.svg" },
+        { PLUGIN_GROUP_USD_EDIT, NATRON_ICONS_PATH "lucide/pencil.svg" },
+        { PLUGIN_GROUP_USD_RENDER, NATRON_ICONS_PATH "lucide/circle-play.svg" },
+        { PLUGIN_GROUP_USD_IO, NATRON_ICONS_PATH "lucide/hard-drive.svg" },
+        { PLUGIN_GROUP_DEEP_COLOR, NATRON_ICONS_PATH "natron/deep-group-color.svg" },
+        { PLUGIN_GROUP_DEEP_MATTE, NATRON_ICONS_PATH "natron/deep-group-matte.svg" },
+        { PLUGIN_GROUP_DEEP_MERGE, NATRON_ICONS_PATH "natron/deep-group-merge.svg" },
+        { PLUGIN_GROUP_DEEP_FILTER, NATRON_ICONS_PATH "natron/deep-group-filter.svg" },
+        { PLUGIN_GROUP_DEEP_TRANSFORM, NATRON_ICONS_PATH "natron/deep-group-transform.svg" },
+        { PLUGIN_GROUP_DEEP_CHANNEL, NATRON_ICONS_PATH "natron/deep-group-channel.svg" },
+        { PLUGIN_GROUP_DEEP_UTILITY, NATRON_ICONS_PATH "natron/deep-group-utility.svg" },
+    };
+
+    for (const auto& entry : kSubmenuIcons) {
+        if (grouping == QLatin1String(entry.grouping)) {
+            return QString::fromUtf8(entry.iconPath);
+        }
+    }
+
+    return QString();
+}
+
 NATRON_NAMESPACE_ANONYMOUS_ENTER
 
 #define PLUGIN_GROUP_DEFAULT_ICON_PATH NATRON_ICONS_PATH "lucide/puzzle.svg"
@@ -1354,6 +1393,7 @@ const char* const namedGroupsOrdered[] = {
     PLUGIN_GROUP_3D,
     PLUGIN_GROUP_USD,
     PLUGIN_GROUP_GEOMETRY,
+    PLUGIN_GROUP_VDB,
     PLUGIN_GROUP_DEEP,
     PLUGIN_GROUP_METADATA,
     PLUGIN_GROUP_LOOP,
@@ -1397,6 +1437,8 @@ getIconForGrouping(QIcon* icon,
         e = NATRON_PIXMAP_TRANSFORM_GROUPING;
     } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_3D) || grouping == QString::fromUtf8(PLUGIN_GROUP_GEOMETRY)) {
         e = NATRON_PIXMAP_3D_GROUPING;
+    } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_VDB)) {
+        e = NATRON_PIXMAP_VDB_GROUPING;
     } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_USD)) {
         e = NATRON_PIXMAP_USD_GROUPING;
     } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_DEEP)) {
@@ -1418,38 +1460,13 @@ getIconForGrouping(QIcon* icon,
 }
 
 QString
-usdSubmenuIconPath(const PluginGroupNode& node)
+submenuIconPath(const PluginGroupNode& node)
 {
-    if (!node.hasParent() || node.getChildren().empty() || node.getParent()->hasParent() || node.getParent()->getLabel() != QString::fromUtf8(PLUGIN_GROUP_USD)) {
+    if (!node.hasParent() || node.getChildren().empty() || node.getParent()->hasParent()) {
         return QString();
     }
-    const QString& label = node.getLabel();
-    if (label == QString::fromUtf8("Prims")) {
-        return QString::fromUtf8(NATRON_ICONS_PATH "lucide/shapes.svg");
-    }
-    if (label == QString::fromUtf8("Lights")) {
-        return QString::fromUtf8(NATRON_ICONS_PATH "lucide/sun.svg");
-    }
-    if (label == QString::fromUtf8("Cameras")) {
-        return QString::fromUtf8(NATRON_ICONS_PATH "lucide/camera.svg");
-    }
-    if (label == QString::fromUtf8("Materials")) {
-        return QString::fromUtf8(NATRON_ICONS_PATH "lucide/palette.svg");
-    }
-    if (label == QString::fromUtf8("Composition")) {
-        return QString::fromUtf8(NATRON_ICONS_PATH "lucide/layers.svg");
-    }
-    if (label == QString::fromUtf8("Edit")) {
-        return QString::fromUtf8(NATRON_ICONS_PATH "lucide/pencil.svg");
-    }
-    if (label == QString::fromUtf8("Render")) {
-        return QString::fromUtf8(NATRON_ICONS_PATH "lucide/circle-play.svg");
-    }
-    if (label == QString::fromUtf8("IO")) {
-        return QString::fromUtf8(NATRON_ICONS_PATH "lucide/hard-drive.svg");
-    }
 
-    return QString();
+    return pluginSubmenuIconPath(node.getParent()->getLabel() + QLatin1Char('/') + node.getLabel());
 }
 
 void
@@ -1457,7 +1474,7 @@ makePluginGroupIcons(const PluginGroupNode& node,
                      QIcon* menuIcon,
                      QIcon* toolButtonIcon)
 {
-    const QString iconPath = node.getIconPath().isEmpty() ? usdSubmenuIconPath(node) : node.getIconPath();
+    const QString iconPath = node.getIconPath().isEmpty() ? submenuIconPath(node) : node.getIconPath();
 
     if (!iconPath.isEmpty() && QFile::exists(iconPath)) {
         int menuSize = TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE);
@@ -1961,7 +1978,18 @@ GuiApplicationManagerPrivate::createNodeFromNodesMenu(const QString& pluginID,
     args.setProperty<int>(kCreateNodeArgsPropPluginVersion, major, 0);
     args.setProperty<int>(kCreateNodeArgsPropPluginVersion, minor, 1);
     makeNodesMenuCreateNodeArgs(args, group);
+    Gui* gui = app->getGui();
+    UndoHistory* history = gui ? gui->getUndoHistory() : nullptr;
+    if (history) {
+        history->openStep(QObject::tr("Create Node"));
+    }
     NodePtr node = app->createNode(args);
+    if (node) {
+        SceneSelectionActions::setGroupFromViewerSelection(gui, node);
+    }
+    if (history) {
+        history->closeStep();
+    }
     // The panel is built before any event runs, so the node and its panel are shown in one frame.
     NodeGuiPtr nodeGui = node ? std::dynamic_pointer_cast<NodeGui>(node->getNodeGui()) : NodeGuiPtr();
     NodeGraph* graph = nodeGui ? nodeGui->getDagGui() : 0;

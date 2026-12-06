@@ -7,7 +7,10 @@
 // coloured coefficients the path tracers use, and the scattering colour shows
 // as a soft fill glow where the volume is dense, which also lights a volume in
 // a scene without lights. Emission is added per unit of length, unscaled by
-// the extinction, as the ray-marcher expects.
+// the extinction, as the ray-marcher expects. With the emission ramp off it is
+// Emission Strength x the emission grid x Emission Color; with it on, Emission
+// Strength x the ramp's colour at the grid's value, the ramp carrying the
+// brightness as well as the hue.
 //
 
 -- configuration
@@ -39,11 +42,87 @@
         },
         "emissionStrength": {
             "default": 0.0,
-            "documentation": "Multiplies the emission grid."
+            "documentation": "Multiplies the emission grid, or with the ramp on the ramp's colour."
         },
         "emissionColor": {
             "default": [1.0, 1.0, 1.0],
             "documentation": "The colour of the emission."
+        },
+        "useEmissionRamp": {
+            "default": 0.0,
+            "documentation": "Above 0.5, the emission is the ramp's colour at the emission grid's value."
+        },
+        "emissionRangeMin": {
+            "default": 0.0,
+            "documentation": "The emission grid value at the ramp's first stop."
+        },
+        "emissionRangeMax": {
+            "default": 1.0,
+            "documentation": "The emission grid value at the ramp's last stop."
+        },
+        "emissionRamp0": {
+            "default": [1.0, 1.0, 1.0],
+            "documentation": "Emission ramp stop 0 of 16, evenly spaced over the emission range."
+        },
+        "emissionRamp1": {
+            "default": [1.0, 1.0, 1.0],
+            "documentation": "Emission ramp stop 1 of 16, evenly spaced over the emission range."
+        },
+        "emissionRamp2": {
+            "default": [1.0, 1.0, 1.0],
+            "documentation": "Emission ramp stop 2 of 16, evenly spaced over the emission range."
+        },
+        "emissionRamp3": {
+            "default": [1.0, 1.0, 1.0],
+            "documentation": "Emission ramp stop 3 of 16, evenly spaced over the emission range."
+        },
+        "emissionRamp4": {
+            "default": [1.0, 1.0, 1.0],
+            "documentation": "Emission ramp stop 4 of 16, evenly spaced over the emission range."
+        },
+        "emissionRamp5": {
+            "default": [1.0, 1.0, 1.0],
+            "documentation": "Emission ramp stop 5 of 16, evenly spaced over the emission range."
+        },
+        "emissionRamp6": {
+            "default": [1.0, 1.0, 1.0],
+            "documentation": "Emission ramp stop 6 of 16, evenly spaced over the emission range."
+        },
+        "emissionRamp7": {
+            "default": [1.0, 1.0, 1.0],
+            "documentation": "Emission ramp stop 7 of 16, evenly spaced over the emission range."
+        },
+        "emissionRamp8": {
+            "default": [1.0, 1.0, 1.0],
+            "documentation": "Emission ramp stop 8 of 16, evenly spaced over the emission range."
+        },
+        "emissionRamp9": {
+            "default": [1.0, 1.0, 1.0],
+            "documentation": "Emission ramp stop 9 of 16, evenly spaced over the emission range."
+        },
+        "emissionRamp10": {
+            "default": [1.0, 1.0, 1.0],
+            "documentation": "Emission ramp stop 10 of 16, evenly spaced over the emission range."
+        },
+        "emissionRamp11": {
+            "default": [1.0, 1.0, 1.0],
+            "documentation": "Emission ramp stop 11 of 16, evenly spaced over the emission range."
+        },
+        "emissionRamp12": {
+            "default": [1.0, 1.0, 1.0],
+            "documentation": "Emission ramp stop 12 of 16, evenly spaced over the emission range."
+        },
+        "emissionRamp13": {
+            "default": [1.0, 1.0, 1.0],
+            "documentation": "Emission ramp stop 13 of 16, evenly spaced over the emission range."
+        },
+        "emissionRamp14": {
+            "default": [1.0, 1.0, 1.0],
+            "documentation": "Emission ramp stop 14 of 16, evenly spaced over the emission range."
+        },
+        "emissionRamp15": {
+            "default": [1.0, 1.0, 1.0],
+            "documentation": "Emission ramp stop 15 of 16, evenly spaced over the emission range."
         }
     },
     "techniques": {
@@ -98,9 +177,41 @@ scatteringFunction(vec3 p)
 }
 
 vec3
+natronVolumeRampColor(float value)
+{
+    vec3 stops[16] = vec3[16](
+        vec3(HdGet_emissionRamp0()),
+        vec3(HdGet_emissionRamp1()),
+        vec3(HdGet_emissionRamp2()),
+        vec3(HdGet_emissionRamp3()),
+        vec3(HdGet_emissionRamp4()),
+        vec3(HdGet_emissionRamp5()),
+        vec3(HdGet_emissionRamp6()),
+        vec3(HdGet_emissionRamp7()),
+        vec3(HdGet_emissionRamp8()),
+        vec3(HdGet_emissionRamp9()),
+        vec3(HdGet_emissionRamp10()),
+        vec3(HdGet_emissionRamp11()),
+        vec3(HdGet_emissionRamp12()),
+        vec3(HdGet_emissionRamp13()),
+        vec3(HdGet_emissionRamp14()),
+        vec3(HdGet_emissionRamp15()));
+    float bottom = HdGet_emissionRangeMin();
+    float range = HdGet_emissionRangeMax() - bottom;
+    // As Cycles' map_range and rgb_ramp, which the path tracers read the ramp through.
+    float position = ((range != 0.0) ? clamp((value - bottom) / range, 0.0, 1.0) : 0.0) * 15.0;
+    int stop = min(int(position), 14);
+
+    return mix(stops[stop], stops[stop + 1], position - float(stop));
+}
+
+vec3
 emissionFunction(vec3 p)
 {
-    vec3 emission = max(HdGet_emissionStrength() * HdGet_emissionField(p), 0.0) * vec3(HdGet_emissionColor());
+    float field = HdGet_emissionField(p);
+    vec3 emission = (HdGet_useEmissionRamp() < 0.5)
+        ? max(HdGet_emissionStrength() * field, 0.0) * vec3(HdGet_emissionColor())
+        : max(HdGet_emissionStrength(), 0.0) * max(natronVolumeRampColor(field), vec3(0.0));
 
     return emission + natronVolumeFill * natronVolumeDensity(p) * natronVolumeScattering();
 }

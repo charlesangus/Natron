@@ -38,6 +38,35 @@ and lights:
 The settings for all of these are on the Natron Utility tab of
 USDRenderSettings. `depth.Z` and `primId.id` match Storm's.
 
+Natron Utility renders any of these AOVs through a RenderVar, each in its own
+layer named after the AOV:
+
+- `Zlinear` and `Zdistance`: the depth along the camera's view axis and the
+  distance from the camera, each in `Z`. Where nothing was hit they are +inf.
+- `P`, `Peye`, `N`, `Ng` and `Neye`: the position and the shading and geometric
+  normals, with the `eye` ones relative to the camera, in `X`, `Y` and `Z`.
+- `uv`, `st` and `primvars:<name>`: the material's texture coordinates and one
+  primvar per render.
+- `motionFwd` and `motionBwd`: the screen-space motion to the next and the
+  previous frame, in `X` and `Y`, measured as Motion Vector Mode says: Pixels
+  Per Frame (the default), Distance (the pixels moved while the shutter is
+  open), Velocity (view-space units per frame) or Normalized (pixels per frame
+  over the width and height). A closed shutter gives zero vectors.
+- `albedo`, `coverage`, `diffuse`, `specular`, `reflection`, `refraction`,
+  `emission`, `shadow` and `lightgroup:<name>`: the surface colour, the share of
+  the pixel the surface covers, the shading lobes and one light group each.
+- `CryptoObject00`, `CryptoMaterial00` and `CryptoAsset00`, with the next two
+  digits for each further pair of ranks: Cryptomatte layers whose `R` and `B`
+  hold the ids of two surfaces seen at the pixel, as floats, and `G` and `A`
+  their coverage. Cryptomatte Depth sets how many ranks a pixel keeps, two per
+  layer; the surfaces with the least coverage are dropped past it.
+
+A Write of the render to EXR carries each Cryptomatte level's name, hash,
+conversion and manifest as the `cryptomatte/<id>/` header attributes
+Cryptomatte readers look for (`<id>` is the first seven hex digits of the MD5
+of the level's name), where the manifest maps every name to the id
+whose bits are read as a float.
+
 Its Device setting picks Auto, GPU or CPU: Auto uses the GPU when it supports
 ray queries and otherwise renders on the CPU, and the node says which device
 rendered and why a render fell back to the CPU. A frame rendered on the GPU
@@ -106,14 +135,15 @@ is loaded in the Viewer.
     an error that names it.
 - Renderer (`renderer`): Scene Default, then every render delegate the build
   has. Scene Default, the default, uses the renderer the prim names in
-  `natron:renderer`. A renderer that is not installed is marked unavailable,
+  `natron:renderer`, Natron Utility when it names none (Storm if Natron Utility
+  cannot load here). A renderer that is not installed is marked unavailable,
   and rendering with it is an error that says why.
 
 The renderer is chosen in this order:
 
 1. The Renderer knob, unless it is on Scene Default.
 2. The prim's `natron:renderer`.
-3. Storm.
+3. Natron Utility, or Storm if Natron Utility cannot load.
 
 The prim's attributes in the chosen renderer's namespaces (`cycles:samples`,
 `moonray:sceneVariable:pixel_samples`, ...) are passed to the renderer as its
@@ -136,8 +166,8 @@ The prim's `resolution` and `pixelAspectRatio` set the output format, and its
 
 If the scene has no active prim and Settings Prim is Stage Default, the scene's
 first camera renders the project's format, and the node shows a warning that
-says so. The renderer is then the Renderer knob's choice, or Storm on Scene
-Default, with that renderer's own default settings.
+says so. The renderer is then the Renderer knob's choice, or Natron Utility on
+Scene Default, with that renderer's own default settings.
 
 The node's hash covers only the settings of the renderer it renders with, from
 the prim it renders with. Editing another renderer's tab on a

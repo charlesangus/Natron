@@ -487,6 +487,10 @@ Node::setNameInternal(const std::string& name,
             };
             rename(metadataDependencies, false);
             rename(dependencies, true);
+            if (!oldName.empty() && !_imp->pythonDeclarationDeferred) {
+                // After the listeners: one naming this node by its old name has its text renamed.
+                redefineKnobsExpressionFunctions();
+            }
             if (!oldName.empty()) {
                 // An expression naming the new name was invalid until now.
                 getApp()->recheckInvalidExpressions();

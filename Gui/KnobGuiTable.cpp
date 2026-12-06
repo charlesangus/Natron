@@ -939,6 +939,34 @@ KnobGuiRenderVars::addNewUserEntry(QStringList& row)
     return true;
 }
 
+KnobGuiAttributeRules::KnobGuiAttributeRules(KnobIPtr knob,
+                                             KnobGuiContainerI* container)
+    : KnobGuiTable(knob, container)
+{
+    _knob = std::dynamic_pointer_cast<KnobAttributeRules>(knob);
+}
+
+KnobGuiAttributeRules::~KnobGuiAttributeRules()
+{
+}
+
+KnobIPtr
+KnobGuiAttributeRules::getKnob() const
+{
+    return _knob.lock();
+}
+
+bool
+KnobGuiAttributeRules::addNewUserEntry(QStringList& row)
+{
+    row.clear();
+    for (const std::string& cell : KnobAttributeRules::defaultRow()) {
+        row << QString::fromUtf8(cell.c_str());
+    }
+
+    return true;
+}
+
 NATRON_NAMESPACE_EXIT
 
 NATRON_NAMESPACE_USING

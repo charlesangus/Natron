@@ -70,6 +70,7 @@ CLANG_DIAG_ON(deprecated)
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GpuRuntime.h"
 #endif
+#include "Engine/Geo/GeoVDBDisplayMesh.h"
 #include "Engine/Image.h"
 #include "Engine/KnobChannelSelect.h"
 #include "Engine/KnobLayerSelect.h"
@@ -575,6 +576,31 @@ ViewerInstance::onKnobsAboutToBeLoaded(const Serialization::NodeSerializationPtr
     } else {
         _loadedSceneView.reset();
     }
+    if (serialization && !serialization->viewerBars.isDefault()) {
+        _viewerBars.reset(new Serialization::ViewerBarsSerialization(serialization->viewerBars));
+    } else {
+        _viewerBars.reset();
+    }
+}
+
+Serialization::ViewerBarsSerialization
+ViewerInstance::getViewerBars() const
+{
+    std::lock_guard<std::mutex> lock(_sceneViewMutex);
+
+    return _viewerBars ? *_viewerBars : Serialization::ViewerBarsSerialization();
+}
+
+void
+ViewerInstance::setViewerBars(const Serialization::ViewerBarsSerialization& bars)
+{
+    std::lock_guard<std::mutex> lock(_sceneViewMutex);
+
+    if (bars.isDefault()) {
+        _viewerBars.reset();
+    } else {
+        _viewerBars.reset(new Serialization::ViewerBarsSerialization(bars));
+    }
 }
 
 Serialization::SceneViewSerialization
@@ -721,6 +747,157 @@ const DisplayChannelsEnum kDisplayChannelsByIndex[] = {
     eDisplayChannelsMatte,
 };
 const int kDisplayChannelsCount = sizeof(kDisplayChannelsByIndex) / sizeof(kDisplayChannelsByIndex[0]);
+
+struct MarkerText {
+    const char* label;
+    const char* hint;
+};
+
+QString
+markerTr(const char* text)
+{
+    return QCoreApplication::translate("ViewerInstance", text);
+}
+
+const MarkerText kMarkerTexts[eViewerMarkerCount] = {
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Point Markers"), QT_TRANSLATE_NOOP("ViewerInstance", "Marks the points of the geometry viewed in the 3D view.") },
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Point Numbers"),
+      QT_TRANSLATE_NOOP("ViewerInstance", "Writes the number of each point of the geometry viewed beside it, in the 3D view. "
+                                          "Only points in view are numbered, up to a limit per frame.") },
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Normals"),
+      QT_TRANSLATE_NOOP("ViewerInstance", "Draws the N point attribute of the geometry viewed as a line from each point, in the 3D view; "
+                                          "without one, a vertex N is drawn from each corner.") },
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Point UVs"),
+      QT_TRANSLATE_NOOP("ViewerInstance", "Writes the uv point attribute of the geometry viewed beside each point, in the 3D view; "
+                                          "without one, a vertex uv is written at each corner. Up to a limit per frame.") },
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Point Positions"),
+      QT_TRANSLATE_NOOP("ViewerInstance", "Writes the position of each point of the geometry viewed beside it, in the 3D view. "
+                                          "Up to a limit per frame.") },
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Vertex Markers"),
+      QT_TRANSLATE_NOOP("ViewerInstance", "Marks the vertices of the geometry viewed, each moved a little towards its primitive's "
+                                          "centre so that the vertices sharing a point stand apart.") },
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Vertex Numbers"),
+      QT_TRANSLATE_NOOP("ViewerInstance", "Writes the number of each vertex within its primitive beside its marker, in the 3D view. "
+                                          "Up to a limit per frame.") },
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Primitive Numbers"),
+      QT_TRANSLATE_NOOP("ViewerInstance", "Writes the number of each primitive of the geometry viewed at its centre, in the 3D view. "
+                                          "Only primitives in view are numbered, up to a limit per frame.") },
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Primitive Normals"),
+      QT_TRANSLATE_NOOP("ViewerInstance", "Draws each primitive's normal as a line from its centre: its N primitive attribute, "
+                                          "else the normal of its face.") },
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Hulls"),
+      QT_TRANSLATE_NOOP("ViewerInstance", "Draws the outline of each polygon and the line through each curve's points.") },
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Tint Backfaces"),
+      QT_TRANSLATE_NOOP("ViewerInstance", "Tints the back faces of polygons so that they stand apart from the front faces.") },
+};
+
+const MarkerText kMarkerSizeTexts[eViewerMarkerSizeCount] = {
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Point Size"),
+      QT_TRANSLATE_NOOP("ViewerInstance", "Multiplies the size point and vertex markers are drawn at, which follows the size of the "
+                                          "geometry viewed.") },
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Line Size"),
+      QT_TRANSLATE_NOOP("ViewerInstance", "Multiplies the width normals, hulls and the other guide lines are drawn at, which follows "
+                                          "the size of the geometry viewed.") },
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Normal Scale"),
+      QT_TRANSLATE_NOOP("ViewerInstance", "The length, in scene units, a normal of length 1 is drawn at.") },
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Vector Scale"),
+      QT_TRANSLATE_NOOP("ViewerInstance", "Multiplies the length vector attributes are drawn at.") },
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Label Size"),
+      QT_TRANSLATE_NOOP("ViewerInstance", "The height, in pixels, of the numbers and coordinates written over the geometry.") },
+};
+
+const MarkerText kMarkerCategoryTexts[eViewerMarkerCategoryCount] = {
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Displayed"), QT_TRANSLATE_NOOP("ViewerInstance", "The geometry viewed.") },
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Selected"), QT_TRANSLATE_NOOP("ViewerInstance", "The selected components of the geometry viewed.") },
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Template"), QT_TRANSLATE_NOOP("ViewerInstance", "Template geometry shown beside the geometry viewed.") },
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Ghost"), QT_TRANSLATE_NOOP("ViewerInstance", "Ghosted geometry shown beside the geometry viewed.") },
+};
+
+// A knob's label and tooltip for a category: the Displayed category's own, else suffixed with the category.
+QString
+markerLabel(const QString& label,
+            ViewerMarkerCategoryEnum category)
+{
+    QString text = label;
+    if (category != eViewerMarkerCategoryDisplayed) {
+        text += QLatin1Char(' ') + markerTr(kMarkerCategoryTexts[category].label);
+    }
+
+    return text;
+}
+
+QString
+markerHint(const char* hint,
+           ViewerMarkerCategoryEnum category)
+{
+    QString text = markerTr(hint);
+    if (category != eViewerMarkerCategoryDisplayed) {
+        text += QLatin1Char(' ') + markerTr("The setting of the %1 category: %2").arg(markerTr(kMarkerCategoryTexts[category].label), markerTr(kMarkerCategoryTexts[category].hint));
+    }
+
+    return text;
+}
+
+// Every marker knob of every category, then the category the display bar edits.
+void
+createMarkerKnobs(KnobHolder* holder,
+                  const KnobPagePtr& page)
+{
+    std::vector<ChoiceOption> visibilities;
+    visibilities.push_back(ChoiceOption("always", markerTr("Always").toStdString(), markerTr("On every component.").toStdString()));
+    visibilities.push_back(ChoiceOption("selected", markerTr("Selected Only").toStdString(), markerTr("On the selected components only.").toStdString()));
+    visibilities.push_back(ChoiceOption("nearPointer", markerTr("Near Pointer").toStdString(),
+                                        markerTr("On the components within about %1 pixels of the pointer.").arg(int(kViewerMarkerNearPointerRadius)).toStdString()));
+    for (int c = 0; c < eViewerMarkerCategoryCount; ++c) {
+        const ViewerMarkerCategoryEnum category = ViewerMarkerCategoryEnum(c);
+        if (category != eViewerMarkerCategoryDisplayed) {
+            const std::string name = viewerMarkerUseDisplayedKnobName(category);
+            KnobBoolPtr use = createViewerKnob<KnobBool>(holder, page, markerLabel(markerTr(QT_TRANSLATE_NOOP("ViewerInstance", "Use Displayed Settings")), category), name.c_str(),
+                                                         markerHint(QT_TRANSLATE_NOOP("ViewerInstance", "Takes every marker setting from the Displayed category."), category));
+            use->setDefaultValue(true);
+        }
+        for (int m = 0; m < eViewerMarkerCount; ++m) {
+            const ViewerMarkerEnum marker = ViewerMarkerEnum(m);
+            const std::string name = viewerMarkerKnobName(marker, category);
+            createViewerKnob<KnobBool>(holder, page, markerLabel(markerTr(kMarkerTexts[m].label), category), name.c_str(), markerHint(kMarkerTexts[m].hint, category));
+            const std::string visibilityName = viewerMarkerVisibilityKnobName(marker, category);
+            KnobChoicePtr visibility = createViewerKnob<KnobChoice>(holder, page, markerLabel(markerTr(kMarkerTexts[m].label) + QLatin1Char(' ') + markerTr("Visibility"), category),
+                                                                    visibilityName.c_str(),
+                                                                    markerHint(QT_TRANSLATE_NOOP("ViewerInstance", "Which components the marker is drawn on: all of them, "
+                                                                                                                   "the selected ones, or those near the pointer."),
+                                                                               category));
+            visibility->populateChoices(visibilities);
+        }
+        for (int s = 0; s < eViewerMarkerSizeCount; ++s) {
+            const ViewerMarkerSizeEnum size = ViewerMarkerSizeEnum(s);
+            const std::string name = viewerMarkerSizeKnobName(size, category);
+            const QString label = markerLabel(markerTr(kMarkerSizeTexts[s].label), category);
+            const QString hint = markerHint(kMarkerSizeTexts[s].hint, category);
+            if (size == eViewerMarkerSizeLabel) {
+                KnobIntPtr knob = createViewerKnob<KnobInt>(holder, page, label, name.c_str(), hint);
+                knob->setDefaultValue(ViewerMarkerSettings().labelSize);
+                knob->setMinimum(4);
+                knob->setDisplayMinimum(4);
+                knob->setDisplayMaximum(48);
+                continue;
+            }
+            KnobDoublePtr knob = createViewerKnob<KnobDouble>(holder, page, label, name.c_str(), hint);
+            knob->setDefaultValue((size == eViewerMarkerSizeNormalScale) ? ViewerMarkerSettings().normalScale : 1.);
+            knob->setMinimum(0.);
+            knob->setDisplayMinimum(0.);
+            knob->setDisplayMaximum(10.);
+        }
+    }
+    KnobChoicePtr markerCategory = createViewerKnob<KnobChoice>(holder, page, markerTr("Marker Category"), kViewerParamMarkerCategory,
+                                                                markerTr("The category of geometry whose marker settings the display bar and its "
+                                                                         "options edit."));
+    std::vector<ChoiceOption> categories;
+    const char* const ids[eViewerMarkerCategoryCount] = { "displayed", "selected", "template", "ghost" };
+    for (int c = 0; c < eViewerMarkerCategoryCount; ++c) {
+        categories.push_back(ChoiceOption(ids[c], markerTr(kMarkerCategoryTexts[c].label).toStdString(), markerTr(kMarkerCategoryTexts[c].hint).toStdString()));
+    }
+    markerCategory->populateChoices(categories);
+}
 
 int
 displayChannelsIndex(DisplayChannelsEnum channels)
@@ -1217,25 +1394,18 @@ ViewerInstance::initializeKnobs()
                                                                    "through that input, so it lines up with the viewed image. Off draws "
                                                                    "it in its own space."));
     mapSiblingOverlays->setDefaultValue(true);
-    createViewerKnob<KnobBool>(this, page, tr("Point Markers"), kViewerParamPointMarkers,
-                               tr("Marks every point of the geometry viewed in the 3D view."));
-    createViewerKnob<KnobBool>(this, page, tr("Point Numbers"), kViewerParamPointNumbers,
-                               tr("Writes the number of each point of the geometry viewed beside it, in the 3D view. "
-                                  "Only points in view are numbered, up to a limit per frame."));
-    createViewerKnob<KnobBool>(this, page, tr("Primitive Numbers"), kViewerParamPrimitiveNumbers,
-                               tr("Writes the number of each primitive of the geometry viewed at its centre, in the 3D view. "
-                                  "Only primitives in view are numbered, up to a limit per frame."));
-    createViewerKnob<KnobBool>(this, page, tr("Normals"), kViewerParamNormals,
-                               tr("Draws the N point attribute of the geometry viewed as a line from each point, in the 3D view."));
-    KnobDoublePtr normalScale = createViewerKnob<KnobDouble>(this, page, tr("Normal Scale"), kViewerParamNormalScale,
-                                                             tr("The length, in scene units, a normal of length 1 is drawn at."));
-    normalScale->setDefaultValue(0.1);
-    normalScale->setMinimum(0.);
-    normalScale->setDisplayMinimum(0.);
-    normalScale->setDisplayMaximum(10.);
-    createViewerKnob<KnobString>(this, page, tr("Highlight Group"), kViewerParamHighlightGroup,
-                                 tr("The point group, else the primitive group, of the geometry viewed to highlight in the 3D view. "
-                                    "Empty highlights nothing."));
+    createMarkerKnobs(this, page);
+    KnobDoublePtr sdfAdaptivity = createViewerKnob<KnobDouble>(this, page, tr("SDF Adaptivity"), kViewerParamSdfAdaptivity,
+                                                               tr("How far the isosurface an SDF is shown as in the 3D view merges "
+                                                                  "polygons where the surface is flat, from 0, every voxel's polygons, "
+                                                                  "to 1, the fewest. Grids of more than ten million active voxels are "
+                                                                  "shown at least at 0.3. Only the view shows SDFs as surfaces: a render "
+                                                                  "shows the volume, so use VDBConvert to polygons to render the surface."));
+    sdfAdaptivity->setDefaultValue(kGeoVDBDisplayAdaptivity);
+    sdfAdaptivity->setMinimum(0.);
+    sdfAdaptivity->setMaximum(1.);
+    sdfAdaptivity->setDisplayMinimum(0.);
+    sdfAdaptivity->setDisplayMaximum(1.);
 
     if (NodePtr node = getNode()) {
         node->declareLayerKnob(layer, 0, LayerKnobSpec::eRoleInputBound);
@@ -4994,10 +5164,9 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
                                                            inArgs.params->rod,
                                                            this,
                                                            inArgs.params->time);
-                DeepImagePtr deepImage;
                 std::list<ImagePtr> flattened;
                 EffectInstance::takeLastPullFresh();
-                retCode = inArgs.activeInputToRender->renderDeepRoIFlattened(deepArgs, requestedComponents, &flattened, &deepImage);
+                retCode = inArgs.activeInputToRender->renderDeepRoIFlattened(deepArgs, requestedComponents, &flattened);
                 inputFresh = EffectInstance::takeLastPullFresh();
                 if ((retCode == EffectInstance::eRenderRoIRetCodeOk) && !flattened.empty()) {
                     // Two layers only for the matte overlay, which requested the alpha layer first.
@@ -5013,7 +5182,6 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
                 }
                 if (colorImage) {
                     inArgs.params->colorImage = colorImage;
-                    inArgs.params->deepImage = deepImage;
                 } else {
                     alphaImage.reset();
                 }
@@ -5440,7 +5608,6 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
 
                 if (it->cachedData) {
                     it->cachedData->setInternalImage(colorImage);
-                    it->cachedData->setInternalDeepImage(inArgs.params->deepImage);
                 }
             }
         } // !useTextureCache
@@ -6904,10 +7071,8 @@ ViewerInstance::ViewerInstancePrivate::showFrame(const UpdateViewerParamsPtr& pa
     const UpdateViewerParams::CachedTile& firstTile = params->tiles.front();
     ImagePtr originalImage;
     originalImage = params->colorImage;
-    DeepImagePtr deepImage = params->deepImage;
     if (firstTile.cachedData && !originalImage) {
         originalImage = firstTile.cachedData->getInternalImage();
-        deepImage = firstTile.cachedData->getInternalDeepImage();
     }
     if (!originalImage) {
         originalImage = deviceDownload;
@@ -6930,9 +7095,6 @@ ViewerInstance::ViewerInstancePrivate::showFrame(const UpdateViewerParamsPtr& pa
         viewer->setDisplayedEdgeMode(params->textureIndex, params->edgeMode);
     }
     viewer->endTransferBufferFromRAMToGPU(params->textureIndex, texture, originalImage, params->time, params->rod, params->pixelAspectRatio, depth, params->mipmapLevel, params->gain, params->gamma, params->offset, params->recenterViewport, params->viewportCenter, params->isPartialRect);
-    if (!params->isPartialRect && (originalImage || deviceFrame)) {
-        viewer->setLastRenderedDeepImage(params->textureIndex, params->mipmapLevel, deepImage);
-    }
 
     if (!isDrawing) {
         viewer->updateColorPicker(params->textureIndex);
@@ -7362,6 +7524,93 @@ ViewerInstance::getDisplayTransform(std::string* display,
     if (look) {
         *look = displayTransformName(_imp->knobs.look.lock());
     }
+}
+
+namespace {
+
+template <typename T>
+void
+readMarkerKnob(const KnobHolder& holder,
+               const std::string& name,
+               T* value)
+{
+    if (std::shared_ptr<Knob<T>> knob = holder.getKnobByNameAndType<Knob<T>>(name)) {
+        *value = knob->getValue();
+    }
+}
+
+template <typename T>
+void
+writeMarkerKnob(const KnobHolder& holder,
+                const std::string& name,
+                const T& value)
+{
+    std::shared_ptr<Knob<T>> knob = holder.getKnobByNameAndType<Knob<T>>(name);
+    if (knob && (knob->getValue() != value)) {
+        knob->setValue(value, ViewSpec::all(), 0);
+    }
+}
+
+} // namespace
+
+ViewerMarkerOptions
+ViewerInstance::getMarkerOptions() const
+{
+    ViewerMarkerOptions options;
+    for (int c = 0; c < eViewerMarkerCategoryCount; ++c) {
+        const ViewerMarkerCategoryEnum category = ViewerMarkerCategoryEnum(c);
+        ViewerMarkerSettings& settings = options.categories[c];
+        for (int m = 0; m < eViewerMarkerCount; ++m) {
+            bool shown = false;
+            readMarkerKnob(*this, viewerMarkerKnobName(ViewerMarkerEnum(m), category), &shown);
+            settings.shown[m] = shown;
+            int visibility = eViewerMarkerVisibilityAlways;
+            readMarkerKnob(*this, viewerMarkerVisibilityKnobName(ViewerMarkerEnum(m), category), &visibility);
+            settings.visibility[m] = ViewerMarkerVisibilityEnum(std::clamp(visibility, int(eViewerMarkerVisibilityAlways), int(eViewerMarkerVisibilityNearPointer)));
+        }
+        readMarkerKnob(*this, viewerMarkerSizeKnobName(eViewerMarkerSizePoint, category), &settings.pointSize);
+        readMarkerKnob(*this, viewerMarkerSizeKnobName(eViewerMarkerSizeLine, category), &settings.lineSize);
+        readMarkerKnob(*this, viewerMarkerSizeKnobName(eViewerMarkerSizeNormalScale, category), &settings.normalScale);
+        readMarkerKnob(*this, viewerMarkerSizeKnobName(eViewerMarkerSizeVectorScale, category), &settings.vectorScale);
+        readMarkerKnob(*this, viewerMarkerSizeKnobName(eViewerMarkerSizeLabel, category), &settings.labelSize);
+        if (category != eViewerMarkerCategoryDisplayed) {
+            bool use = true;
+            readMarkerKnob(*this, viewerMarkerUseDisplayedKnobName(category), &use);
+            options.useDisplayed[c] = use;
+        }
+    }
+
+    return options;
+}
+
+void
+ViewerInstance::setMarkerOptions(const ViewerMarkerOptions& options)
+{
+    for (int c = 0; c < eViewerMarkerCategoryCount; ++c) {
+        const ViewerMarkerCategoryEnum category = ViewerMarkerCategoryEnum(c);
+        const ViewerMarkerSettings& settings = options.categories[c];
+        for (int m = 0; m < eViewerMarkerCount; ++m) {
+            writeMarkerKnob<bool>(*this, viewerMarkerKnobName(ViewerMarkerEnum(m), category), settings.shown[m]);
+            writeMarkerKnob<int>(*this, viewerMarkerVisibilityKnobName(ViewerMarkerEnum(m), category), int(settings.visibility[m]));
+        }
+        writeMarkerKnob<double>(*this, viewerMarkerSizeKnobName(eViewerMarkerSizePoint, category), settings.pointSize);
+        writeMarkerKnob<double>(*this, viewerMarkerSizeKnobName(eViewerMarkerSizeLine, category), settings.lineSize);
+        writeMarkerKnob<double>(*this, viewerMarkerSizeKnobName(eViewerMarkerSizeNormalScale, category), settings.normalScale);
+        writeMarkerKnob<double>(*this, viewerMarkerSizeKnobName(eViewerMarkerSizeVectorScale, category), settings.vectorScale);
+        writeMarkerKnob<int>(*this, viewerMarkerSizeKnobName(eViewerMarkerSizeLabel, category), settings.labelSize);
+        if (category != eViewerMarkerCategoryDisplayed) {
+            writeMarkerKnob<bool>(*this, viewerMarkerUseDisplayedKnobName(category), options.useDisplayed[c]);
+        }
+    }
+}
+
+ViewerMarkerCategoryEnum
+ViewerInstance::getMarkerCategory() const
+{
+    int category = eViewerMarkerCategoryDisplayed;
+    readMarkerKnob(*this, kViewerParamMarkerCategory, &category);
+
+    return ViewerMarkerCategoryEnum(std::clamp(category, int(eViewerMarkerCategoryDisplayed), int(eViewerMarkerCategoryCount) - 1));
 }
 
 void

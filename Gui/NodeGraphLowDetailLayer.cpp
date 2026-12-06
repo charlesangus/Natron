@@ -418,6 +418,13 @@ NodeGraphLowDetailLayer::applyDetailLevel(QGraphicsItem* item,
         item->setOpacity(opacity);
     }
     if (isNode) {
+        // A backdrop paints itself and its halo at this level too, and the halo's outline would
+        // cover the about one pixel wide ring as it does in the layers.
+        NodeGui* nodeGui = dynamic_cast<NodeGui*>(item);
+        NodeGraphRectItem* halo = nodeGui ? nodeGui->getStateIndicator() : NULL;
+        if (halo && !nodeGui->isStateIndicatorSibling()) {
+            halo->setPlainFill(lowDetail && !faded);
+        }
         const QGraphicsItem::CacheMode mode = faded ? kNodeCacheModeLowDetail : kNodeCacheModeFullDetail;
         if (item->cacheMode() != mode) {
             item->setCacheMode(mode);
@@ -447,7 +454,7 @@ NodeGraphLowDetailLayer::paintContent(QPainter* painter,
 {
     painter->setRenderHint(QPainter::Antialiasing, false);
     if (_pass == ePassEdges) {
-        paintEdges(painter, exposed);
+        paintEdges(painter, exposed, viewHints, widget);
     } else {
         paintNodes(painter, exposed, viewHints, widget);
     }
@@ -634,9 +641,40 @@ NodeGraphLowDetailLayer::paintCached(QPainter* painter,
 } // NodeGraphLowDetailLayer::paintCached
 
 void
-NodeGraphLowDetailLayer::paintEdges(QPainter* painter,
-                                    const QRectF& exposed)
+NodeGraphLowDetailLayer::paintHalos(QPainter* painter,
+                                    const QRectF& exposed,
+                                    QPainter::RenderHints viewHints,
+                                    QWidget* widget)
 {
+    std::vector<NodeGraphPrivate::GridItem> found;
+    _graph->getGridItems(exposed, &found, false, NodeGraphPrivate::eGridKindNodes);
+
+    Bucket bucket;
+    for (std::vector<NodeGraphPrivate::GridItem>::const_iterator it = found.begin(); it != found.end(); ++it) {
+        const NodeGui* node = dynamic_cast<const NodeGui*>(it->item);
+        if (!node || !node->isVisible() || !isFaded(node)) {
+            continue;
+        }
+        // A halo that is its node's child stacks with the node, so it is no business of the pipes' pass.
+        const NodeGraphRectItem* halo = node->getStateIndicator();
+        if (!node->isStateIndicatorSibling() || !halo->isVisible()) {
+            continue;
+        }
+        // Without the item's hairline outline: aliased drawing widens it to a whole pixel, which at
+        // these zooms covers the about one pixel wide ring and turns the halo into a black line.
+        addRect(&bucket, Qt::NoPen, halo->brush(), 1., halo->rect(), halo->getCornerRadiusPx(), transformToParent(halo));
+    }
+    drawBucket(painter, bucket, viewHints, widget);
+}
+
+void
+NodeGraphLowDetailLayer::paintEdges(QPainter* painter,
+                                    const QRectF& exposed,
+                                    QPainter::RenderHints viewHints,
+                                    QWidget* widget)
+{
+    // The selection halos stack under the pipes, which in turn stack under the nodes.
+    paintHalos(painter, exposed, viewHints, widget);
     // As Edge::paint() does, so that the thumbnail looks the same at every level.
     if (_graph->isDoingPreviewRender) {
         return;

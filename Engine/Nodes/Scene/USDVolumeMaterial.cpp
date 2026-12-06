@@ -122,6 +122,74 @@ extinctionColor(const PXR_NS::GfVec3f& color,
     return out;
 }
 
+struct FireRampStop {
+    double position;
+    float rgb[3];
+};
+
+const FireRampStop kFireRamp[] = {
+    { 0., { 0.f, 0.f, 0.f } },
+    { 0.25, { 0.5f, 0.02f, 0.f } },
+    { 0.5, { 1.f, 0.2f, 0.01f } },
+    { 0.75, { 1.f, 0.55f, 0.1f } },
+    { 1., { 1.f, 0.9f, 0.6f } },
+};
+const int kFireRampStops = (int)(sizeof(kFireRamp) / sizeof(kFireRamp[0]));
+
+USDVolumeMaterial::RampColor
+rampColorAt(const KnobParametricPtr& ramp,
+            double position)
+{
+    USDVolumeMaterial::RampColor color;
+    for (int c = 0; c < 3; ++c) {
+        double value = 0.;
+        if (ramp->getValue(c, position, &value) != eStatusOK) {
+            value = 0.;
+        }
+        color[c] = (float)value;
+    }
+
+    return color;
+}
+
+// Paints the ramp's colours behind its curves, across the whole height of the view.
+void
+installRampPainter(const KnobParametricPtr& ramp)
+{
+    const KnobParametricWPtr weakRamp = ramp;
+
+    ramp->setBackgroundPainter([weakRamp](const ParametricBackgroundContext& context) {
+        ParametricBackground background;
+        const KnobParametricPtr knob = weakRamp.lock();
+        const double x0 = (std::max)(0., context.xMin);
+        const double x1 = (std::min)(1., context.xMax);
+        if (!knob || !(x1 > x0)) {
+            return background;
+        }
+        const int kSliceWidthPixels = 2;
+        const int kMaxSlices = 512;
+        int slices = 1;
+        if (context.pixelScaleX > 0.) {
+            slices = (int)std::ceil((x1 - x0) / (kSliceWidthPixels * context.pixelScaleX));
+        }
+        slices = (std::max)(1, (std::min)(slices, kMaxSlices));
+        background.quads.resize(slices);
+        for (int i = 0; i < slices; ++i) {
+            const double left = x0 + (x1 - x0) * double(i) / slices;
+            const double right = x0 + (x1 - x0) * double(i + 1) / slices;
+            const USDVolumeMaterial::RampColor leftColor = rampColorAt(knob, left);
+            const USDVolumeMaterial::RampColor rightColor = rampColorAt(knob, right);
+            ParametricBackgroundQuad& quad = background.quads[i];
+            quad.v[0] = ParametricBackgroundVertex(left, context.yMin, leftColor[0], leftColor[1], leftColor[2]);
+            quad.v[1] = ParametricBackgroundVertex(right, context.yMin, rightColor[0], rightColor[1], rightColor[2]);
+            quad.v[2] = ParametricBackgroundVertex(right, context.yMax, rightColor[0], rightColor[1], rightColor[2]);
+            quad.v[3] = ParametricBackgroundVertex(left, context.yMax, leftColor[0], leftColor[1], leftColor[2]);
+        }
+
+        return background;
+    });
+}
+
 // MoonRay scatters diffuse_color times the extinction, so the scattering colour over the
 // extinction colour gives the scattering Cycles gives.
 PXR_NS::GfVec3f
@@ -159,6 +227,49 @@ USDVolumeMaterial::getShaderPath()
     const PXR_NS::PlugPluginPtr plugin = PXR_NS::PlugRegistry::GetInstance().GetPluginWithName("natronLiveTexture");
 
     return plugin ? plugin->FindPluginResource(kUSDVolumeMaterialShaderFile, true) : std::string();
+}
+
+USDVolumeMaterial::RampColor
+USDVolumeMaterial::getFireRampColor(double position)
+{
+    if (position <= kFireRamp[0].position) {
+        return { kFireRamp[0].rgb[0], kFireRamp[0].rgb[1], kFireRamp[0].rgb[2] };
+    }
+    for (int i = 1; i < kFireRampStops; ++i) {
+        const FireRampStop& below = kFireRamp[i - 1];
+        const FireRampStop& above = kFireRamp[i];
+        if (position <= above.position) {
+            const float t = (float)((position - below.position) / (above.position - below.position));
+            RampColor color;
+            for (int c = 0; c < 3; ++c) {
+                color[c] = below.rgb[c] + t * (above.rgb[c] - below.rgb[c]);
+            }
+
+            return color;
+        }
+    }
+    const FireRampStop& last = kFireRamp[kFireRampStops - 1];
+
+    return { last.rgb[0], last.rgb[1], last.rgb[2] };
+}
+
+std::vector<USDVolumeMaterial::RampColor>
+USDVolumeMaterial::sampleRamp(const std::function<RampColor(double)>& colorAt,
+                              int count)
+{
+    std::vector<RampColor> stops;
+    stops.reserve((std::size_t)(std::max)(count, 0));
+    for (int i = 0; i < count; ++i) {
+        stops.push_back(colorAt((count > 1) ? double(i) / (count - 1) : 0.));
+    }
+
+    return stops;
+}
+
+std::string
+USDVolumeMaterial::getStormRampStopName(int index)
+{
+    return "emissionRamp" + std::to_string(index);
 }
 
 void
@@ -200,24 +311,86 @@ USDVolumeMaterial::initializeKnobs()
                                     "way the light came. A Henyey-Greenstein phase in every renderer."),
                                  0., -1., 1., 1.);
     _emissionStrength = makeDoubleKnob(this, page, tr("Emission Strength"), kUSDVolumeMaterialParamEmissionStrength,
-                                       tr("How much light the volume gives off, scaling the emission grid's values. 0, the "
-                                          "default, gives off none. Cycles: emission_strength, multiplied by the emission "
-                                          "grid. MoonRay: emission_intensity. Storm: scales its emission."),
+                                       tr("How much light the volume gives off, scaling the emission grid's values, or "
+                                          "with Use Emission Ramp on the ramp's colour. 0, the default, gives off none. "
+                                          "Cycles: emission_strength, multiplied by the emission grid where the ramp is "
+                                          "off. MoonRay: emission_intensity. Storm: scales its emission."),
                                        0., 0., DBL_MAX, 10.);
     _emissionColor = makeColorKnob(this, page, tr("Emission Color"), kUSDVolumeMaterialParamEmissionColor,
-                                   tr("The colour of the light the volume gives off, in the project working space. "
-                                      "Cycles and MoonRay: emission_color."),
+                                   tr("The colour of the light the volume gives off, in the project working space, "
+                                      "where Use Emission Ramp is off; MoonRay always uses it. Cycles and MoonRay: "
+                                      "emission_color."),
                                    1.);
+    {
+        KnobBoolPtr useRamp = AppManager::createKnob<KnobBool>(this, tr("Use Emission Ramp"));
+        useRamp->setName(kUSDVolumeMaterialParamUseEmissionRamp);
+        useRamp->setHintToolTip(tr("Colour the emission by the emission grid's value through Emission Color Ramp "
+                                   "instead of the flat Emission Color, so that, for example, the hottest parts of a "
+                                   "fire glow yellow-white and the coolest dark red. The ramp's colour carries the "
+                                   "brightness too, so its black start gives off nothing, and Emission Strength scales "
+                                   "the colour rather than the grid. Cycles: the grid's attribute through a map_range "
+                                   "and an rgb_ramp into emission_color, with emission_strength Emission Strength. Storm: the ramp sampled at %1 evenly spaced stops. MoonRay cannot "
+                                   "drive a colour by a volume's own grid and keeps Emission Color.")
+                                    .arg(kStormRampStops));
+        useRamp->setDefaultValue(false);
+        page->addKnob(useRamp);
+        _useEmissionRamp = useRamp;
+    }
+    {
+        KnobParametricPtr ramp = AppManager::createKnob<KnobParametric>(this, tr("Emission Color Ramp"), 3);
+        ramp->setName(kUSDVolumeMaterialParamEmissionColorRamp);
+        ramp->setHintToolTip(tr("The emission colour, in the project working space, for each emission grid value "
+                                "Emission Range maps onto 0 to 1, one curve per channel; values past the range take "
+                                "the colour at its nearer end. The default runs from black through red and orange to "
+                                "a yellowish white. Applies only with Use Emission Ramp on; Cycles and Storm only."));
+        ramp->setDimensionName(0, "red");
+        ramp->setDimensionName(1, "green");
+        ramp->setDimensionName(2, "blue");
+        ramp->setCurveColor(0, 0.711519527404004, 0.164533420851110, 0.164533420851110);
+        ramp->setCurveColor(1, 0., 0.546986106552894, 0.);
+        ramp->setCurveColor(2, 0.288480472595996, 0.288480472595996, 0.835466579148890);
+        ramp->setParametricRange(0., 1.);
+        ramp->setDisplayMinimumsAndMaximums(std::vector<double>(3, 0.), std::vector<double>(3, 1.));
+        for (int c = 0; c < 3; ++c) {
+            for (const FireRampStop& stop : kFireRamp) {
+                const StatusEnum added = ramp->addControlPoint(eValueChangedReasonPluginEdited, c, stop.position, stop.rgb[c], eKeyframeTypeLinear);
+                Q_UNUSED(added);
+            }
+        }
+        ramp->setDefaultCurvesFromCurves();
+        page->addKnob(ramp);
+        installRampPainter(ramp);
+        _emissionColorRamp = ramp;
+    }
+    {
+        KnobDoublePtr range = AppManager::createKnob<KnobDouble>(this, tr("Emission Range"), 2);
+        range->setName(kUSDVolumeMaterialParamEmissionRange);
+        range->setHintToolTip(tr("The emission grid values at the start and the end of Emission Color Ramp: the "
+                                 "first is coloured as the ramp's left end, the second as its right end. Cycles: "
+                                 "map_range's from_min and from_max."));
+        range->setDimensionName(0, "min");
+        range->setDimensionName(1, "max");
+        range->setDefaultValue(0., 0);
+        range->setDefaultValue(1., 1);
+        range->setDisplayMinimum(0., 0);
+        range->setDisplayMinimum(0., 1);
+        range->setDisplayMaximum(1., 0);
+        range->setDisplayMaximum(1., 1);
+        page->addKnob(range);
+        _emissionRange = range;
+    }
     _densityGrid = makeGridKnob(this, page, tr("Density Grid"), kUSDVolumeMaterialParamDensityGrid,
                                 tr("The field the density is read from: the name the volume binds it under (its field:<name> "
                                    "relationship), as USDVolume's Field Name. Cycles: density_attribute. Storm: the field "
-                                   "it reads. MoonRay always reads the field bound as field:density, whatever this says."),
+                                   "it reads. MoonRay reads the field bound as field:density whatever this says, or, in a "
+                                   "volume with no float one, its first float field by name."),
                                 "density");
     _emissionGrid = makeGridKnob(this, page, tr("Emission Grid"), kUSDVolumeMaterialParamEmissionGrid,
                                  tr("The field the emission is read from, by the name the volume binds it under. Empty, the "
                                     "default, uses the density grid, so the volume glows where it is dense. Cycles and Storm "
-                                    "read the field named. MoonRay reads the field bound as field:emission when the volume "
-                                    "has one, and the density field otherwise."),
+                                    "read the field named. MoonRay reads only the field bound as field:emission, and only when "
+                                    "its grid is an RGB (vec3) one: it renders the volume without a float emission field, and "
+                                    "a volume without an emission field does not glow in MoonRay."),
                                  std::string());
 } // USDVolumeMaterial::initializeKnobs
 
@@ -243,7 +416,10 @@ USDVolumeMaterial::authorLayer(const SceneLayerEdit& edit,
     KnobColorPtr emissionColor = _emissionColor.lock();
     KnobStringPtr densityGridKnob = _densityGrid.lock();
     KnobStringPtr emissionGridKnob = _emissionGrid.lock();
-    if (!density || !color || !absorption || !anisotropy || !emissionStrength || !emissionColor || !densityGridKnob || !emissionGridKnob) {
+    KnobBoolPtr useEmissionRamp = _useEmissionRamp.lock();
+    KnobParametricPtr emissionColorRamp = _emissionColorRamp.lock();
+    KnobDoublePtr emissionRange = _emissionRange.lock();
+    if (!density || !color || !absorption || !anisotropy || !emissionStrength || !emissionColor || !densityGridKnob || !emissionGridKnob || !useEmissionRamp || !emissionColorRamp || !emissionRange) {
         *errorMessage = tr("The node is being destroyed").toStdString();
 
         return false;
@@ -266,6 +442,8 @@ USDVolumeMaterial::authorLayer(const SceneLayerEdit& edit,
     };
     const auto extinctionAt = [&colorAt, &color, &absorption](double frame) { return extinctionColor(colorAt(color)(frame), colorAt(absorption)(frame)); };
     const bool scatterAnimated = isAnimated(color) || isAnimated(absorption);
+    const bool useRamp = useEmissionRamp->getValue();
+    const std::function<RampColor(double)> rampAt = [&emissionColorRamp](double position) { return rampColorAt(emissionColorRamp, position); };
 
     const QString pathString = QString::fromStdString(path.GetString());
     const PXR_NS::UsdShadeMaterial material = PXR_NS::UsdShadeMaterial::Define(stage, path);
@@ -320,6 +498,13 @@ USDVolumeMaterial::authorLayer(const SceneLayerEdit& edit,
 
         return source && in && in.ConnectToSource(source);
     };
+    const auto setRangeBound = [&edit, &emissionRange](PXR_NS::UsdShadeShader shader,
+                                                       const char* name,
+                                                       int dimension) {
+        const PXR_NS::UsdShadeInput input = shader.CreateInput(PXR_NS::TfToken(name), PXR_NS::SdfValueTypeNames->Float);
+
+        return input && authorValue(input.GetAttr(), edit, isAnimated(emissionRange), [&emissionRange, dimension](double frame) { return (float)emissionRange->getValueAtTime(frame, dimension); });
+    };
     const auto connectVolume = [&material](const char* context,
                                            PXR_NS::UsdShadeShader shader,
                                            const char* outputName) {
@@ -329,23 +514,53 @@ USDVolumeMaterial::authorLayer(const SceneLayerEdit& edit,
     };
 
     // Cycles. Its own emission is uniform wherever the volume is, so the emission grid, read as an
-    // attribute, scales Emission Strength to make it follow the grid as in the other renderers.
+    // attribute, has to drive it to follow the grid as in the other renderers: with the ramp off it
+    // scales Emission Strength, with it on it picks the ramp's colour, black at the ramp's start.
     // hdCycles finds the volume terminal by the shader output named Volume.
     {
         PXR_NS::UsdShadeShader volume = defineShader(kUSDVolumeMaterialCyclesShader, "cycles_principled_volume", std::string());
         PXR_NS::UsdShadeShader grid = defineShader(kUSDVolumeMaterialCyclesEmissionGrid, "cycles_attribute", std::string());
-        PXR_NS::UsdShadeShader emission = defineShader(kUSDVolumeMaterialCyclesEmission, "cycles_math", std::string());
-        const bool ok = volume && grid && emission
+        const auto emissionOk = [&]() {
+            if (!useRamp) {
+                PXR_NS::UsdShadeShader emission = defineShader(kUSDVolumeMaterialCyclesEmission, "cycles_math", std::string());
+
+                return emission
+                    && setToken(emission, "math_type", "multiply")
+                    && connect(emission, "value1", PXR_NS::SdfValueTypeNames->Float, grid.CreateOutput(PXR_NS::TfToken("Fac"), PXR_NS::SdfValueTypeNames->Float))
+                    && setFloat(emission, "value2", emissionStrength)
+                    && connect(volume, "emission_strength", PXR_NS::SdfValueTypeNames->Float, emission.CreateOutput(PXR_NS::TfToken("Value"), PXR_NS::SdfValueTypeNames->Float))
+                    && setColor(volume, "emission_color", isAnimated(emissionColor), colorAt(emissionColor));
+            }
+            PXR_NS::UsdShadeShader range = defineShader(kUSDVolumeMaterialCyclesEmissionRange, "cycles_map_range", std::string());
+            PXR_NS::UsdShadeShader ramp = defineShader(kUSDVolumeMaterialCyclesEmissionRamp, "cycles_rgb_ramp", std::string());
+            if (!range || !ramp) {
+                return false;
+            }
+            // rgb_ramp is a table of evenly spaced colours, and takes an alpha per colour.
+            const std::vector<RampColor> stops = sampleRamp(rampAt, kCyclesRampStops);
+            PXR_NS::VtVec3fArray colors(stops.size());
+            for (std::size_t i = 0; i < stops.size(); ++i) {
+                colors[i] = PXR_NS::GfVec3f(stops[i][0], stops[i][1], stops[i][2]);
+            }
+            const PXR_NS::UsdShadeInput rampColors = ramp.CreateInput(PXR_NS::TfToken("ramp"), PXR_NS::SdfValueTypeNames->Color3fArray);
+            const PXR_NS::UsdShadeInput rampAlphas = ramp.CreateInput(PXR_NS::TfToken("ramp_alpha"), PXR_NS::SdfValueTypeNames->FloatArray);
+
+            return connect(range, "value", PXR_NS::SdfValueTypeNames->Float, grid.CreateOutput(PXR_NS::TfToken("Fac"), PXR_NS::SdfValueTypeNames->Float))
+                && setRangeBound(range, "from_min", 0)
+                && setRangeBound(range, "from_max", 1)
+                && connect(ramp, "fac", PXR_NS::SdfValueTypeNames->Float, range.CreateOutput(PXR_NS::TfToken("Result"), PXR_NS::SdfValueTypeNames->Float))
+                && rampColors && rampColors.Set(colors)
+                && rampAlphas && rampAlphas.Set(PXR_NS::VtFloatArray(stops.size(), 1.f))
+                && connect(volume, "emission_color", PXR_NS::SdfValueTypeNames->Color3f, ramp.CreateOutput(PXR_NS::TfToken("Color"), PXR_NS::SdfValueTypeNames->Color3f))
+                && setFloat(volume, "emission_strength", emissionStrength);
+        };
+        const bool ok = volume && grid
             && setString(grid, "attribute", emissionGrid)
-            && setToken(emission, "math_type", "multiply")
-            && connect(emission, "value1", PXR_NS::SdfValueTypeNames->Float, grid.CreateOutput(PXR_NS::TfToken("Fac"), PXR_NS::SdfValueTypeNames->Float))
-            && setFloat(emission, "value2", emissionStrength)
             && setFloat(volume, "density", density)
             && setColor(volume, "color", isAnimated(color), colorAt(color))
             && setColor(volume, "absorption_color", isAnimated(absorption), colorAt(absorption))
             && setFloat(volume, "anisotropy", anisotropy)
-            && connect(volume, "emission_strength", PXR_NS::SdfValueTypeNames->Float, emission.CreateOutput(PXR_NS::TfToken("Value"), PXR_NS::SdfValueTypeNames->Float))
-            && setColor(volume, "emission_color", isAnimated(emissionColor), colorAt(emissionColor))
+            && emissionOk()
             && setString(volume, "density_attribute", densityGrid)
             && connectVolume("cycles", volume, "Volume");
         if (!ok) {
@@ -356,7 +571,8 @@ USDVolumeMaterial::authorLayer(const SceneLayerEdit& edit,
     }
 
     // MoonRay reads its volume's density and emission fields by their fixed names, so neither grid
-    // name reaches it.
+    // name reaches it. Nor does the emission ramp: its maps cannot read a volume's own grids, only
+    // a .vdb file by its path.
     {
         PXR_NS::UsdShadeShader volume = defineShader(kUSDVolumeMaterialMoonRayShader, "BaseVolume", std::string());
         const bool ok = volume
@@ -384,6 +600,24 @@ USDVolumeMaterial::authorLayer(const SceneLayerEdit& edit,
 
             return ok ? reader.CreateOutput(PXR_NS::TfToken("result"), PXR_NS::SdfValueTypeNames->Float) : PXR_NS::UsdShadeOutput();
         };
+        const auto rampOk = [&]() {
+            if (!useRamp) {
+                return true;
+            }
+            const PXR_NS::UsdShadeInput on = volume.CreateInput(PXR_NS::TfToken(kUSDVolumeMaterialParamUseEmissionRamp), PXR_NS::SdfValueTypeNames->Float);
+            if (!on || !on.Set(1.f) || !setRangeBound(volume, kUSDVolumeMaterialStormEmissionRangeMin, 0) || !setRangeBound(volume, kUSDVolumeMaterialStormEmissionRangeMax, 1)) {
+                return false;
+            }
+            const std::vector<RampColor> stops = sampleRamp(rampAt, kStormRampStops);
+            for (int i = 0; i < kStormRampStops; ++i) {
+                const PXR_NS::UsdShadeInput stop = volume.CreateInput(PXR_NS::TfToken(getStormRampStopName(i)), PXR_NS::SdfValueTypeNames->Color3f);
+                if (!stop || !stop.Set(PXR_NS::GfVec3f(stops[i][0], stops[i][1], stops[i][2]))) {
+                    return false;
+                }
+            }
+
+            return true;
+        };
         const bool ok = volume
             && connect(volume, "densityField", PXR_NS::SdfValueTypeNames->Float, fieldReader(kUSDVolumeMaterialStormDensityField, densityGrid))
             && connect(volume, "emissionField", PXR_NS::SdfValueTypeNames->Float, fieldReader(kUSDVolumeMaterialStormEmissionField, emissionGrid))
@@ -393,6 +627,7 @@ USDVolumeMaterial::authorLayer(const SceneLayerEdit& edit,
             && setFloat(volume, "anisotropy", anisotropy)
             && setFloat(volume, "emissionStrength", emissionStrength)
             && setColor(volume, "emissionColor", isAnimated(emissionColor), colorAt(emissionColor))
+            && rampOk()
             && connectVolume("glslfx", volume, "volume");
         if (!ok) {
             *errorMessage = tr("USD could not author the Storm volume shader of the material at %1.").arg(pathString).toStdString();

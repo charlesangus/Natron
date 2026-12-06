@@ -30,6 +30,7 @@
 
 #include <atomic>
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -98,9 +99,36 @@ struct VolumeLimits {
     bool singleFile = false;
     // The field names it renders; every name when empty.
     PXR_NS::TfTokenVector fieldNames;
+    // By field name, the OpenVDB value type the field's grid must have. A delegate that fails the
+    // whole volume over a grid of another type is given the volume without that field.
+    std::map<PXR_NS::TfToken, std::string> gridTypes;
+    // Whether a volume with no field named density that it can render has the field
+    // StormVolumeDefaultMaterial::chooseField() picks among its other fields, of density's grid
+    // type, bound as its density.
+    bool densityFallback = false;
 
     static VolumeLimits moonRay() WARN_UNUSED_RETURN;
 };
+
+// A volume field as planFields() weighs it.
+struct FieldGrid {
+    // The name the volume binds the field under.
+    PXR_NS::TfToken name;
+    // OpenVDB's value type of the grid the field reads, empty when it is not known.
+    std::string valueType;
+    bool isLevelSet = false;
+};
+
+struct FieldPlan {
+    // The fields left out for a grid of a type the limits' gridTypes rule out.
+    PXR_NS::TfTokenVector leftOut;
+    // The field bound as density in place of a missing one, empty for none.
+    PXR_NS::TfToken density;
+};
+
+// What a delegate with limits is given of a volume with fields: VolumeLimits says how.
+FieldPlan planFields(const std::vector<FieldGrid>& fields,
+                     const VolumeLimits& limits) WARN_UNUSED_RETURN;
 
 /**
  * @brief The stage's UsdVolVolume prims, found once per stage edit so a change of time alone does
@@ -114,7 +142,9 @@ std::vector<PXR_NS::SdfPath> volumePrims(const PXR_NS::UsdStageRefPtr& stage,
 /**
  * @brief What of volumes' fields at time a delegate with limits cannot render, a line per problem,
  * naming each volume and field: field prims or files missing, unreadable files, grids not in their
- * file and fields outside limits. Each distinct file is read once, and only its grids' metadata.
+ * file, fields outside limits and fields whose grid is of a type limits rule out; a field
+ * limits bind as density in place of a missing one is not named. Each distinct file is read
+ * once, and only its grids' metadata.
  * Partial once cancel is set, for the caller to drop.
  **/
 std::string volumeWarningText(const PXR_NS::UsdStageRefPtr& stage,

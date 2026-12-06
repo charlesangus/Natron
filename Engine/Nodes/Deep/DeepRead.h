@@ -63,9 +63,10 @@ public:
         .description = "Read a deep EXR file, scanline or tiled, as deep data: every pixel's "
                        "sample list and every channel the file carries, including deep AOVs, "
                        "in the order the file stores them.",
-        .grouping = PLUGIN_GROUP_DEEP,
+        .grouping = PLUGIN_GROUP_DEEP_UTILITY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-read.svg",
         .isWriter = false,
         .outputKind = eDataKindDeep,
     };

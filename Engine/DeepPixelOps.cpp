@@ -30,18 +30,13 @@
 
 NATRON_NAMESPACE_ENTER
 
-namespace {
-
-// Returns 1 - (1 - alpha)^fraction for fraction in [0, 1], i.e. the alpha accumulated over the
-// leading `fraction` portion of a volumetric sample's depth extent (OpenEXR "Interpreting Deep
-// Pixels", the split-a-volume-sample formula). Evaluated as -expm1(fraction * log1p(-alpha))
-// rather than 1 - pow(1 - alpha, fraction): forming (1 - alpha) directly loses precision for
+// Evaluated as -expm1(fraction * log1p(-alpha)) rather than 1 - pow(1 - alpha, fraction): forming (1 - alpha) directly loses precision for
 // small alpha (log1p(-alpha) does not), and forming 1 - (something close to 1) loses precision
 // for small results (expm1 does not). fraction == 0 or 1, and alpha <= 0 or >= 1, are handled
 // directly to avoid a 0 * -inf indeterminate form when alpha == 1 makes log1p(-alpha) == -inf.
 float
-volumeAlphaOverFraction(float alpha,
-                        float fraction)
+DeepPixelOps::volumeAlphaOverFraction(float alpha,
+                                      float fraction)
 {
     if (fraction <= 0.f) {
         return 0.f;
@@ -58,6 +53,8 @@ volumeAlphaOverFraction(float alpha,
 
     return -std::expm1(fraction * std::log1p(-(double)alpha));
 }
+
+namespace {
 
 void
 copySample(const DeepPixelView& src,
@@ -341,6 +338,128 @@ flattenFrontToBack(const DeepPixelView& tidyPixel,
             }
             outChannels[c] += accumulated;
         }
+    }
+}
+
+void
+prepareHoldoutMatte(const DeepPixelView& holdoutPixel,
+                    DeepHoldoutMatte* holdout)
+{
+    tidySamples(holdoutPixel, &holdout->matte, &holdout->tidyWork);
+
+    const DeepPixelView matte = holdout->matte.view();
+    holdout->boundaries.clear();
+    for (int s = 0; s < matte.numSamples; ++s) {
+        holdout->boundaries.push_back(matte.z[s]);
+        if (!matte.isPointSample(s)) {
+            holdout->boundaries.push_back(matte.zbackAt(s));
+        }
+    }
+    std::sort(holdout->boundaries.begin(), holdout->boundaries.end());
+    holdout->boundaries.erase(std::unique(holdout->boundaries.begin(), holdout->boundaries.end()), holdout->boundaries.end());
+}
+
+int
+heldOutSampleCount(const DeepPixelView& pixel,
+                   const DeepHoldoutMatte& holdout)
+{
+    int count = 0;
+
+    for (int s = 0; s < pixel.numSamples; ++s) {
+        count += 1;
+        if (!pixel.isPointSample(s)) {
+            count += countInteriorCuts(holdout.boundaries, pixel.z[s], pixel.zbackAt(s));
+        }
+    }
+
+    return count;
+}
+
+float
+holdoutTransmittance(float z,
+                     float zback,
+                     DeepHoldoutMatte* holdout)
+{
+    const DeepPixelView matte = holdout->matte.view();
+    const bool pointPiece = zback <= z;
+    const float back = pointPiece ? z : zback;
+    float transmittance = 1.f;
+
+    for (int g = 0; g < matte.numSamples; ++g) {
+        const float zg = matte.z[g];
+        const float zbg = matte.zbackAt(g);
+        const float alpha = matte.channels[matte.alphaChannelIndex][g];
+
+        if (zbg <= zg) {
+            // A point sample of the matte sorts before a volumetric range starting at its depth,
+            // and merges with a point range at its depth.
+            if ((zg < z) || ((zg == z) && !pointPiece)) {
+                transmittance *= 1.f - alpha;
+            } else if (zg == z) {
+                transmittance *= 1.f - 0.5f * alpha;
+            }
+            continue;
+        }
+        if (zbg <= z) {
+            transmittance *= 1.f - alpha;
+            continue;
+        }
+        if (zg >= back) {
+            continue;
+        }
+
+        holdout->pieces.reset(1, 0);
+        holdout->pieces.setSampleCount(3);
+        const MutableDeepPixelView pieces = holdout->pieces.view();
+        pieces.z[0] = zg;
+        pieces.zback[0] = zbg;
+        pieces.channels[0][0] = alpha;
+        int coincident = 0;
+        if (zg < z) {
+            splitVolumeSample(pieces, 0, z, pieces, 0, 1);
+            transmittance *= 1.f - pieces.channels[0][0];
+            coincident = 1;
+        }
+        if (pointPiece) {
+            continue;
+        }
+        if (pieces.zback[coincident] > zback) {
+            splitVolumeSample(pieces, coincident, zback, pieces, coincident, 2);
+        }
+        transmittance *= 1.f - 0.5f * pieces.channels[0][coincident];
+    }
+
+    return transmittance;
+} // holdoutTransmittance
+
+void
+holdOutSamples(const DeepPixelView& pixel,
+               DeepHoldoutMatte* holdout,
+               const MutableDeepPixelView& out)
+{
+    const std::vector<float>& boundaries = holdout->boundaries;
+    int slot = 0;
+
+    for (int s = 0; s < pixel.numSamples; ++s) {
+        const int firstPiece = slot;
+
+        copySample(pixel, s, out, slot);
+        if (!pixel.isPointSample(s)) {
+            const std::vector<float>::const_iterator end = std::lower_bound(boundaries.begin(), boundaries.end(), pixel.zbackAt(s));
+            for (std::vector<float>::const_iterator it = std::upper_bound(boundaries.begin(), boundaries.end(), pixel.z[s]); it < end; ++it) {
+                splitVolumeSample(out, slot, *it, out, slot, slot + 1);
+                ++slot;
+            }
+        }
+        for (int piece = firstPiece; piece <= slot; ++piece) {
+            const float transmittance = holdoutTransmittance(out.z[piece], out.zback[piece], holdout);
+            if (transmittance != 1.f) {
+                for (int c = 0; c < out.numChannels; ++c) {
+                    out.channels[c][piece] *= transmittance;
+                }
+            }
+        }
+        ++slot;
     }
 }
 

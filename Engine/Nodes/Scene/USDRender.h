@@ -41,6 +41,7 @@
 #include <string>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/Metadata/ImageMetadata.h"
@@ -242,6 +243,9 @@ public:
     // input scene for the active prim rather than taking a render's.
     static std::uint64_t specAovsComputeCount();
     static std::uint64_t specAovsReadCount();
+    // How many times any USDRender refreshed its readers' layers on the main thread because a spec
+    // stored after a provisional answer declares other layers than that answer did.
+    static std::uint64_t specLayersRefreshCount();
     // Waits up to timeoutMs for the settings worker's summary and spec reads to end. False on timeout.
     bool waitForSettingsReads(int timeoutMs) const;
     // For tests: called with the time on the thread of every summary read for a render settings
@@ -360,9 +364,20 @@ private:
     // Under _specMutex: drops the specs stored before the last clearSpecAovs().
     void dropClearedSpecAovs() const;
 
-    // On the settings worker: reads every spec the main thread was given a provisional one for
-    // under the node's hash, and refreshes the layer menus when its layers differ from those.
+    // On the settings worker: reads the spec of every frame the main thread was given a
+    // provisional one for, under whatever hash the node has now.
     void readWantedSpecAovs() const;
+
+    // What getComponentsNeededAndProduced() takes from a spec: its renderer and declared layers.
+    static std::vector<std::string> specLayerIds(const std::shared_ptr<const SpecAovs>& spec);
+
+    // Outside _specMutex: once the spec stored under key differs in its layers from the provisional
+    // answer the main thread was given for frame, refreshes the readers of the node's layers, once.
+    void settleGivenSpecLayers(const FrameKey& frame, const HashedFrameKey& key) const;
+
+    // Queues the main-thread refresh of the node's metadata and of the layer menus downstream,
+    // unless the node is stopping, its render is aborted or the application is quitting.
+    void scheduleLayersRefresh() const;
 
     // Posts the settings worker's read of the summaries and specs the main thread was given
     // provisional ones for under hash, unless one is posted and not yet started.
@@ -544,11 +559,10 @@ private:
     // outside it.
     mutable RecentFrames<HashedFrameKey, std::shared_ptr<const SpecAovs>> _specAovs;
     mutable std::shared_ptr<const SpecAovs> _lastSpecAovs;
-    struct WantedSpecAovs {
-        U64 hash = 0;
-        std::shared_ptr<const SpecAovs> given;
-    };
-    mutable std::map<FrameKey, WantedSpecAovs> _specAovsWanted;
+    mutable std::set<FrameKey> _specAovsWanted;
+    // Under _specMutex: the layers (specLayerIds()) of the provisional answer each frame's main-thread
+    // readers hold. Kept when a posted read is dropped, so that a later store still corrects them.
+    mutable std::map<FrameKey, std::vector<std::string>> _specLayersGiven;
     mutable U64 _specAovsDroppedAt = 0;
     // Incremented by clearSpecAovs(); a read begun before an increment is not stored.
     std::atomic<U64> _specGeneration { 0 };

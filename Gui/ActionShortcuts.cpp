@@ -226,9 +226,17 @@ ActionWithShortcut::ActionWithShortcut(const std::string & group,
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DTranslateTool);
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DRotateTool);
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DScaleTool);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DTransformTool);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DNodeHandleTool);
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DCycleTool);
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DToggleSpace);
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DTogglePivot);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DTogglePivotMode);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DHandleBigger);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DHandleSmaller);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DTogglePersistent);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DToggleDetach);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DKeyTransform);
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DPickwalkParent);
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DPickwalkChild);
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DPickwalkPrevSibling);
@@ -243,6 +251,7 @@ ActionWithShortcut::ActionWithShortcut(const std::string & group,
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DConvertToEdges);
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DConvertToPrimitives);
     (void)QT_TR_NOOP(kShortcutDescActionViewer3DReselect);
+    (void)QT_TR_NOOP(kShortcutDescActionViewer3DPatternSelect);
 
     QString actionIDStr = QString::fromUtf8( actionID.c_str() );
     std::list<QKeySequence> seq = getKeybind(_group, actionIDStr);
@@ -654,9 +663,22 @@ getViewer3DDefaultKeyBindings()
         { kShortcutIDActionViewer3DTranslateTool, kShortcutDescActionViewer3DTranslateTool, Qt::NoModifier, Qt::Key_T, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DRotateTool, kShortcutDescActionViewer3DRotateTool, Qt::NoModifier, Qt::Key_R, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DScaleTool, kShortcutDescActionViewer3DScaleTool, Qt::NoModifier, Qt::Key_E, Qt::NoModifier, Qt::Key(0) },
+        // Y already cycles the tools, and reaches this one after Scale.
+        { kShortcutIDActionViewer3DTransformTool, kShortcutDescActionViewer3DTransformTool, Qt::NoModifier, Qt::Key(0), Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DNodeHandleTool, kShortcutDescActionViewer3DNodeHandleTool, Qt::NoModifier, Qt::Key_Return, Qt::NoModifier, Qt::Key_Enter },
         { kShortcutIDActionViewer3DCycleTool, kShortcutDescActionViewer3DCycleTool, Qt::NoModifier, Qt::Key_Y, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DToggleSpace, kShortcutDescActionViewer3DToggleSpace, Qt::NoModifier, Qt::Key_D, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DTogglePivot, kShortcutDescActionViewer3DTogglePivot, Qt::NoModifier, Qt::Key(0), Qt::NoModifier, Qt::Key(0) },
+        // The Viewer's zoom, next view and player stop keys, which the 3D view takes while it has the focus.
+        { kShortcutIDActionViewer3DTogglePivotMode, kShortcutDescActionViewer3DTogglePivotMode, Qt::NoModifier, Qt::Key_Insert, Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DHandleBigger, kShortcutDescActionViewer3DHandleBigger, Qt::NoModifier, Qt::Key_Plus, Qt::NoModifier, Qt::Key_Equal },
+        { kShortcutIDActionViewer3DHandleSmaller, kShortcutDescActionViewer3DHandleSmaller, Qt::NoModifier, Qt::Key_Minus, Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DTogglePersistent, kShortcutDescActionViewer3DTogglePersistent, Qt::NoModifier, Qt::Key(0), Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DToggleDetach, kShortcutDescActionViewer3DToggleDetach, Qt::NoModifier, Qt::Key_Apostrophe, Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DKeyTransform, kShortcutDescActionViewer3DKeyTransform, Qt::NoModifier, Qt::Key_K, Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DToggleSnap, kShortcutDescActionViewer3DToggleSnap, Qt::NoModifier, Qt::Key(0), Qt::NoModifier, Qt::Key(0) },
+        // Shares V with Perspective View: held through a handle drag it snaps, tapped it changes the view.
+        { kShortcutIDActionViewer3DSnapHold, kShortcutDescActionViewer3DSnapHold, Qt::NoModifier, Qt::Key_V, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DSetSelectionOnNode, kShortcutDescActionViewer3DSetSelectionOnNode, Qt::ControlModifier | Qt::ShiftModifier, Qt::Key_E, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DCreateFromSelection, kShortcutDescActionViewer3DCreateFromSelection, Qt::NoModifier, Qt::Key_Tab, Qt::NoModifier, Qt::Key(0) },
         // B is the Viewer's Blue key, which the 3D view does not use; it takes it only while it
@@ -683,6 +705,7 @@ getViewer3DDefaultKeyBindings()
         { kShortcutIDActionViewer3DConvertToEdges, kShortcutDescActionViewer3DConvertToEdges, Qt::ControlModifier, Qt::Key_F10, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DConvertToPrimitives, kShortcutDescActionViewer3DConvertToPrimitives, Qt::ControlModifier, Qt::Key_F11, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DReselect, kShortcutDescActionViewer3DReselect, Qt::NoModifier, Qt::Key_QuoteLeft, Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DPatternSelect, kShortcutDescActionViewer3DPatternSelect, Qt::ShiftModifier, Qt::Key_P, Qt::NoModifier, Qt::Key(0) },
     };
 
     return bindings;

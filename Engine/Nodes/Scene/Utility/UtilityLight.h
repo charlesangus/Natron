@@ -112,6 +112,8 @@ struct UtilityLightDesc {
     // collection that holds every prim.
     PXR_NS::TfToken lightLink;
     PXR_NS::TfToken shadowLink;
+    // The light group whose lightgroup:<name> AOV takes the light's contribution; empty for the default group.
+    PXR_NS::TfToken lightGroup;
     // Why the IES file could not be used; empty when it could or there is none.
     std::string iesProblem;
 };

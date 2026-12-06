@@ -26,9 +26,11 @@
 #include "WavefrontCpu.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <iterator>
+#include <utility>
 #include <vector>
 
 #include "Engine/Nodes/Scene/Utility/EmbreeTracer.h"
@@ -225,6 +227,22 @@ renderTile(const WavefrontFrame& frame,
     buffers.primIdOut = primId.data();
     buffers.instanceIdOut = instanceId.data();
 
+    const WavefrontAovs wanted = film.aovs();
+    const std::uint32_t dataAovs = wavefrontDataAovs(wanted);
+    const std::uint32_t lightGroups = wavefrontLightGroupCount(wanted);
+    const bool splits = wavefrontSplitsLighting(wanted);
+    std::vector<float> aovOut(count * wavefrontAovFloats(wanted));
+    const std::array<float, kKernelCameraRows * 4> cameraRows = wavefrontCameraRows(frame);
+    const std::vector<std::uint32_t> groupPlanes = lightGroups > 0 ? wavefrontLightGroupPlanes(tables, wanted) : std::vector<std::uint32_t>();
+
+    params.aovs = dataAovs;
+    params.aovLayout[1] = lightGroups;
+    params.aovLayout[2] = groupPlanes.empty() ? kKernelNoLightGroup : groupPlanes.back();
+    buffers.aovOut = aovOut.empty() ? nullptr : aovOut.data();
+    buffers.cameraRows = cameraRows.data();
+    buffers.lightGroupPlanes = groupPlanes.empty() ? nullptr : groupPlanes.data();
+    buffers.lightGroupPlaneCount = groupPlanes.size();
+
     // The rays the paths go on with, as many as the batch last shaded and in its layout.
     std::vector<float> nextRays(limit > 0 ? count * kKernelRayArrays : 0);
     std::vector<KernelPathState> nextPaths(limit > 0 ? count : 0);
@@ -234,6 +252,7 @@ renderTile(const WavefrontFrame& frame,
     std::vector<float> shadowRays(shadowCapacity * kKernelRayArrays);
     std::vector<float> contributions(shadowCapacity * 4);
     std::vector<std::uint32_t> shadowLights(shadowCapacity);
+    std::vector<std::uint32_t> shadowLobes(splits ? shadowCapacity * kKernelShadowLobeWords : 0);
     std::vector<std::uint8_t> blocked(resolveShadows ? 0 : shadowCapacity);
     std::vector<std::uint32_t> blockedWords(shadowCapacity);
     const OcclusionFilter filter = tables.occlusionFilter(shadowLights.data());
@@ -243,6 +262,7 @@ renderTile(const WavefrontFrame& frame,
     buffers.shadowRays = shadowRays.data();
     buffers.shadowContributions = contributions.data();
     buffers.shadowLights = shadowLights.data();
+    buffers.shadowLobes = shadowLobes.empty() ? nullptr : shadowLobes.data();
     params.lighting[1] = batch;
     params.lighting[2] = tables.linkWords();
     params.lighting[3] = lightCount;
@@ -290,9 +310,9 @@ renderTile(const WavefrontFrame& frame,
                 std::copy(blocked.begin(), blocked.begin() + static_cast<std::ptrdiff_t>(shadowCount), blockedWords.begin());
             }
 
-            const KernelShadeLightsParams lightsParams { static_cast<std::uint32_t>(n), batch, { 0u, 0u } };
+            const KernelShadeLightsParams lightsParams { static_cast<std::uint32_t>(n), batch, dataAovs, lightGroups, static_cast<std::uint32_t>(count), { 0u, 0u, 0u } };
 
-            runShadeLightsKernel(lightsParams, colorOut, contributions.data(), blockedWords.data());
+            runShadeLightsKernel(lightsParams, colorOut, contributions.data(), blockedWords.data(), buffers.shadowLobes, buffers.aovOut, aovOut.size());
             first += batch;
         } while (first < lightCount);
 
@@ -390,10 +410,28 @@ renderTile(const WavefrontFrame& frame,
     tile.rect = rect;
     tile.hitGeometry = hits.geometry;
     tile.weight = weights.data();
-    tile.color = color.data();
-    tile.depth = depth.data();
-    tile.primId = primId.data();
-    tile.instanceId = instanceId.data();
+    const std::pair<UtilityAov, const void*> planes[] = {
+        { UtilityAov::Color, color.data() },
+        { UtilityAov::Depth, depth.data() },
+        { UtilityAov::PrimId, primId.data() },
+        { UtilityAov::InstanceId, instanceId.data() },
+    };
+
+    for (const std::pair<UtilityAov, const void*>& plane : planes) {
+        if (wanted.has(plane.first)) {
+            tile.setPlane(plane.first, plane.second);
+        }
+    }
+    for (std::size_t index = 0; index < kUtilityAovCount; ++index) {
+        const UtilityAov aov = static_cast<UtilityAov>(index);
+
+        if (index < 32 && ((dataAovs >> index) & 1u)) {
+            tile.setPlane(aov, aovOut.data() + wavefrontDataAovOffset(dataAovs, aov, count));
+        }
+    }
+    if (lightGroups > 0) {
+        tile.lightGroups = aovOut.data() + wavefrontLightGroupOffset(dataAovs, 0, count);
+    }
     tile.background = wavefrontShowsBackground(frame, tables);
     film.writeTile(tile);
 

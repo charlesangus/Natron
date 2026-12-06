@@ -78,6 +78,10 @@ struct ShadeSurfaceGlobals {
     KernelBuffer nextRays;
     KernelBuffer nextPaths;
     KernelBuffer liveBounces;
+    KernelBuffer aovOut;
+    KernelBuffer cameraRows;
+    KernelBuffer shadowLobes;
+    KernelBuffer lightGroupPlanes;
     const NATRON_NAMESPACE::KernelShadeParams* params;
 };
 
@@ -104,11 +108,28 @@ struct ShadeLightsGlobals {
     KernelBuffer colorOut;
     KernelBuffer shadowContributions;
     KernelBuffer blocked;
+    KernelBuffer shadowLobes;
+    KernelBuffer aovOut;
     const NATRON_NAMESPACE::KernelShadeLightsParams* params;
+};
+
+struct CryptomatteGlobals {
+    KernelBuffer hitGeometry;
+    KernelBuffer weights;
+    KernelBuffer ids;
+    KernelBuffer slotTable;
+    KernelBuffer totals;
+    const NATRON_NAMESPACE::KernelCryptomatteParams* params;
 };
 
 // numthreads in every kernel.
 const std::uint32_t kGroupSize = 64;
+
+// What ShadeSurface's cameraRows binding reads when nothing asks for an AOV of the camera: an identity
+// view, and zero scales that give zero motion vectors.
+const float kNoCameraRows[NATRON_NAMESPACE::kKernelCameraRows * 4] = { 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f };
+
+const std::uint32_t kNoLightGroups[1] = { NATRON_NAMESPACE::kKernelNoLightGroup };
 
 KernelVarying
 varyingFor(std::size_t count)
@@ -122,6 +143,7 @@ extern "C" void utilityRayGenUv(KernelVarying*, void* entryPointParams, void* gl
 extern "C" void utilityShadeSurface(KernelVarying*, void* entryPointParams, void* globalParams);
 extern "C" void utilityResolveHits(KernelVarying*, void* entryPointParams, void* globalParams);
 extern "C" void utilityShadeLights(KernelVarying*, void* entryPointParams, void* globalParams);
+extern "C" void utilityCryptomatte(KernelVarying*, void* entryPointParams, void* globalParams);
 
 NATRON_NAMESPACE_ENTER
 
@@ -150,6 +172,7 @@ tableAddresses(const KernelShadeBuffers& buffers)
     addresses[eKernelTableTexels] = hostAddress(buffers.texels);
     addresses[eKernelTableInstanceMotion] = hostAddress(buffers.instanceMotion);
     addresses[eKernelTableMotionRows] = hostAddress(buffers.motionRows);
+    addresses[eKernelTablePrimvars] = hostAddress(buffers.primvars);
 
     return addresses;
 }
@@ -231,6 +254,8 @@ runShadeSurfaceKernel(const KernelShadeParams& params,
     // The tile's own scan of the continuations tells which paths go on, so the flags are not read.
     std::vector<std::uint32_t> liveBounces(continues ? params.bounce[1] : 0);
     const std::array<KernelTableAddress, eKernelTableCount> addresses = tableAddresses(buffers);
+    const std::size_t aovFloats = static_cast<std::size_t>(params.aovLayout[0]) * (kernelDataAovFloats(params.aovs) + 3 * params.aovLayout[1]);
+    const bool splits = buffers.shadowLobes && ((params.aovs & kKernelLightingAovs) != 0 || params.aovLayout[1] != 0);
     ShadeSurfaceGlobals globals {
         { buffers.rays, count * kKernelRayArrays },
         { buffers.hitSurface, count * 3 },
@@ -252,6 +277,10 @@ runShadeSurfaceKernel(const KernelShadeParams& params,
         { buffers.nextRays, continues ? count * kKernelRayArrays : 0 },
         { buffers.nextPaths, continues ? count : 0 },
         { liveBounces.data(), liveBounces.size() },
+        { buffers.aovOut, buffers.aovOut ? aovFloats : 0 },
+        { buffers.cameraRows ? buffers.cameraRows : kNoCameraRows, kKernelCameraRows },
+        { buffers.shadowLobes, splits ? shadowCount * 2 : 0 },
+        { buffers.lightGroupPlanes ? buffers.lightGroupPlanes : kNoLightGroups, buffers.lightGroupPlanes ? buffers.lightGroupPlaneCount : 1 },
         &params,
     };
 
@@ -299,7 +328,10 @@ void
 runShadeLightsKernel(const KernelShadeLightsParams& params,
                      float* colorOut,
                      const float* shadowContributions,
-                     const std::uint32_t* blocked)
+                     const std::uint32_t* blocked,
+                     const std::uint32_t* shadowLobes,
+                     float* aovOut,
+                     std::size_t aovFloats)
 {
     const std::size_t count = params.count;
 
@@ -313,10 +345,40 @@ runShadeLightsKernel(const KernelShadeLightsParams& params,
         { colorOut, count },
         { shadowContributions, shadowCount },
         { blocked, shadowCount },
+        { shadowLobes, shadowLobes ? shadowCount * 2 : 0 },
+        { aovOut, aovOut ? aovFloats : 0 },
         &params,
     };
 
     utilityShadeLights(&varying, nullptr, &globals);
+}
+
+void
+runCryptomatteKernel(const KernelCryptomatteParams& params,
+                     const std::uint32_t* hitGeometry,
+                     const float* weights,
+                     const std::uint32_t* ids,
+                     std::uint32_t* slotTable,
+                     float* totals)
+{
+    const std::size_t count = params.count;
+
+    if (count == 0) {
+        return;
+    }
+
+    KernelVarying varying = varyingFor(count);
+    const std::size_t pixels = static_cast<std::size_t>(params.filmWidth) * params.filmHeight;
+    CryptomatteGlobals globals {
+        { hitGeometry, count },
+        { weights, count },
+        { ids, count },
+        { slotTable, pixels * params.slotCount * kKernelCryptomatteSlotWords },
+        { totals, pixels },
+        &params,
+    };
+
+    utilityCryptomatte(&varying, nullptr, &globals);
 }
 
 NATRON_NAMESPACE_EXIT

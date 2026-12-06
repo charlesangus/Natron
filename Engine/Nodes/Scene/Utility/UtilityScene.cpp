@@ -106,12 +106,14 @@ UtilityScene::GeometryId
 UtilityScene::addGeometry(const SdfPath& path,
                           int primId)
 {
+    const std::uint32_t cryptoObject = path.IsEmpty() ? 0u : utilityCryptomatteHash(path.GetString());
     std::lock_guard<std::mutex> l(_mutex);
     const GeometryId id = _nextId++;
     Record& record = _records[id];
 
     record.geometry.path = path;
     record.geometry.primId = primId;
+    record.geometry.cryptoObject = cryptoObject;
     ++_version;
 
     return id;
@@ -266,6 +268,21 @@ UtilityScene::setMaterialId(GeometryId id,
 
     if (TF_VERIFY(it != _records.end()) && it->second.geometry.materialId != materialId) {
         it->second.geometry.materialId = materialId;
+        it->second.geometry.cryptoMaterial = materialId.IsEmpty() ? 0u : utilityCryptomatteHash(materialId.GetString());
+        ++_version;
+    }
+}
+
+void
+UtilityScene::setAssetPath(GeometryId id,
+                           const SdfPath& assetPath)
+{
+    std::lock_guard<std::mutex> l(_mutex);
+    const auto it = _records.find(id);
+
+    if (TF_VERIFY(it != _records.end()) && it->second.geometry.assetPath != assetPath) {
+        it->second.geometry.assetPath = assetPath;
+        it->second.geometry.cryptoAsset = assetPath.IsEmpty() ? 0u : utilityCryptomatteHash(assetPath.GetString());
         ++_version;
     }
 }
@@ -314,6 +331,30 @@ UtilityScene::setUnwrapSt(GeometryId id,
     geometry.hasUnwrapSt = hasSt;
     geometry.unwrapStBinding = binding;
     geometry.unwrapSt = st;
+    ++_version;
+}
+
+void
+UtilityScene::setAovPrimvar(GeometryId id,
+                            bool hasPrimvar,
+                            ColorBinding binding,
+                            const VtVec3fArray& values)
+{
+    std::lock_guard<std::mutex> l(_mutex);
+    const auto it = _records.find(id);
+
+    if (!TF_VERIFY(it != _records.end())) {
+        return;
+    }
+    Geometry& geometry = it->second.geometry;
+
+    if (geometry.hasAovPrimvar == hasPrimvar && geometry.aovPrimvarBinding == binding && geometry.aovPrimvar == values) {
+        return;
+    }
+    geometry.hasAovPrimvar = hasPrimvar;
+    geometry.aovPrimvarBinding = binding;
+    geometry.aovPrimvar = values;
+    ++geometry.aovPrimvarVersion;
     ++_version;
 }
 
@@ -506,6 +547,30 @@ const std::shared_ptr<UtilityTexturePool>&
 UtilityScene::textures() const
 {
     return _textures;
+}
+
+std::array<std::set<std::string>, kUtilityCryptomatteLevels>
+UtilityScene::cryptomatteNames() const
+{
+    std::lock_guard<std::mutex> l(_mutex);
+    std::array<std::set<std::string>, kUtilityCryptomatteLevels> names;
+
+    for (const auto& entry : _records) {
+        if (!isIncluded(entry.second)) {
+            continue;
+        }
+
+        const Geometry& geometry = entry.second.geometry;
+        const SdfPath* const paths[kUtilityCryptomatteLevels] = { &geometry.path, &geometry.materialId, &geometry.assetPath };
+
+        for (std::size_t level = 0; level < kUtilityCryptomatteLevels; ++level) {
+            if (!paths[level]->IsEmpty()) {
+                names[level].insert(paths[level]->GetString());
+            }
+        }
+    }
+
+    return names;
 }
 
 std::vector<std::string>

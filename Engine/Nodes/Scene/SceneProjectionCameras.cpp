@@ -264,11 +264,15 @@ computeProjector(const PXR_NS::UsdStageRefPtr& stage,
                  HydraRender::FitModeEnum fit,
                  PXR_NS::GfMatrix4d* worldToProjector,
                  PXR_NS::GfVec4f* origin,
-                 std::string* errorMessage)
+                 std::string* errorMessage,
+                 PXR_NS::GfMatrix4d* cameraToWorld)
 {
     PXR_NS::GfFrustum frustum;
     if (!HydraRender::cameraFrustum(stage, cameraPath, time, aspect, fit, &frustum, errorMessage)) {
         return false;
+    }
+    if (cameraToWorld) {
+        *cameraToWorld = frustum.ComputeViewInverse();
     }
     *worldToProjector = frustum.ComputeViewMatrix() * frustum.ComputeProjectionMatrix() * kClipToFrame;
     if (frustum.GetProjectionType() == PXR_NS::GfFrustum::Orthographic) {

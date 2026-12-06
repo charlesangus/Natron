@@ -195,8 +195,20 @@ struct DeepTidyWorkspace {
 };
 
 /**
- * @brief One deep sample materialized as its own object, for the pixel probe and tests where a
- * single allocation per sample is irrelevant. The ops below never take one; they work on views.
+ * @brief One pixel of a holdout matte, prepared by DeepPixelOps::prepareHoldoutMatte(), together
+ * with the working storage holding samples out against it needs. Same lifetime rules as
+ * DeepPixelScratch: one per render thread, reused across pixels, growing only.
+ **/
+struct DeepHoldoutMatte {
+    DeepPixelScratch matte;
+    DeepTidyWorkspace tidyWork;
+    std::vector<float> boundaries;
+    DeepPixelScratch pieces;
+};
+
+/**
+ * @brief One deep sample materialized as its own object, for single-pixel readers such as the
+ * DeepSample node and Deep Pick, and tests, where a single allocation per sample is irrelevant. The ops below never take one; they work on views.
  **/
 struct DeepSample {
     float z;
@@ -235,6 +247,13 @@ namespace DeepPixelOps {
  **/
 void sortSamplesByDepth(const DeepPixelView& pixel,
                         std::vector<int>& order);
+
+/**
+ * @brief 1 - (1 - alpha)^fraction for fraction in [0, 1]: the alpha accumulated over the leading
+ * fraction of a volumetric sample's depth extent (OpenEXR "Interpreting Deep Pixels", the
+ * split-a-volume-sample formula). Pieces whose fractions sum to 1 composite back to alpha.
+ **/
+float volumeAlphaOverFraction(float alpha, float fraction) WARN_UNUSED_RETURN;
 
 /**
  * @brief Splits one volumetric sample of pixel into two consecutive sub-samples at an absolute
@@ -306,7 +325,50 @@ void flattenFrontToBack(const DeepPixelView& tidyPixel,
                         float* outChannels);
 
 /**
- * @brief Copies one sample out of a view into its own object. For the pixel probe and tests only.
+ * @brief Tidies holdoutPixel into holdout->matte and lists in holdout->boundaries, sorted and
+ * without duplicates, every depth at which one of the tidy matte's samples begins or ends. Only
+ * the matte's alpha is read afterwards, so a caller that can hands in a view holding alpha alone
+ * and spares the tidy every other channel.
+ **/
+void prepareHoldoutMatte(const DeepPixelView& holdoutPixel,
+                         DeepHoldoutMatte* holdout);
+
+/**
+ * @brief How many samples holdOutSamples() writes for pixel against the matte prepared in
+ * holdout: one per point sample, and one per piece the matte's boundaries cut a volumetric
+ * sample into.
+ **/
+int heldOutSampleCount(const DeepPixelView& pixel,
+                       const DeepHoldoutMatte& holdout) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The transmittance the matte prepared in holdout accumulates in front of the depth range
+ * [z, zback] (a point when zback <= z), under the ordering and the split and merge rules
+ * tidySamples() applies to the matte and that range together: a matte sample wholly in front
+ * attenuates the range in full, one coincident with it by half (Hillman's interspersed merge),
+ * and one straddling the range's front by the alpha its front part holds. The range must hold
+ * none of the matte's boundaries strictly inside it, which holdOutSamples() guarantees by cutting
+ * at them first.
+ **/
+float holdoutTransmittance(float z,
+                           float zback,
+                           DeepHoldoutMatte* holdout) WARN_UNUSED_RETURN;
+
+/**
+ * @brief Writes pixel's samples into out held out by the matte prepared in holdout: each
+ * volumetric sample is cut with splitVolumeSample() at the matte's boundaries inside it, and every
+ * resulting piece has all of its channels, alpha included, scaled by holdoutTransmittance() over
+ * it. The result is what combining pixel with the matte and dropping the matte's own colour gives.
+ * Pieces stay in pixel's order and never overlap one another more than pixel's samples did, so a
+ * tidy pixel gives a tidy result. out holds exactly heldOutSampleCount() slots and takes pixel's
+ * channels in pixel's order.
+ **/
+void holdOutSamples(const DeepPixelView& pixel,
+                    DeepHoldoutMatte* holdout,
+                    const MutableDeepPixelView& out);
+
+/**
+ * @brief Copies one sample out of a view into its own object. For single-pixel readers and tests only.
  **/
 DeepSample getSample(const DeepPixelView& pixel,
                      int sampleIndex);

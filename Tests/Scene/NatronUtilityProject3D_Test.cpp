@@ -354,8 +354,8 @@ public:
                 if (tile.hitGeometry[index] == Tracer::kNoHit) {
                     continue;
                 }
-                colors[pixel] = GfVec4f(tile.color + 4 * index);
-                primIds[pixel] = tile.primId[index];
+                colors[pixel] = GfVec4f(tile.color() + 4 * index);
+                primIds[pixel] = tile.primId()[index];
             }
         }
     }

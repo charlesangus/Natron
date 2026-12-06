@@ -24,6 +24,7 @@ Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go to $NATRON
 """
 import os
 import sys
+import time
 import traceback
 
 sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
@@ -109,6 +110,14 @@ try:
         v = view()
         return (v is not None and bool(v.property("natronSceneSynced")) and bool(v.property("natronSceneShown"))
                 and not v.property("natronSceneError"))
+
+    def stale_work():
+        v = view()
+        return str(v.property("natronSceneStaleWork") or "") if v is not None else ""
+
+    def synced_at_ms():
+        v = view()
+        return int(v.property("natronSceneSyncedAtMs") or 0) if v is not None else 0
 
     def grab_view():
         v = view()
@@ -266,7 +275,7 @@ try:
         viewer.disconnectInput(0)
         require(viewer.connectInput(0, assign), "connect the Viewer to USDAssignMaterial1")
         yield ("sleep", SETTLE_MS)
-        ok = yield ("until", lambda: scene_drawn() and card_shows_checker(), POLL_TIMEOUT_S)
+        ok = yield ("until", lambda: scene_drawn() and not stale_work() and card_shows_checker(), POLL_TIMEOUT_S)
         check(ok, "assigned through USDAssignMaterial, the card shows the projected squares (%r)" % (patch_hues(),))
         yield ("sleep", SETTLE_MS)
         save_shots("m234_assigned")
@@ -280,14 +289,14 @@ try:
         assign.disconnectInput(0)
         require(card.connectInput(0, project), "reconnect USDProject3D1 to USDCard1's Material input")
         require(viewer.connectInput(0, card), "reconnect the Viewer to USDCard1")
-        ok = yield ("until", lambda: scene_drawn() and card_shows_checker(), POLL_TIMEOUT_S)
+        ok = yield ("until", lambda: scene_drawn() and not stale_work() and card_shows_checker(), POLL_TIMEOUT_S)
         require(ok, "the card shows the projection through its own Material input again")
 
         param(project, "projectionSpace").set(1)
         param(project, "useFrameHold").set(True)
         param(project, "frameHold").set(1.0)
         yield ("sleep", SETTLE_MS)
-        ok = yield ("until", lambda: scene_drawn() and card_shows_checker(), POLL_TIMEOUT_S)
+        ok = yield ("until", lambda: scene_drawn() and not stale_work() and card_shows_checker(), POLL_TIMEOUT_S)
         check(ok, "Geometry space with Frame Hold still shows the projected squares (%r)" % (patch_hues(),))
         yield ("sleep", SETTLE_MS)
         held = signature(coloured_pixels())
@@ -395,9 +404,11 @@ try:
         cards.disconnectInput(1)
         cards.disconnectInput(0)
 
+        synced_before = int(time.time() * 1000)
         deforming_file = os.path.join(OUT, "m234_deforming.usda")
         with open(deforming_file, "w") as f:
             f.write(DEFORMING_USDA)
+        param(deforming_read, "initialDraw").setValue(3)
         param(deforming_read, "filename").set(deforming_file)
         param(assign, "primPattern").set("/Deforming")
         require(assign.connectInput(0, deforming_read), "connect USDRead1 to USDAssignMaterial1's Scene input")
@@ -406,7 +417,7 @@ try:
         py_viewer = app.getViewer(viewer.getScriptName())
         require(py_viewer is not None, "the Viewer has a Python wrapper")
         py_viewer.seek(DEFORMING_HOLD)
-        ok = yield ("until", lambda: scene_drawn() and card_shows_checker(), POLL_TIMEOUT_S)
+        ok = yield ("until", lambda: synced_at_ms() >= synced_before and scene_drawn() and not stale_work() and card_shows_checker(), POLL_TIMEOUT_S)
         check(ok, "the deforming mesh shows the projected squares at the hold (%r)" % (patch_hues(),))
         yield ("sleep", SETTLE_MS)
         save_shots("m234_deforming_held")

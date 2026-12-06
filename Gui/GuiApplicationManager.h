@@ -345,6 +345,12 @@ private:
     std::unique_ptr<GuiApplicationManagerPrivate> _imp;
 };
 
+/**
+ * @brief The icon of a nodes-menu submenu, given its two-level grouping path ("Deep/Color"), or an
+ * empty string when that submenu has none.
+ **/
+QString pluginSubmenuIconPath(const QString& grouping);
+
 NATRON_NAMESPACE_EXIT
 
 

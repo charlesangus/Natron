@@ -58,6 +58,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/GuiMacros.h"
 #include "Gui/NodeGraphLowDetailLayer.h"
+#include "Gui/NodeGraphRectItem.h"
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
 
@@ -135,6 +136,12 @@ collectItemsMeetingQuery(QGraphicsItem* item,
     QRectF itemRect = item->boundingRect();
     adjustDegenerateRect(&itemRect);
     QRectF subtreeRect = item->mapRectToParent(itemRect.united(item->childrenBoundingRect()));
+    // The halo of a node above the pipes is its sibling, and reaches past the margin.
+    const NodeGui* node = dynamic_cast<const NodeGui*>(item);
+    if (node && node->isStateIndicatorSibling()) {
+        const NodeGraphRectItem* halo = node->getStateIndicator();
+        subtreeRect = subtreeRect.united(halo->mapRectToParent(halo->boundingRect()));
+    }
     adjustDegenerateRect(&subtreeRect);
     if (!subtreeRect.intersects(queryParent)) {
         return;
@@ -164,6 +171,12 @@ gridRectOf(QGraphicsItem* item)
     QRectF itemRect = item->boundingRect();
     adjustDegenerateRect(&itemRect);
     QRectF subtreeRect = item->mapRectToParent(itemRect.united(item->childrenBoundingRect()));
+    // The halo of a node above the pipes is its sibling, and reaches past the margin.
+    const NodeGui* node = dynamic_cast<const NodeGui*>(item);
+    if (node && node->isStateIndicatorSibling()) {
+        const NodeGraphRectItem* halo = node->getStateIndicator();
+        subtreeRect = subtreeRect.united(halo->mapRectToParent(halo->boundingRect()));
+    }
     adjustDegenerateRect(&subtreeRect);
 
     return subtreeRect.adjusted(-margin, -margin, margin, margin);

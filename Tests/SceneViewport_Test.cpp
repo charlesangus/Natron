@@ -53,6 +53,7 @@
 // Before Qt's OpenGL headers.
 #include "Gui/SceneDrawStateQueue.h"
 #include "Gui/SceneGizmo.h"
+#include "Gui/SceneTransformTarget.h"
 #include "Gui/SceneViewport.h"
 #include "Gui/SelectionEngine.h"
 #include "Tests/TestWatchdog.h"
@@ -1146,6 +1147,14 @@ TEST_F(SceneViewportStorm, GradesHalfTransparentPixelsUnpremultipliedOverTheBack
     const float alpha = 0.5f;
     const double gain = 0.5;
     const double gamma = 1.8;
+    // The plate's red is above 1, so its premultiplied red exceeds alpha: the excess is light spread
+    // over the pixel, added to the covered part's colour and, over the rest, to the background.
+    const float excess = std::max(red * alpha - alpha, 0.f);
+    const float coveredRed = red - excess * (1.f - alpha) / alpha;
+    const float backgroundLinear = 0.05f;
+    const auto shown = [&](float display) {
+        return std::pow(display, 1.f / (float)gamma);
+    };
 
     SceneViewportRenderer::DisplayTransform srgb;
     srgb.gain = gain;
@@ -1155,8 +1164,9 @@ TEST_F(SceneViewportStorm, GradesHalfTransparentPixelsUnpremultipliedOverTheBack
     _renderer.getBackgroundColor(background);
     QImage image = render();
     Rgb projected = pixel(image, 97, 128);
-    const float srgbRed = std::pow(srgbEncode(red * (float)gain), 1.f / (float)gamma);
-    EXPECT_NEAR(codeValue(alpha * srgbRed + (1.f - alpha) * background[0]), projected.r, 6) << projected;
+    const float srgbRed = alpha * shown(srgbEncode(coveredRed * (float)gain))
+        + (1.f - alpha) * (shown(srgbEncode(backgroundLinear + excess * (float)gain)) - shown(srgbEncode(backgroundLinear)));
+    EXPECT_NEAR(codeValue(srgbRed + (1.f - alpha) * background[0]), projected.r, 6) << projected;
     EXPECT_NEAR(codeValue((1.f - alpha) * background[1]), projected.g, 6) << projected;
     EXPECT_NEAR(codeValue((1.f - alpha) * background[2]), projected.b, 6) << projected;
 
@@ -1168,9 +1178,10 @@ TEST_F(SceneViewportStorm, GradesHalfTransparentPixelsUnpremultipliedOverTheBack
     _renderer.getBackgroundColor(background);
     image = render();
     projected = pixel(image, 97, 128);
-    const float offsetRed = std::pow(red * (float)gain + 0.25f, 1.f / (float)gamma);
-    const float offsetBlack = std::pow(0.25f, 1.f / (float)gamma);
-    EXPECT_NEAR(codeValue(alpha * offsetRed + (1.f - alpha) * background[0]), projected.r, 6) << projected;
+    const float offsetRed = alpha * shown(coveredRed * (float)gain + 0.25f)
+        + (1.f - alpha) * (shown(backgroundLinear + excess * (float)gain + 0.25f) - shown(backgroundLinear + 0.25f));
+    const float offsetBlack = shown(0.25f);
+    EXPECT_NEAR(codeValue(offsetRed + (1.f - alpha) * background[0]), projected.r, 6) << projected;
     EXPECT_NEAR(codeValue(alpha * offsetBlack + (1.f - alpha) * background[1]), projected.g, 6) << projected;
     const Rgb outside = pixel(image, 20, 128);
     EXPECT_NEAR(codeValue(background[0]), outside.r, 2) << outside;
@@ -1350,6 +1361,7 @@ TEST_F(SceneViewportStorm, AutoLightsALightlessShadedSceneAndSceneLightsDoesNot)
         return;
     }
     EXPECT_EQ(SceneViewportRenderer::eLightingModeAuto, _renderer.getLightingMode()) << "a new view lights with Auto";
+    EXPECT_TRUE(_renderer.getShowProxy() && _renderer.getShowRender() && _renderer.getShowGuidePurpose()) << "a new view draws every purpose";
     _renderer.setDrawMode(SceneViewportRenderer::eDrawModeShaded);
 
     const Rgb byDefault = pixel(render(), 128, 128);
@@ -1572,6 +1584,8 @@ TEST_F(SceneViewportStorm, DrawsTransformHandlesOverTheScene)
     handles.primPath = "/World/Box";
     handles.opName = "xformOp:transform:Gizmo";
     _renderer.setTransformHandles(handles);
+    EXPECT_FALSE(_renderer.hasTransformHandles()) << "the select tool draws no node's handles";
+    _renderer.setTransformTool(SceneTransform::eToolNodeHandle);
     ASSERT_TRUE(_renderer.hasTransformHandles());
 
     QImage image = render();

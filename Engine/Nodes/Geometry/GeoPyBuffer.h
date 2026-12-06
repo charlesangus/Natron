@@ -41,8 +41,11 @@ NATRON_NAMESPACE_ENTER
  * Attributes are read as dense copies in element-number order, tombstones skipped, shaped
  * (N, tupleSize), or (N,) for a tuple size of 1. Numeric attributes and groups are arrays that
  * export the buffer protocol (numpy.frombuffer, memoryview) and also index like sequences;
- * string attributes are plain lists. Every value read or assigned is scattered back by commit(),
- * which keeps the pages whose content did not change shared with the input.
+ * string attributes are plain lists. Dict attributes are lists of `dict` (lists of lists of
+ * `dict` for dict arrays), built on first access. Every numeric or string value read or assigned
+ * is scattered back by commit(), which keeps the pages whose content did not change shared with
+ * the input; a dict attribute is scattered back only when the script assigned it, so one that was
+ * only read keeps its pages and table.
  *
  * Element counts never change while the script runs: added and removed points and primitives
  * are queued and applied by commit(), after the attribute writes, with new elements numbered
@@ -77,8 +80,8 @@ public:
 
     /**
      * @brief Writes the script's values and queued element changes into the builder. False with
-     * @p error set when a value no longer fits its attribute (a string list resized or holding
-     * other than strings) or an element change is invalid; the builder may then be partly
+     * @p error set when a value no longer fits its attribute (a string or dict list resized or
+     * holding other than strings or storable dicts) or an element change is invalid; the builder may then be partly
      * written and must be discarded.
      **/
     bool commit(std::string* error);

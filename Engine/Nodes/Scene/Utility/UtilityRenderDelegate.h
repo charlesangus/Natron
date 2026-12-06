@@ -138,6 +138,19 @@
 #define kUtilityDefaultShutter 0.5f
 #define kUtilityDefaultShutterSegments 1
 
+// What the motionFwd and motionBwd AOVs measure: Motion Vector Mode, a TfToken, one of the four values
+// below. Pixels per frame, the default; the pixels moved while the shutter is open; view-space units
+// per frame; or pixels per frame over the window's width and height. A closed shutter gives zero vectors.
+#define kUtilitySettingMotionVectorMode "motionVectorMode"
+#define kUtilityMotionVectorsPixelsPerFrame "pixelsPerFrame"
+#define kUtilityMotionVectorsDistance "distance"
+#define kUtilityMotionVectorsVelocity "velocity"
+#define kUtilityMotionVectorsNormalized "normalized"
+
+// Cryptomatte Depth, an int of at least 1: how many (id, coverage) ranks each pixel of a Cryptomatte level keeps,
+// kWavefrontDefaultCryptomatteDepth by default. The ids past it with the least coverage are dropped.
+#define kUtilitySettingCryptomatteDepth "cryptomatteDepth"
+
 // How pixels map to rays: Projection, a TfToken, one of the four values below. Overscan, an int, is how
 // many pixels the frame grows by on every side, for each projection but uvUnwrap. A uvUnwrap render
 // bakes the prim at UV Prim, a std::string path, through its UV Primvar, a std::string, over the UDIM
@@ -269,6 +282,17 @@ public:
     std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::HdDirtyBits>> takeSyncsAgain();
 
     /**
+     * @brief The primvar the bound primvars:<name> AOV shows, which meshes pull as they sync: empty when
+     * none is bound. Only one is pulled, so a render shows the first such AOV and leaves others clear. MT-safe.
+     **/
+    void setAovPrimvar(const PXR_NS::TfToken& name);
+    PXR_NS::TfToken aovPrimvar() const;
+
+    // The names of the Cryptomatte layers the last frame bound, which the render stats give metadata for. MT-safe.
+    void setCryptomatteAovs(const PXR_NS::TfTokenVector& names);
+    PXR_NS::TfTokenVector cryptomatteAovs() const;
+
+    /**
      * @brief Runs body on a thread of its own and returns at once, because Hydra's sync and everything
      * else under Render() holds locks the host's main thread can block on. Returns false, without
      * running it, when stopped. A frame must not be running.
@@ -317,6 +341,9 @@ private:
     std::atomic<std::chrono::steady_clock::rep> _stoppedFrameEndedAt { 0 };
     std::mutex _syncAgainMutex;
     std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::HdDirtyBits>> _syncAgain;
+    mutable std::mutex _aovPrimvarMutex;
+    PXR_NS::TfToken _aovPrimvar;
+    PXR_NS::TfTokenVector _cryptomatteAovs;
     // Serializes starting and waiting for frames, and is held only for as long as a cancelled frame takes to return.
     std::mutex _threadMutex;
     // One thread draws every frame, so a frame does not pay for a thread's creation.

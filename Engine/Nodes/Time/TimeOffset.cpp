@@ -124,7 +124,7 @@ TimeOffsetOp::route(const Params& params,
 }
 
 TimeOffset::TimeOffset(NodePtr node)
-    : ImageNode<TimeOffsetOp>(node)
+    : TimeRouteNode<TimeOffsetOp>(node)
 {
 }
 

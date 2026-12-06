@@ -171,12 +171,6 @@ allocateDeepChannel(const DeepImagePtr& image,
     return buf.dataForWriting();
 }
 
-bool
-isDepthChannelName(const std::string& name)
-{
-    return (name == "Z") || (name == "ZBack");
-}
-
 // Calls pixel(x, y, pixelIndex) for every pixel of chunk, pixelIndex being its index into the
 // sample table of a DeepImage over bounds.
 template <typename PixelFunc>
@@ -802,7 +796,7 @@ NativeEffectBase::copyDeepInputOverOutputBounds(const DeepRenderActionArgs& args
     std::vector<const float*> inputChannels;
     int alphaChannelIndex = -1;
     for (std::map<std::string, DeepChannelBuffer>::const_iterator it = input->getChannels().begin(); it != input->getChannels().end(); ++it) {
-        if (isDepthChannelName(it->first) || (std::find(dropNames.begin(), dropNames.end(), it->first) != dropNames.end())) {
+        if (isDeepDepthChannelName(it->first) || (std::find(dropNames.begin(), dropNames.end(), it->first) != dropNames.end())) {
             continue;
         }
         if (it->first == "A") {
@@ -812,7 +806,7 @@ NativeEffectBase::copyDeepInputOverOutputBounds(const DeepRenderActionArgs& args
         inputChannels.push_back(it->second.data());
     }
     for (std::size_t c = 0; c < extraNames.size(); ++c) {
-        if (!isDepthChannelName(extraNames[c]) && (std::find(copyNames.begin(), copyNames.end(), extraNames[c]) == copyNames.end())) {
+        if (!isDeepDepthChannelName(extraNames[c]) && (std::find(copyNames.begin(), copyNames.end(), extraNames[c]) == copyNames.end())) {
             copyNames.push_back(extraNames[c]);
         }
     }
@@ -870,7 +864,7 @@ NativeEffectBase::renderDeepFromInput(const DeepRenderActionArgs& args,
     std::vector<const float*> inputChannels;
     int inputAlphaChannelIndex = -1;
     for (std::map<std::string, DeepChannelBuffer>::const_iterator it = input->getChannels().begin(); it != input->getChannels().end(); ++it) {
-        if (isDepthChannelName(it->first)) {
+        if (isDeepDepthChannelName(it->first)) {
             continue;
         }
         if (it->first == "A") {
@@ -978,7 +972,7 @@ NativeEffectBase::renderDeepReshapingChannels(const DeepRenderActionArgs& args,
 
     if (out->aliasContentsOf(*input)) {
         for (std::size_t c = 0; c < drop.size(); ++c) {
-            if (!isDepthChannelName(drop[c])) {
+            if (!isDeepDepthChannelName(drop[c])) {
                 out->removeChannel(drop[c]);
             }
         }
@@ -990,7 +984,7 @@ NativeEffectBase::renderDeepReshapingChannels(const DeepRenderActionArgs& args,
     }
 
     for (std::size_t c = 0; c < addZero.size(); ++c) {
-        if (!isDepthChannelName(addZero[c]) && !out->hasChannel(addZero[c])) {
+        if (!isDeepDepthChannelName(addZero[c]) && !out->hasChannel(addZero[c])) {
             out->getChannelForWriting(addZero[c]);
         }
     }

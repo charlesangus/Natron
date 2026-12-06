@@ -51,6 +51,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
+#include "Engine/Nodes/Geometry/GeoNodeHandles.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/InputConnectSwitch.h"
 #include "Engine/Nodes/Scene/GeoCameraProjection.h"
@@ -650,6 +651,56 @@ GeoUVProject::GeoUVProject(NodePtr node)
 GeoUVProject::~GeoUVProject()
 {
 }
+
+bool
+GeoUVProject::getGeoNodeHandles(double time,
+                                std::vector<GeoNodeHandle>* handles) const
+{
+    KnobChoicePtr projection = _projection.lock();
+    KnobChoicePtr transformOrder = _transformOrder.lock();
+    KnobChoicePtr rotateOrder = _rotateOrder.lock();
+    GeoTransformHandleKnobs knobs;
+    knobs.translate = _translate.lock();
+    knobs.rotate = _rotate.lock();
+    knobs.scale = _scale.lock();
+    knobs.pivot = _pivot.lock();
+    if (!projection || !transformOrder || !rotateOrder || !knobs.translate || !knobs.rotate || !knobs.scale || !knobs.pivot) {
+        return false;
+    }
+    const int projectionValue = projection->getValue();
+    // The handle's drags compose scale, rotate and translate in that order, so another order
+    // would move the projection somewhere other than where the drag put it.
+    if ((projectionValue == (int)eGeoUVProjectionCamera) || (transformOrder->getValue() != (int)eGeoTransformOrderSRT)) {
+        return false;
+    }
+    const int order = rotateOrder->getValue();
+    const GeoRotateOrderEnum rotate = ((order >= (int)eGeoRotateOrderXYZ) && (order <= (int)eGeoRotateOrderZYX)) ? (GeoRotateOrderEnum)order : eGeoRotateOrderXYZ;
+    GeoNodeHandle handle = makeGeoTransformHandle(knobs, time, rotate, false);
+
+    if (projectionValue == (int)eGeoUVProjectionOrthographic) {
+        GeoUVProjectTransform transform;
+        transform.rotateOrder = rotate;
+        for (int i = 0; i < 3; ++i) {
+            transform.translate[(std::size_t)i] = knobs.translate->getValueAtTime(time, i);
+            transform.rotate[(std::size_t)i] = knobs.rotate->getValueAtTime(time, i);
+            transform.scale[(std::size_t)i] = knobs.scale->getValueAtTime(time, i);
+            transform.pivot[(std::size_t)i] = knobs.pivot->getValueAtTime(time, i);
+        }
+        const GeoMatrix4 plane = geoUVProjectMatrix(transform);
+        // The square that spans uv 0 to 1 and a stroke along Z, the axis it projects along.
+        std::vector<GeoNodeHandle::Vec3> square;
+        for (const std::array<double, 3>& corner : { std::array<double, 3> { -0.5, -0.5, 0. }, std::array<double, 3> { 0.5, -0.5, 0. },
+                                                     std::array<double, 3> { 0.5, 0.5, 0. }, std::array<double, 3> { -0.5, 0.5, 0. },
+                                                     std::array<double, 3> { -0.5, -0.5, 0. } }) {
+            square.push_back(geoTransformPoint(plane, corner));
+        }
+        handle.outline.push_back(square);
+        handle.outline.push_back({ geoTransformPoint(plane, { 0., 0., 0. }), geoTransformPoint(plane, { 0., 0., 0.25 }) });
+    }
+    handles->push_back(handle);
+
+    return true;
+} // GeoUVProject::getGeoNodeHandles
 
 const NodeSpec*
 GeoUVProject::nodeSpec() const

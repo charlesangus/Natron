@@ -2620,9 +2620,11 @@ public:
      * pixels roi is in. A shape that draws nothing still hands over zeros.
      *
      * Memory for the render is bounded by a tile, not by roi. Returns false, possibly after
-     * handing over some tiles, when that memory could not be had.
+     * handing over some tiles, when that memory could not be had, or when cancel, which must have
+     * been built on the calling thread, reports an abort.
      **/
-    static bool renderBezier(const Bezier* bezier, double time, double startTime, double endTime, double mbFrameStep, unsigned int mipmapLevel, double scaleX, double scaleY, const RectI& roi, const AlphaTileSink& sink);
+    static bool renderBezier(const Bezier* bezier, double time, double startTime, double endTime, double mbFrameStep, unsigned int mipmapLevel, double scaleX, double scaleY, const RectI& roi, const AlphaTileSink& sink,
+                             RenderCancellation* cancel = nullptr);
     static void computeFeatherQuads(const Bezier* bezier, double time, unsigned int mipmapLevel, double featherDist, std::vector<RotoFeatherQuad>* quads);
     static void renderFeather_cairo(const std::list<RotoFeatherVertex>& vertices, double shapeColor[3],  double fallOff, cairo_pattern_t * mesh);
     static void renderInternalShape_cairo(const std::list<RotoTriangles>& triangles,

@@ -200,7 +200,6 @@ public:
                                                bool recenterViewer,
                                                const Point& viewportCenter,
                                                bool isPartialRect) OVERRIDE FINAL;
-    virtual void setLastRenderedDeepImage(int textureIndex, unsigned int mipmapLevel, const DeepImagePtr& deepImage) OVERRIDE FINAL;
 #ifdef NATRON_HAVE_GPU
     virtual ViewerHandoffRung handoffRung() const OVERRIDE FINAL;
     virtual ViewerHandoffPrepareFn handoffPreparer() OVERRIDE FINAL;
@@ -537,24 +536,6 @@ public:
     bool getColorAtRect(const RectD& rect, // rectangle in canonical coordinates
                         int textureIndex, float* r, float* g, float* b, float* a, unsigned int* mipmapLevel);
 
-    /**
-     * @brief Get the raw deep samples of the currently displayed image at position x,y, in
-     * CANONICAL COORDINATES, exactly as the source stores them (see DeepFlatten::getSamplesAtPixel()).
-     * Unlike getColorAt() this never substitutes another mipmap level: samples taken at the wrong
-     * scale are not an approximation of the right ones, so there is nothing until the level being
-     * displayed has been rendered.
-     * @return true if the displayed image is deep, has been rendered at the current mipmap level
-     * and x,y lies inside it; samples may then still be empty for a pixel holding none.
-     **/
-    bool getDeepSamplesAt(double x, double y, int textureIndex, std::vector<std::string>* channelNames,
-                          std::vector<DeepSample>* samples) const WARN_UNUSED_RETURN;
-
-    /**
-     * @brief True if the last frame transferred to this texture came from deep data, whatever
-     * mipmap level it was rendered at.
-     **/
-    bool isLastRenderedImageDeep(int textureIndex) const WARN_UNUSED_RETURN;
-
     virtual unsigned int getCurrentMipmapLevel() const OVERRIDE FINAL;
 
     ///same as getMipmapLevel but with the zoomFactor taken into account
@@ -759,13 +740,6 @@ private:
                                              int texIndex);
     void updateRectangleColorPicker();
     void updateRectangleColorPickerInternal(bool pickOutput);
-
-    /**
-     * @brief Refreshes the info bar's deep sample label for the pixel at x,y in canonical
-     * coordinates. picked is whether getColorAt() succeeded there, so the label can show a dash
-     * rather than probe a point the colour picker itself rejected.
-     **/
-    void updateDeepProbe(int textureIndex, double x, double y, bool picked);
 
     /**
      * @brief X and Y are in widget coords!

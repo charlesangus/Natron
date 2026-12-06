@@ -222,7 +222,10 @@ public:
         eStopWindowBeforeReadingWork,
         // On a stopping thread, once it has read that and flagged the abort or marked the queued task, before
         // onAbortRequested().
-        eStopWindowWorkRead
+        eStopWindowWorkRead,
+        // On the thread, once its task has returned and it has decided the state it leaves eThreadStateActive for,
+        // before it writes that state.
+        eStopWindowStateDecided
     };
 
     /**

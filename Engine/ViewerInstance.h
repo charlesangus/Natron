@@ -49,6 +49,7 @@
 #include "Engine/SceneLoadSet.h"
 #include "Engine/SchedulerEligibility.h"
 #include "Engine/ViewIdx.h"
+#include "Engine/ViewerMarkers.h"
 #include "Serialization/SerializationFwd.h"
 
 // Script names of the Viewer node's knobs.
@@ -101,13 +102,8 @@
 #define kViewerParamBudgetBoxes "budgetBoxes"
 #define kViewerParamApplyCameraExposure "applyCameraExposure"
 #define kViewerParamMapSiblingOverlays "mapSiblingOverlays"
-#define kViewerParamPointMarkers "pointMarkers"
-#define kViewerParamPointNumbers "pointNumbers"
-#define kViewerParamPrimitiveNumbers "primitiveNumbers"
-#define kViewerParamNormals "normals"
-#define kViewerParamNormalScale "normalScale"
-#define kViewerParamHighlightGroup "highlightGroup"
 #define kViewerParamView3D "view3D"
+#define kViewerParamSdfAdaptivity "sdfAdaptivity"
 
 NATRON_NAMESPACE_ENTER
 
@@ -385,6 +381,11 @@ public:
 
     // What the project saves of the 3D view. Any thread.
     void sceneViewToSerialization(Serialization::SceneViewSerialization* serialization) const;
+
+    // Which of the viewer's 3D bars show: as the project was opened with them, then as the tab sets them. Any thread.
+    Serialization::ViewerBarsSerialization getViewerBars() const;
+
+    void setViewerBars(const Serialization::ViewerBarsSerialization& bars);
 
     ///Called upon node creation and then never changed
     void setUiContext(OpenGLViewerI* viewer);
@@ -799,6 +800,15 @@ public:
      * entry, as a project load keeps it.
      **/
     static void selectDisplayTransformEntry(const KnobChoicePtr& knob, const std::string& name);
+
+    // The geometry marker settings of every category, as the marker knobs hold them.
+    ViewerMarkerOptions getMarkerOptions() const;
+
+    // Sets the marker knobs that differ from @p options.
+    void setMarkerOptions(const ViewerMarkerOptions& options);
+
+    // The category the display bar and its options popup edit.
+    ViewerMarkerCategoryEnum getMarkerCategory() const;
 
     /**
      * @brief The processor for getResolvedDisplayTransform(), from the project's working space.
@@ -1303,6 +1313,8 @@ private:
     mutable std::mutex _sceneViewMutex;
     std::unique_ptr<Serialization::SceneViewSerialization> _loadedSceneView;
     SceneViewSaver _sceneViewSaver;
+    // Null for the defaults.
+    std::unique_ptr<Serialization::ViewerBarsSerialization> _viewerBars;
 };
 
 enum ViewerDisplayOutputEnum {

@@ -105,6 +105,8 @@ createDetachedKnob(const std::string& typeName,
         ret = std::make_shared<KnobRowTable>((KnobHolder*)NULL, std::string(), dimension, false);
     } else if (typeName == KnobRenderVars::typeNameStatic()) {
         ret = std::make_shared<KnobRenderVars>((KnobHolder*)NULL, std::string(), dimension, false);
+    } else if (typeName == KnobAttributeRules::typeNameStatic()) {
+        ret = std::make_shared<KnobAttributeRules>((KnobHolder*)NULL, std::string(), dimension, false);
     } else if (typeName == KnobChannelSet::typeNameStatic()) {
         ret = std::make_shared<KnobChannelSet>((KnobHolder*)NULL, std::string(), dimension, false);
     } else if (typeName == KnobLayerSelect::typeNameStatic()) {

@@ -1477,11 +1477,28 @@ RotoDrawableItem::renderMaskInternal(const RectI& roi,
     Bezier* isBezier = dynamic_cast<Bezier*>(this);
 
     assert(isStroke || isBezier);
+    std::vector<EffectInstancePtr> renderers;
+    for (const NodePtr& n : { getEffectNode(), getMergeNode(), node }) {
+        EffectInstancePtr effect = n ? n->getEffectInstance() : EffectInstancePtr();
+        if (effect) {
+            renderers.push_back(effect);
+        }
+    }
+    RenderCancellation cancel([&renderers]() {
+        for (const EffectInstancePtr& effect : renderers) {
+            if (effect->aborted()) {
+                return true;
+            }
+        }
+
+        return false;
+    });
+
     if (!isStroke && isBezier && !isBezier->isOpenBezier(false)) {
         double shapeColor[3];
         getColor(time, shapeColor);
         const double opacity = getOpacity(time);
-        const bool rendered = RotoContextPrivate::renderBezier(isBezier, time, startTime, endTime, timeStep, mipmapLevel, 1., 1., roi, [&](const RectI& tile, const float* alpha) {
+        const RotoContextPrivate::AlphaTileSink sink = [&](const RectI& tile, const float* alpha) {
             RotoRenderProfile::StageTimer conversion(RotoRenderProfile::eStageConversion);
             switch (depth) {
             case eImageBitDepthFloat:
@@ -1498,7 +1515,8 @@ RotoDrawableItem::renderMaskInternal(const RectI& roi,
                 assert(false);
                 break;
             }
-        });
+        };
+        const bool rendered = RotoContextPrivate::renderBezier(isBezier, time, startTime, endTime, timeStep, mipmapLevel, 1., 1., roi, sink, &cancel);
         if (!rendered) {
             // The cache already holds the image, which is only partly drawn.
             appPTR->removeFromNodeCache(image);
@@ -1542,23 +1560,6 @@ RotoDrawableItem::renderMaskInternal(const RectI& roi,
         RotoRenderProfile::StageTimer setup(RotoRenderProfile::eStageFeatherSetup);
         RotoContextPrivate::evaluateStrokeDabs(strokes, 0, this, opacity, time, mipmapLevel, &dabs);
     }
-
-    std::vector<EffectInstancePtr> renderers;
-    for (const NodePtr& n : { getEffectNode(), getMergeNode(), node }) {
-        EffectInstancePtr effect = n ? n->getEffectInstance() : EffectInstancePtr();
-        if (effect) {
-            renderers.push_back(effect);
-        }
-    }
-    RenderCancellation cancel([&renderers]() {
-        for (const EffectInstancePtr& effect : renderers) {
-            if (effect->aborted()) {
-                return true;
-            }
-        }
-
-        return false;
-    });
 
     const bool useOpacityToConvert = (isBezier != 0);
     bool rendered = false;
@@ -1976,11 +1977,15 @@ RotoContextPrivate::renderBezier(const Bezier* bezier,
                                  double scaleX,
                                  double scaleY,
                                  const RectI& roi,
-                                 const AlphaTileSink& sink)
+                                 const AlphaTileSink& sink,
+                                 RenderCancellation* cancel)
 {
     if (roi.isNull()) {
         return true;
     }
+    const auto cancelled = [cancel]() {
+        return cancel && cancel->check();
+    };
     try {
         std::vector<BezierRenderSample> samples;
         BezierCPs cps;
@@ -2029,6 +2034,9 @@ RotoContextPrivate::renderBezier(const Bezier* bezier,
             const std::size_t area = width * (std::size_t)tile.height();
             std::fill(tileAlpha.begin(), tileAlpha.begin() + area, 0.f);
             for (std::size_t si = 0; si < samples.size(); ++si) {
+                if (cancelled()) {
+                    return false;
+                }
                 const BezierRenderSample& sample = samples[si];
                 float* dst = layer.empty() ? &tileAlpha.front() : &layer.front();
 
@@ -2067,13 +2075,16 @@ RotoContextPrivate::renderBezier(const Bezier* bezier,
                 fillTimer.reset();
 
                 RotoRenderProfile::StageTimer featherTimer(RotoRenderProfile::eStageFeather);
-                sample.feather->rasterize(tile, dst);
+                sample.feather->rasterize(tile, dst, cancel);
 
                 if (!layer.empty()) {
                     for (std::size_t i = 0; i < area; ++i) {
                         tileAlpha[i] = layer[i] + tileAlpha[i] * (1.f - layer[i]);
                     }
                 }
+            }
+            if (cancelled()) {
+                return false;
             }
             sink(tile, &tileAlpha.front());
         }

@@ -114,6 +114,12 @@ public:
 
     ModeEnum mode() const;
 
+    /**
+     * @brief Whether a node upstream of @p node needs its frames in order, so that a writer below
+     * it must render its frames one at a time. A cache loading from disk hides what is above it.
+     **/
+    static bool inputsNeedOrderedFrames(const NodePtr& node);
+
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;

@@ -24,8 +24,9 @@ struct FilmAovPackParams
     uint outRowStride;
     // 0 writes the depth, 1 the prim ids.
     uint mode;
-    uint padding0;
-    uint padding1;
+    // The depth plane of the picks in mode 0, the prim id plane in mode 1.
+    uint valuePlane;
+    uint instanceIdPlane;
 };
 
 [[vk::binding(0, 0)]] StructuredBuffer<uint> picks;
@@ -55,7 +56,7 @@ void utilityFilmAovPack(uint3 id : SV_DispatchThreadID)
     uint word = (params.mode == 0u) ? kInfinityBits : 0u;
 
     if (hit && (params.mode == 0u)) {
-        const float window = asfloat(picks[kPickDepthPlane * n + at]);
+        const float window = asfloat(picks[params.valuePlane * n + at]);
 
         if (window < 1.0) {
             const float ndcX = (float(fx) + 0.5) / float(params.renderWidth) * 2.0 - 1.0;
@@ -65,10 +66,10 @@ void utilityFilmAovPack(uint3 id : SV_DispatchThreadID)
             word = asuint(-dot(ndc, params.zColumn) / dot(ndc, params.wColumn));
         }
     } else if (hit) {
-        const uint prim = picks[kPickPrimIdPlane * n + at];
+        const uint prim = picks[params.valuePlane * n + at];
 
         if (int(prim) >= 0) {
-            const uint entry = findIdEntry(table, idTag(prim, picks[kPickInstanceIdPlane * n + at]));
+            const uint entry = findIdEntry(table, idTag(prim, picks[params.instanceIdPlane * n + at]));
 
             word = (entry != 0u) ? hashes[entry - 1u] : 0u;
         }

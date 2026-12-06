@@ -26,29 +26,33 @@
 #include "DeepMerge.h"
 
 #include <algorithm>
+#include <bitset>
 #include <cstddef>
+#include <list>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Engine/ChoiceOption.h"
+#include "Engine/DeepFlatten.h"
 #include "Engine/DeepImage.h"
 #include "Engine/DeepLayers.h"
 #include "Engine/DeepPixelOps.h"
+#include "Engine/Image.h"
+#include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/NodeMetadata.h"
+#include "Engine/ParallelRenderArgs.h"
 #include "Engine/RectD.h"
 #include "Engine/RectI.h"
 
 NATRON_NAMESPACE_ENTER
 
 namespace {
-bool
-isDepthChannelName(const std::string& name)
-{
-    return (name == "Z") || (name == "ZBack");
-}
-
 bool
 hasSamples(const DeepImagePtr& image)
 {
@@ -197,10 +201,7 @@ sortSamplesInPlace(const MutableDeepPixelView& out)
 }
 
 struct HoldoutWorkspace {
-    DeepPixelScratch matte;
-    DeepTidyWorkspace tidyWork;
-    std::vector<float> boundaries;
-    DeepPixelScratch mattePieces;
+    DeepHoldoutMatte holdout;
     std::vector<const float*> aChannels;
 };
 
@@ -210,157 +211,6 @@ holdoutWorkspace()
     static thread_local HoldoutWorkspace workspace;
 
     return workspace;
-}
-
-// Tidies B's alpha at one pixel into ws->matte and lists in ws->boundaries every depth at which
-// one of its fragments begins or ends.
-void
-prepareMatte(const DeepPixelView& bPixel,
-             HoldoutWorkspace* ws)
-{
-    DeepPixelOps::tidySamples(bPixel, &ws->matte, &ws->tidyWork);
-
-    const DeepPixelView matte = ws->matte.view();
-    ws->boundaries.clear();
-    for (int s = 0; s < matte.numSamples; ++s) {
-        ws->boundaries.push_back(matte.z[s]);
-        if (!matte.isPointSample(s)) {
-            ws->boundaries.push_back(matte.zbackAt(s));
-        }
-    }
-    std::sort(ws->boundaries.begin(), ws->boundaries.end());
-    ws->boundaries.erase(std::unique(ws->boundaries.begin(), ws->boundaries.end()), ws->boundaries.end());
-}
-
-std::vector<float>::const_iterator
-firstInteriorBoundary(const std::vector<float>& boundaries,
-                      float z)
-{
-    return std::upper_bound(boundaries.begin(), boundaries.end(), z);
-}
-
-std::vector<float>::const_iterator
-endInteriorBoundary(const std::vector<float>& boundaries,
-                    float zback)
-{
-    return std::lower_bound(boundaries.begin(), boundaries.end(), zback);
-}
-
-U32
-heldOutSampleCount(const DeepPixelView& aPixel,
-                   const std::vector<float>& boundaries)
-{
-    U32 count = 0;
-
-    for (int s = 0; s < aPixel.numSamples; ++s) {
-        count += 1;
-        if (!aPixel.isPointSample(s)) {
-            const std::vector<float>::const_iterator first = firstInteriorBoundary(boundaries, aPixel.z[s]);
-            const std::vector<float>::const_iterator end = endInteriorBoundary(boundaries, aPixel.zbackAt(s));
-            if (end > first) {
-                count += (U32)(end - first);
-            }
-        }
-    }
-
-    return count;
-}
-
-// The transmittance the tidy matte accumulates in front of one piece [z, zback] of an A sample,
-// under the ordering and the split and merge rules tidySamples() applies: a matte fragment
-// wholly in front attenuates the piece in full, one coincident with it by half (Hillman's
-// interspersed merge), and one straddling the piece's front by the alpha its front part holds.
-// The piece's interior holds none of the matte's boundaries, so a fragment overlapping it
-// covers it entirely.
-float
-matteTransmittance(const DeepPixelView& matte,
-                   float z,
-                   float zback,
-                   HoldoutWorkspace* ws)
-{
-    const bool pointPiece = zback <= z;
-    const float back = pointPiece ? z : zback;
-    float transmittance = 1.f;
-
-    for (int g = 0; g < matte.numSamples; ++g) {
-        const float zg = matte.z[g];
-        const float zbg = matte.zbackAt(g);
-        const float alpha = matte.channels[0][g];
-
-        if (zbg <= zg) {
-            // A point fragment sorts before a volumetric piece starting at its depth, and merges
-            // with a point piece at its depth.
-            if ((zg < z) || ((zg == z) && !pointPiece)) {
-                transmittance *= 1.f - alpha;
-            } else if (zg == z) {
-                transmittance *= 1.f - 0.5f * alpha;
-            }
-            continue;
-        }
-        if (zbg <= z) {
-            transmittance *= 1.f - alpha;
-            continue;
-        }
-        if (zg >= back) {
-            continue;
-        }
-
-        ws->mattePieces.reset(1, 0);
-        ws->mattePieces.setSampleCount(3);
-        const MutableDeepPixelView pieces = ws->mattePieces.view();
-        pieces.z[0] = zg;
-        pieces.zback[0] = zbg;
-        pieces.channels[0][0] = alpha;
-        int coincident = 0;
-        if (zg < z) {
-            DeepPixelOps::splitVolumeSample(pieces, 0, z, pieces, 0, 1);
-            transmittance *= 1.f - pieces.channels[0][0];
-            coincident = 1;
-        }
-        if (pointPiece) {
-            continue;
-        }
-        if (pieces.zback[coincident] > zback) {
-            DeepPixelOps::splitVolumeSample(pieces, coincident, zback, pieces, coincident, 2);
-        }
-        transmittance *= 1.f - 0.5f * pieces.channels[0][coincident];
-    }
-
-    return transmittance;
-}
-
-// Writes A's samples at this pixel into out, each cut at the matte's boundaries inside it and
-// each resulting piece attenuated by the matte in front of it. out holds exactly
-// heldOutSampleCount() slots.
-void
-writeHeldOutSamples(const DeepPixelView& aPixel,
-                    const MutableDeepPixelView& out,
-                    HoldoutWorkspace* ws)
-{
-    const DeepPixelView matte = ws->matte.view();
-    int slot = 0;
-
-    for (int s = 0; s < aPixel.numSamples; ++s) {
-        const int firstPiece = slot;
-
-        copySample(aPixel, s, out, slot);
-        if (!aPixel.isPointSample(s)) {
-            const std::vector<float>::const_iterator end = endInteriorBoundary(ws->boundaries, aPixel.zbackAt(s));
-            for (std::vector<float>::const_iterator it = firstInteriorBoundary(ws->boundaries, aPixel.z[s]); it != end; ++it) {
-                DeepPixelOps::splitVolumeSample(out, slot, *it, out, slot, slot + 1);
-                ++slot;
-            }
-        }
-        for (int piece = firstPiece; piece <= slot; ++piece) {
-            const float transmittance = matteTransmittance(matte, out.z[piece], out.zback[piece], ws);
-            if (transmittance != 1.f) {
-                for (int c = 0; c < out.numChannels; ++c) {
-                    out.channels[c][piece] *= transmittance;
-                }
-            }
-        }
-        ++slot;
-    }
 }
 } // anonymous namespace
 
@@ -385,8 +235,29 @@ DeepMerge::initializeKnobs()
         operation->populateChoices(choices);
     }
     operation->setDefaultValue((int)eOperationCombine);
+    operation->setIsMetadataSlave(true);
     page->addKnob(operation);
     _operation = operation;
+
+    KnobChoicePtr holdoutOutput = createKnob<KnobChoice>(tr("Holdout Output"));
+    holdoutOutput->setName("holdoutOutput");
+    holdoutOutput->setHintToolTip(tr("What Holdout hands on. Deep: the held-out samples. Flattened: those samples "
+                                     "composited front-to-back into a flat image, every layer of A included. Matte: "
+                                     "the alpha of that flat image alone.")
+                                      .toStdString());
+    holdoutOutput->setAnimationEnabled(false);
+    {
+        std::vector<ChoiceOption> choices;
+        choices.push_back(ChoiceOption("deep", "Deep", tr("The held-out samples, as deep data.").toStdString()));
+        choices.push_back(ChoiceOption("flattened", "Flattened", tr("The held-out samples flattened into a flat image.").toStdString()));
+        choices.push_back(ChoiceOption("matte", "Matte", tr("The alpha of the flattened held-out samples, as a flat alpha image.").toStdString()));
+        holdoutOutput->populateChoices(choices);
+    }
+    holdoutOutput->setDefaultValue((int)eHoldoutOutputDeep);
+    holdoutOutput->setIsMetadataSlave(true);
+    holdoutOutput->setSecret(true);
+    page->addKnob(holdoutOutput);
+    _holdoutOutput = holdoutOutput;
 }
 
 DeepMerge::OperationEnum
@@ -395,6 +266,197 @@ DeepMerge::getOperation() const
     KnobChoicePtr operation = _operation.lock();
 
     return (operation && (operation->getValue() == (int)eOperationHoldout)) ? eOperationHoldout : eOperationCombine;
+}
+
+DeepMerge::HoldoutOutputEnum
+DeepMerge::getHoldoutOutput() const
+{
+    if (getOperation() != eOperationHoldout) {
+        return eHoldoutOutputDeep;
+    }
+
+    KnobChoicePtr holdoutOutput = _holdoutOutput.lock();
+    const int value = holdoutOutput ? holdoutOutput->getValue() : (int)eHoldoutOutputDeep;
+    if (value == (int)eHoldoutOutputFlattened) {
+        return eHoldoutOutputFlattened;
+    }
+    if (value == (int)eHoldoutOutputMatte) {
+        return eHoldoutOutputMatte;
+    }
+
+    return eHoldoutOutputDeep;
+}
+
+DataKindEnum
+DeepMerge::getOutputDataKind() const
+{
+    return outputsFlatImage() ? eDataKindImage : eDataKindDeep;
+}
+
+bool
+DeepMerge::isMultiPlanar() const
+{
+    return outputsFlatImage();
+}
+
+bool
+DeepMerge::producesMetadataLayerImplicitly() const
+{
+    return !outputsFlatImage();
+}
+
+EffectInstance::PassThroughEnum
+DeepMerge::isPassThroughForNonRenderedLayers() const
+{
+    // The inputs are deep: their layers are not flat images this node could hand on unrendered.
+    return outputsFlatImage() ? EffectInstance::ePassThroughBlockNonRenderedLayers : NativeEffectBase::isPassThroughForNonRenderedLayers();
+}
+
+void
+DeepMerge::addAcceptedComponents(int inputNb,
+                                 std::list<ImageLayerDesc>* comps)
+{
+    NativeEffectBase::addAcceptedComponents(inputNb, comps);
+    comps->push_back(ImageLayerDesc::getXYComponents());
+}
+
+void
+DeepMerge::addSupportedBitDepth(std::list<ImageBitDepthEnum>* depths) const
+{
+    depths->push_back(eImageBitDepthFloat);
+}
+
+// The image render path pre-renders every input it is told frames are needed from through
+// renderRoI(), which on a deep input yields nothing and would sit in the image cache under that
+// input's hash. The flat outputs pull their deep inputs through renderDeepRoI() from render()
+// instead, so the image path is told nothing; the deep output fetches its inputs by these.
+FramesNeededMap
+DeepMerge::getFramesNeeded(double time,
+                           ViewIdx view)
+{
+    if (outputsFlatImage()) {
+        return FramesNeededMap();
+    }
+
+    return NativeEffectBase::getFramesNeeded(time, view);
+}
+
+void
+DeepMerge::getRegionsOfInterest(double time,
+                                const RenderScale& scale,
+                                const RectD& outputRoD,
+                                const RectD& renderWindow,
+                                ViewIdx view,
+                                RoIMap* ret)
+{
+    if (outputsFlatImage()) {
+        return;
+    }
+    NativeEffectBase::getRegionsOfInterest(time, scale, outputRoD, renderWindow, view, ret);
+}
+
+void
+DeepMerge::refreshHoldoutOutputState()
+{
+    KnobChoicePtr holdoutOutput = _holdoutOutput.lock();
+
+    if (holdoutOutput) {
+        holdoutOutput->setSecret(getOperation() != eOperationHoldout);
+    }
+
+    // Invalidating re-checks every connection reachable from this node and repaints its edges, so
+    // it is only worth doing when the kind actually flipped.
+    const bool flat = outputsFlatImage();
+    if (flat == _outputsFlatImageKnown) {
+        return;
+    }
+    _outputsFlatImageKnown = flat;
+    NodePtr node = getNode();
+    if (node) {
+        node->invalidateEffectiveOutputDataKindCache();
+    }
+}
+
+bool
+DeepMerge::knobChanged(KnobI* k,
+                       ValueChangedReasonEnum /*reason*/,
+                       ViewSpec /*view*/,
+                       double /*time*/,
+                       bool /*originatedFromMainThread*/)
+{
+    KnobChoicePtr operation = _operation.lock();
+    KnobChoicePtr holdoutOutput = _holdoutOutput.lock();
+
+    if ((operation && (k == operation.get())) || (holdoutOutput && (k == holdoutOutput.get()))) {
+        refreshHoldoutOutputState();
+
+        return true;
+    }
+
+    return false;
+}
+
+void
+DeepMerge::onKnobsLoaded()
+{
+    refreshHoldoutOutputState();
+}
+
+void
+DeepMerge::getComponentsNeededAndProduced(double time,
+                                          ViewIdx view,
+                                          EffectInstance::ComponentsNeededMap* comps,
+                                          double* passThroughTime,
+                                          int* passThroughView,
+                                          int* passThroughInputNb)
+{
+    const HoldoutOutputEnum output = getHoldoutOutput();
+
+    if (output == eHoldoutOutputDeep) {
+        NativeEffectBase::getComponentsNeededAndProduced(time, view, comps, passThroughTime, passThroughView, passThroughInputNb);
+
+        return;
+    }
+
+    *passThroughTime = time;
+    *passThroughView = view;
+    *passThroughInputNb = 0;
+
+    std::list<ImageLayerDesc>& produced = (*comps)[-1];
+    produced.clear();
+    (*comps)[0].clear();
+    (*comps)[1].clear();
+
+    if (output == eHoldoutOutputMatte) {
+        produced.push_back(ImageLayerDesc::getAlphaComponents());
+
+        return;
+    }
+
+    if (getInput(0)) {
+        getPresentLayers(time, view, 0, &produced);
+    }
+}
+
+StatusEnum
+DeepMerge::getPreferredMetadataAt(double time,
+                                  ViewIdx view,
+                                  NodeMetadata& metadata)
+{
+    // Fixed counts rather than A's layers at some frame, because metadata must not depend on the
+    // current frame.
+    switch (getHoldoutOutput()) {
+    case eHoldoutOutputFlattened:
+        metadata.setNComps(-1, 4);
+        break;
+    case eHoldoutOutputMatte:
+        metadata.setNComps(-1, 1);
+        break;
+    case eHoldoutOutputDeep:
+        return NativeEffectBase::getPreferredMetadataAt(time, view, metadata);
+    }
+
+    return eStatusOK;
 }
 
 StatusEnum
@@ -467,11 +529,137 @@ DeepMerge::renderDeep(const DeepRenderActionArgs& args)
     }
 
     if (getOperation() == eOperationHoldout) {
-        return renderHoldout(args, a, b);
+        return renderHoldout(args, a, b, false);
     }
 
     return renderCombine(args, a, b);
 }
+
+StatusEnum
+DeepMerge::pullDeepInput(const RenderActionArgs& args,
+                         int inputNb,
+                         DeepImagePtr* image)
+{
+    EffectInstancePtr input = getInput(inputNb);
+
+    if (!input) {
+        return eStatusOK;
+    }
+
+    RenderDeepRoIArgs deepArgs(args.time,
+                               args.mappedScale,
+                               args.mappedScale.toMipmapLevel(),
+                               args.view,
+                               args.byPassCache,
+                               args.roi,
+                               RectD(),
+                               this,
+                               args.time);
+    // The deep input renders under the context this node requests it under, as an image input does.
+    InputContextArgs inputContext(this, input, inputNb, args.time, args.view);
+    inputContext.install();
+    takeLastPullFresh();
+    const RenderRoIRetCode deepCode = input->renderDeepRoI(deepArgs, image);
+    if (takeLastPullFresh()) {
+        getNode()->noteInputExecution(inputNb);
+    }
+    if ((deepCode != eRenderRoIRetCodeOk) || !*image) {
+        return eStatusFailed;
+    }
+
+    return eStatusOK;
+}
+
+StatusEnum
+DeepMerge::render(const RenderActionArgs& args)
+{
+    const HoldoutOutputEnum output = getHoldoutOutput();
+
+    if (output == eHoldoutOutputDeep) {
+        return NativeEffectBase::render(args);
+    }
+
+    DeepImagePtr a;
+    DeepImagePtr b;
+    if ((pullDeepInput(args, 0, &a) != eStatusOK) || (pullDeepInput(args, 1, &b) != eStatusOK)) {
+        return eStatusFailed;
+    }
+    if (!a && !b) {
+        setPersistentMessage(eMessageTypeError, tr("Nothing to merge: neither input carries deep data.").toStdString());
+
+        return eStatusFailed;
+    }
+
+    DeepRenderActionArgs deepArgs;
+    deepArgs.time = args.time;
+    deepArgs.scale = args.mappedScale;
+    deepArgs.mipmapLevel = args.mappedScale.toMipmapLevel();
+    deepArgs.view = args.view;
+    deepArgs.roi = args.roi;
+    deepArgs.isSequentialRender = args.isSequentialRender;
+    deepArgs.isRenderResponseToUserInteraction = args.isRenderResponseToUserInteraction;
+    deepArgs.byPassCache = args.byPassCache;
+    deepArgs.outputDeepImage = std::make_shared<DeepImage>(args.roi, args.mappedScale, args.view);
+    if (a) {
+        deepArgs.inputDeepImages[0][args.time] = a;
+    }
+    if (b) {
+        deepArgs.inputDeepImages[1][args.time] = b;
+    }
+
+    const StatusEnum heldOut = renderHoldout(deepArgs, a, b, output == eHoldoutOutputMatte);
+    if (heldOut != eStatusOK) {
+        return heldOut;
+    }
+
+    const std::string alphaName = DeepLayers::channelName(ImageLayerDesc::getRGBAComponents(), 3);
+    const ImageLayerDesc& rgba = ImageLayerDesc::getRGBAComponents();
+    std::vector<DeepFlatten::FlattenTarget> targets;
+    for (std::list<std::pair<ImageLayerDesc, ImagePtr>>::const_iterator it = args.outputLayers.begin(); it != args.outputLayers.end(); ++it) {
+        const ImageLayerDesc& plane = it->first;
+        DeepFlatten::FlattenTarget target;
+        target.dst = it->second;
+        if (!target.dst || (target.dst->getBitDepth() != eImageBitDepthFloat)) {
+            return eStatusFailed;
+        }
+
+        if (plane.isColorLayer()) {
+            const std::bitset<4> planeBits = ImageLayerDesc::colorStorageBits(plane);
+            for (int bit = 0; bit < 4; ++bit) {
+                if (!planeBits[bit]) {
+                    continue;
+                }
+                // The matte keeps alpha alone: a colour bit's empty name reads as zero.
+                const bool keep = (output == eHoldoutOutputFlattened) || (bit == 3);
+                target.channelNames.push_back(keep ? DeepLayers::channelName(rgba, bit) : std::string());
+            }
+        } else if (output == eHoldoutOutputFlattened) {
+            for (int c = 0; c < plane.getNumComponents(); ++c) {
+                target.channelNames.push_back(DeepLayers::channelName(plane, c));
+            }
+        }
+        target.channelNames.resize((std::size_t)target.dst->getComponentsCount());
+        targets.push_back(target);
+    }
+
+    if (targets.empty()) {
+        clearPersistentMessage(false);
+
+        return eStatusOK;
+    }
+
+    DeepPixelScratch scratch;
+    DeepTidyWorkspace work;
+    if (DeepFlatten::flattenLayersToImages(*deepArgs.outputDeepImage, args.roi, alphaName, targets, &scratch, &work) != eStatusOK) {
+        setPersistentMessage(eMessageTypeError, tr("The held-out samples could not be flattened into the output layers.").toStdString());
+
+        return eStatusFailed;
+    }
+
+    clearPersistentMessage(false);
+
+    return eStatusOK;
+} // DeepMerge::render
 
 StatusEnum
 DeepMerge::renderCombine(const DeepRenderActionArgs& args,
@@ -485,7 +673,7 @@ DeepMerge::renderCombine(const DeepRenderActionArgs& args,
             continue;
         }
         for (std::map<std::string, DeepChannelBuffer>::const_iterator it = image->getChannels().begin(); it != image->getChannels().end(); ++it) {
-            if (!isDepthChannelName(it->first)) {
+            if (!isDeepDepthChannelName(it->first)) {
                 names.insert(it->first);
             }
         }
@@ -532,13 +720,14 @@ DeepMerge::renderCombine(const DeepRenderActionArgs& args,
 StatusEnum
 DeepMerge::renderHoldout(const DeepRenderActionArgs& args,
                          const DeepImagePtr& a,
-                         const DeepImagePtr& b)
+                         const DeepImagePtr& b,
+                         bool alphaOnly)
 {
     std::vector<std::string> channelNames;
     int alphaChannelIndex = -1;
     if (a) {
         for (std::map<std::string, DeepChannelBuffer>::const_iterator it = a->getChannels().begin(); it != a->getChannels().end(); ++it) {
-            if (isDepthChannelName(it->first)) {
+            if (isDeepDepthChannelName(it->first)) {
                 continue;
             }
             if (it->first == "A") {
@@ -559,6 +748,12 @@ DeepMerge::renderHoldout(const DeepRenderActionArgs& args,
 
             return eStatusFailed;
         }
+    }
+
+    if (alphaOnly) {
+        // The matte output flattens alpha alone, so the other channels need no holdout work.
+        channelNames.assign(1, "A");
+        alphaChannelIndex = 0;
     }
 
     const DeepChannelBuffer* bAlphaBuffer = hasSamples(b) ? b->getChannel("A") : nullptr;
@@ -627,9 +822,9 @@ DeepMerge::renderHoldout(const DeepRenderActionArgs& args,
         }
         HoldoutWorkspace& ws = holdoutWorkspace();
         const float* alphaSlot = nullptr;
-        prepareMatte(bPixelView(indexB, &alphaSlot), &ws);
+        DeepPixelOps::prepareHoldoutMatte(bPixelView(indexB, &alphaSlot), &ws.holdout);
 
-        return heldOutSampleCount(aPixelView(indexA, &ws), ws.boundaries); }, [&inputA, &inputB, &aPixelView, &bPixelView](int x, int y, const MutableDeepPixelView& out) {
+        return (U32)DeepPixelOps::heldOutSampleCount(aPixelView(indexA, &ws), ws.holdout); }, [&inputA, &inputB, &aPixelView, &bPixelView](int x, int y, const MutableDeepPixelView& out) {
         const std::ptrdiff_t indexA = inputA.pixelIndex(x, y);
 
         if (inputA.sampleCount(indexA) == 0) {
@@ -646,8 +841,8 @@ DeepMerge::renderHoldout(const DeepRenderActionArgs& args,
             return;
         }
         const float* alphaSlot = nullptr;
-        prepareMatte(bPixelView(indexB, &alphaSlot), &ws);
-        writeHeldOutSamples(aPixel, out, &ws); }, resultIsTidy);
+        DeepPixelOps::prepareHoldoutMatte(bPixelView(indexB, &alphaSlot), &ws.holdout);
+        DeepPixelOps::holdOutSamples(aPixel, &ws.holdout, out); }, resultIsTidy);
 } // DeepMerge::renderHoldout
 
 NATRON_NAMESPACE_EXIT

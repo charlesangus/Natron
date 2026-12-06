@@ -132,6 +132,24 @@ public float3 surfaceNormal(Float4Table normals, IntTable triangles, GeometryRec
     return ((1.0 - u - v) * normals[corners.x] + u * normals[corners.y] + v * normals[corners.z]).xyz;
 }
 
+// The value at a hit of the primvar a primvars:<name> AOV shows, interpolated as surfaceColor() is; zero
+// on a geometry without it.
+public float3 surfacePrimvar(Float4Table primvars, IntTable triangles, GeometryRecord geometry, uint primitive, float u, float v)
+{
+    const uint offset = geometry.primvarOffset;
+    const uint binding = geometry.primvarBinding;
+
+    if (binding == kPrimvarBindingNone)
+        return float3(0.0, 0.0, 0.0);
+    if (binding == kColorBindingConstant)
+        return primvars[offset].xyz;
+    if (binding == kColorBindingTriangle)
+        return primvars[offset + primitive].xyz;
+
+    const uint3 corners = cornerIndices(triangles, geometry, offset, binding, primitive);
+    return ((1.0 - u - v) * primvars[corners.x] + u * primvars[corners.y] + v * primvars[corners.z]).xyz;
+}
+
 // The unit world shading normal for an object-space normal, through the instance's world-to-object
 // rows (the inverse transpose), turned to geometric's side; geometric when there is none.
 public float3 shadingNormal(float3 objectNormal, float4 w0, float4 w1, float4 w2, float3 geometric)

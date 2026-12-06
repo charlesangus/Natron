@@ -593,6 +593,104 @@ TEST_F(USDVolumeMaterialTest, AnEmissionGridIsReadForTheEmission)
     EXPECT_EQ(PXR_NS::TfToken("heat"), inputOf<PXR_NS::TfToken>(sourceOf(storm, "emissionField"), "fieldname"));
 }
 
+// With the ramp on, Cycles and Storm colour the emission by the emission grid through the ramp
+// and the range; MoonRay, which cannot, keeps the flat colour, as all three do with it off.
+TEST_F(USDVolumeMaterialTest, TheEmissionRampColoursCyclesAndStormByTheEmissionGrid)
+{
+    NodePtr material = node(PLUGINID_NATRON_USDVOLUMEMATERIAL, "VolumeMaterial1");
+    ASSERT_NE(material, nullptr);
+    KnobBool* useRamp = knob<KnobBool>(material, kUSDVolumeMaterialParamUseEmissionRamp);
+    KnobParametric* ramp = knob<KnobParametric>(material, kUSDVolumeMaterialParamEmissionColorRamp);
+    KnobDouble* range = knob<KnobDouble>(material, kUSDVolumeMaterialParamEmissionRange);
+    ASSERT_NE(useRamp, nullptr);
+    ASSERT_NE(ramp, nullptr);
+    ASSERT_NE(range, nullptr);
+    EXPECT_FALSE(useRamp->getValue());
+    EXPECT_DOUBLE_EQ(0., range->getValue(0));
+    EXPECT_DOUBLE_EQ(1., range->getValue(1));
+    setString(material, kUSDVolumeMaterialParamEmissionGrid, "flames");
+    setDouble(material, kUSDVolumeMaterialParamEmissionStrength, 3.);
+    setColor(material, kUSDVolumeMaterialParamEmissionColor, 0.2, 0.4, 0.6);
+    useRamp->setValue(true);
+    range->setValue(0.5, ViewSpec::all(), 0);
+    range->setValue(2., ViewSpec::all(), 1);
+    // A third of the way along the ramp is Storm stop 5 and Cycles colour 85; its red goes to 0.
+    const int kStormStop = 5;
+    const int kCyclesStop = 85;
+    const double kEdited = 1. / 3.;
+    const StatusEnum added = ramp->addControlPoint(eValueChangedReasonUserEdited, 0, kEdited, 0., eKeyframeTypeLinear);
+    EXPECT_EQ(eStatusOK, added);
+    const auto expectedAt = [kEdited](double position) {
+        const USDVolumeMaterial::RampColor fire = USDVolumeMaterial::getFireRampColor(position);
+
+        return PXR_NS::GfVec3f((position == kEdited) ? 0.f : fire[0], fire[1], fire[2]);
+    };
+
+    PXR_NS::UsdStageRefPtr stage;
+    PXR_NS::UsdShadeMaterial shadeMaterial = materialOf(material, &stage);
+    ASSERT_TRUE(bool(shadeMaterial));
+
+    PXR_NS::TfToken outputName;
+    PXR_NS::UsdShadeShader cycles = volumeShaderOf(shadeMaterial, kCyclesContext);
+    ASSERT_TRUE(bool(cycles));
+    const PXR_NS::UsdShadeShader rgbRamp = sourceOf(cycles, "emission_color", &outputName);
+    EXPECT_EQ(PXR_NS::TfToken("cycles_rgb_ramp"), idOf(rgbRamp));
+    EXPECT_EQ(PXR_NS::TfToken("Color"), outputName);
+    const PXR_NS::VtVec3fArray colors = inputOf<PXR_NS::VtVec3fArray>(rgbRamp, "ramp");
+    const PXR_NS::VtFloatArray alphas = inputOf<PXR_NS::VtFloatArray>(rgbRamp, "ramp_alpha");
+    ASSERT_EQ((std::size_t)USDVolumeMaterial::kCyclesRampStops, colors.size());
+    ASSERT_EQ(colors.size(), alphas.size());
+    expectNear(expectedAt(0.), colors[0], "ramp first");
+    expectNear(expectedAt(kEdited), colors[kCyclesStop], "ramp edited");
+    expectNear(expectedAt(1.), colors[colors.size() - 1], "ramp last");
+    EXPECT_FLOAT_EQ(1.f, alphas[0]);
+    const PXR_NS::UsdShadeShader mapRange = sourceOf(rgbRamp, "fac", &outputName);
+    EXPECT_EQ(PXR_NS::TfToken("cycles_map_range"), idOf(mapRange));
+    EXPECT_EQ(PXR_NS::TfToken("Result"), outputName);
+    EXPECT_FLOAT_EQ(0.5f, inputOf<float>(mapRange, "from_min"));
+    EXPECT_FLOAT_EQ(2.f, inputOf<float>(mapRange, "from_max"));
+    const PXR_NS::UsdShadeShader rangeGrid = sourceOf(mapRange, "value", &outputName);
+    EXPECT_EQ(PXR_NS::TfToken("cycles_attribute"), idOf(rangeGrid));
+    EXPECT_EQ(PXR_NS::TfToken("Fac"), outputName);
+    EXPECT_EQ(std::string("flames"), inputOf<std::string>(rangeGrid, "attribute"));
+    // The ramp's colour carries the brightness, so Emission Strength is the strength unscaled by the grid.
+    EXPECT_FALSE(bool(sourceOf(cycles, "emission_strength")));
+    EXPECT_FLOAT_EQ(3.f, inputOf<float>(cycles, "emission_strength"));
+    EXPECT_FALSE(stage->GetPrimAtPath(shadeMaterial.GetPath().AppendChild(PXR_NS::TfToken(kUSDVolumeMaterialCyclesEmission))).IsValid());
+
+    PXR_NS::UsdShadeShader storm = volumeShaderOf(shadeMaterial, kStormContext);
+    ASSERT_TRUE(bool(storm));
+    EXPECT_FLOAT_EQ(1.f, inputOf<float>(storm, kUSDVolumeMaterialParamUseEmissionRamp));
+    EXPECT_FLOAT_EQ(0.5f, inputOf<float>(storm, kUSDVolumeMaterialStormEmissionRangeMin));
+    EXPECT_FLOAT_EQ(2.f, inputOf<float>(storm, kUSDVolumeMaterialStormEmissionRangeMax));
+    EXPECT_FLOAT_EQ(3.f, inputOf<float>(storm, "emissionStrength"));
+    expectNear(expectedAt(0.), inputOf<PXR_NS::GfVec3f>(storm, USDVolumeMaterial::getStormRampStopName(0).c_str()), "stop first");
+    expectNear(expectedAt(kEdited), inputOf<PXR_NS::GfVec3f>(storm, USDVolumeMaterial::getStormRampStopName(kStormStop).c_str()), "stop edited");
+    expectNear(expectedAt(1.), inputOf<PXR_NS::GfVec3f>(storm, USDVolumeMaterial::getStormRampStopName(USDVolumeMaterial::kStormRampStops - 1).c_str()), "stop last");
+    EXPECT_EQ(PXR_NS::TfToken("flames"), inputOf<PXR_NS::TfToken>(sourceOf(storm, "emissionField"), "fieldname"));
+
+    const PXR_NS::UsdShadeShader moonRay = volumeShaderOf(shadeMaterial, kMoonRayContext);
+    expectNear(PXR_NS::GfVec3f(0.2f, 0.4f, 0.6f), inputOf<PXR_NS::GfVec3f>(moonRay, "emission_color"), "MoonRay emission_color");
+
+    useRamp->setValue(false);
+    shadeMaterial = materialOf(material, &stage);
+    ASSERT_TRUE(bool(shadeMaterial));
+    cycles = volumeShaderOf(shadeMaterial, kCyclesContext);
+    ASSERT_TRUE(bool(cycles));
+    EXPECT_FALSE(bool(sourceOf(cycles, "emission_color")));
+    expectNear(PXR_NS::GfVec3f(0.2f, 0.4f, 0.6f), inputOf<PXR_NS::GfVec3f>(cycles, "emission_color"), "Cycles flat emission_color");
+    EXPECT_FALSE(stage->GetPrimAtPath(shadeMaterial.GetPath().AppendChild(PXR_NS::TfToken(kUSDVolumeMaterialCyclesEmissionRamp))).IsValid());
+    const PXR_NS::UsdShadeShader flatMultiply = sourceOf(cycles, "emission_strength");
+    EXPECT_EQ(PXR_NS::TfToken("cycles_math"), idOf(flatMultiply));
+    EXPECT_FLOAT_EQ(3.f, inputOf<float>(flatMultiply, "value2"));
+    EXPECT_EQ(std::string("flames"), inputOf<std::string>(sourceOf(flatMultiply, "value1"), "attribute"));
+    storm = volumeShaderOf(shadeMaterial, kStormContext);
+    ASSERT_TRUE(bool(storm));
+    EXPECT_FALSE(bool(storm.GetInput(PXR_NS::TfToken(kUSDVolumeMaterialParamUseEmissionRamp))));
+    expectNear(PXR_NS::GfVec3f(0.2f, 0.4f, 0.6f), inputOf<PXR_NS::GfVec3f>(storm, "emissionColor"), "Storm flat emissionColor");
+    EXPECT_FALSE(material->hasPersistentMessage());
+}
+
 TEST_F(USDVolumeMaterialTest, AnimatedKnobsAreSampled)
 {
     NodePtr material = node(PLUGINID_NATRON_USDVOLUMEMATERIAL, "VolumeMaterial1");

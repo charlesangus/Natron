@@ -59,6 +59,7 @@ enum GuideKindEnum {
     eGuideKindCylinderLight,
     eGuideKindDomeLight,
     eGuideKindOtherLight,
+    // The bounding box of a volume's extent.
     eGuideKindVolume
 };
 

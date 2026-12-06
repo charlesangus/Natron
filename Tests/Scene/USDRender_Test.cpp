@@ -53,13 +53,17 @@
 
 #include <gtest/gtest.h>
 
+#include <QByteArray>
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QFile>
 #include <QString>
 #include <QTemporaryDir>
+#include <ofxImageEffect.h>
 
 #include "BaseTest.h"
 #include "CyclesTestUtils.h"
+#include "FlatExrReader.h"
 #include "Gpu/GpuTestSelector.h"
 
 #include "Engine/AppInstance.h"
@@ -67,9 +71,11 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/GpuContext.h"
 #include "Engine/ImageLayerDesc.h"
+#include "Engine/KnobChannelSet.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/IO/NativeRead.h"
 #include "Engine/Nodes/Metadata/ImageMetadata.h"
 #include "Engine/Nodes/Scene/AovLayers.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
@@ -90,8 +96,10 @@
 #include "Engine/Nodes/Scene/USDRenderSettings.h"
 #include "Engine/Nodes/Scene/USDSetAttribute.h"
 #include "Engine/Nodes/Scene/USDSphere.h"
+#include "Engine/Nodes/Scene/Utility/UtilityCryptomatte.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #include "Engine/Nodes/Scene/Utility/UtilitySubdiv.h"
+#include "Engine/OutputEffectInstance.h"
 #include "Engine/Project.h"
 #include "Engine/ViewIdx.h"
 #include "RenderBothWays.h"
@@ -1458,6 +1466,7 @@ class USDRenderRendererTest
 protected:
     virtual void TearDown() OVERRIDE
     {
+        RenderDelegates::setUtilityUnavailableForFallback(false);
         getApp()->getProject()->reset(false, true);
         USDRenderNodeTest::TearDown();
     }
@@ -1532,16 +1541,17 @@ TEST_F(USDRenderRendererTest, TheRendererMenuListsSceneDefaultThenTheRegistry)
     }
 }
 
-// The renderer is the Renderer knob's, else the active prim's natron:renderer, else Storm.
-TEST_F(USDRenderRendererTest, TheRendererKnobBeatsThePrimWhichBeatsStorm)
+// The renderer is the Renderer knob's, else the active prim's natron:renderer, else Natron Utility.
+TEST_F(USDRenderRendererTest, TheRendererKnobBeatsThePrimWhichBeatsTheFallback)
 {
-    // No render settings prim: Storm.
+    // No render settings prim: Natron Utility.
     NodePtr bare = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
     NodePtr reader = createReader(kFixture);
     ASSERT_TRUE(bare && reader);
     connectNodes(reader, bare, 0, true);
     std::string error;
-    EXPECT_EQ(std::string(kRenderDelegateStormId), activeRendererOf(bare, &error)) << error;
+    settleSceneJobs();
+    EXPECT_EQ(std::string(kRenderDelegateUtilityId), activeRendererOf(bare, &error)) << error;
 
     // The prim names the stub.
     NodePtr settings;
@@ -1551,21 +1561,62 @@ TEST_F(USDRenderRendererTest, TheRendererKnobBeatsThePrimWhichBeatsStorm)
     ASSERT_TRUE(defaultRenderer);
     (void)defaultRenderer->setValueFromID(kStubRendererId, 0);
     ASSERT_EQ(std::string(kStubRendererId), defaultRenderer->getActiveEntry().id);
+    settleSceneJobs();
     EXPECT_EQ(std::string(kStubRendererId), activeRendererOf(node, &error)) << error;
 
     // The Renderer knob beats the prim.
     KnobChoice* renderer = rendererKnob(node);
     ASSERT_TRUE(renderer);
     ASSERT_TRUE(selectRenderer(renderer, kRenderDelegateStormId));
+    settleSceneJobs();
     EXPECT_EQ(std::string(kRenderDelegateStormId), activeRendererOf(node, &error)) << error;
     ASSERT_TRUE(selectRenderer(renderer, kRenderDelegateSceneDefaultId));
+    settleSceneJobs();
     EXPECT_EQ(std::string(kStubRendererId), activeRendererOf(node, &error)) << error;
 
-    // A prim that is not active is not used: Storm.
+    // A prim that is not active is not used: Natron Utility.
     KnobBool* makeActive = dynamic_cast<KnobBool*>(settings->getKnobByName(kUSDRenderSettingsParamMakeActive).get());
     ASSERT_TRUE(makeActive);
     makeActive->setValue(false);
-    EXPECT_EQ(std::string(kRenderDelegateStormId), activeRendererOf(node, &error)) << error;
+    settleSceneJobs();
+    EXPECT_EQ(std::string(kRenderDelegateUtilityId), activeRendererOf(node, &error)) << error;
+}
+
+// Scene Default without a renderer named by the scene is Natron Utility, and Storm only when Natron
+// Utility cannot load; a renderer chosen on the node is never replaced.
+TEST_F(USDRenderRendererTest, SceneDefaultFallsBackToNatronUtilityThenStorm)
+{
+    NodePtr bare = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    NodePtr reader = createReader(kFixture);
+    ASSERT_TRUE(bare && reader);
+    connectNodes(reader, bare, 0, true);
+    KnobChoice* renderer = rendererKnob(bare);
+    ASSERT_TRUE(renderer);
+    EXPECT_EQ(std::string(kRenderDelegateSceneDefaultId), renderer->getActiveEntry().id);
+
+    std::string error;
+    EXPECT_EQ(std::string(kRenderDelegateUtilityId), activeRendererOf(bare, &error)) << error;
+
+    ASSERT_TRUE(selectRenderer(renderer, kRenderDelegateStormId));
+    EXPECT_EQ(std::string(kRenderDelegateStormId), activeRendererOf(bare, &error)) << error;
+
+    // Fresh nodes, as a node keeps the renderer it resolved from its settings until they change.
+    // Set the flag before any node that could post a settings read; settle before reading.
+    RenderDelegates::setUtilityUnavailableForFallback(true);
+    NodePtr forcedScene = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    NodePtr forcedUtility = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    NodePtr forcedReader = createReader(kFixture);
+    ASSERT_TRUE(forcedScene && forcedUtility && forcedReader);
+    connectNodes(forcedReader, forcedScene, 0, true);
+    connectNodes(forcedReader, forcedUtility, 0, true);
+    ASSERT_TRUE(selectRenderer(rendererKnob(forcedUtility), kRenderDelegateUtilityId));
+    settleSceneJobs();
+    const std::string unavailable = activeRendererOf(forcedScene, &error);
+    const std::string chosen = activeRendererOf(forcedUtility, &error);
+    settleSceneJobs();
+    RenderDelegates::setUtilityUnavailableForFallback(false);
+    EXPECT_EQ(std::string(kRenderDelegateStormId), unavailable) << error;
+    EXPECT_EQ(std::string(kRenderDelegateUtilityId), chosen) << error;
 }
 
 // Natron Utility's overscan widens the output by its pixels on every side, and only while Natron
@@ -1908,7 +1959,7 @@ TEST_F(USDRenderRendererTest, AHandWrittenRenderSettingsPrimIsHonoured)
     EXPECT_EQ(64., rod.x2);
     EXPECT_EQ(32., rod.y2);
     std::string error;
-    EXPECT_EQ(std::string(kRenderDelegateStormId), activeRendererOf(node, &error)) << error;
+    EXPECT_EQ(std::string(kRenderDelegateUtilityId), activeRendererOf(node, &error)) << error;
 
     // The camera: /World/Cam sees the box, the decoy sees nothing.
     if (!skipWithoutGL()) {
@@ -2915,6 +2966,69 @@ protected:
         return nullptr;
     }
 
+    // Writes frame 1 of node through a native Write as an uncompressed 32-bit float EXR at path, every channel in
+    // one part, and reads it back into image; false after a gtest failure.
+    bool writeAndReadExr(const NodePtr& node,
+                         const std::string& path,
+                         FlatExrImage* image)
+    {
+        NodePtr writer = createNativeWriter();
+        if (!writer) {
+            ADD_FAILURE() << "no native Write";
+
+            return false;
+        }
+        connectNodes(node, writer, 0, true);
+        KnobChoice* partSplitting = dynamic_cast<KnobChoice*>(writer->getKnobByName("partSplitting").get());
+        KnobChoice* bitDepth = dynamic_cast<KnobChoice*>(writer->getKnobByName("bitDepth").get());
+        KnobChoice* compression = dynamic_cast<KnobChoice*>(writer->getKnobByName("compression").get());
+        KnobChannelSet* writerChannels = dynamic_cast<KnobChannelSet*>(writer->getKnobByName(kNodeParamChannelSet).get());
+        OutputEffectInstance* writerEffect = dynamic_cast<OutputEffectInstance*>(writer->getEffectInstance().get());
+        if (!partSplitting || !bitDepth || !compression || !writerChannels || !writerEffect) {
+            ADD_FAILURE() << "the native Write lacks a knob this test sets";
+
+            return false;
+        }
+        partSplitting->setValueFromID("single", 0);
+        bitDepth->setValueFromID("32f", 0);
+        compression->setValueFromID("none", 0);
+        writerChannels->setAll();
+        writer->setOutputFilesForWriter(path);
+        std::list<AppInstance::RenderWork> works;
+        works.push_back(AppInstance::RenderWork(writerEffect, 1, 1, 1, false));
+        getApp()->startWritersRendering(eRenderModeBlocking, works);
+        std::string error;
+        if (!QFile::exists(QString::fromStdString(path)) || !readFlatExr(path, image, &error)) {
+            ADD_FAILURE() << "cannot read " << path << ": " << error;
+
+            return false;
+        }
+
+        return true;
+    }
+
+    // The metadata a native Read of the file at path gives frame 1; empty after a gtest failure.
+    ImageMetadata readMetadata(const std::string& path)
+    {
+        NodePtr read = createNode(QString::fromUtf8(PLUGINID_NATRON_READ), PLUGIN_MAJOR_NATRON_READ);
+        KnobFile* readFile = read ? dynamic_cast<KnobFile*>(read->getKnobByName(kOfxImageEffectFileParamName).get()) : nullptr;
+        if (!readFile) {
+            ADD_FAILURE() << "no native Read";
+
+            return ImageMetadata();
+        }
+        readFile->setValue(path);
+        read->getEffectInstance()->dropCachedMetadata();
+        NativeEffectBase* readEffect = dynamic_cast<NativeEffectBase*>(read->getEffectInstance().get());
+        if (!readEffect) {
+            ADD_FAILURE() << "the native Read is no NativeEffectBase";
+
+            return ImageMetadata();
+        }
+
+        return readEffect->getOutputMetadata(1., ViewIdx(0));
+    }
+
     static std::string persistentMessage(const NodePtr& node,
                                          int* type)
     {
@@ -3175,6 +3289,407 @@ def Scope "Render"
 }
 )";
 } // anon namespace
+
+namespace {
+// Two boxes side by side, seen by /World/Cam, with the Utility AOVs a compositor takes.
+const char* const kUtilityAovWorld = R"(#usda 1.0
+
+def Xform "World"
+{
+    def Cube "Left"
+    {
+        double size = 1
+        double3 xformOp:translate = (-0.8, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def Cube "Right"
+    {
+        double size = 1
+        double3 xformOp:translate = (0.8, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def Camera "Cam"
+    {
+        double3 xformOp:translate = (0, 0, 10)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+}
+
+def Scope "Render"
+{
+    def RenderSettings "rendersettings"
+    {
+        rel products = </Render/product>
+    }
+
+    def RenderProduct "product"
+    {
+        rel orderedVars = [</Render/product/N>, </Render/product/motionFwd>, </Render/product/CryptoObject00>]
+
+        def RenderVar "N"
+        {
+            uniform string sourceName = "N"
+        }
+
+        def RenderVar "motionFwd"
+        {
+            uniform string sourceName = "motionFwd"
+        }
+
+        def RenderVar "CryptoObject00"
+        {
+            uniform string sourceName = "CryptoObject00"
+        }
+    }
+}
+)";
+
+// Reads a Cryptomatte manifest, a flat JSON object of strings, into name -> hash digits.
+bool
+decodeManifest(const std::string& json,
+               std::map<std::string, std::string>* names)
+{
+    std::size_t i = 0;
+    auto readString = [&json, &i](std::string* out) {
+        if ((i >= json.size()) || (json[i] != '"')) {
+            return false;
+        }
+        for (++i; (i < json.size()) && (json[i] != '"'); ++i) {
+            if ((json[i] == '\\') && (i + 1 < json.size())) {
+                ++i;
+            }
+            out->push_back(json[i]);
+        }
+        ++i;
+
+        return i <= json.size();
+    };
+    if (json.empty() || (json[i++] != '{')) {
+        return false;
+    }
+    while ((i < json.size()) && (json[i] != '}')) {
+        std::string name;
+        std::string hash;
+        if (!readString(&name) || (i >= json.size()) || (json[i++] != ':') || !readString(&hash)) {
+            return false;
+        }
+        (*names)[name] = hash;
+        if ((i < json.size()) && (json[i] == ',')) {
+            ++i;
+        }
+    }
+
+    return true;
+}
+
+// The name a Cryptomatte pixel's rank gives: the id float's bits are the hash the manifest lists.
+bool
+decodeRank(const std::map<std::string, std::string>& manifest,
+           float id,
+           std::string* name)
+{
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &id, sizeof(bits));
+    char digits[9];
+    std::snprintf(digits, sizeof(digits), "%08x", bits);
+    for (const std::pair<const std::string, std::string>& entry : manifest) {
+        if (entry.second == digits) {
+            *name = entry.first;
+
+            return true;
+        }
+    }
+
+    return false;
+}
+} // anon namespace
+
+TEST_F(USDRenderAovTest, UtilityAovsGiveTheirLayersAndAWriteCarriesTheCryptomatteHeader)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string scene = writeScene(tmp, "utility-aovs.usda", kUtilityAovWorld);
+    ASSERT_FALSE(scene.empty());
+    HydraRender::setRendererSettings(kRenderDelegateUtilityId, { { kUtilitySettingPixelSamples, PXR_NS::VtValue(1) }, { kUtilitySettingMaxRayDepth, PXR_NS::VtValue(0) } });
+    NodePtr node = createRender(scene.c_str());
+    ASSERT_TRUE(bool(node));
+    ASSERT_TRUE(selectRenderer(rendererKnob(node), kRenderDelegateUtilityId));
+
+    const std::list<ImageLayerDesc> present = presentLayers(node);
+    const ImageLayerDesc* normal = findLayer(present, "N");
+    const ImageLayerDesc* motion = findLayer(present, "motionFwd");
+    const ImageLayerDesc* crypto = findLayer(present, "CryptoObject00");
+    ASSERT_TRUE(normal && motion && crypto);
+    EXPECT_EQ(std::vector<std::string>({ "X", "Y", "Z" }), normal->getChannels());
+    EXPECT_EQ(std::vector<std::string>({ "X", "Y" }), motion->getChannels());
+    EXPECT_EQ(std::vector<std::string>({ "R", "G", "B", "A" }), crypto->getChannels());
+
+    NodePtr writer = createNativeWriter();
+    ASSERT_TRUE(bool(writer));
+    connectNodes(node, writer, 0, true);
+    KnobChoice* partSplitting = dynamic_cast<KnobChoice*>(writer->getKnobByName("partSplitting").get());
+    KnobChoice* bitDepth = dynamic_cast<KnobChoice*>(writer->getKnobByName("bitDepth").get());
+    KnobChoice* compression = dynamic_cast<KnobChoice*>(writer->getKnobByName("compression").get());
+    KnobChannelSet* writerChannels = dynamic_cast<KnobChannelSet*>(writer->getKnobByName(kNodeParamChannelSet).get());
+    ASSERT_TRUE(partSplitting && bitDepth && compression && writerChannels);
+    partSplitting->setValueFromID("single", 0);
+    bitDepth->setValueFromID("32f", 0);
+    compression->setValueFromID("none", 0);
+    writerChannels->setAll();
+    const std::string path = (tmp.path() + QLatin1String("/out.exr")).toStdString();
+    writer->setOutputFilesForWriter(path);
+    OutputEffectInstance* writerEffect = dynamic_cast<OutputEffectInstance*>(writer->getEffectInstance().get());
+    ASSERT_TRUE(writerEffect != nullptr);
+    std::list<AppInstance::RenderWork> works;
+    works.push_back(AppInstance::RenderWork(writerEffect, 1, 1, 1, false));
+    getApp()->startWritersRendering(eRenderModeBlocking, works);
+    ASSERT_TRUE(QFile::exists(QString::fromStdString(path)));
+    HydraRender::setRendererSettings(kRenderDelegateUtilityId, {});
+
+    FlatExrImage image;
+    std::string error;
+    ASSERT_TRUE(readFlatExr(path, &image, &error)) << error;
+    for (const char* channel : { "N.X", "N.Y", "N.Z", "motionFwd.X", "motionFwd.Y", "CryptoObject00.R", "CryptoObject00.G", "CryptoObject00.B", "CryptoObject00.A" }) {
+        EXPECT_NE(-1, image.channelIndex(channel)) << channel;
+    }
+
+    NodePtr read = createNode(QString::fromUtf8(PLUGINID_NATRON_READ), PLUGIN_MAJOR_NATRON_READ);
+    ASSERT_TRUE(bool(read));
+    KnobFile* readFile = dynamic_cast<KnobFile*>(read->getKnobByName(kOfxImageEffectFileParamName).get());
+    ASSERT_TRUE(readFile != nullptr);
+    readFile->setValue(path);
+    read->getEffectInstance()->dropCachedMetadata();
+    NativeEffectBase* readEffect = dynamic_cast<NativeEffectBase*>(read->getEffectInstance().get());
+    ASSERT_TRUE(readEffect != nullptr);
+    const ImageMetadata metadata = readEffect->getOutputMetadata(1., ViewIdx(0));
+    const QByteArray digest = QCryptographicHash::hash(QByteArray("CryptoObject"), QCryptographicHash::Md5).toHex();
+    const std::string prefix = std::string("exr/cryptomatte/") + digest.left(7).constData() + "/";
+    EXPECT_EQ(std::optional<std::string>("CryptoObject"), metadata.getString(prefix + "name"));
+    EXPECT_EQ(std::optional<std::string>("MurmurHash3_32"), metadata.getString(prefix + "hash"));
+    EXPECT_EQ(std::optional<std::string>("uint32_to_float32"), metadata.getString(prefix + "conversion"));
+    const std::optional<std::string> manifestText = metadata.getString(prefix + "manifest");
+    ASSERT_TRUE(manifestText.has_value());
+    EXPECT_FALSE(metadata.getString("exr/aov/CryptoObject00/manifest").has_value());
+    std::map<std::string, std::string> manifest;
+    ASSERT_TRUE(decodeManifest(*manifestText, &manifest)) << *manifestText;
+
+    // Rank 0 of a pixel inside a box is the box, covering all of it.
+    const int row = image.y1 + image.height / 2;
+    const int leftColumn = image.x1 + (int)std::lround(image.width * (0.5 - 0.8 / (2. * 2.096)));
+    const int rightColumn = image.x1 + (int)std::lround(image.width * (0.5 + 0.8 / (2. * 2.096)));
+    std::string leftName;
+    std::string rightName;
+    ASSERT_TRUE(decodeRank(manifest, image.at(leftColumn, row, "CryptoObject00.R"), &leftName));
+    ASSERT_TRUE(decodeRank(manifest, image.at(rightColumn, row, "CryptoObject00.R"), &rightName));
+    EXPECT_EQ("/World/Left", leftName);
+    EXPECT_EQ("/World/Right", rightName);
+    EXPECT_NEAR(1.f, image.at(leftColumn, row, "CryptoObject00.G"), 1e-3f);
+    EXPECT_NEAR(1.f, image.at(rightColumn, row, "CryptoObject00.G"), 1e-3f);
+    EXPECT_NEAR(0.f, image.at(leftColumn, row, "CryptoObject00.A"), 1e-3f);
+    HydraRender::releaseAllCpuEngines();
+}
+
+TEST_F(USDRenderAovTest, ACryptomatteHeaderTakesTheNameOfTheLayersItsRanksAreWrittenTo)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    std::string text(kUtilityAovWorld);
+    const std::string source("uniform string sourceName = \"CryptoObject00\"");
+    const std::size_t sourceAt = text.find(source);
+    ASSERT_NE(std::string::npos, sourceAt);
+    text.insert(sourceAt + source.size(), "\n            string natron:layer = \"MyCrypto00\"");
+    const std::string scene = writeScene(tmp, "utility-crypto-layer.usda", text);
+    ASSERT_FALSE(scene.empty());
+    HydraRender::setRendererSettings(kRenderDelegateUtilityId, { { kUtilitySettingPixelSamples, PXR_NS::VtValue(1) }, { kUtilitySettingMaxRayDepth, PXR_NS::VtValue(0) } });
+    NodePtr node = createRender(scene.c_str());
+    ASSERT_TRUE(bool(node));
+    ASSERT_TRUE(selectRenderer(rendererKnob(node), kRenderDelegateUtilityId));
+
+    const std::string path = (tmp.path() + QLatin1String("/crypto.exr")).toStdString();
+    FlatExrImage image;
+    const bool written = writeAndReadExr(node, path, &image);
+    HydraRender::setRendererSettings(kRenderDelegateUtilityId, {});
+    ASSERT_TRUE(written);
+    EXPECT_NE(-1, image.channelIndex("MyCrypto00.R"));
+    EXPECT_EQ(-1, image.channelIndex("CryptoObject00.R"));
+
+    const ImageMetadata metadata = readMetadata(path);
+    const auto keyOf = [](const char* name) {
+        return std::string("exr/cryptomatte/") + QCryptographicHash::hash(QByteArray(name), QCryptographicHash::Md5).toHex().left(7).constData() + "/";
+    };
+    const std::string prefix = keyOf("MyCrypto");
+    EXPECT_EQ(std::optional<std::string>("MyCrypto"), metadata.getString(prefix + "name"));
+    EXPECT_FALSE(metadata.getString(keyOf("CryptoObject") + "name").has_value());
+    const std::optional<std::string> manifestText = metadata.getString(prefix + "manifest");
+    ASSERT_TRUE(manifestText.has_value());
+    std::map<std::string, std::string> manifest;
+    ASSERT_TRUE(decodeManifest(*manifestText, &manifest)) << *manifestText;
+
+    const int row = image.y1 + image.height / 2;
+    const int leftColumn = image.x1 + (int)std::lround(image.width * (0.5 - 0.8 / (2. * 2.096)));
+    std::string leftName;
+    ASSERT_TRUE(decodeRank(manifest, image.at(leftColumn, row, "MyCrypto00.R"), &leftName));
+    EXPECT_EQ("/World/Left", leftName);
+    HydraRender::releaseAllCpuEngines();
+}
+
+// A primvar AOV of each type the two boxes author, rendered: the box's value in the first of the layer's three
+// channels for a scalar, in its first three for a vector, the channels a value lacks zero.
+TEST_F(USDRenderAovTest, APrimvarAovShowsScalarAndVectorPrimvarsOfEveryWidth)
+{
+    struct Case {
+        const char* left;
+        float leftExpected[3];
+        const char* right;
+        float rightExpected[3];
+    };
+    const Case cases[] = {
+        { "float primvars:mask = 0.25", { 0.25f, 0.f, 0.f }, "float2 primvars:mask = (0.5, 0.75)", { 0.5f, 0.75f, 0.f } },
+        { "int primvars:mask = 3", { 3.f, 0.f, 0.f }, "float4 primvars:mask = (0.1, 0.2, 0.3, 0.4)", { 0.1f, 0.2f, 0.3f } },
+        { "double primvars:mask = 0.5", { 0.5f, 0.f, 0.f }, "double3 primvars:mask = (0.6, 0.7, 0.8)", { 0.6f, 0.7f, 0.8f } },
+    };
+    int index = 0;
+    for (const Case& c : cases) {
+        QTemporaryDir tmp;
+        ASSERT_TRUE(tmp.isValid());
+        std::string text(kUtilityAovWorld);
+        for (const std::pair<const char*, const char*>& box : { std::make_pair("def Cube \"Left\"\n    {", c.left), std::make_pair("def Cube \"Right\"\n    {", c.right) }) {
+            const std::size_t at = text.find(box.first);
+            ASSERT_NE(std::string::npos, at) << box.first;
+            text.insert(at + std::strlen(box.first), std::string("\n        ") + box.second);
+        }
+        const std::size_t productAt = text.find("    def RenderProduct \"product\"");
+        ASSERT_NE(std::string::npos, productAt);
+        text.replace(productAt, std::string::npos,
+                     "    def RenderProduct \"product\"\n    {\n        rel orderedVars = [</Render/product/mask>]\n\n"
+                     "        def RenderVar \"mask\"\n        {\n            uniform token sourceType = \"primvar\"\n"
+                     "            uniform string sourceName = \"mask\"\n            uniform token dataType = \"float3\"\n        }\n    }\n}\n");
+        const std::string name = "utility-primvar-" + std::to_string(index) + ".usda";
+        const std::string scene = writeScene(tmp, name.c_str(), text);
+        ASSERT_FALSE(scene.empty());
+        HydraRender::setRendererSettings(kRenderDelegateUtilityId, { { kUtilitySettingPixelSamples, PXR_NS::VtValue(1) }, { kUtilitySettingMaxRayDepth, PXR_NS::VtValue(0) } });
+        NodePtr node = createRender(scene.c_str());
+        ASSERT_TRUE(bool(node));
+        ASSERT_TRUE(selectRenderer(rendererKnob(node), kRenderDelegateUtilityId));
+        const std::list<ImageLayerDesc> present = presentLayers(node);
+        const ImageLayerDesc* mask = findLayer(present, "mask");
+        ASSERT_TRUE(mask != nullptr) << c.left << " / " << c.right;
+        const std::vector<std::string> channels = mask->getChannels();
+        ASSERT_EQ(3u, channels.size());
+
+        const std::string path = (tmp.path() + QLatin1String("/primvar.exr")).toStdString();
+        FlatExrImage image;
+        const bool written = writeAndReadExr(node, path, &image);
+        HydraRender::setRendererSettings(kRenderDelegateUtilityId, {});
+        ASSERT_TRUE(written);
+        const int row = image.y1 + image.height / 2;
+        const int leftColumn = image.x1 + (int)std::lround(image.width * (0.5 - 0.8 / (2. * 2.096)));
+        const int rightColumn = image.x1 + (int)std::lround(image.width * (0.5 + 0.8 / (2. * 2.096)));
+        for (std::size_t i = 0; i < channels.size(); ++i) {
+            const std::string channel = "mask." + channels[i];
+            EXPECT_NEAR(c.leftExpected[i], image.at(leftColumn, row, channel), 1e-4f) << c.left << ", " << channel;
+            EXPECT_NEAR(c.rightExpected[i], image.at(rightColumn, row, channel), 1e-4f) << c.right << ", " << channel;
+        }
+        HydraRender::releaseAllCpuEngines();
+        ++index;
+    }
+}
+
+// Scene Default on a stage whose settings prim names no renderer: the main thread's first layer
+// query, made before the settings worker read the prim, has none of the RenderVars' layers. Once
+// the worker read them the node refreshes its readers once, and the main thread lists them, as a
+// viewer's layer menu must without being reconnected.
+TEST_F(USDRenderAovTest, AProvisionalLayerAnswerIsCorrectedOnceTheSettingsAreRead)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    // With no USDRenderSettings node downstream, only the stage's metadata makes the prim active,
+    // and only the prim names the camera: UsdRenderComputeSpec drops a product whose camera it
+    // cannot find, and the product's RenderVars with it.
+    std::string text(kUtilityAovWorld);
+    const std::string header("#usda 1.0\n");
+    ASSERT_EQ(0u, text.find(header));
+    text.replace(0, header.size(), "#usda 1.0\n(\n    renderSettingsPrimPath = \"/Render/rendersettings\"\n)\n");
+    const std::string products("rel products = </Render/product>");
+    const std::size_t productsAt = text.find(products);
+    ASSERT_NE(std::string::npos, productsAt);
+    text.insert(productsAt, "rel camera = </World/Cam>\n        ");
+    const std::string scene = writeScene(tmp, "utility-scene-default.usda", text);
+    ASSERT_FALSE(scene.empty());
+    settleSceneJobs();
+    NodePtr reader = createReader(scene.c_str());
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    ASSERT_TRUE(reader && node);
+    USDRender* effect = renderOf(node);
+    ASSERT_TRUE(effect != nullptr);
+    EXPECT_EQ(std::string(kRenderDelegateSceneDefaultId), rendererKnob(node)->getActiveEntry().id);
+    const auto mainThreadLayerIds = [effect]() {
+        EffectInstance::ComponentsNeededMap comps;
+        double passThroughTime = 0.;
+        int passThroughView = 0;
+        int passThroughInput = -1;
+        effect->getComponentsNeededAndProduced(1., ViewIdx(0), &comps, &passThroughTime, &passThroughView, &passThroughInput);
+        std::set<std::string> ids;
+        for (const ImageLayerDesc& layer : comps[-1]) {
+            ids.insert(layer.getLayerID());
+        }
+
+        return ids;
+    };
+
+    std::uint64_t refreshes = 0;
+    std::set<std::string> provisional;
+    std::set<std::string> settled;
+    const auto joined = [](const std::set<std::string>& ids) {
+        std::string text;
+        for (const std::string& id : ids) {
+            text += (text.empty() ? "" : ", ") + id;
+        }
+
+        return "{" + text + "}";
+    };
+    // Asking for the renderer reads the settings, which would end the provisional state the held reads keep.
+    const auto describe = [&](bool askRenderer) {
+        std::string rendererError("not asked while the settings reads are held");
+        const std::string renderer = askRenderer ? activeRendererOf(node, &rendererError) : std::string();
+        KnobChoice* primKnob = dynamic_cast<KnobChoice*>(node->getKnobByName(kUSDRenderParamSettingsPrim).get());
+        const std::string chosenPrim = primKnob ? primKnob->getActiveEntry().id : std::string("<no knob>");
+        std::string primError;
+        const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(scene);
+        const PXR_NS::UsdRenderSettings prim = RenderSettingsPrim::activePrim(stage,
+                                                                              (chosenPrim == kUSDRenderSettingsPrimStageDefault) ? std::string() : chosenPrim,
+                                                                              &primError);
+        std::string camera;
+        if (prim) {
+            PXR_NS::SdfPathVector targets;
+            prim.GetCameraRel().GetForwardedTargets(&targets);
+            for (const PXR_NS::SdfPath& target : targets) {
+                camera += (camera.empty() ? "" : ", ") + target.GetString();
+            }
+        }
+
+        return "\n  settled layers: " + joined(settled) + "\n  provisional layers: " + joined(provisional) + "\n  active renderer: " + (renderer.empty() ? "<none: " + rendererError + ">" : renderer) + "\n  Settings Prim knob: " + chosenPrim + "\n  active settings prim: " + (prim ? prim.GetPath().GetString() : "<none: " + primError + ">") + " (camera <" + camera + ">)" + "\n  layer refreshes since the provisional answer: " + std::to_string(USDRender::specLayersRefreshCount() - refreshes);
+    };
+    {
+        // Holds the settings worker's read, so that the query below is answered before it.
+        SceneWorker::InteractiveRender holdSettingsReads;
+        connectNodes(reader, node, 0, true);
+        refreshes = USDRender::specLayersRefreshCount();
+        provisional = mainThreadLayerIds();
+        ASSERT_EQ(0u, provisional.count("N")) << "the settings were read before the first layer query" << describe(false);
+        EXPECT_EQ(0u, provisional.count("motionFwd")) << describe(false);
+    }
+    settleSceneJobs();
+    EXPECT_EQ(refreshes + 1, USDRender::specLayersRefreshCount()) << describe(true);
+    settled = mainThreadLayerIds();
+    EXPECT_EQ(1u, settled.count("N")) << describe(true);
+    EXPECT_EQ(1u, settled.count("motionFwd")) << describe(true);
+    EXPECT_EQ(1u, settled.count("CryptoObject00")) << describe(true);
+    settleSceneJobs();
+    EXPECT_EQ(refreshes + 1, USDRender::specLayersRefreshCount()) << "the layers were refreshed again with nothing changed" << describe(true);
+}
 
 // A texCoord2f var keeps its two channels when Cycles gives three: a render after the first moves
 // neither the layers nor the metadata.

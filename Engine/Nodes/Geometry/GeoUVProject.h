@@ -30,6 +30,7 @@
 
 #include <array>
 #include <string>
+#include <vector>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/GeoOpUtils.h"
@@ -77,16 +78,6 @@ enum GeoUVProjectionEnum {
 enum GeoUVProjectGroupAttribTypeEnum {
     eGeoUVProjectGroupAttribTypePoints = 0,
     eGeoUVProjectGroupAttribTypeVertices,
-};
-
-/** @brief The order scale, rotate and translate apply in: SRT scales first and translates last. */
-enum GeoTransformOrderEnum {
-    eGeoTransformOrderSRT = 0,
-    eGeoTransformOrderSTR,
-    eGeoTransformOrderRST,
-    eGeoTransformOrderRTS,
-    eGeoTransformOrderTSR,
-    eGeoTransformOrderTRS,
 };
 
 enum GeoUVProjectInitializeMethodEnum {
@@ -225,6 +216,14 @@ public:
     explicit GeoUVProject(NodePtr node);
 
     virtual ~GeoUVProject();
+
+    /**
+     * @brief One handle on translate, rotate, scale and pivot, with the projected square as its
+     * outline for the orthographic projection; none for the camera projection, which the camera
+     * places, or for a Transform Order other than SRT.
+     **/
+    virtual bool getGeoNodeHandles(double time,
+                                   std::vector<GeoNodeHandle>* handles) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;

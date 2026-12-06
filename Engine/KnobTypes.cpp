@@ -249,6 +249,7 @@ KnobDouble::KnobDouble(KnobHolder* holder,
     , _valueIsNormalized(dimension, eValueIsNormalizedNone)
     , _defaultValuesAreNormalized(false)
     , _hasHostOverlayHandle(false)
+    , _positionPicker(false)
 {
 }
 
@@ -277,6 +278,7 @@ KnobDouble::KnobDouble(KnobHolder* holder,
     , _valueIsNormalized(dimension, eValueIsNormalizedNone)
     , _defaultValuesAreNormalized(false)
     , _hasHostOverlayHandle(false)
+    , _positionPicker(false)
 {
     if (dimension >= 4) {
         disableSlider();
@@ -510,11 +512,10 @@ KnobDouble::denormalize(const int dimension,
                         const double time,
                         const double value) const
 {
-    EffectInstance* effect = dynamic_cast<EffectInstance*>( getHolder() );
+    KnobHolderPtr pin;
+    EffectInstance* effect = dynamic_cast<EffectInstance*>(pinHolder(&pin));
 
-    assert(effect);
     if (!effect) {
-        // coverity[dead_error_line]
         return value;
     }
     RectD rod;
@@ -535,11 +536,10 @@ KnobDouble::normalize(const int dimension,
                       const double time,
                       const double value) const
 {
-    EffectInstance* effect = dynamic_cast<EffectInstance*>( getHolder() );
+    KnobHolderPtr pin;
+    EffectInstance* effect = dynamic_cast<EffectInstance*>(pinHolder(&pin));
 
-    assert(effect);
     if (!effect) {
-        // coverity[dead_error_line]
         return value;
     }
     RectD rod;
@@ -3273,6 +3273,88 @@ KnobRenderVars::getColumnTag(int col) const
 
         return std::string();
     }
+}
+
+const std::string KnobAttributeRules::_typeNameStr("AttributeRules");
+const std::string&
+KnobAttributeRules::typeNameStatic()
+{
+    return _typeNameStr;
+}
+
+std::string
+KnobAttributeRules::getColumnLabel(int col) const
+{
+    switch (col) {
+    case eColumnEnabled:
+
+        return tr("Enabled").toStdString();
+    case eColumnAttributes:
+
+        return tr("Attributes").toStdString();
+    case eColumnApplyTo:
+
+        return tr("Apply To").toStdString();
+    case eColumnApplyMethod:
+
+        return tr("Apply Method").toStdString();
+    default:
+
+        return std::string();
+    }
+}
+
+std::string
+KnobAttributeRules::getColumnTag(int col) const
+{
+    switch (col) {
+    case eColumnEnabled:
+
+        return "Enabled";
+    case eColumnAttributes:
+
+        return "Attributes";
+    case eColumnApplyTo:
+
+        return "ApplyTo";
+    case eColumnApplyMethod:
+
+        return "ApplyMethod";
+    default:
+
+        return std::string();
+    }
+}
+
+std::vector<ChoiceOption>
+KnobAttributeRules::getColumnChoices(int col) const
+{
+    std::vector<const char*> ids;
+    switch (col) {
+    case eColumnEnabled:
+        ids = { "on", "off" };
+        break;
+    case eColumnApplyTo:
+        ids = { "points", "vertices", "primitives" };
+        break;
+    case eColumnApplyMethod:
+        ids = { "copy", "multiply", "add", "subtract", "nothing" };
+        break;
+    default:
+        break;
+    }
+    std::vector<ChoiceOption> choices;
+    for (const char* id : ids) {
+        choices.push_back(ChoiceOption(id, id, ""));
+    }
+
+    return choices;
+}
+
+std::vector<std::string>
+KnobAttributeRules::defaultRow()
+{
+    return { "on", "", "points", "copy" };
 }
 
 const std::string KnobLayers::_typeNameStr("Layers");

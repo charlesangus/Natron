@@ -230,8 +230,8 @@ public:
                 const bool hit = tile.hitGeometry[index] != Tracer::kNoHit;
                 const float weight = tile.weight ? tile.weight[index] : 1.f;
 
-                if (tile.color) {
-                    _color->addSample(static_cast<unsigned int>(tile.rect.x + column), static_cast<unsigned int>(tile.rect.y + row), hit ? tile.color + index * 4 : nullptr, 4, weight, true);
+                if (tile.color()) {
+                    _color->addSample(static_cast<unsigned int>(tile.rect.x + column), static_cast<unsigned int>(tile.rect.y + row), hit ? tile.color() + index * 4 : nullptr, 4, weight, true);
                 }
             }
         }

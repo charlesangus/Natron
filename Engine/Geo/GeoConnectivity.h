@@ -28,7 +28,10 @@
 
 #include "Global/Macros.h"
 
+#include <cstddef>
 #include <cstdint>
+#include <numeric>
+#include <utility>
 #include <vector>
 
 #include "Engine/GeoDetail.h"
@@ -47,6 +50,53 @@ NATRON_NAMESPACE_ENTER
 struct GeoConnectivity {
     std::vector<std::int32_t> labels;
     std::int32_t count = 0;
+};
+
+/**
+ * @brief Disjoint sets over [0, size) with path halving. The smaller root wins each union, so a
+ * set's representative is its smallest member whatever the order of the unions.
+ **/
+template <typename Index = std::int32_t>
+class GeoDisjointSets {
+public:
+    explicit GeoDisjointSets(std::size_t size = 0)
+    {
+        reset(size);
+    }
+
+    /** @brief Makes every element of [0, @p size) a set of its own, reusing the storage. */
+    void reset(std::size_t size)
+    {
+        _parent.resize(size);
+        std::iota(_parent.begin(), _parent.end(), Index(0));
+    }
+
+    Index find(Index x)
+    {
+        while (_parent[std::size_t(x)] != x) {
+            _parent[std::size_t(x)] = _parent[std::size_t(_parent[std::size_t(x)])];
+            x = _parent[std::size_t(x)];
+        }
+
+        return x;
+    }
+
+    void unite(Index a,
+               Index b)
+    {
+        a = find(a);
+        b = find(b);
+        if (a == b) {
+            return;
+        }
+        if (b < a) {
+            std::swap(a, b);
+        }
+        _parent[std::size_t(b)] = a;
+    }
+
+private:
+    std::vector<Index> _parent;
 };
 
 /** @brief The connected pieces over the live points of @p detail. */

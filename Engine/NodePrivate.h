@@ -100,11 +100,14 @@ struct LayerKnobSource {
     // global-merge nodes), so it is not an independent reference to the project layer registry.
     bool drivenByContainer;
 
+    std::list<ImageLayerDesc> extraLayers;
+
     LayerKnobSource()
         : knob()
         , inputNb(kPreferredInput)
         , role(LayerKnobSpec::eRoleInputBound)
         , drivenByContainer(false)
+        , extraLayers()
     {
     }
 
@@ -115,6 +118,7 @@ struct LayerKnobSource {
         , inputNb(inputNb_)
         , role(role_)
         , drivenByContainer(false)
+        , extraLayers()
     {
     }
 };
@@ -713,6 +717,11 @@ public:
     };
     mutable std::vector<DownstreamDataKindRequirement> downstreamDataKindRequirements;
     mutable U64 downstreamDataKindRequirementsEpoch;
+
+    // Node::recordGeometryOutput(): held weakly so the summary never keeps an evicted detail alive.
+    mutable std::mutex geometrySummaryMutex;
+    std::weak_ptr<const GeoDetail> summarisedDetail;
+    GeoGroupSummaryConstPtr geometrySummary;
 };
 
 

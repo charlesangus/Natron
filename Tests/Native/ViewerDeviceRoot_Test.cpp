@@ -221,7 +221,6 @@ public:
     {
     }
 
-    void setLastRenderedDeepImage(int /*textureIndex*/, unsigned int /*mipmapLevel*/, const DeepImagePtr& /*deepImage*/) OVERRIDE { }
     void disconnectInputTexture(int /*textureIndex*/, bool /*clearRoD*/) OVERRIDE { }
     void updateColorPicker(int /*textureIndex*/, int /*x*/, int /*y*/) OVERRIDE { }
 

@@ -32,6 +32,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 #include <limits>
 #include <locale>
 #include <map>
@@ -78,6 +79,7 @@
 #include "Engine/FileSystemModel.h"
 #include "Engine/Format.h"
 #include "Engine/GenericSchedulerThreadWatcher.h"
+#include "Engine/Geo/GeoGroupSummary.h"
 #include "Engine/GraphEditRecorder.h"
 #include "Engine/GroupInput.h"
 #include "Engine/GroupOutput.h"
@@ -1006,6 +1008,12 @@ Node::computeContentHashOverInputs(const std::function<U64(const Node&)>& inputH
     HashComputeScope computing;
 
     return computeContentHash(0, inputs, &inputHash);
+}
+
+bool
+Node::isHashComputeInProgress()
+{
+    return hashComputeDepth > 0;
 }
 
 bool
@@ -3256,6 +3264,13 @@ Node::findDataKindConflictDownstream(const DataKindConstraint& constraint,
             }
             continue;
         }
+        if (!constraint.ambiguous && (constraint.kind != eDataKindPolymorphic) && consumer->getEffectInstance()->canRefuseInputKinds() && consumer->getEffectInstance()->inputRefusesDataKind(slot, constraint.kind, 0)) {
+            if (conflictingNode) {
+                *conflictingNode = consumer;
+            }
+
+            return true;
+        }
         if (consumer->getEffectInstance()->getOutputDataKind() != eDataKindPolymorphic) {
             continue;
         }
@@ -3294,13 +3309,37 @@ Node::findDataKindConflictInsideGroup(int inputNb,
 }
 
 bool
+Node::upstreamCanCarryKind(const NodePtr& input,
+                           DataKindEnum kind,
+                           std::string* reason) const
+{
+    const EffectInstancePtr inputEffect = input->getEffectInstance();
+    if (!inputEffect->canRefuseInputKinds() || (inputEffect->getOutputDataKind() != eDataKindPolymorphic)) {
+        return true;
+    }
+    for (int i = 0; i < inputEffect->getNInputs(); ++i) {
+        if ((inputEffect->getInputDataKind(i) == eDataKindPolymorphic) && inputEffect->inputRefusesDataKind(i, kind, reason)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool
 Node::isInputDataKindUnacceptable(const NodePtr& input,
-                                  int inputNumber) const
+                                  int inputNumber,
+                                  std::string* reason) const
 {
     DataKindEnum requiredKind = _imp->effect->getInputDataKind(inputNumber);
 
     if (requiredKind == eDataKindPolymorphic) {
-        return false;
+        if (!_imp->effect->canRefuseInputKinds()) {
+            return false;
+        }
+        const DataKindConstraint upstream = effectiveDataKindConstraintOf(input);
+
+        return !upstream.ambiguous && (upstream.kind != eDataKindPolymorphic) && _imp->effect->inputRefusesDataKind(inputNumber, upstream.kind, reason);
     }
 
     DataKindConstraint upstream = effectiveDataKindConstraintOf(input);
@@ -3308,7 +3347,12 @@ Node::isInputDataKindUnacceptable(const NodePtr& input,
     if (upstream.ambiguous) {
         return true;
     }
-    if ((upstream.kind == eDataKindPolymorphic) || (requiredKind == upstream.kind)) {
+    if (upstream.kind == eDataKindPolymorphic) {
+        // An input with nothing yet to give it a kind would take on the kind required here, so
+        // it must be able to carry it.
+        return !upstreamCanCarryKind(input, requiredKind, reason);
+    }
+    if (requiredKind == upstream.kind) {
         return false;
     }
 
@@ -3479,7 +3523,12 @@ Node::refreshDataKindConflictMessage()
 
     for (int i = 0; i < nInputs; ++i) {
         NodePtr inputNode = getRealInput(i);
-        if (!inputNode || !isInputDataKindUnacceptable(inputNode, i)) {
+        std::string reason;
+        if (!inputNode || !isInputDataKindUnacceptable(inputNode, i, &reason)) {
+            continue;
+        }
+        if (!reason.empty()) {
+            unhandled.push_back(QString::fromUtf8(reason.c_str()));
             continue;
         }
         unhandled.push_back(tr("Input \"%1\" is connected to %2, which carries a kind of data this node cannot handle.")
@@ -5204,9 +5253,61 @@ Node::initializeKnobs(bool loadingSerialization)
     _imp->effect->endChanges();
 
     _imp->knobsInitialized = true;
+    declareGeoGroupHint();
 
     Q_EMIT knobsInitialized();
 } // initializeKnobs
+
+void
+Node::recordGeometryOutput(const GeoDetailConstPtr& detail)
+{
+    if (!detail) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(_imp->geometrySummaryMutex);
+        if (_imp->summarisedDetail.lock() == detail) {
+            return;
+        }
+    }
+    GeoGroupSummaryConstPtr summary = std::make_shared<const GeoGroupSummary>(geoSummarizeGroups(*detail, true));
+    std::lock_guard<std::mutex> lock(_imp->geometrySummaryMutex);
+    _imp->summarisedDetail = detail;
+    _imp->geometrySummary = summary;
+}
+
+GeoGroupSummaryConstPtr
+Node::getLastGeometrySummary() const
+{
+    std::lock_guard<std::mutex> lock(_imp->geometrySummaryMutex);
+
+    return _imp->geometrySummary;
+}
+
+void
+Node::declareGeoGroupHint()
+{
+    const NativeEffectBase* native = dynamic_cast<const NativeEffectBase*>(_imp->effect.get());
+    const NodeSpec* spec = native ? native->nodeSpec() : nullptr;
+
+    if (!spec || spec->geoGroupKnob.empty()) {
+        return;
+    }
+    KnobStringPtr group = std::dynamic_pointer_cast<KnobString>(getKnobByName(std::string(spec->geoGroupKnob)));
+    if (!group) {
+        return;
+    }
+    int input = 0;
+    int first = 0;
+    for (const InputSpec& in : spec->inputs) {
+        if ((in.role != InputRole::Mask) && ((in.kind == eDataKindGeometry) || (in.kind == eDataKindPolymorphic))) {
+            input = first;
+            break;
+        }
+        first += in.count;
+    }
+    group->setGeoGroupHint(std::string(spec->geoGroupTypeKnob), input, spec->geoGroupClasses);
+}
 
 int
 Node::getFrameStepKnobValue() const
@@ -5340,6 +5441,7 @@ Node::setEffect(const EffectInstancePtr& effect)
     ////Only called by the main-thread
     assert( QThread::currentThread() == qApp->thread() );
     _imp->effect = effect;
+    _imp->effect->adoptKnobLifetimes();
     _imp->hostedEffect.store(effect.get(), std::memory_order_release);
     _imp->effect->initializeData();
 }
@@ -6465,6 +6567,39 @@ Node::releaseStashedPythonObject()
 }
 
 void
+Node::redefineKnobsExpressionFunctions()
+{
+    const EffectInstancePtr effect = getEffectInstance();
+    if (!effect) {
+        return;
+    }
+    const KnobsVec& knobs = getKnobs();
+    effect->beginChanges();
+    for (KnobsVec::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
+        for (int d = 0; d < (*it)->getDimension(); ++d) {
+            const std::string expression = (*it)->getExpression(d);
+            if (expression.empty()) {
+                continue;
+            }
+            try {
+                (*it)->restoreExpression(d, expression, (*it)->isExpressionUsingRetVariable(d));
+            } catch (const std::exception& e) {
+                qDebug() << e.what();
+            }
+        }
+    }
+    effect->endChanges();
+
+    const NodeGroupPtr group = std::dynamic_pointer_cast<NodeGroup>(effect);
+    if (group) {
+        const NodesList children = group->getNodes();
+        for (NodesList::const_iterator it = children.begin(); it != children.end(); ++it) {
+            (*it)->redefineKnobsExpressionFunctions();
+        }
+    }
+}
+
+void
 Node::restoreKnobsExpressionFunctions()
 {
     const KnobsVec& knobs = getKnobs();
@@ -7177,6 +7312,11 @@ Node::domainCategoryFromGrouping(const std::list<std::string>& grouping,
 
         return true;
     }
+    if (major == PLUGIN_GROUP_VDB) {
+        *category = eNodeCategoryVDB;
+
+        return true;
+    }
     if (major == PLUGIN_GROUP_USD) {
         *category = eNodeCategoryUsd3D;
 
@@ -7459,10 +7599,13 @@ Node::setPersistentMessage(MessageTypeEnum type,
 void
 Node::setQuietInfoMessage(const std::string& content)
 {
+    // Renders repeat the same info, which a batch log should show once.
+    if (!storePersistentMessage(eMessageTypeInfo, content, false, 0, NULL)) {
+        return;
+    }
     if (appPTR->isBackground()) {
         std::cout << "Persistent message: " << content << std::endl;
-    }
-    if (storePersistentMessage(eMessageTypeInfo, content, false, 0, NULL) && !appPTR->isBackground()) {
+    } else {
         Q_EMIT persistentMessageChanged();
     }
 }
@@ -9490,7 +9633,18 @@ Node::listLayersForKnob(const KnobIPtr& knob,
             inputNb = -1;
         }
     }
+    const std::size_t inputLayerCount = layers->size();
     appendInputStreamLayers(_imp->effect, inputNb, inputTime, inputView, layers);
+    for (std::list<ImageLayerDesc>::const_iterator extra = found->second.extraLayers.begin(); extra != found->second.extraLayers.end(); ++extra) {
+        std::list<ImageLayerDesc>::const_iterator listed = layers->begin();
+        std::advance(listed, inputLayerCount);
+        while ((listed != layers->end()) && (listed->getLayerID() != extra->getLayerID())) {
+            ++listed;
+        }
+        if (listed == layers->end()) {
+            layers->push_back(*extra);
+        }
+    }
 } // Node::listLayersForKnob
 
 void
@@ -9677,6 +9831,21 @@ Node::setLayerKnobInput(const KnobIPtr& knob,
         return;
     }
     found->second.inputNb = inputNb;
+    Q_EMIT layerListRefreshed();
+}
+
+void
+Node::addLayerKnobExtraLayer(const KnobIPtr& knob,
+                             const ImageLayerDesc& layer)
+{
+    if (!knob) {
+        return;
+    }
+    std::map<const KnobI*, LayerKnobSource>::iterator found = _imp->layerKnobSources.find(knob.get());
+    if (found == _imp->layerKnobSources.end()) {
+        return;
+    }
+    found->second.extraLayers.push_back(layer);
     Q_EMIT layerListRefreshed();
 }
 

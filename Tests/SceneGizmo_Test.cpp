@@ -28,6 +28,7 @@
 #include <cmath>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -58,6 +59,7 @@
 #include "Engine/ViewIdx.h"
 
 #include "Gui/SceneTransformTarget.h"
+#include "Gui/SceneTransformWidget.h"
 #include "Gui/UndoHistory.h"
 
 NATRON_NAMESPACE_USING
@@ -67,19 +69,33 @@ using namespace SceneGizmo;
 namespace {
 const int kSize = 256;
 
-// A camera 10 units out on +Z looking at the origin, Y up, with a 45 degree vertical field of
-// view over kSize x kSize pixels, as the scene viewer's free camera at azimuth and elevation 0.
+// A camera at eye looking at the origin, Y up, with a 45 degree vertical field of view over
+// kSize x kSize pixels.
 View
-frontView()
+cameraAt(const PXR_NS::GfVec3d& eye)
 {
     PXR_NS::GfMatrix4d lookAt;
 
-    lookAt.SetLookAt(PXR_NS::GfVec3d(0., 0., 10.), PXR_NS::GfVec3d(0.), PXR_NS::GfVec3d(0., 1., 0.));
+    lookAt.SetLookAt(eye, PXR_NS::GfVec3d(0.), PXR_NS::GfVec3d(0., 1., 0.));
     PXR_NS::GfFrustum frustum;
     frustum.SetPositionAndRotationFromMatrix(lookAt.GetInverse());
     frustum.SetPerspective(45., 1., 0.1, 1000.);
 
     return View(frustum.ComputeViewMatrix(), frustum.ComputeProjectionMatrix(), kSize, kSize);
+}
+
+// 10 units out on +Z, as the scene viewer's free camera at azimuth and elevation 0.
+View
+frontView()
+{
+    return cameraAt(PXR_NS::GfVec3d(0., 0., 10.));
+}
+
+// Up and to the side, so that no axis points at the camera and no ring or plane is edge-on.
+View
+obliqueView()
+{
+    return cameraAt(PXR_NS::GfVec3d(6., 5., 8.));
 }
 
 // One pixel at the depth of the origin, in world units.
@@ -272,6 +288,274 @@ TEST(SceneGizmo, DragsMapToKnobChanges)
     EXPECT_FALSE(computeDragChange(view, frame, kNoHandle, PXR_NS::GfVec2d(0.), PXR_NS::GfVec2d(1.), &change));
 }
 
+TEST(SceneGizmo, EveryCombinedPartIsPickedAloneWhereItIsAimedAt)
+{
+    const View view = obliqueView();
+    const Frame frame = identityFrame();
+    const std::vector<HandleShape> shapes = buildHandles(frame, getHandleLength(view, frame), eLayoutCombined);
+
+    ASSERT_EQ((std::size_t)kNumAllHandles, shapes.size());
+    EXPECT_EQ((std::size_t)kNumHandles, buildHandles(frame, getHandleLength(view, frame)).size());
+    for (int handle = 0; handle < kNumAllHandles; ++handle) {
+        PXR_NS::GfVec2d p;
+        ASSERT_TRUE(getHandlePixel(view, frame, handle, &p, eLayoutCombined)) << "handle " << handle;
+        EXPECT_EQ(handle, hitTest(view, shapes, p)) << "handle " << handle;
+    }
+    // The centre box covers the origin, ahead of the arrows and planes that meet there.
+    EXPECT_EQ(kUniformScaleHandle, hitTest(view, shapes, pixelOf(view, PXR_NS::GfVec3d(0.))));
+    EXPECT_EQ(kNoHandle, hitTest(view, shapes, PXR_NS::GfVec2d(2., 2.)));
+    // The single layout has no planes or centre box to aim at.
+    PXR_NS::GfVec2d p;
+    EXPECT_FALSE(getHandlePixel(view, frame, kUniformScaleHandle, &p));
+    EXPECT_FALSE(getHandlePixel(view, frame, makeHandle(eHandleKindPlane, 0), &p));
+
+    // A larger handle size spreads the parts out with the handles; perspective keeps it from
+    // being exactly twice as far on screen.
+    PXR_NS::GfVec2d small, large;
+    ASSERT_TRUE(getHandlePixel(view, frame, makeHandle(eHandleKindScale, 0), &small, eLayoutCombined));
+    ASSERT_TRUE(getHandlePixel(view, frame, makeHandle(eHandleKindScale, 0), &large, eLayoutCombined, 2.));
+    const PXR_NS::GfVec2d centre = pixelOf(view, PXR_NS::GfVec3d(0.));
+    EXPECT_GT((large - centre).GetLength(), 1.5 * (small - centre).GetLength());
+    const std::vector<HandleShape> larger = buildHandles(frame, getHandleLength(view, frame, 2.), eLayoutCombined);
+    EXPECT_EQ(makeHandle(eHandleKindScale, 0), hitTest(view, larger, large));
+    EXPECT_NEAR(2. * getHandleLength(view, frame), getHandleLength(view, frame, 2.), 1e-9);
+}
+
+TEST(SceneGizmo, CombinedPartsDragAsTheirSingleModeTools)
+{
+    const View view = frontView();
+    const Frame frame = identityFrame();
+    double change = 0.;
+    double second = 0.;
+
+    // The arrows, rings and boxes measure a drag the same way in either layout.
+    ASSERT_TRUE(computeDragChange(view, frame, makeHandle(eHandleKindTranslate, 0), pixelOf(view, PXR_NS::GfVec3d(1., 0., 0.)),
+                                  pixelOf(view, PXR_NS::GfVec3d(2.5, 0., 0.)), &change));
+    EXPECT_NEAR(1.5, change, 1e-6);
+    ASSERT_TRUE(computeDragChange(view, frame, makeHandle(eHandleKindRotate, 2), pixelOf(view, PXR_NS::GfVec3d(1., 0., 0.)),
+                                  pixelOf(view, PXR_NS::GfVec3d(0., 1., 0.)), &change));
+    EXPECT_NEAR(90., change, 1e-6);
+    ASSERT_TRUE(computeDragChange(view, frame, makeHandle(eHandleKindScale, 0), pixelOf(view, PXR_NS::GfVec3d(1., 0., 0.)),
+                                  pixelOf(view, PXR_NS::GfVec3d(3., 0., 0.)), &change));
+    EXPECT_NEAR(3., change, 1e-6);
+
+    // The plane across Z moves along X, then Y.
+    const int plane = makeHandle(eHandleKindPlane, 2);
+    ASSERT_TRUE(computeDragChange(view, frame, plane, pixelOf(view, PXR_NS::GfVec3d(1., 1., 0.)),
+                                  pixelOf(view, PXR_NS::GfVec3d(2.5, 0.5, 0.)), &change, &second));
+    EXPECT_NEAR(1.5, change, 1e-6);
+    EXPECT_NEAR(-0.5, second, 1e-6);
+    EXPECT_FALSE(computeDragChange(view, frame, plane, pixelOf(view, PXR_NS::GfVec3d(1., 1., 0.)),
+                                   pixelOf(view, PXR_NS::GfVec3d(2.5, 0.5, 0.)), &change));
+    // In a space that doubles, a world unit is half a translate unit on both axes.
+    PXR_NS::GfMatrix4d doubling;
+    doubling.SetScale(2.);
+    const Frame doubled = computeFrame(doubling, PXR_NS::GfVec3d(0.), PXR_NS::GfVec3d(0.), PXR_NS::GfVec3d(0.), eSceneRotateOrderXYZ);
+    ASSERT_TRUE(computeDragChange(view, doubled, plane, pixelOf(view, PXR_NS::GfVec3d(0.)),
+                                  pixelOf(view, PXR_NS::GfVec3d(2., 4., 0.)), &change, &second));
+    EXPECT_NEAR(1., change, 1e-6);
+    EXPECT_NEAR(2., second, 1e-6);
+
+    // The centre box grows half again for half a handle length right or up, and shrinks down.
+    const PXR_NS::GfVec2d press(128., 128.);
+    ASSERT_TRUE(computeDragChange(view, frame, kUniformScaleHandle, press, press + PXR_NS::GfVec2d(45., 0.), &change));
+    EXPECT_NEAR(1.5, change, 1e-9);
+    ASSERT_TRUE(computeDragChange(view, frame, kUniformScaleHandle, press, press + PXR_NS::GfVec2d(0., -45.), &change));
+    EXPECT_NEAR(1.5, change, 1e-9);
+    ASSERT_TRUE(computeDragChange(view, frame, kUniformScaleHandle, press, press + PXR_NS::GfVec2d(0., 45.), &change));
+    EXPECT_NEAR(0.5, change, 1e-9);
+    ASSERT_TRUE(computeDragChange(view, frame, kUniformScaleHandle, press, press + PXR_NS::GfVec2d(0., 1000.), &change));
+    EXPECT_DOUBLE_EQ(0.001, change);
+}
+
+TEST(SceneGizmo, SnapRoundsDragsToTheGridOrToIncrements)
+{
+    const View view = frontView();
+    const Frame frame = identityFrame();
+    const int arrowX = makeHandle(eHandleKindTranslate, 0);
+    const int ringZ = makeHandle(eHandleKindRotate, 2);
+    const int boxX = makeHandle(eHandleKindScale, 0);
+    const int plane = makeHandle(eHandleKindPlane, 2);
+    const PXR_NS::GfVec3d unitX(1., 0., 0.);
+    const PXR_NS::GfVec3d at22(std::cos(22. * M_PI / 180.), std::sin(22. * M_PI / 180.), 0.);
+    double change = 0.;
+    double second = 0.;
+
+    SnapSettings grid;
+    grid.mode = eSnapModeGrid;
+    grid.gridSpacing = 0.25;
+    grid.translateStep = 1.;
+    grid.rotateStep = 15.;
+    grid.scaleStep = 0.1;
+    SnapSettings increments = grid;
+    increments.mode = eSnapModeIncrements;
+    increments.translateStep = 0.25;
+    SnapSettings none = grid;
+    none.mode = eSnapModeNone;
+
+    ASSERT_TRUE(computeDragChange(view, frame, arrowX, pixelOf(view, unitX), pixelOf(view, PXR_NS::GfVec3d(1.37, 0., 0.)), &change, nullptr, none));
+    EXPECT_NEAR(0.37, change, 1e-6);
+    ASSERT_TRUE(computeDragChange(view, frame, arrowX, pixelOf(view, unitX), pixelOf(view, PXR_NS::GfVec3d(1.37, 0., 0.)), &change, nullptr, grid));
+    EXPECT_NEAR(0.25, change, 1e-9);
+    ASSERT_TRUE(computeDragChange(view, frame, arrowX, pixelOf(view, unitX), pixelOf(view, PXR_NS::GfVec3d(1.37, 0., 0.)), &change, nullptr, increments));
+    EXPECT_NEAR(0.25, change, 1e-9);
+
+    // The grid holds the world position, not the offset: from 0.1, a 0.37 drag reaches 0.5.
+    const Frame moved = computeFrame(PXR_NS::GfMatrix4d(1.), PXR_NS::GfVec3d(0.1, 0., 0.), PXR_NS::GfVec3d(0.), PXR_NS::GfVec3d(0.), eSceneRotateOrderXYZ);
+    ASSERT_TRUE(computeDragChange(view, moved, arrowX, pixelOf(view, PXR_NS::GfVec3d(1.1, 0., 0.)), pixelOf(view, PXR_NS::GfVec3d(1.47, 0., 0.)), &change, nullptr, grid));
+    EXPECT_NEAR(0.4, change, 1e-9);
+    // Increments step the offset instead.
+    ASSERT_TRUE(computeDragChange(view, moved, arrowX, pixelOf(view, PXR_NS::GfVec3d(1.1, 0., 0.)), pixelOf(view, PXR_NS::GfVec3d(1.47, 0., 0.)), &change, nullptr, increments));
+    EXPECT_NEAR(0.25, change, 1e-9);
+
+    // A Local axis at 45 degrees stops where it passes closest to the grid point nearest the drag:
+    // the origin is dragged to (0.92, 0.92), so it stops at (1, 1).
+    SnapSettings unitGrid = grid;
+    unitGrid.gridSpacing = 1.;
+    PXR_NS::GfMatrix4d turning;
+    turning.SetRotate(PXR_NS::GfRotation(PXR_NS::GfVec3d(0., 0., 1.), 45.));
+    const Frame turned = computeFrame(turning, PXR_NS::GfVec3d(0.), PXR_NS::GfVec3d(0.), PXR_NS::GfVec3d(0.), eSceneRotateOrderXYZ);
+    ASSERT_NEAR(1., turned.axes[0].GetLength(), 1e-9);
+    const PXR_NS::GfVec3d diagonal = PXR_NS::GfVec3d(1., 1., 0.).GetNormalized();
+    ASSERT_TRUE(computeDragChange(view, turned, arrowX, pixelOf(view, diagonal), pixelOf(view, diagonal * 2.3), &change, nullptr, unitGrid));
+    EXPECT_NEAR(std::sqrt(2.), change, 1e-9);
+
+    // The plane across Z lands both of its axes on the grid, or steps both.
+    SnapSettings halfGrid = grid;
+    halfGrid.gridSpacing = 0.5;
+    ASSERT_TRUE(computeDragChange(view, frame, plane, pixelOf(view, PXR_NS::GfVec3d(1., 1., 0.)), pixelOf(view, PXR_NS::GfVec3d(2.4, 0.3, 0.)), &change, &second, halfGrid));
+    EXPECT_NEAR(1.5, change, 1e-9);
+    EXPECT_NEAR(-0.5, second, 1e-9);
+    ASSERT_TRUE(computeDragChange(view, frame, plane, pixelOf(view, PXR_NS::GfVec3d(1., 1., 0.)), pixelOf(view, PXR_NS::GfVec3d(2.4, 0.3, 0.)), &change, &second, increments));
+    EXPECT_NEAR(1.5, change, 1e-9);
+    EXPECT_NEAR(-0.75, second, 1e-9);
+
+    // Rotate and scale step only with increments.
+    ASSERT_TRUE(computeDragChange(view, frame, ringZ, pixelOf(view, unitX), pixelOf(view, at22), &change, nullptr, grid));
+    EXPECT_NEAR(22., change, 1e-6);
+    ASSERT_TRUE(computeDragChange(view, frame, ringZ, pixelOf(view, unitX), pixelOf(view, at22), &change, nullptr, increments));
+    EXPECT_NEAR(15., change, 1e-9);
+    ASSERT_TRUE(computeDragChange(view, frame, boxX, pixelOf(view, unitX), pixelOf(view, PXR_NS::GfVec3d(1.23, 0., 0.)), &change, nullptr, grid));
+    EXPECT_NEAR(1.23, change, 1e-6);
+    ASSERT_TRUE(computeDragChange(view, frame, boxX, pixelOf(view, unitX), pixelOf(view, PXR_NS::GfVec3d(1.23, 0., 0.)), &change, nullptr, increments));
+    EXPECT_NEAR(1.2, change, 1e-9);
+    // A factor never steps down to nothing.
+    ASSERT_TRUE(computeDragChange(view, frame, boxX, pixelOf(view, unitX), pixelOf(view, PXR_NS::GfVec3d(0.02, 0., 0.)), &change, nullptr, increments));
+    EXPECT_NEAR(0.1, change, 1e-9);
+    const PXR_NS::GfVec2d press(128., 128.);
+    ASSERT_TRUE(computeDragChange(view, frame, kUniformScaleHandle, press, press + PXR_NS::GfVec2d(45., 0.), &change, nullptr, increments));
+    EXPECT_NEAR(1.5, change, 1e-9);
+    ASSERT_TRUE(computeDragChange(view, frame, kUniformScaleHandle, press, press + PXR_NS::GfVec2d(40., 0.), &change, nullptr, increments));
+    EXPECT_NEAR(1.4, change, 1e-9);
+
+    // A step finer than the smallest factor does not lower that floor.
+    SnapSettings tiny = increments;
+    tiny.scaleStep = 1e-6;
+    ASSERT_TRUE(computeDragChange(view, frame, boxX, pixelOf(view, unitX), pixelOf(view, PXR_NS::GfVec3d(0.0001, 0., 0.)), &change, nullptr, tiny));
+    EXPECT_NEAR(0.001, change, 1e-12);
+    ASSERT_TRUE(computeDragChange(view, frame, kUniformScaleHandle, press, press + PXR_NS::GfVec2d(0., 1000.), &change, nullptr, tiny));
+    EXPECT_NEAR(0.001, change, 1e-12);
+}
+
+TEST(SceneGizmo, ARingKeepsTurningPastHalfATurn)
+{
+    const View view = frontView();
+    const Frame frame = identityFrame();
+    const int ringZ = makeHandle(eHandleKindRotate, 2);
+    const PXR_NS::GfVec3d unitX(1., 0., 0.);
+    const auto at = [](double degrees) {
+        return PXR_NS::GfVec3d(std::cos(degrees * M_PI / 180.), std::sin(degrees * M_PI / 180.), 0.);
+    };
+    SnapSettings increments;
+    increments.mode = eSnapModeIncrements;
+    increments.rotateStep = 15.;
+    double change = 0.;
+
+    ASSERT_TRUE(computeDragChange(view, frame, ringZ, pixelOf(view, unitX), pixelOf(view, at(190.)), &change, nullptr, increments));
+    EXPECT_NEAR(-165., change, 1e-9);
+
+    RotateTrack track;
+    for (double degrees : { 90., 170., 190., 260. }) {
+        ASSERT_TRUE(computeDragChange(view, frame, ringZ, pixelOf(view, unitX), pixelOf(view, at(degrees)), &change, nullptr, increments, &track));
+        EXPECT_NEAR(std::round(degrees / 15.) * 15., change, 1e-9);
+    }
+    ASSERT_TRUE(computeDragChange(view, frame, ringZ, pixelOf(view, unitX), pixelOf(view, at(170.)), &change, nullptr, increments, &track));
+    EXPECT_NEAR(165., change, 1e-9);
+
+    RotateTrack clockwise;
+    for (double degrees : { -90., -170., -190., -260. }) {
+        ASSERT_TRUE(computeDragChange(view, frame, ringZ, pixelOf(view, unitX), pixelOf(view, at(degrees)), &change, nullptr, increments, &clockwise));
+        EXPECT_NEAR(std::round(degrees / 15.) * 15., change, 1e-9);
+    }
+    // The same pixel again, as a modifier change measures it, leaves the turn where it was.
+    ASSERT_TRUE(computeDragChange(view, frame, ringZ, pixelOf(view, unitX), pixelOf(view, at(-260.)), &change, nullptr, increments, &clockwise));
+    EXPECT_NEAR(-255., change, 1e-9);
+}
+
+TEST(SceneGizmo, TheWidgetsDeltasMoveInPlanesAndScaleFromTheOrigin)
+{
+    Frame frame = identityFrame();
+    frame.origin = PXR_NS::GfVec3d(1., 0., 0.);
+
+    const PXR_NS::GfMatrix4d move = SceneTransformWidget::computeDelta(frame, makeHandle(eHandleKindPlane, 2), 1., 2.);
+    expectVecNear(PXR_NS::GfVec3d(1., 2., 0.), move.Transform(PXR_NS::GfVec3d(0.)), 1e-9);
+    const PXR_NS::GfMatrix4d across = SceneTransformWidget::computeDelta(frame, makeHandle(eHandleKindPlane, 0), 1., 2.);
+    expectVecNear(PXR_NS::GfVec3d(0., 1., 2.), across.Transform(PXR_NS::GfVec3d(0.)), 1e-9);
+    const PXR_NS::GfMatrix4d grow = SceneTransformWidget::computeDelta(frame, kUniformScaleHandle, 2.);
+    expectVecNear(PXR_NS::GfVec3d(1., 0., 0.), grow.Transform(PXR_NS::GfVec3d(1., 0., 0.)), 1e-9);
+    expectVecNear(PXR_NS::GfVec3d(3., 2., 2.), grow.Transform(PXR_NS::GfVec3d(2., 1., 1.)), 1e-9);
+}
+
+TEST(SceneGizmo, ParentSpacePointsAlongTheParentsAxes)
+{
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::CreateInMemory();
+    ASSERT_TRUE(bool(stage));
+    // The parent turns a quarter about Z, then moves by (10, 0, 0).
+    PXR_NS::UsdGeomXform parent = PXR_NS::UsdGeomXform::Define(stage, PXR_NS::SdfPath("/P"));
+    parent.AddTranslateOp().Set(PXR_NS::GfVec3d(10., 0., 0.));
+    parent.AddRotateZOp().Set(90.f);
+    // The child moves by (0, 5, 0) in the parent after turning a quarter about its own X.
+    PXR_NS::UsdGeomXform child = PXR_NS::UsdGeomXform::Define(stage, PXR_NS::SdfPath("/P/C"));
+    child.AddTranslateOp().Set(PXR_NS::GfVec3d(0., 5., 0.));
+    child.AddRotateXOp().Set(90.f);
+    const std::vector<PXR_NS::UsdPrim> prims = { child.GetPrim() };
+
+    Frame parentFrame;
+    ASSERT_TRUE(SceneTransformWidget::computeFrame(prims, 0., SceneTransform::eSpaceParent, SceneTransform::ePivotCurrentPrim, &parentFrame));
+    expectVecNear(PXR_NS::GfVec3d(5., 0., 0.), parentFrame.origin, 1e-6);
+    expectVecNear(PXR_NS::GfVec3d(0., 1., 0.), parentFrame.axes[0], 1e-6);
+    expectVecNear(PXR_NS::GfVec3d(-1., 0., 0.), parentFrame.axes[1], 1e-6);
+    expectVecNear(PXR_NS::GfVec3d(0., 0., 1.), parentFrame.axes[2], 1e-6);
+    for (int i = 0; i < 3; ++i) {
+        expectVecNear(parentFrame.axes[i], parentFrame.rotateAxes[i], 1e-9);
+        expectVecNear(parentFrame.axes[i], parentFrame.scaleAxes[i], 1e-9);
+    }
+
+    // The child's own turn shows in Local space only.
+    Frame localFrame;
+    ASSERT_TRUE(SceneTransformWidget::computeFrame(prims, 0., SceneTransform::eSpaceLocal, SceneTransform::ePivotCurrentPrim, &localFrame));
+    expectVecNear(PXR_NS::GfVec3d(0., 1., 0.), localFrame.axes[0], 1e-6);
+    expectVecNear(PXR_NS::GfVec3d(0., 0., 1.), localFrame.axes[1], 1e-6);
+    Frame worldFrame;
+    ASSERT_TRUE(SceneTransformWidget::computeFrame(prims, 0., SceneTransform::eSpaceWorld, SceneTransform::ePivotCurrentPrim, &worldFrame));
+    expectVecNear(PXR_NS::GfVec3d(1., 0., 0.), worldFrame.axes[0], 1e-9);
+
+    // An edited pivot puts the origin where it was left, and falls back to the prim's without one.
+    const PXR_NS::GfVec3d edited(1., 2., 3.);
+    Frame editedFrame;
+    ASSERT_TRUE(SceneTransformWidget::computeFrame(prims, 0., SceneTransform::eSpaceParent, SceneTransform::ePivotEdited, &editedFrame, &edited));
+    expectVecNear(edited, editedFrame.origin, 1e-9);
+    ASSERT_TRUE(SceneTransformWidget::computeFrame(prims, 0., SceneTransform::eSpaceParent, SceneTransform::ePivotEdited, &editedFrame));
+    expectVecNear(PXR_NS::GfVec3d(5., 0., 0.), editedFrame.origin, 1e-6);
+
+    // A prim under the root has the world for its parent.
+    PXR_NS::UsdGeomXform top = PXR_NS::UsdGeomXform::Define(stage, PXR_NS::SdfPath("/Top"));
+    top.AddRotateZOp().Set(90.f);
+    ASSERT_TRUE(SceneTransformWidget::computeFrame({ top.GetPrim() }, 0., SceneTransform::eSpaceParent, SceneTransform::ePivotCurrentPrim, &parentFrame));
+    expectVecNear(PXR_NS::GfVec3d(1., 0., 0.), parentFrame.axes[0], 1e-9);
+    EXPECT_FALSE(SceneTransformWidget::computeFrame({}, 0., SceneTransform::eSpaceParent, SceneTransform::ePivotCurrentPrim, &parentFrame));
+}
+
 namespace {
 // A camera 10 units from the origin along eye's direction, looking at the origin.
 View
@@ -425,6 +709,7 @@ protected:
         _viewport->setTransformNodeProvider([transform]() {
             return transform;
         });
+        _viewport->setTransformTool(SceneTransform::eToolNodeHandle);
         showScene();
         SceneViewportRenderer::FreeCamera camera;
         camera.distance = 10.;
@@ -542,6 +827,52 @@ TEST_F(SceneGizmoDragTest, DraggingAnArrowSetsTranslateAsOneUndoableEdit)
     EXPECT_NEAR(10. * kPixel, _translate->getValue(0), 0.1 * moved);
     _history.undo();
     EXPECT_NEAR(moved, _translate->getValue(0), 0.05 * moved);
+}
+
+TEST_F(SceneGizmoDragTest, AnAnimatedEditKeysTheFrameAndItsUndoRemovesTheKey)
+{
+    ASSERT_FALSE(_translate->isAnimated(0));
+    std::vector<SceneKnobEdit> edits;
+    for (int d = 0; d < _translate->getDimension(); ++d) {
+        SceneKnobEdit edit = makeSceneKnobEdit(_translate, d, 3., _translate->getValueAtTime(3., d));
+        edit.animated = true;
+        edit.hadKey = false;
+        edits.push_back(edit);
+    }
+    _history.openStep(QString::fromUtf8("Key"));
+    applySceneKnobEdits(_transform, 3., edits, &_history, QString::fromUtf8("Key"));
+    _history.closeStep();
+
+    for (int d = 0; d < _translate->getDimension(); ++d) {
+        EXPECT_TRUE(_translate->isAnimated(d));
+        EXPECT_GE(_translate->getKeyFrameIndex(ViewSpec::current(), d, 3.), 0);
+    }
+    ASSERT_EQ(1, _history.count());
+    _history.undo();
+    for (int d = 0; d < _translate->getDimension(); ++d) {
+        EXPECT_FALSE(_translate->isAnimated(d));
+    }
+}
+
+TEST_F(SceneGizmoDragTest, OnlyTheNodeHandleToolDrawsTheNodesHandles)
+{
+    ASSERT_TRUE(_viewport->getRenderer().hasTransformHandles());
+    for (int tool : { SceneTransform::eToolSelect, SceneTransform::eToolTranslate, SceneTransform::eToolRotate, SceneTransform::eToolScale }) {
+        _viewport->setTransformTool(tool);
+        EXPECT_EQ(tool, _viewport->getTransformTool());
+        EXPECT_FALSE(_viewport->getRenderer().hasTransformHandles()) << "tool " << tool;
+    }
+    _viewport->setTransformTool(SceneTransform::eToolNodeHandle);
+    EXPECT_EQ(int(SceneTransform::eToolNodeHandle), _viewport->getTransformTool());
+    EXPECT_TRUE(_viewport->getRenderer().hasTransformHandles());
+
+    // Without a node being edited the tool cannot be chosen.
+    _viewport->setTransformTool(SceneTransform::eToolSelect);
+    _viewport->setTransformNodeProvider([]() {
+        return NodePtr();
+    });
+    _viewport->setTransformTool(SceneTransform::eToolNodeHandle);
+    EXPECT_EQ(int(SceneTransform::eToolSelect), _viewport->getTransformTool());
 }
 
 TEST_F(SceneGizmoDragTest, NoHandlesWithoutAMatchOrANode)

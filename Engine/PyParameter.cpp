@@ -4079,20 +4079,21 @@ shuffleMapFormatDst(const KnobShuffleMapPtr& knob,
 }
 
 /**
- * @brief dst's channel resolved through the owning Shuffle's getEffectiveSource(), which
+ * @brief dst's channel resolved through the owning node's getEffectiveSource(), which
  * turns an implicit source into 0 for a None slot or a channel beyond its layer's channel
  * count. Falls back to the knob's own stored-or-identity source when the knob is not
- * currently attached to a Shuffle node.
+ * currently attached to a ShuffleMapHolder node.
  **/
 static ShuffleSource
 shuffleMapEffectiveSource(const KnobShuffleMapPtr& knob,
                           int outSlot,
                           int outIndex)
 {
-    Shuffle* effect = dynamic_cast<Shuffle*>(knob->getHolder());
+    KnobHolder* holder = knob->getHolder();
+    ShuffleMapHolder* effect = dynamic_cast<ShuffleMapHolder*>(holder);
 
     if (effect) {
-        AppInstancePtr app = effect->getApp();
+        AppInstancePtr app = holder->getApp();
         const double time = app ? app->getTimeLine()->currentFrame() : 0.;
 
         return effect->getEffectiveSource(outSlot, outIndex, time, ViewIdx(0));

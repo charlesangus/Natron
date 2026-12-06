@@ -34,3 +34,8 @@
 - from: natron-executor-networked-1
 - refs: M478
 - body: New milestone "Lens Focus Groups And Breathing" (E24, after M478 - Cinema And Vintage Lens Prescriptions). Traced lenses currently focus by shifting the image plane only, so focus breathing and close-focus behaviour of real lenses (moving inner/floating groups, front-anamorphic focusing cylinders that keep X and Y focus together) are not modelled; M478's anamorphic reconstructions show an X/Y focus split at close focus as a result. Goal: support multi-position focus in prescriptions (the patent tables' variable gaps per focus distance, as in the Leitz Prime and Master Prime examples, and Zemax multi-configuration focus) in Engine/Optics, the bundled lens format/converter, the lens tables and ZDefocus's focus control, so breathing and close-focus aberrations follow the real design. User asked for this follow-up on 2026-12-05.
+
+### 2026-12-06T02:45:00Z — change-request
+- from: natron-executor-4
+- refs: M765
+- body: `WarpChainAbortLatencyTest.RotoFeatherStopsWithinAnAbortCheckOfTheAbort` (`Tests/Native/WarpChainAbortLatency_Test.cpp` ~592, from M765 - Warp Chain Abort Latency) fails or times out at 300 s in PR CI's debug Test job on main itself (runs 47584335675, 47585721328) and on unrelated PRs (47584380239 milestone/m764, 47589802307 M508). New bug milestone: make the Roto feather abort check reach the debug build's feather loop (or fix the test's debug-build bound), verified with `--repeat-test WarpChainAbortLatency:20` on the debug preset.

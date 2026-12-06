@@ -405,6 +405,30 @@ public:
     // Main thread or any; never waits on the baker.
     static PaintMemoryStats getPaintMemoryStats() WARN_UNUSED_RETURN;
 
+    /**
+     * @brief Over the process: the Direct strokes whose commit kept their textures' address, each
+     * one that did not by the first condition it failed, and the kept addresses later dropped as
+     * the digest or the strokes they were held to moved.
+     **/
+    struct LiveAdoptStats {
+        quint64 adopted = 0;
+        // Committed by the idle poll, as the stroke's last paint landed nothing.
+        quint64 refusedNoFinalPaint = 0;
+        quint64 refusedNotFrozen = 0;
+        quint64 refusedUnpatched = 0;
+        quint64 refusedNonPaintInvalid = 0;
+        quint64 refusedVaryingAtFreeze = 0;
+        quint64 refusedVaryingNow = 0;
+        quint64 refusedNonPaintChanged = 0;
+        quint64 refusedIncompletePatch = 0;
+        quint64 guardBrokenNonPaint = 0;
+        quint64 guardBrokenStrokes = 0;
+    };
+
+    static LiveAdoptStats getLiveAdoptStats() WARN_UNUSED_RETURN;
+    // The digest parts that differed at the last nonPaint refusal or guard break, comma-separated.
+    static std::string getLiveAdoptLastChange() WARN_UNUSED_RETURN;
+
     // The scene input is read by the node itself, not pulled as an image.
     virtual FramesNeededMap getFramesNeeded(double time, ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void getRegionsOfInterest(double time,
@@ -1370,7 +1394,8 @@ private:
      * landing bumps: its other knobs, its inputs and the project. False when a knob has an
      * expression, which can read what this does not see.
      **/
-    bool getNonPaintDigest(U64* digest) const WARN_UNUSED_RETURN;
+    typedef std::vector<std::pair<std::string, U64>> NonPaintParts;
+    bool getNonPaintDigest(U64* digest, NonPaintParts* parts = nullptr) const WARN_UNUSED_RETURN;
     // nonPaint with the strokes, which getLiveTextureAddress() holds to.
     U64 getLiveTextureGuard(U64 nonPaint) const WARN_UNUSED_RETURN;
     void forgetLiveTextureAddress();
@@ -1517,10 +1542,14 @@ private:
     // getNonPaintDigest() when the stroke was frozen; main thread.
     bool _frozenNonPaintValid = false;
     U64 _frozenNonPaint = 0;
+    NonPaintParts _frozenNonPaintParts;
     // The address a stroke committed in place left, 0 for none, and getLiveTextureGuard() then.
     mutable std::mutex _liveAddressMutex;
     mutable U64 _liveAddress = 0;
     mutable U64 _liveAddressGuard = 0;
+    // What the guard was made of, to tell which half of it a drop of the address follows.
+    mutable U64 _liveAddressNonPaint = 0;
+    mutable NonPaintParts _liveAddressParts;
 };
 
 NATRON_NAMESPACE_EXIT

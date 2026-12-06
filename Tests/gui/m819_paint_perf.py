@@ -59,7 +59,15 @@ PROPERTIES = ("natronSceneSyncCount", "natronLastSyncMs", "natronLiveTextureByte
               "natronDirectPagesResidentBytes", "natronDirectPagesSpilledBytes", "natronDirectCoverageBytes",
               "natronTileReadCount", "natronTileReadBytes", "natronTileWriteCount", "natronTileWriteBytes",
               "natronImageCacheBytes", "natronStormTextureBytes", "natronMallocArenaBytes", "natronMallocMmapBytes",
-              "natronMallocInUseBytes", "natronMallocFreeBytes")
+              "natronMallocInUseBytes", "natronMallocFreeBytes",
+              "natronLiveAdoptCount", "natronLiveAdoptRefusedNoFinalPaint", "natronLiveAdoptRefusedNotFrozen",
+              "natronLiveAdoptRefusedUnpatched", "natronLiveAdoptRefusedNonPaintInvalid",
+              "natronLiveAdoptRefusedVaryingAtFreeze", "natronLiveAdoptRefusedVaryingNow",
+              "natronLiveAdoptRefusedNonPaintChanged", "natronLiveAdoptRefusedIncompletePatch",
+              "natronLiveAdoptGuardBrokenNonPaint", "natronLiveAdoptGuardBrokenStrokes", "natronLiveAdoptLastChange",
+              "natronLargeBufferMappedBytes", "natronLargeBufferMaps")
+# Strokes after which the view writes malloc_info() XML next to the jsonl, as m819_malloc_<stroke>.xml.
+MALLOC_INFO_STROKES = (0, 5)
 # natronPaintPagesBytes covers every resident paint page, the journals' included, so the per-role page
 # counters and natronDirectJournalBytes are left out of the sum.
 ATTRIBUTED = ("natronLiveTextureBytes", "natronPaintPagesBytes", "natronDirectCoverageBytes", "natronImageCacheBytes",
@@ -68,7 +76,7 @@ SOFTWARE_GL = ("llvmpipe", "softpipe", "lavapipe", "swrast")
 
 try:
     import NatronEngine
-    from PySide6.QtCore import QEvent, QMetaObject, QPoint, QPointF, Qt
+    from PySide6.QtCore import Q_ARG, QEvent, QMetaObject, QPoint, QPointF, Qt
     from PySide6.QtGui import QMouseEvent
     from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QWidget
 
@@ -235,6 +243,11 @@ try:
         QMetaObject.invokeMethod(v, "measureMallocTrim")
         return jsonable(v.property("natronRssBeforeTrimKb")), jsonable(v.property("natronRssAfterTrimKb"))
 
+    def dump_malloc_info(v, stroke):
+        path = os.path.join(OUT, "m819_malloc_%d.xml" % stroke)
+        QMetaObject.invokeMethod(v, "dumpMallocInfo", Q_ARG("QString", path))
+        return path if os.path.isfile(path) else None
+
     def read_row(v, row):
         row["natronCountersAgeMs"] = refresh_counters(v)
         row["vm_rss_kb"] = status_kb("VmRSS")
@@ -357,6 +370,9 @@ try:
             row["delta"] = deltas(row, previous)
             row["rss_before_trim_kb"] = None
             row["rss_after_trim_kb"] = None
+            row["malloc_info"] = None
+            if n in MALLOC_INFO_STROKES or n == STROKES - 1:
+                row["malloc_info"] = dump_malloc_info(v, n)
             if n == STROKES - 1 or (TRIM_EVERY > 0 and (n + 1) % TRIM_EVERY == 0):
                 row["rss_before_trim_kb"], row["rss_after_trim_kb"] = measure_trim(v)
             previous = row
@@ -390,6 +406,14 @@ try:
             rows[-1].get("natronPaintRenderCount")))
         report("NOTE m819 after malloc_trim(0): VmRSS %r kB -> %r kB" % (rows[-1]["rss_before_trim_kb"],
                                                                      rows[-1]["rss_after_trim_kb"]))
+        last = rows[-1] if rows else {}
+        report("NOTE m819 live adoptions %r of %d strokes; refusals: %s; guard breaks: non-paint %r, strokes %r; "
+               "last change: %r" % (
+                   last.get("natronLiveAdoptCount"), len(rows),
+                   ", ".join("%s %r" % (n[len("natronLiveAdoptRefused"):], last.get(n)) for n in PROPERTIES
+                             if n.startswith("natronLiveAdoptRefused")),
+                   last.get("natronLiveAdoptGuardBrokenNonPaint"), last.get("natronLiveAdoptGuardBrokenStrokes"),
+                   last.get("natronLiveAdoptLastChange")))
         check(len(rows) == STROKES, "every stroke settled and was recorded (%d of %d)" % (len(rows), STROKES))
 
     run(steps())

@@ -5313,7 +5313,8 @@ TexturePaintBase::freezeStroke()
     if (!getLiveTextureAddress(&address)) {
         address = getHash();
     }
-    _frozenNonPaintValid = getNonPaintDigest(&_frozenNonPaint);
+    _frozenNonPaintParts.clear();
+    _frozenNonPaintValid = getNonPaintDigest(&_frozenNonPaint, &_frozenNonPaintParts);
     _strokeUnpatched = false;
     LiveTextureStore::instance().freeze(node.get(), address, isFrameVaryingOrAnimated_Recursive());
     _frozenNode = node.get();
@@ -5332,6 +5333,90 @@ TexturePaintBase::freezeStroke()
     return true;
 }
 
+namespace {
+struct LiveAdoptCounters {
+    std::atomic<quint64> adopted { 0 };
+    std::atomic<quint64> refusedNoFinalPaint { 0 };
+    std::atomic<quint64> refusedNotFrozen { 0 };
+    std::atomic<quint64> refusedUnpatched { 0 };
+    std::atomic<quint64> refusedNonPaintInvalid { 0 };
+    std::atomic<quint64> refusedVaryingAtFreeze { 0 };
+    std::atomic<quint64> refusedVaryingNow { 0 };
+    std::atomic<quint64> refusedNonPaintChanged { 0 };
+    std::atomic<quint64> refusedIncompletePatch { 0 };
+    std::atomic<quint64> guardBrokenNonPaint { 0 };
+    std::atomic<quint64> guardBrokenStrokes { 0 };
+    std::mutex lastChangeMutex;
+    std::string lastChange;
+};
+
+LiveAdoptCounters&
+liveAdoptCounters()
+{
+    static LiveAdoptCounters counters;
+
+    return counters;
+}
+
+void
+noteLiveAdoptChange(const TexturePaintBase::NonPaintParts& before,
+                    const TexturePaintBase::NonPaintParts& after)
+{
+    std::map<std::string, U64> was(before.begin(), before.end());
+    std::string changed;
+    const auto add = [&changed](const std::string& name) {
+        if (!changed.empty()) {
+            changed += ',';
+        }
+        changed += name;
+    };
+    for (const std::pair<std::string, U64>& part : after) {
+        const std::map<std::string, U64>::iterator found = was.find(part.first);
+        if ((found == was.end()) || (found->second != part.second)) {
+            add(part.first);
+        }
+        if (found != was.end()) {
+            was.erase(found);
+        }
+    }
+    for (const std::pair<const std::string, U64>& gone : was) {
+        add(gone.first);
+    }
+    LiveAdoptCounters& counters = liveAdoptCounters();
+    std::lock_guard<std::mutex> lock(counters.lastChangeMutex);
+    counters.lastChange = changed;
+}
+} // anon namespace
+
+TexturePaintBase::LiveAdoptStats
+TexturePaintBase::getLiveAdoptStats()
+{
+    const LiveAdoptCounters& counters = liveAdoptCounters();
+    LiveAdoptStats stats;
+    stats.adopted = counters.adopted.load();
+    stats.refusedNoFinalPaint = counters.refusedNoFinalPaint.load();
+    stats.refusedNotFrozen = counters.refusedNotFrozen.load();
+    stats.refusedUnpatched = counters.refusedUnpatched.load();
+    stats.refusedNonPaintInvalid = counters.refusedNonPaintInvalid.load();
+    stats.refusedVaryingAtFreeze = counters.refusedVaryingAtFreeze.load();
+    stats.refusedVaryingNow = counters.refusedVaryingNow.load();
+    stats.refusedNonPaintChanged = counters.refusedNonPaintChanged.load();
+    stats.refusedIncompletePatch = counters.refusedIncompletePatch.load();
+    stats.guardBrokenNonPaint = counters.guardBrokenNonPaint.load();
+    stats.guardBrokenStrokes = counters.guardBrokenStrokes.load();
+
+    return stats;
+}
+
+std::string
+TexturePaintBase::getLiveAdoptLastChange()
+{
+    LiveAdoptCounters& counters = liveAdoptCounters();
+    std::lock_guard<std::mutex> lock(counters.lastChangeMutex);
+
+    return counters.lastChange;
+}
+
 void
 TexturePaintBase::commitStroke(bool land,
                                bool inPlace)
@@ -5343,17 +5428,44 @@ TexturePaintBase::commitStroke(bool land,
     U64 address = 0;
     bool varying = true;
     U64 nonPaint = 0;
-    const bool adopt = inPlace && frozen && !_strokeUnpatched.load() && _frozenNonPaintValid
-        && LiveTextureStore::instance().getFrozen(frozen, &address, &varying) && !varying && !isFrameVaryingOrAnimated_Recursive()
-        && getNonPaintDigest(&nonPaint) && (nonPaint == _frozenNonPaint);
+    NonPaintParts parts;
+    LiveAdoptCounters& counters = liveAdoptCounters();
+    std::atomic<quint64>* refused = nullptr;
+    if (inPlace) {
+        if (!frozen || !LiveTextureStore::instance().getFrozen(frozen, &address, &varying)) {
+            refused = &counters.refusedNotFrozen;
+        } else if (_strokeUnpatched.load()) {
+            refused = &counters.refusedUnpatched;
+        } else if (!_frozenNonPaintValid) {
+            refused = &counters.refusedNonPaintInvalid;
+        } else if (varying) {
+            refused = &counters.refusedVaryingAtFreeze;
+        } else if (isFrameVaryingOrAnimated_Recursive()) {
+            refused = &counters.refusedVaryingNow;
+        } else if (!getNonPaintDigest(&nonPaint, &parts)) {
+            refused = &counters.refusedNonPaintInvalid;
+        } else if (nonPaint != _frozenNonPaint) {
+            refused = &counters.refusedNonPaintChanged;
+            noteLiveAdoptChange(_frozenNonPaintParts, parts);
+        }
+        if (refused) {
+            ++*refused;
+        }
+    }
+    const bool adopt = inPlace && !refused;
     // Set before the thaw, so that no reader finds the node neither frozen nor at its address.
     if (adopt) {
         const U64 guard = getLiveTextureGuard(nonPaint);
         std::lock_guard<std::mutex> lock(_liveAddressMutex);
         _liveAddress = address;
         _liveAddressGuard = guard;
+        _liveAddressNonPaint = nonPaint;
+        _liveAddressParts.swap(parts);
     }
     const bool whole = LiveTextureStore::instance().thaw(frozen);
+    if (adopt) {
+        ++(whole ? counters.adopted : counters.refusedIncompletePatch);
+    }
     if (!adopt || !whole) {
         forgetLiveTextureAddress();
     }
@@ -5392,20 +5504,37 @@ TexturePaintBase::forgetLiveTextureAddress()
     std::lock_guard<std::mutex> lock(_liveAddressMutex);
     _liveAddress = 0;
     _liveAddressGuard = 0;
+    _liveAddressNonPaint = 0;
+    _liveAddressParts.clear();
 }
 
 bool
-TexturePaintBase::getNonPaintDigest(U64* digest) const
+TexturePaintBase::getNonPaintDigest(U64* digest,
+                                    NonPaintParts* parts) const
 {
     const AppInstancePtr app = getApp();
     const ProjectPtr project = app ? app->getProject() : ProjectPtr();
     if (!project) {
         return false;
     }
+    const NodePtr node = getNode();
+    const RotoCurveContextPtr strokes = node ? node->getCurveContext() : RotoCurveContextPtr();
     ContentHasher h;
+    const auto part = [&h, parts](const std::string& name, U64 value) {
+        h.appendString(name);
+        h.appendU64(value);
+        if (parts) {
+            parts->push_back(std::make_pair(name, value));
+        }
+    };
     for (const KnobIPtr& knob : getKnobs_mt_safe()) {
         // A landing bumps the generation without changing what the textures show.
         if (!knob || !knob->isRenderHashed() || (knob->getName() == kTexturePaintParamBakeGeneration)) {
+            continue;
+        }
+        // These show the selected item's knobs, which the strokes' hash holds: selecting another
+        // item, as the settings panel does with each new stroke, changes them and no texel.
+        if (strokes && strokes->isItemProxyKnob(knob)) {
             continue;
         }
         bool expression = false;
@@ -5414,28 +5543,33 @@ TexturePaintBase::getNonPaintDigest(U64* digest) const
         if (expression) {
             return false;
         }
-        h.appendString(knob->getName());
-        h.appendU64(knob->getContentHash());
+        part(knob->getName(), knob->getContentHash());
     }
     const int inputs = getNInputs();
     h.appendI64(inputs);
     for (int i = 0; i < inputs; ++i) {
         const EffectInstancePtr input = getInput(i);
-        h.appendU64(input ? input->getHash() : 0);
+        part("input" + std::to_string(i), input ? input->getHash() : 0);
     }
     std::vector<NodePtr> extra;
     appendExtraHashSources(&extra);
     h.appendU64(extra.size());
-    for (const NodePtr& source : extra) {
-        const EffectInstancePtr effect = source ? source->getEffectInstance() : EffectInstancePtr();
-        h.appendU64(effect ? effect->getHash() : 0);
+    for (std::size_t i = 0; i < extra.size(); ++i) {
+        const EffectInstancePtr effect = extra[i] ? extra[i]->getEffectInstance() : EffectInstancePtr();
+        part("extra" + std::to_string(i), effect ? effect->getHash() : 0);
     }
     double first = 0.;
     double last = 0.;
     project->getFrameRange(&first, &last);
     h.appendDouble(first);
     h.appendDouble(last);
-    h.appendU64(project->getContentDigest());
+    if (parts) {
+        ContentHasher range;
+        range.appendDouble(first);
+        range.appendDouble(last);
+        parts->push_back(std::make_pair(std::string("frameRange"), range.finalize()));
+    }
+    part("project", project->getContentDigest());
     *digest = h.finalize();
 
     return true;
@@ -5467,15 +5601,30 @@ TexturePaintBase::getLiveTextureAddress(U64* contentHash) const
         return false;
     }
     U64 nonPaint = 0;
-    if (getNonPaintDigest(&nonPaint) && (getLiveTextureGuard(nonPaint) == guard)) {
+    const bool nonPaintValid = getNonPaintDigest(&nonPaint);
+    if (nonPaintValid && (getLiveTextureGuard(nonPaint) == guard)) {
         *contentHash = address;
 
         return true;
     }
+    NonPaintParts parts;
+    if (nonPaintValid) {
+        U64 again = 0;
+        ignore_result(getNonPaintDigest(&again, &parts));
+    }
     std::lock_guard<std::mutex> lock(_liveAddressMutex);
     if (_liveAddress == address) {
+        LiveAdoptCounters& counters = liveAdoptCounters();
+        if (nonPaintValid && (nonPaint == _liveAddressNonPaint)) {
+            ++counters.guardBrokenStrokes;
+        } else {
+            ++counters.guardBrokenNonPaint;
+            noteLiveAdoptChange(_liveAddressParts, parts);
+        }
         _liveAddress = 0;
         _liveAddressGuard = 0;
+        _liveAddressNonPaint = 0;
+        _liveAddressParts.clear();
     }
 
     return false;
@@ -6572,6 +6721,7 @@ TexturePaintBase::pollPaintIdle()
     if (!isPaintIdle()) {
         // A frozen stroke whose last paint failed, or that laid none, lands once nothing is left.
         if (_strokeFrozen.load() && !_directPenDown.load() && isPaintWorkIdle()) {
+            ++liveAdoptCounters().refusedNoFinalPaint;
             commitStroke(true);
         }
         notePaintBusy();

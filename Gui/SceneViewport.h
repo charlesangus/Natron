@@ -2059,6 +2059,12 @@ public:
      **/
     Q_INVOKABLE QVariantMap measureMallocTrim();
 
+    /**
+     * @brief Writes malloc_info() XML, every arena's free chunks by size, to path, creating its
+     * directory. Returns false, with nothing written, when it cannot. Main thread.
+     **/
+    Q_INVOKABLE bool dumpMallocInfo(const QString& path);
+
 public Q_SLOTS:
     // Replaces the selection. A slot, so that scripts reach it through the meta object.
     void selectPaths(const QStringList& paths);

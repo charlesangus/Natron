@@ -50,6 +50,7 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/Image.h"
 #include "Engine/ImageLayerDesc.h"
+#include "Engine/LargeBuffer.h"
 #include "Engine/Node.h"
 #include "Engine/NodeColorSampler.h"
 #include "Engine/Nodes/Scene/LiveTextureOiio/LiveTextureFile.h"
@@ -537,14 +538,14 @@ LiveTextureBuffer::create(int width,
         return std::shared_ptr<LiveTextureBuffer>();
     }
     const std::size_t byteSize = kHeaderSize + numFloats * sizeof(float);
-    char* bytes = static_cast<char*>(::operator new(byteSize, std::nothrow));
+    char* bytes = static_cast<char*>(LargeBuffer::allocate(byteSize));
     if (!bytes) {
         return std::shared_ptr<LiveTextureBuffer>();
     }
     NatronLiveTexture::writeHeader(bytes, width, height);
 
     std::shared_ptr<LiveTextureBuffer> buffer(new LiveTextureBuffer());
-    buffer->_bytes = std::shared_ptr<const char>(bytes, [](const char* p) { ::operator delete(const_cast<char*>(p)); });
+    buffer->_bytes = std::shared_ptr<const char>(bytes, [byteSize](const char* p) { LargeBuffer::release(const_cast<char*>(p), byteSize); });
     buffer->_byteSize = byteSize;
     buffer->_pixels = reinterpret_cast<float*>(bytes + kHeaderSize);
     buffer->_width = width;

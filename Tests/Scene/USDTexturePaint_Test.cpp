@@ -6653,6 +6653,7 @@ TEST_F(USDTexturePaintTest, ADirectPenStrokeCommitsIntoItsTextureInPlace)
     ASSERT_FALSE(heldUris.empty());
 
     const std::vector<RotoStrokeItemPtr> strokesBefore = allStrokes(paint);
+    const TexturePaintBase::LiveAdoptStats adoptBefore = TexturePaintBase::getLiveAdoptStats();
     USDTexturePaintInteract* view = effect->getViewInteract();
     ASSERT_TRUE(view != nullptr);
     ASSERT_TRUE(view->penDown(viewCamera(), 1500, 1000, kRedU, 0.5, 1., 1., time));
@@ -6740,6 +6741,39 @@ TEST_F(USDTexturePaintTest, ADirectPenStrokeCommitsIntoItsTextureInPlace)
         found = found || (differences == 0);
     }
     EXPECT_TRUE(found) << "the committed paint is in the stored texture";
+
+    // Each later stroke adopts too, though the settings panel selects the stroke it paints, which
+    // shows that stroke's knobs on the node's item knobs.
+    const int kLaterStrokes = 4;
+    for (int later = 0; later < kLaterStrokes; ++later) {
+        const std::vector<RotoStrokeItemPtr> strokesBeforeLater = allStrokes(paint);
+        ASSERT_TRUE(view->penDown(viewCamera(), 1500, 1000, kRedU, 0.5, 1., 1., time)) << "stroke " << later;
+        EXPECT_TRUE(effect->isStrokeFrozen()) << "stroke " << later;
+        EXPECT_TRUE(view->penMotion(kRedU + 0.02 * (later + 1), 0.5, 1., 2.)) << "stroke " << later;
+        for (const RotoStrokeItemPtr& candidate : allStrokes(paint)) {
+            if (std::find(strokesBeforeLater.begin(), strokesBeforeLater.end(), candidate) == strokesBeforeLater.end()) {
+                paint->getRotoContext()->clearSelection(RotoItem::eSelectionReasonOther);
+                paint->getRotoContext()->select(candidate, RotoItem::eSelectionReasonOther);
+            }
+        }
+        EXPECT_TRUE(view->penUp()) << "stroke " << later;
+        EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint) && !effect->isStrokeFrozen(); }, 30000)) << "stroke " << later;
+        LiveTextureSource now;
+        ASSERT_TRUE(readSource(&now)) << "stroke " << later;
+        EXPECT_EQ(before.contentHash, now.contentHash) << "stroke " << later << " keeps the texture's address";
+    }
+    const TexturePaintBase::LiveAdoptStats adoptAfter = TexturePaintBase::getLiveAdoptStats();
+    EXPECT_EQ(adoptBefore.adopted + 1 + kLaterStrokes, adoptAfter.adopted);
+    EXPECT_EQ(adoptBefore.refusedNoFinalPaint, adoptAfter.refusedNoFinalPaint);
+    EXPECT_EQ(adoptBefore.refusedNotFrozen, adoptAfter.refusedNotFrozen);
+    EXPECT_EQ(adoptBefore.refusedUnpatched, adoptAfter.refusedUnpatched);
+    EXPECT_EQ(adoptBefore.refusedNonPaintInvalid, adoptAfter.refusedNonPaintInvalid);
+    EXPECT_EQ(adoptBefore.refusedVaryingAtFreeze, adoptAfter.refusedVaryingAtFreeze);
+    EXPECT_EQ(adoptBefore.refusedVaryingNow, adoptAfter.refusedVaryingNow);
+    EXPECT_EQ(adoptBefore.refusedNonPaintChanged, adoptAfter.refusedNonPaintChanged) << TexturePaintBase::getLiveAdoptLastChange();
+    EXPECT_EQ(adoptBefore.refusedIncompletePatch, adoptAfter.refusedIncompletePatch);
+    EXPECT_EQ(adoptBefore.guardBrokenNonPaint, adoptAfter.guardBrokenNonPaint) << TexturePaintBase::getLiveAdoptLastChange();
+    EXPECT_EQ(adoptBefore.guardBrokenStrokes, adoptAfter.guardBrokenStrokes);
 
     // Undoing the stroke gives the texture a new address.
     RotoStrokeItemPtr stroke;

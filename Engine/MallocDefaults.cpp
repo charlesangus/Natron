@@ -40,11 +40,11 @@ applyMallocDefaults()
     // to the largest freed mmapped chunk and then serves later large buffers from the heap, where
     // freed memory is not returned. 32 MiB is the maximum glibc accepts; our 256 MB image buffers
     // stay above it and are munmapped on free.
-    mallopt(M_MMAP_THRESHOLD, 32 << 20);
+    bool accepted = (mallopt(M_MMAP_THRESHOLD, 32 << 20) == 1);
 
     // Freed memory at the top of a heap is only given back above this size; the default 128 KiB
     // (raised dynamically with the mmap threshold) churns, a large value keeps one working set.
-    mallopt(M_TRIM_THRESHOLD, 128 << 20);
+    accepted = (mallopt(M_TRIM_THRESHOLD, 128 << 20) == 1) && accepted;
 
     // Every render thread that contends on malloc gets its own arena and arenas are never merged
     // or trimmed below their heap tops, so fragmentation scales with thread count. Half the cores
@@ -52,10 +52,18 @@ applyMallocDefaults()
     if (!std::getenv("MALLOC_ARENA_MAX")) {
         const unsigned cores = std::thread::hardware_concurrency();
         const int arenas = static_cast<int>(std::max(2u, cores / 2));
-        mallopt(M_ARENA_MAX, arenas);
+        accepted = (mallopt(M_ARENA_MAX, arenas) == 1) && accepted;
     }
 
-    return true;
+    return accepted;
 }
+
+namespace {
+__attribute__((constructor)) void
+applyMallocDefaultsAtLoad()
+{
+    (void)applyMallocDefaults();
+}
+} // anon namespace
 
 NATRON_NAMESPACE_EXIT

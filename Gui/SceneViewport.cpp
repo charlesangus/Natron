@@ -31,8 +31,10 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstdio>
 #include <cstring>
 #include <deque>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <limits>
@@ -43,6 +45,7 @@
 #include <shared_mutex>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <unordered_set>
 #include <utility>
@@ -103,6 +106,7 @@
 #include "Engine/Geo/GeoPacked.h"
 #include "Engine/GpuContext.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/LargeBuffer.h"
 #include "Engine/Node.h"
 #include "Engine/NodeCreationStageLog.h"
 #include "Engine/Nodes/Geometry/GeoEdit.h"
@@ -14499,6 +14503,24 @@ SceneViewport::publishPaintAttribution()
     publish("natronImageCacheBytes", appPTR ? appPTR->getCachesTotalMemorySize() : 0);
     publish("natronStormTextureBytes", StormTextureBudget::budget().getBasis().usedBytes);
 
+    const TexturePaintBase::LiveAdoptStats adopt = TexturePaintBase::getLiveAdoptStats();
+    publish("natronLiveAdoptCount", adopt.adopted);
+    publish("natronLiveAdoptRefusedNoFinalPaint", adopt.refusedNoFinalPaint);
+    publish("natronLiveAdoptRefusedNotFrozen", adopt.refusedNotFrozen);
+    publish("natronLiveAdoptRefusedUnpatched", adopt.refusedUnpatched);
+    publish("natronLiveAdoptRefusedNonPaintInvalid", adopt.refusedNonPaintInvalid);
+    publish("natronLiveAdoptRefusedVaryingAtFreeze", adopt.refusedVaryingAtFreeze);
+    publish("natronLiveAdoptRefusedVaryingNow", adopt.refusedVaryingNow);
+    publish("natronLiveAdoptRefusedNonPaintChanged", adopt.refusedNonPaintChanged);
+    publish("natronLiveAdoptRefusedIncompletePatch", adopt.refusedIncompletePatch);
+    publish("natronLiveAdoptGuardBrokenNonPaint", adopt.guardBrokenNonPaint);
+    publish("natronLiveAdoptGuardBrokenStrokes", adopt.guardBrokenStrokes);
+    setProperty("natronLiveAdoptLastChange", QString::fromStdString(TexturePaintBase::getLiveAdoptLastChange()));
+
+    const LargeBuffer::Stats large = LargeBuffer::getStats();
+    publish("natronLargeBufferMappedBytes", large.mappedBytes);
+    publish("natronLargeBufferMaps", large.maps);
+
     const struct mallinfo2 heap = mallinfo2();
     publish("natronMallocArenaBytes", heap.arena);
     publish("natronMallocMmapBytes", heap.hblkhd);
@@ -14526,6 +14548,22 @@ SceneViewport::measureMallocTrim()
     measured.insert(QString::fromUtf8("rssAfterKb"), after);
 
     return measured;
+}
+
+bool
+SceneViewport::dumpMallocInfo(const QString& path)
+{
+    const std::filesystem::path file(path.toStdString());
+    std::error_code ignored;
+    if (file.has_parent_path()) {
+        std::filesystem::create_directories(file.parent_path(), ignored);
+    }
+    FILE* out = std::fopen(file.c_str(), "w");
+    if (!out) {
+        return false;
+    }
+    const bool ok = (malloc_info(0, out) == 0);
+    return (std::fclose(out) == 0) && ok;
 }
 
 void

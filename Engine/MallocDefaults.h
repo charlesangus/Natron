@@ -28,7 +28,9 @@ NATRON_NAMESPACE_ENTER
  * @brief Tunes glibc malloc so large freed buffers are returned to the OS instead of piling up as
  * free heap. Linux/glibc only. Idempotent, and must run before worker threads start allocating.
  * NATRON_MALLOC_DEFAULTS=1 keeps the glibc defaults; a user-set MALLOC_ARENA_MAX is respected.
- * @returns true if the tuning was applied.
+ * Also runs as the program loads, before any thread exists: glibc fixes its arena limit once
+ * more than eight arenas were made, after which M_ARENA_MAX has no effect.
+ * @returns true if every setting was accepted.
  **/
 bool applyMallocDefaults();
 

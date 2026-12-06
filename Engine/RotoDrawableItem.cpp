@@ -851,6 +851,12 @@ RotoDrawableItem::isFrameInvariant() const
     if (!isGloballyActivated()) {
         return true;
     }
+    // Such a context draws every item at every frame (isActivated()), whatever its lifetime,
+    // which for a paint stroke defaults to a single frame.
+    const RotoCurveContextPtr context = getContext();
+    if (context && context->getIgnoreItemLifetimes()) {
+        return true;
+    }
     const KnobIPtr lifetimeKnobs[] = { _imp->lifeTime, _imp->lifeTimeFrame, _imp->activated };
     for (const KnobIPtr& knob : lifetimeKnobs) {
         bool hasExpression = false;

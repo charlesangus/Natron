@@ -33,7 +33,7 @@ Member of F43 - USD Asset Pipeline: branches off and merges into `feature/f43-us
 - Layer file names clashing with each other or the top file, or a Location the input scene reads: error before anything is written.
 - Context entries (above a `USDLayerBreak`) are never written.
 - Animated geometry: time samples kept and clipped to Frame Range; extents hint is the union over the range; the thumbnail uses the Frame knob.
-- Instance proxies in the input are copied as composed prims (instancing lost, warned). Unloaded payloads in a Geometry input are loaded for the copy.
+- Instance proxies in the input are copied as composed prims (instancing lost, warned). Unloaded payloads in a Geometry input: a viewer evaluation copies with the viewer's load set and warns naming the unloaded prims; a write loads everything; the layer is keyed on the load set (as USDBakeLook after M582's review).
 - Texture paths anchored absolute at copy and bake, re-relativised by `pathMode`; textures outside the folder listed in a warning.
 - Thumbnail: empty or zero-extent bounds → warning, no PNG; tiny or huge assets fit (near/far scale with bounds, nothing capped); bounds and render use render purpose; default variant selections; an unavailable renderer or no GL for Storm → warning; any thumbnail failure → warning and the publish still succeeds; cancel aborts the whole write; a stale `thumbnail.png` this node wrote is removed in None mode; a Thumbnail Scene with a different defaultPrim or up axis keeps the component's.
 
@@ -130,6 +130,7 @@ Member of F43 - USD Asset Pipeline: branches off and merges into `feature/f43-us
 
 ## Decisions
 
+- 2026-12-06 — **Geometry capture follows the load set (PM, payload rule):** the elaboration had USDComponentGeometry load every payload for the copy; that would load payloads in the viewer without user action. It now uses the evaluation's load set, warns naming unloaded prims, and keys its layer on the load set so a publish captures everything.
 - 2026-12-06 — **Go-ahead given (user):** the user asked to pick up F43 - USD Asset Pipeline; M582 - Look Layers is merged into the Feature branch and F27 - USD Layer Authoring has landed.
 - 2026-12-06 — **Elaborated at claim (opus consultant):** four nodes on a shared `SceneComponent` library, matching the reference component builder; Output writes through USDWrite's export engine, extracted into `UsdExport::writeScene` with named stack files.
 - 2026-12-06 — **Output writes the folder (user):** chosen over USDWrite writing it (two nodes, folder rules in USDWrite) and both (two publish paths).

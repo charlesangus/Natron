@@ -18,6 +18,8 @@ ParticleSolverBegin and a GeoSolverBegin open the same kind of solver: either ca
 a ParticleSolverEnd's body, and a ParticleSolverBegin under a GeoSolverEnd opens a geometry
 solver that does not move its points.
 
-Outside a cook of the solver, for example when it is viewed on its own, it shows its Source.
+Outside a cook of the solver, for example in a script or a render of it on its own, it shows its
+Source. A viewer connected to it or to another node of the body shows the particles there from
+the solver's kept frame before, as GeoSolver's Viewing the body describes, and never solves.
 
 See ParticleSolverEnd for what happens to the particles at each substep.

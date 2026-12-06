@@ -756,8 +756,9 @@ PopInteract::initializeKnobs()
     const PopInteractParams defaults;
     _radius = geoOpsAddDoubleKnob(this, page, tr("Radius"), kPopInteractParamRadius,
                                   tr("Two particles closer than this push each other apart. With Use Pscale on, it is "
-                                     "multiplied by the mean pscale of the two. 0 turns the interaction off."),
-                                  1, defaults.radius, 0., 1.);
+                                     "multiplied by the mean pscale of the two, so 2 is where two particles touch. "
+                                     "0 turns the interaction off."),
+                                  1, defaults.radius, 0., 10.);
     _separation = geoOpsAddDoubleKnob(this, page, tr("Separation"), kPopInteractParamSeparation,
                                       tr("The push between two particles at the same place. It falls linearly to 0 as "
                                          "they reach Radius apart. Values large against mass / substep length make the "
@@ -771,7 +772,7 @@ PopInteract::initializeKnobs()
     _attractionRadius = geoOpsAddDoubleKnob(this, page, tr("Attraction Radius"), kPopInteractParamAttractionRadius,
                                             tr("The outer edge of the attraction band, scaled by pscale as Radius is. At "
                                                "or below Radius there is no band."),
-                                            1, defaults.attractionRadius, 0., 1.);
+                                            1, defaults.attractionRadius, 0., 10.);
     _usePscale = geoOpsAddBoolKnob(this, page, tr("Use Pscale"), kPopInteractParamUsePscale,
                                    tr("Multiplies Radius and Attraction Radius by the mean pscale of each pair, so larger "
                                       "particles keep farther apart. Particles without pscale count as 1."),

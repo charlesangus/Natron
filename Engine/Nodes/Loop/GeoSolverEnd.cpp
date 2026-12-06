@@ -51,6 +51,8 @@
 #include "Engine/Nodes/Loop/LoopEnd.h"
 #include "Engine/Nodes/Loop/LoopEndCooks.h"
 #include "Engine/Nodes/Particles/ParticleSolverEnd.h"
+#include "Engine/ParallelRenderArgs.h"
+#include "Engine/ViewerInstance.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -356,6 +358,36 @@ GeoSolverEnd::getBlockPreviewContext(const RenderContextPtr& base,
     return substepContext(base ? base : RenderContext::empty(), getLoopName(), s.startFrame, frame, s.substeps - 1, s.substeps, GeoDetailConstPtr());
 }
 
+RenderContextPtr
+GeoSolverEnd::getBlockStatePreviewContext(const RenderContextPtr& base,
+                                          double time,
+                                          ViewIdx view,
+                                          std::vector<std::shared_ptr<const void>>* held) const
+{
+    const Settings s = readSettings();
+    const int frame = (int)std::floor(time);
+    const NodePtr node = getNode();
+    if (!node || (frame <= s.startFrame)) {
+        return base;
+    }
+    // The series this node renders under the context the viewer shows it under, with its hash as
+    // it is now: an edit or a reset gives a series that has kept nothing yet.
+    GeoSimSeries series;
+    series.hash = getHash();
+    series.contextKey = restrictContextToNode(base, node, NULL);
+    series.view = (int)view;
+    const GeoDetailConstPtr previous = _simCache->find(series, frame - 1);
+    if (!previous) {
+        return base;
+    }
+    if (held) {
+        held->push_back(previous);
+    }
+
+    // The first substep is the one that starts from the frame before, as the solve runs it.
+    return substepContext(base ? base : RenderContext::empty(), getLoopName(), s.startFrame, frame, 0, s.substeps, previous);
+}
+
 std::map<int, bool>
 GeoSolverEnd::getKeptFrames() const
 {
@@ -443,6 +475,29 @@ GeoSolverEnd::notifyKeptFramesChanged(int frame) const
         // The timelines rebuild their whole cache line on any entry signal.
         emitter->emitAddedEntry(frame);
     }
+}
+
+void
+GeoSolverEnd::refreshViewersOfTheBody() const
+{
+    if (!appPTR || appPTR->isBackground() || !qApp) {
+        return;
+    }
+    const NodeWPtr weakNode = getNode();
+    // Queued even on the main thread: a walk solving there must not restart a render under it.
+    QMetaObject::invokeMethod(qApp, [weakNode]() {
+        const NodePtr node = weakNode.lock();
+        if (!node || !node->isActivated()) {
+            return;
+        }
+        std::list<ViewerInstance*> viewers;
+        ViewerInstance::appendViewersShowingBodyOf(node.get(), &viewers);
+        for (ViewerInstance* viewer : viewers) {
+            // A viewer playing renders every frame anew, and restarting it would stop the playback.
+            if (!viewer->isDoingSequentialRender()) {
+                viewer->renderCurrentFrame(true);
+            }
+        } }, Qt::QueuedConnection);
 }
 
 void
@@ -804,6 +859,9 @@ public:
         if (_unreportedFrame) {
             _effect->notifyKeptFramesChanged(*_unreportedFrame);
         }
+        if (_solvedAny) {
+            _effect->refreshViewersOfTheBody();
+        }
         if (!_held) {
             return;
         }
@@ -840,6 +898,7 @@ public:
     {
         const Clock::time_point now = Clock::now();
 
+        _solvedAny = true;
         _unreportedFrame = frame;
         if (!_mainThread && ((now - _lastReport) < kReportInterval)) {
             return true;
@@ -880,6 +939,7 @@ private:
     bool _registered = false;
     Clock::time_point _lastReport = Clock::now();
     std::optional<int> _unreportedFrame;
+    bool _solvedAny = false;
 };
 
 StatusEnum

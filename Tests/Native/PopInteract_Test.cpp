@@ -63,6 +63,7 @@
 #include "Engine/Nodes/Particles/ParticleSolverEnd.h"
 #include "Engine/Nodes/Particles/PopForceCommon.h"
 #include "Engine/Nodes/Particles/PopInteract.h"
+#include "Engine/Nodes/Particles/PopSource.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/TLSHolder.h"
 #include "Engine/TimeLine.h"
@@ -756,7 +757,9 @@ TEST_F(PopInteractTest, OneAndEightThreadsGiveIdenticalForces)
 {
     const GeoDetail start = scatteredCloud(50000, 2.5);
     PopInteractParams p;
+    p.radius = 0.1;
     p.attraction = 3.;
+    p.attractionRadius = 0.2;
     std::vector<float> one;
     std::vector<float> eight;
     std::string error;
@@ -786,6 +789,31 @@ TEST_F(PopInteractTest, OneAndEightThreadsGiveIdenticalForces)
     }
     EXPECT_EQ(0u, different);
     EXPECT_GT(nonzero, 1000u);
+}
+
+// Default PopInteract on particles born by a default PopSource, in 3D and in 2D space: they push
+// apart once they overlap, and not before.
+TEST_F(PopInteractTest, TheDefaultsPushOverlappingParticlesBornWithTheDefaultPscale)
+{
+    const PopSourceParams born;
+    for (double pscale : { born.pscale, born.pixelPscale }) {
+        for (double apart : { 1.5, 2.5 }) {
+            GeoDetailBuilder b;
+            cloud(b, { { 0., 0., 0. }, { apart * pscale, 0., 0. } });
+            addScalar(b, kGeoParticleAttrPscale, { pscale, pscale });
+            std::string error;
+            ASSERT_TRUE(PopInteract::apply(b, PopForceCommonParams(), PopInteractParams(), NULL, &error)) << error;
+            const std::vector<Vec3> force = vectors(b.detail(), kGeoParticleAttrForce);
+            ASSERT_EQ(2u, force.size());
+            if (apart < 2.) {
+                EXPECT_LT(force[0][0], 0.) << pscale;
+                EXPECT_GT(force[1][0], 0.) << pscale;
+            } else {
+                EXPECT_EQ(0., length(force[0])) << pscale;
+                EXPECT_EQ(0., length(force[1])) << pscale;
+            }
+        }
+    }
 }
 
 TEST_F(PopInteractTest, APopInteractInASolverPartsTwoPointsAboutTheirMidpoint)

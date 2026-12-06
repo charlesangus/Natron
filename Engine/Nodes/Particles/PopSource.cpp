@@ -523,6 +523,8 @@ popSourceBirth(GeoDetailBuilder& particles,
                 geoConformAttribute(particles, eGeoAttribClassPoint, scalarDesc(name.c_str(), eGeoStorageFloat32));
                 if (created && (name == kGeoParticleAttrMass)) {
                     fillAll(particles, kGeoParticleAttrMass, 1.f);
+                } else if (created && (name == kGeoParticleAttrPscale)) {
+                    fillAll(particles, kGeoParticleAttrPscale, 1.f);
                 }
             } else if (created) {
                 particles.addAttribute(eGeoAttribClassPoint, attribute.attribute->desc());
@@ -535,12 +537,24 @@ popSourceBirth(GeoDetailBuilder& particles,
     const bool massInherited = std::any_of(inherited.begin(), inherited.end(), [](const std::pair<SourceAttribute, std::string>& a) {
         return a.second == kGeoParticleAttrMass;
     });
+    const bool pscaleInherited = std::any_of(inherited.begin(), inherited.end(), [](const std::pair<SourceAttribute, std::string>& a) {
+        return a.second == kGeoParticleAttrPscale;
+    });
+    if (!pscaleInherited && !particles.detail().findAttribute(eGeoAttribClassPoint, kGeoParticleAttrPscale)) {
+        particles.addAttribute(eGeoAttribClassPoint, scalarDesc(kGeoParticleAttrPscale, eGeoStorageFloat32));
+        fillAll(particles, kGeoParticleAttrPscale, 1.f);
+    }
 
     const std::int64_t nextId = GeoParticleBirth::nextId(particles.detail());
     const GeoOffset first = (born > 0) ? particles.appendPoints(born) : 0;
 
     const GeoParticleBirth::Writer writer(particles, !massInherited);
     GeoAttribute* velocity = particles.attributeForWriting(eGeoAttribClassPoint, kGeoParticleAttrVelocity);
+    GeoAttribute* pscale = pscaleInherited ? nullptr : particles.attributeForWriting(eGeoAttribClassPoint, kGeoParticleAttrPscale);
+    if (pscale && (!geoIsNumeric(*pscale) || pscale->isArray())) {
+        pscale = nullptr;
+    }
+    std::vector<double> pscaleTuple(pscale ? (std::size_t)pscale->tupleSize() : 0, step.planar ? params.pixelPscale : params.pscale);
     std::vector<GeoAttribute*> destinations;
     destinations.reserve(inherited.size());
     for (const auto& [attribute, name] : inherited) {
@@ -580,6 +594,9 @@ popSourceBirth(GeoDetailBuilder& particles,
             }
             const float vf[3] = { (float)v[0], (float)v[1], step.planar ? 0.f : (float)v[2] };
             velocity->setTuple<float>(offset, std::span<const float>(vf, 3));
+        }
+        if (pscale) {
+            geoWriteNumeric(*pscale, offset, std::span<const double>(pscaleTuple.data(), pscaleTuple.size()));
         }
         for (std::size_t a = 0; a < inherited.size(); ++a) {
             if (!destinations[a]) {
@@ -691,6 +708,7 @@ PopSource::nodeSpec() const
 void
 PopSource::initializeKnobs()
 {
+    const PopSourceParams defaults;
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
     KnobChoicePtr emissionType = createKnob<KnobChoice>(tr("Emission Type").toStdString());
@@ -726,7 +744,7 @@ PopSource::initializeKnobs()
     birthRate->setHintToolTip(tr("Particles born per second. It can be animated; the fraction of a particle each substep "
                                  "leaves over is carried to the next, so the count over a simulation is exact.")
                                   .toStdString());
-    birthRate->setDefaultValue(100.);
+    birthRate->setDefaultValue(defaults.birthRate);
     birthRate->setMinimum(0.);
     birthRate->setDisplayMinimum(0.);
     birthRate->setDisplayMaximum(10000.);
@@ -791,7 +809,7 @@ PopSource::initializeKnobs()
     initialVelocity->setName(kPopSourceParamInitialVelocity);
     initialVelocity->setHintToolTip(tr("The velocity v each particle is born with, in units per second.").toStdString());
     for (int i = 0; i < 3; ++i) {
-        initialVelocity->setDefaultValue(0., i);
+        initialVelocity->setDefaultValue(defaults.initialVelocity[i], i);
         initialVelocity->setDisplayMinimum(-10., i);
         initialVelocity->setDisplayMaximum(10., i);
     }
@@ -833,6 +851,33 @@ PopSource::initializeKnobs()
     inheritAttributes->setAnimationEnabled(false);
     page->addKnob(inheritAttributes);
     _inheritAttributes = inheritAttributes;
+
+    KnobDoublePtr pscale = createKnob<KnobDouble>(tr("Pscale").toStdString());
+    pscale->setName(kPopSourceParamPscale);
+    pscale->setHintToolTip(tr("The size each particle is born with in a solver whose Space is 3D, in scene units, "
+                              "written to its pscale attribute: the viewer draws each particle's point this wide. "
+                              "A pscale taken from the source through Inherit Attributes replaces it.")
+                               .toStdString());
+    pscale->setDefaultValue(defaults.pscale);
+    pscale->setMinimum(0.);
+    pscale->setDisplayMinimum(0.);
+    pscale->setDisplayMaximum(1.);
+    page->addKnob(pscale);
+    _pscale = pscale;
+
+    KnobDoublePtr pixelPscale = createKnob<KnobDouble>(tr("Pixel Pscale").toStdString());
+    pixelPscale->setName(kPopSourceParamPixelPscale);
+    pixelPscale->setHintToolTip(tr("The size each particle is born with in a solver whose Space is 2D, in pixels, "
+                                   "written to its pscale attribute: Particle Render draws each particle as a disc "
+                                   "of this radius. A pscale taken from the source through Inherit Attributes "
+                                   "replaces it.")
+                                    .toStdString());
+    pixelPscale->setDefaultValue(defaults.pixelPscale);
+    pixelPscale->setMinimum(0.);
+    pixelPscale->setDisplayMinimum(0.);
+    pixelPscale->setDisplayMaximum(20.);
+    page->addKnob(pixelPscale);
+    _pixelPscale = pixelPscale;
 } // PopSource::initializeKnobs
 
 PopSourceParams
@@ -883,6 +928,12 @@ PopSource::readParams(double time,
     }
     if (const KnobStringPtr inheritAttributes = _inheritAttributes.lock()) {
         p.inheritAttributes = inheritAttributes->getValueAtTime(time, 0, view);
+    }
+    if (const KnobDoublePtr pscale = _pscale.lock()) {
+        p.pscale = pscale->getValueAtTime(time, 0, view);
+    }
+    if (const KnobDoublePtr pixelPscale = _pixelPscale.lock()) {
+        p.pixelPscale = pixelPscale->getValueAtTime(time, 0, view);
     }
 
     return p;

@@ -30,15 +30,16 @@ particles at exactly the same place part along a direction chosen from the pair.
   multiplies the interaction. A pair takes the mean of its two values, so the forces stay equal
   and opposite. Blank applies it in full everywhere. An attribute that does not exist, or one with
   more than one component, is an error naming it.
-- **Radius** is the distance under which two particles push apart. It starts at 0.1; 0 turns the
-  interaction off.
+- **Radius** is the distance under which two particles push apart. It starts at 2: with Use
+  Pscale on and `pscale` the radius of each particle, two particles push apart once they
+  overlap. 0 turns the interaction off.
 - **Separation** is the push between two particles at the same place. It starts at 10. Values
   large against mass / substep length make the particles jitter: use more substeps on
   ParticleSolverEnd, or add a PopDrag.
 - **Attraction** is the strongest pull between two particles in the band from Radius to
   Attraction Radius. It starts at 0, which leaves only the push. A negative value pushes in the
   band as well.
-- **Attraction Radius** is the outer edge of that band. It starts at 0.2. At or below Radius there
+- **Attraction Radius** is the outer edge of that band. It starts at 4. At or below Radius there
   is no band.
 - **Use Pscale** multiplies both distances by the mean `pscale` of each pair, so that larger
   particles keep farther apart. It starts on. A particle without `pscale` counts as 1.

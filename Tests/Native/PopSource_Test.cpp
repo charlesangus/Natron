@@ -714,6 +714,7 @@ TEST_F(PopSourceTest, ParticlesAlreadyThereGetNeutralValuesAndKeepReactingToForc
     PopSourceParams params;
     params.emission = ePopSourceEmissionPoints;
     params.birthRate = 1.;
+    params.initialVelocity = { 0., 0., 0. };
     params.inheritAttributes = "mass pscale";
     std::string error;
     ASSERT_TRUE(popSourceBirth(particles, source, params, firstStep(), NULL, &error)) << error;
@@ -732,6 +733,7 @@ TEST_F(PopSourceTest, ParticlesAlreadyThereGetNeutralValuesAndKeepReactingToForc
             const std::size_t offset = (std::size_t)(existing + i);
             EXPECT_TRUE(std::isinf(life->get<float>(offset)) && (life->get<float>(offset) > 0.f)) << i;
             EXPECT_FLOAT_EQ(1.f, mass->get<float>(offset)) << i;
+            EXPECT_FLOAT_EQ(1.f, pscale->get<float>(offset)) << i;
         }
         EXPECT_FLOAT_EQ((float)params.life, life->get<float>(born));
         EXPECT_FLOAT_EQ(2.f, mass->get<float>(born));
@@ -930,4 +932,95 @@ TEST_F(PopSourceTest, BirthsInATwoDimensionalSolverLieInThePlane)
     EXPECT_EQ(0., largestZ());
     setChoice(sim, kParticleSolverEndParamSpace, (int)eGeoParticleSpace3D);
     EXPECT_GT(largestZ(), 0.1);
+}
+
+TEST_F(PopSourceTest, NewbornsTakeThePscaleAndParticlesWithOneKeepIt)
+{
+    GeoDetailBuilder sourceBuilder;
+    sourceBuilder.appendPoints(1);
+    const GeoDetail source = sourceBuilder.finish();
+    PopSourceParams params;
+    params.emission = ePopSourceEmissionPoints;
+    params.birthRate = 1.;
+    params.pscale = 0.25;
+
+    GeoDetailBuilder particles;
+    const GeoOffset existing = particles.appendPoints(1);
+    GeoAttributeDesc pscaleDesc { kGeoParticleAttrPscale, eGeoStorageFloat32, 1, eGeoTypeInfoNone, false };
+    particles.addAttribute(eGeoAttribClassPoint, pscaleDesc).set<float>((std::size_t)existing, 3.f);
+    std::string error;
+    ASSERT_TRUE(popSourceBirth(particles, source, params, firstStep(), NULL, &error)) << error;
+    const GeoDetail out = particles.finish();
+    ASSERT_EQ((GeoIndex)2, out.pointCount());
+    const GeoAttribute* pscale = out.findAttribute(eGeoAttribClassPoint, kGeoParticleAttrPscale);
+    ASSERT_TRUE(pscale != NULL);
+    EXPECT_FLOAT_EQ(3.f, pscale->get<float>((std::size_t)existing));
+    EXPECT_FLOAT_EQ(0.25f, pscale->get<float>((std::size_t)existing + 1));
+
+    // Without a pscale on the stream, it is added with the knob's value for every particle.
+    GeoDetailBuilder fresh;
+    ASSERT_TRUE(popSourceBirth(fresh, source, params, firstStep(), NULL, &error)) << error;
+    const GeoDetail bornAlone = fresh.finish();
+    const GeoAttribute* added = bornAlone.findAttribute(eGeoAttribClassPoint, kGeoParticleAttrPscale);
+    ASSERT_TRUE(added != NULL);
+    EXPECT_EQ(eGeoStorageFloat32, added->storage());
+    bornAlone.pointMap().forEachLive([&](GeoIndex,
+                                         GeoOffset point) {
+        EXPECT_FLOAT_EQ(0.25f, added->get<float>((std::size_t)point));
+    });
+}
+
+// In a 2D solver pscale is a radius in pixels, so births there take Pixel Pscale instead.
+TEST_F(PopSourceTest, BirthsInATwoDimensionalSolverTakeThePixelPscale)
+{
+    GeoDetailBuilder sourceBuilder;
+    sourceBuilder.appendPoints(1);
+    const GeoDetail source = sourceBuilder.finish();
+    PopSourceParams params;
+    params.emission = ePopSourceEmissionPoints;
+    params.birthRate = 1.;
+    params.pscale = 0.25;
+    params.pixelPscale = 6.;
+
+    for (bool planar : { false, true }) {
+        GeoDetailBuilder particles;
+        PopSourceStep step = firstStep();
+        step.planar = planar;
+        std::string error;
+        ASSERT_TRUE(popSourceBirth(particles, source, params, step, NULL, &error)) << error;
+        const GeoDetail out = particles.finish();
+        ASSERT_EQ((GeoIndex)1, out.pointCount()) << planar;
+        const GeoAttribute* pscale = out.findAttribute(eGeoAttribClassPoint, kGeoParticleAttrPscale);
+        ASSERT_TRUE(pscale != NULL);
+        out.pointMap().forEachLive([&](GeoIndex,
+                                       GeoOffset point) {
+            EXPECT_FLOAT_EQ(planar ? 6.f : 0.25f, pscale->get<float>((std::size_t)point)) << planar;
+        });
+    }
+}
+
+TEST_F(PopSourceTest, DefaultsMakeAVisibleFountain)
+{
+    NodePtr pop = add(PLUGINID_NATRON_POPSOURCE);
+    ASSERT_TRUE(pop != NULL);
+    KnobDoublePtr birthRate = std::dynamic_pointer_cast<KnobDouble>(pop->getKnobByName(kPopSourceParamBirthRate));
+    KnobDoublePtr initialVelocity = std::dynamic_pointer_cast<KnobDouble>(pop->getKnobByName(kPopSourceParamInitialVelocity));
+    KnobDoublePtr pscale = std::dynamic_pointer_cast<KnobDouble>(pop->getKnobByName(kPopSourceParamPscale));
+    ASSERT_TRUE(birthRate != NULL);
+    ASSERT_TRUE(initialVelocity != NULL);
+    KnobDoublePtr pixelPscale = std::dynamic_pointer_cast<KnobDouble>(pop->getKnobByName(kPopSourceParamPixelPscale));
+    ASSERT_TRUE(pscale != NULL);
+    ASSERT_TRUE(pixelPscale != NULL);
+    EXPECT_EQ("Pscale", pscale->getLabel());
+    EXPECT_EQ("Pixel Pscale", pixelPscale->getLabel());
+    EXPECT_DOUBLE_EQ(5000., birthRate->getValue());
+    EXPECT_DOUBLE_EQ(0., initialVelocity->getValue(0));
+    EXPECT_GT(initialVelocity->getValue(1), 0.);
+    EXPECT_DOUBLE_EQ(0., initialVelocity->getValue(2));
+    EXPECT_DOUBLE_EQ(0.05, pscale->getValue());
+    EXPECT_DOUBLE_EQ(2., pixelPscale->getValue());
+
+    const PopSourceParams params = std::dynamic_pointer_cast<PopSource>(pop->getEffectInstance())->readParams(kStartFrame, ViewIdx(0));
+    EXPECT_DOUBLE_EQ(0.05, params.pscale);
+    EXPECT_DOUBLE_EQ(2., params.pixelPscale);
 }

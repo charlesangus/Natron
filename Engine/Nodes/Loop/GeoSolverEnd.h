@@ -176,6 +176,23 @@ public:
     virtual RenderContextPtr getBlockPreviewContext(const RenderContextPtr& base,
                                                     double time) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    /**
+     * @brief When the series this node renders under base at view, with its current hash, kept
+     * the frame before the frame at time: base with the variables of the first substep of that
+     * frame, starting from the frame kept, so a Prev Frame begin outputs it and the body shows
+     * what that substep cooks. The frame kept is appended to held. Otherwise base, as with no
+     * solver around the body. Never solves anything.
+     **/
+    virtual RenderContextPtr getBlockStatePreviewContext(const RenderContextPtr& base,
+                                                         double time,
+                                                         ViewIdx view,
+                                                         std::vector<std::shared_ptr<const void>>* held) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual bool viewersOfTheBodyShowItsOutput() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return true;
+    }
+
 protected:
     /** @brief A frame for solveFrameElsewhere() to solve. */
     struct FrameSolve {
@@ -292,6 +309,9 @@ private:
 
     // Tells the timelines the frames kept changed.
     void notifyKeptFramesChanged(int frame) const;
+
+    // Re-renders, on the main thread, the viewers of the body's nodes, which show the frames kept.
+    void refreshViewersOfTheBody() const;
 
     void recordOutput(const GeoSimSeries& series,
                       int frame,

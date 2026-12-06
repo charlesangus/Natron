@@ -46,14 +46,15 @@ NATRON_NAMESPACE_ENTER
 
 /** @brief PopInteract's own controls; the defaults are the knobs' defaults. */
 struct PopInteractParams {
-    // The distance under which two particles push apart.
-    double radius = 0.1;
+    // The distance under which two particles push apart; 2 is where two particles touch when
+    // pscale is each one's radius.
+    double radius = 2.;
     // The push between two particles at the same place; it falls linearly to 0 at radius.
     double separation = 10.;
     // The peak pull between two particles in the band from radius to attractionRadius; 0 for none.
     double attraction = 0.;
     // The outer edge of the attraction band.
-    double attractionRadius = 0.2;
+    double attractionRadius = 4.;
     // Whether both distances are multiplied by the mean pscale of the pair.
     bool usePscale = true;
 };

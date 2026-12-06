@@ -52,6 +52,8 @@
 #define kPopSourceParamInitialVelocity "initialVelocity"
 #define kPopSourceParamVelocityVariance "velocityVariance"
 #define kPopSourceParamInheritVelocity "inheritVelocity"
+#define kPopSourceParamPscale "pscale"
+#define kPopSourceParamPixelPscale "pixelPscale"
 #define kPopSourceParamInheritAttributes "inheritAttributes"
 
 #define kPopSourceDetailNextId kGeoParticleDetailNextId
@@ -70,7 +72,7 @@ struct PopSourceParams {
     // Points of the source in Points mode, primitives otherwise; empty for all.
     std::string group;
     // Particles per second.
-    double birthRate = 100.;
+    double birthRate = 5000.;
     // Particles born at once on the first substep of every frame.
     int impulseCount = 0;
     std::string densityAttribute;
@@ -78,9 +80,13 @@ struct PopSourceParams {
     // Seconds.
     double life = 100.;
     double lifeVariance = 0.;
-    std::array<double, 3> initialVelocity { 0., 0., 0. };
+    std::array<double, 3> initialVelocity { 0., 2., 0. };
     std::array<double, 3> velocityVariance { 0., 0., 0. };
     double inheritVelocity = 1.;
+    // Scene units, for a solver in 3D space.
+    double pscale = 0.05;
+    // Pixels, for a solver in 2D space, where pscale is a radius in pixels.
+    double pixelPscale = 2.;
     std::string inheritAttributes = "Cd";
 };
 
@@ -100,10 +106,11 @@ struct PopSourceResult {
  * detail attribute kPopSourceDetailNextId (or one past the largest id), age 0, life with its
  * variance, v from the initial velocity, its variance and the source's v times inheritVelocity,
  * and the source attributes inheritAttributes names, interpolated where it is born; mass and pscale as float.
+ * pscale is params.pixelPscale with step.planar, params.pscale otherwise, unless pscale is inherited.
  * With step.planar, P and v are born with z 0.
  * Random numbers depend only on (seed, frame, substep, emitter) and the particle's place among
  * those born. The particles already there get neutral values in every attribute this adds:
- * life +infinity, mass 1 and zero otherwise.
+ * life +infinity, mass 1, pscale 1 (what a missing pscale means) and zero otherwise.
  *
  * Fails with *errorMessage set for a bad group, a density attribute the source lacks or that
  * is not numeric, a particle attribute of the wrong type, or when aborted returns true.
@@ -146,7 +153,7 @@ public:
                        "are born from: its points, its polygons (more where the surface is larger) or its "
                        "polylines (more where they are longer). Birth Rate is per second and the count "
                        "over a simulation is exact whatever the substeps. Each new particle gets a unique "
-                       "id that is never reused, age 0, a life, a velocity and the source attributes "
+                       "id that is never reused, age 0, a life, a velocity, a pscale and the source attributes "
                        "listed, taken where it is born. A moving source is interpolated between frames "
                        "at each substep. The same seed always gives the same particles.",
         .grouping = PLUGIN_GROUP_3D "/Particles",
@@ -196,6 +203,8 @@ private:
     KnobDoubleWPtr _velocityVariance;
     KnobDoubleWPtr _inheritVelocity;
     KnobStringWPtr _inheritAttributes;
+    KnobDoubleWPtr _pscale;
+    KnobDoubleWPtr _pixelPscale;
 };
 
 NATRON_NAMESPACE_EXIT

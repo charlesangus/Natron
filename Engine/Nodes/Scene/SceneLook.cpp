@@ -34,6 +34,12 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 
+#include <pxr/usd/sdf/copyUtils.h>
+#include <pxr/usd/sdf/listOp.h>
+#include <pxr/usd/usd/collectionAPI.h>
+#include <pxr/usd/usd/primTypeInfo.h>
+#include <pxr/usd/usd/tokens.h>
+
 NATRON_NAMESPACE_ENTER
 
 namespace {

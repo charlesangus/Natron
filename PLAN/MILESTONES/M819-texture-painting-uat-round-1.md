@@ -39,6 +39,8 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
 
 - 2026-12-06 — Rerun with the UAT wiring (run 47664129713, 5eb518b769). Every stroke landed, with no Direct replays (natronDirectReplayCount and natronDirectPrivateReplayCount stay 0) and paint pages bounded at 140 MB, so P2.T6 and P2.T7 are cancelled. Each stroke costs two `prepare()` calls and two scene syncs, a full 4K tile read (+256 MB of tile reads) and a new live-texture version (up to 7 × 256 MB kept, about the 2 GB store budget), with about 1.4 s of "Updating scene" — the original diagnosis, so P2.T1 is first. RSS growth is allocator retention, not live data: malloc in-use stays 3–4 GB while malloc free bytes climb about 1 GB per stroke (14.5 GB at stroke 11, then the OOM kill), the glibc dynamic mmap threshold sending freed 256 MB buffers into arenas. New P2.T8 fixes that. Settle grows 4 s → 11 s (then 18–47 s under memory pressure). Order: P2.T1, P2.T8, P2.T2, P2.T3, P2.T4, P2.T5. Data: build/m819/rerun-paint-wiring.jsonl.
 
+- 2026-12-06 — P2.T1 (574b027d3f): on a fully patched Direct pen-up with no non-paint change since freeze, the node keeps its freeze-time live address. The guard covers render knobs except bakeGeneration (no expressions), input and extra-source hashes, the project frame range and digest, and the roto curve-context hash. The store keeps the patched buffers under that URI, and `SceneViewport::setScene` skips the worker sync for an identical payload. The node's own render hash still moves, so bakes and downstream see the paint. Undo, redo and non-paint edits break the guard and resync. Risk: the skipped identical-payload sync could stall GUI scripts that wait for a fresh sceneSynced, so the verify run includes the F11 paint GUI scripts.
+
 ## Phase 819.1: Measure
 
 - [x] M819.P1.T1 — Expose paint performance counters on the viewport and the store
@@ -67,7 +69,7 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
 
 ## Phase 819.2: Performance and memory (ranked by expected impact)
 
-- [ ] M819.P2.T1 — Commit strokes in place without changing the live-texture address
+- [x] M819.P2.T1 — Commit strokes in place without changing the live-texture address
   - files: `Engine/Nodes/Scene/TexturePaintBase.cpp` (commitStroke, appendNodeContentHash, landDirectPaint, pollPaintIdle), `Engine/Nodes/Scene/LiveTextureStore.{h,cpp}` (thaw, patchFrozen), `Gui/SceneViewport.cpp`
   - approach: on commit the store adopts the frozen, patched buffers as the current version; the URI version comes only from inputs other than paint, so syncScene sees an unchanged payload. Undo, redo and non-paint changes still bump the version.
   - verify: a gtest shows the URI is unchanged and prepare is not called after commitStroke; the bench shows natronSceneSyncCount flat across strokes.

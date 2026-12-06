@@ -421,6 +421,8 @@ target_include_directories(NatronEngine
         ../libs/SequenceParsing
         ../libs/xxhash
         ${X11_INCLUDE_DIR}
+        # ncnn's exported target only adds include/ncnn, and the sources include <ncnn/...>.
+        ${NATRON_NCNN_ROOT}/include
 )
 if(NATRON_GPU)
     target_compile_definitions(NatronEngine PUBLIC NATRON_HAVE_GPU=1)

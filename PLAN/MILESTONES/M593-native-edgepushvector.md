@@ -55,3 +55,4 @@ A native **EdgePushVector** node, part of the edge-extend family (`PLAN/DECISION
 - 2026-12-05 — Reads a local window grown by the reach (no whole-frame cache), so tiles are bit-exact. Knob maxima: length 1000, iterations 100, blurs 100.
 - 2026-12-05 — Reach tapers: colour is pushed only where blurred coverage slopes, so it reaches about length×iterations − 1 px; tests assert that band, the doc states it.
 - 2026-12-05 — Code f54e50e1e2; gate1 run 47597177962.
+- 2026-12-06 — Merged into F39 - Edge Extend Family as 325ee97887 (PR #580) without per-milestone UAT (user): screenshots and Length below 1 moving nothing are checked at the Feature UAT.

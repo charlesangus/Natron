@@ -36,6 +36,7 @@
 #include "Engine/NodeGroup.h"
 #include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Image/TransformMath.h"
+#include "Engine/Nodes/Scene/USDRender.h"
 #include "Engine/OpenGLViewerI.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/RenderScale.h"
@@ -148,11 +149,11 @@ public:
         return true;
     }
 
-    // The frame of input inputNb that node shows at time.
+    // The frame of input inputNb that node shows at time. held is set when node is a hold.
     double forwardTime(EffectInstance* node,
                        int inputNb,
                        double time,
-                       bool* visible) const
+                       bool* held) const
     {
         if (node->getNode()->isNodeDisabled(time)) {
             return time;
@@ -160,11 +161,13 @@ public:
         bool found = false;
         bool single = false;
         const double frame = neededFrame(node, inputNb, time, &found, &single);
-        if (!found || (frame == time)) {
+        if (!found) {
             return time;
         }
-        if (single && isHold(node, inputNb, time, frame) && (time != frame)) {
-            *visible = false;
+        // On the held frame itself the hold maps nothing, yet it still sets the time: at every
+        // other viewer frame the overlay stays where it is here.
+        if (single && isHold(node, inputNb, time, frame)) {
+            *held = true;
         }
 
         return frame;
@@ -173,8 +176,7 @@ public:
     // The frame of node that shows inputTime of input inputNb.
     double inverseTime(EffectInstance* node,
                        int inputNb,
-                       double inputTime,
-                       bool* visible) const
+                       double inputTime) const
     {
         if (node->getNode()->isNodeDisabled(inputTime)) {
             return inputTime;
@@ -186,10 +188,7 @@ public:
             return inputTime;
         }
         if (single && isHold(node, inputNb, inputTime, frame)) {
-            if (inputTime != frame) {
-                *visible = false;
-            }
-
+            // Every frame of node shows the held one, so none is closer than the one asked for.
             return inputTime;
         }
 
@@ -268,13 +267,14 @@ public:
     }
 
     // Depth-first from current down to target, following a transform's own input and otherwise
-    // every input in preference order. legs gets the path's legs, the one next to target first.
+    // every input in preference order. legs gets the path's legs, the one next to target first;
+    // held is set when a hold is among them.
     bool forwardWalk(EffectInstance* current,
                      EffectInstance* target,
                      double time,
                      Transform::Matrix3x3* matrix,
                      double* targetTime,
-                     bool* visible,
+                     bool* held,
                      std::set<EffectInstance*>* explored,
                      std::vector<PathLeg>* legs) const
     {
@@ -305,13 +305,13 @@ public:
         }
 
         for (int inputNb : inputs) {
-            bool legVisible = true;
-            const double inputTime = forwardTime(current, inputNb, time, &legVisible);
+            bool legHeld = false;
+            const double inputTime = forwardTime(current, inputNb, time, &legHeld);
             Transform::Matrix3x3 below;
-            if (forwardWalk(current->getInput(inputNb).get(), target, inputTime, &below, targetTime, &legVisible, explored, legs)) {
+            if (forwardWalk(current->getInput(inputNb).get(), target, inputTime, &below, targetTime, &legHeld, explored, legs)) {
                 *matrix = Transform::matMul(local, below);
                 legs->push_back(PathLeg { current, inputNb, OverlayPointMap::eDirectionForward, time });
-                *visible = *visible && legVisible;
+                *held = *held || legHeld;
 
                 return true;
             }
@@ -374,11 +374,13 @@ public:
     }
 
     // Composes steps forward from the time the first of them is shown at. legs gets their legs,
-    // the last step's first, as a point crosses them on its way to the first step's output.
+    // the last step's first, as a point crosses them on its way to the first step's output; held
+    // is set when a hold is among the steps.
     Transform::Matrix3x3 composeForward(const std::vector<PathStep>& steps,
                                         double time,
                                         double* endTime,
                                         bool* visible,
+                                        bool* held,
                                         std::vector<PathLeg>* legs) const
     {
         Transform::Matrix3x3 matrix;
@@ -390,7 +392,7 @@ public:
             if (status == eStatusFailed) {
                 *visible = false;
             }
-            time = forwardTime(step.node, step.inputNb, time, visible);
+            time = forwardTime(step.node, step.inputNb, time, held);
         }
         std::reverse(legs->begin() + firstLeg, legs->end());
         *endTime = time;
@@ -412,7 +414,7 @@ public:
         const std::size_t firstLeg = legs->size();
         double time = endTime;
         for (std::vector<PathStep>::const_reverse_iterator step = steps.rbegin(); step != steps.rend(); ++step) {
-            time = inverseTime(step->node, step->inputNb, time, visible);
+            time = inverseTime(step->node, step->inputNb, time);
             if (step + 1 == steps.rend()) {
                 break;
             }
@@ -513,6 +515,86 @@ chainOf(const std::vector<PathLeg>& legs,
     return nonLinear ? chain : OverlayPointMap::OverlayMapChain();
 }
 
+// The matrix and, where a leg is non-linear, the chain of legs [first, last), as a point crosses
+// them.
+void
+composeLegs(const OverlayPathResolver& resolver,
+            const std::vector<PathLeg>& legs,
+            std::size_t first,
+            std::size_t last,
+            ViewIdx view,
+            Transform::Matrix3x3* matrix,
+            OverlayPointMap::OverlayMapChain* chain)
+{
+    *matrix = Transform::Matrix3x3();
+    for (std::size_t i = first; i < last; ++i) {
+        StatusEnum status = eStatusReplyDefault;
+        *matrix = Transform::matMul(resolver.edgeMatrix(legs[i].node, legs[i].inputNb, legs[i].time, &status), *matrix);
+    }
+    *chain = chainOf(std::vector<PathLeg>(legs.begin() + first, legs.begin() + last), view);
+}
+
+// The scene a downstream path crosses, from its legs as a point crosses them; null when it crosses
+// none, or leaves the scene other than through a USDRender, or enters another scene after it.
+OverlaySurfaceRouteConstPtr
+surfaceRouteOf(const OverlayPathResolver& resolver,
+               EffectInstance* viewed,
+               const std::vector<PathLeg>& legs,
+               ViewIdx view)
+{
+    std::size_t consumer = legs.size();
+    for (std::size_t i = 0; i < legs.size(); ++i) {
+        const EffectInstancePtr input = legs[i].node->getInput(legs[i].inputNb);
+        if (input && !input->producesSceneData() && legs[i].node->producesSceneData()) {
+            consumer = i;
+            break;
+        }
+    }
+    if (consumer == legs.size()) {
+        return OverlaySurfaceRouteConstPtr();
+    }
+    std::size_t render = legs.size();
+    for (std::size_t i = consumer + 1; i < legs.size(); ++i) {
+        if (!legs[i].node->producesSceneData()) {
+            render = i;
+            break;
+        }
+    }
+    std::shared_ptr<OverlaySurfaceRoute> route = std::make_shared<OverlaySurfaceRoute>();
+    route->consumer = legs[consumer].node->shared_from_this();
+    route->inputNb = legs[consumer].inputNb;
+    route->consumerTime = legs[consumer].time;
+    composeLegs(resolver, legs, 0, consumer, view, &route->beforeMatrix, &route->before);
+    if (render == legs.size()) {
+        if (!viewed->producesSceneData()) {
+            return OverlaySurfaceRouteConstPtr();
+        }
+        route->scene = viewed->shared_from_this();
+        route->sceneTime = legs.back().time;
+
+        return route;
+    }
+    if (!dynamic_cast<USDRender*>(legs[render].node)) {
+        return OverlaySurfaceRouteConstPtr();
+    }
+    for (std::size_t i = render + 1; i < legs.size(); ++i) {
+        if (legs[i].node->producesSceneData()) {
+            return OverlaySurfaceRouteConstPtr();
+        }
+    }
+    const EffectInstancePtr scene = legs[render].node->getInput(legs[render].inputNb);
+    if (!scene) {
+        return OverlaySurfaceRouteConstPtr();
+    }
+    route->scene = scene;
+    route->sceneTime = legs[render].time;
+    route->render = legs[render].node->shared_from_this();
+    route->renderTime = legs[render].time;
+    composeLegs(resolver, legs, render + 1, legs.size(), view, &route->afterMatrix, &route->after);
+
+    return route;
+} // surfaceRouteOf
+
 // The node whose overlay space a Group's overlay is drawn in: its output node's input.
 NodePtr
 resolvedOverlayNode(const NodePtr& overlayNode)
@@ -527,6 +609,15 @@ resolvedOverlayNode(const NodePtr& overlayNode)
     }
 
     return target;
+}
+
+// A retime between a hold and the overlay can hold it at a fractional frame, where an edit would
+// key between frames; that one keeps the retime lock.
+static bool
+editableHold(bool held,
+             double time)
+{
+    return held && (time == std::floor(time));
 }
 
 OverlayPathResult
@@ -548,14 +639,15 @@ resolveResolvedOverlayPath(EffectInstance* viewed,
         std::set<EffectInstance*> explored;
         Transform::Matrix3x3 matrix;
         double targetTime = time;
-        bool visible = true;
+        bool held = false;
         std::vector<PathLeg> legs;
-        if (resolver.forwardWalk(viewed, targetEffect, time, &matrix, &targetTime, &visible, &explored, &legs)) {
+        if (resolver.forwardWalk(viewed, targetEffect, time, &matrix, &targetTime, &held, &explored, &legs)) {
             result.relation = OverlayPathRelation::eDownstream;
             result.matrix = matrix;
             result.chain = chainOf(legs, view);
             result.time = targetTime;
-            result.visible = visible;
+            result.held = editableHold(held, targetTime);
+            result.surface = surfaceRouteOf(resolver, viewed, legs, view);
 
             return result;
         }
@@ -572,12 +664,15 @@ resolveResolvedOverlayPath(EffectInstance* viewed,
         result.relation = OverlayPathRelation::eDownstream;
         OverlayPathResolver::pathTo(viewed, targetEffect, &fromViewed);
         bool visible = true;
+        bool held = false;
         double targetTime = time;
         std::vector<PathLeg> legs;
-        result.matrix = resolver.composeForward(fromViewed, time, &targetTime, &visible, &legs);
+        result.matrix = resolver.composeForward(fromViewed, time, &targetTime, &visible, &held, &legs);
         result.chain = chainOf(legs, view);
         result.time = targetTime;
         result.visible = visible;
+        result.held = editableHold(held, targetTime);
+        result.surface = surfaceRouteOf(resolver, viewed, legs, view);
 
         return result;
     }
@@ -619,9 +714,12 @@ resolveResolvedOverlayPath(EffectInstance* viewed,
     OverlayPathResolver::pathTo(viewed, ancestor, &fromViewed);
 
     bool visible = true;
+    // A hold the viewer reads the shared ancestor through does not hold this overlay: the render
+    // never reads its branch, so it keeps the retime lock.
+    bool viewerSideHeld = false;
     double ancestorTime = time;
     std::vector<PathLeg> toViewedLegs;
-    const Transform::Matrix3x3 toViewed = resolver.composeForward(fromViewed, time, &ancestorTime, &visible, &toViewedLegs);
+    const Transform::Matrix3x3 toViewed = resolver.composeForward(fromViewed, time, &ancestorTime, &visible, &viewerSideHeld, &toViewedLegs);
     double overlayTime = ancestorTime;
     std::vector<PathLeg> legs;
     const Transform::Matrix3x3 fromAncestor = resolver.composeBackward(fromOverlay, ancestorTime, &overlayTime, &visible, &legs);

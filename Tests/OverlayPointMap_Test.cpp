@@ -68,6 +68,9 @@
 #include "Engine/Nodes/Image/Resampler.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/NodeSpec.h"
+#include "Engine/Nodes/Scene/SceneNodeKnobs.h"
+#include "Engine/Nodes/Scene/USDCamera.h"
+#include "Engine/Nodes/Transform/CardProject25D.h"
 #include "Engine/Nodes/Transform/CornerPin.h"
 #include "Engine/Nodes/Transform/CornerPinKnobs.h"
 #include "Engine/Nodes/Transform/Crop.h"
@@ -2740,4 +2743,60 @@ TEST_F(PreparedOverlayMapTest, GridMapperBuildsOnceAndKeepsTheLastGridForALayout
     EXPECT_FALSE(bool(mapper.update(request)));
     ASSERT_TRUE(mapper.waitForIdle(kFetchTimeoutMs));
     EXPECT_EQ(3ULL, mapper.buildCount());
+}
+
+// A second camera projects, so the card's homography is not the identity.
+TEST_F(OverlayPointMapTest, CardProjectDotFollowsTheCard)
+{
+    NodePtr source = dot(40, 30);
+    NodePtr camera = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCAMERA));
+    NodePtr projector = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCAMERA));
+    NodePtr card = node(PLUGINID_NATRON_CARDPROJECT25D, PLUGIN_MAJOR_NATRON_CARDPROJECT25D);
+    ASSERT_TRUE(source && camera && projector && card);
+    connectNodes(source, card, kCardProject25DInputSource, true);
+    connectNodes(camera, card, kCardProject25DInputRender, true);
+    connectNodes(projector, card, kCardProject25DInputProjection, true);
+    EXPECT_TRUE(setKnobValues(projector, kSceneParamRotate, { 2., 3., 0. }));
+    EXPECT_TRUE(setKnobValues(card, kCardProject25DParamProjectionFrame, { kTime }));
+    EXPECT_TRUE(setKnobValues(card, kCardProject25DParamFitMode, { 1. }));
+    // Black outside is opaque, so the uncovered border would weigh in the dot's centroid.
+    EXPECT_TRUE(setKnobValue(card, kCardProject25DParamOutside, std::string(kCardProject25DOutsideTransparent)));
+    bilinear(card);
+    CardProject25D* effect = dynamic_cast<CardProject25D*>(card->getEffectInstance().get());
+    ASSERT_TRUE(effect != NULL);
+    std::string error;
+    ASSERT_TRUE(effect->placeInFrontOfCamera(&error)) << error;
+
+    EXPECT_EQ(OverlayPointMap::eKindMatrix, kind(card));
+    Point moved;
+    ASSERT_EQ(OverlayPointMap::eMapped, map(card, OverlayPointMap::eDirectionForward, kDotCentre, &moved));
+    EXPECT_GT(dist(moved, kDotCentre), 1.);
+    expectDotFollowsMap(card, kDotCentre, 0.5);
+    expectRoundTrip(card, pt(30., 25.), 1e-6);
+
+    // Both maps shift by kUVShift, so the dot moves twice over on top of the homography.
+    NodePtr undistort = createNodeAtMajor(getApp(), kTestPluginIDOverlayUV, -1);
+    NodePtr redistort = createNodeAtMajor(getApp(), kTestPluginIDOverlayUV, -1);
+    ASSERT_TRUE(undistort && redistort);
+    EXPECT_TRUE(setKnobValue(card, kCardProject25DParamUndistortMode, std::string(kCardProject25DMapModeSTMap)));
+    EXPECT_TRUE(setKnobValue(card, kCardProject25DParamRedistortMode, std::string(kCardProject25DMapModeSTMap)));
+    connectNodes(undistort, card, kCardProject25DInputUndistort, true);
+    connectNodes(redistort, card, kCardProject25DInputRedistort, true);
+    ASSERT_TRUE(setChannelSelect(card, kCardProject25DParamUndistortChannelU, "rgba.R"));
+    ASSERT_TRUE(setChannelSelect(card, kCardProject25DParamUndistortChannelV, "rgba.G"));
+    ASSERT_TRUE(setChannelSelect(card, kCardProject25DParamRedistortChannelU, "rgba.R"));
+    ASSERT_TRUE(setChannelSelect(card, kCardProject25DParamRedistortChannelV, "rgba.G"));
+    EXPECT_EQ(OverlayPointMap::eKindNonLinear, kind(card));
+    Point warped;
+    ASSERT_EQ(OverlayPointMap::eMapped, mapSettled(card, OverlayPointMap::eDirectionForward, kDotCentre, &warped));
+    EXPECT_GT(dist(warped, moved), 2. * kUVShift - 2.);
+    expectDotFollowsMap(card, kDotCentre, 0.5);
+    expectRoundTrip(card, pt(60., 45.), 1e-2);
+
+    // A lone Undistort stands in for Redistort through its inverse, as in the render.
+    disconnectNodes(redistort, card, true);
+    expectDotFollowsMap(card, kDotCentre, 0.5);
+
+    // CardProject25D refreshes its camera menus in the background; a blocking destroy ends that.
+    card->destroyNode(true, false);
 }

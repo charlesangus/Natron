@@ -83,6 +83,12 @@
 #define kUSDProject3DAttrCameraFit "natron:projectionFit"
 #define kUSDProject3DAttrCameraFrames "natron:projectionFrames"
 #define kUSDProject3DAttrCameraFramesPerSecond "natron:projectionFramesPerSecond"
+// Custom data on the shader prim recording what the projection was read through, for the
+// overlays that map onto it: the camera's path (in the Camera input's scene, or on the stage that
+// resolves it), the fit mode (HydraRender::FitModeEnum) and, when Use Frame Hold is on, the hold.
+#define kUSDProject3DDataCamera "natronProjectorCamera"
+#define kUSDProject3DDataFitMode "natronProjectorFitMode"
+#define kUSDProject3DDataHold "natronProjectorHold"
 
 NATRON_NAMESPACE_ENTER
 

@@ -46,7 +46,9 @@ CLANG_DIAG_ON(uninitialized)
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Knob.h"
+#include "Engine/OverlayDrawList.h"
 #include "Engine/OverlayPath.h"
+#include "Engine/OverlaySurfaceDraw.h"
 #include "Engine/UndoGesture.h"
 #include "Engine/ViewIdx.h"
 #include "Engine/ViewerInstance.h"
@@ -61,6 +63,22 @@ NATRON_NAMESPACE_ENTER
 class SceneBreadcrumbBar;
 class GeoDisplayBar;
 class SceneViewport;
+
+// A held overlay is drawn and edited at the held frame, so getCurrentTime(), which knob reads and
+// auto-keying use, must answer that frame during its draw and events. Any other overlay is left on
+// the timeline's time, whatever time its handlers are passed.
+class HeldOverlayTimeScope {
+public:
+    HeldOverlayTimeScope(EffectInstance* effect, bool held, double time, ViewIdx view);
+    ~HeldOverlayTimeScope();
+
+    HeldOverlayTimeScope(const HeldOverlayTimeScope&) = delete;
+    HeldOverlayTimeScope& operator=(const HeldOverlayTimeScope&) = delete;
+
+private:
+    struct Scope;
+    std::unique_ptr<Scope> _scope;
+};
 
 struct ViewerTabPrivate
 {
@@ -270,6 +288,74 @@ struct ViewerTabPrivate
         int preparedView = 0;
     };
     std::map<NodeWPtr, PenInverse, std::owner_less<NodeWPtr>> penInverses;
+
+    // Per overlay node drawn through a scene, the last surface path found prepared, which stands in
+    // while the path of an edited node prepares, as each edit makes a new one.
+    struct HeldSurfacePath {
+        OverlayPointMap::PreparedSurfacePathConstPtr path;
+        EffectInstanceWPtr consumer;
+        EffectInstanceWPtr render;
+        double consumerTime = 0.;
+        double renderTime = 0.;
+        int view = 0;
+    };
+    mutable std::map<NodeWPtr, HeldSurfacePath, std::owner_less<NodeWPtr>> heldSurfacePaths;
+
+    // While the 3D view is shown, what is gathered of the overlays on its surfaces: one entry per
+    // draw list of a node, by the node and the list's place among those it drew.
+    QTimer* sceneOverlayTimer = nullptr;
+    struct SceneOverlayEntry {
+        NodeWPtr node;
+        std::unique_ptr<OverlaySurfaceDraw::Mapper> mapper;
+        OverlaySurfaceDraw::MappedConstPtr shown;
+        OverlayDrawState state;
+        bool used = false;
+        // What shown lacks is still being mapped.
+        bool pending = false;
+    };
+    std::map<std::pair<const Node*, int>, SceneOverlayEntry> sceneOverlays;
+    // What was last handed to the 3D view, so an unchanged gathering hands nothing.
+    std::vector<const void*> sceneOverlaysPosted;
+    std::vector<float> sceneOverlayColorsPosted;
+    bool sceneOverlaysPendingPosted = false;
+    // The node whose overlay took the 3D view's drag under way, with its placement and last position.
+    NodeWPtr scenePenNode;
+    OverlayPathResult scenePenPlacement;
+    QPointF scenePenPosition;
+    bool scenePenHasScale = false;
+    double scenePenScaleX = 1.;
+    double scenePenScaleY = 1.;
+
+    /**
+     * @brief The surface path of route for node's overlay as prepared, or the one held for node on
+     * the same nodes and times. Never prepares on this thread: a missing path is prepared on the
+     * pool, and null is returned until one is.
+     **/
+    OverlayPointMap::PreparedSurfacePathConstPtr surfacePathOf(const NodePtr& node,
+                                                               const OverlaySurfaceRoute& route,
+                                                               ViewIdx view) const;
+
+    /**
+     * @brief Maps pos, in the viewed node's canonical space, back across the surfaces of
+     * placement's route into node's overlay space, and sets the viewer's pixel scale override to
+     * the local scale there. As mapPenThroughChain(), time is the viewer's frame and a drag's last
+     * position stands in while pos is unmappable.
+     **/
+    bool mapPenThroughSurface(const NodePtr& node,
+                              const OverlayPathResult& placement,
+                              double time,
+                              ViewIdx view,
+                              const QPointF& pos,
+                              QPointF* overlayPos);
+
+    // Records a pen mapping of node at time and view, with its pixel scale when hasScale.
+    void notePenMapped(const NodePtr& node,
+                       double time,
+                       ViewIdx view,
+                       const Point& position,
+                       bool hasScale,
+                       double scaleX,
+                       double scaleY);
 
     // The held state of node, or null.
     const PenInverse* penInverseOf(const NodePtr& node) const;

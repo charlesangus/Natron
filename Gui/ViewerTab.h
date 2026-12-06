@@ -74,6 +74,9 @@ public:
 
     ViewerGL* getViewer() const;
 
+    // A pen event of the 3D view for the overlays on its surfaces; whether one took it.
+    bool onSceneOverlayPen(const SceneOverlayPenEvent& event);
+
     // The view of a scene input, created the first time the active input is a scene; null before.
     SceneViewport* getSceneViewport() const;
 
@@ -137,11 +140,13 @@ public:
     bool claimShortcutOverride(QKeyEvent* e);
 
 private:
-    // The overlay node's frame and position for a pointer event at pos; false when the event must not reach it.
-    bool overlayTimeAndPosition(const NodePtr& node, const QPointF& pos, double* time, QPointF* transformPos, bool keepBehind = false);
+    // The overlay node's frame and position for a pointer event at pos, and whether a hold sets
+    // that frame; false when the event must not reach it.
+    bool overlayTimeAndPosition(const NodePtr& node, const QPointF& pos, double* time, bool* held, QPointF* transformPos, bool keepBehind = false);
 
-    // The overlay node's frame for an event without a position; editable refuses a retimed overlay.
-    bool overlayTime(const NodePtr& node, bool editable, double* time);
+    // The overlay node's frame for an event without a position, and whether a hold sets it;
+    // editable refuses a retimed overlay.
+    bool overlayTime(const NodePtr& node, bool editable, double* time, bool* held);
 
     bool notifyOverlaysPenDown_internal(const NodePtr& node, const RenderScale & renderScale, PenType pen, const QPointF & viewportPos, const QPointF & pos, double pressure, double timestamp);
 
@@ -498,6 +503,12 @@ public Q_SLOTS:
     void onSceneOutOfDateChanged(bool outOfDate);
     // Feeds the timing the viewer's staleness, or'ed with the 3D view's while it is shown.
     void applyStaleCueInput();
+
+    /**
+     * @brief Gathers the overlays of the nodes whose images reach the shown scene's surfaces, maps
+     * them onto the surfaces off this thread and hands the 3D view those mapped so far.
+     **/
+    void refreshSceneOverlays();
     void onStaleCueTimeout();
     // Pushes the timing's visibility to the selected style and re-arms the timer at its next deadline.
     void refreshStaleCue();

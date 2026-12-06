@@ -177,7 +177,7 @@ namespace {
  * thread only, so one step at a time is open.
  */
 struct OverlayEditStep {
-    const EffectInstance* owner = nullptr;
+    EffectInstance* owner = nullptr;
     std::weak_ptr<UndoRecorderI> recorder;
 };
 
@@ -197,6 +197,9 @@ closeOpenOverlayEditStep()
     if (!step.owner) {
         return;
     }
+    // A draw-list press opens a gesture its release ends; a release that never reached the owner
+    // must not leave it open, or later edits of the owner would fold into the lost drag's step.
+    step.owner->endUndoGesture();
     step.owner = nullptr;
     UndoRecorderPtr recorder = step.recorder.lock();
     step.recorder.reset();
@@ -216,9 +219,12 @@ closeOverlayEditStepOf(const EffectInstance* effect)
 // A step still open here lost its release, for instance to a panel closed mid-drag: it ends now
 // rather than absorbing unrelated edits.
 void
-openOverlayEditStep(const EffectInstance* effect)
+openOverlayEditStep(EffectInstance* effect)
 {
     closeOpenOverlayEditStep();
+    OverlayEditStep& step = overlayEditStep();
+    // Owned even with no recorder, so that closing the step still ends the owner's gesture.
+    step.owner = effect;
     AppInstancePtr app = effect->getApp();
     UndoRecorderPtr recorder = app ? app->getUndoRecorder() : UndoRecorderPtr();
     if (!recorder) {
@@ -227,8 +233,6 @@ openOverlayEditStep(const EffectInstance* effect)
     NodePtr node = effect->getNode();
     QString label = node ? QString::fromUtf8(node->getLabel().c_str()) : QString();
     recorder->openStep(EffectInstance::tr("Edit %1 in Viewer").arg(label).toStdString());
-    OverlayEditStep& step = overlayEditStep();
-    step.owner = effect;
     step.recorder = recorder;
 }
 
@@ -5449,11 +5453,15 @@ EffectInstance::onOverlayDrawListPenDown(double time,
         return false;
     }
     bool taken;
+    // One undo step per press-to-release, never merged into the previous drag's.
+    beginUndoGesture();
     {
         OverlayHandleEdit edit(this);
         taken = onOverlayHandlePressed(id, time, view, pos);
     }
     if (!taken) {
+        endUndoGesture();
+
         return false;
     }
     _imp->overlayPressedHandle = id;
@@ -5512,6 +5520,7 @@ EffectInstance::onOverlayDrawListPenUp(double time,
         OverlayHandleEdit edit(this);
         onOverlayHandleReleased(id, time, view, pos);
     }
+    endUndoGesture();
     redrawOverlayInteract();
 
     return true;
@@ -5637,7 +5646,6 @@ EffectInstance::onOverlayPenMotion_public(double time,
     } else {
         actualScale = renderScale;
     }
-
 
     NON_RECURSIVE_ACTION();
     _imp->setDuringInteractAction(true);
@@ -8252,6 +8260,18 @@ EffectInstance::getCurrentView() const
     }
 
     return ViewIdx(0);
+}
+
+bool
+EffectInstance::getActionScopeTime(double* time) const
+{
+    EffectTLSDataPtr tls = _imp->tlsData->getTLSData();
+    if (!tls || tls->actionTimeView.empty()) {
+        return false;
+    }
+    *time = tls->actionTimeView.back().first;
+
+    return true;
 }
 
 EffectInstance::ActionTimeViewScope::ActionTimeViewScope(EffectInstance* effect,

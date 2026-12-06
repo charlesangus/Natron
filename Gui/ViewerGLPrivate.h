@@ -48,6 +48,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/Image.h"
 #include "Engine/OverlayDrawListMap.h"
 #include "Engine/OverlayPointMap.h"
+#include "Engine/OverlaySurfaceDraw.h"
 #include "Engine/OverlayTextureGrid.h"
 #include "Engine/ProjectColorManagement.h"
 #include "Engine/Settings.h"
@@ -269,6 +270,28 @@ struct ViewerGL::Implementation
     std::map<const OverlayDrawList*, OverlayMapperEntry> overlayMappers;
     std::set<const OverlayDrawList*> overlayMappersDrawn;
     bool overlayMappingPending = false;
+    // The surface path the overlay being drawn goes through, as overlayMapping is for chains.
+    // path is null while it is being prepared.
+    struct OverlaySurfaceMapping {
+        bool active = false;
+        OverlayPointMap::PreparedSurfacePathConstPtr path;
+        const Node* node = nullptr;
+        double step = 1.;
+        GLdouble modelview[16];
+    };
+    OverlaySurfaceMapping overlaySurfaceMapping;
+    struct OverlaySurfaceMapperEntry {
+        std::unique_ptr<OverlaySurfaceDraw::Mapper> mapper;
+        const Node* node = nullptr;
+        // Keeps the copy drawn alive while its renderer is keyed on its address.
+        OverlaySurfaceDraw::MappedConstPtr shown;
+    };
+    std::map<const OverlayDrawList*, OverlaySurfaceMapperEntry> overlaySurfaceMappers;
+    std::set<const OverlayDrawList*> overlaySurfaceMappersDrawn;
+    // Between beginOverlayCollection() and takeCollectedOverlays(): lists are kept, not drawn.
+    bool collectingOverlays = false;
+    bool collectingViewportSpace = false;
+    std::vector<OverlayDrawList> collectedOverlays;
     // Set only while the overlay draw probe runs: the pass's time in Mapper::update (-1 when no mapper ran)
     // and whether any mapped copy still lacks a mapping.
     double overlayMapMs = -1.;

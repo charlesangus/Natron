@@ -483,7 +483,9 @@ PopKill::recordGpu(ParticleGpuState& state,
 }
 
 void
-PopKill::gpuResidentAttributes(std::vector<GeoAttributeDesc>* attributes) const
+PopKill::gpuResidentAttributes(double /*time*/,
+                               ViewSpec /*view*/,
+                               std::vector<GeoAttributeDesc>* attributes) const
 {
     GeoAttributeDesc desc;
     desc.name = kGeoParticleAttrDead;
@@ -507,6 +509,7 @@ PopKill::recordGpuForm(ParticleGpuState& state,
                        gpu::GpuRecordContext& context,
                        double time,
                        ViewSpec view,
+                       bool /*byPassCache*/,
                        std::string* error) const
 {
     return recordGpu(state, context, readParams(time, view), error);

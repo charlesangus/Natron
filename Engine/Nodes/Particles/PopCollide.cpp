@@ -635,47 +635,14 @@ PopCollide::renderGeometry(const GeoRenderActionArgs& args,
         return eStatusFailed;
     }
 
-    std::vector<std::string> notes;
-    for (const std::shared_ptr<const GeoSdfField>& f : { step.before.field, step.after.field }) {
-        if (f && !geoSdfFieldNote(*f).empty() && (std::find(notes.begin(), notes.end(), geoSdfFieldNote(*f)) == notes.end())) {
-            notes.push_back(geoSdfFieldNote(*f));
-        }
-    }
-    if (!info.empty()) {
-        notes.push_back(info);
-    }
-    if (!colliderBefore && !colliderAfter && !params.groundPlane) {
-        notes.push_back(tr("Nothing to collide with: connect Collision Geometry or turn on Ground Plane.").toStdString());
-    }
+    std::vector<std::string> notes = stepNotes(step, info, colliderBefore || colliderAfter, params);
 
     const std::shared_ptr<const GeoSdfField>& sdf = step.before.field;
     const GeoSdfCollideStep& collideStep = step;
-    std::string spacingNote;
+    std::string spacing;
     const GeoBuildFunc collide = [&](GeoDetailBuilder& particles,
                                      std::string* buildError) {
-        // The particles' spacing barely changes within a frame: it is read at its first substep.
-        if (sdf && (substep == 0)) {
-            const double spacing = geoParticleSpacing(particles.detail());
-            const double voxel = geoSdfFieldVoxelSize(*sdf);
-            if ((spacing > 0.) && (voxel > kCoarseVoxelRatio * spacing)) {
-                const QString voxelText = QString::fromStdString(formatLength(voxel));
-                const QString spacingText = QString::fromStdString(formatLength(spacing));
-                spacingNote = geoSdfFieldFromGrid(*sdf)
-                    ? tr("The voxels of the collision VDB (%1) are much larger than the spacing of the particles "
-                         "(about %2): a VDB with voxels near %2 follows the collider more closely.")
-                          .arg(voxelText, spacingText)
-                          .toStdString()
-                    : tr("The voxels (%1) are much larger than the spacing of the particles (about %2): a Voxel "
-                         "Size near %2 follows the collider more closely.")
-                          .arg(voxelText, spacingText)
-                          .toStdString();
-            }
-            std::lock_guard<std::mutex> lock(_spacingMutex);
-            _spacingNote = spacingNote;
-        } else if (sdf) {
-            std::lock_guard<std::mutex> lock(_spacingMutex);
-            spacingNote = _spacingNote;
-        }
+        spacing = spacingNote(particles.detail(), sdf, substep);
         try {
             if (!geoSdfCollide(particles, params, collideStep, nullptr, buildError, abortCheck)) {
                 return eStatusFailed;
@@ -693,18 +660,86 @@ PopCollide::renderGeometry(const GeoRenderActionArgs& args,
         }
     };
     const StatusEnum status = renderGeometryFromInput(args, 0, collide, outputDetail, errorMessage);
-    if (!spacingNote.empty()) {
-        notes.push_back(spacingNote);
+    if (!spacing.empty()) {
+        notes.push_back(spacing);
     }
-    const NodePtr node = getNode();
-    if ((status == eStatusOK) && !notes.empty() && node) {
-        node->setQuietInfoMessage(geoJoinNotes(notes));
-    } else {
-        clearPersistentMessage(false);
+    if (status != eStatusOK) {
+        notes.clear();
     }
+    showNotes(notes);
 
     return status;
 } // PopCollide::renderGeometry
+
+std::vector<std::string>
+PopCollide::stepNotes(const GeoSdfCollideStep& step,
+                      const std::string& info,
+                      bool collider,
+                      const GeoSdfCollideParams& params) const
+{
+    std::vector<std::string> notes;
+    for (const std::shared_ptr<const GeoSdfField>& f : { step.before.field, step.after.field }) {
+        if (f && !geoSdfFieldNote(*f).empty() && (std::find(notes.begin(), notes.end(), geoSdfFieldNote(*f)) == notes.end())) {
+            notes.push_back(geoSdfFieldNote(*f));
+        }
+    }
+    if (!info.empty()) {
+        notes.push_back(info);
+    }
+    if (!collider && !params.groundPlane) {
+        notes.push_back(tr("Nothing to collide with: connect Collision Geometry or turn on Ground Plane.").toStdString());
+    }
+
+    return notes;
+}
+
+std::string
+PopCollide::spacingNote(const GeoDetail& particles,
+                        const std::shared_ptr<const GeoSdfField>& sdf,
+                        std::int64_t substep) const
+{
+    if (!sdf) {
+        return std::string();
+    }
+    std::lock_guard<std::mutex> lock(_spacingMutex);
+    // The particles' spacing barely changes within a frame: it is read at its first substep.
+    if (substep != 0) {
+        return _spacingNote;
+    }
+    std::string note;
+    const double spacing = geoParticleSpacing(particles);
+    const double voxel = geoSdfFieldVoxelSize(*sdf);
+    if ((spacing > 0.) && (voxel > kCoarseVoxelRatio * spacing)) {
+        const QString voxelText = QString::fromStdString(formatLength(voxel));
+        const QString spacingText = QString::fromStdString(formatLength(spacing));
+        note = geoSdfFieldFromGrid(*sdf)
+            ? tr("The voxels of the collision VDB (%1) are much larger than the spacing of the particles "
+                 "(about %2): a VDB with voxels near %2 follows the collider more closely.")
+                  .arg(voxelText, spacingText)
+                  .toStdString()
+            : tr("The voxels (%1) are much larger than the spacing of the particles (about %2): a Voxel "
+                 "Size near %2 follows the collider more closely.")
+                  .arg(voxelText, spacingText)
+                  .toStdString();
+    }
+    _spacingNote = note;
+
+    return note;
+}
+
+void
+PopCollide::showNotes(const std::vector<std::string>& notes) const
+{
+    const NodePtr node = getNode();
+    if (!node) {
+        return;
+    }
+    if (notes.empty()) {
+        node->clearPersistentMessage(false);
+    } else {
+        node->setQuietInfoMessage(geoJoinNotes(notes));
+    }
+}
 
 namespace {
 
@@ -860,13 +895,14 @@ typedAs(const GeoDetail& detail,
 } // anonymous namespace
 
 void
-PopCollide::gpuResidentAttributes(std::vector<GeoAttributeDesc>* attributes) const
+PopCollide::gpuResidentAttributes(double time,
+                                  ViewSpec view,
+                                  std::vector<GeoAttributeDesc>* attributes) const
 {
     for (const GeoAttributeDesc& desc : collideAttributes()) {
         attributes->push_back(desc);
     }
-    const KnobChoicePtr response = _response.lock();
-    if (response && (response->getValue() == (int)eGeoSdfCollideResponseKill)) {
+    if (readParams(time, view.isAll() ? ViewIdx(0) : ViewIdx(view.value())).response == eGeoSdfCollideResponseKill) {
         attributes->push_back(residentDesc(kGeoParticleAttrDead, eGeoStorageInt32, 1, eGeoTypeInfoNone));
     }
 }
@@ -891,9 +927,10 @@ PopCollide::recordGpuForm(ParticleGpuState& state,
                           gpu::GpuRecordContext& context,
                           double time,
                           ViewSpec view,
+                          bool byPassCache,
                           std::string* error) const
 {
-    return recordGpuCollide(state, context, time, view, true, nullptr, error);
+    return recordGpuCollide(state, context, time, view, byPassCache, true, nullptr, error);
 }
 
 #ifndef NATRON_HAVE_GPU
@@ -903,6 +940,7 @@ PopCollide::recordGpuCollide(ParticleGpuState&,
                              gpu::GpuRecordContext&,
                              double,
                              ViewSpec,
+                             bool,
                              bool,
                              std::unique_ptr<NanoVdbDeviceGrids>*,
                              std::string* error) const
@@ -933,6 +971,7 @@ PopCollide::recordGpuCollide(ParticleGpuState& state,
                              gpu::GpuRecordContext& context,
                              double time,
                              ViewSpec view,
+                             bool byPassCache,
                              bool firstInStep,
                              std::unique_ptr<NanoVdbDeviceGrids>* grids,
                              std::string* error) const
@@ -959,7 +998,7 @@ PopCollide::recordGpuCollide(ParticleGpuState& state,
             return eRenderRoIRetCodeOk;
         }
         std::string inputError;
-        const RenderRoIRetCode code = input->evaluateGeometry(EvaluateGeometryArgs(t, viewIdx, false, renderContext), detail, &inputError);
+        const RenderRoIRetCode code = input->evaluateGeometry(EvaluateGeometryArgs(t, viewIdx, byPassCache, renderContext), detail, &inputError);
         if (code != eRenderRoIRetCodeOk) {
             setGpuError(error, (code == eRenderRoIRetCodeAborted) ? std::string("aborted") : inputError);
         }
@@ -992,7 +1031,19 @@ PopCollide::recordGpuCollide(ParticleGpuState& state,
         return eParticleGpuAborted;
     }
 
-    return recordGpu(state, context, params, step, firstInStep, grids, error);
+    const ParticleGpuStatusEnum recorded = recordGpu(state, context, params, step, firstInStep, grids, error);
+    if (recorded == eParticleGpuDone) {
+        std::vector<std::string> notes = stepNotes(step, info, colliderBefore || colliderAfter, params);
+        // At a frame's first substep, where the spacing is measured, source() holds the
+        // particles the CPU form reads.
+        const std::string spacing = spacingNote(state.source(), step.before.field, substep);
+        if (!spacing.empty()) {
+            notes.push_back(spacing);
+        }
+        showNotes(notes);
+    }
+
+    return recorded;
 } // PopCollide::recordGpuCollide
 
 ParticleGpuStatusEnum

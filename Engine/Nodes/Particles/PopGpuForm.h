@@ -53,10 +53,13 @@ public:
     virtual ~PopGpuForm();
 
     /**
-     * @brief Adds the point attributes the GPU form writes and the uploaded particles may lack,
-     * to be passed to ParticleGpuState::upload() as ensure. None by default.
+     * @brief Adds the point attributes the GPU form writes with the parameters at @p time and
+     * @p view and the uploaded particles may lack, to be passed to ParticleGpuState::upload() as
+     * ensure. The solver asks at every substep's time. None by default.
      **/
-    virtual void gpuResidentAttributes(std::vector<GeoAttributeDesc>* attributes) const;
+    virtual void gpuResidentAttributes(double time,
+                                       ViewSpec view,
+                                       std::vector<GeoAttributeDesc>* attributes) const;
 
     /**
      * @brief Whether recordGpuForm() at @p time and @p view evaluates the node's side inputs,
@@ -78,14 +81,26 @@ public:
         = 0;
 
     /**
+     * @brief Waits for what the GPU form needs before it records at @p time and @p view, such as
+     * a compile, without holding up other evaluations of the node. Aborted as soon as
+     * @p aborted returns true, whatever is still running; failed, with the reason, when the
+     * node must run on the CPU. Done at once by default.
+     **/
+    virtual ParticleGpuStatusEnum gpuFormReady(double time,
+                                               ViewSpec view,
+                                               const std::function<bool()>& aborted,
+                                               std::string* reason) const;
+
+    /**
      * @brief Records the node's effect on @p state with the parameters at @p time and @p view
      * into @p context, followed by a compute barrier, so later dispatches, other GPU forms'
-     * or ParticleGpuState::recordStep()'s, see it.
+     * or ParticleGpuState::recordStep()'s, see it. Side inputs evaluate with @p byPassCache.
      **/
     virtual ParticleGpuStatusEnum recordGpuForm(ParticleGpuState& state,
                                                 gpu::GpuRecordContext& context,
                                                 double time,
                                                 ViewSpec view,
+                                                bool byPassCache,
                                                 std::string* error) const
         = 0;
 };

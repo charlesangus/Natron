@@ -52,8 +52,19 @@ PopGpuForm::~PopGpuForm()
 }
 
 void
-PopGpuForm::gpuResidentAttributes(std::vector<GeoAttributeDesc>*) const
+PopGpuForm::gpuResidentAttributes(double,
+                                  ViewSpec,
+                                  std::vector<GeoAttributeDesc>*) const
 {
+}
+
+ParticleGpuStatusEnum
+PopGpuForm::gpuFormReady(double,
+                         ViewSpec,
+                         const std::function<bool()>&,
+                         std::string*) const
+{
+    return eParticleGpuDone;
 }
 
 bool

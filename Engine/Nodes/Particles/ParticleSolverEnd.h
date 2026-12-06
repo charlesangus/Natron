@@ -30,6 +30,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <string>
 
 #include "Engine/EngineFwd.h"
@@ -102,8 +103,9 @@ private:
     KnobChoiceWPtr _space;
     std::atomic<std::uint64_t> _gpuFrames { 0 };
     // The render hash of the series the GPU failed in, which solves on the CPU from then on.
-    std::atomic<bool> _gpuRefused { false };
-    std::atomic<std::uint64_t> _gpuRefusedHash { 0 };
+    std::mutex _gpuRefusedLock;
+    bool _gpuRefused = false;
+    std::uint64_t _gpuRefusedHash = 0;
 };
 
 NATRON_NAMESPACE_EXIT

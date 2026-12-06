@@ -663,6 +663,7 @@ PopAttract::recordGpuForm(ParticleGpuState& state,
                           gpu::GpuRecordContext& context,
                           double time,
                           ViewSpec view,
+                          bool byPassCache,
                           std::string* error) const
 {
     const PopForceCommonParams common = readCommonParams(time, view);
@@ -680,7 +681,7 @@ PopAttract::recordGpuForm(ParticleGpuState& state,
                 return eRenderRoIRetCodeOk;
             }
             std::string inputError;
-            const RenderRoIRetCode code = input->evaluateGeometry(EvaluateGeometryArgs(t, viewIdx, false, renderContext), detail, &inputError);
+            const RenderRoIRetCode code = input->evaluateGeometry(EvaluateGeometryArgs(t, viewIdx, byPassCache, renderContext), detail, &inputError);
             if (code != eRenderRoIRetCodeOk) {
                 setGpuError(error, (code == eRenderRoIRetCodeAborted) ? std::string("aborted") : inputError);
             }

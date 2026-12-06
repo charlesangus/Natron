@@ -99,6 +99,7 @@ public:
                                                 gpu::GpuRecordContext& context,
                                                 double time,
                                                 ViewSpec view,
+                                                bool byPassCache,
                                                 std::string* error) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
 private:

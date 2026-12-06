@@ -100,12 +100,14 @@ public:
      * geoSdfCollide() does when kGeoParticleAttrCollideShift is absent. @p grids keeps the
      * collider's device grids from one call to the next, reused while they are the same; the
      * caller drops it before the runtime can be recreated. Null keeps them only for @p context's
-     * work.
+     * work. The Collision Geometry evaluates with @p byPassCache, and the node shows the notes
+     * renderGeometry() shows.
      **/
     ParticleGpuStatusEnum recordGpuCollide(ParticleGpuState& state,
                                            gpu::GpuRecordContext& context,
                                            double time,
                                            ViewSpec view,
+                                           bool byPassCache,
                                            bool firstInStep,
                                            std::unique_ptr<NanoVdbDeviceGrids>* grids,
                                            std::string* error) const WARN_UNUSED_RETURN;
@@ -141,7 +143,9 @@ private:
                                       GeoDetailConstPtr* outputDetail,
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
-    virtual void gpuResidentAttributes(std::vector<GeoAttributeDesc>* attributes) const OVERRIDE FINAL;
+    virtual void gpuResidentAttributes(double time,
+                                       ViewSpec view,
+                                       std::vector<GeoAttributeDesc>* attributes) const OVERRIDE FINAL;
     virtual bool gpuFormRuns(double time,
                              ViewSpec view,
                              std::string* reason) const OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -151,6 +155,7 @@ private:
                                                 gpu::GpuRecordContext& context,
                                                 double time,
                                                 ViewSpec view,
+                                                bool byPassCache,
                                                 std::string* error) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     void updateVisibility();
@@ -180,6 +185,24 @@ private:
                    GeoSdfCollideStep* step,
                    std::string* info,
                    std::string* error) const;
+    /**
+     * @brief The notes on @p step and the @p info buildStep() gave, and on there being nothing to
+     * collide with when @p collider is false and @p params has no ground plane.
+     **/
+    std::vector<std::string> stepNotes(const GeoSdfCollideStep& step,
+                                       const std::string& info,
+                                       bool collider,
+                                       const GeoSdfCollideParams& params) const WARN_UNUSED_RETURN;
+    /**
+     * @brief The note on voxels of @p sdf much larger than the spacing of @p particles, blank for
+     * none. The spacing is measured at the frame's first @p substep and its note kept for the
+     * later ones.
+     **/
+    std::string spacingNote(const GeoDetail& particles,
+                            const std::shared_ptr<const GeoSdfField>& sdf,
+                            std::int64_t substep) const WARN_UNUSED_RETURN;
+    /** @brief Shows @p notes as the node's info, or clears its message when there are none. */
+    void showNotes(const std::vector<std::string>& notes) const;
 
     KnobChoiceWPtr _response;
     KnobDoubleWPtr _restitution;
@@ -195,8 +218,8 @@ private:
     std::unique_ptr<BuildCaches> _caches;
 
     // The note on the particle spacing, worked out at the first substep of a frame.
-    std::mutex _spacingMutex;
-    std::string _spacingNote;
+    mutable std::mutex _spacingMutex;
+    mutable std::string _spacingNote;
 };
 
 NATRON_NAMESPACE_EXIT

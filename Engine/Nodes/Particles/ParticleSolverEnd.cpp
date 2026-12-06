@@ -26,11 +26,15 @@
 #include "ParticleSolverEnd.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cstdint>
 #include <exception>
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
+#include <string>
 #include <vector>
 
 #include <QtCore/QString>
@@ -40,6 +44,8 @@
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/Geo/GeoOpUtils.h"
+#include "Engine/Geo/GeoParticleBirth.h"
 #include "Engine/Geo/GeoSdfCollide.h"
 #include "Engine/Geo/ParticleGpuState.h"
 #include "Engine/GpuWeight.h"
@@ -174,6 +180,34 @@ planBody(const NodePtr& bodyNode,
 
     return true;
 } // planBody
+
+/**
+ * @brief Waits for every GPU form of steps to be ready at time; failed with the reason, naming
+ * the node, or aborted as soon as stopped returns true.
+ **/
+ParticleGpuStatusEnum
+readyBody(const std::vector<BodyStep>& steps,
+          double time,
+          ViewIdx view,
+          const std::function<bool()>& stopped,
+          std::string* reason)
+{
+    for (const BodyStep& step : steps) {
+        if (!step.form) {
+            continue;
+        }
+        std::string why;
+        const ParticleGpuStatusEnum ready = step.form->gpuFormReady(time, view, stopped, &why);
+        if (ready != eParticleGpuDone) {
+            const NodePtr node = step.effect->getNode();
+            *reason = (node ? node->getFullyQualifiedName() : std::string("the body")) + ": " + why;
+
+            return ready;
+        }
+    }
+
+    return eParticleGpuDone;
+}
 
 // The words each particle of detail takes on the device, as ParticleGpuState lays them out.
 std::size_t
@@ -332,13 +366,19 @@ ParticleSolverEnd::solveFrameElsewhere(const FrameSolve& solve,
         return decline(eMessageTypeInfo, std::string());
     }
     const U64 hash = getContextFreeRenderHash();
-    if (_gpuRefused.load() && (_gpuRefusedHash.load() == hash)) {
-        return eFrameSolveDeclined;
+    {
+        std::lock_guard<std::mutex> lock(_gpuRefusedLock);
+        if (_gpuRefused && (_gpuRefusedHash == hash)) {
+            return eFrameSolveDeclined;
+        }
+        _gpuRefused = false;
     }
-    _gpuRefused.store(false);
     const auto refuse = [&](const std::string& why) {
-        _gpuRefusedHash.store(hash);
-        _gpuRefused.store(true);
+        {
+            std::lock_guard<std::mutex> lock(_gpuRefusedLock);
+            _gpuRefusedHash = hash;
+            _gpuRefused = true;
+        }
 
         return decline(eMessageTypeWarning, why);
     };
@@ -361,9 +401,18 @@ ParticleSolverEnd::solveFrameElsewhere(const FrameSolve& solve,
     std::vector<GeoAttributeDesc> ensure;
     for (const BodyStep& step : steps) {
         heavy = heavy || dynamic_cast<const PopInteract*>(step.effect.get());
-        if (step.form) {
-            step.form->gpuResidentAttributes(&ensure);
+    }
+    for (int k = 0; k < solve.substeps; ++k) {
+        ActionContextScope scope(true, solve.context(k));
+        for (const BodyStep& step : steps) {
+            if (step.form) {
+                step.form->gpuResidentAttributes(solve.substepTime(k), solve.view, &ensure);
+            }
         }
+    }
+    {
+        std::set<std::string> named;
+        ensure.erase(std::remove_if(ensure.begin(), ensure.end(), [&](const GeoAttributeDesc& desc) { return !named.insert(desc.name).second; }), ensure.end());
     }
     const double pixels = (double)solve.previous->pointCount() * (double)residentWords(*solve.previous) / 4.;
     const double weight = (double)solve.substeps * ((double)steps.size() + kStepWeight) * kGpuPointWeight;
@@ -393,6 +442,16 @@ ParticleSolverEnd::solveFrameElsewhere(const FrameSolve& solve,
 
         return now;
     };
+    {
+        ActionContextScope scope(true, solve.context(0));
+        const ParticleGpuStatusEnum ready = readyBody(steps, solve.substepTime(0), solve.view, stopped, &reason);
+        if (ready == eParticleGpuAborted) {
+            return eFrameSolveStopped;
+        }
+        if (ready != eParticleGpuDone) {
+            return decline(eMessageTypeInfo, reason);
+        }
+    }
 
     std::string error;
     std::unique_ptr<ParticleGpuState> state = ParticleGpuState::upload(*runtime, *solve.previous, &error, ensure);
@@ -408,6 +467,8 @@ ParticleSolverEnd::solveFrameElsewhere(const FrameSolve& solve,
     // Each PopCollide's collider grids, kept from one substep to the next while they are the same,
     // and dropped with the runtime hold.
     std::map<const PopCollide*, std::unique_ptr<NanoVdbDeviceGrids>> collideGrids;
+    // Whether a substep's step ran on the particles since they were uploaded.
+    bool stepped = false;
     std::unique_ptr<gpu::GpuRecordContext> recording;
     const auto record = [&]() {
         if (recording) {
@@ -443,8 +504,17 @@ ParticleSolverEnd::solveFrameElsewhere(const FrameSolve& solve,
         const double time = solve.substepTime(k);
         // Knobs the loop drives read the substep's context.
         ActionContextScope scope(true, context);
-        if ((k > 0) && !planBody(bodyNode, begins, time, solve.view, &steps, &reason)) {
-            return decline(eMessageTypeInfo, reason);
+        if (k > 0) {
+            if (!planBody(bodyNode, begins, time, solve.view, &steps, &reason)) {
+                return decline(eMessageTypeInfo, reason);
+            }
+            const ParticleGpuStatusEnum ready = readyBody(steps, time, solve.view, stopped, &reason);
+            if (ready == eParticleGpuAborted) {
+                return eFrameSolveStopped;
+            }
+            if (ready != eParticleGpuDone) {
+                return decline(eMessageTypeInfo, reason);
+            }
         }
         bool collided = false;
         for (const BodyStep& step : steps) {
@@ -470,6 +540,18 @@ ParticleSolverEnd::solveFrameElsewhere(const FrameSolve& solve,
                 emitArgs.aborted = stopped;
                 // The solve on the CPU reports the emitter's own errors.
                 GeoDetailBuilder particles { GeoDetail(state->source()) };
+                // Without the next id, births number from the largest live id, and source() still
+                // holds the particles a substep removed. Every emitter that succeeds sets it.
+                if (stepped && !state->source().findAttribute(eGeoAttribClassDetail, kGeoParticleDetailNextId)) {
+                    GeoDetail live;
+                    if (!state->readback(&live, &error)) {
+                        return refuse(error);
+                    }
+                    GeoAttributeDesc desc;
+                    desc.name = kGeoParticleDetailNextId;
+                    desc.storage = eGeoStorageInt32;
+                    geoConformAttribute(particles, eGeoAttribClassDetail, desc).set<std::int32_t>(0, (std::int32_t)GeoParticleBirth::nextId(live));
+                }
                 if (!step.emitter->gpuEmit(particles, emitArgs, &error)) {
                     return stopped() ? eFrameSolveStopped : decline(eMessageTypeInfo, std::string());
                 }
@@ -494,6 +576,7 @@ ParticleSolverEnd::solveFrameElsewhere(const FrameSolve& solve,
                     if (!state) {
                         return refuse(error);
                     }
+                    stepped = false;
                 }
                 continue;
             }
@@ -511,10 +594,10 @@ ParticleSolverEnd::solveFrameElsewhere(const FrameSolve& solve,
             }
             ParticleGpuStatusEnum recorded = eParticleGpuFailed;
             if (const PopCollide* collide = dynamic_cast<const PopCollide*>(step.effect.get())) {
-                recorded = collide->recordGpuCollide(*state, *recording, time, solve.view, !collided, &collideGrids[collide], &error);
+                recorded = collide->recordGpuCollide(*state, *recording, time, solve.view, solve.byPassCache, !collided, &collideGrids[collide], &error);
                 collided = true;
             } else {
-                recorded = step.form->recordGpuForm(*state, *recording, time, solve.view, &error);
+                recorded = step.form->recordGpuForm(*state, *recording, time, solve.view, solve.byPassCache, &error);
             }
             if (recorded == eParticleGpuAborted) {
                 return eFrameSolveStopped;
@@ -540,6 +623,7 @@ ParticleSolverEnd::solveFrameElsewhere(const FrameSolve& solve,
         if (ran != eParticleGpuDone) {
             return refuse(error);
         }
+        stepped = true;
         if (stopped()) {
             return eFrameSolveStopped;
         }

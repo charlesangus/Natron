@@ -136,7 +136,9 @@ public:
                                            const PopKillParams& params,
                                            std::string* error);
 
-    virtual void gpuResidentAttributes(std::vector<GeoAttributeDesc>* attributes) const OVERRIDE FINAL;
+    virtual void gpuResidentAttributes(double time,
+                                       ViewSpec view,
+                                       std::vector<GeoAttributeDesc>* attributes) const OVERRIDE FINAL;
     virtual bool gpuFormRuns(double time,
                              ViewSpec view,
                              std::string* reason) const OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -144,6 +146,7 @@ public:
                                                 gpu::GpuRecordContext& context,
                                                 double time,
                                                 ViewSpec view,
+                                                bool byPassCache,
                                                 std::string* error) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
 private:

@@ -1996,6 +1996,55 @@ TEST_F(ParticleSolverGpuGraphTest, AnAbortDropsTheFrame)
 #endif
 }
 
+TEST_F(ParticleSolverGpuGraphTest, AnAbortDoesNotWaitForAWrangleCompile)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    ForcedGpuContext gpu;
+    if (!gpu.installed()) {
+        reportNoGpu(gpu.reason());
+
+        return;
+    }
+    ForcedGpuPlacement placement;
+    const int delay = 3000;
+    PopWrangle::delayGpuCompileForTests(delay);
+    NodePtr wrangle = add(PLUGINID_NATRON_POPWRANGLE);
+    ASSERT_TRUE(wrangle != NULL);
+    // A snippet no other test compiles, so the compile cannot come from a cache.
+    setString(wrangle, kGeoWrangleParamSnippet, "v@force.z += 0.25 * @Time; f@abortcompile = 3.5;");
+    NodePtr sim = sourceAndGravity(wrangle);
+    ASSERT_TRUE(sim != NULL);
+    const std::shared_ptr<ParticleSolverEnd> end = solver(sim);
+    ASSERT_TRUE(end != NULL);
+
+    AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+    std::thread aborter([&]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        abortInfo->setAborted();
+    });
+    GeoDetailConstPtr result;
+    std::string error;
+    const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    const EffectInstance::RenderRoIRetCode code = pull(sim, 4., &result, &error, abortInfo);
+    const double waited = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    aborter.join();
+    PopWrangle::delayGpuCompileForTests(0);
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeAborted, code) << error;
+    EXPECT_LT(waited, delay * 0.5);
+    EXPECT_EQ(0u, end->getGpuSolvedFrameCount());
+
+    // The compile the aborted solve started goes on, and the next solve waits for it.
+    result.reset();
+    error.clear();
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, 4., &result, &error)) << error;
+    ASSERT_TRUE(result != NULL);
+    EXPECT_GT(result->pointCount(), (GeoIndex)0);
+    EXPECT_GT(end->getGpuSolvedFrameCount(), 0u);
+#endif
+}
+
 namespace {
 
 typedef std::array<double, 3> SdfVec;

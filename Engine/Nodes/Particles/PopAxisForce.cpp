@@ -156,6 +156,7 @@ PopAxisForce::recordGpuForm(ParticleGpuState& state,
                             gpu::GpuRecordContext& context,
                             double time,
                             ViewSpec view,
+                            bool /*byPassCache*/,
                             std::string* error) const
 {
     return recordGpu(state, context, readCommonParams(time, view), readParams(time, view), error);

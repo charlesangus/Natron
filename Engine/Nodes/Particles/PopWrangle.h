@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -84,39 +85,41 @@ public:
     explicit PopWrangle(NodePtr node);
     virtual ~PopWrangle();
 
+    /** @brief Holds every GPU compile of a snippet back by @p milliseconds before it starts. For tests. */
+    static void delayGpuCompileForTests(int milliseconds);
+
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual std::string defaultSnippet() const OVERRIDE FINAL;
     virtual bool runsOverPointsOnly() const OVERRIDE FINAL;
 
-    virtual void gpuResidentAttributes(std::vector<GeoAttributeDesc>* attributes) const OVERRIDE FINAL;
+    virtual void gpuResidentAttributes(double time,
+                                       ViewSpec view,
+                                       std::vector<GeoAttributeDesc>* attributes) const OVERRIDE FINAL;
     virtual bool gpuReadsSideInputs(double time,
                                     ViewSpec view) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual bool gpuFormRuns(double time,
                              ViewSpec view,
                              std::string* reason) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual ParticleGpuStatusEnum gpuFormReady(double time,
+                                               ViewSpec view,
+                                               const std::function<bool()>& aborted,
+                                               std::string* reason) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual ParticleGpuStatusEnum recordGpuForm(ParticleGpuState& state,
                                                 gpu::GpuRecordContext& context,
                                                 double time,
                                                 ViewSpec view,
+                                                bool byPassCache,
                                                 std::string* error) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
-    struct Resident {
-        std::shared_ptr<const KernelProgram> program;
-        KernelGpuPlan plan;
-        // Why the plan cannot run on resident particles, the GPU compiler's rejection included.
-        std::string problem;
-        bool compilerChecked = false;
-    };
+    // A program's plan against geoKernelResidentGpuTarget() and its GPU compile.
+    struct Resident;
 
     /**
-     * @brief The plan of program against geoKernelResidentGpuTarget(), and in problem why it
-     * cannot run. With check, the GPU compiler is asked first, once per program; a device
-     * failure lands in problem without being kept.
+     * @brief The plan of @p program, made once per program. The plan is made, and the GPU
+     * compiles, with no lock held, so evaluations of the node never wait for one another.
      **/
-    std::shared_ptr<const Resident> resident(const std::shared_ptr<const KernelProgram>& program,
-                                             bool check,
-                                             std::string* problem) const;
+    std::shared_ptr<Resident> resident(const std::shared_ptr<const KernelProgram>& program) const;
 
     mutable std::mutex _residentLock;
     mutable std::shared_ptr<Resident> _resident;

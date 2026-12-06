@@ -303,9 +303,12 @@ public:
      * of its hash: the view draws it beside the output, and only from what the node already holds
      * in memory, never computing anything for it. False, with @p guide left null, when there is
      * nothing to draw; @p note then says why when the node has a reason to give, and may also
-     * qualify a guide that is drawn.
+     * qualify a guide that is drawn. Views call it off the main thread, so it reads its knobs at
+     * @p time and takes the locks its node's state needs. Once @p cancelled, when given, turns
+     * true, it may give up and return false: a newer request has superseded this one.
      **/
     virtual bool getGeoNodeGuides(double /*time*/,
+                                  const std::atomic<bool>* /*cancelled*/,
                                   GeoDetailConstPtr* /*guide*/,
                                   std::string* /*note*/) const WARN_UNUSED_RETURN
     {

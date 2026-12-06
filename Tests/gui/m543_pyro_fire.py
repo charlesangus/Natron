@@ -163,6 +163,14 @@ try:
         guides = (v.property("natronGeoGuides") or {}) if v is not None else {}
         return guides.get("NodeGuide:" + solver.getScriptName())
 
+    def guides_settled_at(frame):
+        """Whether the view's guides were built at frame, with no newer build under way."""
+        v = view()
+        if v is None or v.property("natronGeoNodeGuidePending"):
+            return False
+        built = v.property("natronGeoNodeGuideFrame")
+        return built is not None and int(round(built)) == frame
+
     def guide_version():
         entry = guide_entry()
         return entry[2] if entry else None
@@ -333,7 +341,7 @@ try:
         require(opened, "the PyroSolver's settings panel opens")
         yield from play("temperature_plane", SHOT_FRAMES)
         note_gpu()
-        ok = yield ("until", lambda: (guide_entry() or [0])[0] > 0, POLL_TIMEOUT_S)
+        ok = yield ("until", lambda: guides_settled_at(LAST_FRAME) and (guide_entry() or [0])[0] > 0, POLL_TIMEOUT_S)
         check(ok, "the scene view draws the PyroSolver's guide at frame %d (%r)" % (LAST_FRAME, view().property("natronGeoNodeGuideNotes")))
         check_plane()
 
@@ -346,7 +354,7 @@ try:
         section("active region")
         before = guide_version()
         field_guide.setValue(GUIDE_ACTIVE_REGION)
-        ok = yield ("until", lambda: guide_version() is not None and guide_version() != before, POLL_TIMEOUT_S)
+        ok = yield ("until", lambda: guides_settled_at(LAST_FRAME) and guide_version() is not None and guide_version() != before, POLL_TIMEOUT_S)
         check(ok, "switching to the Active Region guide redraws the guide at frame %d without stepping the frames" % LAST_FRAME)
         check(app.timelineGetTime() == LAST_FRAME, "the timeline stays at frame %d" % LAST_FRAME)
         yield ("sleep", SETTLE_MS)

@@ -26,6 +26,7 @@
 #include "Global/Macros.h"
 
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <memory>
@@ -523,7 +524,7 @@ TEST_F(PyroGuidesNodeTest, TheGuideIsDrawnFromSolvedFramesOnly)
 
     GeoDetailConstPtr guide;
     std::string note;
-    EXPECT_FALSE(pyro->getGeoNodeGuides(2., &guide, &note));
+    EXPECT_FALSE(pyro->getGeoNodeGuides(2., nullptr, &guide, &note));
     EXPECT_TRUE(guide == NULL);
     EXPECT_FALSE(note.empty());
     EXPECT_EQ(0u, pyro->getSolvedFrameCount());
@@ -532,7 +533,7 @@ TEST_F(PyroGuidesNodeTest, TheGuideIsDrawnFromSolvedFramesOnly)
     std::string error;
     ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &detail, &error)) << error;
 
-    ASSERT_TRUE(pyro->getGeoNodeGuides(2., &guide, &note)) << note;
+    ASSERT_TRUE(pyro->getGeoNodeGuides(2., nullptr, &guide, &note)) << note;
     ASSERT_TRUE(guide != NULL);
     EXPECT_GT(guide->pointCount(), (GeoIndex)0);
     EXPECT_TRUE(guide->findAttribute(eGeoAttribClassPoint, "Cd") != nullptr);
@@ -542,22 +543,27 @@ TEST_F(PyroGuidesNodeTest, TheGuideIsDrawnFromSolvedFramesOnly)
     });
 
     // Frame 1 is read back from the simulation cache rather than the resident state.
-    EXPECT_TRUE(pyro->getGeoNodeGuides(1., &guide, &note)) << note;
+    EXPECT_TRUE(pyro->getGeoNodeGuides(1., nullptr, &guide, &note)) << note;
     EXPECT_TRUE(guide != NULL);
 
+    // A superseded request gives up without drawing, the frame being held or not.
+    const std::atomic<bool> cancelled(true);
+    EXPECT_FALSE(pyro->getGeoNodeGuides(2., &cancelled, &guide, &note));
+    EXPECT_TRUE(guide == NULL);
+
     setChoice(node, kPyroSolverParamFieldGuide, (int)PyroFieldGuide::eActiveRegion);
-    ASSERT_TRUE(pyro->getGeoNodeGuides(2., &guide, &note)) << note;
+    ASSERT_TRUE(pyro->getGeoNodeGuides(2., nullptr, &guide, &note)) << note;
     ASSERT_TRUE(guide != NULL);
     guide->primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
         EXPECT_EQ(eGeoPrimitivePolyline, guide->primitiveType(prim));
     });
 
-    EXPECT_FALSE(pyro->getGeoNodeGuides(3., &guide, &note));
+    EXPECT_FALSE(pyro->getGeoNodeGuides(3., nullptr, &guide, &note));
     EXPECT_TRUE(guide == NULL);
     EXPECT_FALSE(note.empty());
 
     setChoice(node, kPyroSolverParamFieldGuide, (int)PyroFieldGuide::eNone);
-    EXPECT_FALSE(pyro->getGeoNodeGuides(2., &guide, &note));
+    EXPECT_FALSE(pyro->getGeoNodeGuides(2., nullptr, &guide, &note));
     EXPECT_TRUE(guide == NULL);
 
     EXPECT_EQ(2u, pyro->getSolvedFrameCount());

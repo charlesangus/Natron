@@ -321,6 +321,7 @@ public:
      * state as it is; never solves. False, with @p note saying why, when that frame is not held.
      **/
     virtual bool getGeoNodeGuides(double time,
+                                  const std::atomic<bool>* cancelled,
                                   GeoDetailConstPtr* guide,
                                   std::string* note) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 

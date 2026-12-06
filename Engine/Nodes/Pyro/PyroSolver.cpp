@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -2218,16 +2219,27 @@ PyroSolver::computeGuideRange()
 
 bool
 PyroSolver::getGeoNodeGuides(double time,
+                             const std::atomic<bool>* cancelled,
                              GeoDetailConstPtr* guide,
                              std::string* note) const
 {
     guide->reset();
     note->clear();
+    const auto superseded = [cancelled]() {
+        return cancelled && cancelled->load(std::memory_order_relaxed);
+    };
     const PyroGuideSettings settings = readGuideSettings(time);
-    if (settings.guide == PyroFieldGuide::eNone) {
+    if ((settings.guide == PyroFieldGuide::eNone) || superseded()) {
         return false;
     }
-    const Settings s = readSettings();
+    // Read at time rather than through readSettings(), whose untimed reads off the main thread
+    // would give the timeline's frame instead of the one asked about.
+    const ViewSpec view = ViewSpec::current();
+    Settings s;
+    s.startFrame = geoKnobValueAt<int>(_startFrame, s.startFrame, time, view);
+    s.simulationType = (PyroSimulationTypeEnum)std::clamp(geoKnobValueAt<int>(_simulationType, (int)s.simulationType, time, view), 0, (int)ePyroSimulationMinimalGpu);
+    s.voxelSize = geoKnobValueAt<double>(_voxelSize, s.voxelSize, time, view);
+    s.velocityVoxelScale = geoKnobValueAt<double>(_velocityVoxelScale, s.velocityVoxelScale, time, view);
     const int frame = (int)std::floor(time);
     if (frame < s.startFrame) {
         *note = tr("No guide before Start Frame, frame %1.").arg(s.startFrame).toStdString();
@@ -2253,6 +2265,9 @@ PyroSolver::getGeoNodeGuides(double time,
 
         return false;
     }
+    if (superseded()) {
+        return false;
+    }
     std::string error;
     const std::unique_ptr<PyroStepper> stepper = stepperFrom(solved, s.voxelSize, s.velocityVoxelScale, &error);
     if (!stepper) {
@@ -2260,8 +2275,11 @@ PyroSolver::getGeoNodeGuides(double time,
 
         return false;
     }
+    if (superseded()) {
+        return false;
+    }
     GeoDetailBuilder builder;
-    if (!pyroAppendGuide(builder, stepper->field(), settings, note)) {
+    if (!pyroAppendGuide(builder, stepper->field(), settings, note) || superseded()) {
         return false;
     }
     *guide = std::make_shared<const GeoDetail>(builder.finish());

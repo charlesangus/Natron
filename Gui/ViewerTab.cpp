@@ -1662,6 +1662,11 @@ ViewerTab::createSceneViewport()
 
         return nodes;
     });
+    if (Gui* gui = getGui()) {
+        // The guides are asked for on paint, and a panel opening or closing paints nothing here.
+        SceneViewport* viewport = _imp->sceneViewport;
+        QObject::connect(gui, &Gui::settingsPanelsChanged, viewport, [viewport]() { viewport->update(); });
+    }
     _imp->sceneViewport->setViewedNodeProvider([this]() -> NodePtr {
         return getSceneViewedNode();
     });

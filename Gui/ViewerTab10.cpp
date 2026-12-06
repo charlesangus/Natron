@@ -345,6 +345,11 @@ ViewerTab::pausePlayback()
             // Taken before the abort: stopping, the scheduler can move the timeline back to the 2D viewer's
             // last image, depending on whether the abort beat its restart check.
             tab->_imp->pausedFrame = tab->getTimeLine()->currentFrame();
+            // The scheduler thread moves the timeline concurrently, so a test reading it just before the pause
+            // can see the frame before this one.
+            if (tab->_imp->viewer) {
+                tab->_imp->viewer->setProperty("natronPausedFrame", *tab->_imp->pausedFrame);
+            }
             playing.push_back(tab);
         }
     }

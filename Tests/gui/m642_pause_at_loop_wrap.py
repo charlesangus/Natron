@@ -102,6 +102,17 @@ try:
                 total += int(value)
         return total
 
+    def clear_paused_frame():
+        for w in widgets_of("ViewerGL"):
+            w.setProperty("natronPausedFrame", None)
+
+    def paused_frame():
+        for w in widgets_of("ViewerGL"):
+            value = w.property("natronPausedFrame")
+            if value is not None:
+                return int(value)
+        return None
+
     def scene_drawn():
         v = scene_view()
         return (v is not None and bool(v.property("natronSceneSynced")) and bool(v.property("natronSceneShown"))
@@ -126,10 +137,14 @@ try:
             state["last"] = frame
             if last is not None and frame < last:
                 state["paused"] = True
-                state["paused_at"] = frame
+                state["sampled"] = frame
                 state["renders"] = counter("natronPauseFrameRenders")
                 state["stopped"] = counter("natronPausedFrameShown")
+                clear_paused_frame()
                 pv().pause()
+                # The frame the pause took: the scheduler thread may have moved the timeline past the
+                # sampled frame by the time the pause ran.
+                state["paused_at"] = paused_frame()
                 state["shown_after_pause"] = shown()
                 state["timeline_after_pause"] = app.timelineGetTime()
 
@@ -171,9 +186,13 @@ try:
                 pv().pause()
                 continue
             frame = state["paused_at"]
-            stale = state["shown_after_pause"] != state["timeline_after_pause"]
+            check(frame is not None, "round %d: the pause recorded the timeline's frame" % n)
+            if frame is None:
+                continue
+            stale = state["shown_after_pause"] != frame
             reached += 1 if stale else 0
-            report("NOTE round %d: paused on frame %d, view %r right after the pause" % (n, frame, state["shown_after_pause"]))
+            report("NOTE round %d: paused on frame %d (sampled %d), view %r right after the pause"
+                   % (n, frame, state["sampled"], state["shown_after_pause"]))
             ok = yield ("until", lambda: counter("natronPausedFrameShown") > state["stopped"], POLL_TIMEOUT_S)
             check(ok, "round %d: the viewer resynchronised once playback had stopped" % n)
             ok = yield ("until", lambda: shown() == frame and app.timelineGetTime() == frame, POLL_TIMEOUT_S)
@@ -210,6 +229,7 @@ try:
         yield from pause_pass("3d-bounce", BOUNCE, geo_frame, lambda n: invalidate_3d(ROUNDS + n))
         yield from no_extra_render("3d-idle", geo_frame)
 
+        viewer.disconnectInput(0)
         require(viewer.connectInput(0, checker), "connect the Viewer to the CheckerBoard")
         ok = yield ("until", lambda: image_frame() is not None, STARTUP_TIMEOUT_S)
         require(ok, "the 2D viewer shows an image")

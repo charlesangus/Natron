@@ -124,6 +124,66 @@ struct KernelRasterHitsParams {
 
 static_assert(sizeof(KernelRasterHitsParams) == 128, "KernelRasterHitsParams must match RasterHitsParams");
 
+// Mirror kAnalyticJitters and kAnalyticMaxBins in Kernels/AnalyticCoverage.slang.
+const std::uint32_t kKernelAnalyticJitters = 4;
+const std::uint32_t kKernelAnalyticMaxBins = 64;
+
+// Mirrors AnalyticFrame in Kernels/AnalyticCoverage.slang, whose comments say what each field holds. Each position
+// takes four floats, the fourth holding the field after it.
+struct KernelAnalyticFrame {
+    float nearAtCentre[3];
+    std::uint32_t bins;
+    float nearPerX[3];
+    std::uint32_t slots;
+    float nearPerY[3];
+    std::int32_t windowWidth;
+    float farAtCentre[3];
+    std::int32_t windowHeight;
+    float farPerX[3];
+    std::uint32_t padding0;
+    float farPerY[3];
+    std::uint32_t padding1;
+    float jitters[kKernelAnalyticJitters][2];
+    float jitterWeights[kKernelAnalyticJitters];
+};
+
+static_assert(sizeof(KernelAnalyticFrame) == 144, "KernelAnalyticFrame must match AnalyticFrame");
+
+// Mirrors AnalyticParams in Kernels/RasterAnalytic.slang, whose comments say what each field holds.
+struct KernelAnalyticParams {
+    float viewProjection[4][4];
+    std::uint32_t instancesLow;
+    std::uint32_t instancesHigh;
+    std::uint32_t tablesLow;
+    std::uint32_t tablesHigh;
+    std::int32_t origin[2];
+    std::uint32_t size[2];
+    std::uint32_t firstInstance;
+    std::uint32_t spans;
+    float pad;
+    std::uint32_t unused;
+};
+
+static_assert(sizeof(KernelAnalyticParams) == 112, "KernelAnalyticParams must match AnalyticParams");
+
+// Mirrors AnalyticResolveParams in Kernels/RasterAnalyticResolve.slang, whose comments say what each field holds.
+struct KernelAnalyticResolveParams {
+    std::uint32_t tablesLow;
+    std::uint32_t tablesHigh;
+    std::uint32_t count;
+    std::uint32_t sliceStride;
+    std::uint32_t firstBin;
+    std::uint32_t binCount;
+    std::int32_t batchRow;
+    std::int32_t tileX;
+    std::int32_t tileY;
+    std::int32_t tileWidth;
+    std::int32_t tileHeight;
+    std::uint32_t padding;
+};
+
+static_assert(sizeof(KernelAnalyticResolveParams) == 48, "KernelAnalyticResolveParams must match AnalyticResolveParams");
+
 // Mirrors RayGenParams in Kernels/RayGen.slang, where each position is a float3 with the scalar after
 // it in the same 16 bytes.
 struct KernelRayGenParams {

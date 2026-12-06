@@ -24,11 +24,20 @@ struct EdgeDistortParams
     uint domHeight;
     // kDistortFlag*.
     uint flags;
-    // The blur's radius: weightBuf holds radius + 1 floats, for offsets 0 to radius.
-    uint radius;
-    // The slope's gain, and the displacement's largest length.
-    float gain;
-    float amount;
+    // The blur's radius along each axis: weightBuf holds radiusX + 1 floats for x's offsets 0 to
+    // radiusX, then radiusY + 1 for y's.
+    uint radiusX;
+    uint radiusY;
+    // blurx, blury, displace, plate: the first row of the band dispatched, whose rows are
+    // tid.y + bandFirstRow.
+    uint bandFirstRow;
+    // The slope's gain and the displacement's largest length along each axis.
+    float gainX;
+    float gainY;
+    float amountX;
+    float amountY;
+    // The pixels along x one pixel along y spans, which the displacement's length measures y in.
+    float aspect;
     // The filter, Resampler::FilterSpec.
     uint filter;
     int lobes;
@@ -42,7 +51,6 @@ struct EdgeDistortParams
     uint srcOffset;
     uint srcStride;
     uint srcChannels;
-    uint pad0;
     // warp: the rows of the output the dispatch covers, the first at dstOffset.
     int outX1;
     int outY1;
@@ -51,12 +59,12 @@ struct EdgeDistortParams
     uint dstOffset;
     uint dstStride;
     uint dstChannels;
-    uint pad1;
+    uint pad;
 };
 
 // plate, warp: the source; displace with kDistortFlagVector: the Vector input.
 StructuredBuffer<uint> srcBuf;
-// blurx, blury: the Gaussian's weights.
+// blurx, blury: the Gaussian's weights along x, then along y.
 StructuredBuffer<float> weightBuf;
 // blurx: the matte; blury: its blur along the rows; displace: the blurred matte; warp: the
 // displacement.
@@ -104,15 +112,16 @@ uint domainIndex(uint x, uint y)
 // CPU's order.
 [shader("compute")]
 [numthreads(8, 8, 1)]
-void edgedistort_blurx(uint3 tid : SV_DispatchThreadID)
+void edgedistort_blurx(uint3 dispatchId : SV_DispatchThreadID)
 {
+    const uint3 tid = uint3(dispatchId.x, dispatchId.y + params.bandFirstRow, dispatchId.z);
     if (tid.x >= params.domWidth || tid.y >= params.domHeight)
         return;
     const int x = int(tid.x);
     const int last = int(params.domWidth) - 1;
     const uint row = tid.y * params.domWidth;
     precise float acc = weightBuf[0] * inBuf[row + tid.x];
-    for (int k = 1; k <= int(params.radius); ++k) {
+    for (int k = 1; k <= int(params.radiusX); ++k) {
         precise float pair = inBuf[row + uint(max(x - k, 0))] + inBuf[row + uint(min(x + k, last))];
         precise float term = weightBuf[k] * pair;
         acc = acc + term;
@@ -122,28 +131,31 @@ void edgedistort_blurx(uint3 tid : SV_DispatchThreadID)
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
-void edgedistort_blury(uint3 tid : SV_DispatchThreadID)
+void edgedistort_blury(uint3 dispatchId : SV_DispatchThreadID)
 {
+    const uint3 tid = uint3(dispatchId.x, dispatchId.y + params.bandFirstRow, dispatchId.z);
     if (tid.x >= params.domWidth || tid.y >= params.domHeight)
         return;
     const int y = int(tid.y);
     const int last = int(params.domHeight) - 1;
-    precise float acc = weightBuf[0] * inBuf[domainIndex(tid.x, tid.y)];
-    for (int k = 1; k <= int(params.radius); ++k) {
+    const uint weights = params.radiusX + 1u;
+    precise float acc = weightBuf[weights] * inBuf[domainIndex(tid.x, tid.y)];
+    for (int k = 1; k <= int(params.radiusY); ++k) {
         precise float pair = inBuf[domainIndex(tid.x, uint(max(y - k, 0)))] + inBuf[domainIndex(tid.x, uint(min(y + k, last)))];
-        precise float term = weightBuf[k] * pair;
+        precise float term = weightBuf[weights + uint(k)] * pair;
         acc = acc + term;
     }
     outBuf[domainIndex(tid.x, tid.y)] = acc;
 }
 
-// The displacement: gain times the central difference of the blurred matte, or with kDistortFlagVector
-// amount times the Vector input's first two components; held to a length of amount, 0 when not
-// finite.
+// The displacement: each axis's gain times the central difference of the blurred matte, or with
+// kDistortFlagVector each axis's amount times the Vector input's first two components; held to a
+// length of amountX, y measured in the pixels of x, 0 when not finite.
 [shader("compute")]
 [numthreads(8, 8, 1)]
-void edgedistort_displace(uint3 tid : SV_DispatchThreadID)
+void edgedistort_displace(uint3 dispatchId : SV_DispatchThreadID)
 {
+    const uint3 tid = uint3(dispatchId.x, dispatchId.y + params.bandFirstRow, dispatchId.z);
     if (tid.x >= params.domWidth || tid.y >= params.domHeight)
         return;
     precise float dx;
@@ -154,8 +166,8 @@ void edgedistort_displace(uint3 tid : SV_DispatchThreadID)
         const bool hasVector = params.srcChannels >= 2u;
         const float u = hasVector ? sourceValue(x, y, 0u) : 0.0;
         const float v = hasVector ? sourceValue(x, y, 1u) : 0.0;
-        dx = params.amount * u;
-        dy = params.amount * v;
+        dx = params.amountX * u;
+        dy = params.amountY * v;
     } else {
         const uint xl = (tid.x == 0u) ? 0u : (tid.x - 1u);
         const uint xr = min(tid.x + 1u, params.domWidth - 1u);
@@ -163,17 +175,18 @@ void edgedistort_displace(uint3 tid : SV_DispatchThreadID)
         const uint ya = min(tid.y + 1u, params.domHeight - 1u);
         precise float gx = (inBuf[domainIndex(xr, tid.y)] - inBuf[domainIndex(xl, tid.y)]) * 0.5;
         precise float gy = (inBuf[domainIndex(tid.x, ya)] - inBuf[domainIndex(tid.x, yb)]) * 0.5;
-        dx = params.gain * gx;
-        dy = params.gain * gy;
+        dx = params.gainX * gx;
+        dy = params.gainY * gy;
     }
     if (!isFiniteF(dx) || !isFiniteF(dy)) {
         dx = 0.0;
         dy = 0.0;
     } else {
-        precise float length2 = dx * dx + dy * dy;
-        precise float limit = params.amount * params.amount;
+        precise float w = dy * params.aspect;
+        precise float length2 = dx * dx + w * w;
+        precise float limit = params.amountX * params.amountX;
         if (length2 > limit) {
-            precise float s = params.amount / sqrt(length2);
+            precise float s = params.amountX / sqrt(length2);
             dx = dx * s;
             dy = dy * s;
         }
@@ -186,8 +199,9 @@ void edgedistort_displace(uint3 tid : SV_DispatchThreadID)
 // The straight colour of the source over the domain, four floats a pixel.
 [shader("compute")]
 [numthreads(8, 8, 1)]
-void edgedistort_plate(uint3 tid : SV_DispatchThreadID)
+void edgedistort_plate(uint3 dispatchId : SV_DispatchThreadID)
 {
+    const uint3 tid = uint3(dispatchId.x, dispatchId.y + params.bandFirstRow, dispatchId.z);
     if (tid.x >= params.domWidth || tid.y >= params.domHeight)
         return;
     const int x = params.domX1 + int(tid.x);

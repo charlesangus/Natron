@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <array>
+#include <climits>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -61,6 +62,7 @@
 
 #include "Engine/Gpu/GpuRecord.h"
 #include "Engine/Nodes/Image/GpuRender.h"
+#include "Engine/Nodes/Image/WholeFrame.h"
 #endif
 
 NATRON_NAMESPACE_ENTER
@@ -101,16 +103,18 @@ distortPasses(const EdgeFillParams& fill,
     PassList list = EdgePushFill::compositePasses(fill, warped, extent);
     Pass halo = Pass::gather(geometry.halo, geometry.halo, false /*perPlane*/, std::function<PassRowFn(const PassScratch&)>());
 
-    halo.growX = geometry.amountPixels;
-    halo.growY = geometry.amountPixels;
+    halo.growX = geometry.amountPixelsX;
+    halo.growY = geometry.amountPixelsY;
     list.passes.push_back(std::move(halo));
 
     return list;
 }
 
-// The displacement's last step, shared by both of its sources.
+// The displacement's last step, shared by both of its sources: its length, y measured in the
+// pixels of x, held to amount, the largest length along x.
 inline void
 finishDisplacement(float amount,
+                   float aspect,
                    float* dx,
                    float* dy)
 {
@@ -120,7 +124,8 @@ finishDisplacement(float amount,
 
         return;
     }
-    const float length2 = (*dx) * (*dx) + (*dy) * (*dy);
+    const float w = (*dy) * aspect;
+    const float length2 = (*dx) * (*dx) + w * w;
     if (length2 > amount * amount) {
         const float s = amount / std::sqrt(length2);
         *dx *= s;
@@ -142,9 +147,14 @@ struct EdgeDistortGpuParams {
     uint32_t domWidth = 0;
     uint32_t domHeight = 0;
     uint32_t flags = 0;
-    uint32_t radius = 0;
-    float gain = 0.f;
-    float amount = 0.f;
+    uint32_t radiusX = 0;
+    uint32_t radiusY = 0;
+    uint32_t bandFirstRow = 0;
+    float gainX = 0.f;
+    float gainY = 0.f;
+    float amountX = 0.f;
+    float amountY = 0.f;
+    float aspect = 1.f;
     uint32_t filter = 0;
     int32_t lobes = 0;
     float B = 0.f;
@@ -156,7 +166,6 @@ struct EdgeDistortGpuParams {
     uint32_t srcOffset = 0;
     uint32_t srcStride = 0;
     uint32_t srcChannels = 0;
-    uint32_t pad0 = 0;
     int32_t outX1 = 0;
     int32_t outY1 = 0;
     uint32_t outWidth = 0;
@@ -164,9 +173,9 @@ struct EdgeDistortGpuParams {
     uint32_t dstOffset = 0;
     uint32_t dstStride = 0;
     uint32_t dstChannels = 0;
-    uint32_t pad1 = 0;
+    uint32_t pad = 0;
 };
-static_assert(sizeof(EdgeDistortGpuParams) == 112);
+static_assert(sizeof(EdgeDistortGpuParams) == 128);
 
 // Mirrored in Kernels/edgedistort.slang.
 const uint32_t kFlagSourcePremultiplied = 1;
@@ -176,8 +185,8 @@ const uint32_t kFlagJacobian = 8;
 const uint32_t kFlagVector = 16;
 const uint32_t kFlagPassThrough = 32;
 
-// The workgroup height of edgedistort_warp, which a band of rows is a multiple of.
-const uint32_t kWarpRowsPerWorkgroup = 8;
+// The workgroup height of every kernel, which a band of rows is a multiple of.
+const uint32_t kRowsPerWorkgroup = 8;
 
 // The plate's floats a pixel on the device, padded to four for aligned reads.
 const uint32_t kGpuPlateComps = 4;
@@ -236,15 +245,17 @@ setGpuSource(const GpuImageView& view,
 
 // Records renderOp()'s colour output into io.filtered over io.output: the matte over the domain
 // (EdgeFillKit's weights with the displacement's threshold and softness), its blur along the
-// rows then the columns, the displacement, the straight plate, then the warp with the composite,
-// in bands of rows. Without four processed channels the source passes through as on the CPU.
+// rows then the columns, the displacement, the straight plate, then the warp with the composite.
+// Every dispatch covers bands of rows, each sized to hold about batchWork() of its reads, which
+// an abort can fall between. Without four processed channels the source passes through as on the
+// CPU.
 StatusEnum
 recordEdgeDistortGpu(const PassGpuIO& io,
                      const EdgeFillParams& fill,
                      const std::array<double, 3>& luma,
                      const EdgeDistortGeometry& geometry,
-                     const std::vector<float>& blurWeights,
-                     float gain,
+                     const EdgeDistortWarp::Axis& xAxis,
+                     const EdgeDistortWarp::Axis& yAxis,
                      const Resampler::FilterSpec& filter,
                      bool clamp,
                      bool matteConnected,
@@ -282,19 +293,25 @@ recordEdgeDistortGpu(const PassGpuIO& io,
     b.aux = dummy;
     b.out = io.filtered.buffer;
 
-    // The warp's dispatches cover the output in bands of whole workgroup rows, each sized to hold
-    // about batchWork() of the filter's reads, which an abort can fall between.
+    // The rows of a band of `height` rows of `width` pixels that each read `reads` values.
+    auto bandRowsFor = [&](uint32_t width,
+                           uint32_t height,
+                           uint64_t reads) {
+        const uint64_t fitting = std::min<uint64_t>(ctx.batchWork() / std::max<uint64_t>((uint64_t)width * reads, 1), height);
+
+        return std::max((uint32_t)fitting / kRowsPerWorkgroup, 1u) * kRowsPerWorkgroup;
+    };
+
     const uint32_t outHeight = (uint32_t)io.output.height();
     uint64_t taps = 1;
     if (warps) {
         const uint64_t perAxis = (uint64_t)std::max(Resampler::filterTaps(filter), 1);
         taps = perAxis * perAxis;
     }
-    const uint64_t fitting = std::min<uint64_t>(ctx.batchWork() / std::max<uint64_t>((uint64_t)p.outWidth * taps, 1), outHeight);
-    const uint32_t bandRows = std::max((uint32_t)fitting / kWarpRowsPerWorkgroup, 1u) * kWarpRowsPerWorkgroup;
+    const uint32_t warpRows = bandRowsFor(p.outWidth, outHeight, taps);
     auto recordWarpBands = [&](EdgeDistortGpuParams warp) -> bool {
-        for (uint32_t first = 0; first < outHeight; first += bandRows) {
-            const uint32_t rows = std::min(bandRows, outHeight - first);
+        for (uint32_t first = 0; first < outHeight; first += warpRows) {
+            const uint32_t rows = std::min(warpRows, outHeight - first);
             EdgeDistortGpuParams band = warp;
             band.outY1 = io.output.y1 + (int)first;
             band.outHeight = rows;
@@ -327,15 +344,42 @@ recordEdgeDistortGpu(const PassGpuIO& io,
     p.domY1 = domain.y1;
     p.domWidth = (uint32_t)domain.width();
     p.domHeight = (uint32_t)domain.height();
-    p.radius = (uint32_t)(blurWeights.size() - 1);
-    p.gain = gain;
-    p.amount = (float)geometry.amount;
+    p.radiusX = (uint32_t)(xAxis.weights.size() - 1);
+    p.radiusY = (uint32_t)(yAxis.weights.size() - 1);
+    p.gainX = xAxis.gain;
+    p.gainY = yAxis.gain;
+    p.amountX = xAxis.amount;
+    p.amountY = yAxis.amount;
+    p.aspect = (float)geometry.aspect;
     const bool jacobian = (filter.filter != Resampler::eFilterImpulse);
     p.flags |= ((clamp && Resampler::filterHonoursClamp(filter.filter)) ? kFlagClamp : 0u) | (jacobian ? kFlagJacobian : 0u);
     p.filter = (uint32_t)filter.filter;
     p.lobes = filter.lobes;
     p.B = (float)filter.B;
     p.C = (float)filter.C;
+
+    // The domain's dispatches, each over bands of the domain's rows whose pixels read `reads`
+    // values.
+    auto recordDomainBands = [&](gpu::GpuKernelId kernel,
+                                 const EdgeDistortGpuBuffers& buffers,
+                                 const EdgeDistortGpuParams& params,
+                                 uint64_t reads) -> bool {
+        const uint32_t bandRows = bandRowsFor(params.domWidth, params.domHeight, reads);
+        for (uint32_t first = 0; first < params.domHeight; first += bandRows) {
+            const uint32_t rows = std::min(bandRows, params.domHeight - first);
+            EdgeDistortGpuParams band = params;
+            band.bandFirstRow = first;
+            if (!dispatchEdgeDistort(ctx, kernel, buffers, band, band.domWidth, rows)) {
+                return false;
+            }
+            ctx.computeBarrier();
+            if (!ctx.chargeWork((uint64_t)band.domWidth * rows * reads)) {
+                return false;
+            }
+        }
+
+        return true;
+    };
 
     gpu::GpuBuffer* displacement = nullptr;
     gpu::GpuBuffer* plate = nullptr;
@@ -360,7 +404,10 @@ recordEdgeDistortGpu(const PassGpuIO& io,
         if (!ctx.scratch((VkDeviceSize)pixels * sizeof(float), matte) || !matte || !ctx.scratch((VkDeviceSize)pixels * sizeof(float), rows) || !rows) {
             return eStatusFailed;
         }
-        if (!ctx.scratch((VkDeviceSize)blurWeights.size() * sizeof(float), weights) || !weights || !ctx.updateBuffer(*weights, 0, std::as_bytes(std::span<const float>(blurWeights.data(), blurWeights.size())))) {
+        // The weights along x, then along y.
+        std::vector<float> axisWeights = xAxis.weights;
+        axisWeights.insert(axisWeights.end(), yAxis.weights.begin(), yAxis.weights.end());
+        if (!ctx.scratch((VkDeviceSize)axisWeights.size() * sizeof(float), weights) || !weights || !ctx.updateBuffer(*weights, 0, std::as_bytes(std::span<const float>(axisWeights.data(), axisWeights.size())))) {
             return eStatusFailed;
         }
         const GpuImageView matteView = (kEdgeDistortInputMatte < (int)io.inputs.size()) ? io.inputs[kEdgeDistortInputMatte] : GpuImageView();
@@ -373,31 +420,25 @@ recordEdgeDistortGpu(const PassGpuIO& io,
         blur.weights = weights;
         blur.in = matte;
         blur.out = rows;
-        if (!dispatchEdgeDistort(ctx, gpu::GpuKernelId::edgedistort_blurx, blur, p, p.domWidth, p.domHeight)) {
+        if (!recordDomainBands(gpu::GpuKernelId::edgedistort_blurx, blur, p, (uint64_t)p.radiusX + 1)) {
             return eStatusFailed;
         }
-        ctx.computeBarrier();
         blur.in = rows;
         blur.out = matte;
-        if (!dispatchEdgeDistort(ctx, gpu::GpuKernelId::edgedistort_blury, blur, p, p.domWidth, p.domHeight)) {
-            return eStatusFailed;
-        }
-        ctx.computeBarrier();
-        if (!ctx.chargeWork(pixels * 2 * (uint64_t)blurWeights.size())) {
+        if (!recordDomainBands(gpu::GpuKernelId::edgedistort_blury, blur, p, (uint64_t)p.radiusY + 1)) {
             return eStatusFailed;
         }
         db.in = matte;
     }
-    if (!dispatchEdgeDistort(ctx, gpu::GpuKernelId::edgedistort_displace, db, displace, p.domWidth, p.domHeight)) {
+    if (!recordDomainBands(gpu::GpuKernelId::edgedistort_displace, db, displace, 1)) {
         return eStatusFailed;
     }
 
     EdgeDistortGpuBuffers pb = b;
     pb.out = plate;
-    if (!dispatchEdgeDistort(ctx, gpu::GpuKernelId::edgedistort_plate, pb, p, p.domWidth, p.domHeight)) {
+    if (!recordDomainBands(gpu::GpuKernelId::edgedistort_plate, pb, p, 1)) {
         return eStatusFailed;
     }
-    ctx.computeBarrier();
 
     b.in = displacement;
     b.aux = plate;
@@ -426,13 +467,25 @@ EdgeDistortWarp::blurWeights(double sigma,
     *gain = (peak > 0.) ? (float)(amount / peak) : 0.f;
 }
 
+EdgeDistortWarp::Axis
+EdgeDistortWarp::axis(double sigma,
+                      double amount)
+{
+    Axis a;
+
+    blurWeights(sigma, amount, &a.weights, &a.gain);
+    a.amount = (float)amount;
+
+    return a;
+}
+
 bool
 EdgeDistortWarp::displacement(const RectI& domain,
                               const float* matte,
                               const EdgeFillMatte* vector,
-                              const std::vector<float>& weights,
-                              float gain,
-                              float amount,
+                              const Axis& xAxis,
+                              const Axis& yAxis,
+                              float aspect,
                               int nThreads,
                               RenderCancellation& cancel,
                               std::vector<float>* result)
@@ -460,39 +513,42 @@ EdgeDistortWarp::displacement(const RectI& domain,
                     u = px[0];
                     v = px[1];
                 }
-                float dx = amount * u;
-                float dy = amount * v;
-                finishDisplacement(amount, &dx, &dy);
+                float dx = xAxis.amount * u;
+                float dy = yAxis.amount * v;
+                finishDisplacement(xAxis.amount, aspect, &dx, &dy);
                 out[2 * i] = dx;
                 out[2 * i + 1] = dy;
             }
         });
     }
 
-    const int radius = (int)weights.size() - 1;
+    const std::vector<float>& weightsX = xAxis.weights;
+    const std::vector<float>& weightsY = yAxis.weights;
+    const int radiusX = (int)weightsX.size() - 1;
+    const int radiusY = (int)weightsY.size() - 1;
     std::vector<float> rows(pixels);
     std::vector<float> blurred(pixels);
-    if (!EdgeFillKit::forEachRow(height, (std::size_t)width * (std::size_t)(radius + 1), nThreads, cancel, [&](int row) {
+    if (!EdgeFillKit::forEachRow(height, (std::size_t)width * (std::size_t)(radiusX + 1), nThreads, cancel, [&](int row) {
             const float* in = matte + (std::size_t)row * width;
             float* out = rows.data() + (std::size_t)row * width;
             for (int x = 0; x < width; ++x) {
-                float acc = weights[0] * in[x];
-                for (int k = 1; k <= radius; ++k) {
-                    acc += weights[k] * (in[std::max(x - k, 0)] + in[std::min(x + k, width - 1)]);
+                float acc = weightsX[0] * in[x];
+                for (int k = 1; k <= radiusX; ++k) {
+                    acc += weightsX[k] * (in[std::max(x - k, 0)] + in[std::min(x + k, width - 1)]);
                 }
                 out[x] = acc;
             }
         })) {
         return false;
     }
-    if (!EdgeFillKit::forEachRow(height, (std::size_t)width * (std::size_t)(radius + 1), nThreads, cancel, [&](int row) {
+    if (!EdgeFillKit::forEachRow(height, (std::size_t)width * (std::size_t)(radiusY + 1), nThreads, cancel, [&](int row) {
             float* out = blurred.data() + (std::size_t)row * width;
             for (int x = 0; x < width; ++x) {
-                float acc = weights[0] * rows[(std::size_t)row * width + x];
-                for (int k = 1; k <= radius; ++k) {
+                float acc = weightsY[0] * rows[(std::size_t)row * width + x];
+                for (int k = 1; k <= radiusY; ++k) {
                     const std::size_t below = (std::size_t)std::max(row - k, 0) * width + x;
                     const std::size_t above = (std::size_t)std::min(row + k, height - 1) * width + x;
-                    acc += weights[k] * (rows[below] + rows[above]);
+                    acc += weightsY[k] * (rows[below] + rows[above]);
                 }
                 out[x] = acc;
             }
@@ -509,9 +565,9 @@ EdgeDistortWarp::displacement(const RectI& domain,
         for (int x = 0; x < width; ++x) {
             const float gx = (b[here + std::min(x + 1, width - 1)] - b[here + std::max(x - 1, 0)]) * 0.5f;
             const float gy = (b[above + x] - b[below + x]) * 0.5f;
-            float dx = gain * gx;
-            float dy = gain * gy;
-            finishDisplacement(amount, &dx, &dy);
+            float dx = xAxis.gain * gx;
+            float dy = yAxis.gain * gy;
+            finishDisplacement(xAxis.amount, aspect, &dx, &dy);
             out[2 * x] = dx;
             out[2 * x + 1] = dy;
         }
@@ -691,13 +747,26 @@ EdgeDistortOp::geometry(const Params& params,
                         const PassContext& context)
 {
     EdgeDistortGeometry g;
-    const double amount = params.amount * context.scale.toOfxPointD().x;
-    const double sigma = params.blur * context.scale.toOfxPointD().x / kBlurSizePerSigma;
+    const OfxPointD rs = context.scale.toOfxPointD();
+    const double par = context.pixelAspectRatio;
+    // As EdgeFillKit::erodeRadii() sizes the erosion.
+    const double amountX = rs.x * (params.amount / par);
+    const double amountY = rs.y * params.amount;
+    const double sigmaX = rs.x * (params.blur / par) / kBlurSizePerSigma;
+    const double sigmaY = rs.y * params.blur / kBlurSizePerSigma;
+    auto bounded = [](double v) {
+        return (v > 0.) ? std::min(v, kMaxSizePixels) : 0.;
+    };
 
-    g.amount = (amount > 0.) ? std::min(amount, kMaxSizePixels) : 0.;
-    g.amountPixels = (int)std::ceil(g.amount);
-    g.sigma = (sigma > 0.) ? std::min(sigma, kMaxSizePixels) : 0.;
-    g.blurRadius = BlurKernels::LineFilter::firGaussianRadius(g.sigma);
+    g.amountX = bounded(amountX);
+    g.amountY = bounded(amountY);
+    g.amountPixelsX = (int)std::ceil(g.amountX);
+    g.amountPixelsY = (int)std::ceil(g.amountY);
+    g.aspect = ((par > 0.) && std::isfinite(par)) ? (1. / par) : 1.;
+    g.sigmaX = bounded(sigmaX);
+    g.sigmaY = bounded(sigmaY);
+    g.blurRadiusX = BlurKernels::LineFilter::firGaussianRadius(g.sigmaX);
+    g.blurRadiusY = BlurKernels::LineFilter::firGaussianRadius(g.sigmaY);
     EdgeFillKit::erodeRadii(params.fill, context.scale, context.pixelAspectRatio, &g.erodeX, &g.erodeY);
     const double erodeReach = std::min(std::max(std::fabs(g.erodeX), std::fabs(g.erodeY)), kMaxSizePixels);
     const int erode = std::isfinite(erodeReach) ? (int)std::ceil(erodeReach) : 0;
@@ -707,9 +776,9 @@ EdgeDistortOp::geometry(const Params& params,
     const int footprint = (int)std::ceil(filterRadius * 2. * (double)EdgeDistortWarp::kMaxJacobian) + 2;
     // The displacement of a pixel reads the blurred matte one pixel either side, and the
     // Jacobian the displacements one pixel either side.
-    const int matteReach = g.blurRadius + erode + 2;
+    const int matteReach = std::max(g.blurRadiusX, g.blurRadiusY) + erode + 2;
 
-    g.halo = std::max(g.amountPixels + footprint, matteReach) + 1;
+    g.halo = std::max(std::max(g.amountPixelsX, g.amountPixelsY) + footprint, matteReach) + 1;
 
     return g;
 }
@@ -724,14 +793,31 @@ EdgeDistortOp::passes(const Params& params,
     std::array<double, 3> luma;
     EdgeFillKit::workingLuma(holder ? holder->getApp() : AppInstancePtr(), luma.data());
     const bool erodes = EdgeFillKit::canErodeOnGpu(g.erodeX, g.erodeY);
+    const KnobHolder* node = holder;
+    const int halo = g.halo;
     // The edge mask is computed from the source's colour planes, which a query for its own plane
-    // does not read.
-    list.gpuAccepts = [erodes](const GpuQuery& query) {
-        return erodes && query.plane.isColorLayer();
+    // does not read. The plate, kGpuPlateComps floats a pixel of the domain, is the largest buffer
+    // the recorder allocates, and the domain is at most the region of definition grown by the
+    // halo; a region the device cannot bind renders on the CPU.
+    list.gpuAccepts = [erodes, node, halo](const GpuQuery& query) {
+        if (!erodes || !query.plane.isColorLayer()) {
+            return false;
+        }
+        // Reading the region of definition does not change the node.
+        EffectInstance* effect = const_cast<EffectInstance*>(dynamic_cast<const EffectInstance*>(node));
+        RectI rod;
+        if (!effect || !EdgeFillKit::fillExtentPixels(*effect, query.time, query.view, query.mappedScale, &rod)) {
+            return false;
+        }
+        auto grown = [halo](int v, int sign) {
+            return (int)std::min<int64_t>(std::max<int64_t>((int64_t)v + sign * (int64_t)halo, INT_MIN), INT_MAX);
+        };
+        const RectI domain(grown(rod.x1, -1), grown(rod.y1, -1), grown(rod.x2, 1), grown(rod.y2, 1));
+
+        return wholeFrameFitsGpu(domain, kGpuPlateComps, query.maxScratchBytes);
     };
-    std::vector<float> weights;
-    float gain = 0.f;
-    EdgeDistortWarp::blurWeights(g.sigma, g.amount, &weights, &gain);
+    const EdgeDistortWarp::Axis xAxis = EdgeDistortWarp::axis(g.sigmaX, g.amountX);
+    const EdgeDistortWarp::Axis yAxis = EdgeDistortWarp::axis(g.sigmaY, g.amountY);
     // Whether the Matte and Vector inputs are connected, which a view with no pixels cannot tell
     // from a missing one.
     const EffectInstance* effect = dynamic_cast<const EffectInstance*>(holder);
@@ -740,8 +826,8 @@ EdgeDistortOp::passes(const Params& params,
     const EdgeFillParams fill = params.fill;
     const Resampler::FilterSpec spec = params.filter;
     const bool clampOn = params.clamp;
-    list.gpu = [fill, luma, g, weights, gain, spec, clampOn, matteConnected, vectorConnected](const PassGpuIO& io) {
-        return recordEdgeDistortGpu(io, fill, luma, g, weights, gain, spec, clampOn, matteConnected, vectorConnected);
+    list.gpu = [fill, luma, g, xAxis, yAxis, spec, clampOn, matteConnected, vectorConnected](const PassGpuIO& io) {
+        return recordEdgeDistortGpu(io, fill, luma, g, xAxis, yAxis, spec, clampOn, matteConnected, vectorConnected);
     };
 #endif
 
@@ -754,7 +840,7 @@ EdgeDistortOp::gpuWeight(const Params& params,
 {
     const EdgeDistortGeometry g = geometry(params, context);
 
-    return gpuSizeScaledWeight((double)std::max(g.blurRadius, g.amountPixels));
+    return gpuSizeScaledWeight((double)std::max({ g.blurRadiusX, g.blurRadiusY, g.amountPixelsX, g.amountPixelsY }));
 }
 
 EdgeDistort::EdgeDistort(NodePtr node)
@@ -978,11 +1064,10 @@ EdgeDistort::renderOp(const RenderActionArgs& args,
         if (!vector && !EdgeFillKit::computeWeights(displacementMatteParams(params.fill), luma.data(), domain, sourceAlpha, matte.get(), &matteValues, geometry.erodeX, geometry.erodeY, nThreads, cancel)) {
             return eStatusFailed;
         }
-        std::vector<float> weights;
-        float gain = 0.f;
-        EdgeDistortWarp::blurWeights(geometry.sigma, geometry.amount, &weights, &gain);
+        const EdgeDistortWarp::Axis xAxis = EdgeDistortWarp::axis(geometry.sigmaX, geometry.amountX);
+        const EdgeDistortWarp::Axis yAxis = EdgeDistortWarp::axis(geometry.sigmaY, geometry.amountY);
         std::vector<float> displacement;
-        if (!EdgeDistortWarp::displacement(domain, matteValues.data(), vector.get(), weights, gain, (float)geometry.amount, nThreads, cancel, &displacement)) {
+        if (!EdgeDistortWarp::displacement(domain, matteValues.data(), vector.get(), xAxis, yAxis, (float)geometry.aspect, nThreads, cancel, &displacement)) {
             return eStatusFailed;
         }
 

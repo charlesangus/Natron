@@ -85,24 +85,26 @@ isNative(const NodePtr& node)
 }
 
 RectI
-pixelRoD(const NodePtr& node)
+pixelRoD(const NodePtr& node,
+         unsigned mipmapLevel = 0)
 {
     EffectInstancePtr effect = node->getEffectInstance();
     RectD rod;
-    const StatusEnum stat = effect->getRegionOfDefinition(effect->getRenderHash(), kTime, RenderScale::identity, ViewIdx(0), &rod);
+    const StatusEnum stat = effect->getRegionOfDefinition(effect->getRenderHash(), kTime, RenderScale::fromMipmapLevel(mipmapLevel), ViewIdx(0), &rod);
     EXPECT_NE(eStatusFailed, stat);
 
-    return rod.toPixelEnclosing(0, 1.);
+    return rod.toPixelEnclosing(mipmapLevel, 1.);
 }
 
 bool
 renderRGBA(const NodePtr& node,
            const RectI& window,
-           RenderedPlane* plane)
+           RenderedPlane* plane,
+           unsigned mipmapLevel = 0)
 {
     std::vector<RenderedPlane> planes;
     std::string error;
-    const bool ok = renderNodePlanesDirect(node, kTime, ViewIdx(0), 0, window, std::list<ImageLayerDesc>(1, ImageLayerDesc::getRGBAComponents()), &planes, &error, true);
+    const bool ok = renderNodePlanesDirect(node, kTime, ViewIdx(0), mipmapLevel, window, std::list<ImageLayerDesc>(1, ImageLayerDesc::getRGBAComponents()), &planes, &error, true);
     EXPECT_TRUE(ok) << error;
     if (!ok || (planes.size() != 1) || (planes[0].channels.size() != 4)) {
         return false;
@@ -138,12 +140,10 @@ displacementOf(const RectI& domain,
                double blur,
                double amount)
 {
-    std::vector<float> weights;
-    float gain = 0.f;
-    EdgeDistortWarp::blurWeights(blur / 2.4, amount, &weights, &gain);
+    const EdgeDistortWarp::Axis axis = EdgeDistortWarp::axis(blur / 2.4, amount);
     RenderCancellation never([]() { return false; });
     std::vector<float> result;
-    EXPECT_TRUE(EdgeDistortWarp::displacement(domain, matte.data(), nullptr, weights, gain, (float)amount, 1, never, &result));
+    EXPECT_TRUE(EdgeDistortWarp::displacement(domain, matte.data(), nullptr, axis, axis, 1.f, 1, never, &result));
 
     return result;
 }
@@ -397,12 +397,10 @@ TEST(NativeEdgeDistortWarp, VectorSetsTheDisplacement)
         vector.pixels[i * 4 + 1] = (i % 2) ? -0.25f : 4.f;
     }
 
-    std::vector<float> weights;
-    float gain = 0.f;
-    EdgeDistortWarp::blurWeights(10. / 2.4, 10., &weights, &gain);
+    const EdgeDistortWarp::Axis axis = EdgeDistortWarp::axis(10. / 2.4, 10.);
     RenderCancellation never([]() { return false; });
     std::vector<float> d;
-    ASSERT_TRUE(EdgeDistortWarp::displacement(domain, matte.data(), &vector, weights, gain, 10.f, 1, never, &d));
+    ASSERT_TRUE(EdgeDistortWarp::displacement(domain, matte.data(), &vector, axis, axis, 1.f, 1, never, &d));
     for (int y = 0; y < domain.height(); ++y) {
         for (int x = 0; x < domain.width(); ++x) {
             const std::size_t i = ((std::size_t)y * domain.width() + x) * 2;
@@ -419,6 +417,64 @@ TEST(NativeEdgeDistortWarp, VectorSetsTheDisplacement)
             }
         }
     }
+}
+
+// On pixels twice as wide as tall, a size spans half as many pixels along x as along y: a hard
+// edge moves by each axis's amount along its normal, a vector moves each axis by its own amount,
+// and the length a displacement is held to is the same distance along either axis.
+TEST(NativeEdgeDistortWarp, DisplacementFollowsThePixelAspectRatio)
+{
+    const EdgeDistortWarp::Axis x = EdgeDistortWarp::axis(5. / 2.4, 5.);
+    const EdgeDistortWarp::Axis y = EdgeDistortWarp::axis(10. / 2.4, 10.);
+    const float aspect = 0.5f;
+    RenderCancellation never([]() { return false; });
+
+    for (bool vertical : { true, false }) {
+        const RectI domain = vertical ? RectI(0, 0, 80, 20) : RectI(0, 0, 20, 80);
+        const int width = domain.width();
+        const int height = domain.height();
+        const int edge = 40;
+        std::vector<float> matte((std::size_t)width * height, 0.f);
+        for (int row = 0; row < height; ++row) {
+            for (int col = 0; col < width; ++col) {
+                matte[(std::size_t)row * width + col] = ((vertical ? col : row) >= edge) ? 1.f : 0.f;
+            }
+        }
+        std::vector<float> d;
+        ASSERT_TRUE(EdgeDistortWarp::displacement(domain, matte.data(), nullptr, x, y, aspect, 1, never, &d));
+        ASSERT_EQ(matte.size() * 2, d.size());
+        const double amount = vertical ? 5. : 10.;
+        for (int across = 0; across < (vertical ? height : width); ++across) {
+            for (int at : { edge - 1, edge }) {
+                const int col = vertical ? at : across;
+                const int row = vertical ? across : at;
+                const std::size_t i = ((std::size_t)row * width + col) * 2;
+                const float along = vertical ? d[i] : d[i + 1];
+                const float normal = vertical ? d[i + 1] : d[i];
+                EXPECT_NEAR(amount, along, amount * 1e-5) << (vertical ? "vertical" : "horizontal") << " edge at (" << col << "," << row << ")";
+                EXPECT_EQ(0.f, normal) << (vertical ? "vertical" : "horizontal") << " edge at (" << col << "," << row << ")";
+            }
+        }
+    }
+
+    const RectI domain(0, 0, 3, 1);
+    const std::vector<float> matte(3, 0.f);
+    EdgeFillMatte vector;
+    vector.bounds = domain;
+    vector.nComps = 2;
+    vector.connected = true;
+    vector.pixels = { 0.5f, 0.f, 0.f, 0.5f, 1.f, 1.f };
+    std::vector<float> d;
+    ASSERT_TRUE(EdgeDistortWarp::displacement(domain, matte.data(), &vector, x, y, aspect, 1, never, &d));
+    ASSERT_EQ((std::size_t)6, d.size());
+    EXPECT_EQ(2.5f, d[0]);
+    EXPECT_EQ(0.f, d[1]);
+    EXPECT_EQ(0.f, d[2]);
+    EXPECT_EQ(5.f, d[3]);
+    // (5, 10), y measured in the pixels of x, has a length of 5 times the square root of 2, so it
+    // is shortened to 5 along its own direction.
+    EXPECT_NEAR(5. / std::sqrt(2.), d[4], 1e-5);
+    EXPECT_NEAR(10. / std::sqrt(2.), d[5], 1e-5);
 }
 
 // Pixels just outside a disc read its colour from inside it, and keep the source's alpha, 0;
@@ -508,6 +564,66 @@ TEST_F(NativeEdgeDistortTest, VectorInputOverridesGradient)
         }
     }
     EXPECT_GT(checked, 1000);
+
+    // Disconnected, the matte's slope moves the pixels again, as for a node that never had a
+    // Vector input.
+    disconnectNodes(shift, node, true);
+    NodePtr fresh = makeEdgeDistort(source);
+    ASSERT_TRUE(bool(fresh));
+    ASSERT_TRUE(setKnobValue(fresh, kResamplerParamFilterType, std::string("impulse")));
+    const RectI rod = pixelRoD(fresh);
+    ASSERT_EQ(rod, pixelRoD(node));
+    RenderedPlane disconnected, expected;
+    ASSERT_TRUE(renderRGBA(node, rod, &disconnected));
+    ASSERT_TRUE(renderRGBA(fresh, rod, &expected));
+    ASSERT_EQ(expected.pixels.size(), disconnected.pixels.size());
+    EXPECT_EQ(0, std::memcmp(expected.pixels.data(), disconnected.pixels.data(), expected.pixels.size() * sizeof(float)));
+}
+
+// At half the render scale every size halves: Amount 10 grows the region of definition by 5
+// pixels, and a constant Vector moves every pixel half as far as at full scale.
+TEST_F(NativeEdgeDistortTest, SizesFollowTheRenderScale)
+{
+    resetProject();
+    NodePtr source = makeParitySource();
+    ASSERT_TRUE(bool(source));
+    NodePtr node = makeEdgeDistort(source);
+    ASSERT_TRUE(bool(node));
+    ASSERT_TRUE(setKnobValue(node, kResamplerParamFilterType, std::string("impulse")));
+    ASSERT_TRUE(setKnobValues(node, kEdgeDistortParamAmount, { 10. }));
+
+    for (unsigned mipmapLevel = 0; mipmapLevel <= 1; ++mipmapLevel) {
+        const int grow = 10 >> mipmapLevel;
+        const RectI sourceRoD = pixelRoD(source, mipmapLevel);
+        EXPECT_EQ(RectI(sourceRoD.x1 - grow, sourceRoD.y1 - grow, sourceRoD.x2 + grow, sourceRoD.y2 + grow), pixelRoD(node, mipmapLevel)) << "mipmap " << mipmapLevel;
+    }
+
+    // Amount 10 times (0.4, -0.2): each pixel reads the source 4 pixels right and 2 down at full
+    // scale, 2 right and 1 down at half.
+    NodePtr shift = makeConstant({ 0.4, -0.2, 0., 1. });
+    ASSERT_TRUE(bool(shift));
+    connectNodes(shift, node, kEdgeDistortInputVector, true);
+    for (unsigned mipmapLevel = 0; mipmapLevel <= 1; ++mipmapLevel) {
+        const int dx = 4 >> mipmapLevel;
+        const int dy = -(2 >> mipmapLevel);
+        const RectI sourceRoD = pixelRoD(source, mipmapLevel);
+        RenderedPlane in, moved;
+        ASSERT_TRUE(renderRGBA(source, sourceRoD, &in, mipmapLevel));
+        ASSERT_TRUE(renderRGBA(node, sourceRoD, &moved, mipmapLevel));
+        int checked = 0;
+        for (int y = sourceRoD.y1; y < sourceRoD.y2; ++y) {
+            for (int x = sourceRoD.x1; x < sourceRoD.x2; ++x) {
+                if (!contains(sourceRoD, x + dx, y + dy)) {
+                    continue;
+                }
+                ++checked;
+                for (int c = 0; c < 3; ++c) {
+                    ASSERT_EQ(at(in, x + dx, y + dy, c), at(moved, x, y, c)) << "mipmap " << mipmapLevel << " (" << x << "," << y << ") channel " << c;
+                }
+            }
+        }
+        EXPECT_GT(checked, 200) << "mipmap " << mipmapLevel;
+    }
 }
 
 // With the Matte None every pixel is solid: the matte is flat and the output is the source.
@@ -584,16 +700,14 @@ TEST(NativeEdgeDistortWarp, WarpIsTheSameOnAnyThreadCount)
         }
     }
     const RectI window(domain.x1 + 12, domain.y1 + 12, domain.x2 - 12, domain.y2 - 12);
-    std::vector<float> weights;
-    float gain = 0.f;
-    EdgeDistortWarp::blurWeights(4. / 2.4, 8., &weights, &gain);
+    const EdgeDistortWarp::Axis axis = EdgeDistortWarp::axis(4. / 2.4, 8.);
 
     for (Resampler::FilterEnum filter : { Resampler::eFilterCubic, Resampler::eFilterImpulse, Resampler::eFilterLanczos4 }) {
         std::vector<float> reference;
         {
             RenderCancellation never([]() { return false; });
             std::vector<float> d;
-            ASSERT_TRUE(EdgeDistortWarp::displacement(domain, matte.data(), nullptr, weights, gain, 8.f, 1, never, &d));
+            ASSERT_TRUE(EdgeDistortWarp::displacement(domain, matte.data(), nullptr, axis, axis, 1.f, 1, never, &d));
             ASSERT_TRUE(EdgeDistortWarp::warp(domain, window, plate.data(), d, Resampler::FilterSpec(filter), false, 1, never, &reference));
         }
         ASSERT_EQ((std::size_t)window.width() * window.height() * 3, reference.size());
@@ -601,7 +715,7 @@ TEST(NativeEdgeDistortWarp, WarpIsTheSameOnAnyThreadCount)
             RenderCancellation never([]() { return false; });
             std::vector<float> d;
             std::vector<float> result;
-            ASSERT_TRUE(EdgeDistortWarp::displacement(domain, matte.data(), nullptr, weights, gain, 8.f, nThreads, never, &d));
+            ASSERT_TRUE(EdgeDistortWarp::displacement(domain, matte.data(), nullptr, axis, axis, 1.f, nThreads, never, &d));
             ASSERT_TRUE(EdgeDistortWarp::warp(domain, window, plate.data(), d, Resampler::FilterSpec(filter), false, nThreads, never, &result));
             ASSERT_EQ(reference.size(), result.size());
             EXPECT_EQ(0, std::memcmp(reference.data(), result.data(), reference.size() * sizeof(float))) << nThreads << " threads, filter " << (int)filter;

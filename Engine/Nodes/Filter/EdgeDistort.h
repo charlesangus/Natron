@@ -57,12 +57,19 @@ class RenderCancellation;
  * @brief The render-scaled sizes of an EdgeDistort render, in pixels.
  **/
 struct EdgeDistortGeometry {
-    // The displacement's largest length, and its ceiling: how far the region of definition grows.
-    double amount = 0.;
-    int amountPixels = 0;
-    // The Gaussian's standard deviation, and the radius its weights reach.
-    double sigma = 0.;
-    int blurRadius = 0;
+    // The displacement's largest length along each axis, and its ceiling: how far the region of
+    // definition grows.
+    double amountX = 0.;
+    double amountY = 0.;
+    int amountPixelsX = 0;
+    int amountPixelsY = 0;
+    // The pixels along x one pixel along y spans: one over the pixel aspect ratio.
+    double aspect = 1.;
+    // The Gaussian's standard deviation along each axis, and the radius its weights reach.
+    double sigmaX = 0.;
+    double sigmaY = 0.;
+    int blurRadiusX = 0;
+    int blurRadiusY = 0;
     double erodeX = 0.;
     double erodeY = 0.;
     // How far past a pixel the render reads, for every stage, from the matte's erosion to the
@@ -82,24 +89,41 @@ void blurWeights(double sigma,
                  float* gain);
 
 /**
+ * @brief One axis of the displacement: its Gaussian's weights and gain (blurWeights()), and its
+ * largest length in pixels.
+ **/
+struct Axis {
+    std::vector<float> weights;
+    float gain = 0.f;
+    float amount = 0.f;
+};
+
+/**
+ * @brief The Axis of a Gaussian of standard deviation sigma and a largest length of amount.
+ **/
+Axis axis(double sigma,
+          double amount) WARN_UNUSED_RETURN;
+
+/**
  * @brief The displacement of every pixel of domain, two floats a pixel (x then y), rows of
  * domain.width() pixels from the bottom row.
  *
- * Without vector, the matte values over domain are blurred along the rows then the columns by
- * weights (blurWeights()), reads clamped to domain, and the displacement is gain times the
- * central difference of the blurred matte, reads clamped to domain: it points to where the matte
- * rises, towards the solid side. With vector, it is amount times the vector's first two
- * components at the pixel, 0 past vector's bounds and for a vector of fewer than two components.
- * Either way a displacement longer than amount is shortened to it and one that is not finite is
- * 0. Each value is computed by one thread in a fixed order, so the result does not depend on
- * nThreads. Returns false if cancel was set, result unspecified.
+ * Without vector, the matte values over domain are blurred along the rows by x's weights then
+ * the columns by y's, reads clamped to domain, and the displacement is each axis's gain times the
+ * central difference of the blurred matte along it, reads clamped to domain: it points to where
+ * the matte rises, towards the solid side. With vector, it is each axis's amount times the
+ * vector's first two components at the pixel, 0 past vector's bounds and for a vector of fewer
+ * than two components. Either way a displacement longer than x's amount, its y component
+ * measured in x's pixels (times aspect), is shortened to it along its own direction, and one that
+ * is not finite is 0. Each value is computed by one thread in a fixed order, so the result does
+ * not depend on nThreads. Returns false if cancel was set, result unspecified.
  **/
 bool displacement(const RectI& domain,
                   const float* matte,
                   const EdgeFillMatte* vector,
-                  const std::vector<float>& weights,
-                  float gain,
-                  float amount,
+                  const Axis& x,
+                  const Axis& y,
+                  float aspect,
                   int nThreads,
                   RenderCancellation& cancel,
                   std::vector<float>* result) WARN_UNUSED_RETURN;
@@ -161,7 +185,7 @@ struct EdgeDistortOp {
                        "\n"
                        "Filter (default Cubic) is the filter the source is sampled with, and Clamp (default off) keeps the sharper filters from overshooting their neighbours; Lobes, Bicubic B and Bicubic C set the parameters of the filters that read them. A pixel that is not moved keeps its colour exactly, whatever the filter.\n"
                        "\n"
-                       "The matte is chosen by the Matte (default Source Alpha): the source's alpha (or its inverse), the luminance or alpha (or the inverse) of the optional Matte input, or none, which moves nothing. Erode (default 0) shrinks (or, negative, grows) it first. Threshold and Softness only shape the edge mask.\n"
+                       "The matte is chosen by the Matte (default Source Alpha): the source's alpha (or its inverse), the luminance or alpha (or the inverse) of the optional Matte input, or none, which moves nothing without the Vector input. Erode (default 0) shrinks (or, negative, grows) it first. Threshold and Softness only shape the edge mask.\n"
                        "\n"
                        "Source Premultiplied: check it when the input's colour is premultiplied by its alpha, as a keyer outputs it; the colour is then unpremultiplied before it is sampled. Leave it unchecked for a straight (unpremultiplied) input.\n"
                        "\n"
@@ -200,7 +224,8 @@ struct EdgeDistortOp {
      * gather of geometry().halo that grows the region of definition by the amount; renderOp()
      * computes the warp over the window. On the GPU the recorder computes the matte, its blur, the
      * displacement, the straight plate and the warp with the composite (Kernels/edgedistort.slang).
-     * The GPU takes the colour planes only and no erosion beyond EdgeFillKit::kGpuMaxErodeRadius.
+     * The GPU takes the colour planes only, no erosion beyond EdgeFillKit::kGpuMaxErodeRadius,
+     * and no region of definition, grown by the halo, whose plate the device cannot bind.
      **/
     PassList passes(const Params& params,
                     const PassContext& context) const;
@@ -209,7 +234,8 @@ struct EdgeDistortOp {
                                        const PassContext& context) const;
 
     /**
-     * @brief The sizes params give at context's scale and pixel aspect ratio.
+     * @brief The sizes params give at context's scale and pixel aspect ratio: Amount, Blur and
+     * Erode are each their size along y, and their size over the pixel aspect ratio along x.
      **/
     static EdgeDistortGeometry geometry(const Params& params,
                                         const PassContext& context) WARN_UNUSED_RETURN;

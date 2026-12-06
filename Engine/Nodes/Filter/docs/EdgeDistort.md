@@ -34,9 +34,9 @@ Search tags: extend, edge extend, distort, edge distort.
 ## Knobs
 
 - **Matte** (default Source Alpha): the matte whose edge the image is distorted along. Options:
-  None (nothing moves), Source Alpha, Source Inverted Alpha, Matte Luminance, Matte Inverted
-  Luminance, Matte Alpha and Matte Inverted Alpha. The Matte options read the optional Matte input;
-  luminance uses the working space's luma weights.
+  None (nothing moves without the Vector input), Source Alpha, Source Inverted Alpha, Matte
+  Luminance, Matte Inverted Luminance, Matte Alpha and Matte Inverted Alpha. The Matte options read
+  the optional Matte input; luminance uses the working space's luma weights.
 - **Source Premultiplied** (default off): check it when the input's colour is premultiplied, as a
   keyer outputs it. The colour is divided by the alpha (where that exceeds 1e-6) before the warp.
 - **Threshold** (default 1): the matte value at or above which a pixel is solid in the edge mask,
@@ -72,7 +72,8 @@ Mask and mix are the host's stages.
 ## Edge cases
 
 - **Amount 0**: nothing moves; the output is the input, apart from the premultiply round trip.
-- **Matte None**, or a Matte option with no Matte connected: the matte is flat, so nothing moves.
+- **Matte None**, or a Matte option with no Matte connected: the matte is flat, so nothing moves
+  without the Vector input.
 - **Flat regions**: inside or far outside the matte the slope is 0, so those pixels keep their
   colour exactly.
 - **Vector input with one channel**: it reads 0, so nothing moves.

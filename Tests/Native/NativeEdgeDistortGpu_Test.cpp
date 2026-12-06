@@ -26,6 +26,8 @@
 #include "Global/Macros.h"
 
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
 #include <list>
 #include <string>
 #include <vector>
@@ -249,6 +251,41 @@ TEST_F(NativeEdgeDistortGpuTest, EligibilityFollowsTheErosionAndThePlane)
     EXPECT_FALSE(effect->canRenderOnGpu(mask)) << "the edge mask's plane";
 }
 
+// The plate, four floats a pixel of the region of definition grown by the halo, is the largest
+// buffer the recorder allocates; a region whose plate the device cannot bind renders on the CPU.
+TEST_F(NativeEdgeDistortGpuTest, ExtentPastTheScratchLimitRendersOnTheCpu)
+{
+#ifdef NATRON_HAVE_GPU
+    const bool supported = true;
+#else
+    const bool supported = false;
+#endif
+    NodePtr source = makeSource(kSourceX, kSourceY, false);
+    NodePtr node = makeNode(source, NodePtr(), NodePtr());
+    StagedImageEffect* effect = effectOf(node);
+    ASSERT_TRUE(effect != NULL);
+
+    EdgeDistortParams params;
+    params.filter = Resampler::FilterSpec(Resampler::eFilterCubic);
+    PassContext context;
+    context.scale = RenderScale::identity;
+    const int halo = EdgeDistortOp::geometry(params, context).halo;
+    ASSERT_GT(halo, 0);
+    const RectI rod = pixelRoD(node);
+    const RectI domain(rod.x1 - halo, rod.y1 - halo, rod.x2 + halo, rod.y2 + halo);
+    const uint64_t plateBytes = (uint64_t)domain.area() * 4 * sizeof(float);
+
+    GpuQuery query = colourQuery();
+    query.maxScratchBytes = plateBytes;
+    EXPECT_EQ(supported, effect->canRenderOnGpu(query)) << "the plate fits";
+    query.maxScratchBytes -= sizeof(float);
+    EXPECT_FALSE(effect->canRenderOnGpu(query)) << "the plate, one float short";
+    query.maxScratchBytes = (uint64_t)rod.area() * 4 * sizeof(float);
+    EXPECT_FALSE(effect->canRenderOnGpu(query)) << "the region of definition fits, not grown by the halo";
+    query.maxScratchBytes = UINT64_MAX;
+    EXPECT_EQ(supported, effect->canRenderOnGpu(query)) << "no limit";
+}
+
 // The node weighs as a filter whose size is the larger of its reaches, Amount or Blur.
 TEST_F(NativeEdgeDistortGpuTest, GpuWeightGrowsWithTheReach)
 {
@@ -362,4 +399,35 @@ TEST_F(NativeEdgeDistortGpuTest, SubWindowMatchesTheCpu)
             expectParity({ source, node }, node, window, name);
         }
     }
+}
+
+// Disconnecting the Vector input returns the node to the matte's slope: it renders as a node that
+// never had one, on the GPU and on the CPU.
+TEST_F(NativeEdgeDistortGpuTest, DisconnectedVectorMatchesANodeWithoutIt)
+{
+    NodePtr source = makeSource(kSourceX, kSourceY, true);
+    NodePtr vector = makeSource(3, -2, true);
+    NodePtr node = makeNode(source, NodePtr(), vector);
+    NodePtr fresh = makeNode(source, NodePtr(), NodePtr());
+    ASSERT_TRUE(bool(node) && bool(fresh));
+    const RectI rod = pixelRoD(fresh);
+    ASSERT_EQ(rod, pixelRoD(node));
+
+    expectParity({ source, vector, node }, node, rod, "with the Vector input");
+    disconnectNodes(vector, node, true);
+    const EndToEndResult disconnected = renderEndToEnd({ source, node }, node, rod, kTime);
+    if (disconnected.skipped) {
+        return;
+    }
+    ASSERT_TRUE(disconnected.ok) << disconnected.error;
+    EXPECT_EQ(1u, disconnected.gpuTasksPerNode.count(node->getScriptName_mt_safe())) << "the region fell back to the CPU";
+    const EndToEndResult expected = renderEndToEnd({ source, fresh }, fresh, rod, kTime);
+    ASSERT_TRUE(expected.ok) << expected.error;
+    EXPECT_EQ(1u, expected.gpuTasksPerNode.count(fresh->getScriptName_mt_safe())) << "the region fell back to the CPU";
+
+    ASSERT_EQ((std::size_t)rod.area() * 4, expected.gpu.size());
+    ASSERT_EQ(expected.gpu.size(), disconnected.gpu.size());
+    EXPECT_EQ(0, std::memcmp(expected.gpu.data(), disconnected.gpu.data(), expected.gpu.size() * sizeof(float))) << "on the GPU";
+    ASSERT_EQ(expected.cpu.size(), disconnected.cpu.size());
+    EXPECT_EQ(0, std::memcmp(expected.cpu.data(), disconnected.cpu.data(), expected.cpu.size() * sizeof(float))) << "on the CPU";
 }

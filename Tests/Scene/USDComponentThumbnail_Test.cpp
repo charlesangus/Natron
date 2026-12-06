@@ -43,6 +43,9 @@
 #include <OpenColorIO/OpenColorIO.h>
 #include <OpenImageIO/imageio.h>
 
+#include <QByteArray>
+#include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -565,6 +568,76 @@ protected:
         return writer && writer->buildThumbnailScene(top, scene, warnings);
     }
 
+    struct FileState {
+        QByteArray bytes;
+        QDateTime modified;
+    };
+
+    std::map<QString, FileState> layerFileStates() const
+    {
+        std::map<QString, FileState> states;
+
+        for (const char* name : kLayerFiles) {
+            const QString path = folder().filePath(QString::fromUtf8(name));
+            QFile file(path);
+            FileState state;
+            if (file.open(QIODevice::ReadOnly)) {
+                state.bytes = file.readAll();
+            }
+            state.modified = QFileInfo(path).lastModified();
+            states[path] = state;
+        }
+
+        return states;
+    }
+
+    static USDComponentOutput* outputOf(const NodePtr& node)
+    {
+        USDComponentOutput* writer = dynamic_cast<USDComponentOutput*>(node->getEffectInstance().get());
+
+        EXPECT_TRUE(writer != NULL);
+
+        return writer;
+    }
+
+    // Waits for the thumbnail write to end and for what it queued to the main thread to run.
+    static bool settleThumbnailWrite(const NodePtr& node)
+    {
+        const bool idle = outputOf(node)->waitThumbnailWrite(30000);
+
+        QCoreApplication::processEvents();
+
+        return idle;
+    }
+
+    static bool waitFor(const std::atomic<bool>& flag)
+    {
+        const Clock::time_point deadline = Clock::now() + std::chrono::seconds(20);
+
+        while (!flag.load() && (Clock::now() < deadline)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+
+        return flag.load();
+    }
+
+    // Holds the first render of the thumbnail write inside the render until release is set.
+    static void holdFirstRender(std::atomic<int>* renders,
+                                std::atomic<bool>* entered,
+                                std::atomic<bool>* release)
+    {
+        RenderDelegates::setRenderFaultHook([renders, entered, release]() {
+            if (renders->fetch_add(1) != 0) {
+                return;
+            }
+            *entered = true;
+            const Clock::time_point deadline = Clock::now() + std::chrono::seconds(20);
+            while (!release->load() && (Clock::now() < deadline)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+        });
+    }
+
     void expectLayerFilesWritten()
     {
         for (const char* name : kLayerFiles) {
@@ -1052,6 +1125,133 @@ expectTightFit(const PXR_NS::GfRange3d& bounds,
     EXPECT_LE(depth, 1.);
 }
 } // anonymous namespace
+
+TEST_F(USDComponentThumbnailTest, WriteThumbnailRewritesOnlyTheThumbnail)
+{
+    NodePtr output = chairOutput();
+    ASSERT_TRUE(bool(output));
+    setMode(output, USDComponentOutput::eThumbnailModeNone);
+    ASSERT_EQ(eStatusOK, write(output));
+    ASSERT_FALSE(QFileInfo::exists(thumbnailPath()));
+    expectLayerFilesWritten();
+    const std::map<QString, FileState> before = layerFileStates();
+
+    const QString source = _dir.filePath(QString::fromUtf8("picture.png"));
+    const float colour[4] = { 0.f, 1.f, 0.f, 1.f };
+    ASSERT_TRUE(writeImage(source, OIIO::TypeDesc::UINT8, colour));
+    setMode(output, USDComponentOutput::eThumbnailModeFile);
+    setThumbnailFile(output, source);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    ASSERT_TRUE(outputOf(output)->startThumbnailWrite());
+    ASSERT_TRUE(settleThumbnailWrite(output));
+    int type = 0;
+    const QString text = message(output, &type);
+    EXPECT_NE((int)eMessageTypeError, type) << text.toStdString();
+    EXPECT_NE((int)eMessageTypeWarning, type) << text.toStdString();
+    ASSERT_TRUE(QFileInfo(thumbnailPath()).isFile());
+
+    const std::map<QString, FileState> after = layerFileStates();
+    ASSERT_EQ(before.size(), after.size());
+    for (const std::pair<const QString, FileState>& entry : before) {
+        const std::map<QString, FileState>::const_iterator found = after.find(entry.first);
+        ASSERT_TRUE(found != after.end());
+        EXPECT_EQ(entry.second.bytes, found->second.bytes) << entry.first.toStdString();
+        EXPECT_EQ(entry.second.modified, found->second.modified) << entry.first.toStdString();
+    }
+}
+
+TEST_F(USDComponentThumbnailTest, WriteThumbnailPressedFromTheKnob)
+{
+    NodePtr output = chairOutput();
+    ASSERT_TRUE(bool(output));
+    setMode(output, USDComponentOutput::eThumbnailModeNone);
+    ASSERT_EQ(eStatusOK, write(output));
+    const QString source = _dir.filePath(QString::fromUtf8("picture.png"));
+    const float colour[4] = { 1.f, 0.f, 0.f, 1.f };
+    ASSERT_TRUE(writeImage(source, OIIO::TypeDesc::UINT8, colour));
+    setMode(output, USDComponentOutput::eThumbnailModeFile);
+    setThumbnailFile(output, source);
+
+    KnobButton* button = getKnob<KnobButton>(output, kUSDComponentOutputParamWriteThumbnail);
+    ASSERT_TRUE(button != NULL);
+    EXPECT_EQ(std::string("Write Thumbnail"), button->getLabel());
+    button->trigger();
+    ASSERT_TRUE(settleThumbnailWrite(output));
+    EXPECT_TRUE(QFileInfo(thumbnailPath()).isFile());
+}
+
+TEST_F(USDComponentThumbnailTest, WriteThumbnailWithoutTheTopFileIsAnError)
+{
+    NodePtr output = chairOutput();
+    ASSERT_TRUE(bool(output));
+    setMode(output, USDComponentOutput::eThumbnailModeInput);
+
+    EXPECT_FALSE(outputOf(output)->startThumbnailWrite());
+    int type = 0;
+    const QString text = message(output, &type);
+    EXPECT_EQ((int)eMessageTypeError, type) << text.toStdString();
+    EXPECT_TRUE(text.contains(QString::fromUtf8("chair.usd"))) << text.toStdString();
+    EXPECT_TRUE(settleThumbnailWrite(output));
+    EXPECT_FALSE(QFileInfo::exists(thumbnailPath()));
+    EXPECT_FALSE(QFileInfo::exists(topPath()));
+}
+
+TEST_F(USDComponentThumbnailTest, ASecondWriteThumbnailCancelsTheFirst)
+{
+    renderUtilityOnCpu(1);
+    NodePtr output = chairOutput(kSphereChair);
+    ASSERT_TRUE(bool(output));
+    setMode(output, USDComponentOutput::eThumbnailModeNone);
+    ASSERT_EQ(eStatusOK, write(output));
+    setMode(output, USDComponentOutput::eThumbnailModeAutomatic);
+    setResolution(output, 64, 64);
+
+    std::atomic<int> renders(0);
+    std::atomic<bool> entered(false);
+    std::atomic<bool> release(false);
+    holdFirstRender(&renders, &entered, &release);
+    ASSERT_TRUE(outputOf(output)->startThumbnailWrite());
+    ASSERT_TRUE(waitFor(entered));
+    EXPECT_FALSE(QFileInfo::exists(thumbnailPath()));
+
+    ASSERT_TRUE(outputOf(output)->startThumbnailWrite());
+    release = true;
+    ASSERT_TRUE(settleThumbnailWrite(output));
+    RenderDelegates::setRenderFaultHook(std::function<void()>());
+
+    EXPECT_EQ(2, renders.load());
+    int type = 0;
+    const QString text = message(output, &type);
+    EXPECT_NE((int)eMessageTypeError, type) << text.toStdString();
+    EXPECT_TRUE(QFileInfo(thumbnailPath()).isFile());
+}
+
+TEST_F(USDComponentThumbnailTest, AKnobChangeCancelsTheWriteThumbnailInFlight)
+{
+    renderUtilityOnCpu(1);
+    NodePtr output = chairOutput(kSphereChair);
+    ASSERT_TRUE(bool(output));
+    setMode(output, USDComponentOutput::eThumbnailModeNone);
+    ASSERT_EQ(eStatusOK, write(output));
+    setMode(output, USDComponentOutput::eThumbnailModeAutomatic);
+    setResolution(output, 64, 64);
+
+    std::atomic<int> renders(0);
+    std::atomic<bool> entered(false);
+    std::atomic<bool> release(false);
+    holdFirstRender(&renders, &entered, &release);
+    ASSERT_TRUE(outputOf(output)->startThumbnailWrite());
+    ASSERT_TRUE(waitFor(entered));
+
+    setThumbnailFrame(output, 2);
+    release = true;
+    ASSERT_TRUE(settleThumbnailWrite(output));
+    RenderDelegates::setRenderFaultHook(std::function<void()>());
+
+    EXPECT_EQ(1, renders.load());
+    EXPECT_FALSE(QFileInfo::exists(thumbnailPath()));
+}
 
 TEST(USDComponentThumbnailCameraTest, UnitCubesFitAtEveryScale)
 {

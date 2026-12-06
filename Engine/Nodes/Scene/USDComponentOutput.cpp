@@ -42,6 +42,7 @@
 #include <QString>
 #include <QStringList>
 
+#include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
@@ -347,6 +348,23 @@ copyStageMetadata(const PXR_NS::SdfLayerRefPtr& from,
 }
 } // anonymous namespace
 
+namespace {
+// The abort flag of the thumbnail write the thread runs, which has no render to carry one.
+thread_local AbortableRenderInfoPtr tThumbnailJob;
+
+struct ThumbnailJobScope {
+    explicit ThumbnailJobScope(const AbortableRenderInfoPtr& job)
+    {
+        tThumbnailJob = job;
+    }
+
+    ~ThumbnailJobScope()
+    {
+        tThumbnailJob.reset();
+    }
+};
+} // anonymous namespace
+
 struct USDComponentOutput::Memo {
     std::mutex mutex;
     // Keyed on hashParts(), a few at once, so that a viewer's and a render's evaluations do not
@@ -366,6 +384,8 @@ USDComponentOutput::USDComponentOutput(NodePtr node)
 
 USDComponentOutput::~USDComponentOutput()
 {
+    cancelThumbnailWrite();
+    _thumbnailWorker.stop();
 }
 
 const NodeSpec*
@@ -378,6 +398,8 @@ void
 USDComponentOutput::quitBackgroundWork(bool blocking)
 {
     _menuRefresh.quit(blocking);
+    cancelThumbnailWrite();
+    _thumbnailWorker.drain(blocking);
 }
 
 std::string
@@ -826,6 +848,14 @@ USDComponentOutput::initializeKnobs()
     thumbnailPage->addKnob(thumbnailBackgroundColor);
     _thumbnailBackgroundColor = thumbnailBackgroundColor;
 
+    KnobButtonPtr writeThumbnailButton = createKnob<KnobButton>(tr("Write Thumbnail"));
+    writeThumbnailButton->setName(kUSDComponentOutputParamWriteThumbnail);
+    writeThumbnailButton->setHintToolTip(tr("Writes thumbnail.png again, as Thumbnail Mode says, into the folder already written "
+                                            "at Location, without writing the component's layers. It runs in the background; "
+                                            "pressing again or changing a knob stops it."));
+    thumbnailPage->addKnob(writeThumbnailButton);
+    _writeThumbnailButton = writeThumbnailButton;
+
     refreshKnobsEnabled();
 } // USDComponentOutput::initializeKnobs
 
@@ -885,6 +915,13 @@ USDComponentOutput::knobChanged(KnobI* k,
     if (reason == eValueChangedReasonTimeChanged) {
         return false;
     }
+    KnobButtonPtr writeThumbnailButton = _writeThumbnailButton.lock();
+    if (writeThumbnailButton && (k == writeThumbnailButton.get())) {
+        startThumbnailWrite();
+
+        return true;
+    }
+    cancelThumbnailWrite();
     KnobStringPtr rootPrim = _rootPrim.lock();
     if (rootPrim && (k == rootPrim.get())) {
         followRootPrim();
@@ -1473,7 +1510,7 @@ USDComponentOutput::writeThumbnail(const QString& topPath,
     AppInstancePtr app = getApp();
     const ProjectPtr project = app ? app->getProject() : ProjectPtr();
     if (!modeKnob || !fileKnob || !frameKnob || !project) {
-        return !aborted();
+        return !thumbnailAborted();
     }
     const auto warn = [warnings](const QString& reason) {
         *warnings += tr("No thumbnail was written: %1").arg(reason);
@@ -1489,7 +1526,7 @@ USDComponentOutput::writeThumbnail(const QString& topPath,
             warn(tr("%1 could not be made the thumbnail: %2").arg(source, QString::fromStdString(error)));
         }
 
-        return !aborted();
+        return !thumbnailAborted();
     }
     case eThumbnailModeInput:
         break;
@@ -1497,7 +1534,7 @@ USDComponentOutput::writeThumbnail(const QString& topPath,
         ComponentThumbnail::Scene scene;
         QStringList reasons;
         const bool built = buildThumbnailScene(topPath, &scene, &reasons);
-        if (aborted()) {
+        if (thumbnailAborted()) {
             return false;
         }
         for (const QString& reason : reasons) {
@@ -1510,7 +1547,7 @@ USDComponentOutput::writeThumbnail(const QString& topPath,
         return renderThumbnail(scene, path, warnings);
     }
     default:
-        return !aborted();
+        return !thumbnailAborted();
     }
 
     const EffectInstancePtr connected = getInput(kUSDComponentOutputInputThumbnail);
@@ -1534,12 +1571,12 @@ USDComponentOutput::writeThumbnail(const QString& topPath,
     if ((rodStatus == eStatusFailed) || rod.isNull()) {
         warn(tr("the image of %1 is empty at frame %2.").arg(nodeName).arg(frame));
 
-        return !aborted();
+        return !thumbnailAborted();
     }
     if (rod.isInfinite()) {
         warn(tr("the image of %1 is infinite at frame %2.").arg(nodeName).arg(frame));
 
-        return !aborted();
+        return !thumbnailAborted();
     }
     const NodeMetadataConstPtr metadata = effect->getRenderMetadata(frame, ViewIdx(0));
     const RectI window = rod.toPixelEnclosing(0, metadata ? metadata->getPixelAspectRatio(-1) : 1.);
@@ -1559,10 +1596,10 @@ USDComponentOutput::writeThumbnail(const QString& topPath,
     const std::string uri = source.getUri(frame);
     LiveTextureBufferConstPtr buffer = store.find(uri);
     if (!buffer) {
-        store.prepare(LiveTextureSourceList(1, source), frame, [this]() {
-            return aborted();
+        store.prepare(LiveTextureSourceList(1, source), frame, [this, job = tThumbnailJob]() {
+            return aborted() || (job && job->isAborted());
         });
-        if (aborted()) {
+        if (thumbnailAborted()) {
             return false;
         }
         buffer = store.find(uri);
@@ -1586,8 +1623,119 @@ USDComponentOutput::writeThumbnail(const QString& topPath,
         warn(tr("cannot write %1: %2").arg(path, QString::fromStdString(error)));
     }
 
-    return !aborted();
+    return !thumbnailAborted();
 } // USDComponentOutput::writeThumbnail
+
+bool
+USDComponentOutput::thumbnailAborted() const
+{
+    return aborted() || (tThumbnailJob && tThumbnailJob->isAborted());
+}
+
+void
+USDComponentOutput::cancelThumbnailWrite()
+{
+    std::lock_guard<std::mutex> l(_thumbnailLock);
+
+    if (_thumbnailJob) {
+        _thumbnailJob->setAborted();
+    }
+}
+
+bool
+USDComponentOutput::waitThumbnailWrite(int timeoutMs) const
+{
+    return _thumbnailWorker.waitIdle(timeoutMs);
+}
+
+bool
+USDComponentOutput::startThumbnailWrite()
+{
+    cancelThumbnailWrite();
+
+    const auto fail = [this](const QString& message) {
+        setPersistentMessage(eMessageTypeError, message.toStdString());
+
+        return false;
+    };
+    std::string usdError;
+    if (!SceneOps::checkUsdRuntime(&usdError)) {
+        return fail(QString::fromStdString(usdError));
+    }
+    KnobOutputFilePtr locationKnob = _location.lock();
+    KnobChoicePtr modeKnob = _thumbnailMode.lock();
+    if (!locationKnob || !modeKnob) {
+        return fail(tr("The node is being destroyed"));
+    }
+    double firstFrame = 0.;
+    double lastFrame = 0.;
+    getFrameRange(&firstFrame, &lastFrame);
+    const QString pattern = locationKnob->generateFileNameAtTime((int)std::floor(firstFrame), ViewIdx(0));
+    if (pattern.isEmpty()) {
+        return fail(tr("No file to write: set Location."));
+    }
+    const QString topPath = QDir::cleanPath(QDir::current().absoluteFilePath(pattern));
+    if (!isUsdFileName(topPath)) {
+        return fail(tr("%1 is not a USD file name: it must end in .usd, .usda or .usdc.").arg(topPath));
+    }
+    if (!QFileInfo(topPath).isFile()) {
+        return fail(tr("%1 does not exist: write the component before writing its thumbnail.").arg(topPath));
+    }
+    if (modeKnob->getValue() == eThumbnailModeNone) {
+        clearPersistentMessage(false);
+        setPersistentMessage(eMessageTypeWarning, tr("Thumbnail Mode is None: there is no thumbnail to write.").toStdString());
+
+        return false;
+    }
+    const QString path = QDir::cleanPath(QFileInfo(topPath).absoluteDir().absoluteFilePath(QString::fromUtf8(ComponentThumbnail::kFileName)));
+
+    const AbortableRenderInfoPtr job = AbortableRenderInfo::create(true, 0);
+    {
+        std::lock_guard<std::mutex> l(_thumbnailLock);
+        _thumbnailJob = job;
+    }
+    const EffectInstanceWPtr weakSelf = weak_from_this();
+    _thumbnailWorker.post(getApp(), [this, weakSelf, job, topPath, path]() {
+        // Held until the job ends, so the node outlives it; released on the main thread.
+        const SceneNodeAuthoring::EffectReleasedOnMainThread held(weakSelf.lock());
+        if (!held.get() || job->isAborted()) {
+            return;
+        }
+        QStringList warnings;
+        bool completed = false;
+        {
+            const ThumbnailJobScope scope(job);
+            try {
+                completed = writeThumbnail(topPath, path, &warnings);
+            } catch (...) {
+                warnings += tr("No thumbnail was written: the thumbnail could not be made.");
+                completed = true;
+            }
+        }
+        if (!completed || job->isAborted()) {
+            return;
+        }
+        QMetaObject::invokeMethod(this, [this, job, warnings]() { finishThumbnailWrite(job, warnings); }, Qt::QueuedConnection); }, []() {});
+
+    return true;
+}
+
+void
+USDComponentOutput::finishThumbnailWrite(const AbortableRenderInfoPtr& job,
+                                         const QStringList& warnings)
+{
+    {
+        std::lock_guard<std::mutex> l(_thumbnailLock);
+        if ((_thumbnailJob != job) || job->isAborted()) {
+            return;
+        }
+        _thumbnailJob.reset();
+    }
+    clearPersistentMessage(false);
+    if (!warnings.isEmpty()) {
+        setPersistentMessage(eMessageTypeWarning, warnings.join(QLatin1Char('\n')).toStdString());
+    }
+}
 
 bool
 USDComponentOutput::renderThumbnail(const ComponentThumbnail::Scene& scene,
@@ -1606,7 +1754,7 @@ USDComponentOutput::renderThumbnail(const ComponentThumbnail::Scene& scene,
     if (!rendererKnob || !resolutionKnob || !backgroundKnob || !colorKnob || !project) {
         warn(tr("the node is being destroyed."));
 
-        return !aborted();
+        return !thumbnailAborted();
     }
 
     HydraRender::Request request;
@@ -1622,8 +1770,8 @@ USDComponentOutput::renderThumbnail(const ComponentThumbnail::Scene& scene,
     request.showProxy = false;
     request.showGuides = false;
     request.renderer = rendererKnob->getActiveEntry().id;
-    request.aborted = [this]() {
-        return aborted();
+    request.aborted = [this, job = tThumbnailJob]() {
+        return aborted() || (job && job->isAborted());
     };
     request.threads = appPTR->getStableNCPUsForEffect();
     request.interactive = false;
@@ -1636,7 +1784,7 @@ USDComponentOutput::renderThumbnail(const ComponentThumbnail::Scene& scene,
     std::string error;
     const bool rendered = HydraRender::render(request, &result, &error);
     HydraRender::release(this);
-    if (aborted()) {
+    if (thumbnailAborted()) {
         return false;
     }
     const QString rendererName = QString::fromStdString(rendererKnob->getActiveEntry().label);
@@ -1682,7 +1830,7 @@ USDComponentOutput::renderThumbnail(const ComponentThumbnail::Scene& scene,
         warn(tr("cannot write %1: %2").arg(path, QString::fromStdString(error)));
     }
 
-    return !aborted();
+    return !thumbnailAborted();
 } // USDComponentOutput::renderThumbnail
 
 bool
@@ -1719,8 +1867,8 @@ USDComponentOutput::buildThumbnailScene(const QString& topPath,
 
     if (const EffectInstancePtr input = getInput(kUSDComponentOutputInputThumbnailScene)) {
         std::string error;
-        const RenderRoIRetCode code = input->evaluateScene(EvaluateSceneArgs(settings.frame, ViewIdx(0)), &settings.extraScene, &error);
-        if (aborted() || (code == eRenderRoIRetCodeAborted)) {
+        const RenderRoIRetCode code = input->evaluateScene(EvaluateSceneArgs(settings.frame, ViewIdx(0), SceneEvaluationContext(), tThumbnailJob), &settings.extraScene, &error);
+        if (thumbnailAborted() || (code == eRenderRoIRetCodeAborted)) {
             return false;
         }
         if (code != eRenderRoIRetCodeOk) {

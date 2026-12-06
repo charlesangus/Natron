@@ -30,6 +30,7 @@
 
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -79,6 +80,7 @@
 #define kUSDComponentOutputParamThumbnailDefaultLights "thumbnailDefaultLights"
 #define kUSDComponentOutputParamThumbnailBackground "thumbnailBackground"
 #define kUSDComponentOutputParamThumbnailBackgroundColor "thumbnailBackgroundColor"
+#define kUSDComponentOutputParamWriteThumbnail "writeThumbnail"
 
 #define kUSDComponentOutputInputScene 0
 #define kUSDComponentOutputInputThumbnail 1
@@ -112,6 +114,11 @@ struct Scene;
  * write left that this one did not produce, and reloads the written files open in the session.
  * Once the layer files are written, the thumbnail is written as Thumbnail Mode says
  * (ComponentThumbnail): a thumbnail that cannot be written is a warning, and the write succeeds.
+ *
+ * Write Thumbnail rewrites only the thumbnail of the folder already written at Location, as
+ * Thumbnail Mode says, on a worker so that the main thread never waits for a render or for the
+ * Thumbnail input. A press, any other knob change or the node's removal cancels the one still
+ * running; the job holds the node until it ends, so it never outlives it.
  *
  * Default Geometry Variant and Default Material Variant list the variants of the geometry's and
  * the materials' variant sets, filled on a worker from the input scene. Every other variant set
@@ -197,6 +204,22 @@ public:
                              ComponentThumbnail::Scene* scene,
                              QStringList* warnings);
 
+    /**
+     * @brief What pressing Write Thumbnail does: cancels the thumbnail write still running, then
+     * starts one on a worker that writes thumbnail.png beside the top file at Location, touching
+     * no layer file. Sets an error message and returns false, starting nothing, when the top
+     * file is missing or Location is no USD file name; Thumbnail Mode None is a warning, since
+     * there is nothing to write. The worker's warnings become the node's message once it ends
+     * uncancelled. Main thread.
+     **/
+    bool startThumbnailWrite();
+
+    // Cancels the thumbnail write still running, if any, without waiting for it. Any thread.
+    void cancelThumbnailWrite();
+
+    // Waits up to timeoutMs for the worker to hold no thumbnail write. False on timeout. Any thread.
+    bool waitThumbnailWrite(int timeoutMs) const;
+
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void quitBackgroundWork(bool blocking) OVERRIDE FINAL;
@@ -255,6 +278,10 @@ private:
     bool writeThumbnail(const QString& topPath,
                         const QString& path,
                         QStringList* warnings);
+    // Whether the write the calling thread works for is aborted: the render's, or that of a thumbnail write's worker.
+    bool thumbnailAborted() const;
+    void finishThumbnailWrite(const AbortableRenderInfoPtr& job,
+                              const QStringList& warnings);
 
     KnobStringWPtr _rootPrim;
     KnobBoolWPtr _classInherits;
@@ -290,8 +317,13 @@ private:
     KnobBoolWPtr _thumbnailDefaultLights;
     KnobChoiceWPtr _thumbnailBackground;
     KnobColorWPtr _thumbnailBackgroundColor;
+    KnobButtonWPtr _writeThumbnailButton;
     std::atomic<bool> _menuRefreshPending;
     SceneMenuRefresh _menuRefresh;
+    SceneWorker _thumbnailWorker;
+    mutable std::mutex _thumbnailLock;
+    // The latest thumbnail write's abort flag; its result is applied only while it is this one.
+    AbortableRenderInfoPtr _thumbnailJob;
 
     // The parts last flattened and what validating them found; defined with USD in the source
     // file.

@@ -120,6 +120,15 @@ do not replace the component's.
 
 The render waits for the renderer to finish; cancelling the write stops it.
 
+#### Write Thumbnail
+
+**Write Thumbnail** rewrites only `thumbnail.png`, as Thumbnail Mode says, in the
+folder already written at Location; no layer file is touched. It is an error
+when the top file does not exist yet, and a warning when Thumbnail Mode is
+None. It runs in the background, so the interface stays usable. Pressing it
+again, or changing any knob of the node, stops the one still running. Warnings
+are the same as a write's.
+
 #### When no thumbnail can be written
 
 A thumbnail that cannot be written is a warning on the node, and the component is

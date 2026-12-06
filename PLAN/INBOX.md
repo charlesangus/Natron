@@ -60,3 +60,7 @@
 ### 2026-12-05T23:59:00-05:00 — change-request
 - refs: none
 - New E2 milestone, suggested name "GUI Watchdog Native Stacks": when the GUI-test watchdog (Tests/gui/guitest.py / run-gui-test.sh) times out, it records only Python faulthandler stacks, so a hang inside a C++ call (a modal dialog, a blocking quit) can't be told apart from a deadlock. Also record the active modal widget (QApplication.activeModalWidget() title/text) and, where available, native stacks (eu-stack or gdb batch) of the Natron process. Found in M631 - Main GUI Check Failures, where m275's hang at app.resetProject() had to be diagnosed by inference.
+
+### 2026-12-06T19:30:00Z — change-request
+- refs: none
+- Pre-existing test weakness (found during M586 - USD Component Builder): `NatronUtilityLights.RaysThatMissShowTheDomeBesideGeometry` in `Tests/Scene/NatronUtilityLights_Test.cpp` checks that "the dome lights the ball" at a pixel the unit ball does not cover (rays through the centre pixels pass ~1.1 units from the axis), so it passes off the dome colour of a miss. Fix the scene (a larger ball, as M586 did for its new tests with `kCentreBallRadius = 3`) so the check samples a real hit.

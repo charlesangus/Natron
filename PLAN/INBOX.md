@@ -72,3 +72,7 @@
 ### 2026-12-06T21:30:00Z — change-request
 - refs: none
 - Follow-up from merging main (F42 - Geometry USD Bridge Controls) into F41 - Native Geometry Scene Index: `GeoSceneIndex::sameOptions()` (`Engine/Nodes/Geometry/GeoSceneIndex.cpp` ~516) compares only `rootPath`, `packedMode`, `defaultPointWidth` and `inputScene`, ignoring the ~40 `GeoUsdConvertOptions` fields F42 added. Harmless today (the viewer passes only default-option converters), but a non-default converter would be treated as unchanged and serve stale data. Small milestone: compare every option (or an options hash) and add a unit test that a changed option re-serves. Suggested name: "Scene Index Option Compare", epic E9, after F41 lands.
+
+### 2026-12-06T16:30:00Z — change-request
+- refs: M586
+- Follow-up from M586 - USD Component Builder's PR #597 review (finding 6, deferred): the USDComponentGeometryVariants / USDComponentMaterial working-variant selection layer is a view-only edit, but a plain USDWrite still writes it unless Strip Layers Above Breaks is on (USDComponentOutput always drops it). Proposed small milestone "View-Only Layer Entries": a view-only flag on SceneLayerEntry that every writer drops, carried through hashing, USDMerge and the export plan, with USDWrite tests.

@@ -25,6 +25,8 @@ Failing checks (all in `Tests/gui/`):
 
 - 2026-12-05 — Freshness at claim: `m121_routing_mix.py`'s `[adjustbbox]` failure is M643 - AdjustBBox Zero Pixels Fix's whole scope (doing, another PM), so P2.T1 is cancelled here and m121 leaves this milestone's gate. Triage (P1.T1) runs remotely on current main (5dede733f9) via `build.sh fast --gui` with the four remaining scripts; this session has no Docker for local Xvfb runs.
 
+- 2026-12-05 — Triage on main 5dede733f9 (remote run 47592099900, one run per script): `m52_layer_stack.py` and `m600_nodes_selection.py` pass, so P2.T5 and P2.T4 are already fixed on main (verify with a 3-run repeat at the gate before closing them); `m146_panel_viewer_slot.py` still fails the same 4 checks (artifacts in build/m631/g1); m275 pending.
+
 ## Phase 631.1: Reproduce and triage
 
 - [ ] M631.P1.T1 — Reproduce each failure on main under Xvfb and classify it

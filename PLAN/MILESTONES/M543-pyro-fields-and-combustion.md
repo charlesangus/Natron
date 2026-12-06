@@ -61,3 +61,4 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 
 ## Decisions
 - 2026-12-06 — **Phase 1 choices (implementer; confirm at F35 UAT):** knob labels are the readable form of unique script names ("Density Flame Range", "Compute Control Range") rather than the spec's repeated labels; Color Control Field and Color Control Range were added (the colour remap needs a field and range); rates are per second (0.1 → 90% left after 1 s), blur/sharpen radii in world units, Temperature Strength applies only to Pull; new features default off except Create Flame Field (on); flame, Cd, alpha, speed and divergence are exportable but not in the default export list. Expansion is computed on the host (a GPU↔host round trip per substep when on). Compute Range reads the last solved frame in memory. Code: 9f665d8b65.
+- 2026-12-06 — Phase 1 gate g1 fully green (1286/1286) on 9f665d8b65.

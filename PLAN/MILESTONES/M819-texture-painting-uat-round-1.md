@@ -1,14 +1,99 @@
 # M819 - Texture Painting UAT Round 1
 
-> Stub — elaborate into phases/tasks before starting (PLAN-FORMAT.md §5).
+Fixes the F11 - Texture Painting UAT round 1 feedback (user, 2026-12-05). The painting works but isn't usable: after every stroke the viewer sits on "Updating scene..." for seconds to tens of seconds, and memory grows until the kernel kills Natron, even with one UDIM and fewer than 20 strokes. Also: Ctrl for the clone source clashes with camera orbit; Paint Only draws strokes unpremultiplied; "BG<x> Mode" becomes "BG<x> Projection" with Camera and Viewport. Member of F11; branches from and merges into `ship/f11-texture-painting` (the branch PR #502 ships, see Decisions).
 
-Fixes the F11 - Texture Painting UAT round 1 feedback (user, 2026-12-05). The painting works but isn't usable: after every stroke the viewer sits on "updating scene..." for seconds to tens of seconds, and memory grows until the kernel kills Natron, even with one UDIM and fewer than 20 strokes. Also: Ctrl for the clone offset clashes with camera orbit; paint-only mode draws strokes unpremultiplied (they must be premultiplied); "BG<x> Mode" should become "BG<x> Projection" with modes Camera and Viewport. The user asked for a careful performance pass over the whole paint path, and a look at Blender's texture painting code for anything worth learning.
+Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp ~5303) bumps `_strokeCommits`, which is in the content hash, so every pen-up mints a new live-texture `?v=` URI. That forces `LiveTextureStore::prepare` (a full 4K `render()`: upstream re-eval, EXR write and read-back), a stage edit, a Hydra material resync and a Storm reload of the UDIM set. The stroke's in-memory patches (`freezeStroke`/`patchFrozenTextures`/`patchFrozen`, already GPU sub-uploaded) are thrown away at `thaw`. Each stroke also leaves a 256 MB float32 4K buffer (store budget 2 GB, pinned/last-prepared versions kept even over budget, exported to /dev/shm) and a Storm texture per URI that is only collected when a prim is finalized. The store, TexelPages (RAM/4) and journal (RAM/8) budgets are separate and can together exceed physical RAM. Blender, for comparison, marks dirty regions per dab, updates GPU textures in place per UDIM tile, never changes texture identity during a stroke, stores undo as 64x64 tiles on first touch, and re-evaluates the scene once at stroke end.
 
-Blocked on: a profiling and code-reading pass over the paint path (stroke → texture update → scene update → viewer), with Blender's texture paint (`source/blender/editors/sculpt_paint/paint_image_proj.cc` and the partial-update / tiled undo machinery) as a reference, to name where the time and memory go before tasks can be written.
+## Scope
 
-Acceptance sketch:
-- A stroke on a one-UDIM 4K texture updates the viewer interactively (well under a frame budget per dab batch), with no multi-second "updating scene..." stall.
-- Memory stays flat across 100+ strokes in a simple scene (bounded undo/history, no per-stroke full-texture copies or scene rebuild leaks).
-- Clone offset uses a modifier that doesn't clash with camera navigation.
-- Paint-only strokes are premultiplied.
-- "BG<x> Projection" knobs with Camera / Viewport modes; labels match script names.
+**In:**
+- Pen-up and stroke latency to the 3D viewer; memory growth while painting; a GUI bench measuring both.
+- The Ctrl clone-source clash with camera navigation; premultiplied Paint Only display; renaming BG<x> Mode to BG<x> Projection.
+
+**Out:**
+- New brushes, GPU dab rendering, MaterialBake changes, the 2D viewer clone-offset modifier (`isCloneOffsetDragModifier` doesn't clash), USD file writing.
+
+**Edge cases:**
+- Several UDIMs painted in one stroke; undo/redo after a commit; Buffer model sessions; a paint node feeding two materials; a renderer still reading an old version; a tablet Ctrl press; all four navigation presets; cancelling during a sync.
+
+**Assumptions:**
+- Remote GUI runs are Xvfb + llvmpipe with no GPU, so Storm textures live in system RAM there (pessimistic for memory).
+- No backward compatibility: old knob names and choice IDs are not imported.
+
+## Decisions
+
+- 2026-12-06 — Base is `ship/f11-texture-painting`, not the Features table's `feature/f11-texture-painting`: PR #502's head is the ship branch, which carries 36 more F11 commits (Direct paint model, M767) and is what the UAT AppImage was built from. M819's PR targets the ship branch. Main is merged into it at the start (the earlier merge onto the stale feature branch, 9abd6cfd34, was dropped).
+- 2026-12-06 — A stroke commit keeps the live-texture address stable: the patched buffers become the committed version, and paint-only changes no longer drive the URI version. Undo, redo and non-paint changes still bump it.
+- 2026-12-06 — One live version per paint node, plane and UDIM; a superseded version is freed when no renderer holds it.
+- 2026-12-06 — Live tiles stay in memory as half float; EXR is written only for persistence and bake.
+- 2026-12-06 — One memory accountant covers LiveTextureStore, TexelPages and journals; no cap on user data, cold pages spill when over budget.
+- 2026-12-06 — Clone source becomes a Viewer3D mouse binding (proposed default Shift+Ctrl+LMB, pending the user), checked against every navigation preset.
+- 2026-12-06 — Knob `<bg>Projection`, label "<Bg> Projection", choices viewport/Viewport and camera/Camera.
+
+## Phase 819.1: Measure
+
+- [ ] M819.P1.T1 — Expose paint performance counters on the viewport and the store
+  - files: `Gui/SceneViewport.cpp`, `Engine/Nodes/Scene/LiveTextureStore.{h,cpp}`, a gtest under `Tests/Scene/`
+  - approach: add Qt properties natronSceneSyncCount, natronLastSyncMs, natronLiveTextureBytes, natronLiveTextureVersions (per node) and natronPaintPagesBytes; count `prepare()` and `syncScene` calls and time each.
+  - verify: a gtest reads the store counters after two prepares; the P1.T2 script reads the viewport properties.
+  - size: M
+
+- [ ] M819.P1.T2 — Add the paint bench `Tests/gui/m819_paint_perf.py`
+  - files: `Tests/gui/m819_paint_perf.py` (helpers from `Tests/gui/` and `tools/bench/gui/`)
+  - approach: one plane with UDIM 1001 at 4096², USDTexturePaint with the Direct model, 3D viewer at 1920x1080. Drive N=40 strokes with the GUI drag helpers. Per stroke record pen-up → natronSceneSynced with paint idle (ms), time with the "Updating scene" status shown, VmRSS and RssShmem from /proc/self/status, /dev/shm bytes, and the P1.T1 counters. Write JSONL to the output dir; fail only on a crash.
+  - verify: `tools/ci/remote/build.sh fast --gui Tests/gui/m819_paint_perf.py` uploads the JSONL; record the ship-branch baseline numbers in Decisions.
+  - size: M
+
+## Phase 819.2: Performance and memory (ranked by expected impact)
+
+- [ ] M819.P2.T1 — Commit strokes in place without changing the live-texture address
+  - files: `Engine/Nodes/Scene/TexturePaintBase.cpp` (commitStroke, appendNodeContentHash, landDirectPaint, pollPaintIdle), `Engine/Nodes/Scene/LiveTextureStore.{h,cpp}` (thaw, patchFrozen), `Gui/SceneViewport.cpp`
+  - approach: on commit the store adopts the frozen, patched buffers as the current version; the URI version comes only from inputs other than paint, so syncScene sees an unchanged payload. Undo, redo and non-paint changes still bump the version.
+  - verify: a gtest shows the URI is unchanged and prepare is not called after commitStroke; the bench shows natronSceneSyncCount flat across strokes.
+  - size: L
+
+- [ ] M819.P2.T2 — Free superseded live versions and Storm textures promptly
+  - files: `Engine/Nodes/Scene/LiveTextureStore.cpp` (evictLocked, Frozen.patched), `Engine/Nodes/Scene/LiveTextureSharedMemory.cpp`, `Gui/SceneViewport.cpp`
+  - approach: keep the latest version per node/plane/UDIM; release old versions and their /dev/shm exports when their reader count reaches zero; trigger Storm garbage collection when a texture URI is replaced.
+  - verify: a gtest shows at most one version per key after 10 commits; the bench shows natronLiveTextureVersions ≤ UDIM count.
+  - size: M
+
+- [ ] M819.P2.T3 — Keep live tiles in memory and remove the EXR round-trip from render()
+  - files: `Engine/Nodes/Scene/TexturePaintBase.cpp` (ensureTiles, buildTiles, render), `Engine/Nodes/Scene/USDTexturePaintCache.cpp`
+  - approach: a half-float in-memory tile cache under the accountant; render() reads from memory; EXR is written only for save and bake, asynchronously.
+  - verify: a gtest shows a render after a stroke does no readTile/writeTile; pixels match the old path exactly.
+  - size: L
+
+- [ ] M819.P2.T4 — One memory accountant for the store, pages and journals
+  - files: `Engine/Nodes/Scene/TexelPages.h`, `Engine/Nodes/Scene/TexturePaintBase.cpp` (~3763 journal budget), `Engine/Nodes/Scene/LiveTextureStore.cpp`
+  - approach: a shared budget of RAM/2 minus the Natron cache size; over budget, cold pages and versions spill or evict, coldest first. No cap on user data.
+  - verify: a gtest fills all three users past the budget and the total stays at or below it.
+  - size: M
+
+- [ ] M819.P2.T5 — Buffer model: stop recomposing the open session on every edit
+  - files: `Engine/Nodes/Scene/TexturePaintBase.cpp` (getTileCacheKey, getLaidSessions)
+  - approach: leave the open session out of the tile key; the overlay shows it, and it is composed once at bake.
+  - verify: a gtest shows the tile key is stable across stroke edits and changes at bake; the m53 GUI scripts still pass.
+  - size: M
+
+## Phase 819.3: Small fixes
+
+- [ ] M819.P3.T1 — Make the 3D clone source a navigation-safe binding
+  - files: `Gui/ActionShortcuts.{h,cpp}`, `Gui/SceneViewport.cpp` (pressSetsCloneSource and the tablet path), node docs
+  - approach: add a Viewer3D "Set Clone Source" mouse binding (default per the user's answer, proposed Shift+Ctrl+LMB); the mouse and tablet paths both match it instead of a bare Ctrl.
+  - verify: a gtest checks the binding against every binding in all four navigation presets with no overlap; a GUI check confirms Ctrl+drag tumbles while a Clone brush is selected.
+  - size: M
+
+- [ ] M819.P3.T2 — Show Paint Only output premultiplied in every consumer
+  - files: `Engine/Nodes/Scene/USDPreviewSurface.cpp` (~595), `Engine/Nodes/Scene/USDEmissiveMaterial.cpp` (~242), `Engine/Nodes/Scene/SceneDisplayBinding.cpp` (~94), `Engine/Nodes/Scene/LiveTextureStore.cpp`
+  - approach: set `live.premultiplied` wherever the paint node's output is premultiplied, so the store skips its unpremult/colour-fill pass on it.
+  - verify: a GUI pixel check: a 50%-coverage stroke over black reads paint×0.5 in the viewer readback.
+  - size: M
+
+- [ ] M819.P3.T3 — Rename BG<x> Mode to BG<x> Projection with Camera and Viewport
+  - files: `Engine/Nodes/Scene/PaintThrough.{h,cpp}` (~163-179), `Engine/Nodes/Scene/TexturePaintBase.cpp`, `Engine/Nodes/Scene/USDTexturePaintInteract.cpp`, `Engine/Nodes/Scene/USDTexturePaintThroughView.cpp`, `Gui/SceneViewport.cpp`, `Tests/gui/m314_paint_through.py`, docs
+  - approach: script name prefix+"Projection", label "<Bg> Projection"; enum eModeScreen → eProjectionViewport; choices viewport/Viewport and camera/Camera; update the tooltip. Mechanical rename across the listed users.
+  - verify: a gtest finds knob bgProjection with choice IDs {viewport, camera}; m314 passes.
+  - size: M
+
+**Verification gate:** in the remote `m819_paint_perf.py` run (llvmpipe, 4K, 1 UDIM, 40 strokes): pen-up to viewer-synced p95 ≤ 250 ms and no "Updating scene" status after strokes 2–40; natronSceneSyncCount does not increase during strokes; RSS + /dev/shm growth over strokes 5–40 ≤ 300 MB; natronLiveTextureVersions ≤ 1 per UDIM; P3 GUI checks pass; ctest green on the ship branch. User-facing checks go to F11's UAT round 2.

@@ -30,6 +30,7 @@
 
 #include <array>
 #include <string>
+#include <vector>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/GeoOpUtils.h"
@@ -157,6 +158,14 @@ public:
     explicit GeoUVProject(NodePtr node);
 
     virtual ~GeoUVProject();
+
+    /**
+     * @brief For the planar projection, one handle on translate, rotate and scale at the plane's
+     * centre, with the projected square as its outline; none for the camera projection, which the
+     * camera places.
+     **/
+    virtual bool getGeoNodeHandles(double time,
+                                   std::vector<GeoNodeHandle>* handles) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;

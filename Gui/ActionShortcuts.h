@@ -441,6 +441,12 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDActionViewer3DScaleTool "scaleTool"
 #define kShortcutDescActionViewer3DScaleTool "Scale Tool"
 
+#define kShortcutIDActionViewer3DTransformTool "transformTool"
+#define kShortcutDescActionViewer3DTransformTool "Transform Tool"
+
+#define kShortcutIDActionViewer3DNodeHandleTool "nodeHandleTool"
+#define kShortcutDescActionViewer3DNodeHandleTool "Node Handle Tool"
+
 #define kShortcutIDActionViewer3DCycleTool "cycleTransformTool"
 #define kShortcutDescActionViewer3DCycleTool "Cycle Transform Tool"
 
@@ -449,6 +455,30 @@ CLANG_DIAG_ON(uninitialized)
 
 #define kShortcutIDActionViewer3DTogglePivot "toggleTransformPivot"
 #define kShortcutDescActionViewer3DTogglePivot "Toggle Selection Centre/Current Prim Pivot"
+
+#define kShortcutIDActionViewer3DTogglePivotMode "togglePivotMode"
+#define kShortcutDescActionViewer3DTogglePivotMode "Toggle Pivot Mode"
+
+#define kShortcutIDActionViewer3DHandleBigger "transformHandleBigger"
+#define kShortcutDescActionViewer3DHandleBigger "Bigger Transform Handle"
+
+#define kShortcutIDActionViewer3DHandleSmaller "transformHandleSmaller"
+#define kShortcutDescActionViewer3DHandleSmaller "Smaller Transform Handle"
+
+#define kShortcutIDActionViewer3DTogglePersistent "togglePersistentHandle"
+#define kShortcutDescActionViewer3DTogglePersistent "Toggle Persistent Handle"
+
+#define kShortcutIDActionViewer3DToggleDetach "toggleDetachedHandle"
+#define kShortcutDescActionViewer3DToggleDetach "Toggle Detached Handle"
+
+#define kShortcutIDActionViewer3DKeyTransform "keyTransform"
+#define kShortcutDescActionViewer3DKeyTransform "Key Transform"
+
+#define kShortcutIDActionViewer3DToggleSnap "toggleSnap"
+#define kShortcutDescActionViewer3DToggleSnap "Toggle Snapping"
+
+#define kShortcutIDActionViewer3DSnapHold "snapHold"
+#define kShortcutDescActionViewer3DSnapHold "Snap (Hold)"
 
 #define kShortcutIDActionViewer3DSetSelectionOnNode "setSelectionOnCurrentNode"
 #define kShortcutDescActionViewer3DSetSelectionOnNode "Set Selection on Current Node"
@@ -509,6 +539,9 @@ CLANG_DIAG_ON(uninitialized)
 
 #define kShortcutIDActionViewer3DReselect "geoReselect"
 #define kShortcutDescActionViewer3DReselect "Reselect for Current Node"
+
+#define kShortcutIDActionViewer3DPatternSelect "geoPatternSelect"
+#define kShortcutDescActionViewer3DPatternSelect "Select by Pattern"
 
 #define kShortcutIDToggleWipe "toggleWipe"
 #define kShortcutDescToggleWipe "Toggle Wipe"

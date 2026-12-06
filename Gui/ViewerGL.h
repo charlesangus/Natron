@@ -543,6 +543,9 @@ public:
 
     virtual int getCurrentlyDisplayedTime() const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    // The frame texture textureIndex (0 for A, 1 for B) shows; false when it shows no image.
+    bool getDisplayedTextureTime(int textureIndex, int* time) const WARN_UNUSED_RETURN;
+
     QPointF toZoomCoordinates(const QPointF& position) const;
 
     QPointF toZoomCoordinatesAtPixelCentre(const QPointF& position) const;

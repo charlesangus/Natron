@@ -600,7 +600,7 @@ Gui::keyPressEvent(QKeyEvent* e)
         }
     } else if (isKeybind(kShortcutGroupPlayer, kShortcutIDActionPlayerStop, modifiers, key)) {
         if ( getNodeGraph()->getLastSelectedViewer() ) {
-            getNodeGraph()->getLastSelectedViewer()->abortRendering();
+            getNodeGraph()->getLastSelectedViewer()->pausePlayback();
         }
     } else if (isKeybind(kShortcutGroupPlayer, kShortcutIDActionPlayerNext, modifiers, key)) {
         if ( getNodeGraph()->getLastSelectedViewer() ) {

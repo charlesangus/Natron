@@ -4,7 +4,7 @@ Graph: USDRead of a payload city (every building a payload, opened unloaded) int
 view's Renderer submenu has no available Cycles entry the run is skipped (exit 0). Then it:
   - picks Cycles, sets a small Max Samples and waits for the render to converge on the stage with
     no building loaded;
-  - runs Load With Descendants on /World from the Scene Graph row menu;
+  - runs Load > Below on /World from the Scene Graph row menu;
   - checks natronSceneRestartCount rises, the render converges again at Max Samples, and the screen
     over the view shows more pixels that differ from its background than before the load.
 
@@ -57,7 +57,7 @@ def write_city(directory):
 
 try:
     from PySide6.QtCore import QEvent, QModelIndex, QItemSelectionModel, QPointF, Qt, QTimer
-    from PySide6.QtGui import QContextMenuEvent, QGuiApplication, QMouseEvent
+    from PySide6.QtGui import QAction, QContextMenuEvent, QGuiApplication, QMouseEvent
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QTreeView
 
@@ -146,15 +146,19 @@ try:
             w = w.parentWidget()
         return None
 
-    def row_menu(path, action_name):
-        """Opens the row menu on path and triggers action_name."""
+    def row_menu(path, action_name, outcome):
+        """Opens the row menu on path and triggers action_name; outcome["triggered"] tells whether
+        the menu had it, enabled."""
         def act():
             menu = QApplication.activePopupWidget()
             if menu is None:
                 return
-            for action in menu.actions():
-                if action.objectName() == action_name:
+            # Load and Unload are submenus, whose entries are the menu's children.
+            for action in menu.findChildren(QAction):
+                if action.objectName() == action_name and action.isEnabled():
                     action.trigger()
+                    outcome["triggered"] = True
+                    break
             menu.close()
 
         t = tree()
@@ -296,7 +300,10 @@ try:
         restarts = num("natronSceneRestartCount")
         ok = yield ("until", lambda: find(WORLD).isValid(), POLL_TIMEOUT_S)
         require(ok, "the Scene Graph lists %s" % WORLD)
-        row_menu(WORLD, "sceneGraphLoadWithDescendants")
+        outcome = {}
+        row_menu(WORLD, "sceneGraphLoadWithDescendants", outcome)
+        ok = yield ("until", lambda: outcome.get("triggered"), POLL_TIMEOUT_S)
+        require(ok, "the row menu of %s offers Load > Below" % WORLD)
         ok = yield ("until", lambda: num("natronSceneRestartCount") > restarts, POLL_TIMEOUT_S)
         check(ok, "loading payloads restarts the Cycles render (restarts %r -> %r)" % (restarts, num("natronSceneRestartCount")))
         ok = yield ("until", lambda: not prop("natronSceneLoadsPending") and converged(), REFINE_TIMEOUT_S)

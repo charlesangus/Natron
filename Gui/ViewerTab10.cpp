@@ -72,6 +72,19 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 
 NATRON_NAMESPACE_ENTER
 
+namespace {
+// Short, as the scheduler thread leaves its active state right after it has reported the stop.
+const int kPausedFramePollMs = 5;
+
+// Read by the GUI tests, which cannot otherwise tell a render this file requested from any other.
+void
+incrementCounterProperty(QObject* object,
+                         const char* name)
+{
+    object->setProperty(name, object->property(name).toInt() + 1);
+}
+} // namespace
+
 void
 ViewerTab::onDisplayTransformComboBoxChanged(int /*index*/)
 {
@@ -189,13 +202,13 @@ ViewerTab::setPlaybackMode(PlaybackModeEnum mode)
 
     switch (mode) {
     case ePlaybackModeLoop:
-        appPTR->getIcon(NATRON_PIXMAP_PLAYER_LOOP_MODE, TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE), &pix);
+        appPTR->getIcon(NATRON_PIXMAP_PLAYER_LOOP_MODE, TO_DPIX(NATRON_VIEWER_2D_BUTTON_ICON_SIZE), &pix);
         break;
     case ePlaybackModeBounce:
-        appPTR->getIcon(NATRON_PIXMAP_PLAYER_BOUNCE, TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE), &pix);
+        appPTR->getIcon(NATRON_PIXMAP_PLAYER_BOUNCE, TO_DPIX(NATRON_VIEWER_2D_BUTTON_ICON_SIZE), &pix);
         break;
     case ePlaybackModeOnce:
-        appPTR->getIcon(NATRON_PIXMAP_PLAYER_PLAY_ONCE, TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE), &pix);
+        appPTR->getIcon(NATRON_PIXMAP_PLAYER_PLAY_ONCE, TO_DPIX(NATRON_VIEWER_2D_BUTTON_ICON_SIZE), &pix);
         break;
     default:
         break;
@@ -225,13 +238,13 @@ ViewerTab::togglePlaybackMode()
     QIcon pix;
     switch (mode) {
     case ePlaybackModeLoop:
-        appPTR->getIcon(NATRON_PIXMAP_PLAYER_LOOP_MODE, TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE), &pix);
+        appPTR->getIcon(NATRON_PIXMAP_PLAYER_LOOP_MODE, TO_DPIX(NATRON_VIEWER_2D_BUTTON_ICON_SIZE), &pix);
         break;
     case ePlaybackModeBounce:
-        appPTR->getIcon(NATRON_PIXMAP_PLAYER_BOUNCE, TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE), &pix);
+        appPTR->getIcon(NATRON_PIXMAP_PLAYER_BOUNCE, TO_DPIX(NATRON_VIEWER_2D_BUTTON_ICON_SIZE), &pix);
         break;
     case ePlaybackModeOnce:
-        appPTR->getIcon(NATRON_PIXMAP_PLAYER_PLAY_ONCE, TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE), &pix);
+        appPTR->getIcon(NATRON_PIXMAP_PLAYER_PLAY_ONCE, TO_DPIX(NATRON_VIEWER_2D_BUTTON_ICON_SIZE), &pix);
         break;
     default:
         break;
@@ -296,19 +309,155 @@ ViewerTab::toggleStartBackward()
 void
 ViewerTab::startPause(bool b)
 {
+    if (!b) {
+        pausePlayback();
+
+        return;
+    }
     abortRendering();
-    if (b) {
-        Gui* gui = getGui();
-        if (!gui) {
-            return;
+    forgetPausedFrames();
+    Gui* gui = getGui();
+    if (!gui) {
+        return;
+    }
+    GuiAppInstancePtr app = gui->getApp();
+    if (!app) {
+        return;
+    }
+    app->setLastViewerUsingTimeline(_imp->viewerNode->getNode());
+    std::vector<ViewIdx> viewsToRender(1, getCurrentView());
+    _imp->viewerNode->getRenderEngine()->renderFromCurrentFrame(app->isRenderStatsActionChecked(), viewsToRender, eRenderDirectionForward);
+}
+
+void
+ViewerTab::pausePlayback()
+{
+    Gui* gui = getGui();
+    if (!gui) {
+        abortRendering();
+
+        return;
+    }
+    const std::list<ViewerTab*> tabs = gui->getViewersList();
+    std::list<ViewerTab*> playing;
+    for (ViewerTab* tab : tabs) {
+        ViewerInstance* viewer = tab->getInternalNode();
+        if (viewer && viewer->getRenderEngine()->isDoingSequentialRender()) {
+            // Taken before the abort: stopping, the scheduler can move the timeline back to the 2D viewer's
+            // last image, depending on whether the abort beat its restart check.
+            tab->_imp->pausedFrame = tab->getTimeLine()->currentFrame();
+            // The scheduler thread moves the timeline concurrently, so a test reading it just before the pause
+            // can see the frame before this one.
+            if (tab->_imp->viewer) {
+                tab->_imp->viewer->setProperty("natronPausedFrame", *tab->_imp->pausedFrame);
+            }
+            playing.push_back(tab);
         }
-        GuiAppInstancePtr app = gui->getApp();
-        if (!app) {
-            return;
+    }
+    abortRendering();
+    for (ViewerTab* tab : playing) {
+        // A pause never resumes: with a restart allowed, the render of the paused frame would play on.
+        tab->getInternalNode()->getRenderEngine()->setPlaybackAutoRestartEnabled(false);
+    }
+    if (playing.empty()) {
+        for (ViewerTab* tab : tabs) {
+            tab->renderTimelineFrameIfStale(true);
         }
-        app->setLastViewerUsingTimeline( _imp->viewerNode->getNode() );
-        std::vector<ViewIdx> viewsToRender(1, getCurrentView());
-        _imp->viewerNode->getRenderEngine()->renderFromCurrentFrame(app->isRenderStatsActionChecked(), viewsToRender, eRenderDirectionForward);
+    }
+}
+
+void
+ViewerTab::showPausedFrameOnceStopped()
+{
+    if (!_imp->pausedFrame || !_imp->viewerNode) {
+        return;
+    }
+    // Run from the stop the scheduler reports, which comes after its move of the timeline but before it
+    // leaves its active state, in which a render would be taken for a playback restart.
+    if (_imp->viewerNode->getRenderEngine()->isDoingSequentialRender()) {
+        QTimer::singleShot(kPausedFramePollMs, this, &ViewerTab::showPausedFrameOnceStopped);
+
+        return;
+    }
+    const int frame = *_imp->pausedFrame;
+    _imp->pausedFrame.reset();
+    TimeLinePtr timeline = getTimeLine();
+    if (timeline->currentFrame() != frame) {
+        // A seek like the user's, which renders every viewer at the frame.
+        timeline->seekFrame(frame, false, nullptr, eTimelineChangeReasonOtherSeek);
+        incrementCounterProperty(_imp->viewer, "natronPauseFrameRenders");
+    } else if (Gui* gui = getGui()) {
+        // The other tabs were left alone while the scheduler could still move the timeline.
+        for (ViewerTab* tab : gui->getViewersList()) {
+            tab->renderTimelineFrameIfStale(true);
+        }
+    }
+    incrementCounterProperty(_imp->viewer, "natronPausedFrameShown");
+}
+
+void
+ViewerTab::forgetPausedFrames()
+{
+    Gui* gui = getGui();
+    if (!gui) {
+        return;
+    }
+    for (ViewerTab* tab : gui->getViewersList()) {
+        tab->_imp->pausedFrame.reset();
+    }
+}
+
+bool
+ViewerTab::showsFrameOtherThan(int frame) const
+{
+    if (!_imp->viewerNode) {
+        return false;
+    }
+    if (isShowingScene()) {
+        if (_imp->viewerNode->isViewerPaused(0) || (_imp->viewerNode->getActiveInputDataKind() != eDataKindGeometry)) {
+            return false;
+        }
+        int shown = 0;
+
+        return _imp->viewerNode->getShownGeometry(0, nullptr, &shown, nullptr, nullptr) && (shown != frame);
+    }
+    for (int i = 0; i < 2; ++i) {
+        int shown = 0;
+        if (!_imp->viewerNode->isViewerPaused(i) && _imp->viewer->getDisplayedTextureTime(i, &shown) && (shown != frame)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void
+ViewerTab::renderTimelineFrameIfStale(bool afterAbort)
+{
+    if (!_imp->viewerNode || _imp->viewerNode->isDoingPartialUpdates()) {
+        return;
+    }
+    RenderEnginePtr engine = _imp->viewerNode->getRenderEngine();
+    // Right after an abort, a current-frame render still running is the aborted one, which brings nothing.
+    if (afterAbort ? engine->isDoingSequentialRender() : engine->hasThreadsWorking()) {
+        return;
+    }
+    if (!showsFrameOtherThan(getTimeLine()->currentFrame())) {
+        return;
+    }
+    engine->renderCurrentFrame(false, true);
+    incrementCounterProperty(_imp->viewer, "natronPauseFrameRenders");
+}
+
+void
+ViewerTab::renderTimelineFrameWhereStale()
+{
+    Gui* gui = getGui();
+    if (!gui) {
+        return;
+    }
+    for (ViewerTab* tab : gui->getViewersList()) {
+        tab->renderTimelineFrameIfStale(false);
     }
 }
 
@@ -404,6 +553,8 @@ ViewerTab::onEngineStarted(bool forward)
 {
     _imp->staleCueTiming.setPlayback(true, _imp->staleCueClock.elapsed());
     refreshStaleCue();
+    // Playback started again by any route: a pending return to the paused frame no longer applies.
+    _imp->pausedFrame.reset();
 
     Gui* gui = getGui();
     if (!gui) {
@@ -478,6 +629,7 @@ ViewerTab::onEngineStopped()
     _imp->currentFrameBox->setValue( _imp->viewerNode->getTimeline()->currentFrame() );
     // Playback stopped, aborted or paused: its last frame may never have reached an upload.
     refreshTimelineCacheLineIfStale();
+    showPausedFrameOnceStopped();
 
     if ( getGui() && getGui()->isGUIFrozen() && appPTR->getCurrentSettings()->isAutoTurboEnabled() ) {
         getGui()->onFreezeUIButtonClicked(false);
@@ -510,20 +662,24 @@ ViewerTab::abortViewersAndRefresh()
 void
 ViewerTab::startBackward(bool b)
 {
-    abortRendering();
-    if (b) {
-        Gui* gui = getGui();
-        if (!gui) {
-            return;
-        }
-        GuiAppInstancePtr app = gui->getApp();
-        if (!app) {
-            return;
-        }
-        app->setLastViewerUsingTimeline( _imp->viewerNode->getNode() );
-        std::vector<ViewIdx> viewsToRender(1, getCurrentView());
-        _imp->viewerNode->getRenderEngine()->renderFromCurrentFrame(app->isRenderStatsActionChecked(), viewsToRender, eRenderDirectionBackward);
+    if (!b) {
+        pausePlayback();
+
+        return;
     }
+    abortRendering();
+    forgetPausedFrames();
+    Gui* gui = getGui();
+    if (!gui) {
+        return;
+    }
+    GuiAppInstancePtr app = gui->getApp();
+    if (!app) {
+        return;
+    }
+    app->setLastViewerUsingTimeline(_imp->viewerNode->getNode());
+    std::vector<ViewIdx> viewsToRender(1, getCurrentView());
+    _imp->viewerNode->getRenderEngine()->renderFromCurrentFrame(app->isRenderStatsActionChecked(), viewsToRender, eRenderDirectionBackward);
 }
 
 void
@@ -937,7 +1093,7 @@ ViewerTab::keyPressEvent(QKeyEvent* e)
     } else if (isKeybind(kShortcutGroupPlayer, kShortcutIDActionPlayerBackward, modifiers, key)) {
         toggleStartBackward();
     } else if (isKeybind(kShortcutGroupPlayer, kShortcutIDActionPlayerStop, modifiers, key)) {
-        abortRendering();
+        pausePlayback();
     } else if (isKeybind(kShortcutGroupPlayer, kShortcutIDActionPlayerForward, modifiers, key)) {
         toggleStartForward();
     } else if (isKeybind(kShortcutGroupPlayer, kShortcutIDActionPlayerNext, modifiers, key)) {

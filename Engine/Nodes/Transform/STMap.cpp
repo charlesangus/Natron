@@ -712,6 +712,9 @@ STMap::renderOp(const RenderActionArgs& args,
                 const int width = srcBounds.width();
                 converted.resize((std::size_t)width * srcBounds.height() * nComps);
                 for (int y = srcBounds.y1; y < srcBounds.y2; ++y) {
+                    if ((((y - srcBounds.y1) % PassExec::kAbortCheckLines) == 0) && aborted()) {
+                        return eStatusOK;
+                    }
                     PassExec::readSourceRow(src.get(), srcAccess.get(), srcBounds, srcNComps, srcBounds.x1, y, width, nComps, &converted[(std::size_t)(y - srcBounds.y1) * width * nComps]);
                 }
                 source = Resampler::SourceImage(&converted[0], srcBounds, nComps);

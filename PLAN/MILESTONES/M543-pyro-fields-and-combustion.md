@@ -43,7 +43,7 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 
 ## Phase 543.2: Guides
 
-- [ ] M543.P2.T1 — Field Guides in the viewer
+- [x] M543.P2.T1 — Field Guides in the viewer
   - files: `Engine/Nodes/Pyro/PyroGuides.{h,cpp}`, `Engine/Nodes/Pyro/PyroSolver.{h,cpp}`, `Tests/Native/PyroGuides_Test.cpp`
   - approach: Build guide geometry as a side output the geometry display already draws (M376 - Geometry Display): a colour-ramped slice quad (Plane, with orientation, position, range and divisions), a sparse point/line cloud (3D, velocity as lines), and boxes for voxel size, bounding box and active tiles.
   - verify: `PyroGuides_Test`: the Active Region guide has one box per active tile; the Plane guide's texels equal the field sampled at the plane within ramp precision.
@@ -51,7 +51,7 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 
 ## Phase 543.3: Proof
 
-- [ ] M543.P3.T1 — GUI check: fire
+- [x] M543.P3.T1 — GUI check: fire
   - files: `Tests/gui/m543_pyro_fire.py`, `Engine/Nodes/Pyro/docs/PyroSolver.md`
   - approach: A burning sphere (flame and temperature sources) through `PyroSolver` with expansion, shown with the Temperature plane guide and the Active Region guide; docs for the Fields tab written fresh.
   - verify: the script passes under Xvfb; screenshots sent with SendUserFile for the Feature's UAT.
@@ -64,3 +64,4 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 - 2026-12-06 — Phase 1 gate g1 fully green (1286/1286) on 9f665d8b65.
 - 2026-12-06 — **Field Guides are display-only (PM, on a consultant's design):** a new `NativeEffectBase::getGeoNodeGuides` hook returns guide geometry the 3D viewer's existing guide layer (`GeoDisplay`, M376) draws for the viewed node; it is never part of the output or the node hash, so guide edits only redraw. The spec's "side output the geometry display already draws" had no existing node-fed path; this adds it, reusable by later nodes. The first draft that appended guides to the solver output was not committed.
 - 2026-12-06 — **Reference Fields default to `density flame`** (was `density`; matches the usual sparse-pyro default): a fire sourced only from flame/temperature had every tile dropped by the resize before combustion made density, so nothing simulated. `flame` is dropped from the list while Create Flame Field is off. Confirm at F35 UAT.
+- 2026-12-06 — Gate g4 fully green on 18d28217b5 (1288/1288; fire GUI 84/84; smoke 158/158). Draft PR #594.

@@ -107,6 +107,7 @@ The bench case is `overlay_warp` with chain `none`: one Roto node with **every s
   | overlay_draw (5 cases, p95) | 2.4 / 14.7 / 13.4 / 11.3 / 0.82 | | 0.65 / 1.6 / 5.8 / 7.1 / 0.68 | | | 3 | |
 
   Targets: none/500 ≤ 30 **met** (16.8); none/100 ≤ 8 **met** (3.8); zero stalls **missed**: every remaining stall at 500 shapes (50–125 ms) overlaps a pen motion whose Roto hover handling takes ~29–32 ms in the GUI, against a 4.4 ms headless median (`RotoHoverHitTest`). Being diagnosed before it goes to the user.
+- 2026-12-06 — **Hover diagnosis (opus consultant).** The ~30 ms is the selected-tangent loop in `onOverlayPenMotion`, which tests `isNearbyTangent` on all 12,000 selected points (500 × 24) every move, about 2.4 µs each; P4.T6's box filter skipped curves, points and feather bars but not tangents. The headless test used 4-point squares (2,000 points), so it read 4.4 ms. Adaptive tessellation did not regress hover: the P4.T9 VM's CPU was ~30% slower on every move (Ryzen 9 3900X vs EPYC 7K62). **PM call:** P4.T10 box-filters the tangent loop per shape and makes the headless test match the bench; then P4.T11 re-benches.
 
 
 ## Phase 766.1: Measure
@@ -275,10 +276,22 @@ The bench case is `overlay_warp` with chain `none`: one Roto node with **every s
   - verify: cache tests pass (zoom rebuilds, unchanged redraw does not); a new case checks a segment's point count follows its screen length; gate green with `m766/m434/m435` GUI scripts; the new screenshots are sent to the user, approved, and become the references.
   - size: L
 
-- [ ] M766.P4.T9 — Re-bench after adaptive curves
+- [x] M766.P4.T9 — Re-bench after adaptive curves
   - files: `PLAN/MILESTONES/M766-roto-overlay-draw-speed.md` (`## Decisions`)
   - approach: as P4.T7, M766 only against the P4.T7 base numbers, same VM type.
   - verify: dated table and each target marked met or missed; misses go to the user.
+  - size: M
+
+- [ ] M766.P4.T10 — Box-filter the selected-tangent hover loop
+  - files: `Engine/Bezier.{h,cpp}`, `Engine/RotoCurveInteract.{h,cpp}`, `Tests/RotoHoverHitTest_Test.cpp`
+  - approach: a handle box (every control and feather point with both handles, as `isNearbyTangent` reads them) cached in `BezierOverlayPolygons`; the tangent loop walks selected points per shape and skips shapes whose box misses the cursor by the tangent tolerance; exact path when no box.
+  - verify: a 500 × 24-point all-selected fixture; an empty-space hover makes 0 `isNearbyTangent` calls; filtered and exact results (including the cursor) match over a grid including handles and just outside each box; gate green.
+  - size: L
+
+- [ ] M766.P4.T11 — Re-bench after the tangent filter
+  - files: `PLAN/MILESTONES/M766-roto-overlay-draw-speed.md` (`## Decisions`)
+  - approach: as P4.T9; record the VM's CPU model.
+  - verify: dated table; stalls target met or missed; a miss goes to the user.
   - size: M
 
 **Verification gate:** a remote release build of the F25 lane is green, with these ctest tests passing: `RotoOverlayDrawSpeed_Test`, `RotoCurvesOverlayCache_Test` (including `TrackLinkedPointMoveRebuildsItsList`), `NodeOverlayRenderer_Test` (the batch setup-count and pixel-identity cases), `OverlayPointMap_Test` and `OverlayPath_Test`, plus the full suite. The remote gate with `--gui` runs `m766_roto_overlay_draw.py` (0 differing pixels against the base references, scale 1 and 2), `m434_overlay_cache.py` and `m435_overlays_through_warps.py` green. P3.T1's sitting shows that the Decisions targets are met (or the user accepts the revised numbers), and the user approves the screenshots.

@@ -861,8 +861,8 @@ future core work has solid ground to build on.
 | M799 | 3D Viewer Camera Gates | todo | - |  | E30 |  | | [M799-3d-viewer-camera-gates.md](PLAN/MILESTONES/M799-3d-viewer-camera-gates.md) |
 | M800 | Shader Network File Knobs | todo | M352 |  | E9 |  |  | [M800-shader-network-file-knobs.md](PLAN/MILESTONES/M800-shader-network-file-knobs.md) |
 | M801 | Shader Network OCIO Colour Knobs | todo | M352 |  | E9 |  |  | [M801-shader-network-ocio-colour-knobs.md](PLAN/MILESTONES/M801-shader-network-ocio-colour-knobs.md) |
-| M802 | Native Geometry Viewer Volumes | doing | M625 | natron-executor-4 | E9 | F41 |  | [M802-native-geometry-viewer-volumes.md](PLAN/MILESTONES/M802-native-geometry-viewer-volumes.md) |
-| M803 | Native Geometry Hover Bounds | doing | M624 | natron-executor-4 | E9 | F41 |  | [M803-native-geometry-hover-bounds.md](PLAN/MILESTONES/M803-native-geometry-hover-bounds.md) |
+| M802 | Native Geometry Viewer Volumes | doing | M625 | natron-executor-4 | E9 | F41 | response | [M802-native-geometry-viewer-volumes.md](PLAN/MILESTONES/M802-native-geometry-viewer-volumes.md) |
+| M803 | Native Geometry Hover Bounds | doing | M624 | natron-executor-4 | E9 | F41 | response | [M803-native-geometry-hover-bounds.md](PLAN/MILESTONES/M803-native-geometry-hover-bounds.md) |
 | M804 | ncnn Segmentation Re-exports | todo | M770, M772 |  | E16 | F49 |  | [M804-ncnn-segmentation-re-exports.md](PLAN/MILESTONES/M804-ncnn-segmentation-re-exports.md) |
 | M805 | ncnn Upscale Denoise Re-exports | todo | M770, M772, M804 |  | E16 | F49 |  | [M805-ncnn-upscale-denoise-re-exports.md](PLAN/MILESTONES/M805-ncnn-upscale-denoise-re-exports.md) |
 | M806 | ncnn Flow Model Re-export | todo | M770, M772, M804, M805 |  | E16 | F49 |  | [M806-ncnn-flow-model-re-export.md](PLAN/MILESTONES/M806-ncnn-flow-model-re-export.md) |
@@ -971,6 +971,8 @@ future core work has solid ground to build on.
 
 # Open questions
 
+- **M802 - Native Geometry Viewer Volumes (natron-executor-4, 2026-12-06):** PR #584 is green; approve the served-volume screenshots before it merges into F41? The SDF→fog shot from f22_sdf_display draws the guide but no visible fog.
+- **M803 - Native Geometry Hover Bounds (natron-executor-4, 2026-12-06):** PR #579 is green; approve the three hover-box screenshots (native, after a radius edit, staged) before it merges into F41?
 - **M654 - Centred Node Icons (natron-executor-6, 2026-12-04):** approve the reworked node menus (24 px icons, tight text gap, intentionally off-centre icons restored; screenshot sent in chat)?
 
 

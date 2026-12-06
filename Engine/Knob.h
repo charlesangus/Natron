@@ -2133,6 +2133,12 @@ public:
     virtual const std::string& getIconLabel(bool checked = false) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual KnobHolder* getHolder() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void setHolder(KnobHolder* holder) OVERRIDE FINAL;
+
+    /**
+     * @brief The holder, null when it is gone. pin keeps it alive while held; it stays null for a
+     * holder that lives as long as its app, which is then returned as is.
+     **/
+    KnobHolder* pinHolder(KnobHolderPtr* pin) const WARN_UNUSED_RETURN;
     virtual int getDimension() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void setAddNewLine(bool newLine) OVERRIDE FINAL;
     virtual void setAddSeparator(bool addSep) OVERRIDE FINAL;
@@ -3488,7 +3494,27 @@ protected:
     // Clears the holder of every knob still attached to this one.
     void detachKnobs();
 
+private:
+    // Makes this the knob's holder unless it already has one, giving it the reference to pin this
+    // through first.
+    void attachKnob(KnobI* knob);
+
 public:
+    /**
+     * @brief The reference knobs pin this holder through. Empty for a holder not owned by a shared
+     * pointer, or not yet owned by one.
+     **/
+    virtual std::weak_ptr<KnobHolder> getLifetimeReference()
+    {
+        return std::weak_ptr<KnobHolder>();
+    }
+
+    /**
+     * @brief Gives the knobs created before a shared pointer owned this holder the reference to pin it
+     * through. Must run before another thread can reach them.
+     **/
+    void adoptKnobLifetimes();
+
     void setPanelPointer(DockablePanelI* gui);
 
     void discardPanelPointer();

@@ -88,10 +88,12 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/NodeGui.h"
 #include "Gui/PreviewThread.h"
 #include "Gui/QtEnumConvert.h"
+#include "Gui/SceneSelectionActions.h"
 #include "Gui/SceneViewport.h"
 #include "Gui/SplashScreen.h"
 #include "Gui/TabMenuBridge.h"
 #include "Gui/ThemedIcon.h"
+#include "Gui/UndoHistory.h"
 
 //All fixed sizes were calculated for a 96 dpi screen
 #ifndef Q_OS_DARWIN
@@ -1976,7 +1978,18 @@ GuiApplicationManagerPrivate::createNodeFromNodesMenu(const QString& pluginID,
     args.setProperty<int>(kCreateNodeArgsPropPluginVersion, major, 0);
     args.setProperty<int>(kCreateNodeArgsPropPluginVersion, minor, 1);
     makeNodesMenuCreateNodeArgs(args, group);
+    Gui* gui = app->getGui();
+    UndoHistory* history = gui ? gui->getUndoHistory() : nullptr;
+    if (history) {
+        history->openStep(QObject::tr("Create Node"));
+    }
     NodePtr node = app->createNode(args);
+    if (node) {
+        SceneSelectionActions::setGroupFromViewerSelection(gui, node);
+    }
+    if (history) {
+        history->closeStep();
+    }
     // The panel is built before any event runs, so the node and its panel are shown in one frame.
     NodeGuiPtr nodeGui = node ? std::dynamic_pointer_cast<NodeGui>(node->getNodeGui()) : NodeGuiPtr();
     NodeGraph* graph = nodeGui ? nodeGui->getDagGui() : 0;

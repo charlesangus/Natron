@@ -1160,6 +1160,8 @@ Cold and warm are microseconds per `getValueAtTime` on one expression knob, aver
 
 `exprmixed` N=20000 crashed: NatronRenderer segfaulted (exit 139) in its first render, about 2 s after "Rendering started", before any expression was timed. Log: `exprmixed-20000.log` in the run directory `.local/vast/runs/cloud-gpu-20261119T175144Z/out/logs/`.
 
+`exprmixed` N=20000 completes since M506 - Deep Expression Chain Crash made the scheduler-thread graph walks and cold region-of-definition queries depth-independent: release AppImage at 76f87c4231 on an Intel N100 (4 cores, 15 GB), `BENCH_RES=tiny BENCH_FRAMES=3`, graph build 319.7 s, warm-up frame 23.1 s, timed frames 25.0, 23.8 and 25.1 s.
+
 ### Go/no-go figures for M265
 
 Cold expression time for one frame (cold us/eval times N, expression time only, no pixels):

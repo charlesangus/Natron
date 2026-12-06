@@ -79,6 +79,7 @@
 #include "Engine/FileSystemModel.h"
 #include "Engine/Format.h"
 #include "Engine/GenericSchedulerThreadWatcher.h"
+#include "Engine/Geo/GeoGroupSummary.h"
 #include "Engine/GraphEditRecorder.h"
 #include "Engine/GroupInput.h"
 #include "Engine/GroupOutput.h"
@@ -5237,9 +5238,61 @@ Node::initializeKnobs(bool loadingSerialization)
     _imp->effect->endChanges();
 
     _imp->knobsInitialized = true;
+    declareGeoGroupHint();
 
     Q_EMIT knobsInitialized();
 } // initializeKnobs
+
+void
+Node::recordGeometryOutput(const GeoDetailConstPtr& detail)
+{
+    if (!detail) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(_imp->geometrySummaryMutex);
+        if (_imp->summarisedDetail.lock() == detail) {
+            return;
+        }
+    }
+    GeoGroupSummaryConstPtr summary = std::make_shared<const GeoGroupSummary>(geoSummarizeGroups(*detail, true));
+    std::lock_guard<std::mutex> lock(_imp->geometrySummaryMutex);
+    _imp->summarisedDetail = detail;
+    _imp->geometrySummary = summary;
+}
+
+GeoGroupSummaryConstPtr
+Node::getLastGeometrySummary() const
+{
+    std::lock_guard<std::mutex> lock(_imp->geometrySummaryMutex);
+
+    return _imp->geometrySummary;
+}
+
+void
+Node::declareGeoGroupHint()
+{
+    const NativeEffectBase* native = dynamic_cast<const NativeEffectBase*>(_imp->effect.get());
+    const NodeSpec* spec = native ? native->nodeSpec() : nullptr;
+
+    if (!spec || spec->geoGroupKnob.empty()) {
+        return;
+    }
+    KnobStringPtr group = std::dynamic_pointer_cast<KnobString>(getKnobByName(std::string(spec->geoGroupKnob)));
+    if (!group) {
+        return;
+    }
+    int input = 0;
+    int first = 0;
+    for (const InputSpec& in : spec->inputs) {
+        if ((in.role != InputRole::Mask) && ((in.kind == eDataKindGeometry) || (in.kind == eDataKindPolymorphic))) {
+            input = first;
+            break;
+        }
+        first += in.count;
+    }
+    group->setGeoGroupHint(std::string(spec->geoGroupTypeKnob), input, spec->geoGroupClasses);
+}
 
 int
 Node::getFrameStepKnobValue() const
@@ -5373,6 +5426,7 @@ Node::setEffect(const EffectInstancePtr& effect)
     ////Only called by the main-thread
     assert( QThread::currentThread() == qApp->thread() );
     _imp->effect = effect;
+    _imp->effect->adoptKnobLifetimes();
     _imp->hostedEffect.store(effect.get(), std::memory_order_release);
     _imp->effect->initializeData();
 }

@@ -79,26 +79,30 @@ namespace {
 
 // Between the shapes' two keys, so the masks are interpolated.
 const double kRenderTime = 4.;
-const int kWidth = 2048;
-const int kHeight = 1080;
-const int kShapeCount = 30;
-const double kMaxNodeLatencyMs = 500.;
-const double kMaxChainLatencyMs = 1000.;
-// RotoFeatherRaster's rows of a cell between two abort checks.
-const int kFeatherRowsPerAbortCheck = 16;
+constexpr int kWidth = 2048;
+constexpr int kHeight = 1080;
+// The rows a band runs between two abort checks, in RotoFeatherRaster and in runStagesCpu().
+constexpr int kRowsPerAbortCheck = 16;
+// The whole-frame cases time and abort their renders on this many threads, so that an abort check
+// is the same share of the frame on every machine.
+constexpr int kWholeFrameThreads = 2;
+constexpr double kWholeFrameScale = 0.5;
+const int kWholeFrameShapeCount = 12;
+// How many abort checks' worth of an unaborted render a whole-frame render may run on after its
+// abort. A render that ignored the abort would run on for half of its unaborted time, so the
+// allowance has to stay well short of that.
+constexpr double kAbortChecksAllowed = 4.;
+static_assert(kAbortChecksAllowed * kRowsPerAbortCheck * kWholeFrameThreads < 0.25 * kHeight * kWholeFrameScale,
+              "the latency bound must stay well short of the half frame an ignored abort runs on for");
 // How long an aborted render may take to return before the test gives up on it.
 const std::chrono::seconds kGuard(30);
+// How long an unaborted whole-frame render of a debug build on a loaded machine may take.
+const std::chrono::seconds kUnabortedGuard(300);
 // The SplineWarp field steps: a warm-up, a timed render and the aborted one each need a field
 // the node has not built yet, so each uses its own.
 const double kWarmFieldResolution = 9.;
 const double kTimedFieldResolution = 8.5;
 const double kAbortedFieldResolution = 8.;
-
-RectI
-frameWindow()
-{
-    return RectI(0, 0, kWidth, kHeight);
-}
 
 std::list<ImageLayerDesc>
 rgba()
@@ -124,10 +128,11 @@ struct AbortOutcome {
     bool timedOut = false;
 };
 
-// node's frame as the viewer asks for it, under abortInfo, with node's own image not looked up in
+// node over window as the viewer asks for it, under abortInfo, with node's own image not looked up in
 // the cache, so node renders while its inputs come from wherever they are.
 EffectInstance::RenderRoIRetCode
 renderAbortable(const NodePtr& node,
+                const RectI& window,
                 const AbortableRenderInfoPtr& abortInfo)
 {
     ParallelRenderArgsSetter frameArgs(kRenderTime,
@@ -143,7 +148,6 @@ renderAbortable(const NodePtr& node,
                                        false /*draftMode*/,
                                        RenderStatsPtr());
     const EffectInstancePtr effect = node->getEffectInstance();
-    const RectI window = frameWindow();
     const RectD canonicalWindow = window.toCanonical_noClipping(0, effect->getTimeInvariantMetadata()->getPixelAspectRatio(-1));
     FrameRequestMap request;
 
@@ -174,19 +178,20 @@ renderAbortable(const NodePtr& node,
 class RenderThread {
 public:
     RenderThread(const NodePtr& node,
+                 const RectI& window,
                  const AbortableRenderInfoPtr& abortInfo,
                  int threadBudget)
         : _shared(std::make_shared<Shared>())
     {
         const std::shared_ptr<Shared> shared = _shared;
-        _thread = std::thread([shared, node, abortInfo, threadBudget]() {
+        _thread = std::thread([shared, node, window, abortInfo, threadBudget]() {
             std::unique_ptr<AppTLS::ThreadBudgetScope> budget;
             if (threadBudget > 0) {
                 budget.reset(new AppTLS::ThreadBudgetScope(threadBudget));
             }
             EffectInstance::RenderRoIRetCode code = EffectInstance::eRenderRoIRetCodeFailed;
             try {
-                code = renderAbortable(node, abortInfo);
+                code = renderAbortable(node, window, abortInfo);
             } catch (...) {
                 code = EffectInstance::eRenderRoIRetCodeFailed;
             }
@@ -258,11 +263,13 @@ private:
 // render; the latency runs from the abort to the render's return.
 AbortOutcome
 renderAndAbort(const NodePtr& node,
+               const RectI& window,
+               int threadBudget,
                double delayMs)
 {
     const AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
     AbortOutcome outcome;
-    RenderThread render(node, abortInfo, 0);
+    RenderThread render(node, window, abortInfo, threadBudget);
 
     if (render.waitFor(std::chrono::duration<double, std::milli>(delayMs))) {
         outcome.finishedFirst = true;
@@ -345,10 +352,10 @@ public:
 class WarpChainAbortLatencyTest
     : public BaseTest {
 protected:
-    // The in-loop tests shrink the frame and the shape count: a debug build spends its time
-    // building and rendering the chain, not in the loop whose polling they check.
-    double _frameScale = 1.;
-    int _shapeCount = kShapeCount;
+    // The in-loop tests shrink the frame and the shape count further: a debug build spends its
+    // time building and rendering the chain, not in the loop whose polling they check.
+    double _frameScale = kWholeFrameScale;
+    int _shapeCount = kWholeFrameShapeCount;
 
     RectI chainWindow() const
     {
@@ -467,10 +474,27 @@ protected:
         return true;
     }
 
+    // Renders node unaborted on threadBudget threads, the way renderAndAbort() renders it, and sets
+    // *ms to how long the render took.
+    void renderUnaborted(const NodePtr& node,
+                         int threadBudget,
+                         double* ms)
+    {
+        const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+        RenderThread run(node, chainWindow(), AbortableRenderInfo::create(true, 0), threadBudget);
+
+        ASSERT_TRUE(run.waitFor(kUnabortedGuard)) << node->getScriptName_mt_safe() << ": the unaborted render did not return within "
+                                                  << kUnabortedGuard.count() << " s";
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, run.code()) << node->getScriptName_mt_safe();
+        *ms = std::chrono::duration<double, std::milli>(run.returnedAt() - start).count();
+    }
+
     /*
      * Times target's own render, then aborts the same render halfway through it and expects the
-     * render to return within maxLatencyMs; the render that follows, through the cache, has to
-     * match a chain that was never aborted.
+     * render to return within kAbortChecksAllowed abort checks: the unaborted render's time for
+     * kRowsPerAbortCheck rows on each of its threads. A bound measured in the same run scales
+     * with the build's speed and the machine's load as the abort's latency does. The render that
+     * follows, through the cache, has to match a chain that was never aborted.
      *
      * With warmUpstream, target's inputs are cached first, so the time and the abort both fall in
      * target's own work; otherwise every cache is emptied before each render and the abort falls
@@ -478,8 +502,7 @@ protected:
      */
     void measure(const char* stage,
                  NodePtr Chain::* target,
-                 bool warmUpstream,
-                 double maxLatencyMs)
+                 bool warmUpstream)
     {
         Chain chain;
         buildChain(&chain);
@@ -488,23 +511,28 @@ protected:
         }
         const NodePtr node = chain.*target;
         const bool targetIsWarp = (target == &Chain::warp);
-        RenderedPlane scratch;
+        const bool targetIsRoto = (target == &Chain::roto);
+        // Roto's only input is a constant, which leaves nothing upstream worth caching.
+        const bool emptyCaches = !warmUpstream || targetIsRoto;
 
-        if (warmUpstream) {
+        if (warmUpstream && !targetIsRoto) {
             if (targetIsWarp) {
                 ASSERT_TRUE(setKnobValues(chain.warp, kSplineWarpParamFieldResolution, { kWarmFieldResolution }));
             }
-            ASSERT_TRUE(render(node, false, &scratch));
+            double warmMs = 0.;
+            ASSERT_NO_FATAL_FAILURE(renderUnaborted(node, 0, &warmMs));
         }
 
-        if (!warmUpstream || (target == &Chain::roto)) {
+        if (emptyCaches) {
             CacheStress::clearEverything(getApp());
         }
         if (!warmUpstream || targetIsWarp) {
             ASSERT_TRUE(setKnobValues(chain.warp, kSplineWarpParamFieldResolution, { kTimedFieldResolution }));
         }
         double unabortedMs = 0.;
-        ASSERT_TRUE(render(node, true, &scratch, &unabortedMs));
+        ASSERT_NO_FATAL_FAILURE(renderUnaborted(node, kWholeFrameThreads, &unabortedMs));
+        const double abortCheckMs = unabortedMs * kRowsPerAbortCheck * kWholeFrameThreads / chainWindow().height();
+        const double maxLatencyMs = kAbortChecksAllowed * abortCheckMs;
 
         if (!warmUpstream || targetIsWarp) {
             ASSERT_TRUE(setKnobValues(chain.warp, kSplineWarpParamFieldResolution, { kAbortedFieldResolution }));
@@ -514,10 +542,10 @@ protected:
         AbortOutcome outcome;
         double delayMs = unabortedMs * 0.5;
         for (int attempt = 0; attempt < 3; ++attempt) {
-            if (!warmUpstream || (target == &Chain::roto)) {
+            if (emptyCaches) {
                 CacheStress::clearEverything(getApp());
             }
-            outcome = renderAndAbort(node, delayMs);
+            outcome = renderAndAbort(node, chainWindow(), kWholeFrameThreads, delayMs);
             if (!outcome.finishedFirst) {
                 break;
             }
@@ -526,9 +554,11 @@ protected:
         ASSERT_FALSE(outcome.timedOut);
         ASSERT_FALSE(outcome.finishedFirst) << stage << " finished before every abort sent to it";
         std::cout << "[unaborted] " << stage << ' ' << unabortedMs << std::endl;
-        std::cout << "[latency] " << stage << ' ' << outcome.latencyMs << std::endl;
+        std::cout << "[latency] " << stage << ' ' << outcome.latencyMs << " (" << outcome.latencyMs / abortCheckMs << " abort checks of "
+                  << abortCheckMs << " ms)" << std::endl;
         EXPECT_EQ(EffectInstance::eRenderRoIRetCodeAborted, outcome.code) << stage;
-        EXPECT_LT(outcome.latencyMs, maxLatencyMs) << stage << " took " << outcome.latencyMs << " ms to return after the abort (unaborted render "
+        EXPECT_LT(outcome.latencyMs, maxLatencyMs) << stage << " took " << outcome.latencyMs << " ms to return after the abort, over "
+                                                   << kAbortChecksAllowed << " abort checks of " << abortCheckMs << " ms (unaborted render "
                                                    << unabortedMs << " ms)";
 
         expectNextRenderMatchesUnaborted(stage, target, node, false);
@@ -588,7 +618,7 @@ protected:
             const std::shared_ptr<LoopProbe> probe = std::make_shared<LoopProbe>();
             probe->loop = loop;
             LoopProbeScope hook(probe);
-            RenderThread run(node, AbortableRenderInfo::create(true, 0), 1);
+            RenderThread run(node, chainWindow(), AbortableRenderInfo::create(true, 0), 1);
             ASSERT_TRUE(run.waitFor(kGuard)) << loop << ": the unaborted render did not return within " << kGuard.count() << " s";
             EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, run.code()) << loop;
             std::lock_guard<std::mutex> l(probe->mutex);
@@ -607,7 +637,7 @@ protected:
             probe->loop = loop;
             probe->abortInfo = AbortableRenderInfo::create(true, 0);
             LoopProbeScope hook(probe);
-            RenderThread run(node, probe->abortInfo, 1);
+            RenderThread run(node, chainWindow(), probe->abortInfo, 1);
             ASSERT_TRUE(run.waitFor(kGuard)) << loop << " did not return within " << kGuard.count() << " s of the abort";
             std::lock_guard<std::mutex> l(probe->mutex);
             ASSERT_TRUE(probe->fired) << "the render never reached " << loop;
@@ -625,32 +655,32 @@ protected:
 
 TEST_F(WarpChainAbortLatencyTest, RotoReturnsPromptlyAfterAnAbort)
 {
-    measure("Roto", &Chain::roto, true, kMaxNodeLatencyMs);
+    measure("Roto", &Chain::roto, true);
 }
 
 TEST_F(WarpChainAbortLatencyTest, LensDistortionReturnsPromptlyAfterAnAbort)
 {
-    measure("LensDistortion", &Chain::lens, true, kMaxNodeLatencyMs);
+    measure("LensDistortion", &Chain::lens, true);
 }
 
 TEST_F(WarpChainAbortLatencyTest, SplineWarpReturnsPromptlyAfterAnAbort)
 {
-    measure("SplineWarp", &Chain::warp, true, kMaxNodeLatencyMs);
+    measure("SplineWarp", &Chain::warp, true);
 }
 
 TEST_F(WarpChainAbortLatencyTest, STMapReturnsPromptlyAfterAnAbort)
 {
-    measure("STMap", &Chain::stmap, true, kMaxNodeLatencyMs);
+    measure("STMap", &Chain::stmap, true);
 }
 
 TEST_F(WarpChainAbortLatencyTest, WholeChainReturnsPromptlyAfterAnAbort)
 {
-    measure("WholeChain", &Chain::stmap, false, kMaxChainLatencyMs);
+    measure("WholeChain", &Chain::stmap, false);
 }
 
 TEST_F(WarpChainAbortLatencyTest, RotoFeatherStopsWithinAnAbortCheckOfTheAbort)
 {
-    abortInsideLoop("RotoFeatherRows", &Chain::roto, kFeatherRowsPerAbortCheck);
+    abortInsideLoop("RotoFeatherRows", &Chain::roto, kRowsPerAbortCheck);
 }
 
 TEST_F(WarpChainAbortLatencyTest, SplineWarpFieldBuildStopsAtTheRowOfTheAbort)

@@ -80,15 +80,17 @@ protected:
         QImage image(64, 32, QImage::Format_RGB32);
         image.fill(QColor(90, 140, 200));
         ASSERT_TRUE(image.save(QString::fromStdString(folder + "/" + filename)));
-        PhotoCatalog::ImageWriter writer(*catalog);
-        ASSERT_EQ(std::string(), writer.error());
-        PhotoCatalog::ImageRecord record;
-        record.folder = folder;
-        record.filename = filename;
-        bool inserted = false;
-        ASSERT_EQ(std::string(), writer.begin());
-        ASSERT_EQ(std::string(), writer.insert(record, &inserted));
-        ASSERT_EQ(std::string(), writer.commit());
+        {
+            PhotoCatalog::ImageWriter writer(*catalog);
+            ASSERT_EQ(std::string(), writer.error());
+            PhotoCatalog::ImageRecord record;
+            record.folder = folder;
+            record.filename = filename;
+            bool inserted = false;
+            ASSERT_EQ(std::string(), writer.begin());
+            ASSERT_EQ(std::string(), writer.insert(record, &inserted));
+            ASSERT_EQ(std::string(), writer.commit());
+        }
         ASSERT_EQ(std::string(), catalog->imageIdForPath(folder + "/" + filename, imageId));
         ASSERT_TRUE(*imageId != 0);
     }

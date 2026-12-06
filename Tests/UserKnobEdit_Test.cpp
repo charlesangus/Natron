@@ -61,6 +61,7 @@
 #include "Engine/UndoRecorder.h"
 #include "Engine/UserKnobEdit.h"
 #include "Engine/ViewIdx.h"
+#include "Serialization/KnobSerialization.h"
 
 NATRON_NAMESPACE_USING
 NATRON_PYTHON_NAMESPACE_USING
@@ -2215,4 +2216,135 @@ TEST_F(UserKnobFormlessProperties, SurviveCopyAndPaste)
     ASSERT_TRUE(bool(curves));
     EXPECT_DOUBLE_EQ(-2., curves->getMinimum(1));
     EXPECT_DOUBLE_EQ(1.5, curves->getDisplayMaximum(1));
+}
+
+TEST_F(UserKnobEdit, AnUntouchedRangeKeepsPerDimensionRanges)
+{
+    NodePtr blur = createBlur();
+    ASSERT_TRUE(bool(blur));
+    KnobColorPtr tint = addTyped<KnobColor>(blur, "untouchedTint", 3);
+    ASSERT_TRUE(bool(tint));
+    setRange(tint.get(), 0, 0., 1., 0., 1.);
+    setRange(tint.get(), 1, -2., 2., -1., 1.);
+    setRange(tint.get(), 2, 0., 8., 0., 4.);
+    const std::string before = rangesOf(tint.get());
+
+    UserKnobSpec spec = specFromKnob(tint);
+    spec.label = "Tint Colour";
+    spec.tooltip = "The tint.";
+    std::string error;
+    ASSERT_TRUE(applySpec(holderOf(blur), tint, spec, &error)) << error;
+    EXPECT_EQ("Tint Colour", tint->getLabel());
+    EXPECT_EQ(before, rangesOf(tint.get()));
+}
+
+TEST_F(UserKnobEdit, UndoingARangeEditRestoresEveryDimensionsRange)
+{
+    NodePtr blur = createBlur();
+    ASSERT_TRUE(bool(blur));
+    KnobDoublePtr offset = addTyped<KnobDouble>(blur, "rangedOffset", 3);
+    ASSERT_TRUE(bool(offset));
+    setRange(offset.get(), 0, -1., 1., -0.5, 0.5);
+    setRange(offset.get(), 1, -2., 2., -1.5, 1.5);
+    setRange(offset.get(), 2, -3., 3., -2.5, 2.5);
+    const std::string before = rangesOf(offset.get());
+
+    recorder->commands.clear();
+    UserKnobSpec spec = specFromKnob(offset);
+    Serialization::KnobValueRangeSerialization range;
+    range.minimum = 0.;
+    range.maximum = 10.;
+    range.displayMinimum = 0.;
+    range.displayMaximum = 5.;
+    spec.extra = range;
+    std::string error;
+    ASSERT_TRUE(applySpec(holderOf(blur), offset, spec, &error)) << error;
+    EXPECT_EQ(1, recorder->userKnobCommands());
+    const std::string after = rangesOf(offset.get());
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_DOUBLE_EQ(0., offset->getMinimum(i)) << i;
+        EXPECT_DOUBLE_EQ(10., offset->getMaximum(i)) << i;
+        EXPECT_DOUBLE_EQ(0., offset->getDisplayMinimum(i)) << i;
+        EXPECT_DOUBLE_EQ(5., offset->getDisplayMaximum(i)) << i;
+    }
+
+    undoAll();
+    EXPECT_EQ(offset, blur->getKnobByName("rangedOffset"));
+    EXPECT_EQ(before, rangesOf(offset.get()));
+
+    redoAll();
+    EXPECT_EQ(after, rangesOf(offset.get()));
+
+    undoAll();
+    EXPECT_EQ(before, rangesOf(offset.get()));
+}
+
+TEST_F(UserKnobEdit, ADimensionOnlyChangeDropsPerDimensionProperties)
+{
+    NodePtr blur = createBlur();
+    ASSERT_TRUE(bool(blur));
+    KnobDoublePtr mixed = addTyped<KnobDouble>(blur, "mixedPair", 2);
+    KnobDoublePtr uniform = addTyped<KnobDouble>(blur, "uniformPair", 2);
+    ASSERT_TRUE(bool(mixed && uniform));
+    mixed->setIncrement(0.25, 0);
+    mixed->setIncrement(0.5, 1);
+    mixed->setDecimals(3, 0);
+    mixed->setDecimals(4, 1);
+    mixed->setMatrixDisplay(1, 2, { "row" }, { "u", "v" });
+    setRange(mixed.get(), 0, -1., 1., -0.5, 0.5);
+    setRange(mixed.get(), 1, -4., 4., -2., 2.);
+    uniform->setIncrement(0.125, 0);
+    uniform->setIncrement(0.125, 1);
+    uniform->setDecimals(5, 0);
+    uniform->setDecimals(5, 1);
+
+    KnobIPtr widenedMixed;
+    std::string error;
+    ASSERT_EQ(eUserKnobTypeChangeConverted, changeUserKnobType(holderOf(blur), mixed, KnobDouble::typeNameStatic(), 3, false, &widenedMixed, &error)) << error;
+    KnobDouble* isMixed = dynamic_cast<KnobDouble*>(widenedMixed.get());
+    ASSERT_TRUE(isMixed != nullptr);
+    EXPECT_EQ(std::vector<double>({ 1., 1., 1. }), isMixed->getIncrements());
+    EXPECT_EQ(std::vector<int>({ 2, 2, 2 }), isMixed->getDecimals());
+    EXPECT_FALSE(isMixed->isMatrixDisplay());
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_DOUBLE_EQ(-1., isMixed->getMinimum(i)) << i;
+        EXPECT_DOUBLE_EQ(1., isMixed->getMaximum(i)) << i;
+        EXPECT_DOUBLE_EQ(-0.5, isMixed->getDisplayMinimum(i)) << i;
+        EXPECT_DOUBLE_EQ(0.5, isMixed->getDisplayMaximum(i)) << i;
+    }
+
+    KnobIPtr widenedUniform;
+    ASSERT_EQ(eUserKnobTypeChangeConverted, changeUserKnobType(holderOf(blur), uniform, KnobDouble::typeNameStatic(), 3, false, &widenedUniform, &error)) << error;
+    KnobDouble* isUniform = dynamic_cast<KnobDouble*>(widenedUniform.get());
+    ASSERT_TRUE(isUniform != nullptr);
+    EXPECT_EQ(std::vector<double>({ 0.125, 0.125, 0.125 }), isUniform->getIncrements());
+    EXPECT_EQ(std::vector<int>({ 5, 5, 5 }), isUniform->getDecimals());
+}
+
+TEST_F(UserKnobEdit, AFreshUserKnobWritesNoFormlessProperties)
+{
+    NodePtr blur = createBlur();
+    ASSERT_TRUE(bool(blur));
+    const std::vector<KnobIPtr> knobs = {
+        addTyped<KnobInt>(blur, "freshInt", 2),
+        addTyped<KnobDouble>(blur, "freshDouble", 3),
+        addTyped<KnobColor>(blur, "freshColor", 3),
+        addTyped<KnobString>(blur, "freshString"),
+        addTyped<KnobParametric>(blur, "freshCurves", 2),
+    };
+    for (const KnobIPtr& knob : knobs) {
+        ASSERT_TRUE(bool(knob));
+        Serialization::KnobSerialization serialization;
+        knob->toSerialization(&serialization);
+        const Serialization::KnobUserPropertiesSerialization& properties = serialization.userProperties;
+        EXPECT_TRUE(properties.increments.empty()) << knob->getName();
+        EXPECT_TRUE(properties.decimals.empty()) << knob->getName();
+        EXPECT_EQ(0, properties.matrixRows) << knob->getName();
+        EXPECT_EQ(0, properties.matrixColumns) << knob->getName();
+        EXPECT_TRUE(properties.matrixRowLabels.empty()) << knob->getName();
+        EXPECT_TRUE(properties.matrixColumnLabels.empty()) << knob->getName();
+        EXPECT_EQ(0, properties.primPathHint) << knob->getName();
+        EXPECT_FALSE(properties.customHTMLText) << knob->getName();
+        EXPECT_TRUE(properties.dimensionRanges.empty()) << knob->getName();
+    }
 }

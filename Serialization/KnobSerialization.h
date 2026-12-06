@@ -323,8 +323,11 @@ struct KnobUserPropertiesSerialization {
     std::vector<std::string> dimensionNames;
     // Int and Double: the step of each dimension, or none when every dimension steps by 1.
     std::vector<double> increments;
-    // Double: the decimals each dimension shows, or none when every dimension shows 2.
+    // Double: the decimals each dimension shows, from 0 to maxDecimals, or none when every
+    // dimension shows 2.
     std::vector<int> decimals;
+    // A double holds 15 significant decimal digits.
+    static constexpr int maxDecimals = 15;
     // Double: the value is shown as a grid of matrixRows x matrixColumns fields with a label beside
     // each row and over each column, or as usual when matrixRows is 0.
     int matrixRows;

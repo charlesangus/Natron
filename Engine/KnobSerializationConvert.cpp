@@ -34,6 +34,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -447,6 +448,24 @@ createOrReuseUserKnob(KnobHolder* holder,
     return AppManager::createKnob<K>(holder, serialization.label, serialization.dimension, false);
 }
 
+// Out-of-range doubles cast to int are undefined behaviour.
+int
+clampToInt(double value)
+{
+    return (int)std::max((double)std::numeric_limits<int>::min(), std::min((double)std::numeric_limits<int>::max(), value));
+}
+
+template <typename T>
+T
+rangeValue(double value)
+{
+    if constexpr (std::is_same<T, int>::value) {
+        return clampToInt(value);
+    } else {
+        return static_cast<T>(value);
+    }
+}
+
 template <typename T, class K>
 void
 applyUserKnobRange(K* knob,
@@ -461,10 +480,10 @@ applyUserKnobRange(K* knob,
     for (int i = 0; i < knob->getDimension(); ++i) {
         const Serialization::KnobValueRangeSerialization* dimensionRange = (i < (int)ranges.size()) ? &ranges[i] : range;
         if (dimensionRange) {
-            minimums.push_back(static_cast<T>(dimensionRange->minimum));
-            maximums.push_back(static_cast<T>(dimensionRange->maximum));
-            displayMinimums.push_back(static_cast<T>(dimensionRange->displayMinimum));
-            displayMaximums.push_back(static_cast<T>(dimensionRange->displayMaximum));
+            minimums.push_back(rangeValue<T>(dimensionRange->minimum));
+            maximums.push_back(rangeValue<T>(dimensionRange->maximum));
+            displayMinimums.push_back(rangeValue<T>(dimensionRange->displayMinimum));
+            displayMaximums.push_back(rangeValue<T>(dimensionRange->displayMaximum));
         } else {
             minimums.push_back(knob->getMinimum(i));
             maximums.push_back(knob->getMaximum(i));
@@ -540,7 +559,7 @@ applyUserProperties(KnobI* knob,
             isInt->disableSlider();
         }
         for (int i = 0; i < isInt->getDimension(); ++i) {
-            isInt->setIncrement((i < (int)properties.increments.size()) ? (int)std::lround(properties.increments[i]) : 1, i);
+            isInt->setIncrement((i < (int)properties.increments.size()) ? clampToInt(std::round(properties.increments[i])) : 1, i);
         }
     } else if (KnobDouble* isDouble = dynamic_cast<KnobDouble*>(knob)) {
         if (properties.isRectangle) {
@@ -706,7 +725,10 @@ userKnobExtraToSerialization(KnobI& knob,
         const std::vector<int>& decimals = isDouble->getDecimals();
         for (int decimal : decimals) {
             if (decimal != 2) {
-                properties.decimals = decimals;
+                // setDecimals() takes any count, and the reader rejects one it cannot show.
+                for (int shown : decimals) {
+                    properties.decimals.push_back(std::max(0, std::min(Serialization::KnobUserPropertiesSerialization::maxDecimals, shown)));
+                }
                 break;
             }
         }

@@ -125,8 +125,8 @@ protected:
 
 namespace {
 
-// A user knob of each type with a property beyond the user-knob form, each at a value other than
-// its default, on a Group node.
+// An Int, Double, Color, String and Parametric user knob, the types with properties beyond the
+// user-knob form, each property at a value other than its default, on a Group node.
 bool
 buildUserKnobPropertiesGraph(AppInstancePtr app,
                              std::string* nodeName)

@@ -22,6 +22,7 @@
 #include <cmath>
 #include <limits>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include "Serialization/Yaml/YamlPrivate.h"
@@ -556,9 +557,10 @@ namespace YamlDetail {
 
         void
         readUserProperties(MapReader& reader,
-                           KnobUserPropertiesSerialization* properties,
+                           KnobSerialization* knob,
                            const std::string& context)
         {
+            KnobUserPropertiesSerialization* properties = &knob->userProperties;
             if (YAML::Node noSlider = reader.get("noSlider")) {
                 properties->sliderDisabled = readBool(noSlider, context + ".noSlider");
             }
@@ -598,29 +600,58 @@ namespace YamlDetail {
             if (YAML::Node dimensionNames = reader.get("dimensionNames")) {
                 properties->dimensionNames = readStringVector(dimensionNames, context + ".dimensionNames");
             }
+            const KnobTypeTraits traits = getKnobTypeTraits(knob->typeName);
+            const std::string perDimension = "expected a list of " + std::to_string(knob->dimension) + " ";
             if (YAML::Node increments = reader.get("increments")) {
-                if (!increments.IsSequence()) {
-                    fail(increments, context + ".increments", "expected a list of numbers");
+                const std::string incrementsContext = context + ".increments";
+                if (!traits.isInt && !traits.isDouble) {
+                    fail(increments, incrementsContext, "only Int and Double parameters have increments");
+                }
+                if (!increments.IsSequence() || ((int)increments.size() != knob->dimension)) {
+                    fail(increments, incrementsContext, perDimension + "numbers");
                 }
                 for (std::size_t i = 0; i < increments.size(); ++i) {
-                    properties->increments.push_back(readDouble(increments[i], context + ".increments"));
+                    const std::string entryContext = incrementsContext + "[" + std::to_string(i) + "]";
+                    const double increment = readDouble(increments[i], entryContext);
+                    if (!(increment > 0.) || !std::isfinite(increment)) {
+                        fail(increments[i], entryContext, "an increment is a finite number above 0");
+                    }
+                    if (traits.isInt && ((increment != std::floor(increment)) || (increment > (double)std::numeric_limits<int>::max()))) {
+                        fail(increments[i], entryContext, "an Int increment is a whole number from 1 to " + std::to_string(std::numeric_limits<int>::max()));
+                    }
+                    properties->increments.push_back(increment);
                 }
             }
             if (YAML::Node decimals = reader.get("decimals")) {
-                if (!decimals.IsSequence()) {
-                    fail(decimals, context + ".decimals", "expected a list of integers");
+                const std::string decimalsContext = context + ".decimals";
+                if (!traits.isDouble) {
+                    fail(decimals, decimalsContext, "only Double parameters have decimals");
+                }
+                if (!decimals.IsSequence() || ((int)decimals.size() != knob->dimension)) {
+                    fail(decimals, decimalsContext, perDimension + "integers");
                 }
                 for (std::size_t i = 0; i < decimals.size(); ++i) {
-                    properties->decimals.push_back(readInt(decimals[i], context + ".decimals"));
+                    const std::string entryContext = decimalsContext + "[" + std::to_string(i) + "]";
+                    const int count = readInt(decimals[i], entryContext);
+                    if ((count < 0) || (count > KnobUserPropertiesSerialization::maxDecimals)) {
+                        fail(decimals[i], entryContext, "decimals are from 0 to " + std::to_string(KnobUserPropertiesSerialization::maxDecimals));
+                    }
+                    properties->decimals.push_back(count);
                 }
             }
             if (YAML::Node matrix = reader.get("matrix")) {
                 const std::string matrixContext = context + ".matrix";
+                if (!traits.isDouble) {
+                    fail(matrix, matrixContext, "only Double parameters show a matrix");
+                }
                 MapReader matrixReader(matrix, matrixContext, reader.warnings());
                 const int rows = readInt(matrixReader.get("rows"), matrixContext + ".rows");
                 const int columns = readInt(matrixReader.get("columns"), matrixContext + ".columns");
                 if ((rows < 1) || (columns < 1)) {
                     fail(matrix, matrixContext, "a matrix has at least one row and one column");
+                }
+                if ((long long)rows * columns != knob->dimension) {
+                    fail(matrix, matrixContext, "a " + std::to_string(rows) + " x " + std::to_string(columns) + " matrix does not show " + std::to_string(knob->dimension) + " dimensions");
                 }
                 properties->matrixRows = rows;
                 properties->matrixColumns = columns;
@@ -645,17 +676,28 @@ namespace YamlDetail {
                 properties->customHTMLText = readBool(customHtml, context + ".customHtml");
             }
             if (YAML::Node ranges = reader.get("ranges")) {
-                if (!ranges.IsSequence()) {
-                    fail(ranges, context + ".ranges", "expected a list of ranges");
+                const std::string rangesContext = context + ".ranges";
+                if (!traits.isInt && !traits.isDouble && !traits.isColor && !traits.isParametric) {
+                    fail(ranges, rangesContext, "only Int, Double, Color and Parametric parameters have ranges");
                 }
+                if (!ranges.IsSequence() || ((int)ranges.size() != knob->dimension)) {
+                    fail(ranges, rangesContext, perDimension + "ranges");
+                }
+                const KnobValueRangeSerialization* range = std::get_if<KnobValueRangeSerialization>(&knob->extraData);
                 for (std::size_t i = 0; i < ranges.size(); ++i) {
-                    const std::vector<double> values = readDoubleVector(ranges[i], context + ".ranges", 4);
-                    KnobValueRangeSerialization range;
-                    range.minimum = values[0];
-                    range.maximum = values[1];
-                    range.displayMinimum = values[2];
-                    range.displayMaximum = values[3];
-                    properties->dimensionRanges.push_back(range);
+                    const std::string entryContext = rangesContext + "[" + std::to_string(i) + "]";
+                    const std::vector<double> values = readDoubleVector(ranges[i], entryContext, 4);
+                    KnobValueRangeSerialization dimensionRange;
+                    dimensionRange.minimum = values[0];
+                    dimensionRange.maximum = values[1];
+                    dimensionRange.displayMinimum = values[2];
+                    dimensionRange.displayMaximum = values[3];
+                    // range is the first dimension's: a hand edit of only one of the two must not
+                    // be silently overridden by the other.
+                    if ((i == 0) && range && !(dimensionRange == *range)) {
+                        fail(ranges[i], entryContext, "the first dimension's range differs from range");
+                    }
+                    properties->dimensionRanges.push_back(dimensionRange);
                 }
             }
         }
@@ -667,10 +709,10 @@ namespace YamlDetail {
             em << YAML::BeginMap;
             emitKey(em, "type");
             em << YAML::Value;
-            emitString(em, knob.typeName);
+            emitString(em, knob->typeName);
             emitKey(em, "dimension");
             em << YAML::Value;
-            emitInt(em, knob.dimension);
+            emitInt(em, knob->dimension);
             emitKey(em, "label");
             em << YAML::Value;
             emitString(em, knob.label);
@@ -693,35 +735,35 @@ namespace YamlDetail {
             emitBool(em, knob.isPersistent);
 
             bool hasDefault = false;
-            for (const KnobDimensionSerialization& dimension : knob.dimensions) {
+            for (const KnobDimensionSerialization& dimension : knob->dimensions) {
                 hasDefault = hasDefault || dimension.defaultValue.has_value();
             }
             if (hasDefault) {
                 emitKey(em, "default");
                 em << YAML::Value;
-                if (knob.dimensions.size() != 1) {
+                if (knob->dimensions.size() != 1) {
                     em << YAML::Flow << YAML::BeginSeq;
                 }
-                for (const KnobDimensionSerialization& dimension : knob.dimensions) {
+                for (const KnobDimensionSerialization& dimension : knob->dimensions) {
                     if (dimension.defaultValue) {
                         emitValue(em, *dimension.defaultValue);
                     } else {
                         em << YAML::Null;
                     }
                 }
-                if (knob.dimensions.size() != 1) {
+                if (knob->dimensions.size() != 1) {
                     em << YAML::EndSeq;
                 }
             }
 
-            if (const KnobChoiceExtraSerialization* choice = std::get_if<KnobChoiceExtraSerialization>(&knob.extraData)) {
+            if (const KnobChoiceExtraSerialization* choice = std::get_if<KnobChoiceExtraSerialization>(&knob->extraData)) {
                 emitKey(em, "entries");
                 em << YAML::Value;
                 emitStringList(em, choice->entries);
                 emitKey(em, "helps");
                 em << YAML::Value;
                 emitStringList(em, choice->helpStrings);
-            } else if (const KnobValueRangeSerialization* range = std::get_if<KnobValueRangeSerialization>(&knob.extraData)) {
+            } else if (const KnobValueRangeSerialization* range = std::get_if<KnobValueRangeSerialization>(&knob->extraData)) {
                 emitKey(em, "range");
                 em << YAML::Value << YAML::Flow << YAML::BeginSeq;
                 emitDouble(em, range->minimum);
@@ -729,19 +771,19 @@ namespace YamlDetail {
                 emitDouble(em, range->displayMinimum);
                 emitDouble(em, range->displayMaximum);
                 em << YAML::EndSeq;
-            } else if (const KnobFileExtraSerialization* file = std::get_if<KnobFileExtraSerialization>(&knob.extraData)) {
+            } else if (const KnobFileExtraSerialization* file = std::get_if<KnobFileExtraSerialization>(&knob->extraData)) {
                 emitKey(em, "sequences");
                 em << YAML::Value;
                 emitBool(em, file->useSequences);
-            } else if (const KnobPathExtraSerialization* path = std::get_if<KnobPathExtraSerialization>(&knob.extraData)) {
+            } else if (const KnobPathExtraSerialization* path = std::get_if<KnobPathExtraSerialization>(&knob->extraData)) {
                 emitKey(em, "multiPath");
                 em << YAML::Value;
                 emitBool(em, path->multiPath);
-            } else if (const KnobLayerSelectExtraSerialization* layerSelect = std::get_if<KnobLayerSelectExtraSerialization>(&knob.extraData)) {
+            } else if (const KnobLayerSelectExtraSerialization* layerSelect = std::get_if<KnobLayerSelectExtraSerialization>(&knob->extraData)) {
                 emitKey(em, "channelButtons");
                 em << YAML::Value;
                 emitBool(em, layerSelect->withChannelButtons);
-            } else if (const KnobTextExtraSerialization* text = std::get_if<KnobTextExtraSerialization>(&knob.extraData)) {
+            } else if (const KnobTextExtraSerialization* text = std::get_if<KnobTextExtraSerialization>(&knob->extraData)) {
                 emitKey(em, "text");
                 em << YAML::Value << YAML::Flow << YAML::BeginMap;
                 emitKey(em, "label");
@@ -754,7 +796,7 @@ namespace YamlDetail {
                 em << YAML::Value;
                 emitBool(em, text->usesRichText);
                 em << YAML::EndMap;
-            } else if (const KnobParametricExtraSerialization* parametric = std::get_if<KnobParametricExtraSerialization>(&knob.extraData)) {
+            } else if (const KnobParametricExtraSerialization* parametric = std::get_if<KnobParametricExtraSerialization>(&knob->extraData)) {
                 emitKey(em, "parametric");
                 em << YAML::Value << YAML::BeginMap;
                 emitKey(em, "labels");
@@ -776,7 +818,7 @@ namespace YamlDetail {
                 emitDouble(em, parametric->rangeMaximum);
                 em << YAML::EndSeq;
                 em << YAML::EndMap;
-            } else if (const KnobButtonExtraSerialization* button = std::get_if<KnobButtonExtraSerialization>(&knob.extraData)) {
+            } else if (const KnobButtonExtraSerialization* button = std::get_if<KnobButtonExtraSerialization>(&knob->extraData)) {
                 emitKey(em, "script");
                 em << YAML::Value;
                 emitString(em, button->script);
@@ -904,7 +946,7 @@ namespace YamlDetail {
             if (YAML::Node overlayHandle = reader.get("overlayHandle")) {
                 knob->useHostOverlayHandle = readBool(overlayHandle, context + ".overlayHandle");
             }
-            readUserProperties(reader, &knob->userProperties, context);
+            readUserProperties(reader, knob, context);
             reader.finish();
         }
 

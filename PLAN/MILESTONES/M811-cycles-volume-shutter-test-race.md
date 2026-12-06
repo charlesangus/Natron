@@ -55,3 +55,4 @@
   - a failed field load is retried and surfaced in `Result.errors`;
   - a rate change remakes the engine.
   Line numbers come from fork commit 925817b3b, not the pin 3d9d10a. T1's repeat run (47592015799) should name the candidate.
+- 2026-12-06 (P1.T1, natron-executor-4): a debug repeat of VolumeRenderCycles ×30 (run 47592015799) passed 30 of 30, so there is no local repro and the CI failure is the only evidence. The fix has to make the stale converged frame impossible or visible whatever the timing (P2.T1).

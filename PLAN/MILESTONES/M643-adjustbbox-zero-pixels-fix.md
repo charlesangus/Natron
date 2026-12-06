@@ -41,3 +41,4 @@ On main (6befcdadb7, release AppImage), `Tests/gui/m121_routing_mix.py`'s `secti
   - size: M
 
 **Verification gate:** `ctest -R NativeAdjustBBox` green; release `--gui "Tests/gui/m121_routing_mix.py"` gate green; full debug PR CI green.
+- 2026-12-06 (P1.T1, natron-executor-4): confirmed on main 5dede733f9 (run 47592114598): `m121_routing_mix` adjustbbox "Num Pixels 0 leaves the region as it was" fails with the centre still (255, 0, 0); the other 94 checks pass. The range spans 164 first-parent commits, so an opus static diagnosis runs before any remote bisect.

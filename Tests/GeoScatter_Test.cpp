@@ -307,3 +307,32 @@ TEST(GeoScatter, WritesPscaleOnEveryPoint)
     });
     EXPECT_EQ(50, seen);
 }
+
+TEST(GeoScatter, CopiesNoStringAttributes)
+{
+    GeoDetailBuilder builder(xyGrid(2));
+    GeoAttributeDesc desc;
+    desc.storage = eGeoStorageString;
+    desc.name = "path";
+    GeoAttribute& path = builder.addAttribute(eGeoAttribClassPrimitive, desc);
+    desc.name = "name";
+    GeoAttribute& name = builder.addAttribute(eGeoAttribClassPrimitive, desc);
+    desc.name = "usdmaterialpath";
+    GeoAttribute& material = builder.addAttribute(eGeoAttribClassPrimitive, desc);
+    desc.name = "usdprimtype";
+    GeoAttribute& type = builder.addAttribute(eGeoAttribClassPrimitive, desc);
+    builder.detail().primitiveMap().forEachLive([&](GeoIndex, GeoOffset p) {
+        path.setString(std::size_t(p), "/World/a");
+        name.setString(std::size_t(p), "a");
+        material.setString(std::size_t(p), "/World/Looks/m");
+        type.setString(std::size_t(p), "Xform");
+    });
+    GeoScatterParams params;
+    params.count = 20;
+    const GeoDetail points = scatter(builder.finish(), params);
+
+    EXPECT_EQ(20, points.pointCount());
+    for (const char* other : { "path", "name", "usdmaterialpath", "usdprimtype" }) {
+        EXPECT_EQ(nullptr, points.findAttribute(eGeoAttribClassPoint, other)) << other;
+    }
+}

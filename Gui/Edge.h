@@ -52,9 +52,8 @@ public:
 
     ///Used to make an input edge
     Edge(int inputNb,
-         double angle,
-         const NodeGuiPtr & dest,
-         QGraphicsItem *parent = 0);
+         const NodeGuiPtr& dest,
+         QGraphicsItem* parent = 0);
 
     ///Used to make an output edge
     Edge(const NodeGuiPtr & src,
@@ -71,6 +70,21 @@ public:
      * endpoints, not the infinite line through it). Both must be in the same coordinate space.
      **/
     static double dist2ToSegment(const QLineF& line, const QPointF& point);
+
+    /**
+     * @brief Squared distance from point to the closest point on path, flattened to segments.
+     * Both must be in the same coordinate space.
+     **/
+    static double dist2ToPath(const QPainterPath& path, const QPointF& point);
+
+    /**
+     * @brief Whether the edge is drawn as a curve between two ports, which happens when both of its
+     * nodes lay their connectors out as port lists.
+     **/
+    bool isPipe() const;
+
+    // The curve of a pipe in item coordinates, empty when the edge is not one.
+    QPainterPath getPipePath() const;
 
     /**
      * @brief The distance in viewport pixels from which an edge can be grabbed, grown with the
@@ -128,8 +142,6 @@ public:
     void initLine();
 
     void initLineNow();
-
-    void setAngle(double a);
 
     void turnOnRenderingColor();
 
@@ -199,6 +211,10 @@ public:
     QPen getDrawnPen() const;
 
 private:
+    // Lays the edge out as a pipe when both of its nodes are port lists; false otherwise.
+    bool buildPipe(const NodeGuiPtr& source, const NodeGuiPtr& dest);
+
+    void dropPipe();
 
     virtual void paint(QPainter *painter, const QStyleOptionGraphicsItem *options, QWidget *parent = 0) OVERRIDE FINAL;
 
@@ -225,10 +241,24 @@ struct EdgeNearbyCandidate {
     // The candidate is a Dot's ring: it is picked only when scenePos is in its hit area (onNub),
     // and then over every candidate that is neither on its nub nor on its arrowhead.
     bool isDotRing = false;
+    // When not negative, the squared distance from scenePos to the edge as drawn, used in place of
+    // the distance to line: a pipe between two port lists is a curve.
+    double drawnDist2 = -1.;
 };
 
 /**
- * @brief Returns the index into candidates of the one whose line is closest to scenePos, among
+ * @brief Whether candidate is within its own grab radius of scenePos (danglingGrabRadius for an
+ * unconnected input or output stub, grabRadius for everything else) or has onArrowhead set;
+ * *dist2 receives the squared distance from scenePos to it (drawnDist2, or to its line) either way.
+ **/
+bool isEdgeCandidateWithinReach(const QPointF& scenePos,
+                                const EdgeNearbyCandidate& candidate,
+                                double grabRadius,
+                                double danglingGrabRadius,
+                                double* dist2);
+
+/**
+ * @brief Returns the index into candidates of the one closest to scenePos (see drawnDist2), among
  * those within their own grab radius (danglingGrabRadius for an unconnected input or output stub,
  * grabRadius for everything else) or with onArrowhead set, or -1 if none qualify. A candidate with
  * onNub set wins over every one without it, then one with onArrowhead set over the rest, except

@@ -548,6 +548,10 @@ private:
     // What the host draws over all the curves.
     OverlayDrawListCache _curvesExtrasOverlay;
     unsigned long long _curvesOverlayRebuilds;
+    // The cursor the last hover asked the host for, which the host drops outside an interact action.
+    CursorEnum _hoverCursor;
+
+    void setHoverCursor(CursorEnum cursor);
 
     // What selectedCpsBbox was computed from on the last redraw that computed it. A shape's
     // overlay polygons are the same object only while its time, geometry, GUI edits, track links
@@ -992,6 +996,14 @@ public:
     unsigned long long selectedCpsBoxComputeCount() const
     {
         return _selectedCpsBoxComputes;
+    }
+
+    /**
+     * @brief The cursor the last onOverlayPenMotion() without an action under way chose, for tests.
+     **/
+    CursorEnum hoverCursor() const
+    {
+        return _hoverCursor;
     }
 
     // The host effect's overlay actions forward to these. drawOverlay() draws what goes over

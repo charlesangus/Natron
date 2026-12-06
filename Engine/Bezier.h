@@ -574,6 +574,25 @@ public:
      * its transform changes, or another time is asked for. Main thread only.
      **/
     BezierOverlayPolygonsConstPtr getOverlayPolygons(double time, bool withFeather) const;
+
+    /**
+     * @brief The box around the curve and the feather of the getOverlayPolygons() result kept, padded
+     * for rounding, when that result still holds at time and has the feather; false otherwise, with
+     * nothing evaluated. Every control point, feather point and point of a curve or feather segment
+     * lies in it; tangent handles need not. transform is set to getOverlayTransformAtTime() at time either way. Main thread only.
+     **/
+    bool getCachedOverlayBBox(double time, Transform::Matrix3x3* transform, RectD* bbox) const;
+
+    /**
+     * @brief True when (x,y) is farther than margin from bbox along x or y.
+     **/
+    static bool overlayBBoxMisses(const RectD& bbox, double x, double y, double margin);
+
+    /**
+     * @brief With false, getCachedOverlayBBox() always returns false so hit tests take their exact
+     * path. For tests comparing both.
+     **/
+    static void setOverlayHitBoxesEnabled(bool enabled);
     static void bezierSegmentListBboxUpdate(bool useGuiCurves,
                                             const std::list<BezierCPPtr> & points,
                                             bool finished,
@@ -749,6 +768,12 @@ private:
     virtual void onTransformSet(double time) OVERRIDE FINAL;
 
     bool isFeatherPolygonClockwiseOrientedInternal(bool useGuiCurve, double time) const;
+
+    /**
+     * @brief Whether the kept getOverlayPolygons() result was evaluated at time under transform from
+     * the GUI copy as it is now, setting the keys it is checked against.
+     **/
+    bool overlayPolygonsHold(double time, const Transform::Matrix3x3& transform, U64* geometryGeneration, U64* guiEditGeneration, U64* trackLinkHash) const;
 
     void computePolygonOrientation(bool useGuiCurves, double time, bool isStatic) const;
 

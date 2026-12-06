@@ -843,7 +843,7 @@ BezierCP::isNearbyTangent(bool useGuiCurves,
     p.z = left.z = right.z = 1;
 
     Transform::Matrix3x3 transform;
-    getBezier()->getTransformAtTime(time, &transform);
+    getBezier()->getOverlayTransformAtTime(time, &transform);
 
     getPositionAtTime(useGuiCurves, time, view, &p.x, &p.y);
     getLeftBezierPointAtTime(useGuiCurves, time, view, &left.x, &left.y);

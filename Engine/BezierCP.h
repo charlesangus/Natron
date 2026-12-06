@@ -162,7 +162,7 @@ public:
      * if the given coordinates are close to the left control point (P2, ret = 0) or the right control point(P1, ret = 1).
      * If it is not close to any tangent, -1 is returned.
      * This function can also return the tangent of a feather point, to find out if the point is a feather point call
-     * isFeatherPoint() on the returned control point.
+     * isFeatherPoint() on the returned control point. Main thread only.
      **/
     int isNearbyTangent(bool useGuiCurves, double time, ViewIdx view, double x, double y, double acceptance) const;
 

@@ -102,6 +102,7 @@ RotoCurveInteract::RotoCurveInteract(EffectInstance* host)
     , _curvesOverlayHolds()
     , _curvesExtrasOverlay()
     , _curvesOverlayRebuilds(0)
+    , _hoverCursor(eCursorDefault)
     , _selectedCpsBoxKey()
     , _selectedCpsBoxWalkPolygons()
     , _selectedCpsBoxPassPolygons()
@@ -2689,8 +2690,13 @@ RotoCurveInteract::isNearbyFeatherBar(double time,
            hence in this loop we compute the polygon for each bezier.
          */
 
+        // A bar runs from its control point to at most distFeatherX past the feather point, or
+        // past the control point when they coincide, and is hit within acceptance of that.
         Transform::Matrix3x3 transform;
-        isBezier->getTransformAtTime(time, &transform);
+        RectD bbox;
+        if (isBezier->getCachedOverlayBBox(time, &transform, &bbox) && Bezier::overlayBBoxMisses(bbox, pos.x(), pos.y(), distFeatherX + acceptance)) {
+            continue;
+        }
 
         const std::list<BezierCPPtr>& fps = isBezier->getFeatherPoints();
         const std::list<BezierCPPtr>& cps = isBezier->getControlPoints();
@@ -4666,6 +4672,13 @@ RotoCurveInteract::onOverlayPenDown(double time,
     return didSomething;
 } // penDown
 
+void
+RotoCurveInteract::setHoverCursor(CursorEnum cursor)
+{
+    _hoverCursor = cursor;
+    _host->setCurrentCursor(cursor);
+}
+
 bool
 RotoCurveInteract::onOverlayPenMotion(double time,
                                       const QPointF& pos,
@@ -4730,7 +4743,7 @@ RotoCurveInteract::onOverlayPenMotion(double time,
                 if (isBezier) {
                     std::pair<BezierCPPtr, BezierCPPtr> nb = isBezier->isNearbyControlPoint(pos.x(), pos.y(), cpTol, Bezier::eControlPointSelectionPrefWhateverFirst, &index);
                     if ((index != -1) && ((!nb.first->isFeatherPoint() && !featherVisible) || featherVisible)) {
-                        _host->setCurrentCursor(eCursorCross);
+                        setHoverCursor(eCursorCross);
                         cursorSet = true;
                         break;
                     }
@@ -4741,7 +4754,7 @@ RotoCurveInteract::onOverlayPenMotion(double time,
             /// find a nearby tangent
             for (SelectedCPs::const_iterator it = selectedCps.begin(); it != selectedCps.end(); ++it) {
                 if (it->first->isNearbyTangent(true, time, ViewIdx(0), pos.x(), pos.y(), cpTol) != -1) {
-                    _host->setCurrentCursor(eCursorCross);
+                    setHoverCursor(eCursorCross);
                     cursorSet = true;
                     break;
                 }
@@ -4757,7 +4770,7 @@ RotoCurveInteract::onOverlayPenMotion(double time,
                 nearbyBezier.reset();
             }
             if (nearbyBezier) {
-                _host->setCurrentCursor(eCursorPointingHand);
+                setHoverCursor(eCursorPointingHand);
                 cursorSet = true;
             }
         }
@@ -4766,7 +4779,7 @@ RotoCurveInteract::onOverlayPenMotion(double time,
 
         if (!cursorSet && (selectedCps.size() > 1)) {
             if ((clickAnywhere && isWithinSelectedCpsBBox(pos)) || (!clickAnywhere && isNearbySelectedCpsCrossHair(pos))) {
-                _host->setCurrentCursor(eCursorSizeAll);
+                setHoverCursor(eCursorSizeAll);
                 cursorSet = true;
             }
         }
@@ -4791,7 +4804,7 @@ RotoCurveInteract::onOverlayPenMotion(double time,
             redraw = true;
         }
         if (!cursorSet) {
-            _host->setCurrentCursor(eCursorDefault);
+            setHoverCursor(eCursorDefault);
         }
     }
 

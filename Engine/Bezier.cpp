@@ -1743,7 +1743,10 @@ Bezier::isPointOnCurve(double x,
 
     double time = getContext()->getTimelineCurrentTime();
     Transform::Matrix3x3 transform;
-    getTransformAtTime(time, &transform);
+    RectD bbox;
+    if (getCachedOverlayBBox(time, &transform, &bbox) && overlayBBoxMisses(bbox, x, y, distance)) {
+        return -1;
+    }
 
     QMutexLocker l(&itemMutex);
 
@@ -3743,6 +3746,8 @@ sameMatrix(const Transform::Matrix3x3& m,
     return (m.a == n.a) && (m.b == n.b) && (m.c == n.c) && (m.d == n.d) && (m.e == n.e) && (m.f == n.f) && (m.g == n.g) && (m.h == n.h) && (m.i == n.i);
 }
 
+bool overlayHitBoxesEnabled = true;
+
 void
 appendVertices(const std::list<ParametricPoint>& points,
                std::vector<float>* vertices)
@@ -3756,27 +3761,101 @@ appendVertices(const std::list<ParametricPoint>& points,
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT
 
+bool
+Bezier::overlayPolygonsHold(double time,
+                            const Transform::Matrix3x3& transform,
+                            U64* geometryGeneration,
+                            U64* guiEditGeneration,
+                            U64* trackLinkHash) const
+{
+    // The transform comes from knobs, which edit neither generation.
+    *geometryGeneration = getGeometryGeneration();
+    *guiEditGeneration = _imp->guiEditGeneration.load(std::memory_order_acquire);
+    // Editing a track moves the points linked to it without advancing either generation.
+    *trackLinkHash = 0;
+    if (hasTrackLinks()) {
+        ContentHasher hasher;
+        appendLiveContentHash(hasher);
+        *trackLinkHash = hasher.finalize();
+    }
+
+    return _imp->overlayPolygons && (_imp->overlayTime == time) && (_imp->overlayGeometryGeneration == *geometryGeneration) && (_imp->overlayGuiEditGeneration == *guiEditGeneration) && (_imp->overlayTrackLinkHash == *trackLinkHash) && sameMatrix(_imp->overlayTransform, transform);
+}
+
+void
+Bezier::setOverlayHitBoxesEnabled(bool enabled)
+{
+    overlayHitBoxesEnabled = enabled;
+}
+
+bool
+Bezier::getCachedOverlayBBox(double time,
+                             Transform::Matrix3x3* transform,
+                             RectD* bbox) const
+{
+    assert(QThread::currentThread() == qApp->thread());
+
+    getOverlayTransformAtTime(time, transform);
+    if (!overlayHitBoxesEnabled) {
+        return false;
+    }
+    // The polygons divide by w even when it is 0, where hit tests leave the point undivided; an
+    // affine transform keeps w at 1 so both see the same positions.
+    const Transform::Matrix3x3& m = *transform;
+    if ((m.g != 0.) || (m.h != 0.) || (m.i != 1.)) {
+        return false;
+    }
+    U64 geometryGeneration, guiEditGeneration, trackLinkHash;
+    if (!overlayPolygonsHold(time, *transform, &geometryGeneration, &guiEditGeneration, &trackLinkHash)) {
+        return false;
+    }
+    const BezierOverlayPolygons& polygons = *_imp->overlayPolygons;
+    // Feather points and feather segments are hit-tested whether or not the feather was drawn.
+    if (!polygons.hasFeather) {
+        return false;
+    }
+    const RectD& c = polygons.curveBBox;
+    const RectD& f = polygons.featherBBox;
+    // Fewer than two points evaluate no segment and leave a box empty, though a lone point is still hit.
+    const bool finite = std::isfinite(c.x1) && std::isfinite(c.x2) && std::isfinite(c.y1) && std::isfinite(c.y2) && std::isfinite(f.x1) && std::isfinite(f.x2) && std::isfinite(f.y1) && std::isfinite(f.y2);
+    if (!finite || (c.x1 > c.x2) || (c.y1 > c.y2) || (f.x1 > f.x2) || (f.y1 > f.y2)) {
+        return false;
+    }
+    bbox->x1 = std::min(c.x1, f.x1);
+    bbox->y1 = std::min(c.y1, f.y1);
+    bbox->x2 = std::max(c.x2, f.x2);
+    bbox->y2 = std::max(c.y2, f.y2);
+    // The box is from the cubic's extrema and hit tests sample it, both in double: allow for rounding.
+    const double magnitude = std::max(std::max(std::abs(bbox->x1), std::abs(bbox->x2)), std::max(std::abs(bbox->y1), std::abs(bbox->y2)));
+    const double pad = 1e-6 * (1. + magnitude);
+    bbox->x1 -= pad;
+    bbox->y1 -= pad;
+    bbox->x2 += pad;
+    bbox->y2 += pad;
+
+    return true;
+} // Bezier::getCachedOverlayBBox
+
+bool
+Bezier::overlayBBoxMisses(const RectD& bbox,
+                          double x,
+                          double y,
+                          double margin)
+{
+    return (x < (bbox.x1 - margin)) || (x > (bbox.x2 + margin)) || (y < (bbox.y1 - margin)) || (y > (bbox.y2 + margin));
+}
+
 BezierOverlayPolygonsConstPtr
 Bezier::getOverlayPolygons(double time,
                            bool withFeather) const
 {
     assert(QThread::currentThread() == qApp->thread());
 
-    // The transform comes from knobs, which edit neither generation.
     Transform::Matrix3x3 transform;
     getOverlayTransformAtTime(time, &transform);
-    const U64 geometryGeneration = getGeometryGeneration();
-    const U64 guiEditGeneration = _imp->guiEditGeneration.load(std::memory_order_acquire);
-    // Editing a track moves the points linked to it without advancing either generation.
-    U64 trackLinkHash = 0;
-    if (hasTrackLinks()) {
-        ContentHasher hasher;
-        appendLiveContentHash(hasher);
-        trackLinkHash = hasher.finalize();
-    }
-
+    U64 geometryGeneration, guiEditGeneration, trackLinkHash;
     const BezierOverlayPolygonsConstPtr& cached = _imp->overlayPolygons;
-    if (cached && (_imp->overlayTime == time) && (_imp->overlayGeometryGeneration == geometryGeneration) && (_imp->overlayGuiEditGeneration == guiEditGeneration) && (_imp->overlayTrackLinkHash == trackLinkHash) && sameMatrix(_imp->overlayTransform, transform) && (cached->hasFeather || !withFeather)) {
+    if (overlayPolygonsHold(time, transform, &geometryGeneration, &guiEditGeneration, &trackLinkHash) && (cached->hasFeather || !withFeather)) {
         return cached;
     }
 
@@ -3873,7 +3952,12 @@ Bezier::isNearbyControlPoint(double x,
     assert( QThread::currentThread() == qApp->thread() );
     double time = getContext()->getTimelineCurrentTime();
     Transform::Matrix3x3 transform;
-    getTransformAtTime(time, &transform);
+    RectD bbox;
+    if (getCachedOverlayBBox(time, &transform, &bbox) && overlayBBoxMisses(bbox, x, y, acceptance)) {
+        *index = -1;
+
+        return std::make_pair(BezierCPPtr(), BezierCPPtr());
+    }
     QMutexLocker l(&itemMutex);
     BezierCPPtr cp, fp;
 

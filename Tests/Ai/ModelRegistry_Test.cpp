@@ -105,7 +105,7 @@ TEST(AiModelRegistry, BuiltinManifestParses)
         const std::string origin = ncnn                 ? "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-1/"
             : (entry.task == AiModelTask::eOpticalFlow) ? "https://github.com/charlesangus/natron-models/releases/download/ai-models-1/"
                                                         : "https://github.com/darktable-org/darktable-ai/releases/download/release-5.6.0/";
-        EXPECT_EQ(entry.url, origin + entry.package + (ncnn ? ".ncnn.dtmodel" : ".dtmodel"));
+        EXPECT_EQ(entry.url, origin + entry.package + ".dtmodel");
         EXPECT_TRUE(modelFilesProblem(entry.files).empty());
         EXPECT_EQ(entry.sha256.size(), 64u);
         EXPECT_GT(entry.size, 0u);

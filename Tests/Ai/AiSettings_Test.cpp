@@ -146,7 +146,7 @@ TEST(AiSettings, DefaultsAreOffAutoAndZero)
     for (const ChoiceOption& entry : device->getEntries_mt_safe()) {
         ids.push_back(entry.id);
     }
-    const std::vector<std::string> expected { "auto", "cpu", "cuda", "migraphx", "rocm", "openvino" };
+    const std::vector<std::string> expected { "auto", "cpu", "cuda", "migraphx", "rocm", "openvino", "vulkan" };
     EXPECT_EQ(expected, ids);
 }
 

@@ -218,6 +218,16 @@ try:
         w = QApplication.activeModalWidget()
         return w if isinstance(w, QMessageBox) and w.windowTitle() == "Download Model" else None
 
+    def answer_yes():
+        # Clicked from the event loop and looked up here: the dialog deletes its buttons as it closes.
+        dialog = download_dialog()
+        if dialog is None:
+            return
+        for b in dialog.findChildren(QAbstractButton):
+            if b.isVisible() and b.text().replace("&", "") == "Yes":
+                b.click()
+                return
+
     def download(node, model_id):
         """Downloads the node's selected model through its Download Model button."""
         if installed(model_id):
@@ -228,7 +238,9 @@ try:
         QTimer.singleShot(0, button.trigger)
         ok = yield ("until", lambda: download_dialog() is not None, POLL_TIMEOUT_S)
         require(ok, "%s's Download Model shows the licence question" % node.getLabel())
-        download_dialog().button(QMessageBox.StandardButton.Yes).click()
+        QTimer.singleShot(0, answer_yes)
+        ok = yield ("until", lambda: download_dialog() is None, POLL_TIMEOUT_S)
+        require(ok, "%s's licence question closes after answering Yes" % node.getLabel())
         started = time.time()
         ok = yield ("until", lambda: installed(model_id) or "failed" in node.getPersistentMessage(), DOWNLOAD_TIMEOUT_S)
         require(ok and installed(model_id), "%s downloaded and installed in %.0fs (%r)" % (

@@ -312,6 +312,19 @@ try:
                         n += 1
         return n
 
+    def settled(node, knobs, frame):
+        """Predicate for ("until", ...): true once two consecutive polls read identical values. The
+        drag's last moves are applied by later turns of the event loop, so a read straight after
+        the final move can still show an earlier pointer position."""
+        last = []
+
+        def pred():
+            now = values_at(node, knobs, frame)
+            same = bool(last) and last[0] == now
+            last[:] = [now]
+            return same
+        return pred
+
     # ---- the drag --------------------------------------------------------------------------
 
     def drag_widget(node, knobs, label, frame, start, end, interactive, expect):
@@ -333,6 +346,8 @@ try:
         steps = 8
         for i in range(1, steps + 1):
             move(gl, start + (end - start) * (i / float(steps)), Qt.LeftButton)
+        ok = yield ("until", settled(node, knobs, frame), POLL_TIMEOUT_S)
+        check(ok, "%s: the dragged values settle while the button is held" % label)
         during = values_at(node, knobs, frame)
         send_mouse(gl, QEvent.MouseButtonRelease, end, Qt.LeftButton, Qt.NoButton)
         park(gl)
@@ -444,6 +459,8 @@ try:
         send_mouse(gl, QEvent.MouseButtonPress, start, Qt.LeftButton, Qt.LeftButton)
         for i in range(1, 5):
             move(gl, start + (end - start) * (i / 4.0), Qt.LeftButton)
+        ok = yield ("until", settled(node, POSITION_KEYS, frame), POLL_TIMEOUT_S)
+        check(ok, "%s: the dragged values settle while the button is held" % label)
         dragged = values_at(node, POSITION_KEYS, frame)
         check(not close(dragged, before), "%s: the drag moved the point before its panel closed" % label)
         gt.close_all_panels()

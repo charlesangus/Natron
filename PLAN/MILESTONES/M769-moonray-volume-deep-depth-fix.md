@@ -39,7 +39,7 @@ MoonRay volume deep segments come out too long on slanted pixels. The fork's `De
   - verify: P2.T2 green on T4's image; existing MoonRay presence, opaque and glass tests unchanged.
   - size: M
 
-- [ ] M769.P1.T4 — Pin and publish
+- [x] M769.P1.T4 — Pin and publish
   - files: charlesangus/openmoonray (new commit on 9e836218 bumping moonray), `tools/ci/local/Dockerfile` (`NATRON_MOONRAY_COMMIT`)
   - approach: push moonray natron/m769-volume-depth (force, rebased) and an openmoonray natron/m769-volume-depth commit whose parent is 9e836218; pin it on the lane; the lane's first remote gate builds the image (dev-image.yml, ~22 min).
   - verify: dev-image job green; build-moonray.sh SHA checks pass.
@@ -47,19 +47,19 @@ MoonRay volume deep segments come out too long on slanted pixels. The fork's `De
 
 ## Phase 769.2: Tests on the new image
 
-- [ ] M769.P2.T1 — Remove the filter-slant allowance from the MoonRay fog test, and carry the fog probe's criteria
+- [x] M769.P2.T1 — Remove the filter-slant allowance from the MoonRay fog test, and carry the fog probe's criteria
   - files: `Tests/Scene/USDRenderMoonRay_Test.cpp` (~3104–3136)
   - approach: replace the per-pixel `spread` bounds (3c6fa31716) with fixed 1e-4-relative bounds on fog front/back depth at a 32 px frame's corner with the 3 px filter, batch and progressive. Add the fog probe's flatten check (batch and progressive flatten RMSE ≤ 6e-4) if no existing test covers it.
   - verify: green on T4's image; the new corner bounds are tighter than the overreach M258 recorded at the corner, so the old image would fail them.
   - size: M
 
-- [ ] M769.P2.T2 — Card in fog: flat alpha and RGB checked analytically
+- [x] M769.P2.T2 — Card in fog: flat alpha and RGB checked analytically
   - files: `Tests/Scene/USDRenderMoonRay_Test.cpp` (`ACardInsideFogHeldOutBehindItMatchesItsOwnDeepSamplesCutAtTheHolder`, ~3217–3340)
   - approach: render the whole scene flat; at 4,16 check alpha 1 − T_f·0.5·T_b (0.820) and R against the analytic 2.49, tolerance 0.02; keep the deep-cut reference.
   - verify: green on T4's image.
   - size: M
 
-- [ ] M769.P2.T3 — Deep fog either side of a part-present card matches the analytic density
+- [x] M769.P2.T3 — Deep fog either side of a part-present card matches the analytic density
   - files: `Tests/Scene/USDRenderMoonRay_Test.cpp`
   - approach: in the card-in-fog scene, each volume segment's −ln(1−A)/(zback−z) at pixel 15,12 (and the column-4 probe) within 2% of σ·slant, including the bins touching the card.
   - verify: green on T4's image.
@@ -73,3 +73,4 @@ MoonRay volume deep segments come out too long on slanted pixels. The fork's `De
 - 2026-12-05 — **Also in scope: deep volume extinction is wrong in the bin holding a part-present surface (found in M258's gate).** In M258 - MoonRay Deep Output's card-in-fog scene at pixel 15,12 (fog σ 0.25, slant 1.0022, analytic 0.2505/unit), the whole-scene render gives 0.1156 and 0.1155/unit for 11.664–12.021 and 12.021–14.339 (the card, presence 0.5, sits at 12.021), but 0.2452 and 0.2871/unit for the neighbouring bins. With the fog cut at z = 13, 12.021–13.0105 gives A 0.15939, R 0.60545 (0.1755/unit, R/A 3.80 where emission/extinction is 4). Neither matches the analytic fog; the bin's extinction looks averaged with rays stopped at the card. Fix in the fork's deep volume segment recording (likely alongside the per-ray hard-surface fix above), and add a test that checks MoonRay's deep fog segments on both sides of a part-present card against the analytic density.
 - 2026-12-06 — **Elaborated (opus consultant, PM calls).** The four fixes above fold into P1.T1–T3 on one rebased fork branch and one openmoonray commit on 9e836218, so one image build (~22 min) covers them. Docker is down on this host and the fork cannot compile locally, so a second agent reviews the fork diff before T4. **PM call:** the fog probe and `variants.sh` need `docker run`; their pass criteria move into gtests (P2.T1–T3), as M461 did with `MoonRayDeepFrame`, rather than onto a VM. **PM call:** "fails on the previous image" is shown by the new bounds being tighter than the overreach M258 recorded, not by a second gate on the old pin.
 - 2026-12-06 — **Phase 1 in the fork (moonray natron/m769-volume-depth 575f6c8; openmoonray 67242f4 on 9e836218; pin 806cab500c).** T2 cause: in fog, path throughput falls below 1 − presenceQuality, so a 0.5 card goes stochastic and about half the rays stop at it; in the bin holding the card those rays counted as unblocked with only the in-front sigmaT, averaging the bin toward vacuum (−ln(0.45·e^−0.669 + 0.55·e^−0.089)/2.675 ≈ 0.116, as measured). Fix: a per-pixel-sample ray end (`mEndZ`) replaces the colliding 8x8 mask bits; in the bin where a ray ends its sigmaT is stretched over the bin, and extinction and radiance use the same counted-bin test. T3: scalar flat radiance already carried the front fog (throughput multiplied before the continuation copy); scalar alpha and the vectorised path (radiance and alpha, via `RayState::mPresenceFrontTransparency` in a former pad slot, set in `ShadeBundleHandler`) were fixed. An opus review found no compile blockers; its fixes: cutouts and presence-0 surfaces leave rays unblocked, vectorised presence 0 keeps the front volume radiance, material-less continuations keep the front alpha. **Known gap (not fixed):** a holdout volume in front of a part-present surface gives vectorised alpha `Tm·(1−p)·(1 − T_f·t_1)` more than scalar; an exact fix needs another RayState field and a prediction of the surface's shading path. Gtests cover progressive only (Arras has no batch mode).
+- 2026-12-06 — **Gated.** Gate run 47603813444 built the image (fork compiled) and failed only the card-in-fog extinction at 15,12 (0.2407 / 0.2407 / 0.1684 per unit vs 0.2505). Cause (opus consultant): the progressive combine in `mergeSegments` treated a stored ray that had stopped at the card in an early pass as vacuum behind the stored segments. Fix moonray 9ce5d61 (a per-pixel count of stored samples that continue past the stored back), openmoonray fe7387a, pin 9fdf4a7bc6. Gate run 47615702338: MoonRay tests green, deep test 3/3. Full gate run 47646332324: 1209/1209, `VolumeRenderMoonRay` 5/5 (its earlier timeout was a MoonRay start-up hang, filed to the inbox).

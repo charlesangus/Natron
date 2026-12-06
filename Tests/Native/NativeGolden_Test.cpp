@@ -66,6 +66,7 @@
 #include "Engine/Nodes/Filter/Blur.h"
 #include "Engine/Nodes/Filter/EdgeClamp.h"
 #include "Engine/Nodes/Filter/EdgeDetect.h"
+#include "Engine/Nodes/Filter/EdgeDistort.h"
 #include "Engine/Nodes/Filter/EdgePush.h"
 #include "Engine/Nodes/Filter/EdgePushVector.h"
 #include "Engine/Nodes/Filter/EdgeSmear.h"
@@ -917,6 +918,38 @@ TEST_F(NativeGoldenTest, EdgeSmear)
     v.push_back(filterMaskMix(keep));
     GoldenNodeSpec spec = filterSpec("EdgeSmear", PLUGINID_NATRON_EDGESMEAR, PLUGIN_MAJOR_NATRON_EDGESMEAR);
     spec.extraInputs.push_back(kEdgeFillInputMatteLabel);
+    run(spec, v);
+}
+
+TEST_F(NativeGoldenTest, EdgeDistort)
+{
+    const Apply keep = [](const GoldenGraph&) { return true; };
+    std::vector<GoldenVariant> v;
+    v.push_back(variant("default"));
+    v.push_back(variant("amount", [](const GoldenGraph& g) { return num(g, kEdgeDistortParamAmount, { 4. }) && num(g, kEdgeDistortParamBlur, { 3. }); }));
+    v.push_back(variant("erode", [](const GoldenGraph& g) { return num(g, kEdgeFillParamErode, { 2. }); }));
+    v.push_back(variant("filter", [](const GoldenGraph& g) {
+        return choice(g, kResamplerParamFilterType, "lanczos4") && num(g, kResamplerParamFilterClamp, { 1. });
+    }));
+    v.push_back(variant("matte", [](const GoldenGraph& g) { return choice(g, kEdgeFillParamMatte, kEdgeFillMatteAlpha); }));
+    v.push_back(variant("premultiplied", [](const GoldenGraph& g) {
+        return num(g, kEdgeFillParamSourcePremultiplied, { 1. }) && num(g, kEdgeFillParamPremultiplyOutput, { 1. });
+    }));
+    v.push_back(filterMaskMix(keep));
+    GoldenNodeSpec spec = filterSpec("EdgeDistort", PLUGINID_NATRON_EDGEDISTORT, PLUGIN_MAJOR_NATRON_EDGEDISTORT);
+    spec.extraInputs.push_back(kEdgeFillInputMatteLabel);
+    run(spec, v);
+}
+
+TEST_F(NativeGoldenTest, EdgeDistortVector)
+{
+    std::vector<GoldenVariant> v;
+    v.push_back(variant("default"));
+    v.push_back(variant("amount", [](const GoldenGraph& g) { return num(g, kEdgeDistortParamAmount, { 4. }); }));
+    v.push_back(variant("filter", [](const GoldenGraph& g) { return choice(g, kResamplerParamFilterType, "impulse"); }));
+    GoldenNodeSpec spec = filterSpec("EdgeDistortVector", PLUGINID_NATRON_EDGEDISTORT, PLUGIN_MAJOR_NATRON_EDGEDISTORT);
+    spec.extraInputs.push_back(kEdgeFillInputMatteLabel);
+    spec.extraInputs.push_back(kEdgeDistortInputVectorLabel);
     run(spec, v);
 }
 

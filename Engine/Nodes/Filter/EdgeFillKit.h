@@ -186,7 +186,8 @@ struct EdgeFillKnobs {
     void bind(const KnobHolder* holder);
 
     /**
-     * @brief The kit's params from reader, threshold and softness held to [0, 1].
+     * @brief The kit's params from reader, threshold and softness held to [0, 1]. A node without
+     * Fill Extent reads Source RoD.
      **/
     EdgeFillParams read(const KnobReader& reader) const WARN_UNUSED_RETURN;
 };

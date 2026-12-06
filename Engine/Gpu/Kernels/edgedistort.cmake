@@ -1,0 +1,5 @@
+slang_add_kernel(edgedistort_blurx Kernels/edgedistort.slang ENTRY edgedistort_blurx REGISTRY NatronGpu)
+slang_add_kernel(edgedistort_blury Kernels/edgedistort.slang ENTRY edgedistort_blury REGISTRY NatronGpu)
+slang_add_kernel(edgedistort_displace Kernels/edgedistort.slang ENTRY edgedistort_displace REGISTRY NatronGpu)
+slang_add_kernel(edgedistort_plate Kernels/edgedistort.slang ENTRY edgedistort_plate REGISTRY NatronGpu)
+slang_add_kernel(edgedistort_warp Kernels/edgedistort.slang ENTRY edgedistort_warp REGISTRY NatronGpu)

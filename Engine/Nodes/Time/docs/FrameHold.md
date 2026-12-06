@@ -28,10 +28,14 @@ the transforms between the node and the viewer, so it lines up with the viewed i
 Map Sibling Overlays toggle (`Shift+O`) turns the mapping of sibling overlays off; they are then
 drawn in their own space.
 
-A FrameHold between an overlay's node and the viewer hides that overlay except on the held frame,
-where it is drawn normally and is editable. A node that offsets or retimes time instead makes the
-overlay show another frame of its node than the one being viewed. Such a retimed overlay is drawn
-dimmed and is not editable: handles do not respond to drags, clicks or double-clicks.
+A FrameHold between an overlay's node and the viewer shows that overlay on every viewer frame,
+drawn as it is on the held frame, because that is the frame the viewed image is made from. It stays
+editable: a drag, a click or a key edits the shape at the held frame, and a key set while animating
+lands on the held frame, whichever frame the timeline is on. The same goes for any node that holds
+its input at one frame, such as CardProject25D with Hold Source on. A node that offsets or retimes
+time instead makes the overlay show another frame of its node than the one being viewed. Such a
+retimed overlay is drawn dimmed and is not editable: handles do not respond to drags, clicks or
+double-clicks.
 
 An overlay also bends through the warps between its node and the viewed node: a LensDistortion,
 an STMap, a SplineWarp or any other node that moves pixels non-linearly. Curves and shapes are drawn
@@ -52,18 +56,8 @@ warp the same way.
 An overlay follows an image onto 3D geometry as well: when the image is projected by USDProject3D
 or bound to a mesh's UVs as a live texture, the overlay is drawn on those surfaces in the Viewer's
 3D view and in the 2D view of any USDRender downstream, and its handles are editable in both.
-Parts hidden behind other geometry are drawn faint rather than left out.
-
-Port audit (every OFX and Nuke control):
-
-| OFX (net.sf.openfx.FrameHold) | Nuke (FrameHold) | Natron knob | Default | Status |
-|---|---|---|---|---|
-| `firstFrame` (default 0) | `firstFrame` (default 1) | `firstFrame` | 1 | mapped, Nuke's default |
-| `increment` | `increment` | `increment` | 0 | mapped; at least 0 (OFX's negative increment is dropped) |
-| (none) | `setToCurrentFrame` | `setToCurrentFrame` | | mapped |
-| (none) | `rounding_mode` | `roundingMode` | Whole Frames | mapped |
-| sublabel (secret) | (none) | (none) | | N/A: host label detail |
-| (none) | path mask (3D scene paths) | (none) | | N/A: no 3D scene graph on this input |
+Parts hidden behind other geometry are drawn faint rather than left out. A FrameHold on the way
+to the geometry holds the overlay there too: it is drawn and edited as on the held frame.
 
 Tolerance:
 

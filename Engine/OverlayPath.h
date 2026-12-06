@@ -83,8 +83,13 @@ typedef std::shared_ptr<const OverlaySurfaceRoute> OverlaySurfaceRouteConstPtr;
  * matrix maps the overlay node's canonical space to the viewed node's canonical space; time is
  * the overlay node's frame matching the viewer's; visible is false when the overlay cannot be
  * placed at this frame (the legs that have to be inverted collapse the plane onto a line or a
- * point, as a Transform scale of 0 does, or a frame hold holds another frame), and then it is
- * neither drawn nor sent events.
+ * point, as a Transform scale of 0 does), and then it is neither drawn nor sent events. held is
+ * true when the viewer reads the overlay node through a hold, on the held frame as on any other:
+ * the overlay is then the one the render reads at every viewer frame, so it is edited at time
+ * rather than locked as other retimes are. It is false when a retime between the hold and the
+ * overlay node holds it at a fractional frame, and for a sibling overlay, whose branch the viewer
+ * never reads. An overlay node downstream of a hold, as seen from a viewer upstream of it, keeps
+ * the viewer's time and is not held.
  * chain is the same path leg by leg, each leg mapping at its own node's time, when a leg of it is
  * non-linear; it is then the map from the overlay node's space to the viewed node's, and matrix
  * holds only what the legs' matrices compose to. Empty when every leg is a matrix.
@@ -97,6 +102,7 @@ struct OverlayPathResult {
     OverlayPointMap::OverlayMapChain chain;
     double time = 0.;
     bool visible = true;
+    bool held = false;
     OverlaySurfaceRouteConstPtr surface;
 };
 
@@ -119,7 +125,7 @@ struct OverlayPathResult {
  * reads, inverted along the legs that lead from the overlay node down to a shared ancestor. The
  * overlay is drawn in the space of the overlay node's input, so the overlay node's own matrix is
  * never part of the path, though its own retime is. A node whose needed frame is one constant
- * frame is a hold, visible only while the time reaching it is that frame.
+ * frame is a hold: the overlay upstream of it is shown at the held frame whatever the viewer's.
  * Disabled nodes are identity, and a Group overlay node resolves through its output node's input.
  * With mapSiblings false a sibling overlay stays in its own canonical space, as an unrelated one
  * always does.

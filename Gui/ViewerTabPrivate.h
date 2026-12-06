@@ -64,6 +64,22 @@ class SceneBreadcrumbBar;
 class GeoDisplayBar;
 class SceneViewport;
 
+// A held overlay is drawn and edited at the held frame, so getCurrentTime(), which knob reads and
+// auto-keying use, must answer that frame during its draw and events. Any other overlay is left on
+// the timeline's time, whatever time its handlers are passed.
+class HeldOverlayTimeScope {
+public:
+    HeldOverlayTimeScope(EffectInstance* effect, bool held, double time, ViewIdx view);
+    ~HeldOverlayTimeScope();
+
+    HeldOverlayTimeScope(const HeldOverlayTimeScope&) = delete;
+    HeldOverlayTimeScope& operator=(const HeldOverlayTimeScope&) = delete;
+
+private:
+    struct Scope;
+    std::unique_ptr<Scope> _scope;
+};
+
 struct ViewerTabPrivate
 {
     struct InputName
@@ -322,11 +338,12 @@ struct ViewerTabPrivate
     /**
      * @brief Maps pos, in the viewed node's canonical space, back across the surfaces of
      * placement's route into node's overlay space, and sets the viewer's pixel scale override to
-     * the local scale there. As mapPenThroughChain(), a drag's last position stands in while pos
-     * is unmappable.
+     * the local scale there. As mapPenThroughChain(), time is the viewer's frame and a drag's last
+     * position stands in while pos is unmappable.
      **/
     bool mapPenThroughSurface(const NodePtr& node,
                               const OverlayPathResult& placement,
+                              double time,
                               ViewIdx view,
                               const QPointF& pos,
                               QPointF* overlayPos);

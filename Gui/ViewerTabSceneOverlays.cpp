@@ -300,7 +300,10 @@ ViewerTab::refreshSceneOverlays()
             gl->beginOverlayCollection();
             effect->setCurrentViewportForOverlays_public(gl);
             effect->setDrawingPassiveOverlay(_imp->hasInactiveNodeViewerContext(node));
-            effect->drawOverlay_public(placement.time, RenderScale::identity, view);
+            {
+                HeldOverlayTimeScope heldTime(effect.get(), placement.held, placement.time, view);
+                effect->drawOverlay_public(placement.time, RenderScale::identity, view);
+            }
             effect->setDrawingPassiveOverlay(false);
             const std::vector<OverlayDrawList> lists = gl->takeCollectedOverlays();
             gl->clearPixelScaleOverride();
@@ -438,8 +441,8 @@ ViewerTab::onSceneOverlayPen(const SceneOverlayPenEvent& event)
         }
         const double viewerTime = app->getTimeLine()->currentFrame();
         _imp->scenePenPlacement = _imp->resolveOverlay(viewerTime, view, node);
-        // A retimed overlay takes no edits, as in the 2D viewer.
-        if (!_imp->scenePenPlacement.visible || !_imp->scenePenPlacement.surface || (_imp->scenePenPlacement.time != viewerTime)) {
+        // A retimed overlay takes no edits, as in the 2D viewer; a held one takes them at the held frame.
+        if (!_imp->scenePenPlacement.visible || !_imp->scenePenPlacement.surface || ((_imp->scenePenPlacement.time != viewerTime) && !_imp->scenePenPlacement.held)) {
             return false;
         }
     } else {
@@ -472,21 +475,24 @@ ViewerTab::onSceneOverlayPen(const SceneOverlayPenEvent& event)
     }
     effect->setCurrentViewportForOverlays_public(gl);
     bool took = false;
-    switch (event.kind) {
-    case SceneOverlayPenEvent::eKindPress:
-        took = effect->onOverlayPenDown_public(placement.time, RenderScale::identity, view, viewportPos, _imp->scenePenPosition, 1., event.timestamp, ePenTypeLMB);
-        if (took) {
-            _imp->scenePenNode = node;
+    {
+        HeldOverlayTimeScope heldTime(effect.get(), placement.held, placement.time, view);
+        switch (event.kind) {
+        case SceneOverlayPenEvent::eKindPress:
+            took = effect->onOverlayPenDown_public(placement.time, RenderScale::identity, view, viewportPos, _imp->scenePenPosition, 1., event.timestamp, ePenTypeLMB);
+            if (took) {
+                _imp->scenePenNode = node;
+            }
+            break;
+        case SceneOverlayPenEvent::eKindMove:
+            took = effect->onOverlayPenMotion_public(placement.time, RenderScale::identity, view, viewportPos, _imp->scenePenPosition, 1., event.timestamp);
+            break;
+        case SceneOverlayPenEvent::eKindRelease:
+            took = effect->onOverlayPenUp_public(placement.time, RenderScale::identity, view, viewportPos, _imp->scenePenPosition, 1., event.timestamp);
+            _imp->scenePenNode.reset();
+            EffectInstance::closeOverlayEditStep();
+            break;
         }
-        break;
-    case SceneOverlayPenEvent::eKindMove:
-        took = effect->onOverlayPenMotion_public(placement.time, RenderScale::identity, view, viewportPos, _imp->scenePenPosition, 1., event.timestamp);
-        break;
-    case SceneOverlayPenEvent::eKindRelease:
-        took = effect->onOverlayPenUp_public(placement.time, RenderScale::identity, view, viewportPos, _imp->scenePenPosition, 1., event.timestamp);
-        _imp->scenePenNode.reset();
-        EffectInstance::closeOverlayEditStep();
-        break;
     }
     gl->clearPixelScaleOverride();
     refreshSceneOverlays();

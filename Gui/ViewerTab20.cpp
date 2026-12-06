@@ -28,6 +28,7 @@
 
 #include <cassert>
 #include <cmath>
+#include <memory>
 #include <stdexcept>
 
 #include "Global/GLIncludes.h" //!<must be included before QGlWidget because of gl.h and glew.h
@@ -80,6 +81,29 @@ public:
 };
 
 } // anonymous namespace
+
+struct HeldOverlayTimeScope::Scope {
+    Scope(EffectInstance* effect,
+          double time,
+          ViewIdx view)
+        : scope(effect, time, view)
+    {
+    }
+
+    EffectInstance::ActionTimeViewScope scope;
+};
+
+HeldOverlayTimeScope::HeldOverlayTimeScope(EffectInstance* effect,
+                                           bool held,
+                                           double time,
+                                           ViewIdx view)
+{
+    if (held) {
+        _scope.reset(new Scope(effect, time, view));
+    }
+}
+
+HeldOverlayTimeScope::~HeldOverlayTimeScope() = default;
 
 // OpenGL is column-major for matrixes
 static void
@@ -162,8 +186,9 @@ ViewerTab::drawOverlays(double time,
         if (!placement.visible) {
             continue;
         }
-        // A retimed overlay is drawn dimmed: it shows another frame of its node, which cannot be edited from here.
-        nodeUi->setOverlayLocked(placement.time != time);
+        // A retimed overlay is drawn dimmed: it shows another frame of its node, which cannot be
+        // edited from here. A held one is the frame the render reads, so it stays editable.
+        nodeUi->setOverlayLocked((placement.time != time) && !placement.held);
 
         EffectInstancePtr effect = (*it)->getEffectInstance();
         assert(effect);
@@ -172,6 +197,7 @@ ViewerTab::drawOverlays(double time,
             if (!hidden) {
                 effect->setCurrentViewportForOverlays_public(_imp->viewer);
                 effect->setDrawingPassiveOverlay(_imp->hasInactiveNodeViewerContext(*it));
+                HeldOverlayTimeScope heldTime(effect.get(), placement.held, placement.time, view);
                 effect->drawOverlay_public(placement.time, renderScale, view);
                 effect->setDrawingPassiveOverlay(false);
             }
@@ -258,6 +284,7 @@ bool
 ViewerTab::overlayTimeAndPosition(const NodePtr& node,
                                   const QPointF& pos,
                                   double* time,
+                                  bool* held,
                                   QPointF* transformPos,
                                   bool keepBehind)
 {
@@ -266,16 +293,17 @@ ViewerTab::overlayTimeAndPosition(const NodePtr& node,
 
     /*
      * A retimed overlay takes no edits: they would key its node at a frame other than the one shown,
-     * possibly a fractional one. Its dimmed colour says so.
+     * possibly a fractional one. Its dimmed colour says so. A held overlay takes them at the held
+     * frame, the one the render reads.
      */
     _imp->viewer->clearPixelScaleOverride();
-    if (!placement.visible || (placement.time != viewerTime)) {
+    if (!placement.visible || ((placement.time != viewerTime) && !placement.held)) {
         return false;
     }
     double x = 0., y = 0.;
     if (placement.surface) {
         QPointF mapped;
-        if (placement.surface->render.expired() || !_imp->mapPenThroughSurface(node, placement, getCurrentView(), pos, &mapped)) {
+        if (placement.surface->render.expired() || !_imp->mapPenThroughSurface(node, placement, viewerTime, getCurrentView(), pos, &mapped)) {
             return false;
         }
         x = mapped.x();
@@ -291,6 +319,7 @@ ViewerTab::overlayTimeAndPosition(const NodePtr& node,
         return false;
     }
     *time = placement.time;
+    *held = placement.held;
     transformPos->rx() = x;
     transformPos->ry() = y;
 
@@ -300,23 +329,25 @@ ViewerTab::overlayTimeAndPosition(const NodePtr& node,
 bool
 ViewerTab::overlayTime(const NodePtr& node,
                        bool editable,
-                       double* time)
+                       double* time,
+                       bool* held)
 {
     const double viewerTime = getGui()->getApp()->getTimeLine()->currentFrame();
     const OverlayPathResult placement = _imp->resolveOverlay(viewerTime, getCurrentView(), node);
 
     _imp->viewer->clearPixelScaleOverride();
-    if (!placement.visible || (editable && (placement.time != viewerTime))) {
+    if (!placement.visible || (editable && (placement.time != viewerTime) && !placement.held)) {
         return false;
     }
     if (!placement.chain.empty() || placement.surface) {
         // A key acts where the pen last was, so it gets the pixel scale the pen had there.
-        const ViewerTabPrivate::PenInverse* held = _imp->penInverseOf(node);
-        if (held && held->valid && held->hasPixelScale && (held->time == placement.time) && (held->view == (int)getCurrentView())) {
-            _imp->viewer->setPixelScaleOverride(held->pixelScaleX, held->pixelScaleY);
+        const ViewerTabPrivate::PenInverse* pen = _imp->penInverseOf(node);
+        if (pen && pen->valid && pen->hasPixelScale && (pen->time == viewerTime) && (pen->view == (int)getCurrentView())) {
+            _imp->viewer->setPixelScaleOverride(pen->pixelScaleX, pen->pixelScaleY);
         }
     }
     *time = placement.time;
+    *held = placement.held;
 
     return true;
 }
@@ -522,6 +553,7 @@ ViewerTabPrivate::notePenMapped(const NodePtr& node,
 bool
 ViewerTabPrivate::mapPenThroughSurface(const NodePtr& node,
                                        const OverlayPathResult& placement,
+                                       double time,
                                        ViewIdx view,
                                        const QPointF& pos,
                                        QPointF* overlayPos)
@@ -534,7 +566,7 @@ ViewerTabPrivate::mapPenThroughSurface(const NodePtr& node,
         }
     }
     PenInverse& state = penInverses[NodeWPtr(node)];
-    if (state.valid && ((state.time != placement.time) || (state.view != (int)view))) {
+    if (state.valid && ((state.time != time) || (state.view != (int)view))) {
         state.valid = false;
         state.dragMapped = false;
         state.hasPixelScale = false;
@@ -564,7 +596,7 @@ ViewerTabPrivate::mapPenThroughSurface(const NodePtr& node,
             }
             hasScale = hasScale && found;
         }
-        notePenMapped(node, placement.time, view, mapped, hasScale, scales[0], scales[1]);
+        notePenMapped(node, time, view, mapped, hasScale, scales[0], scales[1]);
     } else if (!(hasPenDown && state.dragMapped && state.valid)) {
         return false;
     }
@@ -588,8 +620,9 @@ ViewerTab::notifyOverlaysPenDown_internal(const NodePtr& node,
 {
     QPointF transformPos;
     double time;
+    bool held = false;
     ViewIdx view = getCurrentView();
-    if (!overlayTimeAndPosition(node, pos, &time, &transformPos)) {
+    if (!overlayTimeAndPosition(node, pos, &time, &held, &transformPos)) {
         return false;
     }
 
@@ -599,6 +632,7 @@ ViewerTab::notifyOverlaysPenDown_internal(const NodePtr& node,
         assert(effect);
         effect->setCurrentViewportForOverlays_public(_imp->viewer);
         const OverlayPathResult placement = _imp->resolveOverlay(getGui()->getApp()->getTimeLine()->currentFrame(), view, node);
+        HeldOverlayTimeScope heldTime(effect.get(), held, time, view);
         bool didSmthing = effect->onOverlayPenDown_public(time, renderScale, view, viewportPos, transformPos, pressure, timestamp, pen);
         if (didSmthing) {
             _imp->penDownOverlay = node;
@@ -678,13 +712,16 @@ ViewerTab::overlaysClaimAltPenDown(const QPointF& pos,
             continue;
         }
         double time;
+        bool held = false;
         QPointF transformPos;
-        if (!overlayTimeAndPosition(*it, pos, &time, &transformPos)) {
+        if (!overlayTimeAndPosition(*it, pos, &time, &held, &transformPos)) {
             continue;
         }
         EffectInstancePtr effect = (*it)->getEffectInstance();
         assert(effect);
         effect->setCurrentViewportForOverlays_public(_imp->viewer);
+        // Its hit test reads the shapes at the current time, the held frame for a held overlay.
+        HeldOverlayTimeScope heldTime(effect.get(), held, time, getCurrentView());
         if (effect->onOverlayClaimsAltPenDown(time, transformPos)) {
             return true;
         }
@@ -731,7 +768,8 @@ ViewerTab::notifyOverlaysPenDoubleClick(const RenderScale & renderScale,
     for (NodesList::const_iterator it = nodes.begin(); it != nodes.end(); ++it) {
         QPointF transformPos;
         double time;
-        if (!overlayTimeAndPosition(*it, pos, &time, &transformPos)) {
+        bool held = false;
+        if (!overlayTimeAndPosition(*it, pos, &time, &held, &transformPos)) {
             continue;
         }
 
@@ -741,6 +779,7 @@ ViewerTab::notifyOverlaysPenDoubleClick(const RenderScale & renderScale,
             assert(effect);
             effect->setCurrentViewportForOverlays_public(_imp->viewer);
 
+            HeldOverlayTimeScope heldTime(effect.get(), held, time, view);
             bool didSmthing = effect->onOverlayPenDoubleClicked_public(time, renderScale, view, viewportPos, transformPos);
             if (didSmthing) {
                 //http://openfx.sourceforge.net/Documentation/1.3/ofxProgrammingReference.html
@@ -765,8 +804,9 @@ ViewerTab::notifyOverlaysPenMotion_internal(const NodePtr& node,
 {
     ViewIdx view = getCurrentView();
     double time;
+    bool held = false;
     QPointF transformPos;
-    if (!overlayTimeAndPosition(node, pos, &time, &transformPos)) {
+    if (!overlayTimeAndPosition(node, pos, &time, &held, &transformPos)) {
         return false;
     }
 
@@ -780,6 +820,7 @@ ViewerTab::notifyOverlaysPenMotion_internal(const NodePtr& node,
         EffectInstancePtr effect = node->getEffectInstance();
         assert(effect);
         effect->setCurrentViewportForOverlays_public(_imp->viewer);
+        HeldOverlayTimeScope heldTime(effect.get(), held, time, view);
         bool didSmthing = effect->onOverlayPenMotion_public(time, renderScale, view, viewportPos, transformPos, pressure, timestamp);
         if (didSmthing) {
             if (_imp->hasPenDown) {
@@ -864,8 +905,9 @@ ViewerTab::notifyOverlaysWheel(const RenderScale& renderScale,
 
     for (NodesList::const_iterator it = nodes.begin(); it != nodes.end(); ++it) {
         double time;
+        bool held = false;
         QPointF transformPos;
-        if (!overlayTimeAndPosition(*it, pos, &time, &transformPos)) {
+        if (!overlayTimeAndPosition(*it, pos, &time, &held, &transformPos)) {
             continue;
         }
 
@@ -873,6 +915,7 @@ ViewerTab::notifyOverlaysWheel(const RenderScale& renderScale,
             EffectInstancePtr effect = (*it)->getEffectInstance();
             assert(effect);
             effect->setCurrentViewportForOverlays_public(_imp->viewer);
+            HeldOverlayTimeScope heldTime(effect.get(), held, time, view);
             if (effect->onOverlayWheel_public(time, renderScale, view, viewportPos, transformPos, delta, natronMods)) {
                 didSomething = true;
                 break;
@@ -936,9 +979,10 @@ ViewerTab::notifyOverlaysPenUp(const RenderScale & renderScale,
             continue;
         }
         double time;
+        bool held = false;
         QPointF transformPos;
         // A release behind the projection still reaches the overlay, which may need it to end its gesture.
-        if (!overlayTimeAndPosition(*it, pos, &time, &transformPos, true)) {
+        if (!overlayTimeAndPosition(*it, pos, &time, &held, &transformPos, true)) {
             continue;
         }
 
@@ -947,6 +991,7 @@ ViewerTab::notifyOverlaysPenUp(const RenderScale & renderScale,
             EffectInstancePtr effect = (*it)->getEffectInstance();
             assert(effect);
             effect->setCurrentViewportForOverlays_public(_imp->viewer);
+            HeldOverlayTimeScope heldTime(effect.get(), held, time, view);
             didSomething |= effect->onOverlayPenUp_public(time, renderScale, view, viewportPos, transformPos, pressure, timestamp);
         }
     }
@@ -955,23 +1000,26 @@ ViewerTab::notifyOverlaysPenUp(const RenderScale & renderScale,
     // at the placement it had when the gesture began.
     if (penDownOverlay) {
         double time;
+        bool held = false;
         QPointF transformPos;
-        if (!overlayTimeAndPosition(penDownOverlay, pos, &time, &transformPos, true)) {
+        if (!overlayTimeAndPosition(penDownOverlay, pos, &time, &held, &transformPos, true)) {
             double x = pos.x();
             double y = pos.y();
-            const ViewerTabPrivate::PenInverse* held = _imp->penInverseOf(penDownOverlay);
-            if ((!_imp->penDownPlacement.chain.empty() || _imp->penDownPlacement.surface) && held && held->valid && held->dragMapped) {
-                x = held->position.x;
-                y = held->position.y;
+            const ViewerTabPrivate::PenInverse* inverse = _imp->penInverseOf(penDownOverlay);
+            if ((!_imp->penDownPlacement.chain.empty() || _imp->penDownPlacement.surface) && inverse && inverse->valid && inverse->dragMapped) {
+                x = inverse->position.x;
+                y = inverse->position.y;
             } else {
                 mapToOverlaySpace(_imp->penDownPlacement, pos.x(), pos.y(), true, &x, &y);
             }
             time = _imp->penDownPlacement.time;
+            held = _imp->penDownPlacement.held;
             transformPos = QPointF(x, y);
         }
         EffectInstancePtr effect = penDownOverlay->getEffectInstance();
         if (effect) {
             effect->setCurrentViewportForOverlays_public(_imp->viewer);
+            HeldOverlayTimeScope heldTime(effect.get(), held, time, view);
             didSomething |= effect->onOverlayPenUp_public(time, renderScale, view, viewportPos, transformPos, pressure, timestamp);
         }
     }
@@ -1117,7 +1165,8 @@ ViewerTab::notifyOverlaysKeyDown_internal(const NodePtr& node,
 {
     ViewIdx view = getCurrentView();
     double time;
-    if (!overlayTime(node, true, &time)) {
+    bool held = false;
+    if (!overlayTime(node, true, &time, &held)) {
         return false;
     }
 
@@ -1127,6 +1176,8 @@ ViewerTab::notifyOverlaysKeyDown_internal(const NodePtr& node,
         assert(effect);
         effect->setCurrentViewportForOverlays_public(_imp->viewer);
 
+        // A shortcut's button, such as Roto's add keyframe, edits at the held frame too.
+        HeldOverlayTimeScope heldTime(effect.get(), held, time, view);
         bool didSmthing = checkNodeViewerContextShortcuts(node, qKey, mods);
 
         if (!didSmthing) {
@@ -1213,13 +1264,15 @@ ViewerTab::notifyOverlaysKeyUp(const RenderScale & renderScale,
         assert(effect);
 
         double time;
-        if (!overlayTime(*it, true, &time)) {
+        bool held = false;
+        if (!overlayTime(*it, true, &time, &held)) {
             continue;
         }
 
         bool isInActiveViewerUI = _imp->hasInactiveNodeViewerContext(*it);
         if (!isInActiveViewerUI) {
             effect->setCurrentViewportForOverlays_public(_imp->viewer);
+            HeldOverlayTimeScope heldTime(effect.get(), held, time, view);
             didSomething |= effect->onOverlayKeyUp_public( time, renderScale, view,
                                                            QtEnumConvert::fromQtKey( (Qt::Key)e->key() ), QtEnumConvert::fromQtModifiers( e->modifiers() ) );
         }
@@ -1256,7 +1309,8 @@ ViewerTab::notifyOverlaysKeyRepeat_internal(const NodePtr& node,
 {
     ViewIdx view = getCurrentView();
     double time;
-    if (!overlayTime(node, true, &time)) {
+    bool held = false;
+    if (!overlayTime(node, true, &time, &held)) {
         return false;
     }
 
@@ -1266,6 +1320,8 @@ ViewerTab::notifyOverlaysKeyRepeat_internal(const NodePtr& node,
         assert(effect);
         effect->setCurrentViewportForOverlays_public(_imp->viewer);
 
+        // A shortcut's button, such as Roto's add keyframe, edits at the held frame too.
+        HeldOverlayTimeScope heldTime(effect.get(), held, time, view);
         bool didSmthing = checkNodeViewerContextShortcuts(node, qKey, mods);
 
         if (!didSmthing) {
@@ -1341,13 +1397,15 @@ ViewerTab::notifyOverlaysFocusGained(const RenderScale & renderScale)
         assert(effect);
 
         double time;
-        if (!overlayTime(*it, false, &time)) {
+        bool held = false;
+        if (!overlayTime(*it, false, &time, &held)) {
             continue;
         }
 
         bool isInActiveViewerUI = _imp->hasInactiveNodeViewerContext(*it);
         if (!isInActiveViewerUI) {
             effect->setCurrentViewportForOverlays_public(_imp->viewer);
+            HeldOverlayTimeScope heldTime(effect.get(), held, time, view);
             bool didSmthing = effect->onOverlayFocusGained_public(time, renderScale, view);
             if (didSmthing) {
                 ret = true;
@@ -1389,7 +1447,8 @@ ViewerTab::notifyOverlaysFocusLost(const RenderScale & renderScale)
     getGui()->getNodesEntitledForOverlays(nodes);
     for (NodesList::const_iterator it = nodes.begin(); it != nodes.end(); ++it) {
         double time;
-        if (!overlayTime(*it, false, &time)) {
+        bool held = false;
+        if (!overlayTime(*it, false, &time, &held)) {
             continue;
         }
         bool isInActiveViewerUI = _imp->hasInactiveNodeViewerContext(*it);
@@ -1398,6 +1457,7 @@ ViewerTab::notifyOverlaysFocusLost(const RenderScale & renderScale)
             assert(effect);
 
             effect->setCurrentViewportForOverlays_public(_imp->viewer);
+            HeldOverlayTimeScope heldTime(effect.get(), held, time, view);
             bool didSmthing = effect->onOverlayFocusLost_public(time, renderScale, view);
             if (didSmthing) {
                 ret = true;

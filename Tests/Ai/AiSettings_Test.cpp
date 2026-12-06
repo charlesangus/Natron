@@ -182,6 +182,13 @@ TEST(AiSettings, EnabledAiListsEveryProviderTheLibraryReports)
     for (std::size_t i = 0; i < ort->providers().size(); ++i) {
         expected += (i == 0 ? "" : ", ") + ort->providers()[i];
     }
+    const std::shared_ptr<const InferenceBackend> ncnn = InferenceBackend::ncnn();
+    ASSERT_TRUE(ncnn->available()) << ncnn->unavailableReason();
+    expected += "\n" + ncnn->name() + ": ";
+    const std::vector<std::string> ncnnProviders = ncnn->detectedProviders();
+    for (std::size_t i = 0; i < ncnnProviders.size(); ++i) {
+        expected += (i == 0 ? "" : ", ") + ncnnProviders[i];
+    }
     settings->refreshAiDetectedProviders();
     EXPECT_EQ(expected, settings->getKnobByNameAndType<KnobString>("aiDetectedProviders")->getValue());
 }

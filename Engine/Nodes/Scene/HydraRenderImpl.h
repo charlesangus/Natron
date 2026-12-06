@@ -41,6 +41,7 @@
 #include <vector>
 
 #include "Engine/Nodes/Scene/RenderDelegates.h"
+#include "Engine/Nodes/Scene/RenderTimeline.h"
 #include "Engine/Nodes/Scene/SceneDrawFilter.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/ScenePayload.h"
@@ -307,6 +308,16 @@ struct RenderTrace {
     std::int64_t resetsWritten = -1;
     std::int64_t resetsConverged = -1;
     bool converged = false;
+    // The delegate's own figures at the last pass: Cycles' device memory in use, which holds a
+    // volume's grids, and its seconds spent loading the scene and in all.
+    std::int64_t memory = -1;
+    double loadSeconds = -1.;
+    double totalSeconds = -1.;
+    std::string status; // the delegate's progress annotation
+    // One entry per pass that changed what the delegate reported, in milliseconds since the render
+    // began, so a failing test can tell a frame converged before its scene synced from one that
+    // rendered an incomplete scene.
+    RenderTimeline timeline;
 };
 
 /**
@@ -532,6 +543,14 @@ bool engineAovSettings(const void* owner,
 void setRenderStatsForTests(const std::string& renderer,
                             const PXR_NS::VtDictionary& stats);
 
+// For tests: every render through hdMoonray reads its session as one whose engine never comes
+// ready, whatever the session does. Either this or the one below holds at a time.
+void setMoonRayEngineNeverReadyForTests(bool neverReady);
+
+// For tests: every render through hdMoonray reads its session as one whose engine came ready and
+// whose render process never ends loading the scene sent to it.
+void setMoonRaySceneLoadingForTests(bool loading);
+
 // Drops owner's stage and engine, whichever delegate it is of, without waiting.
 void release(const void* owner);
 
@@ -591,8 +610,9 @@ bool buildCpuEngineForTests(const std::string& renderer,
 // served by the owner's last render.
 std::uint64_t getEngineRenderCount();
 
-// How many times, in this process, a MoonRay render, USDRender's or a progressive one, read its
-// session's progress past zero: the session is connected and its render process is rendering.
+// How many times, in this process, the stall check of a MoonRay render, USDRender's or a
+// progressive one, read its session's progress once it had shown a frame: the session is connected,
+// its render process is rendering, and a silence from then on is held to the mid-render bound.
 std::uint64_t getMoonRayProgressReads();
 
 /**
@@ -748,6 +768,8 @@ public:
         bool headlight = false;
         // Why the delegate cannot render, empty if it can.
         std::string error;
+        // What the delegate could not take of the stage as of the last pass, empty if nothing.
+        std::string warning;
     };
 
     // The lock that guards the stage's edits, as a pair of functions, so that its owner may hand

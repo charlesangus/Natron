@@ -7760,7 +7760,7 @@ EffectInstance::getDownstreamOutputs(std::list<OutputEffectInstance*>* outputNod
 
     assert(node);
     const NodeGroup* isGroup = dynamic_cast<const NodeGroup*>(this);
-    if (isGroup) {
+    if (isGroup && isGroup->isPassThrough()) {
         NodesList inputOutputs;
         isGroup->getInputsOutputs(&inputOutputs, false);
         for (NodesList::iterator it = inputOutputs.begin(); it != inputOutputs.end(); ++it) {

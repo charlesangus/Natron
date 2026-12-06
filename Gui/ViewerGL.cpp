@@ -1763,6 +1763,9 @@ ViewerGL::endTransferBufferFromRAMToGPU(int textureIndex,
         _imp->displayTextures[textureIndex].offset = offset;
         _imp->displayTextures[textureIndex].mipmapLevel = mipmapLevel;
         _imp->displayTextures[textureIndex].time = time;
+        if (textureIndex == 0) {
+            setProperty("natronDisplayedFrame", time);
+        }
 
         if (_imp->displayTextures[textureIndex].memoryHeldByLastRenderedImages > 0) {
             internalNode->unregisterPluginMemory(_imp->displayTextures[textureIndex].memoryHeldByLastRenderedImages);
@@ -5601,6 +5604,21 @@ ViewerGL::pickColorAtRect(const RectD& rect, // rectangle in canonical coordinat
     *fromInput = false;
 
     return getColorAtRect(rect, textureIndex, r, g, b, a, mipmapLevel);
+}
+
+bool
+ViewerGL::getDisplayedTextureTime(int textureIndex,
+                                  int* time) const
+{
+    assert(textureIndex == 0 || textureIndex == 1);
+    QMutexLocker k(&_imp->lastRenderedImageMutex);
+
+    if (!_imp->displayTextures[textureIndex].isVisible) {
+        return false;
+    }
+    *time = _imp->displayTextures[textureIndex].time;
+
+    return true;
 }
 
 int

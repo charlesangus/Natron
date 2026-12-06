@@ -1,18 +1,32 @@
 """Paint-stroke cost in the Viewer's 3D view: how long the view takes to settle after each stroke, and what it holds.
 
-Graph: USDRead(texture-paint-quad.usda) into USDTexturePaint and into Viewer1, USDTexturePaint's panel open
-so the view paints into it. Paint Model is Direct, Tile Resolution 4K (UDIM 1001), Viewer 3D Navigation
-preset 0. PAINT_PERF_STROKES (default 40) short Solid strokes are dragged across the quad, one after the
-other. After each pen-up the script waits until the view is settled: the scene synced, the node's hidden
-paintIdle knob set, no open-stroke overlay and no "Updating scene" cue.
+Graph: USDRead(texture-paint-quad.usda) into USDTexturePaint, USDTexturePaint's panel open so the view paints
+into it. PAINT_PERF_WIRING picks what Viewer1 shows: "paint" (default) views USDTexturePaint in 3D, as a
+user painting does, so the scene display puts the paint on the meshes as natron:// live textures;
+"upstream" views the USDRead instead. Paint Model is Direct, Tile Resolution 4K (UDIM 1001), Viewer 3D
+Navigation preset 0. PAINT_PERF_STROKES (default 40) short Solid strokes are dragged across the quad, one
+after the other. After each pen-up the script waits until the view is settled (the scene synced, the node's
+hidden paintIdle knob set, no open-stroke overlay and no "Updating scene" cue) and the stroke landed (the
+hidden bakeGeneration knob advanced). A stroke that settles without landing fails a check and the run
+goes on.
 
-One JSON object per line goes to $NATRON_GUI_TEST_OUT/m819_paint_perf.jsonl: a header with the scene, texture
-and GL renderer, then one object per stroke with settle_ms (pen-up to settled), cue_ms (how long the stale
-cue was seen, sampled at the 50 ms poll), the process's VmRSS and RssShmem in kB, shm_bytes (everything under
-/dev/shm) and the view's natronSceneSyncCount, natronLastSyncMs, natronLiveTextureBytes,
-natronLiveTextureVersions, natronPaintPagesBytes, natronLivePrepareCount and natronLastDabDisplayMs
-properties, null where the view does not set one. Timings and memory never fail the run; a stroke that does
-not settle within SETTLE_TIMEOUT_S, or a setup failure, does.
+One JSON object per line goes to $NATRON_GUI_TEST_OUT/m819_paint_perf.jsonl: a header with the scene, texture,
+wiring and GL renderer, a baseline row (stroke -1) read before the first stroke, then one object per stroke
+with settle_ms (pen-up to settled), cue_ms (how long the stale cue was seen, sampled at the 50 ms poll),
+landed, bake_generation, the process's VmRSS and RssShmem in kB, shm_bytes (everything under /dev/shm) and
+the view's properties in PROPERTIES, null where the view does not set one. Before each row the script calls
+the view's refreshPaintCounters(), since the view publishes its counters only on syncs; natronCountersAgeMs
+is how old the counters were before that call. Every row but the baseline has "delta", the change of each
+numeric field since the row before, and attributed_bytes, the sum of the ATTRIBUTED properties: what the
+live textures, paint pages, coverage, image cache and allocator's free lists hold, plus Storm's textures on
+a software GL renderer, where they live in process memory. Bytes are bytes, *_kb fields kB, *_ms fields ms.
+
+PAINT_PERF_TRIM_EVERY=N (default 0) has the view measure VmRSS before and after malloc_trim(0) after every
+Nth stroke, as rss_before_trim_kb and rss_after_trim_kb; it is always measured after the last stroke, once
+that row's other fields are read. Trimming returns freed memory, so it changes the RSS of later strokes.
+
+Timings and memory never fail the run; a stroke that does not settle within SETTLE_TIMEOUT_S, or a setup
+failure, does.
 
 Run through Tests/gui/run-gui-test.sh at 1920x1080. Timings are meaningful only on a real GPU display.
 """
@@ -25,6 +39,8 @@ import traceback
 sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
 
 STROKES = int(os.environ.get("PAINT_PERF_STROKES", "40"))
+WIRING = os.environ.get("PAINT_PERF_WIRING", "paint")
+TRIM_EVERY = int(os.environ.get("PAINT_PERF_TRIM_EVERY", "0"))
 POLL_TIMEOUT_S = 20.0
 STARTUP_TIMEOUT_S = 60.0
 SETTLE_TIMEOUT_S = 60.0
@@ -34,17 +50,32 @@ TILE_4K = 2
 GROWTH_FROM_STROKE = 5
 STALE_CUE = "Updating scene"
 PROPERTIES = ("natronSceneSyncCount", "natronLastSyncMs", "natronLiveTextureBytes", "natronLiveTextureVersions",
-              "natronPaintPagesBytes", "natronLivePrepareCount", "natronLastDabDisplayMs")
+              "natronLiveTextureMaxVersionsPerKey", "natronPaintPagesBytes", "natronPaintPagesLimitBytes",
+              "natronLivePrepareCount", "natronLastDabDisplayMs",
+              "natronPaintNodes", "natronPaintRenderCount", "natronPaintTileBuildCount", "natronPaintStrokeCommits",
+              "natronDirectReplayCount", "natronDirectPrivateReplayCount", "natronDirectLiveRestartCount",
+              "natronDirectPaints", "natronDirectPublishCount", "natronDirectBusy", "natronDirectJournalBytes",
+              "natronDirectJournalBudgetBytes", "natronDirectBaseResidentBytes", "natronDirectBelowResidentBytes",
+              "natronDirectPagesResidentBytes", "natronDirectPagesSpilledBytes", "natronDirectCoverageBytes",
+              "natronTileReadCount", "natronTileReadBytes", "natronTileWriteCount", "natronTileWriteBytes",
+              "natronImageCacheBytes", "natronStormTextureBytes", "natronMallocArenaBytes", "natronMallocMmapBytes",
+              "natronMallocInUseBytes", "natronMallocFreeBytes")
+# natronPaintPagesBytes covers every resident paint page, the journals' included, so the per-role page
+# counters and natronDirectJournalBytes are left out of the sum.
+ATTRIBUTED = ("natronLiveTextureBytes", "natronPaintPagesBytes", "natronDirectCoverageBytes", "natronImageCacheBytes",
+              "natronMallocFreeBytes")
+SOFTWARE_GL = ("llvmpipe", "softpipe", "lavapipe", "swrast")
 
 try:
     import NatronEngine
     from PySide6.QtCore import QEvent, QMetaObject, QPoint, QPointF, Qt
     from PySide6.QtGui import QMouseEvent
-    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit
+    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QWidget
 
     from guitest import (FIXTURES, OUT, check, plugin_problem, report, require, run, section, viewer_up,
                          widgets_of)
 
+    require(WIRING in ("paint", "upstream"), "PAINT_PERF_WIRING is paint or upstream (%r)" % (WIRING,))
     scene_path = os.path.join(FIXTURES, "texture-paint-quad.usda")
     require(os.path.isfile(scene_path), "fixture exists: " + scene_path)
     jsonl_path = os.path.join(OUT, "m819_paint_perf.jsonl")
@@ -90,6 +121,9 @@ try:
         return (v is not None and bool(v.property("natronSceneSynced")) and bool(v.property("natronSceneShown"))
                 and not v.property("natronSceneError"))
 
+    def bake_generation():
+        return int(paint.getParam("bakeGeneration").getValue())
+
     def paint_idle():
         knob = paint.getParam("paintIdle")
         return knob is not None and bool(knob.getValue())
@@ -110,6 +144,18 @@ try:
         for i in range(1, steps + 1):
             mouse(v, QEvent.MouseMove, start + delta * (i / float(steps)), Qt.NoButton, Qt.LeftButton)
         mouse(v, QEvent.MouseButtonRelease, start + delta, Qt.LeftButton, Qt.NoButton)
+
+    held = []
+
+    def switch_button():
+        for tab in widgets_of("ViewerTab"):
+            if tab.isVisible():
+                held.append(tab)
+                button = tab.findChild(QWidget, "viewer3DButton")
+                if button is not None:
+                    held.append(button)
+                return button
+        return None
 
     def node_graph_view():
         views = [w for w in widgets_of("NodeGraph") if w.isVisible()]
@@ -176,13 +222,54 @@ try:
             pass
         return None
 
+    def refresh_counters(v):
+        """Publishes the view's counters now; how old the ones it held were, in ms, or None."""
+        published = v.property("natronCountersPublishedMs")
+        age = None
+        if published is not None:
+            age = int(time.time() * 1000.) - int(published)
+        QMetaObject.invokeMethod(v, "refreshPaintCounters")
+        return age
+
+    def measure_trim(v):
+        QMetaObject.invokeMethod(v, "measureMallocTrim")
+        return jsonable(v.property("natronRssBeforeTrimKb")), jsonable(v.property("natronRssAfterTrimKb"))
+
+    def read_row(v, row):
+        row["natronCountersAgeMs"] = refresh_counters(v)
+        row["vm_rss_kb"] = status_kb("VmRSS")
+        row["rss_shmem_kb"] = status_kb("RssShmem")
+        row["shm_bytes"] = shm_bytes()
+        for name in PROPERTIES:
+            row[name] = jsonable(v.property(name))
+        return row
+
+    def attributed_bytes(row, software_gl):
+        names = ATTRIBUTED + (("natronStormTextureBytes",) if software_gl else ())
+        return sum(row[n] for n in names if isinstance(row.get(n), int) and not isinstance(row.get(n), bool))
+
+    def deltas(row, previous):
+        out = {}
+        for name, value in row.items():
+            before = previous.get(name)
+            if (isinstance(value, (int, float)) and not isinstance(value, bool) and isinstance(before, (int, float))
+                    and not isinstance(before, bool)):
+                out[name] = value - before
+        return out
+
     def percentile(values, q):
         ordered = sorted(values)
         return ordered[min(len(ordered) - 1, int(round(q * (len(ordered) - 1))))]
 
     def steps():
         require(paint.connectInput(0, usd), "connect USDTexturePaint to the USDRead")
-        require(viewer.connectInput(0, usd), "connect the Viewer to the USDRead")
+        if WIRING == "paint":
+            view3d = viewer.getParam("view3D")
+            require(view3d is not None, "the Viewer has a view3D parameter")
+            view3d.setValue(True)
+            require(viewer.connectInput(0, paint), "connect the Viewer to USDTexturePaint")
+        else:
+            require(viewer.connectInput(0, usd), "connect the Viewer to the USDRead")
         colour = paint.getParam("strokeColorButton")
         for dim, value in enumerate((1., 0., 0.)):
             colour.setValue(value, dim)
@@ -190,6 +277,15 @@ try:
         paint.getParam("paintModel").setValue(DIRECT)
         ok = yield ("until", lambda: viewer_up() or view() is not None, STARTUP_TIMEOUT_S)
         require(ok, "the viewer is up")
+        if WIRING == "paint":
+            ok = yield ("until", lambda: view() is not None, POLL_TIMEOUT_S)
+            if not ok:
+                button = switch_button()
+                require(button is not None and button.isEnabled(), "the toolbar's 3D button is enabled")
+                if not button.isChecked():
+                    button.click()
+                ok = yield ("until", lambda: view() is not None, POLL_TIMEOUT_S)
+            require(ok, "the Viewer shows USDTexturePaint in 3D")
         graph = node_graph_view()
         require(graph is not None, "the node graph is on screen")
         app.selectNode(paint, True)
@@ -202,13 +298,20 @@ try:
         ok = yield ("until", settled, SETTLE_TIMEOUT_S)
         require(ok, "the view settles before the first stroke")
 
+        renderer = gl_renderer()
+        software_gl = any(name in (renderer or "").lower() for name in SOFTWARE_GL)
         out = open(jsonl_path, "w")
+        baseline = read_row(v, {"stroke": -1, "baseline": True, "bake_generation": bake_generation()})
+        baseline["attributed_bytes"] = attributed_bytes(baseline, software_gl)
         out.write(json.dumps({
             "header": True, "scene": os.path.basename(scene_path), "udim": 1001, "tile_px": 4096,
-            "paint_model": "Direct", "strokes": STROKES, "gl_renderer": gl_renderer(),
+            "paint_model": "Direct", "wiring": WIRING, "strokes": STROKES, "trim_every": TRIM_EVERY,
+            "gl_renderer": renderer, "software_gl": software_gl,
+            "attributed": list(ATTRIBUTED) + (["natronStormTextureBytes"] if software_gl else []),
             "view_px": [v.width(), v.height()], "display": os.environ.get("DISPLAY"),
             "properties_present": [n for n in PROPERTIES if v.property(n) is not None],
         }) + "\n")
+        out.write(json.dumps(baseline) + "\n")
         out.flush()
 
         v.activateWindow()
@@ -216,7 +319,9 @@ try:
         width = v.width()
         height = v.height()
         rows = []
+        previous = baseline
         for n in range(STROKES):
+            generation = bake_generation()
             # Strokes cycle over rows of the middle of the view so each one lands on fresh texels.
             y = int(height * (0.3 + 0.4 * ((n % 8) / 7.)))
             start = QPoint(int(width * 0.4), y)
@@ -234,14 +339,27 @@ try:
                 last_poll[0] = now
                 return settled()
 
-            ok = yield ("until", done, SETTLE_TIMEOUT_S)
+            def done_and_landed():
+                return done() and bake_generation() > generation
+
+            ok = yield ("until", done_and_landed, SETTLE_TIMEOUT_S)
             settle_ms = (time.time() - released) * 1000.
-            require(ok, "stroke %d settles within %d s" % (n, SETTLE_TIMEOUT_S))
-            row = {"stroke": n, "settle_ms": round(settle_ms, 1), "cue_ms": round(cue_seen_s[0] * 1000., 1),
-                   "vm_rss_kb": status_kb("VmRSS"), "rss_shmem_kb": status_kb("RssShmem"),
-                   "shm_bytes": shm_bytes()}
-            for name in PROPERTIES:
-                row[name] = jsonable(v.property(name))
+            require(ok or settled(), "stroke %d settles within %d s" % (n, SETTLE_TIMEOUT_S))
+            row = read_row(v, {"stroke": n, "settle_ms": round(settle_ms, 1),
+                               "cue_ms": round(cue_seen_s[0] * 1000., 1), "bake_generation": bake_generation()})
+            published = row.get("natronDirectPublishCount")
+            published_before = previous.get("natronDirectPublishCount")
+            row["landed"] = bool(row["bake_generation"] > generation and isinstance(published, int)
+                                 and isinstance(published_before, int) and published > published_before)
+            check(row["landed"], "stroke %d landed (bakeGeneration %d, was %d; natronDirectPublishCount %r, was %r)" % (
+                n, row["bake_generation"], generation, published, published_before))
+            row["attributed_bytes"] = attributed_bytes(row, software_gl)
+            row["delta"] = deltas(row, previous)
+            row["rss_before_trim_kb"] = None
+            row["rss_after_trim_kb"] = None
+            if n == STROKES - 1 or (TRIM_EVERY > 0 and (n + 1) % TRIM_EVERY == 0):
+                row["rss_before_trim_kb"], row["rss_after_trim_kb"] = measure_trim(v)
+            previous = row
             rows.append(row)
             out.write(json.dumps(row) + "\n")
             out.flush()
@@ -259,6 +377,19 @@ try:
         print("m819 p50 %.0f ms p95 %.0f ms rss growth %.1f MB max versions %s -> %s" % (
             percentile(settles, 0.5), percentile(settles, 0.95), growth_mb, max(versions) if versions else "n/a",
             jsonl_path))
+        rss_growth = ((rows[-1]["vm_rss_kb"] or 0) - (baseline["vm_rss_kb"] or 0)) * 1024
+        attributed_growth = rows[-1]["attributed_bytes"] - baseline["attributed_bytes"]
+        parts = ", ".join("%s %+.1f MB" % (n, ((rows[-1].get(n) or 0) - (baseline.get(n) or 0)) / 1048576.)
+                          for n in ATTRIBUTED + ("natronStormTextureBytes", "natronDirectJournalBytes"))
+        report("NOTE m819 wiring %s: VmRSS growth %.1f MB, attributed %.1f MB (%.0f%%): %s" % (
+            WIRING, rss_growth / 1048576., attributed_growth / 1048576.,
+            100. * attributed_growth / rss_growth if rss_growth > 0 else 0., parts))
+        report("NOTE m819 live prepares %r, paint pages %r bytes, Direct replays %r, private replays %r, renders %r" % (
+            rows[-1].get("natronLivePrepareCount"), rows[-1].get("natronPaintPagesBytes"),
+            rows[-1].get("natronDirectReplayCount"), rows[-1].get("natronDirectPrivateReplayCount"),
+            rows[-1].get("natronPaintRenderCount")))
+        report("NOTE m819 after malloc_trim(0): VmRSS %r kB -> %r kB" % (rows[-1]["rss_before_trim_kb"],
+                                                                     rows[-1]["rss_after_trim_kb"]))
         check(len(rows) == STROKES, "every stroke settled and was recorded (%d of %d)" % (len(rows), STROKES))
 
     run(steps())

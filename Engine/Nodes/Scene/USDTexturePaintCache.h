@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
@@ -256,6 +257,16 @@ bool readTile(const std::string& path,
 std::map<U64, std::vector<std::string>> listTiles(const std::string& directory) WARN_UNUSED_RETURN;
 
 void removeTiles(const std::vector<std::string>& paths);
+
+// Calls of readTile() and writeTile() in this process, and the texel bytes they moved as floats.
+struct TileIoStats {
+    std::uint64_t reads = 0;
+    std::uint64_t readBytes = 0;
+    std::uint64_t writes = 0;
+    std::uint64_t writeBytes = 0;
+};
+
+TileIoStats getTileIoStats() WARN_UNUSED_RETURN;
 } // namespace USDTexturePaintCache
 
 NATRON_NAMESPACE_EXIT

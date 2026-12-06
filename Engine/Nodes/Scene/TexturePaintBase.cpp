@@ -437,6 +437,20 @@ planePurpose(const ImageLayerDesc& plane)
 {
     return plane.isColorLayer() ? std::string(kTexturePaintPurposeDiffuseColor) : plane.getLayerID();
 }
+
+// Every paint node alive, for getPaintMemoryStats(). A node leaves before any of its members go.
+struct PaintNodes {
+    std::mutex mutex;
+    std::set<TexturePaintBase*> nodes;
+};
+
+PaintNodes&
+paintNodes()
+{
+    static PaintNodes nodes;
+
+    return nodes;
+}
 } // anon namespace
 
 TexturePaintBase::TexturePaintBase(NodePtr node)
@@ -452,10 +466,16 @@ TexturePaintBase::TexturePaintBase(NodePtr node)
     for (int i = 0; i < kMaxPaintThroughInputs; ++i) {
         _cameraMenuRefresh[i].setRerun([this, i]() { return refreshPaintThroughCameraMenu(paintThroughInputs().first + i); });
     }
+    std::lock_guard<std::mutex> lock(paintNodes().mutex);
+    paintNodes().nodes.insert(this);
 }
 
 TexturePaintBase::~TexturePaintBase()
 {
+    {
+        std::lock_guard<std::mutex> lock(paintNodes().mutex);
+        paintNodes().nodes.erase(this);
+    }
     // The store compares the node's address, which a later node may take.
     if (const Node* frozen = _frozenNode.exchange(nullptr)) {
         LiveTextureStore::instance().thaw(frozen);
@@ -3346,6 +3366,7 @@ TexturePaintBase::ensureTiles(double time,
             _tileBuilds[id] = build;
         }
 
+        ++_tileBuildCalls;
         const bool ok = buildTiles(time, view, tile, planes, *paths, note, error, cancelled, only, stopAt);
         {
             std::lock_guard<std::mutex> lock(_tilesMutex);
@@ -3590,6 +3611,7 @@ TexturePaintBase::buildTiles(double time,
 StatusEnum
 TexturePaintBase::render(const RenderActionArgs& args)
 {
+    ++_renderCalls;
     const int tile = getRenderTile();
     const int size = getTileResolution();
 
@@ -5471,6 +5493,57 @@ quint64
 TexturePaintBase::getDirectLiveRestartCount() const
 {
     return _directLiveRestarts.load();
+}
+
+TexturePaintBase::PaintMemoryStats
+TexturePaintBase::getPaintMemoryStats()
+{
+    PaintMemoryStats stats;
+    stats.journalBytes = DirectJournals::instance().bytes.load();
+    stats.journalBudgetBytes = DirectJournals::instance().budget();
+
+    std::lock_guard<std::mutex> nodesLock(paintNodes().mutex);
+    for (TexturePaintBase* node : paintNodes().nodes) {
+        ++stats.nodes;
+        stats.renders += node->_renderCalls.load();
+        stats.tileBuilds += node->_tileBuildCalls.load();
+        stats.strokeCommits += node->_strokeCommits.load();
+        stats.directReplays += node->_directReplays.load();
+        stats.directPrivateReplays += node->_directPrivateReplays.load();
+        stats.directLiveRestarts += node->_directLiveRestarts.load();
+        std::list<std::shared_ptr<USDTexturePaintDirect>> directs;
+        {
+            std::lock_guard<std::mutex> lock(node->_directMutex);
+            directs = node->_directPaints;
+        }
+        for (const std::shared_ptr<USDTexturePaintDirect>& direct : directs) {
+            ++stats.directPaints;
+            U64 publishes = 0;
+            (void)direct->getPublished(&publishes);
+            stats.directPublishes += publishes;
+            // The baker holds this for a whole paint, which may wait on the main thread.
+            std::unique_lock<std::mutex> lock(direct->mutex, std::try_to_lock);
+            if (!lock.owns_lock()) {
+                ++stats.directBusy;
+                continue;
+            }
+            if (direct->base) {
+                stats.baseResidentBytes += direct->base->residentPageCount() * TexelPages::kPageBytes;
+            }
+            if (direct->below) {
+                stats.belowResidentBytes += direct->below->residentPageCount() * TexelPages::kPageBytes;
+            }
+            if (direct->pages) {
+                stats.pagesResidentBytes += direct->pages->residentPageCount() * TexelPages::kPageBytes;
+                stats.pagesSpilledBytes += direct->pages->spilledPageCount() * TexelPages::kPageBytes;
+            }
+            if (direct->coverage) {
+                stats.coverageBytes += direct->coverage->byteSize();
+            }
+        }
+    }
+
+    return stats;
 }
 
 FramesNeededMap

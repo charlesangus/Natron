@@ -364,6 +364,37 @@ public:
     // How many times a stroke being painted was laid again from its start, counted as it settles.
     quint64 getDirectLiveRestartCount() const WARN_UNUSED_RETURN;
 
+    /**
+     * @brief What every paint node of the process holds and has done, for attributing memory and
+     * time while painting. Bytes are those resident in memory; counts are since each node was made.
+     **/
+    struct PaintMemoryStats {
+        quint64 nodes = 0;
+        quint64 renders = 0;
+        quint64 tileBuilds = 0;
+        quint64 strokeCommits = 0;
+        quint64 directReplays = 0;
+        quint64 directPrivateReplays = 0;
+        quint64 directLiveRestarts = 0;
+        // The Direct sessions' texel sets kept, and the publishes of their texels.
+        quint64 directPaints = 0;
+        quint64 directPublishes = 0;
+        // Texel sets the baker was writing, whose pages and coverage are left out.
+        quint64 directBusy = 0;
+        // The undo journals of every Direct paint, a page counted whether resident or spilled.
+        quint64 journalBytes = 0;
+        quint64 journalBudgetBytes = 0;
+        // Resident pages of the Direct texel sets by role: the base, the sessions below, the paint.
+        quint64 baseResidentBytes = 0;
+        quint64 belowResidentBytes = 0;
+        quint64 pagesResidentBytes = 0;
+        quint64 pagesSpilledBytes = 0;
+        quint64 coverageBytes = 0;
+    };
+
+    // Main thread or any; never waits on the baker.
+    static PaintMemoryStats getPaintMemoryStats() WARN_UNUSED_RETURN;
+
     // The scene input is read by the node itself, not pulled as an image.
     virtual FramesNeededMap getFramesNeeded(double time, ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void getRegionsOfInterest(double time,
@@ -1426,6 +1457,8 @@ private:
     std::atomic<quint64> _directReplays { 0 };
     std::atomic<quint64> _directPrivateReplays { 0 };
     std::atomic<quint64> _directLiveRestarts { 0 };
+    std::atomic<quint64> _renderCalls { 0 };
+    std::atomic<quint64> _tileBuildCalls { 0 };
     // The baker's thread, the one writer of the Direct sessions' texels; set before its first bake.
     std::atomic<const QThread*> _bakerThread { nullptr };
     // The Direct session requestDirectPaint() is painting, whose published texels renders take as they are.

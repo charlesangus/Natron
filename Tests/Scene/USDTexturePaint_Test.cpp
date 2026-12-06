@@ -2206,6 +2206,55 @@ TEST_F(USDTexturePaintTest, UndoingADirectStrokeIsExactFromTheJournalAndFromARep
     EXPECT_EQ(privateReplays, effect->getDirectPrivateReplayCount());
 }
 
+TEST_F(USDTexturePaintTest, PaintMemoryStatsFollowFiveDirectStrokes)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedQuads(dir, &session);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    USDTexturePaint::setSessionPaintModel(session, USDTexturePaint::ePaintModelDirect);
+    const TexturePaintBase::PaintMemoryStats before = TexturePaintBase::getPaintMemoryStats();
+    const USDTexturePaintCache::TileIoStats tilesBefore = USDTexturePaintCache::getTileIoStats();
+    EXPECT_GE(before.nodes, 1u);
+
+    for (int i = 0; i < 5; ++i) {
+        setColor(addBrushStroke(paint, session, eRotoStrokeTypeSolid, "stroke" + std::to_string(i), kRedU + 0.02 * i, 0.5), 1., 0., 0.);
+        endStroke(paint);
+        awaitDirectCatchUp(paint, session);
+    }
+    ASSERT_TRUE(bool(renderTile(paint)));
+    EXPECT_TRUE(pumpUntil([&]() { return TexturePaintBase::getPaintMemoryStats().directBusy == 0; }, 30000));
+
+    const TexturePaintBase::PaintMemoryStats after = TexturePaintBase::getPaintMemoryStats();
+    const USDTexturePaintCache::TileIoStats tiles = USDTexturePaintCache::getTileIoStats();
+    EXPECT_GE(after.nodes, 1u);
+    EXPECT_GT(after.renders, before.renders);
+    EXPECT_GE(after.tileBuilds, before.tileBuilds);
+    EXPECT_GE(after.strokeCommits, before.strokeCommits);
+    EXPECT_GE(after.directReplays, effect->getDirectReplayCount());
+    EXPECT_GE(after.directPrivateReplays, effect->getDirectPrivateReplayCount());
+    EXPECT_GE(after.directLiveRestarts, effect->getDirectLiveRestartCount());
+    EXPECT_GE(after.directReplays, before.directReplays);
+    EXPECT_GE(after.directPrivateReplays, before.directPrivateReplays);
+    EXPECT_GE(after.directPaints, 1u);
+    EXPECT_GE(after.directPublishes, before.directPublishes + 5);
+    EXPECT_EQ(0u, after.directBusy);
+    EXPECT_GT(after.journalBytes, 0u) << "each settled stroke keeps a journal";
+    EXPECT_GT(after.journalBudgetBytes, after.journalBytes);
+    EXPECT_GT(after.pagesResidentBytes, 0u);
+    EXPECT_EQ(0u, after.pagesSpilledBytes);
+    EXPECT_LE(after.baseResidentBytes + after.belowResidentBytes + after.pagesResidentBytes, (quint64)TexelPages::sharedResidentBytes());
+    EXPECT_GT((quint64)TexelPages::sharedLimitBytes(), 0u);
+    EXPECT_GT(after.coverageBytes, 0u);
+    EXPECT_GE(tiles.reads, tilesBefore.reads);
+    EXPECT_GE(tiles.readBytes, tilesBefore.readBytes);
+    EXPECT_GE(tiles.writes, tilesBefore.writes);
+    EXPECT_GE(tiles.writeBytes, tilesBefore.writeBytes);
+}
+
 TEST_F(USDTexturePaintTest, AStaleDirectRenderPaintsApartAndLeavesTheBakersTexelsAlone)
 {
     QTemporaryDir dir;

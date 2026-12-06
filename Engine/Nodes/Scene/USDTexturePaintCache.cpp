@@ -72,6 +72,21 @@ namespace {
 
     const char* const kNoteAttribute = "natron:usdTexturePaintNote";
 
+    struct TileIoCounters {
+        std::atomic<std::uint64_t> reads { 0 };
+        std::atomic<std::uint64_t> readBytes { 0 };
+        std::atomic<std::uint64_t> writes { 0 };
+        std::atomic<std::uint64_t> writeBytes { 0 };
+    };
+
+    TileIoCounters&
+    tileIo()
+    {
+        static TileIoCounters counters;
+
+        return counters;
+    }
+
     bool
     fail(std::string* error,
          const std::string& message)
@@ -746,6 +761,8 @@ writeTile(const std::string& path,
     if ((size <= 0) || (rgba.size() != (std::size_t)size * (std::size_t)size * 4)) {
         return fail(error, "The tile to cache is malformed.");
     }
+    ++tileIo().writes;
+    tileIo().writeBytes += rgba.size() * sizeof(float);
     std::error_code ec;
     std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
     if (ec) {
@@ -835,6 +852,8 @@ readTile(const std::string& path,
     const std::size_t rowFloats = (std::size_t)window.width() * 4;
 
     rgba->assign(rowFloats * (std::size_t)window.height(), 0.f);
+    ++tileIo().reads;
+    tileIo().readBytes += rgba->size() * sizeof(float);
     if (window.isNull()) {
         return true;
     }
@@ -874,6 +893,18 @@ removeTiles(const std::vector<std::string>& paths)
         std::filesystem::remove(path, ec);
     }
     OiioReadSupport::evictHeaders(paths);
+}
+TileIoStats
+getTileIoStats()
+{
+    TileIoStats stats;
+
+    stats.reads = tileIo().reads.load();
+    stats.readBytes = tileIo().readBytes.load();
+    stats.writes = tileIo().writes.load();
+    stats.writeBytes = tileIo().writeBytes.load();
+
+    return stats;
 }
 } // namespace USDTexturePaintCache
 

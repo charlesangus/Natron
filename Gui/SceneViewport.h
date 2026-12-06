@@ -43,6 +43,7 @@
 #include <QtCore/QRect>
 #include <QtCore/QString>
 #include <QtCore/QStringList>
+#include <QtCore/QVariant>
 
 #include <OpenColorIO/OpenColorIO.h>
 
@@ -2045,6 +2046,19 @@ public:
     // unloadRows(), with *queued set to whether it asked for an unload.
     QString unloadRows(const QStringList& paths, const QString& scope, bool* queued);
 
+    /**
+     * @brief For paint benchmarks: publishes the counters publishPaintCounters() does, and what
+     * the paint nodes, tile files, image cache and allocator hold. Scripts call it before reading
+     * them, since syncs alone may never come. Main thread.
+     **/
+    Q_INVOKABLE void refreshPaintCounters();
+
+    /**
+     * @brief Returns the process' VmRSS in kB before and after malloc_trim(0) as rssBeforeKb and
+     * rssAfterKb, and publishes them as natronRssBeforeTrimKb and natronRssAfterTrimKb. Main thread.
+     **/
+    Q_INVOKABLE QVariantMap measureMallocTrim();
+
 public Q_SLOTS:
     // Replaces the selection. A slot, so that scripts reach it through the meta object.
     void selectPaths(const QStringList& paths);
@@ -2548,6 +2562,9 @@ private:
 
     // The counters a paint benchmark reads: syncs, their last duration, and what the live textures and paint pages hold.
     void publishPaintCounters();
+
+    // What refreshPaintCounters() adds to publishPaintCounters(), too costly for every sync.
+    void publishPaintAttribution();
 
     bool isComposing() const;
 

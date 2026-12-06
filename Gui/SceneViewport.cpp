@@ -48,6 +48,7 @@
 #include <utility>
 #include <vector>
 
+#include <malloc.h>
 #include <pthread.h>
 
 #include <QActionGroup>
@@ -112,6 +113,7 @@
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
+#include "Engine/Nodes/Scene/GpuTextureBudget.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/LiveTextureSceneIndex.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
@@ -136,6 +138,7 @@
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/USDEditTransform.h"
 #include "Engine/Nodes/Scene/USDTexturePaintBaker.h"
+#include "Engine/Nodes/Scene/USDTexturePaintCache.h"
 #include "Engine/Nodes/Scene/USDTexturePaintInteract.h"
 #include "Engine/Nodes/Scene/USDTexturePaintView.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
@@ -14433,6 +14436,92 @@ SceneViewport::publishPaintCounters()
     setProperty("natronLiveTextureMaxVersionsPerKey", QVariant::fromValue<qulonglong>(stats.maxVersionsPerKey));
     setProperty("natronLivePrepareCount", QVariant::fromValue<qulonglong>(stats.prepareCount));
     setProperty("natronPaintPagesBytes", QVariant::fromValue<qulonglong>(TexelPages::sharedResidentBytes()));
+    setProperty("natronCountersPublishedMs", QVariant::fromValue<qlonglong>(QDateTime::currentMSecsSinceEpoch()));
+}
+
+namespace {
+// VmRSS of /proc/self/status in kB, or -1.
+qlonglong
+residentKb()
+{
+    std::ifstream status("/proc/self/status");
+    std::string line;
+    while (std::getline(status, line)) {
+        if (line.compare(0, 6, "VmRSS:") == 0) {
+            try {
+                return std::stoll(line.substr(6));
+            } catch (const std::exception&) {
+                return -1;
+            }
+        }
+    }
+
+    return -1;
+}
+} // anon namespace
+
+void
+SceneViewport::publishPaintAttribution()
+{
+    const TexturePaintBase::PaintMemoryStats paint = TexturePaintBase::getPaintMemoryStats();
+    const auto publish = [this](const char* name, quint64 value) {
+        setProperty(name, QVariant::fromValue<qulonglong>(value));
+    };
+    publish("natronPaintNodes", paint.nodes);
+    publish("natronPaintRenderCount", paint.renders);
+    publish("natronPaintTileBuildCount", paint.tileBuilds);
+    publish("natronPaintStrokeCommits", paint.strokeCommits);
+    publish("natronDirectReplayCount", paint.directReplays);
+    publish("natronDirectPrivateReplayCount", paint.directPrivateReplays);
+    publish("natronDirectLiveRestartCount", paint.directLiveRestarts);
+    publish("natronDirectPaints", paint.directPaints);
+    publish("natronDirectPublishCount", paint.directPublishes);
+    publish("natronDirectBusy", paint.directBusy);
+    publish("natronDirectJournalBytes", paint.journalBytes);
+    publish("natronDirectJournalBudgetBytes", paint.journalBudgetBytes);
+    publish("natronDirectBaseResidentBytes", paint.baseResidentBytes);
+    publish("natronDirectBelowResidentBytes", paint.belowResidentBytes);
+    publish("natronDirectPagesResidentBytes", paint.pagesResidentBytes);
+    publish("natronDirectPagesSpilledBytes", paint.pagesSpilledBytes);
+    publish("natronDirectCoverageBytes", paint.coverageBytes);
+    publish("natronPaintPagesLimitBytes", TexelPages::sharedLimitBytes());
+
+    const USDTexturePaintCache::TileIoStats tiles = USDTexturePaintCache::getTileIoStats();
+    publish("natronTileReadCount", tiles.reads);
+    publish("natronTileReadBytes", tiles.readBytes);
+    publish("natronTileWriteCount", tiles.writes);
+    publish("natronTileWriteBytes", tiles.writeBytes);
+
+    publish("natronImageCacheBytes", appPTR ? appPTR->getCachesTotalMemorySize() : 0);
+    publish("natronStormTextureBytes", StormTextureBudget::budget().getBasis().usedBytes);
+
+    const struct mallinfo2 heap = mallinfo2();
+    publish("natronMallocArenaBytes", heap.arena);
+    publish("natronMallocMmapBytes", heap.hblkhd);
+    publish("natronMallocInUseBytes", heap.uordblks + heap.hblkhd);
+    publish("natronMallocFreeBytes", heap.fordblks);
+}
+
+void
+SceneViewport::refreshPaintCounters()
+{
+    publishPaintCounters();
+    publishPaintAttribution();
+}
+
+QVariantMap
+SceneViewport::measureMallocTrim()
+{
+    const qlonglong before = residentKb();
+    malloc_trim(0);
+    const qlonglong after = residentKb();
+    setProperty("natronRssBeforeTrimKb", before);
+    setProperty("natronRssAfterTrimKb", after);
+    QVariantMap measured;
+    measured.insert(QString::fromUtf8("rssBeforeKb"), before);
+    measured.insert(QString::fromUtf8("rssAfterKb"), after);
+
+    return measured;
 }
 
 void

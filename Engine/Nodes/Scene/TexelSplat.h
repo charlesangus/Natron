@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <cstddef>
 #include <functional>
 #include <memory>
 #include <string>
@@ -85,6 +86,9 @@ public:
 
     // The tiles some target triangle covers, in order.
     std::vector<int> tiles() const;
+
+    // Roughly what the coverage holds in memory, its bins of triangles by page.
+    std::size_t byteSize() const;
 
 private:
     struct Implementation;

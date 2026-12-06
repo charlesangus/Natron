@@ -1696,6 +1696,20 @@ Coverage::tiles() const
     return _imp->tiles;
 }
 
+std::size_t
+Coverage::byteSize() const
+{
+    // A map node holds its key, value and about three pointers and a colour of overhead.
+    const std::size_t nodeBytes = sizeof(std::pair<const std::pair<int, std::pair<int, int>>, std::vector<TriangleRef>>) + 4 * sizeof(void*);
+    std::size_t bytes = sizeof(Implementation) + _imp->tiles.capacity() * sizeof(int);
+
+    for (const std::pair<const std::pair<int, std::pair<int, int>>, std::vector<TriangleRef>>& bin : _imp->bins) {
+        bytes += nodeBytes + bin.second.capacity() * sizeof(TriangleRef);
+    }
+
+    return bytes;
+}
+
 TexelPages::BaseFill
 meshColourBase(const std::shared_ptr<const Coverage>& coverage,
                const std::vector<GfVec3f>& colours)

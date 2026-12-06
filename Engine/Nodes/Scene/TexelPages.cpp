@@ -588,6 +588,12 @@ TexelPages::sharedResidentBytes()
     return budget->lru.size() * kPageBytes;
 }
 
+std::size_t
+TexelPages::sharedLimitBytes()
+{
+    return sharedBudget()->limit * kPageBytes;
+}
+
 bool
 TexelPages::readPage(const PagePtr& page,
                      PageData* data,

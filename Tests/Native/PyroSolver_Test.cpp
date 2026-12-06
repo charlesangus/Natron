@@ -26,6 +26,7 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -502,6 +503,25 @@ protected:
         return node->getEffectInstance()->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(time, ViewIdx(0), true), detail, error);
     }
 
+    // The bound only guards against a hang: a debug build can take tens of seconds a frame.
+    static bool waitForSolvedFrames(const PyroSolver& pyro,
+                                    std::uint64_t count,
+                                    const std::atomic<bool>& walkEnded)
+    {
+        const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+        while (pyro.getSolvedFrameCount() < count) {
+            if (walkEnded.load()) {
+                return pyro.getSolvedFrameCount() >= count;
+            }
+            if (std::chrono::steady_clock::now() - start > std::chrono::minutes(10)) {
+                return false;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+
+        return true;
+    }
+
     // The output at `time` read back into a field of `voxelSize`.
     DensityMoments solvedAt(const NodePtr& node,
                             double time,
@@ -789,23 +809,21 @@ TEST_F(PyroSolverTest, AnAbortAfterAnEditKeepsNoStaleState)
 
     AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
     EffectInstance::RenderRoIRetCode code = EffectInstance::eRenderRoIRetCodeOk;
+    std::atomic<bool> walkEnded(false);
     std::thread walker([&]() {
         GeoDetailConstPtr result;
         std::string error;
         code = pull(node, 100000., &result, &error, abortInfo);
+        walkEnded = true;
     });
-    const std::chrono::steady_clock::time_point waitStart = std::chrono::steady_clock::now();
-    while ((pyro->getSolvedFrameCount() < 3) && (std::chrono::steady_clock::now() - waitStart < std::chrono::seconds(30))) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    const std::uint64_t walked = pyro->getSolvedFrameCount();
+    const bool reached = waitForSolvedFrames(*pyro, 3, walkEnded);
     setDouble(node, kPyroSolverParamTimeScale, 0.5);
     // The new hash reaches the solver while the walk still holds its state.
     (void)node->getHashValue();
     abortInfo->setAborted();
     walker.join();
 
-    EXPECT_GE(walked, 3u) << "the walk never started";
+    ASSERT_TRUE(reached) << "the walk solved " << pyro->getSolvedFrameCount() << " frames before it ended or the hang guard ran out";
     EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, code);
     int frame = 0;
     EXPECT_FALSE(pyro->getResidentFrame(&frame)) << "the state of frame " << frame << " outlived the edit";
@@ -821,20 +839,19 @@ TEST_F(PyroSolverTest, AnAbortWithoutAnEditKeepsTheLastSolvedFrame)
 
     AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
     EffectInstance::RenderRoIRetCode code = EffectInstance::eRenderRoIRetCodeOk;
+    std::atomic<bool> walkEnded(false);
     std::thread walker([&]() {
         GeoDetailConstPtr result;
         std::string error;
         code = pull(node, 100000., &result, &error, abortInfo);
+        walkEnded = true;
     });
-    const std::chrono::steady_clock::time_point waitStart = std::chrono::steady_clock::now();
-    while ((pyro->getSolvedFrameCount() < 3) && (std::chrono::steady_clock::now() - waitStart < std::chrono::seconds(30))) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
+    const bool reached = waitForSolvedFrames(*pyro, 3, walkEnded);
     abortInfo->setAborted();
     walker.join();
 
+    ASSERT_TRUE(reached) << "the walk solved " << pyro->getSolvedFrameCount() << " frames before it ended or the hang guard ran out";
     const std::uint64_t solved = pyro->getSolvedFrameCount();
-    EXPECT_GE(solved, 3u) << "the walk never started";
     EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, code);
     int kept = 0;
     ASSERT_TRUE(pyro->getResidentFrame(&kept));

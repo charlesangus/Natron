@@ -38,12 +38,12 @@ Member of F43 - USD Asset Pipeline: branches off and merges into `feature/f43-us
 
 ## Phase 582.1: Look library
 
-- [ ] M582.P1.T1 — `bakeLook`: gather an asset's composed look into a layer
+- [x] M582.P1.T1 — `bakeLook`: gather an asset's composed look into a layer
   - files: `Engine/Nodes/Scene/SceneLook.{h,cpp}`, `Tests/Scene/SceneLook_Test.cpp`
   - approach: Walk `UsdPrimRange(root, UsdTraverseInstanceProxies())`. Bindings: properties with the `material:binding` prefix, `UsdShadeMaterialBindingAPI::GetMaterialBindingStrength`, collection binding rels, `UsdCollectionAPI::GetAllCollections`. Materials: author each material subtree as `def` by composed copy (type, apiSchemas, authored metadata, defaults plus time samples, connections, targets); bindings, collections and apiSchemas on `over` specs. Remap with `SdfPath::ReplacePrefix`. Report instance-proxy and unresolved-material findings in a `LookReport`.
   - verify: `SceneLook_Test`: `BakeHoldsOnlyMaterialsAndBindings`, `BakeKeepsPurposesAndStrength`, `BakeCopiesCollectionBindings`, `BakeMovesSharedMaterialsUnderRoot`, `BakeUniquifiesLeafCollisions`, `BakeKeepPathsLeavesSharedScope`.
   - size: L
-- [ ] M582.P1.T2 — `remapLook` and `checkLook`
+- [x] M582.P1.T2 — `remapLook` and `checkLook`
   - files: `Engine/Nodes/Scene/SceneLook.{h,cpp}`, `Tests/Scene/SceneLook_Test.cpp`
   - approach: Per target, `SdfCopySpec(look, sourceRoot, out, target)` with a value callback remapping path-valued fields under the source; a fix-up pass over `SdfRelationshipSpec`/`SdfAttributeSpec` path lists ensures every in-root target is remapped; out-of-root specs copied once. `checkLook(stage, look, map)` uses `ComputeBoundMaterial` per purpose to report missing prims, overridden bindings and instance-blocked prims.
   - verify: `SceneLook_Test`: `RemapMovesTargetsAndCollectionIncludes`, `RemapManyTargetsCopiesPerTarget`, `CheckReportsMissingOverriddenAndInstanced`.
@@ -51,17 +51,17 @@ Member of F43 - USD Asset Pipeline: branches off and merges into `feature/f43-us
 
 ## Phase 582.2: Nodes
 
-- [ ] M582.P2.T1 — `USDBakeLook` node
+- [x] M582.P2.T1 — `USDBakeLook` node
   - files: `Engine/Nodes/Scene/USDBakeLook.{h,cpp}`, `Engine/Nodes/Scene/USDBakeLook.reg.inc`, `docs/USDBakeLook.md`, `Gui/Resources/Images/NativeNodes/USDBakeLook.png`, `Tests/Scene/USDBakeLook_Test.cpp`
   - approach: `NativeEffectBase` with one Scene input, following `USDAssignMaterial`/`USDLayerBreak`; authors through `SceneLayerMemo::AuthorFunc` and `SceneNodeAuthoring::openLayerStage`. Output is the input with the look layer appended; Bake does NOT mark upstream as context itself (user, 2026-12-06). When no upstream layer is context-marked (no `USDLayerBreak` or equivalent above it), Bake sets a persistent warning saying a write will include the upstream stage and to add a USDLayerBreak before it for a look-only file. Knobs: `rootPrim` "Root Prim" (prim menu), `materialsLocation` "Materials Location" (Under Root | Keep Paths), `materialsScope` "Materials Scope" (default `mtl`), `includeUnboundMaterials` "Include Unbound Materials" (default on).
   - verify: `USDBakeLook_Test`: `BakeThenWriteHoldsOnlyLook` (Read → AssignMaterial ×2, one with a collection → USDLayerBreak → Bake → USDWrite gives a file with no sublayers and only material and binding specs), `BakeWithoutLayerBreakWarns` (no LayerBreak: the warning is set and the write holds the upstream stage too; with a LayerBreak: no warning), `BakeLeavesViewerStageEquivalent`, `BakeInsideConfigureLayerRegion`.
   - size: M
-- [ ] M582.P2.T2 — `USDApplyLook` node, Layer and Sublayer modes
+- [x] M582.P2.T2 — `USDApplyLook` node, Layer and Sublayer modes
   - files: `Engine/Nodes/Scene/USDApplyLook.{h,cpp}`, `Engine/Nodes/Scene/USDApplyLook.reg.inc`, `docs/USDApplyLook.md`, `Gui/Resources/Images/NativeNodes/USDApplyLook.png`, `Tests/Scene/USDApplyLook_Test.cpp`
   - approach: Inputs Scene and Look (optional); the look layer is the Look input's non-context layers flattened, else the file. Knobs: `file` "File", `reload` "Reload", `mode` "Mode" (Layer | Sublayer | Reference, default Layer), `sourceRoot` "Source Root", `primPattern` "Prim Pattern" (PrimSelector `matchPattern`; blank = the source root's own path). Sublayer mode adds an external entry the way USDRead does; root and pattern knobs disabled in that mode. Reference mode is accepted by the menu but errors "not available yet" until T3. `checkLook` findings become a persistent warning.
   - verify: `USDApplyLook_Test`: `ApplyRemapsToNewPathAndEveryBindingResolves`, `ApplyToManyMatches`, `LaterAssignOverridesLook`, `UpstreamLocalBindingWarns`, `MissingPrimsWarn`, `InstanceableTargetWarns`, `SublayerNeedsMatchingPaths`.
   - size: L
-- [ ] M582.P2.T3 — `USDApplyLook` Reference mode
+- [x] M582.P2.T3 — `USDApplyLook` Reference mode
   - files: `Engine/Nodes/Scene/USDApplyLook.cpp`, `Tests/Scene/USDApplyLook_Test.cpp`
   - approach: Prepend a reference (file, or the Look input's stack) on each target root via `UsdReferences::AddReference` with `UsdListPositionFrontOfPrependList`. A look with materials outside `sourceRoot` is an error. USDWrite's sidecar handling for anonymous stacks follows `USDReference`.
   - verify: `USDApplyLook_Test`: `ReferenceModeOnInstanceableRoot`, `ReferenceModeRejectsOutOfRootMaterials`, `ReferenceWeakerThanLocal`.
@@ -69,12 +69,12 @@ Member of F43 - USD Asset Pipeline: branches off and merges into `feature/f43-us
 
 ## Phase 582.3: End to end
 
-- [ ] M582.P3.T1 — Lookdev-to-lighting round trip on disk
+- [x] M582.P3.T1 — Lookdev-to-lighting round trip on disk
   - files: `Tests/Scene/LookLayers_Test.cpp`, small `.usda` fixtures under `Tests/fixtures/` (asset at `/chair`; shot with it at `/set/chairs/chair_01`, one instanceable, one variant)
   - approach: Lookdev graph Read → AssignMaterial (MaterialX + UsdPreviewSurface, preview purpose) → USDLayerBreak → Bake → USDWrite; lighting graph Read(shot) → ApplyLook(file) in each mode → USDWrite.
   - verify: `LookLayers_Test`: `LookFileRoundTripEveryBindingResolves` for each of the three modes, plus a recompose of the written shot.
   - size: M
-- [ ] M582.P3.T2 — GUI script
+- [x] M582.P3.T2 — GUI script
   - files: `Tests/gui/m582_look_layers.py` (shape of `m449_layer_save_paths.py`)
   - approach: Build both graphs from Python under Xvfb, read the knobs back, render, and check the written look file and the shot's bindings by reading them back.
   - verify: passes in the remote `--gui` gate.

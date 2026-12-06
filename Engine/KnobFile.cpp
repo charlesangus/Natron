@@ -193,8 +193,9 @@ std::string
 KnobFile::getResolvedPath()
 {
     std::string path = getValue();
+    KnobHolderPtr pin;
 
-    expandProjectPath(getHolder(), path);
+    expandProjectPath(pinHolder(&pin), path);
 
     return path;
 }
@@ -257,23 +258,26 @@ std::string
 KnobFile::getFileName(int time,
                       ViewSpec view)
 {
+    KnobHolderPtr pin;
+    KnobHolder* holder = pinHolder(&pin);
+
     if (!_isInputImage) {
         std::string path = getValue(0, view);
-        expandProjectPath(getHolder(), path);
+        expandProjectPath(holder, path);
 
         return path;
     } else {
         ///try to interpret the pattern and generate a filename if indexes are found
         std::vector<std::string> views;
-        if ( getHolder() && getHolder()->getApp() ) {
-            views = getHolder()->getApp()->getProject()->getProjectViewNames();
+        if (holder && holder->getApp()) {
+            views = holder->getApp()->getProject()->getProjectViewNames();
         }
         if ( !view.isViewIdx() ) {
             view = ViewIdx(0);
         }
 
         std::string pattern = getValue(0, ViewIdx(0));
-        expandProjectPath(getHolder(), pattern);
+        expandProjectPath(holder, pattern);
 
         return SequenceParsing::generateFileNameFromPattern(pattern, views, time, view);
     }
@@ -330,16 +334,18 @@ KnobOutputFile::generateFileNameAtTime(SequenceTime time,
                                        ViewSpec view)
 {
     std::vector<std::string> views;
+    KnobHolderPtr pin;
+    KnobHolder* holder = pinHolder(&pin);
 
-    if ( getHolder() && getHolder()->getApp() ) {
-        views = getHolder()->getApp()->getProject()->getProjectViewNames();
+    if (holder && holder->getApp()) {
+        views = holder->getApp()->getProject()->getProjectViewNames();
     }
     if ( !view.isViewIdx() ) {
         view = ViewIdx(0);
     }
 
     std::string pattern = getValue(0, ViewIdx(0));
-    expandProjectPath(getHolder(), pattern);
+    expandProjectPath(holder, pattern);
 
     return QString::fromUtf8(SequenceParsing::generateFileNameFromPattern(pattern, views, time, view).c_str());
 }

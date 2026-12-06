@@ -496,6 +496,19 @@ class NatronAdapterTests(unittest.TestCase):
         self.assertIs(items[0]["menuobj"], blur)
         self.assertNotIn("shortcut", items[0])
 
+    def test_search_aliases_property_becomes_the_items_aliases(self):
+        h = self._load_adapter()
+        scalar = _plugin_action("Value", "cycles_value")
+        scalar.setProperty("natronSearchAliases", "float,scalar,int")
+        plain = _plugin_action("Blur", "BlurOFX")
+        self._set_nodes_menu(h, [_submenu("Filter", [scalar, plain])])
+        plugin = h.module.NatronPlugin()
+
+        items = {i["menupath"]: i for i in plugin.get_items()}
+
+        self.assertEqual(items["Filter/Value"]["aliases"], ("float", "scalar", "int"))
+        self.assertNotIn("aliases", items["Filter/Blur"])
+
     def test_nested_groupings_and_top_level_leaves(self):
         h = self._load_adapter()
         self._set_nodes_menu(h, [
@@ -1079,6 +1092,24 @@ class NatronAdapterTests(unittest.TestCase):
 
         self.assertNotIn("Constant", labels)
         self.assertNotIn("USDCamera", labels)
+
+    def test_network_nodes_are_listed_only_for_a_network_kind(self):
+        h = self._load_adapter()
+        self._selected_kind_menu(h)
+        shader = _plugin_action("Principled BSDF", "cycles_principled_bsdf")
+        shader._properties["natronInputKind"] = "network"
+        shader._properties["natronInputKinds"] = "network"
+        self._set_nodes_menu(h, [
+            _submenu("Filter", [_plugin_action("Blur", "Blur")]),
+            _submenu("Shader", [shader]),
+        ])
+
+        h.module.launch(_FakeApp())
+        self.assertEqual(self._labels(h.module._plugin.get_items()), ["Blur", "Preferences"])
+        h.module.launch(_FakeApp(), {"selectedKind": "image"})
+        self.assertNotIn("Principled BSDF", self._labels(h.module._plugin.get_items()))
+        h.module.launch(_FakeApp(), {"selectedKind": "network"})
+        self.assertIn("Principled BSDF", self._labels(h.module._plugin.get_items()))
 
     def test_selected_scene_node_lists_and_runs_menu_commands(self):
         h = self._load_adapter()

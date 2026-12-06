@@ -56,21 +56,24 @@ std::vector<PXR_NS::UsdPrim> getTransformablePrims(const PXR_NS::UsdStageRefPtr&
 
 /**
  * @brief The widget's frame for prims (the current one last) at timeCode: unit axes, the same for
- * translate, rotate and scale, along the world's axes or the current prim's; the origin at the
- * centre of the prims' world bounds or the current prim's origin. False if prims is empty.
+ * translate, rotate and scale, along the world's axes, the current prim's or its parent's; the
+ * origin at the centre of the prims' world bounds, the current prim's origin, or, for an edited
+ * pivot, *editedOrigin (the current prim's origin without one). False if prims is empty.
  **/
 bool computeFrame(const std::vector<PXR_NS::UsdPrim>& prims,
                   double timeCode,
                   SceneTransform::SpaceEnum space,
                   SceneTransform::PivotEnum pivot,
-                  SceneGizmo::Frame* frame);
+                  SceneGizmo::Frame* frame,
+                  const PXR_NS::GfVec3d* editedOrigin = nullptr);
 
 /**
  * @brief The world change, W -> W * delta, of dragging handle by change (as
- * SceneGizmo::computeDragChange() measures it) on frame: a move along the handle's axis, a turn
- * about it through the origin, or a stretch along it from the origin.
+ * SceneGizmo::computeDragChange() measures it, with second for a plane) on frame: a move along
+ * the handle's axis or in its plane, a turn about it through the origin, or a stretch along it,
+ * or along every axis for the centre box, from the origin.
  **/
-PXR_NS::GfMatrix4d computeDelta(const SceneGizmo::Frame& frame, int handle, double change);
+PXR_NS::GfMatrix4d computeDelta(const SceneGizmo::Frame& frame, int handle, double change, double second = 0.);
 
 // prim as a drag sees it at timeCode, its ops' spaces included.
 void describePrim(const PXR_NS::UsdPrim& prim, PXR_NS::UsdGeomXformCache* xforms, double timeCode, SceneTransformPrim* described);

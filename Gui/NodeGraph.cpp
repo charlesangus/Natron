@@ -53,6 +53,9 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/Node.h"
 #include "Engine/NodeCreationStageLog.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/MissingPluginNode.h"
+#include "Engine/Nodes/Network/NetworkBuilder.h"
+#include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Project.h"
 #include "Engine/Settings.h"
 #include "Engine/TimeLine.h"
@@ -70,6 +73,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/NodeGraphTextItem.h"
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
+#include "Gui/PortNodeGui.h"
 #include "Gui/UndoHistory.h"
 
 #include "Global/QtCompat.h"
@@ -191,15 +195,15 @@ NodeGraph::NodeGraph(Gui* gui,
 
     // The splice and kiss previews draw the pipes the drop would leave, in the Selection colour,
     // in place of the edges those pipes replace.
-    _imp->_hintInputEdge = new Edge(0, 0, NodeGuiPtr(), _imp->_nodeRoot);
+    _imp->_hintInputEdge = new Edge(0, NodeGuiPtr(), _imp->_nodeRoot);
     _imp->_hintInputEdge->setUseHighlight(true);
     _imp->_hintInputEdge->hide();
 
-    _imp->_hintOutputEdge = new Edge(0, 0, NodeGuiPtr(), _imp->_nodeRoot);
+    _imp->_hintOutputEdge = new Edge(0, NodeGuiPtr(), _imp->_nodeRoot);
     _imp->_hintOutputEdge->setUseHighlight(true);
     _imp->_hintOutputEdge->hide();
 
-    _imp->_kissPreviewEdge = new Edge(0, 0, NodeGuiPtr(), _imp->_nodeRoot);
+    _imp->_kissPreviewEdge = new Edge(0, NodeGuiPtr(), _imp->_nodeRoot);
     _imp->_kissPreviewEdge->setUseHighlight(true);
     // Above the other pipes, which share z 15 and would otherwise paint over it in creation order
     // (the dragged node's own free input arrow lies along the preview), but still under the nodes.
@@ -715,12 +719,16 @@ NodeGraph::createNodeGUI(const NodePtr & node,
     Dot* isDot = dynamic_cast<Dot*>( node->getEffectInstance().get() );
     Backdrop* isBd = dynamic_cast<Backdrop*>( node->getEffectInstance().get() );
     NodeGroup* isGrp = dynamic_cast<NodeGroup*>( node->getEffectInstance().get() );
-
+    NetworkNode* isNetwork = dynamic_cast<NetworkNode*>(node->getEffectInstance().get());
+    // A shader whose plug-in is missing keeps its ports, so its pipes stay where they were.
+    const bool isMissingShader = dynamic_cast<MissingPluginNode*>(node->getEffectInstance().get()) && dynamic_cast<NetworkBuilder*>(node->getGroup().get());
 
     if (isDot) {
         node_ui.reset( new DotGui(_imp->_nodeRoot) );
     } else if (isBd) {
         node_ui.reset( new BackdropGui(_imp->_nodeRoot) );
+    } else if (isNetwork || isMissingShader) {
+        node_ui.reset(new PortNodeGui(_imp->_nodeRoot));
     } else {
         node_ui.reset( new NodeGui(_imp->_nodeRoot) );
     }

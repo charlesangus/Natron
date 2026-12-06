@@ -7,6 +7,7 @@
 # Usage:
 #   tools/ci/remote/build.sh <fast|release|debug> [--tests] [--ctest-regex <re>] [--record-goldens]
 #                            [--shuffle-seeds <n,n,...>] [--repeat-test <name>:<N> [--repeat-parallel <P>] [--repeat-timeout <S>]] [--appimage] [--no-remote-ccache] [--debug-symbols] [--cmake-arg <arg>]... [--gui "<script> ..."]
+#                            [--measure-link-memory [--measure-split-dwarf]]
 #   tools/ci/remote/build.sh <fast|release> --from-run <run-id> --gui "<script> ..."
 #   tools/ci/remote/build.sh <fast|release|debug> --attach <run-id>
 #   tools/ci/remote/build.sh --mode
@@ -71,6 +72,16 @@
 #                        --debuginfo-path and <exe>.bin.syms listings for
 #                        heavy_scene_stack_window.py --symbols. The AppImage is the
 #                        same one a run without it ships.
+#   --measure-link-memory -> debug only; after the build (even a failed one), re-link
+#                        Tests under GNU ld, --no-keep-memory, --reduce-memory-overheads,
+#                        lld and mold on a plain -g tree it builds itself with the
+#                        low-memory option off, plus one row for the tree as
+#                        configured (tools/ci/local/measure-link-memory.sh), and
+#                        download the peak-memory table and link logs into
+#                        build/remote/debug/link-memory/. The table is printed at the end.
+#   --measure-split-dwarf -> implies --measure-link-memory; also builds a second,
+#                        -gsplit-dwarf debug tree remotely and measures its Tests
+#                        link, adding a full build to the run time.
 #   --no-remote-ccache -> build with the local and actions/cache ccache only,
 #                        without the shared remote ccache storage (the
 #                        CCACHE_REMOTE_STORAGE repo secret).
@@ -142,7 +153,7 @@ for interval_var in FIND_INTERVAL_SECS WATCH_INTERVAL_SECS; do
 done
 
 usage() {
-    echo "usage: build.sh <fast|release|debug> [--tests] [--ctest-regex <re>] [--record-goldens] [--shuffle-seeds <n,n,...>] [--repeat-test <name>:<N> [--repeat-parallel <P>] [--repeat-timeout <S>]] [--appimage] [--no-remote-ccache] [--debug-symbols] [--cmake-arg <arg>]... [--gui \"<script> ...\"]" >&2
+    echo "usage: build.sh <fast|release|debug> [--tests] [--ctest-regex <re>] [--record-goldens] [--shuffle-seeds <n,n,...>] [--repeat-test <name>:<N> [--repeat-parallel <P>] [--repeat-timeout <S>]] [--appimage] [--no-remote-ccache] [--debug-symbols] [--cmake-arg <arg>]... [--gui \"<script> ...\"] [--measure-link-memory [--measure-split-dwarf]]" >&2
     echo "       build.sh <fast|release|debug> --attach <run-id>" >&2
     echo "       build.sh <fast|release> --from-run <run-id> [--gui-ref <ref>] --gui \"<script> ...\"" >&2
     echo "       build.sh --mode" >&2
@@ -181,6 +192,8 @@ RECORD_GOLDENS=false
 WANT_APPIMAGE=false
 NO_APPIMAGE=false
 DEBUG_SYMBOLS=false
+MEASURE_LINK_MEMORY=false
+MEASURE_SPLIT_DWARF=false
 REMOTE_CCACHE=true
 SHUFFLE_SEEDS=""
 REPEAT_TEST=""
@@ -289,6 +302,15 @@ while [[ $# -gt 0 ]]; do
             ;;
         --no-remote-ccache)
             REMOTE_CCACHE=false
+            BUILD_OPTION=true
+            ;;
+        --measure-link-memory)
+            MEASURE_LINK_MEMORY=true
+            BUILD_OPTION=true
+            ;;
+        --measure-split-dwarf)
+            MEASURE_LINK_MEMORY=true
+            MEASURE_SPLIT_DWARF=true
             BUILD_OPTION=true
             ;;
         --cmake-arg)
@@ -431,6 +453,12 @@ if [[ -z "${ATTACH}" && -z "${FROM_RUN}" && "${PRESET}" == "debug" && "${WANT_AP
     exit 1
 fi
 
+if [[ "${MEASURE_LINK_MEMORY}" == "true" && "${PRESET}" != "debug" ]]; then
+    echo "build.sh: --measure-link-memory and --measure-split-dwarf measure the debug Tests link, so they need the debug preset" >&2
+    usage
+    exit 1
+fi
+
 if [[ -n "${REPEAT_TEST}" ]]; then
     REPEAT_COLLECT=true
 fi
@@ -564,6 +592,12 @@ else
     fi
     if [[ -n "${CTEST_REGEX}" ]]; then
         REPEAT_ARGS+=(-f "ctest_regex=${CTEST_REGEX}")
+    fi
+    if [[ "${MEASURE_LINK_MEMORY}" == "true" ]]; then
+        REPEAT_ARGS+=(-f "measure_link_memory=true")
+    fi
+    if [[ "${MEASURE_SPLIT_DWARF}" == "true" ]]; then
+        REPEAT_ARGS+=(-f "measure_split_dwarf=true")
     fi
 
     # Sent only when switched off, so a ref whose workflow predates the input still dispatches.
@@ -843,6 +877,12 @@ if [[ "${RECORD_GOLDENS}" == "true" ]]; then
     fi
 fi
 
+LINK_MEMORY_TABLE=""
+if [[ "${MEASURE_LINK_MEMORY}" == "true" ]] \
+    && download_artifact "link-memory-${PRESET}-${HEAD_SHA}" "${OUT_DIR}/link-memory"; then
+    LINK_MEMORY_TABLE="${OUT_DIR}/link-memory/link-memory.md"
+fi
+
 # The artifacts carry the tested commit's sha, which for --from-run is the other run's, so
 # they are looked up by prefix. A GUI job runs a group of scripts, so a script's result is the
 # exit-status file in its artifact; a branch whose workflow still runs one job per script has
@@ -933,5 +973,11 @@ done
 for line in "${GUI_LINES[@]}"; do
     echo "gui: ${line}"
 done
+if [[ -f "${LINK_MEMORY_TABLE}" ]]; then
+    echo "link memory table: ${LINK_MEMORY_TABLE}"
+    cat "${LINK_MEMORY_TABLE}"
+elif [[ "${MEASURE_LINK_MEMORY}" == "true" ]]; then
+    echo "build.sh: --measure-link-memory given but no table was downloaded" >&2
+fi
 
 exit "${RUN_STATUS}"

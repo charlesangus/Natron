@@ -145,6 +145,14 @@ public:
     void repaintLowDetailItem(QGraphicsItem* item);
 
     const NodesGuiList & getAllActiveNodes() const;
+
+    // Test hook for GUI scripts: pins the named node's input edges in the rendering colour, or releases them.
+    // Returns false when no active node has that script name.
+    Q_INVOKABLE bool setNodeRenderingIndicatorForced(const QString& scriptName, bool forced);
+
+    // Test hook for GUI scripts: [x, y], in scene coordinates, of where the visible pipe into the named
+    // node's port attribute ends; empty when no such pipe is drawn.
+    Q_INVOKABLE QVariantList portPipeEnd(const QString& scriptName, const QString& attribute) const;
     NodesGuiList getAllActiveNodes_mt_safe() const;
 
     void moveToTrash(NodeGui* node);
@@ -571,6 +579,90 @@ private:
     void dropPickedUpArrow();
 
     bool handlePickUpPress(QMouseEvent* e);
+
+    // Whether the graph shows the inside of a network builder, whose nodes connect port to port.
+    bool isPortGraph() const;
+
+    /**
+     * @brief The port of a port node nearest viewportPos, within the reach a connector has. For an
+     * output, *outputName receives its name and *inputNb -1; for an input, *inputNb its number.
+     * dist2, if given, receives the squared scene distance to the port.
+     **/
+    bool portNearbyMouse(const QPoint& viewportPos, NodeGuiPtr* node, int* inputNb, std::string* outputName, double* dist2 = NULL);
+
+    /**
+     * @brief The port a press at viewportPos picks a pipe up from, as portNearbyMouse() finds it,
+     * unless it is an unconnected input and a connected pipe passes nearer the press: that pipe is
+     * picked up instead.
+     **/
+    bool portPressedAt(const QPoint& viewportPos, NodeGuiPtr* node, int* inputNb, std::string* outputName);
+
+    // The topmost port node whose body holds scenePos, grown by margin on every side; null for none.
+    PortNodeGui* portNodeAt(const QPointF& scenePos, double margin = 0.) const;
+
+    // A plain left click on a port node's fold button or group row; true when it handled it.
+    bool handlePortNodeClick(QMouseEvent* e);
+
+    /**
+     * @brief While a pipe is dragged, has the folded port node under the cursor list the ports
+     * that can take the pipe, and the node it last revealed, if another, restore its look.
+     **/
+    void updatePortReveal();
+
+    void endPortReveal();
+
+    bool beginPortPipe(QMouseEvent* e);
+
+    void releasePortPipe(QMouseEvent* e, bool dragged);
+
+    bool handlePortPipePress(QMouseEvent* e);
+
+    /**
+     * @brief A shift-drop away from any port or node opens the tab menu instead; see
+     * launchShiftDropMenu(). A pipe held by its output end and dropped on another port node's body,
+     * not on a port, opens that node's attribute list; see openPortAttributeList().
+     **/
+    void dropPortPipe(const QPoint& viewportPos, bool shiftDrop);
+
+    /**
+     * @brief Opens the list of target's attributes that output of source can feed. The one
+     * picked is shown as a port if it is not one and connected, in one undo step that also
+     * disconnects liftedInput of lifted, the input the pipe was picked up from, if any. Closing
+     * the list without a pick changes nothing.
+     **/
+    void openPortAttributeList(const NodeGuiPtr& target,
+                               const NodeGuiPtr& source,
+                               const std::string& output,
+                               const NodeGuiPtr& lifted,
+                               int liftedInput,
+                               const QPoint& viewportPos);
+
+    /**
+     * @brief Ends the pipe and opens the tab menu listing the node types with a target in common
+     * with the pipe's fixed end and a port that can take it. The node chosen lands at the cursor,
+     * connected by its first such port, and starts a port cycle. False, leaving the pipe as is,
+     * when no node type qualifies.
+     **/
+    bool launchShiftDropMenu();
+
+    void beginPortCycle(const NodeGuiPtr& created);
+
+    // Whether the port cycle is still the history's newest entry and its node is alive; ends it otherwise.
+    bool isPortCycleLive();
+
+    void stepPortCycle(int step);
+
+    // Keeps the node and its connection, or undoes and forgets both and disconnects the lifted pipe.
+    void endPortCycle(bool keep);
+
+    // Whether e was the port cycle's to take.
+    bool handlePortCycleKey(QKeyEvent* e);
+
+    void cancelPortPipe();
+
+    void updatePortPipePreview();
+
+    void setPortPipeHighlights(bool highlighted);
 
     void moveSelectedNodesBy(bool shiftdown, bool controlDown, const QPointF& lastMousePosScene, const QPointF& newPos, const QRectF& visibleSceneR, bool userEdit);
 

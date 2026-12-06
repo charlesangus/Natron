@@ -31,6 +31,7 @@
 #include <array>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/GeoOpUtils.h"
@@ -140,6 +141,10 @@ public:
                             const std::string& attributes,
                             bool keepVectorLengths,
                             std::string* error);
+
+    /** @brief One handle on the transform knobs; see makeGeoTransformHandle(). */
+    virtual bool getGeoNodeHandles(double time,
+                                   std::vector<GeoNodeHandle>* handles) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;

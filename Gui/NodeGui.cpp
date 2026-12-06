@@ -123,6 +123,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/PreviewThread.h"
 #include "Gui/PythonPanels.h"
 #include "Gui/QtEnumConvert.h"
+#include "Gui/RadialLayout.h"
 #include "Gui/SequenceFileDialog.h"
 #include "Gui/SpinBox.h"
 #include "Gui/ThemedIcon.h"
@@ -197,6 +198,15 @@ static QColor
 missingPluginColor()
 {
     return QColor(128, 0, 0, 255);
+}
+
+QPen
+NodeGui::missingPluginOutline()
+{
+    QPen outline(missingPluginColor(), TO_DPIX(kMissingPluginOutlineWidth), Qt::DashLine);
+    outline.setJoinStyle(Qt::MiterJoin);
+
+    return outline;
 }
 
 // Shared by the message badge, border and caption and the state indicator; both read on the
@@ -422,6 +432,7 @@ NodeGui::NodeGui(QGraphicsItem* parent)
     , _indicatorLayer(NULL)
     , _inputEdges()
     , _outputEdge(NULL)
+    , _connectorLayout(new RadialLayout(this))
     , _settingsPanel(NULL)
     , _mainInstancePanel(NULL)
     , _panelCreated(false)
@@ -564,7 +575,7 @@ NodeGui::initialize(NodeGraph* dag,
     ///Make the output edge
     EffectInstancePtr iseffect = internalNode->getEffectInstance();
     Backdrop* isBd = dynamic_cast<Backdrop*>( iseffect.get() );
-    if ( !isBd && !internalNode->isOutputNode() ) {
+    if (!isBd && !internalNode->isOutputNode() && _connectorLayout->hasOutputEdge()) {
         _outputEdge = new Edge(thisAsShared, edgeParent());
     }
 
@@ -1139,9 +1150,7 @@ NodeGui::createGui()
     _boundingBox = new NodeGraphRectItem(this, cornerRadiusPx);
     _boundingBox->setZValue(depth);
     if (node->getPluginID() == PLUGINID_NATRON_MISSING_PLUGIN) {
-        QPen outline(missingPluginColor(), TO_DPIX(kMissingPluginOutlineWidth), Qt::DashLine);
-        outline.setJoinStyle(Qt::MiterJoin);
-        _boundingBox->setPen(outline);
+        _boundingBox->setPen(missingPluginOutline());
     }
 
     _userColorBorder = new NodeGraphRectItem(this, cornerRadiusPx);
@@ -2188,30 +2197,11 @@ NodeGui::getOverlayColor(double* r,
     return true;
 }
 
-// Inspectors, such as Merge and Switch, show two inputs and unfold the rest one at a time on the
-// left. A native node with a run of numbered inputs is laid out the same way, however long the
-// run, so that its visible inputs are not spread as if every input of the run were shown.
-static bool
-unfoldsInputs(const NodePtr& node)
+void
+NodeGui::setConnectorLayout(std::unique_ptr<ConnectorLayout> layout)
 {
-    if (!node) {
-        return false;
-    }
-    if (dynamic_cast<InspectorNode*>(node.get())) {
-        return true;
-    }
-    NativeEffectBase* native = dynamic_cast<NativeEffectBase*>(node->getEffectInstance().get());
-    const NodeSpec* spec = native ? native->nodeSpec() : 0;
-    if (!spec) {
-        return false;
-    }
-    for (const InputSpec& input : spec->inputs) {
-        if (input.role == InputRole::Variadic) {
-            return true;
-        }
-    }
-
-    return false;
+    assert(layout);
+    _connectorLayout = std::move(layout);
 }
 
 void
@@ -2223,52 +2213,7 @@ NodeGui::initializeInputsForInspector()
     if (!node) {
         return;
     }
-    // Count mask inputs first
-    std::vector<bool> masksInputs(_inputEdges.size());
-    int nMasksInputs = 0;
-    for (std::size_t i = 0; i < _inputEdges.size(); ++i) {
-        masksInputs[i] = node->getEffectInstance()->isInputMask(i);
-        if (masksInputs[i]) {
-            ++nMasksInputs;
-        }
-    }
-
-
-
-    ///If the node is a viewer, display 1 input and another one aside and hide all others.
-    ///If the node is something else (switch, merge) show 2 inputs and another one aside an hide all others.
-
-    bool isViewer = node->isEffectViewer() != 0;
-    int maxInitiallyOnTopVisibleInputs = isViewer ? 1 : 2;
-    double angleBetweenInputs = M_PI / (maxInitiallyOnTopVisibleInputs + 1);
-    double angle =  angleBetweenInputs;
-
-    double angleBetweenMasks = 0.;
-    double maskAngle = 0.;
-    if (nMasksInputs > 1) {
-        angleBetweenMasks = M_PI / (double)(nMasksInputs + 1);
-        maskAngle = -M_PI_2 + angleBetweenMasks;
-    }
-
-
-    for (std::size_t i = 0; i < _inputEdges.size(); ++i) {
-        if (masksInputs[i]) {
-            _inputEdges[i]->setAngle(maskAngle);
-            maskAngle += angleBetweenMasks;
-        } else {
-            if (((int)i < maxInitiallyOnTopVisibleInputs) && !node->getEffectInstance()->isInputFirstOnSide(i)) {
-                _inputEdges[i]->setAngle(angle);
-                angle += angleBetweenInputs;
-            } else {
-                _inputEdges[i]->setAngle(M_PI);
-            }
-        }
-
-
-        if ( !_inputEdges[i]->hasSource() ) {
-            _inputEdges[i]->initLine();
-        }
-    }
+    _connectorLayout->layoutInputs();
 
     refreshEdgesVisility();
 }
@@ -2292,12 +2237,12 @@ NodeGui::initializeInputs()
     }
     _inputEdges.clear();
 
+    _connectorLayout->resetInputs(inputs.size());
+
     ///Make new edge for all non existing inputs
     NodeGuiPtr thisShared = shared_from_this();
-    int inputsCount = 0;
-    int emptyInputsCount = 0;
     for (U32 i = 0; i < inputs.size(); ++i) {
-        Edge* edge = new Edge(i, 0., thisShared, edgeParent());
+        Edge* edge = new Edge(i, thisShared, edgeParent());
         edge->setUseSelected(getIsSelected() && selectionColorsEdges());
         if ( ( node && node->getEffectInstance()->isInputRotoBrush(i) ) || !isVisible() ) {
             edge->setActive(false);
@@ -2317,55 +2262,16 @@ NodeGui::initializeInputs()
                 }
             }
         }
-        if (node && !node->getEffectInstance()->isInputMask(i) && !node->getEffectInstance()->isInputRotoBrush(i) && !node->getEffectInstance()->isInputFirstOnSide(i)) {
-            if (!input) {
-                ++emptyInputsCount;
-            }
-            ++inputsCount;
-        }
         _inputEdges.push_back(edge);
     }
 
 
     refreshDashedStateOfEdges();
 
-    if (unfoldsInputs(node)) {
+    if (RadialLayout::unfoldsInputs(node)) {
         initializeInputsForInspector();
     } else {
-        double piDividedbyX = M_PI / (inputsCount + 1);
-        double angle =  piDividedbyX;
-        int maskIndex = 0;
-        for (U32 i = 0; i < _inputEdges.size(); ++i) {
-            if ( node && !node->getEffectInstance()->isInputRotoBrush(i) ) {
-                double edgeAngle;
-                bool incrAngle = true;
-                if (node->getEffectInstance()->isInputFirstOnSide(i)) {
-                    edgeAngle = M_PI;
-                    incrAngle = false;
-                } else if (node->getEffectInstance()->isInputMask(i)) {
-                    if (maskIndex == 0) {
-                        edgeAngle = 0;
-                        incrAngle = false;
-                        ++maskIndex;
-                    } else if (maskIndex == 1) {
-                        edgeAngle = M_PI;
-                        incrAngle = false;
-                        ++maskIndex;
-                    } else {
-                        edgeAngle = angle;
-                    }
-                } else {
-                    edgeAngle = angle;
-                }
-                _inputEdges[i]->setAngle(edgeAngle);
-                if (incrAngle) {
-                    angle += piDividedbyX;
-                }
-                if ( !_inputEdges[i]->hasSource() ) {
-                    _inputEdges[i]->initLine();
-                }
-            }
-        }
+        _connectorLayout->layoutInputs();
     }
 } // initializeInputs
 
@@ -2443,7 +2349,7 @@ NodeGui::refreshEdgesVisility()
     }
 
     NodePtr node = getNode();
-    if (unfoldsInputs(node)) {
+    if (RadialLayout::unfoldsInputs(node)) {
         bool isViewer = node->isEffectViewer() != 0;
         int maxInitiallyOnTopVisibleInputs = isViewer ? 1 : 2;
         bool inputAsideDisplayed = false;
@@ -2810,7 +2716,7 @@ NodeGui::connectEdge(int edgeNumber)
     }
 
     assert(node);
-    if (unfoldsInputs(node)) {
+    if (RadialLayout::unfoldsInputs(node)) {
         initializeInputsForInspector();
     }
 
@@ -2918,6 +2824,9 @@ NodeGui::activate(bool triggerRender)
     }
     _graph->restoreFromTrash(this);
     //_graph->getGui()->getCurveEditor()->addNode(shared_from_this());
+    if (_graph->getGui()) {
+        _graph->getGui()->refreshNodesToolBoxContextLater(_graph);
+    }
 
     if (!isMultiInstanceChild && triggerRender) {
         std::list<ViewerInstance* > viewers;
@@ -2986,6 +2895,13 @@ NodeGui::hideGui()
 void
 NodeGui::deactivate(bool triggerRender)
 {
+    // A trashed node is no longer reachable to release the test pin, and undo would restore it pinned.
+    if (_renderingIndicatorForced) {
+        _renderingIndicatorForced = false;
+        for (std::size_t i = 0; i < _inputEdges.size(); ++i) {
+            _inputEdges[i]->turnOffRenderingColor();
+        }
+    }
     ///first deactivate all child instance if any
     NodePtr node = getNode();
     bool isMultiInstanceChild = node ? node->getParentMultiInstance().get() != NULL : false;
@@ -3002,6 +2918,7 @@ NodeGui::deactivate(bool triggerRender)
         if ( _graph->getGui() ) {
             _graph->getGui()->getCurveEditor()->removeNode(this);
             _graph->getGui()->getDopeSheetEditor()->removeNode(this);
+            _graph->getGui()->refreshNodesToolBoxContextLater(_graph);
         }
     }
 
@@ -3234,7 +3151,7 @@ NodeGui::refreshStateIndicator()
         brush = QBrush(cpuExecutionColor());
     } else if (_ranOnGpu) {
         brush = QBrush(gpuExecutionColor());
-    } else if (isSelected) {
+    } else if (isSelected && showsSelectionInStateIndicator()) {
         brush = QBrush(Qt::white);
     } else if (!message.isEmpty() && ((type == 1) || (type == 2))) {
         brush = QBrush((type == 1) ? nodeErrorColor() : nodeWarningColor());
@@ -3251,6 +3168,9 @@ NodeGui::refreshStateIndicator()
     }
     if (showIndicator) {
         _stateIndicator->setBrush(brush);
+    }
+    if (selectionChanged) {
+        selectionLookChanged(isSelected);
     }
     if (selectionChanged && selectionColorsEdges()) {
         if (_outputEdge) {
@@ -3284,6 +3204,13 @@ NodeGui::onRenderingStateChanged()
 }
 
 void
+NodeGui::setRenderingIndicatorForced(bool forced)
+{
+    _renderingIndicatorForced = forced;
+    refreshRenderingIndicator();
+}
+
+void
 NodeGui::refreshRenderingIndicator()
 {
     NodePtr node = getNode();
@@ -3293,6 +3220,13 @@ NodeGui::refreshRenderingIndicator()
     }
     EffectInstancePtr effect = node->getEffectInstance();
     if (!effect) {
+        return;
+    }
+    if (_renderingIndicatorForced) {
+        refreshStateIndicator();
+        for (std::size_t i = 0; i < _inputEdges.size(); ++i) {
+            _inputEdges[i]->turnOnRenderingColor();
+        }
         return;
     }
     _ranOnCpu = node->takeExecutionCount(Node::eExecutionDeviceCpu) > 0;
@@ -4702,6 +4636,32 @@ NodeGui::setNameItemHtmlNow(const QString& name,
         return;
     }
 
+    const NodeLabelText text = makeNodeLabelText(name, label, _channelsExtraLabel, inputs.framed, inputs.antialias);
+    _nameItemHasUserFontColor = text.hasUserFontColor;
+    inputs.userFontColor = text.userFontColor;
+    const bool hadContentLayout = _nameItemInputsSet;
+    _nameItemInputs = inputs;
+    _nameItemInputsSet = true;
+
+    _nameItem->setDefaultTextColor(_nameItemHasUserFontColor ? text.userFontColor : contrastingLabelTextColor(getDrawnBodyColor()));
+    _nameItem->setFont(text.font);
+    _nameItem->setHtml(text.html);
+    if (!mustFrameName()) {
+        indentWrappedLabelLines(_nameItem);
+    }
+    _nameItem->adjustSize();
+    nameItemTextChanged();
+
+    resizeToContent(!label.isEmpty(), hadContentLayout);
+} // setNameItemHtml
+
+NodeGui::NodeLabelText
+NodeGui::makeNodeLabelText(const QString& name,
+                           const QString& label,
+                           const QString& channelsExtraLabel,
+                           bool framed,
+                           bool antialias)
+{
     QString textLabel;
 
     if ( !label.isEmpty() ) {
@@ -4716,8 +4676,7 @@ NodeGui::setNameItemHtmlNow(const QString& name,
             QString endCustomTag = QString::fromUtf8(NATRON_CUSTOM_HTML_TAG_END);
             int endCustomData = labelCopy.indexOf(endCustomTag, startCustomData);
             assert(endCustomData != -1);
-            labelCopy.remove( endCustomData, endCustomTag.size() );
-            //labelCopy.insert( endCustomData, QLatin1Char('\n') );
+            labelCopy.remove(endCustomData, endCustomTag.size());
         }
 
         ///add the node name into the html encoded label
@@ -4733,12 +4692,12 @@ NodeGui::setNameItemHtmlNow(const QString& name,
             // is there really something before the closing font tag? if yes, insert a newline
             if (endFontTag != -1) {
                 labelEndPos = labelCopy.indexOf(QString::fromUtf8("</font>"), endFontTag);
-                if (labelEndPos != endFontTag) {
+                if ((labelEndPos != endFontTag) && !toInsert.isEmpty()) {
                     toInsert += QLatin1Char('\n');
                 }
             }
-            if (!_channelsExtraLabel.isEmpty()) {
-                QString extra = QLatin1Char('\n') + _channelsExtraLabel;
+            if (!channelsExtraLabel.isEmpty()) {
+                QString extra = QLatin1Char('\n') + channelsExtraLabel;
                 if (labelEndPos != -1) {
                     labelCopy.insert(labelEndPos, extra);
                 } else {
@@ -4747,28 +4706,16 @@ NodeGui::setNameItemHtmlNow(const QString& name,
             }
             labelCopy.insert(endFontTag == -1 ? 0 : endFontTag, toInsert);
         } else {
-            labelCopy.prepend( name.trimmed() + QLatin1Char('\n') );
-            if ( !_channelsExtraLabel.isEmpty() ) {
-                labelCopy.append( QLatin1Char('\n') + _channelsExtraLabel.trimmed() );
+            if (!name.trimmed().isEmpty()) {
+                labelCopy.prepend(name.trimmed() + QLatin1Char('\n'));
             }
-            ///Default to something not too bad
-            /*QString fontTag = (QString("<font size=\"%1\" color=\"%2\" face=\"%3\">")
-                               .arg(6)
-                               .arg( QColor(Qt::black).name() )
-                               .arg(QApplication::font().family()));
-               labelCopy.prepend(fontTag);
-               labelCopy.append("</font>");*/
+            if (!channelsExtraLabel.isEmpty()) {
+                labelCopy.append(QLatin1Char('\n') + channelsExtraLabel.trimmed());
+            }
         }
         textLabel.append(labelCopy);
     } else {
-        ///Default to something not too bad
-        /*QString fontTag = (QString("<font size=\"%1\" color=\"%2\" face=\"%3\">")
-                           .arg(6)
-                           .arg( QColor(Qt::black).name() )
-                           .arg(QApplication::font().family()));
-           textLabel.append(fontTag);*/
-        textLabel.append(name + QLatin1Char('\n') + _channelsExtraLabel);
-        //textLabel.append("</font>");
+        textLabel.append(name + QLatin1Char('\n') + channelsExtraLabel);
     }
     QString finalText;
     finalText += textLabel.trimmed();
@@ -4776,39 +4723,36 @@ NodeGui::setNameItemHtmlNow(const QString& name,
     replaceLineBreaksWithHtmlParagraph(finalText);
 
     // A backdrop's framed title stays centred; every other node's label reads left-aligned.
-    finalText.prepend(QString::fromUtf8(mustFrameName() ? "<div align=\"center\">" : "<div align=\"left\">"));
+    finalText.prepend(QString::fromUtf8(framed ? "<div align=\"center\">" : "<div align=\"left\">"));
     finalText.append( QString::fromUtf8("</div>") );
 
-    QColor userFontColor;
-    _nameItemHasUserFontColor = takeUserLabelFontColor(&finalText, &userFontColor);
-    const bool hasFontTag = finalText.indexOf(QString::fromUtf8(kFontSizeTag)) != -1;
-
-    inputs.userFontColor = userFontColor;
-    const bool hadContentLayout = _nameItemInputsSet;
-    _nameItemInputs = inputs;
-    _nameItemInputsSet = true;
-
-    QFont f;
-    QColor color = _nameItemHasUserFontColor ? userFontColor : contrastingLabelTextColor(getDrawnBodyColor());
-    if (hasFontTag) {
+    NodeLabelText text;
+    text.hasUserFontColor = takeUserLabelFontColor(&finalText, &text.userFontColor);
+    if (finalText.indexOf(QString::fromUtf8(kFontSizeTag)) != -1) {
         QColor colorFromTag;
-        KnobGuiString::parseFont(finalText, &f, &colorFromTag);
+        KnobGuiString::parseFont(finalText, &text.font, &colorFromTag);
     } else {
-        f = QApplication::font();
+        text.font = QApplication::font();
     }
-    if (!inputs.antialias) {
-        f.setStyleStrategy(QFont::NoAntialias);
+    if (!antialias) {
+        text.font.setStyleStrategy(QFont::NoAntialias);
     }
-    _nameItem->setDefaultTextColor(color);
-    _nameItem->setFont(f);
-    _nameItem->setHtml(finalText);
-    if (!mustFrameName()) {
-        applyLabelHangingIndent(_nameItem->document(), TO_DPIX(NATRON_NODE_LABEL_WRAP_INDENT));
-    }
-    _nameItem->adjustSize();
+    text.html = finalText;
 
-    resizeToContent(!label.isEmpty(), hadContentLayout);
-} // setNameItemHtml
+    return text;
+} // NodeGui::makeNodeLabelText
+
+NodeGui::NodeLabelText
+NodeGui::getUserLabelText() const
+{
+    return makeNodeLabelText(QString(), _nodeLabel, QString(), false, appPTR->getCurrentSettings()->isNodeGraphAntiAliasingEnabled());
+}
+
+void
+NodeGui::indentWrappedLabelLines(NodeGraphTextItem* item)
+{
+    applyLabelHangingIndent(item->document(), TO_DPIX(NATRON_NODE_LABEL_WRAP_INDENT));
+}
 
 void
 NodeGui::onLayerSelectionChanged()

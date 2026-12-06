@@ -267,20 +267,18 @@ DARKTABLE_MASTER_REF="fee19b421fdbf1bddd74307b68499943394993b6"
 LENSFUN_REPO="https://github.com/lensfun/lensfun.git"
 LENSFUN_REF="052c3ec6380aaa172caa6d7ea3a5eaafe0b052da"
 
-# ONNXRUNTIME_VERSION: the ONNX Runtime CPU library, taken from the prebuilt
-# PyPI wheel (cp312 manylinux_2_28 x86_64; only the shared libraries inside it
-# are used, never Python) at its immutable files.pythonhosted.org URL and
-# checked against the sha256 below. The C API headers are vendored in
-# libs/onnxruntime/<version>/include with the upstream MIT LICENSE, since the
-# wheel ships none. Natron never links the library: Engine/Ai includes
-# onnxruntime_c_api.h and dlopen()s it at run time, so the bundled CPU build
-# and a GPU build the user installs later are interchangeable. The wheel's
-# newest glibc symbol is within the manylinux_2_28 baseline, which the EL9
-# baseline satisfies.
+# ONNXRUNTIME_VERSION: the Microsoft.ML.OnnxRuntime NuGet package (the official
+# Linux x64 CPU build), downloaded prebuilt and checked against the sha256
+# below. Natron never links it: Engine/Ai includes onnxruntime_c_api.h and
+# dlopen()s the library at run time, so the bundled CPU build and a GPU build
+# the user installs later are interchangeable. Its newest glibc symbol is
+# GLIBC_2.28 and its newest libstdc++ symbol GLIBCXX_3.4.22, both within the
+# EL9 baseline. The .nupkg is a zip: headers under build/native/include,
+# runtimes/linux-x64/native/libonnxruntime.so, and LICENSE and
+# ThirdPartyNotices.txt at the top level.
 ONNXRUNTIME_VERSION="1.31.1"
-ONNXRUNTIME_SHA256="1f3dea47f2f0e5117c2404cea7d21fd253ae7836a3bf167a501cdfbb2600d536"
-ONNXRUNTIME_URL="https://files.pythonhosted.org/packages/eb/27/c6a823bac55b2977bea2027c3ec9393a2c1002cb9a09eb40354563e02730/onnxruntime-${ONNXRUNTIME_VERSION}-cp312-cp312-manylinux_2_28_x86_64.whl"
-ONNXRUNTIME_VENDORED="${REPO_ROOT}/libs/onnxruntime/${ONNXRUNTIME_VERSION}"
+ONNXRUNTIME_SHA256="6871ccbc97f3d5bdb4095a1dcec33aa78d56f6ed8de5980ef5fa1d9f2e7c679a"
+ONNXRUNTIME_URL="https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/${ONNXRUNTIME_VERSION}/microsoft.ml.onnxruntime.${ONNXRUNTIME_VERSION}.nupkg"
 
 PLUGINS_TARGET="${ASSETS_DIR}/Plugins"
 PLUGINS_SRC_DIR="${ASSETS_DIR}/plugin-src"
@@ -899,10 +897,15 @@ CONFIG
 fi
 
 # ---------------------------------------------------------------------------
-# ONNX Runtime (CPU libraries from the PyPI wheel, vendored C API headers)
+# ONNX Runtime (the official CPU NuGet package, rearranged into lib/ + include/)
 # ---------------------------------------------------------------------------
 ONNXRUNTIME_LIB="${ONNXRUNTIME_PREFIX}/lib/libonnxruntime.so.${ONNXRUNTIME_VERSION}"
 ONNXRUNTIME_HEADER="${ONNXRUNTIME_PREFIX}/include/onnxruntime_c_api.h"
+
+# unzip is not guaranteed in the image; python3 already is.
+zip_extract() {
+    if command -v unzip > /dev/null 2>&1; then unzip -q -o "$1" -d "$2"; else python3 -I -m zipfile -e "$1" "$2"; fi
+}
 
 if [ -f "${ONNXRUNTIME_STAMP}" ] && [ "$(cat "${ONNXRUNTIME_STAMP}")" = "${ONNXRUNTIME_WANT}" ] \
     && [ -f "${ONNXRUNTIME_LIB}" ] && [ -f "${ONNXRUNTIME_HEADER}" ]; then
@@ -911,39 +914,41 @@ if [ -f "${ONNXRUNTIME_STAMP}" ] && [ "$(cat "${ONNXRUNTIME_STAMP}")" = "${ONNXR
 else
     echo "[onnxruntime] downloading ONNX Runtime ${ONNXRUNTIME_VERSION}..."
     ONNXRUNTIME_STAGE="${ONNXRUNTIME_PREFIX}.partial"
-    ONNXRUNTIME_UNZIP="${ONNXRUNTIME_PREFIX}.wheel"
-    ONNXRUNTIME_WHEEL="${ASSETS_DIR}/onnxruntime-${ONNXRUNTIME_VERSION}.whl"
-    rm -rf "${ONNXRUNTIME_STAGE}" "${ONNXRUNTIME_UNZIP}"
-    curl -fsSL --retry 3 -o "${ONNXRUNTIME_WHEEL}" "${ONNXRUNTIME_URL}"
-    if ! echo "${ONNXRUNTIME_SHA256}  ${ONNXRUNTIME_WHEEL}" | sha256sum -c --quiet -; then
+    ONNXRUNTIME_PKG="${ASSETS_DIR}/onnxruntime-${ONNXRUNTIME_VERSION}.nupkg"
+    ONNXRUNTIME_PKG_TMP="${ASSETS_DIR}/onnxruntime-${ONNXRUNTIME_VERSION}.unpack"
+    rm -rf "${ONNXRUNTIME_STAGE}" "${ONNXRUNTIME_PKG_TMP}"
+    curl -fsSL --retry 3 -o "${ONNXRUNTIME_PKG}" "${ONNXRUNTIME_URL}"
+    if ! echo "${ONNXRUNTIME_SHA256}  ${ONNXRUNTIME_PKG}" | sha256sum -c --quiet -; then
         echo "[onnxruntime] ERROR: ${ONNXRUNTIME_URL} does not match the pinned sha256" >&2
-        rm -f "${ONNXRUNTIME_WHEEL}"
+        rm -f "${ONNXRUNTIME_PKG}"
         exit 1
     fi
-    mkdir -p "${ONNXRUNTIME_UNZIP}" "${ONNXRUNTIME_STAGE}/lib"
-    python3 -I -m zipfile -e "${ONNXRUNTIME_WHEEL}" "${ONNXRUNTIME_UNZIP}"
-    rm -f "${ONNXRUNTIME_WHEEL}"
-    WHEEL_CAPI="${ONNXRUNTIME_UNZIP}/onnxruntime/capi"
-    for f in "${WHEEL_CAPI}/libonnxruntime.so.${ONNXRUNTIME_VERSION}" \
-        "${WHEEL_CAPI}/libonnxruntime_providers_shared.so" \
-        "${ONNXRUNTIME_UNZIP}/onnxruntime/ThirdPartyNotices.txt" \
-        "${ONNXRUNTIME_VENDORED}/include/onnxruntime_c_api.h" \
-        "${ONNXRUNTIME_VENDORED}/LICENSE"; do
-        if [ ! -f "${f}" ]; then
-            echo "[onnxruntime] ERROR: missing ${f}" >&2
+    mkdir -p "${ONNXRUNTIME_PKG_TMP}" "${ONNXRUNTIME_STAGE}/include" "${ONNXRUNTIME_STAGE}/lib"
+    zip_extract "${ONNXRUNTIME_PKG}" "${ONNXRUNTIME_PKG_TMP}"
+    rm -f "${ONNXRUNTIME_PKG}"
+    ORT_SRC_LIB="${ONNXRUNTIME_PKG_TMP}/runtimes/linux-x64/native/libonnxruntime.so"
+    ORT_SRC_INCLUDE="${ONNXRUNTIME_PKG_TMP}/build/native/include"
+    if [ ! -f "${ORT_SRC_LIB}" ]; then
+        echo "[onnxruntime] ERROR: the NuGet package has no runtimes/linux-x64/native/libonnxruntime.so" >&2
+        exit 1
+    fi
+    if [ ! -f "${ORT_SRC_INCLUDE}/onnxruntime_c_api.h" ]; then
+        echo "[onnxruntime] ERROR: the NuGet package has no build/native/include/onnxruntime_c_api.h" >&2
+        exit 1
+    fi
+    cp "${ORT_SRC_INCLUDE}"/*.h "${ONNXRUNTIME_STAGE}/include/"
+    cp "${ORT_SRC_LIB}" "${ONNXRUNTIME_STAGE}/lib/libonnxruntime.so.${ONNXRUNTIME_VERSION}"
+    ln -s "libonnxruntime.so.${ONNXRUNTIME_VERSION}" "${ONNXRUNTIME_STAGE}/lib/libonnxruntime.so.1"
+    ln -s "libonnxruntime.so.1" "${ONNXRUNTIME_STAGE}/lib/libonnxruntime.so"
+    for f in LICENSE ThirdPartyNotices.txt; do
+        if [ ! -f "${ONNXRUNTIME_PKG_TMP}/${f}" ]; then
+            echo "[onnxruntime] ERROR: the NuGet package has no ${f}" >&2
             exit 1
         fi
     done
-    cp "${WHEEL_CAPI}/libonnxruntime.so.${ONNXRUNTIME_VERSION}" \
-        "${WHEEL_CAPI}/libonnxruntime_providers_shared.so" "${ONNXRUNTIME_STAGE}/lib/"
-    chmod 755 "${ONNXRUNTIME_STAGE}"/lib/*.so*
-    ln -s "libonnxruntime.so.${ONNXRUNTIME_VERSION}" "${ONNXRUNTIME_STAGE}/lib/libonnxruntime.so.1"
-    ln -s "libonnxruntime.so.1" "${ONNXRUNTIME_STAGE}/lib/libonnxruntime.so"
-    cp -r "${ONNXRUNTIME_VENDORED}/include" "${ONNXRUNTIME_STAGE}/include"
-    cp "${ONNXRUNTIME_VENDORED}/LICENSE" "${ONNXRUNTIME_STAGE}/LICENSE"
-    cp "${ONNXRUNTIME_UNZIP}/onnxruntime/ThirdPartyNotices.txt" "${ONNXRUNTIME_STAGE}/ThirdPartyNotices.txt"
-    echo "${ONNXRUNTIME_VERSION}" > "${ONNXRUNTIME_STAGE}/VERSION_NUMBER"
-    rm -rf "${ONNXRUNTIME_UNZIP}"
+    cp "${ONNXRUNTIME_PKG_TMP}/LICENSE" "${ONNXRUNTIME_STAGE}/LICENSE"
+    cp "${ONNXRUNTIME_PKG_TMP}/ThirdPartyNotices.txt" "${ONNXRUNTIME_STAGE}/ThirdPartyNotices.txt"
+    rm -rf "${ONNXRUNTIME_PKG_TMP}"
     echo "${ONNXRUNTIME_WANT}" > "${ONNXRUNTIME_STAGE}/.natron-onnxruntime-pin"
     rm -rf "${ONNXRUNTIME_PREFIX}"
     mv "${ONNXRUNTIME_STAGE}" "${ONNXRUNTIME_PREFIX}"

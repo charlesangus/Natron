@@ -28,11 +28,26 @@
 
 #include "Global/Macros.h"
 
+#include <array>
+#include <memory>
+#include <vector>
+
 #include "Engine/ScenePayload.h"
 
 NATRON_NAMESPACE_ENTER
 
 class SceneStage;
+
+/**
+ * @brief Lines the view draws over what the stage renders, in world space, two points a line,
+ * width device pixels wide. The stage's own curves are drawn one pixel wide whatever their
+ * widths, so lines that must stand out over them are drawn here.
+ **/
+struct SceneOverlayLines {
+    std::vector<std::array<float, 3>> points;
+    std::array<float, 3> colour { 1.f, 1.f, 1.f };
+    float width = 1.f;
+};
 
 /**
  * @brief What a viewer adds to the stage it composes a payload on: layers of its own on top of the
@@ -63,6 +78,12 @@ public:
 
     // Whether what the editor adds is guide-purpose geometry the view must draw. Any thread.
     virtual bool showsGuidePurpose() const = 0;
+
+    // The lines drawn over the stage as editStage() last left them; null for none. Any thread.
+    virtual std::shared_ptr<const SceneOverlayLines> overlayLines() const
+    {
+        return std::shared_ptr<const SceneOverlayLines>();
+    }
 };
 
 NATRON_NAMESPACE_EXIT

@@ -580,6 +580,14 @@ public:
     virtual bool hasModificationsForSerialization() const = 0;
 
     /**
+     * @brief Whether a dimension differs from its default, read from the knob's state rather than
+     * from the flag hasModifications() returns. That flag is set by the change's notifications,
+     * which run after the write has marked the node's hash, so a render keyed by that hash can
+     * find the flag of before. What a render authors depends on this one. Any thread.
+     **/
+    virtual bool differsFromDefault() const = 0;
+
+    /**
      * @brief Replaces serialization with everything a project file saves for this knob, as it is now.
      * Not const: reading a value may evaluate an expression and update its cache.
      * @returns Whether a node must save this knob: it carries an expression or a link, or it is
@@ -824,6 +832,12 @@ public:
      * running Python.
      **/
     virtual void setExpressionMissingNode(int dimension, const NodePtr& node, const std::string& error) = 0;
+
+    /**
+     * @brief Adds to names the script names, at their deactivation, of the nodes whose deactivation
+     * made the expression of dimension invalid.
+     **/
+    virtual void getExpressionMissingNodeNames(int dimension, std::set<std::string>* names) const = 0;
 
     /**
      * @brief Replaces the node name "oldName" by "newName" in the expression of dimension, if set,
@@ -2013,6 +2027,7 @@ public:
     virtual bool isExpressionValid(int dimension, std::string* error) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void setExpressionInvalid(int dimension, bool valid, const std::string& error) OVERRIDE FINAL;
     virtual void setExpressionMissingNode(int dimension, const NodePtr& node, const std::string& error) OVERRIDE FINAL;
+    virtual void getExpressionMissingNodeNames(int dimension, std::set<std::string>* names) const OVERRIDE FINAL;
 
 private:
     // Makes the expression of dimension valid again if only the deactivation of nodes now back
@@ -2133,6 +2148,12 @@ public:
     virtual const std::string& getIconLabel(bool checked = false) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual KnobHolder* getHolder() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void setHolder(KnobHolder* holder) OVERRIDE FINAL;
+
+    /**
+     * @brief The holder, null when it is gone. pin keeps it alive while held; it stays null for a
+     * holder that lives as long as its app, which is then returned as is.
+     **/
+    KnobHolder* pinHolder(KnobHolderPtr* pin) const WARN_UNUSED_RETURN;
     virtual int getDimension() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void setAddNewLine(bool newLine) OVERRIDE FINAL;
     virtual void setAddSeparator(bool addSep) OVERRIDE FINAL;
@@ -2836,8 +2857,10 @@ public:
 
 
     virtual void computeHasModifications() OVERRIDE FINAL;
+    virtual bool differsFromDefault() const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
 protected:
+    bool dimensionDiffersFromDefault(int dimension) const WARN_UNUSED_RETURN;
 
     virtual bool computeValuesHaveModifications(int dimension,
                                                 const T& value,
@@ -3488,7 +3511,27 @@ protected:
     // Clears the holder of every knob still attached to this one.
     void detachKnobs();
 
+private:
+    // Makes this the knob's holder unless it already has one, giving it the reference to pin this
+    // through first.
+    void attachKnob(KnobI* knob);
+
 public:
+    /**
+     * @brief The reference knobs pin this holder through. Empty for a holder not owned by a shared
+     * pointer, or not yet owned by one.
+     **/
+    virtual std::weak_ptr<KnobHolder> getLifetimeReference()
+    {
+        return std::weak_ptr<KnobHolder>();
+    }
+
+    /**
+     * @brief Gives the knobs created before a shared pointer owned this holder the reference to pin it
+     * through. Must run before another thread can reach them.
+     **/
+    void adoptKnobLifetimes();
+
     void setPanelPointer(DockablePanelI* gui);
 
     void discardPanelPointer();

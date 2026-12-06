@@ -77,6 +77,7 @@
 #include "Engine/UndoCommand.h"
 #include "Engine/UndoRecorder.h"
 #include "Engine/ViewIdx.h"
+#include "Tests/Scene/GeoToUSDTestUtils.h"
 
 NATRON_NAMESPACE_USING
 
@@ -258,6 +259,7 @@ protected:
         if (node) {
             _nodes.push_back(node);
         }
+        pinGeoToUSDPathPrefix(node, pluginID);
 
         return node;
     }
@@ -631,6 +633,8 @@ TEST_F(GeoPipelineTest, ModifyRoundTripMovesTheSourcePrimsInPlace)
     const NodePtr packed = after(scene, PLUGINID_NATRON_USDTOGEO);
     ASSERT_TRUE(scene && packed);
     setString(packed, kUSDToGeoParamPrimPattern, "/World/A /World/B");
+    setBool(packed, kUSDToGeoParamUnpack, false);
+    setChoice(packed, kUSDToGeoParamSpace, "world");
     const NodePtr transform = after(packed, PLUGINID_NATRON_GEOTRANSFORM);
     const NodePtr toUSD = transform ? after(transform, PLUGINID_NATRON_GEOTOUSD) : NodePtr();
     ASSERT_TRUE(toUSD != nullptr);

@@ -744,8 +744,22 @@ struct WavefrontGpu::Implementation {
         {
         }
 
+        // Copies that never reach the device leave the tables the executor holds unfilled.
+        ~Recorder()
+        {
+            if (_tableCopies) {
+                _imp.tables.valid = false;
+            }
+        }
+
         bool begin();
         gpu::GpuRecordContext& ctx() { return *_current; }
+        // Whether what it records holds the table copies, not yet submitted.
+        bool holdsTableCopies() const { return _tableCopies; }
+        // Submits what is recorded, the table copies with it, without waiting for it, then goes on recording, for
+        // a visibility pass submitted next that reads the tables. False when the frame was stopped or the
+        // submission failed.
+        bool submitTableCopies();
         // Makes room for `work` more kernel threads, submitting what is recorded first when it would take the
         // submission past the work the recorder was given. False when the frame was stopped or a submission failed.
         bool reserve(std::uint64_t work);
@@ -791,6 +805,7 @@ struct WavefrontGpu::Implementation {
         std::uint64_t _recorded = 0;
         std::size_t _batches = 0;
         bool _ended = false;
+        bool _tableCopies = false;
         std::vector<std::uint32_t> _rasterTimestamps;
         std::vector<std::pair<const gpu::GpuBuffer*, std::uint32_t>> _gates;
     };
@@ -938,10 +953,15 @@ struct WavefrontGpu::Implementation {
     bool sceneFailed = false;
     WavefrontShadeTables shadeTables;
     ShadeTableBuffers tables;
-    // The submission that copies the tables up, signalling value 1 and left running: the work that reads them
-    // waits on it on the device instead of the host waiting for it. Declared after tables so it is waited for
-    // and freed before them.
-    std::shared_ptr<PendingRaster> stagedTables;
+    // The copies of the tables uploadTables() recorded and left unsubmitted, which the frame's first batch
+    // submits with its own work rather than in a submission of their own.
+    std::unique_ptr<gpu::GpuRecordContext> tableCopies;
+    // Reached once the copies are done, for a visibility pass on a queue other than the compute one, which
+    // submission order does not order after them; empty once the host has waited for them. The holder keeps the
+    // semaphore alive, and the submission that signals it when no pass left running holds that. Declared after
+    // tables so it is waited for and freed first.
+    gpu::TimelineValue tablesCopied;
+    std::shared_ptr<void> tablesCopiedHolder;
     BatchReadback readback;
     // The host-visible copy of the flags that tell whether rays go on, kept from frame to frame.
     gpu::GpuBuffer flagReadback;
@@ -1139,8 +1159,8 @@ WavefrontGpu::Implementation::uploadTables(std::uint64_t version,
     if (!settlePasses()) {
         return false;
     }
-    // The tables it was filling are about to be replaced, and a frame stopped before its first pass may have left it running.
-    stagedTables.reset();
+    tablesCopied = gpu::TimelineValue();
+    tablesCopiedHolder.reset();
 
     std::unique_ptr<gpu::GpuRecordContext> ctx;
 
@@ -1298,22 +1318,7 @@ WavefrontGpu::Implementation::uploadTables(std::uint64_t version,
         return stopped();
     }
 
-    std::shared_ptr<PendingRaster> staged = std::make_shared<PendingRaster>(device);
-
-    if (gpu::GpuStatus s = device.createTimelineSemaphore(0, staged->semaphore); !s) {
-        return fail("WavefrontGpu could not create the semaphore of its shading tables", s);
-    }
-
-    gpu::GpuStatus submitted = ctx->submit({}, gpu::TimelineValue { staged->semaphore, 1 });
-
-    ++submissions;
-    // The semaphore must outlive the context even when the submission failed after queuing its signal.
-    staged->signalled = submitted || submitted.aborted;
-    if (!submitted) {
-        return fail("WavefrontGpu could not upload its shading tables", submitted);
-    }
-    staged->ctx = std::move(ctx);
-    stagedTables = std::move(staged);
+    tableCopies = std::move(ctx);
     tables = std::move(next);
     tables.version = version;
     tables.keys = keys;
@@ -1524,7 +1529,11 @@ WavefrontGpu::Implementation::Recorder::begin()
 {
     const utilityProfile::Scope timed(utilityProfile::Stage::RecorderBegin);
 
-    if (gpu::GpuStatus s = gpu::GpuRecordContext::create(_imp.registry, _current, &_imp.pool); !s) {
+    // Each copy is followed by a barrier that makes it visible to the dispatches recorded after it.
+    if (_imp.tableCopies) {
+        _current = std::move(_imp.tableCopies);
+        _tableCopies = true;
+    } else if (gpu::GpuStatus s = gpu::GpuRecordContext::create(_imp.registry, _current, &_imp.pool); !s) {
         return _imp.fail("WavefrontGpu could not create a record context", s);
     }
     _recorded = 0;
@@ -1532,9 +1541,6 @@ WavefrontGpu::Implementation::Recorder::begin()
     if (_timestamp != kNoTimestamp) {
         _current->resetQueries(_imp.timestamps, 2 * _timestamp, 2);
         _current->writeTimestamp(_imp.timestamps, 2 * _timestamp);
-    }
-    if (_imp.stagedTables) {
-        _current->waitTimeline(gpu::TimelineValue { _imp.stagedTables->semaphore, 1 });
     }
     // Passes left running are ahead on the queue, and the barrier orders their writes before this one's reads.
     if (!_imp.deferred.empty()) {
@@ -1566,11 +1572,48 @@ WavefrontGpu::Implementation::Recorder::submit(const std::string& what)
 
         return _imp.fail(what, submitted);
     }
+    _tableCopies = false;
     _imp.readTimestamp(_timestamp);
     _imp.readRasterTimestamps(_rasterTimestamps);
     _imp.learnSubmitWork(_recorded, static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - begin).count()));
 
     return true;
+}
+
+bool
+WavefrontGpu::Implementation::Recorder::submitTableCopies()
+{
+    std::shared_ptr<PendingRaster> staged = std::make_shared<PendingRaster>(_imp.device);
+
+    if (gpu::GpuStatus s = _imp.device.createTimelineSemaphore(0, staged->semaphore); !s) {
+        return _imp.fail("WavefrontGpu could not create the semaphore of its shading tables", s);
+    }
+
+    const gpu::TimelineValue copied { staged->semaphore, 1 };
+    const gpu::GpuStatus submitted = _current->submit({}, copied, [this]() { return _stop.load(std::memory_order_relaxed); });
+
+    ++_imp.submissions;
+    // An aborted context still submits the signal, and the semaphore must outlive it.
+    staged->signalled = submitted || submitted.aborted;
+    if (!submitted) {
+        if (submitted.aborted || (submitted.result == VK_INCOMPLETE && _stop.load(std::memory_order_relaxed))) {
+            return _imp.stopped();
+        }
+
+        return _imp.fail("WavefrontGpu could not upload its shading tables", submitted);
+    }
+    _tableCopies = false;
+    staged->ctx = std::move(_current);
+    _imp.tablesCopied = copied;
+    _imp.tablesCopiedHolder = std::move(staged);
+    // The timestamp pair begun in the submission is ended by the one that takes its place, on the same queue.
+    if (gpu::GpuStatus s = gpu::GpuRecordContext::create(_imp.registry, _current, &_imp.pool); !s) {
+        return _imp.fail("WavefrontGpu could not create a record context", s);
+    }
+    // A barrier orders the earlier submission's writes on the queue before this one's reads.
+    _current->computeBarrier();
+
+    return _gates.empty() || beginGate();
 }
 
 bool
@@ -1695,6 +1738,11 @@ WavefrontGpu::Implementation::Recorder::defer(const std::string& what)
     pass->signalled = submitted || submitted.aborted;
     if (pass->signalled) {
         pass->timeline->submitted = pass->value;
+    }
+    if (submitted && _tableCopies) {
+        _tableCopies = false;
+        _imp.tablesCopied = gpu::TimelineValue { pass->timeline->semaphore, pass->value };
+        _imp.tablesCopiedHolder = pass->timeline;
     }
     pass->contexts = std::move(_submitted);
     pass->contexts.push_back(std::move(_current));
@@ -2304,8 +2352,14 @@ WavefrontGpu::Implementation::rasterHits(const WavefrontFrame& frame,
         }
         cutoutBuffers = { &tables.addresses.buffer(), &tables.materials.buffer(), &tables.textureBindings.buffer(),
                           &tables.images.buffer(), &tables.projections.buffer(), frameBuffer };
-        if (stagedTables) {
-            ctx->waitTimeline(gpu::TimelineValue { stagedTables->semaphore, 1 });
+        // The draws read the tables, so their copies go ahead of them on the device. On the compute queue the
+        // draws' own barrier orders them after the copies; another queue waits for them.
+        if (rec.holdsTableCopies() && !rec.submitTableCopies()) {
+            return false;
+        }
+        if (tablesCopied && !device.info().graphicsSharesComputeQueue) {
+            ctx->waitTimeline(tablesCopied);
+            ctx->hold(tablesCopiedHolder);
         }
     }
     for (int tileY = 0; tileY < rect.height; tileY += step) {
@@ -3121,6 +3175,11 @@ WavefrontGpu::render(const UtilityScene::Snapshot& snapshot,
         {
             if (!keep) {
                 imp.open.reset();
+            }
+            // A context is used only on the thread that made it, and the next frame may render on another.
+            if (imp.tableCopies) {
+                imp.tableCopies.reset();
+                imp.tables.valid = false;
             }
         }
     } dropOpen { imp };

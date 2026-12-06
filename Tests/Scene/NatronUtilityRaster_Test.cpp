@@ -1574,6 +1574,7 @@ GPU_TEST_F(NatronUtilityRasterPart2, ChangingAMaterialStillUploadsTheShadingTabl
 
     scene.setTopology(id, VtVec3fArray { GfVec3f(-10.f, -10.f, 0.f), GfVec3f(10.f, -10.f, 0.f), GfVec3f(10.f, 10.f, 0.f), GfVec3f(-10.f, 10.f, 0.f) }, quadTriangles());
     scene.setColors(id, UtilityScene::eColorBindingConstant, VtVec4fArray { GfVec4f(1.f, 1.f, 1.f, 1.f) });
+    scene.setInstances(id, { GfMatrix4d(1.) });
     emitDisplayColor(scene, id);
 
     WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));

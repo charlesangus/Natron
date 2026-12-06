@@ -892,7 +892,7 @@ LiveTextureStore::getByteBudget() const
     return _byteBudget;
 }
 
-std::size_t
+LiveTextureStore::Stats
 LiveTextureStore::getStats() const
 {
     Stats stats;

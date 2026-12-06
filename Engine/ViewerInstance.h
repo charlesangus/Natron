@@ -844,9 +844,9 @@ public:
     /**
      * @brief What the last evaluation of a scene on the given texture's input produced. Returns
      * false when that input is not a scene or has not been evaluated yet, or when the evaluation
-     * failed, in which case *error carries the message. *scene, *loadSet and *reach always
-     * describe the last evaluation that succeeded (empty when none has since the input's kind
-     * last changed), so a failed one leaves them as they were. Any pointer may be null. MT-safe.
+     * failed, in which case *error carries the message. *loadSet and *reach get the load set it
+     * was evaluated with and the reach of the patterns it matched. Any pointer may be null.
+     * MT-safe.
      **/
     bool getLastEvaluatedScene(int textureIndex,
                                ScenePayload* scene,

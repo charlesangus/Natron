@@ -742,6 +742,64 @@ TEST(GeoUsdConvert, PointExtentReachesHalfTheDefaultWidth)
     EXPECT_EQ(GfVec3f(1.25f, 0.25f, 0.25f), extent[1]);
 }
 
+TEST(GeoUsdConvert, CurveExtentReachesHalfTheWidestWidth)
+{
+    GeoDetailBuilder b;
+    const GeoOffset line = b.appendPoints(3);
+    for (int i = 0; i < 3; ++i) {
+        b.setPointPosition(line + i, double(i), 2., 0.);
+    }
+    const GeoOffset linePoints[] = { line, line + 1, line + 2 };
+    b.appendPrimitive(eGeoPrimitivePolyline, linePoints);
+    GeoAttributeDesc desc;
+    desc.name = "pscale";
+    desc.storage = eGeoStorageFloat32;
+    GeoAttribute& pscale = b.addAttribute(eGeoAttribClassPoint, desc);
+    pscale.set<float>(0, 0.25f);
+    pscale.set<float>(1, 0.5f);
+    pscale.set<float>(2, 0.125f);
+    const GeoUsdConvert convert(std::make_shared<const GeoDetail>(b.finish()), GeoUsdConvertOptions());
+    const UsdStageRefPtr stage = UsdStage::Open(authored(convert));
+    ASSERT_TRUE(static_cast<bool>(stage));
+    VtVec3fArray extent;
+    EXPECT_TRUE(UsdGeomBasisCurves(stage->GetPrimAtPath(SdfPath("/geo/curves_0"))).GetExtentAttr().Get(&extent));
+    ASSERT_EQ(extent.size(), std::size_t(2));
+    EXPECT_EQ(GfVec3f(-0.5f, 1.5f, -0.5f), extent[0]);
+    EXPECT_EQ(GfVec3f(2.5f, 2.5f, 0.5f), extent[1]);
+}
+
+TEST(GeoUsdConvert, DoubleWidthsImportAsHalfPscale)
+{
+    SdfLayerRefPtr layer = SdfLayer::CreateAnonymous("double.usda");
+    ASSERT_TRUE(layer->ImportFromString("#usda 1.0\n"
+                                        "def Points \"p\"\n"
+                                        "{\n"
+                                        "    point3f[] points = [(0, 0, 0), (1, 0, 0)]\n"
+                                        "    double[] widths = [0.5, 2] (interpolation = \"vertex\")\n"
+                                        "}\n"));
+    const UsdStageRefPtr stage = UsdStage::Open(layer);
+    ASSERT_TRUE(static_cast<bool>(stage));
+    GeoDetailBuilder b;
+    std::string err;
+    ASSERT_TRUE(geoUsdReadPrim(stage->GetPrimAtPath(SdfPath("/p")), UsdTimeCode::Default(), nullptr, b, nullptr, &err)) << err;
+    const GeoDetail back = b.finish();
+    const GeoAttribute* pscale = back.findAttribute(eGeoAttribClassPoint, "pscale");
+    ASSERT_TRUE(pscale != nullptr);
+    std::multiset<double> radii;
+    for (std::size_t off : geoLiveOffsets(back.pointMap())) {
+        double value = 0.;
+        if (pscale->storage() == eGeoStorageFloat64) {
+            pscale->getTuple<double>(off, std::span<double>(&value, 1));
+        } else {
+            float f = 0.f;
+            pscale->getTuple<float>(off, std::span<float>(&f, 1));
+            value = f;
+        }
+        radii.insert(value);
+    }
+    EXPECT_EQ(std::multiset<double>({ 0.25, 1. }), radii);
+}
+
 TEST(GeoUsdConvert, CubicBezierCurvesBecomeBezierBasisCurves)
 {
     const GeoDetailConstPtr detail = makeBezierCurves(4, { { "/geo/open", false } }, 7);

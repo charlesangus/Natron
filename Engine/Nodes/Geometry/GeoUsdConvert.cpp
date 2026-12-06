@@ -3927,6 +3927,12 @@ geoUsdReadPrim(const UsdPrim& prim,
                     radii[i] *= 0.5f;
                 }
                 value = VtValue(radii);
+            } else if (value.IsHolding<VtDoubleArray>()) {
+                VtDoubleArray radii = value.UncheckedGet<VtDoubleArray>();
+                for (std::size_t i = 0; i < radii.size(); ++i) {
+                    radii[i] *= 0.5;
+                }
+                value = VtValue(radii);
             }
             GeoAttribClassEnum cls = eGeoAttribClassPoint;
             if (const std::vector<std::size_t>* offsets = classFor(interpolation, &cls)) {

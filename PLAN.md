@@ -549,7 +549,7 @@ future core work has solid ground to build on.
 | M433 | Overlay Point Maps | done | - | | E23 | F25 | | [M433-overlay-point-maps.md](PLAN/MILESTONES/M433-overlay-point-maps.md) |
 | M434 | Interacts On The Overlay Draw List | done | - | bosley-executor | E23 | F25 | | [M434-interacts-on-the-overlay-draw-list.md](PLAN/MILESTONES/M434-interacts-on-the-overlay-draw-list.md) |
 | M435 | Overlays Deform Through Warps | done | M432, M433, M434 | natron-executor-5 | E23 | F25 | | [M435-overlays-deform-through-warps.md](PLAN/MILESTONES/M435-overlays-deform-through-warps.md) |
-| M436 | Overlays On Projected Geometry | doing | M435 | natron-executor-5 | E23 | F25 | | [M436-overlays-on-projected-geometry.md](PLAN/MILESTONES/M436-overlays-on-projected-geometry.md) |
+| M436 | Overlays On Projected Geometry | done | M435 | natron-executor-5 | E23 | F25 | | [M436-overlays-on-projected-geometry.md](PLAN/MILESTONES/M436-overlays-on-projected-geometry.md) |
 | M437 | CardProject25D | doing | M433, M434 | natron-executor-5 | E9 | F25 | | [M437-cardproject25d.md](PLAN/MILESTONES/M437-cardproject25d.md) |
 | M766 | Roto Overlay Draw Speed | doing | M435 | natron-executor-5 | E23 | F25 | | [M766-roto-overlay-draw-speed.md](PLAN/MILESTONES/M766-roto-overlay-draw-speed.md) |
 | M438 | Lens Distortion In The USD Scene | done | - | | E9 |  | | [M438-lens-distortion-in-the-usd-scene.md](PLAN/MILESTONES/M438-lens-distortion-in-the-usd-scene.md) |

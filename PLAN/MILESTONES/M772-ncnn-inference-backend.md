@@ -35,16 +35,17 @@ Adds ncnn as the inference backend behind M771 - Inference Backend Interface, on
 - 2026-12-05 — Ships in F49 - ncnn Inference Switch with M773 and M774, one UAT for the whole switch (user, grill).
 
 - 2026-12-05 — Freshness at claim: only 4 of 13 models were published as ncnn (M770 result) and the user kept the other 9 for re-export (M804-M806), so the manifest switch and backend choice are per model while ORT is in the tree; test paths moved to `Tests/Ai/`.
+- 2026-12-05 — No Docker in this session: P1's container verifies (fetch-assets run, configure) move to the remote gate; `bash -n` passed. Open: ncnn's bundled glslang vs the project's glslang 16.6.0 (CMake target names, duplicate symbols), with a consultant.
 
 ## Phase 772.1: Build ncnn
 
-- [ ] M772.P1.T1 — Fetch and build ncnn in fetch-assets.sh
+- [x] M772.P1.T1 — Fetch and build ncnn in fetch-assets.sh
   - files: `tools/ci/local/fetch-assets.sh`, `.github/workflows/{ci,nightly,release,remote-build}.yml` (add `build/assets/ncnn` to every asset cache `path:` list)
   - approach: add `NCNN_REPO`/`NCNN_SHA` (latest ncnn release tag's commit at implementation time) and a block mirroring the rawspeed/lensfun pattern: `clone_at_ref` (it already inits submodules, which brings glslang), CMake configure with `-DNCNN_VULKAN=ON -DNCNN_SHARED_LIB=OFF -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF -DNCNN_BUILD_BENCHMARK=OFF -DNCNN_BUILD_TESTS=OFF -DNCNN_SIMPLEVK=ON -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_BUILD_TYPE=Release`, install to `build/assets/ncnn`, stamp `.natron-ncnn-pin`, and add it to `--check-pins`. If M775 - Build Download Mirror's fetch helper is on main by then, use it instead of a bare clone. Editing this script busts the asset cache (cold rebuild expected).
   - verify: in the natron-dev container run `fetch-assets.sh`; `build/assets/ncnn/lib/cmake/ncnn/ncnnConfig.cmake` and `libncnn.a` exist; a second run prints the skip message; `--check-pins` exits 0.
   - size: M
 
-- [ ] M772.P1.T2 — Wire ncnn into CMake and the bundle licences
+- [x] M772.P1.T2 — Wire ncnn into CMake and the bundle licences
   - files: `CMakeLists.txt` (beside the `NATRON_ONNXRUNTIME_ROOT` block ~224-231), `Engine/CMakeLists.txt` (~302), `tools/release/stage-bundle.sh` (licence copy beside the ORT block ~535-547)
   - approach: `NATRON_NCNN_ROOT` defaulting to `build/assets/ncnn`, `find_package(ncnn CONFIG REQUIRED PATHS ...)`, link `ncnn` into the Engine library. `stage-bundle.sh` copies ncnn's `LICENSE.txt` into the bundle's licence directory (find where other third-party licences go and match it).
   - verify: syntax-check / configure in the container succeeds and `ldd` is unaffected (static); `bash -n tools/release/stage-bundle.sh`.

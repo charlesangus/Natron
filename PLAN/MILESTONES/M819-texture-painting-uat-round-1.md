@@ -33,6 +33,8 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
 
 - 2026-12-06 — Main merged into the ship base as a2c3799db8 (12 conflicts plus 3 compile breaks outside the hunks: duplicate `KnobTable::getColumnChoices`, duplicate `SceneViewport::leaveEvent`, duplicate `GeoTransformOrderEnum`). P1 counters (1f1c76e33c) are read by the bench (4bdf7dd24e). `natronLastDabDisplayMs` was skipped: no paint can be tied to a given patch upload, so dab→display latency needs another measure (frame-time histogram during a stroke) before the GPU-VM bench.
 
+- 2026-12-06 — Baseline on the remote runner (run 47616644714, ship base plus main, 08a1715e78; llvmpipe, Direct model, 4K, UDIM 1001): RSS grows about 1 GB per stroke (1.25 GB → 14.6 GB by stroke 13), and pen-up → settled grows about 0.75 s per stroke (2.5 s → 13.7 s), so per-stroke cost is O(strokes so far). The OOM killer ended the run at stroke 14. Yet natronLiveTextureBytes, Versions and PrepareCount stayed 0, natronSceneSyncCount stayed 1, and no "Updating scene" cue showed. Either this path doesn't go through LiveTextureStore and syncScene, or the counters were read from a different viewport. Re-diagnosis before P2: the ranking above may not hold. The main merge itself is green: ctest, m680, m604, geometry_toolbar_menu and m314 pass.
+
 ## Phase 819.1: Measure
 
 - [x] M819.P1.T1 — Expose paint performance counters on the viewport and the store

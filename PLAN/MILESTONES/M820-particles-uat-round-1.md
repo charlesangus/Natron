@@ -240,12 +240,12 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
 
 ## Phase 820.6: Icons
 
-- [ ] M820.P6.T1 — Draw the 16 particle icons
+- [x] M820.P6.T1 — Draw the 16 particle icons
   - files: `Gui/Resources/Icons/natron/particle-{group,loop,emit,emit-image,force,wind,drag,speed-limit,curl-noise,attract,axis-force,interact,wrangle,collide,kill,render}.svg` (new), `Gui/Resources/Icons/SOURCES.txt`, `Gui/GuiResources.qrc`
   - approach: 24×24 viewBox, `stroke="currentColor"`, stroke-width 2, round caps and joins, no fill except `currentColor` dots, on the Lucide grid like `natron/deep-*.svg`. Add a SOURCES.txt row per file (Natron custom, GPL-2.0-or-later, naming any Lucide base) and qrc entries.
   - verify: GUI `Tests/gui/toolbar_group_icons.py` passes. `xmllint --noout` on each SVG. Every new file is listed in both SOURCES.txt and the qrc (`rg` check in the task report).
   - size: M
-- [ ] M820.P6.T2 — Attach icons to the particle nodes and submenus
+- [x] M820.P6.T2 — Attach icons to the particle nodes and submenus
   - files: the 16 particle node headers' `NodeSpec` (`.icon = NATRON_ICONS_PATH "natron/particle-*.svg"`), `Gui/GuiApplicationManager.cpp` (`kSubmenuIcons` ~1356: `3D/Particles` → particle-group, `3D/Particles/Forces` → particle-force), `Tests/gui/m820_particle_menu.py`
   - approach: The loop pair action takes the Begin's icon (`addNodesMenuLoopPairActions` ~2193), so ParticleLoopBegin and ParticleLoopEnd get particle-loop. Extend the menu script to assert that every particle action and both submenus have a non-null icon.
   - verify: GUI `Tests/gui/m820_particle_menu.py` and `toolbar_group_icons.py` pass.

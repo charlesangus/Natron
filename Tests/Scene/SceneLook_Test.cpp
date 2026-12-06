@@ -673,3 +673,233 @@ TEST(SceneLook, BakeRejectsAMissingRoot)
     EXPECT_FALSE(static_cast<bool>(SceneLook::bakeLook(asset.stage, options, &report, &error)));
     EXPECT_FALSE(error.empty());
 }
+
+namespace {
+std::string
+geometryTextNamed(const std::string& name)
+{
+    std::string body = kGeometry;
+    const std::string chair = "\"chair\"";
+
+    body.replace(body.find(chair), chair.size(), "\"" + name + "\"");
+
+    return body;
+}
+
+PXR_NS::SdfLayerRefPtr
+geometryNamed(const std::string& name)
+{
+    return layerFrom(geometryTextNamed(name));
+}
+
+PXR_NS::SdfLayerRefPtr
+remapped(const PXR_NS::SdfLayerRefPtr& look,
+         const std::string& sourceRoot,
+         const std::vector<std::string>& targets,
+         LookRemapReport* report)
+{
+    const PXR_NS::SdfLayerRefPtr out = PXR_NS::SdfLayer::CreateAnonymous(".usda");
+    PXR_NS::SdfPathVector paths;
+    std::string error;
+
+    for (const std::string& target : targets) {
+        paths.push_back(PXR_NS::SdfPath(target));
+    }
+    EXPECT_TRUE(SceneLook::remapLook(look, PXR_NS::SdfPath(sourceRoot), paths, out, report, &error)) << error;
+
+    return out;
+}
+
+const char* const kMixedLook = R"usda(
+def Scope "materials"
+{
+    def Material "steel"
+    {
+        token outputs:surface.connect = </materials/steel/surface.outputs:surface>
+
+        def Shader "surface"
+        {
+            uniform token info:id = "UsdPreviewSurface"
+            token outputs:surface
+        }
+    }
+}
+
+over "chair"
+{
+    over "seat" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </materials/steel>
+    }
+
+    over "leg2" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </chair/mtl/paint>
+    }
+
+    def Scope "mtl"
+    {
+        def Material "paint"
+        {
+            token outputs:surface.connect = </chair/mtl/paint/surface.outputs:surface>
+
+            def Shader "surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                token outputs:surface
+            }
+        }
+    }
+}
+)usda";
+
+const char* const kInstancedLook = R"usda(
+over "chair"
+{
+    over "seat" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </chair/mtl/wood>
+        rel material:binding:preview = </chair/mtl/wood>
+    }
+
+    over "inst"
+    {
+        over "m" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            rel material:binding = </chair/mtl/wood>
+        }
+    }
+
+    def Scope "mtl"
+    {
+        def Material "wood"
+        {
+        }
+
+        def Material "paint"
+        {
+        }
+    }
+}
+)usda";
+
+PXR_NS::SdfLayerRefPtr
+instancedGeometry(const std::string& name)
+{
+    return layerFrom("def Xform \"" + name + "\"\n{\n    def Mesh \"seat\"\n    {\n    }\n\n    def Xform \"inst\" (\n        instanceable = true\n        references = </src>\n    )\n    {\n    }\n}\n");
+}
+} // anonymous namespace
+
+TEST(SceneLook, RemapMovesTargetsAndCollectionIncludes)
+{
+    const Asset asset = assetWith(kCollectionLook);
+    const PXR_NS::SdfLayerRefPtr look = bake(asset.stage, chairOptions(), nullptr);
+    ASSERT_TRUE(static_cast<bool>(look));
+
+    LookRemapReport report;
+    const PXR_NS::SdfLayerRefPtr out = remapped(look, "/chair", { "/set/hero" }, &report);
+
+    EXPECT_TRUE(report.outsidePrims.empty());
+    EXPECT_FALSE(hasSpec(out, "/chair"));
+    const PXR_NS::SdfPrimSpecHandle set = out->GetPrimAtPath(PXR_NS::SdfPath("/set"));
+    ASSERT_TRUE(static_cast<bool>(set));
+    EXPECT_EQ(set->GetSpecifier(), PXR_NS::SdfSpecifierOver);
+    EXPECT_EQ(targetsOf(out, "/set/hero.collection:legs:includes"), (std::vector<std::string> { "/set/hero/leg1", "/set/hero.collection:others" }));
+    EXPECT_EQ(targetsOf(out, "/set/hero.collection:legs:excludes"), (std::vector<std::string> { "/set/hero/leg1/inner" }));
+    EXPECT_EQ(targetsOf(out, "/set/hero.collection:others:includes"), (std::vector<std::string> { "/set/hero/leg2" }));
+    EXPECT_EQ(targetsOf(out, "/set/hero.material:binding:collection:legs"), (std::vector<std::string> { "/set/hero.collection:legs", "/set/hero/mtl/metal" }));
+    EXPECT_EQ(infoOf(out, "/set/hero.material:binding:collection:legs", PXR_NS::UsdShadeTokens->bindMaterialAs), PXR_NS::VtValue(PXR_NS::UsdShadeTokens->strongerThanDescendants));
+    EXPECT_EQ(out->GetPrimAtPath(PXR_NS::SdfPath("/set/hero/mtl/metal"))->GetTypeName(), PXR_NS::TfToken("Material"));
+
+    const PXR_NS::UsdStageRefPtr applied = stageOf({ out, layerFrom("def Xform \"set\"\n{\n" + geometryTextNamed("hero") + "\n}\n") });
+    EXPECT_EQ(boundTo(applied, "/set/hero/leg1"), "/set/hero/mtl/metal");
+    EXPECT_EQ(boundTo(applied, "/set/hero/leg2"), "/set/hero/mtl/metal");
+    EXPECT_EQ(boundTo(applied, "/set/hero/leg1/inner"), "");
+    EXPECT_EQ(boundTo(applied, "/set/hero/leg1", PXR_NS::UsdShadeTokens->preview), "/set/hero/mtl/metal_preview");
+}
+
+TEST(SceneLook, RemapManyTargetsCopiesPerTarget)
+{
+    const Asset asset = assetWith(kMixedLook);
+    LookBakeOptions options = chairOptions();
+    options.materialsLocation = eLookMaterialsLocationKeepPaths;
+    const PXR_NS::SdfLayerRefPtr look = bake(asset.stage, options, nullptr);
+    ASSERT_TRUE(static_cast<bool>(look));
+
+    LookRemapReport report;
+    const PXR_NS::SdfLayerRefPtr out = remapped(look, "/chair", { "/a", "/b", "/c" }, &report);
+
+    EXPECT_EQ(strings(report.outsidePrims), (std::vector<std::string> { "/materials" }));
+    EXPECT_TRUE(report.existingOutsidePrims.empty());
+    EXPECT_FALSE(hasSpec(out, "/chair"));
+    for (const std::string& name : { "a", "b", "c" }) {
+        const std::string root = "/" + name;
+        EXPECT_EQ(out->GetPrimAtPath(PXR_NS::SdfPath(root + "/mtl/paint"))->GetTypeName(), PXR_NS::TfToken("Material")) << root;
+        EXPECT_EQ(targetsOf(out, root + "/mtl/paint.outputs:surface", PXR_NS::SdfFieldKeys->ConnectionPaths), (std::vector<std::string> { root + "/mtl/paint/surface.outputs:surface" })) << root;
+        EXPECT_EQ(targetsOf(out, root + "/seat.material:binding"), (std::vector<std::string> { "/materials/steel" })) << root;
+        EXPECT_EQ(targetsOf(out, root + "/leg2.material:binding"), (std::vector<std::string> { root + "/mtl/paint" })) << root;
+    }
+    EXPECT_EQ(out->GetPrimAtPath(PXR_NS::SdfPath("/materials"))->GetSpecifier(), PXR_NS::SdfSpecifierDef);
+    EXPECT_EQ(out->GetPrimAtPath(PXR_NS::SdfPath("/materials/steel"))->GetSpecifier(), PXR_NS::SdfSpecifierDef);
+
+    const PXR_NS::UsdStageRefPtr applied = stageOf({ out, geometryNamed("a"), geometryNamed("b"), geometryNamed("c") });
+    for (const std::string& name : { "a", "b", "c" }) {
+        const std::string root = "/" + name;
+        EXPECT_EQ(boundTo(applied, root + "/seat"), "/materials/steel") << root;
+        EXPECT_EQ(boundTo(applied, root + "/leg2"), root + "/mtl/paint") << root;
+    }
+
+    LookRemapReport again;
+    std::string error;
+    EXPECT_TRUE(SceneLook::remapLook(look, PXR_NS::SdfPath("/chair"), { PXR_NS::SdfPath("/d") }, out, &again, &error)) << error;
+    EXPECT_EQ(strings(again.existingOutsidePrims), (std::vector<std::string> { "/materials" }));
+}
+
+TEST(SceneLook, CheckReportsMissingOverriddenAndInstanced)
+{
+    const PXR_NS::SdfLayerRefPtr look = layerFrom(kInstancedLook);
+    LookRemapReport remap;
+    const PXR_NS::SdfLayerRefPtr out = remapped(look, "/chair", { "/a", "/b", "/ghost" }, &remap);
+    const PXR_NS::SdfLayerRefPtr stronger = layerFrom(R"usda(
+over "b"
+{
+    over "seat" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        rel material:binding = </b/mtl/paint>
+    }
+}
+)usda");
+    const PXR_NS::SdfLayerRefPtr prototype = layerFrom("def Xform \"src\"\n{\n    def Mesh \"m\"\n    {\n    }\n}\n");
+    const PXR_NS::UsdStageRefPtr stage = stageOf({ stronger, out, instancedGeometry("a"), instancedGeometry("b"), prototype });
+
+    LookMapping mapping;
+    mapping.sourceRoot = PXR_NS::SdfPath("/chair");
+    mapping.targets = { PXR_NS::SdfPath("/a"), PXR_NS::SdfPath("/b"), PXR_NS::SdfPath("/ghost") };
+    const LookCheckReport report = SceneLook::checkLook(stage, look, mapping);
+
+    EXPECT_EQ(report.missingCount, 2u);
+    EXPECT_EQ(strings(report.missingPrims), (std::vector<std::string> { "/ghost/inst/m", "/ghost/seat" }));
+    EXPECT_EQ(report.instanceBlockedCount, 2u);
+    EXPECT_EQ(strings(report.instanceBlockedPrims), (std::vector<std::string> { "/a/inst/m", "/b/inst/m" }));
+    ASSERT_EQ(report.overriddenCount, 1u);
+    ASSERT_EQ(report.overriddenBindings.size(), 1u);
+    EXPECT_EQ(report.overriddenBindings[0].prim.GetString(), "/b/seat");
+    EXPECT_EQ(report.overriddenBindings[0].purpose, PXR_NS::UsdShadeTokens->allPurpose);
+    EXPECT_EQ(report.overriddenBindings[0].authored.GetString(), "/b/mtl/wood");
+    EXPECT_EQ(report.overriddenBindings[0].resolved.GetString(), "/b/mtl/paint");
+
+    const LookCheckReport clean = SceneLook::checkLook(stageOf({ out, instancedGeometry("a"), prototype }), look, LookMapping { PXR_NS::SdfPath("/chair"), { PXR_NS::SdfPath("/a") } });
+    EXPECT_EQ(clean.missingCount, 0u);
+    EXPECT_EQ(clean.overriddenCount, 0u);
+    EXPECT_EQ(clean.instanceBlockedCount, 1u);
+}

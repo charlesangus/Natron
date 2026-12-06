@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -36,6 +37,8 @@
 NATRON_NAMESPACE_ENTER
 
 #define kLookDefaultMaterialsScope "mtl"
+// How many paths of one kind a report lists; the report counts all of them.
+#define kLookMaxPathsNamed 3
 
 /**
  * @brief Where a baked look puts the materials outside its root that something under the root
@@ -110,6 +113,52 @@ struct LookReport {
 };
 
 /**
+ * @brief Where a look's source root lands: one copy of its subtree per target.
+ **/
+struct LookMapping {
+    PXR_NS::SdfPath sourceRoot;
+    // Empty means the look is applied unchanged, at the source root.
+    PXR_NS::SdfPathVector targets;
+};
+
+/**
+ * @brief What SceneLook::remapLook() found while copying, for its caller to warn about.
+ **/
+struct LookRemapReport {
+    // Top-level prims outside the source root that were copied once, at their own paths.
+    std::vector<PXR_NS::SdfPath> outsidePrims;
+    // Those of outsidePrims that out already defined; their specs were replaced.
+    std::vector<PXR_NS::SdfPath> existingOutsidePrims;
+};
+
+/**
+ * @brief A binding that a stronger opinion on the composed stage resolves to another material.
+ **/
+struct LookOverriddenBinding {
+    PXR_NS::SdfPath prim;
+    PXR_NS::TfToken purpose;
+    // The material the look binds, at its remapped path.
+    PXR_NS::SdfPath authored;
+    // What UsdShadeMaterialBindingAPI::ComputeBoundMaterial() resolves instead; empty when none.
+    PXR_NS::SdfPath resolved;
+};
+
+/**
+ * @brief What SceneLook::checkLook() found on the stage the look is applied to. The lists hold
+ * the first kLookMaxPathsNamed findings in path order; the counts hold all of them.
+ **/
+struct LookCheckReport {
+    // Prims the look binds that the stage does not define.
+    std::vector<PXR_NS::SdfPath> missingPrims;
+    std::size_t missingCount = 0;
+    std::vector<LookOverriddenBinding> overriddenBindings;
+    std::size_t overriddenCount = 0;
+    // Prims the look binds that sit inside an instance, where USD ignores the binding.
+    std::vector<PXR_NS::SdfPath> instanceBlockedPrims;
+    std::size_t instanceBlockedCount = 0;
+};
+
+/**
  * @brief Gathering an asset's look, its materials and bindings, into a layer of its own, and
  * applying such a layer elsewhere.
  **/
@@ -148,6 +197,35 @@ PXR_NS::SdfLayerRefPtr bakeLook(const PXR_NS::UsdStageRefPtr& stage,
                                 const LookBakeOptions& options,
                                 LookReport* report,
                                 std::string* errorMessage);
+
+/**
+ * @brief Authors into out the look remapped from sourceRoot to every target: each target gets
+ * its own copy of the subtree under sourceRoot, with every path under sourceRoot in relationship
+ * targets, connections, collection includes and excludes and other path-valued fields moved to
+ * the target. Prims outside sourceRoot (materials kept at their own paths) are copied once, at
+ * their own paths, with the ancestors the look defines for them; an out prim that already
+ * defines one of them is reported and its spec replaced. Parents of the targets are created as
+ * over specs. Returns false with *errorMessage set when sourceRoot or a target is not a prim
+ * path, the look holds nothing at sourceRoot, targets overlap, or USD refuses a copy; out is
+ * then left partly authored. look and out must be different layers.
+ **/
+bool remapLook(const PXR_NS::SdfLayerHandle& look,
+               const PXR_NS::SdfPath& sourceRoot,
+               const PXR_NS::SdfPathVector& targets,
+               const PXR_NS::SdfLayerHandle& out,
+               LookRemapReport* report,
+               std::string* errorMessage);
+
+/**
+ * @brief Checks a stage that holds the look applied under mapping. For every prim under
+ * mapping.sourceRoot that look binds directly (any purpose present in the look), at every
+ * target: a prim the stage does not define is missing; a prim inside an instance is blocked; and
+ * a prim whose resolved material for the purpose differs from the one the look binds is
+ * overridden. Collection bindings are checked for their prim being present only.
+ **/
+LookCheckReport checkLook(const PXR_NS::UsdStageRefPtr& stage,
+                          const PXR_NS::SdfLayerHandle& look,
+                          const LookMapping& mapping);
 } // namespace SceneLook
 
 NATRON_NAMESPACE_EXIT

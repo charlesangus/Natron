@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <map>
+#include <optional>
 #include <set>
 #include <utility>
 
@@ -667,6 +668,236 @@ LookBaker::bake()
 } // LookBaker::bake
 } // anonymous namespace
 
+namespace {
+PXR_NS::SdfPath
+replaceRoot(const PXR_NS::SdfPath& path,
+            const PXR_NS::SdfPath& from,
+            const PXR_NS::SdfPath& to)
+{
+    return path.HasPrefix(from) ? path.ReplacePrefix(from, to) : path;
+}
+
+// The value with every path under from moved to to; empty when it holds no paths.
+PXR_NS::VtValue
+remapPathValue(const PXR_NS::VtValue& value,
+               const PXR_NS::SdfPath& from,
+               const PXR_NS::SdfPath& to)
+{
+    if (value.IsHolding<PXR_NS::SdfPath>()) {
+        return PXR_NS::VtValue(replaceRoot(value.UncheckedGet<PXR_NS::SdfPath>(), from, to));
+    }
+    if (value.IsHolding<PXR_NS::SdfPathVector>()) {
+        PXR_NS::SdfPathVector paths = value.UncheckedGet<PXR_NS::SdfPathVector>();
+        for (PXR_NS::SdfPath& path : paths) {
+            path = replaceRoot(path, from, to);
+        }
+
+        return PXR_NS::VtValue(paths);
+    }
+    if (value.IsHolding<PXR_NS::SdfPathListOp>()) {
+        PXR_NS::SdfPathListOp listOp = value.UncheckedGet<PXR_NS::SdfPathListOp>();
+        listOp.ModifyOperations([&from, &to](const PXR_NS::SdfPath& path) -> std::optional<PXR_NS::SdfPath> {
+            return replaceRoot(path, from, to);
+        });
+
+        return PXR_NS::VtValue(listOp);
+    }
+
+    return PXR_NS::VtValue();
+}
+
+// Creates the ancestors of path in out, keeping the specifier and type the look gives them.
+bool
+defineAncestors(const PXR_NS::SdfLayerHandle& look,
+                const PXR_NS::SdfLayerHandle& out,
+                const PXR_NS::SdfPath& path)
+{
+    std::vector<PXR_NS::SdfPath> ancestors;
+
+    for (PXR_NS::SdfPath ancestor = path.GetParentPath(); !ancestor.IsAbsoluteRootPath() && !ancestor.IsEmpty(); ancestor = ancestor.GetParentPath()) {
+        ancestors.push_back(ancestor);
+    }
+    for (std::vector<PXR_NS::SdfPath>::const_reverse_iterator it = ancestors.rbegin(); it != ancestors.rend(); ++it) {
+        if (out->GetPrimAtPath(*it)) {
+            continue;
+        }
+        const PXR_NS::SdfPrimSpecHandle spec = PXR_NS::SdfCreatePrimInLayer(out, *it);
+        if (!spec) {
+            return false;
+        }
+        const PXR_NS::SdfPrimSpecHandle source = look->GetPrimAtPath(*it);
+        if (source) {
+            spec->SetSpecifier(source->GetSpecifier());
+            spec->SetTypeName(source->GetTypeName().GetString());
+        }
+    }
+
+    return true;
+}
+
+// Prims the look defines that neither sit under sourceRoot nor lead to it.
+void
+collectOutsidePrims(const PXR_NS::SdfPrimSpecHandle& prim,
+                    const PXR_NS::SdfPath& sourceRoot,
+                    std::vector<PXR_NS::SdfPath>* outside)
+{
+    const PXR_NS::SdfPath& path = prim->GetPath();
+
+    if (path.HasPrefix(sourceRoot)) {
+        return;
+    }
+    if (!sourceRoot.HasPrefix(path)) {
+        outside->push_back(path);
+
+        return;
+    }
+    for (const PXR_NS::SdfPrimSpecHandle& child : prim->GetNameChildren()) {
+        collectOutsidePrims(child, sourceRoot, outside);
+    }
+}
+
+bool
+copySubtree(const PXR_NS::SdfLayerHandle& look,
+            const PXR_NS::SdfPath& source,
+            const PXR_NS::SdfLayerHandle& out,
+            const PXR_NS::SdfPath& target)
+{
+    const PXR_NS::SdfShouldCopyValueFn copyValue = [&source, &target](PXR_NS::SdfSpecType specType,
+                                                                      const PXR_NS::TfToken& field,
+                                                                      const PXR_NS::SdfLayerHandle& srcLayer,
+                                                                      const PXR_NS::SdfPath& srcPath,
+                                                                      bool fieldInSrc,
+                                                                      const PXR_NS::SdfLayerHandle& dstLayer,
+                                                                      const PXR_NS::SdfPath& dstPath,
+                                                                      bool fieldInDst,
+                                                                      std::optional<PXR_NS::VtValue>* valueToCopy) {
+        if (!PXR_NS::SdfShouldCopyValue(source, target, specType, field, srcLayer, srcPath, fieldInSrc, dstLayer, dstPath, fieldInDst, valueToCopy)) {
+            return false;
+        }
+        if (fieldInSrc && !valueToCopy->has_value()) {
+            const PXR_NS::VtValue remapped = remapPathValue(srcLayer->GetField(srcPath, field), source, target);
+            if (!remapped.IsEmpty()) {
+                *valueToCopy = remapped;
+            }
+        }
+
+        return true;
+    };
+    const PXR_NS::SdfShouldCopyChildrenFn copyChildren = [&source, &target](const PXR_NS::TfToken& childrenField,
+                                                                            const PXR_NS::SdfLayerHandle& srcLayer,
+                                                                            const PXR_NS::SdfPath& srcPath,
+                                                                            bool fieldInSrc,
+                                                                            const PXR_NS::SdfLayerHandle& dstLayer,
+                                                                            const PXR_NS::SdfPath& dstPath,
+                                                                            bool fieldInDst,
+                                                                            std::optional<PXR_NS::VtValue>* srcChildren,
+                                                                            std::optional<PXR_NS::VtValue>* dstChildren) {
+        return PXR_NS::SdfShouldCopyChildren(source, target, childrenField, srcLayer, srcPath, fieldInSrc, dstLayer, dstPath, fieldInDst, srcChildren, dstChildren);
+    };
+
+    return PXR_NS::SdfCopySpec(look, source, out, target, copyValue, copyChildren);
+}
+
+// Moves any path under source that the copy left in a relationship's targets or an attribute's
+// connections in the subtree at target.
+void
+fixUpPathLists(const PXR_NS::SdfLayerHandle& out,
+               const PXR_NS::SdfPath& source,
+               const PXR_NS::SdfPath& target)
+{
+    std::vector<PXR_NS::SdfPath> properties;
+
+    out->Traverse(target, [&properties](const PXR_NS::SdfPath& path) {
+        if (path.IsPropertyPath()) {
+            properties.push_back(path);
+        }
+    });
+    const auto move = [&source, &target](const PXR_NS::SdfPath& path) -> std::optional<PXR_NS::SdfPath> {
+        return replaceRoot(path, source, target);
+    };
+    for (const PXR_NS::SdfPath& path : properties) {
+        if (const PXR_NS::SdfRelationshipSpecHandle relationship = out->GetRelationshipAtPath(path)) {
+            relationship->GetTargetPathList().ModifyItemEdits(move);
+        } else if (const PXR_NS::SdfAttributeSpecHandle attribute = out->GetAttributeAtPath(path)) {
+            attribute->GetConnectionPathList().ModifyItemEdits(move);
+        }
+    }
+}
+
+struct DirectBindingSpec {
+    PXR_NS::SdfPath prim;
+    PXR_NS::TfToken purpose;
+    // Empty for a binding that names no material.
+    PXR_NS::SdfPath material;
+    bool collection = false;
+};
+
+std::vector<std::string>
+splitName(const std::string& name)
+{
+    std::vector<std::string> parts;
+    std::size_t begin = 0;
+
+    for (;;) {
+        const std::size_t colon = name.find(':', begin);
+        parts.push_back(name.substr(begin, colon == std::string::npos ? std::string::npos : colon - begin));
+        if (colon == std::string::npos) {
+            break;
+        }
+        begin = colon + 1;
+    }
+
+    return parts;
+}
+
+std::vector<DirectBindingSpec>
+lookBindings(const PXR_NS::SdfLayerHandle& look,
+             const PXR_NS::SdfPath& sourceRoot)
+{
+    std::vector<DirectBindingSpec> bindings;
+    const std::string& binding = PXR_NS::UsdShadeTokens->materialBinding.GetString();
+
+    look->Traverse(PXR_NS::SdfPath::AbsoluteRootPath(), [&](const PXR_NS::SdfPath& path) {
+        if (!path.IsPropertyPath() || path.ContainsPrimVariantSelection() || !path.GetPrimPath().HasPrefix(sourceRoot)) {
+            return;
+        }
+        const PXR_NS::SdfRelationshipSpecHandle relationship = look->GetRelationshipAtPath(path);
+        const std::vector<std::string> parts = splitName(path.GetName());
+        if (!relationship || (parts.size() < 2) || (parts[0] + ":" + parts[1] != binding)) {
+            return;
+        }
+        DirectBindingSpec spec;
+        spec.prim = path.GetPrimPath();
+        spec.collection = (parts.size() > 2) && (parts[2] == PXR_NS::UsdTokens->collection.GetString());
+        if (spec.collection) {
+            // material:binding:collection:<name> or material:binding:collection:<purpose>:<name>
+            spec.purpose = (parts.size() > 4) ? PXR_NS::TfToken(parts[3]) : PXR_NS::UsdShadeTokens->allPurpose;
+        } else {
+            spec.purpose = (parts.size() > 2) ? PXR_NS::TfToken(parts[2]) : PXR_NS::UsdShadeTokens->allPurpose;
+            const PXR_NS::SdfPathVector targets = relationship->GetTargetPathList().GetAppliedItems();
+            if (!targets.empty()) {
+                spec.material = targets.front();
+            }
+        }
+        bindings.push_back(spec);
+    });
+
+    return bindings;
+}
+
+template <class T>
+void
+noteFinding(std::vector<T>* list,
+            std::size_t* count,
+            const T& finding)
+{
+    if (list->size() < static_cast<std::size_t>(kLookMaxPathsNamed)) {
+        list->push_back(finding);
+    }
+    ++*count;
+}
+} // anonymous namespace
+
 namespace SceneLook {
 bool
 bakeLookInto(const PXR_NS::UsdStageRefPtr& stage,
@@ -705,6 +936,133 @@ bakeLook(const PXR_NS::UsdStageRefPtr& stage,
     }
 
     return look;
+}
+bool
+remapLook(const PXR_NS::SdfLayerHandle& look,
+          const PXR_NS::SdfPath& sourceRoot,
+          const PXR_NS::SdfPathVector& targets,
+          const PXR_NS::SdfLayerHandle& out,
+          LookRemapReport* report,
+          std::string* errorMessage)
+{
+    LookRemapReport scratch;
+    LookRemapReport* found = report ? report : &scratch;
+    std::string scratchError;
+    std::string* error = errorMessage ? errorMessage : &scratchError;
+
+    *found = LookRemapReport();
+    const auto fail = [&error](const QString& message) {
+        *error = message.toStdString();
+
+        return false;
+    };
+    if (!look || !out || (look == out)) {
+        return fail(EffectInstance::tr("The look and the layer it is copied into must be two layers."));
+    }
+    if (!sourceRoot.IsPrimPath() || sourceRoot.IsAbsoluteRootPath()) {
+        return fail(EffectInstance::tr("The source root must be a prim path."));
+    }
+    const PXR_NS::SdfPrimSpecHandle rootSpec = look->GetPrimAtPath(sourceRoot);
+    if (!rootSpec) {
+        return fail(EffectInstance::tr("The look holds nothing at %1.").arg(QString::fromStdString(sourceRoot.GetString())));
+    }
+    PXR_NS::SdfPathVector sortedTargets = targets;
+    std::sort(sortedTargets.begin(), sortedTargets.end());
+    sortedTargets.erase(std::unique(sortedTargets.begin(), sortedTargets.end()), sortedTargets.end());
+    for (std::size_t i = 0; i < sortedTargets.size(); ++i) {
+        const PXR_NS::SdfPath& target = sortedTargets[i];
+        if (!target.IsPrimPath() || target.IsAbsoluteRootPath()) {
+            return fail(EffectInstance::tr("%1 is not a prim path.").arg(QString::fromStdString(target.GetString())));
+        }
+        if ((target != sourceRoot) && target.HasPrefix(sourceRoot)) {
+            return fail(EffectInstance::tr("The target %1 is inside the source root.").arg(QString::fromStdString(target.GetString())));
+        }
+        if ((i > 0) && target.HasPrefix(sortedTargets[i - 1])) {
+            return fail(EffectInstance::tr("The target %1 is inside the target %2.").arg(QString::fromStdString(target.GetString()), QString::fromStdString(sortedTargets[i - 1].GetString())));
+        }
+    }
+
+    PXR_NS::SdfChangeBlock changes;
+    std::vector<PXR_NS::SdfPath> outside;
+    for (const PXR_NS::SdfPrimSpecHandle& top : look->GetPseudoRoot()->GetNameChildren()) {
+        collectOutsidePrims(top, sourceRoot, &outside);
+    }
+    for (const PXR_NS::SdfPath& path : outside) {
+        if (!defineAncestors(look, out, path)) {
+            return fail(EffectInstance::tr("USD could not author the parents of %1.").arg(QString::fromStdString(path.GetString())));
+        }
+        if (out->GetPrimAtPath(path)) {
+            found->existingOutsidePrims.push_back(path);
+        }
+        if (!PXR_NS::SdfCopySpec(look, path, out, path)) {
+            return fail(EffectInstance::tr("USD could not copy %1.").arg(QString::fromStdString(path.GetString())));
+        }
+        found->outsidePrims.push_back(path);
+    }
+    for (const PXR_NS::SdfPath& target : sortedTargets) {
+        if (!defineAncestors(look, out, target) || !copySubtree(look, sourceRoot, out, target)) {
+            return fail(EffectInstance::tr("USD could not copy the look to %1.").arg(QString::fromStdString(target.GetString())));
+        }
+        if (target != sourceRoot) {
+            fixUpPathLists(out, sourceRoot, target);
+        }
+    }
+
+    return true;
+}
+
+LookCheckReport
+checkLook(const PXR_NS::UsdStageRefPtr& stage,
+          const PXR_NS::SdfLayerHandle& look,
+          const LookMapping& mapping)
+{
+    LookCheckReport report;
+
+    if (!stage || !look) {
+        return report;
+    }
+    PXR_NS::SdfPathVector targets = mapping.targets;
+    if (targets.empty()) {
+        targets.push_back(mapping.sourceRoot);
+    }
+    std::sort(targets.begin(), targets.end());
+    targets.erase(std::unique(targets.begin(), targets.end()), targets.end());
+    std::vector<DirectBindingSpec> bindings = lookBindings(look, mapping.sourceRoot);
+    std::stable_sort(bindings.begin(), bindings.end(), [](const DirectBindingSpec& a, const DirectBindingSpec& b) {
+        return a.prim < b.prim;
+    });
+
+    for (const PXR_NS::SdfPath& target : targets) {
+        PXR_NS::SdfPath lastMissing;
+        for (const DirectBindingSpec& binding : bindings) {
+            const PXR_NS::SdfPath path = replaceRoot(binding.prim, mapping.sourceRoot, target);
+            const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(path);
+            if (!prim || !prim.IsDefined()) {
+                if (path != lastMissing) {
+                    noteFinding(&report.missingPrims, &report.missingCount, path);
+                    lastMissing = path;
+                }
+                continue;
+            }
+            if (prim.IsInstanceProxy()) {
+                const bool noted = std::find(report.instanceBlockedPrims.begin(), report.instanceBlockedPrims.end(), path) != report.instanceBlockedPrims.end();
+                if (!noted) {
+                    noteFinding(&report.instanceBlockedPrims, &report.instanceBlockedCount, path);
+                }
+                continue;
+            }
+            if (binding.collection || binding.material.IsEmpty()) {
+                continue;
+            }
+            const PXR_NS::SdfPath authored = replaceRoot(binding.material, mapping.sourceRoot, target);
+            const PXR_NS::SdfPath resolved = PXR_NS::UsdShadeMaterialBindingAPI(prim).ComputeBoundMaterial(binding.purpose).GetPath();
+            if (resolved != authored) {
+                noteFinding(&report.overriddenBindings, &report.overriddenCount, LookOverriddenBinding { path, binding.purpose, authored, resolved });
+            }
+        }
+    }
+
+    return report;
 }
 } // namespace SceneLook
 

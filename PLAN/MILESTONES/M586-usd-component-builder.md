@@ -54,7 +54,7 @@ Member of F43 - USD Asset Pipeline: branches off and merges into `feature/f43-us
   - approach: Move the body of `USDWrite::writeFrameRange` (`USDWrite.cpp` ~1875-2260) into `UsdExport::writeScene(scene, settings, report)` with the live-texture, projection-bake, `rewriteAssetPath`, `clipTimeSamples` and `authorStageMetadata` helpers. Add `ExportSettings::stackPaths` (anonymous layer identifier → file path): a `WrittenStack` whose source is in it is written there instead of `_layerN`, arcs to it are always relative, it joins `keep`; a stack path colliding with the output or a file the scene reads is an `ExportPlanError`. USDWrite then calls the engine.
   - verify: every `USDWrite_Test`/`USDWriteExportPlan_Test` unchanged and green; new `NamedStackPathsReplaceLayerSidecars`, `NamedStackPathCollisionIsError`, `NamedStackArcsStayRelativeInAbsoluteMode`.
   - size: L
-- [ ] M586.P1.T3 — `SceneComponent` library: capture, variants and assembly
+- [x] M586.P1.T3 — `SceneComponent` library: capture, variants and assembly
   - files: `Engine/Nodes/Scene/SceneComponent.{h,cpp}`, `Tests/Scene/SceneComponent_Test.cpp`
   - approach: `copyComposedRoots(stage, scope, layer)` (reusing the `SceneLook::bakeLookInto` composed copy); `authorVariant(layer, prim, set, name, src, srcPath)` with `SdfCopySpec` into `prim.AppendVariantSelection(set, name)`; `flattenEntries(entries)` with `UsdUtilsFlattenLayerStack`; `assembleComponent(parts, opts) → {top, payload, geo, mtl, extra}` authoring `UsdModelAPI::SetKind(component)`, asset name/identifier/version, class prim + `GetInheritsList().Prepend`, payload arc, prepended references `[extra, mtl, geo]`, defaultPrims, `SetVariantSelection` defaults, `UsdGeomModelAPI::SetExtentsHint` (from `UsdGeomBBoxCache`) and `SetInstanceable`; `validateComponent` returning the Edge-case findings.
   - verify: `SceneComponent_Test`: `AssembleAuthorsKindAssetInfoClassAndPayload`, `MaterialLayerStrongerThanGeometry`, `VariantCopyKeepsNestedMaterialVariants`, `DefaultSelectionsOnRootAndParts`, `ExtentsHintWithPayloadUnloaded`, `ValidateReportsKindsBelowRootAndMissingDefaults`.
@@ -62,52 +62,52 @@ Member of F43 - USD Asset Pipeline: branches off and merges into `feature/f43-us
 
 ## Phase 586.2: Nodes
 
-- [ ] M586.P2.T1 — `USDComponentGeometry` node
+- [x] M586.P2.T1 — `USDComponentGeometry` node
   - files: `Engine/Nodes/Scene/USDComponentGeometry.{h,cpp,reg.inc}`, `Engine/Nodes/Scene/docs/USDComponentGeometry.md`, `Gui/Resources/Images/NativeNodes/USDComponentGeometry.png`, `Tests/Scene/USDComponentGeometry_Test.cpp`
   - approach: `NativeEffectBase` with optional scene inputs Render, Proxy, Sim Proxy; emits a fresh single-layer stack (`emitSceneLayer` keyed on input hashes) with `/ASSET` Xform → `geo` Scope (or purpose scopes) via `copyComposedRoots`, tagged Geometry. Knobs: `variantName` "Variant Name" (follows the node name, `followSceneNodeRename`), `enforceKindHierarchy` "Enforce Kind Hierarchy" (on).
   - verify: `USDComponentGeometry_Test`: `GeoToUSDGridLandsUnderAssetGeo`, `ProxyInputSplitsPurposes`, `GroupsBecomeSubsetsUnderAsset`, `KindsBelowRootCleared`.
   - size: M
-- [ ] M586.P2.T2 — `USDComponentGeometryVariants` node
+- [x] M586.P2.T2 — `USDComponentGeometryVariants` node
   - files: `Engine/Nodes/Scene/USDComponentGeometryVariants.{h,cpp,reg.inc}`, `Engine/Nodes/Scene/docs/USDComponentGeometryVariants.md`, `Gui/Resources/Images/NativeNodes/USDComponentGeometryVariants.png`, `Tests/Scene/USDComponentGeometryVariants_Test.cpp`
   - approach: Variadic scene inputs (`InputRole::Variadic`, as `USDMerge.h`). Each input's stack is flattened and its `/ASSET` children copied into `/ASSET{<set>=<name>}`, name = its strongest Geometry entry's `variantName` with Prefix; one layer tagged Geometry. Knobs: `variantSet` "Variant Set" (`geo`), `prefix` "Prefix", `workingVariant` "Working Variant" (viewer selection only, never written).
   - verify: `USDComponentGeometryVariants_Test`: `EachInputBecomesAVariant`, `DuplicateNamesError`, `MaterialBetweenGeometryAndVariantsStaysInVariant`.
   - size: M
-- [ ] M586.P2.T3 — `USDComponentMaterial` node
+- [x] M586.P2.T3 — `USDComponentMaterial` node
   - files: `Engine/Nodes/Scene/USDComponentMaterial.{h,cpp,reg.inc}`, `Engine/Nodes/Scene/docs/USDComponentMaterial.md`, `Gui/Resources/Images/NativeNodes/USDComponentMaterial.png`, `Tests/Scene/USDComponentMaterial_Test.cpp`
   - approach: Inputs Scene and Look (optional; wins over File). `SceneLook::bakeLook` on the Look stage at the Source Root (Under Root, scope `mtl`), `remapLook` to `/ASSET` in a scratch layer; with a Variant Name copied into `/ASSET{<set>=<name>}`, else plainly; tagged Material. `checkLook` findings → persistent warning. Never load payloads to read the look (M582 decision). Knobs: `file` "File", `reload` "Reload", `sourceRoot` "Source Root" (blank = `/ASSET`, else the look's defaultPrim), `variantSet` "Variant Set" (`mtl`), `variantName` "Variant Name" (follows the node name).
   - verify: `USDComponentMaterial_Test`: `AssignChainBecomesMaterialVariant`, `LookFileFromBakeLookApplies` (fixture `look-layers-asset.usda`), `TwoNodesTwoVariants`, `MissingPrimsWarn`.
   - size: M
-- [ ] M586.P2.T4 — `USDComponentOutput` assembly, scene output and validation
+- [x] M586.P2.T4 — `USDComponentOutput` assembly, scene output and validation
   - files: `Engine/Nodes/Scene/USDComponentOutput.{h,cpp,reg.inc}`, `Engine/Nodes/Scene/docs/USDComponentOutput.md`, `Gui/Resources/Images/NativeNodes/USDComponentOutput.png`, `Tests/Scene/USDComponentOutput_Test.cpp`
   - approach: Sort the input's non-context entries by part, `assembleComponent`, emit one top layer whose `dependencies` keep the payload and part layers alive; live `validateComponent` findings as node error or warning. Knobs: `rootPrim` "Root Prim" (follows the node name), `classInherits` "Class Inherits" (on), `instanceable` "Instanceable" (off), `setDefaultVariants` "Set Default Variants", `defaultGeometryVariant` "Default Geometry Variant", `defaultMaterialVariant` "Default Material Variant" (menus via the `SceneMenuRefresh` pattern in `USDVariant.h`), `assetName` "Asset Name", `assetVersion` "Asset Version".
   - verify: `USDComponentOutput_Test`: `OutputComposesComponentUnderRoot`, `UsdReferenceSourceInputReferencesIt`, `NoGeometryIsError`, `ExtraEditsGoToExtraPart`, `ContextLayersExcluded`.
   - size: L
-- [ ] M586.P2.T5 — `USDComponentOutput` writes the folder
+- [x] M586.P2.T5 — `USDComponentOutput` writes the folder
   - files: `Engine/Nodes/Scene/USDComponentOutput.cpp`, `Engine/Nodes/Scene/docs/USDComponentOutput.md` ("Folder layout" section), `Tests/Scene/USDComponentOutput_Test.cpp`
   - approach: In `writeFrameRange`, `UsdExport::writeScene` with `stackPaths` from the layer knobs under Location's directory; then author `payloadAssetDependencies` (`UsdUtilsComputeAllDependencies`), write variant layers (a top file with a selection each), sweep only its own stale files, reload open layers (`SdfLayer::Find` → `Reload`). Knobs: `location` "Location", `payloadLayer` "Payload Layer", `geometryLayer` "Geometry Layer", `materialLayer` "Material Layer", `extraLayer` "Extra Layer", `pathMode` "Path Mode", `frameRange` "Frame Range", `firstFrame` "First Frame", `lastFrame` "Last Frame", `exportLiveTextures` "Export Live Textures", `variantLayers` "Variant Layers", `variantLayersSet` "Variant Layers Set" (`geo`), `variantLayersDirectory` "Variant Layers Directory" (`variants`), `recordDependencies` "Record Dependencies" (on).
   - verify: `USDComponentOutput_Test`: `WritesStandardFolder`, `FolderIsRelocatable`, `RepublishRemovesOnlyOwnStaleFiles`, `RepublishReloadsOpenLayers`, `LocationReadBySceneIsError`, `VariantLayersSelectEachVariant`.
   - size: L
-- [ ] M586.P2.T6 — Thumbnail Mode with File and Thumbnail Input modes, shared PNG writer
+- [x] M586.P2.T6 — Thumbnail Mode with File and Thumbnail Input modes, shared PNG writer
   - files: `Engine/Nodes/Scene/USDComponentOutput.{h,cpp}`, `Engine/Nodes/Scene/ComponentThumbnail.{h,cpp}` (new), `Engine/Nodes/Scene/docs/USDComponentOutput.md`, `Tests/Scene/USDComponentThumbnail_Test.cpp`
   - approach: Knobs `thumbnailMode` "Thumbnail Mode" (None | File | Thumbnail Input | Automatic; Automatic errors "not available yet" until T9), `thumbnailFile` "Thumbnail File", optional image input "Thumbnail". `ComponentThumbnail::writePng(rgba, w, h, premultiplied, project, path, &error)`: unpremultiply, `IoColorSpace::processor(working → defaultOutputSpace(..., eFileColorCategory8Bit))`, write UINT8 top-down with OIIO, tag with `IoColorSpace::fileTag`. File mode: `.png` copied, other formats read with OIIO and converted. Input mode: `LiveTextureStore::prepare(..., aborted)` at the Thumbnail Frame (off the main thread, as USDWrite's live textures) then `writePng`. None removes a stale `thumbnail.png` this node wrote. Any thumbnail failure → persistent warning, publish succeeds; abort still aborts.
   - verify: `USDComponentThumbnail_Test`: File mode `.png` byte-identical and `.exr` converted within 1 LSB; Input mode with a Constant gives the expected 8-bit value; None removes the stale file; a bad path warns and every layer file is still written.
   - size: L
-- [ ] M586.P2.T7 — Bounds-fitted thumbnail camera
+- [x] M586.P2.T7 — Bounds-fitted thumbnail camera
   - files: `Engine/Nodes/Scene/ComponentThumbnail.{h,cpp}`, `Tests/Scene/USDComponentThumbnail_Test.cpp`
   - approach: `fitFrustum(GfRange3d, upAxis, yawDeg, pitchDeg, aspect, fovYDeg, padding) → GfFrustum`: orbit direction from yaw/pitch about Y or Z up; distance solved so all 8 projected corners fall inside the padded frame; near/far from the bounding radius; flat ranges allowed; empty or zero-extent → false.
   - verify: `USDComponentThumbnail_Test`: corners inside the padded frame with at least one touching it, for 1e-4 and 1e6 unit cubes, a 100:1 rod, Y-up vs Z-up, a planar card; empty range → false.
   - size: M
-- [ ] M586.P2.T8 — Automatic thumbnail scene and knobs
+- [x] M586.P2.T8 — Automatic thumbnail scene and knobs
   - files: `Engine/Nodes/Scene/USDComponentOutput.{h,cpp}`, `Engine/Nodes/Scene/ComponentThumbnail.{h,cpp}`, `Tests/Scene/USDComponentThumbnail_Test.cpp`
   - approach: Knobs `thumbnailYaw` "Thumbnail Yaw", `thumbnailPitch` "Thumbnail Pitch", `thumbnailPadding` "Thumbnail Padding", `thumbnailResolution` "Thumbnail Resolution" (512×512), `thumbnailFrame` "Thumbnail Frame" (first frame), `thumbnailCamera` "Thumbnail Camera" (prim path), `thumbnailDefaultLights` "Thumbnail Default Lights" (on), `thumbnailBackground` "Thumbnail Background" (Transparent | Colour) and `thumbnailBackgroundColor` "Thumbnail Background Color"; optional scene input "Thumbnail Scene". Compose: a layer referencing the written `<name>.usd`'s default prim, a rig layer (`UsdLuxDomeLight` + `UsdLuxDistantLight` key) when Default Lights is on, merged with the Thumbnail Scene via `USDMerge::mergeStacks`; `UsdGeomBBoxCache` (render purpose) world bound → T7; a set Camera must pass `renderableCamera`.
   - verify: `USDComponentThumbnail_Test`: composed stage has the component under its default prim, rig lights present or absent per knob, the input's lights and camera present; empty asset → "nothing to frame" warning, no PNG, publish OK; bad Camera path → warning.
   - size: M
-- [ ] M586.P2.T9 — Render the automatic thumbnail
+- [x] M586.P2.T9 — Render the automatic thumbnail
   - files: `Engine/Nodes/Scene/USDComponentOutput.{h,cpp}`, `Engine/Nodes/Scene/docs/USDComponentOutput.md`, `Tests/Scene/USDComponentThumbnail_Test.cpp`
   - approach: `thumbnailRenderer` "Thumbnail Renderer" menu from `RenderDelegates::list()` (default Natron Utility). `HydraRender::Request{owner, scene, time, frustum | camera, width/height, showRender, renderer, aborted = [this]{ return aborted(); }, threads = getStableNCPUsForEffect(), interactive = false, planes = colour}`; `HydraRender::render` then `release(this)`; background colour composited under alpha before `writePng`; render failure or an unavailable renderer → warning, publish OK.
   - verify: `USDComponentThumbnail_Test`: Natron Utility CPU render of a sphere component → PNG at resolution with centre alpha 255, corner alpha 0, object inside the padding; unavailable renderer → warning and files written; abort mid-render returns quickly with no thumbnail; the Frame knob picks an animated sample.
   - size: L
-- [ ] M586.P2.T10 — "Write Thumbnail" button
+- [x] M586.P2.T10 — "Write Thumbnail" button
   - files: `Engine/Nodes/Scene/USDComponentOutput.{h,cpp}`, `Tests/Scene/USDComponentThumbnail_Test.cpp`
   - approach: `writeThumbnail` "Write Thumbnail" button runs the T6/T9 path on a worker (as USDWrite's abortable evaluation) against the existing folder; error if `<name>.usd` is missing; a knob change or a second press cancels.
   - verify: `USDComponentThumbnail_Test`: thumbnail-only path rewrites `thumbnail.png` and touches no layer file; missing top file errors.
@@ -115,12 +115,12 @@ Member of F43 - USD Asset Pipeline: branches off and merges into `feature/f43-us
 
 ## Phase 586.3: End to end
 
-- [ ] M586.P3.T1 — Publish and load round trip
+- [x] M586.P3.T1 — Publish and load round trip
   - files: `Tests/Scene/ComponentBuilder_Test.cpp`, small `.usda` fixtures under `Tests/fixtures/`
   - approach: Two Geo variants (box and sphere → GeoToUSD → USDComponentGeometry) → Variants → two Material nodes (USDAssignMaterial with MaterialX and UsdPreviewSurface, one with a GeomSubset binding) → Output, Automatic thumbnail on Natron Utility. A second graph: USDReference(file) at `/set/chair_01` → USDVariant `geo`/`mtl` → USDWrite.
   - verify: `ComponentBuilder_Test`: `PublishedComponentLoadsWithVariants` (kind, assetInfo, inherits, payload unloaded or loaded, every binding resolves per variant, thumbnail present), `ClassOverrideReachesInstance`, `RepublishChangesSeenAfterReload`.
   - size: M
-- [ ] M586.P3.T2 — GUI script
+- [x] M586.P3.T2 — GUI script
   - files: `Tests/gui/m586_component_builder.py` (shaped like `m582_look_layers.py`)
   - approach: Build the publish graph under Xvfb, read knobs back (labels equal script names), press Render on Output, check the folder and thumbnail, press Write Thumbnail and check the UI stays responsive and a cancel takes effect, then load the component with USDReference + USDVariant and render it.
   - verify: passes in the remote `--gui` gate.

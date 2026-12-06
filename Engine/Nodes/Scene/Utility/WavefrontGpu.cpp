@@ -963,6 +963,12 @@ struct WavefrontGpu::Implementation {
     // setAnalyticTileSide()'s and setAnalyticJitters()'s.
     std::uint32_t analyticTileSide = 0;
     std::uint32_t analyticJitters = 0;
+    // Which of the three above were given, by a setter or the environment, and so override the frame's.
+    bool analyticListsPinned = false;
+    bool analyticTileSidePinned = false;
+    bool analyticJittersPinned = false;
+    // What the frame renderPasses() draws uses: the frame's analyticRaster, each pinned value in its place.
+    WavefrontAnalyticRaster analyticDrawn;
     WavefrontAnalyticKernels analyticKernels;
     WavefrontAnalyticStats analyticStats;
     // The lists of the frame renderPasses() draws, null when its passes draw one by one, and the pass it records.
@@ -2632,12 +2638,12 @@ WavefrontGpu::Implementation::buildAnalytic(const UtilityScene::Snapshot& snapsh
     build.pipelines = pipelines;
     build.tracer = &tracer;
     build.kernels = analyticKernels;
-    build.slotCount = analyticSlots;
-    build.shading = analyticShading;
-    build.buckets = analyticBuckets;
+    build.slotCount = analyticDrawn.slotCount;
+    build.shading = analyticDrawn.shading;
+    build.buckets = analyticDrawn.buckets;
     build.tileLimit = rasterTileLimit;
-    build.tileSide = analyticTileSide;
-    build.jitters = analyticJitters;
+    build.tileSide = analyticDrawn.tileSide;
+    build.jitters = analyticDrawn.jitters;
     build.spans = wavefrontAnalyticSpans(snapshot, static_cast<std::uint32_t>(bins.size()));
     // As rasterHits() is told for each pass.
     build.cutouts = untraced && shadeTables.hasHoles();
@@ -3213,13 +3219,13 @@ WavefrontGpu::WavefrontGpu(gpu::GpuKernelRegistry& registry,
     Implementation& imp = *_imp;
 
     if (const char* requested = std::getenv("NATRON_UTILITY_ANALYTIC_RASTER")) {
-        wavefrontParseAnalyticRaster(requested, imp.analyticSlots, imp.analyticShading, imp.analyticBuckets);
+        imp.analyticListsPinned = wavefrontParseAnalyticRaster(requested, imp.analyticSlots, imp.analyticShading, imp.analyticBuckets);
     }
     if (const char* requested = std::getenv("NATRON_UTILITY_ANALYTIC_TILE")) {
-        wavefrontParseWholeNumber(requested, imp.analyticTileSide);
+        imp.analyticTileSidePinned = wavefrontParseWholeNumber(requested, imp.analyticTileSide);
     }
     if (const char* requested = std::getenv("NATRON_UTILITY_ANALYTIC_JITTERS")) {
-        wavefrontParseWholeNumber(requested, imp.analyticJitters);
+        imp.analyticJittersPinned = wavefrontParseWholeNumber(requested, imp.analyticJitters);
     }
     const Tracer::Outcome tracerStatus = imp.tracer.status();
 
@@ -3612,8 +3618,16 @@ WavefrontGpu::renderPasses(const UtilityScene::Snapshot& snapshot,
     Implementation& imp = *_imp;
     Implementation::FrameGuard guard { imp };
     WavefrontFrame pass = frame;
+    const WavefrontAnalyticRaster& asked = frame.analyticRaster;
+
+    imp.analyticDrawn.slotCount = (asked.requested && !imp.analyticListsPinned) ? asked.slotCount : imp.analyticSlots;
+    imp.analyticDrawn.shading = (asked.requested && !imp.analyticListsPinned) ? asked.shading : imp.analyticShading;
+    imp.analyticDrawn.buckets = (asked.requested && !imp.analyticListsPinned) ? asked.buckets : imp.analyticBuckets;
+    imp.analyticDrawn.tileSide = (asked.requested && !imp.analyticTileSidePinned) ? asked.tileSide : imp.analyticTileSide;
+    imp.analyticDrawn.jitters = (asked.requested && !imp.analyticJittersPinned) ? asked.jitters : imp.analyticJitters;
+
     // The lists draw every pass at once, so their frames are all made first.
-    const bool analytic = imp.analyticSlots > 0 && frame.raster && frame.mapping == WavefrontMapping::Camera && passes.count >= 2 && passes.count <= static_cast<int>(kKernelAnalyticMaxBins);
+    const bool analytic = imp.analyticDrawn.slotCount > 0 && frame.raster && frame.mapping == WavefrontMapping::Camera && passes.count >= 2 && passes.count <= static_cast<int>(kKernelAnalyticMaxBins);
     std::vector<WavefrontFrame> analyticPasses;
     // A frame's lists end with it, however it ends.
     struct AnalyticEnd {
@@ -3710,12 +3724,14 @@ WavefrontGpu::useAnalyticRaster(std::uint32_t slotCount,
     _imp->analyticSlots = slotCount;
     _imp->analyticShading = shading;
     _imp->analyticBuckets = buckets;
+    _imp->analyticListsPinned = true;
 }
 
 void
 WavefrontGpu::setAnalyticTileSide(std::uint32_t pixels)
 {
     _imp->analyticTileSide = pixels;
+    _imp->analyticTileSidePinned = true;
 }
 
 std::uint32_t
@@ -3728,6 +3744,7 @@ void
 WavefrontGpu::setAnalyticJitters(std::uint32_t jitters)
 {
     _imp->analyticJitters = jitters;
+    _imp->analyticJittersPinned = true;
 }
 
 std::uint32_t

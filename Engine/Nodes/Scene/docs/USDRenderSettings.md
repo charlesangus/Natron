@@ -105,7 +105,15 @@ with no settings says only that.
   pixel at one sub-pixel offset and one moment of the shutter, so a low value
   steps visibly: a moving object shows as that many separate copies rather
   than a smooth smear, and edges show few levels. Pixel Samples does not
-  apply in Raster.
+  apply in Raster. Raster Motion Blur Mode, also shown only in Raster, is
+  experimental: Per Pass (the default) draws every pass on its own, and the
+  Analytic modes (Analytic, Analytic Middle, Analytic Ends, Analytic Buckets
+  and Analytic Coarse) draw the whole shutter at once into lists of the
+  surfaces each pixel sees, differing in how often they shade (see USDRender).
+  Analytic Slots (8), Analytic Jitters (0, one a pass) and Analytic Tile Size
+  (0, which uses 256) apply to every Analytic mode, and Analytic Shading
+  Buckets (16) to Analytic Buckets only; each is greyed where it has no effect.
+  Changing them re-renders without rebuilding the scene.
 - Sampling: Pixel Samples (3, a 3 by 3 grid a pixel), Pixel Filter, Filter
   Width and Seed.
 - Ray depths: Max Cutouts, the surfaces a ray passes through before it gives

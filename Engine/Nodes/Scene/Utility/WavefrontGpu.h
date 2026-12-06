@@ -80,7 +80,8 @@ std::uint64_t utilityGpuBudget();
 // framesOverVertices those drawing more hull vertices than one draw takes. shadedPasses counts the passes of the
 // frames drawn from lists that shaded anything, skippedPasses those that did not, as their pixels' fewer samples
 // were all shaded by then. jitters and tileSide are those of the last frame drawn from lists: how many rays each
-// pixel's bins share, and the side of its tiles in pixels.
+// pixel's bins share, and the side of its tiles in pixels; so are its shading, after Coarse at no more bins than
+// Coarse takes became EveryBin, its slots per pixel, and its buckets.
 struct WavefrontAnalyticStats {
     std::size_t frames = 0;
     std::size_t framesFallenBack = 0;
@@ -95,19 +96,9 @@ struct WavefrontAnalyticStats {
     std::size_t skippedPasses = 0;
     std::uint32_t jitters = 0;
     std::uint32_t tileSide = 0;
-};
-
-// How a frame drawn from lists shades its pixels, every variant seeing exactly what the bins see. EveryBin shades
-// every bin. Middle shades each surface a pixel sees once, at the bin nearest the middle of those that see it,
-// weighing all of them. Ends shades it at the first and the last of them, blending the two linearly across the bins
-// between. Buckets cuts the shutter into buckets runs of bins and shades each surface once in each run as Middle
-// does. Coarse cuts the shutter into 16 bins only, each shaded once.
-enum class WavefrontAnalyticShading {
-    EveryBin,
-    Middle,
-    Ends,
-    Buckets,
-    Coarse,
+    WavefrontAnalyticShading shading = WavefrontAnalyticShading::EveryBin;
+    std::uint32_t slotCount = 0;
+    std::uint32_t buckets = 0;
 };
 
 const std::uint32_t kWavefrontAnalyticCoarseBins = 16;
@@ -243,7 +234,8 @@ public:
     // one draw over the whole shutter, rather than from a visibility buffer drawn per pass; 0 draws every pass.
     // A tile whose lists ran short, or a frame the lists cannot draw, is drawn pass by pass. The executor starts
     // with the value of NATRON_UTILITY_ANALYTIC_RASTER, read by wavefrontParseAnalyticRaster(), 0 slots when it is
-    // unset or not of that form. shading is how the lists' pixels are shaded, buckets used by Buckets only.
+    // unset or not of that form. shading is how the lists' pixels are shaded, buckets used by Buckets only. Each of
+    // the three, once given here or by its variable, overrides what frames ask for in WavefrontFrame::analyticRaster.
     void useAnalyticRaster(std::uint32_t slotCount,
                            WavefrontAnalyticShading shading = WavefrontAnalyticShading::EveryBin,
                            std::uint32_t buckets = 8);

@@ -91,6 +91,32 @@ match Ray's exactly:
   Ray; they are never averaged.
 - Large frames are drawn in tiles the GPU can hold.
 
+Raster Motion Blur Mode, an experimental setting, picks how Raster finds what
+each pixel sees over the shutter. Per Pass, the default, draws every pass on
+its own as above. The Analytic modes draw the shutter once, solving when each
+triangle covers each pixel, into lists of up to Analytic Slots surfaces a
+pixel, so visibility at each pass's time is the one Per Pass finds; they differ
+in how often they shade a surface a pixel sees:
+
+- Analytic shades it at every pass, as Per Pass does.
+- Analytic Middle shades it once, at the middle of the time it is seen: the
+  fastest, but texture and highlights do not smear.
+- Analytic Ends shades it at the first and last time it is seen and blends
+  between.
+- Analytic Buckets shades it once in each of Analytic Shading Buckets spans of
+  the shutter.
+- Analytic Coarse cuts the shutter into 16 times, each shaded once; at 16
+  Raster Samples or fewer it is Analytic.
+
+The Analytic modes draw at most 64 Raster Samples, and need a camera that
+holds still over the shutter; otherwise the frame is drawn per pass and the
+node says why. A tile whose lists run out of slots, or that holds a triangle
+crossing the camera's near plane, is drawn per pass, and the node warns how
+many did, for example "Analytic raster: 15 of 40 tiles drew per pass (list
+overflow); raise Analytic Slots." Analytic Tile Size sets the tiles' side (0
+uses 256), and Analytic Jitters how many sub-pixel offsets the passes share (0
+gives each pass its own).
+
 Raster needs the GPU and the Camera projection. A frame that cannot use it
 renders as Ray and the node warns "Render Mode is Raster, but the frame was
 rendered in Ray mode" with the reason: Device is CPU, the GPU cannot draw the

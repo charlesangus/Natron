@@ -31,6 +31,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -82,6 +83,18 @@
 #define kUtilityStatStopLatencyMs "utilityStopLatencyMs"
 // Why some motion does not blur, naming the prims, as a std::string; empty when all of it does.
 #define kUtilityStatMotionWarning "utilityMotionWarning"
+// The analytic lists of Raster Motion Blur Mode. utilityAnalyticFrames, a std::size_t, counts the frames the delegate
+// drew from lists. The rest are of the last frame, all zero and an empty mode when it drew none: its tiles and those
+// of them drawn per pass, std::size_ts; the mode it shaded in, a std::string, kUtilityRasterMotionBlurAnalytic for
+// Analytic Coarse at no more than 16 Raster Samples; and its slots per pixel, buckets, jitters and tile side, ints.
+#define kUtilityStatAnalyticFrames "utilityAnalyticFrames"
+#define kUtilityStatAnalyticTiles "utilityAnalyticTiles"
+#define kUtilityStatAnalyticFallbackTiles "utilityAnalyticFallbackTiles"
+#define kUtilityStatAnalyticMode "utilityAnalyticMode"
+#define kUtilityStatAnalyticSlots "utilityAnalyticSlots"
+#define kUtilityStatAnalyticBuckets "utilityAnalyticBuckets"
+#define kUtilityStatAnalyticJitters "utilityAnalyticJitters"
+#define kUtilityStatAnalyticTileSide "utilityAnalyticTileSide"
 
 // Which device draws: a TfToken, one of the three values below.
 #define kUtilitySettingDevice "device"
@@ -96,6 +109,27 @@
 #define kUtilityRenderModeRay "ray"
 #define kUtilityRenderModeRaster "raster"
 #define kUtilitySettingRasterSamples "rasterSamples"
+
+// How Raster mode blurs motion: a TfToken, one of the six values below. Per pass draws each pass's visibility on
+// its own; the analytic modes draw it for the whole shutter at once into lists of Analytic Slots, an int, surfaces
+// per pixel, and shade every bin, each surface once at the middle of its bins, at their two ends, once in each of
+// Analytic Shading Buckets, an int, runs of bins, or 16 coarse bins. Analytic Jitters, an int, is how many
+// sub-pixel offsets the bins share, 0 one for each pass. Analytic Tile Size, an int, is the side in pixels of the
+// tiles a list overflow sends back to per-pass drawing, 0 kUtilityDefaultAnalyticTileSize.
+#define kUtilitySettingRasterMotionBlurMode "rasterMotionBlurMode"
+#define kUtilityRasterMotionBlurPerPass "perPass"
+#define kUtilityRasterMotionBlurAnalytic "analytic"
+#define kUtilityRasterMotionBlurAnalyticMiddle "analyticMiddle"
+#define kUtilityRasterMotionBlurAnalyticEnds "analyticEnds"
+#define kUtilityRasterMotionBlurAnalyticBuckets "analyticBuckets"
+#define kUtilityRasterMotionBlurAnalyticCoarse "analyticCoarse"
+#define kUtilitySettingAnalyticSlots "analyticSlots"
+#define kUtilitySettingAnalyticShadingBuckets "analyticShadingBuckets"
+#define kUtilitySettingAnalyticJitters "analyticJitters"
+#define kUtilitySettingAnalyticTileSize "analyticTileSize"
+#define kUtilityDefaultAnalyticSlots 8
+#define kUtilityDefaultAnalyticShadingBuckets 16
+#define kUtilityDefaultAnalyticTileSize 256
 
 // The most cutout or projection-discard surfaces a ray goes through before it is a miss: an int.
 #define kUtilitySettingMaxCutouts "maxCutouts"
@@ -179,6 +213,19 @@ NATRON_NAMESPACE_ENTER
 class UtilityRenderBuffer;
 class WavefrontGpu;
 
+// What the last frame drew from analytic lists, as the kUtilityStatAnalytic* stats report it; frames is 1 when it
+// drew from them and 0 when not.
+struct UtilityAnalyticReport {
+    std::size_t frames = 0;
+    std::size_t tiles = 0;
+    std::size_t fallbackTiles = 0;
+    std::string mode;
+    int slotCount = 0;
+    int buckets = 0;
+    int jitters = 0;
+    int tileSide = 0;
+};
+
 /**
  * @brief What the delegate hands its prims when they sync.
  **/
@@ -243,6 +290,9 @@ public:
                         const std::string& warning);
     void frameReport(std::string* device,
                      std::string* warning) const;
+    // The last frame's analytic lists; analyticReport() returns it with frames the total of every frame's. MT-safe.
+    void setAnalyticReport(const UtilityAnalyticReport& report);
+    UtilityAnalyticReport analyticReport() const;
     /**
      * @brief Writes the device a frame rendered on, and why it is the CPU when it is, to the terminal log, when
      * either differs from what the delegate last wrote. MT-safe.
@@ -326,6 +376,8 @@ private:
     mutable std::mutex _reportMutex;
     std::string _reportDevice;
     std::string _reportWarning;
+    UtilityAnalyticReport _analyticReport;
+    std::size_t _analyticFrames = 0;
     bool _deviceLogged = false;
     std::string _loggedDevice;
     std::string _loggedReason;

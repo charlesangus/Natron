@@ -553,6 +553,9 @@ wavefrontBuildAnalyticLists(const WavefrontAnalyticBuild& build,
     }
     stats.jitters = lists->jitters;
     stats.tileSide = lists->tileSide;
+    stats.shading = lists->shading;
+    stats.slotCount = slotsPerTexel;
+    stats.buckets = lists->buckets;
     out = std::move(lists);
 
     return WavefrontAnalyticOutcome::Built;

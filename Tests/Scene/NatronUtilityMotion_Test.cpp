@@ -469,6 +469,22 @@ public:
         return VtDictionaryGet<std::string>(_engine->GetRenderStats(), kUtilityStatDevice, VtDefault = std::string());
     }
 
+    std::string textStat(const char* key) const
+    {
+        return VtDictionaryGet<std::string>(_engine->GetRenderStats(), key, VtDefault = std::string());
+    }
+
+    int intStat(const char* key) const
+    {
+        return VtDictionaryGet<int>(_engine->GetRenderStats(), key, VtDefault = 0);
+    }
+
+    void setSetting(const char* key,
+                    const VtValue& value)
+    {
+        _engine->SetRendererSetting(TfToken(key), value);
+    }
+
     // How many pixels of the middle row are partly covered.
     int partialInMiddleRow() const
     {
@@ -1106,3 +1122,91 @@ TEST_P(NatronUtilityMotionSubdiv, AnInstancedSubdividedCubeBlursWithItsInstancer
 }
 
 INSTANTIATE_TEST_CASE_P(Backends, NatronUtilityMotionSubdiv, ::testing::Values(Backend::Cpu, Backend::GpuFilm));
+
+#ifdef NATRON_HAVE_GPU
+// 32 samples keep Analytic Coarse from drawing as Analytic, which it does at 16 or fewer. Coarse draws fewer bins than
+// samples, and so fewer jitters.
+TEST(NatronUtilityMotionDelegate, EachRasterMotionBlurModeIsTheOneTheGpuDraws)
+{
+    MotionGpuRuntime runtime;
+
+    GPUTEST_DEVICE_OR_SKIP(runtime.unavailable.empty(), runtime.unavailable);
+
+    const std::string missing = runtime.missingSupport();
+
+    if (!missing.empty()) {
+        GPUTEST_SKIP() << missing;
+    }
+
+    MotionRender render(stage(std::string("    point3f[] points = ") + kStripePoints + "\n"
+                                                                                       "    double3 xformOp:translate.timeSamples = { 1: (0, 0, 0), 2: (4, 0, 0) }\n"
+                                                                                       "    uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"),
+                        GfVec2d(0., 1.), 1, 2, 0, kUtilityDeviceGpu);
+
+    render.setSetting(kUtilitySettingRenderMode, VtValue(TfToken(kUtilityRenderModeRaster)));
+    render.setSetting(kUtilitySettingRasterSamples, VtValue(32));
+    render.render(1.);
+
+    const std::string perPassWarning = render.textStat(kUtilityStatWarning);
+
+    if (perPassWarning.find("rendered in Ray mode") != std::string::npos) {
+        GPUTEST_SKIP() << perPassWarning;
+    }
+    EXPECT_EQ(0u, render.stat(kUtilityStatAnalyticFrames)) << "Per Pass drew from analytic lists";
+    EXPECT_EQ(std::string(), render.textStat(kUtilityStatAnalyticMode));
+    EXPECT_EQ(std::string(), perPassWarning);
+
+    const char* const modes[] = { kUtilityRasterMotionBlurAnalytic, kUtilityRasterMotionBlurAnalyticMiddle, kUtilityRasterMotionBlurAnalyticEnds, kUtilityRasterMotionBlurAnalyticBuckets, kUtilityRasterMotionBlurAnalyticCoarse };
+
+    for (const char* mode : modes) {
+        const std::size_t framesBefore = render.stat(kUtilityStatAnalyticFrames);
+
+        render.setSetting(kUtilitySettingRasterMotionBlurMode, VtValue(TfToken(mode)));
+        render.render(1.);
+        EXPECT_LT(framesBefore, render.stat(kUtilityStatAnalyticFrames)) << mode;
+        EXPECT_EQ(std::string(mode), render.textStat(kUtilityStatAnalyticMode));
+        EXPECT_LT(0u, render.stat(kUtilityStatAnalyticTiles)) << mode;
+        EXPECT_EQ(0u, render.stat(kUtilityStatAnalyticFallbackTiles)) << mode;
+        EXPECT_EQ(kUtilityDefaultAnalyticSlots, render.intStat(kUtilityStatAnalyticSlots)) << mode;
+        if (std::string(mode) != kUtilityRasterMotionBlurAnalyticCoarse) {
+            EXPECT_EQ(32, render.intStat(kUtilityStatAnalyticJitters)) << mode << ": 0 jitters is one a sample";
+        }
+        EXPECT_EQ(kUtilityDefaultAnalyticTileSize, render.intStat(kUtilityStatAnalyticTileSide)) << mode << ": a Tile Size of 0 is 256";
+        EXPECT_EQ(std::string(), render.textStat(kUtilityStatWarning)) << mode;
+        if (std::string(mode) == kUtilityRasterMotionBlurAnalyticBuckets) {
+            EXPECT_EQ(kUtilityDefaultAnalyticShadingBuckets, render.intStat(kUtilityStatAnalyticBuckets));
+        }
+    }
+
+    render.setSetting(kUtilitySettingRasterMotionBlurMode, VtValue(TfToken(kUtilityRasterMotionBlurAnalyticBuckets)));
+    render.setSetting(kUtilitySettingAnalyticSlots, VtValue(4));
+    render.setSetting(kUtilitySettingAnalyticShadingBuckets, VtValue(5));
+    render.setSetting(kUtilitySettingAnalyticJitters, VtValue(3));
+    render.setSetting(kUtilitySettingAnalyticTileSize, VtValue(kSize / 2));
+    render.render(1.);
+    EXPECT_EQ(std::string(kUtilityRasterMotionBlurAnalyticBuckets), render.textStat(kUtilityStatAnalyticMode));
+    EXPECT_EQ(4, render.intStat(kUtilityStatAnalyticSlots));
+    EXPECT_EQ(5, render.intStat(kUtilityStatAnalyticBuckets));
+    EXPECT_EQ(3, render.intStat(kUtilityStatAnalyticJitters));
+    EXPECT_EQ(kSize / 2, render.intStat(kUtilityStatAnalyticTileSide));
+    EXPECT_EQ(4u, render.stat(kUtilityStatAnalyticTiles));
+
+    // Both of the stripe's triangles cover the texels on its diagonal, which one slot cannot hold.
+    render.setSetting(kUtilitySettingAnalyticSlots, VtValue(1));
+    render.setSetting(kUtilitySettingAnalyticTileSize, VtValue(kSize / 4));
+    render.render(1.);
+
+    const std::string overflow = render.textStat(kUtilityStatWarning);
+
+    EXPECT_LT(0u, render.stat(kUtilityStatAnalyticFallbackTiles));
+    EXPECT_GT(16u, render.stat(kUtilityStatAnalyticFallbackTiles));
+    EXPECT_NE(std::string::npos, overflow.find("Analytic raster: " + std::to_string(render.stat(kUtilityStatAnalyticFallbackTiles)) + " of 16 tiles drew per pass (list overflow); raise Analytic Slots.")) << overflow;
+
+    const std::size_t analyticFrames = render.stat(kUtilityStatAnalyticFrames);
+
+    render.setSetting(kUtilitySettingRasterMotionBlurMode, VtValue(TfToken(kUtilityRasterMotionBlurPerPass)));
+    render.render(1.);
+    EXPECT_EQ(analyticFrames, render.stat(kUtilityStatAnalyticFrames)) << "Per Pass drew from analytic lists";
+    EXPECT_EQ(std::string(), render.textStat(kUtilityStatAnalyticMode));
+}
+#endif // NATRON_HAVE_GPU

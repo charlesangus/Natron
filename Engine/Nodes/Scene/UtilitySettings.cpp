@@ -72,6 +72,74 @@ make()
     rasterSamples.hiddenWhenDisabled = true;
     c.settings.push_back(rasterSamples);
 
+    const RenderSettingsKnobs::EnabledBy inRaster = { kUtilitySettingRenderMode, false, VtValue(TfToken(kUtilityRenderModeRaster)) };
+    const RenderSettingsKnobs::EnabledBy analyticBlur = { kUtilitySettingRasterMotionBlurMode, true, VtValue(TfToken(kUtilityRasterMotionBlurPerPass)) };
+    RenderSettingsKnobs::CuratedSetting blurMode;
+
+    blurMode.key = kUtilitySettingRasterMotionBlurMode;
+    blurMode.name = "rasterMotionBlurMode";
+    blurMode.tooltip = "Experimental. How Raster mode finds what each pixel sees over the shutter. Per Pass draws every pass on its own. The Analytic modes draw the whole shutter at once, solving when each triangle covers each pixel, into lists of up to Analytic Slots surfaces a pixel, so that visibility is exact at every pass's time; they then differ only in how often they shade. Analytic shades every pass as Per Pass does. Analytic Middle shades each surface a pixel sees once, at the middle of the time it is seen, which is fastest and smears flat colour well but loses texture and highlight smear. Analytic Ends shades it at the first and last time it is seen and blends between, keeping part of that smear. Analytic Buckets shades it once in each of Analytic Shading Buckets spans of the shutter, a balance of speed and textured smear. Analytic Coarse cuts the shutter into 16 times, each shaded once, and is Analytic at 16 Raster Samples or fewer. The Analytic modes draw at most 64 Raster Samples; above that the frame is drawn per pass. A tile whose lists run out of slots, or that holds a triangle crossing the camera's near plane, is drawn per pass, and the node warns how many did.";
+    blurMode.defaultValue = VtValue(TfToken(kUtilityRasterMotionBlurPerPass));
+    blurMode.choices = {
+        { "perPass", "Per Pass", VtValue(TfToken(kUtilityRasterMotionBlurPerPass)) },
+        { "analytic", "Analytic", VtValue(TfToken(kUtilityRasterMotionBlurAnalytic)) },
+        { "analyticMiddle", "Analytic Middle", VtValue(TfToken(kUtilityRasterMotionBlurAnalyticMiddle)) },
+        { "analyticEnds", "Analytic Ends", VtValue(TfToken(kUtilityRasterMotionBlurAnalyticEnds)) },
+        { "analyticBuckets", "Analytic Buckets", VtValue(TfToken(kUtilityRasterMotionBlurAnalyticBuckets)) },
+        { "analyticCoarse", "Analytic Coarse", VtValue(TfToken(kUtilityRasterMotionBlurAnalyticCoarse)) },
+    };
+    blurMode.enabledBy = { inRaster };
+    blurMode.hiddenWhenDisabled = true;
+    c.settings.push_back(blurMode);
+
+    RenderSettingsKnobs::CuratedSetting analyticSlots;
+
+    analyticSlots.key = kUtilitySettingAnalyticSlots;
+    analyticSlots.name = "analyticSlots";
+    analyticSlots.tooltip = "With an Analytic Raster Motion Blur Mode, how many surfaces each pixel's list holds over the shutter. A tile where more surfaces cross one pixel is drawn per pass instead, and the node warns how many tiles did; raise this when it does. Each slot costs memory per pixel, so higher fits smaller tiles. Has no effect with Per Pass.";
+    analyticSlots.defaultValue = VtValue(int(kUtilityDefaultAnalyticSlots));
+    analyticSlots.hasRange = true;
+    analyticSlots.minimum = 1;
+    analyticSlots.displayMaximum = 32;
+    analyticSlots.enabledBy = { inRaster, analyticBlur };
+    c.settings.push_back(analyticSlots);
+
+    RenderSettingsKnobs::CuratedSetting shadingBuckets;
+
+    shadingBuckets.key = kUtilitySettingAnalyticShadingBuckets;
+    shadingBuckets.name = "analyticShadingBuckets";
+    shadingBuckets.tooltip = "With Raster Motion Blur Mode Analytic Buckets, how many spans the shutter is cut into, each surface a pixel sees being shaded once in each. More keeps more texture and highlight smear and takes longer. Has no effect in the other modes.";
+    shadingBuckets.defaultValue = VtValue(int(kUtilityDefaultAnalyticShadingBuckets));
+    shadingBuckets.hasRange = true;
+    shadingBuckets.minimum = 1;
+    shadingBuckets.displayMaximum = 64;
+    shadingBuckets.enabledBy = { inRaster, { kUtilitySettingRasterMotionBlurMode, false, VtValue(TfToken(kUtilityRasterMotionBlurAnalyticBuckets)) } };
+    c.settings.push_back(shadingBuckets);
+
+    RenderSettingsKnobs::CuratedSetting analyticJitters;
+
+    analyticJitters.key = kUtilitySettingAnalyticJitters;
+    analyticJitters.name = "analyticJitters";
+    analyticJitters.tooltip = "With an Analytic Raster Motion Blur Mode, how many sub-pixel offsets the passes share, pass p taking offset p modulo this. Fewer draws the lists faster but smooths edges and fine texture less. 0 gives every pass its own offset, as Per Pass does. Has no effect with Per Pass.";
+    analyticJitters.defaultValue = VtValue(int(0));
+    analyticJitters.hasRange = true;
+    analyticJitters.minimum = 0;
+    analyticJitters.displayMaximum = 64;
+    analyticJitters.enabledBy = { inRaster, analyticBlur };
+    c.settings.push_back(analyticJitters);
+
+    RenderSettingsKnobs::CuratedSetting analyticTileSize;
+
+    analyticTileSize.key = kUtilitySettingAnalyticTileSize;
+    analyticTileSize.name = "analyticTileSize";
+    analyticTileSize.tooltip = "With an Analytic Raster Motion Blur Mode, the largest side, in pixels, of the tiles the lists are drawn in; tiles are smaller still when memory requires. A tile whose lists overflow is drawn per pass on its own, so smaller tiles lose less to an overflow and cost a little more each. 0 uses 256. Has no effect with Per Pass.";
+    analyticTileSize.defaultValue = VtValue(int(0));
+    analyticTileSize.hasRange = true;
+    analyticTileSize.minimum = 0;
+    analyticTileSize.displayMaximum = 2048;
+    analyticTileSize.enabledBy = { inRaster, analyticBlur };
+    c.settings.push_back(analyticTileSize);
+
     RenderSettingsKnobs::CuratedSetting samples;
 
     samples.key = kUtilitySettingPixelSamples;

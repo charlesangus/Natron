@@ -2726,6 +2726,50 @@ TEST(USDRenderRenderers, ANewSeedKeepsNatronUtilitysEngine)
     HydraRender::releaseAll();
 }
 
+// The raster motion blur settings change only how the frame draws, so they keep the engine whether they move off their
+// defaults, change, or go back.
+TEST(USDRenderRenderers, ChangingTheRasterMotionBlurSettingsKeepsNatronUtilitysEngine)
+{
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(kFixture);
+    ASSERT_TRUE(stage);
+    const int owner = 0;
+    HydraRender::Request request = referenceRequest(stage, 1., &owner);
+    request.renderer = kRenderDelegateUtilityId;
+    request.settings[kUtilitySettingDevice] = PXR_NS::VtValue(PXR_NS::TfToken(kUtilityDeviceCpu));
+    request.settings[kUtilitySettingRenderMode] = PXR_NS::VtValue(PXR_NS::TfToken(kUtilityRenderModeRaster));
+    HydraRender::Result first;
+    std::string error;
+
+    ASSERT_TRUE(HydraRender::render(request, &first, &error)) << error;
+    const std::uint64_t builds = HydraRender::getEngineBuildCount();
+    const std::uint64_t renders = HydraRender::getEngineRenderCount();
+
+    request.settings[kUtilitySettingRasterMotionBlurMode] = PXR_NS::VtValue(PXR_NS::TfToken(kUtilityRasterMotionBlurAnalytic));
+    HydraRender::Result analytic;
+    ASSERT_TRUE(HydraRender::render(request, &analytic, &error)) << error;
+    EXPECT_EQ(builds, HydraRender::getEngineBuildCount()) << "a new mode made the engine again";
+    EXPECT_LT(renders, HydraRender::getEngineRenderCount()) << "the new mode was not rendered";
+
+    request.settings[kUtilitySettingRasterMotionBlurMode] = PXR_NS::VtValue(PXR_NS::TfToken(kUtilityRasterMotionBlurAnalyticBuckets));
+    request.settings[kUtilitySettingAnalyticSlots] = PXR_NS::VtValue(4);
+    request.settings[kUtilitySettingAnalyticShadingBuckets] = PXR_NS::VtValue(5);
+    request.settings[kUtilitySettingAnalyticJitters] = PXR_NS::VtValue(3);
+    request.settings[kUtilitySettingAnalyticTileSize] = PXR_NS::VtValue(64);
+    HydraRender::Result buckets;
+    ASSERT_TRUE(HydraRender::render(request, &buckets, &error)) << error;
+    EXPECT_EQ(builds, HydraRender::getEngineBuildCount()) << "the analytic settings made the engine again";
+
+    request.settings.erase(kUtilitySettingRasterMotionBlurMode);
+    request.settings.erase(kUtilitySettingAnalyticSlots);
+    request.settings.erase(kUtilitySettingAnalyticShadingBuckets);
+    request.settings.erase(kUtilitySettingAnalyticJitters);
+    request.settings.erase(kUtilitySettingAnalyticTileSize);
+    HydraRender::Result back;
+    ASSERT_TRUE(HydraRender::render(request, &back, &error)) << error;
+    EXPECT_EQ(builds, HydraRender::getEngineBuildCount()) << "going back to Per Pass made the engine again";
+    HydraRender::releaseAll();
+}
+
 namespace {
 float
 maxDifference(const std::vector<float>& a,

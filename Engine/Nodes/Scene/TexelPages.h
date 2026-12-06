@@ -146,13 +146,13 @@ public:
     class Budget;
     typedef std::shared_ptr<Budget> BudgetPtr;
 
-    // The process' budget: a quarter of the physical memory.
+    // The process' budget, which PaintMemory holds together with the live textures.
     static BudgetPtr sharedBudget();
 
     // Bytes of the pages resident under sharedBudget().
     static std::size_t sharedResidentBytes();
 
-    // The bytes sharedBudget() holds resident pages to.
+    // PaintMemory::limitBytes(), which the pages under sharedBudget() share.
     static std::size_t sharedLimitBytes();
 
     /**
@@ -169,9 +169,6 @@ public:
 
     TexelPages(const TexelPages&) = delete;
     TexelPages& operator=(const TexelPages&) = delete;
-
-    // A quarter of the physical memory.
-    static std::size_t defaultBudget();
 
     int tileSize() const;
     int pagesPerSide() const;
@@ -231,6 +228,51 @@ public:
 private:
     struct Implementation;
     std::unique_ptr<Implementation> _imp;
+};
+
+/**
+ * @brief One byte budget over the memory painting holds that can be let go of: the resident pages
+ * under TexelPages::sharedBudget(), the live textures' stored versions and, through the pages they
+ * share, the undo journals. Past it, whichever was used longest ago goes first: a page spills to
+ * its file (or is dropped when it only caches the base), a stored version is dropped and rendered
+ * again when needed. Nothing that holds paint is ever refused, and what is in use stays even over
+ * the budget: the most recent page, and the versions a frame on screen or a render reads.
+ *
+ * The budget is half of the physical memory the image cache leaves, so both together stay within
+ * the machine whatever its size, and never less than a sixteenth of it. MT-safe; balance() takes
+ * the holders' locks, so it is never called with one held.
+ **/
+class PaintMemory {
+public:
+    // The stored live-texture versions, as the budget sees them.
+    struct Versions {
+        std::function<std::size_t()> residentBytes;
+        // When the coldest version that may be dropped was used; false when none may be.
+        std::function<bool(std::uint64_t* used)> coldest;
+        // Drops that version; false when none could be.
+        std::function<bool()> dropColdest;
+    };
+
+    static void setVersions(const Versions& versions);
+
+    // A stamp of when something was used, later than every stamp before it.
+    static std::uint64_t now();
+
+    static std::size_t limitBytes();
+
+    // A limit of 0 goes back to the one the machine gives.
+    static void setLimitBytes(std::size_t bytes);
+
+    // Resident pages and stored versions together.
+    static std::size_t residentBytes();
+
+    // The pages resident under TexelPages::sharedBudget(), and when the coldest that may leave
+    // memory was used (false when none may).
+    static std::size_t pageBytes();
+    static bool coldestPage(std::uint64_t* used);
+
+    // Lets the coldest go until what is resident fits, or nothing more may go.
+    static bool balance(std::string* error = nullptr);
 };
 
 NATRON_NAMESPACE_EXIT

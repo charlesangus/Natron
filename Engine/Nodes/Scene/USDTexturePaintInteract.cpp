@@ -291,6 +291,7 @@ USDTexturePaintInteract::penDown(const SceneRaster::ExplicitCamera& camera,
             return false;
         }
         _session = session;
+        _node->setOpenSession(session);
         _sessionTool = (int)paint->selectedTool;
         _sessionPainted = false;
     }
@@ -415,6 +416,7 @@ USDTexturePaintInteract::closeSession(double time)
     const RotoLayerPtr session = _session.lock();
     const bool painted = _sessionPainted;
     _session.reset();
+    _node->setOpenSession(RotoLayerPtr());
     _sessionPainted = false;
     // A stroke still waiting for the previous one's render lands in the session later: the bake
     // only fills the tile cache, which the session's next render rebuilds if that stroke misses it.

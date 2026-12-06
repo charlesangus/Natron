@@ -235,6 +235,13 @@ public:
     // What paints this node from a 3D view, created on first use. Main thread.
     USDTexturePaintInteract* getViewInteract();
 
+    /**
+     * @brief Records the session the view paints into, null once it is closed. A Buffer one is
+     * drawn by the view's overlay while it is open, so the tiles leave it out until it closes and
+     * its bake composes it. Main thread.
+     **/
+    void setOpenSession(const RotoLayerPtr& session);
+
     virtual bool isMultiPlanar() const OVERRIDE FINAL WARN_UNUSED_RETURN
     {
         return true;
@@ -1218,11 +1225,14 @@ private:
      * @brief The sessions a tile lays over its base, in order. With only, the sessions that are
      * not frozen are those of only alone. With stopAt, only the sessions before it in order, so
      * that a Direct session is painted over what lies under it. *narrowed tells whether that left
-     * any out.
+     * any out. getUncomposedSession(only) is never laid, nor counted as left out.
      **/
     std::vector<RotoLayerPtr> getLaidSessions(const std::vector<RotoLayerPtr>* only,
                                               bool* narrowed,
                                               const RotoLayer* stopAt = nullptr) const WARN_UNUSED_RETURN;
+
+    // The open Buffer session the tiles leave out, unless only names it; null when there is none.
+    RotoLayerPtr getUncomposedSession(const std::vector<RotoLayerPtr>* only) const WARN_UNUSED_RETURN;
 
     /**
      * @brief What the tiles of view are cached under; changes with anything they depend on. In
@@ -1497,6 +1507,9 @@ private:
     std::function<bool(std::string*)> _directPaintHookForTesting;
     // quitBackgroundWork clears this from a destroyNode watcher thread, and a queued
     // clear could outlive the node, so the map is guarded rather than main-thread only.
+    // Render threads read it while the main thread sets it.
+    mutable std::mutex _openSessionMutex;
+    RotoLayerWPtr _openSession;
     mutable std::mutex _pendingSessionBakesMutex;
     // Session bakes queued and not landed, by session.
     std::map<const RotoLayer*, int> _pendingSessionBakes;

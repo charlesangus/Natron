@@ -1170,6 +1170,7 @@ TexturePaintBase::getLaidSessions(const std::vector<RotoLayerPtr>* only,
     // Frozen sessions are in the Bake Output files; while those are the base they are not laid
     // over again.
     const bool skipFrozen = hasBakedOutput();
+    const RotoLayerPtr uncomposed = getUncomposedSession(only);
     std::vector<RotoLayerPtr> laid;
 
     if (narrowed) {
@@ -1182,7 +1183,7 @@ TexturePaintBase::getLaidSessions(const std::vector<RotoLayerPtr>* only,
             }
             break;
         }
-        if (!sessionHasStrokes(session)) {
+        if ((session == uncomposed) || !sessionHasStrokes(session)) {
             continue;
         }
         const bool frozen = isSessionFrozen(session);
@@ -1199,6 +1200,32 @@ TexturePaintBase::getLaidSessions(const std::vector<RotoLayerPtr>* only,
     }
 
     return laid;
+}
+
+void
+TexturePaintBase::setOpenSession(const RotoLayerPtr& session)
+{
+    std::lock_guard<std::mutex> lock(_openSessionMutex);
+    _openSession = session;
+}
+
+RotoLayerPtr
+TexturePaintBase::getUncomposedSession(const std::vector<RotoLayerPtr>* only) const
+{
+    RotoLayerPtr session;
+    {
+        std::lock_guard<std::mutex> lock(_openSessionMutex);
+        session = _openSession.lock();
+    }
+    if (!session || (getSessionPaintModel(session) != ePaintModelBuffer) || isSessionFrozen(session)) {
+        return RotoLayerPtr();
+    }
+    // A bake of the open session names it.
+    if (only && (std::find(only->begin(), only->end(), session) != only->end())) {
+        return RotoLayerPtr();
+    }
+
+    return session;
 }
 
 std::vector<int>
@@ -1545,6 +1572,7 @@ TexturePaintBase::getTileCacheKey(double time,
     ContentHasher hasher;
     bool narrower = false;
     const std::vector<RotoLayerPtr> laid = (only || stopAt) ? getLaidSessions(only, &narrower, stopAt) : std::vector<RotoLayerPtr>();
+    const RotoLayerPtr uncomposed = getUncomposedSession(only);
 
     hasher.appendString(getPluginID());
     hasher.appendI64(view.value());
@@ -1566,6 +1594,19 @@ TexturePaintBase::getTileCacheKey(double time,
             hasher.appendString(session->getScriptName());
             hasher.appendU64(session->getContentHash());
         }
+    } else if (uncomposed) {
+        // As the context's hash, but blind to the open session, so that its strokes never change
+        // the key while the overlay draws them.
+        const RotoLayerPtr base = context ? context->getBaseLayer() : RotoLayerPtr();
+        if (base) {
+            base->appendTransformContentHash(hasher);
+            for (const RotoItemPtr& item : base->getItems_mt_safe()) {
+                if (item != uncomposed) {
+                    hasher.appendU64(item->getContentHash());
+                }
+            }
+        }
+        hasher.appendBool(false);
     } else {
         hasher.appendU64(context ? context->getContentHash() : 0);
     }
@@ -1607,6 +1648,9 @@ TexturePaintBase::getTileCacheKey(double time,
     }
 
     for (const RotoLayerPtr& session : getSessions()) {
+        if (session == uncomposed) {
+            continue;
+        }
         hasher.appendBool(isSessionFrozen(session));
         hasher.appendI64((int)getSessionPaintModel(session));
         hasher.appendI64((int)getSessionFootprint(session));
@@ -3784,11 +3828,11 @@ public:
         return journals;
     }
 
-    // An eighth of the physical memory: the journals' pages spill as the texel budget decides,
-    // so this bounds their memory and their spill files both.
+    // Their resident pages already count in PaintMemory as pages; this bounds what they hold
+    // resident and spilled together, so the spill files of undo cannot outgrow the paint budget.
     std::size_t budget() const
     {
-        return std::max<std::size_t>(TexelPages::kPageBytes * 64, (std::size_t)(getSystemTotalRAM() / 8));
+        return PaintMemory::limitBytes();
     }
 
     std::mutex mutex;

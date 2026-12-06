@@ -32,6 +32,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <list>
 #include <map>
@@ -291,9 +292,9 @@ struct LiveTexturePatch {
 
 /**
  * @brief The rendered live textures by URI, which the natron:// resolver serves. Filled only by
- * renders (prepare()), never by the resolver, and bounded by a byte budget that drops the least
- * recently used, except the textures of a prepare() under way and of the last one finished, which
- * stay even over budget. Cleared on cache purge and Free GPU Memory: a texture Storm needs again is
+ * renders (prepare()), never by the resolver, and held to PaintMemory's budget, which drops the
+ * least recently used of them and the paint pages together, except the textures of a prepare()
+ * under way and of the last one finished, which stay even over budget. Cleared on cache purge and Free GPU Memory: a texture Storm needs again is
  * rendered again by the consumer that needs it. A texture is always of the project's first view:
  * neither its URI nor the layers authoring it are per view. One buffer may be stored under several
  * URIs, the same UDIM tile under successive versions of its set, and counts against the budget
@@ -313,6 +314,7 @@ public:
 
     void clear();
 
+    // A budget of the store's own, besides PaintMemory's; 0, the default, for none.
     void setByteBudget(std::size_t bytes);
     std::size_t getByteBudget() const;
     std::size_t getByteSize() const;
@@ -480,10 +482,13 @@ public:
 
 private:
     LiveTextureStore();
+    ~LiveTextureStore();
 
     struct Entry {
         LiveTextureBufferConstPtr buffer;
         std::list<std::string>::iterator use;
+        // PaintMemory::now() when last used.
+        std::uint64_t used = 0;
         // Stands in for a texture that could not be rendered.
         bool fallback = false;
         // Whom to warn if a delegate's export fails, long after prepare() returned.
@@ -492,6 +497,10 @@ private:
     };
 
     void evictLocked();
+    // Marks entry the most recently used.
+    void touchLocked(std::map<std::string, Entry>::iterator entry);
+    // The least recently used entry evictLocked() may drop, or end().
+    std::list<std::string>::iterator coldestLocked();
     void insertLocked(const std::string& uri,
                       const LiveTextureBufferConstPtr& buffer,
                       bool fallback,

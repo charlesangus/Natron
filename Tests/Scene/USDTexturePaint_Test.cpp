@@ -2112,6 +2112,53 @@ TEST_F(USDTexturePaintTest, DirectPenStrokesPaintTheTileWithoutASessionBake)
     EXPECT_FALSE(effect->isSessionBakePending(session));
 }
 
+// The view's overlay draws an open Buffer session, so the tiles leave it out until its bake composes it.
+TEST_F(USDTexturePaintTest, AnOpenBufferSessionLeavesTheTileKeyUntilItCloses)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr unused;
+    NodePtr paint = createPaintedQuads(dir, &unused);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    setPaintModel(paint, USDTexturePaint::ePaintModelBuffer);
+    pickBrush(effect);
+    const double time = paint->getRotoContext()->getTimelineCurrentTime();
+    const std::vector<float> before = tileTexels(renderTile(paint));
+    const quint64 generation = effect->getBakeGeneration();
+
+    USDTexturePaintInteract* view = effect->getViewInteract();
+    ASSERT_TRUE(view != nullptr);
+    const auto stroke = [&](double v, double timestamp) {
+        ASSERT_TRUE(view->penDown(viewCamera(), 1500, 1000, kRedU, v, 1., timestamp, time));
+        EXPECT_TRUE(view->penMotion(kRedU + 0.02, v, 1., timestamp + 1.));
+        EXPECT_TRUE(view->penMotion(kRedU + 0.04, v, 1., timestamp + 2.));
+        EXPECT_TRUE(view->penUp());
+        EXPECT_TRUE(pumpUntil([&]() { return !effect->isBaking() && !effect->getPaintInteract()->isPaintStrokePending(); }, 30000));
+    };
+
+    stroke(0.5, 1.);
+    const RotoLayerPtr session = view->getOpenSession();
+    ASSERT_TRUE(bool(session));
+    ASSERT_EQ(USDTexturePaint::ePaintModelBuffer, USDTexturePaint::getSessionPaintModel(session));
+    const U64 open = effect->getTileCacheKeyForTesting(time);
+    const U64 strokes = session->getContentHash();
+    EXPECT_EQ(0u, countDifferences(before, tileTexels(renderTile(paint)), 1e-3f)) << "the tiles hold none of the open session's paint";
+
+    stroke(0.45, 10.);
+    EXPECT_EQ(session, view->getOpenSession());
+    EXPECT_NE(strokes, session->getContentHash()) << "the second stroke changed the session";
+    EXPECT_EQ(open, effect->getTileCacheKeyForTesting(time)) << "the open session's strokes are not in the key";
+    EXPECT_EQ(0u, countDifferences(before, tileTexels(renderTile(paint)), 1e-3f));
+
+    EXPECT_TRUE(view->closeSession(time)) << "closing queues the session's bake";
+    EXPECT_NE(open, effect->getTileCacheKeyForTesting(time)) << "the closed session is in the key";
+    EXPECT_TRUE(pumpUntil([&]() { return !effect->isBaking() && !effect->isSessionBakePending(session); }, 30000));
+    EXPECT_GT(effect->getBakeGeneration(), generation);
+    EXPECT_GT(countDifferences(before, tileTexels(renderTile(paint)), 0.f), 0u) << "the bake composed the session into the tiles";
+}
+
 TEST_F(USDTexturePaintTest, NewNodesAndSessionsPaintDirect)
 {
     NodePtr paint = BaseTest::createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
@@ -2253,6 +2300,78 @@ TEST_F(USDTexturePaintTest, PaintMemoryStatsFollowFiveDirectStrokes)
     EXPECT_GE(tiles.readBytes, tilesBefore.readBytes);
     EXPECT_GE(tiles.writes, tilesBefore.writes);
     EXPECT_GE(tiles.writeBytes, tilesBefore.writeBytes);
+}
+
+TEST_F(USDTexturePaintTest, PaintMemoryHoldsPagesVersionsAndJournalsToOneBudget)
+{
+    struct Restore {
+        ~Restore()
+        {
+            PaintMemory::setLimitBytes(0);
+            LiveTextureStore::instance().clear();
+        }
+    } restore;
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedQuads(dir, &session);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    USDTexturePaint::setSessionPaintModel(session, USDTexturePaint::ePaintModelDirect);
+    LiveTextureStore& store = LiveTextureStore::instance();
+    store.clear();
+    const auto stroke = [&](int i) {
+        setColor(addBrushStroke(paint, session, eRotoStrokeTypeSolid, "stroke" + std::to_string(i), kRedU, 0.5), 1., 0., 0.);
+        endStroke(paint);
+        awaitDirectCatchUp(paint, session);
+        EXPECT_TRUE(pumpUntil([&]() { return TexturePaintBase::getPaintMemoryStats().directBusy == 0; }, 30000));
+    };
+
+    stroke(0);
+    stroke(1);
+    const quint64 earlierJournals = TexturePaintBase::getPaintMemoryStats().journalBytes;
+    stroke(2);
+    const quint64 strokeJournal = TexturePaintBase::getPaintMemoryStats().journalBytes - earlierJournals;
+    ASSERT_GT(strokeJournal, (quint64)TexelPages::kPageBytes) << "a stroke over paint journals the pages it covers";
+
+    // Room for four strokes' journals, so the ones after push the oldest out.
+    const std::size_t limit = std::max<std::size_t>((std::size_t)strokeJournal * 4, TexelPages::kPageBytes * 64);
+    PaintMemory::setLimitBytes(limit);
+    EXPECT_EQ(limit, PaintMemory::limitBytes());
+    EXPECT_LE(PaintMemory::residentBytes(), limit);
+    for (int i = 3; i < 11; ++i) {
+        stroke(i);
+        EXPECT_LE(PaintMemory::residentBytes(), limit) << "after stroke " << i;
+    }
+    const TexturePaintBase::PaintMemoryStats painted = TexturePaintBase::getPaintMemoryStats();
+    EXPECT_EQ((quint64)limit, painted.journalBudgetBytes);
+    EXPECT_LE(painted.journalBytes, (quint64)limit) << "the oldest journals went";
+    EXPECT_GT(painted.journalBytes, 0u);
+    ASSERT_GT(PaintMemory::pageBytes(), (std::size_t)TexelPages::kPageBytes);
+
+    // Versions each a quarter of the budget, all used after every page: the pages spill before
+    // any version goes, then the oldest versions go.
+    const int side = std::max(1, (int)std::sqrt((double)(limit / 4) / (4. * sizeof(float))));
+    std::vector<std::string> uris;
+    std::size_t versionBytes = 0;
+    for (int i = 0; i < 8; ++i) {
+        const std::shared_ptr<LiveTextureBuffer> buffer = LiveTextureBuffer::create(side, side);
+        ASSERT_TRUE(bool(buffer));
+        versionBytes = buffer->getByteSize();
+        uris.push_back("natron://paintMemoryTest/rgba?v=" + std::to_string(i));
+        store.insert(uris.back(), buffer);
+        EXPECT_LE(PaintMemory::residentBytes(), limit) << "after version " << i;
+    }
+    EXPECT_TRUE(store.contains(uris.back()));
+    EXPECT_FALSE(store.contains(uris.front()));
+    EXPECT_GT(store.getByteSize() + PaintMemory::pageBytes() + versionBytes, limit) << "no more went than had to";
+    EXPECT_GE(store.getByteSize(), 2 * versionBytes) << "versions went only once the pages had spilled";
+    EXPECT_LE(PaintMemory::pageBytes(), (std::size_t)TexelPages::kPageBytes);
+    EXPECT_GT(TexturePaintBase::getPaintMemoryStats().pagesSpilledBytes, 0u);
+
+    // The paint is all still there, read back from its spill files.
+    ASSERT_TRUE(bool(renderTile(paint)));
+    EXPECT_LE(PaintMemory::residentBytes(), limit);
 }
 
 TEST_F(USDTexturePaintTest, AStaleDirectRenderPaintsApartAndLeavesTheBakersTexelsAlone)

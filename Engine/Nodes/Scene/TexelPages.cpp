@@ -43,6 +43,8 @@
 
 #include <OpenImageIO/imageio.h>
 
+#include "Engine/AppManager.h"
+#include "Engine/CacheTier.h"
 #include "Engine/MemoryInfo.h"
 #include "Engine/Nodes/IO/OiioReadSupport.h"
 
@@ -235,14 +237,22 @@ struct SpillFile {
  */
 class TexelPages::Budget {
 public:
+    // A budget of 0 bytes is PaintMemory's.
     explicit Budget(std::size_t bytes)
-        : limit(std::max<std::size_t>(1, bytes / kPageBytes))
+        : limit((bytes == 0) ? 0 : std::max<std::size_t>(1, bytes / kPageBytes))
     {
     }
 
+    struct Use {
+        std::weak_ptr<const Page> page;
+        // Kept here rather than in the page: reading it must not take a strong reference.
+        std::uint64_t used = 0;
+    };
+
     std::mutex mutex;
     // Resident pages, most recently used first.
-    std::list<std::weak_ptr<const Page>> lru;
+    std::list<Use> lru;
+    // In pages; 0 for PaintMemory's.
     const std::size_t limit;
 
     // With the page's mutex held.
@@ -250,6 +260,20 @@ public:
 
     // Spills or drops the pages used least recently until the resident ones fit.
     bool balance(std::string* error);
+
+    /**
+     * @brief Takes up to count of the least recently used pages off the list, only those used
+     * before before, and never the most recent one. Under no lock.
+     **/
+    std::vector<PagePtr> takeColdest(std::size_t count,
+                                     std::uint64_t before);
+
+    // Under mutex.
+    bool coldestLocked(std::uint64_t* used) const;
+
+    // Every victim is either evicted or listed again, even past a failure.
+    static bool evict(const std::vector<PagePtr>& victims,
+                      std::string* error);
 };
 
 struct TexelPages::Page {
@@ -266,7 +290,7 @@ struct TexelPages::Page {
 
     // Under the budget's mutex.
     mutable bool listed = false;
-    mutable std::list<std::weak_ptr<const Page>>::iterator lru;
+    mutable std::list<Budget::Use>::iterator lru;
 
     ~Page()
     {
@@ -368,57 +392,106 @@ struct TexelPages::Page {
 void
 TexelPages::Budget::touch(const PagePtr& page)
 {
+    const std::uint64_t used = PaintMemory::now();
     std::lock_guard<std::mutex> lock(mutex);
 
     if (page->listed) {
         lru.splice(lru.begin(), lru, page->lru);
     } else {
-        lru.push_front(page);
+        Use use;
+        use.page = page;
+        lru.push_front(std::move(use));
         page->lru = lru.begin();
         page->listed = true;
     }
+    page->lru->used = used;
+}
+
+std::vector<TexelPages::PagePtr>
+TexelPages::Budget::takeColdest(std::size_t count,
+                                std::uint64_t before)
+{
+    std::vector<PagePtr> victims;
+    std::lock_guard<std::mutex> lock(mutex);
+    std::list<Use>::iterator it = lru.end();
+
+    while ((victims.size() < count) && (it != lru.begin())) {
+        --it;
+        if (it == lru.begin()) {
+            break;
+        }
+        if (it->used >= before) {
+            break;
+        }
+        PagePtr page = it->page.lock();
+        if (!page) {
+            // Dying: its destructor takes it off the list.
+            continue;
+        }
+        page->listed = false;
+        it = lru.erase(it);
+        victims.push_back(std::move(page));
+    }
+
+    return victims;
+}
+
+bool
+TexelPages::Budget::coldestLocked(std::uint64_t* used) const
+{
+    if (lru.size() < 2) {
+        return false;
+    }
+    for (std::list<Use>::const_reverse_iterator it = lru.rbegin(); std::next(it) != lru.rend(); ++it) {
+        if (!it->page.expired()) {
+            *used = it->used;
+
+            return true;
+        }
+    }
+
+    return false;
+}
+
+bool
+TexelPages::Budget::evict(const std::vector<PagePtr>& victims,
+                          std::string* error)
+{
+    bool evicted = true;
+
+    for (const PagePtr& victim : victims) {
+        std::string evictError;
+        if (!victim->evict(victim, &evictError) && evicted) {
+            evicted = false;
+            if (error) {
+                *error = evictError;
+            }
+        }
+    }
+
+    return evicted;
 }
 
 bool
 TexelPages::Budget::balance(std::string* error)
 {
+    if (limit == 0) {
+        return PaintMemory::balance(error);
+    }
     for (;;) {
-        std::vector<PagePtr> victims;
+        std::size_t excess = 0;
         {
             std::lock_guard<std::mutex> lock(mutex);
             if (lru.size() <= limit) {
                 return true;
             }
-            std::size_t excess = lru.size() - limit;
-            std::list<std::weak_ptr<const Page>>::iterator it = lru.end();
-            while ((excess > 0) && (it != lru.begin())) {
-                --it;
-                PagePtr page = it->lock();
-                if (!page) {
-                    // Dying: its destructor takes it off the list.
-                    continue;
-                }
-                page->listed = false;
-                it = lru.erase(it);
-                --excess;
-                victims.push_back(std::move(page));
-            }
+            excess = lru.size() - limit;
         }
+        const std::vector<PagePtr> victims = takeColdest(excess, std::numeric_limits<std::uint64_t>::max());
         if (victims.empty()) {
             return true;
         }
-        // Every victim is either evicted or listed again, even past a failure.
-        bool evicted = true;
-        for (const PagePtr& victim : victims) {
-            std::string evictError;
-            if (!victim->evict(victim, &evictError) && evicted) {
-                evicted = false;
-                if (error) {
-                    *error = evictError;
-                }
-            }
-        }
-        if (!evicted) {
+        if (!evict(victims, error)) {
             return false;
         }
     }
@@ -563,18 +636,10 @@ TexelPages::~TexelPages()
 {
 }
 
-std::size_t
-TexelPages::defaultBudget()
-{
-    const U64 ram = getSystemTotalRAM();
-
-    return std::max<std::size_t>(kPageBytes * 64, (std::size_t)(ram / 4));
-}
-
 TexelPages::BudgetPtr
 TexelPages::sharedBudget()
 {
-    static const BudgetPtr budget = std::make_shared<Budget>(defaultBudget());
+    static const BudgetPtr budget = std::make_shared<Budget>(0);
 
     return budget;
 }
@@ -582,16 +647,131 @@ TexelPages::sharedBudget()
 std::size_t
 TexelPages::sharedResidentBytes()
 {
-    const BudgetPtr budget = sharedBudget();
-    std::lock_guard<std::mutex> lock(budget->mutex);
-
-    return budget->lru.size() * kPageBytes;
+    return PaintMemory::pageBytes();
 }
 
 std::size_t
 TexelPages::sharedLimitBytes()
 {
-    return sharedBudget()->limit * kPageBytes;
+    return PaintMemory::limitBytes();
+}
+
+namespace {
+struct PaintMemoryState {
+    std::atomic<std::uint64_t> clock { 0 };
+    std::atomic<std::size_t> limitOverride { 0 };
+    std::mutex versionsMutex;
+    std::shared_ptr<const PaintMemory::Versions> versions = std::make_shared<PaintMemory::Versions>();
+
+    std::shared_ptr<const PaintMemory::Versions> getVersions()
+    {
+        std::lock_guard<std::mutex> lock(versionsMutex);
+
+        return versions;
+    }
+};
+
+PaintMemoryState&
+paintMemory()
+{
+    static PaintMemoryState state;
+
+    return state;
+}
+} // anonymous namespace
+
+void
+PaintMemory::setVersions(const Versions& versions)
+{
+    PaintMemoryState& state = paintMemory();
+    std::lock_guard<std::mutex> lock(state.versionsMutex);
+
+    state.versions = std::make_shared<const Versions>(versions);
+}
+
+std::uint64_t
+PaintMemory::now()
+{
+    return paintMemory().clock.fetch_add(1, std::memory_order_relaxed) + 1;
+}
+
+std::size_t
+PaintMemory::limitBytes()
+{
+    const std::size_t forced = paintMemory().limitOverride.load();
+    if (forced != 0) {
+        return forced;
+    }
+    static const std::size_t ram = (std::size_t)getSystemTotalRAM_conditionnally();
+    // The image cache's RAM share is a preference that may change at any time.
+    const std::size_t cache = (appPTR && appPTR->getNodeCacheHost()) ? appPTR->getNodeCacheHostTier().limit() : 0;
+    const std::size_t left = (ram > cache) ? (ram - cache) / 2 : 0;
+
+    return std::max(std::max<std::size_t>(ram / 16, TexelPages::kPageBytes * 64), left);
+}
+
+void
+PaintMemory::setLimitBytes(std::size_t bytes)
+{
+    paintMemory().limitOverride.store(bytes);
+    (void)balance();
+}
+
+std::size_t
+PaintMemory::pageBytes()
+{
+    const TexelPages::BudgetPtr pages = TexelPages::sharedBudget();
+    std::lock_guard<std::mutex> lock(pages->mutex);
+
+    return pages->lru.size() * TexelPages::kPageBytes;
+}
+
+bool
+PaintMemory::coldestPage(std::uint64_t* used)
+{
+    const TexelPages::BudgetPtr pages = TexelPages::sharedBudget();
+    std::lock_guard<std::mutex> lock(pages->mutex);
+
+    return pages->coldestLocked(used);
+}
+
+std::size_t
+PaintMemory::residentBytes()
+{
+    const std::shared_ptr<const Versions> versions = paintMemory().getVersions();
+
+    return pageBytes() + (versions->residentBytes ? versions->residentBytes() : 0);
+}
+
+bool
+PaintMemory::balance(std::string* error)
+{
+    const std::shared_ptr<const Versions> held = paintMemory().getVersions();
+    const Versions& versions = *held;
+    const TexelPages::BudgetPtr pages = TexelPages::sharedBudget();
+
+    for (;;) {
+        const std::size_t limit = limitBytes();
+        const std::size_t resident = pageBytes() + (versions.residentBytes ? versions.residentBytes() : 0);
+        if (resident <= limit) {
+            return true;
+        }
+        std::uint64_t versionUsed = std::numeric_limits<std::uint64_t>::max();
+        const bool version = versions.coldest && versions.coldest(&versionUsed);
+        const std::size_t excessPages = (resident - limit + TexelPages::kPageBytes - 1) / TexelPages::kPageBytes;
+        const std::vector<TexelPages::PagePtr> victims = pages->takeColdest(excessPages, versionUsed);
+        if (!victims.empty()) {
+            if (!TexelPages::Budget::evict(victims, error)) {
+                return false;
+            }
+            continue;
+        }
+        if (version && versions.dropColdest && versions.dropColdest()) {
+            continue;
+        }
+
+        return true;
+    }
 }
 
 bool

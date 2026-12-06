@@ -55,6 +55,7 @@
 #include "Engine/AppManager.h"
 #include "Engine/CLArgs.h"
 #include "Engine/CreateNodeArgs.h"
+#include "Engine/Curve.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/GraphEditRecorder.h"
 #include "Engine/Knob.h"
@@ -1191,6 +1192,71 @@ TEST_F(LiveSessionDerivedStateTest, DragsMovesAndNewNodesFromBothSidesNeverReloa
     _host->flushLocalEdits();
 
     ASSERT_TRUE(quiesce()) << "the session did not settle";
+    expectConverged();
+    expectChecksumsMatch();
+    const std::vector<PeerState> after = statesOf(_peers);
+    for (int i = 0; i < kClientCount; ++i) {
+        EXPECT_EQ(after[i].mismatches, before[i].mismatches) << "client " << (i + 1) << ": " << _host->lastResyncReason().toStdString();
+        EXPECT_EQ(after[i].loads, before[i].loads) << "client " << (i + 1);
+    }
+}
+
+namespace {
+class HeldWritesScope {
+public:
+    HeldWritesScope()
+    {
+        EffectInstance::setQueuesWritesDuringBackgroundRendersForTesting(true);
+    }
+
+    ~HeldWritesScope()
+    {
+        EffectInstance::setQueuesWritesDuringBackgroundRendersForTesting(false);
+    }
+
+    HeldWritesScope(const HeldWritesScope&) = delete;
+    HeldWritesScope& operator=(const HeldWritesScope&) = delete;
+};
+} // namespace
+
+// A drag in the GUI sets a knob again and again while its node renders, which holds each write
+// until the render ends. The host's checksum covers the held value, which the main thread reads,
+// so the clients must have it by then; the render ending applies it and changes nothing more.
+TEST_F(LiveSessionDerivedStateTest, ADragHeldByARenderNeverReloads)
+{
+    buildComp();
+    startSession();
+    if (HasFatalFailure()) {
+        return;
+    }
+    expectConverged();
+    const std::vector<PeerState> before = statesOf(_peers);
+    NodePtr blur = hostNode("Blur1");
+    ASSERT_NE(blur, nullptr);
+    KnobDoubleBasePtr size = doubleKnob(blur, kBlurParamSize);
+    ASSERT_NE(size, nullptr);
+
+    double last = 0.;
+    {
+        HeldWritesScope held;
+        RenderingFlagSetter rendering(blur);
+        ASSERT_FALSE(blur->getEffectInstance()->isSetValueCurrentlyPossible()) << "the writes are not held, so this tests nothing";
+        for (int step = 0; step < 30; ++step) {
+            last = 3.25 + 0.37 * step;
+            KeyFrame key;
+            size->setValue(last, ViewSpec::all(), 0, eValueChangedReasonUserEdited, &key);
+            _host->flushLocalEdits();
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+            if ((step % 10) == 9) {
+                _host->broadcastChecksum();
+            }
+        }
+        ASSERT_TRUE(quiesce()) << "the session did not settle";
+        expectConverged();
+        expectChecksumsMatch();
+    }
+    ASSERT_TRUE(quiesce()) << "the session did not settle";
+    EXPECT_EQ(size->getValue(0), last);
     expectConverged();
     expectChecksumsMatch();
     const std::vector<PeerState> after = statesOf(_peers);

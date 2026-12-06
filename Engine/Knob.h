@@ -2335,6 +2335,13 @@ public:
 
 protected:
     /**
+     * @brief Records a write held until the holder's render ends as a graph edit now. The held
+     * write is already part of what the main thread reads and saves, so a peer comparing project
+     * checksums meanwhile has to have received it; the content hash moves only once it applies.
+     **/
+    void recordHeldWrite();
+
+    /**
      * @brief The value the driver of dimension gives at time and view under the render context
      * the holder is queried under on the calling thread, and true; false without a driver or a
      * context holding its variable.

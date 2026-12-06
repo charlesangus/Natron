@@ -1347,6 +1347,7 @@ Knob<T>::setValue(const T & v,
                 QMutexLocker k(&_valueMutex);
                 _guiValues[dimension] = v;
             }
+            recordHeldWrite();
             if ( !isValueChangesBlocked() ) {
                 holder->onKnobValueChanged_public(this, reason, time, view, true);
             }
@@ -1734,6 +1735,7 @@ Knob<T>::setValueAtTime(double time,
         assert(curve);
 
         setInternalCurveHasChanged(view, dimension, true);
+        recordHeldWrite();
         if (_signalSlotHandler && (QThread::currentThread() == qApp->thread())) {
             _signalSlotHandler->s_curveEditHeldForRender(view, dimension);
         }

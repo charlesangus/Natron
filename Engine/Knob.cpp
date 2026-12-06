@@ -8334,6 +8334,14 @@ KnobHelper::invalidateContentHash()
     }
 }
 
+void
+KnobHelper::recordHeldWrite()
+{
+    if (_imp->holder.load(std::memory_order_acquire) && GraphEditRecorder::isActive()) {
+        GraphEditRecorder::onKnobContentChanged(this);
+    }
+}
+
 namespace {
 
 // The reads of an expression scan, fixed once made, widened when asked by what the project

@@ -133,7 +133,14 @@ try:
             survived += 1
         check(survived == ROUNDS, "%d of %d rounds closed a playing viewer with no dialog" % (survived, ROUNDS))
 
+    def startup_viewer():
+        viewer = app.getNode("Viewer1")
+        if viewer is None:
+            viewer = create(PLUGIN_VIEWER, 600, 0)
+        return viewer
+
     def steps():
+        startup_viewer()
         ok = yield ("until", gt.viewer_up, STARTUP_TIMEOUT_S)
         require(ok, "the viewer widget is up")
         gt.close_all_panels()
@@ -150,8 +157,7 @@ try:
         size.set(60.0, 60.0, FIRST)
         size.set(160.0, 160.0, LAST)
         # The startup viewer stays, with no input, so the pane the new viewers open in is never left empty.
-        startup = app.getNode("Viewer1")
-        require(startup is not None, "the startup Viewer1 exists")
+        startup = startup_viewer()
         startup.disconnectInput(0)
         gt.close_all_panels()
         yield ("sleep", SETTLE_MS)

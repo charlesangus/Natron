@@ -178,7 +178,7 @@ Survey: `.local/tmp/m715-fast-motion-blur-options.md`. Per-pass cost looks like 
   - size: M
 - [ ] M715.P7.T2 — VM run of the timing split
   - files: this file's Decisions
-  - approach: cloud-gpu, 1080p, production device film (`utility_raster_bench.sh`) and the bench scenes, switch off and on. If `ShadeSurface` arithmetic is over ~60% of the pass, report back before P7.T3.
+  - approach: cloud-gpu, 1080p, production device film (`utility_raster_bench.sh`) and the bench scenes, switch off and on. If `ShadeSurface` arithmetic is over ~60% of the pass, report back before P7.T3. Also a heavy-texture case: a few animated 4K+ textures (a new image per frame, e.g. projected plates from image sequences), measuring per-frame texture cost (decode/convert, `buildTexels` packing, upload) against passes and Write, to confirm or refute the user's expectation that texture movement dominates per frame. Add the bench scene if none exists (synthetic sequences, kept out of LFS).
   - verify: numbers recorded with the go/no-go for P7.T3.
   - size: M
 - [ ] M715.P7.T3 — Fused visibility→shade→accumulate kernel for unlit raster frames
@@ -191,7 +191,7 @@ Survey: `.local/tmp/m715-fast-motion-blur-options.md`. Per-pass cost looks like 
   - approach: draw K samples into K visibility layers (12 B × K per pixel) and accumulate them in one dispatch; pick K against the VRAM budget, falling back to K=1.
   - verify: output identical to K=1; per-pass GPU time drops in the bench; the VRAM fallback is tested.
   - size: L
-- [ ] M715.P7.T5 — Hardware texture samplers with mips
+- [ ] M715.P7.T5 — Hardware texture samplers with mips (held until P7.T2's numbers; option chosen by the user then)
   - files: `Kernels/Texture.slang` (software trilinear over `Float4Table`, 23-72), texture upload in `Engine/Gpu` and the Utility texture tables, `Kernels/Project3D.slang`, affected goldens
   - approach: upload textures as sampled images with mips and sample through hardware samplers in every mode; keep footprint/LOD behaviour equivalent. Rounding-only golden diffs are re-recorded.
   - verify: texture tests and projection tests pass (re-recorded goldens with rounding-only diffs); texture cost drops in the bench.
@@ -214,6 +214,7 @@ Survey: `.local/tmp/m715-fast-motion-blur-options.md`. Per-pass cost looks like 
 - Answered 2026-12-05 by the user's decision to drop the stochastic path (see Decisions): the MSAA-free variant, the frame-level fallback and the knob question no longer apply.
 
 ## Decisions
+- 2026-12-06 (user): P7.T5 is held until P7.T2 measures texture cost. The implementer found that hardware sampling means a bindless texture array: descriptor indexing, GpuKernel/GpuRaster binding changes, GpuTexture mips and cancel-aware upload, with the storage-table path kept as fallback and for the CPU build. The alternatives are a cheaper software table (mip offsets, half texels) or an atlas per mip. The user expects textures to be heavy (4K+), and that with a few animated high-res textures the per-frame texture movement will dominate every other cost. P7.T2 measures that case too, and the P7.T5 option goes back to the user with those numbers.
 - 2026-12-06 (user): after the survey, do all of it: the timing split, the fused shade-accumulate kernel (with K samples per dispatch), hardware texture samplers, and an opt-in approximate "few real steps + depth-aware gap fill" mode. The approximate mode is an explicit user exception to Scope's "Out: post-process velocity blur": opt-in only, never the default. Phase 715.7 added; P6.T4's ship/drop call for analytic moves to P7.T7.
 - 2026-12-06 (user, P6.T6 UAT): analytic fell back so often in interactive testing that it was about the same as per-pass. Camera motion always falls back: `wavefrontAnalyticBins` requires one camera across samples. The user wants to investigate whether another option gives really fast motion blur; a consultant survey runs before the P6.T4 ship/drop decision.
 - 2026-12-06 (user): wants to try the analytic options interactively before deciding. New task P6.T6 exposes them as experimental Natron Utility render settings, with a UAT AppImage and steps.

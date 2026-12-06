@@ -2250,6 +2250,16 @@ AppInstancePrivate::makeRenderProcess(RenderQueueItem* item)
 {
     item->process = std::make_shared<ProcessHandler>(item->savePath, item->work.writer, item->work.firstFrame, item->work.lastFrame, item->work.frameStep);
     QObject::connect(item->process.get(), SIGNAL(processFinished(int)), _publicInterface, SLOT(onBackgroundRenderProcessFinished()));
+    // Queued because retiring can destroy the handler that is still emitting; the weak pointer
+    // keeps a later handler at the same address from being taken for this one.
+    const std::weak_ptr<ProcessHandler> weakProcess = item->process;
+    OutputEffectInstance* writer = item->work.writer;
+    AppInstance* app = _publicInterface;
+    QObject::connect(item->process.get(), &ProcessHandler::processFailedToStart, _publicInterface, [weakProcess, writer, app]() {
+        const ProcessHandlerPtr process = weakProcess.lock();
+        if (process) {
+            app->retireFailedRenderProcess(writer, process.get());
+        } }, Qt::QueuedConnection);
 }
 
 void
@@ -2568,6 +2578,12 @@ AppInstance::startNextQueuedRender(OutputEffectInstance* finishedWriter,
     for (std::list<RenderQueueItem>::const_iterator it = toStart.begin(); it != toStart.end(); ++it) {
         _imp->launchRender(*it);
     }
+}
+
+void
+AppInstance::retireFailedRenderProcess(OutputEffectInstance* writer, const ProcessHandler* process)
+{
+    startNextQueuedRender(writer, process);
 }
 
 void

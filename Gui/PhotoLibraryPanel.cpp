@@ -1486,8 +1486,10 @@ PhotoLibraryPanel::Implementation::exportSelection()
     std::vector<std::int64_t> takeIds;
     selection(&imageIds, &takeIds);
     // Takes are read from the catalog as the edits typed into the metadata pane leave it.
-    metadata->whenWritten([this, imageIds, takeIds]() {
-        if (!catalog) {
+    // The ids belong to this catalog, which another may have replaced by the time this runs.
+    const std::weak_ptr<PhotoCatalog> origin = catalog;
+    metadata->whenWritten([this, imageIds, takeIds, origin]() {
+        if (!catalog || (catalog != origin.lock()) || busy()) {
             return;
         }
         std::vector<PhotoExportItem> items;

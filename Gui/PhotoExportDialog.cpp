@@ -26,12 +26,18 @@
 #include "PhotoExportDialog.h"
 
 #include <algorithm>
+#include <atomic>
 #include <climits>
 #include <deque>
+#include <memory>
 
+#include <QtConcurrent/QtConcurrentRun>
+#include <QtCore/QDate>
+#include <QtCore/QFutureWatcher>
 #include <QtCore/QSettings>
 #include <QtCore/QSignalBlocker>
 #include <QtCore/QStringList>
+#include <QtCore/QThreadPool>
 #include <QtCore/QTimer>
 #include <QtCore/QVariant>
 #include <QtWidgets/QComboBox>
@@ -50,7 +56,9 @@
 #include <QtWidgets/QToolButton>
 #include <QtWidgets/QVBoxLayout>
 
+#include "Engine/AppManager.h"
 #include "Engine/Nodes/IO/RenderOutput.h"
+#include "Engine/Settings.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -99,11 +107,23 @@ struct PhotoExportDialog::Implementation {
     QLabel* summary = nullptr;
     QPushButton* exportButton = nullptr;
     QTimer* replanTimer = nullptr;
-    std::unique_ptr<PhotoExportJob> plan;
+    QTimer* describeTimer = nullptr;
+    std::string templatePath;
+    std::string date;
+    // Projects can only be loaded on the main thread, so each item is read once, one per event
+    // loop turn, and every edit only replans from what was read, on planPool.
+    std::vector<PhotoExportItemOutputs> describing;
+    std::shared_ptr<const std::vector<PhotoExportItemOutputs>> described;
+    QThreadPool planPool;
+    QFutureWatcher<PhotoExportPlan> planWatcher;
+    std::shared_ptr<std::atomic<bool>> planCancel;
+    bool planQueued = false;
+    std::unique_ptr<PhotoExportPlan> plan;
 
     explicit Implementation(PhotoExportDialog* owner)
         : q(owner)
     {
+        planPool.setMaxThreadCount(1);
     }
 
     void showPreset(const PhotoExportPreset& p);
@@ -111,8 +131,13 @@ struct PhotoExportDialog::Implementation {
     void fillPresetCombo(const QString& select);
     void saveAsNew();
     void removePreset();
+    void invalidate();
+    void describeNext();
     void replan();
+    void planFinished();
+    void cancelPlan();
     void showSummary();
+    void reportBackup(const std::string& backup, const QString& title);
 };
 
 void
@@ -200,12 +225,14 @@ PhotoExportDialog::Implementation::saveAsNew()
     if (!replaced) {
         presets.push_back(p);
     }
-    const std::string error = saveExportPresets(exportPresetsFile(), presets);
+    std::string backup;
+    const std::string error = saveExportPresets(exportPresetsFile(), presets, &backup);
     if (!error.empty()) {
         QMessageBox::warning(q, tr("Save Preset"), fromStd(error));
 
         return;
     }
+    reportBackup(backup, tr("Save Preset"));
     fillPresetCombo(name);
     showPreset(p);
     QSettings().setValue(QString::fromUtf8(kLastPresetKey), name);
@@ -219,8 +246,10 @@ PhotoExportDialog::Implementation::removePreset()
         return;
     }
     presets.erase(presets.begin() + index);
-    std::string error = saveExportPresets(exportPresetsFile(), presets);
+    std::string backup;
+    std::string error = saveExportPresets(exportPresetsFile(), presets, &backup);
     if (error.empty()) {
+        reportBackup(backup, tr("Delete Preset"));
         // Brings back a built-in the deleted preset was stored over.
         error = loadExportPresets(exportPresetsFile(), &presets);
     }
@@ -229,17 +258,88 @@ PhotoExportDialog::Implementation::removePreset()
     }
     fillPresetCombo(QString());
     showPreset(presets.empty() ? PhotoExportPreset() : presets[presetCombo->currentIndex()]);
+    invalidate();
+}
+
+void
+PhotoExportDialog::Implementation::reportBackup(const std::string& backup, const QString& title)
+{
+    if (!backup.empty()) {
+        QMessageBox::information(q, title, tr("The export presets file could not be read completely, so it was kept as %1 before being replaced.").arg(fromStd(backup)));
+    }
+}
+
+void
+PhotoExportDialog::Implementation::invalidate()
+{
+    cancelPlan();
+    plan.reset();
+    showSummary();
+    replanTimer->start();
+}
+
+void
+PhotoExportDialog::Implementation::cancelPlan()
+{
+    if (planCancel) {
+        planCancel->store(true);
+    }
+}
+
+void
+PhotoExportDialog::Implementation::describeNext()
+{
+    if (describing.size() < items.size()) {
+        describing.push_back(describeExportItem(items[describing.size()], templatePath));
+        showSummary();
+        describeTimer->start();
+
+        return;
+    }
+    described = std::make_shared<const std::vector<PhotoExportItemOutputs>>(std::move(describing));
+    describing.clear();
     replan();
 }
 
 void
 PhotoExportDialog::Implementation::replan()
 {
-    plan.reset(new PhotoExportJob(items, edited()));
-    plan->setDryRun(true);
-    QObject::connect(plan.get(), &PhotoExportJob::itemChanged, q, [this]() { showSummary(); });
-    QObject::connect(plan.get(), &PhotoExportJob::finished, q, [this]() { showSummary(); });
-    plan->start();
+    replanTimer->stop();
+    if (!described) {
+        return;
+    }
+    if (planWatcher.isRunning()) {
+        cancelPlan();
+        planQueued = true;
+
+        return;
+    }
+    planQueued = false;
+    plan.reset();
+    planCancel = std::make_shared<std::atomic<bool>>(false);
+    const std::shared_ptr<std::atomic<bool>> cancel = planCancel;
+    const std::shared_ptr<const std::vector<PhotoExportItemOutputs>> outputs = described;
+    const std::vector<PhotoExportItem> planItems = items;
+    const PhotoExportPreset preset = edited();
+    const std::string planDate = date;
+    planWatcher.setFuture(QtConcurrent::run(&planPool, [planItems, outputs, preset, planDate, cancel]() {
+        return planExport(planItems, *outputs, preset, planDate, *cancel);
+    }));
+    showSummary();
+}
+
+void
+PhotoExportDialog::Implementation::planFinished()
+{
+    const PhotoExportPlan result = planWatcher.result();
+    if (planQueued || result.cancelled || planCancel->load()) {
+        if (planQueued) {
+            replan();
+        }
+
+        return;
+    }
+    plan.reset(new PhotoExportPlan(result));
     showSummary();
 }
 
@@ -247,32 +347,26 @@ void
 PhotoExportDialog::Implementation::showSummary()
 {
     const int images = static_cast<int>(items.size());
-    if (!plan) {
-        summary->setText(QString());
-
-        return;
-    }
-    const int files = static_cast<int>(plan->files().size());
-    int kept = 0;
-    for (int i = 0; i < plan->itemCount(); ++i) {
-        kept += static_cast<int>(plan->item(i).kept.size());
-    }
-    const int problems = static_cast<int>(plan->errors().size());
+    const bool planned = static_cast<bool>(plan);
+    const int files = planned ? static_cast<int>(plan->files.size()) : 0;
     QString text;
-    if (plan->isFinished()) {
-        text = tr("%n file(s) will be written", nullptr, files) + tr(" for %n image(s).", nullptr, images);
+    if (!described) {
+        text = tr("Reading the images to export: %1 of %2.").arg(static_cast<int>(describing.size())).arg(images);
+    } else if (!planned) {
+        text = tr("Counting the files to write...");
     } else {
-        text = tr("Counting the files to write: %1 so far, %2 of %3 images planned.").arg(files).arg(plan->itemsDone()).arg(images);
-    }
-    if (kept > 0) {
-        text += QLatin1Char(' ') + tr("%n existing file(s) will be kept.", nullptr, kept);
-    }
-    if (problems > 0) {
-        text += QLatin1Char(' ') + tr("%n image(s) have nothing to export or cannot be exported.", nullptr, problems);
+        text = tr("%n file(s) will be written", nullptr, files) + tr(" for %n image(s).", nullptr, images);
+        if (plan->kept > 0) {
+            text += QLatin1Char(' ') + tr("%n existing file(s) will be kept.", nullptr, plan->kept);
+        }
+        const int problems = static_cast<int>(plan->problems.size());
+        if (problems > 0) {
+            text += QLatin1Char(' ') + tr("%n image(s) have nothing to export or cannot be exported.", nullptr, problems);
+        }
     }
     summary->setText(text);
     q->setProperty("natronPhotoExportPlannedFiles", files);
-    q->setProperty("natronPhotoExportPlanned", plan->isFinished());
+    q->setProperty("natronPhotoExportPlanned", planned);
 }
 
 PhotoExportDialog::PhotoExportDialog(const std::vector<PhotoExportItem>& items, const std::vector<std::string>& skipped, QWidget* parent)
@@ -416,17 +510,18 @@ PhotoExportDialog::PhotoExportDialog(const std::vector<PhotoExportItem>& items, 
     _imp->fillPresetCombo(QSettings().value(QString::fromUtf8(kLastPresetKey)).toString());
     _imp->showPreset(_imp->presets[_imp->presetCombo->currentIndex()]);
 
+    _imp->templatePath = appPTR->getCurrentSettings()->getPhotoDefaultTemplate();
+    _imp->date = QDate::currentDate().toString(QStringLiteral("yyyyMMdd")).toStdString();
     _imp->replanTimer = new QTimer(this);
     _imp->replanTimer->setSingleShot(true);
     _imp->replanTimer->setInterval(kReplanDelayMs);
     QObject::connect(_imp->replanTimer, &QTimer::timeout, this, [this]() { _imp->replan(); });
-    auto changed = [this]() {
-        _imp->plan.reset();
-        _imp->summary->setText(tr("Counting the files to write..."));
-        setProperty("natronPhotoExportPlanned", false);
-        setProperty("natronPhotoExportPlannedFiles", 0);
-        _imp->replanTimer->start();
-    };
+    _imp->describeTimer = new QTimer(this);
+    _imp->describeTimer->setSingleShot(true);
+    _imp->describeTimer->setInterval(0);
+    QObject::connect(_imp->describeTimer, &QTimer::timeout, this, [this]() { _imp->describeNext(); });
+    QObject::connect(&_imp->planWatcher, &QFutureWatcher<PhotoExportPlan>::finished, this, [this]() { _imp->planFinished(); });
+    auto changed = [this]() { _imp->invalidate(); };
     QObject::connect(_imp->presetCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, changed](int index) {
         if ((index >= 0) && (index < static_cast<int>(_imp->presets.size()))) {
             _imp->showPreset(_imp->presets[index]);
@@ -452,15 +547,28 @@ PhotoExportDialog::PhotoExportDialog(const std::vector<PhotoExportItem>& items, 
     });
     QObject::connect(buttons, &QDialogButtonBox::accepted, this, [this]() {
         QSettings().setValue(QString::fromUtf8(kLastPresetKey), _imp->presetCombo->currentText());
-        _imp->plan.reset();
+        _imp->describeTimer->stop();
+        _imp->replanTimer->stop();
+        _imp->cancelPlan();
         accept();
     });
-    QObject::connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
-    _imp->replan();
+    QObject::connect(buttons, &QDialogButtonBox::rejected, this, [this]() {
+        _imp->describeTimer->stop();
+        _imp->replanTimer->stop();
+        _imp->cancelPlan();
+        reject();
+    });
+    _imp->showSummary();
+    _imp->describeTimer->start();
 }
 
 PhotoExportDialog::~PhotoExportDialog()
 {
+    _imp->describeTimer->stop();
+    _imp->replanTimer->stop();
+    _imp->cancelPlan();
+    _imp->planWatcher.disconnect();
+    _imp->planPool.waitForDone();
 }
 
 PhotoExportPreset

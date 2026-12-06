@@ -85,23 +85,18 @@ stringField(const QJsonObject& o, const char* key)
     return o.value(QString::fromUtf8(key)).toString().toStdString();
 }
 
-// Path separators in a token value would move the files into other folders.
+// A separator, or a whole value of "." or "..", would move the files into another folder.
 std::string
 pathSafe(const std::string& value)
 {
+    if ((value == ".") || (value == "..")) {
+        return "_";
+    }
     std::string out = value;
     std::replace(out.begin(), out.end(), '/', '_');
     std::replace(out.begin(), out.end(), '\\', '_');
 
     return out;
-}
-
-std::string
-purposeOf(const NodePtr& node)
-{
-    KnobString* knob = dynamic_cast<KnobString*>(node->getKnobByName(kRenderOutputParamPurpose).get());
-
-    return knob ? knob->getValue() : std::string();
 }
 
 std::string
@@ -309,9 +304,12 @@ exportPresetsToJson(const std::vector<PhotoExportPreset>& presets)
 }
 
 std::string
-exportPresetsFromJson(const std::string& json, std::vector<PhotoExportPreset>* presets)
+exportPresetsFromJson(const std::string& json, std::vector<PhotoExportPreset>* presets, std::vector<std::string>* problems)
 {
     presets->clear();
+    std::vector<std::string> ignored;
+    std::vector<std::string>& found = problems ? *problems : ignored;
+    found.clear();
     QJsonParseError parseError;
     const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(json), &parseError);
     if (parseError.error != QJsonParseError::NoError) {
@@ -320,19 +318,36 @@ exportPresetsFromJson(const std::string& json, std::vector<PhotoExportPreset>* p
     if (!doc.isObject() || !doc.object().value(QStringLiteral("presets")).isArray()) {
         return "The export presets file holds no preset list";
     }
+    const int version = doc.object().value(QStringLiteral("version")).toInt(kPresetsFormatVersion);
+    if (version > kPresetsFormatVersion) {
+        found.push_back("the file was written in a newer format (version " + std::to_string(version) + "), so some settings may be missing");
+    }
     const QJsonArray list = doc.object().value(QStringLiteral("presets")).toArray();
-    for (const QJsonValue& value : list) {
+    for (int index = 0; index < list.size(); ++index) {
+        const QJsonValue value = list.at(index);
+        const std::string where = "entry " + std::to_string(index + 1);
         if (!value.isObject()) {
-            return "An export preset is not an object";
+            found.push_back(where + " is not a preset");
+            continue;
         }
         const QJsonObject o = value.toObject();
         PhotoExportPreset p;
         p.name = stringField(o, "name");
         if (p.name.empty()) {
-            return "An export preset has no name";
+            found.push_back(where + " has no name");
+            continue;
+        }
+        const std::string conflict = stringField(o, "conflict");
+        if (!conflict.empty() && !PhotoExportPreset::conflictFromId(conflict, &p.conflict)) {
+            found.push_back(p.name + " has an unknown conflict policy: " + conflict);
+            continue;
         }
         for (const QJsonValue& purpose : o.value(QStringLiteral("purposes")).toArray()) {
-            p.purposes.push_back(purpose.toString().toStdString());
+            if (purpose.isString()) {
+                p.purposes.push_back(purpose.toString().toStdString());
+            } else {
+                found.push_back(p.name + " has a purpose that is not text, which was dropped");
+            }
         }
         p.fileType = stringField(o, "fileType");
         p.resize = stringField(o, "resize");
@@ -342,10 +357,6 @@ exportPresetsFromJson(const std::string& json, std::vector<PhotoExportPreset>* p
         p.quality = o.value(QStringLiteral("quality")).toInt(0);
         p.folderTemplate = stringField(o, "folderTemplate");
         p.fileNameTemplate = stringField(o, "fileNameTemplate");
-        const std::string conflict = stringField(o, "conflict");
-        if (!conflict.empty() && !PhotoExportPreset::conflictFromId(conflict, &p.conflict)) {
-            return "The export preset " + p.name + " has an unknown conflict policy: " + conflict;
-        }
         presets->push_back(p);
     }
 
@@ -360,13 +371,15 @@ loadExportPresets(const std::string& file, std::vector<PhotoExportPreset>* prese
     if (!in.exists()) {
         return std::string();
     }
+    const std::string kept = " The file is copied beside itself before presets are next saved.";
     if (!in.open(QIODevice::ReadOnly)) {
-        return "Cannot read the export presets in " + file;
+        return "Cannot read the export presets in " + file + "; only the built-in presets are offered, and the file is not replaced.";
     }
     std::vector<PhotoExportPreset> stored;
-    const std::string error = exportPresetsFromJson(in.readAll().toStdString(), &stored);
+    std::vector<std::string> problems;
+    const std::string error = exportPresetsFromJson(in.readAll().toStdString(), &stored, &problems);
     if (!error.empty()) {
-        return error;
+        return error + " (" + file + "); only the built-in presets are offered." + kept;
     }
     for (const PhotoExportPreset& p : stored) {
         bool replaced = false;
@@ -381,14 +394,70 @@ loadExportPresets(const std::string& file, std::vector<PhotoExportPreset>* prese
             presets->push_back(p);
         }
     }
+    if (problems.empty()) {
+        return std::string();
+    }
+    std::string message = "Some of the export presets in " + file + " could not be read: ";
+    for (std::size_t i = 0; i < problems.size(); ++i) {
+        message += (i == 0 ? "" : "; ") + problems[i];
+    }
 
-    return std::string();
+    return message + "." + kept;
 }
 
+namespace {
+// Copies data to the first of "<file>.bak", "<file>.bak2", ... that is free or already holds it, so
+// no earlier copy is ever overwritten.
 std::string
-saveExportPresets(const std::string& file, const std::vector<PhotoExportPreset>& presets)
+backUpPresets(const QString& path, const QByteArray& data, std::string* backup)
 {
+    for (int n = 1;; ++n) {
+        const QString candidate = path + QStringLiteral(".bak") + (n == 1 ? QString() : QString::number(n));
+        QFile existing(candidate);
+        if (existing.exists()) {
+            if (existing.open(QIODevice::ReadOnly) && (existing.readAll() == data)) {
+                *backup = candidate.toStdString();
+
+                return std::string();
+            }
+            continue;
+        }
+        QSaveFile out(candidate);
+        if (!out.open(QIODevice::WriteOnly) || (out.write(data) != data.size()) || !out.commit()) {
+            return "Cannot keep a copy of the export presets file as " + candidate.toStdString() + ", so it is not replaced";
+        }
+        *backup = candidate.toStdString();
+
+        return std::string();
+    }
+}
+} // namespace
+
+std::string
+saveExportPresets(const std::string& file, const std::vector<PhotoExportPreset>& presets, std::string* backup)
+{
+    std::string kept;
     const QFileInfo info(fromStd(file));
+    if (info.exists()) {
+        QFile in(info.absoluteFilePath());
+        if (!in.open(QIODevice::ReadOnly)) {
+            return "Cannot read the export presets in " + file + ", so it is not replaced";
+        }
+        const QByteArray old = in.readAll();
+        in.close();
+        std::vector<PhotoExportPreset> parsed;
+        std::vector<std::string> problems;
+        const std::string error = exportPresetsFromJson(old.toStdString(), &parsed, &problems);
+        if (!error.empty() || !problems.empty()) {
+            const std::string failure = backUpPresets(info.absoluteFilePath(), old, &kept);
+            if (!failure.empty()) {
+                return failure;
+            }
+        }
+    }
+    if (backup) {
+        *backup = kept;
+    }
     if (!QDir().mkpath(info.absolutePath())) {
         return "Cannot create the folder " + info.absolutePath().toStdString();
     }
@@ -407,12 +476,25 @@ expandExportFolder(const std::string& folderTemplate, const std::string& imagePa
 {
     const QFileInfo image(fromStd(imagePath));
     const QString imageFolder = image.absolutePath();
-    QString folder = fromStd(folderTemplate);
-    folder.replace(QStringLiteral("{imageFolder}"), imageFolder);
-    folder.replace(QStringLiteral("{purpose}"), fromStd(pathSafe(purpose)));
-    folder.replace(QStringLiteral("{stem}"), fromStd(pathSafe(image.completeBaseName().toStdString())));
-    folder.replace(QStringLiteral("{take}"), fromStd(pathSafe(take)));
-    folder.replace(QStringLiteral("{date}"), date.empty() ? QDate::currentDate().toString(QStringLiteral("yyyyMMdd")) : fromStd(date));
+    const QString tokens[] = { QStringLiteral("{imageFolder}"), QStringLiteral("{purpose}"), QStringLiteral("{stem}"), QStringLiteral("{take}"), QStringLiteral("{date}") };
+    const QString values[] = { imageFolder, fromStd(pathSafe(purpose)), fromStd(pathSafe(image.completeBaseName().toStdString())), fromStd(pathSafe(take)),
+                               fromStd(pathSafe(date.empty() ? QDate::currentDate().toString(QStringLiteral("yyyyMMdd")).toStdString() : date)) };
+    const QString tmpl = fromStd(folderTemplate);
+    QString folder;
+    for (qsizetype i = 0; i < tmpl.size();) {
+        bool matched = false;
+        for (std::size_t t = 0; t < sizeof(tokens) / sizeof(tokens[0]); ++t) {
+            if (QStringView(tmpl).mid(i).startsWith(tokens[t])) {
+                folder += values[t];
+                i += tokens[t].size();
+                matched = true;
+                break;
+            }
+        }
+        if (!matched) {
+            folder += tmpl[i++];
+        }
+    }
     if (folder.startsWith(QStringLiteral("~/"))) {
         folder = QDir::homePath() + folder.mid(1);
     }
@@ -421,6 +503,46 @@ expandExportFolder(const std::string& folderTemplate, const std::string& imagePa
     }
 
     return QDir::cleanPath(folder).toStdString();
+}
+
+std::vector<std::string>
+removeRenderTemporaries(const std::string& target, std::int64_t pid)
+{
+    std::vector<std::string> left;
+    if (pid <= 0) {
+        return left;
+    }
+    // The image writer writes "<dir>/.<stem>.tmp-<pid>-<n><ext>" and renames it over the target.
+    const std::filesystem::path path(target);
+    const std::string prefix = "." + path.stem().string() + ".tmp-" + std::to_string(pid) + "-";
+    const std::string suffix = path.extension().string();
+    std::error_code ec;
+    std::filesystem::directory_iterator it(path.parent_path(), ec);
+    if (ec) {
+        return left;
+    }
+    std::vector<std::filesystem::path> matches;
+    for (; it != std::filesystem::directory_iterator(); it.increment(ec)) {
+        if (ec) {
+            break;
+        }
+        const std::string name = it->path().filename().string();
+        if ((name.size() <= prefix.size() + suffix.size()) || (name.compare(0, prefix.size(), prefix) != 0) || (name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0)) {
+            continue;
+        }
+        const std::string counter = name.substr(prefix.size(), name.size() - prefix.size() - suffix.size());
+        if (std::all_of(counter.begin(), counter.end(), [](char c) { return (c >= '0') && (c <= '9'); })) {
+            matches.push_back(it->path());
+        }
+    }
+    for (const std::filesystem::path& match : matches) {
+        std::error_code removeError;
+        if (!std::filesystem::remove(match, removeError) && removeError) {
+            left.push_back(match.string());
+        }
+    }
+
+    return left;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -536,6 +658,216 @@ resolveExportItems(PhotoCatalog& catalog, const std::vector<std::int64_t>& image
 }
 
 // ---------------------------------------------------------------------------------------------
+// Planning
+
+namespace {
+std::string
+loadItem(const AppInstancePtr& app, const PhotoExportItem& item, const std::string& templatePath)
+{
+    if (item.takeFile.empty()) {
+        return buildTakeGraph(app, item.imagePath, templatePath);
+    }
+    Project::OpenTarget open;
+    QString refusal;
+    if (!Project::classifyOpenTarget(fromStd(item.takeFile), &open, &refusal)) {
+        return refusal.toStdString();
+    }
+    if (!app->getProject()->loadProject(QString(), open.source)) {
+        return "Cannot load " + item.takeFile;
+    }
+
+    return std::string();
+}
+
+// The purposes an item exports, or none with *skip saying why.
+std::vector<std::string>
+choosePurposes(const std::set<std::string>& present, const PhotoExportPreset& preset, bool hasTake, std::string* skip)
+{
+    std::vector<std::string> chosen;
+    if (preset.purposes.empty()) {
+        for (const std::string& p : present) {
+            if (p != kThumbnailPurpose) {
+                chosen.push_back(p);
+            }
+        }
+    } else {
+        for (const std::string& p : preset.purposes) {
+            if (present.count(p) && (std::find(chosen.begin(), chosen.end(), p) == chosen.end())) {
+                chosen.push_back(p);
+            }
+        }
+    }
+    if (chosen.empty() && !hasTake && present.count(std::string())) {
+        chosen.push_back(std::string());
+    }
+    if (chosen.empty()) {
+        std::string wanted;
+        for (const std::string& p : preset.purposes) {
+            wanted += (wanted.empty() ? "" : ", ") + p;
+        }
+        *skip = present.empty() ? std::string("the project has no RenderOutput") : "no RenderOutput for " + (wanted.empty() ? std::string("any exported purpose") : wanted);
+    }
+
+    return chosen;
+}
+
+typedef std::vector<std::pair<std::string, std::vector<std::string>>> FolderGroups;
+
+// Purposes whose folders coincide are attached together, so their names are made distinct the
+// way attachOutputs makes them.
+FolderGroups
+groupByFolder(const std::vector<std::string>& chosen, const PhotoExportPreset& preset, const PhotoExportItem& item, const std::string& date)
+{
+    FolderGroups groups;
+    for (const std::string& p : chosen) {
+        const std::string folder = expandExportFolder(preset.folderTemplate, item.imagePath, p, item.takeName, date);
+        auto it = std::find_if(groups.begin(), groups.end(), [&folder](const FolderGroups::value_type& g) { return g.first == folder; });
+        if (it == groups.end()) {
+            groups.push_back(std::make_pair(folder, std::vector<std::string>(1, p)));
+        } else {
+            it->second.push_back(p);
+        }
+    }
+
+    return groups;
+}
+
+RenderOutputOverrides
+itemOverrides(const PhotoExportPreset& preset, const std::string& folder, const PhotoExportItem& item, const std::string& date)
+{
+    const QFileInfo image(fromStd(item.imagePath));
+    RenderOutputOverrides overrides = preset.overrides(folder);
+    overrides.stem = image.completeBaseName().toStdString();
+    overrides.sourceExtension = image.suffix().toStdString();
+    overrides.take = item.takeName;
+    overrides.version = versionToken(item.version);
+    overrides.date = date;
+
+    return overrides;
+}
+
+// The file an output writes under the conflict policy, or empty when the policy keeps the
+// existing file. Two outputs of one export never share a file, whatever the policy.
+std::string
+resolveTarget(const std::string& file, PhotoExportPreset::ConflictPolicy policy, std::set<std::string>* planned)
+{
+    std::string target = file;
+    const bool exists = QFileInfo::exists(fromStd(target));
+    if (planned->count(target)) {
+        target = freeName(target, *planned);
+    } else if (exists && (policy == PhotoExportPreset::eConflictSkip)) {
+        return std::string();
+    } else if (exists && (policy == PhotoExportPreset::eConflictUniqueName)) {
+        target = freeName(target, *planned);
+    }
+    planned->insert(target);
+
+    return target;
+}
+
+struct ItemPlan {
+    PhotoExportJob::ItemState state = PhotoExportJob::eItemDone;
+    std::string message;
+    std::vector<std::string> files;
+    std::vector<std::string> kept;
+};
+
+ItemPlan
+planItem(const PhotoExportItem& item, const PhotoExportItemOutputs& described, const PhotoExportPreset& preset, const std::string& date,
+         std::set<std::string>* planned)
+{
+    ItemPlan plan;
+    if (!described.error.empty()) {
+        plan.state = PhotoExportJob::eItemFailed;
+        plan.message = described.error;
+
+        return plan;
+    }
+    std::set<std::string> present;
+    for (const RenderOutputDescription& output : described.outputs) {
+        present.insert(output.purpose);
+    }
+    std::string skip;
+    const std::vector<std::string> chosen = choosePurposes(present, preset, !item.takeFile.empty(), &skip);
+    if (chosen.empty()) {
+        plan.state = PhotoExportJob::eItemSkipped;
+        plan.message = skip;
+
+        return plan;
+    }
+    std::vector<std::string> files;
+    for (const FolderGroups::value_type& group : groupByFolder(chosen, preset, item, date)) {
+        std::vector<std::string> groupFiles;
+        const std::string error = planOutputFiles(described.outputs, group.second, itemOverrides(preset, group.first, item, date), &groupFiles);
+        if (!error.empty()) {
+            plan.state = PhotoExportJob::eItemFailed;
+            plan.message = error;
+
+            return plan;
+        }
+        files.insert(files.end(), groupFiles.begin(), groupFiles.end());
+    }
+    for (const std::string& file : files) {
+        const std::string target = resolveTarget(file, preset.conflict, planned);
+        if (target.empty()) {
+            plan.kept.push_back(file);
+        } else {
+            plan.files.push_back(target);
+        }
+    }
+    if (plan.files.empty() && !plan.kept.empty()) {
+        plan.message = "Every output already exists and was kept";
+    }
+
+    return plan;
+}
+} // namespace
+
+PhotoExportItemOutputs
+describeExportItem(const PhotoExportItem& item, const std::string& templatePath)
+{
+    PhotoExportItemOutputs described;
+    PhotoScratchApp scratch;
+    const AppInstancePtr app = scratch.app();
+    if (!app) {
+        described.error = "Cannot create a project for the export";
+
+        return described;
+    }
+    described.error = loadItem(app, item, templatePath);
+    scratch.restoreTopLevel();
+    if (described.error.empty()) {
+        described.outputs = describeRenderOutputs(app->getProject());
+    }
+
+    return described;
+}
+
+PhotoExportPlan
+planExport(const std::vector<PhotoExportItem>& items, const std::vector<PhotoExportItemOutputs>& outputs, const PhotoExportPreset& preset,
+           const std::string& date, const std::atomic<bool>& cancel)
+{
+    PhotoExportPlan plan;
+    std::set<std::string> planned;
+    const std::size_t count = std::min(items.size(), outputs.size());
+    for (std::size_t i = 0; i < count; ++i) {
+        if (cancel.load()) {
+            plan.cancelled = true;
+
+            return plan;
+        }
+        const ItemPlan item = planItem(items[i], outputs[i], preset, date, &planned);
+        plan.files.insert(plan.files.end(), item.files.begin(), item.files.end());
+        plan.kept += static_cast<int>(item.kept.size());
+        if ((item.state == PhotoExportJob::eItemFailed) || (item.state == PhotoExportJob::eItemSkipped)) {
+            plan.problems.push_back(items[i].label + ": " + item.message);
+        }
+    }
+
+    return plan;
+}
+
+// ---------------------------------------------------------------------------------------------
 // The job
 
 namespace {
@@ -561,6 +893,14 @@ struct ItemRun {
     bool cancelled = false;
     std::vector<std::string> errors;
 };
+
+// A render that did not write its file, whose process may have left a temporary file behind.
+struct Leftover {
+    int item = 0;
+    std::string file;
+    std::int64_t pid = 0;
+    std::weak_ptr<ProcessHandler> process;
+};
 } // namespace
 
 struct PhotoExportJob::Implementation {
@@ -583,6 +923,7 @@ struct PhotoExportJob::Implementation {
     std::set<std::string> planned;
     std::vector<ProcessHandlerPtr> retiredProcesses;
     std::vector<std::unique_ptr<PhotoScratchApp>> retiredApps;
+    std::vector<Leftover> leftovers;
     QTimer grace;
 
     explicit Implementation(PhotoExportJob* owner)
@@ -603,6 +944,7 @@ struct PhotoExportJob::Implementation {
     {
         retiredProcesses.clear();
         retiredApps.clear();
+        sweepLeftovers(false);
     }
 
     void setState(int index, ItemState state, const std::string& message = std::string())
@@ -612,6 +954,22 @@ struct PhotoExportJob::Implementation {
         Q_EMIT q->itemChanged(index);
     }
 
+    void keepLeftover(const WriterRun& w)
+    {
+        if (!w.process) {
+            return;
+        }
+        Leftover l;
+        l.item = w.item;
+        l.file = w.file;
+        l.pid = w.process->startedProcessId();
+        l.process = w.process;
+        if (l.pid > 0) {
+            leftovers.push_back(l);
+        }
+    }
+
+    void sweepLeftovers(bool all);
     void prepare(int index);
     std::string attach(int index, ItemRun& run, const AppInstancePtr& app);
     void launch(const std::shared_ptr<WriterRun>& w);
@@ -619,6 +977,30 @@ struct PhotoExportJob::Implementation {
     void finishItem(int index);
     void finishIfDone();
 };
+
+// A process killed mid-write leaves its temporary file, which can only go once the process is
+// gone; all is for the job's end, when the processes are gone or about to be.
+void
+PhotoExportJob::Implementation::sweepLeftovers(bool all)
+{
+    std::vector<Leftover> waiting;
+    for (const Leftover& l : leftovers) {
+        if (!all && !l.process.expired()) {
+            waiting.push_back(l);
+            continue;
+        }
+        const std::vector<std::string> left = removeRenderTemporaries(l.file, l.pid);
+        if (left.empty() || all) {
+            continue;
+        }
+        std::string message = status[l.item].message;
+        for (const std::string& file : left) {
+            message += (message.empty() ? "" : "; ") + std::string("cannot remove the temporary file ") + file;
+        }
+        setState(l.item, status[l.item].state, message);
+    }
+    leftovers.swap(waiting);
+}
 
 void
 PhotoExportJob::Implementation::prepare(int index)
@@ -632,19 +1014,19 @@ PhotoExportJob::Implementation::prepare(int index)
 
         return;
     }
-    std::string error;
-    if (!item.takeFile.empty()) {
-        Project::OpenTarget open;
-        QString refusal;
-        if (!Project::classifyOpenTarget(fromStd(item.takeFile), &open, &refusal)) {
-            error = refusal.toStdString();
-        } else if (!app->getProject()->loadProject(QString(), open.source)) {
-            error = "Cannot load " + item.takeFile;
-        }
-    } else {
-        error = buildTakeGraph(app, item.imagePath, templatePath);
-    }
+    std::string error = loadItem(app, item, templatePath);
     run->scratch->restoreTopLevel();
+    if (error.empty() && dryRun) {
+        PhotoExportItemOutputs described;
+        described.outputs = describeRenderOutputs(app->getProject());
+        const ItemPlan plan = planItem(item, described, preset, date, &planned);
+        retiredApps.push_back(std::move(run->scratch));
+        status[index].files = plan.files;
+        status[index].kept = plan.kept;
+        setState(index, plan.state, plan.message);
+
+        return;
+    }
     if (error.empty()) {
         run->frame = app->getProject()->currentFrame();
         error = attach(index, *run, app);
@@ -660,7 +1042,7 @@ PhotoExportJob::Implementation::prepare(int index)
 
         return;
     }
-    if (dryRun || (run->pending == 0)) {
+    if (run->pending == 0) {
         retiredApps.push_back(std::move(run->scratch));
         if (status[index].files.empty() && !status[index].kept.empty()) {
             setState(index, eItemDone, "Every output already exists and was kept");
@@ -680,65 +1062,21 @@ PhotoExportJob::Implementation::attach(int index, ItemRun& run, const AppInstanc
     const PhotoExportItem& item = items[index];
     const ProjectPtr project = app->getProject();
 
-    NodesList nodes;
-    project->getNodes_recursive(nodes, true);
     std::set<std::string> present;
-    for (const NodePtr& node : nodes) {
-        if (node && (node->getPluginID() == PLUGINID_NATRON_RENDEROUTPUT)) {
-            present.insert(purposeOf(node));
-        }
+    for (const RenderOutputDescription& output : describeRenderOutputs(project)) {
+        present.insert(output.purpose);
     }
-    std::vector<std::string> chosen;
-    if (preset.purposes.empty()) {
-        for (const std::string& p : present) {
-            if (p != kThumbnailPurpose) {
-                chosen.push_back(p);
-            }
-        }
-    } else {
-        for (const std::string& p : preset.purposes) {
-            if (present.count(p) && (std::find(chosen.begin(), chosen.end(), p) == chosen.end())) {
-                chosen.push_back(p);
-            }
-        }
-    }
-    if (chosen.empty() && item.takeFile.empty() && present.count(std::string())) {
-        chosen.push_back(std::string());
-    }
+    std::string skip;
+    const std::vector<std::string> chosen = choosePurposes(present, preset, !item.takeFile.empty(), &skip);
     if (chosen.empty()) {
-        std::string wanted;
-        for (const std::string& p : preset.purposes) {
-            wanted += (wanted.empty() ? "" : ", ") + p;
-        }
-        const std::string message = present.empty() ? std::string("the project has no RenderOutput") : "no RenderOutput for " + (wanted.empty() ? std::string("any exported purpose") : wanted);
-        setState(index, eItemSkipped, message);
+        setState(index, eItemSkipped, skip);
 
-        return message;
+        return skip;
     }
 
-    // Purposes whose folders coincide are attached together, so their names are made distinct
-    // the way attachOutputs makes them.
-    std::vector<std::pair<std::string, std::vector<std::string>>> groups;
-    for (const std::string& p : chosen) {
-        const std::string folder = expandExportFolder(preset.folderTemplate, item.imagePath, p, item.takeName, date);
-        auto it = std::find_if(groups.begin(), groups.end(), [&folder](const std::pair<std::string, std::vector<std::string>>& g) { return g.first == folder; });
-        if (it == groups.end()) {
-            groups.push_back(std::make_pair(folder, std::vector<std::string>(1, p)));
-        } else {
-            it->second.push_back(p);
-        }
-    }
-
-    const QFileInfo image(fromStd(item.imagePath));
     std::vector<std::pair<NodePtr, std::string>> outputs;
-    for (const auto& group : groups) {
-        RenderOutputOverrides overrides = preset.overrides(group.first);
-        overrides.stem = image.completeBaseName().toStdString();
-        overrides.sourceExtension = image.suffix().toStdString();
-        overrides.take = item.takeName;
-        overrides.version = versionToken(item.version);
-        overrides.date = date;
-        const RenderOutputAttachResult attached = attachOutputs(project, group.second, overrides);
+    for (const FolderGroups::value_type& group : groupByFolder(chosen, preset, item, date)) {
+        const RenderOutputAttachResult attached = attachOutputs(project, group.second, itemOverrides(preset, group.first, item, date));
         if (!attached.ok()) {
             return attached.error.empty() ? std::string("cannot attach the outputs") : attached.error;
         }
@@ -750,19 +1088,9 @@ PhotoExportJob::Implementation::attach(int index, ItemRun& run, const AppInstanc
     ItemStatus& st = status[index];
     std::vector<std::shared_ptr<WriterRun>> writers;
     for (const auto& output : outputs) {
-        std::string target = output.second;
-        const bool exists = QFileInfo::exists(fromStd(target));
-        if (planned.count(target)) {
-            target = freeName(target, planned);
-        } else if (exists && (preset.conflict == PhotoExportPreset::eConflictSkip)) {
-            st.kept.push_back(target);
-            continue;
-        } else if (exists && (preset.conflict == PhotoExportPreset::eConflictUniqueName)) {
-            target = freeName(target, planned);
-        }
-        planned.insert(target);
-        if (dryRun) {
-            st.files.push_back(target);
+        const std::string target = resolveTarget(output.second, preset.conflict, &planned);
+        if (target.empty()) {
+            st.kept.push_back(output.second);
             continue;
         }
         if (target != output.second) {
@@ -816,6 +1144,10 @@ PhotoExportJob::Implementation::launch(const std::shared_ptr<WriterRun>& w)
     QObject::connect(w->process.get(), &ProcessHandler::processFailedToStart, q, [this, raw]() {
         writerFinished(raw, kFailedToStart);
     });
+    // QProcess::start() can fail before the connections above exist.
+    if (w->process->failedToStart()) {
+        writerFinished(raw, kFailedToStart);
+    }
 }
 
 void
@@ -834,18 +1166,21 @@ PhotoExportJob::Implementation::writerFinished(WriterRun* w, int code)
     if ((code == 0) && rewritten) {
         status[done->item].files.push_back(done->file);
         ++run.written;
-    } else if (!run.cancelled) {
-        const bool failedToStart = code == kFailedToStart;
-        std::string reason = failedToStart ? "the render process failed to start for " + items[done->item].label : code == 2 ? "the render process crashed"
-                                                                                                                             : (code == 1 ? "the render failed" : "the output was not written");
-        if (done->process && !failedToStart) {
-            const std::string log = done->process->getProcessLog().trimmed().toStdString();
-            const std::size_t lastLine = log.find_last_of('\n');
-            if (!log.empty()) {
-                reason += " (" + (lastLine == std::string::npos ? log : log.substr(lastLine + 1)) + ")";
+    } else {
+        keepLeftover(*done);
+        if (!run.cancelled) {
+            const bool failedToStart = code == kFailedToStart;
+            std::string reason = failedToStart ? "the render process failed to start" : code == 2 ? "the render process crashed"
+                                                                                                  : (code == 1 ? "the render failed" : "the output was not written");
+            if (done->process && !failedToStart) {
+                const std::string log = done->process->getProcessLog().trimmed().toStdString();
+                const std::size_t lastLine = log.find_last_of('\n');
+                if (!log.empty()) {
+                    reason += " (" + (lastLine == std::string::npos ? log : log.substr(lastLine + 1)) + ")";
+                }
             }
+            run.errors.push_back(QFileInfo(fromStd(done->file)).fileName().toStdString() + ": " + reason);
         }
-        run.errors.push_back(QFileInfo(fromStd(done->file)).fileName().toStdString() + ": " + reason);
     }
     if (done->process) {
         QObject::disconnect(done->process.get(), nullptr, q, nullptr);
@@ -931,6 +1266,7 @@ PhotoExportJob::~PhotoExportJob()
             continue;
         }
         QObject::disconnect(w->process.get(), nullptr, this, nullptr);
+        _imp->keepLeftover(*w);
         const std::unique_ptr<ItemRun>& run = _imp->runs[w->item];
         if (run && run->scratch && run->scratch->app()) {
             run->scratch->app()->releaseRenderSaveFile(w->process->getProjectPath());
@@ -938,8 +1274,10 @@ PhotoExportJob::~PhotoExportJob()
     }
     _imp->active.clear();
     _imp->queue.clear();
-    _imp->dropRetired();
+    _imp->retiredProcesses.clear();
+    _imp->retiredApps.clear();
     _imp->runs.clear();
+    _imp->sweepLeftovers(true);
 }
 
 void

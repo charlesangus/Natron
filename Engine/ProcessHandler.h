@@ -98,6 +98,8 @@ class ProcessHandler
     QString _processLog; //< used to record the log of the process
     QStringList _processArgs;
     QString _projectPath; //< the project file the process loads
+    bool _failedToStart = false;
+    qint64 _pid = 0;
 
 public:
     /**
@@ -122,6 +124,18 @@ public:
     const QString& getProjectPath() const
     {
         return _projectPath;
+    }
+
+    /// Whether the process failed to start, which startProcess() itself may already report.
+    bool failedToStart() const
+    {
+        return _failedToStart;
+    }
+
+    /// The id the process was started with, kept after it ends; 0 when it never started.
+    qint64 startedProcessId() const
+    {
+        return _pid;
     }
 
     /**

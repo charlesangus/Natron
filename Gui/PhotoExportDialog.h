@@ -42,8 +42,12 @@ NATRON_NAMESPACE_ENTER
 /**
  * @brief Picks and edits the preset the selected tiles are exported with. Presets can be saved
  * under a new name or deleted (built-ins excepted). While open, the dialog counts the files the
- * export would write by planning it in the background, and lists the tiles that cannot be
- * exported.
+ * export would write, and lists the tiles that cannot be exported. Each image's project is read
+ * once, one per event loop turn; each edit then replans on a worker thread, cancelling the plan
+ * it replaces.
+ *
+ * Publishes for scripts: natronPhotoExportPlanned (the count is current) and
+ * natronPhotoExportPlannedFiles.
  **/
 class PhotoExportDialog : public QDialog {
     GCC_DIAG_SUGGEST_OVERRIDE_OFF

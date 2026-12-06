@@ -26,8 +26,11 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <vector>
@@ -256,7 +259,147 @@ TEST(PhotoExportPresets, BuiltInsAndJsonRoundTrip)
 
     std::vector<PhotoExportPreset> parsed;
     EXPECT_NE(std::string(), exportPresetsFromJson("not json", &parsed));
-    EXPECT_NE(std::string(), exportPresetsFromJson("{\"presets\": [{\"fileType\": \"jpg\"}]}", &parsed));
+    std::vector<std::string> problems;
+    EXPECT_EQ(std::string(), exportPresetsFromJson("{\"presets\": [{\"fileType\": \"jpg\"}]}", &parsed, &problems));
+    EXPECT_TRUE(parsed.empty());
+    EXPECT_EQ((std::size_t)1, problems.size());
+}
+
+namespace {
+std::string
+readText(const std::string& path)
+{
+    std::ifstream in(path, std::ios::binary);
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+
+    return text;
+}
+
+void
+writeText(const std::string& path, const std::string& text)
+{
+    std::ofstream out(path, std::ios::binary);
+    out << text;
+}
+} // namespace
+
+TEST(PhotoExportPresets, BadEntriesAreSkippedAndReported)
+{
+    const std::string json = "{\"version\": 1, \"presets\": ["
+                             "{\"name\": \"Good\", \"fileType\": \"png\", \"purposes\": [\"web\", 7, \"print\"]},"
+                             "42,"
+                             "{\"fileType\": \"jpg\"},"
+                             "{\"name\": \"Odd\", \"conflict\": \"explode\"},"
+                             "{\"name\": \"Also good\", \"conflict\": \"skip\"}]}";
+    std::vector<PhotoExportPreset> parsed;
+    std::vector<std::string> problems;
+    ASSERT_EQ(std::string(), exportPresetsFromJson(json, &parsed, &problems));
+    ASSERT_EQ((std::size_t)2, parsed.size());
+    EXPECT_EQ(std::string("Good"), parsed[0].name);
+    ASSERT_EQ((std::size_t)2, parsed[0].purposes.size()) << "a purpose that is not text is dropped, not made empty";
+    EXPECT_EQ(std::string("web"), parsed[0].purposes[0]);
+    EXPECT_EQ(std::string("print"), parsed[0].purposes[1]);
+    EXPECT_EQ(std::string("Also good"), parsed[1].name);
+    EXPECT_EQ(PhotoExportPreset::eConflictSkip, parsed[1].conflict);
+    EXPECT_EQ((std::size_t)4, problems.size()) << "the purpose, the number, the nameless entry and the unknown policy";
+
+    problems.clear();
+    ASSERT_EQ(std::string(), exportPresetsFromJson("{\"version\": 99, \"presets\": [{\"name\": \"Later\"}]}", &parsed, &problems));
+    EXPECT_EQ((std::size_t)1, parsed.size()) << "a newer format is still read";
+    EXPECT_EQ((std::size_t)1, problems.size()) << "a newer format is reported";
+
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string file = dir.path().toStdString() + "/PhotoExportPresets.json";
+    writeText(file, json);
+    std::vector<PhotoExportPreset> loaded;
+    const std::string message = loadExportPresets(file, &loaded);
+    EXPECT_NE(std::string(), message) << "the entries left out are reported";
+    const std::size_t builtIns = builtInExportPresets().size();
+    ASSERT_EQ(builtIns + 2, loaded.size()) << "the valid entries still load";
+    EXPECT_EQ(std::string("Good"), loaded[builtIns].name);
+}
+
+TEST(PhotoExportPresets, SavingOverAnUnreadableFileKeepsIt)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string file = dir.path().toStdString() + "/PhotoExportPresets.json";
+    const std::string partial = "{\"presets\": [{\"name\": \"Kept\"}, {\"name\": \"Odd\", \"conflict\": \"explode\"}]}";
+    writeText(file, partial);
+
+    std::vector<PhotoExportPreset> presets;
+    loadExportPresets(file, &presets);
+    PhotoExportPreset added;
+    added.name = "Added";
+    presets.push_back(added);
+    std::string backup;
+    ASSERT_EQ(std::string(), saveExportPresets(file, presets, &backup));
+    EXPECT_EQ(file + ".bak", backup);
+    EXPECT_EQ(partial, readText(backup)) << "the original file is kept as it was";
+
+    std::vector<PhotoExportPreset> parsed;
+    std::vector<std::string> problems;
+    ASSERT_EQ(std::string(), exportPresetsFromJson(readText(file), &parsed, &problems));
+    EXPECT_TRUE(problems.empty());
+    ASSERT_EQ((std::size_t)2, parsed.size());
+    EXPECT_EQ(std::string("Kept"), parsed[0].name);
+    EXPECT_EQ(std::string("Added"), parsed[1].name);
+
+    backup = "unset";
+    ASSERT_EQ(std::string(), saveExportPresets(file, presets, &backup));
+    EXPECT_EQ(std::string(), backup) << "a file that parses fully is replaced without a copy";
+
+    writeText(file, "not json");
+    ASSERT_EQ(std::string(), saveExportPresets(file, presets, &backup));
+    EXPECT_EQ(file + ".bak2", backup) << "an earlier copy holding other data is never overwritten";
+    EXPECT_EQ(partial, readText(file + ".bak"));
+    EXPECT_EQ(std::string("not json"), readText(file + ".bak2"));
+
+    writeText(file, "not json");
+    ASSERT_EQ(std::string(), saveExportPresets(file, presets, &backup));
+    EXPECT_EQ(file + ".bak2", backup) << "a copy already holding the same data is reused";
+    EXPECT_FALSE(QFileInfo::exists(QString::fromStdString(file + ".bak3")));
+}
+
+TEST(PhotoExportPresets, FolderTokensStayInsideTheirFolder)
+{
+    EXPECT_EQ(std::string("/srv/_/x"), expandExportFolder("/srv/{purpose}/x", "/photos/IMG_1.jpg", "..", ""));
+    EXPECT_EQ(std::string("/srv/_/x"), expandExportFolder("/srv/{take}/x", "/photos/IMG_1.jpg", "web", "."));
+    EXPECT_EQ(std::string("/srv/.._.._etc"), expandExportFolder("/srv/{purpose}", "/photos/IMG_1.jpg", "../../etc", ""));
+    EXPECT_EQ(std::string("/srv/a_b"), expandExportFolder("/srv/{take}", "/photos/IMG_1.jpg", "", "a\\b"));
+    EXPECT_EQ(std::string("/srv/{take}/bw"), expandExportFolder("/srv/{purpose}/{take}", "/photos/IMG_1.jpg", "{take}", "bw"))
+        << "a substituted value is not expanded again";
+    EXPECT_EQ(std::string("/srv/{stem}"), expandExportFolder("/srv/{purpose}", "/photos/IMG_1.jpg", "{stem}", ""));
+}
+
+TEST(PhotoExportTemporaries, OnlyTheProcessFilesAreRemoved)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string base = dir.path().toStdString();
+    const std::string target = base + "/A_web.jpg";
+    const std::vector<std::string> ours = { base + "/.A_web.tmp-4242-0.jpg", base + "/.A_web.tmp-4242-17.jpg" };
+    const std::vector<std::string> theirs = { base + "/.A_web.tmp-4243-0.jpg", base + "/.A_web.tmp-4242-x.jpg", base + "/.A_web.tmp-4242-0.png",
+                                              base + "/.B_web.tmp-4242-0.jpg", base + "/A_web.jpg" };
+    for (const std::string& f : ours) {
+        writeText(f, "partial");
+    }
+    for (const std::string& f : theirs) {
+        writeText(f, "keep");
+    }
+
+    EXPECT_TRUE(removeRenderTemporaries(target, 0).empty());
+    EXPECT_TRUE(QFileInfo::exists(QString::fromStdString(ours[0]))) << "no process id removes nothing";
+
+    EXPECT_TRUE(removeRenderTemporaries(target, 4242).empty());
+    for (const std::string& f : ours) {
+        EXPECT_FALSE(QFileInfo::exists(QString::fromStdString(f))) << f;
+    }
+    for (const std::string& f : theirs) {
+        EXPECT_TRUE(QFileInfo::exists(QString::fromStdString(f))) << f;
+    }
+    EXPECT_TRUE(removeRenderTemporaries(base + "/missing/A_web.jpg", 4242).empty());
 }
 
 TEST(PhotoExportPresets, FolderTemplates)
@@ -304,6 +447,20 @@ TEST_F(PhotoExportFixture, AllPurposesWritesEveryOutputOfEachImage)
     EXPECT_EQ((std::size_t)5, plan.files().size()) << describe(plan);
     EXPECT_FALSE(exists(folder + "/export")) << "a dry run writes nothing";
 
+    std::vector<PhotoExportItemOutputs> outputs;
+    for (const PhotoExportItem& item : items) {
+        outputs.push_back(describeExportItem(item, std::string()));
+    }
+    const std::atomic<bool> keepGoing(false);
+    const PhotoExportPlan counted = planExport(items, outputs, allPurposes("{imageFolder}/export/{purpose}", PhotoExportPreset::eConflictUniqueName),
+                                               std::string(), keepGoing);
+    EXPECT_FALSE(counted.cancelled);
+    EXPECT_TRUE(counted.problems.empty());
+    std::vector<std::string> countedFiles = counted.files;
+    const std::atomic<bool> stop(true);
+    EXPECT_TRUE(planExport(items, outputs, allPurposes("{imageFolder}/export/{purpose}", PhotoExportPreset::eConflictUniqueName), std::string(), stop)
+                    .cancelled);
+
     PhotoExportJob job(items, allPurposes("{imageFolder}/export/{purpose}", PhotoExportPreset::eConflictUniqueName));
     job.setMaxParallel(2);
     runJob(job);
@@ -325,8 +482,10 @@ TEST_F(PhotoExportFixture, AllPurposesWritesEveryOutputOfEachImage)
     std::sort(expected.begin(), expected.end());
     std::sort(written.begin(), written.end());
     std::sort(planned.begin(), planned.end());
+    std::sort(countedFiles.begin(), countedFiles.end());
     EXPECT_EQ(expected, written);
     EXPECT_EQ(expected, planned);
+    EXPECT_EQ(expected, countedFiles) << "the dialog's count plans like a dry run";
 
     expectImage(folder + "/export/web/A_web.jpg", "jpeg", 32, 16, 8);
     expectImage(folder + "/export/web/B_web.jpg", "jpeg", 32, 16, 8);

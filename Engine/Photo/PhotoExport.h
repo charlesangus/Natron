@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -37,11 +38,11 @@
 #include <QtCore/QTimer>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Photo/RenderOutputAttach.h"
 
 NATRON_NAMESPACE_ENTER
 
 class PhotoCatalog;
-struct RenderOutputOverrides;
 
 /**
  * @brief How an export renders a catalog image's take: which RenderOutput purposes, the output
@@ -98,20 +99,34 @@ std::string exportPresetsFile();
 /// The presets as a JSON document, built-ins left out.
 std::string exportPresetsToJson(const std::vector<PhotoExportPreset>& presets);
 
-/// Parses a document exportPresetsToJson() wrote. Fields a preset lacks keep their defaults; a
-/// preset with no name, or a document that is not one, is an error.
-std::string exportPresetsFromJson(const std::string& json, std::vector<PhotoExportPreset>* presets);
+/// Parses a document exportPresetsToJson() wrote. Fields a preset lacks keep their defaults. An
+/// entry that is not a valid preset (not an object, no name, an unknown conflict policy) is left
+/// out, and a purpose that is not a string is dropped; each is described in *problems, as is a
+/// document of a newer format version, whose presets are still read. A document that is not a
+/// preset list is an error and yields no presets.
+std::string exportPresetsFromJson(const std::string& json, std::vector<PhotoExportPreset>* presets,
+                                  std::vector<std::string>* problems = nullptr);
 
 /// The built-ins followed by the presets stored in file; a stored preset named like a built-in
-/// replaces it in place. A file that does not exist holds no presets.
+/// replaces it in place. A file that does not exist holds no presets. The presets of a file that
+/// is only partly readable are still loaded, with an error naming what was left out.
 std::string loadExportPresets(const std::string& file, std::vector<PhotoExportPreset>* presets);
 
-/// Stores the presets that are not built-ins in file, creating its folder.
-std::string saveExportPresets(const std::string& file, const std::vector<PhotoExportPreset>& presets);
+/// Stores the presets that are not built-ins in file, creating its folder. A file there that does
+/// not parse completely is first copied beside it ("<file>.bak", "<file>.bak2", ...), named in
+/// *backup, so presets the load left out are never lost; a file that cannot be read is not replaced.
+std::string saveExportPresets(const std::string& file, const std::vector<PhotoExportPreset>& presets,
+                              std::string* backup = nullptr);
 
-/// Expands a folder template for one image and purpose into an absolute, clean path.
+/// Expands a folder template for one image and purpose into an absolute, clean path. Tokens are
+/// expanded in one pass, so a value holding a token stays as it is; the values are made single
+/// folder names (separators become '_', and so does a value of "." or "..").
 std::string expandExportFolder(const std::string& folderTemplate, const std::string& imagePath, const std::string& purpose,
                                const std::string& take, const std::string& date = std::string());
+
+/// Removes the temporary files the render process pid left beside target, named as the image
+/// writer names them, and returns those it could not remove.
+std::vector<std::string> removeRenderTemporaries(const std::string& target, std::int64_t pid);
 
 /**
  * @brief One catalog image to export: the latest version of one of its takes, or the default
@@ -132,6 +147,32 @@ struct PhotoExportItem {
 /// in the catalog are left out and described in *skipped.
 std::string resolveExportItems(PhotoCatalog& catalog, const std::vector<std::int64_t>& imageIds, const std::vector<std::int64_t>& takeIds,
                                std::vector<PhotoExportItem>* items, std::vector<std::string>* skipped);
+
+/// One item's project as an export plan needs it: its RenderOutputs, or why it could not be read.
+struct PhotoExportItemOutputs {
+    std::string error;
+    std::vector<RenderOutputDescription> outputs;
+};
+
+/// Loads the item's take, or builds the default template graph from templatePath, in a project
+/// of its own and describes its RenderOutputs. Call from the main thread.
+PhotoExportItemOutputs describeExportItem(const PhotoExportItem& item, const std::string& templatePath);
+
+/// The files an export would write, as a dry-run PhotoExportJob lists them.
+struct PhotoExportPlan {
+    std::vector<std::string> files;
+    int kept = 0; ///< existing files the skip policy would leave alone
+    std::vector<std::string> problems; ///< "<label>: <message>" for each item skipped or failed
+    bool cancelled = false;
+};
+
+/**
+ * @brief Plans the export of items[i] from outputs[i], for the first outputs.size() items, the way
+ * a dry-run PhotoExportJob does, with date as {date}. Touches no project, so any thread may call
+ * it; it stops early, marking the plan cancelled, once *cancel is set.
+ **/
+PhotoExportPlan planExport(const std::vector<PhotoExportItem>& items, const std::vector<PhotoExportItemOutputs>& outputs,
+                           const PhotoExportPreset& preset, const std::string& date, const std::atomic<bool>& cancel);
 
 /**
  * @brief Exports items through a preset. Each item is loaded into a project of its own, given

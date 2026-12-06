@@ -158,6 +158,7 @@ ProcessHandler::startProcess()
         return;
     }
     _process->start(QCoreApplication::applicationFilePath(), _processArgs);
+    _pid = _process->processId();
 }
 
 const QString &
@@ -278,6 +279,7 @@ ProcessHandler::onProcessError(QProcess::ProcessError err)
 {
     if (err == QProcess::FailedToStart) {
         const std::string scriptName = _writer->getScriptName();
+        _failedToStart = true;
         // A listener may retire this render's app and writer, so nothing of them is used after the emit.
         Q_EMIT processFailedToStart();
         Dialogs::errorDialog(scriptName, tr("The render process failed to start.").toStdString());

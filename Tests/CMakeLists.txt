@@ -35,6 +35,7 @@ set(Tests_SOURCES
     CacheDiskTierProcess_Test.cpp
     CacheHostTier_Test.cpp
     CacheRetention_Test.cpp
+    MallocDefaults_Test.cpp
     CacheStress.cpp
     CacheStress_Test.cpp
     CacheStressConcurrent_Test.cpp

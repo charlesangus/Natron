@@ -1,0 +1,37 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+#ifndef NATRON_ENGINE_MALLOCDEFAULTS_H
+#define NATRON_ENGINE_MALLOCDEFAULTS_H
+
+#include "Global/Macros.h"
+
+NATRON_NAMESPACE_ENTER
+
+/**
+ * @brief Tunes glibc malloc so large freed buffers are returned to the OS instead of piling up as
+ * free heap. Linux/glibc only. Idempotent, and must run before worker threads start allocating.
+ * NATRON_MALLOC_DEFAULTS=1 keeps the glibc defaults; a user-set MALLOC_ARENA_MAX is respected.
+ * @returns true if the tuning was applied.
+ **/
+bool applyMallocDefaults();
+
+NATRON_NAMESPACE_EXIT
+
+#endif // NATRON_ENGINE_MALLOCDEFAULTS_H

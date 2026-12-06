@@ -108,6 +108,7 @@ The bench case is `overlay_warp` with chain `none`: one Roto node with **every s
 
   Targets: none/500 ≤ 30 **met** (16.8); none/100 ≤ 8 **met** (3.8); zero stalls **missed**: every remaining stall at 500 shapes (50–125 ms) overlaps a pen motion whose Roto hover handling takes ~29–32 ms in the GUI, against a 4.4 ms headless median (`RotoHoverHitTest`). Being diagnosed before it goes to the user.
 - 2026-12-06 — **Hover diagnosis (opus consultant).** The ~30 ms is the selected-tangent loop in `onOverlayPenMotion`, which tests `isNearbyTangent` on all 12,000 selected points (500 × 24) every move, about 2.4 µs each; P4.T6's box filter skipped curves, points and feather bars but not tangents. The headless test used 4-point squares (2,000 points), so it read 4.4 ms. Adaptive tessellation did not regress hover: the P4.T9 VM's CPU was ~30% slower on every move (Ryzen 9 3900X vs EPYC 7K62). **PM call:** P4.T10 box-filters the tangent loop per shape and makes the headless test match the bench; then P4.T11 re-benches.
+- 2026-12-06 — **P4.T10 + P4.T11.** d498382044 (gate run 47649581960: 1261/1261, GUI scripts green, screenshots identical to the approved adaptive set; headless hover over 500 selected 24-point shapes median 3.1 ms). Re-bench `.local/vast/runs/cloud-gpu-20261206T135436Z/out/m766` (EPYC 7K62, same CPU as P4.T9): none/100 p95 4.5, stalls 0, pen p50 2.2; none/500 p95 17.0, stalls 18 (max 98), pen p50 15.0 / p95 20.9; lens/500 p95 14.9, stalls 8 (max 82), pen 16.4; all/500 p95 14.9, stalls 6 (max 124), pen 6.0. Redraw targets stay met; **zero stalls still missed**: remaining stalls are 55–124 ms, most overlapping a 15–21 ms pen motion, some overlapping none, and GUI hover (15 ms) is still ~5× the headless 3.1 ms. **PM call:** the user's standing rule (no viewer stalls as a known limitation) means attributing every remaining stall before putting it to the user (P4.T12).
 
 
 ## Phase 766.1: Measure
@@ -282,16 +283,22 @@ The bench case is `overlay_warp` with chain `none`: one Roto node with **every s
   - verify: dated table and each target marked met or missed; misses go to the user.
   - size: M
 
-- [ ] M766.P4.T10 — Box-filter the selected-tangent hover loop
+- [x] M766.P4.T10 — Box-filter the selected-tangent hover loop
   - files: `Engine/Bezier.{h,cpp}`, `Engine/RotoCurveInteract.{h,cpp}`, `Tests/RotoHoverHitTest_Test.cpp`
   - approach: a handle box (every control and feather point with both handles, as `isNearbyTangent` reads them) cached in `BezierOverlayPolygons`; the tangent loop walks selected points per shape and skips shapes whose box misses the cursor by the tangent tolerance; exact path when no box.
   - verify: a 500 × 24-point all-selected fixture; an empty-space hover makes 0 `isNearbyTangent` calls; filtered and exact results (including the cursor) match over a grid including handles and just outside each box; gate green.
   - size: L
 
-- [ ] M766.P4.T11 — Re-bench after the tangent filter
+- [x] M766.P4.T11 — Re-bench after the tangent filter
   - files: `PLAN/MILESTONES/M766-roto-overlay-draw-speed.md` (`## Decisions`)
   - approach: as P4.T9; record the VM's CPU model.
   - verify: dated table; stalls target met or missed; a miss goes to the user.
+  - size: M
+
+- [ ] M766.P4.T12 — Attribute the remaining stalls at 500 shapes
+  - files: `PLAN/MILESTONES/M766-roto-overlay-draw-speed.md` (`## Decisions`); data under `.local/vast/runs/cloud-gpu-20261206T135436Z/out/m766`
+  - approach: line up `stalls.jsonl`, the overlay pass records and the pen records in the none/500 op window; name what fills each stall beyond the pen and redraw time, and why GUI hover costs ~5× headless.
+  - verify: a dated entry naming the cause of each stall class with numbers, and the fix or the question for the user.
   - size: M
 
 **Verification gate:** a remote release build of the F25 lane is green, with these ctest tests passing: `RotoOverlayDrawSpeed_Test`, `RotoCurvesOverlayCache_Test` (including `TrackLinkedPointMoveRebuildsItsList`), `NodeOverlayRenderer_Test` (the batch setup-count and pixel-identity cases), `OverlayPointMap_Test` and `OverlayPath_Test`, plus the full suite. The remote gate with `--gui` runs `m766_roto_overlay_draw.py` (0 differing pixels against the base references, scale 1 and 2), `m434_overlay_cache.py` and `m435_overlays_through_warps.py` green. P3.T1's sitting shows that the Decisions targets are met (or the user accepts the revised numbers), and the user approves the screenshots.

@@ -27,6 +27,7 @@
 
 #include <future>
 #include <list>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -44,10 +45,12 @@
 #include "Engine/Knob.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Color/Grade.h"
 #include "Engine/Project.h"
 
 NATRON_NAMESPACE_USING
+NATRON_PYTHON_NAMESPACE_USING
 
 namespace {
 
@@ -96,14 +99,31 @@ listens(const KnobIPtr& driver,
     return (found != listeners.end()) && (dimension < (int)found->second.size()) && found->second[dimension].isListening;
 }
 
-// A knob may outlive its effect, but must then point at no holder rather than at freed memory. Every
-// knob checked here belongs to an effect.
+KnobHolder*
+pinnedHolder(const KnobIPtr& knob,
+             KnobHolderPtr* pin)
+{
+    const KnobHelper* helper = dynamic_cast<const KnobHelper*>(knob.get());
+
+    return helper ? helper->pinHolder(pin) : 0;
+}
+
+KnobHolderPtr
+holderPin(const KnobIPtr& knob)
+{
+    KnobHolderPtr pin;
+    (void)pinnedHolder(knob, &pin);
+
+    return pin;
+}
+
+// A knob may outlive its holder, but must then point at no holder rather than at freed memory.
 bool
 holderIsLive(const KnobIPtr& knob)
 {
-    KnobHolder* holder = 0;
+    KnobHolderPtr pin;
 
-    return !knob->getHolder() || (EffectInstance::lockHolder(*knob, &holder) != nullptr);
+    return !knob->getHolder() || (pinnedHolder(knob, &pin) != 0);
 }
 
 std::string
@@ -111,6 +131,27 @@ readExpression(const NodePtr& driver,
                const char* knobName)
 {
     return driver->getScriptName() + "." + knobName + ".getValue(0)";
+}
+
+KnobColorPtr
+colorKnob(const KnobIPtr& knob)
+{
+    return std::dynamic_pointer_cast<KnobColor>(knob);
+}
+
+bool
+readsMetadataOf(const NodePtr& driver,
+                const KnobIPtr& reader)
+{
+    std::list<std::pair<KnobIPtr, int>> readers;
+    driver->getMetadataReaders(&readers);
+    for (std::list<std::pair<KnobIPtr, int>>::const_iterator it = readers.begin(); it != readers.end(); ++it) {
+        if (it->first == reader) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 } // namespace
@@ -158,6 +199,336 @@ TEST_F(ProjectResetListenersTest, ResetFreesAReaderWhoseKnobLivesOn)
     g = ReaderOverDriver();
     getApp()->getProject()->reset(false, true);
     EXPECT_TRUE(holderIsLive(detached));
+}
+
+// A render thread reading the driver's knob through the reader's expression pins the driver while the
+// driver's node is deleted.
+TEST_F(ProjectResetListenersTest, LifetimeReferenceKeepsDeletedDriverAlive)
+{
+    ReaderOverDriver g;
+    ASSERT_TRUE(build(getApp(), &g));
+    ASSERT_NO_THROW(g.readerWhite->setExpression(0, readExpression(g.driver, kGradeParamWhite), false, true));
+    ASSERT_TRUE(listens(g.driverWhite, g.readerWhite, 0));
+
+    const EffectInstanceWPtr w = g.driver->getEffectInstance();
+    KnobHolderPtr pin = holderPin(g.driverWhite);
+    ASSERT_TRUE(pin != nullptr);
+    EXPECT_TRUE(pin.get() == static_cast<KnobHolder*>(w.lock().get()));
+
+    g.driver->destroyNode(true, false);
+    g.driver.reset();
+    EXPECT_FALSE(w.expired());
+
+    pin.reset();
+    EXPECT_TRUE(w.expired());
+    EXPECT_TRUE(holderPin(g.driverWhite) == nullptr);
+    EXPECT_EQ(nullptr, g.driverWhite->getHolder());
+
+    std::string error;
+    EXPECT_FALSE(g.readerWhite->isExpressionValid(0, &error));
+    const KnobColorPtr readerWhite = std::dynamic_pointer_cast<KnobColor>(g.readerWhite);
+    ASSERT_TRUE(readerWhite != nullptr);
+    EXPECT_DOUBLE_EQ(readerWhite->getDefaultValue(0), readerWhite->getValue(0));
+}
+
+TEST_F(ProjectResetListenersTest, DeletedDriverIsGoneWithoutALifetimeReference)
+{
+    ReaderOverDriver g;
+    ASSERT_TRUE(build(getApp(), &g));
+    ASSERT_NO_THROW(g.readerWhite->setExpression(0, readExpression(g.driver, kGradeParamWhite), false, true));
+
+    const EffectInstanceWPtr w = g.driver->getEffectInstance();
+    g.driver->destroyNode(true, false);
+    g.driver.reset();
+    EXPECT_TRUE(w.expired());
+    EXPECT_TRUE(holderPin(g.driverWhite) == nullptr);
+}
+
+// The reader is connected to the driver, so the driver's teardown refreshes it while the driver
+// still resolves from Python.
+TEST_F(ProjectResetListenersTest, DeletedDriverInvalidatesTheReadersExpression)
+{
+    ReaderOverDriver g;
+    ASSERT_TRUE(build(getApp(), &g));
+    const KnobColorPtr driverWhite = colorKnob(g.driverWhite);
+    const KnobColorPtr readerWhite = colorKnob(g.readerWhite);
+    ASSERT_TRUE(driverWhite != nullptr);
+    ASSERT_TRUE(readerWhite != nullptr);
+    driverWhite->setValue(0.25, ViewSpec::all(), 0);
+    ASSERT_NO_THROW(g.readerWhite->setExpression(0, readExpression(g.driver, kGradeParamWhite), false, true));
+    ASSERT_TRUE(listens(g.driverWhite, g.readerWhite, 0));
+    ASSERT_DOUBLE_EQ(0.25, readerWhite->getValue(0));
+
+    g.driver->destroyNode(true, false);
+    g.driver.reset();
+
+    std::string error;
+    EXPECT_FALSE(g.readerWhite->isExpressionValid(0, &error));
+    EXPECT_FALSE(error.empty());
+    EXPECT_NE(0.25, readerWhite->getValue(0));
+    EXPECT_DOUBLE_EQ(readerWhite->getDefaultValue(0), readerWhite->getValue(0));
+}
+
+// Removing a node from the graph and undoing it, as the node graph's remove command does.
+TEST_F(ProjectResetListenersTest, UndoingADriversDeletionRevivesTheReadersExpression)
+{
+    ReaderOverDriver g;
+    ASSERT_TRUE(build(getApp(), &g));
+    const KnobColorPtr driverWhite = colorKnob(g.driverWhite);
+    const KnobColorPtr readerWhite = colorKnob(g.readerWhite);
+    ASSERT_TRUE(driverWhite != nullptr);
+    ASSERT_TRUE(readerWhite != nullptr);
+    driverWhite->setValue(0.25, ViewSpec::all(), 0);
+    ASSERT_NO_THROW(g.readerWhite->setExpression(0, readExpression(g.driver, kGradeParamWhite), false, true));
+    ASSERT_DOUBLE_EQ(0.25, readerWhite->getValue(0));
+
+    std::list<NodePtr> outputs;
+    outputs.push_back(g.reader);
+    g.driver->deactivate(outputs, false, true, true, false);
+
+    std::string error;
+    EXPECT_FALSE(g.readerWhite->isExpressionValid(0, &error));
+    EXPECT_FALSE(error.empty());
+    EXPECT_DOUBLE_EQ(readerWhite->getDefaultValue(0), readerWhite->getValue(0));
+
+    g.driver->activate(outputs, false, false);
+
+    EXPECT_TRUE(g.readerWhite->isExpressionValid(0, &error)) << error;
+    EXPECT_DOUBLE_EQ(0.25, readerWhite->getValue(0));
+}
+
+TEST_F(ProjectResetListenersTest, DeletedDriverInvalidatesItsMetadataReader)
+{
+    ReaderOverDriver g;
+    ASSERT_TRUE(build(getApp(), &g));
+    const KnobColorPtr readerWhite = colorKnob(g.readerWhite);
+    ASSERT_TRUE(readerWhite != nullptr);
+    ASSERT_NO_THROW(g.readerWhite->setExpression(0, "0.25 if " + g.driver->getScriptName() + ".metadata('absent/key', 1) is None else 0.5", false, true));
+    ASSERT_TRUE(readsMetadataOf(g.driver, g.readerWhite));
+    ASSERT_DOUBLE_EQ(0.25, readerWhite->getValue(0));
+
+    g.driver->destroyNode(true, false);
+    g.driver.reset();
+
+    std::string error;
+    EXPECT_FALSE(g.readerWhite->isExpressionValid(0, &error));
+    EXPECT_FALSE(error.empty());
+    EXPECT_DOUBLE_EQ(readerWhite->getDefaultValue(0), readerWhite->getValue(0));
+}
+
+TEST_F(ProjectResetListenersTest, DeletedDriverInvalidatesAReaderInAnotherGroup)
+{
+    const AppInstancePtr app = getApp();
+    const NodePtr group = createIn(app, app->getProject(), PLUGINID_NATRON_GROUP);
+    ASSERT_TRUE(group != nullptr);
+    const NodeCollectionPtr collection = std::dynamic_pointer_cast<NodeCollection>(group->getEffectInstance());
+    ASSERT_TRUE(collection != nullptr);
+    NodePtr driver = createIn(app, app->getProject(), PLUGINID_NATRON_GRADE, PLUGIN_MAJOR_NATRON_GRADE);
+    const NodePtr reader = createIn(app, collection, PLUGINID_NATRON_GRADE, PLUGIN_MAJOR_NATRON_GRADE);
+    ASSERT_TRUE(driver != nullptr);
+    ASSERT_TRUE(reader != nullptr);
+    const KnobColorPtr driverWhite = colorKnob(driver->getKnobByName(kGradeParamWhite));
+    const KnobColorPtr readerWhite = colorKnob(reader->getKnobByName(kGradeParamWhite));
+    ASSERT_TRUE(driverWhite != nullptr);
+    ASSERT_TRUE(readerWhite != nullptr);
+    driverWhite->setValue(0.25, ViewSpec::all(), 0);
+    ASSERT_NO_THROW(readerWhite->setExpression(0, app->getAppIDString() + "." + driver->getFullyQualifiedName() + "." + kGradeParamWhite + ".getValue(0)", false, true));
+    ASSERT_TRUE(listens(driverWhite, readerWhite, 0));
+    ASSERT_DOUBLE_EQ(0.25, readerWhite->getValue(0));
+
+    driver->destroyNode(true, false);
+    driver.reset();
+
+    std::string error;
+    EXPECT_FALSE(readerWhite->isExpressionValid(0, &error));
+    EXPECT_FALSE(error.empty());
+    EXPECT_DOUBLE_EQ(readerWhite->getDefaultValue(0), readerWhite->getValue(0));
+}
+
+TEST_F(ProjectResetListenersTest, UndoingADriversDeletionRevivesItsMetadataReader)
+{
+    ReaderOverDriver g;
+    ASSERT_TRUE(build(getApp(), &g));
+    const KnobColorPtr readerWhite = colorKnob(g.readerWhite);
+    ASSERT_TRUE(readerWhite != nullptr);
+    ASSERT_NO_THROW(g.readerWhite->setExpression(0, "0.25 if " + g.driver->getScriptName() + ".metadata('absent/key', 1) is None else 0.5", false, true));
+    ASSERT_TRUE(readsMetadataOf(g.driver, g.readerWhite));
+    ASSERT_DOUBLE_EQ(0.25, readerWhite->getValue(0));
+
+    std::list<NodePtr> outputs;
+    outputs.push_back(g.reader);
+    g.driver->deactivate(outputs, false, true, true, false);
+
+    std::string error;
+    EXPECT_FALSE(g.readerWhite->isExpressionValid(0, &error));
+    EXPECT_FALSE(error.empty());
+    EXPECT_DOUBLE_EQ(readerWhite->getDefaultValue(0), readerWhite->getValue(0));
+
+    g.driver->activate(outputs, false, false);
+
+    EXPECT_TRUE(g.readerWhite->isExpressionValid(0, &error)) << error;
+    EXPECT_DOUBLE_EQ(0.25, readerWhite->getValue(0));
+}
+
+TEST_F(ProjectResetListenersTest, UndoingADriversDeletionRevivesAReaderInAnotherGroup)
+{
+    const AppInstancePtr app = getApp();
+    const NodePtr group = createIn(app, app->getProject(), PLUGINID_NATRON_GROUP);
+    ASSERT_TRUE(group != nullptr);
+    const NodeCollectionPtr collection = std::dynamic_pointer_cast<NodeCollection>(group->getEffectInstance());
+    ASSERT_TRUE(collection != nullptr);
+    const NodePtr driver = createIn(app, app->getProject(), PLUGINID_NATRON_GRADE, PLUGIN_MAJOR_NATRON_GRADE);
+    const NodePtr reader = createIn(app, collection, PLUGINID_NATRON_GRADE, PLUGIN_MAJOR_NATRON_GRADE);
+    ASSERT_TRUE(driver != nullptr);
+    ASSERT_TRUE(reader != nullptr);
+    const KnobColorPtr driverWhite = colorKnob(driver->getKnobByName(kGradeParamWhite));
+    const KnobColorPtr readerWhite = colorKnob(reader->getKnobByName(kGradeParamWhite));
+    ASSERT_TRUE(driverWhite != nullptr);
+    ASSERT_TRUE(readerWhite != nullptr);
+    driverWhite->setValue(0.25, ViewSpec::all(), 0);
+    ASSERT_NO_THROW(readerWhite->setExpression(0, app->getAppIDString() + "." + driver->getFullyQualifiedName() + "." + kGradeParamWhite + ".getValue(0)", false, true));
+    ASSERT_TRUE(listens(driverWhite, readerWhite, 0));
+    ASSERT_DOUBLE_EQ(0.25, readerWhite->getValue(0));
+
+    driver->deactivate(NodesList(), true, true, true, false);
+
+    std::string error;
+    EXPECT_FALSE(readerWhite->isExpressionValid(0, &error));
+    EXPECT_FALSE(error.empty());
+    EXPECT_DOUBLE_EQ(readerWhite->getDefaultValue(0), readerWhite->getValue(0));
+
+    driver->activate(NodesList(), true, false);
+
+    EXPECT_TRUE(readerWhite->isExpressionValid(0, &error)) << error;
+    EXPECT_DOUBLE_EQ(0.25, readerWhite->getValue(0));
+}
+
+// Removing both nodes in one edit and undoing it, as the node graph's commands do for a selection.
+TEST_F(ProjectResetListenersTest, UndoingTheDeletionOfReaderAndDriverRevivesTheReadersExpression)
+{
+    const AppInstancePtr app = getApp();
+    ReaderOverDriver g;
+    ASSERT_TRUE(build(app, &g));
+    const KnobColorPtr driverWhite = colorKnob(g.driverWhite);
+    const KnobColorPtr readerWhite = colorKnob(g.readerWhite);
+    ASSERT_TRUE(driverWhite != nullptr);
+    ASSERT_TRUE(readerWhite != nullptr);
+    driverWhite->setValue(0.25, ViewSpec::all(), 0);
+    ASSERT_NO_THROW(g.readerWhite->setExpression(0, readExpression(g.driver, kGradeParamWhite), false, true));
+    ASSERT_DOUBLE_EQ(0.25, readerWhite->getValue(0));
+
+    {
+        Node::InputEditBatch batch(app);
+        const Node::PythonDeclarationBatch pythonBatch;
+        g.reader->deactivate(NodesList(), true, true, true, false);
+        g.driver->deactivate(NodesList(), true, true, true, false);
+    }
+    {
+        Node::InputEditBatch batch(app);
+        const Node::PythonDeclarationBatch pythonBatch;
+        g.reader->activate(NodesList(), true, false);
+        g.driver->activate(NodesList(), true, false);
+    }
+
+    std::string error;
+    EXPECT_TRUE(g.readerWhite->isExpressionValid(0, &error)) << error;
+    EXPECT_DOUBLE_EQ(0.25, readerWhite->getValue(0));
+}
+
+// The expression reaches the driver through a function whose text does not name it.
+TEST_F(ProjectResetListenersTest, ReturningDriverRevivesAReaderUsingAHelper)
+{
+    const AppInstancePtr app = getApp();
+    ReaderOverDriver g;
+    ASSERT_TRUE(build(app, &g));
+    const KnobColorPtr driverWhite = colorKnob(g.driverWhite);
+    const KnobColorPtr readerWhite = colorKnob(g.readerWhite);
+    ASSERT_TRUE(driverWhite != nullptr);
+    ASSERT_TRUE(readerWhite != nullptr);
+    driverWhite->setValue(0.25, ViewSpec::all(), 0);
+    std::string error;
+    std::string output;
+    const std::string driverWhitePath = app->getAppIDString() + "." + g.driver->getFullyQualifiedName() + "." + kGradeParamWhite;
+    const std::string define = "def resetListenersDriverWhite():\n    return " + driverWhitePath + ".getValue(0)\n";
+    ASSERT_TRUE(interpretPythonScript(define, &error, &output)) << error;
+    ASSERT_NO_THROW(g.readerWhite->setExpression(0, "resetListenersDriverWhite()", false, true));
+    ASSERT_TRUE(listens(g.driverWhite, g.readerWhite, 0));
+    ASSERT_DOUBLE_EQ(0.25, readerWhite->getValue(0));
+
+    std::list<NodePtr> outputs;
+    outputs.push_back(g.reader);
+    g.driver->deactivate(outputs, false, true, true, false);
+
+    EXPECT_FALSE(g.readerWhite->isExpressionValid(0, &error));
+    EXPECT_FALSE(error.empty());
+    EXPECT_DOUBLE_EQ(readerWhite->getDefaultValue(0), readerWhite->getValue(0));
+
+    g.driver->activate(outputs, false, false);
+    std::set<std::string> names;
+    names.insert(g.driver->getScriptName_mt_safe());
+    app->recheckInvalidExpressionsReferencing(names);
+
+    EXPECT_TRUE(g.readerWhite->isExpressionValid(0, &error)) << error;
+    EXPECT_DOUBLE_EQ(0.25, readerWhite->getValue(0));
+}
+
+// The project lives as long as its app: its knobs give their holder without a reference.
+TEST_F(ProjectResetListenersTest, ProjectKnobHolderIsNotPinned)
+{
+    const ProjectPtr project = getApp()->getProject();
+    const KnobsVec& knobs = project->getKnobs();
+    ASSERT_FALSE(knobs.empty());
+    const KnobHelper* helper = dynamic_cast<const KnobHelper*>(knobs.front().get());
+    ASSERT_TRUE(helper != nullptr);
+
+    KnobHolderPtr pin;
+    EXPECT_TRUE(helper->pinHolder(&pin) == static_cast<KnobHolder*>(project.get()));
+    EXPECT_TRUE(pin == nullptr);
+}
+
+// Knobs an effect made before a shared pointer owned it get their reference once one does.
+TEST_F(ProjectResetListenersTest, EveryKnobOfANewEffectPinsIt)
+{
+    ReaderOverDriver g;
+    ASSERT_TRUE(build(getApp(), &g));
+    const EffectInstancePtr effect = g.reader->getEffectInstance();
+    const KnobsVec& knobs = effect->getKnobs();
+    ASSERT_FALSE(knobs.empty());
+
+    for (KnobsVec::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
+        if ((*it)->getHolder() != effect.get()) {
+            continue;
+        }
+        KnobHolderPtr pin;
+        EXPECT_TRUE(pinnedHolder(*it, &pin) == static_cast<KnobHolder*>(effect.get())) << (*it)->getName();
+        EXPECT_TRUE(pin.get() == static_cast<KnobHolder*>(effect.get())) << (*it)->getName();
+    }
+}
+
+// A knob that moves to another effect keeps its reference to the first, so it pins the second through
+// the registered effects instead.
+TEST_F(ProjectResetListenersTest, KnobMovedToAnotherEffectPinsItsNewHolder)
+{
+    ReaderOverDriver g;
+    ASSERT_TRUE(build(getApp(), &g));
+    const EffectInstancePtr from = g.reader->getEffectInstance();
+    const EffectInstancePtr to = g.driver->getEffectInstance();
+
+    KnobDoublePtr moved = from->createDoubleKnob("moved", "Moved", 1);
+    ASSERT_TRUE(moved != nullptr);
+    EXPECT_TRUE(holderPin(moved).get() == static_cast<KnobHolder*>(from.get()));
+
+    from->removeKnobFromList(moved.get());
+    EXPECT_EQ(nullptr, moved->getHolder());
+    to->insertKnob(0, moved);
+    ASSERT_EQ(static_cast<KnobHolder*>(to.get()), moved->getHolder());
+
+    KnobHolderPtr pin;
+    EXPECT_TRUE(pinnedHolder(moved, &pin) == static_cast<KnobHolder*>(to.get()));
+    EXPECT_TRUE(pin.get() == static_cast<KnobHolder*>(to.get()));
+
+    to->deleteKnob(moved.get(), false);
+    EXPECT_EQ(nullptr, moved->getHolder());
 }
 
 TEST_F(ProjectResetListenersTest, DeletedKnobLeavesItsMasters)

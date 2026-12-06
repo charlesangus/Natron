@@ -292,6 +292,12 @@ public:
         return now - _since >= _bound;
     }
 
+    // Whether a read since the last reset showed a frame, so that the mid-render bound applies.
+    bool framed() const
+    {
+        return _framed;
+    }
+
     std::chrono::milliseconds bound() const
     {
         return _bound;
@@ -408,6 +414,50 @@ countOf(const VtDictionary& stats,
     }
 
     return -1;
+}
+
+double
+secondsOf(const VtDictionary& stats,
+          const char* key)
+{
+    const VtDictionary::const_iterator seconds = stats.find(key);
+    if ((seconds != stats.end()) && seconds->second.IsHolding<double>()) {
+        return seconds->second.UncheckedGet<double>();
+    }
+
+    return -1.;
+}
+
+std::string
+annotationOf(const VtDictionary& stats)
+{
+    const VtDictionary::const_iterator annotation = stats.find("renderProgressAnnotation");
+    if ((annotation != stats.end()) && annotation->second.IsHolding<std::string>()) {
+        return annotation->second.UncheckedGet<std::string>();
+    }
+
+    return std::string();
+}
+
+void
+recordTimeline(HydraRender::RenderTrace* trace,
+               std::chrono::steady_clock::time_point began,
+               bool restartSeen)
+{
+    RenderTimeline::State state;
+    state.requested = trace->resetsRequested;
+    state.written = trace->resetsWritten;
+    state.convergedResets = trace->resetsConverged;
+    state.memory = trace->memory;
+    state.converged = trace->converged;
+    state.restartSeen = restartSeen;
+    state.phase = RenderTimeline::phaseOf(trace->status);
+    if (!trace->timeline.changed(state)) {
+        return;
+    }
+    state.samples = trace->samples;
+    const long long ms = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count();
+    trace->timeline.append(state, trace->passes, ms);
 }
 
 // Whether a layer the stage composes authors time samples, splines or value clips. Read from the
@@ -2591,6 +2641,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
             log.reset(new MoonRayAovs::LogCapture);
         }
         std::chrono::steady_clock::time_point restarted = std::chrono::steady_clock::now();
+        const std::chrono::steady_clock::time_point traceBegan = restarted;
         if (entry.stopped) {
             engine->RestartRenderer();
             entry.stopped = false;
@@ -2678,9 +2729,6 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 // synced a texture it gave up on as missing, which the engine would keep: even
                 // converged, it goes.
                 const VtDictionary stats = engine->GetRenderStats();
-                if (watchStall && moonRayProgressed(stats)) {
-                    ++gMoonRayProgressReads;
-                }
                 const bool restartSeen = restartWatch.after(stats, samplesOf(stats, 0));
                 const bool converged = engine->IsConverged();
                 entry.trace.samples = samplesOf(stats, 0);
@@ -2688,6 +2736,11 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 entry.trace.resetsWritten = countOf(stats, "resetsWritten");
                 entry.trace.resetsConverged = countOf(stats, "resetsConverged");
                 entry.trace.converged = converged;
+                entry.trace.memory = countOf(stats, "totalMemory");
+                entry.trace.loadSeconds = secondsOf(stats, "loadClockTime");
+                entry.trace.totalSeconds = secondsOf(stats, "totalClockTime");
+                entry.trace.status = annotationOf(stats);
+                recordTimeline(&entry.trace, traceBegan, restartSeen);
                 if (restartSeen && restartWatch.converged() && converged && !(cancel && cancel->requested())) {
                     break;
                 }
@@ -2712,7 +2765,11 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                     }
                 }
                 const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
-                if (watchStall && stall.stalled(stats, now)) {
+                const bool stalled = watchStall && stall.stalled(stats, now);
+                if (watchStall && stall.framed()) {
+                    ++gMoonRayProgressReads;
+                }
+                if (stalled) {
                     if (stallRemade) {
                         // Handled as a broken session past the loop, once the engine is no longer
                         // attached to the cancel.
@@ -6119,9 +6176,6 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
                     rendered = true;
                     converged = engine->IsConverged();
                     stats = engine->GetRenderStats();
-                    if (MoonRayAovs::isMoonRay(engineRenderer) && moonRayProgressed(stats)) {
-                        ++gMoonRayProgressReads;
-                    }
                     if (log && !converged) {
                         // A MoonRay session that could not start or broke never converges.
                         sessionFailure = MoonRayAovs::sessionFailure(stats, log->notices());
@@ -6211,20 +6265,26 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
                 continue;
             }
         }
-        if (!converged && MoonRayAovs::isMoonRay(engineRenderer) && sessionStall.stalled(stats, now)) {
-            if (sessionStallRemade) {
-                fail(lock, workingRenderer, delegateStallError(sessionStall.bound()), workingEdits);
+        if (!converged && MoonRayAovs::isMoonRay(engineRenderer)) {
+            const bool stalled = sessionStall.stalled(stats, now);
+            if (sessionStall.framed()) {
+                ++gMoonRayProgressReads;
+            }
+            if (stalled) {
+                if (sessionStallRemade) {
+                    fail(lock, workingRenderer, delegateStallError(sessionStall.bound()), workingEdits);
+                    continue;
+                }
+                sessionStallRemade = true;
+                const bool lit = headlit;
+                lock.unlock();
+                dropEngine();
+                lock.lock();
+                carriedHeadlight = lit;
+                ++status.stallRemakes;
+                keepFrame = true;
                 continue;
             }
-            sessionStallRemade = true;
-            const bool lit = headlit;
-            lock.unlock();
-            dropEngine();
-            lock.lock();
-            carriedHeadlight = lit;
-            ++status.stallRemakes;
-            keepFrame = true;
-            continue;
         }
         const bool changed = (samples != lastSamples) || (converged != lastConverged) || (progress != lastProgress);
         if (samples != lastSamples) {

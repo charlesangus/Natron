@@ -180,7 +180,7 @@ jobs:
       # build/assets/lensfun is the same for lensfun (static library,
       # header, lens database).
       #
-      # build/assets/onnxruntime is the unpacked ONNX Runtime CPU release
+      # build/assets/onnxruntime is the unpacked ONNX Runtime CPU package
       # whose headers the build includes and whose library the bundle ships.
       - name: Cache test assets
         uses: actions/cache@v6.1.0

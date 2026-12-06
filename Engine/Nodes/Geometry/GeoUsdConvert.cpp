@@ -655,6 +655,22 @@ resolvePathValue(std::string_view value,
     return any ? path : SdfPath();
 }
 
+// resolvePathValue() as a convert reads a `path` value. The specs of a prototype are copied into
+// its parent convert at their own paths, so inside packed geometry (@p nested) every path lies
+// under the prototype root: there an absolute value is read as relative.
+SdfPath
+resolveConvertPathValue(std::string_view value,
+                        const SdfPath& root,
+                        bool nested)
+{
+    if (nested) {
+        const std::size_t start = value.find_first_not_of('/');
+        value.remove_prefix(start == std::string_view::npos ? value.size() : start);
+    }
+
+    return resolvePathValue(value, root);
+}
+
 void
 transpose16(double* m)
 {
@@ -974,9 +990,10 @@ geoUsdMatrix(const GeoMatrix4& m)
 namespace {
 
 // The volume files of @p source and of the packed geometry inside it not in @p visited yet, grouped
-// into volumes as GeoUsdConvert groups them.
+// into volumes as GeoUsdConvert groups them; @p nested for packed geometry, as build() takes it.
 bool
 ensureVolumeFilesOf(const GeoDetail& source,
+                    bool nested,
                     const GeoUsdConvertOptions& options,
                     const GeoVDBAbortFunc& aborted,
                     std::string* directory,
@@ -1018,7 +1035,7 @@ ensureVolumeFilesOf(const GeoDetail& source,
         }
         SdfPath path;
         if (pathAttr && pathAttr->get<std::int32_t>(std::size_t(off)) >= 0) {
-            path = resolvePathValue(pathAttr->getString(std::size_t(off)), options.rootPath);
+            path = resolveConvertPathValue(pathAttr->getString(std::size_t(off)), options.rootPath, nested);
         }
         const std::size_t volume = splitter.place(path, volumeFieldToken(d, recorded, off));
         const auto it = byVolume.emplace(std::make_pair(path, volume), volumes.size()).first;
@@ -1041,7 +1058,7 @@ ensureVolumeFilesOf(const GeoDetail& source,
         }
     }
     for (const GeoDetailConstPtr& inside : contained) {
-        if (!ensureVolumeFilesOf(*inside, options, aborted, directory, visited)) {
+        if (!ensureVolumeFilesOf(*inside, true, options, aborted, directory, visited)) {
             return false;
         }
     }
@@ -1059,7 +1076,7 @@ geoUsdEnsureVolumeFiles(const GeoDetail& detail,
     std::string directory;
     std::set<const GeoDetail*> visited;
 
-    return ensureVolumeFilesOf(detail, options, aborted, &directory, &visited);
+    return ensureVolumeFilesOf(detail, false, options, aborted, &directory, &visited);
 }
 
 GeoMatrix4
@@ -1264,16 +1281,7 @@ GeoUsdConvert::build(bool nested)
     std::set<SdfPath> fromUsd;
     bool warnedBadUSDPath = false;
     const GeoAttribute* primitiveSource = usdSourceAttribute(d, eGeoAttribClassPrimitive);
-    // The specs of a prototype are copied into its parent convert at their own paths, so a
-    // prototype's paths all lie under its root: there an absolute value is read as relative.
-    const auto resolve = [&](std::string_view value) {
-        if (nested) {
-            const std::size_t start = value.find_first_not_of('/');
-            value.remove_prefix(start == std::string_view::npos ? value.size() : start);
-        }
-
-        return resolvePathValue(value, _options.rootPath);
-    };
+    const auto resolve = [&](std::string_view value) { return resolveConvertPathValue(value, _options.rootPath, nested); };
     bool warnedNestedUSD = false;
 
     auto partitionFor = [&](const SdfPath& path, GeoUsdPrimKindEnum kind, std::size_t volume = 0) -> Partition& {
@@ -1578,14 +1586,16 @@ GeoUsdConvert::ensurePrim(const SdfPath& path,
         return e;
     }
     // Only a prototype's top prim lacks a parent spec; walking up from a path outside it would
-    // never reach a spec and recurse without end.
-    if (path.HasPrefix(_topPath)) {
-        const SdfPath parent = path.GetParentPath();
-        SpecEntry& parentEntry = ensurePrim(parent, specifier == SdfSpecifierOver ? SdfSpecifierOver : SdfSpecifierDef, TfToken());
-        parentEntry.primChildren.push_back(path.GetNameToken());
-    } else {
-        _warnings.push_back("The prim " + path.GetString() + " lies outside " + _topPath.GetString() + ", so it has no parent prim");
+    // never reach a spec and recurse without end. Such a spec would also sit outside the
+    // prototype, where the copy into the parent convert could land it on one of the parent's own.
+    if (!path.HasPrefix(_topPath)) {
+        _warnings.push_back("The prim " + path.GetString() + " lies outside " + _topPath.GetString() + ", so it is not exported");
+
+        return scratchSpec();
     }
+    const SdfPath parent = path.GetParentPath();
+    SpecEntry& parentEntry = ensurePrim(parent, specifier == SdfSpecifierOver ? SdfSpecifierOver : SdfSpecifierDef, TfToken());
+    parentEntry.primChildren.push_back(path.GetNameToken());
 
     SpecEntry e;
     e.type = SdfSpecTypePrim;
@@ -1600,9 +1610,20 @@ GeoUsdConvert::ensurePrim(const SdfPath& path,
 }
 
 GeoUsdConvert::SpecEntry&
+GeoUsdConvert::scratchSpec()
+{
+    _scratch = std::make_unique<SpecEntry>();
+
+    return *_scratch;
+}
+
+GeoUsdConvert::SpecEntry&
 GeoUsdConvert::addProperty(const SdfPath& primPath,
                            const PropertyPlan& plan)
 {
+    if (!primPath.HasPrefix(_topPath)) {
+        return scratchSpec();
+    }
     _specs[primPath].properties.push_back(plan.name);
     SpecEntry e;
     if (plan.relationship) {

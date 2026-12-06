@@ -151,6 +151,25 @@ makeFogCopies()
     return std::make_shared<const GeoDetail>(b.finish());
 }
 
+// Two packed copies of makeFogCopies(), moved 3 apart along y: six fog cubes centred near
+// x = 2.875, 4.875 and 6.875 and y = -0.125 and 2.875.
+GeoDetailConstPtr
+makeFogCopiesOfCopies()
+{
+    const GeoDetailConstPtr copies = makeFogCopies();
+    GeoDetailBuilder b;
+    for (int j = 0; j < 2; ++j) {
+        const double y = 3. * double(j);
+        const GeoOffset pivot = b.appendPoints(1);
+        b.setPointPosition(pivot, 0., y, 0.);
+        GeoMatrix4 move = geoMatrixIdentity();
+        move[7] = y;
+        geoAppendPackedGeometry(b, pivot, copies, move);
+    }
+
+    return std::make_shared<const GeoDetail>(b.finish());
+}
+
 // Three packed copies of makeLevelSet(), moved 2 apart along x, so centred at x = 0, 2 and 4.
 GeoDetailConstPtr
 makeLevelSetCopies()
@@ -783,10 +802,19 @@ TEST_F(GeoDisplayMarkersTest, ServedFogVolumeGetsAVolumeGuideAtItsPath)
     const PXR_NS::HdSceneIndexPrim prim = index->GetPrim(path);
     ASSERT_EQ(prim.primType, PXR_NS::HdPrimTypeTokens->volume);
 
-    const std::shared_ptr<const std::vector<SceneGuides::Guide>> served = _display.servedVolumeGuides();
+    // The sync collects the volume; its box is read after, off the syncing thread.
+    _display.waitServedVolumeBoxes();
+    const std::shared_ptr<const std::vector<SceneGuides::ServedVolume>> served = _display.servedVolumes();
     ASSERT_TRUE(served != nullptr);
     ASSERT_EQ(served->size(), 1u);
-    const SceneGuides::Guide& guide = served->front();
+    const SceneGuides::ServedVolume& servedVolume = served->front();
+    EXPECT_EQ(servedVolume.path, volume.GetString());
+    ASSERT_TRUE(servedVolume.instances != nullptr);
+    EXPECT_EQ(servedVolume.instances->size(), 1u);
+    std::vector<SceneGuides::Guide> guides;
+    SceneGuides::appendServedVolumeGuides(servedVolume, &guides);
+    ASSERT_EQ(guides.size(), 1u);
+    const SceneGuides::Guide& guide = guides.front();
     EXPECT_EQ(guide.kind, SceneGuides::eGuideKindVolume);
     EXPECT_EQ(guide.path, volume.GetString());
     EXPECT_EQ(guide.segments.size(), 24u);
@@ -796,10 +824,11 @@ TEST_F(GeoDisplayMarkersTest, ServedFogVolumeGetsAVolumeGuideAtItsPath)
     EXPECT_GT(world.GetMin()[0], 2.) << world;
     EXPECT_LT(world.GetMax()[0], 3.75) << world;
 
-    // A click through the volume's centre picks it by its guide.
+    // A click through the volume's centre picks it by its box, unless it is not shown.
     PXR_NS::GfVec3d entering, leaving;
     const PXR_NS::GfRay ray(PXR_NS::GfVec3d(2.875, -0.125, 10.), PXR_NS::GfVec3d(0., 0., -1.));
-    EXPECT_EQ(SceneGuides::hitVolume(ray, *served, &entering, &leaving), 0);
+    EXPECT_EQ(SceneGuides::hitVolume(ray, *served, std::vector<int> { 0 }, &entering, &leaving), 0);
+    EXPECT_EQ(SceneGuides::hitVolume(ray, *served, std::vector<int>(), &entering, &leaving), -1);
 
     // A staged volume naming the same field file keeps its guide from the stage, with the same box.
     const PXR_NS::HdVolumeFieldBindingSchema binding = PXR_NS::HdVolumeFieldBindingSchema::GetFromParent(prim.dataSource);
@@ -827,14 +856,18 @@ TEST_F(GeoDisplayMarkersTest, ServedFogVolumeGetsAVolumeGuideAtItsPath)
     // Geometry without the volume takes its guide away, as does taking the display off the index.
     serve(makeQuad());
     sync();
-    ASSERT_TRUE(_display.servedVolumeGuides() != nullptr);
-    EXPECT_TRUE(_display.servedVolumeGuides()->empty());
+    _display.waitServedVolumeBoxes();
+    ASSERT_TRUE(_display.servedVolumes() != nullptr);
+    EXPECT_TRUE(_display.servedVolumes()->empty());
     serve(makeFog());
     sync();
-    ASSERT_EQ(_display.servedVolumeGuides()->size(), 1u);
+    _display.waitServedVolumeBoxes();
+    ASSERT_EQ(_display.servedVolumes()->size(), 1u);
+    EXPECT_FALSE(_display.servedVolumes()->front().box.IsEmpty());
     _display.setGeometrySceneIndex(nullptr);
     sync();
-    EXPECT_TRUE(_display.servedVolumeGuides()->empty());
+    _display.waitServedVolumeBoxes();
+    EXPECT_TRUE(_display.servedVolumes()->empty());
 }
 
 TEST_F(GeoDisplayMarkersTest, PackedFogVolumeGetsAGuidePerInstance)
@@ -852,11 +885,19 @@ TEST_F(GeoDisplayMarkersTest, PackedFogVolumeGetsAGuidePerInstance)
     const PXR_NS::SdfPath origin = PXR_NS::HdPrimOriginSchema::GetFromParent(prim.dataSource).GetOriginPath(PXR_NS::HdPrimOriginSchemaTokens->scenePath);
     ASSERT_FALSE(origin.IsEmpty());
 
-    const std::shared_ptr<const std::vector<SceneGuides::Guide>> served = _display.servedVolumeGuides();
+    _display.waitServedVolumeBoxes();
+    const std::shared_ptr<const std::vector<SceneGuides::ServedVolume>> served = _display.servedVolumes();
     ASSERT_TRUE(served != nullptr);
-    ASSERT_EQ(served->size(), 3u);
+    // One box and a transform per instance, not a guide per instance.
+    ASSERT_EQ(served->size(), 1u);
+    EXPECT_EQ(served->front().path, origin.GetString());
+    ASSERT_TRUE(served->front().instances != nullptr);
+    ASSERT_EQ(served->front().instances->size(), 3u);
+    std::vector<SceneGuides::Guide> guides;
+    SceneGuides::appendServedVolumeGuides(served->front(), &guides);
+    ASSERT_EQ(guides.size(), 3u);
     for (int i = 0; i < 3; ++i) {
-        const SceneGuides::Guide& guide = (*served)[std::size_t(i)];
+        const SceneGuides::Guide& guide = guides[std::size_t(i)];
         EXPECT_EQ(guide.kind, SceneGuides::eGuideKindVolume) << i;
         EXPECT_EQ(guide.path, origin.GetString()) << i;
         EXPECT_EQ(guide.segments.size(), 24u) << i;
@@ -866,9 +907,64 @@ TEST_F(GeoDisplayMarkersTest, PackedFogVolumeGetsAGuidePerInstance)
         EXPECT_GT(world.GetMin()[0], x - 0.875) << i << " " << world;
         EXPECT_LT(world.GetMax()[0], x + 0.875) << i << " " << world;
 
-        // A click through an instance's centre picks that instance's guide.
+        // A click through any instance's centre picks the volume, entering that instance's box.
         PXR_NS::GfVec3d entering, leaving;
         const PXR_NS::GfRay ray(PXR_NS::GfVec3d(x, -0.125, 10.), PXR_NS::GfVec3d(0., 0., -1.));
-        EXPECT_EQ(SceneGuides::hitVolume(ray, *served, &entering, &leaving), i);
+        EXPECT_EQ(SceneGuides::hitVolume(ray, *served, std::vector<int> { 0 }, &entering, &leaving), 0) << i;
+        EXPECT_GT(entering[0], world.GetMin()[0] - 1e-9) << i;
+        EXPECT_LT(entering[0], world.GetMax()[0] + 1e-9) << i;
+    }
+}
+
+TEST_F(GeoDisplayMarkersTest, AFogVolumePackedTwiceIsDrawnThroughBothInstancers)
+{
+    const GeoSceneIndexRefPtr index = GeoSceneIndex::New();
+    _display.setGeometrySceneIndex(get_pointer(index));
+    serve(makeFogCopiesOfCopies());
+    sync();
+
+    const PXR_NS::SdfPathVector volumes = index->volumePaths();
+    ASSERT_EQ(volumes.size(), 1u);
+    const PXR_NS::HdSceneIndexPrim prim = index->GetPrim(volumes.front());
+    ASSERT_EQ(prim.primType, PXR_NS::HdPrimTypeTokens->volume);
+    const PXR_NS::SdfPath origin = PXR_NS::HdPrimOriginSchema::GetFromParent(prim.dataSource).GetOriginPath(PXR_NS::HdPrimOriginSchemaTokens->scenePath);
+    ASSERT_FALSE(origin.IsEmpty());
+
+    std::vector<std::pair<double, double>> expected;
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 2; ++j) {
+            expected.emplace_back(2. * double(i), 3. * double(j));
+        }
+    }
+    const std::vector<PXR_NS::GfMatrix4d> drawn = SceneGuides::drawnTransforms(*index, volumes.front());
+    std::vector<std::pair<double, double>> moves;
+    for (const PXR_NS::GfMatrix4d& m : drawn) {
+        const PXR_NS::GfVec3d t = m.ExtractTranslation();
+        EXPECT_EQ(t[2], 0.) << m;
+        moves.emplace_back(t[0], t[1]);
+    }
+    std::sort(moves.begin(), moves.end());
+    EXPECT_EQ(moves, expected);
+
+    _display.waitServedVolumeBoxes();
+    const std::shared_ptr<const std::vector<SceneGuides::ServedVolume>> served = _display.servedVolumes();
+    ASSERT_TRUE(served != nullptr);
+    ASSERT_EQ(served->size(), 1u);
+    EXPECT_EQ(served->front().path, origin.GetString());
+    ASSERT_TRUE(served->front().instances != nullptr);
+    EXPECT_EQ(*served->front().instances, drawn);
+    std::vector<SceneGuides::Guide> guides;
+    SceneGuides::appendServedVolumeGuides(served->front(), &guides);
+    ASSERT_EQ(guides.size(), 6u);
+    for (const std::pair<double, double>& move : expected) {
+        const PXR_NS::GfVec3d centre(2.875 + move.first, -0.125 + move.second, -0.125);
+        const std::size_t inside = std::size_t(std::count_if(guides.begin(), guides.end(), [&](const SceneGuides::Guide& guide) {
+            return guide.bounds.ComputeAlignedRange().Contains(centre);
+        }));
+        EXPECT_EQ(inside, 1u) << centre;
+
+        PXR_NS::GfVec3d entering, leaving;
+        const PXR_NS::GfRay ray(PXR_NS::GfVec3d(centre[0], centre[1], 10.), PXR_NS::GfVec3d(0., 0., -1.));
+        EXPECT_EQ(SceneGuides::hitVolume(ray, *served, std::vector<int> { 0 }, &entering, &leaving), 0) << centre;
     }
 }

@@ -198,8 +198,18 @@ public:
     // the scene index. Any thread.
     bool stagesGeometryLayer() const;
 
-    // Built again each time the convert the scene index serves changes.
-    std::shared_ptr<const std::vector<SceneGuides::Guide>> servedVolumeGuides() const override;
+    // Collected again each time the convert the scene index serves changes, their boxes read
+    // after, off the syncing thread.
+    std::shared_ptr<const std::vector<SceneGuides::ServedVolume>> servedVolumes() const override;
+
+    /**
+     * @brief Called on a reading thread when served volumes' boxes land, which servedVolumes()
+     * then holds. Clearing it waits for a call in progress.
+     **/
+    void setServedVolumeListener(const std::function<void()>& listener);
+
+    // Blocks until no box of a served volume is queued or being read.
+    void waitServedVolumeBoxes();
 
     // The volumes the last sync showed as an isosurface, and those still waiting for theirs.
     int getSdfSurfaceCount() const;

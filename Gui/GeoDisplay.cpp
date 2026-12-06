@@ -29,14 +29,19 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdlib>
+#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <set>
 #include <string>
+#include <thread>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <QColor>
@@ -2563,6 +2568,108 @@ private:
 
 } // namespace
 
+namespace {
+
+// Reads the boxes of served volumes from their field files on a thread of its own, the newest
+// request only, so that a sync holding the stage never waits on a file.
+class ServedVolumeBoxReader {
+public:
+    // Called on the reading thread with a request's volumes, their boxes read.
+    using Publish = std::function<void(U64 generation, std::vector<SceneGuides::ServedVolume>&& volumes)>;
+
+    explicit ServedVolumeBoxReader(const Publish& publish)
+        : _publish(publish)
+        , _thread([this]() { run(); })
+    {
+    }
+
+    ~ServedVolumeBoxReader()
+    {
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            _quit = true;
+        }
+        _changed.notify_all();
+        _thread.join();
+    }
+
+    ServedVolumeBoxReader(const ServedVolumeBoxReader&) = delete;
+    ServedVolumeBoxReader& operator=(const ServedVolumeBoxReader&) = delete;
+
+    // Replaces whatever request is queued; one under way stops at its next volume.
+    void request(U64 generation,
+                 std::vector<SceneGuides::ServedVolume> volumes)
+    {
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            _queuedGeneration = generation;
+            _queued = std::move(volumes);
+            _hasQueued = true;
+        }
+        _changed.notify_all();
+    }
+
+    void cancel()
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _hasQueued = false;
+        _queued.clear();
+        ++_cancels;
+    }
+
+    void waitIdle()
+    {
+        std::unique_lock<std::mutex> lock(_mutex);
+        _changed.wait(lock, [this]() { return !_hasQueued && !_busy; });
+    }
+
+private:
+    void run()
+    {
+        std::unique_lock<std::mutex> lock(_mutex);
+        for (;;) {
+            _changed.wait(lock, [this]() { return _quit || _hasQueued; });
+            if (_quit) {
+                return;
+            }
+            const U64 generation = _queuedGeneration;
+            std::vector<SceneGuides::ServedVolume> volumes = std::move(_queued);
+            _hasQueued = false;
+            _busy = true;
+            const U64 cancels = _cancels;
+            lock.unlock();
+            bool superseded = false;
+            for (SceneGuides::ServedVolume& volume : volumes) {
+                volume.box = SceneGuides::readFieldFilesBounds(volume.files);
+                std::lock_guard<std::mutex> check(_mutex);
+                if (_quit || _hasQueued || (_cancels != cancels)) {
+                    superseded = true;
+                    break;
+                }
+            }
+            if (!superseded) {
+                _publish(generation, std::move(volumes));
+            }
+            lock.lock();
+            _busy = false;
+            _changed.notify_all();
+        }
+    }
+
+    Publish _publish;
+    std::mutex _mutex;
+    std::condition_variable _changed;
+    bool _quit = false;
+    bool _hasQueued = false;
+    bool _busy = false;
+    U64 _queuedGeneration = 0;
+    U64 _cancels = 0;
+    std::vector<SceneGuides::ServedVolume> _queued;
+    std::thread _thread;
+};
+
+} // namespace
+
 struct GeoDisplay::Implementation {
     mutable std::mutex mutex;
     // Under mutex.
@@ -2577,9 +2684,14 @@ struct GeoDisplay::Implementation {
     // The points the selected point guide was last authored with, in its order.
     std::vector<GeoIndex> selectedPoints;
     GeoSceneIndex* sceneIndex = nullptr;
-    // The convert the served volume guides were built from, and the guides. Needs mutex.
-    std::shared_ptr<const GeoUsdConvert> volumeGuidesConvert;
-    std::shared_ptr<const std::vector<SceneGuides::Guide>> volumeGuides = std::make_shared<const std::vector<SceneGuides::Guide>>();
+    // The convert the served volumes were collected from, the volumes with the boxes read so far,
+    // and the generation the reader's next boxes must carry to replace them. Need mutex.
+    std::shared_ptr<const GeoUsdConvert> servedVolumesConvert;
+    std::shared_ptr<const std::vector<SceneGuides::ServedVolume>> servedVolumes = std::make_shared<const std::vector<SceneGuides::ServedVolume>>();
+    U64 servedVolumesGeneration = 0;
+    // Held while the listener is called, so that clearing it waits for a call in progress.
+    std::mutex servedVolumeListenerMutex;
+    std::function<void()> servedVolumeListener;
     // The overlay scene index the guide prims and surfaces were last added to, and whether it
     // holds any of them.
     HdRetainedSceneIndexRefPtr guideOverlay;
@@ -2634,27 +2746,73 @@ struct GeoDisplay::Implementation {
     float markerWidth = 0.f;
     float lineWidth = 0.f;
 
-    // Builds the guides of the volumes index serves from served again, when that is a convert
-    // they were not built from. The field files it reads are the ones the convert has just
-    // written, so their metadata is read in this sync.
-    void refreshServedVolumeGuides(const GeoSceneIndex* index,
-                                   const std::shared_ptr<const GeoUsdConvert>& served)
+    // Collects the volumes index serves from served again, when that is a convert they were not
+    // collected from, and queues the reading of their boxes. Reads no file: this runs under the
+    // stage lock. Until a volume's box lands, the box last read at its path stands in.
+    void refreshServedVolumes(const GeoSceneIndex* index,
+                              const std::shared_ptr<const GeoUsdConvert>& served)
+    {
+        std::shared_ptr<const std::vector<SceneGuides::ServedVolume>> previous;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (served == servedVolumesConvert) {
+                return;
+            }
+            previous = servedVolumes;
+        }
+        std::vector<SceneGuides::ServedVolume> collected;
+        if (index && served) {
+            for (const SdfPath& path : index->volumePaths()) {
+                SceneGuides::ServedVolume volume;
+                if (SceneGuides::collectServedVolume(*index, path, &volume)) {
+                    collected.push_back(std::move(volume));
+                }
+            }
+        }
+        if (!collected.empty() && !previous->empty()) {
+            std::unordered_map<std::string, GfRange3d> lastRead;
+            for (const SceneGuides::ServedVolume& volume : *previous) {
+                if (!volume.box.IsEmpty()) {
+                    lastRead.emplace(volume.path, volume.box);
+                }
+            }
+            for (SceneGuides::ServedVolume& volume : collected) {
+                const auto it = lastRead.find(volume.path);
+                if (it != lastRead.end()) {
+                    volume.box = it->second;
+                }
+            }
+        }
+        U64 generation = 0;
+        std::vector<SceneGuides::ServedVolume> toRead = collected;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            servedVolumesConvert = served;
+            servedVolumes = std::make_shared<const std::vector<SceneGuides::ServedVolume>>(std::move(collected));
+            generation = ++servedVolumesGeneration;
+        }
+        if (toRead.empty()) {
+            volumeBoxReader.cancel();
+        } else {
+            volumeBoxReader.request(generation, std::move(toRead));
+        }
+    }
+
+    // On the reader's thread.
+    void publishServedVolumeBoxes(U64 generation,
+                                  std::vector<SceneGuides::ServedVolume>&& volumes)
     {
         {
             std::lock_guard<std::mutex> lock(mutex);
-            if (served == volumeGuidesConvert) {
+            if (generation != servedVolumesGeneration) {
                 return;
             }
+            servedVolumes = std::make_shared<const std::vector<SceneGuides::ServedVolume>>(std::move(volumes));
         }
-        std::vector<SceneGuides::Guide> built;
-        if (index && served) {
-            for (const SdfPath& volume : index->volumePaths()) {
-                SceneGuides::appendServedVolumeGuides(*index, volume, &built);
-            }
+        std::lock_guard<std::mutex> lock(servedVolumeListenerMutex);
+        if (servedVolumeListener) {
+            servedVolumeListener();
         }
-        std::lock_guard<std::mutex> lock(mutex);
-        volumeGuidesConvert = served;
-        volumeGuides = std::make_shared<const std::vector<SceneGuides::Guide>>(std::move(built));
     }
 
     GeoSceneIndex* targetIndex() const
@@ -2680,6 +2838,10 @@ struct GeoDisplay::Implementation {
 
     // Last, so its thread stops before anything its listener reaches goes.
     GeoVDBDisplayMesher mesher;
+    // After the mesher, so it stops first; its thread reaches the members above.
+    ServedVolumeBoxReader volumeBoxReader { [this](U64 generation, std::vector<SceneGuides::ServedVolume>&& volumes) {
+        publishServedVolumeBoxes(generation, std::move(volumes));
+    } };
 
     bool nearPointerOwed() const
     {
@@ -2944,7 +3106,7 @@ GeoDisplay::editStage(SceneStage& stage,
         _imp->authoredSurfaces.clear();
     }
     if (!fromIndex) {
-        _imp->refreshServedVolumeGuides(nullptr, nullptr);
+        _imp->refreshServedVolumes(nullptr, nullptr);
     }
     if (!_imp->staged || (!guideOverlay && !layer)) {
         if (renderChanged) {
@@ -2966,7 +3128,7 @@ GeoDisplay::editStage(SceneStage& stage,
             }
         }
         convert = index->convert();
-        _imp->refreshServedVolumeGuides(index, convert);
+        _imp->refreshServedVolumes(index, convert);
     } else if (index == _imp->stagedIndex) {
         ResyncCounter counter(stage.getStage());
         bool layerEdited = false;
@@ -3631,12 +3793,25 @@ GeoDisplay::hasGeometry() const
     return !_imp->converts.empty();
 }
 
-std::shared_ptr<const std::vector<SceneGuides::Guide>>
-GeoDisplay::servedVolumeGuides() const
+std::shared_ptr<const std::vector<SceneGuides::ServedVolume>>
+GeoDisplay::servedVolumes() const
 {
     std::lock_guard<std::mutex> lock(_imp->mutex);
 
-    return _imp->volumeGuides;
+    return _imp->servedVolumes;
+}
+
+void
+GeoDisplay::setServedVolumeListener(const std::function<void()>& listener)
+{
+    std::lock_guard<std::mutex> lock(_imp->servedVolumeListenerMutex);
+    _imp->servedVolumeListener = listener;
+}
+
+void
+GeoDisplay::waitServedVolumeBoxes()
+{
+    _imp->volumeBoxReader.waitIdle();
 }
 
 int

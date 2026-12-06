@@ -41,7 +41,7 @@ class GeoSceneIndex;
 class SceneStage;
 
 namespace SceneGuides {
-struct Guide;
+struct ServedVolume;
 }
 
 /**
@@ -109,12 +109,12 @@ public:
     }
 
     /**
-     * @brief The volume guides of the volumes the scene index serves, which no stage holds for the
-     * view to find; null or empty for none. A new pointer each time they change. Any thread.
+     * @brief The volumes the scene index serves, which no stage holds for the view to find their
+     * guides on; null or empty for none. A new pointer each time they change. Any thread.
      **/
-    virtual std::shared_ptr<const std::vector<SceneGuides::Guide>> servedVolumeGuides() const
+    virtual std::shared_ptr<const std::vector<SceneGuides::ServedVolume>> servedVolumes() const
     {
-        return std::shared_ptr<const std::vector<SceneGuides::Guide>>();
+        return std::shared_ptr<const std::vector<SceneGuides::ServedVolume>>();
     }
 };
 

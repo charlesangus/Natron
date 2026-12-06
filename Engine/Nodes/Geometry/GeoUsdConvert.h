@@ -380,6 +380,8 @@ private:
                           const PXR_NS::TfToken& typeName);
     SpecEntry& addProperty(const PXR_NS::SdfPath& primPath,
                            const PropertyPlan& plan);
+    // A spec no path holds, for what ensurePrim() and addProperty() refuse; replaced at each call.
+    SpecEntry& scratchSpec();
     void planProperties(Partition& partition);
     void trimInputOverrides(Partition& partition);
     void addPartitionSpecs(std::size_t index);
@@ -408,6 +410,7 @@ private:
     std::vector<std::unique_ptr<Partition>> _partitions;
     std::unordered_map<PXR_NS::SdfPath, SpecEntry, PXR_NS::SdfPath::Hash> _specs;
     PXR_NS::SdfPath _topPath;
+    std::unique_ptr<SpecEntry> _scratch;
 };
 
 /** @brief GeoMatrix4 (column vectors) as a GfMatrix4d (row vectors), and back. */

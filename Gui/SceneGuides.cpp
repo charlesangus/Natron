@@ -303,12 +303,6 @@ findGuidePrims(const UsdStageRefPtr& stage,
 }
 
 namespace {
-    struct FieldFile {
-        std::string path;
-        std::string gridName;
-        int gridIndex = -1;
-    };
-
     // The files volume's fields name at time, resolved; a field whose file resolves to nothing
     // has none.
     std::vector<FieldFile>
@@ -365,12 +359,11 @@ namespace {
 } // anon namespace
 
 GfRange3d
-computeVolumeFileBounds(const UsdPrim& volume,
-                        UsdTimeCode time)
+readFieldFilesBounds(const std::vector<FieldFile>& files)
 {
     GfRange3d bounds;
 
-    for (const FieldFile& file : fieldFiles(volume, time)) {
+    for (const FieldFile& file : files) {
         std::vector<VolumeFields::Grid> grids;
         std::string error;
         if (VolumeFields::readGridsCached(file.path, &grids, &error)) {
@@ -379,6 +372,13 @@ computeVolumeFileBounds(const UsdPrim& volume,
     }
 
     return bounds;
+}
+
+GfRange3d
+computeVolumeFileBounds(const UsdPrim& volume,
+                        UsdTimeCode time)
+{
+    return readFieldFilesBounds(fieldFiles(volume, time));
 }
 
 struct VolumeFileBounds::Implementation {
@@ -973,11 +973,103 @@ guidesInRect(const SceneGizmo::View& view,
     return hits;
 }
 
+std::vector<int>
+servedVolumesInRect(const SceneGizmo::View& view,
+                    const std::vector<ServedVolume>& volumes,
+                    const std::vector<int>& shown,
+                    const GfVec2d& lo,
+                    const GfVec2d& hi)
+{
+    std::vector<int> hits;
+    std::vector<GfVec3d> segments;
+
+    for (const int v : shown) {
+        const ServedVolume& volume = volumes[std::size_t(v)];
+        if (volume.box.IsEmpty() || !volume.instances) {
+            continue;
+        }
+        bool hit = false;
+        for (const GfMatrix4d& localToWorld : *volume.instances) {
+            segments.clear();
+            buildBoxLines(volume.box, localToWorld, &segments);
+            for (std::size_t k = 0; k + 1 < segments.size(); k += 2) {
+                GfVec2d a, b;
+                if (SceneGizmo::project(view, segments[k], &a) && SceneGizmo::project(view, segments[k + 1], &b) && segmentMeetsRect(a, b, lo, hi)) {
+                    hit = true;
+                    break;
+                }
+            }
+            if (hit) {
+                hits.push_back(v);
+                break;
+            }
+        }
+    }
+
+    return hits;
+}
+
+namespace {
+    // Whether ray meets bounds ahead of its origin nearer than *best, which it then becomes, with
+    // the points where it enters and leaves.
+    bool
+    enterNearer(const GfRay& ray,
+                const GfBBox3d& bounds,
+                double* best,
+                GfVec3d* enter,
+                GfVec3d* exit)
+    {
+        double near = 0., far = 0.;
+        if (!ray.Intersect(bounds, &near, &far) || (far < 0.)) {
+            return false;
+        }
+        near = std::max(near, 0.);
+        if (near >= *best) {
+            return false;
+        }
+        *best = near;
+        *enter = ray.GetPoint(near);
+        *exit = ray.GetPoint(far);
+
+        return true;
+    }
+} // anonymous namespace
+
+int
+hitVolume(const GfRay& ray,
+          const std::vector<ServedVolume>& volumes,
+          const std::vector<int>& shown,
+          GfVec3d* enter,
+          GfVec3d* exit,
+          double* distance)
+{
+    int best = -1;
+    double bestEnter = std::numeric_limits<double>::infinity();
+
+    for (const int v : shown) {
+        const ServedVolume& volume = volumes[std::size_t(v)];
+        if (volume.box.IsEmpty() || !volume.instances) {
+            continue;
+        }
+        for (const GfMatrix4d& localToWorld : *volume.instances) {
+            if (enterNearer(ray, GfBBox3d(volume.box, localToWorld), &bestEnter, enter, exit)) {
+                best = v;
+            }
+        }
+    }
+    if (distance) {
+        *distance = bestEnter;
+    }
+
+    return best;
+}
+
 int
 hitVolume(const GfRay& ray,
           const std::vector<Guide>& guides,
           GfVec3d* enter,
-          GfVec3d* exit)
+          GfVec3d* exit,
+          double* distance)
 {
     int best = -1;
     double bestEnter = std::numeric_limits<double>::infinity();
@@ -987,17 +1079,12 @@ hitVolume(const GfRay& ray,
         if ((guide.kind != eGuideKindVolume) || guide.bounds.GetRange().IsEmpty()) {
             continue;
         }
-        double near = 0., far = 0.;
-        if (!ray.Intersect(guide.bounds, &near, &far) || (far < 0.)) {
-            continue;
-        }
-        near = std::max(near, 0.);
-        if (near < bestEnter) {
-            bestEnter = near;
+        if (enterNearer(ray, guide.bounds, &bestEnter, enter, exit)) {
             best = (int)g;
-            *enter = ray.GetPoint(near);
-            *exit = ray.GetPoint(far);
         }
+    }
+    if (distance) {
+        *distance = bestEnter;
     }
 
     return best;
@@ -1122,26 +1209,22 @@ drawnTransforms(const HdSceneIndexBase& index,
     return drawnTransforms(index, path, prim.dataSource, local);
 }
 
-int
-appendServedVolumeGuides(const HdSceneIndexBase& index,
-                         const SdfPath& path,
-                         std::vector<Guide>* guides)
+bool
+collectServedVolume(const HdSceneIndexBase& index,
+                    const SdfPath& path,
+                    ServedVolume* volume)
 {
     const HdSceneIndexPrim prim = index.GetPrim(path);
     if ((prim.primType != HdPrimTypeTokens->volume) || !prim.dataSource) {
-        return 0;
+        return false;
     }
     if (const HdBoolDataSourceHandle visibility = HdVisibilitySchema::GetFromParent(prim.dataSource).GetVisibility()) {
         if (!visibility->GetTypedValue(0.f)) {
-            return 0;
+            return false;
         }
     }
-    GfMatrix4d local(1.);
-    if (const HdMatrixDataSourceHandle matrix = HdXformSchema::GetFromParent(prim.dataSource).GetMatrix()) {
-        local = matrix->GetTypedValue(0.f);
-    }
+    std::vector<FieldFile> files;
     const HdVolumeFieldBindingSchema binding = HdVolumeFieldBindingSchema::GetFromParent(prim.dataSource);
-    GfRange3d box;
     for (const TfToken& name : binding.GetVolumeFieldBindingNames()) {
         const HdPathDataSourceHandle target = binding.GetVolumeFieldBinding(name);
         if (!target) {
@@ -1164,29 +1247,43 @@ appendServedVolumeGuides(const HdSceneIndexBase& index,
         if (const HdIntDataSourceHandle fieldIndex = schema.GetFieldIndex()) {
             file.gridIndex = fieldIndex->GetTypedValue(0.f);
         }
-        std::vector<VolumeFields::Grid> grids;
-        std::string error;
-        if (VolumeFields::readGridsCached(file.path, &grids, &error)) {
-            uniteGridBounds(grids, file, &box);
-        }
+        files.push_back(std::move(file));
     }
-    if (box.IsEmpty()) {
-        return 0;
+    if (files.empty()) {
+        return false;
+    }
+    GfMatrix4d local(1.);
+    if (const HdMatrixDataSourceHandle matrix = HdXformSchema::GetFromParent(prim.dataSource).GetMatrix()) {
+        local = matrix->GetTypedValue(0.f);
+    }
+    std::vector<GfMatrix4d> instances = drawnTransforms(index, path, prim.dataSource, local);
+    if (instances.empty()) {
+        return false;
     }
     const SdfPath origin = HdPrimOriginSchema::GetFromParent(prim.dataSource).GetOriginPath(HdPrimOriginSchemaTokens->scenePath);
-    const std::string guidePath = origin.IsEmpty() ? path.GetString() : origin.GetString();
-    int appended = 0;
-    for (const GfMatrix4d& localToWorld : drawnTransforms(index, path, prim.dataSource, local)) {
-        Guide guide;
-        guide.path = guidePath;
-        guide.kind = eGuideKindVolume;
-        buildBoxLines(box, localToWorld, &guide.segments);
-        guide.bounds = GfBBox3d(box, localToWorld);
-        guides->push_back(std::move(guide));
-        ++appended;
-    }
+    volume->path = origin.IsEmpty() ? path.GetString() : origin.GetString();
+    volume->box = GfRange3d();
+    volume->files = std::move(files);
+    volume->instances = std::make_shared<const std::vector<GfMatrix4d>>(std::move(instances));
 
-    return appended;
+    return true;
+}
+
+void
+appendServedVolumeGuides(const ServedVolume& volume,
+                         std::vector<Guide>* guides)
+{
+    if (volume.box.IsEmpty() || !volume.instances) {
+        return;
+    }
+    for (const GfMatrix4d& localToWorld : *volume.instances) {
+        Guide guide;
+        guide.path = volume.path;
+        guide.kind = eGuideKindVolume;
+        buildBoxLines(volume.box, localToWorld, &guide.segments);
+        guide.bounds = GfBBox3d(volume.box, localToWorld);
+        guides->push_back(std::move(guide));
+    }
 }
 } // namespace SceneGuides
 

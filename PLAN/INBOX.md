@@ -1,5 +1,9 @@
 ## Pending
 
+### 2026-12-06T00:30:00Z — change-request
+- refs: M689
+- Pre-existing defect found while building M689 - Photo Batch Export Presets: `ProcessHandler` starts a background render with the writer's script name (`-w <name>`), so a Write node inside a group can't be rendered as a background process. Affects every background-render caller, not only photo export. Needs a small new milestone, or a task in whichever milestone owns render scheduling (M601 - Every Render A Scheduler Task area): pass the writer's fully qualified name and resolve it in the render process; check: a project whose only Write sits inside a Group renders in the background.
+
 ### 2026-12-05T23:40:00Z — change-request
 - refs: M542
 - Follow-up deferred from M542 - PyroSolver Node And Sourcing's review (PR #571), for F35 - Pyro (fits M548 - Pyro Quick Setups And Checkpoints or a small new member): the timeline cache line and the viewer's solved-frame display only look at `GeoSolverEnd` (`Gui/TimeLineGui.cpp`, `Gui/ViewerTab.cpp`), so `PyroSolver`'s cached frames don't show on the timeline. Generalise them over the shared `GeoSolverWalk` helper (Engine/Nodes/Loop/GeoSolverWalk.h, extracted in M542) or a solver-cache interface both nodes implement; check: play a PyroSolver 1–24 and the timeline shows frames 1–24 cached, an edit clears them.

@@ -158,7 +158,7 @@ struct PhotoExportItemOutputs {
 /// of its own and describes its RenderOutputs. Call from the main thread.
 PhotoExportItemOutputs describeExportItem(const PhotoExportItem& item, const std::string& templatePath);
 
-/// The files an export would write, as a dry-run PhotoExportJob lists them.
+/// The files an export would write, as PhotoExportJob would name them.
 struct PhotoExportPlan {
     std::vector<std::string> files;
     int kept = 0; ///< existing files the skip policy would leave alone
@@ -168,7 +168,7 @@ struct PhotoExportPlan {
 
 /**
  * @brief Plans the export of items[i] from outputs[i], for the first outputs.size() items, the way
- * a dry-run PhotoExportJob does, with date as {date}. Touches no project, so any thread may call
+ * PhotoExportJob does, with date as {date}. Touches no project, so any thread may call
  * it; it stops early, marking the plan cancelled, once *cancel is set.
  **/
 PhotoExportPlan planExport(const std::vector<PhotoExportItem>& items, const std::vector<PhotoExportItemOutputs>& outputs,
@@ -188,8 +188,8 @@ PhotoExportPlan planExport(const std::vector<PhotoExportItem>& items, const std:
  *
  * Projects are loaded on the calling thread, one per event loop turn, only when a render slot is
  * free, so the thread stays responsive. Where the application cannot start render processes (no
- * GUI), each output renders in this process before the next step. A dry run plans every item and
- * renders nothing: files() then lists the files an export would write.
+ * GUI), each output renders in this process before the next step. planExport() lists the files an
+ * export would write without rendering.
  *
  * Create, run and destroy on the main thread.
  **/
@@ -211,7 +211,7 @@ public:
     struct ItemStatus {
         std::string label;
         ItemState state = eItemPending;
-        std::vector<std::string> files; ///< written, or planned in a dry run
+        std::vector<std::string> files; ///< written
         std::vector<std::string> kept; ///< existing files the skip policy left alone
         std::string message; ///< why the item was skipped, failed or was cancelled
     };
@@ -230,7 +230,6 @@ public:
     void setDefaultTemplate(const std::string& templatePath);
     void setMaxParallel(int count);
     int maxParallel() const;
-    void setDryRun(bool dryRun);
 
     void start();
     void cancel();
@@ -245,7 +244,7 @@ public:
     /// Items no longer pending or rendering.
     int itemsDone() const;
 
-    /// Every file written, or planned in a dry run, in item order.
+    /// Every file written, in item order.
     std::vector<std::string> files() const;
 
     /// "<label>: <message>" for each item that failed or was skipped.

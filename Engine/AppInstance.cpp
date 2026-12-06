@@ -2254,12 +2254,9 @@ AppInstancePrivate::makeRenderProcess(RenderQueueItem* item)
     // keeps a later handler at the same address from being taken for this one.
     const std::weak_ptr<ProcessHandler> weakProcess = item->process;
     OutputEffectInstance* writer = item->work.writer;
+    const QString writerName = QString::fromUtf8(writer->getScriptName_mt_safe().c_str());
     AppInstance* app = _publicInterface;
-    QObject::connect(item->process.get(), &ProcessHandler::processFailedToStart, _publicInterface, [weakProcess, writer, app]() {
-        const ProcessHandlerPtr process = weakProcess.lock();
-        if (process) {
-            app->retireFailedRenderProcess(writer, process.get());
-        } }, Qt::QueuedConnection);
+    QObject::connect(item->process.get(), &ProcessHandler::processFailedToStart, _publicInterface, [weakProcess, writer, writerName, app]() { app->retireFailedRenderProcess(writer, weakProcess, writerName); }, Qt::QueuedConnection);
 }
 
 void
@@ -2581,9 +2578,23 @@ AppInstance::startNextQueuedRender(OutputEffectInstance* finishedWriter,
 }
 
 void
-AppInstance::retireFailedRenderProcess(OutputEffectInstance* writer, const ProcessHandler* process)
+AppInstance::retireFailedRenderProcess(OutputEffectInstance* writer,
+                                       const std::weak_ptr<ProcessHandler>& process,
+                                       const QString& writerName)
 {
-    startNextQueuedRender(writer, process);
+    {
+        const ProcessHandlerPtr handler = process.lock();
+        if (handler) {
+            startNextQueuedRender(writer, handler.get());
+        }
+    }
+    // Last, holding nothing: the dialog's event loop may end other renders or close this app.
+    const QString message = tr("The render process failed to start.");
+    if (isBackground()) {
+        appPTR->writeToErrorLog_mt_safe(writerName, QDateTime::currentDateTime(), message);
+    } else {
+        Dialogs::errorDialog(writerName.toStdString(), message.toStdString());
+    }
 }
 
 void

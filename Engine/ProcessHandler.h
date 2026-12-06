@@ -213,7 +213,9 @@ Q_SIGNALS:
 
     /**
      * @brief Emitted instead of processFinished when the process could not be started at all,
-     * because Qt never reports such a process as finished.
+     * because Qt never reports such a process as finished. The handler shows no error itself.
+     * May be emitted from inside startProcess(). A listener must not delete the handler
+     * synchronously, nor open a modal dialog, while this signal is being emitted.
      **/
     void processFailedToStart();
 };

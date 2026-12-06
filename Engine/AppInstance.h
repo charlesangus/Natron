@@ -449,12 +449,6 @@ public:
     void releaseRenderSaveFile(const QString& savePath);
 
     /**
-     * @brief Ends writer's render run by process, which failed to start and so never finishes,
-     * and starts the queued renders that were waiting for it.
-     **/
-    void retireFailedRenderProcess(OutputEffectInstance* writer, const ProcessHandler* process);
-
-    /**
      * @brief Whether a render of writer started by this app is running or queued.
      **/
     bool isRenderActiveOrQueued(const OutputEffectInstance* writer) const;
@@ -750,7 +744,17 @@ protected:
     }
 
 private:
+    friend struct AppInstancePrivate;
+
     void startNextQueuedRender(OutputEffectInstance* finishedWriter, const ProcessHandler* finishedProcess);
+
+    /**
+     * @brief Ends writer's render run by process, if that handler still exists, which failed to
+     * start and so never finishes; starts the renders queued behind it and reports the failure:
+     * in a dialog for an app with a GUI, in the error log for a background app, whose caller
+     * reports its renders itself.
+     **/
+    void retireFailedRenderProcess(OutputEffectInstance* writer, const std::weak_ptr<ProcessHandler>& process, const QString& writerName);
 
     NodePtr createNodeInternal(CreateNodeArgs& args, CreateNodeStatusEnum* status = nullptr);
 

@@ -910,7 +910,6 @@ struct PhotoExportJob::Implementation {
     std::string templatePath;
     std::string date;
     int maxParallel = 1;
-    bool dryRun = false;
     bool started = false;
     bool finished = false;
     bool cancelled = false;
@@ -1016,17 +1015,6 @@ PhotoExportJob::Implementation::prepare(int index)
     }
     std::string error = loadItem(app, item, templatePath);
     run->scratch->restoreTopLevel();
-    if (error.empty() && dryRun) {
-        PhotoExportItemOutputs described;
-        described.outputs = describeRenderOutputs(app->getProject());
-        const ItemPlan plan = planItem(item, described, preset, date, &planned);
-        retiredApps.push_back(std::move(run->scratch));
-        status[index].files = plan.files;
-        status[index].kept = plan.kept;
-        setState(index, plan.state, plan.message);
-
-        return;
-    }
     if (error.empty()) {
         run->frame = app->getProject()->currentFrame();
         error = attach(index, *run, app);
@@ -1299,12 +1287,6 @@ PhotoExportJob::maxParallel() const
 }
 
 void
-PhotoExportJob::setDryRun(bool dryRun)
-{
-    _imp->dryRun = dryRun;
-}
-
-void
 PhotoExportJob::start()
 {
     if (_imp->started) {
@@ -1380,7 +1362,7 @@ PhotoExportJob::step()
 
         return;
     }
-    const int capacity = _imp->dryRun ? 1 : _imp->maxParallel;
+    const int capacity = _imp->maxParallel;
     if (!_imp->queue.empty() && (static_cast<int>(_imp->active.size()) < capacity)) {
         const std::shared_ptr<WriterRun> w = _imp->queue.front();
         _imp->queue.pop_front();

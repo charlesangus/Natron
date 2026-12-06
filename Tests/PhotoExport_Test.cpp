@@ -440,13 +440,6 @@ TEST_F(PhotoExportFixture, AllPurposesWritesEveryOutputOfEachImage)
     EXPECT_FALSE(items[1].takeFile.empty());
     EXPECT_TRUE(items[2].takeFile.empty());
 
-    PhotoExportJob plan(items, allPurposes("{imageFolder}/export/{purpose}", PhotoExportPreset::eConflictUniqueName));
-    plan.setDryRun(true);
-    runJob(plan);
-    ASSERT_TRUE(plan.isFinished()) << describe(plan);
-    EXPECT_EQ((std::size_t)5, plan.files().size()) << describe(plan);
-    EXPECT_FALSE(exists(folder + "/export")) << "a dry run writes nothing";
-
     std::vector<PhotoExportItemOutputs> outputs;
     for (const PhotoExportItem& item : items) {
         outputs.push_back(describeExportItem(item, std::string()));
@@ -457,6 +450,7 @@ TEST_F(PhotoExportFixture, AllPurposesWritesEveryOutputOfEachImage)
     EXPECT_FALSE(counted.cancelled);
     EXPECT_TRUE(counted.problems.empty());
     std::vector<std::string> countedFiles = counted.files;
+    EXPECT_FALSE(exists(folder + "/export")) << "planning writes nothing";
     const std::atomic<bool> stop(true);
     EXPECT_TRUE(planExport(items, outputs, allPurposes("{imageFolder}/export/{purpose}", PhotoExportPreset::eConflictUniqueName), std::string(), stop)
                     .cancelled);
@@ -478,14 +472,11 @@ TEST_F(PhotoExportFixture, AllPurposesWritesEveryOutputOfEachImage)
     expected.push_back(folder + "/export/print/B_print.tif");
     expected.push_back(folder + "/export/C.jpg");
     std::vector<std::string> written = job.files();
-    std::vector<std::string> planned = plan.files();
     std::sort(expected.begin(), expected.end());
     std::sort(written.begin(), written.end());
-    std::sort(planned.begin(), planned.end());
     std::sort(countedFiles.begin(), countedFiles.end());
     EXPECT_EQ(expected, written);
-    EXPECT_EQ(expected, planned);
-    EXPECT_EQ(expected, countedFiles) << "the dialog's count plans like a dry run";
+    EXPECT_EQ(expected, countedFiles) << "the plan names the files the job writes";
 
     expectImage(folder + "/export/web/A_web.jpg", "jpeg", 32, 16, 8);
     expectImage(folder + "/export/web/B_web.jpg", "jpeg", 32, 16, 8);

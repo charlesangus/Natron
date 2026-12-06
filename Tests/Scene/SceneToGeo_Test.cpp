@@ -43,6 +43,7 @@
 
 #include "Engine/AppInstance.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/Geo/GeoDict.h"
 #include "Engine/Geo/GeoPacked.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/KnobFile.h"
@@ -132,6 +133,33 @@ withoutUsdSource(const GeoDetail& detail)
     b.removeAttribute(eGeoAttribClassPrimitive, kGeoUsdSourceAttr);
 
     return b.finish();
+}
+
+GeoDictConstPtr
+makeDict(std::int64_t id)
+{
+    const GeoDictConstPtr inner = GeoDict::make({ { "x", GeoDictValue(0.25) } });
+
+    return GeoDict::make({ { "id", GeoDictValue(id) },
+                           { "ratio", GeoDictValue(0.5) },
+                           { "name", GeoDictValue(std::string("n") + std::to_string(id)) },
+                           { "ids", GeoDictValue(std::vector<std::int64_t> { id, id + 1 }) },
+                           { "weights", GeoDictValue(std::vector<double> { 0.5, 1.5 }) },
+                           { "tags", GeoDictValue(std::vector<std::string> { "a", "b" }) },
+                           { "inner", GeoDictValue(inner) },
+                           { "list", GeoDictValue(std::vector<GeoDictConstPtr> { inner, GeoDict::emptyDict() }) } });
+}
+
+GeoAttribute&
+addDictAttribute(GeoDetailBuilder& b,
+                 GeoAttribClassEnum cls,
+                 const char* name)
+{
+    GeoAttributeDesc desc;
+    desc.name = name;
+    desc.storage = eGeoStorageDict;
+
+    return b.addAttribute(cls, desc);
 }
 } // anonymous namespace
 
@@ -340,6 +368,63 @@ TEST_F(SceneToGeoTest, AuthoredDetailReadsBackUnpackedAsTheSameDetail)
     ASSERT_TRUE(back != nullptr);
     EXPECT_EQ(back->primitiveCount(), source->primitiveCount());
     EXPECT_EQ(back->pointCount(), source->pointCount());
+    EXPECT_EQ(withoutUsdSource(*back).contentHash(), source->contentHash());
+}
+
+TEST_F(SceneToGeoTest, DictAttributesRoundTripThroughUsd)
+{
+    GeoDetailBuilder b;
+    addQuad(b, 0.);
+    addQuad(b, 5.);
+    GeoAttributeDesc pathDesc;
+    pathDesc.name = "path";
+    pathDesc.storage = eGeoStorageString;
+    GeoAttribute& path = b.addAttribute(eGeoAttribClassPrimitive, pathDesc);
+    path.setString(0, "/geo/a");
+    path.setString(1, "/geo/a");
+    addDictAttribute(b, eGeoAttribClassDetail, "info").setDict(0, makeDict(7));
+    GeoAttribute& uniform = addDictAttribute(b, eGeoAttribClassPrimitive, "uniformKind");
+    uniform.setDict(0, makeDict(3));
+    uniform.setDict(1, makeDict(3));
+    GeoAttribute& varying = addDictAttribute(b, eGeoAttribClassPrimitive, "varyingKind");
+    varying.setDict(0, makeDict(1));
+    varying.setDict(1, makeDict(2));
+    GeoAttribute& pointDict = addDictAttribute(b, eGeoAttribClassPoint, "pd");
+    GeoAttribute& vertexDict = addDictAttribute(b, eGeoAttribClassVertex, "vd");
+    for (std::size_t i = 0; i < 8; ++i) {
+        pointDict.setDict(i, makeDict(std::int64_t(10 + i % 3)));
+        vertexDict.setDict(i, makeDict(std::int64_t(20 + i % 4)));
+    }
+    const GeoDetailConstPtr source = std::make_shared<const GeoDetail>(b.finish());
+
+    const GeoUsdConvert convert(source, GeoUsdConvertOptions());
+    PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateAnonymous("geo.usda");
+    std::string error;
+    ASSERT_TRUE(convert.author(layer, PXR_NS::UsdTimeCode::Default(), &error)) << error;
+    const std::string file = writeScene("dicts.usda", std::string());
+    ASSERT_TRUE(layer->Export(file));
+
+    const NodePtr toGeo = chain(file, "/geo/*");
+    ASSERT_TRUE(toGeo != nullptr);
+    setBool(toGeo, kUSDToGeoParamUnpack, true);
+    const GeoDetailConstPtr back = evaluate(toGeo);
+    ASSERT_TRUE(back != nullptr);
+
+    const std::pair<GeoAttribClassEnum, const char*> names[] = {
+        { eGeoAttribClassDetail, "info" },
+        { eGeoAttribClassPrimitive, "uniformKind" },
+        { eGeoAttribClassPrimitive, "varyingKind" },
+        { eGeoAttribClassPoint, "pd" },
+        { eGeoAttribClassVertex, "vd" },
+    };
+    for (const auto& [cls, name] : names) {
+        const GeoAttribute* expected = source->findAttribute(cls, name);
+        const GeoAttribute* actual = back->findAttribute(cls, name);
+        ASSERT_TRUE(expected != nullptr) << name;
+        ASSERT_TRUE(actual != nullptr) << name;
+        EXPECT_EQ(eGeoStorageDict, actual->storage()) << name;
+        EXPECT_EQ(expected->contentHash(), actual->contentHash()) << name;
+    }
     EXPECT_EQ(withoutUsdSource(*back).contentHash(), source->contentHash());
 }
 

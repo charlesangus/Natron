@@ -69,6 +69,7 @@ CLANG_DIAG_ON(deprecated)
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GpuRuntime.h"
 #endif
+#include "Engine/Geo/GeoVDBDisplayMesh.h"
 #include "Engine/Image.h"
 #include "Engine/KnobChannelSelect.h"
 #include "Engine/KnobLayerSelect.h"
@@ -409,8 +410,10 @@ ViewerInstance::~ViewerInstance()
 #ifdef NATRON_HAVE_GPU
     _imp->cacheFillGate->close();
 #endif
-    if (_imp->uiContext) {
-        _imp->uiContext->removeGUI();
+    OpenGLViewerI* const uiContext = _imp->uiContext.load();
+    _imp->writeUiContext(NULL);
+    if (uiContext) {
+        uiContext->removeGUI();
     }
 }
 
@@ -459,7 +462,7 @@ ViewerInstance::getUiContext() const
     // always running in the main thread
     assert( qApp && qApp->thread() == QThread::currentThread() );
 
-    return _imp->uiContext;
+    return _imp->uiContext.load();
 }
 
 std::string
@@ -572,6 +575,31 @@ ViewerInstance::onKnobsAboutToBeLoaded(const Serialization::NodeSerializationPtr
     } else {
         _loadedSceneView.reset();
     }
+    if (serialization && !serialization->viewerBars.isDefault()) {
+        _viewerBars.reset(new Serialization::ViewerBarsSerialization(serialization->viewerBars));
+    } else {
+        _viewerBars.reset();
+    }
+}
+
+Serialization::ViewerBarsSerialization
+ViewerInstance::getViewerBars() const
+{
+    std::lock_guard<std::mutex> lock(_sceneViewMutex);
+
+    return _viewerBars ? *_viewerBars : Serialization::ViewerBarsSerialization();
+}
+
+void
+ViewerInstance::setViewerBars(const Serialization::ViewerBarsSerialization& bars)
+{
+    std::lock_guard<std::mutex> lock(_sceneViewMutex);
+
+    if (bars.isDefault()) {
+        _viewerBars.reset();
+    } else {
+        _viewerBars.reset(new Serialization::ViewerBarsSerialization(bars));
+    }
 }
 
 Serialization::SceneViewSerialization
@@ -627,9 +655,7 @@ ViewerInstance::clearLastRenderedImage()
 {
     EffectInstance::clearLastRenderedImage();
 
-    if (_imp->uiContext) {
-        _imp->uiContext->clearLastRenderedImage();
-    }
+    _imp->withUiContext([](OpenGLViewerI* uiContext) { uiContext->clearLastRenderedImage(); });
     {
         QMutexLocker k(&_imp->lastRenderParamsMutex);
         _imp->lastRenderParams[0].reset();
@@ -643,8 +669,15 @@ ViewerInstance::setUiContext(OpenGLViewerI* viewer)
     // always running in the main thread
     assert( qApp && qApp->thread() == QThread::currentThread() );
 
-    std::lock_guard<std::mutex> k(_imp->gpuPlacementUiContextMutex);
-    _imp->uiContext = viewer;
+    _imp->writeUiContext(viewer);
+}
+
+void
+ViewerInstance::ViewerInstancePrivate::writeUiContext(OpenGLViewerI* viewer)
+{
+    PythonUnlockedWhileWaiting unlocked;
+    std::lock_guard<std::mutex> k(uiContextMutex);
+    uiContext.store(viewer);
 }
 
 void
@@ -652,12 +685,14 @@ ViewerInstance::invalidateUiContext()
 {
     // always running in the main thread
     assert( qApp && qApp->thread() == QThread::currentThread() );
-    {
-        std::lock_guard<std::mutex> k(_imp->gpuPlacementUiContextMutex);
-        _imp->uiContext = NULL;
-    }
+    _imp->writeUiContext(NULL);
 
-    // A running plan finds the UI context gone at its next read of it, and has no more use for the rest of its work.
+    // A render or plan in progress finds the context gone at its next read of it and drops its frame; aborting it
+    // spares the work it would do until then. Neither waits for a render thread.
+    _imp->abortOngoingRenders(false);
+    if (const RenderEnginePtr engine = getRenderEngine()) {
+        engine->abortRenderingNoRestart(false);
+    }
     _imp->gpuPlacementPlanner->abortRunningPlan();
 #ifdef NATRON_HAVE_GPU
     _imp->stagedFrames[0].reset();
@@ -711,6 +746,157 @@ const DisplayChannelsEnum kDisplayChannelsByIndex[] = {
     eDisplayChannelsMatte,
 };
 const int kDisplayChannelsCount = sizeof(kDisplayChannelsByIndex) / sizeof(kDisplayChannelsByIndex[0]);
+
+struct MarkerText {
+    const char* label;
+    const char* hint;
+};
+
+QString
+markerTr(const char* text)
+{
+    return QCoreApplication::translate("ViewerInstance", text);
+}
+
+const MarkerText kMarkerTexts[eViewerMarkerCount] = {
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Point Markers"), QT_TRANSLATE_NOOP("ViewerInstance", "Marks the points of the geometry viewed in the 3D view.") },
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Point Numbers"),
+      QT_TRANSLATE_NOOP("ViewerInstance", "Writes the number of each point of the geometry viewed beside it, in the 3D view. "
+                                          "Only points in view are numbered, up to a limit per frame.") },
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Normals"),
+      QT_TRANSLATE_NOOP("ViewerInstance", "Draws the N point attribute of the geometry viewed as a line from each point, in the 3D view; "
+                                          "without one, a vertex N is drawn from each corner.") },
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Point UVs"),
+      QT_TRANSLATE_NOOP("ViewerInstance", "Writes the uv point attribute of the geometry viewed beside each point, in the 3D view; "
+                                          "without one, a vertex uv is written at each corner. Up to a limit per frame.") },
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Point Positions"),
+      QT_TRANSLATE_NOOP("ViewerInstance", "Writes the position of each point of the geometry viewed beside it, in the 3D view. "
+                                          "Up to a limit per frame.") },
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Vertex Markers"),
+      QT_TRANSLATE_NOOP("ViewerInstance", "Marks the vertices of the geometry viewed, each moved a little towards its primitive's "
+                                          "centre so that the vertices sharing a point stand apart.") },
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Vertex Numbers"),
+      QT_TRANSLATE_NOOP("ViewerInstance", "Writes the number of each vertex within its primitive beside its marker, in the 3D view. "
+                                          "Up to a limit per frame.") },
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Primitive Numbers"),
+      QT_TRANSLATE_NOOP("ViewerInstance", "Writes the number of each primitive of the geometry viewed at its centre, in the 3D view. "
+                                          "Only primitives in view are numbered, up to a limit per frame.") },
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Primitive Normals"),
+      QT_TRANSLATE_NOOP("ViewerInstance", "Draws each primitive's normal as a line from its centre: its N primitive attribute, "
+                                          "else the normal of its face.") },
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Hulls"),
+      QT_TRANSLATE_NOOP("ViewerInstance", "Draws the outline of each polygon and the line through each curve's points.") },
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Tint Backfaces"),
+      QT_TRANSLATE_NOOP("ViewerInstance", "Tints the back faces of polygons so that they stand apart from the front faces.") },
+};
+
+const MarkerText kMarkerSizeTexts[eViewerMarkerSizeCount] = {
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Point Size"),
+      QT_TRANSLATE_NOOP("ViewerInstance", "Multiplies the size point and vertex markers are drawn at, which follows the size of the "
+                                          "geometry viewed.") },
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Line Size"),
+      QT_TRANSLATE_NOOP("ViewerInstance", "Multiplies the width normals, hulls and the other guide lines are drawn at, which follows "
+                                          "the size of the geometry viewed.") },
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Normal Scale"),
+      QT_TRANSLATE_NOOP("ViewerInstance", "The length, in scene units, a normal of length 1 is drawn at.") },
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Vector Scale"),
+      QT_TRANSLATE_NOOP("ViewerInstance", "Multiplies the length vector attributes are drawn at.") },
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Label Size"),
+      QT_TRANSLATE_NOOP("ViewerInstance", "The height, in pixels, of the numbers and coordinates written over the geometry.") },
+};
+
+const MarkerText kMarkerCategoryTexts[eViewerMarkerCategoryCount] = {
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Displayed"), QT_TRANSLATE_NOOP("ViewerInstance", "The geometry viewed.") },
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Selected"), QT_TRANSLATE_NOOP("ViewerInstance", "The selected components of the geometry viewed.") },
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Template"), QT_TRANSLATE_NOOP("ViewerInstance", "Template geometry shown beside the geometry viewed.") },
+    { QT_TRANSLATE_NOOP("ViewerInstance", "Ghost"), QT_TRANSLATE_NOOP("ViewerInstance", "Ghosted geometry shown beside the geometry viewed.") },
+};
+
+// A knob's label and tooltip for a category: the Displayed category's own, else suffixed with the category.
+QString
+markerLabel(const QString& label,
+            ViewerMarkerCategoryEnum category)
+{
+    QString text = label;
+    if (category != eViewerMarkerCategoryDisplayed) {
+        text += QLatin1Char(' ') + markerTr(kMarkerCategoryTexts[category].label);
+    }
+
+    return text;
+}
+
+QString
+markerHint(const char* hint,
+           ViewerMarkerCategoryEnum category)
+{
+    QString text = markerTr(hint);
+    if (category != eViewerMarkerCategoryDisplayed) {
+        text += QLatin1Char(' ') + markerTr("The setting of the %1 category: %2").arg(markerTr(kMarkerCategoryTexts[category].label), markerTr(kMarkerCategoryTexts[category].hint));
+    }
+
+    return text;
+}
+
+// Every marker knob of every category, then the category the display bar edits.
+void
+createMarkerKnobs(KnobHolder* holder,
+                  const KnobPagePtr& page)
+{
+    std::vector<ChoiceOption> visibilities;
+    visibilities.push_back(ChoiceOption("always", markerTr("Always").toStdString(), markerTr("On every component.").toStdString()));
+    visibilities.push_back(ChoiceOption("selected", markerTr("Selected Only").toStdString(), markerTr("On the selected components only.").toStdString()));
+    visibilities.push_back(ChoiceOption("nearPointer", markerTr("Near Pointer").toStdString(),
+                                        markerTr("On the components within about %1 pixels of the pointer.").arg(int(kViewerMarkerNearPointerRadius)).toStdString()));
+    for (int c = 0; c < eViewerMarkerCategoryCount; ++c) {
+        const ViewerMarkerCategoryEnum category = ViewerMarkerCategoryEnum(c);
+        if (category != eViewerMarkerCategoryDisplayed) {
+            const std::string name = viewerMarkerUseDisplayedKnobName(category);
+            KnobBoolPtr use = createViewerKnob<KnobBool>(holder, page, markerLabel(markerTr(QT_TRANSLATE_NOOP("ViewerInstance", "Use Displayed Settings")), category), name.c_str(),
+                                                         markerHint(QT_TRANSLATE_NOOP("ViewerInstance", "Takes every marker setting from the Displayed category."), category));
+            use->setDefaultValue(true);
+        }
+        for (int m = 0; m < eViewerMarkerCount; ++m) {
+            const ViewerMarkerEnum marker = ViewerMarkerEnum(m);
+            const std::string name = viewerMarkerKnobName(marker, category);
+            createViewerKnob<KnobBool>(holder, page, markerLabel(markerTr(kMarkerTexts[m].label), category), name.c_str(), markerHint(kMarkerTexts[m].hint, category));
+            const std::string visibilityName = viewerMarkerVisibilityKnobName(marker, category);
+            KnobChoicePtr visibility = createViewerKnob<KnobChoice>(holder, page, markerLabel(markerTr(kMarkerTexts[m].label) + QLatin1Char(' ') + markerTr("Visibility"), category),
+                                                                    visibilityName.c_str(),
+                                                                    markerHint(QT_TRANSLATE_NOOP("ViewerInstance", "Which components the marker is drawn on: all of them, "
+                                                                                                                   "the selected ones, or those near the pointer."),
+                                                                               category));
+            visibility->populateChoices(visibilities);
+        }
+        for (int s = 0; s < eViewerMarkerSizeCount; ++s) {
+            const ViewerMarkerSizeEnum size = ViewerMarkerSizeEnum(s);
+            const std::string name = viewerMarkerSizeKnobName(size, category);
+            const QString label = markerLabel(markerTr(kMarkerSizeTexts[s].label), category);
+            const QString hint = markerHint(kMarkerSizeTexts[s].hint, category);
+            if (size == eViewerMarkerSizeLabel) {
+                KnobIntPtr knob = createViewerKnob<KnobInt>(holder, page, label, name.c_str(), hint);
+                knob->setDefaultValue(ViewerMarkerSettings().labelSize);
+                knob->setMinimum(4);
+                knob->setDisplayMinimum(4);
+                knob->setDisplayMaximum(48);
+                continue;
+            }
+            KnobDoublePtr knob = createViewerKnob<KnobDouble>(holder, page, label, name.c_str(), hint);
+            knob->setDefaultValue((size == eViewerMarkerSizeNormalScale) ? ViewerMarkerSettings().normalScale : 1.);
+            knob->setMinimum(0.);
+            knob->setDisplayMinimum(0.);
+            knob->setDisplayMaximum(10.);
+        }
+    }
+    KnobChoicePtr markerCategory = createViewerKnob<KnobChoice>(holder, page, markerTr("Marker Category"), kViewerParamMarkerCategory,
+                                                                markerTr("The category of geometry whose marker settings the display bar and its "
+                                                                         "options edit."));
+    std::vector<ChoiceOption> categories;
+    const char* const ids[eViewerMarkerCategoryCount] = { "displayed", "selected", "template", "ghost" };
+    for (int c = 0; c < eViewerMarkerCategoryCount; ++c) {
+        categories.push_back(ChoiceOption(ids[c], markerTr(kMarkerCategoryTexts[c].label).toStdString(), markerTr(kMarkerCategoryTexts[c].hint).toStdString()));
+    }
+    markerCategory->populateChoices(categories);
+}
 
 int
 displayChannelsIndex(DisplayChannelsEnum channels)
@@ -1200,25 +1386,18 @@ ViewerInstance::initializeKnobs()
                                                                    "through that input, so it lines up with the viewed image. Off draws "
                                                                    "it in its own space."));
     mapSiblingOverlays->setDefaultValue(true);
-    createViewerKnob<KnobBool>(this, page, tr("Point Markers"), kViewerParamPointMarkers,
-                               tr("Marks every point of the geometry viewed in the 3D view."));
-    createViewerKnob<KnobBool>(this, page, tr("Point Numbers"), kViewerParamPointNumbers,
-                               tr("Writes the number of each point of the geometry viewed beside it, in the 3D view. "
-                                  "Only points in view are numbered, up to a limit per frame."));
-    createViewerKnob<KnobBool>(this, page, tr("Primitive Numbers"), kViewerParamPrimitiveNumbers,
-                               tr("Writes the number of each primitive of the geometry viewed at its centre, in the 3D view. "
-                                  "Only primitives in view are numbered, up to a limit per frame."));
-    createViewerKnob<KnobBool>(this, page, tr("Normals"), kViewerParamNormals,
-                               tr("Draws the N point attribute of the geometry viewed as a line from each point, in the 3D view."));
-    KnobDoublePtr normalScale = createViewerKnob<KnobDouble>(this, page, tr("Normal Scale"), kViewerParamNormalScale,
-                                                             tr("The length, in scene units, a normal of length 1 is drawn at."));
-    normalScale->setDefaultValue(0.1);
-    normalScale->setMinimum(0.);
-    normalScale->setDisplayMinimum(0.);
-    normalScale->setDisplayMaximum(10.);
-    createViewerKnob<KnobString>(this, page, tr("Highlight Group"), kViewerParamHighlightGroup,
-                                 tr("The point group, else the primitive group, of the geometry viewed to highlight in the 3D view. "
-                                    "Empty highlights nothing."));
+    createMarkerKnobs(this, page);
+    KnobDoublePtr sdfAdaptivity = createViewerKnob<KnobDouble>(this, page, tr("SDF Adaptivity"), kViewerParamSdfAdaptivity,
+                                                               tr("How far the isosurface an SDF is shown as in the 3D view merges "
+                                                                  "polygons where the surface is flat, from 0, every voxel's polygons, "
+                                                                  "to 1, the fewest. Grids of more than ten million active voxels are "
+                                                                  "shown at least at 0.3. Only the view shows SDFs as surfaces: a render "
+                                                                  "shows the volume, so use VDBConvert to polygons to render the surface."));
+    sdfAdaptivity->setDefaultValue(kGeoVDBDisplayAdaptivity);
+    sdfAdaptivity->setMinimum(0.);
+    sdfAdaptivity->setMaximum(1.);
+    sdfAdaptivity->setDisplayMinimum(0.);
+    sdfAdaptivity->setDisplayMaximum(1.);
 
     KnobStringPtr owner = createViewerKnob<KnobString>(this, page, tr("Owner"), kViewerParamOwner,
                                                        tr("The display name of the live-session user this viewer belongs to. Joining a "
@@ -1446,7 +1625,7 @@ ViewerInstance::requestRenderFromKnob()
         return;
     }
     ++_imp->knobRenderRequests;
-    if (_imp->uiContext && !getApp()->getProject()->isLoadingProject()) {
+    if (_imp->uiContext.load() && !getApp()->getProject()->isLoadingProject()) {
         renderCurrentFrame(true);
     }
 }
@@ -1454,18 +1633,19 @@ ViewerInstance::requestRenderFromKnob()
 void
 ViewerInstance::redrawOrRenderForColorChange()
 {
-    if (!_imp->uiContext) {
+    ImageBitDepthEnum bitDepth = eImageBitDepthNone;
+    if (!_imp->withUiContext([&bitDepth](OpenGLViewerI* uiContext) { bitDepth = uiContext->getBitDepth(); })) {
         return;
     }
     // A scene has no 8-bit texture to bake into: Storm's view grades its pixels as it draws them,
     // and a render would only re-evaluate the scene and resync it. A progressive delegate's frames
     // come sRGB-encoded without the display transform, which a render would not change either.
     const DataKindEnum activeKind = getActiveInputDataKind();
-    const bool bakesDisplay = (_imp->uiContext->getBitDepth() == eImageBitDepthByte) && (activeKind != eDataKindScene) && (activeKind != eDataKindGeometry);
+    const bool bakesDisplay = (bitDepth == eImageBitDepthByte) && (activeKind != eDataKindScene) && (activeKind != eDataKindGeometry);
     if (bakesDisplay && !getApp()->getProject()->isLoadingProject()) {
         renderCurrentFrame(true);
     } else {
-        _imp->uiContext->redraw();
+        _imp->redrawViewer();
     }
 }
 
@@ -1659,8 +1839,8 @@ ViewerInstance::executeDisconnectTextureRequestOnMainThread(int index,bool clear
 #ifdef NATRON_HAVE_GPU
     _imp->discardStagedFrame(index);
 #endif
-    if (_imp->uiContext) {
-        _imp->uiContext->disconnectInputTexture(index, clearRoD);
+    if (OpenGLViewerI* const uiContext = _imp->uiContext.load()) {
+        uiContext->disconnectInputTexture(index, clearRoD);
     }
 }
 
@@ -2158,7 +2338,7 @@ submitViewerFrameToRenderScheduler(const ParallelRenderArgsSetter* setter,
                                    const std::list<ImageLayerDesc>& components,
                                    ImageBitDepthEnum bitdepth,
                                    const RenderStatsPtr& stats,
-                                   OpenGLViewerI* uiContext,
+                                   bool cpuFramesOnly,
                                    GpuPlacementSnapshotBuilder* placementBuilder,
                                    bool countFallback,
                                    FrameRenderContextPtr* contextOut)
@@ -2168,7 +2348,7 @@ submitViewerFrameToRenderScheduler(const ParallelRenderArgsSetter* setter,
     if (ViewerInstance::isFrameEligibleForScheduler(eligibility, &reason)) {
         FrameRenderContextPtr context = FrameRenderContext::createFromSetter(*setter, inArgs.params->abortInfo, stats, inArgs.params->time, view);
         context->setRequest(request);
-        FrameGraph graph = buildViewerFrameGraph(context, inArgs, view, roi, components, bitdepth, viewerTakesCpuFramesOnly(uiContext));
+        FrameGraph graph = buildViewerFrameGraph(context, inArgs, view, roi, components, bitdepth, cpuFramesOnly);
         if (graph.tasks.empty()) {
             reason = "request does not reach the viewer input";
         } else {
@@ -2201,7 +2381,7 @@ submitViewerFrameToRenderScheduler(const ParallelRenderArgsSetter* setter,
         stats->incLegacyFallbacks(std::string("viewer: ") + reason);
     }
 #ifdef NATRON_HAVE_GPU
-    if (reason && countFallback && !viewerTakesCpuFramesOnly(uiContext)) {
+    if (reason && countFallback && !cpuFramesOnly) {
         noteRootOffDevice(std::string("not scheduled, rendered by renderRoI: ") + reason);
     }
 #endif
@@ -2210,6 +2390,21 @@ submitViewerFrameToRenderScheduler(const ParallelRenderArgsSetter* setter,
 }
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT
+
+bool
+ViewerInstance::ViewerInstancePrivate::readCompositingOperator(ViewerCompositingOperatorEnum* op) const
+{
+    return withUiContext([op](OpenGLViewerI* viewer) { *op = viewer->getCompositingOperator(); });
+}
+
+bool
+ViewerInstance::ViewerInstancePrivate::takesCpuFramesOnly() const
+{
+    bool cpuFramesOnly = true;
+    withUiContext([&cpuFramesOnly](OpenGLViewerI* viewer) { cpuFramesOnly = viewerTakesCpuFramesOnly(viewer); });
+
+    return cpuFramesOnly;
+}
 
 void
 ViewerInstance::setSchedulerResultHookForTests(const SchedulerResultHook& hook)
@@ -2937,6 +3132,14 @@ ViewerInstance::quitBackgroundWork(bool blocking)
 
 static bool checkTreeCanRender(Node* node);
 
+// A network is never rendered. A Viewer is refused one, but a loaded project can still wire one
+// in; the Viewer then shows what it shows with nothing connected.
+static bool
+isNetworkInput(const EffectInstancePtr& input)
+{
+    return input->getNode()->getEffectiveOutputDataKind() == eDataKindNetwork;
+}
+
 struct ViewerInstance::GpuPlacementUiState {
     ViewIdx view;
     int inputCount = 1;
@@ -2948,22 +3151,16 @@ struct ViewerInstance::GpuPlacementUiState {
 bool
 ViewerInstance::readGpuPlacementUiState(GpuPlacementUiState* state) const
 {
-    // What the UI context would answer, read here because a knob's value can need the GIL, which the main thread may
-    // hold while it waits on the mutex below.
+    // What the UI context would answer, read from the knob outside the UI context's lock.
     const KnobBoolPtr userRoI = getKnobByNameAndType<KnobBool>(kViewerParamEnableUserRoI);
     state->userRoIEnabled = userRoI && userRoI->getValue();
 
-    std::lock_guard<std::mutex> k(_imp->gpuPlacementUiContextMutex);
-    OpenGLViewerI* uiContext = _imp->uiContext;
-    if (!uiContext) {
-        return false;
-    }
-    state->view = uiContext->getCurrentView();
-    state->inputCount = (uiContext->getCompositingOperator() == eViewerCompositingOperatorNone) ? 1 : 2;
-    state->zoomFactor = uiContext->getZoomFactor();
-    state->cpuFramesOnly = viewerTakesCpuFramesOnly(uiContext);
-
-    return true;
+    return _imp->withUiContext([state](OpenGLViewerI* uiContext) {
+        state->view = uiContext->getCurrentView();
+        state->inputCount = (uiContext->getCompositingOperator() == eViewerCompositingOperatorNone) ? 1 : 2;
+        state->zoomFactor = uiContext->getZoomFactor();
+        state->cpuFramesOnly = viewerTakesCpuFramesOnly(uiContext);
+    });
 }
 
 bool
@@ -2974,22 +3171,17 @@ ViewerInstance::getGpuPlacementRoI(int textureIndex,
                                    bool exact,
                                    RectI* roi) const
 {
-    std::lock_guard<std::mutex> k(_imp->gpuPlacementUiContextMutex);
-    OpenGLViewerI* uiContext = _imp->uiContext;
-    if (!uiContext) {
-        return false;
-    }
-    if (exact) {
-        *roi = uiContext->getExactImageRectangleDisplayed(textureIndex, rod, par, mipmapLevel);
-    } else {
-        // Regions can depend on the RoI, so this asks for the tile-rounded one a real render would.
-        std::vector<RectI> tiles, tilesRounded;
-        int tileSize;
-        RectI roiNotRounded;
-        *roi = uiContext->getImageRectangleDisplayedRoundedToTileSize(textureIndex, rod, par, mipmapLevel, &tiles, &tilesRounded, &tileSize, &roiNotRounded);
-    }
-
-    return true;
+    return _imp->withUiContext([&](OpenGLViewerI* uiContext) {
+        if (exact) {
+            *roi = uiContext->getExactImageRectangleDisplayed(textureIndex, rod, par, mipmapLevel);
+        } else {
+            // Regions can depend on the RoI, so this asks for the tile-rounded one a real render would.
+            std::vector<RectI> tiles, tilesRounded;
+            int tileSize;
+            RectI roiNotRounded;
+            *roi = uiContext->getImageRectangleDisplayedRoundedToTileSize(textureIndex, rod, par, mipmapLevel, &tiles, &tilesRounded, &tileSize, &roiNotRounded);
+        }
+    });
 }
 
 void
@@ -3009,7 +3201,7 @@ ViewerInstance::planGpuPlacementOfInput(int textureIndex,
     if (upstream) {
         args.activeInputToRender = upstream->getNearestNonDisabled(time);
     }
-    if (!args.activeInputToRender || !checkTreeCanRender(args.activeInputToRender->getNode().get())) {
+    if (!args.activeInputToRender || isNetworkInput(args.activeInputToRender) || !checkTreeCanRender(args.activeInputToRender->getNode().get())) {
         builder->addUnplacedGraph();
 
         return;
@@ -3178,9 +3370,13 @@ ViewerInstance::getViewerArgsAndRenderViewer(SequenceTime time,
         placementBuilder.emplace();
         placementStamp = _imp->currentGpuPlacementStamp();
     }
+    ViewerCompositingOperatorEnum compositing = eViewerCompositingOperatorNone;
+    if (!_imp->readCompositingOperator(&compositing)) {
+        return eViewerRenderRetCodeFail;
+    }
     for (int i = 0; i < 2; ++i) {
         args[i] = std::make_shared<ViewerArgs>();
-        if ( (i == 1) && (_imp->uiContext->getCompositingOperator() == eViewerCompositingOperatorNone) ) {
+        if ((i == 1) && (compositing == eViewerCompositingOperatorNone)) {
             break;
         }
 
@@ -3382,7 +3578,8 @@ ViewerInstance::renderViewer(ViewIdx view,
                              const ViewerCurrentFrameRequestSchedulerStartArgsPtr& request,
                              const RenderStatsPtr& stats)
 {
-    if (!_imp->uiContext) {
+    ViewerCompositingOperatorEnum compositing = eViewerCompositingOperatorNone;
+    if (!_imp->readCompositingOperator(&compositing)) {
         return eViewerRenderRetCodeFail;
     }
 
@@ -3410,7 +3607,7 @@ ViewerInstance::renderViewer(ViewIdx view,
     } interactive;
     for (int i = 0; i < 2; ++i) {
         if (args[i] && args[i]->params) {
-            if ( (i == 1) && (_imp->uiContext->getCompositingOperator() == eViewerCompositingOperatorNone) ) {
+            if ((i == 1) && (compositing == eViewerCompositingOperatorNone)) {
                 args[i]->params->tiles.clear();
                 break;
             }
@@ -3638,7 +3835,7 @@ ViewerInstance::getRenderViewerArgsAndCheckCache_public(SequenceTime time,
     return stat;
 }
 
-void
+bool
 ViewerInstance::setupMinimalUpdateViewerParams(const SequenceTime time,
                                                const ViewIdx view,
                                                const int textureIndex,
@@ -3646,9 +3843,18 @@ ViewerInstance::setupMinimalUpdateViewerParams(const SequenceTime time,
                                                const bool isSequential,
                                                ViewerArgs* outArgs)
 {
-    assert(_imp->uiContext);
+    double zoomFactor = 1.;
+    bool userRoIEnabled = false;
+    ImageBitDepthEnum bitDepth = eImageBitDepthNone;
+    if (!_imp->withUiContext([&](OpenGLViewerI* uiContext) {
+            zoomFactor = uiContext->getZoomFactor();
+            userRoIEnabled = uiContext->isUserRegionOfInterestEnabled();
+            bitDepth = uiContext->getBitDepth();
+        })) {
+        return false;
+    }
 
-    computeMipmapLevels(_imp->uiContext->getZoomFactor(), outArgs);
+    computeMipmapLevels(zoomFactor, outArgs);
 
     // The hash of the node to render, we store it and make sure we never call getHash() again for the render of this frame.
     // It is the hash the metadata read here belong to, so the PAR placing the tiles looked up
@@ -3668,7 +3874,7 @@ ViewerInstance::setupMinimalUpdateViewerParams(const SequenceTime time,
     }
 
     // Did the user enabled the user roi from the viewer UI?
-    outArgs->userRoIEnabled = _imp->uiContext->isUserRegionOfInterestEnabled();
+    outArgs->userRoIEnabled = userRoIEnabled;
 
     outArgs->params = std::make_shared<UpdateViewerParams>();
 
@@ -3686,7 +3892,7 @@ ViewerInstance::setupMinimalUpdateViewerParams(const SequenceTime time,
     outArgs->params->setUniqueID(textureIndex);
 
     // The user requested bitdepth of the textures
-    outArgs->params->depth = _imp->uiContext->getBitDepth();
+    outArgs->params->depth = bitDepth;
 
     // The frame number
     outArgs->params->time = time;
@@ -3713,6 +3919,8 @@ ViewerInstance::setupMinimalUpdateViewerParams(const SequenceTime time,
 
     // Flag that we are going to render
     outArgs->isRenderingFlag = std::make_shared<RenderingFlagSetter>( getNode() );
+
+    return true;
 } // ViewerInstance::setupMinimalUpdateViewerParams
 
 void
@@ -3867,7 +4075,11 @@ ViewerInstance::getViewerRoIAndTexture(const RectD& rod,
     outArgs->params->tiles.clear();
     outArgs->params->nbCachedTile = 0;
     if (!useCache || outArgs->forceRender) {
-        outArgs->params->roi = _imp->uiContext->getExactImageRectangleDisplayed(outArgs->params->textureIndex, rod, outArgs->params->pixelAspectRatio, mipmapLevel);
+        if (!_imp->withUiContext([&](OpenGLViewerI* uiContext) {
+                outArgs->params->roi = uiContext->getExactImageRectangleDisplayed(outArgs->params->textureIndex, rod, outArgs->params->pixelAspectRatio, mipmapLevel);
+            })) {
+            return eViewerRenderRetCodeFail;
+        }
         outArgs->params->roiNotRoundedToTileSize = outArgs->params->roi;
 
         UpdateViewerParams::CachedTile tile;
@@ -3909,7 +4121,11 @@ ViewerInstance::getViewerRoIAndTexture(const RectD& rod,
 
     } else {
         std::vector<RectI> tiles, tilesRounded;
-        outArgs->params->roi = _imp->uiContext->getImageRectangleDisplayedRoundedToTileSize(outArgs->params->textureIndex, rod, outArgs->params->pixelAspectRatio, mipmapLevel, &tiles, &tilesRounded, &outArgs->params->tileSize, &outArgs->params->roiNotRoundedToTileSize);
+        if (!_imp->withUiContext([&](OpenGLViewerI* uiContext) {
+                outArgs->params->roi = uiContext->getImageRectangleDisplayedRoundedToTileSize(outArgs->params->textureIndex, rod, outArgs->params->pixelAspectRatio, mipmapLevel, &tiles, &tilesRounded, &outArgs->params->tileSize, &outArgs->params->roiNotRoundedToTileSize);
+            })) {
+            return eViewerRenderRetCodeFail;
+        }
 
         assert(tiles.size() == tilesRounded.size());
 
@@ -4163,7 +4379,11 @@ ViewerInstance::getRenderViewerArgsAndCheckCache(SequenceTime time,
     if (textureIndex == 0) {
         outArgs->activeInputIndex =  activeA;
     } else {
-        if (_imp->uiContext->getCompositingOperator() == eViewerCompositingOperatorNone) {
+        ViewerCompositingOperatorEnum compositing = eViewerCompositingOperatorNone;
+        if (!_imp->readCompositingOperator(&compositing)) {
+            return eViewerRenderRetCodeFail;
+        }
+        if (compositing == eViewerCompositingOperatorNone) {
             outArgs->activeInputIndex = -1;
         } else {
             outArgs->activeInputIndex =  activeB;
@@ -4203,12 +4423,14 @@ ViewerInstance::getRenderViewerArgsAndCheckCache(SequenceTime time,
     }
 
     // Before rendering we check that all mandatory inputs in the graph are connected else we fail
-    if ( !outArgs->activeInputToRender || !checkTreeCanRender( outArgs->activeInputToRender->getNode().get() ) ) {
+    if (!outArgs->activeInputToRender || isNetworkInput(outArgs->activeInputToRender) || !checkTreeCanRender(outArgs->activeInputToRender->getNode().get())) {
         return eViewerRenderRetCodeFail;
     }
 
     // Fetch the render parameters from the Viewer UI
-    setupMinimalUpdateViewerParams(time, view, textureIndex, abortInfo, isSequential, outArgs);
+    if (!setupMinimalUpdateViewerParams(time, view, textureIndex, abortInfo, isSequential, outArgs)) {
+        return eViewerRenderRetCodeFail;
+    }
 
     // Playback gets no overlay images: they serve a node being edited, and a pass per played frame
     // would render every such node twice.
@@ -4221,7 +4443,11 @@ ViewerInstance::getRenderViewerArgsAndCheckCache(SequenceTime time,
         request.view = view;
         request.draftMode = outArgs->draftModeEnabled;
         request.mipmapLevel = outArgs->draftModeEnabled ? outArgs->mipmapLevelWithDraft : outArgs->mipmapLevelWithoutDraft;
-        request.visibleCanonical = _imp->uiContext->getImageRectangleDisplayed(RectI(-maxCoord, -maxCoord, maxCoord, maxCoord), 1., 0);
+        if (!_imp->withUiContext([&request, maxCoord](OpenGLViewerI* uiContext) {
+                request.visibleCanonical = uiContext->getImageRectangleDisplayed(RectI(-maxCoord, -maxCoord, maxCoord, maxCoord), 1., 0);
+            })) {
+            return eViewerRenderRetCodeFail;
+        }
         for (const EffectInstancePtr& effect : effectsRequestingOverlayImagesUpstream(getNode(), outArgs->activeInputIndex)) {
             if (effect->overlayImagesStale(request)) {
                 outArgs->staleOverlayImageEffects.push_back(effect);
@@ -4685,7 +4911,7 @@ ViewerInstance::prepareViewerRender(ViewIdx view,
     if (!inArgs.deepUpstream) {
         const utilityProfile::Span submitTimed("viewer_submit");
         pending->firstRectSubmitted = true;
-        pending->future = submitViewerFrameToRenderScheduler(frameArgs.get(), requestPassData, inArgs, bool(rotoPaintNode), view, splitRoi[0], requestedComponents, imageDepth, stats, _imp->uiContext, placementBuilder, !pending->driven, &pending->frameContext);
+        pending->future = submitViewerFrameToRenderScheduler(frameArgs.get(), requestPassData, inArgs, bool(rotoPaintNode), view, splitRoi[0], requestedComponents, imageDepth, stats, _imp->takesCpuFramesOnly(), placementBuilder, !pending->driven, &pending->frameContext);
         if (!pending->future && pending->driven) {
             pending->fallbackReason = "ineligible";
 
@@ -4760,10 +4986,9 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
                                                            inArgs.params->rod,
                                                            this,
                                                            inArgs.params->time);
-                DeepImagePtr deepImage;
                 std::list<ImagePtr> flattened;
                 EffectInstance::takeLastPullFresh();
-                retCode = inArgs.activeInputToRender->renderDeepRoIFlattened(deepArgs, requestedComponents, &flattened, &deepImage);
+                retCode = inArgs.activeInputToRender->renderDeepRoIFlattened(deepArgs, requestedComponents, &flattened);
                 inputFresh = EffectInstance::takeLastPullFresh();
                 if ((retCode == EffectInstance::eRenderRoIRetCodeOk) && !flattened.empty()) {
                     // Two layers only for the matte overlay, which requested the alpha layer first.
@@ -4779,7 +5004,6 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
                 }
                 if (colorImage) {
                     inArgs.params->colorImage = colorImage;
-                    inArgs.params->deepImage = deepImage;
                 } else {
                     alphaImage.reset();
                 }
@@ -4790,7 +5014,7 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
                     future = pending.future;
                     frameContext = pending.frameContext;
                 } else {
-                    future = submitViewerFrameToRenderScheduler(frameArgs.get(), requestPassData, inArgs, bool(rotoPaintNode), view, splitRoi[rectIndex], requestedComponents, imageDepth, stats, _imp->uiContext, placementBuilder, true, &frameContext);
+                    future = submitViewerFrameToRenderScheduler(frameArgs.get(), requestPassData, inArgs, bool(rotoPaintNode), view, splitRoi[rectIndex], requestedComponents, imageDepth, stats, _imp->takesCpuFramesOnly(), placementBuilder, true, &frameContext);
                 }
                 if (future) {
                     // A playback frame is completed on a pool thread, where wait() is forbidden, once its futures
@@ -4821,12 +5045,21 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
                                 const ViewerHandoffFormat format = (inArgs.params->depth == eImageBitDepthFloat) ? ViewerHandoffFormat::Rgba32F : ViewerHandoffFormat::Bgra8;
                                 // Compiled here so that the main thread drawing the root never has to.
                                 const utilityProfile::Span handoffTimed("viewer_handoff_prepare");
-                                const ViewerHandoffResult prepared = _imp->uiContext->prepareHandoff(inArgs.params->displayProcessor, format);
+                                // Taken under the lock and run after it: a first-use compile can take long enough
+                                // that a viewer closing meanwhile would stall the main thread on it.
+                                ViewerHandoffPrepareFn prepare;
+                                const bool hasUi = _imp->withUiContext([&prepare](OpenGLViewerI* uiContext) {
+                                    prepare = uiContext->handoffPreparer();
+                                });
+                                ViewerHandoffResult prepared;
+                                if (prepare) {
+                                    prepared = prepare(inArgs.params->displayProcessor, format);
+                                }
                                 if (prepared) {
                                     deviceColor = found->second;
                                     hasDeviceColor = true;
                                     layers.clear();
-                                } else {
+                                } else if (hasUi) {
                                     noteHandoffRefusal(stats, prepared.reason);
                                     if (layers.empty()) {
                                         ImagePtr downloaded = found->second->downloadToRam();
@@ -5197,7 +5430,6 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
 
                 if (it->cachedData) {
                     it->cachedData->setInternalImage(colorImage);
-                    it->cachedData->setInternalDeepImage(inArgs.params->deepImage);
                 }
             }
         } // !useTextureCache
@@ -5377,7 +5609,8 @@ ViewerInstance::preparePlaybackFrame(PlaybackFrame* frame)
         }
     }
 
-    if (!_imp->uiContext) {
+    ViewerCompositingOperatorEnum compositing = eViewerCompositingOperatorNone;
+    if (!_imp->readCompositingOperator(&compositing)) {
         frame->failed = true;
         finishPlaybackFrame(*frame);
 
@@ -5390,7 +5623,7 @@ ViewerInstance::preparePlaybackFrame(PlaybackFrame* frame)
             if (!args[i] || !args[i]->params) {
                 continue;
             }
-            if ((i == 1) && (_imp->uiContext->getCompositingOperator() == eViewerCompositingOperatorNone)) {
+            if ((i == 1) && (compositing == eViewerCompositingOperatorNone)) {
                 args[i]->params->tiles.clear();
                 break;
             }
@@ -5518,7 +5751,9 @@ void
 ViewerInstance::aboutToUpdateTextures()
 {
     assert( qApp && qApp->thread() == QThread::currentThread() );
-    _imp->uiContext->clearPartialUpdateTextures();
+    if (OpenGLViewerI* const uiContext = _imp->uiContext.load()) {
+        uiContext->clearPartialUpdateTextures();
+    }
 }
 
 bool
@@ -5526,7 +5761,9 @@ ViewerInstance::isViewerUIVisible() const
 {
     assert( qApp && qApp->thread() == QThread::currentThread() );
 
-    return _imp->uiContext ? _imp->uiContext->isViewerUIVisible() : false;
+    OpenGLViewerI* const uiContext = _imp->uiContext.load();
+
+    return uiContext ? uiContext->isViewerUIVisible() : false;
 }
 
 void
@@ -5916,23 +6153,28 @@ void
 ViewerInstance::markAllOnGoingRendersAsAborted(bool keepOldestRender)
 {
     //Do not abort the oldest render while scrubbing timeline or sliders so that the user gets some feedback
-    bool keepOldest = getApp()->isDraftRenderEnabled() || isDoingPartialUpdates() || keepOldestRender;
+    _imp->abortOngoingRenders(getApp()->isDraftRenderEnabled() || isDoingPartialUpdates() || keepOldestRender);
+}
+
+void
+ViewerInstance::ViewerInstancePrivate::abortOngoingRenders(bool keepOldest)
+{
     std::vector<AbortableRenderInfoPtr> abortedRenders;
     {
-        QMutexLocker k(&_imp->renderAgeMutex);
+        QMutexLocker k(&renderAgeMutex);
 
         for (int i = 0; i < 2; ++i) {
-            if (_imp->currentRenderAges[i].empty()) {
+            if (currentRenderAges[i].empty()) {
                 continue;
             }
 
             // Do not abort the oldest render, let it finish
-            OnGoingRenders::iterator it = _imp->currentRenderAges[i].begin();
+            OnGoingRenders::iterator it = currentRenderAges[i].begin();
             if (keepOldest) {
                 ++it;
             }
 
-            for (; it != _imp->currentRenderAges[i].end(); ++it) {
+            for (; it != currentRenderAges[i].end(); ++it) {
                 (*it)->setAborted();
                 abortedRenders.push_back(*it);
             }
@@ -6334,13 +6576,14 @@ ViewerInstance::ViewerInstancePrivate::pollCacheReadbacks()
     if (pendingCacheFills.empty()) {
         return;
     }
-    if (!uiContext) {
+    OpenGLViewerI* const viewer = uiContext.load();
+    if (!viewer) {
         pendingCacheFills.clear();
 
         return;
     }
     const std::shared_ptr<CacheFillGate> gate = cacheFillGate;
-    uiContext->consumeCompletedHandoffReadbacks([this, &gate](std::uint64_t token) -> ViewerHandoffReadbackFn {
+    viewer->consumeCompletedHandoffReadbacks([this, &gate](std::uint64_t token) -> ViewerHandoffReadbackFn {
         for (std::list<PendingCacheFill>::iterator it = pendingCacheFills.begin(); it != pendingCacheFills.end(); ++it) {
             if (it->token != token) {
                 continue;
@@ -6373,12 +6616,13 @@ ViewerInstance::ViewerInstancePrivate::scheduleCachePoll()
     cachePollScheduled = true;
     QTimer::singleShot(kCacheReadbackPollMs, this, [this]() {
         cachePollScheduled = false;
-        if (!uiContext) {
+        OpenGLViewerI* const viewer = uiContext.load();
+        if (!viewer) {
             pendingCacheFills.clear();
 
             return;
         }
-        uiContext->makeOpenGLcontextCurrent();
+        viewer->makeOpenGLcontextCurrent();
         pollCacheReadbacks();
         scheduleCachePoll();
     });
@@ -6436,10 +6680,14 @@ ViewerInstance::ViewerInstancePrivate::presentDeviceFrame(const UpdateViewerPara
                                                           TexturePtr* texture,
                                                           ImagePtr* deviceDownload)
 {
+    OpenGLViewerI* const viewer = uiContext.load();
+    if (!viewer) {
+        return;
+    }
     const TextureRect texRect = deviceTextureRect(*params);
     const bool wantsCacheFill = assignReadbackToken(*params) != 0;
-    const ViewerHandoffResult presented = uiContext->transferDeviceImageToGPU(params->deviceColor, texRect, params->roiNotRoundedToTileSize,
-                                                                              params->textureIndex, params->deviceProcess, texture);
+    const ViewerHandoffResult presented = viewer->transferDeviceImageToGPU(params->deviceColor, texRect, params->roiNotRoundedToTileSize,
+                                                                           params->textureIndex, params->deviceProcess, texture);
     // present() pins the root for as long as the device reads it, and a pinned root cannot be downloaded, neither by
     // the CPU fallback below nor by the picker reading the frame on screen.
     params->deviceRootHold.reset();
@@ -6448,18 +6696,22 @@ ViewerInstance::ViewerInstancePrivate::presentDeviceFrame(const UpdateViewerPara
     }
     if (!presented) {
         noteHandoffRefusal(params->deviceStats, presented.reason);
-        *deviceDownload = drawDeviceRootOnCpu(uiContext, *params, texRect, texture);
+        *deviceDownload = drawDeviceRootOnCpu(viewer, *params, texRect, texture);
     }
 }
 
 bool
 ViewerInstance::ViewerInstancePrivate::stageDeviceFrame(const UpdateViewerParamsPtr& params)
 {
+    OpenGLViewerI* const viewer = uiContext.load();
+    if (!viewer) {
+        return false;
+    }
     StagedDeviceFrame staged;
     staged.params = params;
     staged.texRect = deviceTextureRect(*params);
     const bool wantsCacheFill = assignReadbackToken(*params) != 0;
-    if (!uiContext->stageDeviceImage(params->deviceColor, staged.texRect, params->textureIndex, params->deviceProcess, &staged.id)) {
+    if (!viewer->stageDeviceImage(params->deviceColor, staged.texRect, params->textureIndex, params->deviceProcess, &staged.id)) {
         return false;
     }
     params->deviceRootHold.reset();
@@ -6474,14 +6726,18 @@ ViewerInstance::ViewerInstancePrivate::stageDeviceFrame(const UpdateViewerParams
 void
 ViewerInstance::ViewerInstancePrivate::showStagedFrame(const StagedDeviceFrame& staged)
 {
+    OpenGLViewerI* const viewer = uiContext.load();
+    if (!viewer) {
+        return;
+    }
     const UpdateViewerParamsPtr& params = staged.params;
     TexturePtr texture;
     ImagePtr deviceDownload;
-    const ViewerHandoffResult presented = uiContext->transferStagedDeviceImageToGPU(staged.id, params->deviceColor, staged.texRect,
-                                                                                    params->roiNotRoundedToTileSize, params->textureIndex, &texture);
+    const ViewerHandoffResult presented = viewer->transferStagedDeviceImageToGPU(staged.id, params->deviceColor, staged.texRect,
+                                                                                 params->roiNotRoundedToTileSize, params->textureIndex, &texture);
     if (!presented) {
         noteHandoffRefusal(params->deviceStats, presented.reason);
-        deviceDownload = drawDeviceRootOnCpu(uiContext, *params, staged.texRect, &texture);
+        deviceDownload = drawDeviceRootOnCpu(viewer, *params, staged.texRect, &texture);
     }
     showFrame(params, texture, deviceDownload, true);
 }
@@ -6491,8 +6747,9 @@ ViewerInstance::ViewerInstancePrivate::discardStagedFrame(int textureIndex)
 {
     std::optional<StagedDeviceFrame> staged;
     staged.swap(stagedFrames[textureIndex]);
-    if (staged && uiContext) {
-        uiContext->discardStagedDeviceImage(textureIndex, staged->id);
+    OpenGLViewerI* const viewer = uiContext.load();
+    if (staged && viewer) {
+        viewer->discardStagedDeviceImage(textureIndex, staged->id);
     }
 }
 
@@ -6505,16 +6762,17 @@ ViewerInstance::ViewerInstancePrivate::scheduleStagedFlush()
     stagedFlushScheduled = true;
     QTimer::singleShot(kStagedFramePollMs, Qt::PreciseTimer, this, [this]() {
         stagedFlushScheduled = false;
-        if (!uiContext) {
+        OpenGLViewerI* const viewer = uiContext.load();
+        if (!viewer) {
             stagedFrames[0].reset();
             stagedFrames[1].reset();
 
             return;
         }
-        uiContext->makeOpenGLcontextCurrent();
+        viewer->makeOpenGLcontextCurrent();
         bool shown = false;
         for (int i = 0; i < 2; ++i) {
-            if (!stagedFrames[i] || uiContext->isStagedDeviceImageComputing(i, stagedFrames[i]->id)) {
+            if (!stagedFrames[i] || viewer->isStagedDeviceImageComputing(i, stagedFrames[i]->id)) {
                 continue;
             }
             std::optional<StagedDeviceFrame> staged;
@@ -6523,7 +6781,7 @@ ViewerInstance::ViewerInstancePrivate::scheduleStagedFlush()
             shown = true;
         }
         if (shown) {
-            uiContext->redraw();
+            viewer->redraw();
         }
         scheduleStagedFlush();
     });
@@ -6537,7 +6795,12 @@ ViewerInstance::ViewerInstancePrivate::updateViewer(UpdateViewerParamsPtr params
     assert( qApp && qApp->thread() == QThread::currentThread() );
 
     const utilityProfile::Span timed("viewer_update");
-    uiContext->makeOpenGLcontextCurrent();
+    // A frame published after the context was cleared is for a viewer that is gone.
+    OpenGLViewerI* const viewer = uiContext.load();
+    if (!viewer) {
+        return;
+    }
+    viewer->makeOpenGLcontextCurrent();
 #ifdef NATRON_HAVE_GPU
     pollCacheReadbacks();
 #endif
@@ -6563,7 +6826,7 @@ ViewerInstance::ViewerInstancePrivate::updateViewer(UpdateViewerParamsPtr params
     previous.swap(stagedFrames[params->textureIndex]);
     // In playback the readback rung shows the frame before this one while the device computes this one, rather than
     // blocking the main thread on it; a frame of a single render is shown at once, as nothing follows it to wait for.
-    if (params->deviceColor && params->isSequential && (uiContext->handoffRung() == ViewerHandoffRung::Readback) && stageDeviceFrame(params)) {
+    if (params->deviceColor && params->isSequential && (viewer->handoffRung() == ViewerHandoffRung::Readback) && stageDeviceFrame(params)) {
         if (previous) {
             showStagedFrame(*previous);
         }
@@ -6577,7 +6840,7 @@ ViewerInstance::ViewerInstancePrivate::updateViewer(UpdateViewerParamsPtr params
         if (params->isSequential || params->isPartialRect) {
             showStagedFrame(*previous);
         } else {
-            uiContext->discardStagedDeviceImage(params->textureIndex, previous->id);
+            viewer->discardStagedDeviceImage(params->textureIndex, previous->id);
         }
     }
     if (params->deviceColor) {
@@ -6596,6 +6859,10 @@ ViewerInstance::ViewerInstancePrivate::showFrame(const UpdateViewerParamsPtr& pa
                                                  const ImagePtr& deviceDownload,
                                                  bool deviceFrame)
 {
+    OpenGLViewerI* const viewer = uiContext.load();
+    if (!viewer) {
+        return;
+    }
     bool isFirstTile = true;
     for (std::list<UpdateViewerParams::CachedTile>::iterator it = params->tiles.begin(); it != params->tiles.end(); ++it) {
         if (!it->ramBuffer) {
@@ -6611,7 +6878,7 @@ ViewerInstance::ViewerInstancePrivate::showFrame(const UpdateViewerParamsPtr& pa
         texRect.set(it->rectRounded);
 
         assert(params->roi.contains(texRect));
-        uiContext->transferBufferFromRAMtoGPU(it->ramBuffer, it->bytesCount, params->roi, params->roiNotRoundedToTileSize, texRect, params->textureIndex, params->isPartialRect, isFirstTile, &texture);
+        viewer->transferBufferFromRAMtoGPU(it->ramBuffer, it->bytesCount, params->roi, params->roiNotRoundedToTileSize, texRect, params->textureIndex, params->isPartialRect, isFirstTile, &texture);
         isFirstTile = false;
     }
     if (RotoLatencyProbe* probe = RotoLatencyProbe::instance()) {
@@ -6626,10 +6893,8 @@ ViewerInstance::ViewerInstancePrivate::showFrame(const UpdateViewerParamsPtr& pa
     const UpdateViewerParams::CachedTile& firstTile = params->tiles.front();
     ImagePtr originalImage;
     originalImage = params->colorImage;
-    DeepImagePtr deepImage = params->deepImage;
     if (firstTile.cachedData && !originalImage) {
         originalImage = firstTile.cachedData->getInternalImage();
-        deepImage = firstTile.cachedData->getInternalDeepImage();
     }
     if (!originalImage) {
         originalImage = deviceDownload;
@@ -6649,19 +6914,16 @@ ViewerInstance::ViewerInstancePrivate::showFrame(const UpdateViewerParamsPtr& pa
     }
 
     if (!params->isPartialRect) {
-        uiContext->setDisplayedEdgeMode(params->textureIndex, params->edgeMode);
+        viewer->setDisplayedEdgeMode(params->textureIndex, params->edgeMode);
     }
-    uiContext->endTransferBufferFromRAMToGPU(params->textureIndex, texture, originalImage, params->time, params->rod, params->pixelAspectRatio, depth, params->mipmapLevel, params->gain, params->gamma, params->offset, params->recenterViewport, params->viewportCenter, params->isPartialRect);
-    if (!params->isPartialRect && (originalImage || deviceFrame)) {
-        uiContext->setLastRenderedDeepImage(params->textureIndex, params->mipmapLevel, deepImage);
-    }
+    viewer->endTransferBufferFromRAMToGPU(params->textureIndex, texture, originalImage, params->time, params->rod, params->pixelAspectRatio, depth, params->mipmapLevel, params->gain, params->gamma, params->offset, params->recenterViewport, params->viewportCenter, params->isPartialRect);
 
     if (!isDrawing) {
-        uiContext->updateColorPicker(params->textureIndex);
+        viewer->updateColorPicker(params->textureIndex);
     }
     if (utilityProfile::enabled() && !params->isPartialRect) {
 #ifdef NATRON_HAVE_GPU
-        const std::string rung = toString(uiContext->handoffRung());
+        const std::string rung = toString(viewer->handoffRung());
 #else
         const std::string rung = "Cpu";
 #endif
@@ -6902,7 +7164,7 @@ void
 ViewerInstance::disconnectViewer()
 {
     // always running in the render thread
-    if (_imp->uiContext) {
+    if (_imp->uiContext.load()) {
         Q_EMIT viewerDisconnected();
     }
 }
@@ -6911,7 +7173,7 @@ void
 ViewerInstance::disconnectViewerAfterFailedRender(const U64 renderAges[2],
                                                   const bool failed[2])
 {
-    if (!_imp->uiContext) {
+    if (!_imp->uiContext.load()) {
         return;
     }
     const U64 ages[2] = { renderAges[0], renderAges[1] };
@@ -6932,7 +7194,7 @@ ViewerInstance::disconnectTextureAfterRender(int index,
                                              bool clearRod,
                                              U64 renderAge)
 {
-    if (!_imp->uiContext) {
+    if (!_imp->uiContext.load()) {
         return;
     }
     auto disconnectUnlessNewerShown = [this, index, clearRod, renderAge]() {
@@ -6946,7 +7208,7 @@ ViewerInstance::disconnectTextureAfterRender(int index,
 void
 ViewerInstance::disconnectTexture(int index,bool clearRod)
 {
-    if (_imp->uiContext) {
+    if (_imp->uiContext.load()) {
         Q_EMIT disconnectTextureRequest(index, clearRod);
     }
 }
@@ -6956,10 +7218,9 @@ ViewerInstance::redrawViewer()
 {
     // always running in the main thread
     assert( qApp && qApp->thread() == QThread::currentThread() );
-    if (!_imp->uiContext) {
-        return;
+    if (OpenGLViewerI* const uiContext = _imp->uiContext.load()) {
+        uiContext->redraw();
     }
-    _imp->uiContext->redraw();
 }
 
 void
@@ -6967,8 +7228,9 @@ ViewerInstance::redrawViewerNow()
 {
     // always running in the main thread
     assert( qApp && qApp->thread() == QThread::currentThread() );
-    assert(_imp->uiContext);
-    _imp->uiContext->redrawNow();
+    if (OpenGLViewerI* const uiContext = _imp->uiContext.load()) {
+        uiContext->redrawNow();
+    }
 }
 
 static std::string
@@ -7084,6 +7346,93 @@ ViewerInstance::getDisplayTransform(std::string* display,
     if (look) {
         *look = displayTransformName(_imp->knobs.look.lock());
     }
+}
+
+namespace {
+
+template <typename T>
+void
+readMarkerKnob(const KnobHolder& holder,
+               const std::string& name,
+               T* value)
+{
+    if (std::shared_ptr<Knob<T>> knob = holder.getKnobByNameAndType<Knob<T>>(name)) {
+        *value = knob->getValue();
+    }
+}
+
+template <typename T>
+void
+writeMarkerKnob(const KnobHolder& holder,
+                const std::string& name,
+                const T& value)
+{
+    std::shared_ptr<Knob<T>> knob = holder.getKnobByNameAndType<Knob<T>>(name);
+    if (knob && (knob->getValue() != value)) {
+        knob->setValue(value, ViewSpec::all(), 0);
+    }
+}
+
+} // namespace
+
+ViewerMarkerOptions
+ViewerInstance::getMarkerOptions() const
+{
+    ViewerMarkerOptions options;
+    for (int c = 0; c < eViewerMarkerCategoryCount; ++c) {
+        const ViewerMarkerCategoryEnum category = ViewerMarkerCategoryEnum(c);
+        ViewerMarkerSettings& settings = options.categories[c];
+        for (int m = 0; m < eViewerMarkerCount; ++m) {
+            bool shown = false;
+            readMarkerKnob(*this, viewerMarkerKnobName(ViewerMarkerEnum(m), category), &shown);
+            settings.shown[m] = shown;
+            int visibility = eViewerMarkerVisibilityAlways;
+            readMarkerKnob(*this, viewerMarkerVisibilityKnobName(ViewerMarkerEnum(m), category), &visibility);
+            settings.visibility[m] = ViewerMarkerVisibilityEnum(std::clamp(visibility, int(eViewerMarkerVisibilityAlways), int(eViewerMarkerVisibilityNearPointer)));
+        }
+        readMarkerKnob(*this, viewerMarkerSizeKnobName(eViewerMarkerSizePoint, category), &settings.pointSize);
+        readMarkerKnob(*this, viewerMarkerSizeKnobName(eViewerMarkerSizeLine, category), &settings.lineSize);
+        readMarkerKnob(*this, viewerMarkerSizeKnobName(eViewerMarkerSizeNormalScale, category), &settings.normalScale);
+        readMarkerKnob(*this, viewerMarkerSizeKnobName(eViewerMarkerSizeVectorScale, category), &settings.vectorScale);
+        readMarkerKnob(*this, viewerMarkerSizeKnobName(eViewerMarkerSizeLabel, category), &settings.labelSize);
+        if (category != eViewerMarkerCategoryDisplayed) {
+            bool use = true;
+            readMarkerKnob(*this, viewerMarkerUseDisplayedKnobName(category), &use);
+            options.useDisplayed[c] = use;
+        }
+    }
+
+    return options;
+}
+
+void
+ViewerInstance::setMarkerOptions(const ViewerMarkerOptions& options)
+{
+    for (int c = 0; c < eViewerMarkerCategoryCount; ++c) {
+        const ViewerMarkerCategoryEnum category = ViewerMarkerCategoryEnum(c);
+        const ViewerMarkerSettings& settings = options.categories[c];
+        for (int m = 0; m < eViewerMarkerCount; ++m) {
+            writeMarkerKnob<bool>(*this, viewerMarkerKnobName(ViewerMarkerEnum(m), category), settings.shown[m]);
+            writeMarkerKnob<int>(*this, viewerMarkerVisibilityKnobName(ViewerMarkerEnum(m), category), int(settings.visibility[m]));
+        }
+        writeMarkerKnob<double>(*this, viewerMarkerSizeKnobName(eViewerMarkerSizePoint, category), settings.pointSize);
+        writeMarkerKnob<double>(*this, viewerMarkerSizeKnobName(eViewerMarkerSizeLine, category), settings.lineSize);
+        writeMarkerKnob<double>(*this, viewerMarkerSizeKnobName(eViewerMarkerSizeNormalScale, category), settings.normalScale);
+        writeMarkerKnob<double>(*this, viewerMarkerSizeKnobName(eViewerMarkerSizeVectorScale, category), settings.vectorScale);
+        writeMarkerKnob<int>(*this, viewerMarkerSizeKnobName(eViewerMarkerSizeLabel, category), settings.labelSize);
+        if (category != eViewerMarkerCategoryDisplayed) {
+            writeMarkerKnob<bool>(*this, viewerMarkerUseDisplayedKnobName(category), options.useDisplayed[c]);
+        }
+    }
+}
+
+ViewerMarkerCategoryEnum
+ViewerInstance::getMarkerCategory() const
+{
+    int category = eViewerMarkerCategoryDisplayed;
+    readMarkerKnob(*this, kViewerParamMarkerCategory, &category);
+
+    return ViewerMarkerCategoryEnum(std::clamp(category, int(eViewerMarkerCategoryDisplayed), int(eViewerMarkerCategoryCount) - 1));
 }
 
 void
@@ -7238,7 +7587,10 @@ ViewerInstance::addAcceptedComponents(int /*inputNb*/,
 ViewIdx
 ViewerInstance::getViewerCurrentView() const
 {
-    return _imp->uiContext ? _imp->uiContext->getCurrentView() : ViewIdx(0);
+    ViewIdx view(0);
+    _imp->withUiContext([&view](OpenGLViewerI* uiContext) { view = uiContext->getCurrentView(); });
+
+    return view;
 }
 
 void
@@ -7582,22 +7934,30 @@ ViewerInstance::setInputB(int inputNb)
 int
 ViewerInstance::getLastRenderedTime() const
 {
-    return _imp->uiContext ? _imp->uiContext->getCurrentlyDisplayedTime() : getApp()->getTimeLine()->currentFrame();
+    int time = 0;
+    if (_imp->withUiContext([&time](OpenGLViewerI* uiContext) { time = uiContext->getCurrentlyDisplayedTime(); })) {
+        return time;
+    }
+
+    return getApp()->getTimeLine()->currentFrame();
 }
 
 TimeLinePtr
 ViewerInstance::getTimeline() const
 {
-    return _imp->uiContext ? _imp->uiContext->getTimeline() : getApp()->getTimeLine();
+    TimeLinePtr timeline;
+    if (_imp->withUiContext([&timeline](OpenGLViewerI* uiContext) { timeline = uiContext->getTimeline(); })) {
+        return timeline;
+    }
+
+    return getApp()->getTimeLine();
 }
 
 void
 ViewerInstance::getTimelineBounds(int* first,
                                   int* last) const
 {
-    if (_imp->uiContext) {
-        _imp->uiContext->getViewerFrameRange(first, last);
-    } else {
+    if (!_imp->withUiContext([first, last](OpenGLViewerI* uiContext) { uiContext->getViewerFrameRange(first, last); })) {
         *first = 0;
         *last = 0;
     }
@@ -7616,7 +7976,10 @@ ViewerInstance::getMipmapLevelWithoutDraft() const
 unsigned int
 ViewerInstance::getMipmapLevelFromZoomFactor() const
 {
-    return mipmapLevelForZoom(_imp->uiContext->getZoomFactor(), appPTR->getCurrentSettings()->isViewerMipRoundingNearest());
+    double zoomFactor = 1.;
+    _imp->withUiContext([&zoomFactor](OpenGLViewerI* uiContext) { zoomFactor = uiContext->getZoomFactor(); });
+
+    return mipmapLevelForZoom(zoomFactor, appPTR->getCurrentSettings()->isViewerMipRoundingNearest());
 }
 
 double

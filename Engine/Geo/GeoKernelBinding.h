@@ -60,9 +60,22 @@ NATRON_NAMESPACE_ENTER
  * element with the same number in input N.
  *
  * Functions: point prim vertex detail (any non-array result), npoints nprimitives nvertices,
- * nearpoint nearpoints, inpointgroup inprimgroup setpointgroup setprimgroup, addpoint addprim
- * addvertex removepoint removeprim setprimvertex. Their input and geometry handle arguments and
- * their attribute and group names must be literals; the only writable geometry handle is 0.
+ * nearpoint nearpoints, xyzdist minpos intersect primuv, inpointgroup inprimgroup setpointgroup
+ * setprimgroup, addpoint addprim addvertex removepoint removeprim setprimvertex. Their input and
+ * geometry handle arguments and their attribute and group names must be literals; the only
+ * writable geometry handle is 0.
+ *
+ * The surface queries answer against the input's polygons through its GeoBVH, built once per
+ * run and cached with the input. xyzdist(input[, "primgroup"], position) is the distance to the
+ * closest surface point, or -1 when there is none; xyzdist(input[, "primgroup"], position,
+ * &prim, &uv[, maxdistance]) also writes that point's primitive number and parametric uv (z 0),
+ * or -1 and zero on a miss. minpos(input[, "primgroup"], position[, maxdistance]) is that point,
+ * or the position itself when there is none. intersect(input[, "primgroup"], origin, direction,
+ * &position, &uvw) returns the primitive the ray first hits, -1 for none, along origin +
+ * t * direction for t in [0, 1], and writes the hit position and parametric uv (z 0), or
+ * origin + direction and zero on a miss. An empty group name means every primitive. primuv(input, "name", primnum, uvw) interpolates a vertex or point
+ * attribute at a primitive's parametric uv (see GeoBVH), or reads a primitive or detail one;
+ * it reads zero for a primitive that is not a polygon and for a missing attribute.
  *
  * Parameter readers: ch chf (float), chi (int), chv (vector), chs (string), chramp(name, x)
  * (float). The name must be a literal naming one of the parameters the binding was given, of a
@@ -87,6 +100,21 @@ struct GeoKernelParameter {
 };
 
 typedef std::map<std::string, GeoKernelParameter, std::less<>> GeoKernelParameters;
+
+/**
+ * @brief Why the ch reader function (ch chf chi chv chs chramp) cannot read the parameter name
+ * from parameters, which may be null; empty when it can.
+ **/
+std::string geoKernelParameterError(const GeoKernelParameters* parameters,
+                                    std::string_view function,
+                                    const std::string& name);
+
+/**
+ * @brief Runs call, a call of the ch reader its signature names with the result type of that
+ * reader, over the masked lanes.
+ **/
+void geoKernelReadParameter(const KernelCall& call,
+                            const GeoKernelParameter& parameter);
 
 class GeoKernelBinding : public KernelBinding {
 public:

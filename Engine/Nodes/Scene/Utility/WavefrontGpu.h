@@ -142,6 +142,15 @@ public:
     // bounces anyway, as any other frame does, so that tests compare the two.
     void alwaysTraceRasterFrames(bool on);
 
+    // Takes every pass left running to have kept the device busy `nsPerWork` nanoseconds per kernel thread instead
+    // of reading its timestamps, so that tests decide how passes batch whatever else loads the device. 0 goes
+    // back to timing them.
+    void fixPassTimeForTesting(double nsPerWork);
+
+    // The device time per kernel thread learned, or fixed, for the passes of Raster frames, or of Ray frames;
+    // 0 before any was timed.
+    double passTimeForTesting(bool raster) const;
+
     // Whether the last render() drew a Raster frame from its camera hits alone: every surface unlit, or nothing
     // lighting it and no bounce, so that no structure was built, no ray traced, and its cutouts were left undrawn
     // by the visibility pass.

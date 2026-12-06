@@ -94,8 +94,10 @@ App::getCollectionFromGroup(Group* group) const
         if (isApp) {
             collection = std::dynamic_pointer_cast<NodeCollection>( isApp->getInternalApp()->getProject() );
         } else if (isEffect) {
-            NodePtr node = isEffect->getInternalNode();
-            assert(node);
+            NodePtr node = isEffect->getLiveNode();
+            if (!node) {
+                return NodeCollectionPtr();
+            }
             NodeGroupPtr isGrp = std::dynamic_pointer_cast<NodeGroup>( node->getEffectInstance()->shared_from_this() );
             if (!isGrp) {
                 qDebug() << "The group passed to createNode() is not a group, defaulting to the project root.";
@@ -204,7 +206,9 @@ App::createNodeInCollection(const QString& pluginID,
                             const NodeCreationPropertyMap& props,
                             bool interactive) const
 {
-    assert(collection);
+    if (!collection) {
+        return NULL;
+    }
     CreateNodeArgs args;
     makeCreateNodeArgs(getInternalApp(), pluginID, majorVersion, collection, props, interactive, &args);
 
@@ -229,6 +233,9 @@ App::createLoopPair(const QString& kind,
     }
     const AppInstancePtr app = getInternalApp();
     const NodeCollectionPtr collection = getCollectionFromGroup(group);
+    if (!collection) {
+        return created;
+    }
     LoopPairNodes nodes = NATRON_NAMESPACE::createLoopPair(app, *pair, [&app, &collection](CreateNodeArgs& args) {
         makeCreateNodeArgs(app, QString(), -1, collection, NodeCreationPropertyMap(), false, &args);
     });
@@ -246,8 +253,9 @@ App::createReader(const QString& filename,
                   const NodeCreationPropertyMap& props) const
 {
     NodeCollectionPtr collection = getCollectionFromGroup(group);
-
-    assert(collection);
+    if (!collection) {
+        return NULL;
+    }
 
     CreateNodeArgs args;
     makeCreateNodeArgs(getInternalApp(), QString::fromUtf8(PLUGINID_NATRON_READ), -1, collection, props, false, &args);
@@ -268,8 +276,9 @@ App::createWriter(const QString& filename,
                   const NodeCreationPropertyMap& props) const
 {
     NodeCollectionPtr collection = getCollectionFromGroup(group);
-
-    assert(collection);
+    if (!collection) {
+        return NULL;
+    }
     CreateNodeArgs args;
     makeCreateNodeArgs(getInternalApp(), QString::fromUtf8(PLUGINID_NATRON_WRITE), -1, collection, props, false, &args);
     NodePtr node = getInternalApp()->createWriter(filename.toStdString(), args);

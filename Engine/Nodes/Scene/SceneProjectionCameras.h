@@ -52,7 +52,8 @@ bool cameraMightVary(const PXR_NS::UsdGeomCamera& camera);
 /**
  * @brief The matrix taking world points to the camera's frame, 0..1 across it with w kept, and
  * the point it projects from: its position with w 1, or the direction back to it with w 0 when
- * orthographic.
+ * orthographic. When @p cameraToWorld is given it receives the camera's view inverse, read off
+ * the same resolved frustum.
  **/
 bool computeProjector(const PXR_NS::UsdStageRefPtr& stage,
                       const PXR_NS::SdfPath& cameraPath,
@@ -61,7 +62,8 @@ bool computeProjector(const PXR_NS::UsdStageRefPtr& stage,
                       HydraRender::FitModeEnum fit,
                       PXR_NS::GfMatrix4d* worldToProjector,
                       PXR_NS::GfVec4f* origin,
-                      std::string* errorMessage);
+                      std::string* errorMessage,
+                      PXR_NS::GfMatrix4d* cameraToWorld = nullptr);
 
 // The customData key, set true, on every shader of the Cycles and MoonRay networks.
 #define kSceneProjectionNetworkMark "natronProjectionNetwork"

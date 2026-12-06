@@ -983,8 +983,10 @@ KnobGuiTrapezoid::createBelowRowWidget(QWidget* parent)
 } // KnobGuiTrapezoid::createBelowRowWidget
 
 void
-KnobGuiTrapezoid::addExtraWidgets(QHBoxLayout* /*containerLayout*/)
+KnobGuiTrapezoid::addExtraWidgets(QHBoxLayout* containerLayout)
 {
+    KnobGuiDouble::addExtraWidgets(containerLayout);
+
     QVBoxLayout* column = getBelowRowColumnLayout();
     QWidget* row = _stripRow.data();
     TrapezoidStrip* strip = _strip.data();
@@ -1241,6 +1243,7 @@ KnobGuiTrapezoid::updateExtraGui(const std::vector<double>& values)
 void
 KnobGuiTrapezoid::setEnabledExtraGui(bool enabled)
 {
+    KnobGuiDouble::setEnabledExtraGui(enabled);
     if (_stripRow) {
         _stripRow->setEnabled(enabled);
     }

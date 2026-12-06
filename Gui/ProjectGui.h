@@ -76,12 +76,25 @@ public:
 
     void clearColorPickers();
 
+    /**
+     * @brief Makes knob, a KnobDouble::isPositionPicker() knob, the viewer picker, turning every
+     * other picker off.
+     **/
+    void registerNewPositionPicker(KnobDoublePtr knob);
+
+    void removePositionPicker(KnobDoublePtr knob);
+
     bool hasPickers() const
     {
-        return !_colorPickersEnabled.empty();
+        return !_colorPickersEnabled.empty() || !_positionPickersEnabled.empty();
     }
 
     void setPickersColor(double r, double g, double b, double a);
+
+    /**
+     * @brief Sets every position picker to the canonical position (x, y).
+     **/
+    void setPickersPosition(double x, double y);
 
     /**
      * @brief Return
@@ -114,6 +127,7 @@ private:
     DockablePanel* _panel;
     bool _created;
     std::vector<KnobColorPtr> _colorPickersEnabled;
+    std::vector<KnobDoublePtr> _positionPickersEnabled;
 };
 
 

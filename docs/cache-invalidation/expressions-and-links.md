@@ -9,9 +9,11 @@ State recorded on branch `milestone/m242-cache-invalidation-audit`. "Fixed by M2
 
 | Cache | Owner | Lifetime |
 | --- | --- | --- |
-| `_exprRes` (expression results by time) | `Knob<T>` Knob.h:2859 | Until `clearExpressionsResults` (Knob.h:2753-2760) |
+| `_exprRes` (expression results by time and view) | `Knob<T>::_exprRes` | Until `clearExpressionsResults` or `onExpressionReplaced` |
 | `_exprCtxRes` (results by time, view and context key) | `Knob<T>` beside `_exprRes` | As `_exprRes` |
-| `_exprResGenerations` | Knob.h:2863 | Moved by every clear; guards stores (KnobImpl.h:538-547) |
+| `Knob<T>::_exprResGenerations` | `Knob<T>` | Moved by every clear and by replacing the expression; guards stores |
+| `_exprTimeIndependence` | beside `_exprRes` | Reset to unclassified by every clear and by replacing the expression |
+| `_exprResMutex` | `Knob<T>` | Reader-writer lock over the three above and the result maps |
 | Metadata reader registry | `Node::addMetadataReader` Node.cpp:1750, `getMetadataReaders` :1790 | Until `removeMetadataReader` (Knob.cpp:3773) |
 | Metadata hash sources | `Node::appendMetadataSources` Node.cpp:1181, cached by generation | Until the hashed-sources generation moves (Knob.cpp:3538-3575) |
 | Link groups | `KnobLinkGroup` (KnobLinkGroup.h:60-65) | Group lifetime; holds the shared value, animation and expression, members hold copies |
@@ -21,11 +23,23 @@ state into every member (`adoptLinkGroupState` Knob.cpp:5968-6016).
 
 ## Key
 
-- `_exprRes` is keyed by time only. All callers pass `ViewIdx(0)` (KnobImpl.h:762, :881, :957), so
-  the missing view is consistent. `_exprCtxRes` adds view and context key.
-- `getValueFromExpression` (KnobImpl.h:482-552) reads the stored result, evaluates on a miss and
-  stores only if the dimension's generation did not move during evaluation (:538-547). The `_pod`
-  variant (:590-660) shares the maps.
+- `_exprRes` is keyed by (time, view); `_exprCtxRes` adds the context key. The view is the one the
+  read asked for, so each view of a knob keeps its own result and a clear drops them all.
+- An expression classified time-independent (`Expr::timeIndependent`, set by
+  `refreshExpressionTimeIndependence`) keeps its one result per view under a fixed key that no
+  read time can equal, so every frame is served by it. The classification holds when the code
+  reads only numbers, operators, keywords and the values of knobs of other nodes or its own node
+  that are not animated, have no expression and read nothing outside themselves. Any call of a bare name, builtin or user
+  function alike, makes it dependent, since expressions resolve those from `__main__` on each call. It is redone
+  when the expression is set and before the results of a knob's listeners are cleared after a
+  value change, so a knob read becoming animated makes the next read evaluate per time.
+- Cloning a knob copies its expression text and never its results or classification: names such
+  as `thisNode` bind to the holder, so the destination evaluates and classifies on its own.
+- A lookup takes `_exprResMutex` shared; a clear, a store or a classification takes it exclusive.
+  It is a leaf lock: nothing is acquired and no expression runs while it is held, and the
+  evaluation runs between the lookup and the store with the generation read at the lookup.
+- `getValueFromExpression` reads the stored result, evaluates on a miss and stores only if the
+  dimension's generation did not move during evaluation. The `_pod` variant shares the maps.
 
 ### What moves a node's hash when a knob read through an expression or link changes
 

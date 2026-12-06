@@ -1,3 +1,4 @@
+import FilmIdsTable;
 import UtilityTypes;
 
 // KernelFilmPickParams in UtilityRenderBuffer.cpp mirrors this. A batch is a run of whole rows of the
@@ -14,13 +15,17 @@ struct FilmPickParams
     uint missDepth;
     uint missPrimId;
     uint missInstanceId;
+    // Where the depth, prim id and instance id planes are, kPickNoPlane for one the frame does not keep.
+    uint depthPlane;
+    uint primIdPlane;
+    uint instanceIdPlane;
     uint padding0;
+    uint padding1;
 };
 
-// kFilmPickPlanes planes of a word a pixel, one after the other: the heaviest sample's weight, whether it hit,
-// then its depth, prim id and instance id, which hold the miss values for a miss. A plane apart is what a
-// reader of one AOV copies back.
-static const uint kFilmPickPlanes = 5;
+// Planes of a word a pixel, one after the other: the heaviest sample's weight, whether it hit, then the planes of
+// the AOVs the frame keeps, which hold the miss values for a miss. A plane apart is what a reader of one AOV
+// copies back.
 
 // The geometry array comes first in the hit ids, so the first count values tell hit from miss.
 [[vk::binding(0, 0)]] StructuredBuffer<uint> hitIds;
@@ -49,7 +54,10 @@ void utilityFilmPick(uint3 id : SV_DispatchThreadID)
     const bool hit = taken && (hitIds[kHitGeometry * params.count + id.x] != kNoHit);
     picks[at] = asuint(taken ? weight : -1.0f);
     picks[n + at] = hit ? 1u : 0u;
-    picks[2 * n + at] = hit ? asuint(depth[id.x]) : params.missDepth;
-    picks[3 * n + at] = hit ? asuint(primId[id.x]) : params.missPrimId;
-    picks[4 * n + at] = hit ? asuint(instanceId[id.x]) : params.missInstanceId;
+    if (params.depthPlane != kPickNoPlane)
+        picks[params.depthPlane * n + at] = hit ? asuint(depth[id.x]) : params.missDepth;
+    if (params.primIdPlane != kPickNoPlane)
+        picks[params.primIdPlane * n + at] = hit ? asuint(primId[id.x]) : params.missPrimId;
+    if (params.instanceIdPlane != kPickNoPlane)
+        picks[params.instanceIdPlane * n + at] = hit ? asuint(instanceId[id.x]) : params.missInstanceId;
 }

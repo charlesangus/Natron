@@ -34,6 +34,7 @@
 #include <set>
 #include <stdexcept>
 #include <string_view>
+#include <tuple>
 #include <unordered_set>
 #include <utility>
 
@@ -47,19 +48,31 @@
 #include <pxr/base/gf/vec2i.h>
 #include <pxr/base/gf/vec3i.h>
 #include <pxr/base/gf/vec4i.h>
+#include <pxr/base/tf/diagnostic.h>
 #include <pxr/base/tf/stringUtils.h>
+#include <pxr/base/vt/dictionary.h>
+#include <pxr/usd/sdf/assetPath.h>
 #include <pxr/usd/sdf/listOp.h>
+#include <pxr/usd/usd/tokens.h>
 #include <pxr/usd/usdGeom/basisCurves.h>
 #include <pxr/usd/usdGeom/curves.h>
 #include <pxr/usd/usdGeom/pointBased.h>
 #include <pxr/usd/usdGeom/points.h>
 #include <pxr/usd/usdGeom/primvar.h>
 #include <pxr/usd/usdGeom/subset.h>
+#include <pxr/usd/usdVol/openVDBAsset.h>
+#include <pxr/usd/usdVol/tokens.h>
+#include <pxr/usd/usdVol/volume.h>
 #ifdef NATRON_GEOUSDCONVERT_RESTORE_EMIT
 #undef NATRON_GEOUSDCONVERT_RESTORE_EMIT
 #define emit
 #endif
 
+#include "Engine/Geo/GeoBezier.h"
+#include "Engine/Geo/GeoDict.h"
+#include "Engine/Geo/GeoDictJson.h"
+#include "Engine/Geo/GeoOpUtils.h"
+#include "Engine/Geo/GeoVDB.h"
 #include "Engine/Hash64.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -81,6 +94,8 @@ struct Tokens {
     const TfToken prototypes { "Prototypes" };
     const TfToken xformOpTransform { "xformOp:transform" };
     const TfToken pathAttr { "path" };
+    const TfToken volume { "Volume" };
+    const TfToken openVDBAsset { "OpenVDBAsset" };
 };
 
 const Tokens&
@@ -97,6 +112,7 @@ storageBytes(GeoStorageEnum storage)
     switch (storage) {
     case eGeoStorageInt32:
     case eGeoStorageFloat32:
+    case eGeoStorageDict:
     case eGeoStorageString:
         return 4;
     case eGeoStorageInt64:
@@ -189,8 +205,8 @@ typeTable()
             row<GfVec3f>(eGeoStorageFloat32, 3, eGeoTypeInfoVector, n->Vector3f),
             // GfQuatf stores the imaginary part first, the attribute's (x, y, z, w) order.
             row<GfQuatf>(eGeoStorageFloat32, 4, eGeoTypeInfoQuaternion, n->Quatf),
-            row<GfVec2f>(eGeoStorageFloat32, 2, eGeoTypeInfoNone, n->TexCoord2f, false),
-            row<GfVec3f>(eGeoStorageFloat32, 3, eGeoTypeInfoNone, n->TexCoord3f, false),
+            row<GfVec2f>(eGeoStorageFloat32, 2, eGeoTypeInfoTextureCoord, n->TexCoord2f),
+            row<GfVec3f>(eGeoStorageFloat32, 3, eGeoTypeInfoTextureCoord, n->TexCoord3f),
             row<double>(eGeoStorageFloat64, 1, eGeoTypeInfoNone, n->Double),
             row<GfVec2d>(eGeoStorageFloat64, 2, eGeoTypeInfoNone, n->Double2),
             row<GfVec3d>(eGeoStorageFloat64, 3, eGeoTypeInfoNone, n->Double3),
@@ -202,7 +218,7 @@ typeTable()
             row<GfVec3d>(eGeoStorageFloat64, 3, eGeoTypeInfoVector, n->Vector3d),
             row<GfQuatd>(eGeoStorageFloat64, 4, eGeoTypeInfoQuaternion, n->Quatd),
             row<GfMatrix4d>(eGeoStorageFloat64, 16, eGeoTypeInfoMatrix, n->Matrix4d),
-            row<GfVec2d>(eGeoStorageFloat64, 2, eGeoTypeInfoNone, n->TexCoord2d, false),
+            row<GfVec2d>(eGeoStorageFloat64, 2, eGeoTypeInfoTextureCoord, n->TexCoord2d),
             row<int>(eGeoStorageInt32, 1, eGeoTypeInfoNone, n->Int),
             row<GfVec2i>(eGeoStorageInt32, 2, eGeoTypeInfoNone, n->Int2),
             row<GfVec3i>(eGeoStorageInt32, 3, eGeoTypeInfoNone, n->Int3),
@@ -245,10 +261,46 @@ findReadType(const SdfValueTypeName& scalar)
     return nullptr;
 }
 
+// USD draws boxes and origins itself; the other displays draw the geometry and leave the rest
+// to the primvar.
+TfToken
+drawModeForViewportLod(const std::string& lod)
+{
+    if (lod == "box") {
+        return UsdGeomTokens->bounds;
+    }
+    if (lod == "centroid") {
+        return UsdGeomTokens->origin;
+    }
+
+    return UsdGeomTokens->default_;
+}
+
+const GeoAttribute*
+viewportLodAttribute(const GeoDetail& d)
+{
+    const GeoAttribute* a = d.findAttribute(eGeoAttribClassPrimitive, kGeoViewportLodAttr);
+
+    return (a && (a->storage() == eGeoStorageString) && !a->isArray()) ? a : nullptr;
+}
+
 bool
 isPackedIntrinsic(const std::string& name)
 {
-    return name == kGeoPackedXformAttr || name == kGeoPackedBoundsAttr || name == kGeoPackedDetailAttr || name == kGeoPackedUSDPathAttr || name == kGeoPackedUSDParentXformAttr;
+    return name == kGeoPackedXformAttr || name == kGeoPackedBoundsAttr || name == kGeoPackedDetailAttr || name == kGeoPackedUSDPathAttr || name == kGeoPackedUSDParentXformAttr || name == kGeoVDBGridAttr || name == kGeoVDBBoundsAttr;
+}
+
+bool
+isCurveKind(GeoUsdPrimKindEnum kind)
+{
+    return kind == eGeoUsdPrimCurves || kind == eGeoUsdPrimBezierCurves || kind == eGeoUsdPrimBezierCurvesClosed;
+}
+
+// USD holds the wrap of a curves prim once, so open and closed Bezier curves are separate prims.
+bool
+isBezierKind(GeoUsdPrimKindEnum kind)
+{
+    return kind == eGeoUsdPrimBezierCurves || kind == eGeoUsdPrimBezierCurvesClosed;
 }
 
 std::string
@@ -259,6 +311,9 @@ kindName(GeoUsdPrimKindEnum kind)
         return "mesh";
     case eGeoUsdPrimCurves:
         return "curves";
+    case eGeoUsdPrimBezierCurves:
+    case eGeoUsdPrimBezierCurvesClosed:
+        return "bezier";
     case eGeoUsdPrimPoints:
         return "points";
     case eGeoUsdPrimInstancer:
@@ -267,6 +322,8 @@ kindName(GeoUsdPrimKindEnum kind)
         return "instances";
     case eGeoUsdPrimOverride:
         return "override";
+    case eGeoUsdPrimVolume:
+        return "volume";
     }
 
     return "prim";
@@ -280,6 +337,8 @@ kindTypeName(GeoUsdPrimKindEnum kind)
     case eGeoUsdPrimMesh:
         return tk.mesh;
     case eGeoUsdPrimCurves:
+    case eGeoUsdPrimBezierCurves:
+    case eGeoUsdPrimBezierCurvesClosed:
         return tk.basisCurves;
     case eGeoUsdPrimPoints:
         return tk.points;
@@ -289,6 +348,8 @@ kindTypeName(GeoUsdPrimKindEnum kind)
         return tk.xform;
     case eGeoUsdPrimOverride:
         break;
+    case eGeoUsdPrimVolume:
+        return tk.volume;
     }
 
     return TfToken();
@@ -424,6 +485,118 @@ isWorldSpace(const GeoDetail& d)
     return a && (a->storage() == eGeoStorageInt32) && !a->isArray() && (a->get<std::int32_t>(0) != 0);
 }
 
+// The field names recorded on primitives read from a USD volume, when the attribute has that shape.
+const GeoAttribute*
+recordedFieldAttribute(const GeoDetail& d)
+{
+    const GeoAttribute* a = d.findAttribute(eGeoAttribClassPrimitive, kGeoUsdFieldAttr);
+
+    return (a && (a->storage() == eGeoStorageString) && (a->tupleSize() == 1) && !a->isArray()) ? a : nullptr;
+}
+
+// The name a VDB primitive's grid is stored under in its file and named by its field's fieldName:
+// its own, else the field it was read through, else "field".
+std::string
+volumeStoredName(const GeoDetail& d,
+                 const GeoAttribute* recorded,
+                 GeoOffset off)
+{
+    std::string name(geoVDBName(d, off));
+    if (name.empty() && recorded) {
+        name = std::string(recorded->getString(std::size_t(off)));
+    }
+
+    return name.empty() ? std::string("field") : name;
+}
+
+std::string
+volumeDirectoryOf(const GeoUsdConvertOptions& options)
+{
+    return options.volumeDirectory.empty() ? geoVDBCacheDirectory() : options.volumeDirectory;
+}
+
+// The field a VDB primitive's grid becomes in its volume: the field it was read through, else its
+// own name, else "field", made an identifier.
+TfToken
+volumeFieldToken(const GeoDetail& d,
+                 const GeoAttribute* recorded,
+                 GeoOffset off)
+{
+    std::string label = recorded ? std::string(recorded->getString(std::size_t(off))) : std::string();
+    if (label.empty()) {
+        label = std::string(geoVDBName(d, off));
+    }
+
+    return TfToken(TfMakeValidIdentifier(label.empty() ? std::string("field") : label));
+}
+
+// Gathers the VDB primitives of one path into volumes in primitive order: a field already in the
+// path's current volume starts the next one.
+class VolumeSplitter {
+public:
+    std::size_t place(const SdfPath& path,
+                      const TfToken& field)
+    {
+        Group& g = _groups[path];
+        if (!g.fields.insert(field).second) {
+            ++g.volume;
+            g.fields = { field };
+        }
+
+        return g.volume;
+    }
+
+private:
+    struct Group {
+        std::size_t volume = 0;
+        std::set<TfToken> fields;
+    };
+    std::map<SdfPath, Group> _groups;
+};
+
+// The primitive attribute that places primitives, as GeoUsdConvert reads it: path, else name, when
+// a single string. A name attribute never places VDB primitives: it names their grids.
+const GeoAttribute*
+primitivePathAttribute(const GeoDetail& d,
+                       std::vector<std::string>* warnings)
+{
+    for (const char* name : { "path", "name" }) {
+        const GeoAttribute* a = d.findAttribute(eGeoAttribClassPrimitive, name);
+        if (!a) {
+            continue;
+        }
+        if (a->storage() != eGeoStorageString || a->tupleSize() != 1 || a->isArray()) {
+            if (warnings) {
+                warnings->push_back(std::string("The primitive attribute ") + name + " is not a single string; it does not place primitives");
+            }
+            continue;
+        }
+
+        return a;
+    }
+
+    return nullptr;
+}
+
+// The file of one volume's grids, in primitive order, each stored under volumeStoredName().
+bool
+ensureVolumeFile(const GeoDetail& d,
+                 const std::vector<std::size_t>& primitives,
+                 const GeoAttribute* recorded,
+                 const std::string& directory,
+                 std::string* file,
+                 std::string* error,
+                 const GeoVDBAbortFunc& aborted)
+{
+    std::vector<GeoVDBStoredGrid> grids;
+    grids.reserve(primitives.size());
+    for (std::size_t off : primitives) {
+        grids.push_back(GeoVDBStoredGrid { geoVDB(d, GeoOffset(off)).get(), volumeStoredName(d, recorded, GeoOffset(off)) });
+    }
+
+    return geoEnsureVDBFile(grids, directory, file, error, aborted);
+}
+
 const GeoAttribute*
 usdSourceAttribute(const GeoDetail& d,
                    GeoAttribClassEnum cls)
@@ -516,7 +689,7 @@ hashPages(Hash64& h,
           const GeoAttribute& a,
           const std::vector<std::size_t>& pages)
 {
-    if (a.storage() == eGeoStorageString || a.isArray()) {
+    if (a.storage() == eGeoStorageString || a.storage() == eGeoStorageDict || a.isArray()) {
         h.append(a.contentHash());
 
         return;
@@ -549,6 +722,7 @@ gatherComponents(const GeoAttribute& a,
     case eGeoStorageFloat64:
         a.copyDense<double>(at, std::span<double>(reinterpret_cast<double*>(flat.data()), scalars));
         break;
+    case eGeoStorageDict:
     case eGeoStorageString:
         break;
     }
@@ -608,6 +782,182 @@ forEachLive(const GeoIndexMap& map,
     }
 }
 
+// USD dictionaries have no array of dictionaries, so one is a dictionary keyed by index with
+// this marker entry.
+const char* const kDictArrayMarker = "natron:dictArray";
+const char* const kDictPrimvarTag = "natron:dict";
+
+VtDictionary
+geoDictToVt(const GeoDict& dict);
+
+VtValue
+geoDictValueToVt(const GeoDictValue& v)
+{
+    switch (v.type()) {
+    case eGeoDictValueTypeInt:
+        return VtValue(v.asInt());
+    case eGeoDictValueTypeFloat:
+        return VtValue(v.asFloat());
+    case eGeoDictValueTypeString:
+        return VtValue(v.asString());
+    case eGeoDictValueTypeIntArray: {
+        const std::vector<std::int64_t>& a = v.asIntArray();
+
+        return VtValue(VtArray<std::int64_t>(a.begin(), a.end()));
+    }
+    case eGeoDictValueTypeFloatArray: {
+        const std::vector<double>& a = v.asFloatArray();
+
+        return VtValue(VtArray<double>(a.begin(), a.end()));
+    }
+    case eGeoDictValueTypeStringArray: {
+        const std::vector<std::string>& a = v.asStringArray();
+
+        return VtValue(VtStringArray(a.begin(), a.end()));
+    }
+    case eGeoDictValueTypeDict:
+        return VtValue(geoDictToVt(*v.asDict()));
+    case eGeoDictValueTypeDictArray: {
+        VtDictionary array;
+        array[kDictArrayMarker] = VtValue(true);
+        const std::vector<GeoDictConstPtr>& list = v.asDictArray();
+        for (std::size_t i = 0; i < list.size(); ++i) {
+            array[std::to_string(i)] = VtValue(geoDictToVt(*list[i]));
+        }
+
+        return VtValue(array);
+    }
+    }
+
+    return VtValue();
+}
+
+VtDictionary
+geoDictToVt(const GeoDict& dict)
+{
+    VtDictionary out;
+    for (const GeoDict::Entry& e : dict.entries()) {
+        out[e.first] = geoDictValueToVt(e.second);
+    }
+
+    return out;
+}
+
+bool
+geoDictFromVt(const VtDictionary& in,
+              GeoDictConstPtr* out);
+
+bool
+geoDictValueFromVt(const VtValue& v,
+                   GeoDictValue* out)
+{
+    if (v.IsHolding<std::int64_t>()) {
+        *out = GeoDictValue(v.UncheckedGet<std::int64_t>());
+    } else if (v.IsHolding<int>()) {
+        *out = GeoDictValue(std::int64_t(v.UncheckedGet<int>()));
+    } else if (v.IsHolding<bool>()) {
+        *out = GeoDictValue(std::int64_t(v.UncheckedGet<bool>() ? 1 : 0));
+    } else if (v.IsHolding<double>()) {
+        *out = GeoDictValue(v.UncheckedGet<double>());
+    } else if (v.IsHolding<float>()) {
+        *out = GeoDictValue(double(v.UncheckedGet<float>()));
+    } else if (v.IsHolding<std::string>()) {
+        *out = GeoDictValue(v.UncheckedGet<std::string>());
+    } else if (v.IsHolding<TfToken>()) {
+        *out = GeoDictValue(v.UncheckedGet<TfToken>().GetString());
+    } else if (v.IsHolding<VtArray<std::int64_t>>()) {
+        const VtArray<std::int64_t>& a = v.UncheckedGet<VtArray<std::int64_t>>();
+        *out = GeoDictValue(std::vector<std::int64_t>(a.begin(), a.end()));
+    } else if (v.IsHolding<VtIntArray>()) {
+        const VtIntArray& a = v.UncheckedGet<VtIntArray>();
+        *out = GeoDictValue(std::vector<std::int64_t>(a.begin(), a.end()));
+    } else if (v.IsHolding<VtArray<double>>()) {
+        const VtArray<double>& a = v.UncheckedGet<VtArray<double>>();
+        *out = GeoDictValue(std::vector<double>(a.begin(), a.end()));
+    } else if (v.IsHolding<VtFloatArray>()) {
+        const VtFloatArray& a = v.UncheckedGet<VtFloatArray>();
+        *out = GeoDictValue(std::vector<double>(a.begin(), a.end()));
+    } else if (v.IsHolding<VtStringArray>()) {
+        const VtStringArray& a = v.UncheckedGet<VtStringArray>();
+        *out = GeoDictValue(std::vector<std::string>(a.begin(), a.end()));
+    } else if (v.IsHolding<VtDictionary>()) {
+        const VtDictionary& d = v.UncheckedGet<VtDictionary>();
+        if (d.count(kDictArrayMarker)) {
+            std::vector<GeoDictConstPtr> list;
+            for (std::size_t i = 0; i + 1 < d.size(); ++i) {
+                const auto item = d.find(std::to_string(i));
+                GeoDictConstPtr element;
+                if (item == d.end() || !item->second.IsHolding<VtDictionary>() || !geoDictFromVt(item->second.UncheckedGet<VtDictionary>(), &element)) {
+                    return false;
+                }
+                list.push_back(std::move(element));
+            }
+            *out = GeoDictValue(std::move(list));
+        } else {
+            GeoDictConstPtr nested;
+            if (!geoDictFromVt(d, &nested)) {
+                return false;
+            }
+            *out = GeoDictValue(std::move(nested));
+        }
+    } else {
+        return false;
+    }
+
+    return true;
+}
+
+bool
+geoDictFromVt(const VtDictionary& in,
+              GeoDictConstPtr* out)
+{
+    std::vector<GeoDict::Entry> entries;
+    entries.reserve(in.size());
+    for (const auto& kv : in) {
+        GeoDictValue value;
+        if (!geoDictValueFromVt(kv.second, &value)) {
+            return false;
+        }
+        entries.emplace_back(kv.first, std::move(value));
+    }
+    try {
+        *out = GeoDict::make(std::move(entries));
+    } catch (const std::invalid_argument&) {
+        return false;
+    }
+
+    return true;
+}
+
+VtDictionary
+dictPrimvarCustomData()
+{
+    VtDictionary tag;
+    tag["dict"] = VtValue(true);
+    VtDictionary out;
+    out["natron"] = VtValue(tag);
+
+    return out;
+}
+
+// Whether every one of @p offsets holds the same dict.
+bool
+uniformDict(const GeoAttribute& a,
+            const std::vector<std::size_t>& offsets)
+{
+    if (offsets.empty()) {
+        return false;
+    }
+    const GeoDictConstPtr first = a.getDict(offsets.front());
+    for (std::size_t off : offsets) {
+        if (!(*a.getDict(off) == *first)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 } // namespace
 
 GfMatrix4d
@@ -621,6 +971,97 @@ geoUsdMatrix(const GeoMatrix4& m)
     }
 
     return out;
+}
+
+namespace {
+
+// The volume files of @p source and of the packed geometry inside it not in @p visited yet, grouped
+// into volumes as GeoUsdConvert groups them.
+bool
+ensureVolumeFilesOf(const GeoDetail& source,
+                    const GeoUsdConvertOptions& options,
+                    const GeoVDBAbortFunc& aborted,
+                    std::string* directory,
+                    std::set<const GeoDetail*>* visited)
+{
+    GeoDetailConstPtr unpacked;
+    if (options.packedMode == eGeoUsdPackedUnpack) {
+        bool hasPacked = false;
+        forEachLive(source.primitiveMap(), [&](GeoOffset off) {
+            hasPacked = hasPacked || source.primitiveType(off) == eGeoPrimitivePackedGeometry;
+        });
+        if (hasPacked) {
+            std::vector<std::string> ignored;
+            unpacked = std::make_shared<const GeoDetail>(geoUnpackPackedGeometry(source, &ignored));
+        }
+    }
+    const GeoDetail& d = unpacked ? *unpacked : source;
+    const GeoAttribute* pathAttr = primitivePathAttribute(d, nullptr);
+    if (pathAttr && pathAttr->name() == kGeoNameAttr) {
+        pathAttr = nullptr;
+    }
+    const GeoAttribute* recorded = recordedFieldAttribute(d);
+    VolumeSplitter splitter;
+    std::map<std::pair<SdfPath, std::size_t>, std::size_t> byVolume;
+    std::vector<std::vector<std::size_t>> volumes;
+    std::vector<GeoDetailConstPtr> contained;
+    forEachLive(d.primitiveMap(), [&](GeoOffset off) {
+        const GeoPrimitiveTypeEnum type = d.primitiveType(off);
+        if (type == eGeoPrimitivePackedGeometry) {
+            GeoDetailConstPtr inside = geoPackedDetail(d, off);
+            if (inside && visited->insert(inside.get()).second) {
+                contained.push_back(std::move(inside));
+            }
+
+            return;
+        }
+        if (type != eGeoPrimitiveVDB) {
+            return;
+        }
+        SdfPath path;
+        if (pathAttr && pathAttr->get<std::int32_t>(std::size_t(off)) >= 0) {
+            path = resolvePathValue(pathAttr->getString(std::size_t(off)), options.rootPath);
+        }
+        const std::size_t volume = splitter.place(path, volumeFieldToken(d, recorded, off));
+        const auto it = byVolume.emplace(std::make_pair(path, volume), volumes.size()).first;
+        if (it->second == volumes.size()) {
+            volumes.emplace_back();
+        }
+        volumes[it->second].push_back(std::size_t(off));
+    });
+    if (!volumes.empty() && directory->empty()) {
+        *directory = volumeDirectoryOf(options);
+    }
+    for (const std::vector<std::size_t>& volume : volumes) {
+        if (aborted && aborted()) {
+            return false;
+        }
+        std::string file;
+        std::string error;
+        if (!ensureVolumeFile(d, volume, recorded, *directory, &file, &error, aborted) && aborted && aborted()) {
+            return false;
+        }
+    }
+    for (const GeoDetailConstPtr& inside : contained) {
+        if (!ensureVolumeFilesOf(*inside, options, aborted, directory, visited)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+} // namespace
+
+bool
+geoUsdEnsureVolumeFiles(const GeoDetail& detail,
+                        const GeoUsdConvertOptions& options,
+                        const GeoVDBAbortFunc& aborted)
+{
+    std::string directory;
+    std::set<const GeoDetail*> visited;
+
+    return ensureVolumeFilesOf(detail, options, aborted, &directory, &visited);
 }
 
 GeoMatrix4
@@ -655,6 +1096,7 @@ struct GeoUsdConvert::PropertyPlan {
     const GeoUsdType* type = nullptr;
     bool toTexCoord2 = false;
     bool toFloat32 = false;
+    bool dictJson = false;
     VtValue staticDefault;
     bool relationship = false;
     SdfPathVector targets;
@@ -704,9 +1146,22 @@ struct GeoUsdConvert::Partition {
     std::vector<std::size_t> points;
     std::vector<PropertyPlan> properties;
     std::vector<std::pair<TfToken, std::string>> subsets;
+    // Dict attributes the prim carries whole, and the names the reader may take back.
+    VtDictionary customData;
+    std::vector<std::string> detailDictKeys;
+    std::vector<std::string> primitiveDictKeys;
     std::vector<std::int32_t> instancePrototype;
     std::vector<GeoDetailConstPtr> prototypeDetails;
     std::vector<std::shared_ptr<const GeoUsdConvert>> prototypes;
+    // Which of its path's volumes a volume partition is, in primitive order.
+    std::size_t volume = 0;
+    // Per primitive of a volume: its field's name, its field prim and its grid's index among the
+    // same-named grids of the volume's file.
+    std::vector<TfToken> fields;
+    std::vector<SdfPath> fieldPrims;
+    std::vector<int> fieldIndices;
+    // The file of all of a volume's grids, empty when unwritten.
+    std::string volumeFile;
     // The input holds this prim, and with the type this partition authors.
     bool onInput = false;
     bool sameTypeOnInput = false;
@@ -737,6 +1192,9 @@ GeoUsdConvert::GeoUsdConvert(GeoDetailConstPtr detail,
         _options.rootPath = SdfPath("/geo");
     }
     build(nested);
+    // The abort belongs to the render that built this conversion, which may be gone by the time
+    // the conversion is authored or its options are reused for another.
+    _options.aborted = GeoVDBAbortFunc();
 }
 
 GeoUsdConvert::~GeoUsdConvert()
@@ -758,6 +1216,25 @@ GeoUsdConvert::build(bool nested)
             _detail = std::make_shared<const GeoDetail>(geoUnpackPackedGeometry(source, &_warnings));
         }
     }
+    {
+        // USD has only cubic Bezier curves; other orders go out as polylines.
+        const GeoDetail& source = *_detail;
+        GeoElementMask other(source.elementOffsetSize(eGeoAttribClassPrimitive), 0);
+        bool anyOther = false;
+        forEachLive(source.primitiveMap(), [&](GeoOffset off) {
+            if (source.primitiveType(off) == eGeoPrimitiveBezierCurve && GeoBezierCurve(source, off).order() != 4) {
+                other[std::size_t(off)] = 1;
+                anyOther = true;
+            }
+        });
+        if (anyOther) {
+            GeoDetailBuilder builder(source);
+            const std::size_t converted = geoBezierToPolylines(builder, &other, GeoCurveSampling());
+            _detail = std::make_shared<const GeoDetail>(builder.finish());
+            _warnings.push_back("Info: " + std::to_string(converted) + " Bezier curve(s) of an order other than 4 were written as linear curves at "
+                                + std::to_string(kGeoDefaultCurveLod) + " segments per span");
+        }
+    }
     const GeoDetail& d = *_detail;
 
     if (nested) {
@@ -767,6 +1244,9 @@ GeoUsdConvert::build(bool nested)
         root.set(SdfFieldKeys->Specifier, VtValue(SdfSpecifierDef));
         root.set(SdfFieldKeys->TypeName, VtValue(tk.xform));
         _specs.emplace(_topPath, std::move(root));
+        if (!_options.prototypeViewportLod.empty()) {
+            addViewportLod(_topPath, _options.prototypeViewportLod, -1);
+        }
     } else {
         _topPath = SdfPath::AbsoluteRootPath();
         SpecEntry root;
@@ -774,22 +1254,12 @@ GeoUsdConvert::build(bool nested)
         _specs.emplace(_topPath, std::move(root));
     }
 
-    const GeoAttribute* pathAttr = nullptr;
-    for (const char* name : { "path", "name" }) {
-        const GeoAttribute* a = d.findAttribute(eGeoAttribClassPrimitive, name);
-        if (!a) {
-            continue;
-        }
-        if (a->storage() != eGeoStorageString || a->tupleSize() != 1 || a->isArray()) {
-            _warnings.push_back(std::string("The primitive attribute ") + name + " is not a single string; it does not place primitives");
-            continue;
-        }
-        pathAttr = a;
-        break;
-    }
+    const GeoAttribute* pathAttr = primitivePathAttribute(d, &_warnings);
+    const GeoAttribute* recorded = recordedFieldAttribute(d);
+    VolumeSplitter splitter;
 
-    // Partitions keyed by (path, kind) in first-use order; an empty path means unpathed.
-    std::map<std::pair<SdfPath, int>, std::size_t> byKey;
+    // Partitions keyed by (path, kind, volume) in first-use order; an empty path means unpathed.
+    std::map<std::tuple<SdfPath, int, std::size_t>, std::size_t> byKey;
     std::vector<SdfPath> resolvedByString;
     std::vector<char> resolvedKnown;
     std::set<SdfPath> overridePaths;
@@ -797,14 +1267,15 @@ GeoUsdConvert::build(bool nested)
     bool warnedBadUSDPath = false;
     const GeoAttribute* primitiveSource = usdSourceAttribute(d, eGeoAttribClassPrimitive);
 
-    auto partitionFor = [&](const SdfPath& path, GeoUsdPrimKindEnum kind) -> Partition& {
-        const auto key = std::make_pair(path, int(kind));
+    auto partitionFor = [&](const SdfPath& path, GeoUsdPrimKindEnum kind, std::size_t volume = 0) -> Partition& {
+        const auto key = std::make_tuple(path, int(kind), volume);
         auto it = byKey.find(key);
         if (it == byKey.end()) {
             it = byKey.emplace(key, _partitions.size()).first;
             auto p = std::make_unique<Partition>();
             p->kind = kind;
             p->requestedPath = path;
+            p->volume = volume;
             _partitions.push_back(std::move(p));
         }
 
@@ -836,11 +1307,15 @@ GeoUsdConvert::build(bool nested)
         GeoUsdPrimKindEnum kind = eGeoUsdPrimMesh;
         if (type == eGeoPrimitivePolyline) {
             kind = eGeoUsdPrimCurves;
+        } else if (type == eGeoPrimitiveBezierCurve) {
+            kind = GeoBezierCurve(d, off).closed() ? eGeoUsdPrimBezierCurvesClosed : eGeoUsdPrimBezierCurves;
         } else if (type == eGeoPrimitivePackedGeometry) {
             kind = _options.packedMode == eGeoUsdPackedNativeInstances ? eGeoUsdPrimNativeInstances : eGeoUsdPrimInstancer;
+        } else if (type == eGeoPrimitiveVDB) {
+            kind = eGeoUsdPrimVolume;
         }
         SdfPath path;
-        if (pathAttr) {
+        if (pathAttr && (kind != eGeoUsdPrimVolume || pathAttr->name() != kGeoNameAttr)) {
             const std::int32_t s = pathAttr->get<std::int32_t>(std::size_t(off));
             if (s >= 0) {
                 if (std::size_t(s) >= resolvedByString.size()) {
@@ -857,7 +1332,8 @@ GeoUsdConvert::build(bool nested)
         if (!path.IsEmpty() && readFromUsd(primitiveSource, off)) {
             fromUsd.insert(path);
         }
-        partitionFor(path, kind).primitives.push_back(std::size_t(off));
+        const std::size_t volume = kind == eGeoUsdPrimVolume ? splitter.place(path, volumeFieldToken(d, recorded, off)) : 0;
+        partitionFor(path, kind, volume).primitives.push_back(std::size_t(off));
     });
 
     {
@@ -929,11 +1405,16 @@ GeoUsdConvert::build(bool nested)
     }
 
     // Final prim paths: unpathed partitions get <root>/<kind>_0, a path shared by several kinds
-    // (or by a packed USD override) gets one <kind>_0 child per kind.
-    std::map<SdfPath, int> kindsPerPath;
+    // (or by a packed USD override) gets one <kind>_0 child per kind, and a path holding several
+    // volumes one volume_0 child per volume.
+    std::map<SdfPath, std::set<int>> kindsPerPath;
+    std::map<SdfPath, std::size_t> volumesPerPath;
     for (const auto& p : _partitions) {
         if (!p->requestedPath.IsEmpty()) {
-            kindsPerPath[p->requestedPath] += 1;
+            kindsPerPath[p->requestedPath].insert(int(p->kind));
+        }
+        if (p->kind == eGeoUsdPrimVolume) {
+            volumesPerPath[p->requestedPath] += 1;
         }
     }
     std::set<SdfPath> taken;
@@ -948,12 +1429,20 @@ GeoUsdConvert::build(bool nested)
             p->onInput = inputPrim(p->path) != nullptr;
             continue;
         }
+        if ((p->kind == eGeoUsdPrimVolume) && (p->volume == 0) && (volumesPerPath[p->requestedPath] > 1)) {
+            const SdfPath& at = p->requestedPath.IsEmpty() ? _options.rootPath : p->requestedPath;
+            _volumeNotes.push_back("The grids at " + at.GetString() + " repeat field names, so they make " + std::to_string(volumesPerPath[p->requestedPath]) + " volumes");
+        }
         SdfPath base;
         if (p->requestedPath.IsEmpty()) {
             base = _options.rootPath;
-        } else if (kindsPerPath[p->requestedPath] > 1) {
+        } else if (kindsPerPath[p->requestedPath].size() > 1) {
             base = p->requestedPath;
-            _warnings.push_back("Primitives of different types share the path " + p->requestedPath.GetString() + "; each type becomes a child prim of it");
+            if ((p->kind != eGeoUsdPrimVolume) || (p->volume == 0)) {
+                _warnings.push_back("Primitives of different types share the path " + p->requestedPath.GetString() + "; each type becomes a child prim of it");
+            }
+        } else if ((p->kind == eGeoUsdPrimVolume) && (volumesPerPath[p->requestedPath] > 1)) {
+            base = p->requestedPath;
         } else {
             p->path = p->requestedPath;
             taken.insert(p->path);
@@ -1016,11 +1505,20 @@ GeoUsdConvert::build(bool nested)
                 }
                 p.instancePrototype.push_back(it->second);
             }
+            const GeoAttribute* lod = p.kind == eGeoUsdPrimInstancer ? viewportLodAttribute(d) : nullptr;
             for (std::size_t k = 0; k < p.prototypeDetails.size(); ++k) {
                 GeoUsdConvertOptions sub = _options;
                 sub.inputScene.reset();
+                sub.prototypeViewportLod.clear();
+                if (lod) {
+                    const auto first = std::find(p.instancePrototype.begin(), p.instancePrototype.end(), std::int32_t(k));
+                    sub.prototypeViewportLod = std::string(lod->getString(p.primitives[std::size_t(first - p.instancePrototype.begin())]));
+                }
                 sub.rootPath = p.path.AppendChild(tk.prototypes).AppendChild(TfToken("proto_" + std::to_string(k)));
                 p.prototypes.push_back(std::shared_ptr<const GeoUsdConvert>(new GeoUsdConvert(p.prototypeDetails[k], sub, true)));
+                const GeoUsdConvert& proto = *p.prototypes.back();
+                _volumeNotes.insert(_volumeNotes.end(), proto._volumeNotes.begin(), proto._volumeNotes.end());
+                _volumeWriteFailures.insert(_volumeWriteFailures.end(), proto._volumeWriteFailures.begin(), proto._volumeWriteFailures.end());
             }
         }
         planProperties(p);
@@ -1099,6 +1597,9 @@ GeoUsdConvert::addProperty(const SdfPath& primPath,
         if (plan.elementSize > 1) {
             e.set(UsdGeomTokens->elementSize, VtValue(plan.elementSize));
         }
+        if (plan.dictJson) {
+            e.set(SdfFieldKeys->CustomData, VtValue(dictPrimvarCustomData()));
+        }
         if (plan.source == eGeoUsdSourceStatic) {
             e.set(SdfFieldKeys->Default, plan.staticDefault);
         } else {
@@ -1148,11 +1649,18 @@ GeoUsdConvert::planProperties(Partition& p)
                     { eGeoAttribClassVertex, UsdGeomTokens->faceVarying } };
         break;
     case eGeoUsdPrimCurves:
+    case eGeoUsdPrimBezierCurves:
+    case eGeoUsdPrimBezierCurvesClosed:
         builtin(UsdGeomTokens->points, n->Point3fArray);
         builtin(UsdGeomTokens->curveVertexCounts, n->IntArray);
         builtin(UsdGeomTokens->extent, n->Float3Array);
-        uniformToken(UsdGeomTokens->type, UsdGeomTokens->linear);
-        uniformToken(UsdGeomTokens->wrap, UsdGeomTokens->nonperiodic);
+        if (isBezierKind(p.kind)) {
+            uniformToken(UsdGeomTokens->type, UsdGeomTokens->cubic);
+            uniformToken(UsdGeomTokens->basis, UsdGeomTokens->bezier);
+        } else {
+            uniformToken(UsdGeomTokens->type, UsdGeomTokens->linear);
+        }
+        uniformToken(UsdGeomTokens->wrap, p.kind == eGeoUsdPrimBezierCurvesClosed ? UsdGeomTokens->periodic : UsdGeomTokens->nonperiodic);
         classes = { { eGeoAttribClassDetail, UsdGeomTokens->constant },
                     { eGeoAttribClassPrimitive, UsdGeomTokens->uniform },
                     { eGeoAttribClassPoint, UsdGeomTokens->vertex },
@@ -1199,9 +1707,109 @@ GeoUsdConvert::planProperties(Partition& p)
 
         return;
     }
+    case eGeoUsdPrimVolume: {
+        builtin(UsdGeomTokens->extent, n->Float3Array);
+        const GeoUsdInputPrim* input = inputPrim(p.path);
+        // As a mesh's points are: in world space the prim's transform cancels its parents', and
+        // otherwise an over keeps the input's transform.
+        if (isWorldSpace(d) || !p.onInput) {
+            builtin(tokens().xformOpTransform, n->Matrix4d);
+            PropertyPlan order;
+            order.name = UsdGeomTokens->xformOpOrder;
+            order.typeName = n->TokenArray;
+            order.variability = SdfVariabilityUniform;
+            order.source = eGeoUsdSourceStatic;
+            if (input && input->resetsXformStack) {
+                order.staticDefault = VtValue(VtTokenArray { UsdGeomXformOpTypes->resetXformStack, tokens().xformOpTransform });
+            } else {
+                order.staticDefault = VtValue(VtTokenArray { tokens().xformOpTransform });
+            }
+            p.properties.push_back(std::move(order));
+        }
+        const std::string directory = volumeDirectoryOf(_options);
+        const GeoAttribute* recorded = recordedFieldAttribute(d);
+        std::set<TfToken> taken;
+        std::set<SdfPath> takenPrims;
+        p.fields.assign(p.primitives.size(), TfToken());
+        p.fieldPrims.assign(p.primitives.size(), SdfPath());
+        // Grids read through one of the input volume's fields take that field back first, so a
+        // grid named like another of its fields cannot take it from them.
+        if (input && recorded) {
+            for (std::size_t i = 0; i < p.primitives.size(); ++i) {
+                const TfToken name(std::string(recorded->getString(p.primitives[i])));
+                if (name.IsEmpty() || taken.count(name)) {
+                    continue;
+                }
+                for (const auto& [inputName, target] : input->fields) {
+                    if (inputName != name) {
+                        continue;
+                    }
+                    // A field prim elsewhere may be shared by other volumes, which must keep it.
+                    const SdfPath prim = (target.GetParentPath() == p.path && !takenPrims.count(target)) ? target : SdfPath();
+                    if (!prim.IsEmpty()) {
+                        taken.insert(name);
+                        takenPrims.insert(prim);
+                        p.fields[i] = name;
+                        p.fieldPrims[i] = prim;
+                    }
+                    break;
+                }
+            }
+        }
+        for (std::size_t i = 0; i < p.primitives.size(); ++i) {
+            if (!p.fields[i].IsEmpty()) {
+                continue;
+            }
+            const TfToken base = volumeFieldToken(d, recorded, GeoOffset(p.primitives[i]));
+            TfToken field = base;
+            for (int k = 1; taken.count(field) || takenPrims.count(p.path.AppendChild(field)); ++k) {
+                field = TfToken(base.GetString() + "_" + std::to_string(k));
+            }
+            taken.insert(field);
+            takenPrims.insert(p.path.AppendChild(field));
+            if (field != base) {
+                _volumeNotes.push_back("The prim " + p.path.AppendChild(base).GetString() + " holds another field of the input, so the grid " + std::string(geoVDBName(d, GeoOffset(p.primitives[i]))) + " is the field " + field.GetString());
+            }
+            p.fields[i] = field;
+            p.fieldPrims[i] = p.path.AppendChild(field);
+        }
+        std::map<std::string, int> sameNamed;
+        p.fieldIndices.reserve(p.primitives.size());
+        for (std::size_t i = 0; i < p.primitives.size(); ++i) {
+            p.fieldIndices.push_back(sameNamed[volumeStoredName(d, recorded, GeoOffset(p.primitives[i]))]++);
+            PropertyPlan rel;
+            rel.name = TfToken("field:" + p.fields[i].GetString());
+            rel.relationship = true;
+            rel.targets = { p.fieldPrims[i] };
+            p.properties.push_back(std::move(rel));
+        }
+        std::string error;
+        if (!ensureVolumeFile(d, p.primitives, recorded, directory, &p.volumeFile, &error, _options.aborted)) {
+            if (_options.aborted && _options.aborted()) {
+                _volumeWriteFailures.push_back("The grids of the volume " + p.path.GetString() + " were not written, so its fields have no file: the render was aborted");
+            } else {
+                _volumeWriteFailures.push_back("The grids of the volume " + p.path.GetString() + " could not be written, so its fields have no file: " + error);
+            }
+            p.volumeFile.clear();
+        }
+        // The input's other OpenVDB fields are blocked: the detail's grids replace them.
+        if (input) {
+            for (const auto& [inputName, target] : input->fields) {
+                if (taken.count(inputName)) {
+                    continue;
+                }
+                PropertyPlan rel;
+                rel.name = TfToken("field:" + inputName.GetString());
+                rel.relationship = true;
+                p.properties.push_back(std::move(rel));
+            }
+        }
+
+        return;
+    }
     }
 
-    const bool widthsAllowed = p.kind == eGeoUsdPrimCurves || p.kind == eGeoUsdPrimPoints;
+    const bool widthsAllowed = isCurveKind(p.kind) || p.kind == eGeoUsdPrimPoints;
     for (const auto& [cls, interpolation] : classes) {
         for (std::size_t i = 0; i < d.attributeCount(cls); ++i) {
             const GeoAttribute& a = d.attribute(cls, i);
@@ -1209,15 +1817,31 @@ GeoUsdConvert::planProperties(Partition& p)
             if (cls == eGeoAttribClassPoint && name == GeoDetail::kPositionName) {
                 continue;
             }
-            if (cls == eGeoAttribClassPrimitive && (name == "path" || name == "name" || isPackedIntrinsic(name))) {
+            if (cls == eGeoAttribClassPrimitive && (name == "path" || name == "name" || isPackedIntrinsic(name) || (isBezierKind(p.kind) && (name == kGeoBezierOrderAttr || name == kGeoBezierClosedAttr)))) {
                 continue;
             }
-            if ((cls == eGeoAttribClassPoint && name == "path") || (cls == eGeoAttribClassDetail && name == kGeoUsdWorldSpaceAttr) || ((cls == eGeoAttribClassPoint || cls == eGeoAttribClassPrimitive) && name == kGeoUsdSourceAttr)) {
+            if ((cls == eGeoAttribClassPoint && name == "path") || (cls == eGeoAttribClassDetail && name == kGeoUsdWorldSpaceAttr) || ((cls == eGeoAttribClassPoint || cls == eGeoAttribClassPrimitive) && name == kGeoUsdSourceAttr) || (cls == eGeoAttribClassPrimitive && name == kGeoUsdFieldAttr)) {
                 continue;
             }
             if (a.isArray()) {
                 _warnings.push_back("The array attribute " + name + " is not exported");
                 continue;
+            }
+            if (a.storage() == eGeoStorageDict) {
+                if (a.tupleSize() != 1) {
+                    _warnings.push_back("The dict attribute " + name + " has several components and is not exported");
+                    continue;
+                }
+                if (cls == eGeoAttribClassDetail || (cls == eGeoAttribClassPrimitive && uniformDict(a, p.primitives))) {
+                    if (name == "natron" || p.customData.count(name)) {
+                        _warnings.push_back("The dict attribute " + name + " collides with another customData key and is not exported");
+                        continue;
+                    }
+                    const std::size_t element = cls == eGeoAttribClassDetail ? 0 : p.primitives.front();
+                    p.customData[name] = VtValue(geoDictToVt(*a.getDict(element)));
+                    (cls == eGeoAttribClassDetail ? p.detailDictKeys : p.primitiveDictKeys).push_back(name);
+                    continue;
+                }
             }
             PropertyPlan plan;
             plan.source = eGeoUsdSourceAttribute;
@@ -1229,10 +1853,17 @@ GeoUsdConvert::planProperties(Partition& p)
                 plan.name = UsdGeomTokens->normals;
                 plan.typeName = n->Normal3fArray;
                 plan.type = findExportType(eGeoStorageFloat32, 3, eGeoTypeInfoNormal);
+            } else if (name == "v" && cls == eGeoAttribClassPoint && (f32 || a.storage() == eGeoStorageFloat64) && a.tupleSize() == 3) {
+                // Point-based velocities, which motion blur reads, carry no interpolation.
+                plan.name = UsdGeomTokens->velocities;
+                plan.typeName = n->Vector3fArray;
+                plan.type = findExportType(eGeoStorageFloat32, 3, eGeoTypeInfoVector);
+                plan.interpolation = TfToken();
+                plan.toFloat32 = !f32;
             } else if (name == "uv" && f32 && (a.tupleSize() == 2 || a.tupleSize() == 3)) {
                 plan.name = TfToken("primvars:st");
                 plan.typeName = n->TexCoord2fArray;
-                plan.type = findExportType(eGeoStorageFloat32, 2, eGeoTypeInfoNone);
+                plan.type = findExportType(eGeoStorageFloat32, 2, eGeoTypeInfoTextureCoord);
                 plan.toTexCoord2 = a.tupleSize() == 3;
             } else if (name == "Cd" && f32 && a.tupleSize() == 3) {
                 plan.name = TfToken("primvars:displayColor");
@@ -1246,7 +1877,10 @@ GeoUsdConvert::planProperties(Partition& p)
                 plan.toFloat32 = !f32;
             } else {
                 plan.name = TfToken("primvars:" + TfMakeValidIdentifier(name));
-                if (a.storage() == eGeoStorageString) {
+                if (a.storage() == eGeoStorageDict) {
+                    plan.typeName = n->StringArray;
+                    plan.dictJson = true;
+                } else if (a.storage() == eGeoStorageString) {
                     if (a.tupleSize() != 1) {
                         _warnings.push_back("The string attribute " + name + " has several components and is not exported");
                         continue;
@@ -1271,6 +1905,19 @@ GeoUsdConvert::planProperties(Partition& p)
             }
             p.properties.push_back(std::move(plan));
         }
+    }
+
+    if (!p.detailDictKeys.empty() || !p.primitiveDictKeys.empty()) {
+        VtDictionary keys;
+        if (!p.detailDictKeys.empty()) {
+            keys["detail"] = VtValue(VtStringArray(p.detailDictKeys.begin(), p.detailDictKeys.end()));
+        }
+        if (!p.primitiveDictKeys.empty()) {
+            keys["primitive"] = VtValue(VtStringArray(p.primitiveDictKeys.begin(), p.primitiveDictKeys.end()));
+        }
+        VtDictionary ns;
+        ns["dictKeys"] = VtValue(keys);
+        p.customData["natron"] = VtValue(ns);
     }
 
     if (p.kind == eGeoUsdPrimPoints && !used.count(UsdGeomTokens->widths)) {
@@ -1302,7 +1949,7 @@ GeoUsdConvert::planProperties(Partition& p)
         }
     };
     groupPlans(eGeoAttribClassPoint, UsdGeomTokens->vertex);
-    if (p.kind == eGeoUsdPrimCurves) {
+    if (isCurveKind(p.kind)) {
         groupPlans(eGeoAttribClassPrimitive, UsdGeomTokens->uniform);
     } else if (p.kind == eGeoUsdPrimMesh) {
         for (const std::string& g : d.groupNames(eGeoAttribClassPrimitive)) {
@@ -1324,7 +1971,7 @@ GeoUsdConvert::planProperties(Partition& p)
 void
 GeoUsdConvert::trimInputOverrides(Partition& p)
 {
-    if (!p.sameTypeOnInput || (p.kind != eGeoUsdPrimMesh && p.kind != eGeoUsdPrimCurves && p.kind != eGeoUsdPrimPoints)) {
+    if (!p.sameTypeOnInput || (p.kind != eGeoUsdPrimMesh && !isCurveKind(p.kind) && p.kind != eGeoUsdPrimPoints)) {
         return;
     }
     const GeoUsdInputPrim& input = *inputPrim(p.path);
@@ -1432,6 +2079,8 @@ GeoUsdConvert::addPartitionSpecs(std::size_t index)
         typeName = tk.mesh;
         break;
     case eGeoUsdPrimCurves:
+    case eGeoUsdPrimBezierCurves:
+    case eGeoUsdPrimBezierCurvesClosed:
         typeName = tk.basisCurves;
         break;
     case eGeoUsdPrimPoints:
@@ -1446,6 +2095,9 @@ GeoUsdConvert::addPartitionSpecs(std::size_t index)
     case eGeoUsdPrimOverride:
         specifier = SdfSpecifierOver;
         break;
+    case eGeoUsdPrimVolume:
+        typeName = tk.volume;
+        break;
     }
     if (p.onInput) {
         specifier = SdfSpecifierOver;
@@ -1453,9 +2105,45 @@ GeoUsdConvert::addPartitionSpecs(std::size_t index)
             typeName = TfToken();
         }
     }
-    ensurePrim(p.path, specifier, typeName).partition = pi;
+    SpecEntry& primEntry = ensurePrim(p.path, specifier, typeName);
+    primEntry.partition = pi;
+    if (!p.customData.empty()) {
+        primEntry.set(SdfFieldKeys->CustomData, VtValue(p.customData));
+    }
     for (const PropertyPlan& plan : p.properties) {
         addProperty(p.path, plan).partition = pi;
+    }
+
+    for (std::size_t i = 0; i < p.fields.size(); ++i) {
+        const GeoOffset off = GeoOffset(p.primitives[i]);
+        const SdfPath& fieldPath = p.fieldPrims[i];
+        ensurePrim(fieldPath, SdfSpecifierDef, tk.openVDBAsset).partition = pi;
+        PropertyPlan file;
+        file.name = UsdVolTokens->filePath;
+        file.typeName = SdfValueTypeNames->Asset;
+        addProperty(fieldPath, file).partition = pi;
+        const auto token = [&](const TfToken& name, const std::string& value) {
+            PropertyPlan plan;
+            plan.name = name;
+            plan.typeName = SdfValueTypeNames->Token;
+            plan.source = eGeoUsdSourceStatic;
+            plan.staticDefault = VtValue(TfToken(value));
+            addProperty(fieldPath, plan).partition = pi;
+        };
+        const GeoVDBFieldInfo info = geoVDBFieldInfo(*geoVDBGrid(*_detail, off));
+        token(UsdVolTokens->fieldName, volumeStoredName(*_detail, recordedFieldAttribute(*_detail), off));
+        // Always authored: an input field's index is into its own file, not the volume's.
+        PropertyPlan index;
+        index.name = UsdVolTokens->fieldIndex;
+        index.typeName = SdfValueTypeNames->Int;
+        index.source = eGeoUsdSourceStatic;
+        index.staticDefault = VtValue(p.fieldIndices[i]);
+        addProperty(fieldPath, index).partition = pi;
+        if (!info.dataType.empty()) {
+            token(UsdVolTokens->fieldDataType, info.dataType);
+        }
+        token(UsdVolTokens->vectorDataRoleHint, info.roleHint);
+        token(UsdVolTokens->fieldClass, info.gridClass);
     }
 
     for (const auto& [name, group] : p.subsets) {
@@ -1504,6 +2192,7 @@ GeoUsdConvert::addPartitionSpecs(std::size_t index)
     if (p.kind != eGeoUsdPrimNativeInstances) {
         return;
     }
+    const GeoAttribute* lod = viewportLodAttribute(*_detail);
     for (std::size_t i = 0; i < p.primitives.size(); ++i) {
         const SdfPath instancePath = p.path.AppendChild(TfToken("instance_" + std::to_string(i)));
         SpecEntry& instance = ensurePrim(instancePath, SdfSpecifierDef, tk.xform);
@@ -1523,7 +2212,40 @@ GeoUsdConvert::addPartitionSpecs(std::size_t index)
         order.source = eGeoUsdSourceStatic;
         order.staticDefault = VtValue(VtTokenArray { tk.xformOpTransform });
         addProperty(instancePath, order).partition = pi;
+        if (lod) {
+            addViewportLod(instancePath, std::string(lod->getString(p.primitives[i])), pi);
+        }
     }
+}
+
+void
+GeoUsdConvert::addViewportLod(const SdfPath& primPath,
+                              const std::string& lod,
+                              std::int32_t partition)
+{
+    SdfTokenListOp schemas;
+    schemas.SetPrependedItems({ UsdGeomTokens->GeomModelAPI });
+    _specs[primPath].set(UsdTokens->apiSchemas, VtValue(schemas));
+    const auto uniform = [](const TfToken& name, const SdfValueTypeName& type, VtValue value) {
+        PropertyPlan plan;
+        plan.name = name;
+        plan.typeName = type;
+        plan.variability = SdfVariabilityUniform;
+        plan.source = eGeoUsdSourceStatic;
+        plan.staticDefault = std::move(value);
+
+        return plan;
+    };
+    addProperty(primPath, uniform(UsdGeomTokens->modelDrawMode, SdfValueTypeNames->Token, VtValue(drawModeForViewportLod(lod)))).partition = partition;
+    // Prims without a model kind draw their mode only when asked to.
+    addProperty(primPath, uniform(UsdGeomTokens->modelApplyDrawMode, SdfValueTypeNames->Bool, VtValue(true))).partition = partition;
+    PropertyPlan primvar;
+    primvar.name = TfToken(std::string("primvars:") + kGeoViewportLodAttr);
+    primvar.typeName = SdfValueTypeNames->String;
+    primvar.interpolation = UsdGeomTokens->constant;
+    primvar.source = eGeoUsdSourceStatic;
+    primvar.staticDefault = VtValue(lod);
+    addProperty(primPath, primvar).partition = partition;
 }
 
 void
@@ -1672,6 +2394,13 @@ GeoUsdConvert::computeSignature(const Partition& p) const
     for (const GeoDetailConstPtr& proto : p.prototypeDetails) {
         h.append(proto ? proto->contentHash() : U64(0));
     }
+    if (p.kind == eGeoUsdPrimVolume) {
+        // The grid references are indices, unchanged when the grid behind one is replaced.
+        for (std::size_t off : p.primitives) {
+            h.append(geoVDB(d, GeoOffset(off))->contentHash());
+        }
+        h.append(U64(std::hash<std::string>()(p.volumeFile)));
+    }
     if (const GeoUsdInputPrim* input = inputPrim(p.path)) {
         h.append(input->hash);
     }
@@ -1741,6 +2470,36 @@ GeoUsdConvert::buildValues(const Partition& p,
     const Tokens& tk = tokens();
     const GeoDetail& d = *_detail;
 
+    if (p.kind == eGeoUsdPrimVolume) {
+        const GeoUsdInputPrim* input = inputPrim(p.path);
+        if (isWorldSpace(d)) {
+            const GfMatrix4d parent = input ? input->parentWorld : frameOf(p.path);
+            values[p.path.AppendProperty(tk.xformOpTransform)] = VtValue(relativeTo(GfMatrix4d(1.), parent));
+        } else if (!p.onInput) {
+            values[p.path.AppendProperty(tk.xformOpTransform)] = VtValue(GfMatrix4d(1.));
+        }
+        GfRange3d range;
+        for (std::size_t off : p.primitives) {
+            const GeoBounds b = geoVDBBounds(d, GeoOffset(off));
+            if (!(b == GeoBounds())) {
+                range.UnionWith(GfRange3d(GfVec3d(b.min[0], b.min[1], b.min[2]), GfVec3d(b.max[0], b.max[1], b.max[2])));
+            }
+        }
+        VtVec3fArray extent(2, GfVec3f(0.f));
+        if (!range.IsEmpty()) {
+            extent[0] = GfVec3f(range.GetMin());
+            extent[1] = GfVec3f(range.GetMax());
+        }
+        values[p.path.AppendProperty(UsdGeomTokens->extent)] = VtValue(extent);
+        if (!p.volumeFile.empty()) {
+            for (const SdfPath& field : p.fieldPrims) {
+                values[field.AppendProperty(UsdVolTokens->filePath)] = VtValue(SdfAssetPath(p.volumeFile));
+            }
+        }
+
+        return;
+    }
+
     if (p.kind == eGeoUsdPrimOverride || p.kind == eGeoUsdPrimNativeInstances || p.kind == eGeoUsdPrimInstancer) {
         if (p.kind == eGeoUsdPrimOverride) {
             const GfMatrix4d world = geoUsdMatrix(geoPackedTransform(d, GeoOffset(p.primitives.front())));
@@ -1790,7 +2549,7 @@ GeoUsdConvert::buildValues(const Partition& p,
     std::vector<std::size_t> pointElems;
     if (p.kind == eGeoUsdPrimPoints) {
         pointElems = p.points;
-    } else if (p.kind == eGeoUsdPrimCurves) {
+    } else if (isCurveKind(p.kind)) {
         pointElems.reserve(vertices.size());
         for (std::size_t v : vertices) {
             pointElems.push_back(std::size_t(d.vertexPoint(GeoOffset(v))));
@@ -1822,7 +2581,7 @@ GeoUsdConvert::buildValues(const Partition& p,
     values[p.path.AppendProperty(UsdGeomTokens->extent)] = VtValue(extentOf(points));
     if (p.kind == eGeoUsdPrimMesh) {
         values[p.path.AppendProperty(UsdGeomTokens->faceVertexCounts)] = VtValue(counts);
-    } else if (p.kind == eGeoUsdPrimCurves) {
+    } else if (isCurveKind(p.kind)) {
         values[p.path.AppendProperty(UsdGeomTokens->curveVertexCounts)] = VtValue(counts);
     }
 
@@ -1864,6 +2623,26 @@ GeoUsdConvert::buildValues(const Partition& p,
             continue;
         }
         const std::vector<std::size_t>& elems = elementsOf(plan.cls, plan.interpolation);
+        if (a->storage() == eGeoStorageDict) {
+            std::unordered_map<const GeoDict*, std::string> cache;
+            VtStringArray json(elems.size());
+            for (std::size_t i = 0; i < elems.size(); ++i) {
+                const GeoDictConstPtr dict = a->getDict(elems[i]);
+                auto it = cache.find(dict.get());
+                if (it == cache.end()) {
+                    std::string text = "{}";
+                    try {
+                        text = geoDictToJson(*dict);
+                    } catch (const std::invalid_argument& e) {
+                        TF_WARN("The dict attribute %s holds a value JSON cannot represent: %s", plan.attribute.c_str(), e.what());
+                    }
+                    it = cache.emplace(dict.get(), std::move(text)).first;
+                }
+                json[i] = it->second;
+            }
+            values[path] = VtValue(json);
+            continue;
+        }
         if (a->storage() == eGeoStorageString) {
             VtStringArray strings(elems.size());
             for (std::size_t i = 0; i < elems.size(); ++i) {
@@ -1875,7 +2654,18 @@ GeoUsdConvert::buildValues(const Partition& p,
         std::vector<std::uint64_t> flat = gatherComponents(*a, elems);
         const std::size_t tuple = std::size_t(a->tupleSize());
         if (plan.toFloat32) {
+            if (worldSpace && tuple == 3 && isDirection(plan.type->typeInfo)) {
+                carryDirections(flat.data(), a->storage(), elems.size(), directionMatrix(toPrim, plan.type->typeInfo), plan.type->typeInfo);
+            }
             const double* src = reinterpret_cast<const double*>(flat.data());
+            if (tuple == 3) {
+                VtVec3fArray narrowed(elems.size());
+                for (std::size_t i = 0; i < elems.size(); ++i) {
+                    narrowed[i] = GfVec3f(float(src[i * 3]), float(src[i * 3 + 1]), float(src[i * 3 + 2]));
+                }
+                values[path] = VtValue(narrowed);
+                continue;
+            }
             VtFloatArray narrowed(elems.size());
             for (std::size_t i = 0; i < elems.size(); ++i) {
                 narrowed[i] = float(src[i]);
@@ -2174,6 +2964,8 @@ copyAcross(const GeoAttribute& src,
             dst.setStringArray(dstOffset, v);
             break;
         }
+        case eGeoStorageDict:
+            break;
         }
 
         return;
@@ -2207,6 +2999,8 @@ copyAcross(const GeoAttribute& src,
         for (int c = 0; c < tuple; ++c) {
             dst.setString(dstOffset, src.getString(srcOffset, c), c);
         }
+        break;
+    case eGeoStorageDict:
         break;
     }
 }
@@ -2303,15 +3097,29 @@ geoUnpackPackedGeometry(const GeoDetail& source,
         std::vector<std::size_t> dstVertices;
         forEachLive(flat.primitiveMap(), [&](GeoOffset prim) {
             const GeoPrimitiveTypeEnum type = flat.primitiveType(prim);
+            const GeoVertexRange r = flat.primitiveVertices(prim);
+            if (type == eGeoPrimitiveVDB) {
+                // The packed transform goes onto the grid's own transform, so the volume lands where
+                // its copy was drawn; the tree is shared, not copied.
+                const GeoOffset created = geoAppendVDB(b, pointMap[std::size_t(flat.vertexPoint(r.start))], geoVDB(flat, prim), geoVDBName(flat, prim));
+                geoTransformVDB(b, created, xform);
+                srcPrims.push_back(std::size_t(prim));
+                dstPrims.push_back(std::size_t(created));
+                srcVertices.push_back(std::size_t(r.start));
+                dstVertices.push_back(std::size_t(b.detail().primitiveVertices(created).start));
+
+                return;
+            }
             if (type != eGeoPrimitivePolygon && type != eGeoPrimitivePolyline) {
+                // flat is already unpacked, so only packed USD references are left here: they name a
+                // stage prim, not geometry this detail holds.
                 if (!warnedUSD && warnings) {
-                    warnings->push_back("Packed USD primitives inside packed geometry are dropped when unpacking");
+                    warnings->push_back("Packed USD references inside packed geometry are dropped when unpacking: their geometry lives on a stage, not in the packed contents");
                     warnedUSD = true;
                 }
 
                 return;
             }
-            const GeoVertexRange r = flat.primitiveVertices(prim);
             std::vector<GeoOffset> corners;
             corners.reserve(std::size_t(r.count));
             for (GeoOffset v = r.start; v < r.start + r.count; ++v) {
@@ -2365,6 +3173,10 @@ geoUnpackPackedGeometry(const GeoDetail& source,
                 continue;
             }
             for (std::size_t prim : dstPrims) {
+                // A volume's name is its field's name, which the container's name must not replace.
+                if (name == kGeoNameAttr && b.detail().primitiveType(GeoOffset(prim)) == eGeoPrimitiveVDB) {
+                    continue;
+                }
                 a->copyElement(prim, std::size_t(outer));
             }
         }
@@ -2437,6 +3249,7 @@ scatterComponents(GeoAttribute& a,
     case eGeoStorageFloat64:
         a.scatterDense<double>(at, std::span<const double>(reinterpret_cast<const double*>(flat.data()), scalars));
         break;
+    case eGeoStorageDict:
     case eGeoStorageString:
         break;
     }
@@ -2559,12 +3372,225 @@ readValue(ReadTarget& t,
     desc.name = name;
     desc.storage = type->storage;
     desc.tupleSize = tuple;
-    desc.typeInfo = (texCoord || elementSize > 1) ? eGeoTypeInfoNone : type->typeInfo;
+    desc.typeInfo = elementSize > 1 ? eGeoTypeInfoNone : (texCoord ? eGeoTypeInfoTextureCoord : type->typeInfo);
     GeoAttribute* a = writableAttribute(t, cls, desc);
     if (!a) {
         return;
     }
     scatterComponents(*a, offsets, flat);
+}
+
+bool
+isDictPrimvar(const UsdGeomPrimvar& pv)
+{
+    const VtValue tag = pv.GetAttr().GetCustomDataByKey(TfToken(kDictPrimvarTag));
+
+    return tag.IsHolding<bool>() && tag.UncheckedGet<bool>();
+}
+
+void
+writeDict(ReadTarget& t,
+          GeoAttribClassEnum cls,
+          const std::string& name,
+          const std::vector<GeoDictConstPtr>& dicts,
+          const std::vector<std::size_t>& offsets)
+{
+    GeoAttributeDesc desc;
+    desc.name = name;
+    desc.storage = eGeoStorageDict;
+    GeoAttribute* a = writableAttribute(t, cls, desc);
+    if (!a) {
+        return;
+    }
+    for (std::size_t i = 0; i < offsets.size(); ++i) {
+        a->setDict(offsets[i], dicts[i]);
+    }
+}
+
+void
+readDictPrimvar(ReadTarget& t,
+                GeoAttribClassEnum cls,
+                const std::string& name,
+                const VtValue& value,
+                const std::vector<std::size_t>& offsets)
+{
+    const std::size_t expected = offsets.size();
+    if (!value.IsHolding<VtStringArray>()) {
+        t.warn("the dict primvar " + name + " holds an unexpected value and is skipped");
+
+        return;
+    }
+    const VtStringArray& strings = value.UncheckedGet<VtStringArray>();
+    if (strings.size() < expected || (cls != eGeoAttribClassDetail && strings.size() != expected)) {
+        t.warn("the dict primvar " + name + " does not match its interpolation and is skipped");
+
+        return;
+    }
+    std::unordered_map<std::string, GeoDictConstPtr> cache;
+    std::vector<GeoDictConstPtr> dicts;
+    dicts.reserve(expected);
+    for (std::size_t i = 0; i < expected; ++i) {
+        auto it = cache.find(strings[i]);
+        if (it == cache.end()) {
+            try {
+                it = cache.emplace(strings[i], geoDictFromJson(strings[i])).first;
+            } catch (const GeoDictJsonError& e) {
+                t.warn("the dict primvar " + name + " is not valid JSON (" + e.what() + ") and is skipped");
+
+                return;
+            }
+        }
+        dicts.push_back(it->second);
+    }
+    writeDict(t, cls, name, dicts, offsets);
+}
+
+// Takes back the dicts the bridge wrote as customData; only the names it recorded are read, so
+// other customData stays where it is.
+void
+readDictCustomData(ReadTarget& t,
+                   const UsdPrim& prim,
+                   const std::vector<std::size_t>& primOffsets)
+{
+    const VtDictionary data = prim.GetCustomData();
+    const std::vector<std::size_t> detailOffsets { 0 };
+    const std::pair<const char*, GeoAttribClassEnum> classes[] = {
+        { "detail", eGeoAttribClassDetail },
+        { "primitive", eGeoAttribClassPrimitive },
+    };
+    for (const auto& [label, cls] : classes) {
+        const VtValue names = prim.GetCustomDataByKey(TfToken(std::string("natron:dictKeys:") + label));
+        if (!names.IsHolding<VtStringArray>()) {
+            continue;
+        }
+        const std::vector<std::size_t>& offsets = cls == eGeoAttribClassDetail ? detailOffsets : primOffsets;
+        for (const std::string& name : names.UncheckedGet<VtStringArray>()) {
+            const auto it = data.find(name);
+            GeoDictConstPtr dict;
+            if (it == data.end() || !it->second.IsHolding<VtDictionary>() || !geoDictFromVt(it->second.UncheckedGet<VtDictionary>(), &dict)) {
+                t.warn("the customData dict " + name + " is missing or holds a value a dict cannot and is skipped");
+                continue;
+            }
+            if (offsets.empty()) {
+                continue;
+            }
+            writeDict(t, cls, name, std::vector<GeoDictConstPtr>(offsets.size(), dict), offsets);
+        }
+    }
+}
+
+// The volume's file-backed OpenVDB fields as VDB primitives; every grid is read before the first is
+// appended, so an aborted read, which returns false, leaves the builder as it was.
+bool
+readVolume(const UsdPrim& prim,
+           UsdTimeCode time,
+           const GfMatrix4d* worldTransform,
+           GeoDetailBuilder& builder,
+           std::vector<std::string>* warnings,
+           const GeoVDBAbortFunc& aborted)
+{
+    ReadTarget target { builder, warnings, prim.GetPath().GetString() };
+    struct ReadGrid {
+        GeoVDBGridBaseConstPtr grid;
+        std::string name;
+        std::string field;
+    };
+    std::vector<ReadGrid> grids;
+    for (const auto& [name, fieldPath] : UsdVolVolume(prim).GetFieldPaths()) {
+        if (aborted && aborted()) {
+            return false;
+        }
+        const UsdPrim fieldPrim = prim.GetStage()->GetPrimAtPath(fieldPath);
+        if (!fieldPrim || !fieldPrim.IsA<UsdVolOpenVDBAsset>()) {
+            target.warn("the field " + name.GetString() + " is not an OpenVDB asset and is skipped");
+            continue;
+        }
+        const UsdVolOpenVDBAsset asset(fieldPrim);
+        SdfAssetPath file;
+        asset.GetFilePathAttr().Get(&file, time);
+        const std::string resolved = file.GetResolvedPath().empty() ? file.GetAssetPath() : file.GetResolvedPath();
+        if (resolved.empty()) {
+            target.warn("the field " + name.GetString() + " has no file and is skipped");
+            continue;
+        }
+        TfToken gridName;
+        asset.GetFieldNameAttr().Get(&gridName, time);
+        std::string error;
+        GeoVDBGridBaseConstPtr grid;
+        bool read = false;
+        if (gridName.IsEmpty()) {
+            // A field with no name takes the file's first grid; only that one is read, not the
+            // whole file.
+            std::vector<std::string> names;
+            read = geoVDBFileGridNames(resolved, &names, &error) && !names.empty();
+            if (read) {
+                read = geoReadVDBGrid(resolved, names.front(), &grid, &error, 0, aborted);
+            } else if (error.empty()) {
+                error = resolved + " holds no grid";
+            }
+        } else {
+            int index = 0;
+            asset.GetFieldIndexAttr().Get(&index, time);
+            read = geoReadVDBGrid(resolved, gridName.GetString(), &grid, &error, index, aborted);
+        }
+        if (aborted && aborted()) {
+            return false;
+        }
+        if (!read) {
+            target.warn("the field " + name.GetString() + " is skipped: " + error);
+            continue;
+        }
+        std::string gridLabel = gridName.GetString();
+        if (gridLabel.empty()) {
+            gridLabel = geoVDBGridName(*grid);
+            if (gridLabel.empty()) {
+                gridLabel = name.GetString();
+            }
+        }
+        grids.push_back({ grid, std::move(gridLabel), name.GetString() });
+    }
+    if (grids.empty()) {
+        return true;
+    }
+
+    std::vector<std::size_t> primOffsets;
+    for (const ReadGrid& read : grids) {
+        const GeoOffset off = geoAppendVDB(builder, read.grid, read.name);
+        if (worldTransform) {
+            const GeoMatrix4 world = geoMatrixFromUsd(*worldTransform);
+            geoTransformVDB(builder, off, world);
+            const GeoOffset point = builder.detail().vertexPoint(builder.detail().primitiveVertices(off).start);
+            const std::array<double, 3> origin = geoTransformPoint(world, builder.detail().pointPosition(point));
+            builder.setPointPosition(point, origin[0], origin[1], origin[2]);
+        }
+        primOffsets.push_back(std::size_t(off));
+    }
+    GeoAttributeDesc pathDesc;
+    pathDesc.name = "path";
+    pathDesc.storage = eGeoStorageString;
+    if (GeoAttribute* path = writableAttribute(target, eGeoAttribClassPrimitive, pathDesc)) {
+        for (std::size_t off : primOffsets) {
+            path->setString(off, target.primPath);
+        }
+    }
+    GeoAttributeDesc sourceDesc;
+    sourceDesc.name = kGeoUsdSourceAttr;
+    sourceDesc.storage = eGeoStorageInt32;
+    if (GeoAttribute* source = writableAttribute(target, eGeoAttribClassPrimitive, sourceDesc)) {
+        for (std::size_t off : primOffsets) {
+            source->set<std::int32_t>(off, 1);
+        }
+    }
+    GeoAttributeDesc fieldDesc;
+    fieldDesc.name = kGeoUsdFieldAttr;
+    fieldDesc.storage = eGeoStorageString;
+    if (GeoAttribute* field = writableAttribute(target, eGeoAttribClassPrimitive, fieldDesc)) {
+        for (std::size_t i = 0; i < primOffsets.size(); ++i) {
+            field->setString(primOffsets[i], grids[i].field);
+        }
+    }
+
+    return true;
 }
 
 } // namespace
@@ -2575,7 +3601,8 @@ geoUsdReadPrim(const UsdPrim& prim,
                const GfMatrix4d* worldTransform,
                GeoDetailBuilder& builder,
                std::vector<std::string>* warnings,
-               std::string* errorMessage)
+               std::string* errorMessage,
+               const GeoVDBAbortFunc& aborted)
 {
     auto fail = [&](const std::string& message) {
         if (errorMessage) {
@@ -2584,17 +3611,26 @@ geoUsdReadPrim(const UsdPrim& prim,
 
         return false;
     };
+    if (prim.IsA<UsdVolVolume>()) {
+        if (!readVolume(prim, time, worldTransform, builder, warnings, aborted)) {
+            return fail("reading the volume was aborted");
+        }
+
+        return true;
+    }
     const bool isMesh = prim.IsA<UsdGeomMesh>();
     const bool isCurves = prim.IsA<UsdGeomBasisCurves>();
     const bool isPoints = prim.IsA<UsdGeomPoints>();
     if (!isMesh && !isCurves && !isPoints) {
-        return fail("only meshes, basis curves and points can be unpacked, not " + prim.GetTypeName().GetString());
+        return fail("only meshes, basis curves, points and volumes can be unpacked, not " + prim.GetTypeName().GetString());
     }
     const UsdGeomPointBased pointBased(prim);
     VtVec3fArray points;
     pointBased.GetPointsAttr().Get(&points, time);
     VtIntArray counts;
     VtIntArray indices;
+    bool asBezier = false;
+    bool bezierClosed = false;
     if (isMesh) {
         const UsdGeomMesh mesh(prim);
         mesh.GetFaceVertexCountsAttr().Get(&counts, time);
@@ -2629,7 +3665,18 @@ geoUsdReadPrim(const UsdPrim& prim,
         }
         TfToken curveType;
         curves.GetTypeAttr().Get(&curveType, time);
-        if (curveType != UsdGeomTokens->linear) {
+        TfToken basis(UsdGeomTokens->bezier);
+        curves.GetBasisAttr().Get(&basis, time);
+        TfToken wrap(UsdGeomTokens->nonperiodic);
+        curves.GetWrapAttr().Get(&wrap, time);
+        if (curveType == UsdGeomTokens->cubic && basis == UsdGeomTokens->bezier) {
+            bezierClosed = wrap == UsdGeomTokens->periodic;
+            asBezier = true;
+            for (int c : counts) {
+                asBezier = asBezier && geoBezierVertexCountValid(kGeoBezierDefaultOrder, bezierClosed, c);
+            }
+        }
+        if (curveType != UsdGeomTokens->linear && !asBezier) {
             if (warnings) {
                 warnings->push_back(prim.GetPath().GetString() + ": cubic curves are read as polylines through their control points");
             }
@@ -2665,7 +3712,9 @@ geoUsdReadPrim(const UsdPrim& prim,
             corners[i] = firstPoint + GeoOffset(indices[i]);
         }
         const std::vector<std::int32_t> vertexCounts(counts.begin(), counts.end());
-        const GeoOffset firstPrim = builder.appendPrimitives(isMesh ? eGeoPrimitivePolygon : eGeoPrimitivePolyline, vertexCounts, corners);
+        const GeoOffset firstPrim = asBezier
+            ? builder.appendBezierCurves(kGeoBezierDefaultOrder, bezierClosed, vertexCounts, corners)
+            : builder.appendPrimitives(isMesh ? eGeoPrimitivePolygon : eGeoPrimitivePolyline, vertexCounts, corners);
         primOffsets.resize(counts.size());
         for (std::size_t i = 0; i < counts.size(); ++i) {
             primOffsets[i] = std::size_t(firstPrim + GeoOffset(i));
@@ -2731,6 +3780,8 @@ geoUsdReadPrim(const UsdPrim& prim,
         return nullptr;
     };
 
+    readDictCustomData(target, prim, primOffsets);
+
     const UsdGeomPrimvarsAPI primvars(prim);
     std::vector<std::string> detailNames;
     for (const UsdGeomPrimvar& pv : primvars.GetPrimvarsWithValues()) {
@@ -2750,6 +3801,10 @@ geoUsdReadPrim(const UsdPrim& prim,
             target.warn("the primvar " + name + " has an interpolation geometry cannot hold and is skipped");
             continue;
         }
+        if (isDictPrimvar(pv)) {
+            readDictPrimvar(target, cls, name, value, *offsets);
+            continue;
+        }
         readValue(target, cls, name, pv.GetTypeName(), pv.GetElementSize(), value, *offsets);
         if (cls == eGeoAttribClassDetail) {
             detailNames.push_back(name);
@@ -2767,6 +3822,12 @@ geoUsdReadPrim(const UsdPrim& prim,
                 detailNames.push_back("N");
             }
         }
+    }
+    const UsdAttribute velocities = pointBased.GetVelocitiesAttr();
+    if (velocities.HasAuthoredValue()) {
+        VtValue value;
+        velocities.Get(&value, time);
+        readValue(target, eGeoAttribClassPoint, "v", velocities.GetTypeName(), 1, value, pointOffsets);
     }
     if (worldTransform) {
         // The detail element is shared by every prim read, so only what this prim wrote to it moves.
@@ -2913,7 +3974,7 @@ geoUsdDetailPaths(const GeoDetail& d,
 
                 return;
             }
-            if (pathAttr) {
+            if (pathAttr && (d.primitiveType(off) != eGeoPrimitiveVDB || pathAttr->name() != kGeoNameAttr)) {
                 add(primitivePath(off), false, readFromUsd(primitiveSource, off));
             }
         });
@@ -3003,8 +4064,16 @@ geoUsdCaptureInputScene(const UsdStageRefPtr& stage,
             continue;
         }
         GeoUsdInputPrim& input = capture(prim);
+        if (prim.IsA<UsdVolVolume>()) {
+            for (const auto& [name, target] : UsdVolVolume(prim).GetFieldPaths()) {
+                const UsdPrim field = stage->GetPrimAtPath(target);
+                if (field && field.IsA<UsdVolOpenVDBAsset>()) {
+                    input.fields.emplace_back(name, target);
+                }
+            }
+        }
         for (const TfToken& name : { UsdGeomTokens->points, UsdGeomTokens->extent, UsdGeomTokens->normals, UsdGeomTokens->widths,
-                                     UsdGeomTokens->faceVertexCounts, UsdGeomTokens->faceVertexIndices, UsdGeomTokens->curveVertexCounts }) {
+                                     UsdGeomTokens->velocities, UsdGeomTokens->faceVertexCounts, UsdGeomTokens->faceVertexIndices, UsdGeomTokens->curveVertexCounts }) {
             const UsdAttribute attribute = prim.GetAttribute(name);
             VtValue value;
             if (attribute && attribute.Get(&value, time)) {
@@ -3040,6 +4109,10 @@ geoUsdCaptureInputScene(const UsdStageRefPtr& stage,
         for (const TfToken& name : names) {
             h.append(U64(TfToken::HashFunctor()(name)));
             h.append(U64(input.values.at(name).GetHash()));
+        }
+        for (const auto& [name, target] : input.fields) {
+            h.append(U64(TfToken::HashFunctor()(name)));
+            h.append(U64(SdfPath::Hash()(target)));
         }
         h.computeHash();
         input.hash = h.value();

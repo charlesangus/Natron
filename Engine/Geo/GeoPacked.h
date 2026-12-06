@@ -80,6 +80,9 @@ inline constexpr const char* kGeoPackedBoundsAttr = "packedBounds";
 inline constexpr const char* kGeoPackedDetailAttr = "packedDetail";
 inline constexpr const char* kGeoPackedUSDPathAttr = "packedUSDPath";
 inline constexpr const char* kGeoPackedUSDParentXformAttr = "packedUSDParentXform";
+// An ordinary primitive string attribute, not an intrinsic: how a viewer draws the packed
+// primitive ("full", "points", "box", "centroid" or "hidden").
+inline constexpr const char* kGeoViewportLodAttr = "viewportlod";
 
 /**
  * @brief Appends one packed geometry primitive per pivot point, all embedding @p contained,
@@ -104,7 +107,7 @@ GeoOffset geoAppendPackedUSD(GeoDetailBuilder& builder,
                              const GeoMatrix4& worldTransform,
                              const GeoBounds& localBounds);
 
-/** @brief Bounds of the live points and of the nested packed primitives; zero when empty. */
+/** @brief Bounds of the live points, the nested packed primitives and the VDB primitives; zero when empty. */
 GeoBounds geoDetailBounds(const GeoDetail& detail);
 
 GeoMatrix4 geoPackedTransform(const GeoDetail& detail, GeoOffset primitive);

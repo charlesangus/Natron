@@ -29,14 +29,15 @@
 #include <string>
 #include <vector>
 
+#include <QApplication>
+#include <QComboBox>
 #include <QHBoxLayout>
-#include <QVBoxLayout>
-#include <QItemSelectionModel>
 #include <QHeaderView>
+#include <QItemSelectionModel>
 #include <QPainter>
 #include <QStyle>
-#include <QApplication>
 #include <QStyledItemDelegate>
+#include <QVBoxLayout>
 
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobTypes.h"
@@ -138,6 +139,11 @@ public:
 private:
 
     virtual void paint(QPainter * painter, const QStyleOptionViewItem & option, const QModelIndex & index) const OVERRIDE FINAL;
+    virtual QWidget* createEditor(QWidget* parent, const QStyleOptionViewItem& option, const QModelIndex& index) const OVERRIDE FINAL;
+    virtual void setEditorData(QWidget* editor, const QModelIndex& index) const OVERRIDE FINAL;
+    virtual void setModelData(QWidget* editor, QAbstractItemModel* model, const QModelIndex& index) const OVERRIDE FINAL;
+
+    std::vector<std::string> choices(const QModelIndex& index) const;
 };
 
 KnobTableItemDelegate::KnobTableItemDelegate(const KnobTablePtr& knob,
@@ -207,6 +213,59 @@ KnobTableItemDelegate::paint(QPainter * painter,
     }
     painter->drawText(geom, Qt::TextSingleLine, str, &r);
 } // KnobTableItemDelegate::paint
+
+std::vector<std::string>
+KnobTableItemDelegate::choices(const QModelIndex& index) const
+{
+    KnobTablePtr knob = _knob.lock();
+
+    return (knob && index.isValid()) ? knob->getColumnChoices(index.column()) : std::vector<std::string>();
+}
+
+QWidget*
+KnobTableItemDelegate::createEditor(QWidget* parent,
+                                    const QStyleOptionViewItem& option,
+                                    const QModelIndex& index) const
+{
+    const std::vector<std::string> values = choices(index);
+    if (values.empty()) {
+        return QStyledItemDelegate::createEditor(parent, option, index);
+    }
+    QComboBox* combo = new QComboBox(parent);
+    for (const std::string& value : values) {
+        combo->addItem(QString::fromUtf8(value.c_str()));
+    }
+
+    return combo;
+}
+
+void
+KnobTableItemDelegate::setEditorData(QWidget* editor,
+                                     const QModelIndex& index) const
+{
+    QComboBox* combo = qobject_cast<QComboBox*>(editor);
+    if (!combo || choices(index).empty()) {
+        QStyledItemDelegate::setEditorData(editor, index);
+
+        return;
+    }
+    const int found = combo->findText(index.data(Qt::EditRole).toString());
+    combo->setCurrentIndex(found >= 0 ? found : 0);
+}
+
+void
+KnobTableItemDelegate::setModelData(QWidget* editor,
+                                    QAbstractItemModel* model,
+                                    const QModelIndex& index) const
+{
+    QComboBox* combo = qobject_cast<QComboBox*>(editor);
+    if (!combo || choices(index).empty()) {
+        QStyledItemDelegate::setModelData(editor, model, index);
+
+        return;
+    }
+    model->setData(index, combo->currentText(), Qt::EditRole);
+}
 
 void
 KnobGuiTable::createWidget(QHBoxLayout* layout)
@@ -827,6 +886,34 @@ KnobGuiRenderVars::addNewUserEntry(QStringList& row)
 {
     row.clear();
     row << QString::fromUtf8("st") << QString::fromUtf8("primvar") << QString() << QString();
+
+    return true;
+}
+
+KnobGuiAttributeRules::KnobGuiAttributeRules(KnobIPtr knob,
+                                             KnobGuiContainerI* container)
+    : KnobGuiTable(knob, container)
+{
+    _knob = std::dynamic_pointer_cast<KnobAttributeRules>(knob);
+}
+
+KnobGuiAttributeRules::~KnobGuiAttributeRules()
+{
+}
+
+KnobIPtr
+KnobGuiAttributeRules::getKnob() const
+{
+    return _knob.lock();
+}
+
+bool
+KnobGuiAttributeRules::addNewUserEntry(QStringList& row)
+{
+    row.clear();
+    for (const std::string& cell : KnobAttributeRules::defaultRow()) {
+        row << QString::fromUtf8(cell.c_str());
+    }
 
     return true;
 }

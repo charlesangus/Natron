@@ -1127,6 +1127,190 @@ Comp wall, frames 1-6 (s)
 
 Conclusion. No scenario shows a regression beyond run-to-run noise. The matrix frame times of the two builds agree to within 1.5% on both tiny configurations and `chain:30`; the larger frame deltas (`mixed:100` -40%, `comp:100` -9%, `wide:100` +6%) all sit inside a spread of 12% to 88%, driven by single outlier batches (batch 1 and 3 `mixed:100` main at 6.8 and 9.8 s against 3.9 s in batch 2) on a 4-core host with intermittent foreign load. The three comps are within 1.5% to 5.7% of each other and inside their spreads, so ordinary composites are unchanged. The only deltas that pass the spread test are `chain:30` frame time (-3.2%, from two batches whose spread is 2%) and `comp:100` range wall (-21.7%, where m180's two batches agree to 0.5% and main's differ by 20%), both in M180's favour and neither a result to rely on with two batches; the graph-build rows that pass (`chain:1000` tiny +2.9%, `chain:30` hd +11%, 3 to 6 ms) are a few percent of an already small, sub-second-to-6 s phase. M180 therefore adds no measurable cost to graphs that contain no loop block; this comparison says nothing about footage-backed comps (no data) or graphs that use the loop block itself.
 
+## Expression evaluation (2026-11-19, `fb8e9c983`, release AppImage of main)
+
+Machine: cloud VM, 30 vCPU AMD EPYC 7B13, 49 GB RAM, RTX 3090, `NatronRenderer -b` with `QT_QPA_PLATFORM=offscreen`. Core count is recorded per row; the evaluations are timed from one Python thread.
+
+Command (the `expr` spec of `run_matrix.sh`, run through a per-size loop on the VM, 3 frames, `tiny`, no range):
+
+```
+BENCH_TOPO=<topo> BENCH_N=<n> BENCH_RES=tiny BENCH_FRAMES=3 BENCH_RANGE=0 BENCH_NAMED=1 NatronRenderer -b tools/bench/graph_bench.py
+```
+
+Cold and warm are microseconds per `getValueAtTime` on one expression knob, averaged over every knob and 3 frames. Cold times frames past the rendered range, so the result cache is empty; warm repeats the same call at the same frame. Per-kind columns are cold microseconds per evaluation. First frame is the wall time of the first render (frame 1, which also builds the render graph); median frame is the median of the 3 timed frames after it.
+
+| topo | N | cold (us/eval) | warm (us/eval) | cold by kind (us/eval) | first frame (s) | median frame (s) | cores |
+|---|---|---|---|---|---|---|---|
+| exprchain | 3 | 15.32 | 2.02 | frame 22.6, sibling 11.7 | 0.0704 | 0.0058 | 30 |
+| exprchain | 30 | 11.44 | 1.99 | frame 21.4, sibling 11.1 | 0.1024 | 0.0252 | 30 |
+| exprchain | 300 | 13.22 | 2.55 | frame 56.9, sibling 13.1 | 0.2503 | 0.1945 | 30 |
+| exprchain | 1000 | 7.63 | 1.63 | frame 36.9, sibling 7.6 | 0.9699 | 0.9759 | 30 |
+| exprchain | 5000 | 8.25 | 2.78 | frame 38.7, sibling 8.2 | 17.7322 | 17.9700 | 30 |
+| exprfan | 3 | 20.81 | 2.08 | frame 36.2, sibling 13.1 | 0.0942 | 0.0049 | 30 |
+| exprfan | 30 | 11.15 | 2.23 | frame 22.2, sibling 10.8 | 0.1007 | 0.0234 | 30 |
+| exprfan | 300 | 9.42 | 1.76 | frame 28.2, sibling 9.4 | 0.1603 | 0.1392 | 30 |
+| exprfan | 1000 | 5.97 | 1.19 | frame 25.6, sibling 6.0 | 0.3941 | 0.4544 | 30 |
+| exprfan | 5000 | 7.12 | 1.58 | frame 30.4, sibling 7.1 | 2.8137 | 3.1116 | 30 |
+| exprmixed | 3 | 12.47 | 1.68 | constant 14.3, frame 14.1, sibling 9.0 | 0.0718 | 0.0052 | 30 |
+| exprmixed | 30 | 7.17 | 1.22 | clamp 8.1, constant 7.3, frame 6.0, sibling 7.4 | 0.0979 | 0.0225 | 30 |
+| exprmixed | 300 | 11.37 | 2.56 | clamp 12.8, constant 9.8, frame 10.7, sibling 12.3 | 0.1973 | 0.1432 | 30 |
+| exprmixed | 1000 | 10.31 | 2.44 | clamp 11.8, constant 9.0, frame 9.1, sibling 11.3 | 0.4367 | 0.4505 | 30 |
+| exprmixed | 5000 | 7.70 | 2.24 | clamp 8.7, constant 6.8, frame 7.0, sibling 8.3 | 2.5375 | 3.1498 | 30 |
+| exprmixed | 20000 | crashed | crashed | crashed | crashed | crashed | 30 |
+
+`exprmixed` N=20000 crashed: NatronRenderer segfaulted (exit 139) in its first render, about 2 s after "Rendering started", before any expression was timed. Log: `exprmixed-20000.log` in the run directory `.local/vast/runs/cloud-gpu-20261119T175144Z/out/logs/`.
+
+`exprmixed` N=20000 completes since M506 - Deep Expression Chain Crash made the scheduler-thread graph walks and cold region-of-definition queries depth-independent: release AppImage at 76f87c4231 on an Intel N100 (4 cores, 15 GB), `BENCH_RES=tiny BENCH_FRAMES=3`, graph build 319.7 s, warm-up frame 23.1 s, timed frames 25.0, 23.8 and 25.1 s.
+
+### Go/no-go figures for M265
+
+Cold expression time for one frame (cold us/eval times N, expression time only, no pixels):
+
+| topo | N=1000 (ms) | N=5000 (ms) |
+|---|---|---|
+| exprchain | 7.6 | 41.2 |
+| exprfan | 6.0 | 35.6 |
+| exprmixed | 10.3 | 38.5 |
+
+- Cold `exprmixed` N=5000 first-frame expression time before M263 - Expression Interpreter Overhead and M264 - Expression Result Cache: 38.5 ms, against the proposed 100 ms threshold for skipping M265 - Native Expression Evaluator. It is already below the threshold, and about 1.2% of the 3.15 s median frame.
+- Cost per evaluation is roughly flat in N from 30 up (6 to 13 us cold, 1.2 to 2.8 us warm; N=3 is 12.5 to 20.8 us cold) for all three topologies, so expression time scales linearly: an extrapolation to N=20000 is about 150 ms, which the crash prevented measuring.
+- The expression cost does not dominate. Frame time is 0.98 s (chain) against 0.45 s (fan, mixed) at N=1000 and 18 s against 3 s at N=5000, so graph depth, not evaluation, drives the `exprchain` growth.
+- Cold is 3 to 10 times warm, so the result cache removes most of the per-call cost but both are single-digit microseconds.
+
+## Expression evaluation after M263 - Expression Interpreter Overhead (2026-12-03)
+
+Machine: cloud VM, 30 vCPU AMD Ryzen Threadripper PRO 5995WX, 98 GB RAM, RTX 3090, `NatronRenderer -b` with `QT_QPA_PLATFORM=offscreen`. Core count is 30 on every row; the evaluations are timed from one Python thread.
+
+Before is the release AppImage of `feature/f12-expression-speed` at `42ed2fbd91` (main merged, before M263); after is M263 at `6de14f32df`. The two builds ran interleaved per point (sha256 of each AppImage in `appimages.sha256`). Run directory: `.local/vast/runs/cloud-gpu-20261203T083441Z/` (`out/results-expr-before.jsonl`, `out/results-expr-after.jsonl`, `out/host-cpus.txt`, `host.txt`).
+
+Command (per topo and size, 5 repetitions per point and build, 6 frames, `tiny`, no range):
+
+```
+BENCH_TOPO=<topo> BENCH_N=<n> BENCH_RES=tiny BENCH_FRAMES=6 BENCH_RANGE=0 BENCH_NAMED=1 NatronRenderer -b tools/bench/graph_bench.py
+```
+
+Cold and warm are microseconds per `getValueAtTime` on one expression knob, as in the 2026-11-19 section. Each cell is the median over the 5 repetitions; for cold the (min-max) over the repetitions is shown. Ratio is after cold median over before cold median. Frame is the median over repetitions of each repetition's median frame wall time. This supersedes the single-pass matrix of run `.local/vast/runs/cloud-gpu-20261203T081932Z/`, which had no repetitions.
+
+| topo | N | cold before (us/eval) | cold after (us/eval) | after/before | warm before (us/eval) | warm after (us/eval) | frame before (s) | frame after (s) |
+|---|---|---|---|---|---|---|---|---|
+| exprchain | 100 | 9.29 (8.16-9.50) | 9.19 (8.70-9.66) | 0.99 | 2.01 | 2.04 | 0.0464 | 0.0302 |
+| exprchain | 1000 | 6.33 (5.01-6.78) | 6.57 (6.26-6.81) | 1.04 | 1.34 | 1.39 | 0.7836 | 0.7941 |
+| exprchain | 5000 | 6.16 (6.09-6.27) | 6.17 (5.71-7.17) | 1.00 | 1.32 | 1.41 | 16.3004 | 15.4776 |
+| exprfan | 100 | 9.03 (7.96-9.45) | 7.74 (3.95-11.39) | 0.86 | 2.02 | 1.50 | 0.0286 | 0.0347 |
+| exprfan | 1000 | 6.50 (6.38-6.86) | 6.02 (4.96-6.56) | 0.93 | 1.35 | 1.26 | 0.3487 | 0.3527 |
+| exprfan | 5000 | 6.47 (5.66-6.99) | 6.09 (5.74-6.55) | 0.94 | 1.59 | 1.40 | 2.5164 | 2.4937 |
+| exprmixed | 100 | 8.37 (5.20-11.27) | 8.49 (7.58-8.77) | 1.01 | 2.02 | 1.99 | 0.0410 | 0.0415 |
+| exprmixed | 1000 | 6.30 (4.44-6.62) | 5.47 (4.56-6.19) | 0.87 | 1.42 | 1.19 | 0.3459 | 0.3494 |
+| exprmixed | 5000 | 5.77 (5.50-6.17) | 5.56 (5.38-6.79) | 0.96 | 1.57 | 1.34 | 2.3937 | 2.2721 |
+
+Cold cost per evaluation at N=5000 over N=100, medians:
+
+| topo | before | after |
+|---|---|---|
+| exprchain | 0.66 | 0.67 |
+| exprfan | 0.72 | 0.79 |
+| exprmixed | 0.69 | 0.65 |
+
+### GIL wait sampling (P3.T1)
+
+Run directory: `.local/vast/runs/cloud-gpu-20261203T081932Z/` (`out/gil-sampling.txt`), after build (M263), `exprmixed` N=1000, `tiny`, `BENCH_RANGE=274`, 30 cores, 60.9 s window.
+
+- Threads excluding the main thread: max 118, mean 117.2.
+- Method: `/proc` thread states sampled at about 17 Hz (1055 samples) and 96 `eu-stack` snapshots (11248 thread-samples).
+- `/proc`: 1.8% of thread-samples running, 98.2% sleeping, 0.0% other.
+- `eu-stack`: 27.1% running, 0.0% GIL wait, 72.9% other wait, of render-thread time. GIL-wait share of render-thread time and of active thread time: 0.0%.
+- Caveat: Python-symbol frames were resolved in only 12 of the 11248 thread-samples, so the stack-based GIL figure is weak evidence on its own. The `/proc` running share of 1.8% alone rules out meaningful contention: with that few threads running at once, there is almost nothing for a GIL to serialise.
+- The threshold for P3.T2 was 15% GIL-wait share. P3.T2 not implemented (below the 15% threshold).
+
+### Conclusion
+
+No topology or size regresses. `exprfan` and `exprmixed` cold medians per evaluation are 4-14% lower after M263 (ratio 0.86-0.96) except `exprmixed` N=100 (1.01), but most of these differences are within the run-to-run ranges of the repetitions. `exprchain` is unchanged (ratio 0.99-1.04). Frame-time differences are within noise at N=1000 and N=5000 (-5% to +1%); the N=100 frames take 30-50 ms and moved both ways (`exprchain` lower, `exprfan` higher) with no matching change in the per-evaluation cost.
+
+The per-evaluation cost was already flat in N before M263 (N=5000 over N=100 is 0.66-0.72 before): the per-sibling prelude cost had been removed earlier. M263's direct-return and code-only sibling changes therefore leave the cost at about 6 us cold and 1.3-2 us warm per evaluation, dominated by the CPython call itself.
+
+## Expression evaluation after M264 - Expression Result Cache (2026-12-03)
+
+Machine: cloud VM, 30 vCPU AMD EPYC 7532, 98 GB RAM, RTX 3090, `NatronRenderer -b` with `QT_QPA_PLATFORM=offscreen`. Core count is 30 on every row; the evaluations are timed from one Python thread. This VM differs from the M263 run's VM, so compare the ratios within this run, not the absolute values across sections.
+
+Before is the release AppImage of `feature/f12-expression-speed` at `56c39973fc` (with M263 - Expression Interpreter Overhead); after is M264 at `ed2e92417e`. The two builds ran interleaved per point (sha256 of each AppImage in `appimages.sha256`). Run directory: `.local/vast/runs/cloud-gpu-20261203T235110Z/` (`out/results-expr-before.jsonl`, `out/results-expr-after.jsonl`, `out/host-cpus.txt`, `host.txt`).
+
+Command (per topo and size, 5 repetitions per point and build, 6 frames, `tiny`, no range):
+
+```
+BENCH_TOPO=<topo> BENCH_N=<n> BENCH_RES=tiny BENCH_FRAMES=6 BENCH_RANGE=0 BENCH_NAMED=1 NatronRenderer -b tools/bench/graph_bench.py
+```
+
+Cold and warm are microseconds per `getValueAtTime` on one expression knob, as in the 2026-11-19 section. Each cell is the median over the 5 repetitions, with the (min-max) over the repetitions in brackets. Ratio is after median over before median. Frame is the median over repetitions of each repetition's median frame wall time. `exprmixed` is the only topology with time-independent constant expressions.
+
+Cold:
+
+| topo | N | cold before (us/eval) | cold after (us/eval) | after/before |
+|---|---|---|---|---|
+| exprchain | 100 | 15.08 (14.69-16.01) | 15.99 (15.76-16.49) | 1.06 |
+| exprchain | 1000 | 11.49 (11.38-12.07) | 11.65 (10.48-12.07) | 1.01 |
+| exprchain | 5000 | 12.90 (12.61-14.62) | 13.47 (12.66-14.45) | 1.04 |
+| exprfan | 100 | 15.10 (14.12-15.22) | 15.37 (8.79-15.51) | 1.02 |
+| exprfan | 1000 | 11.48 (10.93-11.81) | 11.46 (7.94-11.61) | 1.00 |
+| exprfan | 5000 | 12.99 (12.30-13.51) | 13.41 (12.97-13.94) | 1.03 |
+| exprmixed | 100 | 13.92 (13.66-15.46) | 12.20 (11.86-12.55) | 0.88 |
+| exprmixed | 1000 | 10.29 (9.96-10.66) | 9.34 (7.71-9.43) | 0.91 |
+| exprmixed | 5000 | 11.73 (11.44-13.61) | 10.87 (10.56-11.14) | 0.93 |
+
+Warm:
+
+| topo | N | warm before (us/eval) | warm after (us/eval) | after/before |
+|---|---|---|---|---|
+| exprchain | 100 | 3.21 (3.10-3.32) | 3.21 (3.09-3.46) | 1.00 |
+| exprchain | 1000 | 2.23 (2.16-2.37) | 2.21 (2.12-2.43) | 0.99 |
+| exprchain | 5000 | 4.63 (4.53-4.76) | 4.80 (4.66-4.92) | 1.04 |
+| exprfan | 100 | 3.21 (3.15-3.26) | 3.25 (1.43-3.40) | 1.01 |
+| exprfan | 1000 | 2.29 (2.09-2.59) | 2.12 (1.56-2.22) | 0.93 |
+| exprfan | 5000 | 4.56 (4.49-4.73) | 4.68 (4.57-4.86) | 1.02 |
+| exprmixed | 100 | 3.21 (3.15-3.33) | 3.24 (3.16-3.33) | 1.01 |
+| exprmixed | 1000 | 2.28 (2.18-2.42) | 2.37 (1.89-2.43) | 1.04 |
+| exprmixed | 5000 | 4.62 (4.40-5.01) | 4.54 (4.45-4.61) | 0.98 |
+
+Frame time and first-frame expression time:
+
+| topo | N | frame before (s) | frame after (s) | cold first-frame expression time after (ms) |
+|---|---|---|---|---|
+| exprchain | 100 | 0.0731 | 0.0736 | 1.6 |
+| exprchain | 1000 | 1.1924 | 1.1943 | 11.7 |
+| exprchain | 5000 | 28.5642 | 28.9581 | 67.4 |
+| exprfan | 100 | 0.0662 | 0.0663 | 1.5 |
+| exprfan | 1000 | 0.4740 | 0.4840 | 11.5 |
+| exprfan | 5000 | 3.3764 | 3.3845 | 67.0 |
+| exprmixed | 100 | 0.0573 | 0.0582 | 1.2 |
+| exprmixed | 1000 | 0.4857 | 0.4769 | 9.3 |
+| exprmixed | 5000 | 3.1738 | 3.2231 | 54.4 |
+
+`exprmixed` cold by expression kind (`expr_by_kind`, us/eval, median with (min-max)):
+
+| N | kind | before | after | after/before |
+|---|---|---|---|---|
+| 100 | constant | 12.01 (11.56-13.28) | 4.08 (3.54-4.46) | 0.34 |
+| 100 | frame | 12.58 (11.95-13.95) | 12.88 (12.56-13.32) | 1.02 |
+| 100 | sibling | 15.75 (15.22-17.09) | 15.73 (15.20-16.31) | 1.00 |
+| 100 | clamp | 16.09 (15.47-17.51) | 16.51 (15.71-16.70) | 1.03 |
+| 1000 | constant | 8.64 (8.39-8.94) | 2.90 (2.40-2.96) | 0.34 |
+| 1000 | frame | 9.22 (8.85-9.63) | 9.75 (8.01-9.88) | 1.06 |
+| 1000 | sibling | 11.49 (11.24-11.92) | 12.16 (10.10-12.24) | 1.06 |
+| 1000 | clamp | 11.84 (11.35-12.26) | 12.54 (10.35-12.64) | 1.06 |
+| 5000 | constant | 9.96 (9.69-11.56) | 4.37 (4.24-4.45) | 0.44 |
+| 5000 | frame | 11.16 (10.85-12.73) | 11.77 (11.43-12.05) | 1.05 |
+| 5000 | sibling | 12.81 (12.54-14.76) | 13.37 (13.06-13.84) | 1.04 |
+| 5000 | clamp | 12.95 (12.65-15.40) | 13.93 (13.50-14.23) | 1.08 |
+
+### M262 go/no-go figure
+
+Cold `exprmixed` N=5000 first-frame expression time after M264 is 54.4 ms (median of 5; `expr_cold_ms_per_frame`), against the proposed 100 ms threshold for skipping M265 - Native Expression Evaluator. It is below the threshold, but the user chose to keep M265 - Native Expression Evaluator anyway (decision recorded 2026-12-03).
+
+### Conclusion
+
+`exprmixed`, the only topology with time-independent constant expressions, is 7-12% lower cold per evaluation (ratio 0.88-0.93 across N=100, 1000 and 5000). The whole gain is the constant kind, which drops to 0.34-0.44 of its previous cost (4.08, 2.90 and 4.37 us); the frame, sibling and clamp kinds are unchanged within the repetition ranges (ratios 1.00-1.08, with ranges overlapping), because their results depend on the frame or on other knobs and so are still evaluated on the first read of a frame.
+
+Warm is unchanged (ratios 0.93-1.04 for every topology and size), because the time-keyed cache already served repeated same-frame reads before M264. `exprchain` and `exprfan` are within run-to-run noise (cold ratios 1.00-1.06, warm 0.93-1.04); the repetition ranges overlap. No topology regresses beyond noise, and frame times differ by at most 3% (28.56 s against 28.96 s for `exprchain` N=5000 is +1.4%; the largest, `exprfan` N=1000, is +2.1%).
+
 ## Roto render (2026-11-21, 48f1f34a7)
 
 M299 - Roto Render Performance baseline, `tools/bench/roto_render_bench.sh` with its default matrix (12 frames per scenario, 8-frame checkerboard plate, uncompressed EXR Write), on a Vast.ai VM: AMD EPYC 7C13, 30 vCPUs, 49 GB RAM, RTX 4090 (driver 580.95.05). Build: the release AppImage of 48f1f34a7 (sha256 f1bf90d1…2d1824d), run dir `.local/vast/runs/cloud-gpu-20261121T005440Z`. The records are `baselines/roto-render.jsonl`, the unprofiled pass; a second pass with `BENCH_ROTO_PROFILE=1` gave the stage profile below.

@@ -290,7 +290,7 @@ padChannels(std::vector<std::string>* channels,
 
 void
 appendSlotColumns(const NodePtr& node,
-                  Shuffle* shuffle,
+                  ShuffleMapHolder* shuffle,
                   const std::vector<ShuffleMapRow>& mapRows,
                   int slot,
                   MatrixLayout* layout)
@@ -345,7 +345,7 @@ appendSlotColumns(const NodePtr& node,
 
 void
 appendOutputRows(const NodePtr& node,
-                 Shuffle* shuffle,
+                 ShuffleMapHolder* shuffle,
                  const std::vector<ShuffleMapRow>& mapRows,
                  int slot,
                  const QString& notInProjectSuffix,
@@ -537,7 +537,7 @@ KnobGuiShuffleMap::refreshLayerRows()
 {
     NodePtr node = getNode();
     std::shared_ptr<KnobShuffleMap> mapping = _imp->knob.lock();
-    Shuffle* shuffle = mapping ? dynamic_cast<Shuffle*>(mapping->getHolder()) : 0;
+    ShuffleMapHolder* shuffle = mapping ? dynamic_cast<ShuffleMapHolder*>(mapping->getHolder()) : 0;
 
     for (int i = 0; i < 4; ++i) {
         LayerChannelRow* row = _imp->layerRows[i];
@@ -579,7 +579,7 @@ KnobGuiShuffleMap::refreshWidgets()
     }
 
     std::shared_ptr<KnobShuffleMap> mapping = _imp->knob.lock();
-    Shuffle* shuffle = mapping ? dynamic_cast<Shuffle*>(mapping->getHolder()) : 0;
+    ShuffleMapHolder* shuffle = mapping ? dynamic_cast<ShuffleMapHolder*>(mapping->getHolder()) : 0;
     NodePtr node = getNode();
 
     KnobGuiShuffleMapPrivate::Layout layout;
@@ -768,12 +768,12 @@ void
 KnobGuiShuffleMap::syncCheckedButtons()
 {
     std::shared_ptr<KnobShuffleMap> mapping = _imp->knob.lock();
-    Shuffle* shuffle = mapping ? dynamic_cast<Shuffle*>(mapping->getHolder()) : 0;
+    ShuffleMapHolder* shuffle = mapping ? dynamic_cast<ShuffleMapHolder*>(mapping->getHolder()) : 0;
 
     if (!mapping || !shuffle) {
         return;
     }
-    AppInstancePtr app = shuffle->getApp();
+    AppInstancePtr app = mapping->getHolder()->getApp();
     const double time = app ? app->getTimeLine()->currentFrame() : 0.;
     const KnobGuiShuffleMapPrivate::Layout& layout = _imp->layout;
     for (std::size_t r = 0; r < layout.rows.size() && r < _imp->cells.size(); ++r) {

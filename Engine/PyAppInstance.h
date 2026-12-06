@@ -461,6 +461,9 @@ protected:
     void renderInternal(bool forceBlocking, const std::list<Effect*>& effects, const std::list<int>& firstFrames, const std::list<int>& lastFrames,
                         const std::list<int>& frameSteps);
 
+    /**
+     * @brief Null, with a RuntimeError raised, when group is a deleted node.
+     **/
     NodeCollectionPtr getCollectionFromGroup(Group* group) const;
 
     /**

@@ -34,6 +34,7 @@
 #include <list>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -50,6 +51,7 @@ CLANG_DIAG_ON(deprecated)
 #include "Engine/EngineFwd.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/Markdown.h"
+#include "Engine/Nodes/Network/PortDescriptor.h"
 #include "Engine/RenderContext.h"
 #include "Engine/ViewIdx.h"
 #include "Global/KeySymbols.h"
@@ -395,6 +397,12 @@ public:
     bool getHashValueIfUpToDate(U64* hash) const;
 
     /**
+     * @brief Whether this thread is inside a hash computation, where a hash read gets the stored
+     * hash and never recomputes.
+     **/
+    static bool isHashComputeInProgress();
+
+    /**
      * @brief A count that moves whenever the hash is marked dirty, by an edit of this node or of
      * anything it folds in, after applying the marks queued so far. A result derived from what
      * the hash covers may be stored under the hash only if this count, read before the hash,
@@ -645,6 +653,9 @@ public:
     ViewerInstance* isEffectViewer() const;
     NodeGroup* isEffectGroup() const;
 
+    // isEffectGroup() for a group that NodeGroup::isPassThrough(), null for any other node.
+    NodeGroup* isPassThroughGroup() const;
+
     /**
      * @brief Returns a pointer to the rotoscoping context if the node is in the paint context, otherwise NULL.
      **/
@@ -881,6 +892,17 @@ public:
 
     bool refreshMaskEnabledNess(int inputNb);
 
+    /**
+     * @brief The port input inputNb connects, for a network node. A classic node, and an input out
+     * of range, have none.
+     **/
+    std::optional<PortDescriptor> getInputPortDescriptor(int inputNb) const;
+
+    /**
+     * @brief The named outputs of a network node, in order; empty for a classic node.
+     **/
+    std::vector<OutputPortDescriptor> getOutputPorts() const;
+
     bool isInputOnlyAlpha(int inputNb) const;
 
     bool isInputConnected(int inputNb) const;
@@ -983,7 +1005,8 @@ public:
     void getOutputs_mt_safe(NodesWList& outputs) const;
 
     /**
-     * @brief Same as above but enters into subgroups
+     * @brief Same as above but enters into subgroups, and goes on from a builder's result node to
+     * the builder, which makes its result from that node without an output leading to it.
      **/
     void getOutputsWithGroupRedirection(NodesList& outputs) const;
 
@@ -1004,6 +1027,12 @@ public:
      * @brief Whether this node is the output node of the precomp it is part of.
      **/
     bool isPrecompOutputNode() const;
+
+    /**
+     * @brief The builder whose result node this is (see NetworkBuilder::getResultNode()); null for
+     * any other node.
+     **/
+    NodePtr getBuilderOfResultNode() const;
 
     /**
      * @brief Walks the body of a loop running from begins up to tail, closed by end: the nodes the
@@ -1038,6 +1067,8 @@ public:
         eCanConnectInput_differentFPS,
         eCanConnectInput_multiResNotSupported,
         eCanConnectInput_incompatibleDataKind,
+        // Both are network nodes, and NetworkNode::checkInputConnection() refuses the connection.
+        eCanConnectInput_incompatiblePorts,
     };
 
     /**
@@ -1062,9 +1093,17 @@ public:
      * kind at inputNumber -- the half of checkDataKindCompatibility() that judges a single edge on
      * its own, without simulating what the connection would mean further downstream. This is what
      * an already-restored graph is judged by: it names the node that is holding an input it cannot
-     * handle, which is the node that must show the error.
+     * handle, which is the node that must show the error. When the input is refused through
+     * EffectInstance::inputRefusesDataKind(), *reason receives the effect's explanation.
      **/
-    bool isInputDataKindUnacceptable(const NodePtr& input, int inputNumber) const WARN_UNUSED_RETURN;
+    bool isInputDataKindUnacceptable(const NodePtr& input, int inputNumber, std::string* reason = 0) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Whether input, whose kind nothing yet fixes, is able to carry kind out of its own
+     * output: false when it is a polymorphic node that refuses kind at one of its inputs, with
+     * the reason in *reason.
+     **/
+    bool upstreamCanCarryKind(const NodePtr& input, DataKindEnum kind, std::string* reason) const WARN_UNUSED_RETURN;
 
     /** @brief Adds the node parent to the input inputNumber of the
      * node. Returns true if it succeeded, false otherwise.
@@ -1277,7 +1316,7 @@ public:
     NodeCategoryEnum getNodeCategory() const WARN_UNUSED_RETURN;
 
     /**
-     * @brief The domain half of getNodeCategory(): Deep, Native 3D or USD 3D, from the
+     * @brief The domain half of getNodeCategory(): Deep, Native 3D, USD 3D or VDB, from the
      * plugin grouping already split into its components. Returns false for any other grouping.
      **/
     static bool domainCategoryFromGrouping(const std::list<std::string>& grouping,
@@ -1819,7 +1858,22 @@ public:
 
     void findPluginFormatKnobs();
 
+    /**
+     * @brief Called with every detail this node's geometry evaluation returns outside a loop
+     * iteration or solver step: summarises it for
+     * getLastGeometrySummary() unless it is the detail summarised last. Thread-safe.
+     **/
+    void recordGeometryOutput(const GeoDetailConstPtr& detail);
+
+    /**
+     * @brief The group summary of the detail this node last output, or null when it has output
+     * none yet. Never evaluates anything, so the GUI may call it at any time.
+     **/
+    GeoGroupSummaryConstPtr getLastGeometrySummary() const;
+
 private:
+    // Declares on the native node's geometry group knob which input and group type knob it reads.
+    void declareGeoGroupHint();
 
     void initializeDefaultKnobs(bool loadingSerialization);
 
@@ -2452,6 +2506,14 @@ public:
     void setLayerKnobInput(const KnobIPtr& knob, int inputNb);
 
     /**
+     * @brief Makes an already-declared input-bound layer/channel knob list layer after its
+     * input's layers, unless the input already has a layer of that ID: a layer the effect can
+     * read that the stream does not present as one, such as a deep stream's depths. No-op on a
+     * knob never declared.
+     **/
+    void addLayerKnobExtraLayer(const KnobIPtr& knob, const ImageLayerDesc& layer);
+
+    /**
      * @brief Marks an already-declared layer/channel knob as following a container node's
      * layer selection (as retargetLayerKnob() does for the layer knob), so
      * getReferencedLayerIDs() does not count it as a separate reference to the registry.
@@ -2711,8 +2773,11 @@ private:
     void appendDraftFlagDependents(std::vector<NodePtr>* dependents) const;
 
     // The nodes an edit of which reaches this one through appendOutputsWithGroupRedirection(), one
-    // step up: the inputs, the output node of an input that is a group or a precomp, and a
-    // GroupInput's container.
+    // step up: the inputs, the output node of an input that is a group or a precomp, the result
+    // node of an input that is a builder, and a GroupInput's container. A builder does not list its
+    // own result node: its Inputs list the builder, so the walk would cycle through them and
+    // memoize their stamps without what feeds the builder; its input-related data never reads its
+    // result anyway.
     void appendInputEditSources(std::vector<NodePtr>* sources) const;
 
     // The newest input-edit stamp of any node upstream of this one, memoized. Main thread only.
@@ -2926,6 +2991,12 @@ private:
     std::string makeNodeVariableDeletionScript(const std::string& nodeName);
 
     void restoreKnobsExpressionFunctions();
+
+    /**
+     * @brief Defines again the expression functions of this node's knobs and, for a group, of
+     * every node inside it, which name the node by the path it had when they were defined.
+     **/
+    void redefineKnobsExpressionFunctions();
 
     /**
      * @brief Leaves deleting this node's Python variable to the end of the PythonDeclarationBatch.

@@ -47,6 +47,7 @@
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneProjectionCameras.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/USDVolumeMaterial.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/Project.h"
@@ -150,6 +151,103 @@ getPointInstancerPrototypes(const PXR_NS::UsdStageRefPtr& stage)
     }
 
     return prototypes;
+}
+
+std::string
+joinNames(const std::vector<std::string>& names)
+{
+    std::string joined;
+    for (const std::string& name : names) {
+        joined += (joined.empty() ? std::string() : std::string(", ")) + name;
+    }
+
+    return joined;
+}
+
+// Whether the USDVolumeMaterial's Storm shader at materialPath gives off no light at any time.
+bool
+isEmissionOff(const PXR_NS::UsdStageRefPtr& materialStage,
+              const PXR_NS::SdfPath& materialPath)
+{
+    const PXR_NS::UsdShadeShader shader(materialStage->GetPrimAtPath(materialPath.AppendChild(PXR_NS::TfToken(kUSDVolumeMaterialStormShader))));
+    const PXR_NS::UsdShadeInput input = shader ? shader.GetInput(PXR_NS::TfToken("emissionStrength")) : PXR_NS::UsdShadeInput();
+    float strength = 0.f;
+
+    return input && !input.GetAttr().ValueMightBeTimeVarying() && input.Get(&strength) && (strength == 0.f);
+}
+
+// The grid names a USDVolumeMaterial's Storm field readers name, the shaders it authors beside
+// its Cycles and MoonRay ones, leaving out the emission grid while the material gives off no
+// light; empty when the prim holds none.
+std::vector<std::string>
+getMaterialGridNames(const PXR_NS::UsdStageRefPtr& materialStage,
+                     const PXR_NS::SdfPath& materialPath)
+{
+    std::vector<std::string> names;
+    std::vector<const char*> readers { kUSDVolumeMaterialStormDensityField };
+    if (!isEmissionOff(materialStage, materialPath)) {
+        readers.push_back(kUSDVolumeMaterialStormEmissionField);
+    }
+    for (const char* reader : readers) {
+        const PXR_NS::UsdShadeShader shader(materialStage->GetPrimAtPath(materialPath.AppendChild(PXR_NS::TfToken(reader))));
+        const PXR_NS::UsdShadeInput input = shader ? shader.GetInput(PXR_NS::TfToken("fieldname")) : PXR_NS::UsdShadeInput();
+        PXR_NS::TfToken name;
+        if (input && input.Get(&name) && !name.IsEmpty() && (std::find(names.begin(), names.end(), name.GetString()) == names.end())) {
+            names.push_back(name.GetString());
+        }
+    }
+
+    return names;
+}
+
+struct VolumeMissingGrids {
+    PXR_NS::SdfPath volume;
+    std::vector<std::string> missing;
+    std::vector<std::string> bound;
+};
+
+// The Volume prims at or under paths, each with the field:<name> relationships it binds.
+std::vector<VolumeMissingGrids>
+findVolumes(const PXR_NS::UsdStageRefPtr& sceneStage,
+            const std::vector<PXR_NS::SdfPath>& paths)
+{
+    std::vector<VolumeMissingGrids> found;
+    for (const PXR_NS::SdfPath& path : getOutermostPaths(paths)) {
+        PXR_NS::UsdPrimRange range(sceneStage->GetPrimAtPath(path));
+        for (const PXR_NS::UsdPrim& prim : range) {
+            if (prim.GetTypeName() != PXR_NS::TfToken("Volume")) {
+                continue;
+            }
+            VolumeMissingGrids entry;
+            entry.volume = prim.GetPath();
+            for (const PXR_NS::UsdProperty& property : prim.GetPropertiesInNamespace(PXR_NS::TfToken("field"))) {
+                entry.bound.push_back(property.GetBaseName().GetString());
+            }
+            found.push_back(entry);
+        }
+    }
+
+    return found;
+}
+
+// The volumes among volumes that lack a grid in gridNames, each with the grids it lacks.
+std::vector<VolumeMissingGrids>
+findVolumesMissingGrids(const std::vector<VolumeMissingGrids>& volumes,
+                        const std::vector<std::string>& gridNames)
+{
+    std::vector<VolumeMissingGrids> found;
+    for (VolumeMissingGrids entry : volumes) {
+        for (const std::string& name : gridNames) {
+            if (std::find(entry.bound.begin(), entry.bound.end(), name) == entry.bound.end()) {
+                entry.missing.push_back(name);
+            }
+        }
+        if (!entry.missing.empty()) {
+            found.push_back(entry);
+        }
+    }
+
+    return found;
 }
 
 bool
@@ -614,6 +712,7 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
 
     const auto nodeName = [this]() { return getScriptName_mt_safe(); };
     ScenePayload base = upstream;
+    ScenePayload graftedMaterial;
     std::string materialPath;
     SceneGeometryProjection projection;
     std::shared_ptr<const ProjectionPlacement> placement = std::make_shared<ProjectionPlacement>();
@@ -622,7 +721,7 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
         bool grafted = false;
         {
             const utilityProfile::Span timed("assign_material_graft", nodeName);
-            grafted = SceneNodeAuthoring::graftSharedMaterial(args.getInputScene(kUSDAssignMaterialInputMaterial), args.getInputContext(kUSDAssignMaterialInputMaterial), scope, getScriptName_mt_safe(), &_graftMemo, &graft, errorMessage);
+            grafted = SceneNodeAuthoring::graftSharedMaterial(args.getInputScene(kUSDAssignMaterialInputMaterial), args.getInputContext(kUSDAssignMaterialInputMaterial), scope, getScriptName_mt_safe(), getNode(), &_graftMemo, &graft, errorMessage);
         }
         if (!grafted) {
             setPersistentMessage(eMessageTypeError, *errorMessage);
@@ -639,6 +738,7 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
             base = SceneOps::appendEntry(base, entry);
         }
         materialPath = graft.materialPath;
+        graftedMaterial = graft.payload;
         projection = graft.projection;
         if (!graft.unmappedLinks.empty()) {
             QString warning = tr("These relationship targets and connections of the material lie under no root prim of the "
@@ -845,6 +945,10 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
             _walkMemo->instances = instances;
             _walkMemo->skipped = skipped;
         }
+        // A remembered walk leaves the stage unborrowed, and the checks below read the matches' volumes and the material on it.
+        if ((!roots.empty() || !instances.empty()) && !isBlank(materialPath) && !acquireStage()) {
+            return eStatusFailed;
+        }
         if (!skipped.isEmpty()) {
             warnings += tr("These matches lie inside the Materials Scope /%1 and are skipped: %2")
                             .arg(QString::fromStdString(scope))
@@ -866,12 +970,52 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
             }
             SceneNodeAuthoring::readGeometryProjection(materialPrim, &projection);
         }
+        std::vector<VolumeMissingGrids> boundVolumes;
+        if (!roots.empty() && !isBlank(materialPath) && stage) {
+            std::vector<PXR_NS::SdfPath> boundPaths;
+            for (const RootMatches& matches : roots) {
+                boundPaths.insert(boundPaths.end(), matches.paths.begin(), matches.paths.end());
+            }
+            boundVolumes = findVolumes(stage, boundPaths);
+        }
+        if (!boundVolumes.empty()) {
+            // The material node sees no scene, so the grids it names are checked here, against the volumes it is bound to.
+            PXR_NS::UsdStageRefPtr materialStage = materialConnected ? PXR_NS::UsdStageRefPtr() : stage;
+            SceneQueryPool::Lease materialLease;
+            if (materialConnected && !graftedMaterial.isEmpty()) {
+                std::string leaseError;
+                materialLease = SceneQueryPool::instance().borrow(graftedMaterial, args.context.loadSet, &leaseError);
+                materialStage = materialLease.getStage();
+                if (!materialStage && !leaseError.empty()) {
+                    warnings += tr("The grids the material %1 reads could not be checked against its volumes: %2")
+                                    .arg(QString::fromStdString(materialPath))
+                                    .arg(QString::fromStdString(leaseError));
+                }
+            }
+            std::vector<std::string> gridNames;
+            if (materialStage) {
+                gridNames = getMaterialGridNames(materialStage, PXR_NS::SdfPath(materialPath));
+            }
+            if (!gridNames.empty()) {
+                const std::vector<VolumeMissingGrids> lacking = findVolumesMissingGrids(boundVolumes, gridNames);
+                for (std::size_t i = 0; (i < lacking.size()) && ((int)i < kMaxPathsNamed); ++i) {
+                    warnings += tr("The material %1 reads the grid %2, which the volume %3 does not bind as a field (it binds: %4).")
+                                    .arg(QString::fromStdString(materialPath))
+                                    .arg(QString::fromStdString(joinNames(lacking[i].missing)))
+                                    .arg(QString::fromStdString(lacking[i].volume.GetString()))
+                                    .arg(lacking[i].bound.empty() ? tr("no fields") : QString::fromStdString(joinNames(lacking[i].bound)));
+                }
+                if ((int)lacking.size() > kMaxPathsNamed) {
+                    warnings += tr("%1 more volumes lack a grid the material reads.").arg((int)lacking.size() - kMaxPathsNamed);
+                }
+            }
+        }
         if ((!roots.empty() || !instances.empty()) && !projection.framePrimvar.empty()) {
             SceneLayerEdit range;
             app->getProject()->getFrameRange(&range.firstFrame, &range.lastFrame);
             const double framesPerSecond = app->getProject()->getProjectFrameRate();
             ContentHasher upstreamHasher;
-            upstreamHasher.appendU64(upstream.getStackHash());
+            upstreamHasher.appendU64(upstream.getContentHash());
             SceneNodeAuthoring::appendUpstreamMetadata(upstream, &upstreamHasher);
             const U64 upstreamKey = upstreamHasher.finalize();
             ContentHasher keyHasher;

@@ -142,9 +142,10 @@ private:
                        "selects which layers and channels of the Color image are written, "
                        "creating those the deep input lacks. Target Input Alpha rescales each "
                        "pixel's alphas as well, so that they flatten to the Color image's alpha.",
-        .grouping = PLUGIN_GROUP_DEEP,
+        .grouping = PLUGIN_GROUP_DEEP_COLOR,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-recolor.svg",
         .outputKind = eDataKindDeep,
         .inputs = kDeepRecolorInputs,
     };

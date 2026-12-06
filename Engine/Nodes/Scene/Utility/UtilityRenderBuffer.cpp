@@ -39,6 +39,7 @@
 #include <pxr/imaging/hd/types.h>
 
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
+#include "Engine/PoolParallelFor.h"
 
 #ifdef NATRON_HAVE_GPU
 #include <array>
@@ -56,7 +57,6 @@
 #include "Engine/Gpu/GpuRecord.h"
 #include "Engine/GpuContext.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
-#include "Engine/PoolParallelFor.h"
 
 #include "utility_film_aov_pack_spirv.h"
 #include "utility_film_clear_spirv.h"
@@ -195,7 +195,11 @@ struct KernelFilmPickParams {
     std::uint32_t missDepth;
     std::uint32_t missPrimId;
     std::uint32_t missInstanceId;
+    std::uint32_t depthPlane;
+    std::uint32_t primIdPlane;
+    std::uint32_t instanceIdPlane;
     std::uint32_t padding0;
+    std::uint32_t padding1;
 };
 
 // Kernels/FilmIds.slang and FilmAovPack.slang declare these push constants.
@@ -203,7 +207,11 @@ struct KernelFilmIdsParams {
     std::uint32_t width;
     std::uint32_t height;
     std::uint32_t mode;
+    std::uint32_t primIdPlane;
+    std::uint32_t instanceIdPlane;
     std::uint32_t padding0;
+    std::uint32_t padding1;
+    std::uint32_t padding2;
 };
 
 struct KernelFilmAovPackParams {
@@ -223,13 +231,17 @@ struct KernelFilmAovPackParams {
     std::uint32_t outOffset;
     std::uint32_t outRowStride;
     std::uint32_t mode;
-    std::uint32_t padding0;
-    std::uint32_t padding1;
+    // The depth plane in mode 0, the prim id plane in mode 1.
+    std::uint32_t valuePlane;
+    std::uint32_t instanceIdPlane;
 };
 
-// Kernels/FilmPick.slang's planes of a word a pixel: weight, hit, depth, prim id, instance id.
-const std::size_t kFilmPickPlanes = 5;
-const std::size_t kFilmPickHitPlane = 1;
+VkDeviceSize
+pickBytes(std::size_t pixels,
+          const UtilityPickLayout& layout)
+{
+    return static_cast<VkDeviceSize>(pixels) * layout.planes * sizeof(std::uint32_t);
+}
 
 // Kernels/FilmIdsTable.slang's id table: four counter words, the entries taken, the pairs that found no room and
 // the pixels whose pair it does not hold; kIdSlots slots of two words; kIdCapacity entries of two words.
@@ -342,6 +354,27 @@ makeKernel(gpu::GpuDevice& device,
 }
 #endif // NATRON_HAVE_GPU
 } // anon namespace
+
+UtilityPickLayout
+UtilityPickLayout::of(UtilityAovMask mask)
+{
+    UtilityPickLayout layout;
+    const bool wanted[] = {
+        (mask & utilityAovBit(UtilityAov::Depth)) != 0,
+        (mask & utilityAovBit(UtilityAov::PrimId)) != 0,
+        (mask & (utilityAovBit(UtilityAov::PrimId) | utilityAovBit(UtilityAov::InstanceId))) != 0,
+    };
+    std::uint32_t next = kHitPlane + 1;
+
+    for (std::size_t aov = 0; aov < kUtilityPickAovCount; ++aov) {
+        if (wanted[aov]) {
+            layout.plane[aov] = next++;
+        }
+    }
+    layout.planes = (next > kHitPlane + 1) ? next : 0;
+
+    return layout;
+}
 
 #ifdef NATRON_HAVE_GPU
 struct UtilityFilmKernels {
@@ -780,6 +813,7 @@ public:
     int y = 0;
     int width = 0;
     int height = 0;
+    UtilityPickLayout layout;
     std::array<std::uint32_t, 3> misses {};
 
     std::size_t pixels() const
@@ -902,6 +936,10 @@ UtilityDevicePicks::resolveIds(const std::function<std::uint32_t(std::int32_t pr
         return fail("the kernel is missing");
     }
 
+    if (!_picks->layout.has(UtilityPickAov::PrimId) || !_picks->layout.has(UtilityPickAov::InstanceId)) {
+        return fail("the frame kept no prim ids on the GPU");
+    }
+
     UtilityDeviceFilm& film = *_picks->film;
     std::shared_ptr<UtilityDeviceIds> ids = std::make_shared<UtilityDeviceIds>();
 
@@ -912,7 +950,7 @@ UtilityDevicePicks::resolveIds(const std::function<std::uint32_t(std::int32_t pr
     const VkDeviceSize hashBytes = kIdCapacity * sizeof(std::uint32_t);
     const VkDeviceSize countersBytes = kIdSlotsWord * sizeof(std::uint32_t);
     const VkDeviceSize entriesBytes = 2 * kIdCapacity * sizeof(std::uint32_t);
-    const VkDeviceSize picksBytes = static_cast<VkDeviceSize>(_picks->pixels()) * kFilmPickPlanes * sizeof(std::uint32_t);
+    const VkDeviceSize picksBytes = pickBytes(_picks->pixels(), _picks->layout);
     std::unique_ptr<gpu::GpuRecordContext> context;
     gpu::GpuBuffer staging;
     gpu::GpuStatus status = film.pool.acquire(tableBytes, ids->table);
@@ -930,7 +968,16 @@ UtilityDevicePicks::resolveIds(const std::function<std::uint32_t(std::int32_t pr
         status = context->fillBuffer(ids->table.buffer(), tableBytes, 0);
     }
     for (std::uint32_t mode = 0; status && (mode < 2) && (_picks->pixels() > 0); ++mode) {
-        const KernelFilmIdsParams params = { static_cast<std::uint32_t>(_picks->width), static_cast<std::uint32_t>(_picks->height), mode, 0 };
+        const KernelFilmIdsParams params = {
+            static_cast<std::uint32_t>(_picks->width),
+            static_cast<std::uint32_t>(_picks->height),
+            mode,
+            _picks->layout.plane[static_cast<std::size_t>(UtilityPickAov::PrimId)],
+            _picks->layout.plane[static_cast<std::size_t>(UtilityPickAov::InstanceId)],
+            0,
+            0,
+            0
+        };
         const std::array<gpu::GpuBinding, 2> bindings = { gpu::GpuBinding::storage(0, lease.pixels.buffer(), 0, picksBytes), gpu::GpuBinding::storage(1, ids->table.buffer(), 0, tableBytes) };
 
         context->computeBarrier();
@@ -1014,6 +1061,9 @@ UtilityDevicePicks::recordWindow(gpu::GpuRecordContext& context,
         return failure("The Utility renderer copies only depth and prim ids on the GPU");
     }
     const bool primIds = _aov == UtilityPickAov::PrimId;
+    if (!_picks->layout.has(_aov) || (primIds && !_picks->layout.has(UtilityPickAov::InstanceId))) {
+        return failure("The Utility renderer kept no such AOV on the GPU");
+    }
     if (primIds && (!ids || (ids->picks != _picks) || !ids->table || !ids->hashes)) {
         return failure("The Utility renderer's prim ids were not resolved on the GPU");
     }
@@ -1033,7 +1083,7 @@ UtilityDevicePicks::recordWindow(gpu::GpuRecordContext& context,
         return failure("The Utility renderer's depth and ids window does not fit the buffer it is copied to");
     }
 
-    const VkDeviceSize picksBytes = static_cast<VkDeviceSize>(_picks->pixels()) * kFilmPickPlanes * sizeof(std::uint32_t);
+    const VkDeviceSize picksBytes = pickBytes(_picks->pixels(), _picks->layout);
     KernelFilmAovPackParams params = {};
 
     for (std::size_t row = 0; row < 4; ++row) {
@@ -1054,6 +1104,8 @@ UtilityDevicePicks::recordWindow(gpu::GpuRecordContext& context,
     params.outOffset = static_cast<std::uint32_t>(outOffset);
     params.outRowStride = outRowStride;
     params.mode = primIds ? 1u : 0u;
+    params.valuePlane = _picks->layout.plane[static_cast<std::size_t>(_aov)];
+    params.instanceIdPlane = _picks->layout.plane[static_cast<std::size_t>(UtilityPickAov::InstanceId)];
 
     // A depth window reads no table: the picks stand in for its bindings.
     const gpu::GpuBinding picks = gpu::GpuBinding::storage(0, lease.pixels.buffer(), 0, picksBytes);
@@ -1085,6 +1137,7 @@ struct UtilityDeviceAovs::Implementation {
     std::shared_ptr<const UtilityFilmKernels> kernels;
     // Shared with the submissions that write it, so that a frame stopped with one in flight leaves it its buffer.
     std::shared_ptr<gpu::GpuBufferHandle> picks;
+    UtilityPickLayout layout;
     std::array<std::uint32_t, 3> misses {};
     int x = 0;
     int y = 0;
@@ -1097,13 +1150,25 @@ struct UtilityDeviceAovs::Implementation {
 
     std::uint64_t bytes() const
     {
-        return static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height) * kFilmPickPlanes * sizeof(std::uint32_t);
+        return static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height) * layout.planes * sizeof(std::uint32_t);
     }
 };
 
 UtilityDeviceAovs::UtilityDeviceAovs()
+    : UtilityDeviceAovs(UtilityPickLayout::of(utilityAovBit(UtilityAov::Depth) | utilityAovBit(UtilityAov::PrimId) | utilityAovBit(UtilityAov::InstanceId)))
+{
+}
+
+UtilityDeviceAovs::UtilityDeviceAovs(const UtilityPickLayout& layout)
     : _imp(new Implementation)
 {
+    _imp->layout = layout;
+}
+
+const UtilityPickLayout&
+UtilityDeviceAovs::layout() const
+{
+    return _imp->layout;
 }
 
 UtilityDeviceAovs::~UtilityDeviceAovs()
@@ -1113,13 +1178,13 @@ UtilityDeviceAovs::~UtilityDeviceAovs()
 bool
 UtilityDeviceAovs::fits(const gpu::GpuRecordContext& context,
                         int width,
-                        int height)
+                        int height) const
 {
-    if ((width <= 0) || (height <= 0)) {
+    if ((width <= 0) || (height <= 0) || _imp->layout.empty()) {
         return false;
     }
 
-    const std::uint64_t bytes = static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height) * kFilmPickPlanes * sizeof(std::uint32_t);
+    const std::uint64_t bytes = static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height) * _imp->layout.planes * sizeof(std::uint32_t);
 
     // The kernel indexes the words in 32 bits.
     return (bytes <= context.maxStorageBufferBytes()) && (bytes / sizeof(std::uint32_t) <= std::numeric_limits<std::uint32_t>::max());
@@ -1151,7 +1216,7 @@ UtilityDeviceAovs::beginPass(gpu::GpuRecordContext& context,
 
         gpu::GpuBufferHandle picks;
 
-        if (gpu::GpuStatus s = pool.acquire(static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height) * kFilmPickPlanes * sizeof(std::uint32_t), picks); !s) {
+        if (gpu::GpuStatus s = pool.acquire(static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height) * imp.layout.planes * sizeof(std::uint32_t), picks); !s) {
             return s;
         }
         imp.runtimeHold = runtimeHold;
@@ -1219,6 +1284,10 @@ UtilityDeviceAovs::recordBatch(gpu::GpuRecordContext& context,
         imp.misses[0],
         imp.misses[1],
         imp.misses[2],
+        imp.layout.plane[0],
+        imp.layout.plane[1],
+        imp.layout.plane[2],
+        0,
         0
     };
     const std::array<gpu::GpuBinding, 6> bindings = {
@@ -1278,16 +1347,20 @@ UtilityDeviceAovs::publish(const std::vector<UtilityRenderBuffer*>& depth,
     const std::vector<UtilityRenderBuffer*>* aovs[] = { &depth, &primId, &instanceId };
 
     (void)error;
-    if (!imp.drawn || !imp.picks) {
-        for (const std::vector<UtilityRenderBuffer*>* buffers : aovs) {
-            for (UtilityRenderBuffer* buffer : *buffers) {
+    bool anyPicks = false;
+
+    for (std::size_t aov = 0; aov < kUtilityPickAovCount; ++aov) {
+        const bool kept = imp.drawn && imp.picks && imp.layout.has(static_cast<UtilityPickAov>(aov));
+
+        if (!kept) {
+            for (UtilityRenderBuffer* buffer : *aovs[aov]) {
                 buffer->publishPass();
             }
+        } else if (!aovs[aov]->empty()) {
+            anyPicks = true;
         }
-
-        return true;
     }
-    if (depth.empty() && primId.empty() && instanceId.empty()) {
+    if (!anyPicks) {
         return true;
     }
 
@@ -1305,13 +1378,17 @@ UtilityDeviceAovs::publish(const std::vector<UtilityRenderBuffer*>& depth,
     picks->y = imp.y;
     picks->width = imp.width;
     picks->height = imp.height;
+    picks->layout = imp.layout;
     picks->misses = imp.misses;
 
-    const UtilityPickAov kinds[] = { UtilityPickAov::Depth, UtilityPickAov::PrimId, UtilityPickAov::InstanceId };
+    for (std::size_t aov = 0; aov < kUtilityPickAovCount; ++aov) {
+        const UtilityPickAov kind = static_cast<UtilityPickAov>(aov);
 
-    for (std::size_t aov = 0; aov < 3; ++aov) {
+        if (!imp.layout.has(kind)) {
+            continue;
+        }
         for (UtilityRenderBuffer* buffer : *aovs[aov]) {
-            buffer->publishPicks(picks, kinds[aov]);
+            buffer->publishPicks(picks, kind);
         }
     }
 
@@ -1336,22 +1413,27 @@ UtilityDeviceAovs::drop()
 #endif // NATRON_HAVE_GPU
 
 namespace {
-// Fills out, a whole number of pixels long, with pixel, in copies that double each time.
+// About 2.4 MB of colour pixels and sample sums a band, so that a stop is seen after a few ms of writes even on a
+// loaded machine taking the page faults of a fresh buffer, while the checks cost nothing next to the writes.
+const std::size_t kHostFillBandPixels = std::size_t(1) << 16;
+
+// Fills the bytes at out, a whole number of pixels long, with pixel, in copies that double each time.
 void
-fillWithPixel(std::vector<std::uint8_t>* out,
+fillWithPixel(std::uint8_t* out,
+              std::size_t bytes,
               const std::vector<std::uint8_t>& pixel)
 {
-    if (out->empty() || pixel.empty()) {
+    if (bytes == 0 || pixel.empty()) {
         return;
     }
 
-    std::size_t done = std::min(pixel.size(), out->size());
+    std::size_t done = std::min(pixel.size(), bytes);
 
-    std::memcpy(out->data(), pixel.data(), done);
-    while (done < out->size()) {
-        const std::size_t next = std::min(done, out->size() - done);
+    std::memcpy(out, pixel.data(), done);
+    while (done < bytes) {
+        const std::size_t next = std::min(done, bytes - done);
 
-        std::memcpy(out->data() + done, out->data(), next);
+        std::memcpy(out + done, out, next);
         done += next;
     }
 }
@@ -1597,16 +1679,67 @@ UtilityRenderBuffer::ensureHost()
     ensureHostLocked();
 }
 
+bool
+UtilityRenderBuffer::ensureHost(const std::atomic<bool>& stop,
+                                int threads)
+{
+    if (_hostReady.load(std::memory_order_acquire)) {
+        return true;
+    }
+
+    const std::lock_guard<std::mutex> l(_deviceMutex);
+
+    return fillHostLocked(&stop, threads);
+}
+
 void
 UtilityRenderBuffer::ensureHostLocked()
 {
+    (void)fillHostLocked(nullptr, 1);
+}
+
+bool
+UtilityRenderBuffer::fillHostLocked(const std::atomic<bool>* stop,
+                                    int threads)
+{
     if (_hostReady.load(std::memory_order_relaxed)) {
-        return;
+        return true;
     }
-    fillWithPixel(&_pixels, _clearPixel);
-    _sampleSums.assign(static_cast<std::size_t>(_width) * _height * _clearComponents.size(), 0.f);
-    _sampleWeights.assign(static_cast<std::size_t>(_width) * _height, -1.f);
+
+    const std::size_t pixelCount = static_cast<std::size_t>(_width) * _height;
+    const std::size_t componentCount = _clearComponents.size();
+    const std::size_t pixelSize = _clearPixel.size();
+    const std::size_t bands = (pixelCount + kHostFillBandPixels - 1) / kHostFillBandPixels;
+    std::atomic<bool> stopped { false };
+
+    // Sized untouched: a buffer just made bigger takes its page faults in the bands, where a stop can end them.
+    _sampleSums.setSize(pixelCount * componentCount);
+    _sampleWeights.setSize(pixelCount);
+    parallelForOnGlobalPool(static_cast<int>(bands), threads, [&](int band) {
+        if (stop && stop->load(std::memory_order_relaxed)) {
+            stopped.store(true, std::memory_order_relaxed);
+
+            return;
+        }
+
+        const std::size_t begin = static_cast<std::size_t>(band) * kHostFillBandPixels;
+        const std::size_t end = std::min(begin + kHostFillBandPixels, pixelCount);
+
+        if (pixelSize > 0) {
+            const std::size_t first = std::min(begin * pixelSize, _pixels.size());
+            const std::size_t last = std::min(end * pixelSize, _pixels.size());
+
+            fillWithPixel(_pixels.data() + first, last - first, _clearPixel);
+        }
+        std::fill(_sampleSums.data() + begin * componentCount, _sampleSums.data() + end * componentCount, 0.f);
+        std::fill(_sampleWeights.data() + begin, _sampleWeights.data() + end, -1.f);
+    });
+    if (stopped.load(std::memory_order_relaxed)) {
+        return false;
+    }
     _hostReady.store(true, std::memory_order_release);
+
+    return true;
 }
 
 void
@@ -1800,7 +1933,7 @@ UtilityRenderBuffer::picksToHostLocked(std::vector<std::uint8_t>* out)
 {
     const UtilityPickSnapshot& picks = *_frontPicks;
     const std::size_t aov = static_cast<std::size_t>(_frontPickAov);
-    const std::size_t plane = 2 + aov;
+    const std::size_t plane = picks.layout.plane[aov];
     const std::int64_t width = _width;
     const std::int64_t height = _height;
     const bool inside = (picks.x >= 0) && (picks.y >= 0) && (picks.x + picks.width <= width) && (picks.y + picks.height <= height);
@@ -1819,7 +1952,7 @@ UtilityRenderBuffer::picksToHostLocked(std::vector<std::uint8_t>* out)
         out->assign(_pixels.begin(), _pixels.end());
     } else {
         out->resize(_pixels.size());
-        fillWithPixel(out, _clearPixel);
+        fillWithPixel(out->data(), out->size(), _clearPixel);
     }
     if (out->empty() || (picks.pixels() == 0)) {
         return gpu::GpuStatus();
@@ -1841,7 +1974,7 @@ UtilityRenderBuffer::picksToHostLocked(std::vector<std::uint8_t>* out)
     // A miss is the clear value, already there, or with none the pixel as it was.
     std::vector<std::uint32_t> hits(picks.pixels());
 
-    if (gpu::GpuStatus s = picks.readPlane(kFilmPickHitPlane, hits.data()); !s) {
+    if (gpu::GpuStatus s = picks.readPlane(UtilityPickLayout::kHitPlane, hits.data()); !s) {
         return s;
     }
 
@@ -2040,8 +2173,8 @@ UtilityRenderBuffer::_Deallocate()
 
     _clearPixel.clear();
     std::vector<float>().swap(_clearComponents);
-    std::vector<float>().swap(_sampleSums);
-    std::vector<float>().swap(_sampleWeights);
+    _sampleSums.reset();
+    _sampleWeights.reset();
     _deviceRestart = true;
     ++_deviceEpoch;
 #ifdef NATRON_HAVE_GPU

@@ -71,12 +71,19 @@ A snippet that reads `@Frame` or `@Time` renders anew on every frame.
 
 Input numbers and attribute or group names must be literals. Input 0 is Source and input 1 is Second. Only input 0 can be changed.
 
+An argument written `&name` below is an output: the function stores a value in it. It must be a variable or a writable attribute (or a component of one) of exactly the type shown, such as `int prim; vector uv; xyzdist(1, @P, prim, uv);`.
+
 - **Reading other elements:**
   - `point(input, "name", ptnum)`, `prim(input, "name", primnum)`, `vertex(input, "name", vtxnum)` and `detail(input, "name")` read one value of any non-array type.
   - `npoints(input)`, `nprimitives(input)` and `nvertices(input)` count elements.
 - **Searching:**
   - `nearpoint(input, position[, maxdistance])` returns the closest point, or -1.
   - `nearpoints(input, position, maxdistance[, maxcount])` returns an array of the points within a radius, closest first.
+  - `xyzdist(input[, "primgroup"], position)` returns the distance to the closest point on the input's polygons, or -1 when it has none.
+  - `xyzdist(input[, "primgroup"], position, int &prim, vector &uv[, maxdistance])` also stores that point's primitive number and parametric coordinates (z is 0), which `primuv` turns back into the point or any attribute there. With nothing within reach it returns -1 and stores -1 and zero.
+  - `minpos(input[, "primgroup"], position[, maxdistance])` returns that closest point, or the position itself when there is none within reach.
+  - `intersect(input[, "primgroup"], origin, direction, vector &position, vector &uvw)` returns the first polygon a ray hits, or -1. The ray runs from origin to origin + direction, so the direction's length is how far it reaches. It stores the hit position and its parametric coordinates (z is 0); on a miss, origin + direction and zero. Polygons are hit from either side.
+  - `primuv(input, "name", primnum, uvw)` interpolates a vertex or point attribute at a polygon's parametric coordinates, or reads a primitive or detail attribute. A triangle's corners sit at (0, 0), (1, 0) and (0, 1), a quad's at the corners of the unit square, and a larger polygon's evenly round the circle inside that square.
 - **Groups:**
   - `inpointgroup(input, "group", ptnum)` and `inprimgroup(input, "group", primnum)` test membership.
   - `setpointgroup(0, "group", ptnum, value[, "mode"])` and `setprimgroup(0, "group", primnum, value[, "mode"])` change it. The mode is `set`, `add`, `remove` or `toggle`.

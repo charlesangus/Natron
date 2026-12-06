@@ -57,10 +57,12 @@ CLANG_DIAG_ON(uninitialized)
 
 #include "Engine/AppInstance.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Image.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Lut.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/NodeSpec.h"
 #include "Engine/Project.h"
 #include "Engine/Settings.h"
 #include "Engine/TimeLine.h"
@@ -71,6 +73,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/ComboBox.h"
 #include "Gui/CurveGui.h"
 #include "Gui/DockablePanel.h"
+#include "Gui/GeoGroupMenu.h"
 #include "Gui/GroupBoxLabel.h"
 #include "Gui/Gui.h"
 #include "Gui/GuiApplicationManager.h"
@@ -89,6 +92,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/SpinBox.h"
 #include "Gui/TabGroup.h"
 #include "Gui/ThemedIcon.h"
+#include "Gui/ViewerTab.h"
 
 #include <ofxNatron.h>
 
@@ -415,6 +419,9 @@ KnobGuiString::KnobGuiString(KnobIPtr knob,
     , _pickPrimsButton(0)
     , _primToolsButton(0)
     , _primToolsMenu(0)
+    , _geoGroupMenuButton(0)
+    , _geoSelectButton(0)
+    , _geoGroupMenu(0)
     , _label(0)
     , _container(0)
     , _mainLayout(0)
@@ -602,6 +609,9 @@ KnobGuiString::createWidget(QHBoxLayout* layout)
             });
             layout->addWidget(_primToolsButton);
         }
+        if (knob->hasGeoGroupHint()) {
+            createGeoGroupButtons(layout);
+        }
 
         ///set the copy/link actions in the right click menu
         enableRightClickMenu(_lineEdit, 0);
@@ -632,6 +642,12 @@ KnobGuiString::removeSpecificGui()
     }
     if (_primToolsButton) {
         _primToolsButton->deleteLater();
+    }
+    if (_geoGroupMenuButton) {
+        _geoGroupMenuButton->deleteLater();
+    }
+    if (_geoSelectButton) {
+        _geoSelectButton->deleteLater();
     }
     if (_container) {
         _container->deleteLater();
@@ -718,6 +734,134 @@ KnobGuiString::armPrimPick()
             self->writePrimText(SceneSelectionActions::primPathsText(hint, paths));
         }
     });
+}
+
+void
+KnobGuiString::createGeoGroupButtons(QHBoxLayout* layout)
+{
+    _geoGroupMenuButton = new Button(layout->parentWidget());
+    _geoGroupMenuButton->setObjectName(QString::fromUtf8("knobGeoGroupMenu"));
+    _geoGroupMenuButton->setFixedSize(NATRON_MEDIUM_BUTTON_SIZE, NATRON_MEDIUM_BUTTON_SIZE);
+    _geoGroupMenuButton->setIconSize(QSize(TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE), TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE)));
+    _geoGroupMenuButton->setIcon(ThemedIcon::icon(QString::fromUtf8(NATRON_ICONS_PATH "lucide/chevron-down.svg"), TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE)));
+    _geoGroupMenuButton->setToolTip(tr("Lists the groups, and the name and path values, of the geometry the input last output. Click an entry to replace the field with it, Ctrl+click to add it."));
+    _geoGroupMenuButton->setFocusPolicy(Qt::NoFocus);
+    _geoGroupMenu = new GeoGroupMenu(_geoGroupMenuButton);
+    QPointer<KnobGuiString> self(this);
+    _geoGroupMenu->setPickFunction([self](const QString& term, bool append) {
+        if (self) {
+            self->pickGeoGroupTerm(term, append);
+        }
+    });
+    QObject::connect(_geoGroupMenuButton, &QAbstractButton::clicked, this, [this]() { openGeoGroupMenu(); });
+    layout->addWidget(_geoGroupMenuButton);
+
+    _geoSelectButton = new Button(layout->parentWidget());
+    _geoSelectButton->setObjectName(QString::fromUtf8("knobGeoGroupSelect"));
+    _geoSelectButton->setFixedSize(NATRON_MEDIUM_BUTTON_SIZE, NATRON_MEDIUM_BUTTON_SIZE);
+    _geoSelectButton->setIconSize(QSize(TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE), TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE)));
+    _geoSelectButton->setIcon(ThemedIcon::icon(QString::fromUtf8(NATRON_ICONS_PATH "lucide/square-mouse-pointer.svg"), TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE)));
+    _geoSelectButton->setToolTip(tr("Select in Viewer: shows what the field selects in the 3D view. Pick there, then Enter writes the picked elements to the field and Escape cancels. ` in the 3D view repeats it for this field."));
+    _geoSelectButton->setFocusPolicy(Qt::NoFocus);
+    QObject::connect(_geoSelectButton, &QAbstractButton::clicked, this, [this]() { selectGeoGroupInViewer(); });
+    layout->addWidget(_geoSelectButton);
+}
+
+bool
+KnobGuiString::acceptsGeoGroup() const
+{
+    KnobStringPtr knob = _knob.lock();
+
+    return knob && knob->hasGeoGroupHint() && knob->isEnabled(0) && !knob->isSlave(0) && knob->getExpression(0).empty();
+}
+
+void
+KnobGuiString::pickGeoGroupTerm(const QString& term,
+                                bool append)
+{
+    KnobStringPtr knob = _knob.lock();
+
+    if (!knob || term.isEmpty() || !acceptsGeoGroup()) {
+        return;
+    }
+    const std::string oldText = knob->getValue(0);
+    std::string newText = term.toStdString();
+    if (append) {
+        bool present = false;
+        for (std::string_view token : geoSplitPattern(oldText)) {
+            if (token == newText) {
+                present = true;
+                break;
+            }
+        }
+        const QString trimmed = QString::fromStdString(oldText).trimmed();
+        newText = present ? oldText : (trimmed.isEmpty() ? newText : trimmed.toStdString() + " " + newText);
+    }
+    if (oldText != newText) {
+        pushUndoCommand(new KnobUndoCommand<std::string>(shared_from_this(), oldText, newText));
+    }
+    EffectInstance* effect = dynamic_cast<EffectInstance*>(knob->getHolder());
+    SceneSelectionActions::rememberGroupField(effect ? effect->getNode() : NodePtr());
+}
+
+void
+KnobGuiString::openGeoGroupMenu()
+{
+    KnobStringPtr knob = _knob.lock();
+
+    if (!knob || !_geoGroupMenu || !_geoGroupMenuButton) {
+        return;
+    }
+    EffectInstance* effect = dynamic_cast<EffectInstance*>(knob->getHolder());
+    NodePtr node = effect ? effect->getNode() : NodePtr();
+    GeoGroupMenu::Content content;
+    content.classes = knob->getGeoGroupClasses();
+    content.tagged = true;
+    if (!knob->getGeoGroupTypeKnob().empty() && effect) {
+        KnobChoicePtr type = std::dynamic_pointer_cast<KnobChoice>(effect->getKnobByName(knob->getGeoGroupTypeKnob()));
+        const std::vector<ChoiceOption> options = type ? type->getEntries_mt_safe() : std::vector<ChoiceOption>();
+        const int index = type ? type->getValue(0) : -1;
+        const std::string id = ((index >= 0) && (std::size_t(index) < options.size())) ? options[std::size_t(index)].id : std::string();
+        const unsigned picked = (id == "points") ? unsigned(eGeoGroupClassPoints)
+            : (id == "primitives")               ? unsigned(eGeoGroupClassPrimitives)
+            : (id == "edges")                    ? unsigned(eGeoGroupClassEdges)
+                                                 : 0u;
+        if (picked) {
+            content.classes &= picked;
+            content.tagged = false;
+        } else if (!id.empty() && (id != "guess")) {
+            content.classes = 0;
+        }
+    } else if ((content.classes == eGeoGroupClassPoints) || (content.classes == eGeoGroupClassPrimitives) || (content.classes == eGeoGroupClassEdges)) {
+        content.tagged = false;
+    }
+    NodePtr input = node ? node->getInput(knob->getGeoGroupInput()) : NodePtr();
+    if (!input) {
+        content.unavailable = tr("No input connected");
+    } else if (content.classes == 0) {
+        content.unavailable = tr("No groups are listed for this group type");
+    } else {
+        content.summary = input->getLastGeometrySummary();
+    }
+    _geoGroupMenu->setContent(content);
+    _geoGroupMenu->popup(_geoGroupMenuButton->mapToGlobal(QPoint(0, _geoGroupMenuButton->height())));
+}
+
+void
+KnobGuiString::selectGeoGroupInViewer()
+{
+    KnobStringPtr knob = _knob.lock();
+    Gui* gui = getGui();
+
+    if (!knob || !gui || !acceptsGeoGroup()) {
+        return;
+    }
+    EffectInstance* effect = dynamic_cast<EffectInstance*>(knob->getHolder());
+    NodePtr node = effect ? effect->getNode() : NodePtr();
+    ViewerTab* viewer = SceneSelectionActions::selectionViewer(gui);
+    if (!node || !viewer || !viewer->reselectGroupOf(node)) {
+        SceneSelectionActions::showHint(gui, tr("Select in Viewer: no viewer is open."));
+    }
 }
 
 void
@@ -1461,6 +1605,12 @@ KnobGuiString::_hide()
         if (_primToolsButton) {
             _primToolsButton->hide();
         }
+        if (_geoGroupMenuButton) {
+            _geoGroupMenuButton->hide();
+        }
+        if (_geoSelectButton) {
+            _geoSelectButton->hide();
+        }
     }
 }
 
@@ -1484,6 +1634,12 @@ KnobGuiString::_show()
         }
         if (_primToolsButton) {
             _primToolsButton->show();
+        }
+        if (_geoGroupMenuButton) {
+            _geoGroupMenuButton->show();
+        }
+        if (_geoSelectButton) {
+            _geoSelectButton->show();
         }
     }
 }
@@ -1513,6 +1669,12 @@ KnobGuiString::setEnabled()
         }
         if (_pickPrimsButton) {
             _pickPrimsButton->setEnabled(b && !knob->isSlave(0));
+        }
+        if (_geoGroupMenuButton) {
+            _geoGroupMenuButton->setEnabled(b && !knob->isSlave(0));
+        }
+        if (_geoSelectButton) {
+            _geoSelectButton->setEnabled(b && !knob->isSlave(0));
         }
     }
 }

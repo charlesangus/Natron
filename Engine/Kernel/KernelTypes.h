@@ -280,7 +280,7 @@ enum class KernelOp : std::uint8_t {
     eJumpIfNone, // to imm when I[a] is 0 on every lane
 
     // Call program.functions[imm] under mask I[a]. The first b operands receive the results, one per
-    // component, and the rest are the arguments.
+    // component (the return value, then any output parameters), and the rest are the arguments.
     eCall,
 };
 
@@ -387,6 +387,10 @@ struct KernelParameter {
     KernelType type;
     // The argument must be a literal, such as an attribute name a provider resolves when it binds.
     bool constant = false;
+    // The argument must be a writable variable or attribute of exactly this type. The function
+    // writes it as a result: the call's results list the outputs after the return value, in
+    // parameter order, and the arguments leave them out.
+    bool output = false;
 };
 
 struct KernelFunctionSignature {

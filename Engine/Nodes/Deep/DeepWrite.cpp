@@ -49,12 +49,6 @@
 NATRON_NAMESPACE_ENTER
 
 namespace {
-bool
-isDepthChannelName(const std::string& name)
-{
-    return (name == "Z") || (name == "ZBack") || (name == "Zback");
-}
-
 // The index into image's sample table of the pixel at (x, y), or -1 when that pixel is outside
 // image's bounds.
 std::ptrdiff_t
@@ -245,7 +239,7 @@ DeepWrite::renderDeep(const DeepRenderActionArgs& args)
     std::vector<const DeepChannelBuffer*> channels;
     int alphaChannelIndex = 0;
     for (std::map<std::string, DeepChannelBuffer>::const_iterator it = source->getChannels().begin(); it != source->getChannels().end(); ++it) {
-        if (isDepthChannelName(it->first)) {
+        if (isDeepDepthChannelName(it->first)) {
             continue;
         }
         if (it->first == "A") {

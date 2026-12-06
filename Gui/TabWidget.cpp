@@ -712,7 +712,8 @@ TabWidget::floatPane(QPoint* position)
         parent = parent->parentWidget();
     }
 
-
+    // Read the size before closing the splitter: the relayout can shrink this pane below its toolbars.
+    const QSize dockedSize = size();
     FloatingWidget* floatingW = new FloatingWidget(_imp->gui, _imp->gui);
     Splitter* parentSplitter = dynamic_cast<Splitter*>( parentWidget() );
     //setParent(0);
@@ -720,8 +721,7 @@ TabWidget::floatPane(QPoint* position)
         closeSplitterAndMoveOtherSplitToParent(parentSplitter);
     }
 
-
-    floatingW->setWidget(this);
+    floatingW->setWidget(this, dockedSize);
 
     if (position) {
         floatingW->move(*position);
@@ -1299,6 +1299,7 @@ TabWidget::makeCurrentTab(int index)
         QMutexLocker l(&_imp->tabWidgetStateMutex);
         curWidget = _imp->currentWidget;
     }
+    NodeGraph* previousGraph = curWidget ? dynamic_cast<NodeGraph*>(curWidget->getWidget()) : 0;
     bool hadFocus = false;
     if ( curWidget && _imp->tabBar->hasClickFocus() ) {
         hadFocus = true;
@@ -1333,6 +1334,18 @@ TabWidget::makeCurrentTab(int index)
         curWidget->takeClickFocus();
     }
     tab->onPanelMadeCurrent();
+    // Showing another graph where the active one was makes it the active one, which the left
+    // toolbar follows.
+    NodeGraph* shownGraph = dynamic_cast<NodeGraph*>(tabW);
+    if (shownGraph && _imp->gui && (shownGraph != previousGraph)) {
+        NodeGraph* active = _imp->gui->getLastSelectedGraph();
+        if (!active) {
+            active = _imp->gui->getNodeGraph();
+        }
+        if (previousGraph && (previousGraph == active)) {
+            _imp->gui->setLastSelectedGraph(shownGraph);
+        }
+    }
 } // TabWidget::makeCurrentTab
 
 void

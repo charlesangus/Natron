@@ -197,6 +197,28 @@ private:
     KnobRenderVarsWPtr _knob;
 };
 
+class KnobGuiAttributeRules
+    : public KnobGuiTable {
+public:
+    static KnobGui* BuildKnobGui(KnobIPtr knob,
+                                 KnobGuiContainerI* container)
+    {
+        return new KnobGuiAttributeRules(knob, container);
+    }
+
+    KnobGuiAttributeRules(KnobIPtr knob,
+                          KnobGuiContainerI* container);
+
+    virtual ~KnobGuiAttributeRules() OVERRIDE;
+
+    virtual KnobIPtr getKnob() const OVERRIDE FINAL;
+
+private:
+    virtual bool addNewUserEntry(QStringList& row) OVERRIDE FINAL;
+
+    KnobAttributeRulesWPtr _knob;
+};
+
 NATRON_NAMESPACE_EXIT
 
 #endif // Gui_KnobGuiLayer_h

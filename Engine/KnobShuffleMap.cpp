@@ -33,7 +33,7 @@
 #include <QtCore/QMutexLocker>
 
 #include "Engine/ImageLayerDesc.h"
-#include "Engine/Nodes/Channel/Shuffle.h"
+#include "Engine/KnobLayerSelect.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -297,16 +297,11 @@ ShuffleSource
 KnobShuffleMap::implicitDefault(int outSlot,
                                 int outIndex) const
 {
-    const Shuffle* shuffle = dynamic_cast<const Shuffle*>(getHolder());
+    const ShuffleMapHolder* shuffle = dynamic_cast<const ShuffleMapHolder*>(getHolder());
+    ShuffleSource src;
 
-    if (shuffle) {
-        const std::string outLayer = shuffle->getOutputLayer(outSlot);
-        const std::string slotLayer = shuffle->getSlotLayer(outSlot);
-        if (ImageLayerDesc::isColorViewID(outLayer) && ImageLayerDesc::isColorViewID(slotLayer)) {
-            const int slotIndex = ImageLayerDesc::colorViewChannelIndex(slotLayer, ImageLayerDesc::colorViewChannelBit(outLayer, outIndex));
-
-            return (slotIndex < 0) ? ShuffleSource::makeZero() : ShuffleSource::makeInput(outSlot, slotIndex);
-        }
+    if (shuffle && ShuffleMapHolder::colorViewSource(shuffle->getOutputLayer(outSlot), shuffle->getSlotLayer(outSlot), outSlot, outIndex, &src)) {
+        return src;
     }
 
     return defaultSource(outSlot, outIndex);
@@ -365,5 +360,188 @@ KnobShuffleMap::reset()
 {
     resetToDefaultValue(0);
 }
+
+std::string
+ShuffleMapHolder::getSlotLayer(int slot) const
+{
+    KnobLayerSelectPtr knob = (slot == 1) ? _in1.lock() : _in2.lock();
+
+    return knob ? knob->getLayer() : std::string();
+}
+
+std::string
+ShuffleMapHolder::getOutputLayer(int slot) const
+{
+    KnobLayerSelectPtr out1 = _out1.lock();
+    const std::string out1Layer = out1 ? out1->getLayer() : std::string();
+
+    if (slot == 1) {
+        return out1Layer;
+    }
+
+    KnobLayerSelectPtr out2 = _out2.lock();
+    const std::string out2Layer = out2 ? out2->getLayer() : std::string();
+    if (out2Layer.empty() || out2Layer == out1Layer) {
+        return std::string();
+    }
+    // Both views write the same colour channels, so a shared bit would have two sources.
+    if (ImageLayerDesc::isColorViewID(out1Layer) && ImageLayerDesc::isColorViewID(out2Layer) && (ImageLayerDesc::colorViewMask(out1Layer) & ImageLayerDesc::colorViewMask(out2Layer)).any()) {
+        return std::string();
+    }
+
+    return out2Layer;
+}
+
+bool
+ShuffleMapHolder::colorViewSource(const std::string& outLayer,
+                                  const std::string& slotLayer,
+                                  int outSlot,
+                                  int outIndex,
+                                  ShuffleSource* src)
+{
+    if (!ImageLayerDesc::isColorViewID(outLayer) || !ImageLayerDesc::isColorViewID(slotLayer)) {
+        return false;
+    }
+    // Colour views alias one set of colour channels by bit, so wiring by bit is what lets alpha
+    // read rgba's A and xy's X read rgba's R.
+    const int bit = ImageLayerDesc::colorViewChannelBit(outLayer, outIndex);
+    const int slotIndex = (bit < 0) ? -1 : ImageLayerDesc::colorViewChannelIndex(slotLayer, bit);
+    *src = (slotIndex < 0) ? ShuffleSource::makeZero() : ShuffleSource::makeInput(outSlot, slotIndex);
+
+    return true;
+}
+
+ShuffleSource
+ShuffleMapHolder::getEffectiveSource(int outSlot,
+                                     int outIndex,
+                                     double /*time*/,
+                                     ViewIdx /*view*/) const
+{
+    std::shared_ptr<KnobShuffleMap> mapping = _mapping.lock();
+
+    if (mapping && mapping->hasExplicitSource(outSlot, outIndex)) {
+        return mapping->getSource(outSlot, outIndex);
+    }
+
+    const std::string slotLayer = getSlotLayer(outSlot);
+    if (slotLayer.empty()) {
+        return ShuffleSource::makeZero();
+    }
+
+    ShuffleSource src;
+    if (colorViewSource(getOutputLayer(outSlot), slotLayer, outSlot, outIndex, &src)) {
+        return src;
+    }
+
+    return ShuffleSource::makeInput(outSlot, outIndex);
+}
+
+void
+ShuffleMapHolder::configureLayerSelect(const KnobLayerSelectPtr& knob,
+                                       const std::string& name,
+                                       bool allowNone,
+                                       bool defaultNone)
+{
+    knob->setName(name);
+    knob->setWithChannelButtons(false);
+    knob->setAllowNone(allowNone);
+    knob->setAnimationEnabled(false);
+    knob->setIsMetadataSlave(true);
+    knob->setSecretByDefault(true);
+    if (defaultNone) {
+        knob->setDefaultValue(knob->encode(std::string(), std::vector<std::string>()));
+    }
+}
+
+bool
+ShuffleMapHolder::isSlotOrOutputKnob(const KnobI* k) const
+{
+    const KnobLayerSelectPtr knobs[4] = { _in1.lock(), _in2.lock(), _out1.lock(), _out2.lock() };
+
+    for (int i = 0; i < 4; ++i) {
+        if (knobs[i] && (k == knobs[i].get())) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+bool
+ShuffleMapHolder::isMappingKnob(const KnobI* k) const
+{
+    std::shared_ptr<KnobShuffleMap> mapping = _mapping.lock();
+
+    return mapping && (k == mapping.get());
+}
+
+std::string
+ShuffleMapHolder::buildShuffleSubLabel(double time,
+                                       ViewIdx view) const
+{
+    // Escaped rather than a literal glyph so the meaning survives regardless of this file's editor encoding.
+    static const char* const kArrow = " \xE2\x86\x92 ";
+
+    std::string result;
+    for (int outSlot = 1; outSlot <= 2; ++outSlot) {
+        const std::string outLayer = getOutputLayer(outSlot);
+        if (outLayer.empty()) {
+            continue;
+        }
+
+        // Only the slots some produced channel reads are named, so a slot the mapping never
+        // reads, or overrides with 0 or 1 throughout, is left out.
+        bool usesSlot1 = false;
+        bool usesSlot2 = false;
+        const int nChannels = outputChannelCount(outLayer, time, view);
+        for (int c = 0, n = (nChannels < 0) ? 4 : nChannels; c < n; ++c) {
+            const ShuffleSource src = getEffectiveSource(outSlot, c, time, view);
+            if (src.kind != ShuffleSource::eInput) {
+                continue;
+            }
+            if (src.slot == 1) {
+                usesSlot1 = true;
+            } else if (src.slot == 2) {
+                usesSlot2 = true;
+            }
+        }
+
+        std::vector<std::string> feedingLabels;
+        if (usesSlot1) {
+            feedingLabels.push_back(getSlotLayer(1));
+        }
+        if (usesSlot2) {
+            const std::string label2 = getSlotLayer(2);
+            if (feedingLabels.empty() || feedingLabels.front() != label2) {
+                feedingLabels.push_back(label2);
+            }
+        }
+
+        const bool isIdentity = (feedingLabels.size() == 1) && (feedingLabels.front() == outLayer);
+        if (feedingLabels.empty() || isIdentity) {
+            continue;
+        }
+
+        std::string block;
+        for (std::size_t i = 0; i < feedingLabels.size(); ++i) {
+            if (i > 0) {
+                block += ", ";
+            }
+            block += feedingLabels[i];
+        }
+        block += kArrow;
+        block += outLayer;
+
+        // A plain "\n" (not "<br>") is correct here: Node::replaceCustomDataInlabel wraps
+        // this whole string in one pair of parentheses and NodeGui::refreshNodeText later
+        // turns embedded "\n" into "<br />" before handing the result to the HTML label item.
+        if (!result.empty()) {
+            result += "\n";
+        }
+        result += block;
+    }
+
+    return result;
+} // ShuffleMapHolder::buildShuffleSubLabel
 
 NATRON_NAMESPACE_EXIT

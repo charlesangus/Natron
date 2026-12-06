@@ -1,6 +1,6 @@
 """Checks that the mask and stencil shortcuts create like the tab menu, that GuiApp.createNodeInGraph()
 places and connects like the tab menu while App.createNode() stays raw, and that dragging a node onto
-a pipe skips Viewer pipes, enters a node whose main input is already connected through its first
+a pipe highlights and splices into Viewer pipes, enters a node whose main input is already connected through its first
 free input, and undoes and redoes as one step. Also checks that nodes with a run of numbered scene
 inputs (USDMerge, USDXformPrim) show the compact Merge-like stub layout and still take Y bulk
 connections.
@@ -375,12 +375,20 @@ try:
         pipe_x = (centre(src)[0] + centre(viewer)[0]) / 2.0
         pipe_rect = (pipe_x, centre(src)[1] + src.getSize()[1], pipe_x, centre(viewer)[1] - viewer.getSize()[1])
         hits = count_selection_pixels(graph, img, pipe_rect)
-        check(hits == 0, "hovering a Viewer pipe shows no insert highlight (%d Selection-colour pixels)" % hits)
+        check(hits > 0, "hovering a Viewer pipe shows the insert highlight (%d Selection-colour pixels)" % hits)
         release(graph, end)
         yield ("sleep", SETTLE_MS)
-        check(input_name(viewer, 0) == src.getScriptName() and input_name(mover, 0) is None,
-              "dropping beside a Viewer pipe inserts nothing (Viewer input %r, dragged node input %r)"
-              % (input_name(viewer, 0), input_name(mover, 0)))
+
+        def viewer_state():
+            return (input_name(viewer, 0), input_name(mover, 0))
+
+        inserted = (mover.getScriptName(), src.getScriptName())
+        original = (src.getScriptName(), None)
+        check(viewer_state() == inserted,
+              "dropping on a Viewer pipe inserts (Viewer input %r, dragged node input %r)" % viewer_state())
+        undo(graph)
+        ok = yield ("until", lambda: viewer_state() == original, 5.0)
+        check(ok, "one undo takes the node back out of the Viewer pipe (got %r)" % (viewer_state(),))
 
         x0 = 2600
         src = create(CONSTANT_ID, x0, y0)

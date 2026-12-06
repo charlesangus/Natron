@@ -55,12 +55,6 @@ isBlank(const std::string& s)
     return s.find_first_not_of(" \t\r\n") == std::string::npos;
 }
 
-bool
-isDepthChannel(const std::string& name)
-{
-    return (name == "Z") || (name == "ZBack");
-}
-
 void
 addExpression(const KnobStringWPtr& weakKnob,
               double time,
@@ -318,7 +312,7 @@ DeepExpression::getDeepLayers(double time,
     bool layerMissing = false;
     getExpressions(time, view, &written, &expressions, &layerMissing);
     for (std::size_t i = 0; i < written.size(); ++i) {
-        if (!isDepthChannel(written[i]) && taken.insert(written[i]).second) {
+        if (!isDeepDepthChannelName(written[i]) && taken.insert(written[i]).second) {
             names.push_back(written[i]);
         }
     }
@@ -378,7 +372,7 @@ DeepExpression::renderDeep(const DeepRenderActionArgs& args)
     // The names of the channels a rewrite's input view carries, in its order.
     std::vector<std::string> inputChannelNames;
     for (std::map<std::string, DeepChannelBuffer>::const_iterator it = input->getChannels().begin(); it != input->getChannels().end(); ++it) {
-        if (!isDepthChannel(it->first)) {
+        if (!isDeepDepthChannelName(it->first)) {
             inputChannelNames.push_back(it->first);
         }
     }
@@ -407,7 +401,7 @@ DeepExpression::renderDeep(const DeepRenderActionArgs& args)
         if (channelsToWrite[c] == "A") {
             alphaChannelIndex = (int)c;
         }
-        writesDepth = writesDepth || isDepthChannel(channelsToWrite[c]);
+        writesDepth = writesDepth || isDeepDepthChannelName(channelsToWrite[c]);
     }
     if (channelsToWrite.empty()) {
         return args.outputDeepImage->aliasContentsOf(*input) ? eStatusOK : eStatusFailed;

@@ -71,6 +71,7 @@
 
 #include <gtest/gtest.h>
 
+#include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/Utility/Tracer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityKernels.h"
@@ -229,8 +230,8 @@ public:
                 const bool hit = tile.hitGeometry[index] != Tracer::kNoHit;
                 const float weight = tile.weight ? tile.weight[index] : 1.f;
 
-                if (tile.color) {
-                    _color->addSample(static_cast<unsigned int>(tile.rect.x + column), static_cast<unsigned int>(tile.rect.y + row), hit ? tile.color + index * 4 : nullptr, 4, weight, true);
+                if (tile.color()) {
+                    _color->addSample(static_cast<unsigned int>(tile.rect.x + column), static_cast<unsigned int>(tile.rect.y + row), hit ? tile.color() + index * 4 : nullptr, 4, weight, true);
                 }
             }
         }
@@ -406,7 +407,11 @@ public:
 
         parameters.rendererPluginId = TfToken(kRenderDelegateUtilityId);
         parameters.gpuEnabled = false;
-        _engine.reset(new UsdImagingGLEngine(parameters));
+        {
+            const EngineLifecycle::Section section;
+
+            _engine.reset(new UsdImagingGLEngine(parameters));
+        }
         _engine->SetEnablePresentation(false);
         EXPECT_TRUE(_engine->SetRendererAovs({ HdAovTokens->color }));
         _engine->SetRendererSetting(TfToken(kUtilitySettingDevice), VtValue(TfToken(device)));
@@ -499,7 +504,7 @@ private:
 
     SdfLayerRefPtr _layer;
     UsdStageRefPtr _stage;
-    std::unique_ptr<UsdImagingGLEngine> _engine;
+    std::unique_ptr<UsdImagingGLEngine, EngineLifecycle::Deleter<UsdImagingGLEngine>> _engine;
 };
 
 const char* const kStripeTopology = "    int[] faceVertexCounts = [4]\n"

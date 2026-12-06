@@ -7,7 +7,9 @@
 # Usage:
 #   tools/ci/remote/build.sh <fast|release|debug> [--tests] [--ctest-regex <re>] [--record-goldens]
 #                            [--shuffle-seeds <n,n,...>] [--repeat-test <name>:<N> [--repeat-parallel <P>] [--repeat-timeout <S>]] [--appimage] [--no-remote-ccache] [--debug-symbols] [--cmake-arg <arg>]... [--gui "<script> ..."]
+#                            [--measure-link-memory [--measure-split-dwarf]]
 #   tools/ci/remote/build.sh <fast|release> --from-run <run-id> --gui "<script> ..."
+#   tools/ci/remote/build.sh <fast|release|debug> --attach <run-id>
 #   tools/ci/remote/build.sh --mode
 #
 #   fast | release | debug -> the build preset, same meaning as in local/build.sh.
@@ -70,6 +72,16 @@
 #                        --debuginfo-path and <exe>.bin.syms listings for
 #                        heavy_scene_stack_window.py --symbols. The AppImage is the
 #                        same one a run without it ships.
+#   --measure-link-memory -> debug only; after the build (even a failed one), re-link
+#                        Tests under GNU ld, --no-keep-memory, --reduce-memory-overheads,
+#                        lld and mold on a plain -g tree it builds itself with the
+#                        low-memory option off, plus one row for the tree as
+#                        configured (tools/ci/local/measure-link-memory.sh), and
+#                        download the peak-memory table and link logs into
+#                        build/remote/debug/link-memory/. The table is printed at the end.
+#   --measure-split-dwarf -> implies --measure-link-memory; also builds a second,
+#                        -gsplit-dwarf debug tree remotely and measures its Tests
+#                        link, adding a full build to the run time.
 #   --no-remote-ccache -> build with the local and actions/cache ccache only,
 #                        without the shared remote ccache storage (the
 #                        CCACHE_REMOTE_STORAGE repo secret).
@@ -96,20 +108,43 @@
 #   --gui-ref <ref>    -> with --from-run: check out this branch or sha for the
 #                        scripts, fixtures and run-gui-test.sh instead of the
 #                        from-run commit; the AppImage is still that run's.
+#   --attach <run-id> -> skip the dispatch and the wait for the run to appear, and wait for
+#                        and collect the existing run <run-id> exactly as if this
+#                        invocation had dispatched it: same build/remote/<preset>/
+#                        output, summary lines and exit status. Use it when a
+#                        dispatch timed out (see FIND_TIMEOUT_SECS) or the script was
+#                        interrupted; the run id is printed by the original
+#                        invocation or found as the timeout message says. What the
+#                        run was asked to do is read from the run: its name gives
+#                        tests, AppImage, goldens and GUI; its artifacts give the
+#                        repeat logs, symbols and the GUI scripts (a GUI script
+#                        that uploaded nothing is not reported). <preset> must
+#                        match the run's. Takes no build, test, --gui, --from-run or
+#                        --gui-ref options. Needs no pushed HEAD. A --from-run
+#                        GUI-only run is attached the same way.
 #   --mode            -> print the build mode (local or remote) and exit. Takes
 #                        no other arguments. The mode is the first non-blank,
 #                        non-# line of .local/build-mode at the repo root; a
 #                        missing file means remote.
 #
 # The workflow runs the commit that is pushed, not the working tree, so this
-# refuses unless HEAD equals origin/<current branch>. It never pushes.
+# refuses unless HEAD equals origin/<current branch> (not with --attach). It never pushes.
+#
+# Environment:
+#   FIND_TIMEOUT_SECS  seconds to wait for the dispatched run to appear (default 900).
+#                      On timeout the dispatch token and the --attach command are printed.
 
 set -euo pipefail
 
 WORKFLOW="remote-build.yml"
-FIND_TIMEOUT_SECS=300
+# The run can appear many minutes after the dispatch when the Actions queue is backed up.
+FIND_TIMEOUT_SECS="${FIND_TIMEOUT_SECS:-900}"
 FIND_INTERVAL_SECS="${NATRON_REMOTE_FIND_INTERVAL_SECS:-10}"
 WATCH_INTERVAL_SECS="${NATRON_REMOTE_WATCH_INTERVAL_SECS:-60}"
+if [[ ! "${FIND_TIMEOUT_SECS}" =~ ^[1-9][0-9]*$ ]]; then
+    echo "build.sh: FIND_TIMEOUT_SECS must be a positive whole number of seconds, got '${FIND_TIMEOUT_SECS}'" >&2
+    exit 1
+fi
 for interval_var in FIND_INTERVAL_SECS WATCH_INTERVAL_SECS; do
     if [[ ! "${!interval_var}" =~ ^[1-9][0-9]*$ ]]; then
         echo "build.sh: NATRON_REMOTE_${interval_var} must be a positive whole number of seconds, got '${!interval_var}'" >&2
@@ -118,7 +153,8 @@ for interval_var in FIND_INTERVAL_SECS WATCH_INTERVAL_SECS; do
 done
 
 usage() {
-    echo "usage: build.sh <fast|release|debug> [--tests] [--ctest-regex <re>] [--record-goldens] [--shuffle-seeds <n,n,...>] [--repeat-test <name>:<N> [--repeat-parallel <P>] [--repeat-timeout <S>]] [--appimage] [--no-remote-ccache] [--debug-symbols] [--cmake-arg <arg>]... [--gui \"<script> ...\"]" >&2
+    echo "usage: build.sh <fast|release|debug> [--tests] [--ctest-regex <re>] [--record-goldens] [--shuffle-seeds <n,n,...>] [--repeat-test <name>:<N> [--repeat-parallel <P>] [--repeat-timeout <S>]] [--appimage] [--no-remote-ccache] [--debug-symbols] [--cmake-arg <arg>]... [--gui \"<script> ...\"] [--measure-link-memory [--measure-split-dwarf]]" >&2
+    echo "       build.sh <fast|release|debug> --attach <run-id>" >&2
     echo "       build.sh <fast|release> --from-run <run-id> [--gui-ref <ref>] --gui \"<script> ...\"" >&2
     echo "       build.sh --mode" >&2
 }
@@ -156,6 +192,8 @@ RECORD_GOLDENS=false
 WANT_APPIMAGE=false
 NO_APPIMAGE=false
 DEBUG_SYMBOLS=false
+MEASURE_LINK_MEMORY=false
+MEASURE_SPLIT_DWARF=false
 REMOTE_CCACHE=true
 SHUFFLE_SEEDS=""
 REPEAT_TEST=""
@@ -166,6 +204,9 @@ CMAKE_ARGS=""
 GUI_SCRIPTS=""
 FROM_RUN=""
 GUI_REF=""
+ATTACH=""
+ATTACH_GUI=false
+REPEAT_COLLECT=false
 BUILD_OPTION=false
 
 if [[ " $* " == *" --mode "* ]]; then
@@ -263,6 +304,15 @@ while [[ $# -gt 0 ]]; do
             REMOTE_CCACHE=false
             BUILD_OPTION=true
             ;;
+        --measure-link-memory)
+            MEASURE_LINK_MEMORY=true
+            BUILD_OPTION=true
+            ;;
+        --measure-split-dwarf)
+            MEASURE_LINK_MEMORY=true
+            MEASURE_SPLIT_DWARF=true
+            BUILD_OPTION=true
+            ;;
         --cmake-arg)
             if [[ $# -eq 0 ]]; then
                 echo "build.sh: --cmake-arg needs an argument" >&2
@@ -312,6 +362,15 @@ while [[ $# -gt 0 ]]; do
             GUI_REF="$1"
             shift
             ;;
+        --attach)
+            if [[ $# -eq 0 || ! "$1" =~ ^[0-9]+$ ]]; then
+                echo "build.sh: --attach needs a numeric run id" >&2
+                usage
+                exit 1
+            fi
+            ATTACH="$1"
+            shift
+            ;;
         -h|--help)
             usage
             exit 0
@@ -356,7 +415,13 @@ if [[ -n "${GUI_REF}" && -z "${FROM_RUN}" ]]; then
     exit 1
 fi
 
-if [[ -n "${FROM_RUN}" ]]; then
+if [[ -n "${ATTACH}" ]]; then
+    if [[ "${BUILD_OPTION}" == "true" || -n "${GUI_SCRIPTS}" || -n "${FROM_RUN}" || -n "${GUI_REF}" ]]; then
+        echo "build.sh: --attach collects an existing run and reads what it was asked to do from the run; it takes no dispatch options (build, test, --gui, --from-run, --gui-ref)" >&2
+        usage
+        exit 1
+    fi
+elif [[ -n "${FROM_RUN}" ]]; then
     if [[ -z "${GUI_SCRIPTS}" ]]; then
         echo "build.sh: --from-run skips the build, so it needs --gui" >&2
         usage
@@ -382,10 +447,20 @@ if [[ "${NO_APPIMAGE}" == "true" && "${WANT_APPIMAGE}" == "true" ]]; then
     exit 1
 fi
 
-if [[ -z "${FROM_RUN}" && "${PRESET}" == "debug" && "${WANT_APPIMAGE}" == "true" ]]; then
+if [[ -z "${ATTACH}" && -z "${FROM_RUN}" && "${PRESET}" == "debug" && "${WANT_APPIMAGE}" == "true" ]]; then
     echo "build.sh: the debug preset builds no AppImage (llvmpipe raises SIGFPE under -DDEBUG traps in the container), so it takes neither --appimage, --gui nor --debug-symbols" >&2
     usage
     exit 1
+fi
+
+if [[ "${MEASURE_LINK_MEMORY}" == "true" && "${PRESET}" != "debug" ]]; then
+    echo "build.sh: --measure-link-memory and --measure-split-dwarf measure the debug Tests link, so they need the debug preset" >&2
+    usage
+    exit 1
+fi
+
+if [[ -n "${REPEAT_TEST}" ]]; then
+    REPEAT_COLLECT=true
 fi
 
 if [[ -n "${NATRON_REMOTE_RUN_STATE_DIR:-}" && "${NATRON_REMOTE_RUN_STATE_DIR}" != /* ]]; then
@@ -396,7 +471,7 @@ cd "${REPO_ROOT}"
 
 # The workflow would fail on the same check, but only after the dev image job; asking here
 # fails in seconds.
-if [[ -n "${FROM_RUN}" ]]; then
+if [[ -n "${FROM_RUN}" && -z "${ATTACH}" ]]; then
     if ! FROM_SHA="$(gh api "repos/{owner}/{repo}/actions/runs/${FROM_RUN}" --jq .head_sha 2>/dev/null)" || [[ -z "${FROM_SHA}" ]]; then
         echo "build.sh: cannot look up run ${FROM_RUN}; is it a remote-build run id of this repository?" >&2
         exit 1
@@ -415,82 +490,138 @@ if [[ -n "${FROM_RUN}" ]]; then
     fi
 fi
 
-BRANCH="$(git symbolic-ref --quiet --short HEAD || true)"
-if [[ -z "${BRANCH}" ]]; then
-    echo "build.sh: HEAD is detached; check out a branch that is pushed to origin" >&2
-    exit 1
-fi
-
-if ! git fetch --quiet origin "${BRANCH}"; then
-    echo "build.sh: could not fetch origin/${BRANCH}; has the branch been pushed?" >&2
-    exit 1
-fi
-
-HEAD_SHA="$(git rev-parse HEAD)"
-REMOTE_SHA="$(git rev-parse --verify --quiet "refs/remotes/origin/${BRANCH}^{commit}" || true)"
-if [[ "${HEAD_SHA}" != "${REMOTE_SHA}" ]]; then
-    echo "build.sh: HEAD (${HEAD_SHA:0:10}) is not origin/${BRANCH} (${REMOTE_SHA:0:10})." >&2
-    echo "The remote build runs the pushed commit, so push first; this script never pushes." >&2
-    exit 1
-fi
-
-if [[ -z "${FROM_RUN}" ]]; then
-    for script in ${GUI_SCRIPTS}; do
-        if ! git cat-file -e "HEAD:${script}" 2>/dev/null; then
-            echo "build.sh: ${script} is not in the pushed commit" >&2
+if [[ -n "${ATTACH}" ]]; then
+    ATTACH_JSON="$(gh api "repos/{owner}/{repo}/actions/runs/${ATTACH}" \
+        --jq '[.path, .display_title, .head_sha] | @tsv' 2>/dev/null || true)"
+    IFS=$'\t' read -r ATTACH_PATH ATTACH_TITLE RUN_SHA <<<"${ATTACH_JSON}"
+    if [[ "${ATTACH_PATH}" != ".github/workflows/${WORKFLOW}" || -z "${RUN_SHA}" ]]; then
+        echo "build.sh: cannot look up run ${ATTACH} as a ${WORKFLOW} run of this repository" >&2
+        exit 1
+    fi
+    HEAD_SHA="${RUN_SHA}"
+    # The run name is the only record of what the dispatch asked for besides the artifacts,
+    # and it ends with " · <label> · <token>", so the flags are read from the part before that.
+    if [[ ! "${ATTACH_TITLE}" =~ ^Remote\ build\ ·\ ([a-z]+)\ ·\ (.*)$ ]]; then
+        echo "build.sh: run ${ATTACH} ('${ATTACH_TITLE}') was not dispatched by build.sh" >&2
+        exit 1
+    fi
+    if [[ "${BASH_REMATCH[1]}" != "${PRESET}" ]]; then
+        echo "build.sh: run ${ATTACH} is a ${BASH_REMATCH[1]} run, not ${PRESET}; attach with: build.sh ${BASH_REMATCH[1]} --attach ${ATTACH}" >&2
+        exit 1
+    fi
+    ATTACH_WHAT="${BASH_REMATCH[2]%% · *}"
+    # The free-form ctest regex and cmake args come last in the name; cut them so their text
+    # cannot match a flag.
+    ATTACH_FLAGS="${ATTACH_WHAT%%, ctest -R *}"
+    ATTACH_FLAGS="${ATTACH_FLAGS%%, cmake:*}"
+    if [[ "${ATTACH_FLAGS}" =~ ^GUI\ only\ \(from\ run\ ([0-9]+)\)$ ]]; then
+        FROM_RUN="${BASH_REMATCH[1]}"
+        ATTACH_GUI=true
+    elif [[ "${ATTACH_FLAGS}" =~ ^build(,|$) ]]; then
+        [[ "${ATTACH_FLAGS}" == *", tests"* ]] && RUN_TESTS=true
+        [[ "${ATTACH_FLAGS}" == *", AppImage"* ]] && WANT_APPIMAGE=true
+        [[ "${ATTACH_FLAGS}" == *", goldens"* ]] && RECORD_GOLDENS=true
+        [[ "${ATTACH_FLAGS}" == *", GUI"* ]] && ATTACH_GUI=true
+    else
+        echo "build.sh: run ${ATTACH} ('${ATTACH_TITLE}') was not dispatched by build.sh" >&2
+        exit 1
+    fi
+    # Goldens are copied into Tests/fixtures, which must be the tree the run built.
+    LOCAL_SHA="$(git rev-parse HEAD)"
+    if [[ "${LOCAL_SHA}" != "${RUN_SHA}" ]]; then
+        if [[ "${RECORD_GOLDENS}" == "true" && "${NATRON_ATTACH_ANY_HEAD:-}" != "1" ]]; then
+            echo "build.sh: run ${ATTACH} recorded goldens at ${RUN_SHA:0:10} but HEAD is ${LOCAL_SHA:0:10}." >&2
+            echo "Check out ${RUN_SHA:0:10} first, or set NATRON_ATTACH_ANY_HEAD=1 to copy them into this tree anyway." >&2
             exit 1
         fi
-    done
-fi
+        echo "build.sh: warning: HEAD (${LOCAL_SHA:0:10}) is not the run's commit (${RUN_SHA:0:10})" >&2
+    fi
+    RUN_ID="${ATTACH}"
+    echo "== build.sh: attaching to run ${RUN_ID} (${RUN_SHA:0:10}): ${ATTACH_WHAT} =="
+else
+    BRANCH="$(git symbolic-ref --quiet --short HEAD || true)"
+    if [[ -z "${BRANCH}" ]]; then
+        echo "build.sh: HEAD is detached; check out a branch that is pushed to origin" >&2
+        exit 1
+    fi
 
-if [[ -n "$(git status --porcelain --untracked-files=normal)" ]]; then
-    echo "build.sh: warning: uncommitted changes are not part of the remote build" >&2
-fi
+    if ! git fetch --quiet origin "${BRANCH}"; then
+        echo "build.sh: could not fetch origin/${BRANCH}; has the branch been pushed?" >&2
+        exit 1
+    fi
 
-TOKEN="#$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+    HEAD_SHA="$(git rev-parse HEAD)"
+    REMOTE_SHA="$(git rev-parse --verify --quiet "refs/remotes/origin/${BRANCH}^{commit}" || true)"
+    if [[ "${HEAD_SHA}" != "${REMOTE_SHA}" ]]; then
+        echo "build.sh: HEAD (${HEAD_SHA:0:10}) is not origin/${BRANCH} (${REMOTE_SHA:0:10})." >&2
+        echo "The remote build runs the pushed commit, so push first; this script never pushes." >&2
+        exit 1
+    fi
 
-LABEL="$(gh pr list --head "${BRANCH}" --state open --json title --jq '.[0].title // empty' 2>/dev/null || true)"
-LABEL="${LABEL:-${BRANCH}}"
+    if [[ -z "${FROM_RUN}" ]]; then
+        for script in ${GUI_SCRIPTS}; do
+            if ! git cat-file -e "HEAD:${script}" 2>/dev/null; then
+                echo "build.sh: ${script} is not in the pushed commit" >&2
+                exit 1
+            fi
+        done
+    fi
 
-# A ref whose workflow predates the repeat_test input rejects it, so send it only when used.
-REPEAT_ARGS=()
-if [[ -n "${REPEAT_TEST}" ]]; then
-    REPEAT_ARGS=(-f "repeat_test=${REPEAT_TEST}")
-fi
-if [[ -n "${REPEAT_PARALLEL}" ]]; then
-    REPEAT_ARGS+=(-f "repeat_parallel=${REPEAT_PARALLEL}")
-fi
-if [[ -n "${REPEAT_TIMEOUT}" ]]; then
-    REPEAT_ARGS+=(-f "repeat_timeout=${REPEAT_TIMEOUT}")
-fi
-if [[ "${DEBUG_SYMBOLS}" == "true" ]]; then
-    REPEAT_ARGS+=(-f "debug_symbols=true")
-fi
-if [[ -n "${CTEST_REGEX}" ]]; then
-    REPEAT_ARGS+=(-f "ctest_regex=${CTEST_REGEX}")
-fi
+    if [[ -n "$(git status --porcelain --untracked-files=normal)" ]]; then
+        echo "build.sh: warning: uncommitted changes are not part of the remote build" >&2
+    fi
 
-# Sent only when switched off, so a ref whose workflow predates the input still dispatches.
-REMOTE_CCACHE_ARGS=()
-if [[ "${REMOTE_CCACHE}" == false ]]; then
-    REMOTE_CCACHE_ARGS=(-f "remote_ccache=false")
-fi
+    TOKEN="#$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 
-echo "== build.sh: dispatching ${WORKFLOW} on ${BRANCH} (${HEAD_SHA:0:10}) token=${TOKEN} =="
-gh workflow run "${WORKFLOW}" --ref "${BRANCH}" \
-    -f "preset=${PRESET}" \
-    -f "tests=${RUN_TESTS}" \
-    -f "record_goldens=${RECORD_GOLDENS}" \
-    -f "appimage=${WANT_APPIMAGE}" \
-    -f "shuffle_seeds=${SHUFFLE_SEEDS}" \
-    ${REPEAT_ARGS[@]+"${REPEAT_ARGS[@]}"} \
-    ${REMOTE_CCACHE_ARGS[@]+"${REMOTE_CCACHE_ARGS[@]}"} \
-    -f "cmake_args=${CMAKE_ARGS}" \
-    -f "label=${LABEL}" \
-    -f "token=${TOKEN}" \
-    -f "gui_scripts=${GUI_SCRIPTS}" \
-    -f "from_run=${FROM_RUN}" \
-    -f "gui_ref=${GUI_REF}"
+    LABEL="$(gh pr list --head "${BRANCH}" --state open --json title --jq '.[0].title // empty' 2>/dev/null || true)"
+    LABEL="${LABEL:-${BRANCH}}"
+
+    # A ref whose workflow predates the repeat_test input rejects it, so send it only when used.
+    REPEAT_ARGS=()
+    if [[ -n "${REPEAT_TEST}" ]]; then
+        REPEAT_ARGS=(-f "repeat_test=${REPEAT_TEST}")
+    fi
+    if [[ -n "${REPEAT_PARALLEL}" ]]; then
+        REPEAT_ARGS+=(-f "repeat_parallel=${REPEAT_PARALLEL}")
+    fi
+    if [[ -n "${REPEAT_TIMEOUT}" ]]; then
+        REPEAT_ARGS+=(-f "repeat_timeout=${REPEAT_TIMEOUT}")
+    fi
+    if [[ "${DEBUG_SYMBOLS}" == "true" ]]; then
+        REPEAT_ARGS+=(-f "debug_symbols=true")
+    fi
+    if [[ -n "${CTEST_REGEX}" ]]; then
+        REPEAT_ARGS+=(-f "ctest_regex=${CTEST_REGEX}")
+    fi
+    if [[ "${MEASURE_LINK_MEMORY}" == "true" ]]; then
+        REPEAT_ARGS+=(-f "measure_link_memory=true")
+    fi
+    if [[ "${MEASURE_SPLIT_DWARF}" == "true" ]]; then
+        REPEAT_ARGS+=(-f "measure_split_dwarf=true")
+    fi
+
+    # Sent only when switched off, so a ref whose workflow predates the input still dispatches.
+    REMOTE_CCACHE_ARGS=()
+    if [[ "${REMOTE_CCACHE}" == false ]]; then
+        REMOTE_CCACHE_ARGS=(-f "remote_ccache=false")
+    fi
+
+    echo "== build.sh: dispatching ${WORKFLOW} on ${BRANCH} (${HEAD_SHA:0:10}) token=${TOKEN} =="
+    gh workflow run "${WORKFLOW}" --ref "${BRANCH}" \
+        -f "preset=${PRESET}" \
+        -f "tests=${RUN_TESTS}" \
+        -f "record_goldens=${RECORD_GOLDENS}" \
+        -f "appimage=${WANT_APPIMAGE}" \
+        -f "shuffle_seeds=${SHUFFLE_SEEDS}" \
+        ${REPEAT_ARGS[@]+"${REPEAT_ARGS[@]}"} \
+        ${REMOTE_CCACHE_ARGS[@]+"${REMOTE_CCACHE_ARGS[@]}"} \
+        -f "cmake_args=${CMAKE_ARGS}" \
+        -f "label=${LABEL}" \
+        -f "token=${TOKEN}" \
+        -f "gui_scripts=${GUI_SCRIPTS}" \
+        -f "from_run=${FROM_RUN}" \
+        -f "gui_ref=${GUI_REF}"
+fi
 
 RUN_STATE_DIR="${NATRON_REMOTE_RUN_STATE_DIR:-}"
 if [[ -n "${RUN_STATE_DIR}" ]]; then
@@ -522,42 +653,46 @@ if [[ -n "${RUN_STATE_DIR}" ]]; then
     ensure_watcher
 fi
 
-# gh 2.23 prints no run ID on dispatch, so the run is found by the token that
-# the workflow echoes into its run name.
-RUN_ID=""
-deadline=$((SECONDS + FIND_TIMEOUT_SECS))
-while [[ -z "${RUN_ID}" ]]; do
-    if [[ -n "${RUN_STATE_DIR}" ]] && watcher_fresh; then
-        RUN_ID="$(awk -F'\t' -v token="${TOKEN}" 'index($3, token) { print $1 "\t" $2; exit }' \
-            "${RUN_STATE_DIR}/titles.tsv" 2>/dev/null || true)"
-    else
+if [[ -z "${ATTACH}" ]]; then
+    # gh 2.23 prints no run ID on dispatch, so the run is found by the token that
+    # the workflow echoes into its run name.
+    RUN_ID=""
+    deadline=$((SECONDS + FIND_TIMEOUT_SECS))
+    while [[ -z "${RUN_ID}" ]]; do
+        if [[ -n "${RUN_STATE_DIR}" ]] && watcher_fresh; then
+            RUN_ID="$(awk -F'\t' -v token="${TOKEN}" 'index($3, token) { print $1 "\t" $2; exit }' \
+                "${RUN_STATE_DIR}/titles.tsv" 2>/dev/null || true)"
+        else
+            if [[ -n "${RUN_STATE_DIR}" ]]; then
+                ensure_watcher
+            fi
+            RUN_ID="$(gh run list --workflow "${WORKFLOW}" --branch "${BRANCH}" \
+                --json databaseId,displayTitle,headSha --limit 20 \
+                --jq ".[] | select(.displayTitle | contains(\"${TOKEN}\")) | [.databaseId, .headSha] | @tsv" \
+                | head -n1 || true)"
+        fi
+        if [[ -n "${RUN_ID}" ]]; then
+            RUN_SHA="${RUN_ID#*$'\t'}"
+            RUN_ID="${RUN_ID%%$'\t'*}"
+            break
+        fi
         if [[ -n "${RUN_STATE_DIR}" ]]; then
             ensure_watcher
         fi
-        RUN_ID="$(gh run list --workflow "${WORKFLOW}" --branch "${BRANCH}" \
-            --json databaseId,displayTitle,headSha --limit 20 \
-            --jq ".[] | select(.displayTitle | contains(\"${TOKEN}\")) | [.databaseId, .headSha] | @tsv" \
-            | head -n1 || true)"
-    fi
-    if [[ -n "${RUN_ID}" ]]; then
-        RUN_SHA="${RUN_ID#*$'\t'}"
-        RUN_ID="${RUN_ID%%$'\t'*}"
-        break
-    fi
-    if [[ -n "${RUN_STATE_DIR}" ]]; then
-        ensure_watcher
-    fi
-    if (( SECONDS >= deadline )); then
-        echo "build.sh: ERROR: no run with token ${TOKEN} appeared within ${FIND_TIMEOUT_SECS}s" >&2
-        echo "Check the Actions tab for ${WORKFLOW} on ${BRANCH}." >&2
-        exit 1
-    fi
-    sleep "${FIND_INTERVAL_SECS}"
-done
+        if (( SECONDS >= deadline )); then
+            echo "build.sh: ERROR: no run with token ${TOKEN} appeared within ${FIND_TIMEOUT_SECS}s" >&2
+            echo "The dispatch may still have been accepted and the run only be queued. Do not dispatch again." >&2
+            echo "Find the run id with: gh api 'repos/{owner}/{repo}/actions/workflows/${WORKFLOW}/runs?branch=${BRANCH}&per_page=50' --jq '.workflow_runs[] | select(.display_title | contains(\"${TOKEN}\")) | .id'" >&2
+            echo "Then collect it as if it had been dispatched here: build.sh ${PRESET} --attach <run-id>" >&2
+            exit 1
+        fi
+        sleep "${FIND_INTERVAL_SECS}"
+    done
+fi
 
 RUN_URL="$(gh run view "${RUN_ID}" --json url --jq .url)"
 echo "== build.sh: run ${RUN_ID}: ${RUN_URL} =="
-if [[ "${RUN_SHA}" != "${HEAD_SHA}" ]]; then
+if [[ -z "${ATTACH}" && "${RUN_SHA}" != "${HEAD_SHA}" ]]; then
     echo "build.sh: ERROR: run ${RUN_ID} built ${RUN_SHA:0:10}, expected ${HEAD_SHA:0:10}: ${RUN_URL}" >&2
     exit 1
 fi
@@ -601,7 +736,48 @@ while true; do
     sleep "${POLL_SECS}"
 done
 
+# Artifact names carry the preset and sha, so they show what an attached run produced beyond
+# what its name records: repeat logs, symbols, and which GUI scripts ran.
 RUN_STATUS=0
+if [[ -n "${ATTACH}" ]]; then
+    ATTACH_ARTIFACTS=""
+    ATTACH_EXPIRED=""
+    ATTACH_LISTED=false
+    for _ in 1 2 3 4; do
+        if ATTACH_LIST="$(gh api --paginate "repos/{owner}/{repo}/actions/runs/${RUN_ID}/artifacts" \
+            --jq '.artifacts[] | [.name, (.expired | tostring)] | @tsv' 2>/dev/null)"; then
+            ATTACH_LISTED=true
+            break
+        fi
+        sleep "${FIND_INTERVAL_SECS}"
+    done
+    if [[ "${ATTACH_LISTED}" == "true" ]]; then
+        ATTACH_ARTIFACTS="$(awk -F'\t' '$2 == "false" {print $1}' <<<"${ATTACH_LIST}")"
+        ATTACH_EXPIRED="$(awk -F'\t' '$2 == "true" {print $1}' <<<"${ATTACH_LIST}")"
+    else
+        echo "build.sh: could not list the artifacts of run ${RUN_ID}" >&2
+        RUN_STATUS=1
+    fi
+    if grep -qxF "ctest-repeat-${PRESET}-${HEAD_SHA}" <<<"${ATTACH_ARTIFACTS}"; then
+        REPEAT_COLLECT=true
+    fi
+    if grep -qxF "natron-symbols-${PRESET}-${HEAD_SHA}" <<<"${ATTACH_ARTIFACTS}"; then
+        DEBUG_SYMBOLS=true
+    fi
+    while IFS= read -r artifact; do
+        if [[ "${artifact}" =~ ^gui-(.+)-${PRESET}-[0-9a-f]+$ ]]; then
+            GUI_SCRIPTS="${GUI_SCRIPTS:+${GUI_SCRIPTS} }Tests/gui/${BASH_REMATCH[1]}.py"
+        fi
+    done <<<"${ATTACH_ARTIFACTS}"
+    if [[ "${ATTACH_LISTED}" == "true" && "${ATTACH_GUI}" == "true" && -z "${GUI_SCRIPTS}" ]]; then
+        if grep -q '^gui-' <<<"${ATTACH_EXPIRED}"; then
+            echo "build.sh: the GUI artifacts of run ${RUN_ID} have expired" >&2
+        else
+            echo "build.sh: run ${RUN_ID} was dispatched with GUI scripts but uploaded no GUI output" >&2
+        fi
+        RUN_STATUS=1
+    fi
+fi
 if [[ "${RUN_CONCLUSION}" != "success" ]]; then
     echo "build.sh: run ${RUN_ID} concluded '${RUN_CONCLUSION}'" >&2
     RUN_STATUS=1
@@ -667,7 +843,7 @@ if [[ "${RUN_TESTS}" == "true" ]]; then
 fi
 
 REPEAT_DIRS=()
-if [[ -n "${REPEAT_TEST}" ]]; then
+if [[ "${REPEAT_COLLECT}" == "true" ]]; then
     if download_artifact "ctest-repeat-${PRESET}-${HEAD_SHA}" "${OUT_DIR}/repeat"; then
         REPEAT_DIRS+=("${OUT_DIR}/repeat")
     fi
@@ -699,6 +875,12 @@ if [[ "${RECORD_GOLDENS}" == "true" ]]; then
         PARITY_DIR=""
         RUN_STATUS=1
     fi
+fi
+
+LINK_MEMORY_TABLE=""
+if [[ "${MEASURE_LINK_MEMORY}" == "true" ]] \
+    && download_artifact "link-memory-${PRESET}-${HEAD_SHA}" "${OUT_DIR}/link-memory"; then
+    LINK_MEMORY_TABLE="${OUT_DIR}/link-memory/link-memory.md"
 fi
 
 # The artifacts carry the tested commit's sha, which for --from-run is the other run's, so
@@ -779,13 +961,11 @@ if [[ -n "${PARITY_DIR}" ]]; then
 fi
 if [[ -n "${CTEST_LOG_DIR}" ]]; then
     echo "ctest logs: ${CTEST_LOG_DIR}"
-    if [[ -n "${SHUFFLE_SEEDS}" ]]; then
-        for log in "${CTEST_LOG_DIR}"/ctest-*-seed*.log; do
-            if [[ -f "${log}" ]]; then
-                echo "shuffled ctest log: ${log}"
-            fi
-        done
-    fi
+    for log in "${CTEST_LOG_DIR}"/ctest-*-seed*.log; do
+        if [[ -f "${log}" ]]; then
+            echo "shuffled ctest log: ${log}"
+        fi
+    done
 fi
 for dir in ${REPEAT_DIRS[@]+"${REPEAT_DIRS[@]}"}; do
     echo "repeat iteration logs: ${dir}"
@@ -793,5 +973,11 @@ done
 for line in "${GUI_LINES[@]}"; do
     echo "gui: ${line}"
 done
+if [[ -f "${LINK_MEMORY_TABLE}" ]]; then
+    echo "link memory table: ${LINK_MEMORY_TABLE}"
+    cat "${LINK_MEMORY_TABLE}"
+elif [[ "${MEASURE_LINK_MEMORY}" == "true" ]]; then
+    echo "build.sh: --measure-link-memory given but no table was downloaded" >&2
+fi
 
 exit "${RUN_STATUS}"

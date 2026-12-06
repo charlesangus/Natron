@@ -106,7 +106,9 @@ private:
 
     bool paintCached(QPainter* painter, const QRectF& exposed, QPainter::RenderHints viewHints, QWidget* widget);
 
-    void paintEdges(QPainter* painter, const QRectF& exposed);
+    void paintHalos(QPainter* painter, const QRectF& exposed, QPainter::RenderHints viewHints, QWidget* widget);
+
+    void paintEdges(QPainter* painter, const QRectF& exposed, QPainter::RenderHints viewHints, QWidget* widget);
 
     void paintNodes(QPainter* painter, const QRectF& exposed, QPainter::RenderHints viewHints, QWidget* widget);
 

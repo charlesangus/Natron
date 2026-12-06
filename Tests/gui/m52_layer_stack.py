@@ -95,7 +95,7 @@ try:
     read = make("USDRead", 0, 0)
     param(read, "filename").setValue(layer_path)
     # The default Initial Draw boxes each top-level prim, which would hide the cube's colour.
-    require(set_choice(param(read, "initialDraw"), "full"), "USDRead1's Initial Draw offers Full")
+    require(set_choice(param(read, "initialDraw"), "geometry"), "USDRead1's Initial Draw offers Geometry")
     probe = make("USDWrite", 600, 0)
     layered = make("USDWrite", 600, 100)
     edit = make("USDEditPrim", 0, 100)
@@ -256,7 +256,7 @@ try:
         require(viewer.connectInput(0, node), "connect the Viewer to %s" % node.getLabel())
 
     def write(source, writer, mode):
-        """Writes source through writer (0 layered, 1 flattened) to a fresh .usda and returns its path."""
+        """Writes source through writer (0 layered, 2 flattened) to a fresh .usda and returns its path."""
         counter[0] += 1
         path = os.path.join(work_dir, "probe%d.usda" % counter[0])
         writer.disconnectInput(0)
@@ -267,7 +267,7 @@ try:
         return path if os.path.isfile(path) else None
 
     def flattened(source):
-        path = write(source, probe, 1)
+        path = write(source, probe, 2)
         return Usd.Stage.Open(path) if path else None
 
     def authored_properties(source):

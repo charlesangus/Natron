@@ -26,14 +26,26 @@
 #include "SceneGuides.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <condition_variable>
+#include <deque>
 #include <limits>
 #include <map>
+#include <mutex>
+#include <set>
+#include <thread>
+#include <utility>
 
 #include <pxr/usd/usd/primRange.h>
+#include <pxr/usd/usdGeom/boundable.h>
 #include <pxr/usd/usdGeom/gprim.h>
 #include <pxr/usd/usdLux/cylinderLight.h>
 #include <pxr/usd/usdLux/diskLight.h>
+#include <pxr/usd/usdVol/openVDBAsset.h>
+#include <pxr/usd/usdVol/volume.h>
+
+#include "Engine/Nodes/Scene/VolumeFields.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -201,6 +213,8 @@ getGuideKindName(GuideKindEnum kind)
         return "domeLight";
     case eGuideKindOtherLight:
         return "light";
+    case eGuideKindVolume:
+        return "volume";
     }
 
     return "";
@@ -212,6 +226,11 @@ getGuideKind(const UsdPrim& prim,
 {
     if (prim.IsA<UsdGeomCamera>()) {
         *kind = eGuideKindCamera;
+
+        return true;
+    }
+    if (prim.IsA<UsdVolVolume>()) {
+        *kind = eGuideKindVolume;
 
         return true;
     }
@@ -261,6 +280,286 @@ findGuidePrims(const UsdStageRefPtr& stage,
     }
 
     return prims;
+}
+
+namespace {
+    struct FieldFile {
+        std::string path;
+        std::string gridName;
+        int gridIndex = -1;
+    };
+
+    // The files volume's fields name at time, resolved; a field whose file resolves to nothing
+    // has none.
+    std::vector<FieldFile>
+    fieldFiles(const UsdPrim& volumePrim,
+               UsdTimeCode time)
+    {
+        std::vector<FieldFile> files;
+        const UsdVolVolume volume(volumePrim);
+
+        if (!volume) {
+            return files;
+        }
+        const UsdStagePtr stage = volumePrim.GetStage();
+        for (const std::pair<const TfToken, SdfPath>& field : volume.GetFieldPaths()) {
+            const UsdVolOpenVDBAsset asset(stage->GetPrimAtPath(field.second));
+            if (!asset) {
+                continue;
+            }
+            SdfAssetPath filePath;
+            asset.GetFilePathAttr().Get(&filePath, time);
+            FieldFile file;
+            file.path = filePath.GetResolvedPath();
+            if (file.path.empty()) {
+                continue;
+            }
+            TfToken gridName;
+            asset.GetFieldNameAttr().Get(&gridName, time);
+            file.gridName = gridName.GetString();
+            const UsdAttribute indexAttr = asset.GetFieldIndexAttr();
+            if (!indexAttr.HasAuthoredValue() || !indexAttr.Get(&file.gridIndex, time)) {
+                file.gridIndex = -1;
+            }
+            files.push_back(file);
+        }
+
+        return files;
+    }
+
+    void
+    uniteGridBounds(const std::vector<VolumeFields::Grid>& grids,
+                    const FieldFile& file,
+                    GfRange3d* bounds)
+    {
+        for (const VolumeFields::Grid* grid : VolumeFields::boundGrids(grids, file.gridName, file.gridIndex)) {
+            if (grid->hasBounds) {
+                bounds->UnionWith(GfRange3d(GfVec3d(grid->boundsMin[0], grid->boundsMin[1], grid->boundsMin[2]),
+                                            GfVec3d(grid->boundsMax[0], grid->boundsMax[1], grid->boundsMax[2])));
+            }
+        }
+    }
+
+    // The cap only bounds a session that scrubs many volumes through very long sequences.
+    const std::size_t kMaxCachedBoxes = 16384;
+} // anon namespace
+
+GfRange3d
+computeVolumeFileBounds(const UsdPrim& volume,
+                        UsdTimeCode time)
+{
+    GfRange3d bounds;
+
+    for (const FieldFile& file : fieldFiles(volume, time)) {
+        std::vector<VolumeFields::Grid> grids;
+        std::string error;
+        if (VolumeFields::readGridsCached(file.path, &grids, &error)) {
+            uniteGridBounds(grids, file, &bounds);
+        }
+    }
+
+    return bounds;
+}
+
+struct VolumeFileBounds::Implementation {
+    // UsdTimeCode orders Default() before every number, which a double's NaN would not.
+    typedef std::pair<SdfPath, UsdTimeCode> Key;
+    struct Box {
+        GfRange3d bounds;
+        std::uint64_t epoch = 0;
+    };
+
+    StageReader reader;
+    std::function<void()> onRead;
+
+    std::mutex mutex;
+    std::condition_variable wake;
+    std::condition_variable idle;
+    std::deque<Key> queue;
+    std::set<Key> queued;
+    bool reading = false;
+    bool stopping = false;
+    // Boxes per volume and time, and the latest per volume whatever its time.
+    std::map<Key, Box> boxes;
+    std::map<SdfPath, GfRange3d> latest;
+    std::atomic<std::uint64_t> epoch { 1 };
+    std::atomic<std::uint64_t> generation { 0 };
+    std::thread worker;
+
+    // Needs mutex.
+    void request(const Key& key)
+    {
+        if (queued.insert(key).second) {
+            queue.push_back(key);
+            wake.notify_one();
+        }
+    }
+
+    void run()
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        for (;;) {
+            wake.wait(lock, [this]() { return stopping || !queue.empty(); });
+            if (stopping) {
+                break;
+            }
+            std::vector<Key> batch(queue.begin(), queue.end());
+            queue.clear();
+            reading = true;
+            const std::uint64_t readEpoch = epoch;
+            lock.unlock();
+
+            // The stage is read for the field files only, and let go before any file is opened.
+            std::vector<std::vector<FieldFile>> files(batch.size());
+            reader([&batch, &files](const UsdStageRefPtr& stage) {
+                if (!stage) {
+                    return;
+                }
+                for (std::size_t i = 0; i < batch.size(); ++i) {
+                    const UsdPrim prim = stage->GetPrimAtPath(batch[i].first);
+                    if (prim) {
+                        files[i] = fieldFiles(prim, batch[i].second);
+                    }
+                }
+            });
+            std::vector<GfRange3d> read(batch.size());
+            std::map<std::string, std::vector<VolumeFields::Grid>> grids;
+            for (std::size_t i = 0; i < batch.size(); ++i) {
+                for (const FieldFile& file : files[i]) {
+                    std::map<std::string, std::vector<VolumeFields::Grid>>::iterator found = grids.find(file.path);
+                    if (found == grids.end()) {
+                        std::vector<VolumeFields::Grid> fileGrids;
+                        std::string error;
+                        if (!VolumeFields::readGridsCached(file.path, &fileGrids, &error)) {
+                            fileGrids.clear();
+                        }
+                        found = grids.insert(std::make_pair(file.path, std::move(fileGrids))).first;
+                    }
+                    uniteGridBounds(found->second, file, &read[i]);
+                }
+            }
+
+            lock.lock();
+            if (boxes.size() + batch.size() > kMaxCachedBoxes) {
+                boxes.clear();
+            }
+            for (std::size_t i = 0; i < batch.size(); ++i) {
+                Box& box = boxes[batch[i]];
+                box.bounds = read[i];
+                box.epoch = readEpoch;
+                latest[batch[i].first] = read[i];
+                queued.erase(batch[i]);
+            }
+            reading = false;
+            ++generation;
+            idle.notify_all();
+            if (onRead) {
+                lock.unlock();
+                onRead();
+                lock.lock();
+            }
+        }
+    }
+};
+
+VolumeFileBounds::VolumeFileBounds(const StageReader& reader,
+                                   const std::function<void()>& onRead)
+    : _imp(new Implementation)
+{
+    _imp->reader = reader;
+    _imp->onRead = onRead;
+    _imp->worker = std::thread([this]() { _imp->run(); });
+}
+
+VolumeFileBounds::~VolumeFileBounds()
+{
+    {
+        std::lock_guard<std::mutex> lock(_imp->mutex);
+        _imp->stopping = true;
+    }
+    _imp->wake.notify_all();
+    _imp->worker.join();
+}
+
+GfRange3d
+VolumeFileBounds::bounds(const UsdPrim& volume,
+                         UsdTimeCode time)
+{
+    const Implementation::Key key(volume.GetPath(), time);
+    std::lock_guard<std::mutex> lock(_imp->mutex);
+
+    const std::map<Implementation::Key, Implementation::Box>::const_iterator box = _imp->boxes.find(key);
+    if (box != _imp->boxes.end()) {
+        if (box->second.epoch != _imp->epoch) {
+            _imp->request(key);
+        }
+
+        return box->second.bounds;
+    }
+    _imp->request(key);
+    const std::map<SdfPath, GfRange3d>::const_iterator latest = _imp->latest.find(key.first);
+
+    return (latest == _imp->latest.end()) ? GfRange3d() : latest->second;
+}
+
+void
+VolumeFileBounds::invalidate()
+{
+    ++_imp->epoch;
+}
+
+std::uint64_t
+VolumeFileBounds::generation() const
+{
+    return _imp->generation;
+}
+
+void
+VolumeFileBounds::waitIdle()
+{
+    std::unique_lock<std::mutex> lock(_imp->mutex);
+
+    _imp->idle.wait(lock, [this]() { return _imp->queue.empty() && !_imp->reading; });
+}
+
+GfRange3d
+computeVolumeLocalBounds(const UsdPrim& volume,
+                         UsdTimeCode time,
+                         VolumeFileBounds* files)
+{
+    VtVec3fArray extent;
+
+    if (UsdGeomBoundable(volume).GetExtentAttr().Get(&extent, time) && (extent.size() == 2)) {
+        const GfRange3d authored { GfVec3d(extent[0]), GfVec3d(extent[1]) };
+        if (!authored.IsEmpty()) {
+            return authored;
+        }
+    }
+
+    return files ? files->bounds(volume, time) : computeVolumeFileBounds(volume, time);
+}
+
+void
+buildBoxLines(const GfRange3d& box,
+              const GfMatrix4d& localToWorld,
+              std::vector<GfVec3d>* segments)
+{
+    if (box.IsEmpty()) {
+        return;
+    }
+    // Corner i has bit 0 for x, bit 1 for y and bit 2 for z at the box's max.
+    GfVec3d corners[8];
+    for (int i = 0; i < 8; ++i) {
+        corners[i] = localToWorld.Transform(box.GetCorner(i));
+    }
+    for (int i = 0; i < 8; ++i) {
+        for (int bit = 1; bit < 8; bit <<= 1) {
+            if (!(i & bit)) {
+                segments->push_back(corners[i]);
+                segments->push_back(corners[i | bit]);
+            }
+        }
+    }
 }
 
 GuideScan
@@ -460,6 +759,7 @@ buildLightLines(const UsdPrim& prim,
 
     switch (kind) {
     case eGuideKindCamera:
+    case eGuideKindVolume:
         break;
     case eGuideKindDistantLight: {
         // A disc of parallel rays shining down -Z.
@@ -535,7 +835,8 @@ std::vector<Guide>
 buildGuides(const UsdStageRefPtr& stage,
             const std::vector<GuidePrim>& prims,
             UsdTimeCode time,
-            double length)
+            double length,
+            VolumeFileBounds* volumeFiles)
 {
     std::vector<Guide> guides;
 
@@ -557,7 +858,13 @@ buildGuides(const UsdStageRefPtr& stage,
         guide.path = source.path.GetString();
         guide.kind = source.kind;
         const GfMatrix4d localToWorld = xformCache.GetLocalToWorldTransform(prim);
-        if (source.kind == eGuideKindCamera) {
+        if (source.kind == eGuideKindVolume) {
+            const GfRange3d box = computeVolumeLocalBounds(prim, time, volumeFiles);
+            buildBoxLines(box, localToWorld, &guide.segments);
+            if (!box.IsEmpty()) {
+                guide.bounds = GfBBox3d(box, localToWorld);
+            }
+        } else if (source.kind == eGuideKindCamera) {
             GfCamera camera = UsdGeomCamera(prim).GetCamera(time);
             camera.SetTransform(localToWorld);
             buildCameraLines(camera, length, &guide.segments);
@@ -585,7 +892,7 @@ hitTest(const SceneGizmo::View& view,
 
     for (std::size_t g = 0; g < guides.size(); ++g) {
         const Guide& guide = guides[g];
-        if (guide.path == skipPath) {
+        if ((guide.path == skipPath) || (guide.kind == eGuideKindVolume)) {
             continue;
         }
         for (std::size_t k = 0; k + 1 < guide.segments.size(); k += 2) {
@@ -644,6 +951,36 @@ guidesInRect(const SceneGizmo::View& view,
     }
 
     return hits;
+}
+
+int
+hitVolume(const GfRay& ray,
+          const std::vector<Guide>& guides,
+          GfVec3d* enter,
+          GfVec3d* exit)
+{
+    int best = -1;
+    double bestEnter = std::numeric_limits<double>::infinity();
+
+    for (std::size_t g = 0; g < guides.size(); ++g) {
+        const Guide& guide = guides[g];
+        if ((guide.kind != eGuideKindVolume) || guide.bounds.GetRange().IsEmpty()) {
+            continue;
+        }
+        double near = 0., far = 0.;
+        if (!ray.Intersect(guide.bounds, &near, &far) || (far < 0.)) {
+            continue;
+        }
+        near = std::max(near, 0.);
+        if (near < bestEnter) {
+            bestEnter = near;
+            best = (int)g;
+            *enter = ray.GetPoint(near);
+            *exit = ray.GetPoint(far);
+        }
+    }
+
+    return best;
 }
 } // namespace SceneGuides
 

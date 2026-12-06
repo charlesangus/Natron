@@ -47,6 +47,10 @@ NAVIGATOR_SETTLE_MS = 600
 MARGIN = 80.0
 MAX_ZOOM = 1.8
 HINT_CHANNEL_TOLERANCE = 40
+# QGraphicsLineItem::Type, which every pipe is.
+LINE_ITEM_TYPE = 6
+# Edge::kHiddenByPreviewDataKey: set on a pipe a drag preview draws in place of.
+HIDDEN_BY_PREVIEW_DATA_KEY = 1
 DRAG_STEPS = 4
 # kSpliceRectTolerance in Gui/NodeGraph20.cpp: how far outside a dragged node a pipe still splices.
 SPLICE_TOLERANCE = 10.0
@@ -219,6 +223,32 @@ try:
             return check(hits > 0, "%s: a hint/highlight pixel in the Selection colour is drawn" % label)
         else:
             return check(hits == 0, "%s: no hint/highlight pixel in the Selection colour is drawn (got %d)" % (label, hits))
+
+    def drawn_pipes(graph):
+        """(p1, p2) in scene coordinates for every pipe drawn in the graph view."""
+        out = []
+        for it in list(graph.items()):
+            try:
+                if it.type() != LINE_ITEM_TYPE or not it.isVisible() or it.data(HIDDEN_BY_PREVIEW_DATA_KEY):
+                    continue
+                line = it.line()
+                p1 = it.mapToScene(line.p1())
+                p2 = it.mapToScene(line.p2())
+                out.append(((p1.x(), p1.y()), (p2.x(), p2.y())))
+            except RuntimeError:
+                continue
+        return out
+
+    def same_pipes(a, b, tol=1.0):
+        def close(p, q):
+            return abs(p[0] - q[0]) < tol and abs(p[1] - q[1]) < tol
+        rest = list(b)
+        for p in a:
+            match = next((q for q in rest if close(p[0], q[0]) and close(p[1], q[1])), None)
+            if match is None:
+                return False
+            rest.remove(match)
+        return not rest
 
     # ---- synthetic drag, press/move*3+/release on the NodeGraph viewport ----------------------
 
@@ -560,6 +590,7 @@ try:
         drag_node_to(graph_v, mover_v, target_v, modifiers=Qt.NoModifier, at_each_step=None,
                     release=False)
         mid_check_v(target_v)
+        preview_v = drawn_pipes(graph_v)
         default_sel = selection_rgb()
         set_selection(0.1, 0.4, 1.0)
         yield ("sleep", SETTLE_MS)
@@ -568,6 +599,12 @@ try:
         end_drag(graph_v, target_v)
         yield ("sleep", SETTLE_MS)
         graph_shot(graph_v, "splice-02-after-drop-vertical")
+        spliced_v = drawn_pipes(graph_v)
+        report("NOTE splice-vertical: preview pipes %r, spliced pipes %r" % (preview_v, spliced_v))
+        check(same_pipes(preview_v, spliced_v),
+              "splice-vertical: the pipes drawn over the pipe are the pipes the drop leaves, upstream into "
+              "the dropped node and the dropped node into downstream, with the old pipe gone "
+              "(%d previewed, %d after)" % (len(preview_v), len(spliced_v)))
 
         entry_input_v = input_connected_from(mover_v, src_v)
         check(entry_input_v is not None, "splice-vertical: mover's preferred input now connects from the old source")

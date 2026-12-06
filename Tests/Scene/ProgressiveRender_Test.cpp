@@ -97,6 +97,8 @@ namespace {
 const char* const kFixture = NATRON_TESTS_FIXTURES_DIR "/scene-cycles.usda";
 // /World/Glow, a 2-unit emissive card facing the camera ten units away, over nothing.
 const char* const kEmissionFixture = NATRON_TESTS_FIXTURES_DIR "/scene-cycles-emission.usda";
+// /World/Box under a material with parts Cycles cannot take, seen from /World/Cam.
+const char* const kRejectedFixture = NATRON_TESTS_FIXTURES_DIR "/scene-cycles-rejected.usda";
 const char* const kCamera = "/World/Cam";
 const int kSize = 32;
 const int kSamples = 256;
@@ -457,6 +459,7 @@ protected:
     virtual void TearDown() OVERRIDE
     {
         _watchdog.setPhase("teardown");
+        HydraRender::setMoonRayEngineNeverReadyForTests(false);
         ProgressiveRender::setPassHook(std::function<void()>());
         ProgressiveRender::setSnapshotHook(std::function<void()>());
         hold(false);
@@ -605,17 +608,18 @@ protected:
 
     // Waits, under _signalMutex, until reached() holds, reading it again at each call of the
     // listener and at least every 10 ms for what the listener is not told of. False, with a
-    // failure, if it did not hold within kTimeout.
+    // failure, if it did not hold within timeout.
     bool waitUntil(const std::function<bool()>& reached,
-                   const char* what)
+                   const char* what,
+                   std::chrono::seconds timeout = kTimeout)
     {
         _watchdog.setPhase("render");
-        const std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now() + kTimeout;
+        const std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now() + timeout;
         std::unique_lock<std::mutex> lock(_signalMutex);
 
         while (!reached()) {
             if (std::chrono::steady_clock::now() >= end) {
-                ADD_FAILURE() << what << " did not happen in " << kTimeout.count() << " s" << describeStatus();
+                ADD_FAILURE() << what << " did not happen in " << timeout.count() << " s" << describeStatus();
 
                 return false;
             }
@@ -898,6 +902,7 @@ TEST_F(ProgressiveRenderTest, RefinesToTheCapAndStops)
     std::vector<std::shared_ptr<const ProgressiveRender::Frame>> frames;
     ASSERT_TRUE(collectUntilDone(0, &frames));
     ASSERT_FALSE(frames.empty());
+    EXPECT_TRUE(_render->getStatus().warning.empty()) << _render->getStatus().warning;
 
     EXPECT_EQ(kSamples, _render->getMaxSamples());
     std::cout << "[   NOTE   ] samples per frame:";
@@ -969,6 +974,24 @@ TEST_F(ProgressiveRenderTest, FramesAreSceneLinearWithTheirAlpha)
     EXPECT_NEAR(0.f, corner[3], 1e-3f);
     for (int c = 0; c < 3; ++c) {
         EXPECT_NEAR(0.f, corner[c], 1e-3f) << "channel " << c;
+    }
+}
+
+// What Cycles cannot take of the scene reaches the status the view shows, naming the material and
+// its parts, while the rest renders.
+TEST_F(ProgressiveRenderTest, WhatCyclesRejectsReachesTheStatus)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    ASSERT_TRUE(start(std::map<std::string, PXR_NS::VtValue>(), kRenderDelegateCyclesId, kRejectedFixture));
+    std::vector<std::shared_ptr<const ProgressiveRender::Frame>> frames;
+    ASSERT_TRUE(collectUntilDone(0, &frames));
+    ASSERT_FALSE(frames.empty());
+    const std::string warning = _render->getStatus().warning;
+    for (const char* part : { "/World/Looks/Bad", "not_a_socket", "cycles_no_such_node" }) {
+        EXPECT_NE(std::string::npos, warning.find(part)) << "the status does not name " << part << ":\n"
+                                                         << warning;
     }
 }
 
@@ -2431,7 +2454,10 @@ TEST_F(ProgressiveRenderTest, AMoonRayRenderCountsItsSamplesToConvergence)
 
 // MoonRay's image refines between whole samples per pixel, and each image its session sends is shown.
 // A cap of 2 renders 4 and counts 1 until the render is complete; light and material samples far
-// over their defaults keep it from completing while its frames go on.
+// over their defaults keep it from completing while its frames go on. On this small image MoonRay's
+// progress reaches the whole frame's while most of the shading is still to come, so the images of
+// that stretch are told apart by their arrival, not their progress. A higher frame rate sends one
+// for nearly every pass of the worker.
 TEST_F(ProgressiveRenderTest, AMoonRayRenderShowsItsImagesBetweenSampleCounts)
 {
     if (!moonRayOrSkip()) {
@@ -2442,6 +2468,7 @@ TEST_F(ProgressiveRenderTest, AMoonRayRenderShowsItsImagesBetweenSampleCounts)
     std::map<std::string, PXR_NS::VtValue> settings;
     settings["moonray:sceneVariable:light_samples"] = PXR_NS::VtValue(16);
     settings["moonray:sceneVariable:bsdf_samples"] = PXR_NS::VtValue(16);
+    settings["maxFps"] = PXR_NS::VtValue(120.f);
     ASSERT_TRUE(start(settings, kMoonRayRendererId));
     _render->setMaxSamples(kMaxSamples);
     // Under _signalMutex, as waitUntil reads it.
@@ -2505,30 +2532,42 @@ TEST_F(ProgressiveRenderTest, AMoonRayEditRestartsInPlace)
 // A MoonRay session whose render process stops answering mid-render is made again once, and when
 // the next one stops answering too the render fails and says why. A scene edit gives the render
 // back its one remaking: the session the edit's retry makes, stopped in turn, is made again
-// rather than failing at once. Each execComp is stopped once its session is rendering, and
-// continued at the end so that its session's shutdown can end it. The startup bound stays long:
-// a session slow to start on a loaded runner must not meet it before its process is stopped.
+// rather than failing at once. Each execComp is stopped once the render's stall check has taken
+// its session as rendering, and continued at the end so that its session's shutdown can end it.
+// A session's start and first frame on a loaded runner can take minutes, so each is waited for on
+// its own, under a startup bound that outlasts the wait; the stall each stop causes must then be
+// met within the mid-render bound and a margin. The watchdog's limit covers every one of those
+// waits, so that a slow wait fails as itself rather than aborting the suite; ProgressiveRenderTest's
+// ctest timeout in Tests/SuiteProperties.cmake covers that limit.
 TEST_F(ProgressiveRenderTest, AMoonRaySessionThatStopsAnsweringIsMadeAgainOnceThenFails)
 {
     if (!moonRayOrSkip()) {
         return;
     }
-    const ScopedEnv stallBound("NATRON_DELEGATE_STALL_S", "3");
-    const ScopedEnv startupStallBound("NATRON_DELEGATE_STARTUP_STALL_S", "120");
+    const int kStallSeconds = 3;
+    const std::chrono::seconds kFirstFrame(180);
+    const std::chrono::seconds kStallMet(kStallSeconds + 60);
     const std::chrono::seconds kReapBound(15);
+    const int kSessions = 4;
+    const int kWatchdogMarginSeconds = 60;
+    _watchdog.start(int(kSessions * (kFirstFrame + kStallMet).count() + kReapBound.count()) + kEndMs / 1000 + kWatchdogMarginSeconds);
+    const ScopedEnv stallBound("NATRON_DELEGATE_STALL_S", std::to_string(kStallSeconds).c_str());
+    const ScopedEnv startupStallBound("NATRON_DELEGATE_STARTUP_STALL_S", std::to_string(2 * kFirstFrame.count()).c_str());
     RenderProcessStopper stopper(kReapBound);
     std::map<std::string, PXR_NS::VtValue> settings;
     // Enough samples that the frame is still rendering when its process is stopped.
     settings[MoonRaySettings::samplesKey()] = PXR_NS::VtValue(4096);
     ASSERT_TRUE(start(settings, kMoonRayRendererId));
 
-    ASSERT_TRUE(waitUntil([this]() { return _render->getStatus().stallRemakes >= 1; }, "the first session's remaking"));
+    ASSERT_TRUE(waitUntil([&stopper]() { return stopper.stoppedCount() >= 1; }, "the first session's first frame", kFirstFrame));
+    ASSERT_TRUE(waitUntil([this]() { return _render->getStatus().stallRemakes >= 1; }, "the first session's remaking", kStallMet));
     {
         const ProgressiveRender::Status status = _render->getStatus();
         EXPECT_EQ(1u, status.stallRemakes);
         EXPECT_TRUE(status.error.empty()) << status.error;
     }
-    ASSERT_TRUE(waitUntil([this]() { return !_render->getStatus().error.empty(); }, "the render's failure"));
+    ASSERT_TRUE(waitUntil([&stopper]() { return stopper.stoppedCount() >= 2; }, "the remade session's first frame", kFirstFrame));
+    ASSERT_TRUE(waitUntil([this]() { return !_render->getStatus().error.empty(); }, "the render's failure", kStallMet));
     {
         const ProgressiveRender::Status status = _render->getStatus();
         EXPECT_NE(std::string::npos, status.error.find("stopped answering")) << status.error;
@@ -2536,13 +2575,15 @@ TEST_F(ProgressiveRenderTest, AMoonRaySessionThatStopsAnsweringIsMadeAgainOnceTh
     }
 
     _render->invalidate();
-    ASSERT_TRUE(waitUntil([this]() { return _render->getStatus().stallRemakes >= 2; }, "the remaking after the edit"));
+    ASSERT_TRUE(waitUntil([&stopper]() { return stopper.stoppedCount() >= 3; }, "the edit's session's first frame", kFirstFrame));
+    ASSERT_TRUE(waitUntil([this]() { return _render->getStatus().stallRemakes >= 2; }, "the remaking after the edit", kStallMet));
     {
         const ProgressiveRender::Status status = _render->getStatus();
         EXPECT_EQ(2u, status.stallRemakes);
         EXPECT_TRUE(status.error.empty()) << "the edit's session failed without being made again: " << status.error;
     }
-    ASSERT_TRUE(waitUntil([this]() { return !_render->getStatus().error.empty(); }, "the render's failure after the edit"));
+    ASSERT_TRUE(waitUntil([&stopper]() { return stopper.stoppedCount() >= 4; }, "the edit's remade session's first frame", kFirstFrame));
+    ASSERT_TRUE(waitUntil([this]() { return !_render->getStatus().error.empty(); }, "the render's failure after the edit", kStallMet));
     {
         const ProgressiveRender::Status status = _render->getStatus();
         EXPECT_NE(std::string::npos, status.error.find("stopped answering")) << status.error;
@@ -2550,9 +2591,30 @@ TEST_F(ProgressiveRenderTest, AMoonRaySessionThatStopsAnsweringIsMadeAgainOnceTh
     }
 
     // The first two sessions, then the edit's two.
-    EXPECT_EQ(4u, stopper.stopNoMore().size());
+    EXPECT_EQ(std::size_t(kSessions), stopper.stopNoMore().size());
     _watchdog.setPhase("stopped render processes exit");
     EXPECT_TRUE(stopper.continueAndReap()) << "a stopped render process outlived its session";
+}
+
+// A MoonRay session whose engine never comes ready is made again once after the engine bound, and
+// when the next one never comes ready either the render fails and says so, without waiting out the
+// startup bound meant for heavy scenes.
+TEST_F(ProgressiveRenderTest, AMoonRayEngineThatNeverComesReadyIsMadeAgainOnceThenFails)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    const ScopedEnv engineStallBound("NATRON_DELEGATE_ENGINE_STALL_S", "2");
+    const ScopedEnv stallBound("NATRON_DELEGATE_STALL_S", "600");
+    const ScopedEnv startupStallBound("NATRON_DELEGATE_STARTUP_STALL_S", "600");
+    HydraRender::setMoonRayEngineNeverReadyForTests(true);
+    ASSERT_TRUE(start(std::map<std::string, PXR_NS::VtValue>(), kMoonRayRendererId));
+
+    ASSERT_TRUE(waitUntil([this]() { return !_render->getStatus().error.empty(); }, "the render's failure"));
+    const ProgressiveRender::Status status = _render->getStatus();
+    EXPECT_NE(std::string::npos, status.error.find("never came ready")) << status.error;
+    EXPECT_EQ(1u, status.stallRemakes);
+    EXPECT_FALSE(status.converged);
 }
 
 // A pass waiting on a texture export stops waiting when a change makes its engine again, and the

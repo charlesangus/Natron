@@ -171,12 +171,6 @@ allocateDeepChannel(const DeepImagePtr& image,
     return buf.dataForWriting();
 }
 
-bool
-isDepthChannelName(const std::string& name)
-{
-    return (name == "Z") || (name == "ZBack");
-}
-
 // Calls pixel(x, y, pixelIndex) for every pixel of chunk, pixelIndex being its index into the
 // sample table of a DeepImage over bounds.
 template <typename PixelFunc>
@@ -202,7 +196,7 @@ NativeEffectBase::NativeEffectBase(NodePtr node)
     , _metadataCache()
     , _metadataGeneration(0)
     , _metadataCacheHash(0)
-    , _sceneLayerMemo()
+    , _sceneLayer()
     , _sublabelMutex()
     , _sublabel()
 {
@@ -802,7 +796,7 @@ NativeEffectBase::copyDeepInputOverOutputBounds(const DeepRenderActionArgs& args
     std::vector<const float*> inputChannels;
     int alphaChannelIndex = -1;
     for (std::map<std::string, DeepChannelBuffer>::const_iterator it = input->getChannels().begin(); it != input->getChannels().end(); ++it) {
-        if (isDepthChannelName(it->first) || (std::find(dropNames.begin(), dropNames.end(), it->first) != dropNames.end())) {
+        if (isDeepDepthChannelName(it->first) || (std::find(dropNames.begin(), dropNames.end(), it->first) != dropNames.end())) {
             continue;
         }
         if (it->first == "A") {
@@ -812,7 +806,7 @@ NativeEffectBase::copyDeepInputOverOutputBounds(const DeepRenderActionArgs& args
         inputChannels.push_back(it->second.data());
     }
     for (std::size_t c = 0; c < extraNames.size(); ++c) {
-        if (!isDepthChannelName(extraNames[c]) && (std::find(copyNames.begin(), copyNames.end(), extraNames[c]) == copyNames.end())) {
+        if (!isDeepDepthChannelName(extraNames[c]) && (std::find(copyNames.begin(), copyNames.end(), extraNames[c]) == copyNames.end())) {
             copyNames.push_back(extraNames[c]);
         }
     }
@@ -870,7 +864,7 @@ NativeEffectBase::renderDeepFromInput(const DeepRenderActionArgs& args,
     std::vector<const float*> inputChannels;
     int inputAlphaChannelIndex = -1;
     for (std::map<std::string, DeepChannelBuffer>::const_iterator it = input->getChannels().begin(); it != input->getChannels().end(); ++it) {
-        if (isDepthChannelName(it->first)) {
+        if (isDeepDepthChannelName(it->first)) {
             continue;
         }
         if (it->first == "A") {
@@ -978,7 +972,7 @@ NativeEffectBase::renderDeepReshapingChannels(const DeepRenderActionArgs& args,
 
     if (out->aliasContentsOf(*input)) {
         for (std::size_t c = 0; c < drop.size(); ++c) {
-            if (!isDepthChannelName(drop[c])) {
+            if (!isDeepDepthChannelName(drop[c])) {
                 out->removeChannel(drop[c]);
             }
         }
@@ -990,7 +984,7 @@ NativeEffectBase::renderDeepReshapingChannels(const DeepRenderActionArgs& args,
     }
 
     for (std::size_t c = 0; c < addZero.size(); ++c) {
-        if (!isDepthChannelName(addZero[c]) && !out->hasChannel(addZero[c])) {
+        if (!isDeepDepthChannelName(addZero[c]) && !out->hasChannel(addZero[c])) {
             out->getChannelForWriting(addZero[c]);
         }
     }
@@ -1069,52 +1063,8 @@ NativeEffectBase::getSceneLayerKey(const SceneLayerReads& reads,
                                    SceneLayerMemo::Key* key,
                                    std::string* errorMessage)
 {
-    NodePtr node = getNode();
-    AppInstancePtr app = getApp();
-
-    if (!node || node->isBeingDestroyed() || !app || !app->getProject()) {
-        if (errorMessage) {
-            *errorMessage = "The node is being destroyed";
-        }
-
-        return false;
-    }
-
-    // The node's content hash would serve, but it also folds in the inputs' hashes, so an edit
-    // upstream would re-author every layer below it instead of only where the stack changed.
-    ContentHasher h;
-    h.appendString(getPluginID());
-    h.appendI64(getMajorVersion());
-    h.appendI64(getMinorVersion());
-    bool hasExpression = false;
-    h.appendU64(node->getKnobsContentDigest(&hasExpression));
-    // The knobs the content hash leaves to a namespace author the layer all the same.
-    const std::map<std::string, U64> namespaces = node->getKnobsNamespaceDigests();
-    h.appendU64(namespaces.size());
-    for (std::map<std::string, U64>::const_iterator it = namespaces.begin(); it != namespaces.end(); ++it) {
-        h.appendString(it->first);
-        h.appendU64(it->second);
-    }
-    appendNodeContentHash(h);
-    // Same reason as Node::computeContentHash(): an expression resolves names relative to the
-    // node, so the same expression under another name can author something else.
-    h.appendBool(hasExpression);
-    if (hasExpression) {
-        h.appendString(node->getFullyQualifiedName());
-    }
-
-    key->nodeDigest = h.finalize();
-    app->getProject()->getFrameRange(&key->firstFrame, &key->lastFrame);
-    key->framesPerSecond = app->getProject()->getProjectFrameRate();
-    key->upAxis = app->getProject()->isProjectUpAxisZ() ? SceneMetadata::eUpAxisZ : SceneMetadata::eUpAxisY;
-    key->metersPerUnit = app->getProject()->getProjectMetersPerUnit();
-    key->materialsScope = app->getProject()->getProjectMaterialsScope();
-    key->upstreamRead = reads.upstream;
-    key->factsDigest = reads.factsDigest;
-    key->readsFrameRange = reads.frameRange;
-
-    return true;
-} // NativeEffectBase::getSceneLayerKey
+    return SceneLayerEmitter::getKey(*this, reads, key, errorMessage);
+}
 
 bool
 NativeEffectBase::emitSceneLayer(const ScenePayload& upstream,
@@ -1123,44 +1073,19 @@ NativeEffectBase::emitSceneLayer(const ScenePayload& upstream,
                                  ScenePayload* output,
                                  std::string* errorMessage)
 {
-    SceneLayerMemo::Key key;
-
-    if (!getSceneLayerKey(reads, &key, errorMessage)) {
-        return false;
-    }
-
-    // Values read before an edit that landed ahead of key would be memoized under the edit's key.
-    // The fields reads sets are the caller's own and need not match the pre-read key's.
-    bool valuesPredateKey = false;
-    if (reads.valuesRead) {
-        SceneLayerMemo::Key readUnder = reads.valuesReadUnder;
-        readUnder.upstreamRead = key.upstreamRead;
-        readUnder.factsDigest = key.factsDigest;
-        readUnder.readsFrameRange = key.readsFrameRange;
-        valuesPredateKey = (readUnder != key);
-    }
-    const SceneLayerMemo::KeyCheckFunc keyStillValid = [this, reads, valuesPredateKey](const SceneLayerMemo::Key& authoredUnder) {
-        SceneLayerMemo::Key now;
-
-        return !valuesPredateKey && getSceneLayerKey(reads, &now, 0) && (now == authoredUnder);
-    };
-
-    _sceneLayerMemo.setOwner(getNode());
-    _sceneLayerMemo.setLineage(reads.lineage);
-
-    return _sceneLayerMemo.produce(key, upstream, getScriptName_mt_safe(), author, output, errorMessage, keyStillValid);
+    return _sceneLayer.emitLayer(*this, upstream, reads, author, output, errorMessage);
 }
 
 void
 NativeEffectBase::invalidateSceneLayer()
 {
-    _sceneLayerMemo.invalidate();
+    _sceneLayer.invalidate();
 }
 
 U64
 NativeEffectBase::getSceneLayerAuthorCount() const
 {
-    return _sceneLayerMemo.getAuthorCount();
+    return _sceneLayer.getAuthorCount();
 }
 
 NATRON_NAMESPACE_EXIT

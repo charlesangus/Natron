@@ -150,6 +150,12 @@ checkHolderIsEditable(const KnobHolder* holder)
     return false;
 }
 
+void
+raiseNoLongerExists(const char* what)
+{
+    PyErr_Format(PyExc_RuntimeError, "The %s no longer exists.", what);
+}
+
 Param::Param(const KnobIPtr& knob)
     : _knob(knob)
 {
@@ -164,9 +170,9 @@ Param::recordEdit(const KnobIPtr& knob) const
 bool
 Param::checkIsEditable() const
 {
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
-    return !knob || checkHolderIsEditable(knob->getHolder());
+    return knob && checkHolderIsEditable(knob->getHolder());
 }
 
 Param::~Param()
@@ -176,7 +182,7 @@ Param::~Param()
 Param*
 Param::getParent() const
 {
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
     if (!knob) {
         return 0;
@@ -193,7 +199,7 @@ Param::getParent() const
 int
 Param::getNumDimensions() const
 {
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
     if (!knob) {
         return 0;
@@ -204,7 +210,7 @@ Param::getNumDimensions() const
 QString
 Param::getScriptName() const
 {
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
     if (!knob) {
         return QString();
@@ -215,7 +221,7 @@ Param::getScriptName() const
 QString
 Param::getLabel() const
 {
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
     if (!knob) {
         return QString();
@@ -226,7 +232,7 @@ Param::getLabel() const
 QString
 Param::getTypeName() const
 {
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
     if (!knob) {
         return QString();
@@ -237,7 +243,7 @@ Param::getTypeName() const
 QString
 Param::getHelp() const
 {
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
     if (!knob) {
         return QString();
@@ -251,7 +257,7 @@ Param::setHelp(const QString& help)
     if (!checkIsEditable()) {
         return;
     }
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
     if ( !knob || !knob->isUserKnob() ) {
         return;
@@ -262,7 +268,7 @@ Param::setHelp(const QString& help)
 bool
 Param::getIsVisible() const
 {
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
     if (!knob) {
         return false;
@@ -276,7 +282,7 @@ Param::setVisible(bool visible)
     if (!checkIsEditable()) {
         return;
     }
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
     if (!knob) {
         return;
@@ -290,7 +296,7 @@ Param::setVisibleByDefault(bool visible)
     if (!checkIsEditable()) {
         return;
     }
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
     if (!knob) {
         return;
@@ -301,7 +307,7 @@ Param::setVisibleByDefault(bool visible)
 bool
 Param::getIsEnabled(int dimension) const
 {
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
     if (!knob) {
         return false;
@@ -316,7 +322,7 @@ Param::setEnabled(bool enabled,
     if (!checkIsEditable()) {
         return;
     }
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
     if (!knob) {
         return;
@@ -330,7 +336,7 @@ Param::setEnabledByDefault(bool enabled)
     if (!checkIsEditable()) {
         return;
     }
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
     if (!knob) {
         return;
@@ -341,7 +347,7 @@ Param::setEnabledByDefault(bool enabled)
 bool
 Param::getIsPersistent() const
 {
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
     if (!knob) {
         return false;
@@ -355,7 +361,7 @@ Param::setPersistent(bool persistent)
     if (!checkIsEditable()) {
         return;
     }
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
     if ( !knob || !knob->isUserKnob() ) {
         return;
@@ -366,7 +372,7 @@ Param::setPersistent(bool persistent)
 bool
 Param::getEvaluateOnChange() const
 {
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
     if (!knob) {
         return false;
@@ -380,7 +386,7 @@ Param::setEvaluateOnChange(bool eval)
     if (!checkIsEditable()) {
         return;
     }
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
     if ( !knob || !knob->isUserKnob() ) {
         return;
@@ -391,7 +397,7 @@ Param::setEvaluateOnChange(bool eval)
 bool
 Param::getCanAnimate() const
 {
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
     if (!knob) {
         return false;
@@ -402,7 +408,7 @@ Param::getCanAnimate() const
 bool
 Param::getIsAnimationEnabled() const
 {
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
     if (!knob) {
         return false;
@@ -416,7 +422,7 @@ Param::setAnimationEnabled(bool e)
     if (!checkIsEditable()) {
         return;
     }
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
     if ( !knob || !knob->isUserKnob() ) {
         return;
@@ -427,7 +433,7 @@ Param::setAnimationEnabled(bool e)
 bool
 Param::getAddNewLine()
 {
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
     if (!knob) {
         return false;
@@ -441,7 +447,7 @@ Param::setAddNewLine(bool a)
     if (!checkIsEditable()) {
         return;
     }
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
     if ( !knob || !knob->isUserKnob() ) {
         return;
@@ -473,15 +479,20 @@ bool
 Param::copy(Param* other,
             int dimension)
 {
-    if (!checkIsEditable()) {
+    if (!other || !checkIsEditable()) {
+        return false;
+    }
+    KnobIPtr otherKnob = lockOrRaise(other->_knob, "parameter");
+    if (!otherKnob) {
         return false;
     }
     if (!recordEdit(getInternalKnob())) {
         return false;
     }
-    KnobIPtr thisKnob = _knob.lock();
-    KnobIPtr otherKnob = other->_knob.lock();
-
+    KnobIPtr thisKnob = lockOrRaise(_knob, "parameter");
+    if (!thisKnob) {
+        return false;
+    }
     if ( !thisKnob->isTypeCompatible(otherKnob) ) {
         return false;
     }
@@ -564,8 +575,8 @@ Param::linkTo(Param* other,
     if (!recordEdit(getInternalKnob())) {
         return false;
     }
-    KnobIPtr thisKnob = _knob.lock();
-    KnobIPtr otherKnob = other->_knob.lock();
+    KnobIPtr thisKnob = lockOrRaise(_knob, "parameter");
+    KnobIPtr otherKnob = lockOrRaise(other->_knob, "parameter");
 
     if (!thisKnob || !otherKnob) {
         return false;
@@ -591,7 +602,7 @@ Param::unlink()
     if (!recordEdit(getInternalKnob())) {
         return false;
     }
-    KnobIPtr thisKnob = _knob.lock();
+    KnobIPtr thisKnob = lockOrRaise(_knob, "parameter");
 
     if (!thisKnob) {
         return false;
@@ -622,7 +633,7 @@ Param::relink()
     if (!recordEdit(getInternalKnob())) {
         return false;
     }
-    KnobIPtr thisKnob = _knob.lock();
+    KnobIPtr thisKnob = lockOrRaise(_knob, "parameter");
 
     if (!thisKnob || !thisKnob->hasRelinkableGroups()) {
         return false;
@@ -638,7 +649,7 @@ Param::relink()
 bool
 Param::isLinked(int dimension) const
 {
-    KnobIPtr thisKnob = _knob.lock();
+    KnobIPtr thisKnob = lockOrRaise(_knob, "parameter");
 
     if (!thisKnob || (dimension < -1) || (dimension >= thisKnob->getDimension())) {
         return false;
@@ -659,7 +670,7 @@ double
 Param::random(double min,
               double max) const
 {
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
     if (!knob) {
         return 0;
@@ -673,7 +684,7 @@ Param::random(double min,
               double time,
               unsigned int seed) const
 {
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
     if (!knob) {
         return 0;
@@ -685,7 +696,7 @@ int
 Param::randomInt(int min,
                  int max)
 {
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
     if (!knob) {
         return 0;
@@ -699,7 +710,7 @@ Param::randomInt(int min,
                  double time,
                  unsigned int seed) const
 {
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
     if (!knob) {
         return 0;
@@ -711,7 +722,7 @@ double
 Param::curve(double time,
              int dimension) const
 {
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
     if (!knob) {
         return 0.;
@@ -728,8 +739,8 @@ Param::setAsAlias(Param* other)
     if (!other->checkIsEditable()) {
         return false;
     }
-    KnobIPtr otherKnob = other->_knob.lock();
-    KnobIPtr thisKnob = getInternalKnob();
+    KnobIPtr otherKnob = lockOrRaise(other->_knob, "parameter");
+    KnobIPtr thisKnob = getLiveKnob();
     if ( !otherKnob || !thisKnob || ( otherKnob->typeName() != thisKnob->typeName() ) ||
          ( otherKnob->getDimension() != thisKnob->getDimension() ) ) {
         return false;
@@ -749,7 +760,7 @@ Param::setIconFilePath(const QString& icon)
     if (!checkIsEditable()) {
         return;
     }
-    KnobIPtr thisKnob = _knob.lock();
+    KnobIPtr thisKnob = lockOrRaise(_knob, "parameter");
     if (!thisKnob) {
         return;
     }
@@ -768,7 +779,7 @@ AnimatedParam::~AnimatedParam()
 bool
 AnimatedParam::getIsAnimated(int dimension) const
 {
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
     if (!knob) {
         return false;
@@ -779,7 +790,7 @@ AnimatedParam::getIsAnimated(int dimension) const
 int
 AnimatedParam::getNumKeys(int dimension) const
 {
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
     if (!knob) {
         return 0;
@@ -791,7 +802,7 @@ int
 AnimatedParam::getKeyIndex(double time,
                            int dimension) const
 {
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
     if (!knob) {
         return 0;
@@ -804,7 +815,7 @@ AnimatedParam::getKeyTime(int index,
                           int dimension,
                           double* time) const
 {
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
     if (!knob) {
         *time = 0.;
@@ -823,7 +834,7 @@ AnimatedParam::deleteValueAtTime(double time,
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
     if (!knob) {
         return;
@@ -840,7 +851,7 @@ AnimatedParam::removeAnimation(int dimension)
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
     if (!knob) {
         return;
@@ -852,7 +863,7 @@ double
 AnimatedParam::getDerivativeAtTime(double time,
                                    int dimension) const
 {
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
     if (!knob) {
         return 0.;
@@ -865,7 +876,7 @@ AnimatedParam::getIntegrateFromTimeToTime(double time1,
                                           double time2,
                                           int dimension) const
 {
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
     if (!knob) {
         return 0.;
@@ -876,7 +887,7 @@ AnimatedParam::getIntegrateFromTimeToTime(double time1,
 int
 AnimatedParam::getCurrentTime() const
 {
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
     if (!knob) {
         return 0;
@@ -895,7 +906,7 @@ AnimatedParam::setInterpolationAtTime(double time,
     if (!recordEdit(getInternalKnob())) {
         return false;
     }
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
     if (!knob) {
         return false;
@@ -914,11 +925,9 @@ AnimatedParam::getKeyTangents(double time,
                               double* leftWeight,
                               double* rightWeight) const
 {
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
     if (!knob) {
-        PyErr_SetString(PyExc_ValueError, "The parameter no longer exists.");
-
         return false;
     }
     if ((dimension < 0) || (dimension >= knob->getDimension())) {
@@ -969,11 +978,9 @@ AnimatedParam::setKeyTangents(double time,
     if (IsolatedJob::refusesPythonWrite(getInternalKnob().get())) {
         return;
     }
-    KnobIPtr knob = getInternalKnob();
+    KnobIPtr knob = getLiveKnob();
 
     if (!knob) {
-        PyErr_SetString(PyExc_ValueError, "The parameter no longer exists.");
-
         return;
     }
     if ((dimension < 0) || (dimension >= knob->getDimension())) {
@@ -1021,7 +1028,7 @@ Param::_addAsDependencyOf(int fromExprDimension,
     if ( (thisDimension != -1) && (thisDimension != 0) && ( thisDimension >= getValueCallerKnob->getDimension() ) ) {
         return;
     }
-    if (getValueCallerKnob == expressionKnob) {
+    if ((getValueCallerKnob == expressionKnob) && ((thisDimension < 0) || (thisDimension == fromExprDimension))) {
         return;
     }
 
@@ -1036,7 +1043,7 @@ AnimatedParam::setExpression(const QString& expr,
     if (!checkIsEditable()) {
         return false;
     }
-    KnobIPtr thisKnob = _knob.lock();
+    KnobIPtr thisKnob = lockOrRaise(_knob, "parameter");
     if (!thisKnob) {
         return false;
     }
@@ -1068,7 +1075,7 @@ QString
 AnimatedParam::getExpression(int dimension,
                              bool* hasRetVariable) const
 {
-    KnobIPtr thisKnob = _knob.lock();
+    KnobIPtr thisKnob = lockOrRaise(_knob, "parameter");
     if (!thisKnob) {
         return QString();
     }
@@ -1120,7 +1127,7 @@ AnimatedParam::setDriver(const QString& variable,
     if (!KnobDriver::easingFromString(easing.toStdString(), &easingValue) || !checkIsEditable()) {
         return false;
     }
-    KnobIPtr knob = _knob.lock();
+    KnobIPtr knob = lockOrRaise(_knob, "parameter");
     if (!knob || !recordEdit(knob)) {
         return false;
     }
@@ -1134,7 +1141,7 @@ AnimatedParam::removeDriver(int dimension)
     if (!checkIsEditable()) {
         return false;
     }
-    KnobIPtr knob = _knob.lock();
+    KnobIPtr knob = lockOrRaise(_knob, "parameter");
     if (!knob || !recordEdit(knob)) {
         return false;
     }
@@ -1145,13 +1152,13 @@ AnimatedParam::removeDriver(int dimension)
 bool
 AnimatedParam::hasDriver(int dimension) const
 {
-    return bool(driverOf(_knob.lock(), dimension));
+    return bool(driverOf(lockOrRaise(_knob, "parameter"), dimension));
 }
 
 QString
 AnimatedParam::getDriverVariable(int dimension) const
 {
-    KnobDriverPtr driver = driverOf(_knob.lock(), dimension);
+    KnobDriverPtr driver = driverOf(lockOrRaise(_knob, "parameter"), dimension);
 
     return driver ? QString::fromUtf8(driver->getVariable().c_str()) : QString();
 }
@@ -1159,7 +1166,7 @@ AnimatedParam::getDriverVariable(int dimension) const
 double
 AnimatedParam::getDriverStart(int dimension) const
 {
-    KnobIPtr knob = _knob.lock();
+    KnobIPtr knob = lockOrRaise(_knob, "parameter");
 
     return knob ? getDriverStartAtTime(currentTime(knob, _itemNode), dimension) : 0.;
 }
@@ -1167,7 +1174,7 @@ AnimatedParam::getDriverStart(int dimension) const
 double
 AnimatedParam::getDriverEnd(int dimension) const
 {
-    KnobIPtr knob = _knob.lock();
+    KnobIPtr knob = lockOrRaise(_knob, "parameter");
 
     return knob ? getDriverEndAtTime(currentTime(knob, _itemNode), dimension) : 0.;
 }
@@ -1176,7 +1183,7 @@ double
 AnimatedParam::getDriverStartAtTime(double time,
                                     int dimension) const
 {
-    KnobDriverPtr driver = driverOf(_knob.lock(), dimension);
+    KnobDriverPtr driver = driverOf(lockOrRaise(_knob, "parameter"), dimension);
 
     return driver ? driver->getStartAt(time) : 0.;
 }
@@ -1185,7 +1192,7 @@ double
 AnimatedParam::getDriverEndAtTime(double time,
                                   int dimension) const
 {
-    KnobDriverPtr driver = driverOf(_knob.lock(), dimension);
+    KnobDriverPtr driver = driverOf(lockOrRaise(_knob, "parameter"), dimension);
 
     return driver ? driver->getEndAt(time) : 0.;
 }
@@ -1193,7 +1200,7 @@ AnimatedParam::getDriverEndAtTime(double time,
 int
 AnimatedParam::getDriverStartKeyCount(int dimension) const
 {
-    KnobDriverPtr driver = driverOf(_knob.lock(), dimension);
+    KnobDriverPtr driver = driverOf(lockOrRaise(_knob, "parameter"), dimension);
 
     return (driver && driver->getStartCurve()) ? driver->getStartCurve()->getKeyFramesCount() : 0;
 }
@@ -1201,7 +1208,7 @@ AnimatedParam::getDriverStartKeyCount(int dimension) const
 int
 AnimatedParam::getDriverEndKeyCount(int dimension) const
 {
-    KnobDriverPtr driver = driverOf(_knob.lock(), dimension);
+    KnobDriverPtr driver = driverOf(lockOrRaise(_knob, "parameter"), dimension);
 
     return (driver && driver->getEndCurve()) ? driver->getEndCurve()->getKeyFramesCount() : 0;
 }
@@ -1209,7 +1216,7 @@ AnimatedParam::getDriverEndKeyCount(int dimension) const
 QString
 AnimatedParam::getDriverEasing(int dimension) const
 {
-    KnobDriverPtr driver = driverOf(_knob.lock(), dimension);
+    KnobDriverPtr driver = driverOf(lockOrRaise(_knob, "parameter"), dimension);
 
     return driver ? QString::fromUtf8(KnobDriver::easingToString(driver->getEasing())) : QString();
 }
@@ -1229,7 +1236,7 @@ IntParam::~IntParam()
 int
 IntParam::get() const
 {
-    KnobIntPtr knob = _intKnob.lock();
+    KnobIntPtr knob = lockOrRaise(_intKnob, "parameter");
     if (!knob) {
         return 0;
     }
@@ -1241,7 +1248,7 @@ Int2DTuple
 Int2DParam::get() const
 {
     Int2DTuple ret = {0, 0};
-    KnobIntPtr knob = _intKnob.lock();
+    KnobIntPtr knob = lockOrRaise(_intKnob, "parameter");
     if (!knob) {
         return ret;
     }
@@ -1255,7 +1262,7 @@ Int2DParam::get() const
 Int3DTuple
 Int3DParam::get() const
 {
-    KnobIntPtr knob = _intKnob.lock();
+    KnobIntPtr knob = lockOrRaise(_intKnob, "parameter");
     Int3DTuple ret = {0, 0, 0};
     if (!knob) {
         return ret;
@@ -1271,7 +1278,7 @@ Int3DParam::get() const
 int
 IntParam::get(double frame) const
 {
-    KnobIntPtr knob = _intKnob.lock();
+    KnobIntPtr knob = lockOrRaise(_intKnob, "parameter");
     if (!knob) {
         return 0;
     }
@@ -1283,7 +1290,7 @@ Int2DTuple
 Int2DParam::get(double frame) const
 {
     Int2DTuple ret = {0, 0};
-    KnobIntPtr knob = _intKnob.lock();
+    KnobIntPtr knob = lockOrRaise(_intKnob, "parameter");
     if (!knob) {
         return ret;
     }
@@ -1298,7 +1305,7 @@ Int3DTuple
 Int3DParam::get(double frame) const
 {
     Int3DTuple ret = {0, 0, 0};
-    KnobIntPtr knob = _intKnob.lock();
+    KnobIntPtr knob = lockOrRaise(_intKnob, "parameter");
     if (!knob) {
         return ret;
     }
@@ -1319,7 +1326,7 @@ IntParam::set(int x)
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobIntPtr knob = _intKnob.lock();
+    KnobIntPtr knob = lockOrRaise(_intKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -1336,7 +1343,7 @@ Int2DParam::set(int x,
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobIntPtr knob = _intKnob.lock();
+    KnobIntPtr knob = lockOrRaise(_intKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -1357,7 +1364,7 @@ Int3DParam::set(int x,
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobIntPtr knob = _intKnob.lock();
+    KnobIntPtr knob = lockOrRaise(_intKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -1379,7 +1386,7 @@ IntParam::set(int x,
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobIntPtr knob = _intKnob.lock();
+    KnobIntPtr knob = lockOrRaise(_intKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -1397,7 +1404,7 @@ Int2DParam::set(int x,
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobIntPtr knob = _intKnob.lock();
+    KnobIntPtr knob = lockOrRaise(_intKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -1416,7 +1423,7 @@ Int3DParam::set(int x,
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobIntPtr knob = _intKnob.lock();
+    KnobIntPtr knob = lockOrRaise(_intKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -1426,7 +1433,7 @@ Int3DParam::set(int x,
 int
 IntParam::getValue(int dimension) const
 {
-    KnobIntPtr knob = _intKnob.lock();
+    KnobIntPtr knob = lockOrRaise(_intKnob, "parameter");
     if (!knob) {
         return 0;
     }
@@ -1443,7 +1450,7 @@ IntParam::setValue(int value,
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobIntPtr knob = _intKnob.lock();
+    KnobIntPtr knob = lockOrRaise(_intKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -1454,7 +1461,7 @@ int
 IntParam::getValueAtTime(double time,
                          int dimension) const
 {
-    KnobIntPtr knob = _intKnob.lock();
+    KnobIntPtr knob = lockOrRaise(_intKnob, "parameter");
     if (!knob) {
         return 0;
     }
@@ -1472,7 +1479,7 @@ IntParam::setValueAtTime(int value,
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobIntPtr knob = _intKnob.lock();
+    KnobIntPtr knob = lockOrRaise(_intKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -1486,7 +1493,7 @@ IntParam::setDefaultValue(int value,
     if (!checkIsEditable()) {
         return;
     }
-    KnobIntPtr knob = _intKnob.lock();
+    KnobIntPtr knob = lockOrRaise(_intKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -1496,7 +1503,7 @@ IntParam::setDefaultValue(int value,
 int
 IntParam::getDefaultValue(int dimension) const
 {
-    KnobIntPtr knob = _intKnob.lock();
+    KnobIntPtr knob = lockOrRaise(_intKnob, "parameter");
     if (!knob) {
         return 0;
     }
@@ -1512,7 +1519,7 @@ IntParam::restoreDefaultValue(int dimension)
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobIntPtr knob = _intKnob.lock();
+    KnobIntPtr knob = lockOrRaise(_intKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -1526,7 +1533,7 @@ IntParam::setMinimum(int minimum,
     if (!checkIsEditable()) {
         return;
     }
-    KnobIntPtr knob = _intKnob.lock();
+    KnobIntPtr knob = lockOrRaise(_intKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -1536,7 +1543,7 @@ IntParam::setMinimum(int minimum,
 int
 IntParam::getMinimum(int dimension) const
 {
-    KnobIntPtr knob = _intKnob.lock();
+    KnobIntPtr knob = lockOrRaise(_intKnob, "parameter");
     if (!knob) {
         return 0;
     }
@@ -1550,7 +1557,7 @@ IntParam::setMaximum(int maximum,
     if (!checkIsEditable()) {
         return;
     }
-    KnobIntPtr knob = _intKnob.lock();
+    KnobIntPtr knob = lockOrRaise(_intKnob, "parameter");
     if ( !knob || !knob->isUserKnob() ) {
         return;
     }
@@ -1560,7 +1567,7 @@ IntParam::setMaximum(int maximum,
 int
 IntParam::getMaximum(int dimension) const
 {
-    KnobIntPtr knob = _intKnob.lock();
+    KnobIntPtr knob = lockOrRaise(_intKnob, "parameter");
     if (!knob) {
         return 0;
     }
@@ -1574,7 +1581,7 @@ IntParam::setDisplayMinimum(int minimum,
     if (!checkIsEditable()) {
         return;
     }
-    KnobIntPtr knob = _intKnob.lock();
+    KnobIntPtr knob = lockOrRaise(_intKnob, "parameter");
     if ( !knob || !knob->isUserKnob() ) {
         return;
     }
@@ -1584,7 +1591,7 @@ IntParam::setDisplayMinimum(int minimum,
 int
 IntParam::getDisplayMinimum(int dimension) const
 {
-    KnobIntPtr knob = _intKnob.lock();
+    KnobIntPtr knob = lockOrRaise(_intKnob, "parameter");
     if (!knob) {
         return 0;
     }
@@ -1598,7 +1605,7 @@ IntParam::setDisplayMaximum(int maximum,
     if (!checkIsEditable()) {
         return;
     }
-    KnobIntPtr knob = _intKnob.lock();
+    KnobIntPtr knob = lockOrRaise(_intKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -1608,7 +1615,7 @@ IntParam::setDisplayMaximum(int maximum,
 int
 IntParam::getDisplayMaximum(int dimension) const
 {
-    KnobIntPtr knob = _intKnob.lock();
+    KnobIntPtr knob = lockOrRaise(_intKnob, "parameter");
     if (!knob) {
         return 0;
     }
@@ -1644,7 +1651,7 @@ DoubleParam::~DoubleParam()
 double
 DoubleParam::get() const
 {
-    KnobDoublePtr knob = _doubleKnob.lock();
+    KnobDoublePtr knob = lockOrRaise(_doubleKnob, "parameter");
     if (!knob) {
         return 0.;
     }
@@ -1654,7 +1661,7 @@ DoubleParam::get() const
 Double2DTuple
 Double2DParam::get() const
 {
-    KnobDoublePtr knob = _doubleKnob.lock();
+    KnobDoublePtr knob = lockOrRaise(_doubleKnob, "parameter");
     Double2DTuple ret = {0., 0.};
     if (!knob) {
         return ret;
@@ -1669,7 +1676,7 @@ Double2DParam::get() const
 Double3DTuple
 Double3DParam::get() const
 {
-    KnobDoublePtr knob = _doubleKnob.lock();
+    KnobDoublePtr knob = lockOrRaise(_doubleKnob, "parameter");
     Double3DTuple ret = {0., 0., 0.};
     if (!knob) {
         return ret;
@@ -1685,7 +1692,7 @@ Double3DParam::get() const
 double
 DoubleParam::get(double frame) const
 {
-    KnobDoublePtr knob = _doubleKnob.lock();
+    KnobDoublePtr knob = lockOrRaise(_doubleKnob, "parameter");
     if (!knob) {
         return 0.;
     }
@@ -1696,7 +1703,7 @@ Double2DTuple
 Double2DParam::get(double frame) const
 {
     Double2DTuple ret = {0., 0.};
-    KnobDoublePtr knob = _doubleKnob.lock();
+    KnobDoublePtr knob = lockOrRaise(_doubleKnob, "parameter");
     if (!knob) {
         return ret;
     }
@@ -1710,7 +1717,7 @@ Double2DParam::get(double frame) const
 Double3DTuple
 Double3DParam::get(double frame) const
 {
-    KnobDoublePtr knob = _doubleKnob.lock();
+    KnobDoublePtr knob = lockOrRaise(_doubleKnob, "parameter");
     Double3DTuple ret = {0., 0., 0.};
     if (!knob) {
         return ret;
@@ -1732,7 +1739,7 @@ DoubleParam::set(double x)
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobDoublePtr knob = _doubleKnob.lock();
+    KnobDoublePtr knob = lockOrRaise(_doubleKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -1749,7 +1756,7 @@ Double2DParam::set(double x,
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobDoublePtr knob = _doubleKnob.lock();
+    KnobDoublePtr knob = lockOrRaise(_doubleKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -1768,7 +1775,7 @@ Double3DParam::set(double x,
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobDoublePtr knob = _doubleKnob.lock();
+    KnobDoublePtr knob = lockOrRaise(_doubleKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -1786,7 +1793,7 @@ DoubleParam::set(double x,
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobDoublePtr knob = _doubleKnob.lock();
+    KnobDoublePtr knob = lockOrRaise(_doubleKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -1804,7 +1811,7 @@ Double2DParam::set(double x,
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobDoublePtr knob = _doubleKnob.lock();
+    KnobDoublePtr knob = lockOrRaise(_doubleKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -1818,7 +1825,7 @@ Double2DParam::setUsePointInteract(bool use)
     if (!checkIsEditable()) {
         return;
     }
-    KnobDoublePtr knob = _doubleKnob.lock();
+    KnobDoublePtr knob = lockOrRaise(_doubleKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -1832,7 +1839,7 @@ Double2DParam::setCanAutoFoldDimensions(bool can)
     if (!checkIsEditable()) {
         return;
     }
-    std::shared_ptr<KnobDouble> knob = _doubleKnob.lock();
+    std::shared_ptr<KnobDouble> knob = lockOrRaise(_doubleKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -1852,7 +1859,7 @@ Double3DParam::set(double x,
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobDoublePtr knob = _doubleKnob.lock();
+    KnobDoublePtr knob = lockOrRaise(_doubleKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -1863,7 +1870,7 @@ Double3DParam::set(double x,
 double
 DoubleParam::getValue(int dimension) const
 {
-    KnobDoublePtr knob = _doubleKnob.lock();
+    KnobDoublePtr knob = lockOrRaise(_doubleKnob, "parameter");
     if (!knob) {
         return 0.;
     }
@@ -1880,7 +1887,7 @@ DoubleParam::setValue(double value,
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobDoublePtr knob = _doubleKnob.lock();
+    KnobDoublePtr knob = lockOrRaise(_doubleKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -1891,7 +1898,7 @@ double
 DoubleParam::getValueAtTime(double time,
                             int dimension) const
 {
-    KnobDoublePtr knob = _doubleKnob.lock();
+    KnobDoublePtr knob = lockOrRaise(_doubleKnob, "parameter");
     if (!knob) {
         return 0.;
     }
@@ -1909,7 +1916,7 @@ DoubleParam::setValueAtTime(double value,
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobDoublePtr knob = _doubleKnob.lock();
+    KnobDoublePtr knob = lockOrRaise(_doubleKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -1923,7 +1930,7 @@ DoubleParam::setDefaultValue(double value,
     if (!checkIsEditable()) {
         return;
     }
-    KnobDoublePtr knob = _doubleKnob.lock();
+    KnobDoublePtr knob = lockOrRaise(_doubleKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -1933,7 +1940,7 @@ DoubleParam::setDefaultValue(double value,
 double
 DoubleParam::getDefaultValue(int dimension) const
 {
-    KnobDoublePtr knob = _doubleKnob.lock();
+    KnobDoublePtr knob = lockOrRaise(_doubleKnob, "parameter");
     if (!knob) {
         return 0.;
     }
@@ -1949,7 +1956,7 @@ DoubleParam::restoreDefaultValue(int dimension)
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobDoublePtr knob = _doubleKnob.lock();
+    KnobDoublePtr knob = lockOrRaise(_doubleKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -1963,7 +1970,7 @@ DoubleParam::setMinimum(double minimum,
     if (!checkIsEditable()) {
         return;
     }
-    KnobDoublePtr knob = _doubleKnob.lock();
+    KnobDoublePtr knob = lockOrRaise(_doubleKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -1973,7 +1980,7 @@ DoubleParam::setMinimum(double minimum,
 double
 DoubleParam::getMinimum(int dimension) const
 {
-    KnobDoublePtr knob = _doubleKnob.lock();
+    KnobDoublePtr knob = lockOrRaise(_doubleKnob, "parameter");
     if (!knob) {
         return 0.;
     }
@@ -1987,7 +1994,7 @@ DoubleParam::setMaximum(double maximum,
     if (!checkIsEditable()) {
         return;
     }
-    KnobDoublePtr knob = _doubleKnob.lock();
+    KnobDoublePtr knob = lockOrRaise(_doubleKnob, "parameter");
     if ( !knob || !knob->isUserKnob() ) {
         return;
     }
@@ -1997,7 +2004,7 @@ DoubleParam::setMaximum(double maximum,
 double
 DoubleParam::getMaximum(int dimension) const
 {
-    KnobDoublePtr knob = _doubleKnob.lock();
+    KnobDoublePtr knob = lockOrRaise(_doubleKnob, "parameter");
     if (!knob) {
         return 0.;
     }
@@ -2011,7 +2018,7 @@ DoubleParam::setDisplayMinimum(double minimum,
     if (!checkIsEditable()) {
         return;
     }
-    KnobDoublePtr knob = _doubleKnob.lock();
+    KnobDoublePtr knob = lockOrRaise(_doubleKnob, "parameter");
     if ( !knob || !knob->isUserKnob() ) {
         return;
     }
@@ -2021,7 +2028,7 @@ DoubleParam::setDisplayMinimum(double minimum,
 double
 DoubleParam::getDisplayMinimum(int dimension) const
 {
-    KnobDoublePtr knob = _doubleKnob.lock();
+    KnobDoublePtr knob = lockOrRaise(_doubleKnob, "parameter");
     if (!knob) {
         return 0.;
     }
@@ -2035,7 +2042,7 @@ DoubleParam::setDisplayMaximum(double maximum,
     if (!checkIsEditable()) {
         return;
     }
-    KnobDoublePtr knob = _doubleKnob.lock();
+    KnobDoublePtr knob = lockOrRaise(_doubleKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -2045,7 +2052,7 @@ DoubleParam::setDisplayMaximum(double maximum,
 double
 DoubleParam::getDisplayMaximum(int dimension) const
 {
-    KnobDoublePtr knob = _doubleKnob.lock();
+    KnobDoublePtr knob = lockOrRaise(_doubleKnob, "parameter");
     if (!knob) {
         return 0.;
     }
@@ -2082,7 +2089,7 @@ ColorTuple
 ColorParam::get() const
 {
     ColorTuple ret = {0., 0., 0., 0.};
-    KnobColorPtr knob = _colorKnob.lock();
+    KnobColorPtr knob = lockOrRaise(_colorKnob, "parameter");
     if (!knob) {
         return ret;
     }
@@ -2098,7 +2105,7 @@ ColorTuple
 ColorParam::get(double frame) const
 {
     ColorTuple ret = {0., 0., 0., 0.};
-    KnobColorPtr knob = _colorKnob.lock();
+    KnobColorPtr knob = lockOrRaise(_colorKnob, "parameter");
     if (!knob) {
         return ret;
     }
@@ -2122,7 +2129,7 @@ ColorParam::set(double r,
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobColorPtr knob = _colorKnob.lock();
+    KnobColorPtr knob = lockOrRaise(_colorKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -2149,7 +2156,7 @@ ColorParam::set(double r,
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobColorPtr knob = _colorKnob.lock();
+    KnobColorPtr knob = lockOrRaise(_colorKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -2167,7 +2174,7 @@ ColorParam::set(double r,
 double
 ColorParam::getValue(int dimension) const
 {
-    KnobColorPtr knob = _colorKnob.lock();
+    KnobColorPtr knob = lockOrRaise(_colorKnob, "parameter");
     if (!knob) {
         return 0.;
     }
@@ -2184,7 +2191,7 @@ ColorParam::setValue(double value,
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobColorPtr knob = _colorKnob.lock();
+    KnobColorPtr knob = lockOrRaise(_colorKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -2195,7 +2202,7 @@ double
 ColorParam::getValueAtTime(double time,
                            int dimension) const
 {
-    KnobColorPtr knob = _colorKnob.lock();
+    KnobColorPtr knob = lockOrRaise(_colorKnob, "parameter");
     if (!knob) {
         return 0.;
     }
@@ -2213,7 +2220,7 @@ ColorParam::setValueAtTime(double value,
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobColorPtr knob = _colorKnob.lock();
+    KnobColorPtr knob = lockOrRaise(_colorKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -2227,7 +2234,7 @@ ColorParam::setDefaultValue(double value,
     if (!checkIsEditable()) {
         return;
     }
-    KnobColorPtr knob = _colorKnob.lock();
+    KnobColorPtr knob = lockOrRaise(_colorKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -2237,7 +2244,7 @@ ColorParam::setDefaultValue(double value,
 double
 ColorParam::getDefaultValue(int dimension) const
 {
-    KnobColorPtr knob = _colorKnob.lock();
+    KnobColorPtr knob = lockOrRaise(_colorKnob, "parameter");
     if (!knob) {
         return 0.;
     }
@@ -2253,7 +2260,7 @@ ColorParam::restoreDefaultValue(int dimension)
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobColorPtr knob = _colorKnob.lock();
+    KnobColorPtr knob = lockOrRaise(_colorKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -2267,7 +2274,7 @@ ColorParam::setMinimum(double minimum,
     if (!checkIsEditable()) {
         return;
     }
-    KnobColorPtr knob = _colorKnob.lock();
+    KnobColorPtr knob = lockOrRaise(_colorKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -2277,7 +2284,7 @@ ColorParam::setMinimum(double minimum,
 double
 ColorParam::getMinimum(int dimension) const
 {
-    KnobColorPtr knob = _colorKnob.lock();
+    KnobColorPtr knob = lockOrRaise(_colorKnob, "parameter");
     if (!knob) {
         return 0.;
     }
@@ -2291,7 +2298,7 @@ ColorParam::setMaximum(double maximum,
     if (!checkIsEditable()) {
         return;
     }
-    KnobColorPtr knob = _colorKnob.lock();
+    KnobColorPtr knob = lockOrRaise(_colorKnob, "parameter");
     if ( !knob || !knob->isUserKnob() ) {
         return;
     }
@@ -2301,7 +2308,7 @@ ColorParam::setMaximum(double maximum,
 double
 ColorParam::getMaximum(int dimension) const
 {
-    KnobColorPtr knob = _colorKnob.lock();
+    KnobColorPtr knob = lockOrRaise(_colorKnob, "parameter");
     if (!knob) {
         return 0.;
     }
@@ -2315,7 +2322,7 @@ ColorParam::setDisplayMinimum(double minimum,
     if (!checkIsEditable()) {
         return;
     }
-    KnobColorPtr knob = _colorKnob.lock();
+    KnobColorPtr knob = lockOrRaise(_colorKnob, "parameter");
     if ( !knob || !knob->isUserKnob() ) {
         return;
     }
@@ -2325,7 +2332,7 @@ ColorParam::setDisplayMinimum(double minimum,
 double
 ColorParam::getDisplayMinimum(int dimension) const
 {
-    KnobColorPtr knob = _colorKnob.lock();
+    KnobColorPtr knob = lockOrRaise(_colorKnob, "parameter");
     if (!knob) {
         return 0.;
     }
@@ -2339,7 +2346,7 @@ ColorParam::setDisplayMaximum(double maximum,
     if (!checkIsEditable()) {
         return;
     }
-    KnobColorPtr knob = _colorKnob.lock();
+    KnobColorPtr knob = lockOrRaise(_colorKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -2349,7 +2356,7 @@ ColorParam::setDisplayMaximum(double maximum,
 double
 ColorParam::getDisplayMaximum(int dimension) const
 {
-    KnobColorPtr knob = _colorKnob.lock();
+    KnobColorPtr knob = lockOrRaise(_colorKnob, "parameter");
     if (!knob) {
         return 0.;
     }
@@ -2384,7 +2391,7 @@ ChoiceParam::~ChoiceParam()
 int
 ChoiceParam::get() const
 {
-    KnobChoicePtr knob = _choiceKnob.lock();
+    KnobChoicePtr knob = lockOrRaise(_choiceKnob, "parameter");
     if (!knob) {
         return 0;
     }
@@ -2394,7 +2401,7 @@ ChoiceParam::get() const
 int
 ChoiceParam::get(double frame) const
 {
-    KnobChoicePtr knob = _choiceKnob.lock();
+    KnobChoicePtr knob = lockOrRaise(_choiceKnob, "parameter");
     if (!knob) {
         return 0;
     }
@@ -2410,7 +2417,7 @@ ChoiceParam::set(int x)
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobChoicePtr knob = _choiceKnob.lock();
+    KnobChoicePtr knob = lockOrRaise(_choiceKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -2427,7 +2434,7 @@ ChoiceParam::set(int x,
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobChoicePtr knob = _choiceKnob.lock();
+    KnobChoicePtr knob = lockOrRaise(_choiceKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -2443,7 +2450,7 @@ ChoiceParam::set(const QString& label)
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobChoicePtr knob = _choiceKnob.lock();
+    KnobChoicePtr knob = lockOrRaise(_choiceKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -2455,7 +2462,7 @@ ChoiceParam::set(const QString& label)
 int
 ChoiceParam::getValue() const
 {
-    KnobChoicePtr knob = _choiceKnob.lock();
+    KnobChoicePtr knob = lockOrRaise(_choiceKnob, "parameter");
     if (!knob) {
         return 0;
     }
@@ -2471,7 +2478,7 @@ ChoiceParam::setValue(int value)
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobChoicePtr knob = _choiceKnob.lock();
+    KnobChoicePtr knob = lockOrRaise(_choiceKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -2493,7 +2500,7 @@ ChoiceParam::setValue(const QString& label)
 int
 ChoiceParam::getValueAtTime(double time) const
 {
-    KnobChoicePtr knob = _choiceKnob.lock();
+    KnobChoicePtr knob = lockOrRaise(_choiceKnob, "parameter");
     if (!knob) {
         return 0;
     }
@@ -2510,7 +2517,7 @@ ChoiceParam::setValueAtTime(int value,
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobChoicePtr knob = _choiceKnob.lock();
+    KnobChoicePtr knob = lockOrRaise(_choiceKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -2523,7 +2530,7 @@ ChoiceParam::setDefaultValue(int value)
     if (!checkIsEditable()) {
         return;
     }
-    KnobChoicePtr knob = _choiceKnob.lock();
+    KnobChoicePtr knob = lockOrRaise(_choiceKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -2536,7 +2543,7 @@ ChoiceParam::setDefaultValue(const QString& value)
     if (!checkIsEditable()) {
         return;
     }
-    KnobChoicePtr knob = _choiceKnob.lock();
+    KnobChoicePtr knob = lockOrRaise(_choiceKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -2546,7 +2553,7 @@ ChoiceParam::setDefaultValue(const QString& value)
 int
 ChoiceParam::getDefaultValue() const
 {
-    KnobChoicePtr knob = _choiceKnob.lock();
+    KnobChoicePtr knob = lockOrRaise(_choiceKnob, "parameter");
     if (!knob) {
         return 0;
     }
@@ -2562,7 +2569,7 @@ ChoiceParam::restoreDefaultValue()
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobChoicePtr knob = _choiceKnob.lock();
+    KnobChoicePtr knob = lockOrRaise(_choiceKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -2576,7 +2583,7 @@ ChoiceParam::addOption(const QString& option,
     if (!checkIsEditable()) {
         return;
     }
-    KnobChoicePtr knob = _choiceKnob.lock();
+    KnobChoicePtr knob = lockOrRaise(_choiceKnob, "parameter");
 
     if ( !knob || !knob->isUserKnob() ) {
         return;
@@ -2592,7 +2599,7 @@ ChoiceParam::setOptions(const std::list<std::pair<QString, QString> >& options)
     if (!checkIsEditable()) {
         return;
     }
-    KnobChoicePtr knob = _choiceKnob.lock();
+    KnobChoicePtr knob = lockOrRaise(_choiceKnob, "parameter");
 
     if ( !knob || !knob->isUserKnob() ) {
         return;
@@ -2608,7 +2615,7 @@ ChoiceParam::setOptions(const std::list<std::pair<QString, QString> >& options)
 QString
 ChoiceParam::getOption(int index) const
 {
-    KnobChoicePtr knob = _choiceKnob.lock();
+    KnobChoicePtr knob = lockOrRaise(_choiceKnob, "parameter");
     if (!knob) {
         return QString();
     }
@@ -2624,7 +2631,7 @@ ChoiceParam::getOption(int index) const
 int
 ChoiceParam::getNumOptions() const
 {
-    KnobChoicePtr knob = _choiceKnob.lock();
+    KnobChoicePtr knob = lockOrRaise(_choiceKnob, "parameter");
     if (!knob) {
         return 0;
     }
@@ -2635,7 +2642,7 @@ QStringList
 ChoiceParam::getOptions() const
 {
     QStringList ret;
-    KnobChoicePtr knob = _choiceKnob.lock();
+    KnobChoicePtr knob = lockOrRaise(_choiceKnob, "parameter");
     if (!knob) {
         return ret;
     }
@@ -2678,7 +2685,7 @@ BooleanParam::~BooleanParam()
 bool
 BooleanParam::get() const
 {
-    KnobBoolPtr knob = _boolKnob.lock();
+    KnobBoolPtr knob = lockOrRaise(_boolKnob, "parameter");
     if (!knob) {
         return false;
     }
@@ -2689,7 +2696,7 @@ BooleanParam::get() const
 bool
 BooleanParam::get(double frame) const
 {
-    KnobBoolPtr knob = _boolKnob.lock();
+    KnobBoolPtr knob = lockOrRaise(_boolKnob, "parameter");
     if (!knob) {
         return false;
     }
@@ -2706,7 +2713,7 @@ BooleanParam::set(bool x)
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobBoolPtr knob = _boolKnob.lock();
+    KnobBoolPtr knob = lockOrRaise(_boolKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -2724,7 +2731,7 @@ BooleanParam::set(bool x,
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobBoolPtr knob = _boolKnob.lock();
+    KnobBoolPtr knob = lockOrRaise(_boolKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -2735,7 +2742,7 @@ BooleanParam::set(bool x,
 bool
 BooleanParam::getValue() const
 {
-    KnobBoolPtr knob = _boolKnob.lock();
+    KnobBoolPtr knob = lockOrRaise(_boolKnob, "parameter");
     if (!knob) {
         return false;
     }
@@ -2752,7 +2759,7 @@ BooleanParam::setValue(bool value)
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobBoolPtr knob = _boolKnob.lock();
+    KnobBoolPtr knob = lockOrRaise(_boolKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -2763,7 +2770,7 @@ BooleanParam::setValue(bool value)
 bool
 BooleanParam::getValueAtTime(double time) const
 {
-    KnobBoolPtr knob = _boolKnob.lock();
+    KnobBoolPtr knob = lockOrRaise(_boolKnob, "parameter");
     if (!knob) {
         return false;
     }
@@ -2781,7 +2788,7 @@ BooleanParam::setValueAtTime(bool value,
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobBoolPtr knob = _boolKnob.lock();
+    KnobBoolPtr knob = lockOrRaise(_boolKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -2795,7 +2802,7 @@ BooleanParam::setDefaultValue(bool value)
     if (!checkIsEditable()) {
         return;
     }
-    KnobBoolPtr knob = _boolKnob.lock();
+    KnobBoolPtr knob = lockOrRaise(_boolKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -2806,7 +2813,7 @@ BooleanParam::setDefaultValue(bool value)
 bool
 BooleanParam::getDefaultValue() const
 {
-    KnobBoolPtr knob = _boolKnob.lock();
+    KnobBoolPtr knob = lockOrRaise(_boolKnob, "parameter");
     if (!knob) {
         return false;
     }
@@ -2823,7 +2830,7 @@ BooleanParam::restoreDefaultValue()
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobBoolPtr knob = _boolKnob.lock();
+    KnobBoolPtr knob = lockOrRaise(_boolKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -2862,7 +2869,7 @@ StringParamBase::~StringParamBase()
 QString
 StringParamBase::get() const
 {
-    KnobStringBasePtr knob = _stringKnob.lock();
+    KnobStringBasePtr knob = lockOrRaise(_stringKnob, "parameter");
     if (!knob) {
         return QString();
     }
@@ -2873,7 +2880,7 @@ StringParamBase::get() const
 QString
 StringParamBase::get(double frame) const
 {
-    KnobStringBasePtr knob = _stringKnob.lock();
+    KnobStringBasePtr knob = lockOrRaise(_stringKnob, "parameter");
     if (!knob) {
         return QString();
     }
@@ -2890,7 +2897,7 @@ StringParamBase::set(const QString& x)
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobStringBasePtr knob = _stringKnob.lock();
+    KnobStringBasePtr knob = lockOrRaise(_stringKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -2908,7 +2915,7 @@ StringParamBase::set(const QString& x,
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobStringBasePtr knob = _stringKnob.lock();
+    KnobStringBasePtr knob = lockOrRaise(_stringKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -2919,7 +2926,7 @@ StringParamBase::set(const QString& x,
 QString
 StringParamBase::getValue() const
 {
-    KnobStringBasePtr knob = _stringKnob.lock();
+    KnobStringBasePtr knob = lockOrRaise(_stringKnob, "parameter");
     if (!knob) {
         return QString();
     }
@@ -2936,7 +2943,7 @@ StringParamBase::setValue(const QString& value)
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobStringBasePtr knob = _stringKnob.lock();
+    KnobStringBasePtr knob = lockOrRaise(_stringKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -2947,7 +2954,7 @@ StringParamBase::setValue(const QString& value)
 QString
 StringParamBase::getValueAtTime(double time) const
 {
-    KnobStringBasePtr knob = _stringKnob.lock();
+    KnobStringBasePtr knob = lockOrRaise(_stringKnob, "parameter");
     if (!knob) {
         return QString();
     }
@@ -2965,7 +2972,7 @@ StringParamBase::setValueAtTime(const QString& value,
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobStringBasePtr knob = _stringKnob.lock();
+    KnobStringBasePtr knob = lockOrRaise(_stringKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -2979,7 +2986,7 @@ StringParamBase::setDefaultValue(const QString& value)
     if (!checkIsEditable()) {
         return;
     }
-    KnobStringBasePtr knob = _stringKnob.lock();
+    KnobStringBasePtr knob = lockOrRaise(_stringKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -2990,7 +2997,7 @@ StringParamBase::setDefaultValue(const QString& value)
 QString
 StringParamBase::getDefaultValue() const
 {
-    KnobStringBasePtr knob = _stringKnob.lock();
+    KnobStringBasePtr knob = lockOrRaise(_stringKnob, "parameter");
     if (!knob) {
         return QString();
     }
@@ -3007,7 +3014,7 @@ StringParamBase::restoreDefaultValue()
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobStringBasePtr knob = _stringKnob.lock();
+    KnobStringBasePtr knob = lockOrRaise(_stringKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -3048,7 +3055,7 @@ StringParam::setType(StringParam::TypeEnum type)
     if (!checkIsEditable()) {
         return;
     }
-    KnobStringPtr knob = _sKnob.lock();
+    KnobStringPtr knob = lockOrRaise(_sKnob, "parameter");
 
     if ( !knob || !knob->isUserKnob() ) {
         return;
@@ -3091,7 +3098,7 @@ FileParam::setSequenceEnabled(bool enabled)
     if (!checkIsEditable()) {
         return;
     }
-    KnobFilePtr k = _sKnob.lock();
+    KnobFilePtr k = lockOrRaise(_sKnob, "parameter");
 
     if ( !k || !k->isUserKnob() ) {
         return;
@@ -3107,7 +3114,7 @@ FileParam::openFile()
     if (!checkIsEditable()) {
         return;
     }
-    KnobFilePtr k = _sKnob.lock();
+    KnobFilePtr k = lockOrRaise(_sKnob, "parameter");
 
     if (k) {
         k->open_file();
@@ -3117,7 +3124,7 @@ FileParam::openFile()
 void
 FileParam::reloadFile()
 {
-    KnobFilePtr k = _sKnob.lock();
+    KnobFilePtr k = lockOrRaise(_sKnob, "parameter");
 
     if (!k) {
         return;
@@ -3152,7 +3159,7 @@ OutputFileParam::setSequenceEnabled(bool enabled)
     if (!checkIsEditable()) {
         return;
     }
-    KnobOutputFilePtr knob = _sKnob.lock();
+    KnobOutputFilePtr knob = lockOrRaise(_sKnob, "parameter");
 
     if ( !knob || !knob->isUserKnob() ) {
         return;
@@ -3170,7 +3177,7 @@ OutputFileParam::openFile()
     if (!checkIsEditable()) {
         return;
     }
-    KnobOutputFilePtr knob = _sKnob.lock();
+    KnobOutputFilePtr knob = lockOrRaise(_sKnob, "parameter");
 
     if ( !knob || !knob->isUserKnob() ) {
         return;
@@ -3196,7 +3203,7 @@ PathParam::setAsMultiPathTable()
     if (!checkIsEditable()) {
         return;
     }
-    KnobPathPtr knob = _sKnob.lock();
+    KnobPathPtr knob = lockOrRaise(_sKnob, "parameter");
 
     if ( !knob || !knob->isUserKnob() ) {
         return;
@@ -3213,7 +3220,7 @@ PathParam::setTable(const std::list<std::vector<std::string> >& table)
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobPathPtr k = _sKnob.lock();
+    KnobPathPtr k = lockOrRaise(_sKnob, "parameter");
     if (!k) {
         return;
     }
@@ -3230,7 +3237,7 @@ PathParam::setTable(const std::list<std::vector<std::string> >& table)
 void
 PathParam::getTable(std::list<std::vector<std::string> >* table) const
 {
-    KnobPathPtr k = _sKnob.lock();
+    KnobPathPtr k = lockOrRaise(_sKnob, "parameter");
     if (!k) {
         return;
     }
@@ -3271,7 +3278,7 @@ checkRenderVarsRow(const std::vector<std::string>& row)
 void
 RenderVarsParam::getTable(std::list<std::vector<std::string>>* table) const
 {
-    KnobRenderVarsPtr knob = _tKnob.lock();
+    KnobRenderVarsPtr knob = lockOrRaise(_tKnob, "parameter");
 
     if (!knob) {
         return;
@@ -3297,7 +3304,7 @@ RenderVarsParam::setTable(const std::list<std::vector<std::string>>& table)
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobRenderVarsPtr knob = _tKnob.lock();
+    KnobRenderVarsPtr knob = lockOrRaise(_tKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -3316,7 +3323,7 @@ RenderVarsParam::appendRow(const std::vector<std::string>& row)
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobRenderVarsPtr knob = _tKnob.lock();
+    KnobRenderVarsPtr knob = lockOrRaise(_tKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -3330,7 +3337,7 @@ RenderVarsParam::appendRow(const std::vector<std::string>& row)
 void
 RenderVarsParam::removeRow(int index)
 {
-    KnobRenderVarsPtr knob = _tKnob.lock();
+    KnobRenderVarsPtr knob = lockOrRaise(_tKnob, "parameter");
 
     if (!knob) {
         return;
@@ -3404,7 +3411,7 @@ ChannelSetParam::getRows(std::list<std::string>* modes,
                          std::list<std::string>* layersOrPatterns,
                          std::list<std::list<std::string>>* channels) const
 {
-    KnobChannelSetPtr knob = _tKnob.lock();
+    KnobChannelSetPtr knob = lockOrRaise(_tKnob, "parameter");
 
     if (!knob) {
         return;
@@ -3426,7 +3433,7 @@ ChannelSetParam::setNone()
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobChannelSetPtr knob = _tKnob.lock();
+    KnobChannelSetPtr knob = lockOrRaise(_tKnob, "parameter");
 
     if (!knob) {
         return;
@@ -3447,7 +3454,7 @@ ChannelSetParam::setAll()
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobChannelSetPtr knob = _tKnob.lock();
+    KnobChannelSetPtr knob = lockOrRaise(_tKnob, "parameter");
 
     if (!knob) {
         return;
@@ -3470,7 +3477,7 @@ ChannelSetParam::setLayer(const QString& layerID,
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobChannelSetPtr knob = _tKnob.lock();
+    KnobChannelSetPtr knob = lockOrRaise(_tKnob, "parameter");
 
     if (!knob) {
         return;
@@ -3493,7 +3500,7 @@ ChannelSetParam::setChannels(const QStringList& channels,
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobChannelSetPtr knob = _tKnob.lock();
+    KnobChannelSetPtr knob = lockOrRaise(_tKnob, "parameter");
 
     if (!knob) {
         return;
@@ -3516,7 +3523,7 @@ ChannelSetParam::setRegex(const QString& pattern,
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobChannelSetPtr knob = _tKnob.lock();
+    KnobChannelSetPtr knob = lockOrRaise(_tKnob, "parameter");
 
     if (!knob) {
         return;
@@ -3538,7 +3545,7 @@ ChannelSetParam::setExcludedChannels(const QStringList& channels,
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobChannelSetPtr knob = _tKnob.lock();
+    KnobChannelSetPtr knob = lockOrRaise(_tKnob, "parameter");
 
     if (!knob) {
         return;
@@ -3555,7 +3562,7 @@ QStringList
 ChannelSetParam::getExcludedChannels(int row) const
 {
     QStringList ret;
-    KnobChannelSetPtr knob = _tKnob.lock();
+    KnobChannelSetPtr knob = lockOrRaise(_tKnob, "parameter");
 
     if (!knob) {
         return ret;
@@ -3582,7 +3589,7 @@ ChannelSetParam::addLayer(const QString& layerID,
     if (!recordEdit(getInternalKnob())) {
         return -1;
     }
-    KnobChannelSetPtr knob = _tKnob.lock();
+    KnobChannelSetPtr knob = lockOrRaise(_tKnob, "parameter");
 
     if (!knob) {
         return -1;
@@ -3601,7 +3608,7 @@ ChannelSetParam::addRegex(const QString& pattern)
     if (!recordEdit(getInternalKnob())) {
         return -1;
     }
-    KnobChannelSetPtr knob = _tKnob.lock();
+    KnobChannelSetPtr knob = lockOrRaise(_tKnob, "parameter");
 
     if (!knob) {
         return -1;
@@ -3619,7 +3626,7 @@ ChannelSetParam::removeRow(int row)
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobChannelSetPtr knob = _tKnob.lock();
+    KnobChannelSetPtr knob = lockOrRaise(_tKnob, "parameter");
 
     if (!knob) {
         return;
@@ -3634,7 +3641,7 @@ ChannelSetParam::removeRow(int row)
 QString
 ChannelSetParam::getSummary() const
 {
-    KnobChannelSetPtr knob = _tKnob.lock();
+    KnobChannelSetPtr knob = lockOrRaise(_tKnob, "parameter");
 
     if (!knob) {
         return QString();
@@ -3658,7 +3665,7 @@ LayerSelectParam::~LayerSelectParam()
 QString
 LayerSelectParam::getLayer() const
 {
-    KnobLayerSelectPtr knob = _tKnob.lock();
+    KnobLayerSelectPtr knob = lockOrRaise(_tKnob, "parameter");
 
     if (!knob) {
         return QString();
@@ -3676,7 +3683,7 @@ LayerSelectParam::setLayer(const QString& layerID)
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobLayerSelectPtr knob = _tKnob.lock();
+    KnobLayerSelectPtr knob = lockOrRaise(_tKnob, "parameter");
 
     if (!knob) {
         return;
@@ -3688,7 +3695,7 @@ QStringList
 LayerSelectParam::getChannels() const
 {
     QStringList ret;
-    KnobLayerSelectPtr knob = _tKnob.lock();
+    KnobLayerSelectPtr knob = lockOrRaise(_tKnob, "parameter");
 
     if (!knob) {
         return ret;
@@ -3710,7 +3717,7 @@ LayerSelectParam::setChannels(const QStringList& channels)
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobLayerSelectPtr knob = _tKnob.lock();
+    KnobLayerSelectPtr knob = lockOrRaise(_tKnob, "parameter");
 
     if (!knob) {
         return;
@@ -3726,7 +3733,7 @@ LayerSelectParam::setChannels(const QStringList& channels)
 QString
 LayerSelectParam::getSummary() const
 {
-    KnobLayerSelectPtr knob = _tKnob.lock();
+    KnobLayerSelectPtr knob = lockOrRaise(_tKnob, "parameter");
 
     if (!knob) {
         return QString();
@@ -3750,7 +3757,7 @@ ChannelSelectParam::~ChannelSelectParam()
 QString
 ChannelSelectParam::get() const
 {
-    KnobChannelSelectPtr knob = _tKnob.lock();
+    KnobChannelSelectPtr knob = lockOrRaise(_tKnob, "parameter");
 
     if (!knob) {
         return QString();
@@ -3768,7 +3775,7 @@ ChannelSelectParam::set(const QString& value)
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobChannelSelectPtr knob = _tKnob.lock();
+    KnobChannelSelectPtr knob = lockOrRaise(_tKnob, "parameter");
 
     if (!knob) {
         return;
@@ -3785,7 +3792,7 @@ ChannelSelectParam::setNone()
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobChannelSelectPtr knob = _tKnob.lock();
+    KnobChannelSelectPtr knob = lockOrRaise(_tKnob, "parameter");
 
     if (!knob) {
         return;
@@ -3796,7 +3803,7 @@ ChannelSelectParam::setNone()
 bool
 ChannelSelectParam::isNone() const
 {
-    KnobChannelSelectPtr knob = _tKnob.lock();
+    KnobChannelSelectPtr knob = lockOrRaise(_tKnob, "parameter");
 
     if (!knob) {
         return true;
@@ -3808,7 +3815,7 @@ ChannelSelectParam::isNone() const
 QString
 ChannelSelectParam::getSummary() const
 {
-    KnobChannelSelectPtr knob = _tKnob.lock();
+    KnobChannelSelectPtr knob = lockOrRaise(_tKnob, "parameter");
 
     if (!knob) {
         return QString();
@@ -4072,20 +4079,21 @@ shuffleMapFormatDst(const KnobShuffleMapPtr& knob,
 }
 
 /**
- * @brief dst's channel resolved through the owning Shuffle's getEffectiveSource(), which
+ * @brief dst's channel resolved through the owning node's getEffectiveSource(), which
  * turns an implicit source into 0 for a None slot or a channel beyond its layer's channel
  * count. Falls back to the knob's own stored-or-identity source when the knob is not
- * currently attached to a Shuffle node.
+ * currently attached to a ShuffleMapHolder node.
  **/
 static ShuffleSource
 shuffleMapEffectiveSource(const KnobShuffleMapPtr& knob,
                           int outSlot,
                           int outIndex)
 {
-    Shuffle* effect = dynamic_cast<Shuffle*>(knob->getHolder());
+    KnobHolder* holder = knob->getHolder();
+    ShuffleMapHolder* effect = dynamic_cast<ShuffleMapHolder*>(holder);
 
     if (effect) {
-        AppInstancePtr app = effect->getApp();
+        AppInstancePtr app = holder->getApp();
         const double time = app ? app->getTimeLine()->currentFrame() : 0.;
 
         return effect->getEffectiveSource(outSlot, outIndex, time, ViewIdx(0));
@@ -4172,7 +4180,7 @@ ShuffleMapParam::connect(const QString& src,
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobShuffleMapPtr knob = _tKnob.lock();
+    KnobShuffleMapPtr knob = lockOrRaise(_tKnob, "parameter");
 
     if (!knob) {
         return;
@@ -4200,7 +4208,7 @@ ShuffleMapParam::disconnect(const QString& dst)
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobShuffleMapPtr knob = _tKnob.lock();
+    KnobShuffleMapPtr knob = lockOrRaise(_tKnob, "parameter");
 
     if (!knob) {
         return;
@@ -4217,7 +4225,7 @@ ShuffleMapParam::disconnect(const QString& dst)
 QString
 ShuffleMapParam::getSource(const QString& dst) const
 {
-    KnobShuffleMapPtr knob = _tKnob.lock();
+    KnobShuffleMapPtr knob = lockOrRaise(_tKnob, "parameter");
 
     if (!knob) {
         return QString();
@@ -4237,7 +4245,7 @@ std::map<std::string, std::string>
 ShuffleMapParam::getConnections() const
 {
     std::map<std::string, std::string> ret;
-    KnobShuffleMapPtr knob = _tKnob.lock();
+    KnobShuffleMapPtr knob = lockOrRaise(_tKnob, "parameter");
 
     if (!knob) {
         return ret;
@@ -4274,7 +4282,7 @@ ShuffleMapParam::reset()
     if (!recordEdit(getInternalKnob())) {
         return;
     }
-    KnobShuffleMapPtr knob = _tKnob.lock();
+    KnobShuffleMapPtr knob = lockOrRaise(_tKnob, "parameter");
 
     if (!knob) {
         return;
@@ -4307,7 +4315,7 @@ ButtonParam::~ButtonParam()
 void
 ButtonParam::trigger()
 {
-    KnobButtonPtr knob = _buttonKnob.lock();
+    KnobButtonPtr knob = lockOrRaise(_buttonKnob, "parameter");
     if (!knob) {
         return;
     }
@@ -4321,10 +4329,8 @@ ButtonParam::trigger()
 void
 ButtonParam::setScript(const QString& script)
 {
-    KnobButtonPtr knob = _buttonKnob.lock();
+    KnobButtonPtr knob = lockOrRaise(_buttonKnob, "parameter");
     if (!knob) {
-        PyErr_SetString(PyExc_ValueError, "The parameter no longer exists.");
-
         return;
     }
     if (!knob->isUserKnob()) {
@@ -4351,10 +4357,8 @@ ButtonParam::setScript(const QString& script)
 QString
 ButtonParam::getScript() const
 {
-    KnobButtonPtr knob = _buttonKnob.lock();
+    KnobButtonPtr knob = lockOrRaise(_buttonKnob, "parameter");
     if (!knob) {
-        PyErr_SetString(PyExc_ValueError, "The parameter no longer exists.");
-
         return QString();
     }
 
@@ -4394,12 +4398,12 @@ GroupParam::addParam(const Param* param)
     if (!param) {
         return;
     }
-    KnobIPtr knob = param->getInternalKnob();
+    KnobIPtr knob = param->getLiveKnob();
 
     if (!knob || !knob->isUserKnob() || !checkHolderIsEditable(knob->getHolder())) {
         return;
     }
-    KnobGroupPtr group = _groupKnob.lock();
+    KnobGroupPtr group = lockOrRaise(_groupKnob, "parameter");
     if (!group) {
         return;
     }
@@ -4412,7 +4416,7 @@ GroupParam::setAsTab()
     if (!checkIsEditable()) {
         return;
     }
-    KnobGroupPtr group = _groupKnob.lock();
+    KnobGroupPtr group = lockOrRaise(_groupKnob, "parameter");
     if ( !group || !group->isUserKnob() ) {
         return;
     }
@@ -4425,7 +4429,7 @@ GroupParam::setOpened(bool opened)
     if (!checkIsEditable()) {
         return;
     }
-    KnobGroupPtr group = _groupKnob.lock();
+    KnobGroupPtr group = lockOrRaise(_groupKnob, "parameter");
     if (!group) {
         return;
     }
@@ -4435,7 +4439,7 @@ GroupParam::setOpened(bool opened)
 bool
 GroupParam::getIsOpened() const
 {
-    KnobGroupPtr group = _groupKnob.lock();
+    KnobGroupPtr group = lockOrRaise(_groupKnob, "parameter");
     if (!group) {
         return false;
     }
@@ -4463,12 +4467,12 @@ PageParam::addParam(const Param* param)
     if (!param) {
         return;
     }
-    KnobIPtr knob = param->getInternalKnob();
+    KnobIPtr knob = param->getLiveKnob();
 
     if (!knob || !knob->isUserKnob() || !checkHolderIsEditable(knob->getHolder())) {
         return;
     }
-    KnobPagePtr pageKnob = _pageKnob.lock();
+    KnobPagePtr pageKnob = lockOrRaise(_pageKnob, "parameter");
 
     if ( !pageKnob ) {
         return;
@@ -4496,7 +4500,7 @@ ParametricParam::setCurveColor(int dimension,
     if (!checkIsEditable()) {
         return;
     }
-    KnobParametricPtr param = _parametricKnob.lock();
+    KnobParametricPtr param = lockOrRaise(_parametricKnob, "parameter");
     if (!param) {
         return;
     }
@@ -4507,7 +4511,7 @@ void
 ParametricParam::getCurveColor(int dimension,
                                ColorTuple& ret) const
 {
-    KnobParametricPtr param = _parametricKnob.lock();
+    KnobParametricPtr param = lockOrRaise(_parametricKnob, "parameter");
     if (!param) {
         return;
     }
@@ -4527,7 +4531,7 @@ ParametricParam::addControlPoint(int dimension,
     if (!recordEdit(getInternalKnob())) {
         return eStatusFailed;
     }
-    KnobParametricPtr param = _parametricKnob.lock();
+    KnobParametricPtr param = lockOrRaise(_parametricKnob, "parameter");
     if (!param) {
         return eStatusFailed;
     }
@@ -4548,7 +4552,7 @@ ParametricParam::addControlPoint(int dimension,
     if (!recordEdit(getInternalKnob())) {
         return eStatusFailed;
     }
-    KnobParametricPtr param = _parametricKnob.lock();
+    KnobParametricPtr param = lockOrRaise(_parametricKnob, "parameter");
     if (!param) {
         return eStatusFailed;
     }
@@ -4572,7 +4576,7 @@ ParametricParam::addControlPointWithWeights(int dimension,
     if (IsolatedJob::refusesPythonWrite(getInternalKnob().get())) {
         return eStatusFailed;
     }
-    KnobParametricPtr param = _parametricKnob.lock();
+    KnobParametricPtr param = lockOrRaise(_parametricKnob, "parameter");
     if (!param) {
         return eStatusFailed;
     }
@@ -4594,7 +4598,7 @@ double
 ParametricParam::getValue(int dimension,
                           double parametricPosition) const
 {
-    KnobParametricPtr param = _parametricKnob.lock();
+    KnobParametricPtr param = lockOrRaise(_parametricKnob, "parameter");
     if (!param) {
         return 0.;
     }
@@ -4611,7 +4615,7 @@ ParametricParam::getValue(int dimension,
 int
 ParametricParam::getNControlPoints(int dimension) const
 {
-    KnobParametricPtr param = _parametricKnob.lock();
+    KnobParametricPtr param = lockOrRaise(_parametricKnob, "parameter");
     if (!param) {
         return 0;
     }
@@ -4641,7 +4645,7 @@ ParametricParam::getNthControlPoint(int dimension,
     *rightDerivative = 0.;
     *leftWeight = Interpolation::kDefaultTangentWeight;
     *rightWeight = Interpolation::kDefaultTangentWeight;
-    KnobParametricPtr param = _parametricKnob.lock();
+    KnobParametricPtr param = lockOrRaise(_parametricKnob, "parameter");
     if (!param) {
         return eStatusFailed;
     }
@@ -4671,7 +4675,7 @@ ParametricParam::setNthControlPoint(int dimension,
     if (!recordEdit(getInternalKnob())) {
         return eStatusFailed;
     }
-    KnobParametricPtr param = _parametricKnob.lock();
+    KnobParametricPtr param = lockOrRaise(_parametricKnob, "parameter");
     if (!param) {
         return eStatusFailed;
     }
@@ -4695,7 +4699,7 @@ ParametricParam::setNthControlPointWithWeights(int dimension,
     if (IsolatedJob::refusesPythonWrite(getInternalKnob().get())) {
         return eStatusFailed;
     }
-    KnobParametricPtr param = _parametricKnob.lock();
+    KnobParametricPtr param = lockOrRaise(_parametricKnob, "parameter");
     if (!param) {
         return eStatusFailed;
     }
@@ -4713,6 +4717,23 @@ ParametricParam::setNthControlPointWithWeights(int dimension,
     return param->setNthControlPoint(eValueChangedReasonNatronInternalEdited, dimension, nthCtl, key, value, tangents);
 }
 
+KeyframeTypeEnum
+ParametricParam::getNthControlPointInterpolation(int dimension,
+                                                 int nthCtl) const
+{
+    KnobParametricPtr param = _parametricKnob.lock();
+    if (!param || (dimension < 0) || (dimension >= param->getDimension())) {
+        return eKeyframeTypeNone;
+    }
+    CurvePtr curve = param->getParametricCurve(dimension);
+    KeyFrame key;
+    if (!curve || !curve->getKeyFrameWithIndex(nthCtl, &key)) {
+        return eKeyframeTypeNone;
+    }
+
+    return key.getInterpolation();
+}
+
 StatusEnum
 ParametricParam::setNthControlPointInterpolation(int dimension,
                                                  int nThCtl,
@@ -4724,7 +4745,7 @@ ParametricParam::setNthControlPointInterpolation(int dimension,
     if (!recordEdit(getInternalKnob())) {
         return eStatusFailed;
     }
-    KnobParametricPtr param = _parametricKnob.lock();
+    KnobParametricPtr param = lockOrRaise(_parametricKnob, "parameter");
     if (!param) {
         return eStatusFailed;
     }
@@ -4741,7 +4762,7 @@ ParametricParam::deleteControlPoint(int dimension,
     if (!recordEdit(getInternalKnob())) {
         return eStatusFailed;
     }
-    KnobParametricPtr param = _parametricKnob.lock();
+    KnobParametricPtr param = lockOrRaise(_parametricKnob, "parameter");
     if (!param) {
         return eStatusFailed;
     }
@@ -4757,7 +4778,7 @@ ParametricParam::deleteAllControlPoints(int dimension)
     if (!recordEdit(getInternalKnob())) {
         return eStatusFailed;
     }
-    KnobParametricPtr param = _parametricKnob.lock();
+    KnobParametricPtr param = lockOrRaise(_parametricKnob, "parameter");
     if (!param) {
         return eStatusFailed;
     }
@@ -4770,7 +4791,7 @@ ParametricParam::setDefaultCurvesFromCurrentCurves()
     if (!checkIsEditable()) {
         return;
     }
-    KnobParametricPtr param = _parametricKnob.lock();
+    KnobParametricPtr param = lockOrRaise(_parametricKnob, "parameter");
     if (!param) {
         return;
     }
@@ -4793,7 +4814,7 @@ bool
 ColorWarpPinsParam::readPin(int index,
                             ColorWarpPinData* pin) const
 {
-    KnobColorWarpPinsPtr knob = _tKnob.lock();
+    KnobColorWarpPinsPtr knob = lockOrRaise(_tKnob, "parameter");
 
     if (!knob) {
         return false;
@@ -4813,7 +4834,7 @@ bool
 ColorWarpPinsParam::beginEdit(int index,
                               ColorWarpPinSet* pins)
 {
-    KnobColorWarpPinsPtr knob = _tKnob.lock();
+    KnobColorWarpPinsPtr knob = lockOrRaise(_tKnob, "parameter");
 
     if (!knob) {
         return false;
@@ -4834,7 +4855,7 @@ ColorWarpPinsParam::beginEdit(int index,
 int
 ColorWarpPinsParam::getPinCount() const
 {
-    KnobColorWarpPinsPtr knob = _tKnob.lock();
+    KnobColorWarpPinsPtr knob = lockOrRaise(_tKnob, "parameter");
 
     return knob ? (int)knob->getPinSet().pins.size() : 0;
 }
@@ -4847,7 +4868,7 @@ ColorWarpPinsParam::addPin(double r,
                            double y,
                            double frame)
 {
-    KnobColorWarpPinsPtr knob = _tKnob.lock();
+    KnobColorWarpPinsPtr knob = lockOrRaise(_tKnob, "parameter");
 
     if (!knob || !checkIsEditable() || !recordEdit(getInternalKnob())) {
         return -1;
@@ -5133,7 +5154,7 @@ ColorWarpPinsParam::removePinKeys(int index,
 int
 ColorWarpPinsParam::getSelectedPin() const
 {
-    KnobColorWarpPinsPtr knob = _tKnob.lock();
+    KnobColorWarpPinsPtr knob = lockOrRaise(_tKnob, "parameter");
 
     return knob ? knob->getPinSet().indexOf(knob->getSelectedPinId()) : -1;
 }
@@ -5141,7 +5162,7 @@ ColorWarpPinsParam::getSelectedPin() const
 void
 ColorWarpPinsParam::setSelectedPin(int index)
 {
-    KnobColorWarpPinsPtr knob = _tKnob.lock();
+    KnobColorWarpPinsPtr knob = lockOrRaise(_tKnob, "parameter");
 
     if (!knob) {
         return;

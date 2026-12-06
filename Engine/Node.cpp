@@ -32,6 +32,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 #include <limits>
 #include <locale>
 #include <map>
@@ -78,6 +79,7 @@
 #include "Engine/FileSystemModel.h"
 #include "Engine/Format.h"
 #include "Engine/GenericSchedulerThreadWatcher.h"
+#include "Engine/Geo/GeoGroupSummary.h"
 #include "Engine/GraphEditRecorder.h"
 #include "Engine/GroupInput.h"
 #include "Engine/GroupOutput.h"
@@ -126,6 +128,8 @@
 #include "Engine/Nodes/Image/StagedImageEffect.h"
 #include "Engine/Nodes/Loop/LoopEnd.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Network/NetworkBuilder.h"
+#include "Engine/Nodes/Network/NetworkNode.h"
 
 #include "Serialization/NodeSerialization.h"
 #include "Serialization/Ops/GraphOp.h"
@@ -338,7 +342,7 @@ isSkippedByHashInputs(const Node& node)
 {
     const EffectInstancePtr effect = node.getEffectInstance();
 
-    return node.isEffectGroup() || dynamic_cast<GroupInput*>(effect.get()) || dynamic_cast<GroupOutput*>(effect.get()) || dynamic_cast<PrecompNode*>(effect.get());
+    return node.isPassThroughGroup() || dynamic_cast<GroupInput*>(effect.get()) || dynamic_cast<GroupOutput*>(effect.get()) || dynamic_cast<PrecompNode*>(effect.get());
 }
 } // anonymous namespace
 
@@ -999,6 +1003,12 @@ Node::getStoredBaseContentHash() const
     QReadLocker l(&_imp->contentHashMutex);
 
     return _imp->baseContentHash;
+}
+
+bool
+Node::isHashComputeInProgress()
+{
+    return hashComputeDepth > 0;
 }
 
 bool
@@ -1834,6 +1844,15 @@ Node::getHashDependents(std::vector<NodePtr>* dependents,
             if (const EffectInstancePtr outputEffect = output->_imp->effectForWorker()) {
                 outputEffect->appendHashLeafDependents(leaves);
             }
+        } else if (NodeGroup* builder = output->isEffectGroup()) {
+            // getHashInputs() follows the GroupInput nodes of a group with a result of its own out
+            // to what feeds the group, so the nodes they feed fold that in too.
+            if (!builder->isPassThrough() && (std::find(passedThrough.begin(), passedThrough.end(), output.get()) == passedThrough.end())) {
+                passedThrough.push_back(output.get());
+                NodesList inputsOutputs;
+                builder->getInputsOutputs(&inputsOutputs, false);
+                dependents->insert(dependents->end(), inputsOutputs.begin(), inputsOutputs.end());
+            }
         }
         (*dependents)[write++] = std::move(output);
     }
@@ -1843,6 +1862,14 @@ Node::getHashDependents(std::vector<NodePtr>* dependents,
         NodesList paintTree;
         _imp->rotoContext->getRotoPaintTreeNodes(&paintTree);
         dependents->insert(dependents->end(), paintTree.begin(), paintTree.end());
+    }
+    // A group with a result of its own makes it from the nodes inside, which have no output
+    // leading to it.
+    const NodeGroupPtr enclosing = std::dynamic_pointer_cast<NodeGroup>(getGroup());
+    if (enclosing && !enclosing->isPassThrough()) {
+        if (const NodePtr enclosingNode = enclosing->getNode()) {
+            dependents->push_back(enclosingNode);
+        }
     }
     effect->appendExtraHashDependents(dependents);
     getHashLeafDependents(dependents, leaves);
@@ -2911,7 +2938,8 @@ isRegisteredAdapter(DataKindEnum from,
 // it shows raw values as they are for display (RawDisplay) and hands a scene or geometry to its 3D
 // view instead of rendering it as an image. They are kept out of the table above so that no other
 // image input, whatever its virtual answers, can take raw without a RawToImage, or a scene or
-// geometry at all.
+// geometry at all. Network has a row in neither: a network node joins network inputs only, and a
+// Viewer never shows one.
 static bool
 isViewerOnlyAdapter(const EffectInstancePtr& effect,
                     DataKindEnum from,
@@ -3248,6 +3276,13 @@ Node::findDataKindConflictDownstream(const DataKindConstraint& constraint,
             }
             continue;
         }
+        if (!constraint.ambiguous && (constraint.kind != eDataKindPolymorphic) && consumer->getEffectInstance()->canRefuseInputKinds() && consumer->getEffectInstance()->inputRefusesDataKind(slot, constraint.kind, 0)) {
+            if (conflictingNode) {
+                *conflictingNode = consumer;
+            }
+
+            return true;
+        }
         if (consumer->getEffectInstance()->getOutputDataKind() != eDataKindPolymorphic) {
             continue;
         }
@@ -3286,13 +3321,37 @@ Node::findDataKindConflictInsideGroup(int inputNb,
 }
 
 bool
+Node::upstreamCanCarryKind(const NodePtr& input,
+                           DataKindEnum kind,
+                           std::string* reason) const
+{
+    const EffectInstancePtr inputEffect = input->getEffectInstance();
+    if (!inputEffect->canRefuseInputKinds() || (inputEffect->getOutputDataKind() != eDataKindPolymorphic)) {
+        return true;
+    }
+    for (int i = 0; i < inputEffect->getNInputs(); ++i) {
+        if ((inputEffect->getInputDataKind(i) == eDataKindPolymorphic) && inputEffect->inputRefusesDataKind(i, kind, reason)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool
 Node::isInputDataKindUnacceptable(const NodePtr& input,
-                                  int inputNumber) const
+                                  int inputNumber,
+                                  std::string* reason) const
 {
     DataKindEnum requiredKind = _imp->effect->getInputDataKind(inputNumber);
 
     if (requiredKind == eDataKindPolymorphic) {
-        return false;
+        if (!_imp->effect->canRefuseInputKinds()) {
+            return false;
+        }
+        const DataKindConstraint upstream = effectiveDataKindConstraintOf(input);
+
+        return !upstream.ambiguous && (upstream.kind != eDataKindPolymorphic) && _imp->effect->inputRefusesDataKind(inputNumber, upstream.kind, reason);
     }
 
     DataKindConstraint upstream = effectiveDataKindConstraintOf(input);
@@ -3300,7 +3359,12 @@ Node::isInputDataKindUnacceptable(const NodePtr& input,
     if (upstream.ambiguous) {
         return true;
     }
-    if ((upstream.kind == eDataKindPolymorphic) || (requiredKind == upstream.kind)) {
+    if (upstream.kind == eDataKindPolymorphic) {
+        // An input with nothing yet to give it a kind would take on the kind required here, so
+        // it must be able to carry it.
+        return !upstreamCanCarryKind(input, requiredKind, reason);
+    }
+    if (requiredKind == upstream.kind) {
         return false;
     }
 
@@ -3471,7 +3535,12 @@ Node::refreshDataKindConflictMessage()
 
     for (int i = 0; i < nInputs; ++i) {
         NodePtr inputNode = getRealInput(i);
-        if (!inputNode || !isInputDataKindUnacceptable(inputNode, i)) {
+        std::string reason;
+        if (!inputNode || !isInputDataKindUnacceptable(inputNode, i, &reason)) {
+            continue;
+        }
+        if (!reason.empty()) {
+            unhandled.push_back(QString::fromUtf8(reason.c_str()));
             continue;
         }
         unhandled.push_back(tr("Input \"%1\" is connected to %2, which carries a kind of data this node cannot handle.")
@@ -5175,8 +5244,9 @@ Node::initializeKnobs(bool loadingSerialization)
     assert( QThread::currentThread() == qApp->thread() );
     assert(!_imp->knobsInitialized);
 
-    ///For groups, declare the plugin knobs after the node knobs because we want to use the Node page
-    bool effectIsGroup = getPluginID() == PLUGINID_NATRON_GROUP;
+    /// For groups, declare the plugin knobs after the node knobs because we want to use the Node page
+    // A network builder is a NodeGroup too: its initializeKnobs() adds to the Node page.
+    bool effectIsGroup = getPluginID() == PLUGINID_NATRON_GROUP || dynamic_cast<NetworkBuilder*>(_imp->effect.get());
 
     if (!effectIsGroup) {
         //Initialize plug-in knobs
@@ -5196,9 +5266,61 @@ Node::initializeKnobs(bool loadingSerialization)
     _imp->effect->endChanges();
 
     _imp->knobsInitialized = true;
+    declareGeoGroupHint();
 
     Q_EMIT knobsInitialized();
 } // initializeKnobs
+
+void
+Node::recordGeometryOutput(const GeoDetailConstPtr& detail)
+{
+    if (!detail) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(_imp->geometrySummaryMutex);
+        if (_imp->summarisedDetail.lock() == detail) {
+            return;
+        }
+    }
+    GeoGroupSummaryConstPtr summary = std::make_shared<const GeoGroupSummary>(geoSummarizeGroups(*detail, true));
+    std::lock_guard<std::mutex> lock(_imp->geometrySummaryMutex);
+    _imp->summarisedDetail = detail;
+    _imp->geometrySummary = summary;
+}
+
+GeoGroupSummaryConstPtr
+Node::getLastGeometrySummary() const
+{
+    std::lock_guard<std::mutex> lock(_imp->geometrySummaryMutex);
+
+    return _imp->geometrySummary;
+}
+
+void
+Node::declareGeoGroupHint()
+{
+    const NativeEffectBase* native = dynamic_cast<const NativeEffectBase*>(_imp->effect.get());
+    const NodeSpec* spec = native ? native->nodeSpec() : nullptr;
+
+    if (!spec || spec->geoGroupKnob.empty()) {
+        return;
+    }
+    KnobStringPtr group = std::dynamic_pointer_cast<KnobString>(getKnobByName(std::string(spec->geoGroupKnob)));
+    if (!group) {
+        return;
+    }
+    int input = 0;
+    int first = 0;
+    for (const InputSpec& in : spec->inputs) {
+        if ((in.role != InputRole::Mask) && ((in.kind == eDataKindGeometry) || (in.kind == eDataKindPolymorphic))) {
+            input = first;
+            break;
+        }
+        first += in.count;
+    }
+    group->setGeoGroupHint(std::string(spec->geoGroupTypeKnob), input, spec->geoGroupClasses);
+}
 
 int
 Node::getFrameStepKnobValue() const
@@ -5332,6 +5454,7 @@ Node::setEffect(const EffectInstancePtr& effect)
     ////Only called by the main-thread
     assert( QThread::currentThread() == qApp->thread() );
     _imp->effect = effect;
+    _imp->effect->adoptKnobLifetimes();
     _imp->hostedEffect.store(effect.get(), std::memory_order_release);
     _imp->effect->initializeData();
 }
@@ -5719,7 +5842,7 @@ abortCooksStaleAfterEditBelow(const std::vector<const Node*>& stops,
 bool
 Node::abortCooksStaleAfterEditFindingOutputs(std::list<OutputEffectInstance*>* outputs)
 {
-    if ((removalBatchDepth > 0) || isEffectGroup() || getAttachedRotoItem()) {
+    if ((removalBatchDepth > 0) || isPassThroughGroup() || getAttachedRotoItem()) {
         return false;
     }
     const bool rendering = isNodeRendering();
@@ -5771,7 +5894,7 @@ Node::abortViewerRendersForInputEdit(std::list<ViewerInstance*>* viewersDownstre
 {
     // A group or a paint tree's node aborts from other nodes than its viewers are found from, and
     // the walks of a removal batch share what they visited.
-    if ((removalBatchDepth > 0) || isEffectGroup() || getAttachedRotoItem()) {
+    if ((removalBatchDepth > 0) || isPassThroughGroup() || getAttachedRotoItem()) {
         _imp->effect->abortViewerRendersForEdit();
 
         return false;
@@ -6401,6 +6524,39 @@ Node::releaseStashedPythonObject()
 }
 
 void
+Node::redefineKnobsExpressionFunctions()
+{
+    const EffectInstancePtr effect = getEffectInstance();
+    if (!effect) {
+        return;
+    }
+    const KnobsVec& knobs = getKnobs();
+    effect->beginChanges();
+    for (KnobsVec::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
+        for (int d = 0; d < (*it)->getDimension(); ++d) {
+            const std::string expression = (*it)->getExpression(d);
+            if (expression.empty()) {
+                continue;
+            }
+            try {
+                (*it)->restoreExpression(d, expression, (*it)->isExpressionUsingRetVariable(d));
+            } catch (const std::exception& e) {
+                qDebug() << e.what();
+            }
+        }
+    }
+    effect->endChanges();
+
+    const NodeGroupPtr group = std::dynamic_pointer_cast<NodeGroup>(effect);
+    if (group) {
+        const NodesList children = group->getNodes();
+        for (NodesList::const_iterator it = children.begin(); it != children.end(); ++it) {
+            (*it)->redefineKnobsExpressionFunctions();
+        }
+    }
+}
+
+void
 Node::restoreKnobsExpressionFunctions()
 {
     const KnobsVec& knobs = getKnobs();
@@ -6717,6 +6873,9 @@ Node::makePreviewImage(SequenceTime time,
     if (!_imp->effect) {
         return false;
     }
+    if (effect->getNode()->getEffectiveOutputDataKind() == eDataKindNetwork) {
+        return false;
+    }
     // A group's hash does not cover its inner graph, so the output node's own hash must key its
     // actions cache here.
     U64 nodeHash = effect->getHash();
@@ -6899,6 +7058,14 @@ NodeGroup*
 Node::isEffectGroup() const
 {
     return dynamic_cast<NodeGroup*>( _imp->effect.get() );
+}
+
+NodeGroup*
+Node::isPassThroughGroup() const
+{
+    NodeGroup* group = isEffectGroup();
+
+    return (group && group->isPassThrough()) ? group : NULL;
 }
 
 RotoContextPtr
@@ -7113,15 +7280,23 @@ Node::domainCategoryFromGrouping(const std::list<std::string>& grouping,
 
         return true;
     }
+    if (major == PLUGIN_GROUP_VDB) {
+        *category = eNodeCategoryVDB;
+
+        return true;
+    }
+    if (major == PLUGIN_GROUP_USD) {
+        *category = eNodeCategoryUsd3D;
+
+        return true;
+    }
     if (major == PLUGIN_GROUP_GEOMETRY) {
         *category = eNodeCategoryNative3D;
 
         return true;
     }
     if (major == PLUGIN_GROUP_3D) {
-        std::list<std::string>::const_iterator minor = grouping.begin();
-        ++minor;
-        *category = (minor != grouping.end() && PLUGIN_GROUP_3D + std::string("/") + *minor == PLUGIN_GROUP_3D_USD) ? eNodeCategoryUsd3D : eNodeCategoryNative3D;
+        *category = eNodeCategoryNative3D;
 
         return true;
     }
@@ -7392,10 +7567,13 @@ Node::setPersistentMessage(MessageTypeEnum type,
 void
 Node::setQuietInfoMessage(const std::string& content)
 {
+    // Renders repeat the same info, which a batch log should show once.
+    if (!storePersistentMessage(eMessageTypeInfo, content, false, 0, NULL)) {
+        return;
+    }
     if (appPTR->isBackground()) {
         std::cout << "Persistent message: " << content << std::endl;
-    }
-    if (storePersistentMessage(eMessageTypeInfo, content, false, 0, NULL) && !appPTR->isBackground()) {
+    } else {
         Q_EMIT persistentMessageChanged();
     }
 }
@@ -9436,7 +9614,18 @@ Node::listLayersForKnob(const KnobIPtr& knob,
             inputNb = -1;
         }
     }
+    const std::size_t inputLayerCount = layers->size();
     appendInputStreamLayers(_imp->effect, inputNb, inputTime, inputView, layers);
+    for (std::list<ImageLayerDesc>::const_iterator extra = found->second.extraLayers.begin(); extra != found->second.extraLayers.end(); ++extra) {
+        std::list<ImageLayerDesc>::const_iterator listed = layers->begin();
+        std::advance(listed, inputLayerCount);
+        while ((listed != layers->end()) && (listed->getLayerID() != extra->getLayerID())) {
+            ++listed;
+        }
+        if (listed == layers->end()) {
+            layers->push_back(*extra);
+        }
+    }
 } // Node::listLayersForKnob
 
 void
@@ -9623,6 +9812,21 @@ Node::setLayerKnobInput(const KnobIPtr& knob,
         return;
     }
     found->second.inputNb = inputNb;
+    Q_EMIT layerListRefreshed();
+}
+
+void
+Node::addLayerKnobExtraLayer(const KnobIPtr& knob,
+                             const ImageLayerDesc& layer)
+{
+    if (!knob) {
+        return;
+    }
+    std::map<const KnobI*, LayerKnobSource>::iterator found = _imp->layerKnobSources.find(knob.get());
+    if (found == _imp->layerKnobSources.end()) {
+        return;
+    }
+    found->second.extraLayers.push_back(layer);
     Q_EMIT layerListRefreshed();
 }
 
@@ -10719,7 +10923,7 @@ Node::appendInputEditSources(std::vector<NodePtr>* sources) const
         if (!input) {
             continue;
         }
-        if (NodeGroup* isGroup = input->isEffectGroup()) {
+        if (NodeGroup* isGroup = input->isPassThroughGroup()) {
             NodePtr output = isGroup->getOutputNode(false);
             if (output) {
                 sources->push_back(std::move(output));
@@ -10729,6 +10933,11 @@ Node::appendInputEditSources(std::vector<NodePtr>* sources) const
             if (output) {
                 upstreamStampsReadAPrecompOutput = true;
                 sources->push_back(std::move(output));
+            }
+        } else if (NetworkBuilder* isBuilder = dynamic_cast<NetworkBuilder*>(input->getEffectInstance().get())) {
+            NodePtr result = isBuilder->getResultNode();
+            if (result) {
+                sources->push_back(std::move(result));
             }
         }
         sources->push_back(std::move(input));
@@ -10890,6 +11099,7 @@ Node::invalidateUpstreamInputEditStampsFromHere() const
                 pushNode(parentGroup->getNode());
             }
         }
+        pushNode(node->getBuilderOfResultNode());
     }
 }
 
@@ -12259,6 +12469,21 @@ Node::getHostMixingValue(double time,
     return mix ? mix->getValueAtTime(time, 0, view) : 1.;
 }
 
+std::optional<PortDescriptor>
+Node::getInputPortDescriptor(int inputNb) const
+{
+    const NetworkNode* network = dynamic_cast<const NetworkNode*>(_imp->effect.get());
+
+    return network ? network->getInputPortDescriptor(inputNb) : std::nullopt;
+}
+
+std::vector<OutputPortDescriptor>
+Node::getOutputPorts() const
+{
+    const NetworkNode* network = dynamic_cast<const NetworkNode*>(_imp->effect.get());
+
+    return network ? network->getOutputPorts() : std::vector<OutputPortDescriptor>();
+}
 
 NATRON_NAMESPACE_EXIT
 

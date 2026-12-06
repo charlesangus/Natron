@@ -223,6 +223,29 @@ tokenParam(HdSceneDelegate* delegate,
     return delegate->GetLightParamValue(id, name).GetWithDefault<TfToken>(TfToken());
 }
 
+// A light's group, which USD has no schema for: the plain lightgroup input, or the one Cycles reads. The USD
+// light data source looks a name outside the light schema up as an attribute name, so the inputs are asked
+// for by their full names; the bare names cover delegates that strip the inputs: prefix.
+TfToken
+lightGroupParam(HdSceneDelegate* delegate,
+                const SdfPath& id)
+{
+    static const TfToken names[] = { TfToken("inputs:lightgroup"), TfToken("inputs:cycles:lightgroup"), TfToken("lightgroup"), TfToken("cycles:lightgroup") };
+
+    for (const TfToken& name : names) {
+        const VtValue value = delegate->GetLightParamValue(id, name);
+
+        if (value.IsHolding<TfToken>() && !value.UncheckedGet<TfToken>().IsEmpty()) {
+            return value.UncheckedGet<TfToken>();
+        }
+        if (value.IsHolding<std::string>() && !value.UncheckedGet<std::string>().empty()) {
+            return TfToken(value.UncheckedGet<std::string>());
+        }
+    }
+
+    return TfToken();
+}
+
 UtilityLightDesc::Type
 typeOf(const TfToken& lightType)
 {
@@ -479,6 +502,7 @@ UtilityLight::Sync(HdSceneDelegate* sceneDelegate,
     d.shadowEnable = boolParam(sceneDelegate, id, HdLightTokens->shadowEnable, true);
     d.lightLink = tokenParam(sceneDelegate, id, HdTokens->lightLink);
     d.shadowLink = tokenParam(sceneDelegate, id, HdTokens->shadowLink);
+    d.lightGroup = lightGroupParam(sceneDelegate, id);
 
     const std::string iesPath = assetParam(sceneDelegate, id, HdLightTokens->shapingIesFile);
 

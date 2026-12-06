@@ -706,6 +706,7 @@ GuiAppInstance::createNodeGui(const NodePtr &node,
     assert(nodegui);
 
     followTrackingInModal(node);
+    _imp->_gui->refreshNodesToolBoxContextLater(graph);
 
     if (parentMultiInstance && nodegui) {
         nodegui->hideGui();

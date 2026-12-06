@@ -303,13 +303,15 @@ authorValue(const PXR_NS::UsdAttribute& attribute,
  * graft->payload, gives them their types and binds the prim with authorMaterialBinding().
  * graft->materialPath is the grafted path of material's first UsdShadeMaterial, depth first.
  * materialContext is the context material was evaluated on (getMaterialInputContext()).
- * Returns false with *errorMessage set when primPath is not an absolute prim path, a root of
- * material is at primPath itself, or authoring fails.
+ * Every graft entry records author as its author. Returns false with *errorMessage set when
+ * primPath is not an absolute prim path, a root of material is at primPath itself, or authoring
+ * fails.
  **/
 bool graftMaterialInput(const ScenePayload& material,
                         const SceneEvaluationContext& materialContext,
                         const std::string& primPath,
                         const std::string& layerTag,
+                        const NodePtr& author,
                         SceneGraftMemo* memo,
                         SceneMaterialGraft* graft,
                         std::string* errorMessage);
@@ -392,6 +394,7 @@ bool graftSharedMaterial(const ScenePayload& material,
                          const SceneEvaluationContext& materialContext,
                          const std::string& scope,
                          const std::string& layerTag,
+                         const NodePtr& author,
                          SceneGraftMemo* memo,
                          SceneMaterialGraft* graft,
                          std::string* errorMessage);

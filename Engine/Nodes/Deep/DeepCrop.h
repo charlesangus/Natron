@@ -90,9 +90,10 @@ private:
                        "A sample is kept only if its Z is at or past Near and its ZBack (or Z, "
                        "on a point sample) is at or before Far. Reformat sets the output format "
                        "to the crop rectangle instead of keeping the input's.",
-        .grouping = PLUGIN_GROUP_DEEP,
+        .grouping = PLUGIN_GROUP_DEEP_TRANSFORM,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-crop.svg",
         .outputKind = eDataKindDeep,
         .inputs = kDeepCropInputs,
     };

@@ -29,8 +29,8 @@
 #include "Global/Macros.h"
 
 #include "Engine/EngineFwd.h"
-#include "Engine/Nodes/Image/StagedImageEffect.h"
 #include "Engine/Nodes/Time/TimeRounding.h"
+#include "Engine/Nodes/Time/TimeRouteNode.h"
 
 #define PLUGINID_NATRON_FRAMEHOLD "FrameHold"
 #define PLUGIN_MAJOR_NATRON_FRAMEHOLD 1
@@ -41,10 +41,6 @@
 #define kFrameHoldParamIncrement "increment"
 
 NATRON_NAMESPACE_ENTER
-
-inline constexpr InputSpec kFrameHoldInputs[] = {
-    InputSpec { .label = "Source", .time = InputTime::Any },
-};
 
 /**
  * @brief The frame FrameHold reads at time: firstFrame with no increment, else the last of
@@ -68,12 +64,14 @@ struct FrameHoldOp {
         .id = PLUGINID_NATRON_FRAMEHOLD,
         .label = "FrameHold",
         .description = "Holds one frame of the input at every frame, or, with an increment, holds every "
-                       "increment-th frame from the first frame until the next one.",
+                       "increment-th frame from the first frame until the next one. Works on images, deep images, "
+                       "geometry and raw data.",
         .grouping = PLUGIN_GROUP_TIME,
         .majorVersion = PLUGIN_MAJOR_NATRON_FRAMEHOLD,
         .minorVersion = 0,
         .icon = NATRON_IMAGES_PATH "NativeNodes/FrameHold.png",
-        .inputs = kFrameHoldInputs,
+        .outputKind = eDataKindPolymorphic,
+        .inputs = kTimeRouteInputs,
     };
 
     static constexpr ImagePipelineSpec kPipeline = {
@@ -100,7 +98,7 @@ struct FrameHoldOp {
 static_assert(RouteOp<FrameHoldOp>);
 
 class FrameHold
-    : public ImageNode<FrameHoldOp> {
+    : public TimeRouteNode<FrameHoldOp> {
 public:
     static EffectInstance* BuildEffect(NodePtr node)
     {

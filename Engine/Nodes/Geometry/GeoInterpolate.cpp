@@ -25,10 +25,15 @@
 
 #include "GeoInterpolate.h"
 
+#include "Engine/Geo/GeoOpUtils.h"
+
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
+#include <vector>
 
 NATRON_NAMESPACE_ENTER
 
@@ -78,12 +83,119 @@ copyArray(GeoAttribute& destination,
     source.getArray<T>(sourceOffset, values);
     destination.setArray<T>(destinationOffset, std::span<const T>(values.data(), values.size()));
 }
+
+template <typename T>
+bool
+arraysEqual(const GeoAttribute& attribute,
+            std::size_t a,
+            std::size_t b,
+            double tolerance)
+{
+    std::vector<T> x;
+    std::vector<T> y;
+    attribute.getArray<T>(a, x);
+    attribute.getArray<T>(b, y);
+    if (x.size() != y.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < x.size(); ++i) {
+        if (!(std::abs(double(x[i]) - double(y[i])) <= tolerance)) {
+            return false;
+        }
+    }
+
+    return true;
+}
 } // anonymous namespace
 
 bool
 geoIsNumeric(const GeoAttribute& attribute)
 {
-    return !attribute.isArray() && (attribute.storage() != eGeoStorageString) && (attribute.tupleSize() <= kMaxTuple);
+    return !attribute.isArray() && (attribute.storage() != eGeoStorageString) && (attribute.storage() != eGeoStorageDict) && (attribute.tupleSize() <= kMaxTuple);
+}
+
+bool
+geoElementsEqual(const GeoAttribute& attribute,
+                 std::size_t a,
+                 std::size_t b,
+                 double tolerance)
+{
+    if (a == b) {
+        return true;
+    }
+    if (attribute.isArray()) {
+        switch (attribute.storage()) {
+        case eGeoStorageInt32:
+            return arraysEqual<std::int32_t>(attribute, a, b, tolerance);
+        case eGeoStorageInt64:
+            return arraysEqual<std::int64_t>(attribute, a, b, tolerance);
+        case eGeoStorageFloat32:
+            return arraysEqual<float>(attribute, a, b, tolerance);
+        case eGeoStorageFloat64:
+            return arraysEqual<double>(attribute, a, b, tolerance);
+        case eGeoStorageString: {
+            std::vector<std::string> x;
+            std::vector<std::string> y;
+            attribute.getStringArray(a, x);
+            attribute.getStringArray(b, y);
+
+            return x == y;
+        }
+        case eGeoStorageDict: {
+            std::vector<GeoDictConstPtr> x;
+            std::vector<GeoDictConstPtr> y;
+            attribute.getDictArray(a, x);
+            attribute.getDictArray(b, y);
+
+            return std::equal(x.begin(), x.end(), y.begin(), y.end(), [](const GeoDictConstPtr& l, const GeoDictConstPtr& r) {
+                return *l == *r;
+            });
+        }
+        }
+
+        return false;
+    }
+    if (attribute.storage() == eGeoStorageString) {
+        for (int c = 0; c < attribute.tupleSize(); ++c) {
+            if (attribute.getString(a, c) != attribute.getString(b, c)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+    if (attribute.storage() == eGeoStorageDict) {
+        for (int c = 0; c < attribute.tupleSize(); ++c) {
+            if (!(*attribute.getDict(a, c) == *attribute.getDict(b, c))) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+    auto component = [&attribute](std::size_t offset, int c) {
+        switch (attribute.storage()) {
+        case eGeoStorageInt32:
+            return double(attribute.get<std::int32_t>(offset, c));
+        case eGeoStorageInt64:
+            return double(attribute.get<std::int64_t>(offset, c));
+        case eGeoStorageFloat32:
+            return double(attribute.get<float>(offset, c));
+        case eGeoStorageFloat64:
+        case eGeoStorageString:
+        case eGeoStorageDict:
+            break;
+        }
+
+        return attribute.get<double>(offset, c);
+    };
+    for (int c = 0; c < attribute.tupleSize(); ++c) {
+        if (!(std::abs(component(a, c) - component(b, c)) <= tolerance)) {
+            return false;
+        }
+    }
+
+    return true;
 }
 
 void
@@ -106,6 +218,8 @@ geoReadNumeric(const GeoAttribute& attribute,
         break;
     case eGeoStorageString:
         throw std::invalid_argument("geoReadNumeric: string attribute " + attribute.name());
+    case eGeoStorageDict:
+        throw std::invalid_argument("geoReadNumeric: dict attribute " + attribute.name());
     }
 }
 
@@ -129,6 +243,8 @@ geoWriteNumeric(GeoAttribute& attribute,
         break;
     case eGeoStorageString:
         throw std::invalid_argument("geoWriteNumeric: string attribute " + attribute.name());
+    case eGeoStorageDict:
+        throw std::invalid_argument("geoWriteNumeric: dict attribute " + attribute.name());
     }
 }
 
@@ -158,6 +274,12 @@ geoCopyElement(GeoAttribute& destination,
             destination.setStringArray(destinationOffset, std::span<const std::string>(values.data(), values.size()));
             break;
         }
+        case eGeoStorageDict: {
+            std::vector<GeoDictConstPtr> values;
+            source.getDictArray(sourceOffset, values);
+            destination.setDictArray(destinationOffset, std::span<const GeoDictConstPtr>(values.data(), values.size()));
+            break;
+        }
         }
 
         return;
@@ -166,6 +288,13 @@ geoCopyElement(GeoAttribute& destination,
         // String indices are local to each attribute's table, so the text is what is copied.
         for (int c = 0; c < source.tupleSize(); ++c) {
             destination.setString(destinationOffset, source.getString(sourceOffset, c), c);
+        }
+
+        return;
+    }
+    if (source.storage() == eGeoStorageDict) {
+        for (int c = 0; c < source.tupleSize(); ++c) {
+            destination.setDict(destinationOffset, source.getDict(sourceOffset, c), c);
         }
 
         return;
@@ -220,6 +349,67 @@ geoBlendElement(GeoAttribute& destination,
         }
     }
     geoWriteNumeric(destination, destinationOffset, std::span<const double>(sum, (std::size_t)n));
+}
+
+void
+geoTransferBlended(GeoAttribute& destination,
+                   std::size_t destinationOffset,
+                   const GeoAttribute& source,
+                   std::span<const GeoOffset> sourceOffsets,
+                   std::span<const double> weights,
+                   double fade)
+{
+    if (sourceOffsets.empty()) {
+        return;
+    }
+    if (geoIsNumeric(source) && geoIsNumeric(destination)) {
+        const int sourceTuple = source.tupleSize();
+        const int destinationTuple = destination.tupleSize();
+        double sum[kMaxTuple] = {};
+        double value[kMaxTuple];
+        for (std::size_t i = 0; i < sourceOffsets.size(); ++i) {
+            geoReadNumeric(source, (std::size_t)sourceOffsets[i], std::span<double>(value, (std::size_t)sourceTuple));
+            for (int c = 0; c < sourceTuple; ++c) {
+                sum[c] += weights[i] * value[c];
+            }
+        }
+        const GeoTypeInfoEnum info = source.typeInfo();
+        if ((info == eGeoTypeInfoNormal) || (info == eGeoTypeInfoQuaternion)) {
+            double length = 0.;
+            for (int c = 0; c < sourceTuple; ++c) {
+                length += sum[c] * sum[c];
+            }
+            length = std::sqrt(length);
+            if (length > 0.) {
+                for (int c = 0; c < sourceTuple; ++c) {
+                    sum[c] /= length;
+                }
+            }
+        }
+        double out[kMaxTuple] = {};
+        double current[kMaxTuple] = {};
+        if (fade < 1.) {
+            geoReadNumeric(destination, destinationOffset, std::span<double>(current, (std::size_t)destinationTuple));
+        }
+        for (int c = 0; c < destinationTuple; ++c) {
+            const double transferred = c < sourceTuple ? sum[c] : 0.;
+            out[c] = fade < 1. ? current[c] + (transferred - current[c]) * fade : transferred;
+        }
+        geoWriteNumeric(destination, destinationOffset, std::span<const double>(out, (std::size_t)destinationTuple));
+
+        return;
+    }
+    if (fade < 0.5) {
+        return;
+    }
+    std::size_t best = 0;
+    for (std::size_t i = 1; i < weights.size(); ++i) {
+        if (weights[i] > weights[best]) {
+            best = i;
+        }
+    }
+    const std::size_t from = (std::size_t)sourceOffsets[best];
+    geoCopyAttributeElements(source, std::span<const std::size_t>(&from, 1), destination, std::span<const std::size_t>(&destinationOffset, 1));
 }
 
 std::vector<std::pair<const GeoAttribute*, GeoAttribute*>>

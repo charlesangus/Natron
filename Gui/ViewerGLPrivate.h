@@ -128,13 +128,11 @@ struct TextureInfo
         , format()
         , pixelAspectRatio(1.)
         , lastRenderedTiles(MAX_MIP_MAP_LEVELS)
-        , lastRenderedDeepTiles(MAX_MIP_MAP_LEVELS)
 #ifdef NATRON_HAVE_GPU
         , lastRenderedDeviceTiles(MAX_MIP_MAP_LEVELS)
         , pendingDeviceRoot()
 #endif
         , memoryHeldByLastRenderedImages(0)
-        , memoryHeldByLastRenderedDeepImages(0)
         , imageOnDemand(false)
         , onDemandLayer()
         , onDemandRect()
@@ -160,9 +158,6 @@ struct TextureInfo
 
     // Hold shared pointers here because some images might not be held by the cache
     std::vector<ImagePtr> lastRenderedTiles;
-    // The deep image each entry of lastRenderedTiles was flattened from, for the sample probe;
-    // NULL at a level whose image did not come from deep data
-    std::vector<DeepImagePtr> lastRenderedDeepTiles;
 #ifdef NATRON_HAVE_GPU
     // The device root a level was drawn from when it went to the texture without a RAM image; downloaded into
     // lastRenderedTiles the first time the colour picker or the histogram reads that level.
@@ -171,11 +166,6 @@ struct TextureInfo
     GpuDeviceImagePtr pendingDeviceRoot;
 #endif
     U64 memoryHeldByLastRenderedImages;
-    // Registered separately from memoryHeldByLastRenderedImages: the deep payload a
-    // lastRenderedDeepTiles entry keeps alive is not the same allocation as the flattened image,
-    // and can be considerably larger, so it must be accounted for on its own for the memory-stats
-    // total to reflect what is actually resident.
-    U64 memoryHeldByLastRenderedDeepImages;
     // Set when the frame on screen came from the viewer cache without the image it was made from, which the
     // output picker and the histogram then render from the viewed node at mipmapLevel and time the first time
     // they read it. onDemandRect is the texture's rect, in pixel coordinates at mipmapLevel.

@@ -25,6 +25,8 @@
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
+#include <pxr/usd/sdf/variantSetSpec.h>
+#include <pxr/usd/sdf/variantSpec.h>
 #include <pxr/usd/usd/primRange.h>
 #include <pxr/usd/usdGeom/basisCurves.h>
 #include <pxr/usd/usdSkel/animation.h>
@@ -32,7 +34,10 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <functional>
+#include <list>
 #include <map>
 #include <string>
 #include <thread>
@@ -41,7 +46,9 @@
 #include <gtest/gtest.h>
 
 #include <QByteArray>
+#include <QCoreApplication>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QString>
@@ -55,6 +62,7 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
 #include "Engine/KnobFile.h"
+#include "Engine/KnobLayerCustomData.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Generator/Constant.h"
@@ -69,11 +77,22 @@
 #include "Engine/Nodes/Scene/USDAssignMaterial.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/USDCard.h"
+#include "Engine/Nodes/Scene/USDConfigureLayer.h"
+#include "Engine/Nodes/Scene/USDEditTransform.h"
+#include "Engine/Nodes/Scene/USDLayerBegin.h"
+#include "Engine/Nodes/Scene/USDLayerBreak.h"
+#include "Engine/Nodes/Scene/USDLayerEnd.h"
+#include "Engine/Nodes/Scene/USDLight.h"
 #include "Engine/Nodes/Scene/USDMerge.h"
 #include "Engine/Nodes/Scene/USDPreviewSurface.h"
 #include "Engine/Nodes/Scene/USDProject3D.h"
+#include "Engine/Nodes/Scene/USDPrune.h"
 #include "Engine/Nodes/Scene/USDRead.h"
+#include "Engine/Nodes/Scene/USDReference.h"
+#include "Engine/Nodes/Scene/USDSetAttribute.h"
+#include "Engine/Nodes/Scene/USDVariant.h"
 #include "Engine/Nodes/Scene/USDWrite.h"
+#include "Engine/Nodes/Scene/USDWriteExportPlan.h"
 #include "Engine/Nodes/Scene/USDXformPrim.h"
 #include "Engine/Project.h"
 #include "Engine/ScenePayload.h"
@@ -2051,6 +2070,1477 @@ TEST_F(USDWriteTest, ExportsCarryNoNatronCustomData)
             EXPECT_FALSE(file.second.contains("natron:")) << file.first.toStdString();
         }
     }
+}
+
+// The lighting-over-landscape graphs: reads of the layer-stack fixture with a USDLayerBreak, edits
+// after it, and what USDWrite writes of them.
+class USDWriteLayerBreakTest
+    : public USDWriteTest {
+protected:
+    NodePtr read(const char* path)
+    {
+        NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+        KnobFile* file = node ? getKnob<KnobFile>(node, kUSDReadParamFile) : NULL;
+        EXPECT_TRUE(file != NULL);
+        if (!file) {
+            return NodePtr();
+        }
+        file->setValue(std::string(path));
+
+        return node;
+    }
+
+    NodePtr prune(const NodePtr& input,
+                  const char* pattern)
+    {
+        NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDPRUNE));
+        EXPECT_TRUE(bool(node));
+        if (!node) {
+            return node;
+        }
+        setString(node, kUSDPruneParamPrimPattern, pattern);
+        EXPECT_TRUE(node->connectInput(input, 0));
+
+        return node;
+    }
+
+    NodePtr layerBreak(const NodePtr& input)
+    {
+        NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLAYERBREAK));
+        EXPECT_TRUE(bool(node));
+        if (node) {
+            EXPECT_TRUE(node->connectInput(input, 0));
+        }
+
+        return node;
+    }
+
+    NodePtr light(const char* path)
+    {
+        NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHT));
+        EXPECT_TRUE(bool(node));
+        if (node) {
+            setString(node, kSceneParamPrimPath, path);
+        }
+
+        return node;
+    }
+
+    NodePtr merge(const std::vector<NodePtr>& inputs)
+    {
+        NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDMERGE));
+        EXPECT_TRUE(bool(node));
+        for (std::size_t i = 0; node && i < inputs.size(); ++i) {
+            EXPECT_TRUE(node->connectInput(inputs[i], (int)i)) << i;
+        }
+
+        return node;
+    }
+
+    // Read -> Break -> Prune /World/Cam, merged with a light at /Key.
+    NodePtr createLightingGraph(NodePtr* layerBreakNode = NULL)
+    {
+        NodePtr reader = read(kLayerStackScene);
+        NodePtr brk = reader ? layerBreak(reader) : NodePtr();
+        NodePtr pruned = brk ? prune(brk, "/World/Cam") : NodePtr();
+        NodePtr key = light("/Key");
+        if (!pruned || !key) {
+            return NodePtr();
+        }
+        if (layerBreakNode) {
+            *layerBreakNode = brk;
+        }
+
+        return merge({ pruned, key });
+    }
+
+    NodePtr writeTo(const NodePtr& input,
+                    const QString& path,
+                    USDWrite::ExportModeEnum mode,
+                    bool strip)
+    {
+        NodePtr writer = createWriter(input, path, mode, 1, 1);
+        KnobBool* stripKnob = writer ? getKnob<KnobBool>(writer, kUSDWriteParamStripLayersAboveBreaks) : NULL;
+        EXPECT_TRUE(stripKnob != NULL);
+        if (!stripKnob) {
+            return NodePtr();
+        }
+        EXPECT_TRUE(stripKnob->getValue()) << "on by default";
+        stripKnob->setValue(strip);
+        EXPECT_EQ(eStatusOK, writeOffMainThread(writer, 1, 1));
+        EXPECT_TRUE(QFile::exists(path)) << path.toStdString();
+
+        return writer;
+    }
+
+    // The sublayers of layer, as absolute clean paths.
+    static QStringList absoluteSubLayers(const PXR_NS::SdfLayerRefPtr& layer)
+    {
+        QStringList paths;
+        const QString dir = QFileInfo(QString::fromStdString(layer->GetRealPath())).absolutePath();
+        for (const std::string& subLayer : layer->GetSubLayerPaths()) {
+            paths.push_back(QDir::cleanPath(QDir(dir).absoluteFilePath(QString::fromStdString(subLayer))));
+        }
+
+        return paths;
+    }
+
+    // Every prim stage composes, inactive ones included, with its type and whether it is active.
+    static std::vector<std::string> describePrims(const PXR_NS::UsdStageRefPtr& stage)
+    {
+        std::vector<std::string> prims;
+        EXPECT_TRUE(static_cast<bool>(stage));
+        if (!stage) {
+            return prims;
+        }
+        for (const PXR_NS::UsdPrim& prim : stage->Traverse(PXR_NS::UsdPrimAllPrimsPredicate)) {
+            prims.push_back(prim.GetPath().GetString() + " " + prim.GetTypeName().GetString() + (prim.IsActive() ? "" : " inactive"));
+        }
+
+        return prims;
+    }
+
+    static void expectOnlyLightingEdits(const PXR_NS::SdfLayerRefPtr& layer)
+    {
+        ASSERT_TRUE(static_cast<bool>(layer));
+        EXPECT_TRUE(layer->GetSubLayerPaths().empty());
+
+        PXR_NS::SdfPrimSpecHandle cam = layer->GetPrimAtPath(PXR_NS::SdfPath("/World/Cam"));
+        ASSERT_TRUE(static_cast<bool>(cam));
+        EXPECT_EQ(PXR_NS::SdfSpecifierOver, cam->GetSpecifier());
+        EXPECT_TRUE(cam->HasActive());
+        EXPECT_FALSE(cam->GetActive());
+        EXPECT_TRUE(cam->GetTypeName().IsEmpty());
+        PXR_NS::SdfPrimSpecHandle world = layer->GetPrimAtPath(PXR_NS::SdfPath("/World"));
+        ASSERT_TRUE(static_cast<bool>(world));
+        EXPECT_EQ(PXR_NS::SdfSpecifierOver, world->GetSpecifier());
+        EXPECT_TRUE(world->GetTypeName().IsEmpty());
+
+        PXR_NS::SdfPrimSpecHandle key = layer->GetPrimAtPath(PXR_NS::SdfPath("/Key"));
+        ASSERT_TRUE(static_cast<bool>(key));
+        EXPECT_EQ(PXR_NS::SdfSpecifierDef, key->GetSpecifier());
+        EXPECT_FALSE(key->GetTypeName().IsEmpty());
+
+        // Nothing the fixture defines.
+        EXPECT_FALSE(static_cast<bool>(layer->GetPrimAtPath(PXR_NS::SdfPath("/World/Asset"))));
+        EXPECT_FALSE(static_cast<bool>(layer->GetPrimAtPath(PXR_NS::SdfPath("/World/Asset/Geo"))));
+        EXPECT_EQ((std::size_t)1, world->GetNameChildren().size()) << "only Cam under World";
+
+        // The stage metadata is the scene's, though the context layer authored it.
+        EXPECT_EQ(PXR_NS::TfToken("World"), layer->GetDefaultPrim());
+    }
+
+    static const char* const kLayerStackScene;
+    static const char* const kReferencedScene;
+};
+
+const char* const USDWriteLayerBreakTest::kLayerStackScene = NATRON_TESTS_FIXTURES_DIR "/m52-layer-stack.usda";
+const char* const USDWriteLayerBreakTest::kReferencedScene = NATRON_TESTS_FIXTURES_DIR "/m52-referenced.usda";
+
+TEST_F(USDWriteLayerBreakTest, LayerBreakWritesOnlyEditsAfterTheBreak)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr brk;
+    NodePtr graph = createLightingGraph(&brk);
+    ASSERT_TRUE(graph && brk);
+
+    const QString outDir = tmp.path() + QString::fromUtf8("/out");
+    const QString path = outDir + QString::fromUtf8("/lighting.usda");
+    ASSERT_TRUE(bool(writeTo(graph, path, USDWrite::eExportModeLayered, true)));
+    EXPECT_EQ(QStringList() << QString::fromUtf8("lighting.usda"), fileNames(outDir));
+    PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::FindOrOpen(path.toStdString());
+    expectOnlyLightingEdits(layer);
+
+    // Layered over the fixture, the delta composes the graph's scene.
+    PXR_NS::SdfLayerRefPtr root = PXR_NS::SdfLayer::CreateAnonymous("lighting-over-landscape");
+    root->SetSubLayerPaths({ path.toStdString(), std::string(kLayerStackScene) });
+    const std::vector<std::string> layeredPrims = describePrims(PXR_NS::UsdStage::Open(root));
+    EXPECT_EQ(describePrims(composeOutput(graph)), layeredPrims);
+    EXPECT_NE(layeredPrims.end(), std::find(layeredPrims.begin(), layeredPrims.end(), std::string("/World/Cam Camera inactive")));
+    EXPECT_NE(layeredPrims.end(), std::find(layeredPrims.begin(), layeredPrims.end(), std::string("/World/Asset/Geo Cube")));
+
+    // Off, the write is the one of the same graph without a break.
+    const QString offPath = outDir + QString::fromUtf8("/off.usda");
+    ASSERT_TRUE(bool(writeTo(graph, offPath, USDWrite::eExportModeLayered, false)));
+    brk->setNodeDisabled(true);
+    const QString unbrokenPath = outDir + QString::fromUtf8("/unbroken.usda");
+    ASSERT_TRUE(bool(writeTo(graph, unbrokenPath, USDWrite::eExportModeLayered, true)));
+    std::map<QString, QByteArray> contents = fileContents(outDir);
+    EXPECT_FALSE(contents[QString::fromUtf8("off.usda")].isEmpty());
+    EXPECT_EQ(contents[QString::fromUtf8("unbroken.usda")], contents[QString::fromUtf8("off.usda")]);
+    PXR_NS::SdfLayerRefPtr off = PXR_NS::SdfLayer::FindOrOpen(offPath.toStdString());
+    ASSERT_TRUE(static_cast<bool>(off));
+    EXPECT_EQ(QStringList() << cleanAbsolute(QString::fromUtf8(kLayerStackScene)), absoluteSubLayers(off));
+}
+
+TEST_F(USDWriteLayerBreakTest, LayerBreakFlattenedHoldsOnlyEdits)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr graph = createLightingGraph();
+    ASSERT_TRUE(bool(graph));
+
+    const QString path = tmp.path() + QString::fromUtf8("/lighting.usda");
+    ASSERT_TRUE(bool(writeTo(graph, path, USDWrite::eExportModeFlattened, true)));
+    expectOnlyLightingEdits(PXR_NS::SdfLayer::FindOrOpen(path.toStdString()));
+
+    // Off, the fixture is baked in.
+    const QString offPath = tmp.path() + QString::fromUtf8("/off.usda");
+    ASSERT_TRUE(bool(writeTo(graph, offPath, USDWrite::eExportModeFlattened, false)));
+    PXR_NS::SdfLayerRefPtr off = PXR_NS::SdfLayer::FindOrOpen(offPath.toStdString());
+    ASSERT_TRUE(static_cast<bool>(off));
+    EXPECT_TRUE(static_cast<bool>(off->GetPrimAtPath(PXR_NS::SdfPath("/World/Asset/Geo"))));
+}
+
+// A merge of a branch through a break and a branch without one: only the broken branch's read is
+// left out, and both branches' edits are written.
+TEST_F(USDWriteLayerBreakTest, AnUnbrokenMergeBranchIsWrittenWhole)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr landscape = read(kLayerStackScene);
+    ASSERT_TRUE(bool(landscape));
+    NodePtr brk = layerBreak(landscape);
+    ASSERT_TRUE(bool(brk));
+    NodePtr broken = prune(brk, "/World/Cam");
+    NodePtr marker = read(kReferencedScene);
+    ASSERT_TRUE(broken && marker);
+    NodePtr unbroken = prune(marker, "/Root/Marker");
+    ASSERT_TRUE(bool(unbroken));
+    NodePtr graph = merge({ broken, unbroken });
+    ASSERT_TRUE(bool(graph));
+
+    const QString outDir = tmp.path() + QString::fromUtf8("/out");
+    const QString path = outDir + QString::fromUtf8("/merged.usda");
+    ASSERT_TRUE(bool(writeTo(graph, path, USDWrite::eExportModeLayered, true)));
+
+    const QString landscapeFile = cleanAbsolute(QString::fromUtf8(kLayerStackScene));
+    const QString markerFile = cleanAbsolute(QString::fromUtf8(kReferencedScene));
+    int markerSublayers = 0;
+    for (const QString& name : fileNames(outDir)) {
+        PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::FindOrOpen(QDir(outDir).filePath(name).toStdString());
+        ASSERT_TRUE(static_cast<bool>(layer)) << name.toStdString();
+        const QStringList subLayers = absoluteSubLayers(layer);
+        EXPECT_FALSE(subLayers.contains(landscapeFile)) << name.toStdString();
+        markerSublayers += subLayers.count(markerFile);
+    }
+    EXPECT_EQ(1, markerSublayers);
+
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(path.toStdString());
+    const std::vector<std::string> prims = describePrims(stage);
+    EXPECT_NE(prims.end(), std::find(prims.begin(), prims.end(), std::string("/World/Cam  inactive")));
+    EXPECT_NE(prims.end(), std::find(prims.begin(), prims.end(), std::string("/Root/Marker Cube inactive")));
+    EXPECT_NE(prims.end(), std::find(prims.begin(), prims.end(), std::string("/Root Xform")));
+    for (const std::string& prim : prims) {
+        EXPECT_NE(0u, prim.rfind("/World/Asset", 0)) << prim;
+    }
+}
+
+// One read feeding both merge inputs, one through a break: the unbroken path relies on it, so it is
+// still sublayered.
+TEST_F(USDWriteLayerBreakTest, AReadAlsoReachedWithoutABreakIsWritten)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr landscape = read(kLayerStackScene);
+    ASSERT_TRUE(bool(landscape));
+    NodePtr brk = layerBreak(landscape);
+    ASSERT_TRUE(bool(brk));
+    NodePtr broken = prune(brk, "/World/Cam");
+    NodePtr unbroken = prune(landscape, "/World/Asset");
+    ASSERT_TRUE(broken && unbroken);
+    NodePtr graph = merge({ broken, unbroken });
+    ASSERT_TRUE(bool(graph));
+
+    const QString path = tmp.path() + QString::fromUtf8("/merged.usda");
+    ASSERT_TRUE(bool(writeTo(graph, path, USDWrite::eExportModeLayered, true)));
+    PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::FindOrOpen(path.toStdString());
+    ASSERT_TRUE(static_cast<bool>(layer));
+    EXPECT_EQ(QStringList() << cleanAbsolute(QString::fromUtf8(kLayerStackScene)), absoluteSubLayers(layer));
+    EXPECT_EQ(describePrims(composeOutput(graph)), describePrims(PXR_NS::UsdStage::Open(layer)));
+}
+
+// A reference made after the break to a scene without one: the referenced stack is written beside
+// the file with its read file sublayered, and the written file holds the arc but not the read
+// above the break.
+TEST_F(USDWriteLayerBreakTest, AReferenceAfterTheBreakIsWrittenAsASidecar)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr landscape = read(kLayerStackScene);
+    ASSERT_TRUE(bool(landscape));
+    NodePtr brk = layerBreak(landscape);
+    NodePtr marker = read(kReferencedScene);
+    ASSERT_TRUE(brk && marker);
+    NodePtr source = prune(marker, "/Root/Nothing");
+    NodePtr reference = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREFERENCE));
+    ASSERT_TRUE(source && reference);
+    setString(reference, kSceneParamPrimPath, "/World/Ext");
+    KnobChoice* sourceKnob = getKnob<KnobChoice>(reference, kUSDReferenceParamSource);
+    ASSERT_TRUE(sourceKnob != NULL);
+    sourceKnob->setValueFromID("input", 0);
+    ASSERT_TRUE(reference->connectInput(brk, 0));
+    ASSERT_TRUE(reference->connectInput(source, 1));
+
+    const QString outDir = tmp.path() + QString::fromUtf8("/out");
+    const QString path = outDir + QString::fromUtf8("/ext.usda");
+    ASSERT_TRUE(bool(writeTo(reference, path, USDWrite::eExportModeLayered, true)));
+
+    PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::FindOrOpen(path.toStdString());
+    ASSERT_TRUE(static_cast<bool>(layer));
+    EXPECT_TRUE(layer->GetSubLayerPaths().empty());
+    EXPECT_FALSE(static_cast<bool>(layer->GetPrimAtPath(PXR_NS::SdfPath("/World/Asset"))));
+    PXR_NS::SdfPrimSpecHandle ext = layer->GetPrimAtPath(PXR_NS::SdfPath("/World/Ext"));
+    ASSERT_TRUE(static_cast<bool>(ext));
+    PXR_NS::SdfReferenceListOp referenceList;
+    ASSERT_TRUE(layer->HasField(ext->GetPath(), PXR_NS::SdfFieldKeys->References, &referenceList));
+    const std::vector<PXR_NS::SdfReference> references = referenceList.GetAppliedItems();
+    ASSERT_EQ((std::size_t)1, references.size());
+    EXPECT_TRUE(QString::fromStdString(references[0].GetAssetPath()).startsWith(QString::fromUtf8("./ext_layer"))) << references[0].GetAssetPath();
+
+    const QString landscapeFile = cleanAbsolute(QString::fromUtf8(kLayerStackScene));
+    const QString markerFile = cleanAbsolute(QString::fromUtf8(kReferencedScene));
+    int markerSublayers = 0;
+    for (const QString& name : fileNames(outDir)) {
+        PXR_NS::SdfLayerRefPtr written = PXR_NS::SdfLayer::FindOrOpen(QDir(outDir).filePath(name).toStdString());
+        ASSERT_TRUE(static_cast<bool>(written)) << name.toStdString();
+        const QStringList subLayers = absoluteSubLayers(written);
+        EXPECT_FALSE(subLayers.contains(landscapeFile)) << name.toStdString();
+        markerSublayers += subLayers.count(markerFile);
+    }
+    EXPECT_EQ(1, markerSublayers);
+    EXPECT_TRUE(QFile::exists(QString::fromUtf8(kLayerStackScene)));
+}
+
+namespace {
+// What the composed stage makes of the fixture's /World/Asset/Geo at frame 1: the look selected,
+// its colour, a custom attribute, where it sits and the targets of a relationship.
+std::string
+describeAsset(const PXR_NS::UsdStageRefPtr& stage)
+{
+    EXPECT_TRUE(static_cast<bool>(stage));
+    const PXR_NS::UsdPrim asset = stage ? stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Asset")) : PXR_NS::UsdPrim();
+    const PXR_NS::UsdPrim geo = stage ? stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Asset/Geo")) : PXR_NS::UsdPrim();
+    if (!asset || !geo) {
+        return std::string("missing");
+    }
+    const PXR_NS::UsdTimeCode time(1.);
+    std::string text = "look=" + asset.GetVariantSets().GetVariantSelection("look");
+    const PXR_NS::UsdGeomPrimvar color = PXR_NS::UsdGeomPrimvarsAPI(geo).GetPrimvar(PXR_NS::TfToken("displayColor"));
+    PXR_NS::VtValue value;
+    if (color && color.Get(&value, time)) {
+        text += " color=" + PXR_NS::TfStringify(value);
+    }
+    const PXR_NS::UsdAttribute weight = geo.GetAttribute(PXR_NS::TfToken("userProperties:weight"));
+    if (weight && weight.Get(&value, time)) {
+        text += " weight=" + PXR_NS::TfStringify(value);
+    }
+    text += " world=" + PXR_NS::TfStringify(PXR_NS::UsdGeomXformable(geo).ComputeLocalToWorldTransform(time));
+    const PXR_NS::UsdRelationship relationship = geo.GetRelationship(PXR_NS::TfToken("testTargets"));
+    PXR_NS::SdfPathVector targets;
+    if (relationship) {
+        relationship.GetTargets(&targets);
+    }
+    for (const PXR_NS::SdfPath& target : targets) {
+        text += " target=" + target.GetString();
+    }
+
+    return text;
+}
+} // anonymous namespace
+
+// Edits after the break to prims the context defines, written flattened: a variant selection, an
+// attribute, a transform and a relationship append keep their effect once the file is layered over
+// the context, as the composed scene shows them, rather than composing to nothing without it.
+TEST_F(USDWriteLayerBreakTest, FlattenedEditsOfContextPrimsComposeOverTheContext)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    // The fixture with a relationship of its own, which the edits append to.
+    const std::string basePath = (tmp.path() + QString::fromUtf8("/landscape.usda")).toStdString();
+    {
+        PXR_NS::SdfLayerRefPtr fixture = PXR_NS::SdfLayer::FindOrOpen(kLayerStackScene);
+        ASSERT_TRUE(static_cast<bool>(fixture));
+        PXR_NS::SdfLayerRefPtr base = PXR_NS::SdfLayer::CreateNew(basePath);
+        ASSERT_TRUE(static_cast<bool>(base));
+        base->TransferContent(fixture);
+        PXR_NS::SdfPrimSpecHandle geo = base->GetPrimAtPath(PXR_NS::SdfPath("/World/Asset/Geo"));
+        ASSERT_TRUE(static_cast<bool>(geo));
+        PXR_NS::SdfRelationshipSpecHandle targets = PXR_NS::SdfRelationshipSpec::New(geo, "testTargets");
+        ASSERT_TRUE(static_cast<bool>(targets));
+        base->SetField(targets->GetPath(), PXR_NS::SdfFieldKeys->TargetPaths, PXR_NS::SdfPathListOp::CreateExplicit({ PXR_NS::SdfPath("/World/Cam") }));
+        ASSERT_TRUE(base->Save());
+    }
+    const std::string editsPath = (tmp.path() + QString::fromUtf8("/appends.usda")).toStdString();
+    writeTextFile(QString::fromStdString(editsPath),
+                  "#usda 1.0\n"
+                  "over \"World\"\n"
+                  "{\n"
+                  "    over \"Asset\"\n"
+                  "    {\n"
+                  "        over \"Geo\"\n"
+                  "        {\n"
+                  "            append rel testTargets = </World/Asset>\n"
+                  "        }\n"
+                  "    }\n"
+                  "}\n");
+
+    NodePtr landscape = read(basePath.c_str());
+    ASSERT_TRUE(bool(landscape));
+    NodePtr brk = layerBreak(landscape);
+    NodePtr variant = createNode(QString::fromUtf8(PLUGINID_NATRON_USDVARIANT));
+    NodePtr setAttribute = createNode(QString::fromUtf8(PLUGINID_NATRON_USDSETATTRIBUTE));
+    NodePtr transform = createNode(QString::fromUtf8(PLUGINID_NATRON_USDEDITTRANSFORM));
+    NodePtr appends = read(editsPath.c_str());
+    ASSERT_TRUE(brk && variant && setAttribute && transform && appends);
+    setString(variant, kUSDVariantParamPrimPattern, "/World/Asset");
+    setString(variant, kUSDVariantParamVariantSet, "look");
+    setString(variant, kUSDVariantParamVariant, "right");
+    setString(setAttribute, kUSDSetAttributeParamPrimPattern, "/World/Asset/Geo");
+    setString(setAttribute, kUSDSetAttributeParamAttributeName, "userProperties:weight");
+    KnobChoice* valueType = getKnob<KnobChoice>(setAttribute, kUSDSetAttributeParamValueType);
+    ASSERT_TRUE(valueType != NULL);
+    valueType->setValueFromID("float", 0);
+    KnobDouble* weight = getKnob<KnobDouble>(setAttribute, kUSDSetAttributeParamValue);
+    ASSERT_TRUE(weight != NULL);
+    weight->setValue(2.5);
+    setString(transform, kUSDEditTransformParamPrimPattern, "/World/Asset/Geo");
+    KnobDouble* translate = getKnob<KnobDouble>(transform, kSceneParamTranslate);
+    ASSERT_TRUE(translate != NULL);
+    translate->setValue(5., ViewSpec::all(), 1);
+    ASSERT_TRUE(variant->connectInput(brk, 0));
+    ASSERT_TRUE(setAttribute->connectInput(variant, 0));
+    ASSERT_TRUE(transform->connectInput(setAttribute, 0));
+    NodePtr graph = merge({ transform, appends });
+    ASSERT_TRUE(bool(graph));
+
+    const std::string composed = describeAsset(composeOutput(graph));
+    EXPECT_NE(std::string::npos, composed.find("look=right")) << composed;
+    EXPECT_NE(std::string::npos, composed.find("weight=2.5")) << composed;
+    EXPECT_NE(std::string::npos, composed.find("target=/World/Cam target=/World/Asset")) << composed;
+
+    const QString path = tmp.path() + QString::fromUtf8("/out/lighting.usda");
+    ASSERT_TRUE(bool(writeTo(graph, path, USDWrite::eExportModeFlattened, true)));
+    PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::FindOrOpen(path.toStdString());
+    ASSERT_TRUE(static_cast<bool>(layer));
+    EXPECT_TRUE(layer->GetSubLayerPaths().empty());
+    PXR_NS::SdfPrimSpecHandle geo = layer->GetPrimAtPath(PXR_NS::SdfPath("/World/Asset/Geo"));
+    ASSERT_TRUE(static_cast<bool>(geo));
+    EXPECT_EQ(PXR_NS::SdfSpecifierOver, geo->GetSpecifier());
+    EXPECT_FALSE(static_cast<bool>(layer->GetAttributeAtPath(PXR_NS::SdfPath("/World/Asset/Geo.size")))) << "nothing the context authors";
+    PXR_NS::SdfPrimSpecHandle asset = layer->GetPrimAtPath(PXR_NS::SdfPath("/World/Asset"));
+    ASSERT_TRUE(static_cast<bool>(asset));
+    PXR_NS::SdfVariantSelectionMap selections;
+    ASSERT_TRUE(layer->HasField(asset->GetPath(), PXR_NS::SdfFieldKeys->VariantSelection, &selections));
+    EXPECT_EQ(std::string("right"), selections["look"]);
+    PXR_NS::SdfPathListOp targets;
+    ASSERT_TRUE(layer->HasField(PXR_NS::SdfPath("/World/Asset/Geo.testTargets"), PXR_NS::SdfFieldKeys->TargetPaths, &targets));
+    EXPECT_FALSE(targets.IsExplicit());
+    EXPECT_EQ(PXR_NS::SdfPathVector(1, PXR_NS::SdfPath("/World/Asset")), targets.GetAppendedItems());
+
+    PXR_NS::SdfLayerRefPtr root = PXR_NS::SdfLayer::CreateAnonymous("edits-over-landscape");
+    root->SetSubLayerPaths({ path.toStdString(), basePath });
+    EXPECT_EQ(composed, describeAsset(PXR_NS::UsdStage::Open(root)));
+}
+
+// A reference after the break whose source is all context: the referenced stack is still written,
+// as a sidecar with the read file sublayered in layered mode and baked in in flattened mode, and the
+// read above the break is not written over.
+TEST_F(USDWriteLayerBreakTest, AReferenceToTheContextIsStillWritten)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr landscape = read(kLayerStackScene);
+    ASSERT_TRUE(bool(landscape));
+    NodePtr brk = layerBreak(landscape);
+    NodePtr reference = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREFERENCE));
+    ASSERT_TRUE(brk && reference);
+    setString(reference, kSceneParamPrimPath, "/World/Ext");
+    KnobChoice* sourceKnob = getKnob<KnobChoice>(reference, kUSDReferenceParamSource);
+    ASSERT_TRUE(sourceKnob != NULL);
+    sourceKnob->setValueFromID("input", 0);
+    ASSERT_TRUE(reference->connectInput(brk, 0));
+    ASSERT_TRUE(reference->connectInput(brk, 1));
+    const QString landscapeFile = cleanAbsolute(QString::fromUtf8(kLayerStackScene));
+
+    const QString outDir = tmp.path() + QString::fromUtf8("/layered");
+    const QString path = outDir + QString::fromUtf8("/ext.usda");
+    NodePtr writer = writeTo(reference, path, USDWrite::eExportModeLayered, true);
+    ASSERT_TRUE(bool(writer));
+    EXPECT_FALSE(writer->hasPersistentMessage());
+    EXPECT_EQ(QStringList() << QString::fromUtf8("ext.usda") << QString::fromUtf8("ext_layer1.usda"), fileNames(outDir));
+    PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::FindOrOpen(path.toStdString());
+    ASSERT_TRUE(static_cast<bool>(layer));
+    EXPECT_TRUE(layer->GetSubLayerPaths().empty());
+    EXPECT_FALSE(static_cast<bool>(layer->GetPrimAtPath(PXR_NS::SdfPath("/World/Asset"))));
+    PXR_NS::SdfReferenceListOp referenceList;
+    ASSERT_TRUE(layer->HasField(PXR_NS::SdfPath("/World/Ext"), PXR_NS::SdfFieldKeys->References, &referenceList));
+    const std::vector<PXR_NS::SdfReference> references = referenceList.GetAppliedItems();
+    ASSERT_EQ((std::size_t)1, references.size());
+    EXPECT_EQ(std::string("./ext_layer1.usda"), references[0].GetAssetPath());
+    PXR_NS::SdfLayerRefPtr sidecar = PXR_NS::SdfLayer::FindOrOpen((outDir + QString::fromUtf8("/ext_layer1.usda")).toStdString());
+    ASSERT_TRUE(static_cast<bool>(sidecar));
+    EXPECT_EQ(QStringList() << landscapeFile, absoluteSubLayers(sidecar));
+    EXPECT_TRUE(QFile::exists(landscapeFile));
+
+    const QString flatDir = tmp.path() + QString::fromUtf8("/flattened");
+    const QString flatPath = flatDir + QString::fromUtf8("/ext.usda");
+    writer = writeTo(reference, flatPath, USDWrite::eExportModeFlattened, true);
+    ASSERT_TRUE(bool(writer));
+    EXPECT_FALSE(writer->hasPersistentMessage());
+    EXPECT_EQ(QStringList() << QString::fromUtf8("ext.usda"), fileNames(flatDir));
+    PXR_NS::SdfLayerRefPtr flat = PXR_NS::SdfLayer::FindOrOpen(flatPath.toStdString());
+    ASSERT_TRUE(static_cast<bool>(flat));
+    EXPECT_TRUE(flat->GetSubLayerPaths().empty());
+    EXPECT_FALSE(static_cast<bool>(flat->GetPrimAtPath(PXR_NS::SdfPath("/World/Asset"))));
+    PXR_NS::SdfReferenceListOp flatReferences;
+    if (flat->HasField(PXR_NS::SdfPath("/World/Ext"), PXR_NS::SdfFieldKeys->References, &flatReferences)) {
+        EXPECT_TRUE(flatReferences.GetAppliedItems().empty()) << "baked in";
+    }
+    PXR_NS::SdfPrimSpecHandle ext = flat->GetPrimAtPath(PXR_NS::SdfPath("/World/Ext"));
+    ASSERT_TRUE(static_cast<bool>(ext));
+    EXPECT_EQ(PXR_NS::SdfSpecifierDef, ext->GetSpecifier());
+    PXR_NS::SdfPrimSpecHandle geo = flat->GetPrimAtPath(PXR_NS::SdfPath("/World/Ext/Asset/Geo"));
+    ASSERT_TRUE(static_cast<bool>(geo));
+    EXPECT_EQ(PXR_NS::SdfSpecifierDef, geo->GetSpecifier());
+    EXPECT_EQ(PXR_NS::TfToken("Cube"), geo->GetTypeName());
+
+    PXR_NS::SdfLayerRefPtr root = PXR_NS::SdfLayer::CreateAnonymous("ext-over-landscape");
+    root->SetSubLayerPaths({ flatPath.toStdString(), std::string(kLayerStackScene) });
+    EXPECT_EQ(describePrims(composeOutput(reference)), describePrims(PXR_NS::UsdStage::Open(root)));
+}
+
+// Written over a file read above the break, the file would keep only the edits after it: both
+// modes refuse, while with the toggle off a flattened write, which holds the whole scene, may.
+TEST_F(USDWriteLayerBreakTest, AFileReadAboveTheBreakIsNotWrittenOverWithEdits)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString landscapePath = tmp.path() + QString::fromUtf8("/landscape.usda");
+    ASSERT_TRUE(QFile::copy(QString::fromUtf8(kLayerStackScene), landscapePath));
+    ASSERT_TRUE(QFile::setPermissions(landscapePath, QFile::ReadOwner | QFile::WriteOwner));
+    const std::string landscapeFile = landscapePath.toStdString();
+    NodePtr landscape = read(landscapeFile.c_str());
+    ASSERT_TRUE(bool(landscape));
+    NodePtr brk = layerBreak(landscape);
+    ASSERT_TRUE(bool(brk));
+    NodePtr pruned = prune(brk, "/World/Cam");
+    ASSERT_TRUE(bool(pruned));
+    const QByteArray original = fileContents(tmp.path())[QString::fromUtf8("landscape.usda")];
+    ASSERT_FALSE(original.isEmpty());
+
+    for (const USDWrite::ExportModeEnum mode : { USDWrite::eExportModeLayered, USDWrite::eExportModeFlattened }) {
+        NodePtr writer = createWriter(pruned, landscapePath, mode, 1, 1);
+        ASSERT_TRUE(bool(writer));
+        KnobBool* strip = getKnob<KnobBool>(writer, kUSDWriteParamStripLayersAboveBreaks);
+        ASSERT_TRUE(strip != NULL);
+        EXPECT_TRUE(strip->getValue());
+        EXPECT_EQ(eStatusFailed, writeOffMainThread(writer, 1, 1)) << mode;
+        QString message;
+        int type = 0;
+        writer->getPersistentMessage(&message, &type, false);
+        EXPECT_EQ((int)eMessageTypeError, type) << mode;
+        EXPECT_TRUE(message.contains(QString::fromUtf8("read above a USDLayerBreak"))) << mode << ": " << message.toStdString();
+        EXPECT_EQ(QStringList() << QString::fromUtf8("landscape.usda"), fileNames(tmp.path())) << mode;
+        EXPECT_EQ(original, fileContents(tmp.path())[QString::fromUtf8("landscape.usda")]) << mode;
+    }
+
+    NodePtr writer = createWriter(pruned, landscapePath, USDWrite::eExportModeFlattened, 1, 1);
+    ASSERT_TRUE(bool(writer));
+    KnobBool* strip = getKnob<KnobBool>(writer, kUSDWriteParamStripLayersAboveBreaks);
+    ASSERT_TRUE(strip != NULL);
+    strip->setValue(false);
+    QString message;
+    int type = 0;
+    EXPECT_EQ(eStatusOK, writeOffMainThread(writer, 1, 1));
+    writer->getPersistentMessage(&message, &type, false);
+    EXPECT_NE((int)eMessageTypeError, type) << message.toStdString();
+    PXR_NS::SdfLayerRefPtr written = PXR_NS::SdfLayer::OpenAsAnonymous(landscapeFile);
+    ASSERT_TRUE(static_cast<bool>(written));
+    PXR_NS::SdfPrimSpecHandle geo = written->GetPrimAtPath(PXR_NS::SdfPath("/World/Asset/Geo"));
+    ASSERT_TRUE(static_cast<bool>(geo));
+    EXPECT_EQ(PXR_NS::SdfSpecifierDef, geo->GetSpecifier());
+}
+
+// A projection the context alone authors, material and card, is no edit: neither mode bakes it into
+// a file of edits, nor exports its plate.
+TEST_F(USDWriteProjectionTest, AProjectionAboveABreakIsNotBaked)
+{
+    createRig();
+    ASSERT_TRUE(bool(card));
+    NodePtr brk = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLAYERBREAK));
+    NodePtr key = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLIGHT));
+    NodePtr merge = createNode(QString::fromUtf8(PLUGINID_NATRON_USDMERGE));
+    ASSERT_TRUE(brk && key && merge);
+    setString(key, kSceneParamPrimPath, "/Key");
+    ASSERT_TRUE(brk->connectInput(card, 0));
+    ASSERT_TRUE(merge->connectInput(brk, 0));
+    ASSERT_TRUE(merge->connectInput(key, 1));
+
+    for (const USDWrite::ExportModeEnum mode : { USDWrite::eExportModeLayered, USDWrite::eExportModeFlattened }) {
+        QTemporaryDir tmp;
+        ASSERT_TRUE(tmp.isValid());
+        const QString path = tmp.path() + QString::fromUtf8("/scene.usda");
+        NodePtr writer = createWriter(merge, path, mode, 1, 3);
+        ASSERT_TRUE(writer && getWriter(writer));
+        ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 3)) << mode << ": " << messageOf(writer).toStdString();
+        EXPECT_EQ(QStringList() << QString::fromUtf8("scene.usda"), fileNames(tmp.path())) << mode;
+        EXPECT_FALSE(QDir(tmp.path() + QString::fromUtf8("/scene_textures")).exists()) << mode;
+
+        PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::FindOrOpen(path.toStdString());
+        ASSERT_TRUE(static_cast<bool>(layer));
+        EXPECT_TRUE(layer->GetSubLayerPaths().empty()) << mode;
+        EXPECT_TRUE(static_cast<bool>(layer->GetPrimAtPath(PXR_NS::SdfPath("/Key")))) << mode;
+        const PXR_NS::SdfPath keyPath("/Key");
+        layer->Traverse(PXR_NS::SdfPath::AbsoluteRootPath(), [&](const PXR_NS::SdfPath& specPath) {
+            if (specPath.IsPrimPath()) {
+                EXPECT_TRUE(specPath.HasPrefix(keyPath)) << mode << ": " << specPath.GetString();
+            }
+        });
+    }
+}
+
+namespace {
+// The prims stage composes, with their types, attribute values at times and relationship targets,
+// classes left out: what a written file must compose to for the graph's stage. Asset values are
+// left out too, as a written file names its assets relative to itself.
+std::vector<std::string>
+describeComposed(const PXR_NS::UsdStageRefPtr& stage,
+                 const std::vector<double>& times)
+{
+    std::vector<std::string> lines;
+    EXPECT_TRUE(static_cast<bool>(stage));
+    if (!stage) {
+        return lines;
+    }
+    for (const PXR_NS::UsdPrim& prim : stage->Traverse()) {
+        lines.push_back(prim.GetPath().GetString() + " " + prim.GetTypeName().GetString());
+        for (const PXR_NS::UsdAttribute& attribute : prim.GetAttributes()) {
+            const PXR_NS::SdfValueTypeName type = attribute.GetTypeName();
+            if ((type == PXR_NS::SdfValueTypeNames->Asset) || (type == PXR_NS::SdfValueTypeNames->AssetArray)) {
+                continue;
+            }
+            for (double time : times) {
+                PXR_NS::VtValue value;
+                if (attribute.Get(&value, PXR_NS::UsdTimeCode(time))) {
+                    lines.push_back(attribute.GetPath().GetString() + "@" + PXR_NS::TfStringify(time) + "=" + PXR_NS::TfStringify(value));
+                }
+            }
+        }
+        for (const PXR_NS::UsdRelationship& relationship : prim.GetRelationships()) {
+            PXR_NS::SdfPathVector targets;
+            relationship.GetTargets(&targets);
+            for (const PXR_NS::SdfPath& target : targets) {
+                lines.push_back(relationship.GetPath().GetString() + "->" + target.GetString());
+            }
+        }
+    }
+
+    return lines;
+}
+} // anonymous namespace
+
+class USDWriteSaveRegionTest
+    : public USDWriteLayerBreakTest {
+protected:
+    NodePtr after(const char* pluginID,
+                  const NodePtr& input)
+    {
+        NodePtr node = createNode(QString::fromUtf8(pluginID));
+        EXPECT_TRUE(bool(node));
+        if (node && input) {
+            EXPECT_TRUE(node->connectInput(input, 0));
+        }
+
+        return node;
+    }
+
+    // Sets the float userProperties:<name> of the fixture's /World/Asset/Geo to value.
+    NodePtr edit(const NodePtr& input,
+                 const char* name,
+                 double value)
+    {
+        NodePtr node = after(PLUGINID_NATRON_USDSETATTRIBUTE, input);
+        if (!node) {
+            return node;
+        }
+        setString(node, kUSDSetAttributeParamPrimPattern, "/World/Asset/Geo");
+        setString(node, kUSDSetAttributeParamAttributeName, (std::string("userProperties:") + name).c_str());
+        KnobChoice* valueType = getKnob<KnobChoice>(node, kUSDSetAttributeParamValueType);
+        KnobDouble* knob = getKnob<KnobDouble>(node, kUSDSetAttributeParamValue);
+        EXPECT_TRUE(valueType && knob);
+        if (valueType && knob) {
+            valueType->setValueFromID("float", 0);
+            knob->setValue(value);
+        }
+
+        return node;
+    }
+
+    NodePtr configure(const NodePtr& input,
+                      const char* appliesTo,
+                      const char* savePath)
+    {
+        NodePtr node = after(PLUGINID_NATRON_USDCONFIGURELAYER, input);
+        if (!node) {
+            return node;
+        }
+        KnobChoice* mode = getKnob<KnobChoice>(node, kUSDConfigureLayerParamAppliesTo);
+        EXPECT_TRUE(mode != NULL);
+        if (mode) {
+            mode->setValueFromID(appliesTo, 0);
+        }
+        setString(node, kUSDConfigureLayerParamSavePath, savePath);
+
+        return node;
+    }
+
+    // Turns on the Authored toggle of the ConfigureLayer field name.
+    static void author(const NodePtr& node,
+                       const char* name)
+    {
+        KnobBool* authored = getKnob<KnobBool>(node, (std::string(name) + "Authored").c_str());
+        EXPECT_TRUE(authored != NULL) << name;
+        if (authored) {
+            authored->setValue(true);
+        }
+    }
+
+    // Writes input to path over frames 1 and 2, expecting status.
+    NodePtr write(const NodePtr& input,
+                  const QString& path,
+                  USDWrite::ExportModeEnum mode,
+                  StatusEnum status = eStatusOK)
+    {
+        NodePtr writer = createWriter(input, path, mode, 1, 2);
+        EXPECT_TRUE(writer && getWriter(writer));
+        if (!writer || !getWriter(writer)) {
+            return NodePtr();
+        }
+        EXPECT_EQ(status, writeOffMainThread(writer, 1, 2)) << message(writer).toStdString();
+
+        return writer;
+    }
+
+    void setSaveCollisions(const NodePtr& writer,
+                           USDWrite::SaveCollisionsEnum collisions)
+    {
+        KnobChoice* knob = getKnob<KnobChoice>(writer, kUSDWriteParamSaveCollisions);
+        EXPECT_TRUE(knob != NULL);
+        if (knob) {
+            knob->setValue((int)collisions);
+        }
+    }
+
+    static QString message(const NodePtr& node)
+    {
+        QString text;
+        int type = 0;
+        if (node->hasPersistentMessage()) {
+            node->getPersistentMessage(&text, &type, false);
+        }
+
+        return text;
+    }
+
+    static bool hasEdit(const PXR_NS::SdfLayerRefPtr& layer,
+                        const char* name)
+    {
+        return layer && static_cast<bool>(layer->GetAttributeAtPath(PXR_NS::SdfPath(std::string("/World/Asset/Geo.userProperties:") + name)));
+    }
+
+    static std::vector<std::string> describeGraph(const NodePtr& node)
+    {
+        return describeComposed(composeOutput(node), { 1., 2. });
+    }
+
+    static std::vector<std::string> describeFile(const QString& path)
+    {
+        return describeComposed(PXR_NS::UsdStage::Open(path.toStdString()), { 1., 2. });
+    }
+};
+
+TEST_F(USDWriteSaveRegionTest, SaveRegionsWriteNestedLayerFiles)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr reader = read(kLayerStackScene);
+    NodePtr a = edit(reader, "a", 1.);
+    NodePtr b = edit(a, "b", 2.);
+    NodePtr lighting = configure(b, "preceding", "lighting.usda");
+    NodePtr begin = after(PLUGINID_NATRON_USDLAYERBEGIN, lighting);
+    NodePtr key = configure(begin, "following", "key/lights_key.usda");
+    NodePtr c = edit(key, "c", 3.);
+    NodePtr end = after(PLUGINID_NATRON_USDLAYEREND, c);
+    NodePtr d = edit(end, "d", 4.);
+    ASSERT_TRUE(reader && a && b && lighting && begin && key && c && end && d);
+
+    const QString outDir = tmp.path() + QString::fromUtf8("/out");
+    const QString path = outDir + QString::fromUtf8("/shot.usda");
+    ASSERT_TRUE(bool(write(d, path, USDWrite::eExportModeLayered)));
+    EXPECT_EQ(QStringList() << QString::fromUtf8("lighting.usda") << QString::fromUtf8("shot.usda"), fileNames(outDir));
+    EXPECT_EQ(QStringList() << QString::fromUtf8("lights_key.usda"), fileNames(outDir + QString::fromUtf8("/key")));
+
+    const QString lightingPath = outDir + QString::fromUtf8("/lighting.usda");
+    const QString keyPath = outDir + QString::fromUtf8("/key/lights_key.usda");
+    PXR_NS::SdfLayerRefPtr shot = PXR_NS::SdfLayer::FindOrOpen(path.toStdString());
+    PXR_NS::SdfLayerRefPtr lightingLayer = PXR_NS::SdfLayer::FindOrOpen(lightingPath.toStdString());
+    PXR_NS::SdfLayerRefPtr keyLayer = PXR_NS::SdfLayer::FindOrOpen(keyPath.toStdString());
+    ASSERT_TRUE(shot && lightingLayer && keyLayer);
+
+    // Strongest first: the key region is stacked after the lighting one.
+    EXPECT_EQ(QStringList() << keyPath << lightingPath, absoluteSubLayers(shot));
+    EXPECT_TRUE(hasEdit(shot, "d"));
+    EXPECT_FALSE(hasEdit(shot, "a") || hasEdit(shot, "b") || hasEdit(shot, "c"));
+
+    EXPECT_EQ(QStringList() << cleanAbsolute(QString::fromUtf8(kLayerStackScene)), absoluteSubLayers(lightingLayer));
+    EXPECT_TRUE(hasEdit(lightingLayer, "a") && hasEdit(lightingLayer, "b"));
+    EXPECT_FALSE(hasEdit(lightingLayer, "c") || hasEdit(lightingLayer, "d"));
+
+    EXPECT_TRUE(keyLayer->GetSubLayerPaths().empty());
+    EXPECT_TRUE(hasEdit(keyLayer, "c"));
+    EXPECT_FALSE(hasEdit(keyLayer, "a") || hasEdit(keyLayer, "b") || hasEdit(keyLayer, "d"));
+
+    EXPECT_EQ(describeGraph(d), describeFile(path));
+}
+
+TEST_F(USDWriteSaveRegionTest, ThePlanListsTheFilesTheWriteProducesAndWritesNothing)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr reader = read(kLayerStackScene);
+    NodePtr a = edit(reader, "a", 1.);
+    NodePtr b = edit(a, "b", 2.);
+    NodePtr lighting = configure(b, "preceding", "lighting.usda");
+    NodePtr begin = after(PLUGINID_NATRON_USDLAYERBEGIN, lighting);
+    NodePtr key = configure(begin, "following", "key/lights_key.usda");
+    NodePtr c = edit(key, "c", 3.);
+    NodePtr end = after(PLUGINID_NATRON_USDLAYEREND, c);
+    NodePtr d = edit(end, "d", 4.);
+    ASSERT_TRUE(reader && a && b && lighting && begin && key && c && end && d);
+
+    const QString outDir = tmp.path() + QString::fromUtf8("/out");
+    const QString path = outDir + QString::fromUtf8("/shot.usda");
+    ASSERT_TRUE(QDir().mkpath(outDir));
+
+    ScenePayload scene;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk,
+              d->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &scene, &error))
+        << error;
+    ProjectPtr project = getApp()->getProject();
+    ExportSettings settings;
+    settings.outputPath = path;
+    settings.exportMode = USDWrite::eExportModeLayered;
+    settings.firstFrame = 1;
+    settings.lastFrame = 2;
+    settings.view = ViewIdx(0);
+    settings.fps = project->getProjectFrameRate();
+    settings.views = project->getProjectViewNames();
+    project->getEnvironmentVariables(settings.env);
+    const ExportPlan plan = planExport(scene, settings);
+    EXPECT_TRUE(plan.errors.empty()) << (plan.errors.empty() ? std::string() : plan.errors.front().message.toStdString());
+    EXPECT_TRUE(bool(plan.layout));
+    EXPECT_TRUE(QDir(outDir).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden).isEmpty());
+
+    QStringList planned;
+    std::map<QString, std::vector<std::string>> authorsOfFile;
+    std::map<QString, std::vector<std::string>> sublayersOfFile;
+    for (const ExportPlanFile& file : plan.files) {
+        const QString name = QDir(outDir).relativeFilePath(file.path);
+        planned.push_back(name);
+        for (const SceneLayerEntry& entry : file.entries) {
+            authorsOfFile[name].push_back(entry.authorName);
+        }
+        for (const std::string& sublayer : file.externalSublayers) {
+            sublayersOfFile[name].push_back(cleanAbsolute(QString::fromStdString(sublayer)).toStdString());
+        }
+    }
+    planned.sort();
+    EXPECT_EQ(QStringList() << QString::fromUtf8("key/lights_key.usda") << QString::fromUtf8("lighting.usda") << QString::fromUtf8("shot.usda"), planned);
+
+    const auto holds = [&authorsOfFile](const char* file,
+                                        const NodePtr& node) {
+        const std::vector<std::string>& authors = authorsOfFile[QString::fromUtf8(file)];
+
+        return std::find(authors.begin(), authors.end(), node->getFullyQualifiedName()) != authors.end();
+    };
+    EXPECT_TRUE(holds("lighting.usda", a) && holds("lighting.usda", b));
+    EXPECT_FALSE(holds("lighting.usda", c) || holds("lighting.usda", d));
+    EXPECT_TRUE(holds("key/lights_key.usda", c));
+    EXPECT_FALSE(holds("key/lights_key.usda", a) || holds("key/lights_key.usda", b) || holds("key/lights_key.usda", d));
+    EXPECT_TRUE(holds("shot.usda", d));
+    EXPECT_FALSE(holds("shot.usda", a) || holds("shot.usda", b) || holds("shot.usda", c));
+    EXPECT_EQ(std::vector<std::string>(1, cleanAbsolute(QString::fromUtf8(kLayerStackScene)).toStdString()), sublayersOfFile[QString::fromUtf8("lighting.usda")]);
+
+    ASSERT_TRUE(bool(write(d, path, USDWrite::eExportModeLayered)));
+    QStringList written;
+    for (QDirIterator it(outDir, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories); it.hasNext();) {
+        written.push_back(QDir(outDir).relativeFilePath(it.next()));
+    }
+    written.sort();
+    EXPECT_EQ(planned, written);
+}
+
+TEST_F(USDWriteSaveRegionTest, SaveRegionMetadataIsAuthored)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr reader = read(kLayerStackScene);
+    NodePtr a = edit(reader, "a", 1.);
+    NodePtr region = configure(a, "preceding", "region.usda");
+    NodePtr b = edit(region, "b", 2.);
+    NodePtr notes = configure(b, "preceding", "");
+    ASSERT_TRUE(reader && a && region && b && notes);
+
+    KnobChoice* upAxis = getKnob<KnobChoice>(region, kUSDConfigureLayerParamUpAxis);
+    KnobLayerCustomData* customData = getKnob<KnobLayerCustomData>(region, kUSDConfigureLayerParamCustomData);
+    ASSERT_TRUE(upAxis && customData);
+    upAxis->setValueFromID("Z", 0);
+    author(region, kUSDConfigureLayerParamUpAxis);
+    setString(region, kUSDConfigureLayerParamComment, "lighting pass");
+    author(region, kUSDConfigureLayerParamComment);
+    std::list<std::vector<std::string>> rows;
+    rows.push_back({ "department", "String", "lighting" });
+    customData->setTable(rows);
+    setString(region, kUSDConfigureLayerParamDefaultPrim, "Other");
+    // Editing a value knob turns its toggle on; turn it back off to leave the value unauthored.
+    KnobBool* defaultPrimAuthored = getKnob<KnobBool>(region, (std::string(kUSDConfigureLayerParamDefaultPrim) + "Authored").c_str());
+    ASSERT_TRUE(defaultPrimAuthored != NULL);
+    defaultPrimAuthored->setValue(false);
+    setString(notes, kUSDConfigureLayerParamComment, "shot notes");
+    author(notes, kUSDConfigureLayerParamComment);
+
+    const QString path = tmp.path() + QString::fromUtf8("/shot.usda");
+    ASSERT_TRUE(bool(write(notes, path, USDWrite::eExportModeLayered)));
+
+    PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::FindOrOpen((tmp.path() + QString::fromUtf8("/region.usda")).toStdString());
+    ASSERT_TRUE(static_cast<bool>(layer));
+    PXR_NS::VtValue axis;
+    ASSERT_TRUE(layer->HasField(PXR_NS::SdfPath::AbsoluteRootPath(), PXR_NS::UsdGeomTokens->upAxis, &axis));
+    EXPECT_EQ(PXR_NS::VtValue(PXR_NS::UsdGeomTokens->z), axis);
+    EXPECT_EQ(std::string("lighting pass"), layer->GetComment());
+    const PXR_NS::VtDictionary custom = layer->GetCustomLayerData();
+    const PXR_NS::VtDictionary::const_iterator department = custom.find("department");
+    ASSERT_TRUE(department != custom.end());
+    EXPECT_EQ(PXR_NS::VtValue(std::string("lighting")), department->second);
+    // The read file's own default prim reaches the region file; the untoggled value must not.
+    EXPECT_NE(PXR_NS::TfToken("Other"), layer->GetDefaultPrim());
+    EXPECT_FALSE(layer->HasStartTimeCode());
+
+    PXR_NS::SdfLayerRefPtr root = PXR_NS::SdfLayer::FindOrOpen(path.toStdString());
+    ASSERT_TRUE(static_cast<bool>(root));
+    EXPECT_EQ(std::string("shot notes"), root->GetComment());
+    EXPECT_TRUE(hasEdit(root, "b"));
+    EXPECT_FALSE(hasEdit(root, "a"));
+}
+
+// Two branches each saving their layers to lights.usda.
+class USDWriteSaveCollisionTest
+    : public USDWriteSaveRegionTest {
+protected:
+    NodePtr createCollidingGraph(NodePtr* first,
+                                 NodePtr* second)
+    {
+        NodePtr reader = read(kLayerStackScene);
+        NodePtr a = edit(reader, "a", 1.);
+        *first = configure(a, "preceding", "lights.usda");
+        NodePtr key = light("/Key");
+        *second = configure(key, "preceding", "lights.usda");
+        if (!*first || !*second) {
+            return NodePtr();
+        }
+
+        return merge({ *first, *second });
+    }
+};
+
+TEST_F(USDWriteSaveCollisionTest, SharedSavePathsFailUnderError)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr first;
+    NodePtr second;
+    NodePtr graph = createCollidingGraph(&first, &second);
+    ASSERT_TRUE(bool(graph));
+
+    const QString outDir = tmp.path() + QString::fromUtf8("/out");
+    NodePtr writer = write(graph, outDir + QString::fromUtf8("/shot.usda"), USDWrite::eExportModeLayered, eStatusFailed);
+    ASSERT_TRUE(bool(writer));
+    const QString text = message(writer);
+    EXPECT_TRUE(text.contains(QString::fromStdString(first->getFullyQualifiedName()))) << text.toStdString();
+    EXPECT_TRUE(text.contains(QString::fromStdString(second->getFullyQualifiedName()))) << text.toStdString();
+    EXPECT_TRUE(fileNames(outDir).isEmpty());
+}
+
+// The node checks its export off the main thread whenever its input or controls change: the
+// collision is its error before anything renders it. A change upstream leaves that error as it is
+// until a viewer render or an open settings panel reports the node's hash; the check then clears
+// it once the Save Paths differ.
+TEST_F(USDWriteSaveCollisionTest, ACollisionIsTheNodesErrorBeforeARender)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr first;
+    NodePtr second;
+    NodePtr graph = createCollidingGraph(&first, &second);
+    ASSERT_TRUE(bool(graph));
+
+    const QString outDir = tmp.path() + QString::fromUtf8("/out");
+    NodePtr writer = createWriter(graph, outDir + QString::fromUtf8("/shot.usda"), USDWrite::eExportModeLayered, 1, 2);
+    ASSERT_TRUE(writer && getWriter(writer));
+    setSaveCollisions(writer, USDWrite::eSaveCollisionsError);
+
+    const auto pumpUntil = [](const std::function<bool()>& condition) {
+        const std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (!condition() && (std::chrono::steady_clock::now() < end)) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+
+        return condition();
+    };
+    ASSERT_TRUE(pumpUntil([&writer]() { return writer->hasPersistentMessage(); }));
+    const QString text = message(writer);
+    EXPECT_TRUE(text.contains(QString::fromStdString(first->getFullyQualifiedName()))) << text.toStdString();
+    EXPECT_TRUE(text.contains(QString::fromStdString(second->getFullyQualifiedName()))) << text.toStdString();
+    EXPECT_EQ(0u, getWriter(writer)->getWriteCount());
+    EXPECT_FALSE(QFileInfo::exists(outDir));
+
+    setString(second, kUSDConfigureLayerParamSavePath, "key.usda");
+    const std::chrono::steady_clock::time_point settled = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    while (std::chrono::steady_clock::now() < settled) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    EXPECT_TRUE(writer->hasPersistentMessage());
+
+    writer->getEffectInstance()->onNodeHashChanged(writer->getHashValue());
+    EXPECT_TRUE(pumpUntil([&writer]() { return !writer->hasPersistentMessage(); })) << message(writer).toStdString();
+    EXPECT_EQ(0u, getWriter(writer)->getWriteCount());
+}
+
+TEST_F(USDWriteSaveCollisionTest, SharedSavePathsMergeIntoOneFile)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr first;
+    NodePtr second;
+    NodePtr graph = createCollidingGraph(&first, &second);
+    ASSERT_TRUE(bool(graph));
+
+    const QString outDir = tmp.path() + QString::fromUtf8("/out");
+    const QString path = outDir + QString::fromUtf8("/shot.usda");
+    NodePtr writer = createWriter(graph, path, USDWrite::eExportModeLayered, 1, 2);
+    ASSERT_TRUE(writer && getWriter(writer));
+    setSaveCollisions(writer, USDWrite::eSaveCollisionsMerge);
+    ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 2)) << message(writer).toStdString();
+    EXPECT_EQ(QStringList() << QString::fromUtf8("lights.usda") << QString::fromUtf8("shot.usda"), fileNames(outDir));
+
+    const QString lightsPath = outDir + QString::fromUtf8("/lights.usda");
+    PXR_NS::SdfLayerRefPtr lights = PXR_NS::SdfLayer::FindOrOpen(lightsPath.toStdString());
+    PXR_NS::SdfLayerRefPtr shot = PXR_NS::SdfLayer::FindOrOpen(path.toStdString());
+    ASSERT_TRUE(lights && shot);
+    EXPECT_TRUE(hasEdit(lights, "a"));
+    EXPECT_TRUE(static_cast<bool>(lights->GetPrimAtPath(PXR_NS::SdfPath("/Key"))));
+    EXPECT_EQ(QStringList() << lightsPath, absoluteSubLayers(shot));
+    EXPECT_FALSE(static_cast<bool>(shot->GetPrimAtPath(PXR_NS::SdfPath("/Key"))));
+    EXPECT_EQ(describeGraph(graph), describeFile(path));
+}
+
+TEST_F(USDWriteSaveCollisionTest, ARegionSavedAsTheOutputAlwaysFails)
+{
+    NodePtr reader = read(kLayerStackScene);
+    NodePtr a = edit(reader, "a", 1.);
+    NodePtr region = configure(a, "preceding", "shot.usda");
+    ASSERT_TRUE(reader && a && region);
+    for (const USDWrite::SaveCollisionsEnum collisions : { USDWrite::eSaveCollisionsError, USDWrite::eSaveCollisionsMerge }) {
+        QTemporaryDir tmp;
+        ASSERT_TRUE(tmp.isValid());
+        NodePtr writer = createWriter(region, tmp.path() + QString::fromUtf8("/shot.usda"), USDWrite::eExportModeLayered, 1, 2);
+        ASSERT_TRUE(writer && getWriter(writer));
+        setSaveCollisions(writer, collisions);
+        EXPECT_EQ(eStatusFailed, writeOffMainThread(writer, 1, 2)) << collisions;
+        EXPECT_TRUE(message(writer).contains(QString::fromStdString(region->getFullyQualifiedName()))) << message(writer).toStdString();
+        EXPECT_TRUE(fileNames(tmp.path()).isEmpty()) << collisions;
+    }
+}
+
+// A region nested in another saving to the same file is that file: under Merge Into One File it
+// is flattened into it rather than sublayered by it, and under Error it collides.
+TEST_F(USDWriteSaveCollisionTest, NestedRegionsSharingASavePath)
+{
+    NodePtr reader = read(kLayerStackScene);
+    NodePtr outer = configure(reader, "following", "lights.usda");
+    NodePtr a = edit(outer, "a", 1.);
+    NodePtr inner = configure(a, "following", "lights.usda");
+    NodePtr b = edit(inner, "b", 2.);
+    NodePtr innerEnd = after(PLUGINID_NATRON_USDLAYEREND, b);
+    NodePtr outerEnd = after(PLUGINID_NATRON_USDLAYEREND, innerEnd);
+    NodePtr d = edit(outerEnd, "d", 4.);
+    ASSERT_TRUE(reader && outer && a && inner && b && innerEnd && outerEnd && d);
+
+    {
+        QTemporaryDir tmp;
+        ASSERT_TRUE(tmp.isValid());
+        const QString outDir = tmp.path() + QString::fromUtf8("/out");
+        NodePtr writer = write(d, outDir + QString::fromUtf8("/shot.usda"), USDWrite::eExportModeLayered, eStatusFailed);
+        ASSERT_TRUE(bool(writer));
+        const QString text = message(writer);
+        EXPECT_TRUE(text.contains(QString::fromStdString(outer->getFullyQualifiedName()))) << text.toStdString();
+        EXPECT_TRUE(text.contains(QString::fromStdString(inner->getFullyQualifiedName()))) << text.toStdString();
+        EXPECT_TRUE(fileNames(outDir).isEmpty());
+    }
+
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString outDir = tmp.path() + QString::fromUtf8("/out");
+    const QString path = outDir + QString::fromUtf8("/shot.usda");
+    NodePtr writer = createWriter(d, path, USDWrite::eExportModeLayered, 1, 2);
+    ASSERT_TRUE(writer && getWriter(writer));
+    setSaveCollisions(writer, USDWrite::eSaveCollisionsMerge);
+    ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 2)) << message(writer).toStdString();
+
+    const QString lightsPath = outDir + QString::fromUtf8("/lights.usda");
+    PXR_NS::SdfLayerRefPtr lights = PXR_NS::SdfLayer::FindOrOpen(lightsPath.toStdString());
+    PXR_NS::SdfLayerRefPtr shot = PXR_NS::SdfLayer::FindOrOpen(path.toStdString());
+    ASSERT_TRUE(lights && shot);
+    EXPECT_TRUE(hasEdit(lights, "a") && hasEdit(lights, "b"));
+    EXPECT_FALSE(hasEdit(lights, "d"));
+    EXPECT_FALSE(absoluteSubLayers(lights).contains(lightsPath));
+    EXPECT_TRUE(absoluteSubLayers(shot).contains(lightsPath));
+    EXPECT_TRUE(hasEdit(shot, "d"));
+    EXPECT_EQ(describeGraph(d), describeFile(path));
+}
+
+// Two spellings of one file through a symbolic link are one Save Path: they collide, and an alias
+// of the output is the output.
+TEST_F(USDWriteSaveCollisionTest, SymbolicLinkAliasesAreOneSavePath)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString realDir = tmp.path() + QString::fromUtf8("/real");
+    const QString aliasDir = tmp.path() + QString::fromUtf8("/alias");
+    ASSERT_TRUE(QDir().mkpath(realDir));
+    ASSERT_TRUE(QFile::link(realDir, aliasDir));
+
+    NodePtr reader = read(kLayerStackScene);
+    NodePtr a = edit(reader, "a", 1.);
+    NodePtr first = configure(a, "preceding", (realDir + QString::fromUtf8("/lights.usda")).toStdString().c_str());
+    NodePtr key = light("/Key");
+    NodePtr second = configure(key, "preceding", (aliasDir + QString::fromUtf8("/lights.usda")).toStdString().c_str());
+    ASSERT_TRUE(reader && a && first && key && second);
+    NodePtr graph = merge({ first, second });
+    ASSERT_TRUE(bool(graph));
+
+    NodePtr writer = write(graph, realDir + QString::fromUtf8("/shot.usda"), USDWrite::eExportModeLayered, eStatusFailed);
+    ASSERT_TRUE(bool(writer));
+    QString text = message(writer);
+    EXPECT_TRUE(text.contains(QString::fromStdString(first->getFullyQualifiedName()))) << text.toStdString();
+    EXPECT_TRUE(text.contains(QString::fromStdString(second->getFullyQualifiedName()))) << text.toStdString();
+    EXPECT_TRUE(fileNames(realDir).isEmpty());
+
+    setString(first, kUSDConfigureLayerParamSavePath, (aliasDir + QString::fromUtf8("/shot.usda")).toStdString().c_str());
+    setString(second, kUSDConfigureLayerParamSavePath, "key.usda");
+    writer = write(graph, realDir + QString::fromUtf8("/shot.usda"), USDWrite::eExportModeLayered, eStatusFailed);
+    ASSERT_TRUE(bool(writer));
+    text = message(writer);
+    EXPECT_TRUE(text.contains(QString::fromStdString(first->getFullyQualifiedName()))) << text.toStdString();
+    EXPECT_TRUE(fileNames(realDir).isEmpty());
+}
+
+// A Save Path named as the output's sidecars would be removed by a later write's sweep of stale
+// sidecars once the region is gone, so it is refused.
+TEST_F(USDWriteSaveCollisionTest, ASavePathNamedAsASidecarFails)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr reader = read(kLayerStackScene);
+    NodePtr a = edit(reader, "a", 1.);
+    NodePtr region = configure(a, "preceding", "shot_layer1.usda");
+    ASSERT_TRUE(reader && a && region);
+
+    NodePtr writer = write(region, tmp.path() + QString::fromUtf8("/shot.usda"), USDWrite::eExportModeLayered, eStatusFailed);
+    ASSERT_TRUE(bool(writer));
+    EXPECT_TRUE(message(writer).contains(QString::fromStdString(region->getFullyQualifiedName()))) << message(writer).toStdString();
+    EXPECT_TRUE(fileNames(tmp.path()).isEmpty());
+
+    // Elsewhere than beside the output, the sweep never reaches it.
+    setString(region, kUSDConfigureLayerParamSavePath, "sub/shot_layer1.usda");
+    ASSERT_TRUE(bool(write(region, tmp.path() + QString::fromUtf8("/shot.usda"), USDWrite::eExportModeLayered)));
+    EXPECT_TRUE(QFileInfo(tmp.path() + QString::fromUtf8("/sub/shot_layer1.usda")).exists());
+}
+
+// Time codes per second set on a region are metadata: the written files compose to the graph's
+// stage at the times the graph has, whatever rates the root, an outer and a nested region declare.
+TEST_F(USDWriteSaveRegionTest, RegionTimeCodesPerSecondKeepTheTiming)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const auto animate = [this](const NodePtr& input, const char* name, double first, double second) {
+        NodePtr node = edit(input, name, first);
+        KnobDouble* knob = node ? getKnob<KnobDouble>(node, kUSDSetAttributeParamValue) : NULL;
+        EXPECT_TRUE(knob != NULL) << name;
+        if (knob) {
+            knob->setValueAtTime(1., first, ViewSpec::all(), 0);
+            knob->setValueAtTime(2., second, ViewSpec::all(), 0);
+        }
+
+        return node;
+    };
+    const auto setRate = [](const NodePtr& node, double tcps) {
+        KnobDouble* knob = getKnob<KnobDouble>(node, kUSDConfigureLayerParamTimeCodesPerSecond);
+        EXPECT_TRUE(knob != NULL);
+        if (knob) {
+            knob->setValue(tcps);
+        }
+        author(node, kUSDConfigureLayerParamTimeCodesPerSecond);
+    };
+    NodePtr reader = read(kLayerStackScene);
+    NodePtr outer = configure(reader, "following", "outer.usda");
+    // b lies weaker than the nested region's file, so the write puts it in a sidecar of the
+    // outer file, at the outer file's rate; a lies stronger and stays in the outer file.
+    NodePtr b = animate(outer, "b", 1., 2.);
+    NodePtr nested = configure(b, "following", "nested/inner.usda");
+    NodePtr c = animate(nested, "c", 3., 4.);
+    NodePtr innerEnd = after(PLUGINID_NATRON_USDLAYEREND, c);
+    NodePtr a = animate(innerEnd, "a", 7., 8.);
+    NodePtr outerEnd = after(PLUGINID_NATRON_USDLAYEREND, a);
+    NodePtr d = animate(outerEnd, "d", 5., 6.);
+    NodePtr root = configure(d, "preceding", "");
+    ASSERT_TRUE(reader && outer && b && nested && c && innerEnd && a && outerEnd && d && root);
+    setRate(outer, 48.);
+    setRate(nested, 12.);
+    setRate(root, 30.);
+
+    const QString path = tmp.path() + QString::fromUtf8("/shot.usda");
+    ASSERT_TRUE(bool(write(root, path, USDWrite::eExportModeLayered)));
+    const QString outerPath = tmp.path() + QString::fromUtf8("/outer.usda");
+    const QString innerPath = tmp.path() + QString::fromUtf8("/nested/inner.usda");
+    PXR_NS::SdfLayerRefPtr shot = PXR_NS::SdfLayer::FindOrOpen(path.toStdString());
+    PXR_NS::SdfLayerRefPtr outerLayer = PXR_NS::SdfLayer::FindOrOpen(outerPath.toStdString());
+    PXR_NS::SdfLayerRefPtr innerLayer = PXR_NS::SdfLayer::FindOrOpen(innerPath.toStdString());
+    ASSERT_TRUE(shot && outerLayer && innerLayer);
+    EXPECT_EQ(30., shot->GetTimeCodesPerSecond());
+    EXPECT_EQ(48., outerLayer->GetTimeCodesPerSecond());
+    EXPECT_EQ(12., innerLayer->GetTimeCodesPerSecond());
+    EXPECT_TRUE(hasEdit(outerLayer, "a") && hasEdit(innerLayer, "c") && hasEdit(shot, "d"));
+    EXPECT_FALSE(hasEdit(outerLayer, "b") || hasEdit(outerLayer, "c") || hasEdit(shot, "a") || hasEdit(shot, "b") || hasEdit(shot, "c"));
+
+    // Composition scales a sublayer's times by parent rate / child rate, so each authored scale is
+    // child rate / parent rate, and the sidecar shares its parent's rate and needs none.
+    const QStringList shotSubLayers = absoluteSubLayers(shot);
+    const int outerIndex = shotSubLayers.indexOf(outerPath);
+    ASSERT_TRUE(outerIndex >= 0);
+    EXPECT_DOUBLE_EQ(48. / 30., shot->GetSubLayerOffset(outerIndex).GetScale());
+    EXPECT_DOUBLE_EQ(0., shot->GetSubLayerOffset(outerIndex).GetOffset());
+    const QStringList outerSubLayers = absoluteSubLayers(outerLayer);
+    ASSERT_EQ(2, outerSubLayers.size());
+    EXPECT_EQ(innerPath, outerSubLayers[0]);
+    EXPECT_DOUBLE_EQ(12. / 48., outerLayer->GetSubLayerOffset(0).GetScale());
+    EXPECT_DOUBLE_EQ(0., outerLayer->GetSubLayerOffset(0).GetOffset());
+    PXR_NS::SdfLayerRefPtr sidecar = PXR_NS::SdfLayer::FindOrOpen(outerSubLayers[1].toStdString());
+    ASSERT_TRUE(static_cast<bool>(sidecar));
+    EXPECT_TRUE(hasEdit(sidecar, "b"));
+    EXPECT_FALSE(hasEdit(sidecar, "a") || hasEdit(sidecar, "c"));
+    EXPECT_EQ(48., sidecar->GetTimeCodesPerSecond());
+    EXPECT_TRUE(outerLayer->GetSubLayerOffset(1).IsIdentity());
+
+    const std::vector<double> times = { 1., 1.5, 2. };
+    EXPECT_EQ(describeComposed(composeOutput(root), times), describeComposed(PXR_NS::UsdStage::Open(path.toStdString()), times));
+}
+
+TEST_F(USDWriteSaveRegionTest, ARegionAboveABreakWritesNoFile)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr reader = read(kLayerStackScene);
+    NodePtr a = edit(reader, "a", 1.);
+    NodePtr region = configure(a, "preceding", "above.usda");
+    NodePtr brk = region ? layerBreak(region) : NodePtr();
+    NodePtr b = edit(brk, "b", 2.);
+    ASSERT_TRUE(reader && a && region && brk && b);
+
+    const QString path = tmp.path() + QString::fromUtf8("/shot.usda");
+    ASSERT_TRUE(bool(write(b, path, USDWrite::eExportModeLayered)));
+    EXPECT_EQ(QStringList() << QString::fromUtf8("shot.usda"), fileNames(tmp.path()));
+    PXR_NS::SdfLayerRefPtr shot = PXR_NS::SdfLayer::FindOrOpen(path.toStdString());
+    ASSERT_TRUE(static_cast<bool>(shot));
+    EXPECT_TRUE(shot->GetSubLayerPaths().empty());
+    EXPECT_TRUE(hasEdit(shot, "b"));
+    EXPECT_FALSE(hasEdit(shot, "a"));
+}
+
+TEST_F(USDWriteSaveRegionTest, AFollowingRegionClosesAtAMerge)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr reader = read(kLayerStackScene);
+    NodePtr region = configure(reader, "following", "branch.usda");
+    NodePtr a = edit(region, "a", 1.);
+    NodePtr key = light("/Key");
+    ASSERT_TRUE(reader && region && a && key);
+    NodePtr merged = merge({ a, key });
+    NodePtr c = edit(merged, "c", 3.);
+    ASSERT_TRUE(merged && c);
+
+    const QString path = tmp.path() + QString::fromUtf8("/shot.usda");
+    ASSERT_TRUE(bool(write(c, path, USDWrite::eExportModeLayered)));
+    // The read file lies below the region file in the stack, so it is written as a sidecar.
+    EXPECT_EQ(QStringList() << QString::fromUtf8("branch.usda") << QString::fromUtf8("shot.usda") << QString::fromUtf8("shot_layer1.usda"), fileNames(tmp.path()));
+    PXR_NS::SdfLayerRefPtr branch = PXR_NS::SdfLayer::FindOrOpen((tmp.path() + QString::fromUtf8("/branch.usda")).toStdString());
+    PXR_NS::SdfLayerRefPtr shot = PXR_NS::SdfLayer::FindOrOpen(path.toStdString());
+    ASSERT_TRUE(branch && shot);
+    EXPECT_TRUE(hasEdit(branch, "a"));
+    EXPECT_FALSE(static_cast<bool>(branch->GetPrimAtPath(PXR_NS::SdfPath("/Key"))));
+    EXPECT_FALSE(hasEdit(branch, "c"));
+    EXPECT_TRUE(static_cast<bool>(shot->GetPrimAtPath(PXR_NS::SdfPath("/Key"))));
+    EXPECT_TRUE(hasEdit(shot, "c"));
+    EXPECT_EQ(describeGraph(c), describeFile(path));
+}
+
+TEST_F(USDWriteSaveRegionTest, PrecedingAfterAMergeGathersBothBranches)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr reader = read(kLayerStackScene);
+    NodePtr a = edit(reader, "a", 1.);
+    NodePtr key = light("/Key");
+    ASSERT_TRUE(reader && a && key);
+    NodePtr merged = merge({ a, key });
+    NodePtr region = configure(merged, "preceding", "gathered.usda");
+    NodePtr d = edit(region, "d", 4.);
+    ASSERT_TRUE(merged && region && d);
+
+    const QString path = tmp.path() + QString::fromUtf8("/shot.usda");
+    ASSERT_TRUE(bool(write(d, path, USDWrite::eExportModeLayered)));
+    EXPECT_EQ(QStringList() << QString::fromUtf8("gathered.usda") << QString::fromUtf8("shot.usda"), fileNames(tmp.path()));
+    PXR_NS::SdfLayerRefPtr gathered = PXR_NS::SdfLayer::FindOrOpen((tmp.path() + QString::fromUtf8("/gathered.usda")).toStdString());
+    PXR_NS::SdfLayerRefPtr shot = PXR_NS::SdfLayer::FindOrOpen(path.toStdString());
+    ASSERT_TRUE(gathered && shot);
+    EXPECT_TRUE(hasEdit(gathered, "a"));
+    EXPECT_TRUE(static_cast<bool>(gathered->GetPrimAtPath(PXR_NS::SdfPath("/Key"))));
+    EXPECT_FALSE(hasEdit(gathered, "d"));
+    EXPECT_TRUE(hasEdit(shot, "d"));
+    EXPECT_FALSE(static_cast<bool>(shot->GetPrimAtPath(PXR_NS::SdfPath("/Key"))));
+    EXPECT_EQ(describeGraph(d), describeFile(path));
+}
+
+TEST_F(USDWriteSaveRegionTest, AnEndWithNoOpenRegionWritesAsIfAbsent)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr reader = read(kLayerStackScene);
+    NodePtr a = edit(reader, "a", 1.);
+    NodePtr end = after(PLUGINID_NATRON_USDLAYEREND, a);
+    NodePtr b = edit(end, "b", 2.);
+    ASSERT_TRUE(reader && a && end && b);
+
+    ASSERT_TRUE(bool(write(b, tmp.path() + QString::fromUtf8("/ended.usda"), USDWrite::eExportModeLayered)));
+    end->setNodeDisabled(true);
+    ASSERT_TRUE(bool(write(b, tmp.path() + QString::fromUtf8("/plain.usda"), USDWrite::eExportModeLayered)));
+    std::map<QString, QByteArray> contents = fileContents(tmp.path());
+    EXPECT_EQ(QStringList() << QString::fromUtf8("ended.usda") << QString::fromUtf8("plain.usda"), fileNames(tmp.path()));
+    EXPECT_FALSE(contents[QString::fromUtf8("plain.usda")].isEmpty());
+    EXPECT_EQ(contents[QString::fromUtf8("plain.usda")], contents[QString::fromUtf8("ended.usda")]);
+}
+
+TEST_F(USDWriteSaveRegionTest, FlattenLayersWritesOneFileKeepingArcs)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr reader = read(kLayerStackScene);
+    NodePtr variant = after(PLUGINID_NATRON_USDVARIANT, reader);
+    ASSERT_TRUE(reader && variant);
+    setString(variant, kUSDVariantParamPrimPattern, "/World/Asset");
+    setString(variant, kUSDVariantParamVariantSet, "look");
+    setString(variant, kUSDVariantParamVariant, "right");
+    NodePtr a = edit(variant, "a", 1.);
+    NodePtr reference = after(PLUGINID_NATRON_USDREFERENCE, a);
+    ASSERT_TRUE(a && reference);
+    setString(reference, kSceneParamPrimPath, "/World/Ext");
+    KnobChoice* sourceKnob = getKnob<KnobChoice>(reference, kUSDReferenceParamSource);
+    KnobFile* fileKnob = getKnob<KnobFile>(reference, kUSDReferenceParamFile);
+    ASSERT_TRUE(sourceKnob && fileKnob);
+    sourceKnob->setValueFromID("file", 0);
+    fileKnob->setValue(std::string(kReferencedScene));
+    // A region is not written in this mode.
+    NodePtr region = configure(reference, "preceding", "region.usda");
+    ASSERT_TRUE(bool(region));
+
+    const QString path = tmp.path() + QString::fromUtf8("/shot.usda");
+    ASSERT_TRUE(bool(write(region, path, USDWrite::eExportModeFlattenLayers)));
+    EXPECT_EQ(QStringList() << QString::fromUtf8("shot.usda"), fileNames(tmp.path()));
+
+    PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::FindOrOpen(path.toStdString());
+    ASSERT_TRUE(static_cast<bool>(layer));
+    EXPECT_TRUE(layer->GetSubLayerPaths().empty());
+    EXPECT_TRUE(static_cast<bool>(layer->GetPrimAtPath(PXR_NS::SdfPath("/World/Cam"))));
+    EXPECT_TRUE(hasEdit(layer, "a"));
+    PXR_NS::SdfPrimSpecHandle asset = layer->GetPrimAtPath(PXR_NS::SdfPath("/World/Asset"));
+    ASSERT_TRUE(static_cast<bool>(asset));
+    const PXR_NS::SdfVariantSetsProxy variantSets = asset->GetVariantSets();
+    ASSERT_TRUE(variantSets.count("look") != 0);
+    const PXR_NS::SdfVariantSetSpecHandle look = (*variantSets.find("look")).second;
+    ASSERT_TRUE(static_cast<bool>(look));
+    EXPECT_EQ((std::size_t)2, look->GetVariantList().size());
+    const PXR_NS::SdfVariantSelectionMap selections = asset->GetVariantSelections();
+    ASSERT_TRUE(selections.count("look") != 0);
+    EXPECT_EQ(std::string("right"), selections.find("look")->second);
+
+    PXR_NS::SdfReferenceListOp referenceList;
+    ASSERT_TRUE(layer->HasField(PXR_NS::SdfPath("/World/Ext"), PXR_NS::SdfFieldKeys->References, &referenceList));
+    const std::vector<PXR_NS::SdfReference> references = referenceList.GetAppliedItems();
+    ASSERT_EQ((std::size_t)1, references.size());
+    EXPECT_EQ(cleanAbsolute(QString::fromUtf8(kReferencedScene)),
+              cleanAbsolute(QDir(tmp.path()).absoluteFilePath(QString::fromStdString(references[0].GetAssetPath()))));
+
+    EXPECT_EQ(describeGraph(region), describeFile(path));
+}
+
+TEST_F(USDWriteSaveRegionTest, FlattenLayersInlinesReferencedStacks)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr grafts = createGraph(kReferenceScene, 0.);
+    NodePtr marker = read(kReferencedScene);
+    NodePtr source = marker ? prune(marker, "/Root/Nothing") : NodePtr();
+    NodePtr reference = after(PLUGINID_NATRON_USDREFERENCE, grafts);
+    ASSERT_TRUE(grafts && source && reference);
+    setString(reference, kSceneParamPrimPath, "/Ext");
+    KnobChoice* sourceKnob = getKnob<KnobChoice>(reference, kUSDReferenceParamSource);
+    ASSERT_TRUE(sourceKnob != NULL);
+    sourceKnob->setValueFromID("input", 0);
+    ASSERT_TRUE(reference->connectInput(source, 1));
+
+    const QString path = tmp.path() + QString::fromUtf8("/shot.usda");
+    ASSERT_TRUE(bool(write(reference, path, USDWrite::eExportModeFlattenLayers)));
+    EXPECT_EQ(QStringList() << QString::fromUtf8("shot.usda"), fileNames(tmp.path()));
+
+    PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::FindOrOpen(path.toStdString());
+    ASSERT_TRUE(static_cast<bool>(layer));
+    EXPECT_TRUE(layer->GetSubLayerPaths().empty());
+    layer->Traverse(PXR_NS::SdfPath::AbsoluteRootPath(), [&](const PXR_NS::SdfPath& specPath) {
+        PXR_NS::SdfReferenceListOp referenceList;
+        if (specPath.IsPrimPath() && layer->HasField(specPath, PXR_NS::SdfFieldKeys->References, &referenceList)) {
+            for (const PXR_NS::SdfReference& arc : referenceList.GetAppliedItems()) {
+                EXPECT_FALSE(PXR_NS::SdfLayer::IsAnonymousLayerIdentifier(arc.GetAssetPath())) << specPath.GetString();
+                EXPECT_EQ(std::string::npos, arc.GetAssetPath().find("_layer")) << arc.GetAssetPath();
+            }
+        }
+    });
+    PXR_NS::SdfPrimSpecHandle references = layer->GetPrimAtPath(PXR_NS::SdfPath("/_references"));
+    ASSERT_TRUE(static_cast<bool>(references));
+    EXPECT_EQ(PXR_NS::SdfSpecifierClass, references->GetSpecifier());
+
+    EXPECT_EQ(describeGraph(reference), describeFile(path));
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(path.toStdString());
+    ASSERT_TRUE(static_cast<bool>(stage));
+    EXPECT_TRUE(static_cast<bool>(stage->GetPrimAtPath(PXR_NS::SdfPath("/Ext/Marker"))));
+    const PXR_NS::UsdShadeMaterial bound = PXR_NS::UsdShadeMaterialBindingAPI(stage->GetPrimAtPath(PXR_NS::SdfPath("/Transform2/Card"))).ComputeBoundMaterial();
+    ASSERT_TRUE(static_cast<bool>(bound));
+    EXPECT_EQ(PXR_NS::SdfPath("/Transform2/Card/Red"), bound.GetPath());
 }
 
 // A viewer's Cycles render alive in the same process, its draw rules hiding the box and boxing the

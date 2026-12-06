@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <cstdint>
+#include <mutex>
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
@@ -54,13 +55,26 @@ NATRON_NAMESPACE_ENTER
  * Sections are serialized across threads and leave no garbage behind them: the outermost section
  * of a thread collects with the Hgi given to collectWith(), while the thread's context is still
  * current, before another thread may enter. A collection then only ever finds the handles of the
- * thread running it. Sections nest on one thread. Never wait on another thread inside one.
+ * thread running it. Sections nest on one thread. Never wait on another thread inside one, nor
+ * to enter an EngineLifecycle section: a thread that needs both enters that one first (see
+ * EngineLifecycle.h).
  **/
 class StormGLSection {
 public:
     StormGLSection();
 
+    /**
+     * @brief Enters only if no other thread is inside, never waiting: owns() says whether it did.
+     * Always enters when this thread is inside already. For a thread the main thread waits for.
+     **/
+    explicit StormGLSection(std::try_to_lock_t);
+
     ~StormGLSection();
+
+    bool owns() const WARN_UNUSED_RETURN
+    {
+        return _owns;
+    }
 
     /**
      * @brief The Hgi whose garbage the thread's outermost section collects when it ends, with the
@@ -81,6 +95,8 @@ public:
 private:
     StormGLSection(const StormGLSection&) = delete;
     StormGLSection& operator=(const StormGLSection&) = delete;
+
+    bool _owns;
 };
 
 NATRON_NAMESPACE_EXIT

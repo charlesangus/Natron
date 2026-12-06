@@ -275,6 +275,34 @@ Gui::clearColorPickers()
     _imp->_projectGui->clearColorPickers();
 }
 
+void
+Gui::registerNewPositionPicker(KnobDoublePtr knob)
+{
+    assert(_imp->_projectGui);
+    const std::list<ViewerTab*>& viewers = getViewersList();
+    for (std::list<ViewerTab*>::const_iterator it = viewers.begin(); it != viewers.end(); ++it) {
+        if (!(*it)->isPickerEnabled()) {
+            (*it)->setPickerEnabled(true);
+        }
+    }
+    _imp->_projectGui->registerNewPositionPicker(knob);
+}
+
+void
+Gui::removePositionPicker(KnobDoublePtr knob)
+{
+    assert(_imp->_projectGui);
+    _imp->_projectGui->removePositionPicker(knob);
+}
+
+void
+Gui::setPositionPickersPosition(double x,
+                                double y)
+{
+    assert(_imp->_projectGui);
+    _imp->_projectGui->setPickersPosition(x, y);
+}
+
 bool
 Gui::hasPickers() const
 {

@@ -627,6 +627,47 @@ GeoStringTable::intern(std::string_view s)
 }
 
 // ---------------------------------------------------------------------------------------------
+// GeoDictTable
+
+GeoDictTable::GeoDictTable()
+{
+    intern(GeoDict::emptyDict());
+}
+
+std::int32_t
+GeoDictTable::find(const GeoDict& dict) const
+{
+    const auto range = _index.equal_range(dict.hash());
+    for (auto it = range.first; it != range.second; ++it) {
+        if (*_dicts[static_cast<std::size_t>(it->second)] == dict) {
+            return it->second;
+        }
+    }
+
+    return -1;
+}
+
+std::int32_t
+GeoDictTable::intern(const GeoDictConstPtr& dict)
+{
+    if (!dict) {
+        throw std::invalid_argument("GeoDictTable: null dict");
+    }
+    const std::int32_t existing = find(*dict);
+    if (existing >= 0) {
+        return existing;
+    }
+    if (_dicts.size() >= static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())) {
+        throw std::length_error("GeoDictTable: too many dicts");
+    }
+    const std::int32_t index = static_cast<std::int32_t>(_dicts.size());
+    _dicts.push_back(dict);
+    _index.emplace(dict->hash(), index);
+
+    return index;
+}
+
+// ---------------------------------------------------------------------------------------------
 // GeoAttribute
 
 std::size_t
@@ -642,6 +683,7 @@ geoStorageComponentBytes(GeoStorageEnum storage)
     case eGeoStorageFloat64:
         return sizeof(double);
     case eGeoStorageString:
+    case eGeoStorageDict:
         return sizeof(std::int32_t);
     }
     throw std::invalid_argument("geoStorageComponentBytes: unknown storage");
@@ -663,6 +705,8 @@ GeoAttribute::GeoAttribute(GeoAttributeDesc desc,
     }
     if (_desc.storage == eGeoStorageString) {
         _strings = std::make_shared<GeoStringTable>();
+    } else if (_desc.storage == eGeoStorageDict) {
+        _dicts = std::make_shared<GeoDictTable>();
     }
 }
 
@@ -706,13 +750,14 @@ GeoAttribute::checkDenseSpan(std::size_t elements,
 }
 
 void
-GeoAttribute::checkStringIndexValues(const std::int32_t* values,
-                                     std::size_t count) const
+GeoAttribute::checkTableIndexValues(const std::int32_t* values,
+                                    std::size_t count) const
 {
-    const std::int32_t tableSize = static_cast<std::int32_t>(_strings->size());
+    const bool strings = _desc.storage == eGeoStorageString;
+    const std::int32_t tableSize = static_cast<std::int32_t>(strings ? _strings->size() : _dicts->size());
     for (std::size_t i = 0; i < count; ++i) {
         if (values[i] < 0 || values[i] >= tableSize) {
-            throw std::out_of_range("GeoAttribute '" + _desc.name + "': string index outside the string table");
+            throw std::out_of_range("GeoAttribute '" + _desc.name + (strings ? "': string index outside the string table" : "': dict index outside the dict table"));
         }
     }
 }
@@ -781,6 +826,68 @@ GeoAttribute::internString(std::string_view s)
     }
 
     return stringTableForWriting().intern(s);
+}
+
+GeoDictConstPtr
+GeoAttribute::getDict(std::size_t offset,
+                      int component) const
+{
+    if (_desc.storage != eGeoStorageDict) {
+        throwTypeMismatch();
+    }
+
+    return _dicts->at(get<std::int32_t>(offset, component));
+}
+
+void
+GeoAttribute::setDict(std::size_t offset,
+                      const GeoDictConstPtr& value,
+                      int component)
+{
+    if (_desc.storage != eGeoStorageDict) {
+        throwTypeMismatch();
+    }
+    checkScalarAccess<std::int32_t>(false);
+    checkComponent(component);
+    checkedOffset(offset);
+    set<std::int32_t>(offset, internDict(value), component);
+}
+
+const GeoDictTable&
+GeoAttribute::dictTable() const
+{
+    if (_desc.storage != eGeoStorageDict) {
+        throwTypeMismatch();
+    }
+
+    return *_dicts;
+}
+
+GeoDictTable&
+GeoAttribute::dictTableForWriting()
+{
+    if (!geoIsSoleOwner(_dicts)) {
+        _dicts = std::make_shared<GeoDictTable>(*_dicts);
+    }
+
+    return *_dicts;
+}
+
+std::int32_t
+GeoAttribute::internDict(const GeoDictConstPtr& dict)
+{
+    if (_desc.storage != eGeoStorageDict) {
+        throwTypeMismatch();
+    }
+    if (!dict) {
+        throw std::invalid_argument("GeoAttribute '" + _desc.name + "': null dict");
+    }
+    const std::int32_t existing = _dicts->find(*dict);
+    if (existing >= 0) {
+        return existing;
+    }
+
+    return dictTableForWriting().intern(dict);
 }
 
 GeoAttribute::ArrayRange
@@ -865,6 +972,39 @@ GeoAttribute::setStringArray(std::size_t offset,
 }
 
 void
+GeoAttribute::getDictArray(std::size_t offset,
+                           std::vector<GeoDictConstPtr>& out) const
+{
+    if (_desc.storage != eGeoStorageDict) {
+        throwTypeMismatch();
+    }
+    std::vector<std::int32_t> indices;
+    getArray<std::int32_t>(offset, indices);
+    out.clear();
+    out.reserve(indices.size());
+    for (std::int32_t index : indices) {
+        out.push_back(_dicts->at(index));
+    }
+}
+
+void
+GeoAttribute::setDictArray(std::size_t offset,
+                           std::span<const GeoDictConstPtr> values)
+{
+    if (_desc.storage != eGeoStorageDict) {
+        throwTypeMismatch();
+    }
+    checkScalarAccess<std::int32_t>(true);
+    checkedOffset(offset);
+    std::vector<std::int32_t> indices;
+    indices.reserve(values.size());
+    for (const GeoDictConstPtr& d : values) {
+        indices.push_back(internDict(d));
+    }
+    setArray<std::int32_t>(offset, indices);
+}
+
+void
 GeoAttribute::compactArrayPool()
 {
     checkArrayFlag(true);
@@ -920,6 +1060,7 @@ GeoAttribute::gathered(std::span<const std::size_t> sourceOffsets) const
     out._values = _values.gathered(sourceOffsets);
     out._pool = _pool;
     out._strings = _strings;
+    out._dicts = _dicts;
 
     return out;
 }
@@ -944,6 +1085,12 @@ GeoAttribute::contentHash() const
             hasher.appendString(_strings->at(static_cast<std::int32_t>(i)));
         }
     }
+    if (_dicts) {
+        hasher.appendU64(_dicts->size());
+        for (std::size_t i = 0; i < _dicts->size(); ++i) {
+            hasher.appendU64(_dicts->at(static_cast<std::int32_t>(i))->hash());
+        }
+    }
 
     return hasher.finalize();
 }
@@ -955,6 +1102,11 @@ GeoAttribute::getSizeInBytes() const
     if (_strings) {
         for (std::size_t i = 0; i < _strings->size(); ++i) {
             bytes += sizeof(std::string) + _strings->at(static_cast<std::int32_t>(i)).capacity();
+        }
+    }
+    if (_dicts) {
+        for (std::size_t i = 0; i < _dicts->size(); ++i) {
+            bytes += sizeof(GeoDictConstPtr) + _dicts->at(static_cast<std::int32_t>(i))->getSizeInBytes();
         }
     }
 

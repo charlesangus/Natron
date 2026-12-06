@@ -34,6 +34,7 @@ CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
 #include <QGraphicsLineItem>
 #include <QLineF>
+#include <QPainterPath>
 #include <QPen>
 #include <QPointF>
 CLANG_DIAG_ON(deprecated)
@@ -51,9 +52,8 @@ public:
 
     ///Used to make an input edge
     Edge(int inputNb,
-         double angle,
-         const NodeGuiPtr & dest,
-         QGraphicsItem *parent = 0);
+         const NodeGuiPtr& dest,
+         QGraphicsItem* parent = 0);
 
     ///Used to make an output edge
     Edge(const NodeGuiPtr & src,
@@ -65,13 +65,61 @@ public:
 
     QPainterPath shape() const OVERRIDE WARN_UNUSED_RETURN;
 
-    bool contains(const QPointF &point) const OVERRIDE WARN_UNUSED_RETURN;
-
     /**
      * @brief Squared distance from point to the closest point on the segment (clamped to its
      * endpoints, not the infinite line through it). Both must be in the same coordinate space.
      **/
     static double dist2ToSegment(const QLineF& line, const QPointF& point);
+
+    /**
+     * @brief Squared distance from point to the closest point on path, flattened to segments.
+     * Both must be in the same coordinate space.
+     **/
+    static double dist2ToPath(const QPainterPath& path, const QPointF& point);
+
+    /**
+     * @brief Whether the edge is drawn as a curve between two ports, which happens when both of its
+     * nodes lay their connectors out as port lists.
+     **/
+    bool isPipe() const;
+
+    // The curve of a pipe in item coordinates, empty when the edge is not one.
+    QPainterPath getPipePath() const;
+
+    /**
+     * @brief The distance in viewport pixels from which an edge can be grabbed, grown with the
+     * Pipe Width preference. A dangling edge (an unconnected input or an output stub) has no pipe
+     * to click along, only its short stub, so it gets the larger radius.
+     **/
+    static double grabRadiusPixels(bool dangling);
+
+    // The width across the base of a pipe's arrowhead in pixels, at node scale 1, from the Pipe
+    // Width and Arrowhead Width preferences.
+    static double arrowheadWidthPixels();
+
+    // An input with no source, or an output stub.
+    bool isDangling() const;
+
+    // Whether scenePoint is on the drawn output nub; false for every edge not drawn as one. For a
+    // Dot's ring (isDotRing()) it is whether scenePoint is in the ring's hit area, which is also its
+    // shape(): see isPointInDotRingHitArea(), at the zoom and input direction the ring was last laid
+    // out for.
+    bool isScenePointOnNub(const QPointF& scenePoint) const;
+
+    // Whether scenePoint is inside the arrowhead as laid out, drawn or not.
+    bool isScenePointOnArrowhead(const QPointF& scenePoint) const;
+
+    // The output of a Dot in the Nub style with the Ring handle: a ring around the disk, drawn only
+    // while hovered.
+    bool isDotRing() const;
+
+    // The line a Dot's ring stroke follows, a circle or, with the gap facing its input, an arc, and
+    // the stroke's width, in item coordinates; false when this is not a Dot's ring.
+    bool getDotRingStroke(QPainterPath* centreLine, double* strokeWidth) const;
+
+    // Re-reads the Pipe Width preference into the pen. The caller re-lays the line, whose arrow
+    // head scales with the width.
+    void refreshPipeWidth();
 
     void setSource(const NodeGuiPtr & src);
 
@@ -95,8 +143,6 @@ public:
 
     void initLineNow();
 
-    void setAngle(double a);
-
     void turnOnRenderingColor();
 
     void turnOffRenderingColor();
@@ -105,9 +151,24 @@ public:
 
     void setUseSelected(bool val);
 
-    bool isOutputEdge() const;
+    // Drawn in the highlight colour while a click at the cursor would pick this edge up. Scripts
+    // read the state back through QGraphicsItem::data(kHoverHighlightDataKey).
+    void setHoverHighlight(bool hover);
 
-    void setIsSpliceHint(bool hint);
+    bool isHoverHighlighted() const;
+
+    static const int kHoverHighlightDataKey = 0;
+
+    // Left undrawn while a node drag previews connections that would replace this edge: the pipe a
+    // drop would splice into, or a free input or output stub the drop would connect. Scripts read
+    // the state back through QGraphicsItem::data(kHiddenByPreviewDataKey).
+    void setHiddenByPreview(bool hidden);
+
+    bool isHiddenByPreview() const;
+
+    static const int kHiddenByPreviewDataKey = 1;
+
+    bool isOutputEdge() const;
 
     static QColor selectionColorWithAlpha(int alpha = 255);
 
@@ -150,6 +211,10 @@ public:
     QPen getDrawnPen() const;
 
 private:
+    // Lays the edge out as a pipe when both of its nodes are port lists; false otherwise.
+    bool buildPipe(const NodeGuiPtr& source, const NodeGuiPtr& dest);
+
+    void dropPipe();
 
     virtual void paint(QPainter *painter, const QStyleOptionGraphicsItem *options, QWidget *parent = 0) OVERRIDE FINAL;
 
@@ -166,18 +231,72 @@ private:
 // the coordinate space scenePos is in (scene space, for NodeGraph::hasItemNearbyMouse).
 struct EdgeNearbyCandidate {
     QLineF line;
-    bool isUnconnectedInput; // an input edge with no source: grabbed with unconnectedInputGrabRadius, not grabRadius
+    bool isDangling; // grabbed with danglingGrabRadius, not grabRadius
+    // scenePos is on the candidate's drawn output nub. The pipes a connected output feeds leave from
+    // under its nub, so a press there must pull a new pipe rather than pick one of them up.
+    bool onNub = false;
+    // scenePos is on the candidate's arrowhead, which picks it over pipes that pass nearer, whatever
+    // its grab radius; a Dot's input arrowhead sits among the pipes leaving the Dot's centre.
+    bool onArrowhead = false;
+    // The candidate is a Dot's ring: it is picked only when scenePos is in its hit area (onNub),
+    // and then over every candidate that is neither on its nub nor on its arrowhead.
+    bool isDotRing = false;
+    // When not negative, the squared distance from scenePos to the edge as drawn, used in place of
+    // the distance to line: a pipe between two port lists is a curve.
+    double drawnDist2 = -1.;
 };
 
 /**
- * @brief Returns the index into candidates of the one whose line is closest to scenePos, among
- * those within their own grab radius (unconnectedInputGrabRadius for an unconnected input stub,
- * grabRadius for everything else), or -1 if none qualify.
+ * @brief Whether candidate is within its own grab radius of scenePos (danglingGrabRadius for an
+ * unconnected input or output stub, grabRadius for everything else) or has onArrowhead set;
+ * *dist2 receives the squared distance from scenePos to it (drawnDist2, or to its line) either way.
+ **/
+bool isEdgeCandidateWithinReach(const QPointF& scenePos,
+                                const EdgeNearbyCandidate& candidate,
+                                double grabRadius,
+                                double danglingGrabRadius,
+                                double* dist2);
+
+/**
+ * @brief Returns the index into candidates of the one closest to scenePos (see drawnDist2), among
+ * those within their own grab radius (danglingGrabRadius for an unconnected input or output stub,
+ * grabRadius for everything else) or with onArrowhead set, or -1 if none qualify. A candidate with
+ * onNub set wins over every one without it, then one with onArrowhead set over the rest, except
+ * that a Dot's ring ranks between the two: under any onNub or onArrowhead candidate, over the rest.
  **/
 int pickNearestEdgeCandidate(const QPointF& scenePos,
                              const std::vector<EdgeNearbyCandidate>& candidates,
                              double grabRadius,
-                             double unconnectedInputGrabRadius);
+                             double danglingGrabRadius);
+
+// The fraction of a Dot's ring left open around the direction its input pipe arrives from, so
+// that a press beside the Dot on that side picks the input pipe up instead of pulling a new one.
+constexpr double kDotRingGapFraction = 0.3;
+
+// Where a Dot's ring can be grabbed, in the coordinates of its edge: from the disk's edge
+// (innerRadius, exclusive) out to outerRadius about centre, less the gap when hasGap is set.
+// gapAngle is the gap's middle, in radians from the +x axis towards +y (the graph's y points down).
+struct DotRingGeometry {
+    QPointF centre;
+    double innerRadius = 0.;
+    double outerRadius = 0.;
+    bool hasGap = false;
+    double gapAngle = 0.;
+};
+
+/**
+ * @brief The middle of a Dot ring's gap, facing inputSource (the far end of the Dot's input pipe)
+ * from the Dot's centre; false when the two points coincide and there is no direction to face.
+ **/
+bool dotRingGapAngle(const QPointF& centre, const QPointF& inputSource, double* gapAngle);
+
+bool isPointInDotRingHitArea(const DotRingGeometry& ring, const QPointF& point);
+
+// The hit area of isPointInDotRingHitArea() as a path, up to the curves' flattening.
+QPainterPath dotRingHitPath(const DotRingGeometry& ring);
+
+// The circle of the given radius about the ring's centre, less the ring's gap.
+QPainterPath dotRingArcPath(const DotRingGeometry& ring, double radius);
 
 /**
  * @brief An arrow in the graph representing an expression between 2 nodes or that one node is a clone of another.

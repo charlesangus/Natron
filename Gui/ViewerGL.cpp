@@ -43,18 +43,14 @@
 
 GCC_DIAG_UNUSED_PRIVATE_FIELD_OFF
 // /opt/local/include/QtGui/qmime.h:119:10: warning: private field 'type' is not used [-Wunused-private-field]
-#include <QHelpEvent>
 #include <QKeyEvent>
 #include <QMouseEvent>
-#include <QToolTip>
 GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include <QTreeWidget>
 #include <QTabBar>
 
 #include <QOpenGLShaderProgram>
 
-#include "Engine/DeepFlatten.h"
-#include "Engine/DeepImage.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Image.h"
 #include "Engine/KnobTypes.h"
@@ -1783,14 +1779,9 @@ ViewerGL::endTransferBufferFromRAMToGPU(int textureIndex,
                 TextureInfo& info = _imp->displayTextures[textureIndex];
                 for (std::size_t i = 0; i < info.lastRenderedTiles.size(); ++i) {
                     info.lastRenderedTiles[i].reset();
-                    info.lastRenderedDeepTiles[i].reset();
 #ifdef NATRON_HAVE_GPU
                     info.lastRenderedDeviceTiles[i].reset();
 #endif
-                }
-                if (info.memoryHeldByLastRenderedDeepImages > 0) {
-                    internalNode->unregisterPluginMemory(info.memoryHeldByLastRenderedDeepImages);
-                    info.memoryHeldByLastRenderedDeepImages = 0;
                 }
                 info.imageOnDemand = true;
                 info.onDemandLayer = internalNode->getActiveLayer();
@@ -1811,39 +1802,6 @@ ViewerGL::endTransferBufferFromRAMToGPU(int textureIndex,
     // reaches the cached line.
     _imp->viewerTab->refreshTimelineCacheLineIfStale();
 } // ViewerGL::endTransferBufferFromRAMToGPU
-
-void
-ViewerGL::setLastRenderedDeepImage(int textureIndex,
-                                   unsigned int mipmapLevel,
-                                   const DeepImagePtr& deepImage)
-{
-    // always running in the main thread
-    assert(qApp && qApp->thread() == QThread::currentThread());
-    assert(textureIndex == 0 || textureIndex == 1);
-
-    ViewerInstance* internalNode = getInternalNode();
-    QMutexLocker k(&_imp->lastRenderedImageMutex);
-    TextureInfo& info = _imp->displayTextures[textureIndex];
-    std::vector<DeepImagePtr>& tiles = info.lastRenderedDeepTiles;
-
-    if (info.memoryHeldByLastRenderedDeepImages > 0) {
-        internalNode->unregisterPluginMemory(info.memoryHeldByLastRenderedDeepImages);
-        info.memoryHeldByLastRenderedDeepImages = 0;
-    }
-
-    // getDeepSamplesAt() never reads another level than the one displayed, so a level left over
-    // from an earlier frame could only ever be read as that frame's samples by mistake.
-    for (std::size_t i = 0; i < tiles.size(); ++i) {
-        tiles[i].reset();
-    }
-    if (mipmapLevel < tiles.size()) {
-        tiles[mipmapLevel] = deepImage;
-        if (deepImage) {
-            info.memoryHeldByLastRenderedDeepImages = deepImage->getSizeInBytes();
-            internalNode->registerPluginMemory(info.memoryHeldByLastRenderedDeepImages);
-        }
-    }
-}
 
 NATRON_NAMESPACE_ANONYMOUS_ENTER
 
@@ -1983,18 +1941,14 @@ ViewerGL::handoffRung() const
     return _imp->handoff ? _imp->handoff->rung() : ViewerHandoffRung::Cpu;
 }
 
-ViewerHandoffResult
-ViewerGL::prepareHandoff(const ProjectColorManagement::DisplayProcessorPtr& processor,
-                         ViewerHandoffFormat format)
+ViewerHandoffPrepareFn
+ViewerGL::handoffPreparer()
 {
     if (!_imp->handoff) {
-        ViewerHandoffResult refused;
-        refused.reason = "rung cpu";
-
-        return refused;
+        return OpenGLViewerI::handoffPreparer();
     }
 
-    return _imp->handoff->prepare(processor, format);
+    return _imp->handoff->preparer();
 }
 
 void
@@ -2008,7 +1962,7 @@ ViewerGL::prepareHandoffAhead()
     }
     const ImageBitDepthEnum depth = getBitDepth();
 
-    // The format and processor ViewerInstance hands prepareHandoff() for its frames.
+    // The format and processor ViewerInstance hands handoffPreparer()'s function for its frames.
     const ViewerHandoffFormat processFormat = (depth == eImageBitDepthFloat) ? ViewerHandoffFormat::Rgba32F : ViewerHandoffFormat::Bgra8;
     std::string key;
     ViewerHandoffProcessorFn processor;
@@ -2217,9 +2171,6 @@ ViewerGL::clearLastRenderedImage()
         for (U32 j = 0; j < _imp->displayTextures[i].lastRenderedTiles.size(); ++j) {
             _imp->displayTextures[i].lastRenderedTiles[j].reset();
         }
-        for (U32 j = 0; j < _imp->displayTextures[i].lastRenderedDeepTiles.size(); ++j) {
-            _imp->displayTextures[i].lastRenderedDeepTiles[j].reset();
-        }
         {
             QMutexLocker k(&_imp->lastRenderedImageMutex);
             _imp->displayTextures[i].imageOnDemand = false;
@@ -2235,10 +2186,6 @@ ViewerGL::clearLastRenderedImage()
         if (_imp->displayTextures[i].memoryHeldByLastRenderedImages > 0) {
             internalNode->unregisterPluginMemory(_imp->displayTextures[i].memoryHeldByLastRenderedImages);
             _imp->displayTextures[i].memoryHeldByLastRenderedImages = 0;
-        }
-        if (_imp->displayTextures[i].memoryHeldByLastRenderedDeepImages > 0) {
-            internalNode->unregisterPluginMemory(_imp->displayTextures[i].memoryHeldByLastRenderedDeepImages);
-            _imp->displayTextures[i].memoryHeldByLastRenderedDeepImages = 0;
         }
     }
 }
@@ -2450,6 +2397,9 @@ ViewerGL::mousePressEvent(QMouseEvent* e)
             mustRedraw = true;
             overlaysCaught = true;
         }
+        // On the press only: a position pick may start a render, which a drag would repeat per move.
+        // A failed colour pick still places lastPickerPos, and a position picker reads its own input.
+        _imp->viewerTab->getGui()->setPositionPickersPosition(_imp->lastPickerPos.x(), _imp->lastPickerPos.y());
     }
 
     if (!overlaysCaught && isMouseShortcut(kShortcutGroupViewer, kShortcutIDMousePickAlternateColor, modifiers, button) && displayingImage()) {
@@ -2461,6 +2411,7 @@ ViewerGL::mousePressEvent(QMouseEvent* e)
             mustRedraw = true;
             overlaysCaught = true;
         }
+        _imp->viewerTab->getGui()->setPositionPickersPosition(_imp->lastPickerPos.x(), _imp->lastPickerPos.y());
     }
 
     const bool rectanglePickDefault = isMouseShortcut(kShortcutGroupViewer, kShortcutIDMouseRectanglePick, modifiers, button);
@@ -3231,7 +3182,6 @@ ViewerGL::updateColorPicker(int textureIndex,
         if ( _imp->infoViewer[textureIndex]->colorVisible() ) {
             _imp->infoViewer[textureIndex]->hideColorInfo();
         }
-        _imp->infoViewer[textureIndex]->hideDeepInfo();
         if (textureIndex == 0) {
             setParametricParamsPickerColor(OfxRGBAColourD(), false, false);
         }
@@ -3323,7 +3273,6 @@ ViewerGL::updateColorPicker(int textureIndex,
             }
         }
     }
-    updateDeepProbe(textureIndex, imgPosCanonical.x(), imgPosCanonical.y(), picked);
 } // updateColorPicker
 
 void
@@ -3850,19 +3799,6 @@ ViewerGL::event(QEvent* e)
     if ((e->type() == QEvent::ShortcutOverride) && _imp->viewerTab && _imp->viewerTab->claimShortcutOverride(static_cast<QKeyEvent*>(e))) {
         return true;
     }
-    if (e->type() == QEvent::ToolTip) {
-        // The deep sample list lives in the info bar label's tooltip, which can never be
-        // hovered while probing: pop the same list up over the pixel being probed instead.
-        for (int i = 0; i < 2; ++i) {
-            const QString samples = _imp->infoViewer[i]->getDeepSamplesToolTip();
-            if (!samples.isEmpty()) {
-                QToolTip::showText(static_cast<QHelpEvent*>(e)->globalPos(), samples, this);
-                e->accept();
-
-                return true;
-            }
-        }
-    }
     const bool handled = QOpenGLWidget::event(e);
     // Hiding the viewer's tab hides this widget too; the colour space view stops fetching for it.
     if (((type == QEvent::Show) || (type == QEvent::Hide)) && _imp && _imp->colorSpaceView) {
@@ -3982,6 +3918,7 @@ ViewerGL::populateMenu()
     showHideMenu->addAction(showHideLeftToolbar);
     showHideMenu->addAction(showHideRightToolbar);
     showHideMenu->addAction(showHideTopToolbar);
+    showHideMenu->addActions(_imp->viewerTab->getViewerBarToggleActions());
     showHideMenu->addAction(showAll);
     showHideMenu->addAction(hideAll);
 
@@ -4637,7 +4574,6 @@ ViewerGL::pickColorInternal(double x,
             _imp->infoViewer[i]->setColorValid(false);
             setParametricParamsPickerColor(OfxRGBAColourD(), false, false);
         }
-        updateDeepProbe(i, imgPos.x(), imgPos.y(), picked);
     }
 
     return ret;
@@ -4709,7 +4645,6 @@ ViewerGL::updateInfoWidgetColorPickerInternal(const QPointF& imgPos,
                  if ( _imp->infoViewer[texIndex]->colorVisible() && _imp->pickerState == ePickerStateInactive) {
                      _imp->infoViewer[texIndex]->hideColorInfo();
                  }
-                 _imp->infoViewer[texIndex]->hideDeepInfo();
                  for (std::list<Histogram*>::const_iterator it = histograms.begin(); it != histograms.end(); ++it) {
                      if ( (*it)->getViewerTextureInputDisplayed() == texIndex ) {
                          (*it)->hideViewerCursor();
@@ -4740,7 +4675,6 @@ ViewerGL::updateInfoWidgetColorPickerInternal(const QPointF& imgPos,
         if ( _imp->infoViewer[texIndex]->colorVisible() && _imp->pickerState == ePickerStateInactive) {
             _imp->infoViewer[texIndex]->hideColorInfo();
         }
-        _imp->infoViewer[texIndex]->hideDeepInfo();
         for (std::list<Histogram*>::const_iterator it = histograms.begin(); it != histograms.end(); ++it) {
             if ( (*it)->getViewerTextureInputDisplayed() == texIndex ) {
                 (*it)->hideViewerCursor();
@@ -4810,7 +4744,6 @@ ViewerGL::updateRectangleColorPickerInternal(bool pickOutput)
             _imp->infoViewer[i]->setColorValid(false);
             setParametricParamsPickerColor(OfxRGBAColourD(), false, false);
         }
-        _imp->infoViewer[i]->hideDeepInfo();
     }
 }
 
@@ -5015,9 +4948,6 @@ ViewerGL::clearLastRenderedTexture()
             for (U32 j = 0; j < _imp->displayTextures[i].lastRenderedTiles.size(); ++j) {
                 _imp->displayTextures[i].lastRenderedTiles[j].reset();
             }
-            for (U32 j = 0; j < _imp->displayTextures[i].lastRenderedDeepTiles.size(); ++j) {
-                _imp->displayTextures[i].lastRenderedDeepTiles[j].reset();
-            }
             _imp->displayTextures[i].imageOnDemand = false;
 #ifdef NATRON_HAVE_GPU
             for (U32 j = 0; j < _imp->displayTextures[i].lastRenderedDeviceTiles.size(); ++j) {
@@ -5025,7 +4955,6 @@ ViewerGL::clearLastRenderedTexture()
             }
 #endif
             toUnRegister += _imp->displayTextures[i].memoryHeldByLastRenderedImages;
-            toUnRegister += _imp->displayTextures[i].memoryHeldByLastRenderedDeepImages;
         }
         if (toUnRegister > 0) {
             getInternalNode()->unregisterPluginMemory(toUnRegister);
@@ -5286,81 +5215,6 @@ ViewerGL::getColorAt(double x,
 
     return gotval;
 } // getColorAt
-
-bool
-ViewerGL::isLastRenderedImageDeep(int textureIndex) const
-{
-    // always running in the main thread
-    assert(qApp && qApp->thread() == QThread::currentThread());
-    assert(textureIndex == 0 || textureIndex == 1);
-
-    QMutexLocker l(&_imp->lastRenderedImageMutex);
-    const std::vector<DeepImagePtr>& tiles = _imp->displayTextures[textureIndex].lastRenderedDeepTiles;
-    for (std::size_t i = 0; i < tiles.size(); ++i) {
-        if (tiles[i]) {
-            return true;
-        }
-    }
-
-    return false;
-}
-
-bool
-ViewerGL::getDeepSamplesAt(double x,
-                           double y, // x and y in canonical coordinates
-                           int textureIndex,
-                           std::vector<std::string>* channelNames,
-                           std::vector<DeepSample>* samples) const
-{
-    // always running in the main thread
-    assert(qApp && qApp->thread() == QThread::currentThread());
-    assert(channelNames && samples);
-    assert(textureIndex == 0 || textureIndex == 1);
-
-    if (!getInternalNode()->getNode()->isActivated()) {
-        return false;
-    }
-
-    const unsigned int mipmapLevel = (unsigned int)getMipmapLevelCombinedToZoomFactor();
-    DeepImagePtr deepImage;
-    {
-        QMutexLocker l(&_imp->lastRenderedImageMutex);
-        const std::vector<DeepImagePtr>& tiles = _imp->displayTextures[textureIndex].lastRenderedDeepTiles;
-        if (mipmapLevel < tiles.size()) {
-            deepImage = tiles[mipmapLevel];
-        }
-    }
-    if (!deepImage) {
-        return false;
-    }
-
-    const double par = _imp->displayTextures[textureIndex].pixelAspectRatio;
-    const double scale = 1. / (1 << deepImage->getRenderScale().toMipmapLevel());
-    const int xPixel = std::floor(x * scale / par);
-    const int yPixel = std::floor(y * scale);
-
-    return DeepFlatten::getSamplesAtPixel(*deepImage, xPixel, yPixel, channelNames, samples);
-} // getDeepSamplesAt
-
-void
-ViewerGL::updateDeepProbe(int textureIndex,
-                          double x,
-                          double y,
-                          bool picked)
-{
-    if (!isLastRenderedImageDeep(textureIndex)) {
-        _imp->infoViewer[textureIndex]->hideDeepInfo();
-
-        return;
-    }
-    std::vector<std::string> channelNames;
-    std::vector<DeepSample> samples;
-    if (picked && getDeepSamplesAt(x, y, textureIndex, &channelNames, &samples)) {
-        _imp->infoViewer[textureIndex]->setDeepSamples(channelNames, samples);
-    } else {
-        _imp->infoViewer[textureIndex]->setDeepSamplesUnavailable();
-    }
-}
 
 bool
 ViewerGL::getColorAtRect(const RectD& rect, // rectangle in canonical coordinates

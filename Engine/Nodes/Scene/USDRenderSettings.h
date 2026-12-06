@@ -92,7 +92,7 @@ public:
                        "renderer's own settings on a page of its own. Make Active makes it the scene's render settings, "
                        "which USDRender renders with unless it is told otherwise. The AOVs page picks the AOVs each renderer "
                        "renders, authored as RenderVars of a RenderProduct.",
-        .grouping = PLUGIN_GROUP_3D_USD,
+        .grouping = PLUGIN_GROUP_USD_RENDER,
         .majorVersion = 1,
         .minorVersion = 0,
         .isWriter = false,

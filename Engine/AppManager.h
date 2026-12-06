@@ -527,6 +527,13 @@ public:
     int getNCPUsAvailableForEffect();
 
     /**
+     * @brief The threads the thread preferences and the hardware give one effect with the pool idle: what
+     * getNCPUsAvailableForEffect() returns with no busy thread and no scheduler budget. For a renderer holding
+     * a session keyed on its thread count, which a count following the pool's load would rebuild.
+     **/
+    int getStableNCPUsForEffect();
+
+    /**
      * @brief The arithmetic of getNCPUsAvailableForEffect(): poolMax is the global pool's maximum thread count,
      * active its active thread count, running the render threads started outside of it, and perEffect the
      * per-effect thread limit.

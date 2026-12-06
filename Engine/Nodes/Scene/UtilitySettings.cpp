@@ -255,6 +255,26 @@ make()
         c.settings.push_back(s);
     }
 
+    RenderSettingsKnobs::CuratedSetting motionVectorMode;
+
+    motionVectorMode.key = kUtilitySettingMotionVectorMode;
+    motionVectorMode.name = "motionVectorMode";
+    motionVectorMode.tooltip = "What the motionFwd and motionBwd AOVs measure, from the frame's time towards the shutter's close and its open. Pixels Per Frame, the default, is how many pixels a surface moves in a frame; Distance is how many it moves while the shutter is open; Velocity is its speed in camera space, in scene units per frame along the camera's right and up; Normalized is Pixels Per Frame as a fraction of the frame's width and height. The vectors come from the motion within the shutter, so a closed shutter gives zero vectors; only the Camera projection has them.";
+    motionVectorMode.defaultValue = VtValue(TfToken(kUtilityMotionVectorsPixelsPerFrame));
+    motionVectorMode.choices = { { "pixelsPerFrame", "Pixels Per Frame", VtValue(TfToken(kUtilityMotionVectorsPixelsPerFrame)) }, { "distance", "Distance", VtValue(TfToken(kUtilityMotionVectorsDistance)) }, { "velocity", "Velocity", VtValue(TfToken(kUtilityMotionVectorsVelocity)) }, { "normalized", "Normalized", VtValue(TfToken(kUtilityMotionVectorsNormalized)) } };
+    c.settings.push_back(motionVectorMode);
+
+    RenderSettingsKnobs::CuratedSetting cryptomatteDepth;
+
+    cryptomatteDepth.key = kUtilitySettingCryptomatteDepth;
+    cryptomatteDepth.name = "cryptomatteDepth";
+    cryptomatteDepth.tooltip = "How many objects, materials or assets each pixel of the CryptoObject, CryptoMaterial and CryptoAsset AOVs keeps, with their coverage, two to a layer. Where more meet in a pixel, those covering the least of it are dropped.";
+    cryptomatteDepth.defaultValue = VtValue(static_cast<int>(kWavefrontDefaultCryptomatteDepth));
+    cryptomatteDepth.hasRange = true;
+    cryptomatteDepth.minimum = 1;
+    cryptomatteDepth.displayMaximum = 16;
+    c.settings.push_back(cryptomatteDepth);
+
     RenderSettingsKnobs::CuratedSetting projection;
 
     projection.key = kUtilitySettingProjection;

@@ -346,6 +346,11 @@ public:
      **/
     static EffectInstancePtr lockHolder(const KnobI& knob, KnobHolder** holder);
 
+    virtual std::weak_ptr<KnobHolder> getLifetimeReference() OVERRIDE FINAL
+    {
+        return weak_from_this();
+    }
+
     virtual bool canHandleEvaluateOnChangeInOtherThread() const OVERRIDE
     {
         return true;
@@ -743,6 +748,24 @@ public:
         return false;
     }
 
+    /**
+     * @brief Whether polymorphic input inputNb refuses kind although it accepts any other, with
+     * in *reason what the user should read about it. A refused kind is held to the rules of a
+     * mismatched declared kind: the connection is refused, and an edge that comes to carry it
+     * puts the node in error.
+     **/
+    virtual bool canRefuseInputKinds() const WARN_UNUSED_RETURN
+    {
+        return false;
+    }
+
+    virtual bool inputRefusesDataKind(int /*inputNb*/,
+                                      DataKindEnum /*kind*/,
+                                      std::string* /*reason*/) const WARN_UNUSED_RETURN
+    {
+        return false;
+    }
+
     virtual bool getMakeSettingsPanel() const { return true; }
 
     // False for a node that is saved back exactly as it was read, where any change would be lost.
@@ -1003,16 +1026,10 @@ public:
      * Requires the thread-local frame args a render set up by the scheduler provides: the cache
      * key has to be the hash the scheduler assigned this node, not one derived after the fact.
      *
-     * When outputDeepImage is given, it receives the deep image the flattened one was made from,
-     * fetched back through renderDeepRoI() when the flattened image itself was a cache hit. It
-     * may be left NULL on eRenderRoIRetCodeOk if that fetch fails: the flattened image is still
-     * valid, only the per-sample view of it is unavailable.
-     *
      * This overload flattens the colour plane as RGBA.
      **/
     RenderRoIRetCode renderDeepRoIFlattened(const RenderDeepRoIArgs& args,
-                                            ImagePtr* outputImage,
-                                            DeepImagePtr* outputDeepImage = NULL) WARN_UNUSED_RETURN;
+                                            ImagePtr* outputImage) WARN_UNUSED_RETURN;
 
     /**
      * @brief As above, flattening each of layers into its own float Image: outputImages receives
@@ -1025,8 +1042,7 @@ public:
      **/
     RenderRoIRetCode renderDeepRoIFlattened(const RenderDeepRoIArgs& args,
                                             const std::list<ImageLayerDesc>& layers,
-                                            std::list<ImagePtr>* outputImages,
-                                            DeepImagePtr* outputDeepImage = NULL) WARN_UNUSED_RETURN;
+                                            std::list<ImagePtr>* outputImages) WARN_UNUSED_RETURN;
 
     /**
      * @brief Whether what this effect puts on its output is a scene, as the graph around it
@@ -1277,6 +1293,28 @@ public:
                                          const RectD & renderWindow,
                                          const NodePtr & treeRoot,
                                          FrameRequestMap & request);
+
+    /**
+     * @brief Caches the RoD and components of treeRoot at time/view/mipmapLevel and of every input frame/view it needs,
+     * inputs first, the way the request pass warms them, so a later query on treeRoot finds its inputs cached instead
+     * of recursing the depth of the graph on the calling thread's stack. Implem is in ParallelRenderArgs.cpp
+     **/
+    static void warmRegionsOfDefinition(double time,
+                                        ViewIdx view,
+                                        unsigned int mipmapLevel,
+                                        const NodePtr& treeRoot);
+
+    /**
+     * @brief Computes, each before any node that reads it and each once, the RoD of every node upstream of the input
+     * frames/views this effect's RoD query at time/view/mipmapLevel needs that is not known yet (see
+     * isRegionOfDefinitionKnown()), so the query and every query it makes go one node deep instead of the depth of the
+     * graph. Does nothing when the RoDs of this effect's non-mask inputs at time are already known. Implem is in
+     * ParallelRenderArgs.cpp
+     **/
+    void warmInputRegionsOfDefinition(U64 hash,
+                                      double time,
+                                      ViewIdx view,
+                                      unsigned int mipmapLevel);
 
     /**
      * @brief Runs the request pass from each of roots in turn against request, which may already hold a pass's
@@ -2464,6 +2502,29 @@ public:
 
     bool hasComponentsNeededInCache(U64 hash, double time, ViewIdx view) const WARN_UNUSED_RETURN;
 
+    /**
+     * @brief Whether getRegionOfDefinition_public() answers at hash/time/scale/view without computing: the RoD, empty
+     * or not, is cached, or it failed within this thread's RegionOfDefinitionFailureScope.
+     **/
+    bool isRegionOfDefinitionKnown(U64 hash, double time, const RenderScale& scale, ViewIdx view) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief While the outermost one on its thread is alive, a RoD query that fails is answered with that failure again
+     * on this thread instead of computing again. A failure is not cached, so without this every consumer above a
+     * failing node, each failing uncached in turn, would compute the whole failing chain again.
+     **/
+    class RegionOfDefinitionFailureScope {
+    public:
+        RegionOfDefinitionFailureScope();
+        ~RegionOfDefinitionFailureScope();
+
+        RegionOfDefinitionFailureScope(const RegionOfDefinitionFailureScope&) = delete;
+        RegionOfDefinitionFailureScope& operator=(const RegionOfDefinitionFailureScope&) = delete;
+
+    private:
+        bool _outermost;
+    };
+
 public:
     /**
      * @brief getRegionsOfInterest(), then, when transforms and reroutesMap are set,
@@ -3013,6 +3074,12 @@ public:
      * @brief Called everytimes an input connection is changed
      **/
     virtual void onInputChanged(int inputNo);
+
+    /**
+     * @brief Called every time an input connection is changed, including while a project or node
+     * tree is loading, when onInputChanged() is not called.
+     **/
+    virtual void onInputConnectionChanged(int /*inputNo*/) { }
 
     /**
      * @brief Called when deleting the node named sourceName left input inputNo empty. Disconnecting
@@ -4247,6 +4314,10 @@ protected:
 
 private:
     bool hasAnyOverlay() const;
+
+    RenderRoIRetCode evaluateGeometryUnrecorded(const EvaluateGeometryArgs& args,
+                                                GeoDetailConstPtr* outputDetail,
+                                                std::string* errorMessage) WARN_UNUSED_RETURN;
 
     bool onOverlayDrawListPenDown(double time, ViewIdx view, const QPointF& pos);
     bool onOverlayDrawListPenMotion(double time, ViewIdx view, const QPointF& pos);

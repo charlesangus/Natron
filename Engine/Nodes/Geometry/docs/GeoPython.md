@@ -34,9 +34,9 @@ Elements are numbered from 0 in the order they appear. Each class supports:
 - `del c["name"]` removes an attribute.
 - `"name" in c` tells whether the attribute exists.
 - `c.attributes()` is the list of attribute names.
-- `c.attribute_info("name")` is a dict with `storage` (`int32`, `int64`, `float32`, `float64` or `string`), `tuple_size`, `type_info` (`none`, `vector`, `normal`, `point`, `colour`, `matrix` or `quaternion`) and `is_array`.
+- `c.attribute_info("name")` is a dict with `storage` (`int32`, `int64`, `float32`, `float64`, `string` or `dict`), `tuple_size`, `type_info` (`none`, `vector`, `normal`, `point`, `colour`, `matrix` or `quaternion`) and `is_array`.
 
-Reading an attribute that doesn't exist raises `KeyError`. Attributes that hold an array per element cannot be read or written by a script.
+Reading an attribute that doesn't exist raises `KeyError`. Attributes that hold an array per element cannot be read or written by a script, except dict arrays.
 
 ## Reading and writing attributes
 
@@ -51,9 +51,22 @@ Writing replaces the values, and the whole attribute is written back when the sc
 
 A value of the wrong length raises `ValueError`. An integer attribute refuses floats with `TypeError`. A number too large for an `int32` attribute raises `OverflowError`.
 
-Assigning to a name the class doesn't have creates the attribute, with its type taken from the value: an `int` or an integer array makes an int32 attribute, a `float` or a float array a float32 one (float64 for a float64 numpy array), and a `str` or a sequence of strings a string attribute. The tuple size comes from the shape of the value.
+Assigning to a name the class doesn't have creates the attribute, with its type taken from the value: an `int` or an integer array makes an int32 attribute, a `float` or a float array a float32 one (float64 for a float64 numpy array), and a `str` or a sequence of strings a string attribute, and a `dict` or a list of dicts a dict attribute. The tuple size comes from the shape of the value.
 
 A string attribute reads as a plain list of strings, or of tuples of strings. Assign a list of the same length, or one string to fill every element.
+
+A dict attribute reads as a list with one `dict` per element, and a dict array attribute as a list of lists of `dict`. Values convert as follows:
+
+| In the dict | In Python |
+| --- | --- |
+| integer | `int` |
+| float | `float` |
+| string | `str` |
+| integer, float or string array | `list` of `int`, `float` or `str` |
+| dict | `dict` |
+| dict array | `list` of `dict` |
+
+Editing the dicts in place changes nothing until the attribute is assigned; `geo.prims["d"] = dicts` writes them back. Replacing an element of the list (`dicts[i] = {...}`, or an element of a dict array's inner list) writes the list back too, and adding or removing elements fails the node because the length no longer matches. An attribute that was only read, or only edited in place, is left untouched. A float that is NaN or infinite raises `ValueError` naming its key. Going back, `bool` and `int` become integers, `float` a float, `str` a string and `dict` a dict. A `list` or `tuple` of only ints becomes an integer array, of ints and floats a float array, of strs a string array and of dicts a dict array; an empty list is an empty integer array. Anything else (a `set`, `None`, a list of mixed types, a nested list, a key that isn't a `str`, an integer beyond 64 bits) raises `TypeError` or `OverflowError`, which fails the node with the traceback.
 
 An attribute array also has:
 

@@ -76,6 +76,42 @@ Each batch transcribes about ten approved designs into `tools/optics/patent-lens
   - verify: as the phase intro says, plus each lens's paraxial squeeze within 2% of its `#META squeeze:`.
   - size: M
 
+- [ ] M478.P2.T5 — Reconstructed-lens metadata
+  - files: `tools/optics/convert_lenses.py`, `tools/optics/patent-lenses/README.md`, `Engine/Optics/LensDatabase.{h,cpp}`, `Gui/LensBrowser.{h,cpp}`, `Tests/Native/OpticsDatabase_Test.cpp`
+  - approach: Add the `reconstructed` confidence; `patent`/`example` become optional only for it; add `#META basis:` (seed designs) and `method:` (`composed` or `optimised`). The browser shows the reconstruction tag (wording per the user's list approval) and the patent filter also covers reconstructions. `character` for a reconstruction opens with "Plausible design matching published specs; not the manufacturer's prescription."
+  - verify: gtest: a fixture reconstructed lens loads with its metadata; a reconstruction without `basis` is rejected; converter output byte-identical on rerun; `Tests/gui/m463_lens_browser.py` passes.
+  - size: M
+
+- [ ] M478.P2.T6 — Reconstruction tool
+  - files: `tools/optics/reconstruct/{trace.py,reconstruct.py,README.md}`, `tools/optics/reconstruct/tests/`, `tools/optics/trace_lens.cpp` (new, built like `tools/optics/check_lenses.cpp`)
+  - approach: numpy real-ray tracer (sphere, even asphere, CylinderX/Y, biconic, toroidal) and `scipy.optimize.least_squares` driven by `specs/<vendor>/<lens>.json` (targets, seed, topology, variables, bounds, weights, sources). Modes: `compose` (afocal cylinder attachment scaled and re-solved in front of a frozen prime; optimise cylinder radii and gaps for squeeze and coincident X/Y focus at infinity) and `optimise` (seeded from the nearest patent design with the diagram's topology). Merit: per-meridian paraxial EFL and squeeze, Y F# (T-stop to F# ratio stated in the spec), BFD clears the PL flange, length and front diameter within ~10%, RMS spot at 0/0.7/1.0 field at three wavelengths; hard bounds on centre/edge thickness and air gaps. Glass optimised continuous, snapped to `GlassCatalogue::nearest`, frozen, radii re-optimised. Output `.zmx` rounded to 5 significant figures. `trace_lens` prints EFL, F#, squeeze and focus as JSON from the C++ engine; `reconstruct.py --check` fails if Python and C++ disagree by more than 0.5%.
+  - verify: pytest: numpy trace matches `trace_lens` within 1e-6 on the biconic fixture and two patent lenses; composing a 2x attachment with a DB 50 mm reaches squeeze within 2%; rerunning a spec reproduces the committed `.zmx` within tolerance.
+  - size: L
+
+- [ ] M478.P2.T7 — Calibration: blind reconstruction of known anamorphics
+  - files: `tools/optics/reconstruct/specs/calibration/` (nothing ships)
+  - approach: Rebuild two transcribed anamorphics (Cooke Anamorphic/i 40 and Master Anamorphic 50) from their published specs and diagrams with a different seed, then compare bokeh tables, cat's-eye and field curvature with the transcriptions to set the "plausible" thresholds (RMS spot vs seed, bokeh shape metrics).
+  - verify: a report (PR body and `.local`) with the thresholds and side-by-side bokeh bakes.
+  - size: M
+
+- [ ] M478.P2.T8 — Batch 5: composed front-anamorphic reconstructions
+  - files: `tools/optics/reconstruct/specs/`, `tools/optics/patent-lenses/<vendor>/`, `Gui/Resources/Optics/lenses.zmx.gz`, `Tests/Native/OpticsPatentLenses_Test.cpp`
+  - approach: The approved front-anamorphic reconstructions (e.g. LOMO, Kowa, Panavision C, B&L, Technovision, Isco), composed per T6 within T7's thresholds.
+  - verify: as the phase intro says, plus squeeze within 2% and X/Y focus coincident at infinity within the depth of focus.
+  - size: M
+
+- [ ] M478.P2.T9 — Batch 6: optimised anamorphic reconstructions
+  - files: as T8
+  - approach: The approved rear/in-body anamorphic reconstructions (e.g. Hawk, Atlas, ALFA, Panavision E/G/T, Cooke FF), optimised from the nearest patent seed.
+  - verify: as T8.
+  - size: M
+
+- [ ] M478.P2.T10 — Batch 7: spherical cine reconstructions
+  - files: as T8
+  - approach: The approved spherical cine primes with no usable patent (e.g. Cooke S4/S5/S7, Ultra Prime, Primo, Signature), optimised from the nearest patent seed.
+  - verify: as the phase intro says.
+  - size: M
+
 ## Phase 478.3: Docs
 
 - [ ] M478.P3.T1 — Lens list docs and browser screenshots

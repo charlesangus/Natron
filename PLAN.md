@@ -461,7 +461,7 @@ future core work has solid ground to build on.
 | M475 | Aperture Maps And Front Filter | done | M292, M474 | | E24 | F13 | | [M475-aperture-maps-and-front-filter.md](PLAN/MILESTONES/M475-aperture-maps-and-front-filter.md) |
 | M476 | Traced Anamorphic Bokeh | done | M292 | | E24 | F13 | | [M476-traced-anamorphic-bokeh.md](PLAN/MILESTONES/M476-traced-anamorphic-bokeh.md) |
 | M477 | Lens Cross-Section Panel | todo | M292, M473, M474, M476 |  | E24 | F13 | | [M477-lens-cross-section-panel.md](PLAN/MILESTONES/M477-lens-cross-section-panel.md) |
-| M478 | Cinema And Vintage Lens Prescriptions | blocked | M462, M463 | natron-executor-networked-1 | E24 | F13 | | [M478-cinema-and-vintage-lens-prescriptions.md](PLAN/MILESTONES/M478-cinema-and-vintage-lens-prescriptions.md) |
+| M478 | Cinema And Vintage Lens Prescriptions | doing | M462, M463 | natron-executor-networked-1 | E24 | F13 | | [M478-cinema-and-vintage-lens-prescriptions.md](PLAN/MILESTONES/M478-cinema-and-vintage-lens-prescriptions.md) |
 | M294 | ZDefocus Engine Revisit | todo | M291, M292, M293, M473, M474, M475, M476 |  | E24 | F13 | | [M294-zdefocus-engine-revisit.md](PLAN/MILESTONES/M294-zdefocus-engine-revisit.md) |
 | M479 | Lens Bokeh Parity Audit | todo | M292, M294, M473, M474, M475, M476, M477, M478 |  | E24 | F13 | | [M479-lens-bokeh-parity-audit.md](PLAN/MILESTONES/M479-lens-bokeh-parity-audit.md) |
 | M295 | Native DeepDefocus | todo | M294 |  | E8 | | | [M295-native-deepdefocus.md](PLAN/MILESTONES/M295-native-deepdefocus.md) |
@@ -971,7 +971,6 @@ future core work has solid ground to build on.
 
 - **M654 - Centred Node Icons (natron-executor-6, 2026-12-04):** approve the reworked node menus (24 px icons, tight text gap, intentionally off-centre icons restored; screenshot sent in chat)?
 
-- **M478 - Cinema And Vintage Lens Prescriptions blocked (natron-executor-6, 2026-12-04):** the patent candidate research must be re-run from a host with full internet access (patent full text was unreachable); user said hold. Phase 1 (biconic/toroidal surfaces, patent metadata, parser fix) is built and green on milestone/m478-cinema-and-vintage-lens-prescriptions, not yet in a PR.
 
 - **M265 - Native Expression Evaluator — parked (user, 2026-12-03):** kept for future reference, blocked and unclaimed, and untagged from F12 - Expression Speed so F12 can ship without it (user). M264 - Expression Result Cache measured cold first-frame expression time at 5,000 mixed nodes at 54.4 ms, under the 100 ms threshold; revisit only if real projects show expression time mattering. Unblock by a human decision.
 

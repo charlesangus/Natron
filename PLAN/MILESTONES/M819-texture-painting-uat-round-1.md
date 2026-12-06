@@ -47,6 +47,8 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
 
 - 2026-12-06 — Run 4 (47678897274, c503d51523). Adoption works: 15 of 15 strokes adopted with no refusals; prepare count, scene syncs, versions and tile reads stay flat; the cue is ~0.5 s. The adoption gtest passes; ctest's only failures are the known VolumeRenderCycles flakes. Still open: settle grows 3.4 s → 30 s, and large-buffer maps per stroke grow with the stroke count (467 → ~2,845, flat from stroke 8), so some per-stroke work is O(earlier strokes) up to a cap. malloc in-use stays flat at 2.2 GB, but arena free grows ~1 GB per stroke: malloc_info shows 2 arenas holding 0.5–100 MB free holes below the heap top, which glibc doesn't return. Next: find the O(n) work, plus a per-pen-up malloc_trim(0), which madvises interior free pages. Data: build/m819/run4/.
 
+- 2026-12-06 — O(n) cause (8b623deebb). Multi-Stroke is on by default, so each pen-down adds a sub-stroke to one roto item. reconcileDirectPaint settled the last stroke after every paint, so the next pen-down's hash change unwound the item's journal and re-laid every earlier sub-stroke. That re-lay re-read every page from file (4 MB OIIO block per 64×64 page), matching run 4's maps per stroke = resident pages + new pages. Fix: the last laid stroke stays live after pen-up, so the next sub-stroke continues on the carry path. Also `trimFreedMemory` (malloc_trim(0) past 64 MB free, once per landed stroke after paint idles, on a pool thread). Tradeoff: the live state of the last stroke now stays resident between strokes.
+
 ## Phase 819.1: Measure
 
 - [x] M819.P1.T1 — Expose paint performance counters on the viewport and the store

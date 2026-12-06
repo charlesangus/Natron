@@ -39,6 +39,8 @@
 
 - 2026-12-05 — `install-ort-gpu.sh --cuda` now accepts only CUDA 12, NuGet's one GPU build per version; the package listing doesn't state its CUDA major, so 12 is assumed from NuGet's documented default (unverified; the script is deleted in M774 - Remove ONNX Runtime). The CPU package's `libonnxruntime_providers_shared.so` stays unbundled, as before.
 
+- 2026-12-05 — Gate 1 green (run 47599709072): the cold fetch ran, 1265/1265 tests passed, the AppImage staged ORT. PR #577 review round 1 (Claude Opus; Codex quota spent): 8 findings, 7 fixed and 1 declined (shared extract helper: the scripts share no library) in f4b091876a. `install-ort-gpu.sh` now reads the CUDA major from the provider's `libcudart.so.N` NEEDED entry instead of assuming 12, and warns on driver/runtime/cuDNN mismatches. Rebased on main; gate 2 rebuilds the assets cold again.
+
 ## Phase 757.1: Move the pin
 
 - [x] M757.P1.T1 — Confirm the NuGet package and record its URL and sha256

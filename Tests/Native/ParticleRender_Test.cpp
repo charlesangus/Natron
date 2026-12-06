@@ -830,7 +830,7 @@ TEST_F(ParticleRenderTest, TheNodeDrawsItsParticlesInItsFormat)
     ASSERT_TRUE(styled != NULL);
     NodePtr render = add(PLUGINID_NATRON_PARTICLERENDER);
     ASSERT_TRUE(render != NULL);
-    connect(styled, render);
+    connectNodes(styled, render, ParticleRender::kInputParticles, true);
     KnobIntPtr size = std::dynamic_pointer_cast<KnobInt>(render->getKnobByName(kNatronParamFormatSize));
     KnobDoublePtr par = std::dynamic_pointer_cast<KnobDouble>(render->getKnobByName(kNatronParamFormatPar));
     ASSERT_TRUE(size != NULL);
@@ -1387,7 +1387,7 @@ movingParticleRender(const std::function<NodePtr(const char*)>& add,
     if (!styled || !render) {
         return NodePtr();
     }
-    connectNodes(styled, render, ParticleRender::kInputParticles, true);
+    connect(styled, render);
     KnobIntPtr size = std::dynamic_pointer_cast<KnobInt>(render->getKnobByName(kNatronParamFormatSize));
     KnobDoublePtr par = std::dynamic_pointer_cast<KnobDouble>(render->getKnobByName(kNatronParamFormatPar));
     KnobIntPtr samples = std::dynamic_pointer_cast<KnobInt>(render->getKnobByName(kParticleRenderParamMotionBlurSamples));

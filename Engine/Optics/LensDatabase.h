@@ -20,7 +20,7 @@
 #define NATRON_ENGINE_OPTICS_LENSDATABASE_H
 
 /*
- * The bundled lens database: 986 of the 1,041 photographic lenses of OpticsDatabase (MIT, see
+ * The bundled lens database: 987 of the 1,041 photographic lenses of OpticsDatabase (MIT, see
  * Gui/Resources/Optics/LICENSE-OpticsDatabase.txt), stripped and gzipped into lenses.zmx.gz by
  * tools/optics/convert_lenses.py, plus the built-in prescriptions as the "Classic Designs" vendor.
  *
@@ -79,6 +79,12 @@ namespace Optics {
         std::string character;
         // Recommended aperture blade count; 0 when unknown.
         int blades = 0;
+        // The focal length and f-number the source states, scaled with the prescription; 0 when not
+        // given.
+        double statedFocalLength = 0.;
+        double statedFNumber = 0.;
+        // How the prescription was transcribed: stop placement, inferred values, misprints.
+        std::string notes;
     };
 
     // The name the browser lists: the product with a "(patent)" tag for a patent lens, otherwise name.

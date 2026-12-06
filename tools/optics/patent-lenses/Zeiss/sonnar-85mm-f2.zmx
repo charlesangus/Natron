@@ -1,0 +1,79 @@
+#META product: Zeiss Sonnar 85mm f/2
+#META patent: US 1,998,704
+#META example: Example I
+#META confidence: likely
+#META source: https://patents.google.com/patent/US1998704A, https://en.wikipedia.org/wiki/Zeiss_Sonnar
+#META character: Smooth rendering with gentle field curvature and soft out-of-focus transitions.
+#META efl: 85
+#META fnum: 2
+#META notes: Patent f = 100 scaled x0.85. stop: from F#, placed mid-way in the l2 air space (the patent gives none). A 6-lens Sonnar of the family that led to the 85mm f/2, not that product's exact prescription.
+VERS 161019 507 33785
+MODE SEQ
+NAME US 1998704 Example I
+UNIT MM X W X CM MR CPMM
+FNUM 2 0
+SURF 0
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ INFINITY
+SURF 1
+  TYPE STANDARD
+  CURV 0.02063983488 0 0 0 0 ""
+  DISZ 6.8
+  GLAS ___BLANK 1 0 1.6185 60.5 0 0 0 0 0 0
+  DIAM 29.6 1 0 0 1 ""
+SURF 2
+  TYPE STANDARD
+  CURV 0.00804149411 0 0 0 0 ""
+  DISZ 0.34
+  DIAM 29.6 1 0 0 1 ""
+SURF 3
+  TYPE STANDARD
+  CURV 0.03249918752 0 0 0 0 ""
+  DISZ 8.5
+  GLAS ___BLANK 1 0 1.6711 47.3 0 0 0 0 0 0
+  DIAM 23.85 1 0 0 1 ""
+SURF 4
+  TYPE STANDARD
+  CURV 0.01069518717 0 0 0 0 ""
+  DISZ 5.1
+  GLAS ___BLANK 1 0 1.4645 65.7 0 0 0 0 0 0
+  DIAM 23.85 1 0 0 1 ""
+SURF 5
+  TYPE STANDARD
+  CURV -0.003921568627 0 0 0 0 ""
+  DISZ 5.78
+  GLAS ___BLANK 1 0 1.689 31.2 0 0 0 0 0 0
+  DIAM 21.55 1 0 0 1 ""
+SURF 6
+  TYPE STANDARD
+  CURV 0.04964010921 0 0 0 0 ""
+  DISZ 6.375
+  DIAM 14.7 1 0 0 1 ""
+SURF 7
+  STOP
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 6.375
+  DIAM 12.3522 1 0 0 1 ""
+SURF 8
+  TYPE STANDARD
+  CURV 0.005882352941 0 0 0 0 ""
+  DISZ 1.7
+  GLAS ___BLANK 1 0 1.5647 55.8 0 0 0 0 0 0
+  DIAM 14.8 1 0 0 1 ""
+SURF 9
+  TYPE STANDARD
+  CURV 0.03832151753 0 0 0 0 ""
+  DISZ 10.2
+  GLAS ___BLANK 1 0 1.6711 47.3 0 0 0 0 0 0
+  DIAM 14.9 1 0 0 1 ""
+SURF 10
+  TYPE STANDARD
+  CURV -0.00770748551 0 0 0 0 ""
+  DISZ 41.111173
+  DIAM 16.6 1 0 0 1 ""
+SURF 11
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 0

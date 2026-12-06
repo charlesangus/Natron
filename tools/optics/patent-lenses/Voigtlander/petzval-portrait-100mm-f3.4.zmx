@@ -1,0 +1,67 @@
+#META product: Voigtlander Petzval Portrait 100mm f/3.4
+#META patent: von Rohr 1899
+#META example: p. 250
+#META confidence: likely
+#META source: https://archive.org/details/theorieundgesch00rohrgoog, https://en.wikipedia.org/wiki/Petzval_lens
+#META character: Sharp centre with strong field curvature and swirling bokeh towards the edges.
+#META efl: 100
+#META fnum: 3.4
+#META notes: A published reconstruction, not a patent. stop: from source, diameter 23.15 mid-way between the groups. Signs inferred from the drawing; Vd 59 and 41 inferred for n 1.517 and 1.575; von Rohr assumed the thicknesses.
+VERS 161019 507 33785
+MODE SEQ
+NAME von Rohr 1899 p. 250 Fig. 100
+UNIT MM X W X CM MR CPMM
+FNUM 3.4 0
+SURF 0
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ INFINITY
+SURF 1
+  TYPE STANDARD
+  CURV 0.01890359168 0 0 0 0 ""
+  DISZ 5.8
+  GLAS ___BLANK 1 0 1.517 59 0 0 0 0 0 0
+  DIAM 15.7 1 0 0 1 ""
+SURF 2
+  TYPE STANDARD
+  CURV -0.02415458937 0 0 0 0 ""
+  DISZ 1.5
+  GLAS ___BLANK 1 0 1.575 41 0 0 0 0 0 0
+  DIAM 15.7 1 0 0 1 ""
+SURF 3
+  TYPE STANDARD
+  CURV 0.002292526364 0 0 0 0 ""
+  DISZ 23.3
+  DIAM 20.55 1 0 0 1 ""
+SURF 4
+  STOP
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 23.3
+  DIAM 11.575 1 0 0 1 ""
+SURF 5
+  TYPE STANDARD
+  CURV 0.009541984733 0 0 0 0 ""
+  DISZ 2.2
+  GLAS ___BLANK 1 0 1.575 41 0 0 0 0 0 0
+  DIAM 15.55 1 0 0 1 ""
+SURF 6
+  TYPE STANDARD
+  CURV 0.02717391304 0 0 0 0 ""
+  DISZ 0.7
+  DIAM 15.45 1 0 0 1 ""
+SURF 7
+  TYPE STANDARD
+  CURV 0.02197802198 0 0 0 0 ""
+  DISZ 3.6
+  GLAS ___BLANK 1 0 1.517 59 0 0 0 0 0 0
+  DIAM 15 1 0 0 1 ""
+SURF 8
+  TYPE STANDARD
+  CURV -0.006688963211 0 0 0 0 ""
+  DISZ 58.575891
+  DIAM 15 1 0 0 1 ""
+SURF 9
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 0

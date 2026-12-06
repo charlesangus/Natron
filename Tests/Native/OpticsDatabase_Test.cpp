@@ -58,8 +58,8 @@ TEST(OpticsDatabase, TheArchiveLoadsWithoutFailures)
     ASSERT_TRUE(database().load(&error)) << error;
     EXPECT_TRUE(database().loadFailures().empty()) << database().loadFailures().front();
     EXPECT_EQ(std::string("1b007269eda014b9e4d23670d5d5d7dd2dfe6de5"), database().sourceCommit());
-    // 986 OpticsDatabase lenses at the pinned commit, plus the 9 Classic Designs.
-    EXPECT_GE(database().lenses().size(), 995u);
+    // 987 OpticsDatabase lenses at the pinned commit, plus the 9 Classic Designs.
+    EXPECT_GE(database().lenses().size(), 996u);
 }
 
 TEST(OpticsDatabase, IdsAreUniqueAndStartWithTheVendor)
@@ -251,6 +251,21 @@ TEST(OpticsDatabase, OtherLensesAreNotPatentLenses)
     EXPECT_EQ(nikon->name, lensDisplayName(*nikon));
     EXPECT_EQ(0, nikon->blades);
     for (const LensInfo& lens : database().lenses()) {
-        EXPECT_FALSE(lens.patent) << lens.id;
+        if (!lens.sourcePath.empty() || lens.vendor == kClassicDesignsVendor) {
+            EXPECT_FALSE(lens.patent) << lens.id;
+        }
     }
+}
+
+TEST(OpticsDatabase, LensesWithoutAnOpticsDatabaseSourceArePatentLenses)
+{
+    int patents = 0;
+    for (const LensInfo& lens : database().lenses()) {
+        if (lens.sourcePath.empty() && lens.vendor != kClassicDesignsVendor) {
+            EXPECT_TRUE(lens.patent) << lens.id;
+            EXPECT_FALSE(lens.product.empty()) << lens.id;
+            ++patents;
+        }
+    }
+    EXPECT_GT(patents, 0);
 }

@@ -15,8 +15,11 @@ Metadata goes in `#META <key>: <value>` lines at the top of the file, one key pe
 | `source` | yes | A URL for the patent and the product link. |
 | `blades` | no | The recommended aperture blade count, a positive integer. The browser shows it; the node's `blades` knob is not set from it. |
 | `character` | no | A one-line note on the lens's rendering character. |
+| `efl` | no | The focal length the source states, in mm, scaled with the prescription. The tests trace the lens and expect its paraxial focal length within 2% of this. |
+| `fnum` | no | The f-number the stop is sized for. The tests expect the paraxial f-number from the stop's semi-diameter within 5% of this. |
+| `notes` | no | Transcription notes: where the stop came from (`stop: from patent`, `stop: from F#` or `stop: from T-stop`), inferred signs or Abbe numbers, misprints and how they were resolved. |
 
-An unknown key, a repeated key, a missing required key, a `confidence` other than the two above or a `blades` that is not a positive integer stops the converter with a message naming the file.
+An unknown key, a repeated key, a missing required key, a `confidence` other than the two above, a `blades` that is not a positive integer, or an `efl` or `fnum` that is not a positive number, stops the converter with a message naming the file.
 
 ```
 #META product: Example Prime 50mm T2

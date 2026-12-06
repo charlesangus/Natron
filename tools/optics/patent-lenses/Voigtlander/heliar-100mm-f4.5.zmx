@@ -1,0 +1,73 @@
+#META product: Voigtlander Heliar 100mm f/4.5
+#META patent: US 716,035
+#META example: single example
+#META confidence: likely
+#META source: https://patents.google.com/patent/US716035A, https://www.largeformatphotography.info/forum/archive/index.php/t-134385.html
+#META character: Soft, smooth rendering with a gentle glow and mild field curvature.
+#META efl: 100
+#META fnum: 4
+#META notes: stop: from patent, an aperture of 25 at f = 100 (f/4) directly behind the central lens; the product is sold as f/4.5. The patent gives nD and nG' only, so Vd is inferred from catalogue glasses with the same pair: 1.5638 -> 42.4, 1.6080 -> 56.3. The rear doublet mirrors the front one as the patent describes.
+VERS 161019 507 33785
+MODE SEQ
+NAME US 716035 single example
+UNIT MM X W X CM MR CPMM
+FNUM 4 0
+SURF 0
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ INFINITY
+SURF 1
+  TYPE STANDARD
+  CURV 0.0243902439 0 0 0 0 ""
+  DISZ 1.6
+  GLAS ___BLANK 1 0 1.5638 42.4 0 0 0 0 0 0
+  DIAM 19.75 1 0 0 1 ""
+SURF 2
+  TYPE STANDARD
+  CURV 0.03881987578 0 0 0 0 ""
+  DISZ 3.6
+  GLAS ___BLANK 1 0 1.608 56.3 0 0 0 0 0 0
+  DIAM 12.35 1 0 0 1 ""
+SURF 3
+  TYPE STANDARD
+  CURV -0.001712915382 0 0 0 0 ""
+  DISZ 8.1
+  DIAM 12.35 1 0 0 1 ""
+SURF 4
+  TYPE STANDARD
+  CURV -0.02234137623 0 0 0 0 ""
+  DISZ 1.6
+  GLAS ___BLANK 1 0 1.5638 42.4 0 0 0 0 0 0
+  DIAM 12.05 1 0 0 1 ""
+SURF 5
+  TYPE STANDARD
+  CURV 0.02234137623 0 0 0 0 ""
+  DISZ 1.8
+  DIAM 11.35 1 0 0 1 ""
+SURF 6
+  STOP
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 6.3
+  DIAM 10.2538 1 0 0 1 ""
+SURF 7
+  TYPE STANDARD
+  CURV 0.001712915382 0 0 0 0 ""
+  DISZ 3.6
+  GLAS ___BLANK 1 0 1.608 56.3 0 0 0 0 0 0
+  DIAM 12.35 1 0 0 1 ""
+SURF 8
+  TYPE STANDARD
+  CURV -0.03881987578 0 0 0 0 ""
+  DISZ 1.6
+  GLAS ___BLANK 1 0 1.5638 42.4 0 0 0 0 0 0
+  DIAM 12.35 1 0 0 1 ""
+SURF 9
+  TYPE STANDARD
+  CURV -0.0243902439 0 0 0 0 ""
+  DISZ 85.518684
+  DIAM 15.7 1 0 0 1 ""
+SURF 10
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 0

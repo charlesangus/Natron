@@ -1,0 +1,84 @@
+#META product: Zeiss Biotar 50mm f/1.4
+#META patent: US 1,786,916
+#META example: Example 2
+#META confidence: confirmed
+#META source: https://patents.google.com/patent/US1786916A, https://zeissikonveb.de/start/objektive/normalobjektive/biotar.html
+#META character: Swirling bokeh from strong cat's-eye vignetting, soft wide open.
+#META efl: 50
+#META fnum: 1.4
+#META notes: Patent f = 100 scaled x0.5. stop: from F#, at the height where the two inner concave surfaces meet (paraxial f/1.43, real-ray f/1.4), 11.4 behind r5 in the 18.9 air space.
+VERS 161019 507 33785
+MODE SEQ
+NAME US 1786916 Example 2
+UNIT MM X W X CM MR CPMM
+FNUM 1.4 0
+SURF 0
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ INFINITY
+SURF 1
+  TYPE STANDARD
+  CURV 0.02392344498 0 0 0 0 ""
+  DISZ 5.375
+  GLAS ___BLANK 1 0 1.64238 48 0 0 0 0 0 0
+  DIAM 22.95 1 0 0 1 ""
+SURF 2
+  TYPE STANDARD
+  CURV 0.006230529595 0 0 0 0 ""
+  DISZ 0.825
+  DIAM 22.95 1 0 0 1 ""
+SURF 3
+  TYPE STANDARD
+  CURV 0.04464285714 0 0 0 0 ""
+  DISZ 7.775
+  GLAS ___BLANK 1 0 1.62306 56.9 0 0 0 0 0 0
+  DIAM 16.6 1 0 0 1 ""
+SURF 4
+  TYPE STANDARD
+  CURV -0.001739130435 0 0 0 0 ""
+  DISZ 2.525
+  GLAS ___BLANK 1 0 1.57566 41.2 0 0 0 0 0 0
+  DIAM 16.6 1 0 0 1 ""
+SURF 5
+  TYPE STANDARD
+  CURV 0.07067137809 0 0 0 0 ""
+  DISZ 5.7
+  DIAM 11.3 1 0 0 1 ""
+SURF 6
+  STOP
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 3.75
+  DIAM 11.3 1 0 0 1 ""
+SURF 7
+  TYPE STANDARD
+  CURV -0.05194805195 0 0 0 0 ""
+  DISZ 2.525
+  GLAS ___BLANK 1 0 1.6727 32.2 0 0 0 0 0 0
+  DIAM 11.4 1 0 0 1 ""
+SURF 8
+  TYPE STANDARD
+  CURV 0.0396039604 0 0 0 0 ""
+  DISZ 10.61
+  GLAS ___BLANK 1 0 1.64238 48 0 0 0 0 0 0
+  DIAM 15.6 1 0 0 1 ""
+SURF 9
+  TYPE STANDARD
+  CURV -0.03759398496 0 0 0 0 ""
+  DISZ 0.485
+  DIAM 15.6 1 0 0 1 ""
+SURF 10
+  TYPE STANDARD
+  CURV 0.01886792453 0 0 0 0 ""
+  DISZ 6.95
+  GLAS ___BLANK 1 0 1.64238 48 0 0 0 0 0 0
+  DIAM 19.25 1 0 0 1 ""
+SURF 11
+  TYPE STANDARD
+  CURV -0.01666666667 0 0 0 0 ""
+  DISZ 32.664346
+  DIAM 19.25 1 0 0 1 ""
+SURF 12
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 0

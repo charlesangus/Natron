@@ -1,0 +1,90 @@
+#META product: Kodak Aero-Ektar 178mm f/2.5
+#META patent: US 2,343,627
+#META example: single example
+#META confidence: confirmed
+#META source: https://patents.google.com/patent/US2343627A, https://kamerastore.com/products/kodak-178mm-f2-5-7-aero-ektar-5x5-1
+#META character: Thin depth of field with a soft glow wide open and creamy out-of-focus areas.
+#META efl: 178
+#META fnum: 2.5
+#META notes: Patent F = 100 scaled x1.78. stop: from F#, placed mid-way in the 14.6 air space after the front cemented pair.
+VERS 161019 507 33785
+MODE SEQ
+NAME US 2343627 single example
+UNIT MM X W X CM MR CPMM
+FNUM 2.5 0
+SURF 0
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ INFINITY
+SURF 1
+  TYPE STANDARD
+  CURV 0.01400991902 0 0 0 0 ""
+  DISZ 12.46
+  GLAS ___BLANK 1 0 1.611 57.2 0 0 0 0 0 0
+  DIAM 50.05 1 0 0 1 ""
+SURF 2
+  TYPE STANDARD
+  CURV 0.006656371479 0 0 0 0 ""
+  DISZ 2.492
+  DIAM 50.05 1 0 0 1 ""
+SURF 3
+  TYPE STANDARD
+  CURV 0.0177784099 0 0 0 0 ""
+  DISZ 11.926
+  GLAS ___BLANK 1 0 1.611 58.8 0 0 0 0 0 0
+  DIAM 35.45 1 0 0 1 ""
+SURF 4
+  TYPE STANDARD
+  CURV 0.001923964907 0 0 0 0 ""
+  DISZ 3.382
+  GLAS ___BLANK 1 0 1.573 42.5 0 0 0 0 0 0
+  DIAM 35.45 1 0 0 1 ""
+SURF 5
+  TYPE STANDARD
+  CURV 0.02600915522 0 0 0 0 ""
+  DISZ 12.994
+  DIAM 28.8 1 0 0 1 ""
+SURF 6
+  STOP
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 12.994
+  DIAM 26.3154 1 0 0 1 ""
+SURF 7
+  TYPE STANDARD
+  CURV -0.0187892225 0 0 0 0 ""
+  DISZ 3.56
+  GLAS ___BLANK 1 0 1.617 36.6 0 0 0 0 0 0
+  DIAM 33.6 1 0 0 1 ""
+SURF 8
+  TYPE STANDARD
+  CURV 0.005507821106 0 0 0 0 ""
+  DISZ 9.434
+  GLAS ___BLANK 1 0 1.745 46.4 0 0 0 0 0 0
+  DIAM 30.05 1 0 0 1 ""
+SURF 9
+  TYPE STANDARD
+  CURV -0.01350475367 0 0 0 0 ""
+  DISZ 12.816
+  DIAM 30.05 1 0 0 1 ""
+SURF 10
+  TYPE STANDARD
+  CURV -0.001273917807 0 0 0 0 ""
+  DISZ 7.832
+  GLAS ___BLANK 1 0 1.755 47.2 0 0 0 0 0 0
+  DIAM 40.3 1 0 0 1 ""
+SURF 11
+  TYPE STANDARD
+  CURV -0.009838839804 0 0 0 0 ""
+  DISZ 3.56
+  GLAS ___BLANK 1 0 1.575 41.4 0 0 0 0 0 0
+  DIAM 40.3 1 0 0 1 ""
+SURF 12
+  TYPE STANDARD
+  CURV -0.005646208571 0 0 0 0 ""
+  DISZ 121.170923
+  DIAM 50.15 1 0 0 1 ""
+SURF 13
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 0

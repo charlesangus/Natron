@@ -1,0 +1,95 @@
+#META product: Canon 50mm f/1.2 (1956)
+#META patent: US 2,836,102
+#META example: Example 2
+#META confidence: likely
+#META source: https://patents.google.com/patent/US2836102A, https://lens-db.com/canon-50mm-f12-lsm-1956
+#META character: Low contrast and veiling glow wide open, busy bokeh with strong cat's-eye vignetting.
+#META efl: 50
+#META fnum: 1.2
+#META notes: Patent f = 100 scaled x0.5. stop: from F#, placed in the d7 air space 0.7 of the way back so the rims of the facing surfaces clear. Claim 4 prints n7 = 1.6435; the example table's 1.6935 is used (traced EFL 50.5 against 52.3).
+VERS 161019 507 33785
+MODE SEQ
+NAME US 2836102 Example 2
+UNIT MM X W X CM MR CPMM
+FNUM 1.2 0
+SURF 0
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ INFINITY
+SURF 1
+  TYPE STANDARD
+  CURV 0.02127659574 0 0 0 0 ""
+  DISZ 4.5
+  GLAS ___BLANK 1 0 1.6935 53.5 0 0 0 0 0 0
+  DIAM 24.15 1 0 0 1 ""
+SURF 2
+  TYPE STANDARD
+  CURV 0.007938713135 0 0 0 0 ""
+  DISZ 0.105
+  DIAM 24.15 1 0 0 1 ""
+SURF 3
+  TYPE STANDARD
+  CURV 0.02898970865 0 0 0 0 ""
+  DISZ 4
+  GLAS ___BLANK 1 0 1.7173 47.9 0 0 0 0 0 0
+  DIAM 22.2 1 0 0 1 ""
+SURF 4
+  TYPE STANDARD
+  CURV 0.01661957786 0 0 0 0 ""
+  DISZ 0.48
+  DIAM 22.2 1 0 0 1 ""
+SURF 5
+  TYPE STANDARD
+  CURV 0.03924646782 0 0 0 0 ""
+  DISZ 10.24
+  GLAS ___BLANK 1 0 1.6385 55.5 0 0 0 0 0 0
+  DIAM 19.35 1 0 0 1 ""
+SURF 6
+  TYPE STANDARD
+  CURV -0.006216972334 0 0 0 0 ""
+  DISZ 2.195
+  GLAS ___BLANK 1 0 1.7174 29.5 0 0 0 0 0 0
+  DIAM 19.35 1 0 0 1 ""
+SURF 7
+  TYPE STANDARD
+  CURV 0.07288629738 0 0 0 0 ""
+  DISZ 7.46
+  DIAM 12.2 1 0 0 1 ""
+SURF 8
+  STOP
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 3.195
+  DIAM 10.4393 1 0 0 1 ""
+SURF 9
+  TYPE STANDARD
+  CURV -0.04649000465 0 0 0 0 ""
+  DISZ 1.065
+  GLAS ___BLANK 1 0 1.5174 52.5 0 0 0 0 0 0
+  DIAM 11.25 1 0 0 1 ""
+SURF 10
+  TYPE STANDARD
+  CURV 0.02606202763 0 0 0 0 ""
+  DISZ 6.2
+  GLAS ___BLANK 1 0 1.6935 53.5 0 0 0 0 0 0
+  DIAM 14.45 1 0 0 1 ""
+SURF 11
+  TYPE STANDARD
+  CURV -0.02744990393 0 0 0 0 ""
+  DISZ 1.065
+  DIAM 14.7 1 0 0 1 ""
+SURF 12
+  TYPE STANDARD
+  CURV 0.0110144289 0 0 0 0 ""
+  DISZ 3.585
+  GLAS ___BLANK 1 0 1.6935 53.5 0 0 0 0 0 0
+  DIAM 14.45 1 0 0 1 ""
+SURF 13
+  TYPE STANDARD
+  CURV -0.02121115707 0 0 0 0 ""
+  DISZ 21.072291
+  DIAM 14.45 1 0 0 1 ""
+SURF 14
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 0

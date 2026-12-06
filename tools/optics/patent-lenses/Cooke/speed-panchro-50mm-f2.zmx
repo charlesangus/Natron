@@ -1,0 +1,84 @@
+#META product: Cooke Speed Panchro 50mm f/2
+#META patent: US 1,955,591
+#META example: single example
+#META confidence: confirmed
+#META source: https://patents.google.com/patent/US1955591A, https://cookeoptics.com/news-and-events/the-history-of-panchro-part-1/
+#META character: Gentle contrast and warm, soft highlight roll-off; smooth round bokeh.
+#META efl: 50
+#META fnum: 2
+#META notes: Patent focal length 1 in scaled x50. stop: from F#, placed mid-way in the air space between the front cemented pair and the rear cemented pair. 1.6437/48.3 is the patent's new glass.
+VERS 161019 507 33785
+MODE SEQ
+NAME US 1955591 single example
+UNIT MM X W X CM MR CPMM
+FNUM 2 0
+SURF 0
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ INFINITY
+SURF 1
+  TYPE STANDARD
+  CURV 0.02610966057 0 0 0 0 ""
+  DISZ 4
+  GLAS ___BLANK 1 0 1.61 53.3 0 0 0 0 0 0
+  DIAM 18.4 1 0 0 1 ""
+SURF 2
+  TYPE STANDARD
+  CURV 0.00506585613 0 0 0 0 ""
+  DISZ 0.25
+  DIAM 18.4 1 0 0 1 ""
+SURF 3
+  TYPE STANDARD
+  CURV 0.04987531172 0 0 0 0 ""
+  DISZ 7.5
+  GLAS ___BLANK 1 0 1.615 56.1 0 0 0 0 0 0
+  DIAM 17.55 1 0 0 1 ""
+SURF 4
+  TYPE STANDARD
+  CURV 0.0193236715 0 0 0 0 ""
+  DISZ 2.2
+  GLAS ___BLANK 1 0 1.6134 36.9 0 0 0 0 0 0
+  DIAM 13.4 1 0 0 1 ""
+SURF 5
+  TYPE STANDARD
+  CURV 0.07782101167 0 0 0 0 ""
+  DISZ 5.5
+  DIAM 10.5 1 0 0 1 ""
+SURF 6
+  STOP
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 5.5
+  DIAM 8.1818 1 0 0 1 ""
+SURF 7
+  TYPE STANDARD
+  CURV -0.06451612903 0 0 0 0 ""
+  DISZ 2.25
+  GLAS ___BLANK 1 0 1.6469 33.7 0 0 0 0 0 0
+  DIAM 10.4 1 0 0 1 ""
+SURF 8
+  TYPE STANDARD
+  CURV 0.04 0 0 0 0 ""
+  DISZ 7.85
+  GLAS ___BLANK 1 0 1.6437 48.3 0 0 0 0 0 0
+  DIAM 12.15 1 0 0 1 ""
+SURF 9
+  TYPE STANDARD
+  CURV -0.04819277108 0 0 0 0 ""
+  DISZ 0.25
+  DIAM 12.6 1 0 0 1 ""
+SURF 10
+  TYPE STANDARD
+  CURV 0.01428571429 0 0 0 0 ""
+  DISZ 4.05
+  GLAS ___BLANK 1 0 1.6234 56.3 0 0 0 0 0 0
+  DIAM 14.95 1 0 0 1 ""
+SURF 11
+  TYPE STANDARD
+  CURV -0.0198019802 0 0 0 0 ""
+  DISZ 33.919881
+  DIAM 14.95 1 0 0 1 ""
+SURF 12
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 0

@@ -1,0 +1,161 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include <cmath>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include "Engine/Nodes/Filter/LensTable.h"
+#include "Engine/Optics/Glass.h"
+#include "Engine/Optics/LensDatabase.h"
+#include "Engine/Optics/Paraxial.h"
+#include "Engine/Optics/Prescription.h"
+
+using namespace Natron::Optics;
+using Natron::LensTrace::LensTable;
+using Natron::LensTrace::LensTableParams;
+using Natron::LensTrace::LensTableQuality;
+
+namespace {
+
+const char* const kArchive = NATRON_TESTS_FIXTURES_DIR "/../../Gui/Resources/Optics/lenses.zmx.gz";
+const char* const kGlassJson = NATRON_TESTS_FIXTURES_DIR "/../../Gui/Resources/Optics/glass.json";
+const double kFocusDistanceMm = 5000.;
+
+LensDatabase&
+database()
+{
+    static LensDatabase db(kArchive);
+
+    return db;
+}
+
+const GlassCatalogue&
+catalogue()
+{
+    static GlassCatalogue c;
+    static const bool loaded = [] {
+        std::string error;
+
+        return c.load(kGlassJson, &error);
+    }();
+    EXPECT_TRUE(loaded);
+
+    return c;
+}
+
+// Patent lenses without a stated focal length have nothing to check the trace against.
+std::vector<std::string>
+checkedPatentLensIds()
+{
+    std::vector<std::string> ids;
+    for (const LensInfo& lens : database().lenses()) {
+        if (lens.patent && lens.statedFocalLength > 0.) {
+            ids.push_back(lens.id);
+        }
+    }
+
+    return ids;
+}
+
+class OpticsPatentLens : public ::testing::TestWithParam<std::string> {
+protected:
+    const LensInfo* info() { return database().find(GetParam()); }
+
+    Prescription prescription()
+    {
+        Prescription lens;
+        std::string error;
+        EXPECT_TRUE(database().prescription(GetParam(), &lens, &error)) << error;
+
+        return lens;
+    }
+};
+
+} // namespace
+
+TEST(OpticsPatentLenses, TheArchiveHoldsCheckedPatentLenses)
+{
+    std::string error;
+    ASSERT_TRUE(database().load(&error)) << error;
+    EXPECT_TRUE(database().loadFailures().empty()) << database().loadFailures().front();
+    EXPECT_GE(checkedPatentLensIds().size(), 8u);
+}
+
+TEST_P(OpticsPatentLens, Parses)
+{
+    const Prescription lens = prescription();
+    EXPECT_EQ(GetParam(), lens.id);
+    EXPECT_GE(lens.surfaces.size(), 3u);
+    EXPECT_GE(lens.stopIndex(), 0);
+}
+
+TEST_P(OpticsPatentLens, FocalLengthAndFNumberMatchTheSource)
+{
+    const LensInfo* lens = info();
+    ASSERT_NE(nullptr, lens);
+    ParaxialFacts facts;
+    std::string error;
+    ASSERT_TRUE(paraxialFacts(prescription(), &facts, &error)) << error;
+    EXPECT_NEAR(lens->statedFocalLength, facts.effectiveFocalLength, 0.02 * lens->statedFocalLength);
+    ASSERT_GT(lens->statedFNumber, 0.);
+    EXPECT_NEAR(lens->statedFNumber, facts.paraxialFNumber, 0.05 * lens->statedFNumber);
+}
+
+TEST_P(OpticsPatentLens, FocusesAtFiveMetres)
+{
+    const Prescription lens = prescription();
+    ParaxialFacts facts;
+    std::string error;
+    ASSERT_TRUE(paraxialFacts(lens, &facts, &error)) << error;
+    double imagePlaneZ = 0.;
+    ASSERT_TRUE(focusTo(lens, kFocusDistanceMm, &imagePlaneZ, &error)) << error;
+
+    // Newton's equation: the image moves back from the back focus by f^2 / x, x being the object's
+    // distance from the front focal point.
+    const double f = facts.effectiveFocalLength;
+    const double x = facts.frontFocusZ - (facts.entrancePupilZ - kFocusDistanceMm);
+    ASSERT_GT(x, 0.);
+    EXPECT_NEAR(f * f / x, imagePlaneZ - facts.backFocusZ, 1e-3 * f * f / x);
+}
+
+TEST_P(OpticsPatentLens, BakesABokehTable)
+{
+    const LensInfo* lens = info();
+    ASSERT_NE(nullptr, lens);
+    LensTableParams p;
+    p.colour = false;
+    p.quality = LensTableQuality::Draft;
+    p.focalLengthMm = lens->statedFocalLength;
+    p.fNumber = lens->statedFNumber;
+    p.focusDistanceMm = kFocusDistanceMm;
+    std::string error;
+    std::shared_ptr<const LensTable> table = LensTable::build(prescription(), catalogue(), p, &error);
+    EXPECT_NE(nullptr, table) << error;
+}
+
+INSTANTIATE_TEST_CASE_P(Bundled, OpticsPatentLens, ::testing::ValuesIn(checkedPatentLensIds()));

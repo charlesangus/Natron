@@ -27,6 +27,7 @@ The checkout is only read as data: nothing in it is executed or imported.
 import argparse
 import gzip
 import io
+import math
 import os
 import subprocess
 import sys
@@ -36,7 +37,7 @@ SOURCE_URL = "https://github.com/amegahed/OpticsDatabase"
 PINNED_COMMIT = "1b007269eda014b9e4d23670d5d5d7dd2dfe6de5"
 PHOTOGRAPHY = os.path.join("Optics", "Photography")
 PATENT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "patent-lenses")
-META_KEYS = ("product", "patent", "example", "confidence", "source", "blades", "character")
+META_KEYS = ("product", "patent", "example", "confidence", "source", "blades", "character", "efl", "fnum", "notes")
 META_REQUIRED = ("product", "patent", "example", "confidence", "source")
 META_PREFIX = b"#META "
 
@@ -129,6 +130,15 @@ def collect(checkout):
     return lenses, duplicates
 
 
+def positive_number(value):
+    try:
+        number = float(value)
+    except ValueError:
+        return False
+
+    return math.isfinite(number) and number > 0
+
+
 def parse_meta(path, text):
     """The "#META key: value" lines of a patent lens as canonical archive lines, and the file's other lines."""
     meta = {}
@@ -153,6 +163,9 @@ def parse_meta(path, text):
         raise SystemExit("convert_lenses.py: %s: #META confidence is confirmed or likely" % path)
     if "blades" in meta and not (meta["blades"].isdigit() and int(meta["blades"]) > 0):
         raise SystemExit("convert_lenses.py: %s: #META blades is a positive integer" % path)
+    for key in ("efl", "fnum"):
+        if key in meta and not positive_number(meta[key]):
+            raise SystemExit("convert_lenses.py: %s: #META %s is a positive number" % (path, key))
     lines = [META_PREFIX + key.encode("utf-8") + b": " + meta[key] for key in META_KEYS if key in meta]
 
     return lines, rest

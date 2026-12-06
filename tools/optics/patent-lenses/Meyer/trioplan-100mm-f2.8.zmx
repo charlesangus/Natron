@@ -1,0 +1,61 @@
+#META product: Meyer Trioplan-type 100mm f/2.8
+#META patent: US 2,298,090
+#META example: Example III
+#META confidence: likely
+#META source: https://patents.google.com/patent/US2298090A, https://www.meyer-optik-goerlitz.com/en/history/
+#META character: Undercorrected spherical aberration gives bright-rimmed soap-bubble bokeh.
+#META efl: 100
+#META fnum: 2.7
+#META notes: Patent f = 1.000 scaled x100 at the stated F/2.7. stop: from F#, placed mid-way in the rear air space S2 (the patent gives none). Triplet design of the Trioplan family, not a confirmed product prescription.
+VERS 161019 507 33785
+MODE SEQ
+NAME US 2298090 Example III
+UNIT MM X W X CM MR CPMM
+FNUM 2.7 0
+SURF 0
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ INFINITY
+SURF 1
+  TYPE STANDARD
+  CURV 0.01902949572 0 0 0 0 ""
+  DISZ 6.5
+  GLAS ___BLANK 1 0 1.613 59.3 0 0 0 0 0 0
+  DIAM 26.5 1 0 0 1 ""
+SURF 2
+  TYPE STANDARD
+  CURV 0.002809778028 0 0 0 0 ""
+  DISZ 24.3
+  DIAM 26.5 1 0 0 1 ""
+SURF 3
+  TYPE STANDARD
+  CURV -0.0234082397 0 0 0 0 ""
+  DISZ 1.7
+  GLAS ___BLANK 1 0 1.697 30.7 0 0 0 0 0 0
+  DIAM 14.95 1 0 0 1 ""
+SURF 4
+  TYPE STANDARD
+  CURV 0.01979805979 0 0 0 0 ""
+  DISZ 3.05
+  DIAM 14.85 1 0 0 1 ""
+SURF 5
+  STOP
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 3.05
+  DIAM 13.798 1 0 0 1 ""
+SURF 6
+  TYPE STANDARD
+  CURV 0.007490636704 0 0 0 0 ""
+  DISZ 8.7
+  GLAS ___BLANK 1 0 1.901 42.5 0 0 0 0 0 0
+  DIAM 16.15 1 0 0 1 ""
+SURF 7
+  TYPE STANDARD
+  CURV -0.0221141088 0 0 0 0 ""
+  DISZ 80.75995
+  DIAM 17.9 1 0 0 1 ""
+SURF 8
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 0

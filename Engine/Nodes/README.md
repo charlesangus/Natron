@@ -1403,7 +1403,7 @@ offset and Use Aspheric, and with its aperture once the node passes its
 `ApertureKnobs` to `LensKnobs::setApertureKnobs()`; a node reads both sets of
 knobs through one `KnobReader` (`ApertureKnobs::params(reader)`).
 
-The database itself is `Optics::LensDatabase::shared()`: 986 of the 1,041
+The database itself is `Optics::LensDatabase::shared()`: 987 of the 1,041
 photographic lenses of OpticsDatabase, bundled as `Gui/Resources/Optics/lenses.zmx.gz`
 (see `Gui/Resources/Optics/README.md`), and the built-in prescriptions as "Classic Designs".
 

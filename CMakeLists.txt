@@ -230,6 +230,15 @@ set_target_properties(onnxruntime::headers PROPERTIES
     INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${NATRON_ONNXRUNTIME_ROOT}/include"
     INTERFACE_INCLUDE_DIRECTORIES "${NATRON_ONNXRUNTIME_ROOT}/include")
 
+# ncnn is built static by tools/ci/local/fetch-assets.sh with its own glslang; its config file
+# needs the Threads target defined before it is read.
+find_package(Threads REQUIRED)
+set(NATRON_NCNN_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/build/assets/ncnn" CACHE PATH "The ncnn install fetch-assets.sh produces")
+if(NOT EXISTS "${NATRON_NCNN_ROOT}/lib/cmake/ncnn/ncnnConfig.cmake")
+    message(FATAL_ERROR "ncnn is not installed at ${NATRON_NCNN_ROOT}. Run tools/ci/local/fetch-assets.sh first.")
+endif()
+find_package(ncnn CONFIG REQUIRED PATHS "${NATRON_NCNN_ROOT}/lib/cmake/ncnn" NO_DEFAULT_PATH)
+
 get_target_property(PYSIDE_INCLUDE_DIRS PySide6::pyside6 INTERFACE_INCLUDE_DIRECTORIES)
 set(QTCORE_INCLUDE_DIRS ${Qt6Core_INCLUDE_DIRS})
 set(QTGUI_INCLUDE_DIRS ${Qt6Gui_INCLUDE_DIRS})

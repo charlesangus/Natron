@@ -309,6 +309,7 @@ target_link_libraries(NatronEngine
         OpenVDB::openvdb
     PRIVATE
         ${SHIBOKEN_LIB}
+        ncnn
         ${PYSIDE_LIB}
         OpenImageIO::OpenImageIO
         Qt::Core

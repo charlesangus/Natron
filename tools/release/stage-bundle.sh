@@ -546,6 +546,17 @@ mkdir -p "$STAGE_DIR/lib/onnxruntime"
 cp -a "$ORT_ASSETS"/lib/libonnxruntime.so* "$STAGE_DIR/lib/onnxruntime/"
 cp "$ORT_ASSETS/LICENSE" "$ORT_ASSETS/ThirdPartyNotices.txt" "$STAGE_DIR/lib/onnxruntime/"
 
+# ncnn links statically into the Engine, so only its licence ships.
+NCNN_ASSETS="$ASSETS_DIR/ncnn"
+if [ ! -f "$NCNN_ASSETS/LICENSE.txt" ]; then
+    echo "error: no ncnn licence at $NCNN_ASSETS/LICENSE.txt" >&2
+    echo "error: Run tools/ci/local/fetch-assets.sh and stage again." >&2
+    exit 1
+fi
+section "Staging ncnn licence from $NCNN_ASSETS"
+mkdir -p "$STAGE_DIR/lib/ncnn"
+cp "$NCNN_ASSETS/LICENSE.txt" "$STAGE_DIR/lib/ncnn/"
+
 # MoonRay (tools/ci/local/build-moonray.sh) keeps its own prefix: its libraries are private to it,
 # and it finds its scene DSOs, session definitions and render process by path, which
 # AppManager points at <bin>/../moonray. Its ELFs see the bundle's lib/ first, then its lib64/.

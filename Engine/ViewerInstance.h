@@ -444,6 +444,12 @@ public:
     static bool wantsRefinementFollowUp(const EffectInstancePtr& source);
 
     /**
+     * @brief Whether a pass of the request of info refines what the viewer texture shows now, current being
+     * getDirectRefinementSource() of the texture's input: false once the input led elsewhere since the request.
+     **/
+    static bool showsRefinementOf(const AbortableRenderInfoPtr& info, const EffectInstancePtr& current);
+
+    /**
      * @brief Sets the sample counts and paused state of params from source, the node getDirectRefinementSource()
      * gave, when params is a refining pass of a USDRender; clears them otherwise.
      **/

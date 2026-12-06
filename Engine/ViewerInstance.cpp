@@ -4365,6 +4365,13 @@ ViewerInstance::wantsRefinementFollowUp(const EffectInstancePtr& source)
     return !render || !render->refinementPaused();
 }
 
+bool
+ViewerInstance::showsRefinementOf(const AbortableRenderInfoPtr& info,
+                                  const EffectInstancePtr& current)
+{
+    return info && current && info->isDirectSource(current->getNode().get());
+}
+
 void
 ViewerInstance::noteRefinementProgress(const EffectInstancePtr& source,
                                        UpdateViewerParams* params)
@@ -6982,7 +6989,7 @@ ViewerInstance::ViewerInstancePrivate::showFrame(const UpdateViewerParamsPtr& pa
 
     if (!params->isPartialRect) {
         viewer->setDisplayedEdgeMode(params->textureIndex, params->edgeMode);
-        viewer->setRefinementOverlay(params->textureIndex, params->refineSamples, params->refineTargetSamples, params->refinePaused);
+        showRefinementOverlay(*params);
     }
     viewer->endTransferBufferFromRAMToGPU(params->textureIndex, texture, originalImage, params->time, params->rod, params->pixelAspectRatio, depth, params->mipmapLevel, params->gain, params->gamma, params->offset, params->recenterViewport, params->viewportCenter, params->isPartialRect);
 
@@ -7011,12 +7018,10 @@ ViewerInstance::ViewerInstancePrivate::requestRefinement(const UpdateViewerParam
     if (!params->refining || params->isPartialRect || params->isSequential || !params->abortInfo || params->abortInfo->isSuperseded()) {
         return;
     }
-    int activeA = -1;
-    int activeB = -1;
-    instance->getActiveInputs(activeA, activeB);
-    const int activeInput = (params->textureIndex == 0) ? activeA : activeB;
-    // A pass in flight when the node is paused is shown, and no pass follows it.
-    if ((activeInput >= 0) && !ViewerInstance::wantsRefinementFollowUp(ViewerInstance::getDirectRefinementSource(instance->getInput(activeInput), params->time))) {
+    const EffectInstancePtr source = currentRefinementSource(params->textureIndex, params->time);
+    // A pass in flight when the node is paused is shown, and no pass follows it; nor does one follow a pass of
+    // a node the viewer no longer shows directly.
+    if (!ViewerInstance::showsRefinementOf(params->abortInfo, source) || !ViewerInstance::wantsRefinementFollowUp(source)) {
         return;
     }
     if (!refinement.note(params->textureIndex, params->abortInfo)) {
@@ -7043,6 +7048,74 @@ ViewerInstance::ViewerInstancePrivate::requestRefinement(const UpdateViewerParam
         }
         viewer->renderCurrentFrame(true);
     });
+}
+
+EffectInstancePtr
+ViewerInstance::ViewerInstancePrivate::currentRefinementSource(int textureIndex,
+                                                               double time) const
+{
+    int active[2] = { -1, -1 };
+    instance->getActiveInputs(active[0], active[1]);
+    const int input = active[(textureIndex == 0) ? 0 : 1];
+
+    return (input >= 0) ? ViewerInstance::getDirectRefinementSource(instance->getInput(input), time) : EffectInstancePtr();
+}
+
+void
+ViewerInstance::ViewerInstancePrivate::showRefinementOverlay(const UpdateViewerParams& params)
+{
+    OpenGLViewerI* const viewer = uiContext.load();
+    if (!viewer) {
+        return;
+    }
+    const int index = params.textureIndex;
+    int samples = params.refineSamples;
+    int targetSamples = params.refineTargetSamples;
+    bool paused = params.refinePaused;
+    EffectInstancePtr source;
+    if (samples >= 0) {
+        source = currentRefinementSource(index, params.time);
+        if (ViewerInstance::showsRefinementOf(params.abortInfo, source)) {
+            // Read here rather than when the pass rendered: Pause Refinement may have turned on or off since.
+            paused = !ViewerInstance::wantsRefinementFollowUp(source);
+        } else {
+            source.reset();
+            samples = -1;
+            targetSamples = -1;
+            paused = false;
+        }
+    }
+    refinementCounterShown[index] = bool(source);
+    refinementCounterSource[index] = source ? source->getNode() : NodePtr();
+    viewer->setRefinementOverlay(index, samples, targetSamples, paused);
+}
+
+void
+ViewerInstance::ViewerInstancePrivate::clearStaleRefinementOverlays()
+{
+    OpenGLViewerI* const viewer = uiContext.load();
+    if (!viewer || (QThread::currentThread() != qApp->thread())) {
+        return;
+    }
+    const double time = instance->getApp()->getTimeLine()->currentFrame();
+    bool cleared = false;
+    for (int i = 0; i < 2; ++i) {
+        if (!refinementCounterShown[i]) {
+            continue;
+        }
+        const NodePtr counted = refinementCounterSource[i].lock();
+        const EffectInstancePtr current = currentRefinementSource(i, time);
+        if (counted && current && (current->getNode() == counted)) {
+            continue;
+        }
+        refinementCounterShown[i] = false;
+        refinementCounterSource[i].reset();
+        viewer->setRefinementOverlay(i, -1, -1, false);
+        cleared = true;
+    }
+    if (cleared) {
+        viewer->redraw();
+    }
 }
 
 void
@@ -7737,6 +7810,7 @@ ViewerInstance::isViewerPaused(int texIndex) const
 void
 ViewerInstance::onInputChanged(int /*inputNb*/)
 {
+    _imp->clearStaleRefinementOverlays();
     refreshResolvedLayers();
     refreshActiveInputDataKind();
     Q_EMIT clipPreferencesChanged();

@@ -248,7 +248,7 @@ public:
     };
     RefinementProgress refinementProgress() const;
 
-    // Whether Pause Refinement is on.
+    // Whether Pause Refinement is on as last set, also on a render thread while the node renders.
     bool refinementPaused() const;
 
 private:
@@ -577,6 +577,8 @@ private:
     KnobBoolWPtr _progressive;
     KnobBoolWPtr _pauseRefinement;
     KnobChoiceWPtr _playbackSamples;
+    // Pause Refinement as last set on the main thread, 1 or 0, or -1 before any edit.
+    std::atomic<int> _pauseRefinementEdit { -1 };
     std::atomic<bool> _settingsPrimMenuRefreshPending;
     mutable std::mutex _specMutex;
     // Under _specMutex: the specs by specKey(), the last one stored, the frames the main

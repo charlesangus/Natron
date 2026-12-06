@@ -399,3 +399,24 @@ TEST_F(ViewerScheduler, RequestWithoutASourceCountsEveryNodeAsDirect)
     const AbortableRenderInfoPtr info = AbortableRenderInfo::create(true, 0);
     EXPECT_TRUE(info->isDirectSource(source.get()));
 }
+
+TEST_F(ViewerScheduler, APassShowsRefinementOnlyWhileTheViewerStillShowsItsSource)
+{
+    NodePtr source = createChecker();
+    NodePtr other = createChecker();
+    NodePtr merge = createNode(QString::fromUtf8("Merge"));
+    NodePtr dot = createNode(QString::fromUtf8(PLUGINID_NATRON_DOT));
+    ASSERT_TRUE(source && other && merge && dot);
+    connectNodes(other, merge, 0, true);
+    connectNodes(source, merge, 1, true);
+    connectNodes(source, dot, 0, true);
+
+    const AbortableRenderInfoPtr info = requestShowing(source);
+    const EffectInstancePtr throughDot = ViewerInstance::getDirectRefinementSource(dot->getEffectInstance(), 0.);
+    const EffectInstancePtr throughMerge = ViewerInstance::getDirectRefinementSource(merge->getEffectInstance(), 0.);
+    EXPECT_TRUE(ViewerInstance::showsRefinementOf(info, source->getEffectInstance()));
+    EXPECT_TRUE(ViewerInstance::showsRefinementOf(info, throughDot));
+    EXPECT_FALSE(ViewerInstance::showsRefinementOf(info, throughMerge));
+    EXPECT_FALSE(ViewerInstance::showsRefinementOf(info, EffectInstancePtr()));
+    EXPECT_FALSE(ViewerInstance::showsRefinementOf(AbortableRenderInfoPtr(), source->getEffectInstance()));
+}

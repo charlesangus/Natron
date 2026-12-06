@@ -2027,6 +2027,41 @@ TEST_F(USDRenderRendererTest, TheRefinementKnobsLeaveTheHashAloneAndFollowTheRes
     EXPECT_TRUE(playback->isEnabled(0));
 }
 
+TEST_F(USDRenderRendererTest, APauseEditHeldBackByARenderReachesTheRenderThreads)
+{
+    struct QueueWritesScope {
+        QueueWritesScope() { EffectInstance::setQueuesWritesDuringBackgroundRendersForTesting(true); }
+        ~QueueWritesScope() { EffectInstance::setQueuesWritesDuringBackgroundRendersForTesting(false); }
+    };
+
+    NodePtr node = createRender();
+    ASSERT_TRUE(bool(node));
+    KnobBool* pause = dynamic_cast<KnobBool*>(node->getKnobByName(kUSDRenderParamPauseRefinement).get());
+    const USDRender* render = dynamic_cast<const USDRender*>(node->getEffectInstance().get());
+    ASSERT_TRUE(pause != NULL);
+    ASSERT_TRUE(render != NULL);
+    const auto pausedOnARenderThread = [render]() {
+        bool paused = false;
+        std::thread reader([&]() { paused = render->refinementPaused(); });
+        reader.join();
+
+        return paused;
+    };
+    EXPECT_FALSE(pausedOnARenderThread());
+
+    for (int on = 1; on >= 0; --on) {
+        SCOPED_TRACE(on ? "pausing" : "unpausing");
+        const QueueWritesScope queueWrites;
+        std::unique_ptr<RenderingFlagSetter> rendering(new RenderingFlagSetter(node));
+        const bool before = pause->getRawValue(0);
+        pause->setValue(on != 0);
+        EXPECT_EQ(before, pause->getRawValue(0)) << "the edit applied while the node rendered";
+        EXPECT_EQ(on != 0, render->refinementPaused());
+        EXPECT_EQ(on != 0, pausedOnARenderThread());
+        rendering.reset();
+    }
+}
+
 // HDX_MSAA_SAMPLE_COUNT is read once per process and would change the bits of every other Storm render
 // in it, so Tests/SuiteProperties.cmake sets it for this suite's process alone.
 class USDRenderSingleSampleTest

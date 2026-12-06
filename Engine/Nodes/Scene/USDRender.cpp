@@ -388,6 +388,7 @@ USDRender::knobChanged(KnobI* k,
         return true;
     }
     if (_pauseRefinement.lock().get() == k) {
+        _pauseRefinementEdit.store(refinementPaused() ? 1 : 0);
         ViewerInstance::noteRefinementPauseChanged(shared_from_this(), refinementPaused());
         if (refinementPaused()) {
             // Cycles and MoonRay go on drawing a frame left refining on their own threads until paused.
@@ -2990,8 +2991,17 @@ bool
 USDRender::refinementPaused() const
 {
     const KnobBoolPtr knob = _pauseRefinement.lock();
+    if (!knob) {
+        return false;
+    }
+    // An edit made while the node renders reaches the value other threads read only once no render
+    // is left, so the pass rendering as Pause Refinement turns on would read it still off.
+    const int edited = _pauseRefinementEdit.load();
+    if ((edited >= 0) && !onMainThread()) {
+        return edited != 0;
+    }
 
-    return knob && knob->getValue();
+    return knob->getValue();
 }
 
 void

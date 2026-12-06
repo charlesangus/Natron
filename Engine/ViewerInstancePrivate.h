@@ -272,6 +272,15 @@ public:
     // of both textures share one, and one a newer request superseded asks for nothing.
     void requestRefinement(const UpdateViewerParamsPtr& params);
 
+    // getDirectRefinementSource() of the input texture textureIndex shows now. Main thread only.
+    EffectInstancePtr currentRefinementSource(int textureIndex, double time) const;
+
+    // Writes the sample counter of params over its texture, none for a pass of what the texture no longer shows.
+    void showRefinementOverlay(const UpdateViewerParams& params);
+
+    // Removes the counter of each texture whose input no longer leads to the node the counter counts. Main thread only.
+    void clearStaleRefinementOverlays();
+
     /**
      * @brief Once playback has stopped, asks for the current frame again when playback showed a partial pass, so
      * that frame refines. Retries up to attempts times while the playback scheduler is still winding down.
@@ -592,6 +601,9 @@ public:
     RefinementFollowUp refinement;
     // Main thread only: whether playback showed a partial pass since it last stopped.
     bool playbackShowedPartial = false;
+    // Main thread only: whether each texture shows a sample counter, and the node it counts.
+    bool refinementCounterShown[2] = { false, false };
+    NodeWPtr refinementCounterSource[2];
     mutable QMutex adaptiveDraftMutex;
     AdaptiveDraft adaptiveDraft;
     mutable QMutex isViewerPausedMutex;

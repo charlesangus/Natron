@@ -6,6 +6,7 @@
 #META character: Smooth rendering with gentle field curvature and soft out-of-focus transitions.
 #META efl: 85
 #META fnum: 2
+#META imageCircle: 43.3
 #META notes: Patent f = 100 scaled x0.85. stop: from F#, placed mid-way in the l2 air space (the patent gives none). A 6-lens Sonnar of the family that led to the 85mm f/2, not that product's exact prescription.
 VERS 161019 507 33785
 MODE SEQ

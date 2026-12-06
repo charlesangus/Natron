@@ -22,7 +22,7 @@ struct OpticsIntersectPush
 };
 [[vk::push_constant]] ConstantBuffer<OpticsIntersectPush> pc;
 
-static const uint kHeaderWords = 9 + kOpticsTermWords;
+static const uint kHeaderWords = 11 + kOpticsTermWords;
 static const uint kRayWords = 6;
 static const uint kHitWords = 7;
 

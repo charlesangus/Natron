@@ -7,7 +7,9 @@
 #META efl: 42.47
 #META fnum: 2.4
 #META squeeze: 1.978
-#META notes: stop: from patent, the Aperture Half Diameter 7.51 at the stop gives f/2.4 in the vertical (Y) meridian, as the patent states. The patent's EFL is 42.47 (fY) and 21.47 (fX) for the product sold as 40mm. Cylinders as BICONICX: X power on file surfaces 6, 7 and 12, Y power on 9, 10, 13 and 14. All rims are the patent's Aperture Half Diameter column. Glass by catalogue name: ZF7LHT taken as CDGM ZF7L, H-ZLaF55A as CDGM H-ZLaF55D, SF57 as the lead Schott SF57. The patent's biconic image surface is replaced by a flat image plane.
+#META imageCircle: 27.8
+#META frame: 21.3x17.82
+#META notes: stop: from patent, the Aperture Half Diameter 7.51 at the stop gives f/2.4 in the vertical (Y) meridian, as the patent states. The patent's EFL is 42.47 (fY) and 21.47 (fX) for the product sold as 40mm. Cylinders as BICONICX: X power on file surfaces 6, 7 and 12, Y power on 9, 10, 13 and 14. All rims are the patent's Aperture Half Diameter column. Glass by catalogue name: ZF7LHT taken as CDGM ZF7L, H-ZLaF55A as CDGM H-ZLaF55D, SF57 as the lead Schott SF57. The patent's biconic image surface is replaced by a flat image plane. Image circle: the diagonal of the nominal image the patent states, 10.65 mm half width by 8.91 mm half height; the patent's rims leave the horizontal edge of a 31.1 mm Super 35 circle dark.
 VERS 161019 507 33785
 MODE SEQ
 NAME US 9,341,827 B2 Table 1 (Certificate of Correction), focus F1

@@ -93,16 +93,19 @@ namespace Optics {
             hit->incidence = std::acos(std::clamp(-dot(direction, hit->normal), -1., 1.));
         }
 
+        // A virtual plane takes the ray's crossing on either side of its position: it does not
+        // refract, so a gap printed negative can put it behind the surface before.
         bool
         intersectPlane(const Ray& ray,
                        double z,
-                       SurfaceHit* hit)
+                       SurfaceHit* hit,
+                       bool virtualPlane = false)
         {
             if (ray.direction.z == 0.) {
                 return false;
             }
             const double t = (z - ray.position.z) / ray.direction.z;
-            if (t < -kBehindTolerance) {
+            if (t < -kBehindTolerance && !virtualPlane) {
                 return false;
             }
             hit->position = ray.position + ray.direction * t;
@@ -515,7 +518,8 @@ namespace Optics {
             return intersectFreeform(ray, s, l.vertexZ, hit);
         }
         if (s.curvature == 0.) {
-            return intersectPlane(ray, l.vertexZ, hit);
+            const bool behind = surface > 0 && l.vertexZ < _layout[surface - 1].vertexZ;
+            return intersectPlane(ray, l.vertexZ, hit, behind && (s.type == SurfaceType::Stop || ior(surface - 1, 0) == ior(surface, 0)));
         }
         const double radius = 1. / s.curvature;
         if (s.type == SurfaceType::CylinderX) {

@@ -6,6 +6,7 @@
 #META character: Very sharp and high in contrast from wide open, with low breathing, little flare and smooth round bokeh.
 #META efl: 65
 #META fnum: 1.24
+#META imageCircle: 31.1
 #META notes: stop: from T-stop, T1.3 at an assumed T/F ratio of 1.05 (about 91% transmission) gives f/1.24, as the bundled Example 4 (100mm) uses; the stop sits at the patent's stop surface (S16). The patent states no f-number. Asphere at patent S23 (A-D, no conic). The table skips row 27 and has 14 elements although the text says 13; transcribed as printed. As printed it traces f' 65.8 and a back focus 0.8 longer than the table's 39.014; patent S19 at -43.755 instead of -44.668 would give both, but no misprint is proven, so the printed value is kept. The patent's dummy plane surfaces are dropped, their air gaps merged into the neighbouring ones.
 VERS 161019 507 33785
 MODE SEQ

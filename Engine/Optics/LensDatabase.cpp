@@ -162,6 +162,14 @@ namespace Optics {
                 info->statedFNumber = std::max(0., std::atof(value.c_str()));
             } else if (key == "squeeze") {
                 info->statedSqueeze = std::max(0., std::atof(value.c_str()));
+            } else if (key == "imageCircle") {
+                info->imageCircle = std::max(0., std::atof(value.c_str()));
+            } else if (key == "frame") {
+                const size_t x = value.find('x');
+                if (x != std::string::npos) {
+                    info->frameWidth = std::max(0., std::atof(value.c_str()));
+                    info->frameHeight = std::max(0., std::atof(value.c_str() + x + 1));
+                }
             } else if (key == "notes") {
                 info->notes = value;
             }

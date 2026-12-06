@@ -150,6 +150,9 @@ namespace LensTrace {
         double energy = 1.;
         // False when the fit failed: a plain thin-lens disc.
         bool valid = false;
+        // Every ray the rims let through misses the stop: the field position gets no light, and the
+        // fields above hold no fit.
+        bool dark = false;
         // Density in the table's profileRings() equal-width annuli of the outline, mean 1 over its
         // area; the unused annuli hold 1.
         double density[kMaxRings];
@@ -192,6 +195,9 @@ namespace LensTrace {
         const double* ringScale;
         const double* ringWeight;
         double ringS[TracedKernel::kMaxRings], ringW[TracedKernel::kMaxRings];
+        // Whether the dark entries (TracedKernel::dark) outweigh the rest: the kernel passes no
+        // light, and the fields here are the other entries' blend.
+        bool dark = false;
         // Whether mesh holds the spot; when false it is left unset and the fields above draw it.
         bool useMesh = false;
         // Vertices a side of mesh.
@@ -332,6 +338,10 @@ namespace LensTrace {
         double entrancePupilZ = 0.;
         double focusDistanceMm = 0.;
         double focalLengthMm = 0.;
+        // The x-z meridian's, which a chief ray along the lens's x axis aims by; the same as the y-z
+        // ones for a lens that is not anamorphic.
+        double entrancePupilZX = 0.;
+        double focalLengthMmX = 0.;
         double frontSemiDiameter = 0.;
         // The pupil terms, and the field radius in mm that a task's height divides by to give the
         // field position in frame corners they take.
@@ -523,11 +533,18 @@ namespace LensTrace {
         const std::vector<double>& uAxis() const { return _u; }
         const std::vector<double>& rhoAxis() const { return _rho; }
         // Entries that could not be traced; they hold the outermost traced field position, or a
-        // thin-lens disc.
+        // thin-lens disc. Dark entries are not among them.
         int failedEntries() const { return _failChief + _failSample + _failFit; }
         int failedChief() const { return _failChief; }
         int failedSample() const { return _failSample; }
         int failedFit() const { return _failFit; }
+        // Failed entries whose field position lies within rho field radii of the centre.
+        int failedEntriesWithin(double rho) const;
+        // Entries where the rims block every ray that would reach the stop, within rho field radii of
+        // the centre.
+        int darkEntriesWithin(double rho) const;
+        // Dark entries inside the centred rectangle of the given half sizes in mm on the sensor.
+        int darkEntriesInFrame(double halfWidthMm, double halfHeightMm) const;
         // Whether build()'s gridTracer traced the sampling grids, rather than the build itself.
         bool gridsFromTracer() const { return _gridsFromTracer; }
 
@@ -576,6 +593,9 @@ namespace LensTrace {
         bool _chromatic = false;
         int _rings = TracedKernel::kRings;
         int _failChief = 0, _failSample = 0, _failFit = 0;
+        // Per entry, laid out as _k.
+        std::vector<uint8_t> _entryFailed, _entryDark;
+        int countEntries(const std::vector<uint8_t>& flags, const std::function<bool(double, double)>& inside) const;
         bool _gridsFromTracer = false;
         double _absMax = 0., _relEnd = 0.;
         // With phaseSlopes: the reach before the phase image widens it, and the largest slope component.

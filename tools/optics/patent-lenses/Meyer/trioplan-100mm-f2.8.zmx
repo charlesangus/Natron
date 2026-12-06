@@ -6,6 +6,7 @@
 #META character: Undercorrected spherical aberration gives bright-rimmed soap-bubble bokeh.
 #META efl: 100
 #META fnum: 2.7
+#META imageCircle: 43.3
 #META notes: Patent f = 1.000 scaled x100 at the stated F/2.7. stop: from F#, placed mid-way in the rear air space S2 (the patent gives none). Triplet design of the Trioplan family, not a confirmed product prescription.
 VERS 161019 507 33785
 MODE SEQ

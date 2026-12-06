@@ -112,7 +112,10 @@ double3 opticsFaceAgainst(double3 direction, double3 normal)
     return opticsDot(normal, direction) > 0.0l ? opticsScale(normal, -1.0l) : normal;
 }
 
-bool opticsIntersectPlane(double3 position, double3 direction, double z, out double3 hit, out double3 normal)
+// A virtual plane takes the ray's crossing on either side of its position: it does not refract, so a
+// gap printed negative can put it behind the surface before.
+bool opticsIntersectPlane(double3 position, double3 direction, double z, bool virtualPlane, out double3 hit,
+                          out double3 normal)
 {
     hit = position;
     normal = double3(0.0l, 0.0l, 1.0l);
@@ -120,7 +123,7 @@ bool opticsIntersectPlane(double3 position, double3 direction, double z, out dou
         return false;
     }
     const double t = (z - position.z) / direction.z;
-    if (t < -kOpticsBehindTolerance) {
+    if (t < -kOpticsBehindTolerance && !virtualPlane) {
         return false;
     }
     hit = position + opticsScale(direction, t);
@@ -436,8 +439,15 @@ bool opticsIntersect(StructuredBuffer<double> lensBuf, OpticsLens lens, uint sur
         return opticsIntersectFreeform(lensBuf, lens, surface, position, direction, hit, normal);
     }
     if (kind == kOpticsPlane) {
+        bool behind = false;
+        if (surface > 0) {
+            behind = opticsSurface(lensBuf, lens, surface, kOpticsSurfaceVertexZ) < opticsSurface(lensBuf, lens, surface - 1, kOpticsSurfaceVertexZ);
+        }
+        const bool virtualPlane = behind
+            && (opticsSurface(lensBuf, lens, surface, kOpticsSurfaceIsStop) != 0.0l
+                || opticsIor(lensBuf, lens, int(surface) - 1, 0) == opticsIor(lensBuf, lens, int(surface), 0));
         return opticsIntersectPlane(position, direction, opticsSurface(lensBuf, lens, surface, kOpticsSurfaceVertexZ),
-                                    hit, normal);
+                                    virtualPlane, hit, normal);
     }
     const double radius = 1.0l / opticsSurface(lensBuf, lens, surface, kOpticsSurfaceCurvature);
     if (kind == kOpticsCylinderX || kind == kOpticsCylinderY) {
@@ -658,7 +668,7 @@ OpticsTraceResult opticsTraceSequential(StructuredBuffer<double> lensBuf, Optics
     }
     double3 image;
     double3 imageNormal;
-    if (!opticsIntersectPlane(pos, dir, lens.imagePlaneZ, image, imageNormal)) {
+    if (!opticsIntersectPlane(pos, dir, lens.imagePlaneZ, false, image, imageNormal)) {
         return result;
     }
     result.position = image;

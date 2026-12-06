@@ -1476,6 +1476,9 @@ BokehKernel::fromTraced(const LensTrace::KernelLookup& lens,
     if ((iris.shape != BokehShape::Image) && iris.mask && iris.mask->blocked[std::clamp(iris.maskChannel, 0, 3)]) {
         return lightless();
     }
+    if (lens.dark) {
+        return lightless();
+    }
     BokehShapeParams plain = iris;
     plain.clip = BokehClip();
     plain.sphericalAberration = 0.;

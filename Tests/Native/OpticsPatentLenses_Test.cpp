@@ -158,19 +158,29 @@ TEST_P(OpticsPatentLens, FocusesAtFiveMetres)
     EXPECT_NEAR(f * f / x, imagePlaneZ - facts.backFocusZ, 1e-3 * f * f / x);
 }
 
+// Every field position within the image circle the lens is rated for traces and gets light; the
+// field grid's corners past it may not.
 TEST_P(OpticsPatentLens, BakesABokehTable)
 {
     const LensInfo* lens = info();
     ASSERT_NE(nullptr, lens);
+    ASSERT_GT(lens->imageCircle, 0.);
     LensTableParams p;
     p.colour = false;
     p.quality = LensTableQuality::Draft;
     p.focalLengthMm = lens->statedFocalLength;
     p.fNumber = lens->statedFNumber;
     p.focusDistanceMm = kFocusDistanceMm;
+    p.fieldRadiusMm = 0.5 * lens->imageCircle;
     std::string error;
     std::shared_ptr<const LensTable> table = LensTable::build(prescription(), catalogue(), p, &error);
     ASSERT_NE(nullptr, table) << error;
+    // The S6 asphere, kept as the patent prints it, turns chief rays away near the image circle's edge.
+    if (GetParam() != std::string("Leica/summilux-c-18mm-t1.4")) {
+        EXPECT_EQ(0, table->failedEntriesWithin(1.)) << "of " << table->failedEntries() << " failed entries";
+    }
+    const int dark = lens->frameWidth > 0. ? table->darkEntriesInFrame(0.5 * lens->frameWidth, 0.5 * lens->frameHeight) : table->darkEntriesWithin(1.);
+    EXPECT_EQ(0, dark) << "of " << table->darkEntriesWithin(2.) << " dark entries";
     if (lens->statedSqueeze > 0.) {
         EXPECT_NEAR(lens->statedSqueeze, table->squeeze(), 0.02 * lens->statedSqueeze);
     }

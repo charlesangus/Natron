@@ -40,7 +40,7 @@ SOURCE_URL = "https://github.com/amegahed/OpticsDatabase"
 PINNED_COMMIT = "1b007269eda014b9e4d23670d5d5d7dd2dfe6de5"
 PHOTOGRAPHY = os.path.join("Optics", "Photography")
 PATENT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "patent-lenses")
-META_KEYS = ("product", "patent", "example", "confidence", "basis", "method", "source", "blades", "character", "efl", "fnum", "squeeze", "notes")
+META_KEYS = ("product", "patent", "example", "confidence", "basis", "method", "source", "blades", "character", "efl", "fnum", "squeeze", "imageCircle", "frame", "notes")
 META_REQUIRED = ("product", "patent", "example", "confidence", "source")
 RECONSTRUCTED_REQUIRED = ("product", "confidence", "basis", "method", "source")
 METHODS = (b"composed", b"optimised")
@@ -162,9 +162,13 @@ def validate_meta(where, meta, complete):
         raise SystemExit("convert_lenses.py: %s: #META method is composed or optimised" % where)
     if "blades" in meta and not (meta["blades"].isdigit() and int(meta["blades"]) > 0):
         raise SystemExit("convert_lenses.py: %s: #META blades is a positive integer" % where)
-    for key in ("efl", "fnum", "squeeze"):
+    for key in ("efl", "fnum", "squeeze", "imageCircle"):
         if key in meta and not positive_number(meta[key]):
             raise SystemExit("convert_lenses.py: %s: #META %s is a positive number" % (where, key))
+    if "frame" in meta:
+        sides = meta["frame"].split(b"x")
+        if len(sides) != 2 or not all(positive_number(side) for side in sides):
+            raise SystemExit("convert_lenses.py: %s: #META frame is <width>x<height> in mm, two positive numbers" % where)
 
 
 def meta_lines(meta):

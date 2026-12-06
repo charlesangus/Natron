@@ -43,7 +43,11 @@ static const uint kHeaderReach = 7;
 // The field radius in mm, then the pupil terms as opticsTrace.slang's kOpticsTerm* slots lay them out.
 static const uint kHeaderFieldRadius = 8;
 static const uint kHeaderTerms = 9;
-static const uint kHeaderWords = 9 + kOpticsTermWords;
+// The x-z meridian's entrance pupil z and focal length, which a chief ray along the lens's x axis
+// aims by.
+static const uint kHeaderPupilZX = 9 + kOpticsTermWords;
+static const uint kHeaderFocalLengthX = 10 + kOpticsTermWords;
+static const uint kHeaderWords = 11 + kOpticsTermWords;
 
 static const uint kTaskWavelength = 0;
 static const uint kTaskU = 1;
@@ -261,7 +265,7 @@ bool chief(double X, double zObj, uint wavelength, Turn turn, out double hImg, o
     hit.frontY = 0.0l;
     hit.blockedLo = 0;
     hit.blockedHi = 0;
-    double s0 = -X / (header(kHeaderPupilZ) - zObj);
+    double s0 = -X / (header(turn.sine == 0.0l ? kHeaderPupilZX : kHeaderPupilZ) - zObj);
     double s1 = 0.0l;
     double f0 = 0.0l;
     double f1 = 0.0l;
@@ -381,7 +385,7 @@ void lenstable_chief(uint3 id: SV_DispatchThreadID)
         return;
     }
     const Turn turn = taskTurn(task);
-    double X0 = hTarget * d / header(kHeaderFocalLength);
+    double X0 = hTarget * d / header(turn.sine == 0.0l ? kHeaderFocalLengthX : kHeaderFocalLength);
     double X1 = X0 * 1.02l;
     double X2 = 0.0l;
     double h0c = 0.0l;

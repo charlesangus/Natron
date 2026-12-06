@@ -6,7 +6,8 @@
 #META character: Clean, high-contrast modern rendering with low breathing, little colour fringing and smooth round bokeh.
 #META efl: 100
 #META fnum: 1.4
-#META notes: stop: from F#, the patent's approximately f/1.4 at the table's stop surface (S15; the text's 'iris' at S22 is the asphere), a T/F ratio of 1.0 for T1.4; the table's stop diameter would give f/1.30. Aspheres at S7 (K 0.3518, A-F) and S22 (A-F). S7 A is printed -0.1.071e-5 and S22 C 0.3184510^-11, read as -0.1071e-5 and 0.31845e-11. S23's code is printed 80822, taken as S-NPH1. The text's glass list for L4, L11 and L12 disagrees with the table; the table is used. Focus gaps use the infinity column.
+#META imageCircle: 33
+#META notes: stop: from F#, the patent's approximately f/1.4 at the table's stop surface (S15; the text's 'iris' at S22 is the asphere), a T/F ratio of 1.0 for T1.4; the table's stop diameter would give f/1.30. Aspheres at S7 (K 0.3518, A-F) and S22 (A-F). S7 A is printed -0.1.071e-5 and S22 C 0.3184510^-11, read as -0.1071e-5 and 0.31845e-11. S23's code is printed 80822, taken as S-NPH1. The text's glass list for L4, L11 and L12 disagrees with the table; the table is used. Focus gaps use the infinity column. Image circle: 33 mm, the maker's figure.
 VERS 161019 507 33785
 MODE SEQ
 NAME US 8508864 Example 3

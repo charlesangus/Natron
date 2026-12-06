@@ -6,7 +6,8 @@
 #META character: Sharp centre with strong field curvature and swirling bokeh towards the edges.
 #META efl: 100
 #META fnum: 3.4
-#META notes: A published reconstruction, not a patent. stop: from source, diameter 23.15 mid-way between the groups. Signs inferred from the drawing; Vd 59 and 41 inferred for n 1.517 and 1.575; von Rohr assumed the thicknesses.
+#META imageCircle: 43.3
+#META notes: A published reconstruction, not a patent. stop: from source, diameter 23.15 mid-way between the groups. Signs inferred from the drawing; Vd 59 and 41 inferred for n 1.517 and 1.575; von Rohr assumed the thicknesses. Image circle: full frame, assumed.
 VERS 161019 507 33785
 MODE SEQ
 NAME von Rohr 1899 p. 250 Fig. 100

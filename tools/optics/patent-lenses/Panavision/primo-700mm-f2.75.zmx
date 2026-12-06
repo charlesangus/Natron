@@ -6,7 +6,8 @@
 #META character: Long athermal telephoto: very sharp, flat field, compressed perspective and smooth defocus.
 #META efl: 692.9
 #META fnum: 2.75
-#META notes: stop: from F#, the patent's f/2.75 at the iris; the table's iris diameter would give f/2.64. Elements C and E are liquids, entered at their 20 C indices from Table II (1.64269/13.49 and 1.29782/100.78); no catalogue glass matches them, so their dispersion is only approximated and the lens is best treated as a proof of concept. Focus gaps use the infinity column. The field stop plane is dropped, its air gap merged. Glasses are the table's Ohara types at catalogue nd/vd.
+#META imageCircle: 28.9
+#META notes: stop: from F#, the patent's f/2.75 at the iris; the table's iris diameter would give f/2.64. Elements C and E are liquids, entered at their 20 C indices from Table II (1.64269/13.49 and 1.29782/100.78); no catalogue glass matches them, so their dispersion is only approximated and the lens is best treated as a proof of concept. Focus gaps use the infinity column. The field stop plane is dropped, its air gap merged. Glasses are the table's Ohara types at catalogue nd/vd. Image circle: the patent's 28.90 mm image diameter.
 VERS 161019 507 33785
 MODE SEQ
 NAME US 5638215 Table I

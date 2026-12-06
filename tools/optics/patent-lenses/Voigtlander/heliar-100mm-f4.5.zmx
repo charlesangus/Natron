@@ -6,7 +6,8 @@
 #META character: Soft, smooth rendering with a gentle glow and mild field curvature.
 #META efl: 100
 #META fnum: 4
-#META notes: stop: from patent, an aperture of 25 at f = 100 (f/4) directly behind the central lens; the product is sold as f/4.5. The patent gives nD and nG' only, so Vd is inferred from catalogue glasses with the same pair: 1.5638 -> 42.4, 1.6080 -> 56.3. The rear doublet mirrors the front one as the patent describes.
+#META imageCircle: 101
+#META notes: stop: from patent, an aperture of 25 at f = 100 (f/4) directly behind the central lens; the product is sold as f/4.5. The patent gives nD and nG' only, so Vd is inferred from catalogue glasses with the same pair: 1.5638 -> 42.4, 1.6080 -> 56.3. The rear doublet mirrors the front one as the patent describes. Image circle: the 6 x 9 cm plate, assumed.
 VERS 161019 507 33785
 MODE SEQ
 NAME US 716035 single example

@@ -7,7 +7,9 @@
 #META efl: 42
 #META fnum: 2
 #META squeeze: 1.5
-#META notes: stop: from T-stop, T2.2 at an assumed T/F ratio of 1.10 (about 83% transmission) gives f/2.0 in the vertical (Y) meridian; the stop sits at the patent's stop surface. The patent states no f-number or focal length; the trace gives fY 41.85 and fX 28.13 (squeeze 1.487), within 2% of the product's 42mm and 1.5x. S1-2 and S5-6 are cylinders with X power, per the text. Infinity-focus thicknesses THIC 2 8.3, THIC 4 26.2, THIC 6 4.8 and THIC 21 26.5. The stray object and image numbers in the table are dropped. Rims from the paraxial bundle for a 30 x 18 mm gate.
+#META imageCircle: 44.7
+#META frame: 36.7x25.54
+#META notes: stop: from T-stop, T2.2 at an assumed T/F ratio of 1.10 (about 83% transmission) gives f/2.0 in the vertical (Y) meridian; the stop sits at the patent's stop surface. The patent states no f-number or focal length; the trace gives fY 41.85 and fX 28.13 (squeeze 1.487), within 2% of the product's 42mm and 1.5x. S1-2 and S5-6 are cylinders with X power, per the text. Infinity-focus thicknesses THIC 2 8.3, THIC 4 26.2, THIC 6 4.8 and THIC 21 26.5. The stray object and image numbers in the table are dropped. Rims from a real-ray trace at F, d and C: the full-aperture axial bundle and bundles at 0.4 of the pupil aimed at 24 points on the image circle, each surface's greatest height times 1.02, the stop kept. The front rim stays inside the product's 95 mm front diameter. Surfaces 2-3, 5-6 and 7-8 are cut back to the largest round rims that leave edge thicknesses of at least 0.1 mm in air and 0.8 mm in glass; the image circle stays lit. Image circle: the 36.7 x 25.54 mm full-frame coverage Atlas states. Frame: the same 36.7 x 25.54 mm.
 VERS 161019 507 33785
 MODE SEQ
 NAME US 12,379,576 B2 Table 1, infinity focus
@@ -24,25 +26,25 @@ SURF 1
   PARM 2 0
   DISZ 5
   GLAS ___BLANK 1 0 1.712995 53.8671 0 0 0 0 0 0
-  DIAM 30.6 1 0 0 1 ""
+  DIAM 46.25 1 0 0 1 ""
 SURF 2
   TYPE BICONICX
   CURV 0.0 0 0 0 0 ""
   PARM 1 97.95
   PARM 2 0
   DISZ 8.3
-  DIAM 29.45 1 0 0 1 ""
+  DIAM 36.13 1 0 0 1 ""
 SURF 3
   TYPE STANDARD
   CURV -0.001949317739 0 0 0 0 ""
   DISZ 3
   GLAS ___BLANK 1 0 1.703 52.3794 0 0 0 0 0 0
-  DIAM 28.05 1 0 0 1 ""
+  DIAM 36.13 1 0 0 1 ""
 SURF 4
   TYPE STANDARD
   CURV 0.001949317739 0 0 0 0 ""
   DISZ 26.2
-  DIAM 27.85 1 0 0 1 ""
+  DIAM 39.35 1 0 0 1 ""
 SURF 5
   TYPE BICONICX
   CURV 0.0 0 0 0 0 ""
@@ -50,47 +52,47 @@ SURF 5
   PARM 2 0
   DISZ 6
   GLAS ___BLANK 1 0 1.51633 64.0651 0 0 0 0 0 0
-  DIAM 25.45 1 0 0 1 ""
+  DIAM 26.69 1 0 0 1 ""
 SURF 6
   TYPE BICONICX
   CURV 0.0 0 0 0 0 ""
   PARM 1 -107.7
   PARM 2 0
   DISZ 4.8
-  DIAM 24.85 1 0 0 1 ""
+  DIAM 26.69 1 0 0 1 ""
 SURF 7
   TYPE STANDARD
   CURV 0.01398014819 0 0 0 0 ""
   DISZ 4.5
   GLAS ___BLANK 1 0 1.712995 53.8671 0 0 0 0 0 0
-  DIAM 23.5 1 0 0 1 ""
+  DIAM 21.97 1 0 0 1 ""
 SURF 8
   TYPE STANDARD
   CURV -0.0009708737864 0 0 0 0 ""
   DISZ 0.3
-  DIAM 22.15 1 0 0 1 ""
+  DIAM 21.97 1 0 0 1 ""
 SURF 9
   TYPE STANDARD
   CURV 0.03976143141 0 0 0 0 ""
   DISZ 7.0457
   GLAS ___BLANK 1 0 1.729157 54.68 0 0 0 0 0 0
-  DIAM 22 1 0 0 1 ""
+  DIAM 18.12 1 0 0 1 ""
 SURF 10
   TYPE STANDARD
   CURV 0.03514938489 0 0 0 0 ""
   DISZ 0.3
-  DIAM 17.25 1 0 0 1 ""
+  DIAM 14.81 1 0 0 1 ""
 SURF 11
   TYPE STANDARD
   CURV 0.05299417064 0 0 0 0 ""
   DISZ 4
   GLAS ___BLANK 1 0 1.7888 28.4287 0 0 0 0 0 0
-  DIAM 17.05 1 0 0 1 ""
+  DIAM 13.15 1 0 0 1 ""
 SURF 12
   TYPE STANDARD
   CURV 0.07955449483 0 0 0 0 ""
   DISZ 10.582
-  DIAM 11.95 1 0 0 1 ""
+  DIAM 9.674 1 0 0 1 ""
 SURF 13
   STOP
   TYPE STANDARD
@@ -102,46 +104,46 @@ SURF 14
   CURV -0.07987220447 0 0 0 0 ""
   DISZ 1.4828
   GLAS ___BLANK 1 0 1.7888 28.4287 0 0 0 0 0 0
-  DIAM 10.15 1 0 0 1 ""
+  DIAM 7.618 1 0 0 1 ""
 SURF 15
   TYPE STANDARD
   CURV -0.03022974607 0 0 0 0 ""
   DISZ 4.8394
   GLAS ___BLANK 1 0 1.772499 49.5984 0 0 0 0 0 0
-  DIAM 11.1 1 0 0 1 ""
+  DIAM 8.902 1 0 0 1 ""
 SURF 16
   TYPE STANDARD
   CURV -0.05934718101 0 0 0 0 ""
   DISZ 0.3
-  DIAM 14.1 1 0 0 1 ""
+  DIAM 10.73 1 0 0 1 ""
 SURF 17
   TYPE STANDARD
   CURV -0.003310162198 0 0 0 0 ""
   DISZ 6.0047
   GLAS ___BLANK 1 0 1.740999 52.6365 0 0 0 0 0 0
-  DIAM 14.2 1 0 0 1 ""
+  DIAM 13.56 1 0 0 1 ""
 SURF 18
   TYPE STANDARD
   CURV -0.03717472119 0 0 0 0 ""
   DISZ 0.3
-  DIAM 15.85 1 0 0 1 ""
+  DIAM 14.46 1 0 0 1 ""
 SURF 19
   TYPE STANDARD
   CURV 0.01956947162 0 0 0 0 ""
   DISZ 9.3853
   GLAS ___BLANK 1 0 1.58913 61.135 0 0 0 0 0 0
-  DIAM 15.85 1 0 0 1 ""
+  DIAM 16.16 1 0 0 1 ""
 SURF 20
   TYPE STANDARD
   CURV -0.02983249057 0 0 0 0 ""
   DISZ 1.5
   GLAS ___BLANK 1 0 1.953749 32.3247 0 0 0 0 0 0
-  DIAM 15.05 1 0 0 1 ""
+  DIAM 16.23 1 0 0 1 ""
 SURF 21
   TYPE STANDARD
   CURV -0.0003378378378 0 0 0 0 ""
   DISZ 26.532291
-  DIAM 15.05 1 0 0 1 ""
+  DIAM 16.87 1 0 0 1 ""
 SURF 22
   TYPE STANDARD
   CURV 0.0 0 0 0 0 ""

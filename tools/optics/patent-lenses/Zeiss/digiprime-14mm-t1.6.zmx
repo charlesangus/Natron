@@ -6,6 +6,7 @@
 #META character: Crisp, high-contrast 2/3-inch HD rendering with low distortion and even illumination.
 #META efl: 13.98
 #META fnum: 1.45
+#META imageCircle: 11
 #META notes: stop: from T-stop, T1.6 at an assumed T/F ratio of 1.10 (about 83% transmission) gives f/1.45, as the bundled Example 1 (40mm) uses f/1.45 for T1.6; the stop sits at the patent's stop surface (S17). The patent states no f-number. The 2/3-inch HDTV camera prism block (33.0 nd 1.60863, 13.2 nd 1.51682) is kept, since the lens is corrected through it; the image distance after it is the paraxial focus. The patent's dummy plane surfaces are dropped, their air gaps merged into the neighbouring ones.
 VERS 161019 507 33785
 MODE SEQ

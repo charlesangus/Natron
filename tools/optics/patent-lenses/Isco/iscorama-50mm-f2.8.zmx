@@ -7,7 +7,9 @@
 #META efl: 50
 #META fnum: 2.8
 #META squeeze: 1.414
-#META notes: stop: from F#, f/2.8 chosen in the vertical (Y) meridian with the stop midway in the 0.0954 air space after the base lens's negative element (L8); the patent states no stop or f-number. Scaled from unit focal length to a 50mm vertical focal length; the patent's fX 0.707 gives a 1.414 squeeze, sold as 1.5x. L9's printed nd 1.63555 is a misprint for 1.62555: the patent's power column (+0.370563, +1.438006) needs 1.62555. The patent's front cylinder group has X power only. Rims from the paraxial bundle for a 36 x 24 mm frame.
+#META imageCircle: 43.3
+#META frame: 36x24
+#META notes: stop: from F#, f/2.8 chosen in the vertical (Y) meridian with the stop midway in the 0.0954 air space after the base lens's negative element (L8); the patent states no stop or f-number. Scaled from unit focal length to a 50mm vertical focal length; the patent's fX 0.707 gives a 1.414 squeeze, sold as 1.5x. L9's printed nd 1.63555 is a misprint for 1.62555: the patent's power column (+0.370563, +1.438006) needs 1.62555. The patent's front cylinder group has X power only. Rims from the paraxial bundle for a 36 x 24 mm frame. Frame: 36 x 24 mm.
 VERS 161019 507 33785
 MODE SEQ
 NAME US 3,517,984 Table I

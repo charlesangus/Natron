@@ -6,7 +6,8 @@
 #META character: Crisp yet gentle modern full-frame rendering with low breathing, low distortion and smooth round bokeh.
 #META efl: 35
 #META fnum: 1.7
-#META notes: stop: from F#, the patent's f/1.7 at its stop surface 514, a T/F ratio of 1.06 for T1.8. Aspheres are listed under the figure's reference numerals, not surface numbers; K and C1-C9 map to CONI and PARM 2-10. Focus gaps use the table's infinity column. The 2.3 mm N-BK7 cover plate is kept. Glasses are the table's exemplary types at catalogue nd/vd. L2 is printed 1.800/44.2 SLAH52; S-LAH52 (1.79952/42.23) is used. The dummy plane surface 12 is dropped, its air gap merged.
+#META imageCircle: 46.5
+#META notes: stop: from F#, the patent's f/1.7 at its stop surface 514, a T/F ratio of 1.06 for T1.8. Aspheres are listed under the figure's reference numerals, not surface numbers; K and C1-C9 map to CONI and PARM 2-10. Focus gaps use the table's infinity column. The 2.3 mm N-BK7 cover plate is kept. Glasses are the table's exemplary types at catalogue nd/vd. L2 is printed 1.800/44.2 SLAH52; S-LAH52 (1.79952/42.23) is used. The dummy plane surface 12 is dropped, its air gap merged. Image circle: 46.5 mm, the maker's figure.
 VERS 161019 507 33785
 MODE SEQ
 NAME US 11143848 Example 2

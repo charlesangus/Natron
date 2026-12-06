@@ -20,9 +20,11 @@ Metadata goes in `#META <key>: <value>` lines at the top of the file, one key pe
 | `efl` | no | The focal length the source states, in mm, scaled with the prescription. The tests trace the lens and expect its paraxial focal length within 2% of this; for an anamorphic lens, the focal length in Y. |
 | `fnum` | no | The f-number the stop is sized for. The tests expect the paraxial f-number from the stop's semi-diameter within 5% of this, in Y for an anamorphic lens. |
 | `squeeze` | no | The anamorphic squeeze, focal length in Y over focal length in X. The tests expect the paraxial ratio within 2% of this. |
+| `imageCircle` | no | The diameter in mm of the image circle the product is rated for: the maker's figure, else the diagonal of the format it was made for (2/3-inch video 11, Super 35 31.1, full frame 43.3). Say where it came from in `notes` when that is not obvious. The tests bake the lens at this circle and expect every field position inside it to trace. |
+| `frame` | no | `<width>x<height>` in mm: the rectangular frame the product is rated for, when that is smaller than its image circle. The tests expect no field position inside it to be dark; without it they use the image circle. Anamorphic lenses give it, as the circle's ring outside the frame vignettes for real. |
 | `notes` | no | Transcription notes: where the stop came from (`stop: from patent`, `stop: from F#` or `stop: from T-stop`), inferred signs or Abbe numbers, misprints and how they were resolved. |
 
-An unknown key, a repeated key, a missing required key, a `confidence` other than the three above, a reconstruction without `basis` or with a `method` other than the two above, a `blades` that is not a positive integer, or an `efl`, `fnum` or `squeeze` that is not a positive number, stops the converter with a message naming the file.
+An unknown key, a repeated key, a missing required key, a `confidence` other than the three above, a reconstruction without `basis` or with a `method` other than the two above, a `blades` that is not a positive integer, an `efl`, `fnum`, `squeeze` or `imageCircle` that is not a positive number, or a `frame` that is not two positive numbers joined by `x`, stops the converter with a message naming the file.
 
 ```
 #META product: Example Prime 50mm T2

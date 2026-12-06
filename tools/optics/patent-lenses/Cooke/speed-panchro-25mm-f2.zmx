@@ -6,7 +6,8 @@
 #META character: Gentle contrast and warm, soft highlight roll-off; smooth round bokeh.
 #META efl: 25.4
 #META fnum: 2
-#META notes: The patent's own example at its native 1 in focal length, as for 16mm cine; the 50mm entry is the same design scaled. stop: from F#, placed mid-way in the air space between the front cemented pair and the rear cemented pair. 1.6437/48.3 is the patent's new glass.
+#META imageCircle: 12.7
+#META notes: The patent's own example at its native 1 in focal length, as for 16mm cine; the 50mm entry is the same design scaled. stop: from F#, placed mid-way in the air space between the front cemented pair and the rear cemented pair. 1.6437/48.3 is the patent's new glass. Image circle: the 16 mm frame, as the patent example is for 16 mm cine.
 VERS 161019 507 33785
 MODE SEQ
 NAME US 1955591 single example

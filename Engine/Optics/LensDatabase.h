@@ -92,6 +92,13 @@ namespace Optics {
         double statedFNumber = 0.;
         // The source's fY/fX for an anamorphic lens; 0 when not given.
         double statedSqueeze = 0.;
+        // The diameter in mm of the image circle the product is rated for, from its format; 0 when
+        // not given.
+        double imageCircle = 0.;
+        // The width and height in mm of the frame the product is rated for when it is smaller than
+        // its image circle's square; 0 when not given.
+        double frameWidth = 0.;
+        double frameHeight = 0.;
         // How the prescription was transcribed: stop placement, inferred values, misprints.
         std::string notes;
     };

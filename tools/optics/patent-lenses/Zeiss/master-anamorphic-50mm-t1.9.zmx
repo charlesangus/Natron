@@ -7,7 +7,9 @@
 #META efl: 50
 #META fnum: 1.73
 #META squeeze: 2
-#META notes: stop: from T-stop, T1.9 at an assumed T/F ratio of 1.10 (about 83% transmission) gives f/1.73 in the vertical (Y) meridian; the stop sits at the patent's diaphragm (surface 24). The patent states no f-number. 2x squeeze: fY 50, fX 25 per the patent. Cylinders as BICONICX: Y power on file surfaces 8 and 28, X power on 9, 13 and 29. Variable gaps at infinity focus (D1 0.550708, D2 8.504306). Glass by catalogue name; the obsolete KF9 and FK51 are taken as Schott N-KF9 and N-FK51. Aspheres on S1 (A4-A10) and S30 (A4-A12), no conic. Rims from the paraxial bundle for an ALEV III 4:3 gate (23.76 x 17.82 mm).
+#META imageCircle: 29.3
+#META frame: 23.76x17.82
+#META notes: stop: from T-stop, T1.9 at an assumed T/F ratio of 1.10 (about 83% transmission) gives f/1.73 in the vertical (Y) meridian; the stop sits at the patent's diaphragm (surface 24). The patent states no f-number. 2x squeeze: fY 50, fX 25 per the patent. Cylinders as BICONICX: Y power on file surfaces 8 and 28, X power on 9, 13 and 29. Variable gaps at infinity focus (D1 0.550708, D2 8.504306). Glass by catalogue name; the obsolete KF9 and FK51 are taken as Schott N-KF9 and N-FK51. Aspheres on S1 (A4-A10) and S30 (A4-A12), no conic. Rims from the paraxial bundle for an ALEV III 4:3 gate (23.76 x 17.82 mm). Image circle: the 29.26 mm ARRI gives. Frame: the ALEV III 4:3 gate.
 VERS 161019 507 33785
 MODE SEQ
 NAME US 8,858,099 B2 Table 1

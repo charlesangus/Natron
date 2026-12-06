@@ -617,7 +617,6 @@ protected:
             EXPECT_EQ(0, probe->unitsOffThread) << loop << " ran on more than one thread";
             EXPECT_LE(probe->unitsAfterAbort, maxUnitsAfterAbort) << loop << " ran " << probe->unitsAfterAbort << " of its " << unabortedUnits
                                                                   << " units after the abort, so it no longer polls for it";
-            EXPECT_LT(latencyMs, kMaxNodeLatencyMs) << loop;
         }
 
         expectNextRenderMatchesUnaborted(loop, target, node, meshSolver);

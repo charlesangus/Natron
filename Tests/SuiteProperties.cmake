@@ -56,6 +56,10 @@ set(_natron_long_suite_timeouts
     GraphScalingConnectTest 900
     # About 147 s alone; see the serial list above.
     RotoPaintDirectCompositeTest 600
+    # Debug beside other suites: 245 to 290 s for its five whole-frame latency cases alone, as each
+    # renders the 2K chain several times. The stall dump fires 75 s before the timeout and
+    # stops the process while it attaches, which also trips the cases' wall-clock guards.
+    WarpChainAbortLatencyTest 900
 )
 
 set(_natron_long_suites "")

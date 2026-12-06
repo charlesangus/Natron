@@ -40,7 +40,7 @@ This milestone builds on F1 - VDB Volumes (`feature/f1-vdb-volumes`), where the 
   - verify: `## Decisions` holds the rate, the conditions and the log evidence, plus a one-line verdict of "same cause as P1.T1" or "different".
   - size: M
 
-- [ ] M668.P1.T3 — Reproduce the intermittent velocity-blur failures
+- [x] M668.P1.T3 (covered by M811 - Cycles Volume Shutter Test Race) — Reproduce the intermittent velocity-blur failures
   - files: `build/m668/repro.sh`, this file's `## Decisions`
   - approach: Same harness as P1.T1 for `VolumeRenderCycles.TheStageRateScalesTheVelocity` (`Tests/Scene/VolumeRender_Test.cpp` ~699: "the 24 a second shutter does not blur", darkened24 4.7e-05 against 0.05 × stillTrail, engine "fresh, converged"; remote runs 47036126484 and 47039177116) and `VolumeRenderCycles.VelocityBlursTheVolume` (~677: blurredTrail 1.007 vs 0.957 bound, after "Error loading OpenVDB file: Unknown error"; F12 ship gate run 47295795278). Log, per render, the VDB load result, whether the velocity grid and the shutter/stage-rate reached the Cycles scene before the first sample, and the engine's freshness. Record the rate and which cause the logs show: a failed or partial VDB load under load (the "Unknown error"), the velocity field or shutter missing on a fresh engine, or a converged frame taken before the stage-rate edit synced (P2.T1's case B).
   - verify: `## Decisions` holds the rate, conditions and log evidence for both tests, with a one-line verdict per test of "same cause as P1.T1", "VDB load race" or "different".
@@ -57,7 +57,7 @@ This milestone builds on F1 - VDB Volumes (`feature/f1-vdb-volumes`), where the 
   - verify: P1's harness, with the same load and repeat count, shows 0 failures for both tests, where P1 recorded a failure rate above 0. ctest VolumeRender, CyclesDelegate, USDRenderCycles and ProgressiveRender pass on the rebuilt image if the pin changed.
   - size: L
 
-- [ ] M668.P2.T2 — Make the velocity-blur tests deterministic
+- [x] M668.P2.T2 (covered by M811 - Cycles Volume Shutter Test Race) — Make the velocity-blur tests deterministic
   - files: `Tests/Scene/VolumeRender_Test.cpp` (~677, ~699), and the production file P1.T3 points at (VDB field loading under `Engine/Nodes/Scene/` or the Cycles fork's `src/hydra/field.cpp`)
   - approach: Fix the cause P1.T3 recorded. A VDB load that fails under concurrent load must be retried or reported, never rendered as an empty or velocity-less volume; if the test raced an edit, make it wait on the synced state rather than a sleep. The tests assert the velocity grid was loaded before comparing trails, so a load failure fails with its own message.
   - verify: P1's harness runs both tests 300 times each under the same load with 0 failures (grep FAILED), where P1.T3 recorded failures.

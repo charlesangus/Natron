@@ -109,7 +109,31 @@ the 2D counterpart of M254 - Progressive Viewer Render, which covers the 3D view
 
 **Verification gate:** PR CI green; a remote gate with `--gui` running `m748_usdrender_progressive.py` passes; the four screenshots (early pass, converged, paused overlay, knob panel) are sent to the user one file each and approved; a UAT AppImage with its steps `.md` is accepted by the user.
 
+## Phase 748.4: UAT round 1
+
+- [ ] M748.P4.T1 — Playback keeps the render settings' resolution
+  - files: the playback request path (`Engine/ViewerInstance.cpp`, `Engine/Nodes/Scene/USDRender.cpp`)
+  - approach: find why a playback frame uses the project format instead of the render settings' resolution, and fix it so playback and stills match.
+  - verify: a test renders a playback frame and a still with a non-project resolution and checks both formats match the settings.
+  - size: M
+- [ ] M748.P4.T2 — Progressive always refines, through downstream nodes too
+  - files: `Engine/AbortableRenderInfo.{h,cpp}`, `Engine/ViewerInstance.cpp`, `Engine/Nodes/Scene/USDRender.cpp`, `Tests/ViewerScheduler_Test.cpp`, the GUI script
+  - approach: remove the direct-source rule (`isDirectSource`, `getDirectRefinementSource`, `showsRefinementOf`). When Progressive is on, a viewer request refines whatever sits downstream, and each pass re-renders the viewed chain. The counter shows when any USDRender upstream of the viewer is refining. Partial passes stay out of the cache downstream as well.
+  - verify: Viewer<-Merge<-USDRender refines and shows the counter; downstream outputs of partial passes are not cached; the GUI script is updated to expect it.
+  - size: M
+- [ ] M748.P4.T3 — Node selection highlights draw at the node
+  - files: to be found (`Gui/NodeGraph*`/`Gui/NodeGui*` selection drawing, or the M748 `ViewerGL` overlay changes)
+  - approach: diagnose first. If a main build without M748 shows the same thing, it isn't this milestone's bug: file it and report. Otherwise fix the M748 cause.
+  - verify: a GUI script selects nodes and checks the highlight sits on the node (screenshot).
+  - size: M
+- [ ] M748.P4.T4 — Paused time doesn't count against Cycles' time limit
+  - files: `Engine/Nodes/Scene/HydraRenderImpl.cpp` (pause/resume), the Cycles session time-limit handling
+  - approach: while paused, the time limit must not advance. On resume, give the session only the remaining refining time (or pause its clock), so 6 s refining plus 10 s paused counts as 6 s.
+  - verify: a test with a time limit refines, pauses longer than the limit, resumes, and still gets more passes up to the remaining time.
+  - size: M
+
 ## Decisions
+- 2026-12-06 (user, UAT round 1): (1) bug: playback renders at the project format instead of the render settings' resolution; (2) design change, reversing P2.T2: the Progressive flag always forces progressive rendering, including through downstream nodes the viewer shows (they recompute each pass), so the direct-view rule goes; (3) node selection highlights draw around the viewer, not the node (to diagnose: this build or older); (4) bug: paused time counts against Cycles' time limit, when only refining time should.
 
 - 2026-12-04 — Renderers (user): Cycles and MoonRay. Storm stays one-shot; Natron Utility already refines.
 - 2026-12-04 — Stop point (user): refine up to the render settings' samples; the last pass is the cached final image. A Viewer Max Samples cap or a preview-samples knob was rejected because the viewer would differ from a write and the final image couldn't be cached.

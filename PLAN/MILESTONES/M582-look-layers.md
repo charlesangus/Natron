@@ -6,8 +6,11 @@ Lookdev-to-lighting handoff in plain USD: export an asset's materials and their 
 
 Member of F43 - USD Asset Pipeline.
 
-Blocked on: the user's approval to proceed (user, 2026-11-24: every stub from the feature-gap survey waits for a go-ahead); then F27 - USD Layer Authoring landing.
 
 Acceptance sketch:
 - A lookdev script writes a layer holding only materials and bindings for an asset.
 - A lighting script applies that layer to a shot stage where the asset sits at a different path, and every binding resolves.
+
+## Decisions
+
+- 2026-12-06 — **Go-ahead given (user):** the user asked to pick up F43 - USD Asset Pipeline; F27 - USD Layer Authoring has landed, so neither blocker remains.

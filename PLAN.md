@@ -658,7 +658,7 @@ future core work has solid ground to build on.
 | M579 | USD Value Clip Sequences | todo | - |  | E27 | F38 | | [M579-usd-value-clip-sequences.md](PLAN/MILESTONES/M579-usd-value-clip-sequences.md) |
 | M580 | Scene Load Masks | todo | M520 |  | E27 | F38 | | [M580-scene-load-masks.md](PLAN/MILESTONES/M580-scene-load-masks.md) |
 | M581 | Edit Scope Design | todo | - |  | E27 | F38 | | [M581-edit-scope-design.md](PLAN/MILESTONES/M581-edit-scope-design.md) |
-| M582 | Look Layers | todo | M448, M449, M450 |  | E27 | F43 | | [M582-look-layers.md](PLAN/MILESTONES/M582-look-layers.md) |
+| M582 | Look Layers | doing | M448, M449, M450 | natron-executor-2 | E27 | F43 | | [M582-look-layers.md](PLAN/MILESTONES/M582-look-layers.md) |
 | M583 | Wedge And Task Dispatch | todo | M551 |  | E27 | | | [M583-wedge-and-task-dispatch.md](PLAN/MILESTONES/M583-wedge-and-task-dispatch.md) |
 | M584 | Layout Instance Painting | todo | M576, M783, M784, M786, M792 |  | E30 | F50 | | [M584-layout-instance-painting.md](PLAN/MILESTONES/M584-layout-instance-painting.md) |
 | M585 | USD Asset Gallery | todo | M586 |  | E27 | F43 | | [M585-usd-asset-gallery.md](PLAN/MILESTONES/M585-usd-asset-gallery.md) |
@@ -958,7 +958,7 @@ future core work has solid ground to build on.
 | F40 | 3D Viewer Tools | landed |  |  | feature/f40-3d-viewer-tools | Three-bar 3D viewer toolbars, a combined transform handle, geometry handles and component transforms, snapping, marker controls and group pickers, accepted in one UAT. |
 | F41 | Native Geometry Scene Index | open | natron-executor-4 |  | feature/f41-native-geometry-scene-index | Storm draws native geometry from a Hydra scene index built from GeoUsdConvert, with no USD staging in the viewer, no flash frames and faster drags on heavy geometry. Waits for F15 - Native Geometry to land. |
 | F42 | Geometry USD Bridge Controls | shipping | natron-executor-4 |  | feature/f42-geometry-usd-bridge-controls | GeoToUSD path, placement, attribute and material controls, USDToGeo source controls and a USDGeoModify node, accepted in one UAT. |
-| F43 | USD Asset Pipeline | open |  |  | feature/f43-usd-asset-pipeline | Hand assets from lookdev to lighting in plain USD: look layers applied across stages, published components with a material layer and variants, and an asset gallery to drop them into a graph. |
+| F43 | USD Asset Pipeline | open | natron-executor-2 |  | feature/f43-usd-asset-pipeline | Hand assets from lookdev to lighting in plain USD: look layers applied across stages, published components with a material layer and variants, and an asset gallery to drop them into a graph. |
 | F44 | UI Polish Batch III | open | natron-executor-6 |  | feature/f44-ui-polish-batch-iii | Node graph, toolbar, icon, scene graph and 3D viewer follow-ups — centred and complete icons, toolbar modes, smoother creation and wiring, look-through handoff and forced draw states — on one build, one UAT and one merge. |
 | F45 | Photo Library | open | natron-executor-7 |  | feature/f45-photo-library | A dockable Library panel over a SQLite catalog: import, culling, takes, rendered thumbnails, loupe and compare, filters and collections, keywords, explicit XMP sidecars, Render Output nodes and batch export, accepted in one UAT. |
 | F46 | UV Editor | open |  |  | feature/f46-uv-editor | A UV mode in the viewer with UDIM grid, texture and stretch display, and a full native UV editor: select and transform, pins with interactive flatten, align, straighten and snap. |

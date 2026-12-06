@@ -3921,22 +3921,27 @@ geoUsdReadPrim(const UsdPrim& prim,
         if (widths.HasAuthoredValue()) {
             VtValue value;
             widths.Get(&value, time);
-            if (value.IsHolding<VtFloatArray>()) {
-                VtFloatArray radii = value.UncheckedGet<VtFloatArray>();
-                for (std::size_t i = 0; i < radii.size(); ++i) {
-                    radii[i] *= 0.5f;
-                }
-                value = VtValue(radii);
-            } else if (value.IsHolding<VtDoubleArray>()) {
+            SdfValueTypeName widthsType = SdfValueTypeNames->FloatArray;
+            if (value.IsHolding<VtDoubleArray>()) {
                 VtDoubleArray radii = value.UncheckedGet<VtDoubleArray>();
                 for (std::size_t i = 0; i < radii.size(); ++i) {
                     radii[i] *= 0.5;
                 }
                 value = VtValue(radii);
+                widthsType = SdfValueTypeNames->DoubleArray;
+            } else {
+                value = VtValue::Cast<VtFloatArray>(value);
+                if (value.IsHolding<VtFloatArray>()) {
+                    VtFloatArray radii = value.UncheckedGet<VtFloatArray>();
+                    for (std::size_t i = 0; i < radii.size(); ++i) {
+                        radii[i] *= 0.5f;
+                    }
+                    value = VtValue(radii);
+                }
             }
             GeoAttribClassEnum cls = eGeoAttribClassPoint;
             if (const std::vector<std::size_t>* offsets = classFor(interpolation, &cls)) {
-                readValue(target, cls, "pscale", widths.GetTypeName(), 1, value, *offsets);
+                readValue(target, cls, "pscale", widthsType, 1, value, *offsets);
             }
         }
     }

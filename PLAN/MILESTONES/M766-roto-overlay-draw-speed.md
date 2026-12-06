@@ -82,6 +82,8 @@ The bench case is `overlay_warp` with chain `none`: one Roto node with **every s
   - **Hover:** pen motion p50 161 ms, p95 198 ms, almost all in Roto hover handling (`roto_hover_ms`); every stall over 200 ms overlaps one. **T6 stays** (committed 2b6246fb6a, gating).
   - `samples` read 4294967295 on every pass: the GL_SAMPLES_PASSED read fails on this driver. Not needed for the cause above; left as is.
 
+- 2026-12-06 — **P4.T5 cause and the pixel-identical cut.** The plain path tessellates every cubic at a fixed 100 points (`ROTO_BEZIER_EVAL_ITERATIVE`) and drew lines as GL_LINES pairs: 7,540 vertices per 24-point bench shape (curve 4,752, dashed feather 2,572, selected points 216). The warped path is not a pixel-equal reference: `mapPolyline` simplifies to 1/16 of the map tolerance. The shadow pass draws nothing for Roto (no pen turns it on). Fix 1be7e3942c: joined segments go out as GL_LINE_STRIP runs in one `glMultiDrawArrays` per batch, ~3,953 vertices per shape (~1.98 M at 500), same segments, pixel-identical by the GL rasterization rules. **User (2026-12-06):** bench the strips first (P4.T7); only if GPU time still misses the targets, come back with adaptive tessellation (about one point per 4 screen pixels; slightly different anti-aliased curves, new references for approval).
+
 
 ## Phase 766.1: Measure
 

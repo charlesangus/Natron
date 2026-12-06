@@ -35,7 +35,7 @@ Adds ncnn as the inference backend behind M771 - Inference Backend Interface, on
 - 2026-12-05 — Ships in F49 - ncnn Inference Switch with M773 and M774, one UAT for the whole switch (user, grill).
 
 - 2026-12-05 — Freshness at claim: only 4 of 13 models were published as ncnn (M770 result) and the user kept the other 9 for re-export (M804-M806), so the manifest switch and backend choice are per model while ORT is in the tree; test paths moved to `Tests/Ai/`.
-- 2026-12-05 — No Docker in this session: P1's container verifies (fetch-assets run, configure) move to the remote gate; `bash -n` passed. Open: ncnn's bundled glslang vs the project's glslang 16.6.0 (CMake target names, duplicate symbols), with a consultant.
+- 2026-12-05 — No Docker in this session: P1's container verifies (fetch-assets run, configure) move to the remote gate; `bash -n` passed. ncnn's bundled glslang fork clashed with the project's glslang 16.6.0 (duplicate `glslang::` imported/alias targets at configure; two static glslangs with different `SpvOptions` layouts in one binary). Consultant (opus): one glslang — fetch-assets.sh builds and installs 16.6.0, ncnn builds with `NCNN_SYSTEM_GLSLANG=ON` and its submodule deinit'd, Natron links `glslang::glslang` from the same install; `cmake/FetchGlslang.cmake` and the dev image's glslang layer go (5e74d590c9). The dev image tag changes, so CI rebuilds the image.
 
 ## Phase 772.1: Build ncnn
 

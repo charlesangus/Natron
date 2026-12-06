@@ -308,6 +308,8 @@ ViewerTab::startPause(bool b)
         app->setLastViewerUsingTimeline( _imp->viewerNode->getNode() );
         std::vector<ViewIdx> viewsToRender(1, getCurrentView());
         _imp->viewerNode->getRenderEngine()->renderFromCurrentFrame(app->isRenderStatsActionChecked(), viewsToRender, eRenderDirectionForward);
+    } else {
+        renderTimelineFrameWhereStale();
     }
 }
 
@@ -522,6 +524,8 @@ ViewerTab::startBackward(bool b)
         app->setLastViewerUsingTimeline( _imp->viewerNode->getNode() );
         std::vector<ViewIdx> viewsToRender(1, getCurrentView());
         _imp->viewerNode->getRenderEngine()->renderFromCurrentFrame(app->isRenderStatsActionChecked(), viewsToRender, eRenderDirectionBackward);
+    } else {
+        renderTimelineFrameWhereStale();
     }
 }
 
@@ -919,6 +923,7 @@ ViewerTab::keyPressEvent(QKeyEvent* e)
         toggleStartBackward();
     } else if (isKeybind(kShortcutGroupPlayer, kShortcutIDActionPlayerStop, modifiers, key)) {
         abortRendering();
+        renderTimelineFrameWhereStale();
     } else if (isKeybind(kShortcutGroupPlayer, kShortcutIDActionPlayerForward, modifiers, key)) {
         toggleStartForward();
     } else if (isKeybind(kShortcutGroupPlayer, kShortcutIDActionPlayerNext, modifiers, key)) {

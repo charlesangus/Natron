@@ -731,6 +731,7 @@ PyViewer::pause()
         return;
     }
     _viewer->abortRendering();
+    _viewer->renderTimelineFrameWhereStale();
 }
 
 void

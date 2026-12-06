@@ -84,6 +84,14 @@ public:
     // Whether the tab shows the scene view rather than the 2D viewer.
     bool isShowingScene() const;
 
+    // The frame this tab last displayed: the 2D viewer's image or, in the scene view, the geometry shown.
+    // False when nothing is displayed or the scene shows no per-frame geometry.
+    bool getDisplayedFrame(int* frame) const;
+
+    // Renders the timeline's frame in every viewer whose displayed frame differs from it, such as after
+    // an abort cut the render of the frame the timeline had moved to.
+    void renderTimelineFrameWhereStale();
+
     // The node whose scene the scene view shows, the viewer's input A; null when none.
     NodePtr getSceneViewedNode() const;
 

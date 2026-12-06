@@ -4,9 +4,9 @@ tool slot.
 Opens a Roto node's settings panel, then a RotoPaint node's with the Roto panel still open. Checks
 that each settings panel holds the curve list (RotoPanel) with the Operator (column 3) and Color
 (column 5) columns shown and no extra host columns, and that after the second panel opens only
-the RotoPaint node's viewer interface (its label in the viewer's buttons bar) is on screen: the
-two nodes are different plug-ins but one tool slot. Closing the RotoPaint panel hands the slot back
-to the Roto node. Saves screenshots of both panels and of the viewer after each step.
+the RotoPaint node's viewer interface (its tool groups in the viewer's toolbar) is on screen:
+the two nodes are different plug-ins but one tool slot. Closing the RotoPaint panel hands the slot
+back to the Roto node. Saves screenshots of both panels and of the viewer after each step.
 
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh for the GL symlink/Xvfb setup):
     docker exec -e NATRON_GUI_TEST_OUT=build/m146-shots/slot -e GUI_TEST_TIMEOUT=300 \\
@@ -27,13 +27,14 @@ COL_OPERATOR = 3
 COL_COLOR = 5
 MIN_CURVE_INK = 200  # a box outline across the viewer is thousands of pixels
 PAINT_COLUMNS = (6, 7)  # MAX_COLS without/with NATRON_ROTO_INVERTIBLE
+ROTOPAINT_ID = "RotoPaint"
 
 try:
     import NatronEngine
     from PySide6.QtCore import QMetaObject, QPoint, Qt
     from PySide6.QtGui import QGuiApplication
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QMainWindow, QTreeWidget
+    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QMainWindow, QToolButton, QTreeWidget
 
     import guitest as gt
     from guitest import check, report, require
@@ -75,19 +76,39 @@ try:
                 parent = parent.parentWidget()
         return None
 
-    def viewer_interface_shown(node):
-        """Whether the node's buttons bar (a ColoredFrame holding a Label with the node's label)
-        is on screen in a viewer."""
-        label = node.getLabel()
-        for frame in gt.widgets_of("ColoredFrame"):
+    def viewer_toolbars():
+        """The tool groups ("EditBezierToolButton", "CloneToolButton") of each node toolbar on
+        screen in a viewer, one set per toolbar."""
+        toolbars = []
+        for toolbar in gt.widgets_of("QToolBar"):
             try:
-                if not frame.isVisible():
+                if not toolbar.isVisible():
                     continue
-                for w in frame.findChildren(QLabel):
-                    if w.isVisible() and w.text() == label:
-                        return True
+                groups = set()
+                for b in toolbar.findChildren(QToolButton):
+                    if gt.class_name(b) != "ViewerToolButton" or not b.isVisible():
+                        continue
+                    if b.defaultAction() is None:
+                        continue
+                    data = b.defaultAction().data()
+                    if data and len(data) == 2:
+                        groups.add(data[0])
             except RuntimeError:
                 continue
+            if groups:
+                toolbars.append(groups)
+        return toolbars
+
+    def viewer_interface_shown(node):
+        """Whether the node's viewer toolbar is on screen. The viewer's buttons bar carries no node
+        name, so the toolbar is told by its tools: only RotoPaint has the Clone group, and a Roto
+        toolbar has the curve tools without it."""
+        for groups in viewer_toolbars():
+            if node.getPluginID() == ROTOPAINT_ID:
+                if "CloneToolButton" in groups:
+                    return True
+            elif "EditBezierToolButton" in groups and "CloneToolButton" not in groups:
+                return True
         return False
 
     def open_panel(view, node):

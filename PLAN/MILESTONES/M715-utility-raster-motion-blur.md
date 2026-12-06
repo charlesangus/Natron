@@ -172,6 +172,7 @@ Behind `NATRON_UTILITY_ANALYTIC_RASTER=<L>`. Bounded, binned analytic coverage: 
 - Answered 2026-12-05 by the user's decision to drop the stochastic path (see Decisions): the MSAA-free variant, the frame-level fallback and the knob question no longer apply.
 
 ## Decisions
+- 2026-12-06 (user, P6.T6 UAT): analytic fell back so often in interactive testing that it was about the same as per-pass. Camera motion always falls back: `wavefrontAnalyticBins` requires one camera across samples. The user wants to investigate whether another option gives really fast motion blur; a consultant survey runs before the P6.T4 ship/drop decision.
 - 2026-12-06 (user): wants to try the analytic options interactively before deciding. New task P6.T6 exposes them as experimental Natron Utility render settings, with a UAT AppImage and steps.
 - 2026-12-06 (P6.T4 run 2, RTX 4060 Ti, 1080p, 2 reps, 256 px tiles, `.local/vast/runs/cloud-gpu-20261206T141215Z`). Full analytic (J = passes) matches per-pass accuracy but saves no GPU time: shading dominates (per-pass-32 GPU 480-600 ms against analytic 506-608 ms; build 26-67 ms plus resolve 22-58 ms replace a raster of ~26 ms). The cheaper variants are the win, because visibility at K bins is decoupled from shading:
   - Spinning card: buckets8 at K=64 has GPU 336 ms and rmse 0.00257, against per-pass-32 at 481 ms and 0.00360. It is both faster and more accurate; per-pass-64 is 971 ms and 0.00184.

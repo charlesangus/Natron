@@ -41,6 +41,7 @@
 #include <QString>
 #include <QTemporaryDir>
 
+#include "Engine/Ai/ModelPackage.h"
 #include "Engine/Ai/ModelRegistry.h"
 
 NATRON_NAMESPACE_USING
@@ -75,7 +76,7 @@ validEntry()
 
 std::string
 manifest(const QJsonArray& models,
-         int schema = 1)
+         int schema = 2)
 {
     return QJsonDocument(QJsonObject { { QStringLiteral("schema"), schema }, { QStringLiteral("models"), models } }).toJson().toStdString();
 }
@@ -100,10 +101,12 @@ TEST(AiModelRegistry, BuiltinManifestParses)
     ASSERT_EQ(registry.models().size(), 13u);
     for (const AiModelEntry& entry : registry.models()) {
         SCOPED_TRACE(entry.id);
-        const std::string origin = (entry.task == AiModelTask::eOpticalFlow)
-            ? "https://github.com/charlesangus/natron-models/releases/download/ai-models-1/"
-            : "https://github.com/darktable-org/darktable-ai/releases/download/release-5.6.0/";
-        EXPECT_EQ(entry.url, origin + entry.package + ".dtmodel");
+        const bool ncnn = isNcnnParamFile(entry.files.front());
+        const std::string origin = ncnn                 ? "https://github.com/charlesangus/natron-models/releases/download/ncnn-models-1/"
+            : (entry.task == AiModelTask::eOpticalFlow) ? "https://github.com/charlesangus/natron-models/releases/download/ai-models-1/"
+                                                        : "https://github.com/darktable-org/darktable-ai/releases/download/release-5.6.0/";
+        EXPECT_EQ(entry.url, origin + entry.package + (ncnn ? ".ncnn.dtmodel" : ".dtmodel"));
+        EXPECT_TRUE(modelFilesProblem(entry.files).empty());
         EXPECT_EQ(entry.sha256.size(), 64u);
         EXPECT_GT(entry.size, 0u);
         EXPECT_FALSE(entry.weightsLicence.empty());
@@ -111,6 +114,63 @@ TEST(AiModelRegistry, BuiltinManifestParses)
         EXPECT_FALSE(entry.osaid.empty());
         EXPECT_FALSE(entry.files.empty());
     }
+}
+
+TEST(AiModelRegistry, PublishedModelsAreNcnnAndTheRestOnnx)
+{
+    const ModelRegistry registry(ModelRegistry::builtinManifest(), "/nonexistent");
+
+    const std::set<std::string> ncnn { "denoise-nind", "rawdenoise-nind-bayer", "rawdenoise-nind-linear", "upscale-bsrgan-x4" };
+    for (const AiModelEntry& entry : registry.models()) {
+        SCOPED_TRACE(entry.id);
+        for (const std::string& file : entry.files) {
+            EXPECT_EQ(ncnn.count(entry.id) == 1, !isOnnxModelFile(file));
+        }
+        EXPECT_FALSE(entry.fp16);
+        EXPECT_FALSE(entry.fp16Storage);
+    }
+    const AiModelEntry* bsrgan = registry.find("upscale-bsrgan-x4");
+    ASSERT_TRUE(bsrgan != nullptr);
+    EXPECT_EQ(bsrgan->files, (std::vector<std::string> { "model_x4.ncnn.param", "model_x4.ncnn.bin" }));
+    const AiModelEntry* bsrganX2 = registry.find("upscale-bsrgan-x2");
+    ASSERT_TRUE(bsrganX2 != nullptr);
+    EXPECT_NE(bsrgan->package, bsrganX2->package);
+}
+
+TEST(AiModelRegistry, NcnnResolutionOpensTheParamFile)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::filesystem::path models(tmp.path().toStdString());
+    const ModelRegistry registry(ModelRegistry::builtinManifest(), models.string());
+
+    const AiModelEntry* entry = registry.find("rawdenoise-nind-bayer");
+    ASSERT_TRUE(entry != nullptr);
+    const std::filesystem::path package(registry.packageDirectory(*entry));
+    touch(package / "config.json");
+    touch(package / "model_bayer.ncnn.param");
+
+    // The weights are absent.
+    EXPECT_EQ(registry.resolve("rawdenoise-nind-bayer").status, AiModelStatus::eMissing);
+
+    touch(package / "model_bayer.ncnn.bin");
+    const AiModelResolution installed = registry.resolve("rawdenoise-nind-bayer");
+    EXPECT_EQ(installed.status, AiModelStatus::eInstalled);
+    EXPECT_EQ(installed.files, (std::vector<std::string> { (package / "model_bayer.ncnn.param").string() }));
+    // The other model of the package has its own files.
+    EXPECT_EQ(registry.resolve("rawdenoise-nind-linear").status, AiModelStatus::eMissing);
+}
+
+TEST(AiModelRegistry, FlagsFp16PerModel)
+{
+    QJsonObject entry = validEntry();
+    entry.insert(QStringLiteral("files"), QJsonArray { QStringLiteral("model.ncnn.param"), QStringLiteral("model.ncnn.bin") });
+    entry.insert(QStringLiteral("fp16"), true);
+    const ModelRegistry registry(manifest(QJsonArray { entry }), "/nonexistent");
+
+    ASSERT_EQ(registry.models().size(), 1u);
+    EXPECT_TRUE(registry.models().front().fp16);
+    EXPECT_FALSE(registry.models().front().fp16Storage);
 }
 
 TEST(AiModelRegistry, ByTask)
@@ -198,7 +258,12 @@ TEST(AiModelRegistry, RefusesMalformedManifests)
 {
     EXPECT_NO_THROW(ModelRegistry(manifest(QJsonArray { validEntry() }), "/nonexistent"));
     EXPECT_THROW(ModelRegistry("not json", "/nonexistent"), ModelRegistryError);
-    EXPECT_THROW(ModelRegistry(manifest(QJsonArray { validEntry() }, 2), "/nonexistent"), ModelRegistryError);
+    EXPECT_THROW(ModelRegistry(manifest(QJsonArray { validEntry() }, 1), "/nonexistent"), ModelRegistryError);
+    EXPECT_THROW(ModelRegistry(manifest(QJsonArray { validEntry() }, 3), "/nonexistent"), ModelRegistryError);
+    EXPECT_THROW(ModelRegistry(manifestWith("files", QJsonArray { QStringLiteral("model.ncnn.param") }), "/nonexistent"), ModelRegistryError);
+    EXPECT_THROW(ModelRegistry(manifestWith("files", QJsonArray { QStringLiteral("model.ncnn.bin") }), "/nonexistent"), ModelRegistryError);
+    EXPECT_THROW(ModelRegistry(manifestWith("files", QJsonArray { QStringLiteral("model.pt") }), "/nonexistent"), ModelRegistryError);
+    EXPECT_THROW(ModelRegistry(manifestWith("fp16", QStringLiteral("yes")), "/nonexistent"), ModelRegistryError);
     EXPECT_THROW(ModelRegistry(manifestWith("task", QStringLiteral("mask")), "/nonexistent"), ModelRegistryError);
     EXPECT_THROW(ModelRegistry(manifestWith("sha256", QStringLiteral("abc")), "/nonexistent"), ModelRegistryError);
     EXPECT_THROW(ModelRegistry(manifestWith("files", QJsonArray { QStringLiteral("../escape.onnx") }), "/nonexistent"), ModelRegistryError);

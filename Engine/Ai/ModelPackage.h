@@ -86,17 +86,34 @@ struct ModelConfig {
 };
 
 /**
- * @brief Parses config.json for the model whose first file is variantFile. Throws
- * ModelPackageError when the document is malformed, its backend is not "onnx", or it names a
- * colour space this build does not know.
+ * @brief Parses config.json for the model whose first file is variantFile: "model_x4.onnx" or
+ * "model_x4.ncnn.param", both keyed "model_x4". Throws ModelPackageError when the document is
+ * malformed, its backend is neither "onnx" nor "ncnn", or it names a colour space this build does
+ * not know.
  **/
 ModelConfig parseModelConfig(const std::string& json, const std::string& variantFile);
 
 // Reads <packageDirectory>/config.json.
 ModelConfig readModelConfig(const std::string& packageDirectory, const std::string& variantFile);
 
+// The ONNX Runtime file of a model.
+bool isOnnxModelFile(const std::string& name);
+
+// The graph of an ncnn model, the file InferenceSession::open takes.
+bool isNcnnParamFile(const std::string& name);
+
+// The weights of an ncnn model, which the .ncnn.param of the same stem names.
+bool isNcnnBinFile(const std::string& name);
+
 /**
- * @brief Extracts a .dtmodel (a zip of config.json and the ONNX files, under a folder named after
+ * @brief What is wrong with the files one model of a package runs, empty when they are valid:
+ * every file is an .onnx, a .ncnn.param or a .ncnn.bin, each .ncnn.param is listed before the
+ * .ncnn.bin of its stem and each .ncnn.bin follows its .ncnn.param.
+ **/
+std::string modelFilesProblem(const std::vector<std::string>& files);
+
+/**
+ * @brief Extracts a .dtmodel (a zip of config.json and the model files, under a folder named after
  * the package) into destination, which is created and must not exist yet. Members outside the
  * package folder are refused, as are unsafe names. Throws ModelPackageError, leaving whatever
  * was extracted for the caller to delete.

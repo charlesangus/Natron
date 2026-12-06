@@ -144,7 +144,7 @@ protected:
             { QStringLiteral("osaid"), QStringLiteral("Open Source AI") },
             { QStringLiteral("cardUrl"), QStringLiteral("https://example.invalid/card") },
         };
-        const QJsonObject root { { QStringLiteral("schema"), 1 }, { QStringLiteral("models"), QJsonArray { entry } } };
+        const QJsonObject root { { QStringLiteral("schema"), 2 }, { QStringLiteral("models"), QJsonArray { entry } } };
         VectorGenerator::downloaderForTesting() = nullptr;
         _downloader.reset(new ModelDownloader(std::make_shared<const ModelRegistry>(QJsonDocument(root).toJson().toStdString(), _models.path().toStdString())));
         VectorGenerator::downloaderForTesting() = _downloader.get();

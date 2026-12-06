@@ -142,7 +142,7 @@ protected:
         ASSERT_TRUE(_models.isValid());
         const QJsonArray models { fixtureEntry(kModel2x, "Nearest 2x", "upscale-2x", "model_x2.onnx"),
                                   fixtureEntry(kModel4x, "Nearest 4x", "upscale-4x", "model_x4.onnx") };
-        const QJsonObject root { { QStringLiteral("schema"), 1 }, { QStringLiteral("models"), models } };
+        const QJsonObject root { { QStringLiteral("schema"), 2 }, { QStringLiteral("models"), models } };
         _downloader.reset(new ModelDownloader(std::make_shared<const ModelRegistry>(QJsonDocument(root).toJson().toStdString(),
                                                                                     _models.path().toStdString())));
         NeuralUpscale::downloaderForTesting() = _downloader.get();

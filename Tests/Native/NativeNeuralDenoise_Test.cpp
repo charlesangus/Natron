@@ -191,7 +191,7 @@ protected:
 
     void useModels(const QJsonArray& models)
     {
-        const QJsonObject root { { QStringLiteral("schema"), 1 }, { QStringLiteral("models"), models } };
+        const QJsonObject root { { QStringLiteral("schema"), 2 }, { QStringLiteral("models"), models } };
         useRegistry(std::make_shared<const ModelRegistry>(QJsonDocument(root).toJson().toStdString(), _models.path().toStdString()));
     }
 

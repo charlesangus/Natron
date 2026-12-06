@@ -41,7 +41,7 @@ import urllib.request
 import zipfile
 
 REPOSITORY = "darktable-org/darktable-ai"
-SCHEMA = 1
+SCHEMA = 2
 
 # GPL-3.0-compatible licences, as SPDX identifiers.
 WEIGHTS_LICENCE_ALLOW_LIST = {

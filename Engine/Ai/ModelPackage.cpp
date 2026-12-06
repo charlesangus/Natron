@@ -25,6 +25,8 @@
 
 #include "ModelPackage.h"
 
+#include <algorithm>
+#include <cstddef>
 #include <filesystem>
 #include <fstream>
 #include <span>
@@ -80,7 +82,71 @@ colourSpace(const QJsonObject& attributes,
     throw ModelPackageError(where + ": unknown input_colorspace \"" + name.toStdString() + "\"");
 }
 
+bool
+hasSuffix(const std::string& name,
+          const char* suffix)
+{
+    const std::size_t length = std::char_traits<char>::length(suffix);
+
+    return (name.size() > length) && (name.compare(name.size() - length, length, suffix) == 0);
+}
+
+// "model_x4" for model_x4.onnx, model_x4.ncnn.param and model_x4.ncnn.bin.
+std::string
+modelStem(const std::string& file)
+{
+    std::string stem = std::filesystem::path(file).stem().string();
+    if (hasSuffix(stem, ".ncnn")) {
+        stem.resize(stem.size() - std::char_traits<char>::length(".ncnn"));
+    }
+
+    return stem;
+}
+
 } // anon namespace
+
+bool
+isOnnxModelFile(const std::string& name)
+{
+    return hasSuffix(name, ".onnx");
+}
+
+bool
+isNcnnParamFile(const std::string& name)
+{
+    return hasSuffix(name, ".ncnn.param");
+}
+
+bool
+isNcnnBinFile(const std::string& name)
+{
+    return hasSuffix(name, ".ncnn.bin");
+}
+
+std::string
+modelFilesProblem(const std::vector<std::string>& files)
+{
+    for (std::size_t i = 0; i < files.size(); ++i) {
+        const std::string& file = files[i];
+        if (isNcnnParamFile(file)) {
+            const std::string bin = file.substr(0, file.size() - std::char_traits<char>::length(".param")) + ".bin";
+            const auto found = std::find(files.begin() + static_cast<std::ptrdiff_t>(i) + 1, files.end(), bin);
+            if (found == files.end()) {
+                return "\"" + file + "\" has no \"" + bin + "\" after it";
+            }
+        } else if (isNcnnBinFile(file)) {
+            const std::string param = file.substr(0, file.size() - std::char_traits<char>::length(".bin")) + ".param";
+            const auto found = std::find(files.begin(), files.begin() + static_cast<std::ptrdiff_t>(i), param);
+            if (found == files.begin() + static_cast<std::ptrdiff_t>(i)) {
+                return "\"" + file + "\" has no \"" + param + "\" before it";
+            }
+        } else if (!isOnnxModelFile(file)) {
+            return "\"" + file + "\" is not an .onnx, .ncnn.param or .ncnn.bin file";
+        }
+    }
+
+    return std::string();
+}
 
 ModelConfig
 parseModelConfig(const std::string& json,
@@ -100,8 +166,8 @@ parseModelConfig(const std::string& json,
         throw ModelPackageError("config.json has no \"id\"");
     }
     const std::string backend = stringMember(root, "backend");
-    if (backend != "onnx") {
-        throw ModelPackageError(where + ": backend \"" + backend + "\" is not \"onnx\"");
+    if ((backend != "onnx") && (backend != "ncnn")) {
+        throw ModelPackageError(where + ": backend \"" + backend + "\" is neither \"onnx\" nor \"ncnn\"");
     }
     config.name = stringMember(root, "name");
     config.description = stringMember(root, "description");
@@ -115,7 +181,7 @@ parseModelConfig(const std::string& json,
     config.weightsLicence = stringMember(card, "license");
     config.trainingDataLicence = stringMember(card, "training_data_license");
 
-    config.variant = std::filesystem::path(variantFile).stem().string();
+    config.variant = modelStem(variantFile);
     const QJsonObject packageAttributes = root.value(QStringLiteral("attributes")).toObject();
     QJsonObject attributes;
     for (auto it = packageAttributes.begin(); it != packageAttributes.end(); ++it) {

@@ -70,7 +70,7 @@ public:
         const QJsonArray models { entry(kMatchGain, "Raw Denoise Match Gain", "model_bayer.onnx"),
                                   entry(kAbsolute, "Raw Denoise Absolute", "model_bayer_absolute.onnx"),
                                   entry(kPlanes, "Raw Denoise Planes", "model_bayer_planes.onnx") };
-        const QJsonObject root { { QStringLiteral("schema"), 1 }, { QStringLiteral("models"), models } };
+        const QJsonObject root { { QStringLiteral("schema"), 2 }, { QStringLiteral("models"), models } };
         _downloader.reset(new ModelDownloader(std::make_shared<const ModelRegistry>(QJsonDocument(root).toJson().toStdString(),
                                                                                     _directory.path().toStdString())));
         RawNeuralDenoise::setModelDownloaderForTests(_downloader.get());

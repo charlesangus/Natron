@@ -189,8 +189,34 @@ Models are downloaded on demand from the `.dtmodel` release assets of
 pins one release: its tag is under `source`, and each model has its task, the package (asset) it
 comes from, the package files it runs, the asset's URL, sha256 and size, its weight and
 training-data licences, darktable-ai's OSAID classification, and a link to its model card.
-`tools/ai/update-manifest.py` regenerates the file from a release tag; run with no arguments, it
-reproduces the committed file. It refuses a model whose weight licence is not GPL-3-compatible.
+`tools/ai/update-manifest.py` regenerates the darktable-ai entries from a release tag. It refuses a
+model whose weight licence is not GPL-3-compatible. Its output holds ONNX packages only, so the ncnn
+entries below have to be merged back after a regeneration.
+
+The manifest is `"schema": 2`; `ModelRegistry` refuses any other version.
+
+### Package formats
+
+A model's `files` are one of two forms, and `modelFilesProblem()` refuses anything else:
+
+- **ONNX**: `.onnx` files, run by ONNX Runtime. A package may hold several (a SAM encoder and
+  decoder), listed in the order the node expects.
+- **ncnn**: `.ncnn.param` and `.ncnn.bin` pairs, run by `NcnnBackend`. Each `.ncnn.param` is listed
+  before the `.ncnn.bin` of its stem, and a pair with either half missing is refused.
+
+`InferenceBackend::forModel()` picks the backend from the path, so the path a node passes to
+`InferenceSession::open` decides it. `ModelRegistry::resolve()` returns, in `files`, only what is
+opened: each `.onnx`, and for an ncnn model its `.ncnn.param`; the `.bin` beside it is not listed
+but must exist for the model to count as installed. A node takes `files.front()` as before.
+
+An ncnn package is a `.ncnn.dtmodel`, a zip of `<package>.ncnn/` holding the pairs and the same
+`config.json` as the ONNX package (its `backend` may read `onnx` or `ncnn`; `ModelConfig` keys
+per-model attributes by the file stem with `.ncnn.param` or `.onnx` removed). It installs under a
+folder of its own, so an ONNX and an ncnn package of one model family never share files. An entry
+may carry `"fp16"` and `"fp16Storage"`, booleans that default to false and say whether the model's
+output survives half-precision compute and half-precision weight storage; they are read into
+`AiModelEntry`. The published denoise, raw denoise and BSRGAN 4x models are ncnn packages from the
+charlesangus/natron-models `ncnn-models-1` release; every other model is still ONNX.
 
 darktable-ai ships no optical-flow model, so the `optical-flow` task's model, SEA-RAFT M
 (`optical-flow-searaft-m`, BSD-3-Clause), is a package of Natron's own, listed in the script's

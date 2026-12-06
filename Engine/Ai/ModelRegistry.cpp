@@ -42,6 +42,7 @@
 #include <QJsonValue>
 #include <QString>
 
+#include "Engine/Ai/ModelPackage.h"
 #include "Engine/StandardPaths.h"
 
 NATRON_NAMESPACE_ENTER
@@ -141,6 +142,10 @@ parseEntry(const QJsonValue& value,
         }
         entry.files.push_back(name);
     }
+    const std::string filesProblem = modelFilesProblem(entry.files);
+    if (!filesProblem.empty()) {
+        fail(where, "\"files\": " + filesProblem);
+    }
 
     entry.url = requiredString(object, "url", where);
     entry.sha256 = requiredString(object, "sha256", where);
@@ -161,6 +166,14 @@ parseEntry(const QJsonValue& value,
         fail(where, "\"default\" must be a boolean");
     }
     entry.isDefault = isDefault.toBool(false);
+    for (const char* key : { "fp16", "fp16Storage" }) {
+        const QJsonValue flag = object.value(QString::fromLatin1(key));
+        if (!flag.isUndefined() && !flag.isBool()) {
+            fail(where, std::string("\"") + key + "\" must be a boolean");
+        }
+    }
+    entry.fp16 = object.value(QStringLiteral("fp16")).toBool(false);
+    entry.fp16Storage = object.value(QStringLiteral("fp16Storage")).toBool(false);
 
     return entry;
 }
@@ -364,7 +377,9 @@ ModelRegistry::resolve(std::string_view id) const
     bool installed = std::filesystem::is_regular_file(directory / "config.json", ec);
     for (const std::string& file : resolution.entry->files) {
         const std::filesystem::path path = directory / file;
-        resolution.files.push_back(path.string());
+        if (!isNcnnBinFile(file)) {
+            resolution.files.push_back(path.string());
+        }
         installed = installed && std::filesystem::is_regular_file(path, ec);
     }
     resolution.status = installed ? AiModelStatus::eInstalled : AiModelStatus::eMissing;

@@ -27,6 +27,7 @@
 
 #include "Global/Macros.h"
 
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -51,6 +52,7 @@
 #include "Engine/Nodes/Scene/USDLayerBreak.h"
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Nodes/Scene/USDWrite.h"
+#include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
 
@@ -67,6 +69,19 @@ const char* const kAsset = "#usda 1.0\n"
                            "def Scope \"materials\"\n{\n"
                            "    def Material \"M\"\n    {\n    }\n"
                            "    def Material \"N\"\n    {\n    }\n}\n";
+
+// /chair/hero holds kPayloadSource through a payload; /chair/base binds outside it.
+const char* const kPayloadShot = "#usda 1.0\n"
+                                 "def Xform \"chair\"\n{\n"
+                                 "    def Xform \"hero\" (\n        prepend payload = @./source.usda@</src>\n    )\n    {\n    }\n"
+                                 "    def Mesh \"base\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
+                                 "        rel material:binding = </chair/mtl/stone>\n    }\n"
+                                 "    def Scope \"mtl\"\n    {\n        def Material \"stone\"\n        {\n        }\n    }\n}\n";
+const char* const kPayloadSource = "#usda 1.0\n"
+                                   "def Xform \"src\"\n{\n"
+                                   "    def Mesh \"seat\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
+                                   "        rel material:binding = </src/mtl/wood>\n    }\n"
+                                   "    def Scope \"mtl\"\n    {\n        def Material \"wood\"\n        {\n        }\n    }\n}\n";
 
 void
 setString(const NodePtr& node,
@@ -102,6 +117,13 @@ collectSpecs(const PXR_NS::SdfPrimSpecHandle& spec,
         specs->push_back(child);
         collectSpecs(child, specs);
     }
+}
+
+bool
+hasBinding(const PXR_NS::SdfLayerHandle& layer,
+           const char* relationshipPath)
+{
+    return layer && bool(layer->GetRelationshipAtPath(PXR_NS::SdfPath(relationshipPath)));
 }
 
 std::vector<PXR_NS::SdfPrimSpecHandle>
@@ -153,6 +175,21 @@ protected:
         return payload;
     }
 
+    // The layer the node emitted for an evaluation in context.
+    static PXR_NS::SdfLayerRefPtr evaluateLayer(const NodePtr& node,
+                                                const SceneEvaluationContext& context)
+    {
+        ScenePayload payload;
+        std::string error;
+
+        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk,
+                  node->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0), context), &payload, &error))
+            << error;
+        const std::vector<SceneLayerEntry> layers = SceneOps::getLayers(payload);
+
+        return layers.empty() ? PXR_NS::SdfLayerRefPtr() : layers.back().layer;
+    }
+
     static QString message(const NodePtr& node)
     {
         QString text;
@@ -178,15 +215,21 @@ protected:
         return node;
     }
 
-    NodePtr asset()
+    QString writeFile(const char* name,
+                      const char* text)
     {
         EXPECT_TRUE(_dir.isValid());
-        const QString path = _dir.filePath(QString::fromUtf8("asset.usda"));
+        const QString path = _dir.filePath(QString::fromUtf8(name));
         QFile file(path);
         EXPECT_TRUE(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
-        file.write(kAsset);
+        file.write(text);
         file.close();
 
+        return path;
+    }
+
+    NodePtr reading(const QString& path)
+    {
         NodePtr reader = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
         EXPECT_TRUE(bool(reader));
         KnobFile* knob = reader ? dynamic_cast<KnobFile*>(reader->getKnobByName(kUSDReadParamFile).get()) : NULL;
@@ -196,6 +239,18 @@ protected:
         }
 
         return reader;
+    }
+
+    NodePtr asset()
+    {
+        return reading(writeFile("asset.usda", kAsset));
+    }
+
+    NodePtr payloadAsset()
+    {
+        writeFile("source.usda", kPayloadSource);
+
+        return reading(writeFile("shot.usda", kPayloadShot));
     }
 
     NodePtr assign(const NodePtr& input,
@@ -364,4 +419,46 @@ TEST_F(USDBakeLookTest, MaterialsScopeOnlyEnabledUnderRoot)
     EXPECT_FALSE(scope->isEnabled(0));
     location->setValue((int)USDBakeLook::eMaterialsLocationUnderRoot);
     EXPECT_TRUE(scope->isEnabled(0));
+}
+
+// A viewer that leaves a payload unloaded bakes a partial look and names the payload; a write of
+// the same graph loads everything and bakes the whole look. Neither reuses the other's layer, and
+// the write leaves the viewer's warning in place.
+TEST_F(USDBakeLookTest, BakeKeysItsLayerOnTheLoadSet)
+{
+    NodePtr brk = after(PLUGINID_NATRON_USDLAYERBREAK, payloadAsset());
+    NodePtr bake = after(PLUGINID_NATRON_USDBAKELOOK, brk);
+    ASSERT_TRUE(brk && bake);
+    const SceneEvaluationContext viewer(SceneEvaluationContext::makeId(), std::make_shared<const SceneLoadSet>(SceneLoadSet::none()));
+
+    const PXR_NS::SdfLayerRefPtr partial = evaluateLayer(bake, viewer);
+    ASSERT_TRUE(bool(partial));
+    EXPECT_TRUE(hasBinding(partial, "/chair/base.material:binding"));
+    EXPECT_FALSE(hasBinding(partial, "/chair/hero/seat.material:binding"));
+    EXPECT_TRUE(message(bake).contains(QString::fromUtf8("/chair/hero"))) << message(bake).toStdString();
+
+    const QString path = _dir.filePath(QString::fromUtf8("out/look.usda"));
+    ASSERT_TRUE(bool(writeTo(bake, path)));
+    PXR_NS::SdfLayerRefPtr written = PXR_NS::SdfLayer::FindOrOpen(path.toStdString());
+    ASSERT_TRUE(bool(written));
+    EXPECT_TRUE(hasBinding(written, "/chair/base.material:binding"));
+    EXPECT_TRUE(hasBinding(written, "/chair/hero/seat.material:binding"));
+    EXPECT_TRUE(message(bake).contains(QString::fromUtf8("/chair/hero"))) << message(bake).toStdString();
+
+    const PXR_NS::SdfLayerRefPtr complete = evaluateLayer(bake, SceneEvaluationContext());
+    ASSERT_TRUE(bool(complete));
+    EXPECT_NE(get_pointer(partial), get_pointer(complete));
+    EXPECT_TRUE(hasBinding(complete, "/chair/hero/seat.material:binding"));
+
+    const PXR_NS::SdfLayerRefPtr again = evaluateLayer(bake, viewer);
+    ASSERT_TRUE(bool(again));
+    EXPECT_NE(get_pointer(complete), get_pointer(again));
+    EXPECT_FALSE(hasBinding(again, "/chair/hero/seat.material:binding"));
+    EXPECT_TRUE(message(bake).contains(QString::fromUtf8("/chair/hero"))) << message(bake).toStdString();
+
+    const SceneEvaluationContext loaded(SceneEvaluationContext::makeId(), SceneLoadSet::everything());
+    const PXR_NS::SdfLayerRefPtr full = evaluateLayer(bake, loaded);
+    ASSERT_TRUE(bool(full));
+    EXPECT_TRUE(hasBinding(full, "/chair/hero/seat.material:binding"));
+    EXPECT_FALSE(message(bake).contains(QString::fromUtf8("/chair/hero"))) << message(bake).toStdString();
 }

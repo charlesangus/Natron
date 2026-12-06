@@ -791,7 +791,7 @@ remapPathValue(const PXR_NS::VtValue& value,
     return PXR_NS::VtValue();
 }
 
-// samples with every time multiplied by scale.
+// An empty value when samples is not a time-sample map, so the caller copies it unscaled.
 PXR_NS::VtValue
 scaleTimeSamples(const PXR_NS::VtValue& samples,
                  double scale)

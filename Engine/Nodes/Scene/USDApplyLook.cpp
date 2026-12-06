@@ -112,6 +112,10 @@ describeCheck(const LookCheckReport& report)
         lines += EffectInstance::tr("These prims sit inside instances, where USD ignores the look's bindings: %1")
                      .arg(SceneLook::namePaths(report.instanceBlockedPrims, report.instanceBlockedCount));
     }
+    if (report.unloadedCount > 0) {
+        lines += EffectInstance::tr("%1 prims the look binds lie below payloads that are not loaded, so they are not checked.")
+                     .arg((qulonglong)report.unloadedCount);
+    }
     if (!report.expressionCollections.empty()) {
         lines += EffectInstance::tr("These collections the look binds select their members by expression, so the prims they "
                                     "bind are not checked: %1")
@@ -500,7 +504,7 @@ USDApplyLook::renderScene(const SceneRenderActionArgs& args,
         // Flattened even without sublayers: that anchors the file's relative asset paths, which a
         // copy into this node's layer would otherwise resolve against the wrong directory.
         if (!look.layer) {
-            const PXR_NS::UsdStageRefPtr stage = SceneOps::openStage(look.file);
+            const PXR_NS::UsdStageRefPtr stage = SceneOps::openStage(look.file, PXR_NS::UsdStage::LoadNone);
             look.layer = stage ? PXR_NS::UsdUtilsFlattenLayerStack(stage, "look") : PXR_NS::SdfLayerRefPtr();
             if (!look.layer) {
                 *errorMessage = tr("USD could not flatten %1.").arg(QString::fromStdString(path)).toStdString();
@@ -773,6 +777,10 @@ USDApplyLook::renderScene(const SceneRenderActionArgs& args,
                 LookMapping mapping;
                 mapping.sourceRoot = root->GetPath();
                 mergeCheck(SceneLook::checkLook(stage, look.layer, mapping, checkOptions), &report);
+                if (report.aborted || aborted()) {
+                    report.aborted = true;
+                    break;
+                }
             }
         }
         // A cancelled check is not cached, so the next evaluation checks again.

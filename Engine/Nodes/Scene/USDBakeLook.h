@@ -109,10 +109,18 @@ private:
     KnobStringWPtr _materialsScope;
     KnobBoolWPtr _includeUnboundMaterials;
 
+    struct Findings {
+        std::string unloadedPayloads;
+        std::string others;
+    };
+
     // What the bake of one input, load set and settings found, by a digest of them: a memoized layer is not
     // authored again, so its findings are kept to show the warning on every evaluation.
     std::mutex _findingsMutex;
-    std::map<U64, std::string> _findings;
+    std::map<U64, Findings> _findings;
+    // The unloaded payloads the last viewer evaluation found. A write loads everything and would
+    // otherwise clear the line while the viewer still shows the partial bake.
+    std::string _viewerUnloadedPayloads;
 };
 
 NATRON_NAMESPACE_EXIT

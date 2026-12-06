@@ -43,15 +43,23 @@ NATRON_NAMESPACE_ENTER
 
 namespace {
 std::string
-describeFindings(const LookReport& report)
+describeUnloadedPayloads(const LookReport& report)
+{
+    if (report.unloadedPayloads.empty()) {
+        return std::string();
+    }
+
+    return EffectInstance::tr("These prims have payloads that are not loaded, so the look below them is not baked: %1. "
+                              "Load them in the viewer to see it; a USDWrite loads everything and bakes it.")
+        .arg(SceneLook::namePaths(report.unloadedPayloads, report.unloadedPayloads.size()))
+        .toStdString();
+}
+
+std::string
+describeOtherFindings(const LookReport& report)
 {
     QStringList lines;
 
-    if (!report.unloadedPayloads.empty()) {
-        lines += EffectInstance::tr("These prims have payloads that are not loaded, so the look below them is not baked: %1. "
-                                    "Load them in the viewer to see it; a USDWrite loads everything and bakes it.")
-                     .arg(SceneLook::namePaths(report.unloadedPayloads, report.unloadedPayloads.size()));
-    }
     if (!report.instanceProxyBindings.empty()) {
         lines += EffectInstance::tr("These bindings sit inside instances, where USD ignores a binding laid over the instanced prim: %1")
                      .arg(SceneLook::namePaths(report.instanceProxyBindings, report.instanceProxyBindings.size()));
@@ -265,7 +273,9 @@ USDBakeLook::renderScene(const SceneRenderActionArgs& args,
             if (_findings.size() > 16) {
                 _findings.clear();
             }
-            _findings[findingsKey] = describeFindings(report);
+            Findings& findings = _findings[findingsKey];
+            findings.unloadedPayloads = describeUnloadedPayloads(report);
+            findings.others = describeOtherFindings(report);
         }
 
         return true;
@@ -291,9 +301,16 @@ USDBakeLook::renderScene(const SceneRenderActionArgs& args,
     }
     {
         std::lock_guard<std::mutex> lock(_findingsMutex);
-        const std::map<U64, std::string>::const_iterator found = _findings.find(findingsKey);
-        if (found != _findings.end() && !found->second.empty()) {
-            warnings += QString::fromStdString(found->second);
+        const std::map<U64, Findings>::const_iterator found = _findings.find(findingsKey);
+        const bool forViewer = (args.context.id != 0) || !args.context.includesEverything();
+        if (forViewer) {
+            _viewerUnloadedPayloads = (found != _findings.end()) ? found->second.unloadedPayloads : std::string();
+        }
+        if (found != _findings.end() && !found->second.others.empty()) {
+            warnings += QString::fromStdString(found->second.others);
+        }
+        if (!_viewerUnloadedPayloads.empty()) {
+            warnings += QString::fromStdString(_viewerUnloadedPayloads);
         }
     }
     if (warnings.isEmpty()) {

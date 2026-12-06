@@ -46,3 +46,6 @@ Two tests failed in ship gates of changes that did not touch their code, both on
   - size: M
 
 **Verification gate:** build + `ctest -R "GeoSpreadsheet"` green; the repeat run above shows no `FAILED`; PR CI green.
+
+## Decisions
+- 2026-12-06 (natron-executor-1): PR CI for this PR failed on a new flake from main. `WarpChainAbortLatencyTest`, merged with M765, hit ctest's 300 s limit in the debug build under parallel ctest; it passed at 162 s on the serial rerun. It fits this milestone's goal and would otherwise fail every PR, so it is fixed here: the timer-based latency tests are made fast in debug without weakening their bounds.

@@ -5583,6 +5583,7 @@ TexturePaintBase::commitStroke(bool land,
         }
     }
     notePaintBusy();
+    settlePaintIdle();
 }
 
 void
@@ -6755,6 +6756,8 @@ TexturePaintBase::getBaker()
     if (!_baker) {
         _baker.reset(new USDTexturePaintBaker);
         _bakerThread = _baker.get();
+        // After the last completion, once the baker no longer counts as baking.
+        QObject::connect(_baker.get(), &USDTexturePaintBaker::idle, this, [this]() { settlePaintIdle(); });
     }
 
     return _baker.get();
@@ -6818,6 +6821,14 @@ TexturePaintBase::notePaintBusy()
             self->pollPaintIdle();
         }
     });
+}
+
+void
+TexturePaintBase::settlePaintIdle()
+{
+    if (isPaintIdle()) {
+        pollPaintIdle();
+    }
 }
 
 void

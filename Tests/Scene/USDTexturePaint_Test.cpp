@@ -2537,6 +2537,38 @@ TEST_F(USDTexturePaintTest, PaintIdleWaitsForTheDirectPaintAndTheCatchUpOfStroke
     effect->setDirectPaintHookForTesting(nullptr);
 }
 
+TEST_F(USDTexturePaintTest, PaintIdleIsSetInTheTurnTheLastBakeCompletes)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedQuads(dir, &session);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    ASSERT_TRUE(bool(getKnob<KnobBool>(paint, kUSDTexturePaintParamPaintIdle)));
+    const double time = paint->getRotoContext()->getTimelineCurrentTime();
+    RotoLayerPtr buffer = effect->addSession(viewCamera());
+    ASSERT_TRUE(bool(buffer));
+    USDTexturePaint::setSessionPaintModel(buffer, USDTexturePaint::ePaintModelBuffer);
+    setColor(addBrushStroke(paint, buffer, eRotoStrokeTypeSolid, "buffered", kRedU, 0.5), 1., 0., 0.);
+    ASSERT_TRUE(effect->enqueueSessionBake(buffer, time, ViewIdx(0)));
+    EXPECT_FALSE(paintIdleKnob(paint)) << "a bake is queued";
+
+    // Checked after every event-loop turn, so that the 50 ms poll cannot account for it.
+    bool idleOnFirstTurn = false;
+    EXPECT_TRUE(pumpUntil([&]() {
+        if (effect->isBaking() || effect->isSessionBakePending(buffer)) {
+            return false;
+        }
+        idleOnFirstTurn = paintIdleKnob(paint);
+
+        return true;
+    },
+                          60000));
+    EXPECT_TRUE(idleOnFirstTurn) << "paintIdle trailed the last completion";
+}
+
 TEST_F(USDTexturePaintTest, PaintIdleWaitsForAnOpenPenStroke)
 {
     QTemporaryDir dir;

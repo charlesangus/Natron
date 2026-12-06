@@ -1409,6 +1409,8 @@ private:
     // Queues the request requestDirectPaint() recorded on the baker. Main thread.
     void enqueueDirectPaint();
     void pollPaintIdle();
+    // Sets paintIdle now when nothing is left, without waiting for the poll. Main thread.
+    void settlePaintIdle();
     // isPaintIdle() but for a frozen stroke. Main thread.
     bool isPaintWorkIdle() const WARN_UNUSED_RETURN;
     /**

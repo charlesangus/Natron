@@ -21,7 +21,7 @@ Nothing tests PopCollide with the particle solver in 2D mode: `Tests/Native/PopC
 
 ## Phase 817.1: Test
 
-- [ ] M817.P1.T1 — Test 2D-mode collisions against a z-oblique collider
+- [x] M817.P1.T1 — Test 2D-mode collisions against a z-oblique collider
   - files: `Tests/Native/PopCollide_Test.cpp` (fixture `PopCollideTest`, `fallingOnto` ~345, `SolverBouncesOffGroundPlane` ~961 as the model), `Engine/Nodes/Particles/ParticleSolverEnd.h` (`kParticleSolverEndParamSpace`), `Engine/Geo/GeoParticles.h` (`eGeoParticleSpace2D`)
   - approach: build a solver chain like `fallingOnto`, set the end node's space choice to 2D (as `Tests/Native/ParticleSolver2D_Test.cpp` ~240 does), and give it a collider whose surface is oblique in z (a plane or box rotated about the x axis by about 30 degrees, with the particle starting at z = 0 and moving in the xy plane). Pull several frames; assert P.z and v.z are 0 at every frame, and that the in-plane bounce and slide equal the reflection and tangent computed from the normal projected into the xy plane (with the restitution and friction used), within a loose float tolerance. Use only the old gtest API (`TEST_F`, `ASSERT_TRUE(ptr != NULL)`); no `GTEST_SKIP`.
   - verify: the new test builds and runs; record whether it passes or fails in the commit message. It must be a real assertion on the in-plane response, not only on z being zero.
@@ -29,7 +29,7 @@ Nothing tests PopCollide with the particle solver in 2D mode: `Tests/Native/PopC
 
 ## Phase 817.2: Fix if needed
 
-- [ ] M817.P2.T1 — Project collision normals into the plane in 2D mode (only if M817.P1.T1 fails)
+- [x] M817.P2.T1 — Project collision normals into the plane in 2D mode (only if M817.P1.T1 fails)
   - files: `Engine/Geo/GeoSdfCollide.cpp` (response code near ~741 and the normal read), `Engine/Geo/GeoSdfCollide.h`, `Engine/Nodes/Particles/PopCollide.cpp` (~428-433, ~538-541 where the step is set up)
   - approach: if M817.P1.T1 passes, this task is unnecessary: check it off with a note that no change was needed and stop. Otherwise add a planar flag to the collide step parameters, set it from the enclosing solver's space, and project the normal onto z = 0 and renormalise before the bounce, slide and stick responses; leave a zero-length projection as no response change. Include the flag in the node's hash (as `solverIntegrator()` is) so a space change re-simulates.
   - verify: `PopCollideTest` passes in full including the M817.P1.T1 test, and a 3D-mode test is unchanged; `HashFollowsSolverIntegrator`'s sibling check shows the hash changes with the space knob.

@@ -1222,6 +1222,7 @@ WavefrontShadeTables::lightGroups() const
 bool
 WavefrontShadeTables::buildTexels(const std::atomic<bool>* stop)
 {
+    const utilityProfile::Scope timed(utilityProfile::Stage::TexelPack);
     std::size_t total = 0;
 
     for (const UtilityTextureAssetConstPtr& asset : _textureAssets) {

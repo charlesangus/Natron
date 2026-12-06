@@ -105,6 +105,14 @@ enum class Stage : std::size_t {
     AnalyticBuild,
     AnalyticPlan,
     AnalyticResolve,
+    // A texture's file opened and its pixels read, its pixels converted to linear float, its mip levels built, all
+    // inside ShadeTables on the thread that loads it; then every image and level packed into the one texel table,
+    // and that table copied to the device, whose gpu_ms is the copies' device time.
+    TextureDecode,
+    TextureConvert,
+    TextureMips,
+    TexelPack,
+    TextureUpload,
     Count
 };
 

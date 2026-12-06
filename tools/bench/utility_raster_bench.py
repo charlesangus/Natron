@@ -54,6 +54,15 @@
 #   BENCH_SEQUENCE     1 also renders, after the timed sessions, frames 1 to BENCH_FRAMES as one render per mode and
 #                      pass count, one "sequence" record each: its wall against the one-frame renders, and from the
 #                      profile's spans whether the Write of each frame ran while the next frame's region rendered
+#   BENCH_PLATES       N > 0 renders the heavy animated-texture case instead: the card becomes N strips, each with its
+#                      own USDProject3D whose plate is a CheckerBoard of the project format BENCH_PLATE_FORMAT (default
+#                      4K_DCP, 4096x2160) with its colour keyed at every frame, so every plate is a new texture every
+#                      frame, as a projected image sequence is. Raster only, BENCH_PASSES default "1 32" (the pass
+#                      counts need not be squares), no blur gate. After the stage tables, a "texture cost" table
+#                      sets the texture path (the plates' renders and exports, decode, convert, mips, texel pack and
+#                      upload with its device time) against the passes and the Write, for frame 1 and frames 2+,
+#                      and one "texture_cost" record a mode, pass count and frame group is written
+#   BENCH_PLATES_STATIC  1 leaves the plates' colour unkeyed, so the same table shows what unchanged textures cost
 #   NATRON_UTILITY_PROFILE  the renderer's profile, one JSON line a frame; read back when set
 #   BENCH_DRY_RUN      1 writes the stage, prints the plan and renders nothing; needs no Natron
 #   BENCH_BLUR_CHECK   space-separated PNG paths: prints each one's blur record and exits 3 if any shows no blur;
@@ -86,7 +95,10 @@ import zlib
 DRY_RUN = os.environ.get("BENCH_DRY_RUN") == "1"
 RENDER_DIR = os.environ.get("BENCH_RENDER_DIR", "/tmp")
 OUT = os.environ.get("BENCH_OUT", "")
-PASSES = [int(s) for s in os.environ.get("BENCH_PASSES", "1 4 16 64").split()]
+PLATES = int(os.environ.get("BENCH_PLATES", "0"))
+PLATE_FORMAT = os.environ.get("BENCH_PLATE_FORMAT", "4K_DCP")
+PLATES_STATIC = os.environ.get("BENCH_PLATES_STATIC", "0") == "1"
+PASSES = [int(s) for s in os.environ.get("BENCH_PASSES", "1 32" if PLATES else "1 4 16 64").split()]
 FRAMES = int(os.environ.get("BENCH_FRAMES", "6"))
 SESSIONS = int(os.environ.get("BENCH_SESSIONS", "3"))
 WARMUPS = int(os.environ.get("BENCH_WARMUPS", "1"))
@@ -106,7 +118,7 @@ VIEWER_PASSES = [int(s) for s in os.environ.get("BENCH_VIEWER_PASSES", "1 4").sp
 SEQUENCE = os.environ.get("BENCH_SEQUENCE", "0") == "1"
 UTILITY_ID = "HdNatronUtilityRendererPlugin"
 FALLBACK_TEXT = "Render Mode is Raster, but"
-MODES = ("Ray", "Raster")
+MODES = ("Raster",) if PLATES else ("Ray", "Raster")
 
 STAGE_HEAD = """#usda 1.0
 (
@@ -129,17 +141,18 @@ def Xform "World"
         uniform token[] xformOpOrder = ["xformOp:translate"]
     }
 
-    def Mesh "Card"
-    {
-        uniform token subdivisionScheme = "none"
-        int[] faceVertexCounts = [4]
-        int[] faceVertexIndices = [0, 1, 2, 3]
-        point3f[] points = [(-6, -4, 0), (6, -4, 0), (6, 4, 0), (-6, 4, 0)]
-        double3 xformOp:translate.timeSamples = {%(card)s}
+%(cards)s}
+"""
+
+
+CARD_BODY = """        double3 xformOp:translate.timeSamples = {%(card)s}
         float xformOp:rotateY.timeSamples = {%(turn)s}
         uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateY"]
-    }
-}
+"""
+MESH_BODY = """        uniform token subdivisionScheme = "none"
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = %(points)s
 """
 
 
@@ -153,7 +166,19 @@ def stage_text(frames):
     camera = ", ".join("%g: (%g, 0, 10)" % (t, 0.25 * sign(k)) for k, t in enumerate(times, -1))
     card = ", ".join("%g: (%g, 0, 0)" % (t, -0.3 * sign(k)) for k, t in enumerate(times, -1))
     turn = ", ".join("%g: %g" % (t, 4 * sign(k)) for k, t in enumerate(times, -1))
-    return STAGE_HEAD % {"camera": camera, "card": card, "turn": turn}
+    moves = {"card": card, "turn": turn}
+    if PLATES == 0:
+        cards = '    def Mesh "Card"\n    {\n' + MESH_BODY % {"points": "[(-6, -4, 0), (6, -4, 0), (6, 4, 0), (-6, 4, 0)]"} + CARD_BODY % moves + "    }\n"
+    else:
+        # The plates tile the same 12 by 8 card, one strip each, so every plate is seen and none hides another.
+        width = 12.0 / PLATES
+        cards = '    def Xform "Card"\n    {\n' + CARD_BODY % moves
+        for k in range(PLATES):
+            left = -6.0 + k * width
+            points = "[(%g, -4, 0), (%g, -4, 0), (%g, 4, 0), (%g, 4, 0)]" % (left, left + width, left + width, left)
+            cards += '        def Mesh "Tile%d"\n        {\n' % k + MESH_BODY % {"points": points} + "        }\n"
+        cards += "    }\n"
+    return STAGE_HEAD % {"camera": camera, "cards": cards}
 
 
 # Over the one-frame shutter of any frame the camera pans 0.5 units, so the plate at the card's depth moves 0.5 / 15
@@ -352,6 +377,8 @@ def write_stage():
 
 
 def side_of(passes):
+    if PLATES:
+        return passes
     side = int(round(math.sqrt(passes)))
     if passes < 1 or side * side != passes:
         raise RuntimeError("BENCH_PASSES holds %d, which is not a square: Ray draws side * side samples a pixel" % passes)
@@ -359,7 +386,7 @@ def side_of(passes):
 
 
 def gated(passes):
-    return passes >= BLUR_PASSES
+    return not PLATES and passes >= BLUR_PASSES
 
 
 def plan():
@@ -500,6 +527,61 @@ def stage_report(records, label="all frames"):
     return fits
 
 
+TEXTURE_STAGES = ("texture_decode", "texture_convert", "texture_mips", "texel_pack", "texture_upload")
+TEXTURE_SPANS = ("live_texture_render", "live_texture_export")
+
+
+def texture_cost(profile, attribution, writer_name):
+    """One frame's texture path, from its profile record and its span attribution: each texture stage's and span's own
+    time, the upload's device time, and the passes and the Write to set them against."""
+    stages = profile["stages"] if profile else {}
+    own = attribution["own_ms"] if attribution else {}
+    cost = dict((name, stages.get(name, {}).get("ms", 0.0)) for name in TEXTURE_STAGES)
+    cost.update((name, own.get(name, 0.0)) for name in TEXTURE_SPANS)
+    cost["texture_upload_gpu_ms"] = stages.get("texture_upload", {}).get("gpu_ms", 0.0)
+    cost["passes_ms"] = profile["pass_ms"]["sum"] if profile else 0.0
+    cost["raster_gpu_ms"] = profile.get("raster_gpu_ms", 0.0) if profile else 0.0
+    cost["write_ms"] = own.get("scheduler_task " + writer_name, 0.0)
+    cost["wall_ms"] = attribution["wall_ms"] if attribution else 0.0
+    cost["textures_ms"] = sum(cost[name] for name in TEXTURE_STAGES + TEXTURE_SPANS)
+    return cost
+
+
+def texture_report(frames, label):
+    """Prints, per pass count, the mean texture path against the passes and the Write over frames that carry one, and
+    says whether the textures cost more than every other part; one "texture_cost" record each."""
+    mine = [r for r in frames if r.get("texture")]
+    if not mine:
+        return
+    rows = list(TEXTURE_SPANS) + list(TEXTURE_STAGES) + ["texture_upload_gpu_ms"]
+    for mode in MODES:
+        counts = sorted(set(r["passes"] for r in mine if r["mode"] == mode))
+        if not counts:
+            continue
+        log("%s texture cost, %s, ms per frame (mean over frames; %d plates of %s, %s)" % (
+            mode, label, PLATES, PLATE_FORMAT, "unchanged" if PLATES_STATIC else "new every frame"))
+        log("  %-28s" % "" + "".join(" %10s" % ("%d p" % c) for c in counts))
+        means = {}
+        for c in counts:
+            here = [r["texture"] for r in mine if r["mode"] == mode and r["passes"] == c]
+            means[c] = dict((k, sum(t[k] for t in here) / len(here)) for k in here[0])
+            means[c]["frames"] = len(here)
+        table = [(name, name) for name in rows] + [("texture path total (cpu)", "textures_ms"), ("raster passes (host)", "passes_ms"),
+                                                    ("raster passes (device)", "raster_gpu_ms"), ("Write", "write_ms"), ("wall", "wall_ms")]
+        for title, key in table:
+            log("  %-28s%s" % (title, "".join(" %10.3f" % means[c][key] for c in counts)))
+        for c in counts:
+            m = means[c]
+            others = {"raster passes": m["passes_ms"], "Write": m["write_ms"]}
+            biggest = max(others, key=others.get)
+            verdict = "textures cost more than %s" % biggest if m["textures_ms"] > others[biggest] else "%s costs more than the textures" % biggest
+            share = 100.0 * m["textures_ms"] / m["wall_ms"] if m["wall_ms"] > 0 else float("nan")
+            log("  %d passes: texture path %.1f ms of %.1f ms wall (%.0f%%), passes %.1f ms, Write %.1f ms: %s" % (
+                c, m["textures_ms"], m["wall_ms"], share, m["passes_ms"], m["write_ms"], verdict))
+            emit({"record": "texture_cost", "mode": mode, "frames_group": label, "passes": c, "plates": PLATES, "plate_format": PLATE_FORMAT,
+                  "static": PLATES_STATIC, "mean_ms": dict((k, round(v, 3)) for k, v in m.items())})
+
+
 def span_key(span):
     # A scheduler task is one node's: tasks of different nodes are told apart.
     if span["name"] == "scheduler_task" and span.get("node"):
@@ -632,27 +714,48 @@ def make_writer(path, source):
     return writer
 
 
+def build_plate(index):
+    plate = make("CheckerBoard")
+    extent = plate.getParam("extent")
+    extent.set("project")
+    if extent.getOption(extent.get()) != "project":
+        raise RuntimeError("the plate's extent is not the project's format")
+    plate.getParam("boxSize").set(160.0, 160.0)
+    plate.getParam("lineWidth").set(0.0)
+    color = plate.getParam("color0")
+    if not PLATES_STATIC:
+        for frame in range(0, FRAMES + 2):
+            color.setValueAtTime(0.1 + 0.03 * frame + 0.05 * index, frame, 0)
+    return plate
+
+
 def build(stage):
     read = make("USDRead")
     read.getParam("filename").setValue(stage)
-    checker = make("CheckerBoard")
-    checker.getParam("boxSize").set(120.0, 120.0)
-    checker.getParam("lineWidth").set(0.0)
-    centerline = checker.getParam("centerlineWidth")
-    if centerline is not None:
-        centerline.set(0.0)
+    if PLATES:
+        app.getProjectParam("outputFormat").set(PLATE_FORMAT)
+    checker = None if PLATES else make("CheckerBoard")
+    if checker is not None:
+        checker.getParam("boxSize").set(120.0, 120.0)
+        checker.getParam("lineWidth").set(0.0)
+        centerline = checker.getParam("centerlineWidth")
+        if centerline is not None:
+            centerline.set(0.0)
     camera = make("USDCamera")
     camera.getParam("translate").set(0.0, 0.0, 10.0)
     camera.getParam("focalLength").set(24.0)
     camera.getParam("horizontalAperture").set(36.0)
     camera.getParam("verticalAperture").set(20.25)
-    project = make("USDProject3D")
-    project.connectInput(0, checker)
-    project.connectInput(1, camera)
-    assign = make("USDAssignMaterial")
-    assign.getParam("primPattern").set("/World/Card")
-    assign.connectInput(0, read)
-    assign.connectInput(1, project)
+    assign = read
+    for index in range(max(PLATES, 1)):
+        project = make("USDProject3D")
+        project.connectInput(0, build_plate(index) if PLATES else checker)
+        project.connectInput(1, camera)
+        following = make("USDAssignMaterial")
+        following.getParam("primPattern").set("/World/Card/Tile%d" % index if PLATES else "/World/Card")
+        following.connectInput(0, assign)
+        following.connectInput(1, project)
+        assign = following
     settings = make("USDRenderSettings")
     settings.connectInput(0, assign)
     render = make("USDRender")
@@ -668,7 +771,7 @@ def build(stage):
         time.sleep(0.2)
     camera_param.set("/World/Cam")
     settings.getParam("defaultRenderer").set(UTILITY_ID)
-    if SIZE != (1920, 1080):
+    if SIZE != (1920, 1080) or PLATES:
         settings.getParam("NatronParamFormatSize").set(SIZE[0], SIZE[1])
     return settings, render, timing, gate
 
@@ -850,7 +953,8 @@ def run():
     def configure(mode, passes):
         state["seed"] += 1
         knobs["RenderMode"].set(mode)
-        knobs["PixelSamples"].set(side_of(passes))
+        if not PLATES:
+            knobs["PixelSamples"].set(side_of(passes))
         knobs["RasterSamples"].set(passes)
         knobs["Seed"].set(state["seed"])
 
@@ -898,6 +1002,8 @@ def run():
                               "profile_device": profile.get("device") if profile else None}
                     if tail:
                         record["attribution"] = span_attribution(tail.spans, state["window"][0], state["window"][1])
+                        if PLATES:
+                            record["texture"] = texture_cost(profile, record["attribution"], str(timing.getScriptName()))
                     frames.append(record)
                     record = dict(record)
                     if profile:
@@ -921,6 +1027,8 @@ def run():
             log("no profile records came back: this build has no NATRON_UTILITY_PROFILE support")
         span_report([r for r in frames if r["frame"] == 1], "frame 1")
         span_report([r for r in frames if r["frame"] > 1], "frames 2+")
+        texture_report([r for r in frames if r["frame"] == 1], "frame 1")
+        texture_report([r for r in frames if r["frame"] > 1], "frames 2+")
 
     if SEQUENCE:
         run_sequences(configure, render, timing, frames, tail, failures)

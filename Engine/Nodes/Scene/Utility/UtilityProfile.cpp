@@ -470,6 +470,16 @@ stageName(Stage stage)
         return "analytic_plan";
     case Stage::AnalyticResolve:
         return "analytic_resolve";
+    case Stage::TextureDecode:
+        return "texture_decode";
+    case Stage::TextureConvert:
+        return "texture_convert";
+    case Stage::TextureMips:
+        return "texture_mips";
+    case Stage::TexelPack:
+        return "texel_pack";
+    case Stage::TextureUpload:
+        return "texture_upload";
     case Stage::Count:
         break;
     }

@@ -1176,6 +1176,13 @@ WavefrontGpu::Implementation::uploadChunked(const void* data,
                                             const std::atomic<bool>& stop)
 {
     gpu::GpuBufferHandle buffer;
+    // The texel table dwarfs the other tables, so it is timed apart from them.
+    const bool timesTexels = std::strcmp(what, "texels") == 0;
+    std::optional<utilityProfile::Scope> timed;
+
+    if (timesTexels) {
+        timed.emplace(utilityProfile::Stage::TextureUpload);
+    }
 
     out = gpu::GpuBufferHandle();
     if (gpu::GpuStatus s = pool.acquire(std::max<VkDeviceSize>(bytes, kMinTableBytes), buffer); !s) {
@@ -1197,12 +1204,25 @@ WavefrontGpu::Implementation::uploadChunked(const void* data,
             return false;
         }
         std::memcpy(staging->mapped(), static_cast<const unsigned char*>(data) + first, chunk);
+
+        const std::uint32_t pair = (timesTexels && utilityProfile::enabled()) ? takeTimestamp() : kNoTimestamp;
+
+        if (pair != kNoTimestamp) {
+            ctx->resetQueries(timestamps, 2 * pair, 2);
+            ctx->writeTimestamp(timestamps, 2 * pair);
+        }
         if (gpu::GpuStatus s = ctx->copyBuffer(*staging, 0, buffer.buffer(), first, chunk); !s) {
             return fail(std::string("WavefrontGpu could not upload its ") + what, s);
+        }
+        if (pair != kNoTimestamp) {
+            ctx->writeTimestamp(timestamps, 2 * pair + 1);
         }
         ctx->hold(std::move(staging));
         if (gpu::GpuStatus s = ctx->submitAndWait(); !s) {
             return fail(std::string("WavefrontGpu could not upload its ") + what, s);
+        }
+        if (const std::uint64_t ns = readPair(timestamps, pair, timestampMask); ns > 0) {
+            utilityProfile::addGpuTime(utilityProfile::Stage::TextureUpload, static_cast<double>(ns) / 1e6);
         }
     }
     out = std::move(buffer);

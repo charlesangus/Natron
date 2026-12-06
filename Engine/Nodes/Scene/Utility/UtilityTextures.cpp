@@ -23,12 +23,14 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "UtilityTextures.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 
 #include <pxr/base/gf/half.h>
 #include <pxr/base/tf/fileUtils.h>
@@ -211,6 +213,7 @@ UtilityTexturePool::loadImage(const std::string& path,
     const HioImage::SourceColorSpace source = colorSpace == UtilityTextureRef::eColorSpaceRaw ? HioImage::Raw
         : colorSpace == UtilityTextureRef::eColorSpaceSRGB                                    ? HioImage::SRGB
                                                                                               : HioImage::Auto;
+    std::optional<utilityProfile::Scope> decodeTimed(std::in_place, utilityProfile::Stage::TextureDecode);
     const HioImageSharedPtr reader = HioImage::OpenForReading(path, 0, 0, source, true);
 
     if (!reader) {
@@ -246,6 +249,7 @@ UtilityTexturePool::loadImage(const std::string& path,
 
         return UtilityTextureImageConstPtr();
     }
+    decodeTimed.reset();
 
     const bool integer = type != HioTypeHalfFloat && type != HioTypeFloat;
     const bool decode = type == HioTypeUnsignedByteSRGB
@@ -262,6 +266,8 @@ UtilityTexturePool::loadImage(const std::string& path,
             image->metadataWrap[dimension] = wrapOfAddressMode(mode);
         }
     }
+    const utilityProfile::Scope convertTimed(utilityProfile::Stage::TextureConvert);
+
     image->texels.resize(pixelCount);
     for (std::size_t p = 0; p < pixelCount; ++p) {
         if (p % kStopPollTexels == 0 && stopped(stop)) {
@@ -284,6 +290,8 @@ UtilityTexturePool::loadImage(const std::string& path,
         image->texels[p] = expand(c, components);
         image->translucent = image->translucent || image->texels[p][3] < 1.f;
     }
+    const utilityProfile::Scope mipsTimed(utilityProfile::Stage::TextureMips);
+
     if (!buildMips(image.get(), stop)) {
         return UtilityTextureImageConstPtr();
     }

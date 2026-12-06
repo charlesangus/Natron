@@ -772,6 +772,8 @@ LiveTextureStore::exportToSharedMemory(const std::string& uri)
     int errorNumber = 0;
     std::string what;
     const auto write = [&]() {
+        const utilityProfile::Span timed("live_texture_export", [&uri]() { return nodeNameOfUri(uri); });
+
         return LiveTextureSharedMemory::exportImage(uri, source->getWidth(), source->getHeight(), source->getRow(0), &file, &errorNumber, &what, aborted);
     };
     bool exported = write();

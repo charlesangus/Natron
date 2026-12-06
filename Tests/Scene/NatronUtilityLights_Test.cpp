@@ -136,10 +136,11 @@ std::string
 whiteSphere(const char* name,
             double x,
             double y,
-            double z)
+            double z,
+            double radius = 1.)
 {
     return std::string("def Sphere \"") + name + "\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
-        + "    double radius = 1\n" + translate(x, y, z) + kBoundWhite + "}\n";
+        + "    double radius = " + std::to_string(radius) + "\n" + translate(x, y, z) + kBoundWhite + "}\n";
 }
 
 // A distant light of the given intensity whose rays leave it along -Z turned about Y by degrees, so that
@@ -1054,9 +1055,12 @@ TEST(NatronUtilityLights, RaysThatMissShowTheDomeBesideGeometry)
     EXPECT_FLOAT_EQ(1.f, ball[3]);
 }
 
+// A ball the rays through the frame's middle four pixels by four hit, and no others: a unit ball covers no pixel centre.
+const double kCentreBallRadius = 3.;
+
 TEST(NatronUtilityLights, ADomeHiddenFromTheCameraLeavesMissesTransparentAndStillLightsTheBall)
 {
-    LitRender render(whiteSphere("Ball", 0., 0., 0.) + kBlueDome);
+    LitRender render(whiteSphere("Ball", 0., 0., 0., kCentreBallRadius) + kBlueDome);
 
     render.setDevice(kUtilityDeviceCpu);
     render.render();
@@ -1102,7 +1106,7 @@ def Material "Veil" {
 std::string
 veilCard()
 {
-    return std::string("def Mesh \"Veil\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
+    return std::string("def Mesh \"Card\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {\n"
                        "    int[] faceVertexCounts = [4]\n"
                        "    int[] faceVertexIndices = [0, 1, 2, 3]\n"
                        "    point3f[] points = [(-20, -20, 5), (20, -20, 5), (20, 20, 5), (-20, 20, 5)]\n"
@@ -1334,7 +1338,7 @@ TEST(NatronUtilityLights, GpuHidesTheDomeFromTheCameraAsTheCpuDoes)
     }
 
     for (int scene = 0; scene < 2; ++scene) {
-        LitRender render(scene == 0 ? whiteSphere("Ball", 0., 0., 0.) + kBlueDome : veilCard() + kBlueDome);
+        LitRender render(scene == 0 ? whiteSphere("Ball", 0., 0., 0., kCentreBallRadius) + kBlueDome : veilCard() + kBlueDome);
 
         render.setMaxRayDepth(1);
         render.setReflectionDepth(0);

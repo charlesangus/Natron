@@ -87,12 +87,15 @@ try:
     def close(a, b):
         return abs(a - b) < 1e-6
 
-    # An RGBA colour param's set takes four values; its alpha is left as it is.
+    # ColorParam.set takes four values even for an RGB param; an alpha the param holds is left as it is.
     def set_rgb(p, rgb):
-        if p.getNumDimensions() == 4:
-            p.set(rgb[0], rgb[1], rgb[2], p.getValue(3))
-        else:
-            p.set(rgb[0], rgb[1], rgb[2])
+        alpha = 1.0
+        if p.getNumDimensions() > 3:
+            try:
+                alpha = p.getValue(3)
+            except Exception:
+                alpha = 1.0
+        p.set(rgb[0], rgb[1], rgb[2], alpha)
 
     def read(p, kind):
         if kind == "choice":

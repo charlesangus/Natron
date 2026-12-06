@@ -277,12 +277,34 @@ LookBaker::copyMaterial(const PXR_NS::SdfPath& source)
     if (!material) {
         return true;
     }
-    for (const PXR_NS::UsdPrim& prim : PXR_NS::UsdPrimRange(material, PXR_NS::UsdTraverseInstanceProxies())) {
+    // A baked look read back defines its materials under an over root, so they are not UsdPrimIsDefined.
+    const PXR_NS::Usd_PrimFlagsPredicate walked = _options.includeOvers ? PXR_NS::Usd_PrimFlagsPredicate(PXR_NS::UsdPrimIsActive && PXR_NS::UsdPrimIsLoaded && !PXR_NS::UsdPrimIsAbstract)
+                                                                        : PXR_NS::Usd_PrimFlagsPredicate(PXR_NS::UsdPrimDefaultPredicate);
+    for (const PXR_NS::UsdPrim& prim : PXR_NS::UsdPrimRange(material, PXR_NS::UsdTraverseInstanceProxies(walked))) {
         if (cancelled()) {
             return false;
         }
         if (!_copy.copyPrim(prim, remap(prim.GetPath()))) {
             return failAt(_copy.failedPath());
+        }
+    }
+    if (!_options.includeOvers || (remap(source) != source)) {
+        return true;
+    }
+    // The scopes such a look defines between its root and a material stay defined, or the material is
+    // not defined once the look composes over a scene that lacks them.
+    for (PXR_NS::SdfPath ancestor = source.GetParentPath(); ancestor.HasPrefix(_options.root) && (ancestor != _options.root); ancestor = ancestor.GetParentPath()) {
+        const PXR_NS::UsdPrim prim = _stage->GetPrimAtPath(ancestor);
+        if (!prim || (prim.GetSpecifier() != PXR_NS::SdfSpecifierDef)) {
+            continue;
+        }
+        const PXR_NS::SdfPrimSpecHandle spec = overAt(ancestor);
+        if (!spec) {
+            return failAt(ancestor);
+        }
+        spec->SetSpecifier(PXR_NS::SdfSpecifierDef);
+        if (spec->GetTypeName().IsEmpty() && !prim.GetTypeName().IsEmpty()) {
+            spec->SetTypeName(prim.GetTypeName().GetString());
         }
     }
 

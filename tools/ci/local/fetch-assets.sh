@@ -267,15 +267,17 @@ DARKTABLE_MASTER_REF="fee19b421fdbf1bddd74307b68499943394993b6"
 LENSFUN_REPO="https://github.com/lensfun/lensfun.git"
 LENSFUN_REF="052c3ec6380aaa172caa6d7ea3a5eaafe0b052da"
 
-# ONNXRUNTIME_VERSION: microsoft/onnxruntime's official Linux x64 CPU release,
-# downloaded prebuilt and checked against the sha256 below. Natron never links
-# it: Engine/Ai includes onnxruntime_c_api.h and dlopen()s the library at run
-# time, so the bundled CPU build and a GPU build the user installs later are
-# interchangeable. Its newest glibc symbol is GLIBC_2.28 and its newest
-# libstdc++ symbol GLIBCXX_3.4.22, both within the EL9 baseline.
+# ONNXRUNTIME_VERSION: the Microsoft.ML.OnnxRuntime NuGet package (the official
+# Linux x64 CPU build), downloaded prebuilt and checked against the sha256
+# below. Natron never links it: Engine/Ai includes onnxruntime_c_api.h and
+# dlopen()s the library at run time, so the bundled CPU build and a GPU build
+# the user installs later are interchangeable. Its newest glibc symbol is
+# GLIBC_2.28 and its newest libstdc++ symbol GLIBCXX_3.4.22, both within the
+# EL9 baseline.
 ONNXRUNTIME_VERSION="1.31.1"
-ONNXRUNTIME_SHA256="c849e36a1ef3e22d4ff217b9d1ce4a3cf5b9467b975610913ae959ad5b16bdc9"
-ONNXRUNTIME_URL="https://github.com/microsoft/onnxruntime/releases/download/v${ONNXRUNTIME_VERSION}/onnxruntime-linux-x64-${ONNXRUNTIME_VERSION}.tgz"
+ONNXRUNTIME_SHA256="0000000000000000000000000000000000000000000000000000000000000000"
+ONNXRUNTIME_URL="https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/${ONNXRUNTIME_VERSION}/microsoft.ml.onnxruntime.${ONNXRUNTIME_VERSION}.nupkg"
+ONNXRUNTIME_GPU_URL="https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.gpu.linux/${ONNXRUNTIME_VERSION}/microsoft.ml.onnxruntime.gpu.linux.${ONNXRUNTIME_VERSION}.nupkg"
 
 PLUGINS_TARGET="${ASSETS_DIR}/Plugins"
 PLUGINS_SRC_DIR="${ASSETS_DIR}/plugin-src"
@@ -894,10 +896,28 @@ CONFIG
 fi
 
 # ---------------------------------------------------------------------------
-# ONNX Runtime (the official CPU release, unpacked as published)
+# ONNX Runtime (the official CPU NuGet package, rearranged into lib/ + include/)
 # ---------------------------------------------------------------------------
 ONNXRUNTIME_LIB="${ONNXRUNTIME_PREFIX}/lib/libonnxruntime.so.${ONNXRUNTIME_VERSION}"
 ONNXRUNTIME_HEADER="${ONNXRUNTIME_PREFIX}/include/onnxruntime_c_api.h"
+
+# zip_list / zip_extract: unzip when the image has it, Python's zipfile otherwise.
+zip_list() {
+    if command -v unzip > /dev/null 2>&1; then unzip -l "$1"; else python3 -I -m zipfile -l "$1"; fi
+}
+zip_extract() {
+    if command -v unzip > /dev/null 2>&1; then unzip -q -o "$1" -d "$2"; else python3 -I -m zipfile -e "$1" "$2"; fi
+}
+
+# ort_probe_libs: the newest GLIBC_/GLIBCXX_ version each .so under $1 needs.
+ort_probe_libs() {
+    local lib
+    while IFS= read -r lib; do
+        echo "[onnxruntime-probe] lib ${lib#"$1"/}" \
+            "glibc=$(objdump -T "${lib}" 2>/dev/null | grep -o 'GLIBC_[0-9.]*' | sed 's/^GLIBC_//' | sort -Vu | tail -n 1)" \
+            "glibcxx=$(objdump -T "${lib}" 2>/dev/null | grep -o 'GLIBCXX_[0-9.]*' | sed 's/^GLIBCXX_//' | sort -Vu | tail -n 1)"
+    done < <(find "$1" -path '*runtimes/linux-x64/native/*' -name '*.so*' | sort)
+}
 
 if [ -f "${ONNXRUNTIME_STAMP}" ] && [ "$(cat "${ONNXRUNTIME_STAMP}")" = "${ONNXRUNTIME_WANT}" ] \
     && [ -f "${ONNXRUNTIME_LIB}" ] && [ -f "${ONNXRUNTIME_HEADER}" ]; then
@@ -906,17 +926,73 @@ if [ -f "${ONNXRUNTIME_STAMP}" ] && [ "$(cat "${ONNXRUNTIME_STAMP}")" = "${ONNXR
 else
     echo "[onnxruntime] downloading ONNX Runtime ${ONNXRUNTIME_VERSION}..."
     ONNXRUNTIME_STAGE="${ONNXRUNTIME_PREFIX}.partial"
-    ONNXRUNTIME_TARBALL="${ASSETS_DIR}/onnxruntime-linux-x64-${ONNXRUNTIME_VERSION}.tgz"
-    rm -rf "${ONNXRUNTIME_STAGE}"
-    curl -fsSL --retry 3 -o "${ONNXRUNTIME_TARBALL}" "${ONNXRUNTIME_URL}"
-    if ! echo "${ONNXRUNTIME_SHA256}  ${ONNXRUNTIME_TARBALL}" | sha256sum -c --quiet -; then
+    ONNXRUNTIME_PKG="${ASSETS_DIR}/onnxruntime-${ONNXRUNTIME_VERSION}.nupkg"
+    ONNXRUNTIME_PKG_TMP="${ASSETS_DIR}/onnxruntime-${ONNXRUNTIME_VERSION}.unpack"
+    rm -rf "${ONNXRUNTIME_STAGE}" "${ONNXRUNTIME_PKG_TMP}"
+    curl -fsSL --retry 3 -o "${ONNXRUNTIME_PKG}" "${ONNXRUNTIME_URL}"
+    if ! echo "${ONNXRUNTIME_SHA256}  ${ONNXRUNTIME_PKG}" | sha256sum -c --quiet -; then
         echo "[onnxruntime] ERROR: ${ONNXRUNTIME_URL} does not match the pinned sha256" >&2
-        rm -f "${ONNXRUNTIME_TARBALL}"
+        echo "[onnxruntime-probe] sha256 $(sha256sum "${ONNXRUNTIME_PKG}" | cut -d' ' -f1)"
+        echo "[onnxruntime-probe] size $(stat -c %s "${ONNXRUNTIME_PKG}")"
+        echo "[onnxruntime-probe] listing begin"
+        zip_list "${ONNXRUNTIME_PKG}" || true
+        echo "[onnxruntime-probe] listing end"
+        mkdir -p "${ONNXRUNTIME_PKG_TMP}"
+        zip_extract "${ONNXRUNTIME_PKG}" "${ONNXRUNTIME_PKG_TMP}" || true
+        ort_probe_libs "${ONNXRUNTIME_PKG_TMP}"
+        rm -rf "${ONNXRUNTIME_PKG_TMP}"
+        rm -f "${ONNXRUNTIME_PKG}"
+        if [ "${ONNXRUNTIME_SHA256}" = "0000000000000000000000000000000000000000000000000000000000000000" ]; then
+            ONNXRUNTIME_GPU_PKG="${ASSETS_DIR}/onnxruntime-gpu-${ONNXRUNTIME_VERSION}.nupkg"
+            ONNXRUNTIME_GPU_TMP="${ASSETS_DIR}/onnxruntime-gpu-${ONNXRUNTIME_VERSION}.unpack"
+            rm -rf "${ONNXRUNTIME_GPU_TMP}"
+            if curl -fsSL --retry 3 -o "${ONNXRUNTIME_GPU_PKG}" "${ONNXRUNTIME_GPU_URL}"; then
+                echo "[onnxruntime-probe-gpu] sha256 $(sha256sum "${ONNXRUNTIME_GPU_PKG}" | cut -d' ' -f1)"
+                echo "[onnxruntime-probe-gpu] size $(stat -c %s "${ONNXRUNTIME_GPU_PKG}")"
+                echo "[onnxruntime-probe-gpu] listing begin"
+                zip_list "${ONNXRUNTIME_GPU_PKG}" || true
+                echo "[onnxruntime-probe-gpu] listing end"
+                mkdir -p "${ONNXRUNTIME_GPU_TMP}"
+                zip_extract "${ONNXRUNTIME_GPU_PKG}" "${ONNXRUNTIME_GPU_TMP}" || true
+                find "${ONNXRUNTIME_GPU_TMP}" -name '*.so*' | sort | sed 's|^.*/|[onnxruntime-probe-gpu] so |'
+                echo "[onnxruntime-probe-gpu] hints begin"
+                { zip_list "${ONNXRUNTIME_GPU_PKG}"; find "${ONNXRUNTIME_GPU_TMP}" -name '*.nuspec' -exec cat {} +; } \
+                    | grep -i -E 'cuda|cudnn' || true
+                echo "[onnxruntime-probe-gpu] hints end"
+            else
+                echo "[onnxruntime-probe-gpu] download failed: ${ONNXRUNTIME_GPU_URL}"
+            fi
+            rm -rf "${ONNXRUNTIME_GPU_TMP}"
+            rm -f "${ONNXRUNTIME_GPU_PKG}"
+        fi
         exit 1
     fi
-    mkdir -p "${ONNXRUNTIME_STAGE}"
-    tar -xzf "${ONNXRUNTIME_TARBALL}" -C "${ONNXRUNTIME_STAGE}" --strip-components=1
-    rm -f "${ONNXRUNTIME_TARBALL}"
+    mkdir -p "${ONNXRUNTIME_PKG_TMP}" "${ONNXRUNTIME_STAGE}/include" "${ONNXRUNTIME_STAGE}/lib"
+    zip_extract "${ONNXRUNTIME_PKG}" "${ONNXRUNTIME_PKG_TMP}"
+    rm -f "${ONNXRUNTIME_PKG}"
+    ORT_SRC_LIB="${ONNXRUNTIME_PKG_TMP}/runtimes/linux-x64/native/libonnxruntime.so"
+    ORT_SRC_HEADER="$(find "${ONNXRUNTIME_PKG_TMP}" -name onnxruntime_c_api.h | head -n 1)"
+    if [ ! -f "${ORT_SRC_LIB}" ]; then
+        echo "[onnxruntime] ERROR: the NuGet package has no runtimes/linux-x64/native/libonnxruntime.so" >&2
+        exit 1
+    fi
+    if [ -z "${ORT_SRC_HEADER}" ]; then
+        echo "[onnxruntime] ERROR: the NuGet package has no onnxruntime_c_api.h" >&2
+        exit 1
+    fi
+    cp "${ORT_SRC_HEADER%/*}"/*.h "${ONNXRUNTIME_STAGE}/include/"
+    cp "${ORT_SRC_LIB}" "${ONNXRUNTIME_STAGE}/lib/libonnxruntime.so.${ONNXRUNTIME_VERSION}"
+    ln -s "libonnxruntime.so.${ONNXRUNTIME_VERSION}" "${ONNXRUNTIME_STAGE}/lib/libonnxruntime.so.1"
+    ln -s "libonnxruntime.so.1" "${ONNXRUNTIME_STAGE}/lib/libonnxruntime.so"
+    for f in LICENSE.txt ThirdPartyNotices.txt; do
+        if [ ! -f "${ONNXRUNTIME_PKG_TMP}/${f}" ]; then
+            echo "[onnxruntime] ERROR: the NuGet package has no ${f}" >&2
+            exit 1
+        fi
+    done
+    cp "${ONNXRUNTIME_PKG_TMP}/LICENSE.txt" "${ONNXRUNTIME_STAGE}/LICENSE"
+    cp "${ONNXRUNTIME_PKG_TMP}/ThirdPartyNotices.txt" "${ONNXRUNTIME_STAGE}/ThirdPartyNotices.txt"
+    rm -rf "${ONNXRUNTIME_PKG_TMP}"
     for f in "${ONNXRUNTIME_STAGE}/lib/libonnxruntime.so.${ONNXRUNTIME_VERSION}" \
         "${ONNXRUNTIME_STAGE}/include/onnxruntime_c_api.h" \
         "${ONNXRUNTIME_STAGE}/LICENSE" "${ONNXRUNTIME_STAGE}/ThirdPartyNotices.txt"; do

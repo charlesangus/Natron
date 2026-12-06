@@ -42,6 +42,7 @@
 NATRON_NAMESPACE_ENTER
 
 struct GeoComponentSelection;
+struct NodeSpec;
 class SceneViewport;
 
 /**
@@ -203,6 +204,29 @@ bool bakeToNode(Gui* gui, ViewerTab* viewer);
 void createFromComponents(Gui* gui, const NodePtr& viewed, const GeoDetailConstPtr& detail, const GeoComponentSelection& selection);
 
 /**
+ * @brief Writes the component selection of a 3D view into created's group knob and group type,
+ * as createFromComponents() does, for a node created from a nodes menu, the tab menu or the
+ * toolbar. The active viewer's selection is used, else the first viewer's that has one; a node
+ * with no group knob, or no viewer with components picked, is left as it is.
+ **/
+void setGroupFromViewerSelection(Gui* gui, const NodePtr& created);
+
+/**
+ * @brief Connects created after viewed through its first input taking kind, and gives it viewed's
+ * first output that can read it, or with everyOutput every such output, the viewer among them,
+ * as an undoable edit.
+ **/
+void insertNodeAfter(const NodePtr& viewed, const NodePtr& created, DataKindEnum kind, bool everyOutput);
+
+/**
+ * @brief The group pattern and group type choice id ("points", "edges" or "primitives") that
+ * select @p selection, picked on @p detail, in the group of a node of @p spec, as
+ * createFromComponents() writes them. False when the node has no group, or the selection is
+ * empty or can't be carried to a class the group selects.
+ **/
+bool groupFromComponents(const NodeSpec& spec, const GeoDetail& detail, const GeoComponentSelection& selection, std::string* pattern, std::string* typeId);
+
+/**
  * @brief Reselect for Current Node for one 3D view. begin() applies when exactly one node with a
  * group (NodeSpec::geoGroupKnob) is selected in the node graph of the view's viewer: it decodes
  * the node's group on the geometry of its first geometry input, shown in the view's component
@@ -221,6 +245,9 @@ public:
     ReselectSession& operator=(const ReselectSession&) = delete;
 
     void begin();
+    // Reselects the group of node, whatever the node graph selects, and makes it the node
+    // begin() falls back on when the node graph selects nothing.
+    void beginFor(const NodePtr& node);
     void commit(const GeoComponentSelection& selection);
     void cancel();
 
@@ -229,6 +256,12 @@ private:
 
     const std::unique_ptr<Implementation> _imp;
 };
+
+/**
+ * @brief Makes node the one Reselect falls back on when the node graph selects nothing: its group
+ * field was the last one a group helper wrote or reselected.
+ **/
+void rememberGroupField(const NodePtr& node);
 
 /**
  * @brief Shows text in gui's status bar for a few seconds.

@@ -212,8 +212,8 @@ imageFileScene(const std::string& texture)
                "            def Shader \"Texture\"\n"
                "            {\n"
                "                uniform token info:id = \"ND_image_color3\"\n"
-               "                asset inputs:file = @")
-        + texture + "@\n"
+               "                string inputs:file = \"")
+        + texture + "\"\n"
                     "                color3f outputs:out\n"
                     "            }\n"
                     "        }\n"

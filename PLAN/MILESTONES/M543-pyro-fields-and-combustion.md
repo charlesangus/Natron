@@ -25,17 +25,17 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 
 ## Phase 543.1: Fields
 
-- [ ] M543.P1.T1 — Control-field helper, density and temperature
+- [x] M543.P1.T1 — Control-field helper, density and temperature
   - files: `Engine/Geo/Pyro/PyroControlField.{h,cpp}`, `Engine/Geo/Pyro/PyroFields.{h,cpp}`, `Engine/Gpu/Kernels/pyro_fields.slang`, `Engine/Gpu/Kernels/pyro_fields.cmake`, `Engine/Nodes/Pyro/PyroSolver.{h,cpp}`, `Tests/Native/PyroFields_Test.cpp`
   - approach: The helper maps a field through range and ramp into a 0–1 weight (compute range by a parallel min/max over active tiles). Density dissipation (optionally weighted), clamp below, emission from flame; temperature diffusion (M541's diffusion solve), cooling, emission from flame. CPU and Slang forms. Bundled gtest is old: no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`.
   - verify: `PyroFields_Test`: dissipation 0.1 for one second scales density by 0.9 within 1 %; a control ramp of zero disables dissipation where the control is low; cooling reduces temperature at the set rate; GPU matches CPU within 1e-4 relative.
   - size: M
-- [ ] M543.P1.T2 — Flame field and flame expansion
+- [x] M543.P1.T2 — Flame field and flame expansion
   - files: `Engine/Geo/Pyro/PyroCombustion.{h,cpp}`, `Engine/Gpu/Kernels/pyro_fields.slang`, `Engine/Nodes/Pyro/PyroSolver.{h,cpp}`, `Tests/Native/PyroCombustion_Test.cpp`
   - approach: Flame decays over its lifespan and emits density and temperature through P1.T1's emission; expansion writes the goal-divergence field the pressure solve consumes, mapped through the flame range and ramp.
   - verify: `PyroCombustion_Test`: flame of lifespan 0.5 s reaches zero after 0.5 s without sourcing; positive expansion gives net outward flux equal to the integrated goal divergence within tolerance.
   - size: M
-- [ ] M543.P1.T3 — Colour, speed and viscosity controls
+- [x] M543.P1.T3 — Colour, speed and viscosity controls
   - files: `Engine/Geo/Pyro/PyroFields.{h,cpp}`, `Engine/Nodes/Pyro/PyroSolver.{h,cpp}`, `Tests/Native/PyroFields_Test.cpp`
   - approach: `Cd` and `alpha` fields with defaults, dissipation (alpha only when set), control-field remap, blur and unsharp sharpening with threshold; speed as |vel| into a `speed` field; the Viscosity knob drives M541's implicit viscosity.
   - verify: `PyroFields_Test`: Only Dissipate Alpha leaves `Cd` unchanged while alpha drops; speed equals |vel| at cell centres; sharpening raises local contrast only above the threshold.
@@ -58,3 +58,6 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
   - size: M
 
 **Verification gate:** full ctest green including `PyroFields_Test`, `PyroCombustion_Test` and `PyroGuides_Test`; `Tests/gui/m543_pyro_fire.py` passes under Xvfb.
+
+## Decisions
+- 2026-12-06 — **Phase 1 choices (implementer; confirm at F35 UAT):** knob labels are the readable form of unique script names ("Density Flame Range", "Compute Control Range") rather than the spec's repeated labels; Color Control Field and Color Control Range were added (the colour remap needs a field and range); rates are per second (0.1 → 90% left after 1 s), blur/sharpen radii in world units, Temperature Strength applies only to Pull; new features default off except Create Flame Field (on); flame, Cd, alpha, speed and divergence are exportable but not in the default export list. Expansion is computed on the host (a GPU↔host round trip per substep when on). Compute Range reads the last solved frame in memory. Code: 9f665d8b65.

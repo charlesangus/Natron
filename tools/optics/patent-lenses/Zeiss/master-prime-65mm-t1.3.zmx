@@ -1,0 +1,167 @@
+#META product: Zeiss Master Prime 65mm T1.3
+#META patent: US 2007/0236805
+#META example: Example 2
+#META confidence: likely
+#META source: https://patents.google.com/patent/US20070236805A1, https://www.zeiss.com/photonics-and-optics/us/cinematography/lenses/master-prime-lenses.html
+#META character: Very sharp and high in contrast from wide open, with low breathing, little flare and smooth round bokeh.
+#META efl: 65
+#META fnum: 1.24
+#META notes: stop: from T-stop, T1.3 at an assumed T/F ratio of 1.05 (about 91% transmission) gives f/1.24, as the bundled Example 4 (100mm) uses; the stop sits at the patent's stop surface (S16). The patent states no f-number. Asphere at patent S23 (A-D, no conic). The table skips row 27 and has 14 elements although the text says 13; transcribed as printed. As printed it traces f' 65.8 and a back focus 0.8 longer than the table's 39.014; patent S19 at -43.755 instead of -44.668 would give both, but no misprint is proven, so the printed value is kept. The patent's dummy plane surfaces are dropped, their air gaps merged into the neighbouring ones.
+VERS 161019 507 33785
+MODE SEQ
+NAME US 2007/0236805 Example 2
+UNIT MM X W X CM MR CPMM
+FNUM 1.24 0
+SURF 0
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ INFINITY
+SURF 1
+  TYPE STANDARD
+  CURV 0.001804044668 0 0 0 0 ""
+  DISZ 4.31
+  GLAS ___BLANK 1 0 1.69901 30.13 0 0 0 0 0 0
+  DIAM 47.15 1 0 0 1 ""
+SURF 2
+  TYPE STANDARD
+  CURV 0.01205734473 0 0 0 0 ""
+  DISZ 7.67
+  DIAM 35.7 1 0 0 1 ""
+SURF 3
+  TYPE STANDARD
+  CURV 0.0006493928177 0 0 0 0 ""
+  DISZ 8.05
+  GLAS ___BLANK 1 0 1.80527 25.42 0 0 0 0 0 0
+  DIAM 35.7 1 0 0 1 ""
+SURF 4
+  TYPE STANDARD
+  CURV -0.005385899715 0 0 0 0 ""
+  DISZ 4.67
+  GLAS ___BLANK 1 0 1.81605 46.62 0 0 0 0 0 0
+  DIAM 47.4 1 0 0 1 ""
+SURF 5
+  TYPE STANDARD
+  CURV -0.005308982799 0 0 0 0 ""
+  DISZ 7.281
+  DIAM 47.6 1 0 0 1 ""
+SURF 6
+  TYPE STANDARD
+  CURV 0.01910949742 0 0 0 0 ""
+  DISZ 16.11
+  GLAS ___BLANK 1 0 1.61803 63.33 0 0 0 0 0 0
+  DIAM 37.6 1 0 0 1 ""
+SURF 7
+  TYPE STANDARD
+  CURV 8.65950814e-05 0 0 0 0 ""
+  DISZ 0.11
+  DIAM 37.6 1 0 0 1 ""
+SURF 8
+  TYPE STANDARD
+  CURV 0.01412529133 0 0 0 0 ""
+  DISZ 4.2
+  GLAS ___BLANK 1 0 1.71743 29.62 0 0 0 0 0 0
+  DIAM 39.7 1 0 0 1 ""
+SURF 9
+  TYPE STANDARD
+  CURV 0.01817091563 0 0 0 0 ""
+  DISZ 2.534
+  DIAM 37.05 1 0 0 1 ""
+SURF 10
+  TYPE STANDARD
+  CURV 0.02354381504 0 0 0 0 ""
+  DISZ 4.27
+  GLAS ___BLANK 1 0 1.80527 25.42 0 0 0 0 0 0
+  DIAM 35.55 1 0 0 1 ""
+SURF 11
+  TYPE STANDARD
+  CURV 0.02818409853 0 0 0 0 ""
+  DISZ 7.82
+  GLAS ___BLANK 1 0 1.81605 46.62 0 0 0 0 0 0
+  DIAM 32.15 1 0 0 1 ""
+SURF 12
+  TYPE STANDARD
+  CURV 0.02144128305 0 0 0 0 ""
+  DISZ 4.79
+  DIAM 23.35 1 0 0 1 ""
+SURF 13
+  TYPE STANDARD
+  CURV 0.005463883729 0 0 0 0 ""
+  DISZ 4.2
+  GLAS ___BLANK 1 0 1.55839 54.01 0 0 0 0 0 0
+  DIAM 23.35 1 0 0 1 ""
+SURF 14
+  TYPE STANDARD
+  CURV 0.03981050201 0 0 0 0 ""
+  DISZ 9.8
+  DIAM 19.9 1 0 0 1 ""
+SURF 15
+  STOP
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 9.71
+  DIAM 16.5164 1 0 0 1 ""
+SURF 16
+  TYPE STANDARD
+  CURV -0.04340089406 0 0 0 0 ""
+  DISZ 4.2
+  GLAS ___BLANK 1 0 1.65416 39.63 0 0 0 0 0 0
+  DIAM 18.75 1 0 0 1 ""
+SURF 17
+  TYPE STANDARD
+  CURV 0.02530044276 0 0 0 0 ""
+  DISZ 16.23
+  GLAS ___BLANK 1 0 1.61803 63.33 0 0 0 0 0 0
+  DIAM 24.6 1 0 0 1 ""
+SURF 18
+  TYPE STANDARD
+  CURV -0.02238739142 0 0 0 0 ""
+  DISZ 0.35
+  DIAM 24.6 1 0 0 1 ""
+SURF 19
+  TYPE STANDARD
+  CURV 0.01504370195 0 0 0 0 ""
+  DISZ 10.02
+  GLAS ___BLANK 1 0 1.60303 65.44 0 0 0 0 0 0
+  DIAM 31.2 1 0 0 1 ""
+SURF 20
+  TYPE STANDARD
+  CURV -0.00415679428 0 0 0 0 ""
+  DISZ 0.21
+  DIAM 31.2 1 0 0 1 ""
+SURF 21
+  TYPE STANDARD
+  CURV 0.002144128305 0 0 0 0 ""
+  DISZ 7.51
+  GLAS ___BLANK 1 0 1.60303 65.44 0 0 0 0 0 0
+  DIAM 35.65 1 0 0 1 ""
+SURF 22
+  TYPE EVENASPH
+  CURV -0.01130547611 0 0 0 0 ""
+  PARM 1 0
+  PARM 2 2.316e-06
+  PARM 3 1.036e-09
+  PARM 4 -7.878e-13
+  PARM 5 1.079e-15
+  DISZ 0.1
+  DIAM 36.4 1 0 0 1 ""
+SURF 23
+  TYPE STANDARD
+  CURV 0.01090179662 0 0 0 0 ""
+  DISZ 4.2
+  GLAS ___BLANK 1 0 1.81605 46.62 0 0 0 0 0 0
+  DIAM 34.45 1 0 0 1 ""
+SURF 24
+  TYPE STANDARD
+  CURV 0.03573725967 0 0 0 0 ""
+  DISZ 16.46
+  GLAS ___BLANK 1 0 1.61803 63.33 0 0 0 0 0 0
+  DIAM 24.2 1 0 0 1 ""
+SURF 25
+  TYPE STANDARD
+  CURV -0.007773631841 0 0 0 0 ""
+  DISZ 39.800869
+  DIAM 24.2 1 0 0 1 ""
+SURF 26
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 0

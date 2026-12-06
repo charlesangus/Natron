@@ -103,7 +103,7 @@ TEST(OpticsPatentLenses, TheArchiveHoldsCheckedPatentLenses)
     std::string error;
     ASSERT_TRUE(database().load(&error)) << error;
     EXPECT_TRUE(database().loadFailures().empty()) << database().loadFailures().front();
-    EXPECT_GE(checkedPatentLensIds().size(), 8u);
+    EXPECT_GE(checkedPatentLensIds().size(), 16u);
 }
 
 TEST_P(OpticsPatentLens, Parses)

@@ -144,3 +144,48 @@ def test_astigmatism_matches_calibrate():
     probe = C.Probe(lens, spec.gate)
     want = [a - b for a, b in (probe.foci(m, f) for m in "yx" for f in R.ASTIG_FIELDS)]
     assert astig == pytest.approx(want, abs=1e-6)
+
+
+@pytest.mark.parametrize("curve, slack, want", [
+    ([0.0, 0.01, 0.03, 0.06], 0.03, 0.0),
+    ([0.0, 0.02, 0.01, 0.05], 0.03, 0.0),
+    ([0.0, 0.02, -0.05, -0.1], 0.03, 0.0),
+    ([0.0, 0.05, 0.0, 0.08], 0.03, 0.02),
+    ([0.0, -0.06, 0.04, math.nan, -0.02], 0.03, 0.03),
+])
+def test_turn_back_is_zero_exactly_when_the_check_calls_the_curve_monotonic(curve, slack, want):
+    assert C.turn_back(curve, slack) == pytest.approx(want, abs=1e-12)
+    assert C.monotonic(curve, slack) == (want == 0.0)
+
+
+def _seed_lens(spec):
+    lens = T.load(spec.data["seed"])
+    lens = lens.scaled(spec.efl / T.paraxial(lens, "y")["efl"])
+    R.solve_stop(lens, spec.fnum)
+    return lens
+
+
+@pytest.mark.parametrize("slack", [None, 0.005])
+def test_curvature_residual_hinges_at_the_check_slack(slack):
+    data = json.loads((DATA / "optimise-speed-panchro-40mm.json").read_text())
+    if slack is not None:
+        data["check"] = {"curvatureSlack": slack}
+    spec = R.Spec(data)
+    lens = _seed_lens(spec)
+    r, report = R.evaluate(lens.copy(), spec)
+    start = 8 + 5 + 5 + 2 * len(R.ASTIG_FIELDS)
+    turn = report["curvatureTurnBack"]
+    assert list(r[start:start + 4]) == pytest.approx([spec.weights["curvature"] * x / 0.01 for m in "yx" for x in turn[m]])
+    probe = C.Probe(lens, spec.gate)
+    used = R.criteria(spec)["curvatureSlack"]
+    for m in "yx":
+        curve = [probe.foci(m, f) for f in C.CURVE_FIELDS]
+        for i in (0, 1):
+            assert turn[m][i] == pytest.approx(C.turn_back([c[i] for c in curve], used), abs=1e-9)
+            assert C.monotonic([c[i] for c in curve], used) == (turn[m][i] == 0.0)
+    if slack is None:
+        assert not r[start:start + 4].any()
+        assert "curvature" not in R.violations(report, spec)
+    else:
+        assert r[start:start + 4].max() > 0
+        assert "curvature" in R.violations(report, spec)

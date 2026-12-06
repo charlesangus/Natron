@@ -12,16 +12,18 @@
     ],
     "length": 199.04
   },
-  "seed": "tools/optics/reconstruct/seeds/goi-su78122-ex3.zmx",
-  "seedCharacter": "GOI Tair telephoto of SU 78122 Ex 3 (f/4.5), a long front group, stop and rear meniscus with low contrast wide open; chosen as the Tair scheme itself.",
+  "seed": "tools/optics/reconstruct/seeds/goi-su78122-ex3-tair4.zmx",
+  "seedCharacter": "GOI Tair telephoto of SU 78122 Ex 3 (f/4.5) with a weak positive meniscus added behind the front pair, giving the four-element front pair, meniscus, stop and rear meniscus scheme; low contrast wide open.",
   "variables": {
     "curv": [
       1,
       2,
       3,
       4,
+      5,
       6,
-      7
+      8,
+      9
     ],
     "thick": [
       1,
@@ -29,10 +31,12 @@
       3,
       4,
       5,
-      6
+      6,
+      7,
+      8
     ]
   },
-  "maxEvaluations": 300,
+  "maxEvaluations": 3000,
   "sources": [
     "https://www.lallement.com/pictures/files.htm"
   ],
@@ -42,6 +46,6 @@
     "character": "Plausible design matching published specs; not the manufacturer's prescription.",
     "imageCircle": 27.2,
     "frame": "22x16",
-    "notes": "Catalogue vertex length 79.81, back focus 119.23, iris 63.8, 16 x 22 frame; 4 elements (cemented front doublet, positive meniscus, stop, negative rear meniscus with a second fixed stop). The seed has 3 elements and the tool cannot add one. GOST glass is not in the engine's catalogues, so the seed's glass stands. Frame: 35 mm cine."
+    "notes": "Catalogue vertex length 79.81, back focus 119.23, iris 63.8, 16 x 22 frame; 4 elements (cemented front doublet, positive meniscus, stop, negative rear meniscus with a second fixed stop). GOST glass is not in the engine's catalogues, so the seed's glass stands. Frame: 35 mm cine. The seed now carries the fourth element as a weak meniscus that the optimiser shapes."
   }
 }

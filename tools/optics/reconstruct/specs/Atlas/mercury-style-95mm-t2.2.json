@@ -2,7 +2,7 @@
   "vendor": "Atlas",
   "name": "mercury-style-95mm-t2.2",
   "mode": "optimise",
-  "seed": "tools/optics/patent-lenses/Atlas/mercury-42mm-t2.2.zmx",
+  "seed": "tools/optics/reconstruct/seeds/reconstructed/mercury-style-138mm-t2.6.zmx",
   "targets": {
     "efl": 95,
     "squeeze": 1.5,
@@ -50,12 +50,12 @@
       18
     ]
   },
-  "seedCharacter": "Atlas Mercury 42mm patent (US 12,379,576 Table 1): 11 elements, a front toroidal cylinder group ahead of a spherical primary lens, 1.5x full frame; corrected, soft bokeh rim. Chosen for its front-cylinder layout.",
+  "seedCharacter": "The passing 138 mm 1.5x full-frame front-anamorphic reconstruction of this toolkit (US 12,379,576 Table 1 lineage); chosen as the nearest passing 1.5x full-frame design in focal length and package.",
   "bounds": {
     "minRadius": 23.75
   },
   "glassVendor": "Schott",
-  "maxEvaluations": 300,
+  "maxEvaluations": 3000,
   "sources": [
     "https://atlaslensco.com/mercury/",
     "https://www.rule.com/?p=2455",
@@ -64,7 +64,7 @@
   ],
   "meta": {
     "product": "Atlas Mercury-style 95mm T2.2 1.5x",
-    "basis": "US 12,379,576 B2 Table 1 seed",
+    "basis": "passing Mercury-style 138 mm reconstruction as seed, re-optimised to the published data",
     "imageCircle": 44.7,
     "frame": "36.7x25.54",
     "squeeze": 1.5,
@@ -72,6 +72,6 @@
     "fnum": 2.0,
     "blades": 14,
     "character": "Plausible design matching published specs; not the manufacturer's prescription. Focus is by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects that with its focus mechanism.",
-    "notes": "Published specs (Atlas and retailer listings): 95 mm, T2.2, 1.5x, imaging area 36.7 x 25.54 mm, 95 mm front (clear taken as 0.8 of it), 14-blade iris. Element count not published; the layout is the family's own patent design (Table 1, which matches the 42 mm), scaled and re-optimised."
+    "notes": "Published specs (Atlas and retailer listings): 95 mm, T2.2, 1.5x, imaging area 36.7 x 25.54 mm, 95 mm front (clear taken as 0.8 of it), 14-blade iris. Element count not published; the layout is the family's own patent design (Table 1, which matches the 42 mm), scaled and re-optimised. The 42 mm patent seed drifted to a 107 mm back focus at 95 mm; the passing 138 mm design of the same family replaces it."
   }
 }

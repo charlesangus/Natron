@@ -2,7 +2,7 @@
   "vendor": "Laowa",
   "name": "nanomorph-style-65mm-t2.4",
   "mode": "optimise",
-  "seed": "tools/optics/patent-lenses/Servicevision/scorpiolens-130mm-t2.8.zmx",
+  "seed": "tools/optics/patent-lenses/Sirui/anamorphic-1.33x-24mm-f2.8.zmx",
   "targets": {
     "efl": 65,
     "squeeze": 1.5,
@@ -19,50 +19,64 @@
   },
   "variables": {
     "curvx": [
-      13,
-      14,
-      17,
-      18
-    ],
-    "curv": [
-      1,
+      2,
       3,
       4,
       5,
       6,
+      7
+    ],
+    "curv": [
+      1,
       8,
       9,
       10,
       11,
+      12,
+      13,
+      14,
+      15,
       16,
+      18,
       19,
       20,
       21,
-      24,
-      26,
-      27,
-      28,
-      29,
-      30,
-      31
+      22,
+      23,
+      24
     ],
     "thick": [
+      1,
+      2,
+      3,
       4,
+      5,
+      6,
+      7,
+      8,
       9,
+      10,
       11,
       12,
+      13,
+      14,
+      15,
       16,
+      17,
       18,
-      25,
-      29
+      19,
+      20,
+      21,
+      22,
+      23
     ]
   },
-  "seedCharacter": "Scorpiolens patent (US 9,063,321): 16 elements, the cylinders behind the iris in the centre and rear of the lens. Chosen for its rear-anamorphic layout.",
+  "seedCharacter": "Sirui 1.33x 24 mm patent: a front cylinder group ahead of a compact spherical base; its cylinders lead the lens rather than sitting behind it. Chosen as a compact front-anamorphic with a short back focus.",
   "bounds": {
     "minRadius": 11.02
   },
   "glassVendor": "Schott",
-  "maxEvaluations": 300,
+  "maxEvaluations": 1550,
   "sources": [
     "https://www.laowacine.com",
     "https://www.adorama.com/venus-laowa-nanomorph-1-5x-s35-anamorphic-cinema-lens/p/ve3524lb",
@@ -71,7 +85,7 @@
   ],
   "meta": {
     "product": "Laowa Nanomorph-style 65mm T2.4 1.5x",
-    "basis": "US 9,063,321 B2 seed",
+    "basis": "Sirui 1.33x 24 mm patent seed, re-optimised to the published data",
     "imageCircle": 30.2,
     "frame": "25.6x16",
     "squeeze": 1.5,
@@ -79,6 +93,6 @@
     "fnum": 2.182,
     "blades": 13,
     "character": "Plausible design matching published specs; not the manufacturer's prescription. Rear anamorphic: the iris sits ahead of the cylinders, so out-of-focus highlights stay nearly round. Focus is by image-plane shift only, so at close focus the X and Y meridians come to focus at different image planes; the real lens corrects that with its focus mechanism.",
-    "notes": "Published specs (Laowa and retailer listings): 65 mm, T2.4, 1.5x, Super 35 image area 25.6 x 16 mm, 15 elements in 13 groups with the anamorphic block behind the spherical and focus groups, 58 mm front (clear taken as 0.8 of it), 13 blades, mirrorless mount (18 mm flange). The seed has 16 elements; no diagram is published."
+    "notes": "Published specs (Laowa and retailer listings): 65 mm, T2.4, 1.5x, Super 35 image area 25.6 x 16 mm, 15 elements in 13 groups with the anamorphic block behind the spherical and focus groups, 58 mm front (clear taken as 0.8 of it), 13 blades, mirrorless mount (18 mm flange). The seed has 16 elements; no diagram is published. The rear-anamorphic patent seed collapsed (focal length and squeeze off, rim rays lost); a compact front-anamorphic replaces it, so the cylinder placement differs from the real lens."
   }
 }

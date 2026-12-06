@@ -41,7 +41,7 @@
       10
     ]
   },
-  "maxEvaluations": 300,
+  "maxEvaluations": 3000,
   "sources": [
     "https://www.lallement.com/pictures/files.htm"
   ],

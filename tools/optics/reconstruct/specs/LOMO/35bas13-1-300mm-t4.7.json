@@ -60,7 +60,7 @@
   "bounds": {
     "minRadius": 37.3
   },
-  "maxEvaluations": 300,
+  "maxEvaluations": 2200,
   "sources": [
     "https://sites.google.com/site/olexservicelenses/home/anamorphic-prime-lenses/300-mm-f4-0-35-bas-13-1",
     "https://patents.google.com/patent/US2821110A/en"

@@ -60,7 +60,7 @@
     "minRadius": 12.5
   },
   "glassVendor": "Schott",
-  "maxEvaluations": 300,
+  "maxEvaluations": 1000,
   "sources": [
     "https://www.newsshooter.com/2022/05/11/great-joy-50mm-t2-9-1-8x-anamorphic-lens-review/",
     "https://www.cined.com/jp/?p=236135",

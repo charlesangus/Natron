@@ -113,6 +113,14 @@ the tangential and sagittal foci (astigmatism) of a narrow bundle at 0.5, 0.7, 0
 gate in each meridian. A spot alone lets a lens trade astigmatism for a small average blur; the
 calibration rebuilds without this term had 5 to 20 times the real lenses' T-S.
 
+The same narrow bundles, traced also at 0 and 0.25 of the gate, give the tangential and sagittal
+focus-against-field curves that `--check` judges for `curvatureSlack`. Per meridian and per curve,
+the merit penalises how far the curve turns back past that slack (the spec's `check` override, if
+any): the largest step against the curve's sense, in whichever sense makes it smaller, less the
+slack. It is zero for a curve `--check` passes, and like `bfdMin` and the bands, its weight grows
+when a solve ends with it non-zero. Without it, rebuilds that failed on curvature could not be
+cured by more evaluations.
+
 The spot is taken as `--check` takes it: over the whole pupil on a square grid, less the rays that
 the written rims (traced heights plus 2%) cut. The rims are sized for `offAxisPupil`, but a wider
 ray that happens to clear every rim still reaches the image. A spot over the `offAxisPupil` bundle
@@ -131,7 +139,8 @@ paraxial guess misses the stop, as it does at the edge of a wide anamorphic fiel
 from a small field.
 
 `weights` scale the terms: `efl`, `squeeze`, `fnum`, `focus`, `bfd`, `length`, `front`, `spot`,
-`astig`, `edge`, `rays`, `glass`, `sag` (default 10) and `distortion` (default 1).
+`astig`, `edge`, `rays`, `glass`, `sag` (default 10), `distortion` (default 1) and `curvature`
+(default 10).
 
 #### Distortion
 

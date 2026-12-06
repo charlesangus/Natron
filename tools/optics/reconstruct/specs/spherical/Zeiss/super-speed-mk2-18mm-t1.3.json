@@ -12,8 +12,8 @@
       18.66
     ]
   },
-  "seed": "archive:Olympus/Olympus Zuiko Auto-W 21mm F2",
-  "seedCharacter": "An 11/9 fast wide retrofocus; chosen as the closest fast wide with room behind the last vertex.",
+  "seed": "tools/optics/reconstruct/seeds/jp2019117419-ex1-20mm-f1.4.zmx",
+  "seedCharacter": "JP 2019-117419 Example 1, a 20 mm f/1.4 full-frame retrofocus with front and rear aspheres and a long back focus; chosen as a modern fast wide whose retrofocus leaves room behind the last vertex at f/1.4.",
   "variables": {
     "curv": [
       1,
@@ -23,17 +23,25 @@
       5,
       6,
       7,
+      8,
+      9,
       10,
       11,
       12,
       13,
+      14,
       15,
       16,
-      17,
       18,
       19,
       20,
-      21
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27
     ],
     "thick": [
       1,
@@ -55,20 +63,26 @@
       17,
       18,
       19,
-      20
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26
     ]
   },
-  "maxEvaluations": 300,
+  "maxEvaluations": 1450,
   "sources": [
     "https://www.cinelenswiki.com/"
   ],
   "meta": {
     "product": "Zeiss-style Super Speed Mk II 18mm T1.3",
-    "basis": "archive seed scaled to the published focal length and T-stop",
+    "basis": "JP 2019-117419 Ex 1 seed scaled to the published focal length and T-stop",
     "character": "Plausible design matching published specs; not the manufacturer's prescription.",
     "imageCircle": 31.1,
     "frame": "24.89x18.66",
-    "notes": "13 elements in 11 groups with a floating group; the seed has 11 and the tool cannot add elements or float a group. Frame: Super 35.",
+    "notes": "13 elements in 11 groups with a floating group; the seed has 11 and the tool cannot add elements or float a group. Frame: Super 35. The f/2 21 mm seed lost its rim rays at T1.3; an f/1.4 fast wide replaces it.",
     "blades": 6
   }
 }

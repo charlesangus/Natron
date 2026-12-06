@@ -56,7 +56,7 @@
       18
     ]
   },
-  "maxEvaluations": 300,
+  "maxEvaluations": 3000,
   "sources": [
     "https://www.cinelenswiki.com/"
   ],

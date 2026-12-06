@@ -12,8 +12,8 @@
       18.66
     ]
   },
-  "seed": "tools/optics/patent-lenses/Cooke/speed-panchro-50mm-f2.zmx",
-  "seedCharacter": "Lee's Speed Panchro (US 1,955,591), an Opic-derived 6/4 Gauss with corrected primaries and under-corrected high orders; chosen as the Speed Panchro design itself.",
+  "seed": "tools/optics/patent-lenses/Cooke/speed-panchro-25mm-f2.zmx",
+  "seedCharacter": "Lee's Speed Panchro 25 mm (US 1,955,591 lineage), an Opic-derived 6/4 Gauss with corrected primaries and under-corrected high orders; chosen as the Speed Panchro design at the nearest focal length.",
   "variables": {
     "curv": [
       1,
@@ -48,18 +48,18 @@
       10
     ]
   },
-  "maxEvaluations": 300,
+  "maxEvaluations": 3000,
   "sources": [
     "https://www.cinelenswiki.com/",
     "https://cookeoptics.com/wp-content/uploads/2021/11/Cooke-Lens-Specs-Brochure.pdf"
   ],
   "meta": {
     "product": "Cooke-style Panchro/i Classic 25mm T2.2",
-    "basis": "US 1,955,591 seed with free glass, scaled to the published focal length and T-stop",
+    "basis": "Speed Panchro 25 mm seed with free glass, scaled to the published focal length and T-stop",
     "character": "Plausible design matching published specs; not the manufacturer's prescription.",
     "imageCircle": 31.1,
     "frame": "24.89x18.66",
-    "notes": "Super 35, 31.1 mm image circle. Based on the Series II Speed Panchro with modern glass, so the glass is free and snaps to the catalogue; counts are not published.",
+    "notes": "Super 35, 31.1 mm image circle. Based on the Series II Speed Panchro with modern glass, so the glass is free and snaps to the catalogue; counts are not published. The 50 mm seed left field curvature turning back at 25 mm; the 25 mm Speed Panchro replaces it.",
     "blades": 9
   }
 }

@@ -12,8 +12,8 @@
       24
     ]
   },
-  "seed": "archive:Canon/Canon K35 24mm T1.5",
-  "seedCharacter": "Canon's own 24 mm K35 (10/8, one asphere); chosen as the closest Canon-era layout.",
+  "seed": "tools/optics/reconstruct/seeds/jp2019117419-ex1-20mm-f1.4.zmx",
+  "seedCharacter": "JP 2019-117419 Example 1, a 20 mm f/1.4 full-frame retrofocus with front and rear aspheres and a long back focus; chosen as a modern fast wide whose retrofocus leaves room behind the last vertex at f/1.4.",
   "variables": {
     "curv": [
       1,
@@ -27,13 +27,21 @@
       9,
       10,
       11,
+      12,
       13,
       14,
       15,
       16,
-      17,
       18,
-      19
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27
     ],
     "thick": [
       1,
@@ -53,20 +61,28 @@
       15,
       16,
       17,
-      18
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26
     ]
   },
-  "maxEvaluations": 300,
+  "maxEvaluations": 1450,
   "sources": [
     "https://www.cinelenswiki.com/"
   ],
   "meta": {
     "product": "Canon-style K35 18mm T1.5",
-    "basis": "archive seed scaled to the published focal length and T-stop",
+    "basis": "JP 2019-117419 Ex 1 seed scaled to the published focal length and T-stop",
     "character": "Plausible design matching published specs; not the manufacturer's prescription.",
     "imageCircle": 43.0,
     "frame": "36x24",
-    "notes": "43 mm image circle, 12 elements in 11 groups (Mk III); the seed's count stands.",
+    "notes": "43 mm image circle, 12 elements in 11 groups (Mk III); the seed's count stands. The K35 24 mm seed collapsed when scaled to 18 mm at T1.5 (edge rays lost, focal length off); a native fast wide replaces it.",
     "blades": 15
   }
 }

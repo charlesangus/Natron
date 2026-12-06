@@ -59,7 +59,7 @@
     "minRadius": 18.75
   },
   "glassVendor": "Schott",
-  "maxEvaluations": 300,
+  "maxEvaluations": 750,
   "sources": [
     "https://www.arri.com/en/cine-lenses/arri-zeiss-fujinon-lenses/master-anamorphics/arri-master-anamorphic-technical-data",
     "https://patents.google.com/patent/US8858099B2/en"

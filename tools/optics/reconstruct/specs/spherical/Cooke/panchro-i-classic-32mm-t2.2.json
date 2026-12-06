@@ -48,7 +48,7 @@
       10
     ]
   },
-  "maxEvaluations": 300,
+  "maxEvaluations": 3000,
   "sources": [
     "https://www.cinelenswiki.com/",
     "https://cookeoptics.com/wp-content/uploads/2021/11/Cooke-Lens-Specs-Brochure.pdf"

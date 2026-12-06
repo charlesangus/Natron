@@ -56,7 +56,7 @@
     "minRadius": 9.0
   },
   "glassVendor": "Schott",
-  "maxEvaluations": 300,
+  "maxEvaluations": 1550,
   "sources": [
     "https://atlaslensco.com/mercury/",
     "https://www.rule.com/?p=2455",

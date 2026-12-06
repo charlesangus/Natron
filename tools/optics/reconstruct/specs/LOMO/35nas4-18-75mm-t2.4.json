@@ -57,7 +57,7 @@
   "bounds": {
     "minRadius": 16.0
   },
-  "maxEvaluations": 300,
+  "maxEvaluations": 2550,
   "sources": [
     "https://sites.google.com/site/olexservicelenses/home/anamorphic-prime-lenses/75-mm-35-nas-4-18",
     "https://patents.google.com/patent/US2821110A/en"

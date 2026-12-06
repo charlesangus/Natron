@@ -57,7 +57,7 @@
     "minRadius": 8.75
   },
   "glassVendor": "Schott",
-  "maxEvaluations": 300,
+  "maxEvaluations": 2250,
   "sources": [
     "https://store.sirui.com/pages/lens-spec-table",
     "https://patents.google.com/patent/US10831002B1/en"

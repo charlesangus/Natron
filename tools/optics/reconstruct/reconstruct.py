@@ -53,7 +53,7 @@ DEFAULT_CRITERIA = {
     "refAspect": 0.2, "refRim": 0.2, "refOnset": 0.2, "refEdgeLight": 0.15, "distortion": None,
 }
 
-DEFAULT_WEIGHTS = {"efl": 10, "squeeze": 10, "fnum": 10, "focus": 10, "bfd": 10, "length": 1, "front": 1, "spot": 1, "astig": 1, "edge": 10, "rays": 10, "glass": 1, "sag": 10, "distortion": 1}
+DEFAULT_WEIGHTS = {"efl": 10, "squeeze": 10, "fnum": 10, "focus": 10, "bfd": 10, "length": 1, "front": 1, "spot": 1, "astig": 1, "edge": 10, "rays": 10, "glass": 1, "sag": 10, "distortion": 1, "curvature": 10}
 # Length and front diameter are free within these bands (fractions of their targets), inside
 # --check's 15% and 10%, and cost only outside them.
 LENGTH_BAND = 0.1
@@ -364,10 +364,11 @@ def spots(lens, tracer, spec, py, px, image_z, rim):
     return out, lost
 
 
-def astigmatism(lens, tracer, spec, py, px):
-    """Tangential minus sagittal focus (mm) of a narrow bundle at ASTIG_FIELDS of the gate along y,
-    then along x, measured as calibrate.Probe.foci does. A bundle that does not get through gives
-    ASTIG_LOST."""
+def foci(lens, tracer, spec, py, px):
+    """Per meridian, the tangential and sagittal focus z (mm) of a narrow bundle at each of
+    calibrate.CURVE_FIELDS of the gate, measured as calibrate.Probe.foci does, so that the
+    astigmatism and the field curvature turn-back the merit penalises are those --check measures.
+    A bundle that does not get through gives NaN for both."""
     ty, tx = spec.gate[1] / 2 / py["efl"], spec.gate[0] / 2 / px["efl"]
     p0 = ASTIG_PUPIL
     bundles, axes = [], []
@@ -376,24 +377,47 @@ def astigmatism(lens, tracer, spec, py, px):
         grid = np.zeros((5, 2))
         grid[1, t_axis], grid[2, t_axis] = p0, -p0
         grid[3, 1 - t_axis], grid[4, 1 - t_axis] = p0, -p0
-        for f in ASTIG_FIELDS:
+        for f in C.CURVE_FIELDS:
             bundles.append(T.field_rays(lens, f * tx if m == "x" else 0.0, f * ty if m == "y" else 0.0, grid, py, px, start_z=start_z(lens)))
             axes.append(t_axis)
-    P = np.concatenate(aimed(tracer, bundles, "astigmatism"))
+    P = np.concatenate(aimed(tracer, bundles, "foci"))
     D = np.concatenate([D for _, D in bundles])
     p, d, valid, _ = tracer.trace(P, D, np.full(len(P), len(tracer.wavelengths) // 2), py["backFocusZ"])
-    out = []
+    out = {"y": [], "x": []}
     for k, t_axis in enumerate(axes):
+        m = "y" if k < len(C.CURVE_FIELDS) else "x"
         q, e, v = p[5 * k + 1:5 * k + 5], d[5 * k + 1:5 * k + 5], valid[5 * k + 1:5 * k + 5]
         if not v.all():
-            out.append(ASTIG_LOST)
+            out[m].append((math.nan, math.nan))
             continue
         z = []
         for a, b, axis in ((0, 1, t_axis), (2, 3, 1 - t_axis)):
             slope = e[a, axis] / e[a, 2] - e[b, axis] / e[b, 2]
-            z.append(-(q[a, axis] - q[b, axis]) / slope if abs(slope) > 1e-15 else ASTIG_LOST)
-        out.append(float(np.clip(z[0] - z[1], -ASTIG_LOST, ASTIG_LOST)))
+            z.append(float(-(q[a, axis] - q[b, axis]) / slope) if abs(slope) > 1e-15 else math.inf)
+        out[m].append(tuple(z))
     return out
+
+
+def astigmatism_of(focus):
+    """Tangential minus sagittal focus (mm) at ASTIG_FIELDS of the gate along y, then along x, from
+    foci(). A bundle that does not get through gives ASTIG_LOST."""
+    out = []
+    for m in "yx":
+        by_field = dict(zip(C.CURVE_FIELDS, focus[m]))
+        for f in ASTIG_FIELDS:
+            t, s = by_field[f]
+            out.append(float(np.clip(t - s, -ASTIG_LOST, ASTIG_LOST)) if math.isfinite(t) and math.isfinite(s) else ASTIG_LOST)
+    return out
+
+
+def astigmatism(lens, tracer, spec, py, px):
+    return astigmatism_of(foci(lens, tracer, spec, py, px))
+
+
+def turn_backs(focus, slack):
+    """Per meridian, how far the tangential and then the sagittal focus-against-field curve turns
+    back past slack (mm), as --check's calibrate.monotonic judges it; zero within the slack."""
+    return {m: [min(C.turn_back([c[i] for c in focus[m]], slack), ASTIG_LOST) for i in (0, 1)] for m in "yx"}
 
 
 def distortions(lens, tracer, spec, py, px, tag=None):
@@ -487,7 +511,7 @@ def evaluate(lens, spec, cauchy=()):
     """Residuals and a report of the lens against the spec's targets."""
     w = spec.weights
     terms = spec.distortion_terms()
-    n_res = 8 + 5 + 5 + 2 * len(ASTIG_FIELDS) + 2 * len(lens.surfaces) - 1 + len(cauchy) + 2 * HOLD_SAMPLES * len(spec.holds) + len(terms)
+    n_res = 8 + 5 + 5 + 2 * len(ASTIG_FIELDS) + 4 + 2 * len(lens.surfaces) - 1 + len(cauchy) + 2 * HOLD_SAMPLES * len(spec.holds) + len(terms)
     with np.errstate(all="ignore"):
         py, px = T.paraxial(lens, "y"), T.paraxial(lens, "x")
         if py is None or px is None or py["efl"] <= 0 or px["efl"] <= 0 or lens.stop < 0:
@@ -499,8 +523,10 @@ def evaluate(lens, spec, cauchy=()):
         if rim is None:
             return np.full(n_res, FAIL), None
         spot, lost = spots(lens, tracer, spec, py, px, py["backFocusZ"], rim)
-        astig = astigmatism(lens, tracer, spec, py, px)
+        focus = foci(lens, tracer, spec, py, px)
         distortion = distortions(lens, tracer, spec, py, px, "distortion")
+    astig = astigmatism_of(focus)
+    turn = turn_backs(focus, criteria(spec)["curvatureSlack"])
     f = spec.efl
     squeeze = py["efl"] / px["efl"]
     length = lens.total_track() + py["bfd"] - spec.flange
@@ -518,6 +544,7 @@ def evaluate(lens, spec, cauchy=()):
     r += [w["rays"] * x / 0.01 for x in lost]
     r += [w["spot"] * x / 0.01 for x in spot]
     r += [w["astig"] * x / 0.02 for x in astig]
+    r += [w["curvature"] * x / 0.01 for m in "yx" for x in turn[m]]
     r += [w["edge"] * _hinge(-e) / 0.01 for e in edges(lens, rim, spec.frozen)]
     r += [w["glass"] * glass_distance(lens.surfaces[i], spec.vendor) / 0.01 for i in sorted(cauchy)]
     # A held zone is free within tol and costs steeply past it, like the length and front bands.
@@ -529,15 +556,16 @@ def evaluate(lens, spec, cauchy=()):
     report = {
         "efl": py["efl"], "eflX": px["efl"], "squeeze": squeeze, "fnum": py["fNumber"], "bfd": py["bfd"],
         "focusSplit": px["backFocusZ"] - py["backFocusZ"], "length": length, "frontDiameter": front,
-        "spots": spot, "astigmatism": astig, "rim": rim, "lostRays": max(lost + [lost_rim]),
+        "spots": spot, "astigmatism": astig, "curvatureTurnBack": turn, "rim": rim, "lostRays": max(lost + [lost_rim]),
         "distortion": distortion, "sagDeparture": [float(np.abs(d).max()) for d in departures],
     }
     return np.nan_to_num(np.array(r), nan=FAIL, posinf=FAIL, neginf=-FAIL), report
 
 
 def violations(report, spec):
-    """The hard constraints a solution misses, by weight name: BFD under bfdMin, and length and front
-    diameter outside their bands."""
+    """The hard constraints a solution misses, by weight name: BFD under bfdMin, length and front
+    diameter outside their bands, held sags off the seed's and field curvature turning back past
+    --check's curvatureSlack."""
     out = []
     if report is None:
         return out
@@ -549,6 +577,8 @@ def violations(report, spec):
         out.append("front")
     if any(d > h[2] * (1 + BAND_SLACK) for d, h in zip(report["sagDeparture"], spec.holds)):
         out.append("sag")
+    if any(x > 0 for m in "yx" for x in report["curvatureTurnBack"][m]):
+        out.append("curvature")
     return out
 
 
@@ -955,10 +985,15 @@ def check_seed(spec):
     return seed
 
 
+def criteria(spec):
+    """--check's plausibility criteria for the spec: DEFAULT_CRITERIA with its "check" overrides."""
+    return dict(DEFAULT_CRITERIA, **{k: v for k, v in spec.data.get("check", {}).items() if k in DEFAULT_CRITERIA})
+
+
 def quality(lens, spec, measured=None, seed=None, reference=None):
     """Plausibility failures of a reconstruction against its spec, its seed and, when the spec's
     "check" names one, a reference lens with the real prescription (calibration only)."""
-    c = dict(DEFAULT_CRITERIA, **{k: v for k, v in spec.data.get("check", {}).items() if k in DEFAULT_CRITERIA})
+    c = criteria(spec)
     m = measured or C.measure(lens, spec.gate, spec.close_focus, spec.vendor)
     s = seed or C.measure(check_seed(spec), spec.gate, spec.close_focus, spec.vendor)
     problems = []
@@ -1052,6 +1087,7 @@ def main(argv=None):
         print("%s\n%s" % (out, summary))
         print("RMS spot (mm) at 0, 0.7y, 1.0y, 0.7x, 1.0x: %s" % ", ".join("%.4f" % s for s in report["spots"]))
         print("T - S (mm) at %s of y, then of x: %s" % (", ".join("%g" % f for f in ASTIG_FIELDS), ", ".join("%.3f" % a for a in report["astigmatism"])))
+        print("field curvature turn-back past the slack (mm), T/S: y %.3f/%.3f, x %.3f/%.3f" % tuple(report["curvatureTurnBack"]["y"] + report["curvatureTurnBack"]["x"]))
         print("length %.4g mm, front clear diameter %.4g mm" % (report["length"], report["frontDiameter"]))
         for (i, r_max, tol, _, _), d in zip(spec.holds, report["sagDeparture"]):
             print("surface %d sag departs %.4g mm from the seed's within %g mm of the axis (tol %g)" % (i + 1, d, r_max, tol))

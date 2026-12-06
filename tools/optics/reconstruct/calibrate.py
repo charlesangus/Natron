@@ -166,11 +166,19 @@ def measure(lens, gate, focus=5000.0, vendor="Schott"):
     return out
 
 
+def turn_back(values, slack):
+    """How far (mm) past slack a focus-against-field curve turns back: the largest step against its
+    sense, taking whichever sense, rising or falling, makes that smaller. Zero for a monotonic curve
+    and for wiggles under slack."""
+    steps = np.diff([a for a in values if math.isfinite(a)])
+    if not len(steps):
+        return 0.0
+    return float(min(max(0.0, steps.max() - slack), max(0.0, -steps.min() - slack)))
+
+
 def monotonic(values, slack):
     """Whether a focus-against-field curve keeps one sign of slope, ignoring wiggles under slack (mm)."""
-    v = [a for a in values if math.isfinite(a)]
-    steps = np.diff(v)
-    return bool((steps <= slack).all() or (steps >= -slack).all())
+    return turn_back(values, slack) == 0.0
 
 
 def curvature_summary(m):

@@ -40,7 +40,7 @@
       10
     ]
   },
-  "maxEvaluations": 300,
+  "maxEvaluations": 3000,
   "sources": [
     "https://cookeoptics.com/news-and-events/the-history-of-panchro-part-1/",
     "https://cinelenswiki.com/lens:cke75csp2"

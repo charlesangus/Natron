@@ -60,7 +60,7 @@
     "minRadius": 25.0
   },
   "glassVendor": "Schott",
-  "maxEvaluations": 300,
+  "maxEvaluations": 900,
   "sources": [
     "https://cookeoptics.com/wp-content/uploads/2022/10/COOKE_Anamorphic-i-Full-Frame_Specification_110222.pdf",
     "https://patents.google.com/patent/US9341827B2/en"

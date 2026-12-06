@@ -40,6 +40,7 @@
 #include <fstream>
 #include <functional>
 #include <future>
+#include <limits>
 #include <list>
 #include <map>
 #include <memory>
@@ -3101,39 +3102,31 @@ TEST_F(USDRenderMoonRayDeepTest, FogBehindAPresenceCardHeldOutByACardMatchesTheF
 
     DeepImagePtr image;
     ASSERT_TRUE(renderDeepImage(node, &image));
-    // MoonRay spans a pixel's volume segments over the union of its camera rays' distances along
-    // the ray, then turns distance into depth with their mean direction, so a slanted pixel's
-    // segments reach past the box by the spread of ray directions across the pixel filter.
+    // The box's faces are planes of constant depth, so every camera ray enters it at depth 9 and
+    // leaves at 13 whatever its slant. The corner pixels, whose 3 px filter spans the widest range
+    // of ray directions, hold their segments to those depths as tightly as the centre does.
     const double halfTangent = 20.955 / (2. * 35.);
-    // Half of MoonRay's default pixel_filter_width of 3.
-    const double filterHalfWidth = 1.5;
-    const double kFloatDepth = 1e-3;
     const double fogEnd = 8. - fogBack;
+    const double kRelativeDepth = 1e-4;
     int withSegments = 0;
     for (int y = 0; y < kSize; ++y) {
         for (int x = 0; x < kSize; ++x) {
-            double nearest[2];
-            double farthest[2];
-            const int at[2] = { x, y };
-            for (int a = 0; a < 2; ++a) {
-                const double centre = (((double)at[a] + 0.5) / kSize * 2. - 1.) * halfTangent;
-                const double reach = filterHalfWidth * 2. * halfTangent / kSize;
-                nearest[a] = (std::abs(centre) <= reach) ? 0. : std::abs(centre) - reach;
-                farthest[a] = std::abs(centre) + reach;
-            }
-            const double steepest = std::sqrt(1. + nearest[0] * nearest[0] + nearest[1] * nearest[1]);
-            const double shallowest = std::sqrt(1. + farthest[0] * farthest[0] + farthest[1] * farthest[1]);
-            const double spread = shallowest / steepest;
             std::vector<std::string> names;
             std::vector<DeepSample> samples;
             ASSERT_TRUE(DeepFlatten::getSamplesAtPixel(*image, x, y, &names, &samples));
             bool segment = false;
+            double nearest = std::numeric_limits<double>::infinity();
+            double farthest = -std::numeric_limits<double>::infinity();
             for (const DeepSample& sample : samples) {
                 if (sample.zback > sample.z + 1e-3f) {
                     segment = true;
-                    EXPECT_GE(sample.z, kFogFront / spread - kFloatDepth) << "pixel " << x << "," << y;
-                    EXPECT_LE(sample.zback, fogEnd * spread + kFloatDepth) << "pixel " << x << "," << y;
+                    nearest = std::min(nearest, (double)sample.z);
+                    farthest = std::max(farthest, (double)sample.zback);
                 }
+            }
+            if (segment) {
+                EXPECT_NEAR(kFogFront, nearest, kFogFront * kRelativeDepth) << "the fog's front at pixel " << x << "," << y;
+                EXPECT_NEAR(fogEnd, farthest, fogEnd * kRelativeDepth) << "the fog's back at pixel " << x << "," << y;
             }
             withSegments += segment ? 1 : 0;
         }
@@ -3210,6 +3203,89 @@ TEST_F(USDRenderMoonRayDeepTest, FogBehindAPresenceCardHeldOutByACardMatchesTheF
     EXPECT_LE(sum / (double)flat.pixels.size(), 5e-3) << worstReport.str();
 }
 
+// The fog box behind the Veil, its deep frame composited front to back, gives the colour and alpha
+// of the same render.
+TEST_F(USDRenderMoonRayDeepTest, FogBehindAPresenceCardFlattensToTheColourOfTheSameRender)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    HydraRender::setRendererSettings(kMoonRayRendererId, pixelSamples(4));
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string path = writeDeepScene(tmp, "veil-fog.usda", deepScene(false, -5.));
+    ASSERT_FALSE(path.empty());
+    NodePtr reader;
+    NodePtr node = createGraph(path.c_str(), &reader);
+    ASSERT_TRUE(node && reader);
+    // Deep and colour from one render: two MoonRay renders of the fog differ by more than the bound.
+    static const int owner = 0;
+    HydraRender::Request request;
+    ASSERT_TRUE(moonRayRequest(reader, &owner, &request));
+    request.planes = 1u << HydraRender::ePlaneColor;
+    HydraRender::Aov deepAov;
+    deepAov.name = PXR_NS::TfToken("deep");
+    request.aovs.push_back(deepAov);
+    HydraRender::Result result;
+    std::string error;
+    TestWatchdog::setPhase("render");
+    const bool rendered = HydraRender::render(request, &result, &error);
+    TestWatchdog::setPhase("test body");
+    HydraRender::release(&owner);
+    ASSERT_TRUE(rendered) << error;
+    const HydraDeepBuffer& deep = result.deep;
+    ASSERT_TRUE(deep.valid()) << (result.deepFailure.empty() ? deep.invalidReason() : result.deepFailure);
+    ASSERT_EQ((std::uint32_t)kSize, deep.width);
+    ASSERT_EQ((std::uint32_t)kSize, deep.height);
+    ASSERT_EQ((std::size_t)kSize * kSize * 4, result.rgba.size());
+    const int rgba[4] = { deep.channelIndex("R"), deep.channelIndex("G"), deep.channelIndex("B"), deep.channelIndex("A") };
+    ASSERT_TRUE((rgba[0] >= 0) && (rgba[1] >= 0) && (rgba[2] >= 0) && (rgba[3] >= 0));
+    const int zIndex = deep.channelIndex("Z");
+    ASSERT_GE(zIndex, 0);
+
+    // The colour crosses Arras at the beauty output's half precision and the deep samples at float,
+    // so when every colour value is a half the flattened deep is rounded to half as well, and the
+    // bound measures the deep frame rather than the rounding of the fog's colour.
+    bool colourIsHalf = true;
+    for (float v : result.rgba) {
+        colourIsHalf = colourIsHalf && (float(PXR_NS::GfHalf(v)) == v);
+    }
+    double squares = 0.;
+    double worst = 0.;
+    int worstX = 0;
+    int worstY = 0;
+    for (int y = 0; y < kSize; ++y) {
+        for (int x = 0; x < kSize; ++x) {
+            const std::uint32_t count = deep.sampleCount((std::uint32_t)x, (std::uint32_t)y);
+            const float* z = deep.channel(zIndex, (std::uint32_t)x, (std::uint32_t)y);
+            for (std::uint32_t s = 1; s < count; ++s) {
+                ASSERT_GE(z[s], z[s - 1]) << "pixel " << x << "," << y << " is not front to back";
+            }
+            double flat[4] = { 0., 0., 0., 0. };
+            for (std::uint32_t s = 0; s < count; ++s) {
+                const double remaining = 1. - flat[3];
+                for (int c = 0; c < 4; ++c) {
+                    flat[c] += remaining * deep.channel(rgba[c], (std::uint32_t)x, (std::uint32_t)y)[s];
+                }
+            }
+            const float* colour = &result.rgba[pixel(y, x) * 4];
+            for (int c = 0; c < 4; ++c) {
+                const double value = colourIsHalf ? double(float(PXR_NS::GfHalf(float(flat[c])))) : flat[c];
+                const double d = value - colour[c];
+                squares += d * d;
+                if (std::abs(d) > worst) {
+                    worst = std::abs(d);
+                    worstX = x;
+                    worstY = y;
+                }
+            }
+        }
+    }
+    const double rmse = std::sqrt(squares / (4. * kSize * kSize));
+    EXPECT_LE(rmse, 6e-4) << "colour at " << (colourIsHalf ? "half" : "float") << " precision; worst " << worst
+                          << " at pixel " << worstX << "," << worstY;
+}
+
 // A half-presence card inside the fog box lies inside one of MoonRay's volume segments. Held out
 // by an opaque deep card behind it, still inside the box, the render flattens to its own deep
 // samples cut at the holder: the samples in front kept, those behind dropped, and the segment
@@ -3224,8 +3300,10 @@ TEST_F(USDRenderMoonRayDeepTest, ACardInsideFogHeldOutBehindItMatchesItsOwnDeepS
     ASSERT_TRUE(tmp.isValid());
     const double backPresence = 0.5;
     const double holderDepth = 13.;
-    const std::string whole = writeDeepScene(tmp, "back-in-fog.usda", deepScene(true, -9., backPresence));
-    ASSERT_FALSE(whole.empty());
+    const double fogBack = -9.;
+    const std::string whole = writeDeepScene(tmp, "back-in-fog.usda", deepScene(true, fogBack, backPresence));
+    const std::string cut = writeDeepScene(tmp, "back-in-fog-cut.usda", deepScene(true, 8. - holderDepth, backPresence));
+    ASSERT_FALSE(whole.empty() || cut.empty());
     NodePtr reader;
     NodePtr node = createDeepGraph(whole, &reader);
     ASSERT_TRUE(node && reader);
@@ -3311,6 +3389,7 @@ TEST_F(USDRenderMoonRayDeepTest, ACardInsideFogHeldOutBehindItMatchesItsOwnDeepS
     const double frontTransmittance = std::exp(-kFogExtinction * (backDepth - kFogFront) * slant);
     const double behindTransmittance = std::exp(-kFogExtinction * (holderDepth - backDepth) * slant);
     const double emission[3] = { 1., 0.5, 0.25 };
+    double cardColour[3] = { 0., 0., 0. };
     {
         std::vector<std::string> names;
         std::vector<DeepSample> samples;
@@ -3328,6 +3407,9 @@ TEST_F(USDRenderMoonRayDeepTest, ACardInsideFogHeldOutBehindItMatchesItsOwnDeepS
             }
         }
         ASSERT_EQ(1u, surfaces.size()) << "surfaces at the probe, deep" << describeSamples(*image, column, row);
+        for (int c = 0; c < 3; ++c) {
+            cardColour[c] = surfaces[0]->channels[index[c]];
+        }
         const std::size_t at = pixel(row, column) * 4;
         for (int c = 0; c < 3; ++c) {
             const double front = emission[c] / kFogExtinction * (1. - frontTransmittance);
@@ -3339,6 +3421,48 @@ TEST_F(USDRenderMoonRayDeepTest, ACardInsideFogHeldOutBehindItMatchesItsOwnDeepS
         }
         EXPECT_NEAR(1. - frontTransmittance * (1. - backPresence) * behindTransmittance, result.pixels[at + 3], 0.02)
             << "the held out alpha of the fog with the Back card inside it, left of the Veil";
+    }
+
+    // Each fog segment's optical depth per unit of depth is the fog's extinction times the slant of
+    // the pixel's rays, on both sides of the Back card and in the segments that end or start at it.
+    // Pixel 15,12 sees the card through the Veil; the probe above sees it alone.
+    {
+        const int probes[2][2] = { { 15, 12 }, { column, row } };
+        for (const auto& probe : probes) {
+            const int x = probe[0];
+            const int y = probe[1];
+            const double px = (((double)x + 0.5) / kSize * 2. - 1.) * halfTangent;
+            const double py = (((double)y + 0.5) / kSize * 2. - 1.) * halfTangent;
+            const double expected = kFogExtinction * std::sqrt(1. + px * px + py * py);
+            std::vector<std::string> names;
+            std::vector<DeepSample> samples;
+            ASSERT_TRUE(DeepFlatten::getSamplesAtPixel(*image, x, y, &names, &samples));
+            const std::size_t alphaIndex = std::find(names.begin(), names.end(), "A") - names.begin();
+            ASSERT_LT(alphaIndex, names.size()) << "no A in the deep render";
+            int inFront = 0;
+            int behind = 0;
+            for (const DeepSample& sample : samples) {
+                const double length = (double)sample.zback - sample.z;
+                const double alpha = sample.channels[alphaIndex];
+                // Depths near 12 round at about 1e-6 in float, 0.1% of a 1e-3 segment, and a float
+                // sum of the rays' alphas keeps about 1e-7 of error, 1% of an alpha of 1e-5; thinner
+                // or fainter segments measure rounding rather than the fog.
+                if ((length < 1e-3) || (alpha < 1e-5) || (alpha >= 1.)) {
+                    continue;
+                }
+                const double extinction = -std::log1p(-alpha) / length;
+                EXPECT_NEAR(expected, extinction, 0.02 * expected)
+                    << "the extinction of the fog segment " << sample.z << " to " << sample.zback << " at pixel " << x << "," << y
+                    << "; deep" << describeSamples(*image, x, y);
+                if (0.5 * ((double)sample.z + sample.zback) < backDepth) {
+                    ++inFront;
+                } else {
+                    ++behind;
+                }
+            }
+            EXPECT_GT(inFront, 0) << "no fog segment in front of the Back card at pixel " << x << "," << y << "; deep" << describeSamples(*image, x, y);
+            EXPECT_GT(behind, 0) << "no fog segment behind the Back card at pixel " << x << "," << y << "; deep" << describeSamples(*image, x, y);
+        }
     }
 
     // The reference is the holdout's own deep input rather than a render of the scene cut at the
@@ -3425,4 +3549,28 @@ TEST_F(USDRenderMoonRayDeepTest, ACardInsideFogHeldOutBehindItMatchesItsOwnDeepS
     // holdout's split and flatten, near 1e-5 at these colours, separates them.
     EXPECT_LE(worst, 2e-3) << worstReport.str();
     EXPECT_LE(sum / (double)result.pixels.size(), 2e-4) << worstReport.str();
+
+    // MoonRay's flat render of the fog with the Back card inside it, ending at fogEnd, at the probe:
+    // the fog in front, then through it the card and, through the card's missing presence, the fog
+    // behind. The flat renders come last so the held render above still reads the cached deep one.
+    const auto checkFlat = [&](double fogEnd,
+                               const char* scene) {
+        RenderedPlane flat;
+        ASSERT_TRUE(renderRgba(node, &flat));
+        const double fogBehind = std::exp(-kFogExtinction * (fogEnd - backDepth) * slant);
+        const std::size_t at = pixel(row, column) * 4;
+        const double front = emission[0] / kFogExtinction * (1. - frontTransmittance);
+        const double behind = emission[0] / kFogExtinction * (1. - fogBehind);
+        EXPECT_NEAR(front + frontTransmittance * (cardColour[0] + (1. - backPresence) * behind), flat.pixels[at], 0.02)
+            << "the flat R of " << scene << " left of the Veil";
+        EXPECT_NEAR(1. - frontTransmittance * (1. - backPresence) * fogBehind, flat.pixels[at + 3], 0.02)
+            << "the flat alpha of " << scene << " left of the Veil";
+    };
+    ASSERT_TRUE(setOutput(node, false));
+    checkFlat(8. - fogBack, "the whole fog");
+    // The same node again, so one engine serves the whole test.
+    KnobFile* file = knob<KnobFile>(reader, kUSDReadParamFile);
+    ASSERT_TRUE(file != nullptr);
+    file->setValue(cut);
+    checkFlat(holderDepth, "the fog cut at the holder");
 }

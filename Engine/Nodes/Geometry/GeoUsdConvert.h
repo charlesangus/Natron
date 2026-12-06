@@ -194,7 +194,9 @@ GeoUsdInputSceneConstPtr geoUsdCaptureInputScene(const PXR_NS::UsdStageRefPtr& s
  * per vertex, since curves cannot share points), unconnected points a UsdGeomPoints, placed by
  * their own `path` point attribute when they have one. Packed USD primitives become an over on
  * their source path carrying xformOp:transform; packed geometry becomes a
- * UsdGeomPointInstancer, native instances or unpacked geometry, by mode. A point instancer
+ * UsdGeomPointInstancer, native instances or unpacked geometry, by mode. Inside packed geometry
+ * every `path` value, absolute ones included, lies under its prototype, and packed USD
+ * primitives are not exported. A point instancer
  * cannot hold shear, so packed geometry whose transform shears becomes native instances
  * instead, with a warning. Packed transforms are in the detail's space, which is world space:
  * each one is written relative to the world transform of the prim it lands under. Points are in

@@ -1264,6 +1264,17 @@ GeoUsdConvert::build(bool nested)
     std::set<SdfPath> fromUsd;
     bool warnedBadUSDPath = false;
     const GeoAttribute* primitiveSource = usdSourceAttribute(d, eGeoAttribClassPrimitive);
+    // The specs of a prototype are copied into its parent convert at their own paths, so a
+    // prototype's paths all lie under its root: there an absolute value is read as relative.
+    const auto resolve = [&](std::string_view value) {
+        if (nested) {
+            const std::size_t start = value.find_first_not_of('/');
+            value.remove_prefix(start == std::string_view::npos ? value.size() : start);
+        }
+
+        return resolvePathValue(value, _options.rootPath);
+    };
+    bool warnedNestedUSD = false;
 
     auto partitionFor = [&](const SdfPath& path, GeoUsdPrimKindEnum kind, std::size_t volume = 0) -> Partition& {
         const auto key = std::make_tuple(path, int(kind), volume);
@@ -1288,6 +1299,15 @@ GeoUsdConvert::build(bool nested)
                 if (!warnedBadUSDPath) {
                     _warnings.push_back("A packed USD primitive has no valid source path; it is not exported");
                     warnedBadUSDPath = true;
+                }
+
+                return;
+            }
+            // An over of an input prim has no place inside a prototype.
+            if (nested) {
+                if (!warnedNestedUSD) {
+                    _warnings.push_back("A packed USD primitive inside packed geometry is not exported");
+                    warnedNestedUSD = true;
                 }
 
                 return;
@@ -1321,7 +1341,7 @@ GeoUsdConvert::build(bool nested)
                     resolvedKnown.resize(std::size_t(s) + 1, 0);
                 }
                 if (!resolvedKnown[std::size_t(s)]) {
-                    resolvedByString[std::size_t(s)] = resolvePathValue(pathAttr->getString(std::size_t(off)), _options.rootPath);
+                    resolvedByString[std::size_t(s)] = resolve(pathAttr->getString(std::size_t(off)));
                     resolvedKnown[std::size_t(s)] = 1;
                 }
                 path = resolvedByString[std::size_t(s)];
@@ -1359,7 +1379,7 @@ GeoUsdConvert::build(bool nested)
                         pointPathKnown.resize(std::size_t(s) + 1, 0);
                     }
                     if (!pointPathKnown[std::size_t(s)]) {
-                        pointPathByString[std::size_t(s)] = resolvePathValue(pointPath->getString(std::size_t(p)), _options.rootPath);
+                        pointPathByString[std::size_t(s)] = resolve(pointPath->getString(std::size_t(p)));
                         pointPathKnown[std::size_t(s)] = 1;
                     }
                     path = pointPathByString[std::size_t(s)];
@@ -1557,9 +1577,15 @@ GeoUsdConvert::ensurePrim(const SdfPath& path,
 
         return e;
     }
-    const SdfPath parent = path.GetParentPath();
-    SpecEntry& parentEntry = ensurePrim(parent, specifier == SdfSpecifierOver ? SdfSpecifierOver : SdfSpecifierDef, TfToken());
-    parentEntry.primChildren.push_back(path.GetNameToken());
+    // Only a prototype's top prim lacks a parent spec; walking up from a path outside it would
+    // never reach a spec and recurse without end.
+    if (path.HasPrefix(_topPath)) {
+        const SdfPath parent = path.GetParentPath();
+        SpecEntry& parentEntry = ensurePrim(parent, specifier == SdfSpecifierOver ? SdfSpecifierOver : SdfSpecifierDef, TfToken());
+        parentEntry.primChildren.push_back(path.GetNameToken());
+    } else {
+        _warnings.push_back("The prim " + path.GetString() + " lies outside " + _topPath.GetString() + ", so it has no parent prim");
+    }
 
     SpecEntry e;
     e.type = SdfSpecTypePrim;

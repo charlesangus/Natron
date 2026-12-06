@@ -788,9 +788,11 @@ particleEmitBirth(GeoDetailBuilder& particles,
         particles.setPointPosition(point, placement.p[0], placement.p[1], step.planar ? 0. : placement.p[2]);
         writer.write(offset, nextId + i, GeoParticleBirth::lifeOf(params.life, params.lifeVariance, random(n, kDimensionLife)));
         if (velocity) {
+            const std::array<double, 3>& initial = step.planar ? params.pixelInitialVelocity : params.initialVelocity;
+            const std::array<double, 3>& variance = step.planar ? params.pixelVelocityVariance : params.velocityVariance;
             double v[3];
             for (int c = 0; c < 3; ++c) {
-                v[c] = params.initialVelocity[c] + params.velocityVariance[c] * (2. * random(n, kDimensionVelocity + (std::uint64_t)c) - 1.);
+                v[c] = initial[c] + variance[c] * (2. * random(n, kDimensionVelocity + (std::uint64_t)c) - 1.);
             }
             if (inheritVelocity) {
                 std::array<GeoOffset, 3> offsets {};
@@ -1093,7 +1095,9 @@ ParticleEmit::initializeKnobs()
 
     KnobDoublePtr initialVelocity = createKnob<KnobDouble>(tr("Initial Velocity").toStdString(), 3);
     initialVelocity->setName(kParticleEmitParamInitialVelocity);
-    initialVelocity->setHintToolTip(tr("The velocity v each particle is born with, in units per second.").toStdString());
+    initialVelocity->setHintToolTip(tr("The velocity v each particle is born with in a solver whose Space is 3D, in scene "
+                                       "units per second.")
+                                        .toStdString());
     for (int i = 0; i < 3; ++i) {
         initialVelocity->setDefaultValue(defaults.initialVelocity[i], i);
         initialVelocity->setDisplayMinimum(-10., i);
@@ -1104,8 +1108,8 @@ ParticleEmit::initializeKnobs()
 
     KnobDoublePtr velocityVariance = createKnob<KnobDouble>(tr("Velocity Variance").toStdString(), 3);
     velocityVariance->setName(kParticleEmitParamVelocityVariance);
-    velocityVariance->setHintToolTip(tr("Each component of a particle's initial velocity varies by up to this much either "
-                                        "way, at random.")
+    velocityVariance->setHintToolTip(tr("In a solver whose Space is 3D, each component of a particle's initial velocity "
+                                        "varies by up to this much either way, at random, in scene units per second.")
                                          .toStdString());
     for (int i = 0; i < 3; ++i) {
         velocityVariance->setDefaultValue(0., i);
@@ -1115,6 +1119,34 @@ ParticleEmit::initializeKnobs()
     }
     page->addKnob(velocityVariance);
     _velocityVariance = velocityVariance;
+
+    KnobDoublePtr pixelInitialVelocity = createKnob<KnobDouble>(tr("Pixel Initial Velocity").toStdString(), 3);
+    pixelInitialVelocity->setName(kParticleEmitParamPixelInitialVelocity);
+    pixelInitialVelocity->setHintToolTip(tr("The velocity v each particle is born with in a solver whose Space is 2D, in "
+                                            "pixels per second.")
+                                             .toStdString());
+    for (int i = 0; i < 3; ++i) {
+        pixelInitialVelocity->setDefaultValue(defaults.pixelInitialVelocity[i], i);
+        pixelInitialVelocity->setDisplayMinimum(-500., i);
+        pixelInitialVelocity->setDisplayMaximum(500., i);
+    }
+    page->addKnob(pixelInitialVelocity);
+    _pixelInitialVelocity = pixelInitialVelocity;
+
+    KnobDoublePtr pixelVelocityVariance = createKnob<KnobDouble>(tr("Pixel Velocity Variance").toStdString(), 3);
+    pixelVelocityVariance->setName(kParticleEmitParamPixelVelocityVariance);
+    pixelVelocityVariance->setHintToolTip(tr("In a solver whose Space is 2D, each component of a particle's initial "
+                                             "velocity varies by up to this much either way, at random, in pixels per "
+                                             "second.")
+                                              .toStdString());
+    for (int i = 0; i < 3; ++i) {
+        pixelVelocityVariance->setDefaultValue(defaults.pixelVelocityVariance[i], i);
+        pixelVelocityVariance->setMinimum(0., i);
+        pixelVelocityVariance->setDisplayMinimum(0., i);
+        pixelVelocityVariance->setDisplayMaximum(500., i);
+    }
+    page->addKnob(pixelVelocityVariance);
+    _pixelVelocityVariance = pixelVelocityVariance;
 
     KnobDoublePtr inheritVelocity = createKnob<KnobDouble>(tr("Inherit Velocity").toStdString());
     inheritVelocity->setName(kParticleEmitParamInheritVelocity);
@@ -1275,6 +1307,16 @@ ParticleEmit::readParams(double time,
     if (const KnobDoublePtr velocityVariance = _velocityVariance.lock()) {
         for (int i = 0; i < 3; ++i) {
             p.velocityVariance[i] = velocityVariance->getValueAtTime(time, i, view);
+        }
+    }
+    if (const KnobDoublePtr pixelInitialVelocity = _pixelInitialVelocity.lock()) {
+        for (int i = 0; i < 3; ++i) {
+            p.pixelInitialVelocity[i] = pixelInitialVelocity->getValueAtTime(time, i, view);
+        }
+    }
+    if (const KnobDoublePtr pixelVelocityVariance = _pixelVelocityVariance.lock()) {
+        for (int i = 0; i < 3; ++i) {
+            p.pixelVelocityVariance[i] = pixelVelocityVariance->getValueAtTime(time, i, view);
         }
     }
     if (const KnobDoublePtr inheritVelocity = _inheritVelocity.lock()) {

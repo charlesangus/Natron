@@ -355,10 +355,11 @@ ParticleEmitImage::initializeKnobs()
     initialVelocity->setHintToolTip(tr("The velocity v each particle is born with, in canonical units (pixels) per "
                                        "second.")
                                         .toStdString());
+    const ParticleEmitImageParams defaults;
     for (int i = 0; i < 3; ++i) {
-        initialVelocity->setDefaultValue(0., i);
-        initialVelocity->setDisplayMinimum(-100., i);
-        initialVelocity->setDisplayMaximum(100., i);
+        initialVelocity->setDefaultValue(defaults.initialVelocity[i], i);
+        initialVelocity->setDisplayMinimum(-500., i);
+        initialVelocity->setDisplayMaximum(500., i);
     }
     page->addKnob(initialVelocity);
     _initialVelocity = initialVelocity;

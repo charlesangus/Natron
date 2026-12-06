@@ -38,8 +38,10 @@
 
 #define kParticleCurlNoiseParamMode "mode"
 #define kParticleCurlNoiseParamAmplitude "amplitude"
+#define kParticleCurlNoiseParamPixelAmplitude "pixelAmplitude"
 #define kParticleCurlNoiseParamBlend "blend"
 #define kParticleCurlNoiseParamFrequency "frequency"
+#define kParticleCurlNoiseParamPixelFrequency "pixelFrequency"
 #define kParticleCurlNoiseParamOffset "offset"
 #define kParticleCurlNoiseParamAnimationSpeed "animationSpeed"
 #define kParticleCurlNoiseParamOctaves "octaves"
@@ -59,10 +61,18 @@ enum ParticleCurlNoiseModeEnum {
 /** @brief ParticleCurlNoise's own controls; the defaults are the knobs' defaults. */
 struct ParticleCurlNoiseParams {
     ParticleCurlNoiseModeEnum mode = eParticleCurlNoiseModeForce;
+    // For a solver in 3D space.
     double amplitude = 1.;
+    // For a solver in 2D space, where the field's length unit is the pixel.
+    double pixelAmplitude = 10000.;
     // In velocity mode, the fraction of the way v moves to the noise each substep.
     double blend = 1.;
+    // Eddies per scene unit, for a solver in 3D space.
     std::array<double, 3> frequency = { 1., 1., 1. };
+    // Eddies per pixel, for a solver in 2D space.
+    std::array<double, 3> pixelFrequency = { 0.01, 0.01, 0.01 };
+    // Whether the enclosing solver's Space is 2D, which takes the pixel amplitude and frequency.
+    bool planar = false;
     std::array<double, 3> offset = { 0., 0., 0. };
     // Noise-space distance the field moves along its time axis per second.
     double animationSpeed = 1.;
@@ -78,7 +88,8 @@ struct ParticleCurlNoiseParams {
  * @brief Moves the particles with a curl noise field: the curl of a vector noise potential, so
  * the field has no sources or sinks and the particles swirl without bunching up. As a force it
  * adds scale * amplitude * noise(P, time) to force; as a velocity it moves v toward amplitude *
- * noise(P, time) by scale * blend, clamped to [0, 1].
+ * noise(P, time) by scale * blend, clamped to [0, 1]. When planar the pixel amplitude and
+ * frequency stand in for amplitude and frequency.
  **/
 class ParticleCurlNoise
     : public ParticleForceNode,
@@ -157,8 +168,10 @@ private:
 
     KnobChoiceWPtr _mode;
     KnobDoubleWPtr _amplitude;
+    KnobDoubleWPtr _pixelAmplitude;
     KnobDoubleWPtr _blend;
     KnobDoubleWPtr _frequency;
+    KnobDoubleWPtr _pixelFrequency;
     KnobDoubleWPtr _offset;
     KnobDoubleWPtr _animationSpeed;
     KnobIntWPtr _octaves;

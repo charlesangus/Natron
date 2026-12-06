@@ -57,6 +57,7 @@
 #include "Engine/Nodes/Particles/ParticleAxisForce.h"
 #include "Engine/Nodes/Particles/ParticleCurlNoise.h"
 #include "Engine/Nodes/Particles/ParticleDrag.h"
+#include "Engine/Nodes/Particles/ParticleEmit.h"
 #include "Engine/Nodes/Particles/ParticleForce.h"
 #include "Engine/Nodes/Particles/ParticleForceCommon.h"
 #include "Engine/Nodes/Particles/ParticleLoopBegin.h"
@@ -687,6 +688,234 @@ TEST_F(ParticleForcesTest, AParticleForceInASolverFallsUnderItsDefaultGravity)
     EXPECT_NEAR(start[0][1] - 9.8 * dt * dt * n * (n + 1) / 2., p[0][1], 1e-3);
     EXPECT_FLOAT_EQ((float)start[0][0], (float)p[0][0]);
     EXPECT_FLOAT_EQ((float)start[0][2], (float)p[0][2]);
+}
+
+TEST_F(ParticleForcesTest, PixelGravityUsedIn2DOnly)
+{
+    GeoDetailBuilder spatial;
+    cloud(spatial, { { 0., 0., 0. } }, { { 0., 0., 0. } });
+    GeoDetailBuilder planar;
+    cloud(planar, { { 0., 0., 0. } }, { { 0., 0., 0. } });
+    ParticleForceParams p;
+    std::string error;
+
+    ASSERT_TRUE(ParticleForce::apply(spatial, ParticleForceCommonParams(), p, NULL, &error)) << error;
+    p.planar = true;
+    ASSERT_TRUE(ParticleForce::apply(planar, ParticleForceCommonParams(), p, NULL, &error)) << error;
+    expectVec({ 0., -9.8, 0. }, vectors(spatial.detail(), kGeoParticleAttrForce)[0], 1e-5, "3D");
+    expectVec({ 0., -200., 0. }, vectors(planar.detail(), kGeoParticleAttrForce)[0], 1e-4, "2D");
+
+    NodePtr point = onePoint();
+    ASSERT_TRUE(point != NULL);
+    const std::vector<Vec3> start = pullPositions(point, kStartFrame);
+    ASSERT_EQ(1u, start.size());
+    NodePtr force;
+    NodePtr sim = particleLoop(point, PLUGINID_NATRON_PARTICLEFORCE, &force);
+    ASSERT_TRUE(sim != NULL);
+    ASSERT_TRUE(force != NULL);
+    const double frame = 13.;
+    ASSERT_GT(fps(), 0.);
+    const double dt = 1. / fps();
+    const int n = (int)(frame - kStartFrame);
+    const double fall = dt * dt * n * (n + 1) / 2.;
+
+    const std::vector<Vec3> inSpace = pullPositions(sim, frame);
+    ASSERT_EQ(1u, inSpace.size());
+    EXPECT_NEAR(start[0][1] - 9.8 * fall, inSpace[0][1], 1e-3);
+
+    const U64 forceHash = force->getEffectInstance()->getHash();
+    setChoice(sim, kParticleLoopEndParamSpace, (int)eGeoParticleSpace2D);
+    EXPECT_NE(forceHash, force->getEffectInstance()->getHash());
+    const std::vector<Vec3> inPlane = pullPositions(sim, frame);
+    ASSERT_EQ(1u, inPlane.size());
+    EXPECT_NEAR(start[0][1] - 200. * fall, inPlane[0][1], 1e-2);
+}
+
+namespace {
+// Positions a few units from the origin and velocities of tens to hundreds per second, so speed
+// limits, radii and noise frequencies at either scale tell the results apart.
+const std::vector<Vec3> kTwinPositions = { { 0.5, 0., 0. }, { 2., 1., 0. }, { 0., 2.5, 0. }, { -4., 0.5, 0. } };
+const std::vector<Vec3> kTwinVelocities = { { 5., 0., 0. }, { 0., -60., 0. }, { 150., 150., 0. }, { -400., 0., 0. } };
+
+// Runs apply on the twin cloud and returns its force and v, one after the other.
+template <typename Apply>
+std::vector<Vec3>
+twinResult(const Apply& apply)
+{
+    GeoDetailBuilder b;
+    cloud(b, kTwinPositions, kTwinVelocities);
+    std::string error;
+    EXPECT_TRUE(apply(b, &error)) << error;
+    std::vector<Vec3> out = vectors(b.detail(), kGeoParticleAttrForce);
+    const std::vector<Vec3> v = vectors(b.detail(), kGeoParticleAttrVelocity);
+    out.insert(out.end(), v.begin(), v.end());
+
+    return out;
+}
+
+void
+expectSameVectors(const std::vector<Vec3>& expected,
+                  const std::vector<Vec3>& actual,
+                  const std::string& what)
+{
+    ASSERT_EQ(expected.size(), actual.size()) << what;
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        expectVec(expected[i], actual[i], 1e-4 * (1. + std::fabs(expected[i][0]) + std::fabs(expected[i][1])), what + " " + std::to_string(i));
+    }
+}
+
+bool
+anyDifferent(const std::vector<Vec3>& a,
+             const std::vector<Vec3>& b)
+{
+    if (a.size() != b.size()) {
+        return true;
+    }
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        for (std::size_t c = 0; c < 3; ++c) {
+            if (std::fabs(a[i][c] - b[i][c]) > 1e-3) {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+// planar must give what the 3D form gives with the pixel controls in the 3D controls' place,
+// and something other than the 3D controls give.
+template <typename Params, typename Apply>
+void
+expectPixelTwins(const Params& spatial,
+                 const Params& asPixels,
+                 const Apply& apply,
+                 const std::string& what)
+{
+    Params planar = spatial;
+    planar.planar = true;
+    const std::vector<Vec3> inSpace = twinResult([&](GeoDetailBuilder& b, std::string* e) { return apply(b, spatial, e); });
+    const std::vector<Vec3> inPlane = twinResult([&](GeoDetailBuilder& b, std::string* e) { return apply(b, planar, e); });
+    const std::vector<Vec3> reference = twinResult([&](GeoDetailBuilder& b, std::string* e) { return apply(b, asPixels, e); });
+
+    expectSameVectors(reference, inPlane, what + " 2D");
+    EXPECT_TRUE(anyDifferent(inSpace, inPlane)) << what << ": the pixel controls change nothing";
+}
+} // namespace
+
+TEST_F(ParticleForcesTest, PixelTwinsUsedIn2DOnly)
+{
+    {
+        ParticleWindParams spatial;
+        spatial.wind = { 1., 0., 0. };
+        spatial.pixelWind = { 100., -20., 0. };
+        ParticleWindParams asPixels = spatial;
+        asPixels.wind = spatial.pixelWind;
+        expectPixelTwins(spatial, asPixels, [](GeoDetailBuilder& b, const ParticleWindParams& p, std::string* e) { return ParticleWind::apply(b, ParticleForceCommonParams(), p, NULL, e); }, "ParticleWind");
+    }
+    {
+        ParticleSpeedLimitParams spatial;
+        spatial.maximumSpeed = 10.;
+        spatial.pixelMaximumSpeed = 100.;
+        spatial.minimumSpeed = 0.;
+        spatial.pixelMinimumSpeed = 2.;
+        ParticleSpeedLimitParams asPixels = spatial;
+        asPixels.maximumSpeed = spatial.pixelMaximumSpeed;
+        asPixels.minimumSpeed = spatial.pixelMinimumSpeed;
+        expectPixelTwins(spatial, asPixels, [](GeoDetailBuilder& b, const ParticleSpeedLimitParams& p, std::string* e) { return ParticleSpeedLimit::apply(b, ParticleForceCommonParams(), p, NULL, e); }, "ParticleSpeedLimit");
+    }
+    for (ParticleCurlNoiseModeEnum mode : { eParticleCurlNoiseModeForce, eParticleCurlNoiseModeVelocity }) {
+        ParticleCurlNoiseParams spatial;
+        spatial.mode = mode;
+        spatial.amplitude = 1.;
+        spatial.frequency = { 1., 1., 1. };
+        spatial.pixelAmplitude = 30.;
+        spatial.pixelFrequency = { 0.3, 0.4, 0.5 };
+        spatial.time = 0.25;
+        ParticleCurlNoiseParams asPixels = spatial;
+        asPixels.amplitude = spatial.pixelAmplitude;
+        asPixels.frequency = spatial.pixelFrequency;
+        expectPixelTwins(spatial, asPixels, [](GeoDetailBuilder& b, const ParticleCurlNoiseParams& p, std::string* e) { return ParticleCurlNoise::apply(b, ParticleForceCommonParams(), p, NULL, e); }, mode == eParticleCurlNoiseModeForce ? "ParticleCurlNoise force" : "ParticleCurlNoise velocity");
+    }
+    {
+        ParticleAxisForceParams spatial;
+        spatial.axis = { 0., 0., 1. };
+        spatial.radius = 1.;
+        spatial.pixelRadius = 3.;
+        spatial.falloff = 0.;
+        spatial.pixelFalloff = 2.;
+        spatial.orbitSpeed = 1.;
+        spatial.pixelOrbitSpeed = 7.;
+        spatial.suctionSpeed = 0.;
+        spatial.pixelSuctionSpeed = 2.;
+        spatial.liftSpeed = 0.;
+        spatial.pixelLiftSpeed = 3.;
+        spatial.pixelCenter = { 0.2, -0.1, 0. };
+        ParticleAxisForceParams asPixels = spatial;
+        asPixels.radius = spatial.pixelRadius;
+        asPixels.falloff = spatial.pixelFalloff;
+        asPixels.orbitSpeed = spatial.pixelOrbitSpeed;
+        asPixels.suctionSpeed = spatial.pixelSuctionSpeed;
+        asPixels.liftSpeed = spatial.pixelLiftSpeed;
+        asPixels.center = spatial.pixelCenter;
+        expectPixelTwins(spatial, asPixels, [](GeoDetailBuilder& b, const ParticleAxisForceParams& p, std::string* e) { return ParticleAxisForce::apply(b, ParticleForceCommonParams(), p, NULL, e); }, "ParticleAxisForce");
+    }
+
+    struct Twin {
+        const char* pluginID;
+        const char* name;
+        const char* label;
+        int dimension;
+        double value;
+    };
+    const Twin twins[] = {
+        { PLUGINID_NATRON_PARTICLEFORCE, kParticleForceParamPixelGravity, "Pixel Gravity", 1, -200. },
+        { PLUGINID_NATRON_PARTICLEWIND, kParticleWindParamPixelWind, "Pixel Wind", 0, 100. },
+        { PLUGINID_NATRON_PARTICLESPEEDLIMIT, kParticleSpeedLimitParamPixelMaximumSpeed, "Pixel Maximum Speed", 0, 1000. },
+        { PLUGINID_NATRON_PARTICLECURLNOISE, kParticleCurlNoiseParamPixelAmplitude, "Pixel Amplitude", 0, 10000. },
+        { PLUGINID_NATRON_PARTICLECURLNOISE, kParticleCurlNoiseParamPixelFrequency, "Pixel Frequency", 2, 0.01 },
+        { PLUGINID_NATRON_PARTICLEAXISFORCE, kParticleAxisForceParamPixelRadius, "Pixel Radius", 0, 100. },
+        { PLUGINID_NATRON_PARTICLEAXISFORCE, kParticleAxisForceParamPixelCenter, "Pixel Center", 1, 0. },
+        { PLUGINID_NATRON_PARTICLEAXISFORCE, kParticleAxisForceParamPixelFalloff, "Pixel Falloff", 0, 100. },
+        { PLUGINID_NATRON_PARTICLEAXISFORCE, kParticleAxisForceParamPixelOrbitSpeed, "Pixel Orbit Speed", 0, 100. },
+        { PLUGINID_NATRON_PARTICLEAXISFORCE, kParticleAxisForceParamPixelSuctionSpeed, "Pixel Suction Speed", 0, 0. },
+        { PLUGINID_NATRON_PARTICLEAXISFORCE, kParticleAxisForceParamPixelLiftSpeed, "Pixel Lift Speed", 0, 0. },
+        { PLUGINID_NATRON_PARTICLESPEEDLIMIT, kParticleSpeedLimitParamPixelMinimumSpeed, "Pixel Minimum Speed", 0, 0. },
+    };
+    for (const Twin& twin : twins) {
+        NodePtr node = add(twin.pluginID);
+        ASSERT_TRUE(node != NULL) << twin.pluginID;
+        KnobDoublePtr knob = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(twin.name));
+        ASSERT_TRUE(knob != NULL) << twin.pluginID << " " << twin.name;
+        EXPECT_EQ(twin.label, knob->getLabel());
+        EXPECT_DOUBLE_EQ(twin.value, knob->getValue(twin.dimension)) << twin.name;
+    }
+}
+
+TEST_F(ParticleForcesTest, SpeedLimitDoesNotClampDefault2DMotion)
+{
+    // The fastest the default fountain goes: the speed it is born at.
+    const ParticleEmitParams birth;
+    const double speed = std::fabs(birth.pixelInitialVelocity[1]);
+    ASSERT_GT(speed, 10.);
+    ParticleSpeedLimitParams p;
+    p.planar = true;
+    ASSERT_GT(p.pixelMaximumSpeed, speed);
+
+    GeoDetailBuilder b;
+    cloud(b, { { 0., 0., 0. }, { 10., 0., 0. } }, { { 0., speed, 0. }, { speed * 0.6, -speed * 0.8, 0. } });
+    std::string error;
+    ASSERT_TRUE(ParticleSpeedLimit::apply(b, ParticleForceCommonParams(), p, NULL, &error)) << error;
+    const std::vector<Vec3> v = vectors(b.detail(), kGeoParticleAttrVelocity);
+    ASSERT_EQ(2u, v.size());
+    expectVec({ 0., speed, 0. }, v[0], 1e-3, "straight up");
+    expectVec({ speed * 0.6, -speed * 0.8, 0. }, v[1], 1e-3, "slanted");
+
+    // The 3D limit would have clamped them.
+    p.planar = false;
+    GeoDetailBuilder spatial;
+    cloud(spatial, { { 0., 0., 0. } }, { { 0., speed, 0. } });
+    ASSERT_TRUE(ParticleSpeedLimit::apply(spatial, ParticleForceCommonParams(), p, NULL, &error)) << error;
+    expectVec({ 0., p.maximumSpeed, 0. }, vectors(spatial.detail(), kGeoParticleAttrVelocity)[0], 1e-3, "3D");
 }
 
 TEST_F(ParticleForcesTest, AGroupThatSelectsNothingLeavesTheSolverAlone)

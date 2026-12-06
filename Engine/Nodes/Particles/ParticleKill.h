@@ -43,8 +43,11 @@
 #define kParticleKillParamGroup "group"
 #define kParticleKillParamShape "shape"
 #define kParticleKillParamCenter "center"
+#define kParticleKillParamPixelCenter "pixelCenter"
 #define kParticleKillParamSize "size"
+#define kParticleKillParamPixelSize "pixelSize"
 #define kParticleKillParamRadius "radius"
+#define kParticleKillParamPixelRadius "pixelRadius"
 #define kParticleKillParamAttribute "attribute"
 #define kParticleKillParamOperator "operator"
 #define kParticleKillParamValue "value"
@@ -70,9 +73,20 @@ struct ParticleKillParams {
     std::string group;
     ParticleKillShapeEnum shape = eParticleKillShapeBox;
     std::array<double, 3> center = { 0., 0., 0. };
-    // The extent of the box along each axis, so it reaches size / 2 either side of the center.
+    // The same in pixels, for a solver in 2D space.
+    std::array<double, 3> pixelCenter = { 0., 0., 0. };
+    // The extent of the box along each axis, so it reaches size / 2 either side of the center. In
+    // scene units, for a solver in 3D space.
     std::array<double, 3> size = { 1., 1., 1. };
+    // The same in pixels, for a solver in 2D space.
+    std::array<double, 3> pixelSize = { 100., 100., 1. };
+    // Scene units, for a solver in 3D space.
     double radius = 1.;
+    // Pixels, for a solver in 2D space.
+    double pixelRadius = 100.;
+    // Whether the enclosing solver's Space is 2D, which takes the pixel center, size and radius in
+    // place of those in scene units.
+    bool planar = false;
     // An attribute name, with an optional component as in P.y.
     std::string attribute = "age";
     GeoCompareOpEnum op = eGeoCompareGreaterEqual;
@@ -164,15 +178,20 @@ private:
     virtual StatusEnum renderGeometry(const GeoRenderActionArgs& args,
                                       GeoDetailConstPtr* outputDetail,
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE FINAL;
 
+    bool solverPlanar() const WARN_UNUSED_RETURN;
     void updateVisibility();
 
     KnobChoiceWPtr _mode;
     KnobStringWPtr _group;
     KnobChoiceWPtr _shape;
     KnobDoubleWPtr _center;
+    KnobDoubleWPtr _pixelCenter;
     KnobDoubleWPtr _size;
+    KnobDoubleWPtr _pixelSize;
     KnobDoubleWPtr _radius;
+    KnobDoubleWPtr _pixelRadius;
     KnobStringWPtr _attribute;
     KnobChoiceWPtr _operator;
     KnobDoubleWPtr _value;

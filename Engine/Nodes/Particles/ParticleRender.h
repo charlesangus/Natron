@@ -223,6 +223,15 @@ bool particleRenderProject(std::vector<ParticleRenderParticle>* particles,
                            int maxThreads);
 
 /**
+ * @brief The length, in full-resolution pixels, of the longest streak motion blur draws for
+ * particles as particleRenderProject() leaves them: how far a particle's centre moves on the frame
+ * from Shutter Open to Shutter Close. Through a camera, a particle with either end behind it is not
+ * measured. -1 when no particle is measured.
+ **/
+double particleRenderLongestStreak(const std::vector<ParticleRenderParticle>& particles,
+                                   const ParticleRenderParams& params);
+
+/**
  * @brief Bins particles, as particleRenderProject() leaves them, to the tiles covering area, the
  * pixels at the scale params give. Returns false when cancelled.
  **/
@@ -437,18 +446,29 @@ private:
 
     double projectFps() const;
 
+    // A sprite that is read but only partly usable leaves why in warning.
     bool fetchSprite(const RenderActionArgs& args,
                      GeoImageSampler* sprite,
-                     bool* haveSprite);
+                     bool* haveSprite,
+                     std::string* warning);
 
-    // The particles at time and view, and params for a render at scale; false with the node's
-    // message set when they cannot be drawn, or when aborted.
+    // The particles at time and view, and params for a render at scale, with notes on settings
+    // that do not apply for postNotes(); false with the node's message set when they cannot be
+    // drawn, or when aborted.
     bool prepareDraw(double time,
                      ViewIdx view,
                      const RenderScale& scale,
                      bool byPassCache,
                      std::vector<ParticleRenderParticle>* particles,
-                     ParticleRenderParams* params);
+                     ParticleRenderParams* params,
+                     std::string* notes);
+
+    // Sets the node's message to warning and notes, adding a note when motion blur is on but the
+    // projected particles move too little for it to show; clears it when there is nothing to say.
+    void postNotes(const std::string& warning,
+                   const std::string& notes,
+                   const std::vector<ParticleRenderParticle>& projected,
+                   const ParticleRenderParams& params);
 
     bool fetchParticles(double time,
                         ViewIdx view,

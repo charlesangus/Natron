@@ -36,7 +36,9 @@
 #define PLUGINID_NATRON_PARTICLESPEEDLIMIT "ParticleSpeedLimit"
 
 #define kParticleSpeedLimitParamMinimumSpeed "minimumSpeed"
+#define kParticleSpeedLimitParamPixelMinimumSpeed "pixelMinimumSpeed"
 #define kParticleSpeedLimitParamMaximumSpeed "maximumSpeed"
+#define kParticleSpeedLimitParamPixelMaximumSpeed "pixelMaximumSpeed"
 
 NATRON_NAMESPACE_ENTER
 
@@ -44,8 +46,14 @@ NATRON_NAMESPACE_ENTER
 struct ParticleSpeedLimitParams {
     // Units per second; 0 for no minimum.
     double minimumSpeed = 0.;
-    // Units per second.
+    // Pixels per second, for a solver in 2D space; 0 for no minimum.
+    double pixelMinimumSpeed = 0.;
+    // Scene units per second, for a solver in 3D space.
     double maximumSpeed = 10.;
+    // Pixels per second, for a solver in 2D space.
+    double pixelMaximumSpeed = 1000.;
+    // Whether the enclosing solver's Space is 2D, which takes the pixel speeds in place of those in scene units.
+    bool planar = false;
 };
 
 /**
@@ -122,7 +130,9 @@ private:
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     KnobDoubleWPtr _minimumSpeed;
+    KnobDoubleWPtr _pixelMinimumSpeed;
     KnobDoubleWPtr _maximumSpeed;
+    KnobDoubleWPtr _pixelMaximumSpeed;
 };
 
 NATRON_NAMESPACE_EXIT

@@ -77,11 +77,17 @@ ParticleAxisForce::apply(GeoDetailBuilder& builder,
         return false;
     }
     const Vec3 a = { params.axis[0] / length, params.axis[1] / length, params.axis[2] / length };
+    const std::array<double, 3>& center = params.planar ? params.pixelCenter : params.center;
+    const double radius = params.planar ? params.pixelRadius : params.radius;
+    const double falloff = params.planar ? params.pixelFalloff : params.falloff;
+    const double orbitSpeed = params.planar ? params.pixelOrbitSpeed : params.orbitSpeed;
+    const double suctionSpeed = params.planar ? params.pixelSuctionSpeed : params.suctionSpeed;
+    const double liftSpeed = params.planar ? params.pixelLiftSpeed : params.liftSpeed;
 
     return particleForceApply(builder, common, eParticleForceWritesForce, [&](const ParticleForcePoint& point, float* force) {
         Vec3 d;
         for (std::size_t c = 0; c < 3; ++c) {
-            d[c] = point.position[c] - params.center[c];
+            d[c] = point.position[c] - center[c];
         }
         const double along = d[0] * a[0] + d[1] * a[1] + d[2] * a[2];
         Vec3 radial;
@@ -89,17 +95,17 @@ ParticleAxisForce::apply(GeoDetailBuilder& builder,
             radial[c] = d[c] - along * a[c];
         }
         const double r = std::sqrt(radial[0] * radial[0] + radial[1] * radial[1] + radial[2] * radial[2]);
-        const double w = fade(r, params.radius, params.falloff);
+        const double w = fade(r, radius, falloff);
         if (!(w > 0.)) {
             return;
         }
-        Vec3 wind = { params.liftSpeed * a[0], params.liftSpeed * a[1], params.liftSpeed * a[2] };
+        Vec3 wind = { liftSpeed * a[0], liftSpeed * a[1], liftSpeed * a[2] };
         // On the axis there is no direction around it or toward it.
         if (r > 0.) {
             const Vec3 out = { radial[0] / r, radial[1] / r, radial[2] / r };
             const Vec3 around = { a[1] * out[2] - a[2] * out[1], a[2] * out[0] - a[0] * out[2], a[0] * out[1] - a[1] * out[0] };
             for (std::size_t c = 0; c < 3; ++c) {
-                wind[c] += params.orbitSpeed * around[c] - params.suctionSpeed * out[c];
+                wind[c] += orbitSpeed * around[c] - suctionSpeed * out[c];
             }
         }
         // Fading the grip rather than the air leaves particles beyond the falloff untouched.
@@ -129,15 +135,16 @@ ParticleAxisForce::recordGpu(ParticleGpuState& state,
     }
     ParticleGpuDispatch dispatch;
     dispatch.kernel = eParticleGpuKernelAxis;
+    const std::array<double, 3>& center = params.planar ? params.pixelCenter : params.center;
     for (std::size_t c = 0; c < 3; ++c) {
-        dispatch.values[c] = (float)params.center[c];
+        dispatch.values[c] = (float)center[c];
         dispatch.values[4 + c] = (float)(params.axis[c] / length);
     }
-    dispatch.values[3] = (float)params.radius;
-    dispatch.values[7] = (float)params.falloff;
-    dispatch.values[8] = (float)params.orbitSpeed;
-    dispatch.values[9] = (float)params.suctionSpeed;
-    dispatch.values[10] = (float)params.liftSpeed;
+    dispatch.values[3] = (float)(params.planar ? params.pixelRadius : params.radius);
+    dispatch.values[7] = (float)(params.planar ? params.pixelFalloff : params.falloff);
+    dispatch.values[8] = (float)(params.planar ? params.pixelOrbitSpeed : params.orbitSpeed);
+    dispatch.values[9] = (float)(params.planar ? params.pixelSuctionSpeed : params.suctionSpeed);
+    dispatch.values[10] = (float)(params.planar ? params.pixelLiftSpeed : params.liftSpeed);
     dispatch.values[11] = (float)params.airResistance;
 
     return ParticleForceCommon::recordGpu(state, context, common, dispatch, error);
@@ -188,8 +195,11 @@ ParticleAxisForce::initializeKnobs()
 
     const ParticleAxisForceParams defaults;
     _center = geoOpsAddDoubleKnob(this, page, tr("Center"), kParticleAxisForceParamCenter,
-                                  tr("A point the axis passes through."),
+                                  tr("A point the axis passes through, in a solver whose Space is 3D, in scene units."),
                                   3, 0., -10., 10.);
+    _pixelCenter = geoOpsAddDoubleKnob(this, page, tr("Pixel Center"), kParticleAxisForceParamPixelCenter,
+                                       tr("A point the axis passes through, in a solver whose Space is 2D, in pixels."),
+                                       3, 0., -1000., 1000.);
     KnobDoublePtr axis = geoOpsAddDoubleKnob(this, page, tr("Axis"), kParticleAxisForceParamAxis,
                                              tr("The direction of the axis. Only its direction counts; a zero axis is an "
                                                 "error. Orbit Speed turns counterclockwise looking down the axis from its "
@@ -200,23 +210,47 @@ ParticleAxisForce::initializeKnobs()
     }
     _axis = axis;
     _radius = geoOpsAddDoubleKnob(this, page, tr("Radius"), kParticleAxisForceParamRadius,
-                                  tr("The distance from the axis within which the swirl is at full strength."),
+                                  tr("The distance from the axis within which the swirl is at full strength, in a "
+                                     "solver whose Space is 3D, in scene units."),
                                   1, defaults.radius, 0., 10.);
+    _pixelRadius = geoOpsAddDoubleKnob(this, page, tr("Pixel Radius"), kParticleAxisForceParamPixelRadius,
+                                       tr("The distance from the axis within which the swirl is at full strength, in a "
+                                          "solver whose Space is 2D, in pixels."),
+                                       1, defaults.pixelRadius, 0., 1000.);
     _falloff = geoOpsAddDoubleKnob(this, page, tr("Falloff"), kParticleAxisForceParamFalloff,
-                                   tr("The width beyond Radius over which the swirl eases to nothing. 0 gives a hard edge "
-                                      "at Radius."),
+                                   tr("The width beyond Radius over which the swirl eases to nothing, in a solver whose "
+                                      "Space is 3D, in scene units. 0 gives a hard edge at Radius."),
                                    1, defaults.falloff, 0., 10.);
+    _pixelFalloff = geoOpsAddDoubleKnob(this, page, tr("Pixel Falloff"), kParticleAxisForceParamPixelFalloff,
+                                        tr("The width beyond Pixel Radius over which the swirl eases to nothing, in a solver "
+                                           "whose Space is 2D, in pixels. 0 gives a hard edge at Pixel Radius."),
+                                        1, defaults.pixelFalloff, 0., 1000.);
     _orbitSpeed = geoOpsAddDoubleKnob(this, page, tr("Orbit Speed"), kParticleAxisForceParamOrbitSpeed,
-                                      tr("The speed of the air around the axis, in units per second, the same at every "
-                                         "distance within Radius. A negative value turns the other way."),
+                                      tr("The speed of the air around the axis in a solver whose Space is 3D, in scene units "
+                                         "per second, the same at every distance within Radius. A negative value turns the "
+                                         "other way."),
                                       1, defaults.orbitSpeed, -10., 10.);
+    _pixelOrbitSpeed = geoOpsAddDoubleKnob(this, page, tr("Pixel Orbit Speed"), kParticleAxisForceParamPixelOrbitSpeed,
+                                           tr("The speed of the air around the axis in a solver whose Space is 2D, in pixels "
+                                              "per second, the same at every distance within Pixel Radius. A negative value "
+                                              "turns the other way."),
+                                           1, defaults.pixelOrbitSpeed, -1000., 1000.);
     _suctionSpeed = geoOpsAddDoubleKnob(this, page, tr("Suction Speed"), kParticleAxisForceParamSuctionSpeed,
-                                        tr("The speed of the air toward the axis, in units per second. A negative value "
-                                           "blows the particles away from it."),
+                                        tr("The speed of the air toward the axis in a solver whose Space is 3D, in scene units "
+                                           "per second. A negative value blows the particles away from it."),
                                         1, defaults.suctionSpeed, -10., 10.);
+    _pixelSuctionSpeed = geoOpsAddDoubleKnob(this, page, tr("Pixel Suction Speed"), kParticleAxisForceParamPixelSuctionSpeed,
+                                             tr("The speed of the air toward the axis in a solver whose Space is 2D, in pixels "
+                                                "per second. A negative value blows the particles away from it."),
+                                             1, defaults.pixelSuctionSpeed, -1000., 1000.);
     _liftSpeed = geoOpsAddDoubleKnob(this, page, tr("Lift Speed"), kParticleAxisForceParamLiftSpeed,
-                                     tr("The speed of the air along the axis, toward its tip, in units per second."),
+                                     tr("The speed of the air along the axis, toward its tip, in a solver whose Space is 3D, "
+                                        "in scene units per second."),
                                      1, defaults.liftSpeed, -10., 10.);
+    _pixelLiftSpeed = geoOpsAddDoubleKnob(this, page, tr("Pixel Lift Speed"), kParticleAxisForceParamPixelLiftSpeed,
+                                          tr("The speed of the air along the axis, toward its tip, in a solver whose Space is 2D, "
+                                             "in pixels per second."),
+                                          1, defaults.pixelLiftSpeed, -1000., 1000.);
     _airResistance = geoOpsAddDoubleKnob(this, page, tr("Air Resistance"), kParticleAxisForceParamAirResistance,
                                          tr("How strongly the particles are pulled to the air's velocity, as in ParticleWind. "
                                             "Low values let the particles fly out of the swirl; high values make them "
@@ -234,13 +268,20 @@ ParticleAxisForce::readParams(double time,
     for (int d = 0; d < 3; ++d) {
         const std::size_t k = (std::size_t)d;
         p.center[k] = valueAt<KnobDouble, double>(_center, p.center[k], time, view, d);
+        p.pixelCenter[k] = valueAt<KnobDouble, double>(_pixelCenter, p.pixelCenter[k], time, view, d);
         p.axis[k] = valueAt<KnobDouble, double>(_axis, p.axis[k], time, view, d);
     }
     p.radius = valueAt<KnobDouble, double>(_radius, p.radius, time, view);
+    p.pixelRadius = valueAt<KnobDouble, double>(_pixelRadius, p.pixelRadius, time, view);
+    p.planar = solverPlanar();
     p.falloff = valueAt<KnobDouble, double>(_falloff, p.falloff, time, view);
+    p.pixelFalloff = valueAt<KnobDouble, double>(_pixelFalloff, p.pixelFalloff, time, view);
     p.orbitSpeed = valueAt<KnobDouble, double>(_orbitSpeed, p.orbitSpeed, time, view);
+    p.pixelOrbitSpeed = valueAt<KnobDouble, double>(_pixelOrbitSpeed, p.pixelOrbitSpeed, time, view);
     p.suctionSpeed = valueAt<KnobDouble, double>(_suctionSpeed, p.suctionSpeed, time, view);
+    p.pixelSuctionSpeed = valueAt<KnobDouble, double>(_pixelSuctionSpeed, p.pixelSuctionSpeed, time, view);
     p.liftSpeed = valueAt<KnobDouble, double>(_liftSpeed, p.liftSpeed, time, view);
+    p.pixelLiftSpeed = valueAt<KnobDouble, double>(_pixelLiftSpeed, p.pixelLiftSpeed, time, view);
     p.airResistance = valueAt<KnobDouble, double>(_airResistance, p.airResistance, time, view);
 
     return p;

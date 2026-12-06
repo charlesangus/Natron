@@ -916,6 +916,29 @@ particleRenderProject(std::vector<ParticleRenderParticle>* particles,
     return !cancel.check();
 }
 
+double
+particleRenderLongestStreak(const std::vector<ParticleRenderParticle>& particles,
+                            const ParticleRenderParams& params)
+{
+    ParticleRenderParams full = params;
+    full.scaleX = 1.;
+    full.scaleY = 1.;
+    const double par = (params.pixelAspect > 0.) ? params.pixelAspect : 1.;
+    double longest = -1.;
+    for (const ParticleRenderParticle& p : particles) {
+        double x0 = 0.;
+        double y0 = 0.;
+        double x1 = 0.;
+        double y1 = 0.;
+        if (!sampleCentre(p, full, params.shutterOpen, &x0, &y0) || !sampleCentre(p, full, params.shutterClose, &x1, &y1)) {
+            continue;
+        }
+        longest = std::max(longest, std::hypot((x1 - x0) / par, y1 - y0));
+    }
+
+    return longest;
+}
+
 RectI
 ParticleRenderBins::tileRect(int tile) const
 {
@@ -2099,7 +2122,8 @@ particleRenderReadSprite(const Image& image,
 bool
 ParticleRender::fetchSprite(const RenderActionArgs& args,
                             GeoImageSampler* sprite,
-                            bool* haveSprite)
+                            bool* haveSprite,
+                            std::string* warning)
 {
     *haveSprite = false;
     if (!getInput(kInputSprite)) {
@@ -2110,12 +2134,8 @@ ParticleRender::fetchSprite(const RenderActionArgs& args,
     if (!image) {
         return !aborted();
     }
-    std::string warning;
-    if (!particleRenderReadSprite(*image, sprite, &warning)) {
+    if (!particleRenderReadSprite(*image, sprite, warning)) {
         return false;
-    }
-    if (!warning.empty()) {
-        setPersistentMessage(eMessageTypeWarning, warning);
     }
     *haveSprite = sprite->valid();
 
@@ -2235,7 +2255,8 @@ ParticleRender::prepareDraw(double time,
                             const RenderScale& scale,
                             bool byPassCache,
                             std::vector<ParticleRenderParticle>* particles,
-                            ParticleRenderParams* params)
+                            ParticleRenderParams* params,
+                            std::string* notes)
 {
     if (!fetchParticles(time, view, byPassCache, particles)) {
         return false;
@@ -2250,25 +2271,48 @@ ParticleRender::prepareDraw(double time,
         if (!fetchCamera(time, view, params)) {
             return false;
         }
-        clearPersistentMessage(false);
     } else {
-        QStringList notes;
+        QStringList said;
         if (getInput(kInputCamera)) {
-            notes << tr("Space is 2D, so the camera on Camera is ignored and the particles are drawn in image "
-                        "coordinates. Set Space to 3D to see them through it.");
+            said << tr("Space is 2D, so the camera on Camera is ignored and the particles are drawn in image "
+                       "coordinates. Set Space to 3D to see them through it.");
         }
         if (params->orientation == eParticleRenderOrientationCard) {
-            notes << tr("Sprite Orientation is Card, but cards are only seen through a camera in Space 3D, so the "
-                        "sprites face the screen.");
+            said << tr("Sprite Orientation is Card, but cards are only seen through a camera in Space 3D, so the "
+                       "sprites face the screen.");
         }
-        if (notes.isEmpty()) {
-            clearPersistentMessage(false);
-        } else {
-            setPersistentMessage(eMessageTypeInfo, notes.join(QLatin1Char(' ')).toStdString());
-        }
+        *notes = said.join(QLatin1Char(' ')).toStdString();
     }
 
     return true;
+}
+
+void
+ParticleRender::postNotes(const std::string& warning,
+                          const std::string& notes,
+                          const std::vector<ParticleRenderParticle>& projected,
+                          const ParticleRenderParams& params)
+{
+    QStringList said;
+    if (!warning.empty()) {
+        said << QString::fromStdString(warning);
+    }
+    if (!notes.empty()) {
+        said << QString::fromStdString(notes);
+    }
+    if (sampleCount(params) > 1) {
+        const double longest = particleRenderLongestStreak(projected, params);
+        if ((longest >= 0.) && (longest < 1.)) {
+            said << tr("Motion blur is on, but the longest streak is %1 pixels, so blur is not visible at this "
+                       "speed. Widen the shutter or speed the particles up to see it.")
+                        .arg(longest, 0, 'g', 2);
+        }
+    }
+    if (said.isEmpty()) {
+        clearPersistentMessage(false);
+    } else {
+        setPersistentMessage(warning.empty() ? eMessageTypeInfo : eMessageTypeWarning, said.join(QLatin1Char(' ')).toStdString());
+    }
 }
 
 StatusEnum
@@ -2276,13 +2320,15 @@ ParticleRender::render(const RenderActionArgs& args)
 {
     std::vector<ParticleRenderParticle> particles;
     ParticleRenderParams params;
-    if (!prepareDraw(args.time, args.view, args.mappedScale, args.byPassCache, &particles, &params)) {
+    std::string notes;
+    if (!prepareDraw(args.time, args.view, args.mappedScale, args.byPassCache, &particles, &params, &notes)) {
         return eStatusFailed;
     }
 
     GeoImageSampler sprite;
     bool haveSprite = false;
-    if (!fetchSprite(args, &sprite, &haveSprite)) {
+    std::string warning;
+    if (!fetchSprite(args, &sprite, &haveSprite, &warning)) {
         if (!aborted()) {
             setPersistentMessage(eMessageTypeError, tr("The Sprite image could not be read.").toStdString());
         }
@@ -2295,6 +2341,7 @@ ParticleRender::render(const RenderActionArgs& args)
     if (!particleRenderProject(&particles, params, cancel, threads)) {
         return eStatusFailed;
     }
+    postNotes(warning, notes, particles, params);
     const std::vector<ParticleRenderParticle> none;
 
     for (std::list<std::pair<ImageLayerDesc, ImagePtr>>::const_iterator it = args.outputLayers.begin(); it != args.outputLayers.end(); ++it) {
@@ -2373,16 +2420,18 @@ ParticleRender::renderGpu(const GpuRenderArgs& args)
     }
     std::vector<ParticleRenderParticle> particles;
     ParticleRenderParams params;
-    if (!prepareDraw(query.time, query.view, query.mappedScale, false, &particles, &params)) {
+    std::string notes;
+    if (!prepareDraw(query.time, query.view, query.mappedScale, false, &particles, &params, &notes)) {
         return eStatusFailed;
-    }
-    if (!query.plane.isColorLayer()) {
-        particles.clear();
     }
     RenderCancellation cancel(this);
     const int threads = appPTR->getNCPUsAvailableForEffect();
     if (!particleRenderProject(&particles, params, cancel, threads)) {
         return eStatusFailed;
+    }
+    postNotes(std::string(), notes, particles, params);
+    if (!query.plane.isColorLayer()) {
+        particles.clear();
     }
     std::string error;
     // A failure to record is the region engine's to report; the node's message stays about its settings.

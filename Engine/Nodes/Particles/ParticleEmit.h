@@ -52,6 +52,8 @@
 #define kParticleEmitParamLifeVariance "lifeVariance"
 #define kParticleEmitParamInitialVelocity "initialVelocity"
 #define kParticleEmitParamVelocityVariance "velocityVariance"
+#define kParticleEmitParamPixelInitialVelocity "pixelInitialVelocity"
+#define kParticleEmitParamPixelVelocityVariance "pixelVelocityVariance"
 #define kParticleEmitParamInheritVelocity "inheritVelocity"
 #define kParticleEmitParamPscale "pscale"
 #define kParticleEmitParamPixelPscale "pixelPscale"
@@ -99,8 +101,12 @@ struct ParticleEmitParams {
     // Seconds.
     double life = 100.;
     double lifeVariance = 0.;
+    // Scene units per second, for a solver in 3D space.
     std::array<double, 3> initialVelocity { 0., 2., 0. };
     std::array<double, 3> velocityVariance { 0., 0., 0. };
+    // Pixels per second, for a solver in 2D space.
+    std::array<double, 3> pixelInitialVelocity { 0., 300., 0. };
+    std::array<double, 3> pixelVelocityVariance { 0., 0., 0. };
     double inheritVelocity = 1.;
     // Scene units, for a solver in 3D space.
     double pscale = 0.05;
@@ -132,7 +138,8 @@ struct ParticleEmitResult {
  * detail attribute kParticleEmitDetailNextId (or one past the largest id), age 0, life with its
  * variance, v from the initial velocity, its variance and the source's v times inheritVelocity,
  * and the source attributes inheritAttributes names, interpolated where it is born; mass and pscale as float.
- * pscale is params.pixelPscale with step.planar, params.pscale otherwise, unless pscale is inherited.
+ * pscale is params.pixelPscale with step.planar, params.pscale otherwise, unless pscale is inherited;
+ * the initial velocity and its variance are likewise the pixel ones with step.planar.
  * With step.planar, P and v are born with z 0.
  * Random numbers depend only on (seed, frame, substep, emitter) and the particle's place among
  * those born. The particles already there get neutral values in every attribute this adds:
@@ -251,6 +258,8 @@ private:
     KnobDoubleWPtr _lifeVariance;
     KnobDoubleWPtr _initialVelocity;
     KnobDoubleWPtr _velocityVariance;
+    KnobDoubleWPtr _pixelInitialVelocity;
+    KnobDoubleWPtr _pixelVelocityVariance;
     KnobDoubleWPtr _inheritVelocity;
     KnobStringWPtr _inheritAttributes;
     KnobDoubleWPtr _pscale;

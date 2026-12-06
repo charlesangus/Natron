@@ -34,9 +34,11 @@
 
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
+#include "Engine/ContentHasher.h"
 #include "Engine/Geo/GeoAttribute.h"
 #include "Engine/Geo/GeoParticles.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Particles/ParticleLoopEnd.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -75,15 +77,19 @@ insideRegion(const GeoAttribute& position,
              std::size_t offset,
              const ParticleKillParams& params)
 {
+    const std::array<double, 3>& center = params.planar ? params.pixelCenter : params.center;
     double delta[3];
     for (int c = 0; c < 3; ++c) {
-        delta[c] = (double)position.get<T>(offset, c) - params.center[c];
+        delta[c] = (double)position.get<T>(offset, c) - center[(std::size_t)c];
     }
     if (params.shape == eParticleKillShapeSphere) {
-        return delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2] <= params.radius * params.radius;
+        const double radius = params.planar ? params.pixelRadius : params.radius;
+
+        return delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2] <= radius * radius;
     }
+    const std::array<double, 3>& size = params.planar ? params.pixelSize : params.size;
     for (int c = 0; c < 3; ++c) {
-        if (std::fabs(delta[c]) > params.size[c] * 0.5) {
+        if (std::fabs(delta[c]) > size[(std::size_t)c] * 0.5) {
             return false;
         }
     }
@@ -267,28 +273,60 @@ ParticleKill::initializeKnobs()
 
     KnobDoublePtr center = AppManager::createKnob<KnobDouble>(this, tr("Center").toStdString(), 3);
     center->setName(kParticleKillParamCenter);
-    center->setHintToolTip(tr("The center of the region.").toStdString());
+    center->setHintToolTip(tr("The center of the region in a solver whose Space is 3D, in scene units.").toStdString());
     for (int d = 0; d < 3; ++d) {
         center->setDefaultValue(0., d);
     }
     page->addKnob(center);
     _center = center;
 
+    KnobDoublePtr pixelCenter = AppManager::createKnob<KnobDouble>(this, tr("Pixel Center").toStdString(), 3);
+    pixelCenter->setName(kParticleKillParamPixelCenter);
+    pixelCenter->setHintToolTip(tr("The center of the region in a solver whose Space is 2D, in pixels.").toStdString());
+    for (int d = 0; d < 3; ++d) {
+        pixelCenter->setDefaultValue(0., d);
+    }
+    page->addKnob(pixelCenter);
+    _pixelCenter = pixelCenter;
+
     KnobDoublePtr size = AppManager::createKnob<KnobDouble>(this, tr("Size").toStdString(), 3);
     size->setName(kParticleKillParamSize);
-    size->setHintToolTip(tr("The extent of the box along each axis: it reaches half of it either side of Center.").toStdString());
+    size->setHintToolTip(tr("The extent of the box along each axis in a solver whose Space is 3D, in scene units: it "
+                            "reaches half of it either side of Center.")
+                             .toStdString());
+    const ParticleKillParams defaults;
     for (int d = 0; d < 3; ++d) {
-        size->setDefaultValue(1., d);
+        size->setDefaultValue(defaults.size[(std::size_t)d], d);
     }
     page->addKnob(size);
     _size = size;
 
+    KnobDoublePtr pixelSize = AppManager::createKnob<KnobDouble>(this, tr("Pixel Size").toStdString(), 3);
+    pixelSize->setName(kParticleKillParamPixelSize);
+    pixelSize->setHintToolTip(tr("The extent of the box along each axis in a solver whose Space is 2D, in pixels: it "
+                                 "reaches half of it either side of Center.")
+                                  .toStdString());
+    for (int d = 0; d < 3; ++d) {
+        pixelSize->setDefaultValue(defaults.pixelSize[(std::size_t)d], d);
+    }
+    page->addKnob(pixelSize);
+    _pixelSize = pixelSize;
+
     KnobDoublePtr radius = AppManager::createKnob<KnobDouble>(this, tr("Radius").toStdString());
     radius->setName(kParticleKillParamRadius);
-    radius->setHintToolTip(tr("The radius of the sphere.").toStdString());
-    radius->setDefaultValue(1.);
+    radius->setHintToolTip(tr("The radius of the sphere in a solver whose Space is 3D, in scene units.").toStdString());
+    radius->setDefaultValue(defaults.radius);
     page->addKnob(radius);
     _radius = radius;
+
+    KnobDoublePtr pixelRadius = AppManager::createKnob<KnobDouble>(this, tr("Pixel Radius").toStdString());
+    pixelRadius->setName(kParticleKillParamPixelRadius);
+    pixelRadius->setHintToolTip(tr("The radius of the sphere in a solver whose Space is 2D, in pixels.").toStdString());
+    pixelRadius->setDefaultValue(defaults.pixelRadius);
+    pixelRadius->setDisplayMinimum(0.);
+    pixelRadius->setDisplayMaximum(1000.);
+    page->addKnob(pixelRadius);
+    _pixelRadius = pixelRadius;
 
     KnobStringPtr attribute = createKnob<KnobString>(tr("Attribute").toStdString());
     attribute->setName(kParticleKillParamAttribute);
@@ -353,14 +391,20 @@ ParticleKill::updateVisibility()
         group->setSecret(m != eParticleKillModeGroup);
     }
     shape->setSecret(!region);
-    if (const KnobDoublePtr center = _center.lock()) {
-        center->setSecret(!region);
+    for (const KnobDoubleWPtr& weak : { _center, _pixelCenter }) {
+        if (const KnobDoublePtr center = weak.lock()) {
+            center->setSecret(!region);
+        }
     }
-    if (const KnobDoublePtr size = _size.lock()) {
-        size->setSecret(!region || !box);
+    for (const KnobDoubleWPtr& weak : { _size, _pixelSize }) {
+        if (const KnobDoublePtr size = weak.lock()) {
+            size->setSecret(!region || !box);
+        }
     }
-    if (const KnobDoublePtr radius = _radius.lock()) {
-        radius->setSecret(!region || box);
+    for (const KnobDoubleWPtr& weak : { _radius, _pixelRadius }) {
+        if (const KnobDoublePtr radius = weak.lock()) {
+            radius->setSecret(!region || box);
+        }
     }
     if (const KnobStringPtr name = _attribute.lock()) {
         name->setSecret(!attribute);
@@ -413,9 +457,13 @@ ParticleKill::readParams(double time,
     }
     for (int d = 0; d < 3; ++d) {
         p.center[d] = valueAt<double>(_center, p.center[d], time, view, d);
+        p.pixelCenter[d] = valueAt<double>(_pixelCenter, p.pixelCenter[d], time, view, d);
         p.size[d] = valueAt<double>(_size, p.size[d], time, view, d);
+        p.pixelSize[d] = valueAt<double>(_pixelSize, p.pixelSize[d], time, view, d);
     }
     p.radius = valueAt<double>(_radius, p.radius, time, view);
+    p.pixelRadius = valueAt<double>(_pixelRadius, p.pixelRadius, time, view);
+    p.planar = solverPlanar();
     p.attribute = valueAt<std::string>(_attribute, p.attribute, time, view);
     const int op = valueAt<int>(_operator, 3, time, view);
     if (op >= 0 && op < kOperatorCount) {
@@ -444,14 +492,18 @@ ParticleKill::recordGpu(ParticleGpuState& state,
         dispatch.flags[0] = 0u;
         dispatch.selection.group = params.group;
         break;
-    case eParticleKillModeRegion:
+    case eParticleKillModeRegion: {
         dispatch.flags[0] = params.shape == eParticleKillShapeSphere ? 2u : 1u;
+        const std::array<double, 3>& center = params.planar ? params.pixelCenter : params.center;
+        const std::array<double, 3>& size = params.planar ? params.pixelSize : params.size;
+        const double radius = params.planar ? params.pixelRadius : params.radius;
         for (std::size_t c = 0; c < 3; ++c) {
-            dispatch.values[c] = (float)params.center[c];
-            dispatch.values[4 + c] = (float)(params.size[c] * 0.5);
+            dispatch.values[c] = (float)center[c];
+            dispatch.values[4 + c] = (float)(size[c] * 0.5);
         }
-        dispatch.values[3] = (float)(params.radius * params.radius);
+        dispatch.values[3] = (float)(radius * radius);
         break;
+    }
     case eParticleKillModeAttribute: {
         dispatch.flags[0] = 0u;
         dispatch.selection.byCompare = true;
@@ -532,6 +584,20 @@ ParticleKill::renderGeometry(const GeoRenderActionArgs& args,
 
             return eStatusFailed;
         } }, outputDetail, errorMessage);
+}
+
+bool
+ParticleKill::solverPlanar() const
+{
+    return ParticleLoopEnd::spaceEnclosing(getNode()) == eGeoParticleSpace2D;
+}
+
+void
+ParticleKill::appendNodeContentHash(ContentHasher& h) const
+{
+    // The enclosing solver's Space picks between the 3D and the pixel region;
+    // ParticleLoopEnd::appendExtraHashDependents() makes this node hash again when it changes.
+    h.appendBool(solverPlanar());
 }
 
 NATRON_NAMESPACE_EXIT

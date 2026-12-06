@@ -37,12 +37,18 @@
 #define PLUGINID_NATRON_PARTICLEAXISFORCE "ParticleAxisForce"
 
 #define kParticleAxisForceParamCenter "center"
+#define kParticleAxisForceParamPixelCenter "pixelCenter"
 #define kParticleAxisForceParamAxis "axis"
 #define kParticleAxisForceParamRadius "radius"
+#define kParticleAxisForceParamPixelRadius "pixelRadius"
 #define kParticleAxisForceParamFalloff "falloff"
+#define kParticleAxisForceParamPixelFalloff "pixelFalloff"
 #define kParticleAxisForceParamOrbitSpeed "orbitSpeed"
+#define kParticleAxisForceParamPixelOrbitSpeed "pixelOrbitSpeed"
 #define kParticleAxisForceParamSuctionSpeed "suctionSpeed"
+#define kParticleAxisForceParamPixelSuctionSpeed "pixelSuctionSpeed"
 #define kParticleAxisForceParamLiftSpeed "liftSpeed"
+#define kParticleAxisForceParamPixelLiftSpeed "pixelLiftSpeed"
 #define kParticleAxisForceParamAirResistance "airResistance"
 
 NATRON_NAMESPACE_ENTER
@@ -51,18 +57,33 @@ NATRON_NAMESPACE_ENTER
 struct ParticleAxisForceParams {
     // A point on the axis.
     std::array<double, 3> center = { 0., 0., 0. };
+    // The same in pixels, for a solver in 2D space.
+    std::array<double, 3> pixelCenter = { 0., 0., 0. };
     // The axis's direction; any length but 0.
     std::array<double, 3> axis = { 0., 1., 0. };
-    // Distance from the axis inside which the field is at full strength.
+    // Distance from the axis inside which the field is at full strength, in scene units, for a
+    // solver in 3D space.
     double radius = 1.;
+    // The same in pixels, for a solver in 2D space.
+    double pixelRadius = 100.;
+    // Whether the enclosing solver's Space is 2D, which takes the pixel controls in place of those in scene units.
+    bool planar = false;
     // Width beyond radius over which the field fades to nothing; 0 for a hard edge.
     double falloff = 1.;
+    // The same in pixels, for a solver in 2D space.
+    double pixelFalloff = 100.;
     // Units per second around the axis, counterclockwise looking down it from its tip.
     double orbitSpeed = 1.;
+    // The same in pixels per second, for a solver in 2D space.
+    double pixelOrbitSpeed = 100.;
     // Units per second toward the axis.
     double suctionSpeed = 0.;
+    // The same in pixels per second, for a solver in 2D space.
+    double pixelSuctionSpeed = 0.;
     // Units per second along the axis.
     double liftSpeed = 0.;
+    // The same in pixels per second, for a solver in 2D space.
+    double pixelLiftSpeed = 0.;
     // How strongly the particles are pulled to the field's velocity.
     double airResistance = 1.;
 };
@@ -71,7 +92,8 @@ struct ParticleAxisForceParams {
  * @brief A swirl about an axis, as a wind whose velocity is orbitSpeed around the axis,
  * suctionSpeed toward it and liftSpeed along it, with w the fade by distance from the axis (1
  * within radius, 0 beyond radius + falloff): force += w * scale * airResistance * (wind(P) - v).
- * Particles beyond radius + falloff take no force.
+ * Particles beyond radius + falloff take no force. When planar the pixel controls stand in for
+ * the ones in scene units.
  **/
 class ParticleAxisForce
     : public ParticleForceNode,
@@ -141,12 +163,18 @@ private:
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     KnobDoubleWPtr _center;
+    KnobDoubleWPtr _pixelCenter;
     KnobDoubleWPtr _axis;
     KnobDoubleWPtr _radius;
+    KnobDoubleWPtr _pixelRadius;
     KnobDoubleWPtr _falloff;
+    KnobDoubleWPtr _pixelFalloff;
     KnobDoubleWPtr _orbitSpeed;
+    KnobDoubleWPtr _pixelOrbitSpeed;
     KnobDoubleWPtr _suctionSpeed;
+    KnobDoubleWPtr _pixelSuctionSpeed;
     KnobDoubleWPtr _liftSpeed;
+    KnobDoubleWPtr _pixelLiftSpeed;
     KnobDoubleWPtr _airResistance;
 };
 

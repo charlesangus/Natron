@@ -462,3 +462,59 @@ TEST_F(ParticleKillTest, ASolverRemovesTheKilledParticlesAfterTheSubstep)
     expected.insert(expected.end(), high.begin(), high.end());
     EXPECT_EQ(expected, survivors(end, kStartFrame + 1.));
 }
+
+TEST_F(ParticleKillTest, PixelSizeIn2D)
+{
+    NodePtr source = points();
+    NodePtr begin = add(PLUGINID_NATRON_PARTICLELOOPBEGIN);
+    ASSERT_TRUE(source != NULL);
+    ASSERT_TRUE(begin != NULL);
+    connectNodes(source, begin, 0, true);
+    NodePtr node = kill(begin, eParticleKillModeRegion);
+    NodePtr end = add(PLUGINID_NATRON_PARTICLELOOPEND);
+    ASSERT_TRUE(node != NULL);
+    ASSERT_TRUE(end != NULL);
+    connectNodes(node, end, 0, true);
+
+    KnobDoublePtr pixelSize = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(kParticleKillParamPixelSize));
+    KnobDoublePtr pixelRadius = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(kParticleKillParamPixelRadius));
+    ASSERT_TRUE(pixelSize != NULL);
+    ASSERT_TRUE(pixelRadius != NULL);
+    EXPECT_EQ("Pixel Size", pixelSize->getLabel());
+    EXPECT_EQ("Pixel Radius", pixelRadius->getLabel());
+    EXPECT_DOUBLE_EQ(100., pixelSize->getValue(0));
+    EXPECT_DOUBLE_EQ(100., pixelSize->getValue(1));
+    EXPECT_DOUBLE_EQ(1., pixelSize->getValue(2));
+    EXPECT_DOUBLE_EQ(100., pixelRadius->getValue());
+    KnobDoublePtr pixelCenter = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(kParticleKillParamPixelCenter));
+    ASSERT_TRUE(pixelCenter != NULL);
+    EXPECT_EQ("Pixel Center", pixelCenter->getLabel());
+    EXPECT_DOUBLE_EQ(0., pixelCenter->getValue(0));
+
+    // A box at x = 3, 2.5 wide in 3D and 5.5 wide in 2D.
+    setBox(node, 3., 2.5);
+    setDouble(node, kParticleKillParamPixelCenter, 3., 0);
+    setDouble(node, kParticleKillParamPixelSize, 5.5, 0);
+    setDouble(node, kParticleKillParamPixelSize, 1., 1);
+    setDouble(node, kParticleKillParamPixelSize, 1., 2);
+    std::vector<int> outsideNarrow = range(0, 1);
+    const std::vector<int> highNarrow = range(5, 7);
+    outsideNarrow.insert(outsideNarrow.end(), highNarrow.begin(), highNarrow.end());
+    EXPECT_EQ(outsideNarrow, survivors(end, kStartFrame + 1.));
+
+    const U64 hash = node->getEffectInstance()->getHash();
+    setChoice(end, kParticleLoopEndParamSpace, (int)eGeoParticleSpace2D);
+    EXPECT_NE(hash, node->getEffectInstance()->getHash());
+    const std::vector<int> outsideWide = { 0, 6, 7 };
+    EXPECT_EQ(outsideWide, survivors(end, kStartFrame + 1.));
+
+    // A sphere at the origin, of radius 1.5 in 3D and 3.5 in 2D.
+    setChoice(node, kParticleKillParamShape, eParticleKillShapeSphere);
+    setDouble(node, kParticleKillParamCenter, 0., 0);
+    setDouble(node, kParticleKillParamPixelCenter, 0., 0);
+    setDouble(node, kParticleKillParamRadius, 1.5);
+    setDouble(node, kParticleKillParamPixelRadius, 3.5);
+    EXPECT_EQ(range(4, 7), survivors(end, kStartFrame + 1.));
+    setChoice(end, kParticleLoopEndParamSpace, (int)eGeoParticleSpace3D);
+    EXPECT_EQ(range(2, 7), survivors(end, kStartFrame + 1.));
+}

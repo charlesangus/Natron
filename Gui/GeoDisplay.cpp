@@ -85,6 +85,9 @@ const float kSelectedEdgeExtraPixels = 2.f;
 // The layer's content changes in place, so one hash stands for it whatever it holds.
 const U64 kGuideLayerHash = 0x4e47656f44697370ULL;
 
+// The share a view scale must move by before the guides' widths follow it.
+const double kViewScaleTolerance = 0.02;
+
 const int kMaxLabelsPerPaint = 1000;
 // The most anchors a paint projects, whatever is in view: the cells culled first leave only those
 // near the view to scan, or near the pointer for labels shown there, but a view inside a dense
@@ -1846,6 +1849,8 @@ struct GeoDisplay::Implementation {
     int viewHeight = 0;
     // Bumped when the pointer or view moves while a guide is shown near the pointer.
     U64 pointerVersion = 0;
+    // The world size of one logical pixel at the depth the view turns about; 0 before any view.
+    double viewScale = 0.;
     std::map<std::string, GeoGuideSummary> guideSummary;
     std::shared_ptr<const SceneOverlayLines> overlay;
 
@@ -1871,10 +1876,12 @@ struct GeoDisplay::Implementation {
     // Per detail of authoredDetails, what its guides near the pointer are found through.
     std::vector<GuideAnchorTrees> guideAnchors;
     std::map<std::string, GeoGuideSummary> summary;
-    // The guides' widths, sized by the details' bounds, which only a drawn guide needs.
-    bool widthsValid = false;
-    float markerWidth = 0.f;
-    float lineWidth = 0.f;
+    // The view scale the guides' widths were last authored at, 0 for none yet.
+    double authoredViewScale = 0.;
+    // How far back a tinted back face is set, sized by the details' bounds, which only a drawn
+    // back face needs.
+    bool backfaceOffsetValid = false;
+    double backfaceOffset = 0.;
     // The meshes each volume shown as an isosurface was last authored with, empty while it waits
     // for its first: what the over at each path holds.
     std::map<SdfPath, std::vector<GeoVDBDisplayMeshConstPtr>> authoredSurfaces;
@@ -1931,7 +1938,7 @@ GeoDisplay::stagedPayload(const ScenePayload& payload)
             _imp->authoredDetails.clear();
             _imp->guideAnchors.clear();
             _imp->summary.clear();
-            _imp->widthsValid = false;
+            _imp->backfaceOffsetValid = false;
             std::lock_guard<std::mutex> lock(_imp->mutex);
             _imp->converts.clear();
             _imp->selectedPoints.clear();
@@ -1997,7 +2004,7 @@ GeoDisplay::hasPendingEdits() const
     {
         std::lock_guard<std::mutex> lock(_imp->mutex);
         if (!(_imp->options == _imp->authoredOptions) || (_imp->componentVersion != _imp->authoredComponentVersion)
-            || (_imp->falloffVersion != _imp->authoredFalloffVersion) || _imp->nearPointerOwed()) {
+            || (_imp->falloffVersion != _imp->authoredFalloffVersion) || (_imp->viewScale != _imp->authoredViewScale) || _imp->nearPointerOwed()) {
             return true;
         }
     }
@@ -2068,6 +2075,7 @@ GeoDisplay::editStage(SceneStage& stage,
     std::vector<std::pair<GeoIndex, float>> falloff;
     U64 falloffVersion;
     U64 pointerVersion;
+    double viewScale = 0.;
     MarkerContext ctx;
     bool convertsChanged = false;
     {
@@ -2085,6 +2093,7 @@ GeoDisplay::editStage(SceneStage& stage,
         std::copy(_imp->view, _imp->view + 16, ctx.view);
         ctx.width = _imp->viewWidth;
         ctx.height = _imp->viewHeight;
+        viewScale = _imp->viewScale;
         convertsChanged = (converts != _imp->converts);
     }
 
@@ -2123,7 +2132,7 @@ GeoDisplay::editStage(SceneStage& stage,
     std::array<bool, eGuideCount> guideOwed;
     GuideBuckets nearOwed {};
     std::array<std::vector<double>, eGuideCount> guideKeys;
-    bool anyGuideOwed = false, anyNearOwed = false, anyGuideShown = markAllPoints || markAllEdges;
+    bool anyGuideOwed = false, anyNearOwed = false;
     for (int g = 0; g < eGuideCount; ++g) {
         guideKeys[g] = guideKey(MarkerGuideEnum(g), ctx, markAllPoints, componentVersion);
         guideOwed[g] = detailsChanged || (guideKeys[g] != _imp->authoredGuideKeys[g]);
@@ -2132,8 +2141,6 @@ GeoDisplay::editStage(SceneStage& stage,
             anyNearOwed = anyNearOwed || nearOwed[g][bucket];
         }
         anyGuideOwed = anyGuideOwed || guideOwed[g] || anyNearOwed;
-        const ViewerMarkerEnum marker = kMarkerGuides[g].marker;
-        anyGuideShown = anyGuideShown || displayed.shown[marker] || selected.shown[marker];
     }
     std::array<bool, eLabelCount> labelOwed;
     std::array<std::vector<double>, eLabelCount> labelKeys;
@@ -2152,19 +2159,17 @@ GeoDisplay::editStage(SceneStage& stage,
     const bool surfacesOwed = detailsChanged || (options.sdfAdaptivity != _imp->authoredOptions.sdfAdaptivity)
         || ((_imp->sdfPending > 0) && (landed != _imp->surfacesLanded));
     const bool optionsChanged = !(options == _imp->authoredOptions);
+    const bool viewScaleChanged = (viewScale != _imp->authoredViewScale);
     _imp->authoredOptions = options;
     _imp->authoredComponentVersion = componentVersion;
     _imp->authoredFalloffVersion = falloffVersion;
     _imp->authoredPointerVersion = pointerVersion;
+    _imp->authoredViewScale = viewScale;
     if (!anyGuideOwed && !anyLabelOwed && !highlightOwed && !selectionOwed && !falloffOwed && !edgeMarkersOwed && !convertsChanged && !optionsChanged
-        && !surfacesOwed) {
+        && !surfacesOwed && !viewScaleChanged) {
         return edited;
     }
 
-    bool packed = false;
-    for (const std::shared_ptr<const GeoUsdConvert>& convert : converts) {
-        packed = packed || hasPackedUSD(*convert->detail());
-    }
     VtVec3fArray falloffPoints, falloffColours;
     if (falloffOwed && (converts.size() == 1)) {
         collectFalloffGuide(*converts.front()->detail(), falloff, &falloffPoints, &falloffColours);
@@ -2183,13 +2188,31 @@ GeoDisplay::editStage(SceneStage& stage,
         }
     }
     if (detailsChanged) {
-        _imp->widthsValid = false;
+        _imp->backfaceOffsetValid = false;
         _imp->guideAnchors.clear();
     }
-    // The bounds only size guides: playing a frame with none draws no pass over its points.
-    const bool anyGuide = anyGuideShown || !options.highlightGroups.empty() || packed || !componentSelection.empty() || !falloffPoints.empty()
-        || !sdfPendingBounds.empty();
-    if (!_imp->widthsValid && anyGuide) {
+    // Sized in screen pixels, so that markers keep their size on screen as the geometry spreads
+    // or the camera moves; a camera move only resizes them. With no view yet, one pixel is taken
+    // as a thousandth of a scene unit.
+    const double worldPerPixel = (viewScale > 0.) ? viewScale : 0.001;
+    const float markerWidth = float(kViewerMarkerPointPixels * worldPerPixel);
+    const float lineWidth = float(kViewerMarkerLinePixels * worldPerPixel);
+    bool surfacesRenderChanged = false;
+
+    std::array<bool, eGuideCount> guideBuilt;
+    GuideBuckets fullBuilt {};
+    bool anyBuilt = false;
+    for (int g = 0; g < eGuideCount; ++g) {
+        const ViewerMarkerEnum marker = kMarkerGuides[g].marker;
+        const bool shown = displayed.shown[marker] || selected.shown[marker] || (markAllPoints && (g == eGuidePointMarkers));
+        guideBuilt[g] = guideOwed[g] && shown;
+        fullBuilt[g] = { guideBuilt[g], guideBuilt[g] };
+        anyBuilt = anyBuilt || guideBuilt[g];
+    }
+    // The back faces are set back by a share of the bounds rather than of a pixel, so that their
+    // points stay as they are when the view moves.
+    if (!_imp->backfaceOffsetValid
+        && (guideBuilt[eGuideBackfaces] || nearOwed[eGuideBackfaces][0] || nearOwed[eGuideBackfaces][1])) {
         GeoBounds bounds;
         bool hasBounds = false;
         for (const std::shared_ptr<const GeoUsdConvert>& convert : converts) {
@@ -2208,28 +2231,10 @@ GeoDisplay::editStage(SceneStage& stage,
                 diagonal = 1.;
             }
         }
-        _imp->markerWidth = float(diagonal * 0.004);
-        _imp->lineWidth = float(diagonal * 0.0015);
-        _imp->widthsValid = true;
-    } else if (!_imp->widthsValid) {
-        _imp->markerWidth = 0.004f;
-        _imp->lineWidth = 0.0015f;
+        _imp->backfaceOffset = diagonal * 0.001;
+        _imp->backfaceOffsetValid = true;
     }
-    const float markerWidth = _imp->markerWidth;
-    const float lineWidth = _imp->lineWidth;
-    ctx.backfaceOffset = markerWidth * 0.25;
-    bool surfacesRenderChanged = false;
-
-    std::array<bool, eGuideCount> guideBuilt;
-    GuideBuckets fullBuilt {};
-    bool anyBuilt = false;
-    for (int g = 0; g < eGuideCount; ++g) {
-        const ViewerMarkerEnum marker = kMarkerGuides[g].marker;
-        const bool shown = displayed.shown[marker] || selected.shown[marker] || (markAllPoints && (g == eGuidePointMarkers));
-        guideBuilt[g] = guideOwed[g] && shown;
-        fullBuilt[g] = { guideBuilt[g], guideBuilt[g] };
-        anyBuilt = anyBuilt || guideBuilt[g];
-    }
+    ctx.backfaceOffset = _imp->backfaceOffset;
     if (anyNearOwed) {
         _imp->guideAnchors.resize(details.size());
     }
@@ -2428,6 +2433,8 @@ GeoDisplay::editStage(SceneStage& stage,
                 } else {
                     removeGuide(root, kFalloffPointsName);
                 }
+            } else {
+                setGuideWidth(root, kFalloffPointsName, markerWidth * 2.5f);
             }
             const float pendingLine = viewerMarkerLineWidth(displayed, lineWidth, false);
             if (surfacesOwed) {
@@ -2634,6 +2641,36 @@ GeoDisplay::setPointer(bool inside,
     }
 
     return usesNearPointer(_imp->options.markers, true);
+}
+
+bool
+GeoDisplay::setViewScale(double worldPerPixel)
+{
+    if (!(worldPerPixel > 0.) || !std::isfinite(worldPerPixel)) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(_imp->mutex);
+    const double current = _imp->viewScale;
+    // Small moves keep the widths, so that a slow dolly re-authors them only now and then.
+    if ((current > 0.) && (std::abs(worldPerPixel - current) <= kViewScaleTolerance * current)) {
+        return false;
+    }
+    _imp->viewScale = worldPerPixel;
+
+    return true;
+}
+
+bool
+GeoDisplay::getMarkerPixels(double* pixels) const
+{
+    std::lock_guard<std::mutex> lock(_imp->mutex);
+    const std::map<std::string, GeoGuideSummary>::const_iterator it = _imp->guideSummary.find(kMarkerGuides[eGuidePointMarkers].name);
+    if (!(_imp->viewScale > 0.) || (it == _imp->guideSummary.end()) || !(it->second.width > 0.f)) {
+        return false;
+    }
+    *pixels = double(it->second.width) / _imp->viewScale;
+
+    return true;
 }
 
 bool

@@ -30,6 +30,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <random>
 #include <string>
 #include <utility>
@@ -1361,4 +1362,161 @@ TEST_F(ParticleRenderTest, CardIn2DIsScreenFacingWithInfo)
     ASSERT_EQ(screen.height, carded.height);
     EXPECT_TRUE(screen.values == carded.values);
     EXPECT_NEAR(1., carded.at(20 - carded.originX, 12 - carded.originY, 3), 1e-5);
+}
+
+namespace {
+NodePtr
+movingParticleRender(const std::function<NodePtr(const char*)>& add,
+                     const std::function<NodePtr(const NodePtr&, const std::string&)>& wrangle,
+                     const std::string& velocity,
+                     int motionBlurSamples)
+{
+    NodePtr cube = add(PLUGINID_NATRON_GEOPRIMITIVE);
+    if (!cube) {
+        return NodePtr();
+    }
+    KnobChoicePtr type = std::dynamic_pointer_cast<KnobChoice>(cube->getKnobByName(kGeoPrimitiveParamType));
+    EXPECT_TRUE(type != NULL);
+    if (type) {
+        type->setValue((int)eGeoShapeCube);
+    }
+    NodePtr one = wrangle(cube, "if (@ptnum != 0) { int r = removepoint(0, @ptnum); }");
+    NodePtr styled = one ? wrangle(one, "@P = set(20.5, 12.5, 0); v@v = set(" + velocity + ");") : NodePtr();
+    NodePtr render = add(PLUGINID_NATRON_PARTICLERENDER);
+    if (!styled || !render) {
+        return NodePtr();
+    }
+    connectNodes(styled, render, ParticleRender::kInputParticles, true);
+    KnobIntPtr size = std::dynamic_pointer_cast<KnobInt>(render->getKnobByName(kNatronParamFormatSize));
+    KnobDoublePtr par = std::dynamic_pointer_cast<KnobDouble>(render->getKnobByName(kNatronParamFormatPar));
+    KnobIntPtr samples = std::dynamic_pointer_cast<KnobInt>(render->getKnobByName(kParticleRenderParamMotionBlurSamples));
+    EXPECT_TRUE(size != NULL);
+    EXPECT_TRUE(par != NULL);
+    EXPECT_TRUE(samples != NULL);
+    if (!size || !par || !samples) {
+        return NodePtr();
+    }
+    size->setValue(48, ViewSpec::all(), 0);
+    size->setValue(32, ViewSpec::all(), 1);
+    par->setValue(1.);
+    samples->setValue(motionBlurSamples);
+
+    return render;
+}
+
+bool
+renderOnce(const NodePtr& render,
+           std::string* failure)
+{
+    GeoImageSampler image;
+
+    return geoRunOnOwnThread([&](std::string* f) {
+        return geoRenderImage(render, 1., ViewIdx(0), ImageLayerDesc::getRGBAComponents(), "draw", &image, f);
+    },
+                             failure);
+}
+
+QString
+messageOf(const NodePtr& node,
+          int* type)
+{
+    QString message;
+    *type = -1;
+    node->getPersistentMessage(&message, type, false);
+
+    return message;
+}
+} // namespace
+
+TEST_F(ParticleRenderTest, SubPixelBlurShowsInfo)
+{
+    ParticleRenderParams params = pscaleParams();
+    params.fps = 24.;
+    params.motionBlurSamples = 4;
+    params.shutterOpen = -0.25;
+    params.shutterClose = 0.25;
+    ParticleRenderParticle slow = particle(16.5, 16.5, 2.f, 1.f, 1.f, 1.f, 1.f);
+    slow.vx = 9.6;
+    slow.vy = 7.2;
+    ParticleRenderParticle still = particle(4.5, 4.5, 2.f, 1.f, 1.f, 1.f, 1.f);
+    // 12 pixels a second over half a frame at 24 frames a second.
+    EXPECT_NEAR(0.25, particleRenderLongestStreak({ still, slow }, params), 1e-9);
+    EXPECT_EQ(-1., particleRenderLongestStreak({}, params));
+    ParticleRenderParams half = params;
+    half.scaleX = 0.5;
+    half.scaleY = 0.5;
+    EXPECT_NEAR(0.25, particleRenderLongestStreak({ slow }, half), 1e-9);
+    ParticleRenderParams wide = params;
+    wide.pixelAspect = 2.;
+    slow.vy = 0.;
+    slow.vx = 24.;
+    EXPECT_NEAR(0.25, particleRenderLongestStreak({ slow }, wide), 1e-9);
+
+    NodePtr render = movingParticleRender([this](const char* id) { return add(id); },
+                                          [this](const NodePtr& in, const std::string& code) { return wrangle(in, code); },
+                                          "12, 0, 0", 4);
+    ASSERT_TRUE(render != NULL);
+    std::string failure;
+    ASSERT_TRUE(renderOnce(render, &failure)) << failure;
+    int type = -1;
+    const QString message = messageOf(render, &type);
+    EXPECT_EQ((int)eMessageTypeInfo, type) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("not visible"))) << message.toStdString();
+}
+
+TEST_F(ParticleRenderTest, VisibleBlurClearsInfo)
+{
+    ParticleRenderParams params = pscaleParams();
+    params.fps = 24.;
+    params.motionBlurSamples = 4;
+    params.shutterOpen = -0.25;
+    params.shutterClose = 0.25;
+    ParticleRenderParticle fast = particle(16.5, 16.5, 2.f, 1.f, 1.f, 1.f, 1.f);
+    fast.vx = 480.;
+    EXPECT_NEAR(10., particleRenderLongestStreak({ fast }, params), 1e-9);
+
+    NodePtr render = movingParticleRender([this](const char* id) { return add(id); },
+                                          [this](const NodePtr& in, const std::string& code) { return wrangle(in, code); },
+                                          "12, 0, 0", 4);
+    ASSERT_TRUE(render != NULL);
+    std::string failure;
+    ASSERT_TRUE(renderOnce(render, &failure)) << failure;
+    EXPECT_TRUE(render->hasPersistentMessage());
+
+    // Twice the shutter at forty times the speed: 20 pixels.
+    KnobDoublePtr open = std::dynamic_pointer_cast<KnobDouble>(render->getKnobByName(kParticleRenderParamShutterOpen));
+    KnobDoublePtr close = std::dynamic_pointer_cast<KnobDouble>(render->getKnobByName(kParticleRenderParamShutterClose));
+    ASSERT_TRUE(open != NULL);
+    ASSERT_TRUE(close != NULL);
+    open->setValue(-0.5);
+    close->setValue(0.5);
+    NodePtr styled = render->getInput(ParticleRender::kInputParticles);
+    ASSERT_TRUE(styled != NULL);
+    KnobStringPtr code = std::dynamic_pointer_cast<KnobString>(styled->getKnobByName(kGeoWrangleParamSnippet));
+    ASSERT_TRUE(code != NULL);
+    code->setValue("@P = set(20.5, 12.5, 0); v@v = set(480, 0, 0);");
+    ASSERT_TRUE(renderOnce(render, &failure)) << failure;
+    int type = -1;
+    const QString message = messageOf(render, &type);
+    EXPECT_FALSE(render->hasPersistentMessage()) << message.toStdString();
+}
+
+TEST_F(ParticleRenderTest, OneSampleNeverShowsInfo)
+{
+    NodePtr render = movingParticleRender([this](const char* id) { return add(id); },
+                                          [this](const NodePtr& in, const std::string& code) { return wrangle(in, code); },
+                                          "12, 0, 0", 1);
+    ASSERT_TRUE(render != NULL);
+    std::string failure;
+    ASSERT_TRUE(renderOnce(render, &failure)) << failure;
+    int type = -1;
+    const QString message = messageOf(render, &type);
+    EXPECT_FALSE(render->hasPersistentMessage()) << message.toStdString();
+
+    NodePtr still = movingParticleRender([this](const char* id) { return add(id); },
+                                         [this](const NodePtr& in, const std::string& code) { return wrangle(in, code); },
+                                         "0, 0, 0", 1);
+    ASSERT_TRUE(still != NULL);
+    ASSERT_TRUE(renderOnce(still, &failure)) << failure;
+    EXPECT_FALSE(still->hasPersistentMessage());
 }

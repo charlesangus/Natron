@@ -33,8 +33,10 @@
 
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
+#include "Engine/ContentHasher.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
+#include "Engine/Nodes/Particles/ParticleLoopEnd.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -249,6 +251,20 @@ ParticleForceNode::framesPerSecond() const
     const AppInstancePtr app = getApp();
 
     return app ? app->getProjectFrameRate() : 0.;
+}
+
+bool
+ParticleForceNode::solverPlanar() const
+{
+    return ParticleLoopEnd::spaceEnclosing(getNode()) == eGeoParticleSpace2D;
+}
+
+void
+ParticleForceNode::appendNodeContentHash(ContentHasher& h) const
+{
+    // The enclosing solver's Space picks between the 3D and the pixel controls.
+    // ParticleLoopEnd::appendExtraHashDependents() makes this node hash again when it changes.
+    h.appendBool(solverPlanar());
 }
 
 StatusEnum

@@ -39,10 +39,12 @@ ParticleWind::apply(GeoDetailBuilder& builder,
                     ParticleForceResult* result,
                     std::string* error)
 {
-    return particleForceApply(builder, common, eParticleForceWritesForce, [&params](const ParticleForcePoint& point, float* force) {
+    const std::array<double, 3>& wind = params.planar ? params.pixelWind : params.wind;
+
+    return particleForceApply(builder, common, eParticleForceWritesForce, [&params, &wind](const ParticleForcePoint& point, float* force) {
         const double k = point.scale * params.airResistance;
         for (int c = 0; c < 3; ++c) {
-            force[c] += (float)(k * (params.wind[(std::size_t)c] - (double)point.velocity[c]));
+            force[c] += (float)(k * (wind[(std::size_t)c] - (double)point.velocity[c]));
         } }, result, error);
 }
 
@@ -55,8 +57,9 @@ ParticleWind::recordGpu(ParticleGpuState& state,
 {
     ParticleGpuDispatch dispatch;
     dispatch.kernel = eParticleGpuKernelWind;
+    const std::array<double, 3>& wind = params.planar ? params.pixelWind : params.wind;
     for (std::size_t c = 0; c < 3; ++c) {
-        dispatch.values[c] = (float)params.wind[c];
+        dispatch.values[c] = (float)wind[c];
     }
     dispatch.values[3] = (float)params.airResistance;
 
@@ -106,13 +109,24 @@ ParticleWind::initializeKnobs()
 
     const ParticleWindParams defaults;
     KnobDoublePtr wind = GeoAttribOps::geoOpsAddDoubleKnob(this, page, tr("Wind"), kParticleWindParamWind,
-                                                           tr("The velocity of the air, in units per second. The particles "
-                                                              "speed up or slow down until they move at it."),
+                                                           tr("The velocity of the air in a solver whose Space is 3D, in "
+                                                              "scene units per second. The particles speed up or slow down "
+                                                              "until they move at it."),
                                                            3, 0., -10., 10.);
     for (int d = 0; d < 3; ++d) {
         wind->setDefaultValue(defaults.wind[(std::size_t)d], d);
     }
     _wind = wind;
+
+    KnobDoublePtr pixelWind = GeoAttribOps::geoOpsAddDoubleKnob(this, page, tr("Pixel Wind"), kParticleWindParamPixelWind,
+                                                                tr("The velocity of the air in a solver whose Space is 2D, in "
+                                                                   "pixels per second. The particles speed up or slow down "
+                                                                   "until they move at it."),
+                                                                3, 0., -500., 500.);
+    for (int d = 0; d < 3; ++d) {
+        pixelWind->setDefaultValue(defaults.pixelWind[(std::size_t)d], d);
+    }
+    _pixelWind = pixelWind;
 
     _airResistance = GeoAttribOps::geoOpsAddDoubleKnob(this, page, tr("Air Resistance"), kParticleWindParamAirResistance,
                                                        tr("How strongly the particles are pulled to the wind's velocity: the "
@@ -130,7 +144,9 @@ ParticleWind::readParams(double time,
     ParticleWindParams p;
     for (int d = 0; d < 3; ++d) {
         p.wind[(std::size_t)d] = GeoAttribOps::valueAt<KnobDouble, double>(_wind, p.wind[(std::size_t)d], time, view, d);
+        p.pixelWind[(std::size_t)d] = GeoAttribOps::valueAt<KnobDouble, double>(_pixelWind, p.pixelWind[(std::size_t)d], time, view, d);
     }
+    p.planar = solverPlanar();
     p.airResistance = GeoAttribOps::valueAt<KnobDouble, double>(_airResistance, p.airResistance, time, view);
 
     return p;

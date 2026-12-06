@@ -37,14 +37,19 @@
 #define PLUGINID_NATRON_PARTICLEWIND "ParticleWind"
 
 #define kParticleWindParamWind "wind"
+#define kParticleWindParamPixelWind "pixelWind"
 #define kParticleWindParamAirResistance "airResistance"
 
 NATRON_NAMESPACE_ENTER
 
 /** @brief ParticleWind's own controls; the defaults are the knobs' defaults. */
 struct ParticleWindParams {
-    // The velocity of the air, in units per second.
+    // The velocity of the air, in scene units per second, for a solver in 3D space.
     std::array<double, 3> wind = { 1., 0., 0. };
+    // The same in pixels per second, for a solver in 2D space.
+    std::array<double, 3> pixelWind = { 100., 0., 0. };
+    // Whether the enclosing solver's Space is 2D, which takes pixelWind in place of wind.
+    bool planar = false;
     // How strongly the particles are pulled to the wind's velocity.
     double airResistance = 1.;
 };
@@ -120,6 +125,7 @@ private:
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     KnobDoubleWPtr _wind;
+    KnobDoubleWPtr _pixelWind;
     KnobDoubleWPtr _airResistance;
 };
 

@@ -39,10 +39,12 @@ ParticleForce::apply(GeoDetailBuilder& builder,
                      ParticleForceResult* result,
                      std::string* error)
 {
-    return particleForceApply(builder, common, eParticleForceWritesForce, [&params](const ParticleForcePoint& point, float* force) {
+    const std::array<double, 3>& gravity = params.planar ? params.pixelGravity : params.gravity;
+
+    return particleForceApply(builder, common, eParticleForceWritesForce, [&params, &gravity](const ParticleForcePoint& point, float* force) {
         for (int c = 0; c < 3; ++c) {
             const std::size_t k = (std::size_t)c;
-            force[c] += (float)(point.scale * ((double)point.mass * params.gravity[k] + params.force[k]));
+            force[c] += (float)(point.scale * ((double)point.mass * gravity[k] + params.force[k]));
         } }, result, error);
 }
 
@@ -55,8 +57,9 @@ ParticleForce::recordGpu(ParticleGpuState& state,
 {
     ParticleGpuDispatch dispatch;
     dispatch.kernel = eParticleGpuKernelForce;
+    const std::array<double, 3>& gravity = params.planar ? params.pixelGravity : params.gravity;
     for (std::size_t c = 0; c < 3; ++c) {
-        dispatch.values[c] = (float)params.gravity[c];
+        dispatch.values[c] = (float)gravity[c];
         dispatch.values[4 + c] = (float)params.force[c];
     }
 
@@ -106,14 +109,26 @@ ParticleForce::initializeKnobs()
 
     const ParticleForceParams defaults;
     KnobDoublePtr gravity = GeoAttribOps::geoOpsAddDoubleKnob(this, page, tr("Gravity"), kParticleForceParamGravity,
-                                                              tr("An acceleration in units per second squared. Each particle "
-                                                                 "takes its mass times it, so every particle falls alike "
-                                                                 "whatever its mass. 0 for none."),
+                                                              tr("An acceleration in a solver whose Space is 3D, in scene "
+                                                                 "units per second squared. Each particle takes its mass "
+                                                                 "times it, so every particle falls alike whatever its "
+                                                                 "mass. 0 for none."),
                                                               3, 0., -20., 20.);
     for (int d = 0; d < 3; ++d) {
         gravity->setDefaultValue(defaults.gravity[(std::size_t)d], d);
     }
     _gravity = gravity;
+
+    KnobDoublePtr pixelGravity = GeoAttribOps::geoOpsAddDoubleKnob(this, page, tr("Pixel Gravity"), kParticleForceParamPixelGravity,
+                                                                   tr("An acceleration in a solver whose Space is 2D, in pixels "
+                                                                      "per second squared. Each particle takes its mass times "
+                                                                      "it, so every particle falls alike whatever its mass. 0 "
+                                                                      "for none."),
+                                                                   3, 0., -1000., 1000.);
+    for (int d = 0; d < 3; ++d) {
+        pixelGravity->setDefaultValue(defaults.pixelGravity[(std::size_t)d], d);
+    }
+    _pixelGravity = pixelGravity;
 
     _force = GeoAttribOps::geoOpsAddDoubleKnob(this, page, tr("Force"), kParticleForceParamForce,
                                                tr("A constant force added to every particle. Divided by each particle's mass "
@@ -129,8 +144,10 @@ ParticleForce::readParams(double time,
     for (int d = 0; d < 3; ++d) {
         const std::size_t k = (std::size_t)d;
         p.gravity[k] = GeoAttribOps::valueAt<KnobDouble, double>(_gravity, p.gravity[k], time, view, d);
+        p.pixelGravity[k] = GeoAttribOps::valueAt<KnobDouble, double>(_pixelGravity, p.pixelGravity[k], time, view, d);
         p.force[k] = GeoAttribOps::valueAt<KnobDouble, double>(_force, p.force[k], time, view, d);
     }
+    p.planar = solverPlanar();
 
     return p;
 }

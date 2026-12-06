@@ -26,7 +26,10 @@
 #include "Global/Macros.h"
 
 #include <array>
+#include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <map>
 #include <memory>
 #include <span>
 #include <string>
@@ -52,6 +55,8 @@
 #include "Engine/Nodes/Geometry/GeoWrangle.h"
 #include "Engine/Nodes/Loop/GeoSolverBegin.h"
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
+#include "Engine/Nodes/Particles/ParticleEmit.h"
+#include "Engine/Nodes/Particles/ParticleEmitImage.h"
 #include "Engine/Nodes/Particles/ParticleLoopBegin.h"
 #include "Engine/Nodes/Particles/ParticleLoopEnd.h"
 #include "Engine/ParallelRenderArgs.h"
@@ -99,6 +104,55 @@ firstVector(const GeoDetail& detail,
     });
 
     return out;
+}
+
+std::map<std::int32_t, std::array<float, 3>>
+positionsById(const GeoDetail& detail)
+{
+    std::map<std::int32_t, std::array<float, 3>> out;
+    const GeoAttribute* id = detail.findAttribute(eGeoAttribClassPoint, kGeoParticleAttrId);
+
+    if (!id) {
+        return out;
+    }
+    detail.pointMap().forEachLive([&](GeoIndex, GeoOffset offset) {
+        std::array<float, 3> p;
+        for (int c = 0; c < 3; ++c) {
+            p[c] = detail.position().get<float>((std::size_t)offset, c);
+        }
+        out[id->get<std::int32_t>((std::size_t)offset)] = p;
+    });
+
+    return out;
+}
+
+// The mean distance moved between a and b by the particles in both, and how many there are.
+double
+meanDisplacement(const GeoDetail& a,
+                 const GeoDetail& b,
+                 std::size_t* matched)
+{
+    const std::map<std::int32_t, std::array<float, 3>> from = positionsById(a);
+    const std::map<std::int32_t, std::array<float, 3>> to = positionsById(b);
+    double total = 0.;
+    std::size_t n = 0;
+
+    for (const auto& entry : from) {
+        const auto found = to.find(entry.first);
+        if (found == to.end()) {
+            continue;
+        }
+        double d2 = 0.;
+        for (int c = 0; c < 3; ++c) {
+            const double d = (double)found->second[c] - (double)entry.second[c];
+            d2 += d * d;
+        }
+        total += std::sqrt(d2);
+        ++n;
+    }
+    *matched = n;
+
+    return n ? total / (double)n : 0.;
 }
 } // namespace
 
@@ -342,4 +396,42 @@ TEST_F(ParticleLoop2DTest, APlanarStepIgnoresTheZOfForce)
     EXPECT_NE(0.f, pa[2]);
     EXPECT_EQ(0.f, pb[2]);
     EXPECT_EQ(0.f, vb[2]);
+}
+
+TEST_F(ParticleLoop2DTest, DefaultMotionIsVisibleIn2D)
+{
+    EXPECT_DOUBLE_EQ(300., ParticleEmitImageParams().initialVelocity[1]);
+
+    NodePtr empty = wrangle(add(PLUGINID_NATRON_GEOPRIMITIVE), "int r = removepoint(0, @ptnum);");
+    NodePtr grid = add(PLUGINID_NATRON_GEOPRIMITIVE);
+    NodePtr begin = add(PLUGINID_NATRON_PARTICLELOOPBEGIN);
+    NodePtr emitter = add(PLUGINID_NATRON_PARTICLEEMIT);
+    NodePtr sim = add(PLUGINID_NATRON_PARTICLELOOPEND);
+    ASSERT_TRUE(empty && grid && begin && emitter && sim);
+    setChoice(grid, kGeoPrimitiveParamType, (int)eGeoShapeGrid);
+    connectNodes(empty, begin, 0, true);
+    connectNodes(begin, emitter, 0, true);
+    connectNodes(grid, emitter, 1, true);
+    connectNodes(emitter, sim, 0, true);
+    setChoice(sim, kParticleLoopEndParamSpace, (int)eGeoParticleSpace2D);
+    // Fewer births keep the solve quick; the rate does not change how a particle moves.
+    KnobDoublePtr birthRate = std::dynamic_pointer_cast<KnobDouble>(emitter->getKnobByName(kParticleEmitParamBirthRate));
+    ASSERT_TRUE(birthRate != NULL);
+    birthRate->setValue(240.);
+
+    ASSERT_GT(fps(), 0.);
+    const double first = kStartFrame + 1.;
+    const double second = first + std::floor(fps() + 0.5);
+    const GeoDetailConstPtr early = pull(sim, first);
+    const GeoDetailConstPtr beforeLast = pull(sim, second - 1.);
+    const GeoDetailConstPtr last = pull(sim, second);
+    ASSERT_TRUE(early && beforeLast && last);
+
+    std::size_t matched = 0;
+    const double overASecond = meanDisplacement(*early, *last, &matched);
+    EXPECT_GT(matched, 0u);
+    EXPECT_GT(overASecond, 50.);
+    const double overAFrame = meanDisplacement(*beforeLast, *last, &matched);
+    EXPECT_GT(matched, 0u);
+    EXPECT_GT(overAFrame, 2.);
 }

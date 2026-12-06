@@ -1266,6 +1266,107 @@ TEST_F(ParticleLoopGpuTest, CurlNoiseMatchesTheCpu)
 #endif
 }
 
+TEST_F(ParticleLoopGpuTest, PixelTwinsUsedIn2DOnly)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    const GeoDetail source = withScaleAndGroup(makeParticles());
+    const ParticleForceCommonParams common;
+
+    // Pixel values far from the 3D ones, so a form that read the wrong control would not match.
+    ParticleForceParams force;
+    force.pixelGravity = { 15., -200., 0. };
+    ParticleWindParams wind;
+    wind.pixelWind = { 100., -30., 0. };
+    ParticleSpeedLimitParams limit;
+    limit.maximumSpeed = 0.5;
+    limit.pixelMaximumSpeed = 3.;
+    limit.minimumSpeed = 0.;
+    limit.pixelMinimumSpeed = 1.5;
+    ParticleCurlNoiseParams curl;
+    curl.pixelAmplitude = 40.;
+    curl.pixelFrequency = { 0.3, 0.2, 0.1 };
+    curl.time = 0.5;
+    ParticleCurlNoiseParams curlVelocity = curl;
+    curlVelocity.mode = eParticleCurlNoiseModeVelocity;
+    curlVelocity.blend = 0.5;
+    ParticleAxisForceParams axis;
+    axis.axis = { 0., 0., 1. };
+    axis.radius = 0.1;
+    axis.pixelRadius = 3.;
+    axis.falloff = 0.;
+    axis.pixelFalloff = 2.;
+    axis.orbitSpeed = 1.;
+    axis.pixelOrbitSpeed = 7.;
+    axis.suctionSpeed = 0.;
+    axis.pixelSuctionSpeed = 2.;
+    axis.liftSpeed = 0.;
+    axis.pixelLiftSpeed = 3.;
+    axis.pixelCenter = { 0.2, -0.1, 0. };
+    ParticleKillParams box;
+    box.mode = eParticleKillModeRegion;
+    box.shape = eParticleKillShapeBox;
+    box.size = { 0.1, 0.1, 0.1 };
+    box.pixelSize = { 8., 6., 3. };
+    box.pixelCenter = { 0.5, -0.5, 0. };
+    ParticleKillParams sphere = box;
+    sphere.shape = eParticleKillShapeSphere;
+    sphere.radius = 0.1;
+    sphere.pixelRadius = 5.;
+
+    for (bool planar : { false, true }) {
+        const std::string space = planar ? " 2D" : " 3D";
+        force.planar = wind.planar = limit.planar = curl.planar = curlVelocity.planar = axis.planar = box.planar = sphere.planar = planar;
+        expectBodyMatches(
+            runtime->runtime(), source,
+            [&force, &common](GeoDetailBuilder& b, std::string* e) { return ParticleForce::apply(b, common, force, NULL, e); },
+            [&force, &common](ParticleGpuState& st, gpu::GpuRecordContext& x, std::string* e) { return ParticleForce::recordGpu(st, x, common, force, e); },
+            {}, "ParticleForce" + space);
+        expectBodyMatches(
+            runtime->runtime(), source,
+            [&wind, &common](GeoDetailBuilder& b, std::string* e) { return ParticleWind::apply(b, common, wind, NULL, e); },
+            [&wind, &common](ParticleGpuState& st, gpu::GpuRecordContext& x, std::string* e) { return ParticleWind::recordGpu(st, x, common, wind, e); },
+            {}, "ParticleWind" + space);
+        expectBodyMatches(
+            runtime->runtime(), source,
+            [&limit, &common](GeoDetailBuilder& b, std::string* e) { return ParticleSpeedLimit::apply(b, common, limit, NULL, e); },
+            [&limit, &common](ParticleGpuState& st, gpu::GpuRecordContext& x, std::string* e) { return ParticleSpeedLimit::recordGpu(st, x, common, limit, e); },
+            {}, "ParticleSpeedLimit" + space);
+        for (const ParticleCurlNoiseParams* p : { &curl, &curlVelocity }) {
+            expectBodyMatches(
+                runtime->runtime(), source,
+                [p, &common](GeoDetailBuilder& b, std::string* e) { return ParticleCurlNoise::apply(b, common, *p, NULL, e); },
+                [p, &common](ParticleGpuState& st, gpu::GpuRecordContext& x, std::string* e) { return ParticleCurlNoise::recordGpu(st, x, common, *p, e); },
+                {}, std::string("ParticleCurlNoise ") + (p == &curl ? "force" : "velocity") + space);
+        }
+        expectBodyMatches(
+            runtime->runtime(), source,
+            [&axis, &common](GeoDetailBuilder& b, std::string* e) { return ParticleAxisForce::apply(b, common, axis, NULL, e); },
+            [&axis, &common](ParticleGpuState& st, gpu::GpuRecordContext& x, std::string* e) { return ParticleAxisForce::recordGpu(st, x, common, axis, e); },
+            {}, "ParticleAxisForce" + space);
+
+        std::vector<GeoAttributeDesc> ensure;
+        GeoAttributeDesc dead;
+        dead.name = kGeoParticleAttrDead;
+        dead.storage = eGeoStorageInt32;
+        dead.tupleSize = 1;
+        ensure.push_back(dead);
+        for (const ParticleKillParams* p : { &box, &sphere }) {
+            expectBodyMatches(
+                runtime->runtime(), source,
+                [p](GeoDetailBuilder& b, std::string* e) { return ParticleKill::kill(b, *p, nullptr, e); },
+                [p](ParticleGpuState& st, gpu::GpuRecordContext& x, std::string* e) { return ParticleKill::recordGpu(st, x, *p, e); },
+                ensure, std::string("ParticleKill ") + (p == &box ? "box" : "sphere") + space);
+        }
+    }
+#endif
+}
+
 TEST_F(ParticleLoopGpuTest, AttractMatchesTheCpu)
 {
 #ifndef NATRON_HAVE_GPU

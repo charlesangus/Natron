@@ -74,7 +74,7 @@ struct ParticleEmitImageParams {
     double life = 100.;
     double lifeVariance = 0.;
     // Canonical units per second.
-    std::array<double, 3> initialVelocity { 0., 0., 0. };
+    std::array<double, 3> initialVelocity { 0., 300., 0. };
     std::array<double, 3> velocityVariance { 0., 0., 0. };
     // The layer ID, empty for none.
     std::string velocityLayer;

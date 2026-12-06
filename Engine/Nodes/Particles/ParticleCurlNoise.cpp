@@ -80,7 +80,8 @@ ParticleCurlNoise::apply(GeoDetailBuilder& builder,
     noise.noiseType = eGeoAttribNoiseCurl;
     noise.operation = eGeoAttribNoiseSet;
     noise.amplitude = 1.;
-    noise.frequency = params.frequency;
+    noise.frequency = params.planar ? params.pixelFrequency : params.frequency;
+    const double amplitude = params.planar ? params.pixelAmplitude : params.amplitude;
     noise.offset = params.offset;
     noise.animationSpeed = params.animationSpeed;
     noise.time = params.time;
@@ -99,7 +100,7 @@ ParticleCurlNoise::apply(GeoDetailBuilder& builder,
         const bool force = params.mode == eParticleCurlNoiseModeForce;
         if (force) {
             ok = particleForceApply(builder, common, eParticleForceWritesForce, [&](const ParticleForcePoint& point, float* out) {
-                const double k = point.scale * params.amplitude;
+                const double k = point.scale * amplitude;
                 for (int c = 0; c < 3; ++c) {
                     out[c] += (float)(k * (double)field->get<float>((std::size_t)point.offset, c));
                 } }, result, error);
@@ -107,7 +108,7 @@ ParticleCurlNoise::apply(GeoDetailBuilder& builder,
             ok = particleForceApply(builder, common, eParticleForceWritesVelocity, [&](const ParticleForcePoint& point, float* v) {
                 const double w = std::clamp(point.scale * params.blend, 0., 1.);
                 for (int c = 0; c < 3; ++c) {
-                    const double target = params.amplitude * (double)field->get<float>((std::size_t)point.offset, c);
+                    const double target = amplitude * (double)field->get<float>((std::size_t)point.offset, c);
                     v[c] = (float)((double)v[c] + (target - (double)v[c]) * w);
                 } }, result, error);
         }
@@ -248,14 +249,15 @@ ParticleCurlNoise::recordGpu(ParticleGpuState& state,
         return selectedStatus;
     }
 
+    const std::array<double, 3>& frequency = params.planar ? params.pixelFrequency : params.frequency;
     std::vector<std::uint32_t> constants(eConstWords, 0u);
     for (std::size_t c = 0; c < 3; ++c) {
-        putDouble(constants, eConstFrequency + 2 * c, params.frequency[c]);
+        putDouble(constants, eConstFrequency + 2 * c, frequency[c]);
         putDouble(constants, eConstOffset + 2 * c, params.offset[c]);
     }
     putDouble(constants, eConstStep, kCurlStep);
     putDouble(constants, eConstTwoSteps, 2. * kCurlStep);
-    putDouble(constants, eConstAmplitude, params.amplitude);
+    putDouble(constants, eConstAmplitude, params.planar ? params.pixelAmplitude : params.amplitude);
     putDouble(constants, eConstBlend, params.blend);
 
     CurlNoiseGpuParams p;
@@ -368,22 +370,36 @@ ParticleCurlNoise::initializeKnobs()
                                     tr("How the field moves the particles."), options, (int)defaults.mode);
     }
     _amplitude = geoOpsAddDoubleKnob(this, page, tr("Amplitude"), kParticleCurlNoiseParamAmplitude,
-                                     tr("Multiplies the field: a force in Force mode, a velocity in units per second in "
-                                        "Velocity mode. The field's own strength grows with Frequency."),
+                                     tr("Multiplies the field in a solver whose Space is 3D: a force in Force mode, a "
+                                        "velocity in scene units per second in Velocity mode. The field's own strength "
+                                        "grows with Frequency."),
                                      1, defaults.amplitude, 0., 10.);
+    _pixelAmplitude = geoOpsAddDoubleKnob(this, page, tr("Pixel Amplitude"), kParticleCurlNoiseParamPixelAmplitude,
+                                          tr("Multiplies the field in a solver whose Space is 2D: a force in Force mode, a "
+                                             "velocity in pixels per second in Velocity mode. The field's own strength "
+                                             "grows with Pixel Frequency."),
+                                          1, defaults.pixelAmplitude, 0., 100000.);
     _blend = geoOpsAddDoubleKnob(this, page, tr("Blend"), kParticleCurlNoiseParamBlend,
                                  tr("In Velocity mode, how far the velocity moves toward the field each substep: 1 sets "
                                     "it to the field, 0 leaves it. Multiplied by Scale Attribute and clamped to 0 to 1. "
                                     "The result depends on the number of substeps."),
                                  1, defaults.blend, 0., 1.);
     KnobDoublePtr frequency = geoOpsAddDoubleKnob(this, page, tr("Frequency"), kParticleCurlNoiseParamFrequency,
-                                                  tr("How many eddies per unit along each axis. Higher values give smaller, "
-                                                     "faster-changing swirls."),
+                                                  tr("How many eddies per scene unit along each axis, in a solver whose "
+                                                     "Space is 3D. Higher values give smaller, faster-changing swirls."),
                                                   3, 1., 0., 10.);
     for (int d = 0; d < 3; ++d) {
         frequency->setDefaultValue(defaults.frequency[(std::size_t)d], d);
     }
     _frequency = frequency;
+    KnobDoublePtr pixelFrequency = geoOpsAddDoubleKnob(this, page, tr("Pixel Frequency"), kParticleCurlNoiseParamPixelFrequency,
+                                                       tr("How many eddies per pixel along each axis, in a solver whose Space "
+                                                          "is 2D. Higher values give smaller, faster-changing swirls."),
+                                                       3, 0.01, 0., 0.1);
+    for (int d = 0; d < 3; ++d) {
+        pixelFrequency->setDefaultValue(defaults.pixelFrequency[(std::size_t)d], d);
+    }
+    _pixelFrequency = pixelFrequency;
     _offset = geoOpsAddDoubleKnob(this, page, tr("Offset"), kParticleCurlNoiseParamOffset,
                                   tr("Moves the field, in noise units, to pick another part of it."),
                                   3, 0., -10., 10.);
@@ -453,10 +469,12 @@ ParticleCurlNoise::readParams(double time,
     const int mode = valueAt<KnobChoice, int>(_mode, (int)p.mode, time, view);
     p.mode = mode == (int)eParticleCurlNoiseModeVelocity ? eParticleCurlNoiseModeVelocity : eParticleCurlNoiseModeForce;
     p.amplitude = valueAt<KnobDouble, double>(_amplitude, p.amplitude, time, view);
+    p.pixelAmplitude = valueAt<KnobDouble, double>(_pixelAmplitude, p.pixelAmplitude, time, view);
     p.blend = valueAt<KnobDouble, double>(_blend, p.blend, time, view);
     for (int d = 0; d < 3; ++d) {
         const std::size_t k = (std::size_t)d;
         p.frequency[k] = valueAt<KnobDouble, double>(_frequency, p.frequency[k], time, view, d);
+        p.pixelFrequency[k] = valueAt<KnobDouble, double>(_pixelFrequency, p.pixelFrequency[k], time, view, d);
         p.offset[k] = valueAt<KnobDouble, double>(_offset, p.offset[k], time, view, d);
     }
     p.animationSpeed = valueAt<KnobDouble, double>(_animationSpeed, p.animationSpeed, time, view);
@@ -467,6 +485,7 @@ ParticleCurlNoise::readParams(double time,
     // Inside a solver body the time is the substep's own, fractional time.
     const double fps = framesPerSecond();
     p.time = fps > 0. ? time / fps : time;
+    p.planar = solverPlanar();
 
     return p;
 }

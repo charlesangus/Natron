@@ -52,8 +52,8 @@ ParticleSpeedLimit::apply(GeoDetailBuilder& builder,
         if (!(blend > 0.)) {
             return;
         }
-        const double low = params.minimumSpeed;
-        const double high = params.maximumSpeed;
+        const double low = params.planar ? params.pixelMinimumSpeed : params.minimumSpeed;
+        const double high = params.planar ? params.pixelMaximumSpeed : params.maximumSpeed;
         double target = speed;
         if (target < low) {
             target = low;
@@ -81,8 +81,8 @@ ParticleSpeedLimit::recordGpu(ParticleGpuState& state,
 {
     ParticleGpuDispatch dispatch;
     dispatch.kernel = eParticleGpuKernelSpeedLimit;
-    dispatch.values[0] = (float)params.minimumSpeed;
-    dispatch.values[1] = (float)params.maximumSpeed;
+    dispatch.values[0] = (float)(params.planar ? params.pixelMinimumSpeed : params.minimumSpeed);
+    dispatch.values[1] = (float)(params.planar ? params.pixelMaximumSpeed : params.maximumSpeed);
 
     return ParticleForceCommon::recordGpu(state, context, common, dispatch, error);
 }
@@ -134,15 +134,25 @@ ParticleSpeedLimit::initializeKnobs()
 
     const ParticleSpeedLimitParams defaults;
     _minimumSpeed = GeoAttribOps::geoOpsAddDoubleKnob(this, page, tr("Minimum Speed"), kParticleSpeedLimitParamMinimumSpeed,
-                                                      tr("The slowest a moving particle may go, in units per second. Slower "
-                                                         "particles are sped up along their direction; a particle at rest "
-                                                         "stays at rest. 0 for no minimum."),
+                                                      tr("The slowest a moving particle may go in a solver whose Space is 3D, in "
+                                                         "scene units per second. Slower particles are sped up along their "
+                                                         "direction; a particle at rest stays at rest. 0 for no minimum."),
                                                       1, defaults.minimumSpeed, 0., 10.);
+    _pixelMinimumSpeed = GeoAttribOps::geoOpsAddDoubleKnob(this, page, tr("Pixel Minimum Speed"), kParticleSpeedLimitParamPixelMinimumSpeed,
+                                                           tr("The slowest a moving particle may go in a solver whose Space is 2D, in "
+                                                              "pixels per second. Slower particles are sped up along their "
+                                                              "direction; a particle at rest stays at rest. 0 for no minimum."),
+                                                           1, defaults.pixelMinimumSpeed, 0., 5000.);
     _maximumSpeed = GeoAttribOps::geoOpsAddDoubleKnob(this, page, tr("Maximum Speed"), kParticleSpeedLimitParamMaximumSpeed,
-                                                      tr("The fastest a particle may go, in units per second. Faster particles "
-                                                         "are slowed along their direction. When it is below Minimum Speed it "
-                                                         "wins."),
+                                                      tr("The fastest a particle may go in a solver whose Space is 3D, in "
+                                                         "scene units per second. Faster particles are slowed along their "
+                                                         "direction. When it is below Minimum Speed it wins."),
                                                       1, defaults.maximumSpeed, 0., 100.);
+    _pixelMaximumSpeed = GeoAttribOps::geoOpsAddDoubleKnob(this, page, tr("Pixel Maximum Speed"), kParticleSpeedLimitParamPixelMaximumSpeed,
+                                                           tr("The fastest a particle may go in a solver whose Space is 2D, in "
+                                                              "pixels per second. Faster particles are slowed along their "
+                                                              "direction. When it is below Minimum Speed it wins."),
+                                                           1, defaults.pixelMaximumSpeed, 0., 5000.);
 }
 
 ParticleSpeedLimitParams
@@ -151,7 +161,10 @@ ParticleSpeedLimit::readParams(double time,
 {
     ParticleSpeedLimitParams p;
     p.minimumSpeed = GeoAttribOps::valueAt<KnobDouble, double>(_minimumSpeed, p.minimumSpeed, time, view);
+    p.pixelMinimumSpeed = GeoAttribOps::valueAt<KnobDouble, double>(_pixelMinimumSpeed, p.pixelMinimumSpeed, time, view);
     p.maximumSpeed = GeoAttribOps::valueAt<KnobDouble, double>(_maximumSpeed, p.maximumSpeed, time, view);
+    p.pixelMaximumSpeed = GeoAttribOps::valueAt<KnobDouble, double>(_pixelMaximumSpeed, p.pixelMaximumSpeed, time, view);
+    p.planar = solverPlanar();
 
     return p;
 }

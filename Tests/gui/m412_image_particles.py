@@ -180,6 +180,7 @@ try:
     built_space_a = param(end_a, "space").getValue()
     param(sparks, "emitFrom").setValue(0)  # Alpha
     param(sparks, "birthRate").setValue(SPARK_BIRTH_RATE)
+    param(sparks, "initialVelocity").set(0.0, 0.0, 0.0)
     param(sparks, "life").setValue(SPARK_LIFE)
 
     size_a = make("ParticleWrangle", 0, 400)
@@ -188,14 +189,14 @@ try:
                                       % ((SPARK_PSCALE, SPARK_ALPHA) + SPARK_COLOUR))
     lift = make("ParticleForce", 0, 500)
     require(lift.connectInput(0, size_a), "connect the ParticleWrangle into the ParticleForce")
-    param(lift, "gravity").set(*LIFT)
+    param(lift, "pixelGravity").set(*LIFT)
     wind = make("ParticleWind", 0, 600)
     require(wind.connectInput(0, lift), "connect the ParticleForce into the ParticleWind")
-    param(wind, "wind").set(*WIND)
+    param(wind, "pixelWind").set(*WIND)
     curl = make("ParticleCurlNoise", 0, 700)
     require(curl.connectInput(0, wind), "connect the ParticleWind into the ParticleCurlNoise")
-    param(curl, "amplitude").setValue(CURL_AMPLITUDE)
-    param(curl, "frequency").set(CURL_FREQUENCY, CURL_FREQUENCY, CURL_FREQUENCY)
+    param(curl, "pixelAmplitude").setValue(CURL_AMPLITUDE)
+    param(curl, "pixelFrequency").set(CURL_FREQUENCY, CURL_FREQUENCY, CURL_FREQUENCY)
     require(end_a.connectInput(0, curl), "connect the ParticleCurlNoise into the ParticleLoopEnd")
     param(end_a, "space").setValue(SOLVER_SPACE_2D)
 

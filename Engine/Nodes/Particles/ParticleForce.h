@@ -37,21 +37,27 @@
 #define PLUGINID_NATRON_PARTICLEFORCE "ParticleForce"
 
 #define kParticleForceParamGravity "gravity"
+#define kParticleForceParamPixelGravity "pixelGravity"
 #define kParticleForceParamForce "force"
 
 NATRON_NAMESPACE_ENTER
 
 /** @brief ParticleForce's own controls; the defaults are the knobs' defaults. */
 struct ParticleForceParams {
-    // An acceleration: every particle takes mass times it, so all fall alike.
+    // An acceleration: every particle takes mass times it, so all fall alike. In scene units per
+    // second squared, for a solver in 3D space.
     std::array<double, 3> gravity = { 0., -9.8, 0. };
+    // The same in pixels per second squared, for a solver in 2D space.
+    std::array<double, 3> pixelGravity = { 0., -200., 0. };
+    // Whether the enclosing solver's Space is 2D, which takes pixelGravity in place of gravity.
+    bool planar = false;
     // A force: lighter particles accelerate more under it.
     std::array<double, 3> force = { 0., 0., 0. };
 };
 
 /**
  * @brief Adds gravity and a constant force to the particles' force: force += scale * (mass *
- * gravity + force).
+ * gravity + force), with pixelGravity as the gravity when planar.
  **/
 class ParticleForce
     : public ParticleForceNode,
@@ -120,6 +126,7 @@ private:
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     KnobDoubleWPtr _gravity;
+    KnobDoubleWPtr _pixelGravity;
     KnobDoubleWPtr _force;
 };
 

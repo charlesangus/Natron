@@ -848,6 +848,8 @@ TEST_F(ParticleEmitTest, APlanarStepGivesBirthWithZeroZ)
     params.birthRate = 200.;
     params.initialVelocity = { 0., 0., 3. };
     params.velocityVariance = { 1., 1., 1. };
+    params.pixelInitialVelocity = params.initialVelocity;
+    params.pixelVelocityVariance = params.velocityVariance;
     for (bool planar : { false, true }) {
         GeoDetailBuilder particles;
         ParticleEmitStep step = firstStep();
@@ -1000,6 +1002,52 @@ TEST_F(ParticleEmitTest, BirthsInATwoDimensionalSolverTakeThePixelPscale)
             EXPECT_FLOAT_EQ(planar ? 6.f : 0.25f, pscale->get<float>((std::size_t)point)) << planar;
         });
     }
+}
+
+TEST_F(ParticleEmitTest, PixelInitialVelocityIn2D)
+{
+    GeoDetailBuilder sourceBuilder;
+    sourceBuilder.appendPoints(1);
+    const GeoDetail source = sourceBuilder.finish();
+    ParticleEmitParams params;
+    params.emission = eParticleEmitEmissionPoints;
+    params.birthRate = 1.;
+    params.initialVelocity = { 1., 2., 0. };
+    params.velocityVariance = { 0., 0., 0. };
+    EXPECT_DOUBLE_EQ(0., params.pixelInitialVelocity[0]);
+    EXPECT_DOUBLE_EQ(300., params.pixelInitialVelocity[1]);
+    EXPECT_DOUBLE_EQ(0., params.pixelInitialVelocity[2]);
+    EXPECT_DOUBLE_EQ(0., params.pixelVelocityVariance[0]);
+    EXPECT_DOUBLE_EQ(0., params.pixelVelocityVariance[1]);
+
+    for (bool planar : { false, true }) {
+        GeoDetailBuilder particles;
+        ParticleEmitStep step = firstStep();
+        step.planar = planar;
+        std::string error;
+        ASSERT_TRUE(particleEmitBirth(particles, source, params, step, NULL, &error)) << error;
+        const GeoDetail out = particles.finish();
+        ASSERT_EQ((GeoIndex)1, out.pointCount()) << planar;
+        const GeoAttribute* velocity = out.findAttribute(eGeoAttribClassPoint, kGeoParticleAttrVelocity);
+        ASSERT_TRUE(velocity != NULL);
+        out.pointMap().forEachLive([&](GeoIndex,
+                                       GeoOffset point) {
+            EXPECT_FLOAT_EQ(planar ? 0.f : 1.f, velocity->get<float>((std::size_t)point, 0)) << planar;
+            EXPECT_FLOAT_EQ(planar ? 300.f : 2.f, velocity->get<float>((std::size_t)point, 1)) << planar;
+            EXPECT_FLOAT_EQ(0.f, velocity->get<float>((std::size_t)point, 2)) << planar;
+        });
+    }
+
+    NodePtr emitter = add(PLUGINID_NATRON_PARTICLEEMIT);
+    ASSERT_TRUE(emitter != NULL);
+    KnobDoublePtr pixelVelocity = std::dynamic_pointer_cast<KnobDouble>(emitter->getKnobByName(kParticleEmitParamPixelInitialVelocity));
+    KnobDoublePtr pixelVariance = std::dynamic_pointer_cast<KnobDouble>(emitter->getKnobByName(kParticleEmitParamPixelVelocityVariance));
+    ASSERT_TRUE(pixelVelocity != NULL);
+    ASSERT_TRUE(pixelVariance != NULL);
+    EXPECT_EQ("Pixel Initial Velocity", pixelVelocity->getLabel());
+    EXPECT_EQ("Pixel Velocity Variance", pixelVariance->getLabel());
+    EXPECT_DOUBLE_EQ(300., pixelVelocity->getValue(1));
+    EXPECT_DOUBLE_EQ(0., pixelVariance->getValue(1));
 }
 
 TEST_F(ParticleEmitTest, DefaultsMakeAVisibleFountain)

@@ -267,6 +267,14 @@ protected:
     double framesPerSecond() const WARN_UNUSED_RETURN;
 
     /**
+     * @brief True when the enclosing particle solver's Space is 2D, where the node's pixel
+     * controls apply in place of those in scene units.
+     **/
+    bool solverPlanar() const WARN_UNUSED_RETURN;
+
+    virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE;
+
+    /**
      * @brief The node's renderGeometry(): runs @p apply over a copy of input 0, then shows a
      * warning for massless points, the result's info, or nothing.
      **/

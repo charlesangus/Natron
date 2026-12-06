@@ -37,6 +37,8 @@
 
 - 2026-12-05 — P1.T1 (probe on runner, run 47598326438; NuGet unreachable from the sandbox): `Microsoft.ML.OnnxRuntime` 1.31.1 nupkg sha256 6871ccbc97f3d5bdb4095a1dcec33aa78d56f6ed8de5980ef5fa1d9f2e7c679a (159626394 B), headers in `build/native/include`, `runtimes/linux-x64/native/libonnxruntime.so` needs GLIBC_2.28/GLIBCXX_3.4.22 (EL9 OK), licence file is `LICENSE`. GPU `Microsoft.ML.OnnxRuntime.Gpu.Linux` 1.31.1 sha256 cfb5315b87f812d8d91194075eb4aab3cbfd97a932f2b56c9bfa41e36087c4a2 (244926281 B) with cuda, shared and tensorrt providers. Probe code: db8a23e34a, removed in the pinning commit.
 
+- 2026-12-05 — `install-ort-gpu.sh --cuda` now accepts only CUDA 12, NuGet's one GPU build per version; the package listing doesn't state its CUDA major, so 12 is assumed from NuGet's documented default (unverified; the script is deleted in M774 - Remove ONNX Runtime). The CPU package's `libonnxruntime_providers_shared.so` stays unbundled, as before.
+
 ## Phase 757.1: Move the pin
 
 - [x] M757.P1.T1 — Confirm the NuGet package and record its URL and sha256
@@ -45,13 +47,13 @@
   - verify: `curl -sI` of the chosen URL returns 200 from the container; the recorded sha256 equals `sha256sum` of the file downloaded twice, once through each of two different runs.
   - size: M
 
-- [ ] M757.P1.T2 — Unpack the live archive into the existing layout
+- [x] M757.P1.T2 — Unpack the live archive into the existing layout
   - files: `tools/ci/local/fetch-assets.sh` (~270-301 pins and stamp, ~899-935 download and unpack block)
   - approach: set `ONNXRUNTIME_VERSION`, `ONNXRUNTIME_SHA256`, `ONNXRUNTIME_URL` to P1.T1's values. Rework the unpack step for the new archive: extract into `${ONNXRUNTIME_STAGE}`, then arrange `include/` (all `*.h` from the package's include directory), `lib/libonnxruntime.so.<version>` (the real file), `lib/libonnxruntime.so.1` and `lib/libonnxruntime.so` as symlinks, `LICENSE` and `ThirdPartyNotices.txt` (from the package's `LICENSE.txt` / `ThirdPartyNotices.txt`; fail if either is missing). Keep the existing checks (~920-927) over the arranged tree, and keep the stamp, the skip-when-stamped logic and the `.partial` staging. The `lib/` must not contain GPU provider libraries the NuGet package may carry beyond `libonnxruntime.so` and `libonnxruntime_providers_shared.so`; copy `libonnxruntime_providers_shared.so` only if `stage-bundle.sh` or `OrtLoader.cpp` needs it (grep both; the CPU build loads without it).
   - verify: in the natron-dev container, `rm -rf build/assets/onnxruntime` is not needed: run the unpack against a scratch `ASSETS_DIR` if the script supports one, otherwise move `build/assets/onnxruntime` aside, run `tools/ci/local/fetch-assets.sh`, and check `ls -l build/assets/onnxruntime/lib` shows the three names resolving to one file, `build/assets/onnxruntime/include/onnxruntime_c_api.h` exists, `.natron-onnxruntime-pin` holds the new `ONNXRUNTIME_WANT`, and a second run prints "already unpacked at the pinned version -- skipping." Then `fetch-assets.sh --check-pins` exits 0.
   - size: M
 
-- [ ] M757.P1.T3 — Update every other reference to the old URL, layout or version
+- [x] M757.P1.T3 — Update every other reference to the old URL, layout or version
   - files: `tools/release/stage-bundle.sh` (~535-547), `tools/ai/install-ort-gpu.sh` (~10-31, `ORT_RELEASES`), `Engine/Ai/README.md`, `CMakeLists.txt` (~143-152), `Tests/CMakeLists.txt` (~430), comments in `.github/workflows/ci.yml` (~182) that describe the asset
   - approach: grep `origin/main` for `onnxruntime`, `ONNXRUNTIME` and `github.com/microsoft/onnxruntime` and change only what the new source changes (comment text naming the GitHub release, the unpacked file list). Repoint `install-ort-gpu.sh --cuda` to the NuGet `Microsoft.ML.OnnxRuntime.Gpu.Linux` package from P1.T1, with its own sha256, extracting the `.nupkg` and arranging the same `lib/` names the CPU path uses; if NuGet only publishes one CUDA major, `--cuda 12|13` accepts only that one and says so. Leave `--rocm` with a one-line header note that its source is unavailable. No behaviour change in `OrtLoader.cpp`.
   - verify: `grep -rn "github.com/microsoft/onnxruntime" tools Engine CMakeLists.txt Tests .github` lists only the `install-ort-gpu.sh --rocm` entry; `bash -n tools/ci/local/fetch-assets.sh tools/release/stage-bundle.sh tools/ai/install-ort-gpu.sh` passes.

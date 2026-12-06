@@ -109,17 +109,17 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
 
 ## Phase 820.2: Loop building
 
-- [ ] M820.P2.T1 — ParticleLoopBegin: single previous-frame mode, "Initial Particles" input
+- [x] M820.P2.T1 — ParticleLoopBegin: single previous-frame mode, "Initial Particles" input
   - files: `Engine/Nodes/Particles/ParticleLoopBegin.{h,cpp}`, `Engine/Nodes/Loop/GeoSolverBegin.{h,cpp}`, `Tests/Native/ParticleLoop_Test.cpp`
   - approach: Give ParticleLoopBegin its own `kInputs` (`"Initial Particles"`, geometry, optional). Add a protected virtual `bool offersMethod() const` (default true) to GeoSolverBegin. Its `initializeKnobs` (currently FINAL, `GeoSolverBegin.h:98`) skips creating the Method knob when the hook returns false. `getMethod()` (`GeoSolverBegin.cpp:72`) then returns `eGeoSolverBeginPrevFrame`. ParticleLoopBegin overrides the hook to false. Update the NodeSpec description.
   - verify: `ParticleLoop_Test`: `BeginHasNoMethodKnobAndFetchesPrevious`, `InitialParticlesSeedStartFrame`. `GeoSolver*` tests are unchanged and pass.
   - size: M
-- [ ] M820.P2.T2 — Name particle loops ParticleLoop<N>
+- [x] M820.P2.T2 — Name particle loops ParticleLoop<N>
   - files: `Engine/Nodes/Loop/LoopPair.{h,cpp}`, `Tests/Native/LoopPair_Test.cpp`
   - approach: Add `const char* blockBase = nullptr` to `LoopPairKind`; the particle kind sets `"ParticleLoop"`. In `createLoopPair`, when blockBase is set, pick the first N ≥ 1 that is free in the target collection (see Edge cases). Pass `ParticleLoop<N>Begin`/`End` as `kCreateNodeArgsPropNodeInitialName`. Set the End's `loopName` (`kGeoSolverEndParamLoopName`) to `ParticleLoop<N>` inside the same undo step.
   - verify: `LoopPair_Test`: `ParticleLoopNamesTheFirstFreeNumber` (two pairs → 1 and 2; delete 1, create → 1), `ParticleLoopSetsTheEndsLoopName`.
   - size: M
-- [ ] M820.P2.T3 — Particle build hook: Begin → Emit → End from the selection
+- [x] M820.P2.T3 — Particle build hook: Begin → Emit → End from the selection
   - files: `Engine/Nodes/Loop/LoopPair.{h,cpp}`, `Engine/PyAppInstance.{h,cpp}`, `Engine/typesystem_engine.xml` (~850), `Gui/GuiApplicationManager.cpp` (`createLoopPairFromNodesMenu` ~2122), `Tests/Native/LoopPair_Test.cpp`, `Tests/gui/m405_particles.py`, `m405_user_path.py`, `m406_particle_forces.py`, `m407_particle_collide.py`, `m412_image_particles.py`, `tools/bench/particle_gpu_bench.py`
   - approach:
     - Add `createLoopPair(app, kind, makeArgs, const NodePtr& source = NodePtr())` and an optional `build` hook on `LoopPairKind` that receives the pair and source. The particle hook creates ParticleEmit, or ParticleEmitImage when the source outputs an image, between Begin and End. It wires Begin → Emit's particles input → End, connects the source to Emit's Source and leaves the Begin's input empty. For an image source it sets the End's Space to 2D. It stacks positions and records everything in the open undo step.
@@ -129,7 +129,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
     - The parameterised `LoopPair_Test` cases accept the emitter between Begin and End for the particle kind.
   - verify: `LoopPair_Test`: `ParticleLoopBuildsEmitBetweenWithSelectionOnSource`, `ParticleLoopWithImageSelectionUsesEmitImageAnd2D`, `ParticleLoopWithoutSelectionStillBuildsEmit`, `ParticleLoopIsOneUndoStep`; existing cases pass. GUI `m405_particles.py`, `m405_user_path.py`, `m406_particle_forces.py`, `m407_particle_collide.py`, `m412_image_particles.py` pass.
   - size: L
-- [ ] M820.P2.T4 — ParticleEmit warns when its Source reaches a Begin
+- [x] M820.P2.T4 — ParticleEmit warns when its Source reaches a Begin
   - files: `Engine/Nodes/Particles/ParticleEmit.{h,cpp}`, `Tests/Native/ParticleEmit_Test.cpp`
   - approach: In `renderGeometry` and `gpuEmit` (`PopSource.cpp` ~996/1052 pre-rename), walk Source's upstream graph (visited set, stopping at the first hit) for a `GeoSolverBegin`. If one is found, set a persistent warning. It explains that the Begin outputs the previous frame's particles, so they become emitter geometry, and says to connect the emitter geometry directly to Source. Clear the warning otherwise. Cache the walk on the input-change hash, not per substep.
   - verify: `ParticleEmit_Test`: `SourceThroughABeginWarns`, `SourceDirectDoesNotWarn`.

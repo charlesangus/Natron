@@ -49,6 +49,8 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
 
 - 2026-12-06 — O(n) cause (8b623deebb). Multi-Stroke is on by default, so each pen-down adds a sub-stroke to one roto item. reconcileDirectPaint settled the last stroke after every paint, so the next pen-down's hash change unwound the item's journal and re-laid every earlier sub-stroke. That re-lay re-read every page from file (4 MB OIIO block per 64×64 page), matching run 4's maps per stroke = resident pages + new pages. Fix: the last laid stroke stays live after pen-up, so the next sub-stroke continues on the carry path. Also `trimFreedMemory` (malloc_trim(0) past 64 MB free, once per landed stroke after paint idles, on a pool thread). Tradeoff: the live state of the last stroke now stays resident between strokes.
 
+- 2026-12-06 — Run 5 (8b623deebb, Xvfb/llvmpipe): all 40 strokes land and are adopted (one live version, prepare count 1, ~83 dabs per stroke, constant). RSS stays at ~3.3 GB (+153 MB over strokes 5–40, was OOM at stroke 12–15), settle is ~1.0–1.2 s flat (p50 1.13 s, p95 2.5 s, first stroke 3.8 s), and there is no "Updating scene" cue after stroke 0. The seven paint GUI scripts and ctest pass. P2.T2 and P2.T3 are cancelled as negligible. Remaining: P1.T5 (dab-to-display measure for the 16 ms target), P2.T4, P2.T5, P3, then the GPU-VM bench for the timing gate. Data: build/m819/run5/.
+
 ## Phase 819.1: Measure
 
 - [x] M819.P1.T1 — Expose paint performance counters on the viewport and the store
@@ -75,6 +77,12 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
   - verify: a gtest paints 5 strokes and reads every counter; on a remote run the attributed bytes cover ≥ 80% of RSS growth.
   - size: M
 
+- [ ] M819.P1.T5 — Measure dab-to-display time during a stroke
+  - files: `Gui/SceneViewport.{h,cpp}`, `Tests/gui/m819_paint_perf.py`
+  - approach: record a frame-time histogram while a stroke is in progress (time between consecutive frames that carry a live-texture patch upload, and pen-move event → next frame with an upload), published as viewport properties and written per stroke by the bench, so the GPU-VM run can check the 16 ms target.
+  - verify: a remote run writes the new fields for every stroke; values are plausible (> 0, below the settle time).
+  - size: M
+
 ## Phase 819.2: Performance and memory (ranked by expected impact)
 
 - [x] M819.P2.T1 — Commit strokes in place without changing the live-texture address
@@ -83,13 +91,13 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
   - verify: a gtest shows the URI is unchanged and prepare is not called after commitStroke; the bench shows natronSceneSyncCount flat across strokes.
   - size: L
 
-- [ ] M819.P2.T2 — Free superseded live versions and Storm textures promptly
+- [ ] ~~M819.P2.T2 — Free superseded live versions and Storm textures promptly~~ (cancelled: the run 5 bench holds one live version per UDIM throughout)
   - files: `Engine/Nodes/Scene/LiveTextureStore.cpp` (evictLocked, Frozen.patched), `Engine/Nodes/Scene/LiveTextureSharedMemory.cpp`, `Gui/SceneViewport.cpp`
   - approach: keep the latest version per node/plane/UDIM; release old versions and their /dev/shm exports when their reader count reaches zero; trigger Storm garbage collection when a texture URI is replaced.
   - verify: a gtest shows at most one version per key after 10 commits; the bench shows natronLiveTextureVersions ≤ UDIM count.
   - size: M
 
-- [ ] M819.P2.T3 — Keep live tiles in memory and remove the EXR round-trip from render()
+- [ ] ~~M819.P2.T3 — Keep live tiles in memory and remove the EXR round-trip from render()~~ (cancelled: the run 5 bench shows no node renders or tile reads during strokes once strokes commit in place)
   - files: `Engine/Nodes/Scene/TexturePaintBase.cpp` (ensureTiles, buildTiles, render), `Engine/Nodes/Scene/USDTexturePaintCache.cpp`
   - approach: a half-float in-memory tile cache under the accountant; render() reads from memory; EXR is written only for save and bake, asynchronously.
   - verify: a gtest shows a render after a stroke does no readTile/writeTile; pixels match the old path exactly.

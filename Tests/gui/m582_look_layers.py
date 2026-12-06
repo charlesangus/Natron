@@ -206,10 +206,23 @@ try:
         # 3. The written look.
         section("look file")
         look_stage = render(look_writer, look_path)
-        lookdev = bindings(look_stage, "/chair")
         allp = str(UsdShade.Tokens.allPurpose)
         preview = str(UsdShade.Tokens.preview)
         full = str(UsdShade.Tokens.full)
+
+        def binding_specs(path):
+            prim = look_stage.GetPrimAtPath(path)
+            return [rel.GetName() for rel in prim.GetRelationships() if rel.GetName().startswith("material:binding")] if prim else []
+
+        check("material:binding" in binding_specs("/chair/seat"), "the look file binds /chair/seat (%r)" % (binding_specs("/chair/seat"),))
+        check("material:binding" in binding_specs("/chair/back"), "the look file binds /chair/back (%r)" % (binding_specs("/chair/back"),))
+        check(binding_specs("/chair/legs") == ["material:binding:preview"],
+              "the look file binds /chair/legs for the preview purpose only (%r)" % (binding_specs("/chair/legs"),))
+
+        # The look holds only materials and binding overs, so its bindings resolve over the asset.
+        composed_root = Sdf.Layer.CreateAnonymous("m582-lookdev.usda")
+        composed_root.subLayerPaths = [look_path, asset_path]
+        lookdev = bindings(Usd.Stage.Open(composed_root), "/chair")
         check(bool(lookdev["seat:" + allp]) and bool(lookdev["back:" + allp]),
               "the look binds seat and back for every purpose (%r)" % (lookdev,))
         check(bool(lookdev["legs:" + preview]) and not lookdev["legs:" + allp] and not lookdev["legs:" + full],

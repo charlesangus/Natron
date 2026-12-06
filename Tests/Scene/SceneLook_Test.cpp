@@ -491,9 +491,10 @@ TEST(SceneLook, BakeCopiesCollectionBindings)
 
     const PXR_NS::UsdStageRefPtr applied = stageOf({ look, layerFrom(kGeometry) });
     const PXR_NS::TfTokenVector order = applied->GetPrimAtPath(PXR_NS::SdfPath("/chair")).GetPropertyOrder();
-    ASSERT_EQ(order.size(), 2u);
+    ASSERT_EQ(order.size(), 3u);
     EXPECT_EQ(order[0], PXR_NS::TfToken("material:binding:collection:legs"));
     EXPECT_EQ(order[1], PXR_NS::TfToken("material:binding:collection:inner"));
+    EXPECT_EQ(order[2], PXR_NS::TfToken("material:binding:collection:preview:legs"));
     EXPECT_EQ(boundTo(applied, "/chair/leg1"), "/chair/mtl/metal");
     EXPECT_EQ(boundTo(applied, "/chair/leg2"), "/chair/mtl/metal");
     EXPECT_EQ(boundTo(applied, "/chair/leg1/inner"), "");

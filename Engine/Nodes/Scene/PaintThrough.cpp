@@ -86,7 +86,7 @@ namespace {
         return Matrix3 { c, -s, 0., s, c, 0., 0., 0., 1. };
     }
 
-    // "Bg2" names the knobs bg2, bg2Mode and so on.
+    // "Bg2" names the knobs bg2, bg2Projection and so on.
     std::string
     scriptPrefix(const std::string& inputLabel)
     {
@@ -106,12 +106,12 @@ namespace {
     }
 } // namespace
 
-ModeEnum
-Knobs::getMode() const
+ProjectionEnum
+Knobs::getProjection() const
 {
-    KnobChoicePtr knob = mode.lock();
+    KnobChoicePtr knob = projection.lock();
 
-    return knob && knob->getValue() == (int)eModeCamera ? eModeCamera : eModeScreen;
+    return knob && knob->getValue() == (int)eProjectionCamera ? eProjectionCamera : eProjectionViewport;
 }
 
 FitModeEnum
@@ -160,24 +160,24 @@ createKnobs(KnobHolder* holder,
     page->addKnob(group);
     knobs.group = group;
 
-    KnobChoicePtr modeKnob = AppManager::createKnob<KnobChoice>(holder, labelOf(inputLabel, "Mode"));
-    modeKnob->setName(prefix + "Mode");
-    modeKnob->setHintToolTip(EffectInstance::tr("Screen places the input in the view with Translate, Rotate and Scale. "
-                                                "Camera projects it through a scene camera, so it stays where that "
-                                                "camera sees it on the surface.")
-                                 .toStdString());
+    KnobChoicePtr projectionKnob = AppManager::createKnob<KnobChoice>(holder, labelOf(inputLabel, "Projection"));
+    projectionKnob->setName(prefix + "Projection");
+    projectionKnob->setHintToolTip(EffectInstance::tr("Viewport projects the input from the current 3D view, placed with Translate, "
+                                                      "Rotate and Scale. Camera projects it from the input camera, so it stays "
+                                                      "where that camera sees it on the surface.")
+                                       .toStdString());
     {
         std::vector<ChoiceOption> options;
-        options.push_back(ChoiceOption("screen", EffectInstance::tr("Screen").toStdString(),
-                                       EffectInstance::tr("Placed in the view, over the surface.").toStdString()));
+        options.push_back(ChoiceOption("viewport", EffectInstance::tr("Viewport").toStdString(),
+                                       EffectInstance::tr("Projected from the current 3D view.").toStdString()));
         options.push_back(ChoiceOption("camera", EffectInstance::tr("Camera").toStdString(),
-                                       EffectInstance::tr("Projected through a scene camera.").toStdString()));
-        modeKnob->populateChoices(options);
+                                       EffectInstance::tr("Projected from the input camera.").toStdString()));
+        projectionKnob->populateChoices(options);
     }
-    modeKnob->setDefaultValue((int)eModeScreen);
-    modeKnob->setAnimationEnabled(false);
-    group->addKnob(modeKnob);
-    knobs.mode = modeKnob;
+    projectionKnob->setDefaultValue((int)eProjectionViewport);
+    projectionKnob->setAnimationEnabled(false);
+    group->addKnob(projectionKnob);
+    knobs.projection = projectionKnob;
 
     // SceneCameraPathKnobs adds its knobs to a page, so they are moved into the group once made.
     const std::string cameraName = prefix + "Camera";

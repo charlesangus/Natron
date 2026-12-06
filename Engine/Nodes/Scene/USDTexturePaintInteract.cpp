@@ -105,7 +105,7 @@ paintThroughSourceFor(const TexturePaintBase& node,
 
     const PaintThrough::Knobs through = node.getPaintThroughKnobs(input);
     over.placed = true;
-    if (through.getMode() == PaintThrough::eModeScreen) {
+    if (through.getProjection() == PaintThrough::eProjectionViewport) {
         const NodePtr bg = node.getNode()->getInput(input);
         const EffectInstancePtr effect = bg ? bg->getEffectInstance() : EffectInstancePtr();
         double inputAspect = PaintThrough::inputAspect(effect, time, ViewIdx(0));

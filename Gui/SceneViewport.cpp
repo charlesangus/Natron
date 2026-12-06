@@ -12255,7 +12255,7 @@ struct SceneViewport::Implementation {
     // What the preview of a paint-through input is rendered from: requests alike give the same image.
     struct ThroughRequest {
         int input = -1;
-        PaintThrough::ModeEnum mode = PaintThrough::eModeScreen;
+        PaintThrough::ProjectionEnum mode = PaintThrough::eProjectionViewport;
         SceneRaster::ExplicitCamera camera;
         int width = 0;
         int height = 0;
@@ -12267,14 +12267,14 @@ struct SceneViewport::Implementation {
         U64 imageMarks = 0;
         U64 sceneMarks = 0;
     };
-    // A Screen-mode preview only depends on the view's aspect, a Camera-mode one on the whole camera.
+    // A Viewport-projection preview only depends on the view's aspect, a Camera-projection one on the whole camera.
     static bool sameThroughCamera(const ThroughRequest& a,
                                   const ThroughRequest& b)
     {
         if ((a.mode != b.mode) || (a.width != b.width) || (a.height != b.height) || (a.camera.aspect != b.camera.aspect)) {
             return false;
         }
-        if (a.mode == PaintThrough::eModeScreen) {
+        if (a.mode == PaintThrough::eProjectionViewport) {
             return true;
         }
 
@@ -12318,18 +12318,18 @@ struct SceneViewport::Implementation {
         }
         const PaintThrough::Knobs knobs = effect->getPaintThroughKnobs(input);
         request->input = input;
-        request->mode = knobs.getMode();
+        request->mode = knobs.getProjection();
         request->camera = explicitCamera(pose);
         request->width = width;
         request->height = height;
         request->time = frame;
         request->placement = knobs.getPlacement(frame);
         request->fitMode = (int)knobs.getFitMode();
-        request->cameraPath = (request->mode == PaintThrough::eModeCamera) ? knobs.camera.getPath() : std::string();
-        request->primPattern = (request->mode == PaintThrough::eModeCamera) ? effect->getPrimPatternExpression() : std::string();
+        request->cameraPath = (request->mode == PaintThrough::eProjectionCamera) ? knobs.camera.getPath() : std::string();
+        request->primPattern = (request->mode == PaintThrough::eProjectionCamera) ? effect->getPrimPatternExpression() : std::string();
         const NodePtr image = effect->getNode()->getInput(input);
         request->imageMarks = image ? image->getHashMarkCount() : 0;
-        const NodePtr scene = (request->mode == PaintThrough::eModeCamera) ? effect->getNode()->getInput(0) : NodePtr();
+        const NodePtr scene = (request->mode == PaintThrough::eProjectionCamera) ? effect->getNode()->getInput(0) : NodePtr();
         request->sceneMarks = scene ? scene->getHashMarkCount() : 0;
 
         return true;
@@ -12368,7 +12368,7 @@ struct SceneViewport::Implementation {
             return PaintThroughHandles::eHandleNone;
         }
         const PaintThrough::Knobs knobs = effect->getPaintThroughKnobs(*input);
-        if (knobs.getMode() != PaintThrough::eModeScreen) {
+        if (knobs.getProjection() != PaintThrough::eProjectionViewport) {
             return PaintThroughHandles::eHandleNone;
         }
         view->inputAspect = throughPreview.inputAspect;
@@ -20005,7 +20005,7 @@ SceneViewport::followPaintNode()
     const std::pair<int, int> throughInputs = effect->paintThroughInputs();
     for (int i = 0; i < throughInputs.second; ++i) {
         const PaintThrough::Knobs knobs = effect->getPaintThroughKnobs(throughInputs.first + i);
-        previewKnobs.push_back(knobs.mode.lock());
+        previewKnobs.push_back(knobs.projection.lock());
         previewKnobs.push_back(knobs.camera.path.lock());
         previewKnobs.push_back(knobs.fitMode.lock());
         previewKnobs.push_back(knobs.translate.lock());
@@ -20351,7 +20351,7 @@ SceneViewport::drawPaintThroughPreview(QPainter& painter,
         const Implementation::ThroughPreview& shown = _imp->throughPreview;
         const bool dragging = (_imp->throughHandle != PaintThroughHandles::eHandleNone) && (_imp->throughInput == wanted.input);
         const PaintThrough::Placement placement = dragging ? _imp->throughDragPlacement : wanted.placement;
-        const bool screen = (wanted.mode == PaintThrough::eModeScreen);
+        const bool screen = (wanted.mode == PaintThrough::eProjectionViewport);
         if (!shown.image.isNull() && (shown.request.input == wanted.input) && Implementation::sameThroughCamera(shown.request, wanted)) {
             painter.save();
             painter.setRenderHint(QPainter::SmoothPixmapTransform);

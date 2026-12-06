@@ -5418,11 +5418,17 @@ TEST_F(USDTexturePaintTest, PaintThroughInputsAreBg2ToBg10)
         KnobIPtr group = node->getKnobByName(prefix);
         ASSERT_TRUE(bool(group)) << prefix;
         EXPECT_EQ(label, group->getLabel());
-        for (const char* suffix : { "Mode", "Camera", "CameraPath", "FitMode", "Translate", "Rotate", "Scale" }) {
+        for (const char* suffix : { "Projection", "Camera", "CameraPath", "FitMode", "Translate", "Rotate", "Scale" }) {
             EXPECT_TRUE(bool(node->getKnobByName(prefix + suffix))) << prefix << suffix;
         }
         EXPECT_EQ(label + " Fit Mode", node->getKnobByName(prefix + "FitMode")->getLabel());
-        EXPECT_TRUE(bool(effect->getPaintThroughKnobs(i).mode.lock())) << label;
+        EXPECT_TRUE(bool(effect->getPaintThroughKnobs(i).projection.lock())) << label;
+        KnobChoicePtr projection = std::dynamic_pointer_cast<KnobChoice>(node->getKnobByName(prefix + "Projection"));
+        ASSERT_TRUE(bool(projection)) << prefix;
+        EXPECT_EQ(label + " Projection", projection->getLabel());
+        EXPECT_EQ(2, projection->getNumEntries());
+        EXPECT_EQ(std::string("viewport"), projection->getEntry(0).id);
+        EXPECT_EQ(std::string("camera"), projection->getEntry(1).id);
     }
     KnobDoublePtr opacity = getKnob<KnobDouble>(node, "previewOpacity");
     ASSERT_TRUE(bool(opacity));
@@ -5438,7 +5444,7 @@ TEST_F(USDTexturePaintTest, PaintThroughKnobsSurviveSaveAndLoad)
     const std::string name = node->getScriptName();
 
     getKnob<KnobDouble>(node, "previewOpacity")->setValue(0.25);
-    getKnob<KnobChoice>(node, "bg3Mode")->setValueFromID("camera", 0);
+    getKnob<KnobChoice>(node, "bg3Projection")->setValueFromID("camera", 0);
     getKnob<KnobString>(node, "bg3CameraPath")->setValue(std::string("/World/Cam"));
     getKnob<KnobChoice>(node, "bg3FitMode")->setValueFromID("horizontal", 0);
     getKnob<KnobDouble>(node, "bg3Translate")->setValue(0.1, ViewSpec::all(), 0);
@@ -5461,7 +5467,7 @@ TEST_F(USDTexturePaintTest, PaintThroughKnobsSurviveSaveAndLoad)
     NodePtr loaded = project->getNodeByName(name);
     ASSERT_TRUE(bool(loaded));
     EXPECT_DOUBLE_EQ(0.25, getKnob<KnobDouble>(loaded, "previewOpacity")->getValue());
-    EXPECT_EQ(std::string("camera"), getKnob<KnobChoice>(loaded, "bg3Mode")->getActiveEntry().id);
+    EXPECT_EQ(std::string("camera"), getKnob<KnobChoice>(loaded, "bg3Projection")->getActiveEntry().id);
     EXPECT_EQ(std::string("/World/Cam"), getKnob<KnobString>(loaded, "bg3CameraPath")->getValue());
     EXPECT_EQ(std::string("horizontal"), getKnob<KnobChoice>(loaded, "bg3FitMode")->getActiveEntry().id);
     EXPECT_DOUBLE_EQ(0.1, getKnob<KnobDouble>(loaded, "bg3Translate")->getValue(0));
@@ -5596,7 +5602,7 @@ pixelOf(const std::vector<float>& rgba,
 }
 } // anonymous namespace
 
-TEST_F(USDTexturePaintTest, PaintThroughViewScreenFitsTheInput)
+TEST_F(USDTexturePaintTest, PaintThroughViewViewportFitsTheInput)
 {
     NodePtr view = createPaintThroughView(getApp());
     USDTexturePaintThroughView* effect = getPaintThroughView(view);
@@ -5609,7 +5615,7 @@ TEST_F(USDTexturePaintTest, PaintThroughViewScreenFitsTheInput)
     SceneRaster::ExplicitCamera camera = viewCamera();
     camera.aspect = 2.5;
     effect->setCamera(camera);
-    effect->setMode(PaintThrough::eModeScreen);
+    effect->setProjection(PaintThrough::eProjectionViewport);
 
     const unsigned int level = 3;
     const double pixelSize = 8.;
@@ -5698,7 +5704,7 @@ TEST_F(USDTexturePaintTest, PaintThroughViewProjectsThroughTheAnimatedCamera)
     ASSERT_TRUE(view->connectInputBase(ramp, kUSDTexturePaintThroughViewInputImage));
     effect->setCamera(viewCamera());
     effect->setPrimPattern("//*");
-    effect->setMode(PaintThrough::eModeCamera);
+    effect->setProjection(PaintThrough::eProjectionCamera);
     effect->setCameraPath("/World/Projector");
     effect->setFitMode(PaintThrough::eFitModeFill);
 
@@ -5761,7 +5767,7 @@ TEST_F(USDTexturePaintTest, PaintThroughViewProjectsThroughTheAnimatedCamera)
         color1->setValue(1., ViewSpec::all(), c);                                                         \
     }                                                                                                     \
     getKnob<KnobChoice>(paint, kUSDTexturePaintParamTextureMode)->setValueFromID(textureMode, 0);         \
-    getKnob<KnobChoice>(paint, "bg2Mode")->setValueFromID("camera", 0);                                   \
+    getKnob<KnobChoice>(paint, "bg2Projection")->setValueFromID("camera", 0);                             \
     getKnob<KnobString>(paint, "bg2CameraPath")->setValue(std::string("/World/Projector"));               \
     connectNodes(ramp, paint, 1, true);                                                                   \
     RotoStrokeItemPtr reveal = addBrushStroke(paint, session, eRotoStrokeTypeReveal, "reveal", 0.5, 0.5); \
@@ -5911,7 +5917,7 @@ TEST_F(USDTexturePaintTest, RevealThroughCameraLandsTheProjectedPlateInTheTile)
         color0->setValue((c == 3) ? 1. : 0., ViewSpec::all(), c);
         color1->setValue(1., ViewSpec::all(), c);
     }
-    getKnob<KnobChoice>(paint, "bg2Mode")->setValueFromID("camera", 0);
+    getKnob<KnobChoice>(paint, "bg2Projection")->setValueFromID("camera", 0);
     getKnob<KnobString>(paint, "bg2CameraPath")->setValue(std::string("/World/Projector"));
     connectNodes(ramp, paint, 1, true);
 
@@ -5971,7 +5977,7 @@ expectDirectRevealMatchesBuffer(const std::vector<float>& buffered,
 }
 } // anon namespace
 
-TEST_F(USDTexturePaintTest, DirectRevealMatchesBufferRevealWithinATexelOfItsEdgeInScreenMode)
+TEST_F(USDTexturePaintTest, DirectRevealMatchesBufferRevealWithinATexelOfItsEdgeInViewportProjection)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -6017,7 +6023,7 @@ TEST_F(USDTexturePaintTest, DirectRevealMatchesBufferRevealWithinATexelOfItsEdge
     NodePtr ramp = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP));
     ASSERT_TRUE(bool(ramp));
     ASSERT_TRUE(makeHorizontalRamp(getApp(), ramp));
-    getKnob<KnobChoice>(paint, "bg2Mode")->setValueFromID("camera", 0);
+    getKnob<KnobChoice>(paint, "bg2Projection")->setValueFromID("camera", 0);
     getKnob<KnobString>(paint, "bg2CameraPath")->setValue(std::string("/World/Projector"));
     connectNodes(ramp, paint, 1, true);
 
@@ -6046,7 +6052,7 @@ TEST_F(USDTexturePaintTest, DirectRevealThroughAMissingCameraWarnsWithThePath)
     NodePtr ramp = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP));
     ASSERT_TRUE(bool(ramp));
     ASSERT_TRUE(makeHorizontalRamp(getApp(), ramp));
-    getKnob<KnobChoice>(paint, "bg2Mode")->setValueFromID("camera", 0);
+    getKnob<KnobChoice>(paint, "bg2Projection")->setValueFromID("camera", 0);
     KnobStringPtr cameraPath = getKnob<KnobString>(paint, "bg2CameraPath");
     cameraPath->setValue(std::string("/World/NoSuchCamera"));
     connectNodes(ramp, paint, 1, true);
@@ -6093,7 +6099,7 @@ TEST_F(USDTexturePaintTest, BufferRevealThroughAMissingCameraWarnsWithThePath)
     NodePtr ramp = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP));
     ASSERT_TRUE(bool(ramp));
     ASSERT_TRUE(makeHorizontalRamp(getApp(), ramp));
-    getKnob<KnobChoice>(paint, "bg2Mode")->setValueFromID("camera", 0);
+    getKnob<KnobChoice>(paint, "bg2Projection")->setValueFromID("camera", 0);
     KnobStringPtr cameraPath = getKnob<KnobString>(paint, "bg2CameraPath");
     cameraPath->setValue(std::string("/World/NoSuchCamera"));
     connectNodes(ramp, paint, 1, true);
@@ -6140,7 +6146,7 @@ TEST_F(USDTexturePaintTest, BufferThroughWarningGoesWhenNoStrokeReadsTheInput)
     NodePtr ramp = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP));
     ASSERT_TRUE(bool(ramp));
     ASSERT_TRUE(makeHorizontalRamp(getApp(), ramp));
-    getKnob<KnobChoice>(paint, "bg2Mode")->setValueFromID("camera", 0);
+    getKnob<KnobChoice>(paint, "bg2Projection")->setValueFromID("camera", 0);
     getKnob<KnobString>(paint, "bg2CameraPath")->setValue(std::string("/World/NoSuchCamera"));
     connectNodes(ramp, paint, 1, true);
 
@@ -6363,7 +6369,7 @@ TEST_F(USDTexturePaintTest, PaintThroughPreviewMatchesTheView)
     SceneRaster::ExplicitCamera camera = viewCamera();
     camera.aspect = 2.;
     viewEffect->setCamera(camera);
-    viewEffect->setMode(PaintThrough::eModeScreen);
+    viewEffect->setProjection(PaintThrough::eProjectionViewport);
 
     const unsigned int level = 3;
     const RectI viewPixels = USDTexturePaintView::paintSpaceBounds(camera.aspect).toPixelEnclosing(level, 1.);
@@ -6418,7 +6424,7 @@ TEST_F(USDTexturePaintTest, PaintThroughPreviewKeepsEachOwnersCamera)
     SceneRaster::ExplicitCamera tall = viewCamera();
     tall.aspect = 0.5;
     viewEffect->setCamera(wide);
-    viewEffect->setMode(PaintThrough::eModeScreen);
+    viewEffect->setProjection(PaintThrough::eProjectionViewport);
 
     const unsigned int level = 3;
     const RectI viewPixels = USDTexturePaintView::paintSpaceBounds(wide.aspect).toPixelEnclosing(level, 1.);

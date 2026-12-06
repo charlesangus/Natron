@@ -94,10 +94,10 @@ onto the meshes. Choose one with the brush's Source menu: "background 2" to
 Paint Through page has a collapsed group per input, named Bg2 to Bg10, and the
 node's Preview Opacity.
 
-- Bg<N> Mode: Screen (the default) places the input in the view, over the
-  surface. Camera projects it through a scene camera, so it stays where that
-  camera sees it on the surface.
-- Bg<N> Translate, Bg<N> Rotate and Bg<N> Scale (Screen mode): the input's
+- Bg<N> Projection: Viewport (the default) projects the input from the current
+  3D view, over the surface. Camera projects it from the input camera, so it
+  stays where that camera sees it on the surface.
+- Bg<N> Translate, Bg<N> Rotate and Bg<N> Scale (Viewport projection): the input's
   position from the centre of the view in view heights, its rotation about its
   centre in degrees, counter-clockwise, and its size as a multiple of the size
   that fits the view's height. These do not depend on the Viewer's size.
@@ -113,7 +113,7 @@ node's Preview Opacity.
   view while a Reveal or Clone brush that reads it is selected (0.5 by default).
 
 While a Reveal or Clone brush's Source names a connected Bg input, the 3D view
-previews that input at Preview Opacity. In Screen mode it also shows handles on
+previews that input at Preview Opacity. With Viewport projection it also shows handles on
 the preview: drag the centre square to move it, a corner to scale it uniformly,
 an edge midpoint to stretch one axis, and the lever above the top edge to rotate
 it. Each drag is one undo step and writes the Translate, Rotate and Scale knobs.

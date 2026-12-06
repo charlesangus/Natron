@@ -1,18 +1,18 @@
-"""Paint-through inputs in the Viewer's 3D view: the preview, its Screen handles, and Reveal strokes.
+"""Paint-through inputs in the Viewer's 3D view: the preview, its Viewport handles, and Reveal strokes.
 
 Graph: USDRead(texture-paint-quad.usda) into USDTexturePaint and into Viewer1, so the 3D view shows the
 quad, with USDTexturePaint's panel open, which makes it the node the view paints into, a red and blue
 CheckerBoard on its Bg2 input, and USDTexturePaint into a Write. Paint Model is Direct, Tile Resolution 1K,
 Texture Mode Static, Viewer 3D Navigation preset 0 (Ctrl+left tumbles).
 
-Screen: the viewer toolbar's Reveal Tool with Source "background 2" makes Bg2 the active input; the view
-draws its preview and the Screen handles. Dragging the centre handle changes bg2Translate in one undo
+Viewport: the viewer toolbar's Reveal Tool with Source "background 2" makes Bg2 the active input; the view
+draws its preview and the Viewport handles. Dragging the centre handle changes bg2Translate in one undo
 step, which the Edit menu's Undo takes back. A plain drag away from the handles paints: once its texels
 land (the hidden bakeGeneration knob counts it), tile 1001 rendered through the Write holds checker red
 and blue.
 
 Camera: USDRead reads texture-paint-quad-projector.usda, whose /World/Projector moves 1 unit along x from
-frame 1 to frame 10. Bg2 Mode is Camera through that path. At frame 10 the projector's frame leaves the
+frame 1 to frame 10. Bg2 Projection is Camera through that path. At frame 10 the projector's frame leaves the
 quad's left strip (u below about 0.22); sweeps over the view there reveal the checker on the rest of the
 quad but none on that strip, even read back at frame 1, as Static mode keeps the frame painted at. The
 same sweeps at frame 1, whose projection covers the strip, then paint it, which shows they reached it.
@@ -36,7 +36,7 @@ CTRL_TUMBLE_PRESET = 0
 DIRECT = 1
 TILE_1K = 0
 STATIC = 0
-SCREEN = 0
+VIEWPORT = 0
 CAMERA = 1
 BACKGROUND_2 = 2
 HANDLE_TRANSLATE = 0
@@ -133,7 +133,7 @@ try:
         return v is not None and bool(v.property("natronScenePaintThroughPreviewDrawn"))
 
     def handles():
-        """The Screen handles drawn, as {handle: (x, y)} in view pixels."""
+        """The Viewport handles drawn, as {handle: (x, y)} in view pixels."""
         v = view()
         found = {}
         for entry in (list(v.property("natronScenePaintThroughHandles") or []) if v is not None else []):
@@ -273,7 +273,7 @@ try:
         paint.getParam("tileResolution").setValue(TILE_1K)
         paint.getParam("paintModel").setValue(DIRECT)
         paint.getParam("textureMode").setValue(STATIC)
-        paint.getParam("bg2Mode").setValue(SCREEN)
+        paint.getParam("bg2Projection").setValue(VIEWPORT)
         ok = yield ("until", lambda: viewer_up() or view() is not None, STARTUP_TIMEOUT_S)
         require(ok, "the viewer is up")
         graph = node_graph_view()
@@ -286,7 +286,7 @@ try:
         v = view()
         require(ok, "the scene view shows the quad (%r)" % (v.property("natronSceneError") if v else None,))
 
-        section("Screen preview")
+        section("Viewport preview")
         reveal = tool_action("RevealTool")
         require(reveal is not None, "the viewer toolbar offers the Reveal Tool")
         reveal.trigger()
@@ -300,9 +300,9 @@ try:
         centre = v.rect().center()
         hover(v, centre + QPoint(300, 200))
         ok = yield ("until", lambda: preview_drawn() and HANDLE_TRANSLATE in handles(), POLL_TIMEOUT_S)
-        check(ok, "the view draws Bg2's preview and its Screen handles (%r)" % (handles(),))
+        check(ok, "the view draws Bg2's preview and its Viewport handles (%r)" % (handles(),))
         yield ("sleep", SETTLE_MS)
-        shot("m314-screen-preview-handles.png")
+        shot("m314-viewport-preview-handles.png")
 
         section("Centre handle")
         found = handles()
@@ -323,7 +323,7 @@ try:
         ok = yield ("until", lambda: abs(handles().get(HANDLE_TRANSLATE, (0., 0.))[0] - (start.x() + CENTRE_DRAG[0])) < 3.,
                     POLL_TIMEOUT_S)
         check(ok, "the centre handle follows the drag (%r)" % (handles().get(HANDLE_TRANSLATE),))
-        shot("m314-screen-moved.png")
+        shot("m314-viewport-moved.png")
         action = undo_action()
         report("NOTE undo action: %r" % (action.text() if action is not None else None,))
         require(action is not None and action.isEnabled(), "the Edit menu offers an enabled Undo")
@@ -331,7 +331,7 @@ try:
         QApplication.processEvents()
         check(translate() == before, "Undo restores bg2Translate (%r, was %r)" % (translate(), before))
 
-        section("Screen stroke")
+        section("Viewport stroke")
         empty = read_tile("tile-empty.png")
         report("NOTE checker texels before painting: %r" % (empty,))
         require(empty is not None, "tile 1001 renders through the Write")
@@ -347,17 +347,17 @@ try:
         check(ok, "the Reveal stroke's texels landed (bakeGeneration %d, was %d)" % (bake_generation(), generation))
         check(translate() == before, "the plain drag left bg2Translate alone (%r)" % (translate(),))
         yield ("sleep", SETTLE_MS)
-        painted = read_tile("tile-screen.png")
-        report("NOTE checker texels after the Screen stroke: %r" % (painted,))
+        painted = read_tile("tile-viewport.png")
+        report("NOTE checker texels after the Viewport stroke: %r" % (painted,))
         check(painted is not None and painted[0] >= MIN_CHECKER_TEXELS,
               "tile 1001 holds the checker's red and blue where the stroke went (%r, need %d)"
               % (painted, MIN_CHECKER_TEXELS))
-        shot("m314-screen-stroke.png")
+        shot("m314-viewport-stroke.png")
 
         section("Camera")
         usd.getParam("filename").setValue(projector_path)
         paint.getParam("bg2CameraPath").setValue("/World/Projector")
-        paint.getParam("bg2Mode").setValue(CAMERA)
+        paint.getParam("bg2Projection").setValue(CAMERA)
         seek(10)
         QApplication.processEvents()
         ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
@@ -367,7 +367,7 @@ try:
         hover(v, centre)
         ok = yield ("until", preview_drawn, POLL_TIMEOUT_S)
         check(ok, "the view draws Bg2's projected preview")
-        check(not handles(), "Camera mode draws no Screen handles (%r)" % (handles(),))
+        check(not handles(), "Camera projection draws no Viewport handles (%r)" % (handles(),))
         baseline = read_tile("tile-camera-before.png")
         report("NOTE checker texels before the Camera sweeps: %r" % (baseline,))
         require(baseline is not None, "tile 1001 renders before the Camera sweeps")

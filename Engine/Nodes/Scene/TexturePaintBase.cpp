@@ -1418,7 +1418,7 @@ TexturePaintBase::configurePaintThroughPreview(const void* owner,
     view->beginChanges();
     view->setCamera(camera);
     view->setPrimPattern(getPrimPatternExpression());
-    view->setMode(through.getMode());
+    view->setProjection(through.getProjection());
     view->setCameraPath(through.camera.getPath());
     view->setFitMode(through.getFitMode());
     view->setPlacement(through.getPlacement(time));
@@ -1594,7 +1594,7 @@ TexturePaintBase::getTileCacheKey(double time,
         hasher.appendU64(bg ? bg->getHashValue() : 0);
         const PaintThrough::Knobs through = getPaintThroughKnobs(inputNb);
         const KnobIPtr throughKnobs[] = {
-            through.mode.lock(),
+            through.projection.lock(),
             through.camera.path.lock(),
             through.fitMode.lock(),
             through.translate.lock(),
@@ -4383,7 +4383,7 @@ TexturePaintBase::setDirectPaintThrough(USDTexturePaintDirect& direct,
         return true;
     }
     const PaintThrough::Knobs knobs = getPaintThroughKnobs(inputNb);
-    const PaintThrough::ModeEnum mode = knobs.getMode();
+    const PaintThrough::ProjectionEnum mode = knobs.getProjection();
     // Direct paint reads the strokes at the texture's time alone, but a paint-through source keeps
     // the frame the stroke was painted at, as the buffer's TimeOffset and FrameHold nodes do.
     const double frame = strokeSourceFrame(item, direct.time);
@@ -4393,7 +4393,7 @@ TexturePaintBase::setDirectPaintThrough(USDTexturePaintDirect& direct,
     const double identity[9] = { 1., 0., 0., 0., 1., 0., 0., 0., 1. };
     // The buffer transforms the projected plate in paint space, so a moved source reads in paint
     // space too; an unmoved one reads at the texel's own world point, which sees round occluders.
-    stroke->throughScreen = (mode == PaintThrough::eModeScreen) || !std::equal(identity, identity + 9, stroke->sourceTransform);
+    stroke->throughScreen = (mode == PaintThrough::eProjectionViewport) || !std::equal(identity, identity + 9, stroke->sourceTransform);
 
     const NodePtr input = getNode()->getInput(inputNb);
     if (!input) {
@@ -4409,7 +4409,7 @@ TexturePaintBase::setDirectPaintThrough(USDTexturePaintDirect& direct,
     hasher.appendU64(input->getHashValue());
     hasher.appendDouble(frame);
     hasher.appendI64((int)mode);
-    if (mode == PaintThrough::eModeCamera) {
+    if (mode == PaintThrough::eProjectionCamera) {
         hasher.appendI64((int)fit);
         hasher.appendString(cameraPath);
         hasher.appendU64(scene ? scene->getHashValue() : 0);
@@ -4444,7 +4444,7 @@ TexturePaintBase::setDirectPaintThrough(USDTexturePaintDirect& direct,
     }
 
     PaintThrough::Projector projector;
-    if (mode == PaintThrough::eModeCamera) {
+    if (mode == PaintThrough::eProjectionCamera) {
         const AppInstancePtr app = getApp();
         const double fps = (app && app->getProject()) ? app->getProject()->getProjectFrameRate() : 24.;
         std::shared_ptr<const PaintMeshSource> opened;
@@ -4501,7 +4501,7 @@ TexturePaintBase::setDirectPaintThrough(USDTexturePaintDirect& direct,
     }
 
     std::shared_ptr<const TexelSplat::ThroughSampler> sampler;
-    if (mode == PaintThrough::eModeScreen) {
+    if (mode == PaintThrough::eProjectionViewport) {
         sampler = std::make_shared<PaintThrough::ScreenSampler>(plate, direct.camera.aspect);
     } else {
         const RectD bounds = USDTexturePaintView::paintSpaceBounds(direct.camera.aspect);
@@ -6180,7 +6180,7 @@ TexturePaintBase::syncThroughView(const RotoLayerPtr& session,
     view->beginChanges();
     view->setCamera(camera);
     view->setPrimPattern(getPrimPatternExpression());
-    view->setMode(through.getMode());
+    view->setProjection(through.getProjection());
     view->setCameraPath(through.camera.getPath());
     view->setFitMode(through.getFitMode());
     view->endChanges();
@@ -6588,7 +6588,7 @@ TexturePaintBase::knobChanged(KnobI* k,
     }
     for (int i = 0; k && (i < paintThroughInputs().second); ++i) {
         const PaintThrough::Knobs& through = _paintThrough[i];
-        if ((k == through.mode.lock().get()) || (k == through.camera.path.lock().get()) || (k == through.fitMode.lock().get())) {
+        if ((k == through.projection.lock().get()) || (k == through.camera.path.lock().get()) || (k == through.fitMode.lock().get())) {
             syncSessionViews();
             break;
         }

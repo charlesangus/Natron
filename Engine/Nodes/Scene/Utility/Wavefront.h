@@ -415,6 +415,18 @@ public:
 };
 
 /**
+ * @brief The sample passes of one frame, as WavefrontExecutor::renderPasses() draws them. frameAt(i, pass) makes
+ * pass i's frame out of the one before it, starting from the frame renderPasses() was given; between passes only
+ * the camera, the raster pass and its time, and the sample index may change. drawn(i) runs after pass i was
+ * recorded, to hand it to the film, and returns false to end the frame early.
+ **/
+struct WavefrontPasses {
+    int count = 0;
+    std::function<void(int, WavefrontFrame&)> frameAt;
+    std::function<bool(int)> drawn;
+};
+
+/**
  * @brief Runs ray generation, intersection, shading and film writing for a frame. Render passes see only
  * this, so a device's executor can replace the CPU's.
  **/
@@ -435,6 +447,17 @@ public:
                         const std::atomic<bool>& stop,
                         int threads)
         = 0;
+
+    /**
+     * @brief Draws every pass of a frame into the film, as render() would one after the other, calling passes.drawn
+     * after each. Returns false when stop, a failed pass or passes.drawn ended it. Calls must not overlap.
+     **/
+    virtual bool renderPasses(const UtilityScene::Snapshot& snapshot,
+                              const WavefrontFrame& frame,
+                              const WavefrontPasses& passes,
+                              WavefrontFilm& film,
+                              const std::atomic<bool>& stop,
+                              int threads);
 
     /**
      * @brief Submits what the frame's render() calls recorded and left unsubmitted, then waits for the work they

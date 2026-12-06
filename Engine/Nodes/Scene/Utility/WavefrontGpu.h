@@ -114,6 +114,15 @@ public:
                         const std::atomic<bool>& stop,
                         int threads) OVERRIDE;
 
+    // Checks the scene, uploads its tables and updates its tracer once, from the first pass's frame, then records
+    // every pass the way render() records one.
+    virtual bool renderPasses(const UtilityScene::Snapshot& snapshot,
+                              const WavefrontFrame& frame,
+                              const WavefrontPasses& passes,
+                              WavefrontFilm& film,
+                              const std::atomic<bool>& stop,
+                              int threads) OVERRIDE;
+
     // Waits for the passes render() left running; false when stop ended the wait or the device failed.
     virtual bool finishPasses(const std::atomic<bool>& stop) OVERRIDE;
 
@@ -170,7 +179,26 @@ public:
     // The batches since the executor was made recorded into the submission of the batches before them.
     std::size_t batchesJoined() const;
 
+    // The times since the executor was made that it checked the scene, its tables and its tracer before drawing:
+    // once a render(), and once for all the passes of a renderPasses().
+    std::size_t framesPrepared() const;
+
+    // Makes renderPasses() call render() for each pass, as an executor without its own renderPasses() does, so
+    // that tests compare the two.
+    void renderPassesOneByOne(bool on);
+
 private:
+    // render()'s work up to its first batch: the scene, its tables, the tracer and the frame's uploads.
+    bool prepareFrame(const UtilityScene::Snapshot& snapshot,
+                      const WavefrontFrame& frame,
+                      const std::atomic<bool>& stop,
+                      int threads);
+
+    // render()'s work from its first batch on: one pass of the frame prepareFrame() was given.
+    bool recordPass(const WavefrontFrame& frame,
+                    WavefrontFilm& film,
+                    const std::atomic<bool>& stop);
+
     struct Implementation;
     std::unique_ptr<Implementation> _imp;
 };

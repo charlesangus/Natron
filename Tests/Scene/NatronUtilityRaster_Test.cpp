@@ -2323,6 +2323,111 @@ projectedCardOverBackdrop(UtilityScene& scene,
 }
 } // anon namespace
 
+// Every pass of a frame recorded in one executor call draws exactly what a render() for each pass draws, in Ray
+// and Raster mode with motion blur, on the device and in tiles, whether the film waits for every pass or only the
+// last; the scene, its tables and its tracer are checked once for the frame instead of once a pass.
+GPU_TEST_F(NatronUtilityRasterPart3, PassesRecordedInOneCallDrawWhatARenderAPassDraws)
+{
+    QTemporaryDir dir;
+
+    ASSERT_TRUE(dir.isValid());
+
+    const std::string plate = dir.filePath(QString::fromUtf8("plate.png")).toStdString();
+
+    ASSERT_TRUE(writeCheckerPlate(plate, 256));
+
+    UtilityScene scene;
+
+    projectedCardOverBackdrop(scene, plate);
+
+    WavefrontGpu together(*_registry, *_pool, std::make_shared<int>(0));
+    WavefrontGpu oneByOne(*_registry, *_pool, std::make_shared<int>(0));
+    const std::atomic<bool> stop(false);
+
+    oneByOne.renderPassesOneByOne(true);
+
+    const auto expectSame = [](const char* what, const auto& expected, const auto& drawn) {
+        int mismatches = 0;
+
+        ASSERT_EQ(expected.size(), drawn.size()) << what;
+        for (std::size_t pixel = 0; pixel < drawn.size(); ++pixel) {
+            if (!(drawn[pixel] == expected[pixel]) && (++mismatches <= 8)) {
+                ADD_FAILURE() << what << " at pixel " << pixel << ": one call " << drawn[pixel] << ", one render a pass " << expected[pixel];
+            }
+        }
+        EXPECT_EQ(0, mismatches) << what;
+    };
+
+    for (const bool raster : { false, true }) {
+        WavefrontFrame frame = perspectiveFrame();
+
+        frame.maxRayDepth = kWavefrontDefaultMaxRayDepth;
+        frame.raster = raster;
+        frame.rasterSamples = 8;
+        frame.sampling.samplesPerSide = 3;
+        frame.sampling.filter = eKernelPixelFilterBlackmanHarris;
+        frame.sampling.filterWidth = 2.f;
+
+        const std::size_t passes = raster ? 8u : 9u;
+        const auto draw = [&](WavefrontGpu& executor, WavefrontFilm& film) {
+            const std::size_t prepared = executor.framesPrepared();
+            std::size_t progressed = 0;
+            const bool ok = wavefrontDrawSamples(executor, scene.snapshot(), frame, openShutter(), film, stop, 2, [&progressed](std::size_t done) {
+                progressed = done;
+            });
+
+            EXPECT_TRUE(ok) << executor.status().message;
+            EXPECT_EQ(passes, progressed);
+            EXPECT_EQ(prepared + (&executor == &oneByOne ? passes : 1u), executor.framesPrepared());
+
+            return ok;
+        };
+
+        for (const bool waits : { true, false }) {
+            SCOPED_TRACE(std::string(raster ? "Raster" : "Ray") + (waits ? ", every pass waited for" : ", passes left running"));
+
+            DeviceFilm waitedExpected;
+            DeviceFilm waitedDrawn;
+            LastPassFilm aheadExpected;
+            LastPassFilm aheadDrawn;
+            DeviceFilm& expected = waits ? waitedExpected : aheadExpected;
+            DeviceFilm& drawn = waits ? waitedDrawn : aheadDrawn;
+
+            ASSERT_TRUE(draw(oneByOne, expected));
+            ASSERT_TRUE(draw(together, drawn));
+            ASSERT_TRUE(expected.resolved);
+            ASSERT_TRUE(drawn.resolved);
+
+            const std::vector<GfVec4f> colour = expected.read<GfVec4f>(expected.color);
+            int lit = 0;
+
+            for (const GfVec4f& pixel : colour) {
+                lit += pixel[3] > 0.f;
+            }
+            EXPECT_GT(lit, 100);
+            expectSame("colour", colour, drawn.read<GfVec4f>(drawn.color));
+            expectSame("depth", expected.read<float>(expected.depth), drawn.read<float>(drawn.depth));
+            expectSame("primId", expected.read<std::int32_t>(expected.primId), drawn.read<std::int32_t>(drawn.primId));
+            expectSame("instanceId", expected.read<std::int32_t>(expected.instanceId), drawn.read<std::int32_t>(drawn.instanceId));
+        }
+
+        SCOPED_TRACE(std::string(raster ? "Raster" : "Ray") + ", in tiles");
+
+        AovFilm expected;
+        AovFilm drawn;
+
+        ASSERT_TRUE(draw(oneByOne, expected));
+        ASSERT_TRUE(draw(together, drawn));
+        EXPECT_EQ(static_cast<int>(passes), drawn.passes);
+        expectSame("colour", expected.color, drawn.color);
+        expectSame("weight", expected.weight, drawn.weight);
+        expectSame("depth", expected.depth, drawn.depth);
+        expectSame("primId", expected.primId, drawn.primId);
+        expectSame("instanceId", expected.instanceId, drawn.instanceId);
+        expectSame("geometry", expected.geometry, drawn.geometry);
+    }
+}
+
 // Unlit surfaces under a sun, at the default ray depth: neither the light nor the bounces change a pixel, so the
 // frame is drawn from its camera hits alone and matches the frame that traces them.
 GPU_TEST_F(NatronUtilityRasterPart1, AnUnlitCardAndCubeDrawUntracedAsTraced)

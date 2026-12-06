@@ -32,7 +32,6 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
-#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -1958,6 +1957,35 @@ WavefrontExecutor::shutterSnapshot(const UtilityScene::Snapshot& snapshot,
 }
 
 bool
+WavefrontExecutor::renderPasses(const UtilityScene::Snapshot& snapshot,
+                                const WavefrontFrame& frame,
+                                const WavefrontPasses& passes,
+                                WavefrontFilm& film,
+                                const std::atomic<bool>& stop,
+                                int threads)
+{
+    WavefrontFrame pass = frame;
+
+    for (int i = 0; i < passes.count; ++i) {
+        const utilityProfile::Pass timedPass;
+
+        passes.frameAt(i, pass);
+        {
+            const utilityProfile::Scope timed(utilityProfile::Stage::PassRender);
+
+            if (!render(snapshot, pass, film, stop, threads)) {
+                return false;
+            }
+        }
+        if (!passes.drawn(i)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool
 wavefrontDrawSamples(WavefrontExecutor& executor,
                      const UtilityScene::Snapshot& snapshot,
                      const WavefrontFrame& frame,
@@ -1984,23 +2012,25 @@ wavefrontDrawSamples(WavefrontExecutor& executor,
 
     drawn.motionCameras = wavefrontMotionCameras(frame, motion);
     // The film is shown only what the device has finished.
-    const auto renderPass = [&executor, &scene, &film, &stop, threads](const WavefrontFrame& pass) -> bool {
-        const utilityProfile::Scope timed(utilityProfile::Stage::PassRender);
+    const auto passDrawn = [&executor, &film, &stop, &progress](int i, int count) -> bool {
+        {
+            const utilityProfile::Scope timed(utilityProfile::Stage::PassDrawn);
 
-        return executor.render(scene, pass, film, stop, threads);
-    };
-    const auto passDrawn = [&executor, &film, &stop](bool last) -> bool {
-        const utilityProfile::Scope timed(utilityProfile::Stage::PassDrawn);
-
-        if ((film.showsNextPass() || last) && !executor.finishPasses(stop)) {
-            return false;
+            if ((film.showsNextPass() || (i + 1 == count)) && !executor.finishPasses(stop)) {
+                return false;
+            }
+            film.passDrawn();
         }
-        film.passDrawn();
+        if (progress) {
+            progress(static_cast<std::size_t>(i) + 1);
+        }
 
         return true;
     };
 
     drawn.passesMayRun = true;
+
+    WavefrontPasses passes;
 
     if (unwrapping) {
         std::string error;
@@ -2014,51 +2044,35 @@ wavefrontDrawSamples(WavefrontExecutor& executor,
         }
         drawn.unwrap = unwrap;
     } else if (frame.raster) {
-        const int passes = std::max(1, frame.rasterSamples);
-
-        for (int i = 0; i < passes; ++i) {
-            const utilityProfile::Pass timedPass;
-            std::optional<utilityProfile::Scope> stepTimed(std::in_place, utilityProfile::Stage::CameraSteps);
-            WavefrontRasterPass pass = wavefrontRasterPass(frame.sampling, i, passes);
+        passes.count = std::max(1, frame.rasterSamples);
+        passes.frameAt = [&frame, &drawn, &motion, count = passes.count](int i, WavefrontFrame& atPass) {
+            const utilityProfile::Scope timed(utilityProfile::Stage::CameraSteps);
+            WavefrontRasterPass pass = wavefrontRasterPass(frame.sampling, i, count);
 
             if (!motion.isOpen()) {
                 pass.time = 0.5f;
             }
-
-            WavefrontFrame atPass = motion.isOpen() ? wavefrontFrameAt(drawn, motion, motion.open + pass.time * (motion.close - motion.open)) : drawn;
-
+            atPass = motion.isOpen() ? wavefrontFrameAt(drawn, motion, motion.open + pass.time * (motion.close - motion.open)) : drawn;
             atPass.rasterPass = pass;
             atPass.cameraSteps.clear();
             atPass.passesMayRun = true;
-            stepTimed.reset();
-            if (!renderPass(atPass) || !passDrawn(i + 1 == passes)) {
-                return false;
-            }
-            if (progress) {
-                progress(static_cast<std::size_t>(i) + 1);
-            }
-        }
-        film.frameDrawn();
-
-        return true;
+        };
     } else {
         const utilityProfile::Scope timed(utilityProfile::Stage::CameraSteps);
 
         drawn.cameraSteps = wavefrontCameraSteps(frame, motion);
     }
-
-    const int samples = std::max(1, frame.sampling.samplesPerPixel());
-
-    for (int i = 0; i < samples; ++i) {
-        const utilityProfile::Pass timedPass;
-
-        drawn.sampling.sampleIndex = i;
-        if (!renderPass(drawn) || !passDrawn(i + 1 == samples)) {
-            return false;
-        }
-        if (progress) {
-            progress(static_cast<std::size_t>(i) + 1);
-        }
+    if (!passes.frameAt) {
+        passes.count = std::max(1, frame.sampling.samplesPerPixel());
+        passes.frameAt = [](int i, WavefrontFrame& pass) {
+            pass.sampling.sampleIndex = i;
+        };
+    }
+    passes.drawn = [&passDrawn, count = passes.count](int i) -> bool {
+        return passDrawn(i, count);
+    };
+    if (!executor.renderPasses(scene, drawn, passes, film, stop, threads)) {
+        return false;
     }
     film.frameDrawn();
 

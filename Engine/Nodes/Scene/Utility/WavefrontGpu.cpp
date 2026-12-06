@@ -987,6 +987,8 @@ struct WavefrontGpu::Implementation {
     std::size_t shadeTablesUploaded = 0;
     std::size_t shadeTableSetsKept = 0;
     std::size_t batchesJoined = 0;
+    std::size_t framesPrepared = 0;
+    bool passesOneByOne = false;
     std::shared_ptr<PassTimeline> passTimeline;
     VkQueryPool timestamps = VK_NULL_HANDLE;
     bool timestampsTried = false;
@@ -1008,6 +1010,24 @@ struct WavefrontGpu::Implementation {
     // The batches render() recorded and left unsubmitted, for the frame's next pass to add to. Dropped first: the
     // visibility passes it waits for are waited for as it goes.
     std::unique_ptr<Recorder> open;
+
+    // Drops what a render() or renderPasses() left behind unless it ended well.
+    struct FrameGuard {
+        Implementation& imp;
+        bool keep = false;
+
+        ~FrameGuard()
+        {
+            if (!keep) {
+                imp.open.reset();
+            }
+            // A context is used only on the thread that made it, and the next frame may render on another.
+            if (imp.tableCopies) {
+                imp.tableCopies.reset();
+                imp.tables.valid = false;
+            }
+        }
+    };
 };
 
 /**
@@ -3139,15 +3159,13 @@ WavefrontGpu::drewUntraced() const
 }
 
 bool
-WavefrontGpu::render(const UtilityScene::Snapshot& snapshot,
-                     const WavefrontFrame& frame,
-                     WavefrontFilm& film,
-                     const std::atomic<bool>& stop,
-                     int threads)
+WavefrontGpu::prepareFrame(const UtilityScene::Snapshot& snapshot,
+                           const WavefrontFrame& frame,
+                           const std::atomic<bool>& stop,
+                           int threads)
 {
     Implementation& imp = *_imp;
 
-    wavefrontRequireUnwrap(frame);
     imp.outcome = Tracer::Outcome();
     imp.sceneFailed = false;
     imp.submissions = 0;
@@ -3167,22 +3185,7 @@ WavefrontGpu::render(const UtilityScene::Snapshot& snapshot,
         return false;
     }
 
-    struct DropOpen {
-        Implementation& imp;
-        bool keep = false;
-
-        ~DropOpen()
-        {
-            if (!keep) {
-                imp.open.reset();
-            }
-            // A context is used only on the thread that made it, and the next frame may render on another.
-            if (imp.tableCopies) {
-                imp.tableCopies.reset();
-                imp.tables.valid = false;
-            }
-        }
-    } dropOpen { imp };
+    ++imp.framesPrepared;
 
     if (!imp.warm(stop)) {
         return false;
@@ -3257,6 +3260,19 @@ WavefrontGpu::render(const UtilityScene::Snapshot& snapshot,
 
         return false;
     }
+
+    return true;
+}
+
+bool
+WavefrontGpu::recordPass(const WavefrontFrame& frame,
+                         WavefrontFilm& film,
+                         const std::atomic<bool>& stop)
+{
+    Implementation& imp = *_imp;
+
+    imp.submissions = 0;
+    resetBouncesTraced();
 
     const WavefrontRect& window = frame.window;
     UtilityRenderBuffer* deviceColor = imp.deviceColorOf(film);
@@ -3359,7 +3375,73 @@ WavefrontGpu::render(const UtilityScene::Snapshot& snapshot,
 
         recorder.reset();
     }
-    dropOpen.keep = true;
+
+    return true;
+}
+
+bool
+WavefrontGpu::render(const UtilityScene::Snapshot& snapshot,
+                     const WavefrontFrame& frame,
+                     WavefrontFilm& film,
+                     const std::atomic<bool>& stop,
+                     int threads)
+{
+    wavefrontRequireUnwrap(frame);
+
+    Implementation::FrameGuard guard { *_imp };
+
+    if (!prepareFrame(snapshot, frame, stop, threads) || !recordPass(frame, film, stop)) {
+        return false;
+    }
+    guard.keep = true;
+
+    return true;
+}
+
+bool
+WavefrontGpu::renderPasses(const UtilityScene::Snapshot& snapshot,
+                           const WavefrontFrame& frame,
+                           const WavefrontPasses& passes,
+                           WavefrontFilm& film,
+                           const std::atomic<bool>& stop,
+                           int threads)
+{
+    if (_imp->passesOneByOne) {
+        return WavefrontExecutor::renderPasses(snapshot, frame, passes, film, stop, threads);
+    }
+
+    wavefrontRequireUnwrap(frame);
+
+    Implementation& imp = *_imp;
+    Implementation::FrameGuard guard { imp };
+    WavefrontFrame pass = frame;
+
+    for (int i = 0; i < passes.count; ++i) {
+        const utilityProfile::Pass timedPass;
+
+        passes.frameAt(i, pass);
+        {
+            const utilityProfile::Scope timed(utilityProfile::Stage::PassRender);
+
+            if (i == 0) {
+                if (!prepareFrame(snapshot, pass, stop, threads)) {
+                    return false;
+                }
+            } else if (imp.open && !pass.passesMayRun && !imp.finishPasses(&stop)) {
+                return false;
+            }
+            if (!recordPass(pass, film, stop)) {
+                return false;
+            }
+        }
+        // A pass recorded in full leaves its batches recorded even when its film ends the frame, as render() does.
+        guard.keep = true;
+        if (!passes.drawn(i)) {
+            return false;
+        }
+        guard.keep = false;
+    }
+    guard.keep = true;
 
     return true;
 }
@@ -3380,6 +3462,18 @@ std::size_t
 WavefrontGpu::batchesJoined() const
 {
     return _imp->batchesJoined;
+}
+
+std::size_t
+WavefrontGpu::framesPrepared() const
+{
+    return _imp->framesPrepared;
+}
+
+void
+WavefrontGpu::renderPassesOneByOne(bool on)
+{
+    _imp->passesOneByOne = on;
 }
 
 std::size_t

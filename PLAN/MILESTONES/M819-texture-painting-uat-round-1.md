@@ -79,7 +79,7 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
   - verify: a gtest paints 5 strokes and reads every counter; on a remote run the attributed bytes cover ≥ 80% of RSS growth.
   - size: M
 
-- [ ] M819.P1.T5 — Measure dab-to-display time during a stroke
+- [x] M819.P1.T5 — Measure dab-to-display time during a stroke
   - files: `Gui/SceneViewport.{h,cpp}`, `Tests/gui/m819_paint_perf.py`
   - approach: record a frame-time histogram while a stroke is in progress (time between consecutive frames that carry a live-texture patch upload, and pen-move event → next frame with an upload), published as viewport properties and written per stroke by the bench, so the GPU-VM run can check the 16 ms target.
   - verify: a remote run writes the new fields for every stroke; values are plausible (> 0, below the settle time).

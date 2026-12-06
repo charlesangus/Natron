@@ -461,7 +461,7 @@ future core work has solid ground to build on.
 | M475 | Aperture Maps And Front Filter | done | M292, M474 | | E24 | F13 | | [M475-aperture-maps-and-front-filter.md](PLAN/MILESTONES/M475-aperture-maps-and-front-filter.md) |
 | M476 | Traced Anamorphic Bokeh | done | M292 | | E24 | F13 | | [M476-traced-anamorphic-bokeh.md](PLAN/MILESTONES/M476-traced-anamorphic-bokeh.md) |
 | M477 | Lens Cross-Section Panel | todo | M292, M473, M474, M476 |  | E24 | F13 | | [M477-lens-cross-section-panel.md](PLAN/MILESTONES/M477-lens-cross-section-panel.md) |
-| M478 | Cinema And Vintage Lens Prescriptions | doing | M462, M463 | natron-executor-networked-1 | E24 | F13 | | [M478-cinema-and-vintage-lens-prescriptions.md](PLAN/MILESTONES/M478-cinema-and-vintage-lens-prescriptions.md) |
+| M478 | Cinema And Vintage Lens Prescriptions | doing | M462, M463 | natron-executor-networked-1 | E24 | F13 | response | [M478-cinema-and-vintage-lens-prescriptions.md](PLAN/MILESTONES/M478-cinema-and-vintage-lens-prescriptions.md) |
 | M294 | ZDefocus Engine Revisit | todo | M291, M292, M293, M473, M474, M475, M476 |  | E24 | F13 | | [M294-zdefocus-engine-revisit.md](PLAN/MILESTONES/M294-zdefocus-engine-revisit.md) |
 | M479 | Lens Bokeh Parity Audit | todo | M292, M294, M473, M474, M475, M476, M477, M478 |  | E24 | F13 | | [M479-lens-bokeh-parity-audit.md](PLAN/MILESTONES/M479-lens-bokeh-parity-audit.md) |
 | M295 | Native DeepDefocus | todo | M294 |  | E8 | | | [M295-native-deepdefocus.md](PLAN/MILESTONES/M295-native-deepdefocus.md) |
@@ -969,6 +969,7 @@ future core work has solid ground to build on.
 
 # Open questions
 
+- **M478 - Cinema And Vintage Lens Prescriptions candidate list approval (natron-executor-networked-1, 2026-12-05):** approve tools/optics/patent-lenses/CANDIDATES.md (milestone/m478-cinema-and-vintage-lens-prescriptions, c1989be879) and settle its section 5 open decisions before any transcription.
 - **M654 - Centred Node Icons (natron-executor-6, 2026-12-04):** approve the reworked node menus (24 px icons, tight text gap, intentionally off-centre icons restored; screenshot sent in chat)?
 
 

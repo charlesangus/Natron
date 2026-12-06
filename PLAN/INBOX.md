@@ -12,3 +12,7 @@
 ### 2026-12-05T22:30:00Z — change-request
 - refs: M437
 - Follow-ups deferred from M437 - CardProject25D's review (PR #570), for a new F25 milestone "CardProject25D Follow-ups": (1) the GPU single-map lens path still falls back to CPU: solve the inverse on the CPU from the existing cache, upload it as a 2-component offsets field to the existing map binding, and add a GPU parity test recorded in the published image; (2) no test drives a held-frame edit through the live viewer: add an `m437_cardproject25d.py` roto-hold step that drags a control point at the pan frame and asserts the Bezier keyframe lands at the projection frame; (3) mouse clicks on a held node's viewer-toolbar buttons (e.g. set-keyframe) still act at the timeline frame while keyboard shortcuts act at the held frame: route the toolbar button actions through the viewer's resolved placement for that node.
+
+### 2026-12-06T00:30:00Z — change-request
+- refs: none
+- Follow-up (from M409 - Particle GPU Path): pipeline warm-up in the GPU framework. lavapipe (CI) and possibly real drivers compile a compute pipeline at its first submit, inside `GpuRecordContext::submitAndWait`'s 30 s device timeout. A large kernel (PopCollide's before it was slimmed) timed out on first use and silently fell back to the CPU. Proposal: create/compile pipelines ahead of the first timed submit (or exclude pipeline creation from the timeout, or give the first submit of a pipeline a longer limit), so a big kernel never fails or falls back on its first frame. Engine-wide `Engine/Gpu` change; affects every kernel.

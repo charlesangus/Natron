@@ -7092,20 +7092,32 @@ countStoredTexels(const LiveTextureSource& source,
     EXPECT_TRUE(pumpUntil([&]() { return failed.load() != -1; }, 60000));
     preparer.join();
     ASSERT_EQ(0, failed.load());
-    const LiveTextureBufferConstPtr buffer = LiveTextureStore::instance().find(source.getUri(time));
-    ASSERT_TRUE(bool(buffer));
+    // A UDIM texture is held per tile, under the tile's URI.
+    std::vector<std::string> uris;
+    if (source.isUdim()) {
+        for (int tile : source.getTiles(time)) {
+            uris.push_back(source.getTileUri(time, tile));
+        }
+    } else {
+        uris.push_back(source.getUri(time));
+    }
+    ASSERT_FALSE(uris.empty());
     *soft = 0;
     *exceeding = 0;
-    for (int y = 0; y < buffer->getHeight(); ++y) {
-        const float* row = buffer->getRow(y);
-        for (int x = 0; x < buffer->getWidth(); ++x) {
-            const float* t = row + std::size_t(x) * 4;
-            if ((t[3] > 0.05f) && (t[3] < 0.95f)) {
-                ++*soft;
-                for (int c = 0; c < 3; ++c) {
-                    if (t[c] > t[3] + 1e-3f) {
-                        ++*exceeding;
-                        break;
+    for (const std::string& uri : uris) {
+        const LiveTextureBufferConstPtr buffer = LiveTextureStore::instance().find(uri);
+        ASSERT_TRUE(bool(buffer)) << uri;
+        for (int y = 0; y < buffer->getHeight(); ++y) {
+            const float* row = buffer->getRow(y);
+            for (int x = 0; x < buffer->getWidth(); ++x) {
+                const float* t = row + std::size_t(x) * 4;
+                if ((t[3] > 0.05f) && (t[3] < 0.95f)) {
+                    ++*soft;
+                    for (int c = 0; c < 3; ++c) {
+                        if (t[c] > t[3] + 1e-3f) {
+                            ++*exceeding;
+                            break;
+                        }
                     }
                 }
             }

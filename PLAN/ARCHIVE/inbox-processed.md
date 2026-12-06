@@ -1555,3 +1555,9 @@ The PR CI debug leg's `Tests/Tests` link is killed by the OOM killer (`ld termin
 ### 2026-12-05T17:10:00Z — change-request
 - refs: M412, M407
 - Follow-up for F19 - Particles (before the Feature ships, or as a task in M409 - Particle GPU Path): nothing tests PopCollide with the solver in 2D mode. `PopCollide_Test.cpp` always steps without the planar flag. `GeoParticles::step`'s `flatten()` zeroes P.z/v.z after integration, so z from a collision response is cleared within the substep, but a 3D SDF collider whose normals have a z component could still skew the in-plane response before that. Add a test: a 2D-mode particle stream hitting a collider whose surface is oblique in z, asserting in-plane bounce/slide matches the projected normal and that P.z/v.z stay 0; fix the response (project the normal into the plane in 2D mode) if it fails. Found while merging M407 - Particle Collisions into M412 - 2D Image Particles.
+
+### 2026-12-06T10:30:00Z — change-request
+- refs: M689
+- Flaky perf budget: `PhotoFilterPerf.Query100kUnder200ms` (`Tests/PhotoFilter_Test.cpp` ~596, unfiltered 100k query < 500 ms) fails in PR CI's debug build on shared runners — 507 ms on PR #565 (M688), 569.5 ms on PR #572 (M689) — while the same unchanged query runs ~270 ms on other debug runs and the path was confirmed byte-identical. Wall-clock budgets on shared debug runners are noise. Fix in the test: skip the absolute budget in debug builds (or scale it), keep it in release, or compare against a same-run baseline query instead of a fixed ms. Belongs with M764 - Gate Timing Flakes if still open, else a small F45 follow-up.
+- applied 2026-12-06 by natron-executor-7: fixed on feature/f45-photo-library (029364c150), budgets x4 under DEBUG
+

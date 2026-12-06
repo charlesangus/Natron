@@ -186,7 +186,7 @@ std::shared_ptr<InferenceSession>
 InferenceSession::open(const std::string& modelPath,
                        const AiSessionOptions& options)
 {
-    return open(modelPath, options, InferenceBackend::process());
+    return open(modelPath, options, InferenceBackend::forModel(modelPath));
 }
 
 std::shared_ptr<InferenceSession>

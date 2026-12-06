@@ -79,7 +79,16 @@ public:
      **/
     static std::shared_ptr<const InferenceBackend> process();
 
-    // The reason process() gives while AI is disabled in Preferences.
+    /**
+     * @brief The ncnn backend, which runs <name>.ncnn.param models. It obeys "AI Enabled" exactly
+     * like process(), and returns one instance per state so sessions cached against it are reused.
+     **/
+    static std::shared_ptr<const InferenceBackend> ncnn();
+
+    // The backend that runs modelPath: ncnn() for an ncnn network description, process() otherwise.
+    static std::shared_ptr<const InferenceBackend> forModel(const std::string& modelPath);
+
+    // The reason process() and ncnn() give while AI is disabled in Preferences.
     static const char* disabledReason();
 
     /**

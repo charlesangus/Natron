@@ -1,0 +1,87 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+#ifndef Engine_Ai_NcnnBackend_h
+#define Engine_Ai_NcnnBackend_h
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "Engine/Ai/InferenceBackend.h"
+#include "Global/Enums.h"
+
+NATRON_NAMESPACE_ENTER
+
+/**
+ * @brief Tencent ncnn, linked statically. A model is a text network description <name>.ncnn.param
+ * with its weights in the sibling <name>.ncnn.bin. Every input is an NCHW float32 tensor, run one
+ * batch item at a time; its channels and size are known when the description declares them on its
+ * Input layer, and are dynamic otherwise. Outputs carry no shape until a run produces one, and come
+ * back with the batch dimension prepended to ncnn's own: [N, W], [N, H, W], [N, C, H, W] or
+ * [N, C, D, H, W].
+ **/
+class NcnnBackend
+    : public InferenceBackend {
+public:
+    // Available, running models on the CPU.
+    NcnnBackend();
+
+    // Unavailable for reason, loading nothing.
+    explicit NcnnBackend(const std::string& reason);
+
+    ~NcnnBackend() override;
+
+    // Whether modelPath names an ncnn network description, by its .ncnn.param suffix.
+    static bool isModelPath(const std::string& modelPath);
+
+    // The weights file beside the network description modelPath.
+    static std::string weightsPath(const std::string& modelPath);
+
+    bool available() const override;
+
+    std::string unavailableReason() const override;
+
+    std::string name() const override;
+
+    std::vector<AiDeviceEnum> devices() const override;
+
+    std::vector<std::string> detectedProviders() const override;
+
+    std::string deviceGateKey(AiDeviceEnum device, int gpuIndex) const override;
+
+    std::unique_ptr<InferenceBackendSession> openSession(const std::string& modelPath,
+                                                         const AiSessionOptions& options) const override;
+
+private:
+    const bool _available;
+    const std::string _unavailableReason;
+};
+
+NATRON_NAMESPACE_EXIT
+
+#endif // Engine_Ai_NcnnBackend_h

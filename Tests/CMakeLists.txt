@@ -364,6 +364,9 @@ list(APPEND Tests_SOURCES ${Tests_NATIVE_SOURCES})
 # Same CONFIGURE_DEPENDS auto-pickup for the serialization-boundary tests.
 file(GLOB Tests_SERIALIZATION_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Serialization/*_Test.cpp)
 list(APPEND Tests_SOURCES ${Tests_SERIALIZATION_SOURCES})
+# Same CONFIGURE_DEPENDS auto-pickup for the port network tests.
+file(GLOB Tests_NETWORK_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Network/*_Test.cpp)
+list(APPEND Tests_SOURCES ${Tests_NETWORK_SOURCES})
 # Same CONFIGURE_DEPENDS auto-pickup for the optical-flow library tests.
 file(GLOB Tests_FLOW_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Flow/*_Test.cpp)
 list(APPEND Tests_SOURCES ${Tests_FLOW_SOURCES})
@@ -599,6 +602,21 @@ if(EXISTS "${NATRON_USD_PREFIX}/plugin/usd/hdCycles.so")
 else()
     set(NATRON_CYCLES_BUNDLED OFF)
 endif()
+# Cases that fail only now and then under load, registered again one suite per entry for
+# `test.sh repeat` (build.sh --repeat-test Repeat.<suite>:<N>), with Cycles' debug log on so a
+# failing iteration's log shows the delegate's scene updates. Disabled, as a plain ctest run already
+# runs them in their own suites; the repeat runs the registered command itself, whatever DISABLED.
+# Only a build with Cycles bundled runs these cases; elsewhere they skip, so a repeat there proves nothing.
+set(NATRON_REPEAT_ENV "CYCLES_LOGGING=1" "CYCLES_LOGGING_LEVEL=debug")
+if(NATRON_CYCLES_BUNDLED)
+    list(APPEND NATRON_REPEAT_ENV "NATRON_TEST_REQUIRE_CYCLES=1")
+endif()
+string(REPLACE ";" "\;" NATRON_REPEAT_ENV "${NATRON_REPEAT_ENV}")
+natron_add_gtest_suites(Tests
+    TEST_PREFIX Repeat.
+    TEST_FILTER "VolumeRenderCycles.ALiveFieldEditMovesTheVolume:CyclesDelegate.DrawFilterHidesPrimsAndLights"
+    PROPERTIES TIMEOUT ${NATRON_TEST_DEFAULT_TIMEOUT_S} DISABLED TRUE ENVIRONMENT "${NATRON_REPEAT_ENV}"
+)
 file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/SuiteConfigure.cmake "set(NATRON_CYCLES_BUNDLED ${NATRON_CYCLES_BUNDLED})\nset(NATRON_MOONRAY_BUNDLED ${NATRON_MOONRAY_BUNDLED})\nset(NATRON_TEST_DEFAULT_TIMEOUT_S ${NATRON_TEST_DEFAULT_TIMEOUT_S})\n")
 set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES ${CMAKE_CURRENT_BINARY_DIR}/SuiteConfigure.cmake)
 set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES ${CMAKE_CURRENT_SOURCE_DIR}/SuiteProperties.cmake)
@@ -615,4 +633,8 @@ if(Python3_Interpreter_FOUND)
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/bench/gui/compare.py --self-test)
     add_test(NAME TabTabTabPython
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/Tests/python/run_tabtabtab_tests.py)
+    add_test(NAME ShaderManifestPython
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/Tests/python/test_shader_manifest.py)
+    add_test(NAME ShaderDocsPython
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/shaders/audit_shader_nodes.py --check-docs)
 endif()

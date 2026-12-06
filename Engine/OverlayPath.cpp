@@ -478,7 +478,7 @@ resolvedOverlayNode(const NodePtr& overlayNode)
 {
     NodePtr target = overlayNode;
     while (target) {
-        NodeGroup* group = dynamic_cast<NodeGroup*>(target->getEffectInstance().get());
+        NodeGroup* group = target->isPassThroughGroup();
         if (!group) {
             break;
         }

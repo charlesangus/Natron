@@ -47,7 +47,7 @@
 #include "Engine/Nodes/Image/ImagePipelineSpec.h"
 #include "Engine/Nodes/Metadata/ImageMetadata.h"
 #include "Engine/Nodes/NodeSpec.h"
-#include "Engine/Nodes/Scene/SceneLayerMemo.h"
+#include "Engine/Nodes/Scene/SceneLayerEmitter.h"
 #include "Engine/OutputEffectInstance.h"
 #include "Engine/ViewIdx.h"
 
@@ -702,23 +702,6 @@ protected:
                         std::string* errorMessage) WARN_UNUSED_RETURN;
 
     /**
-     * @brief How a node's layer key covers upstream and time: by default the whole upstream stack
-     * and the project frame range.
-     **/
-    struct SceneLayerReads {
-        SceneLayerMemo::Key::UpstreamReadEnum upstream = SceneLayerMemo::Key::eUpstreamReadWholeStack;
-        // For eUpstreamReadFacts: a hash of every upstream fact the author reads.
-        U64 factsDigest = 0;
-        bool frameRange = true;
-        // For an author handed values read before emitSceneLayer(): getSceneLayerKey() taken
-        // before those reads. A knob or project edit after it leaves the layer unmemoized.
-        bool valuesRead = false;
-        SceneLayerMemo::Key valuesReadUnder;
-        // The node's layers form a lineage (SceneLayerMemo::setLineage()).
-        bool lineage = false;
-    };
-
-    /**
      * @brief emitSceneLayer(), keyed on only what reads says the node reads, so an upstream edit
      * re-authors this layer only when something it reads changed. author must read nothing more.
      **/
@@ -767,7 +750,7 @@ private:
     U64 _metadataGeneration;
     U64 _metadataCacheHash; //< the node hash (before the context key is mixed in) every entry was derived under
 
-    SceneLayerMemo _sceneLayerMemo;
+    SceneLayerEmitter _sceneLayer;
 
     mutable std::mutex _sublabelMutex;
     std::string _sublabel;

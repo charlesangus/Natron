@@ -1339,18 +1339,18 @@ KnobChoice::setValueFromID(const std::string & value,
         }
         entryChanged = !sameChoiceOption(previous, _currentEntry);
     }
-    if (entryChanged) {
+    // The hash is marked only once the index is stored: a render starting at the mark reads the
+    // index, so a mark ahead of it would hash the new entry while rendering the old one. A changed
+    // index is marked by setValue() after its store, and a queued one when it is dequeued.
+    KnobHelper::ValueChangedReturnCodeEnum ret = eValueChangedReturnCodeNothingChanged;
+    if (i >= 0) {
+        ret = setValue(i, ViewIdx(0), dimension, turnOffAutoKeying);
+    }
+    if (entryChanged && (ret == eValueChangedReturnCodeNothingChanged)) {
         invalidateContentHash();
     }
-    if (i >= 0) {
-        return setValue(i, ViewIdx(0), dimension, turnOffAutoKeying);
-    }
-    /*{
-        QMutexLocker k(&_entriesMutex);
-        _currentEntryLabel = value;
-       }
-       return setValue(-1, ViewIdx(0), dimension, turnOffAutoKeying);*/
-    return eValueChangedReturnCodeNothingChanged;
+
+    return ret;
 }
 
 void

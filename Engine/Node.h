@@ -34,6 +34,7 @@
 #include <list>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -907,6 +908,12 @@ public:
      * if all inputs are connected.
      **/
     virtual int getPreferredInputForConnection()  const;
+
+    /**
+     * @brief Same as above, preferring inputs that take upstreamKind: first those declaring it (or
+     * polymorphic), then those accepting it through an adapter, then the kind-blind choice.
+     **/
+    virtual int getPreferredInputForConnection(const std::optional<DataKindEnum>& upstreamKind) const;
     virtual int getPreferredInput() const;
 
     NodePtr getPreferredInputNode() const;
@@ -962,8 +969,12 @@ public:
     ////////////////////////////////////////////////////////////////////////////////////
 
 private:
-
-    int getPreferredInputInternal(bool connected) const;
+    int getPreferredInputInternal(bool connected,
+                                  const std::function<bool(int)>& accepts) const;
+    int getPreferredInputInternal(bool connected,
+                                  const std::optional<DataKindEnum>& upstreamKind) const;
+    bool inputAcceptsKindViaAdapter(int inputNb,
+                                    DataKindEnum kind) const;
 
 public:
 
@@ -3010,6 +3021,7 @@ public:
      **/
     virtual bool connectInput(const NodePtr& input, int inputNumber) OVERRIDE;
     virtual int getPreferredInputForConnection() const OVERRIDE FINAL;
+    virtual int getPreferredInputForConnection(const std::optional<DataKindEnum>& upstreamKind) const OVERRIDE FINAL;
     virtual int getPreferredInput() const OVERRIDE FINAL;
 
     void refreshActiveInputs(int inputNbChanged, bool isASide);

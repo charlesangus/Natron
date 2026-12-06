@@ -2929,6 +2929,13 @@ inputAcceptsViaAdapter(const EffectInstancePtr& effect,
     return (isRegisteredAdapter(from, required) || isViewerOnlyAdapter(effect, from, required)) && effect->inputAcceptsDataKindViaAdapter(inputNb, from);
 }
 
+bool
+Node::inputAcceptsKindViaAdapter(int inputNb,
+                                 DataKindEnum kind) const
+{
+    return inputAcceptsViaAdapter(_imp->effect, inputNb, kind, _imp->effect->getInputDataKind(inputNb));
+}
+
 // The node whose consumers receive what node delivers. A GroupOutput has none inside its group:
 // what reaches it leaves through the group node, so the group node's consumers are the ones.
 static NodePtr

@@ -30,8 +30,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <functional>
 #include <list>
 #include <ofxImageEffect.h>
+#include <optional>
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
@@ -1760,7 +1762,8 @@ Node::getInputNames(std::map<std::string, std::string> & inputNames) const
 }
 
 int
-Node::getPreferredInputInternal(bool connected) const
+Node::getPreferredInputInternal(bool connected,
+                                const std::function<bool(int)>& accepts) const
 {
     int nInputs = getNInputs();
 
@@ -1779,7 +1782,7 @@ Node::getPreferredInputInternal(bool connected) const
             //printf("%d->%s\n", i, inputLabel.c_str());
             if (inputLabel == kOfxImageEffectSimpleSourceClipName) {
                 inputs[i] = getInput(i);
-                if ( (connected && inputs[i]) || (!connected && !inputs[i]) ) {
+                if (accepts(i) && ((connected && inputs[i]) || (!connected && !inputs[i]))) {
                     return i;
                 }
             } else if (inputLabel == "A") {
@@ -1806,13 +1809,13 @@ Node::getPreferredInputInternal(bool connected) const
     }
     if (inputToFind != -1) {
         inputs[inputToFind] = getInput(inputToFind);
-        if ( (connected && inputs[inputToFind]) || (!connected && !inputs[inputToFind]) ) {
+        if (accepts(inputToFind) && ((connected && inputs[inputToFind]) || (!connected && !inputs[inputToFind]))) {
             return inputToFind;
         }
     }
     if (foundOther != -1) {
         inputs[foundOther] = getInput(foundOther);
-        if ( (connected && inputs[foundOther]) || (!connected && !inputs[foundOther]) ) {
+        if (accepts(foundOther) && ((connected && inputs[foundOther]) || (!connected && !inputs[foundOther]))) {
             return foundOther;
         }
     }
@@ -1831,7 +1834,7 @@ Node::getPreferredInputInternal(bool connected) const
     std::list<int> optionalEmptyMasks;
 
     for (int i = 0; i < nInputs; ++i) {
-        if ( _imp->effect->isInputRotoBrush(i) ) {
+        if (_imp->effect->isInputRotoBrush(i) || !accepts(i)) {
             continue;
         }
         if ( (connected && inputs[i]) || (!connected && !inputs[i]) ) {
@@ -1875,15 +1878,55 @@ Node::getPreferredInputInternal(bool connected) const
 } // Node::getPreferredInputInternal
 
 int
+Node::getPreferredInputInternal(bool connected,
+                                const std::optional<DataKindEnum>& upstreamKind) const
+{
+    if (upstreamKind) {
+        const DataKindEnum kind = *upstreamKind;
+        const EffectInstancePtr effect = _imp->effect;
+        const std::function<bool(int)> declared = [&](int i) {
+            if (kind == eDataKindPolymorphic) {
+                return true;
+            }
+            const DataKindEnum inputKind = effect->getInputDataKind(i);
+
+            return inputKind == kind || inputKind == eDataKindPolymorphic;
+        };
+        int found = getPreferredInputInternal(connected, declared);
+        if (found != -1) {
+            return found;
+        }
+        const std::function<bool(int)> viaAdapter = [&](int i) {
+            return inputAcceptsKindViaAdapter(i, kind);
+        };
+        found = getPreferredInputInternal(connected, viaAdapter);
+        if (found != -1) {
+            return found;
+        }
+    }
+    const std::function<bool(int)> any = [](int) {
+        return true;
+    };
+
+    return getPreferredInputInternal(connected, any);
+}
+
+int
 Node::getPreferredInput() const
 {
-    return getPreferredInputInternal(true);
+    return getPreferredInputInternal(true, std::optional<DataKindEnum>());
 }
 
 int
 Node::getPreferredInputForConnection() const
 {
-    return getPreferredInputInternal(false);
+    return getPreferredInputInternal(false, std::optional<DataKindEnum>());
+}
+
+int
+Node::getPreferredInputForConnection(const std::optional<DataKindEnum>& upstreamKind) const
+{
+    return getPreferredInputInternal(false, upstreamKind);
 }
 
 NodePtr
@@ -2334,6 +2377,12 @@ InspectorNode::getPreferredInput() const
 
 int
 InspectorNode::getPreferredInputForConnection() const
+{
+    return getPreferredInputInternal(false);
+}
+
+int
+InspectorNode::getPreferredInputForConnection(const std::optional<DataKindEnum>& /*upstreamKind*/) const
 {
     return getPreferredInputInternal(false);
 }

@@ -44,12 +44,12 @@ Member of F43 - USD Asset Pipeline: branches off and merges into `feature/f43-us
 
 ## Phase 586.1: Foundations
 
-- [ ] M586.P1.T1 — Tag stack entries with their component part
+- [x] M586.P1.T1 — Tag stack entries with their component part
   - files: `Engine/Nodes/Scene/ScenePayloadImpl.h`, `Engine/Nodes/Scene/SceneOps.{h,cpp}`, `Tests/Scene/ScenePayload_Test.cpp`
   - approach: Add `SceneComponentPart { enum {None, Geometry, Material} part; std::string variantSet, variantName; }` to `SceneLayerEntry`, kept through `appendEntry`, `mergeStacks` and `reparentRoots` exactly as `context` is, and included in the entry hash.
   - verify: `ScenePayload_Test`: `ComponentPartSurvivesMergeAndReparent`, `ComponentPartChangesHash`.
   - size: M
-- [ ] M586.P1.T2 — Extract USDWrite's file writing into a shared engine with named stack files
+- [x] M586.P1.T2 — Extract USDWrite's file writing into a shared engine with named stack files
   - files: `Engine/Nodes/Scene/USDWriteFiles.{h,cpp}` (new), `Engine/Nodes/Scene/USDWrite.cpp`, `Engine/Nodes/Scene/USDWriteExportPlan.{h,cpp}`, `Tests/Scene/USDWriteExportPlan_Test.cpp`
   - approach: Move the body of `USDWrite::writeFrameRange` (`USDWrite.cpp` ~1875-2260) into `UsdExport::writeScene(scene, settings, report)` with the live-texture, projection-bake, `rewriteAssetPath`, `clipTimeSamples` and `authorStageMetadata` helpers. Add `ExportSettings::stackPaths` (anonymous layer identifier → file path): a `WrittenStack` whose source is in it is written there instead of `_layerN`, arcs to it are always relative, it joins `keep`; a stack path colliding with the output or a file the scene reads is an `ExportPlanError`. USDWrite then calls the engine.
   - verify: every `USDWrite_Test`/`USDWriteExportPlan_Test` unchanged and green; new `NamedStackPathsReplaceLayerSidecars`, `NamedStackPathCollisionIsError`, `NamedStackArcsStayRelativeInAbsoluteMode`.

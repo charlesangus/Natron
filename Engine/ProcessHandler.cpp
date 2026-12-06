@@ -277,7 +277,10 @@ void
 ProcessHandler::onProcessError(QProcess::ProcessError err)
 {
     if (err == QProcess::FailedToStart) {
-        Dialogs::errorDialog( _writer->getScriptName(), tr("The render process failed to start.").toStdString() );
+        const std::string scriptName = _writer->getScriptName();
+        // A listener may retire this render's app and writer, so nothing of them is used after the emit.
+        Q_EMIT processFailedToStart();
+        Dialogs::errorDialog(scriptName, tr("The render process failed to start.").toStdString());
     } else if (err == QProcess::Crashed) {
         //@TODO: find out a way to get the backtrace
     }

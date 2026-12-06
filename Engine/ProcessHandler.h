@@ -196,6 +196,12 @@ Q_SIGNALS:
      * 2: Crash.
      **/
     void processFinished(int);
+
+    /**
+     * @brief Emitted instead of processFinished when the process could not be started at all,
+     * because Qt never reports such a process as finished.
+     **/
+    void processFailedToStart();
 };
 
 /**

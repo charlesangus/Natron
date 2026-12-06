@@ -80,8 +80,10 @@
 
 #include "Engine/AppManager.h"
 #include "Engine/Photo/PhotoCatalog.h"
+#include "Engine/Photo/PhotoExport.h"
 #include "Engine/Photo/PhotoImport.h"
 #include "Gui/Gui.h"
+#include "Gui/PhotoExportDialog.h"
 #include "Gui/PhotoFilterBar.h"
 #include "Gui/PhotoLibraryModel.h"
 #include "Gui/PhotoLibraryTileDelegate.h"
@@ -377,6 +379,9 @@ struct PhotoLibraryPanel::Implementation {
     QAction* actionCopyMetadata = nullptr;
     QAction* actionPasteMetadata = nullptr;
     QAction* actionSyncMetadata = nullptr;
+    QAction* actionExport = nullptr;
+    QPushButton* exportButton = nullptr;
+    PhotoExportQueue* exportQueue = nullptr;
     bool metadataCopied = false;
     PhotoCatalog::MetadataFields copiedMetadata;
     QString copiedFrom;
@@ -464,6 +469,7 @@ struct PhotoLibraryPanel::Implementation {
     void finishJob();
     void pollJob();
     void selection(std::vector<std::int64_t>* imageIds, std::vector<std::int64_t>* takeIds) const;
+    void exportSelection();
     void showSelectionMetadata();
     void holdSelection();
     void restoreSelection();
@@ -639,16 +645,23 @@ PhotoLibraryPanel::Implementation::buildUi()
     tileSize->setRange(96, 320);
     tileSize->setMaximumWidth(140);
     tileSize->setToolTip(tr("Thumbnail size"));
+    exportButton = new QPushButton(tr("Export..."), panel);
+    exportButton->setObjectName(QStringLiteral("photoLibraryExportButton"));
+    exportButton->setToolTip(tr("Renders the selected tiles' takes to files through an export preset."));
     bar->addWidget(status, 1);
     bar->addWidget(progress);
     bar->addWidget(cancel);
+    bar->addWidget(exportButton);
     autoAdvance = new QCheckBox(tr("Auto-advance"), panel);
     autoAdvance->setObjectName(QStringLiteral("photoLibraryAutoAdvance"));
     autoAdvance->setToolTip(tr("After a rating, pick or label, move to the next tile."));
     bar->addWidget(autoAdvance);
     bar->addWidget(sizeLabel);
     bar->addWidget(tileSize);
+    exportQueue = new PhotoExportQueue(panel);
+    outer->addWidget(exportQueue);
     outer->addLayout(bar);
+    QObject::connect(exportButton, &QPushButton::clicked, panel, [this]() { exportSelection(); });
 
     QSettings settings;
     const int size = std::clamp(settings.value(QString::fromUtf8(kTileSizeKey), 160).toInt(), tileSize->minimum(), tileSize->maximum());
@@ -754,6 +767,10 @@ PhotoLibraryPanel::Implementation::buildActions(QMenu* fileMenu)
     actionPasteMetadata->setToolTip(tr("Applies the fields you pick from the copied metadata to the selected tiles."));
     actionSyncMetadata = fileMenu->addAction(tr("Sync Metadata..."), panel, &PhotoLibraryPanel::syncMetadata);
     actionSyncMetadata->setToolTip(tr("Applies the fields you pick from the current tile to the other selected tiles."));
+    fileMenu->addSeparator();
+    actionExport = fileMenu->addAction(tr("Export..."), panel, [this]() { exportSelection(); });
+    actionExport->setObjectName(QStringLiteral("photoLibraryExportAction"));
+    actionExport->setToolTip(tr("Renders the selected tiles' takes to files through an export preset."));
     updateState();
 }
 
@@ -1382,6 +1399,10 @@ PhotoLibraryPanel::Implementation::updateState()
     newCollection->setEnabled(open && idle);
     newSmartCollection->setEnabled(open && idle);
     filterBar->setEnabled(open && idle);
+    const bool exportable = open && idle && view->selectionModel()->hasSelection();
+    if (exportButton) {
+        exportButton->setEnabled(exportable);
+    }
     if (actionNew) {
         actionNew->setEnabled(idle);
         actionOpen->setEnabled(idle);
@@ -1395,6 +1416,7 @@ PhotoLibraryPanel::Implementation::updateState()
         actionCopyMetadata->setEnabled(selected);
         actionPasteMetadata->setEnabled(selected && metadataCopied);
         actionSyncMetadata->setEnabled(selected && view->selectionModel()->selectedIndexes().size() > 1);
+        actionExport->setEnabled(exportable);
     }
     panel->setProperty("natronPhotoLibraryCatalog", catalog ? fromStd(catalog->path()) : QString());
     panel->setProperty("natronPhotoLibraryRows", model->rowCount());
@@ -1452,6 +1474,37 @@ PhotoLibraryPanel::Implementation::selection(std::vector<std::int64_t>* imageIds
     }
     imageIds->assign(images.begin(), images.end());
     takeIds->assign(takes.begin(), takes.end());
+}
+
+void
+PhotoLibraryPanel::Implementation::exportSelection()
+{
+    if (!catalog || busy() || !view->selectionModel()->hasSelection()) {
+        return;
+    }
+    std::vector<std::int64_t> imageIds;
+    std::vector<std::int64_t> takeIds;
+    selection(&imageIds, &takeIds);
+    // Takes are read from the catalog as the edits typed into the metadata pane leave it.
+    metadata->whenWritten([this, imageIds, takeIds]() {
+        if (!catalog) {
+            return;
+        }
+        std::vector<PhotoExportItem> items;
+        std::vector<std::string> skipped;
+        const std::string error = resolveExportItems(*catalog, imageIds, takeIds, &items, &skipped);
+        if (!error.empty()) {
+            showError(fromStd(error));
+
+            return;
+        }
+        PhotoExportDialog* dialog = new PhotoExportDialog(items, skipped, panel);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        QObject::connect(dialog, &QDialog::accepted, panel, [this, dialog, items, skipped]() {
+            exportQueue->enqueue(items, dialog->preset(), skipped);
+        });
+        dialog->open();
+    });
 }
 
 void
@@ -1870,6 +1923,8 @@ PhotoLibraryPanel::Implementation::showContextMenu(const QPoint& pos)
     menu.addAction(tr("Paste Metadata..."), panel, [this]() { pasteMetadata(); })->setEnabled(metadataCopied);
     menu.addAction(tr("Sync Metadata..."), panel, [this]() { syncMetadata(); })->setEnabled(view->selectionModel()->selectedIndexes().size() > 1);
     menu.addSeparator();
+    menu.addAction(tr("Export..."), panel, [this]() { exportSelection(); })->setEnabled(!busy());
+    menu.addSeparator();
     QMenu* addTo = menu.addMenu(tr("Add to Collection"));
     addTo->setObjectName(QStringLiteral("photoLibraryAddToCollectionMenu"));
     for (const auto& entry : collectionsOfKind(PhotoCatalog::CollectionKind::eManual)) {
@@ -2043,6 +2098,7 @@ PhotoLibraryPanel::notifyGuiClosing()
 PhotoLibraryPanel::~PhotoLibraryPanel()
 {
     _imp->loupe->close();
+    _imp->exportQueue->cancelAll();
     if (_imp->shared) {
         _imp->shared->cancel.store(true);
     }

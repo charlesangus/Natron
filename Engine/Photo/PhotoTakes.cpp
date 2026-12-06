@@ -331,6 +331,23 @@ repointTemplateReads(const AppInstancePtr& app, const std::string& imagePath)
 } // namespace
 
 std::string
+buildTakeGraph(const AppInstancePtr& app, const std::string& imagePath, const std::string& templatePath)
+{
+    if (templatePath.empty()) {
+        return buildDefaultGraph(app, imagePath);
+    }
+    Project::OpenTarget open;
+    QString refusal;
+    if (!Project::classifyOpenTarget(QString::fromStdString(templatePath), &open, &refusal)) {
+        return refusal.toStdString();
+    }
+    if (!app->getProject()->loadProject(QString(), open.source)) {
+        return "Cannot load the photo default template " + templatePath;
+    }
+    return repointTemplateReads(app, imagePath);
+}
+
+std::string
 createTake(const std::string& imagePath, const std::string& takeName, const std::string& templatePath, TakeName* created)
 {
     namespace fs = std::filesystem;
@@ -352,14 +369,12 @@ createTake(const std::string& imagePath, const std::string& takeName, const std:
         }
     }
 
-    QString target;
     if (!templatePath.empty()) {
         Project::OpenTarget open;
         QString refusal;
         if (!Project::classifyOpenTarget(QString::fromStdString(templatePath), &open, &refusal)) {
             return refusal.toStdString();
         }
-        target = open.source;
     }
 
     PhotoScratchApp scratch;
@@ -367,14 +382,7 @@ createTake(const std::string& imagePath, const std::string& takeName, const std:
         return "Cannot create a project for the take";
     }
     const ProjectPtr project = scratch.app()->getProject();
-    std::string error;
-    if (target.isEmpty()) {
-        error = buildDefaultGraph(scratch.app(), name.imagePath);
-    } else if (!project->loadProject(QString(), target)) {
-        error = "Cannot load the photo default template " + templatePath;
-    } else {
-        error = repointTemplateReads(scratch.app(), name.imagePath);
-    }
+    std::string error = buildTakeGraph(scratch.app(), name.imagePath, templatePath);
     if (!error.empty()) {
         return error;
     }

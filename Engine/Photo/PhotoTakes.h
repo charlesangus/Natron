@@ -77,6 +77,11 @@ std::vector<TakeVersions> listTakes(const std::string& imagePath);
 /// image, besides an empty name.
 extern const char* const kPhotoTemplateImagePlaceholder;
 
+/// Builds in the empty project of app the graph a new take starts from: the template project at
+/// templatePath (empty builds Read, RenderOutput with an empty purpose, and Viewer) with its Read
+/// nodes re-pointed at imagePath, as createTake describes. Saves nothing. Call from the main thread.
+std::string buildTakeGraph(const AppInstancePtr& app, const std::string& imagePath, const std::string& templatePath);
+
 /// Creates the first version of a take of imagePath: the template project at templatePath (empty
 /// builds Read, RenderOutput with an empty purpose, and Viewer) with its Read nodes re-pointed at
 /// the image, saved as take.format() with version 1. The Read nodes re-pointed are those whose

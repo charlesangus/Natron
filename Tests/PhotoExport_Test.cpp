@@ -1,0 +1,475 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include <QColor>
+#include <QDateTime>
+#include <QDir>
+#include <QEventLoop>
+#include <QFile>
+#include <QFileInfo>
+#include <QImage>
+#include <QString>
+#include <QTemporaryDir>
+#include <QTimer>
+
+#include "BaseTest.h"
+#include "ImageFileTestUtils.h"
+
+#include "Engine/AppInstance.h"
+#include "Engine/CreateNodeArgs.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
+#include "Engine/Nodes/IO/RenderOutput.h"
+#include "Engine/Photo/PhotoCatalog.h"
+#include "Engine/Photo/PhotoExport.h"
+#include "Engine/Photo/PhotoTakes.h"
+#include "Engine/Project.h"
+
+NATRON_NAMESPACE_USING
+
+namespace {
+class PhotoExportFixture : public BaseTest {
+protected:
+    std::string folder;
+    std::shared_ptr<PhotoCatalog> catalog;
+
+    void makeCatalog(const QTemporaryDir& dir)
+    {
+        folder = std::filesystem::canonical(dir.path().toStdString()).string();
+        catalog.reset(new PhotoCatalog);
+        ASSERT_EQ(std::string(), catalog->create(folder + "/lib" + PhotoCatalog::extension()));
+    }
+
+    // A 64x32 image in the catalog.
+    void addImage(const std::string& filename, std::int64_t* imageId)
+    {
+        QImage image(64, 32, QImage::Format_RGB32);
+        image.fill(QColor(90, 140, 200));
+        ASSERT_TRUE(image.save(QString::fromStdString(folder + "/" + filename)));
+        PhotoCatalog::ImageWriter writer(*catalog);
+        ASSERT_EQ(std::string(), writer.error());
+        PhotoCatalog::ImageRecord record;
+        record.folder = folder;
+        record.filename = filename;
+        bool inserted = false;
+        ASSERT_EQ(std::string(), writer.begin());
+        ASSERT_EQ(std::string(), writer.insert(record, &inserted));
+        ASSERT_EQ(std::string(), writer.commit());
+        ASSERT_EQ(std::string(), catalog->imageIdForPath(folder + "/" + filename, imageId));
+        ASSERT_TRUE(*imageId != 0);
+    }
+
+    static KnobChoice* choice(const NodePtr& node, const char* name)
+    {
+        return dynamic_cast<KnobChoice*>(node->getKnobByName(name).get());
+    }
+
+    // The main take: the default graph, its RenderOutput marked web (jpg, long edge 32) and a
+    // second one marked print (16 bit tif, full size).
+    void addWebPrintTake(std::int64_t imageId, const std::string& filename)
+    {
+        const std::string image = folder + "/" + filename;
+        TakeName created;
+        ASSERT_EQ(std::string(), createTake(image, "", "", &created));
+        ASSERT_EQ(std::string(), catalog->setTakeLatestVersion(imageId, "", created.version));
+
+        AppInstancePtr opened;
+        ASSERT_EQ(std::string(), openTake(getApp(), image, "", &opened));
+        ASSERT_TRUE(opened != nullptr);
+        const ProjectPtr project = opened->getProject();
+        NodesList nodes;
+        project->getNodes_recursive(nodes, true);
+        NodePtr web;
+        for (const NodePtr& node : nodes) {
+            if (node->getPluginID() == PLUGINID_NATRON_RENDEROUTPUT) {
+                web = node;
+            }
+        }
+        ASSERT_TRUE(web != nullptr);
+        const NodePtr source = web->getInput(0);
+        ASSERT_TRUE(source != nullptr);
+
+        CreateNodeArgs args(PLUGINID_NATRON_RENDEROUTPUT, project);
+        const NodePtr print = opened->createNode(args);
+        ASSERT_TRUE(print != nullptr);
+        ASSERT_TRUE(NodeCollection::connectNodes(0, source, print));
+
+        dynamic_cast<KnobString*>(web->getKnobByName(kRenderOutputParamPurpose).get())->setValue("web");
+        dynamic_cast<KnobBool*>(web->getKnobByName(kRenderOutputParamUseOutputSettings).get())->setValue(true);
+        choice(web, kRenderOutputParamFileType)->setValueFromID("jpg", 0);
+        choice(web, kRenderOutputParamResize)->setValueFromID(kRenderOutputResizeLongEdge, 0);
+        dynamic_cast<KnobInt*>(web->getKnobByName(kRenderOutputParamResizeValue).get())->setValue(32);
+
+        dynamic_cast<KnobString*>(print->getKnobByName(kRenderOutputParamPurpose).get())->setValue("print");
+        dynamic_cast<KnobBool*>(print->getKnobByName(kRenderOutputParamUseOutputSettings).get())->setValue(true);
+        choice(print, kRenderOutputParamFileType)->setValueFromID("tif", 0);
+        choice(print, kRenderOutputParamBitDepth)->setValueFromID("16i", 0);
+
+        ASSERT_EQ(std::string(), saveTake(opened));
+    }
+
+    static PhotoExportPreset allPurposes(const std::string& folderTemplate, PhotoExportPreset::ConflictPolicy conflict)
+    {
+        PhotoExportPreset preset;
+        preset.name = "test";
+        preset.folderTemplate = folderTemplate;
+        preset.conflict = conflict;
+
+        return preset;
+    }
+
+    static void runJob(PhotoExportJob& job)
+    {
+        QEventLoop loop;
+        QTimer giveUp;
+        giveUp.setSingleShot(true);
+        QObject::connect(&job, &PhotoExportJob::finished, &loop, &QEventLoop::quit);
+        QObject::connect(&giveUp, &QTimer::timeout, &loop, &QEventLoop::quit);
+        job.setDefaultTemplate(std::string());
+        job.start();
+        giveUp.start(120000);
+        if (!job.isFinished()) {
+            loop.exec();
+        }
+    }
+
+    static PhotoExportItem templateItem(const std::string& imagePath)
+    {
+        PhotoExportItem item;
+        item.imagePath = imagePath;
+        item.label = QFileInfo(QString::fromStdString(imagePath)).fileName().toStdString();
+
+        return item;
+    }
+
+    static std::string describe(const PhotoExportJob& job)
+    {
+        std::string out;
+        for (int i = 0; i < job.itemCount(); ++i) {
+            out += "[" + job.item(i).label + " state " + std::to_string(job.item(i).state) + " " + job.item(i).message + "] ";
+        }
+
+        return out;
+    }
+
+    static void expectImage(const std::string& path, const char* format, int width, int height, int bits)
+    {
+        ImageFileInfo info;
+        std::string error;
+        ASSERT_TRUE(readImageFileInfo(path, &info, &error)) << path << ": " << error;
+        EXPECT_EQ(std::string(format), info.format) << path;
+        EXPECT_EQ(width, info.width) << path;
+        EXPECT_EQ(height, info.height) << path;
+        if (bits > 0) {
+            EXPECT_EQ(bits, info.bitsPerSample) << path;
+        }
+    }
+
+    static bool exists(const std::string& path)
+    {
+        return QFileInfo::exists(QString::fromStdString(path));
+    }
+};
+} // namespace
+
+TEST(PhotoExportPresets, BuiltInsAndJsonRoundTrip)
+{
+    const std::vector<PhotoExportPreset> builtIns = builtInExportPresets();
+    ASSERT_EQ((std::size_t)2, builtIns.size());
+    EXPECT_EQ(std::string("Web JPEG 2048"), builtIns[0].name);
+    EXPECT_EQ(std::string("jpg"), builtIns[0].fileType);
+    EXPECT_EQ(std::string(kRenderOutputResizeLongEdge), builtIns[0].resize);
+    EXPECT_EQ(2048, builtIns[0].resizeValue);
+    EXPECT_EQ(std::string("Full TIFF 16-bit"), builtIns[1].name);
+    EXPECT_EQ(std::string("16i"), builtIns[1].bitDepth);
+
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string file = dir.path().toStdString() + "/config/PhotoExportPresets.json";
+
+    std::vector<PhotoExportPreset> loaded;
+    ASSERT_EQ(std::string(), loadExportPresets(file, &loaded));
+    EXPECT_EQ(builtIns.size(), loaded.size());
+
+    PhotoExportPreset own;
+    own.name = "Print proofs";
+    own.purposes.push_back("print");
+    own.fileType = "png";
+    own.resize = kRenderOutputResizePercent;
+    own.resizeValue = 50;
+    own.colourspace = "sRGB";
+    own.bitDepth = "16i";
+    own.quality = 75;
+    own.folderTemplate = "/tmp/proofs/{date}";
+    own.fileNameTemplate = "{stem}_proof";
+    own.conflict = PhotoExportPreset::eConflictSkip;
+    PhotoExportPreset web = builtIns[0];
+    web.builtIn = false;
+    web.quality = 70;
+
+    std::vector<PhotoExportPreset> saved = builtIns;
+    saved.push_back(own);
+    saved.push_back(web);
+    ASSERT_EQ(std::string(), saveExportPresets(file, saved));
+    ASSERT_EQ(std::string(), loadExportPresets(file, &loaded));
+    ASSERT_EQ((std::size_t)3, loaded.size());
+    EXPECT_TRUE(loaded[0] == web) << "a stored preset named like a built-in replaces it";
+    EXPECT_FALSE(loaded[0].builtIn);
+    EXPECT_TRUE(loaded[1] == builtIns[1]);
+    EXPECT_TRUE(loaded[2] == own);
+
+    std::vector<PhotoExportPreset> parsed;
+    EXPECT_NE(std::string(), exportPresetsFromJson("not json", &parsed));
+    EXPECT_NE(std::string(), exportPresetsFromJson("{\"presets\": [{\"fileType\": \"jpg\"}]}", &parsed));
+}
+
+TEST(PhotoExportPresets, FolderTemplates)
+{
+    EXPECT_EQ(std::string("/photos/day1/export/web"), expandExportFolder("{imageFolder}/export/{purpose}", "/photos/day1/IMG_1.jpg", "web", ""));
+    EXPECT_EQ(std::string("/photos/day1/export"), expandExportFolder("{imageFolder}/export/{purpose}", "/photos/day1/IMG_1.jpg", "", ""));
+    EXPECT_EQ(std::string("/photos/day1/out/IMG_1/bw"), expandExportFolder("out/{stem}/{take}", "/photos/day1/IMG_1.jpg", "web", "bw"));
+    EXPECT_EQ(std::string("/srv/20261205/a_b"), expandExportFolder("/srv/{date}/{purpose}", "/photos/IMG_1.jpg", "a/b", "", "20261205"));
+    EXPECT_EQ(std::string("/photos/day1"), expandExportFolder("", "/photos/day1/IMG_1.jpg", "web", ""));
+}
+
+TEST_F(PhotoExportFixture, AllPurposesWritesEveryOutputOfEachImage)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    makeCatalog(dir);
+    std::int64_t a = 0, b = 0, c = 0, gone = 0;
+    addImage("A.png", &a);
+    addImage("B.png", &b);
+    addImage("C.png", &c);
+    addImage("Gone.png", &gone);
+    addWebPrintTake(a, "A.png");
+    addWebPrintTake(b, "B.png");
+    ASSERT_TRUE(QFile::remove(QString::fromStdString(folder + "/Gone.png")));
+
+    std::vector<PhotoExportItem> items;
+    std::vector<std::string> skipped;
+    std::vector<std::int64_t> imageIds;
+    imageIds.push_back(a);
+    imageIds.push_back(b);
+    imageIds.push_back(c);
+    imageIds.push_back(gone);
+    ASSERT_EQ(std::string(), resolveExportItems(*catalog, imageIds, std::vector<std::int64_t>(), &items, &skipped));
+    ASSERT_EQ((std::size_t)3, items.size());
+    ASSERT_EQ((std::size_t)1, skipped.size());
+    EXPECT_NE(std::string::npos, skipped[0].find("Gone.png"));
+    EXPECT_FALSE(items[0].takeFile.empty());
+    EXPECT_FALSE(items[1].takeFile.empty());
+    EXPECT_TRUE(items[2].takeFile.empty());
+
+    PhotoExportJob plan(items, allPurposes("{imageFolder}/export/{purpose}", PhotoExportPreset::eConflictUniqueName));
+    plan.setDryRun(true);
+    runJob(plan);
+    ASSERT_TRUE(plan.isFinished()) << describe(plan);
+    EXPECT_EQ((std::size_t)5, plan.files().size()) << describe(plan);
+    EXPECT_FALSE(exists(folder + "/export")) << "a dry run writes nothing";
+
+    PhotoExportJob job(items, allPurposes("{imageFolder}/export/{purpose}", PhotoExportPreset::eConflictUniqueName));
+    job.setMaxParallel(2);
+    runJob(job);
+    ASSERT_TRUE(job.isFinished()) << describe(job);
+    EXPECT_TRUE(job.errors().empty()) << describe(job);
+    EXPECT_EQ(3, job.itemsDone());
+    for (int i = 0; i < job.itemCount(); ++i) {
+        EXPECT_EQ(PhotoExportJob::eItemDone, job.item(i).state) << describe(job);
+    }
+
+    std::vector<std::string> expected;
+    expected.push_back(folder + "/export/web/A_web.jpg");
+    expected.push_back(folder + "/export/print/A_print.tif");
+    expected.push_back(folder + "/export/web/B_web.jpg");
+    expected.push_back(folder + "/export/print/B_print.tif");
+    expected.push_back(folder + "/export/C.jpg");
+    std::vector<std::string> written = job.files();
+    std::vector<std::string> planned = plan.files();
+    std::sort(expected.begin(), expected.end());
+    std::sort(written.begin(), written.end());
+    std::sort(planned.begin(), planned.end());
+    EXPECT_EQ(expected, written);
+    EXPECT_EQ(expected, planned);
+
+    expectImage(folder + "/export/web/A_web.jpg", "jpeg", 32, 16, 8);
+    expectImage(folder + "/export/web/B_web.jpg", "jpeg", 32, 16, 8);
+    expectImage(folder + "/export/print/A_print.tif", "tiff", 64, 32, 16);
+    expectImage(folder + "/export/print/B_print.tif", "tiff", 64, 32, 16);
+    expectImage(folder + "/export/C.jpg", "jpeg", 64, 32, 0);
+}
+
+TEST_F(PhotoExportFixture, PresetSettingsAndPurposesApply)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    makeCatalog(dir);
+    std::int64_t a = 0, c = 0;
+    addImage("A.png", &a);
+    addImage("C.png", &c);
+    addWebPrintTake(a, "A.png");
+
+    std::vector<PhotoExportItem> items;
+    std::vector<std::string> skipped;
+    std::vector<std::int64_t> imageIds;
+    imageIds.push_back(a);
+    imageIds.push_back(c);
+    ASSERT_EQ(std::string(), resolveExportItems(*catalog, imageIds, std::vector<std::int64_t>(), &items, &skipped));
+    ASSERT_EQ((std::size_t)2, items.size());
+
+    // The preset's purposes pick print only; its resize and file type win over the node's, and a
+    // take-less image falls back to its untagged output.
+    PhotoExportPreset preset = allPurposes(folder + "/out", PhotoExportPreset::eConflictUniqueName);
+    preset.purposes.push_back("print");
+    preset.fileType = "png";
+    preset.resize = kRenderOutputResizeLongEdge;
+    preset.resizeValue = 128;
+    preset.fileNameTemplate = "{stem}_{purpose}_x";
+    PhotoExportJob job(items, preset);
+    runJob(job);
+    ASSERT_TRUE(job.isFinished()) << describe(job);
+    EXPECT_TRUE(job.errors().empty()) << describe(job);
+    EXPECT_FALSE(exists(folder + "/out/A_web_x.png"));
+    expectImage(folder + "/out/A_print_x.png", "png", 128, 64, 0);
+    expectImage(folder + "/out/C_x.png", "png", 128, 64, 0);
+
+    // A take with none of the chosen purposes is skipped and reported.
+    PhotoExportPreset other = preset;
+    other.purposes.assign(1, "archive");
+    std::vector<PhotoExportItem> takeOnly(1, items[0]);
+    PhotoExportJob none(takeOnly, other);
+    runJob(none);
+    ASSERT_TRUE(none.isFinished());
+    EXPECT_EQ(PhotoExportJob::eItemSkipped, none.item(0).state) << describe(none);
+    ASSERT_EQ((std::size_t)1, none.errors().size());
+    EXPECT_NE(std::string::npos, none.errors()[0].find("archive"));
+}
+
+TEST_F(PhotoExportFixture, ConflictPoliciesBehave)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    makeCatalog(dir);
+    std::int64_t c = 0;
+    addImage("C.png", &c);
+    const std::string out = folder + "/out";
+    const std::string first = out + "/C.jpg";
+    const std::vector<PhotoExportItem> items(1, templateItem(folder + "/C.png"));
+
+    {
+        PhotoExportJob job(items, allPurposes(out, PhotoExportPreset::eConflictUniqueName));
+        runJob(job);
+        ASSERT_TRUE(job.isFinished());
+        ASSERT_EQ(std::vector<std::string>(1, first), job.files()) << describe(job);
+    }
+    // Back-dated, so that a rewrite shows in the modification time.
+    const QDateTime past = QDateTime::currentDateTime().addSecs(-3600);
+    {
+        QFile f(QString::fromStdString(first));
+        ASSERT_TRUE(f.open(QIODevice::ReadWrite));
+        ASSERT_TRUE(f.setFileTime(past, QFileDevice::FileModificationTime));
+    }
+    {
+        PhotoExportJob job(items, allPurposes(out, PhotoExportPreset::eConflictSkip));
+        runJob(job);
+        ASSERT_TRUE(job.isFinished());
+        EXPECT_TRUE(job.files().empty());
+        EXPECT_EQ(std::vector<std::string>(1, first), job.item(0).kept);
+        EXPECT_EQ(PhotoExportJob::eItemDone, job.item(0).state);
+        EXPECT_TRUE(job.errors().empty());
+        EXPECT_EQ(past.toSecsSinceEpoch(), QFileInfo(QString::fromStdString(first)).lastModified().toSecsSinceEpoch());
+        EXPECT_FALSE(exists(out + "/C_2.jpg"));
+    }
+    {
+        PhotoExportJob job(items, allPurposes(out, PhotoExportPreset::eConflictUniqueName));
+        runJob(job);
+        ASSERT_TRUE(job.isFinished());
+        EXPECT_EQ(std::vector<std::string>(1, out + "/C_2.jpg"), job.files()) << describe(job);
+        EXPECT_TRUE(exists(out + "/C_2.jpg"));
+    }
+    {
+        PhotoExportJob job(items, allPurposes(out, PhotoExportPreset::eConflictOverwrite));
+        runJob(job);
+        ASSERT_TRUE(job.isFinished());
+        EXPECT_EQ(std::vector<std::string>(1, first), job.files()) << describe(job);
+        EXPECT_GT(QFileInfo(QString::fromStdString(first)).lastModified().toSecsSinceEpoch(), past.toSecsSinceEpoch());
+        EXPECT_FALSE(exists(out + "/C_3.jpg"));
+    }
+    {
+        // Two outputs of one export never overwrite each other, whatever the policy.
+        const std::string fresh = folder + "/fresh";
+        std::vector<PhotoExportItem> twice(2, items[0]);
+        PhotoExportJob job(twice, allPurposes(fresh, PhotoExportPreset::eConflictOverwrite));
+        runJob(job);
+        ASSERT_TRUE(job.isFinished());
+        std::vector<std::string> expected;
+        expected.push_back(fresh + "/C.jpg");
+        expected.push_back(fresh + "/C_2.jpg");
+        EXPECT_EQ(expected, job.files()) << describe(job);
+        EXPECT_TRUE(exists(fresh + "/C_2.jpg"));
+    }
+}
+
+TEST_F(PhotoExportFixture, CancelStopsPendingItems)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    makeCatalog(dir);
+    std::vector<PhotoExportItem> items;
+    for (int i = 0; i < 4; ++i) {
+        std::int64_t id = 0;
+        const std::string name = "I" + std::to_string(i) + ".png";
+        addImage(name, &id);
+        items.push_back(templateItem(folder + "/" + name));
+    }
+    const std::string out = folder + "/out";
+    PhotoExportJob job(items, allPurposes(out, PhotoExportPreset::eConflictUniqueName));
+    job.setMaxParallel(1);
+    QObject::connect(&job, &PhotoExportJob::itemChanged, &job, [&job](int index) {
+        if ((index == 0) && (job.item(0).state == PhotoExportJob::eItemDone)) {
+            job.cancel();
+        } }, Qt::QueuedConnection);
+    runJob(job);
+    ASSERT_TRUE(job.isFinished()) << describe(job);
+    EXPECT_TRUE(job.isCancelled());
+    EXPECT_EQ(PhotoExportJob::eItemDone, job.item(0).state) << describe(job);
+    EXPECT_TRUE(exists(out + "/I0.jpg"));
+    EXPECT_EQ(PhotoExportJob::eItemCancelled, job.item(3).state) << describe(job);
+    EXPECT_FALSE(exists(out + "/I3.jpg"));
+    EXPECT_TRUE(job.errors().empty()) << describe(job);
+    EXPECT_EQ(job.itemCount(), job.itemsDone());
+}

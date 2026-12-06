@@ -32,6 +32,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <functional>
 #include <iterator>
@@ -463,6 +464,121 @@ convertColourRow(const FrameSource& frame,
     return true;
 }
 
+template <typename SRCPIX, typename DSTPIX>
+void
+copyOutputRow(const unsigned char* srcRow,
+              int srcComps,
+              unsigned char* dstRow,
+              int dstComps,
+              int width,
+              const std::vector<int>& srcChannels,
+              bool identity)
+{
+    DSTPIX* out = (DSTPIX*)dstRow;
+    if (identity) {
+        std::memcpy(out, srcRow, (std::size_t)width * (std::size_t)dstComps * sizeof(DSTPIX));
+
+        return;
+    }
+    if (!srcRow) {
+        std::fill(out, out + (std::size_t)width * (std::size_t)dstComps, DSTPIX(0));
+
+        return;
+    }
+    const SRCPIX* in = (const SRCPIX*)srcRow;
+    for (int x = 0; x < width; ++x, in += srcComps, out += dstComps) {
+        for (int c = 0; c < dstComps; ++c) {
+            const int s = (c < (int)srcChannels.size()) ? srcChannels[(std::size_t)c] : -1;
+            out[c] = (s >= 0) ? Image::convertPixelDepth<SRCPIX, DSTPIX>(in[s]) : DSTPIX(0);
+        }
+    }
+}
+
+typedef void (*CopyOutputRowFunc)(const unsigned char*, int, unsigned char*, int, int, const std::vector<int>&, bool);
+
+template <typename DSTPIX>
+CopyOutputRowFunc
+copyOutputRowFrom(ImageBitDepthEnum srcDepth)
+{
+    switch (srcDepth) {
+    case eImageBitDepthByte:
+        return &copyOutputRow<unsigned char, DSTPIX>;
+    case eImageBitDepthShort:
+        return &copyOutputRow<unsigned short, DSTPIX>;
+    case eImageBitDepthFloat:
+        return &copyOutputRow<float, DSTPIX>;
+    default:
+        return NULL;
+    }
+}
+
+CopyOutputRowFunc
+copyOutputRowFor(ImageBitDepthEnum srcDepth,
+                 ImageBitDepthEnum dstDepth)
+{
+    switch (dstDepth) {
+    case eImageBitDepthByte:
+        return copyOutputRowFrom<unsigned char>(srcDepth);
+    case eImageBitDepthShort:
+        return copyOutputRowFrom<unsigned short>(srcDepth);
+    case eImageBitDepthFloat:
+        return copyOutputRowFrom<float>(srcDepth);
+    default:
+        return NULL;
+    }
+}
+
+// The rows are copied on the pool from addresses taken on the render thread, which alone holds
+// the images' locks.
+StatusEnum
+copyRegion(const EffectInstance& effect,
+           const Image& source,
+           Image* dst,
+           const RectI& rect,
+           const std::vector<int>& srcChannels)
+{
+    const ImageBitDepthEnum srcDepth = source.getBitDepth();
+    const CopyOutputRowFunc rowFunc = copyOutputRowFor(srcDepth, dst->getBitDepth());
+    if (!rowFunc) {
+        return eStatusFailed;
+    }
+    const int srcComps = (int)source.getComponentsCount();
+    const int dstComps = (int)dst->getComponentsCount();
+    bool identity = (srcDepth == dst->getBitDepth()) && (srcComps == dstComps) && ((int)srcChannels.size() >= dstComps);
+    for (int c = 0; identity && (c < dstComps); ++c) {
+        identity = srcChannels[(std::size_t)c] == c;
+    }
+
+    Image::ReadAccess src(&source);
+    Image::WriteAccess out(dst);
+    const int height = rect.height();
+    std::vector<const unsigned char*> srcRows((std::size_t)height);
+    std::vector<unsigned char*> dstRows((std::size_t)height);
+    for (int y = rect.y1; y < rect.y2; ++y) {
+        srcRows[(std::size_t)(y - rect.y1)] = src.pixelAt(rect.x1, y);
+        dstRows[(std::size_t)(y - rect.y1)] = out.pixelAt(rect.x1, y);
+    }
+
+    const int width = rect.width();
+    const int rowsPerChunk = std::max(1, kMinBandPixels / std::max(1, width));
+    const int chunks = (height + rowsPerChunk - 1) / rowsPerChunk;
+    RenderCancellation cancel(&effect);
+    const std::function<void(int)> body = [&](int chunk) {
+        const int first = chunk * rowsPerChunk;
+        const int last = std::min(height, first + rowsPerChunk);
+        for (int r = first; r < last; ++r) {
+            if (!dstRows[(std::size_t)r]) {
+                continue;
+            }
+            const bool rowIdentity = identity && srcRows[(std::size_t)r];
+            rowFunc(srcRows[(std::size_t)r], srcComps, dstRows[(std::size_t)r], dstComps, width, srcChannels, rowIdentity);
+        }
+    };
+    parallelForCancellable(chunks, appPTR->getNCPUsAvailableForEffect(), cancel, body);
+
+    return eStatusOK;
+}
+
 StatusEnum
 copyPlane(const EffectInstance& effect,
           const ImagePtr& source,
@@ -476,8 +592,7 @@ copyPlane(const EffectInstance& effect,
     const bool hasBoth = source && (both.x2 > both.x1) && (both.y2 > both.y1);
 
     if (hasBoth) {
-        Image::ReadAccess src(source.get());
-        const StatusEnum stat = ChannelCopy::copyChannels(&src, source->getBitDepth(), dst.get(), both, srcChannels, effect);
+        const StatusEnum stat = copyRegion(effect, *source, dst.get(), both, srcChannels);
         if (stat != eStatusOK) {
             return stat;
         }

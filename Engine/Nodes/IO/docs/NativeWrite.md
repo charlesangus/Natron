@@ -39,8 +39,9 @@ lives in `OiioWriteSupport.*`; the output colourspace knobs reuse
   write the input's region of definition as the data window and its format as
   the display window; with it off the data window is the format.
 - **Encoder.** `OiioWriteSupport::writeFile()` pulls rows from a `RowSource` one
-  band (about `kDefaultBandBytes`) at a time and is the only pixel memory held:
-  there is no full-frame copy, and sizes, strides and offsets are 64-bit, so the
+  band (about `kDefaultBandBytes`) at a time and is the only pixel memory held
+  (with, for a half file, the band converted to half on OIIO's thread pool, so
+  OIIO's writer gets native data): there is no full-frame copy, and sizes, strides and offsets are 64-bit, so the
   frame size is bounded by the file format. The file is written under a
   temporary name beside the target and renamed onto it on success; on failure
   or cancellation the temporary is removed and the old file is untouched.

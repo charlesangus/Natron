@@ -245,8 +245,9 @@ const std::size_t kDefaultBandBytes = (std::size_t)16 << 20;
 
 /**
  * @brief Encodes `parts` into the file `path`, pulling the pixels from `rowSource` one band of
- * about `bandBytes` at a time; a tiled part's bands are whole rows of tiles. The band is the only
- * pixel memory held, so the frame size is bounded by the file format alone.
+ * about `bandBytes` at a time; a tiled part's bands are whole rows of tiles. The band, and its
+ * conversion to half for a half part, is the only pixel memory held, so the frame size is bounded
+ * by the file format alone.
  *
  * The file is written under a temporary name beside `path` and renamed onto it once complete, so
  * `path` either keeps its previous content or holds the whole new file. On failure or

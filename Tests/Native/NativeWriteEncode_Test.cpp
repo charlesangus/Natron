@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <fstream>
 #include <functional>
 #include <iterator>
@@ -639,4 +640,83 @@ TEST_F(NativeWriteEncodeTest, TaskGraphRenderHasNoUnplannedPulls)
     for (std::size_t p = 0; p < unplannedPulls.size(); ++p) {
         EXPECT_EQ(0, unplannedPulls[p]) << "pool " << poolSizes[p];
     }
+}
+
+// A 1080p RGBA half EXR holds the input as OIIO's float to half conversion gives it, uncompressed,
+// and a pull of the Write gives the input's own pixels.
+TEST_F(NativeWriteEncodeTest, HalfExrAt1080pHoldsTheInputExactly)
+{
+    const int width = 1920;
+    const int height = 1080;
+    getApp()->getProject()->setOrAddProjectFormat(Format(0, 0, width, height, "nativeWriteEncodeHalfHD", 1.));
+    ASSERT_TRUE(setChoice(_checker, kNativeGeneratorParamExtent, kNativeGeneratorExtentSize));
+    ASSERT_TRUE(setKnobValues(_checker, kNativeGeneratorParamBottomLeft, { 0., 0. }));
+    ASSERT_TRUE(setKnobValues(_checker, kNativeGeneratorParamSize, { (double)width, (double)height }));
+
+    std::list<ImageLayerDesc> layers(1, ImageLayerDesc::getRGBAComponents());
+    std::vector<RenderedPlane> planes;
+    std::string error;
+    ASSERT_TRUE(renderNodePlanesDirect(_checker, kTime, ViewIdx(0), 0, RectI(0, 0, width, height), layers, &planes, &error)) << error;
+    ASSERT_EQ(1u, planes.size());
+    const RenderedPlane source = planes[0];
+    ASSERT_EQ((std::size_t)width * height * 4, source.pixels.size());
+
+    const std::string path = pathOf("hd-half.exr");
+    setFile(path);
+    ASSERT_TRUE(setChoice(_writer, kNatronWriteParamBitDepth, "16f"));
+    ASSERT_TRUE(setChoice(_writer, kNatronWriteParamCompression, "none"));
+
+    planes.clear();
+    ASSERT_TRUE(renderNodePlanesDirect(_writer, kTime, ViewIdx(0), 0, RectI(0, 0, width, height), layers, &planes, &error)) << error;
+    ASSERT_EQ(1u, planes.size());
+    ASSERT_EQ(source.pixels.size(), planes[0].pixels.size());
+    std::size_t pulledMismatches = 0;
+    for (std::size_t i = 0; i < source.pixels.size(); ++i) {
+        if (planes[0].pixels[i] != source.pixels[i]) {
+            ++pulledMismatches;
+        }
+    }
+    EXPECT_EQ(0u, pulledMismatches) << "a pull of the Write differs from its input";
+    ASSERT_FALSE(exists(path)) << "a pull must not write the file";
+
+    renderFrame();
+
+    OIIO::ImageInput::unique_ptr input = OIIO::ImageInput::open(path);
+    ASSERT_TRUE(bool(input)) << OIIO::geterror();
+    const OIIO::ImageSpec spec = input->spec();
+    EXPECT_EQ(width, spec.width);
+    EXPECT_EQ(height, spec.height);
+    ASSERT_EQ(4, spec.nchannels);
+    EXPECT_EQ(OIIO::TypeDesc(OIIO::TypeDesc::HALF), spec.format);
+    EXPECT_TRUE(spec.channelformats.empty());
+    EXPECT_EQ(std::vector<std::string>({ "R", "G", "B", "A" }), spec.channelnames);
+    EXPECT_EQ("none", spec.get_string_attribute("compression"));
+    EXPECT_EQ(0, spec.tile_width);
+    std::vector<std::uint16_t> stored((std::size_t)width * height * 4);
+    ASSERT_TRUE(input->read_image(0, 0, 0, 4, OIIO::TypeDesc::HALF, stored.data())) << input->geterror();
+    input->close();
+
+    std::size_t mismatches = 0;
+    for (int row = 0; row < height; ++row) {
+        const int y = height - 1 - row;
+        for (int x = 0; x < width; ++x) {
+            const float* in = source.pixels.data() + ((std::size_t)y * width + x) * 4;
+            std::uint16_t want[4];
+            ASSERT_TRUE(OIIO::convert_pixel_values(OIIO::TypeDesc::FLOAT, in, OIIO::TypeDesc::HALF, want, 4));
+            const std::uint16_t* got = stored.data() + ((std::size_t)row * width + x) * 4;
+            for (int c = 0; c < 4; ++c) {
+                if (got[c] != want[c]) {
+                    ++mismatches;
+                }
+            }
+        }
+    }
+    EXPECT_EQ(0u, mismatches);
+
+    // Uncompressed scanline chunks are one row each: a y and a size, the row's half pixels, and
+    // the chunk's entry in the offset table. All else is the header, a few kilobytes.
+    const std::size_t pixelBytes = (std::size_t)height * (4 + 4 + (std::size_t)width * 4 * 2 + 8);
+    const std::size_t fileBytes = slurp(path).size();
+    ASSERT_GT(fileBytes, pixelBytes);
+    EXPECT_LT(fileBytes - pixelBytes, (std::size_t)65536);
 }

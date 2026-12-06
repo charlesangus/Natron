@@ -3999,12 +3999,25 @@ TEST_F(USDRenderCyclesDeepTest, DeepMaxSamplesCapsEveryPixel)
     KnobInt* maxSamples = dynamic_cast<KnobInt*>(settings->knob(kRenderDelegateCyclesId, kHydraDeepMaxSamplesKey).get());
     ASSERT_TRUE(maxSamples != nullptr);
     // The host compacts by Deep Max Samples, which hdCycles never sees: changing it recompacts the frame
-    // without making the engine again.
+    // without making the engine again. The knob is in the node's hash, so no cache needs clearing, and
+    // clearing them would drop every Cycles engine.
     const std::uint64_t builds = HydraRender::getEngineBuildCount();
     maxSamples->setValue(2);
-    appPTR->clearAllCaches();
     DeepImagePtr capped;
     ASSERT_TRUE(renderDeepImage(node, &capped));
+    EXPECT_EQ(builds, HydraRender::getEngineBuildCount());
+
+    KnobDouble* alphaCull = dynamic_cast<KnobDouble*>(settings->knob(kRenderDelegateCyclesId, kHydraDeepAlphaCullKey).get());
+    KnobDouble* occlusionCutoff = dynamic_cast<KnobDouble*>(settings->knob(kRenderDelegateCyclesId, kHydraDeepOcclusionCutoffKey).get());
+    ASSERT_TRUE(alphaCull != nullptr);
+    ASSERT_TRUE(occlusionCutoff != nullptr);
+    alphaCull->setValue(0.01);
+    DeepImagePtr culled;
+    ASSERT_TRUE(renderDeepImage(node, &culled));
+    EXPECT_EQ(builds, HydraRender::getEngineBuildCount());
+    occlusionCutoff->setValue(0.9);
+    DeepImagePtr cutOff;
+    ASSERT_TRUE(renderDeepImage(node, &cutOff));
     EXPECT_EQ(builds, HydraRender::getEngineBuildCount());
 
     const std::vector<U32>& counts = capped->getSampleTable().getCounts();

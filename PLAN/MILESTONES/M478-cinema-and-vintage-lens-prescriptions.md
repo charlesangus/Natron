@@ -94,6 +94,18 @@ Each batch transcribes about ten approved designs into `tools/optics/patent-lens
   - verify: a report (PR body and `.local`) with the thresholds and side-by-side bokeh bakes.
   - size: M
 
+- [ ] M478.P2.T14 — Anamorphic lens-table chief-ray aim
+  - files: `Engine/Nodes/Filter/LensTable.{h,cpp}`, `Engine/Optics/Trace.{h,cpp}`, `Engine/Gpu/GpuLensTable.cpp`, `Engine/Gpu/Kernels/opticsTrace.slang` (if the GPU solve mirrors it), `Tests/Native/OpticsPatentLenses_Test.cpp`
+  - approach: LensTable's chief-ray solve fails on anamorphic lenses (1081 failed entries for the Cooke Anamorphic/i 40, 136 for the Master Anamorphic 50; `tracePoint` fails beyond rho 0.25 along x) although the Python tracer traces the same bundles; the entrance pupils differ 16-53 mm between meridians, so a single-pupil chief-ray aim is the likely cause. Diagnose, then aim per meridian (or solve the chief ray robustly) on CPU and GPU alike.
+  - verify: the patent-lens test fails a bake with any failed table entry, and every bundled anamorphic patent lens bakes with none; CPU/GPU table parity as in the existing lens-table tests; `ctest -R 'Optics|LensTable|ZDefocus'` passes.
+  - size: L
+
+- [ ] M478.P2.T15 — Reconstruction merit and compose fixes from calibration
+  - files: `tools/optics/reconstruct/{trace.py,reconstruct.py,calibrate.py,README.md}`, `tools/optics/reconstruct/tests/`, `tools/optics/reconstruct/specs/calibration/`
+  - approach: From P2.T7's calibration: add a tangential-minus-sagittal (astigmatism) residual per meridian at 0.7 and 1.0 field; replace the flat lost-ray penalty with a continuous one (vignetted-height overshoot) so the optimiser keeps a gradient; check attachment field coverage before scaling in compose and scale for the full field; let compose re-optimise the prime's rear group (or its last gap) so BFD and length can meet the spec; make length and front diameter hard bounds rather than weighted residuals; prefer seeds whose aberration character fits the spec (document seed choice). Re-run the calibration.
+  - verify: pytest passes; the calibration rebuilds of the Cooke Anamorphic/i 40 and Master Anamorphic 50 pass `--check` with P2.T7's default thresholds, including T-S ≤ 0.25 mm and spot ≤ 0.06 mm.
+  - size: L
+
 - [ ] M478.P2.T8 — Batch 5: composed front-anamorphic reconstructions
   - files: `tools/optics/reconstruct/specs/`, `tools/optics/patent-lenses/<vendor>/`, `Gui/Resources/Optics/lenses.zmx.gz`, `Tests/Native/OpticsPatentLenses_Test.cpp`
   - approach: The approved front-anamorphic reconstructions (e.g. LOMO, Kowa, Panavision C, B&L, Technovision, Isco), composed per T6 within T7's thresholds.
@@ -160,3 +172,4 @@ Each batch transcribes about ten approved designs into `tools/optics/patent-lens
 - 2026-12-05 — **Batch 4b (PM):** only A18 Sirui 24mm 1.33x shipped. A16 (50mm, traces 44.98), A17 (35mm, traces 36.01, 12/8 elements vs the product's 13/9) and A19 (75mm, traces 82.85, cylinder group not afocal) match their printed tables but miss the stated focal lengths, so they are not the products; held as seeds for the Sirui reconstructions in P2.T12 rather than shipped under traced focal lengths.
 - 2026-12-05 — **P2.T5 (PM):** done in 56225c0249. Overlay `tools/optics/patent-lenses/overlay.txt` (`lens <db id>` blocks add META; `alias <id>` blocks add a renamed entry sharing a DB prescription). Aliases show the bare product name (no tag) and sit in the "Patents and Reconstructions" filter. A lens counts as patent only with `product` or `patent`.
 - 2026-12-05 — **P2.T6 (PM):** done in 9c1a650ce5; pytest 6/6 (Python trace matches trace_lens to 1e-6 on three lenses; Hypergonar + Speed Panchro compose reaches squeeze 2.000). BFD minimum is measured from the last vertex (a 52 mm flange-relative minimum doesn't fit real PL designs); `flange` only feeds the length target. Patent-only seeds live in `tools/optics/reconstruct/seeds/`.
+- 2026-12-05 — **P2.T7 calibration (PM):** done in 2d6bb28430. No blind rebuild passed: astigmatism 5-20x the real lens's (no T-S term in the merit), a flat lost-ray penalty stalled the optimiser, compose couldn't fix BFD/length with a frozen prime, weighted length traded away image quality. Also found that LensTable fails chief-ray solves on the shipped anamorphic patent lenses. New P2.T14 (engine fix) and P2.T15 (method fixes) come before the reconstruction batches. Report: `.local/tmp/m478/calibration/REPORT.md` on the networked host.

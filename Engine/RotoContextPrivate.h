@@ -437,6 +437,10 @@ struct BezierPrivate
     mutable U64 overlayGuiEditGeneration;
     mutable U64 overlayTrackLinkHash;
     mutable Transform::Matrix3x3 overlayTransform;
+    // False while the polygons have the fixed point count; otherwise the power of sqrt(2) step of
+    // the pixel size they were evaluated for.
+    mutable bool overlayAdaptive;
+    mutable int overlayPixelStep;
 
     BezierPrivate(bool isOpenBezier)
         : points()
@@ -466,6 +470,8 @@ struct BezierPrivate
         , overlayGuiEditGeneration(0)
         , overlayTrackLinkHash(0)
         , overlayTransform()
+        , overlayAdaptive(false)
+        , overlayPixelStep(0)
     {
     }
 

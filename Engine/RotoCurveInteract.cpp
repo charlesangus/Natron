@@ -3276,6 +3276,13 @@ bezierOf(const SelectedCP& points)
     return point ? point->getBezier().get() : nullptr;
 }
 
+// The finer axis, so neither axis gets fewer curve points than it needs.
+double
+overlayPixelSize(const std::pair<double, double>& pixelScale)
+{
+    return std::min(pixelScale.first, pixelScale.second);
+}
+
 void
 appendPointer(ContentHasher& hasher,
               const void* p)
@@ -3385,7 +3392,7 @@ RotoCurveInteract::appendCurveItemSignature(double time,
         Transform::Matrix3x3 transform;
         const U64 transformId = isBezier->getOverlayTransformAtTime(time, &transform);
         bool trackLinked = false;
-        BezierOverlayPolygonsConstPtr p = isBezier->getOverlayPolygons(time, featherVisible, transform, &trackLinked);
+        BezierOverlayPolygonsConstPtr p = isBezier->getOverlayPolygons(time, featherVisible, transform, &trackLinked, overlayPixelSize(pixelScale));
         appendPointer(hasher, p.get());
         polygons->push_back(p);
         if (selection.cpsOf(isBezier)) {
@@ -3494,7 +3501,7 @@ RotoCurveInteract::buildCurveItemOverlay(double time,
         /// draw the control points if the bezier is selected
         const bool selected = selection.isSelected(isBezier);
 
-        BezierOverlayPolygonsConstPtr polygons = isBezier->getOverlayPolygons(time, featherVisible);
+        BezierOverlayPolygonsConstPtr polygons = isBezier->getOverlayPolygons(time, featherVisible, overlayPixelSize(pixelScale));
 
         bool locked = item->isLockedRecursive();
         double curveColor[4];

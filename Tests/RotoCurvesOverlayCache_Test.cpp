@@ -62,11 +62,12 @@ NATRON_NAMESPACE_USING
 
 namespace {
 
-// One screen pixel is one canonical unit. Draws are recorded, not rendered.
+// One screen pixel is pixelSize canonical units. Draws are recorded, not rendered.
 class RecordingViewport
     : public OverlaySupport {
 public:
     std::vector<const OverlayDrawList*> drawn;
+    double pixelSize = 1.;
 
     virtual void swapOpenGLBuffers() OVERRIDE FINAL { }
 
@@ -80,8 +81,8 @@ public:
 
     virtual void getPixelScale(double& xScale, double& yScale) const OVERRIDE FINAL
     {
-        xScale = 1.;
-        yScale = 1.;
+        xScale = pixelSize;
+        yScale = pixelSize;
     }
 
 #ifdef OFX_EXTENSIONS_NATRON
@@ -924,6 +925,83 @@ TEST_F(RotoCurvesOverlayCacheTest, ChangingTimeUpdatesTheSelectedPointsBox)
     EXPECT_EQ(1u, redrawPass());
     EXPECT_NEAR(atFirst.left(), _ui->selectedCpsBbox.left(), 1e-6);
     EXPECT_EQ(0u, redrawPass());
+}
+
+// The points per segment of a closed curve's polygon, each segment but the last point it shares.
+static int
+pointsPerSegment(const std::vector<float>& polygon,
+                 int segments)
+{
+    return (int)(polygon.size() / 2) / segments + 1;
+}
+
+// Zooming past a sqrt(2) step of the pixel size evaluates the curves again for the new zoom;
+// zooming within one does not.
+TEST_F(RotoCurvesOverlayCacheTest, ZoomPastAPixelSizeStepRebuildsTheLists)
+{
+    selectPointsOf(1);
+    redrawPass();
+    EXPECT_EQ(0u, redraw());
+    BezierOverlayPolygonsConstPtr atOne = _shapes[1]->getOverlayPolygons(_time, true);
+    ASSERT_TRUE(atOne != nullptr);
+
+    _viewport.pixelSize = 0.5;
+    EXPECT_EQ(3u, redraw());
+    EXPECT_EQ(0u, redraw());
+    BezierOverlayPolygonsConstPtr atHalf = _shapes[1]->getOverlayPolygons(_time, true);
+    ASSERT_TRUE(atHalf != nullptr);
+    EXPECT_NE(atOne.get(), atHalf.get());
+    EXPECT_GT(atHalf->curve.size(), atOne->curve.size());
+    redrawPass();
+    EXPECT_EQ(0u, redrawPass());
+
+    // 0.6 lies in the step starting at 0.5.
+    _viewport.pixelSize = 0.6;
+    EXPECT_EQ(0u, redraw());
+    EXPECT_EQ(atHalf.get(), _shapes[1]->getOverlayPolygons(_time, true).get());
+    EXPECT_EQ(0u, redrawPass());
+
+    _viewport.pixelSize = 1.;
+    EXPECT_EQ(3u, redraw());
+    EXPECT_EQ(0u, redraw());
+}
+
+// A segment gets about one point per kOverlayPixelsPerPoint screen pixels of its length, within
+// the floor and the cap. Each side of the square is a straight 40 unit segment.
+TEST_F(RotoCurvesOverlayCacheTest, SegmentPointCountFollowsItsScreenLength)
+{
+    const BezierPtr& square = _shapes[0];
+    const int sides = 4;
+
+    BezierOverlayPolygonsConstPtr p = square->getOverlayPolygons(_time, true, 1.);
+    ASSERT_TRUE(p != nullptr);
+    EXPECT_EQ(40 / Bezier::kOverlayPixelsPerPoint, pointsPerSegment(p->curve, sides));
+    EXPECT_EQ(40 / Bezier::kOverlayPixelsPerPoint, pointsPerSegment(p->feather, sides));
+
+    p = square->getOverlayPolygons(_time, true, 0.5);
+    EXPECT_EQ(2 * 40 / Bezier::kOverlayPixelsPerPoint, pointsPerSegment(p->curve, sides));
+    EXPECT_EQ(2 * 40 / Bezier::kOverlayPixelsPerPoint, pointsPerSegment(p->feather, sides));
+
+    // Sized for the finer end of the zoom band 0.6 falls in.
+    p = square->getOverlayPolygons(_time, true, 0.6);
+    EXPECT_EQ(2 * 40 / Bezier::kOverlayPixelsPerPoint, pointsPerSegment(p->curve, sides));
+
+    p = square->getOverlayPolygons(_time, true, 0.25);
+    EXPECT_EQ(4 * 40 / Bezier::kOverlayPixelsPerPoint, pointsPerSegment(p->curve, sides));
+
+    p = square->getOverlayPolygons(_time, true, 4.);
+    EXPECT_EQ(Bezier::kOverlayMinPointsPerSegment, pointsPerSegment(p->curve, sides));
+
+    p = square->getOverlayPolygons(_time, true, 0.01);
+    EXPECT_EQ(Bezier::kOverlayMaxPointsPerSegment, pointsPerSegment(p->curve, sides));
+
+    // The polygon still runs along the square's sides.
+    for (std::size_t i = 0; i + 1 < p->curve.size(); i += 2) {
+        const double x = p->curve[i];
+        const double y = p->curve[i + 1];
+        const bool onSide = (std::abs(x - 10.) < 1e-3) || (std::abs(x - 50.) < 1e-3) || (std::abs(y - 20.) < 1e-3) || (std::abs(y + 20.) < 1e-3);
+        EXPECT_TRUE(onSide) << x << " " << y;
+    }
 }
 
 TEST(OverlayDrawListSequence, ListsKeepTheirAddressAndOnlyChangedOnesRebuild)

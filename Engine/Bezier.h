@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <limits>
 #include <list>
 #include <set>
 #include <string>
@@ -64,6 +65,17 @@ struct BezierOverlayPolygons {
 };
 
 typedef std::shared_ptr<const BezierOverlayPolygons> BezierOverlayPolygonsConstPtr;
+
+/**
+ * @brief How many points a Bezier segment evaluated with nbPointsPerSegment -1 gets: one per
+ * unitsPerPoint of its control polygon's length, in the space it is evaluated in, within
+ * [minPoints, maxPoints].
+ **/
+struct BezierSegmentDensity {
+    double unitsPerPoint = 4.;
+    int minPoints = 2;
+    int maxPoints = std::numeric_limits<int>::max();
+};
 
 /**
  * @class A base class for all items made by the roto context
@@ -458,9 +470,10 @@ public:
                             bool finished,
                             int nBPointsPerSegment,
                             const Transform::Matrix3x3& transform,
-                            std::list<std::list<ParametricPoint> >* points,
-                            std::list<ParametricPoint >* pointsSingleList,
-                            RectD* bbox);
+                            std::list<std::list<ParametricPoint>>* points,
+                            std::list<ParametricPoint>* pointsSingleList,
+                            RectD* bbox,
+                            const BezierSegmentDensity& density = BezierSegmentDensity());
     static void point_line_intersection(const Point &p1,
                                         const Point &p2,
                                         const Point &pos,
@@ -493,18 +506,18 @@ public:
                                     RectD* bbox) const;
 
 private:
-
     void evaluateAtTime_DeCasteljau_internal(bool useGuiCurves,
-                                    double time,
-                                    unsigned int mipmapLevel,
+                                             double time,
+                                             unsigned int mipmapLevel,
 #ifdef ROTO_BEZIER_EVAL_ITERATIVE
-                                    int nbPointsPerSegment,
+                                             int nbPointsPerSegment,
 #else
-                                    double errorScale,
+                                             double errorScale,
 #endif
-                                    std::list<std::list<ParametricPoint> >* points,
-                                    std::list<ParametricPoint >* pointsSingleList,
-                                    RectD* bbox) const;
+                                             std::list<std::list<ParametricPoint>>* points,
+                                             std::list<ParametricPoint>* pointsSingleList,
+                                             RectD* bbox,
+                                             const BezierSegmentDensity& density = BezierSegmentDensity()) const;
 
 public:
 
@@ -546,7 +559,6 @@ public:
                                                  RectD* bbox) const;
 
 private:
-
     void evaluateFeatherPointsAtTime_DeCasteljau_internal(bool useGuiCurves,
                                                           double time,
                                                           unsigned int mipmapLevel,
@@ -556,9 +568,10 @@ private:
                                                           double errorScale,
 #endif
                                                           bool evaluateIfEqual,
-                                                          std::list<std::list<ParametricPoint>  >* points,
-                                                          std::list<ParametricPoint >* pointsSingleList,
-                                                          RectD* bbox) const;
+                                                          std::list<std::list<ParametricPoint>>* points,
+                                                          std::list<ParametricPoint>* pointsSingleList,
+                                                          RectD* bbox,
+                                                          const BezierSegmentDensity& density = BezierSegmentDensity()) const;
 
 public:
 
@@ -570,21 +583,37 @@ public:
 
     /**
      * @brief The polygons the viewer overlay draws at time, evaluated from the GUI copy, with the
-     * feather when withFeather is true. The last result is kept until the shape, its GUI copy or
-     * its transform changes, or another time is asked for. Main thread only.
+     * feather when withFeather is true, for a viewport where one screen pixel is pixelSize
+     * canonical units. Each segment gets about one point per kOverlayPixelsPerPoint pixels of its
+     * control polygon, within [kOverlayMinPointsPerSegment, kOverlayMaxPointsPerSegment]. pixelSize
+     * is quantised to a power of sqrt(2), rounding down, so a zoom inside one step keeps the
+     * result. The last result is kept until the shape, its GUI copy, its transform or the pixel
+     * size step changes, or another time is asked for. Main thread only.
+     **/
+    BezierOverlayPolygonsConstPtr getOverlayPolygons(double time, bool withFeather, double pixelSize) const;
+
+    /**
+     * @brief getOverlayPolygons() at the pixel size step of the last result, or with
+     * kOverlayMaxPointsPerSegment points per segment when none was evaluated yet.
      **/
     BezierOverlayPolygonsConstPtr getOverlayPolygons(double time, bool withFeather) const;
 
     /**
      * @brief getOverlayPolygons() for a caller that already has getOverlayTransformAtTime() at time
      * in transform. Sets *trackLinked, when given, to hasTrackLinks(), which deciding whether the
-     * result still holds reads anyway.
+     * result still holds reads anyway. A pixelSize that is not positive and finite keeps the last
+     * result's step.
      **/
-    BezierOverlayPolygonsConstPtr getOverlayPolygons(double time, bool withFeather, const Transform::Matrix3x3& transform, bool* trackLinked) const;
+    BezierOverlayPolygonsConstPtr getOverlayPolygons(double time, bool withFeather, const Transform::Matrix3x3& transform, bool* trackLinked, double pixelSize) const;
+
+    static constexpr int kOverlayPixelsPerPoint = 4;
+    static constexpr int kOverlayMinPointsPerSegment = 4;
+    static constexpr int kOverlayMaxPointsPerSegment = 100;
 
     /**
      * @brief The box around the curve and the feather of the getOverlayPolygons() result kept, padded
-     * for rounding, when that result still holds at time and has the feather; false otherwise, with
+     * for rounding, when that result still holds at time, at whatever pixel size it was evaluated
+     * for, and has the feather; false otherwise, with
      * nothing evaluated. Every control point, feather point and point of a curve or feather segment
      * lies in it; tangent handles need not. transform is set to getOverlayTransformAtTime() at time either way. Main thread only.
      **/

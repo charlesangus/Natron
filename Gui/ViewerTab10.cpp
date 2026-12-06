@@ -354,12 +354,13 @@ ViewerTab::pausePlayback()
         }
     }
     abortRendering();
-    for (ViewerTab* tab : tabs) {
-        if (std::find(playing.begin(), playing.end(), tab) == playing.end()) {
+    for (ViewerTab* tab : playing) {
+        // A pause never resumes: with a restart allowed, the render of the paused frame would play on.
+        tab->getInternalNode()->getRenderEngine()->setPlaybackAutoRestartEnabled(false);
+    }
+    if (playing.empty()) {
+        for (ViewerTab* tab : tabs) {
             tab->renderTimelineFrameIfStale(true);
-        } else {
-            // A pause never resumes: with a restart allowed, the render of the paused frame would play on.
-            tab->getInternalNode()->getRenderEngine()->setPlaybackAutoRestartEnabled(false);
         }
     }
 }
@@ -384,8 +385,11 @@ ViewerTab::showPausedFrameOnceStopped()
         // A seek like the user's, which renders every viewer at the frame.
         timeline->seekFrame(frame, false, nullptr, eTimelineChangeReasonOtherSeek);
         incrementCounterProperty(_imp->viewer, "natronPauseFrameRenders");
-    } else {
-        renderTimelineFrameIfStale(true);
+    } else if (Gui* gui = getGui()) {
+        // The other tabs were left alone while the scheduler could still move the timeline.
+        for (ViewerTab* tab : gui->getViewersList()) {
+            tab->renderTimelineFrameIfStale(true);
+        }
     }
     incrementCounterProperty(_imp->viewer, "natronPausedFrameShown");
 }
@@ -548,6 +552,8 @@ ViewerTab::onEngineStarted(bool forward)
 {
     _imp->staleCueTiming.setPlayback(true, _imp->staleCueClock.elapsed());
     refreshStaleCue();
+    // Playback started again by any route: a pending return to the paused frame no longer applies.
+    _imp->pausedFrame.reset();
 
     Gui* gui = getGui();
     if (!gui) {

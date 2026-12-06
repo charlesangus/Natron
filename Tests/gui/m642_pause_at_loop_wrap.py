@@ -1,5 +1,8 @@
-"""A pause leaves every viewer on the frame the timeline was on when it was paused, in the 3D view and
-in the 2D viewer, at a loop wrap and at a bounce turn.
+"""A pause leaves every viewer on the frame the timeline was on when it was paused: in the 3D view at a
+loop wrap and at a bounce turn, and in the 2D viewer at a loop wrap.
+
+The build must publish the natronPausedFrame, natronPausedFrameShown and natronDisplayedFrame viewer
+properties; without them the script stops at the first check that needs one.
 
 Each 3D round invalidates the frames (a knob edit), shows the last frame, and plays from it, so the
 frame the timeline moves to next is still being evaluated when the pause lands. A sampling timer pauses the
@@ -162,11 +165,6 @@ try:
     def invalidate_3d(n):
         wrangle.getParam("snippet").setValue("@P.y += %.4f * sin(@Frame * 0.3 + @P.x * 4.0);" % (0.25 + 0.001 * n))
 
-    def keep_2d_cache(n):
-        # A 2D frame renders too fast to be caught in flight; the pause lands between the timeline's move
-        # and the next frame's display instead, which leaves the view just as far behind.
-        pass
-
     def pause_pass(name, mode, shown, invalidate):
         section(name)
         pv().setPlaybackMode(mode)
@@ -186,9 +184,8 @@ try:
                 pv().pause()
                 continue
             frame = state["paused_at"]
-            check(frame is not None, "round %d: the pause recorded the timeline's frame" % n)
-            if frame is None:
-                continue
+            require(frame is not None, "round %d: the pause recorded the timeline's frame (natronPausedFrame is not published; "
+                    "this build lacks the pause instrumentation)" % n)
             stale = state["shown_after_pause"] != frame
             reached += 1 if stale else 0
             report("NOTE round %d: paused on frame %d (sampled %d), view %r right after the pause"
@@ -233,7 +230,9 @@ try:
         require(viewer.connectInput(0, checker), "connect the Viewer to the CheckerBoard")
         ok = yield ("until", lambda: image_frame() is not None, STARTUP_TIMEOUT_S)
         require(ok, "the 2D viewer shows an image")
-        yield from pause_pass("2d-loop", LOOP, image_frame, keep_2d_cache)
+        # A 2D frame renders too fast to be caught in flight; the pause lands between the timeline's move
+        # and the next frame's display instead, which leaves the view just as far behind.
+        yield from pause_pass("2d-loop", LOOP, image_frame, lambda n: None)
         yield from no_extra_render("2d-idle", image_frame)
 
     run(steps())

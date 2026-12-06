@@ -590,7 +590,7 @@ private Q_SLOTS:
     void refreshCameraExposureControls();
 
 private:
-    // Renders the timeline's frame in this tab if it is not frozen, tracking or playing and shows another.
+    // Renders the timeline's frame in this tab if it is not playing or doing partial updates and shows another.
     // Unless afterAbort, a current-frame render still running is taken to bring the frame.
     void renderTimelineFrameIfStale(bool afterAbort);
     // Drops every viewer's pending return to its paused frame, as playback starts again.

@@ -275,6 +275,8 @@ struct RawNeuralDenoise::Geometry {
 
 struct RawNeuralDenoise::Policy {
     std::string file;
+    bool fp16 = false;
+    bool fp16Storage = false;
     int tile = kDefaultTile;
     bool matchGain = true;
     bool mirrorCropped = true;
@@ -546,6 +548,8 @@ RawNeuralDenoise::resolvePolicy(double time,
         return std::nullopt;
     }
     p.file = resolved->files.front();
+    p.fp16 = resolved->entry->fp16;
+    p.fp16Storage = resolved->entry->fp16Storage;
 
     const QJsonObject attributes = QJsonDocument::fromJson(QByteArray::fromStdString(resolved->config.attributesJson)).object();
     const std::string kind = resolved->config.inputKind;
@@ -859,7 +863,10 @@ RawNeuralDenoise::renderOp(const RenderActionArgs& args,
         spec.outChannels = 3;
         spec.linearBlend = true;
         try {
-            const std::shared_ptr<InferenceSession> session = InferenceSession::open(p.file, AiSessionOptions::fromPreferences(AiGraphOptimization::eAll));
+            AiSessionOptions sessionOptions = AiSessionOptions::fromPreferences(AiGraphOptimization::eAll);
+            sessionOptions.float16 = p.fp16;
+            sessionOptions.float16Storage = p.fp16Storage;
+            const std::shared_ptr<InferenceSession> session = InferenceSession::open(p.file, sessionOptions);
             // runTiled reports a session without exactly one input.
             const std::vector<int64_t> shape = (session->inputs().size() == 1) ? session->inputs().front().shape : std::vector<int64_t>();
             if ((shape.size() == 4) && (((shape[2] > 0) && (shape[2] != p.tile)) || ((shape[3] > 0) && (shape[3] != p.tile)))) {

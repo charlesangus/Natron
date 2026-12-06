@@ -1419,7 +1419,7 @@ in. That holds even when ONNX Runtime itself runs on CUDA or MIGraphX.
 is unavailable. In that case the node posts
 `setPersistentMessage(eMessageTypeError, ...)` and fails the render; it never
 renders black or passes the input through quietly. The message is
-`InferenceBackend::process()->unavailableReason()`:
+`InferenceBackend::forModel(<the model file>)->unavailableReason()`:
 - when "AI Enabled" is off, `InferenceBackend::disabledReason()`, "AI is disabled in
   Preferences";
 - otherwise, the paths the loader tried and why each one failed.

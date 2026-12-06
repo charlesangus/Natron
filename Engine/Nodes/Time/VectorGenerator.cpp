@@ -641,9 +641,10 @@ VectorGenerator::purgeCaches()
 
 std::shared_ptr<InferenceSession>
 VectorGenerator::neuralSession(const std::string& path,
+                               const AiModelEntry& entry,
                                std::string* message)
 {
-    const AiSessionOptions options = AiSessionOptions::fromPreferences(AiGraphOptimization::eAll);
+    const AiSessionOptions options = AiSessionOptions::forModel(entry, AiGraphOptimization::eAll);
     std::lock_guard<std::mutex> locker(_sessionMutex);
     if (_session && (_sessionPath == path) && !(options < _sessionOptions) && !(_sessionOptions < options)) {
         return _session;
@@ -656,7 +657,7 @@ VectorGenerator::neuralSession(const std::string& path,
         _session.reset();
         _sessionPath.clear();
         _sessionOptions = AiSessionOptions();
-        const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::process();
+        const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::forModel(path);
         *message = (backend && !backend->available()) ? backend->unavailableReason() : std::string(e.what());
     }
 
@@ -1082,7 +1083,7 @@ VectorGenerator::renderOp(const RenderActionArgs& args,
                 return eStatusFailed;
             }
             std::string openError;
-            const std::shared_ptr<InferenceSession> session = neuralSession(resolved->files.front(), &openError);
+            const std::shared_ptr<InferenceSession> session = neuralSession(resolved->files.front(), *resolved->entry, &openError);
             if (!session) {
                 updateFormatMessage(openError);
 

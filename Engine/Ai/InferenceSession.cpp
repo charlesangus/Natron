@@ -39,6 +39,8 @@
 
 #include "Engine/Ai/AiLog.h"
 #include "Engine/Ai/InferenceBackend.h"
+#include "Engine/Ai/ModelRegistry.h"
+#include "Engine/Ai/NcnnBackend.h"
 #include "Engine/AppManager.h"
 #include "Engine/GpuContext.h"
 #include "Engine/Settings.h"
@@ -134,20 +136,30 @@ AiSessionOptions::fromPreferences(AiGraphOptimization optimization)
     return options;
 }
 
+AiSessionOptions
+AiSessionOptions::forModel(const AiModelEntry& entry,
+                           AiGraphOptimization optimization)
+{
+    AiSessionOptions options = fromPreferences(optimization);
+
+    options.float16 = entry.fp16;
+    options.float16Storage = entry.fp16Storage;
+
+    return options;
+}
+
 bool
 AiSessionOptions::operator<(const AiSessionOptions& other) const
 {
-    return std::tie(device, gpuIndex, threads, optimization, gpuUuid, float16) < std::tie(other.device, other.gpuIndex, other.threads, other.optimization, other.gpuUuid, other.float16);
+    return std::tie(device, gpuIndex, threads, optimization, gpuUuid, float16, float16Storage) < std::tie(other.device, other.gpuIndex, other.threads, other.optimization, other.gpuUuid, other.float16, other.float16Storage);
 }
 
 std::string
-InferenceSession::deviceGateKey(AiDeviceEnum device,
+InferenceSession::deviceGateKey(const std::string& modelPath,
+                                AiDeviceEnum device,
                                 int gpuIndex)
 {
-    // Only ncnn runs on Vulkan, and ONNX Runtime never sees the device.
-    const std::shared_ptr<const InferenceBackend> backend = (device == eAiDeviceVulkan) ? InferenceBackend::ncnn() : InferenceBackend::process();
-
-    return backend->deviceGateKey(device, gpuIndex);
+    return InferenceBackend::forModel(modelPath)->deviceGateKey(device, gpuIndex);
 }
 
 void
@@ -211,7 +223,16 @@ InferenceSession::open(const std::string& modelPath,
     if (ec) {
         throw AiError(modelPath + ": " + ec.message());
     }
-    const CacheKey key { modelPath, (int64_t)mtime.time_since_epoch().count(), options, backend.get() };
+    int64_t stamp = (int64_t)mtime.time_since_epoch().count();
+    if (NcnnBackend::isModelPath(modelPath)) {
+        // The weights live in the sibling .bin, so replacing only it must reopen the session.
+        const std::filesystem::file_time_type weights = std::filesystem::last_write_time(NcnnBackend::weightsPath(modelPath), ec);
+        if (ec) {
+            throw AiError(modelPath + ": " + ec.message());
+        }
+        stamp = stamp * 31 + (int64_t)weights.time_since_epoch().count();
+    }
+    const CacheKey key { modelPath, stamp, options, backend.get() };
     Cache& c = cache();
     std::promise<std::shared_ptr<InferenceSession>> promise;
     {

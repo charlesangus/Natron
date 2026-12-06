@@ -89,6 +89,8 @@ enum class AiGraphOptimization {
     eAll,
 };
 
+struct AiModelEntry;
+
 struct AiSessionOptions {
     // eAiDeviceAuto tries the GPU devices the backend chooses for Auto, in its order, then the CPU.
     AiDeviceEnum device = eAiDeviceAuto;
@@ -104,6 +106,8 @@ struct AiSessionOptions {
     std::string gpuUuid;
     // Whether the GPU may store and compute in float16. Off keeps a float32 model's precision.
     bool float16 = false;
+    // Whether the GPU may store the weights as float16 while computing in float32.
+    bool float16Storage = false;
 
     /**
      * @brief device, gpuIndex and threads from Preferences, with its NATRON_AI_DEVICE override
@@ -111,6 +115,9 @@ struct AiSessionOptions {
      * while that is not running.
      **/
     static AiSessionOptions fromPreferences(AiGraphOptimization optimization);
+
+    // fromPreferences() with the float16 choices the model's manifest entry allows.
+    static AiSessionOptions forModel(const AiModelEntry& entry, AiGraphOptimization optimization);
 
     bool operator<(const AiSessionOptions& other) const;
 };
@@ -150,11 +157,11 @@ public:
     static std::size_t cacheSize();
 
     /**
-     * @brief The physical device a run on this device and GPU index occupies, as
-     * InferenceBackend::process() computes it (InferenceBackend::deviceGateKey()), or
-     * InferenceBackend::ncnn() for eAiDeviceVulkan. Runs whose keys match share one device gate.
+     * @brief The physical device a run of modelPath on this device and GPU index occupies, as the
+     * model's backend computes it (InferenceBackend::forModel(), InferenceBackend::deviceGateKey()).
+     * Runs whose keys match share one device gate, whichever backend runs them.
      **/
-    static std::string deviceGateKey(AiDeviceEnum device, int gpuIndex);
+    static std::string deviceGateKey(const std::string& modelPath, AiDeviceEnum device, int gpuIndex);
 
     /**
      * @brief A test hook called at the start of every run with the shapes of the model's inputs, in

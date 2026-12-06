@@ -481,8 +481,8 @@ configure(::ncnn::Option& opt,
     opt.num_threads = (options.threads > 0) ? options.threads : std::max(1, ::ncnn::get_physical_cpu_count());
     opt.use_vulkan_compute = gpu.has_value();
     // ncnn defaults these on, which would store and run a float32 model at half precision.
-    opt.use_fp16_packed = options.float16;
-    opt.use_fp16_storage = options.float16;
+    opt.use_fp16_packed = options.float16 || options.float16Storage;
+    opt.use_fp16_storage = options.float16 || options.float16Storage;
     opt.use_fp16_arithmetic = options.float16;
     opt.use_fp16_uniform = options.float16;
 }

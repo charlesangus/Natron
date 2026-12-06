@@ -438,16 +438,16 @@ TEST_F(AiAbortTiming, AnAbortDuringAFastRunDiscardsItsOutputs)
 
 TEST_F(AiInferenceSession, ProvidersOnOnePhysicalDeviceShareAGateKey)
 {
-    EXPECT_EQ(InferenceSession::deviceGateKey(eAiDeviceMigraphx, 0), InferenceSession::deviceGateKey(eAiDeviceRocm, 0));
-    EXPECT_EQ(InferenceSession::deviceGateKey(eAiDeviceMigraphx, 1), InferenceSession::deviceGateKey(eAiDeviceRocm, 1));
-    EXPECT_NE(InferenceSession::deviceGateKey(eAiDeviceRocm, 0), InferenceSession::deviceGateKey(eAiDeviceRocm, 1));
-    EXPECT_NE(InferenceSession::deviceGateKey(eAiDeviceCuda, 0), InferenceSession::deviceGateKey(eAiDeviceRocm, 0));
-    EXPECT_NE(InferenceSession::deviceGateKey(eAiDeviceOpenvino, 0), InferenceSession::deviceGateKey(eAiDeviceRocm, 0));
-    EXPECT_NE(InferenceSession::deviceGateKey(eAiDeviceOpenvino, 0), InferenceSession::deviceGateKey(eAiDeviceCuda, 0));
-    EXPECT_NE(InferenceSession::deviceGateKey(eAiDeviceCpu, 0), InferenceSession::deviceGateKey(eAiDeviceCuda, 0));
-    EXPECT_EQ(InferenceSession::deviceGateKey(eAiDeviceCpu, 0), InferenceSession::deviceGateKey(eAiDeviceCpu, 3));
-    EXPECT_EQ(InferenceSession::deviceGateKey(eAiDeviceRocm, 1), AiTest::backend()->deviceGateKey(eAiDeviceRocm, 1));
-    EXPECT_EQ(InferenceSession::deviceGateKey(eAiDeviceCuda, 2), AiTest::backend()->deviceGateKey(eAiDeviceCuda, 2));
+    EXPECT_EQ(InferenceSession::deviceGateKey("model.onnx", eAiDeviceMigraphx, 0), InferenceSession::deviceGateKey("model.onnx", eAiDeviceRocm, 0));
+    EXPECT_EQ(InferenceSession::deviceGateKey("model.onnx", eAiDeviceMigraphx, 1), InferenceSession::deviceGateKey("model.onnx", eAiDeviceRocm, 1));
+    EXPECT_NE(InferenceSession::deviceGateKey("model.onnx", eAiDeviceRocm, 0), InferenceSession::deviceGateKey("model.onnx", eAiDeviceRocm, 1));
+    EXPECT_NE(InferenceSession::deviceGateKey("model.onnx", eAiDeviceCuda, 0), InferenceSession::deviceGateKey("model.onnx", eAiDeviceRocm, 0));
+    EXPECT_NE(InferenceSession::deviceGateKey("model.onnx", eAiDeviceOpenvino, 0), InferenceSession::deviceGateKey("model.onnx", eAiDeviceRocm, 0));
+    EXPECT_NE(InferenceSession::deviceGateKey("model.onnx", eAiDeviceOpenvino, 0), InferenceSession::deviceGateKey("model.onnx", eAiDeviceCuda, 0));
+    EXPECT_NE(InferenceSession::deviceGateKey("model.onnx", eAiDeviceCpu, 0), InferenceSession::deviceGateKey("model.onnx", eAiDeviceCuda, 0));
+    EXPECT_EQ(InferenceSession::deviceGateKey("model.onnx", eAiDeviceCpu, 0), InferenceSession::deviceGateKey("model.onnx", eAiDeviceCpu, 3));
+    EXPECT_EQ(InferenceSession::deviceGateKey("model.onnx", eAiDeviceRocm, 1), AiTest::backend()->deviceGateKey(eAiDeviceRocm, 1));
+    EXPECT_EQ(InferenceSession::deviceGateKey("model.onnx", eAiDeviceCuda, 2), AiTest::backend()->deviceGateKey(eAiDeviceCuda, 2));
 }
 
 TEST_F(AiAbortTiming, AnAbortStopsARunningModelWithin200Milliseconds)

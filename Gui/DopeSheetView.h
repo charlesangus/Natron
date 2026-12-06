@@ -166,6 +166,13 @@ public:
      **/
     Q_INVOKABLE QVariantList selectedKeyframeRows() const;
 
+    /**
+     * @brief Takes the node labelled 'nodeLabel' out of the dope sheet while its settings panel
+     * stays open, so a GUI check can time a node's edits with and without its dope sheet rows
+     * under otherwise identical panels. Returns false if the dope sheet had no such node.
+     **/
+    Q_INVOKABLE bool removeNodeRows(const QString& nodeLabel);
+
 public Q_SLOTS:
     void redraw() OVERRIDE FINAL;
 

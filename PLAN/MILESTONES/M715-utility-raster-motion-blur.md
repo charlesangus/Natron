@@ -5,7 +5,7 @@ Utility raster mode's motion blur renders one full pass per time sample, so cost
 - **Lead option (user, 2026-11-30): stochastic rasterization.** Draw each moving triangle once as its swept hull over the shutter. Give each pixel sub-sample its own time, using sample-rate shading at 8x or 16x MSAA, so 32 samples take 2-4 passes over moving prims only. The fragment shader tests coverage and computes depth and attributes at that sample's time, so the depth test resolves overlaps per sample. Static prims draw once as usual. Add per-object sample counts by screen-space velocity. References: Akenine-Moller et al. 2007, "Stochastic Rasterization using Time-Continuous Triangles"; McGuire et al. 2010, "Real-Time Stochastic Rasterization on Conventional GPU Architectures".
 - **Worth exploring (user): analytic time coverage.** Compute the exact time interval each triangle covers each pixel, keep the intervals in per-pixel lists in the style of order-independent transparency, and resolve visibility by depth over time. Possibly exact and noise-free, but per-pixel memory is unbounded and the resolve is complex. Reference: Gribel et al. 2011, "Analytical Motion Blur Rasterization with Compression".
 
-Phase 715.1 is that measurement: a stochastic prototype scored against a 1024-pass reference, with the decision going to the user before Phases 2-5 start. Utility Raster runs on Vulkan through `Engine/Gpu` with Slang kernels (not OpenGL); every raster pipeline is single-sample today (`GpuRaster.cpp` `rasterizationSamples = 1`). Each per-pass sample costs about 5.6 ms at 1080p and Raster-32 is bound by CPU recording (M514 Decisions), so the expected saving is in per-pass recording, submits and raster setup: shaded samples do not go down.
+Phase 715.1 was that measurement: a stochastic prototype scored against a 1024-pass reference, with the decision going to the user before Phases 2-5 start. Utility Raster runs on Vulkan through `Engine/Gpu` with Slang kernels (not OpenGL); every raster pipeline is single-sample today (`GpuRaster.cpp` `rasterizationSamples = 1`). Each per-pass sample costs about 5.6 ms at 1080p and Raster-32 is bound by CPU recording (M514 Decisions), so the expected saving is in per-pass recording, submits and raster setup: shaded samples do not go down.
 
 Acceptance sketch:
 - 32-sample-quality motion blur on moving prims costs a few passes, not 32.
@@ -46,13 +46,13 @@ Acceptance sketch:
   - verify: GPU tests mirroring the translating quad, spin and stripe smear tests in `Tests/Scene/NatronUtilityRaster_Test.cpp` pass in the new mode within a noise bound.
   - size: L
 
-- [ ] M715.P1.T3 — Quality and cost measurement test and bench
+- [x] M715.P1.T3 — Quality and cost measurement test and bench
   - files: `Tests/Scene/NatronUtilityRaster_Test.cpp` (a `[ BENCH ]` part), `tools/bench/utility_raster_bench.py`
   - approach: 4 scenes (overlapping fast quads, spinning card, deforming mesh, static plus moving projected plate); reference = 1024 per-pass passes; RMSE, mean error and error in the overlap region for per-pass-32 and stochastic 4x/8x/16x at N = 32 and 64; passes, submits, raster timestamps and profile stages.
   - verify: runs on lavapipe and prints every record.
   - size: M
 
-- [ ] M715.P1.T4 — Cloud GPU run and user decision
+- [x] M715.P1.T4 — Cloud GPU run and user decision
   - files: this file's Decisions
   - approach: cloud-gpu skill on an RTX 3060-class VM at 1080p, before and after in one sitting, two reps; put the numbers and the lead / analytic / keep-per-pass trade-offs to the user.
   - verify: the numbers and the user's decision are recorded.
@@ -60,84 +60,79 @@ Acceptance sketch:
 
 **Verification gate:** P1 GPU tests green in PR CI; VM numbers recorded; user decision recorded. Phases 715.2-715.5 apply only if the user picks the lead option.
 
-## Phase 715.2: Swept hulls
+## Phase 715.2: Attribution and cleanup
 
-- [ ] M715.P2.T1 — Production hull generation
-  - files: `RasterStochastic.slang`, `GpuTracer.cpp`
-  - approach: a convex hull (up to 6 vertices) per triangle per segment; bound the slerp path conservatively; detect near-plane crossings; handle camera motion.
-  - verify: a GPU test where every covered sample of the per-pass render at the same time falls inside the hull.
+- [ ] M715.P2.T1 — Attribute the frame wall outside the renderer and the unstaged time; fix the bench
+  - files: `tools/bench/utility_raster_bench.py` (:178-181, :655-657, stage tables), `Engine/RenderScheduler.cpp` (~1864), the host OFX render/fetch path for the Write, `Engine/GpuRegionTask.cpp` (~553), `Engine/Nodes/Scene/Utility/Wavefront.cpp` (~2063), `WavefrontGpu.cpp` (~3195-3330)
+  - approach: fix `percentile` (it is called with 95 where it takes 0.95; return None on an empty list). Print the stage tables for frame 1 and frames 2+ separately. Add profile spans for the Write's input fetch, colour transform, encode and file write, and for the scene evaluation between renders (`settings_summary` USDRender.cpp ~903, `prepare_render` ~2328). Add Utility scopes for recorder begin/end, camera steps and per-pass `render()` entry. Add a sequence mode (`app.render(writer,1,N)`) next to the one-frame renders, to see whether Write(n) overlaps render(n+1).
+  - verify: in a lavapipe run, named spans cover ≥90% of a warm frame's wall time and per-pass unstaged is ≤0.15 ms; the viewer section completes.
+  - size: M
+- [ ] M715.P2.T2 — Remove the stochastic prototype
+  - files: the stochastic files and code from f072043049: `RasterStochastic.slang`, `RasterHitsStochastic.slang`, `RasterDraw.slang`, stochastic paths in `GpuTracer`, `WavefrontGpu.cpp`, `Wavefront.cpp` (~2048-2060), the `NATRON_UTILITY_STOCHASTIC_RASTER` switch, its tests and bench part, and the P1.T1 multisample raster code in `Engine/Gpu` with its test
+  - approach: delete outright (no backward compatibility). The per-pass Raster path is unchanged.
+  - verify: the per-pass Raster tests (NatronUtilityRaster*, GpuRaster) are unchanged and green.
+  - size: M
+
+**Verification gate:** VM rerun prints the attribution tables, frame 1 and frames 2+ split; the bench finishes the viewer section; release gate green.
+
+## Phase 715.3: Per-frame cost
+
+- [ ] M715.P3.T1 — Write task cost (conditional on P2.T1 naming the cause: fetch copy, an identity colour transform, single-threaded encode)
+  - files: chosen from what P2.T1 finds (Write fetch path, the EXR writer)
+  - approach: skip identity colour transforms, avoid the extra host copy, encode on multiple threads sized for the hardware range.
+  - verify: the written EXR is byte-identical before and after; the Write span shrinks.
+  - size: M
+- [ ] M715.P3.T2 — Reuse the settings summary and render setup across frames
+  - files: `Engine/Nodes/Scene/USDRender.cpp` (~903, ~2328), the settings/setup reuse counters
+  - approach: key reuse on the stage version plus whether each value is time-dependent; a new time sample re-reads only what is animated.
+  - verify: `settings_summary_reuse` > 0 on frames 2+; the animated-settings tests stay green.
+  - size: M
+- [ ] M715.P3.T3 — Keep shade tables and textures across render-setting changes
+  - files: `Wavefront.cpp` (740, 898), `WavefrontGpu.cpp` (1126, 3236-3276, 1329), the snapshot version source
+  - approach: Samples, Seed or Mode changes must not bump the material/texture versions; fold the warm-frame single-table upload (`submitAndWait`) into the first pass's submission.
+  - verify: a test changes Samples and asserts `shade_tables_uploaded` is unchanged; `uploads` ≤0.5 ms on a warm frame.
+  - size: M
+- [ ] M715.P3.T4 — Overlap Write(n) with render(n+1) in sequence renders (conditional on P2.T1 showing they run serially)
+  - files: `Engine/RenderScheduler.cpp`
+  - approach: two frames in flight, bounded by the memory budget; cancel stops both.
+  - verify: sequence throughput rises; a stop test drops the second frame within the time bound.
+  - size: M
+
+**Verification gate (RTX 3060, 1080p):** warm renderer fixed cost ≤5 ms; Write span ≤60 ms (if P3.T1 applies); first frame after a Samples change ≤1.3× a warm frame; frame wall at 1 sample ≤0.15 s (from ~0.30 s).
+
+## Phase 715.4: Per-pass cost
+
+- [ ] M715.P4.T1 — One pass loop inside the executor
+  - files: `Wavefront.cpp` (2063-2078), `WavefrontGpu.{h,cpp}`
+  - approach: hoist the version, table and tracer checks out of the loop; give `WavefrontGpu` a call that records N passes; only the per-pass camera and time change between passes.
+  - verify: output bit-identical to per-pass `render()`; per-pass unstaged ≤0.1 ms.
+  - size: M
+- [ ] M715.P4.T2 — Raster and compute in one submission, submissions kept in flight
+  - files: `WavefrontGpu.cpp` (2465-2495, Recorder, `keepsOpen` ~1760, `recordWorkFor` 1747), `Engine/Gpu/GpuRecord.{h,cpp}`
+  - approach: record a pass's draw into the compute recorder when one queue does both (keep the two-queue path as the fallback); keep two submissions in flight with double-buffered rays/hits so CPU recording overlaps GPU work; size submissions against `kSubmitTargetNs` so cancel stays fast; mind VRAM on modest GPUs.
+  - verify: submits per pass ≤0.3; a stop test with a time bound; lavapipe green.
   - size: L
-
-- [ ] M715.P2.T2 — Multi-segment, moving-camera and near-plane fallback tests
-  - files: `Tests/Scene/NatronUtilityRaster_Test.cpp`
-  - approach: one test per edge case above.
-  - verify: they pass on lavapipe.
+- [ ] M715.P4.T3 — GPU raster cost per pass (conditional on a timestamp split of clear, draw and hits copy)
+  - files: `WavefrontGpu.cpp` `rasterHits`, `RasterHits.slang`, `Engine/Gpu/GpuRaster.cpp`
+  - approach: clear only what the draw doesn't overwrite, or fuse the hits write into the shading read.
+  - verify: `raster_gpu_ms_per_pass` drops; IDs and AOVs bit-identical.
   - size: M
 
-**Verification gate:** Raster tests green in PR CI; a hull-overdraw counter in the profile.
+**Verification gate (RTX 3060, 1080p):** ≤2.2 ms per pass on a warm frame (≤1.6 if P4.T3 lands); frame wall at 32 samples ≤0.22 s (from ~0.35 s).
 
-## Phase 715.3: Time per sample, shaded per sample
+## Phase 715.5: Ship
 
-- [ ] M715.P3.T1 — Sample time and jitter scheme with film weights
-  - files: `Wavefront.{h,cpp}`, the FilmPick/FilmScatter kernels
-  - approach: per-pixel permuted strata across passes; filter weights for fixed sample positions keep every sample weighing the same.
-  - verify: a unit test of the strata and weights.
+- [ ] M715.P5.T1 — VM bench, GUI check, UAT
+  - files: `tools/bench/README.md`, this file's Decisions, a UAT steps `.md`
+  - approach: before and after in one sitting, 2 reps, frame 1 and frames 2+ reported separately; release gate with `--gui` (a viewer motion-blur scene, checking what is drawn); UAT AppImage with steps.
+  - verify: the gates above met and recorded; UAT accepted.
   - size: M
 
-- [ ] M715.P3.T2 — Per-sample `RasterHits` with the camera at the sample's time
-  - files: `RasterHits.slang`, `WavefrontGpu.cpp`
-  - approach: batch sizing holds S times the rays.
-  - verify: the stripe and overlap tests match per-pass within bounds.
-  - size: L
+**Verification gate:** release gate with `--gui` green; VM numbers recorded; UAT accepted.
 
-- [ ] M715.P3.T3 — Cutouts in the stochastic pass
-  - files: `RasterCutout.slang` logic, `RasterStochastic.slang`
-  - approach: reuse the cutout test per sample.
-  - verify: the holes test passes in stochastic mode.
-  - size: M
+## Open questions
 
-- [ ] M715.P3.T4 — AOV parity in stochastic mode
-  - files: `Tests/Scene/NatronUtilityRaster_Test.cpp`
-  - approach: depth, ids, Cryptomatte and motion-vector AOVs compared with per-pass.
-  - verify: the parity tests pass.
-  - size: M
-
-**Verification gate:** NatronUtilityRaster and the AOV tests green in PR CI with stochastic as the default path.
-
-## Phase 715.4: Static prims and sample counts by velocity
-
-- [ ] M715.P4.T1 — Static prims (camera static) drawn with plain MSAA, no hull or sample shading
-  - files: `GpuTracer.cpp`, `RasterStochastic.slang`
-  - approach: split static and moving draws.
-  - verify: ids match per-pass.
-  - size: M
-
-- [ ] M715.P4.T2 — Per-pixel sample target from screen velocity
-  - files: `Wavefront.cpp`, `WavefrontGpu.cpp`, film kernels
-  - approach: the target comes from the largest screen velocity covering the pixel; converged pixels stop shading; the film normalises by samples taken.
-  - verify: a static plus moving test shows fewer shaded samples and equal error.
-  - size: L
-
-**Verification gate:** PR CI green; the profile shows samples shaded per frame.
-
-## Phase 715.5: Fallback, cancel, ship
-
-- [ ] M715.P5.T1 — Per-frame choice between stochastic and per-pass (capability, near plane), with the reason in the profile and warning; the env switch becomes the agreed control.
-  - size: M
-- [ ] M715.P5.T2 — Cancel: a third cost mode in learned pass sizing (`WavefrontGpu.cpp` ~1716-1744) and a stop test with a time bound.
-  - size: M
-- [ ] M715.P5.T3 — Overlap scene references: ≤256 px half-float compressed crops recorded in the published image, plus a final VM bench.
-  - size: M
-- [ ] M715.P5.T4 — Docs and a UAT AppImage with its steps .md.
-  - size: M
-
-**Verification gate:** release gate with `--gui` green; VM bench shows 32-sample-quality error at fewer passes and lower GPU time; UAT accepted.
-
-## Open questions (for the user, at P1.T4 at the latest)
-
-- Spike also an MSAA-free variant (one fragment per pixel loops over N samples and resolves with 64-bit atomic-min into a sample buffer; no multisample images, 32 samples in one pass, needs int64 atomics)?
-- A frame-level fallback to per-pass when any moving prim can't use the stochastic path: acceptable, or must one frame mix both?
-- Automatic, or a visible Raster Motion Blur knob?
+- Answered 2026-12-05 by the user's decision to drop the stochastic path (see Decisions): the MSAA-free variant, the frame-level fallback and the knob question no longer apply.
 
 ## Decisions
 - 2026-12-05 (production profile, natron-executor-1): RTX 3060, 1080p Write via utility_raster_bench.sh (`.local/vast/runs/cloud-gpu-20261205T233558Z`). Raster frames 2+: 0.30/0.35/0.45 s at 16/36/64 passes, fit 0.43 s at 32. The renderer fixed cost is about 80 ms (shade_tables ~40-50 ms rebuilt every frame, uploads ~14 ms, unstaged ~16 ms). Per pass is about 2.3 ms (submits 1.65 ms CPU, raster 0.84, gpu_submit_wait 1.29). About 190 ms per frame is outside the renderer and unattributed. The bench's host-film write_tile/idle-gap numbers do not apply in production: the film is on the device and passes pipeline. The bench's viewer section crashed (percentile on an empty list).

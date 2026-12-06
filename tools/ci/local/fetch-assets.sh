@@ -18,13 +18,15 @@
 #   build/assets/lensfun/                  (lensfun, linked statically into
 #                                           Natron itself, with its lens
 #                                           database)
+#   build/assets/ncnn/                     (ncnn with its Vulkan backend, linked
+#                                           statically; LICENSE.txt alongside)
 #   build/assets/onnxruntime/              (the official ONNX Runtime CPU
 #                                           release: headers for the build,
 #                                           the library for the bundle)
 #
 # A second run does no network or compile work if the plugin bundles already look
 # complete and the plugin stamp matches the pins below, and rawspeed's and
-# lensfun's installs and the ONNX Runtime unpack are complete and their own
+# lensfun's and ncnn's installs and the ONNX Runtime unpack are complete and their own
 # stamps match their pins.
 #
 # --- Why the plugins are BUILT here, not downloaded -----------------------
@@ -267,6 +269,13 @@ DARKTABLE_MASTER_REF="fee19b421fdbf1bddd74307b68499943394993b6"
 LENSFUN_REPO="https://github.com/lensfun/lensfun.git"
 LENSFUN_REF="052c3ec6380aaa172caa6d7ea3a5eaafe0b052da"
 
+# NCNN_REF: Tencent/ncnn at the commit of release tag 20261020. Built
+# statically with its Vulkan backend (ncnn's bundled glslang comes in through
+# the submodules clone_at_ref initialises), with its own stamp, into a
+# directory CI caches.
+NCNN_REPO="https://github.com/Tencent/ncnn.git"
+NCNN_REF="7e36d25cb153092ba87a60530455c7376fedf452"
+
 # ONNXRUNTIME_VERSION: microsoft/onnxruntime's official Linux x64 CPU release,
 # downloaded prebuilt and checked against the sha256 below. Natron never links
 # it: Engine/Ai includes onnxruntime_c_api.h and dlopen()s the library at run
@@ -296,6 +305,10 @@ LENSFUN_PREFIX="${ASSETS_DIR}/lensfun"
 LENSFUN_STAMP="${LENSFUN_PREFIX}/.natron-lensfun-pin"
 LENSFUN_WANT="lensfun=${LENSFUN_REF} recipe=1"
 
+NCNN_PREFIX="${ASSETS_DIR}/ncnn"
+NCNN_STAMP="${NCNN_PREFIX}/.natron-ncnn-pin"
+NCNN_WANT="ncnn=${NCNN_REF} recipe=1"
+
 ONNXRUNTIME_PREFIX="${ASSETS_DIR}/onnxruntime"
 ONNXRUNTIME_STAMP="${ONNXRUNTIME_PREFIX}/.natron-onnxruntime-pin"
 ONNXRUNTIME_WANT="onnxruntime=${ONNXRUNTIME_VERSION} sha256=${ONNXRUNTIME_SHA256}"
@@ -318,6 +331,12 @@ if [[ "${CHECK_PINS}" -eq 1 ]]; then
         echo "fetch-assets.sh: ${LENSFUN_PREFIX} was not built at the pinned ref." >&2
         echo "  built:  $(cat "${LENSFUN_STAMP}" 2>/dev/null || echo "<no stamp>")" >&2
         echo "  pinned: ${LENSFUN_WANT}" >&2
+        pins_ok=0
+    fi
+    if [ ! -f "${NCNN_STAMP}" ] || [ "$(cat "${NCNN_STAMP}")" != "${NCNN_WANT}" ]; then
+        echo "fetch-assets.sh: ${NCNN_PREFIX} was not built at the pinned ref." >&2
+        echo "  built:  $(cat "${NCNN_STAMP}" 2>/dev/null || echo "<no stamp>")" >&2
+        echo "  pinned: ${NCNN_WANT}" >&2
         pins_ok=0
     fi
     if [ ! -f "${ONNXRUNTIME_STAMP}" ] || [ "$(cat "${ONNXRUNTIME_STAMP}")" != "${ONNXRUNTIME_WANT}" ]; then
@@ -891,6 +910,68 @@ CONFIG
     rm -rf "${LENSFUN_PREFIX}"
     mv "${LENSFUN_STAGE}" "${LENSFUN_PREFIX}"
     echo "[lensfun] done -> ${LENSFUN_PREFIX}"
+fi
+
+# ---------------------------------------------------------------------------
+# ncnn (built from source, linked statically)
+# ---------------------------------------------------------------------------
+#
+# Flags:
+#   NCNN_VULKAN=ON, NCNN_SIMPLEVK=ON -- the Vulkan backend, loading the Vulkan
+#                                       loader at run time instead of linking it.
+#   NCNN_SHARED_LIB=OFF              -- libncnn.a; CMAKE_POSITION_INDEPENDENT_CODE
+#                                       makes it linkable into any Natron target.
+#   NCNN_BUILD_TOOLS/EXAMPLES/BENCHMARK/TESTS=OFF -- only the library is needed.
+#   CMAKE_INSTALL_LIBDIR=lib         -- not lib64, so the paths below are fixed.
+#
+# ncnn installs no licence file, so LICENSE.txt is copied beside the install.
+NCNN_LIB="${NCNN_PREFIX}/lib/libncnn.a"
+NCNN_CONFIG="${NCNN_PREFIX}/lib/cmake/ncnn/ncnnConfig.cmake"
+NCNN_LICENSE="${NCNN_PREFIX}/LICENSE.txt"
+
+if [ -f "${NCNN_STAMP}" ] && [ "$(cat "${NCNN_STAMP}")" = "${NCNN_WANT}" ] \
+    && [ -f "${NCNN_LIB}" ] && [ -f "${NCNN_CONFIG}" ] && [ -f "${NCNN_LICENSE}" ]; then
+    echo "[ncnn] already built at the pinned ref -- skipping."
+    echo "[ncnn]   ${NCNN_WANT}"
+else
+    echo "[ncnn] building ncnn from source..."
+    echo "[ncnn]   ${NCNN_WANT}"
+
+    mkdir -p "${PLUGINS_SRC_DIR}"
+    NCNN_SRC="${PLUGINS_SRC_DIR}/ncnn"
+    NCNN_BUILD="${PLUGINS_SRC_DIR}/ncnn-build"
+    NCNN_STAGE="${NCNN_PREFIX}.partial"
+    clone_at_ref "${NCNN_REPO}" "${NCNN_REF}" "${NCNN_SRC}"
+
+    rm -rf "${NCNN_BUILD}"
+    cmake -S "${NCNN_SRC}" -B "${NCNN_BUILD}" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_LIBDIR=lib \
+        -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+        -DNCNN_VULKAN=ON \
+        -DNCNN_SIMPLEVK=ON \
+        -DNCNN_SHARED_LIB=OFF \
+        -DNCNN_BUILD_TOOLS=OFF \
+        -DNCNN_BUILD_EXAMPLES=OFF \
+        -DNCNN_BUILD_BENCHMARK=OFF \
+        -DNCNN_BUILD_TESTS=OFF \
+        > /dev/null
+    cmake --build "${NCNN_BUILD}" -j "$(nproc)"
+
+    rm -rf "${NCNN_STAGE}"
+    cmake --install "${NCNN_BUILD}" --prefix "${NCNN_STAGE}" > /dev/null
+    cp "${NCNN_SRC}/LICENSE.txt" "${NCNN_STAGE}/LICENSE.txt"
+    for installed in lib/libncnn.a lib/cmake/ncnn/ncnnConfig.cmake include/ncnn/net.h LICENSE.txt; do
+        if [ ! -f "${NCNN_STAGE}/${installed}" ]; then
+            echo "[ncnn] ERROR: the install produced no ${installed}" >&2
+            exit 1
+        fi
+    done
+
+    echo "${NCNN_WANT}" > "${NCNN_STAGE}/.natron-ncnn-pin"
+    rm -rf "${NCNN_PREFIX}"
+    mv "${NCNN_STAGE}" "${NCNN_PREFIX}"
+    echo "[ncnn] done -> ${NCNN_PREFIX}"
 fi
 
 # ---------------------------------------------------------------------------

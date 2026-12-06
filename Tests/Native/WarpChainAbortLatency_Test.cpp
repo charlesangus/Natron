@@ -506,13 +506,26 @@ protected:
         return true;
     }
 
+    void regionOfDefinitionPixels(const NodePtr& node,
+                                  RectI* pixels)
+    {
+        const EffectInstancePtr effect = node->getEffectInstance();
+        RectD rod;
+        bool isProjectFormat = false;
+        ASSERT_EQ(eStatusOK, effect->getRegionOfDefinition_public(effect->getRenderHash(), kRenderTime, RenderScale::identity, ViewIdx(0), &rod, &isProjectFormat))
+            << node->getScriptName_mt_safe();
+        ASSERT_FALSE(rod.isNull() || rod.isInfinite()) << node->getScriptName_mt_safe();
+        *pixels = rod.toPixelEnclosing(0, effect->getTimeInvariantMetadata()->getPixelAspectRatio(-1));
+    }
+
     void renderUnaborted(const NodePtr& node,
+                         const RectI& window,
                          int threadBudget,
                          double* ms)
     {
         const AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
         const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
-        RenderThread run(node, chainWindow(), abortInfo, threadBudget, false);
+        RenderThread run(node, window, abortInfo, threadBudget, false);
 
         if (!run.waitFor(kUnabortedGuard)) {
             // ~RenderThread joins the render, and only an abort ends it within the join's guard.
@@ -571,7 +584,16 @@ protected:
         if (rendersWarpField) {
             ASSERT_TRUE(setKnobValues(chain.warp, kSplineWarpParamFieldResolution, { kWarmFieldResolution }));
         }
-        ASSERT_NO_FATAL_FAILURE(renderUnaborted(node, 0, nullptr));
+        ASSERT_NO_FATAL_FAILURE(renderUnaborted(node, chainWindow(), 0, nullptr));
+        // SplineWarp's grid reaches up to two field steps past the window, so each step reads its
+        // input over a different region; the input's region of definition bounds all of them.
+        if (targetIsWarp && !emptyCaches) {
+            const NodePtr source = node->getInput(kSplineWarpInputSource);
+            ASSERT_NE(source, nullptr);
+            RectI sourceWindow;
+            ASSERT_NO_FATAL_FAILURE(regionOfDefinitionPixels(source, &sourceWindow));
+            ASSERT_NO_FATAL_FAILURE(renderUnaborted(source, sourceWindow, 0, nullptr));
+        }
 
         double unabortedMs = std::numeric_limits<double>::max();
         for (int run = 0; run < kTimedRuns; ++run) {
@@ -581,7 +603,7 @@ protected:
             dropCaches();
             takeInputExecutions(node);
             double ms = 0.;
-            ASSERT_NO_FATAL_FAILURE(renderUnaborted(node, kWholeFrameThreads, &ms));
+            ASSERT_NO_FATAL_FAILURE(renderUnaborted(node, chainWindow(), kWholeFrameThreads, &ms));
             unabortedMs = std::min(unabortedMs, ms);
             // An aborted input render records no execution, so the timed renders, whose caches
             // the aborted one shares, are where the inputs are seen to be served warm.

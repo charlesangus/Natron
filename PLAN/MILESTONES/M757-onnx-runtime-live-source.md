@@ -41,6 +41,8 @@
 
 - 2026-12-05 — Gate 1 green (run 47599709072): the cold fetch ran, 1265/1265 tests passed, the AppImage staged ORT. PR #577 review round 1 (Claude Opus; Codex quota spent): 8 findings, 7 fixed and 1 declined (shared extract helper: the scripts share no library) in f4b091876a. `install-ort-gpu.sh` now reads the CUDA major from the provider's `libcudart.so.N` NEEDED entry instead of assuming 12, and warns on driver/runtime/cuDNN mismatches. Rebased on main; gate 2 rebuilds the assets cold again.
 
+- 2026-12-06 — Gate 2 green (run 47609762072, cold assets again). Rebased onto main fd8982b928 (M764, test timing only) as ba3826a327; PR #577 is out of draft, and its PR CI is the check on current main.
+
 ## Phase 757.1: Move the pin
 
 - [x] M757.P1.T1 — Confirm the NuGet package and record its URL and sha256

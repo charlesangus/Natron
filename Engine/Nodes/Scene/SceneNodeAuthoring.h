@@ -208,6 +208,14 @@ void appendLiveTextureSource(const LiveTextureSource& source,
                              ContentHasher* h);
 
 /**
+ * @brief Whether the image source reads is a texture paint's Paint Only output, whose colour is
+ * already multiplied by its coverage. A consumer whose shader does not multiply the colour by the
+ * alpha itself sets LiveTextureSource::premultiplied from it, so that the store serves the colour
+ * as rendered.
+ **/
+bool isPremultipliedPaintSource(const LiveTextureSource& source);
+
+/**
  * @brief Records source as authored in edit's layer, over edit's frames, and returns it as
  * recorded: its getUri(frame) is what the layer authors at frame, and its getWindow(frame) where
  * that texture lies over the image, found without rendering. A varying UDIM source's

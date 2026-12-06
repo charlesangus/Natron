@@ -6952,6 +6952,85 @@ TEST_F(USDTexturePaintTest, PaintOnlyStrokesStayPremultipliedWhereTheyOverlap)
     EXPECT_EQ(0u, unpremultiplied);
 }
 
+namespace {
+// Stores the texture source gives as a viewer's prepare() would, and counts the texels of it whose
+// alpha is partial, and of those the ones whose colour exceeds the alpha, which a premultiplied
+// colour never does.
+void
+countStoredTexels(const LiveTextureSource& source,
+                  double time,
+                  std::size_t* soft,
+                  std::size_t* exceeding)
+{
+    std::atomic<int> failed(-1);
+    std::thread preparer([&]() { failed = LiveTextureStore::instance().prepare(LiveTextureSourceList(1, source), time); });
+    EXPECT_TRUE(pumpUntil([&]() { return failed.load() != -1; }, 60000));
+    preparer.join();
+    ASSERT_EQ(0, failed.load());
+    const LiveTextureBufferConstPtr buffer = LiveTextureStore::instance().find(source.getUri(time));
+    ASSERT_TRUE(bool(buffer));
+    *soft = 0;
+    *exceeding = 0;
+    for (int y = 0; y < buffer->getHeight(); ++y) {
+        const float* row = buffer->getRow(y);
+        for (int x = 0; x < buffer->getWidth(); ++x) {
+            const float* t = row + std::size_t(x) * 4;
+            if ((t[3] > 0.05f) && (t[3] < 0.95f)) {
+                ++*soft;
+                for (int c = 0; c < 3; ++c) {
+                    if (t[c] > t[3] + 1e-3f) {
+                        ++*exceeding;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+} // anonymous namespace
+
+TEST_F(USDTexturePaintTest, PaintOnlyLiveTextureIsServedPremultipliedWhereTheConsumerReadsNoOpacity)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedQuads(dir, &session);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    setPaintOnly(paint, true);
+    RotoStrokeItemPtr green = addBrushStroke(paint, session, eRotoStrokeTypeSolid, "green", kRedU, 0.5);
+    setColor(green, 0., 1., 0.);
+    green->getBrushHardnessKnob()->setValue(0.);
+    EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint); }, 30000));
+
+    NodePtr consumer = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLAYERTEXTUREPAINT));
+    ASSERT_TRUE(bool(consumer));
+    const double time = paint->getRotoContext()->getTimelineCurrentTime();
+    LiveTextureSource straight;
+    std::string error;
+    ASSERT_TRUE(SceneNodeAuthoring::getOwnLiveTextureSource(*paint->getEffectInstance(), *consumer->getEffectInstance(), "rgba", &straight, &error));
+    EXPECT_FALSE(straight.premultiplied);
+    ASSERT_TRUE(SceneNodeAuthoring::isPremultipliedPaintSource(straight));
+
+    LiveTextureSource premultiplied = straight;
+    premultiplied.premultiplied = SceneNodeAuthoring::isPremultipliedPaintSource(premultiplied);
+    std::size_t soft = 0;
+    std::size_t exceeding = 0;
+    countStoredTexels(premultiplied, time, &soft, &exceeding);
+    EXPECT_GT(soft, 0u) << "a soft brush leaves partial coverage";
+    EXPECT_EQ(0u, exceeding) << "the colour is the paint scaled by its coverage";
+
+    std::size_t softStraight = 0;
+    std::size_t exceedingStraight = 0;
+    countStoredTexels(straight, time, &softStraight, &exceedingStraight);
+    EXPECT_GT(exceedingStraight, 0u) << "a source not served premultiplied keeps the colour divided by its alpha";
+
+    setPaintOnly(paint, false);
+    LiveTextureSource overBase;
+    ASSERT_TRUE(SceneNodeAuthoring::getOwnLiveTextureSource(*paint->getEffectInstance(), *consumer->getEffectInstance(), "rgba", &overBase, &error));
+    EXPECT_FALSE(SceneNodeAuthoring::isPremultipliedPaintSource(overBase));
+}
+
 // Multi-Stroke adds every pen stroke to one item, so laying the item again whole would make each
 // stroke cost all the strokes before it.
 TEST_F(USDTexturePaintTest, EachDirectPenStrokeLaysOnlyItsOwnDabs)

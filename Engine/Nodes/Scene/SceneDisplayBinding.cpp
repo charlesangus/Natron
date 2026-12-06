@@ -444,6 +444,8 @@ SceneDisplayBinding::apply(const ScenePayload& base,
         if (!SceneNodeAuthoring::getOwnLiveTextureSource(source, consumer, texture.imageLayer, &bound.live, &udimError)) {
             continue;
         }
+        // The binding reads no opacity from the alpha, so nothing else multiplies the colour by it.
+        bound.live.premultiplied = SceneNodeAuthoring::isPremultipliedPaintSource(bound.live);
         if (!udimError.empty()) {
             messages->push_back(EffectInstance::tr("The UDIM tiles declared by %1 are ignored, and its %2 layer is shown as a single texture: %3.")
                                     .arg(qs(bound.live.nodeName))

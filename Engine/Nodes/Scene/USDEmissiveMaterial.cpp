@@ -207,7 +207,10 @@ USDEmissiveMaterial::authorLayer(const SceneLayerEdit& edit,
     const PXR_NS::UsdShadeInput scale = textured ? texture.CreateInput(PXR_NS::TfToken("scale"), PXR_NS::SdfValueTypeNames->Float4) : PXR_NS::UsdShadeInput();
     const PXR_NS::UsdShadeOutput rgb = textured ? texture.CreateOutput(PXR_NS::TfToken("rgb"), PXR_NS::SdfValueTypeNames->Float3) : PXR_NS::UsdShadeOutput();
     if (hasLive) {
-        const LiveTextureSource recorded = SceneNodeAuthoring::recordLiveTexture(edit, live);
+        // Storm multiplies the colour by the alpha the opacity reads, so only a texture whose alpha is not the opacity is served premultiplied.
+        LiveTextureSource input = live;
+        input.premultiplied = !useAlpha->getValue() && SceneNodeAuthoring::isPremultipliedPaintSource(input);
+        const LiveTextureSource recorded = SceneNodeAuthoring::recordLiveTexture(edit, input);
         textured = textured && fileInput
             && authorValue(fileInput.GetAttr(), edit, recorded.varying, [&recorded](double frame) { return PXR_NS::SdfAssetPath(recorded.getUri(frame)); })
             && SceneNodeAuthoring::connectLiveTextureCoordinates(stage, edit, path.AppendChild(PXR_NS::TfToken(kTransformName)), recorded, readerOutput, st);

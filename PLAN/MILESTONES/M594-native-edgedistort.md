@@ -52,3 +52,4 @@ A native **EdgeDistort** node, part of the edge-extend family (`PLAN/DECISIONS/2
 - 2026-12-05 — Filter slope term clamped to ±4; zero-displacement pixels copy exactly. Reads past the source are black; output RoD grows by Amount. Blur and slope in absolute coordinates for bit-exact tiles; nothing cached.
 - 2026-12-05 — GPU: blurx, blury, displace, plate, warp kernels; gpuWeight = gpuSizeScaledWeight(max(blur reach, amount)); edge mask plane renders on the CPU.
 - 2026-12-05 — Code 01016c22a0; gate1 run 47597267879.
+- 2026-12-06 — Merged into F39 - Edge Extend Family as c5190b39a9 (PR #587) after gate6 run 47701335350 on F39 with M593 and main; UAT at the Feature (user).

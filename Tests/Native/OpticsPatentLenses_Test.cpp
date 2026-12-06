@@ -103,7 +103,7 @@ TEST(OpticsPatentLenses, TheArchiveHoldsCheckedPatentLenses)
     std::string error;
     ASSERT_TRUE(database().load(&error)) << error;
     EXPECT_TRUE(database().loadFailures().empty()) << database().loadFailures().front();
-    EXPECT_GE(checkedPatentLensIds().size(), 23u);
+    EXPECT_GE(checkedPatentLensIds().size(), 28u);
 }
 
 TEST_P(OpticsPatentLens, Parses)
@@ -124,6 +124,21 @@ TEST_P(OpticsPatentLens, FocalLengthAndFNumberMatchTheSource)
     EXPECT_NEAR(lens->statedFocalLength, facts.effectiveFocalLength, 0.02 * lens->statedFocalLength);
     ASSERT_GT(lens->statedFNumber, 0.);
     EXPECT_NEAR(lens->statedFNumber, facts.paraxialFNumber, 0.05 * lens->statedFNumber);
+}
+
+TEST_P(OpticsPatentLens, SqueezeMatchesTheSource)
+{
+    const LensInfo* lens = info();
+    ASSERT_NE(nullptr, lens);
+    const Prescription rx = prescription();
+    EXPECT_EQ(rx.isAnamorphic(), lens->statedSqueeze > 0.);
+    if (!rx.isAnamorphic()) {
+        return;
+    }
+    double traced = 0.;
+    std::string error;
+    ASSERT_TRUE(squeeze(rx, &traced, &error)) << error;
+    EXPECT_NEAR(lens->statedSqueeze, traced, 0.02 * lens->statedSqueeze);
 }
 
 TEST_P(OpticsPatentLens, FocusesAtFiveMetres)
@@ -155,7 +170,10 @@ TEST_P(OpticsPatentLens, BakesABokehTable)
     p.focusDistanceMm = kFocusDistanceMm;
     std::string error;
     std::shared_ptr<const LensTable> table = LensTable::build(prescription(), catalogue(), p, &error);
-    EXPECT_NE(nullptr, table) << error;
+    ASSERT_NE(nullptr, table) << error;
+    if (lens->statedSqueeze > 0.) {
+        EXPECT_NEAR(lens->statedSqueeze, table->squeeze(), 0.02 * lens->statedSqueeze);
+    }
 }
 
 INSTANTIATE_TEST_CASE_P(Bundled, OpticsPatentLens, ::testing::ValuesIn(checkedPatentLensIds()));

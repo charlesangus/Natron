@@ -157,6 +157,8 @@ namespace Optics {
                 info->statedFocalLength = std::max(0., std::atof(value.c_str()));
             } else if (key == "fnum") {
                 info->statedFNumber = std::max(0., std::atof(value.c_str()));
+            } else if (key == "squeeze") {
+                info->statedSqueeze = std::max(0., std::atof(value.c_str()));
             } else if (key == "notes") {
                 info->notes = value;
             }

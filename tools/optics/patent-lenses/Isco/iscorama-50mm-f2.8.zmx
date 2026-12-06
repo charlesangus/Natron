@@ -1,0 +1,130 @@
+#META product: Isco 1.5x anamorphic 50mm f/2.8
+#META patent: US 3,517,984
+#META example: Table I
+#META confidence: likely
+#META source: https://patents.google.com/patent/US3517984A, https://en.wikipedia.org/wiki/Iscorama
+#META character: Front-anamorphic 1.5x squeeze with oval bokeh and strong horizontal streak flares from the uncoated-era cylinder group.
+#META efl: 50
+#META fnum: 2.8
+#META squeeze: 1.414
+#META notes: stop: from F#, f/2.8 chosen in the vertical (Y) meridian with the stop midway in the 0.0954 air space after the base lens's negative element (L8); the patent states no stop or f-number. Scaled from unit focal length to a 50mm vertical focal length; the patent's fX 0.707 gives a 1.414 squeeze, sold as 1.5x. L9's printed nd 1.63555 is a misprint for 1.62555: the patent's power column (+0.370563, +1.438006) needs 1.62555. The patent's front cylinder group has X power only. Rims from the paraxial bundle for a 36 x 24 mm frame.
+VERS 161019 507 33785
+MODE SEQ
+NAME US 3,517,984 Table I
+UNIT MM X W X CM MR CPMM
+FNUM 2.8 0
+SURF 0
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ INFINITY
+SURF 1
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 2.195
+  GLAS ___BLANK 1 0 1.57125 55.9 0 0 0 0 0 0
+  DIAM 28.95 1 0 0 1 ""
+SURF 2
+  TYPE STANDARD
+  CURV 0.01683643404 0 0 0 0 ""
+  DISZ 0.43
+  DIAM 28.2 1 0 0 1 ""
+SURF 3
+  TYPE STANDARD
+  CURV 0.01677852349 0 0 0 0 ""
+  DISZ 6.68
+  GLAS ___BLANK 1 0 1.57125 55.9 0 0 0 0 0 0
+  DIAM 27.1 1 0 0 1 ""
+SURF 4
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 3.34
+  DIAM 23.25 1 0 0 1 ""
+SURF 5
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 -82.815
+  PARM 2 0
+  DISZ 2.86
+  GLAS ___BLANK 1 0 1.62286 60 0 0 0 0 0 0
+  DIAM 23.25 1 0 0 1 ""
+SURF 6
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 33.905
+  PARM 2 0
+  DISZ 8.11
+  GLAS ___BLANK 1 0 1.62408 36.1 0 0 0 0 0 0
+  DIAM 23.55 1 0 0 1 ""
+SURF 7
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 117.375
+  PARM 2 0
+  DISZ 23.44
+  DIAM 21.8 1 0 0 1 ""
+SURF 8
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 368.855
+  PARM 2 0
+  DISZ 3.15
+  GLAS ___BLANK 1 0 1.62408 36.1 0 0 0 0 0 0
+  DIAM 16.55 1 0 0 1 ""
+SURF 9
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 54
+  PARM 2 0
+  DISZ 5.535
+  GLAS ___BLANK 1 0 1.62286 60 0 0 0 0 0 0
+  DIAM 16.05 1 0 0 1 ""
+SURF 10
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 -81.67
+  PARM 2 0
+  DISZ 1.5
+  DIAM 15.15 1 0 0 1 ""
+SURF 11
+  TYPE STANDARD
+  CURV 0.05259006048 0 0 0 0 ""
+  DISZ 4.2
+  GLAS ___BLANK 1 0 1.62555 57.8 0 0 0 0 0 0
+  DIAM 11.7 1 0 0 1 ""
+SURF 12
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 4.77
+  DIAM 11.7 1 0 0 1 ""
+SURF 13
+  TYPE STANDARD
+  CURV -0.03615982643 0 0 0 0 ""
+  DISZ 0.67
+  GLAS ___BLANK 1 0 1.63004 35.5 0 0 0 0 0 0
+  DIAM 8.35 1 0 0 1 ""
+SURF 14
+  TYPE STANDARD
+  CURV 0.05197505198 0 0 0 0 ""
+  DISZ 2.385
+  DIAM 8.1 1 0 0 1 ""
+SURF 15
+  STOP
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 2.385
+  DIAM 6.9277 1 0 0 1 ""
+SURF 16
+  TYPE STANDARD
+  CURV 0.01184763936 0 0 0 0 ""
+  DISZ 3.055
+  GLAS ___BLANK 1 0 1.62555 57.8 0 0 0 0 0 0
+  DIAM 8.5 1 0 0 1 ""
+SURF 17
+  TYPE STANDARD
+  CURV -0.04597701149 0 0 0 0 ""
+  DISZ 40.16114
+  DIAM 9.45 1 0 0 1 ""
+SURF 18
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 0

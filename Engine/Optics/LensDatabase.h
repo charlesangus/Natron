@@ -83,6 +83,8 @@ namespace Optics {
         // given.
         double statedFocalLength = 0.;
         double statedFNumber = 0.;
+        // The source's fY/fX for an anamorphic lens; 0 when not given.
+        double statedSqueeze = 0.;
         // How the prescription was transcribed: stop placement, inferred values, misprints.
         std::string notes;
     };

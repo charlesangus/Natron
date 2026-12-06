@@ -1,0 +1,214 @@
+#META product: Servicevision Scorpiolens 2x 130mm T2.8
+#META patent: US 9,063,321 B2
+#META example: Table I
+#META confidence: likely
+#META source: https://patents.google.com/patent/US9063321B2, https://www.fdtimes.com/?p=10424, https://www.tvbeurope.com/?p=20496
+#META character: Rear-anamorphic 2x squeeze with the cylinders behind the iris, so the bokeh stays round and the flares stay subtle.
+#META efl: 130
+#META fnum: 3.94
+#META squeeze: 1.96
+#META notes: stop: from patent, the stop opening 28.289 (a diameter) gives f/3.94 in the vertical (Y) meridian and f/2.0 in the horizontal (X); their geometric mean f/2.8 sets the light-gathering. The patent states no focal length or f-number; the trace gives fY 128.65 and fX 65.59 (squeeze 1.96), matching the 130mm (T2.8) member of the set; the squeeze is the traced 1.96, since the patent claims only 2x or less and the product's 2x sits at the edge of the 2% check. The table's openings are clear diameters, halved for the rims. X cylinders S13-14 and S17-18 compress the horizontal; Y cylinders S21-22 (S22 plano) and S26-27 stretch the vertical. The table marks S30 aspheric but the text and the coefficients' curvature (-1/59.820) put the asphere on S31 (K 0, A4-A10). Glass by nd/vd only, as printed.
+VERS 161019 507 33785
+MODE SEQ
+NAME US 9,063,321 B2 Table I
+UNIT MM X W X CM MR CPMM
+FNUM 3.94 0
+SURF 0
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ INFINITY
+SURF 1
+  TYPE STANDARD
+  CURV 0.0167641783 0 0 0 0 ""
+  DISZ 13.5165
+  GLAS ___BLANK 1 0 1.779 37.4 0 0 0 0 0 0
+  DIAM 30.0975 1 0 0 1 ""
+SURF 2
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 8.3239
+  DIAM 28.1635 1 0 0 1 ""
+SURF 3
+  TYPE STANDARD
+  CURV -0.00258296483 0 0 0 0 ""
+  DISZ 3.175
+  GLAS ___BLANK 1 0 1.607 38.2 0 0 0 0 0 0
+  DIAM 22.33 1 0 0 1 ""
+SURF 4
+  TYPE STANDARD
+  CURV 0.02540714957 0 0 0 0 ""
+  DISZ 14.6763
+  DIAM 19.071 1 0 0 1 ""
+SURF 5
+  TYPE STANDARD
+  CURV -0.01295269675 0 0 0 0 ""
+  DISZ 3.3748
+  GLAS ___BLANK 1 0 1.644 37.2 0 0 0 0 0 0
+  DIAM 17.8185 1 0 0 1 ""
+SURF 6
+  TYPE STANDARD
+  CURV 0.007431408103 0 0 0 0 ""
+  DISZ 1.9489
+  DIAM 17.493 1 0 0 1 ""
+SURF 7
+  TYPE STANDARD
+  CURV 0.000542920587 0 0 0 0 ""
+  DISZ 3.1599
+  GLAS ___BLANK 1 0 1.729 30.3 0 0 0 0 0 0
+  DIAM 17.531 1 0 0 1 ""
+SURF 8
+  TYPE STANDARD
+  CURV 0.02243963738 0 0 0 0 ""
+  DISZ 6.1538
+  GLAS ___BLANK 1 0 1.665 54.6 0 0 0 0 0 0
+  DIAM 17.529 1 0 0 1 ""
+SURF 9
+  TYPE STANDARD
+  CURV -0.01006481742 0 0 0 0 ""
+  DISZ 5.867
+  DIAM 17.546 1 0 0 1 ""
+SURF 10
+  TYPE STANDARD
+  CURV 0.01348854148 0 0 0 0 ""
+  DISZ 3.3831
+  GLAS ___BLANK 1 0 1.834 37.2 0 0 0 0 0 0
+  DIAM 17.1705 1 0 0 1 ""
+SURF 11
+  TYPE STANDARD
+  CURV -0.002537008613 0 0 0 0 ""
+  DISZ 2.75
+  DIAM 17.0125 1 0 0 1 ""
+SURF 12
+  STOP
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 2.0043
+  DIAM 14.1445 1 0 0 1 ""
+SURF 13
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 -99.505
+  PARM 2 0
+  DISZ 3
+  GLAS ___BLANK 1 0 1.56 68.8 0 0 0 0 0 0
+  DIAM 14.102 1 0 0 1 ""
+SURF 14
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 66.864
+  PARM 2 0
+  DISZ 2.5329
+  DIAM 14.236 1 0 0 1 ""
+SURF 15
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 6.8
+  GLAS ___BLANK 1 0 1.76 26 0 0 0 0 0 0
+  DIAM 14.4015 1 0 0 1 ""
+SURF 16
+  TYPE STANDARD
+  CURV 0.009433962264 0 0 0 0 ""
+  DISZ 18.9558
+  DIAM 15.134 1 0 0 1 ""
+SURF 17
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 214.178
+  PARM 2 0
+  DISZ 10.562
+  GLAS ___BLANK 1 0 1.76 42.4 0 0 0 0 0 0
+  DIAM 21.063 1 0 0 1 ""
+SURF 18
+  TYPE BICONICX
+  CURV 0.0 0 0 0 0 ""
+  PARM 1 -86.077
+  PARM 2 0
+  DISZ 0.5
+  DIAM 22.0185 1 0 0 1 ""
+SURF 19
+  TYPE STANDARD
+  CURV 0.01500105007 0 0 0 0 ""
+  DISZ 12
+  GLAS ___BLANK 1 0 1.74 44.3 0 0 0 0 0 0
+  DIAM 22.4 1 0 0 1 ""
+SURF 20
+  TYPE STANDARD
+  CURV -0.003940482946 0 0 0 0 ""
+  DISZ 0.8248
+  DIAM 21.531 1 0 0 1 ""
+SURF 21
+  TYPE BICONICX
+  CURV 0.01242020021 0 0 0 0 ""
+  PARM 1 0
+  PARM 2 0
+  DISZ 4.9899
+  GLAS ___BLANK 1 0 1.761 26.5 0 0 0 0 0 0
+  DIAM 21.035 1 0 0 1 ""
+SURF 22
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 3.8377
+  DIAM 20.251 1 0 0 1 ""
+SURF 23
+  TYPE STANDARD
+  CURV -0.003148089267 0 0 0 0 ""
+  DISZ 9.0831
+  GLAS ___BLANK 1 0 1.67 31.7 0 0 0 0 0 0
+  DIAM 15.0485 1 0 0 1 ""
+SURF 24
+  TYPE STANDARD
+  CURV 0.04127455836 0 0 0 0 ""
+  DISZ 8.7885
+  GLAS ___BLANK 1 0 1.7 49 0 0 0 0 0 0
+  DIAM 13.7886 1 0 0 1 ""
+SURF 25
+  TYPE STANDARD
+  CURV -0.001428573469 0 0 0 0 ""
+  DISZ 1.4853
+  DIAM 13.3493 1 0 0 1 ""
+SURF 26
+  TYPE BICONICX
+  CURV -0.01132939071 0 0 0 0 ""
+  PARM 1 0
+  PARM 2 0
+  DISZ 3.0194
+  GLAS ___BLANK 1 0 1.589 63.1 0 0 0 0 0 0
+  DIAM 13.0467 1 0 0 1 ""
+SURF 27
+  TYPE BICONICX
+  CURV 0.0314534646 0 0 0 0 ""
+  PARM 1 0
+  PARM 2 0
+  DISZ 4.1228
+  DIAM 12.6948 1 0 0 1 ""
+SURF 28
+  TYPE STANDARD
+  CURV -0.01506387081 0 0 0 0 ""
+  DISZ 9.7264
+  GLAS ___BLANK 1 0 1.741 27.4 0 0 0 0 0 0
+  DIAM 12.1341 1 0 0 1 ""
+SURF 29
+  TYPE STANDARD
+  CURV 0.02743484225 0 0 0 0 ""
+  DISZ 5.1279
+  DIAM 12.6923 1 0 0 1 ""
+SURF 30
+  TYPE STANDARD
+  CURV 0.01744104925 0 0 0 0 ""
+  DISZ 5.2776
+  GLAS ___BLANK 1 0 1.83 37.4 0 0 0 0 0 0
+  DIAM 15.3174 1 0 0 1 ""
+SURF 31
+  TYPE EVENASPH
+  CURV -0.01671681712 0 0 0 0 ""
+  PARM 1 0
+  PARM 2 8.75413e-07
+  PARM 3 -1.46573e-09
+  PARM 4 2.5569e-12
+  PARM 5 -4.86557e-15
+  DISZ 32.710209
+  DIAM 15.4586 1 0 0 1 ""
+SURF 32
+  TYPE STANDARD
+  CURV 0.0 0 0 0 0 ""
+  DISZ 0

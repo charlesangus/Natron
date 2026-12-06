@@ -602,13 +602,13 @@ pointWidths(const GeoStorageEnum* storage,
 TEST(GeoUsdConvert, Float32PscaleBecomesWidths)
 {
     const GeoStorageEnum storage = eGeoStorageFloat32;
-    EXPECT_EQ(VtFloatArray({ 0.5f, 1.f }), pointWidths(&storage, 0.5, 0.01));
+    EXPECT_EQ(VtFloatArray({ 1.f, 2.f }), pointWidths(&storage, 0.5, 0.01));
 }
 
 TEST(GeoUsdConvert, Float64PscaleBecomesWidths)
 {
     const GeoStorageEnum storage = eGeoStorageFloat64;
-    EXPECT_EQ(VtFloatArray({ 0.5f, 1.f }), pointWidths(&storage, 0.5, 0.01));
+    EXPECT_EQ(VtFloatArray({ 1.f, 2.f }), pointWidths(&storage, 0.5, 0.01));
 }
 
 TEST(GeoUsdConvert, MissingPscaleUsesTheDefaultPointWidth)
@@ -668,7 +668,79 @@ readBack(const GeoDetailConstPtr& detail,
 
     return b.finish();
 }
+
+// Points at (0,0,0) and (1,0,0) with a float pscale of 0.25 and 0.5.
+GeoDetailConstPtr
+makePscalePoints()
+{
+    GeoDetailBuilder b;
+    const GeoOffset loose = b.appendPoints(2);
+    b.setPointPosition(loose, 0., 0., 0.);
+    b.setPointPosition(loose + 1, 1., 0., 0.);
+    GeoAttributeDesc desc;
+    desc.name = "pscale";
+    desc.storage = eGeoStorageFloat32;
+    GeoAttribute& pscale = b.addAttribute(eGeoAttribClassPoint, desc);
+    pscale.set<float>(0, 0.25f);
+    pscale.set<float>(1, 0.5f);
+
+    return std::make_shared<const GeoDetail>(b.finish());
+}
 } // anonymous namespace
+
+TEST(GeoUsdConvert, PscaleIsARadiusAndWidthsAreDiameters)
+{
+    const GeoDetailConstPtr detail = makePscalePoints();
+    const GeoUsdConvert convert(detail, GeoUsdConvertOptions());
+    const UsdStageRefPtr stage = UsdStage::Open(authored(convert));
+    ASSERT_TRUE(static_cast<bool>(stage));
+    VtFloatArray widths;
+    EXPECT_TRUE(UsdGeomPoints(stage->GetPrimAtPath(SdfPath("/geo/points_0"))).GetWidthsAttr().Get(&widths));
+    EXPECT_EQ(VtFloatArray({ 0.5f, 1.f }), widths);
+
+    const GeoDetail back = readBack(detail, { "/geo/points_0" }, nullptr);
+    const GeoAttribute* pscale = back.findAttribute(eGeoAttribClassPoint, "pscale");
+    ASSERT_TRUE(pscale != nullptr);
+    std::multiset<float> radii;
+    for (std::size_t off : geoLiveOffsets(back.pointMap())) {
+        float value = 0.f;
+        pscale->getTuple<float>(off, std::span<float>(&value, 1));
+        radii.insert(value);
+    }
+    EXPECT_EQ(std::multiset<float>({ 0.25f, 0.5f }), radii);
+}
+
+TEST(GeoUsdConvert, PointExtentReachesHalfTheWidestWidth)
+{
+    const GeoUsdConvert convert(makePscalePoints(), GeoUsdConvertOptions());
+    const UsdStageRefPtr stage = UsdStage::Open(authored(convert));
+    ASSERT_TRUE(static_cast<bool>(stage));
+    VtVec3fArray extent;
+    EXPECT_TRUE(UsdGeomPoints(stage->GetPrimAtPath(SdfPath("/geo/points_0"))).GetExtentAttr().Get(&extent));
+    ASSERT_EQ(extent.size(), std::size_t(2));
+    EXPECT_EQ(GfVec3f(-0.5f, -0.5f, -0.5f), extent[0]);
+    EXPECT_EQ(GfVec3f(1.5f, 0.5f, 0.5f), extent[1]);
+}
+
+TEST(GeoUsdConvert, PointExtentReachesHalfTheDefaultWidth)
+{
+    VtVec3fArray extent;
+    {
+        GeoDetailBuilder b;
+        const GeoOffset loose = b.appendPoints(2);
+        b.setPointPosition(loose, 0., 0., 0.);
+        b.setPointPosition(loose + 1, 1., 0., 0.);
+        GeoUsdConvertOptions options;
+        options.defaultPointWidth = 0.5;
+        const GeoUsdConvert convert(std::make_shared<const GeoDetail>(b.finish()), options);
+        const UsdStageRefPtr stage = UsdStage::Open(authored(convert));
+        ASSERT_TRUE(static_cast<bool>(stage));
+        EXPECT_TRUE(UsdGeomPoints(stage->GetPrimAtPath(SdfPath("/geo/points_0"))).GetExtentAttr().Get(&extent));
+    }
+    ASSERT_EQ(extent.size(), std::size_t(2));
+    EXPECT_EQ(GfVec3f(-0.25f, -0.25f, -0.25f), extent[0]);
+    EXPECT_EQ(GfVec3f(1.25f, 0.25f, 0.25f), extent[1]);
+}
 
 TEST(GeoUsdConvert, CubicBezierCurvesBecomeBezierBasisCurves)
 {

@@ -223,7 +223,8 @@ GeoUsdInputSceneConstPtr geoUsdCaptureInputScene(const PXR_NS::UsdStageRefPtr& s
  *
  * Attribute classes map detail -> constant, primitive -> uniform, point -> vertex and
  * vertex -> faceVarying, and names map P -> points, N -> normals, uv -> primvars:st,
- * Cd -> primvars:displayColor, pscale -> widths (points and curves), the rest to
+ * Cd -> primvars:displayColor, pscale -> widths (points and curves; pscale is a radius and
+ * widths a diameter, so widths are twice pscale, and halved when read back), the rest to
  * primvars:<name>. `path`, `name` and the packed intrinsics are not exported. Primitive groups
  * become UsdGeomSubsets on meshes and bool uniform primvars on curves; point groups become bool
  * vertex primvars; vertex and edge groups are dropped with a warning, as are array attributes.

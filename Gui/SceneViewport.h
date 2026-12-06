@@ -1542,7 +1542,7 @@ public:
     void setLoadSetEvaluator(const SceneViewportRenderer::LoadSetEvaluator& evaluate,
                              const SceneViewportRenderer::LoadSetCommitted& committed);
 
-    // Shows message instead of a scene.
+    // Shows message over the scene last set while the same node is viewed, else instead of one.
     void setError(const QString& message);
 
     // The 2D viewer's stale cue, drawn over the view the same way, with a line naming the work in

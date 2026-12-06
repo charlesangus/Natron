@@ -629,6 +629,16 @@ SceneDrawFilter::forget(Node* top)
     }
     for (Node* node : doomed) {
         if (node->type == HdPrimTypeTokens->instancer) {
+            if (_admitting) {
+                const auto record = _instancers.find(*node->path);
+                if ((record != _instancers.end()) && !record->second.locations.empty()) {
+                    InstanceAdmission& admission = _removedInstances[*node->path];
+                    admission.clear();
+                    for (std::size_t i = 0; i < record->second.locations.size(); ++i) {
+                        admission.emplace(record->second.locations[i], record->second.waiting[i]);
+                    }
+                }
+            }
             forgetInstancer(*node->path);
         }
         if (node->light) {
@@ -677,12 +687,19 @@ SceneDrawFilter::readInstancer(const SdfPath& path,
                                const HdSceneIndexPrim& prim)
 {
     // An instance read again keeps whether it was admitted; one the input newly names waits.
-    std::unordered_map<SdfPath, bool, SdfPath::Hash> waited;
+    // So does one of an instancer the input took away earlier in this render, as a resync does.
+    InstanceAdmission waited;
     if (_admitting) {
         const auto old = _instancers.find(path);
         if (old != _instancers.end()) {
             for (std::size_t i = 0; i < old->second.locations.size(); ++i) {
                 waited.emplace(old->second.locations[i], old->second.waiting[i]);
+            }
+        } else {
+            const auto removed = _removedInstances.find(path);
+            if (removed != _removedInstances.end()) {
+                waited.swap(removed->second);
+                _removedInstances.erase(removed);
             }
         }
     }
@@ -1599,6 +1616,7 @@ SceneDrawFilter::updateRevealRoots(const std::vector<const SceneDrawDelta*>& del
     if (revealBatch == 0) {
         _arrivalRoots.clear();
         _removedHeld.clear();
+        _removedInstances.clear();
 
         return;
     }
@@ -1651,6 +1669,7 @@ void
 SceneDrawFilter::endRender()
 {
     _removedHeld.clear();
+    _removedInstances.clear();
     for (const SdfPath& path : _budgetForgotten) {
         if (_nodes.count(path) != 0) {
             continue;

@@ -4500,11 +4500,13 @@ ViewerInstance::evaluateSceneInput(ViewerArgs& inArgs)
     if ((textureIndex == 0) || (textureIndex == 1)) {
         {
             std::lock_guard<std::mutex> k(_imp->lastSceneMutex);
-            _imp->lastScene[textureIndex] = ok ? scene : ScenePayload();
+            if (ok) {
+                _imp->lastScene[textureIndex] = scene;
+                _imp->lastSceneLoadSet[textureIndex] = context.loadSet;
+                _imp->lastSceneReach[textureIndex] = context.reach;
+            }
             _imp->lastSceneError[textureIndex] = ok ? std::string() : error;
             _imp->lastSceneOk[textureIndex] = ok;
-            _imp->lastSceneLoadSet[textureIndex] = context.loadSet;
-            _imp->lastSceneReach[textureIndex] = context.reach;
         }
         publish.unlock();
         Q_EMIT sceneEvaluated(textureIndex);

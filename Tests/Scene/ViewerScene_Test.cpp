@@ -337,6 +337,34 @@ TEST_F(ViewerSceneTest, AFailingSceneIsReportedWithoutFailingTheViewer)
     EXPECT_FALSE(error.empty());
 }
 
+TEST_F(ViewerSceneTest, AFailingSceneKeepsTheLastGoodScene)
+{
+    NodePtr reader = createUsdRead(NATRON_TESTS_FIXTURES_DIR "/scene-reference.usda");
+    ASSERT_TRUE(bool(reader));
+    connectNodes(reader, _viewerNode, 0, true);
+    ASSERT_EQ(eDataKindScene, _viewer->getActiveInputDataKind());
+
+    EXPECT_NE(ViewerInstance::eViewerRenderRetCodeFail, renderFrame());
+    ScenePayload good;
+    std::string error;
+    ASSERT_TRUE(_viewer->getLastEvaluatedScene(0, &good, &error)) << error;
+    ASSERT_FALSE(good.isEmpty());
+
+    KnobFile* file = dynamic_cast<KnobFile*>(reader->getKnobByName(kUSDReadParamFile).get());
+    ASSERT_TRUE(file != NULL);
+    file->setValue(std::string(NATRON_TESTS_FIXTURES_DIR "/no-such-scene.usda"));
+    EXPECT_NE(ViewerInstance::eViewerRenderRetCodeFail, renderFrame());
+    ScenePayload kept;
+    EXPECT_FALSE(_viewer->getLastEvaluatedScene(0, &kept, &error));
+    EXPECT_FALSE(error.empty());
+    EXPECT_TRUE(kept.isSameStack(good));
+
+    file->setValue(std::string(NATRON_TESTS_FIXTURES_DIR "/scene-reference.usda"));
+    EXPECT_NE(ViewerInstance::eViewerRenderRetCodeFail, renderFrame());
+    EXPECT_TRUE(_viewer->getLastEvaluatedScene(0, NULL, &error)) << error;
+    EXPECT_TRUE(error.empty());
+}
+
 TEST_F(ViewerSceneTest, APausedViewerRendersNoLiveStroke)
 {
     NodePtr constant = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));

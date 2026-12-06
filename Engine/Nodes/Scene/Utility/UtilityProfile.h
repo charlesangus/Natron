@@ -136,8 +136,10 @@ struct FrameState {
     // Device time of the submissions waited for under each stage, from timestamps the device wrote around them.
     std::array<double, kStageCount> gpuMs {};
     // Device time of each visibility draw submission on the graphics queue, which gpuMs, timed on the compute queue,
-    // leaves out.
+    // leaves out. Draws recorded into the compute submissions are timed under Stage::Raster in gpuMs instead.
     std::vector<double> rasterGpuMs;
+    // The queue submissions made, which waits for passes left running do not add to.
+    std::uint64_t submits = 0;
     std::vector<double> passMs;
     bool inPass = false;
     Clock::time_point passStart;
@@ -153,6 +155,9 @@ void addGpuTime(Stage stage,
 // Adds ms of graphics queue time, of one visibility draw submission, to the frame open on this thread; nothing outside
 // one.
 void addRasterGpuTime(double ms);
+
+// Counts a queue submission in the frame open on this thread; nothing outside one.
+void noteSubmit();
 
 // The thread's state for scopes outside a frame's draw, which its outermost scope adds to the process-wide one.
 FrameState* looseFrame();

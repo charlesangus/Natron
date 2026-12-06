@@ -1231,7 +1231,8 @@ public:
 } // anon namespace
 
 // A frame of more rays than the smallest batch, on a device with the memory for all of them, draws each pass
-// in one batch: one compute submission in Ray mode, and one visibility submission before it in Raster mode.
+// in one batch: one compute submission in Ray mode, and in Raster mode one visibility submission before it, or none
+// where one queue does both and the draws go into the compute submission.
 GPU_TEST_F(NatronUtilityRasterPart2, APassThatFitsInMemoryIsOneSubmission)
 {
     UtilityScene scene;
@@ -1255,7 +1256,7 @@ GPU_TEST_F(NatronUtilityRasterPart2, APassThatFitsInMemoryIsOneSubmission)
         ASSERT_TRUE(executor.render(scene.snapshot(), frame, film, stop, 2)) << executor.status().message;
         EXPECT_EQ(1, film.tiles);
         EXPECT_EQ(side, film.rows);
-        EXPECT_EQ(raster ? 2u : 1u, executor.submissions());
+        EXPECT_EQ((raster && !executor.drawsVisibilityInComputeSubmissions()) ? 2u : 1u, executor.submissions());
     }
 }
 
@@ -2325,6 +2326,125 @@ projectedCardOverBackdrop(UtilityScene& scene,
 }
 } // anon namespace
 
+// Where one queue does both graphics and compute, the visibility buffers drawn into the compute submissions, with
+// the passes their batches share left running, draw to the bit what drawing them in submissions of their own draws:
+// in one tile and in several, over a plain scene and one whose projection leaves holes.
+GPU_TEST_F(NatronUtilityRasterPart4, VisibilityDrawnInTheComputeSubmissionsDrawsWhatSeparateSubmissionsDraw)
+{
+    QTemporaryDir dir;
+
+    ASSERT_TRUE(dir.isValid());
+
+    const std::string plate = dir.filePath(QString::fromUtf8("plate.png")).toStdString();
+
+    ASSERT_TRUE(writeCheckerPlate(plate, 256));
+
+    WavefrontGpu together(*_registry, *_pool, std::make_shared<int>(0));
+    WavefrontGpu apart(*_registry, *_pool, std::make_shared<int>(0));
+    const std::atomic<bool> stop(false);
+
+    if (!together.drawsVisibilityInComputeSubmissions()) {
+        GPUTEST_SKIP_TEST() << "the device draws on a queue apart from its compute work";
+    }
+    apart.drawVisibilityApartForTesting(true);
+    EXPECT_FALSE(apart.drawsVisibilityInComputeSubmissions());
+    together.fixPassTimeForTesting(kFastPassNsPerWork);
+    apart.fixPassTimeForTesting(kFastPassNsPerWork);
+
+    for (const bool projected : { false, true }) {
+        UtilityScene scene;
+
+        if (projected) {
+            projectedCardOverBackdrop(scene, plate);
+        } else {
+            cardAndCube(scene);
+        }
+
+        WavefrontFrame frame = batchedRasterFrame();
+
+        if (projected) {
+            frame.maxRayDepth = kWavefrontDefaultMaxRayDepth;
+        }
+        for (const std::uint32_t tile : { 0u, 16u }) {
+            together.limitRasterTile(tile);
+            apart.limitRasterTile(tile);
+            for (const bool ahead : { false, true }) {
+                SCOPED_TRACE(std::string(projected ? "projected" : "card and cube") + (tile ? ", in tiles" : "") + (ahead ? ", passes left running" : ""));
+
+                DeviceFilm waitedExpected;
+                DeviceFilm waitedDrawn;
+                LastPassFilm aheadExpected;
+                LastPassFilm aheadDrawn;
+                DeviceFilm& expected = ahead ? aheadExpected : waitedExpected;
+                DeviceFilm& drawn = ahead ? aheadDrawn : waitedDrawn;
+
+                ASSERT_TRUE(wavefrontDrawSamples(apart, scene.snapshot(), frame, openShutter(), expected, stop, 2, std::function<void(std::size_t)>())) << apart.status().message;
+                ASSERT_TRUE(wavefrontDrawSamples(together, scene.snapshot(), frame, openShutter(), drawn, stop, 2, std::function<void(std::size_t)>())) << together.status().message;
+                ASSERT_TRUE(expected.resolved);
+                ASSERT_TRUE(drawn.resolved);
+
+                const std::vector<GfVec4f> colour = expected.read<GfVec4f>(expected.color);
+                const std::vector<float> depth = expected.read<float>(expected.depth);
+                const std::vector<float> drawnDepth = drawn.read<float>(drawn.depth);
+                const std::vector<std::int32_t> primId = expected.read<std::int32_t>(expected.primId);
+                const std::vector<std::int32_t> drawnPrimId = drawn.read<std::int32_t>(drawn.primId);
+                int lit = 0;
+                int mismatches = 0;
+
+                for (const GfVec4f& pixel : colour) {
+                    lit += pixel[3] > 0.f;
+                }
+                EXPECT_GT(lit, 100);
+                EXPECT_EQ(0, colourMismatches(drawn.read<GfVec4f>(drawn.color), colour));
+                ASSERT_EQ(depth.size(), drawnDepth.size());
+                ASSERT_EQ(primId.size(), drawnPrimId.size());
+                for (std::size_t pixel = 0; pixel < depth.size(); ++pixel) {
+                    if (((depth[pixel] != drawnDepth[pixel]) || (primId[pixel] != drawnPrimId[pixel])) && (++mismatches <= 8)) {
+                        ADD_FAILURE() << "pixel " << pixel << ": " << drawnDepth[pixel] << "/" << drawnPrimId[pixel] << ", expected " << depth[pixel] << "/" << primId[pixel];
+                    }
+                }
+                EXPECT_EQ(0, mismatches);
+            }
+        }
+    }
+}
+
+// Where one queue does both graphics and compute, the passes of a Raster frame the film does not show take less
+// than a third of a submission each on a device fast enough, as the executor's count after each pass tells.
+GPU_TEST_F(NatronUtilityRasterPart4, PassesLeftRunningTakeAFractionOfASubmissionEach)
+{
+    UtilityScene scene;
+
+    cardAndCube(scene);
+
+    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+    const std::atomic<bool> stop(false);
+
+    if (!executor.drawsVisibilityInComputeSubmissions()) {
+        GPUTEST_SKIP_TEST() << "the device draws on a queue apart from its compute work";
+    }
+    executor.fixPassTimeForTesting(kFastPassNsPerWork);
+
+    WavefrontFrame frame = batchedRasterFrame();
+    LastPassFilm film;
+    std::size_t submits = 0;
+    std::size_t passes = 0;
+
+    frame.rasterSamples = 32;
+    ASSERT_TRUE(wavefrontDrawSamples(executor, scene.snapshot(), frame, openShutter(), film, stop, 2, [&executor, &submits, &passes](std::size_t done) {
+        submits += executor.submissions();
+        passes = done;
+    })) << executor.status().message;
+    ASSERT_TRUE(film.resolved);
+    ASSERT_EQ(32u, passes);
+    EXPECT_GT(submits, 0u);
+
+    const double perPass = static_cast<double>(submits) / static_cast<double>(passes);
+
+    std::printf("[   NOTE   ] %zu submissions for %zu passes\n", submits, passes);
+    EXPECT_LE(perPass, 0.3);
+}
+
 // Every pass of a frame recorded in one executor call draws exactly what a render() for each pass draws, in Ray
 // and Raster mode with motion blur, on the device and in tiles, whether the film waits for every pass or only the
 // last; the scene, its tables and its tracer are checked once for the frame instead of once a pass.
@@ -2880,6 +3000,65 @@ GPU_TEST_F(NatronUtilityRasterPart5, AStopWhileListsAreDrawnEndsTheFrameQuickly)
     EXPECT_EQ(0u, executor.analyticRasterStats().framesFallenBack);
 }
 
+// A stop while the passes of a Raster frame of many passes are left running, one submission on the device while
+// the next is recorded, ends it within the bound a stop has elsewhere, and the next frame draws whole.
+GPU_TEST_F(NatronUtilityRasterPart5, AStopWhilePassesAreLeftRunningEndsTheFrameQuicklyAndTheNextDrawsWhole)
+{
+    const std::chrono::milliseconds bound(500);
+    UtilityScene scene;
+
+    cardAndCube(scene);
+
+    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+    std::atomic<bool> stop(false);
+    DeviceFilm waited;
+
+    // The first frame compiles the kernels, which no stop check reaches, and times the passes.
+    ASSERT_TRUE(wavefrontDrawSamples(executor, scene.snapshot(), batchedRasterFrame(), openShutter(), waited, stop, 2, std::function<void(std::size_t)>())) << executor.status().message;
+
+    WavefrontFrame frame = batchedRasterFrame();
+    LastPassFilm film;
+    std::size_t passesDone = 0;
+    std::chrono::steady_clock::time_point stopped;
+
+    frame.rasterSamples = 1 << 15;
+
+    std::thread stopper([&stop, &stopped]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        stopped = std::chrono::steady_clock::now();
+        stop = true;
+    });
+    const bool finished = wavefrontDrawSamples(executor, scene.snapshot(), frame, openShutter(), film, stop, 2, [&passesDone](std::size_t done) {
+        passesDone = done;
+    });
+    const std::chrono::steady_clock::time_point returned = std::chrono::steady_clock::now();
+
+    stopper.join();
+    if (finished) {
+        GPUTEST_SKIP_TEST() << "the device drew the frame before the stop came";
+    }
+
+    const std::chrono::milliseconds took = std::chrono::duration_cast<std::chrono::milliseconds>(returned - stopped);
+
+    std::printf("[   NOTE   ] a stop after %zu passes left running took %lld ms\n", passesDone, static_cast<long long>(took.count()));
+    EXPECT_EQ(Tracer::Status::Stopped, executor.status().status) << executor.status().message;
+    EXPECT_LT(took.count(), bound.count());
+    EXPECT_FALSE(film.resolved);
+
+    stop = false;
+
+    LastPassFilm whole;
+
+    ASSERT_TRUE(wavefrontDrawSamples(executor, scene.snapshot(), batchedRasterFrame(), openShutter(), whole, stop, 2, std::function<void(std::size_t)>())) << executor.status().message;
+    ASSERT_TRUE(whole.resolved);
+
+    const std::vector<GfVec4f> expected = waited.read<GfVec4f>(waited.color);
+    const std::vector<GfVec4f> colour = whole.read<GfVec4f>(whole.color);
+
+    ASSERT_EQ(expected.size(), colour.size());
+    EXPECT_EQ(0, colourMismatches(colour, expected));
+}
+
 // Each cheaper shading sees what the bins see and shades fewer of them, so a translating quad stays near its
 // passes while fewer passes shade anything. Shading each surface once a pixel loses the most, the bins between the
 // passes' times blending into one.
@@ -3180,6 +3359,7 @@ const std::uint32_t kBenchTileSide = 256;
 // What a draw cost: the executor's counts and the analytic lists' tiles, and, when NATRON_UTILITY_PROFILE is set,
 // the renderer's profile. computeGpuMs leaves out the stages timed within other stages' submissions, which the
 // analytic ones' cpu and gpu times stand apart from: building the lists, planning the samples and resolving the hits.
+// rasterGpuMs counts the draws in the compute submissions too, which frameGpuMs counts once, within computeGpuMs.
 struct BenchCost {
     double seconds = 0.;
     std::size_t submits = 0;
@@ -3187,6 +3367,7 @@ struct BenchCost {
     bool profiled = false;
     double rasterGpuMs = 0.;
     double computeGpuMs = 0.;
+    double frameGpuMs = 0.;
     double rasterStageMs = 0.;
     double buildMs = 0.;
     double buildGpuMs = 0.;
@@ -3369,10 +3550,13 @@ GPU_TEST_F(NatronUtilityRasterPart5, BenchAnalyticRasterQualityAndCost)
                     cost.profiled = true;
                     for (const double ms : state->rasterGpuMs) {
                         cost.rasterGpuMs += ms;
+                        cost.frameGpuMs += ms;
                     }
                     const auto at = [](utilityProfile::Stage stage) {
                         return static_cast<std::size_t>(stage);
                     };
+
+                    cost.rasterGpuMs += state->gpuMs[at(utilityProfile::Stage::Raster)];
 
                     cost.rasterStageMs = state->ms[at(utilityProfile::Stage::Raster)];
                     cost.buildMs = state->ms[at(utilityProfile::Stage::AnalyticBuild)];
@@ -3384,6 +3568,7 @@ GPU_TEST_F(NatronUtilityRasterPart5, BenchAnalyticRasterQualityAndCost)
                     for (std::size_t stage = 0; stage < utilityProfile::kStageCount; ++stage) {
                         if (!utilityProfile::gpuTimeNested(static_cast<utilityProfile::Stage>(stage))) {
                             cost.computeGpuMs += state->gpuMs[stage];
+                            cost.frameGpuMs += state->gpuMs[stage];
                         }
                         if (state->calls[stage] > 0) {
                             char field[160];
@@ -3495,7 +3680,7 @@ GPU_TEST_F(NatronUtilityRasterPart5, BenchAnalyticRasterQualityAndCost)
                           cost.profiled ? "true" : "false",
                           cost.rasterGpuMs,
                           cost.computeGpuMs,
-                          cost.rasterGpuMs + cost.computeGpuMs,
+                          cost.frameGpuMs,
                           cost.rasterStageMs,
                           cost.lists.frames,
                           cost.lists.framesFallenBack,

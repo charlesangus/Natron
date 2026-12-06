@@ -486,6 +486,26 @@ GpuRecordContext::computeBarrier()
     vkCmdPipelineBarrier2(cmd_, &dep);
 }
 
+void
+GpuRecordContext::workBarrier()
+{
+    if (!open_ || rasterTarget_) {
+        return;
+    }
+    VkPipelineStageFlags2 stages = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+    VkAccessFlags2 reads = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT;
+    if (isRaster()) {
+        stages |= kDrawStages;
+        reads |= VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT;
+    }
+    if (conditionalStages()) {
+        stages |= VK_PIPELINE_STAGE_2_CONDITIONAL_RENDERING_BIT_EXT;
+        reads |= VK_ACCESS_2_CONDITIONAL_RENDERING_READ_BIT_EXT;
+    }
+    const VkAccessFlags2 writes = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    memoryBarrier(cmd_, stages, writes, stages, reads | writes);
+}
+
 bool
 GpuRecordContext::conditionalStages() const
 {

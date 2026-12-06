@@ -194,6 +194,13 @@ public:
     // bounces anyway, as any other frame does, so that tests compare the two.
     void alwaysTraceRasterFrames(bool on);
 
+    // Makes Raster frames draw their visibility buffers in submissions of their own, as on a device whose graphics
+    // and compute queues differ, even where one queue does both, so that tests compare the two.
+    void drawVisibilityApartForTesting(bool on);
+
+    // Whether Raster frames draw their visibility buffers in the submissions of the work that reads them.
+    bool drawsVisibilityInComputeSubmissions() const;
+
     // Takes every pass left running to have kept the device busy `nsPerWork` nanoseconds per kernel thread instead
     // of reading its timestamps, so that tests decide how passes batch whatever else loads the device. 0 goes
     // back to timing them.

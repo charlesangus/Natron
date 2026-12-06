@@ -478,7 +478,7 @@ stageName(Stage stage)
 bool
 gpuTimeNested(Stage stage)
 {
-    return stage == Stage::AnalyticPlan || stage == Stage::AnalyticResolve;
+    return stage == Stage::AnalyticPlan || stage == Stage::AnalyticResolve || stage == Stage::Raster;
 }
 
 bool
@@ -507,6 +507,14 @@ addRasterGpuTime(double ms)
 {
     if (FrameState* frame = currentFrame()) {
         frame->rasterGpuMs.push_back(ms);
+    }
+}
+
+void
+noteSubmit()
+{
+    if (FrameState* frame = currentFrame()) {
+        ++frame->submits;
     }
 }
 
@@ -620,9 +628,9 @@ UtilityProfileFrame::write()
     for (std::size_t i = 0; i < kStageCount; ++i) {
         gpu += gpuTimeNested(static_cast<Stage>(i)) ? 0. : _state.gpuMs[i];
     }
-    const double rasterGpu = std::accumulate(_state.rasterGpuMs.begin(), _state.rasterGpuMs.end(), 0.);
+    const double rasterGpu = std::accumulate(_state.rasterGpuMs.begin(), _state.rasterGpuMs.end(), 0.) + _state.gpuMs[static_cast<std::size_t>(Stage::Raster)];
     const double drawn = passes.empty() ? 1. : static_cast<double>(passes.size());
-    const std::uint64_t submits = _state.calls[static_cast<std::size_t>(Stage::GpuSubmitWait)] + _state.calls[static_cast<std::size_t>(Stage::RasterSubmitWait)];
+    const std::uint64_t submits = _state.submits;
     std::string line = "{\"record\":\"utility_profile\"";
 
     line += ",\"sequence\":" + std::to_string(nextSequence());
@@ -642,6 +650,7 @@ UtilityProfileFrame::write()
     line += ",\"outside_passes_ms\":" + number(total - passSum);
     line += ",\"unstaged_ms\":" + number(total - staged);
     line += ",\"submits\":" + std::to_string(submits);
+    line += ",\"submits_per_pass\":" + number(passes.empty() ? 0. : static_cast<double>(submits) / drawn);
     line += ",\"gpu_ms\":" + number(gpu);
     line += ",\"raster_gpu_ms\":" + number(rasterGpu);
     line += ",\"raster_gpu_ms_per_pass\":" + number(passes.empty() ? 0. : rasterGpu / drawn);

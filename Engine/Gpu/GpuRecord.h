@@ -184,6 +184,12 @@ public:
     // predicate reads of later conditional blocks.
     void computeBarrier();
 
+    // Orders every dispatch, copy, fill and draw recorded before it, and the predicate reads of conditional blocks,
+    // before every one recorded after it, their writes visible to later reads and writes: a scratch buffer handed
+    // to later work in the same command buffer may then be overwritten by a fill or copy too. Nothing inside a
+    // raster pass.
+    void workBarrier();
+
     // Opens a block whose dispatches the device discards unless the 32-bit word at `offset` in `predicate` is
     // non-zero when it reaches the block; copies, fills and barriers in it still run. Blocks do not nest and must
     // end before the command buffer is submitted. Needs GpuDevice::supportsConditionalRendering().

@@ -72,6 +72,7 @@ static const uint kFirstVelocity = 4u;
 static const uint kSecondVelocity = 8u;
 static const uint kBounded = 16u;
 static const uint kGround = 32u;
+static const uint kPlanar = 64u;
 
 // GeoParticleIntegratorEnum.
 static const uint kEuler = 0u;
@@ -89,6 +90,10 @@ static const int kPushOutIterations = 4;
 static const uint kMaxMarchSteps = 16384u;
 // openvdb::math::Vec3::normalize()'s tolerance.
 static const float kNormalizeTolerance = 1e-7;
+// GeoSdfCollide.cpp's kPlanarNormalTolerance.
+static const float kPlanarNormalTolerance = 1e-4;
+// GeoSdfCollide.cpp's kMaxPlanarStretch.
+static const float kMaxPlanarStretch = 16.0;
 
 float infinity()
 {
@@ -269,6 +274,8 @@ struct Probe
     float2 raw;
     bool hasNormal;
     float3 n;
+    // How far to move along n per unit of distance gained.
+    float stretch;
 };
 
 // GeoSdfCollide.cpp's distance() at x, s and, as when asks, its normal() there: the centre and the
@@ -282,6 +289,7 @@ Probe probe(float3 x, float s, uint when, float3 fallback)
     r.raw = float2(0.0, 0.0);
     r.hasNormal = false;
     r.n = float3(0.0, 0.0, 0.0);
+    r.stretch = 1.0;
     const float h = 0.5 * constFloat(kConstVoxel);
     const float ground = groundDistance(x);
     float3 plus = float3(0.0, 0.0, 0.0);
@@ -323,17 +331,23 @@ Probe probe(float3 x, float s, uint when, float3 fallback)
     }
     if (!r.hasNormal)
         return r;
+    float3 n;
     if (r.onGround || !flag(kHasFirst))
+        n = constFloat3(kConstGroundNormal);
+    else if (!normalized(plus - minus, n) && !normalized(fallback, n))
+        n = float3(0.0, 1.0, 0.0);
+    r.n = n;
+    if (flag(kPlanar))
     {
-        r.n = constFloat3(kConstGroundNormal);
-        return r;
+        const float inPlane = length3(float3(n.x, n.y, 0.0));
+        if (inPlane <= kPlanarNormalTolerance)
+            r.n = float3(0.0, 0.0, 0.0);
+        else
+        {
+            r.n = float3(n.x, n.y, 0.0) * (1.0 / inPlane);
+            r.stretch = min(1.0 / inPlane, kMaxPlanarStretch);
+        }
     }
-    const float3 g = plus - minus;
-    if (normalized(g, r.n))
-        return r;
-    if (normalized(fallback, r.n))
-        return r;
-    r.n = float3(0.0, 1.0, 0.0);
     return r;
 }
 
@@ -351,10 +365,14 @@ float3 colliderVelocity(float3 x, float s, bool onGround)
                 v[g] = sampleVelocity(g, x);
         }
     }
-    if (!flag(kHasSecond))
-        return v[0];
-    const float w = weight(s);
-    precise float3 blended = v[0] * (1.0 - w) + v[1] * w;
+    precise float3 blended = v[0];
+    if (flag(kHasSecond))
+    {
+        const float w = weight(s);
+        blended = v[0] * (1.0 - w) + v[1] * w;
+    }
+    if (flag(kPlanar))
+        blended.z = 0.0;
     return blended;
 }
 
@@ -570,6 +588,7 @@ Outcome collideOne(Particle q, bool stuck, int stuckId)
     float3 fallback = zero;
     bool follow = true;
     float3 contactNormal = zero;
+    float contactStretch = 1.0;
     float friction = 0.0;
     precise float3 v = zero;
 
@@ -700,7 +719,7 @@ Outcome collideOne(Particle q, bool stuck, int stuckId)
         {
             if (inside && (pushes < kPushOutIterations) && (r.d < offset))
             {
-                xh += r.n * (offset - r.d);
+                xh += r.n * ((offset - r.d) * r.stretch);
                 ++pushes;
                 continue;
             }
@@ -710,7 +729,7 @@ Outcome collideOne(Particle q, bool stuck, int stuckId)
             out.moved = true;
             out.stuck = true;
             out.v = vc;
-            out.p = r.hasNormal ? target - r.n * (r.d - offset) : target;
+            out.p = r.hasNormal ? target - r.n * ((r.d - offset) * r.stretch) : target;
             return out;
         }
         else
@@ -722,7 +741,7 @@ Outcome collideOne(Particle q, bool stuck, int stuckId)
                 out.v = v;
                 return out;
             }
-            p += r.n * (offset - r.d);
+            p += r.n * ((offset - r.d) * r.stretch);
             velocityAt = p;
             velocityS = 1.0;
         }
@@ -748,6 +767,7 @@ Outcome collideOne(Particle q, bool stuck, int stuckId)
             continue;
         }
         contactNormal = r.n;
+        contactStretch = r.stretch;
         out.hit = true;
         out.s = hitS;
         out.hitPos = xh;
@@ -780,7 +800,7 @@ Outcome collideOne(Particle q, bool stuck, int stuckId)
             normalSpeed = bounced;
         }
         const float3 vd = vc + tangential + contactNormal * normalSpeed;
-        precise float3 landed = xh + contactNormal * offset + vd * rest + q.a * (0.5 * rest * rest);
+        precise float3 landed = xh + contactNormal * (offset * contactStretch) + vd * rest + q.a * (0.5 * rest * rest);
         target = landed;
         v = vd + q.a * rest;
         fallback = contactNormal;
@@ -817,6 +837,13 @@ void popcollide_main(uint3 tid : SV_DispatchThreadID)
     // A massless particle coasts, as the integrator moves it.
     q.a = (m > 0.0) ? f / m : zero;
     q.shift = loadFloat3(params.colShift, e);
+    if (flag(kPlanar))
+    {
+        q.p.z = 0.0;
+        q.v.z = 0.0;
+        q.a.z = 0.0;
+        q.shift.z = 0.0;
+    }
     const bool stuck = data[params.colStuck * params.stride + e] != 0u;
     const int stuckId = asint(data[params.colStuckId * params.stride + e]);
     initAccessors();

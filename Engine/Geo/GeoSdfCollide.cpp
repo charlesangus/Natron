@@ -112,6 +112,14 @@ constexpr double kGroundStickReach = 10. * kGroundSurfaceOffset;
 constexpr double kFieldStickReachVoxels = 4.;
 constexpr int kBisections = 16;
 constexpr int kPushOutIterations = 4;
+// A unit normal whose part in the z = 0 plane is shorter than this faces along z: what is left is
+// rounding, which the GPU's floats would turn into a direction the CPU does not see.
+constexpr double kPlanarNormalTolerance = 1e-4;
+// Moving along the in-plane normal changes the distance by only the normal's in-plane length, so
+// moves are stretched by its inverse. Past this the surface faces so nearly along z that a single
+// move could leave the region the normal describes; push-out's iterations and later steps finish
+// the job instead.
+constexpr double kMaxPlanarStretch = 16.;
 // A particle crossing a large grid in one step at a tiny voxel size would otherwise take millions
 // of samples; past this it is sampled more coarsely.
 constexpr std::int64_t kMaxMarchSteps = 16384;
@@ -401,10 +409,69 @@ public:
         return *onGround ? ground : field;
     }
 
+    // stretch, if given, receives how far to move along the normal per unit of distance gained.
     Vec3 normal(const Vec3& x,
                 double s,
                 bool onGround,
-                const Vec3& fallback)
+                const Vec3& fallback,
+                double* stretch = nullptr)
+    {
+        const Vec3 n = spaceNormal(x, s, onGround, fallback);
+        if (stretch) {
+            *stretch = 1.;
+        }
+        if (!_step.planar) {
+            return n;
+        }
+        Vec3 projected(n[0], n[1], 0.);
+        const double inPlane = projected.length();
+        if (!projected.normalize(kPlanarNormalTolerance)) {
+            return Vec3(0.);
+        }
+        if (stretch) {
+            *stretch = std::min(1. / inPlane, kMaxPlanarStretch);
+        }
+
+        return projected;
+    }
+
+    Vec3 velocity(const Vec3& x,
+                  double s,
+                  bool onGround)
+    {
+        if (onGround) {
+            return Vec3(0.);
+        }
+        const Vec3 a = _firstVelocity ? _firstVelocity->at(x) : Vec3(0.);
+        Vec3 v = a;
+        if (_second) {
+            const Vec3 b = _secondVelocity ? _secondVelocity->at(x) : Vec3(0.);
+            const double w = weight(s);
+            v = a * (1. - w) + b * w;
+        }
+        if (_step.planar) {
+            v[2] = 0.;
+        }
+
+        return v;
+    }
+
+    // How far the surface can move towards x over the step.
+    double motion(const Vec3& x)
+    {
+        if (!_first || !_second) {
+            return 0.;
+        }
+
+        return std::fabs(_second->distance(x) - _first->distance(x)) * std::fabs(_step.weightEnd - _step.weightStart);
+    }
+
+private:
+    // The collider's normal at x in three dimensions.
+    Vec3 spaceNormal(const Vec3& x,
+                     double s,
+                     bool onGround,
+                     const Vec3& fallback)
     {
         if (onGround || !_first) {
             return _groundNormal;
@@ -424,34 +491,6 @@ public:
         return f.normalize() ? f : Vec3(0., 1., 0.);
     }
 
-    Vec3 velocity(const Vec3& x,
-                  double s,
-                  bool onGround)
-    {
-        if (onGround) {
-            return Vec3(0.);
-        }
-        const Vec3 a = _firstVelocity ? _firstVelocity->at(x) : Vec3(0.);
-        if (!_second) {
-            return a;
-        }
-        const Vec3 b = _secondVelocity ? _secondVelocity->at(x) : Vec3(0.);
-        const double w = weight(s);
-
-        return a * (1. - w) + b * w;
-    }
-
-    // How far the surface can move towards x over the step.
-    double motion(const Vec3& x)
-    {
-        if (!_first || !_second) {
-            return 0.;
-        }
-
-        return std::fabs(_second->distance(x) - _first->distance(x)) * std::fabs(_step.weightEnd - _step.weightStart);
-    }
-
-private:
     const GeoSdfCollideStep& _step;
     std::optional<FieldReader> _first;
     std::optional<FieldReader> _second;
@@ -644,7 +683,9 @@ pushOut(StepCollider& c,
         if (!(d < c.offset())) {
             break;
         }
-        x += c.normal(x, s, onGround, fallback) * (c.offset() - d);
+        double stretch = 1.;
+        const Vec3 n = c.normal(x, s, onGround, fallback, &stretch);
+        x += n * ((c.offset() - d) * stretch);
     }
 
     return x;
@@ -664,7 +705,10 @@ followSurface(StepCollider& c,
         return x;
     }
 
-    return x - c.normal(x, 1., onGround, fallback) * (d - c.offset());
+    double stretch = 1.;
+    const Vec3 n = c.normal(x, 1., onGround, fallback, &stretch);
+
+    return x - n * ((d - c.offset()) * stretch);
 }
 
 ParticleOut
@@ -735,7 +779,8 @@ collideOne(StepCollider& c,
         xh = pushOut(c, xh, 0., -vh);
     }
     (void)c.distance(xh, hitS, &onGround);
-    const Vec3 n = c.normal(xh, hitS, onGround, -vh);
+    double stretch = 1.;
+    const Vec3 n = c.normal(xh, hitS, onGround, -vh, &stretch);
     const Vec3 vc = c.velocity(xh, hitS, onGround);
 
     out.hit = true;
@@ -777,13 +822,14 @@ collideOne(StepCollider& c,
     }
     const Vec3 vd = vc + tangential + n * normalSpeed;
 
-    Vec3 p = xh + n * c.offset() + vd * rest + in.a * (0.5 * rest * rest);
+    Vec3 p = xh + n * (c.offset() * stretch) + vd * rest + in.a * (0.5 * rest * rest);
     Vec3 v = vd + in.a * rest;
     bool endOnGround = false;
     const double endDistance = c.distance(p, 1., &endOnGround);
     if (endDistance < c.offset()) {
-        const Vec3 endNormal = c.normal(p, 1., endOnGround, n);
-        p += endNormal * (c.offset() - endDistance);
+        double endStretch = 1.;
+        const Vec3 endNormal = c.normal(p, 1., endOnGround, n, &endStretch);
+        p += endNormal * ((c.offset() - endDistance) * endStretch);
         const Vec3 endVelocity = c.velocity(p, 1., endOnGround);
         const Vec3 endRelative = v - endVelocity;
         const double inward = endRelative.dot(endNormal);
@@ -1418,6 +1464,12 @@ collidePages(const GeoIndexMap& map,
                 in.shift = shift.valid() ? floatsOf(shift.read(i)) : Vec3(0.);
                 in.stuck = stuck.valid() && (*stuck.read(i) != 0);
                 in.stuckId = stuckId.valid() ? *stuckId.read(i) : 0;
+                if (step.planar) {
+                    in.p[2] = 0.;
+                    in.v[2] = 0.;
+                    in.a[2] = 0.;
+                    in.shift[2] = 0.;
+                }
 
                 const ParticleOut o = collideOne(collider, params, step, in);
                 if (o.hit) {

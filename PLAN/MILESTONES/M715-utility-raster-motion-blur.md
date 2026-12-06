@@ -62,7 +62,7 @@ Acceptance sketch:
 
 ## Phase 715.2: Attribution and cleanup
 
-- [ ] M715.P2.T1 — Attribute the frame wall outside the renderer and the unstaged time; fix the bench
+- [x] M715.P2.T1 — Attribute the frame wall outside the renderer and the unstaged time; fix the bench
   - files: `tools/bench/utility_raster_bench.py` (:178-181, :655-657, stage tables), `Engine/RenderScheduler.cpp` (~1864), the host OFX render/fetch path for the Write, `Engine/GpuRegionTask.cpp` (~553), `Engine/Nodes/Scene/Utility/Wavefront.cpp` (~2063), `WavefrontGpu.cpp` (~3195-3330)
   - approach: fix `percentile` (it is called with 95 where it takes 0.95; return None on an empty list). Print the stage tables for frame 1 and frames 2+ separately. Add profile spans for the Write's input fetch, colour transform, encode and file write, and for the scene evaluation between renders (`settings_summary` USDRender.cpp ~903, `prepare_render` ~2328). Add Utility scopes for recorder begin/end, camera steps and per-pass `render()` entry. Add a sequence mode (`app.render(writer,1,N)`) next to the one-frame renders, to see whether Write(n) overlaps render(n+1).
   - verify: in a lavapipe run, named spans cover ≥90% of a warm frame's wall time and per-pass unstaged is ≤0.15 ms; the viewer section completes.
@@ -92,7 +92,7 @@ Acceptance sketch:
   - approach: Samples, Seed or Mode changes must not bump the material/texture versions; fold the warm-frame single-table upload (`submitAndWait`) into the first pass's submission.
   - verify: a test changes Samples and asserts `shade_tables_uploaded` is unchanged; `uploads` ≤0.5 ms on a warm frame.
   - size: M
-- [ ] M715.P3.T4 — Overlap Write(n) with render(n+1) in sequence renders (conditional on P2.T1 showing they run serially)
+- [ ] ~~M715.P3.T4 — Overlap Write(n) with render(n+1) in sequence renders~~ (cancelled 2026-12-06: they already overlap)
   - files: `Engine/RenderScheduler.cpp`
   - approach: two frames in flight, bounded by the memory budget; cancel stops both.
   - verify: sequence throughput rises; a stop test drops the second frame within the time bound.
@@ -167,6 +167,7 @@ Behind `NATRON_UTILITY_ANALYTIC_RASTER=<L>`. Bounded, binned analytic coverage: 
 - Answered 2026-12-05 by the user's decision to drop the stochastic path (see Decisions): the MSAA-free variant, the frame-level fallback and the knob question no longer apply.
 
 ## Decisions
+- 2026-12-06 (attribution run, natron-executor-1; this VM was an RTX 4060 Ti, not a 3060): spans cover 98.6-99.5% of every frame and per-pass unstaged is ~0 (P2.T1 verify met). Raster Write frames 2+, 1080p, at 16/36/64 passes: wall 185/249/331 ms; GPU passes `hydra_converged_wait` 54/113/189 ms (~2.2 ms/pass); `write_encode` 54/61/65 ms; `write_copy_output` 33 ms; everything else ~20 ms (settings_summary ~2 ms, scene evaluation ~2-3 ms). Sequence renders already overlap Write(n) with render(n+1) by 55-110 ms. Consequences: P3.T1 (Write cost) is confirmed and is the largest per-frame item (~90 ms). P3.T2 (settings reuse) is worth ~2 ms, so it drops to low priority. P3.T4 (overlap) is already happening and is cancelled. Run: `.local/vast/runs/cloud-gpu-20261206T010335Z`.
 - 2026-12-05 (user): also explore cheaper analytic variants. Added P6.T5 (B-E, shading decoupled from visibility), scored in the same bench and VM run.
 - 2026-12-05 (user): "10% of frame time" understates the raster cost. In absolute terms it is ~27-56 ms in production at 32-64 samples, ~60-90 ms on the bench scenes, and it becomes the dominant cost once the overhead is cleared. User asked to spike the analytic time-coverage method too (Phase 715.6, scoped by a consultant), alongside the per-frame and per-pass work.
 - 2026-12-05 (production profile, natron-executor-1): RTX 3060, 1080p Write via utility_raster_bench.sh (`.local/vast/runs/cloud-gpu-20261205T233558Z`). Raster frames 2+: 0.30/0.35/0.45 s at 16/36/64 passes, fit 0.43 s at 32. The renderer fixed cost is about 80 ms (shade_tables ~40-50 ms rebuilt every frame, uploads ~14 ms, unstaged ~16 ms). Per pass is about 2.3 ms (submits 1.65 ms CPU, raster 0.84, gpu_submit_wait 1.29). About 190 ms per frame is outside the renderer and unattributed. The bench's host-film write_tile/idle-gap numbers do not apply in production: the film is on the device and passes pipeline. The bench's viewer section crashed (percentile on an empty list).

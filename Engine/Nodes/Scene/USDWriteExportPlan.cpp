@@ -899,6 +899,39 @@ planExport(const ScenePayload& scene,
 
         return a;
     };
+    // Checked before anything is laid out, as they name files whatever the scene references.
+    std::map<std::string, QString> stackPaths;
+    if (!settings.stackPaths.empty()) {
+        const QString outputKey = comparisonPath(outputPath);
+        std::set<QString> stackKeys;
+        std::set<QString> sceneFiles;
+        const PXR_NS::UsdStageRefPtr composed = SceneOps::compose(scene);
+        if (composed) {
+            std::set<QString> used;
+            collectUsedFiles(composed, &used);
+            for (const QString& file : used) {
+                sceneFiles.insert(comparisonPath(file));
+            }
+        }
+        for (const std::pair<const std::string, QString>& named : settings.stackPaths) {
+            const QString path = QDir::cleanPath(QDir(outputDir).absoluteFilePath(named.second));
+            const QString key = comparisonPath(path);
+            if (key == outputKey) {
+                return fail(USDWrite::tr("%1 is the file this node writes the root layer to, and also that of a referenced layer stack: "
+                                         "write the stack to another file.")
+                                .arg(path),
+                            std::vector<ExportPlanNode>());
+            }
+            if (!stackKeys.insert(key).second) {
+                return fail(USDWrite::tr("Two referenced layer stacks would both be written to %1: give them different files.").arg(path), std::vector<ExportPlanNode>());
+            }
+            if (sceneFiles.count(key) != 0) {
+                return fail(USDWrite::tr("%1 is read by the scene it would be overwritten with: write the referenced layer stack to another file.").arg(path),
+                            std::vector<ExportPlanNode>());
+            }
+            stackPaths[named.first] = path;
+        }
+    }
 
     // The written stacks, the scene's first. Each anonymous layer a written layer references is
     // one stack, numbered among the sidecars in the order the written layers reference it, so the
@@ -1017,7 +1050,12 @@ planExport(const ScenePayload& scene,
                 stackOfLayer[arc.identifier] = to;
                 WrittenStack stack;
                 stack.source = PXR_NS::SdfLayerRefPtr(referenced);
-                if (sidecar) {
+                const std::map<std::string, QString>::const_iterator named = stackPaths.find(arc.identifier);
+                if (sidecar && (named != stackPaths.end())) {
+                    stack.path = named->second;
+                    stack.named = true;
+                    keep.insert(named->second);
+                } else if (sidecar) {
                     stack.path = nextSidecarPath();
                 }
                 stack.tcps = referenced->GetTimeCodesPerSecond();

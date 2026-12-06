@@ -691,8 +691,8 @@ EdgeDistortOp::geometry(const Params& params,
                         const PassContext& context)
 {
     EdgeDistortGeometry g;
-    const double amount = params.amount * context.scale.x;
-    const double sigma = params.blur * context.scale.x / kBlurSizePerSigma;
+    const double amount = params.amount * context.scale.toOfxPointD().x;
+    const double sigma = params.blur * context.scale.toOfxPointD().x / kBlurSizePerSigma;
 
     g.amount = (amount > 0.) ? std::min(amount, kMaxSizePixels) : 0.;
     g.amountPixels = (int)std::ceil(g.amount);

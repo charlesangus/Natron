@@ -190,7 +190,6 @@ protected:
         EXPECT_TRUE(setKnobValues(node, kRadialParamSoftness, { 0. }));
         EXPECT_TRUE(setKnobValues(node, kRadialParamColor0, { 0., 0., 0., 0. }));
         EXPECT_TRUE(setKnobValues(node, kRadialParamColor1, { kDiscColour[0], kDiscColour[1], kDiscColour[2], 1. }));
-        setBlackOutside(node, true);
 
         return node;
     }
@@ -491,6 +490,7 @@ TEST_F(NativeEdgeDistortTest, VectorInputOverridesGradient)
     // Amount 10 times (0.5, -0.3): each pixel reads the source 5 pixels right and 3 down.
     NodePtr shift = makeConstant({ 0.5, -0.3, 0., 1. });
     ASSERT_TRUE(bool(shift));
+    disconnectNodes(still, node, true);
     connectNodes(shift, node, kEdgeDistortInputVector, true);
     RenderedPlane moved;
     ASSERT_TRUE(renderRGBA(node, sourceRoD, &moved));

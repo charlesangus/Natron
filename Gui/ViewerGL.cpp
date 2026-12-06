@@ -638,7 +638,7 @@ ViewerGL::paintGL()
             }
             if (!counter.isEmpty()) {
                 const int padding = 4;
-                const int textWidth = (int)std::ceil(fm.width(counter) / ratio);
+                const int textWidth = (int)std::ceil(fm.horizontalAdvance(counter) / ratio);
                 const int textHeight = (int)std::ceil(fm.height() / ratio);
                 counterRect = QRect(10 - padding, bannerHeight + 2, textWidth + 2 * padding, textHeight + 2 * padding);
                 QPointF topLeft, bottomRight, pos;

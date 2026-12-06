@@ -17,7 +17,7 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
 - Several UDIMs painted in one stroke; undo/redo after a commit; Buffer model sessions; a paint node feeding two materials; a renderer still reading an old version; a tablet Ctrl press; all four navigation presets; cancelling during a sync.
 
 **Assumptions:**
-- Remote GUI runs are Xvfb + llvmpipe with no GPU, so Storm textures live in system RAM there (pessimistic for memory).
+- Timings come from a cloud GPU VM with a real Xorg (cloud-gpu skill); the Xvfb + llvmpipe runner is for correctness and counters only.
 - No backward compatibility: old knob names and choice IDs are not imported.
 
 ## Decisions
@@ -27,7 +27,8 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
 - 2026-12-06 — One live version per paint node, plane and UDIM; a superseded version is freed when no renderer holds it.
 - 2026-12-06 — Live tiles stay in memory as half float; EXR is written only for persistence and bake.
 - 2026-12-06 — One memory accountant covers LiveTextureStore, TexelPages and journals; no cap on user data, cold pages spill when over budget.
-- 2026-12-06 — Clone source becomes a Viewer3D mouse binding (proposed default Shift+Ctrl+LMB, pending the user), checked against every navigation preset.
+- 2026-12-06 — Clone source becomes a Viewer3D mouse binding, default Shift+Ctrl+LMB (user), checked against every navigation preset.
+- 2026-12-06 — Performance is judged on a cloud GPU VM, not the Xvfb/llvmpipe runner (user: GUI performance under Xvfb is meaningless; painting must be interactive). The bench runs via the cloud-gpu skill (one VM at a time, queued through build/vast-logs/vm-queue.sh); remote runner GUI runs only check that the bench script works and that the counters behave (sync count, versions), not timings.
 - 2026-12-06 — Knob `<bg>Projection`, label "<Bg> Projection", choices viewport/Viewport and camera/Camera.
 
 ## Phase 819.1: Measure
@@ -41,7 +42,7 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
 - [ ] M819.P1.T2 — Add the paint bench `Tests/gui/m819_paint_perf.py`
   - files: `Tests/gui/m819_paint_perf.py` (helpers from `Tests/gui/` and `tools/bench/gui/`)
   - approach: one plane with UDIM 1001 at 4096², USDTexturePaint with the Direct model, 3D viewer at 1920x1080. Drive N=40 strokes with the GUI drag helpers. Per stroke record pen-up → natronSceneSynced with paint idle (ms), time with the "Updating scene" status shown, VmRSS and RssShmem from /proc/self/status, /dev/shm bytes, and the P1.T1 counters. Write JSONL to the output dir; fail only on a crash.
-  - verify: `tools/ci/remote/build.sh fast --gui Tests/gui/m819_paint_perf.py` uploads the JSONL; record the ship-branch baseline numbers in Decisions.
+  - verify: a remote `build.sh fast --gui Tests/gui/m819_paint_perf.py` run completes and uploads the JSONL (correctness only); then a cloud GPU VM run of the ship-branch AppImage records the baseline numbers in Decisions. The script also records per-dab display latency during a stroke (dab → frame shown).
   - size: M
 
 ## Phase 819.2: Performance and memory (ranked by expected impact)
@@ -80,7 +81,7 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
 
 - [ ] M819.P3.T1 — Make the 3D clone source a navigation-safe binding
   - files: `Gui/ActionShortcuts.{h,cpp}`, `Gui/SceneViewport.cpp` (pressSetsCloneSource and the tablet path), node docs
-  - approach: add a Viewer3D "Set Clone Source" mouse binding (default per the user's answer, proposed Shift+Ctrl+LMB); the mouse and tablet paths both match it instead of a bare Ctrl.
+  - approach: add a Viewer3D "Set Clone Source" mouse binding (default Shift+Ctrl+LMB, user); the mouse and tablet paths both match it instead of a bare Ctrl.
   - verify: a gtest checks the binding against every binding in all four navigation presets with no overlap; a GUI check confirms Ctrl+drag tumbles while a Clone brush is selected.
   - size: M
 
@@ -96,4 +97,4 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
   - verify: a gtest finds knob bgProjection with choice IDs {viewport, camera}; m314 passes.
   - size: M
 
-**Verification gate:** in the remote `m819_paint_perf.py` run (llvmpipe, 4K, 1 UDIM, 40 strokes): pen-up to viewer-synced p95 ≤ 250 ms and no "Updating scene" status after strokes 2–40; natronSceneSyncCount does not increase during strokes; RSS + /dev/shm growth over strokes 5–40 ≤ 300 MB; natronLiveTextureVersions ≤ 1 per UDIM; P3 GUI checks pass; ctest green on the ship branch. User-facing checks go to F11's UAT round 2.
+**Verification gate:** on a cloud GPU VM (cloud-gpu skill, real Xorg) running the branch AppImage, `m819_paint_perf.py` with a 4K texture, 1 UDIM and 40 strokes: dab → displayed frame p95 ≤ 16 ms during a stroke (60 Hz); pen-up → viewer settled p95 ≤ 50 ms with no "Updating scene" status after any stroke; natronSceneSyncCount does not increase during strokes; RSS + /dev/shm growth over strokes 5–40 ≤ 64 MB; natronLiveTextureVersions ≤ 1 per UDIM. The same script passes on the remote Xvfb runner (counters only); the P3 GUI checks pass; ctest green on the ship branch. User-facing checks go to F11's UAT round 2.

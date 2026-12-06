@@ -139,17 +139,17 @@ Behind `NATRON_UTILITY_ANALYTIC_RASTER=<L>`. Bounded, binned analytic coverage: 
   - approach: quadratic edge solve per (pixel, jitter); K-bit masks; L-slot insert with merge; overflow counter; resolve per bin via `worldCorners`/`planeHit`. Fragment storage writes (`GpuDevice.cpp` ~707 `fragmentStores`).
   - verify: on lavapipe, a translating and a rotating triangle produce masks that match a brute-force per-bin `planeHit` exactly; an L-overflow case raises the flag.
   - size: L
-- [ ] M715.P6.T2 — Hook into the raster path
+- [x] M715.P6.T2 — Hook into the raster path
   - files: new `Engine/Nodes/Scene/Utility/WavefrontAnalytic.cpp`, a small hook in `WavefrontGpu.cpp` `rasterHits` (~2183) and the `Wavefront.cpp` pass loop
   - approach: static depth pass, moving hull draw, resolve into batched hits, cutout test per bin, overflow and near-plane fallback per tile; tile size from the memory budget (`rasterTileLimit` ~2290).
   - verify: the translating quad, spin and stripe smear tests match per-pass at N = 32 within a bound; a stop test meets the time bound.
   - size: L
-- [ ] M715.P6.T3 — Bench modes
+- [x] M715.P6.T3 — Bench modes
   - files: `Tests/Scene/NatronUtilityRaster_Test.cpp` `[ BENCH ]`, `tools/bench/utility_raster_bench.py` (the 4 scenes and the 1024-pass reference restored from `git show f072043049`)
   - approach: per-pass 32/64 against analytic L = 4/8 (plus variant B: shade once per pixel-slot at the interval middle, weighted by bit count); report RMSE, mean, overlap and edge error, passes, submits, raster GPU ms, resolve ms, peak scratch MB, overflow pixels.
   - verify: lavapipe prints every record; the projected-plate scene runs analytic with no fallback.
   - size: M
-- [ ] M715.P6.T5 — Cheaper variants: shading decoupled from visibility
+- [x] M715.P6.T5 — Cheaper variants: shading decoupled from visibility
   - files: `Engine/Nodes/Scene/Utility/WavefrontAnalytic.cpp`, `Kernels/RasterAnalyticResolve.slang`, the bench modes from P6.T3
   - approach: the user asked for these on 2026-12-05. Every variant keeps exact analytic visibility and shades less often. B: one shade per (pixel, slot) at the middle of its covered interval, weighted by bit count. C: shade at the interval's first and last covered bin and blend linearly across the covered bins, keeping part of the texture and highlight smear. D: decoupled shading, with visibility at K bins but shading at S < K (8, 16) time buckets per slot, each bucket's result reused by the bins it covers. E: coarser masks (K = 16) with the same per-bin shading. Pick each variant per frame through the env switch; output passes through the same film path.
   - verify: each variant runs on the 4 bench scenes, and the bench reports error against the 1024-pass reference, shading invocations per pixel, and total frame GPU ms for each, next to per-pass 32/64 and full analytic.

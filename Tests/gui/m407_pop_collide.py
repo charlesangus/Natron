@@ -210,7 +210,7 @@ try:
     param(shade, "snippet").setValue(COLLIDER_COLOUR)
     collider_scene = make("GeoToUSD", 800, 1000)
     require(collider_scene.connectInput(0, shade), "connect the coloured collider into its GeoToUSD")
-    param(collider_scene, "rootPath").setValue(COLLIDER_ROOT)
+    param(collider_scene, "pathPrefix").setValue(COLLIDER_ROOT)
 
     scene = make("GeoToUSD", 0, 1000)
     require(scene.connectInput(0, merge), "connect the GeoMerge into the GeoToUSD")

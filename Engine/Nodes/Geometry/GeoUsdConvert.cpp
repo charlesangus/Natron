@@ -4967,6 +4967,8 @@ GeoUsdConvert::buildValues(const Partition& p,
                 }
             }
         }
+        const auto pointsIt = values.find(p.path.AppendProperty(UsdGeomTokens->points));
+        const VtVec3fArray points = (pointsIt != values.end() && pointsIt->second.IsHolding<VtVec3fArray>()) ? pointsIt->second.UncheckedGet<VtVec3fArray>() : VtVec3fArray();
         if (!points.empty() && haveWidths) {
             if (widths.size() == 1 && points.size() > 1) {
                 widths = VtFloatArray(points.size(), widths[0]);

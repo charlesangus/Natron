@@ -130,6 +130,33 @@ Acceptance sketch:
 
 **Verification gate:** release gate with `--gui` green; VM numbers recorded; UAT accepted.
 
+## Phase 715.6: Analytic time-coverage spike
+
+Behind `NATRON_UTILITY_ANALYTIC_RASTER=<L>`. Bounded, binned analytic coverage: one swept-hull draw per tile replaces the N raster passes; the fragment shader solves each triangle's coverage time intervals in closed form (a quadratic per edge for linear vertex motion, per jitter J = 4) and writes a K-bit time mask (K = N bins) into a fixed L-slot per-pixel list (atomic counter, 16 B per slot, compressed merge for same-placement fragments); a compute resolve recomputes depth per bin with `worldCorners`/`planeHit` and writes the same hit buffers `RasterHits.slang` does, so shading and film are unchanged. Static prims draw first into layer 0 and cull moving fragments. Cutouts test `RasterCutout.slang` per bin (no Project3D fallback). Overflow past L and near-plane hulls fall back to per-pass per tile; cancel keeps the per-tile and per-batch abort checks. P6.T1 and P6.T3 are parallel-safe with Phases 715.3-715.4; P6.T2 lands after P4.T1 (same pass loop and `rasterHits`).
+
+- [ ] M715.P6.T1 — Analytic coverage kernel and its GPU test
+  - files: new `Engine/Nodes/Scene/Utility/Kernels/RasterAnalytic.slang`, `Kernels/RasterAnalyticResolve.slang`, `UtilityKernels.h` (params mirror), `Engine/Nodes/Scene/Utility/CMakeLists.txt`, a new `Tests/Scene` GPU test
+  - approach: quadratic edge solve per (pixel, jitter); K-bit masks; L-slot insert with merge; overflow counter; resolve per bin via `worldCorners`/`planeHit`. Fragment storage writes (`GpuDevice.cpp` ~707 `fragmentStores`).
+  - verify: on lavapipe, a translating and a rotating triangle produce masks that match a brute-force per-bin `planeHit` exactly; an L-overflow case raises the flag.
+  - size: L
+- [ ] M715.P6.T2 — Hook into the raster path
+  - files: new `Engine/Nodes/Scene/Utility/WavefrontAnalytic.cpp`, a small hook in `WavefrontGpu.cpp` `rasterHits` (~2183) and the `Wavefront.cpp` pass loop
+  - approach: static depth pass, moving hull draw, resolve into batched hits, cutout test per bin, overflow and near-plane fallback per tile; tile size from the memory budget (`rasterTileLimit` ~2290).
+  - verify: the translating quad, spin and stripe smear tests match per-pass at N = 32 within a bound; a stop test meets the time bound.
+  - size: L
+- [ ] M715.P6.T3 — Bench modes
+  - files: `Tests/Scene/NatronUtilityRaster_Test.cpp` `[ BENCH ]`, `tools/bench/utility_raster_bench.py` (the 4 scenes and the 1024-pass reference restored from `git show f072043049`)
+  - approach: per-pass 32/64 against analytic L = 4/8 (plus variant B: shade once per pixel-slot at the interval middle, weighted by bit count); report RMSE, mean, overlap and edge error, passes, submits, raster GPU ms, resolve ms, peak scratch MB, overflow pixels.
+  - verify: lavapipe prints every record; the projected-plate scene runs analytic with no fallback.
+  - size: M
+- [ ] M715.P6.T4 — RTX 3060 VM run and user decision
+  - files: this file's Decisions
+  - approach: cloud-gpu, 1080p, before and after in one sitting, 2 reps, N = 32/64; present ship / variant B / drop to the user.
+  - verify: the numbers and the user's decision are recorded.
+  - size: M
+
+**Verification gate:** analytic spike tests green; VM numbers recorded; user decision recorded.
+
 ## Open questions
 
 - Answered 2026-12-05 by the user's decision to drop the stochastic path (see Decisions): the MSAA-free variant, the frame-level fallback and the knob question no longer apply.

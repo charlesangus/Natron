@@ -4144,6 +4144,8 @@ KnobHelper::setExpressionMissingNode(int dimension,
             }
         }
     }
+    // Results cached from the node would otherwise still be served in place of the knob's own value.
+    clearExpressionsResults(dimension);
     setExpressionInvalid(dimension, false, error);
 }
 
@@ -5309,6 +5311,14 @@ KnobHelper::executeExpression(double time,
         // Validation failed, so what is stored is the text as typed, not a call of a defined
         // function. Only a recheck can bring it back; running it would report a meaningless error.
         if (!e.exprInvalid.empty() && (e.expression == e.originalExpression)) {
+            *ret = 0;
+            *error = e.exprInvalid;
+
+            return false;
+        }
+        // A deleted node stays reachable from Python until its deactivation ends, and a successful
+        // run would mark the expression valid again. Only the node's return revives it.
+        if (!e.exprInvalid.empty() && !e.missingNodes.empty()) {
             *ret = 0;
             *error = e.exprInvalid;
 

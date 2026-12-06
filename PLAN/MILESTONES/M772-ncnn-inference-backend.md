@@ -36,6 +36,7 @@ Adds ncnn as the inference backend behind M771 - Inference Backend Interface, on
 
 - 2026-12-05 — Freshness at claim: only 4 of 13 models were published as ncnn (M770 result) and the user kept the other 9 for re-export (M804-M806), so the manifest switch and backend choice are per model while ORT is in the tree; test paths moved to `Tests/Ai/`.
 - 2026-12-05 — No Docker in this session: P1's container verifies (fetch-assets run, configure) move to the remote gate; `bash -n` passed. ncnn's bundled glslang fork clashed with the project's glslang 16.6.0 (duplicate `glslang::` imported/alias targets at configure; two static glslangs with different `SpvOptions` layouts in one binary). Consultant (opus): one glslang — fetch-assets.sh builds and installs 16.6.0, ncnn builds with `NCNN_SYSTEM_GLSLANG=ON` and its submodule deinit'd, Natron links `glslang::glslang` from the same install; `cmake/FetchGlslang.cmake` and the dev image's glslang layer go (5e74d590c9). The dev image tag changes, so CI rebuilds the image.
+- 2026-12-05 — ncnn has no mid-forward cancel: NcnnBackend checks abort while waiting for the device and around each output extract; tiling bounds the latency. A refusing allocator was rejected (some ncnn layers don't check allocation failure). Inputs are always fp32 (ncnn takes float input); the manifest's fp16 flags only drive Vulkan options.
 
 ## Phase 772.1: Build ncnn
 
@@ -53,7 +54,7 @@ Adds ncnn as the inference backend behind M771 - Inference Backend Interface, on
 
 ## Phase 772.2: Backend
 
-- [ ] M772.P2.T1 — Implement NcnnBackend on CPU
+- [x] M772.P2.T1 — Implement NcnnBackend on CPU
   - files: `Engine/Ai/NcnnBackend.h`/`.cpp` (new), `Engine/Ai/InferenceBackend.cpp` (backend selection), `Engine/CMakeLists.txt`
   - approach: implement the `InferenceBackend` and session interfaces from M771 - Inference Backend Interface. A session loads `<name>.ncnn.param` + `.ncnn.bin` into an `ncnn::Net` (`opt.num_threads` from `AiSessionOptions::threads`, 0 → physical cores); tensor info comes from the param's input/output blob names; `run()` copies `Tensor` (NCHW float, or fp16 per `AiTensorInfo::float16`) into `ncnn::Mat` and back, one `ncnn::Extractor` per call. Abort: poll the `AiAbortPredicate` between layers if ncnn exposes a hook, otherwise check before and after `extract` and document the granularity in a code comment. Backend choice is per model until M774: `InferenceSession::open` (and `deviceGateKey` callers) pick the ncnn backend for a model path ending `.ncnn.param` and ORT for `.onnx`; `InferenceBackend::process()` stays the ORT/default entry, with a sibling accessor for the ncnn backend (no AI-enabled bypass: ncnn obeys the same "AI Enabled" preference). Session cache keys already include the backend pointer.
   - verify: syntax-check; new `Tests/Ai/NcnnBackend_Test.cpp` (P3.T1) runs the identity fixture on CPU at the gate.
@@ -64,6 +65,12 @@ Adds ncnn as the inference backend behind M771 - Inference Backend Interface, on
   - approach: `ncnn::create_gpu_instance()` once; map `aiGpuIndex`/Natron's chosen device to an ncnn GPU index by physical-device UUID (`ncnn::get_gpu_info(i).device_uuid` vs the UUID `Engine/Gpu/GpuDevice` holds; add an accessor there if missing). Set `opt.use_vulkan_compute`, fp16 flags from the manifest entry. Auto order: Vulkan (non-CPU device type) then CPU. Device mapping across backends while both exist: an ncnn model maps any GPU choice (CUDA/MIGraphX/ROCm/Vulkan) to Vulkan on the matching GPU and CPU/OpenVINO to CPU; an ORT model given Vulkan (Auto or explicit) runs on ORT's own Auto resolution without Vulkan, i.e. its existing order minus Vulkan. Map ncnn allocation failures to `AiOutOfMemory`; after the tiler's minimum tile fails on Vulkan, reopen that session on CPU and log once. `deviceGateKey(eAiDeviceVulkan, i)` = `"vulkan:<uuid>"`. Destroy the gpu instance at app shutdown after all sessions are released (`InferenceSession::clearCache()` first).
   - verify: syntax-check; P3.T1's Vulkan test on lavapipe at the gate.
   - size: L
+
+- [ ] M772.P2.T3 — Node error reasons and session cache key follow the model's backend
+  - files: `Engine/Ai/InferenceSession.cpp` (cache key), the AI nodes that report `InferenceBackend::process()->unavailableReason()` (NeuralDenoise, NeuralUpscale, RawNeuralDenoise, VectorGenerator neural, Roto object select; grep for `unavailableReason`)
+  - approach: each node reports `InferenceBackend::forModel(<its model path>)->unavailableReason()` (or the session's own error) so an ncnn model failure shows the real reason rather than ORT's. The session cache key includes the `.ncnn.bin` sibling's modification time as well as the param's, so replacing only the weights reopens the session.
+  - verify: syntax-check by reading; node and InferenceSession tests at the gate.
+  - size: M
 
 ## Phase 772.3: Models and tests
 

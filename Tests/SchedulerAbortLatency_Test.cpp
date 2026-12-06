@@ -1051,6 +1051,9 @@ struct OffMainThreadStop {
     std::atomic<bool> started { false };
     std::atomic<bool> finished { false };
     std::atomic<bool> autoRestartWhenStarted { false };
+    // Read before the hook returns, while the restart still holds whatever keeps the stop out. Read after the restart
+    // returns, it races the stop the restart's unlock wakes, and a loaded machine loses that race.
+    std::atomic<bool> finishedBeforeHookReturned { false };
 
     void startAndWait(const RenderEnginePtr& engine,
                       qint64 waitMs)
@@ -1066,6 +1069,7 @@ struct OffMainThreadStop {
         while (!finished.load() && (clock.elapsed() < waitMs)) {
             QThread::msleep(2);
         }
+        finishedBeforeHookReturned = finished.load();
     }
 
     ~OffMainThreadStop()
@@ -1117,7 +1121,7 @@ TEST_F(SchedulerAbortLatency, ViewerPlaybackStopOffTheMainThreadDropsARacingRest
         // Called here rather than from the event loop, so that no other event reads the frame range first.
         engine->onCurrentFrameRenderRequestPosted();
         _ui.setFrameRangeHook(std::function<void()>());
-        finishedInsideRestart = stop->finished.load();
+        finishedInsideRestart = stop->finishedBeforeHookReturned.load();
         if (stop->thread.joinable()) {
             stop->thread.join();
         }

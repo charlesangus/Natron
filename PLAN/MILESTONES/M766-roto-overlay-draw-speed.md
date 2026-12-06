@@ -96,6 +96,17 @@ The bench case is `overlay_warp` with chain `none`: one Roto node with **every s
 
   Targets: none/500 ≤ 30 **missed** (46.9); none/100 ≤ 8 **missed** (10.3); zero stalls **missed** (45 at none/500). CPU is now small; the remainder is GPU time on smoothed line segments: the strips halved vertices (3.77 M → 1.93 M) but GPU list time did not fall (33.5 → 39.6 ms), so the cost is per smoothed segment. **User (2026-12-06): adaptive curves** — the Roto overlay tessellates adaptively (about one point per 4 screen pixels, close to what the warped path draws); new reference screenshots go to the user for approval; then re-bench (P4.T8, P4.T9).
 - 2026-12-06 — **P4.T8 adaptive curves** (5691f61d7b; gate run 47614746474 green apart from an unrelated `VolumeRenderCycles.TheStageRateScalesTheVelocity` failure that passed on rerun and on the previous gate). Overlay polygons use points = clamp(control-polygon screen length / (4 × pixel size), 4, 100) per segment, through the existing `-1` adaptive mode with a `BezierSegmentDensity`; pixel size quantised to powers of √2 and keyed into the polygon cache. Headless: unchanged redraw median 1.22 ms, hover median 4.4 ms. About 19K pixels per view differ from the base references, at most 12.5% per channel, along curve edges. **User approved the adaptive screenshots as the new references (2026-12-06).** Known gap: zoom from a downstream linear transform (drawn through the GL modelview) is not counted in the point density, so under a 2× downstream scale-up curves get about one point per 8 screen pixels (filed to the inbox).
+- 2026-12-06 — **P4.T9 re-bench** (`.local/vast/runs/cloud-gpu-20261206T120106Z/out/m766`, RTX 5060 Ti, 5691f61d7b; base numbers from P4.T7):
+
+  | case | base p95 | P4.T7 p95 | now p95 | walk / renderer / finish / GPU lists | vertices | stalls (count / max) | pen p50 |
+  |---|---|---|---|---|---|---|---|
+  | none/100 | 20.7 | 10.3 | **3.8** | 0.83 / 0.77 / 1.0 / 0.58 | 32,229 | 0 | 5.4 |
+  | none/500 | 63.4 | 46.9 | **16.8** | 7.9 / 4.0 / 2.0 / 6.6 | 159,829 | 22 / 79 | 29.1 |
+  | lens/500 | 60.0 | 22.2 | **13.7** | 9.2 / 1.6 / 1.3 / 0.83 | 42,008 | 26 / 94 | 31.9 |
+  | all/500 | 52.4 | 15.6 | **13.1** | 8.5 / 0.71 / 0.83 / 0.37 | 17,053 | 15 / 125 | 3.8 (p95 32.4) |
+  | overlay_draw (5 cases, p95) | 2.4 / 14.7 / 13.4 / 11.3 / 0.82 | | 0.65 / 1.6 / 5.8 / 7.1 / 0.68 | | | 3 | |
+
+  Targets: none/500 ≤ 30 **met** (16.8); none/100 ≤ 8 **met** (3.8); zero stalls **missed**: every remaining stall at 500 shapes (50–125 ms) overlaps a pen motion whose Roto hover handling takes ~29–32 ms in the GUI, against a 4.4 ms headless median (`RotoHoverHitTest`). Being diagnosed before it goes to the user.
 
 
 ## Phase 766.1: Measure

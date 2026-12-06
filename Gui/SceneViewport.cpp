@@ -131,6 +131,7 @@
 #include "Engine/Nodes/Scene/StormPtexBindingFilter.h"
 #include "Engine/Nodes/Scene/StormPtexBudget.h"
 #include "Engine/Nodes/Scene/StormTextureBudget.h"
+#include "Engine/Nodes/Scene/TexelPages.h"
 #include "Engine/Nodes/Scene/TexturePaintBase.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/USDEditTransform.h"
@@ -12957,6 +12958,10 @@ struct SceneViewport::Implementation {
     // frame it had until the worker has rendered them, so Hydra never asks for one not stored.
     U64 requestedSerial = 0;
     U64 syncedSerial = 0;
+    // When the oldest unsynced request was made, the sync count, and the last sync's duration.
+    QElapsedTimer syncTimer;
+    qulonglong syncCount = 0;
+    qint64 lastSyncMs = 0;
     // A framing the worker has yet to take, newest only; the ids it was asked for and last answered.
     U64 pendingFramingId = 0;
     std::vector<std::string> pendingFramingSelection;
@@ -14393,6 +14398,9 @@ SceneViewport::requestSync(const ScenePayload& payload,
         _imp->pendingLiveTextures.swap(liveTextures);
         _imp->pendingFrame = _imp->frame;
         _imp->pendingFramesPerSecond = _imp->framesPerSecond;
+        if (_imp->syncedSerial >= _imp->requestedSerial) {
+            _imp->syncTimer.start();
+        }
         _imp->pendingSerial = ++_imp->requestedSerial;
         if (mayMatch) {
             _imp->policyRequestSerial = _imp->requestedSerial;
@@ -14415,6 +14423,19 @@ SceneViewport::requestSync(const ScenePayload& payload,
 }
 
 void
+SceneViewport::publishPaintCounters()
+{
+    const LiveTextureStore::Stats stats = LiveTextureStore::instance().getStats();
+    setProperty("natronSceneSyncCount", QVariant::fromValue<qulonglong>(_imp->syncCount));
+    setProperty("natronLastSyncMs", QVariant::fromValue<qlonglong>(_imp->lastSyncMs));
+    setProperty("natronLiveTextureBytes", QVariant::fromValue<qulonglong>(stats.bytes));
+    setProperty("natronLiveTextureVersions", QVariant::fromValue<qulonglong>(stats.versions));
+    setProperty("natronLiveTextureMaxVersionsPerKey", QVariant::fromValue<qulonglong>(stats.maxVersionsPerKey));
+    setProperty("natronLivePrepareCount", QVariant::fromValue<qulonglong>(stats.prepareCount));
+    setProperty("natronPaintPagesBytes", QVariant::fromValue<qulonglong>(TexelPages::sharedResidentBytes()));
+}
+
+void
 SceneViewport::onSynced(U64 serial,
                         bool ok,
                         const QString& error,
@@ -14422,6 +14443,12 @@ SceneViewport::onSynced(U64 serial,
                         U64 awaitedMatch)
 {
     _imp->syncedSerial = std::max(_imp->syncedSerial, serial);
+    ++_imp->syncCount;
+    if (_imp->syncTimer.isValid() && (_imp->syncedSerial >= _imp->requestedSerial)) {
+        _imp->lastSyncMs = _imp->syncTimer.elapsed();
+        _imp->syncTimer.invalidate();
+    }
+    publishPaintCounters();
     _imp->editedPivotDirty = true;
     const bool firstOfNode = (_imp->newNodeSerial != 0) && (serial >= _imp->newNodeSerial);
     if (firstOfNode) {
@@ -16285,6 +16312,7 @@ SceneViewport::publishState()
         setProperty("natronLiveTextureRenders", tileRenders);
     }
     setProperty("natronSceneShown", _imp->renderer.hasScene());
+    publishPaintCounters();
     setProperty("natronSceneSynced", isSceneSynced());
     setProperty("natronSceneComposing", isComposing());
     publishOutOfDate();

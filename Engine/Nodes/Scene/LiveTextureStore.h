@@ -29,6 +29,7 @@
 #include "Global/GlobalDefines.h"
 #include "Global/Macros.h"
 
+#include <atomic>
 #include <condition_variable>
 #include <cstddef>
 #include <functional>
@@ -316,6 +317,18 @@ public:
     std::size_t getByteBudget() const;
     std::size_t getByteSize() const;
 
+    struct Stats {
+        // Calls to prepare() since the process began.
+        std::size_t prepareCount = 0;
+        // Bytes of every distinct buffer held, patched and frozen ones included.
+        std::size_t bytes = 0;
+        // Stored URIs, and the most that differ only in their version query.
+        std::size_t versions = 0;
+        std::size_t maxVersionsPerKey = 0;
+    };
+
+    Stats getStats() const;
+
     /**
      * @brief Renders the texture of every source in sources at frame that the store lacks, and
      * waits for them: each on a thread of its own, so a caller in the middle of a render (USDRender)
@@ -515,6 +528,7 @@ private:
     // as long as a URI holds them.
     std::map<U64, std::weak_ptr<const LiveTextureBuffer>> _tiles;
     std::size_t _byteSize = 0;
+    std::atomic<std::size_t> _prepareCount { 0 };
     std::size_t _byteBudget;
     struct Frozen {
         U64 contentHash = 0;

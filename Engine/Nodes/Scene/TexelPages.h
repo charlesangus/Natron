@@ -149,6 +149,9 @@ public:
     // The process' budget: a quarter of the physical memory.
     static BudgetPtr sharedBudget();
 
+    // Bytes of the pages resident under sharedBudget().
+    static std::size_t sharedResidentBytes();
+
     /**
      * @brief Pages of size x size tiles over base, a null base being transparent black. budgetBytes
      * of 0 shares sharedBudget(), else the pages have a budget of their own; at least one page is

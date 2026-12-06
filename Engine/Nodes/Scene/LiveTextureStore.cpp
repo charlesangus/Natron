@@ -893,6 +893,24 @@ LiveTextureStore::getByteBudget() const
 }
 
 std::size_t
+LiveTextureStore::getStats() const
+{
+    Stats stats;
+    stats.prepareCount = _prepareCount.load(std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(_mutex);
+    stats.bytes = _byteSize;
+    stats.versions = _entries.size();
+    std::map<std::string, std::size_t> perKey;
+    for (const std::pair<const std::string, Entry>& entry : _entries) {
+        const std::size_t query = entry.first.find('?');
+        const std::size_t count = ++perKey[entry.first.substr(0, query)];
+        stats.maxVersionsPerKey = std::max(stats.maxVersionsPerKey, count);
+    }
+
+    return stats;
+}
+
+std::size_t
 LiveTextureStore::getByteSize() const
 {
     std::lock_guard<std::mutex> lock(_mutex);
@@ -1220,6 +1238,7 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
                           double frame,
                           const std::function<bool()>& aborted)
 {
+    _prepareCount.fetch_add(1, std::memory_order_relaxed);
     // Consumer warnings, joined and set once, so one texture's does not hide another's.
     std::map<NodePtr, std::vector<std::string>> warnings;
     const auto warn = [&warnings](const LiveTextureSource& source,

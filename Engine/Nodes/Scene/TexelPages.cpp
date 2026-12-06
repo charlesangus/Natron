@@ -579,6 +579,15 @@ TexelPages::sharedBudget()
     return budget;
 }
 
+std::size_t
+TexelPages::sharedResidentBytes()
+{
+    const BudgetPtr budget = sharedBudget();
+    std::lock_guard<std::mutex> lock(budget->mutex);
+
+    return budget->lru.size() * kPageBytes;
+}
+
 bool
 TexelPages::readPage(const PagePtr& page,
                      PageData* data,

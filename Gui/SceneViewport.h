@@ -2546,6 +2546,9 @@ private:
     // Emits outOfDateChanged() when isOutOfDate() has changed since the last call.
     void publishOutOfDate();
 
+    // The counters a paint benchmark reads: syncs, their last duration, and what the live textures and paint pages hold.
+    void publishPaintCounters();
+
     bool isComposing() const;
 
     // Main thread, outside a paint: Scene Default's switch to the renderer the prim now names. With

@@ -514,6 +514,13 @@ TEST(PhotoFilterJson, BadInputIsRefusedAndLeavesTheFilter)
     }
 }
 
+#ifdef DEBUG
+// Unoptimised code on a shared runner swings by more than 2x between identical runs.
+constexpr double kPerfBudgetScale = 4.;
+#else
+constexpr double kPerfBudgetScale = 1.;
+#endif
+
 TEST_F(PhotoFilterPerf, Query100kUnder200ms)
 {
     std::string sql = "BEGIN;"
@@ -552,7 +559,7 @@ TEST_F(PhotoFilterPerf, Query100kUnder200ms)
     }
     EXPECT_GT(count, 1000u);
     std::printf("PhotoFilterPerf: %zu of 100000 images in %.1f ms\n", count, best);
-    EXPECT_LT(best, 200.) << "filtered query took " << best << " ms";
+    EXPECT_LT(best, 200. * kPerfBudgetScale) << "filtered query took " << best << " ms";
 
     // The same best of three for each further query: the rows, and how long the fastest run took.
     const auto bestOf3 = [this](const Filter& filter, const PhotoCatalog::QueryScope& scope, std::size_t* found) {
@@ -575,7 +582,7 @@ TEST_F(PhotoFilterPerf, Query100kUnder200ms)
     const double sunsetMs = bestOf3(sunset, PhotoCatalog::QueryScope(), &sunsets);
     EXPECT_EQ(10000u, sunsets);
     std::printf("PhotoFilterPerf: text 'sunset' found %zu in %.1f ms\n", sunsets, sunsetMs);
-    EXPECT_LT(sunsetMs, 200.) << "text search took " << sunsetMs << " ms";
+    EXPECT_LT(sunsetMs, 200. * kPerfBudgetScale) << "text search took " << sunsetMs << " ms";
 
     // A second word that only a keyword's name holds walks the keyword tree for every candidate.
     Filter sunsetParis;
@@ -585,7 +592,7 @@ TEST_F(PhotoFilterPerf, Query100kUnder200ms)
     EXPECT_GT(inParis, 0u);
     EXPECT_LT(inParis, sunsets);
     std::printf("PhotoFilterPerf: text 'sunset paris' found %zu in %.1f ms\n", inParis, parisMs);
-    EXPECT_LT(parisMs, 200.) << "two-word text search took " << parisMs << " ms";
+    EXPECT_LT(parisMs, 200. * kPerfBudgetScale) << "two-word text search took " << parisMs << " ms";
 
     // The unfiltered load fills the grid when a catalog opens. It runs off the GUI thread, so
     // this bounds how long the grid stays empty rather than a stall, and it returns every row.
@@ -593,7 +600,7 @@ TEST_F(PhotoFilterPerf, Query100kUnder200ms)
     const double allMs = bestOf3(Filter(), PhotoCatalog::QueryScope(), &all);
     EXPECT_EQ(100000u, all);
     std::printf("PhotoFilterPerf: unfiltered 100000 images in %.1f ms\n", allMs);
-    EXPECT_LT(allMs, 500.) << "unfiltered query took " << allMs << " ms";
+    EXPECT_LT(allMs, 500. * kPerfBudgetScale) << "unfiltered query took " << allMs << " ms";
 
     std::vector<std::string> cameras;
     std::vector<std::string> lenses;
@@ -604,5 +611,5 @@ TEST_F(PhotoFilterPerf, Query100kUnder200ms)
     EXPECT_EQ((std::vector<std::string> { "Canon EOS R5", "FUJIFILM X100V", "SONY ILCE-7M4" }), cameras);
     EXPECT_EQ((std::vector<std::string> { "23mm", "50mm" }), lenses);
     std::printf("PhotoFilterPerf: camera and lens lists over 100000 images in %.1f ms\n", listMs);
-    EXPECT_LT(listMs, 200.) << "picker lists took " << listMs << " ms";
+    EXPECT_LT(listMs, 200. * kPerfBudgetScale) << "picker lists took " << listMs << " ms";
 }

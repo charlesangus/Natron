@@ -49,13 +49,18 @@
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/Geo/GeoOpenVDB.h"
+
 #include "Engine/Geo/GeoAttribute.h"
+#include "Engine/Geo/GeoParticleVolume.h"
 #include "Engine/Geo/GeoParticles.h"
+#include "Engine/Geo/GeoVDB.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
 #include "Engine/Nodes/Geometry/GeoWrangle.h"
+#include "Engine/Nodes/Geometry/VDBFromPolygons.h"
 #include "Engine/Nodes/Loop/GeoSolverBegin.h"
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
 #include "Engine/Nodes/Particles/ParticleEmit.h"
@@ -1083,4 +1088,305 @@ TEST_F(ParticleEmitTest, SourceFromAnotherSolversOutputDoesNotWarn)
     emitter->getPersistentMessage(&message, &type, false);
     EXPECT_NE((int)eMessageTypeWarning, type) << message.toStdString();
     EXPECT_TRUE(std::dynamic_pointer_cast<ParticleEmit>(emitter->getEffectInstance())->beginOnSource().empty());
+}
+
+namespace {
+openvdb::FloatGrid::Ptr
+volumeSphere(double radius,
+             double voxel)
+{
+    geoInitializeOpenVDB();
+
+    return openvdb::tools::createLevelSetSphere<openvdb::FloatGrid>(float(radius), openvdb::Vec3f(0.f, 0.f, 0.f), float(voxel));
+}
+
+// Two fog boxes of 16 unit voxels a side: density 3 from x -0.5 to 15.5, density 1 from x 31.5 on.
+openvdb::FloatGrid::Ptr
+twoDensityFog()
+{
+    geoInitializeOpenVDB();
+    openvdb::FloatGrid::Ptr fog = openvdb::FloatGrid::create(0.f);
+    fog->setGridClass(openvdb::GRID_FOG_VOLUME);
+    fog->fill(openvdb::CoordBBox(openvdb::Coord(0, 0, 0), openvdb::Coord(15, 15, 15)), 3.f, true);
+    fog->fill(openvdb::CoordBBox(openvdb::Coord(32, 0, 0), openvdb::Coord(47, 15, 15)), 1.f, true);
+
+    return fog;
+}
+
+GeoDetail
+volumeSource(const GeoVDBGridBaseConstPtr& grid,
+             const char* name)
+{
+    GeoDetailBuilder b;
+    geoAppendVDB(b, grid, name);
+
+    return b.finish();
+}
+
+ParticleEmitParams
+volumeParams(double birthRate)
+{
+    ParticleEmitParams params;
+    params.emission = eParticleEmitEmissionVolume;
+    params.birthRate = birthRate;
+    params.initialVelocity = { 0., 0., 0. };
+
+    return params;
+}
+
+double
+radiusOf(const std::array<double, 3>& p)
+{
+    return std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+}
+} // namespace
+
+TEST_F(ParticleEmitTest, VolumeSdfBirthsInside)
+{
+    const double radius = 1.;
+    const double voxel = 0.05;
+    const GeoDetail source = volumeSource(volumeSphere(radius, voxel), "surface");
+    const ParticleEmitParams params = volumeParams(4000.);
+
+    GeoDetailBuilder particles;
+    ParticleEmitResult result;
+    std::string error;
+    ASSERT_TRUE(particleEmitBirth(particles, source, params, firstStep(), &result, &error)) << error;
+    EXPECT_TRUE(result.info.empty()) << result.info;
+    EXPECT_TRUE(result.warning.empty()) << result.warning;
+    const GeoDetail out = particles.finish();
+    ASSERT_EQ((GeoIndex)4000, out.pointCount());
+
+    int core = 0;
+    out.pointMap().forEachLive([&](GeoIndex,
+                                   GeoOffset point) {
+        const double r = radiusOf(out.pointPosition(point));
+        EXPECT_LT(r, radius + voxel);
+        if (r < 0.5 * radius) {
+            ++core;
+        }
+    });
+    // A uniform ball holds an eighth of its points within half its radius.
+    EXPECT_NEAR(0.125, (double)core / 4000., 0.02);
+}
+
+TEST_F(ParticleEmitTest, VolumeFogBirthsFollowDensity)
+{
+    const GeoDetail source = volumeSource(twoDensityFog(), "density");
+    const ParticleEmitParams params = volumeParams(20000.);
+
+    GeoDetailBuilder particles;
+    ParticleEmitResult result;
+    std::string error;
+    ASSERT_TRUE(particleEmitBirth(particles, source, params, firstStep(), &result, &error)) << error;
+    EXPECT_TRUE(result.info.empty()) << result.info;
+    const GeoDetail out = particles.finish();
+    ASSERT_EQ((GeoIndex)20000, out.pointCount());
+
+    int dense = 0;
+    int thin = 0;
+    out.pointMap().forEachLive([&](GeoIndex,
+                                   GeoOffset point) {
+        const double x = out.pointPosition(point)[0];
+        if (x < 16.) {
+            ++dense;
+        } else if (x > 31.) {
+            ++thin;
+        }
+    });
+    EXPECT_EQ(20000, dense + thin);
+    ASSERT_GT(thin, 0);
+    EXPECT_NEAR(3., (double)dense / thin, 0.15);
+}
+
+TEST_F(ParticleEmitTest, PerUnitVolumeScalesWithVolume)
+{
+    geoInitializeOpenVDB();
+    openvdb::FloatGrid::Ptr fog = openvdb::FloatGrid::create(0.f);
+    fog->setGridClass(openvdb::GRID_FOG_VOLUME);
+    fog->fill(openvdb::CoordBBox(openvdb::Coord(0, 0, 0), openvdb::Coord(9, 9, 9)), 1.f, true);
+    const GeoDetail source = volumeSource(fog, "density");
+
+    ParticleEmitParams params = volumeParams(2.);
+    params.rateMode = eParticleEmitRatePerUnitVolume;
+    for (double scale : { 1., 0.5 }) {
+        params.densityScale = scale;
+        GeoDetailBuilder particles;
+        std::string error;
+        ASSERT_TRUE(particleEmitBirth(particles, source, params, firstStep(), NULL, &error)) << error;
+        EXPECT_NEAR(2. * 1000. * scale, (double)particles.finish().pointCount(), 1.) << scale;
+    }
+
+    params.rateMode = eParticleEmitRateTotal;
+    params.densityScale = 0.5;
+    {
+        GeoDetailBuilder particles;
+        std::string error;
+        ASSERT_TRUE(particleEmitBirth(particles, source, params, firstStep(), NULL, &error)) << error;
+        EXPECT_EQ((GeoIndex)2, particles.finish().pointCount());
+    }
+
+    openvdb::FloatGrid::Ptr shell = openvdb::FloatGrid::create(0.3f);
+    shell->setGridClass(openvdb::GRID_LEVEL_SET);
+    shell->tree().setValue(openvdb::Coord(0, 0, 0), 0.1f);
+    const GeoDetail empty = volumeSource(shell, "surface");
+    params.rateMode = eParticleEmitRatePerUnitVolume;
+    GeoDetailBuilder particles;
+    ParticleEmitResult result;
+    std::string error;
+    ASSERT_TRUE(particleEmitBirth(particles, empty, params, firstStep(), &result, &error)) << error;
+    EXPECT_EQ((GeoIndex)0, particles.finish().pointCount());
+    EXPECT_TRUE(error.empty()) << error;
+}
+
+TEST_F(ParticleEmitTest, VolumeWithNoGridIsInfo)
+{
+    const ParticleEmitParams params = volumeParams(100.);
+
+    {
+        GeoDetailBuilder b;
+        const GeoOffset first = b.appendPoints(3);
+        b.setPointPosition(first + 1, 1., 0., 0.);
+        b.setPointPosition(first + 2, 0., 1., 0.);
+        const GeoOffset corners[3] = { first, first + 1, first + 2 };
+        b.appendPrimitive(eGeoPrimitivePolygon, std::span<const GeoOffset>(corners, 3));
+        geoInitializeOpenVDB();
+        geoAppendVDB(b, GeoVDBGridBaseConstPtr(openvdb::Vec3SGrid::create()), "vel");
+        const GeoDetail source = b.finish();
+
+        GeoDetailBuilder particles;
+        ParticleEmitResult result;
+        std::string error;
+        ASSERT_TRUE(particleEmitBirth(particles, source, params, firstStep(), &result, &error)) << error;
+        EXPECT_EQ((GeoIndex)0, result.born);
+        EXPECT_NE(std::string::npos, result.info.find("no float")) << result.info;
+        EXPECT_NE(std::string::npos, result.warning.find("'vel'")) << result.warning;
+    }
+    {
+        openvdb::FloatGrid::Ptr shell = openvdb::FloatGrid::create(0.3f);
+        shell->setGridClass(openvdb::GRID_LEVEL_SET);
+        shell->tree().setValue(openvdb::Coord(0, 0, 0), 0.1f);
+        const GeoDetail source = volumeSource(shell, "surface");
+
+        GeoDetailBuilder particles;
+        ParticleEmitResult result;
+        std::string error;
+        ASSERT_TRUE(particleEmitBirth(particles, source, params, firstStep(), &result, &error)) << error;
+        EXPECT_EQ((GeoIndex)0, result.born);
+        EXPECT_NE(std::string::npos, result.info.find("no interior")) << result.info;
+    }
+    {
+        geoInitializeOpenVDB();
+        openvdb::FloatGrid::Ptr fog = openvdb::FloatGrid::create(0.f);
+        fog->tree().setValue(openvdb::Coord(0, 0, 0), 0.f);
+        const GeoDetail source = volumeSource(fog, "density");
+
+        GeoDetailBuilder particles;
+        ParticleEmitResult result;
+        std::string error;
+        ASSERT_TRUE(particleEmitBirth(particles, source, params, firstStep(), &result, &error)) << error;
+        EXPECT_EQ((GeoIndex)0, result.born);
+        EXPECT_NE(std::string::npos, result.info.find("zero total density")) << result.info;
+    }
+    {
+        ParticleEmitParams sdfOnly = params;
+        sdfOnly.volumeMode = eParticleEmitVolumeInsideSdf;
+        const GeoDetail source = volumeSource(twoDensityFog(), "density");
+
+        GeoDetailBuilder particles;
+        ParticleEmitResult result;
+        std::string error;
+        ASSERT_TRUE(particleEmitBirth(particles, source, sdfOnly, firstStep(), &result, &error)) << error;
+        EXPECT_EQ((GeoIndex)0, result.born);
+        EXPECT_NE(std::string::npos, result.info.find("level set")) << result.info;
+    }
+}
+
+TEST_F(ParticleEmitTest, VolumeIn2DIsPlanar)
+{
+    const GeoDetail source = volumeSource(volumeSphere(1., 0.1), "surface");
+    ParticleEmitParams params = volumeParams(500.);
+    params.initialVelocity = { 0., 0., 2. };
+
+    GeoDetailBuilder particles;
+    ParticleEmitStep step = firstStep();
+    step.planar = true;
+    std::string error;
+    ASSERT_TRUE(particleEmitBirth(particles, source, params, step, NULL, &error)) << error;
+    const GeoDetail out = particles.finish();
+    ASSERT_EQ((GeoIndex)500, out.pointCount());
+    const GeoAttribute* velocity = out.findAttribute(eGeoAttribClassPoint, kGeoParticleAttrVelocity);
+    ASSERT_TRUE(velocity != NULL);
+
+    double largestX = 0.;
+    out.pointMap().forEachLive([&](GeoIndex,
+                                   GeoOffset point) {
+        const std::array<double, 3> p = out.pointPosition(point);
+        EXPECT_EQ(0., p[2]);
+        EXPECT_EQ(0.f, velocity->get<float>((std::size_t)point, 2));
+        largestX = std::max(largestX, std::fabs(p[0]));
+    });
+    EXPECT_GT(largestX, 0.5);
+}
+
+TEST_F(ParticleEmitTest, VolumeBirthsMatchInGpuPlan)
+{
+    NodePtr sphere = primitive(eGeoShapeSphere);
+    NodePtr vdb = add(PLUGINID_NATRON_VDBFROMPOLYGONS);
+    NodePtr emitter = add(PLUGINID_NATRON_PARTICLEEMIT);
+    ASSERT_TRUE(sphere != NULL);
+    ASSERT_TRUE(vdb != NULL);
+    ASSERT_TRUE(emitter != NULL);
+    connectNodes(sphere, vdb, 0, true);
+    setDouble(vdb, kVDBFromPolygonsParamVoxelSize, 0.05);
+    connectNodes(vdb, emitter, 1, true);
+    setChoice(emitter, kParticleEmitParamEmissionType, (int)eParticleEmitEmissionVolume);
+    setDouble(emitter, kParticleEmitParamBirthRate, 2000.);
+
+    const GeoDetailConstPtr rendered = pull(emitter, kStartFrame);
+    ASSERT_TRUE(rendered != NULL);
+    ASSERT_GT(rendered->pointCount(), (GeoIndex)0);
+
+    const std::shared_ptr<ParticleEmit> effect = std::dynamic_pointer_cast<ParticleEmit>(emitter->getEffectInstance());
+    ASSERT_TRUE(effect != NULL);
+    GeoDetailBuilder particles;
+    std::string error;
+    {
+        ParallelRenderArgsSetter frameRenderArgs(kStartFrame,
+                                                 ViewIdx(0),
+                                                 true /*isRenderUserInteraction*/,
+                                                 false /*isSequential*/,
+                                                 AbortableRenderInfo::create(true, 0),
+                                                 emitter,
+                                                 0 /*textureIndex*/,
+                                                 getApp()->getTimeLine().get(),
+                                                 NodePtr(),
+                                                 false /*isAnalysis*/,
+                                                 false /*draftMode*/,
+                                                 RenderStatsPtr());
+        ParticleGpuEmitArgs args;
+        args.time = kStartFrame;
+        args.view = ViewIdx(0);
+        args.byPassCache = true;
+        ASSERT_TRUE(effect->gpuEmit(particles, args, &error)) << error;
+    }
+    const GeoDetail emitted = particles.finish();
+    ASSERT_EQ(rendered->pointCount(), emitted.pointCount());
+
+    std::vector<std::array<double, 3>> a;
+    std::vector<std::array<double, 3>> b;
+    rendered->pointMap().forEachLive([&](GeoIndex,
+                                         GeoOffset point) {
+        a.push_back(rendered->pointPosition(point));
+    });
+    emitted.pointMap().forEachLive([&](GeoIndex,
+                                       GeoOffset point) {
+        b.push_back(emitted.pointPosition(point));
+    });
+    ASSERT_EQ(a.size(), b.size());
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        for (int c = 0; c < 3; ++c) {
+            EXPECT_EQ(a[i][c], b[i][c]) << i;
+        }
+    }
 }

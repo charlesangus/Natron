@@ -56,6 +56,10 @@
 #define kParticleEmitParamPscale "pscale"
 #define kParticleEmitParamPixelPscale "pixelPscale"
 #define kParticleEmitParamInheritAttributes "inheritAttributes"
+#define kParticleEmitParamVolumeMode "volumeMode"
+#define kParticleEmitParamVolumeGrid "volumeGrid"
+#define kParticleEmitParamDensityScale "densityScale"
+#define kParticleEmitParamRateMode "rateMode"
 
 #define kParticleEmitDetailNextId kGeoParticleDetailNextId
 #define kParticleEmitDetailCarryPrefix kGeoParticleDetailCarryPrefix
@@ -66,6 +70,20 @@ enum ParticleEmitEmissionEnum {
     eParticleEmitEmissionPoints = 0,
     eParticleEmitEmissionSurface,
     eParticleEmitEmissionCurves,
+    eParticleEmitEmissionVolume,
+};
+
+enum ParticleEmitVolumeModeEnum {
+    // Inside SDF for a grid whose class is level set, Fog Density for any other.
+    eParticleEmitVolumeAuto = 0,
+    eParticleEmitVolumeInsideSdf,
+    eParticleEmitVolumeFogDensity,
+};
+
+enum ParticleEmitRateModeEnum {
+    eParticleEmitRateTotal = 0,
+    // Birth Rate per world unit cubed of the volumes, density-weighted for fog.
+    eParticleEmitRatePerUnitVolume,
 };
 
 struct ParticleEmitParams {
@@ -89,6 +107,11 @@ struct ParticleEmitParams {
     // Pixels, for a solver in 2D space, where pscale is a radius in pixels.
     double pixelPscale = 2.;
     std::string inheritAttributes = "Cd";
+    ParticleEmitVolumeModeEnum volumeMode = eParticleEmitVolumeAuto;
+    // Names or globs of the VDB grids of the source; empty for every float grid of the mode's kind.
+    std::string volumeGrid;
+    double densityScale = 1.;
+    ParticleEmitRateModeEnum rateMode = eParticleEmitRateTotal;
 };
 
 typedef GeoParticleBirthStep ParticleEmitStep;
@@ -97,6 +120,8 @@ struct ParticleEmitResult {
     GeoIndex born = 0;
     // Why nothing could be born, when the source offers nowhere to place particles.
     std::string info;
+    // What the source holds that the emitter passed over, such as grids that are not float.
+    std::string warning;
 };
 
 /**
@@ -112,6 +137,11 @@ struct ParticleEmitResult {
  * Random numbers depend only on (seed, frame, substep, emitter) and the particle's place among
  * those born. The particles already there get neutral values in every attribute this adds:
  * life +infinity, mass 1, pscale 1 (what a missing pscale means) and zero otherwise.
+ *
+ * Volume emission gives birth in the source's float VDB grids, picked by params.volumeGrid and
+ * params.volumeMode, split between them by their volume, uniformly in an SDF's interior and
+ * following a fog's density (see GeoParticleVolume). Grids that are not float are passed over
+ * with result->warning naming them.
  *
  * Fails with *errorMessage set for a bad group, a density attribute the source lacks or that
  * is not numeric, a particle attribute of the wrong type, or when aborted returns true.
@@ -134,7 +164,7 @@ GeoDetailConstPtr particleEmitInterpolate(const GeoDetailConstPtr& a,
                                           double t);
 
 /**
- * @brief Gives birth to particles from the points, surface or curves of its Source input, for
+ * @brief Gives birth to particles from the points, surface, curves or volumes of its Source input, for
  * use between a ParticleLoopBegin and a ParticleLoopEnd.
  **/
 class ParticleEmit
@@ -152,7 +182,8 @@ public:
         .description = "Gives birth to particles inside a particle solver. Particles takes the particles, "
                        "usually from a ParticleLoopBegin; Source is the geometry they "
                        "are born from, connected directly rather than through the ParticleLoopBegin: its points, its polygons (more where the surface is larger) or its "
-                       "polylines (more where they are longer). Birth Rate is per second and the count "
+                       "polylines (more where they are longer) or its VDB volumes (inside a level set, or more where a "
+                       "fog is denser). Birth Rate is per second and the count "
                        "over a simulation is exact whatever the substeps. Each new particle gets a unique "
                        "id that is never reused, age 0, a life, a velocity, a pscale and the source attributes "
                        "listed, taken where it is born. A moving source is interpolated between frames "
@@ -198,8 +229,17 @@ private:
                                       GeoDetailConstPtr* outputDetail,
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    virtual void onKnobsLoaded() OVERRIDE FINAL;
+    virtual bool knobChanged(KnobI* k,
+                             ValueChangedReasonEnum reason,
+                             ViewSpec view,
+                             double time,
+                             bool originatedFromMainThread) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    void updateVisibility();
+
     void postMessage(bool born,
-                     const std::string& info);
+                     const ParticleEmitResult& result);
 
     KnobChoiceWPtr _emissionType;
     KnobStringWPtr _group;
@@ -215,6 +255,10 @@ private:
     KnobStringWPtr _inheritAttributes;
     KnobDoubleWPtr _pscale;
     KnobDoubleWPtr _pixelPscale;
+    KnobChoiceWPtr _volumeMode;
+    KnobStringWPtr _volumeGrid;
+    KnobDoubleWPtr _densityScale;
+    KnobChoiceWPtr _rateMode;
 
     // Every substep posts the message, so the walk up from Source is kept until the graph changes.
     mutable std::mutex _beginWalkMutex;

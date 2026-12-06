@@ -51,8 +51,10 @@
 #include "Engine/Geo/GeoAttribute.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoParticleBirth.h"
+#include "Engine/Geo/GeoParticleVolume.h"
 #include "Engine/Geo/GeoParticles.h"
 #include "Engine/Geo/GeoSampler.h"
+#include "Engine/Geo/GeoVDB.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
@@ -85,8 +87,28 @@ struct SourceAttribute {
     GeoAttribClassEnum cls = eGeoAttribClassPoint;
 };
 
-// Points read point attributes only; surfaces and curves the most specific class carrying the
-// name, so per-corner values beat per-point ones and those beat per-primitive ones.
+// Points read point attributes only. A volume's vertex is no corner of anything, so volumes read
+// their primitive's and its point's.
+bool
+readsClass(ParticleEmitEmissionEnum emission,
+           GeoAttribClassEnum cls)
+{
+    switch (emission) {
+    case eParticleEmitEmissionPoints:
+        return cls == eGeoAttribClassPoint;
+    case eParticleEmitEmissionVolume:
+        return cls != eGeoAttribClassVertex;
+    case eParticleEmitEmissionSurface:
+    case eParticleEmitEmissionCurves:
+    default:
+        break;
+    }
+
+    return true;
+}
+
+// The most specific class carrying the name, so per-corner values beat per-point ones and those
+// beat per-primitive ones.
 SourceAttribute
 findSourceAttribute(const GeoDetail& source,
                     std::string_view name,
@@ -96,7 +118,7 @@ findSourceAttribute(const GeoDetail& source,
     const GeoAttribClassEnum order[] = { eGeoAttribClassVertex, eGeoAttribClassPoint, eGeoAttribClassPrimitive };
 
     for (GeoAttribClassEnum cls : order) {
-        if ((emission == eParticleEmitEmissionPoints) && (cls != eGeoAttribClassPoint)) {
+        if (!readsClass(emission, cls)) {
             continue;
         }
         if (const GeoAttribute* a = source.findAttribute(cls, name)) {
@@ -400,6 +422,174 @@ placeParticles(const GeoDetail& source,
     return true;
 } // placeParticles
 
+struct VolumeSource {
+    GeoOffset primitive = GeoIndexMap::kInvalidOffset;
+    GeoOffset point = GeoIndexMap::kInvalidOffset;
+    GeoParticleVolumeCdf cdf;
+    bool sdf = false;
+};
+
+std::string
+gridLabel(const GeoDetail& source,
+          GeoOffset primitive)
+{
+    const std::string_view name = geoVDBName(source, primitive);
+
+    return name.empty() ? "primitive " + std::to_string((long long)source.primitiveMap().indexFromOffset(primitive)) : "'" + std::string(name) + "'";
+}
+
+// The selected float grids the volume mode takes, with their birth distributions. Returns false
+// with *stopped set when aborted; *info says why there is nowhere to give birth, *warning names
+// the grids passed over for not being float.
+bool
+gatherVolumes(const GeoDetail& source,
+              const ParticleEmitParams& params,
+              const GeoElementMask& selected,
+              const std::function<bool()>& aborted,
+              std::vector<VolumeSource>* volumes,
+              std::string* info,
+              std::string* warning,
+              bool* stopped)
+{
+    struct Candidate {
+        GeoOffset primitive;
+        GeoVDBGridConstPtr grid;
+        bool sdf;
+    };
+    std::vector<Candidate> candidates;
+    std::vector<std::string> skipped;
+    const bool named = !params.volumeGrid.empty();
+
+    source.primitiveMap().forEachLive([&](GeoIndex,
+                                          GeoOffset primitive) {
+        if (!selected[(std::size_t)primitive] || (source.primitiveType(primitive) != eGeoPrimitiveVDB)) {
+            return;
+        }
+        if (named && !geoNameMatchesPattern(params.volumeGrid, geoVDBName(source, primitive))) {
+            return;
+        }
+        const GeoVDBGridConstPtr& grid = geoVDB(source, primitive);
+        if (!grid || !grid->grid()) {
+            return;
+        }
+        if (!grid->grid()->isType<openvdb::FloatGrid>()) {
+            skipped.push_back(gridLabel(source, primitive));
+
+            return;
+        }
+        const bool levelSet = grid->grid()->getGridClass() == openvdb::GRID_LEVEL_SET;
+        bool sdf = levelSet;
+        if (params.volumeMode != eParticleEmitVolumeAuto) {
+            sdf = params.volumeMode == eParticleEmitVolumeInsideSdf;
+            // Unnamed, a forced mode takes only the grids of its own kind; named grids it takes as asked.
+            if (!named && (sdf != levelSet)) {
+                return;
+            }
+        }
+        candidates.push_back(Candidate { primitive, grid, sdf });
+    });
+
+    if (!skipped.empty()) {
+        std::string list;
+        for (const std::string& s : skipped) {
+            list += (list.empty() ? "" : ", ") + s;
+        }
+        *warning = "ParticleEmit: passed over the VDB grids that are not float: " + list + ".";
+    }
+
+    const char* kind = (params.volumeMode == eParticleEmitVolumeInsideSdf) ? " level set"
+        : (params.volumeMode == eParticleEmitVolumeFogDensity)             ? " fog"
+                                                                           : "";
+    if (candidates.empty()) {
+        *info = std::string("ParticleEmit: the source has no float") + kind + " VDB grid to give birth in" + (named ? " named '" + params.volumeGrid + "'" : std::string()) + ".";
+
+        return true;
+    }
+
+    bool anySdf = false;
+    bool anyFog = false;
+    for (const Candidate& c : candidates) {
+        VolumeSource v;
+        v.primitive = c.primitive;
+        v.sdf = c.sdf;
+        const GeoVertexRange range = source.primitiveVertices(c.primitive);
+        if (range.count > 0) {
+            v.point = source.vertexPoint(range.start);
+        }
+        if (!GeoParticleVolume::cached(*c.grid, c.sdf ? eGeoParticleVolumeInsideSdf : eGeoParticleVolumeFogDensity, params.densityScale, &v.cdf, aborted)) {
+            *stopped = true;
+
+            return false;
+        }
+        anySdf = anySdf || c.sdf;
+        anyFog = anyFog || !c.sdf;
+        if (!v.cdf.empty()) {
+            volumes->push_back(v);
+        }
+    }
+    if (volumes->empty()) {
+        *info = (anySdf && !anyFog) ? "ParticleEmit: the level set has no interior to give birth in."
+            : (anyFog && !anySdf)   ? "ParticleEmit: the fog has zero total density to give birth in."
+                                    : "ParticleEmit: the volumes have no interior and no density to give birth in.";
+    }
+
+    return true;
+} // gatherVolumes
+
+double
+summedVolume(const std::vector<VolumeSource>& volumes)
+{
+    double total = 0.;
+    for (const VolumeSource& v : volumes) {
+        total += v.cdf.totalVolume;
+    }
+
+    return total;
+}
+
+// Places count particles in the volumes, stratified along the pick over all of them, so each
+// grid takes its share of its volume.
+void
+placeInVolumes(const std::vector<VolumeSource>& volumes,
+               const BirthRandom& random,
+               GeoIndex count,
+               const std::function<bool()>& aborted,
+               std::vector<Placement>* placements,
+               bool* stopped)
+{
+    std::vector<double> cumulative;
+    double running = 0.;
+    for (const VolumeSource& v : volumes) {
+        running += v.cdf.totalVolume;
+        cumulative.push_back(running);
+    }
+    placements->clear();
+    if (volumes.empty() || !(running > 0.)) {
+        return;
+    }
+    placements->reserve((std::size_t)count);
+    for (GeoIndex i = 0; i < count; ++i) {
+        if (aborted && (((std::size_t)i & kAbortCheckBirths) == 0) && aborted()) {
+            *stopped = true;
+
+            return;
+        }
+        const std::uint64_t n = (std::uint64_t)i;
+        const double pick = ((double)i + random(n, kDimensionPick)) / (double)count * running;
+        const std::size_t k = std::min((std::size_t)(std::upper_bound(cumulative.begin(), cumulative.end(), pick) - cumulative.begin()), volumes.size() - 1);
+        const VolumeSource& v = volumes[k];
+        const double start = (k == 0) ? 0. : cumulative[k - 1];
+        const double fraction = (pick - start) / v.cdf.totalVolume;
+        const std::array<double, 3> jitter { random(n, kDimensionPlacement), random(n, kDimensionPlacement + 1), random(n, kDimensionPlacement + 2) };
+
+        Placement placement;
+        placement.p = GeoParticleVolume::position(v.cdf, fraction, jitter);
+        placement.primitive = v.primitive;
+        placement.points[0] = v.point;
+        placements->push_back(placement);
+    }
+} // placeInVolumes
+
 bool
 isParticleOwnedName(const std::string& name)
 {
@@ -467,10 +657,8 @@ particleEmitBirth(GeoDetailBuilder& particles,
         return false;
     }
 
-    double carry = 0.;
-    const GeoIndex count = GeoParticleBirth::count(particles.detail(), step, params.birthRate, params.impulseCount, &carry);
-
     const ParticleEmitEmissionEnum emission = params.emission;
+    const bool volume = emission == eParticleEmitEmissionVolume;
     GeoElementMask selected;
     if (!geoSelectElements(source, emission == eParticleEmitEmissionPoints ? eGeoAttribClassPoint : eGeoAttribClassPrimitive, params.group,
                            &selected, &error)) {
@@ -479,17 +667,37 @@ particleEmitBirth(GeoDetailBuilder& particles,
         return false;
     }
     SourceAttribute density;
-    if (!params.densityAttribute.empty()) {
+    if (!params.densityAttribute.empty() && !volume) {
         density = findSourceAttribute(source, params.densityAttribute, emission);
         if (!checkDensityAttribute(density, params.densityAttribute, emission, &error)) {
             return false;
         }
     }
 
+    bool stopped = false;
+    std::vector<VolumeSource> volumes;
+    double birthRate = params.birthRate;
+    if (volume) {
+        if (!gatherVolumes(source, params, selected, aborted, &volumes, &out.info, &out.warning, &stopped)) {
+            error = "ParticleEmit: aborted.";
+
+            return false;
+        }
+        if (params.rateMode == eParticleEmitRatePerUnitVolume) {
+            birthRate *= summedVolume(volumes);
+        }
+    }
+
+    double carry = 0.;
+    const GeoIndex count = GeoParticleBirth::count(particles.detail(), step, birthRate, params.impulseCount, &carry);
+
     const BirthRandom random(params.seed, step.frame, step.substep, step.emitter);
     std::vector<Placement> placements;
-    bool stopped = false;
-    if ((count > 0) && !placeParticles(source, params, selected, density, random, count, aborted, &placements, &out.info, &stopped)) {
+    if (volume) {
+        if (count > 0) {
+            placeInVolumes(volumes, random, count, aborted, &placements, &stopped);
+        }
+    } else if ((count > 0) && !placeParticles(source, params, selected, density, random, count, aborted, &placements, &out.info, &stopped)) {
         placements.clear();
     }
     if (stopped) {
@@ -505,7 +713,7 @@ particleEmitBirth(GeoDetailBuilder& particles,
         std::map<std::string, SourceAttribute> byName;
         const GeoAttribClassEnum classes[] = { eGeoAttribClassVertex, eGeoAttribClassPoint, eGeoAttribClassPrimitive };
         for (GeoAttribClassEnum cls : classes) {
-            if ((emission == eParticleEmitEmissionPoints) && (cls != eGeoAttribClassPoint)) {
+            if (!readsClass(emission, cls)) {
                 continue;
             }
             for (std::size_t i = 0; i < source.attributeCount(cls); ++i) {
@@ -590,7 +798,7 @@ particleEmitBirth(GeoDetailBuilder& particles,
                 const int corners = cornersOf(sourceVelocity, placement, &offsets, &weights);
                 const GeoAttribute& sv = *sourceVelocity.attribute;
                 double value[GeoAttribute::kMaxTupleSize];
-                for (int k = 0; k < corners; ++k) {
+                for (int k = 0; (k < corners) && (offsets[0] != GeoIndexMap::kInvalidOffset); ++k) {
                     geoReadNumeric(sv, (std::size_t)offsets[k], std::span<double>(value, (std::size_t)sv.tupleSize()));
                     for (int c = 0; c < std::min(3, sv.tupleSize()); ++c) {
                         v[c] += params.inheritVelocity * weights[k] * value[c];
@@ -610,6 +818,9 @@ particleEmitBirth(GeoDetailBuilder& particles,
             std::array<GeoOffset, 3> offsets {};
             std::array<double, 3> weights {};
             const int corners = cornersOf(inherited[a].first, placement, &offsets, &weights);
+            if (offsets[0] == GeoIndexMap::kInvalidOffset) {
+                continue;
+            }
             geoTransferBlended(*destinations[a], offset, *inherited[a].first.attribute, std::span<const GeoOffset>(offsets.data(), (std::size_t)corners),
                                std::span<const double>(weights.data(), (std::size_t)corners), 1.);
         }
@@ -727,12 +938,63 @@ ParticleEmit::initializeKnobs()
                                        tr("Anywhere on the source's polygons, more where the surface is larger.").toStdString()));
         options.push_back(ChoiceOption("curves", tr("Curves").toStdString(),
                                        tr("Anywhere along the source's polylines, more where they are longer.").toStdString()));
+        options.push_back(ChoiceOption("volume", tr("Volume").toStdString(),
+                                       tr("Inside the source's float VDB grids: uniformly inside a level set, more where a "
+                                          "fog is denser.")
+                                           .toStdString()));
         emissionType->populateChoices(options);
     }
     emissionType->setDefaultValue((int)eParticleEmitEmissionSurface);
     emissionType->setAnimationEnabled(false);
     page->addKnob(emissionType);
     _emissionType = emissionType;
+
+    KnobChoicePtr volumeMode = createKnob<KnobChoice>(tr("Volume Mode").toStdString());
+    volumeMode->setName(kParticleEmitParamVolumeMode);
+    volumeMode->setHintToolTip(tr("How a grid is read with Emission Type Volume.").toStdString());
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("auto", tr("Auto").toStdString(),
+                                       tr("Inside SDF for a grid whose class is level set, Fog Density for any other.").toStdString()));
+        options.push_back(ChoiceOption("insideSdf", tr("Inside SDF").toStdString(),
+                                       tr("Uniformly wherever the signed distance is below zero, the deep interior "
+                                          "included. With Volume Grid empty, only level set grids are used.")
+                                           .toStdString()));
+        options.push_back(ChoiceOption("fogDensity", tr("Fog Density").toStdString(),
+                                       tr("In the active voxels, as many more where the density is twice as high; zero "
+                                          "and negative densities give no birth. With Volume Grid empty, only grids "
+                                          "that are not level sets are used.")
+                                           .toStdString()));
+        volumeMode->populateChoices(options);
+    }
+    volumeMode->setDefaultValue((int)defaults.volumeMode);
+    volumeMode->setAnimationEnabled(false);
+    page->addKnob(volumeMode);
+    _volumeMode = volumeMode;
+
+    KnobStringPtr volumeGrid = createKnob<KnobString>(tr("Volume Grid").toStdString());
+    volumeGrid->setName(kParticleEmitParamVolumeGrid);
+    volumeGrid->setHintToolTip(tr("The VDB grids of the source particles are born in: names or globs separated by "
+                                  "spaces, ^ before one to leave it out. Empty uses every float grid Volume Mode "
+                                  "reads. Births are split between grids by their volume. Grids that are not float "
+                                  "are passed over with a warning.")
+                                   .toStdString());
+    volumeGrid->setAnimationEnabled(false);
+    page->addKnob(volumeGrid);
+    _volumeGrid = volumeGrid;
+
+    KnobDoublePtr densityScale = createKnob<KnobDouble>(tr("Density Scale").toStdString());
+    densityScale->setName(kParticleEmitParamDensityScale);
+    densityScale->setHintToolTip(tr("Multiplies a fog's density. Where births go does not change, but with Rate Mode "
+                                    "Per Unit Volume it scales how many there are, and it weights a fog against "
+                                    "the other grids.")
+                                     .toStdString());
+    densityScale->setDefaultValue(defaults.densityScale);
+    densityScale->setMinimum(0.);
+    densityScale->setDisplayMinimum(0.);
+    densityScale->setDisplayMaximum(10.);
+    page->addKnob(densityScale);
+    _densityScale = densityScale;
 
     KnobStringPtr group = createKnob<KnobString>(tr("Group").toStdString());
     group->setName(kParticleEmitParamGroup);
@@ -755,6 +1017,25 @@ ParticleEmit::initializeKnobs()
     birthRate->setDisplayMaximum(10000.);
     page->addKnob(birthRate);
     _birthRate = birthRate;
+
+    KnobChoicePtr rateMode = createKnob<KnobChoice>(tr("Rate Mode").toStdString());
+    rateMode->setName(kParticleEmitParamRateMode);
+    rateMode->setHintToolTip(tr("What Birth Rate counts with Emission Type Volume.").toStdString());
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("total", tr("Total").toStdString(),
+                                       tr("Birth Rate particles per second in all the grids together.").toStdString()));
+        options.push_back(ChoiceOption("perUnitVolume", tr("Per Unit Volume").toStdString(),
+                                       tr("Birth Rate particles per second per scene unit cubed of the grids, a fog's "
+                                          "volume weighted by its density times Density Scale. A grid with no volume "
+                                          "gives no birth.")
+                                           .toStdString()));
+        rateMode->populateChoices(options);
+    }
+    rateMode->setDefaultValue((int)defaults.rateMode);
+    rateMode->setAnimationEnabled(false);
+    page->addKnob(rateMode);
+    _rateMode = rateMode;
 
     KnobIntPtr impulseCount = createKnob<KnobInt>(tr("Impulse Count").toStdString());
     impulseCount->setName(kParticleEmitParamImpulseCount);
@@ -883,7 +1164,59 @@ ParticleEmit::initializeKnobs()
     pixelPscale->setDisplayMaximum(20.);
     page->addKnob(pixelPscale);
     _pixelPscale = pixelPscale;
+
+    updateVisibility();
 } // ParticleEmit::initializeKnobs
+
+void
+ParticleEmit::updateVisibility()
+{
+    const KnobChoicePtr emissionType = _emissionType.lock();
+    const KnobChoicePtr volumeMode = _volumeMode.lock();
+    if (!emissionType || !volumeMode) {
+        return;
+    }
+    const bool volume = emissionType->getValue() == (int)eParticleEmitEmissionVolume;
+    const bool sdfOnly = volumeMode->getValue() == (int)eParticleEmitVolumeInsideSdf;
+
+    volumeMode->setSecret(!volume);
+    if (const KnobStringPtr volumeGrid = _volumeGrid.lock()) {
+        volumeGrid->setSecret(!volume);
+    }
+    if (const KnobDoublePtr densityScale = _densityScale.lock()) {
+        densityScale->setSecret(!volume || sdfOnly);
+    }
+    if (const KnobChoicePtr rateMode = _rateMode.lock()) {
+        rateMode->setSecret(!volume);
+    }
+    if (const KnobStringPtr densityAttribute = _densityAttribute.lock()) {
+        densityAttribute->setSecret(volume);
+    }
+}
+
+void
+ParticleEmit::onKnobsLoaded()
+{
+    updateVisibility();
+}
+
+bool
+ParticleEmit::knobChanged(KnobI* k,
+                          ValueChangedReasonEnum /*reason*/,
+                          ViewSpec /*view*/,
+                          double /*time*/,
+                          bool /*originatedFromMainThread*/)
+{
+    const KnobChoicePtr emissionType = _emissionType.lock();
+    const KnobChoicePtr volumeMode = _volumeMode.lock();
+    if ((emissionType && (k == emissionType.get())) || (volumeMode && (k == volumeMode.get()))) {
+        updateVisibility();
+
+        return true;
+    }
+
+    return false;
+}
 
 ParticleEmitParams
 ParticleEmit::readParams(double time,
@@ -895,7 +1228,23 @@ ParticleEmit::readParams(double time,
         const int value = emissionType->getValueAtTime(time, 0, view);
         p.emission = (value == (int)eParticleEmitEmissionPoints) ? eParticleEmitEmissionPoints
             : (value == (int)eParticleEmitEmissionCurves)        ? eParticleEmitEmissionCurves
+            : (value == (int)eParticleEmitEmissionVolume)        ? eParticleEmitEmissionVolume
                                                                  : eParticleEmitEmissionSurface;
+    }
+    if (const KnobChoicePtr volumeMode = _volumeMode.lock()) {
+        const int value = volumeMode->getValueAtTime(time, 0, view);
+        p.volumeMode = (value == (int)eParticleEmitVolumeInsideSdf) ? eParticleEmitVolumeInsideSdf
+            : (value == (int)eParticleEmitVolumeFogDensity)         ? eParticleEmitVolumeFogDensity
+                                                                    : eParticleEmitVolumeAuto;
+    }
+    if (const KnobStringPtr volumeGrid = _volumeGrid.lock()) {
+        p.volumeGrid = volumeGrid->getValueAtTime(time, 0, view);
+    }
+    if (const KnobDoublePtr densityScale = _densityScale.lock()) {
+        p.densityScale = densityScale->getValueAtTime(time, 0, view);
+    }
+    if (const KnobChoicePtr rateMode = _rateMode.lock()) {
+        p.rateMode = (rateMode->getValueAtTime(time, 0, view) == (int)eParticleEmitRatePerUnitVolume) ? eParticleEmitRatePerUnitVolume : eParticleEmitRateTotal;
     }
     if (const KnobStringPtr group = _group.lock()) {
         p.group = group->getValueAtTime(time, 0, view);
@@ -1044,7 +1393,7 @@ ParticleEmit::renderGeometry(const GeoRenderActionArgs& args,
     // With nothing on Particles the node starts a stream of its own.
     const StatusEnum status = args.getInputDetail(0) ? renderGeometryFromInput(args, 0, birth, outputDetail, errorMessage)
                                                      : renderGeometryGenerator(birth, outputDetail, errorMessage);
-    postMessage(status == eStatusOK, result.info);
+    postMessage(status == eStatusOK, result);
 
     return status;
 } // ParticleEmit::renderGeometry
@@ -1104,20 +1453,25 @@ ParticleEmit::beginOnSource() const
 
 void
 ParticleEmit::postMessage(bool born,
-                          const std::string& info)
+                          const ParticleEmitResult& result)
 {
     if (!born) {
         clearPersistentMessage(false);
 
         return;
     }
+    const std::string& info = result.info;
+    std::string warning = result.warning;
     const std::string begin = beginOnSource();
     if (!begin.empty()) {
-        std::string warning = tr("ParticleEmit: Source reaches %1, which outputs the particles of the frame before, so "
-                                 "they become the geometry particles are born from. Connect the emitter geometry "
-                                 "directly to Source.")
-                                  .arg(QString::fromStdString(begin))
-                                  .toStdString();
+        const std::string reaches = tr("ParticleEmit: Source reaches %1, which outputs the particles of the frame before, so "
+                                       "they become the geometry particles are born from. Connect the emitter geometry "
+                                       "directly to Source.")
+                                        .arg(QString::fromStdString(begin))
+                                        .toStdString();
+        warning = warning.empty() ? reaches : reaches + "\n" + warning;
+    }
+    if (!warning.empty()) {
         if (!info.empty()) {
             warning += "\n" + info;
         }
@@ -1184,7 +1538,7 @@ ParticleEmit::gpuEmit(GeoDetailBuilder& particles,
     } catch (const std::exception& e) {
         *error = std::string("ParticleEmit: ") + e.what();
     }
-    postMessage(born, result.info);
+    postMessage(born, result);
 
     return born;
 } // ParticleEmit::gpuEmit

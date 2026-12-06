@@ -44,7 +44,7 @@ Small native-geometry viewer bugs found by the M617 - Native Geometry Viewer Arc
   - approach: check Houdini's pscale → widths mapping in `.local/docs/houdini/solaris/sop_import.md` and USD's points docs, and match it (radius versus diameter) in GeoUsdConvert. Lower the GeoScatter pscale slider's display maximum to a range where default scatters don't merge into one blob (hard maximum unchanged).
   - verify: `GeoUsdConvert_Test` checks widths for a known pscale. A GUI screenshot of a default GeoScatter at the slider maximum shows separate points.
   - size: M
-- [ ] M627.P1.T6 — Blank the viewer on a cook error and clear the error on recovery
+- [x] M627.P1.T6 — Blank the viewer on a cook error and clear the error on recovery
   - files: `Engine/ViewerInstance.cpp`, `Gui/SceneViewport.cpp` (`setError`, error overlay, composing), `Engine/Nodes/Scene/SceneDrawFilter.cpp`
   - approach: replace T2's keep-last-scene behaviour: any cook error on the viewed node clears the presented scene and shows only the error text. The next good cook removes the error text and presents the new scene. Find why UAT saw it blank once, then draw the error over a scene, then leave stale text after the fix, and remove every path that leaves an error overlay set across a successful cook.
   - verify: a GUI script (extend T2's) puts a GeoWrangle into error twice in a row and checks the viewer is blank with the error text each time, then fixes it and checks the geometry is drawn and no error text remains.
@@ -62,3 +62,4 @@ Small native-geometry viewer bugs found by the M617 - Native Geometry Viewer Arc
 - 2026-12-05 — Code 84a2e4a7aa; gate1 run 47592969443.
 - 2026-12-06 — UAT (user): an errored node can and should blank the viewer. In the build it blanked the first time, then drew the error over the viewer, and the text stayed after the fix. T6 reverses T2's keep-last-scene behaviour. Otherwise approved.
 - 2026-12-06 — Merged main (F42 - Geometry USD Bridge Controls) as eaad084dd0. Constant widths now go through the same halving, so USDToGeoControls_Test's PromoteConstantsOnPointsAndCurves expects pscale = widths/2.
+- 2026-12-06 — T6 code 25a05b8364: an early return in ViewerTab::showEvaluatedScene skipped setScene when a good cook served the same cached detail, so the error never cleared. Gate4 run 47701727554 green; UAT round 2 AppImage staged.

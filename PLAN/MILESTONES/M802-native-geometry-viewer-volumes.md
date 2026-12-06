@@ -60,6 +60,12 @@ VDB fog volumes are drawn nowhere while the scene viewer serves geometry through
   - verify: a GUI script `Tests/gui/m802_served_volume_pick.py` (model on `Tests/gui/f22_sdf_display.py`) shows a fog VDB under Storm, clicks its centre and checks the selection is the volume's path.
   - size: M
 
+- [ ] M802.P3.T3 — Serve fog volumes inside packed prototypes
+  - files: `Engine/Nodes/Geometry/GeoSceneIndex.cpp`/`.h` (the prototype and instancer walks from M623 - Native Geometry Scene Index Instancing), `Gui/SceneGuides.cpp`, `Gui/GeoDisplay.cpp`, `Tests/Scene/GeoSceneIndex_Test.cpp`, `Tests/Scene/GeoSceneIndexStorm_Test.cpp`, `Tests/GeoDisplayMarkers_Test.cpp`
+  - approach: first check in the USD v25.08 source whether Storm draws volume prims under an instancer (`hdSt/volume.cpp`, `hdSt/instancer.cpp`, the instancing scene indices). If it does, serve the volume and its field prims under the prototype like other prototype prims; if it does not, serve one volume prim per instance (field prims shared per prototype grid) with the instance's composed transform. Record which, with citations, in Decisions. Each instance gets a volume guide with its world box and a primOrigin a click resolves to, matching how picking reports other instanced prims.
+  - verify: GeoSceneIndex_Test covers a packed fog volume instanced 3 times (served prims, transforms, field paths); a Storm test draws each instance (pixels at each instance centre differ from empty); GeoDisplayMarkers_Test gets one guide per instance.
+  - size: L
+
 ## Phase 802.4: Regression
 
 - [ ] M802.P4.T1 — Run the VDB GUI scripts under Storm and fix what fails
@@ -82,3 +88,4 @@ VDB fog volumes are drawn nowhere while the scene viewer serves geometry through
   - The guide overlay holds Hydra prims, not guide boxes, so served volume guides come from `SceneGuides::buildServedVolumeGuide`. It reads the field files through `VolumeFields::readGridsCached` and takes the prim's xform and primOrigin path. The guides are exposed by `SceneStageEditor::servedVolumeGuides()` and appended in `currentGuides()`, and `pickVolume` is unchanged.
   - m417, m418 and m419 view volumes through GeoToUSD and a stage, so they don't use the served path.
   - Code da4e277ae5, gate m802-g1 run 47596274277.
+- 2026-12-05 — Fog volumes inside packed prototypes are served in this milestone (user), not a follow-up: added M802.P3.T3.

@@ -182,6 +182,10 @@ void geoTransformVDB(GeoDetailBuilder& builder,
                      GeoOffset primitive,
                      const GeoMatrix4& transform);
 
+/** @brief @p grid with @p transform composed after its index-to-world transform, sharing its tree. */
+GeoVDBGridConstPtr geoTransformedVDBGrid(const GeoVDBGridConstPtr& grid,
+                                         const GeoMatrix4& transform);
+
 const GeoVDBGridConstPtr& geoVDB(const GeoDetail& detail,
                                  GeoOffset primitive);
 

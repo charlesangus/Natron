@@ -16202,6 +16202,8 @@ SceneViewport::onFramingComputed(U64 id,
         return;
     }
     _imp->framingDone = id;
+    // For scripts: the world bounds of what the stage draws, as the framing found them.
+    setProperty("natronSceneFramedBounds", bounds.empty ? QVariant() : QVariant(QVariantList { bounds.min[0], bounds.min[1], bounds.min[2], bounds.max[0], bounds.max[1], bounds.max[2] }));
     _imp->renderer.applyFrameBounds(bounds);
     endLockOutsideLookThrough();
     publishState();

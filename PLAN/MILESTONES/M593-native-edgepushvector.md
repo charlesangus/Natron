@@ -47,3 +47,11 @@ A native **EdgePushVector** node, part of the edge-extend family (`PLAN/DECISION
   - size: M
 
 **Verification gate:** remote `release --tests` green, including `NativeEdgePushVector*` and `NativeGolden`; GPU parity on RADV; the GUI check passes remotely; screenshots approved; an AppImage for UAT.
+
+## Decisions
+
+- 2026-12-05 — VectorBlur's line sampler moved to shared `LineSampler.h` / `linesampler.slang`, arithmetic unchanged; both nodes use it.
+- 2026-12-05 — GPU: every iteration on the device as separate dispatches (two coverage blurs, gradient, two gradient blurs, push), then resolve and EdgePush's composite. CPU for the whole node when erode > 255, fill extent beyond device scratch, or an Edge Mask Layer plane. gpuWeight = gpuSizeScaledWeight(reach).
+- 2026-12-05 — Reads a local window grown by the reach (no whole-frame cache), so tiles are bit-exact. Knob maxima: length 1000, iterations 100, blurs 100.
+- 2026-12-05 — Reach tapers: colour is pushed only where blurred coverage slopes, so it reaches about length×iterations − 1 px; tests assert that band, the doc states it.
+- 2026-12-05 — Code f54e50e1e2; gate1 run 47597177962.

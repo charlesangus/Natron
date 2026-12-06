@@ -47,3 +47,8 @@ A native **EdgeDistort** node, part of the edge-extend family (`PLAN/DECISIONS/2
 ## Decisions
 
 - 2026-11-24 — The warp applies to the whole image, not only the fill band (user): a PxF-style inflate, where the core's edge warps too.
+- 2026-12-05 — Blur is Gaussian with sigma = Blur/2.4; the gain makes a hard edge displace by exactly Amount. Threshold/Softness shape only the edge mask; displacement follows the eroded matte.
+- 2026-12-05 — Vector input: displacement = Amount × (R, G), held to length Amount; fewer than 2 channels reads 0; non-finite becomes 0. Sizes scale with the horizontal render scale.
+- 2026-12-05 — Filter slope term clamped to ±4; zero-displacement pixels copy exactly. Reads past the source are black; output RoD grows by Amount. Blur and slope in absolute coordinates for bit-exact tiles; nothing cached.
+- 2026-12-05 — GPU: blurx, blury, displace, plate, warp kernels; gpuWeight = gpuSizeScaledWeight(max(blur reach, amount)); edge mask plane renders on the CPU.
+- 2026-12-05 — Code 01016c22a0; gate1 run 47597267879.

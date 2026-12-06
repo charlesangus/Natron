@@ -167,11 +167,54 @@ Behind `NATRON_UTILITY_ANALYTIC_RASTER=<L>`. Bounded, binned analytic coverage: 
 
 **Verification gate:** analytic spike tests green; VM numbers recorded; user decision recorded.
 
+## Phase 715.7: Fused raster passes, hardware samplers, fast approximate blur
+
+Survey: `.local/tmp/m715-fast-motion-blur-options.md`. Per-pass cost looks like buffer traffic (~250-300 B per pixel per pass through RasterHits → ShadeSurface → FilmScatter), not shading maths.
+
+- [ ] M715.P7.T1 — Per-stage GPU timing inside a pass, and a constant-colour Project3D switch
+  - files: `Engine/Nodes/Scene/Utility/WavefrontGpu.cpp` (`renderBatch` ~2812-3110, timestamps ~1643-1679), `UtilityProfile.{h,cpp}`, `Kernels/Project3D.slang`, `tools/bench` raster bench
+  - approach: GPU timestamps around the draw, `RasterHits`, `ShadeSurface` and `FilmScatter` (and the bench's readback) for one pass per batch, reported as per-stage `gpu_ms` in the profile; an env switch that makes Project3D return a constant colour, for an A/B of shading maths against traffic.
+  - verify: a test sees non-zero per-stage GPU ms on lavapipe; the bench prints the split; output unchanged with the switch off.
+  - size: M
+- [ ] M715.P7.T2 — VM run of the timing split
+  - files: this file's Decisions
+  - approach: cloud-gpu, 1080p, production device film (`utility_raster_bench.sh`) and the bench scenes, switch off and on. If `ShadeSurface` arithmetic is over ~60% of the pass, report back before P7.T3.
+  - verify: numbers recorded with the go/no-go for P7.T3.
+  - size: M
+- [ ] M715.P7.T3 — Fused visibility→shade→accumulate kernel for unlit raster frames
+  - files: new `Kernels/RasterShadeAccumulate.slang`, `WavefrontGpu.{h,cpp}` (`renderBatch` branch), `UtilityRenderBuffer.cpp` (film hook), `Tests/Scene/NatronUtilityRaster_Test.cpp`
+  - approach: for raster frames that trace nothing (no lights/shadows/bounces), one compute kernel per pass reads the visibility texel, rebuilds the hit with RasterHits' maths, shades with the same Slang functions and accumulates in registers into the film. Lit frames and data AOVs (ids, cryptomatte, light groups) keep today's path. Cancel stays per pass. Mind the lavapipe pitfalls (few heavy call sites; ForceUnroll small array fills).
+  - verify: fused output matches the existing path (bit-identical, or within the documented float tolerance) on the bench scenes, camera motion included; a stop test; lavapipe green.
+  - size: L
+- [ ] M715.P7.T4 — K time samples per fused dispatch
+  - files: `WavefrontGpu.{h,cpp}`, `Kernels/RasterShadeAccumulate.slang`, the raster visibility target setup
+  - approach: draw K samples into K visibility layers (12 B × K per pixel) and accumulate them in one dispatch; pick K against the VRAM budget, falling back to K=1.
+  - verify: output identical to K=1; per-pass GPU time drops in the bench; the VRAM fallback is tested.
+  - size: L
+- [ ] M715.P7.T5 — Hardware texture samplers with mips
+  - files: `Kernels/Texture.slang` (software trilinear over `Float4Table`, 23-72), texture upload in `Engine/Gpu` and the Utility texture tables, `Kernels/Project3D.slang`, affected goldens
+  - approach: upload textures as sampled images with mips and sample through hardware samplers in every mode; keep footprint/LOD behaviour equivalent. Rounding-only golden diffs are re-recorded.
+  - verify: texture tests and projection tests pass (re-recorded goldens with rounding-only diffs); texture cost drops in the bench.
+  - size: L
+- [ ] M715.P7.T6 — Opt-in fast approximate motion blur: a few real steps plus a depth-aware gap fill
+  - files: Natron Utility render settings (`UtilityRenderDelegate.{h,cpp}`, the USDRenderSettings knobs that mirror them), a new reconstruction kernel, `WavefrontGpu.cpp`
+  - approach: render N real time steps (4-8), then fill each gap with a depth-aware tile-max velocity blur over 1/N of the motion. A render setting, off by default, labelled as approximate; the exact path stays the default.
+  - verify: a test sets the mode and checks N real passes plus the fill ran; error against the 1024-pass reference is reported by the bench; the setting round-trips through save/load.
+  - size: L
+- [ ] M715.P7.T7 — VM bench and user decision
+  - files: this file's Decisions, `tools/bench/README.md`
+  - approach: cloud-gpu, 1080p, before and after in one sitting, 2 reps: per-pass, fused K=1/K, with and without samplers, the approximate mode at N=4/8, against the 1024-pass reference; viewer and Write frames.
+  - verify: numbers recorded; the user decides what ships (and whether the analytic modes stay).
+  - size: M
+
+**Verification gate:** P7 tests green in the release gate and PR CI (lavapipe); VM numbers recorded; user decision recorded.
+
 ## Open questions
 
 - Answered 2026-12-05 by the user's decision to drop the stochastic path (see Decisions): the MSAA-free variant, the frame-level fallback and the knob question no longer apply.
 
 ## Decisions
+- 2026-12-06 (user): after the survey, do all of it: the timing split, the fused shade-accumulate kernel (with K samples per dispatch), hardware texture samplers, and an opt-in approximate "few real steps + depth-aware gap fill" mode. The approximate mode is an explicit user exception to Scope's "Out: post-process velocity blur": opt-in only, never the default. Phase 715.7 added; P6.T4's ship/drop call for analytic moves to P7.T7.
 - 2026-12-06 (user, P6.T6 UAT): analytic fell back so often in interactive testing that it was about the same as per-pass. Camera motion always falls back: `wavefrontAnalyticBins` requires one camera across samples. The user wants to investigate whether another option gives really fast motion blur; a consultant survey runs before the P6.T4 ship/drop decision.
 - 2026-12-06 (user): wants to try the analytic options interactively before deciding. New task P6.T6 exposes them as experimental Natron Utility render settings, with a UAT AppImage and steps.
 - 2026-12-06 (P6.T4 run 2, RTX 4060 Ti, 1080p, 2 reps, 256 px tiles, `.local/vast/runs/cloud-gpu-20261206T141215Z`). Full analytic (J = passes) matches per-pass accuracy but saves no GPU time: shading dominates (per-pass-32 GPU 480-600 ms against analytic 506-608 ms; build 26-67 ms plus resolve 22-58 ms replace a raster of ~26 ms). The cheaper variants are the win, because visibility at K bins is decoupled from shading:

@@ -4,9 +4,10 @@
 usage: reconstruct.py <spec.json> [--out <file.zmx>] [--check] [--quiet]
 
 The spec format and the two modes (compose, optimise) are described in README.md next to this file.
-The output goes to tools/optics/patent-lenses/<vendor>/<name>.zmx unless --out is given; --check
+The output goes to tools/optics/patent-lenses/<vendor>/<name>.zmx unless --out is given. --check
 then traces it with trace_lens and fails when the engine and this tracer disagree by more than
-0.5% on a focal length, the squeeze or the f-number.
+0.5% on a focal length, the squeeze or the f-number, or when the lens misses a plausibility
+criterion (spec targets, spot size, field curvature, bokeh; see quality() and README.md).
 """
 
 import argparse
@@ -19,6 +20,7 @@ import numpy as np
 from scipy.optimize import least_squares
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import calibrate as C  # noqa: E402
 import trace as T  # noqa: E402
 
 MIN_CENTRE = 1.0
@@ -28,6 +30,15 @@ CHECK_TOLERANCE = 0.005
 FAIL = 1e3
 # Typical step sizes of each kind of variable, so the trust region treats them alike.
 SCALES = {"curv": 1e-3, "curvx": 1e-3, "thick": 1.0, "nd": 0.01, "vd": 1.0}
+
+# --check's plausibility criteria, overridable per spec under "check". The defaults come from
+# rebuilding two anamorphics with published prescriptions from their specs alone (README.md).
+DEFAULT_CRITERIA = {
+    "efl": 0.005, "squeeze": 0.01, "fnum": 0.01, "focusSplit": 0.02, "length": 0.15, "front": 0.1,
+    "spotRatio": 2.5, "spotMax": 0.06, "curvatureSlack": 0.03, "astigmatism": 0.25,
+    "edgeLight": 0.5, "catsEyeOnset": 0.2, "rimDelta": None,
+    "refAspect": 0.2, "refRim": 0.2, "refOnset": 0.2, "refEdgeLight": 0.15,
+}
 
 DEFAULT_WEIGHTS = {"efl": 10, "squeeze": 10, "fnum": 10, "focus": 10, "bfd": 10, "length": 1, "front": 1, "spot": 1, "edge": 10, "rays": 100, "glass": 1}
 
@@ -425,6 +436,67 @@ def check(path, lens, spec):
     return problems
 
 
+def check_seed(spec):
+    """The lens a reconstruction's spots and bokeh rim are held to: "check": {"seed": ...}, else the
+    optimise seed or the composed prime, scaled to the target focal length and stopped to its F#."""
+    path = spec.data.get("check", {}).get("seed") or spec.data.get("seed") or spec.data["compose"]["prime"]
+    seed = T.load(path)
+    seed = seed.scaled(spec.efl / T.paraxial(seed, "y")["efl"])
+    solve_stop(seed, spec.fnum)
+    return seed
+
+
+def quality(lens, spec, measured=None, seed=None, reference=None):
+    """Plausibility failures of a reconstruction against its spec, its seed and, when the spec's
+    "check" names one, a reference lens with the real prescription (calibration only)."""
+    c = dict(DEFAULT_CRITERIA, **{k: v for k, v in spec.data.get("check", {}).items() if k in DEFAULT_CRITERIA})
+    m = measured or C.measure(lens, spec.gate, spec.close_focus, spec.vendor)
+    s = seed or C.measure(check_seed(spec), spec.gate, spec.close_focus, spec.vendor)
+    problems = []
+
+    def need(ok, text):
+        if not ok:
+            problems.append(text)
+
+    need(abs(m["efl"]["y"] / spec.efl - 1) <= c["efl"], "fY %.4g is not within %g%% of %g" % (m["efl"]["y"], 100 * c["efl"], spec.efl))
+    need(abs(m["squeeze"] / spec.squeeze - 1) <= c["squeeze"], "squeeze %.4g is not within %g%% of %g" % (m["squeeze"], 100 * c["squeeze"], spec.squeeze))
+    need(abs(m["fnum"]["y"] / spec.fnum - 1) <= c["fnum"], "F# %.4g is not within %g%% of %.4g" % (m["fnum"]["y"], 100 * c["fnum"], spec.fnum))
+    split = T.paraxial(lens, "x")["backFocusZ"] - T.paraxial(lens, "y")["backFocusZ"]
+    need(abs(split) <= c["focusSplit"], "X/Y focus split at infinity %.3g mm exceeds %g" % (split, c["focusSplit"]))
+    need(m["bfd"] >= spec.bfd_min - 0.05, "BFD %.4g mm is under bfdMin %g" % (m["bfd"], spec.bfd_min))
+    if spec.length:
+        length = m["length"] - spec.flange
+        need(abs(length / spec.length - 1) <= c["length"], "length %.4g mm is not within %g%% of %g" % (length, 100 * c["length"], spec.length))
+    if spec.front:
+        need(abs(m["frontDiameter"] / spec.front - 1) <= c["front"], "front clear diameter %.4g mm is not within %g%% of %g" % (m["frontDiameter"], 100 * c["front"], spec.front))
+    for k in "yx":
+        for f, a, b in zip(C.SPOT_FIELDS, m["spot"][k], s["spot"][k]):
+            need(math.isfinite(a), "no %s spot at field %g: the bundle does not get through" % (k, f))
+            need(not a > c["spotRatio"] * b, "%s RMS spot %.4f mm at field %g is over %g x the seed's %.4f" % (k, a, f, c["spotRatio"], b))
+            need(not a > c["spotMax"], "%s RMS spot %.4f mm at field %g is over %g mm" % (k, a, f, c["spotMax"]))
+        t = [x[0] for x in m["curvature"][k]]
+        sg = [x[1] for x in m["curvature"][k]]
+        need(C.monotonic(t, c["curvatureSlack"]) and C.monotonic(sg, c["curvatureSlack"]), "%s field curvature turns back by more than %g mm" % (k, c["curvatureSlack"]))
+        astig = max((abs(a - b) for a, b in zip(t, sg) if math.isfinite(a) and math.isfinite(b)), default=math.inf)
+        need(astig <= c["astigmatism"], "%s astigmatism %.3g mm exceeds %g" % (k, astig, c["astigmatism"]))
+        edge = m["bokeh"][k][-1]["passed"]
+        need(edge >= c["edgeLight"], "%s bokeh at the gate edge passes %.2f of the on-axis light, under %g" % (k, edge, c["edgeLight"]))
+        need(m["catsEyeOnset"][k] >= c["catsEyeOnset"], "%s cat's eye starts at field %g, before %g" % (k, m["catsEyeOnset"][k], c["catsEyeOnset"]))
+        if c["rimDelta"] is not None:
+            rim, seed_rim = m["bokeh"][k][0].get("rim", math.nan), s["bokeh"][k][0].get("rim", math.nan)
+            need((rim - 1) * (seed_rim - 1) >= 0 and abs(rim - seed_rim) <= c["rimDelta"], "%s bokeh rim %.3g strays from the seed's %.3g" % (k, rim, seed_rim))
+    if reference is None and spec.data.get("check", {}).get("reference"):
+        reference = C.measure(T.load(spec.data["check"]["reference"]), spec.gate, spec.close_focus, spec.vendor)
+    if reference is not None:
+        d = C.compare(m, reference)
+        for k in "XY":
+            need(abs(d["bokehAspect" + k]) <= c["refAspect"], "%s bokeh aspect is %+.0f%% off the reference" % (k, 100 * d["bokehAspect" + k]))
+            need(abs(d["bokehRim" + k]) <= c["refRim"], "%s bokeh rim is %+.3g off the reference" % (k, d["bokehRim" + k]))
+            need(abs(d["catsEyeOnset" + k]) <= c["refOnset"], "%s cat's-eye onset is %+.2g field off the reference" % (k, d["catsEyeOnset" + k]))
+            need(abs(d["edgeLight" + k]) <= c["refEdgeLight"], "%s edge light is %+.2g off the reference" % (k, d["edgeLight" + k]))
+    return problems
+
+
 def reconstruct(spec):
     mode = spec.data["mode"]
     if mode == "compose":
@@ -458,11 +530,12 @@ def main(argv=None):
         print("length %.4g mm, front clear diameter %.4g mm" % (report["length"], report["frontDiameter"]))
     if args.check:
         problems = check(out, T.load(out), spec)
+        problems += quality(T.load(out), spec)
         if problems:
             print("check failed:\n  " + "\n  ".join(problems), file=sys.stderr)
             return 1
         if not args.quiet:
-            print("check: trace_lens agrees within %.1f%%" % (100 * CHECK_TOLERANCE))
+            print("check: trace_lens agrees within %.1f%%; plausibility criteria met" % (100 * CHECK_TOLERANCE))
     return 0
 
 

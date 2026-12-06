@@ -1,0 +1,30 @@
+{
+  "vendor": "Calibration",
+  "name": "master-anamorphic-50mm-compose",
+  "mode": "compose",
+  "targets": {
+    "efl": 50, "squeeze": 2.0, "tstop": 1.9, "tfRatio": 1.1,
+    "bfdMin": 30, "flange": 52, "length": 183, "frontDiameter": 76,
+    "gate": [23.76, 17.82], "closeFocus": 5000
+  },
+  "compose": {
+    "attachment": "tools/optics/reconstruct/seeds/hypergonar-us1962892-table1.zmx",
+    "prime": "tools/optics/patent-lenses/Zeiss/master-prime-50mm-t1.3.zmx",
+    "gap": 3
+  },
+  "maxEvaluations": 300,
+  "sources": [
+    "https://www.arri.com/en/cine-lenses/arri-zeiss-fujinon-lenses/master-anamorphics/arri-master-anamorphic-technical-data",
+    "https://patents.google.com/patent/US1962892A/en"
+  ],
+  "calibration": {
+    "reference": "tools/optics/patent-lenses/Zeiss/master-anamorphic-50mm-t1.9.zmx",
+    "seed": "tools/optics/patent-lenses/Zeiss/master-prime-50mm-t1.3.zmx"
+  },
+  "meta": {
+    "product": "Calibration: blind 50mm T1.9 2x front anamorphic",
+    "basis": "US 1,962,892 Table I + Master Prime 50mm",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription. Calibration only.",
+    "notes": "Product specs only: 50mm, T1.9, 2x, 183 mm mount to front, 95 mm barrel (clear taken as 0.8 of it), ALEV III 4:3 gate."
+  }
+}

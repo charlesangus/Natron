@@ -19,7 +19,8 @@ python3 tools/optics/reconstruct/reconstruct.py <spec.json> [--out <file.zmx>] [
 Without `--out`, the result goes to `tools/optics/patent-lenses/<vendor>/<name>.zmx`. The tool
 prints the traced focal lengths, squeeze, F#, BFD, the X/Y focus split, RMS spot sizes, length and
 front clear diameter. `--check` loads the written file with `trace_lens` and fails (exit 1) if
-either focal length, the squeeze or the f-number differs from the Python figures by more than 0.5%.
+either focal length, the squeeze or the f-number differs from the Python figures by more than 0.5%,
+or if the lens fails a plausibility criterion (see [Plausibility checks](#plausibility-checks)).
 
 The output is deterministic. Geometry is written to 5 significant figures, nd to 6 and Vd to 4.
 Rerunning a spec reproduces its file.
@@ -123,6 +124,52 @@ with power in that meridian. Only the surfaces and kinds listed in `variables` c
 - `glass`: a glass element's medium. It is first optimised as a continuous (nd, Vd) pulled towards
   real glasses of `glassVendor`. Then it snaps to the nearest catalogue glass and the other
   variables are re-optimised.
+
+## Plausibility checks
+
+`--check` measures the written lens with `calibrate.py` and lists every criterion it misses. A spec
+overrides any default under `"check"`, for example `"check": {"length": 0.25, "spotMax": 0.08}`.
+
+| Key | Default | Fails when |
+| --- | --- | --- |
+| `efl`, `squeeze`, `fnum` | 0.005, 0.01, 0.01 | fY, the squeeze or F# (y) is off its target by more than this fraction |
+| `focusSplit` | 0.02 | the X/Y focus split at infinity exceeds this (mm) |
+| `length`, `front` | 0.15, 0.1 | length less `flange`, or the front clear diameter, is off its target by more than this fraction |
+| `spotRatio` | 2.5 | an RMS spot at field 0, 0.7 or 1.0 of the gate, either meridian, exceeds this multiple of the seed's at the same efl and F# |
+| `spotMax` | 0.06 | an RMS spot exceeds this (mm) |
+| `curvatureSlack` | 0.03 | the tangential or sagittal focus-against-field curve turns back by more than this (mm) |
+| `astigmatism` | 0.25 | the tangential and sagittal foci part by more than this (mm) anywhere in the field |
+| `edgeLight` | 0.5 | the bokeh at the gate edge passes less than this share of the on-axis light |
+| `catsEyeOnset` | 0.2 | the bokeh loses 5% of its light before this field fraction |
+| `rimDelta` | off | the on-axis bokeh rim index differs from the seed's by more than this, or sits on the other side of 1 |
+
+The bokeh is that of a point at infinity with the lens focused at 5 m. Its rim index is the share
+of its light past 0.8 of its radius over that of a uniform disc: above 1 is a bright rim
+(undercorrected spherical aberration), below 1 a soft one. The seed for `spotRatio` and `rimDelta`
+is `"check": {"seed": "<path>"}` if set, else the optimise seed or the compose prime, scaled to the
+target efl and stopped to the target F#.
+
+`rimDelta` is off because a seed from another family sets the rim, and its rim is not evidence of
+the target's. Set it when the seed is a close relative of the lens being rebuilt.
+
+### Calibration
+
+The defaults come from rebuilding two anamorphics with published prescriptions from their product
+specs alone. The specs are in `specs/calibration/`, each naming its `reference` (the real
+prescription) and its seed. Setting `"check": {"reference": "<path>"}` adds four comparisons with
+the real lens: on-axis bokeh aspect (`refAspect`, 0.2 as a fraction), rim index (`refRim`, 0.2),
+cat's-eye onset (`refOnset`, 0.2 of the field) and edge light (`refEdgeLight`, 0.15).
+
+```
+python3 tools/optics/reconstruct/calibrate.py <rebuilt.zmx> <real.zmx> --gate W H [--json out.json]
+```
+
+prints both lenses' measures and their differences. `tests/test_calibration.py` rebuilds the Cooke
+case (about 35 s). Set `NATRON_SKIP_CALIBRATION=1` to skip it.
+
+The calibration found that a blind rebuild can match the paraxial targets and the on-axis bokeh
+shape, but not the field. Its astigmatism runs 5 to 20 times the real lens's. Its cat's-eye
+onset is set by the seed's rims, not the target's.
 
 ## What the output says
 

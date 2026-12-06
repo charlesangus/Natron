@@ -1,0 +1,60 @@
+{
+  "vendor": "Calibration",
+  "name": "cooke-anamorphic-i-40mm-optimise",
+  "mode": "optimise",
+  "targets": {
+    "efl": 40,
+    "squeeze": 2.0,
+    "tstop": 2.3,
+    "tfRatio": 1.1,
+    "bfdMin": 30,
+    "flange": 52,
+    "length": 205,
+    "frontDiameter": 88,
+    "gate": [
+      24.4,
+      18.7
+    ],
+    "closeFocus": 5000
+  },
+  "maxEvaluations": 300,
+  "sources": [
+    "https://cookeoptics.com/wp-content/uploads/2022/10/COOKE_Anamorphic-i-S35_Specification_110222.pdf"
+  ],
+  "calibration": {
+    "reference": "tools/optics/patent-lenses/Cooke/anamorphic-i-40mm-t2.3.zmx",
+    "seed": "tools/optics/patent-lenses/Sirui/anamorphic-1.33x-24mm-f2.8.zmx"
+  },
+  "meta": {
+    "product": "Calibration: blind 40mm T2.3 2x front anamorphic",
+    "basis": "Sirui 24mm 1.33x seed",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription. Calibration only.",
+    "notes": "Product specs only: 40mm, T2.3, 2x, 205 mm front to PL mount, 110 mm barrel (clear taken as 0.8 of it), angle of view H62.8/V26.3 deg giving a 24.4 x 18.7 mm gate."
+  },
+  "seed": "tools/optics/patent-lenses/Sirui/anamorphic-1.33x-24mm-f2.8.zmx",
+  "variables": {
+    "curvx": [
+      2,
+      3,
+      4,
+      5
+    ],
+    "curv": [
+      6,
+      7,
+      9,
+      12,
+      14,
+      16,
+      18,
+      20
+    ],
+    "thick": [
+      1,
+      5,
+      7,
+      16,
+      17
+    ]
+  }
+}

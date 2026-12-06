@@ -1,0 +1,31 @@
+{
+  "vendor": "Calibration",
+  "name": "cooke-anamorphic-i-40mm-compose",
+  "mode": "compose",
+  "targets": {
+    "efl": 40, "squeeze": 2.0, "tstop": 2.3, "tfRatio": 1.1,
+    "bfdMin": 30, "flange": 52, "length": 205, "frontDiameter": 88,
+    "gate": [24.4, 18.7], "closeFocus": 5000
+  },
+  "compose": {
+    "attachment": "tools/optics/reconstruct/seeds/hypergonar-us1962892-table1.zmx",
+    "prime": "tools/optics/patent-lenses/Cooke/speed-panchro-50mm-f2.zmx",
+    "gap": 3
+  },
+  "maxEvaluations": 300,
+  "sources": [
+    "https://cookeoptics.com/wp-content/uploads/2022/10/COOKE_Anamorphic-i-S35_Specification_110222.pdf",
+    "https://patents.google.com/patent/US1962892A/en",
+    "https://patents.google.com/patent/US1955591A/en"
+  ],
+  "calibration": {
+    "reference": "tools/optics/patent-lenses/Cooke/anamorphic-i-40mm-t2.3.zmx",
+    "seed": "tools/optics/patent-lenses/Cooke/speed-panchro-50mm-f2.zmx"
+  },
+  "meta": {
+    "product": "Calibration: blind 40mm T2.3 2x front anamorphic",
+    "basis": "US 1,962,892 Table I + US 1,955,591",
+    "character": "Plausible design matching published specs; not the manufacturer's prescription. Calibration only.",
+    "notes": "Product specs only: 40mm, T2.3, 2x, 205 mm front to PL mount, 110 mm barrel (clear taken as 0.8 of it), angle of view H62.8/V26.3 deg giving a 24.4 x 18.7 mm gate."
+  }
+}

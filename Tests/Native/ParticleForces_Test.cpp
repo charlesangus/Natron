@@ -838,7 +838,8 @@ TEST_F(ParticleForcesTest, PixelTwinsUsedIn2DOnly)
     }
     {
         ParticleAxisForceParams spatial;
-        spatial.axis = { 0., 0., 1. };
+        spatial.axis = { 0., 1., 0. };
+        spatial.pixelAxis = { 0., 0., 1. };
         spatial.radius = 1.;
         spatial.pixelRadius = 3.;
         spatial.falloff = 0.;
@@ -851,6 +852,7 @@ TEST_F(ParticleForcesTest, PixelTwinsUsedIn2DOnly)
         spatial.pixelLiftSpeed = 3.;
         spatial.pixelCenter = { 0.2, -0.1, 0. };
         ParticleAxisForceParams asPixels = spatial;
+        asPixels.axis = spatial.pixelAxis;
         asPixels.radius = spatial.pixelRadius;
         asPixels.falloff = spatial.pixelFalloff;
         asPixels.orbitSpeed = spatial.pixelOrbitSpeed;
@@ -873,6 +875,7 @@ TEST_F(ParticleForcesTest, PixelTwinsUsedIn2DOnly)
         { PLUGINID_NATRON_PARTICLESPEEDLIMIT, kParticleSpeedLimitParamPixelMaximumSpeed, "Pixel Maximum Speed", 0, 1000. },
         { PLUGINID_NATRON_PARTICLECURLNOISE, kParticleCurlNoiseParamPixelAmplitude, "Pixel Amplitude", 0, 10000. },
         { PLUGINID_NATRON_PARTICLECURLNOISE, kParticleCurlNoiseParamPixelFrequency, "Pixel Frequency", 2, 0.01 },
+        { PLUGINID_NATRON_PARTICLEAXISFORCE, kParticleAxisForceParamPixelAxis, "Pixel Axis", 2, 1. },
         { PLUGINID_NATRON_PARTICLEAXISFORCE, kParticleAxisForceParamPixelRadius, "Pixel Radius", 0, 100. },
         { PLUGINID_NATRON_PARTICLEAXISFORCE, kParticleAxisForceParamPixelCenter, "Pixel Center", 1, 0. },
         { PLUGINID_NATRON_PARTICLEAXISFORCE, kParticleAxisForceParamPixelFalloff, "Pixel Falloff", 0, 100. },

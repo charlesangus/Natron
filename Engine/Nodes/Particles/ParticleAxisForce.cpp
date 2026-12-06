@@ -68,7 +68,8 @@ ParticleAxisForce::apply(GeoDetailBuilder& builder,
     if (!common.enable) {
         return true;
     }
-    const double length = std::sqrt(params.axis[0] * params.axis[0] + params.axis[1] * params.axis[1] + params.axis[2] * params.axis[2]);
+    const std::array<double, 3>& axisDirection = params.planar ? params.pixelAxis : params.axis;
+    const double length = std::sqrt(axisDirection[0] * axisDirection[0] + axisDirection[1] * axisDirection[1] + axisDirection[2] * axisDirection[2]);
     if (!(length > 0.) || !std::isfinite(length)) {
         if (error) {
             *error = "the axis must have a length";
@@ -76,7 +77,7 @@ ParticleAxisForce::apply(GeoDetailBuilder& builder,
 
         return false;
     }
-    const Vec3 a = { params.axis[0] / length, params.axis[1] / length, params.axis[2] / length };
+    const Vec3 a = { axisDirection[0] / length, axisDirection[1] / length, axisDirection[2] / length };
     const std::array<double, 3>& center = params.planar ? params.pixelCenter : params.center;
     const double radius = params.planar ? params.pixelRadius : params.radius;
     const double falloff = params.planar ? params.pixelFalloff : params.falloff;
@@ -125,7 +126,8 @@ ParticleAxisForce::recordGpu(ParticleGpuState& state,
     if (!common.enable) {
         return eParticleGpuDone;
     }
-    const double length = std::sqrt(params.axis[0] * params.axis[0] + params.axis[1] * params.axis[1] + params.axis[2] * params.axis[2]);
+    const std::array<double, 3>& axisDirection = params.planar ? params.pixelAxis : params.axis;
+    const double length = std::sqrt(axisDirection[0] * axisDirection[0] + axisDirection[1] * axisDirection[1] + axisDirection[2] * axisDirection[2]);
     if (!(length > 0.) || !std::isfinite(length)) {
         if (error) {
             *error = "the axis must have a length";
@@ -138,7 +140,7 @@ ParticleAxisForce::recordGpu(ParticleGpuState& state,
     const std::array<double, 3>& center = params.planar ? params.pixelCenter : params.center;
     for (std::size_t c = 0; c < 3; ++c) {
         dispatch.values[c] = (float)center[c];
-        dispatch.values[4 + c] = (float)(params.axis[c] / length);
+        dispatch.values[4 + c] = (float)(axisDirection[c] / length);
     }
     dispatch.values[3] = (float)(params.planar ? params.pixelRadius : params.radius);
     dispatch.values[7] = (float)(params.planar ? params.pixelFalloff : params.falloff);
@@ -209,6 +211,15 @@ ParticleAxisForce::initializeKnobs()
         axis->setDefaultValue(defaults.axis[(std::size_t)d], d);
     }
     _axis = axis;
+    KnobDoublePtr pixelAxis = geoOpsAddDoubleKnob(this, page, tr("Pixel Axis"), kParticleAxisForceParamPixelAxis,
+                                                  tr("The direction of the axis in a solver whose Space is 2D. The default points "
+                                                     "out of the image, so Orbit Speed turns the particles around the Pixel Center "
+                                                     "in the image plane. Only its direction counts; a zero axis is an error."),
+                                                  3, 0., -1., 1.);
+    for (int d = 0; d < 3; ++d) {
+        pixelAxis->setDefaultValue(defaults.pixelAxis[(std::size_t)d], d);
+    }
+    _pixelAxis = pixelAxis;
     _radius = geoOpsAddDoubleKnob(this, page, tr("Radius"), kParticleAxisForceParamRadius,
                                   tr("The distance from the axis within which the swirl is at full strength, in a "
                                      "solver whose Space is 3D, in scene units."),
@@ -270,6 +281,7 @@ ParticleAxisForce::readParams(double time,
         p.center[k] = valueAt<KnobDouble, double>(_center, p.center[k], time, view, d);
         p.pixelCenter[k] = valueAt<KnobDouble, double>(_pixelCenter, p.pixelCenter[k], time, view, d);
         p.axis[k] = valueAt<KnobDouble, double>(_axis, p.axis[k], time, view, d);
+        p.pixelAxis[k] = valueAt<KnobDouble, double>(_pixelAxis, p.pixelAxis[k], time, view, d);
     }
     p.radius = valueAt<KnobDouble, double>(_radius, p.radius, time, view);
     p.pixelRadius = valueAt<KnobDouble, double>(_pixelRadius, p.pixelRadius, time, view);

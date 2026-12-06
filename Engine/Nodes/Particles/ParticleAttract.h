@@ -93,6 +93,7 @@ public:
         .grouping = PLUGIN_GROUP_3D "/Particles/Forces",
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/particle-attract.svg",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

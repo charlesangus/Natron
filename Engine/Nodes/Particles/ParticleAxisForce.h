@@ -39,6 +39,7 @@
 #define kParticleAxisForceParamCenter "center"
 #define kParticleAxisForceParamPixelCenter "pixelCenter"
 #define kParticleAxisForceParamAxis "axis"
+#define kParticleAxisForceParamPixelAxis "pixelAxis"
 #define kParticleAxisForceParamRadius "radius"
 #define kParticleAxisForceParamPixelRadius "pixelRadius"
 #define kParticleAxisForceParamFalloff "falloff"
@@ -61,6 +62,8 @@ struct ParticleAxisForceParams {
     std::array<double, 3> pixelCenter = { 0., 0., 0. };
     // The axis's direction; any length but 0.
     std::array<double, 3> axis = { 0., 1., 0. };
+    // The same for a solver in 2D space; along z the orbit turns in the image plane.
+    std::array<double, 3> pixelAxis = { 0., 0., 1. };
     // Distance from the axis inside which the field is at full strength, in scene units, for a
     // solver in 3D space.
     double radius = 1.;
@@ -113,6 +116,7 @@ public:
         .grouping = PLUGIN_GROUP_3D "/Particles/Forces",
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/particle-axis-force.svg",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,
@@ -165,6 +169,7 @@ private:
     KnobDoubleWPtr _center;
     KnobDoubleWPtr _pixelCenter;
     KnobDoubleWPtr _axis;
+    KnobDoubleWPtr _pixelAxis;
     KnobDoubleWPtr _radius;
     KnobDoubleWPtr _pixelRadius;
     KnobDoubleWPtr _falloff;

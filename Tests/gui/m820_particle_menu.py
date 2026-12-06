@@ -8,7 +8,9 @@ Sections:
     action, ParticleEmit, ParticleEmitImage, the Forces submenu, ParticleInteract, ParticleCollide,
     ParticleKill, ParticleWrangle, ParticleRender, then the unlisted ParticleLoopBegin and
     ParticleLoopEnd by text; no force node sits directly under it;
-  - forces: the Forces submenu lists exactly the seven force nodes, by text, and nothing else.
+  - forces: the Forces submenu lists exactly the seven force nodes, by text, and nothing else;
+  - icons: every plug-in-owned entry in both submenus, the Forces submenu entry and the Particles
+    submenu entry in 3D have a non-null icon.
 
 Shots: m820-particles-menu.png (the open Particles submenu), m820-forces-menu.png (the open Forces
 submenu).
@@ -138,6 +140,19 @@ try:
         force_texts = [a.text() for a in force_entries]
         check(force_texts == sorted(force_texts), "the Forces entries are sorted by text (got %r)" % force_texts)
         yield from show_and_shoot(forces, "m820-forces-menu.png")
+
+        gt.section("icons")
+        three_d = menu_at(PARTICLES_PATH[:1])
+        require(three_d is not None, "the nodes menu has a 3D submenu")
+        for parent, grouping in ((three_d, PARTICLES_PATH[1]), (particles, FORCES_GROUPING)):
+            holder = [a for a in parent.actions()
+                      if owned(a) and a.property(PROP_GROUPING) == grouping and gt.menu_of(a) is not None]
+            check(len(holder) == 1 and not holder[0].icon().isNull(), "the %s submenu entry has an icon" % grouping)
+        for a in entries + force_entries:
+            check(not a.icon().isNull(), "%s has an icon" % entry_key(a))
+        for plugin_id in ("ParticleLoopBegin", "ParticleLoopEnd"):
+            action = [a for a in entries if entry_key(a) == plugin_id]
+            check(len(action) == 1 and not action[0].icon().isNull(), "%s has an icon" % plugin_id)
 
         faulthandler.cancel_dump_traceback_later()
 

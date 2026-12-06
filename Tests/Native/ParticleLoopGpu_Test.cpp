@@ -1296,7 +1296,8 @@ TEST_F(ParticleLoopGpuTest, PixelTwinsUsedIn2DOnly)
     curlVelocity.mode = eParticleCurlNoiseModeVelocity;
     curlVelocity.blend = 0.5;
     ParticleAxisForceParams axis;
-    axis.axis = { 0., 0., 1. };
+    axis.axis = { 0., 1., 0. };
+    axis.pixelAxis = { 0., 0., 1. };
     axis.radius = 0.1;
     axis.pixelRadius = 3.;
     axis.falloff = 0.;

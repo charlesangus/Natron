@@ -1376,6 +1376,8 @@ pluginSubmenuIconPath(const QString& grouping)
         { PLUGIN_GROUP_DEEP_TRANSFORM, NATRON_ICONS_PATH "natron/deep-group-transform.svg" },
         { PLUGIN_GROUP_DEEP_CHANNEL, NATRON_ICONS_PATH "natron/deep-group-channel.svg" },
         { PLUGIN_GROUP_DEEP_UTILITY, NATRON_ICONS_PATH "natron/deep-group-utility.svg" },
+        { PLUGIN_GROUP_3D "/Particles", NATRON_ICONS_PATH "natron/particle-group.svg" },
+        { PLUGIN_GROUP_3D "/Particles/Forces", NATRON_ICONS_PATH "natron/particle-force.svg" },
     };
 
     for (const auto& entry : kSubmenuIcons) {
@@ -1475,11 +1477,16 @@ getIconForGrouping(QIcon* icon,
 QString
 submenuIconPath(const PluginGroupNode& node)
 {
-    if (!node.hasParent() || node.getChildren().empty() || node.getParent()->hasParent()) {
+    if (!node.hasParent() || node.getChildren().empty()) {
         return QString();
     }
 
-    return pluginSubmenuIconPath(node.getParent()->getLabel() + QLatin1Char('/') + node.getLabel());
+    QString path = node.getLabel();
+    for (PluginGroupNodePtr parent = node.getParent(); parent; parent = parent->hasParent() ? parent->getParent() : PluginGroupNodePtr()) {
+        path = parent->getLabel() + QLatin1Char('/') + path;
+    }
+
+    return pluginSubmenuIconPath(path);
 }
 
 void

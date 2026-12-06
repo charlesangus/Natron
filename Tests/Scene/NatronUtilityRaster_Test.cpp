@@ -1506,6 +1506,115 @@ GPU_TEST_F(NatronUtilityRasterPart2, AnEditThatLeavesTheShadingTablesAsTheyWereU
     EXPECT_EQ(1u, executor.shadeTableSetsKept());
 }
 
+GPU_TEST_F(NatronUtilityRasterPart2, ChangingTheSamplesOrTheSeedUploadsNoShadingTablesAndRendersAsAFreshFrameDoes)
+{
+    UtilityScene scene;
+    const UtilityScene::GeometryId id = scene.addGeometry(SdfPath("/panel"), 1);
+
+    scene.setTopology(id, VtVec3fArray { GfVec3f(-10.f, -10.f, 0.f), GfVec3f(10.f, -10.f, 0.f), GfVec3f(10.f, 10.f, 0.f), GfVec3f(-10.f, 10.f, 0.f) }, quadTriangles());
+    scene.setColors(id, UtilityScene::eColorBindingConstant, VtVec4fArray { GfVec4f(1.f, 1.f, 1.f, 1.f) });
+    emitDisplayColor(scene, id);
+    moveInstance(scene, id, translation(0., 0., 0.), translation(4., 0., 0.));
+
+    const WavefrontMotion motion = openShutter();
+    const auto frameAt = [](int passes, std::uint32_t seed) {
+        WavefrontFrame frame = pixelFrame();
+
+        frame.raster = true;
+        frame.rasterSamples = passes;
+        frame.sampling.seed = seed;
+
+        return frame;
+    };
+    const auto draw = [&](WavefrontGpu& executor, const WavefrontFrame& frame, AovFilm& film) {
+        const std::atomic<bool> stop(false);
+        const bool ok = wavefrontDrawSamples(executor, scene.snapshot(), frame, motion, film, stop, 2, std::function<void(std::size_t)>());
+
+        EXPECT_TRUE(ok) << executor.status().message;
+
+        return ok;
+    };
+
+    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+    AovFilm first;
+
+    ASSERT_TRUE(draw(executor, frameAt(4, 1), first));
+
+    const std::size_t uploaded = executor.shadeTablesUploaded();
+    const std::size_t kept = executor.shadeTableSetsKept();
+
+    EXPECT_GT(uploaded, 0u);
+
+    AovFilm moreSamples;
+
+    ASSERT_TRUE(draw(executor, frameAt(7, 1), moreSamples));
+    EXPECT_EQ(uploaded, executor.shadeTablesUploaded());
+    EXPECT_EQ(kept, executor.shadeTableSetsKept());
+
+    AovFilm reseeded;
+
+    ASSERT_TRUE(draw(executor, frameAt(7, 9), reseeded));
+    EXPECT_EQ(uploaded, executor.shadeTablesUploaded());
+    EXPECT_EQ(kept, executor.shadeTableSetsKept());
+
+    WavefrontGpu fresh(*_registry, *_pool, std::make_shared<int>(0));
+    AovFilm freshMoreSamples;
+    AovFilm freshReseeded;
+
+    ASSERT_TRUE(draw(fresh, frameAt(7, 1), freshMoreSamples));
+    ASSERT_TRUE(draw(fresh, frameAt(7, 9), freshReseeded));
+    EXPECT_LT(meanDifference(moreSamples, freshMoreSamples), 1e-6);
+    EXPECT_LT(meanDifference(reseeded, freshReseeded), 1e-6);
+}
+
+GPU_TEST_F(NatronUtilityRasterPart2, ChangingAMaterialStillUploadsTheShadingTables)
+{
+    UtilityScene scene;
+    const UtilityScene::GeometryId id = scene.addGeometry(SdfPath("/panel"), 1);
+
+    scene.setTopology(id, VtVec3fArray { GfVec3f(-10.f, -10.f, 0.f), GfVec3f(10.f, -10.f, 0.f), GfVec3f(10.f, 10.f, 0.f), GfVec3f(-10.f, 10.f, 0.f) }, quadTriangles());
+    scene.setColors(id, UtilityScene::eColorBindingConstant, VtVec4fArray { GfVec4f(1.f, 1.f, 1.f, 1.f) });
+    emitDisplayColor(scene, id);
+
+    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+    WavefrontFrame frame = pixelFrame();
+
+    frame.raster = true;
+    frame.rasterSamples = 2;
+
+    const auto draw = [&](WavefrontGpu& tested, AovFilm& film) {
+        const std::atomic<bool> stop(false);
+        const bool ok = wavefrontDrawSamples(tested, scene.snapshot(), frame, WavefrontMotion(), film, stop, 2, std::function<void(std::size_t)>());
+
+        EXPECT_TRUE(ok) << tested.status().message;
+
+        return ok;
+    };
+    AovFilm before;
+
+    ASSERT_TRUE(draw(executor, before));
+
+    const std::size_t uploaded = executor.shadeTablesUploaded();
+
+    UtilityMaterialDesc green;
+
+    green.diffuseColor = GfVec3f(0.f);
+    green.emissiveColor = GfVec3f(0.f, 1.f, 0.f);
+    scene.setMaterial(SdfPath("/Emissive"), std::make_shared<const UtilityMaterialDesc>(green));
+
+    AovFilm after;
+
+    ASSERT_TRUE(draw(executor, after));
+    EXPECT_GT(executor.shadeTablesUploaded(), uploaded);
+    EXPECT_GT(meanDifference(before, after), 0.01);
+
+    WavefrontGpu fresh(*_registry, *_pool, std::make_shared<int>(0));
+    AovFilm freshAfter;
+
+    ASSERT_TRUE(draw(fresh, freshAfter));
+    EXPECT_LT(meanDifference(after, freshAfter), 1e-6);
+}
+
 namespace {
 // Writes a checkerboard of 32-texel squares, so that a smeared plate shows in the shading cost as it would in a shot.
 bool

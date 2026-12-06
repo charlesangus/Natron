@@ -772,20 +772,25 @@ onlyUtilityFrameSettingsDiffer(const RendererSettings& a,
         kUtilitySettingCryptomatteDepth,
     };
 
-    if (a.size() != b.size()) {
-        return false;
-    }
-    for (RendererSettings::const_iterator x = a.begin(), y = b.begin(); x != a.end(); ++x, ++y) {
-        if (x->first != y->first) {
-            return false;
-        }
-        if (x->second != y->second
-            && std::find_if(std::begin(frameSettings), std::end(frameSettings), [&x](const char* name) { return x->first == name; }) == std::end(frameSettings)) {
-            return false;
-        }
-    }
+    const auto isFrameSetting = [](const std::string& key) {
+        return std::find_if(std::begin(frameSettings), std::end(frameSettings), [&key](const char* name) { return key == name; }) != std::end(frameSettings);
+    };
+    // A setting at the delegate's default is left out of the map, so the first change of one adds its key and
+    // changing it back removes it.
+    const auto onlyFrameSettingsMissing = [&isFrameSetting](const RendererSettings& from,
+                                                            const RendererSettings& other) {
+        for (RendererSettings::const_iterator x = from.begin(); x != from.end(); ++x) {
+            const RendererSettings::const_iterator y = other.find(x->first);
 
-    return true;
+            if ((y == other.end() || y->second != x->second) && !isFrameSetting(x->first)) {
+                return false;
+            }
+        }
+
+        return true;
+    };
+
+    return onlyFrameSettingsMissing(a, b) && onlyFrameSettingsMissing(b, a);
 }
 
 // Sets on engine each setting whose value differs from from to to, but those overrides holds, which the
@@ -801,6 +806,18 @@ applyChangedSettings(UsdImagingGLEngine* engine,
 
         if ((old == from.end() || old->second != setting.second) && !overrides.count(setting.first)) {
             engine->SetRendererSetting(TfToken(setting.first), setting.second);
+        }
+    }
+    // A setting dropped from the map is back at the delegate's default, which the engine holds only once told.
+    for (const std::pair<const std::string, VtValue>& setting : from) {
+        if (to.count(setting.first) || overrides.count(setting.first)) {
+            continue;
+        }
+        for (const HdRenderSettingDescriptor& descriptor : UtilityRenderDelegate::settingDescriptors()) {
+            if (descriptor.key.GetString() == setting.first) {
+                engine->SetRendererSetting(descriptor.key, descriptor.defaultValue);
+                break;
+            }
         }
     }
 }

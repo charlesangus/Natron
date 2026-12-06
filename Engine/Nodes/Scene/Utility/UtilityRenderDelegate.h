@@ -381,6 +381,9 @@ public:
     // How many delegates exist right now, for the tests' leak checks. MT-safe.
     static int liveCount();
 
+    // The declared settings, each at the default a delegate holds until one is set.
+    static PXR_NS::HdRenderSettingDescriptorList settingDescriptors();
+
     virtual PXR_NS::HdRenderParam* GetRenderParam() const OVERRIDE;
     virtual const PXR_NS::TfTokenVector& GetSupportedRprimTypes() const OVERRIDE;
     virtual const PXR_NS::TfTokenVector& GetSupportedSprimTypes() const OVERRIDE;

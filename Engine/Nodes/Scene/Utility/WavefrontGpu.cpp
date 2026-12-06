@@ -938,6 +938,10 @@ struct WavefrontGpu::Implementation {
     bool sceneFailed = false;
     WavefrontShadeTables shadeTables;
     ShadeTableBuffers tables;
+    // The submission that copies the tables up, signalling value 1 and left running: the work that reads them
+    // waits on it on the device instead of the host waiting for it. Declared after tables so it is waited for
+    // and freed before them.
+    std::shared_ptr<PendingRaster> stagedTables;
     BatchReadback readback;
     // The host-visible copy of the flags that tell whether rays go on, kept from frame to frame.
     gpu::GpuBuffer flagReadback;
@@ -1135,6 +1139,8 @@ WavefrontGpu::Implementation::uploadTables(std::uint64_t version,
     if (!settlePasses()) {
         return false;
     }
+    // The tables it was filling are about to be replaced, and a frame stopped before its first pass may have left it running.
+    stagedTables.reset();
 
     std::unique_ptr<gpu::GpuRecordContext> ctx;
 
@@ -1291,9 +1297,23 @@ WavefrontGpu::Implementation::uploadTables(std::uint64_t version,
 
         return stopped();
     }
-    if (gpu::GpuStatus s = ctx->submitAndWait(); !s) {
-        return fail("WavefrontGpu could not upload its shading tables", s);
+
+    std::shared_ptr<PendingRaster> staged = std::make_shared<PendingRaster>(device);
+
+    if (gpu::GpuStatus s = device.createTimelineSemaphore(0, staged->semaphore); !s) {
+        return fail("WavefrontGpu could not create the semaphore of its shading tables", s);
     }
+
+    gpu::GpuStatus submitted = ctx->submit({}, gpu::TimelineValue { staged->semaphore, 1 });
+
+    ++submissions;
+    // The semaphore must outlive the context even when the submission failed after queuing its signal.
+    staged->signalled = submitted || submitted.aborted;
+    if (!submitted) {
+        return fail("WavefrontGpu could not upload its shading tables", submitted);
+    }
+    staged->ctx = std::move(ctx);
+    stagedTables = std::move(staged);
     tables = std::move(next);
     tables.version = version;
     tables.keys = keys;
@@ -1512,6 +1532,9 @@ WavefrontGpu::Implementation::Recorder::begin()
     if (_timestamp != kNoTimestamp) {
         _current->resetQueries(_imp.timestamps, 2 * _timestamp, 2);
         _current->writeTimestamp(_imp.timestamps, 2 * _timestamp);
+    }
+    if (_imp.stagedTables) {
+        _current->waitTimeline(gpu::TimelineValue { _imp.stagedTables->semaphore, 1 });
     }
     // Passes left running are ahead on the queue, and the barrier orders their writes before this one's reads.
     if (!_imp.deferred.empty()) {
@@ -2281,6 +2304,9 @@ WavefrontGpu::Implementation::rasterHits(const WavefrontFrame& frame,
         }
         cutoutBuffers = { &tables.addresses.buffer(), &tables.materials.buffer(), &tables.textureBindings.buffer(),
                           &tables.images.buffer(), &tables.projections.buffer(), frameBuffer };
+        if (stagedTables) {
+            ctx->waitTimeline(gpu::TimelineValue { stagedTables->semaphore, 1 });
+        }
     }
     for (int tileY = 0; tileY < rect.height; tileY += step) {
         for (int tileX = 0; tileX < rect.width; tileX += step) {

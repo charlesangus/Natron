@@ -880,6 +880,12 @@ utilityMotionShutter(const HdRenderDelegate& delegate,
 HdRenderSettingDescriptorList
 UtilityRenderDelegate::GetRenderSettingDescriptors() const
 {
+    return settingDescriptors();
+}
+
+HdRenderSettingDescriptorList
+UtilityRenderDelegate::settingDescriptors()
+{
     return {
         HdRenderSettingDescriptor { "Device", TfToken(kUtilitySettingDevice), VtValue(TfToken(kUtilityDeviceAuto)) },
         HdRenderSettingDescriptor { "Render Mode", TfToken(kUtilitySettingRenderMode), VtValue(TfToken(kUtilityRenderModeRay)) },

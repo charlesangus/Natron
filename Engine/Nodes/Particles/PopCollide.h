@@ -54,6 +54,7 @@
 NATRON_NAMESPACE_ENTER
 
 class NanoVdbDeviceGrids;
+class ParticleSolverEnd;
 
 class PopCollide
     : public NativeEffectBase,
@@ -159,7 +160,9 @@ private:
                                                 std::string* error) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     void updateVisibility();
+    std::shared_ptr<ParticleSolverEnd> enclosingSolver() const WARN_UNUSED_RETURN;
     GeoParticleIntegratorEnum solverIntegrator() const WARN_UNUSED_RETURN;
+    GeoParticleSpaceEnum solverSpace() const WARN_UNUSED_RETURN;
     bool insideSolver() const WARN_UNUSED_RETURN;
     std::int32_t colliderId() const WARN_UNUSED_RETURN;
     std::shared_ptr<const GeoSdfField> field(const GeoDetail& collider,

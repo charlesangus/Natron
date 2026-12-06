@@ -72,6 +72,7 @@ static const uint kFirstVelocity = 4u;
 static const uint kSecondVelocity = 8u;
 static const uint kBounded = 16u;
 static const uint kGround = 32u;
+static const uint kPlanar = 64u;
 
 // GeoParticleIntegratorEnum.
 static const uint kEuler = 0u;
@@ -89,6 +90,8 @@ static const int kPushOutIterations = 4;
 static const uint kMaxMarchSteps = 16384u;
 // openvdb::math::Vec3::normalize()'s tolerance.
 static const float kNormalizeTolerance = 1e-7;
+// GeoSdfCollide.cpp's kPlanarNormalTolerance.
+static const float kPlanarNormalTolerance = 1e-4;
 
 float infinity()
 {
@@ -323,17 +326,17 @@ Probe probe(float3 x, float s, uint when, float3 fallback)
     }
     if (!r.hasNormal)
         return r;
+    float3 n;
     if (r.onGround || !flag(kHasFirst))
+        n = constFloat3(kConstGroundNormal);
+    else if (!normalized(plus - minus, n) && !normalized(fallback, n))
+        n = float3(0.0, 1.0, 0.0);
+    r.n = n;
+    if (flag(kPlanar))
     {
-        r.n = constFloat3(kConstGroundNormal);
-        return r;
+        const float inPlane = length3(float3(n.x, n.y, 0.0));
+        r.n = (inPlane < kPlanarNormalTolerance) ? float3(0.0, 0.0, 0.0) : float3(n.x, n.y, 0.0) * (1.0 / inPlane);
     }
-    const float3 g = plus - minus;
-    if (normalized(g, r.n))
-        return r;
-    if (normalized(fallback, r.n))
-        return r;
-    r.n = float3(0.0, 1.0, 0.0);
     return r;
 }
 
@@ -817,6 +820,13 @@ void popcollide_main(uint3 tid : SV_DispatchThreadID)
     // A massless particle coasts, as the integrator moves it.
     q.a = (m > 0.0) ? f / m : zero;
     q.shift = loadFloat3(params.colShift, e);
+    if (flag(kPlanar))
+    {
+        q.p.z = 0.0;
+        q.v.z = 0.0;
+        q.a.z = 0.0;
+        q.shift.z = 0.0;
+    }
     const bool stuck = data[params.colStuck * params.stride + e] != 0u;
     const int stuckId = asint(data[params.colStuckId * params.stride + e]);
     initAccessors();

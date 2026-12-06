@@ -201,6 +201,11 @@ struct GeoSdfColliderFrame {
  **/
 struct GeoSdfCollideStep {
     GeoParticleIntegratorEnum integrator = eGeoParticleIntegratorSymplecticEuler;
+    // The solver keeps the particles in the z = 0 plane (GeoParticles::step()'s planar): their
+    // path is predicted with z, v.z and force.z at 0, and every collider normal is projected into
+    // the plane and renormalised. A normal facing along z has no part in the plane and takes the
+    // zero vector, so the hit leaves the velocity as it is.
+    bool planar = false;
     // The step's length in seconds.
     double seconds = 0.;
     // The frame the step starts at and its length in frames, which hittime is given in.

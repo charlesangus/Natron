@@ -112,6 +112,9 @@ constexpr double kGroundStickReach = 10. * kGroundSurfaceOffset;
 constexpr double kFieldStickReachVoxels = 4.;
 constexpr int kBisections = 16;
 constexpr int kPushOutIterations = 4;
+// A unit normal whose part in the z = 0 plane is shorter than this faces along z: what is left is
+// rounding, which the GPU's floats would turn into a direction the CPU does not see.
+constexpr double kPlanarNormalTolerance = 1e-4;
 // A particle crossing a large grid in one step at a tiny voxel size would otherwise take millions
 // of samples; past this it is sampled more coarsely.
 constexpr std::int64_t kMaxMarchSteps = 16384;
@@ -406,22 +409,13 @@ public:
                 bool onGround,
                 const Vec3& fallback)
     {
-        if (onGround || !_first) {
-            return _groundNormal;
+        const Vec3 n = spaceNormal(x, s, onGround, fallback);
+        if (!_step.planar) {
+            return n;
         }
-        const double h = 0.5 * _voxel;
-        Vec3 g;
-        for (int c = 0; c < 3; ++c) {
-            Vec3 e(0.);
-            e[c] = h;
-            g[c] = fieldDistance(x + e, s) - fieldDistance(x - e, s);
-        }
-        if (g.normalize()) {
-            return g;
-        }
-        Vec3 f = fallback;
+        Vec3 projected(n[0], n[1], 0.);
 
-        return f.normalize() ? f : Vec3(0., 1., 0.);
+        return projected.normalize(kPlanarNormalTolerance) ? projected : Vec3(0.);
     }
 
     Vec3 velocity(const Vec3& x,
@@ -452,6 +446,30 @@ public:
     }
 
 private:
+    // The collider's normal at x in three dimensions.
+    Vec3 spaceNormal(const Vec3& x,
+                     double s,
+                     bool onGround,
+                     const Vec3& fallback)
+    {
+        if (onGround || !_first) {
+            return _groundNormal;
+        }
+        const double h = 0.5 * _voxel;
+        Vec3 g;
+        for (int c = 0; c < 3; ++c) {
+            Vec3 e(0.);
+            e[c] = h;
+            g[c] = fieldDistance(x + e, s) - fieldDistance(x - e, s);
+        }
+        if (g.normalize()) {
+            return g;
+        }
+        Vec3 f = fallback;
+
+        return f.normalize() ? f : Vec3(0., 1., 0.);
+    }
+
     const GeoSdfCollideStep& _step;
     std::optional<FieldReader> _first;
     std::optional<FieldReader> _second;
@@ -1418,6 +1436,12 @@ collidePages(const GeoIndexMap& map,
                 in.shift = shift.valid() ? floatsOf(shift.read(i)) : Vec3(0.);
                 in.stuck = stuck.valid() && (*stuck.read(i) != 0);
                 in.stuckId = stuckId.valid() ? *stuckId.read(i) : 0;
+                if (step.planar) {
+                    in.p[2] = 0.;
+                    in.v[2] = 0.;
+                    in.a[2] = 0.;
+                    in.shift[2] = 0.;
+                }
 
                 const ParticleOut o = collideOne(collider, params, step, in);
                 if (o.hit) {

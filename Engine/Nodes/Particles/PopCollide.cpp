@@ -454,36 +454,46 @@ PopCollide::getExtraContextReads() const
 void
 PopCollide::appendNodeContentHash(ContentHasher& h) const
 {
-    // The enclosing solver's integrator shapes the predicted step; GeoSolverEnd marks the body
-    // dirty when its knobs change.
+    // The enclosing solver's integrator and space shape the predicted step and the response;
+    // GeoSolverEnd marks the body dirty when its knobs change.
     h.appendI64((std::int64_t)solverIntegrator());
+    h.appendI64((std::int64_t)solverSpace());
     h.appendI64((std::int64_t)colliderId());
+}
+
+std::shared_ptr<ParticleSolverEnd>
+PopCollide::enclosingSolver() const
+{
+    for (const NodePtr& end : LoopBlocks::enclosingEnds(getNode())) {
+        const EffectInstancePtr effect = end ? end->getEffectInstance() : EffectInstancePtr();
+        if (std::shared_ptr<ParticleSolverEnd> solver = std::dynamic_pointer_cast<ParticleSolverEnd>(effect)) {
+            return solver;
+        }
+    }
+
+    return std::shared_ptr<ParticleSolverEnd>();
 }
 
 GeoParticleIntegratorEnum
 PopCollide::solverIntegrator() const
 {
-    for (const NodePtr& end : LoopBlocks::enclosingEnds(getNode())) {
-        const EffectInstancePtr effect = end ? end->getEffectInstance() : EffectInstancePtr();
-        if (const std::shared_ptr<ParticleSolverEnd> solver = std::dynamic_pointer_cast<ParticleSolverEnd>(effect)) {
-            return solver->getIntegrator();
-        }
-    }
+    const std::shared_ptr<ParticleSolverEnd> solver = enclosingSolver();
 
-    return eGeoParticleIntegratorSymplecticEuler;
+    return solver ? solver->getIntegrator() : eGeoParticleIntegratorSymplecticEuler;
+}
+
+GeoParticleSpaceEnum
+PopCollide::solverSpace() const
+{
+    const std::shared_ptr<ParticleSolverEnd> solver = enclosingSolver();
+
+    return solver ? solver->getSpace() : eGeoParticleSpace3D;
 }
 
 bool
 PopCollide::insideSolver() const
 {
-    for (const NodePtr& end : LoopBlocks::enclosingEnds(getNode())) {
-        const EffectInstancePtr effect = end ? end->getEffectInstance() : EffectInstancePtr();
-        if (std::dynamic_pointer_cast<ParticleSolverEnd>(effect)) {
-            return true;
-        }
-    }
-
-    return false;
+    return enclosingSolver() != nullptr;
 }
 
 std::int32_t
@@ -558,6 +568,7 @@ PopCollide::buildStep(double time,
 {
     const double fps = getApp() ? getApp()->getProjectFrameRate() : 0.;
     step->integrator = solverIntegrator();
+    step->planar = solverSpace() == eGeoParticleSpace2D;
     step->seconds = (fps > 0.) ? frames / fps : 0.;
     step->frames = frames;
     step->startFrame = time - frames;
@@ -852,6 +863,7 @@ constexpr std::uint32_t kFirstVelocity = 4u;
 constexpr std::uint32_t kSecondVelocity = 8u;
 constexpr std::uint32_t kBounded = 16u;
 constexpr std::uint32_t kGround = 32u;
+constexpr std::uint32_t kPlanar = 64u;
 
 // GeoSdfCollide.cpp's surface offsets.
 constexpr double kSurfaceOffsetVoxels = 0.01;
@@ -1190,6 +1202,9 @@ PopCollide::recordGpu(ParticleGpuState& state,
     }
     if (params.groundPlane) {
         flags |= kGround;
+    }
+    if (step.planar) {
+        flags |= kPlanar;
     }
     // openvdb's Vec3d::normalize(), as StepCollider normalises the ground normal.
     std::array<double, 3> groundNormal = params.groundNormal;

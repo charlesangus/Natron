@@ -2422,6 +2422,23 @@ deformingStep(const GeoDetail& a,
     return step;
 }
 
+// source turned by angle radians about the x axis.
+GeoDetail
+tippedAboutX(const GeoDetail& source,
+             double angle)
+{
+    GeoDetailBuilder builder(source);
+    const double c = std::cos(angle);
+    const double s = std::sin(angle);
+
+    source.pointMap().forEachLive([&](GeoIndex /*index*/, GeoOffset point) {
+        const std::array<double, 3> p = source.pointPosition(point);
+        builder.setPointPosition(point, p[0], c * p[1] - s * p[2], s * p[1] + c * p[2]);
+    });
+
+    return builder.finish();
+}
+
 std::vector<GeoAttributeDesc>
 collideResidentAttributes()
 {
@@ -2477,6 +2494,7 @@ expectCollisionsMatch(gpu::GpuRuntime& runtime,
 {
     ASSERT_FALSE(calls.empty()) << what;
     const GeoParticleIntegratorEnum integrator = calls.front().step.integrator;
+    const bool planar = calls.front().step.planar;
     const float dt = (float)calls.front().step.seconds;
     std::string error;
     std::unique_ptr<ParticleGpuState> state = ParticleGpuState::upload(runtime, source, &error, collideResidentAttributes());
@@ -2495,7 +2513,7 @@ expectCollisionsMatch(gpu::GpuRuntime& runtime,
     }
     EXPECT_GT(hits, (GeoIndex)0) << what;
     geoSdfCollideEndStep(cpu);
-    GeoParticles::step(cpu, integrator, dt);
+    GeoParticles::step(cpu, integrator, dt, planar);
 
     // Outlives the recording, whose commands read the grids.
     std::vector<std::unique_ptr<NanoVdbDeviceGrids>> grids(calls.size());
@@ -2506,7 +2524,7 @@ expectCollisionsMatch(gpu::GpuRuntime& runtime,
         ASSERT_EQ(eParticleGpuDone, PopCollide::recordGpu(*state, *context, calls[i].params, calls[i].step, i == 0, &grids[i], &error))
             << what << " collision " << i << ": " << error;
     }
-    ASSERT_EQ(eParticleGpuDone, state->recordStep(*context, integrator, dt, false, &error)) << what << ": " << error;
+    ASSERT_EQ(eParticleGpuDone, state->recordStep(*context, integrator, dt, planar, &error)) << what << ": " << error;
     st = context->submitAndWait();
     ASSERT_TRUE(bool(st)) << what << ": " << st.message;
 
@@ -2596,6 +2614,39 @@ TEST_F(ParticleSolverGpuTest, CollideResponsesMatchTheCpu)
             return;
         }
     }
+
+    // In 2D, particles in the z = 0 plane under forces with a z part, against a box tipped about
+    // the x axis and a ground plane leaning along z, whose normals are projected into the plane.
+    GeoDetailBuilder flat { GeoDetail(source) };
+    GeoParticles::flatten(flat);
+    const GeoDetail planarSource = flat.finish();
+    const std::shared_ptr<const GeoSdfField> tippedField = sdfField(tippedAboutX(box, 0.5));
+    ASSERT_TRUE(tippedField != NULL);
+    for (GeoParticleIntegratorEnum integrator :
+         { eGeoParticleIntegratorEuler, eGeoParticleIntegratorSymplecticEuler, eGeoParticleIntegratorConstantAcceleration }) {
+        for (const auto& response : responses) {
+            CollideCall call;
+            call.params.response = response.response;
+            call.params.restitution = 0.6;
+            call.params.friction = 0.4;
+            call.params.colliderId = 7;
+            call.step = stillStep(tippedField, integrator);
+            call.step.planar = true;
+            expectCollisionsMatch(runtime->runtime(), planarSource, { call },
+                                  std::string(integratorName(integrator)) + " 2D tipped box " + response.name);
+            if (::testing::Test::HasFatalFailure()) {
+                return;
+            }
+        }
+    }
+    CollideCall leaning;
+    leaning.params.groundPlane = true;
+    leaning.params.groundOrigin = { 0., -0.3, 0. };
+    leaning.params.groundNormal = { 0.2, 1., 0.7 };
+    leaning.params.friction = 0.2;
+    leaning.step = stillStep(tippedField, eGeoParticleIntegratorSymplecticEuler);
+    leaning.step.planar = true;
+    expectCollisionsMatch(runtime->runtime(), planarSource, { leaning }, "2D leaning ground and tipped box");
 #endif
 }
 

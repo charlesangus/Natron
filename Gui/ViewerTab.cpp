@@ -1940,7 +1940,9 @@ ViewerTab::showEvaluatedScene(int frame,
     }
     if (_imp->viewerNode->getActiveInputDataKind() == eDataKindGeometry) {
         const bool changed = _imp->viewerNode->showGeometryFrame(0, frame);
-        if (!changed && onlyNewGeometry) {
+        // A failed cook took the scene off the view, and the good cook after it may serve the
+        // very detail shown before the failure, from the cache: it is new to the view all the same.
+        if (!changed && onlyNewGeometry && _imp->sceneViewport->getError().isEmpty()) {
             return;
         }
     }

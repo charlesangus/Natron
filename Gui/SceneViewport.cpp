@@ -13960,7 +13960,7 @@ SceneViewport::requestSync(const ScenePayload& payload,
                            bool keepsFrame)
 {
     _imp->requestedError = error;
-    _imp->composesInPlace = !payload.isEmpty() && payload.isSameStack(_imp->requestedPayload);
+    _imp->composesInPlace = !payload.isEmpty() && error.isEmpty() && payload.isSameStack(_imp->requestedPayload);
     const SceneDrawRules& rules = payload.getDrawRules();
     const bool mayMatch = (rules != _imp->requestedPayload.getDrawRules()) || (!payload.isSameStack(_imp->requestedPayload) && SceneOps::drawRulesNeedStage(rules));
     _imp->requestedPayload = payload;
@@ -15704,7 +15704,7 @@ SceneViewport::setScene(const ScenePayload& payload,
     // The same stack as asked for last most likely leaves the stage as it is, so a frame rendering it
     // goes on. It still goes through the worker, which syncs what the stage really holds and
     // passes on what the scene was evaluated for.
-    const bool keepsFrame = !payload.isEmpty() && !_imp->requestedLiveTextures && payload.isSameStack(_imp->requestedPayload);
+    const bool keepsFrame = !payload.isEmpty() && _imp->requestedError.isEmpty() && !_imp->requestedLiveTextures && payload.isSameStack(_imp->requestedPayload);
     const NodePtr viewed = _imp->viewedNodeProvider ? _imp->viewedNodeProvider() : NodePtr();
     const bool newNode = viewed != _imp->sceneNode.lock();
     _imp->sceneNode = viewed;
@@ -15776,19 +15776,9 @@ SceneViewport::setLoadSetEvaluator(const SceneViewportRenderer::LoadSetEvaluator
 void
 SceneViewport::setError(const QString& message)
 {
+    // Shown at once; the stage lets go of the scene's layers once the worker syncs it empty. The
+    // engine stays.
     _imp->error = message;
-    const NodePtr viewed = _imp->viewedNodeProvider ? _imp->viewedNodeProvider() : NodePtr();
-    if (!_imp->requestedPayload.isEmpty() && (viewed == _imp->sceneNode.lock())) {
-        // The node's last good scene stays under the message, so the next cook that succeeds
-        // composes in place instead of rebuilding the stage from nothing.
-        _imp->requestedError = message;
-        publishState();
-        update();
-
-        return;
-    }
-    // Another node's scene must not show under this one's error. The stage lets go of the
-    // scene's layers once the worker syncs it empty; the engine stays.
     requestSync(ScenePayload(), message);
     update();
 }

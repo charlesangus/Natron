@@ -396,6 +396,8 @@ stageName(Stage stage)
         return "film_begin";
     case Stage::Raster:
         return "raster";
+    case Stage::RasterHits:
+        return "raster_hits";
     case Stage::RasterSubmitWait:
         return "raster_submit_wait";
     case Stage::RayGenIntersect:
@@ -478,7 +480,8 @@ stageName(Stage stage)
 bool
 gpuTimeNested(Stage stage)
 {
-    return stage == Stage::AnalyticPlan || stage == Stage::AnalyticResolve || stage == Stage::Raster;
+    return stage == Stage::AnalyticPlan || stage == Stage::AnalyticResolve || stage == Stage::Raster || stage == Stage::RasterHits
+        || stage == Stage::Shade || stage == Stage::FilmAccumulate;
 }
 
 bool

@@ -44,8 +44,8 @@ float plateFootprint(ProjectionRecord p, float3 worldPosition, float3 outward, f
 // natronProject3D.glslfx's surface, at a hit's world position. outward is the world normal of the face
 // as its winding gives it, direction the ray's and pixelWidth the pixel's world width at the hit;
 // objectToWorld and worldToObject are the hit instance's rows. Returns false where Storm discards the
-// fragment, which then shows nothing.
-public bool evaluateProject3D(ProjectionRecord p,
+// fragment, which then shows nothing. constantPlate reads a plate that has one as mid grey, without fetching it.
+public bool evaluateProject3DPlate(ProjectionRecord p,
                               StructuredBuffer<TextureBinding> bindings,
                               StructuredBuffer<uint4> images,
                               Float4Table texels,
@@ -55,6 +55,7 @@ public bool evaluateProject3D(ProjectionRecord p,
                               float pixelWidth,
                               float4 o0, float4 o1, float4 o2, float4 o3,
                               float4 w0, float4 w1, float4 w2, float4 w3,
+                              bool constantPlate,
                               out float4 color)
 {
     color = float4(0.0, 0.0, 0.0, 1.0);
@@ -92,10 +93,32 @@ public bool evaluateProject3D(ProjectionRecord p,
     if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0)
         return false;
 
-    const float4 plate = p.plate.y >= 0 ? sampleBinding(bindings, images, texels, p.plate.y, uv, plateFootprint(p, worldPosition, outward, direction, pixelWidth, uv, w0, w1, w2, w3)) : float4(0.0, 0.0, 0.0, 1.0);
+    float4 plate = float4(0.0, 0.0, 0.0, 1.0);
+
+    if (p.plate.y >= 0) {
+        if (constantPlate)
+            plate = float4(0.5, 0.5, 0.5, 1.0);
+        else
+            plate = sampleBinding(bindings, images, texels, p.plate.y, uv, plateFootprint(p, worldPosition, outward, direction, pixelWidth, uv, w0, w1, w2, w3));
+    }
 
     if (plate.w <= 0.0)
         return false;
     color = float4(plate.xyz * plate.w, plate.w);
     return true;
+}
+
+public bool evaluateProject3D(ProjectionRecord p,
+                              StructuredBuffer<TextureBinding> bindings,
+                              StructuredBuffer<uint4> images,
+                              Float4Table texels,
+                              float3 worldPosition,
+                              float3 outward,
+                              float3 direction,
+                              float pixelWidth,
+                              float4 o0, float4 o1, float4 o2, float4 o3,
+                              float4 w0, float4 w1, float4 w2, float4 w3,
+                              out float4 color)
+{
+    return evaluateProject3DPlate(p, bindings, images, texels, worldPosition, outward, direction, pixelWidth, o0, o1, o2, o3, w0, w1, w2, w3, false, color);
 }

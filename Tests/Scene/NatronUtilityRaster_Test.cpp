@@ -2930,6 +2930,86 @@ GPU_TEST_F(NatronUtilityRasterPart5, AProjectedCardWithHolesDrawsFromListsWithNo
     EXPECT_EQ(0u, stats.fallbackTiles);
 }
 
+// With NATRON_UTILITY_PROFILE set, the device times the shading of a batch and, where the draws are recorded into
+// the compute submissions, the visibility-to-hits dispatch inside the raster draw's time.
+GPU_TEST_F(NatronUtilityRasterPart5, ProfiledFramesTimeTheShadingOnTheDevice)
+{
+    if (!utilityProfile::enabled()) {
+        std::printf("[  SKIPPED ] set NATRON_UTILITY_PROFILE to time the stages on the device\n");
+
+        return;
+    }
+
+    UtilityScene scene;
+
+    movingStripe(scene, -0.25, 3.);
+
+    WavefrontFrame frame = pixelFrame();
+    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+    AovFilm film;
+    double shadeMs = 0.;
+    double hitsMs = 0.;
+    double rasterMs = 0.;
+
+    frame.raster = true;
+    frame.rasterSamples = 4;
+    {
+        UtilityProfileFrame profile("Raster", _device->info().name, kFrameSize, kFrameSize, frame.rasterSamples);
+
+        ASSERT_TRUE(drawPasses(executor, scene, frame, openShutter(), film));
+
+        const utilityProfile::FrameState* state = utilityProfile::currentFrame();
+
+        ASSERT_TRUE(state != nullptr);
+        shadeMs = state->gpuMs[static_cast<std::size_t>(utilityProfile::Stage::Shade)];
+        hitsMs = state->gpuMs[static_cast<std::size_t>(utilityProfile::Stage::RasterHits)];
+        rasterMs = state->gpuMs[static_cast<std::size_t>(utilityProfile::Stage::Raster)];
+    }
+    EXPECT_GT(shadeMs, 0.);
+    if (hitsMs > 0.) {
+        EXPECT_GT(rasterMs, 0.);
+    }
+    EXPECT_TRUE(utilityProfile::gpuTimeNested(utilityProfile::Stage::Shade));
+    EXPECT_TRUE(utilityProfile::gpuTimeNested(utilityProfile::Stage::RasterHits));
+}
+
+// Project3D plates read as one constant colour when asked, and as their texels otherwise.
+GPU_TEST_F(NatronUtilityRasterPart5, ConstantProject3DShadesPlatesWithoutReadingThem)
+{
+    QTemporaryDir dir;
+
+    ASSERT_TRUE(dir.isValid());
+
+    const std::string plate = dir.filePath(QString::fromUtf8("plate.png")).toStdString();
+
+    ASSERT_TRUE(writeCheckerPlate(plate, 256));
+
+    UtilityScene scene;
+
+    projectedCardOverBackdrop(scene, plate);
+
+    WavefrontFrame frame = perspectiveFrame();
+    WavefrontGpu textured(*_registry, *_pool, std::make_shared<int>(0));
+    WavefrontGpu constant(*_registry, *_pool, std::make_shared<int>(0));
+    AovFilm texturedFilm;
+    AovFilm constantFilm;
+
+    frame.raster = true;
+    frame.rasterSamples = 2;
+    EXPECT_FALSE(textured.constantProject3D());
+    constant.setConstantProject3D(true);
+    EXPECT_TRUE(constant.constantProject3D());
+    ASSERT_TRUE(drawPasses(textured, scene, frame, openShutter(), texturedFilm));
+    ASSERT_TRUE(drawPasses(constant, scene, frame, openShutter(), constantFilm));
+
+    bool differs = false;
+
+    for (std::size_t i = 0; i < texturedFilm.color.size(); ++i) {
+        differs = differs || texturedFilm.color[i] != constantFilm.color[i];
+    }
+    EXPECT_TRUE(differs);
+}
+
 // With one slot a pixel, the texels on the stripe's diagonal, which both its triangles cover, overflow: their tiles
 // fall back to drawing pass by pass, the others still draw from the lists, and the frame matches its passes.
 GPU_TEST_F(NatronUtilityRasterPart5, TilesWhoseListsOverflowFallBackAndStillMatch)

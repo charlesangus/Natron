@@ -260,6 +260,11 @@ public:
     void setAnalyticJitters(std::uint32_t jitters);
     std::uint32_t analyticJitters() const;
 
+    // Shades Project3D plates as one constant colour rather than reading them, so that a bench tells the shading's
+    // maths from its memory traffic. The executor starts with it on when NATRON_UTILITY_CONSTANT_PROJECT3D is 1.
+    void setConstantProject3D(bool on);
+    bool constantProject3D() const;
+
     WavefrontAnalyticStats analyticRasterStats() const;
 
 private:

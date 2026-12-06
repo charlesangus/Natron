@@ -15,7 +15,8 @@ import AovData;
 // a path takes by reflection and by refraction. aovs: the bits, at the kAov indices of AovData.slang,
 // of the AOVs in aovOut, the same at every bounce. aovLayout: the camera rays aovOut holds, which every
 // bounce writes at its path's pixel; the light group planes after the AOVs; the plane emission and
-// surfaces that show themselves go to, or kNoLightGroup.
+// surfaces that show themselves go to, or kNoLightGroup; aovLayout.w, when not 0, shades Project3D plates as
+// a constant colour.
 struct ShadeParams
 {
     float4 projection;
@@ -746,7 +747,7 @@ void utilityShadeSurface(uint3 id : SV_DispatchThreadID)
     if (material.kind.x == kMaterialProject3D) {
 
         writeNoShadows(id.x, path);
-        if (!evaluateProject3D(projections[material.kind.y], textureBindings, images, texels, worldPosition, outward, direction, width, frame.o0, frame.o1, frame.o2, frame.o3, frame.w0, frame.w1, frame.w2, frame.w3, shaded)) {
+        if (!evaluateProject3DPlate(projections[material.kind.y], textureBindings, images, texels, worldPosition, outward, direction, width, frame.o0, frame.o1, frame.o2, frame.o3, frame.w0, frame.w1, frame.w2, frame.w3, params.aovLayout.w != 0, shaded)) {
             endPath(id.x, path);
             if (writesAovs)
                 writeBackground(id.x, path);

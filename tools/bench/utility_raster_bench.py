@@ -1014,6 +1014,19 @@ def analytic_ms(record, key):
     return "%8.2f" % record[key] if record.get("profiled") and key in record else "%8s" % "-"
 
 
+def stage_gpu_ms(record, name):
+    stage = record.get("stages", {}).get(name)
+    return "%9.2f" % stage["gpu_ms"] if record.get("profiled") and stage else "%9s" % "-"
+
+
+def split_table(records):
+    log("%-34s %-18s %9s %9s %9s %9s" % ("scene", "mode", "raster", "hits", "shade", "film"))
+    for r in records:
+        log("%-34s %-18s %s %s %s %s" % (
+            r["scene"], r["mode"], stage_gpu_ms(r, "raster"), stage_gpu_ms(r, "raster_hits"),
+            stage_gpu_ms(r, "shade"), stage_gpu_ms(r, "film_accumulate")))
+
+
 def analytic_table(records):
     head = "%-34s %-18s %6s %6s %7s %8s %9s %9s %9s %9s %9s %9s %6s %6s %4s %5s %8s %8s %8s %8s" % (
         "scene", "mode", "passes", "shaded", "submits", "seconds", "rmse", "mean_err", "overlap", "edge",
@@ -1038,6 +1051,7 @@ def analytic_table(records):
             r["scene"], r["mode"], r["passes"], shaded, r["submits"], r["seconds"], r["rmse"], r["mean_error"],
             overlap, edge, raster, total, tiles, fallback, jitters, tile, analytic_ms(r, "analytic_build_ms"),
             analytic_ms(r, "analytic_build_gpu_ms"), resolve, resolve_gpu))
+    split_table(records)
     for r in records:
         if r["slots"] and r["analytic_frames_fallen_back"]:
             reasons = []

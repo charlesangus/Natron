@@ -54,6 +54,8 @@ enum class Stage : std::size_t {
     Uploads,
     FilmBegin,
     Raster,
+    // The visibility-to-hits dispatch inside a Raster stage's device time, timed apart from the draws before it.
+    RasterHits,
     RasterSubmitWait,
     RayGenIntersect,
     Resolve,
@@ -111,7 +113,8 @@ inline constexpr std::size_t kStageCount = static_cast<std::size_t>(Stage::Count
 const char* stageName(Stage stage);
 
 // Whether the device time of stage falls within that of other stages' submissions, timed apart from them, so that
-// a frame's device time leaves it out of its sum.
+// a frame's device time leaves it out of its sum. Shade, RasterHits and FilmAccumulate time one batch's kernels
+// each, the first shading dispatch for Shade, from timestamps taken only while profiling.
 bool gpuTimeNested(Stage stage);
 
 bool enabledFromEnvironment();

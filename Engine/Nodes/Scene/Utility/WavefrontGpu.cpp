@@ -1009,6 +1009,7 @@ struct WavefrontGpu::Implementation {
     bool analyticListsPinned = false;
     bool analyticTileSidePinned = false;
     bool analyticJittersPinned = false;
+    bool constantProject3D = false;
     // What the frame renderPasses() draws uses: the frame's analyticRaster, each pinned value in its place.
     WavefrontAnalyticRaster analyticDrawn;
     WavefrontAnalyticKernels analyticKernels;
@@ -2683,8 +2684,22 @@ WavefrontGpu::Implementation::rasterHits(const WavefrontFrame& frame,
             gpu::GpuBinding::storage(3, hitIds), gpu::GpuBinding::storage(4, *visibility)
         };
 
-        if (gpu::GpuStatus s = ctx.dispatchBindings(rasterHitsKernel, bindings, std::as_bytes(std::span(&params, 1)), { static_cast<std::uint32_t>(texels), 1, 1 }); !s) {
-            return failUnlessStopped("WavefrontGpu could not rebuild the hits of a visibility pass", s);
+        const std::uint32_t hitsTimestamp = (fused && utilityProfile::enabled()) ? takeTimestamp() : kNoTimestamp;
+
+        if (hitsTimestamp != kNoTimestamp) {
+            ctx.resetQueries(timestamps, 2 * hitsTimestamp, 2);
+            ctx.writeTimestamp(timestamps, 2 * hitsTimestamp);
+        }
+        {
+            const utilityProfile::Scope timedHits(utilityProfile::Stage::RasterHits);
+
+            if (gpu::GpuStatus s = ctx.dispatchBindings(rasterHitsKernel, bindings, std::as_bytes(std::span(&params, 1)), { static_cast<std::uint32_t>(texels), 1, 1 }); !s) {
+                return failUnlessStopped("WavefrontGpu could not rebuild the hits of a visibility pass", s);
+            }
+        }
+        if (hitsTimestamp != kNoTimestamp) {
+            ctx.writeTimestamp(timestamps, 2 * hitsTimestamp + 1);
+            rec.addStageTimestamp(hitsTimestamp, utilityProfile::Stage::RasterHits);
         }
     }
 
@@ -3053,6 +3068,7 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
     shadeParams.aovs = dataAovs;
     shadeParams.aovLayout[1] = lightGroups;
     shadeParams.aovLayout[2] = lightGroups > 0 ? groupPlaneValues.back() : kKernelNoLightGroup;
+    shadeParams.aovLayout[3] = constantProject3D ? 1u : 0u;
 
     const auto shadeBindingsOf = [&](const gpu::GpuBuffer& bounceRays,
                                      const gpu::GpuBuffer& bounceValues,
@@ -3156,9 +3172,18 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
 
     {
         const utilityProfile::Scope timed(utilityProfile::Stage::Shade);
+        const std::uint32_t shadeTimestamp = utilityProfile::enabled() ? takeTimestamp() : kNoTimestamp;
 
+        if (shadeTimestamp != kNoTimestamp) {
+            rec.ctx().resetQueries(timestamps, 2 * shadeTimestamp, 2);
+            rec.ctx().writeTimestamp(timestamps, 2 * shadeTimestamp);
+        }
         if (!shade(shadeParams, shadeBindingsOf(*rays, *hitValues, *hitIds, *rays, *queueRays[0], *queuePaths[0]))) {
             return false;
+        }
+        if (shadeTimestamp != kNoTimestamp) {
+            rec.ctx().writeTimestamp(timestamps, 2 * shadeTimestamp + 1);
+            rec.addStageTimestamp(shadeTimestamp, utilityProfile::Stage::Shade);
         }
     }
 
@@ -3212,6 +3237,13 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
         ran = bounce;
     }
     timedBounces.reset();
+
+    const std::uint32_t filmTimestamp = (utilityProfile::enabled() && (deviceColor || deviceAovs)) ? takeTimestamp() : kNoTimestamp;
+
+    if (filmTimestamp != kNoTimestamp) {
+        rec.ctx().resetQueries(timestamps, 2 * filmTimestamp, 2);
+        rec.ctx().writeTimestamp(timestamps, 2 * filmTimestamp);
+    }
     if (deviceColor) {
         const utilityProfile::Scope timed(utilityProfile::Stage::FilmAccumulate);
 
@@ -3225,6 +3257,10 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
         if (gpu::GpuStatus s = deviceAovs->recordBatch(rec.ctx(), *hitIds, *weights, *depth, *primId, *instanceId, rect.y, rect.height); !s) {
             return fail("WavefrontGpu could not keep a batch's depth and ids on the device", s);
         }
+    }
+    if (filmTimestamp != kNoTimestamp) {
+        rec.ctx().writeTimestamp(timestamps, 2 * filmTimestamp + 1);
+        rec.addStageTimestamp(filmTimestamp, utilityProfile::Stage::FilmAccumulate);
     }
 
     // Nothing of a batch with no AOV to hand over is read on the host but the bounce flags, which only tell
@@ -3343,6 +3379,9 @@ WavefrontGpu::WavefrontGpu(gpu::GpuKernelRegistry& registry,
     }
     if (const char* requested = std::getenv("NATRON_UTILITY_ANALYTIC_TILE")) {
         imp.analyticTileSidePinned = wavefrontParseWholeNumber(requested, imp.analyticTileSide);
+    }
+    if (const char* requested = std::getenv("NATRON_UTILITY_CONSTANT_PROJECT3D")) {
+        imp.constantProject3D = std::strcmp(requested, "1") == 0;
     }
     if (const char* requested = std::getenv("NATRON_UTILITY_ANALYTIC_JITTERS")) {
         imp.analyticJittersPinned = wavefrontParseWholeNumber(requested, imp.analyticJitters);
@@ -3877,6 +3916,18 @@ WavefrontGpu::setAnalyticJitters(std::uint32_t jitters)
 {
     _imp->analyticJitters = jitters;
     _imp->analyticJittersPinned = true;
+}
+
+void
+WavefrontGpu::setConstantProject3D(bool on)
+{
+    _imp->constantProject3D = on;
+}
+
+bool
+WavefrontGpu::constantProject3D() const
+{
+    return _imp->constantProject3D;
 }
 
 std::uint32_t

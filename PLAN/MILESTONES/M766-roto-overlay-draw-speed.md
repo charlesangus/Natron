@@ -84,6 +84,17 @@ The bench case is `overlay_warp` with chain `none`: one Roto node with **every s
 
 - 2026-12-06 — **P4.T5 cause and the pixel-identical cut.** The plain path tessellates every cubic at a fixed 100 points (`ROTO_BEZIER_EVAL_ITERATIVE`) and drew lines as GL_LINES pairs: 7,540 vertices per 24-point bench shape (curve 4,752, dashed feather 2,572, selected points 216). The warped path is not a pixel-equal reference: `mapPolyline` simplifies to 1/16 of the map tolerance. The shadow pass draws nothing for Roto (no pen turns it on). Fix 1be7e3942c: joined segments go out as GL_LINE_STRIP runs in one `glMultiDrawArrays` per batch, ~3,953 vertices per shape (~1.98 M at 500), same segments, pixel-identical by the GL rasterization rules. **User (2026-12-06):** bench the strips first (P4.T7); only if GPU time still misses the targets, come back with adaptive tessellation (about one point per 4 screen pixels; slightly different anti-aliased curves, new references for approval).
 - 2026-12-06 — **Phase 4 code gated** (run 47594436558, 4cc80e1c65): full suite 1260/1260, m766/m434/m435 GUI scripts green, the four m766 screenshots byte-identical to the base references. T6 2b6246fb6a: hover median 5.8 ms over 1,891 positions at 500 selected shapes (exact path 18.3 ms, max 50.4 vs 70.8), results identical to the exact path. T3 6b2af9e7d6: unchanged headless redraw median 1.19 ms (was 1.8 ms on CI after P2). T4 4cc80e1c65: one renderer state setup per Roto pass. T5 1be7e3942c: line strips. P4.T7 sitting queued (job m766-p7bench1, base = P3 base AppImage).
+- 2026-12-06 — **P4.T7 sitting** (`.local/vast/runs/cloud-gpu-20261206T052704Z/out/{base,m766}`, RTX 5060 Ti; base = P3 base AppImage, m766 = run 47594436558 at 4cc80e1c65). p95 / p50 redraw ms, stalls (count / max ms), pen p50 ms:
+
+  | case | base p95 | M766 p95 | M766 walk / renderer / finish / GPU lists | vertices | stalls base → M766 | pen |
+  |---|---|---|---|---|---|---|
+  | none/100 | 20.7 | 10.3 | 0.58 / 0.63 / 8.2 / 8.1 | 386,502 | 10 / 72 → 2 / 88 | 4.2 |
+  | none/500 | 63.4 | 46.9 | 6.1 / 3.3 / 35.9 / 39.6 | 1,931,702 | 81 / 255 → 45 / 130 | 22.4 |
+  | lens/500 | 60.0 | 22.2 | 6.6 / 1.3 / 11.0 / 10.2 | 42,198 | 92 / 251 → 14 / 85 | 23.6 |
+  | all/500 | 52.4 | 15.6 | 6.6 / 0.59 / 6.3 / 5.3 | 17,056 | 64 / 298 → 14 / 111 | 2.9 |
+  | overlay_draw (5 cases, p95) | 2.4 / 14.7 / 13.4 / 11.3 / 0.82 | 2.3 / 16.7 / 10.0 / 9.3 / 0.84 | | | 3 → 1 | |
+
+  Targets: none/500 ≤ 30 **missed** (46.9); none/100 ≤ 8 **missed** (10.3); zero stalls **missed** (45 at none/500). CPU is now small; the remainder is GPU time on smoothed line segments: the strips halved vertices (3.77 M → 1.93 M) but GPU list time did not fall (33.5 → 39.6 ms), so the cost is per smoothed segment. **User (2026-12-06): adaptive curves** — the Roto overlay tessellates adaptively (about one point per 4 screen pixels, close to what the warped path draws); new reference screenshots go to the user for approval; then re-bench (P4.T8, P4.T9).
 
 
 ## Phase 766.1: Measure
@@ -240,10 +251,22 @@ The bench case is `overlay_warp` with chain `none`: one Roto node with **every s
   - verify: the new test checks the hover result over a grid of positions on 500 selected shapes matches the unfiltered result, and the pen-motion median is ≤ 10 ms on CI; cache tests pass.
   - size: L
 
-- [ ] M766.P4.T7 — Before/after GUI bench in one sitting
+- [x] M766.P4.T7 — Before/after GUI bench in one sitting
   - files: `PLAN/MILESTONES/M766-roto-overlay-draw-speed.md` (`## Decisions`); results under `.local/vast/runs/`
   - approach: as P3.T1. Base = F25 tip AppImage, M766 = phase 4 gate AppImage, both `--preset overlay-warp --overlay-warp none,lens,all --overlay-warp-shapes 100,500` and `--preset overlay` on one VM, back to back, about 30 min, never dropping none/500. Compare with `compare.py`.
   - verify: dated Decisions entry with both run paths; before/after table (none/100, none/500, lens/500, all/500, `overlay_draw`) with p95, walk/renderer/finish/gpu split, lists, uploads, stalls and pen_ms; each target marked met or missed; misses go to the user.
+  - size: M
+
+- [ ] M766.P4.T8 — Adaptive curve tessellation for the Roto overlay
+  - files: `Engine/Bezier.{h,cpp}` (`getOverlayPolygons`, `bezierSegmentEval`, `ROTO_BEZIER_EVAL_ITERATIVE`), `Engine/RotoCurveInteract.cpp`, `Tests/RotoCurvesOverlayCache_Test.cpp`, `Tests/RotoOverlayDrawSpeed_Test.cpp`, `Tests/gui/m766_roto_overlay_draw.py`
+  - approach: overlay polygons use an adaptive point count per cubic segment from its screen-space length (about one point per 4 screen pixels, a small floor and cap), keyed into the polygon cache by the pixel scale so zooming rebuilds them; renders, masks and hit-testing keep their own evaluation. Dashed feather spacing stays the same on screen.
+  - verify: cache tests pass (zoom rebuilds, unchanged redraw does not); a new case checks a segment's point count follows its screen length; gate green with `m766/m434/m435` GUI scripts; the new screenshots are sent to the user, approved, and become the references.
+  - size: L
+
+- [ ] M766.P4.T9 — Re-bench after adaptive curves
+  - files: `PLAN/MILESTONES/M766-roto-overlay-draw-speed.md` (`## Decisions`)
+  - approach: as P4.T7, M766 only against the P4.T7 base numbers, same VM type.
+  - verify: dated table and each target marked met or missed; misses go to the user.
   - size: M
 
 **Verification gate:** a remote release build of the F25 lane is green, with these ctest tests passing: `RotoOverlayDrawSpeed_Test`, `RotoCurvesOverlayCache_Test` (including `TrackLinkedPointMoveRebuildsItsList`), `NodeOverlayRenderer_Test` (the batch setup-count and pixel-identity cases), `OverlayPointMap_Test` and `OverlayPath_Test`, plus the full suite. The remote gate with `--gui` runs `m766_roto_overlay_draw.py` (0 differing pixels against the base references, scale 1 and 2), `m434_overlay_cache.py` and `m435_overlays_through_warps.py` green. P3.T1's sitting shows that the Decisions targets are met (or the user accepts the revised numbers), and the user approves the screenshots.

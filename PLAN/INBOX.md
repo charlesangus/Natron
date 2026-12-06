@@ -1,6 +1,10 @@
 ## Pending
 
 ### 2026-12-06T09:00:00Z — change-request
+- refs: M766
+- Follow-ups from M766 - Roto Overlay Draw Speed. (1) Adaptive overlay curve density ignores zoom from a downstream linear transform drawn through the GL modelview: under a 2× downstream scale-up, Roto overlay curves get about one point per 8 screen pixels instead of 4. Fold the modelview scale into the pixel size `drawCurvesOverlay` passes to `Bezier::getOverlayPolygons` (needs a viewport accessor in Gui). (2) Two more flaky remote tests: `VolumeRenderCycles.TheStageRateScalesTheVelocity` failed once (run 47614746474) and passed on rerun; `VolumeRenderMoonRay.AnRgbEmissionFieldGlows` hung in MoonRay start-up (`mcrt_computation::Watcher::boot`, phase 'start', 300 s timeout, run 47615702338), the same family as the MoonRay engine hang filed on 2026-12-06T01:20.
+
+### 2026-12-06T09:00:00Z — change-request
 - refs: M637
 - Pre-existing GUI failure found while gating M637 - User Knob Property Persistence: `Tests/gui/m114_rebuild_undo.py` fails 9 of 40 (state tuple's first entry, the plugin-params compare, is False after the rebuild and throughout undo/redo), and fails identically on an AppImage without M637 (from-run 47564976232, script at main 4a5962d6ab). Last green 2026-10-24/25. Edit 1 (Blur Size = 7) does land; likely cause (unconfirmed): deleting the current User tab moves Qt to the Info page, whose refresh rewrites the non-persistent, non-undoable `nodeInfos` (`Gui/KnobGuiContainerHelper.cpp` ~1218-1235, `Engine/Node.cpp` ~9274), which `plugin_values` doesn't exclude. Fits M631 - Main GUI Check Failures, or a small new milestone: print the differing keys, then fix test-side (exclude `nodeInfos`/Info knobs) or product-side (don't refresh Info when the deleted tab was current).
 

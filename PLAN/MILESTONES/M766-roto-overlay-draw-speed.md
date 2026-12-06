@@ -95,6 +95,7 @@ The bench case is `overlay_warp` with chain `none`: one Roto node with **every s
   | overlay_draw (5 cases, p95) | 2.4 / 14.7 / 13.4 / 11.3 / 0.82 | 2.3 / 16.7 / 10.0 / 9.3 / 0.84 | | | 3 → 1 | |
 
   Targets: none/500 ≤ 30 **missed** (46.9); none/100 ≤ 8 **missed** (10.3); zero stalls **missed** (45 at none/500). CPU is now small; the remainder is GPU time on smoothed line segments: the strips halved vertices (3.77 M → 1.93 M) but GPU list time did not fall (33.5 → 39.6 ms), so the cost is per smoothed segment. **User (2026-12-06): adaptive curves** — the Roto overlay tessellates adaptively (about one point per 4 screen pixels, close to what the warped path draws); new reference screenshots go to the user for approval; then re-bench (P4.T8, P4.T9).
+- 2026-12-06 — **P4.T8 adaptive curves** (5691f61d7b; gate run 47614746474 green apart from an unrelated `VolumeRenderCycles.TheStageRateScalesTheVelocity` failure that passed on rerun and on the previous gate). Overlay polygons use points = clamp(control-polygon screen length / (4 × pixel size), 4, 100) per segment, through the existing `-1` adaptive mode with a `BezierSegmentDensity`; pixel size quantised to powers of √2 and keyed into the polygon cache. Headless: unchanged redraw median 1.22 ms, hover median 4.4 ms. About 19K pixels per view differ from the base references, at most 12.5% per channel, along curve edges. **User approved the adaptive screenshots as the new references (2026-12-06).** Known gap: zoom from a downstream linear transform (drawn through the GL modelview) is not counted in the point density, so under a 2× downstream scale-up curves get about one point per 8 screen pixels (filed to the inbox).
 
 
 ## Phase 766.1: Measure
@@ -257,7 +258,7 @@ The bench case is `overlay_warp` with chain `none`: one Roto node with **every s
   - verify: dated Decisions entry with both run paths; before/after table (none/100, none/500, lens/500, all/500, `overlay_draw`) with p95, walk/renderer/finish/gpu split, lists, uploads, stalls and pen_ms; each target marked met or missed; misses go to the user.
   - size: M
 
-- [ ] M766.P4.T8 — Adaptive curve tessellation for the Roto overlay
+- [x] M766.P4.T8 — Adaptive curve tessellation for the Roto overlay
   - files: `Engine/Bezier.{h,cpp}` (`getOverlayPolygons`, `bezierSegmentEval`, `ROTO_BEZIER_EVAL_ITERATIVE`), `Engine/RotoCurveInteract.cpp`, `Tests/RotoCurvesOverlayCache_Test.cpp`, `Tests/RotoOverlayDrawSpeed_Test.cpp`, `Tests/gui/m766_roto_overlay_draw.py`
   - approach: overlay polygons use an adaptive point count per cubic segment from its screen-space length (about one point per 4 screen pixels, a small floor and cap), keyed into the polygon cache by the pixel scale so zooming rebuilds them; renders, masks and hit-testing keep their own evaluation. Dashed feather spacing stays the same on screen.
   - verify: cache tests pass (zoom rebuilds, unchanged redraw does not); a new case checks a segment's point count follows its screen length; gate green with `m766/m434/m435` GUI scripts; the new screenshots are sent to the user, approved, and become the references.

@@ -116,8 +116,8 @@ private:
     struct Resident;
 
     /**
-     * @brief The plan of @p program, made once per program. The plan is made, and the GPU
-     * compiles, with no lock held, so evaluations of the node never wait for one another.
+     * @brief The plan of @p program, made once per program and kept for later calls. The
+     * GPU compile of the plan is started separately, by gpuFormReady().
      **/
     std::shared_ptr<Resident> resident(const std::shared_ptr<const KernelProgram>& program) const;
 

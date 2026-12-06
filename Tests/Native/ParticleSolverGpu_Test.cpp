@@ -2009,10 +2009,13 @@ TEST_F(ParticleSolverGpuGraphTest, AnAbortDoesNotWaitForAWrangleCompile)
     }
     ForcedGpuPlacement placement;
     const int delay = 3000;
-    PopWrangle::delayGpuCompileForTests(delay);
+    struct CompileDelay {
+        explicit CompileDelay(int milliseconds) { PopWrangle::delayGpuCompileForTests(milliseconds); }
+        ~CompileDelay() { PopWrangle::delayGpuCompileForTests(0); }
+    } compileDelay(delay);
     NodePtr wrangle = add(PLUGINID_NATRON_POPWRANGLE);
     ASSERT_TRUE(wrangle != NULL);
-    // A snippet no other test compiles, so the compile cannot come from a cache.
+    // A snippet no other test uses, so this node starts a fresh compile instead of reusing a finished one.
     setString(wrangle, kGeoWrangleParamSnippet, "v@force.z += 0.25 * @Time; f@abortcompile = 3.5;");
     NodePtr sim = sourceAndGravity(wrangle);
     ASSERT_TRUE(sim != NULL);

@@ -701,9 +701,10 @@ PopCollide::spacingNote(const GeoDetail& particles,
     if (!sdf) {
         return std::string();
     }
-    std::lock_guard<std::mutex> lock(_spacingMutex);
     // The particles' spacing barely changes within a frame: it is read at its first substep.
     if (substep != 0) {
+        std::lock_guard<std::mutex> lock(_spacingMutex);
+
         return _spacingNote;
     }
     std::string note;
@@ -722,7 +723,10 @@ PopCollide::spacingNote(const GeoDetail& particles,
                   .arg(voxelText, spacingText)
                   .toStdString();
     }
-    _spacingNote = note;
+    {
+        std::lock_guard<std::mutex> lock(_spacingMutex);
+        _spacingNote = note;
+    }
 
     return note;
 }

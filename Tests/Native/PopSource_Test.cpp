@@ -906,6 +906,8 @@ TEST_F(PopSourceTest, BirthsInATwoDimensionalSolverLieInThePlane)
     // recorded right after the births.
     NodePtr seen = wrangle(pop, "f@bornz = abs(@P.z);");
     ASSERT_TRUE(seen != NULL);
+    // birthSolver already wired the end to the PopSource; the slot must be free to take the wrangle.
+    disconnectNodes(pop, sim, true);
     connectNodes(seen, sim, 0, true);
     const auto largestZ = [&]() {
         const GeoDetailConstPtr detail = pull(sim, kStartFrame + 3.);

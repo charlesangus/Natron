@@ -730,8 +730,7 @@ PyViewer::pause()
     if ( !getInternalNode()->isActivated() ) {
         return;
     }
-    _viewer->abortRendering();
-    _viewer->renderTimelineFrameWhereStale();
+    _viewer->pausePlayback();
 }
 
 void

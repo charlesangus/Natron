@@ -51,7 +51,6 @@ set(Tests_SOURCES
     CurveHost_Test.cpp
     DataKind_Test.cpp
     DataKindGroup_Test.cpp
-    DisplayedFrame_Test.cpp
     GroupDirectRender_Test.cpp
     DataKindProjectLoad_Test.cpp
     DeepBlur_Test.cpp

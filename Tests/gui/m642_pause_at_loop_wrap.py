@@ -1,21 +1,23 @@
-"""Pausing playback right after the loop wraps leaves the 3D view on the timeline's frame.
+"""A pause leaves every viewer on the frame the timeline was on when it was paused, in the 3D view and
+in the 2D viewer, at a loop wrap and at a bounce turn.
 
-Graph: GeoPrimitive (card) -> GeoScatter -> GeoWrangle moving @P with @Frame -> Viewer1, over frames
-1-PAUSE_FRAMES with the viewer looping. Playback starts at the first frame, and the moment the timeline
-is seen to jump back from the last frame to an earlier one the viewer is paused, PAUSES times.
+Each 3D round invalidates the frames (a knob edit), shows the last frame, and plays from it, so the
+frame the timeline moves to next is still being evaluated when the pause lands. A sampling timer pauses the
+viewer the moment the timeline is seen to leave the last frame for a lower one.
 
-Checks, per pause:
-  - the timeline wrapped before the pause (it moved to a lower frame);
-  - the 3D view comes to show the frame the timeline is on (natronGeoFrame == the timeline frame),
-    waiting on that condition rather than for a fixed time;
-  - a manual seek to the frame the timeline is already on leaves the view on that frame.
+Checks, per pass:
+  - right after the pause the view still shows the last frame while the timeline shows the next one,
+    in at least one round, so the scenario is reached;
+  - once playback has stopped (the viewer's natronPausedFrameShown counter moves), the timeline is
+    still on the frame it was paused on and the view shows that frame;
+  - neither moves afterwards, so playback did not resume.
+And, with the viewer idle and on the timeline's frame, a pause and a seek to that frame ask no render.
 
 Run through Tests/gui/run-gui-test.sh. Results go to $NATRON_GUI_TEST_OUT. Exit status 0 only if every
 check passed.
 """
 import os
 import sys
-import time
 import traceback
 
 sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
@@ -23,19 +25,24 @@ sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd
 POLL_TIMEOUT_S = 30.0
 STARTUP_TIMEOUT_S = 60.0
 WRAP_TIMEOUT_S = 60.0
-SETTLE_MS = 300
+STEADY_MS = 500
+IDLE_MS = 500
 SAMPLE_MS = 2
 FIRST = 1
-FRAMES = int(os.environ.get("PAUSE_WRAP_FRAMES", "8"))
+FRAMES = int(os.environ.get("PAUSE_WRAP_FRAMES", "6"))
 LAST = FIRST + FRAMES - 1
-PAUSES = int(os.environ.get("PAUSE_WRAP_PAUSES", "10"))
-COUNT = 1000
+ROUNDS = int(os.environ.get("PAUSE_WRAP_ROUNDS", "5"))
+COUNT = int(os.environ.get("PAUSE_WRAP_POINTS", "200000"))
 
 try:
+    import NatronEngine
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication, QWidget
 
-    from guitest import check, finish, plugin_problem, report, require, run, viewer_up
+    from guitest import check, finish, plugin_problem, report, require, run, section, viewer_up, widgets_of
+
+    LOOP = NatronEngine.Natron.PlaybackModeEnum.ePlaybackModeLoop
+    BOUNCE = NatronEngine.Natron.PlaybackModeEnum.ePlaybackModeBounce
 
     try:
         app.getProjectParam("frameRange").set(FIRST, LAST)
@@ -49,9 +56,10 @@ try:
     scatter.getParam("count").setValue(COUNT)
     wrangle = app.createNode("GeoWrangle")
     require(wrangle is not None, "create GeoWrangle", plugin_problem("GeoWrangle"))
-    wrangle.getParam("snippet").setValue("@P.y += 0.25 * sin(@Frame * 0.3 + @P.x * 4.0);")
     require(scatter.connectInput(0, card), "connect the GeoScatter to the card")
     require(wrangle.connectInput(0, scatter), "connect the GeoWrangle to the GeoScatter")
+    checker = app.createNode("CheckerBoard")
+    require(checker is not None, "create CheckerBoard", plugin_problem("CheckerBoard"))
 
     viewer = app.getNode("Viewer1")
     if viewer is None:
@@ -59,6 +67,7 @@ try:
     require(viewer is not None, "a Viewer exists")
     for i, node in enumerate((card, scatter, wrangle, viewer)):
         node.setPosition(0, 100 * i)
+    checker.setPosition(200, 200)
     py_viewer = {}
     keep = {}
 
@@ -78,6 +87,21 @@ try:
         value = v.property("natronGeoFrame") if v is not None else None
         return None if value is None else int(round(float(value)))
 
+    def image_frame():
+        for w in widgets_of("ViewerGL"):
+            if w.isVisible():
+                value = w.property("natronDisplayedFrame")
+                return None if value is None else int(value)
+        return None
+
+    def counter(name):
+        total = 0
+        for w in widgets_of("ViewerGL"):
+            value = w.property(name)
+            if value is not None:
+                total += int(value)
+        return total
+
     def scene_drawn():
         v = scene_view()
         return (v is not None and bool(v.property("natronSceneSynced")) and bool(v.property("natronSceneShown"))
@@ -88,9 +112,9 @@ try:
             py_viewer["v"] = app.getViewer(viewer.getScriptName())
         return py_viewer["v"]
 
-    def watch_for_wrap_and_pause(state):
-        # Pausing from the sampling timer, the moment the wrap is seen, is as close to "right after
-        # the wrap" as a script gets: the frame past the wrap is still being evaluated.
+    def watch_and_pause(state, shown):
+        # Pausing from the sampling timer, the moment the timeline leaves the last frame, is as close to
+        # "right after the wrap" as a script gets: the frame past it is still being rendered.
         state["last"] = None
         state["paused"] = False
 
@@ -102,8 +126,12 @@ try:
             state["last"] = frame
             if last is not None and frame < last:
                 state["paused"] = True
-                state["wrapped_to"] = frame
+                state["paused_at"] = frame
+                state["renders"] = counter("natronPauseFrameRenders")
+                state["stopped"] = counter("natronPausedFrameShown")
                 pv().pause()
+                state["shown_after_pause"] = shown()
+                state["timeline_after_pause"] = app.timelineGetTime()
 
         timer = QTimer()
         timer.setInterval(SAMPLE_MS)
@@ -116,6 +144,60 @@ try:
         if timer is not None:
             timer.stop()
 
+    def invalidate_3d(n):
+        wrangle.getParam("snippet").setValue("@P.y += %.4f * sin(@Frame * 0.3 + @P.x * 4.0);" % (0.25 + 0.001 * n))
+
+    def keep_2d_cache(n):
+        # A 2D frame renders too fast to be caught in flight; the pause lands between the timeline's move
+        # and the next frame's display instead, which leaves the view just as far behind.
+        pass
+
+    def pause_pass(name, mode, shown, invalidate):
+        section(name)
+        pv().setPlaybackMode(mode)
+        reached = 0
+        for n in range(ROUNDS):
+            invalidate(n)
+            pv().seek(LAST)
+            ok = yield ("until", lambda: shown() == LAST and app.timelineGetTime() == LAST, POLL_TIMEOUT_S)
+            require(ok, "round %d: on frame %d before playing (view %r, timeline %d)" % (n, LAST, shown(), app.timelineGetTime()))
+            state = {}
+            watch_and_pause(state, shown)
+            pv().startForward()
+            ok = yield ("until", lambda: state["paused"], WRAP_TIMEOUT_S)
+            stop_watching()
+            check(ok, "round %d: playback left frame %d and was paused" % (n, LAST))
+            if not ok:
+                pv().pause()
+                continue
+            frame = state["paused_at"]
+            stale = state["shown_after_pause"] != state["timeline_after_pause"]
+            reached += 1 if stale else 0
+            report("NOTE round %d: paused on frame %d, view %r right after the pause" % (n, frame, state["shown_after_pause"]))
+            ok = yield ("until", lambda: counter("natronPausedFrameShown") > state["stopped"], POLL_TIMEOUT_S)
+            check(ok, "round %d: the viewer resynchronised once playback had stopped" % n)
+            ok = yield ("until", lambda: shown() == frame and app.timelineGetTime() == frame, POLL_TIMEOUT_S)
+            check(ok, "round %d: after the pause the timeline and the view are on the paused frame %d (view %r, timeline %d)"
+                  % (n, frame, shown(), app.timelineGetTime()))
+            report("NOTE round %d: %d render(s) asked by the resynchronisation" % (n, counter("natronPauseFrameRenders") - state["renders"]))
+            yield ("sleep", STEADY_MS)
+            check(shown() == frame and app.timelineGetTime() == frame,
+                  "round %d: playback stayed stopped on frame %d (view %r, timeline %d)" % (n, frame, shown(), app.timelineGetTime()))
+        check(reached > 0, "the pause landed while the next frame was rendering in %d of %d rounds" % (reached, ROUNDS))
+
+    def no_extra_render(name, shown):
+        section(name)
+        frame = app.timelineGetTime()
+        ok = yield ("until", lambda: shown() == frame, POLL_TIMEOUT_S)
+        require(ok, "the view shows the timeline's frame %d (%r)" % (frame, shown()))
+        before = counter("natronPauseFrameRenders")
+        pv().pause()
+        yield ("sleep", IDLE_MS)
+        check(counter("natronPauseFrameRenders") == before, "a pause with the view on the timeline's frame asks no render")
+        pv().seek(frame)
+        yield ("sleep", IDLE_MS)
+        check(counter("natronPauseFrameRenders") == before, "a seek to the frame the view shows asks no render")
+
     def steps():
         require(viewer.connectInput(0, wrangle), "connect the Viewer to the GeoWrangle")
         ok = yield ("until", lambda: viewer_up() or scene_view() is not None, STARTUP_TIMEOUT_S)
@@ -123,32 +205,16 @@ try:
         pv().seek(FIRST)
         ok = yield ("until", scene_drawn, STARTUP_TIMEOUT_S)
         require(ok, "the 3D view shows the geometry (%r)" % (scene_view().property("natronSceneError") if scene_view() else None,))
-        ok = yield ("until", lambda: geo_frame() == FIRST, POLL_TIMEOUT_S)
-        require(ok, "the 3D view starts on frame %d (%r)" % (FIRST, geo_frame()))
 
-        for n in range(PAUSES):
-            pv().seek(FIRST)
-            ok = yield ("until", lambda: geo_frame() == FIRST and app.timelineGetTime() == FIRST, POLL_TIMEOUT_S)
-            require(ok, "pause %d: back on frame %d before playing (%r, %d)" % (n, FIRST, geo_frame(), app.timelineGetTime()))
-            state = {}
-            watch_for_wrap_and_pause(state)
-            pv().startForward()
-            ok = yield ("until", lambda: state["paused"], WRAP_TIMEOUT_S)
-            stop_watching()
-            check(ok, "pause %d: playback wrapped and was paused" % n)
-            if not ok:
-                pv().pause()
-                continue
-            yield ("sleep", SETTLE_MS)
-            timeline = app.timelineGetTime()
-            ok = yield ("until", lambda: geo_frame() == app.timelineGetTime(), POLL_TIMEOUT_S)
-            check(ok, "pause %d: after pausing at the wrap (to frame %d) the 3D view shows the timeline's frame (view %r, timeline %d, was %d)"
-                  % (n, state["wrapped_to"], geo_frame(), app.timelineGetTime(), timeline))
+        yield from pause_pass("3d-loop", LOOP, geo_frame, invalidate_3d)
+        yield from pause_pass("3d-bounce", BOUNCE, geo_frame, lambda n: invalidate_3d(ROUNDS + n))
+        yield from no_extra_render("3d-idle", geo_frame)
 
-        frame = app.timelineGetTime()
-        pv().seek(frame)
-        ok = yield ("until", lambda: geo_frame() == app.timelineGetTime(), POLL_TIMEOUT_S)
-        check(ok, "a seek to the timeline's own frame leaves the view on it (%r, %d)" % (geo_frame(), app.timelineGetTime()))
+        require(viewer.connectInput(0, checker), "connect the Viewer to the CheckerBoard")
+        ok = yield ("until", lambda: image_frame() is not None, STARTUP_TIMEOUT_S)
+        require(ok, "the 2D viewer shows an image")
+        yield from pause_pass("2d-loop", LOOP, image_frame, keep_2d_cache)
+        yield from no_extra_render("2d-idle", image_frame)
 
     run(steps())
 except Exception:

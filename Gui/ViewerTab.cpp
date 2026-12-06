@@ -46,7 +46,6 @@
 #include <QPalette>
 #include <QVBoxLayout>
 
-#include "Engine/DisplayedFrame.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
@@ -1602,48 +1601,6 @@ bool
 ViewerTab::isShowingScene() const
 {
     return _imp->sceneViewport && !_imp->sceneViewport->isHidden();
-}
-
-bool
-ViewerTab::getDisplayedFrame(int* frame) const
-{
-    if (!_imp->viewerNode) {
-        return false;
-    }
-    if (isShowingScene()) {
-        if (_imp->viewerNode->getActiveInputDataKind() != eDataKindGeometry) {
-            return false;
-        }
-
-        return _imp->viewerNode->getShownGeometry(0, nullptr, frame, nullptr, nullptr);
-    }
-    if (!_imp->viewer->displayingImage()) {
-        return false;
-    }
-    *frame = _imp->viewer->getCurrentlyDisplayedTime();
-
-    return true;
-}
-
-void
-ViewerTab::renderTimelineFrameWhereStale()
-{
-    Gui* gui = getGui();
-    if (!gui) {
-        return;
-    }
-    const std::list<ViewerTab*>& tabs = gui->getViewersList();
-    for (ViewerTab* tab : tabs) {
-        ViewerInstance* viewer = tab->getInternalNode();
-        if (!viewer || viewer->getRenderEngine()->isDoingSequentialRender()) {
-            continue;
-        }
-        int displayed = 0;
-        const bool hasDisplayed = tab->getDisplayedFrame(&displayed);
-        if (viewerNeedsCurrentFrameRender(hasDisplayed, displayed, tab->getTimeLine()->currentFrame())) {
-            viewer->getRenderEngine()->renderCurrentFrame(false, true);
-        }
-    }
 }
 
 void

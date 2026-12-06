@@ -42,7 +42,7 @@ Build and bundle DreamWorks' `materialx_shaders`: native C++/ISPC MoonRay map sh
   - verify: in an extracted AppImage, `moonray/rdl2dso` holds the same `ND_*` count as the image, and `execComp` loads `ND_noise3d_color3` in a smoke render (P1.T4's test run against the AppImage).
   - size: M
 
-- [ ] M441.P1.T4 — Render a MoonRay network of MaterialX shaders
+- [x] M441.P1.T4 — Render a MoonRay network of MaterialX shaders
   - files: `Tests/Scene/USDRenderMoonRayMtlxShaders_Test.cpp`, `Tests/CMakeLists.txt`, two reference crops (≤256 px, half-float, zip)
   - approach: author a `moonray`-context material by hand in the test: `ND_noise3d_color3` into `ND_multiply_color3` into `DwaBaseMaterial`'s diffuse colour, and a second material whose `ND_image_color3` reads a file texture, then a `natron://` live texture (M343 - Live Textures In Delegates). Render a sphere through `USDRender` with MoonRay.
   - verify: gtest — both renders match their reference crops and give no delegate warning; the live-texture case updates when its source image changes.
@@ -55,3 +55,4 @@ Build and bundle DreamWorks' `materialx_shaders`: native C++/ISPC MoonRay map sh
 - 2026-12-06 — **Fork branch:** the openmoonray fork now uses per-milestone branches, so the submodule was restored on `natron/m441-materialx-shaders` (291efb254) off the pinned 8aee2ff, not on the stale `natron/v2026.29.1`. `NATRON_MOONRAY_COMMIT` pinned to 291efb254. No newer MaterialX needed.
 - 2026-12-06 — build-moonray.sh also fetches `rats` (LFS smudge skipped): materialx_shaders' configure includes a CMake test module from it that needs `idiff`/`oiiotool`; the script fails early if they're missing. The shaders' ISA is AVX2 (fine for the supported hardware range). Bundle needed no copy change; stage-bundle.sh now checks the staged `ND_*` count equals the prefix's.
 - 2026-12-06 — **The `natron://` live-texture case of M441.P1.T4 moves to M442 - MoonRay MaterialX Backend:** nothing on this branch can author an ND shader with a live-texture input (shader-builder nodes are on F2), and `LiveTextureSceneIndex.cpp` only rewrites `natron://` for UsdUVTexture and Cycles image nodes, so it needs a Natron change for `ND_image_*`/`ND_tiledimage_*`. T4 here covers the ND noise network and a tiled file texture. Code: f1eca66adb.
+- 2026-12-06 — Image build fixed by configuring scene_rdl2 before materialx_shaders on the fork (80a3df6a4, pinned). Image: **771 rdl2 DSOs, 597 MaterialX shaders**. ND image `file` input authored as `string` (hdMoonray won't convert an asset path to the shader's String attribute). Gate g3 green (1288/1288); goldens MoonRayMtlxNoiseNetwork and MoonRayMtlxImageFile committed. Draft PR #590.

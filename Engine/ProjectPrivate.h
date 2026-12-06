@@ -148,7 +148,7 @@ public:
     QWaitCondition savingFinishedCond; //< woken when isSavingProject goes back to false
     int savesWaiting; //< saves waiting for the running one, see Project::saveProject_imp
     int mainThreadSaves; //< main-thread saveProject_imp calls waiting or saving, main thread only
-    U64 userSaves = 0; //< completed saves that made isSaveUpToDate() true, under isSavingProjectMutex
+    U64 saveGeneration = 0; //< see Project::getSaveGeneration, under isSavingProjectMutex
     std::shared_ptr<QTimer> autoSaveTimer;
     std::list<std::shared_ptr<QFutureWatcher<void> > > autoSaveFutures;
     mutable QMutex projectClosingMutex;

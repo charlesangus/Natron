@@ -78,7 +78,8 @@ try:
 
     def viewer_toolbars():
         """The tool groups ("EditBezierToolButton", "CloneToolButton") of each node toolbar on
-        screen in a viewer, one set per toolbar."""
+        screen in a viewer, one set per toolbar. A button the toolbar hides, for lack of room or
+        while it fills in, still names its node's tools, so hidden buttons count too."""
         toolbars = []
         for toolbar in gt.widgets_of("QToolBar"):
             try:
@@ -86,7 +87,7 @@ try:
                     continue
                 groups = set()
                 for b in toolbar.findChildren(QToolButton):
-                    if gt.class_name(b) != "ViewerToolButton" or not b.isVisible():
+                    if gt.class_name(b) != "ViewerToolButton":
                         continue
                     if b.defaultAction() is None:
                         continue

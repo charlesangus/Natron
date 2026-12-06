@@ -30,6 +30,7 @@
 
 #include <functional>
 #include <map>
+#include <optional>
 #include <set>
 #include <vector>
 
@@ -206,9 +207,17 @@ public:
      * a save running in another thread waits for it and then runs, so it is never dropped; on the
      * main thread the wait keeps processing events, except user input, so the running save may
      * still use the main thread or the Python lock. The caller must not hold the Python lock.
-     * Returns false when the save failed or was skipped.
+     * Returns false when the save failed or was skipped. An auto-save given requestedAtSaveGeneration
+     * is skipped once getSaveGeneration() has moved past it.
      **/
-    bool saveProject_imp(const QString & path, const QString & name, bool autoSave, bool updateProjectProperties, QString* newFilePath = 0);
+    bool saveProject_imp(const QString& path, const QString& name, bool autoSave, bool updateProjectProperties, QString* newFilePath = 0,
+                         std::optional<U64> requestedAtSaveGeneration = std::nullopt);
+
+    /**
+     * @brief Moves whenever a user save, a project load or a reset leaves nothing for an auto-save
+     * requested earlier to write.
+     **/
+    U64 getSaveGeneration() const;
 
     /**
      * @brief True while a saveProject_imp() call on the main thread is waiting for another save
@@ -750,14 +759,7 @@ private:
 
     virtual void afterQuitProcessingCallback(const GenericWatcherCallerArgsPtr& args) OVERRIDE FINAL;
 
-    /**
-     * @brief autoSave(), or with requestedAtUserSaves, the auto-save the timer asked for when
-     * that many user saves had completed: it is skipped if a user save completed since.
-     **/
-    void autoSave_imp(const U64* requestedAtUserSaves);
-
-    bool saveProjectChecked(const QString& path, const QString& name, bool autoSave, bool updateProjectProperties,
-                            QString* newFilePath, const U64* requestedAtUserSaves);
+    void autoSave_imp(std::optional<U64> requestedAtSaveGeneration);
 
 public:
 

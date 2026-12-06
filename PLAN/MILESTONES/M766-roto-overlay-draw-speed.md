@@ -66,6 +66,22 @@ The bench case is `overlay_warp` with chain `none`: one Roto node with **every s
 - 2026-12-05 — The bench's 500-shape setup took 66 min with the Roto panel open (dope sheet rebuilds per shape); it now builds with the panel closed (12dabbef48), picks the select-all tool directly (Q cycles tools) and checks the selection (481863ac17, c1fc4d7179).
 - 2026-12-05 — **Targets missed: add a phase 4 (user).** The user chose another phase to attribute the 20.9 ms of GPU work in `none` mode, cut the walk (12.6 ms) and renderer (8.8 ms) at 500, and attribute the stalls, then bench again; the original targets stand. The user approved the four draw-check screenshots (0 differing pixels from base).
 - 2026-12-05 — **Phase 4 planned (opus consultant).** Probe logs: the none-mode closing glFinish is about 43 µs of GPU per shape on the plain (matrix) path only, whatever the list count (warped path 0.1–1.3 ms), so it is not per-list overhead or the viewer image; the cause is still to be named (T1/T2). Bench stalls at none/500 are 230–266 ms main-thread gaps around hover moves: `RotoCurveInteract::onOverlayPenMotion` hit-tests every selected shape with full transform evaluations, not drawing. **PM call:** hover hit-testing (P4.T6) is in scope, because the zero-stalls target the user kept cannot be met without it. The GUI walk (~12 ms at 500) is ~7× the headless redraw (1.8 ms on CI); T1 splits it before T3 tunes it.
+- 2026-12-06 — **P4.T2 attribution sitting** (`.local/vast/runs/cloud-gpu-20261206T011134Z/out/{full,noshadow,nosmooth,nodash}`, RTX 5060 Ti, P4.T1 AppImage ca5a36f8f7, 500 shapes, p50 per pass unless marked).
+
+  | run | overlay p95 | closing finish | GPU lists | renderer CPU | walk | vertices | draw calls | stalls (count / max) | pen p50 / p95 |
+  |---|---|---|---|---|---|---|---|---|---|
+  | none | 45.3 | 20.0 | 33.5 | 8.5 | 12.8 | 3,770,116 | 48,518 | 55 / 266.8 | 160.8 / 198.2 |
+  | lens | 20.3 | 1.3 | 0.84 | 3.3 | 12.5 | 46,935 | 17,746 | 52 / 249.2 | 191.0 / 203.0 |
+  | none, noshadow | 47.1 | 19.6 | 33.5 | 9.2 | 13.2 | 3,770,116 | 48,518 | 55 / 277.5 | 158.9 / 196.9 |
+  | none, nosmooth | 26.0 | 1.6 | 14.4 | 8.7 | 11.8 | 3,770,116 | 48,518 | 39 / 239.5 | 160.2 / 197.5 |
+  | none, nodash | 56.5 | 31.1 | 44.4 | 8.4 | 12.5 | 4,860,092 | 48,518 | 76 / 301.6 | 165.7 / 208.1 |
+
+  - **GPU cause named: vertex load on the plain path, made expensive by smooth lines.** The plain (matrix) path sends 3.77 M vertices per pass (~7,500 per small square) against 47 K on the warped path for the same shapes, an 80× gap; GPU list time is 33.5 ms against 0.84 ms. Turning smoothing off cuts GPU time to 14.4 ms and the closing finish to 1.6 ms, but leaves the vertex count, so smoothing multiplies a vertex count that is wrong to begin with. The shadow costs nothing measurable (noshadow is unchanged). Drawing dashes solid adds vertices (4.86 M), so the dash pattern is not the source. T5 takes the raster/vertex branch: find why the plain path's lists carry ~80× the warped path's vertices for the same curves and draw what the warped path draws, pixel-identical.
+  - **Walk:** 12.8 ms = select 2.8 + signature 6.6 + key 1.5 + dispatch 0.35 + rest; 28% of the overlay p95. **T3 stays.**
+  - **Renderer CPU:** 8.5 ms with 48.5 K draw calls, unchanged when smoothing (the GPU backlog) is off, so it is CPU, not backlog; 19% of the overlay p95, setup 1.4 ms of it. **T4 stays.**
+  - **Hover:** pen motion p50 161 ms, p95 198 ms, almost all in Roto hover handling (`roto_hover_ms`); every stall over 200 ms overlaps one. **T6 stays** (committed 2b6246fb6a, gating).
+  - `samples` read 4294967295 on every pass: the GL_SAMPLES_PASSED read fails on this driver. Not needed for the cause above; left as is.
+
 
 ## Phase 766.1: Measure
 
@@ -191,7 +207,7 @@ The bench case is `overlay_warp` with chain `none`: one Roto node with **every s
   - verify: a new `NodeOverlayRendererTest` case checks vertex and draw counts for a known list; `RotoOverlayDrawSpeed_Test` and `RotoCurvesOverlayCache_Test` pass; `py_compile roto_bench.py`; remote gate with `--gui` (m434/m435/m766 scripts green, 0 differing pixels with the probe off).
   - size: M
 
-- [ ] M766.P4.T2 — Attribution sitting on the cloud VM
+- [x] M766.P4.T2 — Attribution sitting on the cloud VM
   - files: `PLAN/MILESTONES/M766-roto-overlay-draw-speed.md` (`## Decisions`); results under `.local/vast/runs/`
   - approach: one VM, T1's AppImage. `run.sh --host --preset overlay-warp --overlay-warp none,lens --overlay-warp-shapes 500`, then none/500 again under each `NATRON_OVERLAY_PROBE_GL` value. Record GPU ms, samples and vertices for the plain vs warped paths, the walk sub-split, and pen_ms per stall. Name the GPU cause and pick T5's branch.
   - verify: dated Decisions entry with the numbers, the named GPU cause, the hover cost per move, and which of T3–T6 stay (10% rule).

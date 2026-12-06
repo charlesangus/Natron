@@ -2300,6 +2300,12 @@ GeoUsdConvert::partitionPoints(std::size_t partition) const
     return _partitions.at(partition)->points;
 }
 
+const std::vector<std::shared_ptr<const GeoUsdConvert>>&
+GeoUsdConvert::partitionPrototypes(std::size_t partition) const
+{
+    return _partitions.at(partition)->prototypes;
+}
+
 GeoUsdPrimKindEnum
 GeoUsdConvert::partitionKind(std::size_t partition) const
 {

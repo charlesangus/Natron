@@ -26,6 +26,7 @@
 #include "GeoSceneIndex.h"
 
 #include "Engine/Geo/GeoVDBDisplayMesh.h"
+#include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 
 #include <algorithm>
 #include <functional>
@@ -255,6 +256,46 @@ servedType(const GeoUsdConvert& convert,
     }
 
     return type;
+}
+
+// The convert and partition building the volume prim spec at @p path, of type @p usdType, at the
+// top or inside a prototype; false for any other spec.
+bool
+volumePartition(const GeoUsdConvert& convert,
+                const SdfPath& path,
+                const TfToken& usdType,
+                const GeoUsdConvert** owner,
+                std::size_t* partition)
+{
+    if (hydraType(usdType) != HdPrimTypeTokens->volume) {
+        return false;
+    }
+    const GeoUsdConvert* o = convert.specOwner(path);
+    const int p = o ? o->specPartition(path) : -1;
+    if (p < 0 || o->partitionKind(std::size_t(p)) != eGeoUsdPrimVolume) {
+        return false;
+    }
+    *owner = o;
+    *partition = std::size_t(p);
+
+    return true;
+}
+
+// Whether the spec at @p path, of type @p usdType, is a volume inside a prototype drawn as an
+// isosurface. The isosurface is drawn at the volume's path through the prototype's instancer, which
+// takes the instancedBy and prototype-relative xform every prototype prim carries, so such a
+// volume is kept as a typeless prim carrying them. A volume outside any prototype needs no such
+// prim: its isosurface carries its own world transform.
+bool
+isosurfaceInPrototype(const GeoUsdConvert& convert,
+                      const SdfPath& path,
+                      const TfToken& usdType)
+{
+    const GeoUsdConvert* owner = nullptr;
+    std::size_t partition = 0;
+
+    return volumePartition(convert, path, usdType, &owner, &partition) && owner != &convert
+        && geoVDBVolumeDisplaysAsSurface(*owner->detail(), owner->partitionPrimitives(partition));
 }
 
 // The flattened local transform of the prim spec at @p path, from its xformOpOrder.
@@ -1027,11 +1068,12 @@ GeoSceneIndex::Snapshot::buildStandIn(const Prim& prim) const
     const GeoUsdConvert& c = *convert;
     // The prototype's gprims in the prototype root's space, which is where Hydra puts a prototype's
     // prims before the instance transform. An instance drawn by a stand-in no longer draws the full
-    // prototype, so instancers nested in it are flattened into the stand-in too.
+    // prototype, so instancers nested in it are flattened into the stand-in too. A volume counts by
+    // its grids' bounds and adds no points.
     VtVec3fArray points;
     GfVec3f lo(0.f), hi(0.f);
     bool any = false;
-    auto addPoint = [&](const GfVec3f& v) {
+    auto addBound = [&](const GfVec3f& v) {
         if (any) {
             for (int k = 0; k < 3; ++k) {
                 lo[k] = std::min(lo[k], v[k]);
@@ -1041,6 +1083,9 @@ GeoSceneIndex::Snapshot::buildStandIn(const Prim& prim) const
             lo = hi = v;
             any = true;
         }
+    };
+    auto addPoint = [&](const GfVec3f& v) {
+        addBound(v);
         if (prim.lod == eViewportLodPoints) {
             points.push_back(v);
         }
@@ -1054,6 +1099,19 @@ GeoSceneIndex::Snapshot::buildStandIn(const Prim& prim) const
             }
             if (p.type == HdPrimTypeTokens->instancer) {
                 gatherNested(it->first, toRoot, gather);
+                continue;
+            }
+            TfToken usdType;
+            const GeoUsdConvert* owner = nullptr;
+            std::size_t partition = 0;
+            GeoBounds grids;
+            if ((p.type.IsEmpty() || p.type == HdPrimTypeTokens->volume) && fieldAs(c, p.source, SdfFieldKeys->TypeName, &usdType)
+                && volumePartition(c, p.source, usdType, &owner, &partition) && GeoViewerLayer::partitionBounds(*owner, partition, &grids)) {
+                const GfMatrix4d m = p.world * toRoot;
+                for (int i = 0; i < 8; ++i) {
+                    const GfVec3d corner((i & 1) ? grids.max[0] : grids.min[0], (i & 2) ? grids.max[1] : grids.min[1], (i & 4) ? grids.max[2] : grids.min[2]);
+                    addBound(GfVec3f(m.Transform(corner)));
+                }
                 continue;
             }
             const bool gprim = p.type == HdPrimTypeTokens->mesh || p.type == HdPrimTypeTokens->basisCurves || p.type == HdPrimTypeTokens->points;
@@ -1484,7 +1542,7 @@ GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next)
                 if (hydraType(usdType).IsEmpty() && nativeInstancing(c, path, &native)) {
                     natives.emplace(path, std::move(native));
                 }
-                if (!type.IsEmpty() || natives.count(path)) {
+                if (!type.IsEmpty() || natives.count(path) || isosurfaceInPrototype(c, path, usdType)) {
                     for (SdfPath p = path; p.IsPrimPath() && kept.insert(p).second; p = p.GetParentPath()) {
                     }
                 }

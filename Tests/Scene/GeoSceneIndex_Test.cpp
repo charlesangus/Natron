@@ -38,6 +38,7 @@
 
 #include <QTemporaryDir>
 
+#include "Engine/Geo/GeoVDB.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
 #include "Engine/Nodes/Geometry/GeoSceneIndex.h"
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
@@ -1384,7 +1385,27 @@ TEST(GeoSceneIndex, APackedFogVolumeIsServedOnceUnderItsPrototype)
     }
 }
 
-TEST(GeoSceneIndex, APackedVolumeDrawnAsAnIsosurfaceIsNotServed)
+namespace {
+
+// The path of the first volume inside a prototype of @p convert, or empty.
+SdfPath
+prototypeVolumePathOf(const GeoUsdConvert& convert)
+{
+    for (std::size_t i = 0; i < convert.partitionCount(); ++i) {
+        for (const std::shared_ptr<const GeoUsdConvert>& prototype : convert.partitionPrototypes(i)) {
+            const SdfPath volume = volumePathOf(*prototype);
+            if (!volume.IsEmpty()) {
+                return volume;
+            }
+        }
+    }
+
+    return SdfPath();
+}
+
+} // namespace
+
+TEST(GeoSceneIndex, APackedIsosurfaceVolumeIsATypelessPrimPlacedByItsInstancer)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -1392,4 +1413,52 @@ TEST(GeoSceneIndex, APackedVolumeDrawnAsAnIsosurfaceIsNotServed)
     EXPECT_TRUE(servedOfType(*index, HdPrimTypeTokens->volume).empty());
     EXPECT_TRUE(servedOfType(*index, TfToken("openvdbAsset")).empty());
     EXPECT_TRUE(index->volumePaths().empty());
+
+    const std::shared_ptr<const GeoUsdConvert> convert = index->convert();
+    ASSERT_TRUE(convert != nullptr);
+    const SdfPath volume = prototypeVolumePathOf(*convert);
+    ASSERT_FALSE(volume.IsEmpty());
+    EXPECT_TRUE(volume.HasPrefix(quadRoot())) << volume;
+
+    // The isosurface mesh merged at this path draws through the instancer, picked as the volume.
+    const std::map<SdfPath, TfToken> prims = pullAll(*index);
+    ASSERT_EQ(prims.count(volume), 1u);
+    EXPECT_TRUE(prims.at(volume).IsEmpty()) << prims.at(volume);
+    const HdSceneIndexPrim prim = index->GetPrim(volume);
+    EXPECT_EQ(originOf(prim), volume);
+    const HdInstancedBySchema instancedBy = HdInstancedBySchema::GetFromParent(prim.dataSource);
+    EXPECT_EQ(typed<VtArray<SdfPath>>(instancedBy.GetPaths()), VtArray<SdfPath>({ instancerPath() }));
+    EXPECT_EQ(typed<VtArray<SdfPath>>(instancedBy.GetPrototypeRoots()), VtArray<SdfPath>({ quadRoot() }));
+    expectIdentityWorld(prim, volume.GetString());
+
+    const HdSceneIndexPrim instancer = index->GetPrim(instancerPath());
+    EXPECT_EQ(HdInstancerTopologySchema::GetFromParent(instancer.dataSource).ComputeInstanceIndicesForProto(volume), VtIntArray({ 0, 1, 2 }));
+    const VtValue translations = primvarValue(instancer, HdInstancerTokens->instanceTranslations);
+    ASSERT_TRUE(translations.IsHolding<VtVec3fArray>());
+    EXPECT_EQ(translations.UncheckedGet<VtVec3fArray>(), VtVec3fArray({ GfVec3f(-1.5f, 0.f, 0.f), GfVec3f(0.5f, 0.f, 0.f), GfVec3f(2.5f, 0.f, 0.f) }));
+}
+
+TEST(GeoSceneIndex, AVolumeOnlyStandInBoxesTheGridBounds)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::pair<const char*, openvdb::FloatGrid::Ptr> grids[] = { { "fog", fogCube() }, { "level set", levelSetSphere() } };
+    for (const auto& [kind, grid] : grids) {
+        const GeoDetailConstPtr volume = makeVolume({ { grid, "density" } });
+        const GeoBounds bounds = geoVDBBounds(*volume, GeoOffset(0));
+        ASSERT_FALSE(bounds == GeoBounds()) << kind;
+        const GeoSceneIndexRefPtr index = serve(makeLodCopies({ "full", "box", "centroid" }, volume), SdfPath::AbsoluteRootPath(), volumeOptions(dir));
+        pullAll(*index);
+
+        const GfVec3d lo(bounds.min[0], bounds.min[1], bounds.min[2]);
+        const GfVec3d hi(bounds.max[0], bounds.max[1], bounds.max[2]);
+        const HdSceneIndexPrim box = index->GetPrim(standInOf(lodRoot(), "box"));
+        const VtVec3fArray corners = pointsOf(box);
+        ASSERT_EQ(corners.size(), 8u) << kind;
+        EXPECT_EQ(corners[0], GfVec3f(lo)) << kind;
+        EXPECT_EQ(corners[7], GfVec3f(hi)) << kind;
+        expectExtent(box, GfVec3d(GfVec3f(lo)), GfVec3d(GfVec3f(hi)), kind);
+
+        EXPECT_EQ(pointsOf(index->GetPrim(standInOf(lodRoot(), "centroid"))), VtVec3fArray({ (GfVec3f(lo) + GfVec3f(hi)) * 0.5f })) << kind;
+    }
 }

@@ -24,6 +24,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <map>
@@ -58,6 +59,8 @@
 #include "Gui/GeoDisplay.h"
 #include "Gui/SceneGuides.h"
 
+#include <pxr/imaging/hd/instancedBySchema.h>
+#include <pxr/imaging/hd/mergingSceneIndex.h>
 #include <pxr/imaging/hd/meshSchema.h>
 #include <pxr/imaging/hd/meshTopologySchema.h>
 #include <pxr/imaging/hd/primOriginSchema.h>
@@ -143,6 +146,24 @@ makeFogCopies()
         GeoMatrix4 move = geoMatrixIdentity();
         move[3] = x;
         geoAppendPackedGeometry(b, pivot, fog, move);
+    }
+
+    return std::make_shared<const GeoDetail>(b.finish());
+}
+
+// Three packed copies of makeLevelSet(), moved 2 apart along x, so centred at x = 0, 2 and 4.
+GeoDetailConstPtr
+makeLevelSetCopies()
+{
+    const GeoDetailConstPtr levelSet = makeLevelSet();
+    GeoDetailBuilder b;
+    for (int i = 0; i < 3; ++i) {
+        const double x = 2. * double(i);
+        const GeoOffset pivot = b.appendPoints(1);
+        b.setPointPosition(pivot, x, 0., 0.);
+        GeoMatrix4 move = geoMatrixIdentity();
+        move[3] = x;
+        geoAppendPackedGeometry(b, pivot, levelSet, move);
     }
 
     return std::make_shared<const GeoDetail>(b.finish());
@@ -670,6 +691,75 @@ TEST_F(GeoDisplayMarkersTest, LevelSetIsosurfaceIsAnOverlayMeshPickedAsTheVolume
     ASSERT_TRUE(bool(index->overlay()->GetPrim(path).dataSource));
     _display.setGeometrySceneIndex(nullptr);
     EXPECT_FALSE(index->overlay()->GetPrim(path).dataSource);
+}
+
+TEST_F(GeoDisplayMarkersTest, PackedLevelSetIsOneMeshDrawnPerInstance)
+{
+    const GeoSceneIndexRefPtr index = GeoSceneIndex::New();
+    _display.setGeometrySceneIndex(get_pointer(index));
+    serve(makeLevelSetCopies());
+    ASSERT_TRUE(syncUntilSurfacesLand());
+    // The prototype's grid is meshed once, whatever the number of instances.
+    EXPECT_EQ(_display.getSdfSurfaceCount(), 1);
+    EXPECT_FALSE(_display.stagesGeometryLayer());
+
+    const std::shared_ptr<const GeoUsdConvert> convert = _display.componentConvert();
+    ASSERT_TRUE(convert != nullptr);
+    PXR_NS::SdfPath volume;
+    for (std::size_t partition = 0; partition < convert->partitionCount(); ++partition) {
+        for (const std::shared_ptr<const GeoUsdConvert>& prototype : convert->partitionPrototypes(partition)) {
+            for (std::size_t inner = 0; inner < prototype->partitionCount(); ++inner) {
+                if (prototype->partitionKind(inner) == eGeoUsdPrimVolume) {
+                    volume = prototype->partitionPath(inner);
+                }
+            }
+        }
+    }
+    ASSERT_FALSE(volume.IsEmpty());
+    const PXR_NS::SdfPath path = index->indexPath(volume);
+
+    // The scene index places the path through the instancer; the overlay draws the mesh there.
+    const PXR_NS::HdSceneIndexPrim placement = index->GetPrim(path);
+    ASSERT_TRUE(bool(placement.dataSource));
+    EXPECT_TRUE(placement.primType.IsEmpty()) << placement.primType;
+    const PXR_NS::HdInstancedBySchema instancedBy = PXR_NS::HdInstancedBySchema::GetFromParent(placement.dataSource);
+    ASSERT_TRUE(bool(instancedBy.GetPaths()));
+    EXPECT_EQ(instancedBy.GetPaths()->GetTypedValue(0.f).size(), 1u);
+
+    const PXR_NS::HdSceneIndexPrim mesh = index->overlay()->GetPrim(path);
+    ASSERT_TRUE(bool(mesh.dataSource));
+    EXPECT_EQ(mesh.primType, PXR_NS::HdPrimTypeTokens->mesh);
+    EXPECT_EQ(PXR_NS::HdPrimOriginSchema::GetFromParent(mesh.dataSource).GetOriginPath(PXR_NS::HdPrimOriginSchemaTokens->scenePath), volume);
+
+    // Merged as the viewer merges them, the mesh is drawn once per instance, picked as the volume.
+    const PXR_NS::HdMergingSceneIndexRefPtr merged = PXR_NS::HdMergingSceneIndex::New();
+    merged->AddInputScene(index, PXR_NS::SdfPath::AbsoluteRootPath());
+    merged->AddInputScene(index->overlay(), PXR_NS::SdfPath::AbsoluteRootPath());
+    const PXR_NS::HdSceneIndexPrim drawn = merged->GetPrim(path);
+    EXPECT_EQ(drawn.primType, PXR_NS::HdPrimTypeTokens->mesh);
+    EXPECT_EQ(PXR_NS::HdPrimOriginSchema::GetFromParent(drawn.dataSource).GetOriginPath(PXR_NS::HdPrimOriginSchemaTokens->scenePath), volume);
+    EXPECT_TRUE(bool(PXR_NS::HdMeshSchema::GetFromParent(drawn.dataSource).GetTopology().GetFaceVertexCounts()));
+
+    const std::vector<PXR_NS::GfMatrix4d> placed = SceneGuides::drawnTransforms(*merged, path);
+    ASSERT_EQ(placed.size(), 3u);
+    std::vector<double> xs;
+    for (const PXR_NS::GfMatrix4d& world : placed) {
+        const PXR_NS::GfVec3d centre = world.Transform(PXR_NS::GfVec3d(0.));
+        EXPECT_NEAR(centre[1], 0., 1e-9) << world;
+        EXPECT_NEAR(centre[2], 0., 1e-9) << world;
+        xs.push_back(centre[0]);
+    }
+    std::sort(xs.begin(), xs.end());
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_NEAR(xs[std::size_t(i)], 2. * double(i), 1e-9) << i;
+    }
+
+    // A detail without the volume takes the mesh and its placement away.
+    serve(makeQuad());
+    sync();
+    EXPECT_FALSE(index->overlay()->GetPrim(path).dataSource);
+    EXPECT_FALSE(merged->GetPrim(path).dataSource);
+    EXPECT_EQ(_display.getSdfSurfaceCount(), 0);
 }
 
 TEST_F(GeoDisplayMarkersTest, ServedFogVolumeGetsAVolumeGuideAtItsPath)

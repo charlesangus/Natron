@@ -51,7 +51,13 @@
 #include <pxr/base/gf/vec2i.h>
 #include <pxr/imaging/cameraUtil/framing.h>
 #include <pxr/imaging/garch/glApi.h>
+#include <pxr/imaging/hd/meshSchema.h>
+#include <pxr/imaging/hd/meshTopologySchema.h>
+#include <pxr/imaging/hd/primvarSchema.h>
+#include <pxr/imaging/hd/primvarsSchema.h>
 #include <pxr/imaging/hd/renderBuffer.h>
+#include <pxr/imaging/hd/retainedDataSource.h>
+#include <pxr/imaging/hd/retainedSceneIndex.h>
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/hd/types.h>
 #include <pxr/imaging/hdx/pickTask.h>
@@ -480,4 +486,94 @@ TEST(GeoSceneIndexStorm, EachInstanceOfAPackedFogVolumeDrawsAtItsCentre)
         }
         EXPECT_GT(difference, 0.01f) << "instance " << i << " at pixel " << pixels[i] << ": empty " << empty[i] << ", with the fog volumes " << drawn[i];
     }
+}
+
+namespace {
+
+// A closed cube mesh of half size @p half about the origin, picked as @p origin and placed as the
+// geometry prim at its path places it, as the viewer's isosurface of a volume is.
+HdContainerDataSourceHandle
+cubeMeshSource(float half,
+               const SdfPath& origin)
+{
+    VtVec3fArray points(8);
+    for (std::size_t i = 0; i < 8; ++i) {
+        points[i] = GfVec3f((i & 1) ? half : -half, (i & 2) ? half : -half, (i & 4) ? half : -half);
+    }
+    const VtIntArray counts(6, 4);
+    const VtIntArray indices = { 0, 2, 3, 1, 4, 5, 7, 6, 0, 1, 5, 4, 2, 6, 7, 3, 0, 4, 6, 2, 1, 3, 7, 5 };
+    const HdDataSourceBaseHandle pointsSource = HdPrimvarSchema::Builder()
+                                                    .SetPrimvarValue(HdRetainedTypedSampledDataSource<VtVec3fArray>::New(points))
+                                                    .SetInterpolation(HdPrimvarSchema::BuildInterpolationDataSource(HdPrimvarSchemaTokens->vertex))
+                                                    .SetRole(HdPrimvarSchema::BuildRoleDataSource(HdPrimvarSchemaTokens->point))
+                                                    .Build();
+    const TfToken primvarNames[] = { HdPrimvarsSchemaTokens->points };
+
+    return HdRetainedContainerDataSource::New(
+        HdPrimOriginSchema::GetSchemaToken(),
+        GeoSceneIndex::primOriginSource(origin),
+        HdPrimvarsSchema::GetSchemaToken(),
+        HdPrimvarsSchema::BuildRetained(1, primvarNames, &pointsSource),
+        HdMeshSchema::GetSchemaToken(),
+        HdMeshSchema::Builder()
+            .SetTopology(HdMeshTopologySchema::Builder()
+                             .SetFaceVertexCounts(HdRetainedTypedSampledDataSource<VtIntArray>::New(counts))
+                             .SetFaceVertexIndices(HdRetainedTypedSampledDataSource<VtIntArray>::New(indices))
+                             .Build())
+            .SetDoubleSided(HdRetainedTypedSampledDataSource<bool>::New(true))
+            .Build());
+}
+
+} // namespace
+
+TEST(GeoSceneIndexStorm, AMeshAtAPackedLevelSetDrawsAtEachInstanceCentre)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    const double xs[] = { -1.5, 0.3, 2.1 };
+    std::vector<std::array<double, 3>> offsets;
+    std::vector<GfVec2i> pixels;
+    for (const double x : xs) {
+        offsets.push_back({ x, 0.4, 0. });
+        pixels.push_back(StormView::pixelOf(GfVec3d(x, 0.4, 0.)));
+    }
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    GeoUsdConvertOptions options;
+    options.volumeDirectory = dir.path().toStdString();
+    const std::shared_ptr<GeoUsdConvert> levelSets = std::make_shared<GeoUsdConvert>(GeoSceneIndexFixtures::makeVolumeCopies(GeoSceneIndexFixtures::levelSetSphere(0.5f), offsets), options);
+    SdfPath volume;
+    for (std::size_t partition = 0; partition < levelSets->partitionCount(); ++partition) {
+        for (const std::shared_ptr<const GeoUsdConvert>& prototype : levelSets->partitionPrototypes(partition)) {
+            for (std::size_t inner = 0; inner < prototype->partitionCount(); ++inner) {
+                if (prototype->partitionKind(inner) == eGeoUsdPrimVolume) {
+                    volume = prototype->partitionPath(inner);
+                }
+            }
+        }
+    }
+    ASSERT_FALSE(volume.IsEmpty());
+
+    const GeoSceneIndexRefPtr geometry = GeoSceneIndex::New();
+    StormView view(geometry);
+    ASSERT_TRUE(view.error().empty()) << view.error();
+    const std::vector<GfVec4f> empty = view.coloursAt(pixels);
+    ASSERT_TRUE(view.error().empty()) << view.error();
+    geometry->update(levelSets);
+    // The one mesh the viewer meshes the prototype's grid into, at the volume's path; the geometry
+    // prim there places it once per instance.
+    geometry->overlay()->AddPrims({ HdRetainedSceneIndex::AddedPrimEntry { geometry->indexPath(volume), HdPrimTypeTokens->mesh, cubeMeshSource(0.4f, volume) } });
+    const std::vector<GfVec4f> drawn = view.coloursAt(pixels);
+    ASSERT_TRUE(view.error().empty()) << view.error();
+    ASSERT_EQ(drawn.size(), pixels.size());
+    ASSERT_EQ(empty.size(), pixels.size());
+    for (std::size_t i = 0; i < pixels.size(); ++i) {
+        float difference = 0.f;
+        for (int c = 0; c < 4; ++c) {
+            difference = std::max(difference, std::abs(drawn[i][c] - empty[i][c]));
+        }
+        EXPECT_GT(difference, 0.01f) << "instance " << i << " at pixel " << pixels[i] << ": empty " << empty[i] << ", with the meshes " << drawn[i];
+    }
+    geometry->overlay()->RemovePrims({ HdSceneIndexObserver::RemovedPrimEntry(geometry->indexPath(volume)) });
 }

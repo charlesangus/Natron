@@ -77,9 +77,12 @@ typedef PXR_NS::TfRefPtr<GeoSceneIndex> GeoSceneIndexRefPtr;
  * whose volumeFieldBinding names each field by its field:<name> relationship, and an openvdbAsset
  * prim per grid at the convert's field path, whose volumeField holds the attributes the convert
  * gives the OpenVDBAsset prim, filePath resolved. A field whose file is absent or resolves to
- * nothing is not served, nor bound. Volumes drawn as isosurfaces are not served. A volume inside a
- * prototype is served under the prototype like its other prims, its fields with it, and Storm
- * draws it once per instance.
+ * nothing is not served, nor bound. Volumes drawn as isosurfaces are not served as volumes. A volume
+ * inside a prototype is served under the prototype like its other prims, its fields with it, and
+ * Storm draws it once per instance. One drawn as an isosurface is a typeless prim there, with the
+ * primOrigin, instancedBy, xform, visibility and purpose of any prototype prim, so that a mesh
+ * merged in at its path, the isosurface, is drawn once per instance too. A prototype's stand-ins
+ * count its volumes by their grids' bounds.
  *
  * Native instances are served as UsdImaging's native instancing would draw them: the prim holding
  * them is an instancer whose prototypes are the roots under its class child, each instance adding

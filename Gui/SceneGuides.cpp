@@ -1106,6 +1106,22 @@ namespace {
 
 } // namespace
 
+std::vector<GfMatrix4d>
+drawnTransforms(const HdSceneIndexBase& index,
+                const SdfPath& path)
+{
+    const HdSceneIndexPrim prim = index.GetPrim(path);
+    if (!prim.dataSource) {
+        return std::vector<GfMatrix4d>();
+    }
+    GfMatrix4d local(1.);
+    if (const HdMatrixDataSourceHandle matrix = HdXformSchema::GetFromParent(prim.dataSource).GetMatrix()) {
+        local = matrix->GetTypedValue(0.f);
+    }
+
+    return drawnTransforms(index, path, prim.dataSource, local);
+}
+
 int
 appendServedVolumeGuides(const HdSceneIndexBase& index,
                          const SdfPath& path,

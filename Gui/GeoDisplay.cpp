@@ -525,10 +525,14 @@ addSegment(VtVec3fArray* lines,
 
 void
 addBox(VtVec3fArray* lines,
-       const GeoBounds& b)
+       const GeoBounds& b,
+       const GfMatrix4d& toWorld = GfMatrix4d(1.0))
 {
-    const auto corner = [&b](int i) {
-        return GfVec3f(float((i & 1) ? b.max[0] : b.min[0]), float((i & 2) ? b.max[1] : b.min[1]), float((i & 4) ? b.max[2] : b.min[2]));
+    const bool identity = toWorld == GfMatrix4d(1.0);
+    const auto corner = [&b, &toWorld, identity](int i) {
+        const GfVec3d c((i & 1) ? b.max[0] : b.min[0], (i & 2) ? b.max[1] : b.min[1], (i & 4) ? b.max[2] : b.min[2]);
+
+        return GfVec3f(identity ? c : toWorld.Transform(c));
     };
     for (int i = 0; i < 8; ++i) {
         for (int axis = 1; axis < 8; axis <<= 1) {
@@ -2110,8 +2114,11 @@ public:
      * already, if any. In the guide layer that is an over making the volume a mesh; in the
      * overlay, a mesh at the volume's path. That path is free only while the scene index serves
      * no volume: merged with a served prim, the mesh would take its type and stop drawing, so a
-     * served prim there is a coding error and no surface is added. Returns whether anything
-     * the renderer reads changed.
+     * served prim there is a coding error and no surface is added. Inside a prototype the scene
+     * index holds a typeless prim at that path whose instancedBy and xform, the stronger in the
+     * merge, have the instancer draw the one mesh once per instance; @p world is then in the
+     * prototype root's space, as that xform is.
+     * Returns whether anything the renderer reads changed.
      **/
     bool authorSurface(const SdfPath& path,
                        const GfMatrix4d& world,
@@ -2439,15 +2446,75 @@ labelKey(LabelKindEnum kind,
 // A volume shown as the isosurface of its level sets.
 struct SdfSurface {
     SdfPath path;
+    // In the space of the prototype root for a volume inside a prototype, where the instancer
+    // places it once per instance.
     GfMatrix4d world { 1.0 };
     // One per level set, in primitive order, once every one is meshed; empty before.
     std::vector<GeoVDBDisplayMeshConstPtr> meshes;
     bool ready = true;
+    // In the space world maps from.
     GeoBounds bounds;
+    bool inPrototype = false;
 };
 
-// The volumes of @p converts shown as isosurfaces at @p adaptivity, and the meshes they lack. A
-// fog volume among a volume's grids keeps it a volume: that is the grid a volume is drawn from.
+// The volumes of @p convert and of its prototypes, nested ones too, shown as isosurfaces at
+// @p adaptivity, and the meshes they lack. A fog volume among a volume's grids keeps it a volume:
+// that is the grid a volume is drawn from. A volume inside a prototype is one surface whatever
+// the number of instances, meshed once.
+void
+collectSdfSurfaces(const GeoUsdConvert& convert,
+                   bool inPrototype,
+                   double adaptivity,
+                   GeoVDBDisplayMesher& mesher,
+                   std::vector<SdfSurface>* surfaces,
+                   std::vector<GeoVDBDisplayMesher::Request>* requests)
+{
+    const GeoDetail& detail = *convert.detail();
+    for (std::size_t partition = 0; partition < convert.partitionCount(); ++partition) {
+        for (const std::shared_ptr<const GeoUsdConvert>& prototype : convert.partitionPrototypes(partition)) {
+            collectSdfSurfaces(*prototype, true, adaptivity, mesher, surfaces, requests);
+        }
+        if (convert.partitionKind(partition) != eGeoUsdPrimVolume) {
+            continue;
+        }
+        // GeoSceneIndex serves the other volumes by the same test, so each is drawn once.
+        if (!geoVDBVolumeDisplaysAsSurface(detail, convert.partitionPrimitives(partition))) {
+            continue;
+        }
+        std::vector<std::pair<GeoOffset, GeoVDBGridConstPtr>> levelSets;
+        for (std::size_t offset : convert.partitionPrimitives(partition)) {
+            const GeoVDBGridConstPtr& grid = geoVDB(detail, GeoOffset(offset));
+            if (grid && grid->grid() && geoVDBDisplaysAsSurface(*grid->grid())) {
+                levelSets.emplace_back(GeoOffset(offset), grid);
+            }
+        }
+        SdfSurface surface;
+        surface.path = convert.partitionPath(partition);
+        // A prototype's convert holds no spec above the prototype root, so this stops there.
+        surface.world = GeoSceneIndex::convertWorld(convert, surface.path);
+        surface.inPrototype = inPrototype;
+        bool hasBounds = false;
+        for (const std::pair<GeoOffset, GeoVDBGridConstPtr>& levelSet : levelSets) {
+            const double a = geoVDBDisplayAdaptivity(*levelSet.second->grid(), adaptivity);
+            if (GeoVDBDisplayMeshConstPtr mesh = mesher.find(*levelSet.second, a)) {
+                surface.meshes.push_back(std::move(mesh));
+            } else {
+                surface.ready = false;
+                requests->push_back(GeoVDBDisplayMesher::Request { levelSet.second, a });
+            }
+            const GeoBounds b = geoVDBBounds(detail, levelSet.first);
+            if (!(b == GeoBounds())) {
+                surface.bounds = hasBounds ? geoUnionBounds(surface.bounds, b) : b;
+                hasBounds = true;
+            }
+        }
+        if (!surface.ready) {
+            surface.meshes.clear();
+        }
+        surfaces->push_back(std::move(surface));
+    }
+}
+
 void
 collectSdfSurfaces(const std::vector<std::shared_ptr<const GeoUsdConvert>>& converts,
                    double adaptivity,
@@ -2456,45 +2523,7 @@ collectSdfSurfaces(const std::vector<std::shared_ptr<const GeoUsdConvert>>& conv
                    std::vector<GeoVDBDisplayMesher::Request>* requests)
 {
     for (const std::shared_ptr<const GeoUsdConvert>& convert : converts) {
-        const GeoDetail& detail = *convert->detail();
-        for (std::size_t partition = 0; partition < convert->partitionCount(); ++partition) {
-            if (convert->partitionKind(partition) != eGeoUsdPrimVolume) {
-                continue;
-            }
-            // GeoSceneIndex serves the other volumes by the same test, so each is drawn once.
-            if (!geoVDBVolumeDisplaysAsSurface(detail, convert->partitionPrimitives(partition))) {
-                continue;
-            }
-            std::vector<std::pair<GeoOffset, GeoVDBGridConstPtr>> levelSets;
-            for (std::size_t offset : convert->partitionPrimitives(partition)) {
-                const GeoVDBGridConstPtr& grid = geoVDB(detail, GeoOffset(offset));
-                if (grid && grid->grid() && geoVDBDisplaysAsSurface(*grid->grid())) {
-                    levelSets.emplace_back(GeoOffset(offset), grid);
-                }
-            }
-            SdfSurface surface;
-            surface.path = convert->partitionPath(partition);
-            surface.world = GeoSceneIndex::convertWorld(*convert, surface.path);
-            bool hasBounds = false;
-            for (const std::pair<GeoOffset, GeoVDBGridConstPtr>& levelSet : levelSets) {
-                const double a = geoVDBDisplayAdaptivity(*levelSet.second->grid(), adaptivity);
-                if (GeoVDBDisplayMeshConstPtr mesh = mesher.find(*levelSet.second, a)) {
-                    surface.meshes.push_back(std::move(mesh));
-                } else {
-                    surface.ready = false;
-                    requests->push_back(GeoVDBDisplayMesher::Request { levelSet.second, a });
-                }
-                const GeoBounds b = geoVDBBounds(detail, levelSet.first);
-                if (!(b == GeoBounds())) {
-                    surface.bounds = hasBounds ? geoUnionBounds(surface.bounds, b) : b;
-                    hasBounds = true;
-                }
-            }
-            if (!surface.ready) {
-                surface.meshes.clear();
-            }
-            surfaces->push_back(std::move(surface));
-        }
+        collectSdfSurfaces(*convert, false, adaptivity, mesher, surfaces, requests);
     }
 }
 
@@ -3101,8 +3130,17 @@ GeoDisplay::editStage(SceneStage& stage,
         // Also with none, which drops the meshing of what is no longer viewed.
         _imp->mesher.request(requests);
         for (const SdfSurface& surface : surfaces) {
-            if (!surface.ready && !(surface.bounds == GeoBounds())) {
+            if (surface.ready || (surface.bounds == GeoBounds())) {
+                continue;
+            }
+            if (!surface.inPrototype) {
                 addBox(&sdfPendingBounds, surface.bounds);
+            } else if (guideOverlay) {
+                // One box per instance, where the instancer draws the volume's isosurface. The guide
+                // layer has no scene index to place them by, so it shows none.
+                for (const GfMatrix4d& world : SceneGuides::drawnTransforms(*index, index->indexPath(surface.path))) {
+                    addBox(&sdfPendingBounds, surface.bounds, world);
+                }
             }
         }
     }

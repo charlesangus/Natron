@@ -205,6 +205,13 @@ int appendServedVolumeGuides(const PXR_NS::HdSceneIndexBase& index,
                              const PXR_NS::SdfPath& path,
                              std::vector<Guide>* guides);
 
+// The world transforms Storm draws the prim index holds at path with, as the served volume guides
+// are placed: one per instance, each the prim's xform, then that instance's transforms, then its
+// instancer's xform and so on out through every instancer instancing it; one, the prim's xform,
+// when nothing instances it. Empty when index holds no such prim or one of its instancers.
+std::vector<PXR_NS::GfMatrix4d> drawnTransforms(const PXR_NS::HdSceneIndexBase& index,
+                                                const PXR_NS::SdfPath& path);
+
 // The index of the guide nearest pixel within kHitTolerancePixels, or -1; *world is the point hit.
 // Guides at skipPath are ignored, as are volume guides: hitVolume() picks a volume by its inside. A
 // segment whose point nearest pixel lies beyond maxDepth, in normalized device depth, is hidden

@@ -290,6 +290,13 @@ public:
     const std::vector<std::size_t>& partitionPoints(std::size_t partition) const;
 
     /**
+     * @brief The converts of the prototypes of a partition holding packed geometry, one per
+     * distinct packed detail, in the order the instancer lists them; empty for the other kinds.
+     * Their specs sit at their paths in this convert.
+     **/
+    const std::vector<std::shared_ptr<const GeoUsdConvert>>& partitionPrototypes(std::size_t partition) const;
+
+    /**
      * @brief The partition's attribute defaults that are built from the detail, keyed by property
      * path, built on first use. Static defaults (subdivisionScheme, a points prim's fallback
      * widths, ...) are not in it; field() answers those. The arrays are shared, never copied, by

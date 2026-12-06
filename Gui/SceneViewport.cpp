@@ -4740,16 +4740,15 @@ struct SceneViewportRenderer::Implementation {
                 UsdGeomBBoxCache bboxes(UsdTimeCode(time), { UsdGeomTokens->default_, UsdGeomTokens->proxy }, true);
                 range = bboxes.ComputeWorldBound(prim).ComputeAlignedRange();
             }
-            if (range.IsEmpty()) {
-                // The scene index's geometry is not on the stage. convert() takes only the index's own
-                // short lock, and primBounds reads an immutable convert, so stageMutex is no obstacle.
-                const std::shared_ptr<const GeoUsdConvert> native = geoSceneIndex->convert();
-                const SdfPath nativePath = nativePathFor(geoSceneIndex->prefix(), sdfPath);
-                GeoBounds nativeBounds;
-                if (native && !nativePath.IsEmpty() && GeoViewerLayer::primBounds(*native, nativePath.GetString(), &nativeBounds)) {
-                    range = GfRange3d(GfVec3d(nativeBounds.min[0], nativeBounds.min[1], nativeBounds.min[2]),
-                                      GfVec3d(nativeBounds.max[0], nativeBounds.max[1], nativeBounds.max[2]));
-                }
+            // The stage and the scene index can both hold prims under one hovered path, as framing
+            // counts them. convert() takes only the index's own short lock, and primBounds reads an
+            // immutable convert, so stageMutex is no obstacle.
+            const std::shared_ptr<const GeoUsdConvert> native = geoSceneIndex->convert();
+            const SdfPath nativePath = nativePathFor(geoSceneIndex->prefix(), sdfPath);
+            GeoBounds nativeBounds;
+            if (native && !nativePath.IsEmpty() && GeoViewerLayer::primBounds(*native, nativePath.GetString(), &nativeBounds)) {
+                range.UnionWith(GfRange3d(GfVec3d(nativeBounds.min[0], nativeBounds.min[1], nativeBounds.min[2]),
+                                          GfVec3d(nativeBounds.max[0], nativeBounds.max[1], nativeBounds.max[2])));
             }
             if (!range.IsEmpty()) {
                 const GfVec3d& low = range.GetMin();

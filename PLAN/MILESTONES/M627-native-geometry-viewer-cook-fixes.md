@@ -49,3 +49,9 @@ Small native-geometry viewer bugs found by the M617 - Native Geometry Viewer Arc
 
 ## Decisions
 - 2026-11-26 — Separate milestone after F15 (user): kept out of M600 - Native Geometry UAT Round 2 and out of F41 - Native Geometry Scene Index.
+- 2026-12-05 — T1 already fixed by F15's render-age publish claim (`claimScenePublish` in `evaluateGeometryInput`/`evaluateSceneInput`); no change.
+- 2026-12-05 — T2: a cook error over the same viewed node keeps its last good scene and draws the error over it; an error on a different viewed node still blanks.
+- 2026-12-05 — T3: admission saved when an instancer is removed is restored if it returns within the same render, dropped at the render's end.
+- 2026-12-05 — T4: points/curves extent padded by half the largest width (USD's own extent rule).
+- 2026-12-05 — pscale is a radius and USD widths are diameters: widths = 2·pscale on export, pscale = widths/2 on import, including files from other tools (user: match Houdini's pscale behaviour). GeoScatter pscale display max 0.1, no hard max.
+- 2026-12-05 — Code 84a2e4a7aa; gate1 run 47592969443.

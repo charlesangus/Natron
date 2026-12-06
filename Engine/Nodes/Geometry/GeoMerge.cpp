@@ -105,7 +105,7 @@ bool
 compatible(const GeoAttribute& src,
            const GeoAttributeDesc& dst)
 {
-    return src.isArray() == dst.isArray && (src.storage() == eGeoStorageString) == (dst.storage == eGeoStorageString);
+    return src.isArray() == dst.isArray && (src.storage() == eGeoStorageString) == (dst.storage == eGeoStorageString) && (src.storage() == eGeoStorageDict) == (dst.storage == eGeoStorageDict);
 }
 
 // Where the elements of one appended input went.
@@ -358,6 +358,27 @@ GeoMerge::merge(std::span<const GeoDetailConstPtr> inputs,
         }
         remapSharedTables(builder, in, appended);
         mergeGroups(builder, in, appended);
+    }
+
+    // Detail values come from one input, but the prims read are those every input read.
+    GeoAttribute* readPrims = builder.attributeForWriting(eGeoAttribClassDetail, kGeoUsdReadPrimsAttr);
+    if (readPrims && (readPrims->storage() == eGeoStorageString) && readPrims->isArray()) {
+        std::vector<std::string> all;
+        std::set<std::string> seen;
+        for (const GeoDetail* in : details) {
+            const GeoAttribute* listed = in->findAttribute(eGeoAttribClassDetail, kGeoUsdReadPrimsAttr);
+            if (!listed || (listed->storage() != eGeoStorageString) || !listed->isArray()) {
+                continue;
+            }
+            std::vector<std::string> paths;
+            listed->getStringArray(0, paths);
+            for (std::string& path : paths) {
+                if (seen.insert(path).second) {
+                    all.push_back(std::move(path));
+                }
+            }
+        }
+        readPrims->setStringArray(0, std::span<const std::string>(all.data(), all.size()));
     }
 
     return builder.finish();

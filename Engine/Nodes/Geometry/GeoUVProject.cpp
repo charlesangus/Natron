@@ -40,9 +40,11 @@
 #include "Engine/ChoiceOption.h"
 #include "Engine/Format.h"
 #include "Engine/Geo/GeoOpUtils.h"
+#include "Engine/Geo/GeoPacked.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
+#include "Engine/Nodes/Geometry/GeoNodeHandles.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/InputConnectSwitch.h"
 #include "Engine/Nodes/Scene/GeoCameraProjection.h"
@@ -326,6 +328,51 @@ GeoUVProject::GeoUVProject(NodePtr node)
 
 GeoUVProject::~GeoUVProject()
 {
+}
+
+bool
+GeoUVProject::getGeoNodeHandles(double time,
+                                std::vector<GeoNodeHandle>* handles) const
+{
+    KnobChoicePtr projection = _projection.lock();
+    KnobChoicePtr axis = _axis.lock();
+    GeoTransformHandleKnobs knobs;
+    knobs.translate = _translate.lock();
+    knobs.rotate = _rotate.lock();
+    knobs.scale = _scale.lock();
+    if (!projection || !axis || !knobs.translate || !knobs.rotate || !knobs.scale || (projection->getValue() != (int)eGeoUVProjectionPlanar)) {
+        return false;
+    }
+    GeoNodeHandle handle = makeGeoTransformHandle(knobs, time, eGeoRotateOrderXYZ, false);
+
+    std::array<double, 3> translate, rotate, scale;
+    for (int i = 0; i < 3; ++i) {
+        translate[(std::size_t)i] = knobs.translate->getValueAtTime(time, i);
+        rotate[(std::size_t)i] = knobs.rotate->getValueAtTime(time, i);
+        scale[(std::size_t)i] = knobs.scale->getValueAtTime(time, i);
+    }
+    const GeoMatrix4 plane = geoComposeTransform(translate, rotate, scale, { 0., 0., 0. }, eGeoRotateOrderXYZ);
+    // The square that spans uv 0 to 1, across the plane's two in-plane axes, and a stroke along
+    // the axis it projects along.
+    const int normal = axis->getValue();
+    const int u = (normal == (int)eGeoUVAxisX) ? 1 : 0;
+    const int v = (normal == (int)eGeoUVAxisZ) ? 1 : 2;
+    std::vector<GeoNodeHandle::Vec3> square;
+    for (const std::array<double, 2>& corner : { std::array<double, 2> { -0.5, -0.5 }, std::array<double, 2> { 0.5, -0.5 },
+                                                 std::array<double, 2> { 0.5, 0.5 }, std::array<double, 2> { -0.5, 0.5 },
+                                                 std::array<double, 2> { -0.5, -0.5 } }) {
+        std::array<double, 3> local = { 0., 0., 0. };
+        local[(std::size_t)u] = corner[0];
+        local[(std::size_t)v] = corner[1];
+        square.push_back(geoTransformPoint(plane, local));
+    }
+    handle.outline.push_back(square);
+    std::array<double, 3> tip = { 0., 0., 0. };
+    tip[(std::size_t)normal] = 0.25;
+    handle.outline.push_back({ geoTransformPoint(plane, { 0., 0., 0. }), geoTransformPoint(plane, tip) });
+    handles->push_back(handle);
+
+    return true;
 }
 
 const NodeSpec*

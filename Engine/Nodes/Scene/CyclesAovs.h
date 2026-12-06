@@ -39,6 +39,7 @@
 #include "Engine/Nodes/Scene/DelegateSupport.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
+#include <pxr/base/vt/dictionary.h>
 #include <pxr/imaging/hd/sceneIndex.h>
 
 PXR_NAMESPACE_OPEN_SCOPE
@@ -114,6 +115,13 @@ const PXR_NS::TfToken& deepAov();
 
 // The compaction settings, a Cycles engine's, ask of its deep AOV; a missing one is its knob's default.
 DeepCompaction::Settings deepCompaction(const std::map<std::string, PXR_NS::VtValue>& settings) WARN_UNUSED_RETURN;
+
+/**
+ * @brief What hdCycles could not take of the materials it renders (a shader type, a parameter, a
+ * value, a connection or a setting), one line per material naming each, from its render stats.
+ * Empty when it took everything.
+ **/
+std::string rejectionText(const PXR_NS::VtDictionary& renderStats) WARN_UNUSED_RETURN;
 
 // The AOVs hdCycles renders, for a delegate that publishes no aovNames stat.
 const std::vector<std::string>& catalogue();

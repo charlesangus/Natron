@@ -68,7 +68,10 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/Nodes/Filter/Blur.h"
 #include "Engine/Nodes/Loop/LoopPair.h"
 #include "Engine/Nodes/Merge/Merge.h" // PLUGINID_NATRON_NATIVE_MERGE
+#include "Engine/Nodes/Network/NetworkBuilder.h"
+#include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Nodes/Scene/SceneTeardown.h"
+#include "Engine/Nodes/Scene/USDShaderTweak.h"
 #include "Engine/Nodes/Transform/Transform.h"
 #include "Engine/Optics/LensKnobs.h"
 #include "Engine/Plugin.h"
@@ -88,10 +91,13 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/NodeGui.h"
 #include "Gui/PreviewThread.h"
 #include "Gui/QtEnumConvert.h"
+#include "Gui/SceneSelectionActions.h"
 #include "Gui/SceneViewport.h"
+#include "Gui/ShaderTweakPicker.h"
 #include "Gui/SplashScreen.h"
 #include "Gui/TabMenuBridge.h"
 #include "Gui/ThemedIcon.h"
+#include "Gui/UndoHistory.h"
 
 //All fixed sizes were calculated for a 96 dpi screen
 #ifndef Q_OS_DARWIN
@@ -255,6 +261,7 @@ GuiApplicationManager::~GuiApplicationManager()
     }
     _imp->previewRenderThread.quitThread(false);
     delete _imp->nodesMenu;
+    delete _imp->networkNodesMenu;
 }
 
 namespace {
@@ -1228,6 +1235,7 @@ GuiApplicationManager::initGui(const CLArgs& args)
     NodeCreationTrace::startFromEnvironment();
 
     Optics::LensKnobs::setBrowseHandler([](const KnobStringPtr& lens, const Optics::LensPreviewContext& context) { LensBrowser::open(lens, context); });
+    USDShaderTweak::setPickHandler([](const NodePtr& node) { ShaderTweakPicker::open(node); });
 
     return exec();
 } // GuiApplicationManager::initGui
@@ -1852,13 +1860,84 @@ GuiApplicationManager::getNodesMenu() const
     return _imp->nodesMenu;
 }
 
+QMenu*
+GuiApplicationManager::getNetworkNodesMenu()
+{
+    if (_imp->networkNodesMenu || !qobject_cast<QApplication*>(QCoreApplication::instance())) {
+        return _imp->networkNodesMenu;
+    }
+    QMenu* root = new Menu(NULL);
+    root->setObjectName(QString::fromUtf8(kNetworkNodesMenuObjectName));
+    _imp->networkNodesMenu = root;
+
+    for (const std::pair<std::string, std::vector<std::string>>& entry : NetworkNode::registeredPlugins()) {
+        const QString pluginID = QString::fromStdString(entry.first);
+        const PluginsMap& plugins = getPluginsList();
+        const PluginsMap::const_iterator found = plugins.find(entry.first);
+        if ((found == plugins.end()) || found->second.empty()) {
+            continue;
+        }
+        const Plugin* plugin = *found->second.rbegin();
+        QMenu* menu = root;
+        for (const QString& grouping : plugin->getGrouping()) {
+            QMenu* submenu = findPluginOwnedSubmenu(menu, grouping);
+            if (!submenu) {
+                submenu = menu->addMenu(escapedMenuText(grouping));
+                submenu->menuAction()->setProperty(kNodesMenuPropPluginOwned, true);
+                submenu->menuAction()->setProperty(kNodesMenuPropGrouping, grouping);
+            }
+            menu = submenu;
+        }
+        QStringList targets;
+        for (const std::string& target : entry.second) {
+            targets.push_back(QString::fromStdString(target));
+        }
+        QAction* action = new QAction(menu);
+        action->setText(escapedMenuText(plugin->getLabelWithoutSuffix()));
+        action->setProperty(kNodesMenuPropPluginOwned, true);
+        action->setProperty(kNodesMenuPropPluginID, pluginID);
+        action->setProperty(kNodesMenuPropPluginMajor, plugin->getMajorVersion());
+        action->setProperty(kNodesMenuPropInputKind, TabMenuBridge::dataKindKey(eDataKindNetwork));
+        action->setProperty(kNodesMenuPropInputKinds, TabMenuBridge::dataKindKey(eDataKindNetwork));
+        action->setProperty(kNodesMenuPropPrimPathKnob, QString());
+        action->setProperty(kNodesMenuPropNetworkTargets, targets.join(QLatin1Char(',')));
+        QStringList aliases;
+        QString category;
+        if (const NetworkNodeLayout* layout = NetworkNode::findLayout(entry.first)) {
+            for (const std::string& alias : layout->searchAliases) {
+                aliases.push_back(QString::fromStdString(alias));
+            }
+            category = QString::fromStdString(layout->category);
+        }
+        action->setProperty(kNodesMenuPropSearchAliases, aliases.join(QLatin1Char(',')));
+        action->setProperty(kNodesMenuPropNetworkCategory, category);
+        refreshPluginActionProperties(action, plugin);
+        const int major = plugin->getMajorVersion();
+        const int minor = plugin->getMinorVersion();
+        // The types are for internal use only: AppInstance creates them only in a network builder
+        // with one of their targets, wherever this menu is triggered from.
+        QObject::connect(action, &QAction::triggered, this, [this, pluginID, major, minor]() {
+            _imp->createNodeFromNodesMenu(pluginID, major, minor);
+        });
+        menu->addAction(action);
+    }
+    orderPluginOwnedActions(root, actionTextLessThan);
+    sortPluginOwnedSubmenus(root);
+
+    return root;
+}
+
 void
 GuiApplicationManager::setNodesMenuTarget(Gui* gui,
                                           QMenu* popup)
 {
+    _imp->restoreHiddenNodes();
     _imp->nodesMenuTarget = popup ? gui : 0;
     _imp->nodesMenuPopup = popup;
     _imp->nodesMenuPopupShown = false;
+    if (popup && gui && dynamic_cast<NetworkBuilder*>(gui->getLastSelectedNodeCollection().get())) {
+        _imp->hideCompositingNodes(popup);
+    }
     const quint64 generation = ++_imp->nodesMenuTargetGeneration;
     if (!popup) {
         return;
@@ -1887,9 +1966,49 @@ GuiApplicationManager::releaseNodesMenuTargetIfNotShown()
     }
 }
 
+bool
+GuiApplicationManagerPrivate::hideCompositingNodes(QMenu* popup)
+{
+    bool anyStays = false;
+    const QList<QAction*> actions = popup->actions();
+    for (QAction* action : actions) {
+        if (!action->property(kNodesMenuPropPluginOwned).toBool()) {
+            continue;
+        }
+        bool stays;
+        if (QMenu* submenu = action->menu()) {
+            stays = hideCompositingNodes(submenu);
+        } else {
+            const QString pluginID = action->property(kNodesMenuPropPluginID).toString();
+            stays = (pluginID == QString::fromUtf8(PLUGINID_NATRON_DOT)) || (pluginID == QString::fromUtf8(PLUGINID_NATRON_BACKDROP))
+                || (pluginID == QString::fromUtf8(PLUGINID_NATRON_INPUT));
+        }
+        if (stays) {
+            anyStays = true;
+        } else if (action->isVisible()) {
+            nodesMenuHidden.push_back(QPointer<QAction>(action));
+            action->setVisible(false);
+        }
+    }
+
+    return anyStays;
+}
+
+void
+GuiApplicationManagerPrivate::restoreHiddenNodes()
+{
+    for (const QPointer<QAction>& action : nodesMenuHidden) {
+        if (action) {
+            action->setVisible(true);
+        }
+    }
+    nodesMenuHidden.clear();
+}
+
 void
 GuiApplicationManagerPrivate::clearNodesMenuTarget()
 {
+    restoreHiddenNodes();
     nodesMenuTarget.clear();
     nodesMenuPopup.clear();
     nodesMenuPopupShown = false;
@@ -1898,6 +2017,9 @@ GuiApplicationManagerPrivate::clearNodesMenuTarget()
 void
 GuiApplicationManager::refreshNodesMenuPluginProperties(const QString& pluginID)
 {
+    if (_imp->networkNodesMenu) {
+        refreshPluginActionsProperties(_imp->networkNodesMenu, pluginID);
+    }
     if (_imp->nodesMenu) {
         refreshPluginActionsProperties(_imp->nodesMenu, pluginID);
         // The shortcut and colour properties just set send the menu no change event.
@@ -1976,7 +2098,18 @@ GuiApplicationManagerPrivate::createNodeFromNodesMenu(const QString& pluginID,
     args.setProperty<int>(kCreateNodeArgsPropPluginVersion, major, 0);
     args.setProperty<int>(kCreateNodeArgsPropPluginVersion, minor, 1);
     makeNodesMenuCreateNodeArgs(args, group);
+    Gui* gui = app->getGui();
+    UndoHistory* history = gui ? gui->getUndoHistory() : nullptr;
+    if (history) {
+        history->openStep(QObject::tr("Create Node"));
+    }
     NodePtr node = app->createNode(args);
+    if (node) {
+        SceneSelectionActions::setGroupFromViewerSelection(gui, node);
+    }
+    if (history) {
+        history->closeStep();
+    }
     // The panel is built before any event runs, so the node and its panel are shown in one frame.
     NodeGuiPtr nodeGui = node ? std::dynamic_pointer_cast<NodeGui>(node->getNodeGui()) : NodeGuiPtr();
     NodeGraph* graph = nodeGui ? nodeGui->getDagGui() : 0;

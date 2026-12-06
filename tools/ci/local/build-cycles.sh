@@ -21,6 +21,10 @@
 # NATRON_CYCLES_COMMIT (a full commit SHA), NATRON_CYCLES_SHA256 (of the GitHub commit archive).
 # Optional: NATRON_CYCLES_OIDN (ON/OFF, default ON) for the OpenImageDenoise denoiser.
 #
+# The headers of src/ stay in the image at /usr/local/share/cycles-src, so Natron's shader manifest
+# dump tool (tools/shaders/dump_cycles_manifest.cpp) can be built against the same Cycles commit as
+# hdCycles; tools/shaders/check_manifest_drift.sh uses them.
+#
 # NanoVDB is header-only and the image's OpenVDB install leaves its headers out, so they come from
 # the OpenVDB release the image's libopenvdb.so.13.0 was built from (Apache-2.0, like OpenVDB) and
 # are used for this build only. Cycles converts every volume grid to NanoVDB before it builds the
@@ -246,6 +250,15 @@ src/session/IMB_deep_sample_merge.hh are Blender code under the GNU GPL version 
 src/hydra/natron/HydraDeepBuffer.h is Natron code under the GNU GPL version 2 or later.
 EOF
 chmod 0644 "${plugin_dir}/hdCycles/SOURCE"
+
+headers=/usr/local/share/cycles-src
+install -d "$headers"
+(cd "$src" && find src -type f \( -name '*.h' -o -name '*.hh' \) -print0 |
+    xargs -0 -I{} install -D -m 0644 {} "${headers}/{}")
+install -m 0644 "${src}/LICENSE" "${headers}/LICENSE"
+install -m 0644 "${plugin_dir}/hdCycles/SOURCE" "${headers}/SOURCE"
+test -f "${headers}/src/graph/node_type.h" || fail "${headers}/src/graph/node_type.h is missing; the Cycles headers did not install"
+du -sh "$headers"
 installed_plug_info="${plugin_dir}/hdCycles/resources/plugInfo.json"
 grep -q '"LibraryPath": "../hdCycles.so"' "$installed_plug_info" ||
     fail "${installed_plug_info} does not point LibraryPath at ../hdCycles.so"

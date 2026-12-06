@@ -29,8 +29,8 @@
 #include "Global/Macros.h"
 
 #include "Engine/EngineFwd.h"
-#include "Engine/Nodes/Image/StagedImageEffect.h"
 #include "Engine/Nodes/Time/TimeRounding.h"
+#include "Engine/Nodes/Time/TimeRouteNode.h"
 
 #define PLUGINID_NATRON_TIMEOFFSET "TimeOffset"
 #define PLUGIN_MAJOR_NATRON_TIMEOFFSET 1
@@ -41,10 +41,6 @@
 #define kTimeOffsetParamClipToInputRange "clipToInputRange"
 
 NATRON_NAMESPACE_ENTER
-
-inline constexpr InputSpec kTimeOffsetInputs[] = {
-    InputSpec { .label = "Source", .time = InputTime::Any },
-};
 
 /**
  * @brief The output frame at which a TimeOffset whose offset knob is offset shows the Source's
@@ -71,12 +67,14 @@ struct TimeOffsetOp {
         .label = "TimeOffset",
         .description = "Moves the input through time: frame t shows the input at t minus the offset, so a "
                        "positive offset shows each input frame later. The input can also be played backwards "
-                       "over its frame range, and held at the ends of that range.",
+                       "over its frame range, and held at the ends of that range. Works on images, deep images, "
+                       "geometry and raw data.",
         .grouping = PLUGIN_GROUP_TIME,
         .majorVersion = PLUGIN_MAJOR_NATRON_TIMEOFFSET,
         .minorVersion = 0,
         .icon = NATRON_IMAGES_PATH "NativeNodes/TimeOffset.png",
-        .inputs = kTimeOffsetInputs,
+        .outputKind = eDataKindPolymorphic,
+        .inputs = kTimeRouteInputs,
     };
 
     static constexpr ImagePipelineSpec kPipeline = {
@@ -102,7 +100,7 @@ struct TimeOffsetOp {
 static_assert(RouteOp<TimeOffsetOp>);
 
 class TimeOffset
-    : public ImageNode<TimeOffsetOp> {
+    : public TimeRouteNode<TimeOffsetOp> {
 public:
     static EffectInstance* BuildEffect(NodePtr node)
     {

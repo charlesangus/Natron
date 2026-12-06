@@ -34,6 +34,7 @@
 #include <list>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -50,6 +51,7 @@ CLANG_DIAG_ON(deprecated)
 #include "Engine/EngineFwd.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/Markdown.h"
+#include "Engine/Nodes/Network/PortDescriptor.h"
 #include "Engine/RenderContext.h"
 #include "Engine/ViewIdx.h"
 #include "Global/KeySymbols.h"
@@ -649,6 +651,9 @@ public:
     ViewerInstance* isEffectViewer() const;
     NodeGroup* isEffectGroup() const;
 
+    // isEffectGroup() for a group that NodeGroup::isPassThrough(), null for any other node.
+    NodeGroup* isPassThroughGroup() const;
+
     /**
      * @brief Returns a pointer to the rotoscoping context if the node is in the paint context, otherwise NULL.
      **/
@@ -878,6 +883,17 @@ public:
 
     int getInputNumberFromLabel(const std::string& inputLabel) const;
 
+    /**
+     * @brief The port input inputNb connects, for a network node. A classic node, and an input out
+     * of range, have none.
+     **/
+    std::optional<PortDescriptor> getInputPortDescriptor(int inputNb) const;
+
+    /**
+     * @brief The named outputs of a network node, in order; empty for a classic node.
+     **/
+    std::vector<OutputPortDescriptor> getOutputPorts() const;
+
     bool isInputOnlyAlpha(int inputNb) const;
 
     bool isInputConnected(int inputNb) const;
@@ -980,7 +996,8 @@ public:
     void getOutputs_mt_safe(NodesWList& outputs) const;
 
     /**
-     * @brief Same as above but enters into subgroups
+     * @brief Same as above but enters into subgroups, and goes on from a builder's result node to
+     * the builder, which makes its result from that node without an output leading to it.
      **/
     void getOutputsWithGroupRedirection(NodesList& outputs) const;
 
@@ -1001,6 +1018,12 @@ public:
      * @brief Whether this node is the output node of the precomp it is part of.
      **/
     bool isPrecompOutputNode() const;
+
+    /**
+     * @brief The builder whose result node this is (see NetworkBuilder::getResultNode()); null for
+     * any other node.
+     **/
+    NodePtr getBuilderOfResultNode() const;
 
     /**
      * @brief Walks the body of a loop running from begins up to tail, closed by end: the nodes the
@@ -1035,6 +1058,8 @@ public:
         eCanConnectInput_differentFPS,
         eCanConnectInput_multiResNotSupported,
         eCanConnectInput_incompatibleDataKind,
+        // Both are network nodes, and NetworkNode::checkInputConnection() refuses the connection.
+        eCanConnectInput_incompatiblePorts,
     };
 
     /**
@@ -1059,9 +1084,17 @@ public:
      * kind at inputNumber -- the half of checkDataKindCompatibility() that judges a single edge on
      * its own, without simulating what the connection would mean further downstream. This is what
      * an already-restored graph is judged by: it names the node that is holding an input it cannot
-     * handle, which is the node that must show the error.
+     * handle, which is the node that must show the error. When the input is refused through
+     * EffectInstance::inputRefusesDataKind(), *reason receives the effect's explanation.
      **/
-    bool isInputDataKindUnacceptable(const NodePtr& input, int inputNumber) const WARN_UNUSED_RETURN;
+    bool isInputDataKindUnacceptable(const NodePtr& input, int inputNumber, std::string* reason = 0) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Whether input, whose kind nothing yet fixes, is able to carry kind out of its own
+     * output: false when it is a polymorphic node that refuses kind at one of its inputs, with
+     * the reason in *reason.
+     **/
+    bool upstreamCanCarryKind(const NodePtr& input, DataKindEnum kind, std::string* reason) const WARN_UNUSED_RETURN;
 
     /** @brief Adds the node parent to the input inputNumber of the
      * node. Returns true if it succeeded, false otherwise.
@@ -1816,7 +1849,22 @@ public:
 
     void findPluginFormatKnobs();
 
+    /**
+     * @brief Called with every detail this node's geometry evaluation returns outside a loop
+     * iteration or solver step: summarises it for
+     * getLastGeometrySummary() unless it is the detail summarised last. Thread-safe.
+     **/
+    void recordGeometryOutput(const GeoDetailConstPtr& detail);
+
+    /**
+     * @brief The group summary of the detail this node last output, or null when it has output
+     * none yet. Never evaluates anything, so the GUI may call it at any time.
+     **/
+    GeoGroupSummaryConstPtr getLastGeometrySummary() const;
+
 private:
+    // Declares on the native node's geometry group knob which input and group type knob it reads.
+    void declareGeoGroupHint();
 
     void initializeDefaultKnobs(bool loadingSerialization);
 
@@ -2718,8 +2766,11 @@ private:
     void appendDraftFlagDependents(std::vector<NodePtr>* dependents) const;
 
     // The nodes an edit of which reaches this one through appendOutputsWithGroupRedirection(), one
-    // step up: the inputs, the output node of an input that is a group or a precomp, and a
-    // GroupInput's container.
+    // step up: the inputs, the output node of an input that is a group or a precomp, the result
+    // node of an input that is a builder, and a GroupInput's container. A builder does not list its
+    // own result node: its Inputs list the builder, so the walk would cycle through them and
+    // memoize their stamps without what feeds the builder; its input-related data never reads its
+    // result anyway.
     void appendInputEditSources(std::vector<NodePtr>* sources) const;
 
     // The newest input-edit stamp of any node upstream of this one, memoized. Main thread only.

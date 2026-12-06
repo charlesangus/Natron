@@ -54,6 +54,7 @@ set(Tests_SOURCES
     GroupDirectRender_Test.cpp
     DataKindProjectLoad_Test.cpp
     DeepBlur_Test.cpp
+    DeepChainRender_Test.cpp
     DeepChannelNodes_Test.cpp
     DeepChannelMerge_Test.cpp
     DeepColorNodes_Test.cpp
@@ -82,34 +83,64 @@ set(Tests_SOURCES
     FrameRenderContext_Test.cpp
     FrameStoreHandoff_Test.cpp
     GeneratorLayer_Test.cpp
+    GeoAttribCreate_Test.cpp
+    GeoAttribPromote_Test.cpp
+    GeoAttribOps_Test.cpp
+    GeoAttribTransfer_Test.cpp
     GeoAttribute_Test.cpp
+    GeoBVH_Test.cpp
+    GeoBend_Test.cpp
+    GeoBezier_Test.cpp
     GeoBench_Test.cpp
+    GeoClean_Test.cpp
+    GeoBoolean_Test.cpp
+    GeoConvert_Test.cpp
     GeoCopyToPoints_Test.cpp
     GeoDetail_Test.cpp
     GeoDetailCache_Test.cpp
+    GeoHalfEdge_Test.cpp
+    GeoDict_Test.cpp
+    GeoDictOps_Test.cpp
+    GeoDeformCapture_Test.cpp
     GeoDelete_Test.cpp
     GeoDisplace_Test.cpp
+    GeoDivide_Test.cpp
     GeoFileFormat_Test.cpp
     GeoFileCache_Test.cpp
     GeoFile_Test.cpp
     GeoEdit_Test.cpp
+    GeoFuse_Test.cpp
     GeoGroup_Test.cpp
     GeoGroupOps_Test.cpp
+    GeoGroupSummary_Test.cpp
     GeoImportOBJ_Test.cpp
     GeoIndexMap_Test.cpp
     GeoKernelRunner_Test.cpp
     GeoKernelTopology_Test.cpp
+    GeoMeasure_Test.cpp
     GeoMerge_Test.cpp
+    GeoMeshArrangement_Test.cpp
     GeoNormals_Test.cpp
     GeoOpUtils_Test.cpp
     GeoPacked_Test.cpp
+    GeoPolyBevel_Test.cpp
+    GeoPolyReduce_Test.cpp
+    GeoRemesh_Test.cpp
+    GeoPolyExtrude_Test.cpp
     GeoPrimitive_Test.cpp
     GeoPython_Test.cpp
+    GeoRay_Test.cpp
     GeoRender_Test.cpp
+    GeoResample_Test.cpp
     GeoScatter_Test.cpp
+    GeoSmooth_Test.cpp
     GeoSpreadsheet_Test.cpp
     GeoSubdivide_Test.cpp
+    GeoTrail_Test.cpp
+    GeoTrailGraph_Test.cpp
+    GeoSweep_Test.cpp
     GeoTransform_Test.cpp
+    GeoTriangulate_Test.cpp
     GeoUVProject_Test.cpp
     GeoVDB_Test.cpp
     GeoVDBConvert_Test.cpp
@@ -248,6 +279,7 @@ set(Tests_SOURCES
     QueuedInputEdit_Test.cpp
     ViewerDisplayTransform_Test.cpp
     ViewerKnobs_Test.cpp
+    ViewerMarkerCategories_Test.cpp
     ViewerScheduler_Test.cpp
     ViewerStaleState_Test.cpp
     ProjectOCIODefaults_Test.cpp
@@ -295,6 +327,7 @@ set(Tests_SOURCES
     Shuffle_Test.cpp
     ShufflePluginList_Test.cpp
     ShuffleRender_Test.cpp
+    TimeRouteKinds_Test.cpp
     TimeVaryingLayers_Test.cpp
     TrackerLayer_Test.cpp
     Tracker_Test.cpp
@@ -306,6 +339,7 @@ set(Tests_SOURCES
     WriteAllLayers_Test.cpp
     ImageConvert_Test.cpp
     ImageMetadata_Test.cpp
+    NativeKnobRepeat_Test.cpp
     NativeMetadata_Test.cpp
     NativeMetadataPolicy_Test.cpp
     PerFrameMetadata_Test.cpp
@@ -327,6 +361,9 @@ list(APPEND Tests_SOURCES ${Tests_NATIVE_SOURCES})
 # Same CONFIGURE_DEPENDS auto-pickup for the serialization-boundary tests.
 file(GLOB Tests_SERIALIZATION_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Serialization/*_Test.cpp)
 list(APPEND Tests_SOURCES ${Tests_SERIALIZATION_SOURCES})
+# Same CONFIGURE_DEPENDS auto-pickup for the port network tests.
+file(GLOB Tests_NETWORK_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Network/*_Test.cpp)
+list(APPEND Tests_SOURCES ${Tests_NETWORK_SOURCES})
 # Same CONFIGURE_DEPENDS auto-pickup for the optical-flow library tests.
 file(GLOB Tests_FLOW_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Flow/*_Test.cpp)
 list(APPEND Tests_SOURCES ${Tests_FLOW_SOURCES})
@@ -440,7 +477,9 @@ set(GuiTests_SOURCES
     EdgeGeometry_Test.cpp
     EdgeNearbyGrab_Test.cpp
     ExportPreviewModel_Test.cpp
+    GeoDisplayMarkers_Test.cpp
     GeoSpreadsheetModel_Test.cpp
+    GeoTransformHandles_Test.cpp
     GlobalModeTargeting_Test.cpp
     GpuOverlayMapping_Test.cpp
     GuiGLRequirements_Test.cpp
@@ -471,6 +510,7 @@ set(GuiTests_SOURCES
     SceneGizmo_Test.cpp
     SceneGraphModel_Test.cpp
     SceneGuides_Test.cpp
+    SceneHover_Test.cpp
     ScenePresentPacer_Test.cpp
     SceneSelectionActions_Test.cpp
     SceneSelectionTasks_Test.cpp
@@ -497,7 +537,7 @@ set(GuiTests_SOURCES
 find_package(Qt6 6.8 CONFIG REQUIRED COMPONENTS Test)
 add_executable(GuiTests ${GuiTests_SOURCES})
 # Build their scenes with OpenUSD, whose headers need the full Python API.
-set_source_files_properties(ExportPreviewModel_Test.cpp SceneDrawBoxes_Test.cpp SceneDrawFilter_Test.cpp SceneGizmo_Test.cpp SceneGraphModel_Test.cpp SceneGuides_Test.cpp SceneSelectionTasks_Test.cpp SceneViewport_Test.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
+set_source_files_properties(ExportPreviewModel_Test.cpp GeoDisplayMarkers_Test.cpp SceneDrawBoxes_Test.cpp SceneDrawFilter_Test.cpp SceneGizmo_Test.cpp SceneGraphModel_Test.cpp SceneGuides_Test.cpp SceneSelectionTasks_Test.cpp SceneViewport_Test.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
 target_link_libraries(GuiTests
     PRIVATE
         NatronGui
@@ -559,6 +599,21 @@ if(EXISTS "${NATRON_USD_PREFIX}/plugin/usd/hdCycles.so")
 else()
     set(NATRON_CYCLES_BUNDLED OFF)
 endif()
+# Cases that fail only now and then under load, registered again one suite per entry for
+# `test.sh repeat` (build.sh --repeat-test Repeat.<suite>:<N>), with Cycles' debug log on so a
+# failing iteration's log shows the delegate's scene updates. Disabled, as a plain ctest run already
+# runs them in their own suites; the repeat runs the registered command itself, whatever DISABLED.
+# Only a build with Cycles bundled runs these cases; elsewhere they skip, so a repeat there proves nothing.
+set(NATRON_REPEAT_ENV "CYCLES_LOGGING=1" "CYCLES_LOGGING_LEVEL=debug")
+if(NATRON_CYCLES_BUNDLED)
+    list(APPEND NATRON_REPEAT_ENV "NATRON_TEST_REQUIRE_CYCLES=1")
+endif()
+string(REPLACE ";" "\;" NATRON_REPEAT_ENV "${NATRON_REPEAT_ENV}")
+natron_add_gtest_suites(Tests
+    TEST_PREFIX Repeat.
+    TEST_FILTER "VolumeRenderCycles.ALiveFieldEditMovesTheVolume:CyclesDelegate.DrawFilterHidesPrimsAndLights"
+    PROPERTIES TIMEOUT ${NATRON_TEST_DEFAULT_TIMEOUT_S} DISABLED TRUE ENVIRONMENT "${NATRON_REPEAT_ENV}"
+)
 file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/SuiteConfigure.cmake "set(NATRON_CYCLES_BUNDLED ${NATRON_CYCLES_BUNDLED})\nset(NATRON_MOONRAY_BUNDLED ${NATRON_MOONRAY_BUNDLED})\nset(NATRON_TEST_DEFAULT_TIMEOUT_S ${NATRON_TEST_DEFAULT_TIMEOUT_S})\n")
 set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES ${CMAKE_CURRENT_BINARY_DIR}/SuiteConfigure.cmake)
 set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES ${CMAKE_CURRENT_SOURCE_DIR}/SuiteProperties.cmake)
@@ -575,4 +630,8 @@ if(Python3_Interpreter_FOUND)
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/bench/gui/compare.py --self-test)
     add_test(NAME TabTabTabPython
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/Tests/python/run_tabtabtab_tests.py)
+    add_test(NAME ShaderManifestPython
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/Tests/python/test_shader_manifest.py)
+    add_test(NAME ShaderDocsPython
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/shaders/audit_shader_nodes.py --check-docs)
 endif()

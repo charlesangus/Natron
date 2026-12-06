@@ -33,6 +33,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <span>
 #include <vector>
 
 #include "Global/GlobalDefines.h"
@@ -50,6 +51,13 @@ NATRON_NAMESPACE_ENTER
 class GeoPointTree {
 public:
     explicit GeoPointTree(const GeoDetail& detail);
+
+    /**
+     * @brief A tree over arbitrary positions, answering with indices[k] for positions[k]. The
+     * spans must have one entry each; equal distances resolve to the lower index.
+     **/
+    GeoPointTree(std::span<const std::array<double, 3>> positions,
+                 std::span<const GeoIndex> indices);
 
     /** @brief The tree detail holds, see GeoDetail::pointTree(). */
     static std::shared_ptr<const GeoPointTree> forDetail(const GeoDetail& detail);
@@ -85,6 +93,7 @@ private:
         GeoIndex index;
     };
 
+    void buildAll();
     std::int32_t build(std::uint32_t begin, std::uint32_t end);
     static double boxDistance2(const Node& node, const std::array<double, 3>& q);
 

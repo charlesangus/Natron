@@ -63,6 +63,8 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
 
 - 2026-12-06 — Gate latency targets (user): first dab drawn ≤ 33 ms after pen-down for an interactive feel; the viewer settled after a stroke ≤ 50 ms (100 ms is pushing it, > 1 s is far too long). The consultant's proposal to relax settle to 250 ms is rejected. The bench measures natronPenDownToFirstFrameMs, natronPenUpToFinalFrameMs and paint idle with a drag paced at 60 Hz.
 
+- 2026-12-06 — P1.T6 (fb3a54b349), P2.T9 (2bc5ebd002), P2.T11 (9e802958b2, fixed in 9e6d59a868). The paced drag exposed a real O(strokes) bug: once a later sub-stroke had two keys, its settled part was one point drawn as a dot; the next key restarted the dab spacing, so LiveStroke::paint re-laid the whole roto item (83 × (k+1) dabs per stroke, OOM at stroke 23). Fix in RotoStrokeItem::evaluateStroke: a later sub-stroke is left out of a settledOnly paint while only one point is settled (its first dab shows one pen event later). Live restarts are now counted when they happen. Run 47712879118 (9e6d59a868): 83 dabs per stroke, no restarts, RSS flat; the 8 paint GUI scripts pass; ctest green but for two MoonRay timeouts that passed on rerun. Xvfb/llvmpipe phases: pen-down → first frame ~150-240 ms, pen-up → final frame ~300-430 ms, paintDirect after pen-up ~200-450 ms, patchFrozen ~55 ms. P2.T10 next.
+
 ## Phase 819.1: Measure
 
 - [x] M819.P1.T1 — Expose paint performance counters on the viewport and the store
@@ -95,7 +97,7 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
   - verify: a remote run writes the new fields for every stroke; values are plausible (> 0, below the settle time).
   - size: M
 
-- [ ] M819.P1.T6 — Pace the bench drag in real time and time each phase
+- [x] M819.P1.T6 — Pace the bench drag in real time and time each phase
   - files: `Tests/gui/m819_paint_perf.py` (drag ~152-156), `Gui/SceneViewport.{h,cpp}`, `Engine/Nodes/Scene/TexturePaintBase.cpp`
   - approach: make `drag` a generator that yields ~16 ms between moves (about 30 moves over ~0.5 s) so the event loop runs during the stroke. Publish per-stroke ms for paintDirect, patchFrozen, completion → commit, and commit → first `paintGL` carrying the final patch (`natronPenUpToFinalFrameMs`); the bench writes them. Keep the paint-idle settle as a secondary measure.
   - verify: a remote Xvfb run shows natronStrokeFrames > 0 every stroke and the phase sums within 10% of settle_ms.
@@ -151,13 +153,13 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
   - verify: a gtest allocates and frees ten 256 MB buffers on worker threads and natronMallocFreeBytes-equivalent (`mallinfo2().fordblks`) stays below 64 MB; the bench's natronMallocFreeBytes stays flat across strokes.
   - size: M
 
-- [ ] M819.P2.T9 — Fill paint pages from one decoded band, not one file open per page
+- [x] M819.P2.T9 — Fill paint pages from one decoded band, not one file open per page
   - files: `Engine/Nodes/Scene/TexelPages.cpp` (fillBase, ~1105-1160), `Engine/Nodes/IO/OiioReadSupport.cpp`
   - approach: each fresh page currently stats, reads the header, opens the file and decodes a full-width 64-row block (4 MB) to use 64×64 texels. Decode a band once and fill every page in it (or keep a small LRU of decoded bands); hoist stat/header/open out of the per-page path.
   - verify: a gtest fills 64 pages of one band with one decode; on the bench, strokes 0-7 settle within 20% of strokes 8-39 and natronLargeBufferMaps per fresh stroke ≤ 10.
   - size: M
 
-- [ ] M819.P2.T11 — Set paintIdle from the completion, not a 50 ms poll
+- [x] M819.P2.T11 — Set paintIdle from the completion, not a 50 ms poll
   - files: `Engine/Nodes/Scene/TexturePaintBase.cpp` (notePaintBusy, pollPaintIdle, the bake completion ~5200-5222, commitStroke)
   - approach: call `pollPaintIdle()` at the end of the completion and of commitStroke; keep the timer only as a fallback.
   - verify: a gtest asserts paintIdle is true in the same event-loop turn as the final land.

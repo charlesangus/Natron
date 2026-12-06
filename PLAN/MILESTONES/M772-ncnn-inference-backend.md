@@ -40,6 +40,9 @@ Adds ncnn as the inference backend behind M771 - Inference Backend Interface, on
 - 2026-12-05 — Manifest schema 2 replaces the four ncnn models' packages in place under their existing ids; `resolve()` returns the `.ncnn.param` first and hides the `.bin`, so callers are unchanged. `tools/ai/update-manifest.py` still emits only ONNX entries: whoever next regenerates the manifest (M806 - ncnn Flow Model Re-export) must teach it ncnn entries or merge them by hand (README says so).
 - 2026-12-05 — Vulkan (P2.T2): ncnn has no UUID accessor, so the UUID is read from ncnn's physical device; Auto uses Natron's compute GPU when it is hardware, else CPU; open failure on Vulkan and minimum-tile OOM both fall back to CPU with a once-per-model warning; `InferenceBackend::shutdown()` clears sessions then releases ncnn's GPU instance from `~AppManager`. ncnn fp16 now defaults off on CPU too (accuracy first; OpenVINO takes CPU in M773).
 
+- 2026-12-06 — The flow test fixtures (flow-constant, flow-order, flow-position, flow-iterations) get no ncnn equivalents here: VectorGenerator keeps its `.onnx` flow fixtures until M806 - ncnn Flow Model Re-export, so `make-test-models.py` emits ncnn versions only of identity, identity-64, scale2 and the upscales (review finding on PR #601).
+- 2026-12-06 — Review round 1 on PR #601 (Claude opus; Codex out of quota): 13 findings, 12 fixed in 6a49e408c9, the fixture note above recorded here. Auto with no Natron hardware GPU now runs on CPU; a Vulkan OOM fallback to CPU sticks for the session; the Preferences "AI Detected Providers" label lists ncnn devices.
+
 ## Phase 772.1: Build ncnn
 
 - [x] M772.P1.T1 — Fetch and build ncnn in fetch-assets.sh

@@ -26,24 +26,35 @@
 #include "USDComponentOutput.h"
 
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QMetaObject>
+#include <QRegularExpression>
 #include <QString>
 #include <QStringList>
 
+#include "Engine/AppInstance.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/ContentHasher.h"
+#include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Nodes/Scene/SceneComponent.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/ScenePayloadImpl.h"
+#include "Engine/Nodes/Scene/USDWriteExportPlan.h"
+#include "Engine/Nodes/Scene/USDWriteFiles.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
+#include "Engine/Project.h"
 #include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
@@ -197,6 +208,130 @@ makeOptions(const std::vector<std::string>& names)
 }
 
 const std::size_t kMemoCapacity = 8;
+
+void
+setSecretAndDisabled(const KnobIPtr& knob,
+                     bool secret)
+{
+    if (!knob) {
+        return;
+    }
+    knob->setSecret(secret);
+    knob->setAllDimensionsEnabled(!secret);
+}
+
+bool
+isUsdFileName(const QString& name)
+{
+    const QString extension = QFileInfo(name).suffix().toLower();
+
+    return (extension == QString::fromUtf8("usd")) || (extension == QString::fromUtf8("usda")) || (extension == QString::fromUtf8("usdc"));
+}
+
+bool
+leavesDirectory(const QString& cleanedRelativePath)
+{
+    return (cleanedRelativePath == QString::fromUtf8("..")) || cleanedRelativePath.startsWith(QString::fromUtf8("../"));
+}
+
+/**
+ * @brief How the top file names a file the payload depends on: ./ and the path relative to the
+ * folder dir for a file inside it, as pathMode says for any other. Paths that are not absolute,
+ * which name no file, are kept as they are.
+ **/
+std::string
+dependencyAssetPath(const std::string& path,
+                    const QString& dir,
+                    USDWrite::PathModeEnum pathMode)
+{
+    const QString qpath = QString::fromStdString(path);
+
+    if (!QDir::isAbsolutePath(qpath)) {
+        return path;
+    }
+    const QString absolute = QDir::cleanPath(qpath);
+    const QString relative = QDir(dir).relativeFilePath(absolute);
+    // Across file systems with no common root a path cannot be made relative.
+    const bool canBeRelative = !relative.isEmpty() && QDir::isRelativePath(relative);
+    if (canBeRelative && !leavesDirectory(relative)) {
+        return (QString::fromUtf8("./") + relative).toStdString();
+    }
+    if (canBeRelative && (pathMode == USDWrite::ePathModeRelative)) {
+        return relative.toStdString();
+    }
+
+    return absolute.toStdString();
+}
+
+/**
+ * @brief The comparison paths (UsdExportLayout::comparisonPath()) of the files scene reads: those
+ * its layers, the layers they depend on and the stacks they reference compose, those that cannot
+ * be opened and those named by payload arcs, loaded or not.
+ **/
+void
+collectReadFiles(const ScenePayload& scene,
+                 std::set<const PXR_NS::SdfLayer*>* visited,
+                 std::set<QString>* files)
+{
+    const auto addPath = [files](const std::string& path) {
+        if (!path.empty()) {
+            files->insert(UsdExportLayout::comparisonPath(QString::fromStdString(path)));
+        }
+    };
+
+    for (const SceneLayerEntry& entry : SceneOps::getLayers(scene)) {
+        std::vector<PXR_NS::SdfLayerRefPtr> layers(1, entry.layer);
+        if (entry.dependencies) {
+            layers.insert(layers.end(), entry.dependencies->layers.begin(), entry.dependencies->layers.end());
+        }
+        for (const PXR_NS::SdfLayerRefPtr& layer : layers) {
+            if (!layer || !visited->insert(get_pointer(layer)).second) {
+                continue;
+            }
+            std::vector<std::string> missing;
+            std::vector<std::string> payloads;
+            for (const PXR_NS::SdfLayerRefPtr& fileLayer : SceneOps::getFileLayerClosure(layer, &missing, &payloads)) {
+                if (fileLayer && !fileLayer->IsAnonymous()) {
+                    addPath(fileLayer->GetRealPath());
+                }
+            }
+            for (const std::string& path : missing) {
+                addPath(path);
+            }
+            for (const std::string& path : payloads) {
+                addPath(path);
+            }
+        }
+        if (entry.dependencies) {
+            for (const ScenePayload& stack : entry.dependencies->stacks) {
+                collectReadFiles(stack, visited, files);
+            }
+        }
+    }
+}
+
+// The root layer metadata a variant layer copies from the top file it sublayers.
+void
+copyStageMetadata(const PXR_NS::SdfLayerRefPtr& from,
+                  const PXR_NS::SdfLayerRefPtr& to)
+{
+    const PXR_NS::SdfPath root = PXR_NS::SdfPath::AbsoluteRootPath();
+    const PXR_NS::TfToken fields[] = {
+        PXR_NS::UsdGeomTokens->upAxis,
+        PXR_NS::UsdGeomTokens->metersPerUnit,
+        PXR_NS::SdfFieldKeys->TimeCodesPerSecond,
+        PXR_NS::SdfFieldKeys->FramesPerSecond,
+        PXR_NS::SdfFieldKeys->StartTimeCode,
+        PXR_NS::SdfFieldKeys->EndTimeCode,
+    };
+
+    for (const PXR_NS::TfToken& field : fields) {
+        PXR_NS::VtValue value;
+        if (from->HasField(root, field, &value)) {
+            to->SetField(root, field, value);
+        }
+    }
+}
 } // anonymous namespace
 
 struct USDComponentOutput::Memo {
@@ -253,10 +388,39 @@ USDComponentOutput::getRootPath() const
     return "/" + name;
 }
 
+std::string
+USDComponentOutput::getDefaultLocation() const
+{
+    KnobStringPtr rootKnob = _rootPrim.lock();
+    const std::string name = rootKnob ? rootKnob->getValue() : getDefaultRootPrim();
+
+    return "assets/" + name + "/" + name + ".usd";
+}
+
+void
+USDComponentOutput::followRootPrim()
+{
+    KnobOutputFilePtr location = _location.lock();
+    if (!location) {
+        return;
+    }
+    const std::string newDefault = getDefaultLocation();
+    const std::string oldDefault = location->getDefaultValue(0);
+    if (oldDefault == newDefault) {
+        return;
+    }
+    if (location->getValue() == oldDefault) {
+        location->setDefaultValue(newDefault);
+    } else {
+        location->setDefaultValueWithoutApplying(newDefault);
+    }
+}
+
 void
 USDComponentOutput::onScriptNameChanged(const std::string& /*fullyQualifiedName*/)
 {
     followSceneNodeRename(_rootPrim.lock(), getDefaultRootPrim());
+    followRootPrim();
 }
 
 void
@@ -330,7 +494,151 @@ USDComponentOutput::initializeKnobs()
     assetVersion->setAnimationEnabled(false);
     page->addKnob(assetVersion);
     _assetVersion = assetVersion;
-}
+
+    KnobPagePtr outputPage = createKnob<KnobPage>(tr("Output"));
+
+    KnobOutputFilePtr location = createKnob<KnobOutputFile>(tr("Location"));
+    location->setName(kUSDComponentOutputParamLocation);
+    location->turnOffSequences();
+    location->setFileExtensions({ "usd", "usda", "usdc" });
+    location->setHintToolTip(tr("The component's top file, which a scene references, in the component's folder: its "
+                                "directory holds the other files. It follows Root Prim until you type another. The "
+                                "files the node names are overwritten."));
+    location->setAnimationEnabled(false);
+    location->setDefaultValue(getDefaultLocation());
+    outputPage->addKnob(location);
+    _location = location;
+
+    const auto createLayerKnob = [this, &outputPage](const QString& label, const char* name, const QString& toolTip, const char* defaultName) {
+        KnobStringPtr knob = createKnob<KnobString>(label.toStdString());
+        knob->setName(name);
+        knob->setHintToolTip(toolTip);
+        knob->setAnimationEnabled(false);
+        knob->setDefaultValue(defaultName);
+        outputPage->addKnob(knob);
+
+        return knob;
+    };
+    const QString layerNameRule = tr(" A file name relative to Location's directory, ending in .usd, .usda or .usdc.");
+    _payloadLayer = createLayerKnob(tr("Payload Layer"), kUSDComponentOutputParamPayloadLayer,
+                                    tr("The file the top file loads as its payload, which references the parts.") + layerNameRule,
+                                    "payload.usdc");
+    _geometryLayer = createLayerKnob(tr("Geometry Layer"), kUSDComponentOutputParamGeometryLayer,
+                                     tr("The file holding the component's geometry.") + layerNameRule, "geo.usdc");
+    _materialLayer = createLayerKnob(tr("Material Layer"), kUSDComponentOutputParamMaterialLayer,
+                                     tr("The file holding the component's materials.") + layerNameRule, "mtl.usdc");
+    _extraLayer = createLayerKnob(tr("Extra Layer"), kUSDComponentOutputParamExtraLayer,
+                                  tr("The file holding every other edit of the parts, written only when there are some: "
+                                     "a file of this name an earlier write left is removed when there are none.")
+                                      + layerNameRule,
+                                  "extra.usdc");
+
+    KnobChoicePtr pathMode = createKnob<KnobChoice>(tr("Path Mode"));
+    pathMode->setName(kUSDComponentOutputParamPathMode);
+    pathMode->setHintToolTip(tr("How the component's files refer to files outside its folder, such as textures and the "
+                                "USD files the parts read. The component's own files always refer to each other "
+                                "relatively, so the folder can move as a whole."));
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("relative", tr("Relative").toStdString(),
+                                       tr("Relative to the written file's directory, so the files can move together. A path "
+                                          "that cannot be made relative is written absolute.")
+                                           .toStdString()));
+        options.push_back(ChoiceOption("absolute", tr("Absolute").toStdString(),
+                                       tr("Absolute, so the written file can move on its own.").toStdString()));
+        pathMode->populateChoices(options);
+    }
+    pathMode->setDefaultValue(USDWrite::ePathModeRelative);
+    pathMode->setAnimationEnabled(false);
+    outputPage->addKnob(pathMode);
+    _pathMode = pathMode;
+
+    KnobChoicePtr frameRange = createKnob<KnobChoice>(tr("Frame Range"));
+    frameRange->setName(kUSDComponentOutputParamFrameRange);
+    frameRange->setHintToolTip(tr("The frames whose time samples are written. Samples outside it are dropped, with samples "
+                                  "added at its ends so the animation over it is unchanged."));
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("project", tr("Project").toStdString(),
+                                       tr("The project's frame range.").toStdString()));
+        options.push_back(ChoiceOption("manual", tr("Manual").toStdString(),
+                                       tr("First Frame to Last Frame.").toStdString()));
+        frameRange->populateChoices(options);
+    }
+    frameRange->setDefaultValue(USDWrite::eFrameRangeProject);
+    frameRange->setAnimationEnabled(false);
+    outputPage->addKnob(frameRange);
+    _frameRange = frameRange;
+
+    KnobIntPtr firstFrame = createKnob<KnobInt>(tr("First Frame"));
+    firstFrame->setName(kUSDComponentOutputParamFirstFrame);
+    firstFrame->setHintToolTip(tr("The first frame to write, when the frame range is Manual."));
+    firstFrame->setDefaultValue(0);
+    firstFrame->setAnimationEnabled(false);
+    firstFrame->disableSlider();
+    firstFrame->setAddNewLine(false);
+    outputPage->addKnob(firstFrame);
+    _firstFrame = firstFrame;
+
+    KnobIntPtr lastFrame = createKnob<KnobInt>(tr("Last Frame"));
+    lastFrame->setName(kUSDComponentOutputParamLastFrame);
+    lastFrame->setHintToolTip(tr("The last frame to write, when the frame range is Manual."));
+    lastFrame->setDefaultValue(0);
+    lastFrame->setAnimationEnabled(false);
+    lastFrame->disableSlider();
+    outputPage->addKnob(lastFrame);
+    _lastFrame = lastFrame;
+
+    KnobBoolPtr exportLiveTextures = createKnob<KnobBool>(tr("Export Live Textures"));
+    exportLiveTextures->setName(kUSDComponentOutputParamExportLiveTextures);
+    exportLiveTextures->setHintToolTip(tr("Renders the images a USDPreviewSurface's image inputs feed the component to OpenEXR "
+                                          "files in <top file name>_textures beside the top file, one per frame for an image "
+                                          "that changes over time, and points the materials at them. Off, the files name the "
+                                          "images as only this Natron session can read them."));
+    exportLiveTextures->setDefaultValue(true);
+    exportLiveTextures->setAnimationEnabled(false);
+    outputPage->addKnob(exportLiveTextures);
+    _exportLiveTextures = exportLiveTextures;
+
+    KnobBoolPtr variantLayers = createKnob<KnobBool>(tr("Variant Layers"));
+    variantLayers->setName(kUSDComponentOutputParamVariantLayers);
+    variantLayers->setHintToolTip(tr("Also writes, for each variant of Variant Layers Set, a file that sublayers the top file "
+                                     "with that variant selected, so that a scene can reference one variant by file name: "
+                                     "<top file name>_<variant>.usd in Variant Layers Directory. Files of those names an "
+                                     "earlier write left that this one does not produce are removed."));
+    variantLayers->setDefaultValue(false);
+    variantLayers->setAnimationEnabled(false);
+    outputPage->addKnob(variantLayers);
+    _variantLayers = variantLayers;
+
+    KnobStringPtr variantLayersSet = createKnob<KnobString>(tr("Variant Layers Set"));
+    variantLayersSet->setName(kUSDComponentOutputParamVariantLayersSet);
+    variantLayersSet->setHintToolTip(tr("The variant set of the component that Variant Layers writes a file per variant of."));
+    variantLayersSet->setDefaultValue(kComponentGeometryVariantSet);
+    variantLayersSet->setAnimationEnabled(false);
+    outputPage->addKnob(variantLayersSet);
+    _variantLayersSet = variantLayersSet;
+
+    KnobStringPtr variantLayersDirectory = createKnob<KnobString>(tr("Variant Layers Directory"));
+    variantLayersDirectory->setName(kUSDComponentOutputParamVariantLayersDirectory);
+    variantLayersDirectory->setHintToolTip(tr("The directory, relative to Location's and inside it, that Variant Layers writes to."));
+    variantLayersDirectory->setDefaultValue("variants");
+    variantLayersDirectory->setAnimationEnabled(false);
+    outputPage->addKnob(variantLayersDirectory);
+    _variantLayersDirectory = variantLayersDirectory;
+
+    KnobBoolPtr recordDependencies = createKnob<KnobBool>(tr("Record Dependencies"));
+    recordDependencies->setName(kUSDComponentOutputParamRecordDependencies);
+    recordDependencies->setHintToolTip(tr("Lists in the root prim's asset info, as payloadAssetDependencies, every file the "
+                                          "payload brings in: the part layers, the USD files they read and their textures, so "
+                                          "that a tool can gather the component without opening it."));
+    recordDependencies->setDefaultValue(true);
+    recordDependencies->setAnimationEnabled(false);
+    outputPage->addKnob(recordDependencies);
+    _recordDependencies = recordDependencies;
+
+    refreshKnobsEnabled();
+} // USDComponentOutput::initializeKnobs
 
 void
 USDComponentOutput::refreshKnobsEnabled()
@@ -343,21 +651,60 @@ USDComponentOutput::refreshKnobsEnabled()
             menu->setAllDimensionsEnabled(enabled);
         }
     }
+
+    KnobChoicePtr frameRange = _frameRange.lock();
+    const bool manual = frameRange && (frameRange->getValue() == USDWrite::eFrameRangeManual);
+    setSecretAndDisabled(_firstFrame.lock(), !manual);
+    setSecretAndDisabled(_lastFrame.lock(), !manual);
+
+    KnobBoolPtr variantLayers = _variantLayers.lock();
+    const bool writesVariants = variantLayers && variantLayers->getValue();
+    for (const KnobStringPtr& knob : { _variantLayersSet.lock(), _variantLayersDirectory.lock() }) {
+        if (knob) {
+            knob->setAllDimensionsEnabled(writesVariants);
+        }
+    }
 }
 
 bool
 USDComponentOutput::knobChanged(KnobI* k,
-                                ValueChangedReasonEnum /*reason*/,
+                                ValueChangedReasonEnum reason,
                                 ViewSpec /*view*/,
                                 double /*time*/,
                                 bool /*originatedFromMainThread*/)
 {
-    KnobBoolPtr setDefaults = _setDefaultVariants.lock();
+    if (reason == eValueChangedReasonTimeChanged) {
+        return false;
+    }
+    KnobStringPtr rootPrim = _rootPrim.lock();
+    if (rootPrim && (k == rootPrim.get())) {
+        followRootPrim();
 
-    if (setDefaults && (k == setDefaults.get())) {
+        return true;
+    }
+    KnobChoicePtr frameRange = _frameRange.lock();
+    if (frameRange && (k == frameRange.get())) {
+        KnobIntPtr firstFrame = _firstFrame.lock();
+        KnobIntPtr lastFrame = _lastFrame.lock();
+        // Switching to Manual starts from the project's range rather than from 0 to 0.
+        if ((frameRange->getValue() == USDWrite::eFrameRangeManual) && firstFrame && lastFrame && (firstFrame->getValue() == 0) && (lastFrame->getValue() == 0)) {
+            double first = 0.;
+            double last = 0.;
+            getApp()->getFrameRange(&first, &last);
+            firstFrame->setValue((int)std::floor(first));
+            lastFrame->setValue((int)std::floor(last));
+        }
         refreshKnobsEnabled();
 
         return true;
+    }
+    const KnobIPtr toggles[] = { _setDefaultVariants.lock(), _variantLayers.lock() };
+    for (const KnobIPtr& toggle : toggles) {
+        if (toggle && (k == toggle.get())) {
+            refreshKnobsEnabled();
+
+            return true;
+        }
     }
 
     return false;
@@ -367,8 +714,33 @@ void
 USDComponentOutput::onKnobsLoaded()
 {
     NativeEffectBase::onKnobsLoaded();
+    followRootPrim();
     refreshKnobsEnabled();
     scheduleMenuRefresh();
+}
+
+void
+USDComponentOutput::getFrameRange(double* first,
+                                  double* last)
+{
+    KnobChoicePtr frameRange = _frameRange.lock();
+    KnobIntPtr firstFrame = _firstFrame.lock();
+    KnobIntPtr lastFrame = _lastFrame.lock();
+
+    if (frameRange && (frameRange->getValue() == USDWrite::eFrameRangeManual) && firstFrame && lastFrame) {
+        *first = firstFrame->getValue();
+        *last = lastFrame->getValue();
+    } else {
+        getApp()->getFrameRange(first, last);
+    }
+}
+
+bool
+USDComponentOutput::dependsOnProjectFrameRange() const
+{
+    KnobChoicePtr frameRange = _frameRange.lock();
+
+    return !frameRange || (frameRange->getValue() != USDWrite::eFrameRangeManual);
 }
 
 void
@@ -509,14 +881,321 @@ USDComponentOutput::mapSceneInputReach(int inputNb,
 }
 
 StatusEnum
-USDComponentOutput::writeFrameRange(int /*firstFrame*/,
-                                    int /*lastFrame*/,
-                                    ViewIdx /*view*/)
+USDComponentOutput::writeFrameRange(int firstFrame,
+                                    int lastFrame,
+                                    ViewIdx view)
 {
-    setPersistentMessage(eMessageTypeError, tr("Writing the component's folder is not available yet.").toStdString());
+    const auto fail = [this](const QString& message) {
+        setPersistentMessage(eMessageTypeError, message.toStdString());
 
-    return eStatusFailed;
-}
+        return eStatusFailed;
+    };
+
+    std::string usdError;
+    if (!SceneOps::checkUsdRuntime(&usdError)) {
+        return fail(QString::fromStdString(usdError));
+    }
+    if (firstFrame > lastFrame) {
+        return fail(tr("The frame range is empty: the first frame, %1, is after the last, %2.").arg(firstFrame).arg(lastFrame));
+    }
+
+    KnobStringPtr rootKnob = _rootPrim.lock();
+    KnobOutputFilePtr locationKnob = _location.lock();
+    KnobStringPtr payloadKnob = _payloadLayer.lock();
+    KnobStringPtr geometryKnob = _geometryLayer.lock();
+    KnobStringPtr materialKnob = _materialLayer.lock();
+    KnobStringPtr extraKnob = _extraLayer.lock();
+    KnobChoicePtr pathModeKnob = _pathMode.lock();
+    KnobBoolPtr exportLiveTexturesKnob = _exportLiveTextures.lock();
+    KnobBoolPtr variantLayersKnob = _variantLayers.lock();
+    KnobStringPtr variantSetKnob = _variantLayersSet.lock();
+    KnobStringPtr variantDirectoryKnob = _variantLayersDirectory.lock();
+    KnobBoolPtr recordDependenciesKnob = _recordDependencies.lock();
+    if (!rootKnob || !locationKnob || !payloadKnob || !geometryKnob || !materialKnob || !extraKnob || !pathModeKnob || !exportLiveTexturesKnob || !variantLayersKnob || !variantSetKnob || !variantDirectoryKnob || !recordDependenciesKnob) {
+        return fail(tr("The node is being destroyed"));
+    }
+
+    const QString pattern = locationKnob->generateFileNameAtTime(firstFrame, view);
+    if (pattern.isEmpty()) {
+        return fail(tr("No file to write: set Location."));
+    }
+    const QString topPath = QDir::cleanPath(QDir::current().absoluteFilePath(pattern));
+    if (!isUsdFileName(topPath)) {
+        return fail(tr("%1 is not a USD file name: it must end in .usd, .usda or .usdc.").arg(topPath));
+    }
+    const QFileInfo topInfo(topPath);
+    const QString dir = topInfo.absolutePath();
+    const QString baseName = topInfo.completeBaseName();
+
+    struct NamedFile {
+        QString label;
+        QString path;
+    };
+    std::vector<NamedFile> named;
+    named.push_back(NamedFile { tr("Location"), topPath });
+    enum { ePayload = 0,
+           eGeometry,
+           eMaterial,
+           eExtra,
+           eLayerCount };
+    const std::pair<QString, KnobStringPtr> layerKnobs[eLayerCount] = {
+        { tr("Payload Layer"), payloadKnob },
+        { tr("Geometry Layer"), geometryKnob },
+        { tr("Material Layer"), materialKnob },
+        { tr("Extra Layer"), extraKnob },
+    };
+    QString layerNames[eLayerCount];
+    QString layerPaths[eLayerCount];
+    for (int i = 0; i < eLayerCount; ++i) {
+        const QString name = QString::fromStdString(layerKnobs[i].second->getValue());
+        const QString cleaned = QDir::cleanPath(name);
+        if (name.isEmpty() || !QDir::isRelativePath(name) || leavesDirectory(cleaned) || !isUsdFileName(cleaned)) {
+            return fail(tr("%1 must name a file inside Location's directory, relative to it, ending in .usd, .usda or .usdc.").arg(layerKnobs[i].first));
+        }
+        layerNames[i] = cleaned;
+        layerPaths[i] = QDir::cleanPath(QDir(dir).absoluteFilePath(cleaned));
+        named.push_back(NamedFile { layerKnobs[i].first, layerPaths[i] });
+    }
+
+    const bool writeVariants = variantLayersKnob->getValue();
+    const std::string variantSet = variantSetKnob->getValue();
+    const QString variantDirName = QDir::cleanPath(QString::fromStdString(variantDirectoryKnob->getValue()));
+    // Location's own directory is excluded: the sweep of stale variant layers would otherwise
+    // reach the files beside the top file.
+    const bool variantDirValid = !variantDirName.isEmpty() && (variantDirName != QString::fromUtf8(".")) && QDir::isRelativePath(variantDirName) && !leavesDirectory(variantDirName);
+    const QString variantDir = variantDirValid ? QDir::cleanPath(QDir(dir).absoluteFilePath(variantDirName)) : QString();
+    if (writeVariants) {
+        if (variantSet.empty()) {
+            return fail(tr("Variant Layers Set is empty: name the variant set to write a layer per variant of."));
+        }
+        if (!variantDirValid) {
+            return fail(tr("Variant Layers Directory must name a directory inside Location's, relative to it."));
+        }
+    }
+
+    ScenePayload scene;
+    std::string sceneError;
+    if (evaluateScene(EvaluateSceneArgs(firstFrame, view), &scene, &sceneError) != eRenderRoIRetCodeOk) {
+        if (aborted()) {
+            return eStatusFailed;
+        }
+
+        return fail(sceneError.empty() ? tr("The component could not be assembled.") : QString::fromStdString(sceneError));
+    }
+    const std::vector<SceneLayerEntry> entries = SceneOps::getLayers(scene);
+    const std::shared_ptr<const SceneLayerDependencies> dependencies = (entries.size() == 1) ? entries.front().dependencies : nullptr;
+    if (!dependencies || (dependencies->layers.size() < 3) || dependencies->stacks.empty()) {
+        return fail(tr("The component could not be assembled."));
+    }
+    // In the order renderScene() keeps them.
+    const PXR_NS::SdfLayerRefPtr partLayers[eLayerCount] = {
+        dependencies->layers[0],
+        dependencies->layers[1],
+        dependencies->layers[2],
+        (dependencies->layers.size() > 3) ? dependencies->layers[3] : PXR_NS::SdfLayerRefPtr(),
+    };
+    const ScenePayload& input = dependencies->stacks.front();
+    const std::string rootName = rootKnob->getValue();
+    const PXR_NS::TfToken rootToken(rootName);
+
+    std::vector<std::string> variants;
+    if (writeVariants) {
+        std::vector<VariantSetNames> sets;
+        const PXR_NS::SdfPath assetPath = PXR_NS::SdfPath::AbsoluteRootPath().AppendChild(PXR_NS::TfToken(kComponentWorkingRoot));
+        for (int i = eGeometry; i < eLayerCount; ++i) {
+            if (partLayers[i]) {
+                collectVariantSets(partLayers[i]->GetPrimAtPath(assetPath), &sets);
+            }
+        }
+        const VariantSetNames* found = findSet(sets, variantSet);
+        if (!found || found->names.empty()) {
+            return fail(tr("The component has no variant set %1 for Variant Layers to write a layer per variant of.").arg(QString::fromStdString(variantSet)));
+        }
+        variants = found->names;
+    }
+    std::vector<QString> variantPaths;
+    for (const std::string& variant : variants) {
+        const QString variantName = QString::fromStdString(variant);
+        variantPaths.push_back(QDir::cleanPath(QDir(variantDir).absoluteFilePath(baseName + QLatin1Char('_') + variantName + QString::fromUtf8(".usd"))));
+        named.push_back(NamedFile { tr("The variant layer of %1").arg(variantName), variantPaths.back() });
+    }
+
+    std::map<QString, QString> labelOfPath;
+    for (const NamedFile& file : named) {
+        const std::pair<std::map<QString, QString>::iterator, bool> inserted = labelOfPath.emplace(UsdExportLayout::comparisonPath(file.path), file.label);
+        if (!inserted.second) {
+            return fail(tr("%1 and %2 both name %3: each file of the component needs a name of its own.").arg(inserted.first->second, file.label, file.path));
+        }
+    }
+    {
+        std::set<const PXR_NS::SdfLayer*> visited;
+        std::set<QString> readFiles;
+        collectReadFiles(input, &visited, &readFiles);
+        for (const NamedFile& file : named) {
+            if (readFiles.count(UsdExportLayout::comparisonPath(file.path)) > 0) {
+                return fail(tr("The input scene reads %1, which %2 names: the component cannot overwrite a file it is made from.").arg(file.path, file.label));
+            }
+        }
+    }
+    if (aborted()) {
+        return eStatusFailed;
+    }
+
+    ExportSettings settings;
+    settings.outputPath = topPath;
+    settings.exportMode = USDWrite::eExportModeLayered;
+    const USDWrite::PathModeEnum pathMode = (pathModeKnob->getValue() == (int)USDWrite::ePathModeAbsolute) ? USDWrite::ePathModeAbsolute : USDWrite::ePathModeRelative;
+    settings.pathMode = pathMode;
+    settings.exportLiveTextures = exportLiveTexturesKnob->getValue();
+    settings.firstFrame = firstFrame;
+    settings.lastFrame = lastFrame;
+    settings.view = view;
+    AppInstancePtr app = getApp();
+    settings.fps = (app && app->getProject()) ? app->getProject()->getProjectFrameRate() : 24.;
+    if (app && app->getProject()) {
+        settings.views = app->getProject()->getProjectViewNames();
+        app->getProject()->getEnvironmentVariables(settings.env);
+    }
+    for (int i = 0; i < eLayerCount; ++i) {
+        if (partLayers[i]) {
+            settings.stackPaths[partLayers[i]->GetIdentifier()] = layerNames[i];
+        }
+    }
+
+    std::vector<PXR_NS::SdfLayerRefPtr> variantLayers;
+    const std::string topFromVariants = QDir(variantDir).relativeFilePath(topPath).toStdString();
+    for (const std::string& variant : variants) {
+        const PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::CreateAnonymous("component-variant");
+        layer->SetSubLayerPaths(std::vector<std::string>(1, topFromVariants));
+        layer->SetDefaultPrim(rootToken);
+        const PXR_NS::SdfPrimSpecHandle over = PXR_NS::SdfPrimSpec::New(layer, rootName, PXR_NS::SdfSpecifierOver);
+        if (!over) {
+            return fail(tr("USD could not author the variant layer of %1.").arg(QString::fromStdString(variant)));
+        }
+        over->SetVariantSelection(variantSet, variant);
+        variantLayers.push_back(layer);
+    }
+    if (aborted()) {
+        return eStatusFailed;
+    }
+
+    if (!QDir().mkpath(dir)) {
+        return fail(tr("Cannot create the directory %1.").arg(dir));
+    }
+    UsdExport::ExportReport report;
+    if (!UsdExport::writeScene(scene, settings, &report)) {
+        return fail(report.error);
+    }
+    QStringList warnings = report.warnings;
+
+    // The export rewrites every asset path against the working directory, the asset identifier
+    // among them, and the payload's dependencies are only known once its files exist.
+    PXR_NS::TfErrorMark mark;
+    const PXR_NS::SdfLayerRefPtr top = PXR_NS::SdfLayer::OpenAsAnonymous(topPath.toStdString());
+    const PXR_NS::SdfPrimSpecHandle rootSpec = top ? top->GetPrimAtPath(PXR_NS::SdfPath::AbsoluteRootPath().AppendChild(rootToken)) : PXR_NS::SdfPrimSpecHandle();
+    if (!rootSpec) {
+        const std::string errors = UsdExportLayout::takeUsdErrors(mark);
+
+        return fail(tr("Cannot read %1 back%2").arg(topPath).arg(errors.empty() ? QString::fromUtf8(".") : QString::fromUtf8(": ") + QString::fromStdString(errors)));
+    }
+    rootSpec->SetAssetInfo(PXR_NS::UsdModelAPIAssetInfoKeys->identifier.GetString(), PXR_NS::VtValue(PXR_NS::SdfAssetPath((QString::fromUtf8("./") + topInfo.fileName()).toStdString())));
+    if (recordDependenciesKnob->getValue()) {
+        std::vector<PXR_NS::SdfLayerRefPtr> dependencyLayers;
+        std::vector<std::string> assets;
+        std::vector<std::string> unresolved;
+        PXR_NS::UsdUtilsComputeAllDependencies(PXR_NS::SdfAssetPath(layerPaths[ePayload].toStdString()), &dependencyLayers, &assets, &unresolved);
+        const QString payloadKey = UsdExportLayout::comparisonPath(layerPaths[ePayload]);
+        std::set<std::string> paths;
+        for (const PXR_NS::SdfLayerRefPtr& layer : dependencyLayers) {
+            if (!layer || layer->IsAnonymous() || layer->GetRealPath().empty()) {
+                continue;
+            }
+            if (UsdExportLayout::comparisonPath(QString::fromStdString(layer->GetRealPath())) != payloadKey) {
+                paths.insert(dependencyAssetPath(layer->GetRealPath(), dir, pathMode));
+            }
+        }
+        for (const std::string& asset : assets) {
+            paths.insert(dependencyAssetPath(asset, dir, pathMode));
+        }
+        for (const std::string& path : unresolved) {
+            warnings += tr("The component's payload names %1, which cannot be found.").arg(QString::fromStdString(path));
+        }
+        PXR_NS::VtArray<PXR_NS::SdfAssetPath> recorded;
+        for (const std::string& path : paths) {
+            recorded.push_back(PXR_NS::SdfAssetPath(path));
+        }
+        rootSpec->SetAssetInfo(PXR_NS::UsdModelAPIAssetInfoKeys->payloadAssetDependencies.GetString(), PXR_NS::VtValue(recorded));
+        // What could not be resolved is warned about above.
+        mark.Clear();
+    }
+    if (!top->Export(topPath.toStdString())) {
+        const std::string errors = UsdExportLayout::takeUsdErrors(mark);
+
+        return fail(tr("Cannot write %1%2").arg(topPath).arg(errors.empty() ? QString::fromUtf8(".") : QString::fromUtf8(": ") + QString::fromStdString(errors)));
+    }
+
+    if (!variantLayers.empty() && !QDir().mkpath(variantDir)) {
+        return fail(tr("Cannot create the directory %1.").arg(variantDir));
+    }
+    for (std::size_t i = 0; i < variantLayers.size(); ++i) {
+        copyStageMetadata(top, variantLayers[i]);
+        if (!variantLayers[i]->Export(variantPaths[i].toStdString())) {
+            const std::string errors = UsdExportLayout::takeUsdErrors(mark);
+
+            return fail(tr("Cannot write %1%2").arg(variantPaths[i]).arg(errors.empty() ? QString::fromUtf8(".") : QString::fromUtf8(": ") + QString::fromStdString(errors)));
+        }
+    }
+
+    std::set<QString> written;
+    written.insert(UsdExportLayout::comparisonPath(topPath));
+    for (const QString& path : report.files) {
+        written.insert(UsdExportLayout::comparisonPath(path));
+    }
+    for (const QString& path : variantPaths) {
+        written.insert(UsdExportLayout::comparisonPath(path));
+    }
+    QStringList stale;
+    if (!partLayers[eExtra]) {
+        stale += layerPaths[eExtra];
+    }
+    if (variantDirValid && QDir(variantDir).exists()) {
+        const QRegularExpression variantLayerName(QString::fromUtf8("^") + QRegularExpression::escape(baseName + QLatin1Char('_')) + QString::fromUtf8(".+\\.usd$"));
+        const QDir variantsDir(variantDir);
+        for (const QString& name : variantsDir.entryList(QDir::Files)) {
+            if (variantLayerName.match(name).hasMatch()) {
+                stale += variantsDir.absoluteFilePath(name);
+            }
+        }
+    }
+    for (const QString& path : stale) {
+        if (QFileInfo(path).isFile() && (written.count(UsdExportLayout::comparisonPath(path)) == 0) && !QFile::remove(path)) {
+            warnings += tr("Cannot remove %1, which an earlier write of the component left.").arg(path);
+        }
+    }
+
+    std::vector<PXR_NS::SdfLayerRefPtr> open;
+    QStringList rewritten { topPath };
+    for (const QString& path : variantPaths) {
+        rewritten += path;
+    }
+    for (const QString& path : rewritten) {
+        const PXR_NS::SdfLayerHandle layer = PXR_NS::SdfLayer::Find(path.toStdString());
+        if (layer && !SceneOps::isStalePendingLayer(PXR_NS::SdfLayerRefPtr(layer))) {
+            open.push_back(PXR_NS::SdfLayerRefPtr(layer));
+        }
+    }
+    std::string reloadError;
+    if (!open.empty() && !SceneOps::reloadFileLayers(open, &reloadError)) {
+        return fail(tr("The component was written, but the files open in this session could not be read again: %1").arg(QString::fromStdString(reloadError)));
+    }
+
+    clearPersistentMessage(false);
+    if (!warnings.isEmpty()) {
+        setPersistentMessage(eMessageTypeWarning, warnings.join(QLatin1Char('\n')).toStdString());
+    }
+
+    return eStatusOK;
+} // USDComponentOutput::writeFrameRange
 
 StatusEnum
 USDComponentOutput::renderScene(const SceneRenderActionArgs& args,
@@ -544,6 +1223,12 @@ USDComponentOutput::renderScene(const SceneRenderActionArgs& args,
     options.assetVersion = assetVersionKnob->getValue();
     options.classInherits = classKnob->getValue();
     options.instanceable = instanceableKnob->getValue();
+    if (KnobOutputFilePtr location = _location.lock()) {
+        const QString fileName = QFileInfo(QString::fromStdString(location->getValue())).fileName();
+        if (!fileName.isEmpty()) {
+            options.assetIdentifier = (QString::fromUtf8("./") + fileName).toStdString();
+        }
+    }
     const bool setDefaults = setDefaultsKnob->getValue();
     const std::string geometryChoice = geometryKnob->getActiveEntry().id;
     const std::string materialChoice = materialKnob->getActiveEntry().id;
@@ -587,6 +1272,7 @@ USDComponentOutput::renderScene(const SceneRenderActionArgs& args,
     optionsHasher.appendString(options.name);
     optionsHasher.appendString(options.assetName);
     optionsHasher.appendString(options.assetVersion);
+    optionsHasher.appendString(options.assetIdentifier);
     optionsHasher.appendBool(options.classInherits);
     optionsHasher.appendBool(options.instanceable);
     optionsHasher.appendU64(options.defaultVariants.size());

@@ -27,12 +27,15 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QString>
 #include <QTemporaryDir>
 
@@ -48,6 +51,7 @@
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDAssignMaterial.h"
 #include "Engine/Nodes/Scene/USDComponentGeometry.h"
+#include "Engine/Nodes/Scene/USDComponentGeometryVariants.h"
 #include "Engine/Nodes/Scene/USDComponentMaterial.h"
 #include "Engine/Nodes/Scene/USDComponentOutput.h"
 #include "Engine/Nodes/Scene/USDLayerBreak.h"
@@ -71,6 +75,14 @@ const char* const kChairWithMaterial = "#usda 1.0\n"
 const char* const kSet = "#usda 1.0\n"
                          "def Xform \"set\"\n{\n"
                          "}\n";
+const char* const kChairA = "#usda 1.0\n"
+                            "def Xform \"a\"\n{\n"
+                            "    def Mesh \"cushionA\"\n    {\n    }\n"
+                            "}\n";
+const char* const kChairB = "#usda 1.0\n"
+                            "def Xform \"b\"\n{\n"
+                            "    def Mesh \"cushionB\"\n    {\n    }\n"
+                            "}\n";
 
 template <typename KNOB>
 KNOB*
@@ -115,6 +127,53 @@ dependencyLayers(const ScenePayload& payload)
     }
 
     return payload.getImpl()->top.dependencies->layers;
+}
+
+void
+setBool(const NodePtr& node,
+        const char* name,
+        bool value)
+{
+    KnobBool* knob = getKnob<KnobBool>(node, name);
+
+    ASSERT_TRUE(knob != NULL) << name;
+    knob->setValue(value);
+}
+
+void
+writeText(const QString& path,
+          const char* text)
+{
+    QFile file(path);
+
+    ASSERT_TRUE(file.open(QIODevice::WriteOnly | QIODevice::Truncate)) << path.toStdString();
+    file.write(text);
+    file.close();
+}
+
+QByteArray
+readText(const QString& path)
+{
+    QFile file(path);
+
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+std::vector<std::string>
+referencedAssets(const PXR_NS::SdfLayerRefPtr& layer,
+                 const char* primPath)
+{
+    std::vector<std::string> assets;
+    const PXR_NS::SdfPrimSpecHandle prim = layer ? layer->GetPrimAtPath(PXR_NS::SdfPath(primPath)) : PXR_NS::SdfPrimSpecHandle();
+
+    if (prim) {
+        const std::vector<PXR_NS::SdfReference> references = prim->GetReferenceList().GetPrependedItems();
+        for (const PXR_NS::SdfReference& reference : references) {
+            assets.push_back(reference.GetAssetPath());
+        }
+    }
+
+    return assets;
 }
 
 bool
@@ -215,6 +274,73 @@ protected:
         setString(material, kUSDComponentMaterialParamVariantName, "cloth");
 
         return material;
+    }
+
+    NodePtr geometry(const char* file,
+                     const char* text,
+                     const char* variantName)
+    {
+        NodePtr reader = reading(file, text);
+        NodePtr component = make(PLUGINID_NATRON_USDCOMPONENTGEOMETRY);
+
+        if (!(reader && component)) {
+            return NodePtr();
+        }
+        EXPECT_TRUE(component->connectInput(reader, kUSDComponentGeometryInputRender));
+        setString(component, kUSDComponentGeometryParamVariantName, variantName);
+
+        return component;
+    }
+
+    // A USDSetAttribute after input, authoring an edit the component puts in its extra part.
+    NodePtr extraEdit(const NodePtr& input)
+    {
+        NodePtr setAttribute = make(PLUGINID_NATRON_USDSETATTRIBUTE);
+
+        if (!input || !setAttribute) {
+            return NodePtr();
+        }
+        EXPECT_TRUE(setAttribute->connectInput(input, 0));
+        setString(setAttribute, kUSDSetAttributeParamPrimPattern, "/ASSET/geo/chair/seat");
+        setString(setAttribute, kUSDSetAttributeParamAttributeName, "userProperties:weight");
+        KnobChoice* valueType = getKnob<KnobChoice>(setAttribute, kUSDSetAttributeParamValueType);
+        EXPECT_TRUE(valueType != NULL);
+        if (valueType) {
+            valueType->setValueFromID("float", 0);
+        }
+        KnobDouble* value = getKnob<KnobDouble>(setAttribute, kUSDSetAttributeParamValue);
+        EXPECT_TRUE(value != NULL);
+        if (value) {
+            value->setValue(2.5);
+        }
+
+        return setAttribute;
+    }
+
+    // Points node's Location at <folder>/<file>, folder relative to the test directory, and
+    // returns the folder's path.
+    QString locate(const NodePtr& node,
+                   const char* folder,
+                   const char* file)
+    {
+        const QString dir = _dir.filePath(QString::fromUtf8(folder));
+        KnobOutputFile* location = getKnob<KnobOutputFile>(node, kUSDComponentOutputParamLocation);
+
+        EXPECT_TRUE(location != NULL);
+        if (location) {
+            location->setValue(QDir(dir).filePath(QString::fromUtf8(file)).toStdString());
+        }
+
+        return dir;
+    }
+
+    static StatusEnum write(const NodePtr& node)
+    {
+        USDComponentOutput* writer = dynamic_cast<USDComponentOutput*>(node->getEffectInstance().get());
+
+        EXPECT_TRUE(writer != NULL);
+
+        return writer ? writer->writeFrameRange(1, 1, ViewIdx(0)) : eStatusFailed;
     }
 
     NodePtr output(const NodePtr& scene,
@@ -401,4 +527,271 @@ TEST_F(USDComponentOutputTest, ContextLayersExcluded)
     const PXR_NS::UsdStageRefPtr stage = lease.getStage();
     ASSERT_TRUE(bool(stage)) << error;
     EXPECT_TRUE(stage->GetPrimAtPath(PXR_NS::SdfPath("/chair/geo/chair/seat")).IsValid());
+}
+
+TEST_F(USDComponentOutputTest, WritesStandardFolder)
+{
+    NodePtr material = chairComponent(reading("render.usda", kChairWithMaterial));
+    ASSERT_TRUE(bool(material));
+    NodePtr node = output(material, "chair");
+    ASSERT_TRUE(bool(node));
+    const QString folder = locate(node, "assets/chair", "chair.usd");
+
+    int writeType = 0;
+    ASSERT_EQ(eStatusOK, write(node)) << message(node, &writeType).toStdString();
+    const QDir dir(folder);
+    for (const char* name : { "chair.usd", "payload.usdc", "geo.usdc", "mtl.usdc" }) {
+        EXPECT_TRUE(QFileInfo(dir.filePath(QString::fromUtf8(name))).isFile()) << name;
+    }
+    // No extra edits, no extra part.
+    EXPECT_FALSE(QFileInfo::exists(dir.filePath(QString::fromUtf8("extra.usdc"))));
+
+    const PXR_NS::SdfLayerRefPtr top = PXR_NS::SdfLayer::OpenAsAnonymous(dir.filePath(QString::fromUtf8("chair.usd")).toStdString());
+    ASSERT_TRUE(bool(top));
+    EXPECT_EQ("chair", top->GetDefaultPrim().GetString());
+    const PXR_NS::SdfPrimSpecHandle root = top->GetPrimAtPath(PXR_NS::SdfPath("/chair"));
+    ASSERT_TRUE(bool(root));
+    const std::vector<PXR_NS::SdfPayload> payloads = root->GetPayloadList().GetPrependedItems();
+    ASSERT_EQ((std::size_t)1, payloads.size());
+    EXPECT_EQ("./payload.usdc", payloads.front().GetAssetPath());
+    const PXR_NS::SdfPathVector inherits = root->GetInheritPathList().GetPrependedItems();
+    ASSERT_EQ((std::size_t)1, inherits.size());
+    EXPECT_EQ("/__class__/chair", inherits.front().GetString());
+
+    const PXR_NS::SdfLayerRefPtr payload = PXR_NS::SdfLayer::OpenAsAnonymous(dir.filePath(QString::fromUtf8("payload.usdc")).toStdString());
+    ASSERT_TRUE(bool(payload));
+    EXPECT_EQ("ASSET", payload->GetDefaultPrim().GetString());
+    const std::vector<std::string> parts = referencedAssets(payload, "/ASSET");
+    ASSERT_EQ((std::size_t)2, parts.size());
+    EXPECT_EQ("./mtl.usdc", parts[0]);
+    EXPECT_EQ("./geo.usdc", parts[1]);
+    for (const char* name : { "geo.usdc", "mtl.usdc" }) {
+        const PXR_NS::SdfLayerRefPtr part = PXR_NS::SdfLayer::OpenAsAnonymous(dir.filePath(QString::fromUtf8(name)).toStdString());
+        ASSERT_TRUE(bool(part)) << name;
+        EXPECT_EQ("ASSET", part->GetDefaultPrim().GetString()) << name;
+    }
+
+    const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(dir.filePath(QString::fromUtf8("chair.usd")).toStdString());
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(PXR_NS::SdfPath("/chair"));
+    ASSERT_TRUE(bool(prim));
+    const PXR_NS::UsdModelAPI model(prim);
+    PXR_NS::TfToken kind;
+    EXPECT_TRUE(model.GetKind(&kind));
+    EXPECT_EQ(PXR_NS::KindTokens->component, kind);
+    std::string assetName;
+    EXPECT_TRUE(model.GetAssetName(&assetName));
+    EXPECT_EQ("chair", assetName);
+    PXR_NS::SdfAssetPath identifier;
+    EXPECT_TRUE(model.GetAssetIdentifier(&identifier));
+    EXPECT_EQ("./chair.usd", identifier.GetAssetPath());
+    PXR_NS::VtArray<PXR_NS::SdfAssetPath> dependencies;
+    EXPECT_TRUE(model.GetPayloadAssetDependencies(&dependencies));
+    std::vector<std::string> recorded;
+    for (const PXR_NS::SdfAssetPath& dependency : dependencies) {
+        recorded.push_back(dependency.GetAssetPath());
+    }
+    EXPECT_TRUE(std::find(recorded.begin(), recorded.end(), "./geo.usdc") != recorded.end());
+    EXPECT_TRUE(std::find(recorded.begin(), recorded.end(), "./mtl.usdc") != recorded.end());
+    EXPECT_TRUE(std::find(recorded.begin(), recorded.end(), "./payload.usdc") == recorded.end());
+    EXPECT_EQ("/chair/geo/mats/Cloth", boundMaterial(stage, "/chair/geo/chair/seat"));
+
+    int type = 0;
+    const QString text = message(node, &type);
+    EXPECT_NE((int)eMessageTypeError, type) << text.toStdString();
+}
+
+TEST_F(USDComponentOutputTest, FolderIsRelocatable)
+{
+    NodePtr material = chairComponent(reading("render.usda", kChairWithMaterial));
+    ASSERT_TRUE(bool(material));
+    NodePtr node = output(material, "chair");
+    ASSERT_TRUE(bool(node));
+    const QString folder = locate(node, "assets/chair", "chair.usd");
+    ASSERT_EQ(eStatusOK, write(node));
+
+    const QString moved = _dir.filePath(QString::fromUtf8("elsewhere"));
+    ASSERT_TRUE(QDir().rename(folder, moved));
+    ASSERT_FALSE(QFileInfo::exists(folder));
+
+    const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(QDir(moved).filePath(QString::fromUtf8("chair.usd")).toStdString());
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(PXR_NS::SdfPath("/chair"));
+    ASSERT_TRUE(bool(prim));
+    EXPECT_TRUE(prim.IsLoaded());
+    EXPECT_TRUE(stage->GetPrimAtPath(PXR_NS::SdfPath("/chair/geo/chair/seat")).IsValid());
+    EXPECT_EQ("/chair/geo/mats/Cloth", boundMaterial(stage, "/chair/geo/chair/seat"));
+    for (const PXR_NS::SdfLayerHandle& layer : stage->GetUsedLayers()) {
+        if (!layer->IsAnonymous()) {
+            EXPECT_TRUE(layer->GetRealPath().find("/elsewhere/") != std::string::npos) << layer->GetRealPath();
+        }
+    }
+
+    PXR_NS::VtArray<PXR_NS::SdfAssetPath> dependencies;
+    EXPECT_TRUE(PXR_NS::UsdModelAPI(prim).GetPayloadAssetDependencies(&dependencies));
+    EXPECT_FALSE(dependencies.empty());
+    for (const PXR_NS::SdfAssetPath& dependency : dependencies) {
+        const QString path = QString::fromStdString(dependency.GetAssetPath());
+        if (path.startsWith(QString::fromUtf8("./"))) {
+            EXPECT_TRUE(QFileInfo::exists(QDir(moved).filePath(path))) << path.toStdString();
+        }
+    }
+}
+
+TEST_F(USDComponentOutputTest, RepublishRemovesOnlyOwnStaleFiles)
+{
+    NodePtr material = chairComponent(reading("render.usda", kChairWithMaterial));
+    NodePtr edit = extraEdit(material);
+    ASSERT_TRUE(material && edit);
+    NodePtr node = output(edit, "chair");
+    ASSERT_TRUE(bool(node));
+    const QString folder = locate(node, "assets/chair", "chair.usd");
+    setBool(node, kUSDComponentOutputParamVariantLayers, true);
+    setString(node, kUSDComponentOutputParamVariantLayersSet, "mtl");
+    ASSERT_EQ(eStatusOK, write(node));
+
+    const QDir dir(folder);
+    const QString extra = dir.filePath(QString::fromUtf8("extra.usdc"));
+    const QString cloth = dir.filePath(QString::fromUtf8("variants/chair_cloth.usd"));
+    ASSERT_TRUE(QFileInfo(extra).isFile());
+    ASSERT_TRUE(QFileInfo(cloth).isFile());
+
+    const QString notes = dir.filePath(QString::fromUtf8("notes.txt"));
+    const QString foreignLayer = dir.filePath(QString::fromUtf8("variants/other.usd"));
+    const QString foreignText = dir.filePath(QString::fromUtf8("variants/chair_notes.txt"));
+    const QString staleVariant = dir.filePath(QString::fromUtf8("variants/chair_old.usd"));
+    writeText(notes, "notes");
+    writeText(foreignLayer, "#usda 1.0\n");
+    writeText(foreignText, "notes");
+    writeText(staleVariant, "#usda 1.0\n");
+
+    // No extra edits any more.
+    ASSERT_TRUE(node->replaceInput(material, kUSDComponentOutputInputScene));
+    ASSERT_EQ(eStatusOK, write(node));
+    EXPECT_FALSE(QFileInfo::exists(extra));
+    EXPECT_FALSE(QFileInfo::exists(staleVariant));
+    EXPECT_TRUE(QFileInfo(cloth).isFile());
+    EXPECT_TRUE(QFileInfo(notes).isFile());
+    EXPECT_TRUE(QFileInfo(foreignLayer).isFile());
+    EXPECT_TRUE(QFileInfo(foreignText).isFile());
+    const PXR_NS::SdfLayerRefPtr payload = PXR_NS::SdfLayer::OpenAsAnonymous(dir.filePath(QString::fromUtf8("payload.usdc")).toStdString());
+    ASSERT_TRUE(bool(payload));
+    EXPECT_EQ((std::size_t)2, referencedAssets(payload, "/ASSET").size());
+
+    // Variant layers off: the one written before is stale too.
+    setBool(node, kUSDComponentOutputParamVariantLayers, false);
+    ASSERT_EQ(eStatusOK, write(node));
+    EXPECT_FALSE(QFileInfo::exists(cloth));
+    EXPECT_TRUE(QFileInfo(foreignLayer).isFile());
+    EXPECT_TRUE(QFileInfo(foreignText).isFile());
+    EXPECT_TRUE(QFileInfo(notes).isFile());
+    EXPECT_TRUE(QFileInfo(dir.filePath(QString::fromUtf8("geo.usdc"))).isFile());
+}
+
+TEST_F(USDComponentOutputTest, RepublishReloadsOpenLayers)
+{
+    NodePtr material = chairComponent(reading("render.usda", kChairWithMaterial));
+    ASSERT_TRUE(bool(material));
+    NodePtr node = output(material, "chair");
+    ASSERT_TRUE(bool(node));
+    const QString folder = locate(node, "assets/chair", "chair.usd");
+    setString(node, kUSDComponentOutputParamAssetVersion, "1");
+    ASSERT_EQ(eStatusOK, write(node));
+
+    const std::string topPath = QDir(folder).filePath(QString::fromUtf8("chair.usd")).toStdString();
+    const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(topPath);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::SdfLayerRefPtr open = PXR_NS::SdfLayer::Find(topPath);
+    ASSERT_TRUE(bool(open));
+    std::string version;
+    EXPECT_TRUE(PXR_NS::UsdModelAPI(stage->GetPrimAtPath(PXR_NS::SdfPath("/chair"))).GetAssetVersion(&version));
+    EXPECT_EQ("1", version);
+
+    setString(node, kUSDComponentOutputParamAssetVersion, "2");
+    ASSERT_EQ(eStatusOK, write(node));
+    const PXR_NS::SdfLayerRefPtr again = PXR_NS::SdfLayer::Find(topPath);
+    ASSERT_TRUE(bool(again));
+    EXPECT_EQ(get_pointer(open), get_pointer(again));
+    version.clear();
+    EXPECT_TRUE(PXR_NS::UsdModelAPI(stage->GetPrimAtPath(PXR_NS::SdfPath("/chair"))).GetAssetVersion(&version));
+    EXPECT_EQ("2", version);
+    PXR_NS::SdfAssetPath identifier;
+    EXPECT_TRUE(PXR_NS::UsdModelAPI(stage->GetPrimAtPath(PXR_NS::SdfPath("/chair"))).GetAssetIdentifier(&identifier));
+    EXPECT_EQ("./chair.usd", identifier.GetAssetPath());
+}
+
+TEST_F(USDComponentOutputTest, LocationReadBySceneIsError)
+{
+    NodePtr material = chairComponent(reading("render.usda", kChairWithMaterial));
+    NodePtr reference = make(PLUGINID_NATRON_USDREFERENCE);
+    ASSERT_TRUE(material && reference);
+    NodePtr node = output(reference, "chair");
+    ASSERT_TRUE(bool(node));
+    const QString folder = locate(node, "assets/chair", "chair.usd");
+    ASSERT_TRUE(QDir().mkpath(folder));
+    const QString topPath = QDir(folder).filePath(QString::fromUtf8("chair.usd"));
+    writeText(topPath, "#usda 1.0\n(\n    defaultPrim = \"chair\"\n)\ndef Xform \"chair\"\n{\n}\n");
+    const QByteArray before = readText(topPath);
+
+    // An extra edit referencing the component's own top file, as a scene building on an earlier
+    // version of it would.
+    ASSERT_TRUE(reference->connectInput(material, 0));
+    setString(reference, kSceneParamPrimPath, "/ASSET/geo/earlier");
+    KnobFile* file = getKnob<KnobFile>(reference, kUSDReferenceParamFile);
+    ASSERT_TRUE(file != NULL);
+    file->setValue(topPath.toStdString());
+
+    EXPECT_EQ(eStatusFailed, write(node));
+    int type = 0;
+    const QString text = message(node, &type);
+    EXPECT_EQ((int)eMessageTypeError, type);
+    EXPECT_TRUE(text.contains(QString::fromUtf8("chair.usd"))) << text.toStdString();
+    EXPECT_EQ(before, readText(topPath));
+    for (const char* name : { "payload.usdc", "geo.usdc", "mtl.usdc", "extra.usdc" }) {
+        EXPECT_FALSE(QFileInfo::exists(QDir(folder).filePath(QString::fromUtf8(name)))) << name;
+    }
+}
+
+TEST_F(USDComponentOutputTest, VariantLayersSelectEachVariant)
+{
+    NodePtr chairA = geometry("a.usda", kChairA, "chairA");
+    NodePtr chairB = geometry("b.usda", kChairB, "chairB");
+    NodePtr variants = make(PLUGINID_NATRON_USDCOMPONENTGEOMETRYVARIANTS);
+    ASSERT_TRUE(chairA && chairB && variants);
+    ASSERT_TRUE(variants->connectInput(chairA, 0));
+    ASSERT_TRUE(variants->connectInput(chairB, 1));
+    setString(variants, kUSDComponentGeometryVariantsParamPrefix, "v_");
+    NodePtr node = output(variants, "chair");
+    ASSERT_TRUE(bool(node));
+    const QString folder = locate(node, "assets/chair", "chair.usd");
+    setBool(node, kUSDComponentOutputParamVariantLayers, true);
+    int writeType = 0;
+    ASSERT_EQ(eStatusOK, write(node)) << message(node, &writeType).toStdString();
+
+    const struct {
+        const char* variant;
+        const char* shown;
+        const char* hidden;
+    } cases[] = {
+        { "v_chairA", "/chair/geo/a/cushionA", "/chair/geo/b" },
+        { "v_chairB", "/chair/geo/b/cushionB", "/chair/geo/a" },
+    };
+    for (const auto& c : cases) {
+        const QString path = QDir(folder).filePath(QString::fromUtf8("variants/chair_") + QString::fromUtf8(c.variant) + QString::fromUtf8(".usd"));
+        ASSERT_TRUE(QFileInfo(path).isFile()) << path.toStdString();
+        const PXR_NS::SdfLayerRefPtr layer = PXR_NS::SdfLayer::OpenAsAnonymous(path.toStdString());
+        ASSERT_TRUE(bool(layer));
+        EXPECT_EQ("chair", layer->GetDefaultPrim().GetString());
+        const std::vector<std::string> sublayers = layer->GetSubLayerPaths();
+        ASSERT_EQ((std::size_t)1, sublayers.size());
+        EXPECT_EQ("../chair.usd", sublayers.front());
+
+        const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(path.toStdString());
+        ASSERT_TRUE(bool(stage));
+        const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(PXR_NS::SdfPath("/chair"));
+        ASSERT_TRUE(bool(prim));
+        EXPECT_EQ(c.variant, prim.GetVariantSets().GetVariantSet("geo").GetVariantSelection());
+        EXPECT_TRUE(stage->GetPrimAtPath(PXR_NS::SdfPath(c.shown)).IsValid()) << c.variant;
+        EXPECT_FALSE(stage->GetPrimAtPath(PXR_NS::SdfPath(c.hidden)).IsValid()) << c.variant;
+    }
 }

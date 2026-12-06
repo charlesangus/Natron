@@ -50,6 +50,20 @@
 #define kUSDComponentOutputParamDefaultMaterialVariant "defaultMaterialVariant"
 #define kUSDComponentOutputParamAssetName "assetName"
 #define kUSDComponentOutputParamAssetVersion "assetVersion"
+#define kUSDComponentOutputParamLocation "location"
+#define kUSDComponentOutputParamPayloadLayer "payloadLayer"
+#define kUSDComponentOutputParamGeometryLayer "geometryLayer"
+#define kUSDComponentOutputParamMaterialLayer "materialLayer"
+#define kUSDComponentOutputParamExtraLayer "extraLayer"
+#define kUSDComponentOutputParamPathMode "pathMode"
+#define kUSDComponentOutputParamFrameRange "frameRange"
+#define kUSDComponentOutputParamFirstFrame "firstFrame"
+#define kUSDComponentOutputParamLastFrame "lastFrame"
+#define kUSDComponentOutputParamExportLiveTextures "exportLiveTextures"
+#define kUSDComponentOutputParamVariantLayers "variantLayers"
+#define kUSDComponentOutputParamVariantLayersSet "variantLayersSet"
+#define kUSDComponentOutputParamVariantLayersDirectory "variantLayersDirectory"
+#define kUSDComponentOutputParamRecordDependencies "recordDependencies"
 
 #define kUSDComponentOutputInputScene 0
 
@@ -68,6 +82,13 @@ NATRON_NAMESPACE_ENTER
  *
  * What SceneComponent::validateComponent() finds is checked on every evaluation: an error is
  * the node's error, warnings a persistent warning.
+ *
+ * writeFrameRange() writes the component's folder: Location, the top file, with the payload and
+ * part layers named by the layer knobs beside it (UsdExport::writeScene() with those stacks
+ * named), and with Variant Layers one file per variant of Variant Layers Set under Variant Layers
+ * Directory, each sublayering the top file with that variant selected. Everything is checked and
+ * built before a file is written; afterwards the node removes the files of its own an earlier
+ * write left that this one did not produce, and reloads the written files open in the session.
  *
  * Default Geometry Variant and Default Material Variant list the variants of the geometry's and
  * the materials' variant sets, filled on a worker from the input scene. Every other variant set
@@ -141,6 +162,9 @@ private:
     virtual void onKnobsLoaded() OVERRIDE FINAL;
     virtual void onInputChanged(int inputNo) OVERRIDE FINAL;
     virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
+    virtual void getFrameRange(double* first,
+                               double* last) OVERRIDE FINAL;
+    virtual bool dependsOnProjectFrameRange() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual StatusEnum renderScene(const SceneRenderActionArgs& args,
                                    ScenePayload* outputScene,
                                    std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -157,6 +181,9 @@ private:
     std::string getDefaultRootPrim() const;
     // "/<Root Prim>", empty when Root Prim is not a valid prim name.
     std::string getRootPath() const;
+    // "assets/<Root Prim>/<Root Prim>.usd".
+    std::string getDefaultLocation() const;
+    void followRootPrim();
     void refreshKnobsEnabled();
     void scheduleMenuRefresh();
 
@@ -168,6 +195,20 @@ private:
     KnobChoiceWPtr _defaultMaterialVariant;
     KnobStringWPtr _assetName;
     KnobStringWPtr _assetVersion;
+    KnobOutputFileWPtr _location;
+    KnobStringWPtr _payloadLayer;
+    KnobStringWPtr _geometryLayer;
+    KnobStringWPtr _materialLayer;
+    KnobStringWPtr _extraLayer;
+    KnobChoiceWPtr _pathMode;
+    KnobChoiceWPtr _frameRange;
+    KnobIntWPtr _firstFrame;
+    KnobIntWPtr _lastFrame;
+    KnobBoolWPtr _exportLiveTextures;
+    KnobBoolWPtr _variantLayers;
+    KnobStringWPtr _variantLayersSet;
+    KnobStringWPtr _variantLayersDirectory;
+    KnobBoolWPtr _recordDependencies;
     std::atomic<bool> _menuRefreshPending;
     SceneMenuRefresh _menuRefresh;
 

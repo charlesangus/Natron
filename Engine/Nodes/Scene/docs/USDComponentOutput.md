@@ -35,6 +35,58 @@ invalid variant set or variant name, two nodes authoring the same variant, or a
 default variant that no part has is an error. Prims outside `/ASSET`, which are
 left out, and prims below the root with a model kind of their own are warnings.
 
-Writing the component's folder to disk is not available yet.
+## Writing the folder
+
+Rendering the node writes the component's folder. Everything is checked and built
+in memory first: when a check fails, no file is written.
+
+- **Location** is the component's top file. Its directory is the component's
+  folder. It defaults to `assets/<Root Prim>/<Root Prim>.usd` and follows Root Prim
+  until you type another.
+- **Payload Layer**, **Geometry Layer**, **Material Layer** and **Extra Layer** name
+  the files of the payload and the parts, relative to Location's directory and
+  inside it.
+- **Path Mode** says how the files refer to files outside the folder: relative or
+  absolute. The component's own files always refer to each other relatively, so
+  the folder can move as a whole.
+- **Frame Range**, **First Frame** and **Last Frame** are the frames whose time
+  samples are written, as USDWrite's are.
+- **Export Live Textures** renders the images the materials read from the node
+  graph to OpenEXR files, as USDWrite does.
+- **Variant Layers** also writes a file per variant of **Variant Layers Set** into
+  **Variant Layers Directory**. Each one sublayers the top file and selects its
+  variant.
+- **Record Dependencies** lists every file the payload brings in, in the root
+  prim's asset info as `payloadAssetDependencies`.
+
+Two layer names that are the same file, a layer named like Location, or a
+Location or layer the input scene reads is an error.
+
+### Folder layout
+
+With the default names, a component whose Location is `<dir>/<name>.usd`:
+
+| File | Holds | defaultPrim |
+|---|---|---|
+| `<dir>/<name>.usd` | `/<name>`: kind `component`, asset info (`name`, `identifier` `./<name>.usd`, `version` when set, `payloadAssetDependencies` when recorded), the payload `@./payload.usdc@`, the class `/__class__/<name>` it inherits from when Class Inherits is on, the default variant selections | `<name>` |
+| `<dir>/payload.usdc` | `/ASSET`, referencing `@./extra.usdc@` (only when written), `@./mtl.usdc@` and `@./geo.usdc@`, strongest first | `ASSET` |
+| `<dir>/geo.usdc` | the geometry under `/ASSET` | `ASSET` |
+| `<dir>/mtl.usdc` | the materials under `/ASSET` | `ASSET` |
+| `<dir>/extra.usdc` | every other edit under `/ASSET`; written only when there are some | `ASSET` |
+| `<dir>/<name>_textures/` | the live textures, when exported | |
+| `<dir>/<name>_layerN.usd` | layers the parts keep arcs to, when they have any (the extension is Location's) | |
+| `<dir>/variants/<name>_<variant>.usd` | with Variant Layers: sublayers `../<name>.usd` and selects `<variant>` on `/<name>` | `<name>` |
+
+`<name>` in file names is Location's base name, and in prim paths Root Prim; they
+match by default. A tool reading a folder opens the top file, which names
+everything else, rather than looking for the other files by name.
+
+Writing again overwrites the files the node names. It removes only the files it
+wrote before that it no longer produces: the Extra Layer file when there are no
+extra edits, `<name>_<variant>.usd` files in Variant Layers Directory that this
+write did not produce, and the `<name>_layerN` files beside the top file. Every
+other file in the folder is left alone. A layer knob renamed since the last write
+leaves the file of its old name behind. The written files that are open in the
+session are reloaded, so the scenes using them update.
 
 Tolerance: none recorded.

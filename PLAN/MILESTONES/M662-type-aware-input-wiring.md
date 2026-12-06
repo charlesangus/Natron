@@ -88,3 +88,7 @@ Code (origin/main, 2026-11-29):
 
 **Verification gate:** the build passes. ctest NodeAutoConnect, USDProject3D and GeoCopyToPoints pass.
 `auto_connect_by_kind.py` and the existing node-graph GUI scripts pass under Xvfb.
+
+## Decisions
+- 2026-12-06 — P2.T1: the preferred-input rule never read InputSpec roles, so an input with role Source now counts like an input labelled "Source". USDProject3D Image becomes role Source and its untyped choice becomes 0.
+- 2026-12-06 — GeoCopyToPoints knob labels (Source Group, Target Group, …) stay: they match their script names, and only the input labels change.

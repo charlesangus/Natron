@@ -750,6 +750,15 @@ private:
 
     virtual void afterQuitProcessingCallback(const GenericWatcherCallerArgsPtr& args) OVERRIDE FINAL;
 
+    /**
+     * @brief autoSave(), or with requestedAtUserSaves, the auto-save the timer asked for when
+     * that many user saves had completed: it is skipped if a user save completed since.
+     **/
+    void autoSave_imp(const U64* requestedAtUserSaves);
+
+    bool saveProjectChecked(const QString& path, const QString& name, bool autoSave, bool updateProjectProperties,
+                            QString* newFilePath, const U64* requestedAtUserSaves);
+
 public:
 
     struct TreeOutput

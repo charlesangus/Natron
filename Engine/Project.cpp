@@ -755,6 +755,17 @@ Project::saveProject_imp(const QString & path,
                          bool updateProjectProperties,
                          QString* newFilePath)
 {
+    return saveProjectChecked(path, name, autoS, updateProjectProperties, newFilePath, 0);
+}
+
+bool
+Project::saveProjectChecked(const QString& path,
+                            const QString& name,
+                            bool autoS,
+                            bool updateProjectProperties,
+                            QString* newFilePath,
+                            const U64* requestedAtUserSaves)
+{
     {
         QMutexLocker l(&_imp->isLoadingProjectMutex);
         if (_imp->isLoadingProject) {
@@ -824,6 +835,12 @@ Project::saveProject_imp(const QString & path,
             }
             --_imp->savesWaiting;
         }
+        // An auto-save still waiting for a pool thread can start after a user save that already
+        // holds everything it would write. Running it would make isSaveUpToDate() false, so
+        // closing the project would ask to save a project nobody changed.
+        if (requestedAtUserSaves && (*requestedAtUserSaves != _imp->userSaves)) {
+            return false;
+        }
         _imp->isSavingProject = true;
         _imp->savingThread = QThread::currentThread();
     }
@@ -864,6 +881,9 @@ Project::saveProject_imp(const QString & path,
         QMutexLocker l(&_imp->isSavingProjectMutex);
         _imp->isSavingProject = false;
         _imp->savingThread = 0;
+        if (saved && !autoS && updateProjectProperties) {
+            ++_imp->userSaves;
+        }
         _imp->savingFinishedCond.wakeAll();
     }
     Q_EMIT saveFinished();
@@ -1330,6 +1350,12 @@ Project::reportLoadWarnings()
 void
 Project::autoSave()
 {
+    autoSave_imp(0);
+}
+
+void
+Project::autoSave_imp(const U64* requestedAtUserSaves)
+{
     NodeCreationStageLog::Scope creationStage("autosaveWrite");
     ///don't autosave in background mode...
     if ( getApp()->isBackground() ) {
@@ -1338,7 +1364,7 @@ Project::autoSave()
 
     QString path = QString::fromUtf8( _imp->getProjectPath().c_str() );
     QString name = QString::fromUtf8( _imp->getProjectFilename().c_str() );
-    saveProject_imp(path, name, true, true, 0);
+    saveProjectChecked(path, name, true, true, 0, requestedAtUserSaves);
 }
 
 void
@@ -1377,16 +1403,18 @@ Project::onAutoSaveTimerTriggered()
     ///check that all schedulers are not working.
     ///If so launch an auto-save, otherwise, restart the timer.
     bool canAutoSave = !hasNodeRendering() && !getApp()->isShowingDialog();
+    U64 userSaves = 0;
     {
         // An auto-save started now would make the saves waiting for the running one wait longer.
         QMutexLocker l(&_imp->isSavingProjectMutex);
         canAutoSave = canAutoSave && (_imp->savesWaiting == 0);
+        userSaves = _imp->userSaves;
     }
 
     if (canAutoSave) {
         std::shared_ptr<QFutureWatcher<void> > watcher = std::make_shared<QFutureWatcher<void> >();
         QObject::connect( watcher.get(), SIGNAL(finished()), this, SLOT(onAutoSaveFutureFinished()) );
-        watcher->setFuture(QtConcurrent::run(&Project::autoSave, this));
+        watcher->setFuture(QtConcurrent::run([this, userSaves]() { autoSave_imp(&userSaves); }));
         _imp->autoSaveFutures.push_back(watcher);
     } else {
         ///If the auto-save failed because a render is in progress, try every 2 seconds to auto-save.

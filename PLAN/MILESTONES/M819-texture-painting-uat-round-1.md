@@ -45,6 +45,8 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
 
 - 2026-12-06 — a10e78ea65: adoption was refused because `RotoDrawableItem::isFrameInvariant` ignored the static-mode "ignore lifetimes" setting. It reported every one-frame stroke as frame-varying, so the paint node counted as varying. Fixed. commitStroke now counts the refusal reason per condition (natronLiveAdopt* properties). Memory: MallocDefaults now also runs at program load, before any thread, and checks mallopt's results. Buffers of 1 MB and up in the live store and the OIIO read/write blocks go through a direct-mmap `LargeBuffer` allocator. The bench dumps malloc_info XML after strokes 0, 5 and the last. Which buffers churn is still unproven until that run.
 
+- 2026-12-06 — Run 4 (47678897274, c503d51523). Adoption works: 15 of 15 strokes adopted with no refusals; prepare count, scene syncs, versions and tile reads stay flat; the cue is ~0.5 s. The adoption gtest passes; ctest's only failures are the known VolumeRenderCycles flakes. Still open: settle grows 3.4 s → 30 s, and large-buffer maps per stroke grow with the stroke count (467 → ~2,845, flat from stroke 8), so some per-stroke work is O(earlier strokes) up to a cap. malloc in-use stays flat at 2.2 GB, but arena free grows ~1 GB per stroke: malloc_info shows 2 arenas holding 0.5–100 MB free holes below the heap top, which glibc doesn't return. Next: find the O(n) work, plus a per-pen-up malloc_trim(0), which madvises interior free pages. Data: build/m819/run4/.
+
 ## Phase 819.1: Measure
 
 - [x] M819.P1.T1 — Expose paint performance counters on the viewport and the store

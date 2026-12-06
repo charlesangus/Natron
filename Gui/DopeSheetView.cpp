@@ -3689,6 +3689,23 @@ DopeSheetView::selectedKeyframeRows() const
     return rows;
 }
 
+bool
+DopeSheetView::removeNodeRows(const QString& nodeLabel)
+{
+    const DSTreeItemNodeMap nodeRows = _imp->model->getItemNodeMap();
+    for (DSTreeItemNodeMap::const_iterator it = nodeRows.begin(); it != nodeRows.end(); ++it) {
+        NodePtr node = it->second->getInternalNode();
+        NodeGuiPtr nodeGui = it->second->getNodeGui();
+        if (node && nodeGui && (QString::fromUtf8(node->getLabel().c_str()) == nodeLabel)) {
+            _imp->model->removeNode(nodeGui.get());
+
+            return true;
+        }
+    }
+
+    return false;
+}
+
 void
 DopeSheetView::onKeyframeSelectionChanged()
 {

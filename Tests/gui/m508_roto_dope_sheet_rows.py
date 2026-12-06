@@ -6,10 +6,11 @@ sheet react. It checks every shape has an item row with a Shape child, in render
 reverse of the layer's order) with the right labels, deletes 50 shapes, renames one and raises
 one, checking the rows after each step, and saves screenshots of the dope sheet.
 
-It then deletes that node and adds 200 shapes to a fresh Roto node whose settings panel was opened
-and closed again, which takes the node out of the dope sheet while its Roto panel keeps following
-the shapes, so that pass times the adds without any dope sheet work. The dope sheet's share of an
-add is the front time less that time, averaged per 20-add window. The share of the last 20 adds
+It then deletes that node and adds 200 shapes to a fresh Roto node whose settings panel is open
+with the dope sheet in front, as in the first pass, but whose dope sheet rows were taken out
+through DopeSheetView.removeNodeRows. The Roto panel, curve editor and viewer overlay follow the
+shapes as before, so that pass times the adds with everything but the dope sheet's work. The dope
+sheet's share of an add is the front time less that time, averaged per 20-add window. The share of the last 20 adds
 must be at most twice that of the first 20, or at most half the dope-sheet-free time of the last
 20 adds, so a dope sheet that redoes work for every row on every add fails on any host, while the
 roto engine's own cost of an add, which grows with the shape count, does not count against it.
@@ -39,7 +40,7 @@ KEY_TIMES = (1.0, 10.0)
 
 try:
     import NatronEngine
-    from PySide6.QtCore import QMetaObject, Q_ARG
+    from PySide6.QtCore import QMetaObject, Q_ARG, Q_RETURN_ARG, Qt
     from PySide6.QtWidgets import QApplication, QMainWindow, QTreeWidget, QWidget
 
     import guitest as gt
@@ -258,29 +259,38 @@ try:
         QApplication.processEvents()
         gt.close_all_panels()
         yield ("sleep", SETTLE_MS)
-        editors = gt.widgets_of("DopeSheetView")
-        gt.require(editors, "found the dope sheet again")
-        gt.require(make_tab_current(editors[0], "graph"), "brought the node graph's tab to the front")
-        yield ("sleep", SETTLE_MS)
-        ok = yield ("until", lambda: root_graph() is not None, 10.0)
-        gt.require(ok, "the node graph is visible")
-        check(not any(w.isVisible() for w in gt.widgets_of("DopeSheetView")), "the dope sheet is hidden")
         hidden_roto = app.createNode("Roto")
         gt.require(hidden_roto is not None, "created the second Roto", gt.plugin_problem("Roto"))
         hidden_ctx = hidden_roto.getRotoContext()
         gt.require(hidden_ctx is not None, "the second Roto has a roto context")
         hidden_label = hidden_roto.getLabel()
+        editors = gt.widgets_of("DopeSheetView")
+        gt.require(editors, "hidden pass: found the dope sheet")
+        gt.require(make_tab_current(editors[0], "graph"), "hidden pass: brought the node graph's tab to the front")
+        ok = yield ("until", lambda: root_graph() is not None, 10.0)
+        gt.require(ok, "hidden pass: the node graph is visible")
         yield from open_panel(hidden_roto, "hidden pass")
-        gt.close_all_panels()
-        ok = yield ("until", lambda: not gt.any_panel_open(), 10.0)
-        gt.require(ok, "hidden pass: the Roto settings panel closed")
+        editors = gt.widgets_of("DopeSheetView")
+        gt.require(editors, "hidden pass: found the dope sheet")
+        gt.require(make_tab_current(editors[0], "dope"), "hidden pass: brought the dope sheet's tab to the front")
         yield ("sleep", SETTLE_MS)
+        ok = yield ("until", lambda: node_item_rows(hidden_label) is not None, 10.0)
+        gt.require(ok, "hidden pass: the dope sheet took the node in when its panel opened")
+        editors = [w for w in gt.widgets_of("DopeSheetView") if w.isVisible()]
+        gt.require(editors, "hidden pass: the dope sheet is visible")
+        removed = QMetaObject.invokeMethod(editors[0], "removeNodeRows", Qt.DirectConnection,
+                                           Q_RETURN_ARG("bool"), Q_ARG("QString", hidden_label))
+        gt.require(bool(removed), "hidden pass: took the node out of the dope sheet")
+        QApplication.processEvents()
+        yield ("sleep", SETTLE_MS)
+        gt.require(gt.any_panel_open(), "hidden pass: the Roto settings panel is still open")
         gt.require(dope_sheet_tree() is not None, "hidden pass: found the dope sheet's tree")
         gt.require(node_item_rows(hidden_label) is None, "hidden pass: the dope sheet has no row for the node")
         hidden_shapes, hidden_times = yield from add_shapes(hidden_ctx, "hidden pass")
         report("NOTE hidden pass add times (ms): " + series(hidden_times))
         check(len(hidden_shapes) == SHAPE_COUNT, "hidden pass: added %d shapes" % SHAPE_COUNT)
         check(node_item_rows(hidden_label) is None, "hidden pass: the node stayed out of the dope sheet")
+        check(gt.any_panel_open(), "hidden pass: the Roto settings panel stayed open")
 
         gt.section("scaling")
         hidden_last = mean(hidden_times[-EDGE_WINDOW:])

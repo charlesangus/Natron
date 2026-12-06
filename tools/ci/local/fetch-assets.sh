@@ -902,7 +902,7 @@ fi
 ONNXRUNTIME_LIB="${ONNXRUNTIME_PREFIX}/lib/libonnxruntime.so.${ONNXRUNTIME_VERSION}"
 ONNXRUNTIME_HEADER="${ONNXRUNTIME_PREFIX}/include/onnxruntime_c_api.h"
 
-# zip_extract: unzip when the image has it, Python's zipfile otherwise.
+# unzip is not guaranteed in the image; python3 already is.
 zip_extract() {
     if command -v unzip > /dev/null 2>&1; then unzip -q -o "$1" -d "$2"; else python3 -I -m zipfile -e "$1" "$2"; fi
 }
@@ -949,14 +949,6 @@ else
     cp "${ONNXRUNTIME_PKG_TMP}/LICENSE" "${ONNXRUNTIME_STAGE}/LICENSE"
     cp "${ONNXRUNTIME_PKG_TMP}/ThirdPartyNotices.txt" "${ONNXRUNTIME_STAGE}/ThirdPartyNotices.txt"
     rm -rf "${ONNXRUNTIME_PKG_TMP}"
-    for f in "${ONNXRUNTIME_STAGE}/lib/libonnxruntime.so.${ONNXRUNTIME_VERSION}" \
-        "${ONNXRUNTIME_STAGE}/include/onnxruntime_c_api.h" \
-        "${ONNXRUNTIME_STAGE}/LICENSE" "${ONNXRUNTIME_STAGE}/ThirdPartyNotices.txt"; do
-        if [ ! -f "${f}" ]; then
-            echo "[onnxruntime] ERROR: the unpacked package has no ${f#"${ONNXRUNTIME_STAGE}"/}" >&2
-            exit 1
-        fi
-    done
     echo "${ONNXRUNTIME_WANT}" > "${ONNXRUNTIME_STAGE}/.natron-onnxruntime-pin"
     rm -rf "${ONNXRUNTIME_PREFIX}"
     mv "${ONNXRUNTIME_STAGE}" "${ONNXRUNTIME_PREFIX}"

@@ -11,8 +11,9 @@
 #          (Microsoft.ML.OnnxRuntime.Gpu.Linux) of the ONNX Runtime version
 #          Natron bundles (ONNXRUNTIME_VERSION in
 #          tools/ci/local/fetch-assets.sh), and checks its sha256 before
-#          unpacking it. NuGet publishes one GPU build, for CUDA 12, so
-#          --cuda 12 is the only version accepted.
+#          unpacking it. The package carries one CUDA build; its CUDA major is
+#          read from the provider library after unpacking, and --cuda <N>
+#          is refused when N is not that major.
 # --rocm   builds ONNX Runtime from source with the MIGraphX execution
 #          provider against the installed ROCm, as Microsoft publishes no
 #          AMD build. The source is the release tag matching the installed
@@ -25,7 +26,7 @@
 # Each install goes into its own onnxruntime-<version>-<provider>.* folder
 # beside onnxruntime/, which becomes a symlink switched to it once complete.
 #
-# usage: install-ort-gpu.sh (--cuda [12] | --rocm) [--prefix <dir>]
+# usage: install-ort-gpu.sh (--cuda [<major>] | --rocm) [--prefix <dir>]
 #                           [--dry-run] [--force] [-y]
 
 set -euo pipefail
@@ -34,8 +35,7 @@ ORT_VERSION="1.31.1"
 ORT_NUGET_GPU="https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.gpu.linux"
 ORT_REPO="https://github.com/microsoft/onnxruntime.git"
 
-# The official CUDA NuGet package of ORT_VERSION and the CUDA major it targets.
-GPU_CUDA_MAJOR=12
+# The official CUDA NuGet package of ORT_VERSION.
 GPU_SHA256="cfb5315b87f812d8d91194075eb4aab3cbfd97a932f2b56c9bfa41e36087c4a2"
 
 # ROCm major.minor -> the ONNX Runtime release AMD supports MIGraphX on, and
@@ -247,37 +247,46 @@ have_cudnn9() {
     return 1
 }
 
-install_cuda() {
-    if [ -z "${CUDA_MAJOR}" ]; then
-        CUDA_MAJOR="${GPU_CUDA_MAJOR}"
-    elif [ "${CUDA_MAJOR}" != "${GPU_CUDA_MAJOR}" ]; then
-        die "ONNX Runtime ${ORT_VERSION} is published on NuGet for CUDA ${GPU_CUDA_MAJOR} only, not ${CUDA_MAJOR}"
-    else
-        local driver
-        driver=$(driver_cuda_major)
-        if [ -n "${driver}" ] && [ "${CUDA_MAJOR}" -gt "${driver}" ]; then
-            echo "warning: the NVIDIA driver supports CUDA ${driver}, older than the CUDA ${CUDA_MAJOR} build asked for" >&2
+# The CUDA major libonnxruntime_providers_cuda.so links against.
+provider_cuda_major() {
+    local lib="$1"
+    {
+        if command -v readelf >/dev/null 2>&1; then
+            readelf -d "${lib}" 2>/dev/null
+        else
+            grep -a 'libcudart\.so\.' "${lib}" 2>/dev/null
         fi
-        local runtimes
-        runtimes=$(installed_cuda_runtimes)
-        if ! grep -qx "${CUDA_MAJOR}" <<<"${runtimes}"; then
-            echo "warning: no CUDA ${CUDA_MAJOR} runtime (libcudart.so.${CUDA_MAJOR}) was found" >&2
-        fi
+    } | grep -oP 'libcudart\.so\.\K[0-9]+' | head -1 || true
+}
+
+# Warns about whatever the loaded provider will need and this machine lacks.
+check_cuda_environment() {
+    local major="$1" driver runtimes
+    driver=$(driver_cuda_major)
+    if [ -z "${driver}" ]; then
+        echo "warning: nvidia-smi reports no driver, so driver support for CUDA ${major} is unchecked" >&2
+    elif [ "${major}" -gt "${driver}" ]; then
+        echo "warning: the NVIDIA driver supports CUDA ${driver}, older than the CUDA ${major} build being installed" >&2
     fi
-    if [ -z "$(driver_cuda_major)" ]; then
-        echo "warning: nvidia-smi reports no driver, so driver support for CUDA ${CUDA_MAJOR} is unchecked" >&2
+    runtimes=$(installed_cuda_runtimes)
+    if ! grep -qx "${major}" <<<"${runtimes}"; then
+        echo "warning: no CUDA ${major} runtime (libcudart.so.${major}) was found" >&2
     fi
     if ! have_cudnn9; then
         echo "warning: cuDNN 9 (libcudnn.so.9) was not found; the CUDA provider needs it at run time" >&2
     fi
+}
+
+install_cuda() {
     local sha256="${GPU_SHA256}"
     local url="${ORT_NUGET_GPU}/${ORT_VERSION}/microsoft.ml.onnxruntime.gpu.linux.${ORT_VERSION}.nupkg"
-    local want="onnxruntime=${ORT_VERSION} cuda=${CUDA_MAJOR} sha256=${sha256}"
+    local want="onnxruntime=${ORT_VERSION} cuda-nupkg sha256=${sha256}"
 
-    echo "ONNX Runtime ${ORT_VERSION}, CUDA ${CUDA_MAJOR} build"
-    echo "  needs:  an NVIDIA driver for CUDA ${CUDA_MAJOR}.x, the CUDA ${CUDA_MAJOR}.x runtime"
-    echo "          libraries (cudart, cuBLAS, cuFFT, cuRAND) and cuDNN 9.x for CUDA ${CUDA_MAJOR},"
-    echo "          all findable by the dynamic loader (ldconfig or LD_LIBRARY_PATH)"
+    echo "ONNX Runtime ${ORT_VERSION}, CUDA build"
+    echo "  needs:  an NVIDIA driver and the CUDA runtime libraries (cudart, cuBLAS, cuFFT,"
+    echo "          cuRAND) of the CUDA major the package is built for, and cuDNN 9.x for it,"
+    echo "          all findable by the dynamic loader (ldconfig or LD_LIBRARY_PATH);"
+    echo "          that major is read from the package once it is downloaded"
     echo "  url:    ${url}"
     echo "  sha256: ${sha256}"
     echo "  target: ${TARGET}"
@@ -291,14 +300,15 @@ install_cuda() {
     confirm
 
     command -v curl >/dev/null 2>&1 || die "curl is required"
+    command -v unzip >/dev/null 2>&1 || command -v python3 >/dev/null 2>&1 \
+        || die "unzip or python3 is required to unpack the NuGet package"
     lock_prefix
-    make_staging_dir "${ORT_VERSION}-cuda${CUDA_MAJOR}"
-    DOWNLOAD="${STAGED}.nupkg"
+    DOWNLOAD="$(mktemp -u "${PREFIX}/.onnxruntime-gpu.XXXXXX").nupkg"
     curl -fL --retry 3 --progress-bar -o "${DOWNLOAD}" "${url}"
     echo "${sha256}  ${DOWNLOAD}" | sha256sum -c --quiet - || die "${url} does not match the pinned sha256"
     BUILD_DIR=$(mktemp -d "${TMPDIR:-/tmp}/natron-ort-gpu.XXXXXX")
     local unpacked="${BUILD_DIR}/package"
-    mkdir -p "${STAGED}/lib" "${unpacked}"
+    mkdir -p "${unpacked}"
     if command -v unzip >/dev/null 2>&1; then
         unzip -q -o "${DOWNLOAD}" -d "${unpacked}"
     else
@@ -308,12 +318,25 @@ install_cuda() {
     for name in libonnxruntime.so libonnxruntime_providers_cuda.so libonnxruntime_providers_shared.so; do
         [ -f "${native}/${name}" ] || die "the package has no runtimes/linux-x64/native/${name}"
     done
+    local major
+    major=$(provider_cuda_major "${native}/libonnxruntime_providers_cuda.so")
+    [ -n "${major}" ] || die "could not read the CUDA major libonnxruntime_providers_cuda.so links against"
+    if [ -n "${CUDA_MAJOR}" ] && [ "${CUDA_MAJOR}" != "${major}" ]; then
+        die "the ONNX Runtime ${ORT_VERSION} package is built for CUDA ${major}, not ${CUDA_MAJOR}"
+    fi
+    echo "CUDA ${major} build"
+    check_cuda_environment "${major}"
+    [ -f "${unpacked}/LICENSE" ] || die "the package has no LICENSE"
+    make_staging_dir "${ORT_VERSION}-cuda${major}"
+    mkdir -p "${STAGED}/lib"
     cp "${native}/libonnxruntime_providers_cuda.so" "${native}/libonnxruntime_providers_shared.so" "${STAGED}/lib/"
     cp "${native}/libonnxruntime.so" "${STAGED}/lib/libonnxruntime.so.${ORT_VERSION}"
     ln -s "libonnxruntime.so.${ORT_VERSION}" "${STAGED}/lib/libonnxruntime.so.1"
     ln -s "libonnxruntime.so.1" "${STAGED}/lib/libonnxruntime.so"
-    [ -f "${unpacked}/LICENSE" ] || die "the package has no LICENSE"
     cp "${unpacked}/LICENSE" "${STAGED}/LICENSE"
+    if [ -f "${unpacked}/ThirdPartyNotices.txt" ]; then
+        cp "${unpacked}/ThirdPartyNotices.txt" "${STAGED}/ThirdPartyNotices.txt"
+    fi
     install_staged "${want}"
     echo "Installed to ${TARGET}."
 }

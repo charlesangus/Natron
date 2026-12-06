@@ -1,21 +1,25 @@
 """Image particles in the GUI: sparks blown off a title in 2D, and the particle fountain seen through a camera.
 
 Scene A, 2D sparks: Text -> ParticleEmitImage (Emit From Alpha, Image input) inside a ParticleLoop block
-whose ParticleLoopEnd has Space 2D. The body is ParticleEmitImage -> ParticleWrangle (pscale and a low Alpha)
+whose ParticleLoopEnd has Space 2D. createLoopPair("ParticleLoop", None, text) builds the emitter and
+sets that Space, since its source is an image. The body is ParticleEmitImage -> ParticleWrangle (pscale and a low Alpha)
 -> ParticleForce (upward lift) -> ParticleWind (sideways) -> ParticleCurlNoise. ParticleLoopEnd -> ParticleRender
 (Space 2D, Additive, motion blur) -> Merge (A) over the Text merged faintly over a dark Constant (B) ->
 Viewer1. The ParticleWrangle makes the sparks orange-yellow and half transparent. The same stream goes
 through GeoToUSD and a probe USDWrite so pxr can read the particles' P.
 
 Scene B, 3D fountain through a camera: the fountain of m405_particles.py (ParticleEmit from a raised grid)
-with ParticleWrangle (pscale) and ParticleForce (gravity) in a second solver block, ParticleLoopEnd Space 3D ->
+built by createLoopPair("ParticleLoop", None, grid), with ParticleWrangle (pscale) and ParticleForce
+(gravity) in a second solver block, ParticleLoopEnd Space 3D ->
 ParticleRender (Space 3D) with a USDCamera on its Camera input.
 
 Images are read by writing a node to a Write: a .pfm (float, linear) when the build writes one, else an
 8-bit .png, for which the energy tolerances are wider.
 
 Checks:
-  - pair: both createLoopPair("ParticleLoop") calls give a ParticleLoopBegin and a ParticleLoopEnd;
+  - pair: both createLoopPair("ParticleLoop", None, source) calls give a ParticleLoopBegin, a
+    ParticleLoopEnd and an emitter: a ParticleEmitImage with the End's Space 2D for the Text, a
+    ParticleEmit for the grid;
   - sparks, stage: at SPARK_FRAME the stream holds particles and every P has z == 0;
   - sparks, image: the render has the Text's size; its energy is non-zero where the text was and beyond
     it to the right (the wind) and above it (the lift);
@@ -89,7 +93,6 @@ FRAME_FILL = 0.92
 SHAPE_GRID = 1
 SHAPE_CUBE = 2
 RUN_OVER_POINTS = 0
-METHOD_PREV_FRAME = 0
 SOLVER_SPACE_2D = 1
 RENDER_SPACE_3D = 0
 RENDER_SPACE_2D = 1
@@ -144,23 +147,23 @@ try:
     fps = float(app.getProjectParam("frameRate").getValue())
     require(fps > 0.0, "the project has a frame rate (%r)" % fps)
 
-    def solver_block(x, empty_type):
-        """An empty point stream into a ParticleLoop pair; returns (begin, end)."""
+    def solver_block(x, empty_type, source):
+        """An empty point stream into a ParticleLoop pair built from source; returns (begin, end, emitter)."""
         empty = make("GeoPrimitive", x, 0)
         param(empty, "type").setValue(empty_type)
         clear = make("GeoWrangle", x, 100)
         require(clear.connectInput(0, empty), "connect the cube into the wrangle that removes its points")
         param(clear, "runOver").setValue(RUN_OVER_POINTS)
         param(clear, "snippet").setValue(EMPTY_STREAM)
-        pair = app.createLoopPair(PAIR_KIND)
-        require(len(pair) == 2, "createLoopPair(%r) returns two nodes (%d)" % (PAIR_KIND, len(pair)))
-        begin, end = pair
+        pair = app.createLoopPair(PAIR_KIND, None, source)
+        require(len(pair) == 3, "createLoopPair(%r) returns the begin, the end and the emitter (%d)" % (PAIR_KIND, len(pair)))
+        begin, end, emitter = pair
         begin.setPosition(x, 200)
+        emitter.setPosition(x, 300)
         end.setPosition(x, 900)
         require(begin.connectInput(0, clear), "connect the empty stream into the ParticleLoopBegin")
-        param(begin, "method").setValue(METHOD_PREV_FRAME)
         end.disconnectInput(0)
-        return begin, end
+        return begin, end, emitter
 
     # Scene A: sparks off a title.
     text = make(TEXT_ID, 700, 0)
@@ -170,10 +173,10 @@ try:
     param(text, "size").setValue(FONT_SIZE)
     param(text, "center").set(*TEXT_CENTER)
 
-    begin_a, end_a = solver_block(0, SHAPE_CUBE)
-    sparks = make("ParticleEmitImage", 0, 300)
-    require(sparks.connectInput(0, begin_a), "connect the ParticleLoopBegin into the ParticleEmitImage's Particles input")
-    require(sparks.connectInput(1, text), "connect the Text into the ParticleEmitImage's Image input")
+    begin_a, end_a, sparks = solver_block(0, SHAPE_CUBE, text)
+    require(sparks.getPluginID().endswith("ParticleEmitImage"), "createLoopPair builds a ParticleEmitImage for the Text (%s)"
+            % sparks.getPluginID())
+    built_space_a = param(end_a, "space").getValue()
     param(sparks, "emitFrom").setValue(0)  # Alpha
     param(sparks, "birthRate").setValue(SPARK_BIRTH_RATE)
     param(sparks, "life").setValue(SPARK_LIFE)
@@ -219,10 +222,9 @@ try:
     require(raise_grid.connectInput(0, grid), "connect the grid into the GeoTransform that raises it")
     param(raise_grid, "translate").set(0.0, GRID_HEIGHT, 0.0)
 
-    begin_b, end_b = solver_block(1000, SHAPE_CUBE)
-    fountain = make("ParticleEmit", 1000, 300)
-    require(fountain.connectInput(0, begin_b), "connect the ParticleLoopBegin into the ParticleEmit's Particles input")
-    require(fountain.connectInput(1, raise_grid), "connect the raised grid into the ParticleEmit's Source input")
+    begin_b, end_b, fountain = solver_block(1000, SHAPE_CUBE, raise_grid)
+    require(fountain.getPluginID().endswith("ParticleEmit"), "createLoopPair builds a ParticleEmit for the grid (%s)"
+            % fountain.getPluginID())
     param(fountain, "birthRate").setValue(BIRTH_RATE)
     param(fountain, "life").setValue(LIFE)
     param(fountain, "lifeVariance").setValue(LIFE_VARIANCE)
@@ -485,6 +487,8 @@ try:
             check(begin.getPluginID() == BEGIN_ID and end.getPluginID() == END_ID,
                   "createLoopPair(%r) gives [%s, %s] (got %s, %s)" % (PAIR_KIND, BEGIN_ID, END_ID,
                                                                   begin.getPluginID(), end.getPluginID()))
+        check(built_space_a == SOLVER_SPACE_2D,
+              "createLoopPair from the Text sets the ParticleLoopEnd's Space to 2D (%r)" % (built_space_a,))
 
         section("sparks, stage")
         stage = read_stage(SPARK_FRAME)

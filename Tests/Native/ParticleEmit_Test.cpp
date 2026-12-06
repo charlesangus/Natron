@@ -264,7 +264,6 @@ protected:
             return NodePtr();
         }
         connectNodes(empty, begin, 0, true);
-        setChoice(begin, kGeoSolverBeginParamMethod, (int)eGeoSolverBeginPrevFrame);
         connectNodes(begin, source, 0, true);
         connectNodes(grid, source, 1, true);
         connectNodes(source, end, 0, true);
@@ -767,7 +766,6 @@ TEST_F(ParticleEmitTest, ParticlesAlreadyInTheSolverSurviveAParticleEmitAndKeepF
     ASSERT_TRUE(begin != NULL);
     ASSERT_TRUE(emitter != NULL);
     connectNodes(cubeNode, begin, 0, true);
-    setChoice(begin, kGeoSolverBeginParamMethod, (int)eGeoSolverBeginPrevFrame);
     connectNodes(begin, emitter, 0, true);
     connectNodes(grid, emitter, 1, true);
     NodePtr gravity = wrangle(emitter, "v@force += {0, -9.8, 0};");
@@ -1023,4 +1021,66 @@ TEST_F(ParticleEmitTest, DefaultsMakeAVisibleFountain)
     const ParticleEmitParams params = std::dynamic_pointer_cast<ParticleEmit>(emitter->getEffectInstance())->readParams(kStartFrame, ViewIdx(0));
     EXPECT_DOUBLE_EQ(0.05, params.pscale);
     EXPECT_DOUBLE_EQ(2., params.pixelPscale);
+}
+
+TEST_F(ParticleEmitTest, SourceThroughABeginWarns)
+{
+    NodePtr emitter;
+    NodePtr sim = birthSolver(&emitter);
+    ASSERT_TRUE(sim != NULL);
+    NodePtr begin = emitter->getInput(0);
+    ASSERT_TRUE(begin != NULL);
+    NodePtr lifted = wrangle(begin, "@P.y += 1.0;");
+    ASSERT_TRUE(lifted != NULL);
+    disconnectNodes(emitter->getInput(1), emitter, true);
+    connectNodes(lifted, emitter, 1, true);
+
+    ASSERT_TRUE(pull(sim, kStartFrame + 3) != NULL);
+
+    QString message;
+    int type = 0;
+    emitter->getPersistentMessage(&message, &type, false);
+    EXPECT_EQ((int)eMessageTypeWarning, type) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromStdString(begin->getScriptName()))) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("directly to Source"))) << message.toStdString();
+    EXPECT_EQ(begin->getScriptName(), std::dynamic_pointer_cast<ParticleEmit>(emitter->getEffectInstance())->beginOnSource());
+
+    disconnectNodes(lifted, emitter, true);
+    connectNodes(primitive(eGeoShapeGrid), emitter, 1, true);
+    ASSERT_TRUE(pull(sim, kStartFrame + 4) != NULL);
+    emitter->getPersistentMessage(&message, &type, false);
+    EXPECT_NE((int)eMessageTypeWarning, type) << message.toStdString();
+}
+
+TEST_F(ParticleEmitTest, SourceDirectDoesNotWarn)
+{
+    NodePtr emitter;
+    NodePtr sim = birthSolver(&emitter);
+    ASSERT_TRUE(sim != NULL);
+
+    ASSERT_TRUE(pull(sim, kStartFrame + 3) != NULL);
+
+    QString message;
+    int type = 0;
+    emitter->getPersistentMessage(&message, &type, false);
+    EXPECT_NE((int)eMessageTypeWarning, type) << message.toStdString();
+    EXPECT_TRUE(std::dynamic_pointer_cast<ParticleEmit>(emitter->getEffectInstance())->beginOnSource().empty());
+}
+
+TEST_F(ParticleEmitTest, SourceFromAnotherSolversOutputDoesNotWarn)
+{
+    NodePtr upstreamEmitter;
+    NodePtr upstream = birthSolver(&upstreamEmitter);
+    ASSERT_TRUE(upstream != NULL);
+    NodePtr emitter;
+    NodePtr sim = birthSolver(&emitter, upstream);
+    ASSERT_TRUE(sim != NULL);
+
+    ASSERT_TRUE(pull(sim, kStartFrame + 3) != NULL);
+
+    QString message;
+    int type = 0;
+    emitter->getPersistentMessage(&message, &type, false);
+    EXPECT_NE((int)eMessageTypeWarning, type) << message.toStdString();
+    EXPECT_TRUE(std::dynamic_pointer_cast<ParticleEmit>(emitter->getEffectInstance())->beginOnSource().empty());
 }

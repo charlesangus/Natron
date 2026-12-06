@@ -37,27 +37,32 @@ NATRON_NAMESPACE_ENTER
 
 /**
  * @brief Opens a particle solver closed by the ParticleLoopEnd below it. It is a GeoSolverBegin
- * under its own name: the two open the same kind of solver and pair with either end.
+ * without the Method choice: it always outputs the particles of the substep before, and its input
+ * holds the particles the simulation starts from.
  **/
 class ParticleLoopBegin
     : public GeoSolverBegin {
 public:
+    static constexpr InputSpec kInputs[] = {
+        InputSpec { .label = "Initial Particles", .kind = eDataKindGeometry, .optional = true },
+    };
+
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_PARTICLELOOPBEGIN,
         .label = "ParticleLoopBegin",
         .description = "Opens a particle solver closed by the ParticleLoopEnd below it. Particles are the points "
                        "of the geometry. The nodes between the two cook once per substep and add to each point's "
-                       "force; the ParticleLoopEnd then moves the points, ages them and removes the dead. Method "
-                       "chooses what this node outputs: the particles of the substep before (Prev Frame), whose "
-                       "input is what the simulation starts from at Start Frame, or its input at the time being "
-                       "solved (Input), to bring live geometry such as a moving emitter into the solver. Outside a "
-                       "cook of the solver it outputs its input.",
+                       "force; the ParticleLoopEnd then moves the points, ages them and removes the dead. This "
+                       "node outputs the particles of the substep before. Its optional Initial Particles input is "
+                       "what the simulation starts from at Start Frame; emitters in the body add to it. Emitter "
+                       "geometry goes into a ParticleEmit's Source, not into this node. Outside a cook of the "
+                       "solver it outputs its input.",
         .grouping = PLUGIN_GROUP_3D "/Particles",
         .majorVersion = 1,
         .minorVersion = 0,
         .isWriter = false,
         .outputKind = eDataKindGeometry,
-        .inputs = GeoSolverBegin::kInputs,
+        .inputs = kInputs,
     };
 
     static EffectInstance* BuildEffect(NodePtr node)
@@ -67,6 +72,12 @@ public:
 
     explicit ParticleLoopBegin(NodePtr node);
     virtual ~ParticleLoopBegin();
+
+protected:
+    virtual bool offersMethod() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return false;
+    }
 
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;

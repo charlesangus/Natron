@@ -1,8 +1,8 @@
 """The particle solver as a user first builds it, on every default, viewed straight from the solver.
 
-Graph: app.createLoopPair("ParticleLoop") with nothing into its ParticleLoopBegin; a ParticleEmit
-(Emission Type Points, every other control on its default) fed the default GeoPrimitive grid on its
-Source input; a ParticleForce on its defaults; ParticleLoopEnd; Viewer1 connected straight to the
+Graph: app.createLoopPair("ParticleLoop", None, grid) with nothing into its ParticleLoopBegin; the
+ParticleEmit it builds (Emission Type Points, every other control on its default) fed the default
+GeoPrimitive grid on its Source input; a ParticleForce on its defaults; ParticleLoopEnd; Viewer1 connected straight to the
 ParticleLoopEnd. The scene view keeps its default camera: nothing frames it.
 
 The scene view publishes no count of the points it draws, so what it draws is measured in pixels:
@@ -124,16 +124,14 @@ try:
     grid = make("GeoPrimitive", 300, 0)
     param(grid, "type").setValue(SHAPE_GRID)
 
-    pair = app.createLoopPair(PAIR_KIND)
-    require(len(pair) == 2, "createLoopPair(%r) returns two nodes (%d)" % (PAIR_KIND, len(pair)))
-    begin, end = pair
+    pair = app.createLoopPair(PAIR_KIND, None, grid)
+    require(len(pair) == 3, "createLoopPair(%r) returns the begin, the end and the emitter (%d)" % (PAIR_KIND, len(pair)))
+    begin, end, source = pair
+    require(source.getPluginID().endswith("ParticleEmit"), "createLoopPair builds a ParticleEmit (%s)" % source.getPluginID())
     begin.setPosition(0, 0)
+    source.setPosition(0, 150)
     end.setPosition(0, 400)
-
-    source = make("ParticleEmit", 0, 150)
     param(source, "emissionType").setValue(EMISSION_POINTS)
-    require(source.connectInput(0, begin), "connect the ParticleLoopBegin into the ParticleEmit's Particles input")
-    require(source.connectInput(1, grid), "connect the grid into the ParticleEmit's Source input")
 
     force = make("ParticleForce", 0, 270)
     require(force.connectInput(0, source), "connect the ParticleEmit into the ParticleForce")

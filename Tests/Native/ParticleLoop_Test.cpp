@@ -199,7 +199,6 @@ protected:
             return previous;
         }
         connectNodes(source, previous, 0, true);
-        setChoice(previous, kGeoSolverBeginParamMethod, (int)eGeoSolverBeginPrevFrame);
         NodePtr forces = wrangle(previous, body);
         NodePtr node = add(PLUGINID_NATRON_PARTICLELOOPEND);
         if (node && forces) {
@@ -330,6 +329,61 @@ TEST_F(ParticleLoopTest, PluginIdentity)
 {
     expectNativeIdentity(PLUGINID_NATRON_PARTICLELOOPBEGIN, 1, "ParticleLoopBegin");
     expectNativeIdentity(PLUGINID_NATRON_PARTICLELOOPEND, 1, "ParticleLoopEnd");
+}
+
+TEST_F(ParticleLoopTest, BeginHasNoMethodKnobAndFetchesPrevious)
+{
+    NodePtr begin = add(PLUGINID_NATRON_PARTICLELOOPBEGIN);
+    ASSERT_TRUE(begin != NULL);
+    EXPECT_TRUE(begin->getKnobByName(kGeoSolverBeginParamMethod) == NULL);
+    std::shared_ptr<GeoSolverBegin> effect = std::dynamic_pointer_cast<GeoSolverBegin>(begin->getEffectInstance());
+    ASSERT_TRUE(effect != NULL);
+    EXPECT_EQ(eGeoSolverBeginPrevFrame, effect->getMethod());
+
+    NodePtr generic = add(PLUGINID_NATRON_GEOSOLVERBEGIN);
+    ASSERT_TRUE(generic != NULL);
+    EXPECT_TRUE(generic->getKnobByName(kGeoSolverBeginParamMethod) != NULL);
+
+    // The point only keeps falling if each substep starts from the one before.
+    NodePtr point = wrangle(primitive(eGeoShapeCube), "if (@ptnum != 0) { int r = removepoint(0, @ptnum); }");
+    ASSERT_TRUE(point != NULL);
+    const std::vector<float> start = pullPositions(point, kStartFrame);
+    ASSERT_EQ(3u, start.size());
+    NodePtr sim = particleLoop(point, "v@force = {0, -9.8, 0};");
+    ASSERT_TRUE(sim != NULL);
+    const std::vector<float> early = pullPositions(sim, kStartFrame + 5.);
+    const std::vector<float> late = pullPositions(sim, kStartFrame + 10.);
+    ASSERT_EQ(3u, early.size());
+    ASSERT_EQ(3u, late.size());
+    EXPECT_LT(early[1], start[1]);
+    EXPECT_LT(late[1], early[1]);
+}
+
+TEST_F(ParticleLoopTest, InitialParticlesSeedStartFrame)
+{
+    NodePtr begin = add(PLUGINID_NATRON_PARTICLELOOPBEGIN);
+    ASSERT_TRUE(begin != NULL);
+    EXPECT_EQ(1, begin->getNInputs());
+    EXPECT_EQ(std::string("Initial Particles"), begin->getInputLabel(0));
+
+    NodePtr cube = primitive(eGeoShapeCube);
+    ASSERT_TRUE(cube != NULL);
+    const std::vector<float> start = pullPositions(cube, kStartFrame);
+    ASSERT_FALSE(start.empty());
+
+    NodePtr sim = particleLoop(cube, "v@force = {0, -9.8, 0};");
+    ASSERT_TRUE(sim != NULL);
+    const std::vector<float> atStart = pullPositions(sim, kStartFrame);
+    ASSERT_EQ(start.size(), atStart.size());
+    for (std::size_t i = 0; i < start.size(); ++i) {
+        EXPECT_FLOAT_EQ(start[i], atStart[i]) << i;
+    }
+
+    const std::vector<float> later = pullPositions(sim, kStartFrame + 4.);
+    ASSERT_EQ(start.size(), later.size());
+    for (std::size_t i = 1; i < start.size(); i += 3) {
+        EXPECT_LT(later[i], start[i]) << i;
+    }
 }
 
 TEST_F(ParticleLoopTest, SymplecticEulerFallsUnderGravityAtOneSubstep)

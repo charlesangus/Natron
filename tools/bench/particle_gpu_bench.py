@@ -45,11 +45,10 @@ WORK = os.path.abspath(os.environ.get("BENCH_WORK_DIR") or os.path.join(ROOT, "b
 LABEL = os.environ.get("BENCH_LABEL", "")
 OUT = os.environ.get("BENCH_OUT", "")
 
-# GeoPrimitive's Type, GeoWrangle's Run Over, ParticleLoopBegin's Method, GeoDelete's Group Type.
+# GeoPrimitive's Type, GeoWrangle's Run Over, GeoDelete's Group Type.
 SHAPE_GRID = 1
 SHAPE_CUBE = 2
 RUN_OVER_POINTS = 0
-METHOD_PREV_FRAME = 0
 GROUP_TYPE_POINTS = 0
 EMPTY_STREAM = "int r = removepoint(0, @ptnum);"
 DRAG = 0.5
@@ -106,17 +105,13 @@ def build():
     param(clear, "runOver").setValue(RUN_OVER_POINTS)
     param(clear, "snippet").setValue(EMPTY_STREAM)
 
-    pair = app.createLoopPair("ParticleLoop")
-    if len(pair) != 2:
+    pair = app.createLoopPair("ParticleLoop", None, emitter)
+    if len(pair) != 3:
         raise RuntimeError("createLoopPair(ParticleLoop) returned %d nodes" % len(pair))
-    begin, end = pair
+    begin, end, source = pair
     connect(begin, 0, clear)
-    param(begin, "method").setValue(METHOD_PREV_FRAME)
     param(end, "substeps").setValue(SUBSTEPS)
 
-    source = make("ParticleEmit")
-    connect(source, 0, begin)
-    connect(source, 1, emitter)
     param(source, "birthRate").setValue(float(PARTICLES) / RAMP * fps)
     # Half a frame over, so a particle born on frame k is still alive on frame k + RAMP - 1.
     param(source, "life").setValue((RAMP + 0.5) / fps)

@@ -79,6 +79,10 @@ GeoSolverBegin::getMethod() const
 void
 GeoSolverBegin::initializeKnobs()
 {
+    if (!offersMethod()) {
+        return;
+    }
+
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
     KnobChoicePtr method = createKnob<KnobChoice>(tr("Method").toStdString());

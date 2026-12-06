@@ -1,7 +1,7 @@
 """Particles falling onto an animated sphere over a ground plane, in the GUI: ParticleCollide inside a particle solver block.
 
-Graph: an empty point stream -> ParticleLoopBegin (Prev Frame) -> ParticleEmit (Source: a grid raised
-well above the sphere) -> GeoWrangle (gravity) -> ParticleCollide (Collision Geometry: a sphere moved along
+Graph: an empty point stream -> ParticleLoopBegin -> ParticleEmit (Source: a grid raised
+well above the sphere; built with the block by app.createLoopPair("ParticleLoop", None, grid)) -> GeoWrangle (gravity) -> ParticleCollide (Collision Geometry: a sphere moved along
 X by an animated GeoTransform; Ground Plane on) -> GeoWrangle (remembers which particles have hit
 anything, and whether it was the sphere or the ground) -> ParticleLoopEnd -> GeoWrangle (colours
 particles that have hit) -> GeoMerge with a ground grid, drawn for the view -> GeoToUSD -> Viewer1.
@@ -59,7 +59,6 @@ SHAPE_GRID = 1
 SHAPE_CUBE = 2
 SHAPE_SPHERE = 3
 RUN_OVER_POINTS = 0
-METHOD_PREV_FRAME = 0
 PAIR_KIND = "ParticleLoop"
 BEGIN_ID = "ParticleLoopBegin"
 END_ID = "ParticleLoopEnd"
@@ -155,17 +154,14 @@ try:
     param(clear, "runOver").setValue(RUN_OVER_POINTS)
     param(clear, "snippet").setValue(EMPTY_STREAM)
 
-    pair = app.createLoopPair(PAIR_KIND)
-    require(len(pair) == 2, "createLoopPair(%r) returns two nodes (%d)" % (PAIR_KIND, len(pair)))
-    begin, end = pair
+    pair = app.createLoopPair(PAIR_KIND, None, raise_grid)
+    require(len(pair) == 3, "createLoopPair(%r) returns the begin, the end and the emitter (%d)" % (PAIR_KIND, len(pair)))
+    begin, end, source = pair
+    require(source.getPluginID().endswith("ParticleEmit"), "createLoopPair builds a ParticleEmit (%s)" % source.getPluginID())
     begin.setPosition(0, 200)
+    source.setPosition(0, 300)
     end.setPosition(0, 700)
     require(begin.connectInput(0, clear), "connect the empty stream into the ParticleLoopBegin")
-    param(begin, "method").setValue(METHOD_PREV_FRAME)
-
-    source = make("ParticleEmit", 0, 300)
-    require(source.connectInput(0, begin), "connect the ParticleLoopBegin into the ParticleEmit's Particles input")
-    require(source.connectInput(1, raise_grid), "connect the raised grid into the ParticleEmit's Source input")
     param(source, "birthRate").setValue(BIRTH_RATE)
     param(source, "life").setValue(LIFE)
     param(source, "lifeVariance").setValue(LIFE_VARIANCE)

@@ -400,7 +400,6 @@ protected:
             return NodePtr();
         }
         connectNodes(point, begin, 0, true);
-        setChoice(begin, kGeoSolverBeginParamMethod, (int)eGeoSolverBeginPrevFrame);
         NodePtr forces = wrangle(begin, "v@force = {0, -9.8, 0};");
         *collide = add(PLUGINID_NATRON_PARTICLECOLLIDE);
         NodePtr end = add(PLUGINID_NATRON_PARTICLELOOPEND);
@@ -435,7 +434,6 @@ protected:
             return NodePtr();
         }
         connectNodes(point, begin, 0, true);
-        setChoice(begin, kGeoSolverBeginParamMethod, (int)eGeoSolverBeginPrevFrame);
         *collide = add(PLUGINID_NATRON_PARTICLECOLLIDE);
         NodePtr end = add(PLUGINID_NATRON_PARTICLELOOPEND);
         if (!*collide || !end) {
@@ -1024,7 +1022,6 @@ TEST_F(ParticleCollideTest, SolverParticleRidesRisingCollisionGeometry)
     ASSERT_TRUE(point != NULL);
     ASSERT_TRUE(begin != NULL);
     connectNodes(point, begin, 0, true);
-    setChoice(begin, kGeoSolverBeginParamMethod, (int)eGeoSolverBeginPrevFrame);
     NodePtr forces = wrangle(begin, "v@force = {0, -9.8, 0};");
     NodePtr collide = add(PLUGINID_NATRON_PARTICLECOLLIDE);
     NodePtr end = add(PLUGINID_NATRON_PARTICLELOOPEND);

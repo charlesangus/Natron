@@ -31,6 +31,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <string>
 
 #include "Engine/EngineFwd.h"
@@ -149,8 +150,8 @@ public:
         .id = PLUGINID_NATRON_PARTICLEEMIT,
         .label = "ParticleEmit",
         .description = "Gives birth to particles inside a particle solver. Particles takes the particles, "
-                       "usually from a ParticleLoopBegin set to Prev Frame; Source is the geometry they "
-                       "are born from: its points, its polygons (more where the surface is larger) or its "
+                       "usually from a ParticleLoopBegin; Source is the geometry they "
+                       "are born from, connected directly rather than through the ParticleLoopBegin: its points, its polygons (more where the surface is larger) or its "
                        "polylines (more where they are longer). Birth Rate is per second and the count "
                        "over a simulation is exact whatever the substeps. Each new particle gets a unique "
                        "id that is never reused, age 0, a life, a velocity, a pscale and the source attributes "
@@ -175,6 +176,12 @@ public:
     ParticleEmitParams readParams(double time,
                                   ViewIdx view) const WARN_UNUSED_RETURN;
 
+    /**
+     * @brief The script name of the first GeoSolverBegin found walking up from Source, or empty
+     * for none. A solver closed above Source is passed over for what feeds its Begins.
+     **/
+    std::string beginOnSource() const WARN_UNUSED_RETURN;
+
     virtual bool gpuEmit(GeoDetailBuilder& particles,
                          const ParticleGpuEmitArgs& args,
                          std::string* error) OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -191,6 +198,9 @@ private:
                                       GeoDetailConstPtr* outputDetail,
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    void postMessage(bool born,
+                     const std::string& info);
+
     KnobChoiceWPtr _emissionType;
     KnobStringWPtr _group;
     KnobDoubleWPtr _birthRate;
@@ -205,6 +215,12 @@ private:
     KnobStringWPtr _inheritAttributes;
     KnobDoubleWPtr _pscale;
     KnobDoubleWPtr _pixelPscale;
+
+    // Every substep posts the message, so the walk up from Source is kept until the graph changes.
+    mutable std::mutex _beginWalkMutex;
+    mutable bool _beginWalkDone = false;
+    mutable std::uint64_t _beginWalkGeneration = 0;
+    mutable std::string _beginOnSource;
 };
 
 NATRON_NAMESPACE_EXIT

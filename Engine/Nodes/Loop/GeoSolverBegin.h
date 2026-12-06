@@ -93,6 +93,13 @@ public:
 
     GeoSolverBeginMethodEnum getMethod() const WARN_UNUSED_RETURN;
 
+protected:
+    // Without the Method knob the node always outputs the previous frame's result.
+    virtual bool offersMethod() const WARN_UNUSED_RETURN
+    {
+        return true;
+    }
+
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;

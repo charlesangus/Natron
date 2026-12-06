@@ -682,7 +682,6 @@ TEST_F(ParticleEmitImageTest, IdsAreUniqueAcrossFramesInASolver)
     NodePtr end = add(PLUGINID_NATRON_PARTICLELOOPEND);
     ASSERT_TRUE(image && none && begin && emitter && end);
     connectNodes(none, begin, 0, true);
-    setChoice(begin, kGeoSolverBeginParamMethod, (int)eGeoSolverBeginPrevFrame);
     connectNodes(begin, emitter, 0, true);
     connectNodes(image, emitter, 1, true);
     connectNodes(emitter, end, 0, true);

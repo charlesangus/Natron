@@ -169,7 +169,6 @@ protected:
             return previous;
         }
         connectNodes(source, previous, 0, true);
-        setChoice(previous, kGeoSolverBeginParamMethod, (int)eGeoSolverBeginPrevFrame);
         NodePtr forces = wrangle(previous, body);
         NodePtr node = add(PLUGINID_NATRON_PARTICLELOOPEND);
         if (node && forces) {

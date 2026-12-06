@@ -2196,9 +2196,19 @@ GuiApplicationManagerPrivate::createLoopPairFromNodesMenu(const QString& kindNam
     if (!kind || !getNodesMenuCreationTarget(&app, &group)) {
         return;
     }
-    createLoopPair(app, *kind, [this, &group](CreateNodeArgs& args) {
+    // The node a created node would auto-connect to: the last one selected in the target graph.
+    NodePtr source;
+    NodeGraph* graph = dynamic_cast<NodeGraph*>(group->getNodeGraph());
+    if (graph && !graph->getSelectedNodes().empty()) {
+        source = graph->getSelectedNodes().back()->getNode();
+        if (source && source->isBackdropNode()) {
+            source.reset();
+        }
+    }
+    const auto makeArgs = [this, &group](CreateNodeArgs& args) {
         makeNodesMenuCreateNodeArgs(args, group);
-    });
+    };
+    createLoopPair(app, *kind, makeArgs, source);
 }
 
 void

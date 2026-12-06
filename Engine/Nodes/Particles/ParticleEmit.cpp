@@ -34,6 +34,8 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
+#include <set>
 #include <span>
 #include <string>
 #include <vector>
@@ -54,6 +56,9 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
+#include "Engine/Nodes/Loop/GeoSolverBegin.h"
+#include "Engine/Nodes/Loop/GeoSolverEnd.h"
+#include "Engine/Nodes/Loop/LoopEnd.h"
 #include "Engine/Nodes/Particles/ParticleLoopEnd.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/RenderContext.h"
@@ -1039,14 +1044,90 @@ ParticleEmit::renderGeometry(const GeoRenderActionArgs& args,
     // With nothing on Particles the node starts a stream of its own.
     const StatusEnum status = args.getInputDetail(0) ? renderGeometryFromInput(args, 0, birth, outputDetail, errorMessage)
                                                      : renderGeometryGenerator(birth, outputDetail, errorMessage);
-    if ((status == eStatusOK) && !result.info.empty()) {
-        setPersistentMessage(eMessageTypeInfo, result.info);
-    } else {
-        clearPersistentMessage(false);
-    }
+    postMessage(status == eStatusOK, result.info);
 
     return status;
 } // ParticleEmit::renderGeometry
+
+std::string
+ParticleEmit::beginOnSource() const
+{
+    const std::uint64_t generation = LoopEnd::getGraphGeneration();
+    {
+        std::lock_guard<std::mutex> lock(_beginWalkMutex);
+        if (_beginWalkDone && (_beginWalkGeneration == generation)) {
+            return _beginOnSource;
+        }
+    }
+
+    std::string found;
+    const NodePtr node = getNode();
+    std::vector<NodePtr> pending;
+    std::set<const Node*> visited;
+    if (node) {
+        pending.push_back(node->getInput(1));
+    }
+    while (!pending.empty()) {
+        const NodePtr up = pending.back();
+        pending.pop_back();
+        if (!up || !visited.insert(up.get()).second) {
+            continue;
+        }
+        if (GeoSolverBegin::isGeoSolverBegin(up)) {
+            found = up->getScriptName_mt_safe();
+            break;
+        }
+        // A closed solver outputs its own result, not a Begin's previous frame, so its body is no
+        // part of the source; what starts it is.
+        const GeoSolverEnd* end = GeoSolverEnd::isGeoSolverEnd(up) ? dynamic_cast<const GeoSolverEnd*>(up->getEffectInstance().get()) : nullptr;
+        if (end) {
+            for (const NodePtr& begin : end->getBegins()) {
+                visited.insert(begin.get());
+                for (int i = 0; i < begin->getNInputs(); ++i) {
+                    pending.push_back(begin->getInput(i));
+                }
+            }
+            continue;
+        }
+        for (int i = 0; i < up->getNInputs(); ++i) {
+            pending.push_back(up->getInput(i));
+        }
+    }
+
+    std::lock_guard<std::mutex> lock(_beginWalkMutex);
+    _beginWalkDone = true;
+    _beginWalkGeneration = generation;
+    _beginOnSource = found;
+
+    return found;
+} // ParticleEmit::beginOnSource
+
+void
+ParticleEmit::postMessage(bool born,
+                          const std::string& info)
+{
+    if (!born) {
+        clearPersistentMessage(false);
+
+        return;
+    }
+    const std::string begin = beginOnSource();
+    if (!begin.empty()) {
+        std::string warning = tr("ParticleEmit: Source reaches %1, which outputs the particles of the frame before, so "
+                                 "they become the geometry particles are born from. Connect the emitter geometry "
+                                 "directly to Source.")
+                                  .arg(QString::fromStdString(begin))
+                                  .toStdString();
+        if (!info.empty()) {
+            warning += "\n" + info;
+        }
+        setPersistentMessage(eMessageTypeWarning, warning);
+    } else if (!info.empty()) {
+        setPersistentMessage(eMessageTypeInfo, info);
+    } else {
+        clearPersistentMessage(false);
+    }
+}
 
 bool
 ParticleEmit::gpuEmit(GeoDetailBuilder& particles,
@@ -1103,11 +1184,7 @@ ParticleEmit::gpuEmit(GeoDetailBuilder& particles,
     } catch (const std::exception& e) {
         *error = std::string("ParticleEmit: ") + e.what();
     }
-    if (born && !result.info.empty()) {
-        setPersistentMessage(eMessageTypeInfo, result.info);
-    } else {
-        clearPersistentMessage(false);
-    }
+    postMessage(born, result.info);
 
     return born;
 } // ParticleEmit::gpuEmit

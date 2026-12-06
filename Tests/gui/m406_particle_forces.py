@@ -1,14 +1,15 @@
 """A particle fountain pushed by the force nodes: ParticleForce, ParticleWind, ParticleCurlNoise and ParticleInteract in a
 particle solver block, with a ParticleWrangle setting the particles' size.
 
-Graph: an empty point stream -> ParticleLoopBegin (Prev Frame) -> ParticleEmit (Source: a raised grid)
+Graph: an empty point stream -> ParticleLoopBegin -> ParticleEmit (Source: a raised grid)
 -> ParticleWrangle (f@pscale = 0.04;) -> ParticleForce (gravity) -> ParticleWind -> ParticleCurlNoise -> ParticleInteract
--> ParticleLoopEnd -> GeoToUSD -> Viewer1. The block's two ends are made by
-app.createLoopPair("ParticleLoop"). The stage is read by flattening the GeoToUSD to a .usda
+-> ParticleLoopEnd -> GeoToUSD -> Viewer1. The block's two ends and its ParticleEmit are made by
+app.createLoopPair("ParticleLoop", None, grid). The stage is read by flattening the GeoToUSD to a .usda
 through a probe USDWrite and opening it with pxr.
 
 Checks:
-  - pair: createLoopPair("ParticleLoop") returns a ParticleLoopBegin and a ParticleLoopEnd;
+  - pair: createLoopPair("ParticleLoop", None, grid) returns a ParticleLoopBegin, a ParticleLoopEnd
+    and a ParticleEmit;
   - playback: the timeline steps through frames 1 to LAST_FRAME, each shown in the scene view with
     no error;
   - frame 48: the Points prim holds particles, with widths authored by the ParticleWrangle's pscale;
@@ -45,7 +46,6 @@ EMPTY_STREAM = "int r = removepoint(0, @ptnum);"
 SHAPE_GRID = 1
 SHAPE_CUBE = 2
 RUN_OVER_POINTS = 0
-METHOD_PREV_FRAME = 0
 PAIR_KIND = "ParticleLoop"
 BEGIN_ID = "ParticleLoopBegin"
 END_ID = "ParticleLoopEnd"
@@ -118,17 +118,13 @@ try:
     param(clear, "runOver").setValue(RUN_OVER_POINTS)
     param(clear, "snippet").setValue(EMPTY_STREAM)
 
-    pair = app.createLoopPair(PAIR_KIND)
-    require(len(pair) == 2, "createLoopPair(%r) returns two nodes (%d)" % (PAIR_KIND, len(pair)))
-    begin, end = pair
+    pair = app.createLoopPair(PAIR_KIND, None, raise_grid)
+    require(len(pair) == 3, "createLoopPair(%r) returns the begin, the end and the emitter (%d)" % (PAIR_KIND, len(pair)))
+    begin, end, source = pair
     begin.setPosition(0, 200)
+    source.setPosition(0, 300)
     end.setPosition(0, 750)
     require(begin.connectInput(0, clear), "connect the empty stream into the ParticleLoopBegin")
-    param(begin, "method").setValue(METHOD_PREV_FRAME)
-
-    source = make("ParticleEmit", 0, 300)
-    require(source.connectInput(0, begin), "connect the ParticleLoopBegin into the ParticleEmit's Particles input")
-    require(source.connectInput(1, raise_grid), "connect the raised grid into the ParticleEmit's Source input")
     param(source, "birthRate").setValue(BIRTH_RATE)
     param(source, "life").setValue(LIFE)
     param(source, "lifeVariance").setValue(LIFE_VARIANCE)
@@ -267,6 +263,7 @@ try:
         check(begin.getPluginID() == BEGIN_ID and end.getPluginID() == END_ID,
               "createLoopPair(%r) gives [%s, %s] (got %s, %s)" % (PAIR_KIND, BEGIN_ID, END_ID,
                                                               begin.getPluginID(), end.getPluginID()))
+        check(source.getPluginID().endswith("ParticleEmit"), "createLoopPair builds a ParticleEmit (%s)" % source.getPluginID())
 
         section("playback")
         require(viewer.connectInput(0, to_usd), "connect the Viewer to the GeoToUSD")

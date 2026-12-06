@@ -450,7 +450,6 @@ TEST_F(ParticleKillTest, ASolverRemovesTheKilledParticlesAfterTheSubstep)
     ASSERT_TRUE(source != NULL);
     ASSERT_TRUE(begin != NULL);
     connectNodes(source, begin, 0, true);
-    setChoice(begin, kGeoSolverBeginParamMethod, (int)eGeoSolverBeginPrevFrame);
     NodePtr node = kill(begin, eParticleKillModeRegion);
     NodePtr end = add(PLUGINID_NATRON_PARTICLELOOPEND);
     ASSERT_TRUE(node != NULL);

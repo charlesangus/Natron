@@ -317,7 +317,6 @@ protected:
             return NodePtr();
         }
         connectNodes(source, begin, 0, true);
-        setChoice(begin, kGeoSolverBeginParamMethod, (int)eGeoSolverBeginPrevFrame);
         connectNodes(begin, force, 0, true);
         connectNodes(force, end, 0, true);
         if (body) {

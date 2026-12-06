@@ -1673,7 +1673,6 @@ protected:
             return NodePtr();
         }
         connectNodes(empty, begin, 0, true);
-        setChoice(begin, kGeoSolverBeginParamMethod, (int)eGeoSolverBeginPrevFrame);
         connectNodes(begin, source, 0, true);
         connectNodes(grid, source, 1, true);
         setDouble(source, kParticleEmitParamBirthRate, 2000.);

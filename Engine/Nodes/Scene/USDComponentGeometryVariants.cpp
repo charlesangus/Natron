@@ -409,7 +409,8 @@ USDComponentGeometryVariants::renderScene(const SceneRenderActionArgs& args,
     const ScenePayload geometry = SceneOps::tagComponentPart(emitted, part);
 
     // The selection lives in a layer of its own, flagged as context, which composes in the viewer
-    // and which every consumer that publishes leaves out.
+    // and which USDComponentOutput leaves out and a USDWrite leaves out when it strips
+    // context layers.
     ContentHasher selectionFacts;
     selectionFacts.appendString(variantSet);
     selectionFacts.appendString(selected);

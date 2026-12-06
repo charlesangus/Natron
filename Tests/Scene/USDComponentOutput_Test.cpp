@@ -353,6 +353,11 @@ protected:
         }
         EXPECT_TRUE(node->connectInput(scene, kUSDComponentOutputInputScene));
         setString(node, kUSDComponentOutputParamRootPrim, rootPrim);
+        KnobChoice* mode = getKnob<KnobChoice>(node, kUSDComponentOutputParamThumbnailMode);
+        EXPECT_TRUE(mode != NULL);
+        if (mode) {
+            mode->setValue((int)USDComponentOutput::eThumbnailModeNone);
+        }
 
         return node;
     }

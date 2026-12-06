@@ -1220,7 +1220,7 @@ writeScene(const ScenePayload& scene,
     const double endTime = SceneOps::frameToTimeCode(scene, settings.lastFrame, fps);
 
     const bool exportLiveTextures = settings.exportLiveTextures;
-    const QString texturesDir = QDir(outputDir).filePath(outputInfo.completeBaseName() + QString::fromUtf8("_textures"));
+    const QString texturesDir = QDir::cleanPath(QDir(outputDir).filePath(settings.texturesDirectory.isEmpty() ? outputInfo.completeBaseName() + QString::fromUtf8("_textures") : settings.texturesDirectory));
     std::map<std::string, LiveTextureExport> liveTextures = planLiveTextureExports(SceneOps::getLiveTextures(scene), texturesDir);
     // natron:// URIs written as they are, which only this session resolves.
     std::set<std::string> unexportedLiveTextures;

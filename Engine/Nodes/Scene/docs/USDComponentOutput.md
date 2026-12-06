@@ -73,10 +73,10 @@ file: an 8-bit RGBA PNG with straight alpha, in the colourspace the project give
   - **File** takes **Thumbnail File**. A PNG is copied byte for byte; any other
     image is read, converted from the colourspace a Read would take for it, and
     written as a PNG.
-  - **Thumbnail Input**, the default, renders the image connected to the
+  - **Thumbnail Input** renders the image connected to the
     **Thumbnail** input at **Thumbnail Frame**, over its region of definition.
     With nothing connected no thumbnail is written, with a warning saying so.
-  - **Automatic** renders the component just written, as a USDReference would
+  - **Automatic**, the default, renders the component just written, as a USDReference would
     load it: its payload loaded, its default variants selected, its render
     purpose shown. See below.
 - **Thumbnail File** is the image File mode makes the thumbnail from.
@@ -138,7 +138,8 @@ written all the same. That includes a component with no extent at Thumbnail
 Frame, a Thumbnail Camera that is not a renderable camera, a Thumbnail Scene
 input that cannot be evaluated, a Thumbnail Renderer that is not installed or
 cannot run here, and a render that fails. Cancelling the render cancels the whole
-write, and no `thumbnail.png` is written.
+write with a warning saying so, and no `thumbnail.png` is written; the files
+already written stay as they are.
 
 ### Folder layout
 
@@ -152,7 +153,7 @@ With the default names, a component whose Location is `<dir>/<name>.usd`:
 | `<dir>/mtl.usdc` | the materials under `/ASSET` | `ASSET` |
 | `<dir>/extra.usdc` | every other edit under `/ASSET`; written only when there are some | `ASSET` |
 | `<dir>/thumbnail.png` | the thumbnail, unless Thumbnail Mode is None or it could not be written | |
-| `<dir>/<name>_textures/` | the live textures, when exported | |
+| `<dir>/textures/` | the live textures, when exported | |
 | `<dir>/<name>_layerN.usd` | layers the parts keep arcs to, when they have any (the extension is Location's) | |
 | `<dir>/variants/<name>_<variant>.usd` | with Variant Layers: sublayers `../<name>.usd` and selects `<variant>` on `/<name>` | `<name>` |
 

@@ -24,7 +24,7 @@ guide, which their prims inherit.
 
 The node copies the stage the viewer shows, so a payload the viewer has not loaded
 brings in nothing, and the node warns, naming those prims, that their geometry is
-not captured in this view. A USDWrite loads everything and captures it. The node
+not captured in this view. A publish through USDComponentOutput loads everything and captures it. The node
 also warns about instances, which are copied as plain prims and lose their
 instancing, and about prims whose kind it cleared, naming up to three of each.
 

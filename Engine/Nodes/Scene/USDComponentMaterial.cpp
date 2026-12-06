@@ -597,7 +597,8 @@ USDComponentMaterial::renderScene(const SceneRenderActionArgs& args,
     ScenePayload tagged = SceneOps::tagComponentPart(emitted, part);
 
     // The selection lives in a layer of its own, flagged as context, which composes in the viewer
-    // and which every consumer that publishes leaves out.
+    // and which USDComponentOutput leaves out and a USDWrite leaves out when it strips
+    // context layers.
     if (asVariant) {
         ContentHasher selectionFacts;
         selectionFacts.appendString(variantSet);
@@ -678,8 +679,9 @@ USDComponentMaterial::renderScene(const SceneRenderActionArgs& args,
         }
         findings = describeCheck(report).join(QLatin1Char('\n')).toStdString();
         std::lock_guard<std::mutex> lock(_memo->mutex);
-        if (_memo->findings.size() > 16) {
-            _memo->findings.clear();
+        // Dropping one entry keeps the findings of the other stacks in use.
+        while (_memo->findings.size() > 16) {
+            _memo->findings.erase(_memo->findings.begin());
         }
         _memo->findings[findingsKey] = findings;
     }

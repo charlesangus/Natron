@@ -253,6 +253,11 @@ struct ExportSettings {
      * an error.
      **/
     std::map<std::string, QString> stackPaths;
+    /**
+     * @brief Where the live textures are exported to, a path relative to File's directory or
+     * absolute. Empty, the name_textures folder beside the file.
+     **/
+    QString texturesDirectory;
 };
 
 // A file the export writes.

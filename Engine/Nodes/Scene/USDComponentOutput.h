@@ -280,6 +280,13 @@ private:
                         QStringList* warnings);
     // Whether the write the calling thread works for is aborted: the render's, or that of a thumbnail write's worker.
     bool thumbnailAborted() const;
+    /**
+     * @brief What is wrong with the component the files at topPath compose to, opened in a stage of
+     * its own with every payload loaded: empty when it is valid.
+     **/
+    static QStringList validateWrittenComponent(const QString& topPath,
+                                                const std::string& rootName);
+
     void finishThumbnailWrite(const AbortableRenderInfoPtr& job,
                               const QStringList& warnings);
 

@@ -13,8 +13,8 @@ layer, tagged as the component's geometry, that starts a stack of its own.
 - **Prefix** is put in front of the name of every variant.
 - **Working Variant** is the variant the viewer shows, picked from a menu of the
   inputs' names. It is a choice of view only: it is authored in a separate layer
-  that the published component and an export leave out, so the files select no
-  variant through it. With no pick, the first input's variant shows.
+  that USDComponentOutput leaves out, and that a USDWrite leaves out when Strip
+  Layers Above Breaks is on, so the published files select no variant through it. With no pick, the first input's variant shows.
 
 The node fails, naming the inputs, when an input has no geometry part, when two
 inputs give the same variant name, or when a name is not a valid variant name.

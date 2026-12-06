@@ -628,7 +628,7 @@ USDComponentOutput::initializeKnobs()
     KnobBoolPtr exportLiveTextures = createKnob<KnobBool>(tr("Export Live Textures"));
     exportLiveTextures->setName(kUSDComponentOutputParamExportLiveTextures);
     exportLiveTextures->setHintToolTip(tr("Renders the images a USDPreviewSurface's image inputs feed the component to OpenEXR "
-                                          "files in <top file name>_textures beside the top file, one per frame for an image "
+                                          "files in a textures folder beside the top file, one per frame for an image "
                                           "that changes over time, and points the materials at them. Off, the files name the "
                                           "images as only this Natron session can read them."));
     exportLiveTextures->setDefaultValue(true);
@@ -699,7 +699,7 @@ USDComponentOutput::initializeKnobs()
                                            .toStdString()));
         thumbnailMode->populateChoices(options);
     }
-    thumbnailMode->setDefaultValue(eThumbnailModeInput);
+    thumbnailMode->setDefaultValue(eThumbnailModeAutomatic);
     thumbnailMode->setAnimationEnabled(false);
     thumbnailPage->addKnob(thumbnailMode);
     _thumbnailMode = thumbnailMode;
@@ -1339,6 +1339,7 @@ USDComponentOutput::writeFrameRange(int firstFrame,
     const USDWrite::PathModeEnum pathMode = (pathModeKnob->getValue() == (int)USDWrite::ePathModeAbsolute) ? USDWrite::ePathModeAbsolute : USDWrite::ePathModeRelative;
     settings.pathMode = pathMode;
     settings.exportLiveTextures = exportLiveTexturesKnob->getValue();
+    settings.texturesDirectory = QString::fromUtf8("textures");
     settings.firstFrame = firstFrame;
     settings.lastFrame = lastFrame;
     settings.view = view;
@@ -1487,8 +1488,15 @@ USDComponentOutput::writeFrameRange(int firstFrame,
     if (!open.empty() && !SceneOps::reloadFileLayers(open, &reloadError)) {
         return fail(tr("The component was written, but the files open in this session could not be read again: %1").arg(QString::fromStdString(reloadError)));
     }
+    const QStringList writtenProblems = validateWrittenComponent(topPath, rootName);
+    if (!writtenProblems.isEmpty()) {
+        return fail(tr("The component was written, but the files do not compose to a valid component:\n%1").arg(writtenProblems.join(QLatin1Char('\n'))));
+    }
     // After the reload: an automatic thumbnail composes the files just written.
     if (writesThumbnail && !writeThumbnail(topPath, thumbnailPath, &warnings)) {
+        // The layers are committed by now and stay: only the thumbnail is missing.
+        setPersistentMessage(eMessageTypeWarning, tr("The write was cancelled while the thumbnail was being made. The component's files were already written and are left in place, without a new thumbnail.").toStdString());
+
         return eStatusFailed;
     }
 
@@ -1626,6 +1634,57 @@ USDComponentOutput::writeThumbnail(const QString& topPath,
 
     return !thumbnailAborted();
 } // USDComponentOutput::writeThumbnail
+
+// Opens the top file just written in a stage of its own, every payload loaded, and returns what
+// is wrong with what the files compose to: those problems are not visible in the in-memory layers.
+QStringList
+USDComponentOutput::validateWrittenComponent(const QString& topPath,
+                                             const std::string& rootName)
+{
+    const PXR_NS::TfToken rootToken(rootName);
+    QStringList problems;
+    const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(topPath.toStdString(), PXR_NS::UsdStage::LoadAll);
+    if (!stage) {
+        problems += tr("%1 cannot be opened as a stage.").arg(topPath);
+
+        return problems;
+    }
+    const PXR_NS::UsdPrim root = stage->GetPrimAtPath(PXR_NS::SdfPath::AbsoluteRootPath().AppendChild(rootToken));
+    if (!root) {
+        problems += tr("%1 composes without the root prim /%2.").arg(topPath, QString::fromStdString(rootToken.GetString()));
+
+        return problems;
+    }
+    for (const PXR_NS::UsdPrim& prim : PXR_NS::UsdPrimRange(root, PXR_NS::UsdTraverseInstanceProxies(PXR_NS::UsdPrimAllPrimsPredicate))) {
+        for (const PXR_NS::PcpErrorBasePtr& error : prim.GetPrimIndex().GetLocalErrors()) {
+            problems += QString::fromStdString(error->ToString());
+        }
+    }
+    PXR_NS::TfToken kind;
+    if (!PXR_NS::UsdModelAPI(root).GetKind(&kind) || (kind != PXR_NS::KindTokens->component)) {
+        problems += tr("The written root prim /%1 does not have kind component.").arg(QString::fromStdString(rootToken.GetString()));
+    }
+    if (stage->GetDefaultPrim() != root) {
+        problems += tr("The written file's default prim is not /%1.").arg(QString::fromStdString(rootToken.GetString()));
+    }
+    if (!root.GetChild(PXR_NS::TfToken(kComponentGeometryScope))) {
+        problems += tr("The payload of /%1 composes without its %2 prim.").arg(QString::fromStdString(rootToken.GetString()), QString::fromUtf8(kComponentGeometryScope));
+    }
+    const PXR_NS::UsdVariantSets variantSets = root.GetVariantSets();
+    for (const std::string& name : variantSets.GetNames()) {
+        const PXR_NS::UsdVariantSet set = variantSets.GetVariantSet(name);
+        const std::string selection = set.GetVariantSelection();
+        if (selection.empty()) {
+            continue;
+        }
+        const std::vector<std::string> names = set.GetVariantNames();
+        if (std::find(names.begin(), names.end(), selection) == names.end()) {
+            problems += tr("The default selection %1 of variant set %2 is not one of its variants.").arg(QString::fromStdString(selection), QString::fromStdString(name));
+        }
+    }
+
+    return problems;
+}
 
 bool
 USDComponentOutput::thumbnailAborted() const

@@ -713,6 +713,16 @@ TEST_F(USDComponentThumbnailTest, InputModeWritesTheConstantsColour)
     expectWithinOneLsb(expectedPixel(project(), project().getWorkingColorSpace(), thumbnailPath(), colour), centrePixel(thumbnailPath()));
 }
 
+TEST_F(USDComponentThumbnailTest, DefaultModeIsAutomatic)
+{
+    NodePtr output = chairOutput();
+    ASSERT_TRUE(bool(output));
+    KnobChoice* knob = getKnob<KnobChoice>(output, kUSDComponentOutputParamThumbnailMode);
+
+    ASSERT_TRUE(knob != NULL);
+    EXPECT_EQ((int)USDComponentOutput::eThumbnailModeAutomatic, (int)knob->getDefaultValue(0));
+}
+
 TEST_F(USDComponentThumbnailTest, InputModeWithNothingConnectedWarns)
 {
     NodePtr output = chairOutput();
@@ -896,6 +906,10 @@ TEST_F(USDComponentThumbnailTest, AnAbortMidRenderReturnsQuicklyWithoutAThumbnai
     const std::chrono::milliseconds took = std::chrono::duration_cast<std::chrono::milliseconds>(returned - stopped);
     EXPECT_LT(took.count(), kAbortBound.count());
     EXPECT_FALSE(QFileInfo::exists(thumbnailPath()));
+    int type = 0;
+    const QString text = message(output, &type);
+    EXPECT_EQ((int)eMessageTypeWarning, type) << text.toStdString();
+    EXPECT_TRUE(text.contains(QString::fromUtf8("cancelled"))) << text.toStdString();
 }
 
 TEST_F(USDComponentThumbnailTest, ThumbnailFramePicksTheAnimatedSample)

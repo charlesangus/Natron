@@ -70,7 +70,7 @@ describeUnloadedPayloads(const std::vector<PXR_NS::SdfPath>& paths)
     }
 
     return EffectInstance::tr("These prims have payloads that are not loaded, so their geometry is not captured in this view: %1. "
-                              "A USDWrite loads everything and captures it.")
+                              "A publish through USDComponentOutput loads everything and captures it.")
         .arg(SceneLook::namePaths(paths, paths.size()))
         .toStdString();
 }
@@ -267,8 +267,9 @@ USDComponentGeometry::renderScene(const SceneRenderActionArgs& args,
         edit.layer->SetDefaultPrim(PXR_NS::TfToken(kComponentWorkingRoot));
         {
             std::lock_guard<std::mutex> lock(_findingsMutex);
-            if (_findings.size() > 16) {
-                _findings.clear();
+            // Dropping one entry keeps the findings of the other load sets in use.
+            while (_findings.size() > 16) {
+                _findings.erase(_findings.begin());
             }
             Findings& findings = _findings[findingsKey];
             findings.instances = describeInstances(total.instances);

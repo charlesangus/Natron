@@ -259,7 +259,7 @@ try:
             ("variantLayersSet", "Variant Layers Set", "string", "geo", "shape", "geo"),
             ("variantLayersDirectory", "Variant Layers Directory", "string", "variants", "v", "variants"),
             ("recordDependencies", "Record Dependencies", "bool", True, False, True),
-            ("thumbnailMode", "Thumbnail Mode", "choice", "input", "file", "automatic"),
+            ("thumbnailMode", "Thumbnail Mode", "choice", "automatic", "file", "automatic"),
             ("thumbnailFile", "Thumbnail File", "string", None, None, None),
             ("thumbnailFrame", "Thumbnail Frame", "label", None, None, None),
             ("thumbnailYaw", "Thumbnail Yaw", "double", 35.0, 50.0, 35.0),

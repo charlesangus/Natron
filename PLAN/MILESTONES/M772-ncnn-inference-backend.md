@@ -34,6 +34,8 @@ Adds ncnn as the inference backend behind M771 - Inference Backend Interface, on
 - 2026-12-05 — ncnn replaces ORT entirely; ORT is removed once ncnn ships (user, grill): M774 - Remove ONNX Runtime.
 - 2026-12-05 — Ships in F49 - ncnn Inference Switch with M773 and M774, one UAT for the whole switch (user, grill).
 
+- 2026-12-05 — Freshness at claim: only 4 of 13 models were published as ncnn (M770 result) and the user kept the other 9 for re-export (M804-M806), so the manifest switch and backend choice are per model while ORT is in the tree; test paths moved to `Tests/Ai/`.
+
 ## Phase 772.1: Build ncnn
 
 - [ ] M772.P1.T1 — Fetch and build ncnn in fetch-assets.sh
@@ -43,7 +45,7 @@ Adds ncnn as the inference backend behind M771 - Inference Backend Interface, on
   - size: M
 
 - [ ] M772.P1.T2 — Wire ncnn into CMake and the bundle licences
-  - files: `CMakeLists.txt` (beside the `NATRON_ONNXRUNTIME_ROOT` block ~143-152), `Engine/CMakeLists.txt` (~302), `tools/release/stage-bundle.sh` (licence copy beside the ORT block ~535-547)
+  - files: `CMakeLists.txt` (beside the `NATRON_ONNXRUNTIME_ROOT` block ~224-231), `Engine/CMakeLists.txt` (~302), `tools/release/stage-bundle.sh` (licence copy beside the ORT block ~535-547)
   - approach: `NATRON_NCNN_ROOT` defaulting to `build/assets/ncnn`, `find_package(ncnn CONFIG REQUIRED PATHS ...)`, link `ncnn` into the Engine library. `stage-bundle.sh` copies ncnn's `LICENSE.txt` into the bundle's licence directory (find where other third-party licences go and match it).
   - verify: syntax-check / configure in the container succeeds and `ldd` is unaffected (static); `bash -n tools/release/stage-bundle.sh`.
   - size: M
@@ -52,27 +54,27 @@ Adds ncnn as the inference backend behind M771 - Inference Backend Interface, on
 
 - [ ] M772.P2.T1 — Implement NcnnBackend on CPU
   - files: `Engine/Ai/NcnnBackend.h`/`.cpp` (new), `Engine/Ai/InferenceBackend.cpp` (backend selection), `Engine/CMakeLists.txt`
-  - approach: implement the `InferenceBackend` and session interfaces from M771 - Inference Backend Interface. A session loads `<name>.ncnn.param` + `.ncnn.bin` into an `ncnn::Net` (`opt.num_threads` from `AiSessionOptions::threads`, 0 → physical cores); tensor info comes from the param's input/output blob names; `run()` copies `Tensor` (NCHW float, or fp16 per `AiTensorInfo::float16`) into `ncnn::Mat` and back, one `ncnn::Extractor` per call. Abort: poll the `AiAbortPredicate` between layers if ncnn exposes a hook, otherwise check before and after `extract` and document the granularity in a code comment. Make ncnn the selected backend when its library is linked (ORT stays selectable for the tests until M774).
-  - verify: syntax-check; new `Tests/NcnnBackend_Test.cpp` (P3.T1) runs the identity fixture on CPU at the gate.
+  - approach: implement the `InferenceBackend` and session interfaces from M771 - Inference Backend Interface. A session loads `<name>.ncnn.param` + `.ncnn.bin` into an `ncnn::Net` (`opt.num_threads` from `AiSessionOptions::threads`, 0 → physical cores); tensor info comes from the param's input/output blob names; `run()` copies `Tensor` (NCHW float, or fp16 per `AiTensorInfo::float16`) into `ncnn::Mat` and back, one `ncnn::Extractor` per call. Abort: poll the `AiAbortPredicate` between layers if ncnn exposes a hook, otherwise check before and after `extract` and document the granularity in a code comment. Backend choice is per model until M774: `InferenceSession::open` (and `deviceGateKey` callers) pick the ncnn backend for a model path ending `.ncnn.param` and ORT for `.onnx`; `InferenceBackend::process()` stays the ORT/default entry, with a sibling accessor for the ncnn backend (no AI-enabled bypass: ncnn obeys the same "AI Enabled" preference). Session cache keys already include the backend pointer.
+  - verify: syntax-check; new `Tests/Ai/NcnnBackend_Test.cpp` (P3.T1) runs the identity fixture on CPU at the gate.
   - size: L
 
 - [ ] M772.P2.T2 — Add Vulkan devices to NcnnBackend
   - files: `Engine/Ai/NcnnBackend.cpp`, `Global/Enums.h` (`eAiDeviceVulkan`), `Engine/Settings.cpp` (`kAiDeviceIDs`, device knob entries, Auto order), `Engine/Ai/InferenceSession.cpp` (`providerName`, `deviceGateKey` for Vulkan)
-  - approach: `ncnn::create_gpu_instance()` once; map `aiGpuIndex`/Natron's chosen device to an ncnn GPU index by physical-device UUID (`ncnn::get_gpu_info(i).device_uuid` vs the UUID `Engine/Gpu/GpuDevice` holds; add an accessor there if missing). Set `opt.use_vulkan_compute`, fp16 flags from the manifest entry. Auto order: Vulkan (non-CPU device type) then CPU. Map ncnn allocation failures to `AiOutOfMemory`; after the tiler's minimum tile fails on Vulkan, reopen that session on CPU and log once. `deviceGateKey(eAiDeviceVulkan, i)` = `"vulkan:<uuid>"`. Destroy the gpu instance at app shutdown after all sessions are released (`InferenceSession::clearCache()` first).
+  - approach: `ncnn::create_gpu_instance()` once; map `aiGpuIndex`/Natron's chosen device to an ncnn GPU index by physical-device UUID (`ncnn::get_gpu_info(i).device_uuid` vs the UUID `Engine/Gpu/GpuDevice` holds; add an accessor there if missing). Set `opt.use_vulkan_compute`, fp16 flags from the manifest entry. Auto order: Vulkan (non-CPU device type) then CPU. Device mapping across backends while both exist: an ncnn model maps any GPU choice (CUDA/MIGraphX/ROCm/Vulkan) to Vulkan on the matching GPU and CPU/OpenVINO to CPU; an ORT model given Vulkan (Auto or explicit) runs on ORT's own Auto resolution without Vulkan, i.e. its existing order minus Vulkan. Map ncnn allocation failures to `AiOutOfMemory`; after the tiler's minimum tile fails on Vulkan, reopen that session on CPU and log once. `deviceGateKey(eAiDeviceVulkan, i)` = `"vulkan:<uuid>"`. Destroy the gpu instance at app shutdown after all sessions are released (`InferenceSession::clearCache()` first).
   - verify: syntax-check; P3.T1's Vulkan test on lavapipe at the gate.
   - size: L
 
 ## Phase 772.3: Models and tests
 
 - [ ] M772.P3.T1 — ncnn test fixtures and backend tests
-  - files: `tools/ai/make-test-models.py`, `Tests/fixtures/ai/` (new `*.ncnn.param`/`.bin`, kept tiny), `Tests/NcnnBackend_Test.cpp` (new), `Tests/CMakeLists.txt`, `Tests/AiTestSupport.h`
-  - approach: extend `make-test-models.py` to emit ncnn equivalents of `identity*`, `flow-constant`, `flow-order`, `flow-position`, `flow-iterations` (write the `.param` text directly — these are a few layers — rather than depending on pnnx), and `.dtmodel` packages with them. Tests: CPU identity round-trip, fp16 input, concurrent `run()` from 4 threads, abort before run raises `AiAborted`, Vulkan identity on lavapipe (`VK_ICD_FILENAMES` is set in CI), OOM mapping via an allocator that fails. Point the existing node tests (`Tests/Native/*Neural*`) at the ncnn fixtures. Bundled gtest is old (`INSTANTIATE_TEST_CASE_P`, no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`).
+  - files: `tools/ai/make-test-models.py`, `Tests/fixtures/ai/` (new `*.ncnn.param`/`.bin`, kept tiny), `Tests/Ai/NcnnBackend_Test.cpp` (new), `Tests/CMakeLists.txt`, `Tests/Ai/AiTestSupport.h`
+  - approach: extend `make-test-models.py` to emit ncnn equivalents of `identity*`, `flow-constant`, `flow-order`, `flow-position`, `flow-iterations` (write the `.param` text directly — these are a few layers — rather than depending on pnnx), and `.dtmodel` packages with them. Tests: CPU identity round-trip, fp16 input, concurrent `run()` from 4 threads, abort before run raises `AiAborted`, Vulkan identity on lavapipe (`VK_ICD_FILENAMES` is set in CI), OOM mapping via an allocator that fails. Point the existing node tests (`Tests/Native/Native*Neural*_Test.cpp`) at the ncnn fixtures for the models that moved to ncnn (denoise, raw denoise, upscale); the flow fixtures stay `.onnx` for VectorGenerator until M806. Bundled gtest is old (`INSTANTIATE_TEST_CASE_P`, no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`).
   - verify: syntax-check of the test TUs; ctest at the gate; fixture files under 64 KB total.
   - size: M
 
 - [ ] M772.P3.T2 — Switch the model manifest to ncnn packages
-  - files: `Engine/Ai/data/ai_models.json`, `Engine/Ai/ModelPackage.cpp`, `Engine/Ai/ModelRegistry.cpp`, `Engine/Ai/README.md`, `Tests/ModelRegistry_Test.cpp`, `Tests/ModelDownloader_Test.cpp`
-  - approach: merge `tools/ai/ncnn-manifest-fragment.json` (M770.P3.T1) into the manifest: `source` becomes `charlesangus/natron-models` `ncnn-models-1`, each entry's `files` lists `.ncnn.param`/`.ncnn.bin`, `url`/`sha256`/`size` from the fragment, licences and `cardUrl` unchanged, optional `"fp16": false`. Drop entries for models the user decided not to keep in M770. `ModelPackage` validates the param/bin pairs; the session opens by param path. Bump the manifest `schema` to 2 and refuse schema 1 (no backward compat).
+  - files: `Engine/Ai/data/ai_models.json`, `Engine/Ai/ModelPackage.cpp`, `Engine/Ai/ModelRegistry.cpp`, `Engine/Ai/README.md`, `Tests/Ai/ModelRegistry_Test.cpp`, `Tests/Ai/ModelDownloader_Test.cpp`
+  - approach: merge `tools/ai/ncnn-manifest-fragment.json` (M770.P3.T1) into the manifest: `source` becomes `charlesangus/natron-models` `ncnn-models-1`, **only for the four published models** (denoise-nind, rawdenoise-nind bayer and linear, upscale-bsrgan x4): their entries' `files` list `.ncnn.param`/`.ncnn.bin`, `url`/`sha256`/`size` from the fragment, licences and `cardUrl` unchanged, `"fp16": false`/`"fp16Storage": false` as the fragment says. The other nine entries (SAM 2.1 x3, SegNext, NAFNet, RealPLKSR, BSRGAN x2, SEA-RAFT) keep their ORT `.onnx` packages unchanged until M804-M806 re-export them; nothing is dropped. `ModelPackage` accepts either an `.onnx` file or `.ncnn.param`/`.ncnn.bin` pairs; the session opens ncnn models by param path. Bump the manifest `schema` to 2 and refuse schema 1 (no backward compat).
   - verify: `ModelRegistry_Test` and `ModelDownloader_Test` updated and green at the gate; `python3 -I -c "import json;json.load(open('Engine/Ai/data/ai_models.json'))"`.
   - size: M
 

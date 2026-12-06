@@ -95,6 +95,11 @@ try:
         value = w.property("natronRefinementOverlay") if w is not None else None
         return str(value) if value else ""
 
+    def rect_of(name):
+        w = viewer_widget()
+        value = w.property(name) if w is not None else None
+        return value if value is not None and value.isValid() else None
+
     def counter():
         """(count, target, paused) from the overlay, or None when there is no counter."""
         m = COUNTER.match(overlay())
@@ -189,6 +194,13 @@ try:
         require(ok, "the viewer shows a samples counter (%r)" % (overlay(),))
         first = counter()
         check(first[1] == SAMPLES and first[0] < SAMPLES, "the early pass is below the target (%r)" % (overlay(),))
+        ok = yield ("until", lambda: rect_of("natronRefinementOverlayRect") is not None, POLL_TIMEOUT_S)
+        require(ok, "the counter's drawn rectangle is published")
+        counter_rect = rect_of("natronRefinementOverlayRect")
+        banner_rect = rect_of("natronPersistentMessageRect")
+        check(not counter_rect.isEmpty(), "the counter has a drawn rectangle")
+        check(banner_rect is None or banner_rect.isEmpty() or not counter_rect.intersects(banner_rect),
+              "the counter does not overlap the persistent-message banner (%r vs %r)" % (counter_rect, banner_rect))
         early_picture = picture()
         shot("m748-early-pass.png")
         ok = yield ("until", lambda: count() > first[0] or counter() is None, REFINE_TIMEOUT_S)

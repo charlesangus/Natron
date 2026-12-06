@@ -28,6 +28,7 @@
 
 #include <algorithm> // min, max
 #include <cassert>
+#include <cmath>
 #include <cstdint>
 #include <cstring> // for std::memcpy, std::memset, std::strcmp, std::strchr
 #include <limits>
@@ -625,16 +626,45 @@ ViewerGL::paintGL()
 
         {
             const QString& counter = _imp->refinementOverlay[0].isEmpty() ? _imp->refinementOverlay[1] : _imp->refinementOverlay[0];
+            QRect counterRect;
+            QRect bannerRect;
+            const QFont& f = *_imp->_textFont;
+            QFontMetrics fm(f);
+            const double ratio = _imp->_screenPixelRatio;
+            // Same height formula as drawPersistentMessage, so the counter starts exactly below the banner.
+            const int bannerHeight = _imp->displayPersistentMessage ? (int)std::ceil(_imp->persistentMessages.size() * (fm.height() / ratio + 10)) : 0;
+            if (bannerHeight > 0) {
+                bannerRect = QRect(0, 0, width(), bannerHeight);
+            }
             if (!counter.isEmpty()) {
-                const QFont& f = font();
-                QFontMetrics fm(f);
-                QPointF pos;
+                const int padding = 4;
+                const int textWidth = (int)std::ceil(fm.width(counter) / ratio);
+                const int textHeight = (int)std::ceil(fm.height() / ratio);
+                counterRect = QRect(10 - padding, bannerHeight + 2, textWidth + 2 * padding, textHeight + 2 * padding);
+                QPointF topLeft, bottomRight, pos;
                 {
                     QMutexLocker k(&_imp->zoomCtxMutex);
-                    pos = _imp->zoomCtx.toZoomCoordinates(10, 2 * fm.height());
+                    topLeft = _imp->zoomCtx.toZoomCoordinates(counterRect.left(), counterRect.top());
+                    bottomRight = _imp->zoomCtx.toZoomCoordinates(counterRect.right() + 1, counterRect.bottom() + 1);
+                    pos = _imp->zoomCtx.toZoomCoordinates(10, counterRect.top() + padding + (int)std::ceil(fm.ascent() / ratio));
+                }
+                {
+                    // The backing keeps the text legible over bright images.
+                    GLProtectAttrib a(GL_COLOR_BUFFER_BIT | GL_ENABLE_BIT);
+                    glEnable(GL_BLEND);
+                    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+                    glColor4f(0., 0., 0., 0.6);
+                    glBegin(GL_POLYGON);
+                    glVertex2f(topLeft.x(), topLeft.y());
+                    glVertex2f(topLeft.x(), bottomRight.y());
+                    glVertex2f(bottomRight.x(), bottomRight.y());
+                    glVertex2f(bottomRight.x(), topLeft.y());
+                    glEnd();
                 }
                 renderText(pos.x(), pos.y(), counter, _imp->textRenderingColor, f);
             }
+            setProperty("natronRefinementOverlayRect", counterRect);
+            setProperty("natronPersistentMessageRect", bannerRect);
         }
 
         if (_imp->ms == eMouseStateSelecting) {

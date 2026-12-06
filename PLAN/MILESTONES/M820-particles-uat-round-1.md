@@ -162,7 +162,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
 
 ## Phase 820.4: ParticleRender
 
-- [ ] M820.P4.T1 — Additive default, Size Mode and Point Size
+- [x] M820.P4.T1 — Additive default, Size Mode and Point Size
   - files: `Engine/Nodes/Particles/ParticleRender.{h,cpp}`, `Tests/Native/ParticleRender_Test.cpp`, `Tests/Native/ParticleRenderGpu_Test.cpp`
   - approach:
     - Set `blend` default and `ParticleRenderParams::blend` to Additive (`ParticleRender.cpp:1209`, `.h` params).
@@ -172,7 +172,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
     - Tests that relied on the Over default set it explicitly.
   - verify: `ParticleRender_Test`: `DefaultBlendIsAdditive`, `AutoSizeIsOnePixelWithoutSprite`, `AutoSizeIsPscaleWithSprite`, `PointSizeIgnoresDistanceIn3D`. `ParticleRenderGpu_Test`: `MatchesTheCpu` (extended with Point Size).
   - size: M
-- [ ] M820.P4.T2 — Sprite rotation controls
+- [x] M820.P4.T2 — Sprite rotation controls
   - files: `Engine/Nodes/Particles/ParticleRender.{h,cpp}`, `Tests/Native/ParticleRender_Test.cpp`
   - approach:
     - New knobs:
@@ -183,7 +183,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
     - Fill `ParticleRenderParticle::angle` from these. The TileDrawer rotation (~343) is unchanged.
   - verify: `ParticleRender_Test`: `RotationAttributeNamesTheAttribute`, `SpriteRotationTurnsAll`, `RotationRandomIsStablePerId`, `AlignToVelocityFollowsScreenVelocity`; `ASpriteIsTurnedByAngle` still passes.
   - size: M
-- [ ] M820.P4.T3 — Sprite cards oriented in 3D
+- [x] M820.P4.T3 — Sprite cards oriented in 3D
   - files: `Engine/Nodes/Particles/ParticleRender.{h,cpp}`, `Tests/Native/ParticleRender_Test.cpp`
   - approach:
     - Knobs:

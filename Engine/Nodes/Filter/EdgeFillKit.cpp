@@ -246,7 +246,7 @@ EdgeFillKnobs::read(const KnobReader& reader) const
     params.threshold = std::min(std::max((double)reader.value(threshold), 0.), 1.);
     params.softness = std::min(std::max((double)reader.value(softness), 0.), 1.);
     params.erode = reader.value(erode);
-    params.fillExtent = (reader.value(fillExtent) == (int)eEdgeFillExtentSourceRoDAndFormat) ? eEdgeFillExtentSourceRoDAndFormat : eEdgeFillExtentSourceRoD;
+    params.fillExtent = (reader.valueOr(fillExtent, (int)eEdgeFillExtentSourceRoD) == (int)eEdgeFillExtentSourceRoDAndFormat) ? eEdgeFillExtentSourceRoDAndFormat : eEdgeFillExtentSourceRoD;
     params.premultiplyOutput = reader.value(premultiplyOutput);
 
     return params;

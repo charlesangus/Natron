@@ -84,6 +84,18 @@ public:
     // Whether the tab shows the scene view rather than the 2D viewer.
     bool isShowingScene() const;
 
+    // Whether this tab shows a frame other than frame: an image of the 2D viewer's A or B, or the geometry
+    // in the scene view. A USD stage is not per frame: the scene view draws it at every frame it moves to.
+    bool showsFrameOtherThan(int frame) const;
+
+    // Stops playback in every viewer, as Pause and Stop do, and leaves each viewer showing the frame its
+    // timeline was on at that moment, once its playback has stopped.
+    void pausePlayback();
+
+    // Renders the timeline's frame in every viewer not busy rendering that shows another frame, such as
+    // after an abort cut the render of the frame the timeline had moved to.
+    void renderTimelineFrameWhereStale();
+
     // The node whose scene the scene view shows, the viewer's input A; null when none.
     NodePtr getSceneViewedNode() const;
 
@@ -495,6 +507,7 @@ public Q_SLOTS:
 
     void onEngineStopped();
     void onEngineStarted(bool forward);
+    void showPausedFrameOnceStopped();
 
     void onSetDownPlaybackButtonsTimeout();
 
@@ -577,6 +590,12 @@ private Q_SLOTS:
     void refreshCameraExposureControls();
 
 private:
+    // Renders the timeline's frame in this tab if it is not playing or doing partial updates and shows another.
+    // Unless afterAbort, a current-frame render still running is taken to bring the frame.
+    void renderTimelineFrameIfStale(bool afterAbort);
+    // Drops every viewer's pending return to its paused frame, as playback starts again.
+    void forgetPausedFrames();
+
     // Takes the bar flags the viewer node was loaded with.
     void loadViewerBars();
     // Checks the bar toggle actions from the flags of the current view kind.

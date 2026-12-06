@@ -193,26 +193,6 @@ RUN set -eu; \
     test -f /opt/slang/include/slang-cpp-prelude.h
 ENV SLANG_ROOT=/opt/slang
 
-# --- glslang: bake the source tree so configure never downloads it ---------
-# Same release cmake/FetchGlslang.cmake pins; check-image-pins.sh fails CI when
-# the two drift. FetchGlslang.cmake compiles glslang as part of the Natron
-# build, so this is the source tree, not a prebuilt toolchain. GLSLANG_ROOT
-# makes it use this copy instead of fetching into .natron-deps. The build fails
-# if the archive layout drops the two files FetchGlslang.cmake validates.
-ARG NATRON_GLSLANG_VERSION=16.6.0
-ARG NATRON_GLSLANG_SHA256=9c09b901149c729df745057dafa815278aaa101b84d2b6e14f16a42de52f97f2
-ARG NATRON_GLSLANG_URL=https://github.com/KhronosGroup/glslang/archive/refs/tags/${NATRON_GLSLANG_VERSION}.tar.gz
-RUN set -eu; \
-    tarball=/tmp/glslang.tar.gz; \
-    wget -q -O "$tarball" "$NATRON_GLSLANG_URL"; \
-    echo "${NATRON_GLSLANG_SHA256}  ${tarball}" | sha256sum -c -; \
-    mkdir -p /opt/glslang; \
-    tar -xzf "$tarball" -C /opt/glslang --strip-components=1; \
-    rm -f "$tarball"; \
-    test -f /opt/glslang/CMakeLists.txt; \
-    test -f /opt/glslang/glslang/Public/ShaderLang.h
-ENV GLSLANG_ROOT=/opt/glslang
-
 # --- git-lfs: the raw test fixtures are LFS objects -----------------------
 # The base image's git has no LFS support. The pin lives in the script, which
 # the jobs on the bare ASWF image also run, and dev-image-tag.sh hashes it.

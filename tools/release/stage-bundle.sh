@@ -557,6 +557,17 @@ section "Staging ncnn licence from $NCNN_ASSETS"
 mkdir -p "$STAGE_DIR/lib/ncnn"
 cp "$NCNN_ASSETS/LICENSE.txt" "$STAGE_DIR/lib/ncnn/"
 
+# glslang links statically into the Engine (shader compiler) and into ncnn.
+GLSLANG_ASSETS="$ASSETS_DIR/glslang"
+if [ ! -f "$GLSLANG_ASSETS/LICENSE.txt" ]; then
+    echo "error: no glslang licence at $GLSLANG_ASSETS/LICENSE.txt" >&2
+    echo "error: Run tools/ci/local/fetch-assets.sh and stage again." >&2
+    exit 1
+fi
+section "Staging glslang licence from $GLSLANG_ASSETS"
+mkdir -p "$STAGE_DIR/lib/glslang"
+cp "$GLSLANG_ASSETS/LICENSE.txt" "$STAGE_DIR/lib/glslang/"
+
 # MoonRay (tools/ci/local/build-moonray.sh) keeps its own prefix: its libraries are private to it,
 # and it finds its scene DSOs, session definitions and render process by path, which
 # AppManager points at <bin>/../moonray. Its ELFs see the bundle's lib/ first, then its lib64/.

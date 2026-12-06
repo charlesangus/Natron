@@ -190,7 +190,7 @@ jobs:
           set -euo pipefail
           shellcheck tools/ci/check_kernel_fma.sh
 
-      - name: Check Slang and glslang pins match local image
+      - name: Check Slang pins match local image
         shell: bash
         run: |
           set -euo pipefail

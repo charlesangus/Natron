@@ -230,8 +230,14 @@ set_target_properties(onnxruntime::headers PROPERTIES
     INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${NATRON_ONNXRUNTIME_ROOT}/include"
     INTERFACE_INCLUDE_DIRECTORIES "${NATRON_ONNXRUNTIME_ROOT}/include")
 
-# ncnn is built static by tools/ci/local/fetch-assets.sh with its own glslang; its config file
-# needs the Threads target defined before it is read.
+# glslang and ncnn are built static by tools/ci/local/fetch-assets.sh, and ncnn is built against
+# that glslang, so the process holds exactly one. ncnn's config file needs the Threads target
+# defined before it is read.
+set(NATRON_GLSLANG_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/build/assets/glslang" CACHE PATH "The glslang install fetch-assets.sh produces")
+if(NOT EXISTS "${NATRON_GLSLANG_ROOT}/lib/cmake/glslang/glslangConfig.cmake")
+    message(FATAL_ERROR "glslang is not installed at ${NATRON_GLSLANG_ROOT}. Run tools/ci/local/fetch-assets.sh first.")
+endif()
+find_package(glslang 16.6.0 EXACT CONFIG REQUIRED PATHS "${NATRON_GLSLANG_ROOT}/lib/cmake/glslang" NO_DEFAULT_PATH)
 find_package(Threads REQUIRED)
 set(NATRON_NCNN_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/build/assets/ncnn" CACHE PATH "The ncnn install fetch-assets.sh produces")
 if(NOT EXISTS "${NATRON_NCNN_ROOT}/lib/cmake/ncnn/ncnnConfig.cmake")

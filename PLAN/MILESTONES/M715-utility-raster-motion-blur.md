@@ -67,7 +67,7 @@ Acceptance sketch:
   - approach: fix `percentile` (it is called with 95 where it takes 0.95; return None on an empty list). Print the stage tables for frame 1 and frames 2+ separately. Add profile spans for the Write's input fetch, colour transform, encode and file write, and for the scene evaluation between renders (`settings_summary` USDRender.cpp ~903, `prepare_render` ~2328). Add Utility scopes for recorder begin/end, camera steps and per-pass `render()` entry. Add a sequence mode (`app.render(writer,1,N)`) next to the one-frame renders, to see whether Write(n) overlaps render(n+1).
   - verify: in a lavapipe run, named spans cover ≥90% of a warm frame's wall time and per-pass unstaged is ≤0.15 ms; the viewer section completes.
   - size: M
-- [ ] M715.P2.T2 — Remove the stochastic prototype
+- [x] M715.P2.T2 — Remove the stochastic prototype
   - files: the stochastic files and code from f072043049: `RasterStochastic.slang`, `RasterHitsStochastic.slang`, `RasterDraw.slang`, stochastic paths in `GpuTracer`, `WavefrontGpu.cpp`, `Wavefront.cpp` (~2048-2060), the `NATRON_UTILITY_STOCHASTIC_RASTER` switch, its tests and bench part, and the P1.T1 multisample raster code in `Engine/Gpu` with its test
   - approach: delete outright (no backward compatibility). The per-pass Raster path is unchanged.
   - verify: the per-pass Raster tests (NatronUtilityRaster*, GpuRaster) are unchanged and green.

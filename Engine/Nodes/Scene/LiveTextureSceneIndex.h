@@ -48,9 +48,11 @@ NATRON_NAMESPACE_ENTER
 
 /**
  * @brief What lets Cycles and MoonRay read a natron:// texture: neither goes through Ar for textures,
- * both hand the resolved path of a UsdUVTexture's file to OIIO. A material filter sets that path to the
- * texture's file in shared memory, leaving the asset as authored, and Storm, which reads the asset
- * through its resolver, never sees it.
+ * both hand the resolved path of a texture node's file to OIIO. A material filter sets that path to the
+ * texture's file in shared memory, leaving the asset as authored (a file typed as a string gets the
+ * path itself), and Storm, which reads the asset
+ * through its resolver, never sees it. The texture nodes are UsdUVTexture and the renderers' own image
+ * nodes a material builder feeds images to.
  *
  * Neither delegate honours a UsdUVTexture's fallback either: with no file to give, the filter removes
  * the texture node and writes kLiveTextureMissingColour onto the inputs it fed, magenta in both.

@@ -1839,10 +1839,10 @@ namespace LensTrace {
             if (!symmetric) {
                 // Where the last chief ray solved crosses the plane z = zEP, for a start the paraxial aim
                 // misses from.
-                double warmPX = 0., warmPY = 0.;
+                double warmPX = 0., warmPY = 0., warmX = 0., warmY = 0.;
                 bool warm = false;
                 // Newton on the slopes (a, b) until the chief ray crosses the stop centre.
-                auto chief2 = [&](double X, double Y, double h[2], Vec3* front) -> bool {
+                auto chief2At = [&](double X, double Y, double h[2], Vec3* front) -> bool {
                     SensorHit hit;
                     auto stopMm = [&](double a, double b, double st[2], SensorHit* hit) {
                         if (!oc.trace(Vec3 { X, Y, zObj }, normalised(Vec3 { a, b, 1. }), hit)) {
@@ -1919,6 +1919,8 @@ namespace LensTrace {
                         *front = Vec3 { X - a * zObj, Y - b * zObj, 0. };
                         warmPX = X + a * (zEP - zObj);
                         warmPY = Y + b * (zEP - zObj);
+                        warmX = X;
+                        warmY = Y;
                         warm = true;
 
                         return true;
@@ -1926,6 +1928,33 @@ namespace LensTrace {
                     // Off axis the pupil of a strongly anamorphic lens moves away from the paraxial aim;
                     // the last solved chief ray's pupil crossing is nearer.
                     return solve(a, b) || (warm && solve((warmPX - X) / (zEP - zObj), (warmPY - Y) / (zEP - zObj)));
+                };
+                // Behind a front anamorphic attachment the real chief ray's pupil crossing runs far
+                // from both paraxial pupils, and only a narrow fan of slopes from a wide object point
+                // traces at all: neither start reaches it from a Newton step's length away. Walking
+                // the object point out from the last solved one in shorter steps, each solve starting
+                // from the one before, keeps every start inside that fan.
+                auto chief2 = [&](double X, double Y, double h[2], Vec3* front) -> bool {
+                    if (chief2At(X, Y, h, front)) {
+                        return true;
+                    }
+                    if (!warm) {
+                        return false;
+                    }
+                    const double X0 = warmX, Y0 = warmY;
+                    double t = 0., step = 0.5;
+                    for (int k = 0; k < 32 && t < 1.; ++k) {
+                        const double tn = std::min(1., t + step);
+                        const bool ok = tn < 1. ? chief2At(X0 + tn * (X - X0), Y0 + tn * (Y - Y0), h, front) : chief2At(X, Y, h, front);
+                        if (ok) {
+                            t = tn;
+                            step *= 2.;
+                        } else {
+                            step *= 0.5;
+                        }
+                    }
+
+                    return t >= 1.;
                 };
                 // Newton on the object point until its chief ray lands at (hTarget, 0), from the axis,
                 // with the Jacobian by differences at each step.
@@ -2186,6 +2215,57 @@ namespace LensTrace {
             }
             TracedKernel& k = (*tab->_k)[at];
             LensTableBuilder::fitKernel(pr, rInfMm * u, tab->_rings, &k);
+            if (!k.valid) {
+                double fx0 = std::numeric_limits<double>::infinity(), fx1 = -fx0, fy0 = fx0, fy1 = -fx0;
+                int nIn = 0;
+                for (size_t i = 0; i < pr.sx.size(); ++i) {
+                    if (!pr.val[i] || pr.sx[i] * pr.sx[i] + pr.sy[i] * pr.sy[i] > 1.) {
+                        continue;
+                    }
+                    ++nIn;
+                    if (!pr.blk[i]) {
+                        fx0 = std::min(fx0, pr.fx[i]);
+                        fx1 = std::max(fx1, pr.fx[i]);
+                        fy0 = std::min(fy0, pr.fy[i]);
+                        fy1 = std::max(fy1, pr.fy[i]);
+                    }
+                }
+                const bool lit = fx1 >= fx0;
+                if (lit) {
+                    // Too few of the grid's rays get past the rims to fit: a bundle cut to a sliver
+                    // at the edge of what the lens covers. A grid over the sliver alone traces enough
+                    // of it; the light is the share of the stop it passes on the first grid.
+                    PointRays z = pr;
+                    const double cx = 0.5 * (fx0 + fx1), hx = 0.5 * (fx1 - fx0) + pr.cellX;
+                    const double cy = pr.symmetric ? 0. : 0.5 * (fy0 + fy1);
+                    const double hy = (pr.symmetric ? std::max(std::fabs(fy0), std::fabs(fy1)) : 0.5 * (fy1 - fy0)) + pr.cellY;
+                    fillGrid(z, pr.grid, cx, cy, hx, hy, pr.origin.x, pr.origin.y, pr.origin.z, [&](int, double fx, double fy, GridRay* g) {
+                        double st[2], h[2], q[2];
+                        std::uint64_t blocked = 0;
+                        if (!traceFront(pr, fx, fy, st, h, &blocked, q)) {
+                            return false;
+                        }
+                        g->sx = st[0];
+                        g->sy = st[1];
+                        g->hx = h[0];
+                        g->hy = h[1];
+                        g->qx = q[0];
+                        g->qy = q[1];
+                        g->blk = blocked;
+
+                        return true;
+                    });
+                    LensTableBuilder::fitKernel(z, rInfMm * u, tab->_rings, &k);
+                    if (k.valid) {
+                        int nPass = 0;
+                        for (size_t i = 0; i < z.sx.size(); ++i) {
+                            nPass += z.val[i] && !z.blk[i] && z.sx[i] * z.sx[i] + z.sy[i] * z.sy[i] <= 1.;
+                        }
+                        k.energy = nPass * z.cellX * z.cellY / (nIn * pr.cellX * pr.cellY);
+                        pr = std::move(z);
+                    }
+                }
+            }
             if (!k.valid) {
                 bool lit = false;
                 for (size_t i = 0; i < pr.sx.size() && !lit; ++i) {

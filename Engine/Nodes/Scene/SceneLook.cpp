@@ -1,0 +1,711 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "SceneLook.h"
+
+#include <algorithm>
+#include <map>
+#include <set>
+#include <utility>
+
+#include "Engine/EffectInstance.h"
+#include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
+
+NATRON_NAMESPACE_ENTER
+
+namespace {
+const char* const kMaterialBindingAPI = "MaterialBindingAPI";
+const char* const kCollectionAPIPrefix = "CollectionAPI:";
+const char* const kNatronCustomDataPrefix = "natron:";
+
+bool
+startsWith(const std::string& s,
+           const std::string& prefix)
+{
+    return s.compare(0, prefix.size(), prefix) == 0;
+}
+
+// Fields the copy authors itself, and the composition arcs, instancing and variant fields whose
+// effect the composed copy has already resolved.
+bool
+isCopiedSeparately(const PXR_NS::TfToken& key)
+{
+    static const std::set<std::string> fields = {
+        "apiSchemas",
+        "bindMaterialAs",
+        "connectionPaths",
+        "custom",
+        "default",
+        "inheritPaths",
+        "instanceable",
+        "payload",
+        "primChildren",
+        "properties",
+        "references",
+        "relocates",
+        "specializes",
+        "specifier",
+        "spline",
+        "targetPaths",
+        "timeSamples",
+        "typeName",
+        "variability",
+        "variantChildren",
+        "variantSelection",
+        "variantSetNames",
+    };
+
+    return fields.count(key.GetString()) != 0;
+}
+
+bool
+isBindingName(const PXR_NS::TfToken& name)
+{
+    const std::string& binding = PXR_NS::UsdShadeTokens->materialBinding.GetString();
+
+    return (name.GetString() == binding) || startsWith(name.GetString(), binding + ":");
+}
+
+PXR_NS::SdfAssetPath
+anchorAsset(const PXR_NS::SdfAssetPath& asset,
+            const PXR_NS::SdfLayerHandle& anchor)
+{
+    const std::string& path = asset.GetAssetPath();
+
+    if (path.empty()) {
+        return asset;
+    }
+    const std::string anchored = PXR_NS::SdfComputeAssetPathRelativeToLayer(anchor, path);
+
+    return (anchored.empty() || (anchored == path)) ? asset : PXR_NS::SdfAssetPath(anchored);
+}
+
+PXR_NS::VtValue
+anchorAssets(const PXR_NS::VtValue& value,
+             const PXR_NS::SdfLayerHandle& anchor)
+{
+    if (!anchor) {
+        return value;
+    }
+    if (value.IsHolding<PXR_NS::SdfAssetPath>()) {
+        return PXR_NS::VtValue(anchorAsset(value.UncheckedGet<PXR_NS::SdfAssetPath>(), anchor));
+    }
+    if (value.IsHolding<PXR_NS::VtArray<PXR_NS::SdfAssetPath>>()) {
+        PXR_NS::VtArray<PXR_NS::SdfAssetPath> assets = value.UncheckedGet<PXR_NS::VtArray<PXR_NS::SdfAssetPath>>();
+        for (PXR_NS::SdfAssetPath& asset : assets) {
+            asset = anchorAsset(asset, anchor);
+        }
+
+        return PXR_NS::VtValue(assets);
+    }
+
+    return value;
+}
+
+class LookBaker {
+public:
+    LookBaker(const PXR_NS::UsdStageRefPtr& stage,
+              const LookBakeOptions& options,
+              const PXR_NS::SdfLayerHandle& look,
+              LookReport* report,
+              std::string* errorMessage)
+        : _stage(stage)
+        , _options(options)
+        , _look(look)
+        , _report(report)
+        , _error(errorMessage)
+    {
+    }
+
+    bool bake();
+
+private:
+    bool fail(const QString& message)
+    {
+        *_error = message.toStdString();
+
+        return false;
+    }
+
+    bool failAt(const PXR_NS::SdfPath& path)
+    {
+        return fail(EffectInstance::tr("USD could not author %1 in the look.").arg(QString::fromStdString(path.GetString())));
+    }
+
+    PXR_NS::SdfPath remap(const PXR_NS::SdfPath& path) const;
+    PXR_NS::SdfPathVector remap(const PXR_NS::SdfPathVector& paths) const;
+    bool gather(const PXR_NS::UsdPrim& rootPrim);
+    void placeOutsideMaterials();
+    PXR_NS::SdfPrimSpecHandle overAt(const PXR_NS::SdfPath& path);
+    void addApiSchemas(const PXR_NS::SdfPrimSpecHandle& spec, const PXR_NS::TfTokenVector& schemas);
+    void copyMetadata(const PXR_NS::UsdObject& object, const PXR_NS::SdfSpecHandle& spec);
+    bool copyProperty(const PXR_NS::UsdProperty& property, const PXR_NS::SdfPrimSpecHandle& primSpec);
+    bool copyAttribute(const PXR_NS::UsdAttribute& attribute, const PXR_NS::SdfPrimSpecHandle& primSpec);
+    bool copyRelationship(const PXR_NS::UsdRelationship& relationship, const PXR_NS::SdfPrimSpecHandle& primSpec);
+    bool copyMaterial(const PXR_NS::SdfPath& source);
+    bool defineOutsideAncestors(const PXR_NS::SdfPath& path);
+    bool defineMaterialsScope();
+    bool copyBindings();
+    bool copyCollections();
+
+    PXR_NS::UsdStageRefPtr _stage;
+    LookBakeOptions _options;
+    PXR_NS::SdfLayerHandle _look;
+    LookReport* _report;
+    std::string* _error;
+
+    std::vector<PXR_NS::SdfPath> _rootMaterials;
+    std::set<PXR_NS::SdfPath> _boundMaterials;
+    std::vector<PXR_NS::UsdRelationship> _bindings;
+    std::vector<PXR_NS::SdfPath> _pendingCollections;
+    // Top-level material subtrees to copy, sorted so that renaming on collisions is stable.
+    std::set<PXR_NS::SdfPath> _sources;
+    std::vector<PXR_NS::SdfPath> _outsideSources;
+    std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>> _moves;
+    PXR_NS::SdfPath _scopePath;
+};
+
+PXR_NS::SdfPath
+LookBaker::remap(const PXR_NS::SdfPath& path) const
+{
+    const std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>* best = nullptr;
+
+    for (const std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>& move : _moves) {
+        if (path.HasPrefix(move.first) && (!best || (move.first.GetPathElementCount() > best->first.GetPathElementCount()))) {
+            best = &move;
+        }
+    }
+
+    return best ? path.ReplacePrefix(best->first, best->second) : path;
+}
+
+PXR_NS::SdfPathVector
+LookBaker::remap(const PXR_NS::SdfPathVector& paths) const
+{
+    PXR_NS::SdfPathVector remapped;
+
+    remapped.reserve(paths.size());
+    for (const PXR_NS::SdfPath& path : paths) {
+        remapped.push_back(remap(path));
+    }
+
+    return remapped;
+}
+
+bool
+LookBaker::gather(const PXR_NS::UsdPrim& rootPrim)
+{
+    const PXR_NS::UsdPrimRange range(rootPrim, PXR_NS::UsdTraverseInstanceProxies());
+
+    for (PXR_NS::UsdPrimRange::iterator it = range.begin(); it != range.end(); ++it) {
+        const PXR_NS::UsdPrim& prim = *it;
+        if (prim.IsPseudoRoot()) {
+            continue;
+        }
+        if (prim.IsA<PXR_NS::UsdShadeMaterial>()) {
+            _rootMaterials.push_back(prim.GetPath());
+            it.PruneChildren();
+            continue;
+        }
+        for (const PXR_NS::UsdProperty& property : prim.GetAuthoredProperties(isBindingName)) {
+            if (!property.Is<PXR_NS::UsdRelationship>()) {
+                continue;
+            }
+            const PXR_NS::UsdRelationship rel = property.As<PXR_NS::UsdRelationship>();
+            _bindings.push_back(rel);
+            if (prim.IsInstanceProxy()) {
+                _report->instanceProxyBindings.push_back(rel.GetPath());
+            }
+            PXR_NS::SdfPath materialPath;
+            if (PXR_NS::UsdShadeMaterialBindingAPI::CollectionBinding::IsCollectionBindingRel(rel)) {
+                const PXR_NS::UsdShadeMaterialBindingAPI::CollectionBinding binding(rel);
+                materialPath = binding.GetMaterialPath();
+                if (!binding.GetCollectionPath().IsEmpty()) {
+                    _pendingCollections.push_back(binding.GetCollectionPath());
+                }
+            } else {
+                materialPath = PXR_NS::UsdShadeMaterialBindingAPI::DirectBinding(rel).GetMaterialPath();
+            }
+            PXR_NS::SdfPathVector targets;
+            rel.GetTargets(&targets);
+            // An explicitly empty binding unbinds; it names no material on purpose.
+            if (targets.empty()) {
+                continue;
+            }
+            const PXR_NS::UsdPrim material = materialPath.IsEmpty() ? PXR_NS::UsdPrim() : _stage->GetPrimAtPath(materialPath);
+            if (!material || !material.IsA<PXR_NS::UsdShadeMaterial>()) {
+                _report->unresolvedMaterials.push_back(LookUnresolvedMaterial { rel.GetPath(), materialPath });
+            } else {
+                _boundMaterials.insert(materialPath);
+            }
+        }
+    }
+
+    for (const PXR_NS::SdfPath& material : _rootMaterials) {
+        const bool bound = std::any_of(_boundMaterials.begin(), _boundMaterials.end(), [&material](const PXR_NS::SdfPath& path) {
+            return path.HasPrefix(material);
+        });
+        if (_options.includeUnboundMaterials || bound) {
+            _sources.insert(material);
+        }
+    }
+    // A bound material nested in another bound material is copied with it.
+    for (const PXR_NS::SdfPath& material : _boundMaterials) {
+        const bool nested = std::any_of(_boundMaterials.begin(), _boundMaterials.end(), [&material](const PXR_NS::SdfPath& other) {
+            return (other != material) && material.HasPrefix(other);
+        });
+        if (!material.HasPrefix(_options.root) && !nested) {
+            _outsideSources.push_back(material);
+        }
+    }
+
+    return true;
+} // LookBaker::gather
+
+void
+LookBaker::placeOutsideMaterials()
+{
+    if ((_options.materialsLocation != eLookMaterialsLocationUnderRoot) || _outsideSources.empty()) {
+        return;
+    }
+    _scopePath = _options.root.AppendChild(PXR_NS::TfToken(_options.materialsScope));
+    std::map<PXR_NS::SdfPath, PXR_NS::SdfPath> takenBy;
+    for (const PXR_NS::SdfPath& source : _outsideSources) {
+        const std::string& leaf = source.GetName();
+        PXR_NS::SdfPath candidate = _scopePath.AppendChild(source.GetNameToken());
+        PXR_NS::SdfPath firstOccupant;
+        for (int n = 1;; ++n) {
+            PXR_NS::SdfPath occupant;
+            const std::map<PXR_NS::SdfPath, PXR_NS::SdfPath>::const_iterator taken = takenBy.find(candidate);
+            if (taken != takenBy.end()) {
+                occupant = taken->second;
+            } else if (_stage->GetPrimAtPath(candidate)) {
+                occupant = candidate;
+            } else {
+                break;
+            }
+            if (firstOccupant.IsEmpty()) {
+                firstOccupant = occupant;
+            }
+            candidate = _scopePath.AppendChild(PXR_NS::TfToken(leaf + "_" + std::to_string(n)));
+        }
+        if (!firstOccupant.IsEmpty()) {
+            _report->collisions.push_back(LookCollision { firstOccupant, source, candidate });
+        }
+        takenBy[candidate] = source;
+        _moves.emplace_back(source, candidate);
+        _report->movedMaterials.push_back(LookMovedMaterial { source, candidate });
+    }
+}
+
+PXR_NS::SdfPrimSpecHandle
+LookBaker::overAt(const PXR_NS::SdfPath& path)
+{
+    return PXR_NS::SdfCreatePrimInLayer(_look, path);
+}
+
+void
+LookBaker::addApiSchemas(const PXR_NS::SdfPrimSpecHandle& spec,
+                         const PXR_NS::TfTokenVector& schemas)
+{
+    if (schemas.empty()) {
+        return;
+    }
+    PXR_NS::SdfTokenListOp listOp;
+    const PXR_NS::VtValue current = spec->GetInfo(PXR_NS::UsdTokens->apiSchemas);
+    if (current.IsHolding<PXR_NS::SdfTokenListOp>()) {
+        listOp = current.UncheckedGet<PXR_NS::SdfTokenListOp>();
+    }
+    PXR_NS::TfTokenVector prepended = listOp.GetPrependedItems();
+    bool changed = false;
+    for (const PXR_NS::TfToken& schema : schemas) {
+        if (std::find(prepended.begin(), prepended.end(), schema) == prepended.end()) {
+            prepended.push_back(schema);
+            changed = true;
+        }
+    }
+    if (changed) {
+        listOp.SetPrependedItems(prepended);
+        spec->SetInfo(PXR_NS::UsdTokens->apiSchemas, PXR_NS::VtValue(listOp));
+    }
+}
+
+void
+LookBaker::copyMetadata(const PXR_NS::UsdObject& object,
+                        const PXR_NS::SdfSpecHandle& spec)
+{
+    for (const auto& entry : object.GetAllAuthoredMetadata()) {
+        const PXR_NS::TfToken& key = entry.first;
+        if (isCopiedSeparately(key) || !spec->GetSchema().IsValidFieldForSpec(key, spec->GetSpecType())) {
+            continue;
+        }
+        PXR_NS::VtValue value = entry.second;
+        if ((key == PXR_NS::SdfFieldKeys->CustomData) && value.IsHolding<PXR_NS::VtDictionary>()) {
+            PXR_NS::VtDictionary customData = value.UncheckedGet<PXR_NS::VtDictionary>();
+            for (PXR_NS::VtDictionary::iterator it = customData.begin(); it != customData.end();) {
+                if (startsWith(it->first, kNatronCustomDataPrefix)) {
+                    it = customData.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            if (customData.empty()) {
+                continue;
+            }
+            value = PXR_NS::VtValue(customData);
+        }
+        spec->SetInfo(key, value);
+    }
+}
+
+bool
+LookBaker::copyProperty(const PXR_NS::UsdProperty& property,
+                        const PXR_NS::SdfPrimSpecHandle& primSpec)
+{
+    if (_look->GetPropertyAtPath(primSpec->GetPath().AppendProperty(property.GetName()))) {
+        return true;
+    }
+    if (property.Is<PXR_NS::UsdAttribute>()) {
+        return copyAttribute(property.As<PXR_NS::UsdAttribute>(), primSpec);
+    }
+    if (property.Is<PXR_NS::UsdRelationship>()) {
+        return copyRelationship(property.As<PXR_NS::UsdRelationship>(), primSpec);
+    }
+
+    return true;
+}
+
+bool
+LookBaker::copyAttribute(const PXR_NS::UsdAttribute& attribute,
+                         const PXR_NS::SdfPrimSpecHandle& primSpec)
+{
+    const PXR_NS::SdfValueTypeName typeName = attribute.GetTypeName();
+
+    if (!typeName) {
+        return true;
+    }
+    const PXR_NS::SdfAttributeSpecHandle spec = PXR_NS::SdfAttributeSpec::New(primSpec, attribute.GetName().GetString(), typeName, attribute.GetVariability(), attribute.IsCustom());
+    if (!spec) {
+        return failAt(primSpec->GetPath().AppendProperty(attribute.GetName()));
+    }
+    copyMetadata(attribute, spec);
+
+    // Relative asset paths resolve against the layer whose opinion wins, which the look is not.
+    PXR_NS::SdfLayerHandle defaultAnchor;
+    PXR_NS::SdfLayerHandle samplesAnchor;
+    bool hasDefault = false;
+    for (const PXR_NS::SdfPropertySpecHandle& opinion : attribute.GetPropertyStack()) {
+        if (!hasDefault && opinion->HasDefaultValue()) {
+            hasDefault = true;
+            defaultAnchor = opinion->GetLayer();
+        }
+        if (!samplesAnchor && (opinion->GetLayer()->GetNumTimeSamplesForPath(opinion->GetPath()) > 0)) {
+            samplesAnchor = opinion->GetLayer();
+        }
+    }
+    if (hasDefault) {
+        PXR_NS::VtValue value;
+        spec->SetDefaultValue(attribute.Get(&value, PXR_NS::UsdTimeCode::Default()) ? anchorAssets(value, defaultAnchor) : PXR_NS::VtValue(PXR_NS::SdfValueBlock()));
+    }
+    std::vector<double> times;
+    if (attribute.GetTimeSamples(&times)) {
+        for (double time : times) {
+            PXR_NS::VtValue value;
+            _look->SetTimeSample(spec->GetPath(), time, attribute.Get(&value, PXR_NS::UsdTimeCode(time)) ? anchorAssets(value, samplesAnchor) : PXR_NS::VtValue(PXR_NS::SdfValueBlock()));
+        }
+    }
+    if (attribute.HasAuthoredConnections()) {
+        PXR_NS::SdfPathVector sources;
+        attribute.GetConnections(&sources);
+        spec->SetInfo(PXR_NS::SdfFieldKeys->ConnectionPaths, PXR_NS::VtValue(PXR_NS::SdfPathListOp::CreateExplicit(remap(sources))));
+    }
+
+    return true;
+} // LookBaker::copyAttribute
+
+bool
+LookBaker::copyRelationship(const PXR_NS::UsdRelationship& relationship,
+                            const PXR_NS::SdfPrimSpecHandle& primSpec)
+{
+    const PXR_NS::SdfRelationshipSpecHandle spec = PXR_NS::SdfRelationshipSpec::New(primSpec, relationship.GetName().GetString(), relationship.IsCustom());
+
+    if (!spec) {
+        return failAt(primSpec->GetPath().AppendProperty(relationship.GetName()));
+    }
+    copyMetadata(relationship, spec);
+    if (relationship.HasAuthoredMetadata(PXR_NS::UsdShadeTokens->bindMaterialAs)) {
+        spec->SetInfo(PXR_NS::UsdShadeTokens->bindMaterialAs, PXR_NS::VtValue(PXR_NS::UsdShadeMaterialBindingAPI::GetMaterialBindingStrength(relationship)));
+    }
+    if (relationship.HasAuthoredTargets()) {
+        PXR_NS::SdfPathVector targets;
+        relationship.GetTargets(&targets);
+        spec->SetInfo(PXR_NS::SdfFieldKeys->TargetPaths, PXR_NS::VtValue(PXR_NS::SdfPathListOp::CreateExplicit(remap(targets))));
+    }
+
+    return true;
+}
+
+bool
+LookBaker::copyMaterial(const PXR_NS::SdfPath& source)
+{
+    const PXR_NS::UsdPrim material = _stage->GetPrimAtPath(source);
+
+    if (!material) {
+        return true;
+    }
+    for (const PXR_NS::UsdPrim& prim : PXR_NS::UsdPrimRange(material, PXR_NS::UsdTraverseInstanceProxies())) {
+        const PXR_NS::SdfPath path = remap(prim.GetPath());
+        const PXR_NS::SdfPrimSpecHandle spec = PXR_NS::SdfCreatePrimInLayer(_look, path);
+        if (!spec) {
+            return failAt(path);
+        }
+        spec->SetSpecifier(PXR_NS::SdfSpecifierDef);
+        if (!prim.GetTypeName().IsEmpty()) {
+            spec->SetTypeName(prim.GetTypeName().GetString());
+        }
+        addApiSchemas(spec, prim.GetPrimTypeInfo().GetAppliedAPISchemas());
+        copyMetadata(prim, spec);
+        for (const PXR_NS::UsdProperty& property : prim.GetAuthoredProperties()) {
+            if (!copyProperty(property, spec)) {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
+// A material kept at its own path outside the root needs its ancestors defined, or it is not
+// defined in a stage the look composes into alone. The root's own ancestors stay overs.
+bool
+LookBaker::defineOutsideAncestors(const PXR_NS::SdfPath& path)
+{
+    for (PXR_NS::SdfPath ancestor = path.GetParentPath(); !ancestor.IsEmpty() && !ancestor.IsAbsoluteRootPath(); ancestor = ancestor.GetParentPath()) {
+        if (_options.root.HasPrefix(ancestor)) {
+            break;
+        }
+        const PXR_NS::SdfPrimSpecHandle spec = _look->GetPrimAtPath(ancestor);
+        if (!spec) {
+            return failAt(ancestor);
+        }
+        spec->SetSpecifier(PXR_NS::SdfSpecifierDef);
+    }
+
+    return true;
+}
+
+bool
+LookBaker::defineMaterialsScope()
+{
+    if (_scopePath.IsEmpty()) {
+        return true;
+    }
+    const PXR_NS::SdfPrimSpecHandle spec = overAt(_scopePath);
+    if (!spec) {
+        return failAt(_scopePath);
+    }
+    spec->SetSpecifier(PXR_NS::SdfSpecifierDef);
+    // An existing prim keeps its own type; the def only makes the moved materials defined.
+    if (!_stage->GetPrimAtPath(_scopePath)) {
+        spec->SetTypeName("Scope");
+    }
+
+    return true;
+}
+
+bool
+LookBaker::copyBindings()
+{
+    const PXR_NS::TfTokenVector bindingSchema(1, PXR_NS::TfToken(kMaterialBindingAPI));
+    std::map<PXR_NS::SdfPath, PXR_NS::UsdPrim> collectionBound;
+
+    for (const PXR_NS::UsdRelationship& rel : _bindings) {
+        const PXR_NS::UsdPrim prim = rel.GetPrim();
+        const PXR_NS::SdfPath path = remap(prim.GetPath());
+        const PXR_NS::SdfPrimSpecHandle spec = overAt(path);
+        if (!spec) {
+            return failAt(path);
+        }
+        addApiSchemas(spec, bindingSchema);
+        if (!copyProperty(rel, spec)) {
+            return false;
+        }
+        if (PXR_NS::UsdShadeMaterialBindingAPI::CollectionBinding::IsCollectionBindingRel(rel)) {
+            collectionBound[path] = prim;
+        }
+    }
+    // Collection bindings on one prim are ranked by property order, strongest first.
+    for (const std::pair<const PXR_NS::SdfPath, PXR_NS::UsdPrim>& entry : collectionBound) {
+        const std::vector<PXR_NS::TfToken> order = SceneNodeAuthoring::getCollectionBindingNames(entry.second);
+        if (order.size() > 1) {
+            _look->GetPrimAtPath(entry.first)->SetPropertyOrder(order);
+        }
+    }
+
+    return true;
+}
+
+bool
+LookBaker::copyCollections()
+{
+    std::set<PXR_NS::SdfPath> visited;
+
+    while (!_pendingCollections.empty()) {
+        const PXR_NS::SdfPath collectionPath = _pendingCollections.back();
+        _pendingCollections.pop_back();
+        if (!visited.insert(collectionPath).second) {
+            continue;
+        }
+        const PXR_NS::UsdCollectionAPI collection = PXR_NS::UsdCollectionAPI::GetCollection(_stage, collectionPath);
+        if (!collection) {
+            _report->unresolvedCollections.push_back(collectionPath);
+            continue;
+        }
+        const PXR_NS::UsdPrim prim = collection.GetPrim();
+        const std::string base = PXR_NS::UsdTokens->collection.GetString() + ":" + collection.GetName().GetString();
+        const PXR_NS::SdfPath path = remap(prim.GetPath());
+        const PXR_NS::SdfPrimSpecHandle spec = overAt(path);
+        if (!spec) {
+            return failAt(path);
+        }
+        addApiSchemas(spec, PXR_NS::TfTokenVector(1, PXR_NS::TfToken(kCollectionAPIPrefix + collection.GetName().GetString())));
+        const auto inCollection = [&base](const PXR_NS::TfToken& name) {
+            return (name.GetString() == base) || startsWith(name.GetString(), base + ":");
+        };
+        for (const PXR_NS::UsdProperty& property : prim.GetAuthoredProperties(inCollection)) {
+            if (!copyProperty(property, spec)) {
+                return false;
+            }
+            if (!property.Is<PXR_NS::UsdRelationship>()) {
+                continue;
+            }
+            PXR_NS::SdfPathVector targets;
+            property.As<PXR_NS::UsdRelationship>().GetTargets(&targets);
+            for (const PXR_NS::SdfPath& target : targets) {
+                PXR_NS::TfToken name;
+                if (PXR_NS::UsdCollectionAPI::IsCollectionAPIPath(target, &name)) {
+                    _pendingCollections.push_back(target);
+                }
+            }
+        }
+    }
+
+    return true;
+} // LookBaker::copyCollections
+
+bool
+LookBaker::bake()
+{
+    const PXR_NS::SdfPath& root = _options.root;
+
+    if (!_stage || !_look) {
+        return fail(EffectInstance::tr("USD could not bake the look: there is no stage to read or layer to write."));
+    }
+    if (!root.IsAbsoluteRootPath() && !(root.IsAbsolutePath() && root.IsPrimPath())) {
+        return fail(EffectInstance::tr("\"%1\" is not an absolute prim path.").arg(QString::fromStdString(root.GetString())));
+    }
+    const PXR_NS::UsdPrim rootPrim = root.IsAbsoluteRootPath() ? _stage->GetPseudoRoot() : _stage->GetPrimAtPath(root);
+    if (!rootPrim) {
+        return fail(EffectInstance::tr("The scene holds no prim at %1.").arg(QString::fromStdString(root.GetString())));
+    }
+    if ((_options.materialsLocation == eLookMaterialsLocationUnderRoot) && !PXR_NS::SdfPath::IsValidIdentifier(_options.materialsScope)) {
+        return fail(EffectInstance::tr("\"%1\" is not a valid materials scope name.").arg(QString::fromStdString(_options.materialsScope)));
+    }
+    if (!gather(rootPrim)) {
+        return false;
+    }
+    placeOutsideMaterials();
+
+    PXR_NS::SdfChangeBlock changes;
+    for (const PXR_NS::SdfPath& source : _sources) {
+        if (!copyMaterial(source)) {
+            return false;
+        }
+        _report->materials.push_back(source);
+    }
+    for (const PXR_NS::SdfPath& source : _outsideSources) {
+        if (!copyMaterial(source)) {
+            return false;
+        }
+        const PXR_NS::SdfPath baked = remap(source);
+        if ((baked == source) && !defineOutsideAncestors(baked)) {
+            return false;
+        }
+        _report->materials.push_back(baked);
+    }
+    if (!defineMaterialsScope() || !copyBindings() || !copyCollections()) {
+        return false;
+    }
+    std::sort(_report->materials.begin(), _report->materials.end());
+    if (root.IsRootPrimPath()) {
+        _look->SetDefaultPrim(root.GetNameToken());
+    }
+
+    return true;
+} // LookBaker::bake
+} // anonymous namespace
+
+namespace SceneLook {
+bool
+bakeLookInto(const PXR_NS::UsdStageRefPtr& stage,
+             const LookBakeOptions& options,
+             const PXR_NS::SdfLayerHandle& look,
+             LookReport* report,
+             std::string* errorMessage)
+{
+    LookReport scratch;
+    LookReport* out = report ? report : &scratch;
+    std::string error;
+
+    *out = LookReport();
+    LookBaker baker(stage, options, look, out, &error);
+    const bool baked = baker.bake();
+    if (!baked && errorMessage) {
+        *errorMessage = error;
+    }
+
+    return baked;
+}
+
+PXR_NS::SdfLayerRefPtr
+bakeLook(const PXR_NS::UsdStageRefPtr& stage,
+         const LookBakeOptions& options,
+         LookReport* report,
+         std::string* errorMessage)
+{
+    const PXR_NS::SdfLayerRefPtr look = PXR_NS::SdfLayer::CreateAnonymous("look.usda");
+
+    if (stage) {
+        look->SetTimeCodesPerSecond(stage->GetTimeCodesPerSecond());
+    }
+    if (!bakeLookInto(stage, options, look, report, errorMessage)) {
+        return PXR_NS::SdfLayerRefPtr();
+    }
+
+    return look;
+}
+} // namespace SceneLook
+
+NATRON_NAMESPACE_EXIT

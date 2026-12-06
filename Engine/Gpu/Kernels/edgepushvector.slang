@@ -193,16 +193,18 @@ void edgepushvector_push(uint3 tid : SV_DispatchThreadID)
     }
     precise float dx = params.length * (gx / len);
     precise float dy = params.length * (gy / len);
-    const float cx = float(tid.x) + 0.5;
-    const float cy = float(tid.y) + 0.5;
+    // In absolute pixel coordinates, as on the CPU, so that the taps' weights round the same in
+    // every domain that holds the pixel.
+    const float cx = float(params.extX1 + int(tid.x)) + 0.5;
+    const float cy = float(params.extY1 + int(tid.y)) + 0.5;
     precise float4 acc = float4(0.0, 0.0, 0.0, 0.0);
     for (int s = 0; s < params.steps; ++s) {
         const float t = lineStepPosition(s, params.steps);
         precise float sx = cx + t * dx;
         precise float sy = cy + t * dy;
         const LineTap tap = lineTap(sx, sy);
-        const int x0 = tap.corner.x;
-        const int y0 = tap.corner.y;
+        const int x0 = tap.corner.x - params.extX1;
+        const int y0 = tap.corner.y - params.extY1;
         precise float4 v = float4(0.0, 0.0, 0.0, 0.0);
         v += tap.weights.x * stateAt(x0, y0);
         v += tap.weights.y * stateAt(x0 + 1, y0);

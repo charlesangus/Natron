@@ -546,14 +546,18 @@ EdgePushVectorFill::compute(const EdgeFillParams& params,
                     }
                     const float dx = length * (gx / len);
                     const float dy = length * (gy / len);
-                    const float cx = (float)x + 0.5f;
-                    const float cy = (float)row + 0.5f;
+                    // In absolute pixel coordinates, so that the taps' weights round the same in
+                    // every window that holds the pixel.
+                    const float cx = (float)(window.x1 + x) + 0.5f;
+                    const float cy = (float)(window.y1 + row) + 0.5f;
                     float acc[kStateChannels] = { 0.f, 0.f, 0.f, 0.f };
                     for (int s = 0; s < steps; ++s) {
                         const float t = LineSampler::stepPosition(s, steps);
                         const LineSampler::Bilinear tap = LineSampler::bilinear(cx + t * dx, cy + t * dy);
-                        const int xs[4] = { tap.x0, tap.x0 + 1, tap.x0, tap.x0 + 1 };
-                        const int ys[4] = { tap.y0, tap.y0, tap.y0 + 1, tap.y0 + 1 };
+                        const int x0 = tap.x0 - window.x1;
+                        const int y0 = tap.y0 - window.y1;
+                        const int xs[4] = { x0, x0 + 1, x0, x0 + 1 };
+                        const int ys[4] = { y0, y0, y0 + 1, y0 + 1 };
                         const float ws[4] = { tap.w00, tap.w10, tap.w01, tap.w11 };
                         float v[kStateChannels] = { 0.f, 0.f, 0.f, 0.f };
                         for (int corner = 0; corner < 4; ++corner) {

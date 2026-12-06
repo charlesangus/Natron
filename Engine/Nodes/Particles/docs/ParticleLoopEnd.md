@@ -2,7 +2,7 @@
 
 Tolerance: none recorded.
 
-ParticleLoopEnd closes a particle solver opened by the ParticleLoopBegin nodes above it.
+ParticleLoopEnd closes a particle loop opened by the ParticleLoopBegin nodes above it.
 Particles are the points of the geometry. At each substep the body cooks on the particles of
 the substep before, then this node:
 
@@ -11,6 +11,14 @@ the substep before, then this node:
 3. sets `dead` on every particle whose `age` is past its `life`;
 4. removes the particles whose `dead` is set;
 5. sets `force` back to zero, so the body of the next substep starts from no force.
+
+## Building the loop
+
+Choosing **ParticleLoop** from the Nodes menu builds the loop around the selection: a
+ParticleLoopBegin, a ParticleEmit, and this node, named `ParticleLoop<N>Begin` and
+`ParticleLoop<N>End`, with `ParticleLoop<N>` as this node's Loop Name. ParticleLoopBegin
+describes what is built, from a selected image included, which gives a ParticleEmitImage and
+sets Space to 2D. View this node to play the simulation.
 
 ## Particle attributes
 
@@ -51,7 +59,10 @@ and `hitv` (vector). ParticleCollide describes them.
   - **2D**: in the z = 0 plane, for particles on an image, whose x and y are then the image's
     canonical coordinates (pixels, x scaled by the pixel aspect ratio). The z of `force` is
     ignored, and every substep sets the z of `P` and `v` to 0 after moving the particles.
-    ParticleEmit and ParticleEmitImage give birth with the z of `P` and `v` at 0.
+    ParticleEmit and ParticleEmitImage give birth with the z of `P` and `v` at 0. The nodes of
+    the body that have scene-length knobs read their Pixel twins in 2D instead (Pixel Gravity,
+    Pixel Pscale and so on), whose defaults are sized for an image, so the particles move
+    visibly on the defaults. Changing Space recooks them.
 
 The result does not depend on the number of threads.
 
@@ -80,9 +91,9 @@ slightly different path, since the two find the hit point at slightly different 
 To drop the points of a grid under gravity:
 
 1. A GeoPrimitive makes a grid.
-2. A ParticleLoopBegin set to Prev Frame takes it.
+2. A ParticleLoopBegin takes it on Initial Particles.
 3. A GeoWrangle over Points adds gravity: `v@force += {0, -9.8, 0};`
-4. A ParticleLoopEnd closes the solver.
+4. A ParticleLoopEnd closes the loop.
 
 At frame 25 at 24 frames per second, the points have fallen about 5 units: 4.9 exactly with Constant
 Acceleration.

@@ -2,7 +2,7 @@
 
 Tolerance: exact to float rounding; the test checks one step to 1e-5 and the converged velocity to 1e-3.
 
-ParticleWind blows the particles along with a moving air. Put it in the body of a particle solver,
+ParticleWind blows the particles along with a moving air. Put it in the body of a particle loop,
 between a ParticleLoopBegin and a ParticleLoopEnd. Each selected particle takes
 
     force += scale * Air Resistance * (Wind - v)
@@ -25,7 +25,10 @@ With Wind at 0, ParticleWind is the same as ParticleDrag.
   the node's effect particle by particle: 0 turns it off for that particle, 2 doubles it. Blank
   applies it in full everywhere. An attribute that does not exist, or one with more than one
   component, is an error naming it.
-- **Wind** is the velocity of the air, in units per second. It starts at (1, 0, 0).
+- **Wind** is the velocity of the air, in units per second. It starts at (1, 0, 0). It is used in
+  a loop whose Space is 3D.
+- **Pixel Wind** (`pixelWind`) is the velocity of the air in pixels per second, used in a loop whose Space is
+  2D. It starts at (100, 0, 0).
 - **Air Resistance** is how strongly the particles are pulled to the wind's velocity, as a force
   per unit of velocity difference. It starts at 1; 0 leaves the particles alone. Values large
   against mass / substep length overshoot: use more substeps on ParticleLoopEnd.
@@ -33,6 +36,6 @@ With Wind at 0, ParticleWind is the same as ParticleDrag.
 ## Notes
 
 - A particle without a `mass` attribute has a mass of 1. A particle whose mass is 0 or less takes
-  no force, as in the solver, and the node shows a warning with the number of such particles.
+  no force, as in the loop, and the node shows a warning with the number of such particles.
 - The node never adds or removes points. It adds `v` and `force` (float vectors) when they are
   absent; a `v`, `force` or `mass` of another type is an error naming it.

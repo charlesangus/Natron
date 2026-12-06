@@ -186,7 +186,7 @@ public:
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_PARTICLEEMIT,
         .label = "ParticleEmit",
-        .description = "Gives birth to particles inside a particle solver. Particles takes the particles, "
+        .description = "Gives birth to particles inside a particle loop. Particles takes the particles, "
                        "usually from a ParticleLoopBegin; Source is the geometry they "
                        "are born from, connected directly rather than through the ParticleLoopBegin: its points, its polygons (more where the surface is larger) or its "
                        "polylines (more where they are longer) or its VDB volumes (inside a level set, or more where a "

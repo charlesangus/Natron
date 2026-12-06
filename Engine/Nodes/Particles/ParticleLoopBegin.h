@@ -50,13 +50,13 @@ public:
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_PARTICLELOOPBEGIN,
         .label = "ParticleLoopBegin",
-        .description = "Opens a particle solver closed by the ParticleLoopEnd below it. Particles are the points "
+        .description = "Opens a particle loop closed by the ParticleLoopEnd below it. Particles are the points "
                        "of the geometry. The nodes between the two cook once per substep and add to each point's "
                        "force; the ParticleLoopEnd then moves the points, ages them and removes the dead. This "
                        "node outputs the particles of the substep before. Its optional Initial Particles input is "
                        "what the simulation starts from at Start Frame; emitters in the body add to it. Emitter "
                        "geometry goes into a ParticleEmit's Source, not into this node. Outside a cook of the "
-                       "solver it outputs its input.",
+                       "loop it outputs its input.",
         .grouping = PLUGIN_GROUP_3D "/Particles",
         .majorVersion = 1,
         .minorVersion = 0,

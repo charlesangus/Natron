@@ -1,19 +1,20 @@
-"""The particle solver as a user first builds it, on every default, viewed straight from the solver.
+"""The particle loop as a user first builds it, on every default, viewed straight from its ParticleLoopEnd.
 
-Graph: app.createLoopPair("ParticleLoop", None, grid) with nothing into its ParticleLoopBegin; the
-ParticleEmit it builds (Emission Type Points, every other control on its default) fed the default
-GeoPrimitive grid on its Source input; a ParticleForce on its defaults; ParticleLoopEnd; Viewer1 connected straight to the
-ParticleLoopEnd. The scene view keeps its default camera: nothing frames it.
+Graph: app.createLoopPair("ParticleLoop", None, grid) builds ParticleLoop1Begin with nothing into it,
+a ParticleEmit (Emission Type Points, every other control on its default) fed the default
+GeoPrimitive grid on its Source input, and ParticleLoop1End; a ParticleForce on its defaults goes
+between the emitter and the End; Viewer1 is connected straight to the ParticleLoopEnd. The scene view keeps its default camera: nothing frames it.
 
 The scene view publishes no count of the points it draws, so what it draws is measured in pixels:
 the pixels of the scene view's area unlike its most common colour, less those of frame 1, when no
 particle is born yet.
 
 Checks:
+  - build: the pair is named ParticleLoop1Begin and ParticleLoop1End, and the emitter sits between them;
   - playback: frames 1 to LAST_FRAME are each shown in the scene view with no error;
   - frame 48: the ParticleLoopEnd's stream, flattened through a probe GeoToUSD and USDWrite, holds
     points, and the scene view draws clearly more than at frame 1;
-  - a body node: with frames 1 to 48 kept by the solver, the viewer moved to the ParticleForce at frame
+  - a body node: with frames 1 to 48 kept by the loop, the viewer moved to the ParticleForce at frame
     SECOND_FRAME draws the simulation state there, not one frame of births: about what the
     ParticleLoopEnd drew at that frame, and far more than it drew at frame 2, when one frame of
     particles had been born.
@@ -127,6 +128,9 @@ try:
     pair = app.createLoopPair(PAIR_KIND, None, grid)
     require(len(pair) == 3, "createLoopPair(%r) returns the begin, the end and the emitter (%d)" % (PAIR_KIND, len(pair)))
     begin, end, source = pair
+    check(begin.getScriptName() == "ParticleLoop1Begin" and end.getScriptName() == "ParticleLoop1End",
+          "createLoopPair names the pair ParticleLoop1Begin and ParticleLoop1End (%s, %s)"
+          % (begin.getScriptName(), end.getScriptName()))
     require(source.getPluginID().endswith("ParticleEmit"), "createLoopPair builds a ParticleEmit (%s)" % source.getPluginID())
     begin.setPosition(0, 0)
     source.setPosition(0, 150)

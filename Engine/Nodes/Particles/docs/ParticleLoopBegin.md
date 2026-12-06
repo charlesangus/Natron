@@ -2,24 +2,59 @@
 
 Tolerance: none recorded.
 
-ParticleLoopBegin opens a particle solver, which the ParticleLoopEnd below it closes. The
-nodes between them are the solver's body: they cook once per substep and act on the particles,
-which are the points of the geometry.
+ParticleLoopBegin opens a particle loop, which the ParticleLoopEnd below it closes. The nodes
+between them are the loop's body: they cook once per substep and act on the particles, which are
+the points of the geometry.
 
-- **Source** is the geometry this node works on.
-- **Method** chooses what it outputs to the body:
-  - **Prev Frame**: the particles of the substep before. Its Source is what the simulation
-    starts from: the first solved frame starts from Source at Start Frame.
-  - **Input**: Source at the time being solved, to bring live geometry into the solver, such as
-    an emitter whose shape is animated or an object that moves.
+## Building a particle loop
 
-A solver needs one ParticleLoopBegin set to Prev Frame, and may have more set to Input. A
-ParticleLoopBegin and a GeoSolverBegin open the same kind of solver: either can be used inside
-a ParticleLoopEnd's body, and a ParticleLoopBegin under a GeoSolverEnd opens a geometry
-solver that does not move its points.
+Select the geometry the particles should come from, or an image, and choose **ParticleLoop**
+from the Nodes menu, first in 3D / Particles. One undo step builds:
 
-Outside a cook of the solver, for example in a script or a render of it on its own, it shows its
-Source. A viewer connected to it or to another node of the body shows the particles there from
-the solver's kept frame before, as GeoSolver's Viewing the body describes, and never solves.
+- a ParticleLoopBegin named `ParticleLoop<N>Begin`;
+- a ParticleEmit between the two, with the selected node, or the graph's current node when
+  several are selected, connected to its Source. A selected image builds a ParticleEmitImage
+  instead, with the image on its Image input, and sets the ParticleLoopEnd's Space to 2D. With
+  nothing selected the ParticleEmit is built with its Source empty, and reports it;
+- a ParticleLoopEnd named `ParticleLoop<N>End`, whose Loop Name is `ParticleLoop<N>`.
+
+N is the first number from 1 that no ParticleLoopEnd uses as its Loop Name and no node named
+`ParticleLoop<N>Begin` or `ParticleLoop<N>End` already takes in the same group. The nodes are
+built in the group of the selection. Renaming a ParticleLoopEnd leaves its Loop Name as it was.
+Add forces and the other body nodes between the emitter and the ParticleLoopEnd, and view
+ParticleLoop<N>End to play the simulation.
+
+The same loop is built by `app.createLoopPair("ParticleLoop", group, source)` in a script, which
+returns the Begin, the End and then the emitter.
+
+## Controls
+
+- **Initial Particles** (optional input) is the geometry the simulation starts from: the first
+  solved frame, at Start Frame, takes it as its particles, and the emitters of the body add to
+  them. Leave it empty to start from no particles, as the loop builds it. Emitter geometry does
+  not go here but into the ParticleEmit's Source.
+
+The node has one mode, with no Method choice: it outputs the particles of the substep before.
+A loop needs one ParticleLoopBegin. A GeoSolverBegin set to Input can bring live geometry, such as
+an object that moves, into the body of a ParticleLoopEnd, and a ParticleLoopBegin under a
+GeoSolverEnd opens a geometry loop that does not move its points.
+
+Outside a cook of the loop, for example in a script or a render of it on its own, it shows its
+Initial Particles.
+
+## Viewing the body
+
+A viewer connected to this node or to another node of the body shows the particles there from
+the loop's kept frame before, as GeoSolver's Viewing the body describes, and never solves. Play
+or show the ParticleLoopEnd to solve the frames first: until frame f - 1 is solved, the node
+shows its Initial Particles, as at Start Frame, and an edit anywhere in the body does the same
+until the loop is solved again.
+
+## Wrong wiring
+
+A ParticleEmit whose Source reaches a ParticleLoopBegin, directly or through other nodes, shows
+a warning: the node outputs the particles of the frame before, so they become the geometry new
+particles are born from. Connect the emitter geometry to the ParticleEmit's Source, not through
+the loop.
 
 See ParticleLoopEnd for what happens to the particles at each substep.

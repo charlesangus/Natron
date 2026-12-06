@@ -84,7 +84,7 @@ public:
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_PARTICLEINTERACT,
         .label = "ParticleInteract",
-        .description = "Makes the particles inside a particle solver push each other apart when they come closer "
+        .description = "Makes the particles inside a particle loop push each other apart when they come closer "
                        "than Radius, and with Attraction above 0 pull together those a little farther apart. "
                        "Every push and pull is equal and opposite between the two particles, so the particles' "
                        "total momentum is kept.",

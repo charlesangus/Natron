@@ -102,7 +102,7 @@ public:
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_PARTICLECURLNOISE,
         .label = "ParticleCurlNoise",
-        .description = "Swirls the particles with a curl noise field inside a particle solver. The field is the curl "
+        .description = "Swirls the particles with a curl noise field inside a particle loop. The field is the curl "
                        "of a smooth vector noise, so it has no sources or sinks: particles follow its eddies without "
                        "bunching up or thinning out. It animates smoothly through the substeps. It can push the "
                        "particles as a force or steer their velocity toward the field.",

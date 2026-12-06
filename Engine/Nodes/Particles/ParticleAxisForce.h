@@ -109,7 +109,7 @@ public:
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_PARTICLEAXISFORCE,
         .label = "ParticleAxisForce",
-        .description = "Swirls the particles about an axis inside a particle solver, as a vortex: the air turns "
+        .description = "Swirls the particles about an axis inside a particle loop, as a vortex: the air turns "
                        "around the axis, can draw the particles toward it and lift them along it, and fades with "
                        "distance from the axis. Each particle is pulled to the air's velocity where it is, as with "
                        "ParticleWind.",

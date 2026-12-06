@@ -3,7 +3,7 @@
 Tolerance: exact to float rounding; the test checks one step to 1e-5 and circles to 1% of their radius.
 
 ParticleAxisForce swirls the particles about an axis, like a vortex. Put it in the body of a particle
-solver, between a ParticleLoopBegin and a ParticleLoopEnd.
+loop, between a ParticleLoopBegin and a ParticleLoopEnd.
 
 It works like ParticleWind with air that moves differently in each place: around the axis at Orbit
 Speed, toward it at Suction Speed and along it at Lift Speed, with a grip on the particles that
@@ -28,7 +28,9 @@ they lag and fly outward.
   the node's effect particle by particle: 0 turns it off for that particle, 2 doubles it. Blank
   applies it in full everywhere. An attribute that does not exist, or one with more than one
   component, is an error naming it.
-- **Center** is a point the axis passes through.
+- **Center** is a point the axis passes through. Center, Axis, Radius, Falloff, Orbit Speed,
+  Suction Speed and Lift Speed are used in a loop whose Space is 3D; each has a Pixel twin,
+  listed below, for 2D.
 - **Axis** is the direction of the axis; only its direction counts. It starts at (0, 1, 0). A zero
   axis is an error.
 - **Radius** is the distance from the axis within which the air moves at full speed. It starts
@@ -45,10 +47,17 @@ they lag and fly outward.
 - **Air Resistance** is how strongly the particles are pulled to the air's velocity, as in
   ParticleWind. It starts at 1. High values need more substeps on ParticleLoopEnd.
 
+The Pixel twins are used in a loop whose Space is 2D, in pixels and pixels per second:
+
+- **Pixel Center** (`pixelCenter`) starts at (0, 0, 0) and **Pixel Axis** (`pixelAxis`) at (0, 0, 1), the axis across the
+  image, so the particles swirl in its plane.
+- **Pixel Radius** (`pixelRadius`) and **Pixel Falloff** (`pixelFalloff`) start at 100 pixels.
+- **Pixel Orbit Speed** (`pixelOrbitSpeed`) starts at 100, **Pixel Suction Speed** (`pixelSuctionSpeed`) and **Pixel Lift Speed** (`pixelLiftSpeed`) at 0.
+
 ## Notes
 
 - On the axis itself there is no direction around or toward it, so only the lift applies there.
 - A particle without a `mass` attribute has a mass of 1. A particle whose mass is 0 or less takes
-  no force, as in the solver, and the node shows a warning with the number of such particles.
+  no force, as in the loop, and the node shows a warning with the number of such particles.
 - The node never adds or removes points. It adds `v` and `force` (float vectors) when they are
   absent; a `v`, `force` or `mass` of another type is an error naming it.

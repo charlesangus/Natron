@@ -3,14 +3,14 @@
 Tolerance: exact to float rounding; the tests check one step to 1e-5 and convergence onto the targets to 1e-3.
 
 ParticleAttract pulls the particles to targets with damped springs. Put it in the body of a particle
-solver, between a ParticleLoopBegin and a ParticleLoopEnd. Each selected particle takes
+loop, between a ParticleLoopBegin and a ParticleLoopEnd. Each selected particle takes
 
     force += scale * (Strength * (target - P) - Damping * v)
 
 where scale is the value of Scale Attribute, 1 without one. Strength pulls the particle in and
 Damping brakes it, so it settles on its target rather than swinging about it.
 
-The node has two inputs: **Particles**, the stream from the solver, and **Targets**, the points
+The node has two inputs: **Particles**, the stream from the loop, and **Targets**, the points
 to pull to in Targets mode. Targets is read at the frames either side of each substep, with its
 positions interpolated between them when the two frames have the same points, so particles
 follow animated targets smoothly.

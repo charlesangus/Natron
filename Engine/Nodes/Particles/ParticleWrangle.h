@@ -63,7 +63,7 @@ public:
         .id = PLUGINID_NATRON_PARTICLEWRANGLE,
         .label = "ParticleWrangle",
         .description = "Runs a snippet of the geometry kernel language over every particle inside a particle "
-                       "solver, to add to force, edit v or any other attribute, or set dead to remove a particle. "
+                       "loop, to add to force, edit v or any other attribute, or set dead to remove a particle. "
                        "@TimeInc is the substep's length in seconds. Second reads a second geometry. The ch "
                        "functions read the node's user parameters; Create Parameters adds the ones the snippet "
                        "names.",

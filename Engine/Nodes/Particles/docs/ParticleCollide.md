@@ -2,15 +2,15 @@
 
 Tolerance: none recorded.
 
-ParticleCollide collides particles with geometry. Put it in the body of a particle solver, between a
+ParticleCollide collides particles with geometry. Put it in the body of a particle loop, between a
 ParticleLoopBegin and a ParticleLoopEnd, after the nodes that set `force`: it reads each
-particle's `P`, `v`, `force` and `mass`, predicts where the solver's integrator will take the
+particle's `P`, `v`, `force` and `mass`, predicts where the loop's integrator will take the
 particle over the substep, and tests that whole path against the collider. A particle that would
 cross the surface is stopped where it crosses, responds there, and completes the substep from the
 hit. A fast particle cannot pass through a thin wall between two substeps, because the path is
 tested in steps of at most half a voxel.
 
-ParticleCollide writes `P` and `v` so that the solver's step lands the particle where the collision
+ParticleCollide writes `P` and `v` so that the loop's step lands the particle where the collision
 put it; `force` is left alone. Dead particles are skipped.
 
 ParticleCollide must be the last node in the body that changes `P`, `v` or `force`. Several ParticleCollides
@@ -18,12 +18,12 @@ may follow one another, one per collider: each adds its hits to those of the one
 substep, and starts from where the substep really starts. Nodes after them may change other
 attributes, for example clear `stuck`.
 
-Outside a solver a step is one frame, ending at the frame shown, and the output `P` is where the
-integrator would start that frame, not where the collision put the particle: only a solver's step
+Outside a loop a step is one frame, ending at the frame shown, and the output `P` is where the
+integrator would start that frame, not where the collision put the particle: only a loop's step
 moves it there.
 
 A thin collider moving fast is followed by blending its distance field between frames. When it
-moves more than its own thickness in one substep, particles can miss it; raise the solver's
+moves more than its own thickness in one substep, particles can miss it; raise the loop's
 Substeps.
 
 ## Collision Geometry
@@ -68,7 +68,7 @@ surface velocity, so a moving collider carries the particles it touches.
   without a hit, until something sets `stuck` back to 0. Other ParticleCollides leave it alone; one
   stuck with `stuckid` 0 is taken over by the first ParticleCollide it meets. A particle stuck to the
   ground plane keeps to it only while it is within 0.001 of it.
-- **Kill** sets `dead`, and the solver removes the particle at the end of the substep.
+- **Kill** sets `dead`, and the loop removes the particle at the end of the substep.
 
 **Restitution** (Bounce) is the share of the speed into the surface a bouncing particle keeps: 1
 bounces back as high as it fell from, 0.5 a quarter as high, 0 not at all.
@@ -76,7 +76,7 @@ bounces back as high as it fell from, 0.5 a quarter as high, 0 not at all.
 **Friction** (Bounce and Slide) slows a particle along the surface, relative to the surface: a hit
 takes away Friction times the speed it takes away into the surface, and never reverses the
 particle. A particle resting on a surface under gravity `g` slides `v²/(2·Friction·g)` from speed
-`v`, however many substeps the solver takes. Values above 1 are allowed.
+`v`, however many substeps the loop takes. Values above 1 are allowed.
 
 **Voxel Size** is the size of the voxels of the distance field built from polygons. Smaller follows
 the surface more closely and costs more memory and time. When it is much larger than the spacing

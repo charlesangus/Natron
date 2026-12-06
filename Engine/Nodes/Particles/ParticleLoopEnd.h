@@ -59,7 +59,7 @@ public:
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_PARTICLELOOPEND,
         .label = "ParticleLoopEnd",
-        .description = "Closes a particle solver opened by the ParticleLoopBegin nodes above it. Particles are the "
+        .description = "Closes a particle loop opened by the ParticleLoopBegin nodes above it. Particles are the "
                        "points of the geometry. Each frame, or each of Substeps per frame, the nodes between them "
                        "cook and add to each point's force; this node then moves the points by Integrator, adds "
                        "the substep's time in seconds to age, removes the points whose age is past their life or "

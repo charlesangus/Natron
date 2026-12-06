@@ -3,7 +3,7 @@
 Tolerance: exact to float rounding; the test checks the clamped speed to 1e-5.
 
 ParticleSpeedLimit keeps the particles' speed between a minimum and a maximum. Put it in the body of a
-particle solver, between a ParticleLoopBegin and a ParticleLoopEnd. It changes the length of
+particle loop, between a ParticleLoopBegin and a ParticleLoopEnd. It changes the length of
 each selected particle's `v` and keeps its direction.
 
 The body runs before the end node integrates the substep, so ParticleSpeedLimit clamps `v` before the
@@ -27,7 +27,11 @@ from one substep to the next.
   are sped up along their direction. A particle at rest has no direction and stays at rest. It
   starts at 0, no minimum.
 - **Maximum Speed** is the fastest a particle may go, in units per second. Faster particles are
-  slowed along their direction. It starts at 10. When it is below Minimum Speed, it wins.
+  slowed along their direction. It starts at 10. When it is below Minimum Speed, it wins. Minimum
+  Speed and Maximum Speed are used in a loop whose Space is 3D.
+- **Pixel Minimum Speed** (`pixelMinimumSpeed`) and **Pixel Maximum Speed** (`pixelMaximumSpeed`) are the same limits in pixels per second,
+  used in a loop whose Space is 2D. They start at 0 and 1000: the 3D maximum of 10 would stop
+  2D particles within a few pixels.
 
 ## Notes
 

@@ -2,10 +2,10 @@
 
 Tolerance: none recorded.
 
-ParticleKill marks particles dead. Put it in the body of a particle solver, between a
+ParticleKill marks particles dead. Put it in the body of a particle loop, between a
 ParticleLoopBegin and a ParticleLoopEnd: the end node removes every particle whose `dead` is
 set once the substep is done, so a particle killed in a substep is gone from the next one.
-Outside a solver ParticleKill only sets `dead`; the points stay where they are.
+Outside a loop ParticleKill only sets `dead`; the points stay where they are.
 
 ParticleKill sets the point attribute `dead` (int) to 1, adding it when it is absent. It never clears
 `dead`, and it leaves every other attribute alone.
@@ -28,6 +28,10 @@ way whatever its mode.
   - **Size** is the extent of the box along each axis, so the box reaches half of it either side of
     Center. A point on the surface is inside.
   - **Radius** is the radius of the sphere. A point on the surface is inside.
+  - **Pixel Center** (`pixelCenter`), **Pixel Size** (`pixelSize`) and **Pixel Radius** (`pixelRadius`) are the shape's Center, Size and
+    Radius for a loop whose Space is 2D, in pixels. They start at (0, 0, 0), (100, 100, 1) and
+    100; the 3D defaults would be a fraction of a pixel on an image. Center, Size and Radius are
+    used in a loop whose Space is 3D.
 - **Attribute** kills the points for which a comparison is true.
   - **Attribute** is the point attribute to compare, with a component for a vector (`P.y`). The
     default, `age`, is the seconds since the particle's birth. An attribute that does not exist is
@@ -37,7 +41,7 @@ way whatever its mode.
 
   The comparison starts at `age >= 1`, which kills every particle one second old or more once
   the Attribute mode is chosen. To kill particles at the
-  end of their life, give them a `life` attribute: the solver does that itself.
+  end of their life, give them a `life` attribute: the loop does that itself.
 
 **Invert** kills the points the mode does not select, keeping the ones it does: a box with Invert
 kills everything outside the box.

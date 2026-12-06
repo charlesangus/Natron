@@ -68,7 +68,7 @@ public:
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_PARTICLECOLLIDE,
         .label = "ParticleCollide",
-        .description = "Collides particles with geometry inside a particle solver. The Collision Geometry's "
+        .description = "Collides particles with geometry inside a particle loop. The Collision Geometry's "
                        "polygons become a distance field at Voxel Size, or its distance VDB is used as it is; "
                        "a ground plane can be added or used alone. Each particle's path over the substep is "
                        "tested against the collider, so fast particles do not pass through thin walls. On a "

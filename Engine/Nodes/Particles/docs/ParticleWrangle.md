@@ -3,7 +3,7 @@
 Tolerance: exact to float rounding; the tests check that it matches a GeoWrangle with the same snippet bit for bit, ParticleForce's gravity to 1e-6, and `@TimeInc` to 1e-8.
 
 ParticleWrangle runs a snippet of the geometry kernel language over every particle. Put it in the body
-of a particle solver, between a ParticleLoopBegin and a ParticleLoopEnd, for the forces and
+of a particle loop, between a ParticleLoopBegin and a ParticleLoopEnd, for the forces and
 effects no other node gives. It is a GeoWrangle that always runs over points and lives in the
 Particles menu; the language, the functions and the controls are GeoWrangle's, documented there.
 
@@ -29,9 +29,9 @@ default gravity on particles of mass 1. Edit or replace it.
 - **Create Parameters** adds a user parameter for every name the snippet reads with a `ch`
   function that the node lacks, so the snippet's constants can be animated.
 
-## In a particle solver
+## In a particle loop
 
-The solver runs the body once per substep. Each substep starts with every particle's `force` at
+The loop runs the body once per substep. Each substep starts with every particle's `force` at
 zero; the nodes in the body add to it, and ParticleLoopEnd then moves the particles by their
 `v`, changes `v` by `force / mass`, and ages them.
 

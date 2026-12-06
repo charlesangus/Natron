@@ -292,6 +292,12 @@ public:
         return now - _since >= _bound;
     }
 
+    // Whether a read since the last reset showed a frame, so that the mid-render bound applies.
+    bool framed() const
+    {
+        return _framed;
+    }
+
     std::chrono::milliseconds bound() const
     {
         return _bound;
@@ -2695,9 +2701,6 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 // synced a texture it gave up on as missing, which the engine would keep: even
                 // converged, it goes.
                 const VtDictionary stats = engine->GetRenderStats();
-                if (watchStall && moonRayProgressed(stats)) {
-                    ++gMoonRayProgressReads;
-                }
                 const bool restartSeen = restartWatch.after(stats, samplesOf(stats, 0));
                 const bool converged = engine->IsConverged();
                 entry.trace.samples = samplesOf(stats, 0);
@@ -2729,7 +2732,11 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                     }
                 }
                 const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
-                if (watchStall && stall.stalled(stats, now)) {
+                const bool stalled = watchStall && stall.stalled(stats, now);
+                if (watchStall && stall.framed()) {
+                    ++gMoonRayProgressReads;
+                }
+                if (stalled) {
                     if (stallRemade) {
                         // Handled as a broken session past the loop, once the engine is no longer
                         // attached to the cancel.
@@ -6136,9 +6143,6 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
                     rendered = true;
                     converged = engine->IsConverged();
                     stats = engine->GetRenderStats();
-                    if (MoonRayAovs::isMoonRay(engineRenderer) && moonRayProgressed(stats)) {
-                        ++gMoonRayProgressReads;
-                    }
                     if (log && !converged) {
                         // A MoonRay session that could not start or broke never converges.
                         sessionFailure = MoonRayAovs::sessionFailure(stats, log->notices());
@@ -6228,20 +6232,26 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
                 continue;
             }
         }
-        if (!converged && MoonRayAovs::isMoonRay(engineRenderer) && sessionStall.stalled(stats, now)) {
-            if (sessionStallRemade) {
-                fail(lock, workingRenderer, delegateStallError(sessionStall.bound()), workingEdits);
+        if (!converged && MoonRayAovs::isMoonRay(engineRenderer)) {
+            const bool stalled = sessionStall.stalled(stats, now);
+            if (sessionStall.framed()) {
+                ++gMoonRayProgressReads;
+            }
+            if (stalled) {
+                if (sessionStallRemade) {
+                    fail(lock, workingRenderer, delegateStallError(sessionStall.bound()), workingEdits);
+                    continue;
+                }
+                sessionStallRemade = true;
+                const bool lit = headlit;
+                lock.unlock();
+                dropEngine();
+                lock.lock();
+                carriedHeadlight = lit;
+                ++status.stallRemakes;
+                keepFrame = true;
                 continue;
             }
-            sessionStallRemade = true;
-            const bool lit = headlit;
-            lock.unlock();
-            dropEngine();
-            lock.lock();
-            carriedHeadlight = lit;
-            ++status.stallRemakes;
-            keepFrame = true;
-            continue;
         }
         const bool changed = (samples != lastSamples) || (converged != lastConverged) || (progress != lastProgress);
         if (samples != lastSamples) {

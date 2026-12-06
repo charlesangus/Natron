@@ -2981,22 +2981,20 @@ RenderEngine::renderCurrentFrameInternal(bool enableRenderStats,
         return;
     }
 
-    ///If the scheduler is already doing playback, continue it
-    if (_imp->scheduler) {
-        bool working = _imp->scheduler->isWorking();
-        if (working) {
+    // A playback still winding down after a stop reads as working until its thread has finished it. Restarting it
+    // then would queue a task that runs once the stop has been seen to complete, so only a playback still meant to
+    // play (auto-restart on) is continued.
+    if (_imp->scheduler && isPlaybackAutoRestartEnabled()) {
+        if (_imp->scheduler->isWorking()) {
             _imp->scheduler->abortThreadedTask();
         }
-        if ( working || isPlaybackAutoRestartEnabled() ) {
-            RenderDirectionEnum lastDirection;
-            std::vector<ViewIdx> lastViews;
-            _imp->scheduler->getLastRunArgs(&lastDirection, &lastViews);
-            _imp->scheduler->renderFromCurrentFrame( enableRenderStats, lastViews,  lastDirection);
+        RenderDirectionEnum lastDirection;
+        std::vector<ViewIdx> lastViews;
+        _imp->scheduler->getLastRunArgs(&lastDirection, &lastViews);
+        _imp->scheduler->renderFromCurrentFrame(enableRenderStats, lastViews, lastDirection);
 
-            return;
-        }
+        return;
     }
-
 
     {
         QMutexLocker k(&_imp->schedulerCreationLock);
@@ -3109,6 +3107,9 @@ RenderEngine::abortRenderingInternal(bool keepOldestRender)
 bool
 RenderEngine::abortRenderingNoRestart(bool keepOldestRender)
 {
+    // Cleared first and whatever the abort finds: an abort that finds nothing to stop, or one already under way, must
+    // still keep a later current-frame request from restarting the playback.
+    setPlaybackAutoRestartEnabled(false);
     // A current-frame request during playback restarts it (renderCurrentFrameInternal()) with a task the scheduler holds
     // until its abort is processed. Taken before this stop, it would play on after it, unaborted: an abort already
     // under way is not requested again.
@@ -3116,13 +3117,8 @@ RenderEngine::abortRenderingNoRestart(bool keepOldestRender)
     if (_imp->scheduler && dynamic_cast<ViewerInstance*>(_imp->output.lock().get())) {
         droppedRestart = _imp->scheduler->dropPendingTasks();
     }
-    if (abortRenderingInternal(keepOldestRender) || droppedRestart) {
-        setPlaybackAutoRestartEnabled(false);
 
-        return true;
-    }
-
-    return false;
+    return abortRenderingInternal(keepOldestRender) || droppedRestart;
 }
 
 bool

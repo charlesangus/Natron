@@ -867,6 +867,133 @@ TEST_F(SchedulerAbortLatency, ViewerPlaybackAfterAnAbortInPrepareRendersFrames)
 
 namespace {
 
+// Counts the frames the playback scheduler thread prepares, through the region of definition it computes for each, and
+// can hold that thread inside the next one until released.
+struct PlaybackPrepareGate {
+    std::atomic<int> prepares { 0 };
+    std::atomic<bool> holdNext { false };
+    std::atomic<bool> held { false };
+    std::atomic<bool> release { false };
+
+    static CountingTestRegistry::RenderHook hookFor(const std::shared_ptr<PlaybackPrepareGate>& gate)
+    {
+        return [gate](const Node* /*node*/) {
+            if (!dynamic_cast<OutputSchedulerThread*>(QThread::currentThread())) {
+                return;
+            }
+            ++gate->prepares;
+            if (!gate->holdNext.exchange(false)) {
+                return;
+            }
+            gate->held = true;
+            // Deaf to the abort, so the playback still reads as working while the main thread takes its events.
+            QElapsedTimer clock;
+            clock.start();
+            while (!gate->release.load() && (clock.elapsed() < kSlowRenderMs)) {
+                QThread::msleep(2);
+            }
+        };
+    }
+};
+
+} // namespace
+
+// A current-frame request the event loop takes while a stopped playback is still winding down renders the current
+// frame. Restarting the playback instead would queue a task its thread takes once the stop reads as complete.
+TEST_F(SchedulerAbortLatency, ViewerPlaybackPreparesNoFrameOnceStopped)
+{
+    ASSERT_TRUE(createViewer());
+    setSlowKnobs(5);
+    RenderEnginePtr engine = _viewer->getRenderEngine();
+    ASSERT_TRUE(bool(engine));
+    engine->setPlaybackMode(ePlaybackModeLoop);
+
+    std::shared_ptr<PlaybackPrepareGate> gate = std::make_shared<PlaybackPrepareGate>();
+    CountingTestRegistry::setRegionOfDefinitionHook(PlaybackPrepareGate::hookFor(gate));
+
+    engine->renderFromCurrentFrame(false, std::vector<ViewIdx>(1, ViewIdx(0)), eRenderDirectionForward);
+    const bool played = pumpUntil([gate]() { return gate->prepares.load() >= 3; }, kStartGuardMs);
+    gate->holdNext = true;
+    const bool held = played && pumpUntil([gate]() { return gate->held.load(); }, kStartGuardMs);
+
+    engine->abortRenderingNoRestart();
+    _viewer->renderCurrentFrame(true);
+    // The request reaches the engine through a queued signal.
+    pumpUntil([]() { return false; }, 50);
+    const bool workingWhenRequested = engine->isDoingSequentialRender();
+    gate->release = true;
+    const bool stopped = pumpUntil([&engine]() { return !engine->isDoingSequentialRender(); }, kWatchdogMs);
+    const int preparesAtStop = gate->prepares.load();
+    pumpUntil([]() { return false; }, 500);
+    const int preparesAfterStop = gate->prepares.load() - preparesAtStop;
+    stopPlayback(engine);
+    CountingTestRegistry::setRegionOfDefinitionHook(CountingTestRegistry::RenderHook());
+
+    EXPECT_TRUE(played) << "the playback prepared " << preparesAtStop << " frame(s)";
+    EXPECT_TRUE(held) << "the scheduler thread was never held in a prepare";
+    EXPECT_TRUE(workingWhenRequested) << "the playback had stopped before the request was taken";
+    EXPECT_TRUE(stopped) << "the playback did not stop";
+    EXPECT_EQ(0, preparesAfterStop);
+    EXPECT_FALSE(engine->isDoingSequentialRender());
+}
+
+// The viewer's widget goes away again and again while its playback prepares and renders frames, at a spread of points
+// in the playback. Nothing is handed to the widget once its context is cleared, and the viewer plays again once it has
+// one back.
+TEST_F(SchedulerAbortLatency, ViewerPlaybackSurvivesItsUiContextClearedInALoop)
+{
+    const int kRounds = 20;
+
+    ASSERT_TRUE(createViewer());
+    setSlowKnobs(5);
+    PlaybackConcurrencyScope concurrency;
+    RenderEnginePtr engine = _viewer->getRenderEngine();
+    ASSERT_TRUE(bool(engine));
+    engine->setPlaybackMode(ePlaybackModeLoop);
+
+    std::shared_ptr<PlaybackPrepareGate> gate = std::make_shared<PlaybackPrepareGate>();
+    CountingTestRegistry::setRegionOfDefinitionHook(PlaybackPrepareGate::hookFor(gate));
+
+    int roundsPrepared = 0;
+    std::size_t shownAfterClear = 0;
+    for (int i = 0; i < kRounds; ++i) {
+        // Every round prepares its frames afresh rather than taking them from the cache.
+        appPTR->clearAllCaches();
+        _viewer->setUiContext(&_ui);
+        const int preparesBefore = gate->prepares.load();
+        const int preparesWanted = 1 + (i % 4);
+        engine->renderFromCurrentFrame(false, std::vector<ViewIdx>(1, ViewIdx(0)), eRenderDirectionForward);
+        if (pumpUntil([gate, preparesBefore, preparesWanted]() { return gate->prepares.load() - preparesBefore >= preparesWanted; }, kStartGuardMs)) {
+            ++roundsPrepared;
+        }
+        _viewer->invalidateUiContext();
+        _ui.takeShownTimes();
+        stopPlayback(engine);
+        // Frames handed to the main thread before the stop are presented, or dropped, from its event loop.
+        pumpUntil([]() { return false; }, 20);
+        shownAfterClear += _ui.takeShownTimes().size();
+    }
+
+    _viewer->setUiContext(&_ui);
+    std::vector<int> shownTimes;
+    engine->renderFromCurrentFrame(false, std::vector<ViewIdx>(1, ViewIdx(0)), eRenderDirectionForward);
+    const bool played = pumpUntil([this, &shownTimes]() {
+        const std::vector<int> more = _ui.takeShownTimes();
+        shownTimes.insert(shownTimes.end(), more.begin(), more.end());
+
+        return shownTimes.size() >= 3;
+    },
+                                  kWatchdogMs);
+    stopPlayback(engine);
+    CountingTestRegistry::setRegionOfDefinitionHook(CountingTestRegistry::RenderHook());
+
+    EXPECT_EQ(kRounds, roundsPrepared);
+    EXPECT_EQ(0u, shownAfterClear);
+    EXPECT_TRUE(played) << "the viewer displayed " << shownTimes.size() << " image(s) once its context was back";
+}
+
+namespace {
+
 // A scheduler that a stop meets just as its thread takes a task: the thread is held before it looks for the task
 // until the stopper is about to drop the queued tasks, and the stopper then waits for the task to be taken before
 // it drops them, while the thread waits for the drop before it runs the task. The task notes how it saw the stop.

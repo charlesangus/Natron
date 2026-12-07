@@ -64,7 +64,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
 
 ## Phase 821.1: Profile and baseline
 
-- [ ] M821.P1.T1 — Per-frame particle solve profile
+- [x] M821.P1.T1 — Per-frame particle solve profile
   - files: `Engine/Geo/ParticleGpuProfile.h` (new), `Engine/Geo/ParticleGpuState.{h,cpp}`, `Engine/Nodes/Particles/ParticleLoopEnd.{h,cpp}`, `Tests/Native/ParticleLoopGpu_Test.cpp`
   - approach:
     - Add a POD `ParticleSolveProfile` with these fields:
@@ -78,7 +78,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
     - Always compiled in, and no I/O when the variable is unset.
   - verify: `ParticleLoopGpu_Test`: `ProfileCountsAFramesTransfers`. A 2-frame GPU graph solve with an emitter and 2 substeps gives upload and readback bytes > 0, submits ≥ 2, births equal to the CPU solve's and path gpu. `ProfileWritesJsonLines` sets the variable through the test hook and parses one line per frame. Existing `ParticleLoopGpu_Test` cases pass.
   - size: M
-- [ ] M821.P1.T2 — Bench graph sweeps emission types, birth rates and substeps
+- [x] M821.P1.T2 — Bench graph sweeps emission types, birth rates and substeps
   - files: `tools/bench/particle_gpu_bench.py`, `tools/bench/particle_gpu_bench.sh`
   - approach:
     - Add `BENCH_EMISSION` (points | surface | volume) and `BENCH_BIRTH_RATE` (particles/s; default keeps today's ramp).
@@ -88,7 +88,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
     - Skip the warm-up frames (the ramp) from the means and record how many were skipped.
   - verify: with a PM-built AppImage in natron-dev, `NATRON_GPU=off` and `auto` (lavapipe), `BENCH_PARTICLES=10000 BENCH_FRAMES=6`: each emission type × rates 0 and 5000 prints a RESULT with the breakdown fields, and a GPU run shows non-zero upload_ms.
   - size: M
-- [ ] M821.P1.T3 — Interleaved two-AppImage sweep driver and table
+- [x] M821.P1.T3 — Interleaved two-AppImage sweep driver and table
   - files: `tools/bench/particle_gpu_sweep.sh` (new), `tools/bench/particle_gpu_table.py` (new), `tools/bench/README.md`
   - approach:
     - `particle_gpu_sweep.sh <preset> <out> <before.AppImage> [<after.AppImage>]` runs each config as before then after, interleaved, with `BENCH_REPS` (default 3).
@@ -299,3 +299,4 @@ How a phase is dropped: an option counts as a gain when its target configs' mean
 - 2026-12-07 — Elaborated at claim (opus consultant): the async readback overlaps only inside a multi-frame walk, through a new `GeoSolverEnd::solveFramesElsewhere` with in-order delivery. Single-frame playback needs its result at once, so there (a) saves the upload only.
 - 2026-12-07 — Elaborated at claim (opus consultant): idle resident states and birth tables are marked cached in `GpuBufferPool`, so memory pressure evicts them first. Nothing caps user data.
 - 2026-12-07 — Elaborated at claim (opus consultant): (d) uses a uint64 fixed-point CDF on both CPU and GPU, needing shaderInt64 but not float64, for exact element picks. The CPU birth results change (no backward compat).
+- 2026-12-07 — Volume bench source uses VDBFromPolygons (VDBConvert does not convert polygons to SDF); sweep defaults to 48 frames; baseline preset runs with one AppImage (~24 min), a before/after baseline is ~48 min (implementer, PM accepted).

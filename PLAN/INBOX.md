@@ -1,5 +1,9 @@
 ## Pending
 
+### 2026-12-07T10:30:00Z — change-request
+- refs: M655
+- New milestone in E10: "Icons For The Remaining Native Nodes". M655 - Geometry Submenus And Node Icons gave every geometry node an icon and added `Tests/gui/node_icons_present.py`. 37 other native nodes still have no icon (Metadata*, OCIO*, VDB*, Shuffle, Read, Loop and others) and are listed in the script's `KNOWN_MISSING` set. Draw centred icons for each with `tools/icons/render_node_icons.py` from SVG sources in `tools/icons/src/` (Lucide-based, ISC, credited in SOURCES.txt), empty `KNOWN_MISSING`, and make the script fail on any missing icon.
+
 ### 2026-12-07T09:00:00Z — change-request
 - refs: M467
 - New engine milestone, blocking M467.P3.T1 (user decision 2026-12-07: option B): "Raster In The Region Recorder". Give the GPU region recorder raster capability, so a node can record hardware-raster draws (M472 - GPU Raster Pipelines: RGBA32F additive attachment, drawIndexedIndirect) inside the region's own submission, ordered after upstream GPU work such as a GPU-resident aperture image input. It revisits the M472 compute/raster queue split (raster was opt-in through a separate context). The design must also let a node do a mid-region submit-and-readback (LensFlare reads per-ghost preprocess statistics back once per light), or show how such a node can avoid it. The node hook: an opt-in custom GPU render for Point/generator ops in StagedImageEffect, whose canRenderOnGpu/renderGpu are FINAL today and Custom ops are refused for ImageNode/GeneratorNode. Consumers: LensFlare (F31 - Lens Flares) first. Research the engine scheduler and M472 code before designing; put the queue-split trade-offs to the user.

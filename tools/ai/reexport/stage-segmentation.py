@@ -164,6 +164,16 @@ def md_table(header, rows):
     return lines
 
 
+def vk16s_below_target(iou_rep, mid):
+    """Prompts whose ncnn-vk16s IoU is below the target, comma-joined; "" when none or not measured."""
+    res = (iou_rep or {}).get("models", {}).get(mid, {})
+    cell = res.get("engines", {}).get("ncnn-vk16s")
+    if not cell or "error" in cell:
+        return ""
+    target = iou_rep.get("target", 0.0)
+    return ", ".join(p for p, c in cell.items() if isinstance(c, dict) and "iou" in c and c["iou"] < target)
+
+
 def stage(args):
     bench = load("bench_inference", HERE.parent / "bench-inference.py")
     out = args.out
@@ -236,6 +246,11 @@ def stage(args):
             (staged_dir / onnx_src.name).unlink()
             continue
         nent = {k: ncnn[k] for k in NCNN_KEYS if k in ncnn}
+        if mid.startswith("mask-object-sam") and nent.get("fp16Storage"):
+            low = vk16s_below_target(iou_rep, mid)
+            if low:
+                nent["fp16Storage"] = False
+                decision["why"].append("fp16Storage dropped: ncnn-vk16s IoU below %s on %s" % ((iou_rep or {}).get("target"), low))
         nent["url"] = "%s/%s" % (base, ncnn_zip.name)
         ncnn_entries.append(nent)
         oent = dict(entry)
@@ -271,7 +286,7 @@ def write_markdown(bench, out, args, bench_rep, convert_rep, iou_rep, same, deci
     for mid, d in decisions.items():
         rows.append([mid, "kept" if d["kept"] else "dropped", {True: "yes", False: "NO", None: "not checked"}[d["deterministic"]],
                      "; ".join(d["why"]) or "-"])
-    L += md_table(["model", "decision", "conversion byte-identical on rerun", "why dropped"], rows) + [""]
+    L += md_table(["model", "decision", "conversion byte-identical on rerun", "why dropped or changed"], rows) + [""]
 
     if bench_rep:
         L += ["## Parity summary", "",

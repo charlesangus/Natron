@@ -17,6 +17,7 @@ and below) and run through:
   ort-reexport  ORT CPU, re-exported encoder and decoder with host-encoded sparse_embeddings/sparse_bias
   ncnn-vk32     ncnn Vulkan with every fp16 option off, converted re-export
   ncnn-vk16     ncnn Vulkan with its default fp16 options, converted re-export
+  ncnn-vk16s    ncnn Vulkan with fp16 storage and packed, fp32 arithmetic, converted re-export
 for two prompts: one positive click at the crop centre, and a box over the crop's middle half. Each
 run's mask is the one Segmenter keeps (highest iou_predictions, first on ties), thresholded at logit
 0 at the decoder's 256x256 resolution; the IoU against the reference's mask is reported, plus whether
@@ -40,7 +41,7 @@ INPUT_SIZE = 1024
 IMAGE_MEAN = np.array([123.675, 116.28, 103.53], np.float32)
 IMAGE_STD = np.array([58.395, 57.12, 57.375], np.float32)
 JUDGED = "ncnn-vk32"
-CANDIDATES = ["ort-reexport", "ncnn-vk32", "ncnn-vk16"]
+CANDIDATES = ["ort-reexport", "ncnn-vk32", "ncnn-vk16", "ncnn-vk16s"]
 
 
 def load_bench():
@@ -168,7 +169,7 @@ class Engine:
 def binary_iou(a, b):
     inter = np.count_nonzero(a & b)
     union = np.count_nonzero(a | b)
-    return float(inter) / union if union else 1.0
+    return float(inter) / float(union) if union else 1.0
 
 
 def compare(ref, got):
@@ -177,10 +178,10 @@ def compare(ref, got):
     ref_best = int(np.argmax(ref_iou))
     best = int(np.argmax(iou))
     finite = bool(np.isfinite(masks).all() and np.isfinite(iou).all())
-    per_index = [binary_iou(ref_masks[i] > 0, masks[i] > 0) for i in range(min(len(ref_masks), len(masks)))]
+    per_index = [float(binary_iou(ref_masks[i] > 0, masks[i] > 0)) for i in range(min(len(ref_masks), len(masks)))]
     return {
-        "iou": binary_iou(ref_masks[ref_best] > 0, masks[best] > 0) if finite else 0.0,
-        "sameIndex": best == ref_best,
+        "iou": float(binary_iou(ref_masks[ref_best] > 0, masks[best] > 0)) if finite else 0.0,
+        "sameIndex": bool(best == ref_best),
         "bestIndex": best,
         "referenceBestIndex": ref_best,
         "perIndexIou": per_index,
@@ -205,7 +206,7 @@ def candidate_cell(kind, mode, cand_src, cand_ncnn, threads, image, prompts, ref
         emb, bias = bench.encode_sam_prompts(p, weights, slots, INPUT_SIZE, scale)
         got = engine.decode(enc, {"sparse_embeddings": emb, "sparse_bias": bias})
         cell[name] = compare(ref_out[name], got)
-    cell["seconds"] = round(time.time() - t0, 2)
+    cell["seconds"] = float(round(time.time() - t0, 2))
     return cell
 
 
@@ -221,7 +222,8 @@ def run_model(package, ref_dir, cand_src, cand_ncnn, image, scale, prompts, vk, 
 
     dec_in, _ = bench.graph_io(cand_src / "decoder.onnx")
     slots = next((i["dims"][1] for i in dec_in if i["name"] == "sparse_embeddings"), bench.SAM_PROMPT_SLOTS)
-    engines = {"ort-reexport": ("ort", None), "ncnn-vk32": ("ncnn", "vk32"), "ncnn-vk16": ("ncnn", "vk16")}
+    engines = {"ort-reexport": ("ort", None), "ncnn-vk32": ("ncnn", "vk32"), "ncnn-vk16": ("ncnn", "vk16"),
+               "ncnn-vk16s": ("ncnn", "vk16s")}
     for label in CANDIDATES:
         kind, mode = engines[label]
         if kind == "ncnn" and not vk.get("available"):
@@ -266,7 +268,7 @@ def main():
     print("vulkan: %s" % (vk.get("device") or vk.get("why")), flush=True)
     if vk.get("displayDropped"):
         print("vulkan: found only without DISPLAY=%s" % vk["displayDropped"], flush=True)
-    report = {"crop": str(CROP.relative_to(REPO)), "cropSize": [width, height], "target": args.target,
+    report = {"crop": str(CROP.relative_to(REPO)), "cropSize": [width, height], "target": float(args.target),
               "judged": JUDGED, "threshold": "logit > 0 at the decoder's 256x256 output", "vulkan": vk, "models": {}}
     failed = []
     for model_id in sam:
@@ -278,8 +280,8 @@ def main():
         except Exception as exc:
             res = {"package": package, "error": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
         judged = res.get("engines", {}).get(JUDGED, {})
-        ious = [judged[p]["iou"] for p in prompts if p in judged]
-        res["pass"] = len(ious) == len(prompts) and min(ious) >= args.target
+        ious = [float(judged[p]["iou"]) for p in prompts if p in judged]
+        res["pass"] = bool(len(ious) == len(prompts) and min(ious) >= args.target)
         if not res["pass"]:
             failed.append(model_id)
         for label, cell in res.get("engines", {}).items():

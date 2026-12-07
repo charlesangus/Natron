@@ -682,9 +682,10 @@ TEST_F(NativeEdgePushGpuTest, MaskPlaneMatchesTheCpu)
             }
             if (std::string(option) == kEdgeFillMatteNone) {
                 // Every pixel is solid with no matte, so the edge mask, alpha * (1 - weight), is 0.
+                // Only red carries the mask; the reader's other channels are the node's colour.
                 std::size_t lit = 0;
-                for (float v : gpu) {
-                    lit += (v != 0.f) ? 1 : 0;
+                for (std::size_t i = 0; i < gpu.size(); i += 4) {
+                    lit += (gpu[i] != 0.f) ? 1 : 0;
                 }
                 EXPECT_EQ(0u, lit) << name << ": the mask is not black";
                 continue;

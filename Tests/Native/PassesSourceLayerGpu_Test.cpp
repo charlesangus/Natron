@@ -462,8 +462,9 @@ TEST_F(PassesSourceLayerGpuTest, ColourPlaneIsStillFinished)
     const RectI window(rod.x1 + 1, rod.y1 + 2, rod.x2 - 1, rod.y2 - 2);
     const GpuParityImage image = makeSourceImage(rod);
 
+    // The finish takes Mix from the node's knob, not from the query.
+    ASSERT_TRUE(setKnobValues(node, kOfxMixParamName, { 0.5 }));
     GpuQuery query = rgbaQuery();
-    query.mix = 0.5;
     query.processChannels[0] = false;
     query.processChannels[3] = false;
     ASSERT_TRUE(effect->canRenderOnGpu(query));

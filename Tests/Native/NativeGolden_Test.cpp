@@ -454,10 +454,13 @@ edgePushVectorEllipseMatte(const GoldenGraph& g,
 
 // Puts an EdgePush between the plate and the EdgeDetail's Source, its Matte a hard-edged disc over
 // transparent black read by alpha, and the plate on the Original. With edgeMask the EdgePush writes
-// its edge mask to the layer the EdgeDetail reads by default.
+// its edge mask to the layer the EdgeDetail reads by default. With premultiplied the plate is
+// premultiplied first and the EdgePush reads and writes premultiplied colour: the plate's straight
+// colour reaches far past its small alphas, which unpremultiplying would blow up.
 bool
 edgeDetailAfterEdgePush(const GoldenGraph& g,
-                        bool edgeMask)
+                        bool edgeMask,
+                        bool premultiplied = false)
 {
     const AppInstancePtr app = g.node->getApp();
     NodePtr push = createNodeAtMajor(app, PLUGINID_NATRON_EDGEPUSH, PLUGIN_MAJOR_NATRON_EDGEPUSH);
@@ -465,7 +468,19 @@ edgeDetailAfterEdgePush(const GoldenGraph& g,
     if (!push || !disc) {
         return false;
     }
-    if (!NodeCollection::connectNodes(0, g.source, push) || !push->replaceInput(disc, kEdgePushInputMatte) || !g.node->replaceInput(push, kEdgeDetailInputSource) || !g.node->replaceInput(g.source, kEdgeDetailInputOriginal)) {
+    NodePtr plate = g.source;
+    if (premultiplied) {
+        plate = createNodeAtMajor(app, PLUGINID_NATRON_PREMULT, PLUGIN_MAJOR_NATRON_PREMULT);
+        if (!plate || !NodeCollection::connectNodes(0, g.source, plate)) {
+            ADD_FAILURE() << "cannot premultiply the EdgeDetail's plate";
+
+            return false;
+        }
+        if (!setKnobValues(push, kEdgeFillParamSourcePremultiplied, { 1. }) || !setKnobValues(push, kEdgeFillParamPremultiplyOutput, { 1. })) {
+            return false;
+        }
+    }
+    if (!NodeCollection::connectNodes(0, plate, push) || !push->replaceInput(disc, kEdgePushInputMatte) || !g.node->replaceInput(push, kEdgeDetailInputSource) || !g.node->replaceInput(plate, kEdgeDetailInputOriginal)) {
         ADD_FAILURE() << "cannot wire an EdgePush into the EdgeDetail";
 
         return false;
@@ -1008,7 +1023,7 @@ TEST_F(NativeGoldenTest, EdgeDetail)
         return edgeDetailAfterEdgePush(g, false) && choice(g, kEdgeDetailParamMaskSource, kEdgeDetailMaskSourceMaskAlpha) && g.node->replaceInput(g.inputs[0], kEdgeDetailInputMask);
     }));
     v.push_back(variant("premultiplied", [](const GoldenGraph& g) {
-        return edgeDetailAfterEdgePush(g, true) && num(g, kEdgeDetailParamOriginalPremultiplied, { 1. }) && num(g, kEdgeFillParamSourcePremultiplied, { 1. });
+        return edgeDetailAfterEdgePush(g, true, true) && num(g, kEdgeDetailParamOriginalPremultiplied, { 1. }) && num(g, kEdgeFillParamSourcePremultiplied, { 1. });
     }));
     GoldenNodeSpec spec = filterSpec("EdgeDetail", PLUGINID_NATRON_EDGEDETAIL, PLUGIN_MAJOR_NATRON_EDGEDETAIL);
     spec.maskInput.clear();

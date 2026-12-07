@@ -830,8 +830,14 @@ TEST_F(NativeEdgeDistortMaskTest, MaskAloneFirstReadsTheMatteColour)
     ASSERT_EQ((std::size_t)rod.area(), planes[0].pixels.size());
     const int y = (int)kDiscCentreY;
     const std::size_t row = (std::size_t)(y - rod.y1) * rod.width();
+    // The region of definition reaches Amount past the source, where there is no source alpha
+    // for the mask to keep.
+    const RectI sourceRoD = pixelRoD(source);
+    ASSERT_LT(rod.x1, sourceRoD.x1);
+    ASSERT_LT(sourceRoD.x1, kDiscBox.x1);
     EXPECT_EQ(0.f, planes[0].pixels[row + (std::size_t)((int)kDiscCentreX - rod.x1)]) << "the matte's disc is solid";
-    EXPECT_EQ(1.f, planes[0].pixels[row]) << "past the matte's disc is all edge";
+    EXPECT_EQ(1.f, planes[0].pixels[row + (std::size_t)(sourceRoD.x1 - rod.x1)]) << "past the matte's disc is all edge";
+    EXPECT_EQ(0.f, planes[0].pixels[row]) << "past the source there is no alpha to mask";
 
     std::vector<RenderedPlane> colourPlanes;
     const bool colourRendered = renderNodePlanesDirect(withMask, kTime, ViewIdx(0), 0, rod, std::list<ImageLayerDesc>(1, ImageLayerDesc::getRGBAComponents()), &colourPlanes, &error, false);

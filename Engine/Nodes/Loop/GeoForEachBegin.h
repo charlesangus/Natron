@@ -78,6 +78,7 @@ public:
         .grouping = PLUGIN_GROUP_LOOP,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoForEachBegin.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

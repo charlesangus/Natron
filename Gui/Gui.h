@@ -515,6 +515,17 @@ public:
 
     void setLeftToolBarVisible(bool visible);
 
+    /**
+     * @brief Sets what the left toolbar's buttons offer, saves it in the settings and rebuilds the
+     * toolbar. A mode whose grouping has no submenu shows the Universal buttons.
+     **/
+    void setToolbarMode(ToolbarModeEnum mode);
+    ToolbarModeEnum getToolbarMode() const;
+
+    // "universal", "usd" or "geometry", as saved in the settings and taken by Python.
+    static std::string toolbarModeName(ToolbarModeEnum mode);
+    static bool toolbarModeFromName(const std::string& name, ToolbarModeEnum* mode);
+
     void redrawAllViewers();
 
     void renderAllViewers(bool canAbort);

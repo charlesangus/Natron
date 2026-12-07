@@ -1363,6 +1363,12 @@ pluginSubmenuIconPath(const QString& grouping)
         { PLUGIN_GROUP_USD_EDIT, NATRON_ICONS_PATH "lucide/pencil.svg" },
         { PLUGIN_GROUP_USD_RENDER, NATRON_ICONS_PATH "lucide/circle-play.svg" },
         { PLUGIN_GROUP_USD_IO, NATRON_ICONS_PATH "lucide/hard-drive.svg" },
+        { PLUGIN_GROUP_GEOMETRY_CREATE, NATRON_ICONS_PATH "lucide/plus.svg" },
+        { PLUGIN_GROUP_GEOMETRY_MODIFY, NATRON_ICONS_PATH "lucide/wrench.svg" },
+        { PLUGIN_GROUP_GEOMETRY_COMBINE, NATRON_ICONS_PATH "lucide/blend.svg" },
+        { PLUGIN_GROUP_GEOMETRY_SCRIPT, NATRON_ICONS_PATH "lucide/file-code.svg" },
+        { PLUGIN_GROUP_GEOMETRY_IO, NATRON_ICONS_PATH "lucide/hard-drive.svg" },
+        { PLUGIN_GROUP_GEOMETRY_USD, NATRON_ICONS_PATH "natron/usd.svg" },
         { PLUGIN_GROUP_DEEP_COLOR, NATRON_ICONS_PATH "natron/deep-group-color.svg" },
         { PLUGIN_GROUP_DEEP_MATTE, NATRON_ICONS_PATH "natron/deep-group-matte.svg" },
         { PLUGIN_GROUP_DEEP_MERGE, NATRON_ICONS_PATH "natron/deep-group-merge.svg" },
@@ -1399,7 +1405,7 @@ const char* const namedGroupsOrdered[] = {
     PLUGIN_GROUP_TRANSFORM,
     PLUGIN_GROUP_3D,
     PLUGIN_GROUP_USD,
-    PLUGIN_GROUP_GEOMETRY,
+    PLUGIN_GROUP_GEOMETRY_ROOT,
     PLUGIN_GROUP_VDB,
     PLUGIN_GROUP_DEEP,
     PLUGIN_GROUP_METADATA,
@@ -1442,7 +1448,7 @@ getIconForGrouping(QIcon* icon,
         e = NATRON_PIXMAP_MERGE_GROUPING;
     } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_TRANSFORM)) {
         e = NATRON_PIXMAP_TRANSFORM_GROUPING;
-    } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_3D) || grouping == QString::fromUtf8(PLUGIN_GROUP_GEOMETRY)) {
+    } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_3D) || grouping == QString::fromUtf8(PLUGIN_GROUP_GEOMETRY_ROOT)) {
         e = NATRON_PIXMAP_3D_GROUPING;
     } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_VDB)) {
         e = NATRON_PIXMAP_VDB_GROUPING;
@@ -1822,34 +1828,37 @@ actionTextLessThan(const QAction* lhs,
     return lhs->text() < rhs->text();
 }
 
-// The USD submenus follow the order of the nodes' workflow rather than the alphabet.
-const char* const usdSubmenusOrdered[] = {
-    "Prims", "Lights", "Cameras", "Materials", "Composition", "Edit", "Render", "IO"
-};
-const int usdSubmenusCount = sizeof(usdSubmenusOrdered) / sizeof(usdSubmenusOrdered[0]);
-
-int
-usdSubmenuRank(const QAction* action)
+// The USD and Geometry submenus follow the order of the nodes' workflow rather than the alphabet.
+const QStringList&
+workflowSubmenuOrder(const QString& topLevelGrouping)
 {
-    const QString grouping = action->property(kNodesMenuPropGrouping).toString();
+    static const QStringList usd = {
+        QStringLiteral("Prims"), QStringLiteral("Lights"), QStringLiteral("Cameras"), QStringLiteral("Materials"),
+        QStringLiteral("Composition"), QStringLiteral("Edit"), QStringLiteral("Render"), QStringLiteral("IO")
+    };
+    static const QStringList geometry = {
+        QStringLiteral("Create"), QStringLiteral("Modify"), QStringLiteral("Combine"), QStringLiteral("Script"),
+        QStringLiteral("IO"), QStringLiteral("USD")
+    };
+    static const QStringList none;
 
-    for (int i = 0; i < usdSubmenusCount; ++i) {
-        if (grouping == QString::fromUtf8(usdSubmenusOrdered[i])) {
-            return i;
-        }
+    if (topLevelGrouping == QString::fromUtf8(PLUGIN_GROUP_USD)) {
+        return usd;
+    }
+    if (topLevelGrouping == QString::fromUtf8(PLUGIN_GROUP_GEOMETRY_ROOT)) {
+        return geometry;
     }
 
-    return usdSubmenusCount;
+    return none;
 }
 
-bool
-usdSubmenuLessThan(const QAction* lhs,
-                   const QAction* rhs)
+int
+workflowSubmenuRank(const QStringList& order,
+                    const QAction* action)
 {
-    const int lhsRank = usdSubmenuRank(lhs);
-    const int rhsRank = usdSubmenuRank(rhs);
+    const int index = order.indexOf(action->property(kNodesMenuPropGrouping).toString());
 
-    return lhsRank != rhsRank ? lhsRank < rhsRank : actionTextLessThan(lhs, rhs);
+    return index < 0 ? order.size() : index;
 }
 
 void
@@ -1859,8 +1868,14 @@ sortPluginOwnedSubmenus(QMenu* menu)
 
     for (int i = 0; i < actions.size(); ++i) {
         if (actions[i]->menu() && isPluginOwned(actions[i])) {
-            if (actions[i]->property(kNodesMenuPropGrouping).toString() == QString::fromUtf8(PLUGIN_GROUP_USD)) {
-                orderPluginOwnedActions(actions[i]->menu(), usdSubmenuLessThan);
+            const QStringList& order = workflowSubmenuOrder(actions[i]->property(kNodesMenuPropGrouping).toString());
+            if (!order.isEmpty()) {
+                orderPluginOwnedActions(actions[i]->menu(), [&order](const QAction* lhs, const QAction* rhs) {
+                    const int lhsRank = workflowSubmenuRank(order, lhs);
+                    const int rhsRank = workflowSubmenuRank(order, rhs);
+
+                    return lhsRank != rhsRank ? lhsRank < rhsRank : actionTextLessThan(lhs, rhs);
+                });
             } else {
                 orderPluginOwnedActions(actions[i]->menu(), actionTextLessThan);
             }
@@ -2162,8 +2177,9 @@ GuiApplicationManagerPrivate::populateNodesMenuGroup(QMenu* parent,
         menu = new Menu(parent);
         menu->setProperty(kNodesMenuPropNodeMenu, true);
         // "/" would nest a submenu in a grouping string, so the I/O segment is spelled IO and only its title shows the slash.
-        const bool isUsdIo = group.getLabel() == QString::fromUtf8("IO") && group.hasParent() && !group.getParent()->hasParent() && group.getParent()->getLabel() == QString::fromUtf8(PLUGIN_GROUP_USD);
-        menu->setTitle(escapedMenuText(isUsdIo ? QString::fromUtf8("I/O") : group.getLabel()));
+        const QString topLevelLabel = group.hasParent() && !group.getParent()->hasParent() ? group.getParent()->getLabel() : QString();
+        const bool isIoSubmenu = group.getLabel() == QString::fromUtf8("IO") && (topLevelLabel == QString::fromUtf8(PLUGIN_GROUP_USD) || topLevelLabel == QString::fromUtf8(PLUGIN_GROUP_GEOMETRY_ROOT));
+        menu->setTitle(escapedMenuText(isIoSubmenu ? QString::fromUtf8("I/O") : group.getLabel()));
         menu->setIcon(menuIcon);
         QAction* menuAction = menu->menuAction();
         menuAction->setProperty(kNodesMenuPropPluginOwned, true);

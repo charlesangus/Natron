@@ -162,6 +162,9 @@ ActionWithShortcut::ActionWithShortcut(const std::string & group,
     (void)QT_TR_NOOP(kShortcutDescActionGraphDisableNodes);
     (void)QT_TR_NOOP(kShortcutDescActionGraphToggleAutoPreview);
     (void)QT_TR_NOOP(kShortcutDescActionGraphToggleAutoTurbo);
+    (void)QT_TR_NOOP(kShortcutDescActionGraphToolbarModeUniversal);
+    (void)QT_TR_NOOP(kShortcutDescActionGraphToolbarModeUSD);
+    (void)QT_TR_NOOP(kShortcutDescActionGraphToolbarModeGeometry);
     (void)QT_TR_NOOP(kShortcutDescActionGraphTogglePreview);
     (void)QT_TR_NOOP(kShortcutDescActionGraphForcePreview);
     (void)QT_TR_NOOP(kShortcutDescActionGraphShowCacheSize);

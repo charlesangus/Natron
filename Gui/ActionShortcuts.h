@@ -675,6 +675,13 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDActionGraphTogglePreview "togglePreview"
 #define kShortcutDescActionGraphTogglePreview "Toggle Preview Images"
 
+#define kShortcutIDActionGraphToolbarModeUniversal "toolbarModeUniversal"
+#define kShortcutDescActionGraphToolbarModeUniversal "Toolbar Mode: Universal"
+#define kShortcutIDActionGraphToolbarModeUSD "toolbarModeUSD"
+#define kShortcutDescActionGraphToolbarModeUSD "Toolbar Mode: USD"
+#define kShortcutIDActionGraphToolbarModeGeometry "toolbarModeGeometry"
+#define kShortcutDescActionGraphToolbarModeGeometry "Toolbar Mode: Geometry"
+
 // Node shortcuts for the Merge menu's actions, in the kShortcutGroupNodes group next to the plug-in
 // shortcuts. The IDs double as the nodes menu actions' object names (see initGui.py).
 #define kShortcutIDActionMergeMask "MergePresetMask"

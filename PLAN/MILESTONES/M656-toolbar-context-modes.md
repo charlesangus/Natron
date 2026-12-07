@@ -69,3 +69,6 @@ The toolbar is built in `GuiPrivate::rebuildNodesToolBox` (`Gui/GuiPrivate.cpp` 
 
 **Verification gate:** the build passes, and `Tests/gui/toolbar_modes.py` passes under Xvfb at
 1920x1080. The user approves screenshots of all three modes.
+
+## Decisions
+- 2026-12-07 — Fallback display: when a group has no submenus, the mode button shows the Universal icon and a "(no submenus, showing Universal)" tooltip suffix. The saved mode stays checked and `getToolbarMode()` keeps returning it. A mode change does not update other open windows.

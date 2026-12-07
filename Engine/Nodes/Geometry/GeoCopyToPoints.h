@@ -158,19 +158,19 @@ class GeoCopyToPoints
     : public NativeEffectBase {
 public:
     static constexpr InputSpec kInputs[] = {
-        InputSpec { .label = "Source", .kind = eDataKindGeometry },
-        InputSpec { .label = "Target", .kind = eDataKindGeometry },
+        InputSpec { .label = "Prototype", .kind = eDataKindGeometry },
+        InputSpec { .label = "Points", .kind = eDataKindGeometry },
     };
 
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_GEOCOPYTOPOINTS,
         .label = "GeoCopyToPoints",
-        .description = "Copy the Source geometry onto every point of the Target. Each copy is moved to its point "
+        .description = "Copy the Prototype geometry onto every point of the Points input. Each copy is moved to its point "
                        "and, from the point's attributes, oriented (transform, orient, or N with up), rotated "
                        "(rot), scaled (pscale, scale), offset (trans) and pivoted (pivot). A piece attribute "
-                       "picks which part of the Source each point gets. The copies are either real geometry, "
-                       "or packed primitives that share the Source, which costs almost nothing per copy. Rules "
-                       "choose which attributes of each target point land on its copy, and how.",
+                       "picks which part of the Prototype each point gets. The copies are either real geometry, "
+                       "or packed primitives that share the Prototype, which costs almost nothing per copy. Rules "
+                       "choose which attributes of each point land on its copy, and how.",
         .grouping = PLUGIN_GROUP_GEOMETRY,
         .majorVersion = 1,
         .minorVersion = 0,

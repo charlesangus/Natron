@@ -389,3 +389,58 @@ TEST(NodeGraphConnect, FeedFirstFreeInputSingleInputNodeWithSourceFreeFillsSourc
     ASSERT_EQ(1u, plan.size());
     EXPECT_EQ(0, plan[0].destInput);
 }
+
+TEST(NodeGraphConnect, FeedAnchorBySourceWiresEachSourceByItsOwnPreference)
+{
+    std::vector<int> freeInputs;
+    freeInputs.push_back(0);
+    freeInputs.push_back(1);
+
+    // Like a projector whose input 0 takes an image and input 1 a scene: the scene (10) is
+    // selected first, the image (11) second.
+    std::vector<ConnectNodeId> sources;
+    sources.push_back(10);
+    sources.push_back(11);
+    const auto byKind = [](ConnectNodeId source, const std::vector<int>&) {
+        return (source == 10) ? 1 : 0;
+    };
+
+    std::vector<ConnectPlanEntry> plan = planFeedAnchorBySource(1, freeInputs, std::vector<int>(), 2, byKind, sources);
+
+    ASSERT_EQ(2u, plan.size());
+    EXPECT_EQ(10, plan[0].sourceId);
+    EXPECT_EQ(1, plan[0].destInput);
+    EXPECT_EQ(11, plan[1].sourceId);
+    EXPECT_EQ(0, plan[1].destInput);
+}
+
+TEST(NodeGraphConnect, FeedAnchorBySourceNeverReusesATakenInput)
+{
+    std::vector<int> freeInputs;
+    freeInputs.push_back(0);
+    freeInputs.push_back(1);
+    freeInputs.push_back(2);
+
+    std::vector<ConnectNodeId> sources;
+    sources.push_back(10);
+    sources.push_back(11);
+    sources.push_back(12);
+    std::vector<std::vector<int>> seenTaken;
+    const auto alwaysOne = [&seenTaken](ConnectNodeId, const std::vector<int>& taken) {
+        seenTaken.push_back(taken);
+
+        return 1;
+    };
+
+    std::vector<ConnectPlanEntry> plan = planFeedAnchorBySource(1, freeInputs, std::vector<int>(), 3, alwaysOne, sources);
+
+    ASSERT_EQ(3u, plan.size());
+    EXPECT_EQ(1, plan[0].destInput);
+    EXPECT_EQ(0, plan[1].destInput);
+    EXPECT_EQ(2, plan[2].destInput);
+    ASSERT_EQ(3u, seenTaken.size());
+    EXPECT_TRUE(seenTaken[0].empty());
+    ASSERT_EQ(1u, seenTaken[1].size());
+    EXPECT_EQ(1, seenTaken[1][0]);
+    EXPECT_EQ(2u, seenTaken[2].size());
+}

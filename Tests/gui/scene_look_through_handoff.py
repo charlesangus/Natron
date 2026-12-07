@@ -89,7 +89,7 @@ try:
     report("NOTE AimCam %r, OrthoCam %r" % (aim_path, ortho_path))
 
     L = Qt.LeftButton
-    CTRL, ALT, NONE = Qt.ControlModifier, Qt.AltModifier, Qt.NoModifier
+    CTRL, ALT, SHIFT, NONE = Qt.ControlModifier, Qt.AltModifier, Qt.ShiftModifier, Qt.NoModifier
 
     def view():
         views = [w for w in widgets_of("SceneViewport") if w.isVisible()]

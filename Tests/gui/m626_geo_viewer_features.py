@@ -48,6 +48,7 @@ PSCALE = 0.12
 TOL = 1e-3
 DIFFERENCE = 10
 MIN_CHANGED = 40
+MIN_MARKER_PIXELS = 4
 MIN_DRAWN = 200
 HUD_MARGIN = 28
 CORNER_INSET = 12
@@ -522,8 +523,18 @@ try:
                   % (MODES[index], count(), limit, pattern()))
             leave()
             yield settle()
-            n = changed_pixels(before, pixels(), region)
-            check(n >= MIN_CHANGED, "Marquee pick: the marqueed %s are drawn (%d changed)" % (MODES[index], n))
+            after = pixels()
+            if MODES[index] == "points":
+                # A front view of the cube projects its 8 points onto the 4 corners of the square, and a
+                # point marker is only a few pixels wide, so each corner is counted at full resolution.
+                corners = [centre + QPoint(sx * half_w, sy * half_h) for sx in (-1, 1) for sy in (-1, 1)]
+                drawn = [changed_near(before, after, c) for c in corners]
+                check(min(drawn) >= MIN_MARKER_PIXELS,
+                      "Marquee pick: a marker is drawn at each projected corner (changed pixels %r, wanted %d each)"
+                      % (drawn, MIN_MARKER_PIXELS))
+            else:
+                n = changed_pixels(before, after, region)
+                check(n >= MIN_CHANGED, "Marquee pick: the marqueed %s are drawn (%d changed)" % (MODES[index], n))
             shot("m626-feat-marquee-%s.png" % MODES[index])
 
         section("Component pick")

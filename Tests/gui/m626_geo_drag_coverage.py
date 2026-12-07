@@ -16,7 +16,7 @@ A drag fails when:
   - the background fraction of any such frame is outside the band the frame before the drag and the
     frame after it span, so a frame that is all background or a partial one is out of it;
   - fewer than MIN_PRESENTS frames were recorded, so the check saw nothing;
-  - the view does not end on the final value: natronGeoBounds is not that of the final translate,
+  - the view does not end on the final value: the published natronGeoBounds are not those of the final translate,
     or the frame it settles on differs in coverage from the one the final value renders when set
     again from outside the drag.
 Every frame recorded for the drag is written to results.txt on failure.
@@ -111,9 +111,11 @@ try:
         return ok
 
     def show(node):
+        viewer.disconnectInput(0)
         require(viewer.connectInput(0, node), "connect the Viewer to " + node.getScriptName())
         ok = yield ("until", lambda: viewer_up() or view() is not None, STARTUP_TIMEOUT_S)
         require(ok, "the viewer is up")
+        view().setProperty("natronGeoPublishBounds", True)
         ok = yield from settle()
         require(ok, "the 3D view shows %s (%r)" % (node.getScriptName(), prop("natronSceneError")))
         n = present_count()

@@ -279,6 +279,7 @@ try:
         require(ok, "the docked panel lists /World (got %r)" % (top_paths(),))
         p = panel()
         report("NOTE panel %dx%d, scene view %dx%d" % (p.width(), p.height(), view().width(), view().height()))
+        report("NOTE panel minimumSizeHint width %d" % p.minimumSizeHint().width())
         check(bool(p.property("natronSceneGraphHasScene")), "natronSceneGraphHasScene is set")
         check(str(p.property("natronSceneGraphNode")) == usd.getScriptName(),
               "natronSceneGraphNode names the viewed USDRead (got %r)" % (p.property("natronSceneGraphNode"),))

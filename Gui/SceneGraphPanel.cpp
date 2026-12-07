@@ -87,6 +87,7 @@
 #include "Engine/TimeLine.h"
 #include "Engine/ViewerInstance.h"
 #include "Gui/ActionShortcuts.h"
+#include "Gui/FlowLayout.h"
 #include "Gui/Gui.h"
 #include "Gui/GuiAppInstance.h"
 #include "Gui/GuiApplicationManager.h"
@@ -2276,9 +2277,22 @@ SceneGraphPanel::SceneGraphPanel(Gui* gui)
                                            "loaded stays."));
     _imp->cancelLoadsButton->setEnabled(false);
 
-    QHBoxLayout* bulkLayout = new QHBoxLayout();
-    bulkLayout->setContentsMargins(0, 0, 2, 0);
-    bulkLayout->setSpacing(2);
+    // The toolbar's groups wrap onto further rows, so that it never holds the panel wider than its
+    // widest group and squeezes a viewer docked beside it.
+    QWidget* toolbar = new QWidget(this);
+    toolbar->setObjectName(QString::fromUtf8("sceneGraphToolbar"));
+    FlowLayout* toolbarLayout = new FlowLayout(toolbar, 12, 2);
+    toolbarLayout->setContentsMargins(0, 0, 2, 0);
+    const int buttonSpacing = 2;
+    const auto addGroup = [toolbar, toolbarLayout, buttonSpacing]() {
+        QWidget* group = new QWidget(toolbar);
+        QHBoxLayout* groupLayout = new QHBoxLayout(group);
+        groupLayout->setContentsMargins(0, 0, 0, 0);
+        groupLayout->setSpacing(buttonSpacing);
+        toolbarLayout->addWidget(group);
+
+        return groupLayout;
+    };
     _imp->bulkScope = new QComboBox(this);
     _imp->bulkScope->setObjectName(QString::fromUtf8("sceneGraphBulkScope"));
     _imp->bulkScope->setToolTip(tr("What the commands beside act on. Selected: the selected rows. Below: the selected rows and "
@@ -2307,24 +2321,10 @@ SceneGraphPanel::SceneGraphPanel(Gui* gui)
                   .arg(name);
         _imp->bulkScope->setItemData(_imp->bulkScope->count() - 1, tip, Qt::ToolTipRole);
     }
-    bulkLayout->addWidget(_imp->bulkScope);
-    const int layoutSpacing = bulkLayout->spacing();
-    const int groupGap = 16;
-    const int iconGap = groupGap / 2;
-    const auto addGap = [bulkLayout, layoutSpacing](int gap) {
-        bulkLayout->addSpacing(std::max(0, gap - 2 * layoutSpacing));
-    };
-    const auto addDivider = [this, bulkLayout, &addGap, groupGap](int height) {
-        QFrame* divider = new QFrame(this);
-        divider->setFrameShape(QFrame::VLine);
-        divider->setFrameShadow(QFrame::Sunken);
-        divider->setFixedHeight(height);
-        addGap(groupGap / 2);
-        bulkLayout->addWidget(divider, 0, Qt::AlignVCenter);
-        addGap(groupGap / 2);
-    };
-    const auto addSection = [this, bulkLayout, &addGap, iconGap](const char* objectName, const char* iconPath, const QString& tip) {
-        addGap(iconGap);
+    addGroup()->addWidget(_imp->bulkScope);
+    const int iconGap = 8;
+    const auto addSection = [this, &addGroup, iconGap, buttonSpacing](const char* objectName, const char* iconPath, const QString& tip) {
+        QHBoxLayout* groupLayout = addGroup();
         QLabel* icon = new QLabel(this);
         icon->setObjectName(QString::fromUtf8(objectName));
         icon->setFrameStyle(QFrame::NoFrame);
@@ -2334,14 +2334,16 @@ SceneGraphPanel::SceneGraphPanel(Gui* gui)
         icon->setFixedSize(16, 16);
         icon->setToolTip(tip);
         ThemedIcon::setLabelIcon(icon, ThemedIcon::icon(QString::fromUtf8(iconPath), 16), 16);
-        bulkLayout->addWidget(icon, 0, Qt::AlignVCenter);
-        addGap(iconGap);
+        groupLayout->addWidget(icon, 0, Qt::AlignVCenter);
+        groupLayout->addSpacing(std::max(0, iconGap - 2 * buttonSpacing));
+
+        return groupLayout;
     };
     struct BulkButton {
         const char* action;
         const char* label;
     };
-    const auto addBulkButtons = [this, bulkLayout](const std::vector<BulkButton>& buttons) {
+    const auto addBulkButtons = [this](QHBoxLayout* groupLayout, const std::vector<BulkButton>& buttons) {
         for (const BulkButton& entry : buttons) {
             const QString action = QString::fromUtf8(entry.action);
             QToolButton* button = new QToolButton(this);
@@ -2353,30 +2355,30 @@ SceneGraphPanel::SceneGraphPanel(Gui* gui)
                 _imp->runBulk(action, getSelection(), _imp->bulkScopeName());
             });
             _imp->bulkButtons.push_back(std::make_pair(action, button));
-            bulkLayout->addWidget(button);
+            groupLayout->addWidget(button);
         }
     };
-    addSection("sceneGraphBulkLoadIcon", NATRON_ICONS_PATH "lucide/package-open.svg", tr("Load"));
-    addBulkButtons({
-        { "load", QT_TR_NOOP("Load") },
-        { "unload", QT_TR_NOOP("Unload") },
-    });
-    addSection("sceneGraphBulkDisplayIcon", NATRON_ICONS_PATH "lucide/eye.svg", tr("Display"));
-    addBulkButtons({
-        { "bbox", QT_TR_NOOP("BBox") },
-        { "passThrough", QT_TR_NOOP("Pass Through") },
-        { "geometry", QT_TR_NOOP("Geometry") },
-        { "loadAndDraw", QT_TR_NOOP("Load + Draw") },
-        { "hide", QT_TR_NOOP("Hide") },
-    });
-    addDivider(12);
-    addBulkButtons({
-        { "clearBelow", QT_TR_NOOP("Clear Below") },
-    });
-    bulkLayout->addWidget(_imp->resetDrawStatesButton);
-    addDivider(12);
+    QHBoxLayout* loadGroup = addSection("sceneGraphBulkLoadIcon", NATRON_ICONS_PATH "lucide/package-open.svg", tr("Load"));
+    addBulkButtons(loadGroup, {
+                                  { "load", QT_TR_NOOP("Load") },
+                                  { "unload", QT_TR_NOOP("Unload") },
+                              });
+    QHBoxLayout* displayGroup = addSection("sceneGraphBulkDisplayIcon", NATRON_ICONS_PATH "lucide/eye.svg", tr("Display"));
+    addBulkButtons(displayGroup, {
+                                     { "bbox", QT_TR_NOOP("BBox") },
+                                     { "passThrough", QT_TR_NOOP("Pass Through") },
+                                     { "geometry", QT_TR_NOOP("Geometry") },
+                                     { "loadAndDraw", QT_TR_NOOP("Load + Draw") },
+                                     { "hide", QT_TR_NOOP("Hide") },
+                                 });
+    QHBoxLayout* clearGroup = addGroup();
+    addBulkButtons(clearGroup, {
+                                   { "clearBelow", QT_TR_NOOP("Clear Below") },
+                               });
+    clearGroup->addWidget(_imp->resetDrawStatesButton);
+    QHBoxLayout* unfoldGroup = addGroup();
     // An empty scope is the combo's, read at each click.
-    const auto addUnfoldButton = [this, bulkLayout](const char* objectName, const QString& label, const char* iconPath, bool fold, const QString& scope) {
+    const auto addUnfoldButton = [this, unfoldGroup](const char* objectName, const QString& label, const char* iconPath, bool fold, const QString& scope) {
         QToolButton* button = new QToolButton(this);
         button->setObjectName(QString::fromUtf8(objectName));
         button->setText(label);
@@ -2384,15 +2386,14 @@ SceneGraphPanel::SceneGraphPanel(Gui* gui)
         button->setToolButtonStyle(Qt::ToolButtonIconOnly);
         button->setEnabled(false);
         QObject::connect(button, &QToolButton::clicked, this, [this, fold, scope]() { _imp->runUnfold(fold, getSelection(), scope.isEmpty() ? _imp->bulkScopeName() : scope); });
-        bulkLayout->addWidget(button);
+        unfoldGroup->addWidget(button);
 
         return button;
     };
     _imp->unfoldSelectedButton = addUnfoldButton("sceneGraphUnfoldSelectedButton", tr("Unfold Selected"), NATRON_ICONS_PATH "lucide/chevron-down.svg", false, QString::fromUtf8("oneLevel"));
     _imp->unfoldButton = addUnfoldButton("sceneGraphUnfold", tr("Unfold"), NATRON_ICONS_PATH "lucide/chevrons-down.svg", false, QString());
     _imp->foldButton = addUnfoldButton("sceneGraphFold", tr("Fold"), NATRON_ICONS_PATH "lucide/chevrons-down-up.svg", true, QString());
-    bulkLayout->addStretch(1);
-    layout->addLayout(bulkLayout);
+    layout->addWidget(toolbar);
     _imp->bulkStatus = new QLabel(this);
     _imp->bulkStatus->setObjectName(QString::fromUtf8("sceneGraphBulkStatus"));
     _imp->bulkStatus->setContentsMargins(4, 0, 4, 0);

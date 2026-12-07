@@ -1,5 +1,15 @@
 ## Pending
 
+### 2026-12-07T18:30:00Z — change-request
+- refs: none
+- New milestone, priority, a viewer bug: "Viewer Renders After USD Reload". Found while gating M715 - Utility Raster Motion Blur on a real RTX 3060 (profiles in `.local/vast/runs/cloud-gpu-20261207T173351Z/out/{m715-fused,m715-unfused}/profile.jsonl`, `viewer_request` seq 289 and 219-273). After a USD file change, the first viewer request can render nothing, and no further request follows, so the viewer keeps the previous stage's frame indefinitely. It happened four times across fused and unfused runs, so it is not tied to the renderer path.
+  - **Signature:** the profile shows `viewer_frame_args`, `rod_lookup`, `viewer_prepare` and `viewer_frame_produced`, with no `request_pass` or `viewer_frame` record and no later request.
+  - **Timing:** it drops whenever USDRead's `layer_author` finishes on a worker thread after the main thread's `viewer_args`. It renders when `layer_author` finishes inside `viewer_args`.
+  - **Likely mechanism (unconfirmed):** the input hash is taken in `viewer_args` from `getMetadata` (`Engine/ViewerInstance.cpp:3880-3881`) before the new layer is authored. The stale-hash check (`ViewerInstance.cpp:4936-4939`) then returns Redraw via `renderEndedWithoutImage`, and nothing re-requests a render once the hash settles.
+  - **Fix direction:** re-request when the stale-hash path drops a frame, or take the hash after authoring.
+  - **Regression test:** load stage A, then load stage B while authoring is slow, and require the viewer to show B. Probably on main since M748 - USDRender Progressive Viewer or earlier; check a main AppImage first.
+
+
 ### 2026-12-07T17:30:00Z — change-request
 - refs: M626
 - New viewer milestone (needs user OK: it changes F4 - Heavy Scene Viewer's present scheduling): "Viewer Presents Once Per Frame". M626's RTX 3090 orbit bench shows a trivial cube orbiting at 30 fps on both main and F41 (one segment on main hit 57.7). Consultant diagnosis: `paintGL` only shows the last finished frame; the owed frame starts on `frameSwapped` (or a 50 ms fallback, `Gui/SceneViewport.cpp` ~13946-13952, `kFrameStartFallbackMs`), and the fence's `pollPresent()` `update()` makes a second paint that presents it, so every new frame costs two vsync-paced swaps → 30 fps on a 60 Hz display. Fix direction: a camera move starts the owed frame immediately with no "reuse" paint; only `pollPresent` paints and swaps, keeping the frameSwapped wait for the first frame and resizes. Verify on a cloud GPU with vsync on: trivial orbit ≈ refresh rate, paints ≈ presented frames.

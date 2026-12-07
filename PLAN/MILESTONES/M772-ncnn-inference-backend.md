@@ -43,6 +43,8 @@ Adds ncnn as the inference backend behind M771 - Inference Backend Interface, on
 - 2026-12-06 — The flow test fixtures (flow-constant, flow-order, flow-position, flow-iterations) get no ncnn equivalents here: VectorGenerator keeps its `.onnx` flow fixtures until M806 - ncnn Flow Model Re-export, so `make-test-models.py` emits ncnn versions only of identity, identity-64, scale2 and the upscales (review finding on PR #601).
 - 2026-12-06 — Review round 1 on PR #601 (Claude opus; Codex out of quota): 13 findings, 12 fixed in 6a49e408c9, the fixture note above recorded here. Auto with no Natron hardware GPU now runs on CPU; a Vulkan OOM fallback to CPU sticks for the session; the Preferences "AI Detected Providers" label lists ncnn devices.
 
+- 2026-12-06 — Shipped: PR #601 squash-merged into feature/f49-ncnn-inference-switch as 4de0ae9f1e after the review round closed (13 replied) and PR CI passed (run 47716126616); main merged into the Feature branch (5d9fe04835). The gate GUI check ran on the CI runner (Xvfb, lavapipe) because this host had no X11 tools; 237/237.
+
 ## Phase 772.1: Build ncnn
 
 - [x] M772.P1.T1 — Fetch and build ncnn in fetch-assets.sh

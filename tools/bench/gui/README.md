@@ -443,7 +443,10 @@ Each rep sweeps the mouse across the viewer (`ROTO_BENCH_DRAG_EVENTS + 1` forced
 repaints until a pass reports every mapping landed (up to `ROTO_BENCH_OVERLAY_LAND_TIMEOUT_S`, default 60),
 so the cached redraws never include mapping in flight. After the last rep it changes one knob of the
 chain (k1 of the LensDistortion, the SplineWarp's amount, k1 of the STMap's UV lens), repaints until the
-mapping lands again and puts it back. `none` has no remap step.
+mapping lands again and puts it back. `none` has no remap step. The reps only note when their sweeps
+and redraws began and ended; the probe log, which grows to megabytes, is read once after the last rep,
+after a heartbeat, so the GUI thread's time reading it is neither in a rep's window nor a stall
+attributed to one.
 
 The record has `warp` and `shapes`, and `median_ms`/`p95_ms` are the GUI-thread mapping time per frame
 over the hover and unchanged passes (`headline` is `values`). Fields, each with `_passes`, `_p50_ms`,
@@ -455,13 +458,27 @@ over the hover and unchanged passes (`headline` is `values`). Fields, each with 
 | `overlay_warp_map_cached` | the same over unchanged redraws after the mapping landed |
 | `overlay_warp_cached_frame` | wall time of an unchanged `repaint()` (the whole frame, image and overlays) |
 | `overlay_warp_cached_overlay` | the overlay pass alone over the same redraws, as `overlay_draw` reports it |
+| `overlay_warp_cached_renderer` | the part of each of those passes spent drawing draw lists (the probe's `renderer_ms`) |
+| `overlay_warp_cached_setup` | the part of `renderer` before the draw calls: state saves, projection read, upload, buffer binds (the probe's `setup_ms`) |
+| `overlay_warp_cached_walk` | the roto interact's own draw: signatures, `getOverlayPolygons`, `getCurvesByRenderOrder`, list rebuilds, without the renderer draws (the probe's `walk_ms`) |
+| `overlay_warp_cached_bbox` | `computeSelectedCpsBBOX()` in the roto interact's overlay draw (the probe's `bbox_ms`) |
+| `overlay_warp_cached_tools` | the rest of the roto interact's overlay draw, the tools overlay and paint-tool preview, without `bbox` and the renderer draws (the probe's `tools_ms`) |
+| `overlay_warp_cached_host` | the host overlay draw, without the renderer draws (the probe's `host_ms`) |
+| `overlay_warp_cached_walk_select`, `_walk_sig`, `_walk_dispatch`, `_walk_key`, `_walk_extras` | parts of `walk`: the selection read, the signature loops, the draw-list dispatch in `drawOverlayDrawList` outside the renderer and the mapper, the selected-points box key, and the extras list (the probe's `walk_select_ms` and the like); the rest of `walk` is list rebuilds and loops |
+| `overlay_warp_cached_gpu_lists`, `_gpu_other` | GPU time between timestamp queries: around the roto curve lists, and the rest of the pass; the fields are absent where the context lacks GL 3.3 queries (the probe's `gpu_lists_ms`, `gpu_other_ms`) |
+| `overlay_warp_cached_samples_p50`, `_samples_max` | fragments the roto curve lists passed (`GL_SAMPLES_PASSED`) |
+| `overlay_warp_cached_vertices_p50`, `_vertices_max`, `_draw_calls_p50`, `_draw_calls_max` | vertices and `glDrawArrays` calls the renderers submitted per pass, shadow and colour passes both |
+| `overlay_warp_cached_finish` | the `glFinish` that ends the pass, the wait for the GPU (the probe's `finish_ms`) |
+| `overlay_warp_cached_other` | the rest of each pass: `duration_ms` minus `renderer`, `walk`, `bbox`, `tools`, `host` and `finish` (the other interacts, mapping, raw GL, the viewer's own loop over nodes) |
 | `overlay_warp_remap_map` | per-frame mapping time on the GUI thread while a knob change is remapped |
 
 Also `overlay_warp_land_ms` (first mapping, from the select-all until a pass reports it landed),
 `overlay_warp_remap_land_ms` (knob change until landed), `overlay_warp_remap_landed`,
 `overlay_warp_remap_saw_incomplete` (false means the knob change never reached the mapper, so the remap
 figures are not a remap) and `overlay_warp_cached_incomplete` (unchanged passes that still lacked a
-mapping; should be 0). `none` runs the matrix path, which has no mapper (unless the viewer reports otherwise), so its mapping time is 0 and its
+mapping; should be 0). Over the same passes, `overlay_warp_cached_lists_p50` and `_lists_max` count the
+draw lists drawn per pass, and `overlay_warp_cached_uploads` and `_uploads_max` the vertex uploads in total
+and per pass (0 once the lists are built). `none` runs the matrix path, which has no mapper (unless the viewer reports otherwise), so its mapping time is 0 and its
 cached frame and overlay times are the baseline to compare the chains with. Compare `none` with the
 `overlay_draw_all` figures of the same shape count to check the matrix path against the `overlay` preset.
 
@@ -549,11 +566,36 @@ Passes that mapped no overlay (the matrix path) have neither field. The stamps a
 duration includes the GPU work the overlays queued, not just the time to issue it; that wait is
 only paid while the variable is set.
 
-Every pass also carries the paint split and one entry per overlay node the viewer considered:
+Every pass also carries the paint split, the draw-list split and one entry per overlay node the viewer considered:
 
 - `paint_ms`: the viewer's `paintGL` from its start to the end of the pass; `image_ms`: its start to the
   start of the pass (the image textures, the wipe and ROI drawing, and the GL queue draining), so
   `paint_ms - image_ms` is the overlay pass itself.
+- `lists`: the draw lists the viewer drew in the pass (plain and mapped copies alike); `renderer_ms`: the
+  wall time spent issuing them, vertex uploads included, but not the mapping; `setup_ms`: the part of
+  `renderer_ms` before the draw calls (state saves, projection read, upload, buffer binds); `uploads`: the
+  vertex uploads among them. `walk_ms`: the roto interact's draw outside the renderers (signatures,
+  polygons, render-order walk, list rebuilds); `bbox_ms`: the selected-points box in the roto interact's overlay draw;
+  `tools_ms`: the rest of that draw without the renderers; `host_ms`: the host overlay draw without the
+  renderers; `finish_ms`: the `glFinish` that ends the pass, which is
+  where the GPU's queued work is waited for. `duration_ms` minus `renderer_ms`, `walk_ms`, `bbox_ms`,
+  `tools_ms`, `host_ms` and `finish_ms` is what is left.
+- `vertices` and `draw_calls`: what the renderers submitted to GL in the pass. `walk_select_ms`,
+  `walk_sig_ms`, `walk_dispatch_ms`, `walk_key_ms` and `walk_extras_ms`: parts of `walk_ms` (the selection
+  read, the signature loops, the draw-list dispatch outside the renderer and the mapper, the
+  selected-points box key, the extras list). `gpu_lists_ms`, `gpu_other_ms` and `samples`: GPU time
+  between `GL_TIMESTAMP` queries around the roto curve lists and over the rest of the pass, and the
+  fragments those lists passed (`GL_SAMPLES_PASSED`), read after the closing `glFinish`; absent when
+  the context has no GL 3.3 query entry points.
+- A pen motion writes its own line, with `pen: 1`, `start_ms`, `end_ms`, `pen_ms` (all of
+  `ViewerTab::notifyOverlaysPenMotion`), `roto_hover_ms` (the part in Roto nodes' pen motion
+  handlers) and `box_lookups` (how many shape overlay lookups its hit tests made: one per shape per
+  hover when nothing repeats a lookup). It has no `duration_ms`. An op record whose window holds pen
+  motions gets `pen` and `pen_roto_hover` spreads, `pen_box_lookups_p50`, `_p95` and `_max`, and
+  `stall_pen`: each stall with the `pen_ms` and `roto_hover_ms` of the pen motions it overlaps.
+- `NATRON_OVERLAY_PROBE_GL=noshadow|nosmooth|nodash`, read when the probe starts: the renderer then
+  skips the shadow pass, draws without line and point smoothing, or draws dashed lines solid, to time
+  what each costs the GPU. Without the probe the variable does nothing.
 - `overlays[]`, in draw order, each with `node` (script name), `relation` (`downstream`, `upstream`,
   `sibling` or `unrelated`, as the overlay path resolved), `visible` (0 when the overlay cannot be placed
   at this frame, and then it is not drawn), `path` (`matrix` when every leg composes to a matrix, `chain`

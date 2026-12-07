@@ -77,6 +77,7 @@
 #include "Engine/OfxOverlayInteract.h"
 #include "Engine/OutputSchedulerThread.h"
 #include "Engine/OverlayDrawList.h"
+#include "Engine/OverlayDrawProbe.h"
 #include "Engine/OverlayImage.h"
 #include "Engine/OverlaySupport.h"
 #include "Engine/PluginMemory.h"
@@ -5090,7 +5091,13 @@ EffectInstance::drawOverlay_public(double time,
     }
     drawOverlay(time, actualScale, view);
     if (drawHostOverlay) {
+        OverlayDrawProbe* drawProbe = OverlayDrawProbe::instance();
+        const double hostStartMs = drawProbe ? OverlayDrawProbe::nowMs() : 0.;
+        const double rendererBeforeMs = drawProbe ? drawProbe->rendererMs() : 0.;
         getNode()->drawHostOverlay(time, actualScale, view);
+        if (drawProbe) {
+            drawProbe->noteHost(OverlayDrawProbe::nowMs() - hostStartMs - (drawProbe->rendererMs() - rendererBeforeMs));
+        }
     }
     _imp->setDuringInteractAction(false);
 }

@@ -921,13 +921,18 @@ ViewerGL::drawOverlay(unsigned int mipmapLevel)
             // Finishing the GL queue on both sides charges the pass with the GPU work it queued,
             // not just the time to issue it.
             glFinish();
+            drawProbe->beginGpuPass(QOpenGLContext::currentContext());
             drawStartMs = OverlayDrawProbe::nowMs();
         }
         _imp->viewerTab->drawOverlays( time, RenderScale::fromMipmapLevel(mipmapLevel) );
+        closeOpenDrawListBatch();
         releaseUndrawnOverlayRenderers();
         if (drawProbe) {
+            drawProbe->endGpuPass();
+            const double finishStartMs = OverlayDrawProbe::nowMs();
             glFinish();
-            drawProbe->notePass(drawStartMs, OverlayDrawProbe::nowMs(), _imp->overlayMapMs, _imp->overlayMapIncomplete, _imp->paintStartMs);
+            const double endMs = OverlayDrawProbe::nowMs();
+            drawProbe->notePass(drawStartMs, endMs, _imp->overlayMapMs, _imp->overlayMapIncomplete, _imp->paintStartMs, endMs - finishStartMs);
         }
         if (_imp->overlayMappingPending) {
             const QFont& f = font();
@@ -4602,6 +4607,27 @@ matrixToOpenGL(const Transform::Matrix3x3& mat,
     oglMat[15] = mat.i;
 }
 
+void
+drawWithProbe(NodeOverlayRenderer& renderer,
+              const OverlayDrawList& list,
+              const OverlayDrawState& state,
+              OverlaySupport* viewport,
+              const NodeOverlayRenderer::PassState* pass)
+{
+    OverlayDrawProbe* drawProbe = OverlayDrawProbe::instance();
+    if (!drawProbe) {
+        renderer.draw(list, state, viewport, pass);
+
+        return;
+    }
+    const unsigned long long uploadsBefore = renderer.uploadCount();
+    const unsigned long long verticesBefore = renderer.drawnVertices();
+    const unsigned long long callsBefore = renderer.drawCalls();
+    const double startMs = OverlayDrawProbe::nowMs();
+    renderer.draw(list, state, viewport, pass);
+    drawProbe->noteDrawList(OverlayDrawProbe::nowMs() - startMs, renderer.uploadCount() - uploadsBefore, renderer.drawnVertices() - verticesBefore, renderer.drawCalls() - callsBefore);
+}
+
 } // namespace
 
 void
@@ -4619,8 +4645,22 @@ ViewerGL::drawOverlayDrawList(const OverlayDrawList& list,
 
         return;
     }
+
+    OverlayDrawProbe* drawProbe = OverlayDrawProbe::instance();
+    const double dispatchStartMs = drawProbe ? OverlayDrawProbe::nowMs() : 0.;
+    const double rendererBeforeMs = drawProbe ? drawProbe->rendererMs() : 0.;
+    double mapUpdateMs = 0.;
+    // What the call costs outside the renderer's draw and the mapper's update.
+    auto noteDispatch = [&]() {
+        if (drawProbe) {
+            drawProbe->noteWalkPart(OverlayDrawProbe::eWalkPartDispatch, OverlayDrawProbe::nowMs() - dispatchStartMs - (drawProbe->rendererMs() - rendererBeforeMs) - mapUpdateMs);
+        }
+    };
+
+    const NodeOverlayRenderer::PassState* pass = (_imp->drawListBatchDepth > 0) ? &_imp->drawListPass : nullptr;
     if (_imp->overlaySurfaceMapping.active) {
-        drawOverlayDrawListOnSurfaces(list, state);
+        mapUpdateMs = drawOverlayDrawListOnSurfaces(list, state);
+        noteDispatch();
 
         return;
     }
@@ -4630,7 +4670,8 @@ ViewerGL::drawOverlayDrawList(const OverlayDrawList& list,
             renderer.reset(new NodeOverlayRenderer());
         }
         _imp->overlayRenderersDrawn.insert(&list);
-        renderer->draw(list, state, this);
+        drawWithProbe(*renderer, list, state, this, pass);
+        noteDispatch();
 
         return;
     }
@@ -4648,12 +4689,12 @@ ViewerGL::drawOverlayDrawList(const OverlayDrawList& list,
     }
     _imp->overlayMappersDrawn.insert(&list);
 
-    OverlayDrawProbe* drawProbe = OverlayDrawProbe::instance();
     const double updateStartMs = drawProbe ? OverlayDrawProbe::nowMs() : 0.;
     const OverlayDrawList& mapped = mapper->update(list, _imp->overlayMapping.request);
     if (drawProbe) {
         drawProbe->noteMapperState("draw_list", mapper->pending(), mapper->complete());
-        _imp->overlayMapMs = std::max(_imp->overlayMapMs, 0.) + (OverlayDrawProbe::nowMs() - updateStartMs);
+        mapUpdateMs = OverlayDrawProbe::nowMs() - updateStartMs;
+        _imp->overlayMapMs = std::max(_imp->overlayMapMs, 0.) + mapUpdateMs;
         _imp->overlayMapIncomplete = _imp->overlayMapIncomplete || !mapper->complete() || mapper->pending();
     }
     if (mapper->pending()) {
@@ -4668,9 +4709,46 @@ ViewerGL::drawOverlayDrawList(const OverlayDrawList& list,
     glMatrixMode(GL_MODELVIEW);
     glPushMatrix();
     glLoadMatrixd(_imp->overlayMapping.modelview);
-    renderer->draw(mapped, state, this);
+    drawWithProbe(*renderer, mapped, state, this, pass);
     glMatrixMode(GL_MODELVIEW);
     glPopMatrix();
+    noteDispatch();
+}
+
+void
+ViewerGL::beginDrawListBatch()
+{
+    assert(qApp && qApp->thread() == QThread::currentThread());
+    assert(QOpenGLContext::currentContext() == context());
+    if (_imp->drawListBatchDepth++ > 0) {
+        return;
+    }
+    NodeOverlayRenderer::beginPass(&_imp->drawListPass, this);
+}
+
+void
+ViewerGL::endDrawListBatch()
+{
+    assert(qApp && qApp->thread() == QThread::currentThread());
+    assert(_imp->drawListBatchDepth > 0);
+    if (_imp->drawListBatchDepth <= 0) {
+        return;
+    }
+    if (--_imp->drawListBatchDepth > 0) {
+        return;
+    }
+    NodeOverlayRenderer::endPass(&_imp->drawListPass);
+}
+
+void
+ViewerGL::closeOpenDrawListBatch()
+{
+    assert(_imp->drawListBatchDepth == 0);
+    if (_imp->drawListBatchDepth <= 0) {
+        return;
+    }
+    _imp->drawListBatchDepth = 0;
+    NodeOverlayRenderer::endPass(&_imp->drawListPass);
 }
 
 void
@@ -4696,7 +4774,7 @@ ViewerGL::setOverlayMapping(const OverlayPointMap::OverlayMapChain& chain,
     connectOverlayMapChanged(chain);
 }
 
-void
+double
 ViewerGL::drawOverlayDrawListOnSurfaces(const OverlayDrawList& list,
                                         const OverlayDrawState& state)
 {
@@ -4712,14 +4790,22 @@ ViewerGL::drawOverlayDrawListOnSurfaces(const OverlayDrawList& list,
     }
     _imp->overlaySurfaceMappersDrawn.insert(&list);
 
+    OverlayDrawProbe* drawProbe = OverlayDrawProbe::instance();
+    const double updateStartMs = drawProbe ? OverlayDrawProbe::nowMs() : 0.;
     const OverlayPointMap::PreparedSurfacePathConstPtr& path = _imp->overlaySurfaceMapping.path;
     OverlaySurfaceDraw::MappedConstPtr mapped = path ? entry.mapper->update(list, path, _imp->overlaySurfaceMapping.step) : entry.mapper->mapped();
+    double mapUpdateMs = 0.;
+    if (drawProbe) {
+        mapUpdateMs = OverlayDrawProbe::nowMs() - updateStartMs;
+        _imp->overlayMapMs = std::max(_imp->overlayMapMs, 0.) + mapUpdateMs;
+        _imp->overlayMapIncomplete = _imp->overlayMapIncomplete || !path || entry.mapper->pending();
+    }
     if (!path || entry.mapper->pending()) {
         _imp->overlayMappingPending = true;
     }
     entry.shown = mapped;
     if (!mapped || mapped->view.empty()) {
-        return;
+        return mapUpdateMs;
     }
 
     std::unique_ptr<NodeOverlayRenderer>& renderer = _imp->overlayRenderers[&mapped->view];
@@ -4730,9 +4816,13 @@ ViewerGL::drawOverlayDrawListOnSurfaces(const OverlayDrawList& list,
     glMatrixMode(GL_MODELVIEW);
     glPushMatrix();
     glLoadMatrixd(_imp->overlaySurfaceMapping.modelview);
-    renderer->draw(mapped->view, state, this);
+    // Only the modelview changes, which an open pass allows.
+    const NodeOverlayRenderer::PassState* pass = (_imp->drawListBatchDepth > 0) ? &_imp->drawListPass : nullptr;
+    drawWithProbe(*renderer, mapped->view, state, this, pass);
     glMatrixMode(GL_MODELVIEW);
     glPopMatrix();
+
+    return mapUpdateMs;
 }
 
 void

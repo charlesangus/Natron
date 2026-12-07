@@ -692,7 +692,8 @@ RotoCurveContext::isNearbyBezier(double x,
                                  int* index,
                                  double* t,
                                  bool* feather,
-                                 const std::function<bool(const BezierPtr&)>& accept) const
+                                 const std::function<bool(const BezierPtr&)>& accept,
+                                 OverlayHitLookups* lookups) const
 {
     /// MT-safe: only called on the main-thread
     assert(QThread::currentThread() == qApp->thread());
@@ -705,7 +706,7 @@ RotoCurveContext::isNearbyBezier(double x,
             BezierPtr b = std::dynamic_pointer_cast<Bezier>(*it2);
             if (b && !b->isLockedRecursive() && (!accept || accept(b))) {
                 double param;
-                int i = b->isPointOnCurve(x, y, acceptance, &param, feather);
+                int i = b->isPointOnCurve(x, y, acceptance, &param, feather, lookups);
                 if (i != -1) {
                     nearbyBeziers.push_back(std::make_pair(b, std::make_pair(i, param)));
                 }

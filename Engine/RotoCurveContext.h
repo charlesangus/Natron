@@ -62,6 +62,7 @@ struct RotoContextPrivate;
 struct VectorFollowParams;
 struct VectorFollowReport;
 class ContentHasher;
+class OverlayHitLookups;
 
 /**
  * @brief Host data a subclass keeps about its curves (links, roles), saved by undo commands that
@@ -298,10 +299,11 @@ public:
     /**
      * @brief Returns a bezier curves nearby the point (x,y) and the parametric value
      * which would be used to find the exact Bezier point lying on the curve. When accept is
-     * given, curves it refuses are skipped.
+     * given, curves it refuses are skipped. lookups as for Bezier::isPointOnCurve().
      **/
     BezierPtr isNearbyBezier(double x, double y, double acceptance, int* index, double* t, bool* feather,
-                             const std::function<bool(const BezierPtr&)>& accept = std::function<bool(const BezierPtr&)>()) const;
+                             const std::function<bool(const BezierPtr&)>& accept = std::function<bool(const BezierPtr&)>(),
+                             OverlayHitLookups* lookups = nullptr) const;
 
     /**
      * @brief Returns the region of definition of the shape unioned to the region of definition of the node
@@ -396,6 +398,15 @@ public:
      * make. The host may replace local or compose it with transforms it holds. MT-safe.
      **/
     virtual void composeItemTransform(const RotoDrawableItem& item, double time, const Transform::Matrix3x3& local, Transform::Matrix3x3* matrix) const;
+
+    /**
+     * @brief Whether composeItemTransform() reads nothing but the ancestor layers' transform
+     * knobs, which lets the overlay memoize item transforms over their knob generations.
+     **/
+    virtual bool composesOnlyLayerTransforms() const
+    {
+        return true;
+    }
 
     /**
      * @brief Whether a layer's transform knobs move what is inside it, and the node's transform

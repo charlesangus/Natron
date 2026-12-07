@@ -437,6 +437,8 @@ public:
 #endif
 
     virtual void drawOverlayDrawList(const OverlayDrawList& list, const OverlayDrawState& state) OVERRIDE FINAL;
+    virtual void beginDrawListBatch() OVERRIDE FINAL;
+    virtual void endDrawListBatch() OVERRIDE FINAL;
 
     /**
      * @brief Until clearOverlayMapping(), draw lists are drawn as their copies mapped through chain
@@ -494,8 +496,17 @@ public:
 
 private:
     void releaseUndrawnOverlayRenderers();
+
+    /**
+     * @brief Closes a draw list batch an overlay left open, restoring the state it saved.
+     **/
+    void closeOpenDrawListBatch();
     void connectOverlayMapChanged(const OverlayPointMap::OverlayMapChain& chain);
-    void drawOverlayDrawListOnSurfaces(const OverlayDrawList& list, const OverlayDrawState& state);
+    /**
+     * @brief Draws list on the surfaces of the surface mapping, inside the open draw list batch
+     * if any. Returns the milliseconds the mapper's update took when the draw probe runs, else 0.
+     **/
+    double drawOverlayDrawListOnSurfaces(const OverlayDrawList& list, const OverlayDrawState& state);
 
 public:
     /**

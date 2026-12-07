@@ -26,11 +26,13 @@
 #include "NodeOverlayRenderer.h"
 
 #include <algorithm>
+#include <cassert>
 #include <cstdint>
 
 #include "Global/GLIncludes.h"
 
 #include "Engine/OverlayDrawList.h"
+#include "Engine/OverlayDrawProbe.h"
 #include "Engine/OverlaySupport.h"
 
 NATRON_NAMESPACE_ENTER
@@ -57,11 +59,15 @@ public:
     Tessellator(std::vector<float>* positions,
                 std::vector<float>* colors,
                 std::vector<float>* shadowColors,
-                std::vector<NodeOverlayRenderer::Batch>* batches)
+                std::vector<NodeOverlayRenderer::Batch>* batches,
+                std::vector<int>* runFirsts,
+                std::vector<int>* runCounts)
         : _positions(positions)
         , _colors(colors)
         , _shadowColors(shadowColors)
         , _batches(batches)
+        , _runFirsts(runFirsts)
+        , _runCounts(runCounts)
     {
     }
 
@@ -77,7 +83,34 @@ public:
                 return;
             }
         }
-        _batches->push_back(NodeOverlayRenderer::Batch { mode, first, 0, width, smooth, shadow });
+        _batches->push_back(NodeOverlayRenderer::Batch { mode, first, 0, width, smooth, shadow, (int)_runFirsts->size(), 0 });
+    }
+
+    /*
+     * Draws the segments, pairs of endpoints, as line strips: a segment starting exactly where the
+     * one before it ended continues that strip. Each segment is still rasterized on its own, from
+     * the same two vertices, so the pixels are those of drawing the pairs as GL_LINES, from about
+     * half the vertices on a finely tessellated curve.
+     */
+    void lineStrips(const std::vector<OverlayDrawList::Point>& segments,
+                    const Rgba& c,
+                    float width,
+                    bool smooth,
+                    bool shadow)
+    {
+        if (segments.size() < 2) {
+            return;
+        }
+        begin(GL_LINE_STRIP, width, smooth, shadow);
+        for (std::size_t i = 0; i + 1 < segments.size(); i += 2) {
+            if ((i == 0) || !sameVertex(segments[i - 1], segments[i])) {
+                _runFirsts->push_back((int)(_positions->size() / 2));
+                _runCounts->push_back(0);
+                ++_batches->back().runCount;
+                vertex(segments[i], c);
+            }
+            vertex(segments[i + 1], c);
+        }
     }
 
     void vertex(const OverlayDrawList::Point& p,
@@ -93,14 +126,26 @@ public:
         _shadowColors->push_back(0.f);
         _shadowColors->push_back(0.f);
         _shadowColors->push_back(c.a);
-        ++_batches->back().count;
+        NodeOverlayRenderer::Batch& batch = _batches->back();
+        ++batch.count;
+        if (batch.mode == GL_LINE_STRIP) {
+            ++_runCounts->back();
+        }
     }
 
 private:
+    static bool sameVertex(const OverlayDrawList::Point& a,
+                           const OverlayDrawList::Point& b)
+    {
+        return ((float)a.x == (float)b.x) && ((float)a.y == (float)b.y);
+    }
+
     std::vector<float>* _positions;
     std::vector<float>* _colors;
     std::vector<float>* _shadowColors;
     std::vector<NodeOverlayRenderer::Batch>* _batches;
+    std::vector<int>* _runFirsts;
+    std::vector<int>* _runCounts;
 };
 
 } // anon namespace
@@ -108,6 +153,8 @@ private:
 NodeOverlayRenderer::NodeOverlayRenderer()
     : _vbo(0)
     , _uploads(0)
+    , _drawnVertices(0)
+    , _drawCalls(0)
     , _uploaded(false)
     , _uploadedBuildId(0)
     , _uploadedState()
@@ -143,22 +190,34 @@ NodeOverlayRenderer::tessellate(const OverlayDrawList& list,
                                 std::vector<float>* positions,
                                 std::vector<float>* colors,
                                 std::vector<float>* shadowColors,
-                                std::vector<Batch>* batches)
+                                std::vector<Batch>* batches,
+                                std::vector<int>* runFirsts,
+                                std::vector<int>* runCounts)
 {
     positions->clear();
     colors->clear();
     shadowColors->clear();
     batches->clear();
+    runFirsts->clear();
+    runCounts->clear();
 
-    Tessellator t(positions, colors, shadowColors, batches);
+    Tessellator t(positions, colors, shadowColors, batches, runFirsts, runCounts);
     const std::vector<OverlayDrawList::Point>& pts = list.points();
     const std::vector<OverlayDrawList::Primitive>& primitives = list.primitives();
     std::vector<std::size_t> triangles;
     std::vector<OverlayDrawList::Point> segments;
     std::vector<OverlayDrawList::Point> filled;
+    const bool noDash = OverlayDrawProbe::glSwitch() == OverlayDrawProbe::eGlSwitchNoDash;
 
+    OverlayDrawList::Primitive solid;
     for (std::size_t index : list.drawOrder()) {
-        const OverlayDrawList::Primitive& p = primitives[index];
+        const OverlayDrawList::Primitive* source = &primitives[index];
+        if (noDash && (source->dashOn > 0.)) {
+            solid = *source;
+            solid.dashOn = 0.;
+            source = &solid;
+        }
+        const OverlayDrawList::Primitive& p = *source;
         const Rgba color = resolveColor(p.color, state);
         switch (p.type) {
         case OverlayDrawList::ePrimitiveTypePoints:
@@ -174,12 +233,7 @@ NodeOverlayRenderer::tessellate(const OverlayDrawList& list,
             segments.clear();
             filled.clear();
             OverlayDrawList::expandGeometry(p, list, pixelScaleX, pixelScaleY, &segments, &filled);
-            if (!segments.empty()) {
-                t.begin(GL_LINES, p.width, p.smooth, p.shadow);
-                for (const OverlayDrawList::Point& v : segments) {
-                    t.vertex(v, color);
-                }
-            }
+            t.lineStrips(segments, color, p.width, p.smooth, p.shadow);
             if (!filled.empty()) {
                 t.begin(GL_TRIANGLES, 0.f, false, p.shadow);
                 for (const OverlayDrawList::Point& v : filled) {
@@ -232,42 +286,169 @@ NodeOverlayRenderer::isUploaded(const OverlayDrawList& list,
     return _uploaded && _vbo && (_uploadedBuildId == list.buildId()) && sameScale && (_uploadedState.hoveredHandle == state.hoveredHandle) && (_uploadedState.pressedHandle == state.pressedHandle) && (_uploadedState.nodeR == state.nodeR) && (_uploadedState.nodeG == state.nodeG) && (_uploadedState.nodeB == state.nodeB);
 }
 
+namespace {
+unsigned long long s_stateSetups = 0;
+
+void
+setEnabled(GLenum cap,
+           bool enable,
+           bool* known,
+           bool* current)
+{
+    if (*known && (*current == enable)) {
+        return;
+    }
+    if (enable) {
+        glEnable(cap);
+    } else {
+        glDisable(cap);
+    }
+    *known = true;
+    *current = enable;
+}
+} // anon namespace
+
+NodeOverlayRenderer::PassState::PassState()
+    : active(false)
+    , pixelScaleX(1.)
+    , pixelScaleY(1.)
+    , screenPixelRatio(1.)
+    , shadowX(0.)
+    , shadowY(0.)
+    , noSmooth(false)
+    , noShadow(false)
+    , current()
+{
+    current.forget();
+}
+
+void
+NodeOverlayRenderer::PassState::Current::forget()
+{
+    lineSmoothKnown = false;
+    lineSmooth = false;
+    pointSmoothKnown = false;
+    pointSmooth = false;
+    lineWidthKnown = false;
+    lineWidth = 0.f;
+    pointSizeKnown = false;
+    pointSize = 0.f;
+    arraysEnabled = false;
+    arrayBufferKnown = false;
+    arrayBuffer = 0;
+    vertexPointerKnown = false;
+    vertexPointerBuffer = 0;
+    colorPointerKnown = false;
+    colorPointerBuffer = 0;
+    colorPointerOffset = 0;
+}
+
+unsigned long long
+NodeOverlayRenderer::stateSetups()
+{
+    return s_stateSetups;
+}
+
+void
+NodeOverlayRenderer::beginPass(PassState* pass,
+                               OverlaySupport* viewport)
+{
+    assert(pass && !pass->active && viewport);
+    OverlayDrawProbe* drawProbe = OverlayDrawProbe::instance();
+    const double setupStartMs = drawProbe ? OverlayDrawProbe::nowMs() : 0.;
+    ++s_stateSetups;
+
+    viewport->getPixelScale(pass->pixelScaleX, pass->pixelScaleY);
+    double viewportW, viewportH;
+    viewport->getViewportSize(viewportW, viewportH);
+    pass->screenPixelRatio = 1.;
+#ifdef OFX_EXTENSIONS_NATRON
+    pass->screenPixelRatio = viewport->getScreenPixelRatio();
+#endif
+
+    GLdouble projection[16];
+    glGetDoublev(GL_PROJECTION_MATRIX, projection);
+    pass->shadowX = (projection[0] * viewportW != 0.) ? 2. / (projection[0] * viewportW) : 0.;
+    pass->shadowY = (projection[5] * viewportH != 0.) ? 2. / (projection[5] * viewportH) : 0.;
+
+    glPushAttrib(GL_ENABLE_BIT | GL_LINE_BIT | GL_POINT_BIT | GL_CURRENT_BIT | GL_COLOR_BUFFER_BIT | GL_HINT_BIT);
+    glPushClientAttrib(GL_CLIENT_VERTEX_ARRAY_BIT);
+
+    pass->current.forget();
+    glDisable(GL_LINE_STIPPLE);
+    glDisable(GL_TEXTURE_2D);
+    const OverlayDrawProbe::GlSwitch glSwitch = OverlayDrawProbe::glSwitch();
+    pass->noSmooth = glSwitch == OverlayDrawProbe::eGlSwitchNoSmooth;
+    pass->noShadow = glSwitch == OverlayDrawProbe::eGlSwitchNoShadow;
+    setEnabled(GL_LINE_SMOOTH, !pass->noSmooth, &pass->current.lineSmoothKnown, &pass->current.lineSmooth);
+    glHint(GL_LINE_SMOOTH_HINT, GL_DONT_CARE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    pass->active = true;
+
+    if (drawProbe) {
+        drawProbe->noteDrawSetup(OverlayDrawProbe::nowMs() - setupStartMs);
+    }
+}
+
+void
+NodeOverlayRenderer::endPass(PassState* pass)
+{
+    assert(pass && pass->active);
+    if (!pass->current.arrayBufferKnown || (pass->current.arrayBuffer != 0)) {
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+    }
+    glPopClientAttrib();
+    glPopAttrib();
+    pass->current.forget();
+    pass->active = false;
+    glCheckError();
+}
+
 void
 NodeOverlayRenderer::draw(const OverlayDrawList& list,
                           const OverlayDrawState& state,
                           OverlaySupport* viewport)
 {
+    draw(list, state, viewport, nullptr);
+}
+
+void
+NodeOverlayRenderer::draw(const OverlayDrawList& list,
+                          const OverlayDrawState& state,
+                          OverlaySupport* viewport,
+                          const PassState* pass)
+{
     if (list.empty() || !viewport) {
         return;
     }
+    if (pass && pass->active) {
+        drawInPass(list, state, viewport, *pass);
 
-    double pixelScaleX, pixelScaleY;
-    viewport->getPixelScale(pixelScaleX, pixelScaleY);
-    double viewportW, viewportH;
-    viewport->getViewportSize(viewportW, viewportH);
-    double screenPixelRatio = 1.;
-#ifdef OFX_EXTENSIONS_NATRON
-    screenPixelRatio = viewport->getScreenPixelRatio();
-#endif
+        return;
+    }
+    PassState own;
+    beginPass(&own, viewport);
+    drawInPass(list, state, viewport, own);
+    endPass(&own);
+}
 
-    GLdouble projection[16];
-    glGetDoublev(GL_PROJECTION_MATRIX, projection);
-    // How far to move GL_PROJECTION to shift the drawing by exactly one screen pixel.
-    const double shadowX = (projection[0] * viewportW != 0.) ? 2. / (projection[0] * viewportW) : 0.;
-    const double shadowY = (projection[5] * viewportH != 0.) ? 2. / (projection[5] * viewportH) : 0.;
-
-    glPushAttrib(GL_ENABLE_BIT | GL_LINE_BIT | GL_POINT_BIT | GL_CURRENT_BIT | GL_COLOR_BUFFER_BIT | GL_HINT_BIT);
-    glPushClientAttrib(GL_CLIENT_VERTEX_ARRAY_BIT);
-
-    glDisable(GL_LINE_STIPPLE);
-    glDisable(GL_TEXTURE_2D);
-    glEnable(GL_LINE_SMOOTH);
-    glHint(GL_LINE_SMOOTH_HINT, GL_DONT_CARE);
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+void
+NodeOverlayRenderer::drawInPass(const OverlayDrawList& list,
+                                const OverlayDrawState& state,
+                                OverlaySupport* viewport,
+                                const PassState& pass)
+{
+    OverlayDrawProbe* drawProbe = OverlayDrawProbe::instance();
+    const double setupStartMs = drawProbe ? OverlayDrawProbe::nowMs() : 0.;
+    const double pixelScaleX = pass.pixelScaleX;
+    const double pixelScaleY = pass.pixelScaleY;
+    const bool noSmooth = pass.noSmooth;
+    const bool noShadow = pass.noShadow;
+    PassState::Current& current = pass.current;
 
     if (!isUploaded(list, state, pixelScaleX, pixelScaleY)) {
-        tessellate(list, state, pixelScaleX, pixelScaleY, &_positions, &_colors, &_shadowColors, &_batches);
+        tessellate(list, state, pixelScaleX, pixelScaleY, &_positions, &_colors, &_shadowColors, &_batches, &_runFirsts, &_runCounts);
         _uploadedPositionBytes = _positions.size() * sizeof(float);
         _uploadedColorBytes = _colors.size() * sizeof(float);
         if (!_positions.empty()) {
@@ -277,6 +458,8 @@ NodeOverlayRenderer::draw(const OverlayDrawList& list,
                 _vbo = id;
             }
             glBindBuffer(GL_ARRAY_BUFFER, _vbo);
+            current.arrayBufferKnown = true;
+            current.arrayBuffer = _vbo;
             glBufferData(GL_ARRAY_BUFFER, _uploadedPositionBytes + 2 * _uploadedColorBytes, 0, GL_DYNAMIC_DRAW);
             glBufferSubData(GL_ARRAY_BUFFER, 0, _uploadedPositionBytes, _positions.data());
             glBufferSubData(GL_ARRAY_BUFFER, _uploadedPositionBytes, _uploadedColorBytes, _colors.data());
@@ -296,12 +479,25 @@ NodeOverlayRenderer::draw(const OverlayDrawList& list,
 
     const bool hasVertices = (_uploadedPositionBytes > 0) && _vbo;
     if (hasVertices) {
-        glBindBuffer(GL_ARRAY_BUFFER, _vbo);
-        glEnableClientState(GL_VERTEX_ARRAY);
-        glEnableClientState(GL_COLOR_ARRAY);
-        glVertexPointer(2, GL_FLOAT, 0, (const GLvoid*)0);
+        if (!current.arrayBufferKnown || (current.arrayBuffer != _vbo)) {
+            glBindBuffer(GL_ARRAY_BUFFER, _vbo);
+            current.arrayBufferKnown = true;
+            current.arrayBuffer = _vbo;
+        }
+        if (!current.arraysEnabled) {
+            glEnableClientState(GL_VERTEX_ARRAY);
+            glEnableClientState(GL_COLOR_ARRAY);
+            current.arraysEnabled = true;
+        }
+        if (!current.vertexPointerKnown || (current.vertexPointerBuffer != _vbo)) {
+            glVertexPointer(2, GL_FLOAT, 0, (const GLvoid*)0);
+            current.vertexPointerKnown = true;
+            current.vertexPointerBuffer = _vbo;
+        }
     }
 
+    // Every list pushes and pops the projection rather than translating it back, so a pass of
+    // many lists cannot accumulate rounding in it.
     glMatrixMode(GL_PROJECTION);
     glPushMatrix();
     glMatrixMode(GL_MODELVIEW);
@@ -314,42 +510,59 @@ NodeOverlayRenderer::draw(const OverlayDrawList& list,
         order = list.drawOrder();
     }
 
+    if (drawProbe) {
+        drawProbe->noteDrawSetup(OverlayDrawProbe::nowMs() - setupStartMs);
+    }
+
     for (int l = 0; l < 2; ++l) {
         const bool shadowPass = (l == 0);
         glMatrixMode(GL_PROJECTION);
         if (shadowPass) {
-            glTranslated(shadowX, -shadowY, 0);
+            glTranslated(pass.shadowX, -pass.shadowY, 0);
         } else {
-            glTranslated(-shadowX, shadowY, 0);
+            glTranslated(-pass.shadowX, pass.shadowY, 0);
         }
         glMatrixMode(GL_MODELVIEW);
 
         if (hasVertices) {
-            const std::uintptr_t colorOffset = _uploadedPositionBytes + (shadowPass ? _uploadedColorBytes : 0);
-            glColorPointer(4, GL_FLOAT, 0, (const GLvoid*)colorOffset);
+            const std::size_t colorOffset = _uploadedPositionBytes + (shadowPass ? _uploadedColorBytes : 0);
+            if (!current.colorPointerKnown || (current.colorPointerBuffer != _vbo) || (current.colorPointerOffset != colorOffset)) {
+                glColorPointer(4, GL_FLOAT, 0, (const GLvoid*)(std::uintptr_t)colorOffset);
+                current.colorPointerKnown = true;
+                current.colorPointerBuffer = _vbo;
+                current.colorPointerOffset = colorOffset;
+            }
             for (const Batch& b : _batches) {
-                if ((shadowPass && !b.shadow) || (b.count == 0)) {
+                if ((shadowPass && (!b.shadow || noShadow)) || (b.count == 0)) {
                     continue;
                 }
+                const float width = b.width * (float)pass.screenPixelRatio;
                 if (b.mode == GL_POINTS) {
-                    if (b.smooth) {
-                        glEnable(GL_POINT_SMOOTH);
-                    } else {
-                        glDisable(GL_POINT_SMOOTH);
+                    setEnabled(GL_POINT_SMOOTH, b.smooth && !noSmooth, &current.pointSmoothKnown, &current.pointSmooth);
+                    if (!current.pointSizeKnown || (current.pointSize != width)) {
+                        glPointSize(width);
+                        current.pointSizeKnown = true;
+                        current.pointSize = width;
                     }
-                    glPointSize(b.width * (float)screenPixelRatio);
-                } else if (b.mode == GL_LINES) {
-                    if (b.smooth) {
-                        glEnable(GL_LINE_SMOOTH);
-                    } else {
-                        glDisable(GL_LINE_SMOOTH);
+                } else if (b.mode == GL_LINE_STRIP) {
+                    setEnabled(GL_LINE_SMOOTH, b.smooth && !noSmooth, &current.lineSmoothKnown, &current.lineSmooth);
+                    if (!current.lineWidthKnown || (current.lineWidth != width)) {
+                        glLineWidth(width);
+                        current.lineWidthKnown = true;
+                        current.lineWidth = width;
                     }
-                    glLineWidth(b.width * (float)screenPixelRatio);
                 }
-                glDrawArrays(b.mode, b.first, b.count);
+                if (b.mode == GL_LINE_STRIP) {
+                    glMultiDrawArrays(GL_LINE_STRIP, _runFirsts.data() + b.runFirst, _runCounts.data() + b.runFirst, b.runCount);
+                } else {
+                    glDrawArrays(b.mode, b.first, b.count);
+                }
+                ++_drawCalls;
+                _drawnVertices += (unsigned long long)b.count;
             }
         }
 
+        bool drewText = false;
         for (std::size_t index : order) {
             const OverlayDrawList::Primitive& p = primitives[index];
             if ((p.type != OverlayDrawList::ePrimitiveTypeText) || (shadowPass && !p.shadow)) {
@@ -363,19 +576,18 @@ NodeOverlayRenderer::draw(const OverlayDrawList& list,
             } else {
                 viewport->renderText(x, y, p.text, c.r, c.g, c.b);
             }
+            drewText = true;
+        }
+        if (drewText) {
+            // A viewport's text drawing is free to change any of it.
+            current.forget();
         }
     }
 
     glMatrixMode(GL_PROJECTION);
     glPopMatrix();
     glMatrixMode(GL_MODELVIEW);
-
-    if (hasVertices) {
-        glBindBuffer(GL_ARRAY_BUFFER, 0);
-    }
-    glPopClientAttrib();
-    glPopAttrib();
     glCheckError();
-} // NodeOverlayRenderer::draw
+} // NodeOverlayRenderer::drawInPass
 
 NATRON_NAMESPACE_EXIT

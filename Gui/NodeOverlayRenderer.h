@@ -54,9 +54,77 @@ public:
     ~NodeOverlayRenderer();
 
     /**
+     * @brief The GL state set up once for a run of lists drawn back to back, and a record of the
+     * per-batch state those draws have set, so a call that would set a value already set is
+     * skipped. Between beginPass() and endPass() nothing but draw() with the pass may touch GL
+     * state other than the modelview matrix.
+     **/
+    struct PassState {
+        PassState();
+
+        bool active;
+        double pixelScaleX;
+        double pixelScaleY;
+        double screenPixelRatio;
+        // How far to move GL_PROJECTION to shift the drawing by exactly one screen pixel.
+        double shadowX;
+        double shadowY;
+        bool noSmooth;
+        bool noShadow;
+
+        // What the draws in the pass have left set, each valid only while its known flag is set.
+        struct Current {
+            bool lineSmoothKnown;
+            bool lineSmooth;
+            bool pointSmoothKnown;
+            bool pointSmooth;
+            bool lineWidthKnown;
+            float lineWidth;
+            bool pointSizeKnown;
+            float pointSize;
+            bool arraysEnabled;
+            bool arrayBufferKnown;
+            unsigned int arrayBuffer;
+            bool vertexPointerKnown;
+            unsigned int vertexPointerBuffer;
+            bool colorPointerKnown;
+            unsigned int colorPointerBuffer;
+            std::size_t colorPointerOffset;
+
+            void forget();
+        };
+
+        mutable Current current;
+    };
+
+    /**
+     * @brief Reads the viewport's pixel scale, size and screen pixel ratio and the projection
+     * once, saves the attribute and client-attribute state and sets the enables every list
+     * shares. The context must be current.
+     **/
+    static void beginPass(PassState* pass, OverlaySupport* viewport);
+
+    /**
+     * @brief Restores the state beginPass() saved.
+     **/
+    static void endPass(PassState* pass);
+
+    /**
      * @brief Draws list with the current matrices. The context must be current.
      **/
     void draw(const OverlayDrawList& list, const OverlayDrawState& state, OverlaySupport* viewport);
+
+    /**
+     * @brief Draws list inside pass, using its values and state instead of querying and setting
+     * up its own. With no pass, or one not begun, the same as draw() without one.
+     **/
+    void draw(const OverlayDrawList& list, const OverlayDrawState& state, OverlaySupport* viewport, const PassState* pass);
+
+    /**
+     * @brief How many times any renderer has set up the GL state for drawing, once per pass or
+     * once per draw outside one, for tests.
+     **/
+    static unsigned long long stateSetups();
 
     /**
      * @brief Deletes the vertex buffer. The context must be current.
@@ -71,6 +139,20 @@ public:
         return _uploads;
     }
 
+    /**
+     * @brief The vertices and draw calls (glDrawArrays or glMultiDrawArrays) draw() has submitted
+     * so far, shadow and colour passes both, for tests and the draw probe.
+     **/
+    unsigned long long drawnVertices() const
+    {
+        return _drawnVertices;
+    }
+
+    unsigned long long drawCalls() const
+    {
+        return _drawCalls;
+    }
+
     struct Batch {
         unsigned int mode;
         int first;
@@ -78,13 +160,18 @@ public:
         float width;
         bool smooth;
         bool shadow;
+        // GL_LINE_STRIP batches: their strips' firsts and counts, [runFirst, runFirst + runCount) of
+        // the run arrays tessellate() fills.
+        int runFirst;
+        int runCount;
     };
 
     /**
      * @brief Turns list into vertices and the draw calls over them, merging neighbouring
      * primitives drawn with the same state into one call, for a view where one screen pixel is
      * pixelScaleX by pixelScaleY canonical units. Positions are xy pairs, colours rgba;
-     * shadowColors are the colours black with the same alphas.
+     * shadowColors are the colours black with the same alphas. Lines come out as GL_LINE_STRIP
+     * batches, each one glMultiDrawArrays call over the strips in runFirsts and runCounts.
      **/
     static void tessellate(const OverlayDrawList& list,
                            const OverlayDrawState& state,
@@ -93,13 +180,19 @@ public:
                            std::vector<float>* positions,
                            std::vector<float>* colors,
                            std::vector<float>* shadowColors,
-                           std::vector<Batch>* batches);
+                           std::vector<Batch>* batches,
+                           std::vector<int>* runFirsts,
+                           std::vector<int>* runCounts);
 
 private:
+    void drawInPass(const OverlayDrawList& list, const OverlayDrawState& state, OverlaySupport* viewport, const PassState& pass);
+
     bool isUploaded(const OverlayDrawList& list, const OverlayDrawState& state, double pixelScaleX, double pixelScaleY) const;
 
     unsigned int _vbo;
     unsigned long long _uploads;
+    unsigned long long _drawnVertices;
+    unsigned long long _drawCalls;
     bool _uploaded;
     unsigned long long _uploadedBuildId;
     OverlayDrawState _uploadedState;
@@ -113,6 +206,8 @@ private:
     std::vector<float> _colors;
     std::vector<float> _shadowColors;
     std::vector<Batch> _batches;
+    std::vector<int> _runFirsts;
+    std::vector<int> _runCounts;
 };
 
 NATRON_NAMESPACE_EXIT

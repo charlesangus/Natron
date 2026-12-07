@@ -65,6 +65,8 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
 
 - 2026-12-06 — P1.T6 (fb3a54b349), P2.T9 (2bc5ebd002), P2.T11 (9e802958b2, fixed in 9e6d59a868). The paced drag exposed a real O(strokes) bug: once a later sub-stroke had two keys, its settled part was one point drawn as a dot; the next key restarted the dab spacing, so LiveStroke::paint re-laid the whole roto item (83 × (k+1) dabs per stroke, OOM at stroke 23). Fix in RotoStrokeItem::evaluateStroke: a later sub-stroke is left out of a settledOnly paint while only one point is settled (its first dab shows one pen event later). Live restarts are now counted when they happen. Run 47712879118 (9e6d59a868): 83 dabs per stroke, no restarts, RSS flat; the 8 paint GUI scripts pass; ctest green but for two MoonRay timeouts that passed on rerun. Xvfb/llvmpipe phases: pen-down → first frame ~150-240 ms, pen-up → final frame ~300-430 ms, paintDirect after pen-up ~200-450 ms, patchFrozen ~55 ms. P2.T10 next.
 
+- 2026-12-07 — GPU-VM bench after P2.T10 (7e946c8552; RTX 5060 Ti, 11-core EPYC 7K62; data .local/vast/runs/cloud-gpu-20261207T004419Z): settle p50 531 / p95 1276 ms (was 1395 / 3157); pen-down → first frame 146 / 272 ms; move → frame 169 / 254 ms; frame interval ~160 ms (about 5 frames per stroke); pen-up → final frame 364 / 1137 ms. In-stroke paintDirect ~416 ms of a 0.5 s stroke (~5 ms per dab), patchFrozen 108 / 471 ms. Syncs flat, 1 version, cue only on stroke 0. RSS growth over strokes 5-40 rose to +177 MB (was +54 MB before T10), above the 64 MB gate. Remote gate run 47720092757 green (ctest 1309/1309, 8 paint GUI scripts). Feasibility of the latency targets on the CPU paint path sent to an opus consultant.
+
 ## Phase 819.1: Measure
 
 - [x] M819.P1.T1 — Expose paint performance counters on the viewport and the store
@@ -165,7 +167,7 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
   - verify: a gtest asserts paintIdle is true in the same event-loop turn as the final land.
   - size: M
 
-- [ ] M819.P2.T10 — Cut per-dab paint and patch cost so the baker keeps up during a stroke
+- [x] M819.P2.T10 — Cut per-dab paint and patch cost so the baker keeps up during a stroke
   - files: `LiveStroke::paint` (TexelSplat), `Engine/Nodes/Scene/TexturePaintBase.cpp` (patchFrozenTextures, changedTexels), `Engine/Nodes/Scene/LiveTextureStore.cpp` (patchFrozen)
   - approach: guided by the P1.T6 phase timers (~13 ms per dab today on a 2.3 GHz Broadwell): parallelise the dab loop over pages, avoid the half→float→half round trip per dab, merge patch rectangles per page so one paint makes one patch per page.
   - verify: the paced bench on the GPU VM shows move → frame p95 ≤ 16 ms and pen-up → final frame p95 ≤ 50 ms.

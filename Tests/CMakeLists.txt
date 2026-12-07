@@ -282,6 +282,7 @@ set(Tests_SOURCES
     ViewerMarkerCategories_Test.cpp
     ViewerScheduler_Test.cpp
     ViewerStaleState_Test.cpp
+    RefiningOutputCache_Test.cpp
     ProjectOCIODefaults_Test.cpp
     ProjectOCIOPlugins_Test.cpp
     ProjectOCIO_Test.cpp

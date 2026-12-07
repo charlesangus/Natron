@@ -338,3 +338,5 @@ How a phase is dropped: an option counts as a gain when its target configs' mean
   | surface 5M, s4, 0/s | — | — | solve 1259 → 627 ms | 659 → 32 | 536 → 536 |
 
   Readback is now the dominant cost (P2.T6 targets its host build).
+- 2026-12-07 — Frame 2 of a solve births on the CPU by design: the start frame's particles lack `life` and `pscale`, which the first births add (`eParticleGpuAppendColumns` path); tests pin frame 2 to 0 GPU births and check batching/GPU births from frame 3 (opus fixer).
+- 2026-12-07 — **Disabled-node pass-through fixed here (PM):** a disabled node passed through any input labelled "Source" (`Node::getPreferredInput`), so a disabled ParticleEmit output its emitter geometry instead of the particles; F19 - Particles must not ship with it. Native nodes now declare their pass-through input; audited across native nodes.

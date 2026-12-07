@@ -829,7 +829,7 @@ future core work has solid ground to build on.
 | M753 | Time Nodes On Geometry | todo | M726 |  | E9 |  | | [M753-time-nodes-on-geometry.md](PLAN/MILESTONES/M753-time-nodes-on-geometry.md) |
 | M754 | Time Nodes On USD Scenes | todo | M726, M753 |  | E9 |  | | [M754-time-nodes-on-usd-scenes.md](PLAN/MILESTONES/M754-time-nodes-on-usd-scenes.md) |
 | M755 | hdMoonray Image Counter | todo | M725 |  | E9 |  | | [M755-hdmoonray-image-counter.md](PLAN/MILESTONES/M755-hdmoonray-image-counter.md) |
-| M756 | EdgePush GPU Edge Mask | todo | M238 |  | E3 | F39 | | [M756-edgepush-gpu-edge-mask.md](PLAN/MILESTONES/M756-edgepush-gpu-edge-mask.md) |
+| M756 | EdgePush GPU Edge Mask | doing | M238 | natron-executor-6 | E3 | F39 | | [M756-edgepush-gpu-edge-mask.md](PLAN/MILESTONES/M756-edgepush-gpu-edge-mask.md) |
 | M757 | ONNX Runtime Live Source | done | - | natron-executor-3 | E2 |  | | [M757-onnx-runtime-live-source.md](PLAN/MILESTONES/M757-onnx-runtime-live-source.md) |
 | M758 | Skip-Latest Abort-Everything Fix | done | M712 | natron-executor-1 | E14 |  | | [M758-skip-latest-abort-everything-fix.md](PLAN/MILESTONES/M758-skip-latest-abort-everything-fix.md) |
 | M759 | RawDemosaic Zoomed-Out Mask Note | todo | - |  | E17 |  | | [M759-rawdemosaic-zoomed-out-mask-note.md](PLAN/MILESTONES/M759-rawdemosaic-zoomed-out-mask-note.md) |

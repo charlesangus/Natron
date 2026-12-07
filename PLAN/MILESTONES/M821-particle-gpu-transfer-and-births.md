@@ -278,7 +278,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
 
 ## Phase 821.6: Final bench and docs
 
-- [ ] M821.P6.T1 — Document the profile, residency and GPU births
+- [x] M821.P6.T1 — Document the profile, residency and GPU births
   - files: `Engine/Nodes/Particles/docs/ParticleLoopEnd.md`, `Engine/Nodes/Particles/docs/ParticleEmit.md`, `tools/bench/README.md`
   - approach:
     - Describe what runs on the GPU, when births fall back to the CPU, and that Reset Simulation and upstream edits release device memory.

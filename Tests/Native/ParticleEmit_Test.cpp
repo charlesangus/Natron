@@ -1101,8 +1101,14 @@ TEST_F(ParticleEmitTest, SourceThroughABeginWarns)
     disconnectNodes(lifted, emitter, true);
     connectNodes(primitive(eGeoShapeGrid), emitter, 1, true);
     ASSERT_TRUE(pull(sim, kStartFrame + 4) != NULL);
+    // getPersistentMessage appends, and a clear leaves the type of the message it removed.
+    message.clear();
     emitter->getPersistentMessage(&message, &type, false);
-    EXPECT_NE((int)eMessageTypeWarning, type) << message.toStdString();
+    EXPECT_FALSE(message.contains(QString::fromUtf8("directly to Source"))) << message.toStdString();
+    if (!message.isEmpty()) {
+        EXPECT_NE((int)eMessageTypeWarning, type) << message.toStdString();
+    }
+    EXPECT_TRUE(std::dynamic_pointer_cast<ParticleEmit>(emitter->getEffectInstance())->beginOnSource().empty());
 }
 
 TEST_F(ParticleEmitTest, SourceDirectDoesNotWarn)

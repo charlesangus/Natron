@@ -214,6 +214,10 @@ firstFreeLoopBlockNumber(const NodeCollectionPtr& collection,
 
     if (collection) {
         for (const NodePtr& node : collection->getNodes()) {
+            // A deleted node stays deactivated in the collection for undo; like node naming, its name is free.
+            if (!node->isActivated()) {
+                continue;
+            }
             taken.insert(node->getScriptName_mt_safe());
             // An empty Loop Name stands for the node's script name, already taken above.
             KnobStringPtr loopName = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(kGeoSolverEndParamLoopName));

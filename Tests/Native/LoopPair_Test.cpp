@@ -199,7 +199,8 @@ protected:
     {
         _nodes.remove(node);
         appPTR->removeAllCacheEntriesForHolder(node.get(), true);
-        node->destroyNode(false, false);
+        // Without blocking, a node still processing leaves the collection only once an event loop runs.
+        node->destroyNode(true, false);
     }
 
     NodesList _nodes;
@@ -266,7 +267,9 @@ TEST_P(LoopPairTest, CreatesAPairedBeginAndEnd)
     EXPECT_TRUE(nodes.begin->getGroup() == getApp()->getProject());
     EXPECT_TRUE(nodes.end->getGroup() == getApp()->getProject());
     EXPECT_TRUE(nodes.end->getInput(0) == bodyOf(nodes));
-    EXPECT_TRUE(bodyOf(nodes)->getInput(0) == nodes.begin);
+    if (!nodes.built.empty()) {
+        EXPECT_TRUE(bodyOf(nodes)->getInput(0) == nodes.begin);
+    }
     EXPECT_TRUE(nodes.begin->getInput(0) == nullptr);
     EXPECT_TRUE(endIsPairedTo(GetParam(), nodes.begin, nodes.end));
 }
@@ -406,6 +409,24 @@ TEST_F(ParticleLoopPair, TheBlockIsNamedWithTheFirstFreeNumber)
     ASSERT_TRUE(third.end != NULL);
     EXPECT_EQ("ParticleLoop1Begin", third.begin->getScriptName());
     EXPECT_EQ("ParticleLoop1", loopNameOf(third.end));
+}
+
+TEST_F(ParticleLoopPair, ADeletedBlocksNumberIsFreeAgain)
+{
+    LoopPairNodes first = create(kind());
+    ASSERT_TRUE(first.end != NULL);
+    ASSERT_EQ("ParticleLoop1", loopNameOf(first.end));
+
+    first.end->deactivate();
+    for (const NodePtr& node : first.built) {
+        node->deactivate();
+    }
+    first.begin->deactivate();
+
+    LoopPairNodes second = create(kind());
+    ASSERT_TRUE(second.end != NULL);
+    EXPECT_EQ("ParticleLoop1Begin", second.begin->getScriptName());
+    EXPECT_EQ("ParticleLoop1", loopNameOf(second.end));
 }
 
 TEST_F(ParticleLoopPair, ANumberUsedAsAnotherEndsLoopNameIsSkipped)

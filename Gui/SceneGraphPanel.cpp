@@ -2526,9 +2526,9 @@ SceneGraphPanel::SceneGraphPanel(Gui* gui)
             if (action == QString::fromUtf8("geometry")) {
                 addGeometryMenu(button);
             }
-            const std::pair<QString, QToolButton*> entry = _imp->bulkButtons.back();
-            QObject::connect(button, &QToolButton::clicked, this, [this, entry]() {
-                _imp->runBulk(_imp->bulkActionOf(entry), getSelection(), _imp->bulkScopeName());
+            const std::pair<QString, QToolButton*> bulkEntry = _imp->bulkButtons.back();
+            QObject::connect(button, &QToolButton::clicked, this, [this, bulkEntry]() {
+                _imp->runBulk(_imp->bulkActionOf(bulkEntry), getSelection(), _imp->bulkScopeName());
             });
             bulkLayout->addWidget(button);
         }

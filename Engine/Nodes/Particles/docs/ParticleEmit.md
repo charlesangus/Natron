@@ -153,6 +153,15 @@ Connect the emitter geometry directly to Source. A Source that reaches a Particl
 whether its own or an enclosing loop's, carries the previous frame's particles, which then become the
 geometry new particles are born from: the node shows a warning saying so and keeps cooking.
 
+A ParticleEmit created on its own from the menu with a node selected takes that node on
+Particles, its main input, as it would follow a ParticleLoopBegin or another node of the loop
+body; connect the emitter geometry to Source by hand. Choosing **ParticleLoop** instead puts the
+selected geometry on Source.
+
+With nothing on Source, no particle is born: the particles on Particles pass through, and the node
+shows a message saying Source is empty. ParticleLoop with nothing selected builds the emitter
+that way, so the loop runs until Source is connected.
+
 ## Example
 
 Select a grid and choose ParticleLoop from the Nodes menu: ParticleEmit takes the grid on Source.

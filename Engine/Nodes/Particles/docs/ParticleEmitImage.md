@@ -66,5 +66,5 @@ To make sparks fly off a title:
 1. A Text node draws the title.
 2. A ParticleLoopBegin starts the stream, with nothing on Initial Particles.
 3. A ParticleEmitImage takes the stream on Particles and the Text on Image, with Life 1.
-4. A GeoWrangle over Points blows them: `v@force += {30, 60, 0};`
+4. A ParticleWrangle blows them: `v@force += {30, 60, 0};`
 5. A ParticleLoopEnd with Space 2D closes the loop.

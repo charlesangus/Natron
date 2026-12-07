@@ -1511,3 +1511,65 @@ TEST_F(ParticleEmitTest, VolumeBirthsMatchInGpuPlan)
         }
     }
 }
+
+TEST_F(ParticleEmitTest, AnEmptySourceGivesNoBirthAndAnInfoInTheGpuPlan)
+{
+    NodePtr emitter = add(PLUGINID_NATRON_PARTICLEEMIT);
+    ASSERT_TRUE(emitter != NULL);
+    const std::shared_ptr<ParticleEmit> effect = std::dynamic_pointer_cast<ParticleEmit>(emitter->getEffectInstance());
+    ASSERT_TRUE(effect != NULL);
+
+    const GeoDetailConstPtr rendered = pull(emitter, kStartFrame);
+    ASSERT_TRUE(rendered != NULL);
+    EXPECT_EQ((GeoIndex)0, rendered->pointCount());
+
+    GeoDetailBuilder particles;
+    std::unique_ptr<ParticleGpuBirths> births;
+    std::string error;
+    {
+        ParallelRenderArgsSetter frameRenderArgs(kStartFrame,
+                                                 ViewIdx(0),
+                                                 true /*isRenderUserInteraction*/,
+                                                 false /*isSequential*/,
+                                                 AbortableRenderInfo::create(true, 0),
+                                                 emitter,
+                                                 0 /*textureIndex*/,
+                                                 getApp()->getTimeLine().get(),
+                                                 NodePtr(),
+                                                 false /*isAnalysis*/,
+                                                 false /*draftMode*/,
+                                                 RenderStatsPtr());
+        ParticleGpuEmitArgs args;
+        args.time = kStartFrame;
+        args.view = ViewIdx(0);
+        args.byPassCache = true;
+        ASSERT_TRUE(effect->gpuBirths(args, &births, &error)) << error;
+        EXPECT_TRUE(!births);
+        ASSERT_TRUE(effect->gpuEmit(particles, args, &error)) << error;
+    }
+    EXPECT_EQ((GeoIndex)0, particles.detail().pointCount());
+
+    QString message;
+    int type = 0;
+    emitter->getPersistentMessage(&message, &type, false);
+    EXPECT_EQ((int)eMessageTypeInfo, type) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("Source"))) << message.toStdString();
+}
+
+TEST_F(ParticleEmitTest, ALoopWithAnEmptySourceSolvesWithoutError)
+{
+    NodePtr emitter;
+    NodePtr sim = birthSolver(&emitter);
+    ASSERT_TRUE(sim != NULL);
+    disconnectNodes(emitter->getInput(1), emitter, true);
+
+    for (int frame = 2; frame <= 4; ++frame) {
+        const GeoDetailConstPtr detail = pull(sim, (double)frame);
+        ASSERT_TRUE(detail != NULL) << frame;
+        EXPECT_EQ((GeoIndex)0, detail->pointCount()) << frame;
+    }
+    QString message;
+    int type = 0;
+    emitter->getPersistentMessage(&message, &type, false);
+    EXPECT_EQ((int)eMessageTypeInfo, type) << message.toStdString();
+}

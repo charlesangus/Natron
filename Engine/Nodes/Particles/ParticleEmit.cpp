@@ -1487,6 +1487,28 @@ ParticleEmit::onScriptNameChanged(const std::string& /*fullyQualifiedName*/)
     }
 }
 
+namespace {
+// A loop built with nothing selected has no Source yet: it must still run and pass its particles
+// through, as an emitter whose Source has no points does.
+bool
+particleEmitNoSource(GeoDetailBuilder& particles,
+                     ParticleEmitResult* result,
+                     std::string* error)
+{
+    *result = ParticleEmitResult();
+    try {
+        GeoParticleBirth::prepare(particles);
+    } catch (const std::exception& e) {
+        *error = std::string("ParticleEmit: ") + e.what();
+
+        return false;
+    }
+    result->info = "ParticleEmit: nothing is connected to Source, so no particle is born.";
+
+    return true;
+}
+} // anonymous namespace
+
 StatusEnum
 ParticleEmit::renderGeometry(const GeoRenderActionArgs& args,
                              GeoDetailConstPtr* outputDetail,
@@ -1498,14 +1520,6 @@ ParticleEmit::renderGeometry(const GeoRenderActionArgs& args,
     const GeoDetailConstPtr first = args.getInputDetail(1, before);
     const GeoDetailConstPtr second = (after != before) ? args.getInputDetail(1, after) : first;
     const GeoDetailConstPtr source = particleEmitInterpolate(first, second, args.time - before);
-
-    if (!source) {
-        if (errorMessage) {
-            *errorMessage = tr("ParticleEmit needs geometry on its Source input.").toStdString();
-        }
-
-        return eStatusFailed;
-    }
 
     // Outside a particle solver a step is a frame, the frame at the time rendered.
     const RenderContextPtr context = getCurrentRenderContext();
@@ -1524,6 +1538,10 @@ ParticleEmit::renderGeometry(const GeoRenderActionArgs& args,
     const GeoBuildFunc birth = [&](GeoDetailBuilder& particles,
                                    std::string* error) {
         try {
+            if (!source) {
+                return particleEmitNoSource(particles, &result, error) ? eStatusOK : eStatusFailed;
+            }
+
             return particleEmitBirth(particles, *source, params, step, &result, error, isAborted) ? eStatusOK : eStatusFailed;
         } catch (const std::exception& e) {
             *error = std::string("ParticleEmit: ") + e.what();
@@ -1667,20 +1685,21 @@ ParticleEmit::gpuEmit(GeoDetailBuilder& particles,
         return false;
     }
     const GeoDetailConstPtr source = particleEmitInterpolate(first, second, args.time - before);
-    if (!source) {
-        *error = tr("ParticleEmit needs geometry on its Source input.").toStdString();
-
-        return false;
-    }
     if (args.aborted && args.aborted()) {
         *error = "aborted";
 
         return false;
     }
+    ParticleEmitResult result;
+    if (!source) {
+        const bool prepared = particleEmitNoSource(particles, &result, error);
+        postMessage(prepared, result);
+
+        return prepared;
+    }
 
     ParticleEmitStep step = GeoParticleBirth::stepFromContext(getFullyQualifiedName(), args.time, getApp() ? getApp()->getProjectFrameRate() : 0., args.context.get());
     step.planar = ParticleLoopEnd::spaceEnclosing(getNode()) == eGeoParticleSpace2D;
-    ParticleEmitResult result;
     bool born = false;
     try {
         born = particleEmitBirth(particles, *source, params, step, &result, error, args.aborted);
@@ -2499,15 +2518,14 @@ ParticleEmit::gpuBirths(const ParticleGpuEmitArgs& args,
     } else if (!evaluateSource(after, args, &second, error)) {
         return false;
     }
-    if (!first && !second) {
-        *error = tr("ParticleEmit needs geometry on its Source input.").toStdString();
-
-        return false;
-    }
     if (args.aborted && args.aborted()) {
         *error = "aborted";
 
         return false;
+    }
+    // With nothing on Source, gpuEmit() passes the particles through.
+    if (!first && !second) {
+        return true;
     }
     ParticleEmitStep step = GeoParticleBirth::stepFromContext(getFullyQualifiedName(), args.time, getApp() ? getApp()->getProjectFrameRate() : 0., args.context.get());
     step.planar = ParticleLoopEnd::spaceEnclosing(getNode()) == eGeoParticleSpace2D;

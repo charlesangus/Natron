@@ -131,7 +131,7 @@ public:
         .id = PLUGINID_NATRON_PARTICLEEMITIMAGE,
         .label = "ParticleEmitImage",
         .description = "Gives birth to particles from an image inside a particle loop. Particles takes the "
-                       "particles, usually from a ParticleLoopBegin set to Prev Frame; Image is the image "
+                       "particles, usually from a ParticleLoopBegin; Image is the image "
                        "they are born from, rendered at each substep. Particles are born where the image's "
                        "alpha or luminance is above Threshold, more where it is higher, at their pixel's "
                        "place in canonical coordinates with z 0, and take Cd, and optionally Alpha, from "

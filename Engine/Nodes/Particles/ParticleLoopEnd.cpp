@@ -823,9 +823,6 @@ ParticleLoopEnd::finishSubstep(const GeoDetailConstPtr& bodyOutput,
         if (errorMessage) {
             *errorMessage = e.what();
         }
-        std::lock_guard<std::mutex> lock(_profileLock);
-        _cpuSolves.erase(std::this_thread::get_id());
-
         return eStatusFailed;
     }
 
@@ -895,6 +892,13 @@ ParticleLoopEnd::onSimulationReset()
 }
 
 void
+ParticleLoopEnd::onFrameCookFailed()
+{
+    std::lock_guard<std::mutex> lock(_profileLock);
+    _cpuSolves.erase(std::this_thread::get_id());
+}
+
+void
 ParticleLoopEnd::appendExtraHashDependents(std::vector<NodePtr>* dependents) const
 {
     GeoSolverEnd::appendExtraHashDependents(dependents);
@@ -938,6 +942,14 @@ ParticleLoopEnd::lastSolveProfile() const
     std::lock_guard<std::mutex> lock(_profileLock);
 
     return _lastProfile;
+}
+
+std::size_t
+ParticleLoopEnd::getPendingCpuSolveCount() const
+{
+    std::lock_guard<std::mutex> lock(_profileLock);
+
+    return _cpuSolves.size();
 }
 
 void
@@ -992,7 +1004,8 @@ ParticleLoopEnd::solveFrameElsewhere(const FrameSolve& solve,
             _cpuSolves.erase(std::this_thread::get_id());
         }
         publishSolveProfile(profile);
-    } else if (solved == eFrameSolveDeclined) {
+    } else if (solved != eFrameSolveStopped) {
+        // A frame done without a result is cooked on the CPU as a declined one is.
         CpuSolve cpu;
         cpu.started = started;
         cpu.profile.frame = solve.frame;

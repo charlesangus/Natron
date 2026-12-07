@@ -250,6 +250,9 @@ private:
     /** @brief Called once resetSimulation() has forgotten every solved frame. */
     virtual void onSimulationReset() { }
 
+    /** @brief Called on the render thread when cooking a frame's body fails or is aborted. */
+    virtual void onFrameCookFailed() { }
+
     /**
      * @brief The result of a substep from bodyOutput, the body's output for it, where frames is
      * the part of a frame the substep covers. Passes it through by default. On failure returns

@@ -140,6 +140,9 @@ public:
     /** @brief The profile of the last frame this node solved, on the GPU or the CPU. */
     ParticleSolveProfile lastSolveProfile() const WARN_UNUSED_RETURN;
 
+    /** @brief The frames whose CPU solve has started on some render thread and not yet ended. */
+    std::size_t getPendingCpuSolveCount() const WARN_UNUSED_RETURN;
+
     /**
      * @brief Writes every particle solver's profile lines to @p path from now on, in place of the
      * file NATRON_PARTICLE_PROFILE names; an empty path writes none.
@@ -199,6 +202,7 @@ private:
                                      GeoDetailConstPtr* result,
                                      std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void onSimulationReset() OVERRIDE FINAL;
+    virtual void onFrameCookFailed() OVERRIDE FINAL;
     virtual void appendExtraHashDependents(std::vector<NodePtr>* dependents) const OVERRIDE FINAL;
 
     KnobChoiceWPtr _integrator;

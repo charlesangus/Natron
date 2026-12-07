@@ -1070,6 +1070,8 @@ GeoSolverEnd::renderGeometry(const GeoRenderActionArgs& args,
             result.reset();
             const StatusEnum cooked = cookFrame(solve, contextOf, &result, errorMessage);
             if (cooked != eStatusOK) {
+                onFrameCookFailed();
+
                 return cooked;
             }
         }

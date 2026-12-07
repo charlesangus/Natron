@@ -221,8 +221,10 @@ protected:
     // Puts a Grade that halves the image between the take's Read and its RenderOutput and saves the take.
     void halveExposure(const Library& library)
     {
+        TakeName mainTake;
+        ASSERT_TRUE(catalogTakeName(library.image, "", 1, &mainTake));
         AppInstancePtr opened;
-        ASSERT_EQ(std::string(), openTake(getApp(), library.image, "", &opened));
+        ASSERT_EQ(std::string(), openTake(getApp(), mainTake, &opened));
         ASSERT_TRUE(opened != nullptr);
         const ProjectPtr project = opened->getProject();
         NodesList nodes;
@@ -412,6 +414,65 @@ TEST_F(ThumbnailRendererFixture, AHeldCatalogIsLeftAloneUntilReleased)
     EXPECT_TRUE(waitUntil([&]() { return ready || !failure.isEmpty(); }, 120000));
     EXPECT_TRUE(ready) << failure.toStdString();
     EXPECT_EQ(1, renderer.renderCount());
+
+    QObject::disconnect(&renderer, nullptr, nullptr, nullptr);
+    renderer.setCatalog(nullptr);
+}
+
+TEST_F(ThumbnailRendererFixture, ARenderFinishedWhileTheCatalogIsHeldIsStoredOnRelease)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    Library library;
+    makeLibrary(dir, &library);
+    if (HasFatalFailure()) {
+        return;
+    }
+    std::string key;
+    std::string keyError;
+    ASSERT_TRUE(PhotoThumbnailRenderer::sourceKeyOfFile(library.image + ".v001.ntpz", &key, &keyError)) << keyError;
+    std::vector<PhotoCatalog::TakeRow> takes;
+    ASSERT_EQ(std::string(), library.catalog->takesOfImage(library.imageId, &takes));
+    ASSERT_EQ(1u, takes.size());
+    const std::int64_t takeId = takes[0].id;
+    const auto storedKey = [&]() {
+        PhotoCatalog::ThumbnailData stored;
+        bool found = false;
+        const std::string error = library.catalog->thumbnail(library.imageId, takeId, PhotoThumbnailRenderer::kLongEdge, &stored, &found);
+        return error.empty() && found ? stored.sourceKey : std::string();
+    };
+
+    PhotoThumbnailRenderer renderer;
+    renderer.setBusyCheck([]() { return false; });
+    renderer.setCatalog(library.catalog.get());
+
+    Outcome outcome;
+    QObject::connect(&renderer, &PhotoThumbnailRenderer::thumbnailReady, [&](qlonglong, qlonglong, qlonglong, const QByteArray& jpeg) {
+        outcome.ready = true;
+        outcome.jpeg = jpeg;
+    });
+    QObject::connect(&renderer, &PhotoThumbnailRenderer::thumbnailFailed, [&](qlonglong, qlonglong, const QString& error) {
+        outcome.failed = true;
+        outcome.error = error;
+    });
+
+    renderer.request(library.imageId, PhotoThumbnailRenderer::kDefaultTake);
+    ASSERT_TRUE(waitUntil([&]() { return renderer.jobsSent() >= 1 || outcome.ready || outcome.failed; }, 120000));
+    ASSERT_FALSE(outcome.ready) << "the take rendered before the catalog could be held";
+    ASSERT_FALSE(outcome.failed) << outcome.error.toStdString();
+    renderer.holdCatalog(true);
+
+    ASSERT_TRUE(waitUntil([&]() { return outcome.ready || outcome.failed; }, 120000));
+    ASSERT_TRUE(outcome.ready) << outcome.error.toStdString();
+    EXPECT_EQ(1, renderer.renderCount());
+    EXPECT_FALSE(waitUntil([&]() { return storedKey() == key; }, 1000)) << "the render is stored while the catalog is held";
+
+    renderer.holdCatalog(false);
+    EXPECT_TRUE(waitUntil([&]() { return storedKey() == key; }, 10000)) << "the held render is stored once the catalog is released";
+
+    const Outcome again = renderOnce(renderer, library.imageId);
+    ASSERT_TRUE(again.ready) << again.error.toStdString();
+    EXPECT_EQ(1, renderer.renderCount()) << "the stored render answers the next request";
 
     QObject::disconnect(&renderer, nullptr, nullptr, nullptr);
     renderer.setCatalog(nullptr);

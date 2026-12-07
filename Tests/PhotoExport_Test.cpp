@@ -113,7 +113,7 @@ protected:
         ASSERT_EQ(std::string(), catalog->setTakeLatestVersion(imageId, "", created.version));
 
         AppInstancePtr opened;
-        ASSERT_EQ(std::string(), openTake(getApp(), image, "", &opened));
+        ASSERT_EQ(std::string(), openTake(getApp(), created, &opened));
         ASSERT_TRUE(opened != nullptr);
         const ProjectPtr project = opened->getProject();
         NodesList nodes;

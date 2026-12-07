@@ -498,6 +498,21 @@ writeTake(const AppInstancePtr& app, const TakeName& name, bool* exists = nullpt
 
     return recordTakeSaved(app, name);
 }
+
+QThreadPool&
+takeRecordPool()
+{
+    static QThreadPool* pool = []() {
+        QThreadPool* created = new QThreadPool;
+        // One thread keeps queued records in save order and leaves the global pool, which a
+        // running Library job may itself need, free while they wait for the catalog.
+        created->setMaxThreadCount(1);
+        created->setExpiryTimeout(-1);
+        return created;
+    }();
+
+    return *pool;
+}
 } // namespace
 
 std::string
@@ -508,16 +523,16 @@ recordTakeSaved(const AppInstancePtr& app, const TakeName& take)
         return std::string();
     }
     const std::string imagePath = recordedPathOf(take.imagePath);
-    const std::string takeName = take.take;
-    const int latest = latestOnDisk(take);
     PhotoCatalog* target = catalog.get();
-    const std::function<std::string()> record = [target, imagePath, takeName, latest]() {
+    // The version is read from disk when the record lands, not when the save happened, so a
+    // record that waited behind a job never sets an older version than a later save left.
+    const std::function<std::string()> record = [target, imagePath, take]() {
         std::int64_t imageId = 0;
         const std::string error = target->imageIdForPath(imagePath, &imageId);
         if (!error.empty() || imageId == 0) {
             return error;
         }
-        return target->setTakeLatestVersion(imageId, takeName, latest, nullptr, true);
+        return target->setTakeLatestVersion(imageId, take.take, latestOnDisk(take), nullptr, true);
     };
     const std::string error = record();
     if (error != PhotoCatalog::busyError()) {
@@ -525,14 +540,25 @@ recordTakeSaved(const AppInstancePtr& app, const TakeName& take)
     }
     // An import or sidecar job can hold the catalog for minutes; the save has succeeded, so its
     // record waits for the job on a worker instead of failing or blocking the GUI.
-    QThreadPool::globalInstance()->start([catalog, record]() {
-        const std::string queued = catalog->runQueuedWrite(record);
-        if (!queued.empty() && !catalog->shuttingDown()) {
+    const std::weak_ptr<PhotoCatalog> queuedFor = catalog;
+    takeRecordPool().start([queuedFor, record]() {
+        const std::shared_ptr<PhotoCatalog> still = queuedFor.lock();
+        if (!still) {
+            return;
+        }
+        const std::string queued = still->runQueuedWrite(record);
+        if (!queued.empty()) {
             qWarning().noquote() << QString::fromStdString("Cannot record a take save in the photo catalog: " + queued);
         }
     });
 
     return std::string();
+}
+
+bool
+waitForTakeRecords(int msecs)
+{
+    return takeRecordPool().waitForDone(msecs);
 }
 
 bool
@@ -546,29 +572,6 @@ catalogTakeName(const std::string& imagePath, const std::string& takeName, int l
     out->version = latestVersion;
 
     return true;
-}
-
-std::string
-openTake(const AppInstancePtr& app, const std::string& imagePath, const std::string& take, AppInstancePtr* opened)
-{
-    namespace fs = std::filesystem;
-    if (opened) {
-        opened->reset();
-    }
-    std::error_code ec;
-    TakeName name;
-    name.imagePath = fs::absolute(fs::path(imagePath), ec).string();
-    name.take = take;
-    for (const TakeVersions& tv : listTakes(name.imagePath)) {
-        if (tv.take == take && !tv.versions.empty()) {
-            name.version = tv.versions.back();
-        }
-    }
-    if (name.version < 1) {
-        return std::string(take.empty() ? "The image" : "The take") + " has no project beside " + imagePath;
-    }
-
-    return openTake(app, name, opened);
 }
 
 std::string

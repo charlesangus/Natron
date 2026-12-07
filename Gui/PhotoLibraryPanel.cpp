@@ -2186,9 +2186,11 @@ PhotoLibraryPanel::Implementation::openTakeOfTile(const QModelIndex& index)
     // Pane edits still on their way hold the catalog, so the take's row would be refused.
     const std::weak_ptr<PhotoCatalog> origin = catalog;
     metadata->whenWritten([this, origin, kind, id, name]() {
-        if (catalog && catalog == origin.lock()) {
-            openWrittenTileTake(kind, id, name);
+        if (!catalog || catalog != origin.lock()) {
+            showMessage(tr("The catalog changed before %1 could be opened.").arg(name));
+            return;
         }
+        openWrittenTileTake(kind, id, name);
     });
 }
 
@@ -2215,7 +2217,11 @@ void
 PhotoLibraryPanel::Implementation::newTileTake()
 {
     const QModelIndex index = currentTile();
-    if (!catalog || busy() || !index.isValid()) {
+    if (!catalog || !index.isValid()) {
+        return;
+    }
+    if (busy()) {
+        succeeded(PhotoCatalog::busyError());
         return;
     }
     const std::int64_t imageId = index.data(PhotoLibraryModel::ImageIdRole).toLongLong();
@@ -2227,13 +2233,23 @@ PhotoLibraryPanel::Implementation::newTileTake()
         return;
     }
     const std::string takeName = dialog.textValue().trimmed().toStdString();
-    metadata->whenWritten([this, imageId, takeName]() { createWrittenTake(imageId, takeName); });
+    // The image id only means something in the catalog it was read from, which can be swapped
+    // out while pane edits are still being written.
+    const std::weak_ptr<PhotoCatalog> origin = catalog;
+    metadata->whenWritten([this, origin, imageId, takeName]() {
+        if (!catalog || catalog != origin.lock()) {
+            showMessage(tr("The catalog changed before the take was made; no take was created."));
+            return;
+        }
+        createWrittenTake(imageId, takeName);
+    });
 }
 
 void
 PhotoLibraryPanel::Implementation::createWrittenTake(std::int64_t imageId, const std::string& takeName)
 {
-    if (!catalog || busy()) {
+    if (busy()) {
+        succeeded(PhotoCatalog::busyError());
         return;
     }
     TakeName created;
@@ -2928,13 +2944,17 @@ PhotoLibraryPanel::eventFilter(QObject* watched, QEvent* e)
         }
 
         return true;
-    } else if (watched == _imp->view->viewport() && e->type() == QEvent::MouseButtonPress) {
+    } else if (watched == _imp->view->viewport() && (e->type() == QEvent::MouseButtonPress || e->type() == QEvent::MouseButtonDblClick)) {
         const QMouseEvent* mouse = static_cast<QMouseEvent*>(e);
         if (mouse->button() == Qt::LeftButton) {
             const QModelIndex index = _imp->view->indexAt(mouse->position().toPoint());
             if (index.isValid() && index.data(PhotoLibraryModel::TakeIdRole).toLongLong() < 0 && index.data(PhotoLibraryModel::TakeCountRole).toInt() > 0
                 && _imp->delegate->takeBadgeRect(_imp->view->visualRect(index)).contains(mouse->position())) {
-                _imp->toggleStack(index);
+                // The press of a double-click already toggled the stack; its second click must
+                // neither toggle it back nor reach the view, which would open the take.
+                if (e->type() == QEvent::MouseButtonPress) {
+                    _imp->toggleStack(index);
+                }
                 return true;
             }
         }

@@ -40,7 +40,6 @@
 #include <QImage>
 #include <QString>
 #include <QTemporaryDir>
-#include <QThreadPool>
 
 #include <sqlite3.h>
 
@@ -377,8 +376,10 @@ TEST_F(TakeFixture, OpenVersionUpAndSaveAsTake)
     TakeName current;
     EXPECT_FALSE(getApp()->getCurrentTake(&current));
 
+    TakeName mainTake;
+    ASSERT_TRUE(catalogTakeName(image, "", 1, &mainTake));
     AppInstancePtr opened;
-    ASSERT_EQ(std::string(), openTake(getApp(), image, "", &opened));
+    ASSERT_EQ(std::string(), openTake(getApp(), mainTake, &opened));
     ASSERT_TRUE(opened != nullptr);
     ASSERT_TRUE(opened->getCurrentTake(&current));
     EXPECT_EQ("", current.take);
@@ -409,8 +410,10 @@ TEST_F(TakeFixture, OpenVersionUpAndSaveAsTake)
     ASSERT_EQ(std::string(), saveTake(opened));
     EXPECT_FALSE(std::filesystem::exists(image + ".bw.v002.ntpz"));
 
+    TakeName fourth;
+    ASSERT_TRUE(catalogTakeName(image, "", 4, &fourth));
     AppInstancePtr reopened;
-    ASSERT_EQ(std::string(), openTake(getApp(), image, "", &reopened));
+    ASSERT_EQ(std::string(), openTake(getApp(), fourth, &reopened));
     ASSERT_TRUE(reopened->getCurrentTake(&current));
     EXPECT_EQ(4, current.version);
 }
@@ -508,9 +511,11 @@ TEST_F(TakeFixture, TakeSavesKeepTheCatalogInStep)
     ASSERT_EQ(std::string(), catalog->open(catalogPath));
     EXPECT_EQ(std::string(), catalog->setTakeLatestVersion(imageId, "", 1));
 
+    TakeName mainTake;
+    ASSERT_TRUE(catalogTakeName(image, "", 1, &mainTake));
     AppInstancePtr opened;
     getApp()->setPhotoCatalog(catalog);
-    ASSERT_EQ(std::string(), openTake(getApp(), image, "", &opened));
+    ASSERT_EQ(std::string(), openTake(getApp(), mainTake, &opened));
     TakeName saved;
     ASSERT_EQ(std::string(), versionUpTake(opened, &saved));
     ASSERT_EQ(std::string(), saveAsTake(opened, "bw", &saved));
@@ -540,8 +545,10 @@ TEST_F(TakeFixture, OpenTakeOpensTheVersionAskedFor)
     ASSERT_TRUE(dir.isValid());
     const std::string image = writeImage(dir);
     ASSERT_EQ(std::string(), createTake(image, "", std::string()));
+    TakeName mainTake;
+    ASSERT_TRUE(catalogTakeName(image, "", 1, &mainTake));
     AppInstancePtr opened;
-    ASSERT_EQ(std::string(), openTake(getApp(), image, "", &opened));
+    ASSERT_EQ(std::string(), openTake(getApp(), mainTake, &opened));
     TakeName saved;
     ASSERT_EQ(std::string(), versionUpTake(opened, &saved));
     ASSERT_EQ(2, saved.version);
@@ -591,8 +598,10 @@ TEST_F(TakeFixture, ATakeSavedWhileTheCatalogIsHeldIsRecordedOnceItIsFree)
     ASSERT_EQ(std::string(), createTake(*catalog, imageId, "", nullptr));
 
     getApp()->setPhotoCatalog(catalog);
+    TakeName mainTake;
+    ASSERT_TRUE(catalogTakeName(image, "", 1, &mainTake));
     AppInstancePtr opened;
-    ASSERT_EQ(std::string(), openTake(getApp(), image, "", &opened));
+    ASSERT_EQ(std::string(), openTake(getApp(), mainTake, &opened));
     TakeName saved;
     {
         PhotoCatalog::ImportLease held(*catalog);
@@ -600,10 +609,69 @@ TEST_F(TakeFixture, ATakeSavedWhileTheCatalogIsHeldIsRecordedOnceItIsFree)
         EXPECT_EQ(std::string(), versionUpTake(opened, &saved));
         EXPECT_EQ(2, saved.version);
     }
-    EXPECT_TRUE(QThreadPool::globalInstance()->waitForDone(10000));
+    EXPECT_TRUE(waitForTakeRecords(10000));
     getApp()->setPhotoCatalog(std::shared_ptr<PhotoCatalog>());
     ASSERT_EQ(std::string(), catalog->close());
     EXPECT_EQ(std::vector<std::string>({ "|2" }), sqlRows(catalogPath, "SELECT name, latest_version FROM takes ORDER BY name"));
+}
+
+TEST_F(TakeFixture, SavesQueuedBehindAHeldCatalogNeverMoveTheVersionBack)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string image = writeImage(dir);
+    const std::string folder = std::filesystem::canonical(dir.path().toStdString()).string();
+    const std::string catalogPath = folder + "/lib" + PhotoCatalog::extension();
+
+    std::shared_ptr<PhotoCatalog> catalog(new PhotoCatalog);
+    ASSERT_EQ(std::string(), catalog->create(catalogPath));
+    {
+        PhotoCatalog::ImageWriter writer(*catalog);
+        ASSERT_EQ(std::string(), writer.error());
+        PhotoCatalog::ImageRecord record;
+        record.folder = folder;
+        record.filename = "IMG_0001.png";
+        bool inserted = false;
+        ASSERT_EQ(std::string(), writer.begin());
+        ASSERT_EQ(std::string(), writer.insert(record, &inserted));
+        ASSERT_EQ(std::string(), writer.commit());
+        ASSERT_TRUE(inserted);
+    }
+    std::int64_t imageId = 0;
+    ASSERT_EQ(std::string(), catalog->imageIdForPath(folder + "/IMG_0001.png", &imageId));
+    ASSERT_TRUE(imageId != 0);
+    ASSERT_EQ(std::string(), createTake(*catalog, imageId, "", nullptr));
+
+    TakeName mainTake;
+    ASSERT_TRUE(catalogTakeName(image, "", 1, &mainTake));
+    getApp()->setPhotoCatalog(catalog);
+    AppInstancePtr opened;
+    ASSERT_EQ(std::string(), openTake(getApp(), mainTake, &opened));
+    TakeName saved;
+    {
+        PhotoCatalog::ImportLease held(*catalog);
+        ASSERT_TRUE(held.ok());
+        EXPECT_EQ(std::string(), versionUpTake(opened, &saved));
+        EXPECT_EQ(std::string(), versionUpTake(opened, &saved));
+        EXPECT_EQ(3, saved.version);
+        EXPECT_EQ(std::string(), recordTakeSaved(opened, mainTake));
+    }
+    EXPECT_TRUE(waitForTakeRecords(10000));
+    EXPECT_EQ(std::string(), catalog->close());
+    EXPECT_EQ(std::vector<std::string>({ "|3" }), sqlRows(catalogPath, "SELECT name, latest_version FROM takes ORDER BY name"));
+
+    // A version that reaches the disk after a record was queued is the one that record sets.
+    ASSERT_EQ(std::string(), catalog->open(catalogPath));
+    {
+        PhotoCatalog::ImportLease held(*catalog);
+        ASSERT_TRUE(held.ok());
+        EXPECT_EQ(std::string(), recordTakeSaved(opened, mainTake));
+        touch(image + ".v005.ntpz");
+    }
+    EXPECT_TRUE(waitForTakeRecords(10000));
+    getApp()->setPhotoCatalog(std::shared_ptr<PhotoCatalog>());
+    ASSERT_EQ(std::string(), catalog->close());
+    EXPECT_EQ(std::vector<std::string>({ "|5" }), sqlRows(catalogPath, "SELECT name, latest_version FROM takes ORDER BY name"));
 }
 
 TEST_F(TakeFixture, TheAppLetsGoOfACatalogItsOwnerDrops)

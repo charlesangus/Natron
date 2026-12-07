@@ -468,6 +468,42 @@ TEST_F(PhotoLibraryModelTest, TheTakeRendererLeavesTheCatalogAloneDuringALoad)
     EXPECT_FALSE(model.thumbnailRenderer().catalogHeld());
 }
 
+TEST_F(PhotoLibraryModelTest, ATakeRequestDuringALoadWaitsForItAndLeavesItRunning)
+{
+    std::vector<PhotoCatalog::ImageRow> images;
+    ASSERT_EQ("", _catalog.listImages(0, true, &images));
+    ASSERT_FALSE(images.empty());
+    const std::int64_t imageId = images[0].id;
+
+    PhotoLibraryModel model;
+    QSignalSpy loaded(&model, &PhotoLibraryModel::loaded);
+    int answers = 0;
+    int answersDuringALoad = 0;
+    // The image has no take, so a request is answered as soon as the renderer reads the catalog.
+    QObject::connect(&model.thumbnailRenderer(), &PhotoThumbnailRenderer::thumbnailFailed, &model, [&](qlonglong, qlonglong, const QString&, bool) {
+        ++answers;
+        if (model.isLoading()) {
+            ++answersDuringALoad;
+        }
+    });
+
+    model.setCatalog(&_catalog);
+    ASSERT_TRUE(model.isLoading());
+    model.thumbnailRenderer().request(imageId, PhotoThumbnailRenderer::kDefaultTake);
+    ASSERT_TRUE(settled(model));
+    EXPECT_EQ(1, loaded.count());
+    EXPECT_TRUE(waitFor([&] { return answers == 1; }));
+    EXPECT_EQ(0, answersDuringALoad);
+
+    model.refresh();
+    ASSERT_TRUE(model.isLoading());
+    model.thumbnailRenderer().request(imageId, PhotoThumbnailRenderer::kDefaultTake);
+    ASSERT_TRUE(settled(model));
+    EXPECT_EQ(2, loaded.count());
+    EXPECT_TRUE(waitFor([&] { return answers == 2; }));
+    EXPECT_EQ(0, answersDuringALoad);
+}
+
 TEST_F(PhotoLibraryModelTest, FolderFilterNarrowsTheRows)
 {
     PhotoLibraryModel model;

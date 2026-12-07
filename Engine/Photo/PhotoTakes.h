@@ -110,10 +110,6 @@ bool parseTakeProjectFile(const std::string& path, TakeName* take);
 /// keep it current. False, leaving *out alone, when latestVersion is below 1.
 bool catalogTakeName(const std::string& imagePath, const std::string& takeName, int latestVersion, TakeName* out);
 
-/// Opens the latest version found on disk of a take of imagePath as the current project of app,
-/// as the overload below does. An empty take is the main take.
-std::string openTake(const AppInstancePtr& app, const std::string& imagePath, const std::string& take, AppInstancePtr* opened = nullptr);
-
 /// Opens take (with its version) as the current project of app: it closes the open project through
 /// AppInstance::resetProject, so the usual prompt for a modified project applies and Cancel leaves
 /// everything as it was, then loads the take into the same window and marks it as that take; the
@@ -139,8 +135,13 @@ std::string saveAsTake(const AppInstancePtr& app, const std::string& takeName, T
 /// highest version on disk (at least take.version) and clears its thumbnails. Does nothing, and
 /// succeeds, when app holds no open catalog or the catalog does not hold the image. While another
 /// holder (a Library job) has the catalog, the record is queued on a worker thread through
-/// PhotoCatalog::runQueuedWrite and lands once it lets go; that also succeeds here.
+/// PhotoCatalog::runQueuedWrite and lands once it lets go; that also succeeds here. Queued records
+/// run one at a time in save order, and each reads the version from disk as it lands, so the
+/// catalog ends at the latest version on disk whatever order they land in.
 std::string recordTakeSaved(const AppInstancePtr& app, const TakeName& take);
+
+/// Waits up to msecs for every queued take record (recordTakeSaved) to land; false on timeout.
+bool waitForTakeRecords(int msecs);
 
 /// A catalog tile a develop is pasted onto.
 struct PasteDevelopTarget {

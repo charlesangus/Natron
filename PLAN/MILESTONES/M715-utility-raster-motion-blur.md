@@ -181,7 +181,7 @@ Survey: `.local/tmp/m715-fast-motion-blur-options.md`. Per-pass cost looks like 
   - approach: cloud-gpu, 1080p, production device film (`utility_raster_bench.sh`) and the bench scenes, switch off and on. If `ShadeSurface` arithmetic is over ~60% of the pass, report back before P7.T3. Also a heavy-texture case: a few animated 4K+ textures (a new image per frame, e.g. projected plates from image sequences), measuring per-frame texture cost (decode/convert, `buildTexels` packing, upload) against passes and Write, to confirm or refute the user's expectation that texture movement dominates per frame. Add the bench scene if none exists (synthetic sequences, kept out of LFS).
   - verify: numbers recorded with the go/no-go for P7.T3.
   - size: M
-- [ ] M715.P7.T3 — Fused visibility→shade→accumulate kernel for unlit raster frames
+- [x] M715.P7.T3 — Fused visibility→shade→accumulate kernel for unlit raster frames
   - files: new `Kernels/RasterShadeAccumulate.slang`, `WavefrontGpu.{h,cpp}` (`renderBatch` branch), `UtilityRenderBuffer.cpp` (film hook), `Tests/Scene/NatronUtilityRaster_Test.cpp`
   - approach: for raster frames that trace nothing (no lights/shadows/bounces), one compute kernel per pass reads the visibility texel, rebuilds the hit with RasterHits' maths, shades with the same Slang functions and accumulates in registers into the film. Lit frames and data AOVs (ids, cryptomatte, light groups) keep today's path. Cancel stays per pass. Mind the lavapipe pitfalls (few heavy call sites; ForceUnroll small array fills).
   - verify: fused output matches the existing path (bit-identical, or within the documented float tolerance) on the bench scenes, camera motion included; a stop test; lavapipe green.
@@ -192,22 +192,22 @@ Survey: `.local/tmp/m715-fast-motion-blur-options.md`. Per-pass cost looks like 
   - verify: output identical to K=1; per-pass GPU time drops in the bench; the VRAM fallback is tested.
   - size: L
 - [ ] ~~M715.P7.T5 — Hardware texture samplers with mips~~ (cancelled 2026-12-06 by the user's choice after P7.T2: cheap wins plus a half-float table instead, P7.T8-P7.T10)
-- [ ] M715.P7.T8 — Animated textures load in parallel, with a fast convert
+- [x] M715.P7.T8 — Animated textures load in parallel, with a fast convert
   - files: `Engine/Nodes/Scene/Utility/UtilityTextures.cpp` (`loadImage`; convert loop ~269-289), `UtilityTexturePool` acquire, `Engine/Nodes/Scene/LiveTextureStore.cpp` (live plate render/export), the shade-table build that requests textures
   - approach: decode, convert and mip the textures a frame needs concurrently, one task per texture on the existing thread pool, instead of one after another. Make convert vectorised and skip it entirely when the source is already linear float RGBA. Check whether live plates can render concurrently or overlap the previous frame's GPU work without breaking cancel.
   - verify: the converted texels match the current output exactly; with three animated 4K plates the profile shows the texture stages overlapping and the per-frame texture time well below the 2.2 s sum; a stop during texture loading returns quickly.
   - size: L
-- [ ] M715.P7.T9 — Mips on the GPU, persistent staging and per-texture re-upload
+- [x] M715.P7.T9 — Mips on the GPU, persistent staging and per-texture re-upload
   - files: `Engine/Nodes/Scene/Utility/Wavefront.cpp` (`buildTexels` ~1223-1262), `WavefrontGpu.cpp` (`uploadChunked` ~1172-1229), the texel table layout, a mip-generation compute kernel
   - approach: upload only base levels and build mips with a compute kernel into the table; keep a persistent staging buffer and stream chunks without waiting after each one; when only some textures changed, update just their table ranges instead of repacking and re-uploading the whole table. Respect the VRAM budget, and keep cancel fast.
   - verify: the table contents match the CPU-built table (mips within rounding); host upload time drops (target ≥ 8 GB/s effective); a frame where one of three plates changes re-uploads only that plate.
   - size: L
-- [ ] M715.P7.T10 — Half-float texel table
+- [x] M715.P7.T10 — Half-float texel table
   - files: the texel table format (`Float4Table` producers in `Wavefront.cpp`, `Kernels/Texture.slang` reads), the CPU renderer's C++ build of the same kernels, goldens
   - approach: store texels as half-float RGBA, halving pack, upload and VRAM; reads convert to float in the kernel. Keep float storage where a texture needs it (HDR values over half range, data textures), chosen per texture.
   - verify: texture and projection tests pass with re-recorded goldens whose diffs are rounding only; pack and upload time and table VRAM about halve in the bench.
   - size: L
-- [ ] M715.P7.T6 — Opt-in fast approximate motion blur: a few real steps plus a depth-aware gap fill
+- [x] M715.P7.T6 — Opt-in fast approximate motion blur: a few real steps plus a depth-aware gap fill
   - files: Natron Utility render settings (`UtilityRenderDelegate.{h,cpp}`, the USDRenderSettings knobs that mirror them), a new reconstruction kernel, `WavefrontGpu.cpp`
   - approach: render N real time steps (4-8), then fill each gap with a depth-aware tile-max velocity blur over 1/N of the motion. A render setting, off by default, labelled as approximate; the exact path stays the default.
   - verify: a test sets the mode and checks N real passes plus the fill ran; error against the 1024-pass reference is reported by the bench; the setting round-trips through save/load.

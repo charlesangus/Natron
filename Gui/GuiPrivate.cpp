@@ -30,17 +30,19 @@
 #include <algorithm> // min, max
 #include <stdexcept>
 
-#include <QTextStream>
-#include <QWaitCondition>
-#include <QMutex>
-#include <QCoreApplication>
 #include <QAction>
-#include <QSettings>
-#include <QDebug>
-#include <QThread>
+#include <QActionGroup>
 #include <QCheckBox>
-#include <QTimer>
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QDebug>
+#include <QMutex>
+#include <QSettings>
 #include <QTextEdit>
+#include <QTextStream>
+#include <QThread>
+#include <QTimer>
+#include <QWaitCondition>
 
 #include <QScreen>
 GCC_DIAG_UNUSED_PRIVATE_FIELD_OFF
@@ -212,6 +214,8 @@ GuiPrivate::GuiPrivate(const GuiAppInstancePtr& app,
     , _geoSpreadsheetPanel(0)
     , _dopeSheetEditor(0)
     , _toolBox(0)
+    , _toolbarMode(eToolbarModeUniversal)
+    , _toolbarModeButton(0)
     , _propertiesBin(0)
     , _propertiesScrollArea(0)
     , _propertiesContainer(0)
@@ -588,7 +592,191 @@ private:
     }
 };
 
+struct ToolbarModeDesc {
+    ToolbarModeEnum mode;
+    const char* name;
+    // The nodes menu grouping whose submenus get the buttons, null for the Universal buttons.
+    const char* grouping;
+    const char* lucideIcon;
+    const char* shortcutID;
+    const char* shortcutDescription;
+};
+
+const ToolbarModeDesc toolbarModes[] = {
+    { eToolbarModeUniversal, "universal", nullptr, "layout-grid",
+      kShortcutIDActionGraphToolbarModeUniversal, kShortcutDescActionGraphToolbarModeUniversal },
+    { eToolbarModeUSD, "usd", PLUGIN_GROUP_USD, "box",
+      kShortcutIDActionGraphToolbarModeUSD, kShortcutDescActionGraphToolbarModeUSD },
+    { eToolbarModeGeometry, "geometry", PLUGIN_GROUP_GEOMETRY_ROOT, "shapes",
+      kShortcutIDActionGraphToolbarModeGeometry, kShortcutDescActionGraphToolbarModeGeometry },
+};
+
+const ToolbarModeDesc&
+toolbarModeDesc(ToolbarModeEnum mode)
+{
+    for (const ToolbarModeDesc& desc : toolbarModes) {
+        if (desc.mode == mode) {
+            return desc;
+        }
+    }
+
+    return toolbarModes[0];
+}
+
+QIcon
+toolbarModeIcon(ToolbarModeEnum mode)
+{
+    return ThemedIcon::icon(QString::fromUtf8(NATRON_ICONS_PATH "lucide/") + QString::fromUtf8(toolbarModeDesc(mode).lucideIcon) + QString::fromUtf8(".svg"),
+                            TO_DPIX(NATRON_TOOL_BUTTON_ICON_SIZE));
+}
+
+// The nodes menu escapes '&' in titles so QMenu does not take it for a mnemonic marker.
+QString
+plainMenuTitle(const QMenu* menu)
+{
+    QString title = menu->title();
+
+    title.replace(QString::fromUtf8("&&"), QString::fromUtf8("&"));
+
+    return title;
+}
+
 NATRON_NAMESPACE_ANONYMOUS_EXIT
+
+std::string
+Gui::toolbarModeName(ToolbarModeEnum mode)
+{
+    return toolbarModeDesc(mode).name;
+}
+
+bool
+Gui::toolbarModeFromName(const std::string& name,
+                         ToolbarModeEnum* mode)
+{
+    for (const ToolbarModeDesc& desc : toolbarModes) {
+        if (name == desc.name) {
+            *mode = desc.mode;
+
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void
+GuiPrivate::createToolbarModeButton()
+{
+    if (!Gui::toolbarModeFromName(appPTR->getCurrentSettings()->getNodeToolbarMode(), &_toolbarMode)) {
+        _toolbarMode = eToolbarModeUniversal;
+    }
+
+    QToolButton* button = new AutoRaiseToolButton(_gui, _toolBox);
+    button->setObjectName(QString::fromUtf8("toolbarModeButton"));
+    button->setFixedSize(TO_DPIX(NATRON_TOOL_BUTTON_SIZE), TO_DPIY(NATRON_TOOL_BUTTON_SIZE));
+    button->setPopupMode(QToolButton::InstantPopup);
+
+    QMenu* menu = new Menu(button);
+    QActionGroup* group = new QActionGroup(menu);
+    group->setExclusive(true);
+    Gui* gui = _gui;
+    for (const ToolbarModeDesc& desc : toolbarModes) {
+        ActionWithShortcut* action = new ActionWithShortcut(kShortcutGroupNodegraph, desc.shortcutID, desc.shortcutDescription, menu);
+        action->setIcon(toolbarModeIcon(desc.mode));
+        action->setCheckable(true);
+        action->setData((int)desc.mode);
+        group->addAction(action);
+        menu->addAction(action);
+        // The menu is only a widget of the window while it pops up; the shortcut must work without it.
+        _gui->addAction(action);
+        const ToolbarModeEnum mode = desc.mode;
+        QObject::connect(action, &QAction::triggered, _gui, [gui, mode]() {
+            gui->setToolbarMode(mode);
+        });
+        _toolbarModeActions.push_back(action);
+    }
+    button->setMenu(menu);
+
+    _toolBox->addWidget(button);
+    _toolBox->addSeparator();
+    _toolbarModeButton = button;
+    refreshToolbarModeButton();
+}
+
+void
+GuiPrivate::refreshToolbarModeButton()
+{
+    if (!_toolbarModeButton) {
+        return;
+    }
+    _toolbarModeButton->setIcon(toolbarModeIcon(_toolbarMode));
+    for (QAction* action : _toolbarModeActions) {
+        const bool current = action->data().toInt() == (int)_toolbarMode;
+        action->setChecked(current);
+        if (current) {
+            _toolbarModeButton->setToolTip(NATRON_NAMESPACE::convertFromPlainText(action->text(), NATRON_NAMESPACE::WhiteSpaceNormal));
+        }
+    }
+}
+
+bool
+GuiPrivate::addToolbarModeToolButtons(QMenu* nodesMenu)
+{
+    const ToolbarModeDesc& desc = toolbarModeDesc(_toolbarMode);
+    if (!desc.grouping) {
+        return false;
+    }
+    const QString grouping = QString::fromUtf8(desc.grouping);
+    QAction* category = nullptr;
+    bool anyGrouping = false;
+    for (QAction* action : nodesMenu->actions()) {
+        if (!action->menu() || !action->property(kNodesMenuPropPluginOwned).toBool()) {
+            continue;
+        }
+        anyGrouping = true;
+        if (action->property(kNodesMenuPropGrouping).toString() == grouping) {
+            category = action;
+        }
+    }
+    std::vector<QAction*> submenus, leaves;
+    if (category) {
+        for (QAction* action : category->menu()->actions()) {
+            if (action->isSeparator()) {
+                continue;
+            }
+            (action->menu() ? submenus : leaves).push_back(action);
+        }
+    }
+    if (submenus.empty()) {
+        // Before the plug-ins are loaded the nodes menu has no grouping yet: nothing is missing.
+        if (anyGrouping && _toolbarModeFallbackWarned.insert(_toolbarMode).second) {
+            appPTR->writeToErrorLog_mt_safe(tr("Toolbar Mode"), QDateTime::currentDateTime(),
+                                            tr("The %1 node category has no submenus, so the left toolbar shows every category.").arg(grouping));
+        }
+
+        return false;
+    }
+
+    const QIcon categoryIcon = category->property(kNodesMenuPropToolButtonIcon).value<QIcon>();
+    for (QAction* action : submenus) {
+        QIcon icon = action->menu()->icon();
+        if (icon.isNull()) {
+            icon = categoryIcon;
+        }
+        QToolButton* button = addToolButton(icon, plainMenuTitle(action->menu()));
+        button->setMenu(action->menu());
+    }
+    if (!leaves.empty()) {
+        QToolButton* button = addToolButton(categoryIcon, tr("Other"));
+        QMenu* menu = new Menu(button);
+        for (QAction* leaf : leaves) {
+            menu->addAction(leaf);
+        }
+        button->setMenu(menu);
+    }
+
+    return true;
+}
 
 void
 GuiPrivate::addToolButton(QAction* groupingMenuAction)
@@ -886,6 +1074,9 @@ GuiPrivate::rebuildNodesToolBox()
     }
     QMenu* nodesMenu = appPTR->getNodesMenu();
     if (!nodesMenu) {
+        return;
+    }
+    if (addToolbarModeToolButtons(nodesMenu)) {
         return;
     }
     QList<QAction*> actions = nodesMenu->actions();

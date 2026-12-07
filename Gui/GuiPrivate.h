@@ -31,6 +31,7 @@
 #include <list>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -48,11 +49,11 @@ CLANG_DIAG_ON(uninitialized)
 
 #include "Global/Enums.h"
 
+#include "Gui/Gui.h"
 #include "Gui/GuiDefines.h"
-#include "Gui/RegisteredTabs.h"
 #include "Gui/GuiFwd.h"
 #include "Gui/LogWindow.h"
-
+#include "Gui/RegisteredTabs.h"
 
 #define kPropertiesBinName "properties"
 
@@ -202,6 +203,12 @@ public:
     // What the toolbox's buttons were built for; see nodesToolBoxContext().
     std::string _nodesToolBoxContext;
 
+    ToolbarModeEnum _toolbarMode;
+    // Stays at the top of the toolbox across rebuilds; its menu has one action per mode.
+    QToolButton* _toolbarModeButton;
+    std::vector<QAction*> _toolbarModeActions;
+    std::set<ToolbarModeEnum> _toolbarModeFallbackWarned;
+
     ///holds the properties dock
     PropertiesBinWrapper *_propertiesBin;
     QScrollArea* _propertiesScrollArea;
@@ -304,6 +311,15 @@ public:
                                     std::optional<std::vector<std::string>>* pluginIds) const;
 
     void rebuildNodesToolBox();
+
+    // One button per submenu of the mode's grouping, then one for the nodes directly in it.
+    // False, with nothing added, when the grouping is missing or has no submenu.
+    bool addToolbarModeToolButtons(QMenu* nodesMenu);
+
+    // Reads the saved mode and adds the mode button at the top of the toolbox.
+    void createToolbarModeButton();
+
+    void refreshToolbarModeButton();
 
     void refreshNodesToolBoxContext();
 

@@ -63,3 +63,4 @@ Small native-geometry viewer bugs found by the M617 - Native Geometry Viewer Arc
 - 2026-12-06 — UAT (user): an errored node can and should blank the viewer. In the build it blanked the first time, then drew the error over the viewer, and the text stayed after the fix. T6 reverses T2's keep-last-scene behaviour. Otherwise approved.
 - 2026-12-06 — Merged main (F42 - Geometry USD Bridge Controls) as eaad084dd0. Constant widths now go through the same halving, so USDToGeoControls_Test's PromoteConstantsOnPointsAndCurves expects pscale = widths/2.
 - 2026-12-06 — T6 code 25a05b8364: an early return in ViewerTab::showEvaluatedScene skipped setScene when a good cook served the same cached detail, so the error never cleared. Gate4 run 47701727554 green; UAT round 2 AppImage staged.
+- 2026-12-07 — UAT round 2 approved (user). Main merged as d33cca1e27; PR CI running.

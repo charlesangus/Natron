@@ -60,7 +60,7 @@ Render MaterialX materials in MoonRay, in `USDRender` and the progressive viewer
 ## Phase 442.2: Proof
 
 - [ ] M442.P2.T1 — Coverage list and pattern parity
-  - files: `Tests/Scene/data/mtlx/moonray-unsupported.json`, `Tests/Scene/MtlxParityMoonRay_Test.cpp`, `Tests/Scene/MtlxCoverage_Test.cpp`
+  - files: `Tests/fixtures/mtlx/coverage-moonray.json`, `Tests/fixtures/mtlx/parity-exceptions-moonray.json`, `Tests/Scene/MtlxParityMoonRay_Test.cpp`, `Tests/Scene/MtlxCoverage_Test.cpp`
   - approach: register the backend in `MtlxCoverage_Test`, and list every unsupported nodedef with its reason. For every atomic nodedef the backend translates, run M440 - MaterialX Translation Core's parity harness: reference evaluation against a MoonRay render, each type variant at defaults and at one non-default input set, with a per-node tolerance.
   - verify: `MtlxCoverage_Test` passes with the MoonRay list; `MtlxParityMoonRay_Test` passes for every translated atomic node, or the node is on the list with its reason, accepted by the user.
   - size: L
@@ -68,7 +68,7 @@ Render MaterialX materials in MoonRay, in `USDRender` and the progressive viewer
 - [ ] M442.P2.T2 — Viewer check and docs
   - files: `Tests/gui/scene_mtlx_moonray.py`, `Engine/Nodes/Scene/docs/MaterialX.md`
   - approach: a GUI script that opens a `.mtlx` through USDRead, renders it in the progressive viewer with MoonRay, edits a parameter through a stage edit and sees the render update. Fill the MoonRay section of the doc: coverage, unsupported nodes and why, approximated parameters per surface.
-  - verify: the script passes under Xvfb at 1920x1080; one screenshot of the viewer is sent to the user; the doc's unsupported list matches `moonray-unsupported.json`.
+  - verify: the script passes under Xvfb at 1920x1080; one screenshot of the viewer is sent to the user; the doc's unsupported list matches `coverage-moonray.json`.
   - size: M
 
 - [ ] M442.P2.T3 — Measure hdMtlx's per-material standard-library copy
@@ -83,3 +83,4 @@ Render MaterialX materials in MoonRay, in `USDRender` and the progressive viewer
 
 - 2026-12-06 — **Takes over the `natron://` live-texture case from M441 - MoonRay MaterialX Shaders Build:** an `ND_image_color3` (and `ND_tiledimage_*`) reading a `natron://` texture must render and update when its source changes. Needs `Engine/Nodes/Scene/LiveTextureSceneIndex.cpp` to rewrite `natron://` for `ND_image_*`/`ND_tiledimage_*` inputs (today only UsdUVTexture and Cycles image nodes), plus a test case in `Tests/Scene/USDRenderMoonRayMtlxShaders_Test.cpp`. Add it as a task when this milestone starts.
 - 2026-12-07 — **P1.T5's test swaps the texture by URI (PM):** `ALiveTextureOnAnImageFollowsItsSource` renders an ND image from one `natron://` buffer, then from a second under a new URI. Re-dirtying on an edit of a live source node goes through the same `holds.get`/`SetNodeParameterValue` path as UsdUVTexture, which existing tests cover, so it isn't exercised again for ND images. Code: 757251ba03.
+- 2026-12-07 — **MoonRay coverage lists follow the Cycles fixture convention (PM):** `Tests/fixtures/mtlx/coverage-moonray.json` and `parity-exceptions-moonray.json`, read through the same `coverage-<context>.json` path as Cycles, instead of the planned `Tests/Scene/data/mtlx/moonray-unsupported.json`. Of 807 nodedefs, 678 translate and 129 are listed (emulated; the first gate run confirms). `surface_unlit` was mapped so parity cards render. Code: 1a4d69db3c.

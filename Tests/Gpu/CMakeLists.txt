@@ -22,6 +22,7 @@ slang_add_kernel(smoke kernels/smoke.slang ENTRY smoke)
 slang_add_kernel(test_smoke kernels/smoke.slang ENTRY smoke CPP)
 slang_add_kernel(probe_mul kernels/curvesnapshot_probe.slang ENTRY probe_mul)
 slang_add_kernel(probe_fused kernels/curvesnapshot_probe.slang ENTRY probe_fused)
+slang_add_kernel(int64_probe kernels/int64_probe.slang ENTRY int64_probe)
 
 set(GpuTests_SOURCES
     ../google-test/src/gtest-all.cc
@@ -71,6 +72,7 @@ target_link_libraries(GpuTests
         smoke
         probe_mul
         probe_fused
+        int64_probe
         test_blur
         pixelwrap_identity
         pixelwrap_scale

@@ -51,6 +51,7 @@
 #include "Engine/Geo/GeoAttribute.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoParticleBirth.h"
+#include "Engine/Geo/GeoParticleCdf.h"
 #include "Engine/Geo/GeoParticleVolume.h"
 #include "Engine/Geo/GeoParticles.h"
 #include "Engine/Geo/GeoSampler.h"
@@ -280,11 +281,12 @@ checkDensityAttribute(const SourceAttribute& density,
 }
 
 // What placeParticles() picks from: the selected points, polylines or polygons of the source,
-// weighted by the density attribute when there is one.
+// weighted by the density attribute when there is one. pick has one element per point, segment
+// or triangle, weighted by density, length times density or area times density.
 struct SourcePlacer {
     bool weighted = false;
     std::vector<GeoOffset> points;
-    GeoWeightedPick pick;
+    GeoParticleCdf pick;
     std::unique_ptr<GeoCurveSampler> curves;
     std::unique_ptr<GeoSurfaceSampler> surface;
     std::vector<std::array<double, 3>> corners;
@@ -326,18 +328,17 @@ buildPlacer(const GeoDetail& source,
     }
     case eParticleEmitEmissionCurves: {
         placer->curves = std::make_unique<GeoCurveSampler>(source, &selected);
-        GeoCurveSampler& sampler = *placer->curves;
+        const GeoCurveSampler& sampler = *placer->curves;
+        std::vector<double> weights = sampler.lengths();
         if (weighted) {
-            std::vector<double> weights;
             placer->corners.reserve(sampler.segments().size());
-            weights.reserve(sampler.segments().size());
-            for (const GeoSampleSegment& s : sampler.segments()) {
-                placer->corners.push_back(densityCorners(density, segmentPlacement(s)));
-                weights.push_back(mean(placer->corners.back(), 2));
+            for (std::size_t i = 0; i < sampler.segments().size(); ++i) {
+                placer->corners.push_back(densityCorners(density, segmentPlacement(sampler.segments()[i])));
+                weights[i] *= mean(placer->corners.back(), 2);
             }
-            sampler.setWeights(weights);
         }
-        if (sampler.empty()) {
+        placer->pick.assign(weights);
+        if (placer->pick.empty()) {
             *info = "ParticleEmit: the source has no polylines to give birth from" + weightNote + ".";
 
             return false;
@@ -351,18 +352,17 @@ buildPlacer(const GeoDetail& source,
     }
 
     placer->surface = std::make_unique<GeoSurfaceSampler>(source, &selected);
-    GeoSurfaceSampler& sampler = *placer->surface;
+    const GeoSurfaceSampler& sampler = *placer->surface;
+    std::vector<double> weights = sampler.areas();
     if (weighted) {
-        std::vector<double> weights;
         placer->corners.reserve(sampler.triangles().size());
-        weights.reserve(sampler.triangles().size());
-        for (const GeoSampleTriangle& t : sampler.triangles()) {
-            placer->corners.push_back(densityCorners(density, trianglePlacement(t)));
-            weights.push_back(mean(placer->corners.back(), 3));
+        for (std::size_t i = 0; i < sampler.triangles().size(); ++i) {
+            placer->corners.push_back(densityCorners(density, trianglePlacement(sampler.triangles()[i])));
+            weights[i] *= mean(placer->corners.back(), 3);
         }
-        sampler.setWeights(weights);
     }
-    if (sampler.empty()) {
+    placer->pick.assign(weights);
+    if (placer->pick.empty()) {
         *info = "ParticleEmit: the source has no polygons to give birth from" + weightNote + ".";
 
         return false;
@@ -385,8 +385,8 @@ placeParticles(const GeoDetail& source,
                bool* stopped)
 {
     const bool weighted = placer.weighted;
-    auto pickFor = [&](GeoIndex i, double total) {
-        return ((double)i + random((std::uint64_t)i, kDimensionPick)) / (double)count * total;
+    auto pickFor = [&](GeoIndex i) {
+        return placer.pick.pick(GeoParticleCdf::stratified((std::uint64_t)i, (std::uint64_t)count, random.bits((std::uint64_t)i, kDimensionPick)));
     };
 
     const auto stop = [&](GeoIndex i) {
@@ -402,7 +402,7 @@ placeParticles(const GeoDetail& source,
     case eParticleEmitEmissionPoints: {
         for (GeoIndex i = 0; (i < count) && !stop(i); ++i) {
             Placement placement;
-            placement.points[0] = placer.points[placer.pick.find(pickFor(i, placer.pick.total()))];
+            placement.points[0] = placer.points[pickFor(i)];
             placement.p = source.pointPosition(placement.points[0]);
             placements->push_back(placement);
         }
@@ -412,7 +412,7 @@ placeParticles(const GeoDetail& source,
     case eParticleEmitEmissionCurves: {
         const GeoCurveSampler& sampler = *placer.curves;
         for (GeoIndex i = 0; (i < count) && !stop(i); ++i) {
-            const std::size_t index = sampler.segmentAt(pickFor(i, sampler.total()));
+            const std::size_t index = pickFor(i);
             const GeoSampleSegment& s = sampler.segments()[index];
             Placement placement = segmentPlacement(s);
             for (int a = 0; a < kMaxPlacementAttempts; ++a) {
@@ -440,7 +440,7 @@ placeParticles(const GeoDetail& source,
 
     const GeoSurfaceSampler& sampler = *placer.surface;
     for (GeoIndex i = 0; (i < count) && !stop(i); ++i) {
-        const std::size_t index = sampler.triangleAt(pickFor(i, sampler.total()));
+        const std::size_t index = pickFor(i);
         const GeoSampleTriangle& t = sampler.triangles()[index];
         Placement placement = trianglePlacement(t);
         for (int a = 0; a < kMaxPlacementAttempts; ++a) {
@@ -596,14 +596,15 @@ placeInVolumes(const std::vector<VolumeSource>& volumes,
                std::vector<Placement>* placements,
                bool* stopped)
 {
-    std::vector<double> cumulative;
-    double running = 0.;
+    std::vector<double> weights;
+    weights.reserve(volumes.size());
     for (const VolumeSource& v : volumes) {
-        running += v.cdf.totalVolume;
-        cumulative.push_back(running);
+        weights.push_back(v.cdf.totalVolume);
     }
+    GeoParticleCdf split;
+    split.assign(weights);
     placements->clear();
-    if (volumes.empty() || !(running > 0.)) {
+    if (split.empty()) {
         return;
     }
     placements->reserve((std::size_t)count);
@@ -614,15 +615,12 @@ placeInVolumes(const std::vector<VolumeSource>& volumes,
             return;
         }
         const std::uint64_t n = (std::uint64_t)i;
-        const double pick = ((double)i + random(n, kDimensionPick)) / (double)count * running;
-        const std::size_t k = std::min((std::size_t)(std::upper_bound(cumulative.begin(), cumulative.end(), pick) - cumulative.begin()), volumes.size() - 1);
-        const VolumeSource& v = volumes[k];
-        const double start = (k == 0) ? 0. : cumulative[k - 1];
-        const double fraction = (pick - start) / v.cdf.totalVolume;
+        std::uint64_t inGrid = 0;
+        const VolumeSource& v = volumes[split.pick(GeoParticleCdf::stratified(n, (std::uint64_t)count, random.bits(n, kDimensionPick)), &inGrid)];
         const std::array<double, 3> jitter { random(n, kDimensionPlacement), random(n, kDimensionPlacement + 1), random(n, kDimensionPlacement + 2) };
 
         Placement placement;
-        placement.p = GeoParticleVolume::position(v.cdf, fraction, jitter);
+        placement.p = GeoParticleVolume::position(v.cdf, inGrid, jitter);
         placement.primitive = v.primitive;
         placement.points[0] = v.point;
         placements->push_back(placement);

@@ -10296,6 +10296,14 @@ SceneViewportRenderer::getGeometryNoticeCounts(U64* removed,
     }
 }
 
+std::array<U64, 5>
+SceneViewportRenderer::getGeometryDirtyCounts() const
+{
+    const GeoSceneIndex::DirtyCounts c = _imp->geoSceneIndex->dirtyCounts();
+
+    return { U64(c.pointsOnly), U64(c.pointsAndExtent), U64(c.xform), U64(c.topology), U64(c.other) };
+}
+
 std::vector<std::array<double, 3>>
 SceneViewportRenderer::getHoverBoxSegments() const
 {
@@ -19165,6 +19173,15 @@ SceneViewport::paintGL()
         _imp->renderer.getGeometryNoticeCounts(&indexRemoved, &indexAdded);
         setProperty("natronGeoIndexRemoved", QVariant::fromValue<qulonglong>(indexRemoved));
         setProperty("natronGeoIndexAdded", QVariant::fromValue<qulonglong>(indexAdded));
+        {
+            // Prims dirtied at exactly primvars/points, at points and extent, at xform only, at a
+            // topology, and at anything else.
+            QVariantList dirtied;
+            for (const U64 count : _imp->renderer.getGeometryDirtyCounts()) {
+                dirtied.push_back(QVariant::fromValue<qulonglong>(count));
+            }
+            setProperty("natronGeoIndexDirtied", dirtied);
+        }
         setProperty("natronGeoSdfMeshes", _imp->geoDisplay->getSdfSurfaceCount());
         setProperty("natronGeoSdfPending", _imp->geoDisplay->getSdfPendingCount());
         int geoFrame = 0;

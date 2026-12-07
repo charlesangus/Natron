@@ -20,9 +20,11 @@ the poll saw the request is not told apart from the one after it.
 Per drag the bench also reads the USD stage's resynced-path count (natronSceneDrawStats.resyncedPaths,
 the staging path main draws through), the Hydra input dirties the draw filter forwards (inputDirtied,
 one per dirtied prim, not per locator) and, on builds that publish them, the native scene index's
-added and removed prim notices (natronGeoIndexAdded and natronGeoIndexRemoved). Nothing publishes
-which locators a dirty names, so "points-only steps send only primvars/points" cannot be read here;
-a native build with 0 notices and 1 dirty per step is consistent with it, not proof.
+added and removed prim notices (natronGeoIndexAdded and natronGeoIndexRemoved) and the dirties it sent
+by locator class (natronGeoIndexDirtied: prims dirtied at exactly primvars/points, at points and extent,
+at xform only, at a topology, at anything else). The Feature column carries a points-only verdict: PASS
+when every dirty of the translate drag names points (alone or with the extent a move past the old bounds
+adds), none names xform, topology or anything else, and no prim was added or removed; main shows n/a.
 
 The report (<out>/report.md, also printed) has size x {main, feature} with p95 step-to-screen, resyncs
 per step and dirties per step. The run keeps to --budget-min minutes: a launch that no longer fits is
@@ -175,11 +177,16 @@ def summarise(result):
     added, removed = per_step("indexAdded"), per_step("indexRemoved")
     if added is not None and removed is not None:
         index = added + removed
+    classes = [per_step(k) for k in ("dirtyXform", "dirtyTopology", "dirtyOther")]
+    other_dirties = None if any(v is None for v in classes) else sum(classes)
+    resync_total = None if added is None or removed is None else added + removed
     return {"state": "ok", "samples": len(latencies), "timeouts": timeouts,
             "median": statistics.median(latencies) if latencies else None, "p95": percentile(latencies, 0.95),
             "max": max(latencies) if latencies else None, "resynced": per_step("resyncedPaths"),
             "notices": per_step("stageNotices"), "index": index, "dirtied": per_step("inputDirtied"),
-            "first_frame_ms": result.get("first_frame_ms"), "renderer": result.get("renderer", "")}
+            "first_frame_ms": result.get("first_frame_ms"),
+            "points_only": per_step("dirtyPoints"), "points_extent": per_step("dirtyPointsExtent"),
+            "dirty_other": other_dirties, "resync_total": resync_total, "renderer": result.get("renderer", "")}
 
 
 def fmt(value, spec=".1f"):
@@ -194,26 +201,39 @@ def verdict(main, feature):
     return word, ratio
 
 
+def points_only_verdict(cell, size):
+    """PASS when a translate drag sent only points dirties and no prim notices; n/a where it does not apply."""
+    if size == "scatter" or cell.get("state") != "ok" or cell.get("points_only") is None or cell.get("dirty_other") is None:
+        return "n/a"
+    points = cell["points_only"] + (cell.get("points_extent") or 0)
+    clean = cell["dirty_other"] == 0 and cell.get("resync_total") == 0
+    return "PASS" if clean and points > 0 else "FAIL"
+
+
 def report(sizes, cells, args, elapsed_s):
     lines = ["# Geometry viewer drag bench", "",
              "%d steps x %d drags per launch, %d round(s); p95 step-to-screen in ms (knob change to the frame showing it "
              "presented), lower is better. The last column is the p95 ratio feature/main: SLOWER above %.2f, faster below %.2f." % (
                  args.steps, args.reps, args.rounds, SLOWER_RATIO, FASTER_RATIO),
              "Resyncs are USD stage resynced paths per step; index is native scene index prim add+remove notices per step "
-             "(n/a on a build that does not publish them); dirtied is Hydra input dirties per step (prims, not locators).", "",
-             "| size | build | samples | timeouts | median ms | p95 ms | max ms | resyncs/step | index notices/step | dirtied/step | p95 feature/main |",
-             "|---|---|---|---|---|---|---|---|---|---|---|"]
+             "(n/a on a build that does not publish them); dirtied is Hydra input dirties per step (prims, not locators). Points-only/step and points+extent/step are native "
+             "dirties per step at exactly primvars/points and at points plus extent; other/step is every xform, topology or other "
+             "dirty. The verdict is PASS when a translate drag sent only points dirties and no prim notices (feature builds only).", "",
+             "| size | build | samples | timeouts | median ms | p95 ms | max ms | resyncs/step | index notices/step | dirtied/step | points-only/step | points+extent/step | other/step | points-only verdict | p95 feature/main |",
+             "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for size in sizes:
         main = pooled(cells.get((size, "main"), []))
         feature = pooled(cells.get((size, "feature"), []))
         word, ratio = verdict(main, feature)
         for build, cell in (("main", main), ("feature", feature)):
             if cell.get("state") != "ok":
-                lines.append("| %s | %s | %s |  |  |  |  |  |  |  |  |" % (size, build, cell.get("state", "skipped")))
+                lines.append("| %s | %s | %s |  |  |  |  |  |  |  |  |  |  |  |  |" % (size, build, cell.get("state", "skipped")))
                 continue
-            lines.append("| %s | %s | %d | %d | %s | %s | %s | %s | %s | %s | %s |" % (
+            lines.append("| %s | %s | %d | %d | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
                 size, build, cell["samples"], cell["timeouts"], fmt(cell["median"]), fmt(cell["p95"]), fmt(cell["max"]),
                 fmt(cell["resynced"], ".2f"), fmt(cell["index"], ".2f"), fmt(cell["dirtied"], ".2f"),
+                fmt(cell["points_only"], ".2f"), fmt(cell["points_extent"], ".2f"), fmt(cell["dirty_other"], ".2f"),
+                points_only_verdict(cell, size) if build == "feature" else "n/a",
                 ("%.2fx %s" % (ratio, word)) if build == "feature" and ratio is not None else ""))
     lines += ["", "Wall time %.1f min." % (elapsed_s / 60.0)]
     renderers = sorted({c.get("renderer") for key in cells for c in [pooled(cells[key])] if c.get("renderer")})
@@ -407,10 +427,14 @@ def natron_side():
             stats = prop("natronSceneDrawStats", {}) or {}
             index_added = prop("natronGeoIndexAdded")
             index_removed = prop("natronGeoIndexRemoved")
-            return {"resyncedPaths": stats.get("resyncedPaths"), "stageNotices": stats.get("stageNotices"),
+            dirtied = prop("natronGeoIndexDirtied")
+            classes = ("dirtyPoints", "dirtyPointsExtent", "dirtyXform", "dirtyTopology", "dirtyOther")
+            dirty = {k: (int(dirtied[i]) if dirtied is not None and len(dirtied) == len(classes) else None)
+                     for i, k in enumerate(classes)}
+            return dict(dirty, **{"resyncedPaths": stats.get("resyncedPaths"), "stageNotices": stats.get("stageNotices"),
                     "inputDirtied": stats.get("inputDirtied"),
                     "indexAdded": None if index_added is None else int(index_added),
-                    "indexRemoved": None if index_removed is None else int(index_removed)}
+                    "indexRemoved": None if index_removed is None else int(index_removed)})
 
         def delta(after, before):
             return {k: (None if after[k] is None or before[k] is None else int(after[k]) - int(before[k])) for k in after}

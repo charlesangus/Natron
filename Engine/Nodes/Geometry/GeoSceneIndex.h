@@ -217,6 +217,24 @@ public:
     std::size_t addedNoticeCount() const;
 
     /**
+     * @brief Prims update() has dirtied since this scene index was made and sent to an observer,
+     * by what their locator set names. Dirties are only worked out while something observes.
+     **/
+    struct DirtyCounts {
+        // The set is exactly primvars/points.
+        std::size_t pointsOnly = 0;
+        // The set is exactly primvars/points and extent, what a move past the old bounds sends.
+        std::size_t pointsAndExtent = 0;
+        // The set is exactly xform.
+        std::size_t xform = 0;
+        // The set holds mesh or basis curves topology.
+        std::size_t topology = 0;
+        // Any other set.
+        std::size_t other = 0;
+    };
+    DirtyCounts dirtyCounts() const;
+
+    /**
      * @brief How many times update() has swapped the served convert. Unlike the notice counts it
      * rises for an edit that moves no prim, such as a radius, so a reader that cached a measure
      * of the served geometry knows to take it again. Any thread.
@@ -241,6 +259,11 @@ private:
     std::atomic<std::size_t> _removedNotices { 0 };
     std::atomic<std::size_t> _addedNotices { 0 };
     std::atomic<std::size_t> _generation { 0 };
+    std::atomic<std::size_t> _dirtyPointsOnly { 0 };
+    std::atomic<std::size_t> _dirtyPointsAndExtent { 0 };
+    std::atomic<std::size_t> _dirtyXform { 0 };
+    std::atomic<std::size_t> _dirtyTopology { 0 };
+    std::atomic<std::size_t> _dirtyOther { 0 };
 };
 
 NATRON_NAMESPACE_EXIT

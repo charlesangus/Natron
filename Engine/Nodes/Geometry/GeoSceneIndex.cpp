@@ -1806,6 +1806,39 @@ GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next,
         _SendPrimsAdded(added);
     }
     if (!dirtied.empty()) {
+        std::size_t pointsOnly = 0, pointsAndExtent = 0, xform = 0, topology = 0, other = 0;
+        const HdDataSourceLocator points = HdPrimvarsSchema::GetPointsLocator();
+        const HdDataSourceLocator extent = HdExtentSchema::GetDefaultLocator();
+        const HdDataSourceLocator xformLocator = HdXformSchema::GetDefaultLocator();
+        const HdDataSourceLocator meshTopology = HdMeshSchema::GetTopologyLocator();
+        const HdDataSourceLocator curvesTopology = HdBasisCurvesSchema::GetTopologyLocator();
+        for (const HdSceneIndexObserver::DirtiedPrimEntry& entry : dirtied) {
+            bool hasPoints = false, hasExtent = false, hasXform = false, hasTopology = false;
+            std::size_t count = 0;
+            for (const HdDataSourceLocator& l : entry.dirtyLocators) {
+                ++count;
+                hasPoints = hasPoints || l == points;
+                hasExtent = hasExtent || l == extent;
+                hasXform = hasXform || l == xformLocator;
+                hasTopology = hasTopology || l == meshTopology || l == curvesTopology;
+            }
+            if (hasTopology) {
+                ++topology;
+            } else if (hasPoints && count == 1) {
+                ++pointsOnly;
+            } else if (hasPoints && hasExtent && count == 2) {
+                ++pointsAndExtent;
+            } else if (hasXform && count == 1) {
+                ++xform;
+            } else {
+                ++other;
+            }
+        }
+        _dirtyPointsOnly += pointsOnly;
+        _dirtyPointsAndExtent += pointsAndExtent;
+        _dirtyXform += xform;
+        _dirtyTopology += topology;
+        _dirtyOther += other;
         _SendPrimsDirtied(dirtied);
     }
 }
@@ -1820,6 +1853,19 @@ std::size_t
 GeoSceneIndex::addedNoticeCount() const
 {
     return _addedNotices;
+}
+
+GeoSceneIndex::DirtyCounts
+GeoSceneIndex::dirtyCounts() const
+{
+    DirtyCounts counts;
+    counts.pointsOnly = _dirtyPointsOnly;
+    counts.pointsAndExtent = _dirtyPointsAndExtent;
+    counts.xform = _dirtyXform;
+    counts.topology = _dirtyTopology;
+    counts.other = _dirtyOther;
+
+    return counts;
 }
 
 std::size_t

@@ -674,6 +674,46 @@ TEST(GeoSceneIndex, AMoveInsideTheBoundsDirtiesOnlyPoints)
     EXPECT_TRUE(t.recorder.removed.empty());
 }
 
+TEST(GeoSceneIndex, APointsOnlyUpdateCountsAsPointsOnlyDirties)
+{
+    const GeoSceneIndexRefPtr index = GeoSceneIndex::New();
+    Recorder recorder;
+    index->AddObserver(HdSceneIndexObserverPtr(&recorder));
+    index->update(convertOf(makeQuads(0.), GeoUsdConvertOptions()));
+    pullAll(*index);
+    const GeoSceneIndex::DirtyCounts before = index->dirtyCounts();
+    const std::size_t added = index->addedNoticeCount();
+    const std::size_t removed = index->removedNoticeCount();
+    index->update(convertOf(makeQuads(0., false, 0.5), GeoUsdConvertOptions()));
+    const GeoSceneIndex::DirtyCounts after = index->dirtyCounts();
+    index->RemoveObserver(HdSceneIndexObserverPtr(&recorder));
+
+    EXPECT_EQ(after.pointsOnly - before.pointsOnly, 1u);
+    EXPECT_EQ(after.pointsAndExtent, before.pointsAndExtent);
+    EXPECT_EQ(after.xform, before.xform);
+    EXPECT_EQ(after.topology, before.topology);
+    EXPECT_EQ(after.other, before.other);
+    EXPECT_EQ(index->addedNoticeCount(), added);
+    EXPECT_EQ(index->removedNoticeCount(), removed);
+}
+
+TEST(GeoSceneIndex, AMovePastTheBoundsCountsAsPointsAndExtentDirties)
+{
+    const GeoSceneIndexRefPtr index = GeoSceneIndex::New();
+    Recorder recorder;
+    index->AddObserver(HdSceneIndexObserverPtr(&recorder));
+    index->update(convertOf(makeQuads(0.), GeoUsdConvertOptions()));
+    pullAll(*index);
+    const GeoSceneIndex::DirtyCounts before = index->dirtyCounts();
+    index->update(convertOf(makeQuads(3.), GeoUsdConvertOptions()));
+    const GeoSceneIndex::DirtyCounts after = index->dirtyCounts();
+    index->RemoveObserver(HdSceneIndexObserverPtr(&recorder));
+
+    EXPECT_EQ(after.pointsAndExtent - before.pointsAndExtent, 1u);
+    EXPECT_EQ(after.pointsOnly, before.pointsOnly);
+    EXPECT_EQ(after.other, before.other);
+}
+
 TEST(GeoSceneIndex, APscaleChangeDirtiesOnlyWidths)
 {
     const Transition t(makePoints(0.5f), makePoints(0.25f));

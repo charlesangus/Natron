@@ -43,6 +43,7 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/IO/RawMetadata.h"
 #include "Engine/Nodes/Image/StagedImageEffect.h"
+#include "Engine/Nodes/Loop/LoopEndCooks.h"
 #include "Engine/Nodes/Raw/RawNodeSupport.h"
 
 #define PLUGINID_NATRON_RAWNEURALDENOISE "RawNeuralDenoise"
@@ -127,6 +128,10 @@ private:
     virtual StatusEnum renderOp(const RenderActionArgs& args,
                                 const StagePlan& plan) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
+
+    virtual void abortCooksStaleAfterEdit() OVERRIDE FINAL;
+
     virtual void getRegionsOfInterest(double time,
                                       const RenderScale& scale,
                                       const RectD& outputRoD,
@@ -151,6 +156,9 @@ private:
     KnobDoubleWPtr _strength;
     KnobIntWPtr _tileSize;
     RawNodeSupport::OwnedMessage _message;
+    // An edit keeps the oldest viewer render running, and inference on a large raw runs for many
+    // seconds, so the renders an edit leaves stale are aborted.
+    LoopEndCooks _cooks { this };
 };
 
 NATRON_NAMESPACE_EXIT

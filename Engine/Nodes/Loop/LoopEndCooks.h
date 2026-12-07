@@ -84,9 +84,10 @@ private:
 };
 
 /**
- * @brief The viewer cooks of a loop end and the hash each started under. An edit keeps the
- * oldest viewer render running, and a loop can cook for minutes, so a cook is aborted once the
- * hash moves or an edit of the end or its body is held back by the render it cooks in. Not
+ * @brief The viewer cooks of a loop end, or of another effect whose cooks run for seconds such as
+ * an AI node, and the hash each started under. An edit keeps the oldest viewer render running,
+ * and a loop can cook for minutes, so a cook is aborted once the hash moves or an edit of the
+ * effect or of what it reads is held back by the render it cooks in. Not
  * during a drag, which keeps its oldest render as it keeps any render. MT-safe.
  **/
 class LoopEndCooks {

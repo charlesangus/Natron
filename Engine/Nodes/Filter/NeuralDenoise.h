@@ -42,6 +42,7 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/Nodes/Image/StagedImageEffect.h"
+#include "Engine/Nodes/Loop/LoopEndCooks.h"
 #include "Engine/Nodes/OCIO/ModelColourspace.h"
 #include "Engine/RectD.h"
 #include "Engine/RectI.h"
@@ -234,6 +235,10 @@ private:
     virtual StatusEnum renderOp(const RenderActionArgs& args,
                                 const StagePlan& plan) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
+
+    virtual void abortCooksStaleAfterEdit() OVERRIDE FINAL;
+
     // The task of the selected model, when the registry lists it.
     std::optional<AiModelTask> selectedModelTask() const;
 
@@ -289,6 +294,9 @@ private:
     // The error of the node's own it last posted, rather than one of the model knob's.
     std::mutex _errorMutex;
     std::string _postedError;
+    // An edit keeps the oldest viewer render running, and inference on a large Source runs for many
+    // seconds, so the renders an edit leaves stale are aborted.
+    LoopEndCooks _cooks { this };
 };
 
 NATRON_NAMESPACE_EXIT

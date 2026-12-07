@@ -741,10 +741,25 @@ NeuralDenoise::clearError()
     }
 }
 
+void
+NeuralDenoise::onNodeHashChanged(U64 hash)
+{
+    StagedImageEffect::onNodeHashChanged(hash);
+
+    _cooks.onHashChanged(hash);
+}
+
+void
+NeuralDenoise::abortCooksStaleAfterEdit()
+{
+    _cooks.abortStaleAfterEdit();
+}
+
 StatusEnum
 NeuralDenoise::renderOp(const RenderActionArgs& args,
                         const StagePlan& plan)
 {
+    const LoopEndCooks::Scope running(&_cooks);
     KnobDoublePtr strengthKnob = _strength.lock();
     const float strength = strengthKnob ? (float)strengthKnob->getValueAtTime(args.time, 0, args.view) : 1.f;
 
@@ -965,7 +980,7 @@ NeuralDenoise::renderOp(const RenderActionArgs& args,
                         }
                     };
                     try {
-                        (void)runTiled(session, run, spec, pack, unpack, [this]() { return aborted(); });
+                        (void)runTiled(session, run, spec, pack, unpack, [this, &running]() { return running.editedSinceStart() || aborted(); });
                     } catch (const AiAborted&) {
                         return eStatusFailed;
                     } catch (const AiError& e) {

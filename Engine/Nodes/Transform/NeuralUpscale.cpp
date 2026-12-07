@@ -724,10 +724,25 @@ NeuralUpscale::clearError()
     }
 }
 
+void
+NeuralUpscale::onNodeHashChanged(U64 hash)
+{
+    StagedImageEffect::onNodeHashChanged(hash);
+
+    _cooks.onHashChanged(hash);
+}
+
+void
+NeuralUpscale::abortCooksStaleAfterEdit()
+{
+    _cooks.abortStaleAfterEdit();
+}
+
 StatusEnum
 NeuralUpscale::renderOp(const RenderActionArgs& args,
                         const StagePlan& plan)
 {
+    const LoopEndCooks::Scope running(&_cooks);
     const int f = factor();
     KnobChoicePtr filterKnob = _alphaFilter.lock();
     const AlphaFilterEnum filter = (filterKnob && (filterKnob->getValueAtTime(args.time, 0, args.view) == (int)eAlphaFilterLanczos)) ? eAlphaFilterLanczos : eAlphaFilterCubic;
@@ -793,7 +808,7 @@ NeuralUpscale::renderOp(const RenderActionArgs& args,
 
         return true;
     };
-    const auto isAborted = [this]() { return aborted(); };
+    const auto isAborted = [this, &running]() { return running.editedSinceStart() || aborted(); };
 
     for (std::list<std::pair<ImageLayerDesc, ImagePtr>>::const_iterator it = args.outputLayers.begin(); it != args.outputLayers.end(); ++it) {
         const ImagePtr& dstImage = it->second;

@@ -688,10 +688,25 @@ RawNeuralDenoise::deriveOutputMetadata(double time,
     return metadata;
 }
 
+void
+RawNeuralDenoise::onNodeHashChanged(U64 hash)
+{
+    StagedImageEffect::onNodeHashChanged(hash);
+
+    _cooks.onHashChanged(hash);
+}
+
+void
+RawNeuralDenoise::abortCooksStaleAfterEdit()
+{
+    _cooks.abortStaleAfterEdit();
+}
+
 StatusEnum
 RawNeuralDenoise::renderOp(const RenderActionArgs& args,
                            const StagePlan& /*plan*/)
 {
+    const LoopEndCooks::Scope running(&_cooks);
     const NodePtr node = getNode();
     std::string error;
     const std::optional<Geometry> found = resolveGeometry(args.time, args.view, &error);
@@ -869,7 +884,7 @@ RawNeuralDenoise::renderOp(const RenderActionArgs& args,
 
                 return eStatusFailed;
             }
-            runTiled(session, plan.packed, spec, pack, unpack, [this]() { return aborted(); }, p.matchGain ? finish : AiTileFinish());
+            runTiled(session, plan.packed, spec, pack, unpack, [this, &running]() { return running.editedSinceStart() || aborted(); }, p.matchGain ? finish : AiTileFinish());
         } catch (const AiAborted&) {
             return eStatusFailed;
         } catch (const AiError& e) {

@@ -3755,6 +3755,192 @@ GPU_TEST_F(NatronUtilityRasterPart4, FusedShadingDrawsWhatTheUnfusedStagesDraw)
     }
 }
 
+namespace {
+// Pixels whose colour differs from expected's in any bit, or whose depth or ids differ at all when withPicks.
+int
+exactMismatches(DeviceFilm& drawn,
+                DeviceFilm& expected,
+                bool withPicks)
+{
+    const std::vector<GfVec4f> colour = drawn.read<GfVec4f>(drawn.color);
+    const std::vector<GfVec4f> expectedColour = expected.read<GfVec4f>(expected.color);
+
+    EXPECT_EQ(expectedColour.size(), colour.size());
+    if (colour.size() != expectedColour.size()) {
+        return 1;
+    }
+
+    int mismatches = colourMismatches(colour, expectedColour);
+
+    if (!withPicks) {
+        return mismatches;
+    }
+
+    const std::vector<float> depth = drawn.read<float>(drawn.depth);
+    const std::vector<float> expectedDepth = expected.read<float>(expected.depth);
+    const std::vector<std::int32_t> primId = drawn.read<std::int32_t>(drawn.primId);
+    const std::vector<std::int32_t> expectedPrimId = expected.read<std::int32_t>(expected.primId);
+    const std::vector<std::int32_t> instanceId = drawn.read<std::int32_t>(drawn.instanceId);
+    const std::vector<std::int32_t> expectedInstanceId = expected.read<std::int32_t>(expected.instanceId);
+
+    for (std::size_t pixel = 0; pixel < depth.size() && pixel < expectedDepth.size(); ++pixel) {
+        if (((depth[pixel] != expectedDepth[pixel]) || (primId[pixel] != expectedPrimId[pixel]) || (instanceId[pixel] != expectedInstanceId[pixel])) && (++mismatches <= 8)) {
+            ADD_FAILURE() << "pixel " << pixel << ": " << depth[pixel] << "/" << primId[pixel] << "/" << instanceId[pixel] << ", expected " << expectedDepth[pixel] << "/"
+                          << expectedPrimId[pixel] << "/" << expectedInstanceId[pixel];
+        }
+    }
+
+    return mismatches;
+}
+
+// A film for the fused frames' comparisons: with depth and ids, waited for pass by pass or with the passes left
+// running, or of the colour alone.
+std::unique_ptr<DeviceFilm>
+fusedFilm(bool picks,
+          bool ahead)
+{
+    if (!picks) {
+        return std::make_unique<DeviceColourFilm>();
+    }
+    if (ahead) {
+        return std::make_unique<LastPassFilm>();
+    }
+
+    return std::make_unique<DeviceFilm>();
+}
+} // anon namespace
+
+// The passes of a Raster frame shaded straight into the film draw, bit for bit, the same several to a batch as one
+// to a batch, as each pass is shaded and added to a pixel's sums and picks in pass order either way, and a batch of
+// several shades fewer batches: over the scenes, tiles, films and queues the fused shading is checked on.
+GPU_TEST_F(NatronUtilityRasterPart4, FusedPassesShadedSeveralToABatchDrawWhatOneToABatchDraws)
+{
+    QTemporaryDir dir;
+
+    ASSERT_TRUE(dir.isValid());
+
+    const std::string plate = dir.filePath(QString::fromUtf8("plate.png")).toStdString();
+
+    ASSERT_TRUE(writeCheckerPlate(plate, 256));
+
+    WavefrontGpu together(*_registry, *_pool, std::make_shared<int>(0));
+    WavefrontGpu apart(*_registry, *_pool, std::make_shared<int>(0));
+    const std::atomic<bool> stop(false);
+
+    apart.drawVisibilityApartForTesting(true);
+    for (WavefrontGpu* executor : { &together, &apart }) {
+        executor->useAnalyticRaster(0);
+        executor->fixPassTimeForTesting(kFastPassNsPerWork);
+    }
+
+    const std::vector<std::string> scenes { "unlit card and cube under a moving camera", "projected card over a backdrop", "spinning card", "deforming mesh" };
+
+    for (const std::string& name : scenes) {
+        UtilityScene scene;
+        WavefrontFrame frame = batchedRasterFrame();
+        WavefrontMotion motion = openShutter();
+
+        if (name == scenes[0]) {
+            unlitCardAndCube(scene);
+            frame.maxRayDepth = kWavefrontDefaultMaxRayDepth;
+            motion = slidingCamera();
+        } else if (name == scenes[1]) {
+            projectedCardOverBackdrop(scene, plate);
+            frame.maxRayDepth = kWavefrontDefaultMaxRayDepth;
+        } else if (name == scenes[2]) {
+            spinningCard(scene);
+        } else {
+            deformingMesh(scene);
+        }
+        for (WavefrontGpu* executor : { &together, &apart }) {
+            for (const std::uint32_t tile : { 0u, 16u }) {
+                for (const bool picks : { true, false }) {
+                    const bool ahead = tile != 0;
+                    const std::string traced = name + (executor == &apart ? ", visibility apart" : "") + (tile ? ", in tiles, passes left running" : "") + (picks ? "" : ", colour only");
+                    std::unique_ptr<DeviceFilm> expected = fusedFilm(picks, ahead);
+
+                    SCOPED_TRACE(traced);
+                    executor->limitRasterTile(tile);
+                    executor->limitRasterLayers(1);
+
+                    const std::size_t before = executor->fusedRasterBatches();
+
+                    ASSERT_TRUE(wavefrontDrawSamples(*executor, scene.snapshot(), frame, motion, *expected, stop, 2, std::function<void(std::size_t)>())) << executor->status().message;
+                    ASSERT_TRUE(expected->resolved);
+                    EXPECT_EQ(1u, executor->rasterLayersDrawn());
+
+                    const std::size_t oneByOne = executor->fusedRasterBatches() - before;
+
+                    EXPECT_GT(oneByOne, 0u);
+                    for (const std::uint32_t layers : { 2u, 4u }) {
+                        SCOPED_TRACE(std::to_string(layers) + " passes to a batch");
+
+                        std::unique_ptr<DeviceFilm> drawn = fusedFilm(picks, ahead);
+
+                        executor->limitRasterLayers(layers);
+
+                        const std::size_t layeredBefore = executor->fusedRasterBatches();
+
+                        ASSERT_TRUE(wavefrontDrawSamples(*executor, scene.snapshot(), frame, motion, *drawn, stop, 2, std::function<void(std::size_t)>())) << executor->status().message;
+                        ASSERT_TRUE(drawn->resolved);
+                        EXPECT_EQ(layers, executor->rasterLayersDrawn());
+                        EXPECT_LT(executor->fusedRasterBatches() - layeredBefore, oneByOne);
+                        EXPECT_EQ(0, exactMismatches(*drawn, *expected, picks));
+                    }
+                }
+            }
+            executor->limitRasterLayers(0);
+        }
+    }
+}
+
+// Passes whose visibility buffers would not fit the memory left are drawn as many to a batch as do fit, down to one
+// at a time, and draw what they draw several to a batch.
+GPU_TEST_F(NatronUtilityRasterPart4, FusedPassesThatDoNotFitTogetherAreShadedFewerToABatch)
+{
+    UtilityScene scene;
+
+    unlitCardAndCube(scene);
+
+    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+    const std::atomic<bool> stop(false);
+    WavefrontFrame frame = batchedRasterFrame();
+    const std::uint64_t layerBytes = static_cast<std::uint64_t>(frame.window.width) * static_cast<std::uint64_t>(frame.window.height) * 2 * sizeof(std::uint32_t);
+    DeviceFilm together;
+
+    executor.useAnalyticRaster(0);
+    executor.fixPassTimeForTesting(kFastPassNsPerWork);
+    frame.maxRayDepth = kWavefrontDefaultMaxRayDepth;
+    ASSERT_TRUE(wavefrontDrawSamples(executor, scene.snapshot(), frame, slidingCamera(), together, stop, 2, std::function<void(std::size_t)>())) << executor.status().message;
+    ASSERT_TRUE(together.resolved);
+    EXPECT_GT(executor.rasterLayersDrawn(), 2u);
+
+    const std::size_t togetherBatches = executor.fusedRasterBatches();
+    const std::uint32_t togetherLayers = executor.rasterLayersDrawn();
+
+    for (const std::uint32_t fitting : { 2u, 1u }) {
+        SCOPED_TRACE(std::to_string(fitting) + " passes' buffers fit");
+
+        DeviceFilm film;
+
+        executor.setRasterLayerBudgetForTests(fitting * layerBytes + layerBytes / 2);
+
+        const std::size_t before = executor.fusedRasterBatches();
+
+        ASSERT_TRUE(wavefrontDrawSamples(executor, scene.snapshot(), frame, slidingCamera(), film, stop, 2, std::function<void(std::size_t)>())) << executor.status().message;
+        ASSERT_TRUE(film.resolved);
+        EXPECT_EQ(fitting, executor.rasterLayersDrawn());
+        EXPECT_GT(executor.fusedRasterBatches() - before, togetherBatches);
+        EXPECT_EQ(0, exactMismatches(film, together, true));
+    }
+    executor.setRasterLayerBudgetForTests(0);
+
+    DeviceFilm again;
+
+    ASSERT_TRUE(wavefrontDrawSamples(executor, scene.snapshot(), frame, slidingCamera(), again, stop, 2, std::function<void(std::size_t)>())) << executor.status().message;
+    EXPECT_EQ(togetherLayers, executor.rasterLayersDrawn());
+}
+
 // A stop while a fused frame of many passes is left running ends it quickly, and the next frame draws whole.
 GPU_TEST_F(NatronUtilityRasterPart5, AStopWhileFusedPassesAreLeftRunningEndsTheFrameQuicklyAndTheNextDrawsWhole)
 {
@@ -3773,6 +3959,7 @@ GPU_TEST_F(NatronUtilityRasterPart5, AStopWhileFusedPassesAreLeftRunningEndsTheF
     // The first frame compiles the kernels, which no stop check reaches, and times the passes.
     ASSERT_TRUE(wavefrontDrawSamples(executor, scene.snapshot(), frame, openShutter(), waited, stop, 2, std::function<void(std::size_t)>())) << executor.status().message;
     EXPECT_GT(executor.fusedRasterBatches(), 0u);
+    EXPECT_GT(executor.rasterLayersDrawn(), 1u);
 
     WavefrontFrame many = frame;
     LastPassFilm film;

@@ -170,9 +170,13 @@ struct KernelRasterShadeParams {
     std::uint32_t filmRows;
     std::int32_t filmY;
     std::uint32_t writes;
+    std::uint32_t layers;
 };
 
-static_assert(sizeof(KernelRasterShadeParams) == 32, "KernelRasterShadeParams must match RasterShadeParams");
+static_assert(sizeof(KernelRasterShadeParams) == 36, "KernelRasterShadeParams must match RasterShadeParams");
+
+// Mirrors kMaxLayers in Kernels/RasterShadeAccumulate.slang.
+const std::uint32_t kKernelRasterShadeMaxLayers = 8;
 
 // Mirrors ApproximateVelocityFrame in Kernels/ApproximateVelocity.slang, whose comments say what each field holds.
 // Each camera vector takes four floats, the fourth holding the scalar after it.

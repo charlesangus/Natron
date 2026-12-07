@@ -119,10 +119,10 @@ public:
     // Ends rendering. Storage writes of the draws are visible to later dispatches and copies.
     GpuStatus endRaster();
 
-    // Copies the attachment of the last endRaster() into the start of `dst`, texels tightly packed as
-    // GpuTexture::packedBytes() counts them, visible to later dispatches, draws and copies and to the host
-    // once the work is done.
-    GpuStatus copyToImage(const GpuBuffer& dst);
+    // Copies the attachment of the last endRaster() into `dst` from byte `offset` on, a multiple of the texel's
+    // size, texels tightly packed as GpuTexture::packedBytes() counts them, visible to later dispatches, draws and
+    // copies and to the host once the work is done.
+    GpuStatus copyToImage(const GpuBuffer& dst, VkDeviceSize offset = 0);
 
     // The halves of a queue-family ownership transfer of a buffer range between a compute context and a raster
     // context: the context that used the range last releases it, and the one that uses it next, submitted to

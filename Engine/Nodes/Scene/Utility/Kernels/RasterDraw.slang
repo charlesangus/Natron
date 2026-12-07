@@ -136,6 +136,9 @@ public void worldCorners(Uint4Table tables, float time, uint4 placement, uint pr
     float fraction = 0.0;
     if (counts.y > 1)
         motionSpan(time, counts.y, span, fraction);
+    // Unrolled, as lavapipe miscompiles a small array filled at a variable index inside a loop that reads storage
+    // buffers to a bound it cannot see, which the fused shading's loop over its passes is.
+    [ForceUnroll]
     for (uint c = 0; c < 3; ++c) {
         const uint index = triangles[3 * primitive + c];
         float3 local;

@@ -33,6 +33,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -289,6 +290,15 @@ public:
     // The batches since the executor was made shaded straight into the film.
     std::size_t fusedRasterBatches() const;
 
+    // Lowers the most passes of a Raster frame shaded straight into the film that one batch draws and shades
+    // together, so that tests compare them with one at a time; 0 removes the limit, below the kernel's own.
+    void limitRasterLayers(std::uint32_t passes);
+    // Caps the device memory the passes drawn together may take, as if that were all the budget left, so that a
+    // test sees them fall back to one at a time; 0 lifts the cap.
+    void setRasterLayerBudgetForTests(std::uint64_t bytes);
+    // The most passes one batch of the last renderPasses() drew and shaded together.
+    std::uint32_t rasterLayersDrawn() const;
+
     WavefrontAnalyticStats analyticRasterStats() const;
     WavefrontApproximateStats approximateRasterStats() const;
 
@@ -303,8 +313,9 @@ private:
                       const std::atomic<bool>& stop,
                       int threads);
 
-    // render()'s work from its first batch on: one pass of the frame prepareFrame() was given.
-    bool recordPass(const WavefrontFrame& frame,
+    // render()'s work from its first batch on: one pass of the frame prepareFrame() was given, or several in pass
+    // order drawn and shaded together, which only a pass shaded straight into the film allows.
+    bool recordPass(std::span<const WavefrontFrame> frames,
                     WavefrontFilm& film,
                     const std::atomic<bool>& stop);
 

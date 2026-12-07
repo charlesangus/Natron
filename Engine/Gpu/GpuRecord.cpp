@@ -1013,7 +1013,7 @@ GpuRecordContext::endRaster()
 }
 
 GpuStatus
-GpuRecordContext::copyToImage(const GpuBuffer& dst)
+GpuRecordContext::copyToImage(const GpuBuffer& dst, VkDeviceSize offset)
 {
     if (!isRaster()) {
         return { VK_ERROR_FEATURE_NOT_PRESENT, "GpuRecordContext::copyToImage: not a raster context" };
@@ -1024,13 +1024,14 @@ GpuRecordContext::copyToImage(const GpuBuffer& dst)
     if (!rendered_) {
         return { VK_ERROR_INITIALIZATION_FAILED, "GpuRecordContext::copyToImage: no raster pass was ended" };
     }
-    if (!dst || dst.size() < rendered_->packedBytes()) {
+    if (!dst || offset > dst.size() || dst.size() - offset < rendered_->packedBytes()) {
         return { VK_ERROR_INITIALIZATION_FAILED, "GpuRecordContext::copyToImage: the buffer is smaller than the attachment" };
     }
     memoryBarrier(cmd_, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT | kDrawStages,
                   VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT,
                   VK_ACCESS_2_TRANSFER_WRITE_BIT);
     VkBufferImageCopy region {};
+    region.bufferOffset = offset;
     region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
     region.imageExtent = { rendered_->desc().width, rendered_->desc().height, 1 };
     touched_.push_back(dst.buffer());

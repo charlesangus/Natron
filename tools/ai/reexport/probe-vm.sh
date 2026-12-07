@@ -14,19 +14,29 @@ SAM2_URL=https://github.com/facebookresearch/sam2
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 # ncnn's wheel loads libvulkan.so.1 at run time; the NVIDIA driver only ships the ICD.
-apt-get install -y -qq python3-venv python3-pip git libvulkan1 >/dev/null
+apt-get install -y -qq ca-certificates curl git libvulkan1 >/dev/null
 
 mkdir -p "$OUT" "$WORK"
-PY="$WORK/venv/bin/python"
-if [ ! -x "$PY" ]; then
-    python3 -m venv "$WORK/venv"
+# onnxruntime 1.32 needs Python >= 3.11, newer than the image's system python, so uv supplies its own.
+export UV_UNMANAGED_INSTALL="$WORK/uv-bin"
+if [ ! -x "$UV_UNMANAGED_INSTALL/uv" ]; then
+    curl -LsSf https://astral.sh/uv/install.sh | sh >/dev/null
 fi
-"$PY" -m pip install -q --upgrade pip
+UV="$UV_UNMANAGED_INSTALL/uv"
+PY="$WORK/venv/bin/python"
+if [ ! -x "$PY" ] || ! "$PY" -c 'import sys; sys.exit(sys.version_info[:2] != (3, 12))'; then
+    "$UV" venv -q --clear --python 3.12 "$WORK/venv"
+fi
+"$PY" --version
+if ! "$PY" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
+    echo "probe-vm: venv python is $("$PY" --version 2>&1), need >= 3.11 for onnxruntime 1.32" >&2
+    exit 1
+fi
 # torch first, from the CPU index, so pnnx's dependency on torch does not pull the CUDA build.
-"$PY" -m pip install -q --index-url https://download.pytorch.org/whl/cpu torch==2.6.0
-"$PY" -m pip install -q pnnx==20261020 onnx==1.23.2 onnxruntime==1.32.0 ncnn==1.0.20261020 \
+"$UV" pip install -q --python "$PY" --index-url https://download.pytorch.org/whl/cpu torch==2.6.0
+"$UV" pip install -q --python "$PY" pnnx==20261020 onnx==1.23.2 onnxruntime==1.32.0 ncnn==1.0.20261020 \
     openvino==2026.5.0 numpy hydra-core==1.3.2 iopath==0.1.10 pillow tqdm
-"$PY" -m pip freeze >"$OUT/pip-freeze.txt"
+"$UV" pip freeze --python "$PY" >"$OUT/pip-freeze.txt"
 
 SAM2="$WORK/sam2"
 if [ ! -d "$SAM2/.git" ]; then

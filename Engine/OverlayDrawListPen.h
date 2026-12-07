@@ -30,8 +30,10 @@
 #include "Global/Macros.h"
 
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "Engine/OverlayDrawList.h"
@@ -269,6 +271,89 @@ public:
 private:
     std::vector<std::unique_ptr<OverlayDrawListCache>> _caches;
     std::size_t _next = 0;
+};
+
+/**
+ * @brief Names a run of consecutive items drawn as one list: its first and last item and how many
+ * items it holds. Runs partition the items, so no two runs of one redraw share a first item.
+ **/
+struct OverlayDrawListRunKey {
+    const void* first = nullptr;
+    const void* last = nullptr;
+    std::size_t count = 0;
+
+    bool operator==(const OverlayDrawListRunKey& other) const
+    {
+        return (first == other.first) && (last == other.last) && (count == other.count);
+    }
+};
+
+struct OverlayDrawListRunKeyHash {
+    std::size_t operator()(const OverlayDrawListRunKey& key) const
+    {
+        std::size_t h = std::hash<const void*>()(key.first);
+        h ^= std::hash<const void*>()(key.last) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+        h ^= std::hash<std::size_t>()(key.count) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+
+        return h;
+    }
+};
+
+/**
+ * @brief Cached lists of runs of items, found by the run they draw rather than by their place
+ * among the lists, so that a run whose items and signature are unchanged is neither rebuilt nor
+ * re-uploaded when the runs before it split, merge or go away. Each redraw calls restart(), then
+ * find() once per run, then trim(), which drops the entries no find() returned since restart(). An
+ * entry keeps its address until it is dropped, since viewers key their uploaded geometry on its
+ * list. Hold is whatever else the caller keeps with a run's list.
+ **/
+template <class Hold>
+class OverlayDrawListRunCaches {
+public:
+    struct Entry {
+        OverlayDrawListCache cache;
+        Hold hold;
+    };
+
+    void restart()
+    {
+        ++_pass;
+    }
+
+    Entry& find(const OverlayDrawListRunKey& key)
+    {
+        Slot& slot = _slots[key];
+        slot.pass = _pass;
+
+        return slot.entry;
+    }
+
+    void trim()
+    {
+        for (typename Slots::iterator it = _slots.begin(); it != _slots.end();) {
+            if (it->second.pass == _pass) {
+                ++it;
+            } else {
+                it = _slots.erase(it);
+            }
+        }
+    }
+
+    std::size_t size() const
+    {
+        return _slots.size();
+    }
+
+private:
+    struct Slot {
+        Entry entry;
+        unsigned long long pass = 0;
+    };
+
+    // Elements of an unordered_map keep their address while other keys are added or erased.
+    typedef std::unordered_map<OverlayDrawListRunKey, Slot, OverlayDrawListRunKeyHash> Slots;
+    Slots _slots;
+    unsigned long long _pass = 0;
 };
 
 NATRON_NAMESPACE_EXIT

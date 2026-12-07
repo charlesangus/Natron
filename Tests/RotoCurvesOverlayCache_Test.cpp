@@ -395,7 +395,7 @@ TEST_F(RotoCurvesOverlayCacheTest, DeletingTheLastShapeDropsTheTrailingList)
     EXPECT_EQ(before[1], lists[1]->buildId());
 }
 
-TEST_F(RotoCurvesOverlayCacheTest, DeletingTheFirstShapeRebuildsTheListsThatShifted)
+TEST_F(RotoCurvesOverlayCacheTest, DeletingTheFirstShapeRebuildsNoOtherList)
 {
     redraw();
     const int first = shapeInRenderOrder(0);
@@ -403,7 +403,7 @@ TEST_F(RotoCurvesOverlayCacheTest, DeletingTheFirstShapeRebuildsTheListsThatShif
     _context->removeItem(_shapes[first]);
     _shapes[first].reset();
 
-    EXPECT_EQ(2u, redraw());
+    EXPECT_EQ(0u, redraw());
     ASSERT_EQ(2u, _viewport.drawn.size());
     EXPECT_EQ(1, shapeAt(_viewport.drawn[0]));
     EXPECT_NE(0u, pointPrimitiveCount(_viewport.drawn[0]));

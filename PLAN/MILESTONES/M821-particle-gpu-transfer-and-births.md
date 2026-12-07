@@ -357,3 +357,4 @@ How a phase is dropped: an option counts as a gain when its target configs' mean
   | CPU path 1M, s4, 1M/s (reference) | 294.6 | 292.8 | −0.6% |
 
   Attribution (surface 1M, s4, 1M/s; Phase 821.2 build → final): upload 166 → 0.2 ms (a); count syncs 5 → 1 and waits 90 → 22 ms (b, c); CPU births 33 → 1.5 ms (c, d); readback 190 → 53 ms (P2.T6), of which sync 4.7, DMA 10.1, build 38.0 ms — DMA well under 50 ms, so P2.T4 stays dropped. On this VM the Phase 821.2 build did not reuse its resident state (upload 166 ms/frame, unlike the earlier VM's 6.7 ms), consistent with the stale-eviction-callback defect found in review round 1 and fixed in 9dfc78f7da; the final build reuses it. The 5k/s configs stay on the CPU path in both builds (live count ~7.4k).
+- 2026-12-07 — Review round 1 (Claude, Codex out of quota): 14 findings, all fixed in 9dfc78f7da (gate run 47828859933 green).

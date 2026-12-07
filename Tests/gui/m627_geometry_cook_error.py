@@ -26,7 +26,7 @@ WATCH_STEP_MS = 100
 STARTUP_TIMEOUT_S = 60.0
 GOOD_SNIPPET = "@P.y += 0.25;"
 BROKEN_SNIPPET = "@P.y += ;"
-OTHER_BROKEN_SNIPPET = "@P.y = (;"
+OTHER_BROKEN_SNIPPET = "@P.y = nosuchfunction(1);"
 FIXED_SNIPPET = "@P.y += 0.5;"
 
 try:

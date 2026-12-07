@@ -23,7 +23,7 @@ Code (origin/main, 2026-11-29):
 
 ## Phase 660.1: Command
 
-- [ ] M660.P1.T1 — One-level unfold mode
+- [x] M660.P1.T1 — One-level unfold mode
   - files: `Gui/SceneGraphUnfolder.h`, `Gui/SceneGraphUnfolder.cpp`, `Tests/SceneGraphUnfolder_Test.cpp`
     (or the existing unfolder test; grep `SceneGraphUnfolder` under `Tests/`)
   - approach: add `eModeUnfoldSelected`. In `visit()` it opens the root rows and queues no children. It
@@ -32,7 +32,7 @@ Code (origin/main, 2026-11-29):
     closed. Unfolding two selected roots opens both.
   - size: M
 
-- [ ] M660.P1.T2 — Button, menu and shortcut
+- [x] M660.P1.T2 — Button, menu and shortcut
   - files: `Gui/SceneGraphPanel.cpp`, `Gui/ActionShortcuts.cpp`
   - approach: add an `"selected"` scope to `runUnfold`, a button through `addUnfoldButton` (lucide
     `chevron-down` beside Unfold's `chevrons-down`; vendor it if it is missing) with the tooltip "Unfold
@@ -45,3 +45,6 @@ Code (origin/main, 2026-11-29):
 
 **Verification gate:** the build passes, and ctest `SceneGraphUnfolder` plus the GUI scripts
 `scene_graph_unfold_selected.py` and the existing `scene_graph_*` scripts pass under Xvfb.
+
+## Decisions
+- 2026-12-07 — Scope is named `oneLevel` (`selected` already means Unfold All Below). Panel width fix: the toolbar wraps (shared `Gui/FlowLayout.h`, also used by the knob palette) and the inspector tabs scroll, so the panel minimum dropped from 1046 to 423 px and the docked viewer from 116 to 601 px wide at 1920x1080. Review round 1: 4 fixed, 1 deferred (shared check_toolbar helper). Gate4 run 47876987261 GUI 9/9, gate5 run 47889932875 ctest green (known flake). Merged into F44 - UI Polish Batch III as 9dd75fb14b (PR #615).

@@ -49,8 +49,8 @@ NATRON_NAMESPACE_ENTER
  * assetGalleryFilters (shown instead of the filter buttons when the panel is narrow),
  * assetGalleryEmpty, assetGalleryView and assetGalleryStatus. It mirrors its state into the
  * natronAssetGalleryCount (assets shown), natronAssetGalleryTotal (assets found),
- * natronAssetGalleryBusy, natronAssetGalleryErrors, natronAssetGalleryScansFinished and
- * natronAssetGalleryCollapsed properties.
+ * natronAssetGalleryBusy, natronAssetGalleryErrors, natronAssetGalleryScansFinished,
+ * natronAssetGalleryThumbnailRequests and natronAssetGalleryCollapsed properties.
  **/
 class AssetGalleryPanel
     : public QWidget,
@@ -58,11 +58,15 @@ class AssetGalleryPanel
     GCC_DIAG_SUGGEST_OVERRIDE_OFF
     Q_OBJECT
     GCC_DIAG_SUGGEST_OVERRIDE_ON
+    // How many thumbnail decodes were queued so far; scripts compare it with the rows in view.
+    Q_PROPERTY(qulonglong natronAssetGalleryThumbnailRequests READ thumbnailRequests)
 
 public:
     explicit AssetGalleryPanel(Gui* gui);
 
     ~AssetGalleryPanel() override;
+
+    qulonglong thumbnailRequests() const;
 
     AssetGalleryModel* model() const;
 

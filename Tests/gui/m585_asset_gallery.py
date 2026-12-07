@@ -23,6 +23,11 @@ Checks:
   - dropping a variant layer references its variants/ file;
   - double-clicking an asset makes a USDReference connected to the selected node;
   - the grid at 48, 128 and 512 px and the list view; long names do not widen the cells;
+  - dropping gallery assets onto the gallery itself creates no node;
+  - 5000 component folders (a tiny usda and a 64 px PNG each) under $NATRON_GUI_TEST_OUT: a 50 ms
+    timer keeps firing with no gap over 500 ms while they are scanned, the rows arrive in batches,
+    scrolling to the end requests thumbnails for about the rows in view only, and changing the
+    folders mid-scan clears the busy flag and lists the new folder;
   - at 320x240 the panel folds its filters into one menu and every toolbar widget fits.
 
 One screenshot per check goes to $NATRON_GUI_TEST_OUT (default build/gui-test-out/) for sign-off.
@@ -46,6 +51,9 @@ ROLE_ABS_PATH = 4
 ROLE_STAR = 6
 SIDECAR = "natron-gallery.json"
 LONG_NAME = "a_very_long_asset_name_that_cannot_fit_under_any_thumbnail_in_the_grid"
+BIG_COUNT = 5000
+MAX_STALL_S = 0.5
+TIMER_MS = 50
 SMALL_W = 320
 SMALL_H = 240
 THUMB_LOADING = 0
@@ -56,7 +64,7 @@ REFERENCE_ID = "USDReference"
 
 
 try:
-    from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
+    from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt, QTimer
     from PySide6.QtGui import QAction, QColor, QDragEnterEvent, QDropEvent, QImage, QMouseEvent
     from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialogButtonBox, QLabel, QLineEdit, QListView, QMainWindow,
                                    QSlider, QToolButton, QWidget)
@@ -69,6 +77,7 @@ try:
     work = os.path.join(OUT, "work", "m585-%d" % int(time.time() * 1000))
     library = os.path.join(work, "library")
     second = os.path.join(work, "second")
+    big = os.path.join(work, "big")
     readonly = os.path.join(work, "readonly")
 
     def write(path, text="#usda 1.0\n"):
@@ -731,6 +740,120 @@ try:
         list_action.setChecked(False)
         yield ("sleep", SETTLE_MS)
 
+    def drop_on_gallery_section():
+        section("drop-on-gallery")
+        win = main_window()
+        require(win is not None, "the main window is up")
+        index = row_of("chair")
+        require(index is not None, "the chair is listed")
+        mime = hold(proxy().mimeData([index]))
+        viewport = view().viewport()
+        at = QPointF(win.mapFromGlobal(viewport.mapToGlobal(viewport.rect().center())))
+        before = references()
+        QApplication.sendEvent(win, QDragEnterEvent(at.toPoint(), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+        QApplication.sendEvent(win, QDropEvent(at, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+        yield ("sleep", SETTLE_MS)
+        check(sorted(references()) == sorted(before), "dropping the chair on the gallery itself creates no node: %r"
+              % [n for n in references() if n not in before])
+        shot("m585-21-drop-on-gallery.png")
+
+    def write_big_library():
+        started = time.time()
+        template = os.path.join(work, "big-thumbnail.png")
+        write_png(template, (120, 160, 200))
+        with open(template, "rb") as f:
+            png = f.read()
+        for i in range(BIG_COUNT):
+            name = "c%04d" % i
+            folder = os.path.join(big, name)
+            os.makedirs(folder)
+            with open(os.path.join(folder, name + ".usda"), "w") as f:
+                f.write("#usda 1.0\n")
+            with open(os.path.join(folder, "thumbnail.png"), "wb") as f:
+                f.write(png)
+        report("NOTE wrote %d component folders in %.1f s" % (BIG_COUNT, time.time() - started))
+
+    def visible_rows():
+        m = proxy()
+        port = view().viewport().rect()
+        return sum(1 for r in range(m.rowCount()) if view().visualRect(m.index(r, 0)).intersects(port))
+
+    def scale_section():
+        section("scale")
+        write_big_library()
+
+        set_roots([big])
+        yield ("sleep", 20)
+        was_busy = bool(state("Busy"))
+        set_roots([second])
+        ok = yield from wait_count(1)
+        check(ok and shown_names() == ["lamp"], "changing the folders mid-scan lists only the new folder: %r" % shown_names()[:5])
+        check(not state("Busy"), "the busy flag clears after the folders change mid-scan")
+        check(state("Total") == 1, "nothing of the abandoned scan is left (total %r)" % state("Total"))
+        if not was_busy:
+            report("NOTE the first scan had already finished when the folders changed")
+
+        set_roots([library])
+        yield from wait_count(len(shown_files))
+        requests_before = panel().property("natronAssetGalleryThumbnailRequests")
+        require(requests_before is not None, "the panel exposes natronAssetGalleryThumbnailRequests")
+
+        ticks = {"last": time.monotonic(), "worst": 0.0, "count": 0}
+        batches = []
+
+        def tick():
+            now = time.monotonic()
+            ticks["worst"] = max(ticks["worst"], now - ticks["last"])
+            ticks["last"] = now
+            ticks["count"] += 1
+
+        timer = hold(QTimer())
+        timer.setInterval(TIMER_MS)
+        timer.timeout.connect(tick)
+        m = proxy()
+
+        def inserted(parent, first, last):
+            batches.append(last - first + 1)
+
+        m.rowsInserted.connect(inserted)
+        ticks["last"] = time.monotonic()
+        timer.start()
+        set_roots([big])
+        ok = yield from wait_count(BIG_COUNT)
+        timer.stop()
+        m.rowsInserted.disconnect(inserted)
+        check(ok, "the %d components are listed (count %r, busy %r)" % (BIG_COUNT, state("Count"), state("Busy")))
+        check(ticks["count"] > 0, "the %d ms timer fired during the scan (%d ticks)" % (TIMER_MS, ticks["count"]))
+        check(ticks["worst"] <= MAX_STALL_S, "no stall over %.0f ms while scanning: worst gap %.0f ms"
+              % (MAX_STALL_S * 1000, ticks["worst"] * 1000))
+        check(len(batches) >= 3 and max(batches) < BIG_COUNT, "the rows arrive in batches: %d batches, largest %d"
+              % (len(batches), max(batches) if batches else 0))
+
+        view().scrollToTop()
+        yield ("sleep", SETTLE_MS * 2)
+        shot("m585-22-big-grid.png")
+        first_screen = visible_rows()
+        view().scrollToBottom()
+        yield ("sleep", SETTLE_MS * 2)
+        last_screen = visible_rows()
+        previous = -1
+        for _ in range(40):
+            now = panel().property("natronAssetGalleryThumbnailRequests")
+            if now == previous:
+                break
+            previous = now
+            yield ("sleep", SETTLE_MS)
+        requested = panel().property("natronAssetGalleryThumbnailRequests") - requests_before
+        limit = 3 * max(first_screen, last_screen) + 50
+        check(first_screen > 0 and last_screen > 0, "rows are in view at the top (%d) and the end (%d)" % (first_screen, last_screen))
+        check(requested <= limit and requested < BIG_COUNT // 4,
+              "thumbnails were requested for about the visible rows only: %d requests, %d rows in view, limit %d"
+              % (requested, max(first_screen, last_screen), limit))
+        shot("m585-23-big-grid-end.png")
+        view().scrollToTop()
+        set_roots([library])
+        yield from wait_count(len(shown_files))
+
     def small_section(split_name):
         section("small")
         app.getTabWidget(split_name).floatPane()
@@ -781,6 +904,8 @@ try:
         yield from drag_section()
         yield from graph_section()
         yield from grid_section()
+        yield from drop_on_gallery_section()
+        yield from scale_section()
         yield from small_section(split_name)
         set_roots([])
         os.chmod(locked, stat.S_IRWXU)

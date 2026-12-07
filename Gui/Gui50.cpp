@@ -1365,15 +1365,16 @@ Gui::dropEvent(QDropEvent* e)
     // A gallery drag also carries its files as URLs, which would open them as images.
     const QStringList assetPaths = AssetGalleryModel::pathsFromMimeData(e->mimeData());
     if (!assetPaths.isEmpty()) {
-        e->acceptProposedAction();
         const QPoint globalPos = mapToGlobal(e->position().toPoint());
         NodeGraph* graph = isNodeGraphChild(QApplication::widgetAt(globalPos));
+        // Dropped on the gallery or any other panel, the drag is not meant for the graph.
         if (!graph) {
-            graph = _imp->_nodeGraphArea;
+            e->ignore();
+
+            return;
         }
-        if (graph) {
-            AssetGalleryCreate::createReferences(this, assetPaths, graph, graph->mapToScene(graph->mapFromGlobal(globalPos)));
-        }
+        e->acceptProposedAction();
+        AssetGalleryCreate::createReferences(this, assetPaths, graph, graph->mapToScene(graph->mapFromGlobal(globalPos)));
 
         return;
     }

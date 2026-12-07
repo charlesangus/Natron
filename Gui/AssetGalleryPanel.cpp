@@ -366,6 +366,7 @@ AssetGalleryPanel::Implementation::buildBody()
     hint->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     emptyLayout->addWidget(hint);
     QPushButton* emptyAdd = new QPushButton(QObject::tr("Add Folder"), empty);
+    emptyAdd->setToolTip(QObject::tr("Adds a library folder to the ones the gallery lists. The list is kept in the preferences (Asset Gallery Paths)."));
     emptyAdd->setObjectName(str("assetGalleryEmptyAddFolder"));
     emptyLayout->addWidget(emptyAdd, 0, Qt::AlignHCenter);
     emptyLayout->addStretch(1);
@@ -990,6 +991,12 @@ AssetGalleryPanel::AssetGalleryPanel(Gui* gui)
 
 AssetGalleryPanel::~AssetGalleryPanel()
 {
+}
+
+qulonglong
+AssetGalleryPanel::thumbnailRequests() const
+{
+    return qulonglong(_imp->model->thumbnails()->decodesQueued());
 }
 
 AssetGalleryModel*

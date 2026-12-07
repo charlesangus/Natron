@@ -1494,7 +1494,7 @@ geoUsdMatrix(const GeoMatrix4& m)
 namespace {
 
 // The volume files of @p source and of the packed geometry inside it not in @p visited yet, grouped
-// into volumes as GeoUsdConvert groups them.
+// into volumes as GeoUsdConvert groups them; @p nested for packed geometry, as build() takes it.
 bool
 ensureVolumeFilesOf(const GeoDetail& source,
                     const GeoUsdConvertOptions& options,
@@ -1904,6 +1904,7 @@ GeoUsdConvert::build(bool nested)
     std::set<SdfPath> fromUsd;
     bool warnedBadUSDPath = false;
     const GeoAttribute* primitiveSource = usdSourceAttribute(d, eGeoAttribClassPrimitive);
+    bool warnedNestedUSD = false;
     const GeoAttribute* instancerPathAttribute = d.findAttribute(eGeoAttribClassPrimitive, kGeoUsdInstancerPathAttr);
     if (instancerPathAttribute && (instancerPathAttribute->storage() != eGeoStorageString || instancerPathAttribute->tupleSize() != 1 || instancerPathAttribute->isArray())) {
         instancerPathAttribute = nullptr;
@@ -1967,6 +1968,15 @@ GeoUsdConvert::build(bool nested)
                 if (!warnedBadUSDPath) {
                     _warnings.push_back("A packed USD primitive has no valid source path; it is not exported");
                     warnedBadUSDPath = true;
+                }
+
+                return;
+            }
+            // An over of an input prim has no place inside a prototype.
+            if (nested) {
+                if (!warnedNestedUSD) {
+                    _warnings.push_back("A packed USD primitive inside packed geometry is not exported");
+                    warnedNestedUSD = true;
                 }
 
                 return;
@@ -2580,6 +2590,14 @@ GeoUsdConvert::ensurePrim(const SdfPath& path,
 
         return e;
     }
+    // Only a prototype's top prim lacks a parent spec; walking up from a path outside it would
+    // never reach a spec and recurse without end. Such a spec would also sit outside the
+    // prototype, where the copy into the parent convert could land it on one of the parent's own.
+    if (!path.HasPrefix(_topPath)) {
+        _warnings.push_back("The prim " + path.GetString() + " lies outside " + _topPath.GetString() + ", so it is not exported");
+
+        return scratchSpec();
+    }
     const SdfPath parent = path.GetParentPath();
     SpecEntry& parentEntry = ensurePrim(parent, parentSpecifier(specifier, parent), TfToken());
     parentEntry.primChildren.push_back(path.GetNameToken());
@@ -2658,9 +2676,20 @@ GeoUsdConvert::authorKinds()
 }
 
 GeoUsdConvert::SpecEntry&
+GeoUsdConvert::scratchSpec()
+{
+    _scratch = std::make_unique<SpecEntry>();
+
+    return *_scratch;
+}
+
+GeoUsdConvert::SpecEntry&
 GeoUsdConvert::addProperty(const SdfPath& primPath,
                            const PropertyPlan& plan)
 {
+    if (!primPath.HasPrefix(_topPath)) {
+        return scratchSpec();
+    }
     _specs[primPath].properties.push_back(plan.name);
     SpecEntry e;
     if (plan.relationship) {
@@ -4306,6 +4335,12 @@ GeoUsdConvert::partitionPoints(std::size_t partition) const
     return _partitions.at(partition)->points;
 }
 
+const std::vector<std::shared_ptr<const GeoUsdConvert>>&
+GeoUsdConvert::partitionPrototypes(std::size_t partition) const
+{
+    return _partitions.at(partition)->prototypes;
+}
+
 GeoUsdPrimKindEnum
 GeoUsdConvert::partitionKind(std::size_t partition) const
 {
@@ -4967,6 +5002,17 @@ GeoUsdConvert::specPartition(const SdfPath& path) const
     const SpecEntry* e = findEntry(path);
 
     return e ? int(e->partition) : -1;
+}
+
+const GeoUsdConvert*
+GeoUsdConvert::specOwner(const SdfPath& path) const
+{
+    const SpecEntry* e = findEntry(path);
+    if (!e) {
+        return nullptr;
+    }
+
+    return e->prototype >= 0 ? delegateFor(*e)->specOwner(path) : this;
 }
 
 bool

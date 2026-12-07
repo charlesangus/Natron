@@ -40,6 +40,10 @@ NATRON_NAMESPACE_ENTER
 class GeoSceneIndex;
 class SceneStage;
 
+namespace SceneGuides {
+struct ServedVolume;
+}
+
 /**
  * @brief Lines the view draws over what the stage renders, in world space, two points a line,
  * width device pixels wide. The stage's own curves are drawn one pixel wide whatever their
@@ -102,6 +106,15 @@ public:
     virtual std::shared_ptr<const SceneOverlayLines> overlayLines() const
     {
         return std::shared_ptr<const SceneOverlayLines>();
+    }
+
+    /**
+     * @brief The volumes the scene index serves, which no stage holds for the view to find their
+     * guides on; null or empty for none. A new pointer each time they change. Any thread.
+     **/
+    virtual std::shared_ptr<const std::vector<SceneGuides::ServedVolume>> servedVolumes() const
+    {
+        return std::shared_ptr<const std::vector<SceneGuides::ServedVolume>>();
     }
 };
 

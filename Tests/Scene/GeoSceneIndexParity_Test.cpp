@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -132,6 +133,7 @@ void
 expectParity(const char* key,
              const GeoDetailConstPtr& detail,
              const SdfPath& prefix = SdfPath::AbsoluteRootPath(),
+             const std::set<TfToken>& moreTypes = std::set<TfToken>(),
              const std::string& inputScene = std::string())
 {
     const Reference reference(key, detail, std::string(), inputScene);
@@ -139,6 +141,7 @@ expectParity(const char* key,
     ours->update(std::make_shared<GeoUsdConvert>(detail, GeoUsdConvertOptions()));
     GeoSceneIndexParity::Options options;
     options.prefix = prefix;
+    options.types.insert(moreTypes.begin(), moreTypes.end());
     const std::vector<std::string> mismatches = GeoSceneIndexParity::compare(*ours, reference.index(), options);
     EXPECT_TRUE(mismatches.empty()) << key << ":\n"
                                     << joined(mismatches);
@@ -415,7 +418,16 @@ TEST(GeoSceneIndexParity, AnAncestorTransformMatchesUsdImaging)
     expectParity("parity-xformed",
                  makeTransformedParent(1., 2., 3.),
                  SdfPath::AbsoluteRootPath(),
+                 std::set<TfToken>(),
                  "#usda 1.0\ndef Xform \"geo\"\n{\n    def Xform \"xf\"\n    {\n    }\n}\n");
+}
+
+TEST(GeoSceneIndexParity, AFogVolumeAndItsFieldsMatchUsdImaging)
+{
+    // Both sides write the grids to the default volume directory, so their files are the same.
+    const std::set<TfToken> volumes = { HdPrimTypeTokens->volume, TfToken("openvdbAsset") };
+    expectParity("parity-volume", makeVolume({ { fogCube(), "density" }, { fogCube(0.5f, 1.), "temperature" } }), SdfPath::AbsoluteRootPath(), volumes);
+    expectParity("parity-volume-prefixed", makeVolume({ { fogCube(), "density" } }), SdfPath("/viewer/geo"), volumes);
 }
 
 TEST(GeoSceneIndexParity, PointInstancerCopiesMatchUsdImaging)

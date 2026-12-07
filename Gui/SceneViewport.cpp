@@ -43,6 +43,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -1706,6 +1707,15 @@ struct SceneViewportRenderer::Implementation {
     double guidesTimeCode = 0.;
     double guidesLength = 0.;
     std::uint64_t guidesVolumeGeneration = 0;
+    // The served volumes as of the stage and draw rules servedShown was filtered at, the indices of
+    // those a Hidden row leaves shown, and the guides of the selected ones, one per instance, built
+    // with guideBatches: an unselected volume's box is not drawn. Need stageMutex.
+    std::shared_ptr<const std::vector<SceneGuides::ServedVolume>> guidesServedVolumes;
+    std::vector<int> servedShown;
+    bool servedShownValid = false;
+    const void* servedShownStage = nullptr;
+    U64 servedShownRulesVersion = 0;
+    std::vector<SceneGuides::Guide> servedSelectedGuides;
     std::atomic<double> guideSize { 1. };
     std::vector<DrawnGuide> drawnGuides;
     bool recordDrawnGuides = false;
@@ -2179,12 +2189,37 @@ struct SceneViewportRenderer::Implementation {
         const std::shared_ptr<const StageSummary> summary = getStageSummary();
         const double time = timeCode();
         const double length = guideLength();
+        const std::shared_ptr<SceneStageEditor> editor = getStageEditor();
+        const std::shared_ptr<const std::vector<SceneGuides::ServedVolume>> servedVolumes = editor ? editor->servedVolumes() : std::shared_ptr<const std::vector<SceneGuides::ServedVolume>>();
+        const UsdStageRefPtr stage = currentStage();
         std::unique_lock<std::mutex> rulesLock(rulesMutex);
         const U64 rulesVersion = drawRulesVersion;
+        // Served volumes are on no stage, so a Hidden row is matched against their paths here, once
+        // per path however many instances or prims share it. They do not change with the time.
+        if (!servedShownValid || (guidesServedVolumes != servedVolumes) || (servedShownStage != get_pointer(stage)) || (servedShownRulesVersion != rulesVersion)) {
+            servedShown.clear();
+            if (stage && servedVolumes) {
+                std::unordered_map<std::string, bool> hiddenByPath;
+                for (std::size_t i = 0; i < servedVolumes->size(); ++i) {
+                    const std::string& path = (*servedVolumes)[i].path;
+                    auto hidden = hiddenByPath.find(path);
+                    if (hidden == hiddenByPath.end()) {
+                        hidden = hiddenByPath.emplace(path, SceneDrawFilter::isUnderHiddenRow(drawRules, SdfPath(path))).first;
+                    }
+                    if (!hidden->second) {
+                        servedShown.push_back(int(i));
+                    }
+                }
+            }
+            guidesServedVolumes = servedVolumes;
+            servedShownStage = get_pointer(stage);
+            servedShownRulesVersion = rulesVersion;
+            servedShownValid = true;
+            guideBatchesValid = false;
+        }
         // Before the build, so that a box landing during it builds them again.
         const std::uint64_t volumeGeneration = volumeFiles ? volumeFiles->generation() : 0;
         if (!guidesValid || (guidesSummary != summary) || (guidesTimeCode != time) || (guidesLength != length) || (guidesRulesVersion != rulesVersion) || (guidesVolumeGeneration != volumeGeneration)) {
-            const UsdStageRefPtr stage = currentStage();
             guides.clear();
             if (stage && summary) {
                 // A Hidden row takes its cameras' and lights' guides with it.
@@ -2233,6 +2268,15 @@ struct SceneViewportRenderer::Implementation {
                 }
                 const bool isCamera = (guide.kind == SceneGuides::eGuideKindCamera);
                 guideBatches[selectedGuide ? 2 : (isCamera ? 0 : 1)].push_back(i);
+            }
+            servedSelectedGuides.clear();
+            if (guidesServedVolumes) {
+                for (const int v : servedShown) {
+                    const SceneGuides::ServedVolume& volume = (*guidesServedVolumes)[std::size_t(v)];
+                    if (isSelected(volume.path)) {
+                        SceneGuides::appendServedVolumeGuides(volume, &servedSelectedGuides);
+                    }
+                }
             }
             guideBatchesValid = true;
         }
@@ -4640,16 +4684,20 @@ struct SceneViewportRenderer::Implementation {
     {
         drawnGuides.clear();
         const std::vector<SceneGuides::Guide>& all = stageReadable ? currentGuides() : guides;
-        if (all.empty()) {
+        const std::vector<int>* batches = guideBatchesOf(all);
+        const std::vector<SceneGuides::Guide>& served = servedSelectedGuides;
+        if (batches[0].empty() && batches[1].empty() && batches[2].empty() && served.empty()) {
             return;
         }
-        const std::vector<int>* batches = guideBatchesOf(all);
         if (recordDrawnGuides) {
             const SceneGizmo::View view(frustum.ComputeViewMatrix(), frustum.ComputeProjectionMatrix(), width, height);
             for (int pass = 0; pass < 3; ++pass) {
                 for (int index : batches[pass]) {
                     recordDrawnGuide(view, all[index], width, height);
                 }
+            }
+            for (const SceneGuides::Guide& guide : served) {
+                recordDrawnGuide(view, guide, width, height);
             }
         }
 
@@ -4683,6 +4731,13 @@ struct SceneViewportRenderer::Implementation {
             for (int index : batches[pass]) {
                 for (const GfVec3d& p : all[index].segments) {
                     glVertex3d(p[0], p[1], p[2]);
+                }
+            }
+            if (pass == 2) {
+                for (const SceneGuides::Guide& guide : served) {
+                    for (const GfVec3d& p : guide.segments) {
+                        glVertex3d(p[0], p[1], p[2]);
+                    }
                 }
             }
             glEnd();
@@ -6276,7 +6331,20 @@ struct SceneViewportRenderer::Implementation {
         // From the near plane, so a box the near plane cuts is entered where it is drawn.
         const GfRay ray = frustum.ComputePickRay(GfVec2d(2. * (x + 0.5) / width - 1., 1. - 2. * (y + 0.5) / height));
         const std::vector<SceneGuides::Guide>& all = currentGuides();
-        const int hit = SceneGuides::hitVolume(ray, all, enter, exit);
+        double distance = 0.;
+        const int hit = SceneGuides::hitVolume(ray, all, enter, exit, &distance);
+        if (!guidesServedVolumes) {
+            return (hit < 0) ? std::string() : all[hit].path;
+        }
+        GfVec3d servedEnter, servedExit;
+        double servedDistance = 0.;
+        const int served = SceneGuides::hitVolume(ray, *guidesServedVolumes, servedShown, &servedEnter, &servedExit, &servedDistance);
+        if ((served >= 0) && ((hit < 0) || (servedDistance < distance))) {
+            *enter = servedEnter;
+            *exit = servedExit;
+
+            return (*guidesServedVolumes)[std::size_t(served)].path;
+        }
 
         return (hit < 0) ? std::string() : all[hit].path;
     }
@@ -9821,6 +9889,14 @@ SceneViewportRenderer::pickRect(int x0,
             }
             if (std::find(paths.begin(), paths.end(), guides[index].path) == paths.end()) {
                 paths.push_back(guides[index].path);
+            }
+        }
+        if (const std::shared_ptr<const std::vector<SceneGuides::ServedVolume>> served = _imp->guidesServedVolumes) {
+            for (int index : SceneGuides::servedVolumesInRect(view, *served, _imp->servedShown, GfVec2d(left, top), GfVec2d(right + 1., bottom + 1.))) {
+                const std::string& path = (*served)[std::size_t(index)].path;
+                if (std::find(paths.begin(), paths.end(), path) == paths.end()) {
+                    paths.push_back(path);
+                }
             }
         }
     }
@@ -14021,6 +14097,10 @@ SceneViewport::SceneViewport(QWidget* parent)
         }
         imp->queueChanged.notify_one();
     });
+    // A served volume's box read from its files repaints, so a selected volume's guide shows it.
+    _imp->geoDisplay->setServedVolumeListener([this, imp = _imp.get()]() {
+        imp->postToView([this]() { update(); });
+    });
 #ifdef NATRON_HAVE_GPU
     // A view's GL hand-off keeps the GPU from being recreated; a hidden view never paints to let a lost one go.
     static std::once_flag lossReleaser;
@@ -14058,6 +14138,7 @@ SceneViewport::~SceneViewport()
     _imp->drawStates.reset();
     _imp->renderer.setRefineListener(std::function<void()>());
     _imp->geoDisplay->setMeshListener(std::function<void()>());
+    _imp->geoDisplay->setServedVolumeListener(std::function<void()>());
     // Every thread is told before any is waited for: the worker's sync may wait for a frame, and
     // the load batch gives up on the files it is opening.
     {

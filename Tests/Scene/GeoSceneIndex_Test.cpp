@@ -26,6 +26,7 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <array>
 #include <initializer_list>
 #include <map>
 #include <memory>
@@ -35,6 +36,9 @@
 
 #include <gtest/gtest.h>
 
+#include <QTemporaryDir>
+
+#include "Engine/Geo/GeoVDB.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
 #include "Engine/Nodes/Geometry/GeoSceneIndex.h"
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
@@ -58,8 +62,13 @@
 #include <pxr/imaging/hd/sceneIndexObserver.h>
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/hd/visibilitySchema.h>
+#include <pxr/imaging/hd/volumeFieldBindingSchema.h>
+#include <pxr/imaging/hd/volumeFieldSchema.h>
 #include <pxr/imaging/hd/xformSchema.h>
+#include <pxr/usd/sdf/assetPath.h>
+#include <pxr/usd/sdf/listOp.h>
 #include <pxr/usd/usdGeom/tokens.h>
+#include <pxr/usd/usdVol/tokens.h>
 
 PXR_NAMESPACE_USING_DIRECTIVE
 NATRON_NAMESPACE_USING
@@ -986,6 +995,68 @@ TEST(GeoSceneIndex, APackedUsdPrimEmitsNoGeometry)
     }
 }
 
+namespace {
+
+// The warnings of the prototypes of @p convert.
+std::vector<std::string>
+prototypeWarningsOf(const GeoUsdConvert& convert)
+{
+    std::vector<std::string> warnings;
+    for (std::size_t i = 0; i < convert.partitionCount(); ++i) {
+        for (const std::shared_ptr<const GeoUsdConvert>& prototype : convert.partitionPrototypes(i)) {
+            warnings.insert(warnings.end(), prototype->warnings().begin(), prototype->warnings().end());
+        }
+    }
+
+    return warnings;
+}
+
+} // namespace
+
+TEST(GeoSceneIndex, AbsolutePathsInsidePackedGeometryLieUnderThePrototype)
+{
+    GeoDetailBuilder inner;
+    const GeoOffset quad = addQuad(inner, 0., 0., nullptr);
+    const GeoOffset pivot = inner.appendPoints(1);
+    geoAppendPackedUSD(inner, pivot, "/geo/packed", geoMatrixIdentity(), translation(1., 0., 0.), GeoBounds { { 0., 0., 0. }, { 1., 1., 0. } });
+    addPathAttribute(inner).setString(std::size_t(quad), "/a/b");
+    const GeoDetailConstPtr prototype = finish(inner);
+    GeoDetailBuilder outer;
+    for (int i = 0; i < 2; ++i) {
+        const double x = 2. * double(i);
+        const GeoOffset copy = outer.appendPoints(1);
+        outer.setPointPosition(copy, x, 0., 0.);
+        geoAppendPackedGeometry(outer, copy, prototype, translation(x, 0., 0.));
+    }
+    const GeoDetailConstPtr detail = finish(outer);
+
+    for (const GeoUsdConvertOptions& options : { GeoUsdConvertOptions(), nativeOptions() }) {
+        const bool native = options.packedMode == eGeoUsdPackedNativeInstances;
+        const std::string mode = native ? "native" : "point instancer";
+        const SdfPath root = native ? nativeRoot() : quadRoot();
+        const GeoSceneIndexRefPtr index = serve(detail, SdfPath::AbsoluteRootPath(), options);
+        const std::shared_ptr<const GeoUsdConvert> convert = index->convert();
+        ASSERT_TRUE(convert != nullptr) << mode;
+
+        const SdfPath mesh = root.AppendPath(SdfPath("a/b"));
+        EXPECT_TRUE(convert->hasSpec(mesh)) << mode;
+        EXPECT_FALSE(convert->hasSpec(SdfPath("/a"))) << mode;
+        const std::map<SdfPath, TfToken> prims = pullAll(*index);
+        EXPECT_EQ(prims.count(SdfPath("/a")), 0u) << mode;
+        EXPECT_EQ(prims.count(SdfPath("/geo/packed")), 0u) << mode;
+        ASSERT_EQ(prims.count(mesh), 1u) << mode;
+        EXPECT_EQ(prims.at(mesh), HdPrimTypeTokens->mesh) << mode;
+        for (const auto& [path, type] : prims) {
+            if (type == HdPrimTypeTokens->mesh) {
+                EXPECT_EQ(path, mesh) << mode;
+            }
+        }
+
+        const std::vector<std::string> warnings = prototypeWarningsOf(*convert);
+        EXPECT_EQ(std::count(warnings.begin(), warnings.end(), std::string("A packed USD primitive inside packed geometry is not exported")), 1) << mode;
+    }
+}
+
 TEST(GeoSceneIndex, ANativeInstanceMoveDirtiesOnlyTheInstancerPrimvars)
 {
     const Transition t(makeQuadCopies(0.), makeQuadCopies(1.), nativeOptions());
@@ -1110,4 +1181,450 @@ TEST(GeoSceneIndex, IdenticalViewportLodsSendNothing)
 {
     const Transition t(makeLodCopies(everyLod()), makeLodCopies(everyLod()));
     EXPECT_TRUE(t.recorder.silent()) << (t.recorder.dirtied.empty() ? std::string() : t.recorder.dirtied.begin()->first);
+}
+
+namespace {
+
+GeoUsdConvertOptions
+volumeOptions(const QTemporaryDir& dir)
+{
+    GeoUsdConvertOptions options;
+    options.volumeDirectory = dir.path().toStdString();
+
+    return options;
+}
+
+SdfPath
+volumePathOf(const GeoUsdConvert& convert)
+{
+    for (std::size_t i = 0; i < convert.partitionCount(); ++i) {
+        if (convert.partitionKind(i) == eGeoUsdPrimVolume) {
+            return convert.partitionPath(i);
+        }
+    }
+
+    return SdfPath();
+}
+
+// The field prims the convert's field:<name> relationships on @p volume target, by name.
+std::map<TfToken, SdfPath>
+stagedFields(const GeoUsdConvert& convert,
+             const SdfPath& volume)
+{
+    std::map<TfToken, SdfPath> fields;
+    VtValue properties;
+    convert.field(volume, SdfChildrenKeys->PropertyChildren, &properties);
+    for (const TfToken& property : properties.GetWithDefault<TfTokenVector>()) {
+        const std::string& name = property.GetString();
+        VtValue targets;
+        if (name.rfind("field:", 0) == 0 && convert.field(volume.AppendProperty(property), SdfFieldKeys->TargetPaths, &targets) && targets.IsHolding<SdfPathListOp>()) {
+            const SdfPathVector& items = targets.UncheckedGet<SdfPathListOp>().GetExplicitItems();
+            if (items.size() == 1) {
+                fields[TfToken(name.substr(6))] = items.front();
+            }
+        }
+    }
+
+    return fields;
+}
+
+std::map<TfToken, SdfPath>
+servedBinding(const HdSceneIndexPrim& prim)
+{
+    std::map<TfToken, SdfPath> binding;
+    const HdVolumeFieldBindingSchema schema = HdVolumeFieldBindingSchema::GetFromParent(prim.dataSource);
+    for (const TfToken& name : schema.GetVolumeFieldBindingNames()) {
+        binding[name] = typed<SdfPath>(schema.GetVolumeFieldBinding(name));
+    }
+
+    return binding;
+}
+
+} // namespace
+
+TEST(GeoSceneIndex, AFogVolumeIsAVolumeBoundToAnOpenVDBFieldPerGrid)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const GeoSceneIndexRefPtr index = serve(makeVolume({ { fogCube(), "density" }, { fogCube(0.5f), "temperature" } }), SdfPath::AbsoluteRootPath(), volumeOptions(dir));
+    const std::shared_ptr<const GeoUsdConvert> convert = index->convert();
+    ASSERT_TRUE(convert != nullptr);
+    const SdfPath volume = volumePathOf(*convert);
+    ASSERT_FALSE(volume.IsEmpty());
+
+    const HdSceneIndexPrim prim = index->GetPrim(volume);
+    EXPECT_EQ(prim.primType, HdPrimTypeTokens->volume);
+    EXPECT_EQ(originOf(prim), volume);
+    const HdXformSchema xform = HdXformSchema::GetFromParent(prim.dataSource);
+    EXPECT_EQ(typed<GfMatrix4d>(xform.GetMatrix()), GeoSceneIndex::convertWorld(*convert, volume));
+    EXPECT_TRUE(typed<bool>(xform.GetResetXformStack()));
+    const VtValue extent = convertValue(*convert, volume.AppendProperty(UsdGeomTokens->extent));
+    ASSERT_TRUE(extent.IsHolding<VtVec3fArray>());
+    expectExtent(prim, GfVec3d(extent.UncheckedGet<VtVec3fArray>()[0]), GfVec3d(extent.UncheckedGet<VtVec3fArray>()[1]), volume.GetString());
+
+    const std::map<TfToken, SdfPath> staged = stagedFields(*convert, volume);
+    EXPECT_EQ(staged.size(), 2u);
+    EXPECT_EQ(servedBinding(prim), staged);
+    for (const auto& [name, field] : staged) {
+        const HdSceneIndexPrim fieldPrim = index->GetPrim(field);
+        EXPECT_EQ(fieldPrim.primType, TfToken("openvdbAsset")) << field;
+        EXPECT_EQ(originOf(fieldPrim), field);
+        const HdVolumeFieldSchema schema = HdVolumeFieldSchema::GetFromParent(fieldPrim.dataSource);
+        const VtValue file = convertValue(*convert, field.AppendProperty(UsdVolTokens->filePath));
+        ASSERT_TRUE(file.IsHolding<SdfAssetPath>()) << field;
+        const SdfAssetPath served = typed<SdfAssetPath>(schema.GetFilePath());
+        EXPECT_EQ(served.GetAssetPath(), file.UncheckedGet<SdfAssetPath>().GetAssetPath()) << field;
+        EXPECT_FALSE(served.GetResolvedPath().empty()) << field;
+        EXPECT_EQ(VtValue(typed<TfToken>(schema.GetFieldName())), convertValue(*convert, field.AppendProperty(UsdVolTokens->fieldName))) << field;
+        EXPECT_EQ(VtValue(typed<int>(schema.GetFieldIndex())), convertValue(*convert, field.AppendProperty(UsdVolTokens->fieldIndex))) << field;
+        EXPECT_EQ(VtValue(typed<TfToken>(schema.GetFieldDataType())), convertValue(*convert, field.AppendProperty(UsdVolTokens->fieldDataType))) << field;
+        const HdTokenDataSourceHandle fieldClass = HdTokenDataSource::Cast(schema.GetContainer()->Get(UsdVolTokens->fieldClass));
+        EXPECT_EQ(typed<TfToken>(fieldClass), TfToken("fogVolume")) << field;
+    }
+    EXPECT_EQ(staged.count(TfToken("density")), 1u);
+    EXPECT_EQ(staged.count(TfToken("temperature")), 1u);
+}
+
+TEST(GeoSceneIndex, AVolumeDrawnAsAnIsosurfaceIsNotServed)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const GeoSceneIndexRefPtr index = serve(makeVolume({ { levelSetSphere(), "surface" } }), SdfPath::AbsoluteRootPath(), volumeOptions(dir));
+    EXPECT_TRUE(pullAll(*index).empty());
+}
+
+TEST(GeoSceneIndex, AFogGridKeepsAVolumeWithALevelSetServed)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const GeoSceneIndexRefPtr index = serve(makeVolume({ { levelSetSphere(), "surface" }, { fogCube(), "density" } }), SdfPath::AbsoluteRootPath(), volumeOptions(dir));
+    const SdfPath volume = volumePathOf(*index->convert());
+    EXPECT_EQ(index->GetPrim(volume).primType, HdPrimTypeTokens->volume);
+    EXPECT_EQ(servedBinding(index->GetPrim(volume)).size(), 2u);
+}
+
+TEST(GeoSceneIndex, AFieldWithNoFileIsNeitherServedNorBound)
+{
+    GeoUsdConvertOptions options;
+    // Under a file, so the volume's grids cannot be written.
+    options.volumeDirectory = "/dev/null/vdb";
+    const GeoSceneIndexRefPtr index = serve(makeVolume({ { fogCube(), "density" } }), SdfPath::AbsoluteRootPath(), options);
+    const std::shared_ptr<const GeoUsdConvert> convert = index->convert();
+    const SdfPath volume = volumePathOf(*convert);
+    ASSERT_FALSE(volume.IsEmpty());
+    EXPECT_FALSE(convert->volumeWriteFailures().empty());
+    const HdSceneIndexPrim prim = index->GetPrim(volume);
+    EXPECT_EQ(prim.primType, HdPrimTypeTokens->volume);
+    EXPECT_TRUE(servedBinding(prim).empty());
+    for (const auto& entry : pullAll(*index)) {
+        EXPECT_NE(entry.second, TfToken("openvdbAsset")) << entry.first;
+    }
+}
+
+TEST(GeoSceneIndex, ANewDensityDirtiesOnlyTheField)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const Transition t(makeVolume({ { fogCube(1.f), "density" } }), makeVolume({ { fogCube(0.5f), "density" } }), volumeOptions(dir));
+    EXPECT_TRUE(t.recorder.added.empty());
+    EXPECT_TRUE(t.recorder.removed.empty());
+    const SdfPath volume = volumePathOf(*t.index->convert());
+    const SdfPath field = stagedFields(*t.index->convert(), volume).at(TfToken("density"));
+    EXPECT_EQ(t.recorder.dirtied.count(volume.GetString()), 0u);
+    ASSERT_EQ(t.recorder.dirtied.count(field.GetString()), 1u);
+    const HdDataSourceLocatorSet& dirty = t.recorder.dirtied.at(field.GetString());
+    EXPECT_EQ(dirty, locators({ HdVolumeFieldSchema::GetDefaultLocator() })) << describe(dirty);
+}
+
+TEST(GeoSceneIndex, AMovedGridDirtiesTheExtentAndTheField)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const Transition t(makeVolume({ { fogCube(1.f, 0.), "density" } }), makeVolume({ { fogCube(1.f, 2.), "density" } }), volumeOptions(dir));
+    EXPECT_TRUE(t.recorder.added.empty());
+    EXPECT_TRUE(t.recorder.removed.empty());
+    const SdfPath volume = volumePathOf(*t.index->convert());
+    const SdfPath field = stagedFields(*t.index->convert(), volume).at(TfToken("density"));
+    ASSERT_EQ(t.recorder.dirtied.count(volume.GetString()), 1u);
+    EXPECT_EQ(t.recorder.dirtied.at(volume.GetString()), locators({ HdExtentSchema::GetDefaultLocator() })) << describe(t.recorder.dirtied.at(volume.GetString()));
+    ASSERT_EQ(t.recorder.dirtied.count(field.GetString()), 1u);
+    EXPECT_EQ(t.recorder.dirtied.at(field.GetString()), locators({ HdVolumeFieldSchema::GetDefaultLocator() }));
+}
+
+TEST(GeoSceneIndex, ARenamedGridRebindsTheVolume)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const Transition t(makeVolume({ { fogCube(), "density" } }), makeVolume({ { fogCube(), "smoke" } }), volumeOptions(dir));
+    const SdfPath volume = volumePathOf(*t.index->convert());
+    EXPECT_EQ(t.recorder.removed, std::vector<std::string>({ volume.AppendChild(TfToken("density")).GetString() }));
+    EXPECT_EQ(t.recorder.added, std::vector<std::string>({ volume.AppendChild(TfToken("smoke")).GetString() }));
+    ASSERT_EQ(t.recorder.dirtied.count(volume.GetString()), 1u);
+    EXPECT_TRUE(t.recorder.dirtied.at(volume.GetString()).Contains(HdVolumeFieldBindingSchema::GetDefaultLocator())) << describe(t.recorder.dirtied.at(volume.GetString()));
+    EXPECT_EQ(servedBinding(t.index->GetPrim(volume)), (std::map<TfToken, SdfPath> { { TfToken("smoke"), volume.AppendChild(TfToken("smoke")) } }));
+}
+
+TEST(GeoSceneIndex, AFogVolumeTurnedLevelSetIsRemoved)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const Transition t(makeVolume({ { fogCube(), "density" } }), makeVolume({ { levelSetSphere(), "density" } }), volumeOptions(dir));
+    const SdfPath volume = volumePathOf(*t.index->convert());
+    EXPECT_FALSE(t.recorder.removed.empty());
+    EXPECT_TRUE(t.recorder.added.empty());
+    EXPECT_EQ(t.index->GetPrim(volume).dataSource, nullptr);
+}
+
+namespace {
+
+std::vector<std::array<double, 3>>
+threeVolumeOffsets()
+{
+    return { { -1.5, 0., 0. }, { 0.5, 0., 0. }, { 2.5, 0., 0. } };
+}
+
+// The paths of the prims of @p type that @p index serves, in path order.
+SdfPathVector
+servedOfType(const HdSceneIndexBase& index,
+             const TfToken& type)
+{
+    SdfPathVector paths;
+    for (const auto& [path, primType] : pullAll(index)) {
+        if (primType == type) {
+            paths.push_back(path);
+        }
+    }
+
+    return paths;
+}
+
+} // namespace
+
+TEST(GeoSceneIndex, APackedFogVolumeIsServedOnceUnderItsPrototype)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const GeoSceneIndexRefPtr index = serve(makeVolumeCopies(fogCube(), threeVolumeOffsets()), SdfPath::AbsoluteRootPath(), volumeOptions(dir));
+    const std::shared_ptr<const GeoUsdConvert> convert = index->convert();
+    ASSERT_TRUE(convert != nullptr);
+
+    const SdfPathVector volumes = servedOfType(*index, HdPrimTypeTokens->volume);
+    ASSERT_EQ(volumes.size(), 1u);
+    const SdfPath volume = volumes.front();
+    EXPECT_TRUE(volume.HasPrefix(quadRoot())) << volume;
+    EXPECT_EQ(index->volumePaths(), volumes);
+    EXPECT_TRUE(convert->hasSpec(volume));
+
+    const HdSceneIndexPrim prim = index->GetPrim(volume);
+    EXPECT_EQ(originOf(prim), volume);
+    const HdInstancedBySchema instancedBy = HdInstancedBySchema::GetFromParent(prim.dataSource);
+    EXPECT_EQ(typed<VtArray<SdfPath>>(instancedBy.GetPaths()), VtArray<SdfPath>({ instancerPath() }));
+    EXPECT_EQ(typed<VtArray<SdfPath>>(instancedBy.GetPrototypeRoots()), VtArray<SdfPath>({ quadRoot() }));
+    expectIdentityWorld(prim, volume.GetString());
+
+    const HdSceneIndexPrim instancer = index->GetPrim(instancerPath());
+    EXPECT_EQ(HdInstancerTopologySchema::GetFromParent(instancer.dataSource).ComputeInstanceIndicesForProto(volume), VtIntArray({ 0, 1, 2 }));
+    const VtValue translations = primvarValue(instancer, HdInstancerTokens->instanceTranslations);
+    ASSERT_TRUE(translations.IsHolding<VtVec3fArray>());
+    EXPECT_EQ(translations.UncheckedGet<VtVec3fArray>(), VtVec3fArray({ GfVec3f(-1.5f, 0.f, 0.f), GfVec3f(0.5f, 0.f, 0.f), GfVec3f(2.5f, 0.f, 0.f) }));
+
+    const std::map<TfToken, SdfPath> staged = stagedFields(*convert, volume);
+    ASSERT_EQ(staged.size(), 1u);
+    EXPECT_EQ(staged.count(TfToken("density")), 1u);
+    EXPECT_EQ(servedBinding(prim), staged);
+    EXPECT_EQ(servedOfType(*index, TfToken("openvdbAsset")), SdfPathVector({ staged.begin()->second }));
+    for (const auto& [name, field] : staged) {
+        EXPECT_TRUE(field.HasPrefix(quadRoot())) << field;
+        const HdSceneIndexPrim fieldPrim = index->GetPrim(field);
+        EXPECT_EQ(originOf(fieldPrim), field);
+        const HdVolumeFieldSchema schema = HdVolumeFieldSchema::GetFromParent(fieldPrim.dataSource);
+        const VtValue file = convertValue(*convert, field.AppendProperty(UsdVolTokens->filePath));
+        ASSERT_TRUE(file.IsHolding<SdfAssetPath>()) << field;
+        const SdfAssetPath served = typed<SdfAssetPath>(schema.GetFilePath());
+        EXPECT_EQ(served.GetAssetPath(), file.UncheckedGet<SdfAssetPath>().GetAssetPath()) << field;
+        EXPECT_FALSE(served.GetResolvedPath().empty()) << field;
+        EXPECT_EQ(VtValue(typed<TfToken>(schema.GetFieldName())), convertValue(*convert, field.AppendProperty(UsdVolTokens->fieldName))) << field;
+    }
+}
+
+TEST(GeoSceneIndex, ANativeInstancedFogVolumeIsServedOnceUnderItsPrototype)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    GeoUsdConvertOptions options = volumeOptions(dir);
+    options.packedMode = eGeoUsdPackedNativeInstances;
+    const GeoSceneIndexRefPtr index = serve(makeVolumeCopies(fogCube(), threeVolumeOffsets()), SdfPath::AbsoluteRootPath(), options);
+    const std::shared_ptr<const GeoUsdConvert> convert = index->convert();
+    ASSERT_TRUE(convert != nullptr);
+
+    const SdfPathVector volumes = servedOfType(*index, HdPrimTypeTokens->volume);
+    ASSERT_EQ(volumes.size(), 1u);
+    const SdfPath volume = volumes.front();
+    EXPECT_TRUE(volume.HasPrefix(nativeRoot())) << volume;
+    EXPECT_EQ(index->volumePaths(), volumes);
+    EXPECT_TRUE(convert->hasSpec(volume));
+
+    const HdSceneIndexPrim prim = index->GetPrim(volume);
+    EXPECT_EQ(originOf(prim), volume);
+    const HdInstancedBySchema instancedBy = HdInstancedBySchema::GetFromParent(prim.dataSource);
+    EXPECT_EQ(typed<VtArray<SdfPath>>(instancedBy.GetPaths()), VtArray<SdfPath>({ nativeInstancerPath() }));
+    EXPECT_EQ(typed<VtArray<SdfPath>>(instancedBy.GetPrototypeRoots()), VtArray<SdfPath>({ nativeRoot() }));
+    expectIdentityWorld(prim, volume.GetString());
+
+    const HdSceneIndexPrim instancer = index->GetPrim(nativeInstancerPath());
+    EXPECT_EQ(HdInstancerTopologySchema::GetFromParent(instancer.dataSource).ComputeInstanceIndicesForProto(volume), VtIntArray({ 0, 1, 2 }));
+    EXPECT_EQ(instanceXs(instancer), std::vector<double>({ -1.5, 0.5, 2.5 }));
+
+    const std::map<TfToken, SdfPath> staged = stagedFields(*convert, volume);
+    ASSERT_EQ(staged.size(), 1u);
+    EXPECT_EQ(staged.count(TfToken("density")), 1u);
+    EXPECT_EQ(servedBinding(prim), staged);
+    EXPECT_EQ(servedOfType(*index, TfToken("openvdbAsset")), SdfPathVector({ staged.begin()->second }));
+    for (const auto& [name, field] : staged) {
+        EXPECT_TRUE(field.HasPrefix(nativeRoot())) << field;
+        const HdSceneIndexPrim fieldPrim = index->GetPrim(field);
+        EXPECT_EQ(originOf(fieldPrim), field);
+        const HdVolumeFieldSchema schema = HdVolumeFieldSchema::GetFromParent(fieldPrim.dataSource);
+        const VtValue file = convertValue(*convert, field.AppendProperty(UsdVolTokens->filePath));
+        ASSERT_TRUE(file.IsHolding<SdfAssetPath>()) << field;
+        const SdfAssetPath served = typed<SdfAssetPath>(schema.GetFilePath());
+        EXPECT_EQ(served.GetAssetPath(), file.UncheckedGet<SdfAssetPath>().GetAssetPath()) << field;
+        EXPECT_FALSE(served.GetResolvedPath().empty()) << field;
+    }
+}
+
+TEST(GeoSceneIndex, AFogVolumePackedTwiceIsServedOnceUnderBothInstancers)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const GeoDetailConstPtr copies = makeVolumeCopies(fogCube(), threeVolumeOffsets());
+    GeoDetailBuilder b;
+    for (const double y : { 0., 3. }) {
+        const GeoOffset pivot = b.appendPoints(1);
+        b.setPointPosition(pivot, 0., y, 0.);
+        geoAppendPackedGeometry(b, pivot, copies, translation(0., y, 0.));
+    }
+    const GeoSceneIndexRefPtr index = serve(finish(b), SdfPath::AbsoluteRootPath(), volumeOptions(dir));
+    const std::shared_ptr<const GeoUsdConvert> convert = index->convert();
+    ASSERT_TRUE(convert != nullptr);
+
+    const SdfPathVector instancers = servedOfType(*index, HdPrimTypeTokens->instancer);
+    ASSERT_EQ(instancers.size(), 2u);
+    EXPECT_EQ(instancers.front(), instancerPath());
+    const SdfPath innerInstancer = instancers.back();
+    EXPECT_TRUE(innerInstancer.HasPrefix(quadRoot())) << innerInstancer;
+    const HdSceneIndexPrim inner = index->GetPrim(innerInstancer);
+    const VtArray<SdfPath> innerRoots = typed<VtArray<SdfPath>>(HdInstancerTopologySchema::GetFromParent(inner.dataSource).GetPrototypes());
+    ASSERT_EQ(innerRoots.size(), 1u);
+    const SdfPath innerRoot = innerRoots.front();
+    EXPECT_TRUE(innerRoot.HasPrefix(innerInstancer)) << innerRoot;
+
+    const SdfPathVector volumes = servedOfType(*index, HdPrimTypeTokens->volume);
+    ASSERT_EQ(volumes.size(), 1u);
+    const SdfPath volume = volumes.front();
+    EXPECT_TRUE(volume.HasPrefix(innerRoot)) << volume;
+    EXPECT_EQ(index->volumePaths(), volumes);
+    EXPECT_TRUE(convert->hasSpec(volume));
+    const HdSceneIndexPrim prim = index->GetPrim(volume);
+    EXPECT_EQ(originOf(prim), volume);
+
+    // The volume is instanced by the inner instancer, which the outer one instances in turn.
+    const HdInstancedBySchema volumeBy = HdInstancedBySchema::GetFromParent(prim.dataSource);
+    EXPECT_EQ(typed<VtArray<SdfPath>>(volumeBy.GetPaths()), VtArray<SdfPath>({ innerInstancer }));
+    EXPECT_EQ(typed<VtArray<SdfPath>>(volumeBy.GetPrototypeRoots()), VtArray<SdfPath>({ innerRoot }));
+    const HdInstancedBySchema innerBy = HdInstancedBySchema::GetFromParent(inner.dataSource);
+    EXPECT_EQ(typed<VtArray<SdfPath>>(innerBy.GetPaths()), VtArray<SdfPath>({ instancerPath() }));
+    EXPECT_EQ(typed<VtArray<SdfPath>>(innerBy.GetPrototypeRoots()), VtArray<SdfPath>({ quadRoot() }));
+
+    EXPECT_EQ(HdInstancerTopologySchema::GetFromParent(inner.dataSource).ComputeInstanceIndicesForProto(volume), VtIntArray({ 0, 1, 2 }));
+    const HdSceneIndexPrim outer = index->GetPrim(instancerPath());
+    EXPECT_EQ(HdInstancerTopologySchema::GetFromParent(outer.dataSource).ComputeInstanceIndicesForProto(innerInstancer), VtIntArray({ 0, 1 }));
+
+    const std::map<TfToken, SdfPath> staged = stagedFields(*convert, volume);
+    ASSERT_EQ(staged.size(), 1u);
+    EXPECT_EQ(servedBinding(prim), staged);
+    EXPECT_EQ(servedOfType(*index, TfToken("openvdbAsset")), SdfPathVector({ staged.begin()->second }));
+    for (const auto& [name, field] : staged) {
+        EXPECT_TRUE(field.HasPrefix(innerRoot)) << field;
+        const SdfAssetPath served = typed<SdfAssetPath>(HdVolumeFieldSchema::GetFromParent(index->GetPrim(field).dataSource).GetFilePath());
+        EXPECT_FALSE(served.GetResolvedPath().empty()) << field;
+    }
+}
+
+namespace {
+
+// The path of the first volume inside a prototype of @p convert, or empty.
+SdfPath
+prototypeVolumePathOf(const GeoUsdConvert& convert)
+{
+    for (std::size_t i = 0; i < convert.partitionCount(); ++i) {
+        for (const std::shared_ptr<const GeoUsdConvert>& prototype : convert.partitionPrototypes(i)) {
+            const SdfPath volume = volumePathOf(*prototype);
+            if (!volume.IsEmpty()) {
+                return volume;
+            }
+        }
+    }
+
+    return SdfPath();
+}
+
+} // namespace
+
+TEST(GeoSceneIndex, APackedIsosurfaceVolumeIsATypelessPrimPlacedByItsInstancer)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const GeoSceneIndexRefPtr index = serve(makeVolumeCopies(levelSetSphere(), threeVolumeOffsets()), SdfPath::AbsoluteRootPath(), volumeOptions(dir));
+    EXPECT_TRUE(servedOfType(*index, HdPrimTypeTokens->volume).empty());
+    EXPECT_TRUE(servedOfType(*index, TfToken("openvdbAsset")).empty());
+    EXPECT_TRUE(index->volumePaths().empty());
+
+    const std::shared_ptr<const GeoUsdConvert> convert = index->convert();
+    ASSERT_TRUE(convert != nullptr);
+    const SdfPath volume = prototypeVolumePathOf(*convert);
+    ASSERT_FALSE(volume.IsEmpty());
+    EXPECT_TRUE(volume.HasPrefix(quadRoot())) << volume;
+
+    // The isosurface mesh merged at this path draws through the instancer, picked as the volume.
+    const std::map<SdfPath, TfToken> prims = pullAll(*index);
+    ASSERT_EQ(prims.count(volume), 1u);
+    EXPECT_TRUE(prims.at(volume).IsEmpty()) << prims.at(volume);
+    const HdSceneIndexPrim prim = index->GetPrim(volume);
+    EXPECT_EQ(originOf(prim), volume);
+    const HdInstancedBySchema instancedBy = HdInstancedBySchema::GetFromParent(prim.dataSource);
+    EXPECT_EQ(typed<VtArray<SdfPath>>(instancedBy.GetPaths()), VtArray<SdfPath>({ instancerPath() }));
+    EXPECT_EQ(typed<VtArray<SdfPath>>(instancedBy.GetPrototypeRoots()), VtArray<SdfPath>({ quadRoot() }));
+    expectIdentityWorld(prim, volume.GetString());
+
+    const HdSceneIndexPrim instancer = index->GetPrim(instancerPath());
+    EXPECT_EQ(HdInstancerTopologySchema::GetFromParent(instancer.dataSource).ComputeInstanceIndicesForProto(volume), VtIntArray({ 0, 1, 2 }));
+    const VtValue translations = primvarValue(instancer, HdInstancerTokens->instanceTranslations);
+    ASSERT_TRUE(translations.IsHolding<VtVec3fArray>());
+    EXPECT_EQ(translations.UncheckedGet<VtVec3fArray>(), VtVec3fArray({ GfVec3f(-1.5f, 0.f, 0.f), GfVec3f(0.5f, 0.f, 0.f), GfVec3f(2.5f, 0.f, 0.f) }));
+}
+
+TEST(GeoSceneIndex, AVolumeOnlyStandInBoxesTheGridBounds)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::pair<const char*, openvdb::FloatGrid::Ptr> grids[] = { { "fog", fogCube() }, { "level set", levelSetSphere() } };
+    for (const auto& [kind, grid] : grids) {
+        const GeoDetailConstPtr volume = makeVolume({ { grid, "density" } });
+        const GeoBounds bounds = geoVDBBounds(*volume, GeoOffset(0));
+        ASSERT_FALSE(bounds == GeoBounds()) << kind;
+        const GeoSceneIndexRefPtr index = serve(makeLodCopies({ "full", "box", "centroid" }, volume), SdfPath::AbsoluteRootPath(), volumeOptions(dir));
+        pullAll(*index);
+
+        const GfVec3d lo(bounds.min[0], bounds.min[1], bounds.min[2]);
+        const GfVec3d hi(bounds.max[0], bounds.max[1], bounds.max[2]);
+        const HdSceneIndexPrim box = index->GetPrim(standInOf(lodRoot(), "box"));
+        const VtVec3fArray corners = pointsOf(box);
+        ASSERT_EQ(corners.size(), 8u) << kind;
+        EXPECT_EQ(corners[0], GfVec3f(lo)) << kind;
+        EXPECT_EQ(corners[7], GfVec3f(hi)) << kind;
+        expectExtent(box, GfVec3d(GfVec3f(lo)), GfVec3d(GfVec3f(hi)), kind);
+
+        EXPECT_EQ(pointsOf(index->GetPrim(standInOf(lodRoot(), "centroid"))), VtVec3fArray({ (GfVec3f(lo) + GfVec3f(hi)) * 0.5f })) << kind;
+    }
 }

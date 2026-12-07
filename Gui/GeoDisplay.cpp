@@ -29,14 +29,19 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdlib>
+#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <set>
 #include <string>
+#include <thread>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <QColor>
@@ -56,6 +61,7 @@
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneStage.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
+#include "Gui/SceneGuides.h"
 
 #ifdef emit
 #define NATRON_GEODISPLAY_RESTORE_EMIT
@@ -524,10 +530,14 @@ addSegment(VtVec3fArray* lines,
 
 void
 addBox(VtVec3fArray* lines,
-       const GeoBounds& b)
+       const GeoBounds& b,
+       const GfMatrix4d& toWorld = GfMatrix4d(1.0))
 {
-    const auto corner = [&b](int i) {
-        return GfVec3f(float((i & 1) ? b.max[0] : b.min[0]), float((i & 2) ? b.max[1] : b.min[1]), float((i & 4) ? b.max[2] : b.min[2]));
+    const bool identity = toWorld == GfMatrix4d(1.0);
+    const auto corner = [&b, &toWorld, identity](int i) {
+        const GfVec3d c((i & 1) ? b.max[0] : b.min[0], (i & 2) ? b.max[1] : b.min[1], (i & 4) ? b.max[2] : b.min[2]);
+
+        return GfVec3f(identity ? c : toWorld.Transform(c));
     };
     for (int i = 0; i < 8; ++i) {
         for (int axis = 1; axis < 8; axis <<= 1) {
@@ -2109,8 +2119,11 @@ public:
      * already, if any. In the guide layer that is an over making the volume a mesh; in the
      * overlay, a mesh at the volume's path. That path is free only while the scene index serves
      * no volume: merged with a served prim, the mesh would take its type and stop drawing, so a
-     * served prim there is a coding error and no surface is added. Returns whether anything
-     * the renderer reads changed.
+     * served prim there is a coding error and no surface is added. Inside a prototype the scene
+     * index holds a typeless prim at that path whose instancedBy and xform, the stronger in the
+     * merge, have the instancer draw the one mesh once per instance; @p world is then in the
+     * prototype root's space, as that xform is.
+     * Returns whether anything the renderer reads changed.
      **/
     bool authorSurface(const SdfPath& path,
                        const GfMatrix4d& world,
@@ -2438,15 +2451,75 @@ labelKey(LabelKindEnum kind,
 // A volume shown as the isosurface of its level sets.
 struct SdfSurface {
     SdfPath path;
+    // In the space of the prototype root for a volume inside a prototype, where the instancer
+    // places it once per instance.
     GfMatrix4d world { 1.0 };
     // One per level set, in primitive order, once every one is meshed; empty before.
     std::vector<GeoVDBDisplayMeshConstPtr> meshes;
     bool ready = true;
+    // In the space world maps from.
     GeoBounds bounds;
+    bool inPrototype = false;
 };
 
-// The volumes of @p converts shown as isosurfaces at @p adaptivity, and the meshes they lack. A
-// fog volume among a volume's grids keeps it a volume: that is the grid a volume is drawn from.
+// The volumes of @p convert and of its prototypes, nested ones too, shown as isosurfaces at
+// @p adaptivity, and the meshes they lack. A fog volume among a volume's grids keeps it a volume:
+// that is the grid a volume is drawn from. A volume inside a prototype is one surface whatever
+// the number of instances, meshed once.
+void
+collectSdfSurfaces(const GeoUsdConvert& convert,
+                   bool inPrototype,
+                   double adaptivity,
+                   GeoVDBDisplayMesher& mesher,
+                   std::vector<SdfSurface>* surfaces,
+                   std::vector<GeoVDBDisplayMesher::Request>* requests)
+{
+    const GeoDetail& detail = *convert.detail();
+    for (std::size_t partition = 0; partition < convert.partitionCount(); ++partition) {
+        for (const std::shared_ptr<const GeoUsdConvert>& prototype : convert.partitionPrototypes(partition)) {
+            collectSdfSurfaces(*prototype, true, adaptivity, mesher, surfaces, requests);
+        }
+        if (convert.partitionKind(partition) != eGeoUsdPrimVolume) {
+            continue;
+        }
+        // GeoSceneIndex serves the other volumes by the same test, so each is drawn once.
+        if (!geoVDBVolumeDisplaysAsSurface(detail, convert.partitionPrimitives(partition))) {
+            continue;
+        }
+        std::vector<std::pair<GeoOffset, GeoVDBGridConstPtr>> levelSets;
+        for (std::size_t offset : convert.partitionPrimitives(partition)) {
+            const GeoVDBGridConstPtr& grid = geoVDB(detail, GeoOffset(offset));
+            if (grid && grid->grid() && geoVDBDisplaysAsSurface(*grid->grid())) {
+                levelSets.emplace_back(GeoOffset(offset), grid);
+            }
+        }
+        SdfSurface surface;
+        surface.path = convert.partitionPath(partition);
+        // A prototype's convert holds no spec above the prototype root, so this stops there.
+        surface.world = GeoSceneIndex::convertWorld(convert, surface.path);
+        surface.inPrototype = inPrototype;
+        bool hasBounds = false;
+        for (const std::pair<GeoOffset, GeoVDBGridConstPtr>& levelSet : levelSets) {
+            const double a = geoVDBDisplayAdaptivity(*levelSet.second->grid(), adaptivity);
+            if (GeoVDBDisplayMeshConstPtr mesh = mesher.find(*levelSet.second, a)) {
+                surface.meshes.push_back(std::move(mesh));
+            } else {
+                surface.ready = false;
+                requests->push_back(GeoVDBDisplayMesher::Request { levelSet.second, a });
+            }
+            const GeoBounds b = geoVDBBounds(detail, levelSet.first);
+            if (!(b == GeoBounds())) {
+                surface.bounds = hasBounds ? geoUnionBounds(surface.bounds, b) : b;
+                hasBounds = true;
+            }
+        }
+        if (!surface.ready) {
+            surface.meshes.clear();
+        }
+        surfaces->push_back(std::move(surface));
+    }
+}
+
 void
 collectSdfSurfaces(const std::vector<std::shared_ptr<const GeoUsdConvert>>& converts,
                    double adaptivity,
@@ -2455,52 +2528,7 @@ collectSdfSurfaces(const std::vector<std::shared_ptr<const GeoUsdConvert>>& conv
                    std::vector<GeoVDBDisplayMesher::Request>* requests)
 {
     for (const std::shared_ptr<const GeoUsdConvert>& convert : converts) {
-        const GeoDetail& detail = *convert->detail();
-        for (std::size_t partition = 0; partition < convert->partitionCount(); ++partition) {
-            if (convert->partitionKind(partition) != eGeoUsdPrimVolume) {
-                continue;
-            }
-            std::vector<std::pair<GeoOffset, GeoVDBGridConstPtr>> levelSets;
-            bool fog = false;
-            for (std::size_t offset : convert->partitionPrimitives(partition)) {
-                const GeoVDBGridConstPtr& grid = geoVDB(detail, GeoOffset(offset));
-                if (!grid || !grid->grid()) {
-                    continue;
-                }
-                if (geoVDBIsFogVolume(*grid->grid())) {
-                    fog = true;
-                    break;
-                }
-                if (geoVDBDisplaysAsSurface(*grid->grid())) {
-                    levelSets.emplace_back(GeoOffset(offset), grid);
-                }
-            }
-            if (fog || levelSets.empty()) {
-                continue;
-            }
-            SdfSurface surface;
-            surface.path = convert->partitionPath(partition);
-            surface.world = GeoSceneIndex::convertWorld(*convert, surface.path);
-            bool hasBounds = false;
-            for (const std::pair<GeoOffset, GeoVDBGridConstPtr>& levelSet : levelSets) {
-                const double a = geoVDBDisplayAdaptivity(*levelSet.second->grid(), adaptivity);
-                if (GeoVDBDisplayMeshConstPtr mesh = mesher.find(*levelSet.second, a)) {
-                    surface.meshes.push_back(std::move(mesh));
-                } else {
-                    surface.ready = false;
-                    requests->push_back(GeoVDBDisplayMesher::Request { levelSet.second, a });
-                }
-                const GeoBounds b = geoVDBBounds(detail, levelSet.first);
-                if (!(b == GeoBounds())) {
-                    surface.bounds = hasBounds ? geoUnionBounds(surface.bounds, b) : b;
-                    hasBounds = true;
-                }
-            }
-            if (!surface.ready) {
-                surface.meshes.clear();
-            }
-            surfaces->push_back(std::move(surface));
-        }
+        collectSdfSurfaces(*convert, false, adaptivity, mesher, surfaces, requests);
     }
 }
 
@@ -2540,6 +2568,108 @@ private:
 
 } // namespace
 
+namespace {
+
+// Reads the boxes of served volumes from their field files on a thread of its own, the newest
+// request only, so that a sync holding the stage never waits on a file.
+class ServedVolumeBoxReader {
+public:
+    // Called on the reading thread with a request's volumes, their boxes read.
+    using Publish = std::function<void(U64 generation, std::vector<SceneGuides::ServedVolume>&& volumes)>;
+
+    explicit ServedVolumeBoxReader(const Publish& publish)
+        : _publish(publish)
+        , _thread([this]() { run(); })
+    {
+    }
+
+    ~ServedVolumeBoxReader()
+    {
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            _quit = true;
+        }
+        _changed.notify_all();
+        _thread.join();
+    }
+
+    ServedVolumeBoxReader(const ServedVolumeBoxReader&) = delete;
+    ServedVolumeBoxReader& operator=(const ServedVolumeBoxReader&) = delete;
+
+    // Replaces whatever request is queued; one under way stops at its next volume.
+    void request(U64 generation,
+                 std::vector<SceneGuides::ServedVolume> volumes)
+    {
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            _queuedGeneration = generation;
+            _queued = std::move(volumes);
+            _hasQueued = true;
+        }
+        _changed.notify_all();
+    }
+
+    void cancel()
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _hasQueued = false;
+        _queued.clear();
+        ++_cancels;
+    }
+
+    void waitIdle()
+    {
+        std::unique_lock<std::mutex> lock(_mutex);
+        _changed.wait(lock, [this]() { return !_hasQueued && !_busy; });
+    }
+
+private:
+    void run()
+    {
+        std::unique_lock<std::mutex> lock(_mutex);
+        for (;;) {
+            _changed.wait(lock, [this]() { return _quit || _hasQueued; });
+            if (_quit) {
+                return;
+            }
+            const U64 generation = _queuedGeneration;
+            std::vector<SceneGuides::ServedVolume> volumes = std::move(_queued);
+            _hasQueued = false;
+            _busy = true;
+            const U64 cancels = _cancels;
+            lock.unlock();
+            bool superseded = false;
+            for (SceneGuides::ServedVolume& volume : volumes) {
+                volume.box = SceneGuides::readFieldFilesBounds(volume.files);
+                std::lock_guard<std::mutex> check(_mutex);
+                if (_quit || _hasQueued || (_cancels != cancels)) {
+                    superseded = true;
+                    break;
+                }
+            }
+            if (!superseded) {
+                _publish(generation, std::move(volumes));
+            }
+            lock.lock();
+            _busy = false;
+            _changed.notify_all();
+        }
+    }
+
+    Publish _publish;
+    std::mutex _mutex;
+    std::condition_variable _changed;
+    bool _quit = false;
+    bool _hasQueued = false;
+    bool _busy = false;
+    U64 _queuedGeneration = 0;
+    U64 _cancels = 0;
+    std::vector<SceneGuides::ServedVolume> _queued;
+    std::thread _thread;
+};
+
+} // namespace
+
 struct GeoDisplay::Implementation {
     mutable std::mutex mutex;
     // Under mutex.
@@ -2554,6 +2684,14 @@ struct GeoDisplay::Implementation {
     // The points the selected point guide was last authored with, in its order.
     std::vector<GeoIndex> selectedPoints;
     GeoSceneIndex* sceneIndex = nullptr;
+    // The convert the served volumes were collected from, the volumes with the boxes read so far,
+    // and the generation the reader's next boxes must carry to replace them. Need mutex.
+    std::shared_ptr<const GeoUsdConvert> servedVolumesConvert;
+    std::shared_ptr<const std::vector<SceneGuides::ServedVolume>> servedVolumes = std::make_shared<const std::vector<SceneGuides::ServedVolume>>();
+    U64 servedVolumesGeneration = 0;
+    // Held while the listener is called, so that clearing it waits for a call in progress.
+    std::mutex servedVolumeListenerMutex;
+    std::function<void()> servedVolumeListener;
     // The overlay scene index the guide prims and surfaces were last added to, and whether it
     // holds any of them.
     HdRetainedSceneIndexRefPtr guideOverlay;
@@ -2608,6 +2746,75 @@ struct GeoDisplay::Implementation {
     float markerWidth = 0.f;
     float lineWidth = 0.f;
 
+    // Collects the volumes index serves from served again, when that is a convert they were not
+    // collected from, and queues the reading of their boxes. Reads no file: this runs under the
+    // stage lock. Until a volume's box lands, the box last read at its path stands in.
+    void refreshServedVolumes(const GeoSceneIndex* index,
+                              const std::shared_ptr<const GeoUsdConvert>& served)
+    {
+        std::shared_ptr<const std::vector<SceneGuides::ServedVolume>> previous;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (served == servedVolumesConvert) {
+                return;
+            }
+            previous = servedVolumes;
+        }
+        std::vector<SceneGuides::ServedVolume> collected;
+        if (index && served) {
+            for (const SdfPath& path : index->volumePaths()) {
+                SceneGuides::ServedVolume volume;
+                if (SceneGuides::collectServedVolume(*index, path, &volume)) {
+                    collected.push_back(std::move(volume));
+                }
+            }
+        }
+        if (!collected.empty() && !previous->empty()) {
+            std::unordered_map<std::string, GfRange3d> lastRead;
+            for (const SceneGuides::ServedVolume& volume : *previous) {
+                if (!volume.box.IsEmpty()) {
+                    lastRead.emplace(volume.path, volume.box);
+                }
+            }
+            for (SceneGuides::ServedVolume& volume : collected) {
+                const auto it = lastRead.find(volume.path);
+                if (it != lastRead.end()) {
+                    volume.box = it->second;
+                }
+            }
+        }
+        U64 generation = 0;
+        std::vector<SceneGuides::ServedVolume> toRead = collected;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            servedVolumesConvert = served;
+            servedVolumes = std::make_shared<const std::vector<SceneGuides::ServedVolume>>(std::move(collected));
+            generation = ++servedVolumesGeneration;
+        }
+        if (toRead.empty()) {
+            volumeBoxReader.cancel();
+        } else {
+            volumeBoxReader.request(generation, std::move(toRead));
+        }
+    }
+
+    // On the reader's thread.
+    void publishServedVolumeBoxes(U64 generation,
+                                  std::vector<SceneGuides::ServedVolume>&& volumes)
+    {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (generation != servedVolumesGeneration) {
+                return;
+            }
+            servedVolumes = std::make_shared<const std::vector<SceneGuides::ServedVolume>>(std::move(volumes));
+        }
+        std::lock_guard<std::mutex> lock(servedVolumeListenerMutex);
+        if (servedVolumeListener) {
+            servedVolumeListener();
+        }
+    }
+
     GeoSceneIndex* targetIndex() const
     {
         std::lock_guard<std::mutex> lock(mutex);
@@ -2631,6 +2838,10 @@ struct GeoDisplay::Implementation {
 
     // Last, so its thread stops before anything its listener reaches goes.
     GeoVDBDisplayMesher mesher;
+    // After the mesher, so it stops first; its thread reaches the members above.
+    ServedVolumeBoxReader volumeBoxReader { [this](U64 generation, std::vector<SceneGuides::ServedVolume>&& volumes) {
+        publishServedVolumeBoxes(generation, std::move(volumes));
+    } };
 
     bool nearPointerOwed() const
     {
@@ -2669,6 +2880,42 @@ struct GeoDisplay::Implementation {
         }
         guideOverlay->RemovePrims(entries);
         guideOverlayHasPrims = false;
+    }
+
+    // Needs no lock held. A merge folds an overlay mesh into a prim served at the same path, and
+    // authorSurface never puts one where a prim is served, so one already there must leave first.
+    void removeSurfacesUnder(const GeoSceneIndex& index,
+                             const HdSceneIndexObserver::AddedPrimEntries& added)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!guideOverlay || authoredSurfaces.empty()) {
+            return;
+        }
+        std::map<SdfPath, decltype(authoredSurfaces)::iterator> byOverlayPath;
+        for (auto it = authoredSurfaces.begin(); it != authoredSurfaces.end(); ++it) {
+            byOverlayPath.emplace(index.indexPath(it->first), it);
+        }
+        HdSceneIndexObserver::RemovedPrimEntries entries;
+        for (const HdSceneIndexObserver::AddedPrimEntry& entry : added) {
+            if (byOverlayPath.empty()) {
+                break;
+            }
+            if (entry.primType.IsEmpty()) {
+                continue;
+            }
+            const auto found = byOverlayPath.find(entry.primPath);
+            if (found == byOverlayPath.end()) {
+                continue;
+            }
+            if (surfaceSources.erase(found->first)) {
+                entries.push_back(HdSceneIndexObserver::RemovedPrimEntry(found->first));
+            }
+            authoredSurfaces.erase(found->second);
+            byOverlayPath.erase(found);
+        }
+        if (!entries.empty()) {
+            guideOverlay->RemovePrims(entries);
+        }
     }
 };
 
@@ -2894,6 +3141,9 @@ GeoDisplay::editStage(SceneStage& stage,
         _imp->summary.clear();
         _imp->authoredSurfaces.clear();
     }
+    if (!fromIndex) {
+        _imp->refreshServedVolumes(nullptr, nullptr);
+    }
     if (!_imp->staged || (!guideOverlay && !layer)) {
         if (renderChanged) {
             *renderChanged = edited;
@@ -2906,7 +3156,9 @@ GeoDisplay::editStage(SceneStage& stage,
         const GeoDetailConstPtr detail = _imp->stagedGeometry->readDetail();
         const std::shared_ptr<const GeoUsdConvert> served = index->convert();
         if (!served || (served->detail() != detail)) {
-            index->update(std::make_shared<GeoUsdConvert>(detail, GeoUsdConvertOptions()));
+            index->update(std::make_shared<GeoUsdConvert>(detail, GeoUsdConvertOptions()), [&](const HdSceneIndexObserver::AddedPrimEntries& added) {
+                _imp->removeSurfacesUnder(*index, added);
+            });
             edited = true;
             // Showing the geometry at all is not an edit of it in place.
             if (served) {
@@ -2914,6 +3166,7 @@ GeoDisplay::editStage(SceneStage& stage,
             }
         }
         convert = index->convert();
+        _imp->refreshServedVolumes(index, convert);
     } else if (index == _imp->stagedIndex) {
         ResyncCounter counter(stage.getStage());
         bool layerEdited = false;
@@ -3077,8 +3330,17 @@ GeoDisplay::editStage(SceneStage& stage,
         // Also with none, which drops the meshing of what is no longer viewed.
         _imp->mesher.request(requests);
         for (const SdfSurface& surface : surfaces) {
-            if (!surface.ready && !(surface.bounds == GeoBounds())) {
+            if (surface.ready || (surface.bounds == GeoBounds())) {
+                continue;
+            }
+            if (!surface.inPrototype) {
                 addBox(&sdfPendingBounds, surface.bounds);
+            } else if (guideOverlay) {
+                // One box per instance, where the instancer draws the volume's isosurface. The guide
+                // layer has no scene index to place them by, so it shows none.
+                for (const GfMatrix4d& world : SceneGuides::drawnTransforms(*index, index->indexPath(surface.path))) {
+                    addBox(&sdfPendingBounds, surface.bounds, world);
+                }
             }
         }
     }
@@ -3567,6 +3829,27 @@ GeoDisplay::hasGeometry() const
     std::lock_guard<std::mutex> lock(_imp->mutex);
 
     return !_imp->converts.empty();
+}
+
+std::shared_ptr<const std::vector<SceneGuides::ServedVolume>>
+GeoDisplay::servedVolumes() const
+{
+    std::lock_guard<std::mutex> lock(_imp->mutex);
+
+    return _imp->servedVolumes;
+}
+
+void
+GeoDisplay::setServedVolumeListener(const std::function<void()>& listener)
+{
+    std::lock_guard<std::mutex> lock(_imp->servedVolumeListenerMutex);
+    _imp->servedVolumeListener = listener;
+}
+
+void
+GeoDisplay::waitServedVolumeBoxes()
+{
+    _imp->volumeBoxReader.waitIdle();
 }
 
 int

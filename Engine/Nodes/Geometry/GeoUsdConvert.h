@@ -444,7 +444,9 @@ GeoUsdInputSceneConstPtr geoUsdCaptureInputScene(const PXR_NS::UsdStageRefPtr& s
  * nothing (options.packedUsdPrimitives); the over's transform is the packed transform relative to
  * the recorded parent transform, both in the detail's space, and is left out when it matches the
  * input's local transform. Packed geometry becomes a UsdGeomPointInstancer, native
- * instances, an Xform per primitive or unpacked geometry, by mode. A point instancer cannot hold
+ * instances, an Xform per primitive or unpacked geometry, by mode. Inside packed geometry every
+ * path value, absolute ones included, lies under its prototype, and packed USD primitives are not
+ * exported. A point instancer cannot hold
  * shear, so packed geometry whose transform shears becomes native instances instead, with a
  * warning. Each primitive (each point of a points prim) is carried into its prim's space on its
  * own: geometry whose kGeoUsdSourcePathAttr is the prim's path by the inverse of its
@@ -620,6 +622,13 @@ public:
     const std::vector<std::size_t>& partitionPoints(std::size_t partition) const;
 
     /**
+     * @brief The converts of the prototypes of a partition holding packed geometry, one per
+     * distinct packed detail, in the order the instancer lists them; empty for the other kinds.
+     * Their specs sit at their paths in this convert.
+     **/
+    const std::vector<std::shared_ptr<const GeoUsdConvert>>& partitionPrototypes(std::size_t partition) const;
+
+    /**
      * @brief The partition's attribute defaults that are built from the detail, keyed by property
      * path, built on first use. Static defaults (subdivisionScheme, a points prim's fallback
      * widths, ...) are not in it; field() answers those. The arrays are shared, never copied, by
@@ -648,6 +657,13 @@ public:
      * the shared ancestors (root, intermediate prims) and absent paths.
      **/
     int specPartition(const PXR_NS::SdfPath& path) const;
+
+    /**
+     * @brief The convert that builds the spec at @p path: this one, or for a spec inside a packed
+     * prototype the prototype's own convert, through every level of nesting; null when absent.
+     * Its specPartition() and partitionKind() say what the spec is made from.
+     **/
+    const GeoUsdConvert* specOwner(const PXR_NS::SdfPath& path) const;
 
     bool hasSpec(const PXR_NS::SdfPath& path) const;
 
@@ -717,6 +733,8 @@ private:
                           const PXR_NS::TfToken& typeName);
     SpecEntry& addProperty(const PXR_NS::SdfPath& primPath,
                            const PropertyPlan& plan);
+    // A spec no path holds, for what ensurePrim() and addProperty() refuse; replaced at each call.
+    SpecEntry& scratchSpec();
     void planProperties(Partition& partition);
     // The child names already used beneath the partition's prim: its group subsets, and the
     // prims of other partitions or prototypes below it.
@@ -779,6 +797,7 @@ private:
     std::vector<std::unique_ptr<Partition>> _partitions;
     std::unordered_map<PXR_NS::SdfPath, SpecEntry, PXR_NS::SdfPath::Hash> _specs;
     PXR_NS::SdfPath _topPath;
+    std::unique_ptr<SpecEntry> _scratch;
 };
 
 /**

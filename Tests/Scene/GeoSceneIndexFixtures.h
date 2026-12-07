@@ -23,12 +23,16 @@
 // The details the GeoSceneIndex tests and the parity checks run on. Header-only so any scene
 // test can serve the same geometry.
 
+#include <array>
 #include <memory>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "Engine/Geo/GeoOpenVDB.h"
 #include "Engine/Geo/GeoPacked.h"
+#include "Engine/Geo/GeoVDB.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
 
 namespace GeoSceneIndexFixtures {
@@ -288,6 +292,58 @@ makeRetyped(bool polyline,
         path.setString(std::size_t(below), "/geo/a/m");
     }
     b.addGroup(eGeoAttribClassPrimitive, "sel").add(primitive);
+
+    return finish(b);
+}
+
+// A fog volume grid: a cube of 4x4x4 voxels of @p value, of size 0.25, about the origin shifted by @p x.
+inline openvdb::FloatGrid::Ptr
+fogCube(float value = 1.f,
+        double x = 0.)
+{
+    NATRON_NAMESPACE::geoInitializeOpenVDB();
+    openvdb::FloatGrid::Ptr grid = openvdb::FloatGrid::create(0.f);
+    grid->setTransform(openvdb::math::Transform::createLinearTransform(0.25));
+    grid->transform().postTranslate(openvdb::Vec3d(x, 0., 0.));
+    grid->tree().fill(openvdb::CoordBBox(openvdb::Coord(-2), openvdb::Coord(1)), value, true);
+    grid->setGridClass(openvdb::GRID_FOG_VOLUME);
+
+    return grid;
+}
+
+inline openvdb::FloatGrid::Ptr
+levelSetSphere(float radius = 1.f)
+{
+    NATRON_NAMESPACE::geoInitializeOpenVDB();
+
+    return openvdb::tools::createLevelSetSphere<openvdb::FloatGrid>(radius, openvdb::Vec3f(0.f, 0.f, 0.f), 0.25f);
+}
+
+// One volume of @p grids, each under its name.
+inline NATRON_NAMESPACE::GeoDetailConstPtr
+makeVolume(const std::vector<std::pair<NATRON_NAMESPACE::GeoVDBGridBaseConstPtr, std::string>>& grids)
+{
+    NATRON_NAMESPACE::GeoDetailBuilder b;
+    for (const auto& grid : grids) {
+        NATRON_NAMESPACE::geoAppendVDB(b, grid.first, grid.second);
+    }
+
+    return finish(b);
+}
+
+// Packed copies of one volume of @p grid, named density, one per offset, each translated by it.
+inline NATRON_NAMESPACE::GeoDetailConstPtr
+makeVolumeCopies(const NATRON_NAMESPACE::GeoVDBGridBaseConstPtr& grid,
+                 const std::vector<std::array<double, 3>>& offsets)
+{
+    using namespace NATRON_NAMESPACE;
+    const GeoDetailConstPtr volume = makeVolume({ { grid, "density" } });
+    GeoDetailBuilder b;
+    for (const std::array<double, 3>& offset : offsets) {
+        const GeoOffset pivot = b.appendPoints(1);
+        b.setPointPosition(pivot, offset[0], offset[1], offset[2]);
+        geoAppendPackedGeometry(b, pivot, volume, translation(offset[0], offset[1], offset[2]));
+    }
 
     return finish(b);
 }

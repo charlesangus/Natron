@@ -30,6 +30,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <mutex>
 
@@ -44,6 +45,7 @@
 #include <pxr/imaging/hd/dataSource.h>
 #include <pxr/imaging/hd/retainedSceneIndex.h>
 #include <pxr/imaging/hd/sceneIndex.h>
+#include <pxr/imaging/hd/sceneIndexObserver.h>
 #include <pxr/usd/sdf/path.h>
 #ifdef NATRON_GEOSCENEINDEX_RESTORE_EMIT
 #undef NATRON_GEOSCENEINDEX_RESTORE_EMIT
@@ -56,8 +58,8 @@ class GeoSceneIndex;
 typedef PXR_NS::TfRefPtr<GeoSceneIndex> GeoSceneIndexRefPtr;
 
 /**
- * @brief A Hydra scene index serving a GeoUsdConvert's meshes, curves and points directly, with
- * no Sdf layer or UsdStage in between.
+ * @brief A Hydra scene index serving a GeoUsdConvert's meshes, curves, points and volumes directly,
+ * with no Sdf layer or UsdStage in between.
  *
  * It holds the prims the convert's natrongeo layer would hold once composed and read by
  * UsdImaging: one mesh, basisCurves or points prim per partition at the convert's path, its
@@ -72,6 +74,17 @@ typedef PXR_NS::TfRefPtr<GeoSceneIndex> GeoSceneIndexRefPtr;
  * names them. Every prim inside a prototype carries instancedBy (the instancer and the prototype
  * root), and its xform starts afresh at the prototype root, since Hydra applies the instance and
  * instancer transforms on top. An instancer with no instances still has a topology.
+ *
+ * A VDB partition drawn as a volume (geoVDBVolumeDisplaysAsSurface() false) is a volume prim
+ * whose volumeFieldBinding names each field by its field:<name> relationship, and an openvdbAsset
+ * prim per grid at the convert's field path, whose volumeField holds the attributes the convert
+ * gives the OpenVDBAsset prim, filePath resolved. A field whose file is absent or resolves to
+ * nothing is not served, nor bound. Volumes drawn as isosurfaces are not served as volumes. A volume
+ * inside a prototype is served under the prototype like its other prims, its fields with it, and
+ * Storm draws it once per instance. One drawn as an isosurface is a typeless prim there, with the
+ * primOrigin, instancedBy, xform, visibility and purpose of any prototype prim, so that a mesh
+ * merged in at its path, the isosurface, is drawn once per instance too. A prototype's stand-ins
+ * count its volumes by their grids' bounds.
  *
  * Native instances are served as UsdImaging's native instancing would draw them: the prim holding
  * them is an instancer whose prototypes are the roots under its class child, each instance adding
@@ -152,6 +165,9 @@ public:
     /** @brief Where the prim for the convert's @p convertPath sits in this scene index. */
     PXR_NS::SdfPath indexPath(const PXR_NS::SdfPath& convertPath) const;
 
+    /** @brief The index paths of the volume prims served now, in path order, without building them. */
+    PXR_NS::SdfPathVector volumePaths() const;
+
     /** @brief The primOrigin container a prim standing for the convert's @p convertPath carries. */
     static PXR_NS::HdContainerDataSourceHandle primOriginSource(const PXR_NS::SdfPath& convertPath);
 
@@ -174,14 +190,22 @@ public:
      * prim on the same path with the same type whose partition kept its signature, under the same
      * options, sends nothing.
      * Otherwise it is dirtied at the locators of what differs: primvars/<name> per primvar,
-     * mesh/topology or basisCurves/topology for the topology, extent, geomSubset, and xform,
+     * mesh/topology or basisCurves/topology for the topology, extent, geomSubset, volumeField for a
+     * field's attributes, volumeFieldBinding when a volume's served fields or their names change, and xform,
      * visibility or purpose when the flattened value moved. An instancer is dirtied at
      * primvars/hydra:instance* for moved instances, instancerTopology/instanceIndices for new
      * protoIndices or levels of detail, and instancerTopology for a new prototype list, stand-ins
      * included; its prototypes and stand-ins, when built from the same details, send nothing, and a
      * stand-in of a changed prototype is dirtied whole. An identical detail sends nothing.
+     *
+     * @p beforeAdding, when given, is called with the prims about to be added (new or retyped),
+     * before this index serves them or sends any notice. A scene merged with this one takes its own
+     * prims off those paths there: a merge folds prims of different inputs at one path into a single
+     * prim, so adding a volume where the overlay still holds a mesh retypes the mesh in place, and
+     * removing the mesh afterwards removes and re-adds the volume.
      **/
-    void update(std::shared_ptr<GeoUsdConvert> next);
+    void update(std::shared_ptr<GeoUsdConvert> next,
+                const std::function<void(const PXR_NS::HdSceneIndexObserver::AddedPrimEntries&)>& beforeAdding = {});
 
     /**
      * @brief How many prims update() has removed and added since this scene index was made,

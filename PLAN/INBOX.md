@@ -120,3 +120,7 @@
 ### 2026-12-07T18:30:00Z — change-request
 - refs: M806
 - From M804 - ncnn Segmentation Re-exports (natron-executor-3): the re-exported SAM 2.1 packages carry a host prompt-encoder weights file `prompt_encoder.bin` (named by the config.json attribute `prompt_encoder`, with `prompt_points: 32`), and SegNext's config gains `click_radius: 5`. M806's publish step must list `prompt_encoder.bin` in each SAM package's manifest `files` and keep those config attributes. Until M806 publishes, Object Select is broken on the F49 Feature branch (Segmenter refuses the old-signature decoders), so M806 should follow M804 promptly; main is unaffected.
+
+### 2026-12-07T19:40:00Z — change-request
+- refs: none
+- Main bug (found on F11 - Texture Painting's ship gate, natron-executor-3): `Tests/gui/m362_geometry_operators_ii.py`'s `problem(node)` treats any persistent message as an error (`node.getPersistentMessage()`), but F42 - Geometry USD Bridge Controls (79c8ac7210) made GeoToUSD post an info-level "Prims written:" report via `setQuietInfoMessage`, so the check "[GeoToUSD] the GeoToUSD cooks without an error" fails on main too. Fix: expose the persistent message type to Python (or add an error/warning-only accessor) and have scripts ignore info messages. Small milestone or fold into a main-fix batch.

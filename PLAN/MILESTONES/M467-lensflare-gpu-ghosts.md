@@ -21,13 +21,13 @@ Run LensFlare's ghost path on the GPU: the spectral ghost tracer, preprocessing,
 
 ## Phase 467.1: GPU trace
 
-- [ ] M467.P1.T1 — Slang ghost tracer and preprocessing
+- [x] M467.P1.T1 — Slang ghost tracer and preprocessing
   - files: `Engine/Gpu/Kernels/lensflare_trace.slang` (new), `Engine/Gpu/Kernels/lensflare_trace.cmake` (new), `Engine/Gpu/GpuLensFlare.{h,cpp}` (new), `Engine/Nodes/Generator/LensFlareGhosts.{h,cpp}`, `Tests/Native/NativeLensFlareGpu_Test.cpp` (new)
   - approach: Port `raytracing.comp` with M462's surface layout in a storage buffer (std430), the Ray record (position, direction, rrel, reflectance, stop position) and coatings. One dispatch per pass with the ghost index from the thread id, Y = wavelength. The preprocess pass (16 divisions, 1 wavelength) writes per-triangle area and intensity; a reduction writes per-ghost mean, CV² and bounds, read back once per light for M466's cull and division mapping.
   - verify: parity: traced sensor positions match M462's CPU tracer within 1e-4 mm for every built-in and two database aspheric lenses; preprocessing selects the same ghosts and divisions as the CPU; RADV at the phase build.
   - size: L
 
-- [ ] M467.P1.T2 — Triangle weights, compaction and draw commands
+- [x] M467.P1.T2 — Triangle weights, compaction and draw commands
   - files: `Engine/Gpu/Kernels/lensflare_prim.slang` (new), `Engine/Gpu/Kernels/lensflare_prim.cmake` (new), `Engine/Gpu/GpuLensFlare.{h,cpp}`, `Tests/Native/NativeLensFlareGpu_Test.cpp`
   - approach: Port `flare_prim.comp` (area, intensity, sliver factor, housing cull) and compact surviving triangles with an atomic counter into an index buffer; port `flare_commands.comp` to write one indexed indirect command per ghost with instances = wavelength sub-steps.
   - verify: parity: surviving triangle count and per-triangle intensities match M466's CPU weights within 1e-5 relative on the default lens.
@@ -71,3 +71,4 @@ Run LensFlare's ghost path on the GPU: the spectral ghost tracer, preprocessing,
 - 2026-12-05 — **Scope addition from M469 (PM):** the GPU path renders every layer M469 added (flare, starburst, ghost, ghostAperture, starburstAperture) and every Output choice except Diagram, with a parity test per layer.
 - 2026-12-07 — **GPU trace parity is conditioned per ray (PM, from the gate1 diagnosis):** a double-precision host port of the GPU kernel matches the CPU within 3e-8 mm, so the trace has no port bug. Float32 cannot meet a flat 1e-4 mm, because grazing and near-total-internal-reflection rays amplify rounding (Sonnar 50 reached 1240 mm). Each ray's limit is max(1e-4 mm, 128·2^-24·(R0·S_pos + S_dir)) from its own central-difference sensitivity. Typical rays stay within microns.
 - 2026-12-07 — **Shared clear-aperture tolerance (PM):** a ray up to 1e-5 of the element radius past a rim counts as inside, on both CPU and GPU (`kClearApertureTolerance`). Rim rays had been rounding to opposite sides, which flipped ghost bounds in preprocessing.
+- 2026-12-07 — Phase 1 code 4a726c45f8 + ff0e51dc93; gate2 run 47748709716 green (ctest 1333/1333; worst trace error 0.226 of its per-ray limit; weights within 1e-5).

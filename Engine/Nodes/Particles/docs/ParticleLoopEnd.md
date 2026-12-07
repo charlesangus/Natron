@@ -70,7 +70,19 @@ The result does not depend on the number of threads.
 
 With a GPU available, a frame is solved with the particles kept on the GPU when every node of the
 body has a GPU form and there are enough particles for the GPU to be faster; a small simulation
-solves on the CPU. Births happen on the CPU and are added to the particles on the GPU.
+solves on the CPU. The substeps of a frame, including the movement, ageing, removal of dead
+particles and the nodes of the body, run on the GPU. ParticleEmit gives birth on the GPU where it
+can, and on the CPU otherwise; ParticleEmit describes when.
+
+The particles stay on the GPU from frame to frame of a forward solve: they are uploaded once, and
+each following frame continues from them, so only the frame asked for is read back. They are
+uploaded again when the solve cannot continue from them: scrubbing back to an earlier frame,
+**Reset Simulation**, an edit upstream of the loop, an aborted solve, or the GPU needing the memory
+for something else. Substeps are queued one after the other without waiting for the CPU, except
+before a ParticleCollide, ParticleAttract or GeoWrangle that reads a side input, which needs that
+input ready on the GPU first.
+
+**Reset Simulation** and an edit upstream of the loop release the GPU memory the particles held.
 
 Otherwise the frame solves on the CPU, with the same result. When a node of the body is the
 reason, the node shows a message naming it, starting with "Ran on the CPU: ", for example a node

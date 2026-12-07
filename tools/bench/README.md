@@ -915,6 +915,25 @@ tools/bench/particle_gpu_sweep.sh <preset> <out-dir> <before.AppImage> [<after.A
 python3 tools/bench/particle_gpu_table.py <out-dir>/*.jsonl
 ```
 
+The solve profile: setting `NATRON_PARTICLE_PROFILE=<file>` makes the particle solver append one JSON line to the file
+for every frame it solves; an empty value writes none. A line has the node name, `frame`, `view`,
+`path` (`gpu` or `cpu`), `live` and `births` counts, `substeps` and `resident_hit` (the frame
+continued from particles already on the GPU). A frame solved on the CPU fills only these and
+`total_ms`. The GPU frames add:
+
+- `upload_bytes`, `upload_ms`: the initial upload of the particles and of the births.
+- `birth_uploads`: transfers of born particles, one per frame when a frame's births are batched.
+- `readback_bytes`, `readback_ms`: the readback of the particles, with `readback_ms` the sum of
+  `readback_sync_ms` (waiting for the device to finish and give the counts), `readback_dma_ms` (the
+  download of the columns) and `readback_build_ms` (building the output on the host).
+- `sync_counts_calls`, `sync_counts_ms`: the stops to read the particle counts back.
+- `submits`, `waits`, `wait_ms`: device submissions, and the times the host blocked on them.
+- `birth_cpu_ms`, `birth_batches`: time the emitters took to give birth on the CPU, and the
+  batches the frame's births were given in.
+- `gpu_births`, `birth_table_uploads`: births the device sampled itself, and the source tables
+  uploaded for them.
+- `record_ms`, `total_ms`: recording the device work, and the whole frame.
+
 Presets: `quick` (one config, to probe a host), `baseline` (surface at 1M over substeps 1, 4, 8 and
 rates 0, 5k, 1M; each emission type and 100k, 1M, 5M at 4 substeps and 1M/s; the CPU at 100k and 1M),
 and `option-a` to `option-d` (the configs that resident state, births appended on the device,

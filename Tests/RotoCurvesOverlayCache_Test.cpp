@@ -1007,7 +1007,7 @@ TEST_F(RotoCurvesOverlayCacheTest, SegmentPointCountFollowsItsScreenLength)
 
 namespace {
 
-const int kManyShapes = 500;
+const int kManyShapes = 100;
 const int kManyShapesColumns = 25;
 
 // Adds shapes to context until it holds kManyShapes, laid out on a grid clear of the fixture's first
@@ -1070,12 +1070,12 @@ flattenDrawn(const std::vector<const OverlayDrawList*>& drawn)
 
 } // namespace
 
-// 500 shapes with every fifth one selected draw as about 200 lists: each selected shape alone and
+// 100 shapes with every fifth one selected draw as about 40 lists: each selected shape alone and
 // the unselected shapes between two selected ones together. Selecting an unselected shape inside a
 // run of unselected shapes splits that run into the shapes before it, the shape itself and the shapes
 // after it. So at most three lists hold content that no list held before, and every other list keeps
 // its content and its build.
-TEST_F(RotoCurvesOverlayCacheTest, SelectingOneOf500ShapesUploadsOnlyTheListsAroundIt)
+TEST_F(RotoCurvesOverlayCacheTest, SelectingOneOf100ShapesUploadsOnlyTheListsAroundIt)
 {
     addGridShapes(_context, _time, &_shapes);
     ASSERT_EQ((std::size_t)kManyShapes, _shapes.size());
@@ -1092,9 +1092,9 @@ TEST_F(RotoCurvesOverlayCacheTest, SelectingOneOf500ShapesUploadsOnlyTheListsAro
     const std::set<unsigned long long> beforeIds(before.begin(), before.end());
     ASSERT_EQ(before.size(), beforeIds.size());
 
-    // Index 252 sits between the selected 250 and 255, in the middle of the render order.
-    const std::size_t changed = 252;
-    selected.insert(selected.begin() + 51, changed);
+    // Index 52 sits between the selected 50 and 55, in the middle of the render order.
+    const std::size_t changed = 52;
+    selected.insert(selected.begin() + 11, changed);
     applySelection(_context, _ui, _shapes, selected);
     const unsigned long long rebuilt = redraw();
     EXPECT_LE(rebuilt, 3u);

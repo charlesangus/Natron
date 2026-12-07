@@ -149,7 +149,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
     - `TwoSolversShareTheDevice`: both solve correctly, interleaved.
     - Existing `AnAbortDropsTheFrame` passes.
   - size: L
-- [x] ~~M821.P2.T4 — Async readback overlapped with the next frame in a walk
+- [x] ~~M821.P2.T4 — Async readback overlapped with the next frame in a walk~~ (dropped, see Decisions)
   - files: `Engine/Nodes/Particles/ParticleLoopEnd.{h,cpp}`, `Engine/Geo/ParticleGpuState.{h,cpp}`, `Tests/Native/ParticleLoopGpu_Test.cpp`
   - approach:
     - Override `solveFramesElsewhere`. At the end of frame h, record a device copy of the live columns and counts into a snapshot buffer and start `download(..., done)`.

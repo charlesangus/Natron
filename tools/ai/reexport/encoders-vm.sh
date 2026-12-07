@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs reexport-segmentation.py on a cloud VM, from the repo root (/root/work/repo):
 #   bash tools/ai/reexport/encoders-vm.sh [reexport-segmentation.py options]
-# PART (encoders or decoders, default encoders) picks the half; decoders-vm.sh sets it to decoders.
+# PART (encoders, decoders or package, default encoders) picks the half; decoders-vm.sh sets it to
+# decoders and reexport-vm.sh runs all three.
 # MODELS (comma list, default all four) picks the models. Needs about 32 GB RAM and 60 GB disk;
 # no GPU is used. Checks out darktable-ai at the release-5.6.0 commit with its sam2 and SegNext
 # submodules, builds its locked venvs (uv sync --frozen, one per dependency group, as its release
@@ -14,8 +15,8 @@ OUT=${OUT:-/root/work/out}
 WORK=${WORK:-/root/work/reexport}
 PART=${PART:-encoders}
 case "$PART" in
-    encoders | decoders) ;;
-    *) echo "PART must be encoders or decoders" >&2; exit 2 ;;
+    encoders | decoders | package) ;;
+    *) echo "PART must be encoders, decoders or package" >&2; exit 2 ;;
 esac
 MODELS=${MODELS:-mask-object-sam21-tiny,mask-object-sam21-small,mask-object-sam21-base-plus,mask-object-segnext-b2hq}
 DTAI_COMMIT=6bcd41c6f296ca692e6f845b25cf7cdb8148305c

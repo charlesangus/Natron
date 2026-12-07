@@ -3,7 +3,7 @@
 rank 4, decoders that take host-encoded prompts.
 
 usage: python -I reexport-segmentation.py --dtai <darktable-ai checkout> --out <dir> [--work <dir>]
-                                          [--models <id>,...] [--parts encoders,decoders]
+                                          [--models <id>,...] [--parts encoders,decoders,package]
                                           [--manifest <ai_models.json>] [--checkpoint <id>=<path> ...]
                                           [--no-repeat]
 
@@ -46,6 +46,15 @@ Decoders, per model, into <out>/decoders/<id>/:
   6. Write config.json with the prompt attributes (SAM: prompt_points, prompt_encoder; SegNext:
      click_radius).
 
+Package, per model, from the encoders and decoders parts' outputs (both must have status ok):
+  Writes <out>/packages/<id>.dtmodel, a zip of encoder.onnx, decoder.onnx, config.json,
+  prompt_encoder.bin (SAM) and whatever LICENSE/README/COPYING files the shipped package carries,
+  with sorted members, fixed timestamps and permissions and one compression level, so the same inputs
+  give the same bytes (checked by building it twice unless --no-repeat). Also writes
+  <out>/reexport-manifest.json in the source manifest's schema (2 only) with `url` a file:// path to
+  the package, sha256 and size filled, which convert-ncnn-models.py --manifest and
+  bench-inference.py --manifest take as they are. golden-prompts.json stays out of the package.
+
 Writes <out>/<part>/<id>.json per model and regenerates <out>/<part>-report.{json,md} from all of
 them. Exits non-zero if any model of this run fails a check.
 """
@@ -59,11 +68,13 @@ import json
 import os
 import re
 import shutil
+import stat
 import sys
 import time
 import urllib.parse
 import urllib.request
 import warnings
+import zipfile
 from pathlib import Path
 
 import numpy as np
@@ -100,7 +111,7 @@ MODELS = {
 UPSTREAM_SCRIPT = {"sam2": "models/mask-object-sam21-small/convert.py",
                    "segnext": "models/mask-object-segnext-b2hq/convert.py"}
 OUTPUT_NAMES = {"sam2": ["high_res_feats_0", "high_res_feats_1", "image_embed"], "segnext": ["image_feats"]}
-PARTS = ("encoders", "decoders")
+PARTS = ("encoders", "decoders", "package")
 SAM_SLOTS = 32
 
 DECODER_INPUTS = {
@@ -1368,6 +1379,110 @@ def write_decoder_report(out):
     return md
 
 
+ZIP_TIME = (1980, 1, 1, 0, 0, 0)
+EXTRA_FILE_PREFIXES = ("LICENSE", "README", "COPYING")
+
+
+def write_zip(path, members):
+    """Writes members ({name: Path}) as a zip whose bytes depend only on the names and contents."""
+    with open(path, "wb") as raw, zipfile.ZipFile(raw, "w") as z:
+        for name in sorted(members):
+            info = zipfile.ZipInfo(name, date_time=ZIP_TIME)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.create_system = 3
+            info.external_attr = (stat.S_IFREG | 0o644) << 16
+            with open(members[name], "rb") as src, z.open(info, "w", force_zip64=True) as dst:
+                shutil.copyfileobj(src, dst, 1 << 20)
+
+
+def check_zip(path, members):
+    with zipfile.ZipFile(path) as z:
+        if z.testzip() is not None:
+            raise RuntimeError("%s fails its CRC check" % path.name)
+        if sorted(z.namelist()) != sorted(members):
+            raise RuntimeError("%s holds %s, want %s" % (path.name, z.namelist(), sorted(members)))
+        for name, src in members.items():
+            if hashlib.sha256(z.read(name)).hexdigest() != convert.sha256_file(src):
+                raise RuntimeError("%s: %s differs from its source" % (path.name, name))
+
+
+def stage_failures(args, model_id):
+    bad = []
+    for part in ("encoders", "decoders"):
+        path = args.out / part / (model_id + ".json")
+        if not path.is_file():
+            bad.append("no %s result for %s (run --parts %s first)" % (part, model_id, part))
+        elif json.loads(path.read_text()).get("status") != "ok":
+            bad.append("%s result for %s is not ok" % (part, model_id))
+    return bad
+
+
+def run_package(model_id, args, upstreams, rep):
+    bad = stage_failures(args, model_id)
+    if bad:
+        raise RuntimeError("; ".join(bad))
+    arch = MODELS[model_id]["arch"]
+    enc_dir = args.out / "encoders" / model_id
+    dec_dir = args.out / "decoders" / model_id
+    members = {"encoder.onnx": enc_dir / "encoder.onnx", "decoder.onnx": dec_dir / "decoder.onnx",
+               "config.json": dec_dir / "config.json"}
+    if arch == "sam2":
+        members["prompt_encoder.bin"] = dec_dir / "prompt_encoder.bin"
+    shipped, pkg = shipped_package(model_id, args.manifest, args.work, [])
+    rep["shippedPackage"] = pkg
+    rep["shippedMembers"] = sorted(shipped)
+    for name, path in shipped.items():
+        if name.upper().startswith(EXTRA_FILE_PREFIXES):
+            members[name] = path
+    missing = [n for n, p in members.items() if not p.is_file()]
+    if missing:
+        raise RuntimeError("missing %s" % ", ".join(missing))
+
+    pkg_dir = args.out / "packages"
+    pkg_dir.mkdir(parents=True, exist_ok=True)
+    target = pkg_dir / (model_id + ".dtmodel")
+    write_zip(target, members)
+    check_zip(target, members)
+    digest = convert.sha256_file(target)
+    if args.repeat:
+        again = pkg_dir / (model_id + ".repeat.tmp")
+        write_zip(again, members)
+        same = convert.sha256_file(again) == digest
+        again.unlink()
+        rep["deterministic"] = same
+        if not same:
+            rep["failures"].append("a second packaging gave different bytes")
+    rep["package"] = {"file": target.name, "sha256": digest, "size": target.stat().st_size,
+                      "members": sorted(members)}
+    shutil.rmtree(next(iter(shipped.values())).parent, ignore_errors=True)
+
+
+def write_package_manifest(args):
+    """reexport-manifest.json: the source manifest's entries for every model whose package result is
+    ok, including those from an earlier run in the same --out."""
+    source = json.loads(args.manifest.read_text())
+    if source.get("schema") != 2:
+        raise RuntimeError("%s is schema %s; this writer emits the flat schema 2 entries" %
+                           (args.manifest, source.get("schema")))
+    by_id = {e["id"]: e for e in source["models"]}
+    entries = []
+    for model_id in MODELS:
+        path = args.out / "package" / (model_id + ".json")
+        rep = json.loads(path.read_text()) if path.is_file() else {}
+        if rep.get("status") != "ok":
+            continue
+        pkg = rep["package"]
+        entry = dict(by_id[model_id])
+        entry["files"] = [m for m in pkg["members"] if m.endswith((".onnx", ".bin"))]
+        entry["url"] = (args.out / "packages" / pkg["file"]).as_uri()
+        entry["sha256"] = pkg["sha256"]
+        entry["size"] = pkg["size"]
+        entries.append(entry)
+    manifest = {"schema": source["schema"], "source": source.get("source"), "models": entries}
+    (args.out / "reexport-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    return len(entries)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--dtai", type=Path, required=True, help="darktable-ai checkout at the pinned commit")
@@ -1379,7 +1494,7 @@ def main():
                     help="use a local checkpoint file instead of downloading it")
     ap.add_argument("--no-repeat", dest="repeat", action="store_false",
                     help="skip the second export that checks the output is byte-identical")
-    ap.add_argument("--parts", default=",".join(PARTS), help="encoders, decoders or both, comma-separated")
+    ap.add_argument("--parts", default=",".join(PARTS), help="encoders, decoders and package, comma-separated; package needs the other two")
     args = ap.parse_args()
 
     parts = [p for p in args.parts.split(",") if p]
@@ -1394,8 +1509,10 @@ def main():
     args.dtai = args.dtai.resolve()
     args.out = args.out.resolve()
     args.work = (args.work or args.out / "work").resolve()
-    check_checkout(args.dtai)
-    versions = check_versions()
+    versions = {}
+    if parts != ["package"]:
+        check_checkout(args.dtai)
+        versions = check_versions()
     print("versions: %s" % json.dumps(versions), flush=True)
 
     upstreams = {}
@@ -1407,6 +1524,8 @@ def main():
             print("%s, %s" % (model_id, part), flush=True)
             if part == "encoders":
                 rep, run = {"id": model_id, "arch": arch, "layout": LAYOUT, "failures": []}, run_model
+            elif part == "package":
+                rep, run = {"id": model_id, "arch": arch, "failures": []}, run_package
             else:
                 rep, run = {"id": model_id, "arch": arch, "rewrite": DECODER_REWRITE[arch], "failures": []}, run_decoder
             try:
@@ -1421,9 +1540,13 @@ def main():
             (args.out / part / (model_id + ".json")).write_text(json.dumps(rep, indent=1) + "\n")
             print("  %s%s" % (rep["status"], "".join("\n    " + f for f in rep["failures"])), flush=True)
             if rep["status"] != "ok":
-                failed.append("%s %s" % (model_id, part[:-1]))
+                failed.append("%s %s" % (model_id, part.rstrip("s")))
             gc.collect()
-        print("\n" + (write_report if part == "encoders" else write_decoder_report)(args.out), flush=True)
+        if part == "package":
+            print("\nreexport-manifest.json: %d of %d packages" % (write_package_manifest(args), len(MODELS)),
+                  flush=True)
+        else:
+            print("\n" + (write_report if part == "encoders" else write_decoder_report)(args.out), flush=True)
     if failed:
         sys.exit("failed: %s" % ", ".join(failed))
 

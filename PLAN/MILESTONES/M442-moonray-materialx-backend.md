@@ -51,6 +51,12 @@ Render MaterialX materials in MoonRay, in `USDRender` and the progressive viewer
   - verify: gtest on the translated network — a separate3 with two used outputs becomes two extract nodes wired to the right channels; a dot chain disappears; a blur reports unsupported.
   - size: M
 
+- [ ] M442.P1.T5 — Live textures for ND image nodes
+  - files: `Engine/Nodes/Scene/LiveTextureSceneIndex.cpp`, `Tests/Scene/USDRenderMoonRayMtlxShaders_Test.cpp`
+  - approach: extend the `natron://` rewrite (today UsdUVTexture and Cycles image nodes, via main's file-parameter table) to the `file` input of `ND_image_*` and `ND_tiledimage_*` shader nodes, which M441 authors as `string` because hdMoonray won't convert an asset path to the shader's String attribute; the rewritten value must keep that type. Updates to the live texture must reach the render as they do for UsdUVTexture.
+  - verify: gtest — an `ND_image_color3` reading a `natron://` texture renders the texture's content in MoonRay, and changing the source texture changes the next render.
+  - size: M
+
 ## Phase 442.2: Proof
 
 - [ ] M442.P2.T1 — Coverage list and pattern parity

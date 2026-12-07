@@ -57,4 +57,7 @@ if(NATRON_GPU)
     slang_add_kernel(utility_raster_analytic_resolve ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/RasterAnalyticResolve.slang
                      ENTRY utilityRasterAnalyticResolve)
     target_link_libraries(NatronEngine PRIVATE utility_raster_analytic utility_raster_analytic_resolve)
+    # Builds the texel table's mips on the device from the full-size levels uploaded, sparing the host the work.
+    slang_add_kernel(utility_texture_mip ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/TextureMip.slang ENTRY utilityTextureMip)
+    target_link_libraries(NatronEngine PRIVATE utility_texture_mip)
 endif()

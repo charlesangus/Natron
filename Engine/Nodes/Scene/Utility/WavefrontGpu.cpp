@@ -42,6 +42,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -75,6 +76,7 @@
 #include "utility_resolve_hits_spirv.h"
 #include "utility_shade_lights_spirv.h"
 #include "utility_shade_surface_spirv.h"
+#include "utility_texture_mip_spirv.h"
 
 #endif // NATRON_HAVE_GPU
 
@@ -266,6 +268,26 @@ rasterShadeAccumulateDesc()
         utility_raster_shade_accumulate_spirv, utility_raster_shade_accumulate_spirv_words, utility_raster_shade_accumulate_entry, utility_raster_shade_accumulate_storage_buffers, utility_raster_shade_accumulate_push_bytes, { utility_raster_shade_accumulate_group_size[0], utility_raster_shade_accumulate_group_size[1], utility_raster_shade_accumulate_group_size[2] }
     };
 }
+
+gpu::GpuKernelDesc
+textureMipDesc()
+{
+    return gpu::GpuKernelDesc {
+        utility_texture_mip_spirv, utility_texture_mip_spirv_words, utility_texture_mip_entry, utility_texture_mip_storage_buffers, utility_texture_mip_push_bytes, { utility_texture_mip_group_size[0], utility_texture_mip_group_size[1], utility_texture_mip_group_size[2] }
+    };
+}
+
+// TextureMipParams in TextureMip.slang mirrors this.
+struct KernelTextureMipParams {
+    std::uint32_t texels[2];
+    std::uint32_t sourceOffset;
+    std::uint32_t destinationOffset;
+    std::uint32_t sourceWidth;
+    std::uint32_t sourceHeight;
+    std::uint32_t width;
+    std::uint32_t height;
+};
+static_assert(sizeof(KernelTextureMipParams) == 32, "TextureMipParams is 32 bytes");
 
 // The rows of the row-vector matrix that takes OpenGL's clip space, which the frame's projection maps into, to
 // Vulkan's over one tile of the window: depth from 0 to w rather than from -w to w, and x and y stretched so that
@@ -881,6 +903,30 @@ struct WavefrontGpu::Implementation {
                        const char* what,
                        gpu::GpuBufferHandle& out,
                        const std::atomic<bool>& stop);
+    // Bytes from the host for one range of a device buffer.
+    struct HostPiece {
+        const unsigned char* data = nullptr;
+        std::size_t bytes = 0;
+        VkDeviceSize offset = 0;
+    };
+    // Copies the pieces into destination through the staging buffers the executor keeps, a submission per staging
+    // buffer's worth, the next one's memcpy running while the device copies the last; stop is looked at between
+    // them, and none is left running when it returns. after, when given, records into the last submission, after
+    // its copies.
+    bool streamPieces(const std::vector<HostPiece>& pieces,
+                      const gpu::GpuBuffer& destination,
+                      const char* what,
+                      utilityProfile::Stage timedAs,
+                      const std::function<bool(gpu::GpuRecordContext&)>& after,
+                      const std::atomic<bool>& stop);
+    // Brings buffer up to the texel table shadeTables lays out: the images whose levels it already holds where
+    // the table puts them are kept, the full-size levels of the rest uploaded and their mips built on the device.
+    // A buffer laid out otherwise is replaced.
+    bool uploadTexels(gpu::GpuBufferHandle& buffer,
+                      const std::atomic<bool>& stop);
+    bool recordMips(gpu::GpuRecordContext& ctx,
+                    const gpu::GpuBuffer& texels,
+                    const std::vector<std::size_t>& slots);
     bool uploadUnwrap(const WavefrontUnwrapConstPtr& unwrap);
     bool uploadCameraSteps(const std::vector<float>& steps);
     bool reserveReadback(std::size_t rays,
@@ -1016,6 +1062,7 @@ struct WavefrontGpu::Implementation {
     std::shared_ptr<gpu::GpuKernel> shadeKernel;
     std::shared_ptr<gpu::GpuKernel> shadeLightsKernel;
     std::shared_ptr<gpu::GpuKernel> resolveKernel;
+    std::shared_ptr<gpu::GpuKernel> textureMipKernel;
     // Null when the device cannot draw visibility buffers.
     std::shared_ptr<gpu::GpuKernel> rasterHitsKernel;
     // Null with rasterHitsKernel, or when the device could not make it, which leaves every frame unfused.
@@ -1095,6 +1142,17 @@ struct WavefrontGpu::Implementation {
     // Since the executor was made: the shading tables uploaded, and the times a new scene found none changed.
     std::size_t shadeTablesUploaded = 0;
     std::size_t shadeTableSetsKept = 0;
+    std::uint64_t texelBytesUploaded = 0;
+    // What tables.texels holds, slot by slot of shadeTables.texelSlots(): each image's size, 0 by 0 for a missing
+    // tile, and the UtilityTextureImage::serial whose levels it holds there, 0 for none.
+    std::vector<std::array<int, 2>> texelSizes;
+    std::vector<std::uint64_t> texelSerials;
+    std::size_t texelTotal = 0;
+    // Kept from upload to upload, so that a frame's uploads allocate no host memory once the first has.
+    std::shared_ptr<gpu::GpuBuffer> staging[2];
+    std::size_t stagingBytes = 0;
+    // The timestamp pair recordMips() took for the upload under way.
+    std::uint32_t pendingMipTimestamp = kNoTimestamp;
     std::size_t batchesJoined = 0;
     std::size_t framesPrepared = 0;
     bool passesOneByOne = false;
@@ -1152,7 +1210,7 @@ WavefrontGpu::Implementation::warm(const std::atomic<bool>& stop)
     if (!warmUp) {
         std::vector<std::shared_ptr<gpu::GpuKernel>> kernels = tracer.kernels();
 
-        kernels.insert(kernels.end(), { rayGenKernel, rayGenUvKernel, shadeKernel, shadeLightsKernel, resolveKernel });
+        kernels.insert(kernels.end(), { rayGenKernel, rayGenUvKernel, shadeKernel, shadeLightsKernel, resolveKernel, textureMipKernel });
         if (rasterHitsKernel) {
             kernels.push_back(rasterHitsKernel);
         }
@@ -1209,56 +1267,279 @@ WavefrontGpu::Implementation::uploadChunked(const void* data,
                                             const std::atomic<bool>& stop)
 {
     gpu::GpuBufferHandle buffer;
-    // The texel table dwarfs the other tables, so it is timed apart from them.
-    const bool timesTexels = std::strcmp(what, "texels") == 0;
-    std::optional<utilityProfile::Scope> timed;
-
-    if (timesTexels) {
-        timed.emplace(utilityProfile::Stage::TextureUpload);
-    }
 
     out = gpu::GpuBufferHandle();
     if (gpu::GpuStatus s = pool.acquire(std::max<VkDeviceSize>(bytes, kMinTableBytes), buffer); !s) {
         return fail("WavefrontGpu could not hold the " + std::to_string(bytes) + " bytes of " + what, s);
     }
-    for (std::size_t first = 0; first < bytes; first += kUploadChunkBytes) {
+
+    const HostPiece piece { static_cast<const unsigned char*>(data), bytes, 0 };
+
+    if (!streamPieces({ piece }, buffer.buffer(), what, utilityProfile::Stage::Uploads, std::function<bool(gpu::GpuRecordContext&)>(), stop)) {
+        return false;
+    }
+    out = std::move(buffer);
+
+    return true;
+}
+
+bool
+WavefrontGpu::Implementation::streamPieces(const std::vector<HostPiece>& pieces,
+                                           const gpu::GpuBuffer& destination,
+                                           const char* what,
+                                           utilityProfile::Stage timedAs,
+                                           const std::function<bool(gpu::GpuRecordContext&)>& after,
+                                           const std::atomic<bool>& stop)
+{
+    std::size_t total = 0;
+
+    for (const HostPiece& piece : pieces) {
+        total += piece.bytes;
+    }
+
+    // Big enough that a large upload pays for few submissions, small enough to leave the host and the budget
+    // their memory; grown to what an upload needs, never shrunk.
+    const std::size_t floorBytes = std::size_t(1) << 20;
+    const std::size_t budgetBytes = std::max<std::size_t>(floorBytes, static_cast<std::size_t>(pool.budget() / 16));
+    const std::size_t wanted = std::min({ kUploadChunkBytes, budgetBytes, (total + floorBytes - 1) / floorBytes * floorBytes });
+
+    if (wanted > stagingBytes) {
+        staging[0].reset();
+        staging[1].reset();
+        stagingBytes = wanted;
+    }
+
+    // Each fill is one staging buffer's worth: its copy regions and, region by region, the host bytes to put there.
+    struct Fill {
+        std::vector<VkBufferCopy> regions;
+        std::vector<const unsigned char*> sources;
+        std::size_t bytes = 0;
+    };
+    std::vector<Fill> fills;
+    std::size_t used = stagingBytes;
+
+    for (const HostPiece& piece : pieces) {
+        for (std::size_t first = 0; first < piece.bytes;) {
+            if (used == stagingBytes) {
+                fills.emplace_back();
+                used = 0;
+            }
+
+            const std::size_t bytes = std::min(piece.bytes - first, stagingBytes - used);
+
+            fills.back().regions.push_back(VkBufferCopy { used, piece.offset + first, bytes });
+            fills.back().sources.push_back(piece.data + first);
+            fills.back().bytes += bytes;
+            used += bytes;
+            first += bytes;
+        }
+    }
+    for (std::size_t slot = 0; slot < std::min<std::size_t>(2, fills.size()); ++slot) {
+        if (!staging[slot]) {
+            std::shared_ptr<gpu::GpuBuffer> buffer = std::make_shared<gpu::GpuBuffer>();
+
+            if (!stage(stagingBytes, what, *buffer)) {
+                return false;
+            }
+            staging[slot] = std::move(buffer);
+        }
+    }
+
+    const auto fillStaging = [&fills, this](std::size_t index) {
+        const Fill& fill = fills[index];
+        unsigned char* const mapped = static_cast<unsigned char*>(staging[index % 2]->mapped());
+
+        for (std::size_t i = 0; i < fill.regions.size(); ++i) {
+            std::memcpy(mapped + fill.regions[i].srcOffset, fill.sources[i], fill.regions[i].size);
+        }
+    };
+
+    // The texel table dwarfs the other tables, so it is timed apart from them.
+    const bool timesCopies = timedAs == utilityProfile::Stage::TextureUpload;
+
+    if (!fills.empty()) {
+        fillStaging(0);
+    }
+    for (std::size_t index = 0; index < std::max<std::size_t>(fills.size(), after ? 1 : 0); ++index) {
         if (stop.load(std::memory_order_relaxed)) {
             return stopped();
         }
 
-        const std::size_t chunk = std::min(kUploadChunkBytes, bytes - first);
         std::unique_ptr<gpu::GpuRecordContext> ctx;
-        std::shared_ptr<gpu::GpuBuffer> staging = std::make_shared<gpu::GpuBuffer>();
 
         if (gpu::GpuStatus s = gpu::GpuRecordContext::create(registry, ctx, &pool); !s) {
             return fail("WavefrontGpu could not create a record context", s);
         }
-        if (!stage(chunk, what, *staging)) {
-            return false;
-        }
-        std::memcpy(staging->mapped(), static_cast<const unsigned char*>(data) + first, chunk);
 
-        const std::uint32_t pair = (timesTexels && utilityProfile::enabled()) ? takeTimestamp() : kNoTimestamp;
+        const std::uint32_t pair = (timesCopies && utilityProfile::enabled()) ? takeTimestamp() : kNoTimestamp;
 
         if (pair != kNoTimestamp) {
             ctx->resetQueries(timestamps, 2 * pair, 2);
             ctx->writeTimestamp(timestamps, 2 * pair);
         }
-        if (gpu::GpuStatus s = ctx->copyBuffer(*staging, 0, buffer.buffer(), first, chunk); !s) {
-            return fail(std::string("WavefrontGpu could not upload its ") + what, s);
+        if (index < fills.size()) {
+            const std::shared_ptr<gpu::GpuBuffer>& from = staging[index % 2];
+
+            if (gpu::GpuStatus s = ctx->copyBuffer(*from, destination, fills[index].regions); !s) {
+                return fail(std::string("WavefrontGpu could not upload its ") + what, s);
+            }
+            ctx->hold(from);
+            if (timesCopies) {
+                texelBytesUploaded += fills[index].bytes;
+            }
         }
         if (pair != kNoTimestamp) {
             ctx->writeTimestamp(timestamps, 2 * pair + 1);
         }
-        ctx->hold(std::move(staging));
-        if (gpu::GpuStatus s = ctx->submitAndWait(); !s) {
-            return fail(std::string("WavefrontGpu could not upload its ") + what, s);
+        if (after && index + 1 >= fills.size() && !after(*ctx)) {
+            return false;
+        }
+
+        // The context is submitted from the thread that made it, so the next fill's memcpy is what moves.
+        std::thread next;
+
+        if (index + 1 < fills.size()) {
+            try {
+                next = std::thread(fillStaging, index + 1);
+            } catch (const std::system_error&) {
+                fillStaging(index + 1);
+            }
+        }
+
+        const gpu::GpuStatus submitted = ctx->submitAndWait(kSubmitTimeoutNs);
+
+        if (next.joinable()) {
+            next.join();
+        }
+        if (!submitted) {
+            staging[0].reset();
+            staging[1].reset();
+            stagingBytes = 0;
+
+            return fail(std::string("WavefrontGpu could not upload its ") + what, submitted);
         }
         if (const std::uint64_t ns = readPair(timestamps, pair, timestampMask); ns > 0) {
-            utilityProfile::addGpuTime(utilityProfile::Stage::TextureUpload, static_cast<double>(ns) / 1e6);
+            utilityProfile::addGpuTime(timedAs, static_cast<double>(ns) / 1e6);
         }
     }
-    out = std::move(buffer);
+
+    return true;
+}
+
+bool
+WavefrontGpu::Implementation::recordMips(gpu::GpuRecordContext& ctx,
+                                         const gpu::GpuBuffer& texels,
+                                         const std::vector<std::size_t>& slots)
+{
+    const std::vector<WavefrontShadeTables::TexelSlot>& layout = shadeTables.texelSlots();
+    const std::uint32_t pair = utilityProfile::enabled() ? takeTimestamp() : kNoTimestamp;
+
+    if (pair != kNoTimestamp) {
+        ctx.resetQueries(timestamps, 2 * pair, 2);
+        ctx.writeTimestamp(timestamps, 2 * pair);
+    }
+
+    // Level by level, every image's at once, a barrier between one level and the next that reads it. Each
+    // image's params hold the level last built, which the next halves.
+    std::vector<KernelTextureMipParams> chains;
+
+    for (std::size_t slot : slots) {
+        const WavefrontShadeTables::TexelSlot& texelSlot = layout[slot];
+        KernelTextureMipParams params {};
+
+        storeAddress(texels.deviceAddress(device), params.texels[0], params.texels[1]);
+        params.destinationOffset = static_cast<std::uint32_t>(texelSlot.offset);
+        params.width = static_cast<std::uint32_t>(texelSlot.image->width);
+        params.height = static_cast<std::uint32_t>(texelSlot.image->height);
+        chains.push_back(params);
+    }
+    for (bool any = true; any;) {
+        any = false;
+        for (KernelTextureMipParams& p : chains) {
+            if (p.width <= 1 && p.height <= 1) {
+                continue;
+            }
+            p.sourceOffset = p.destinationOffset;
+            p.sourceWidth = p.width;
+            p.sourceHeight = p.height;
+            p.destinationOffset += p.width * p.height;
+            p.width = std::max(1u, p.width / 2);
+            p.height = std::max(1u, p.height / 2);
+            if (gpu::GpuStatus s = ctx.dispatchBindings(textureMipKernel, std::span<const gpu::GpuBinding>(), std::as_bytes(std::span(&p, 1)), { p.width, p.height, 1 }); !s) {
+                return fail("WavefrontGpu could not build its texture mips", s);
+            }
+            any = true;
+        }
+        if (any) {
+            ctx.computeBarrier();
+        }
+    }
+    if (pair != kNoTimestamp) {
+        ctx.writeTimestamp(timestamps, 2 * pair + 1);
+    }
+    pendingMipTimestamp = pair;
+
+    return true;
+}
+
+bool
+WavefrontGpu::Implementation::uploadTexels(gpu::GpuBufferHandle& buffer,
+                                           const std::atomic<bool>& stop)
+{
+    const utilityProfile::Scope timed(utilityProfile::Stage::TextureUpload);
+    const std::vector<WavefrontShadeTables::TexelSlot>& layout = shadeTables.texelSlots();
+    std::vector<std::array<int, 2>> sizes;
+    std::size_t total = 0;
+
+    for (const WavefrontShadeTables::TexelSlot& slot : layout) {
+        sizes.push_back(slot.image ? std::array<int, 2> { slot.image->width, slot.image->height } : std::array<int, 2> { 0, 0 });
+        total = std::max(total, slot.offset + slot.count);
+    }
+
+    const std::size_t bytes = total * sizeof(PXR_NS::GfVec4f);
+
+    // Any image of another size moves the ones after it, which a repack of them all handles as well as a move.
+    if (!buffer || sizes != texelSizes || total != texelTotal || texelSerials.size() != layout.size()) {
+        buffer = gpu::GpuBufferHandle();
+        texelSerials.assign(layout.size(), 0);
+        if (gpu::GpuStatus s = pool.acquire(std::max<VkDeviceSize>(bytes, kMinTableBytes), buffer); !s) {
+            return fail("WavefrontGpu could not hold the " + std::to_string(bytes) + " bytes of texels", s);
+        }
+    }
+    texelSizes.swap(sizes);
+    texelTotal = total;
+
+    std::vector<std::size_t> changed;
+    std::vector<HostPiece> pieces;
+
+    for (std::size_t slot = 0; slot < layout.size(); ++slot) {
+        const UtilityTextureImageConstPtr& image = layout[slot].image;
+
+        if (!image || (image->serial != 0 && image->serial == texelSerials[slot])) {
+            continue;
+        }
+        texelSerials[slot] = 0;
+        changed.push_back(slot);
+        pieces.push_back(HostPiece { reinterpret_cast<const unsigned char*>(image->texels.data()), image->texels.size() * sizeof(PXR_NS::GfVec4f), layout[slot].offset * sizeof(PXR_NS::GfVec4f) });
+    }
+    if (changed.empty()) {
+        return true;
+    }
+    pendingMipTimestamp = kNoTimestamp;
+
+    const gpu::GpuBuffer& texels = buffer.buffer();
+    const std::function<bool(gpu::GpuRecordContext&)> mips = [this, &texels, &changed](gpu::GpuRecordContext& ctx) { return recordMips(ctx, texels, changed); };
+
+    if (!streamPieces(pieces, texels, "texels", utilityProfile::Stage::TextureUpload, mips, stop)) {
+        return false;
+    }
+    if (const std::uint64_t ns = readPair(timestamps, pendingMipTimestamp, timestampMask); ns > 0) {
+        utilityProfile::addGpuTime(utilityProfile::Stage::TextureMips, static_cast<double>(ns) / 1e6);
+    }
+    pendingMipTimestamp = kNoTimestamp;
+    for (std::size_t slot : changed) {
+        texelSerials[slot] = layout[slot].image->serial;
+    }
 
     return true;
 }
@@ -1323,11 +1604,9 @@ WavefrontGpu::Implementation::uploadTables(std::uint64_t version,
     }
     // The largest buffer the pool hands out that a binding still takes whole.
     const std::uint64_t bindLimit = ctx->maxScratchBytes() ? ctx->maxScratchBytes() : ctx->maxStorageBufferBytes();
-    gpu::GpuBufferHandle keptTexels;
-
-    if (tables.texels && tables.texelVersion == texelVersion) {
-        keptTexels = std::move(tables.texels);
-    }
+    // Kept whole when the texels did not change, patched in place when only some images did.
+    gpu::GpuBufferHandle keptTexels = std::move(tables.texels);
+    const bool texelsCurrent = keptTexels && tables.texelVersion == texelVersion;
 
     ShadeTableBuffers previous = tables.valid ? std::move(tables) : ShadeTableBuffers();
 
@@ -1375,9 +1654,15 @@ WavefrontGpu::Implementation::uploadTables(std::uint64_t version,
     ShadeTableBuffers next;
 
     // Uploaded in submissions of its own, before the address table that holds its address.
-    if (keptTexels) {
-        next.texels = std::move(keptTexels);
-    } else if (!uploadChunked(source.texels, source.texelCount * 4 * sizeof(float), "texels", next.texels, stop)) {
+    next.texels = std::move(keptTexels);
+    if (!texelsCurrent && !uploadTexels(next.texels, stop)) {
+        if (outcome.status == Status::Stopped) {
+            // What was done is kept, for the next frame to upload only the rest.
+            tables.texels = std::move(next.texels);
+        } else {
+            texelSerials.clear();
+        }
+
         return false;
     }
     next.texelVersion = texelVersion;
@@ -3687,6 +3972,13 @@ WavefrontGpu::WavefrontGpu(gpu::GpuKernelRegistry& registry,
         return;
     }
     imp.resolveKernel = std::move(kernel);
+    if (gpu::GpuStatus s = gpu::GpuKernel::create(imp.device, textureMipDesc(), kernel); !s) {
+        imp.unusable = Tracer::Outcome { Tracer::Status::Unsupported, "WavefrontGpu could not create its texture mip kernel: " + s.message };
+
+        return;
+    }
+    imp.textureMipKernel = std::move(kernel);
+    imp.shadeTables.setTexelsOnDevice(true);
     // Without it the executor still renders in Ray mode, and a frame in Raster mode fails.
     if (missingRasterSupport(imp.device.info()).empty() && gpu::GpuKernel::create(imp.device, rasterHitsDesc(), kernel)) {
         imp.rasterHitsKernel = std::move(kernel);
@@ -4311,6 +4603,43 @@ std::size_t
 WavefrontGpu::shadeTablesUploaded() const
 {
     return _imp->shadeTablesUploaded;
+}
+
+std::uint64_t
+WavefrontGpu::texelBytesUploaded() const
+{
+    return _imp->texelBytesUploaded;
+}
+
+bool
+WavefrontGpu::texelsForTesting(std::vector<PXR_NS::GfVec4f>* texels) const
+{
+    Implementation& imp = *_imp;
+
+    texels->clear();
+    if (!imp.tables.texels) {
+        return false;
+    }
+
+    const VkDeviceSize bytes = imp.texelTotal * sizeof(PXR_NS::GfVec4f);
+
+    if (!bytes) {
+        return true;
+    }
+
+    std::unique_ptr<gpu::GpuRecordContext> ctx;
+    gpu::GpuBuffer readback;
+
+    if (!gpu::GpuBuffer::createStaging(imp.device, bytes, gpu::kGpuBufferDefaultUsage, readback)
+        || !gpu::GpuRecordContext::create(imp.registry, ctx, &imp.pool)
+        || !ctx->copyBuffer(imp.tables.texels.buffer(), 0, readback, 0, bytes)
+        || !ctx->submitAndWait(kSubmitTimeoutNs)) {
+        return false;
+    }
+    texels->resize(imp.texelTotal);
+    std::memcpy(static_cast<void*>(texels->data()), readback.mapped(), bytes);
+
+    return true;
 }
 
 std::size_t

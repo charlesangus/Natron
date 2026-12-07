@@ -30,6 +30,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -47,21 +48,65 @@
 
 NATRON_NAMESPACE_ENTER
 
+struct UtilityTextureImage;
+
 /**
- * @brief One decoded image and its box-filtered mips, linear RGBA. Each level halves the one before,
- * never below one texel, and its rows run from the bottom as texture coordinates do.
+ * @brief The levels of an image below its full-size one, built from it on first use and kept. A copy holds the
+ * levels built so far.
+ **/
+class UtilityTextureMips {
+public:
+    UtilityTextureMips();
+    UtilityTextureMips(const UtilityTextureMips& other);
+    UtilityTextureMips& operator=(const UtilityTextureMips& other);
+    ~UtilityTextureMips();
+
+    // Null when stop ended the build, which the next call then starts again. MT-safe.
+    const PXR_NS::GfVec4f* get(const UtilityTextureImage& image,
+                               const std::atomic<bool>* stop,
+                               int threads) const;
+
+private:
+    mutable std::mutex _mutex;
+    mutable std::vector<PXR_NS::GfVec4f> _texels;
+    mutable std::atomic<bool> _built { false };
+};
+
+/**
+ * @brief One decoded image, linear RGBA, and its box-filtered mips. Each level halves the one before, never below
+ * one texel, and its rows run from the bottom as texture coordinates do. The mips are built only when something
+ * asks for them on the host: a device builds its own from the full-size level.
  **/
 struct UtilityTextureImage {
     int width = 0;
     int height = 0;
+    // Every level, the full-size one included, whether mips() has built them yet or not.
     int levels = 0;
-    // Every level, the full-size one first.
+    // The full-size level alone.
     std::vector<PXR_NS::GfVec4f> texels;
     // The file's own wrap modes for s and t, which a useMetadata wrap reads; black when it has none.
     UtilityTextureRef::Wrap metadataWrap[2] = { UtilityTextureRef::eWrapBlack, UtilityTextureRef::eWrapBlack };
     // Some texel of the full-size level has an alpha below 1.
     bool translucent = false;
+    // Never the same for two images UtilityTexturePool::loadImage() returned, so that a copy of the texels can
+    // tell whether it holds this image's; 0 for an image made any other way, which no copy is taken to hold.
+    std::uint64_t serial = 0;
+    UtilityTextureMips mipCache;
+
+    // The levels below the full-size one, each after the one it halves, as many texels as utilityMipChainTexels()
+    // counts past the full-size level, built on the first call on up to threads threads of the global pool, 0 taking the calling task's budget. Null when stop
+    // ended the build. MT-safe.
+    const PXR_NS::GfVec4f* mips(const std::atomic<bool>* stop = nullptr,
+                                int threads = 0) const;
 };
+
+// The texels of every level of a width by height image, the full-size one included.
+std::size_t utilityMipChainTexels(int width,
+                                  int height);
+
+// The levels of a width by height image, the full-size one included.
+int utilityMipLevels(int width,
+                     int height);
 
 typedef std::shared_ptr<const UtilityTextureImage> UtilityTextureImageConstPtr;
 

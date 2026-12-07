@@ -312,33 +312,19 @@ forEachChunk(std::size_t count,
     return true;
 }
 
-// The full-size level and every mip below it.
-std::size_t
-mipChainTexels(int width,
-               int height)
-{
-    std::size_t total = static_cast<std::size_t>(width) * height;
-
-    while (width > 1 || height > 1) {
-        width = std::max(1, width / 2);
-        height = std::max(1, height / 2);
-        total += static_cast<std::size_t>(width) * height;
-    }
-
-    return total;
-}
-
 // Returns false when stop ended it, between levels or bands.
 bool
-buildMips(UtilityTextureImage* image,
+buildMips(const UtilityTextureImage& image,
+          std::vector<GfVec4f>* mips,
           const std::atomic<bool>* stop,
           int threads)
 {
-    int width = image->width;
-    int height = image->height;
+    int width = image.width;
+    int height = image.height;
+    const GfVec4f* source = image.texels.data();
     std::size_t offset = 0;
 
-    image->levels = 1;
+    mips->resize(utilityMipChainTexels(width, height) - static_cast<std::size_t>(width) * height);
     while (width > 1 || height > 1) {
         if (stopped(stop)) {
             return false;
@@ -346,11 +332,7 @@ buildMips(UtilityTextureImage* image,
 
         const int nextWidth = std::max(1, width / 2);
         const int nextHeight = std::max(1, height / 2);
-        const std::size_t nextOffset = offset + static_cast<std::size_t>(width) * height;
-
-        image->texels.resize(nextOffset + static_cast<std::size_t>(nextWidth) * nextHeight);
-        const GfVec4f* source = image->texels.data() + offset;
-        GfVec4f* destination = image->texels.data() + nextOffset;
+        GfVec4f* destination = mips->data() + offset;
         const int rowsPerBand = static_cast<int>(std::max<std::size_t>(1, kStopPollTexels / static_cast<std::size_t>(nextWidth)));
         const int bands = (nextHeight + rowsPerBand - 1) / rowsPerBand;
         std::atomic<bool> halted { false };
@@ -379,14 +361,20 @@ buildMips(UtilityTextureImage* image,
         if (halted.load(std::memory_order_relaxed)) {
             return false;
         }
+        source = destination;
+        offset += static_cast<std::size_t>(nextWidth) * nextHeight;
         width = nextWidth;
         height = nextHeight;
-        offset = nextOffset;
-        ++image->levels;
     }
 
     return true;
 }
+
+std::atomic<std::uint64_t> nextImageSerial { 1 };
+
+// What get() returns for an image with no level below its full-size one, which a null would read as stopped.
+const GfVec4f kNoMips[1] = {};
+
 UtilityTextureRef::Wrap
 wrapOfAddressMode(HioAddressMode mode)
 {
@@ -419,6 +407,111 @@ UtilityTexturePool::UtilityTexturePool()
 
 UtilityTexturePool::~UtilityTexturePool()
 {
+}
+
+std::size_t
+utilityMipChainTexels(int width,
+                      int height)
+{
+    std::size_t total = static_cast<std::size_t>(width) * height;
+
+    while (width > 1 || height > 1) {
+        width = std::max(1, width / 2);
+        height = std::max(1, height / 2);
+        total += static_cast<std::size_t>(width) * height;
+    }
+
+    return total;
+}
+
+int
+utilityMipLevels(int width,
+                 int height)
+{
+    int levels = 1;
+
+    while (width > 1 || height > 1) {
+        width = std::max(1, width / 2);
+        height = std::max(1, height / 2);
+        ++levels;
+    }
+
+    return levels;
+}
+
+UtilityTextureMips::UtilityTextureMips()
+{
+}
+
+UtilityTextureMips::UtilityTextureMips(const UtilityTextureMips& other)
+{
+    std::lock_guard<std::mutex> l(other._mutex);
+
+    if (other._built.load(std::memory_order_acquire)) {
+        _texels = other._texels;
+        _built.store(true, std::memory_order_release);
+    }
+}
+
+UtilityTextureMips&
+UtilityTextureMips::operator=(const UtilityTextureMips& other)
+{
+    if (this != &other) {
+        std::vector<GfVec4f> texels;
+        bool built = false;
+
+        {
+            std::lock_guard<std::mutex> l(other._mutex);
+
+            built = other._built.load(std::memory_order_acquire);
+            if (built) {
+                texels = other._texels;
+            }
+        }
+
+        std::lock_guard<std::mutex> l(_mutex);
+
+        _texels.swap(texels);
+        _built.store(built, std::memory_order_release);
+    }
+
+    return *this;
+}
+
+UtilityTextureMips::~UtilityTextureMips()
+{
+}
+
+const GfVec4f*
+UtilityTextureMips::get(const UtilityTextureImage& image,
+                        const std::atomic<bool>* stop,
+                        int threads) const
+{
+    if (_built.load(std::memory_order_acquire)) {
+        return _texels.empty() ? kNoMips : _texels.data();
+    }
+
+    std::lock_guard<std::mutex> l(_mutex);
+
+    if (_built.load(std::memory_order_relaxed)) {
+        return _texels.empty() ? kNoMips : _texels.data();
+    }
+
+    const utilityProfile::Scope mipsTimed(utilityProfile::Stage::TextureMips);
+
+    if (!buildMips(image, &_texels, stop, resolvedThreads(threads))) {
+        return nullptr;
+    }
+    _built.store(true, std::memory_order_release);
+
+    return _texels.empty() ? kNoMips : _texels.data();
+}
+
+const GfVec4f*
+UtilityTextureImage::mips(const std::atomic<bool>* stop,
+                          int threads) const
+{
+    return mipCache.get(*this, stop, threads);
 }
 
 bool
@@ -502,8 +595,7 @@ UtilityTexturePool::loadImage(const std::string& path,
 
     image->width = width;
     image->height = height;
-    // Reserved for every mip level at once, so that growing the table level by level never copies it.
-    image->texels.reserve(mipChainTexels(width, height));
+    image->levels = utilityMipLevels(width, height);
     image->texels.resize(pixelCount);
 
     // Linear float RGBA is already the texel layout: it is read straight into the texels, with nothing to convert.
@@ -548,11 +640,7 @@ UtilityTexturePool::loadImage(const std::string& path,
         }
         std::vector<unsigned char>().swap(bytes);
     }
-    const utilityProfile::Scope mipsTimed(utilityProfile::Stage::TextureMips);
-
-    if (!buildMips(image.get(), stop, threads)) {
-        return UtilityTextureImageConstPtr();
-    }
+    image->serial = nextImageSerial.fetch_add(1, std::memory_order_relaxed);
 
     return image;
 }

@@ -696,7 +696,7 @@ TEST(NatronUtilityMaterial, APngLoadsBottomRowFirstWithBoxMips)
     EXPECT_EQ(kTextureSize, image->width);
     EXPECT_EQ(kTextureSize, image->height);
     EXPECT_EQ(3, image->levels);
-    ASSERT_EQ(16u + 4u + 1u, image->texels.size());
+    ASSERT_EQ(16u, image->texels.size());
     for (int y = 0; y < kTextureSize; ++y) {
         for (int x = 0; x < kTextureSize; ++x) {
             expectNear(writtenTexel(x, kTextureSize - 1 - y), image->texels[y * kTextureSize + x], 1e-6f, "texel " + std::to_string(x) + ", " + std::to_string(y));
@@ -708,8 +708,13 @@ TEST(NatronUtilityMaterial, APngLoadsBottomRowFirstWithBoxMips)
     for (int i = 0; i < 16; ++i) {
         mean += image->texels[i] / 16.f;
     }
-    expectNear(mean, image->texels[20], 1e-5f, "last mip");
-    expectNear((image->texels[0] + image->texels[1] + image->texels[4] + image->texels[5]) / 4.f, image->texels[16], 1e-5f, "first mip");
+
+    const GfVec4f* mips = image->mips();
+
+    ASSERT_TRUE(mips != nullptr);
+    EXPECT_EQ(mips, image->mips());
+    expectNear(mean, mips[4], 1e-5f, "last mip");
+    expectNear((image->texels[0] + image->texels[1] + image->texels[4] + image->texels[5]) / 4.f, mips[0], 1e-5f, "first mip");
 }
 
 TEST(NatronUtilityMaterial, TheCpuKernelSamplesTexelCentresExactly)
@@ -1071,6 +1076,14 @@ TEST(NatronUtilityMaterial, TexturesLoadedTogetherMatchTexturesLoadedOneByOne)
         EXPECT_EQ(a.levels, b.levels);
         EXPECT_EQ(a.translucent, b.translucent);
         EXPECT_TRUE(sameTexels(a.texels, b.texels)) << key.first;
+        EXPECT_NE(a.serial, b.serial) << key.first;
+
+        const std::size_t mipCount = utilityMipChainTexels(a.width, a.height) - a.texels.size();
+        const GfVec4f* aMips = a.mips(nullptr, 1);
+        const GfVec4f* bMips = b.mips(nullptr, 4);
+
+        ASSERT_TRUE(aMips && bMips) << key.first;
+        EXPECT_EQ(0, std::memcmp(aMips, bMips, mipCount * sizeof(GfVec4f))) << key.first;
     }
     EXPECT_EQ(serial.size(), together.size());
     EXPECT_EQ(serial.failures(), together.failures());
@@ -1246,8 +1259,10 @@ TEST_F(NatronUtilityLiveTextureTest, ALiveTextureIsTakenAsIsWithItsAlpha)
     }
 
     // The first mip is the mean of each two by two block.
-    const GfVec4f* level = image->texels.data() + static_cast<std::size_t>(width) * height;
+    const GfVec4f* level = image->mips();
     const GfVec4f* full = image->texels.data();
+
+    ASSERT_TRUE(level != nullptr);
 
     for (int y = 0; y < height / 2; y += 37) {
         for (int x = 0; x < width / 2; x += 41) {

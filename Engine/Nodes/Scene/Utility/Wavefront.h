@@ -701,7 +701,7 @@ std::uint32_t wavefrontBounceLimit(const WavefrontFrame& frame,
  * @brief The scene's shading data as the flat tables ShadeSurface binds. A geometry's position in the
  * tables is its position in the snapshot, the index Tracer reports. Per-geometry arrays are only
  * recopied when a geometry's colours, coordinates, points or topology changed, and texels only when
- * the set of textures read changed. Material 0 is what geometry without a usable material shades as.
+ * the set of textures read changed, then only those of the images that did while every size stays the same. Material 0 is what geometry without a usable material shades as.
  **/
 class WavefrontShadeTables {
 public:
@@ -713,6 +713,19 @@ public:
     KernelShadeBuffers buffers() const;
     // Changes whenever the texels do, so a device copy of them can be kept otherwise.
     std::uint64_t texelVersion() const;
+
+    // Where one image's levels sit in the texel table: count texels from offset, the full-size level first.
+    struct TexelSlot {
+        UtilityTextureImageConstPtr image;
+        std::size_t offset = 0;
+        std::size_t count = 0;
+    };
+
+    // The images of the texel table in the order of its image records, null for a missing UDIM tile.
+    const std::vector<TexelSlot>& texelSlots() const;
+    // On, the tables lay the texels out but never fill them in: buffers() then has no texels, only their count,
+    // and whatever reads them builds the table from texelSlots(), mips included. Off by default.
+    void setTexelsOnDevice(bool onDevice);
     // Changes whenever the colours, triangles, points, coordinates or normals do, so device copies of them can be
     // kept otherwise.
     std::uint64_t geometryDataVersion() const;
@@ -767,6 +780,11 @@ private:
     std::vector<KernelProjectionRecord> _projections;
     std::vector<std::uint32_t> _images;
     std::vector<PXR_NS::GfVec4f> _texels;
+    std::vector<TexelSlot> _texelSlots;
+    // Per slot, the UtilityTextureImage::serial whose levels _texels holds there, 0 for none.
+    std::vector<std::uint64_t> _packedSerials;
+    std::size_t _texelTotal = 0;
+    bool _texelsOnDevice = false;
     std::vector<UtilityTextureAssetConstPtr> _textureAssets;
     std::uint64_t _texelVersion = 0;
     std::uint64_t _geometryDataVersion = 0;

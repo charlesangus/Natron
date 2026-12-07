@@ -3628,6 +3628,61 @@ protected:
         return image.getSampleTable().getCount(pixelIndex(kDeepCentre, kDeepCentre));
     }
 
+    // The A of each pixel's samples of image, nearest first.
+    static std::vector<std::vector<float>> alphasByPixel(const DeepImage& image)
+    {
+        const SampleTable& table = image.getSampleTable();
+        const float* z = image.getChannels().at("Z").data();
+        const float* a = image.getChannels().at("A").data();
+        std::vector<std::vector<float>> out(table.getCounts().size());
+        for (std::size_t i = 0; i < out.size(); ++i) {
+            const U64 offset = table.getOffset(i);
+            std::vector<std::pair<float, float>> samples;
+            for (U32 s = 0; s < table.getCount(i); ++s) {
+                samples.emplace_back(z[offset + s], a[offset + s]);
+            }
+            std::sort(samples.begin(), samples.end());
+            for (const std::pair<float, float>& sample : samples) {
+                out[i].push_back(sample.second);
+            }
+        }
+
+        return out;
+    }
+
+    // Whether a sample of some pixel of image has an A below alpha.
+    static bool hasAlphaBelow(const DeepImage& image,
+                              float alpha)
+    {
+        for (const std::vector<float>& pixel : alphasByPixel(image)) {
+            for (float a : pixel) {
+                if (a < alpha) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    // Whether some pixel of image has a sample behind samples that already cover it up to cutoff.
+    static bool hasSampleBehindCutoff(const DeepImage& image,
+                                      float cutoff)
+    {
+        for (const std::vector<float>& pixel : alphasByPixel(image)) {
+            float accumulated = 0.f;
+            for (std::size_t s = 0; s < pixel.size(); ++s) {
+                // Merged samples round their combined alpha apart from this sum.
+                if ((s > 0) && (accumulated >= cutoff + 1e-4f)) {
+                    return true;
+                }
+                accumulated += pixel[s] * (1.f - accumulated);
+            }
+        }
+
+        return false;
+    }
+
     /**
      * Renders sceneText through /World/Cam, size x size (size x height when height is given), with
      * Cycles at 64 samples, its denoiser off and settings added, asking for its deep AOV besides
@@ -3980,7 +4035,8 @@ TEST_F(USDRenderCyclesDeepTest, DeepOutputHasColourAlphaAndDepths)
     EXPECT_GE(centreCount(*image), 4u);
 }
 
-// Deep Max Samples 2 leaves no pixel with more than two samples, where the same render without it has more.
+// Deep Max Samples 2 leaves no pixel with more than two samples, where the same render without it has more; Deep
+// Alpha Cull then drops every sample fainter than it, and Deep Occlusion Cutoff every sample behind that much cover.
 TEST_F(USDRenderCyclesDeepTest, DeepMaxSamplesCapsEveryPixel)
 {
     if (!cyclesOrSkip()) {
@@ -4011,14 +4067,22 @@ TEST_F(USDRenderCyclesDeepTest, DeepMaxSamplesCapsEveryPixel)
     KnobDouble* occlusionCutoff = dynamic_cast<KnobDouble*>(settings->knob(kRenderDelegateCyclesId, kHydraDeepOcclusionCutoffKey).get());
     ASSERT_TRUE(alphaCull != nullptr);
     ASSERT_TRUE(occlusionCutoff != nullptr);
-    alphaCull->setValue(0.01);
+    const float cull = 0.2f;
+    EXPECT_TRUE(hasAlphaBelow(*capped, cull));
+    alphaCull->setValue(cull);
     DeepImagePtr culled;
     ASSERT_TRUE(renderDeepImage(node, &culled));
     EXPECT_EQ(builds, HydraRender::getEngineBuildCount());
-    occlusionCutoff->setValue(0.9);
+    EXPECT_FALSE(hasAlphaBelow(*culled, cull));
+
+    const float cutoff = 0.4f;
+    EXPECT_TRUE(hasSampleBehindCutoff(*culled, cutoff));
+    occlusionCutoff->setValue(cutoff);
     DeepImagePtr cutOff;
     ASSERT_TRUE(renderDeepImage(node, &cutOff));
     EXPECT_EQ(builds, HydraRender::getEngineBuildCount());
+    EXPECT_FALSE(hasSampleBehindCutoff(*cutOff, cutoff));
+    EXPECT_LT(cutOff->getSampleTable().getTotalSampleCount(), culled->getSampleTable().getTotalSampleCount());
 
     const std::vector<U32>& counts = capped->getSampleTable().getCounts();
     ASSERT_EQ((std::size_t)kSize * (std::size_t)kSize, counts.size());

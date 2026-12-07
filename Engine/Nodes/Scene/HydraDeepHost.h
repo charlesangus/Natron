@@ -83,12 +83,23 @@ bool tidyAndCompact(const DeepCompaction::Settings& settings,
                     HydraDeepBuffer* deep) WARN_UNUSED_RETURN;
 
 /**
- * @brief Turns the Hydra prim index in primId.id of every sample of *deep into the id the flat primId holds for it,
- * idOf(prim, instance), with instance the sample's instanceId.id (-1 when *deep has no such channel). A negative index
- * becomes 0. *deep is left as it is without a primId.id channel. False, with *deep unchanged, when cancel is set
- * first; cancel may be null.
+ * @brief How a delegate's primId.id and instanceId.id hold their Hydra indices.
+ **/
+enum class IdEncoding {
+    // The index's value, as Cycles writes it: exact up to 2^24.
+    eValue,
+    // The index's int32 bits, as Utility writes them: exact for every index.
+    eInt32Bits,
+};
+
+/**
+ * @brief Turns the Hydra prim index in primId.id of every sample of *deep, held as encoding says, into the id the flat
+ * primId holds for it, idOf(prim, instance), with instance the sample's instanceId.id (-1 when *deep has no such
+ * channel). A negative index becomes 0. With eInt32Bits, instanceId.id is left holding each index's value. *deep is
+ * left as it is without a primId.id channel. False, with *deep unchanged, when cancel is set first; cancel may be null.
  **/
 bool decodeIds(const std::function<float(std::int32_t prim, std::int32_t instance)>& idOf,
+               IdEncoding encoding,
                const std::atomic<bool>* cancel,
                HydraDeepBuffer* deep) WARN_UNUSED_RETURN;
 } // namespace HydraDeepHost

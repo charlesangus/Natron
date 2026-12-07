@@ -303,7 +303,8 @@ struct RenderTrace {
     std::int64_t resetsRequested = -1;
     std::int64_t resetsWritten = -1;
     std::int64_t resetsConverged = -1;
-    // The bytes Cycles' deep buffers hold while it renders, which only its delegate's stats report.
+    // The bytes Cycles' deep buffers hold while it renders, which only its delegate's stats report. Only tests read it,
+    // to hold those buffers to the Deep Working Samples bound, as nothing else past HydraRender reaches them.
     std::int64_t deepBytes = -1;
     bool converged = false;
     // The delegate's own figures at the last pass: Cycles' device memory in use, which holds a

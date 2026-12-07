@@ -26,7 +26,6 @@
 #include "UtilityDeepBuffer.h"
 
 #include <algorithm>
-#include <cstring>
 
 #include <pxr/base/gf/vec3i.h>
 #include <pxr/base/tf/diagnostic.h>
@@ -479,13 +478,10 @@ UtilityDeepBuffer::resolveLocked(const std::atomic<bool>* cancel)
                         case UtilityDeepAovChannels::eColour:
                             value = raw / pixelWeight;
                             break;
-                        case UtilityDeepAovChannels::eId: {
-                            std::int32_t id = 0;
-
-                            std::memcpy(&id, &raw, sizeof(id));
-                            value = static_cast<float>(id);
+                        case UtilityDeepAovChannels::eId:
+                            // Kept as the bins' int32 bits: a float value would name a neighbouring index past 2^24.
+                            value = raw;
                             break;
-                        }
                         }
                         scratch[channel][k] = value;
                     }

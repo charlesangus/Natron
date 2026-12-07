@@ -2322,6 +2322,7 @@ readDeepResource(const EngineEntry& entry,
 // flat primId holds. Both are decoded with the instance index as the delegate hands it out.
 bool
 decodeDeepIds(const EngineEntry& entry,
+              HydraDeepHost::IdEncoding encoding,
               const RenderCancel* cancel,
               HydraDeepBuffer* deep)
 {
@@ -2335,7 +2336,7 @@ decodeDeepIds(const EngineEntry& entry,
 
         return HydraRender::hashToFloat(HydraRender::primPathHash(path.GetString()));
     },
-                                    cancel ? cancel->requestedFlag() : nullptr, deep);
+                                    encoding, cancel ? cancel->requestedFlag() : nullptr, deep);
 }
 
 // The request's AOVs of entry's last render, the pixels of those in aovPixels (of all when it is
@@ -2371,7 +2372,7 @@ readAovs(const EngineEntry& entry,
                 continue;
             }
             if (!CyclesAovs::isCycles(entry.renderer)) {
-                if (!decodeDeepIds(entry, cancel, &result->deep)) {
+                if (!decodeDeepIds(entry, HydraDeepHost::IdEncoding::eInt32Bits, cancel, &result->deep)) {
                     return false;
                 }
                 continue;
@@ -2394,7 +2395,7 @@ readAovs(const EngineEntry& entry,
             if (!HydraDeepHost::tidyAndCompact(entry.deepCompaction, cancel ? cancel->requestedFlag() : nullptr, &result->deep)) {
                 return false;
             }
-            if (!decodeDeepIds(entry, cancel, &result->deep)) {
+            if (!decodeDeepIds(entry, HydraDeepHost::IdEncoding::eValue, cancel, &result->deep)) {
                 return false;
             }
             continue;

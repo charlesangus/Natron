@@ -29,6 +29,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <string>
@@ -71,6 +72,16 @@ onePixel(const std::vector<Sample>& samples)
     deep.samples = held;
 
     return deep;
+}
+
+// A float holding index's int32 bits, as Utility writes its ids.
+float
+bitsOf(std::int32_t index)
+{
+    float stored = 0.f;
+    std::memcpy(&stored, &index, sizeof(stored));
+
+    return stored;
 }
 
 DeepCompaction::Settings
@@ -165,7 +176,7 @@ TEST(HydraDeepHost, DecodeIdsTurnsPrimIndicesIntoTheirIds)
 
         return 1000.f + (float)prim;
     },
-                                         nullptr, &deep));
+                                         HydraDeepHost::IdEncoding::eValue, nullptr, &deep));
     const std::vector<float>& ids = deep.samples->channels[3];
     ASSERT_EQ(4u, ids.size());
     EXPECT_EQ(1004.f, ids[0]);
@@ -188,9 +199,59 @@ TEST(HydraDeepHost, DecodeIdsPassesTheInstanceIndex)
 
         return 1.f;
     },
-                                         nullptr, &deep));
+                                         HydraDeepHost::IdEncoding::eValue, nullptr, &deep));
     EXPECT_EQ(6, seen);
     EXPECT_EQ(6.f, deep.samples->channels[4][0]);
+}
+
+// Indices past 2^24, which a float value would round to a neighbour's, come back exact from their int32 bits, and
+// instanceId.id is left holding the instance index's value.
+TEST(HydraDeepHost, DecodeIdsReadsInt32BitsExactlyPastTwoToThe24)
+{
+    const std::int32_t farPrim = (1 << 24) + 1;
+    const std::int32_t farInstance = (1 << 24) + 3;
+    HydraDeepBuffer deep = onePixel({ { 1.f, 1.f, 0.5f, bitsOf(farPrim) }, { 2.f, 2.f, 0.5f, bitsOf(-1) } });
+    std::shared_ptr<HydraDeepSamples> held = std::make_shared<HydraDeepSamples>(*deep.samples);
+    held->channels.push_back({ bitsOf(farInstance), bitsOf(-1) });
+    deep.channelNames.push_back("instanceId.id");
+    deep.samples = held;
+    held.reset();
+    std::int32_t seenPrim = 0;
+    std::int32_t seenInstance = 0;
+    ASSERT_TRUE(HydraDeepHost::decodeIds([&seenPrim, &seenInstance](std::int32_t prim, std::int32_t instance) {
+        seenPrim = prim;
+        seenInstance = instance;
+
+        return 7.f;
+    },
+                                         HydraDeepHost::IdEncoding::eInt32Bits, nullptr, &deep));
+    EXPECT_EQ(farPrim, seenPrim);
+    EXPECT_EQ(farInstance, seenInstance);
+    EXPECT_EQ(7.f, deep.samples->channels[3][0]);
+    EXPECT_EQ(0.f, deep.samples->channels[3][1]);
+    EXPECT_EQ((float)farInstance, deep.samples->channels[4][0]);
+    EXPECT_EQ(-1.f, deep.samples->channels[4][1]);
+}
+
+// Samples only the frame holds take the ids in place; samples held elsewhere too are left as they were.
+TEST(HydraDeepHost, DecodeIdsCopiesOnlySharedSamples)
+{
+    HydraDeepBuffer owned = onePixel({ { 1.f, 1.f, 0.5f, 4.f } });
+    const HydraDeepSamples* ownedBefore = owned.samples.get();
+    ASSERT_TRUE(HydraDeepHost::decodeIds([](std::int32_t, std::int32_t) { return 9.f; }, HydraDeepHost::IdEncoding::eValue, nullptr, &owned));
+    EXPECT_EQ(ownedBefore, owned.samples.get());
+    EXPECT_EQ(9.f, owned.samples->channels[3][0]);
+
+    HydraDeepBuffer shared = onePixel({ { 1.f, 1.f, 0.5f, 4.f } });
+    const std::shared_ptr<const HydraDeepSamples> other = shared.samples;
+    ASSERT_TRUE(HydraDeepHost::decodeIds([](std::int32_t, std::int32_t) { return 9.f; }, HydraDeepHost::IdEncoding::eValue, nullptr, &shared));
+    EXPECT_NE(other.get(), shared.samples.get());
+    EXPECT_EQ(4.f, other->channels[3][0]);
+    EXPECT_EQ(9.f, shared.samples->channels[3][0]);
+    EXPECT_EQ(other->channels[0], shared.samples->channels[0]);
+    EXPECT_EQ(other->channels[2], shared.samples->channels[2]);
+    EXPECT_EQ(other->sampleCounts, shared.samples->sampleCounts);
+    EXPECT_EQ(other->offsets, shared.samples->offsets);
 }
 
 TEST(HydraDeepHost, ACancelledDecodeLeavesTheFrameAsItWas)
@@ -198,7 +259,7 @@ TEST(HydraDeepHost, ACancelledDecodeLeavesTheFrameAsItWas)
     HydraDeepBuffer deep = onePixel({ { 1.f, 1.f, 0.5f, 4.f } });
     const HydraDeepSamples* before = deep.samples.get();
     const std::atomic<bool> cancel(true);
-    EXPECT_FALSE(HydraDeepHost::decodeIds([](std::int32_t, std::int32_t) { return 1.f; }, &cancel, &deep));
+    EXPECT_FALSE(HydraDeepHost::decodeIds([](std::int32_t, std::int32_t) { return 1.f; }, HydraDeepHost::IdEncoding::eValue, &cancel, &deep));
     EXPECT_EQ(before, deep.samples.get());
     EXPECT_EQ(4.f, deep.samples->channels[3][0]);
 }

@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstring>
 #include <memory>
 #include <unordered_map>
 #include <vector>
@@ -183,6 +184,7 @@ tidyAndCompact(const DeepCompaction::Settings& settings,
 
 bool
 decodeIds(const std::function<float(std::int32_t prim, std::int32_t instance)>& idOf,
+          IdEncoding encoding,
           const std::atomic<bool>* cancel,
           HydraDeepBuffer* deep)
 {
@@ -191,26 +193,62 @@ decodeIds(const std::function<float(std::int32_t prim, std::int32_t instance)>& 
     if ((primIndex < 0) || !deep->samples) {
         return true;
     }
-    std::shared_ptr<HydraDeepSamples> samples = std::make_shared<HydraDeepSamples>(*deep->samples);
-    std::vector<float>& prims = samples->channels[(std::size_t)primIndex];
-    const std::vector<float>* instances = (instanceIndex >= 0) ? &samples->channels[(std::size_t)instanceIndex] : nullptr;
+    const std::vector<float>& prims = deep->samples->channels[(std::size_t)primIndex];
+    const std::vector<float>* instances = (instanceIndex >= 0) ? &deep->samples->channels[(std::size_t)instanceIndex] : nullptr;
+    const bool bits = (encoding == IdEncoding::eInt32Bits);
+    const auto indexOf = [bits](float stored) {
+        std::int32_t index = 0;
+        if (bits) {
+            std::memcpy(&index, &stored, sizeof(index));
+        } else {
+            index = (std::int32_t)stored;
+        }
+
+        return index;
+    };
+    std::vector<float> ids(prims.size());
+    std::vector<float> instanceValues((bits && instances) ? instances->size() : 0);
     std::unordered_map<std::uint64_t, float> decoded;
     for (std::size_t i = 0; i < prims.size(); ++i) {
         if (((i % kSamplesPerCancelCheck) == 0) && cancelled(cancel)) {
             return false;
         }
-        const std::int32_t prim = (std::int32_t)prims[i];
+        const std::int32_t instance = (instances && (i < instances->size())) ? indexOf((*instances)[i]) : -1;
+        if (i < instanceValues.size()) {
+            instanceValues[i] = (float)instance;
+        }
+        const std::int32_t prim = indexOf(prims[i]);
         if (prim < 0) {
-            prims[i] = 0.f;
+            ids[i] = 0.f;
             continue;
         }
-        const std::int32_t instance = (instances && (i < instances->size())) ? (std::int32_t)(*instances)[i] : -1;
         const std::uint64_t key = ((std::uint64_t)(std::uint32_t)prim << 32) | (std::uint64_t)(std::uint32_t)instance;
         std::unordered_map<std::uint64_t, float>::const_iterator found = decoded.find(key);
         if (found == decoded.end()) {
             found = decoded.emplace(key, idOf(prim, instance)).first;
         }
-        prims[i] = found->second;
+        ids[i] = found->second;
+    }
+    // Samples nothing else holds, such as the ones tidyAndCompact just made, take the ids in place; samples the
+    // delegate's buffer still holds are copied, since it may hand them out again.
+    std::shared_ptr<HydraDeepSamples> samples;
+    if (deep->samples.use_count() == 1) {
+        samples = std::const_pointer_cast<HydraDeepSamples>(deep->samples);
+    } else {
+        samples = std::make_shared<HydraDeepSamples>();
+        samples->sampleCounts = deep->samples->sampleCounts;
+        samples->offsets = deep->samples->offsets;
+        samples->channels.resize(deep->samples->channels.size());
+        for (std::size_t c = 0; c < samples->channels.size(); ++c) {
+            const bool rewritten = ((int)c == primIndex) || (((int)c == instanceIndex) && !instanceValues.empty());
+            if (!rewritten) {
+                samples->channels[c] = deep->samples->channels[c];
+            }
+        }
+    }
+    samples->channels[(std::size_t)primIndex].swap(ids);
+    if (!instanceValues.empty()) {
+        samples->channels[(std::size_t)instanceIndex].swap(instanceValues);
     }
     deep->samples = samples;
 

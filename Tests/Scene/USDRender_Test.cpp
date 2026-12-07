@@ -3795,6 +3795,69 @@ def Scope "Render"
     EXPECT_GT(matched[1], 0) << "no interior pixel of /World/Right";
 }
 
+// With deepFlatUnread the Utility renderer draws no flat pass, so the flat primId it hands back holds nothing hit, and
+// the full deep samples, whose per-sample AOVs are named by the flat ones, are the same as with the flat pass drawn.
+TEST_F(USDRenderDeepTest, FlatUnreadSkipsTheFlatPassAndKeepsTheDeepSamples)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string path = writeScene(tmp, "deep-flat-unread.usda", deepCubeScene(true));
+    ASSERT_FALSE(path.empty());
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(path);
+    ASSERT_TRUE(stage);
+
+    const auto renderWith = [&stage](bool flatUnread,
+                                     const void* owner,
+                                     HydraRender::Result* result) {
+        HydraRender::Request request = referenceRequest(stage, 1., owner);
+        request.renderer = kRenderDelegateUtilityId;
+        request.headlight = true;
+        request.settings[kUtilitySettingDevice] = PXR_NS::VtValue(PXR_NS::TfToken(kUtilityDeviceCpu));
+        HydraRender::Aov deepAov;
+        deepAov.name = PXR_NS::TfToken("deep");
+        deepAov.settings[kHydraDeepAovSettingFlatUnread] = PXR_NS::VtValue(flatUnread);
+        request.aovs.push_back(deepAov);
+        std::string error;
+        const bool ok = HydraRender::render(request, result, &error);
+        EXPECT_TRUE(ok) << error;
+
+        return ok;
+    };
+    const int unreadOwner = 0;
+    const int readOwner = 0;
+    HydraRender::Result unread;
+    HydraRender::Result read;
+    ASSERT_TRUE(renderWith(true, &unreadOwner, &unread));
+    ASSERT_TRUE(renderWith(false, &readOwner, &read));
+    HydraRender::releaseAll();
+
+    const auto hits = [](const std::vector<float>& primIds) {
+        std::size_t count = 0;
+        for (float id : primIds) {
+            count += sameBits(id, 0.f) ? 0 : 1;
+        }
+
+        return count;
+    };
+    EXPECT_GT(hits(read.primId), 0u);
+    EXPECT_EQ(0u, hits(unread.primId));
+
+    ASSERT_TRUE(read.deep.valid()) << read.deepFailure;
+    ASSERT_TRUE(unread.deep.valid()) << unread.deepFailure;
+    EXPECT_EQ(read.deep.channelNames, unread.deep.channelNames);
+    EXPECT_NE(std::find(unread.deep.channelNames.begin(), unread.deep.channelNames.end(), "primId.id"), unread.deep.channelNames.end());
+    EXPECT_GT(unread.deep.samples->channels[0].size(), 0u);
+    EXPECT_EQ(read.deep.samples->sampleCounts, unread.deep.samples->sampleCounts);
+    EXPECT_EQ(read.deep.samples->offsets, unread.deep.samples->offsets);
+    ASSERT_EQ(read.deep.samples->channels.size(), unread.deep.samples->channels.size());
+    for (std::size_t c = 0; c < read.deep.samples->channels.size(); ++c) {
+        const std::vector<float>& a = read.deep.samples->channels[c];
+        const std::vector<float>& b = unread.deep.samples->channels[c];
+        ASSERT_EQ(a.size(), b.size()) << read.deep.channelNames[c];
+        EXPECT_EQ(0, std::memcmp(a.data(), b.data(), a.size() * sizeof(float))) << read.deep.channelNames[c];
+    }
+}
+
 // A deep merge holdout by a card gives the same coverage with the opacity-only render as with the full one.
 TEST_F(USDRenderDeepTest, OpacityOnlyIsHeldOutLikeFull)
 {

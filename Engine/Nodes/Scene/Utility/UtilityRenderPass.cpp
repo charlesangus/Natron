@@ -1109,7 +1109,6 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
         try {
             UtilityAovFilm film(frameBindings, progressive, frame.cryptomatteDepth);
             // The fragments are drawn in a pass of their own, after the flat AOVs', so that binding deep changes none of them.
-            // The flat pass is skipped when the host reads none of its pixels.
             const bool flatDrawn = (film.aovs().any() && !deep.flatUnread) || !deepBuffer;
             std::unique_ptr<UtilityDeepFilm> deepFilm;
 

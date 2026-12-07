@@ -634,18 +634,30 @@ RotoObjectSelect::addPrompt(double time,
 
         return;
     }
-    if (prompt.kind == Prompt::eBox) {
-        bool boxes = false;
-        try {
-            boxes = (Segmenter::archFromConfig(model->config) == Segmenter::Arch::eSam);
-        } catch (const std::exception& e) {
-            setMessage(e.what());
+    int limit = 0;
+    try {
+        if ((prompt.kind == Prompt::eBox) && (Segmenter::archFromConfig(model->config) != Segmenter::Arch::eSam)) {
+            setMessage("This model takes no box prompts: click on the object, or pick a SAM 2.1 model.");
             redraw();
 
             return;
         }
-        if (!boxes) {
-            setMessage("This model takes no box prompts: click on the object, or pick a SAM 2.1 model.");
+        limit = Segmenter::userPromptLimit(model->config);
+    } catch (const std::exception& e) {
+        setMessage(e.what());
+        redraw();
+
+        return;
+    }
+    if (limit > 0) {
+        int used = (prompt.kind == Prompt::eBox) ? 2 : 1;
+        if (time == _promptsTime) {
+            for (const Prompt& p : _prompts) {
+                used += (p.kind == Prompt::eBox) ? 2 : 1;
+            }
+        }
+        if (used > limit) {
+            setMessage(SegmentationPrompts::tooManyPromptsMessage(limit));
             redraw();
 
             return;

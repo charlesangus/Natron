@@ -89,6 +89,12 @@ public:
         return mix64(mix64(_base ^ mix64(particle)) + dimension);
     }
 
+    /** @brief What bits() mixes each particle with, for a device to draw the same numbers. */
+    std::uint64_t base() const
+    {
+        return _base;
+    }
+
     static std::uint64_t mix64(std::uint64_t z)
     {
         z += 0x9E3779B97F4A7C15ull;

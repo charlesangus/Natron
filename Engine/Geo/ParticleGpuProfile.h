@@ -87,6 +87,10 @@ struct ParticleSolveProfile {
     double birthCpuMs = 0.;
     // The batches the frame's births were given in, all of its substeps' together: 1 or 0.
     std::uint64_t birthBatches = 0;
+    // The births the device placed and wrote itself, out of births.
+    std::uint64_t gpuBirths = 0;
+    // The birth tables uploaded for them, which the emitters keep while their sources stay.
+    std::uint64_t birthTableUploads = 0;
     double recordMs = 0.;
     double totalMs = 0.;
     bool residentHit = false;

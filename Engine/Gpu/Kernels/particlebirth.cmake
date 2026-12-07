@@ -1,0 +1,5 @@
+slang_add_kernel(particles_birth_defaults Kernels/particlebirth.slang ENTRY particles_birth_defaults REGISTRY NatronGpu)
+slang_add_kernel(particles_birth_points Kernels/particlebirth.slang ENTRY particles_birth_points FLAGS -fp-mode precise REGISTRY NatronGpu)
+slang_add_kernel(particles_birth_surface Kernels/particlebirth.slang ENTRY particles_birth_surface FLAGS -fp-mode precise REGISTRY NatronGpu)
+slang_add_kernel(particles_birth_curves Kernels/particlebirth.slang ENTRY particles_birth_curves FLAGS -fp-mode precise REGISTRY NatronGpu)
+slang_add_kernel(particles_birth_volume Kernels/particlebirth.slang ENTRY particles_birth_volume FLAGS -fp-mode precise REGISTRY NatronGpu)

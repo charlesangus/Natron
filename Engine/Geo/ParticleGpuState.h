@@ -87,6 +87,27 @@ enum ParticleGpuAppendEnum {
 };
 
 /**
+ * @brief Births an emitter places and writes on the device. Their rows are first filled with the
+ * defaults of the births' first point and numbered in the origin column, as staged rows are.
+ **/
+class ParticleGpuDeviceBirths {
+public:
+    virtual ~ParticleGpuDeviceBirths() = default;
+
+    /**
+     * @brief Records writing births first..first + take into chunk: birth first + j goes to
+     * element meta[0] + j, which the append makes live after. The rows were written by dispatches
+     * recorded before, with a computeBarrier() between.
+     **/
+    virtual bool record(gpu::GpuRecordContext& context,
+                        const ParticleGpuChunk& chunk,
+                        std::size_t first,
+                        std::size_t take,
+                        std::string* error) const
+        = 0;
+};
+
+/**
  * @brief The births of several appends, uploaded to the device together by
  * ParticleGpuState::stageBirths() and appended one after the other by
  * ParticleGpuState::appendStagedBirths(), each reading its own rows of the one staging buffer.
@@ -98,6 +119,9 @@ struct ParticleGpuStagedBirths {
     std::vector<std::size_t> blocks;
     // The point count source() has when each births is appended, which numbers their origins.
     std::vector<std::size_t> originBases;
+    // Per births, what writes them on the device, null for those whose rows are staged. The rows
+    // of births written on the device take no staging words.
+    std::vector<std::shared_ptr<const ParticleGpuDeviceBirths>> device;
     // Null when the births would not fit one binding: each is then uploaded as it is appended.
     std::shared_ptr<gpu::GpuBufferHandle> staging;
     std::shared_ptr<std::vector<std::uint32_t>> words;
@@ -219,11 +243,14 @@ public:
      * nothing else appended meanwhile. The upload is added to @p waits, which the submit of the
      * first context appending them must wait for. Returns eParticleGpuAppendColumns, staging
      * nothing, when any births brings point attributes, groups or primitives source() lacks.
+     * @p device, empty or one per births, gives the births written on the device: their points
+     * hold only the defaults their rows start from.
      **/
     ParticleGpuAppendEnum stageBirths(std::vector<GeoDetail> births,
                                       ParticleGpuStagedBirths* staged,
                                       std::vector<gpu::TimelineValue>* waits,
-                                      std::string* error);
+                                      std::string* error,
+                                      std::vector<std::shared_ptr<const ParticleGpuDeviceBirths>> device = {});
 
     /**
      * @brief appendBirths() of the next births of @p staged, reading their rows from the staging
@@ -281,7 +308,8 @@ private:
 
     // Records appending born points of rows, from its point first, after the live particles,
     // their origins numbered from originBase. With staged, the rows are read from its staging
-    // buffer, from the word block on, rather than uploaded.
+    // buffer, from the word block on, rather than uploaded. With device, the rows take the
+    // defaults of rows' point first and device writes them.
     ParticleGpuAppendEnum recordAppend(gpu::GpuRecordContext& context,
                                        const GeoDetail& rows,
                                        std::size_t first,
@@ -290,7 +318,8 @@ private:
                                        std::vector<gpu::TimelineValue>* waits,
                                        std::string* error,
                                        const ParticleGpuStagedBirths* staged = nullptr,
-                                       std::size_t block = 0);
+                                       std::size_t block = 0,
+                                       const ParticleGpuDeviceBirths* device = nullptr);
 
     // Whether births has the point attributes, groups and no primitives of source(), so its rows
     // can join the particles without new columns.

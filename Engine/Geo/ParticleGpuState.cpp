@@ -203,6 +203,22 @@ struct ParticleGpuAppendParams {
 };
 static_assert(sizeof(ParticleGpuAppendParams) == 32);
 
+// particlebirth.slang's slice: particles_append_count reads take as appendParams[0].
+struct ParticleGpuBirthSliceParams {
+    std::uint32_t take = 0;
+    std::uint32_t stride = 0;
+    std::uint32_t row = 0;
+    std::uint32_t words = 0;
+    std::uint32_t first = 0;
+    std::uint32_t item = 0;
+    std::uint32_t originColumn = 0;
+    std::uint32_t originBase = 0;
+};
+static_assert(sizeof(ParticleGpuBirthSliceParams) == 32);
+
+// The words one updateBuffer() takes at most.
+constexpr std::size_t kUpdateWords = 65536 / sizeof(std::uint32_t);
+
 #endif // NATRON_HAVE_GPU
 
 } // anonymous namespace
@@ -494,7 +510,8 @@ ParticleGpuAppendEnum
 ParticleGpuState::stageBirths(std::vector<GeoDetail>,
                               ParticleGpuStagedBirths*,
                               std::vector<gpu::TimelineValue>*,
-                              std::string* error)
+                              std::string* error,
+                              std::vector<std::shared_ptr<const ParticleGpuDeviceBirths>>)
 {
     setError(error, "built without the GPU backend");
 
@@ -521,7 +538,8 @@ ParticleGpuState::recordAppend(gpu::GpuRecordContext&,
                                std::vector<gpu::TimelineValue>*,
                                std::string* error,
                                const ParticleGpuStagedBirths*,
-                               std::size_t)
+                               std::size_t,
+                               const ParticleGpuDeviceBirths*)
 {
     setError(error, "built without the GPU backend");
 
@@ -984,7 +1002,8 @@ ParticleGpuAppendEnum
 ParticleGpuState::stageBirths(std::vector<GeoDetail> births,
                               ParticleGpuStagedBirths* staged,
                               std::vector<gpu::TimelineValue>* waits,
-                              std::string* error)
+                              std::string* error,
+                              std::vector<std::shared_ptr<const ParticleGpuDeviceBirths>> device)
 {
     Impl& imp = *_imp;
     *staged = ParticleGpuStagedBirths();
@@ -993,16 +1012,20 @@ ParticleGpuState::stageBirths(std::vector<GeoDetail> births,
             return eParticleGpuAppendColumns;
         }
     }
+    device.resize(births.size());
     const std::size_t columnCount = imp.columns.size();
     std::size_t words = 0;
     std::size_t points = (std::size_t)imp.source.pointCount();
-    for (const GeoDetail& b : births) {
+    for (std::size_t i = 0; i < births.size(); ++i) {
         staged->blocks.push_back(words);
         staged->originBases.push_back(points);
-        words += (std::size_t)b.pointCount() * columnCount;
-        points += (std::size_t)b.pointCount();
+        if (!device[i]) {
+            words += (std::size_t)births[i].pointCount() * columnCount;
+        }
+        points += (std::size_t)births[i].pointCount();
     }
     staged->births = std::move(births);
+    staged->device = std::move(device);
     if ((words == 0) || ((std::uint64_t)words * sizeof(std::uint32_t) > imp.maxBytes)) {
         return eParticleGpuAppended;
     }
@@ -1013,6 +1036,9 @@ ParticleGpuState::stageBirths(std::vector<GeoDetail> births,
         geoParallelFor(
             staged->births.size(), [&](std::size_t i) {
                 const std::size_t born = (std::size_t)staged->births[i].pointCount();
+                if (staged->device[i]) {
+                    return;
+                }
                 stageRows(*this, staged->births[i], 0, born, staged->originBases[i], born, host->data() + staged->blocks[i]);
             },
             2);
@@ -1076,8 +1102,9 @@ ParticleGpuState::appendStagedBirths(gpu::GpuRecordContext& context,
     if (joined != eParticleGpuAppended) {
         return joined;
     }
+    const ParticleGpuDeviceBirths* const device = (index < staged.device.size()) ? staged.device[index].get() : nullptr;
     const ParticleGpuAppendEnum recorded = recordAppend(context, births, 0, (std::size_t)births.pointCount(), staged.originBases[index], waits, error,
-                                                        staged.staging ? &staged : nullptr, staged.blocks[index]);
+                                                        (staged.staging && !device) ? &staged : nullptr, staged.blocks[index], device);
     if (recorded == eParticleGpuAppended) {
         imp.source = std::move(next);
     }
@@ -1094,7 +1121,8 @@ ParticleGpuState::recordAppend(gpu::GpuRecordContext& context,
                                std::vector<gpu::TimelineValue>* waits,
                                std::string* error,
                                const ParticleGpuStagedBirths* staged,
-                               std::size_t block)
+                               std::size_t block,
+                               const ParticleGpuDeviceBirths* device)
 {
     Impl& imp = *_imp;
     if (born == 0) {
@@ -1126,6 +1154,13 @@ ParticleGpuState::recordAppend(gpu::GpuRecordContext& context,
 
         return words;
     };
+
+    // Every row of device births starts as the first, but for its origin.
+    std::vector<std::uint32_t> defaults;
+    if (device) {
+        defaults.assign(columnCount, 0u);
+        stageRows(*this, rows, first, 1, 0, 1, defaults.data());
+    }
 
     const auto started = std::chrono::steady_clock::now();
     std::size_t at = 0;
@@ -1170,6 +1205,66 @@ ParticleGpuState::recordAppend(gpu::GpuRecordContext& context,
             }
             chunk.data = std::move(data);
             chunk.capacity = (std::uint32_t)capacity;
+        }
+
+        if (device) {
+            gpu::GpuBuffer* defaultBuffer = nullptr;
+            gpu::GpuBuffer* sliceBuffer = nullptr;
+            st = context.scratch(VkDeviceSize(columnCount * sizeof(std::uint32_t)), defaultBuffer);
+            if (st && !defaultBuffer) {
+                st.result = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+            }
+            for (std::size_t from = 0; st && (from < columnCount); from += kUpdateWords) {
+                const std::size_t part = std::min(kUpdateWords, columnCount - from);
+                st = context.updateBuffer(*defaultBuffer, VkDeviceSize(from * sizeof(std::uint32_t)),
+                                          std::as_bytes(std::span<const std::uint32_t>(defaults.data() + from, part)));
+            }
+            ParticleGpuBirthSliceParams slice;
+            slice.take = (std::uint32_t)take;
+            slice.stride = chunk.capacity;
+            slice.row = kFillRow;
+            slice.words = (std::uint32_t)(take * columnCount);
+            slice.first = (std::uint32_t)at;
+            slice.item = 0;
+            slice.originColumn = (std::uint32_t)imp.origin;
+            slice.originBase = (std::uint32_t)(originBase + at);
+            if (st) {
+                st = context.scratch(VkDeviceSize(sizeof slice), sliceBuffer);
+                if (st && !sliceBuffer) {
+                    st.result = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+                }
+            }
+            if (st) {
+                st = context.updateBuffer(*sliceBuffer, 0, std::as_bytes(std::span(&slice, 1)));
+            }
+            if (st) {
+                const std::uint32_t threads = slice.words;
+                st = context.dispatch(gpu::GpuKernelId::particles_birth_defaults,
+                                      { &chunk.data.buffer(), &chunk.meta.buffer(), sliceBuffer, defaultBuffer, defaultBuffer, defaultBuffer, defaultBuffer },
+                                      std::span<const std::byte>(), { std::min(threads, kFillRow), (threads + kFillRow - 1) / kFillRow, 1u });
+            }
+            if (!st) {
+                return failed("the GPU could not record the births", st);
+            }
+            context.computeBarrier();
+            ParticleGpuChunk view;
+            view.data = &chunk.data.buffer();
+            view.meta = &chunk.meta.buffer();
+            view.capacity = chunk.capacity;
+            view.bound = chunk.bound;
+            if (!device->record(context, view, at, take, error)) {
+                return eParticleGpuAppendFailed;
+            }
+            context.computeBarrier();
+            st = context.dispatch(gpu::GpuKernelId::particles_append_count, { &chunk.data.buffer(), &chunk.meta.buffer(), defaultBuffer, sliceBuffer },
+                                  std::span<const std::byte>(), { 1u, 1u, 1u });
+            context.computeBarrier();
+            if (!st) {
+                return failed("the GPU could not record the births", st);
+            }
+            chunk.bound = (std::uint32_t)needed;
+            at += take;
+            continue;
         }
 
         std::shared_ptr<gpu::GpuBufferHandle> staging;

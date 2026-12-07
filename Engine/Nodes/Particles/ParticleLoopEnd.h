@@ -49,9 +49,15 @@
 #define kParticleLoopEndParamIntegrator "integrator"
 #define kParticleLoopEndParamSpace "space"
 
+namespace gpu {
+struct TimelineValue;
+}
+
 NATRON_NAMESPACE_ENTER
 
 class NanoVdbDeviceGridCache;
+class ParticleGpuBirthFrame;
+class ParticleGpuDeviceBirths;
 class ParticleGpuEmitter;
 
 /**
@@ -156,6 +162,9 @@ private:
      * each substep, as the substeps would give them one after the other from @p schema, the
      * births schema the frame starts from. Each substep reads its parameters and inputs under its
      * own context on this thread; the births themselves are placed on the global thread pool.
+     * With @p frame, the emitters that can place their births on the device do: their births
+     * hold only defaults, @p device has what writes them at the same index, null for the others,
+     * and @p waits what their upload waits on.
      **/
     FrameBirthsEnum sampleFrameBirths(const FrameSolve& solve,
                                       const std::vector<ParticleGpuEmitter*>& emitters,
@@ -163,7 +172,10 @@ private:
                                       const AbortableRenderInfoPtr& render,
                                       const std::function<bool()>& stopped,
                                       std::vector<GeoDetail>* births,
-                                      ParticleSolveProfile* profile) WARN_UNUSED_RETURN;
+                                      ParticleSolveProfile* profile,
+                                      ParticleGpuBirthFrame* frame = nullptr,
+                                      std::vector<std::shared_ptr<const ParticleGpuDeviceBirths>>* device = nullptr,
+                                      std::vector<gpu::TimelineValue>* waits = nullptr) WARN_UNUSED_RETURN;
     virtual FrameSolveEnum solveFrameElsewhere(const FrameSolve& solve,
                                                GeoDetailConstPtr* result) OVERRIDE FINAL WARN_UNUSED_RETURN;
     FrameSolveEnum solveFrameOnGpu(const FrameSolve& solve,

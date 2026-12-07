@@ -44,6 +44,9 @@
 
 NATRON_NAMESPACE_ENTER
 
+class ParticleGpuBirthFrame;
+class ParticleGpuBirthItem;
+
 /**
  * @brief What a node in the body of a particle solver does to the particles resident on the
  * device, in place of its renderGeometry(). A solver runs its body on the GPU only when every
@@ -154,11 +157,28 @@ public:
 
     /** @brief On the solve thread: shows the messages gpuEmit() would, @p born being whether the births succeeded. */
     virtual void report(bool born) = 0;
+
+    /**
+     * @brief Before prepare(), or before sample() again: lets sample() place the births on the
+     * device with @p frame, which outlives sample(), appending points that hold only their
+     * defaults to its particles and leaving deviceBirths() to write them. Null places them on the
+     * CPU, as do emitters that ignore it.
+     **/
+    virtual void useDevice(ParticleGpuBirthFrame* /*frame*/)
+    {
+    }
+
+    /** @brief After sample(): what writes the births on the device, or null when sample() wrote them. */
+    virtual std::shared_ptr<ParticleGpuBirthItem> deviceBirths() const
+    {
+        return std::shared_ptr<ParticleGpuBirthItem>();
+    }
 };
 
 /**
  * @brief A node in the body of a particle solver that gives birth to particles. With the body on
- * the GPU, the births are computed on the CPU and the particles born are uploaded.
+ * the GPU, the births are placed on the device when the emitter can, else computed on the CPU and the
+ * particles born are uploaded.
  **/
 class ParticleGpuEmitter {
 public:

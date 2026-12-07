@@ -59,6 +59,7 @@
 #include "Engine/Nodes/Loop/GeoSolverBegin.h"
 #include "Engine/Nodes/Loop/LoopBlock.h"
 #include "Engine/Nodes/Particles/ParticleCollide.h"
+#include "Engine/Nodes/Particles/ParticleGpuBirthTables.h"
 #include "Engine/Nodes/Particles/ParticleGpuForm.h"
 #include "Engine/Nodes/Particles/ParticleInteract.h"
 #include "Engine/ParallelRenderArgs.h"
@@ -238,6 +239,8 @@ profileJsonLine(const std::string& node,
     appendJsonNumber(&line, "wait_ms", profile.waitMs);
     appendJsonNumber(&line, "birth_cpu_ms", profile.birthCpuMs);
     appendJsonInteger(&line, "birth_batches", profile.birthBatches);
+    appendJsonInteger(&line, "gpu_births", profile.gpuBirths);
+    appendJsonInteger(&line, "birth_table_uploads", profile.birthTableUploads);
     appendJsonNumber(&line, "record_ms", profile.recordMs);
     appendJsonNumber(&line, "total_ms", profile.totalMs);
     line += profile.residentHit ? ",\"resident_hit\":true}\n" : ",\"resident_hit\":false}\n";
@@ -931,14 +934,26 @@ ParticleLoopEnd::sampleFrameBirths(const FrameSolve& solve,
                                    const AbortableRenderInfoPtr& render,
                                    const std::function<bool()>& stopped,
                                    std::vector<GeoDetail>* births,
-                                   ParticleSolveProfile* profile)
+                                   ParticleSolveProfile* profile,
+                                   ParticleGpuBirthFrame* frame,
+                                   std::vector<std::shared_ptr<const ParticleGpuDeviceBirths>>* device,
+                                   std::vector<gpu::TimelineValue>* waits)
 {
     births->clear();
+    if (device) {
+        device->clear();
+    }
+    if (!device || !waits) {
+        frame = nullptr;
+    }
     struct Item {
         std::unique_ptr<ParticleGpuBirths> births;
         std::unique_ptr<GeoDetailBuilder> particles;
+        // What the particles start from, for placing the births on the CPU after all.
+        std::unique_ptr<GeoDetail> start;
         std::string error;
         bool failed = false;
+        bool again = false;
     };
     const std::size_t perSubstep = emitters.size();
     const std::size_t count = (std::size_t)solve.substeps * perSubstep;
@@ -968,6 +983,9 @@ ParticleLoopEnd::sampleFrameBirths(const FrameSolve& solve,
             Item& item = items[(std::size_t)k * perSubstep + e];
             if (!emitters[e]->gpuBirths(args, &item.births, &item.error)) {
                 return outcome();
+            }
+            if (item.births) {
+                item.births->useDevice(frame);
             }
         }
     }
@@ -1009,6 +1027,9 @@ ParticleLoopEnd::sampleFrameBirths(const FrameSolve& solve,
             Item& item = items[(std::size_t)k * perSubstep + e];
             item.particles = std::make_unique<GeoDetailBuilder>(GeoDetail(seed.detail()));
             if (item.births) {
+                if (frame) {
+                    item.start = std::make_unique<GeoDetail>(seed.detail());
+                }
                 item.births->count(seed);
                 continue;
             }
@@ -1038,6 +1059,51 @@ ParticleLoopEnd::sampleFrameBirths(const FrameSolve& solve,
     }
     if (anyFailed()) {
         return eFrameBirthsFailed;
+    }
+
+    if (frame) {
+        std::vector<std::shared_ptr<ParticleGpuBirthItem>> placed;
+        for (Item& item : items) {
+            if (item.births && item.births->deviceBirths()) {
+                placed.push_back(item.births->deviceBirths());
+            }
+        }
+        std::string uploadError;
+        const bool uploaded = !placed.empty() && frame->upload(placed, waits, &uploadError);
+        if (uploaded) {
+            ++profile->transfers.birthUploads;
+        } else if (!placed.empty()) {
+            for (Item& item : items) {
+                if (item.births && item.births->deviceBirths() && item.start) {
+                    item.births->useDevice(nullptr);
+                    item.particles = std::make_unique<GeoDetailBuilder>(std::move(*item.start));
+                    item.again = true;
+                }
+            }
+            geoParallelFor(
+                count, [&](std::size_t i) {
+                    Item& item = items[i];
+                    if (item.again && !stopped()) {
+                        item.failed = !item.births->sample(*item.particles, stopped, &item.error);
+                    }
+                },
+                2);
+            if (stopped()) {
+                return eFrameBirthsStopped;
+            }
+            if (anyFailed()) {
+                return eFrameBirthsFailed;
+            }
+        }
+        for (Item& item : items) {
+            const std::shared_ptr<ParticleGpuBirthItem> onDevice = item.births ? item.births->deviceBirths() : nullptr;
+            if (onDevice) {
+                profile->gpuBirths += onDevice->births;
+            }
+            device->push_back(onDevice);
+        }
+        profile->birthTableUploads += frame->uploads();
+        profile->transfers.uploadBytes += frame->uploadBytes();
     }
     for (Item& item : items) {
         if (item.births) {
@@ -1237,8 +1303,10 @@ ParticleLoopEnd::solveFrameOnGpu(const FrameSolve& solve,
                 geoConformAttribute(schema, eGeoAttribClassDetail, desc).set<std::int32_t>(0, (std::int32_t)GeoParticleBirth::nextId(state->source()));
             }
             std::vector<GeoDetail> births;
+            std::vector<std::shared_ptr<const ParticleGpuDeviceBirths>> device;
+            const std::unique_ptr<ParticleGpuBirthFrame> frame = ParticleGpuBirthFrame::create(*state);
             const std::chrono::steady_clock::time_point birthStarted = std::chrono::steady_clock::now();
-            const FrameBirthsEnum sampled = sampleFrameBirths(solve, emitters, schema.finish(), render, stopped, &births, profile);
+            const FrameBirthsEnum sampled = sampleFrameBirths(solve, emitters, schema.finish(), render, stopped, &births, profile, frame.get(), &device, chain.uploads());
             profile->birthCpuMs += particleProfileMsSince(birthStarted);
             if (sampled == eFrameBirthsStopped) {
                 return eFrameSolveStopped;
@@ -1246,7 +1314,7 @@ ParticleLoopEnd::solveFrameOnGpu(const FrameSolve& solve,
             if (sampled != eFrameBirthsSampled) {
                 return stopped() ? eFrameSolveStopped : refuse(std::string());
             }
-            const ParticleGpuAppendEnum staging = state->stageBirths(std::move(births), &staged, chain.uploads(), &error);
+            const ParticleGpuAppendEnum staging = state->stageBirths(std::move(births), &staged, chain.uploads(), &error, std::move(device));
             if (staging == eParticleGpuAppendFailed) {
                 return refuse(error);
             }
@@ -1254,6 +1322,7 @@ ParticleLoopEnd::solveFrameOnGpu(const FrameSolve& solve,
             if (!batched) {
                 staged = ParticleGpuStagedBirths();
                 profile->birthBatches = 0;
+                profile->gpuBirths = 0;
             }
         }
     }

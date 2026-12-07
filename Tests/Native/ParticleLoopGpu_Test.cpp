@@ -78,6 +78,7 @@
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
 #include "Engine/Nodes/Geometry/GeoTransform.h"
 #include "Engine/Nodes/Geometry/GeoWrangle.h"
+#include "Engine/Nodes/Geometry/VDBFromPolygons.h"
 #include "Engine/Nodes/Loop/GeoSolverBegin.h"
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
 #include "Engine/Nodes/Particles/ParticleAttract.h"
@@ -88,6 +89,7 @@
 #include "Engine/Nodes/Particles/ParticleEmit.h"
 #include "Engine/Nodes/Particles/ParticleForce.h"
 #include "Engine/Nodes/Particles/ParticleForceCommon.h"
+#include "Engine/Nodes/Particles/ParticleGpuBirthTables.h"
 #include "Engine/Nodes/Particles/ParticleGpuForm.h"
 #include "Engine/Nodes/Particles/ParticleInteract.h"
 #include "Engine/Nodes/Particles/ParticleKill.h"
@@ -3969,6 +3971,40 @@ public:
     PerSubstepBirths& operator=(const PerSubstepBirths&) = delete;
 };
 
+// Places every birth on the CPU, whose births alone match per-substep births bit for bit.
+class CpuBirths {
+public:
+    CpuBirths()
+    {
+        ParticleGpuBirthTables::disableForTests(true);
+    }
+
+    ~CpuBirths()
+    {
+        ParticleGpuBirthTables::disableForTests(false);
+    }
+
+    CpuBirths(const CpuBirths&) = delete;
+    CpuBirths& operator=(const CpuBirths&) = delete;
+};
+
+// Places births as on a device without 64-bit integers.
+class NoInt64Births {
+public:
+    NoInt64Births()
+    {
+        ParticleGpuBirthTables::disableInt64ForTests(true);
+    }
+
+    ~NoInt64Births()
+    {
+        ParticleGpuBirthTables::disableInt64ForTests(false);
+    }
+
+    NoInt64Births(const NoInt64Births&) = delete;
+    NoInt64Births& operator=(const NoInt64Births&) = delete;
+};
+
 // Every point attribute of got holds the very bits of expected's, NaNs included.
 void
 expectIdenticalParticles(const GeoDetail& expected,
@@ -4075,6 +4111,7 @@ protected:
             return;
         }
         ForcedGpuPlacement placement;
+        CpuBirths cpuBirths;
         std::vector<GeoDetail> perSubstep;
         std::vector<ParticleSolveProfile> perSubstepProfiles;
         {
@@ -4182,6 +4219,7 @@ TEST_F(ParticleBirthBatchTest, AFramesBirthsGoUpOnce)
         return;
     }
     ForcedGpuPlacement placement;
+    CpuBirths cpuBirths;
     NodePtr sim = sourceAndGravity();
     ASSERT_TRUE(sim != NULL);
     setInt(sim, kGeoSolverEndParamSubsteps, 8);
@@ -4210,5 +4248,365 @@ TEST_F(ParticleBirthBatchTest, AFramesBirthsGoUpOnce)
         EXPECT_EQ(0u, profiles[i].birthBatches) << what;
         EXPECT_GE(profiles[i].transfers.birthUploads, 8u) << what;
     }
+#endif
+}
+
+class ParticleGpuBirthTest
+    : public ParticleBirthBatchTest {
+protected:
+#ifdef NATRON_HAVE_GPU
+    static void setBool(const NodePtr& node,
+                        const char* name,
+                        bool value)
+    {
+        KnobBoolPtr knob = std::dynamic_pointer_cast<KnobBool>(node->getKnobByName(name));
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(value);
+    }
+
+    static void setDoubles(const NodePtr& node,
+                           const char* name,
+                           const std::vector<double>& values)
+    {
+        KnobDoublePtr knob = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(name));
+        ASSERT_TRUE(knob != NULL) << name;
+        for (std::size_t d = 0; d < values.size(); ++d) {
+            knob->setValue(values[d], ViewSpec::all(), (int)d);
+        }
+    }
+
+    // sourceAndGravity() over 4 substeps, its particles born by emission from source instead of the grid.
+    NodePtr birthsFrom(const NodePtr& source,
+                       ParticleEmitEmissionEnum emission,
+                       GeoParticleSpaceEnum space = eGeoParticleSpace3D)
+    {
+        NodePtr sim = sourceAndGravity();
+        const NodePtr emit = emitter();
+
+        if (!sim || !source || !emit) {
+            return NodePtr();
+        }
+        const NodePtr grid = emit->getInput(1);
+        if (grid) {
+            disconnectNodes(grid, emit, true);
+        }
+        connectNodes(source, emit, 1, true);
+        setChoice(emit, kParticleEmitParamEmissionType, (int)emission);
+        setInt(sim, kGeoSolverEndParamSubsteps, 4);
+        setChoice(sim, kParticleLoopEndParamSpace, (int)space);
+
+        return sim;
+    }
+
+    NodePtr sphereVolume(bool fog)
+    {
+        NodePtr sphere = primitive(eGeoShapeSphere);
+        NodePtr vdb = add(PLUGINID_NATRON_VDBFROMPOLYGONS);
+
+        if (!sphere || !vdb) {
+            return NodePtr();
+        }
+        connectNodes(sphere, vdb, 0, true);
+        setDouble(vdb, kVDBFromPolygonsParamVoxelSize, 0.05);
+        setBool(vdb, kVDBFromPolygonsParamDistanceVDB, !fog);
+        setBool(vdb, kVDBFromPolygonsParamFogVDB, fog);
+
+        return vdb;
+    }
+
+    static std::string persistentMessage(const NodePtr& node)
+    {
+        QString message;
+        int type = -1;
+
+        node->getPersistentMessage(&message, &type, false);
+
+        return std::to_string(type) + ": " + message.toStdString();
+    }
+
+    /**
+     * @brief Solves frames 2 to 11 of sim on the CPU, then on the GPU: every frame matches, the
+     * emitter tells the same, and the device placed every birth when onDevice, else none.
+     **/
+    void expectGpuBirthsMatchTheCpu(const NodePtr& sim,
+                                    bool onDevice)
+    {
+        const int first = 2;
+        const int last = 11;
+        const NodePtr emit = emitter();
+        ASSERT_TRUE(emit != NULL);
+        ParticleGpuBirthTables::clear();
+        std::vector<GeoDetail> cpu;
+        std::vector<ParticleSolveProfile> cpuProfiles;
+        solveFrames(sim, first, last, &cpu, &cpuProfiles);
+        if (::testing::Test::HasFatalFailure()) {
+            return;
+        }
+        ASSERT_GT(cpu.back().pointCount(), (GeoIndex)0);
+        const std::string cpuMessage = persistentMessage(emit);
+
+        ForcedGpuContext gpu;
+        if (!gpu.installed()) {
+            reportNoGpu(gpu.reason());
+
+            return;
+        }
+        ForcedGpuPlacement placement;
+        std::vector<GeoDetail> frames;
+        std::vector<ParticleSolveProfile> profiles;
+        solveFrames(sim, first, last, &frames, &profiles);
+        if (::testing::Test::HasFatalFailure()) {
+            return;
+        }
+        for (int frame = first; frame <= last; ++frame) {
+            const std::size_t i = (std::size_t)(frame - first);
+            const std::string what = "frame " + std::to_string(frame);
+            const ParticleSolveProfile& profile = profiles[i];
+            EXPECT_TRUE(profile.gpu) << what;
+            EXPECT_GT(profile.births, 0u) << what;
+            EXPECT_EQ(cpuProfiles[i].births, profile.births) << what;
+            EXPECT_EQ(onDevice ? profile.births : 0u, profile.gpuBirths) << what;
+            EXPECT_TRUE(pointAttributeNames(cpu[i]) == pointAttributeNames(frames[i])) << what;
+            expectSameParticles(cpu[i], frames[i], what);
+            if (::testing::Test::HasFatalFailure()) {
+                return;
+            }
+        }
+        EXPECT_EQ(cpuMessage, persistentMessage(emit));
+    }
+
+    // Solves sim on the GPU from frame 2, one frame per entry of uploads, each placing every birth there
+    // and uploading as many tables as its entry.
+    void expectTableUploads(const NodePtr& sim,
+                            const std::vector<std::uint64_t>& uploads)
+    {
+        std::vector<GeoDetail> frames;
+        std::vector<ParticleSolveProfile> profiles;
+        solveFrames(sim, 2, 1 + (int)uploads.size(), &frames, &profiles);
+        if (::testing::Test::HasFatalFailure()) {
+            return;
+        }
+        for (std::size_t i = 0; i < profiles.size(); ++i) {
+            const std::string what = "frame " + std::to_string(2 + (int)i);
+            EXPECT_TRUE(profiles[i].gpu) << what;
+            EXPECT_GT(profiles[i].births, 0u) << what;
+            EXPECT_EQ(profiles[i].births, profiles[i].gpuBirths) << what;
+            EXPECT_EQ(uploads[i], profiles[i].birthTableUploads) << what;
+        }
+    }
+#endif // NATRON_HAVE_GPU
+};
+
+TEST_F(ParticleGpuBirthTest, BirthTablesUploadOncePerSourceChange)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    ForcedGpuContext gpu;
+    if (!gpu.installed()) {
+        reportNoGpu(gpu.reason());
+
+        return;
+    }
+    ForcedGpuPlacement placement;
+    ParticleGpuBirthTables::clear();
+    NodePtr sim = sourceAndGravity();
+    ASSERT_TRUE(sim != NULL);
+    setInt(sim, kGeoSolverEndParamSubsteps, 4);
+    const std::uint64_t before = ParticleGpuBirthTables::uploadCount();
+    expectTableUploads(sim, { 1, 0, 0, 0 });
+    if (::testing::Test::HasFatalFailure()) {
+        return;
+    }
+    // Solving again from the start reads the table still there.
+    expectTableUploads(sim, { 0, 0, 0, 0 });
+    if (::testing::Test::HasFatalFailure()) {
+        return;
+    }
+    EXPECT_EQ(before + 1, ParticleGpuBirthTables::uploadCount());
+
+    const NodePtr source = emitter();
+    ASSERT_TRUE(source != NULL);
+    const NodePtr grid = source->getInput(1);
+    ASSERT_TRUE(grid != NULL);
+    setDoubles(grid, kGeoPrimitiveParamGridSize, { 2.5, 1.5 });
+    expectTableUploads(sim, { 1, 0, 0, 0 });
+    EXPECT_EQ(before + 2, ParticleGpuBirthTables::uploadCount());
+#endif
+}
+
+TEST_F(ParticleGpuBirthTest, AnAnimatedSourceUploadsItsEndpointsPerFrame)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    ForcedGpuContext gpu;
+    if (!gpu.installed()) {
+        reportNoGpu(gpu.reason());
+
+        return;
+    }
+    ForcedGpuPlacement placement;
+    ParticleGpuBirthTables::clear();
+    NodePtr sim = sourceAndGravity();
+    ASSERT_TRUE(sim != NULL);
+    setInt(sim, kGeoSolverEndParamSubsteps, 4);
+    const NodePtr source = emitter();
+    ASSERT_TRUE(source != NULL);
+    const NodePtr grid = source->getInput(1);
+    ASSERT_TRUE(grid != NULL);
+    KnobDoublePtr size = std::dynamic_pointer_cast<KnobDouble>(grid->getKnobByName(kGeoPrimitiveParamGridSize));
+    ASSERT_TRUE(size != NULL);
+    for (int frame = 1; frame <= 7; ++frame) {
+        for (int d = 0; d < 2; ++d) {
+            size->setValueAtTime((double)frame, 1. + 0.5 * (double)(frame - 1) * (double)(d + 1), ViewSpec::all(), d);
+        }
+    }
+    std::vector<GeoDetail> frames;
+    std::vector<ParticleSolveProfile> profiles;
+    solveFrames(sim, 2, 7, &frames, &profiles);
+    if (::testing::Test::HasFatalFailure()) {
+        return;
+    }
+    // Each frame's births read the source at the frame before and at the frame, whose table the
+    // next frame reads again: every endpoint goes up once.
+    std::uint64_t total = 0;
+    for (std::size_t i = 0; i < profiles.size(); ++i) {
+        const std::string what = "frame " + std::to_string(2 + (int)i);
+        EXPECT_TRUE(profiles[i].gpu) << what;
+        EXPECT_GT(profiles[i].births, 0u) << what;
+        EXPECT_EQ(profiles[i].births, profiles[i].gpuBirths) << what;
+        EXPECT_GE(profiles[i].birthTableUploads, 1u) << what;
+        EXPECT_LE(profiles[i].birthTableUploads, i == 0 ? 2u : 1u) << what;
+        total += profiles[i].birthTableUploads;
+    }
+    EXPECT_EQ((std::uint64_t)profiles.size() + 1, total);
+#endif
+}
+
+TEST_F(ParticleGpuBirthTest, GpuBirthsMatchTheCpuPoints)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    NodePtr sim = birthsFrom(primitive(eGeoShapeSphere), eParticleEmitEmissionPoints);
+    ASSERT_TRUE(sim != NULL);
+    setDoubles(emitter(), kParticleEmitParamVelocityVariance, { 0.5, 0.25, 0.75 });
+    expectGpuBirthsMatchTheCpu(sim, true);
+#endif
+}
+
+TEST_F(ParticleGpuBirthTest, GpuBirthsMatchTheCpuSurface)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    NodePtr sim = birthsFrom(primitive(eGeoShapeSphere), eParticleEmitEmissionSurface);
+    ASSERT_TRUE(sim != NULL);
+    setDoubles(emitter(), kParticleEmitParamVelocityVariance, { 0.5, 0.25, 0.75 });
+    expectGpuBirthsMatchTheCpu(sim, true);
+#endif
+}
+
+TEST_F(ParticleGpuBirthTest, GpuBirthsMatchTheCpuCurves)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    NodePtr curves = wrangle(NodePtr(),
+                             "int a = addpoint(0, {0, 0, 0});\n"
+                             "int b = addpoint(0, {2, 0, 0});\n"
+                             "int c = addpoint(0, {2, 1, 0.5});\n"
+                             "int d = addpoint(0, {-1, 1, 0});\n"
+                             "int q = addprim(0, \"polyline\", a, b);\n"
+                             "int v = addvertex(0, q, c);\n"
+                             "int r = addprim(0, \"polyline\", d, a);\n");
+    ASSERT_TRUE(curves != NULL);
+    setChoice(curves, kGeoWrangleParamRunOver, 3);
+    NodePtr sim = birthsFrom(curves, eParticleEmitEmissionCurves);
+    ASSERT_TRUE(sim != NULL);
+    expectGpuBirthsMatchTheCpu(sim, true);
+#endif
+}
+
+TEST_F(ParticleGpuBirthTest, GpuBirthsMatchTheCpuVolumeSdf)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    NodePtr sim = birthsFrom(sphereVolume(false), eParticleEmitEmissionVolume);
+    ASSERT_TRUE(sim != NULL);
+    setChoice(emitter(), kParticleEmitParamVolumeMode, (int)eParticleEmitVolumeInsideSdf);
+    expectGpuBirthsMatchTheCpu(sim, true);
+#endif
+}
+
+TEST_F(ParticleGpuBirthTest, GpuBirthsMatchTheCpuVolumeFog)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    NodePtr sim = birthsFrom(sphereVolume(true), eParticleEmitEmissionVolume);
+    ASSERT_TRUE(sim != NULL);
+    setChoice(emitter(), kParticleEmitParamVolumeMode, (int)eParticleEmitVolumeFogDensity);
+    expectGpuBirthsMatchTheCpu(sim, true);
+#endif
+}
+
+TEST_F(ParticleGpuBirthTest, GpuBirthsMatchTheCpuAffineVolume)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    NodePtr volume = sphereVolume(false);
+    NodePtr transform = add(PLUGINID_NATRON_GEOTRANSFORM);
+    ASSERT_TRUE(volume != NULL && transform != NULL);
+    connectNodes(volume, transform, 0, true);
+    setDoubles(transform, kGeoTransformParamTranslate, { 0.5, -0.25, 1. });
+    setDoubles(transform, kGeoTransformParamRotate, { 30., 20., 10. });
+    setDoubles(transform, kGeoTransformParamScale, { 1.5, 0.7, 1.2 });
+    NodePtr sim = birthsFrom(transform, eParticleEmitEmissionVolume);
+    ASSERT_TRUE(sim != NULL);
+    setChoice(emitter(), kParticleEmitParamVolumeMode, (int)eParticleEmitVolumeInsideSdf);
+    expectGpuBirthsMatchTheCpu(sim, true);
+#endif
+}
+
+TEST_F(ParticleGpuBirthTest, GpuBirthsMatchTheCpuIn2D)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    NodePtr sim = birthsFrom(primitive(eGeoShapeSphere), eParticleEmitEmissionSurface, eGeoParticleSpace2D);
+    ASSERT_TRUE(sim != NULL);
+    setDoubles(emitter(), kParticleEmitParamPixelVelocityVariance, { 20., 10. });
+    expectGpuBirthsMatchTheCpu(sim, true);
+#endif
+}
+
+TEST_F(ParticleGpuBirthTest, AnUnsupportedInheritedAttributeBirthsOnTheCpu)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    NodePtr tagged = wrangle(primitive(eGeoShapeGrid), "i@tag = @ptnum;");
+    ASSERT_TRUE(tagged != NULL);
+    NodePtr sim = birthsFrom(tagged, eParticleEmitEmissionPoints);
+    ASSERT_TRUE(sim != NULL);
+    setString(emitter(), kParticleEmitParamInheritAttributes, "tag");
+    expectGpuBirthsMatchTheCpu(sim, false);
+#endif
+}
+
+TEST_F(ParticleGpuBirthTest, NoInt64BirthsOnTheCpu)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    NoInt64Births noInt64;
+    NodePtr sim = sourceAndGravity();
+    ASSERT_TRUE(sim != NULL);
+    setInt(sim, kGeoSolverEndParamSubsteps, 4);
+    expectGpuBirthsMatchTheCpu(sim, false);
 #endif
 }

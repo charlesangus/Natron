@@ -196,7 +196,7 @@ Member of F43 - USD Asset Pipeline: branches off and merges into `feature/f43-us
 
 ## Phase 585.4: Tags and stars
 
-- [ ] M585.P4.T1 — Star toggle, tag editor and sidecar writes
+- [x] M585.P4.T1 — Star toggle, tag editor and sidecar writes
   - files: `Gui/AssetGalleryPanel.cpp`, `Gui/AssetGalleryTagDialog.{h,cpp}` (new), `Gui/AssetGalleryDelegate.cpp`, `Tests/gui/m585_asset_gallery.py`
   - approach:
     - Stars: clicking the star overlay, the context menu entry "Star"/"Unstar", or `Ctrl+B` toggles the star on the selection.

@@ -58,31 +58,31 @@ namespace {
         key.push_back(std::bit_cast<uint64_t>(value));
     }
 
-    std::vector<uint64_t>
-    cacheKey(const Settings& s)
-    {
-        const Optics::ApertureParams& a = s.aperture;
-        std::vector<uint64_t> key;
-        key.reserve(40);
-        const double values[] = {
-            a.sizeX, a.sizeY, (double)a.blades, a.roundness, a.rotation, a.softness,
-            a.gratingStrength, a.gratingDensity, a.gratingLength, a.gratingWidth, a.gratingSoftness,
-            a.scratchesStrength, a.scratchesDensity, a.scratchesLength, a.scratchesWidth,
-            a.scratchesRotation, a.scratchesRotationVariation, a.scratchesSoftness,
-            a.scratchesParallaxX, a.scratchesParallaxY,
-            a.dustStrength, a.dustDensity, a.dustRadius, a.dustSoftness, a.dustParallaxX, a.dustParallaxY,
-            a.imageStrength, a.imageSizeX, a.imageSizeY, a.imageBlack, a.imageWhite,
-            (double)s.resolution, s.distance, s.vignette
-        };
-        for (const double v : values) {
-            appendBits(key, v);
-        }
-        key.push_back(s.imageKey ? s.imageKey : hashImage(s.image));
-
-        return key;
-    }
-
 } // namespace
+
+std::vector<uint64_t>
+cacheKey(const Settings& s)
+{
+    const Optics::ApertureParams& a = s.aperture;
+    std::vector<uint64_t> key;
+    key.reserve(40);
+    const double values[] = {
+        a.sizeX, a.sizeY, (double)a.blades, a.roundness, a.rotation, a.softness,
+        a.gratingStrength, a.gratingDensity, a.gratingLength, a.gratingWidth, a.gratingSoftness,
+        a.scratchesStrength, a.scratchesDensity, a.scratchesLength, a.scratchesWidth,
+        a.scratchesRotation, a.scratchesRotationVariation, a.scratchesSoftness,
+        a.scratchesParallaxX, a.scratchesParallaxY,
+        a.dustStrength, a.dustDensity, a.dustRadius, a.dustSoftness, a.dustParallaxX, a.dustParallaxY,
+        a.imageStrength, a.imageSizeX, a.imageSizeY, a.imageBlack, a.imageWhite,
+        (double)s.resolution, s.distance, s.vignette
+    };
+    for (const double v : values) {
+        appendBits(key, v);
+    }
+    key.push_back(s.imageKey ? s.imageKey : hashImage(s.image));
+
+    return key;
+}
 
 double
 stopScale(double fStop)

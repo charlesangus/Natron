@@ -2,12 +2,19 @@
 
 #include "GpuBuffer.h"
 #include "GpuDevice.h"
+#include "GpuTexture.h"
 
 #include "Engine/Nodes/Generator/LensFlareGhosts.h"
 #include "Engine/Optics/Trace.h"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
+#include <list>
+#include <memory>
+#include <mutex>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -248,6 +255,8 @@ struct GpuLensFlareTrace {
     GpuBuffer rays;
     // In grid order: where each grid's vertices and triangles start.
     std::vector<GpuLensFlareGhost> ghostRecords;
+    // In grid order: each grid's GhostGrid::ghostIndex.
+    std::vector<int> ghostIndices;
     uint32_t ghostCount = 0;
     uint32_t vertexTotal = 0;
     uint32_t triangleTotal = 0;
@@ -301,6 +310,7 @@ struct GpuLensFlareTriangles {
     // One VkDrawIndexedIndirectCommand per ghost: its kept triangles, instanceCount instances, firstIndex
     // 3 * triangleOffset and vertexOffset 0.
     GpuBuffer commands;
+    uint32_t instanceCount = 0;
 };
 
 // Records LensFlareGhosts::buildGhostMesh's triangle weights and housing cull over a trace, the compaction of the kept
@@ -311,5 +321,150 @@ GpuStatus recordLensFlareTriangles(GpuRecordContext& ctx,
                                    const NATRON_NAMESPACE::LensFlareGhosts::TriangleSettings& settings,
                                    uint32_t instanceCount,
                                    GpuLensFlareTriangles& out);
+
+// LensFlareRaster::RasterSettings, which NatronGpu cannot include.
+struct GpuLensFlareRasterSettings {
+    NATRON_NAMESPACE::LensFlareGhosts::FilmFormat format;
+    double sensorWidthMm = 36.;
+    double pixelAspectRatio = 1.;
+    double renderScale = 1.;
+    // Pixels [windowX1, windowX2) x [windowY1, windowY2) at renderScale.
+    int windowX1 = 0;
+    int windowY1 = 0;
+    int windowX2 = 0;
+    int windowY2 = 0;
+    double stopScale = 1.;
+    int subWavelengths = 1;
+    bool supersample = false;
+    bool wireframe = false;
+    // A GhostGrid::ghostIndex; -1 draws every ghost.
+    int isolateGhost = -1;
+};
+
+// LensFlareRaster::sampleCount.
+inline uint32_t
+lensFlareSampleCount(uint32_t wavelengthCount, int subWavelengths)
+{
+    if (wavelengthCount <= 1) {
+        return wavelengthCount;
+    }
+    return (wavelengthCount - 1) * (uint32_t)std::max(subWavelengths, 1) + 1;
+}
+
+// Mirrors RasterPass in Kernels/lensflare_raster.slang.
+struct GpuLensFlareRasterPass {
+    // The film map x = mapX[0] * mm + mapX[2], each factor carried as the float of it and the float of its remainder.
+    float mapX[4] = {};
+    float mapY[4] = {};
+    float clipScale[2] = {};
+    float stopScale = 1.f;
+    uint32_t subWavelengths = 1;
+    uint32_t imageWidth = 0;
+    uint32_t imageHeight = 0;
+    uint32_t slotBase = 0;
+    uint32_t reserved = 0;
+};
+static_assert(sizeof(GpuLensFlareRasterPass) == 64);
+
+// Mirrors DownsamplePass in Kernels/lensflare_downsample.slang.
+struct GpuLensFlareDownsamplePass {
+    uint32_t width = 0;
+    uint32_t height = 0;
+};
+
+// The ghosts of a trace drawn over the window.
+struct GpuLensFlareRaster {
+    // At twice the window's size when supersampling.
+    std::unique_ptr<GpuTexture> attachment;
+    // The attachment's texels, when supersampling.
+    GpuBuffer supersampled;
+    // width x height RGBA floats, row windowY1 first; alpha is 0.
+    GpuBuffer image;
+    // The draws' sample weights and, without a ghost image, the empty one they bind.
+    GpuBuffer colours;
+    GpuBuffer noImage;
+    uint32_t width = 0;
+    uint32_t height = 0;
+};
+
+// Records LensFlareRaster::rasteriseGhosts of every ghost of trace with the weights of triangles: an indexed indirect
+// draw of its commands into an RGBA32F attachment with additive blending, one instance per sample, and with
+// supersampling a compute pass averaging each 2x2 block. colours holds one RGB weight per sample, as
+// LensFlareRaster::sampleColours gives them, and triangles must have been recorded with that many instances. image,
+// when not null, is the ghost aperture image of imageWidth x imageHeight floats. The trace and the triangles must be
+// ordered before this by a computeBarrier() when recorded on the same context; out.image is visible to later
+// dispatches and to the host once the work is done. Raster contexts only; refused without rasterFloatBlend.
+GpuStatus recordLensFlareRaster(GpuRecordContext& ctx,
+                                const GpuLensFlareTrace& trace,
+                                const GpuLensFlareTriangles& triangles,
+                                const GpuBuffer* image,
+                                uint32_t imageWidth,
+                                uint32_t imageHeight,
+                                const std::vector<std::array<double, 3>>& colours,
+                                const GpuLensFlareRasterSettings& settings,
+                                GpuLensFlareRaster& out);
+
+// LensFlareGhostImage::Settings past the aperture, which the caller turns into aperture tables, and its constants.
+struct GpuLensFlareGhostImageSettings {
+    // A power of two up to kGpuFftMaxSize.
+    uint32_t resolution = 1024;
+    double distance = 2.;
+    double vignette = 0.1;
+    double wavelengthMetres = 560e-9;
+    double windowMetres = 0.1;
+};
+
+// Mirrors GhostImagePass in Kernels/lensflare_ghostimage.slang.
+struct GpuLensFlareGhostImagePass {
+    uint32_t size = 0;
+    uint32_t tableWidth = 0;
+    float margin = 0.f;
+    float inner = 0.f;
+};
+
+// LensFlareGhostImage::fresnelIntensity's transfer by |frequency index| along x and y: (resolution / 2 + 1)^2
+// interleaved complex values, rows along y, rounded to float as the CPU rounds them.
+std::vector<float> lensFlareGhostImageTransfer(const GpuLensFlareGhostImageSettings& settings);
+
+// Records LensFlareGhostImage::renderGhostImage into out, resolution x resolution floats: the aperture mask of
+// apertureTables (Optics::buildApertureTables() for a resolution x resolution frame) with apertureImage as in
+// recordAperture(), its forward FFT, the transfer, the inverse FFT, the squared magnitude over its maximum and the
+// fade. The intermediates are scratch buffers of ctx's pool, which it needs. Refused for a resolution the GPU FFT
+// rejects. Nothing orders this against later work.
+GpuStatus recordLensFlareGhostImage(GpuRecordContext& ctx,
+                                    std::span<const uint32_t> apertureTables,
+                                    const GpuBuffer* apertureImage,
+                                    const GpuLensFlareGhostImageSettings& settings,
+                                    const GpuBuffer& out);
+
+// The most recently used ghost images on the device, up to a count, keyed as LensFlareGhostImage::Cache keys them.
+// Safe to call from several threads. Cleared before its device is destroyed.
+class GpuLensFlareGhostImageCache {
+public:
+    explicit GpuLensFlareGhostImageCache(size_t capacity = 4);
+
+    // The image of key, made the most recent; null on a miss.
+    std::shared_ptr<const GpuBuffer> find(const std::vector<uint64_t>& key);
+    // Adds or replaces the image of key once the work that renders it is done, dropping the least recent past the
+    // capacity.
+    void insert(const std::vector<uint64_t>& key, std::shared_ptr<const GpuBuffer> image);
+
+    size_t size() const;
+    uint64_t hits() const;
+    uint64_t misses() const;
+    void clear();
+
+private:
+    struct Entry {
+        std::vector<uint64_t> key;
+        std::shared_ptr<const GpuBuffer> image;
+    };
+
+    mutable std::mutex mutex_;
+    size_t capacity_;
+    std::list<Entry> entries_;
+    uint64_t hits_ = 0;
+    uint64_t misses_ = 0;
+};
 
 } // namespace gpu

@@ -242,5 +242,11 @@ TEST_F(RotoOverlayDrawSpeedTest, UnchangedRedrawOf500SelectedShapes)
               << ", first redraw " << firstMs << " ms, unchanged redraw median " << medianMs
               << " ms (min " << unchanged.front() << ", max " << unchanged.back() << "), unchanged tools median "
               << toolsMedianMs << " ms" << std::endl;
-    EXPECT_LE(medianMs, 8.);
+#ifdef NDEBUG
+    const double boundMs = 8.;
+#else
+    // Looser bound for unoptimised builds with asserts.
+    const double boundMs = 20.;
+#endif
+    EXPECT_LE(medianMs, boundMs);
 }

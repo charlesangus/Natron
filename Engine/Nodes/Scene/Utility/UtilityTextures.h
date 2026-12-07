@@ -29,6 +29,7 @@
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
 #include <atomic>
+#include <cstddef>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -38,6 +39,7 @@
 #include <vector>
 
 #include <pxr/base/gf/vec4f.h>
+#include <pxr/imaging/hio/types.h>
 
 #include "Global/Macros.h"
 
@@ -92,10 +94,18 @@ public:
     ~UtilityTexturePool();
 
     // Null when the asset could not be read, which failures() then names, or when stop ended the load,
-    // which leaves the asset unloaded for the next acquire() to load.
+    // which leaves the asset unloaded for the next acquire() to load. A load splits its work over up to threads
+    // threads of the global pool; 0 takes the calling task's thread budget.
     UtilityTextureAssetConstPtr acquire(const std::string& asset,
                                         UtilityTextureRef::ColorSpace colorSpace,
-                                        const std::atomic<bool>* stop = nullptr);
+                                        const std::atomic<bool>* stop = nullptr,
+                                        int threads = 0);
+    // Loads every asset of keys not yet held, several at once on up to threads threads of the global pool, as
+    // acquire() would load each, so that the acquire() of each that follows finds it held. Returns false when stop
+    // ended it.
+    bool prefetch(const std::set<Key>& keys,
+                  const std::atomic<bool>* stop = nullptr,
+                  int threads = 0);
     // Drops every asset not in keys, failures included.
     void retainOnly(const std::set<Key>& keys);
     // One line per asset that could not be read, naming it.
@@ -106,7 +116,8 @@ public:
     static UtilityTextureImageConstPtr loadImage(const std::string& path,
                                                  UtilityTextureRef::ColorSpace colorSpace,
                                                  std::string* error,
-                                                 const std::atomic<bool>* stop = nullptr);
+                                                 const std::atomic<bool>* stop = nullptr,
+                                                 int threads = 0);
 
 private:
     struct Entry {
@@ -119,6 +130,22 @@ private:
 };
 
 typedef std::shared_ptr<UtilityTexturePool> UtilityTexturePoolPtr;
+
+/**
+ * @brief Converts pixelCount pixels of components channels of type, packed as HioImage reads them, to linear RGBA
+ * texels as UtilityTexturePool::loadImage() does, on up to threads threads of the global pool, 0 taking the calling
+ * task's budget. decode takes colour channels through the sRGB transfer, never alpha. Sets translucent to whether a
+ * texel's alpha is below 1, and returns false, leaving the texels partly written, when stop ended it.
+ **/
+bool utilityConvertTexels(const unsigned char* pixels,
+                          std::size_t pixelCount,
+                          PXR_NS::HioType type,
+                          int components,
+                          bool decode,
+                          PXR_NS::GfVec4f* texels,
+                          bool* translucent,
+                          const std::atomic<bool>* stop = nullptr,
+                          int threads = 0);
 
 NATRON_NAMESPACE_EXIT
 

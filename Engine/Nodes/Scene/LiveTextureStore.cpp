@@ -38,6 +38,7 @@
 #include <limits>
 #include <new>
 #include <stdexcept>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -946,96 +947,154 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
     const auto isAborted = [&aborted]() { return aborted && aborted(); };
     int numFailed = 0;
     bool gaveUp = false;
+    std::vector<const LiveTextureSource*> pending;
     for (const LiveTextureSource& source : sources) {
-        const std::string uri = source.getUri(frame);
-        {
-            std::unique_lock<std::mutex> lock(_mutex);
-            // Another consumer rendering the same texture: wait for it rather than render twice.
-            const auto idle = [&]() { return _rendering.find(uri) == _rendering.end(); };
-            if (!idle()) {
-                const utilityProfile::Span waited("live_texture_wait", [&source]() { return source.nodeName; });
-
-                while (!idle() && !isAborted()) {
-                    _rendered.wait_for(lock, kAbortPoll);
-                }
-            }
-            if (!idle()) {
-                gaveUp = true;
-                break;
-            }
-            std::map<std::string, Entry>::iterator found = _entries.find(uri);
-            if (found != _entries.end()) {
-                _uses.splice(_uses.begin(), _uses, found->second.use);
-                addConsumerLocked(uri, source.consumer);
-                continue;
-            }
-            _rendering.insert(uri);
-        }
-
-        // On a thread of its own: a render resets the render state of the thread it runs on, and
-        // the caller may be in the middle of a render of its own (USDRender).
-        std::string failure;
-        LiveTextureBufferConstPtr buffer;
-        const AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
-        std::promise<void> finished;
-        std::future<void> done = finished.get_future();
-        {
-            const utilityProfile::Span timed("live_texture_render", [&source]() { return source.nodeName; });
-
-            std::thread renderer([&]() {
-                try {
-                    buffer = renderSource(source, source.getSourceFrame(frame), kLiveTextureView, abortInfo, &failure);
-                } catch (const std::exception& e) {
-                    buffer.reset();
-                    failure = e.what();
-                } catch (...) {
-                    buffer.reset();
-                    failure = "an unknown error occurred";
-                }
-                finished.set_value();
-            });
-            // aborted reads the caller's render state, so it is asked here, on the caller's thread.
-            while (aborted && (done.wait_for(kAbortPoll) != std::future_status::ready)) {
-                if (!abortInfo->isAborted() && aborted()) {
-                    abortInfo->setAborted();
-                }
-            }
-            renderer.join();
-        }
-        // A render stopped half way says nothing about the texture, so it is neither kept nor
-        // recorded as failed, and the next prepare() renders it again.
-        const bool stopped = abortInfo->isAborted();
-        if (stopped) {
-            buffer.reset();
-        }
-        if (buffer) {
-            insert(uri, buffer);
-        }
-        {
-            std::lock_guard<std::mutex> lock(_mutex);
-            _rendering.erase(uri);
-            if (buffer) {
-                _failures.erase(uri);
-                addConsumerLocked(uri, source.consumer);
-            } else if (!stopped) {
-                recordFailureLocked(uri, failure);
-            }
-        }
-        _rendered.notify_all();
-
-        if (!buffer && !stopped) {
-            ++numFailed;
-            const NodePtr consumer = source.consumer.lock();
-            if (consumer) {
-                consumer->setPersistentMessage(eMessageTypeWarning, fallbackWarning(uri, failure));
-            }
-        }
-        if (stopped || isAborted()) {
+        pending.push_back(&source);
+    }
+    while (!pending.empty() && !gaveUp) {
+        if (isAborted()) {
             gaveUp = true;
             break;
         }
-    }
+        // One render per missing texture, shared by every source that reads it.
+        struct Job {
+            std::string uri;
+            std::vector<const LiveTextureSource*> sources;
+            LiveTextureBufferConstPtr buffer;
+            std::string failure;
+            AbortableRenderInfoPtr abortInfo;
+            std::promise<void> finished;
+            std::future<void> done;
+        };
+        std::vector<std::unique_ptr<Job>> jobs;
+        std::vector<const LiveTextureSource*> busy;
+        {
+            std::unique_lock<std::mutex> lock(_mutex);
+            for (const LiveTextureSource* source : pending) {
+                const std::string uri = source->getUri(frame);
+                const auto mine = std::find_if(jobs.begin(), jobs.end(), [&uri](const std::unique_ptr<Job>& job) { return job->uri == uri; });
+                if (mine != jobs.end()) {
+                    (*mine)->sources.push_back(source);
+                    continue;
+                }
+                std::map<std::string, Entry>::iterator found = _entries.find(uri);
+                if (found != _entries.end()) {
+                    _uses.splice(_uses.begin(), _uses, found->second.use);
+                    addConsumerLocked(uri, source->consumer);
+                    continue;
+                }
+                if (_rendering.find(uri) != _rendering.end()) {
+                    busy.push_back(source);
+                    continue;
+                }
+                _rendering.insert(uri);
+                std::unique_ptr<Job> job(new Job);
+                job->uri = uri;
+                job->sources.push_back(source);
+                jobs.push_back(std::move(job));
+            }
+            if (jobs.empty() && !busy.empty()) {
+                // Another consumer rendering the same textures: wait for one rather than render twice.
+                const utilityProfile::Span waited("live_texture_wait", [&busy]() { return busy.front()->nodeName; });
+                const auto anyIdle = [&]() {
+                    return std::any_of(busy.begin(), busy.end(), [&](const LiveTextureSource* source) { return _rendering.find(source->getUri(frame)) == _rendering.end(); });
+                };
+                while (!anyIdle() && !isAborted()) {
+                    _rendered.wait_for(lock, kAbortPoll);
+                }
+                if (!anyIdle()) {
+                    gaveUp = true;
+                    break;
+                }
+            }
+        }
 
+        // Each on a thread of its own: a render resets the render state of the thread it runs on, and
+        // the caller may be in the middle of a render of its own (USDRender). They run at once, each
+        // splitting its own work over the global pool, so the textures of a frame take the longest one's time.
+        std::vector<std::thread> renderers;
+        for (const std::unique_ptr<Job>& job : jobs) {
+            job->abortInfo = AbortableRenderInfo::create(true, 0);
+            job->done = job->finished.get_future();
+            Job* const running = job.get();
+            const double sourceFrame = running->sources.front()->getSourceFrame(frame);
+            try {
+                renderers.emplace_back([running, sourceFrame]() {
+                    const LiveTextureSource& source = *running->sources.front();
+                    try {
+                        const utilityProfile::Span timed("live_texture_render", [&source]() { return source.nodeName; });
+
+                        running->buffer = renderSource(source, sourceFrame, kLiveTextureView, running->abortInfo, &running->failure);
+                    } catch (const std::exception& e) {
+                        running->buffer.reset();
+                        running->failure = e.what();
+                    } catch (...) {
+                        running->buffer.reset();
+                        running->failure = "an unknown error occurred";
+                    }
+                    running->finished.set_value();
+                });
+            } catch (const std::system_error& e) {
+                running->failure = e.what();
+                running->finished.set_value();
+            }
+        }
+        // aborted reads the caller's render state, so it is asked here, on the caller's thread.
+        bool stopping = false;
+        for (const std::unique_ptr<Job>& job : jobs) {
+            while (aborted && (job->done.wait_for(kAbortPoll) != std::future_status::ready)) {
+                if (!stopping && aborted()) {
+                    stopping = true;
+                    for (const std::unique_ptr<Job>& each : jobs) {
+                        each->abortInfo->setAborted();
+                    }
+                }
+            }
+        }
+        for (std::thread& renderer : renderers) {
+            renderer.join();
+        }
+
+        for (const std::unique_ptr<Job>& job : jobs) {
+            // A render stopped half way says nothing about the texture, so it is neither kept nor
+            // recorded as failed, and the next prepare() renders it again.
+            const bool stopped = job->abortInfo->isAborted();
+            if (stopped) {
+                job->buffer.reset();
+            }
+            if (job->buffer) {
+                insert(job->uri, job->buffer);
+            }
+            {
+                std::lock_guard<std::mutex> lock(_mutex);
+                _rendering.erase(job->uri);
+                if (job->buffer) {
+                    _failures.erase(job->uri);
+                    for (const LiveTextureSource* source : job->sources) {
+                        addConsumerLocked(job->uri, source->consumer);
+                    }
+                } else if (!stopped) {
+                    recordFailureLocked(job->uri, job->failure);
+                }
+            }
+            _rendered.notify_all();
+
+            if (!job->buffer && !stopped) {
+                for (const LiveTextureSource* source : job->sources) {
+                    ++numFailed;
+                    const NodePtr consumer = source->consumer.lock();
+                    if (consumer) {
+                        consumer->setPersistentMessage(eMessageTypeWarning, fallbackWarning(job->uri, job->failure));
+                    }
+                }
+            }
+            gaveUp = gaveUp || stopped;
+        }
+        if (isAborted()) {
+            gaveUp = true;
+        }
+        pending.swap(busy);
+    }
     {
         std::lock_guard<std::mutex> lock(_mutex);
         for (const std::string& uri : uris) {

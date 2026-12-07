@@ -829,6 +829,32 @@ WavefrontShadeTables::updateMaterials(const UtilityScene::Snapshot& snapshot,
 
     const auto halted = [stop]() { return stop && stop->load(std::memory_order_relaxed); };
 
+    // Loaded together up front, so the bindings below, made in table order, only look them up.
+    if (snapshot.textures) {
+        std::set<UtilityTexturePool::Key> wanted;
+        const auto want = [&wanted](const UtilityTextureRef& ref) {
+            if (!ref.asset.empty()) {
+                wanted.insert(UtilityTexturePool::Key(ref.asset, static_cast<int>(ref.colorSpace)));
+            }
+        };
+
+        for (const auto& entry : snapshot.materials) {
+            if (entry.second) {
+                for (const UtilityTextureRef& ref : entry.second->textureRefs) {
+                    want(ref);
+                }
+            }
+        }
+        for (const auto& entry : snapshot.lights) {
+            if (entry.second && entry.second->type == UtilityLightDesc::eTypeDome) {
+                want(entry.second->domeTexture);
+            }
+        }
+        if (!snapshot.textures->prefetch(wanted, stop)) {
+            return false;
+        }
+    }
+
     addMaterial(UtilityMaterialDesc::fallback());
     for (const auto& entry : snapshot.materials) {
         if (halted()) {

@@ -1793,6 +1793,14 @@ Node::getInputNames(std::map<std::string, std::string> & inputNames) const
     }
 }
 
+static const NodeSpec*
+nativeNodeSpec(const EffectInstancePtr& effect)
+{
+    const NativeEffectBase* native = dynamic_cast<const NativeEffectBase*>(effect.get());
+
+    return native ? native->nodeSpec() : nullptr;
+}
+
 int
 Node::getPreferredInputInternal(bool connected,
                                 const std::function<bool(int)>& accepts) const
@@ -1852,8 +1860,7 @@ Node::getPreferredInputInternal(bool connected,
         }
     }
 
-    const NativeEffectBase* native = dynamic_cast<const NativeEffectBase*>(_imp->effect.get());
-    const NodeSpec* spec = native ? native->nodeSpec() : nullptr;
+    const NodeSpec* spec = nativeNodeSpec(_imp->effect);
     if (spec) {
         for (int i = 0; i < nInputs; ++i) {
             const InputSpec* input = spec->resolveInput(i).spec;
@@ -1927,12 +1934,19 @@ Node::getPreferredInputInternal(bool connected,
 
 int
 Node::getPreferredInputInternal(bool connected,
-                                const std::optional<DataKindEnum>& upstreamKind) const
+                                const std::optional<DataKindEnum>& upstreamKind,
+                                const std::vector<int>& excludedInputs) const
 {
+    const auto isFree = [&](int i) {
+        return std::find(excludedInputs.begin(), excludedInputs.end(), i) == excludedInputs.end();
+    };
     if (upstreamKind) {
         const DataKindEnum kind = *upstreamKind;
         const EffectInstancePtr effect = _imp->effect;
         const std::function<bool(int)> declared = [&](int i) {
+            if (!isFree(i)) {
+                return false;
+            }
             if (kind == eDataKindPolymorphic) {
                 return true;
             }
@@ -1945,14 +1959,17 @@ Node::getPreferredInputInternal(bool connected,
             return found;
         }
         const std::function<bool(int)> viaAdapter = [&](int i) {
-            return inputAcceptsKindViaAdapter(i, kind);
+            return isFree(i) && inputAcceptsKindViaAdapter(i, kind);
         };
         found = getPreferredInputInternal(connected, viaAdapter);
         if (found != -1) {
             return found;
         }
     }
-    const std::function<bool(int)> any = [](int) {
+    if (!excludedInputs.empty()) {
+        return getPreferredInputInternal(connected, std::function<bool(int)>(isFree));
+    }
+    static const std::function<bool(int)> any = [](int) {
         return true;
     };
 
@@ -1962,30 +1979,30 @@ Node::getPreferredInputInternal(bool connected,
 int
 Node::getPreferredInput() const
 {
-    return getPreferredInputInternal(true, std::optional<DataKindEnum>());
+    return getPreferredInputInternal(true, std::optional<DataKindEnum>(), std::vector<int>());
+}
+
+int
+Node::getDeclaredDisabledInput() const
+{
+    const NodeSpec* spec = nativeNodeSpec(_imp->effect);
+
+    return spec ? spec->disabledInput : -1;
 }
 
 int
 Node::getDisabledInput() const
 {
-    const NativeEffectBase* native = dynamic_cast<const NativeEffectBase*>(_imp->effect.get());
-    const NodeSpec* spec = native ? native->nodeSpec() : nullptr;
+    const int declared = getDeclaredDisabledInput();
 
-    if (spec && (spec->disabledInput != -1)) {
-        return spec->disabledInput;
-    }
-
-    return getPreferredInput();
+    return (declared != -1) ? declared : getPreferredInput();
 }
 
 NodePtr
 Node::getDisabledInputNode() const
 {
-    const NativeEffectBase* native = dynamic_cast<const NativeEffectBase*>(_imp->effect.get());
-    const NodeSpec* spec = native ? native->nodeSpec() : nullptr;
-
-    if (spec && (spec->disabledInput != -1)) {
-        return getInput(spec->disabledInput);
+    if (getDeclaredDisabledInput() != -1) {
+        return getInput(getDisabledInput());
     }
 
     return getPreferredInputNode();
@@ -1994,13 +2011,14 @@ Node::getDisabledInputNode() const
 int
 Node::getPreferredInputForConnection() const
 {
-    return getPreferredInputInternal(false, std::optional<DataKindEnum>());
+    return getPreferredInputInternal(false, std::optional<DataKindEnum>(), std::vector<int>());
 }
 
 int
-Node::getPreferredInputForConnection(const std::optional<DataKindEnum>& upstreamKind) const
+Node::getPreferredInputForConnection(const std::optional<DataKindEnum>& upstreamKind,
+                                     const std::vector<int>& excludedInputs) const
 {
-    return getPreferredInputInternal(false, upstreamKind);
+    return getPreferredInputInternal(false, upstreamKind, excludedInputs);
 }
 
 NodePtr
@@ -2457,7 +2475,8 @@ InspectorNode::getPreferredInputForConnection() const
 }
 
 int
-InspectorNode::getPreferredInputForConnection(const std::optional<DataKindEnum>& /*upstreamKind*/) const
+InspectorNode::getPreferredInputForConnection(const std::optional<DataKindEnum>& /*upstreamKind*/,
+                                              const std::vector<int>& /*excludedInputs*/) const
 {
     return getPreferredInputInternal(false);
 }

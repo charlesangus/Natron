@@ -32,10 +32,17 @@
 #include <QtCore/QString>
 
 #include "BaseTest.h"
+#include "DataKindTestEffect.h"
+#include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
+#include "Engine/EffectInstance.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Filter/Blur.h"
 #include "Engine/Nodes/Merge/Merge.h"
+#include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/USDProject3D.h"
+#include "Engine/Project.h"
+#include "Engine/Settings.h"
 
 NATRON_NAMESPACE_USING
 
@@ -59,7 +66,7 @@ TEST_F(NodeAutoConnectTest, UntypedAndImageMergeAgree)
     const NodePtr merge = createNode(QString::fromUtf8(PLUGINID_NATRON_NATIVE_MERGE), PLUGIN_MAJOR_NATRON_NATIVE_MERGE);
     ASSERT_TRUE(merge != nullptr);
     const int untyped = merge->getPreferredInputForConnection();
-    EXPECT_NE(-1, untyped);
+    EXPECT_EQ(appPTR->getCurrentSettings()->useInputAForMergeAutoConnect() ? kNativeMergeInputA : kNativeMergeInputB, untyped);
     EXPECT_EQ(untyped, merge->getPreferredInputForConnection(std::optional<DataKindEnum>(eDataKindImage)));
     EXPECT_EQ(untyped, merge->getPreferredInputForConnection(std::optional<DataKindEnum>(eDataKindPolymorphic)));
     EXPECT_EQ(untyped, merge->getPreferredInputForConnection(std::optional<DataKindEnum>()));
@@ -87,4 +94,52 @@ TEST_F(NodeAutoConnectTest, USDProject3DFollowsTheKind)
     EXPECT_EQ(kUSDProject3DInputImage, project->getPreferredInputForConnection(std::optional<DataKindEnum>(eDataKindImage)));
     EXPECT_EQ(kUSDProject3DInputCamera, project->getPreferredInputForConnection(std::optional<DataKindEnum>(eDataKindScene)));
     EXPECT_EQ(kUSDProject3DInputImage, project->getPreferredInputForConnection(std::optional<DataKindEnum>(eDataKindPolymorphic)));
+}
+
+TEST_F(NodeAutoConnectTest, USDProject3DSkipsAnExcludedCamera)
+{
+    const NodePtr project = createNode(QString::fromUtf8(PLUGINID_NATRON_USDPROJECT3D));
+    ASSERT_TRUE(project != nullptr);
+    const std::optional<DataKindEnum> scene(eDataKindScene);
+    EXPECT_EQ(kUSDProject3DInputImage, project->getPreferredInputForConnection(scene, std::vector<int>(1, kUSDProject3DInputCamera)));
+    EXPECT_EQ(-1, project->getPreferredInputForConnection(scene, std::vector<int> { kUSDProject3DInputImage, kUSDProject3DInputCamera }));
+}
+
+TEST_F(NodeAutoConnectTest, ADirectMatchBeatsAnAdapterMatch)
+{
+    const NodePtr choice = createNode(QString::fromUtf8(kTestPluginIDDataKindAdapterChoice));
+    ASSERT_TRUE(choice != nullptr);
+    EXPECT_EQ(0, choice->getPreferredInputForConnection());
+    EXPECT_EQ(0, choice->getPreferredInputForConnection(std::optional<DataKindEnum>(eDataKindImage)));
+    EXPECT_EQ(2, choice->getPreferredInputForConnection(std::optional<DataKindEnum>(eDataKindDeep)));
+}
+
+TEST_F(NodeAutoConnectTest, AnAdapterMatchBeatsTheKindBlindChoice)
+{
+    const NodePtr choice = createNode(QString::fromUtf8(kTestPluginIDDataKindAdapterChoice));
+    ASSERT_TRUE(choice != nullptr);
+    EXPECT_EQ(1, choice->getPreferredInputForConnection(std::optional<DataKindEnum>(eDataKindDeep), std::vector<int>(1, 2)));
+}
+
+TEST_F(NodeAutoConnectTest, ADotCarryingASceneFeedsTheCamera)
+{
+    const NodePtr camera = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCAMERA));
+    const NodePtr dot = createNode(QString::fromUtf8(PLUGINID_NATRON_DOT));
+    ASSERT_TRUE(camera != nullptr);
+    ASSERT_TRUE(dot != nullptr);
+    ASSERT_TRUE(dot->connectInput(camera, 0));
+    ASSERT_TRUE(dot->getOutputDataKindIfKnown() == std::optional<DataKindEnum>(eDataKindScene));
+
+    const NodePtr project = createNode(QString::fromUtf8(PLUGINID_NATRON_USDPROJECT3D));
+    ASSERT_TRUE(project != nullptr);
+    ASSERT_TRUE(getApp()->getProject()->autoConnectNodes(dot, project));
+    EXPECT_EQ(dot, project->getInput(kUSDProject3DInputCamera));
+    EXPECT_TRUE(project->getInput(kUSDProject3DInputImage) == nullptr);
+}
+
+TEST_F(NodeAutoConnectTest, AnUnfedDotMatchesEveryInput)
+{
+    const NodePtr dot = createNode(QString::fromUtf8(PLUGINID_NATRON_DOT));
+    ASSERT_TRUE(dot != nullptr);
+    ASSERT_TRUE(dot->getOutputDataKindIfKnown() == std::optional<DataKindEnum>(eDataKindPolymorphic));
 }

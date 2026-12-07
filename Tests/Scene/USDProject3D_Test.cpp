@@ -716,6 +716,23 @@ TEST_F(USDProject3DTest, ADisabledProjectionPassesTheCameraSceneThrough)
     EXPECT_FALSE(stage->GetPrimAtPath(getNodePath(projector)).IsValid());
 }
 
+TEST_F(USDProject3DTest, AViewerOfADisabledProjectionFollowsTheCameraNotTheImage)
+{
+    createRig();
+    ASSERT_TRUE(projector != nullptr);
+    projector->setNodeDisabled(true);
+    const double time = 1.;
+    const EffectInstancePtr effect = projector->getEffectInstance();
+
+    EXPECT_EQ(camera->getEffectInstance(), effect->getNearestNonDisabled(time));
+    int inputNb = -1;
+    EXPECT_EQ(effect, effect->getNearestNonDisabledPrevious(time, &inputNb));
+    EXPECT_EQ(kUSDProject3DInputCamera, inputNb);
+
+    projector->disconnectInput(kUSDProject3DInputCamera);
+    EXPECT_EQ(effect, effect->getNearestNonDisabled(time));
+}
+
 TEST_F(USDProject3DTest, WithoutACameraTheNodeErrors)
 {
     createRig();

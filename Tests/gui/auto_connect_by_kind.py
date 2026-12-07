@@ -3,9 +3,11 @@ takes the selected node's kind of data.
 
 Usage, from the repository root: Tests/gui/run-gui-test.sh Tests/gui/auto_connect_by_kind.py
 
-Creates USDProject3D from the Tab menu twice:
+Creates USDProject3D from the Tab menu three times:
   - with a Constant (image) selected, Constant ends up on input 0 (Image);
-  - with a USDCamera selected, USDCamera ends up on input 1 (Camera).
+  - with a USDCamera selected, USDCamera ends up on input 1 (Camera);
+  - with a Dot fed by a USDCamera selected, the Dot ends up on input 1 (Camera), where the
+    kind-blind choice would be input 0.
 """
 import os
 import sys
@@ -113,6 +115,17 @@ try:
         project = yield from create_project_with_selected(graph, camera)
         check(same(project.getInput(CAMERA_INPUT), camera),
               "USDCamera is on input 1 (input 1 holds %s)" % describe_input(project, CAMERA_INPUT))
+        check(project.getInput(IMAGE_INPUT) is None,
+              "input 0 is left free (it holds %s)" % describe_input(project, IMAGE_INPUT))
+        gt.close_all_panels()
+
+        gt.section("a Dot carrying a scene feeds the Camera input")
+        dot_camera = create("USDCamera", 4200.0, 0.0)
+        dot = create("Dot", 4200.0, 200.0)
+        require(dot.connectInput(0, dot_camera), "the Dot takes the USDCamera")
+        project = yield from create_project_with_selected(graph, dot)
+        check(same(project.getInput(CAMERA_INPUT), dot),
+              "the Dot is on input 1 (input 1 holds %s)" % describe_input(project, CAMERA_INPUT))
         check(project.getInput(IMAGE_INPUT) is None,
               "input 0 is left free (it holds %s)" % describe_input(project, IMAGE_INPUT))
 

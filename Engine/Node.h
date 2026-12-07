@@ -319,7 +319,8 @@ public:
     EffectInstancePtr getEffectInstance() const;
 
     /**
-     * @brief The kind of data this node outputs, or empty if it has no effect yet.
+     * @brief getEffectiveOutputDataKind(), or empty if the node has no effect yet or its kind is
+     * ambiguous. A pass-through such as a Dot or a Group reports the kind flowing through it.
      **/
     std::optional<DataKindEnum> getOutputDataKindIfKnown() const;
 
@@ -931,16 +932,24 @@ public:
 
     /**
      * @brief Same as above, preferring inputs that take upstreamKind: first those declaring it (or
-     * polymorphic), then those accepting it through an adapter, then the kind-blind choice.
+     * polymorphic), then those accepting it through an adapter, then the kind-blind choice. Inputs
+     * in excludedInputs count as taken, for a caller planning several connections before making
+     * any of them.
      **/
-    virtual int getPreferredInputForConnection(const std::optional<DataKindEnum>& upstreamKind) const;
+    virtual int getPreferredInputForConnection(const std::optional<DataKindEnum>& upstreamKind,
+                                               const std::vector<int>& excludedInputs = std::vector<int>()) const;
     virtual int getPreferredInput() const;
 
     NodePtr getPreferredInputNode() const;
 
     /**
-     * @brief The input a disabled node passes through: its NodeSpec's disabledInput for a native
-     * node that names one, otherwise getPreferredInput().
+     * @brief The disabledInput a native node's NodeSpec names, or -1 when it names none.
+     **/
+    int getDeclaredDisabledInput() const;
+
+    /**
+     * @brief The input a disabled node passes through: getDeclaredDisabledInput() when it names
+     * one, otherwise getPreferredInput().
      **/
     int getDisabledInput() const;
 
@@ -1004,7 +1013,8 @@ private:
     int getPreferredInputInternal(bool connected,
                                   const std::function<bool(int)>& accepts) const;
     int getPreferredInputInternal(bool connected,
-                                  const std::optional<DataKindEnum>& upstreamKind) const;
+                                  const std::optional<DataKindEnum>& upstreamKind,
+                                  const std::vector<int>& excludedInputs) const;
     bool inputAcceptsKindViaAdapter(int inputNb,
                                     DataKindEnum kind) const;
 
@@ -3080,7 +3090,8 @@ public:
      **/
     virtual bool connectInput(const NodePtr& input, int inputNumber) OVERRIDE;
     virtual int getPreferredInputForConnection() const OVERRIDE FINAL;
-    virtual int getPreferredInputForConnection(const std::optional<DataKindEnum>& upstreamKind) const OVERRIDE FINAL;
+    virtual int getPreferredInputForConnection(const std::optional<DataKindEnum>& upstreamKind,
+                                               const std::vector<int>& excludedInputs = std::vector<int>()) const OVERRIDE FINAL;
     virtual int getPreferredInput() const OVERRIDE FINAL;
 
     void refreshActiveInputs(int inputNbChanged, bool isASide);

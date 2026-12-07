@@ -5484,8 +5484,13 @@ Node::getOutputDataKindIfKnown() const
     if (!_imp->effect) {
         return std::nullopt;
     }
+    bool ambiguous = false;
+    const DataKindEnum kind = getEffectiveOutputDataKind(&ambiguous);
+    if (ambiguous) {
+        return std::nullopt;
+    }
 
-    return _imp->effect->getOutputDataKind();
+    return kind;
 }
 
 namespace {

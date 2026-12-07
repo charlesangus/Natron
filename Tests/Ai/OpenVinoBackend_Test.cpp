@@ -342,10 +342,11 @@ TEST(OpenVinoBackendTest, AnAbortStopsARunningModelWithinOneSecond)
     typedef std::chrono::steady_clock Clock;
 
     ASSERT_TRUE(openVinoBackend()->available()) << openVinoBackend()->unavailableReason();
-    // slow-loop.onnx never finishes on its own, so only the abort can end the run.
-    std::shared_ptr<InferenceSession> session = openOnOpenVino("slow-loop.onnx");
+    // OpenVINO cannot stop a Loop node mid-way, so this is a chain of 1000 MatMuls, each a point
+    // where a cancel takes effect; on a 1024x1024 input the whole chain runs for seconds.
+    std::shared_ptr<InferenceSession> session = openOnOpenVino("slow-chain.onnx");
     ASSERT_TRUE(bool(session));
-    const Tensor in(std::vector<int64_t> { 4 }, std::vector<float> { 1.f, 2.f, 3.f, 4.f });
+    const Tensor in(std::vector<int64_t> { 1024, 1024 });
     const Clock::time_point start = Clock::now();
     const Clock::time_point abortAt = start + std::chrono::milliseconds(50);
     std::string outcome = "finished";

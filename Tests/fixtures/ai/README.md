@@ -21,7 +21,8 @@ shaped `[1, 3, height, width]`, and return one output, `output`.
 | `scale2-fp16.onnx` | float16 multiply by 2 |
 | `upscale2-nearest.onnx` | 2x nearest-neighbour `Resize`: output pixel (x, y) is input pixel (x/2, y/2) |
 | `upscale4-nearest.onnx` | 4x nearest-neighbour `Resize`: output pixel (x, y) is input pixel (x/4, y/4) |
-| `slow-loop.onnx` | a `Loop` of 2^50 identity steps over a float vector `input` of any length. Only an abort ends it |
+| `slow-loop.onnx` | a `Loop` of 2^50 identity steps over a float vector `input` of any length. Only an abort ends it. OpenVINO cannot cancel it: a `Loop` runs as one node and OpenVINO checks for a cancel only between nodes |
+| `slow-chain.onnx` | 1000 chained `MatMul`s, each multiplying the running product by the `[n, n]` float `input`. On a 1024x1024 input it runs for seconds, and OpenVINO can cancel it between any two of them |
 | `seg-segnext-encoder.onnx`, `seg-segnext-decoder.onnx` | a SegNext-shaped click-to-segment pair at a 64-pixel input. The "features" are the channel mean of the `[0, 1]` image, and `mask` is `sigmoid(40 (features - 0.5))`, so a bright object on a dark ground segments as itself |
 | `seg-sam-encoder.onnx`, `seg-sam-decoder.onnx` | a SAM 2.1-shaped pair at a 64-pixel input. The encoder returns `high_res_feats_0` before `image_embeddings`, which the decoder takes as `image_embed`, so the routing has to reorder them and match by substring. The three logit `masks` are the inverse of the object, the object and nothing; `iou_predictions` always ranks the object first. `low_res_masks` is a 4x4 max-pool of `masks` |
 | `flow-constant.onnx` | a RAFT-shaped optical-flow stand-in: float inputs `image1` and `image2`, `[1, 3, height, width]`, and one output `flow`, `[1, 2, height, width]`, equal to dx 2.5 and dy -1.5 at every pixel whatever the images hold. Only the images' size reaches the output, so `OpticalFlow_Test` checks padding, downscale and rescaling, not quality |

@@ -193,7 +193,11 @@ must be padded to, the output scale and the channel counts.
 
 - **Abort.** `abort` is checked before each run, and before each tile in `runTiled()`. While a run
   is in progress, a watcher polls it every 20 ms and calls ORT's `RunOptionsSetTerminate`, which
-  stops even a long run within a fraction of a second. An aborted run throws `AiAborted`.
+  stops even a long run within a fraction of a second. OpenVINO runs are started asynchronously
+  and polled every 5 ms; on abort the request is cancelled, which OpenVINO honours between graph
+  nodes only. A node always runs to its end, so the delay is the longest node on one tile, and a
+  `Loop` node, whose whole body counts as one node, is not stopped until it ends. An aborted run
+  throws `AiAborted`.
   `runTiled()` never calls `unpack` after an abort or failure, so a partial result can never reach
   a node's output or the cache.
 - **Out of memory.** ORT failure messages that describe the device or host running out of memory

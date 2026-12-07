@@ -52,6 +52,7 @@
 #include <QTimer>
 #include <QUrl>
 
+#include "Engine/Ai/InferenceSession.h"
 #include "Engine/Ai/ModelDownloader.h"
 #include "Engine/Ai/ModelPackage.h"
 #include "Engine/Ai/ModelRegistry.h"
@@ -414,8 +415,11 @@ TEST(AiModelDownloader, InstallsEveryFormatOfAModel)
     EXPECT_EQ(downloader.registry()->resolve("both", AiModelFormat::eNcnn).status, AiModelStatus::eInstalled);
     const AiModelResolution installed = downloader.registry()->resolve("both");
     ASSERT_EQ(installed.status, AiModelStatus::eInstalled);
-    EXPECT_EQ(installed.format, AiModelFormat::eNcnn);
-    EXPECT_EQ(installed.files, (std::vector<std::string> { (models / kNcnnPackage / "model.ncnn.param").string() }));
+    ASSERT_NE(installed.entry, nullptr);
+    // The format follows Preferences and the machine: ncnn only where it would run on a GPU.
+    EXPECT_EQ(installed.format, InferenceSession::formatFor(*installed.entry));
+    const std::filesystem::path opened = (installed.format == AiModelFormat::eNcnn) ? models / kNcnnPackage / "model.ncnn.param" : models / kFixturePackage / "model.onnx";
+    EXPECT_EQ(installed.files, (std::vector<std::string> { opened.string() }));
 
     // A partial install is missing, and downloading it fetches only the missing package.
     std::filesystem::remove_all(models / kFixturePackage);

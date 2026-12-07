@@ -514,6 +514,9 @@ TEST_F(NcnnBackendTest, VulkanOutOfMemoryFallsBackToTheCpuForEveryLaterRun)
     if (!AiTest::haveVulkan()) {
         return;
     }
+    // Without an onnx counterpart the fallback reopens the model on Preferences' ncnn backend,
+    // which obeys "AI Enabled".
+    AiTest::EnabledAi enabled;
     AiSessionOptions options = vulkanOptions();
     options.threads = 2;
     std::shared_ptr<InferenceSession> session = openNcnn(AiTest::modelPath("identity.ncnn.param"), options);
@@ -535,6 +538,7 @@ TEST_F(NcnnBackendTest, VulkanOutOfMemoryFallsBackToTheCpuForEveryLaterRun)
         const std::shared_ptr<InferenceSession> cpu = session->cpuFallback();
         ASSERT_TRUE(bool(cpu));
         EXPECT_EQ(eAiDeviceCpu, cpu->device());
+        EXPECT_EQ(InferenceBackend::ncnn().get(), cpu->backend().get()) << "pass " << pass;
     }
 }
 

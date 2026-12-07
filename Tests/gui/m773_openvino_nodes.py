@@ -614,7 +614,12 @@ try:
 
         param(node, "disableNode").setValue(True)
         aborted = time.time()
-        ok = yield ("until", lambda: cpu["start"] >= aborted and window() < IDLE_CORES, 4 * CANCEL_IDLE_S)
+        def idle_since_abort():
+            # window() first: it is what advances the measurement past the change.
+            load = window()
+            return cpu["start"] >= aborted and load < IDLE_CORES
+
+        ok = yield ("until", idle_since_abort, 4 * CANCEL_IDLE_S)
         idle_after = cpu["end"] - aborted
         check(ok and idle_after <= CANCEL_IDLE_S, "cancel: the render stops computing within %.1fs of the change "
               "(idle after %.2fs, %.2f cores)" % (CANCEL_IDLE_S, idle_after, cpu["load"] or 0.0))

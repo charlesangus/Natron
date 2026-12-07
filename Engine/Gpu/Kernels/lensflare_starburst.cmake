@@ -1,0 +1,3 @@
+slang_add_kernel(lensflare_starburst_rows Kernels/lensflare_starburst.slang ENTRY lensflare_starburst_rows REGISTRY NatronGpu FLAGS -fp-mode precise)
+slang_add_kernel(lensflare_starburst_columns Kernels/lensflare_starburst.slang ENTRY lensflare_starburst_columns REGISTRY NatronGpu FLAGS -fp-mode precise)
+slang_add_kernel(lensflare_starburst_sample Kernels/lensflare_starburst.slang ENTRY lensflare_starburst_sample REGISTRY NatronGpu FLAGS -fp-mode precise)

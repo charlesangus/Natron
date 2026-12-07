@@ -32,6 +32,7 @@
 #include <cstdio>
 #include <functional>
 #include <memory>
+#include <numbers>
 #include <set>
 #include <span>
 #include <string>
@@ -44,6 +45,7 @@
 #include "Engine/Nodes/Generator/LensFlareGhostImage.h"
 #include "Engine/Nodes/Generator/LensFlareGhosts.h"
 #include "Engine/Nodes/Generator/LensFlareRaster.h"
+#include "Engine/Nodes/Generator/LensFlareStarburst.h"
 #include "Engine/Optics/Aperture.h"
 #include "Engine/Optics/Coating.h"
 #include "Engine/Optics/Glass.h"
@@ -871,6 +873,329 @@ TEST(LensFlareGpu, GhostImageMatchesTheCpu)
     EXPECT_EQ(cache.misses(), 2u);
     cache.clear();
     EXPECT_EQ(cache.size(), 0u);
+}
+
+static_assert(gpu::kGpuLensFlareStarburstReferenceNm == LensFlareStarburst::kReferenceWavelengthNm);
+static_assert(gpu::kGpuLensFlareStarburstMaxSampleBits == LensFlareStarburst::kMaxSampleBits);
+static_assert(gpu::kGpuLensFlareStarburstVignetteBand == LensFlareStarburst::kVignetteBand);
+static_assert(gpu::kGpuLensFlareSpectralMinNm == Optics::kSpectralMinNm);
+static_assert(gpu::kGpuLensFlareSpectralMaxNm == Optics::kSpectralMaxNm);
+static_assert((int)gpu::kGpuLensFlareStarburstEntries == LensFlareStarburst::kSpectrumEntries);
+
+namespace {
+
+// A pixel within this fraction of the CPU image's peak.
+constexpr double kStarburstPixel = 1e-3;
+// A texel of the table within this fraction of the CPU's brightest, the total within kStarburstTotal of the CPU's.
+constexpr double kStarburstTexel = 1e-4;
+constexpr double kStarburstTotal = 1e-5;
+// The faint ring: pixels whose centres lie between these fractions of the pattern's radius at the reference
+// wavelength, each within kStarburstRingPixel of the ring's mean, a level a float table cannot resolve.
+constexpr double kStarburstRingInner = 0.7;
+constexpr double kStarburstRingOuter = 0.95;
+constexpr double kStarburstRingPixel = 1e-2;
+// The ring's mean must lie below this fraction of the peak, so that the pixel bound alone would not see it.
+constexpr double kStarburstRingFaint = 1e-3;
+constexpr int kStarburstThreads = 4;
+
+// Smooth colours over the band, different in each channel.
+std::vector<Optics::Rgb>
+syntheticSpectrumTable()
+{
+    std::vector<Optics::Rgb> table(LensFlareStarburst::kSpectrumEntries);
+    for (int i = 0; i < LensFlareStarburst::kSpectrumEntries; ++i) {
+        const double t = (double)i / (LensFlareStarburst::kSpectrumEntries - 1);
+        table[i] = Optics::Rgb { 1. - 0.5 * t, 0.5 + 0.5 * std::sin(std::numbers::pi * t), 0.25 + 0.75 * t };
+    }
+
+    return table;
+}
+
+gpu::GpuLensFlareStarburstSettings
+gpuStarburstSettings(const LensFlareStarburst::Sampler& sampler, const LensFlareStarburst::Layout& layout)
+{
+    gpu::GpuLensFlareStarburstSettings s;
+    s.sampleBits = sampler.sampleBits;
+    s.scale = sampler.scale;
+    s.blur = sampler.blur;
+    s.rotation = sampler.rotation;
+    s.rotationWeight = sampler.rotationWeight;
+    s.vignetting = sampler.vignetting;
+    s.fNumber = sampler.fNumber;
+    s.windowX1 = layout.window.x1;
+    s.windowY1 = layout.window.y1;
+    s.windowX2 = layout.window.x2;
+    s.windowY2 = layout.window.y2;
+    s.lightX = layout.lightX;
+    s.lightY = layout.lightY;
+    s.mmPerPixelX = layout.mmPerPixelX;
+    s.mmPerPixelY = layout.mmPerPixelY;
+    s.renderScale = layout.renderScale;
+
+    return s;
+}
+
+// Records the starburst texture of settings into out.
+bool
+recordStarburstTexture(gpu::GpuRecordContext& context,
+                       const LensFlareStarburst::Settings& settings,
+                       gpu::GpuLensFlareStarburstTexture& out)
+{
+    Optics::ApertureFrame frame;
+    frame.width = settings.resolution;
+    frame.height = settings.resolution;
+    if (LensFlareStarburst::parallaxApplies(settings.aperture)) {
+        frame.lightX = settings.lightX;
+        frame.lightY = settings.lightY;
+    }
+    const std::vector<uint32_t> tables = Optics::buildApertureTables(settings.aperture, frame, 0, 0);
+    const gpu::GpuStatus s = gpu::recordLensFlareStarburstTexture(context, tables, nullptr, (uint32_t)settings.resolution,
+                                                                  LensFlareStarburst::apertureOpening(settings.aperture),
+                                                                  out);
+    EXPECT_TRUE(bool(s)) << s.message;
+
+    return bool(s);
+}
+
+// Every texel the GPU table holds against the CPU's, and the totals.
+void
+expectTableParity(gpu::GpuRuntime& vk,
+                  gpu::GpuLensFlareStarburstTexture& texture,
+                  const LensFlareStarburst::Texture& cpu)
+{
+    const int n = cpu.size;
+    ASSERT_EQ(texture.size, (uint32_t)n);
+    const size_t row = (size_t)n + 1;
+    std::vector<float> pairs;
+    ASSERT_TRUE(downloadAll(vk, texture.integral, 2 * row * row, pairs));
+    const auto at = [&](int x, int y) {
+        const size_t i = 2 * ((size_t)y * row + x);
+        return (double)pairs[i] + (double)pairs[i + 1];
+    };
+    double worst = 0.;
+    int worstX = 0;
+    int worstY = 0;
+    for (int y = 0; y < n; ++y) {
+        for (int x = 0; x < n; ++x) {
+            const double texel = at(x + 1, y + 1) - at(x, y + 1) - at(x + 1, y) + at(x, y);
+            const double d = std::fabs(texel - cpu.texel(x, y));
+            if (d > worst) {
+                worst = d;
+                worstX = x;
+                worstY = y;
+            }
+        }
+    }
+    ASSERT_GT(cpu.peak, 0.f);
+    EXPECT_LE(worst, kStarburstTexel * cpu.peak) << "texel (" << worstX << ", " << worstY << "): CPU "
+                                                 << cpu.texel(worstX, worstY);
+    EXPECT_NEAR(at(n, n), cpu.total, kStarburstTotal * cpu.total);
+    std::printf("[  PARITY  ] starburst table %d^2: worst texel %.3g of the peak\n", n, worst / cpu.peak);
+}
+
+// Draws the starburst of texture with sampler over layout on the CPU and with the GPU table, then compares every pixel
+// against the CPU image's peak and, with ring, the faint ring against its own level.
+void
+expectStarburstParity(gpu::GpuRuntime& vk,
+                      gpu::GpuLensFlareStarburstTexture& texture,
+                      const LensFlareStarburst::Texture& cpuTexture,
+                      const LensFlareStarburst::Sampler& sampler,
+                      const LensFlareStarburst::Layout& layout,
+                      bool ring)
+{
+    const std::vector<Optics::Rgb> table = syntheticSpectrumTable();
+    const int width = layout.window.width();
+    const int height = layout.window.height();
+    const size_t pixels = (size_t)width * height;
+    std::vector<float> cpu(3 * pixels, 0.f);
+    ASSERT_TRUE(LensFlareStarburst::rasteriseStarburst(cpuTexture, table, sampler, layout, kStarburstThreads,
+                                                       std::function<bool()>(), cpu.data()));
+
+    gpu::GpuBuffer image;
+    gpu::GpuStatus s = gpu::GpuBuffer::createDeviceLocal(vk.device(), pixels * 4 * sizeof(float),
+                                                         gpu::kGpuBufferDefaultUsage, image);
+    ASSERT_TRUE(bool(s)) << s.message;
+    std::unique_ptr<gpu::GpuRecordContext> context;
+    s = vk.newRecordContext(context);
+    ASSERT_TRUE(bool(s)) << s.message;
+    s = context->fillBuffer(image, pixels * 4 * sizeof(float), 0);
+    ASSERT_TRUE(bool(s)) << s.message;
+    s = gpu::recordLensFlareStarburst(*context, texture, table, gpuStarburstSettings(sampler, layout), image);
+    ASSERT_TRUE(bool(s)) << s.message;
+    s = context->submitAndWait();
+    ASSERT_TRUE(bool(s)) << s.message;
+    context.reset();
+    std::vector<float> onGpu;
+    ASSERT_TRUE(downloadAll(vk, image, 4 * pixels, onGpu));
+
+    double peak = 0.;
+    double worst = 0.;
+    size_t worstPixel = 0;
+    for (size_t i = 0; i < pixels; ++i) {
+        for (int k = 0; k < 3; ++k) {
+            peak = std::max(peak, std::fabs((double)cpu[3 * i + k]));
+            const double d = std::fabs((double)onGpu[4 * i + k] - (double)cpu[3 * i + k]);
+            if (d > worst) {
+                worst = d;
+                worstPixel = i;
+            }
+        }
+        EXPECT_EQ(onGpu[4 * i + 3], 0.f);
+    }
+    ASSERT_GT(peak, 0.);
+    EXPECT_LE(worst, kStarburstPixel * peak) << "pixel (" << worstPixel % width << ", " << worstPixel / width
+                                             << "): CPU " << cpu[3 * worstPixel] << ", GPU " << onGpu[4 * worstPixel];
+    std::printf("[  PARITY  ] starburst %dx%d at %d sample bits: worst pixel %.3g of the peak\n", width, height,
+                sampler.sampleBits, worst / peak);
+    if (!ring) {
+        return;
+    }
+
+    const double texelMm = LensFlareStarburst::kReferenceWavelengthNm * 1e-6 * sampler.fNumber * sampler.scale
+        * cpuTexture.opening;
+    const double radiusMm = cpuTexture.size * 0.5 * texelMm;
+    double level = 0.;
+    size_t count = 0;
+    std::vector<size_t> ringPixels;
+    for (int row = 0; row < height; ++row) {
+        const double dy = (layout.window.y1 + row + 0.5 - layout.lightY) * layout.mmPerPixelY;
+        for (int col = 0; col < width; ++col) {
+            const double dx = (layout.window.x1 + col + 0.5 - layout.lightX) * layout.mmPerPixelX;
+            const double r = std::hypot(dx, dy) / radiusMm;
+            if (r < kStarburstRingInner || r >= kStarburstRingOuter) {
+                continue;
+            }
+            const size_t i = (size_t)row * width + col;
+            ringPixels.push_back(i);
+            for (int k = 0; k < 3; ++k) {
+                level += std::fabs((double)cpu[3 * i + k]);
+                ++count;
+            }
+        }
+    }
+    ASSERT_GT(count, 0u);
+    level /= (double)count;
+    ASSERT_GT(level, 0.);
+    EXPECT_LT(level, kStarburstRingFaint * peak);
+    double ringWorst = 0.;
+    for (const size_t i : ringPixels) {
+        for (int k = 0; k < 3; ++k) {
+            ringWorst = std::max(ringWorst, std::fabs((double)onGpu[4 * i + k] - (double)cpu[3 * i + k]));
+        }
+    }
+    EXPECT_LE(ringWorst, kStarburstRingPixel * level);
+    std::printf("[  PARITY  ] starburst ring %.2f-%.2f of the radius: level %.3g of the peak, worst pixel %.3g of "
+                "the level\n",
+                kStarburstRingInner, kStarburstRingOuter, level / peak, ringWorst / level);
+}
+
+// A 2K frame: 2048 pixels across a 36 mm sensor, square pixels.
+LensFlareStarburst::Layout
+layout2K()
+{
+    LensFlareStarburst::Layout layout;
+    layout.window = LensFlareRaster::PixelWindow { 0, 0, 2048, 1152 };
+    layout.lightX = 911.3;
+    layout.lightY = 517.6;
+    layout.mmPerPixelX = 36. / 2048.;
+    layout.mmPerPixelY = layout.mmPerPixelX;
+
+    return layout;
+}
+
+} // namespace
+
+TEST(LensFlareGpu, StarburstMatchesTheCpuAt2K)
+{
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    gpu::GpuRuntime& vk = runtime->runtime();
+    LensFlareStarburst::Settings settings;
+    settings.resolution = 1024;
+    LensFlareStarburst::Texture cpuTexture;
+    ASSERT_TRUE(LensFlareStarburst::renderTexture(settings, kStarburstThreads, std::function<bool()>(), &cpuTexture));
+
+    gpu::GpuLensFlareStarburstCache cache;
+    const std::vector<uint64_t> key = LensFlareStarburst::cacheKey(settings);
+    EXPECT_TRUE(cache.find(key) == nullptr);
+    auto texture = std::make_shared<gpu::GpuLensFlareStarburstTexture>();
+    std::unique_ptr<gpu::GpuRecordContext> context;
+    gpu::GpuStatus s = vk.newRecordContext(context);
+    ASSERT_TRUE(bool(s)) << s.message;
+    ASSERT_TRUE(recordStarburstTexture(*context, settings, *texture));
+    s = context->submitAndWait();
+    ASSERT_TRUE(bool(s)) << s.message;
+    context.reset();
+    cache.insert(key, texture);
+    expectTableParity(vk, *texture, cpuTexture);
+
+    // Scaled so that the pattern spans about a hundred pixels, five texels to a pixel.
+    LensFlareStarburst::Sampler sampler;
+    sampler.sampleBits = 7;
+    sampler.scale = 3.;
+    expectStarburstParity(vk, *texture, cpuTexture, sampler, layout2K(), true);
+
+    const std::shared_ptr<const gpu::GpuLensFlareStarburstTexture> cached = cache.find(key);
+    EXPECT_TRUE(cached == texture);
+    // Without parallax the light's position is left out of the key.
+    LensFlareStarburst::Settings moved = settings;
+    moved.lightX = 0.4;
+    EXPECT_TRUE(cache.find(LensFlareStarburst::cacheKey(moved)) == texture);
+    LensFlareStarburst::Settings bladed = settings;
+    bladed.aperture.blades = settings.aperture.blades + 1;
+    EXPECT_TRUE(cache.find(LensFlareStarburst::cacheKey(bladed)) == nullptr);
+    LensFlareStarburst::Settings finer = settings;
+    finer.resolution = 2 * settings.resolution;
+    EXPECT_TRUE(cache.find(LensFlareStarburst::cacheKey(finer)) == nullptr);
+    EXPECT_EQ(cache.hits(), 2u);
+    EXPECT_EQ(cache.misses(), 3u);
+    EXPECT_EQ(cache.size(), 1u);
+    cache.clear();
+    EXPECT_EQ(cache.size(), 0u);
+}
+
+TEST(LensFlareGpu, StarburstMatchesTheCpuWithBlurAndRotation)
+{
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    gpu::GpuRuntime& vk = runtime->runtime();
+    LensFlareStarburst::Settings settings;
+    settings.resolution = 512;
+    settings.aperture.blades = 5;
+    settings.aperture.rotation = 12.;
+    LensFlareStarburst::Texture cpuTexture;
+    ASSERT_TRUE(LensFlareStarburst::renderTexture(settings, kStarburstThreads, std::function<bool()>(), &cpuTexture));
+    gpu::GpuLensFlareStarburstTexture texture;
+    std::unique_ptr<gpu::GpuRecordContext> context;
+    gpu::GpuStatus s = vk.newRecordContext(context);
+    ASSERT_TRUE(bool(s)) << s.message;
+    ASSERT_TRUE(recordStarburstTexture(*context, settings, texture));
+    s = context->submitAndWait();
+    ASSERT_TRUE(bool(s)) << s.message;
+    context.reset();
+    expectTableParity(vk, texture, cpuTexture);
+
+    LensFlareStarburst::Sampler sampler;
+    sampler.sampleBits = 5;
+    sampler.scale = 4.;
+    sampler.blur = 3.;
+    sampler.rotation = 20.;
+    sampler.rotationWeight = 0.8;
+    sampler.vignetting = 0.5;
+    sampler.fNumber = 4.;
+    LensFlareStarburst::Layout layout;
+    // A window that cuts the pattern, over pixels 1.25 times as wide as they are tall.
+    layout.window = LensFlareRaster::PixelWindow { 700, 300, 1100, 620 };
+    layout.lightX = 880.7;
+    layout.lightY = 431.2;
+    layout.mmPerPixelX = 1.25 * 36. / 2048.;
+    layout.mmPerPixelY = 36. / 2048.;
+    layout.renderScale = 0.5;
+    expectStarburstParity(vk, texture, cpuTexture, sampler, layout, false);
 }
 
 #else // NATRON_HAVE_GPU

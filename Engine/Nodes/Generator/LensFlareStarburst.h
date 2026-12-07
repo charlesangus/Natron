@@ -86,6 +86,10 @@ struct Settings {
 // parallax.
 bool parallaxApplies(const Optics::ApertureParams& aperture);
 
+// The opening's area-equivalent diameter as a fraction of the mask's width: the geometric mean of the aperture's
+// sizes, each clamped to (0, 1].
+double apertureOpening(const Optics::ApertureParams& aperture);
+
 // The far field, size x size texels with the zero frequency's centred on texel (size / 2, size / 2),
 // held as its summed-area table so that the sampler integrates it exactly over any footprint.
 struct Texture {

@@ -27,6 +27,7 @@ namespace {
     constexpr uint32_t kWireVertices = 18;
     constexpr uint32_t kDownsampleGroup = 16;
     constexpr uint32_t kGhostImageGroup = 16;
+    constexpr uint32_t kStarburstGroup = 8;
 
     GpuStatus refused(const char* function, const std::string& what)
     {
@@ -614,63 +615,148 @@ recordLensFlareGhostImage(GpuRecordContext& ctx,
                         { n, n, 1 });
 }
 
-GpuLensFlareGhostImageCache::GpuLensFlareGhostImageCache(size_t capacity)
-    : capacity_(std::max<size_t>(capacity, 1))
+GpuStatus
+recordLensFlareStarburstTexture(GpuRecordContext& ctx,
+                                std::span<const uint32_t> apertureTables,
+                                const GpuBuffer* apertureImage,
+                                uint32_t resolution,
+                                double opening,
+                                GpuLensFlareStarburstTexture& out)
 {
-}
-
-std::shared_ptr<const GpuBuffer>
-GpuLensFlareGhostImageCache::find(const std::vector<uint64_t>& key)
-{
-    std::lock_guard<std::mutex> lock(mutex_);
-    for (auto it = entries_.begin(); it != entries_.end(); ++it) {
-        if (it->key == key) {
-            entries_.splice(entries_.begin(), entries_, it);
-            ++hits_;
-            return entries_.front().image;
-        }
+    out = GpuLensFlareStarburstTexture();
+    const uint32_t n = resolution;
+    if (n < 2 || !gpuFftSupportsSize(n, n)) {
+        return refused("recordLensFlareStarburstTexture", "the GPU FFT cannot transform " + std::to_string(n) + " pixels");
     }
-    ++misses_;
-    return nullptr;
-}
-
-void
-GpuLensFlareGhostImageCache::insert(const std::vector<uint64_t>& key, std::shared_ptr<const GpuBuffer> image)
-{
-    std::lock_guard<std::mutex> lock(mutex_);
-    entries_.remove_if([&](const Entry& e) { return e.key == key; });
-    entries_.push_front(Entry { key, std::move(image) });
-    while (entries_.size() > capacity_) {
-        entries_.pop_back();
+    const uint64_t pixels = (uint64_t)n * n;
+    const uint64_t tableBytes = (uint64_t)(n + 1) * (n + 1) * 2 * sizeof(float);
+    if (tableBytes > ctx.maxStorageBufferBytes() || pixels * 2 * sizeof(float) > ctx.maxStorageBufferBytes()) {
+        return refused("recordLensFlareStarburstTexture", "the table exceeds the device's storage buffer range");
     }
+    GpuBuffer* mask = nullptr;
+    GpuBuffer* spectrum = nullptr;
+    if (GpuStatus s = ctx.scratch(pixels * sizeof(float), mask); !s) {
+        return s;
+    }
+    if (GpuStatus s = ctx.scratch(pixels * 2 * sizeof(float), spectrum); !s) {
+        return s;
+    }
+    if (GpuStatus s = createBuffer(ctx, tableBytes, kGpuBufferDefaultUsage, out.integral); !s) {
+        return s;
+    }
+
+    if (GpuStatus s = recordAperture(ctx, apertureTables, apertureImage, GpuApertureView { mask, 0, n }); !s) {
+        return s;
+    }
+    ctx.computeBarrier();
+    if (GpuStatus s = recordFft2D(ctx, GpuFft2D { mask, spectrum, n, n, false, true }); !s) {
+        return s;
+    }
+    ctx.computeBarrier();
+
+    GpuLensFlareStarburstPass pass;
+    pass.size = n;
+    const double count = (double)pixels;
+    pass.norm = (float)(1. / (count * count));
+    // The scans bind no colours and no image; the table stands in for both.
+    const std::initializer_list<const GpuBuffer*> buffers { spectrum, &out.integral, &out.integral, &out.integral };
+    if (GpuStatus s = ctx.dispatch(GpuKernelId::lensflare_starburst_rows, buffers, pass, { n, 1, 1 }); !s) {
+        return s;
+    }
+    ctx.computeBarrier();
+    if (GpuStatus s = ctx.dispatch(GpuKernelId::lensflare_starburst_columns, buffers, pass, { n + 1, 1, 1 }); !s) {
+        return s;
+    }
+    out.size = n;
+    out.opening = opening;
+    return {};
 }
 
-size_t
-GpuLensFlareGhostImageCache::size() const
+GpuStatus
+recordLensFlareStarburst(GpuRecordContext& ctx,
+                         const GpuLensFlareStarburstTexture& texture,
+                         std::span<const std::array<double, 3>> colours,
+                         const GpuLensFlareStarburstSettings& settings,
+                         const GpuBuffer& image)
 {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return entries_.size();
-}
+    const uint32_t n = texture.size;
+    if (n < 2 || texture.integral.size() < (uint64_t)(n + 1) * (n + 1) * 2 * sizeof(float)) {
+        return refused("recordLensFlareStarburst", "the texture was not recorded");
+    }
+    if (colours.size() != kGpuLensFlareStarburstEntries) {
+        return refused("recordLensFlareStarburst", "the colours do not have one entry per nanometre of the band");
+    }
+    const int64_t width = std::max<int64_t>((int64_t)settings.windowX2 - settings.windowX1, 0);
+    const int64_t height = std::max<int64_t>((int64_t)settings.windowY2 - settings.windowY1, 0);
+    if (width == 0 || height == 0) {
+        return {};
+    }
+    if ((uint64_t)width * height * 4 * sizeof(float) > image.size()) {
+        return refused("recordLensFlareStarburst", "the image is smaller than the window");
+    }
+    if (width > (int64_t)kMaxGroups * kStarburstGroup || height > (int64_t)kMaxGroups * kStarburstGroup) {
+        return refused("recordLensFlareStarburst", "the window is larger than one dispatch");
+    }
+    if (!(settings.mmPerPixelX > 0.) || !(settings.mmPerPixelY > 0.) || !(settings.scale > 0.)
+        || !(settings.fNumber > 0.) || !(texture.opening > 0.)) {
+        return {};
+    }
+    const double floorX = std::floor(settings.lightX);
+    const double floorY = std::floor(settings.lightY);
+    const double offsetX = (double)settings.windowX1 - floorX;
+    const double offsetY = (double)settings.windowY1 - floorY;
+    constexpr double kIntLimit = (double)std::numeric_limits<int32_t>::max() / 2;
+    if (!(std::fabs(offsetX) < kIntLimit) || !(std::fabs(offsetY) < kIntLimit)) {
+        return refused("recordLensFlareStarburst", "the light is too far from the window");
+    }
 
-uint64_t
-GpuLensFlareGhostImageCache::hits() const
-{
-    std::lock_guard<std::mutex> lock(mutex_);
-    return hits_;
-}
+    const int sampleCount = 1 << std::clamp(settings.sampleBits, 0, kGpuLensFlareStarburstMaxSampleBits);
+    const double half = n * 0.5;
+    const double blurPixels = std::max(settings.blur, 0.) * settings.renderScale;
+    const double texelMm = kGpuLensFlareStarburstReferenceNm * 1e-6 * settings.fNumber * settings.scale * texture.opening;
+    GpuLensFlareStarburstPass pass;
+    pass.size = n;
+    pass.width = (uint32_t)width;
+    pass.height = (uint32_t)height;
+    pass.sampleCount = (uint32_t)sampleCount;
+    pass.windowX1 = settings.windowX1;
+    pass.windowY1 = settings.windowY1;
+    pass.offsetX = (int32_t)offsetX;
+    pass.offsetY = (int32_t)offsetY;
+    pass.fractionX = (float)(floorX - settings.lightX + 0.5);
+    pass.fractionY = (float)(floorY - settings.lightY + 0.5);
+    pass.mmX = (float)settings.mmPerPixelX;
+    pass.mmY = (float)settings.mmPerPixelY;
+    pass.invTexelMm = (float)(1. / texelMm);
+    pass.pixelTexelsX = (float)(settings.mmPerPixelX / texelMm);
+    pass.pixelTexelsY = (float)(settings.mmPerPixelY / texelMm);
+    pass.reachMm = (float)(half * texelMm * (kGpuLensFlareSpectralMaxNm / kGpuLensFlareStarburstReferenceNm)
+                           + blurPixels * std::max(settings.mmPerPixelX, settings.mmPerPixelY));
+    pass.band = (float)(kGpuLensFlareStarburstVignetteBand * std::clamp(settings.vignetting, 0., 1.));
+    pass.blurPixels = (float)blurPixels;
+    pass.maxAngle = (float)(std::max(settings.rotation, 0.) * settings.rotationWeight * std::numbers::pi / 180.);
+    pass.bandStart = (float)kGpuLensFlareSpectralMinNm;
+    pass.bandWidth = (float)(kGpuLensFlareSpectralMaxNm - kGpuLensFlareSpectralMinNm);
+    pass.strataWidth = (float)(1. / (double)sampleCount);
+    pass.entries = kGpuLensFlareStarburstEntries;
 
-uint64_t
-GpuLensFlareGhostImageCache::misses() const
-{
-    std::lock_guard<std::mutex> lock(mutex_);
-    return misses_;
-}
-
-void
-GpuLensFlareGhostImageCache::clear()
-{
-    std::lock_guard<std::mutex> lock(mutex_);
-    entries_.clear();
+    std::vector<float> table;
+    table.reserve(4 * colours.size());
+    for (const std::array<double, 3>& c : colours) {
+        table.insert(table.end(), { (float)c[0], (float)c[1], (float)c[2], 0.f });
+    }
+    GpuBuffer* colourBuffer = nullptr;
+    if (GpuStatus s = ctx.scratch(table.size() * sizeof(float), colourBuffer); !s) {
+        return s;
+    }
+    if (GpuStatus s = upload(ctx, *colourBuffer, std::as_bytes(std::span(table))); !s) {
+        return s;
+    }
+    // The sampler reads no spectrum; the table stands in for it.
+    return ctx.dispatch(GpuKernelId::lensflare_starburst_sample,
+                        { &texture.integral, &texture.integral, colourBuffer, &image },
+                        pass,
+                        { (uint32_t)width, (uint32_t)height, 1 });
 }
 
 } // namespace gpu

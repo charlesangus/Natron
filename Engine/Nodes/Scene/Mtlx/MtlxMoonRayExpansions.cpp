@@ -28,6 +28,8 @@
 #include <memory>
 #include <utility>
 
+#include <pxr/base/gf/vec2f.h>
+
 #include "Engine/Nodes/Scene/Mtlx/MtlxLibrary.h"
 
 NATRON_NAMESPACE_ENTER
@@ -67,6 +69,49 @@ expandDot(MtlxExpansion& e, const std::string& type, const Classes& classes)
     e.setOutput("out", MtlxConnection { e.addNode(std::string(), std::move(constant)), "out" });
     return true;
 }
+
+// MoonRay's ND_texcoord_vector2 returns (u, -v), which only a wrapping texture lookup forgives; a
+// multiply by (1, -1) gives MaterialX's (u, v) to everything downstream.
+bool
+expandTexcoord(MtlxExpansion& e)
+{
+    MtlxNode texcoord = e.source();
+    texcoord.connections.clear();
+    texcoord.trailing.clear();
+    texcoord.defaulted.clear();
+    const std::string read = e.addNode("read", std::move(texcoord));
+    MtlxNode flip;
+    flip.nodeDef = "ND_multiply_vector2";
+    flip.category = "multiply";
+    flip.type = "vector2";
+    flip.connections["in1"] = MtlxConnection { read, "out" };
+    flip.parameters["in2"] = MtlxParameter { PXR_NS::VtValue(PXR_NS::GfVec2f(1.f, -1.f)), "vector2", std::string() };
+    e.setOutput("out", MtlxConnection { e.addNode(std::string(), std::move(flip)), "out" });
+    return true;
+}
+
+// MoonRay's atan2 shaders keep the in1 (y) and in2 (x) inputs from before MaterialX named them iny
+// and inx; atan2(in1, in2) is the same function.
+bool
+expandAtan2(MtlxExpansion& e)
+{
+    MtlxNode renamed = e.source();
+    renamed.parameters.clear();
+    renamed.connections.clear();
+    renamed.defaulted.clear();
+    for (const auto& names : { std::make_pair("iny", "in1"), std::make_pair("inx", "in2") }) {
+        const auto parameter = e.source().parameters.find(names.first);
+        if (parameter != e.source().parameters.end()) {
+            renamed.parameters[names.second] = parameter->second;
+        }
+        const auto connection = e.source().connections.find(names.first);
+        if (connection != e.source().connections.end()) {
+            renamed.connections[names.second] = connection->second;
+        }
+    }
+    e.setOutput("out", MtlxConnection { e.addNode(std::string(), std::move(renamed)), "out" });
+    return true;
+}
 } // anon namespace
 
 void
@@ -81,6 +126,12 @@ mapMtlxMoonRayExpansions(MtlxBackend& backend, const std::set<std::string>& shad
             mapping.expand = [](MtlxExpansion& e) { return e.fail(kMtlxMoonRayNoStringBinding); };
         } else if (nodeDef->getNodeString() == "dot") {
             mapping.expand = [type, classes](MtlxExpansion& e) { return expandDot(e, type, classes); };
+        } else if (nodeDef->getNodeString() == "atan2" && classes->count(name) != 0) {
+            mapping.target = name;
+            mapping.expand = expandAtan2;
+        } else if (name == "ND_texcoord_vector2" && classes->count(name) != 0 && classes->count("ND_multiply_vector2") != 0) {
+            mapping.target = name;
+            mapping.expand = expandTexcoord;
         } else {
             continue;
         }

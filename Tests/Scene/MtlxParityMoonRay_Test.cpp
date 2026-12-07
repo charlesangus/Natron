@@ -79,6 +79,8 @@ namespace {
 typedef std::map<std::string, std::string> Exceptions;
 
 const double kTolerance = 1e-3;
+// Set to 1 to run every type variant instead of one per node family.
+const char* const kFullEnvironment = "NATRON_MTLX_PARITY_FULL";
 // Every type variant of every translated node is rendered twice, so the card is kept small.
 const int kGridSize = 16;
 
@@ -240,6 +242,39 @@ translatedAtomics(const MtlxBackend& backend)
     std::sort(variants.begin(), variants.end(), [](const ParityVariant& a, const ParityVariant& b) { return a.nodeDef < b.nodeDef; });
 
     return variants;
+}
+
+bool
+fullSweep()
+{
+    const char* full = std::getenv(kFullEnvironment);
+
+    return full && (std::strcmp(full, "1") == 0);
+}
+
+// One variant per node family: every case is a whole MoonRay render of close to a second, and the
+// type variants of a family run the same shader code. color3 goes first because it carries three
+// independent channels; a family without it falls back to vector3, then float, then its first.
+std::vector<ParityVariant>
+curated(const std::vector<ParityVariant>& all)
+{
+    std::map<std::string, std::map<std::string, const ParityVariant*>> byFamily;
+    for (const ParityVariant& variant : all) {
+        byFamily[variant.category].emplace(variant.type, &variant);
+    }
+    std::vector<ParityVariant> chosen;
+    for (const auto& family : byFamily) {
+        const ParityVariant* pick = family.second.begin()->second;
+        for (const char* type : { "float", "vector3", "color3" }) {
+            const auto found = family.second.find(type);
+            if (found != family.second.end()) {
+                pick = found->second;
+            }
+        }
+        chosen.push_back(*pick);
+    }
+
+    return chosen;
 }
 
 // The first value input varies over the card as a texcoord; the others are fixed.
@@ -417,8 +452,9 @@ TEST_F(MtlxParityMoonRayTest, EveryTranslatedAtomicNodeMatchesItsReferenceOrIsAn
     Exceptions accepted;
     ASSERT_TRUE(loadParityList(&accepted, &_tolerances)) << "cannot read " << parityListPath();
 
-    const std::vector<ParityVariant> variants = translatedAtomics(*backend);
-    ASSERT_FALSE(variants.empty());
+    const std::vector<ParityVariant> all = translatedAtomics(*backend);
+    ASSERT_FALSE(all.empty());
+    const std::vector<ParityVariant> variants = fullSweep() ? all : curated(all);
 
     std::map<std::string, std::string> failures;
     std::set<std::string> ran;
@@ -441,7 +477,7 @@ TEST_F(MtlxParityMoonRayTest, EveryTranslatedAtomicNodeMatchesItsReferenceOrIsAn
 
     const std::filesystem::path reportPath = std::filesystem::current_path() / "mtlx-parity-moonray.txt";
     std::ofstream report(reportPath);
-    report << cases << " cases over " << variants.size() << " nodedefs\n";
+    report << cases << " cases over " << variants.size() << " nodedefs (" << (fullSweep() ? "full" : "curated") << " sweep)\n";
     for (const std::string& name : ran) {
         const auto failed = failures.find(name);
         const bool listed = accepted.count(name) != 0;

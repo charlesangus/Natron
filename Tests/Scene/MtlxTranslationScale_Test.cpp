@@ -68,12 +68,13 @@ NATRON_NAMESPACE_USING
 PXR_NAMESPACE_USING_DIRECTIVE
 
 namespace {
-// A debug build translates several times slower; fewer materials keep the run bounded, and the
-// per-material figures stay comparable with a release run.
+// Each material costs a full library import and teardown, well over 100 ms in a release build, so
+// the gate's count keeps the suite to tens of seconds; NATRON_MTLX_SCALE_MATERIALS raises it for a
+// measurement at scale. A debug build translates several times slower.
 #ifdef DEBUG
-const int kDefaultMaterials = 250;
+const int kDefaultMaterials = 25;
 #else
-const int kDefaultMaterials = 2000;
+const int kDefaultMaterials = 100;
 #endif
 
 int

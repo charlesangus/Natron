@@ -59,9 +59,9 @@ set(_natron_long_suite_timeouts
     # About 330 Cycles cards in the curated sweep, estimated at one to two seconds each; the full
     # sweep (NATRON_MTLX_PARITY_FULL=1) is about twice that.
     MtlxParityCyclesTest 1800
-    # Every type variant of every translated MoonRay node twice, about 1100 16-pixel cards; not yet
-    # timed, estimated at one to three seconds each.
-    MtlxParityMoonRayTest 3600
+    # One variant per MoonRay node family, twice, at about 0.85 s a card on a quiet runner; the full
+    # sweep (NATRON_MTLX_PARITY_FULL=1) of about 1400 cards took 1171 s.
+    MtlxParityMoonRayTest 900
     # Debug: about 50 s alone and past 300 s beside other suites, one Cycles render per family.
     USDRenderCyclesMtlxMathTest 900
     # Debug: about 105 s alone.

@@ -885,7 +885,7 @@ TEST_F(USDRenderMoonRayMtlxSurfacesTest, UnsupportedLamaNodesFailWithTheirReason
     }
 }
 
-TEST_F(USDRenderMoonRayMtlxSurfacesTest, EverySurfaceRendersAtDefaultsAndPerLobe)
+TEST_F(USDRenderMoonRayMtlxSurfacesTest, GoldenEverySurfaceRendersAtDefaultsAndPerLobe)
 {
     if (!moonRayOrSkip()) {
         return;
@@ -957,7 +957,9 @@ displacementDocument(bool vector,
     return materialWith(nodes, "    <input name=\"displacementshader\" type=\"displacementshader\" nodename=\"Disp\" />\n");
 }
 
-// The volume of the given closure nodes, or a material with no volume terminal when volumeInputs is empty.
+// A volume-only material of the given closure nodes, or a surface-only one when volumeInputs is
+// empty. hdMoonray hands a volume prim its material's surface too, and MoonRay shades the VDB's
+// bounding box with it, so a surface beside the volume would draw an opaque box over the smoke.
 std::string
 volumeDocument(const std::string& closures,
                const std::string& volumeInputs)
@@ -965,8 +967,11 @@ volumeDocument(const std::string& closures,
     if (volumeInputs.empty()) {
         return materialWith(std::string(), std::string());
     }
-    const std::string nodes = closures + "  <volume name=\"Vol\" type=\"volumeshader\">\n" + volumeInputs + "  </volume>\n";
-    return materialWith(nodes, "    <input name=\"volumeshader\" type=\"volumeshader\" nodename=\"Vol\" />\n");
+    return "<?xml version=\"1.0\"?>\n<materialx version=\"1.39\" colorspace=\"lin_rec709\">\n" + closures
+        + "  <volume name=\"Vol\" type=\"volumeshader\">\n" + volumeInputs + "  </volume>\n"
+        + "  <volumematerial name=\"Mat\" type=\"material\">\n"
+          "    <input name=\"volumeshader\" type=\"volumeshader\" nodename=\"Vol\" />\n"
+          "  </volumematerial>\n</materialx>\n";
 }
 
 const char* const kAbsorption = "  <absorption_vdf name=\"Vdf\" type=\"VDF\">\n    <input name=\"absorption\" type=\"vector3\" value=\"50, 50, 50\" />\n  </absorption_vdf>\n";
@@ -1005,6 +1010,25 @@ channelMean(const RenderedPlane& plane,
         sum += plane.pixels[i];
     }
     return sum / (double)(plane.pixels.size() / 4);
+}
+
+// The mean of a channel over the square of the given half-width about (column, row).
+double
+squareChannelMean(const RenderedPlane& plane,
+                  int channel,
+                  int column,
+                  int row,
+                  int halfWidth)
+{
+    double sum = 0.;
+    int count = 0;
+    for (int y = row - halfWidth; y < row + halfWidth; ++y) {
+        for (int x = column - halfWidth; x < column + halfWidth; ++x) {
+            sum += plane.pixels[pixel(y, x) * 4 + (std::size_t)channel];
+            ++count;
+        }
+    }
+    return count ? sum / count : 0.;
 }
 
 // A render that differs from another by at least this mean per channel changed; one within
@@ -1190,7 +1214,15 @@ TEST_F(USDRenderMoonRayMtlxTerminalsTest, GoldenVolumeAbsorbsAndRemovingTheTermi
     EXPECT_FALSE(hasWarning(render)) << messageOf(render);
     ASSERT_TRUE(renderMaterial(volumeDocument(std::string(), std::string()), &removed, &render));
 
-    EXPECT_LT(channelMean(absorbed, 1), 0.98 * channelMean(clear, 1));
+    // The smoke covers a few percent of the frame, so even an opaque one barely moves the frame's
+    // mean; the square sits inside its dense core, the sphere of radius 0.4 at x = -0.625 on frame 1,
+    // where an absorption of 50 over a density of 4 leaves next to nothing of the backdrop.
+    const int smokeColumn = kCentre - 10;
+    const int smokeHalfWidth = 4;
+    const double clearSmoke = squareChannelMean(clear, 1, smokeColumn, kCentre, smokeHalfWidth);
+    const double absorbedSmoke = squareChannelMean(absorbed, 1, smokeColumn, kCentre, smokeHalfWidth);
+    EXPECT_GT(clearSmoke, 0.9) << "the clear medium hides the backdrop";
+    EXPECT_LT(absorbedSmoke, 0.25 * clearSmoke) << "absorbed " << absorbedSmoke << ", clear " << clearSmoke;
     EXPECT_GT(meanDifference(absorbed, removed), kChangedMean);
     ProjectionTestUtils::matchGoldenCrop(absorbed, RectI(0, 0, kSize, kSize), kGoldenVolume);
 }

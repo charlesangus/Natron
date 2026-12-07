@@ -43,6 +43,7 @@
 #define NATRON_MTLXMOONRAYBACKEND_TEST_RESTORE_EMIT
 #undef emit
 #endif
+#include <pxr/base/gf/vec2f.h>
 #include <pxr/base/gf/vec3f.h>
 #include <pxr/base/tf/token.h>
 #include <pxr/base/vt/value.h>
@@ -66,7 +67,8 @@ shaderClasses()
     static const std::set<std::string> classes = {
         "ND_extract_vector3", "ND_extract_vector2", "ND_extract_color3", "ND_constant_float", "ND_noise3d_float",
         "ND_noise3d_vector3", "ND_normalmap_float", "ND_normalmap_vector2", "ND_position_vector3", "ND_normal_vector3",
-        "ND_tangent_vector3", "ND_bitangent_vector3", "ND_texcoord_vector2", "ND_geompropvalue_float"
+        "ND_tangent_vector3", "ND_bitangent_vector3", "ND_texcoord_vector2", "ND_geompropvalue_float",
+        "ND_multiply_vector2", "ND_atan2_float"
     };
     return classes;
 }
@@ -354,6 +356,63 @@ TEST(MtlxMoonRayBackend, PrimvarNamesSurvive)
     }
     EXPECT_TRUE(primvar);
     EXPECT_TRUE(uvSet);
+}
+
+TEST(MtlxMoonRayBackend, TexcoordComesOutWithVUp)
+{
+    HdMaterialNetwork2 network = surfaceNetwork();
+    addNode(network, "UV", "ND_texcoord_vector2");
+    addNode(network, "Pick", "ND_extract_vector2").parameters[TfToken("index")] = VtValue(1);
+    connect(network, "UV", "out", "Pick", "in");
+    connect(network, "Pick", "out", "Surface", "coat_roughness");
+
+    const MtlxTranslation translation = translate(network);
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    std::string texcoord;
+    for (const auto& node : translation.network.nodes) {
+        if (node.second.nodeDef == "ND_texcoord_vector2") {
+            texcoord = node.first;
+        }
+    }
+    ASSERT_FALSE(texcoord.empty());
+    bool flipped = false;
+    for (const auto& node : translation.network.nodes) {
+        if (node.second.nodeDef != "ND_multiply_vector2") {
+            continue;
+        }
+        const auto in1 = node.second.connections.find("in1");
+        const auto in2 = node.second.parameters.find("in2");
+        flipped = in1 != node.second.connections.end() && in1->second.node == texcoord && in2 != node.second.parameters.end()
+            && in2->second.value.IsHolding<GfVec2f>() && in2->second.value.UncheckedGet<GfVec2f>() == GfVec2f(1.f, -1.f);
+    }
+    EXPECT_TRUE(flipped) << "the texcoord shader's (u, -v) does not go through a multiply by (1, -1)";
+}
+
+TEST(MtlxMoonRayBackend, Atan2InputsTakeTheShaderNames)
+{
+    HdMaterialNetwork2 network = surfaceNetwork();
+    HdMaterialNode2& atan2 = addNode(network, "Angle", "ND_atan2_float");
+    atan2.parameters[TfToken("iny")] = VtValue(0.25f);
+    atan2.parameters[TfToken("inx")] = VtValue(0.75f);
+    connect(network, "Angle", "out", "Surface", "specular_roughness");
+
+    const MtlxTranslation translation = translate(network);
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    const MtlxNode* found = nullptr;
+    for (const auto& node : translation.network.nodes) {
+        if (node.second.nodeDef == "ND_atan2_float") {
+            found = &node.second;
+        }
+    }
+    ASSERT_NE(nullptr, found);
+    EXPECT_EQ(0u, found->parameters.count("iny"));
+    EXPECT_EQ(0u, found->parameters.count("inx"));
+    ASSERT_EQ(1u, found->parameters.count("in1"));
+    ASSERT_EQ(1u, found->parameters.count("in2"));
+    EXPECT_EQ(0.25f, found->parameters.at("in1").value.Get<float>());
+    EXPECT_EQ(0.75f, found->parameters.at("in2").value.Get<float>());
 }
 
 TEST(MtlxMoonRayBackend, Fractal2dWithoutAShaderIsUnsupported)

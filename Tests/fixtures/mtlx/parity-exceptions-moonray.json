@@ -1,3 +1,7 @@
 {
-  "exceptions": {}
+  "exceptions": {
+    "ND_reflect_vector3": "at the defaults the MaterialX reference evaluator returns NaN in every channel while MoonRay returns (1, 0, 0), so the defaults case has no value to compare",
+    "ND_refract_vector3": "at the defaults the MaterialX reference evaluator returns NaN in every channel while MoonRay returns (1, 0, 0), so the defaults case has no value to compare",
+    "ND_trianglewave_float": "MoonRay's shader folds 2 * fract(x) into a wave of period 1 that peaks at x = 0.5; MaterialX's wave has period 2 and rises as x over [0, 1]"
+  }
 }

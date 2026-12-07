@@ -1,6 +1,6 @@
 # M810 - MoonRay Startup Stall Bound
 
-`USDRenderMoonRaySubdivisionTest` (and on rerun `USDRenderMoonRayProjectionTest`) hit the 300 s ctest timeout in the debug Test job of PR CI (run 47539258279) while the retry passed in about 11 s; the log shows repeated MoonRay `{dispatcherExit} ... socket was disconnected`. Diagnosis: both hangs are a MoonRay session that started but never delivered a first frame, not teardown. The render thread polls at `Engine/Nodes/Scene/HydraRenderImpl.cpp` ~2787, the arras client is blocked in `SocketPeer::receive`, and execComp is alive and sleeping. `kDelegateStartupStall(300)` (HydraRenderImpl.cpp ~194, applied until `moonRayProgressed` at ~261/~287, from M496 - MoonRay Test Stability) equals the ctest timeout, so the stall detector and engine remake (~2715-2729) never fire before ctest kills the test. Both happened while heavy GPU-filter and Backends tests ran in parallel. This milestone bounds a stuck startup so it remakes the engine or fails fast, and finds why execComp stops answering under load. It serves the rule that renders cancel fast and never hang.
+`USDRenderMoonRaySubdivisionTest` (and on rerun `USDRenderMoonRayProjectionTest`) hit the 300 s ctest timeout in the debug Test job of PR CI (run 47539258279) while the retry passed in about 11 s; the log shows repeated MoonRay `{dispatcherExit} ... socket was disconnected`. Diagnosis: both hangs are a MoonRay session that started but never delivered a first frame, not teardown. The render thread polls at `Engine/Nodes/Scene/HydraRenderImpl.cpp` ~2787, the arras client is blocked in `SocketPeer::receive`, and execComp is alive and sleeping. `kDelegateStartupStall(300)` (HydraRenderImpl.cpp ~194, applied until `moonRayProgressed` at ~261/~287, from M496 - MoonRay Test Stability) equals the ctest timeout, so the stall detector and engine remake (~2715-2729) never fire before ctest kills the test. Both happened while heavy GPU-filter and Backends tests ran in parallel. A third instance is `VolumeRenderMoonRay.AnRgbEmissionFieldGlows`, which hung in MoonRay start-up (`mcrt_computation::Watcher::boot`, phase 'start', 300 s timeout, run 47615702338, found while gating M766 - Roto Overlay Draw Speed); it is the same family and an extra repro for P1.T1 and the gate. This milestone bounds a stuck startup so it remakes the engine or fails fast, and finds why execComp stops answering under load. It serves the rule that renders cancel fast and never hang.
 
 ## Scope
 
@@ -24,9 +24,9 @@
 ## Phase 810.1: Diagnose
 
 - [ ] M810.P1.T1 — Reproduce the hang under parallel load
-  - files: `tools/ci/local/test.sh` (`repeat` mode), `tools/ci/remote/build.sh` (`--repeat-test`, `--repeat-parallel`), `Tests/Scene/USDRenderMoonRay_Test.cpp`
+  - files: `tools/ci/local/test.sh` (`repeat` mode), `tools/ci/remote/build.sh` (`--repeat-test`, `--repeat-parallel`), `Tests/Scene/USDRenderMoonRay_Test.cpp`, `Tests/Scene/VolumeRender_Test.cpp`
   - approach: run `--repeat-test USDRenderMoonRay:50` on the debug preset with `--repeat-parallel` raised and heavy GPU-filter/Backends ctest legs running alongside; keep the per-copy stack dump (`--repeat-timeout` ~120). Record how many of 50 hang and what each thread of the render process, arras client and execComp is doing (eu-stack needs docker exec `-u root --privileged`).
-  - verify: at least one hang captured with stacks, or 50 clean iterations reported so P1.T2 works from the CI evidence in run 47539258279 instead.
+  - verify: at least one hang captured with stacks, or 50 clean iterations reported so P1.T2 works from the CI evidence in runs 47539258279 and 47615702338 instead. Include `VolumeRenderMoonRay.AnRgbEmissionFieldGlows` in the repeat set (`Tests/Scene/VolumeRender_Test.cpp` ~1075) and compare its `Watcher::boot` stack with the subdivision hangs.
   - size: M
 
 - [ ] M810.P1.T2 — Find why execComp stops answering
@@ -47,6 +47,10 @@
   - files: `Tests/CMakeLists.txt` or the MoonRay test fixture in `Tests/Scene/USDRenderMoonRay_Test.cpp`
   - approach: set `NATRON_DELEGATE_STARTUP_STALL_S` to about 60 for the MoonRay test processes, well below the 300 s ctest timeout, so a stuck session fails with the stall error, not a ctest kill.
   - verify: `ctest -R USDRenderMoonRay` passes and `ctest -N -V -R USDRenderMoonRay` shows the environment set.
-  - size: S
+  - size: M
 
-**Verification gate:** `--repeat-test USDRenderMoonRay:50` on the debug preset, run under parallel load, ends with zero FAILED lines and no hung copies (count FAILED lines in `ctest-<scheduler>-repeat.log`, not PASSED); the full MoonRay ctest legs stay green.
+**Verification gate:** `--repeat-test USDRenderMoonRay:50` and `--repeat-test VolumeRenderMoonRay.AnRgbEmissionFieldGlows:50` on the debug preset, run under parallel load, ends with zero FAILED lines and no hung copies (count FAILED lines in `ctest-<scheduler>-repeat.log`, not PASSED); the full MoonRay ctest legs stay green.
+
+## Decisions
+
+- 2026-12-07 — Added the MoonRay start-up hang `VolumeRenderMoonRay.AnRgbEmissionFieldGlows` (`mcrt_computation::Watcher::boot`, phase 'start', 300 s, run 47615702338) as an extra repro and a repeat-gate case: it is the same never-delivers-a-first-frame family, and `kDelegateStartupStall` is 300 s like the ctest timeout (inbox, /cat-plan drain).

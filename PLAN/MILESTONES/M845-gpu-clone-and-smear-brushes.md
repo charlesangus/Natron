@@ -1,0 +1,71 @@
+# M845 - GPU Clone And Smear Brushes
+
+Fourth member of the GPU dab rendering work in F11 - Texture Painting (inbox 2026-12-07T01:30:00Z; user decision 2026-12-07 in M819 - Texture Painting UAT Round 1's Decisions: "all brushes"). M842 - GPU Dab Rasteriser lays only Solid strokes on the GPU. Every other stroke type falls back to the CPU `TexelSplat` from its start, at the CPU path's latency. This milestone ports the remaining brush types of `TexelSplat`'s `brushTexel` (`Engine/Nodes/Scene/TexelSplat.cpp` ~1276-1355) and its Smear path (`smearDabs` ~1500, the per-dab loop ~1600). The per-texel brushes come first: Eraser, Dodge, Burn, and Reveal from the base. Then the brushes that read the surface or the view: Clone (from the paint, from the base, or through a `ThroughSampler`), Reveal through a sampler, Blur and Sharpen (`blurAt` ~1217), and Smear. Smear reads the paint as the view shows it after each earlier dab, so it is strictly sequential. Each brush gets the same CPU/GPU parity cases as Solid, and the bench records its latency. The F11 code named here lives on `ship/f11-texture-painting`, not on main.
+
+## Scope
+
+**In:**
+- Eraser, Dodge, Burn, Reveal (base and through), Clone (paint, base and through), Blur, Sharpen and Smear on the GPU, through the backend M842 - GPU Dab Rasteriser put behind `TexelSplat`.
+- A view-space surface map (mesh, triangle and barycentrics per view pixel) for the brushes that sample the view (`sampleView` ~1125), replacing per-sample CPU raycasts.
+- The `ThroughSampler` images (paint-through placement and camera projection) uploaded as device textures.
+- Parity cases per brush, and per-brush bench numbers.
+
+**Out:**
+- Writing into Storm, undo tiles and asynchronous sync: M843 - Paint Into Storm UDIM Texture and M844 - Async Paint Undo And Sync. These brushes use whatever route those have landed.
+- New brush types or changed brush maths. The GPU result follows the CPU's.
+- GeoAttribPaint's attribute brushes.
+
+**Edge cases:**
+- Clone whose source maps off the mesh or behind an occluder: the texel is left as it was (`brushTexel` returns false), as on the CPU.
+- Clone from paint where the source overlaps the stroke's own earlier dabs: reads follow dab order, as on the CPU.
+- Blur and Sharpen across a UV seam and near island edges, where the surface Gaussian reaches texels of other triangles.
+- Smear over an occlusion edge, and with Build Up.
+- A `ThroughSampler` image larger than device limits: the stroke falls back to the CPU, counted with its reason. The image is never downscaled.
+- A through image or projection camera changed mid-stroke: the stroke restarts, as `sameContext`/`sameSettings` decide today.
+
+**Assumptions:**
+- Exact dab order is needed only where a brush reads paint that earlier dabs wrote (Clone from paint, Blur, Sharpen, Smear). The others reuse M842 - GPU Dab Rasteriser's per-texel ordered walk.
+
+## Phase 845.1: Per-texel brushes
+
+- [ ] M845.P1.T1 — Eraser, Dodge, Burn and Reveal from the base
+  - files: `Engine/Gpu/Kernels/paint_dabs.slang`, `Engine/Gpu/GpuTexelPaint.{h,cpp}`, `Engine/Nodes/Scene/TexelSplat.cpp` (backend brush filter)
+  - approach: extend the dab kernel's blend with the Eraser (target = base), Dodge and Burn (`MergeOps::eColorDodge`/`eColorBurn` as `mergeRow` computes them), and Reveal from the base (`over(base, below)`) cases. The base pages come from `Context::base`, uploaded per page on first touch beside the paint pages. Eraser's touched update follows `touched * (1 - m)` as at ~1478. Enable these types in the backend filter.
+  - verify: `Tests/Scene/GpuTexelSplatParity_Test.cpp` gains these four types in its `INSTANTIATE_TEST_CASE_P` list and passes within the Solid tolerance on lavapipe.
+  - size: M
+
+## Phase 845.2: Brushes that read the surface or the view
+
+- [ ] M845.P2.T1 — View-space surface map
+  - files: `Engine/Gpu/Kernels/paint_depth.slang` (or a new `paint_view.slang`), `Engine/Gpu/GpuTexelPaint.{h,cpp}`
+  - approach: alongside the paint-camera depth map, write mesh, triangle and barycentrics per view pixel into a uint attachment (`beginRasterUint` with depth). A view sample at paint-space (x, y) then resolves to a surface point and its st on the device, as `Setup::raycast` does on the CPU. Bilinear or nearest choice follows `sampleView`.
+  - verify: `Tests/Scene/GpuTexelPaint_Test.cpp` compares the map's hits with `PaintMeshIndex::raycast` over a grid of view points on the self-occluding cube. Triangles match except on edges, and positions match within 1e-4 world units.
+  - size: M
+
+- [ ] M845.P2.T2 — Clone and Reveal through samplers
+  - files: `Engine/Gpu/Kernels/paint_dabs.slang`, `Engine/Gpu/GpuTexelPaint.{h,cpp}`, `Engine/Nodes/Scene/PaintThrough.{h,cpp}`, `Engine/Nodes/Scene/PaintThroughProjection.{h,cpp}` (`ThroughSampler` implementations)
+  - approach: Clone projects each texel's position into the view, applies `sourceTransform` and samples one of three sources. From paint, it reads the paint through the P2.T1 map and the atlas, after the earlier dabs of the stroke. From the base (`cloneFromBase`), it reads the base pages the same way. Through a sampler, it reads the sampler's image. Reveal through a sampler uses `samplePaint` (screen) or `sampleWorld` (projection). Each `ThroughSampler` gains a way to hand its image and mapping to the device as a texture, uploaded once per stroke. Clone from paint reads the paint as earlier dabs left it, so its dabs run in dependency-ordered batches: a batch never reads texels it writes.
+  - verify: parity cases for Clone (paint, base, through) and Reveal (screen, world) pass within the Solid tolerance. A Clone stroke whose source overlaps its own path matches the CPU.
+  - size: L
+
+- [ ] M845.P2.T3 — Blur and Sharpen
+  - files: `Engine/Gpu/Kernels/paint_blur.slang` (new), `Engine/Gpu/GpuTexelPaint.{h,cpp}`
+  - approach: port `blurAt`'s surface Gaussian (`effectStrength` in paint-space pixels scaled by `worldPerUnit`, sampled over the texel's triangle neighbourhood as the CPU walks it) to a kernel reading the paint as earlier dabs left it. Sharpen is `below + (below - blurred)`. Dabs whose footprints overlap run in successive dispatches with a barrier between them.
+  - verify: parity cases for Blur and Sharpen pass within the Solid tolerance, including a stroke across a UV seam.
+  - size: L
+
+- [ ] M845.P2.T4 — Smear
+  - files: `Engine/Gpu/Kernels/paint_smear.slang` (new), `Engine/Gpu/GpuTexelPaint.{h,cpp}`, `Engine/Nodes/Scene/TexelSplat.cpp` (`smearDabs` ~1500)
+  - approach: keep `smearDabs` on the host. Run one dispatch per smear dab over its footprint, with a barrier between dispatches. Each texel samples the view at its projection shifted by the dab's from − to through the P2.T1 map, reading the paint as left by every earlier dab, and blends as the CPU does. Batch the dispatches into one submit per `paint()`, so the per-dab cost is a dispatch, not a submit.
+  - verify: parity cases for Smear (Build Up on and off, over an occlusion edge) pass within the Solid tolerance. A 100-dab smear's GPU time per dab is recorded in Decisions.
+  - size: L
+
+## Phase 845.3: Measure
+
+- [ ] M845.P3.T1 — Per-brush GPU-VM bench
+  - files: `Tests/gui/m819_paint_perf.py` (`PAINT_PERF_BRUSH`), `tools/bench/paint_perf_summary.py`, the `## Decisions` of this file
+  - approach: with the cloud-gpu skill, in one sitting, run the bench for each brush type (fewer strokes per brush, within the bench runtime budget) on the branch's AppImage. For Clone, Smear and Solid, also run the build this branch started from. Record the three targets' p50/p95 per brush in Decisions, and set any brush that misses a target beside the Solid numbers, for the user.
+  - verify: the Decisions entry lists every brush with `natronGpuDabFallbacks` 0 and its three p95 numbers.
+  - size: M
+
+**Verification gate:** a remote gate with full ctest green on lavapipe in debug and release, with `GpuTexelSplatParity_Test` covering every brush type. The F11 paint GUI scripts pass, including `m767_tablet_clone_source` and `m314_paint_through`. The per-brush GPU-VM bench (P3.T1) shows zero CPU fallbacks for every brush and records each brush's p95 numbers. User checks of each brush's look and feel are collected at F11 - Texture Painting's UAT.

@@ -1,0 +1,71 @@
+# M843 - Paint Into Storm UDIM Texture
+
+Second member of the GPU dab rendering work in F11 - Texture Painting (inbox 2026-12-07T01:30:00Z; user decision 2026-12-07 in M819 - Texture Painting UAT Round 1's Decisions). The targets are p95 pen-down → first dab drawn ≤ 33 ms, move → displayed frame ≤ 16 ms, and pen-up → final frame and paint idle ≤ 50 ms, on a 4K UDIM tile with a drag paced at 60 Hz. After M842 - GPU Dab Rasteriser, dabs are laid on the GPU, but each frame still takes the CPU route. `paint()` reads the pages back. `TexturePaintBase::patchFrozenTextures` (`Engine/Nodes/Scene/TexturePaintBase.cpp` ~5349) composes the changed rectangles from the published pages. `LiveTextureStore::patchFrozen` un-premultiplies them, fills the transparent band, rewrites the stored buffer and tells its listeners. `SceneViewportRenderer::uploadLivePatches` (`Gui/SceneViewport.cpp` ~2684) then calls `uploadLiveTexturePatches` (`Engine/Nodes/Scene/StormPtexBudget.cpp` ~271). That function writes level 0 with `glTextureSubImage*`, and `rebuildMipRegions` (~153) reads the level above back with `glGetTextureSubImage` for every unaligned or overlapping region at every mip level.
+
+This milestone writes the paint straight from the device page atlas into Storm's UDIM texture array, GPU to GPU. A device kernel composes the texels as `patchFrozen` would serve them. The Vulkan → GL hand-off ladder (`Engine/Gpu/GlInterop.h`: ZeroCopy, ZeroCopyHostSync, Readback, as `ViewerHandoff` and `HydraHandoff` use it) carries them into the viewport's GL context. A GL pass rebuilds the dirty mip regions with no readback. `patchFrozen`, `patchFrozenTextures`, `LiveTexturePatch` and the per-dab page readback go. Pages and the store's buffer are brought up to date once, at pen-up, synchronously for now; M844 - Async Paint Undo And Sync makes that asynchronous. The F11 code named here lives on `ship/f11-texture-painting`, not on main.
+
+## Scope
+
+**In:**
+- A device kernel composing the colour texels of dirty pages as the node renders them, un-premultiplied with the transparent fill band where the store does that.
+- Hand-off of those texels into every Storm viewport showing the node, through the GlInterop ladder.
+- GL-side mip region rebuild with no `glGetTextureSubImage`.
+- Removal of the CPU patch path and of the per-`paint()` page readback, replaced by one sync at pen-up.
+
+**Out:**
+- Asynchronous sync, undo tiles and the final latency gate: M844 - Async Paint Undo And Sync.
+- Brushes other than Solid on the GPU: M845 - GPU Clone And Smear Brushes.
+- Non-colour planes during a stroke. They show when the stroke lands, as today (`_strokeUnpatched`).
+- Non-Storm renderers (Cycles, MoonRay, Utility, USDRender's own Storm). They see the paint when the stroke lands, as a pen-up store update; mid-stroke patching is not added for them.
+
+**Edge cases:**
+- Two viewports showing the same node: each imports the atlas output into its own GL context. A viewport opened mid-stroke picks up the store's buffer at freeze plus the dirty pages since.
+- A material showing the paint node through a texture other than a UDIM set (a single texture, `untiled`): it is written as a single texture, as `patchFrozen` does today.
+- `premultiplied` sources (Paint Only, M819 - Texture Painting UAT Round 1's P3.T2) keep the colour as rendered, with no fill band.
+- No interop on the device pairing: the Readback rung still writes level 0 and the mips with no `glGetTextureSubImage`. It costs a CPU copy and stays correct.
+- Device lost or Free GPU Memory mid-stroke: the stroke finishes on the CPU path from M842 - GPU Dab Rasteriser, and the Storm texture is rewritten from the pages at pen-up.
+- A pen-up adoption check (M819 - Texture Painting UAT Round 1's P2.T1) still needs the store's buffer to equal the patched texture. The pen-up sync guarantees that before `commitStroke` adopts.
+
+**Assumptions:**
+- The Storm UDIM texture can be reached as a GL texture name and layer from the viewport's renderer, as `heldTexture` (`StormPtexBudget.cpp` ~238) does today.
+- The texture is RGBA float or half. The upload converts as `writeLevel` does now.
+
+## Phase 843.1: Device composition
+
+- [ ] M843.P1.T1 — Compose dirty texels on the device
+  - files: `Engine/Gpu/Kernels/paint_compose.slang` (new), `Engine/Gpu/GpuTexelPaint.{h,cpp}`
+  - approach: port the `PatchRender` of `patchFrozenTextures` (painted page, else the page of `below`) and `LiveTextureStore::patchFrozen`'s un-premultiply and `LiveTextureBuffer::kTransparentFillBand` fill to one kernel. It reads the atlas and a device copy of the `below` pages around the dirty rectangles and writes level-0 texels, packed per rectangle, into an exportable buffer (`GpuBuffer::createExportable`). Dirty rectangles come from the atlas's per-`paint()` dirty page set, grown by the fill band. Pages of `below` are uploaded once per stroke on first need.
+  - verify: a new case in `Tests/Scene/GpuTexelPaint_Test.cpp` lays a stroke and compares the kernel's texels for every dirty rectangle with what `patchFrozen` writes into a stored buffer on the CPU, for premultiplied and straight sources. Values match within one half ulp.
+  - size: M
+
+## Phase 843.2: Into Storm
+
+- [ ] M843.P2.T1 — Hand the texels to the viewport's GL context
+  - files: `Gui/SceneViewport.cpp` (`uploadLivePatches` ~2684, `queueLiveTexturePatches` ~6645), `Engine/Nodes/Scene/StormPtexBudget.{h,cpp}`, `Engine/Gpu/GlInterop.{h,cpp}` (`GlExternal`)
+  - approach: each viewport showing the painting node subscribes to the atlas output instead of the store's patch listener. Between renders, with the GL context current, it imports the exportable buffer once per stroke (`GlExternal::importBuffer`), waits on an exported semaphore signalled by the compose submit (`importSemaphore`), and copies each rectangle into the Storm texture's layer with `glTextureSubImage3D` from `GL_PIXEL_UNPACK_BUFFER`. Use the ladder as `HydraHandoff` and `ViewerHandoff` do: ZeroCopy, then HostSync, then Readback. Record the rung in a view property.
+  - verify: a GL test under Xvfb (the GL-tests-under-Xvfb recipe) paints a stroke into a Storm UDIM texture on each rung, forced through the override variable. It reads level 0 back in the test only and matches the P1.T1 texels exactly.
+  - size: L
+
+- [ ] M843.P2.T2 — Rebuild dirty mip regions on the GL side
+  - files: `Engine/Nodes/Scene/StormPtexBudget.cpp` (`rebuildMipRegions` ~153, `writeLevel` ~133)
+  - approach: replace the CPU 2×2 box and its `glGetTextureSubImage` readback with a GL pass in the same context, a small compute or fragment program. For each level, it box-filters the aligned region of the level above into the level below, with the same aligned-rectangle and cluster logic as now, and writes in place. Count readbacks in a view property (`natronLivePatchReadbacks`), which must stay 0.
+  - verify: the GL test from P2.T1 compares every mip level of a texture painted with overlapping, unaligned rectangles against `glGenerateTextureMipmap` on a copy, within 1e-6. The readback counter is 0.
+  - size: M
+
+## Phase 843.3: Remove the CPU patch path
+
+- [ ] M843.P3.T1 — Route strokes through the GPU hand-off and sync at pen-up
+  - files: `Engine/Nodes/Scene/TexturePaintBase.{h,cpp}` (`patchFrozenTextures` ~5349, `commitStroke` ~5550, `freezeStroke` ~5434), `Engine/Nodes/Scene/LiveTextureStore.{h,cpp}` (`patchFrozen`, `LiveTexturePatch`, patch listeners), `Engine/Nodes/Scene/TexelSplat.cpp` (the interim per-`paint()` readback from M842 - GPU Dab Rasteriser), `Gui/SceneViewport.cpp`
+  - approach: on the GPU backend, `paint()` no longer reads pages back. Each publish hands the atlas output to the subscribed viewports. At pen-up, before `commitStroke` adopts, the stroke's touched pages are read back once into `TexelPages`, and the store's frozen buffer is rewritten from the composed texels, so adoption still holds. Delete `patchFrozen`, `patchFrozenTextures`, `LiveTexturePatch`, the patch listeners and `uploadLiveTexturePatches`. The CPU fallback stroke rewrites the Storm texture from the pages through the same hand-off, using the Readback rung's upload. No compatibility shim.
+  - verify: `USDTexturePaint_Test`, `LiveTexture_Test` and the adoption gtest from M819 - Texture Painting UAT Round 1 pass. A new gtest checks that after pen-up the store's buffer equals the node's render over the painted tile. The F11 paint GUI scripts pass on the remote gate, and the bench shows `natronStrokePatchFrozenMs` gone and `natronLivePatchReadbacks` 0.
+  - size: L
+
+## Phase 843.4: Measure
+
+- [ ] M843.P4.T1 — Before/after GPU-VM bench
+  - files: `Tests/gui/m819_paint_perf.py`, `tools/bench/paint_perf_summary.py`, the `## Decisions` of this file
+  - approach: with the cloud-gpu skill, run the bench in one sitting on an M842 - GPU Dab Rasteriser AppImage and on this branch's AppImage. Record p50/p95 for the three targets, the hand-off rung, the pen-up sync time and the RSS line in Decisions. No latency threshold applies here.
+  - verify: the Decisions entry names both data directories. On this branch, move → frame p95 is below M842's, and readbacks stay 0.
+  - size: M
+
+**Verification gate:** a remote gate with full ctest green on lavapipe in debug and release, including the new GpuTexelPaint cases and the adoption tests. The GL Storm hand-off and mip tests pass under Xvfb on every rung. The F11 paint GUI scripts pass, including `m819_paint_perf` with `natronLivePatchReadbacks` 0. The GPU-VM bench (P4.T1) is recorded and the RSS steady-window line passes. Latency numbers are recorded, not gated. User checks are collected at F11 - Texture Painting's UAT.

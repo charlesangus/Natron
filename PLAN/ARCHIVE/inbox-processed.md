@@ -1561,3 +1561,169 @@ The PR CI debug leg's `Tests/Tests` link is killed by the OOM killer (`ld termin
 - Flaky perf budget: `PhotoFilterPerf.Query100kUnder200ms` (`Tests/PhotoFilter_Test.cpp` ~596, unfiltered 100k query < 500 ms) fails in PR CI's debug build on shared runners — 507 ms on PR #565 (M688), 569.5 ms on PR #572 (M689) — while the same unchanged query runs ~270 ms on other debug runs and the path was confirmed byte-identical. Wall-clock budgets on shared debug runners are noise. Fix in the test: skip the absolute budget in debug builds (or scale it), keep it in release, or compare against a same-run baseline query instead of a fixed ms. Belongs with M764 - Gate Timing Flakes if still open, else a small F45 follow-up.
 - applied 2026-12-06 by natron-executor-7: fixed on feature/f45-photo-library (029364c150), budgets x4 under DEBUG
 
+
+### 2026-12-07T18:30:00Z — change-request
+- refs: none
+- New milestone, priority, a viewer bug: "Viewer Renders After USD Reload". Found while gating M715 - Utility Raster Motion Blur on a real RTX 3060 (profiles in `.local/vast/runs/cloud-gpu-20261207T173351Z/out/{m715-fused,m715-unfused}/profile.jsonl`, `viewer_request` seq 289 and 219-273). After a USD file change, the first viewer request can render nothing, and no further request follows, so the viewer keeps the previous stage's frame indefinitely. It happened four times across fused and unfused runs, so it is not tied to the renderer path.
+  - **Signature:** the profile shows `viewer_frame_args`, `rod_lookup`, `viewer_prepare` and `viewer_frame_produced`, with no `request_pass` or `viewer_frame` record and no later request.
+  - **Timing:** it drops whenever USDRead's `layer_author` finishes on a worker thread after the main thread's `viewer_args`. It renders when `layer_author` finishes inside `viewer_args`.
+  - **Likely mechanism (unconfirmed):** the input hash is taken in `viewer_args` from `getMetadata` (`Engine/ViewerInstance.cpp:3880-3881`) before the new layer is authored. The stale-hash check (`ViewerInstance.cpp:4936-4939`) then returns Redraw via `renderEndedWithoutImage`, and nothing re-requests a render once the hash settles.
+  - **Fix direction:** re-request when the stale-hash path drops a frame, or take the hash after authoring.
+  - **Regression test:** load stage A, then load stage B while authoring is slow, and require the viewer to show B. Probably on main since M748 - USDRender Progressive Viewer or earlier; check a main AppImage first.
+- applied 2026-12-07 by /cat-plan inbox drain (new rows M822–M845, folds into M678/M774/M805/M806/M810/M812).
+
+### 2026-12-07T17:30:00Z — change-request
+- refs: M626
+- New viewer milestone (user approved 2026-12-07, M626 T4 option A; it changes F4 - Heavy Scene Viewer's present scheduling): "Viewer Presents Once Per Frame". It inherits M626's fps targets: trivial_cube_orbit well above 30 fps and million_copy_orbit ≥30 fps on a cloud RTX 3090 with vsync on, before/after in one sitting. M626's RTX 3090 orbit bench shows a trivial cube orbiting at 30 fps on both main and F41 (one segment on main hit 57.7). Consultant diagnosis: `paintGL` only shows the last finished frame; the owed frame starts on `frameSwapped` (or a 50 ms fallback, `Gui/SceneViewport.cpp` ~13946-13952, `kFrameStartFallbackMs`), and the fence's `pollPresent()` `update()` makes a second paint that presents it, so every new frame costs two vsync-paced swaps → 30 fps on a 60 Hz display. Fix direction: a camera move starts the owed frame immediately with no "reuse" paint; only `pollPresent` paints and swaps, keeping the frameSwapped wait for the first frame and resizes. Verify on a cloud GPU with vsync on: trivial orbit ≈ refresh rate, paints ≈ presented frames.
+- applied 2026-12-07 by /cat-plan inbox drain (new rows M822–M845, folds into M678/M774/M805/M806/M810/M812).
+
+### 2026-12-07T10:30:00Z — change-request
+- refs: M655
+- New milestone in E10: "Icons For The Remaining Native Nodes". M655 - Geometry Submenus And Node Icons gave every geometry node an icon and added `Tests/gui/node_icons_present.py`. 37 other native nodes still have no icon (Metadata*, OCIO*, VDB*, Shuffle, Read, Loop and others) and are listed in the script's `KNOWN_MISSING` set. Draw centred icons for each with `tools/icons/render_node_icons.py` from SVG sources in `tools/icons/src/` (Lucide-based, ISC, credited in SOURCES.txt), empty `KNOWN_MISSING`, and make the script fail on any missing icon.
+- applied 2026-12-07 by /cat-plan inbox drain (new rows M822–M845, folds into M678/M774/M805/M806/M810/M812).
+
+### 2026-12-07T09:00:00Z — change-request
+- refs: M467
+- New engine milestone, blocking M467.P3.T1 (user decision 2026-12-07: option B): "Raster In The Region Recorder". Give the GPU region recorder raster capability, so a node can record hardware-raster draws (M472 - GPU Raster Pipelines: RGBA32F additive attachment, drawIndexedIndirect) inside the region's own submission, ordered after upstream GPU work such as a GPU-resident aperture image input. It revisits the M472 compute/raster queue split (raster was opt-in through a separate context). The design must also let a node do a mid-region submit-and-readback (LensFlare reads per-ghost preprocess statistics back once per light), or show how such a node can avoid it. The node hook: an opt-in custom GPU render for Point/generator ops in StagedImageEffect, whose canRenderOnGpu/renderGpu are FINAL today and Custom ops are refused for ImageNode/GeneratorNode. Consumers: LensFlare (F31 - Lens Flares) first. Research the engine scheduler and M472 code before designing; put the queue-split trade-offs to the user.
+- applied 2026-12-07 by /cat-plan inbox drain (new rows M822–M845, folds into M678/M774/M805/M806/M810/M812).
+
+### 2026-12-07T08:30:00Z — change-request
+- refs: F39
+- New milestone in E3, after F39 - Edge Extend Family lands: "Edge Mask On The GPU For Every Fill Node". M756 - EdgePush GPU Edge Mask added `StagedImageEffect::opPassesSourceLayer` and a GPU edge-mask path for EdgePush only. EdgeClamp, EdgeSmear, EdgePushVector and EdgeDistort still render their `edge.mask` plane on the CPU, which now matters because the Edge Mask Layer defaults to edge.mask (user, 2026-12-07). Give each the same hook override, a recorder using `recordEdgeMaskGpu`, and mask-plane CPU/GPU parity tests (F39 PR #606 review finding 2).
+- applied 2026-12-07 by /cat-plan inbox drain (new rows M822–M845, folds into M678/M774/M805/M806/M810/M812).
+
+### 2026-12-07T08:31:00Z — change-request
+- refs: F39
+- New small milestone in E3: "Edge Fill Sizes Respect Pixel Aspect". F39 PR #606 review finding 9: the edge-extend nodes' pixel sizes (erode, blur, push length) ignore the input's pixel aspect ratio, so anamorphic plates extend unevenly. Scale horizontal sizes by the PAR on CPU and GPU in every fill node and EdgeDetail, with tests on a 2:1 PAR plate. This changes output on anamorphic plates.
+- applied 2026-12-07 by /cat-plan inbox drain (new rows M822–M845, folds into M678/M774/M805/M806/M810/M812).
+
+### 2026-12-07T01:30:00Z — change-request
+- refs: M766
+- New milestone (E23), "Roto Shape Creation Scaling": building 500 Roto shapes through the API takes ~20 s in release and ~100 s in debug (measured as per-test setup in `Tests/RotoHoverHitTest_Test.cpp` / `RotoOverlayDrawSpeed_Test`, M766 - Roto Overlay Draw Speed). Per shape: two internal nodes (OFX Roto effect + native Merge, `Engine/RotoDrawableItem.cpp:243,288`); `RotoLayer::addItem` → `refreshRotoPaintTree` reconnects every item on each insert (`Engine/RotoLayer.cpp:256`, `Engine/RotoContext.cpp:3585`), each via `findPreviousOfItemInLayer` copying the whole item list (`RotoDrawableItem.cpp:433`) — ~4e7 list-node copies over 500 inserts; `retargetRotoPaintTree` walks the tree per insert; `generateUniqueName` (`Engine/RotoCurveContext.cpp:453`) tries Name1, Name2… each searching all items (~2e7 locked compares); `selectInternal` refreshes proxy knobs/transform ties over the whole selection per select (`RotoCurveContext.cpp:1302`), quadratic for select-all. Goal: linear-time creation/selection (batch the tree refresh, O(1) neighbour lookup, counter-based unique names, one refresh per selection change), with a scaling test. Then shrink the M766 RotoHoverSpeed* timing targets' setup (each ~100 s in debug PR CI today).
+- applied 2026-12-07 by /cat-plan inbox drain (new rows M822–M845, folds into M678/M774/M805/M806/M810/M812).
+
+### 2026-12-07T01:30:00Z — change-request
+- refs: M595
+- New small cleanup milestone in E3, after F39 - Edge Extend Family lands: "Shared Fill Kernel Helpers". Review of M595 - Native EdgeDetail (PR #603, finding 6, deferred) found `kAlphaEpsilon` and `straightColour` duplicated across six Slang fill kernels in the edge-extend family, most of which don't import `edgefillkit`. Move them into one shared Slang module that every edge kernel imports, and keep the CPU/GPU parity tests green for EdgePush, EdgeClamp, EdgeSmear, EdgePushVector, EdgeDistort and EdgeDetail.
+- applied 2026-12-07 by /cat-plan inbox drain (new rows M822–M845, folds into M678/M774/M805/M806/M810/M812).
+
+### 2026-12-06T21:30:00Z — change-request
+- refs: M766
+- New milestone outside F25 - Overlay Flow (user, 2026-12-06: "merge, file followup, outside of this feature as possible flake"), E23: "Lone Roto Bench Stalls". After M766 - Roto Overlay Draw Speed, the cloud roto bench (`.local/vast/runs/cloud-gpu-20261206T205358Z/out/m766`, EPYC 7K62, `tools/bench/gui/run.sh --host --preset overlay-warp` and `--preset overlay`) shows 2 stalls across all presets (was 33): all/100 one 63.7 ms with hover pen 0.4 ms (not hover), and overlay/100 one 53.4 ms overlapping a single 15 ms roto hover (preset p95 0.45 ms). The previous sitting (20261206T135436Z) had one ~53 ms stall in overlay/30 instead, so they move between presets and may be VM/bench noise. Goal: attribute each from `stalls.jsonl`/`overlay-draw.jsonl`/`natron.log` (GC, Python, cache eviction, X server, the bench's own work), fix any product cause, or show they are bench/VM artifacts and make the bench say so. Follow the user rule that viewer stalls are not a known limitation.
+- applied 2026-12-07 by /cat-plan inbox drain (new rows M822–M845, folds into M678/M774/M805/M806/M810/M812).
+
+### 2026-12-06T20:55:00Z — change-request
+- refs: F24
+- Flaky test from main, seen gating F24 - Deep Rendering (run 47686442809, release, a17671f468; passed in the previous gate on the same code): `WarpChainAbortLatencyTest.RotoReturnsPromptlyAfterAnAbort` failed at `Tests/Native/WarpChainAbortLatency_Test.cpp:641` with "Roto never reached RotoFeatherRows" (`probe->units == 0`). The abort landed before Roto's feather loop (`Engine/RotoFeatherRaster.cpp:288`, `AbortPollHook::reached`) was entered, so the own-loop probe saw no unit; M818 - Warp Chain Abort Test Flake did not cover this case. Fix in the test: when the probe saw no unit, treat the attempt like a render that finished first (retry with a later abort, or abort from the hook at the first unit as the in-loop tests do) rather than failing. Small E14 follow-up.
+- applied 2026-12-07 by /cat-plan inbox drain (new rows M822–M845, folds into M678/M774/M805/M806/M810/M812).
+
+### 2026-12-06T17:30:00Z — change-request
+- refs: M722, M748
+- New milestone, priority, a main regression: "Selection Halo Follows Placed Nodes" (E23). The user saw it in M748 - USDRender Progressive Viewer's UAT on 2026-12-06: node selection highlights draw in the wrong place, often around the Viewer node, and the wrong size even there. Cause, from a code diagnosis (not reproduced yet): M722 - Edges Draw Over Selection Halo (e407ff1d1f, #508) made the halo (`NodeGui::_stateIndicator`) a sibling item that the node moves by hand in `itemChange(ItemPositionHasChanged)` (Gui/NodeGui.cpp ~664-667). But `initialize()` places the node (`applyNodeGeometryAndOverlayColor` → `refreshPosition` → `setPos`, ~572, and `resize` → `refreshPosition` ~559/1675) before it sets `ItemSendsGeometryChanges` (~573). So any node placed that way (loaded projects, pasted nodes, scripted creates with a position) never syncs its halo, which stays at the pre-placement spot near the group origin. Fix: right after `setFlag(QGraphicsItem::ItemSendsGeometryChanges)`, add `if (isStateIndicatorSibling()) { syncStateIndicatorTransform(); }`, and/or sync in `refreshPositionEnd` (~1683). Don't move `setFlag` earlier: `itemChange` writes the position back to the internal node. Regression test: load a saved project, or create a node with a stored position, select it, and check that the halo rect matches the node's scene rect (GUI script, Xvfb). Also check group children and multi-instance children (~575+). Every main AppImage since 2026-12-03 has the bug.
+- applied 2026-12-07 by /cat-plan inbox drain (new rows M822–M845, folds into M678/M774/M805/M806/M810/M812).
+
+### 2026-12-06T09:00:00Z — change-request
+- refs: M766
+- Follow-ups from M766 - Roto Overlay Draw Speed. (1) Adaptive overlay curve density ignores zoom from a downstream linear transform drawn through the GL modelview: under a 2× downstream scale-up, Roto overlay curves get about one point per 8 screen pixels instead of 4. Fold the modelview scale into the pixel size `drawCurvesOverlay` passes to `Bezier::getOverlayPolygons` (needs a viewport accessor in Gui). (2) Two more flaky remote tests: `VolumeRenderCycles.TheStageRateScalesTheVelocity` failed once (run 47614746474) and passed on rerun, then failed again in run 47669062630 with `VelocityBlursTheVolume` failing its in-job rerun (blurred darkening ~5e-5 vs 0.081, i.e. no blur at all); the same tests also failed on the f22ship and m264 lanes, so it is not lane code; `VolumeRenderMoonRay.AnRgbEmissionFieldGlows` hung in MoonRay start-up (`mcrt_computation::Watcher::boot`, phase 'start', 300 s timeout, run 47615702338), the same family as the MoonRay engine hang filed on 2026-12-06T01:20. A third instance: `USDRenderMoonRayDeepTest.DeepMaxSamplesCapsEveryPixel` in M769's debug PR CI (run 47661688877) stalled 150 s in 'render deep' with the execComp process idle (state S, render threads sleeping, no DeepBuffer frames); its in-job rerun passed. (3) PR #596 review (deferred nit): `OverlaySupport::beginDrawListBatch` opens a GL pass (glPushAttrib/glPushClientAttrib + state setup) even while `ViewerGL` is collecting scene overlays (`beginOverlayCollection`), where `drawOverlayDrawList` returns early, so each scene-overlay refresh pushes and pops the attribute stacks with no draws. Skip beginPass/endPass while collecting, keeping the depth counter balanced (`Gui/ViewerGL.cpp` ~4726).
+- applied 2026-12-07 by /cat-plan inbox drain (new rows M822–M845, folds into M678/M774/M805/M806/M810/M812).
+
+### 2026-12-06T09:00:00Z — change-request
+- refs: M637
+- Pre-existing GUI failure found while gating M637 - User Knob Property Persistence: `Tests/gui/m114_rebuild_undo.py` fails 9 of 40 (state tuple's first entry, the plugin-params compare, is False after the rebuild and throughout undo/redo), and fails identically on an AppImage without M637 (from-run 47564976232, script at main 4a5962d6ab). Last green 2026-10-24/25. Edit 1 (Blur Size = 7) does land; likely cause (unconfirmed): deleting the current User tab moves Qt to the Info page, whose refresh rewrites the non-persistent, non-undoable `nodeInfos` (`Gui/KnobGuiContainerHelper.cpp` ~1218-1235, `Engine/Node.cpp` ~9274), which `plugin_values` doesn't exclude. Fits M631 - Main GUI Check Failures, or a small new milestone: print the differing keys, then fix test-side (exclude `nodeInfos`/Info knobs) or product-side (don't refresh Info when the deleted tab was current).
+- applied 2026-12-07 by /cat-plan inbox drain (new rows M822–M845, folds into M678/M774/M805/M806/M810/M812).
+
+### 2026-12-06T02:40:00Z — change-request
+- refs: M765, M764
+- New milestone, "Per-Node Abort Latency Isolation" (E14; user OK 2026-12-06). `WarpChainAbortLatencyTest`'s per-node tests (Tests/Native/WarpChainAbortLatency_Test.cpp, `measure()`) render with the cache bypassed for the whole chain, because the bypass flag is passed upstream (ParallelRenderArgs.cpp ~503). So the timed and aborted renders recompute every node above the target, and the abort can land in any of them. For STMap, last in the chain, it probably rarely lands in STMap itself. The tests therefore bound "chain up to the node" latency, not the node's own. Goal: each per-node test times and aborts only the target node's own work. Render with the cache on and evict only the target's cached image (or give upstream a pre-rendered cached input), so the abort lands in the target's loops. Keep the 500 ms bound, the mid-render guarantee (retry shorter delays; fail if the render finished first) and the post-abort correctness check, and keep the suite fast in debug under parallel ctest. The in-loop tests that M765 added, which abort at the first unit through AbortPollHook, already isolate their loops, so this is about the timer-based tests only.
+- applied 2026-12-07 by /cat-plan: no milestone — M818 - Warp Chain Abort Test Flake already isolates per-node renders (cache + removeAllImagesFromCache, own-loop probes).
+
+### 2026-12-06T02:30:00Z — change-request
+- refs: F2
+- New milestone, "Stale Hash Gaps In Scene Layer Keys" (E14). Found while fixing an intermittent render race in F2 - Native Shader Networks. A displacement-method edit sometimes rendered the old bump frame. Two causes were fixed on the F2 branch: authoring read the knob's lagging `hasModifications()` flag, now replaced by `KnobI::differsFromDefault()`; and `SceneLayerEmitter::getKey` folded in stale stored hashes of extra hash sources, now refreshed in `getKey`, with `keyStillValid` refusing reuse while any source is stale. Two gaps remain. (1) A window of a few microseconds between a knob's value store and its hash invalidation; checking `KnobContentWrite::isSettled()` in `keyStillValid` would close it, but the check is global and could defeat layer reuse. (2) `NetworkBuilder.cpp` (`appendNodeContentHash`) and `NodeGroup.cpp` ~1776 also fold in stored hashes, so their callers may have the same stale-hash gap. Goal: an edit can never render as if it hadn't happened, without losing memo reuse. Test: repeat the scene-edit golden tests under parallel load, plus deterministic hash-mark hooks like `Node::setHashMarkTraceForTesting`.
+- applied 2026-12-07 by /cat-plan inbox drain (new rows M822–M845, folds into M678/M774/M805/M806/M810/M812).
+
+### 2026-12-06T01:20:00Z — change-request
+- refs: none
+- Two flaky tests seen on remote gates on 2026-12-05, neither from the milestone gated. (1) `Backends/NatronUtilityCancelLatency.AStopCutsAHugeMeshsFrameShortWithinTheBound/0` (Cpu): a stop 100 ms into the frame took 505.8 ms against the 500 ms bound (run 47568656749, M258 - MoonRay Deep Output's gate); the other stop points took under 4 ms, so it looks like one slow cancel check on a busy runner. (2) `USDRenderMoonRaySubdivisionTest.ADicingCameraThatMissesTheMeshCoarsensIt`: MoonRay's render thread never finished, watchdog dump after 150 s in phase 'render', abort (run 47572316574, iteration 4 of 10; an earlier gate hit a 300 s ctest timeout on the same test). Both need a milestone: find the cancel check that misses the bound, and why MoonRay's render with a dicing camera that misses the mesh can hang.
+- applied 2026-12-07 by /cat-plan inbox drain (new rows M822–M845, folds into M678/M774/M805/M806/M810/M812).
+
+### 2026-12-06T00:30:00Z — change-request
+- refs: M689
+- Pre-existing defect found while building M689 - Photo Batch Export Presets: `ProcessHandler` starts a background render with the writer's script name (`-w <name>`), so a Write node inside a group can't be rendered as a background process. Affects every background-render caller, not only photo export. Needs a small new milestone, or a task in whichever milestone owns render scheduling (M601 - Every Render A Scheduler Task area): pass the writer's fully qualified name and resolve it in the render process; check: a project whose only Write sits inside a Group renders in the background.
+- applied 2026-12-07 by /cat-plan inbox drain (new rows M822–M845, folds into M678/M774/M805/M806/M810/M812).
+
+### 2026-12-05T23:40:00Z — change-request
+- refs: M542
+- Follow-up deferred from M542 - PyroSolver Node And Sourcing's review (PR #571), for F35 - Pyro (fits M548 - Pyro Quick Setups And Checkpoints or a small new member): the timeline cache line and the viewer's solved-frame display only look at `GeoSolverEnd` (`Gui/TimeLineGui.cpp`, `Gui/ViewerTab.cpp`), so `PyroSolver`'s cached frames don't show on the timeline. Generalise them over the shared `GeoSolverWalk` helper (Engine/Nodes/Loop/GeoSolverWalk.h, extracted in M542) or a solver-cache interface both nodes implement; check: play a PyroSolver 1–24 and the timeline shows frames 1–24 cached, an edit clears them.
+- applied 2026-12-07 by /cat-plan inbox drain (new rows M822–M845, folds into M678/M774/M805/M806/M810/M812).
+
+### 2026-12-05T23:00:00Z — info
+- refs: M508
+- Re-filed by /cat-plan from a 20:30 change-request ("Dope Sheet Adds Roto Shapes Incrementally"), which duplicates M508 - Incremental Roto Dope Sheet Rows. An extra repro for its gate: M766 - Roto Overlay Draw Speed's GUI test, building 500 shapes with the Roto's settings panel open, saw `DopeSheet::onCurveContextItemsChanged` (`Gui/DopeSheet.cpp` ~1350) call `DSNode::rebuildItemRows` (~2310–2409) per new shape, deleting and recreating every row and reconnecting signals, with a cleanup loop searching the full row list per entry: at least quadratic, about 381 squares in 10 minutes under Xvfb. Useful check: adding the 500th shape to a 499-shape Roto with its panel open costs about the same as adding the first.
+- applied 2026-12-07 by /cat-plan inbox drain (new rows M822–M845, folds into M678/M774/M805/M806/M810/M812).
+
+### 2026-12-05T22:30:00Z — change-request
+- refs: M437
+- Follow-ups deferred from M437 - CardProject25D's review (PR #570), for a new F25 milestone "CardProject25D Follow-ups": (1) the GPU single-map lens path still falls back to CPU: solve the inverse on the CPU from the existing cache, upload it as a 2-component offsets field to the existing map binding, and add a GPU parity test recorded in the published image; (2) no test drives a held-frame edit through the live viewer: add an `m437_cardproject25d.py` roto-hold step that drags a control point at the pan frame and asserts the Bezier keyframe lands at the projection frame; (3) mouse clicks on a held node's viewer-toolbar buttons (e.g. set-keyframe) still act at the timeline frame while keyboard shortcuts act at the held frame: route the toolbar button actions through the viewer's resolved placement for that node.
+- applied 2026-12-07 by /cat-plan inbox drain (new rows M822–M845, folds into M678/M774/M805/M806/M810/M812).
+
+### 2026-12-06T00:30:00Z — change-request
+- refs: none
+- Follow-up (from M409 - Particle GPU Path): pipeline warm-up in the GPU framework. lavapipe (CI) and possibly real drivers compile a compute pipeline at its first submit, inside `GpuRecordContext::submitAndWait`'s 30 s device timeout. A large kernel (PopCollide's before it was slimmed) timed out on first use and silently fell back to the CPU. Proposal: create/compile pipelines ahead of the first timed submit (or exclude pipeline creation from the timeout, or give the first submit of a pipeline a longer limit), so a big kernel never fails or falls back on its first frame. Engine-wide `Engine/Gpu` change; affects every kernel.
+- applied 2026-12-07 by /cat-plan inbox drain (new rows M822–M845, folds into M678/M774/M805/M806/M810/M812).
+
+### 2026-12-06T02:19:38Z — change-request
+- from: natron-executor-networked-1
+- refs: M478
+- body: New milestone "Lens Focus Groups And Breathing" (E24, after M478 - Cinema And Vintage Lens Prescriptions). Traced lenses currently focus by shifting the image plane only, so focus breathing and close-focus behaviour of real lenses (moving inner/floating groups, front-anamorphic focusing cylinders that keep X and Y focus together) are not modelled; M478's anamorphic reconstructions show an X/Y focus split at close focus as a result. Goal: support multi-position focus in prescriptions (the patent tables' variable gaps per focus distance, as in the Leitz Prime and Master Prime examples, and Zemax multi-configuration focus) in Engine/Optics, the bundled lens format/converter, the lens tables and ZDefocus's focus control, so breathing and close-focus aberrations follow the real design. User asked for this follow-up on 2026-12-05.
+- applied 2026-12-07 by /cat-plan inbox drain (new rows M822–M845, folds into M678/M774/M805/M806/M810/M812).
+
+### 2026-12-05T23:59:00-05:00 — change-request
+- refs: none
+- New E2 milestone, suggested name "GUI Watchdog Native Stacks": when the GUI-test watchdog (Tests/gui/guitest.py / run-gui-test.sh) times out, it records only Python faulthandler stacks, so a hang inside a C++ call (a modal dialog, a blocking quit) can't be told apart from a deadlock. Also record the active modal widget (QApplication.activeModalWidget() title/text) and, where available, native stacks (eu-stack or gdb batch) of the Natron process. Found in M631 - Main GUI Check Failures, where m275's hang at app.resetProject() had to be diagnosed by inference.
+- applied 2026-12-07 by /cat-plan inbox drain (new rows M822–M845, folds into M678/M774/M805/M806/M810/M812).
+
+### 2026-12-06T19:30:00Z — change-request
+- refs: none
+- Pre-existing test weakness (found during M586 - USD Component Builder): `NatronUtilityLights.RaysThatMissShowTheDomeBesideGeometry` in `Tests/Scene/NatronUtilityLights_Test.cpp` checks that "the dome lights the ball" at a pixel the unit ball does not cover (rays through the centre pixels pass ~1.1 units from the axis), so it passes off the dome colour of a miss. Fix the scene (a larger ball, as M586 did for its new tests with `kCentreBallRadius = 3`) so the check samples a real hit.
+- applied 2026-12-07 by /cat-plan inbox drain (new rows M822–M845, folds into M678/M774/M805/M806/M810/M812).
+
+### 2026-12-06T16:30:00-05:00 — change-request
+- refs: none
+- New E9 milestone, suggested name "Live Texture Alpha In The 3D View": `LiveTextureStore` un-premultiplies and colour-fills every live texture unless the consumer sets `live.premultiplied`, because Storm re-multiplies via opacity. `SceneDisplayBinding` (the 3D viewer showing a node's image directly) authors no opacity, so any premultiplied source with partial alpha other than Paint Only (e.g. Over Base paint, Reads of premultiplied EXRs, Roto/Merge outputs) shows straight colour there. M819 - Texture Painting UAT Round 1 flagged only Paint Only sources (`isPremultipliedPaintSource`, SceneNodeAuthoring). Decide per consumer from the source's real premultiplication state and add a viewer readback check.
+- applied 2026-12-07 by /cat-plan inbox drain (new rows M822–M845, folds into M678/M774/M805/M806/M810/M812).
+
+### 2026-12-06T21:30:00Z — change-request
+- refs: none
+- Follow-up from merging main (F42 - Geometry USD Bridge Controls) into F41 - Native Geometry Scene Index: `GeoSceneIndex::sameOptions()` (`Engine/Nodes/Geometry/GeoSceneIndex.cpp` ~516) compares only `rootPath`, `packedMode`, `defaultPointWidth` and `inputScene`, ignoring the ~40 `GeoUsdConvertOptions` fields F42 added. Harmless today (the viewer passes only default-option converters), but a non-default converter would be treated as unchanged and serve stale data. Small milestone: compare every option (or an options hash) and add a unit test that a changed option re-serves. Suggested name: "Scene Index Option Compare", epic E9, after F41 lands.
+- applied 2026-12-07 by /cat-plan inbox drain (new rows M822–M845, folds into M678/M774/M805/M806/M810/M812).
+
+### 2026-12-06T16:30:00Z — change-request
+- refs: M586
+- Follow-up from M586 - USD Component Builder's PR #597 review (finding 6, deferred): the USDComponentGeometryVariants / USDComponentMaterial working-variant selection layer is a view-only edit, but a plain USDWrite still writes it unless Strip Layers Above Breaks is on (USDComponentOutput always drops it). Proposed small milestone "View-Only Layer Entries": a view-only flag on SceneLayerEntry that every writer drops, carried through hashing, USDMerge and the export plan, with USDWrite tests.
+- applied 2026-12-07 by /cat-plan inbox drain (new rows M822–M845, folds into M678/M774/M805/M806/M810/M812).
+
+### 2026-12-07T01:30:00Z — change-request
+- refs: none
+- New Feature "GPU Dab Rendering" (user decision 2026-12-07, recorded in M819 - Texture Painting UAT Round 1's Decisions): make 3D texture painting interactive on every machine from N100 laptops to workstations by rendering dabs on the GPU instead of CPU texel splatting. Targets (user, p95, drag paced at 60 Hz, 4K UDIM tile): pen-down → first dab drawn ≤ 33 ms; move → displayed frame ≤ 16 ms; pen-up → final frame drawn and paint idle ≤ 50 ms. No provisional screen-space overlay (user chose exact GPU paint). Consultant sketch, about 3-4 milestones: (a) texel-space GPU dab rasteriser with depth-map visibility plus a parity test against TexelSplat (L); (b) paint written straight into Storm's UDIM texture, removing patchFrozen and the sub-upload/mip readback (StormPtexBudget.cpp glGetTextureSubImage per mip) (M-L); (c) undo tiles read back on first touch, pages/EXR synced asynchronously at pen-up (L); (d) clone, smear and the other brushes (L). Baseline numbers and bench: M819's Decisions (GPU-VM runs cloud-gpu-20261206T215750Z and cloud-gpu-20261207T004419Z), bench Tests/gui/m819_paint_perf.py with phase timers, run via the cloud-gpu skill. GPU dab rendering was Out of scope for M819, which ships with interim numbers. Builds on F11 - Texture Painting (land after it, or join it, at /cat-plan's call).
+- applied 2026-12-07 by /cat-plan inbox drain (new rows M822–M845, folds into M678/M774/M805/M806/M810/M812).
+
+### 2026-12-07T02:30:00Z — change-request
+- refs: M774, M806
+- From M773 - OpenVINO CPU Backend's elaboration (natron-executor-3; see M773's Decisions 2026-12-07): OpenVINO becomes the CPU engine reading `.onnx` directly, and the manifest moves to schema 3 with per-format packages (`packages.onnx` required, `packages.ncnn` optional). Please amend: (1) M774 - Remove ONNX Runtime must keep the `.onnx` test fixtures and `tools/ai/make-test-models.py`'s ONNX output (OpenVINO tests use them), must not try to delete `eAiDeviceOpenvino` (M773 removes it), reduces AI devices to Auto/CPU/Vulkan, and only removes the ORT interim branch in `forModel` (OpenVINO has no ORT dependency). (2) M806 - ncnn Flow Model Re-export's publish step (P3.T2) writes both `packages.onnx` (the re-exported ONNX) and `packages.ncnn` for each re-exported model in schema 3, not ncnn-only entries. Also (3) M805/M806 Deps: they currently follow M804 only; if they edit the manifest schema they should also follow M773.
+- applied 2026-12-07 by /cat-plan inbox drain (new rows M822–M845, folds into M678/M774/M805/M806/M810/M812).
+
+### 2026-12-07T18:30:00Z — change-request
+- refs: M806
+- From M804 - ncnn Segmentation Re-exports (natron-executor-3): the re-exported SAM 2.1 packages carry a host prompt-encoder weights file `prompt_encoder.bin` (named by the config.json attribute `prompt_encoder`, with `prompt_points: 32`), and SegNext's config gains `click_radius: 5`. M806's publish step must list `prompt_encoder.bin` in each SAM package's manifest `files` and keep those config attributes. Until M806 publishes, Object Select is broken on the F49 Feature branch (Segmenter refuses the old-signature decoders), so M806 should follow M804 promptly; main is unaffected.
+- applied 2026-12-07 by /cat-plan inbox drain (new rows M822–M845, folds into M678/M774/M805/M806/M810/M812).
+
+### 2026-12-07T19:40:00Z — change-request
+- refs: none
+- Main bug (found on F11 - Texture Painting's ship gate, natron-executor-3): `Tests/gui/m362_geometry_operators_ii.py`'s `problem(node)` treats any persistent message as an error (`node.getPersistentMessage()`), but F42 - Geometry USD Bridge Controls (79c8ac7210) made GeoToUSD post an info-level "Prims written:" report via `setQuietInfoMessage`, so the check "[GeoToUSD] the GeoToUSD cooks without an error" fails on main too. Fix: expose the persistent message type to Python (or add an error/warning-only accessor) and have scripts ignore info messages. Small milestone or fold into a main-fix batch.
+- applied 2026-12-07 by /cat-plan inbox drain (new rows M822–M845, folds into M678/M774/M805/M806/M810/M812).
+
+### 2026-12-07T21:10:00Z — change-request
+- refs: M806
+- From M773 - OpenVINO CPU Backend (natron-executor-3): OpenVINO (and ncnn) can only cancel a run between graph nodes; an ONNX `Loop` runs its whole body as one node. `optical-flow-searaft-m` takes an `iterations` input and may contain a `Loop`, in which case a render abort waits for every iteration on the current tile (possibly seconds on large tiles), against the "renders cancel fast" rule. M806's SEA-RAFT re-export should check for a Loop and unroll it (or split iterations into separately-run steps the host drives) so abort latency stays one node.
+- applied 2026-12-07 by /cat-plan inbox drain (new rows M822–M845, folds into M678/M774/M805/M806/M810/M812).

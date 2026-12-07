@@ -1,0 +1,72 @@
+# M844 - Async Paint Undo And Sync
+
+Third member of the GPU dab rendering work in F11 - Texture Painting (inbox 2026-12-07T01:30:00Z; user decision 2026-12-07 in M819 - Texture Painting UAT Round 1's Decisions). This milestone takes the pen-up to its target and carries the final latency gate. The user's p95 targets, for a drag paced at 60 Hz on a 4K UDIM tile, are: pen-down → first dab drawn ≤ 33 ms, move → displayed frame ≤ 16 ms, and pen-up → final frame drawn and paint idle ≤ 50 ms. After M843 - Paint Into Storm UDIM Texture, dabs reach Storm GPU to GPU, but pen-up still waits on synchronous work. The stroke's pages are read back into `TexelPages`, the store's frozen buffer is rewritten, and the stroke is committed and landed. Undo journals still copy whole pages on the CPU through `beforeWrite` and `LiveStroke::takeJournal` (`TexelSplat.h`) into `DirectJournal` (`Engine/Nodes/Scene/TexturePaintBase.cpp` ~3834).
+
+Undo tiles are captured as each 64×64 page is first touched in a stroke. A page whose CPU copy is current is journalled from `TexelPages` without a readback. A page the device holds newer is copied on the device and read back asynchronously. At pen-up the stroke is drawn and paint is idle at once. The pages, the store's buffer and the tile files (EXR) are then synced on a background task. Anything that needs the persisted state waits on that sync: a render, a bake, a save or a Write. Undo and redo apply on the device and reach Storm as a stroke does. The F11 code named here lives on `ship/f11-texture-painting`, not on main.
+
+## Scope
+
+**In:**
+- Undo tiles on first touch, with asynchronous readback for device-newer pages; undo and redo applied on the device.
+- Asynchronous pen-up sync of pages, the store buffer and tile files, with a barrier for every reader of persisted paint.
+- A paint-idle state that means drawn and ready for the next stroke, separate from persisted.
+- Profiling and fixing what remains between the bench and the three targets, and the final GPU-VM targets gate.
+
+**Out:**
+- Brushes other than Solid on the GPU: M845 - GPU Clone And Smear Brushes. Its perf is recorded there.
+- Changing how many undo steps are kept. `PaintMemory`'s one budget stays (M819 - Texture Painting UAT Round 1, P2.T4).
+
+**Edge cases:**
+- A new stroke starts while the last one's sync runs. The atlas keeps painting, and the sync works from immutable page snapshots taken at pen-up.
+- Undo or redo while a sync runs, or of a stroke whose undo tiles are still being read back: undo waits for that stroke's tile readback only, never for the file sync.
+- Project save, close, render of the paint node, Write, bake, and a node deletion while a sync is pending: each waits for the sync, or cancels it where the result is discarded. None reads half-synced files.
+- `PaintMemory` eviction of a page whose sync is pending: the page stays pinned until synced.
+- Device lost during a sync: the snapshot pages already on the CPU finish syncing. Device-only pages are rebuilt by relaying the stroke from its journal on the CPU.
+- Multi-Stroke sub-strokes carried across pen-ups: each pen-up syncs only the pages its sub-stroke touched.
+
+**Assumptions:**
+- "Paint idle" in the pen-up target means the final frame is drawn and the node takes the next stroke. Persisting to files may finish later, behind the barrier. The `paintIdle` knob follows that meaning, and a new hidden `paintSynced` knob tells scripts when files are written.
+
+## Phase 844.1: Undo tiles
+
+- [ ] M844.P1.T1 — Journal pages on first touch from the device
+  - files: `Engine/Gpu/GpuTexelPaint.{h,cpp}`, `Engine/Nodes/Scene/TexelSplat.{h,cpp}` (`Context::beforeWrite`, `LiveStroke::takeJournal`), `Engine/Nodes/Scene/TexturePaintBase.cpp` (`DirectJournal` ~3834, `DirectJournals`)
+  - approach: when the atlas first writes a page in a stroke, journal its prior content. If `TexelPages` holds the current copy (no sync pending for it), take a `TexelPages::Snapshot` with no device work. Otherwise copy the slot on the device into an undo slot, in the same submit, before the dab pass, and read it back with a non-blocking download that fills the snapshot when done. `takeJournal` returns snapshots that resolve on completion. `DirectJournal::take` waits only for its own pending tiles.
+  - verify: a new gtest case in `Tests/Scene/GpuTexelPaint_Test.cpp` uses a test hook that holds A's pen-up readback, so A's pages stay device-newer. It paints strokes A and B over the same pages. Undo of B then A restores the pages bit-exactly against a CPU-only run. No synchronous readback runs during a stroke (a counter stays 0).
+  - size: L
+
+- [ ] M844.P1.T2 — Apply undo and redo on the device
+  - files: `Engine/Nodes/Scene/TexturePaintBase.cpp` (Direct undo/redo paths, `reconcileDirectPaint` ~4828), `Engine/Nodes/Scene/USDTexturePaintUndo.{h,cpp}`, `Engine/Gpu/GpuTexelPaint.{h,cpp}`
+  - approach: undo and redo of a Direct stroke upload the journalled pages into the atlas and hand the composed texels to Storm through M843 - Paint Into Storm UDIM Texture's hand-off, as a stroke does. The CPU pages and files follow through the P2 sync. Neither a new live-texture version nor a scene sync is made. Undo of a stroke whose journal the budget dropped replays as today.
+  - verify: a gtest undoes and redoes 10 strokes and checks pages and the store buffer after each. The `m315_direct_texel_paint` and `m53_usd_texture_paint` GUI scripts pass with an undo/redo step added, and `natronSceneSyncCount` stays flat across it.
+  - size: M
+
+## Phase 844.2: Asynchronous sync
+
+- [ ] M844.P2.T1 — Background pen-up sync of pages and the store buffer
+  - files: `Engine/Nodes/Scene/TexturePaintBase.{h,cpp}` (`commitStroke` ~5550, `isPaintIdle`, `paintIdle` knob ~694, the idle poll ~6841), `Engine/Nodes/Scene/LiveTextureStore.{h,cpp}`, `Engine/Nodes/Scene/TexelPages.{h,cpp}` (pinning)
+  - approach: at pen-up, snapshot the stroke's dirty page set, commit and land at once, and set `paintIdle` as soon as the final frame is handed to Storm. A sync task, on the baker thread or a pool thread and never the main thread, then reads the snapshot pages back, writes them into `TexelPages` and rewrites the store's frozen buffer. Pages are pinned against `PaintMemory` eviction until synced. Add `isPaintSynced()` and a hidden, non-persistent `paintSynced` knob. Adoption in `commitStroke` relies on the GPU-composed texels already matching (M843), so it does not wait.
+  - verify: a gtest paints, lands and immediately reads `isPaintIdle()` true and `isPaintSynced()` false. After the sync the pages and buffer equal a synchronous run's. A stroke started during the sync lays correctly.
+  - size: L
+
+- [ ] M844.P2.T2 — Asynchronous tile-file writes behind a reader barrier
+  - files: `Engine/Nodes/Scene/TexturePaintBase.cpp` (render and bake entry points, `BakeOutputRun` ~1946), `Engine/Nodes/Scene/USDTexturePaintBaker.{h,cpp}`, `Engine/Nodes/Scene/USDTexturePaintCache.{h,cpp}`, project save hooks
+  - approach: tile files (EXR) are written by the sync task after P2.T1's page sync. Renders of the node, Write, Bake Output, save and close take a barrier that waits for the pending sync of that node, with abort polled so a cancelled render returns promptly. Node deletion cancels it. Nothing reads a tile file between the stroke's landing and its write.
+  - verify: a gtest lands a stroke, then at once renders the node and saves the project. Both see the stroke, and the saved tile files equal a synchronous run's. An aborted render during a long sync returns within 1 s.
+  - size: M
+
+## Phase 844.3: Targets
+
+- [ ] M844.P3.T1 — Close the remaining gap to the targets
+  - files: per the profile; likely `Gui/SceneViewport.cpp` (frame scheduling during a stroke), `Engine/Nodes/Scene/TexturePaintBase.cpp` (pen-down path, `freezeStroke` ~5434), `Engine/Gpu/GpuTexelPaint.cpp`
+  - approach: run the bench on a GPU VM (cloud-gpu skill) and read the phase timers. Fix what stands between the p95 numbers and the targets. Expected candidates: pen-down work before the first dab (freeze, first page uploads, the depth map), frame pacing that waits on anything but the newest dab batch, and pen-up work left on the main thread. Each change keeps the viewer showing exactly the painted data. Record each fix and its effect in Decisions. Get an opus consultant's view before any design change.
+  - verify: a GPU-VM bench after the fixes shows each of the three p95 numbers at or below target, or a Decisions entry names the remaining cost with evidence and the user's decision on it.
+  - size: L
+
+- [ ] M844.P3.T2 — Final targets bench
+  - files: `Tests/gui/m819_paint_perf.py`, `tools/bench/paint_perf_summary.py`, the `## Decisions` of this file
+  - approach: with the cloud-gpu skill, in one sitting on one VM, run the bench (40 Solid strokes, 4K UDIM 1001, Direct, 60 Hz drag) on the ship-base AppImage from before M842 - GPU Dab Rasteriser and on this branch's AppImage. Then repeat this branch's run with Natron's CPU threads limited to 4 (the N100's core count) to show the CPU side does not regress on a small machine. Record the summary for all runs in Decisions.
+  - verify: the summary's three target lines and the RSS line pass on this branch, in both the full and the 4-thread runs.
+  - size: M
+
+**Verification gate:** a remote gate with full ctest green on lavapipe in debug and release, including the undo and sync gtests. The F11 paint GUI scripts pass, with `m819_paint_perf` waiting on `paintSynced` before it reads file-backed counters. On the GPU-VM bench (P3.T2), the p95 pen-down → first dab drawn ≤ 33 ms, move → displayed frame ≤ 16 ms, and pen-up → final frame drawn and paint idle ≤ 50 ms all hold, at full threads and at 4 CPU threads. The RSS steady-window check holds (strokes 8-39, growth minus paint-page growth ≤ 64 MB). User checks, interactive painting on the user's own machines including an N100-class laptop, are collected at F11 - Texture Painting's UAT.

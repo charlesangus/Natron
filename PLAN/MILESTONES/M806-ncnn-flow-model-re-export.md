@@ -8,7 +8,7 @@ Re-exports SEA-RAFT M so ncnn Vulkan can run it, then publishes every re-exporte
 - `tools/ai/export-flow-model.py`: an unrolled export at fixed counts (the node uses 2, 4 and 8 for Fast, Medium and Fine, `neuralIterationsForQuality` in `Engine/Flow/FlowEstimate.cpp`).
 - The host change that opens the model file matching the Quality knob (`Engine/Nodes/Time/VectorGenerator.cpp`, the `OpticalFlow` caller path).
 - Conversion on a cloud VM; parity against today's looped model at the same count on ORT CPU; speed and size measured; the trade-off reported.
-- Publishing: one `ncnn-models-N` release on `charlesangus/natron-models` with every staged re-exported package from the three milestones, and pointing `Engine/Ai/data/ai_models.json` at it.
+- Publishing: one `ncnn-models-N` release on `charlesangus/natron-models` with every staged re-exported package from the three milestones (manifest schema 3: `packages.onnx` and `packages.ncnn` for each re-exported model), and pointing `Engine/Ai/data/ai_models.json` at it.
 
 **Out:**
 - Anything about the Loop-based model on ORT: it goes with M774 - Remove ONNX Runtime.
@@ -26,7 +26,7 @@ Re-exports SEA-RAFT M so ncnn Vulkan can run it, then publishes every re-exporte
 - Depends on M804 - ncnn Segmentation Re-exports (bench `--reference-manifest`, `file://` manifests, the packaging helpers) and M805 - ncnn Upscale Denoise Re-exports (its staged packages are published here); board row Deps M770, M772, M804, M805. Publishing is done once, here, so the three milestones do not race over a release tag or the manifest. The other two say so in their Assumptions.
 - The next free tag is `ncnn-models-2` unless someone published since; T3 checks the existing releases first.
 - `Engine/Ai/data/ai_models.json` is switched to ncnn packages by M772 - ncnn Inference Backend with a manifest fragment (`sourceId`, `fp16` flags); this milestone merges its fragments the same way, whatever mechanism M772 landed.
-- Re-exported ONNX files are published beside the ncnn packages for OpenVINO (M773 - OpenVINO CPU Backend wires them).
+- Re-exported ONNX files are published beside the ncnn packages for OpenVINO (M773 - OpenVINO CPU Backend wires them). M773 moved the manifest to schema 3 with per-format packages (`packages.onnx` required, `packages.ncnn` optional), so every re-exported model gets both entries, never an ncnn-only one.
 
 ## Phase 806.1: Unrolled export
 
@@ -42,6 +42,12 @@ Re-exports SEA-RAFT M so ncnn Vulkan can run it, then publishes every re-exporte
   - verify: all three variants convert and pass the parity filter (or a failing variant is named with its op); the table is in this file; the fragment lists the passing variants.
   - size: L
 
+- [ ] M806.P1.T3 — Check the exported SEA-RAFT has no ONNX Loop node
+  - files: `tools/ai/export-flow-model.py` (`--verify`), `tools/ai/ncnn-reexport-flow-fragment.json` (from P1.T2, read only)
+  - approach: add a check to `--verify` that walks every graph and subgraph of each exported `model_i<K>.onnx` and fails if any node has `op_type == "Loop"` (or `If`/`Scan`, which also hide a body inside one node), naming the node. The reason: OpenVINO and ncnn cancel a run only between graph nodes, and a `Loop` runs its whole body as one node, so an abort would wait for every iteration on the current tile (seconds on large tiles), against the rule that renders cancel fast. With the unrolled export abort latency stays at one graph node. Also run the check on the ONNX the fragment lists.
+  - verify: on the VM, `--verify` passes for the 2, 4 and 8 variants; run against the old Loop model (`--unroll` omitted) it fails and names the Loop node.
+  - size: M
+
 ## Phase 806.2: Host
 
 - [ ] M806.P2.T1 — Open the model file that matches the Quality knob
@@ -55,19 +61,22 @@ Re-exports SEA-RAFT M so ncnn Vulkan can run it, then publishes every re-exporte
 - [ ] M806.P3.T1 — Publish the re-exported packages as one release
   - files: release `ncnn-models-N` on `charlesangus/natron-models` (assets only); the staged packages under `.local/tmp/ncnn-reexports/` from M804 - ncnn Segmentation Re-exports, M805 - ncnn Upscale Denoise Re-exports and this milestone; the three `tools/ai/ncnn-reexport-*-fragment.json` files
   - approach: list existing releases (`gh release list -R charlesangus/natron-models`) to pick N and `git fetch` the plan branch first (another host may have published). If a staged package is missing, reconvert it on a VM (conversion is byte-identical); do not publish anything not in a fragment. `gh release create` then `gh release upload` the ncnn `.dtmodel` and re-exported ONNX `.dtmodel` assets, `upscale-bsrgan.ncnn` replacing `ncnn-models-1`'s x4-only package in the manifest (the old tag stays in place). Rewrite each fragment's `url` to the new tag; the sha256 and size come from the uploaded files.
-  - verify: `curl -sIL` of every asset URL returns 200; `sha256sum` of each downloaded asset equals the fragment's value; `gh release view` lists exactly the staged files.
+  - verify: `curl -sIL` of every asset URL returns 200; `sha256sum` of each downloaded asset equals the fragment's value; `gh release view` lists exactly the staged files; the downloaded SEA-RAFT `.onnx` variants contain no `Loop` node (the P1.T3 check run on them).
   - size: M
 
 - [ ] M806.P3.T2 — Point the model manifest at the new packages
   - files: `Engine/Ai/data/ai_models.json`, `tools/ai/update-manifest.py` (the `NATRON_MODELS` list and ncnn fragment handling as M772 - ncnn Inference Backend left them), `Tests/Ai/ModelRegistry_Test.cpp`
-  - approach: merge the three fragments the way M772 merged `ncnn-manifest-fragment.json`: add entries for SAM 2.1 tiny/small/base+, SegNext, RealPLKSR x2/x4, BSRGAN x2, NAFNet (if it passed), SEA-RAFT, with the fragment's `fp16`/`fp16Storage` values, the unrolled flow's variant files, and the SAM/SegNext `prompt_points` attribute coming from the package `config.json`. Add the required manifest check that every entry's package has a resolvable ncnn file set. Regenerate rather than hand-edit if `update-manifest.py` supports it.
-  - verify: `python3 -I tools/ai/update-manifest.py` reproduces the committed manifest; the `ModelRegistry_Test` case listing models by task shows each re-exported model with an ncnn package; syntax-check of the test TU.
+  - approach: merge the three fragments the way M772 merged `ncnn-manifest-fragment.json`: add entries for SAM 2.1 tiny/small/base+, SegNext, RealPLKSR x2/x4, BSRGAN x2, NAFNet (if it passed), SEA-RAFT, in schema 3: each carries `packages.onnx` (the re-exported ONNX) and `packages.ncnn`, with the fragment's `fp16`/`fp16Storage` values and the unrolled flow's variant files. Each SAM 2.1 package lists `prompt_encoder.bin` in its manifest `files`, and the package `config.json` attributes stay: `prompt_encoder` (naming that file) and `prompt_points: 32` for SAM, `click_radius: 5` for SegNext. Add the required manifest check that every entry's package has a resolvable ncnn file set. Regenerate rather than hand-edit if `update-manifest.py` supports it.
+  - verify: `python3 -I tools/ai/update-manifest.py` reproduces the committed manifest; the `ModelRegistry_Test` case listing models by task shows each re-exported model with both an onnx and an ncnn package; a SAM entry's `files` contains `prompt_encoder.bin`; syntax-check of the test TU.
   - size: M
 
-**Verification gate:** the unrolled SEA-RAFT variants convert and pass the parity filter on a cloud VM with the speed/size/quality table delivered to the user; the optical-flow and registry tests pass in one batch build; all three milestones' packages download from the new release with matching sha256, and `ai_models.json` points at them; PR CI green.
+**Verification gate:** the published SEA-RAFT ONNX variants contain no `Loop` node; the unrolled SEA-RAFT variants convert and pass the parity filter on a cloud VM with the speed/size/quality table delivered to the user; the optical-flow and registry tests pass in one batch build; all three milestones' packages download from the new release with matching sha256, and `ai_models.json` points at them; PR CI green.
 
 ## Decisions
 
 - 2026-12-05 — Re-exports are planned now, before M774 - Remove ONNX Runtime (user: "plan re-exports now").
 - 2026-12-05 — The publish step for M804 - ncnn Segmentation Re-exports, M805 - ncnn Upscale Denoise Re-exports and this milestone lives here, once, so one release tag and one manifest edit cover all three.
 - 2026-12-05 — The Loop becomes fixed unrolled counts (2, 4, 8, matching Fast, Medium, Fine); the quality/speed cost is measured against ORT in M806.P1.T2 before the choice is final.
+- 2026-12-07 — Publish both formats per model in manifest schema 3 (`packages.onnx` and `packages.ncnn`): M773 - OpenVINO CPU Backend made OpenVINO the CPU engine reading `.onnx` directly, so an ncnn-only entry would leave CPU without a model (inbox, /cat-plan drain).
+- 2026-12-07 — SAM `prompt_encoder.bin` goes in each SAM package's manifest `files`, and the config attributes `prompt_encoder`, `prompt_points: 32` (SAM) and `click_radius: 5` (SegNext) are kept: M804 - ncnn Segmentation Re-exports' decoders take the host prompt-encoder weights, and until M806 publishes, Object Select is broken on the F49 Feature branch because Segmenter refuses the old-signature decoders, so this follows M804 promptly (inbox, /cat-plan drain).
+- 2026-12-07 — The SEA-RAFT export is checked for a `Loop` node (M806.P1.T3 and the P3.T1 verify) rather than re-planned: P1.T1 already unrolls the refinement, and abort latency must stay at one graph node because OpenVINO and ncnn cancel only between nodes (inbox, /cat-plan drain).

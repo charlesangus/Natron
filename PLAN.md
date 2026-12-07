@@ -471,7 +471,7 @@ future core work has solid ground to build on.
 | M464 | FFT Library | done | - | | E24 | F31 | | [M464-fft-library.md](PLAN/MILESTONES/M464-fft-library.md) |
 | M472 | GPU Raster Pipelines | done | - | | E5 |  | | [M472-gpu-raster-pipelines.md](PLAN/MILESTONES/M472-gpu-raster-pipelines.md) |
 | M466 | LensFlare Ghost Tracing | done | M462, M463, M464, M465 | | E24 | F31 | | [M466-lensflare-ghost-tracing.md](PLAN/MILESTONES/M466-lensflare-ghost-tracing.md) |
-| M467 | LensFlare GPU Ghosts | blocked | M466, M468, M472 | natron-executor-6 | E24 | F31 | | [M467-lensflare-gpu-ghosts.md](PLAN/MILESTONES/M467-lensflare-gpu-ghosts.md) |
+| M467 | LensFlare GPU Ghosts | blocked | M466, M468, M472, M826 | natron-executor-6 | E24 | F31 | | [M467-lensflare-gpu-ghosts.md](PLAN/MILESTONES/M467-lensflare-gpu-ghosts.md) |
 | M468 | LensFlare Starburst | done | M464, M465, M466 | | E24 | F31 | | [M468-lensflare-starburst.md](PLAN/MILESTONES/M468-lensflare-starburst.md) |
 | M469 | LensFlare Layers And Diagram | done | M466, M468 | | E24 | F31 | | [M469-lensflare-layers-and-diagram.md](PLAN/MILESTONES/M469-lensflare-layers-and-diagram.md) |
 | M470 | LensFlare From USD Lights | todo | M466, M468 |  | E24 | F31 | | [M470-lensflare-from-usd-lights.md](PLAN/MILESTONES/M470-lensflare-from-usd-lights.md) |
@@ -864,14 +864,14 @@ future core work has solid ground to build on.
 | M802 | Native Geometry Viewer Volumes | done | M625 | natron-executor-4 | E9 | F41 |  | [M802-native-geometry-viewer-volumes.md](PLAN/MILESTONES/M802-native-geometry-viewer-volumes.md) |
 | M803 | Native Geometry Hover Bounds | done | M624 | natron-executor-4 | E9 | F41 |  | [M803-native-geometry-hover-bounds.md](PLAN/MILESTONES/M803-native-geometry-hover-bounds.md) |
 | M804 | ncnn Segmentation Re-exports | doing | M770, M772 | natron-executor-3 | E16 | F49 |  | [M804-ncnn-segmentation-re-exports.md](PLAN/MILESTONES/M804-ncnn-segmentation-re-exports.md) |
-| M805 | ncnn Upscale Denoise Re-exports | todo | M770, M772, M804 |  | E16 | F49 |  | [M805-ncnn-upscale-denoise-re-exports.md](PLAN/MILESTONES/M805-ncnn-upscale-denoise-re-exports.md) |
-| M806 | ncnn Flow Model Re-export | todo | M770, M772, M804, M805 |  | E16 | F49 |  | [M806-ncnn-flow-model-re-export.md](PLAN/MILESTONES/M806-ncnn-flow-model-re-export.md) |
+| M805 | ncnn Upscale Denoise Re-exports | todo | M770, M772, M804, M773 |  | E16 | F49 |  | [M805-ncnn-upscale-denoise-re-exports.md](PLAN/MILESTONES/M805-ncnn-upscale-denoise-re-exports.md) |
+| M806 | ncnn Flow Model Re-export | todo | M770, M772, M804, M805, M773 |  | E16 | F49 |  | [M806-ncnn-flow-model-re-export.md](PLAN/MILESTONES/M806-ncnn-flow-model-re-export.md) |
 | M807 | Cycles Cancel Without Blocking Teardown | todo | M748 |  | E14 |  |  | [M807-cycles-cancel-without-blocking-teardown.md](PLAN/MILESTONES/M807-cycles-cancel-without-blocking-teardown.md) |
 | M808 | Deleted Driver Invalidates Expressions | done | M507 | | E14 |  |  | [M808-deleted-driver-invalidates-expressions.md](PLAN/MILESTONES/M808-deleted-driver-invalidates-expressions.md) |
 | M809 | Produced Planes Keep Channels | todo | M469 |  | E14 |  |  | [M809-produced-planes-keep-channels.md](PLAN/MILESTONES/M809-produced-planes-keep-channels.md) |
 | M810 | MoonRay Startup Stall Bound | todo | - |  | E14 |  |  | [M810-moonray-startup-stall-bound.md](PLAN/MILESTONES/M810-moonray-startup-stall-bound.md) |
 | M811 | Cycles Volume Shutter Test Race | done | - | natron-executor-4 | E14 |  |  | [M811-cycles-volume-shutter-test-race.md](PLAN/MILESTONES/M811-cycles-volume-shutter-test-race.md) |
-| M812 | Roto Shape Insert Engine Cost | todo | M508 |  | E6 |  |  | [M812-roto-shape-insert-engine-cost.md](PLAN/MILESTONES/M812-roto-shape-insert-engine-cost.md) |
+| M812 | Roto Shape Insert Engine Cost | todo | M508, M766 |  | E6 |  |  | [M812-roto-shape-insert-engine-cost.md](PLAN/MILESTONES/M812-roto-shape-insert-engine-cost.md) |
 | M813 | LensFlare Multi-Planar Render | todo | M469 |  | E24 | F31 |  | [M813-lensflare-multi-planar-render.md](PLAN/MILESTONES/M813-lensflare-multi-planar-render.md) |
 | M814 | Overlay Jobs Before Renders | todo | M766 |  | E23 | F25 |  | [M814-overlay-jobs-before-renders.md](PLAN/MILESTONES/M814-overlay-jobs-before-renders.md) |
 | M815 | Roto Selection Run Cache | done | M766 | natron-executor-5 | E23 | F25 |  | [M815-roto-selection-run-cache.md](PLAN/MILESTONES/M815-roto-selection-run-cache.md) |
@@ -880,6 +880,29 @@ future core work has solid ground to build on.
 | M820 | Particles UAT Round 1 | done | M817 | natron-executor-2 | E22 | F19 |  | [M820-particles-uat-round-1.md](PLAN/MILESTONES/M820-particles-uat-round-1.md) |
 | M821 | Particle GPU Transfer And Births | done | M820 | natron-executor-2 | E22 | F19 |  | [M821-particle-gpu-transfer-and-births.md](PLAN/MILESTONES/M821-particle-gpu-transfer-and-births.md) |
 | M818 | Warp Chain Abort Test Flake | done | M765 | natron-executor-4 | E14 |  |  | [M818-warp-chain-abort-test-flake.md](PLAN/MILESTONES/M818-warp-chain-abort-test-flake.md) |
+| M822 | Viewer Renders After USD Reload | todo | - |  | E9 |  |  | [M822-viewer-renders-after-usd-reload.md](PLAN/MILESTONES/M822-viewer-renders-after-usd-reload.md) |
+| M823 | Viewer Presents Once Per Frame | todo | M626 |  | E9 |  |  | [M823-viewer-presents-once-per-frame.md](PLAN/MILESTONES/M823-viewer-presents-once-per-frame.md) |
+| M824 | Selection Halo Follows Placed Nodes | todo | - |  | E10 |  |  | [M824-selection-halo-follows-placed-nodes.md](PLAN/MILESTONES/M824-selection-halo-follows-placed-nodes.md) |
+| M825 | Icons For Remaining Native Nodes | todo | M655 |  | E10 |  |  | [M825-icons-for-remaining-native-nodes.md](PLAN/MILESTONES/M825-icons-for-remaining-native-nodes.md) |
+| M826 | Raster In The Region Recorder | todo | M472 |  | E5 |  |  | [M826-raster-in-the-region-recorder.md](PLAN/MILESTONES/M826-raster-in-the-region-recorder.md) |
+| M827 | Edge Fill Follow-ups | todo | M595, M756 |  | E3 |  |  | [M827-edge-fill-follow-ups.md](PLAN/MILESTONES/M827-edge-fill-follow-ups.md) |
+| M828 | Lone Roto Bench Stalls | todo | M766 |  | E23 |  |  | [M828-lone-roto-bench-stalls.md](PLAN/MILESTONES/M828-lone-roto-bench-stalls.md) |
+| M829 | Overlay Curve Density Under Zoom | todo | M766 |  | E23 |  |  | [M829-overlay-curve-density-under-zoom.md](PLAN/MILESTONES/M829-overlay-curve-density-under-zoom.md) |
+| M830 | CardProject25D Follow-ups | todo | M437 |  | E23 | F25 |  | [M830-cardproject25d-follow-ups.md](PLAN/MILESTONES/M830-cardproject25d-follow-ups.md) |
+| M831 | GPU Pipeline Warm-up | todo | - |  | E5 |  |  | [M831-gpu-pipeline-warm-up.md](PLAN/MILESTONES/M831-gpu-pipeline-warm-up.md) |
+| M833 | Scene Layer Key Stale Hashes | todo | - |  | E14 |  |  | [M833-scene-layer-key-stale-hashes.md](PLAN/MILESTONES/M833-scene-layer-key-stale-hashes.md) |
+| M834 | Background Render Of Grouped Writes | todo | - |  | E14 |  |  | [M834-background-render-of-grouped-writes.md](PLAN/MILESTONES/M834-background-render-of-grouped-writes.md) |
+| M835 | Gate Flakes And Weak Checks | todo | - |  | E14 |  |  | [M835-gate-flakes-and-weak-checks.md](PLAN/MILESTONES/M835-gate-flakes-and-weak-checks.md) |
+| M836 | GUI Watchdog Native Stacks | todo | - |  | E2 |  |  | [M836-gui-watchdog-native-stacks.md](PLAN/MILESTONES/M836-gui-watchdog-native-stacks.md) |
+| M837 | 3D View Live Texture Alpha | todo | M819 |  | E9 |  |  | [M837-3d-view-live-texture-alpha.md](PLAN/MILESTONES/M837-3d-view-live-texture-alpha.md) |
+| M838 | Scene Index Option Compare | todo | M626 |  | E9 |  |  | [M838-scene-index-option-compare.md](PLAN/MILESTONES/M838-scene-index-option-compare.md) |
+| M839 | View-Only Layer Entries | todo | M586 |  | E27 |  |  | [M839-view-only-layer-entries.md](PLAN/MILESTONES/M839-view-only-layer-entries.md) |
+| M840 | Lens Focus Groups And Breathing | todo | M478 |  | E24 |  |  | [M840-lens-focus-groups-and-breathing.md](PLAN/MILESTONES/M840-lens-focus-groups-and-breathing.md) |
+| M841 | Pyro Timeline Cache Display | todo | M542 |  | E22 | F35 |  | [M841-pyro-timeline-cache-display.md](PLAN/MILESTONES/M841-pyro-timeline-cache-display.md) |
+| M842 | GPU Dab Rasteriser | todo | M819 |  | E9 | F11 |  | [M842-gpu-dab-rasteriser.md](PLAN/MILESTONES/M842-gpu-dab-rasteriser.md) |
+| M843 | Paint Into Storm UDIM Texture | todo | M842 |  | E9 | F11 |  | [M843-paint-into-storm-udim-texture.md](PLAN/MILESTONES/M843-paint-into-storm-udim-texture.md) |
+| M844 | Async Paint Undo And Sync | todo | M843 |  | E9 | F11 |  | [M844-async-paint-undo-and-sync.md](PLAN/MILESTONES/M844-async-paint-undo-and-sync.md) |
+| M845 | GPU Clone And Smear Brushes | todo | M842 |  | E9 | F11 |  | [M845-gpu-clone-and-smear-brushes.md](PLAN/MILESTONES/M845-gpu-clone-and-smear-brushes.md) |
 
 # Epics
 
@@ -972,7 +995,7 @@ future core work has solid ground to build on.
 | F50 | Set Dressing Tools | open |  |  | feature/f50-set-dressing-tools | Dress an environment by hand in the viewer: pick, paint, snap, drop, align and edit point instances, accepted in one UAT. |
 
 # Open questions
-- **M467 - LensFlare GPU Ghosts (natron-executor-6, 2026-12-07):** blocked on a not-yet-planned engine milestone, "Raster In The Region Recorder" (user chose GPU placement via the region recorder; inbox 2026-12-07T09:00). Everything else in M467 is done and green; resume P3.T1 once that milestone lands.
+- **M826 - Raster In The Region Recorder: queue split and readback (/cat-plan, 2026-12-07):** stub, blocks M467 - LensFlare GPU Ghosts P3.T1 (everything else in M467 is done). Pick a queue model — **A** raster segments opened only where a raster member appears (async compute kept; extra submit + queue-family ownership transfers per switch), **B** a region with any raster member records wholly on the graphics queue (simplest; that region loses async overlap — a scoped form of the option rejected for M472 on 2026-11-19), or **C** the node records into its own raster context waiting on the region timeline (breaks record-then-submit; close to the node-recorded hook rejected 2026-12-07) — and a readback model for LensFlare's per-light ghost statistics: **R1** an explicit mid-region host sync point (reuses the strip path's per-segment submit), **R2** avoid it by computing the statistics in a pre-region hook (they depend only on knobs and light direction), or **R3** move ghost selection to a GPU kernel feeding drawIndexedIndirect. Planner leans A + R2.
 
 
 

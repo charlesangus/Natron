@@ -5,6 +5,8 @@ Two intermittent failures in the MoonRay subdivision suite (`Tests/Scene/USDRend
 1. **Hang** (PR #423, run 46433068192): `ForcePolygonGatesTheScheme` timed out at 300 s with the test thread waiting forever in `RenderThread::runAndWait` ← `HydraRender::render` ← `USDRender::render`: the hdMoonray/Arras render never signalled completion. Likely the same class as the arras orphaned-process / "Waiting for engine" issues fixed earlier (openmoonray d169038).
 2. **Segfault** (PR #395, run 46433071321): `MeshResolutionPrimvarOverridesOneMesh` crashed in `_dl_allocate_tls_init` ← `std::thread::thread` ← `SceneWorker::post` ← `USDRender::postSettingsRead` ← `getSettingsSummary` ← `outputFormat` ← `getPreferredMetadataAt` ← `refreshAllInputRelatedData`. SceneWorker keeps one thread per worker and already coalesces posts (`SceneNodeAuthoring.cpp` ~599); the unguarded `std::thread` creation (~637) can fail, and exhaustion comes from many live scene nodes each holding a worker thread (and possibly render threads parked by hang 1).
 
+Two more render-phase hangs of the same family join the first one as extra repros of failure 1: `USDRenderMoonRaySubdivisionTest.ADicingCameraThatMissesTheMeshCoarsensIt` (`Tests/Scene/USDRenderMoonRay_Test.cpp` ~1805; the render thread never finished, watchdog dump after 150 s in phase 'render', run 47572316574 iteration 4 of 10, and an earlier gate hit a 300 s ctest timeout on the same test), and `USDRenderMoonRayDeepTest.DeepMaxSamplesCapsEveryPixel` (on the F24 - Deep Rendering branch, `Tests/Scene/USDRenderMoonRay_Test.cpp` ~3090; stalled 150 s in 'render deep' with the execComp process idle, state S, render threads sleeping and no DeepBuffer frames, in M769 - MoonRay Volume Deep Depth Fix's debug PR CI run 47661688877; its in-job rerun passed).
+
 Code: `RenderThread` (`Engine/Nodes/Scene/HydraRenderImpl.cpp` ~1065, `runAndWait` ~1139, callers ~3348 on); `SceneWorker` (`Engine/Nodes/Scene/SceneNodeKnobs.h` ~173, `post` in `SceneNodeAuthoring.cpp` ~599); `USDRender::postSettingsRead` (`Engine/Nodes/Scene/USDRender.cpp` ~625).
 
 ## Scope
@@ -30,8 +32,8 @@ Code: `RenderThread` (`Engine/Nodes/Scene/HydraRenderImpl.cpp` ~1065, `runAndWai
   - size: M
 - [ ] M678.P1.T2 — Find and fix why the MoonRay render sometimes never completes
   - files: Engine/Nodes/Scene/HydraRenderImpl.cpp, the hdMoonray / arras code in the openmoonray fork (pin as needed), Tests/Scene/USDRenderMoonRay_Test.cpp
-  - approach: Loop the subdivision suite (e.g. 200 iterations) in natron-dev with P1.T1's log capture until it stalls; read the mcrt/arras logs and stacks of all threads (eu-stack) at the stall. Compare with the earlier "Waiting for engine" fix (openmoonray d169038). Fix the cause; if it is outside reach, record the evidence in `## Decisions` and leave P1.T1's error as the behaviour.
-  - verify: 200 consecutive iterations of the subdivision suite in the debug build with no stall, or the recorded evidence of an out-of-reach cause.
+  - approach: Loop the subdivision suite (e.g. 200 iterations) in natron-dev with P1.T1's log capture until it stalls, and loop `ADicingCameraThatMissesTheMeshCoarsensIt` and `USDRenderMoonRayDeepTest.DeepMaxSamplesCapsEveryPixel` on their own (the latter once the F24 branch is on main) to see whether they share the stall; read the mcrt/arras logs and stacks of all threads (eu-stack) at the stall. Compare with the earlier "Waiting for engine" fix (openmoonray d169038). Fix the cause; if it is outside reach, record the evidence in `## Decisions` and leave P1.T1's error as the behaviour.
+  - verify: 200 consecutive iterations of the subdivision suite, and 50 of each named extra repro, in the debug build with no stall, or the recorded evidence of an out-of-reach cause.
   - size: L
 
 ## Phase 678.2: Worker threads
@@ -47,10 +49,11 @@ Code: `RenderThread` (`Engine/Nodes/Scene/HydraRenderImpl.cpp` ~1065, `runAndWai
   - verify: gtest: 500 SceneWorkers posting jobs create no more threads than the pool size; each worker's jobs run in post order; `/proc/self/task` thread count after the MoonRay subdivision suite equals the count before it (±the pool, created once).
   - size: L
 
-**Verification gate:** the new gtests pass; the MoonRay subdivision suite passes 50 consecutive runs in the debug build in natron-dev with no hang or crash and no thread growth across runs; PR CI green.
+**Verification gate:** the new gtests pass; the MoonRay subdivision suite passes 50 consecutive runs in the debug build in natron-dev with no hang or crash and no thread growth across runs, and `--repeat-test` of `ADicingCameraThatMissesTheMeshCoarsensIt` and of `DeepMaxSamplesCapsEveryPixel` (the latter once the Deep suite is on main) each ends with zero FAILED lines and no hung copies; PR CI green.
 
 ## Decisions
 
 - 2026-11-30 — Filed from the inbox: the MoonRay hang (seen in M460's PR CI) and the SceneWorker thread segfault (seen in F28's PR #395) are fixed together, as the second entry asked.
 
 - 2026-12-01 (bosley-executor-2) — Hang seen again in a different MoonRay suite: `USDRenderMoonRayLiveTextureTest.TheFilterHoldsTwoFilesPerTextureAndLetsGoOfRemovedOnes` stalled 150 s in `renderOffMainThread`, render thread in `arras4::network::SocketPeer::receive` (M629 gate, run 46781839823); passed on ctest's rerun. Main had M696 (no MoonRay pause) at the time.
+- 2026-12-07 — Added two render-phase hangs as extra repros of failure 1 and to the repeat gate: `USDRenderMoonRaySubdivisionTest.ADicingCameraThatMissesTheMeshCoarsensIt` (run 47572316574) and `USDRenderMoonRayDeepTest.DeepMaxSamplesCapsEveryPixel` (run 47661688877, 150 s stall in 'render deep', execComp idle): both are a MoonRay render that never completes, the class this milestone's watchdog bounds (inbox, /cat-plan drain).

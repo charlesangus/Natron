@@ -149,7 +149,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
     - `TwoSolversShareTheDevice`: both solve correctly, interleaved.
     - Existing `AnAbortDropsTheFrame` passes.
   - size: L
-- [ ] M821.P2.T4 — Async readback overlapped with the next frame in a walk
+- [x] ~~M821.P2.T4 — Async readback overlapped with the next frame in a walk
   - files: `Engine/Nodes/Particles/ParticleLoopEnd.{h,cpp}`, `Engine/Geo/ParticleGpuState.{h,cpp}`, `Tests/Native/ParticleLoopGpu_Test.cpp`
   - approach:
     - Override `solveFramesElsewhere`. At the end of frame h, record a device copy of the live columns and counts into a snapshot buffer and start `download(..., done)`.
@@ -158,6 +158,11 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
     - A snapshot refused by the budget falls back to a synchronous readback.
     - Abort cancels the pending download and drops the state.
   - verify: `ParticleLoopGpu_Test`: `AWalkMatchesFrameByFrameSolves` (a walk of 1..12 equals 12 single-frame renders, bit-identical). `AWalkOverlapsReadback` (the profile shows readback waits issued after the next frame's submit for every frame but the last). `ACancelledWalkKeepsDeliveredFrames`.
+  - size: L
+- [ ] M821.P2.T6 — Split the readback profile and build the output straight from the device columns
+  - files: `Engine/Geo/ParticleGpuProfile.h`, `Engine/Geo/ParticleGpuState.{h,cpp}`, `Engine/Nodes/Particles/ParticleLoopEnd.cpp`, `tools/bench/particle_gpu_bench.py`, `tools/bench/particle_gpu_table.py`, `Tests/Native/ParticleLoopGpu_Test.cpp`
+  - approach: Add `readback_sync_ms`, `readback_dma_ms` and `readback_build_ms` to the profile, the JSON lines, the bench RESULT and the table. Rebuild `readback()`'s host side to build the output directly from the dense downloaded columns: copy only the surviving source rows (via the origin column) and scatter de-interleaved per attribute, skipping the full `GeoDetail(source)` copy, `deletePoints` and `defragment`. Output must stay bit-identical.
+  - verify: `ParticleLoopGpu_Test`: `RebasedStateMatchesAFreshUpload`, `ResidentFramesMatchTheCpu`, `SourceAndGravityMatchTheCpuIn3D`/`In2D` pass; new `ReadbackProfileSplitsItsTime` (the three parts are > 0 and sum to within 10% of readback ms).
   - size: L
 - [ ] M821.P2.T5 — PM: option (a) bench, Phase 821.1 build against Phase 821.2 build
   - files: none
@@ -318,3 +323,4 @@ How a phase is dropped: an option counts as a gain when its target configs' mean
 
   The 5k/s configs never reached the GPU (life 200 s keeps the live count at ~7.4k, below the GPU threshold), and 5M was skipped (12 GB card). Option (a) targets the ~350–430 ms of upload+readback; (b) the sync and wait columns, which grow with substeps.
 - 2026-12-07 — P3 (implementer): births never read device state (emitters read only the schema, carry and `__nextid` detail attributes, inputs and knobs; seeds come from the birth index); births are sampled on the solve thread while the previous substep runs on the device (not a worker thread); ParticleCollide still waits each substep (`gpuReadsSideInputs`).
+- 2026-12-07 — **P2.T4 dropped as written (opus consultant, PM):** the async download hides only the DMA (~10–20 ms at 1M, est.); host detail building likely dominates `readback_ms` and stays serial on the render thread. A token-identity overlap is sound (the hidden variable is a one-use feedback lookup key; the GPU path never cooks GeoSolverBegin) but is XL for ≤ ~100 ms in walks only and nothing in single-frame playback. Replaced by M821.P2.T6 (split readback profile + direct host build, which helps every frame). Reopen P2.T4 with the token design if the split shows DMA > ~50 ms.

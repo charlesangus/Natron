@@ -2,7 +2,7 @@
 
 LensFlare traces the ghosts of lights through a lens prescription and renders them as emitted light with alpha 0. It is a generator with the usual extent knobs and optional Ghost Aperture and Starburst Aperture inputs that feed those apertures' image layers. There is no Source input: the flare is meant to be composited over a plate downstream.
 
-Its knobs are on five pages: Controls (the extent and the lights), Lens (the lens, sensor size, f-stop and coatings), Raytracing (the trace settings and the debug controls), Ghost (the ghost aperture, distance, vignette and resolution) and Starburst (the starburst aperture and its sampling).
+Its knobs are on five pages: Controls (the output, the extent and the lights), Lens (the lens, sensor size, f-stop and coatings), Raytracing (the trace settings, the debug controls and the diagram), Ghost (the ghost aperture, distance, vignette and resolution) and Starburst (the starburst aperture and its sampling).
 
 ## Lights
 
@@ -66,10 +66,31 @@ Wavelength scaling: the diffraction pattern of a longer wavelength is the patter
 
 Isolate Ghost renders only the ghost whose number is in Ghost, which shows what a single bounce pair contributes. Wireframe draws the edges of the traced triangles, which shows where the trace is refined and where it stretches.
 
+## Outputs and layers
+
+RGBA carries the comp, the ghosts plus the starbursts, with alpha 0. The node also produces five RGB layers, each rendered only when something downstream reads it, so a render that asks for one layer runs only that layer's work: reading starburstAperture alone traces and rasterises no ghost.
+
+- flare: the ghosts alone.
+- starburst: the starbursts alone. The comp is flare plus starburst.
+- ghost: the diffracted ghost aperture image every ghost is shaped by, at Ghost Resolution.
+- ghostAperture: the ghost aperture's mask at Ghost Resolution.
+- starburstAperture: the starburst aperture's mask at Starburst Resolution, without the light's parallax.
+
+The three image layers are grey and are drawn at their own resolution, one pixel of the image per pixel of the format at full scale, centred in the format.
+
+Output chooses what RGBA shows: Comp (the default), Flare, Starburst, Ghost, Ghost Aperture, Starburst Aperture or Diagram. The layers carry the same images whatever Output shows, but they share the node's one region of definition, which Output sets. Comp, Flare and Starburst keep the format, so a ghost, ghostAperture or starburstAperture image larger than the format is cropped to it. Ghost, Ghost Aperture and Starburst Aperture make the region of definition the image's square, centred in the format, which crops flare and starburst to that square; Diagram makes it Diagram Size at the origin, whatever the extent, and the other layers are rendered only over that rectangle. To read a layer whole, leave Output on the choice whose region holds it.
+
+## Diagram
+
+The Diagram output is a cross-section of the lens with the rays of one ghost. The elements are drawn as their outlines with the glass filled in, the stop as two bars beyond its opening and the sensor as a bar at the image plane; the lens spans the width of the image with a millimetre of margin at each end, and the axis runs through the middle. The ghost is the one Ghost on the Raytracing page names: 2 x Diagram Divisions + 1 rays, evenly spaced across the front surface's height, are traced along it through every surface it meets, bounces included, for each traced wavelength, and each ray is drawn in its wavelength's colour as an antialiased line until it leaves the lens or is blocked. The rays come from the first enabled light's height in the format, so a light off the axis tilts them, and they are traced from the axis when no light is enabled. A ghost number past the last ghost draws the lens alone.
+
+- Diagram Divisions: the number of rays on each side of the axis, 8 by default.
+- Diagram Size: the width and height of the diagram in pixels, 2048 x 1024 by default.
+
 ## Sources
 
 The ghost tracer follows realflare by Beat Reichenbach (GPL-3.0-or-later), whose controls it follows; the sizes of the ghosts are derived physically from the sensor and the lens instead of realflare's scale factors. The method is that of Hullin et al., "Physically-Based Real-Time Lens Flare Rendering" (2011): ghost paths traced through the lens at a grid of the entrance pupil, drawn as rasterised triangles whose brightness follows their area. The aperture and its dust and scratch layers follow Ritschel et al., "Temporal Glare: Real-Time Dynamic Simulation of the Scattering in the Human Eye" (Eurographics 2009), which builds the aperture's image from layers of shape, dust and scratches. Every knob of realflare is mapped in `docs/lensflare/controls-audit.md`.
 
 ## Tests
 
-Golden cases (`Tests/Native/NativeGolden_Test.cpp`, node LensFlare) cover the default lens and light, an off-axis light, Coating Seed 1 and an isolated ghost, and the starburst (6 blades, 7 blades, a dusty and scratched aperture with an off-axis light, and Scale With F Stop at f/11), rendered at a small size with few wavelengths and divisions. `Tests/gui/m466_lensflare.py` checks the lights and the panel under Xvfb at 1920x1080, and `Tests/gui/m468_starburst.py` checks the Starburst page's knobs and the viewer at 6 and 7 blades.
+Golden cases (`Tests/Native/NativeGolden_Test.cpp`, node LensFlare) cover the default lens and light, an off-axis light, Coating Seed 1, an isolated ghost and the diagram of ghost 3 at the golden window's size, each with every layer, and the starburst (6 blades, 7 blades, a dusty and scratched aperture with an off-axis light, and Scale With F Stop at f/11), rendered at a small size with few wavelengths and divisions. `Tests/gui/m466_lensflare.py` checks the lights and the panel under Xvfb at 1920x1080, and `Tests/gui/m468_starburst.py` checks the Starburst page's knobs and the viewer at 6 and 7 blades, and `Tests/gui/m469_lensflare_outputs.py` shows every Output choice in the viewer.

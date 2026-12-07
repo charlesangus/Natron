@@ -55,12 +55,14 @@
 #include "Engine/ContentHasher.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Image.h"
+#include "Engine/ImageLayerDesc.h"
 #include "Engine/Knob.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/MemoryInfo.h"
 #include "Engine/Node.h"
 #include "Engine/NodeMetadata.h"
+#include "Engine/Nodes/Generator/LensFlareDiagram.h"
 #include "Engine/Nodes/Generator/LensFlareGhostImage.h"
 #include "Engine/Nodes/Generator/LensFlareGhosts.h"
 #include "Engine/Nodes/Generator/LensFlareRaster.h"
@@ -71,11 +73,13 @@
 #include "Engine/Nodes/Image/WholeFrame.h"
 #include "Engine/Nodes/KnobReader.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Optics/Aperture.h"
 #include "Engine/Optics/Coating.h"
 #include "Engine/Optics/Glass.h"
 #include "Engine/Optics/Paraxial.h"
 #include "Engine/Optics/Spectral.h"
 #include "Engine/Optics/Trace.h"
+#include "Engine/PoolParallelFor.h"
 #include "Engine/Project.h"
 #include "Engine/ProjectColorManagement.h"
 #include "Engine/RenderScale.h"
@@ -338,6 +342,18 @@ LensFlareOp::createKnobs(KnobHolder* holder,
     effectHolder = holder;
     lightPage = page;
     {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption(kLensFlareOutputComp, tr("Comp"), tr("The ghosts plus the starbursts.")));
+        options.push_back(ChoiceOption(kLensFlareOutputFlare, tr("Flare"), tr("The ghosts alone.")));
+        options.push_back(ChoiceOption(kLensFlareOutputStarburst, tr("Starburst"), tr("The starbursts alone.")));
+        options.push_back(ChoiceOption(kLensFlareOutputGhost, tr("Ghost"), tr("The diffracted ghost aperture image every ghost is shaped by, at Ghost Resolution, centred in the format.")));
+        options.push_back(ChoiceOption(kLensFlareOutputGhostAperture, tr("Ghost Aperture"), tr("The ghost aperture's mask at Ghost Resolution, centred in the format.")));
+        options.push_back(ChoiceOption(kLensFlareOutputStarburstAperture, tr("Starburst Aperture"), tr("The starburst aperture's mask at Starburst Resolution, centred in the format, without the light's parallax.")));
+        options.push_back(ChoiceOption(kLensFlareOutputDiagram, tr("Diagram"), tr("A cross-section of the lens with the rays of the ghost the Ghost knob names, at Diagram Size from the origin.")));
+        output = addChoice(holder, page, kLensFlareParamOutput, "Output",
+                           "What RGBA shows. The flare, starburst, ghost, ghostAperture and starburstAperture layers carry the same images whatever this shows, each rendered only when something reads it, but every layer shares the region of definition this sets: an aperture square or the diagram crops the others, and the format crops an image larger than it.", options, eLensFlareOutputComp);
+    }
+    {
         KnobButtonPtr button = AppManager::createKnob<KnobButton>(holder, tr("Add Light"));
         button->setName(kLensFlareParamAddLight);
         button->setHintToolTip(tr("Adds a light, numbered one past the highest."));
@@ -443,6 +459,23 @@ LensFlareOp::createKnobs(KnobHolder* holder,
                    "The number of the ghost Isolate Ghost renders.", 0, 100, 0);
     wireframe = addBool(holder, tracePage, kLensFlareParamWireframe, "Wireframe",
                         "Draws the traced triangles' edges.", false);
+    diagramDivisions = addInt(holder, tracePage, kLensFlareParamDiagramDivisions, "Diagram Divisions",
+                              "The Diagram output traces 2 x this + 1 rays of the ghost, evenly spaced across the front surface's height.", 1, 32, kLensFlareDefaultDiagramDivisions);
+    {
+        KnobIntPtr knob = AppManager::createKnob<KnobInt>(holder, tr("Diagram Size"), 2);
+        knob->setName(kLensFlareParamDiagramSize);
+        knob->setHintToolTip(tr("The width and height in pixels of the Diagram output."));
+        const int defaults[2] = { kLensFlareDefaultDiagramWidth, kLensFlareDefaultDiagramHeight };
+        for (int d = 0; d < 2; ++d) {
+            knob->setMinimum(1, d);
+            knob->setMaximum(INT_MAX, d);
+            knob->setDisplayMinimum(1, d);
+            knob->setDisplayMaximum(8192, d);
+            knob->setDefaultValue(defaults[d], d);
+        }
+        tracePage->addKnob(knob);
+        diagramSize = knob;
+    }
 
     const KnobPagePtr ghostPage = addPage(holder, "Ghost");
     Optics::ApertureKnobOptions apertureOptions;
@@ -523,6 +556,10 @@ LensFlareOp::bake(const KnobReader& reader) const
     params.isolateGhost = reader.valueOr(isolateGhost, false);
     params.ghost = reader.valueOr(ghost, 0);
     params.wireframe = reader.valueOr(wireframe, false);
+    params.diagramDivisions = std::max(1, reader.valueOr(diagramDivisions, kLensFlareDefaultDiagramDivisions));
+    params.diagramWidth = std::max(1, reader.valueOr(diagramSize, kLensFlareDefaultDiagramWidth, 0));
+    params.diagramHeight = std::max(1, reader.valueOr(diagramSize, kLensFlareDefaultDiagramHeight, 1));
+    params.output = (LensFlareOutputEnum)std::clamp(reader.valueOr(output, (int)eLensFlareOutputComp), (int)eLensFlareOutputComp, (int)eLensFlareOutputDiagram);
     params.ghostDistance = reader.valueOr(ghostDistance, 2.);
     params.ghostVignette = reader.valueOr(ghostVignette, 0.1);
     params.ghostResolution = 256 << reader.valueOr(ghostResolution, 2);
@@ -1297,6 +1334,7 @@ private:
 
 namespace {
 std::atomic<std::uint64_t> lensFlareTraces(0);
+std::atomic<std::uint64_t> lensFlareGhostRasters(0);
 
 void
 appendKey(std::vector<std::uint64_t>* key,
@@ -1411,6 +1449,173 @@ LensFlare::traceCount()
     return lensFlareTraces.load();
 }
 
+std::uint64_t
+LensFlare::ghostRasterCount()
+{
+    return lensFlareGhostRasters.load();
+}
+
+const ImageLayerDesc&
+LensFlare::outputLayer(LensFlareOutputEnum output)
+{
+    static const std::vector<std::string> rgb { "R", "G", "B" };
+    static const ImageLayerDesc flare(kLensFlareLayerFlare, rgb);
+    static const ImageLayerDesc starburst(kLensFlareLayerStarburst, rgb);
+    static const ImageLayerDesc ghost(kLensFlareLayerGhost, rgb);
+    static const ImageLayerDesc ghostAperture(kLensFlareLayerGhostAperture, rgb);
+    static const ImageLayerDesc starburstAperture(kLensFlareLayerStarburstAperture, rgb);
+    static const ImageLayerDesc none;
+
+    switch (output) {
+    case eLensFlareOutputFlare:
+        return flare;
+    case eLensFlareOutputStarburst:
+        return starburst;
+    case eLensFlareOutputGhost:
+        return ghost;
+    case eLensFlareOutputGhostAperture:
+        return ghostAperture;
+    case eLensFlareOutputStarburstAperture:
+        return starburstAperture;
+    case eLensFlareOutputComp:
+    case eLensFlareOutputDiagram:
+        break;
+    }
+
+    return none;
+}
+
+namespace {
+
+constexpr LensFlareOutputEnum kLayerOutputs[] = {
+    eLensFlareOutputFlare,
+    eLensFlareOutputStarburst,
+    eLensFlareOutputGhost,
+    eLensFlareOutputGhostAperture,
+    eLensFlareOutputStarburstAperture,
+};
+
+// The output a plane carries: its own for one of the produced layers, else the Output choice's.
+LensFlareOutputEnum
+planeOutput(const ImageLayerDesc& plane,
+            LensFlareOutputEnum chosen)
+{
+    for (const LensFlareOutputEnum output : kLayerOutputs) {
+        if (plane.getLayerID() == LensFlare::outputLayer(output).getLayerID()) {
+            return output;
+        }
+    }
+
+    return chosen;
+}
+
+bool
+isProducedLayer(const ImageLayerDesc& plane)
+{
+    return planeOutput(plane, eLensFlareOutputComp) != eLensFlareOutputComp;
+}
+
+} // namespace
+
+void
+LensFlare::addProducedPlanes(double /*time*/,
+                             ViewIdx /*view*/,
+                             std::list<ImageLayerDesc>* planes)
+{
+    for (const LensFlareOutputEnum output : kLayerOutputs) {
+        planes->push_back(outputLayer(output));
+    }
+}
+
+void
+LensFlare::addProducedPlanesChannels(double /*time*/,
+                                     ViewIdx /*view*/,
+                                     const std::list<ImageLayerDesc>& outputPlanes,
+                                     ProcessChannelsPerPlaneMap* processChannelsPerPlane)
+{
+    // A layer the selection does not name would otherwise take the selection's channels, so a
+    // one-channel selection such as depth would leave the layer's RGB unwritten.
+    for (const ImageLayerDesc& plane : outputPlanes) {
+        if (isProducedLayer(plane) && (processChannelsPerPlane->find(plane) == processChannelsPerPlane->end())) {
+            (*processChannelsPerPlane)[plane].set();
+        }
+    }
+}
+
+void
+LensFlare::addInputLayersNeeded(double time,
+                                ViewIdx view,
+                                const std::list<ImageLayerDesc>& producedPlanes,
+                                EffectInstance::ComponentsNeededMap* comps)
+{
+    Base::addInputLayersNeeded(time, view, producedPlanes, comps);
+    // The aperture inputs are read as images whatever plane is rendered, never as a produced layer.
+    for (EffectInstance::ComponentsNeededMap::iterator it = comps->begin(); it != comps->end(); ++it) {
+        if (it->first >= 0) {
+            it->second.remove_if(isProducedLayer);
+        }
+    }
+}
+
+RectI
+LensFlare::centredImageRect(double time,
+                            ViewIdx view,
+                            int size) const
+{
+    const RectD format = generator().getRegionOfDefinition(time, view);
+    const double par = generator().getPixelAspectRatio(time, view);
+    const double centreX = 0.5 * (format.x1 + format.x2) / (par > 0. ? par : 1.);
+    const double centreY = 0.5 * (format.y1 + format.y2);
+    const int x1 = (int)std::floor(centreX - 0.5 * size);
+    const int y1 = (int)std::floor(centreY - 0.5 * size);
+
+    return RectI(x1, y1, x1 + size, y1 + size);
+}
+
+RectD
+LensFlare::outputRegion(double time,
+                        ViewIdx view,
+                        const LensFlareOp::Params& params) const
+{
+    const double par = generator().getPixelAspectRatio(time, view);
+
+    switch (params.output) {
+    case eLensFlareOutputGhost:
+    case eLensFlareOutputGhostAperture:
+        return centredImageRect(time, view, params.ghostResolution).toCanonical_noClipping(0, par);
+    case eLensFlareOutputStarburstAperture:
+        return centredImageRect(time, view, params.starburstResolution).toCanonical_noClipping(0, par);
+    case eLensFlareOutputDiagram:
+        return RectI(0, 0, params.diagramWidth, params.diagramHeight).toCanonical_noClipping(0, par);
+    case eLensFlareOutputComp:
+    case eLensFlareOutputFlare:
+    case eLensFlareOutputStarburst:
+        break;
+    }
+
+    return RectD();
+}
+
+StatusEnum
+LensFlare::getRegionOfDefinition(U64 hash,
+                                 double time,
+                                 const RenderScale& scale,
+                                 ViewIdx view,
+                                 RectD* rod)
+{
+    const StatusEnum status = Base::getRegionOfDefinition(hash, time, scale, view, rod);
+
+    if (status != eStatusOK) {
+        return status;
+    }
+    const RectD region = outputRegion(time, view, bakeParams(op(), time, view));
+    if (!region.isNull()) {
+        *rod = region;
+    }
+
+    return eStatusOK;
+}
+
 void
 LensFlare::appendNodeContentHash(ContentHasher& h) const
 {
@@ -1500,30 +1705,183 @@ LensFlare::renderOp(const RenderActionArgs& args,
     const RectI& roi = args.roi;
     const int width = std::max(0, roi.x2 - roi.x1);
     const int height = std::max(0, roi.y2 - roi.y1);
-    std::vector<float> rgb((std::size_t)width * height * 3, 0.f);
+    const std::size_t count = (std::size_t)width * height * 3;
+    const LensFlareOutputEnum chosen = bakeParams(op(), args.time, args.view).output;
 
-    if (!drawFlare(args, aborted, rgb.data()) || aborted()) {
+    std::vector<LensFlareOutputEnum> outputs;
+    bool wanted[eLensFlareOutputDiagram + 1] = {};
+    for (const std::pair<ImageLayerDesc, ImagePtr>& plane : args.outputLayers) {
+        const LensFlareOutputEnum output = planeOutput(plane.first, chosen);
+        outputs.push_back(output);
+        wanted[output] = true;
+    }
+    std::vector<float> storage[eLensFlareOutputDiagram + 1];
+    const auto buffer = [&](LensFlareOutputEnum output) -> float* {
+        storage[output].assign(count, 0.f);
+
+        return storage[output].data();
+    };
+    Buffers buffers;
+    if (wanted[eLensFlareOutputComp] || wanted[eLensFlareOutputFlare]) {
+        buffers.ghosts = buffer(eLensFlareOutputFlare);
+    }
+    if (wanted[eLensFlareOutputComp] || wanted[eLensFlareOutputStarburst]) {
+        buffers.starbursts = buffer(eLensFlareOutputStarburst);
+    }
+    if (wanted[eLensFlareOutputGhost]) {
+        buffers.ghostImage = buffer(eLensFlareOutputGhost);
+    }
+    if (wanted[eLensFlareOutputGhostAperture]) {
+        buffers.ghostAperture = buffer(eLensFlareOutputGhostAperture);
+    }
+    if (wanted[eLensFlareOutputStarburstAperture]) {
+        buffers.starburstAperture = buffer(eLensFlareOutputStarburstAperture);
+    }
+    if (wanted[eLensFlareOutputDiagram]) {
+        buffers.diagram = buffer(eLensFlareOutputDiagram);
+    }
+
+    if (!drawFlare(args, aborted, buffers) || aborted()) {
         return eStatusFailed;
     }
 
-    const float* pixels = rgb.data();
-    const auto row = [pixels, &roi, width](const RowIO& io) {
-        const GeneratorRowChannels channels(io);
-        const float* src = pixels + ((std::size_t)(io.y - roi.y1) * width + (io.x0 - roi.x1)) * 3;
-        float* dst = io.dst;
-        for (int x = 0; x < io.width; ++x, dst += io.nComps, src += 3) {
-            const float rgba[4] = { finitePositive(src[0]), finitePositive(src[1]), finitePositive(src[2]), 0.f };
-            channels.write(rgba, dst);
+    std::size_t index = 0;
+    for (const std::pair<ImageLayerDesc, ImagePtr>& plane : args.outputLayers) {
+        const LensFlareOutputEnum output = outputs[index++];
+        const float* first = (output == eLensFlareOutputComp) ? storage[eLensFlareOutputFlare].data() : storage[output].data();
+        const float* second = (output == eLensFlareOutputComp) ? storage[eLensFlareOutputStarburst].data() : nullptr;
+        const auto row = [first, second, &roi, width](const RowIO& io) {
+            const GeneratorRowChannels channels(io);
+            const std::size_t offset = ((std::size_t)(io.y - roi.y1) * width + (io.x0 - roi.x1)) * 3;
+            const float* a = first + offset;
+            const float* b = second ? second + offset : nullptr;
+            float* dst = io.dst;
+            for (int x = 0; x < io.width; ++x, dst += io.nComps, a += 3) {
+                float rgba[4] = { a[0], a[1], a[2], 0.f };
+                if (b) {
+                    for (int c = 0; c < 3; ++c) {
+                        rgba[c] += b[c];
+                    }
+                    b += 3;
+                }
+                for (int c = 0; c < 3; ++c) {
+                    rgba[c] = finitePositive(rgba[c]);
+                }
+                channels.write(rgba, dst);
+            }
+        };
+        // runStagesCpu writes one row function into every output plane, so each plane gets a pass of its own.
+        RenderActionArgs single = args;
+        single.outputLayers.assign(1, plane);
+        const StatusEnum status = runStagesCpu(*this, plan, single, StageRowFn(row));
+        if (status != eStatusOK) {
+            return status;
         }
-    };
+    }
 
-    return runStagesCpu(*this, plan, args, StageRowFn(row));
+    return eStatusOK;
 }
+
+namespace {
+
+// The image pixel row and column a pixel of a window at renderScale shows, in pixels at render
+// scale 1: the nearest, so the image's own pixels are shown as they are at scale 1.
+int
+fullScalePixel(int pixel,
+               double renderScale)
+{
+    return (int)std::floor(((double)pixel + 0.5) / renderScale);
+}
+
+// Writes, as grey, the image whose rows rowOf gives, laid over rect, into rgb over roi.
+void
+drawCentred(const RectI& rect,
+            const RectI& roi,
+            double renderScale,
+            const std::function<const float*(int)>& rowOf,
+            float* rgb)
+{
+    const int width = std::max(0, roi.x2 - roi.x1);
+    const int size = rect.x2 - rect.x1;
+
+    for (int py = roi.y1; py < roi.y2; ++py) {
+        const int v = fullScalePixel(py, renderScale) - rect.y1;
+        if ((v < 0) || (v >= rect.y2 - rect.y1)) {
+            continue;
+        }
+        const float* src = rowOf(v);
+        float* dst = rgb + (std::size_t)(py - roi.y1) * width * 3;
+        for (int px = roi.x1; px < roi.x2; ++px, dst += 3) {
+            const int u = fullScalePixel(px, renderScale) - rect.x1;
+            if ((u >= 0) && (u < size)) {
+                dst[0] = dst[1] = dst[2] = src[u];
+            }
+        }
+    }
+}
+
+// Rasterises the rows of the aperture's square mask over rect that roi shows, and writes them as
+// grey into rgb. Settings the aperture rejects leave rgb black. False once aborted returns true.
+bool
+drawApertureCentred(const Optics::ApertureParams& params,
+                    const std::function<bool(Optics::ApertureImage*)>& loadImage,
+                    const RectI& rect,
+                    const RectI& roi,
+                    double renderScale,
+                    int nThreads,
+                    const std::function<bool()>& aborted,
+                    float* rgb)
+{
+    const int size = rect.x2 - rect.x1;
+    int first = INT_MAX;
+    int last = -1;
+
+    for (int py = roi.y1; py < roi.y2; ++py) {
+        const int v = fullScalePixel(py, renderScale) - rect.y1;
+        if ((v >= 0) && (v < size)) {
+            first = std::min(first, v);
+            last = std::max(last, v);
+        }
+    }
+    if ((last < first) || (size < 1)) {
+        return true;
+    }
+    Optics::ApertureImage image;
+    if (loadImage && !loadImage(&image)) {
+        return false;
+    }
+    Optics::ApertureFrame frame;
+    frame.width = size;
+    frame.height = size;
+    const std::vector<uint32_t> tables = Optics::buildApertureTables(params, frame, image.empty() ? 0 : image.width, image.empty() ? 0 : image.height);
+    const int count = last - first + 1;
+    std::vector<float> rows((std::size_t)count * size, 0.f);
+    std::atomic<bool> valid(true);
+    parallelForOnGlobalPool(count, nThreads, [&](int r) {
+        if (aborted()) {
+            return;
+        }
+        if (!Optics::rasteriseApertureRows(tables, image, first + r, first + r + 1, rows.data() + (std::size_t)r * size, (std::size_t)size)) {
+            valid = false;
+        }
+    });
+    if (aborted()) {
+        return false;
+    }
+    if (valid) {
+        const float* pixels = rows.data();
+        drawCentred(rect, roi, renderScale, [pixels, first, size](int v) { return pixels + (std::size_t)(v - first) * size; }, rgb);
+    }
+
+    return true;
+}
+
+} // namespace
 
 bool
 LensFlare::drawFlare(const RenderActionArgs& args,
                      const std::function<bool()>& aborted,
-                     float* rgb)
+                     const Buffers& buffers)
 {
     const LensFlareOp& flare = op();
     const KnobReader reader(args.time, args.view);
@@ -1584,9 +1942,6 @@ LensFlare::drawFlare(const RenderActionArgs& args,
         return true;
     }
     setRenderError(std::string());
-    if (lights.empty()) {
-        return true;
-    }
 
     const int nThreads = appPTR->getNCPUsAvailableForEffect();
     const std::string vendor = flare.lensKnobs.glassVendor(reader);
@@ -1680,8 +2035,20 @@ LensFlare::drawFlare(const RenderActionArgs& args,
         };
     };
     const LensFlareGhostImage::ImageLoader loadAperture = prepareImage(kLensFlareInputGhostAperture, apertureInput, &apertureLayer, &ghostSettings.imageKey);
-    const std::shared_ptr<const std::vector<float>> ghostPixels = LensFlareGhostImage::sharedCache().get(ghostSettings, nThreads, aborted, loadAperture);
-    if (aborted()) {
+    std::shared_ptr<const std::vector<float>> ghostPixels;
+    if ((buffers.ghosts && !lights.empty()) || buffers.ghostImage) {
+        ghostPixels = LensFlareGhostImage::sharedCache().get(ghostSettings, nThreads, aborted, loadAperture);
+        if (aborted()) {
+            return false;
+        }
+    }
+    const double renderScale = args.mappedScale.toOfxPointD().x;
+    if (buffers.ghostImage && ghostPixels && ((int)ghostPixels->size() == params.ghostResolution * params.ghostResolution)) {
+        const float* pixels = ghostPixels->data();
+        const int size = params.ghostResolution;
+        drawCentred(centredImageRect(args.time, args.view, size), args.roi, renderScale, [pixels, size](int row) { return pixels + (std::size_t)row * size; }, buffers.ghostImage);
+    }
+    if (buffers.ghostAperture && !drawApertureCentred(aperture, loadAperture, centredImageRect(args.time, args.view, params.ghostResolution), args.roi, renderScale, nThreads, aborted, buffers.ghostAperture)) {
         return false;
     }
     // Settings the aperture rejects leave the ghosts unshaped rather than black.
@@ -1727,6 +2094,30 @@ LensFlare::drawFlare(const RenderActionArgs& args,
     starburstSettings.resolution = params.starburstResolution;
     std::vector<float> starburstLayer;
     const LensFlareStarburst::ImageLoader loadStarburst = prepareImage(kLensFlareInputStarburstAperture, starburstInput, &starburstLayer, &starburstSettings.imageKey);
+    if (buffers.starburstAperture && !drawApertureCentred(starburstApertureParams, loadStarburst, centredImageRect(args.time, args.view, params.starburstResolution), args.roi, renderScale, nThreads, aborted, buffers.starburstAperture)) {
+        return false;
+    }
+    if (buffers.diagram) {
+        LensFlareDiagram::Settings diagram;
+        diagram.width = params.diagramWidth;
+        diagram.height = params.diagramHeight;
+        diagram.ghost = params.ghost;
+        diagram.divisions = params.diagramDivisions;
+        diagram.xyzToWorking = xyzToWorking;
+        // The rays are drawn in the plane through the axis and the first light's height.
+        const double centreX = 0.5 * (film.x1 + film.x2);
+        const double lightY = lights.empty() ? 0.5 * (film.y1 + film.y2) : lights.front().y;
+        diagram.direction = LensFlareGhosts::lightDirection(centreX, lightY, film, params.sensorWidth, facts.effectiveFocalLength);
+        Optics::TraceSystem system(lens, Optics::GlassCatalogue::shared(), vendor, abbeOffset, Optics::sampleWavelengths(params.wavelengths));
+        system.setUseAspheric(useAspheric);
+        system.setCoatings(coatings);
+        if (!LensFlareDiagram::drawDiagram(system, diagram, raster.window, renderScale, nThreads, aborted, buffers.diagram)) {
+            return false;
+        }
+    }
+    if ((!buffers.ghosts && !buffers.starbursts) || lights.empty()) {
+        return true;
+    }
     LensFlareStarburst::Sampler starburstSampler;
     starburstSampler.sampleBits = params.starburstSamples;
     starburstSampler.scale = params.starburstScale;
@@ -1770,20 +2161,21 @@ LensFlare::drawFlare(const RenderActionArgs& args,
 
             return traced;
         };
-        const LensFlareTraceCache::TracePtr traced = _traceCache->get(key, trace, aborted, lights.size());
-        if (!traced) {
-            return false;
+        if (buffers.ghosts) {
+            const LensFlareTraceCache::TracePtr traced = _traceCache->get(key, trace, aborted, lights.size());
+            if (!traced) {
+                return false;
+            }
+            std::vector<Optics::Rgb> colours;
+            if (LensFlareRaster::sampleColours(traced->wavelengthsNm, params.subWavelengths, light.illuminant, xyzToWorking, Optics::SpectralWhite::Physical, light.tint, light.intensity, &colours)) {
+                ++lensFlareGhostRasters;
+                if (!LensFlareRaster::rasteriseGhosts(traced->meshes, ghostImage, colours, raster, nThreads, aborted, buffers.ghosts)) {
+                    return false;
+                }
+            }
         }
 
-        std::vector<Optics::Rgb> colours;
-        if (!LensFlareRaster::sampleColours(traced->wavelengthsNm, params.subWavelengths, light.illuminant, xyzToWorking, Optics::SpectralWhite::Physical, light.tint, light.intensity, &colours)) {
-            continue;
-        }
-        if (!LensFlareRaster::rasteriseGhosts(traced->meshes, ghostImage, colours, raster, nThreads, aborted, rgb)) {
-            return false;
-        }
-
-        if (!starburstOn) {
+        if (!buffers.starbursts || !starburstOn) {
             continue;
         }
         starburstSettings.lightX = 2. * (light.x - film.x1) / formatWidth - 1.;
@@ -1803,7 +2195,7 @@ LensFlare::drawFlare(const RenderActionArgs& args,
         layout.mmPerPixelY = params.sensorWidth / (raster.renderScale * formatWidth);
         layout.mmPerPixelX = layout.mmPerPixelY * par;
         layout.renderScale = raster.renderScale;
-        if (!LensFlareStarburst::rasteriseStarburst(*starburst, table, starburstSampler, layout, nThreads, aborted, rgb)) {
+        if (!LensFlareStarburst::rasteriseStarburst(*starburst, table, starburstSampler, layout, nThreads, aborted, buffers.starbursts)) {
             return false;
         }
     }

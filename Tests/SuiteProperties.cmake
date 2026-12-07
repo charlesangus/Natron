@@ -12,6 +12,9 @@ set(_natron_serial_suites
     StagedImageEffectTiming
     BezierEditScalingTiming
     AiAbortTiming
+    # Aborts once the first of its lights is traced, which takes about 20 s alone in debug and over
+    # a minute beside other suites.
+    NativeLensFlareTiming
     # About 147 s alone, but every render clears the whole cache, which walks a 70-node Merge chain,
     # so beside other suites under `ctest -j` it passes the default timeout.
     RotoPaintDirectCompositeTest
@@ -63,6 +66,10 @@ set(_natron_long_suite_timeouts
     # The default 300 s for the other cases, plus the MoonRay stall case's own watchdog limit of
     # about 1100 s, the sum of its staged waits, so that a slow wait fails that case, not the suite.
     ProgressiveRenderTest 1500
+    # Debug: about 180 to 240 s on a quiet runner and over 300 s beside the heavier lens suites.
+    NativeLensCorrectNoiseTilesTest 900
+    NativeLensCorrectNoiseAspectTilesTest 900
+    NativeLensCorrectNoiseProjectionTilesTest 900
 )
 
 set(_natron_long_suites "")

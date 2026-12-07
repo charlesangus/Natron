@@ -752,39 +752,85 @@ quickLensFlare(const GoldenGraph& g)
     return num(g, kLensFlareParamWavelengths, { 3. }) && num(g, kLensFlareParamMinDivisions, { 4. }) && num(g, kLensFlareParamMaxDivisions, { 8. }) && num(g, kLensFlareParamGhostResolution, { 0. });
 }
 
-TEST_F(NativeGoldenTest, LensFlare)
-{
-    std::vector<GoldenVariant> v;
-    v.push_back(variant("default", [](const GoldenGraph& g) { return quickLensFlare(g); }));
-    v.push_back(variant("offAxis", [](const GoldenGraph& g) {
-        return quickLensFlare(g) && num(g, std::string(kLensFlareParamLightPrefix) + "1" + kLensFlareLightPositionSuffix, { 50., 10. });
-    }));
-    v.push_back(variant("coatingsSeed1", [](const GoldenGraph& g) { return quickLensFlare(g) && num(g, kLensFlareParamCoatingSeed, { 1. }); }));
-    v.push_back(variant("isolatedGhost", [](const GoldenGraph& g) {
-        return quickLensFlare(g) && num(g, kLensFlareParamIsolateGhost, { 1. }) && num(g, kLensFlareParamGhost, { 2. });
-    }));
-    run(generatorSpec("LensFlare", PLUGINID_NATRON_LENSFLARE, PLUGIN_MAJOR_NATRON_LENSFLARE), v);
-}
-
 bool
 quickStarburst(const GoldenGraph& g, double blades)
 {
     return quickLensFlare(g) && num(g, kLensFlareParamStarburstResolution, { 0. }) && num(g, kLensFlareParamStarburstSamples, { 3. }) && num(g, std::string(kLensFlareStarburstAperturePrefix) + "Blades", { blades });
 }
 
-TEST_F(NativeGoldenTest, LensFlareStarburst)
+bool
+offAxisLight(const GoldenGraph& g)
 {
-    std::vector<GoldenVariant> v;
-    v.push_back(variant("blades6", [](const GoldenGraph& g) { return quickStarburst(g, 6.); }));
-    v.push_back(variant("blades7", [](const GoldenGraph& g) { return quickStarburst(g, 7.); }));
-    v.push_back(variant("dustyOffAxis", [](const GoldenGraph& g) {
+    return num(g, std::string(kLensFlareParamLightPrefix) + "1" + kLensFlareLightPositionSuffix, { 50., 10. });
+}
+
+// Every LensFlare case renders all of the node's layers, each a render of its own, so the cases
+// are spread over suites that ctest runs side by side. The case names start with Golden, which is
+// what the golden recording run selects them by outside NativeGoldenTest.
+class NativeLensFlareGoldenTest
+    : public NativeGoldenTest {
+protected:
+    void runLensFlare(const std::vector<GoldenVariant>& variants)
+    {
+        GoldenNodeSpec spec = generatorSpec("LensFlare", PLUGINID_NATRON_LENSFLARE, PLUGIN_MAJOR_NATRON_LENSFLARE);
+
+        spec.layersShareGraph = true;
+        run(spec, variants);
+    }
+};
+
+class NativeLensFlareGhostsGoldenTest : public NativeLensFlareGoldenTest { };
+class NativeLensFlareDiagramGoldenTest : public NativeLensFlareGoldenTest { };
+class NativeLensFlareStarburstGoldenTest : public NativeLensFlareGoldenTest { };
+
+TEST_F(NativeLensFlareGoldenTest, GoldenDefault)
+{
+    runLensFlare({ variant("default", [](const GoldenGraph& g) { return quickLensFlare(g); }) });
+}
+
+TEST_F(NativeLensFlareGoldenTest, GoldenOffAxis)
+{
+    runLensFlare({ variant("offAxis", [](const GoldenGraph& g) { return quickLensFlare(g) && offAxisLight(g); }) });
+}
+
+TEST_F(NativeLensFlareGhostsGoldenTest, GoldenCoatingsSeed1)
+{
+    runLensFlare({ variant("coatingsSeed1", [](const GoldenGraph& g) { return quickLensFlare(g) && num(g, kLensFlareParamCoatingSeed, { 1. }); }) });
+}
+
+TEST_F(NativeLensFlareGhostsGoldenTest, GoldenIsolatedGhost)
+{
+    runLensFlare({ variant("isolatedGhost", [](const GoldenGraph& g) {
+        return quickLensFlare(g) && num(g, kLensFlareParamIsolateGhost, { 1. }) && num(g, kLensFlareParamGhost, { 2. });
+    }) });
+}
+
+// Sized to the golden window, so that the crop holds the whole lens.
+TEST_F(NativeLensFlareDiagramGoldenTest, GoldenDiagram)
+{
+    runLensFlare({ variant("diagram", [](const GoldenGraph& g) {
+        return quickLensFlare(g) && choice(g, kLensFlareParamOutput, kLensFlareOutputDiagram) && num(g, kLensFlareParamDiagramSize, { 64., 48. }) && num(g, kLensFlareParamGhost, { 3. });
+    }) });
+}
+
+TEST_F(NativeLensFlareStarburstGoldenTest, GoldenBlades)
+{
+    runLensFlare({ variant("blades6", [](const GoldenGraph& g) { return quickStarburst(g, 6.); }), variant("blades7", [](const GoldenGraph& g) { return quickStarburst(g, 7.); }) });
+}
+
+TEST_F(NativeLensFlareStarburstGoldenTest, GoldenDustyOffAxis)
+{
+    runLensFlare({ variant("dustyOffAxis", [](const GoldenGraph& g) {
         const std::string prefix = kLensFlareStarburstAperturePrefix;
-        return quickStarburst(g, 6.) && num(g, std::string(kLensFlareParamLightPrefix) + "1" + kLensFlareLightPositionSuffix, { 50., 10. }) && num(g, prefix + "DustStrength", { 1. }) && num(g, prefix + "DustDensity", { 0.8 }) && num(g, prefix + "ScratchesStrength", { 1. });
-    }));
-    v.push_back(variant("scaleWithFStop", [](const GoldenGraph& g) {
+        return quickStarburst(g, 6.) && offAxisLight(g) && num(g, prefix + "DustStrength", { 1. }) && num(g, prefix + "DustDensity", { 0.8 }) && num(g, prefix + "ScratchesStrength", { 1. });
+    }) });
+}
+
+TEST_F(NativeLensFlareStarburstGoldenTest, GoldenScaleWithFStop)
+{
+    runLensFlare({ variant("scaleWithFStop", [](const GoldenGraph& g) {
         return quickStarburst(g, 6.) && num(g, kLensFlareParamFStop, { 11. }) && num(g, kLensFlareParamStarburstScaleWithFStop, { 1. });
-    }));
-    run(generatorSpec("LensFlare", PLUGINID_NATRON_LENSFLARE, PLUGIN_MAJOR_NATRON_LENSFLARE), v);
+    }) });
 }
 
 TEST_F(NativeGoldenTest, Noise)

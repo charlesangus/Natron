@@ -83,6 +83,27 @@
 #define kLensFlareParamIsolateGhost "isolateGhost"
 #define kLensFlareParamGhost "ghost"
 #define kLensFlareParamWireframe "wireframe"
+#define kLensFlareParamDiagramDivisions "diagramDivisions"
+#define kLensFlareParamDiagramSize "diagramSize"
+#define kLensFlareDefaultDiagramDivisions 8
+#define kLensFlareDefaultDiagramWidth 2048
+#define kLensFlareDefaultDiagramHeight 1024
+
+#define kLensFlareParamOutput "output"
+#define kLensFlareOutputComp "comp"
+#define kLensFlareOutputFlare "flare"
+#define kLensFlareOutputStarburst "starburst"
+#define kLensFlareOutputGhost "ghost"
+#define kLensFlareOutputGhostAperture "ghostAperture"
+#define kLensFlareOutputStarburstAperture "starburstAperture"
+#define kLensFlareOutputDiagram "diagram"
+
+// The layers LensFlare produces beside RGBA, named as the Output choices that show them.
+#define kLensFlareLayerFlare kLensFlareOutputFlare
+#define kLensFlareLayerStarburst kLensFlareOutputStarburst
+#define kLensFlareLayerGhost kLensFlareOutputGhost
+#define kLensFlareLayerGhostAperture kLensFlareOutputGhostAperture
+#define kLensFlareLayerStarburstAperture kLensFlareOutputStarburstAperture
 
 #define kLensFlareGhostAperturePrefix "ghostAperture"
 #define kLensFlareParamGhostDistance "ghostDistance"
@@ -110,6 +131,17 @@
 NATRON_NAMESPACE_ENTER
 
 struct LensFlareLightSnapshot;
+
+// The Output choice's entries, in its order.
+enum LensFlareOutputEnum {
+    eLensFlareOutputComp = 0,
+    eLensFlareOutputFlare,
+    eLensFlareOutputStarburst,
+    eLensFlareOutputGhost,
+    eLensFlareOutputGhostAperture,
+    eLensFlareOutputStarburstAperture,
+    eLensFlareOutputDiagram,
+};
 
 inline constexpr InputSpec kLensFlareInputs[] = {
     InputSpec { .label = "Ghost Aperture", .role = InputRole::Aux, .optional = true },
@@ -148,6 +180,10 @@ struct LensFlareOp {
         bool isolateGhost;
         int ghost;
         bool wireframe;
+        int diagramDivisions;
+        int diagramWidth;
+        int diagramHeight;
+        LensFlareOutputEnum output;
         double ghostDistance;
         double ghostVignette;
         int ghostResolution;
@@ -265,6 +301,9 @@ struct LensFlareOp {
     KnobBoolWPtr isolateGhost;
     KnobIntWPtr ghost;
     KnobBoolWPtr wireframe;
+    KnobIntWPtr diagramDivisions;
+    KnobIntWPtr diagramSize;
+    KnobChoiceWPtr output;
     KnobDoubleWPtr ghostDistance;
     KnobDoubleWPtr ghostVignette;
     KnobChoiceWPtr ghostResolution;
@@ -344,6 +383,23 @@ public:
      **/
     static std::uint64_t traceCount();
 
+    /**
+     * @brief How many times every LensFlare in the process has rasterised one light's ghosts.
+     **/
+    static std::uint64_t ghostRasterCount();
+
+    /**
+     * @brief The layer that carries output, which is neither Comp nor Diagram: RGB, the
+     * single-channel images repeated in all three.
+     **/
+    static const ImageLayerDesc& outputLayer(LensFlareOutputEnum output);
+
+    virtual StatusEnum getRegionOfDefinition(U64 hash,
+                                             double time,
+                                             const RenderScale& scale,
+                                             ViewIdx view,
+                                             RectD* rod) OVERRIDE WARN_UNUSED_RETURN;
+
     virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE;
 
     virtual void purgeCaches() OVERRIDE;
@@ -356,17 +412,58 @@ protected:
                                       ViewIdx view,
                                       RoIMap* ret) OVERRIDE;
 
+    virtual void addProducedPlanes(double time,
+                                   ViewIdx view,
+                                   std::list<ImageLayerDesc>* planes) OVERRIDE;
+
+    virtual void addProducedPlanesChannels(double time,
+                                           ViewIdx view,
+                                           const std::list<ImageLayerDesc>& outputPlanes,
+                                           ProcessChannelsPerPlaneMap* processChannelsPerPlane) OVERRIDE;
+
+    virtual void addInputLayersNeeded(double time,
+                                      ViewIdx view,
+                                      const std::list<ImageLayerDesc>& producedPlanes,
+                                      EffectInstance::ComponentsNeededMap* comps) OVERRIDE;
+
     virtual StatusEnum renderOp(const RenderActionArgs& args,
                                 const StagePlan& plan) OVERRIDE WARN_UNUSED_RETURN;
 
 private:
+    // One interleaved RGB buffer over the render window, row y1 first, per output to draw; null
+    // skips that output's work. Comp is ghosts plus starbursts.
+    struct Buffers {
+        float* ghosts = nullptr;
+        float* starbursts = nullptr;
+        float* ghostImage = nullptr;
+        float* ghostAperture = nullptr;
+        float* starburstAperture = nullptr;
+        float* diagram = nullptr;
+    };
     /**
-     * @brief Adds the flare over args.roi into rgb, interleaved RGB from the window's bottom row.
-     * False once aborted returns true.
+     * @brief Draws over args.roi into every buffer given: the ghosts and starbursts are added into
+     * theirs, the other outputs overwrite theirs. False once aborted returns true.
      **/
     bool drawFlare(const RenderActionArgs& args,
                    const std::function<bool()>& aborted,
-                   float* rgb);
+                   const Buffers& buffers);
+
+    /**
+     * @brief Where an image of size x size pixels sits when it is shown centred in the generator's
+     * format, in pixels at render scale 1.
+     **/
+    RectI centredImageRect(double time,
+                           ViewIdx view,
+                           int size) const;
+
+    /**
+     * @brief The region of definition of the Ghost, aperture and Diagram outputs, in canonical
+     * coordinates: the image centred in the format, or the diagram at the origin. Null for the
+     * others, which keep the generator's.
+     **/
+    RectD outputRegion(double time,
+                       ViewIdx view,
+                       const LensFlareOp::Params& params) const;
 
     void setRenderError(const std::string& message);
 

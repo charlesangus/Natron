@@ -35,7 +35,7 @@ Code (origin/main `Gui/SceneViewport.cpp`, 2026-11-29):
 
 ## Phase 659.1: Handoff
 
-- [ ] M659.P1.T1 — Adopt the look-through pose into the free camera
+- [x] M659.P1.T1 — Adopt the look-through pose into the free camera
   - files: `Gui/SceneViewport.cpp`, `Gui/SceneViewport.h`, `Tests/SceneViewportCamera_Test.cpp` (new, or
     the existing free-camera test if there is one; grep `FreeCamera` under `Tests/`)
   - approach: factor a pure function, `FreeCamera freeCameraFromPose(const GfMatrix4d& camToWorld, double
@@ -50,7 +50,7 @@ Code (origin/main `Gui/SceneViewport.cpp`, 2026-11-29):
     rebuilt view matrix matches the input pose within 1e-6, roll excluded.
   - size: M
 
-- [ ] M659.P1.T2 — GUI check of a smooth handoff
+- [x] M659.P1.T2 — GUI check of a smooth handoff
   - files: `Tests/gui/scene_look_through_handoff.py` (new)
   - approach: under Xvfb, load a stage with a USDCamera aimed off-axis, look through it with lock off, grab
     the viewport, send a 1-pixel pan, and grab again. The two images must match within a small pixel
@@ -66,3 +66,4 @@ Code (origin/main `Gui/SceneViewport.cpp`, 2026-11-29):
 - 2026-12-07 — Stage cameras only: the viewer has no light look-through (`getViewPose` resolves only UsdGeomCamera), so the USDLight case in T2 is dropped. Lights get the handoff automatically once they can be looked through.
 - 2026-12-07 — Added an angled orthographic free-camera mode (`eViewModeOrthographic`, appended to the enum) so an off-axis ortho camera hands off at its own angle. It shows as "Free camera" with no view-mode menu entry yet.
 - 2026-12-07 — Code 4af6aa83ac (unbuilt); gate1 launched.
+- 2026-12-07 — The orthographic look-through aperture in the GUI test is in millimetres (6000 mm = 6 units at 1 m/unit); the viewer was correct. Review round 1: 9 fixed (stable azimuth near the poles, footprint pass bound), 1 deferred (busy-path test needs a private mutex). Gate5 run 47861071554 green: ctest 1323/1323, GUI 5/5. Merged into F44 - UI Polish Batch III as 38182ffd4a (PR #611).

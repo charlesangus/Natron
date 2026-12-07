@@ -750,7 +750,7 @@ future core work has solid ground to build on.
 | M656 | Toolbar Context Modes | doing | M655 | natron-executor-6 | E10 | F44 | | [M656-toolbar-context-modes.md](PLAN/MILESTONES/M656-toolbar-context-modes.md) |
 | M657 | Node Graph Creation Flow | done | - | | E10 | F44 | | [M657-node-graph-creation-flow.md](PLAN/MILESTONES/M657-node-graph-creation-flow.md) |
 | M658 | Double-Click Panel Fallback | done | - | | E10 | F44 | | [M658-double-click-panel-fallback.md](PLAN/MILESTONES/M658-double-click-panel-fallback.md) |
-| M659 | Look-Through Navigation Handoff | doing | - | natron-executor-6 | E28 | F44 | | [M659-look-through-navigation-handoff.md](PLAN/MILESTONES/M659-look-through-navigation-handoff.md) |
+| M659 | Look-Through Navigation Handoff | done | - | | E28 | F44 | | [M659-look-through-navigation-handoff.md](PLAN/MILESTONES/M659-look-through-navigation-handoff.md) |
 | M660 | Scene Graph Unfold One Level | doing | - | natron-executor-6 | E9 | F44 | | [M660-scene-graph-unfold-one-level.md](PLAN/MILESTONES/M660-scene-graph-unfold-one-level.md) |
 | M661 | Forced Geometry Draw States | doing | M481 | natron-executor-6 | E9 | F44 | | [M661-forced-geometry-draw-states.md](PLAN/MILESTONES/M661-forced-geometry-draw-states.md) |
 | M662 | Type-Aware Input Wiring | done | - | | E10 | F44 | | [M662-type-aware-input-wiring.md](PLAN/MILESTONES/M662-type-aware-input-wiring.md) |

@@ -1377,6 +1377,36 @@ GpuRecordContext::submit(std::span<const TimelineValue> waits, TimelineValue sig
 }
 
 GpuStatus
+GpuRecordContext::retireAfter(TimelineValue signal)
+{
+    GpuDevice& device = registry_.device();
+    if (device.hasAbandonedWork()) {
+        parkInFlightWork();
+        // The command buffers go with their pool.
+        cmd_ = VK_NULL_HANDLE;
+        finished_.clear();
+        return {};
+    }
+    const VkDevice vk = device.device();
+    VkFence fence = VK_NULL_HANDLE;
+    VkFenceCreateInfo fi { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+    if (GpuStatus s = device.check(vkCreateFence(vk, &fi, nullptr, &fence), "vkCreateFence"); !s) {
+        return s;
+    }
+    // Fences signal only for submissions, so one that waits for `signal` alone stands for the work.
+    const VkSemaphoreSubmitInfo waitInfo = signal.waitInfo();
+    VkSubmitInfo2 submit { VK_STRUCTURE_TYPE_SUBMIT_INFO_2 };
+    submit.waitSemaphoreInfoCount = 1;
+    submit.pWaitSemaphoreInfos = &waitInfo;
+    if (GpuStatus s = device.submitUncounted(queue_, std::span<const VkSubmitInfo2>(&submit, 1), fence); !s) {
+        vkDestroyFence(vk, fence, nullptr);
+        return s;
+    }
+    retireWork(fence);
+    return {};
+}
+
+GpuStatus
 GpuRecordContext::submitAndWait(uint64_t timeoutNs, const std::function<bool()>& stop)
 {
     const char* where = "GpuRecordContext::submitAndWait";

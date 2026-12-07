@@ -319,17 +319,12 @@ private:
 
     class SolveProgress;
 
-    // Solves frame from previous, the result of the frame before, into *result.
-    StatusEnum solveFrame(const LoopEndCooks::Scope& running,
-                          const EffectInstancePtr& body,
-                          const GeoRenderActionArgs& args,
-                          const RenderContextPtr& base,
-                          const std::string& loopName,
-                          const Settings& s,
-                          int frame,
-                          const GeoDetailConstPtr& previous,
-                          GeoDetailConstPtr* result,
-                          std::string* errorMessage);
+    // Solves solve.frame from solve.previous by cooking the body substep by substep, into *result.
+    // contextOf gives a substep's render context from the result of the substep before it.
+    StatusEnum cookFrame(const FrameSolve& solve,
+                         const std::function<RenderContextPtr(int substep, const GeoDetailConstPtr& before)>& contextOf,
+                         GeoDetailConstPtr* result,
+                         std::string* errorMessage);
 
     std::shared_ptr<std::timed_mutex> walkMutex(const GeoSimSeries& series);
 

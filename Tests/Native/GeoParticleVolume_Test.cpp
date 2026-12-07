@@ -28,13 +28,16 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <memory>
+#include <vector>
 
 #include <gtest/gtest.h>
 
 #include "Engine/Geo/GeoOpenVDBTools.h"
 
 #include "Engine/Geo/GeoParticleBirth.h"
+#include "Engine/Geo/GeoParticleCdf.h"
 #include "Engine/Geo/GeoParticleVolume.h"
 #include "Engine/Geo/GeoVDB.h"
 
@@ -202,7 +205,7 @@ TEST(GeoParticleVolume, EmptyInteriorGivesZeroVolume)
     EXPECT_TRUE(density.empty());
     EXPECT_EQ(0., density.totalVolume);
 
-    const std::array<double, 3> origin = GeoParticleVolume::position(density, 0.5, { 0.5, 0.5, 0.5 });
+    const std::array<double, 3> origin = GeoParticleVolume::position(density, std::uint64_t(1) << 63, { 0.5, 0.5, 0.5 });
     EXPECT_EQ(0., origin[0]);
 }
 
@@ -236,4 +239,55 @@ TEST(GeoParticleVolume, CacheHitsOnSameContent)
     EXPECT_FALSE(GeoParticleVolume::cached(doubles, eGeoParticleVolumeInsideSdf, 1., &none));
     EXPECT_TRUE(none.empty());
     GeoParticleVolume::clearCache();
+}
+
+TEST(GeoParticleCdf, FixedPointCdfMatchesWeights)
+{
+    const std::vector<double> weights { 0., 1., 3., 0., 0.5, 2., -1., std::numeric_limits<double>::quiet_NaN(),
+                                        std::numeric_limits<double>::infinity(), 0. };
+    double sum = 0.;
+    for (double w : weights) {
+        if ((w > 0.) && std::isfinite(w)) {
+            sum += w;
+        }
+    }
+    GeoParticleCdf cdf;
+    cdf.assign(weights);
+    ASSERT_FALSE(cdf.empty());
+    ASSERT_EQ(weights.size(), cdf.size());
+
+    const GeoParticleRandom random(13, 1, 0, 0);
+    const std::uint64_t picks = 1000000;
+    std::vector<std::uint64_t> independent(weights.size(), 0);
+    std::vector<std::uint64_t> stratified(weights.size(), 0);
+    for (std::uint64_t i = 0; i < picks; ++i) {
+        const std::uint64_t bits = random.bits(i, 0);
+        ++independent[cdf.pick(bits)];
+        std::uint64_t rest = 0;
+        ++stratified[cdf.pick(GeoParticleCdf::stratified(i, picks, bits), &rest)];
+    }
+    for (std::size_t k = 0; k < weights.size(); ++k) {
+        const double w = weights[k];
+        if (!((w > 0.) && std::isfinite(w))) {
+            EXPECT_EQ(0u, cdf.weightOf(k)) << k;
+            EXPECT_EQ(0u, independent[k]) << k;
+            EXPECT_EQ(0u, stratified[k]) << k;
+            continue;
+        }
+        const double expected = w / sum * (double)picks;
+        EXPECT_NEAR(expected, (double)independent[k], 0.01 * expected) << k;
+        EXPECT_NEAR(expected, (double)stratified[k], 0.01 * expected) << k;
+    }
+
+    GeoParticleCdf none;
+    const std::vector<double> zeros { 0., -2., 0. };
+    none.assign(zeros);
+    EXPECT_TRUE(none.empty());
+    EXPECT_EQ(0u, none.total());
+
+    GeoParticleCdf tiny;
+    const std::vector<double> extremes { 1e308, 1e-300, 1e308 };
+    tiny.assign(extremes);
+    EXPECT_EQ(1u, tiny.weightOf(1));
+    EXPECT_EQ(tiny.weightOf(0), tiny.weightOf(2));
 }

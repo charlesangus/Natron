@@ -31,6 +31,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -42,6 +43,9 @@
 #include "Engine/ViewIdx.h"
 
 NATRON_NAMESPACE_ENTER
+
+class ParticleGpuBirthFrame;
+class ParticleGpuBirthItem;
 
 /**
  * @brief What a node in the body of a particle solver does to the particles resident on the
@@ -117,18 +121,91 @@ struct ParticleGpuEmitArgs {
 };
 
 /**
+ * @brief The births of one substep of an emitter, split so a solver can give every substep of a
+ * frame its births before any runs: prepare() and sample() may run on any thread, alongside other
+ * substeps' births, and count() runs on the solve thread, substep after substep. Together they
+ * give what ParticleGpuEmitter::gpuEmit() gives for the substep.
+ **/
+class ParticleGpuBirths {
+public:
+    virtual ~ParticleGpuBirths() = default;
+
+    /**
+     * @brief Readies what the births are placed with. False, with @p error set, when gpuEmit()
+     * would fail, or when @p aborted returns true.
+     **/
+    virtual bool prepare(const std::function<bool()>& aborted,
+                         std::string* error)
+        = 0;
+
+    /**
+     * @brief After prepare(): sets the detail attributes of @p particles, a births builder as
+     * gpuEmit() takes it, to what the births leave for the next substep, as gpuEmit() would, without
+     * adding any point.
+     **/
+    virtual void count(GeoDetailBuilder& particles) = 0;
+
+    /**
+     * @brief After prepare(): appends the births to @p particles, which holds the detail attributes
+     * count() was given, as gpuEmit() does. False, with @p error set, when gpuEmit() would fail, or
+     * when @p aborted returns true.
+     **/
+    virtual bool sample(GeoDetailBuilder& particles,
+                        const std::function<bool()>& aborted,
+                        std::string* error)
+        = 0;
+
+    /** @brief On the solve thread: shows the messages gpuEmit() would, @p born being whether the births succeeded. */
+    virtual void report(bool born) = 0;
+
+    /**
+     * @brief Before prepare(), or before sample() again: lets sample() place the births on the
+     * device with @p frame, which outlives sample(), appending points that hold only their
+     * defaults to its particles and leaving deviceBirths() to write them. Null places them on the
+     * CPU, as do emitters that ignore it.
+     **/
+    virtual void useDevice(ParticleGpuBirthFrame* /*frame*/)
+    {
+    }
+
+    /** @brief After sample(): what writes the births on the device, or null when sample() wrote them. */
+    virtual std::shared_ptr<ParticleGpuBirthItem> deviceBirths() const
+    {
+        return std::shared_ptr<ParticleGpuBirthItem>();
+    }
+};
+
+/**
  * @brief A node in the body of a particle solver that gives birth to particles. With the body on
- * the GPU, the births are computed on the CPU and the particles born are uploaded.
+ * the GPU, the births are placed on the device when the emitter can, else computed on the CPU and the
+ * particles born are uploaded.
  **/
 class ParticleGpuEmitter {
 public:
     virtual ~ParticleGpuEmitter() = default;
 
     /**
+     * @brief On the solve thread, under the substep's context: reads what the births of the
+     * substep @p args describes need of the parameters and the inputs, into @p births. Leaves
+     * @p births null when the emitter gives birth through gpuEmit() alone, as it does by default.
+     * False, with @p error set, when gpuEmit() would fail, or when @p args.aborted returns true.
+     **/
+    virtual bool gpuBirths(const ParticleGpuEmitArgs& /*args*/,
+                           std::unique_ptr<ParticleGpuBirths>* births,
+                           std::string* /*error*/)
+    {
+        births->reset();
+
+        return true;
+    }
+
+    /**
      * @brief Appends to @p particles the particles born over the substep @p args describes, as
      * the node's render does to its Particles input, and shows the messages the render shows.
-     * Of @p particles, only the detail attributes and the attributes and groups no GPU form
-     * writes hold current values. Returns false with @p error set when the render would fail, or
+     * @p particles may hold no points, only the particles' point attributes, groups and detail
+     * attributes, so the births must depend on nothing but those, the inputs and the parameters;
+     * when it does hold the particles, only the detail attributes and the attributes and groups
+     * no GPU form writes hold current values. Returns false with @p error set when the render would fail, or
      * when @p args.aborted returns true.
      **/
     virtual bool gpuEmit(GeoDetailBuilder& particles,

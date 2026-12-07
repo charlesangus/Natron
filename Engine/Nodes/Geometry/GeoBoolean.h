@@ -208,6 +208,8 @@ public:
         .inputs = kInputs,
         .geoGroupKnob = kGeoBooleanParamAGroup,
         .geoGroupClasses = eGeoGroupClassPrimitives,
+        // B is the optional operand, not the main stream it would be on a merge.
+        .mainInput = 0,
     };
 
     static EffectInstance* BuildEffect(NodePtr node)

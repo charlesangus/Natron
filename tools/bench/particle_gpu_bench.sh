@@ -8,7 +8,8 @@
 #
 # Environment:
 #   BENCH_PARTICLES, BENCH_FRAMES, BENCH_RAMP_FRAMES, BENCH_SUBSTEPS, BENCH_INTERACT,
-#   BENCH_INTERACT_RADIUS  the scene, as in particle_gpu_bench.py (1000000, 100, 10, 1, 0, 0.01)
+#   BENCH_INTERACT_RADIUS, BENCH_EMISSION, BENCH_BIRTH_RATE, BENCH_SOURCE_POINTS,
+#   BENCH_WARMUP_FRAMES    the scene, as in particle_gpu_bench.py
 #   BENCH_GPU_MODE         NATRON_GPU of the second run (default auto; force also allows a software device)
 #   BENCH_MODES            runs, in order (default "off auto")
 #   BENCH_LABEL            free text stored with every record
@@ -20,7 +21,8 @@
 # The solver frames are not counted by the application: the summary reports the "Ran on the CPU"
 # notes a fallback logs, and, with nvidia-smi, the peak device memory a run added, which is zero
 # when the solver never went resident on the GPU.
-# Results land in <out-dir>/results.jsonl, one log per run in <out-dir>/logs.
+# Results land in <out-dir>/results.jsonl, one log per run in <out-dir>/logs, and each run's
+# per-frame solve profile (NATRON_PARTICLE_PROFILE) in <out-dir>/logs/<mode>.profile.jsonl.
 set -uo pipefail
 
 APPIMAGE=${1:-}
@@ -74,7 +76,7 @@ for mode in $MODES; do
     sampler=$!
     (cd "$REPO" && with_display env -u LD_LIBRARY_PATH NATRON_GPU="$mode" NATRON_CACHE_DISK_TIER=off \
         XDG_CACHE_HOME="$OUT/cache-$mode" BENCH_WORK_DIR="$OUT/work" BENCH_OUT="$OUT/results.jsonl" \
-        BENCH_LABEL="${BENCH_LABEL:-}" \
+        BENCH_LABEL="${BENCH_LABEL:-}" NATRON_PARTICLE_PROFILE="$OUT/logs/$mode.profile.jsonl" \
         timeout "${BENCH_TIMEOUT_S:-900}" "$APPIMAGE" "${APPIMAGE_ARGV[@]}" -b tools/bench/particle_gpu_bench.py) > "$log" 2>&1
     code=$?
     kill "$sampler" 2> /dev/null
@@ -108,7 +110,10 @@ def fallback_notes(mode):
 
 first = rows[0]
 print("GPU device: %s" % gpu_name)
-print("%d particles, %d frames, %d substep(s), interact=%s" % (first["particles"], first["frames"], first["substeps"], first["interact"]))
+rate = first.get("birth_rate")
+print("%d particles, %d frames, %d substep(s), interact=%s, %s emission, birth rate %s, %d warm-up frame(s)%s" % (
+    first["particles"], first["frames"], first["substeps"], first["interact"], first.get("emission", "surface"),
+    "ramp" if rate is None else "%g/s" % rate, first.get("warmup_frames", 0), "" if first.get("settled", True) else " (not settled)"))
 print("%-6s %10s %10s %10s %10s %10s %12s %10s" % ("gpu", "mean ms", "median ms", "p95 ms", "first ms", "total s", "vram +MB", "fallbacks"))
 by_mode = {}
 for r in rows:
@@ -121,6 +126,15 @@ for r in rows:
         added = "n/a"
     print("%-6s %10.1f %10.1f %10.1f %10.1f %10.2f %12s %10s" % (
         mode, r["frame_mean_ms"], r["frame_median_ms"], r["frame_p95_ms"], r["frame_first_ms"], r["total_s"], added, fallback_notes(mode)))
+print("after the warm-up, per frame:")
+print("%-6s %10s %10s %10s %10s %10s %10s %10s %8s %9s" % (
+    "gpu", "steady ms", "solve ms", "upload ms", "readbk ms", "wait ms", "birth ms", "record ms", "submits", "resident"))
+for mode, r in by_mode.items():
+    def field(key, fmt="%.1f"):
+        return fmt % r[key] if key in r else "n/a"
+    print("%-6s %10s %10s %10s %10s %10s %10s %10s %8s %9s" % (
+        mode, field("steady_mean_ms"), field("solve_ms"), field("upload_ms"), field("readback_ms"), field("wait_ms"),
+        field("birth_cpu_ms"), field("record_ms"), field("submits"), field("resident_hits", "%d")))
 cpu = by_mode.get("off")
 gpu = [r for m, r in by_mode.items() if m != "off"]
 if cpu and gpu:

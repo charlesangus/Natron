@@ -29,6 +29,7 @@ for finding where the time goes. Everything runs in the `natron-dev` container a
 | `reformat_filter_bench.sh`, `reformat_filter_bench.py` | CPU cost of a 4x Reformat downscale with Cubic and Lanczos 3, a main AppImage against a branch AppImage. |
 | `utility_raster_bench.sh`, `utility_raster_bench.py` | Natron Utility Ray mode against Raster mode on a projected card with motion blur, from a Natron AppImage on a GPU: median and p95 frame time per mode and sample count, and the Ray over Raster ratios. |
 | `particle_gpu_bench.sh`, `particle_gpu_bench.py` | Particle solver with 1M live particles over 100 frames, CPU (`NATRON_GPU=off`) against the GPU resident path (`auto`), from a Natron AppImage on a GPU host: per-frame mean, median, p95, first frame and total, device memory added, fallback notes; see Particle GPU bench. |
+| `particle_gpu_sweep.sh`, `particle_gpu_table.py` | Particle solver configs (emission type, count, substeps, birth rate) through `particle_gpu_bench.sh`, a before AppImage against an after AppImage, interleaved over reps, and markdown tables of frame times and the per-frame transfer, wait and birth breakdown; see Particle GPU sweep. |
 | `classify.py` | Prints a boundedness verdict (CPU, bandwidth, IO, RAM, host overhead) per result record. |
 | `bezier_keying_bench.py` | Keys Roto Beziers at 1..K frames in NatronRenderer and prints the keying time per K, the median per-edit cost and the log-log slope against K. |
 | `geo_scale.py` | Times GeoTransform, GeoEdit, GeoDelete, GeoToUSD, `geoEncodePattern` and `geoExpandPoints` on a 10M-point grid with the bench-only `DISABLED_GeoBenchTest` suite (`Tests/GeoBench_Test.cpp`) of two `Tests` binaries, and prints median time and peak RSS per stage, before against after. |
@@ -898,3 +899,60 @@ includes the first kernel compile, so read the median and p95 for the steady sta
 adds a `ParticleInteract` (very slow on the CPU at 1M particles; shrink `BENCH_PARTICLES` with it). The
 default run is two 100-frame solves, with a 900 s limit each. Results land in
 `<out-dir>/results.jsonl`, logs in `<out-dir>/logs`.
+
+## Particle GPU sweep
+
+`particle_gpu_sweep.sh` runs `particle_gpu_bench.sh` over a preset's configs, each config once per
+AppImage per rep (`BENCH_REPS`, 3), before then after, so drift between runs hits both builds. A
+config names its emission type (points, surface or volume), particle count, substeps and birth
+rate per second (0: the particles all come from the begin input and none are born); a `-cpu` config
+runs with `NATRON_GPU=off`. Each run writes the solver's per-frame profile (`NATRON_PARTICLE_PROFILE`),
+and the bench averages it after the warm-up: the time to fill the solver at the birth rate.
+
+```
+tools/bench/particle_gpu_sweep.sh --list [preset...]
+tools/bench/particle_gpu_sweep.sh <preset> <out-dir> <before.AppImage> [<after.AppImage>]
+python3 tools/bench/particle_gpu_table.py <out-dir>/*.jsonl
+```
+
+The solve profile: setting `NATRON_PARTICLE_PROFILE=<file>` makes the particle solver append one JSON line to the file
+for every frame it solves; an empty value writes none. A line has the node name, `frame`, `view`,
+`path` (`gpu` or `cpu`), `live` and `births` counts, `substeps` and `resident_hit` (the frame
+continued from particles already on the GPU). A frame solved on the CPU fills only these and
+`total_ms`. The GPU frames add:
+
+- `upload_bytes`, `upload_ms`: the initial upload of the particles and of the births.
+- `birth_uploads`: transfers of born particles, one per frame when a frame's births are batched.
+- `readback_bytes`, `readback_ms`: the readback of the particles, with `readback_ms` the sum of
+  `readback_sync_ms` (waiting for the device to finish and give the counts), `readback_dma_ms` (the
+  download of the columns) and `readback_build_ms` (building the output on the host).
+- `sync_counts_calls`, `sync_counts_ms`: the stops to read the particle counts back.
+- `submits`, `waits`, `wait_ms`: device submissions, and the times the host blocked on them.
+- `rebases`, `rebase_ms`: the end-of-frame step that keeps the particles on the GPU for the next
+  frame, which blocks on the device apart from `waits`.
+- `birth_cpu_ms`, `birth_batches`: time the emitters took to give birth on the CPU, and the
+  batches the frame's births were given in.
+- `gpu_births`, `birth_table_uploads`: births the device sampled itself, and the source tables
+  uploaded for them.
+- `record_ms`, `total_ms`: recording the device work, and the whole frame.
+
+Presets: `quick` (one config, to probe a host), `baseline` (surface at 1M over substeps 1, 4, 8 and
+rates 0, 5k, 1M; each emission type and 100k, 1M, 5M at 4 substeps and 1M/s; the CPU at 100k and 1M),
+and `option-a` to `option-d` (the configs that resident state, births appended on the device,
+per-frame birth batches and device birth sampling each change). `--list` prints each preset's
+configs and its estimated time from `BENCH_FRAMES` (48) and `BENCH_REPS`. A 5M config runs only when
+`nvidia-smi` reports 12 GB free and is listed as skipped otherwise. Records go to
+`<out-dir>/<preset>.jsonl`, run logs to `<out-dir>/runs/<config>/<build>-r<rep>`, and the sweep ends by
+printing the table: before and after mean, median and p95 with their change, then one row per
+config and build with upload, readback, count syncs, waits, CPU births, recording and solve time.
+
+On a rented GPU VM (the cloud-gpu skill's `vast.sh`), a probe and then the baseline on the same VM:
+
+```
+V=~/.claude/skills/cloud-gpu/vast.sh
+$V run --upload tools/bench=tools/bench --upload before.AppImage=before.AppImage \
+    -- 'mkdir -p out && bash tools/bench/particle_gpu_sweep.sh quick out before.AppImage'
+$V run --on <id> -- 'bash tools/bench/particle_gpu_sweep.sh baseline out before.AppImage'
+```
+
+Pass a second AppImage (`--upload after.AppImage=after.AppImage`) for a before and after table.

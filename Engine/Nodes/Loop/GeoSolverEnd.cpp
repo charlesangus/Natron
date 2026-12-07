@@ -741,63 +741,25 @@ GeoSolverEnd::abortCooksStaleAfterEdit()
 }
 
 StatusEnum
-GeoSolverEnd::solveFrame(const LoopEndCooks::Scope& running,
-                         const EffectInstancePtr& body,
-                         const GeoRenderActionArgs& args,
-                         const RenderContextPtr& base,
-                         const std::string& loopName,
-                         const Settings& s,
-                         int frame,
-                         const GeoDetailConstPtr& previous,
-                         GeoDetailConstPtr* result,
-                         std::string* errorMessage)
+GeoSolverEnd::cookFrame(const FrameSolve& solve,
+                        const std::function<RenderContextPtr(int substep, const GeoDetailConstPtr& before)>& contextOf,
+                        GeoDetailConstPtr* result,
+                        std::string* errorMessage)
 {
-    const auto stopped = [&]() {
-        return running.editedSinceStart() || aborted() || abortIfSuperseded();
-    };
-    {
-        FrameSolve solve;
-        solve.body = body;
-        solve.view = args.view;
-        solve.byPassCache = args.byPassCache;
-        solve.frame = frame;
-        solve.substeps = s.substeps;
-        solve.previous = previous;
-        solve.context = [&](int substep) {
-            return substepContext(base, loopName, s.startFrame, frame, substep, s.substeps, previous);
-        };
-        solve.stopped = stopped;
-        GeoDetailConstPtr solved;
-        switch (solveFrameElsewhere(solve, &solved)) {
-        case eFrameSolveDone:
-            if (solved) {
-                *result = solved;
-
-                return eStatusOK;
-            }
-            break;
-        case eFrameSolveStopped:
-            return eStatusFailed;
-        case eFrameSolveDeclined:
-            break;
-        }
-    }
-
     // Held across each cook: the published result before is only findable while it lives.
-    GeoDetailConstPtr current = previous;
+    GeoDetailConstPtr current = solve.previous;
 
-    for (int k = 0; k < s.substeps; ++k) {
-        const RenderContextPtr context = substepContext(base, loopName, s.startFrame, frame, k, s.substeps, current);
-        const double time = (double)(frame - 1) + (double)(k + 1) / (double)s.substeps;
+    for (int k = 0; k < solve.substeps; ++k) {
+        const RenderContextPtr context = contextOf(k, current);
         GeoDetailConstPtr next;
         std::string stepError;
         const auto failStep = [&]() {
-            const QString what = (s.substeps > 1) ? tr("frame %1, substep %2 failed: %3").arg(frame).arg(k + 1).arg(QString::fromUtf8(stepError.c_str()))
-                                                  : tr("frame %1 failed: %2").arg(frame).arg(QString::fromUtf8(stepError.c_str()));
+            const QString what = (solve.substeps > 1) ? tr("frame %1, substep %2 failed: %3").arg(solve.frame).arg(k + 1).arg(QString::fromUtf8(stepError.c_str()))
+                                                      : tr("frame %1 failed: %2").arg(solve.frame).arg(QString::fromUtf8(stepError.c_str()));
 
             return fail(what.toStdString(), errorMessage);
         };
-        const RenderRoIRetCode code = body->evaluateGeometry(EvaluateGeometryArgs(time, args.view, args.byPassCache, context), &next, &stepError);
+        const RenderRoIRetCode code = solve.body->evaluateGeometry(EvaluateGeometryArgs(solve.substepTime(k), solve.view, solve.byPassCache, context), &next, &stepError);
         if (code == eRenderRoIRetCodeAborted) {
             return eStatusFailed;
         }
@@ -805,13 +767,13 @@ GeoSolverEnd::solveFrame(const LoopEndCooks::Scope& running,
             return failStep();
         }
         GeoDetailConstPtr finished;
-        if ((finishSubstep(next, 1. / (double)s.substeps, &finished, &stepError) != eStatusOK) || !finished) {
+        if ((finishSubstep(next, 1. / (double)solve.substeps, &finished, &stepError) != eStatusOK) || !finished) {
             return failStep();
         }
         current = finished;
         // A superseded render is aborted here as well as by an edit: the render thread it holds
         // is where the newer request, a kept frame say, is queued.
-        if (stopped()) {
+        if (solve.stopped()) {
             return eStatusFailed;
         }
     }
@@ -1081,11 +1043,35 @@ GeoSolverEnd::renderGeometry(const GeoRenderActionArgs& args,
     if (total > 2) {
         progress.start(tr("Solving frames %1 to %2 of %3").arg(from + 1).arg(frame).arg(QString::fromUtf8(getScriptName_mt_safe().c_str())).toStdString());
     }
+    FrameSolve solve;
+    solve.body = body;
+    solve.view = args.view;
+    solve.byPassCache = args.byPassCache;
+    solve.substeps = s.substeps;
+    solve.stopped = [&]() {
+        return running.editedSinceStart() || aborted() || abortIfSuperseded();
+    };
     for (int h = from + 1; h <= frame; ++h) {
+        const auto contextOf = [&, h](int substep, const GeoDetailConstPtr& before) {
+            return substepContext(base, loopName, s.startFrame, h, substep, s.substeps, before);
+        };
+        const GeoDetailConstPtr before = previous;
+        solve.frame = h;
+        solve.previous = before;
+        solve.context = [contextOf, before](int substep) {
+            return contextOf(substep, before);
+        };
         GeoDetailConstPtr result;
-        const StatusEnum status = solveFrame(running, body, args, base, loopName, s, h, previous, &result, errorMessage);
-        if (status != eStatusOK) {
-            return status;
+        const FrameSolveEnum elsewhere = solveFrameElsewhere(solve, &result);
+        if (elsewhere == eFrameSolveStopped) {
+            return eStatusFailed;
+        }
+        if ((elsewhere != eFrameSolveDone) || !result) {
+            result.reset();
+            const StatusEnum cooked = cookFrame(solve, contextOf, &result, errorMessage);
+            if (cooked != eStatusOK) {
+                return cooked;
+            }
         }
         ++_solvedFrames;
         _simCache->insert(series, h, result);

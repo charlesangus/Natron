@@ -75,13 +75,24 @@ public:
     {
     }
 
-    /** @brief Uniform in [0, 1). */
+    /** @brief Uniform in [0, 1): the high 53 of bits(). */
     double operator()(std::uint64_t particle,
                       std::uint64_t dimension) const
     {
-        const std::uint64_t h = mix64(mix64(_base ^ mix64(particle)) + dimension);
+        return (double)(bits(particle, dimension) >> 11) * (1. / 9007199254740992.);
+    }
 
-        return (double)(h >> 11) * (1. / 9007199254740992.);
+    /** @brief The uniform 64-bit hash operator() is drawn from. */
+    std::uint64_t bits(std::uint64_t particle,
+                       std::uint64_t dimension) const
+    {
+        return mix64(mix64(_base ^ mix64(particle)) + dimension);
+    }
+
+    /** @brief What bits() mixes each particle with, for a device to draw the same numbers. */
+    std::uint64_t base() const
+    {
+        return _base;
     }
 
     static std::uint64_t mix64(std::uint64_t z)

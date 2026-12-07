@@ -30,6 +30,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <exception>
 #include <functional>
 #include <map>
@@ -51,6 +52,7 @@
 #include "Engine/Geo/GeoAttribute.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoParticleBirth.h"
+#include "Engine/Geo/GeoParticleCdf.h"
 #include "Engine/Geo/GeoParticleVolume.h"
 #include "Engine/Geo/GeoParticles.h"
 #include "Engine/Geo/GeoSampler.h"
@@ -62,6 +64,7 @@
 #include "Engine/Nodes/Loop/GeoSolverBegin.h"
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
 #include "Engine/Nodes/Loop/LoopEnd.h"
+#include "Engine/Nodes/Particles/ParticleGpuBirthTables.h"
 #include "Engine/Nodes/Particles/ParticleLoopEnd.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/RenderContext.h"
@@ -279,25 +282,113 @@ checkDensityAttribute(const SourceAttribute& density,
     return true;
 }
 
-// Places count particles over the source, stratified along the weighted pick so they cover it
-// more evenly than independent picks. Returns false with *info set when the source offers no
-// place to put them. Stops early, with *stopped set, as soon as aborted returns true.
+// What placeParticles() picks from: the selected points, polylines or polygons of the source,
+// weighted by the density attribute when there is one. pick has one element per point, segment
+// or triangle, weighted by density, length times density or area times density.
+struct SourcePlacer {
+    bool weighted = false;
+    std::vector<GeoOffset> points;
+    GeoParticleCdf pick;
+    std::unique_ptr<GeoCurveSampler> curves;
+    std::unique_ptr<GeoSurfaceSampler> surface;
+    std::vector<std::array<double, 3>> corners;
+};
+
+// Builds what placeParticles() picks from. Returns false with *info set when the source offers no
+// place to put particles.
 bool
+buildPlacer(const GeoDetail& source,
+            const ParticleEmitParams& params,
+            const GeoElementMask& selected,
+            const SourceAttribute& density,
+            SourcePlacer* placer,
+            std::string* info)
+{
+    const bool weighted = density.attribute != nullptr;
+    placer->weighted = weighted;
+    const std::string weightNote = weighted ? " where the density attribute '" + params.densityAttribute + "' is above zero" : std::string();
+
+    switch (params.emission) {
+    case eParticleEmitEmissionPoints: {
+        std::vector<double> weights;
+        source.pointMap().forEachLive([&](GeoIndex,
+                                          GeoOffset point) {
+            if (!selected[(std::size_t)point]) {
+                return;
+            }
+            placer->points.push_back(point);
+            weights.push_back(weighted ? readDensity(*density.attribute, point) : 1.);
+        });
+        placer->pick.assign(weights);
+        if (placer->pick.empty()) {
+            *info = "ParticleEmit: the source has no points to give birth from" + weightNote + ".";
+
+            return false;
+        }
+
+        return true;
+    }
+    case eParticleEmitEmissionCurves: {
+        placer->curves = std::make_unique<GeoCurveSampler>(source, &selected);
+        const GeoCurveSampler& sampler = *placer->curves;
+        std::vector<double> weights = sampler.lengths();
+        if (weighted) {
+            placer->corners.reserve(sampler.segments().size());
+            for (std::size_t i = 0; i < sampler.segments().size(); ++i) {
+                placer->corners.push_back(densityCorners(density, segmentPlacement(sampler.segments()[i])));
+                weights[i] *= mean(placer->corners.back(), 2);
+            }
+        }
+        placer->pick.assign(weights);
+        if (placer->pick.empty()) {
+            *info = "ParticleEmit: the source has no polylines to give birth from" + weightNote + ".";
+
+            return false;
+        }
+
+        return true;
+    }
+    case eParticleEmitEmissionSurface:
+    default:
+        break;
+    }
+
+    placer->surface = std::make_unique<GeoSurfaceSampler>(source, &selected);
+    const GeoSurfaceSampler& sampler = *placer->surface;
+    std::vector<double> weights = sampler.areas();
+    if (weighted) {
+        placer->corners.reserve(sampler.triangles().size());
+        for (std::size_t i = 0; i < sampler.triangles().size(); ++i) {
+            placer->corners.push_back(densityCorners(density, trianglePlacement(sampler.triangles()[i])));
+            weights[i] *= mean(placer->corners.back(), 3);
+        }
+    }
+    placer->pick.assign(weights);
+    if (placer->pick.empty()) {
+        *info = "ParticleEmit: the source has no polygons to give birth from" + weightNote + ".";
+
+        return false;
+    }
+
+    return true;
+} // buildPlacer
+
+// Places count particles over what placer picks from, stratified along the weighted pick so they
+// cover it more evenly than independent picks. Stops early, with *stopped set, as soon as aborted
+// returns true.
+void
 placeParticles(const GeoDetail& source,
                const ParticleEmitParams& params,
-               const GeoElementMask& selected,
-               const SourceAttribute& density,
+               const SourcePlacer& placer,
                const BirthRandom& random,
                GeoIndex count,
                const std::function<bool()>& aborted,
                std::vector<Placement>* placements,
-               std::string* info,
                bool* stopped)
 {
-    const bool weighted = density.attribute != nullptr;
-    const std::string weightNote = weighted ? " where the density attribute '" + params.densityAttribute + "' is above zero" : std::string();
-    auto pickFor = [&](GeoIndex i, double total) {
-        return ((double)i + random((std::uint64_t)i, kDimensionPick)) / (double)count * total;
+    const bool weighted = placer.weighted;
+    auto pickFor = [&](GeoIndex i) {
+        return placer.pick.pick(GeoParticleCdf::stratified((std::uint64_t)i, (std::uint64_t)count, random.bits((std::uint64_t)i, kDimensionPick)));
     };
 
     const auto stop = [&](GeoIndex i) {
@@ -311,52 +402,19 @@ placeParticles(const GeoDetail& source,
 
     switch (params.emission) {
     case eParticleEmitEmissionPoints: {
-        std::vector<GeoOffset> points;
-        std::vector<double> weights;
-        source.pointMap().forEachLive([&](GeoIndex,
-                                          GeoOffset point) {
-            if (!selected[(std::size_t)point]) {
-                return;
-            }
-            points.push_back(point);
-            weights.push_back(weighted ? readDensity(*density.attribute, point) : 1.);
-        });
-        GeoWeightedPick pick;
-        pick.assign(weights);
-        if (pick.empty()) {
-            *info = "ParticleEmit: the source has no points to give birth from" + weightNote + ".";
-
-            return false;
-        }
         for (GeoIndex i = 0; (i < count) && !stop(i); ++i) {
             Placement placement;
-            placement.points[0] = points[pick.find(pickFor(i, pick.total()))];
+            placement.points[0] = placer.points[pickFor(i)];
             placement.p = source.pointPosition(placement.points[0]);
             placements->push_back(placement);
         }
 
-        return true;
+        return;
     }
     case eParticleEmitEmissionCurves: {
-        GeoCurveSampler sampler(source, &selected);
-        std::vector<std::array<double, 3>> corners;
-        if (weighted) {
-            std::vector<double> weights;
-            corners.reserve(sampler.segments().size());
-            weights.reserve(sampler.segments().size());
-            for (const GeoSampleSegment& s : sampler.segments()) {
-                corners.push_back(densityCorners(density, segmentPlacement(s)));
-                weights.push_back(mean(corners.back(), 2));
-            }
-            sampler.setWeights(weights);
-        }
-        if (sampler.empty()) {
-            *info = "ParticleEmit: the source has no polylines to give birth from" + weightNote + ".";
-
-            return false;
-        }
+        const GeoCurveSampler& sampler = *placer.curves;
         for (GeoIndex i = 0; (i < count) && !stop(i); ++i) {
-            const std::size_t index = sampler.segmentAt(pickFor(i, sampler.total()));
+            const std::size_t index = pickFor(i);
             const GeoSampleSegment& s = sampler.segments()[index];
             Placement placement = segmentPlacement(s);
             for (int a = 0; a < kMaxPlacementAttempts; ++a) {
@@ -366,7 +424,7 @@ placeParticles(const GeoDetail& source,
                 if (!weighted) {
                     break;
                 }
-                const std::array<double, 3>& d = corners[index];
+                const std::array<double, 3>& d = placer.corners[index];
                 if (random((std::uint64_t)i, dimension + 1) * largest(d, 2) < interpolated(d, placement.w, 2)) {
                     break;
                 }
@@ -375,32 +433,16 @@ placeParticles(const GeoDetail& source,
             placements->push_back(placement);
         }
 
-        return true;
+        return;
     }
     case eParticleEmitEmissionSurface:
     default:
         break;
     }
 
-    GeoSurfaceSampler sampler(source, &selected);
-    std::vector<std::array<double, 3>> corners;
-    if (weighted) {
-        std::vector<double> weights;
-        corners.reserve(sampler.triangles().size());
-        weights.reserve(sampler.triangles().size());
-        for (const GeoSampleTriangle& t : sampler.triangles()) {
-            corners.push_back(densityCorners(density, trianglePlacement(t)));
-            weights.push_back(mean(corners.back(), 3));
-        }
-        sampler.setWeights(weights);
-    }
-    if (sampler.empty()) {
-        *info = "ParticleEmit: the source has no polygons to give birth from" + weightNote + ".";
-
-        return false;
-    }
+    const GeoSurfaceSampler& sampler = *placer.surface;
     for (GeoIndex i = 0; (i < count) && !stop(i); ++i) {
-        const std::size_t index = sampler.triangleAt(pickFor(i, sampler.total()));
+        const std::size_t index = pickFor(i);
         const GeoSampleTriangle& t = sampler.triangles()[index];
         Placement placement = trianglePlacement(t);
         for (int a = 0; a < kMaxPlacementAttempts; ++a) {
@@ -411,7 +453,7 @@ placeParticles(const GeoDetail& source,
             }
             // Rejection within the triangle makes the density follow the attribute linearly
             // across it, not only from one triangle to the next.
-            const std::array<double, 3>& d = corners[index];
+            const std::array<double, 3>& d = placer.corners[index];
             if (random((std::uint64_t)i, dimension + 2) * largest(d, 3) < interpolated(d, placement.w, 3)) {
                 break;
             }
@@ -419,8 +461,6 @@ placeParticles(const GeoDetail& source,
         placement.p = GeoSurfaceSampler::position(t, placement.w);
         placements->push_back(placement);
     }
-
-    return true;
 } // placeParticles
 
 struct VolumeSource {
@@ -524,7 +564,8 @@ gatherVolumes(const GeoDetail& source,
         }
         anySdf = anySdf || c.sdf;
         anyFog = anyFog || !c.sdf;
-        if (!v.cdf.empty()) {
+        // A non-finite total counts as no volume, as the split over the grids drops its weight.
+        if (!v.cdf.empty() && std::isfinite(v.cdf.totalVolume) && (v.cdf.totalVolume > 0.)) {
             volumes->push_back(v);
         }
     }
@@ -558,14 +599,15 @@ placeInVolumes(const std::vector<VolumeSource>& volumes,
                std::vector<Placement>* placements,
                bool* stopped)
 {
-    std::vector<double> cumulative;
-    double running = 0.;
+    std::vector<double> weights;
+    weights.reserve(volumes.size());
     for (const VolumeSource& v : volumes) {
-        running += v.cdf.totalVolume;
-        cumulative.push_back(running);
+        weights.push_back(v.cdf.totalVolume);
     }
+    GeoParticleCdf split;
+    split.assign(weights);
     placements->clear();
-    if (volumes.empty() || !(running > 0.)) {
+    if (split.empty()) {
         return;
     }
     placements->reserve((std::size_t)count);
@@ -576,15 +618,12 @@ placeInVolumes(const std::vector<VolumeSource>& volumes,
             return;
         }
         const std::uint64_t n = (std::uint64_t)i;
-        const double pick = ((double)i + random(n, kDimensionPick)) / (double)count * running;
-        const std::size_t k = std::min((std::size_t)(std::upper_bound(cumulative.begin(), cumulative.end(), pick) - cumulative.begin()), volumes.size() - 1);
-        const VolumeSource& v = volumes[k];
-        const double start = (k == 0) ? 0. : cumulative[k - 1];
-        const double fraction = (pick - start) / v.cdf.totalVolume;
+        std::uint64_t inGrid = 0;
+        const VolumeSource& v = volumes[split.pick(GeoParticleCdf::stratified(n, (std::uint64_t)count, random.bits(n, kDimensionPick)), &inGrid)];
         const std::array<double, 3> jitter { random(n, kDimensionPlacement), random(n, kDimensionPlacement + 1), random(n, kDimensionPlacement + 2) };
 
         Placement placement;
-        placement.p = GeoParticleVolume::position(v.cdf, fraction, jitter);
+        placement.p = GeoParticleVolume::position(v.cdf, inGrid, jitter);
         placement.primitive = v.primitive;
         placement.points[0] = v.point;
         placements->push_back(placement);
@@ -633,73 +672,116 @@ fillAll(GeoDetailBuilder& particles,
     }
 }
 
-} // anonymous namespace
+// What the births of a substep read of the source, whatever their count: the selection, the
+// density attribute, the volumes and the birth rate they give.
+struct BirthSource {
+    GeoElementMask selected;
+    SourceAttribute density;
+    std::vector<VolumeSource> volumes;
+    double birthRate = 0.;
+};
 
 bool
-particleEmitBirth(GeoDetailBuilder& particles,
-                  const GeoDetail& source,
-                  const ParticleEmitParams& params,
-                  const ParticleEmitStep& step,
-                  ParticleEmitResult* result,
-                  std::string* errorMessage,
-                  const std::function<bool()>& aborted)
+prepareBirthSource(const GeoDetail& source,
+                   const ParticleEmitParams& params,
+                   const std::function<bool()>& aborted,
+                   BirthSource* prepared,
+                   ParticleEmitResult* out,
+                   std::string* error)
 {
-    ParticleEmitResult local;
-    ParticleEmitResult& out = result ? *result : local;
-    std::string localError;
-    std::string& error = errorMessage ? *errorMessage : localError;
-
-    out = ParticleEmitResult();
-    try {
-        GeoParticleBirth::prepare(particles);
-    } catch (const std::exception& e) {
-        error = std::string("ParticleEmit: ") + e.what();
-
-        return false;
-    }
-
     const ParticleEmitEmissionEnum emission = params.emission;
     const bool volume = emission == eParticleEmitEmissionVolume;
-    GeoElementMask selected;
     if (!geoSelectElements(source, emission == eParticleEmitEmissionPoints ? eGeoAttribClassPoint : eGeoAttribClassPrimitive, params.group,
-                           &selected, &error)) {
-        error = "ParticleEmit: " + error;
+                           &prepared->selected, error)) {
+        *error = "ParticleEmit: " + *error;
 
         return false;
     }
-    SourceAttribute density;
     if (!params.densityAttribute.empty() && !volume) {
-        density = findSourceAttribute(source, params.densityAttribute, emission);
-        if (!checkDensityAttribute(density, params.densityAttribute, emission, &error)) {
+        prepared->density = findSourceAttribute(source, params.densityAttribute, emission);
+        if (!checkDensityAttribute(prepared->density, params.densityAttribute, emission, error)) {
             return false;
         }
     }
 
     bool stopped = false;
-    std::vector<VolumeSource> volumes;
-    double birthRate = params.birthRate;
+    prepared->birthRate = params.birthRate;
     if (volume) {
-        if (!gatherVolumes(source, params, selected, aborted, &volumes, &out.info, &out.warning, &stopped)) {
-            error = "ParticleEmit: aborted.";
+        if (!gatherVolumes(source, params, prepared->selected, aborted, &prepared->volumes, &out->info, &out->warning, &stopped)) {
+            *error = "ParticleEmit: aborted.";
 
             return false;
         }
         if (params.rateMode == eParticleEmitRatePerUnitVolume) {
-            birthRate *= summedVolume(volumes);
+            prepared->birthRate *= summedVolume(prepared->volumes);
         }
     }
 
-    double carry = 0.;
-    const GeoIndex count = GeoParticleBirth::count(particles.detail(), step, birthRate, params.impulseCount, &carry);
+    return true;
+}
 
+// Whether placeInVolumes() places any particle in volumes.
+bool
+volumesPlaceable(const std::vector<VolumeSource>& volumes)
+{
+    return !volumes.empty() && (summedVolume(volumes) > 0.);
+}
+
+// Every source attribute the inherit list names, but those the particles own, by name.
+std::map<std::string, SourceAttribute>
+inheritedAttributes(const GeoDetail& source,
+                    const ParticleEmitParams& params)
+{
+    std::map<std::string, SourceAttribute> byName;
+    const GeoAttribClassEnum classes[] = { eGeoAttribClassVertex, eGeoAttribClassPoint, eGeoAttribClassPrimitive };
+    for (GeoAttribClassEnum cls : classes) {
+        if (!readsClass(params.emission, cls)) {
+            continue;
+        }
+        for (std::size_t i = 0; i < source.attributeCount(cls); ++i) {
+            const GeoAttribute& a = source.attribute(cls, i);
+            if (isParticleOwnedName(a.name()) || byName.count(a.name()) || !geoNameMatchesPattern(params.inheritAttributes, a.name())) {
+                continue;
+            }
+            if (isFloatScalarParticleName(a.name()) && !geoIsNumeric(a)) {
+                continue;
+            }
+            SourceAttribute s;
+            s.attribute = &a;
+            s.cls = cls;
+            byName[a.name()] = s;
+        }
+    }
+
+    return byName;
+}
+
+// Places count births, placer null when the source offers no place outside volumes, writes them
+// to particles and stores the carry and the next id.
+bool
+writeBirths(GeoDetailBuilder& particles,
+            const GeoDetail& source,
+            const ParticleEmitParams& params,
+            const ParticleEmitStep& step,
+            const BirthSource& prepared,
+            const SourcePlacer* placer,
+            GeoIndex count,
+            double carry,
+            const std::function<bool()>& aborted,
+            ParticleEmitResult& out,
+            std::string& error)
+{
+    const ParticleEmitEmissionEnum emission = params.emission;
+    const bool volume = emission == eParticleEmitEmissionVolume;
+    bool stopped = false;
     const BirthRandom random(params.seed, step.frame, step.substep, step.emitter);
     std::vector<Placement> placements;
     if (volume) {
         if (count > 0) {
-            placeInVolumes(volumes, random, count, aborted, &placements, &stopped);
+            placeInVolumes(prepared.volumes, random, count, aborted, &placements, &stopped);
         }
-    } else if ((count > 0) && !placeParticles(source, params, selected, density, random, count, aborted, &placements, &out.info, &stopped)) {
-        placements.clear();
+    } else if ((count > 0) && placer) {
+        placeParticles(source, params, *placer, random, count, aborted, &placements, &stopped);
     }
     if (stopped) {
         error = "ParticleEmit: aborted.";
@@ -708,30 +790,9 @@ particleEmitBirth(GeoDetailBuilder& particles,
     }
     const GeoIndex born = (GeoIndex)placements.size();
 
-    // Inherited attributes: every source attribute the list names, but those the particles own.
     std::vector<std::pair<SourceAttribute, std::string>> inherited;
     {
-        std::map<std::string, SourceAttribute> byName;
-        const GeoAttribClassEnum classes[] = { eGeoAttribClassVertex, eGeoAttribClassPoint, eGeoAttribClassPrimitive };
-        for (GeoAttribClassEnum cls : classes) {
-            if (!readsClass(emission, cls)) {
-                continue;
-            }
-            for (std::size_t i = 0; i < source.attributeCount(cls); ++i) {
-                const GeoAttribute& a = source.attribute(cls, i);
-                if (isParticleOwnedName(a.name()) || byName.count(a.name()) || !geoNameMatchesPattern(params.inheritAttributes, a.name())) {
-                    continue;
-                }
-                if (isFloatScalarParticleName(a.name()) && !geoIsNumeric(a)) {
-                    continue;
-                }
-                SourceAttribute s;
-                s.attribute = &a;
-                s.cls = cls;
-                byName[a.name()] = s;
-            }
-        }
-        for (const auto& [name, attribute] : byName) {
+        for (const auto& [name, attribute] : inheritedAttributes(source, params)) {
             const bool created = !particles.detail().findAttribute(eGeoAttribClassPoint, name);
             if (isFloatScalarParticleName(name)) {
                 geoConformAttribute(particles, eGeoAttribClassPoint, scalarDesc(name.c_str(), eGeoStorageFloat32));
@@ -833,6 +894,43 @@ particleEmitBirth(GeoDetailBuilder& particles,
     out.born = born;
 
     return true;
+} // writeBirths
+} // anonymous namespace
+
+bool
+particleEmitBirth(GeoDetailBuilder& particles,
+                  const GeoDetail& source,
+                  const ParticleEmitParams& params,
+                  const ParticleEmitStep& step,
+                  ParticleEmitResult* result,
+                  std::string* errorMessage,
+                  const std::function<bool()>& aborted)
+{
+    ParticleEmitResult local;
+    ParticleEmitResult& out = result ? *result : local;
+    std::string localError;
+    std::string& error = errorMessage ? *errorMessage : localError;
+
+    out = ParticleEmitResult();
+    try {
+        GeoParticleBirth::prepare(particles);
+    } catch (const std::exception& e) {
+        error = std::string("ParticleEmit: ") + e.what();
+
+        return false;
+    }
+
+    BirthSource prepared;
+    if (!prepareBirthSource(source, params, aborted, &prepared, &out, &error)) {
+        return false;
+    }
+    double carry = 0.;
+    const GeoIndex count = GeoParticleBirth::count(particles.detail(), step, prepared.birthRate, params.impulseCount, &carry);
+    SourcePlacer placer;
+    const bool placeable = (count > 0) && (params.emission != eParticleEmitEmissionVolume)
+        && buildPlacer(source, params, prepared.selected, prepared.density, &placer, &out.info);
+
+    return writeBirths(particles, source, params, step, prepared, placeable ? &placer : nullptr, count, carry, aborted, out, error);
 } // particleEmitBirth
 
 GeoDetailConstPtr
@@ -1530,6 +1628,27 @@ ParticleEmit::postMessage(bool born,
 }
 
 bool
+ParticleEmit::evaluateSource(double time,
+                             const ParticleGpuEmitArgs& args,
+                             GeoDetailConstPtr* detail,
+                             std::string* error) const
+{
+    const EffectInstancePtr input = getInput(1);
+    if (!input || !input->producesGeometryData()) {
+        return true;
+    }
+    std::string inputError;
+    const RenderRoIRetCode code = input->evaluateGeometry(EvaluateGeometryArgs(time, args.view, args.byPassCache, args.context), detail, &inputError);
+    if (code != eRenderRoIRetCodeOk) {
+        *error = (code == eRenderRoIRetCodeAborted) ? std::string("aborted") : inputError;
+
+        return false;
+    }
+
+    return true;
+}
+
+bool
 ParticleEmit::gpuEmit(GeoDetailBuilder& particles,
                       const ParticleGpuEmitArgs& args,
                       std::string* error)
@@ -1537,30 +1656,14 @@ ParticleEmit::gpuEmit(GeoDetailBuilder& particles,
     const ParticleEmitParams params = readParams(args.time, args.view);
     const double before = std::floor(args.time);
     const double after = std::ceil(args.time);
-    const EffectInstancePtr input = getInput(1);
-    const auto evaluate = [&](double t,
-                              GeoDetailConstPtr* detail) {
-        if (!input || !input->producesGeometryData()) {
-            return true;
-        }
-        std::string inputError;
-        const RenderRoIRetCode code = input->evaluateGeometry(EvaluateGeometryArgs(t, args.view, args.byPassCache, args.context), detail, &inputError);
-        if (code != eRenderRoIRetCodeOk) {
-            *error = (code == eRenderRoIRetCodeAborted) ? std::string("aborted") : inputError;
-
-            return false;
-        }
-
-        return true;
-    };
     GeoDetailConstPtr first;
     GeoDetailConstPtr second;
-    if (!evaluate(before, &first)) {
+    if (!evaluateSource(before, args, &first, error)) {
         return false;
     }
     if (after == before) {
         second = first;
-    } else if (!evaluate(after, &second)) {
+    } else if (!evaluateSource(after, args, &second, error)) {
         return false;
     }
     const GeoDetailConstPtr source = particleEmitInterpolate(first, second, args.time - before);
@@ -1588,5 +1691,829 @@ ParticleEmit::gpuEmit(GeoDetailBuilder& particles,
 
     return born;
 } // ParticleEmit::gpuEmit
+
+namespace {
+
+constexpr std::uint32_t kNoWord = 0xFFFFFFFFu;
+
+// The words of a birth item's header, as particlebirth.slang reads them.
+enum ItemWordEnum : std::uint32_t {
+    kItemCount = 0,
+    kItemBaseLow,
+    kItemBaseHigh,
+    kItemNextId,
+    kItemOptions,
+    kItemBlend,
+    kItemLife,
+    kItemLifeVariance,
+    kItemInitial,
+    kItemVariance = kItemInitial + 3,
+    kItemInheritVelocity = kItemVariance + 3,
+    kItemPscale,
+    kItemPscaleTuple,
+    kItemColP,
+    kItemColId,
+    kItemColAge,
+    kItemColLife,
+    kItemColForce,
+    kItemColDead,
+    kItemColMass,
+    kItemColV,
+    kItemColPscale,
+    kItemCdf,
+    kItemCdfInItems,
+    kItemCdfSize,
+    kItemElements,
+    kItemPositionsNearer,
+    kItemPositionsOther,
+    kItemVelClass,
+    kItemVelTuple,
+    kItemVelNearer,
+    kItemVelOther,
+    kItemVelBlended,
+    kItemInheritedCount,
+    kItemInheritedList,
+    kItemGridCount,
+    kItemGridList,
+    kItemSplit,
+    kItemHeaderWords,
+};
+static_assert(kItemSplit == 41);
+
+constexpr std::uint32_t kOptionPlanar = 1u;
+constexpr std::uint32_t kOptionWriteMass = 2u;
+constexpr std::uint32_t kOptionBlended = 4u;
+
+std::uint32_t
+floatBits(double value)
+{
+    const float f = (float)value;
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &f, sizeof bits);
+
+    return bits;
+}
+
+void
+push64(std::vector<std::uint32_t>* words,
+       std::uint64_t value)
+{
+    words->push_back((std::uint32_t)(value & 0xFFFFFFFFull));
+    words->push_back((std::uint32_t)(value >> 32));
+}
+
+void
+pushCdf(std::vector<std::uint32_t>* words,
+        const GeoParticleCdf& cdf)
+{
+    for (std::uint64_t c : cdf.cumulative()) {
+        push64(words, c);
+    }
+}
+
+std::uint32_t
+classWord(GeoAttribClassEnum cls)
+{
+    switch (cls) {
+    case eGeoAttribClassVertex:
+        return 1u;
+    case eGeoAttribClassPrimitive:
+        return 2u;
+    case eGeoAttribClassPoint:
+    case eGeoAttribClassDetail:
+    default:
+        break;
+    }
+
+    return 0u;
+}
+
+std::uint32_t
+offsetWord(GeoOffset offset)
+{
+    return ((offset < 0) || (offset >= (GeoOffset)kNoWord)) ? kNoWord : (std::uint32_t)offset;
+}
+
+// The source attributes a birth kernel reads, as floats: those particleEmitInterpolate() blends
+// and geoTransferBlended() sums without normalizing.
+bool
+deviceReadable(const GeoAttribute& a)
+{
+    const GeoStorageEnum storage = a.storage();
+    const GeoTypeInfoEnum info = a.typeInfo();
+
+    return !a.isArray() && ((storage == eGeoStorageFloat32) || (storage == eGeoStorageFloat64)) && (info != eGeoTypeInfoNormal)
+        && (info != eGeoTypeInfoQuaternion);
+}
+
+// The words of the elements placeParticles() picks from, in pick order: a point; the points,
+// vertices and primitive of a triangle; or those of a segment.
+void
+elementWords(ParticleEmitEmissionEnum emission,
+             const SourcePlacer& placer,
+             std::vector<std::uint32_t>* words)
+{
+    words->clear();
+    switch (emission) {
+    case eParticleEmitEmissionPoints:
+        for (GeoOffset point : placer.points) {
+            words->push_back(offsetWord(point));
+        }
+
+        return;
+    case eParticleEmitEmissionCurves:
+        for (const GeoSampleSegment& s : placer.curves->segments()) {
+            const GeoOffset e[] = { s.points[0], s.points[1], s.vertices[0], s.vertices[1], s.primitive };
+            for (GeoOffset o : e) {
+                words->push_back(offsetWord(o));
+            }
+        }
+
+        return;
+    case eParticleEmitEmissionSurface:
+        for (const GeoSampleTriangle& t : placer.surface->triangles()) {
+            const GeoOffset e[] = { t.points[0], t.points[1], t.points[2], t.vertices[0], t.vertices[1], t.vertices[2], t.primitive };
+            for (GeoOffset o : e) {
+                words->push_back(offsetWord(o));
+            }
+        }
+
+        return;
+    case eParticleEmitEmissionVolume:
+    default:
+        break;
+    }
+}
+
+struct SourceBlock {
+    std::string name;
+    GeoAttribClassEnum cls = eGeoAttribClassPoint;
+    GeoAttributeDesc desc;
+    std::uint32_t at = 0;
+};
+
+// Where the words of one frame of the source sit in its table.
+class SourceLayout
+    : public ParticleGpuBirthLayout {
+public:
+    std::uint32_t positions = 0;
+    std::uint32_t elements = kNoWord;
+    // The element words again, which an interpolated frame's elements must match.
+    std::vector<std::uint32_t> elementWords;
+    std::uint32_t cdf = 0;
+    std::uint32_t cdfSize = 0;
+    std::vector<SourceBlock> blocks;
+
+    const SourceBlock* block(const std::string& name,
+                             GeoAttribClassEnum cls) const
+    {
+        for (const SourceBlock& b : blocks) {
+            if ((b.name == name) && (b.cls == cls)) {
+                return &b;
+            }
+        }
+
+        return nullptr;
+    }
+};
+
+void
+appendBlock(const GeoDetail& detail,
+            const std::string& name,
+            const SourceAttribute& a,
+            std::vector<std::uint32_t>* words,
+            SourceLayout* layout)
+{
+    SourceBlock b;
+    b.name = name;
+    b.cls = a.cls;
+    b.desc = a.attribute->desc();
+    b.at = (std::uint32_t)words->size();
+    const std::size_t tuple = (std::size_t)a.attribute->tupleSize();
+    const std::size_t elements = detail.elementOffsetSize(a.cls);
+    const std::size_t stored = std::min(elements, a.attribute->size());
+    words->resize(words->size() + elements * tuple, 0u);
+    double value[GeoAttribute::kMaxTupleSize];
+    for (std::size_t e = 0; e < stored; ++e) {
+        geoReadNumeric(*a.attribute, e, std::span<double>(value, tuple));
+        for (std::size_t c = 0; c < tuple; ++c) {
+            (*words)[b.at + e * tuple + c] = floatBits(value[c]);
+        }
+    }
+    layout->blocks.push_back(std::move(b));
+}
+
+// The table of one frame of the source: its point positions, the elements births are placed on
+// and their pick, and the values of every attribute the births may inherit.
+bool
+buildSourceTable(const GeoDetail& detail,
+                 const ParticleEmitParams& params,
+                 std::vector<std::uint32_t>* words,
+                 std::shared_ptr<const ParticleGpuBirthLayout>* out)
+{
+    const ParticleEmitEmissionEnum emission = params.emission;
+    auto layout = std::make_shared<SourceLayout>();
+    const std::size_t points = detail.elementOffsetSize(eGeoAttribClassPoint);
+    words->assign(points * 3, 0u);
+    detail.pointMap().forEachLive([&](GeoIndex,
+                                      GeoOffset point) {
+        const std::array<double, 3> p = detail.pointPosition(point);
+        for (std::size_t c = 0; c < 3; ++c) {
+            (*words)[(std::size_t)point * 3 + c] = floatBits(p[c]);
+        }
+    });
+
+    if (emission != eParticleEmitEmissionVolume) {
+        GeoElementMask selected;
+        std::string error;
+        if (!geoSelectElements(detail, emission == eParticleEmitEmissionPoints ? eGeoAttribClassPoint : eGeoAttribClassPrimitive, params.group, &selected, &error)) {
+            return false;
+        }
+        SourceAttribute density;
+        if (!params.densityAttribute.empty()) {
+            density = findSourceAttribute(detail, params.densityAttribute, emission);
+            if (!density.attribute || !geoIsNumeric(*density.attribute)) {
+                return false;
+            }
+        }
+        SourcePlacer placer;
+        std::string info;
+        if (buildPlacer(detail, params, selected, density, &placer, &info)) {
+            elementWords(emission, placer, &layout->elementWords);
+            layout->elements = (std::uint32_t)words->size();
+            words->insert(words->end(), layout->elementWords.begin(), layout->elementWords.end());
+            layout->cdf = (std::uint32_t)words->size();
+            layout->cdfSize = (std::uint32_t)placer.pick.size();
+            pushCdf(words, placer.pick);
+        }
+    }
+
+    for (const auto& [name, attribute] : inheritedAttributes(detail, params)) {
+        if (deviceReadable(*attribute.attribute)) {
+            appendBlock(detail, name, attribute, words, layout.get());
+        }
+    }
+    const SourceAttribute velocity = findSourceAttribute(detail, kGeoParticleAttrVelocity, emission);
+    if (velocity.attribute && deviceReadable(*velocity.attribute)) {
+        appendBlock(detail, kGeoParticleAttrVelocity, velocity, words, layout.get());
+    }
+    if (words->size() >= (std::size_t)kNoWord) {
+        return false;
+    }
+    *out = std::move(layout);
+
+    return true;
+} // buildSourceTable
+
+std::shared_ptr<const ParticleGpuBirthTable>
+findSourceTable(ParticleGpuBirthFrame& frame,
+                const GeoDetail& detail,
+                const ParticleEmitParams& params)
+{
+    ContentHasher h;
+    h.appendString("ParticleEmit source table");
+    h.appendU64(detail.contentHash());
+    h.appendI64((std::int64_t)params.emission);
+    h.appendString(params.group);
+    h.appendString(params.densityAttribute);
+    h.appendString(params.inheritAttributes);
+
+    std::shared_ptr<const ParticleGpuBirthTable> table = ParticleGpuBirthTables::find(
+        frame, h.finalize(), {}, [&](std::vector<std::uint32_t>* words, std::shared_ptr<const ParticleGpuBirthLayout>* layout) {
+            return buildSourceTable(detail, params, words, layout);
+        });
+
+    return (table && dynamic_cast<const SourceLayout*>(table->layout.get())) ? table : std::shared_ptr<const ParticleGpuBirthTable>();
+}
+
+// Where the words of each grid sit in a grids table.
+class GridLayout
+    : public ParticleGpuBirthLayout {
+public:
+    struct Grid {
+        std::uint32_t boxes = 0;
+        std::uint32_t boxPick = 0;
+        std::uint32_t boxCount = 0;
+        std::uint32_t transform = 0;
+    };
+    std::vector<Grid> grids;
+};
+
+// The boxes, box picks and index-to-world transforms of the grids, which must be affine for the
+// kernel to map index space to world space with one matrix.
+bool
+buildGridTable(const std::vector<VolumeSource>& volumes,
+               std::vector<std::uint32_t>* words,
+               std::shared_ptr<const ParticleGpuBirthLayout>* out)
+{
+    auto layout = std::make_shared<GridLayout>();
+    words->clear();
+    for (const VolumeSource& v : volumes) {
+        const GeoParticleVolumeTable* table = v.cdf.table.get();
+        if (!table || !table->transform || !table->transform->isLinear() || table->boxes.empty() || (table->cdf.size() != table->boxes.size())) {
+            return false;
+        }
+        GridLayout::Grid g;
+        g.boxes = (std::uint32_t)words->size();
+        g.boxCount = (std::uint32_t)table->boxes.size();
+        for (const GeoParticleVolumeTable::Box& box : table->boxes) {
+            for (int c = 0; c < 3; ++c) {
+                words->push_back((std::uint32_t)box.min[c]);
+            }
+            words->push_back((std::uint32_t)box.dim);
+        }
+        g.boxPick = (std::uint32_t)words->size();
+        pushCdf(words, table->cdf);
+        g.transform = (std::uint32_t)words->size();
+        const openvdb::Vec3d origin = table->transform->indexToWorld(openvdb::Vec3d(0., 0., 0.));
+        const openvdb::Vec3d axes[] = { table->transform->indexToWorld(openvdb::Vec3d(1., 0., 0.)) - origin,
+                                        table->transform->indexToWorld(openvdb::Vec3d(0., 1., 0.)) - origin,
+                                        table->transform->indexToWorld(openvdb::Vec3d(0., 0., 1.)) - origin };
+        for (int c = 0; c < 3; ++c) {
+            words->push_back(floatBits(origin[c]));
+        }
+        for (const openvdb::Vec3d& axis : axes) {
+            for (int c = 0; c < 3; ++c) {
+                words->push_back(floatBits(axis[c]));
+            }
+        }
+        layout->grids.push_back(g);
+        if (words->size() >= (std::size_t)kNoWord) {
+            return false;
+        }
+    }
+    *out = std::move(layout);
+
+    return true;
+} // buildGridTable
+
+std::shared_ptr<const ParticleGpuBirthTable>
+findGridTable(ParticleGpuBirthFrame& frame,
+              const std::vector<VolumeSource>& volumes)
+{
+    ContentHasher h;
+    h.appendString("ParticleEmit grid table");
+    std::vector<std::shared_ptr<const void>> pins;
+    for (const VolumeSource& v : volumes) {
+        h.appendU64(static_cast<U64>(reinterpret_cast<std::uintptr_t>(v.cdf.table.get())));
+        pins.push_back(v.cdf.table);
+    }
+    std::shared_ptr<const ParticleGpuBirthTable> table = ParticleGpuBirthTables::find(
+        frame, h.finalize(), std::move(pins), [&](std::vector<std::uint32_t>* words, std::shared_ptr<const ParticleGpuBirthLayout>* layout) {
+            return buildGridTable(volumes, words, layout);
+        });
+    const GridLayout* layout = table ? dynamic_cast<const GridLayout*>(table->layout.get()) : nullptr;
+
+    return (layout && (layout->grids.size() == volumes.size())) ? table : std::shared_ptr<const ParticleGpuBirthTable>();
+}
+
+enum ColumnEnum {
+    eColumnAbsent,
+    eColumnFound,
+    eColumnUnsupported,
+};
+
+// The first of the resident columns of the point attribute name, which must hold tuple
+// consecutive components of storage, any of the 32-bit numeric storages when zero is all that
+// is written. tuple 0 takes the attribute's own.
+ColumnEnum
+residentColumns(const ParticleGpuState& state,
+                const GeoDetail& particles,
+                const char* name,
+                GeoStorageEnum storage,
+                bool zeroOnly,
+                int tuple,
+                std::uint32_t* column)
+{
+    *column = kNoWord;
+    const GeoAttribute* a = particles.findAttribute(eGeoAttribClassPoint, name);
+    if (!a) {
+        return eColumnAbsent;
+    }
+    const int components = (tuple == 0) ? a->tupleSize() : tuple;
+    const GeoStorageEnum stored = a->storage();
+    const bool storageOk = zeroOnly ? ((stored == eGeoStorageFloat32) || (stored == eGeoStorageInt32)) : (stored == storage);
+    if (a->isArray() || (a->tupleSize() != components) || !storageOk) {
+        return eColumnUnsupported;
+    }
+    const int first = state.column(name, 0);
+    if (first < 0) {
+        return eColumnUnsupported;
+    }
+    for (int c = 0; c < components; ++c) {
+        const int at = state.column(name, c);
+        if ((at != first + c) || (state.columns()[(std::size_t)at].storage != stored)) {
+            return eColumnUnsupported;
+        }
+    }
+    *column = (std::uint32_t)first;
+
+    return eColumnFound;
+}
+
+} // anonymous namespace
+
+class ParticleEmitGpuBirths
+    : public ParticleGpuBirths {
+public:
+    ParticleEmitGpuBirths(ParticleEmit* node,
+                          const ParticleEmitParams& params,
+                          const GeoDetailConstPtr& first,
+                          const GeoDetailConstPtr& second,
+                          double fraction,
+                          const ParticleEmitStep& step)
+        : _node(node)
+        , _params(params)
+        , _first(first)
+        , _second(second)
+        , _fraction(fraction)
+        , _step(step)
+    {
+    }
+
+    virtual bool prepare(const std::function<bool()>& aborted,
+                         std::string* error) OVERRIDE FINAL
+    {
+        try {
+            _source = particleEmitInterpolate(_first, _second, _fraction);
+            if (_frame) {
+                // An endpoint as it is reads its own table; a blend reads both and moves
+                // between them on the device.
+                if ((_source == _first) || (_source == _second)) {
+                    _nearer = _source;
+                } else {
+                    _blended = true;
+                    _nearer = (_fraction < 0.5) ? _first : _second;
+                    _other = (_fraction < 0.5) ? _second : _first;
+                    _blend = (_fraction < 0.5) ? _fraction : 1. - _fraction;
+                }
+            }
+            _first.reset();
+            _second.reset();
+            if (!prepareBirthSource(*_source, _params, aborted, &_prepared, &_result, error)) {
+                return false;
+            }
+            if (_params.emission == eParticleEmitEmissionVolume) {
+                _placeable = volumesPlaceable(_prepared.volumes);
+            } else {
+                _placeable = buildPlacer(*_source, _params, _prepared.selected, _prepared.density, &_placer, &_emptyInfo);
+            }
+        } catch (const std::exception& e) {
+            *error = std::string("ParticleEmit: ") + e.what();
+
+            return false;
+        }
+
+        return true;
+    }
+
+    virtual void count(GeoDetailBuilder& particles) OVERRIDE FINAL
+    {
+        double carry = 0.;
+        const GeoIndex count = GeoParticleBirth::count(particles.detail(), _step, _prepared.birthRate, _params.impulseCount, &carry);
+        const GeoIndex born = ((count > 0) && _placeable) ? count : 0;
+        GeoParticleBirth::finish(particles, _step, carry, GeoParticleBirth::nextId(particles.detail()) + born);
+    }
+
+    virtual bool sample(GeoDetailBuilder& particles,
+                        const std::function<bool()>& aborted,
+                        std::string* error) OVERRIDE FINAL
+    {
+        try {
+            GeoParticleBirth::prepare(particles);
+            double carry = 0.;
+            const GeoIndex count = GeoParticleBirth::count(particles.detail(), _step, _prepared.birthRate, _params.impulseCount, &carry);
+            const bool volume = _params.emission == eParticleEmitEmissionVolume;
+            if ((count > 0) && !volume && !_placeable) {
+                _result.info = _emptyInfo;
+            }
+            if (_frame && (count > 0) && _placeable && placeOnDevice(particles, count, carry)) {
+                return true;
+            }
+            const SourcePlacer* const placer = ((count > 0) && !volume && _placeable) ? &_placer : nullptr;
+
+            return writeBirths(particles, *_source, _params, _step, _prepared, placer, count, carry, aborted, _result, *error);
+        } catch (const std::exception& e) {
+            *error = std::string("ParticleEmit: ") + e.what();
+
+            return false;
+        }
+    }
+
+    virtual void report(bool born) OVERRIDE FINAL
+    {
+        _node->postMessage(born, _result);
+    }
+
+    virtual void useDevice(ParticleGpuBirthFrame* frame) OVERRIDE FINAL
+    {
+        _frame = frame;
+        _device.reset();
+    }
+
+    virtual std::shared_ptr<ParticleGpuBirthItem> deviceBirths() const OVERRIDE FINAL
+    {
+        return _device;
+    }
+
+private:
+    // The item that has the device place and write count births, leaving particles with as many
+    // points holding their defaults. False, with particles untouched, when the births are to be
+    // written on the CPU.
+    bool placeOnDevice(GeoDetailBuilder& particles,
+                       GeoIndex count,
+                       double carry);
+
+    ParticleEmit* const _node;
+    const ParticleEmitParams _params;
+    GeoDetailConstPtr _first;
+    GeoDetailConstPtr _second;
+    const double _fraction;
+    const ParticleEmitStep _step;
+    GeoDetailConstPtr _source;
+    BirthSource _prepared;
+    SourcePlacer _placer;
+    bool _placeable = false;
+    std::string _emptyInfo;
+    ParticleEmitResult _result;
+    ParticleGpuBirthFrame* _frame = nullptr;
+    GeoDetailConstPtr _nearer;
+    GeoDetailConstPtr _other;
+    bool _blended = false;
+    double _blend = 0.;
+    std::shared_ptr<ParticleGpuBirthItem> _device;
+};
+
+bool
+ParticleEmitGpuBirths::placeOnDevice(GeoDetailBuilder& particles,
+                                     GeoIndex count,
+                                     double carry)
+{
+    const ParticleEmitEmissionEnum emission = _params.emission;
+    const bool volume = emission == eParticleEmitEmissionVolume;
+    // Rejection against the density compares doubles the device does not reproduce.
+    if (((std::uint64_t)count >= kNoWord) || (_placer.weighted && (emission != eParticleEmitEmissionPoints)) || !_nearer || (_blended && !_other)) {
+        return false;
+    }
+    const ParticleGpuState& state = _frame->state();
+    const GeoDetail& detail = particles.detail();
+    const bool planar = _step.planar;
+
+    const std::map<std::string, SourceAttribute> inherited = inheritedAttributes(*_source, _params);
+    const bool writeMass = !inherited.count(kGeoParticleAttrMass);
+    const bool pscaleInherited = inherited.count(kGeoParticleAttrPscale) != 0;
+
+    auto item = std::make_shared<ParticleGpuBirthItem>();
+    std::vector<std::uint32_t>& w = item->words;
+    w.assign(kItemHeaderWords, kNoWord);
+
+    struct Wanted {
+        ItemWordEnum word;
+        const char* name;
+        GeoStorageEnum storage;
+        int tuple;
+        bool required;
+    };
+    const Wanted wanted[] = {
+        { kItemColP, GeoDetail::kPositionName, eGeoStorageFloat32, 3, true },
+        { kItemColId, kGeoParticleAttrId, eGeoStorageInt32, 1, false },
+        { kItemColAge, kGeoParticleAttrAge, eGeoStorageFloat32, 1, false },
+        { kItemColLife, kGeoParticleAttrLife, eGeoStorageFloat32, 1, false },
+        { kItemColForce, kGeoParticleAttrForce, eGeoStorageFloat32, 3, false },
+        { kItemColV, kGeoParticleAttrVelocity, eGeoStorageFloat32, 3, false },
+    };
+    for (const Wanted& c : wanted) {
+        std::uint32_t column = kNoWord;
+        const ColumnEnum found = residentColumns(state, detail, c.name, c.storage, false, c.tuple, &column);
+        if ((found == eColumnUnsupported) || (c.required && (found != eColumnFound))) {
+            return false;
+        }
+        w[c.word] = column;
+    }
+    // The writer leaves dead and mass alone unless they are numbers.
+    const auto numericColumn = [&](const char* name, bool zeroOnly, std::uint32_t* column) {
+        const GeoAttribute* a = detail.findAttribute(eGeoAttribClassPoint, name);
+        if (!a || !geoIsNumeric(*a)) {
+            *column = kNoWord;
+
+            return true;
+        }
+
+        return residentColumns(state, detail, name, eGeoStorageFloat32, zeroOnly, 1, column) == eColumnFound;
+    };
+    if (!numericColumn(kGeoParticleAttrDead, true, &w[kItemColDead])) {
+        return false;
+    }
+    if (writeMass) {
+        if (!numericColumn(kGeoParticleAttrMass, false, &w[kItemColMass])) {
+            return false;
+        }
+    }
+    std::uint32_t pscaleTuple = 0;
+    if (!pscaleInherited) {
+        const GeoAttribute* pscale = detail.findAttribute(eGeoAttribClassPoint, kGeoParticleAttrPscale);
+        if (!pscale) {
+            return false;
+        }
+        if (geoIsNumeric(*pscale) && !pscale->isArray()) {
+            if (residentColumns(state, detail, kGeoParticleAttrPscale, eGeoStorageFloat32, false, 0, &w[kItemColPscale]) != eColumnFound) {
+                return false;
+            }
+            pscaleTuple = (std::uint32_t)pscale->tupleSize();
+        }
+    }
+
+    const std::shared_ptr<const ParticleGpuBirthTable> nearer = findSourceTable(*_frame, *_nearer, _params);
+    const std::shared_ptr<const ParticleGpuBirthTable> other = _blended ? findSourceTable(*_frame, *_other, _params) : nearer;
+    if (!nearer || !other) {
+        return false;
+    }
+    const SourceLayout& nl = static_cast<const SourceLayout&>(*nearer->layout);
+    const SourceLayout& ol = static_cast<const SourceLayout&>(*other->layout);
+    // A point attribute of a blended frame moves towards the other frame's, as particleEmitInterpolate() has it.
+    const auto otherBlock = [&](const std::string& name, GeoAttribClassEnum cls, const SourceBlock& near) -> const SourceBlock* {
+        if (!_blended || (cls != eGeoAttribClassPoint)) {
+            return nullptr;
+        }
+        const SourceBlock* b = ol.block(name, cls);
+
+        return (b && (b->desc == near.desc)) ? b : nullptr;
+    };
+
+    const GeoParticleRandom random(_params.seed, _step.frame, _step.substep, _step.emitter);
+    const std::array<double, 3>& initial = planar ? _params.pixelInitialVelocity : _params.initialVelocity;
+    const std::array<double, 3>& variance = planar ? _params.pixelVelocityVariance : _params.velocityVariance;
+    const std::int64_t nextId = GeoParticleBirth::nextId(detail);
+    w[kItemCount] = (std::uint32_t)count;
+    w[kItemBaseLow] = (std::uint32_t)(random.base() & 0xFFFFFFFFull);
+    w[kItemBaseHigh] = (std::uint32_t)(random.base() >> 32);
+    w[kItemNextId] = (std::uint32_t)(std::uint64_t)nextId;
+    w[kItemOptions] = (planar ? kOptionPlanar : 0u) | (writeMass ? kOptionWriteMass : 0u) | (_blended ? kOptionBlended : 0u);
+    w[kItemBlend] = floatBits(_blend);
+    w[kItemLife] = floatBits(_params.life);
+    w[kItemLifeVariance] = floatBits(_params.lifeVariance);
+    for (std::uint32_t c = 0; c < 3; ++c) {
+        w[kItemInitial + c] = floatBits(initial[c]);
+        w[kItemVariance + c] = floatBits(variance[c]);
+    }
+    w[kItemInheritVelocity] = floatBits(_params.inheritVelocity);
+    w[kItemPscale] = floatBits(planar ? _params.pixelPscale : _params.pscale);
+    w[kItemPscaleTuple] = pscaleTuple;
+    w[kItemPositionsNearer] = nl.positions;
+    w[kItemPositionsOther] = ol.positions;
+    w[kItemCdf] = 0;
+    w[kItemCdfInItems] = 0;
+    w[kItemCdfSize] = 0;
+    w[kItemElements] = 0;
+    w[kItemVelTuple] = 0;
+    w[kItemVelNearer] = 0;
+    w[kItemVelOther] = 0;
+    w[kItemVelBlended] = 0;
+    w[kItemGridCount] = 0;
+    w[kItemGridList] = 0;
+    w[kItemSplit] = 0;
+
+    const SourceAttribute sourceVelocity = findSourceAttribute(*_source, kGeoParticleAttrVelocity, emission);
+    if ((w[kItemColV] != kNoWord) && sourceVelocity.attribute && geoIsNumeric(*sourceVelocity.attribute) && (_params.inheritVelocity != 0.)) {
+        const SourceBlock* b = nl.block(kGeoParticleAttrVelocity, sourceVelocity.cls);
+        if (!b || (b->desc != sourceVelocity.attribute->desc())) {
+            return false;
+        }
+        const SourceBlock* o = otherBlock(kGeoParticleAttrVelocity, sourceVelocity.cls, *b);
+        w[kItemVelClass] = classWord(sourceVelocity.cls);
+        w[kItemVelTuple] = (std::uint32_t)sourceVelocity.attribute->tupleSize();
+        w[kItemVelNearer] = b->at;
+        w[kItemVelOther] = o ? o->at : b->at;
+        w[kItemVelBlended] = o ? 1u : 0u;
+    }
+
+    w[kItemInheritedCount] = (std::uint32_t)inherited.size();
+    w[kItemInheritedList] = (std::uint32_t)w.size();
+    for (const auto& [name, attribute] : inherited) {
+        const GeoAttribute* destination = detail.findAttribute(eGeoAttribClassPoint, name);
+        if (!destination || !deviceReadable(*attribute.attribute)) {
+            return false;
+        }
+        std::uint32_t column = kNoWord;
+        if (residentColumns(state, detail, name.c_str(), eGeoStorageFloat32, false, isFloatScalarParticleName(name) ? 1 : 0, &column) != eColumnFound) {
+            return false;
+        }
+        const SourceBlock* b = nl.block(name, attribute.cls);
+        if (!b || (b->desc != attribute.attribute->desc())) {
+            return false;
+        }
+        const SourceBlock* o = otherBlock(name, attribute.cls, *b);
+        const std::uint32_t entry[] = { classWord(attribute.cls),
+                                        (std::uint32_t)attribute.attribute->tupleSize(),
+                                        (std::uint32_t)destination->tupleSize(),
+                                        column,
+                                        b->at,
+                                        o ? o->at : b->at,
+                                        o ? 1u : 0u,
+                                        0u };
+        w.insert(w.end(), std::begin(entry), std::end(entry));
+    }
+
+    if (volume) {
+        const std::vector<VolumeSource>& volumes = _prepared.volumes;
+        const std::shared_ptr<const ParticleGpuBirthTable> grids = findGridTable(*_frame, volumes);
+        if (!grids) {
+            return false;
+        }
+        std::vector<double> weights;
+        for (const VolumeSource& v : volumes) {
+            weights.push_back(v.cdf.totalVolume);
+        }
+        GeoParticleCdf split;
+        split.assign(weights);
+        if (split.empty()) {
+            return false;
+        }
+        const GridLayout& gl = static_cast<const GridLayout&>(*grids->layout);
+        w[kItemGridCount] = (std::uint32_t)volumes.size();
+        w[kItemGridList] = (std::uint32_t)w.size();
+        for (std::size_t k = 0; k < volumes.size(); ++k) {
+            const GridLayout::Grid& g = gl.grids[k];
+            const std::uint32_t entry[] = { g.boxes, g.boxPick, g.boxCount, g.transform, offsetWord(volumes[k].primitive), offsetWord(volumes[k].point), 0u, 0u };
+            w.insert(w.end(), std::begin(entry), std::end(entry));
+        }
+        w[kItemSplit] = (std::uint32_t)w.size();
+        pushCdf(&w, split);
+        item->grids = grids;
+        item->kernel = ParticleGpuBirthItem::eKernelVolume;
+    } else {
+        if ((nl.elements == kNoWord) || (nl.cdfSize == 0)) {
+            return false;
+        }
+        w[kItemElements] = nl.elements;
+        if (_blended) {
+            // The pick follows the blended areas or lengths, over the nearer frame's elements.
+            std::vector<std::uint32_t> mine;
+            elementWords(emission, _placer, &mine);
+            if (mine != nl.elementWords) {
+                return false;
+            }
+            w[kItemCdf] = (std::uint32_t)w.size();
+            w[kItemCdfInItems] = 1u;
+            w[kItemCdfSize] = (std::uint32_t)_placer.pick.size();
+            pushCdf(&w, _placer.pick);
+        } else {
+            if (nl.cdfSize != _placer.pick.size()) {
+                return false;
+            }
+            w[kItemCdf] = nl.cdf;
+            w[kItemCdfSize] = nl.cdfSize;
+        }
+        item->kernel = (emission == eParticleEmitEmissionPoints) ? ParticleGpuBirthItem::eKernelPoints
+            : (emission == eParticleEmitEmissionCurves)          ? ParticleGpuBirthItem::eKernelCurves
+                                                                 : ParticleGpuBirthItem::eKernelSurface;
+    }
+    item->nearer = nearer;
+    item->other = _blended ? other : std::shared_ptr<const ParticleGpuBirthTable>();
+    item->births = (std::uint64_t)count;
+
+    particles.appendPoints(count);
+    GeoParticleBirth::finish(particles, _step, carry, nextId + count);
+    _result.born = count;
+    _device = std::move(item);
+
+    return true;
+} // ParticleEmitGpuBirths::placeOnDevice
+
+bool
+ParticleEmit::gpuBirths(const ParticleGpuEmitArgs& args,
+                        std::unique_ptr<ParticleGpuBirths>* births,
+                        std::string* error)
+{
+    births->reset();
+    const ParticleEmitParams params = readParams(args.time, args.view);
+    const double before = std::floor(args.time);
+    const double after = std::ceil(args.time);
+    GeoDetailConstPtr first;
+    GeoDetailConstPtr second;
+    if (!evaluateSource(before, args, &first, error)) {
+        return false;
+    }
+    if (after == before) {
+        second = first;
+    } else if (!evaluateSource(after, args, &second, error)) {
+        return false;
+    }
+    if (!first && !second) {
+        *error = tr("ParticleEmit needs geometry on its Source input.").toStdString();
+
+        return false;
+    }
+    if (args.aborted && args.aborted()) {
+        *error = "aborted";
+
+        return false;
+    }
+    ParticleEmitStep step = GeoParticleBirth::stepFromContext(getFullyQualifiedName(), args.time, getApp() ? getApp()->getProjectFrameRate() : 0., args.context.get());
+    step.planar = ParticleLoopEnd::spaceEnclosing(getNode()) == eGeoParticleSpace2D;
+    *births = std::make_unique<ParticleEmitGpuBirths>(this, params, first, second, args.time - before, step);
+
+    return true;
+} // ParticleEmit::gpuBirths
 
 NATRON_NAMESPACE_EXIT

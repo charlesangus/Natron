@@ -118,11 +118,34 @@ world-space volume evenly.
 The volume of each grid is worked out once for its content, Volume Mode and Density Scale and
 reused while they do not change, so a moving emitter or a changing Birth Rate does not rebuild
 it. A grid of any size is used, and the memory held grows with the number of its active voxels and
-tiles. Particles are born on the CPU in the CPU and in the GPU plans alike.
+tiles. Births from a volume are sampled on the GPU when they can be; see Births on the GPU.
 
 A source with no float grid of the kind, a level set with no interior, and a fog with no density
 all give no particles and a message saying why. In a loop whose Space is 2D the particles are
 flattened to z 0, as with the other emission types.
+
+## Births on the GPU
+
+When the loop solves on the GPU, ParticleEmit samples its births there too. The source's points,
+polygons, polylines or grids are uploaded once and kept while the source does not change, so a frame
+uploads no births from the CPU.
+The positions, velocities, lifetimes and inherited attributes of the particles then match the CPU's
+to within float precision.
+
+The births are sampled on the CPU instead, with the same result, when:
+
+- the emitter is a ParticleEmitImage, always;
+- Density Attribute weights Surface or Curves emission (Points emission is weighted on the GPU);
+- the births would add an attribute the particles do not have yet, since the GPU adds no columns
+  to particles already there;
+- Inherit Attributes takes an attribute that is not a float scalar or vector, or that the GPU
+  cannot read;
+- an emission from Volume has a grid whose transform is not linear;
+- the device has no 64-bit integer support;
+- the GPU refuses the memory for the source's tables.
+
+A frame whose emitters partly fall back still solves on the GPU, with the births of those emitters
+sampled on the CPU and added to the particles there.
 
 ## Source and the loop
 

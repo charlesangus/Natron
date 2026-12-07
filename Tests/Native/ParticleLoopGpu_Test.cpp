@@ -33,6 +33,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -43,6 +46,8 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+#include <unistd.h>
 
 #include <gtest/gtest.h>
 
@@ -73,6 +78,7 @@
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
 #include "Engine/Nodes/Geometry/GeoTransform.h"
 #include "Engine/Nodes/Geometry/GeoWrangle.h"
+#include "Engine/Nodes/Geometry/VDBFromPolygons.h"
 #include "Engine/Nodes/Loop/GeoSolverBegin.h"
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
 #include "Engine/Nodes/Particles/ParticleAttract.h"
@@ -83,6 +89,7 @@
 #include "Engine/Nodes/Particles/ParticleEmit.h"
 #include "Engine/Nodes/Particles/ParticleForce.h"
 #include "Engine/Nodes/Particles/ParticleForceCommon.h"
+#include "Engine/Nodes/Particles/ParticleGpuBirthTables.h"
 #include "Engine/Nodes/Particles/ParticleGpuForm.h"
 #include "Engine/Nodes/Particles/ParticleInteract.h"
 #include "Engine/Nodes/Particles/ParticleKill.h"
@@ -718,6 +725,170 @@ TEST_F(ParticleLoopGpuTest, DeathsKeepOrderAndIds)
         previous = id;
     });
     EXPECT_TRUE(increasing);
+#endif
+}
+
+#ifdef NATRON_HAVE_GPU
+namespace {
+
+// source with a detail attribute, an empty primitive attribute and an edge group, and with
+// primitives a polygon of immortal points and one that loses a point already dead. Points that
+// are multiples of 5 are immortal and multiples of 113 start dead.
+GeoDetail
+withHostOnlyParts(const GeoDetail& source,
+                  bool primitives)
+{
+    GeoDetailBuilder builder { GeoDetail(source) };
+    GeoAttributeDesc seed { "seed", eGeoStorageInt32, 1, eGeoTypeInfoNone, false };
+    builder.addAttribute(eGeoAttribClassDetail, seed).set<std::int32_t>(0, 42);
+    GeoAttributeDesc material { "material", eGeoStorageString, 1, eGeoTypeInfoNone, false };
+    (void)builder.addAttribute(eGeoAttribClassPrimitive, material);
+    GeoEdgeGroup& edges = builder.addEdgeGroup("seams");
+    (void)edges.add(0, 5);
+    (void)edges.add(5, 10);
+    (void)edges.add(200, 7000);
+    if (primitives) {
+        const GeoOffset kept[3] = { 5, 10, 15 };
+        (void)builder.appendPrimitive(eGeoPrimitivePolygon, std::span<const GeoOffset>(kept, 3));
+        const GeoOffset losing[3] = { 113, 120, 125 };
+        (void)builder.appendPrimitive(eGeoPrimitivePolygon, std::span<const GeoOffset>(losing, 3));
+    }
+
+    return builder.finish();
+}
+
+// What readback gives when the dead are deleted from state's source the way the CPU removes them
+// and each resident attribute is then taken from got whole.
+GeoDetail
+deletedTheDeadOf(const ParticleGpuState& state,
+                 const GeoDetail& got)
+{
+    const GeoDetail& source = state.source();
+    const GeoAttribute* sourceIds = source.findAttribute(eGeoAttribClassPoint, kGeoParticleAttrId);
+    const GeoAttribute* gotIds = got.findAttribute(eGeoAttribClassPoint, kGeoParticleAttrId);
+    std::set<std::int32_t> alive;
+    got.pointMap().forEachLive([&](GeoIndex, GeoOffset offset) { alive.insert(gotIds->get<std::int32_t>((std::size_t)offset)); });
+    std::vector<GeoOffset> dead;
+    source.pointMap().forEachLive([&](GeoIndex, GeoOffset offset) {
+        if (alive.count(sourceIds->get<std::int32_t>((std::size_t)offset)) == 0) {
+            dead.push_back(offset);
+        }
+    });
+    GeoDetailBuilder builder { GeoDetail(source) };
+    builder.deletePoints(std::span<const GeoOffset>(dead), eGeoPointDeleteDegenerate);
+    builder.defragment();
+    const std::size_t n = (std::size_t)got.pointCount();
+    for (std::size_t i = 0; i < source.attributeCount(eGeoAttribClassPoint); ++i) {
+        const GeoAttribute& attribute = source.attribute(eGeoAttribClassPoint, i);
+        if (state.column(attribute.name(), 0) < 0) {
+            continue;
+        }
+        const GeoAttribute& from = *got.findAttribute(eGeoAttribClassPoint, attribute.name());
+        GeoAttribute& to = (attribute.name() == GeoDetail::kPositionName) ? builder.positionForWriting()
+                                                                          : *builder.attributeForWriting(eGeoAttribClassPoint, attribute.name());
+        const std::size_t values = n * (std::size_t)attribute.tupleSize();
+        if (attribute.storage() == eGeoStorageFloat32) {
+            std::vector<float> v(values);
+            from.copyDense<float>(0, n, std::span<float>(v));
+            to.scatterDense<float>(0, n, std::span<const float>(v));
+        } else {
+            std::vector<std::int32_t> v(values);
+            from.copyDense<std::int32_t>(0, n, std::span<std::int32_t>(v));
+            to.scatterDense<std::int32_t>(0, n, std::span<const std::int32_t>(v));
+        }
+    }
+
+    return builder.finish();
+}
+
+void
+expectSameDetail(const GeoDetail& expected,
+                 const GeoDetail& got,
+                 const std::string& what)
+{
+    for (int c = 0; c < kGeoAttribClassCount; ++c) {
+        const GeoAttribClassEnum cls = (GeoAttribClassEnum)c;
+        ASSERT_EQ(expected.attributeCount(cls), got.attributeCount(cls)) << what << ": class " << c;
+        for (std::size_t i = 0; i < expected.attributeCount(cls); ++i) {
+            EXPECT_EQ(expected.attribute(cls, i).name(), got.attribute(cls, i).name()) << what << ": class " << c << " #" << i;
+            EXPECT_EQ(expected.attribute(cls, i).contentHash(), got.attribute(cls, i).contentHash())
+                << what << ": " << expected.attribute(cls, i).name();
+        }
+        EXPECT_EQ(expected.elementOffsetSize(cls), got.elementOffsetSize(cls)) << what << ": class " << c;
+    }
+    for (int c = eGeoAttribClassPoint; c <= eGeoAttribClassPrimitive; ++c) {
+        const GeoAttribClassEnum cls = (GeoAttribClassEnum)c;
+        ASSERT_TRUE(expected.groupNames(cls) == got.groupNames(cls)) << what << ": class " << c;
+        for (const std::string& name : expected.groupNames(cls)) {
+            EXPECT_EQ(expected.findGroup(cls, name)->contentHash(), got.findGroup(cls, name)->contentHash()) << what << ": " << name;
+        }
+    }
+    ASSERT_TRUE(expected.edgeGroupNames() == got.edgeGroupNames()) << what;
+    for (const std::string& name : expected.edgeGroupNames()) {
+        EXPECT_EQ(expected.findEdgeGroup(name)->contentHash(), got.findEdgeGroup(name)->contentHash()) << what << ": " << name;
+    }
+    EXPECT_EQ(expected.primitiveCount(), got.primitiveCount()) << what;
+    EXPECT_EQ(expected.contentHash(), got.contentHash()) << what;
+}
+
+} // namespace
+#endif
+
+TEST_F(ParticleLoopGpuTest, ReadbackMatchesDeletingTheDead)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    for (bool primitives : { false, true }) {
+        const std::string what = primitives ? "with primitives" : "points only";
+        const GeoDetail source = withHostOnlyParts(withScaleAndGroup(makeParticles()), primitives);
+        std::string error;
+        std::unique_ptr<ParticleGpuState> state = ParticleGpuState::upload(runtime->runtime(), source, &error);
+        ASSERT_TRUE(state != nullptr) << what << ": " << error;
+        GeoDetail untouched;
+        ASSERT_TRUE(state->readback(&untouched, &error)) << what << ": " << error;
+        expectSameDetail(deletedTheDeadOf(*state, untouched), untouched, what + ", before a step");
+        for (int s = 0; s < 4; ++s) {
+            ASSERT_EQ(eParticleGpuDone, state->step(eGeoParticleIntegratorSymplecticEuler, 4.f * kDt, false, std::function<bool()>(), &error))
+                << what << ": " << error;
+        }
+        GeoDetail got;
+        ASSERT_TRUE(state->readback(&got, &error)) << what << ": " << error;
+        ASSERT_LT(got.pointCount(), state->source().pointCount()) << what;
+        expectSameDetail(deletedTheDeadOf(*state, got), got, what);
+        if (primitives) {
+            EXPECT_EQ(1, got.primitiveCount()) << what;
+        }
+    }
+#endif
+}
+
+TEST_F(ParticleLoopGpuTest, ReadbackProfileSplitsItsTime)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    std::string error;
+    std::unique_ptr<ParticleGpuState> state = ParticleGpuState::upload(runtime->runtime(), withScaleAndGroup(makeParticles()), &error);
+    ASSERT_TRUE(state != nullptr) << error;
+    ASSERT_EQ(eParticleGpuDone, state->step(eGeoParticleIntegratorEuler, kDt, false, std::function<bool()>(), &error)) << error;
+    GeoDetail got;
+    ASSERT_TRUE(state->readback(&got, &error)) << error;
+    const ParticleGpuTransferProfile& profile = state->profile();
+    EXPECT_GT(profile.readbackMs, 0.);
+    EXPECT_GT(profile.readbackSyncMs, 0.);
+    EXPECT_GT(profile.readbackDmaMs, 0.);
+    EXPECT_GT(profile.readbackBuildMs, 0.);
+    const double parts = profile.readbackSyncMs + profile.readbackDmaMs + profile.readbackBuildMs;
+    EXPECT_NEAR(profile.readbackMs, parts, 0.1 * profile.readbackMs);
 #endif
 }
 
@@ -1868,10 +2039,12 @@ protected:
     }
 
 #ifdef NATRON_HAVE_GPU
-    // Solves frames 2 to 25 on the CPU, then again on the GPU, and compares each frame.
+    // Solves frames 2 to 25 on the CPU, then again on the GPU, and compares each frame. resident
+    // also expects every GPU frame after the first to go on from the particles left on the device.
     void expectGpuSolveMatchesTheCpu(GeoParticleSpaceEnum space,
                                      const NodePtr& middle = NodePtr(),
-                                     const NodePtr& last = NodePtr())
+                                     const NodePtr& last = NodePtr(),
+                                     bool resident = false)
     {
         NodePtr sim = sourceAndGravity(middle, last);
         ASSERT_TRUE(sim != NULL);
@@ -1913,8 +2086,14 @@ protected:
             if (::testing::Test::HasFatalFailure()) {
                 return;
             }
+            if (resident) {
+                EXPECT_EQ(frame > first, end->lastSolveProfile().residentHit) << what;
+            }
         }
         EXPECT_EQ((std::uint64_t)(last - first + 1), end->getGpuSolvedFrameCount());
+        if (resident) {
+            EXPECT_EQ((std::uint64_t)(last - first), end->getResidentFrameCount());
+        }
     }
 #endif // NATRON_HAVE_GPU
 
@@ -1968,6 +2147,30 @@ TEST_F(ParticleLoopGpuGraphTest, AttractToTargetsMatchesTheCpu)
             return;
         }
     }
+#endif
+}
+
+// A disabled emitter in the body passes the particles through on the GPU too: its Source input,
+// geometry without a GPU form, would otherwise send the block to the CPU.
+TEST_F(ParticleLoopGpuGraphTest, ADisabledEmitterPassesTheParticlesThrough)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    NodePtr disabledEmitter = add(PLUGINID_NATRON_PARTICLEEMIT);
+    NodePtr sphere = primitive(eGeoShapeSphere);
+    ASSERT_TRUE(disabledEmitter != NULL);
+    ASSERT_TRUE(sphere != NULL);
+    connectNodes(sphere, disabledEmitter, 1, true);
+    disabledEmitter->getDisabledKnob()->setValue(true);
+    expectGpuSolveMatchesTheCpu(eGeoParticleSpace3D, disabledEmitter);
+    if (::testing::Test::HasFatalFailure()) {
+        return;
+    }
+    const NodePtr upstream = disabledEmitter->getPreferredInputNode();
+    ASSERT_TRUE(upstream != NULL);
+    EXPECT_EQ(std::string(PLUGINID_NATRON_PARTICLEEMIT), upstream->getPluginID());
+    EXPECT_FALSE(upstream->isNodeDisabled());
 #endif
 }
 
@@ -2147,6 +2350,111 @@ TEST_F(ParticleLoopGpuGraphTest, AnAbortDoesNotWaitForAWrangleCompile)
     EXPECT_GT(result->pointCount(), (GeoIndex)0);
     EXPECT_GT(end->getGpuSolvedFrameCount(), 0u);
 #endif
+}
+
+TEST_F(ParticleLoopGpuGraphTest, ProfileCountsAFramesTransfers)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    NodePtr sim = sourceAndGravity();
+    ASSERT_TRUE(sim != NULL);
+    const std::shared_ptr<ParticleLoopEnd> end = solver(sim);
+    ASSERT_TRUE(end != NULL);
+    const int first = 2;
+    const int last = 3;
+
+    std::vector<ParticleSolveProfile> cpu;
+    for (int frame = first; frame <= last; ++frame) {
+        GeoDetailConstPtr result;
+        std::string error;
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, (double)frame, &result, &error)) << error;
+        ASSERT_TRUE(result != NULL);
+        const ParticleSolveProfile profile = end->lastSolveProfile();
+        EXPECT_EQ(frame, profile.frame);
+        EXPECT_FALSE(profile.gpu);
+        EXPECT_EQ(2, profile.substeps);
+        EXPECT_EQ((std::uint64_t)result->pointCount(), profile.live);
+        EXPECT_GT(profile.totalMs, 0.);
+        cpu.push_back(profile);
+    }
+    EXPECT_GT(cpu.front().births, 0u);
+
+    ForcedGpuContext gpu;
+    if (!gpu.installed()) {
+        reportNoGpu(gpu.reason());
+
+        return;
+    }
+    ForcedGpuPlacement placement;
+    end->resetSimulation();
+    for (int frame = first; frame <= last; ++frame) {
+        GeoDetailConstPtr result;
+        std::string error;
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, (double)frame, &result, &error)) << error;
+        ASSERT_TRUE(result != NULL);
+        const ParticleSolveProfile profile = end->lastSolveProfile();
+        const std::string what = "frame " + std::to_string(frame);
+        EXPECT_EQ(frame, profile.frame) << what;
+        EXPECT_TRUE(profile.gpu) << what;
+        EXPECT_EQ(2, profile.substeps) << what;
+        EXPECT_EQ(cpu[(std::size_t)(frame - first)].births, profile.births) << what;
+        EXPECT_EQ((std::uint64_t)result->pointCount(), profile.live) << what;
+        EXPECT_GT(profile.transfers.uploadBytes, 0u) << what;
+        EXPECT_GT(profile.transfers.readbackBytes, 0u) << what;
+        EXPECT_GE(profile.submits, 2u) << what;
+        EXPECT_GE(profile.totalMs, profile.waitMs + profile.rebaseMs) << what;
+        EXPECT_EQ(1u, profile.rebases) << what;
+        EXPECT_EQ(frame > first, profile.residentHit) << what;
+    }
+    EXPECT_EQ((std::uint64_t)(last - first + 1), end->getGpuSolvedFrameCount());
+#endif
+}
+
+TEST_F(ParticleLoopGpuGraphTest, ProfileWritesJsonLines)
+{
+    const std::filesystem::path path = std::filesystem::temp_directory_path() / ("natron-particle-profile-" + std::to_string((long)::getpid()) + ".jsonl");
+    std::filesystem::remove(path);
+    struct ProfilePath {
+        explicit ProfilePath(const std::string& to) { ParticleLoopEnd::setSolveProfilePathForTests(to); }
+        ~ProfilePath() { ParticleLoopEnd::setSolveProfilePathForTests(std::string()); }
+    } profilePath(path.string());
+
+    NodePtr sim = sourceAndGravity();
+    ASSERT_TRUE(sim != NULL);
+    const int first = 2;
+    const int last = 3;
+    for (int frame = first; frame <= last; ++frame) {
+        GeoDetailConstPtr result;
+        std::string error;
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, (double)frame, &result, &error)) << error;
+        ASSERT_TRUE(result != NULL);
+    }
+
+    std::ifstream in(path);
+    ASSERT_TRUE(in.good()) << path.string();
+    std::vector<std::string> lines;
+    for (std::string line; std::getline(in, line);) {
+        lines.push_back(line);
+    }
+    in.close();
+    std::filesystem::remove(path);
+    ASSERT_EQ((std::size_t)(last - first + 1), lines.size());
+    const std::string node = sim->getFullyQualifiedName();
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        const std::string& line = lines[i];
+        ASSERT_FALSE(line.empty());
+        EXPECT_EQ('{', line.front()) << line;
+        EXPECT_EQ('}', line.back()) << line;
+        EXPECT_NE(std::string::npos, line.find("\"node\":\"" + node + "\"")) << line;
+        EXPECT_NE(std::string::npos, line.find("\"frame\":" + std::to_string(first + (int)i) + ",")) << line;
+        EXPECT_NE(std::string::npos, line.find("\"path\":\"cpu\"")) << line;
+        for (const char* key : { "live", "births", "substeps", "upload_bytes", "upload_ms", "readback_bytes", "readback_ms",
+                                 "sync_counts_calls", "sync_counts_ms", "submits", "wait_ms", "birth_cpu_ms", "birth_uploads", "birth_batches", "record_ms",
+                                 "total_ms", "resident_hit" }) {
+            EXPECT_NE(std::string::npos, line.find("\"" + std::string(key) + "\":")) << key << " in " << line;
+        }
+    }
 }
 
 namespace {
@@ -2995,5 +3303,1520 @@ TEST_F(ParticleLoopGpuGraphTest, AFailingEmitterKeepsTheSolveOnTheCpuUntilItsInp
     error.clear();
     ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, 2., &result, &error)) << error;
     EXPECT_GT(end->getGpuSolvedFrameCount(), 0u);
+#endif
+}
+
+TEST_F(ParticleLoopGpuTest, RebasedStateMatchesAFreshUpload)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    const SdfVec lo = { -0.5, -0.4, -0.6 };
+    const SdfVec hi = { 0.45, 0.5, 0.55 };
+    const std::shared_ptr<const GeoSdfField> boxField = sdfField(sdfBox(lo, hi, 0.3));
+    ASSERT_TRUE(boxField != NULL);
+    CollideCall call;
+    call.params.response = eGeoSdfCollideResponseKill;
+    call.params.colliderId = 7;
+    call.step = stillStep(boxField, eGeoParticleIntegratorSymplecticEuler);
+    const std::vector<GeoAttributeDesc> ensure = collideResidentAttributes();
+    NanoVdbDeviceGridCache grids;
+
+    const auto collideAndStep = [&](ParticleGpuState& state, GeoDetail* out) {
+        std::string error;
+        std::unique_ptr<gpu::GpuRecordContext> context;
+        gpu::GpuStatus st = runtime->runtime().newRecordContext(context);
+        ASSERT_TRUE(bool(st) && context != nullptr) << st.message;
+        ASSERT_EQ(eParticleGpuDone, ParticleCollide::recordGpu(state, *context, call.params, call.step, true, &grids, &error)) << error;
+        ASSERT_EQ(eParticleGpuDone, state.recordStep(*context, call.step.integrator, (float)call.step.seconds, false, &error)) << error;
+        st = context->submitAndWait();
+        ASSERT_TRUE(bool(st)) << st.message;
+        GeoDetail read;
+        ASSERT_TRUE(state.readback(&read, &error)) << error;
+        GeoDetailBuilder ended { std::move(read) };
+        geoSdfCollideEndStep(ended);
+        *out = ended.finish();
+    };
+
+    std::string error;
+    std::unique_ptr<ParticleGpuState> state = ParticleGpuState::upload(runtime->runtime(), collideParticles(lo, hi, 30.), &error, ensure);
+    ASSERT_TRUE(state != nullptr) << error;
+
+    // Births: new particles after the uploaded ones, as an emitter appends them.
+    GeoDetailBuilder births { GeoDetail(state->source()) };
+    const GeoIndex old = births.detail().pointCount();
+    const GeoIndex born = 500;
+    const GeoOffset first = births.appendPoints(born);
+    GeoAttribute* ids = births.attributeForWriting(eGeoAttribClassPoint, kGeoParticleAttrId);
+    GeoAttribute* velocities = births.attributeForWriting(eGeoAttribClassPoint, kGeoParticleAttrVelocity);
+    ASSERT_TRUE(ids != nullptr && velocities != nullptr);
+    for (GeoIndex i = 0; i < born; ++i) {
+        const std::size_t offset = (std::size_t)(first + i);
+        births.setPointPosition((GeoOffset)offset, -1.2 + 0.004 * i, 0.05 * (i % 7), 0.1);
+        const float velocity[3] = { 12.f, 0.f, 0.f };
+        velocities->setTuple<float>(offset, std::span<const float>(velocity, 3));
+        ids->set<std::int32_t>(offset, (std::int32_t)(old + i));
+    }
+    ASSERT_EQ(eParticleGpuAppended, state->append(births.finish(), &error)) << error;
+
+    GeoDetail output;
+    collideAndStep(*state, &output);
+    if (::testing::Test::HasFatalFailure()) {
+        return;
+    }
+    ASSERT_LT(output.pointCount(), old + born);
+
+    ASSERT_TRUE(state->rebase(output, ensure, std::function<bool()>(), &error)) << error;
+    EXPECT_EQ(output.pointCount(), state->source().pointCount());
+    std::unique_ptr<ParticleGpuState> fresh = ParticleGpuState::upload(runtime->runtime(), output, &error, ensure);
+    ASSERT_TRUE(fresh != nullptr) << error;
+
+    GeoDetail rebased;
+    collideAndStep(*state, &rebased);
+    GeoDetail uploaded;
+    collideAndStep(*fresh, &uploaded);
+    if (::testing::Test::HasFatalFailure()) {
+        return;
+    }
+    expectSameParticles(uploaded, rebased, "rebased");
+    EXPECT_EQ(uploaded.contentHash(), rebased.contentHash());
+#endif
+}
+
+TEST_F(ParticleLoopGpuTest, AnIdleStateIsEvictedUnderPressure)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    const GeoDetail source = makeParticles();
+    std::string error;
+    std::unique_ptr<ParticleGpuState> kept = ParticleGpuState::upload(runtime->runtime(), source, &error);
+    ASSERT_TRUE(kept != nullptr) << error;
+    EXPECT_GT(kept->deviceBytes(), 0u);
+    bool keptEvicted = false;
+    kept->markIdle([&keptEvicted] { keptEvicted = true; });
+    EXPECT_TRUE(kept->takeFromIdle());
+    EXPECT_FALSE(keptEvicted);
+
+    std::unique_ptr<ParticleGpuState> idle = ParticleGpuState::upload(runtime->runtime(), source, &error);
+    ASSERT_TRUE(idle != nullptr) << error;
+    int evictions = 0;
+    idle->markIdle([&evictions] { ++evictions; });
+    // Beyond the pooled free buffers, which the pool gives back before asking any owner.
+    (void)runtime->runtime().pool().evict(runtime->runtime().pool().stats().pooledBytes + idle->deviceBytes());
+    EXPECT_EQ(1, evictions);
+    EXPECT_FALSE(idle->takeFromIdle());
+    EXPECT_FALSE(keptEvicted);
+    idle.reset();
+
+    GeoDetail read;
+    EXPECT_TRUE(kept->readback(&read, &error)) << error;
+#endif
+}
+
+TEST_F(ParticleLoopGpuGraphTest, AForwardSolveUploadsOnce)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    ForcedGpuContext gpu;
+    if (!gpu.installed()) {
+        reportNoGpu(gpu.reason());
+
+        return;
+    }
+    ForcedGpuPlacement placement;
+    NodePtr sim = sourceAndGravity();
+    ASSERT_TRUE(sim != NULL);
+    const std::shared_ptr<ParticleLoopEnd> end = solver(sim);
+    ASSERT_TRUE(end != NULL);
+
+    // The first frame goes up from the start frame, which has no particles: its bytes per birth
+    // bound those of every later frame, which uploads its births only.
+    const int first = 2;
+    const int last = 10;
+    std::uint64_t perBirth = 0;
+    std::uint64_t previousLive = 0;
+    for (int frame = first; frame <= last; ++frame) {
+        GeoDetailConstPtr result;
+        std::string error;
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, (double)frame, &result, &error)) << error;
+        ASSERT_TRUE(result != NULL);
+        const ParticleSolveProfile profile = end->lastSolveProfile();
+        const std::string what = "frame " + std::to_string(frame);
+        ASSERT_TRUE(profile.gpu) << what;
+        ASSERT_GT(profile.births, 0u) << what;
+        if (frame == first) {
+            EXPECT_FALSE(profile.residentHit) << what;
+            perBirth = (profile.transfers.uploadBytes + profile.births - 1) / profile.births;
+        } else {
+            EXPECT_TRUE(profile.residentHit) << what;
+            EXPECT_LE(profile.transfers.uploadBytes, profile.births * perBirth + 256) << what;
+            EXPECT_GT(previousLive * perBirth, (std::uint64_t)256) << what;
+        }
+        previousLive = profile.live;
+    }
+    EXPECT_EQ((std::uint64_t)(last - first), end->getResidentFrameCount());
+    EXPECT_EQ(1u, end->getResidentViewCount());
+
+    // A walk over several frames goes on from the device too.
+    GeoDetailConstPtr result;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, (double)(last + 4), &result, &error)) << error;
+    EXPECT_EQ((std::uint64_t)(last + 4 - first), end->getResidentFrameCount());
+    EXPECT_EQ(end->getGpuAttemptedFrameCount() - 1, end->getResidentFrameCount());
+#endif
+}
+
+TEST_F(ParticleLoopGpuGraphTest, ResidentFramesMatchTheCpu)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    NodePtr collide = add(PLUGINID_NATRON_PARTICLECOLLIDE);
+    NodePtr cube = primitive(eGeoShapeCube);
+    ASSERT_TRUE(collide != NULL && cube != NULL);
+    NodePtr rising = wrangle(cube, "@P.x = 3.0 * @P.x; @P.z = 3.0 * @P.z; @P.y = 0.01 * @Frame - 0.35 + 2.0 * (@P.y - 0.5);");
+    ASSERT_TRUE(rising != NULL);
+    connectNodes(rising, collide, 1, true);
+    setDouble(collide, kParticleCollideParamVoxelSize, 0.1);
+    setDouble(collide, kParticleCollideParamFriction, 0.3);
+    expectGpuSolveMatchesTheCpu(eGeoParticleSpace3D, NodePtr(), collide, true);
+#endif
+}
+
+TEST_F(ParticleLoopGpuGraphTest, ScrubbingBackUploadsAgain)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    ForcedGpuContext gpu;
+    if (!gpu.installed()) {
+        reportNoGpu(gpu.reason());
+
+        return;
+    }
+    ForcedGpuPlacement placement;
+    NodePtr sim = sourceAndGravity();
+    ASSERT_TRUE(sim != NULL);
+    // Without the cache, going back solves again from the start frame.
+    KnobBoolPtr cacheSimulation = std::dynamic_pointer_cast<KnobBool>(sim->getKnobByName(kGeoSolverEndParamCacheSimulation));
+    ASSERT_TRUE(cacheSimulation != NULL);
+    cacheSimulation->setValue(false);
+    const std::shared_ptr<ParticleLoopEnd> end = solver(sim);
+    ASSERT_TRUE(end != NULL);
+
+    const auto uploads = [&end]() { return end->getGpuAttemptedFrameCount() - end->getResidentFrameCount(); };
+    GeoDetailConstPtr forward;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, 4., &forward, &error)) << error;
+    ASSERT_TRUE(forward != NULL);
+    GeoDetailConstPtr ahead;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, 6., &ahead, &error)) << error;
+    EXPECT_EQ(1u, uploads());
+
+    GeoDetailConstPtr back;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, 4., &back, &error)) << error;
+    ASSERT_TRUE(back != NULL);
+    EXPECT_EQ(2u, uploads());
+    EXPECT_TRUE(end->lastSolveProfile().residentHit);
+    expectSameParticles(defragmented(*forward), defragmented(*back), "frame 4 again");
+#endif
+}
+
+TEST_F(ParticleLoopGpuGraphTest, ResetSimulationDropsTheResidentState)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    ForcedGpuContext gpu;
+    if (!gpu.installed()) {
+        reportNoGpu(gpu.reason());
+
+        return;
+    }
+    ForcedGpuPlacement placement;
+    NodePtr sim = sourceAndGravity();
+    ASSERT_TRUE(sim != NULL);
+    const std::shared_ptr<ParticleLoopEnd> end = solver(sim);
+    ASSERT_TRUE(end != NULL);
+
+    GeoDetailConstPtr result;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, 4., &result, &error)) << error;
+    EXPECT_EQ(1u, end->getResidentViewCount());
+    end->resetSimulation();
+    EXPECT_EQ(0u, end->getResidentViewCount());
+
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, 4., &result, &error)) << error;
+    EXPECT_EQ(2u, end->getGpuAttemptedFrameCount() - end->getResidentFrameCount());
+    EXPECT_EQ(1u, end->getResidentViewCount());
+#endif
+}
+
+TEST_F(ParticleLoopGpuGraphTest, AnUpstreamEditDropsTheResidentState)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    NodePtr push = add(PLUGINID_NATRON_PARTICLEWRANGLE);
+    ASSERT_TRUE(push != NULL);
+    setString(push, kGeoWrangleParamSnippet, "v@force.x += 1.0;");
+    NodePtr sim = sourceAndGravity(push);
+    ASSERT_TRUE(sim != NULL);
+    const std::shared_ptr<ParticleLoopEnd> end = solver(sim);
+    ASSERT_TRUE(end != NULL);
+    const int last = 6;
+
+    // The edited body's frames on the CPU.
+    setString(push, kGeoWrangleParamSnippet, "v@force.x += 3.0;");
+    std::vector<GeoDetail> cpu;
+    for (int frame = 2; frame <= last; ++frame) {
+        GeoDetailConstPtr result;
+        std::string error;
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, (double)frame, &result, &error)) << error;
+        ASSERT_TRUE(result != NULL);
+        cpu.push_back(defragmented(*result));
+    }
+    setString(push, kGeoWrangleParamSnippet, "v@force.x += 1.0;");
+
+    ForcedGpuContext gpu;
+    if (!gpu.installed()) {
+        reportNoGpu(gpu.reason());
+
+        return;
+    }
+    ForcedGpuPlacement placement;
+    end->resetSimulation();
+    for (int frame = 2; frame <= 4; ++frame) {
+        GeoDetailConstPtr result;
+        std::string error;
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, (double)frame, &result, &error)) << error;
+    }
+    ASSERT_EQ(3u, end->getGpuSolvedFrameCount());
+    EXPECT_EQ(1u, end->getResidentViewCount());
+
+    setString(push, kGeoWrangleParamSnippet, "v@force.x += 3.0;");
+    for (int frame = 2; frame <= last; ++frame) {
+        GeoDetailConstPtr result;
+        std::string error;
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, (double)frame, &result, &error)) << error;
+        ASSERT_TRUE(result != NULL);
+        const std::string what = "frame " + std::to_string(frame);
+        expectSameParticles(cpu[(std::size_t)(frame - 2)], defragmented(*result), what);
+        EXPECT_EQ(frame > 2, end->lastSolveProfile().residentHit) << what;
+    }
+    EXPECT_EQ(2u, end->getGpuAttemptedFrameCount() - end->getResidentFrameCount());
+#endif
+}
+
+TEST_F(ParticleLoopGpuGraphTest, AnAbortDropsTheResidentState)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    ForcedGpuContext gpu;
+    if (!gpu.installed()) {
+        reportNoGpu(gpu.reason());
+
+        return;
+    }
+    ForcedGpuPlacement placement;
+    NodePtr sim = sourceAndGravity();
+    ASSERT_TRUE(sim != NULL);
+    setInt(sim, kGeoSolverEndParamSubsteps, 4);
+    const std::shared_ptr<ParticleLoopEnd> end = solver(sim);
+    ASSERT_TRUE(end != NULL);
+
+    AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+    std::atomic<bool> done(false);
+    std::thread aborter([&]() {
+        while (!done.load() && (end->getGpuSolvedFrameCount() < 10)) {
+            std::this_thread::yield();
+        }
+        abortInfo->setAborted();
+    });
+    GeoDetailConstPtr result;
+    std::string error;
+    const EffectInstance::RenderRoIRetCode code = pull(sim, 3000., &result, &error, abortInfo);
+    done = true;
+    aborter.join();
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeAborted, code) << error;
+    // The frame the abort cut short took the particles off the device with it.
+    EXPECT_EQ(0u, end->getResidentViewCount());
+
+    // The walk goes on from the last kept frame, uploading it, and gives what a solve that was
+    // never cut short gives.
+    const int kept = 1 + (int)end->getSolvedFrameCount();
+    const std::uint64_t uploads = end->getGpuAttemptedFrameCount() - end->getResidentFrameCount();
+    error.clear();
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, (double)(kept + 3), &result, &error)) << error;
+    ASSERT_TRUE(result != NULL);
+    EXPECT_EQ(uploads + 1, end->getGpuAttemptedFrameCount() - end->getResidentFrameCount());
+    const GeoDetail resumed = defragmented(*result);
+
+    end->resetSimulation();
+    error.clear();
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, (double)(kept + 3), &result, &error)) << error;
+    ASSERT_TRUE(result != NULL);
+    expectSameParticles(defragmented(*result), resumed, "resumed");
+#endif
+}
+
+TEST_F(ParticleLoopGpuGraphTest, TwoSolversShareTheDevice)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    NodePtr push = add(PLUGINID_NATRON_PARTICLEWRANGLE);
+    ASSERT_TRUE(push != NULL);
+    setString(push, kGeoWrangleParamSnippet, "v@force.z += 2.0;");
+    const NodePtr sims[2] = { sourceAndGravity(), sourceAndGravity(push) };
+    ASSERT_TRUE(sims[0] != NULL && sims[1] != NULL);
+    const std::shared_ptr<ParticleLoopEnd> ends[2] = { solver(sims[0]), solver(sims[1]) };
+    ASSERT_TRUE(ends[0] != NULL && ends[1] != NULL);
+    const int first = 2;
+    const int last = 10;
+
+    std::vector<GeoDetail> cpu[2];
+    for (int i = 0; i < 2; ++i) {
+        for (int frame = first; frame <= last; ++frame) {
+            GeoDetailConstPtr result;
+            std::string error;
+            ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sims[i], (double)frame, &result, &error)) << error;
+            ASSERT_TRUE(result != NULL);
+            cpu[i].push_back(defragmented(*result));
+        }
+    }
+
+    ForcedGpuContext gpu;
+    if (!gpu.installed()) {
+        reportNoGpu(gpu.reason());
+
+        return;
+    }
+    ForcedGpuPlacement placement;
+    ends[0]->resetSimulation();
+    ends[1]->resetSimulation();
+    for (int frame = first; frame <= last; ++frame) {
+        for (int i = 0; i < 2; ++i) {
+            GeoDetailConstPtr result;
+            std::string error;
+            ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sims[i], (double)frame, &result, &error)) << error;
+            ASSERT_TRUE(result != NULL);
+            const std::string what = "solver " + std::to_string(i) + " frame " + std::to_string(frame);
+            expectSameParticles(cpu[i][(std::size_t)(frame - first)], defragmented(*result), what);
+            if (::testing::Test::HasFatalFailure()) {
+                return;
+            }
+        }
+    }
+    for (int i = 0; i < 2; ++i) {
+        EXPECT_EQ((std::uint64_t)(last - first + 1), ends[i]->getGpuSolvedFrameCount()) << i;
+        EXPECT_EQ((std::uint64_t)(last - first), ends[i]->getResidentFrameCount()) << i;
+        EXPECT_EQ(1u, ends[i]->getResidentViewCount()) << i;
+    }
+#endif
+}
+
+#ifdef NATRON_HAVE_GPU
+namespace {
+
+// Steps source once on the device, appends born particles to it there without reading it back,
+// and compares the particles read back with the stepped particles read back and the births
+// appended on the host. growth also expects a chunk to have grown.
+void
+expectBirthsAppendOnTheDevice(gpu::GpuRuntime& runtime,
+                              const GeoDetail& source,
+                              GeoIndex born,
+                              bool growth,
+                              const std::string& what)
+{
+    const float dt = 0.04f;
+    std::string error;
+    GeoDetail stepped;
+    {
+        std::unique_ptr<ParticleGpuState> reference = ParticleGpuState::upload(runtime, source, &error);
+        ASSERT_TRUE(reference != nullptr) << what << ": " << error;
+        ASSERT_EQ(eParticleGpuDone, reference->step(eGeoParticleIntegratorSymplecticEuler, dt, false, std::function<bool()>(), &error)) << what << ": " << error;
+        ASSERT_TRUE(reference->readback(&stepped, &error)) << what << ": " << error;
+    }
+    ASSERT_LT(stepped.pointCount(), source.pointCount()) << what;
+
+    std::unique_ptr<ParticleGpuState> state = ParticleGpuState::upload(runtime, source, &error);
+    ASSERT_TRUE(state != nullptr) << what << ": " << error;
+    ASSERT_EQ(eParticleGpuDone, state->step(eGeoParticleIntegratorSymplecticEuler, dt, false, std::function<bool()>(), &error)) << what << ": " << error;
+    std::size_t capacity = 0;
+    for (std::size_t c = 0; c < state->chunkCount(); ++c) {
+        capacity += state->chunk(c).capacity;
+    }
+    const std::size_t chunks = state->chunkCount();
+
+    GeoDetailBuilder schema { state->birthSchema() };
+    ASSERT_EQ((GeoIndex)0, schema.detail().pointCount()) << what;
+    const GeoOffset first = schema.appendPoints(born);
+    GeoAttribute* flavour = schema.attributeForWriting(eGeoAttribClassPoint, "flavour");
+    GeoAttribute* temperature = schema.attributeForWriting(eGeoAttribClassPoint, "temperature");
+    ASSERT_TRUE(flavour != nullptr && temperature != nullptr) << what;
+    for (GeoIndex i = 0; i < born; ++i) {
+        const std::size_t offset = (std::size_t)(first + i);
+        schema.setPointPosition((GeoOffset)offset, 0.001 * (double)i, -0.002 * (double)i, 0.5);
+        flavour->set<std::int32_t>(offset, (std::int32_t)(1000000 + i));
+        temperature->set<float>(offset, (float)i);
+    }
+    const GeoDetail births = schema.finish();
+
+    GeoDetail expected;
+    {
+        GeoDetailBuilder host { defragmented(stepped) };
+        const GeoOffset at = host.appendPoints(born);
+        std::vector<std::pair<GeoOffset, GeoOffset>> pairs((std::size_t)born);
+        for (GeoIndex i = 0; i < born; ++i) {
+            pairs[(std::size_t)i] = std::make_pair(at + (GeoOffset)i, first + (GeoOffset)i);
+        }
+        geoCopyElements(host, births, eGeoAttribClassPoint, std::span<const std::pair<GeoOffset, GeoOffset>>(pairs));
+        expected = host.finish();
+    }
+
+    std::unique_ptr<gpu::GpuRecordContext> context;
+    gpu::GpuStatus st = runtime.newRecordContext(context);
+    ASSERT_TRUE(bool(st) && context != nullptr) << what << ": " << st.message;
+    std::vector<gpu::TimelineValue> uploads;
+    ASSERT_EQ(eParticleGpuAppended, state->appendBirths(*context, births, &uploads, &error)) << what << ": " << error;
+    EXPECT_FALSE(uploads.empty()) << what;
+    for (const gpu::TimelineValue& upload : uploads) {
+        st = runtime.wait(upload);
+        ASSERT_TRUE(bool(st)) << what << ": " << st.message;
+    }
+    st = context->submitAndWait();
+    ASSERT_TRUE(bool(st)) << what << ": " << st.message;
+    EXPECT_EQ(0u, state->profile().syncCountsCalls) << what;
+    EXPECT_EQ(source.pointCount() + born, state->source().pointCount()) << what;
+    if (growth) {
+        std::size_t grown = 0;
+        for (std::size_t c = 0; c < state->chunkCount(); ++c) {
+            grown += state->chunk(c).capacity;
+        }
+        EXPECT_GT(grown, capacity) << what;
+        EXPECT_EQ(chunks, state->chunkCount()) << what;
+    }
+
+    GeoDetail got;
+    ASSERT_TRUE(state->readback(&got, &error)) << what << ": " << error;
+    EXPECT_EQ(1u, state->profile().syncCountsCalls) << what;
+    expectSameParticles(defragmented(expected), defragmented(got), what);
+}
+
+} // namespace
+#endif // NATRON_HAVE_GPU
+
+TEST_F(ParticleLoopGpuTest, BirthsAppendAfterTheLiveParticlesWithoutSyncingCounts)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    expectBirthsAppendOnTheDevice(runtime->runtime(), makeParticles(), 37, false, "few births");
+#endif
+}
+
+TEST_F(ParticleLoopGpuTest, GrowthCopiesOnTheDevice)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    expectBirthsAppendOnTheDevice(runtime->runtime(), makeParticles(), 3 * kGeoPageSize + 17, true, "growth");
+#endif
+}
+
+TEST_F(ParticleLoopGpuTest, BirthsSpillIntoNewChunks)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    const GeoDetail source = makeParticles();
+    std::string error;
+    std::size_t columns = 0;
+    {
+        std::unique_ptr<ParticleGpuState> whole = ParticleGpuState::upload(runtime->runtime(), source, &error);
+        ASSERT_TRUE(whole != nullptr) << error;
+        columns = whole->columns().size();
+    }
+    const std::uint64_t pageBytes = std::uint64_t(columns) * 4u * kGeoPageSize;
+    std::uint64_t limit = pageBytes;
+    while (gpu::largestSizeWithin(limit) < pageBytes) {
+        limit += pageBytes / 8 + 1;
+    }
+    gpu::GpuRecordContext::setMaxStorageBufferBytesForTests(limit);
+    expectBirthsAppendOnTheDevice(runtime->runtime(), source, 2 * kGeoPageSize + 5, false, "chunked");
+    gpu::GpuRecordContext::setMaxStorageBufferBytesForTests(0);
+#endif
+}
+
+TEST_F(ParticleLoopGpuTest, BirthsBringingAnAttributeAreRefused)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    std::string error;
+    std::unique_ptr<ParticleGpuState> state = ParticleGpuState::upload(runtime->runtime(), makeParticles(), &error);
+    ASSERT_TRUE(state != nullptr) << error;
+    const GeoIndex before = state->source().pointCount();
+    GeoDetailBuilder schema { state->birthSchema() };
+    schema.appendPoints(4);
+    addPointAttribute(schema, "brandnew", eGeoStorageFloat32, 1);
+    std::unique_ptr<gpu::GpuRecordContext> context;
+    gpu::GpuStatus st = runtime->runtime().newRecordContext(context);
+    ASSERT_TRUE(bool(st) && context != nullptr) << st.message;
+    std::vector<gpu::TimelineValue> uploads;
+    EXPECT_EQ(eParticleGpuAppendColumns, state->appendBirths(*context, schema.finish(), &uploads, &error)) << error;
+    EXPECT_TRUE(uploads.empty());
+    EXPECT_EQ(before, state->source().pointCount());
+    st = context->submitAndWait();
+    EXPECT_TRUE(bool(st)) << st.message;
+#endif
+}
+
+// The emitter's births go up without reading the particles back: the frame's only wait is for its
+// readback, and the only count sync the readback's own. Frame 2 is exempt: its births bring life
+// and pscale, which the empty start frame lacks, so they join the particles read back.
+TEST_F(ParticleLoopGpuGraphTest, TheEmitterPathWaitsOncePerFrame)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    ForcedGpuContext gpu;
+    if (!gpu.installed()) {
+        reportNoGpu(gpu.reason());
+
+        return;
+    }
+    ForcedGpuPlacement placement;
+    NodePtr sim = sourceAndGravity();
+    ASSERT_TRUE(sim != NULL);
+    setInt(sim, kGeoSolverEndParamSubsteps, 4);
+    const std::shared_ptr<ParticleLoopEnd> end = solver(sim);
+    ASSERT_TRUE(end != NULL);
+    for (int frame = 2; frame <= 6; ++frame) {
+        GeoDetailConstPtr result;
+        std::string error;
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, (double)frame, &result, &error)) << error;
+        ASSERT_TRUE(result != NULL);
+        const ParticleSolveProfile profile = end->lastSolveProfile();
+        const std::string what = "frame " + std::to_string(frame);
+        EXPECT_TRUE(profile.gpu) << what;
+        EXPECT_GT(profile.births, 0u) << what;
+        if (frame == 2) {
+            continue;
+        }
+        EXPECT_EQ(1u, profile.waits) << what;
+        EXPECT_EQ(1u, profile.transfers.syncCountsCalls) << what;
+        EXPECT_EQ(4u, profile.submits) << what;
+    }
+    EXPECT_EQ(5u, end->getGpuSolvedFrameCount());
+#endif
+}
+
+TEST_F(ParticleLoopGpuGraphTest, AnAbortDuringBirthsStopsPromptly)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    ForcedGpuContext gpu;
+    if (!gpu.installed()) {
+        reportNoGpu(gpu.reason());
+
+        return;
+    }
+    ForcedGpuPlacement placement;
+    NodePtr sim = sourceAndGravity();
+    ASSERT_TRUE(sim != NULL);
+    setInt(sim, kGeoSolverEndParamSubsteps, 8);
+    const std::shared_ptr<ParticleLoopEnd> end = solver(sim);
+    ASSERT_TRUE(end != NULL);
+
+    AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+    std::atomic<bool> done(false);
+    std::chrono::steady_clock::time_point abortedAt;
+    std::thread aborter([&]() {
+        while (!done.load() && (end->getGpuSolvedFrameCount() < 5)) {
+            std::this_thread::yield();
+        }
+        abortedAt = std::chrono::steady_clock::now();
+        abortInfo->setAborted();
+    });
+    GeoDetailConstPtr result;
+    std::string error;
+    const EffectInstance::RenderRoIRetCode code = pull(sim, 3000., &result, &error, abortInfo);
+    const std::chrono::steady_clock::time_point returned = std::chrono::steady_clock::now();
+    done = true;
+    aborter.join();
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeAborted, code) << error;
+    EXPECT_GE(end->getGpuSolvedFrameCount(), 5u);
+    const double abortMs = std::chrono::duration<double, std::milli>(returned - abortedAt).count();
+    EXPECT_LT(abortMs, 200.);
+#endif
+}
+
+#ifdef NATRON_HAVE_GPU
+namespace {
+
+// Keeps every particle substep submitted while it lives queued on the device, behind a timeline
+// value only it signals.
+class SubstepHold {
+public:
+    explicit SubstepHold(gpu::GpuDevice& device)
+        : _device(device)
+    {
+        if (!_device.createTimelineSemaphore(0, _semaphore).ok()) {
+            _semaphore = VK_NULL_HANDLE;
+
+            return;
+        }
+        const gpu::TimelineValue until { _semaphore, 1 };
+        ParticleLoopEnd::holdSubstepsForTests(&until);
+    }
+
+    ~SubstepHold()
+    {
+        release();
+    }
+
+    SubstepHold(const SubstepHold&) = delete;
+    SubstepHold& operator=(const SubstepHold&) = delete;
+
+    bool created() const { return _semaphore != VK_NULL_HANDLE; }
+
+    void release()
+    {
+        if (_semaphore == VK_NULL_HANDLE) {
+            return;
+        }
+        ParticleLoopEnd::holdSubstepsForTests(nullptr);
+        VkSemaphoreSignalInfo si { VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO };
+        si.semaphore = _semaphore;
+        si.value = 1;
+        EXPECT_EQ(VK_SUCCESS, vkSignalSemaphore(_device.device(), &si));
+        _device.finishRetiring();
+        if (!_device.hasAbandonedWork()) {
+            vkDestroySemaphore(_device.device(), _semaphore, nullptr);
+        }
+        _semaphore = VK_NULL_HANDLE;
+    }
+
+private:
+    gpu::GpuDevice& _device;
+    VkSemaphore _semaphore = VK_NULL_HANDLE;
+};
+
+} // namespace
+#endif
+
+// A stop does not wait for the substeps the device has queued and not yet run: they are left to
+// finish on the device, which keeps what they use until then.
+TEST_F(ParticleLoopGpuGraphTest, AnAbortWithManySubstepsQueuedStopsPromptly)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    ForcedGpuContext gpu;
+    if (!gpu.installed()) {
+        reportNoGpu(gpu.reason());
+
+        return;
+    }
+    ForcedGpuPlacement placement;
+    NodePtr sim = sourceAndGravity();
+    ASSERT_TRUE(sim != NULL);
+    setInt(sim, kGeoSolverEndParamSubsteps, 64);
+    const std::shared_ptr<ParticleLoopEnd> end = solver(sim);
+    ASSERT_TRUE(end != NULL);
+    // Frame 4 then goes on from the particles left on the device, and its births bring no new
+    // attributes, so no substep of it waits before the frame's last.
+    for (int frame = 2; frame <= 3; ++frame) {
+        GeoDetailConstPtr result;
+        std::string error;
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, (double)frame, &result, &error)) << error;
+    }
+    const std::uint64_t solved = end->getGpuSolvedFrameCount();
+    ASSERT_EQ(2u, solved);
+    gpu::GpuRuntime* const runtime = appPTR->getGpuContext()->runtime();
+    ASSERT_TRUE(runtime != NULL);
+    gpu::GpuDevice& device = runtime->device();
+    SubstepHold hold(device);
+    ASSERT_TRUE(hold.created());
+
+    AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+    std::chrono::steady_clock::time_point abortedAt;
+    std::thread aborter([&]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        abortedAt = std::chrono::steady_clock::now();
+        abortInfo->setAborted();
+    });
+    GeoDetailConstPtr result;
+    std::string error;
+    const EffectInstance::RenderRoIRetCode code = pull(sim, 4., &result, &error, abortInfo);
+    const std::chrono::steady_clock::time_point returned = std::chrono::steady_clock::now();
+    aborter.join();
+    const bool retiring = device.hasRetiringWork();
+    hold.release();
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeAborted, code) << error;
+    EXPECT_EQ(solved, end->getGpuSolvedFrameCount());
+    EXPECT_TRUE(retiring);
+    EXPECT_FALSE(device.hasAbandonedWork());
+    const double abortMs = std::chrono::duration<double, std::milli>(returned - abortedAt).count();
+    EXPECT_LT(abortMs, 200.);
+
+    // The device stays usable: the next frame solves on it.
+    error.clear();
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, 4., &result, &error)) << error;
+    EXPECT_EQ(solved + 1, end->getGpuSolvedFrameCount());
+#endif
+}
+
+#ifdef NATRON_HAVE_GPU
+namespace {
+
+// Gives each substep's births as its substep comes for its lifetime.
+class PerSubstepBirths {
+public:
+    PerSubstepBirths()
+    {
+        ParticleLoopEnd::disableBirthBatchesForTests(true);
+    }
+
+    ~PerSubstepBirths()
+    {
+        ParticleLoopEnd::disableBirthBatchesForTests(false);
+    }
+
+    PerSubstepBirths(const PerSubstepBirths&) = delete;
+    PerSubstepBirths& operator=(const PerSubstepBirths&) = delete;
+};
+
+// Places every birth on the CPU, whose births alone match per-substep births bit for bit.
+class CpuBirths {
+public:
+    CpuBirths()
+    {
+        ParticleGpuBirthTables::disableForTests(true);
+    }
+
+    ~CpuBirths()
+    {
+        ParticleGpuBirthTables::disableForTests(false);
+    }
+
+    CpuBirths(const CpuBirths&) = delete;
+    CpuBirths& operator=(const CpuBirths&) = delete;
+};
+
+// Places births as on a device without 64-bit integers.
+class NoInt64Births {
+public:
+    NoInt64Births()
+    {
+        ParticleGpuBirthTables::disableInt64ForTests(true);
+    }
+
+    ~NoInt64Births()
+    {
+        ParticleGpuBirthTables::disableInt64ForTests(false);
+    }
+
+    NoInt64Births(const NoInt64Births&) = delete;
+    NoInt64Births& operator=(const NoInt64Births&) = delete;
+};
+
+// Every point attribute of got holds the very bits of expected's, NaNs included.
+void
+expectIdenticalParticles(const GeoDetail& expected,
+                         const GeoDetail& got,
+                         const std::string& what)
+{
+    ASSERT_EQ(expected.pointCount(), got.pointCount()) << what;
+    ASSERT_TRUE(pointAttributeNames(expected) == pointAttributeNames(got)) << what;
+    const std::size_t n = (std::size_t)expected.pointCount();
+    ASSERT_EQ(n, expected.elementOffsetSize(eGeoAttribClassPoint)) << what;
+    ASSERT_EQ(n, got.elementOffsetSize(eGeoAttribClassPoint)) << what;
+    for (std::size_t a = 0; a < expected.attributeCount(eGeoAttribClassPoint); ++a) {
+        const GeoAttribute& e = expected.attribute(eGeoAttribClassPoint, a);
+        const GeoAttribute* g = got.findAttribute(eGeoAttribClassPoint, e.name());
+        ASSERT_TRUE(g != nullptr) << what << ": " << e.name();
+        ASSERT_TRUE(e.desc() == g->desc()) << what << ": " << e.name();
+        const std::size_t values = n * (std::size_t)e.tupleSize();
+        if (e.storage() == eGeoStorageFloat32) {
+            std::vector<float> ev(values);
+            std::vector<float> gv(values);
+            e.copyDense<float>(0, n, std::span<float>(ev));
+            g->copyDense<float>(0, n, std::span<float>(gv));
+            std::size_t mismatches = 0;
+            for (std::size_t i = 0; i < values; ++i) {
+                std::uint32_t eb = 0;
+                std::uint32_t gb = 0;
+                std::memcpy(&eb, &ev[i], sizeof(eb));
+                std::memcpy(&gb, &gv[i], sizeof(gb));
+                mismatches += (eb != gb) ? 1u : 0u;
+            }
+            EXPECT_EQ(0u, mismatches) << what << ": " << e.name();
+        } else if (e.storage() == eGeoStorageInt32) {
+            std::vector<std::int32_t> ev(values);
+            std::vector<std::int32_t> gv(values);
+            e.copyDense<std::int32_t>(0, n, std::span<std::int32_t>(ev));
+            g->copyDense<std::int32_t>(0, n, std::span<std::int32_t>(gv));
+            EXPECT_TRUE(ev == gv) << what << ": " << e.name();
+        }
+    }
+}
+
+} // namespace
+#endif // NATRON_HAVE_GPU
+
+class ParticleBirthBatchTest
+    : public ParticleLoopGpuGraphTest {
+protected:
+#ifdef NATRON_HAVE_GPU
+    NodePtr emitter() const
+    {
+        for (const NodePtr& node : _nodes) {
+            if (node->getPluginID() == PLUGINID_NATRON_PARTICLEEMIT) {
+                return node;
+            }
+        }
+
+        return NodePtr();
+    }
+
+    // Solves frames first to last from a reset simulation, keeping each frame's particles and profile.
+    void solveFrames(const NodePtr& sim,
+                     int first,
+                     int last,
+                     std::vector<GeoDetail>* frames,
+                     std::vector<ParticleSolveProfile>* profiles)
+    {
+        const std::shared_ptr<ParticleLoopEnd> end = solver(sim);
+        ASSERT_TRUE(end != NULL);
+        end->resetSimulation();
+        frames->clear();
+        profiles->clear();
+        for (int frame = first; frame <= last; ++frame) {
+            GeoDetailConstPtr result;
+            std::string error;
+            ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, (double)frame, &result, &error)) << error;
+            ASSERT_TRUE(result != NULL);
+            frames->push_back(defragmented(*result));
+            profiles->push_back(end->lastSolveProfile());
+        }
+    }
+
+    /**
+     * @brief Solves frames 2 to 7 of sim on the CPU, on the GPU a substep's births at a time and on
+     * the GPU a frame's births at a time: the two GPU solves match bit for bit, and both the CPU.
+     * batchedFrames are the frames expected to give their births together. Frame 2 never is: its
+     * births bring life and pscale, which the empty start frame lacks, and births adding columns
+     * join the particles read back instead.
+     **/
+    void expectBatchesMatch(const NodePtr& sim,
+                            const std::set<int>& batchedFrames)
+    {
+        const int first = 2;
+        const int last = 7;
+        std::vector<GeoDetail> cpu;
+        std::vector<ParticleSolveProfile> cpuProfiles;
+        solveFrames(sim, first, last, &cpu, &cpuProfiles);
+        if (::testing::Test::HasFatalFailure()) {
+            return;
+        }
+        ASSERT_GT(cpu.back().pointCount(), (GeoIndex)0);
+
+        ForcedGpuContext gpu;
+        if (!gpu.installed()) {
+            reportNoGpu(gpu.reason());
+
+            return;
+        }
+        ForcedGpuPlacement placement;
+        CpuBirths cpuBirths;
+        std::vector<GeoDetail> perSubstep;
+        std::vector<ParticleSolveProfile> perSubstepProfiles;
+        {
+            PerSubstepBirths unbatched;
+            solveFrames(sim, first, last, &perSubstep, &perSubstepProfiles);
+        }
+        if (::testing::Test::HasFatalFailure()) {
+            return;
+        }
+        std::vector<GeoDetail> batched;
+        std::vector<ParticleSolveProfile> batchedProfiles;
+        solveFrames(sim, first, last, &batched, &batchedProfiles);
+        if (::testing::Test::HasFatalFailure()) {
+            return;
+        }
+        for (int frame = first; frame <= last; ++frame) {
+            const std::size_t i = (std::size_t)(frame - first);
+            const std::string what = "frame " + std::to_string(frame);
+            EXPECT_TRUE(perSubstepProfiles[i].gpu) << what;
+            EXPECT_TRUE(batchedProfiles[i].gpu) << what;
+            EXPECT_EQ(0u, perSubstepProfiles[i].birthBatches) << what;
+            EXPECT_EQ(batchedFrames.count(frame) ? 1u : 0u, batchedProfiles[i].birthBatches) << what;
+            EXPECT_EQ(cpuProfiles[i].births, batchedProfiles[i].births) << what;
+            EXPECT_EQ(perSubstepProfiles[i].births, batchedProfiles[i].births) << what;
+            expectIdenticalParticles(perSubstep[i], batched[i], what);
+            expectSameParticles(cpu[i], batched[i], what);
+            if (::testing::Test::HasFatalFailure()) {
+                return;
+            }
+        }
+    }
+#endif // NATRON_HAVE_GPU
+};
+
+TEST_F(ParticleBirthBatchTest, BatchedBirthsMatchPerSubstepBirths)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    NodePtr sim = sourceAndGravity();
+    ASSERT_TRUE(sim != NULL);
+    setInt(sim, kGeoSolverEndParamSubsteps, 8);
+    expectBatchesMatch(sim, { 3, 4, 5, 6, 7 });
+#endif
+}
+
+TEST_F(ParticleBirthBatchTest, AnAnimatedSourceBatchesAtEachSubstepTime)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    NodePtr sim = sourceAndGravity();
+    ASSERT_TRUE(sim != NULL);
+    setInt(sim, kGeoSolverEndParamSubsteps, 4);
+    const NodePtr source = emitter();
+    ASSERT_TRUE(source != NULL);
+    const NodePtr grid = source->getInput(1);
+    ASSERT_TRUE(grid != NULL);
+    KnobDoublePtr size = std::dynamic_pointer_cast<KnobDouble>(grid->getKnobByName(kGeoPrimitiveParamGridSize));
+    ASSERT_TRUE(size != NULL);
+    for (int frame = 1; frame <= 7; ++frame) {
+        for (int d = 0; d < 2; ++d) {
+            size->setValueAtTime((double)frame, 1. + 0.75 * (double)(frame - 1) * (double)(d + 1), ViewSpec::all(), d);
+        }
+    }
+    KnobDoublePtr rate = std::dynamic_pointer_cast<KnobDouble>(source->getKnobByName(kParticleEmitParamBirthRate));
+    ASSERT_TRUE(rate != NULL);
+    rate->setValueAtTime(1., 500., ViewSpec::all(), 0);
+    rate->setValueAtTime(7., 3000., ViewSpec::all(), 0);
+    expectBatchesMatch(sim, { 3, 4, 5, 6, 7 });
+#endif
+}
+
+TEST_F(ParticleBirthBatchTest, APlanChangingMidFrameBirthsPerSubstep)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    NodePtr sim = sourceAndGravity();
+    ASSERT_TRUE(sim != NULL);
+    setInt(sim, kGeoSolverEndParamSubsteps, 4);
+    const NodePtr source = emitter();
+    ASSERT_TRUE(source != NULL);
+    KnobBoolPtr disabled = source->getDisabledKnob();
+    ASSERT_TRUE(disabled != NULL);
+    // Frame 4's substeps run from 3.25 to 4: the emitter gives birth in its first two only. Frames
+    // 5 and 6 have no emitter, and frame 7 is the first to have it again throughout.
+    disabled->setValueAtTime(1., false, ViewSpec::all(), 0);
+    disabled->setValueAtTime(3.6, true, ViewSpec::all(), 0);
+    disabled->setValueAtTime(6.1, false, ViewSpec::all(), 0);
+    expectBatchesMatch(sim, { 3, 7 });
+#endif
+}
+
+// A frame's births go up in one upload, whatever its substeps. Frame 2's births add columns, as
+// expectBatchesMatch() tells, so only later frames count.
+TEST_F(ParticleBirthBatchTest, AFramesBirthsGoUpOnce)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    ForcedGpuContext gpu;
+    if (!gpu.installed()) {
+        reportNoGpu(gpu.reason());
+
+        return;
+    }
+    ForcedGpuPlacement placement;
+    CpuBirths cpuBirths;
+    NodePtr sim = sourceAndGravity();
+    ASSERT_TRUE(sim != NULL);
+    setInt(sim, kGeoSolverEndParamSubsteps, 8);
+    std::vector<GeoDetail> frames;
+    std::vector<ParticleSolveProfile> profiles;
+    solveFrames(sim, 2, 5, &frames, &profiles);
+    if (::testing::Test::HasFatalFailure()) {
+        return;
+    }
+    for (std::size_t i = 0; i < profiles.size(); ++i) {
+        const ParticleSolveProfile& profile = profiles[i];
+        const std::string what = "frame " + std::to_string(2 + (int)i);
+        EXPECT_TRUE(profile.gpu) << what;
+        EXPECT_GT(profile.births, 0u) << what;
+        if (i == 0) {
+            continue;
+        }
+        EXPECT_EQ(1u, profile.birthBatches) << what;
+        EXPECT_EQ(1u, profile.transfers.birthUploads) << what;
+    }
+
+    PerSubstepBirths unbatched;
+    solveFrames(sim, 2, 4, &frames, &profiles);
+    if (::testing::Test::HasFatalFailure()) {
+        return;
+    }
+    for (std::size_t i = 1; i < profiles.size(); ++i) {
+        const std::string what = "per substep, frame " + std::to_string(2 + (int)i);
+        EXPECT_EQ(0u, profiles[i].birthBatches) << what;
+        EXPECT_GE(profiles[i].transfers.birthUploads, 8u) << what;
+    }
+#endif
+}
+
+class ParticleGpuBirthTest
+    : public ParticleBirthBatchTest {
+protected:
+#ifdef NATRON_HAVE_GPU
+    static void setBool(const NodePtr& node,
+                        const char* name,
+                        bool value)
+    {
+        KnobBoolPtr knob = std::dynamic_pointer_cast<KnobBool>(node->getKnobByName(name));
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(value);
+    }
+
+    static void setDoubles(const NodePtr& node,
+                           const char* name,
+                           const std::vector<double>& values)
+    {
+        KnobDoublePtr knob = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(name));
+        ASSERT_TRUE(knob != NULL) << name;
+        for (std::size_t d = 0; d < values.size(); ++d) {
+            knob->setValue(values[d], ViewSpec::all(), (int)d);
+        }
+    }
+
+    // sourceAndGravity() over 4 substeps, its particles born by emission from source instead of the grid.
+    NodePtr birthsFrom(const NodePtr& source,
+                       ParticleEmitEmissionEnum emission,
+                       GeoParticleSpaceEnum space = eGeoParticleSpace3D)
+    {
+        NodePtr sim = sourceAndGravity();
+        const NodePtr emitterNode = emitter();
+
+        if (!sim || !source || !emitterNode) {
+            return NodePtr();
+        }
+        const NodePtr grid = emitterNode->getInput(1);
+        if (grid) {
+            disconnectNodes(grid, emitterNode, true);
+        }
+        connectNodes(source, emitterNode, 1, true);
+        setChoice(emitterNode, kParticleEmitParamEmissionType, (int)emission);
+        setInt(sim, kGeoSolverEndParamSubsteps, 4);
+        setChoice(sim, kParticleLoopEndParamSpace, (int)space);
+
+        return sim;
+    }
+
+    NodePtr sphereVolume(bool fog)
+    {
+        NodePtr sphere = primitive(eGeoShapeSphere);
+        NodePtr vdb = add(PLUGINID_NATRON_VDBFROMPOLYGONS);
+
+        if (!sphere || !vdb) {
+            return NodePtr();
+        }
+        connectNodes(sphere, vdb, 0, true);
+        setDouble(vdb, kVDBFromPolygonsParamVoxelSize, 0.05);
+        setBool(vdb, kVDBFromPolygonsParamDistanceVDB, !fog);
+        setBool(vdb, kVDBFromPolygonsParamFogVDB, fog);
+
+        return vdb;
+    }
+
+    static std::string persistentMessage(const NodePtr& node)
+    {
+        QString message;
+        int type = -1;
+
+        node->getPersistentMessage(&message, &type, false);
+
+        return std::to_string(type) + ": " + message.toStdString();
+    }
+
+    /**
+     * @brief Solves frames 2 to 11 of sim on the CPU, then on the GPU: every frame matches, the
+     * emitter tells the same, and the device placed every birth when onDevice, else none. Frame
+     * 2's births are placed on the CPU either way, since they add columns (see expectBatchesMatch()).
+     **/
+    void expectGpuBirthsMatchTheCpu(const NodePtr& sim,
+                                    bool onDevice)
+    {
+        const int first = 2;
+        const int last = 11;
+        const NodePtr emitterNode = emitter();
+        ASSERT_TRUE(emitterNode != NULL);
+        ParticleGpuBirthTables::clear();
+        std::vector<GeoDetail> cpu;
+        std::vector<ParticleSolveProfile> cpuProfiles;
+        solveFrames(sim, first, last, &cpu, &cpuProfiles);
+        if (::testing::Test::HasFatalFailure()) {
+            return;
+        }
+        ASSERT_GT(cpu.back().pointCount(), (GeoIndex)0);
+        const std::string cpuMessage = persistentMessage(emitterNode);
+
+        ForcedGpuContext gpu;
+        if (!gpu.installed()) {
+            reportNoGpu(gpu.reason());
+
+            return;
+        }
+        ForcedGpuPlacement placement;
+        std::vector<GeoDetail> frames;
+        std::vector<ParticleSolveProfile> profiles;
+        solveFrames(sim, first, last, &frames, &profiles);
+        if (::testing::Test::HasFatalFailure()) {
+            return;
+        }
+        for (int frame = first; frame <= last; ++frame) {
+            const std::size_t i = (std::size_t)(frame - first);
+            const std::string what = "frame " + std::to_string(frame);
+            const ParticleSolveProfile& profile = profiles[i];
+            EXPECT_TRUE(profile.gpu) << what;
+            EXPECT_GT(profile.births, 0u) << what;
+            EXPECT_EQ(cpuProfiles[i].births, profile.births) << what;
+            EXPECT_EQ((onDevice && (frame > first)) ? profile.births : 0u, profile.gpuBirths) << what;
+            EXPECT_TRUE(pointAttributeNames(cpu[i]) == pointAttributeNames(frames[i])) << what;
+            expectSameParticles(cpu[i], frames[i], what);
+            if (::testing::Test::HasFatalFailure()) {
+                return;
+            }
+        }
+        EXPECT_EQ(cpuMessage, persistentMessage(emitterNode));
+    }
+
+    // Solves sim on the GPU from frame 2, whose births add columns and so are placed on the CPU
+    // without a table, then one frame per entry of uploads, each placing every birth there and
+    // uploading as many tables as its entry.
+    void expectTableUploads(const NodePtr& sim,
+                            const std::vector<std::uint64_t>& uploads)
+    {
+        std::vector<GeoDetail> frames;
+        std::vector<ParticleSolveProfile> profiles;
+        solveFrames(sim, 2, 2 + (int)uploads.size(), &frames, &profiles);
+        if (::testing::Test::HasFatalFailure()) {
+            return;
+        }
+        for (std::size_t i = 0; i < profiles.size(); ++i) {
+            const std::string what = "frame " + std::to_string(2 + (int)i);
+            EXPECT_TRUE(profiles[i].gpu) << what;
+            EXPECT_GT(profiles[i].births, 0u) << what;
+            EXPECT_EQ((i == 0) ? 0u : profiles[i].births, profiles[i].gpuBirths) << what;
+            EXPECT_EQ((i == 0) ? 0u : uploads[i - 1], profiles[i].birthTableUploads) << what;
+        }
+    }
+#endif // NATRON_HAVE_GPU
+};
+
+TEST_F(ParticleGpuBirthTest, BirthTablesUploadOncePerSourceChange)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    ForcedGpuContext gpu;
+    if (!gpu.installed()) {
+        reportNoGpu(gpu.reason());
+
+        return;
+    }
+    ForcedGpuPlacement placement;
+    ParticleGpuBirthTables::clear();
+    NodePtr sim = sourceAndGravity();
+    ASSERT_TRUE(sim != NULL);
+    setInt(sim, kGeoSolverEndParamSubsteps, 4);
+    const std::uint64_t before = ParticleGpuBirthTables::uploadCount();
+    expectTableUploads(sim, { 1, 0, 0, 0 });
+    if (::testing::Test::HasFatalFailure()) {
+        return;
+    }
+    // Solving again from the start reads the table still there.
+    expectTableUploads(sim, { 0, 0, 0, 0 });
+    if (::testing::Test::HasFatalFailure()) {
+        return;
+    }
+    EXPECT_EQ(before + 1, ParticleGpuBirthTables::uploadCount());
+
+    const NodePtr source = emitter();
+    ASSERT_TRUE(source != NULL);
+    const NodePtr grid = source->getInput(1);
+    ASSERT_TRUE(grid != NULL);
+    setDoubles(grid, kGeoPrimitiveParamGridSize, { 2.5, 1.5 });
+    expectTableUploads(sim, { 1, 0, 0, 0 });
+    EXPECT_EQ(before + 2, ParticleGpuBirthTables::uploadCount());
+#endif
+}
+
+// Each solver's tables age by its own frames, so a still source keeps its table however many
+// other solvers give birth between two of its frames.
+TEST_F(ParticleGpuBirthTest, InterleavedSolversUploadOncePerSourceChange)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    ForcedGpuContext gpu;
+    if (!gpu.installed()) {
+        reportNoGpu(gpu.reason());
+
+        return;
+    }
+    ForcedGpuPlacement placement;
+    ParticleGpuBirthTables::clear();
+    const int kSolvers = 6;
+    std::vector<NodePtr> sims;
+    for (int i = 0; i < kSolvers; ++i) {
+        NodePtr sim = sourceAndGravity();
+        ASSERT_TRUE(sim != NULL);
+        setInt(sim, kGeoSolverEndParamSubsteps, 4);
+        const NodePtr gravity = sim->getInput(0);
+        ASSERT_TRUE(gravity != NULL);
+        const NodePtr source = gravity->getInput(0);
+        ASSERT_TRUE(source != NULL);
+        const NodePtr grid = source->getInput(1);
+        ASSERT_TRUE(grid != NULL);
+        // A source of its own, so that no two solvers share a table.
+        setDoubles(grid, kGeoPrimitiveParamGridSize, { 1. + 0.25 * (double)i, 1.5 });
+        sims.push_back(sim);
+    }
+    const std::uint64_t before = ParticleGpuBirthTables::uploadCount();
+    for (int frame = 2; frame <= 9; ++frame) {
+        for (int i = 0; i < kSolvers; ++i) {
+            GeoDetailConstPtr result;
+            std::string error;
+            ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sims[(std::size_t)i], (double)frame, &result, &error)) << error;
+            const std::shared_ptr<ParticleLoopEnd> end = solver(sims[(std::size_t)i]);
+            ASSERT_TRUE(end != NULL);
+            const ParticleSolveProfile profile = end->lastSolveProfile();
+            const std::string what = "solver " + std::to_string(i) + " frame " + std::to_string(frame);
+            EXPECT_TRUE(profile.gpu) << what;
+            // Frame 2's births add columns and are placed on the CPU, so frame 3 is the first to
+            // upload a table.
+            EXPECT_EQ((frame == 3) ? 1u : 0u, profile.birthTableUploads) << what;
+        }
+    }
+    EXPECT_EQ(before + (std::uint64_t)kSolvers, ParticleGpuBirthTables::uploadCount());
+#endif
+}
+
+TEST_F(ParticleGpuBirthTest, AnAnimatedSourceUploadsItsEndpointsPerFrame)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    ForcedGpuContext gpu;
+    if (!gpu.installed()) {
+        reportNoGpu(gpu.reason());
+
+        return;
+    }
+    ForcedGpuPlacement placement;
+    ParticleGpuBirthTables::clear();
+    NodePtr sim = sourceAndGravity();
+    ASSERT_TRUE(sim != NULL);
+    setInt(sim, kGeoSolverEndParamSubsteps, 4);
+    const NodePtr source = emitter();
+    ASSERT_TRUE(source != NULL);
+    const NodePtr grid = source->getInput(1);
+    ASSERT_TRUE(grid != NULL);
+    KnobDoublePtr size = std::dynamic_pointer_cast<KnobDouble>(grid->getKnobByName(kGeoPrimitiveParamGridSize));
+    ASSERT_TRUE(size != NULL);
+    for (int frame = 1; frame <= 7; ++frame) {
+        for (int d = 0; d < 2; ++d) {
+            size->setValueAtTime((double)frame, 1. + 0.5 * (double)(frame - 1) * (double)(d + 1), ViewSpec::all(), d);
+        }
+    }
+    std::vector<GeoDetail> frames;
+    std::vector<ParticleSolveProfile> profiles;
+    solveFrames(sim, 2, 7, &frames, &profiles);
+    if (::testing::Test::HasFatalFailure()) {
+        return;
+    }
+    // Each frame's births read the source at the frame before and at the frame, whose table the
+    // next frame reads again: every endpoint goes up once. Frame 2's births add columns and are
+    // placed on the CPU, so frame 3 is the first to upload tables.
+    ASSERT_FALSE(profiles.empty());
+    EXPECT_TRUE(profiles[0].gpu) << "frame 2";
+    EXPECT_EQ(0u, profiles[0].gpuBirths) << "frame 2";
+    EXPECT_EQ(0u, profiles[0].birthTableUploads) << "frame 2";
+    std::uint64_t total = 0;
+    for (std::size_t i = 1; i < profiles.size(); ++i) {
+        const std::string what = "frame " + std::to_string(2 + (int)i);
+        EXPECT_TRUE(profiles[i].gpu) << what;
+        EXPECT_GT(profiles[i].births, 0u) << what;
+        EXPECT_EQ(profiles[i].births, profiles[i].gpuBirths) << what;
+        EXPECT_GE(profiles[i].birthTableUploads, 1u) << what;
+        EXPECT_LE(profiles[i].birthTableUploads, i == 1 ? 2u : 1u) << what;
+        total += profiles[i].birthTableUploads;
+    }
+    EXPECT_EQ((std::uint64_t)profiles.size(), total);
+#endif
+}
+
+TEST_F(ParticleGpuBirthTest, GpuBirthsMatchTheCpuPoints)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    NodePtr sim = birthsFrom(primitive(eGeoShapeSphere), eParticleEmitEmissionPoints);
+    ASSERT_TRUE(sim != NULL);
+    setDoubles(emitter(), kParticleEmitParamVelocityVariance, { 0.5, 0.25, 0.75 });
+    expectGpuBirthsMatchTheCpu(sim, true);
+#endif
+}
+
+TEST_F(ParticleGpuBirthTest, GpuBirthsMatchTheCpuSurface)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    NodePtr sim = birthsFrom(primitive(eGeoShapeSphere), eParticleEmitEmissionSurface);
+    ASSERT_TRUE(sim != NULL);
+    setDoubles(emitter(), kParticleEmitParamVelocityVariance, { 0.5, 0.25, 0.75 });
+    expectGpuBirthsMatchTheCpu(sim, true);
+#endif
+}
+
+TEST_F(ParticleGpuBirthTest, GpuBirthsMatchTheCpuCurves)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    NodePtr curves = wrangle(NodePtr(),
+                             "int a = addpoint(0, {0, 0, 0});\n"
+                             "int b = addpoint(0, {2, 0, 0});\n"
+                             "int c = addpoint(0, {2, 1, 0.5});\n"
+                             "int d = addpoint(0, {-1, 1, 0});\n"
+                             "int q = addprim(0, \"polyline\", a, b);\n"
+                             "int v = addvertex(0, q, c);\n"
+                             "int r = addprim(0, \"polyline\", d, a);\n");
+    ASSERT_TRUE(curves != NULL);
+    setChoice(curves, kGeoWrangleParamRunOver, 3);
+    NodePtr sim = birthsFrom(curves, eParticleEmitEmissionCurves);
+    ASSERT_TRUE(sim != NULL);
+    expectGpuBirthsMatchTheCpu(sim, true);
+#endif
+}
+
+TEST_F(ParticleGpuBirthTest, GpuBirthsMatchTheCpuVolumeSdf)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    NodePtr sim = birthsFrom(sphereVolume(false), eParticleEmitEmissionVolume);
+    ASSERT_TRUE(sim != NULL);
+    setChoice(emitter(), kParticleEmitParamVolumeMode, (int)eParticleEmitVolumeInsideSdf);
+    expectGpuBirthsMatchTheCpu(sim, true);
+#endif
+}
+
+TEST_F(ParticleGpuBirthTest, GpuBirthsMatchTheCpuVolumeFog)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    NodePtr sim = birthsFrom(sphereVolume(true), eParticleEmitEmissionVolume);
+    ASSERT_TRUE(sim != NULL);
+    setChoice(emitter(), kParticleEmitParamVolumeMode, (int)eParticleEmitVolumeFogDensity);
+    expectGpuBirthsMatchTheCpu(sim, true);
+#endif
+}
+
+TEST_F(ParticleGpuBirthTest, GpuBirthsMatchTheCpuAffineVolume)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    NodePtr volume = sphereVolume(false);
+    NodePtr transform = add(PLUGINID_NATRON_GEOTRANSFORM);
+    ASSERT_TRUE(volume != NULL && transform != NULL);
+    connectNodes(volume, transform, 0, true);
+    setDoubles(transform, kGeoTransformParamTranslate, { 0.5, -0.25, 1. });
+    setDoubles(transform, kGeoTransformParamRotate, { 30., 20., 10. });
+    setDoubles(transform, kGeoTransformParamScale, { 1.5, 0.7, 1.2 });
+    NodePtr sim = birthsFrom(transform, eParticleEmitEmissionVolume);
+    ASSERT_TRUE(sim != NULL);
+    setChoice(emitter(), kParticleEmitParamVolumeMode, (int)eParticleEmitVolumeInsideSdf);
+    expectGpuBirthsMatchTheCpu(sim, true);
+#endif
+}
+
+TEST_F(ParticleGpuBirthTest, GpuBirthsMatchTheCpuIn2D)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    NodePtr sim = birthsFrom(primitive(eGeoShapeSphere), eParticleEmitEmissionSurface, eGeoParticleSpace2D);
+    ASSERT_TRUE(sim != NULL);
+    setDoubles(emitter(), kParticleEmitParamPixelVelocityVariance, { 20., 10. });
+    expectGpuBirthsMatchTheCpu(sim, true);
+#endif
+}
+
+TEST_F(ParticleGpuBirthTest, AnUnsupportedInheritedAttributeBirthsOnTheCpu)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    NodePtr tagged = wrangle(primitive(eGeoShapeGrid), "i@tag = @ptnum;");
+    ASSERT_TRUE(tagged != NULL);
+    NodePtr sim = birthsFrom(tagged, eParticleEmitEmissionPoints);
+    ASSERT_TRUE(sim != NULL);
+    setString(emitter(), kParticleEmitParamInheritAttributes, "tag");
+    expectGpuBirthsMatchTheCpu(sim, false);
+#endif
+}
+
+TEST_F(ParticleGpuBirthTest, NoInt64BirthsOnTheCpu)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    NoInt64Births noInt64;
+    NodePtr sim = sourceAndGravity();
+    ASSERT_TRUE(sim != NULL);
+    setInt(sim, kGeoSolverEndParamSubsteps, 4);
+    expectGpuBirthsMatchTheCpu(sim, false);
 #endif
 }

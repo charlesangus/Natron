@@ -27,13 +27,20 @@
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
+#include <chrono>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <QtCore/QString>
@@ -53,6 +60,7 @@
 #include "Engine/Nodes/Loop/GeoSolverBegin.h"
 #include "Engine/Nodes/Loop/LoopBlock.h"
 #include "Engine/Nodes/Particles/ParticleCollide.h"
+#include "Engine/Nodes/Particles/ParticleGpuBirthTables.h"
 #include "Engine/Nodes/Particles/ParticleGpuForm.h"
 #include "Engine/Nodes/Particles/ParticleInteract.h"
 #include "Engine/ParallelRenderArgs.h"
@@ -65,14 +73,206 @@
 
 NATRON_NAMESPACE_ENTER
 
+struct ParticleLoopEnd::ResidentParticles {
+    struct Slot {
+        std::unique_ptr<ParticleGpuState> state;
+        // The frame's output, as upload(output, ensure) would leave the state.
+        std::weak_ptr<const GeoDetail> result;
+        U64 hash = 0;
+        int frame = 0;
+        const void* runtime = nullptr;
+        std::vector<GeoAttributeDesc> ensure;
+        // Which keep this is: an eviction callback of an earlier keep of the same state, still
+        // running, must not drop this one.
+        std::uint64_t generation = 0;
+    };
+
+    std::mutex mutex;
+    std::map<int, Slot> views;
+    std::atomic<std::uint64_t> generations { 0 };
+
+    // Slots are handed out rather than destroyed under the lock, so their device memory is freed
+    // outside it.
+    Slot take(int view)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        const std::map<int, Slot>::iterator it = views.find(view);
+        if (it == views.end()) {
+            return Slot();
+        }
+        Slot taken = std::move(it->second);
+        views.erase(it);
+
+        return taken;
+    }
+
+    Slot takeIfHolding(int view,
+                       std::uint64_t generation)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        const std::map<int, Slot>::iterator it = views.find(view);
+        if ((it == views.end()) || (it->second.generation != generation)) {
+            return Slot();
+        }
+        Slot taken = std::move(it->second);
+        views.erase(it);
+
+        return taken;
+    }
+
+    template <typename Pred>
+    std::vector<Slot> takeAll(Pred pred)
+    {
+        std::vector<Slot> taken;
+        std::lock_guard<std::mutex> lock(mutex);
+        for (std::map<int, Slot>::iterator it = views.begin(); it != views.end();) {
+            if (pred(it->second)) {
+                taken.push_back(std::move(it->second));
+                it = views.erase(it);
+            } else {
+                ++it;
+            }
+        }
+
+        return taken;
+    }
+
+    void keep(int view,
+              Slot slot)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        std::swap(views[view], slot);
+    }
+};
+
 namespace {
 
 std::atomic<bool> gForceGpuPlacement { false };
+std::atomic<bool> gNoBirthBatches { false };
+
+struct ProfileSink {
+    std::mutex lock;
+    std::string path;
+    std::atomic<bool> enabled { false };
+};
+
+ProfileSink&
+profileSink()
+{
+    // Never destroyed: a render thread may still finish a frame while the process exits.
+    static ProfileSink* const sink = []() {
+        ProfileSink* made = new ProfileSink;
+        const char* const path = std::getenv("NATRON_PARTICLE_PROFILE");
+        if (path && *path) {
+            made->path = path;
+            made->enabled.store(true);
+        }
+
+        return made;
+    }();
+
+    return *sink;
+}
+
+void
+appendJsonNumber(std::string* line,
+                 const char* key,
+                 double value)
+{
+    char buffer[64];
+    const std::to_chars_result r = std::to_chars(buffer, buffer + sizeof(buffer), value, std::chars_format::fixed, 3);
+    *line += ",\"";
+    *line += key;
+    *line += "\":";
+    line->append(buffer, r.ptr);
+}
+
+void
+appendJsonInteger(std::string* line,
+                  const char* key,
+                  std::uint64_t value)
+{
+    *line += ",\"";
+    *line += key;
+    *line += "\":";
+    *line += std::to_string(value);
+}
+
+std::string
+jsonString(const std::string& text)
+{
+    std::string quoted = "\"";
+    for (const char c : text) {
+        if ((c == '"') || (c == '\\')) {
+            quoted += '\\';
+            quoted += c;
+        } else if ((unsigned char)c < 0x20) {
+            char escaped[8];
+            std::snprintf(escaped, sizeof(escaped), "\\u%04x", (unsigned)(unsigned char)c);
+            quoted += escaped;
+        } else {
+            quoted += c;
+        }
+    }
+
+    return quoted + "\"";
+}
+
+std::string
+profileJsonLine(const std::string& node,
+                const ParticleSolveProfile& profile)
+{
+    std::string line = "{\"node\":" + jsonString(node);
+    line += ",\"frame\":" + std::to_string(profile.frame);
+    line += ",\"view\":" + std::to_string(profile.view);
+    line += profile.gpu ? ",\"path\":\"gpu\"" : ",\"path\":\"cpu\"";
+    appendJsonInteger(&line, "live", profile.live);
+    appendJsonInteger(&line, "births", profile.births);
+    line += ",\"substeps\":" + std::to_string(profile.substeps);
+    appendJsonInteger(&line, "upload_bytes", profile.transfers.uploadBytes);
+    appendJsonNumber(&line, "upload_ms", profile.transfers.uploadMs);
+    appendJsonInteger(&line, "birth_uploads", profile.transfers.birthUploads);
+    appendJsonInteger(&line, "readback_bytes", profile.transfers.readbackBytes);
+    appendJsonNumber(&line, "readback_ms", profile.transfers.readbackMs);
+    appendJsonNumber(&line, "readback_sync_ms", profile.transfers.readbackSyncMs);
+    appendJsonNumber(&line, "readback_dma_ms", profile.transfers.readbackDmaMs);
+    appendJsonNumber(&line, "readback_build_ms", profile.transfers.readbackBuildMs);
+    appendJsonInteger(&line, "sync_counts_calls", profile.transfers.syncCountsCalls);
+    appendJsonNumber(&line, "sync_counts_ms", profile.transfers.syncCountsMs);
+    appendJsonInteger(&line, "submits", profile.submits);
+    appendJsonInteger(&line, "waits", profile.waits);
+    appendJsonNumber(&line, "wait_ms", profile.waitMs);
+    appendJsonInteger(&line, "rebases", profile.rebases);
+    appendJsonNumber(&line, "rebase_ms", profile.rebaseMs);
+    appendJsonNumber(&line, "birth_cpu_ms", profile.birthCpuMs);
+    appendJsonInteger(&line, "birth_batches", profile.birthBatches);
+    appendJsonInteger(&line, "gpu_births", profile.gpuBirths);
+    appendJsonInteger(&line, "birth_table_uploads", profile.birthTableUploads);
+    appendJsonNumber(&line, "record_ms", profile.recordMs);
+    appendJsonNumber(&line, "total_ms", profile.totalMs);
+    line += profile.residentHit ? ",\"resident_hit\":true}\n" : ",\"resident_hit\":false}\n";
+
+    return line;
+}
 
 #ifdef NATRON_HAVE_GPU
 
 // What each substep's integrate, age, kill and compaction weigh, in point nodes.
 constexpr double kStepWeight = 3.;
+
+struct HeldSubsteps {
+    std::mutex lock;
+    bool held = false;
+    gpu::TimelineValue until;
+};
+
+HeldSubsteps&
+heldSubsteps()
+{
+    static HeldSubsteps held;
+
+    return held;
+}
 
 struct BodyStep {
     EffectInstancePtr effect;
@@ -224,6 +424,274 @@ residentWords(const GeoDetail& detail)
     return words;
 }
 
+struct ResidentRegistry {
+    std::mutex mutex;
+    std::vector<std::weak_ptr<ParticleLoopEnd::ResidentParticles>> all;
+};
+
+ResidentRegistry&
+residentRegistry()
+{
+    static ResidentRegistry* registry = new ResidentRegistry;
+
+    return *registry;
+}
+
+std::vector<std::shared_ptr<ParticleLoopEnd::ResidentParticles>>
+liveResidents()
+{
+    ResidentRegistry& registry = residentRegistry();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    std::vector<std::shared_ptr<ParticleLoopEnd::ResidentParticles>> live;
+    std::vector<std::weak_ptr<ParticleLoopEnd::ResidentParticles>> kept;
+    for (const std::weak_ptr<ParticleLoopEnd::ResidentParticles>& weak : registry.all) {
+        if (std::shared_ptr<ParticleLoopEnd::ResidentParticles> resident = weak.lock()) {
+            live.push_back(resident);
+            kept.push_back(weak);
+        }
+    }
+    registry.all.swap(kept);
+
+    return live;
+}
+
+void
+registerResident(const std::shared_ptr<ParticleLoopEnd::ResidentParticles>& resident)
+{
+    static std::once_flag registered;
+    std::call_once(registered, []() {
+        GpuContext::addLossReleaser([]() {
+            for (const std::shared_ptr<ParticleLoopEnd::ResidentParticles>& r : liveResidents()) {
+                (void)r->takeAll([](const ParticleLoopEnd::ResidentParticles::Slot&) { return true; });
+            }
+        });
+        GpuContext::addTeardownWaiter([](const gpu::GpuRuntime& runtime) {
+            const void* const gone = &runtime;
+            for (const std::shared_ptr<ParticleLoopEnd::ResidentParticles>& r : liveResidents()) {
+                (void)r->takeAll([gone](const ParticleLoopEnd::ResidentParticles::Slot& slot) { return slot.runtime == gone; });
+            }
+
+            return true;
+        });
+    });
+    ResidentRegistry& registry = residentRegistry();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    registry.all.push_back(resident);
+}
+
+// A solve's substeps, each submitted after the one before it on a timeline of its own, so the host
+// records the next substep and gives birth to its particles while the device runs the last one.
+class SubstepChain {
+public:
+    explicit SubstepChain(gpu::GpuRuntime& runtime)
+        : _runtime(runtime)
+    {
+    }
+
+    // The device keeps what the substeps still queued use, and holds back the state's buffers they
+    // bind from reuse, until they have run, so the state may go at once after this.
+    ~SubstepChain()
+    {
+        drain();
+        if (_timeline != VK_NULL_HANDLE) {
+            gpu::GpuDevice& device = _runtime.device();
+            const VkDevice vk = device.device();
+            device.destroyWhenRetired([vk, semaphore = _timeline]() { vkDestroySemaphore(vk, semaphore, nullptr); });
+        }
+    }
+
+    SubstepChain(const SubstepChain&) = delete;
+    SubstepChain& operator=(const SubstepChain&) = delete;
+
+    // The context the next submit sends, made on first use.
+    gpu::GpuRecordContext* recording(const std::function<bool()>& stopped,
+                                     std::string* error)
+    {
+        if (_recording) {
+            return _recording.get();
+        }
+        gpu::GpuStatus st;
+        if (_timeline == VK_NULL_HANDLE) {
+            st = _runtime.note(_runtime.device().createTimelineSemaphore(0, _timeline));
+            if (!st) {
+                _timeline = VK_NULL_HANDLE;
+            }
+        }
+        if (st) {
+            st = _runtime.newRecordContext(_recording);
+        }
+        if (!st || !_recording) {
+            *error = "the GPU could not record" + (st.message.empty() ? std::string() : ": " + st.message);
+            _recording.reset();
+
+            return nullptr;
+        }
+        _recording->setAbortCheck(stopped);
+        {
+            HeldSubsteps& held = heldSubsteps();
+            std::lock_guard<std::mutex> lock(held.lock);
+            if (held.held) {
+                _recording->waitTimeline(held.until);
+            }
+        }
+
+        return _recording.get();
+    }
+
+    // Where the recording's uploads go: its submit waits for them.
+    std::vector<gpu::TimelineValue>* uploads()
+    {
+        return &_uploads;
+    }
+
+    ParticleGpuStatusEnum submit(const std::function<bool()>& stopped,
+                                 ParticleSolveProfile* profile,
+                                 std::string* error)
+    {
+        if (!_recording) {
+            return eParticleGpuDone;
+        }
+        std::vector<gpu::TimelineValue> waits = _uploads;
+        if (_submitted > 0) {
+            waits.push_back(gpu::TimelineValue { _timeline, _submitted });
+        }
+        const gpu::TimelineValue signal { _timeline, _submitted + 1 };
+        const gpu::GpuStatus st = _runtime.note(_recording->submit(waits, signal, stopped));
+        ++profile->submits;
+        if (st || st.aborted) {
+            // An aborted context still reaches its signal, having submitted its waits alone.
+            _submitted = signal.value;
+            _inFlight.emplace_back(signal.value, std::move(_recording));
+            _uploads.clear();
+        } else {
+            dropRecording();
+        }
+        if (st) {
+            return eParticleGpuDone;
+        }
+        if (st.aborted || (st.result == VK_INCOMPLETE)) {
+            return eParticleGpuAborted;
+        }
+        *error = "the GPU particle substep failed" + (st.message.empty() ? std::string() : ": " + st.message);
+
+        return eParticleGpuFailed;
+    }
+
+    // Submits the recording and blocks until the device has run every substep submitted, asking
+    // stopped as it waits.
+    ParticleGpuStatusEnum finish(const std::function<bool()>& stopped,
+                                 ParticleSolveProfile* profile,
+                                 std::string* error)
+    {
+        const ParticleGpuStatusEnum submitted = submit(stopped, profile, error);
+        if (submitted != eParticleGpuDone) {
+            return submitted;
+        }
+        if (_submitted <= _reached) {
+            return eParticleGpuDone;
+        }
+        const std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
+        ++profile->waits;
+        gpu::GpuStatus st;
+        bool late = false;
+        // Each substep gets the timeout on its own, so that only a device that stops making
+        // progress fails, however many substeps the frame has.
+        std::chrono::steady_clock::time_point progressed = started;
+        while (_reached < _submitted) {
+            st = _runtime.device().waitSemaphore(_timeline, _reached + 1, kChainWaitSliceNs);
+            if (st) {
+                ++_reached;
+                progressed = std::chrono::steady_clock::now();
+                continue;
+            }
+            if ((st.result != VK_TIMEOUT) || stopped()) {
+                break;
+            }
+            late = std::chrono::steady_clock::now() - progressed > std::chrono::nanoseconds(kSubstepTimeoutNs);
+            if (late) {
+                break;
+            }
+        }
+        profile->waitMs += particleProfileMsSince(started);
+        releaseReached();
+        if (_reached < _submitted) {
+            if ((st.result == VK_TIMEOUT) && !late) {
+                return eParticleGpuAborted;
+            }
+            if (late) {
+                // As submitAndWait() does: work that never ends may still use what it binds, so
+                // nothing it holds is freed, and the device is not used again.
+                std::fprintf(stderr, "ParticleLoopEnd: a GPU particle substep did not finish within %llu ms; the GPU device is treated as lost\n",
+                             static_cast<unsigned long long>(kSubstepTimeoutNs / 1000000));
+                _runtime.device().abandonInFlightWork("ParticleLoopEnd substep");
+                st = gpu::GpuStatus { VK_ERROR_DEVICE_LOST, "the device work timed out" };
+            }
+            *error = "the GPU particle substep failed" + (st.message.empty() ? std::string() : ": " + st.message);
+            (void)_runtime.note(st);
+
+            return eParticleGpuFailed;
+        }
+
+        return eParticleGpuDone;
+    }
+
+private:
+    using InFlight = std::pair<std::uint64_t, std::unique_ptr<gpu::GpuRecordContext>>;
+
+    static constexpr std::uint64_t kChainWaitSliceNs = 20'000'000ull;
+    // As long as submitAndWait() gives one substep by default.
+    static constexpr std::uint64_t kSubstepTimeoutNs = 30'000'000'000ull;
+
+    // A context never submitted holds the host memory of its uploads, which may still be read.
+    void dropRecording()
+    {
+        for (const gpu::TimelineValue& upload : _uploads) {
+            (void)_runtime.wait(upload);
+        }
+        _uploads.clear();
+        _recording.reset();
+    }
+
+    void releaseReached()
+    {
+        _inFlight.erase(std::remove_if(_inFlight.begin(), _inFlight.end(), [this](const InFlight& f) { return f.first <= _reached; }), _inFlight.end());
+    }
+
+    // Never waits for the substeps still queued: a stopped solve returns at once, and the device
+    // holds back what they use until they have run.
+    void drain()
+    {
+        dropRecording();
+        gpu::GpuDevice& device = _runtime.device();
+        if ((_runtime.isLost() || device.isLost()) && !device.hasAbandonedWork()) {
+            device.drainQueues();
+            _inFlight.clear();
+
+            return;
+        }
+        while (!_inFlight.empty() && _inFlight.front().second->retireAfter(gpu::TimelineValue { _timeline, _inFlight.front().first })) {
+            _inFlight.erase(_inFlight.begin());
+        }
+        if (_inFlight.empty()) {
+            return;
+        }
+        if (!_runtime.wait(gpu::TimelineValue { _timeline, _submitted })) {
+            device.abandonInFlightWork("ParticleLoopEnd substep");
+            for (InFlight& f : _inFlight) {
+                (void)f.second->retireAfter(gpu::TimelineValue { _timeline, f.first });
+            }
+        }
+        _inFlight.clear();
+    }
+
+    gpu::GpuRuntime& _runtime;
+    VkSemaphore _timeline = VK_NULL_HANDLE;
+    std::uint64_t _submitted = 0;
+    std::uint64_t _reached = 0;
+    std::unique_ptr<gpu::GpuRecordContext> _recording;
+    std::vector<gpu::TimelineValue> _uploads;
+    std::vector<InFlight> _inFlight;
+};
 #endif // NATRON_HAVE_GPU
 
 } // anonymous namespace
@@ -231,11 +699,18 @@ residentWords(const GeoDetail& detail)
 ParticleLoopEnd::ParticleLoopEnd(NodePtr node)
     : GeoSolverEnd(node)
     , _colliderGrids(new NanoVdbDeviceGridCache)
+    , _resident(std::make_shared<ResidentParticles>())
 {
+#ifdef NATRON_HAVE_GPU
+    registerResident(_resident);
+#endif
 }
 
 ParticleLoopEnd::~ParticleLoopEnd()
 {
+    // A loss releaser or an eviction may hold the holder a while longer; the particles go with the node.
+    (void)_resident->takeAll([](const ResidentParticles::Slot&) { return true; });
+    ParticleGpuBirthTables::forget(this);
 }
 
 const NodeSpec*
@@ -348,9 +823,34 @@ ParticleLoopEnd::finishSubstep(const GeoDetailConstPtr& bodyOutput,
         if (errorMessage) {
             *errorMessage = e.what();
         }
+        std::lock_guard<std::mutex> lock(_profileLock);
+        _cpuSolves.erase(std::this_thread::get_id());
 
         return eStatusFailed;
     }
+
+    ParticleSolveProfile solved;
+    {
+        std::lock_guard<std::mutex> lock(_profileLock);
+        const std::map<std::thread::id, CpuSolve>::iterator found = _cpuSolves.find(std::this_thread::get_id());
+        if (found == _cpuSolves.end()) {
+            return eStatusOK;
+        }
+        CpuSolve& cpu = found->second;
+        const std::uint64_t bodyCount = (std::uint64_t)bodyOutput->pointCount();
+        if (bodyCount > cpu.lastCount) {
+            cpu.profile.births += bodyCount - cpu.lastCount;
+        }
+        cpu.lastCount = (std::uint64_t)(*result)->pointCount();
+        if (++cpu.finished < cpu.profile.substeps) {
+            return eStatusOK;
+        }
+        solved = cpu.profile;
+        solved.live = cpu.lastCount;
+        solved.totalMs = particleProfileMsSince(cpu.started);
+        _cpuSolves.erase(found);
+    }
+    publishSolveProfile(solved);
 
     return eStatusOK;
 }
@@ -368,6 +868,20 @@ ParticleLoopEnd::getGpuAttemptedFrameCount() const
 }
 
 std::uint64_t
+ParticleLoopEnd::getResidentFrameCount() const
+{
+    return _residentFrames.load();
+}
+
+std::size_t
+ParticleLoopEnd::getResidentViewCount() const
+{
+    std::lock_guard<std::mutex> lock(_resident->mutex);
+
+    return _resident->views.size();
+}
+
+std::uint64_t
 ParticleLoopEnd::getColliderGridUploadCount() const
 {
     return _colliderGrids->uploadCount();
@@ -377,6 +891,7 @@ void
 ParticleLoopEnd::onSimulationReset()
 {
     _colliderGrids->clear();
+    (void)_resident->takeAll([](const ResidentParticles::Slot&) { return true; });
 }
 
 void
@@ -398,16 +913,313 @@ ParticleLoopEnd::forceGpuPlacementForTests(bool force)
     gForceGpuPlacement.store(force);
 }
 
+void
+ParticleLoopEnd::disableBirthBatchesForTests(bool disable)
+{
+    gNoBirthBatches.store(disable);
+}
+
+void
+ParticleLoopEnd::holdSubstepsForTests(const gpu::TimelineValue* until)
+{
+#ifdef NATRON_HAVE_GPU
+    HeldSubsteps& held = heldSubsteps();
+    std::lock_guard<std::mutex> lock(held.lock);
+    held.held = until != nullptr;
+    held.until = until ? *until : gpu::TimelineValue();
+#else
+    (void)until;
+#endif
+}
+
+ParticleSolveProfile
+ParticleLoopEnd::lastSolveProfile() const
+{
+    std::lock_guard<std::mutex> lock(_profileLock);
+
+    return _lastProfile;
+}
+
+void
+ParticleLoopEnd::setSolveProfilePathForTests(const std::string& path)
+{
+    ProfileSink& sink = profileSink();
+    std::lock_guard<std::mutex> lock(sink.lock);
+
+    sink.path = path;
+    sink.enabled.store(!path.empty());
+}
+
+void
+ParticleLoopEnd::publishSolveProfile(const ParticleSolveProfile& profile)
+{
+    {
+        std::lock_guard<std::mutex> lock(_profileLock);
+        _lastProfile = profile;
+    }
+    ProfileSink& sink = profileSink();
+    if (!sink.enabled.load(std::memory_order_relaxed)) {
+        return;
+    }
+    const NodePtr node = getNode();
+    const std::string line = profileJsonLine(node ? node->getFullyQualifiedName() : std::string(), profile);
+    std::lock_guard<std::mutex> lock(sink.lock);
+    if (sink.path.empty()) {
+        return;
+    }
+    if (std::FILE* const file = std::fopen(sink.path.c_str(), "a")) {
+        std::fwrite(line.data(), 1, line.size(), file);
+        std::fclose(file);
+    }
+}
+
 GeoSolverEnd::FrameSolveEnum
 ParticleLoopEnd::solveFrameElsewhere(const FrameSolve& solve,
                                      GeoDetailConstPtr* result)
 {
+    const std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
+    ParticleSolveProfile profile;
+    profile.frame = solve.frame;
+    profile.view = (int)solve.view;
+    profile.substeps = solve.substeps;
+    const FrameSolveEnum solved = solveFrameOnGpu(solve, result, &profile);
+    if ((solved == eFrameSolveDone) && *result) {
+        profile.gpu = true;
+        profile.live = (std::uint64_t)(*result)->pointCount();
+        profile.totalMs = particleProfileMsSince(started);
+        {
+            std::lock_guard<std::mutex> lock(_profileLock);
+            _cpuSolves.erase(std::this_thread::get_id());
+        }
+        publishSolveProfile(profile);
+    } else if (solved == eFrameSolveDeclined) {
+        CpuSolve cpu;
+        cpu.started = started;
+        cpu.profile.frame = solve.frame;
+        cpu.profile.view = (int)solve.view;
+        cpu.profile.substeps = solve.substeps;
+        cpu.lastCount = solve.previous ? (std::uint64_t)solve.previous->pointCount() : 0;
+        std::lock_guard<std::mutex> lock(_profileLock);
+        _cpuSolves[std::this_thread::get_id()] = cpu;
+    }
+
+    return solved;
+}
+
+ParticleLoopEnd::FrameBirthsEnum
+ParticleLoopEnd::sampleFrameBirths(const FrameSolve& solve,
+                                   const std::vector<ParticleGpuEmitter*>& emitters,
+                                   GeoDetail schema,
+                                   const AbortableRenderInfoPtr& render,
+                                   const std::function<bool()>& stopped,
+                                   std::vector<GeoDetail>* births,
+                                   ParticleSolveProfile* profile,
+                                   const std::function<bool(const GeoDetail& births)>& fits,
+                                   ParticleGpuBirthFrame* frame,
+                                   std::vector<std::shared_ptr<const ParticleGpuDeviceBirths>>* device,
+                                   std::vector<gpu::TimelineValue>* waits)
+{
+    births->clear();
+    if (device) {
+        device->clear();
+    }
+    if (!device || !waits) {
+        frame = nullptr;
+    }
+    struct Item {
+        std::unique_ptr<ParticleGpuBirths> births;
+        std::unique_ptr<GeoDetailBuilder> particles;
+        // What the particles start from, for placing the births on the CPU after all.
+        std::unique_ptr<GeoDetail> start;
+        std::string error;
+        bool failed = false;
+        bool again = false;
+    };
+    const std::size_t perSubstep = emitters.size();
+    const std::size_t count = (std::size_t)solve.substeps * perSubstep;
+    std::vector<Item> items(count);
+    const auto argsOf = [&](int k) {
+        ParticleGpuEmitArgs args;
+        args.time = solve.substepTime(k);
+        args.view = solve.view;
+        args.byPassCache = solve.byPassCache;
+        args.context = solve.context(k);
+        args.abortInfo = render;
+        args.aborted = stopped;
+
+        return args;
+    };
+    const auto outcome = [&]() {
+        return stopped() ? eFrameBirthsStopped : eFrameBirthsFailed;
+    };
+
+    for (int k = 0; k < solve.substeps; ++k) {
+        const ParticleGpuEmitArgs args = argsOf(k);
+        ActionContextScope scope(true, args.context);
+        for (std::size_t e = 0; e < perSubstep; ++e) {
+            if (stopped()) {
+                return eFrameBirthsStopped;
+            }
+            Item& item = items[(std::size_t)k * perSubstep + e];
+            if (!emitters[e]->gpuBirths(args, &item.births, &item.error)) {
+                return outcome();
+            }
+            if (item.births) {
+                item.births->useDevice(frame);
+            }
+        }
+    }
+
+    const auto anyFailed = [&]() {
+        for (const Item& item : items) {
+            if (item.failed) {
+                return true;
+            }
+        }
+
+        return false;
+    };
+    geoParallelFor(
+        count, [&](std::size_t i) {
+            Item& item = items[i];
+            if (item.births && !stopped()) {
+                item.failed = !item.births->prepare(stopped, &item.error);
+            }
+        },
+        2);
+    if (stopped()) {
+        return eFrameBirthsStopped;
+    }
+    if (anyFailed()) {
+        return eFrameBirthsFailed;
+    }
+
+    // The carries and the ids each substep starts from follow from the births before it, and
+    // are cheap to work out one after the other; the placements that follow from them are not.
+    GeoDetailBuilder seed { std::move(schema) };
+    for (int k = 0; k < solve.substeps; ++k) {
+        const ParticleGpuEmitArgs args = argsOf(k);
+        ActionContextScope scope(true, args.context);
+        for (std::size_t e = 0; e < perSubstep; ++e) {
+            if (stopped()) {
+                return eFrameBirthsStopped;
+            }
+            Item& item = items[(std::size_t)k * perSubstep + e];
+            item.particles = std::make_unique<GeoDetailBuilder>(GeoDetail(seed.detail()));
+            if (item.births) {
+                if (frame) {
+                    item.start = std::make_unique<GeoDetail>(seed.detail());
+                }
+                item.births->count(seed);
+                continue;
+            }
+            if (!emitters[e]->gpuEmit(*item.particles, args, &item.error)) {
+                return outcome();
+            }
+            const GeoDetail& emitted = item.particles->detail();
+            const std::size_t element = 0;
+            for (std::size_t i = 0; i < emitted.attributeCount(eGeoAttribClassDetail); ++i) {
+                const GeoAttribute& attribute = emitted.attribute(eGeoAttribClassDetail, i);
+                GeoAttribute& target = geoConformAttribute(seed, eGeoAttribClassDetail, attribute.desc());
+                geoCopyAttributeElements(attribute, std::span<const std::size_t>(&element, 1), target, std::span<const std::size_t>(&element, 1));
+            }
+        }
+    }
+
+    geoParallelFor(
+        count, [&](std::size_t i) {
+            Item& item = items[i];
+            if (item.births && !stopped()) {
+                item.failed = !item.births->sample(*item.particles, stopped, &item.error);
+            }
+        },
+        2);
+    if (stopped()) {
+        return eFrameBirthsStopped;
+    }
+    if (anyFailed()) {
+        return eFrameBirthsFailed;
+    }
+    if (fits) {
+        for (const Item& item : items) {
+            if (!fits(item.particles->detail())) {
+                return eFrameBirthsUnfit;
+            }
+        }
+    }
+
+    if (frame) {
+        std::vector<std::shared_ptr<ParticleGpuBirthItem>> placed;
+        for (Item& item : items) {
+            if (item.births && item.births->deviceBirths()) {
+                placed.push_back(item.births->deviceBirths());
+            }
+        }
+        std::string uploadError;
+        const bool uploaded = !placed.empty() && frame->upload(placed, waits, &uploadError);
+        if (uploaded) {
+            ++profile->transfers.birthUploads;
+        } else if (!placed.empty()) {
+            for (Item& item : items) {
+                if (item.births && item.births->deviceBirths() && item.start) {
+                    item.births->useDevice(nullptr);
+                    item.particles = std::make_unique<GeoDetailBuilder>(std::move(*item.start));
+                    item.again = true;
+                }
+            }
+            geoParallelFor(
+                count, [&](std::size_t i) {
+                    Item& item = items[i];
+                    if (item.again && !stopped()) {
+                        item.failed = !item.births->sample(*item.particles, stopped, &item.error);
+                    }
+                },
+                2);
+            if (stopped()) {
+                return eFrameBirthsStopped;
+            }
+            if (anyFailed()) {
+                return eFrameBirthsFailed;
+            }
+        }
+        for (Item& item : items) {
+            const std::shared_ptr<ParticleGpuBirthItem> onDevice = item.births ? item.births->deviceBirths() : nullptr;
+            if (onDevice) {
+                profile->gpuBirths += onDevice->births;
+            }
+            device->push_back(onDevice);
+        }
+        profile->birthTableUploads += frame->uploads();
+        profile->transfers.uploadBytes += frame->uploadBytes();
+    }
+    for (Item& item : items) {
+        if (item.births) {
+            item.births->report(true);
+        }
+    }
+    births->reserve(count);
+    for (Item& item : items) {
+        births->push_back(item.particles->finish());
+    }
+    profile->birthBatches = 1;
+
+    return eFrameBirthsSampled;
+} // ParticleLoopEnd::sampleFrameBirths
+
+GeoSolverEnd::FrameSolveEnum
+ParticleLoopEnd::solveFrameOnGpu(const FrameSolve& solve,
+                                 GeoDetailConstPtr* result,
+                                 ParticleSolveProfile* profile)
+{
 #ifndef NATRON_HAVE_GPU
     (void)solve;
     (void)result;
+    (void)profile;
 
     return eFrameSolveDeclined;
 #else
+    // Taken whatever this frame does: a frame that is not solved here leaves nothing to go on from.
+    ResidentParticles::Slot kept = _resident->take((int)solve.view);
     const auto decline = [this](MessageTypeEnum type,
                                 const std::string& why) {
         setSolveNote(type, why.empty() ? why : "Ran on the CPU: " + why);
@@ -508,9 +1320,18 @@ ParticleLoopEnd::solveFrameElsewhere(const FrameSolve& solve,
 
     ++_gpuAttempts;
     std::string error;
-    std::unique_ptr<ParticleGpuState> state = ParticleGpuState::upload(*runtime, *solve.previous, &error, ensure);
-    if (!state) {
-        return refuse(error);
+    std::unique_ptr<ParticleGpuState> state;
+    if (kept.state && (kept.runtime == runtime) && (kept.hash == hash) && (kept.frame + 1 == solve.frame) && (kept.ensure == ensure)
+        && (kept.result.lock() == solve.previous) && kept.state->takeFromIdle()) {
+        state = std::move(kept.state);
+        profile->residentHit = true;
+        ++_residentFrames;
+    } else {
+        kept.state.reset();
+        state = ParticleGpuState::upload(*runtime, *solve.previous, &error, ensure);
+        if (!state) {
+            return refuse(error);
+        }
     }
     const AppInstancePtr app = getApp();
     const double fps = app ? app->getProjectFrameRate() : 0.;
@@ -520,35 +1341,90 @@ ParticleLoopEnd::solveFrameElsewhere(const FrameSolve& solve,
 
     // Whether a substep's step ran on the particles since they were uploaded.
     bool stepped = false;
-    std::unique_ptr<gpu::GpuRecordContext> recording;
+    // Outlives the chain, whose submits read the staged births.
+    ParticleGpuStagedBirths staged;
+    SubstepChain chain(*runtime);
     const auto record = [&]() {
-        if (recording) {
-            return true;
-        }
-        const gpu::GpuStatus st = runtime->newRecordContext(recording);
-        if (!st || !recording) {
-            error = "the GPU could not record" + (st.message.empty() ? std::string() : ": " + st.message);
-            recording.reset();
+        const std::chrono::steady_clock::time_point recordStarted = std::chrono::steady_clock::now();
+        gpu::GpuRecordContext* const recording = chain.recording(stopped, &error);
+        profile->recordMs += particleProfileMsSince(recordStarted);
 
-            return false;
-        }
-        recording->setAbortCheck(stopped);
-
-        return true;
+        return recording;
     };
-    const auto submit = [&]() {
-        const gpu::GpuStatus st = runtime->note(recording->submitAndWait(30'000'000'000ull, stopped));
-        recording.reset();
-        if (st) {
-            return eParticleGpuDone;
-        }
-        if (st.aborted || (st.result == VK_INCOMPLETE)) {
-            return eParticleGpuAborted;
-        }
-        error = "the GPU particle substep failed" + (st.message.empty() ? std::string() : ": " + st.message);
-
-        return eParticleGpuFailed;
+    // The particles on the device are read only once every substep submitted has run.
+    const auto finish = [&]() {
+        return chain.finish(stopped, profile, &error);
     };
+
+    // Every substep's births are placed together and go up in one upload when the substeps
+    // give birth with the same emitters in the same order: each substep's appends then take
+    // their share of it. Otherwise each emitter gives birth as its substep comes.
+    bool batched = false;
+    // The plans of the substeps after the first the batching check made, for the substeps to use.
+    std::vector<std::optional<std::vector<BodyStep>>> plans((std::size_t)solve.substeps);
+    {
+        std::vector<ParticleGpuEmitter*> emitters;
+        for (const BodyStep& step : steps) {
+            if (step.emitter) {
+                emitters.push_back(step.emitter);
+            }
+        }
+        bool same = !emitters.empty() && !gNoBirthBatches.load();
+        for (int k = 1; same && (k < solve.substeps); ++k) {
+            ActionContextScope scope(true, solve.context(k));
+            std::vector<BodyStep> later;
+            std::string why;
+            same = planBody(bodyNode, begins, solve.substepTime(k), solve.view, &later, &why);
+            if (!same) {
+                break;
+            }
+            std::vector<ParticleGpuEmitter*> laterEmitters;
+            for (const BodyStep& step : later) {
+                if (step.emitter) {
+                    laterEmitters.push_back(step.emitter);
+                }
+            }
+            same = laterEmitters == emitters;
+            plans[(std::size_t)k] = std::move(later);
+        }
+        if (same) {
+            GeoDetailBuilder schema { state->birthSchema() };
+            if (!state->source().findAttribute(eGeoAttribClassDetail, kGeoParticleDetailNextId)) {
+                GeoAttributeDesc desc;
+                desc.name = kGeoParticleDetailNextId;
+                desc.storage = eGeoStorageInt32;
+                geoConformAttribute(schema, eGeoAttribClassDetail, desc).set<std::int32_t>(0, (std::int32_t)GeoParticleBirth::nextId(state->source()));
+            }
+            std::vector<GeoDetail> births;
+            std::vector<std::shared_ptr<const ParticleGpuDeviceBirths>> device;
+            const std::unique_ptr<ParticleGpuBirthFrame> frame = ParticleGpuBirthFrame::create(*state, this, (int)solve.view);
+            const std::chrono::steady_clock::time_point birthStarted = std::chrono::steady_clock::now();
+            const ParticleGpuState& particles = *state;
+            const auto fits = [&particles](const GeoDetail& born) {
+                return particles.birthsFit(born);
+            };
+            const FrameBirthsEnum sampled = sampleFrameBirths(solve, emitters, schema.finish(), render, stopped, &births, profile, fits, frame.get(), &device, chain.uploads());
+            profile->birthCpuMs += particleProfileMsSince(birthStarted);
+            if (sampled == eFrameBirthsStopped) {
+                return eFrameSolveStopped;
+            }
+            if ((sampled != eFrameBirthsSampled) && (sampled != eFrameBirthsUnfit)) {
+                return stopped() ? eFrameSolveStopped : refuse(std::string());
+            }
+            if (sampled == eFrameBirthsSampled) {
+                const ParticleGpuAppendEnum staging = state->stageBirths(std::move(births), &staged, chain.uploads(), &error, std::move(device));
+                if (staging == eParticleGpuAppendFailed) {
+                    return refuse(error);
+                }
+                batched = staging == eParticleGpuAppended;
+                if (!batched) {
+                    staged = ParticleGpuStagedBirths();
+                    profile->birthBatches = 0;
+                    profile->gpuBirths = 0;
+                }
+            }
+        }
+    }
 
     for (int k = 0; k < solve.substeps; ++k) {
         const RenderContextPtr context = solve.context(k);
@@ -556,7 +1432,9 @@ ParticleLoopEnd::solveFrameElsewhere(const FrameSolve& solve,
         // Knobs the loop drives read the substep's context.
         ActionContextScope scope(true, context);
         if (k > 0) {
-            if (!planBody(bodyNode, begins, time, solve.view, &steps, &reason)) {
+            if (plans[(std::size_t)k]) {
+                steps = std::move(*plans[(std::size_t)k]);
+            } else if (!planBody(bodyNode, begins, time, solve.view, &steps, &reason)) {
                 return decline(eMessageTypeInfo, reason);
             }
             const ParticleGpuStatusEnum ready = readyBody(steps, time, solve.view, stopped, &reason);
@@ -572,16 +1450,20 @@ ParticleLoopEnd::solveFrameElsewhere(const FrameSolve& solve,
             if (stopped()) {
                 return eFrameSolveStopped;
             }
-            if (step.emitter) {
-                if (recording) {
-                    const ParticleGpuStatusEnum ran = submit();
-                    if (ran == eParticleGpuAborted) {
-                        return eFrameSolveStopped;
-                    }
-                    if (ran != eParticleGpuDone) {
-                        return refuse(error);
-                    }
+            if (step.emitter && batched) {
+                gpu::GpuRecordContext* const recording = record();
+                if (!recording) {
+                    return refuse(error);
                 }
+                if (staged.next < staged.births.size()) {
+                    profile->births += (std::uint64_t)staged.births[staged.next].pointCount();
+                }
+                if (state->appendStagedBirths(*recording, staged, chain.uploads(), &error) != eParticleGpuAppended) {
+                    return refuse(error);
+                }
+                continue;
+            }
+            if (step.emitter) {
                 ParticleGpuEmitArgs emitArgs;
                 emitArgs.time = time;
                 emitArgs.view = solve.view;
@@ -591,38 +1473,65 @@ ParticleLoopEnd::solveFrameElsewhere(const FrameSolve& solve,
                 emitArgs.aborted = stopped;
                 // The solve on the CPU reports the emitter's own errors, and fails the same way
                 // every frame until the inputs change, so the GPU is not tried again before then.
-                GeoDetailBuilder particles { GeoDetail(state->source()) };
+                GeoDetailBuilder particles { state->birthSchema() };
                 // Without the next id, births number from the largest live id, and source() still
                 // holds the particles a substep removed. Every emitter that succeeds sets it.
-                if (stepped && !state->source().findAttribute(eGeoAttribClassDetail, kGeoParticleDetailNextId)) {
-                    GeoDetail live;
-                    if (!state->readback(&live, &error)) {
-                        return refuse(error);
+                if (!state->source().findAttribute(eGeoAttribClassDetail, kGeoParticleDetailNextId)) {
+                    std::int64_t nextId = 0;
+                    if (stepped) {
+                        const ParticleGpuStatusEnum ran = finish();
+                        if (ran == eParticleGpuAborted) {
+                            return eFrameSolveStopped;
+                        }
+                        GeoDetail live;
+                        if ((ran != eParticleGpuDone) || !state->readback(&live, &error)) {
+                            return refuse(error);
+                        }
+                        nextId = GeoParticleBirth::nextId(live);
+                    } else {
+                        nextId = GeoParticleBirth::nextId(state->source());
                     }
                     GeoAttributeDesc desc;
                     desc.name = kGeoParticleDetailNextId;
                     desc.storage = eGeoStorageInt32;
-                    geoConformAttribute(particles, eGeoAttribClassDetail, desc).set<std::int32_t>(0, (std::int32_t)GeoParticleBirth::nextId(live));
+                    geoConformAttribute(particles, eGeoAttribClassDetail, desc).set<std::int32_t>(0, (std::int32_t)nextId);
                 }
-                if (!step.emitter->gpuEmit(particles, emitArgs, &error)) {
+                const std::chrono::steady_clock::time_point birthStarted = std::chrono::steady_clock::now();
+                const bool emitted = step.emitter->gpuEmit(particles, emitArgs, &error);
+                profile->birthCpuMs += particleProfileMsSince(birthStarted);
+                if (!emitted) {
                     return stopped() ? eFrameSolveStopped : refuse(std::string());
                 }
-                const ParticleGpuAppendEnum appended = state->append(particles.finish(), &error);
+                GeoDetail births = particles.finish();
+                profile->births += (std::uint64_t)births.pointCount();
+                gpu::GpuRecordContext* const recording = record();
+                if (!recording) {
+                    return refuse(error);
+                }
+                const ParticleGpuAppendEnum appended = state->appendBirths(*recording, std::move(births), chain.uploads(), &error);
                 if (appended == eParticleGpuAppendFailed) {
                     return refuse(error);
                 }
                 if (appended == eParticleGpuAppendColumns) {
                     // The births brought attributes of their own: they are given again to the
                     // particles read back, which then go up with the new columns.
+                    const ParticleGpuStatusEnum ran = finish();
+                    if (ran == eParticleGpuAborted) {
+                        return eFrameSolveStopped;
+                    }
                     GeoDetail live;
-                    if (!state->readback(&live, &error)) {
+                    if ((ran != eParticleGpuDone) || !state->readback(&live, &error)) {
                         return refuse(error);
                     }
                     GeoDetailBuilder again { std::move(live) };
-                    if (!step.emitter->gpuEmit(again, emitArgs, &error)) {
+                    const std::chrono::steady_clock::time_point againStarted = std::chrono::steady_clock::now();
+                    const bool emittedAgain = step.emitter->gpuEmit(again, emitArgs, &error);
+                    profile->birthCpuMs += particleProfileMsSince(againStarted);
+                    if (!emittedAgain) {
                         return stopped() ? eFrameSolveStopped : refuse(std::string());
                     }
                     const GeoDetail next = again.finish();
+                    profile->transfers.add(state->profile());
                     state.reset();
                     state = ParticleGpuState::upload(*runtime, next, &error, ensure);
                     if (!state) {
@@ -632,8 +1541,8 @@ ParticleLoopEnd::solveFrameElsewhere(const FrameSolve& solve,
                 }
                 continue;
             }
-            if (recording && step.form->gpuReadsSideInputs(time, solve.view)) {
-                const ParticleGpuStatusEnum ran = submit();
+            if (step.form->gpuReadsSideInputs(time, solve.view)) {
+                const ParticleGpuStatusEnum ran = finish();
                 if (ran == eParticleGpuAborted) {
                     return eFrameSolveStopped;
                 }
@@ -641,16 +1550,19 @@ ParticleLoopEnd::solveFrameElsewhere(const FrameSolve& solve,
                     return refuse(error);
                 }
             }
-            if (!record()) {
+            gpu::GpuRecordContext* const recording = record();
+            if (!recording) {
                 return refuse(error);
             }
             ParticleGpuStatusEnum recorded = eParticleGpuFailed;
+            const std::chrono::steady_clock::time_point recordStarted = std::chrono::steady_clock::now();
             if (const ParticleCollide* collide = dynamic_cast<const ParticleCollide*>(step.effect.get())) {
                 recorded = collide->recordGpuCollide(*state, *recording, time, solve.view, solve.byPassCache, !collided, _colliderGrids.get(), &error);
                 collided = true;
             } else {
                 recorded = step.form->recordGpuForm(*state, *recording, time, solve.view, solve.byPassCache, &error);
             }
+            profile->recordMs += particleProfileMsSince(recordStarted);
             if (recorded == eParticleGpuAborted) {
                 return eFrameSolveStopped;
             }
@@ -658,17 +1570,20 @@ ParticleLoopEnd::solveFrameElsewhere(const FrameSolve& solve,
                 return refuse(error);
             }
         }
-        if (!record()) {
+        gpu::GpuRecordContext* const recording = record();
+        if (!recording) {
             return refuse(error);
         }
+        const std::chrono::steady_clock::time_point stepStarted = std::chrono::steady_clock::now();
         const ParticleGpuStatusEnum recorded = state->recordStep(*recording, integrator, dt, planar, &error);
+        profile->recordMs += particleProfileMsSince(stepStarted);
         if (recorded == eParticleGpuAborted) {
             return eFrameSolveStopped;
         }
         if (recorded != eParticleGpuDone) {
             return refuse(error);
         }
-        const ParticleGpuStatusEnum ran = submit();
+        const ParticleGpuStatusEnum ran = chain.submit(stopped, profile, &error);
         if (ran == eParticleGpuAborted) {
             return eFrameSolveStopped;
         }
@@ -681,19 +1596,56 @@ ParticleLoopEnd::solveFrameElsewhere(const FrameSolve& solve,
         }
     }
 
+    {
+        const ParticleGpuStatusEnum ran = finish();
+        if (ran == eParticleGpuAborted) {
+            return eFrameSolveStopped;
+        }
+        if (ran != eParticleGpuDone) {
+            return refuse(error);
+        }
+    }
     GeoDetail out;
     if (!state->readback(&out, &error)) {
         return refuse(error);
     }
+    profile->transfers.add(state->profile());
     // The substep's collisions ended with its step, as finishSubstep() ends them.
     GeoDetailBuilder ended { std::move(out) };
     geoSdfCollideEndStep(ended);
-    *result = std::make_shared<const GeoDetail>(ended.finish());
+    const GeoDetailConstPtr output = std::make_shared<const GeoDetail>(ended.finish());
+    *result = output;
     ++_gpuFrames;
     setSolveNote(eMessageTypeInfo, std::string());
 
+    // The next frame goes on from the particles left on the device only when they are what
+    // uploading this frame's output would give; otherwise it uploads them.
+    const std::chrono::steady_clock::time_point rebaseStarted = std::chrono::steady_clock::now();
+    const bool rebased = state->rebase(*output, ensure, stopped, &error);
+    ++profile->rebases;
+    profile->rebaseMs += particleProfileMsSince(rebaseStarted);
+    if (rebased) {
+        const int view = (int)solve.view;
+        const std::weak_ptr<ResidentParticles> holder = _resident;
+        const std::uint64_t generation = ++_resident->generations;
+        state->markIdle([holder, view, generation]() {
+            if (const std::shared_ptr<ResidentParticles> resident = holder.lock()) {
+                (void)resident->takeIfHolding(view, generation);
+            }
+        });
+        ResidentParticles::Slot slot;
+        slot.generation = generation;
+        slot.state = std::move(state);
+        slot.result = output;
+        slot.hash = hash;
+        slot.frame = solve.frame;
+        slot.runtime = runtime;
+        slot.ensure = std::move(ensure);
+        _resident->keep(view, std::move(slot));
+    }
+
     return eFrameSolveDone;
 #endif // NATRON_HAVE_GPU
-} // ParticleLoopEnd::solveFrameElsewhere
+} // ParticleLoopEnd::solveFrameOnGpu
 
 NATRON_NAMESPACE_EXIT

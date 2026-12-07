@@ -39,6 +39,7 @@
 
 #include "Engine/Geo/GeoOpenVDB.h"
 #include "Engine/Geo/GeoParticleBirth.h"
+#include "Engine/Geo/GeoParticleCdf.h"
 #include "Engine/Geo/GeoVDB.h"
 
 NATRON_NAMESPACE_ENTER
@@ -52,8 +53,8 @@ enum GeoParticleVolumeModeEnum {
 };
 
 /**
- * @brief The index-space boxes of one grid a volume emitter picks from, with their cumulative
- * weights. Immutable once built, so shared by any number of threads and emitters.
+ * @brief The index-space boxes of one grid a volume emitter picks from, with their fixed-point
+ * pick. Immutable once built, so shared by any number of threads and emitters.
  **/
 struct GeoParticleVolumeTable {
     struct Box {
@@ -62,13 +63,15 @@ struct GeoParticleVolumeTable {
         std::int32_t dim = 1;
     };
 
-    std::vector<double> cumulative;
+    GeoParticleCdf cdf;
     std::vector<Box> boxes;
     openvdb::math::Transform::ConstPtr transform;
+    // The sum of the boxes' weights, in world units cubed (times density for fog).
+    double weight = 0.;
 
     double total() const
     {
-        return cumulative.empty() ? 0. : cumulative.back();
+        return weight;
     }
 };
 
@@ -83,7 +86,7 @@ struct GeoParticleVolumeCdf {
 
     bool empty() const
     {
-        return !table || !(table->total() > 0.) || !(totalVolume > 0.);
+        return !table || table->cdf.empty() || !(table->total() > 0.) || !(totalVolume > 0.);
     }
 };
 
@@ -112,16 +115,16 @@ bool cached(const GeoVDBGrid& grid,
             const std::function<bool()>& aborted = std::function<bool()>());
 
 /**
- * @brief The world position at @p fraction, in [0, 1), of the cumulative weight, jittered
- * uniformly inside the picked box by @p jitter, each in [0, 1). The origin for an empty @p cdf.
+ * @brief The world position in the box the uniform 64-bit number @p uniform picks, jittered
+ * uniformly inside it by @p jitter, each in [0, 1). The origin for an empty @p cdf.
  **/
 std::array<double, 3> position(const GeoParticleVolumeCdf& cdf,
-                               double fraction,
+                               std::uint64_t uniform,
                                const std::array<double, 3>& jitter);
 
 /**
- * @brief position() with the pick and the jitter drawn from @p random for @p particle, in the
- * four dimensions from @p firstDimension on.
+ * @brief position() with the pick (GeoParticleRandom::bits()) and the jitter drawn from @p random
+ * for @p particle, in the four dimensions from @p firstDimension on.
  **/
 std::array<double, 3> sample(const GeoParticleVolumeCdf& cdf,
                              const GeoParticleRandom& random,

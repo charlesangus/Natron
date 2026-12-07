@@ -141,7 +141,7 @@ buildTable(const openvdb::FloatGrid& grid,
     const double linearVoxelVolume = linear ? jacobianVolume(transform, openvdb::Vec3d(0., 0., 0.)) : 0.;
     const bool fog = mode == eGeoParticleVolumeFogDensity;
 
-    double running = 0.;
+    std::vector<double> weights;
     std::size_t visited = 0;
     const auto add = [&](const openvdb::CoordBBox& bbox,
                          double value) {
@@ -159,11 +159,11 @@ buildTable(const openvdb::FloatGrid& grid,
         if (!(weight > 0.) || !std::isfinite(weight)) {
             return;
         }
-        running += weight;
+        table->weight += weight;
         GeoParticleVolumeTable::Box box;
         box.min = { bbox.min().x(), bbox.min().y(), bbox.min().z() };
         box.dim = std::max(dim.x(), std::max(dim.y(), dim.z()));
-        table->cumulative.push_back(running);
+        weights.push_back(weight);
         table->boxes.push_back(box);
     };
     const auto stop = [&]() {
@@ -199,7 +199,7 @@ buildTable(const openvdb::FloatGrid& grid,
             add(bbox, 1.);
         }
     }
-    table->cumulative.shrink_to_fit();
+    table->cdf.assign(weights);
     table->boxes.shrink_to_fit();
 
     return table;
@@ -262,16 +262,14 @@ cached(const GeoVDBGrid& grid,
 
 std::array<double, 3>
 position(const GeoParticleVolumeCdf& cdf,
-         double fraction,
+         std::uint64_t uniform,
          const std::array<double, 3>& jitter)
 {
-    if (!cdf.table || cdf.table->boxes.empty()) {
+    if (!cdf.table || cdf.table->boxes.empty() || cdf.table->cdf.empty()) {
         return { 0., 0., 0. };
     }
     const GeoParticleVolumeTable& table = *cdf.table;
-    const double target = std::clamp(fraction, 0., 1.) * table.total();
-    const std::size_t found = (std::size_t)(std::upper_bound(table.cumulative.begin(), table.cumulative.end(), target) - table.cumulative.begin());
-    const GeoParticleVolumeTable::Box& box = table.boxes[std::min(found, table.boxes.size() - 1)];
+    const GeoParticleVolumeTable::Box& box = table.boxes[table.cdf.pick(uniform)];
     // Voxel centres sit on integer index coordinates, so a box starts half a voxel below its first.
     openvdb::Vec3d index;
     for (int c = 0; c < 3; ++c) {
@@ -288,7 +286,7 @@ sample(const GeoParticleVolumeCdf& cdf,
        std::uint64_t particle,
        std::uint64_t firstDimension)
 {
-    return position(cdf, random(particle, firstDimension),
+    return position(cdf, random.bits(particle, firstDimension),
                     { random(particle, firstDimension + 1), random(particle, firstDimension + 2), random(particle, firstDimension + 3) });
 }
 

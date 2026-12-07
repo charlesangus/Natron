@@ -319,6 +319,12 @@ public:
     // the signal alone, so `signal` is still reached, and returns GpuStatus::aborted.
     GpuStatus submit(std::span<const TimelineValue> waits, TimelineValue signal, const std::function<bool()>& stop = {});
 
+    // For a context given to submit(): leaves its work to finish without waiting, as a stopped submitAndWait()
+    // leaves one, once `signal` is reached, so the context may be destroyed at once and the buffers it bound
+    // released. Once the device has abandoned its in-flight work, what the context holds is parked instead. On
+    // failure the context is unchanged, and its owner must wait for `signal` before destroying it.
+    GpuStatus retireAfter(TimelineValue signal);
+
 private:
     // Acceleration-structure builds record Vulkan commands of their own into the context's buffer.
     friend class GpuAccelRecorder;

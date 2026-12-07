@@ -52,6 +52,7 @@
 #include "Engine/Nodes/Geometry/GeoWrangle.h"
 #include "Engine/Nodes/Loop/GeoSolverBegin.h"
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
+#include "Engine/Nodes/Particles/ParticleEmit.h"
 #include "Engine/Nodes/Particles/ParticleLoopBegin.h"
 #include "Engine/Nodes/Particles/ParticleLoopEnd.h"
 #include "Engine/ParallelRenderArgs.h"
@@ -482,4 +483,40 @@ TEST_F(ParticleLoopTest, ChangingTheFrameRateSolvesAgainWithTheNewStep)
     const std::vector<float> fast = pullPositions(sim, frame);
     ASSERT_EQ(3u, fast.size());
     EXPECT_NEAR(discreteY(eGeoParticleIntegratorSymplecticEuler, start[1], kGravity, 1. / (2. * before), n), fast[1], 1e-3);
+}
+
+// A disabled emitter passes the particles of its Particles input through, never the geometry its
+// Source input would give birth from.
+TEST_F(ParticleLoopTest, ADisabledEmitterPassesTheParticlesThrough)
+{
+    NodePtr point = wrangle(primitive(eGeoShapeCube), "if (@ptnum != 0) { int r = removepoint(0, @ptnum); }");
+    NodePtr grid = primitive(eGeoShapeGrid);
+    NodePtr begin = add(PLUGINID_NATRON_PARTICLELOOPBEGIN);
+    NodePtr emitter = add(PLUGINID_NATRON_PARTICLEEMIT);
+    ASSERT_TRUE(point != NULL);
+    ASSERT_TRUE(grid != NULL);
+    ASSERT_TRUE(begin != NULL);
+    ASSERT_TRUE(emitter != NULL);
+    const std::vector<float> start = pullPositions(point, kStartFrame);
+    ASSERT_EQ(3u, start.size());
+    ASSERT_GT(pullPositions(grid, kStartFrame).size(), 3u);
+    connectNodes(point, begin, 0, true);
+    connectNodes(begin, emitter, 0, true);
+    connectNodes(grid, emitter, 1, true);
+    emitter->getDisabledKnob()->setValue(true);
+    NodePtr forces = wrangle(emitter, "v@force = {0, -9.8, 0};");
+    NodePtr sim = add(PLUGINID_NATRON_PARTICLELOOPEND);
+    ASSERT_TRUE(forces != NULL);
+    ASSERT_TRUE(sim != NULL);
+    connectNodes(forces, sim, 0, true);
+
+    EXPECT_EQ(0, emitter->getPreferredInput());
+    EXPECT_TRUE(emitter->getPreferredInputNode() == begin);
+    ASSERT_GT(fps(), 0.);
+    const double frame = kStartFrame + 3.;
+    const std::vector<float> p = pullPositions(sim, frame);
+    ASSERT_EQ(3u, p.size());
+    EXPECT_NEAR(discreteY(eGeoParticleIntegratorSymplecticEuler, start[1], kGravity, 1. / fps(), (int)(frame - kStartFrame)), p[1], 1e-3);
+    EXPECT_FLOAT_EQ(start[0], p[0]);
+    EXPECT_FLOAT_EQ(start[2], p[2]);
 }

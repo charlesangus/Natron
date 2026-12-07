@@ -15,6 +15,7 @@ For each package it downloads the asset into a fresh empty directory, checks its
 unpacks it with zipfile (nothing in it is ever executed), runs pnnx on every .onnx and writes
   <out>/packages/<package>.ncnn.dtmodel   zip of <package>/*.ncnn.param, *.ncnn.bin, config.json
                                           and the upstream LICENSE*/README* files
+                                          plus any non-ONNX files the manifest lists (e.g. prompt_encoder.bin), unchanged
   <out>/ncnn/<package>/                   the same param/bin files, loose
   <out>/src/<package>/                    the original .onnx and config.json (bench-inference.py reads these)
   <out>/convert-report.json               per-file status, shapes, unsupported ops, pnnx log tail on failure
@@ -359,7 +360,17 @@ def main():
         for d in (src_dir, ncnn_dir):
             d.mkdir(parents=True)
         onnx_files = sorted(p for p in extracted if p.suffix == ".onnx")
-        keep = [p for p in extracted if p.name == "config.json" or p.name.upper().startswith(("LICENSE", "README", "COPYING"))]
+        extra_names = {Path(f).name for e in members for f in e["files"] if not f.endswith(".onnx")}
+        config_path = next((p for p in extracted if p.name == "config.json"), None)
+        if config_path is not None:
+            try:
+                prompt_file = json.loads(config_path.read_text()).get("attributes", {}).get("prompt_encoder")
+            except (ValueError, AttributeError):
+                prompt_file = None
+            if isinstance(prompt_file, str):
+                extra_names.add(Path(prompt_file).name)
+        keep = [p for p in extracted if p.name == "config.json" or p.name in extra_names
+                or p.name.upper().startswith(("LICENSE", "README", "COPYING"))]
         for p in onnx_files + [k for k in keep if k.name == "config.json"]:
             shutil.copyfile(p, src_dir / p.name)
 
@@ -414,7 +425,8 @@ def main():
                 "task": e["task"],
                 "name": e["name"],
                 "package": package + ".ncnn",
-                "files": [s + ".ncnn." + ext for s in stems for ext in ("param", "bin")],
+                "files": [s + ".ncnn." + ext for s in stems for ext in ("param", "bin")]
+                         + sorted(n for n in extra_names if n != "config.json" and any(k.name == n for k in keep)),
                 "url": "%s/%s.ncnn.dtmodel" % (args.release_base_url, package),
                 "sha256": prep["zipSha256"],
                 "size": prep["zipSize"],

@@ -35,13 +35,13 @@ Run LensFlare's ghost path on the GPU: the spectral ghost tracer, preprocessing,
 
 ## Phase 467.2: GPU raster
 
-- [ ] M467.P2.T1 — Ghost raster through the graphics pipeline
+- [x] M467.P2.T1 — Ghost raster through the graphics pipeline
   - files: `Engine/Gpu/Kernels/lensflare_raster.slang` (new), `Engine/Gpu/Kernels/lensflare_raster.cmake` (new, `slang_add_raster`), `Engine/Gpu/GpuLensFlare.{h,cpp}`, `Tests/Native/NativeLensFlareGpu_Test.cpp`
   - approach: Vertex stage pulls traced vertices, averages neighbour intensities and blends sub-wavelengths as `flare.vert`; fragment stage as `flare.frag` with the ghost image sampled from a buffer image. One `drawIndexedIndirect` per light into an RGBA32F attachment with additive blend (M472); supersampling renders at double size and a compute pass downsamples. Wireframe draws each triangle edge as a thin quad.
   - verify: parity against M466's CPU raster: per-pixel difference ≤ 1e-3 of the peak and total energy within 0.5% for the default lens, an off-axis light, supersampling and an isolated ghost; RADV and llvmpipe.
   - size: L
 
-- [ ] M467.P2.T2 — GPU ghost aperture image
+- [x] M467.P2.T2 — GPU ghost aperture image
   - files: `Engine/Gpu/GpuLensFlare.{h,cpp}`, `Engine/Gpu/Kernels/lensflare_ghostimage.slang` (new, transfer function and normalisation), `Engine/Gpu/Kernels/lensflare_ghostimage.cmake` (new), `Tests/Native/NativeLensFlareGpu_Test.cpp`
   - approach: M465's aperture kernel → M464's GPU FFT → multiply by H → inverse → |·|² → normalise (max reduction) → vignette, all resident; cached on the GPU by the same key as the CPU.
   - verify: parity with M466.P2.T4 within 1e-4 of the peak at 1024².
@@ -72,3 +72,4 @@ Run LensFlare's ghost path on the GPU: the spectral ghost tracer, preprocessing,
 - 2026-12-07 — **GPU trace parity is conditioned per ray (PM, from the gate1 diagnosis):** a double-precision host port of the GPU kernel matches the CPU within 3e-8 mm, so the trace has no port bug. Float32 cannot meet a flat 1e-4 mm, because grazing and near-total-internal-reflection rays amplify rounding (Sonnar 50 reached 1240 mm). Each ray's limit is max(1e-4 mm, 128·2^-24·(R0·S_pos + S_dir)) from its own central-difference sensitivity. Typical rays stay within microns.
 - 2026-12-07 — **Shared clear-aperture tolerance (PM):** a ray up to 1e-5 of the element radius past a rim counts as inside, on both CPU and GPU (`kClearApertureTolerance`). Rim rays had been rounding to opposite sides, which flipped ghost bounds in preprocessing.
 - 2026-12-07 — Phase 1 code 4a726c45f8 + ff0e51dc93; gate2 run 47748709716 green (ctest 1333/1333; worst trace error 0.226 of its per-ray limit; weights within 1e-5).
+- 2026-12-07 — Phase 2 code 66a88c6cbb; gate3 run 47758086818 green (1333/1333): raster on-axis, off-axis, supersampled and isolated-ghost parity, wireframe energy, ghost image at 1024². Raster parity compares meshes built from the GPU trace on both sides, because float32 tracing moves grazing rays by more than a pixel.

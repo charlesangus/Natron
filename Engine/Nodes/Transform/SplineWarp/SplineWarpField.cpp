@@ -33,6 +33,7 @@
 
 #include "Engine/AbortPollHook.h"
 #include "Engine/Nodes/Image/Resampler.h"
+#include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Transform/SplineWarp/SplineWarpMesh.h"
 #include "Engine/Nodes/Transform/SplineWarp/SplineWarpTps.h"
 #include "Engine/PoolParallelFor.h"
@@ -285,10 +286,16 @@ SplineWarpField::build(const SplineWarpTps* map,
         throw SplineWarpBuildAborted();
     }
 
-    forEachRowBand(RectI(0, 0, _nx, _ny), kMinParallelGridPoints, [&](int j1, int j2) {
-        for (int j = j1; j < j2; ++j) {
+    // The probe only answers on this thread, so the bands on pool threads read its answer through
+    // cancel.
+    RenderCancellation cancel([&aborted]() {
+        return aborted && aborted();
+    });
+    const std::vector<RectI> bands = rowBandsOf(RectI(0, 0, _nx, _ny), kMinParallelGridPoints);
+    parallelForCancellable((int)bands.size(), (int)bands.size(), cancel, [&](int band) {
+        for (int j = bands[band].y1; j < bands[band].y2; ++j) {
             AbortPollHook::reached("SplineWarpFieldRows");
-            if (aborted && aborted()) {
+            if (cancel.check()) {
                 throw SplineWarpBuildAborted();
             }
             const double y = (_j0 + j) * _step;
@@ -315,6 +322,9 @@ SplineWarpField::build(const SplineWarpTps* map,
             }
         }
     });
+    if (cancel.check()) {
+        throw SplineWarpBuildAborted();
+    }
     finish();
 }
 

@@ -320,7 +320,8 @@ def probe_layout(name, cfg, layout, ref_module, x, ref_out, args, pnnx, vk, bloc
         return result
 
     work = convert.fresh_dir(block_dir, layout + "-")
-    onnx_path = work / ("%s-%s.onnx" % (name, layout))
+    # pnnx writes its outputs under the input stem with '-' turned into '_', so keep the stem free of '-'.
+    onnx_path = work / ("%s_%s.onnx" % (name.replace("-", "_"), layout.replace("-", "_")))
     try:
         export(module, x, onnx_path)
     except Exception as exc:
@@ -339,6 +340,10 @@ def probe_layout(name, cfg, layout, ref_module, x, ref_out, args, pnnx, vk, bloc
                       if k in info}
     if not ok:
         result["status"] = "pnnx-failed"
+        out_dir = next(iter(sorted(work.glob("pnnx-*"))), None)
+        stem = onnx_path.stem
+        result["pnnx"]["expectedFiles"] = [stem + ".ncnn.param", stem + ".ncnn.bin"]
+        result["pnnx"]["presentFiles"] = sorted(f.name for f in out_dir.iterdir()) if out_dir else []
         return result
     param, bin_path = files
 

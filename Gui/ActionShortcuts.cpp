@@ -629,6 +629,7 @@ const std::vector<SceneGraphBulkKeyBinding>&
 getSceneGraphFoldKeyBindings()
 {
     static const std::vector<SceneGraphBulkKeyBinding> bindings = {
+        { "sceneGraphUnfoldSelected", "Scene Graph: Unfold Selected", "unfold", "oneLevel" },
         { "sceneGraphUnfoldBelow", "Scene Graph: Unfold All Below", "unfold", "below" },
         { "sceneGraphUnfoldTo_assembly", "Scene Graph: Unfold To Assembly", "unfold", "assembly" },
         { "sceneGraphUnfoldTo_component", "Scene Graph: Unfold To Component", "unfold", "component" },

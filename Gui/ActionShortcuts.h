@@ -1210,9 +1210,10 @@ struct SceneGraphBulkKeyBinding {
 const std::vector<SceneGraphBulkKeyBinding>& getSceneGraphBulkKeyBindings();
 
 /**
- * @brief The scene graph panel's Unfold All Below, Unfold To <kind> for the built-in kinds and
- * Fold All Below, as key actions of the 3D viewer group with the row menu entries' object names
- * as IDs; none is bound by default. action is "unfold" or "fold"; scope is "below" or a kind.
+ * @brief The scene graph panel's Unfold Selected, Unfold All Below, Unfold To <kind> for the
+ * built-in kinds and Fold All Below, as key actions of the 3D viewer group with the row menu
+ * entries' object names as IDs; none is bound by default. action is "unfold" or "fold"; scope is
+ * "oneLevel" (the selected rows alone), "below" or a kind.
  **/
 const std::vector<SceneGraphBulkKeyBinding>& getSceneGraphFoldKeyBindings();
 

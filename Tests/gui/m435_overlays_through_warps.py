@@ -342,6 +342,7 @@ try:
         dst_pts[T_CORNER] = (dst_pts[T_CORNER][0] - push, dst_pts[T_CORNER][1] - push)
         dst = make_square(ctx, dst_pts, t)
         held["warp"] = sw
+        held["warp_node"] = warp
         link = sw.link(src, dst)
         gt.require(link is not None, "the SplineWarp links its source and destination curves")
         return roto, shape, warp
@@ -371,6 +372,8 @@ try:
 
         ok = yield ("until", clear, CUE_CLEAR_TIMEOUT_S)
         check(ok, "%s: the Overlay mapping pending cue clears" % label)
+        ok = yield ("until", lambda: held["viewer"].isOverlayPenMapReady(), CUE_CLEAR_TIMEOUT_S)
+        check(ok, "%s: the overlay pen map is ready" % label)
         yield ("sleep", SETTLE_MS)
 
     def roto_case(label, build):
@@ -418,6 +421,7 @@ try:
         check(bend >= WARP_MIN_PX, "%s: the warp moves the rendered corner %.1f px off its matrix-only position (at least %g)"
               % (label, bend, WARP_MIN_PX))
         before = shape.getControlPointPosition(T_CORNER, t)
+        held["quick_home"] = before
         end = (start[0] + DRAG_PX[0], start[1] + DRAG_PX[1])
         report("NOTE %s: matrix-only corner at widget (%.1f, %.1f), rendered at (%.1f, %.1f), pen to (%.1f, %.1f)"
                % (label, w0[0], w0[1], start[0], start[1], end[0], end[1]))
@@ -452,6 +456,46 @@ try:
         check(error <= DRAG_TOL_PX,
               "%s: the rendered corner moved by (%.1f, %.1f) px for a pen drag of (%.1f, %.1f), off by %.2f px (within %g; matrix-only target at (%.1f, %.1f))"
               % (label, actual[0], actual[1], DRAG_PX[0], DRAG_PX[1], error, DRAG_TOL_PX, w1[0], w1[1]))
+
+        if label == "roto-splinewarp":
+            yield from quick_press_case(label, shape, t, stop)
+
+    def quick_press_case(label, shape, t, press_at):
+        """A state change, then a press-drag-release at once, without waiting for the pen map. The press must
+        be held and replayed, not fall to a rectangle selection that clears the Roto selection."""
+        gt.section("%s-quick-press" % label)
+        viewer = held["viewer"]
+        before = shape.getControlPointPosition(T_CORNER, t)
+        sx, sy = mapping()[2], mapping()[3]
+        param(held["warp_node"], "mix").set(0.99)
+        # Press where the point is drawn now: the drag above left the rendered corner at press_at, and the
+        # mix change moves it by at most a pixel or so.
+        end = (press_at[0] - DRAG_PX[0], press_at[1] - DRAG_PX[1])
+        activate()
+        ready_before = viewer.isOverlayPenMapReady()
+        mouse(QEvent.MouseButtonPress, press_at[0], press_at[1], Qt.LeftButton, Qt.LeftButton)
+        held_after_press = viewer.hasHeldOverlayPress()
+        for i in range(1, DRAG_STEPS + 1):
+            mouse(QEvent.MouseMove, press_at[0] + (end[0] - press_at[0]) * i / DRAG_STEPS,
+                  press_at[1] + (end[1] - press_at[1]) * i / DRAG_STEPS, Qt.NoButton, Qt.LeftButton)
+        mouse(QEvent.MouseButtonRelease, end[0], end[1], Qt.LeftButton, Qt.NoButton)
+        report("NOTE %s: pen map ready before the press: %r; press held right after it: %r"
+               % (label, ready_before, held_after_press))
+        if not ready_before:
+            check(held_after_press, "%s: a press while the pen map was preparing is held" % label)
+        ok = yield ("until", lambda: not viewer.hasHeldOverlayPress(), CUE_CLEAR_TIMEOUT_S)
+        check(ok, "%s: the held press is replayed or dropped" % label)
+        yield from wait_cue_clear(label)
+        after = shape.getControlPointPosition(T_CORNER, t)
+        moved = math.hypot(after[0] - before[0], after[1] - before[1])
+        report("NOTE %s: the quick-press drag moved the Roto point from (%.2f, %.2f) to (%.2f, %.2f), by %.2f units"
+               % (label, before[0], before[1], after[0], after[1], moved))
+        check(moved > 0.5 / min(abs(sx), abs(sy)), "%s: the quick-press drag moved the Roto point (the selection was kept)" % label)
+        # The drag reverses the first one, so the point returns to near where it started.
+        home = math.hypot((after[0] - held["quick_home"][0]) * sx, (after[1] - held["quick_home"][1]) * sy)
+        check(home <= 2 * DRAG_TOL_PX,
+              "%s: the quick-press drag moved the point back by the expected amount (%.2f px off its start; within %g)"
+              % (label, home, 2 * DRAG_TOL_PX))
 
     # ---- the CornerPin case -------------------------------------------------------------------
 

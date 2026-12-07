@@ -961,5 +961,25 @@ PyViewer::getCurrentView() const
     return _viewer->getCurrentView().value();
 }
 
+bool
+PyViewer::isOverlayPenMapReady() const
+{
+    if (!getInternalNode()->isActivated()) {
+        return true;
+    }
+
+    return _viewer->isOverlayPenMapReady();
+}
+
+bool
+PyViewer::hasHeldOverlayPress() const
+{
+    if (!getInternalNode()->isActivated()) {
+        return false;
+    }
+
+    return _viewer->hasHeldOverlayPress();
+}
+
 NATRON_PYTHON_NAMESPACE_EXIT
 NATRON_NAMESPACE_EXIT

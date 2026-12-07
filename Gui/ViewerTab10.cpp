@@ -911,6 +911,22 @@ ViewerTab::keyPressEvent(QKeyEvent* e)
     //qDebug() << "ViewerTab::keyPressed:" << e->text() << "modifiers:" << e->modifiers();
     gui->setActiveViewer(this);
 
+    // A key drops a press waiting for its overlay's pen map, then acts as usual. A modifier alone
+    // does not: the replayed press keeps the modifiers it was made with.
+    switch (e->key()) {
+    case Qt::Key_Shift:
+    case Qt::Key_Control:
+    case Qt::Key_Alt:
+    case Qt::Key_Meta:
+    case Qt::Key_AltGr:
+        break;
+    default:
+        if (!e->isAutoRepeat()) {
+            cancelHeldPenForKey();
+        }
+        break;
+    }
+
     bool accept = true;
     Qt::KeyboardModifiers modifiers = e->modifiers();
     Qt::Key key = (Qt::Key)Gui::handleNativeKeys( e->key(), e->nativeScanCode(), e->nativeVirtualKey() );

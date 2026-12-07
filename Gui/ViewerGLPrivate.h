@@ -98,6 +98,8 @@ enum MouseStateEnum {
     eMouseStateDraggingWipeMixHandle,
     eMouseStateRotatingWipeHandle,
     eMouseStateZoomingImage,
+    // A press waits for its overlay's pen map: the gesture's motions and release are queued.
+    eMouseStateHeldForOverlayMap,
     eMouseStateUndefined
 };
 

@@ -107,6 +107,13 @@ public:
 
     /* Python API: do not use ViewIdx */
     int getCurrentView() const;
+
+    // Whether every overlay mapped through warps that would take a press can map the pen at the
+    // current frame and view; true when no overlay is mapped through warps.
+    bool isOverlayPenMapReady() const;
+
+    // Whether a press waits for its overlay's pen map before it is replayed.
+    bool hasHeldOverlayPress() const;
 };
 
 class GuiApp

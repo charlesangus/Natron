@@ -26,7 +26,9 @@
 #include "ViewerTab.h"
 #include "ViewerTabPrivate.h"
 
+#include <algorithm>
 #include <cassert>
+#include <chrono>
 #include <cmath>
 #include <memory>
 #include <stdexcept>
@@ -287,8 +289,12 @@ ViewerTab::overlayTimeAndPosition(const NodePtr& node,
                                   double* time,
                                   bool* held,
                                   QPointF* transformPos,
-                                  bool keepBehind)
+                                  bool keepBehind,
+                                  bool* pending)
 {
+    if (pending) {
+        *pending = false;
+    }
     const double viewerTime = getGui()->getApp()->getTimeLine()->currentFrame();
     const OverlayPathResult placement = _imp->resolveOverlay(viewerTime, getCurrentView(), node);
 
@@ -311,7 +317,7 @@ ViewerTab::overlayTimeAndPosition(const NodePtr& node,
         y = mapped.y();
     } else if (!placement.chain.empty()) {
         QPointF mapped;
-        if (!_imp->mapPenThroughChain(node, placement, viewerTime, getCurrentView(), pos, &mapped)) {
+        if (!_imp->mapPenThroughChain(node, placement, viewerTime, getCurrentView(), pos, &mapped, pending)) {
             return false;
         }
         x = mapped.x();
@@ -381,7 +387,8 @@ ViewerTabPrivate::mapPenThroughChain(const NodePtr& node,
                                      double time,
                                      ViewIdx view,
                                      const QPointF& pos,
-                                     QPointF* overlayPos)
+                                     QPointF* overlayPos,
+                                     bool* pending)
 {
     // How near a drawn handle the pen must be for that handle to pick the preimage at a fold.
     const double kHandleSeedRadiusPx = 10.;
@@ -486,6 +493,10 @@ ViewerTabPrivate::mapPenThroughChain(const NodePtr& node,
             state.pixelScaleY = scaleY;
         }
     } else if (!(hasPenDown && state.dragMapped && state.valid)) {
+        if (pending) {
+            *pending = !forward || !inverse || pendingLegs;
+        }
+
         return false;
     }
     if (state.hasPixelScale) {
@@ -617,13 +628,18 @@ ViewerTab::notifyOverlaysPenDown_internal(const NodePtr& node,
                                           const QPointF& viewportPos,
                                           const QPointF& pos,
                                           double pressure,
-                                          double timestamp)
+                                          double timestamp,
+                                          bool* pending)
 {
     QPointF transformPos;
     double time;
     bool held = false;
     ViewIdx view = getCurrentView();
-    if (!overlayTimeAndPosition(node, pos, &time, &held, &transformPos)) {
+    bool mapPending = false;
+    *pending = false;
+    if (!overlayTimeAndPosition(node, pos, &time, &held, &transformPos, false, &mapPending)) {
+        *pending = mapPending && !_imp->hasInactiveNodeViewerContext(node);
+
         return false;
     }
 
@@ -651,13 +667,36 @@ ViewerTab::notifyOverlaysPenDown_internal(const NodePtr& node,
 } // ViewerTab::notifyOverlaysPenDown_internal
 
 bool
-ViewerTab::notifyOverlaysPenDown(const RenderScale & renderScale,
+ViewerTab::notifyOverlaysPenDown(const RenderScale& renderScale,
                                  PenType pen,
-                                 const QPointF & viewportPos,
-                                 const QPointF & pos,
+                                 const QPointF& viewportPos,
+                                 const QPointF& pos,
                                  double pressure,
-                                 double timestamp)
+                                 double timestamp,
+                                 Qt::KeyboardModifiers modifiers,
+                                 bool* held)
 {
+    bool isHeld = false;
+    const bool taken = dispatchOverlaysPenDown(renderScale, pen, viewportPos, pos, pressure, timestamp, modifiers, false, &isHeld);
+    if (held) {
+        *held = isHeld;
+    }
+
+    return taken;
+}
+
+bool
+ViewerTab::dispatchOverlaysPenDown(const RenderScale& renderScale,
+                                   PenType pen,
+                                   const QPointF& viewportPos,
+                                   const QPointF& pos,
+                                   double pressure,
+                                   double timestamp,
+                                   Qt::KeyboardModifiers modifiers,
+                                   bool replaying,
+                                   bool* held)
+{
+    *held = false;
     PixelScaleOverrideScope pixelScaleScope(_imp->viewer);
     if ( !getGui()->getApp() || getGui()->getApp()->isClosing() ) {
         return false;
@@ -683,7 +722,22 @@ ViewerTab::notifyOverlaysPenDown(const RenderScale & renderScale,
     getGui()->getNodesEntitledForOverlays(nodes);
 
     for (NodesList::const_iterator it = nodes.begin(); it != nodes.end(); ++it) {
-        if (notifyOverlaysPenDown_internal(*it, renderScale, pen, viewportPos, pos, pressure, timestamp)) {
+        bool pending = false;
+        if (notifyOverlaysPenDown_internal(*it, renderScale, pen, viewportPos, pos, pressure, timestamp, &pending)) {
+            return true;
+        }
+        if (pending) {
+            /*
+             * The press would reach this overlay but its map is still preparing: rather than let
+             * the press fall through to the overlays below or to the viewer's own selection, it
+             * waits for the map, and the whole gesture is replayed once it is ready.
+             */
+            *held = true;
+            if (replaying) {
+                return false;
+            }
+            holdOverlayPress(*it, pen, viewportPos, pos, pressure, timestamp, modifiers);
+
             return true;
         }
     }
@@ -694,7 +748,238 @@ ViewerTab::notifyOverlaysPenDown(const RenderScale & renderScale,
     getGui()->getApp()->clearOverlayRedrawRequests();
 
     return false;
+} // ViewerTab::dispatchOverlaysPenDown
+
+namespace {
+std::int64_t
+heldPressNowMs()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
+
+HeldOverlayPress::PenEvent
+heldPenEvent(HeldOverlayPress::PenEvent::Kind kind,
+             const QPointF& viewportPos,
+             const QPointF& pos,
+             double pressure,
+             double timestamp)
+{
+    HeldOverlayPress::PenEvent event;
+
+    event.kind = kind;
+    event.viewportX = viewportPos.x();
+    event.viewportY = viewportPos.y();
+    event.x = pos.x();
+    event.y = pos.y();
+    event.pressure = pressure;
+    event.timestamp = timestamp;
+
+    return event;
+}
+} // anon namespace
+
+void
+ViewerTab::holdOverlayPress(const NodePtr& node,
+                            PenType pen,
+                            const QPointF& viewportPos,
+                            const QPointF& pos,
+                            double pressure,
+                            double timestamp,
+                            Qt::KeyboardModifiers modifiers)
+{
+    endHeldPenPress(false);
+    _imp->heldPress.hold(heldPenEvent(HeldOverlayPress::PenEvent::Kind::Press, viewportPos, pos, pressure, timestamp), heldPressNowMs());
+    _imp->heldPressNode = node;
+    _imp->heldPressTime = getGui()->getApp()->getTimeLine()->currentFrame();
+    _imp->heldPressView = (int)getCurrentView();
+    _imp->heldPressPen = pen;
+    _imp->heldPressModifiers = modifiers;
+
+    // A leg whose map waits on an image says so when the image arrives.
+    const OverlayPathResult placement = _imp->resolveOverlay(_imp->heldPressTime, getCurrentView(), node);
+    for (const OverlayPointMap::Leg& leg : placement.chain.legs()) {
+        EffectInstancePtr effect = leg.effect.lock();
+        NodePtr legNode = effect ? effect->getNode() : NodePtr();
+        if (legNode) {
+            _imp->heldPressConnections.push_back(QObject::connect(legNode.get(), &Node::overlayMapChanged, this, [this]() { recheckHeldPenPress(); }, Qt::QueuedConnection));
+        }
+    }
+    if (!_imp->heldPressTimer) {
+        _imp->heldPressTimer = new QTimer(this);
+        _imp->heldPressTimer->setSingleShot(true);
+        QObject::connect(_imp->heldPressTimer, &QTimer::timeout, this, [this]() {
+            recheckHeldPenPress();
+        });
+    }
+    _imp->heldPressTimer->start((int)HeldOverlayPress::kRecheckMs);
+}
+
+void
+ViewerTab::endHeldPenPress(bool endPenDown)
+{
+    for (const QMetaObject::Connection& connection : _imp->heldPressConnections) {
+        QObject::disconnect(connection);
+    }
+    _imp->heldPressConnections.clear();
+    if (_imp->heldPressTimer) {
+        _imp->heldPressTimer->stop();
+    }
+    _imp->heldPressNode.reset();
+    if (endPenDown) {
+        _imp->hasPenDown = false;
+        _imp->hasCaughtPenMotionWhileDragging = false;
+        _imp->penDownOverlay.reset();
+        _imp->endPenGesture();
+    }
+}
+
+void
+ViewerTab::recheckHeldPenPress()
+{
+    if (!_imp->heldPress.waiting()) {
+        return;
+    }
+    const std::int64_t nowMs = heldPressNowMs();
+    GuiAppInstancePtr app = getGui() ? getGui()->getApp() : GuiAppInstancePtr();
+    NodePtr node = _imp->heldPressNode.lock();
+    HeldOverlayPress::MapState state = HeldOverlayPress::MapState::Invalid;
+    if (app && !app->isClosing() && node && node->isActivated() && (app->getTimeLine()->currentFrame() == _imp->heldPressTime) && ((int)getCurrentView() == _imp->heldPressView)) {
+        // Re-resolved at the current state, so an edit made while the press waits is waited for.
+        PixelScaleOverrideScope pixelScaleScope(_imp->viewer);
+        const HeldOverlayPress::PenEvent& press = _imp->heldPress.press();
+        double time;
+        bool held = false;
+        bool pending = false;
+        QPointF transformPos;
+        overlayTimeAndPosition(node, QPointF(press.x, press.y), &time, &held, &transformPos, false, &pending);
+        state = pending ? HeldOverlayPress::MapState::Pending : HeldOverlayPress::MapState::Ready;
+    }
+
+    HeldOverlayPress::Action action = _imp->heldPress.advance(nowMs, state);
+    switch (action.kind) {
+    case HeldOverlayPress::Action::Kind::KeepWaiting: {
+        std::optional<std::int64_t> next = _imp->heldPress.nextCheckMs(nowMs);
+        if (next && _imp->heldPressTimer && !_imp->heldPressTimer->isActive()) {
+            _imp->heldPressTimer->start((int)std::max<std::int64_t>(0, *next - nowMs));
+        }
+
+        return;
+    }
+    case HeldOverlayPress::Action::Kind::Drop:
+        endHeldPenPress(true);
+
+        return;
+    case HeldOverlayPress::Action::Kind::None:
+        return;
+    case HeldOverlayPress::Action::Kind::Replay:
+        break;
+    }
+
+    // Replays the gesture as it came: the modifiers, the press, then the motions and release.
+    const RenderScale renderScale = RenderScale::fromMipmapLevel(_imp->viewer->getCurrentMipmapLevel());
+    const PenType pen = _imp->heldPressPen;
+    notifyOverlaysPenDownModifiers(_imp->heldPressModifiers);
+    bool pendingAgain = false;
+    const HeldOverlayPress::PenEvent& press = action.press;
+    const bool taken = dispatchOverlaysPenDown(renderScale, pen, QPointF(press.viewportX, press.viewportY), QPointF(press.x, press.y), press.pressure, press.timestamp, _imp->heldPressModifiers, true, &pendingAgain);
+    const HeldOverlayPress::ReplayOutcome outcome = taken ? HeldOverlayPress::ReplayOutcome::Taken : (pendingAgain ? HeldOverlayPress::ReplayOutcome::PendingAgain : HeldOverlayPress::ReplayOutcome::Declined);
+    const HeldOverlayPress::Action after = _imp->heldPress.finishReplay(outcome, heldPressNowMs());
+    if (after.kind == HeldOverlayPress::Action::Kind::KeepWaiting) {
+        if (_imp->heldPressTimer) {
+            _imp->heldPressTimer->start((int)HeldOverlayPress::kRecheckMs);
+        }
+
+        return;
+    }
+    if (after.kind == HeldOverlayPress::Action::Kind::Drop) {
+        endHeldPenPress(true);
+        _imp->viewer->update();
+
+        return;
+    }
+    endHeldPenPress(false);
+    for (const HeldOverlayPress::PenEvent& event : action.events) {
+        const QPointF viewportPos(event.viewportX, event.viewportY);
+        const QPointF pos(event.x, event.y);
+        if (event.kind == HeldOverlayPress::PenEvent::Kind::Release) {
+            notifyOverlaysPenUp(renderScale, viewportPos, pos, event.pressure, event.timestamp);
+        } else {
+            notifyOverlaysPenMotion(renderScale, viewportPos, pos, event.pressure, event.timestamp);
+        }
+    }
+    _imp->viewer->update();
+} // ViewerTab::recheckHeldPenPress
+
+bool
+ViewerTab::queueHeldPenEvent(bool release,
+                             const QPointF& viewportPos,
+                             const QPointF& pos,
+                             double pressure,
+                             double timestamp)
+{
+    const bool wasSwallowing = _imp->heldPress.swallowing();
+    const bool queued = _imp->heldPress.queue(heldPenEvent(release ? HeldOverlayPress::PenEvent::Kind::Release : HeldOverlayPress::PenEvent::Kind::Motion, viewportPos, pos, pressure, timestamp));
+    if (queued && release && wasSwallowing) {
+        // The dropped gesture ends here; no overlay took its press, so none gets its release.
+        endHeldPenPress(true);
+    }
+
+    return queued;
+}
+
+void
+ViewerTab::cancelHeldPenForPress()
+{
+    if (_imp->heldPress.secondPress().kind == HeldOverlayPress::Action::Kind::Drop) {
+        endHeldPenPress(true);
+    } else {
+        endHeldPenPress(false);
+    }
+}
+
+void
+ViewerTab::cancelHeldPenForKey()
+{
+    if (_imp->heldPress.keyPress().kind == HeldOverlayPress::Action::Kind::Drop) {
+        endHeldPenPress(true);
+    }
+}
+
+bool
+ViewerTab::hasHeldOverlayPress() const
+{
+    return _imp->heldPress.waiting();
+}
+
+bool
+ViewerTab::isOverlayPenMapReady()
+{
+    GuiAppInstancePtr app = getGui() ? getGui()->getApp() : GuiAppInstancePtr();
+    if (!app || app->isClosing()) {
+        return true;
+    }
+    const double viewerTime = app->getTimeLine()->currentFrame();
+    const ViewIdx view = getCurrentView();
+    NodesList nodes;
+    getGui()->getNodesEntitledForOverlays(nodes);
+    bool ready = true;
+    for (NodesList::const_iterator it = nodes.begin(); it != nodes.end(); ++it) {
+        if (_imp->hasInactiveNodeViewerContext(*it)) {
+            continue;
+        }
+        const OverlayPathResult placement = _imp->resolveOverlay(viewerTime, view, *it);
+        if (!placement.visible || placement.surface || placement.chain.empty() || ((placement.time != viewerTime) && !placement.held)) {
+            continue;
+        }
+        if (!placement.chain.preparedIfReady(viewerTime, view) || !placement.chain.inverted().preparedIfReady(viewerTime, view)) {
+            placement.chain.prepareInBackground(viewerTime, view);
+            ready = false;
+        }
+    }
+    _imp->viewer->clearPixelScaleOverride();
+
+    return ready;
+} // ViewerTab::isOverlayPenMapReady
 
 bool
 ViewerTab::overlaysClaimAltPenDown(const QPointF& pos,

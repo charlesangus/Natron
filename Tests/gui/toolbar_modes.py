@@ -35,7 +35,7 @@ try:
     import NatronEngine
     import NatronGui
     import shiboken6
-    from PySide6.QtCore import QMetaObject, QSettings, QTimer
+    from PySide6.QtCore import QMetaObject, QSettings, Qt, QTimer
     from PySide6.QtWidgets import QApplication, QMenu, QToolBar
 
     import guitest as gt
@@ -156,9 +156,15 @@ try:
         else:
             report("NOTE %s: the %s grouping has no nodes outside its submenus" % (area, grouping))
 
-    def rebuild_toolbox():
-        # The same signal a plug-in activation or PyPlug reload raises once the nodes menu is rebuilt.
-        QMetaObject.invokeMethod(QApplication.instance(), "nodesMenuRebuilt")
+    def rebuild_toolbox(gui):
+        # nodesMenuRebuilt belongs to the application manager, which Python cannot reach, so this
+        # calls the window slot that signal is connected to. Rebuilding the nodes menu itself would
+        # repopulate it from the plug-in registry and undo any edit made to it here.
+        before = [ptr(b) for b in node_buttons(gui)]
+        require(QMetaObject.invokeMethod(gui, "rebuildNodesToolBox", Qt.DirectConnection),
+                "the window's rebuildNodesToolBox slot ran")
+        after = [ptr(b) for b in node_buttons(gui)]
+        check(not set(before) & set(after), "the rebuild replaced every node button")
         QApplication.processEvents()
 
     def open_popups():
@@ -225,7 +231,7 @@ try:
         check_mode("setToolbarMode geometry", main_gui, main_app, *MODES[2])
 
         gt.section("nodes menu rebuilt")
-        rebuild_toolbox()
+        rebuild_toolbox(main_gui)
         yield ("sleep", SETTLE_MS)
         check_mode("rebuilt geometry", main_gui, main_app, *MODES[2])
         check(saved_mode() == "geometry", "a rebuild keeps nodeToolbarMode at geometry (got %r)" % saved_mode())
@@ -247,7 +253,7 @@ try:
             if a not in submenu_actions:
                 category.addAction(a)
         try:
-            rebuild_toolbox()
+            rebuild_toolbox(main_gui)
             yield ("sleep", SETTLE_MS)
             check(main_app.getToolbarMode() == "geometry",
                   "the fallback keeps the saved mode (got %r)" % main_app.getToolbarMode())
@@ -267,7 +273,7 @@ try:
                 category.removeAction(a)
             for a in entries:
                 category.addAction(a)
-        rebuild_toolbox()
+        rebuild_toolbox(main_gui)
         yield ("sleep", SETTLE_MS)
         check_mode("fallback over", main_gui, main_app, *MODES[2])
         check("showing Universal" not in (mode_button(main_gui).toolTip() or ""),

@@ -31,11 +31,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
-#include <functional>
 #include <list>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <span>
 #include <string>
 #include <thread>
@@ -47,7 +45,6 @@
 #include <gtest/gtest.h>
 
 #include <QString>
-#include <QStringList>
 
 #include "BaseTest.h"
 #include "CacheMemoryPressureGuard.h"
@@ -60,7 +57,6 @@
 #include "Engine/GeoDetail.h"
 #include "Engine/KnobDriver.h"
 #include "Engine/KnobTypes.h"
-#include "Engine/LibraryBinary.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
 #include "Engine/Nodes/Geometry/GeoTransform.h"
@@ -74,7 +70,6 @@
 #include "Engine/Nodes/Loop/LoopEnd.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/ParallelRenderArgs.h"
-#include "Engine/Plugin.h"
 #include "Engine/RenderContext.h"
 #include "Engine/TLSHolder.h"
 #include "Engine/TimeLine.h"
@@ -110,116 +105,6 @@ meanY(const std::vector<float>& p,
     }
 
     return n ? sum / (double)n : 0.;
-}
-
-#define PLUGINID_TEST_DELIVERINGSOLVEREND "net.natron.test.DeliveringSolverEnd"
-
-// Solves several frames per call without cooking its body, raising every point by one a frame,
-// and records what it was asked for and what it delivered.
-class DeliveringSolverEnd
-    : public GeoSolverEnd {
-public:
-    static constexpr NodeSpec kNodeSpec = {
-        .id = PLUGINID_TEST_DELIVERINGSOLVEREND,
-        .label = "DeliveringSolverEnd",
-        .description = "A GeoSolverEnd that solves whole walks itself.",
-        .grouping = PLUGIN_GROUP_LOOP,
-        .majorVersion = 1,
-        .minorVersion = 0,
-        .isWriter = false,
-        .outputKind = eDataKindGeometry,
-        .inputs = GeoSolverEnd::kInputs,
-    };
-
-    static EffectInstance* BuildEffect(NodePtr node)
-    {
-        return new DeliveringSolverEnd(node);
-    }
-
-    explicit DeliveringSolverEnd(NodePtr node)
-        : GeoSolverEnd(node)
-    {
-    }
-
-    // The first frame of each call.
-    std::vector<int> walks;
-    std::vector<int> delivered;
-    // Whether each frame's solve started from the result delivered for the frame before.
-    std::vector<bool> chained;
-    // A frame left to the body to cook; 0 for none.
-    int declined = 0;
-    // Once this frame is delivered, abortInfo is aborted; 0 for never.
-    int abortAfter = 0;
-    AbortableRenderInfoPtr abortInfo;
-
-private:
-    virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN
-    {
-        return staticNodeSpec<kNodeSpec>();
-    }
-
-    virtual FrameSolveEnum solveFramesElsewhere(const FrameSolve& first,
-                                                int lastFrame,
-                                                const std::function<bool(int frame, const GeoDetailConstPtr& result)>& deliver) OVERRIDE FINAL WARN_UNUSED_RETURN
-    {
-        walks.push_back(first.frame);
-        FrameSolve solve = first;
-        GeoDetailConstPtr before = first.previous;
-        for (;;) {
-            if (solve.frame == declined) {
-                return eFrameSolveDeclined;
-            }
-            chained.push_back((solve.previous == before) && (solve.context(0) != NULL));
-            const std::vector<float> p = positions(*solve.previous);
-            GeoDetailBuilder builder { GeoDetail(*solve.previous) };
-            for (std::size_t i = 0; i < p.size() / 3; ++i) {
-                builder.setPointPosition((GeoOffset)i, p[3 * i], p[3 * i + 1] + 1., p[3 * i + 2]);
-            }
-            const GeoDetailConstPtr result = std::make_shared<const GeoDetail>(builder.finish());
-            delivered.push_back(solve.frame);
-            if (!deliver(solve.frame, result)) {
-                return eFrameSolveStopped;
-            }
-            if ((solve.frame == abortAfter) && abortInfo) {
-                abortInfo->setAborted();
-            }
-            if (solve.stopped()) {
-                return eFrameSolveStopped;
-            }
-            if (solve.frame >= lastFrame) {
-                return eFrameSolveDone;
-            }
-            before = result;
-            solve = solve.next(result);
-        }
-    }
-};
-
-void
-registerDeliveringSolverEndOnce()
-{
-    static std::once_flag once;
-
-    std::call_once(once, []() {
-        EffectInstancePtr node(DeliveringSolverEnd::BuildEffect(NodePtr()));
-        std::map<std::string, void (*)()> functions;
-
-        functions.insert(std::make_pair("BuildEffect", (void (*)())&DeliveringSolverEnd::BuildEffect));
-        LibraryBinary* binary = new LibraryBinary(functions);
-
-        std::list<std::string> grouping;
-        node->getPluginGrouping(&grouping);
-        QStringList qgrouping;
-        for (std::list<std::string>::iterator it = grouping.begin(); it != grouping.end(); ++it) {
-            qgrouping.push_back(QString::fromUtf8(it->c_str()));
-        }
-
-        Plugin* p = appPTR->registerPlugin(QString(), qgrouping, QString::fromUtf8(node->getPluginID().c_str()), QString::fromUtf8(node->getPluginLabel().c_str()),
-                                           QString::fromUtf8(""), QStringList(), node->isReader(), node->isWriter(), binary, node->renderThreadSafety() == eRenderSafetyUnsafe, node->getMajorVersion(), node->getMinorVersion(), false);
-        // Registered after AppManager::load(), so the label-without-suffix the script name is made
-        // from was never assigned.
-        p->setLabelWithoutSuffix(Plugin::makeLabelWithoutSuffix(p->getPluginLabel()));
-    });
 }
 
 } // namespace
@@ -1036,73 +921,6 @@ TEST_F(GeoSolverTest, ACancelledFrameIsNotKeptAndTheNextRequestResumes)
     EXPECT_NEAR((double)(last - 1), rise(sim, (double)last), 1e-1);
     // Every frame solved once: the second request started where the first stopped.
     EXPECT_EQ((std::uint64_t)(last - 1), effect->getSolvedFrameCount());
-}
-
-TEST_F(GeoSolverTest, ADeliveringSolverFillsTheCacheInOrder)
-{
-    registerDeliveringSolverEndOnce();
-    NodePtr sim = add(PLUGINID_TEST_DELIVERINGSOLVEREND);
-    ASSERT_TRUE(sim != NULL);
-    connectNodes(begin(_cube), sim, 0, true);
-    const std::shared_ptr<DeliveringSolverEnd> effect = std::dynamic_pointer_cast<DeliveringSolverEnd>(sim->getEffectInstance());
-    ASSERT_TRUE(effect != NULL);
-
-    EXPECT_NEAR(5., rise(sim, 6.), 1e-4);
-    EXPECT_EQ(std::vector<int>({ 2 }), effect->walks);
-    EXPECT_EQ(std::vector<int>({ 2, 3, 4, 5, 6 }), effect->delivered);
-    EXPECT_EQ(std::vector<bool>(5, true), effect->chained);
-    EXPECT_EQ(5u, effect->getSolvedFrameCount());
-    const std::map<int, bool> kept = effect->getKeptFrames();
-    for (int frame = 1; frame <= 6; ++frame) {
-        EXPECT_EQ(1u, kept.count(frame)) << frame;
-    }
-    EXPECT_NEAR(3., rise(sim, 4.), 1e-4);
-    EXPECT_NEAR(8., rise(sim, 9.), 1e-4);
-    EXPECT_EQ(std::vector<int>({ 2, 7 }), effect->walks);
-    EXPECT_EQ(8u, effect->getSolvedFrameCount());
-}
-
-TEST_F(GeoSolverTest, AFrameTheSolverDeclinesIsCookedAndTheWalkGoesOn)
-{
-    registerDeliveringSolverEndOnce();
-    NodePtr sim = add(PLUGINID_TEST_DELIVERINGSOLVEREND);
-    ASSERT_TRUE(sim != NULL);
-    connectNodes(begin(_cube), sim, 0, true);
-    const std::shared_ptr<DeliveringSolverEnd> effect = std::dynamic_pointer_cast<DeliveringSolverEnd>(sim->getEffectInstance());
-    ASSERT_TRUE(effect != NULL);
-    effect->declined = 4;
-
-    // The body, a Prev Frame begin alone, leaves frame 4 where frame 3 was.
-    EXPECT_NEAR(4., rise(sim, 6.), 1e-4);
-    EXPECT_EQ(std::vector<int>({ 2, 5 }), effect->walks);
-    EXPECT_EQ(std::vector<int>({ 2, 3, 5, 6 }), effect->delivered);
-    EXPECT_EQ(5u, effect->getSolvedFrameCount());
-    EXPECT_EQ(6u, effect->getSimCache().ramFrameCount());
-}
-
-TEST_F(GeoSolverTest, ACancelMidWalkKeepsTheDeliveredFrames)
-{
-    registerDeliveringSolverEndOnce();
-    NodePtr sim = add(PLUGINID_TEST_DELIVERINGSOLVEREND);
-    ASSERT_TRUE(sim != NULL);
-    connectNodes(begin(_cube), sim, 0, true);
-    const std::shared_ptr<DeliveringSolverEnd> effect = std::dynamic_pointer_cast<DeliveringSolverEnd>(sim->getEffectInstance());
-    ASSERT_TRUE(effect != NULL);
-    effect->abortInfo = AbortableRenderInfo::create(true, 0);
-    effect->abortAfter = 4;
-
-    GeoDetailConstPtr result;
-    std::string error;
-    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeAborted, pull(sim, 10., &result, &error, true, effect->abortInfo)) << error;
-    EXPECT_EQ(std::vector<int>({ 2, 3, 4 }), effect->delivered);
-    EXPECT_EQ(3u, effect->getSolvedFrameCount());
-    EXPECT_EQ(4u, effect->getSimCache().ramFrameCount());
-
-    effect->abortInfo.reset();
-    EXPECT_NEAR(9., rise(sim, 10.), 1e-4);
-    // The second request started where the first stopped.
-    EXPECT_EQ(std::vector<int>({ 2, 5 }), effect->walks);
-    EXPECT_EQ(9u, effect->getSolvedFrameCount());
 }
 
 TEST_F(GeoSolverTest, AKeptFrameIsShownWhileAnotherRequestWalksOn)

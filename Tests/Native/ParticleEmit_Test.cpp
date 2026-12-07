@@ -1402,6 +1402,27 @@ TEST_F(ParticleEmitTest, VolumeWithNoGridIsInfo)
     }
 }
 
+TEST_F(ParticleEmitTest, AVolumeTooLargeToSumIsNoVolume)
+{
+    geoInitializeOpenVDB();
+    // Each voxel's volume is finite, their sum is not.
+    openvdb::FloatGrid::Ptr huge = openvdb::FloatGrid::create(0.3f);
+    huge->setGridClass(openvdb::GRID_LEVEL_SET);
+    huge->setTransform(openvdb::math::Transform::createLinearTransform(5e102));
+    huge->tree().setValue(openvdb::Coord(0, 0, 0), -0.1f);
+    huge->tree().setValue(openvdb::Coord(100, 0, 0), -0.1f);
+    const GeoDetail source = volumeSource(huge, "surface");
+    const ParticleEmitParams params = volumeParams(100.);
+
+    GeoDetailBuilder particles;
+    ParticleEmitResult result;
+    std::string error;
+    ASSERT_TRUE(particleEmitBirth(particles, source, params, firstStep(), &result, &error)) << error;
+    EXPECT_EQ((GeoIndex)0, result.born);
+    EXPECT_EQ((GeoIndex)0, particles.finish().pointCount());
+    EXPECT_NE(std::string::npos, result.info.find("no interior")) << result.info;
+}
+
 TEST_F(ParticleEmitTest, VolumeIn2DIsPlanar)
 {
     const GeoDetail source = volumeSource(volumeSphere(1., 0.1), "surface");

@@ -268,6 +268,7 @@ def read_profile(warmup):
         "sync_counts_calls": mean("sync_counts_calls"),
         "sync_counts_ms": mean("sync_counts_ms"),
         "wait_ms": mean("wait_ms"),
+        "rebase_ms": mean("rebase_ms"),
         "birth_cpu_ms": mean("birth_cpu_ms"),
         "record_ms": mean("record_ms"),
         "solve_ms": mean("total_ms"),

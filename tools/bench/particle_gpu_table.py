@@ -21,7 +21,7 @@ TIMES = (("mean", "steady_mean_ms", "frame_mean_ms"),
 BREAKDOWN = (("upload ms", "upload_ms"), ("upload MB", "upload_bytes"), ("readback ms", "readback_ms"),
              ("readback sync ms", "readback_sync_ms"), ("readback DMA ms", "readback_dma_ms"),
              ("readback build ms", "readback_build_ms"), ("readback MB", "readback_bytes"), ("syncs", "sync_counts_calls"), ("sync ms", "sync_counts_ms"),
-             ("wait ms", "wait_ms"), ("CPU births ms", "birth_cpu_ms"), ("record ms", "record_ms"),
+             ("wait ms", "wait_ms"), ("rebase ms", "rebase_ms"), ("CPU births ms", "birth_cpu_ms"), ("record ms", "record_ms"),
              ("solve ms", "solve_ms"), ("submits", "submits"), ("births", "births_mean"), ("live", "live_mean"))
 
 BUILDS = ("before", "after")

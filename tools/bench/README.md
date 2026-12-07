@@ -928,6 +928,8 @@ continued from particles already on the GPU). A frame solved on the CPU fills on
   download of the columns) and `readback_build_ms` (building the output on the host).
 - `sync_counts_calls`, `sync_counts_ms`: the stops to read the particle counts back.
 - `submits`, `waits`, `wait_ms`: device submissions, and the times the host blocked on them.
+- `rebases`, `rebase_ms`: the end-of-frame step that keeps the particles on the GPU for the next
+  frame, which blocks on the device apart from `waits`.
 - `birth_cpu_ms`, `birth_batches`: time the emitters took to give birth on the CPU, and the
   batches the frame's births were given in.
 - `gpu_births`, `birth_table_uploads`: births the device sampled itself, and the source tables

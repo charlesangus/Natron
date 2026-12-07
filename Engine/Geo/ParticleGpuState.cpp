@@ -1165,6 +1165,8 @@ ParticleGpuState::recordAppend(gpu::GpuRecordContext& context,
     const auto started = std::chrono::steady_clock::now();
     std::size_t at = 0;
     while (at < born) {
+        // bound still counts the particles that died this frame, so a frame with many deaths may
+        // spill early; the readback's count sync tightens it for the next frame.
         if (imp.chunks.empty() || (imp.chunks.back().bound >= limit)) {
             imp.chunks.push_back(Impl::Chunk());
         }

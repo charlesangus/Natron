@@ -131,6 +131,12 @@ public:
      **/
     static void disableBirthBatchesForTests(bool disable);
 
+    /**
+     * @brief Makes every GPU substep submitted from now on wait on the device for @p until before
+     * it runs, so tests can stop a solve with its substeps still queued; null stops holding them.
+     **/
+    static void holdSubstepsForTests(const gpu::TimelineValue* until);
+
     /** @brief The profile of the last frame this node solved, on the GPU or the CPU. */
     ParticleSolveProfile lastSolveProfile() const WARN_UNUSED_RETURN;
 
@@ -155,6 +161,8 @@ private:
         eFrameBirthsSampled = 0,
         eFrameBirthsStopped,
         eFrameBirthsFailed,
+        // The births do not fit the particles' columns: nothing was reported or uploaded.
+        eFrameBirthsUnfit,
     };
 
     /**
@@ -164,7 +172,8 @@ private:
      * own context on this thread; the births themselves are placed on the global thread pool.
      * With @p frame, the emitters that can place their births on the device do: their births
      * hold only defaults, @p device has what writes them at the same index, null for the others,
-     * and @p waits what their upload waits on.
+     * and @p waits what their upload waits on. With @p fits, births it refuses end the sampling
+     * before anything is reported or uploaded.
      **/
     FrameBirthsEnum sampleFrameBirths(const FrameSolve& solve,
                                       const std::vector<ParticleGpuEmitter*>& emitters,
@@ -173,6 +182,7 @@ private:
                                       const std::function<bool()>& stopped,
                                       std::vector<GeoDetail>* births,
                                       ParticleSolveProfile* profile,
+                                      const std::function<bool(const GeoDetail& births)>& fits = {},
                                       ParticleGpuBirthFrame* frame = nullptr,
                                       std::vector<std::shared_ptr<const ParticleGpuDeviceBirths>>* device = nullptr,
                                       std::vector<gpu::TimelineValue>* waits = nullptr) WARN_UNUSED_RETURN;

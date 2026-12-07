@@ -83,6 +83,10 @@ struct ParticleSolveProfile {
     // The times the host blocked on the device's submitted work, and how long it did.
     std::uint64_t waits = 0;
     double waitMs = 0.;
+    // The rebases that let the next frame go on from the particles on the device, which wait on
+    // the device on their own, apart from waits, and how long they took.
+    std::uint64_t rebases = 0;
+    double rebaseMs = 0.;
     // Time the emitters took to give birth on the host.
     double birthCpuMs = 0.;
     // The batches the frame's births were given in, all of its substeps' together: 1 or 0.

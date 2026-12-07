@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <array>
 #include <list>
+#include <map>
 #include <mutex>
 #include <utility>
 
@@ -45,8 +46,9 @@ NATRON_NAMESPACE_ENTER
 
 namespace {
 
-// Tables not used by the last few frames any solver gave birth in are dropped: a source animated
-// on every frame leaves one behind each frame.
+// A table is dropped once every solver view that used it has given birth in a few frames of its
+// own without it: a source animated on every frame leaves one behind each frame. Counting each
+// view's own frames keeps a still source's table however many other solves come in between.
 constexpr std::uint64_t kKeptFrames = 4;
 
 // The threads of a birth dispatch along a row, as ParticleGpuState's fills.
@@ -64,20 +66,46 @@ struct Slot {
     std::shared_ptr<const ParticleGpuBirthTable> table;
 };
 
+typedef std::pair<const void*, int> Owner;
+
 struct Entry {
     const void* runtime = nullptr;
     std::uint64_t generation = 0;
     std::uint64_t key = 0;
     std::vector<std::shared_ptr<const void>> pins;
     std::shared_ptr<Slot> slot;
-    std::uint64_t lastFrame = 0;
+    // The last of its own frames each solver view used the table in.
+    std::map<Owner, std::uint64_t> used;
 };
 
 struct Tables {
     std::mutex mutex;
     std::list<Entry> entries;
+    // Every frame of every solver view, for retrying failed builds and ranking tables to evict.
     std::uint64_t frame = 0;
+    std::map<Owner, std::uint64_t> ownerFrames;
     std::uint64_t uploads = 0;
+
+    // As take(), after removing the uses pred drops from every entry: an entry no use is left in
+    // goes too.
+    template <typename Pred>
+    std::list<Entry> dropUses(Pred pred)
+    {
+        std::list<Entry> taken;
+        std::lock_guard<std::mutex> lock(mutex);
+        for (auto it = entries.begin(); it != entries.end();) {
+            const auto next = std::next(it);
+            for (auto use = it->used.begin(); use != it->used.end();) {
+                use = pred(*use) ? it->used.erase(use) : std::next(use);
+            }
+            if (it->used.empty()) {
+                taken.splice(taken.end(), entries, it);
+            }
+            it = next;
+        }
+
+        return taken;
+    }
 
     // Returns the entries pred picks rather than destroying them here, so their device memory is
     // freed outside the lock.
@@ -147,6 +175,19 @@ clear()
 }
 
 void
+forget(const void* solver)
+{
+    Tables& t = tables();
+    {
+        std::lock_guard<std::mutex> lock(t.mutex);
+        for (auto it = t.ownerFrames.begin(); it != t.ownerFrames.end();) {
+            it = (it->first.first == solver) ? t.ownerFrames.erase(it) : std::next(it);
+        }
+    }
+    (void)t.dropUses([solver](const std::pair<const Owner, std::uint64_t>& use) { return use.first.first == solver; });
+}
+
+void
 disableForTests(bool disable)
 {
     gDisabled.store(disable);
@@ -181,20 +222,21 @@ find(ParticleGpuBirthFrame& frame,
     const std::uint64_t generation = runtime.generation();
     Tables& t = tables();
     std::shared_ptr<Slot> slot;
-    std::uint64_t now = 0;
+    const std::uint64_t now = frame.serial();
     {
         std::lock_guard<std::mutex> lock(t.mutex);
-        now = t.frame;
         for (Entry& e : t.entries) {
             if ((e.runtime == &runtime) && (e.generation == generation) && (e.key == key) && (e.pins == pins)) {
-                e.lastFrame = now;
+                e.used[frame.owner()] = frame.ownerFrame();
                 slot = e.slot;
                 break;
             }
         }
         if (!slot) {
             slot = std::make_shared<Slot>();
-            t.entries.push_front(Entry { &runtime, generation, key, std::move(pins), slot, now });
+            Entry e { &runtime, generation, key, std::move(pins), slot, {} };
+            e.used[frame.owner()] = frame.ownerFrame();
+            t.entries.push_front(std::move(e));
         }
     }
 
@@ -209,7 +251,8 @@ find(ParticleGpuBirthFrame& frame,
     }
     slot->failedFrame = now;
 
-    std::vector<std::uint32_t> words;
+    auto host = std::make_shared<std::vector<std::uint32_t>>();
+    std::vector<std::uint32_t>& words = *host;
     std::shared_ptr<const ParticleGpuBirthLayout> layout;
     if (!build(&words, &layout) || !layout) {
         return std::shared_ptr<const ParticleGpuBirthTable>();
@@ -226,10 +269,8 @@ find(ParticleGpuBirthFrame& frame,
         return std::shared_ptr<const ParticleGpuBirthTable>();
     }
     gpu::TimelineValue done;
+    // Not waited for here: the frame's submits wait for it, and an abort need not.
     st = runtime.upload(gpu::HostRange { words.data(), bytes }, handle->buffer(), 0, done);
-    if (st && done) {
-        st = runtime.wait(done);
-    }
     if (!st) {
         return std::shared_ptr<const ParticleGpuBirthTable>();
     }
@@ -238,6 +279,10 @@ find(ParticleGpuBirthFrame& frame,
     table->buffer = handle;
     table->layout = std::move(layout);
     table->words = words.size();
+    if (done) {
+        table->ready = std::make_shared<const gpu::TimelineValue>(done);
+    }
+    table->host = std::move(host);
     const std::weak_ptr<Slot> weak = slot;
     handle->markCached(
         [weak]() {
@@ -278,13 +323,19 @@ ParticleGpuBirthItem::record(gpu::GpuRecordContext&,
 }
 
 std::unique_ptr<ParticleGpuBirthFrame>
-ParticleGpuBirthFrame::create(const ParticleGpuState&)
+ParticleGpuBirthFrame::create(const ParticleGpuState&,
+                              const void*,
+                              int)
 {
     return std::unique_ptr<ParticleGpuBirthFrame>();
 }
 
-ParticleGpuBirthFrame::ParticleGpuBirthFrame(const ParticleGpuState& state)
+ParticleGpuBirthFrame::ParticleGpuBirthFrame(const ParticleGpuState& state,
+                                             const void* solver,
+                                             int view)
     : _state(state)
+    , _solver(solver)
+    , _view(view)
 {
 }
 
@@ -398,7 +449,9 @@ ParticleGpuBirthItem::record(gpu::GpuRecordContext& context,
 } // ParticleGpuBirthItem::record
 
 std::unique_ptr<ParticleGpuBirthFrame>
-ParticleGpuBirthFrame::create(const ParticleGpuState& state)
+ParticleGpuBirthFrame::create(const ParticleGpuState& state,
+                              const void* solver,
+                              int view)
 {
     gpu::GpuRuntime& runtime = state.runtime();
     if (gDisabled.load() || gNoInt64.load() || !runtime.device().supportsInt64() || runtime.isLost()) {
@@ -413,27 +466,32 @@ ParticleGpuBirthFrame::create(const ParticleGpuState& state)
         }
         maxBytes = probe->maxStorageBufferBytes();
     }
-    std::unique_ptr<ParticleGpuBirthFrame> frame(new ParticleGpuBirthFrame(state));
+    std::unique_ptr<ParticleGpuBirthFrame> frame(new ParticleGpuBirthFrame(state, solver, view));
     // Word offsets are 32-bit, and the kernels number kNone past every word.
     frame->_maxBindWords = std::min<std::uint64_t>(maxBytes / sizeof(std::uint32_t), 0xFFFFFFFEull);
 
     Tables& t = tables();
-    std::uint64_t now = 0;
+    const Owner owner = frame->owner();
     {
         std::lock_guard<std::mutex> lock(t.mutex);
-        now = ++t.frame;
+        frame->_serial = ++t.frame;
+        frame->_ownerFrame = ++t.ownerFrames[owner];
     }
     const void* const current = &runtime;
     const std::uint64_t generation = runtime.generation();
-    (void)t.take([now, current, generation](const Entry& e) {
-        return ((e.lastFrame + kKeptFrames) < now) || ((e.runtime == current) && (e.generation != generation));
-    });
+    (void)t.take([current, generation](const Entry& e) { return (e.runtime == current) && (e.generation != generation); });
+    const std::uint64_t now = frame->_ownerFrame;
+    (void)t.dropUses([&owner, now](const std::pair<const Owner, std::uint64_t>& use) { return (use.first == owner) && ((use.second + kKeptFrames) < now); });
 
     return frame;
 }
 
-ParticleGpuBirthFrame::ParticleGpuBirthFrame(const ParticleGpuState& state)
+ParticleGpuBirthFrame::ParticleGpuBirthFrame(const ParticleGpuState& state,
+                                             const void* solver,
+                                             int view)
     : _state(state)
+    , _solver(solver)
+    , _view(view)
 {
 }
 
@@ -459,6 +517,13 @@ ParticleGpuBirthFrame::upload(std::span<const std::shared_ptr<ParticleGpuBirthIt
         }
         item->offset = (std::uint32_t)host->size();
         host->insert(host->end(), item->words.begin(), item->words.end());
+    }
+    for (const std::shared_ptr<ParticleGpuBirthItem>& item : items) {
+        for (const std::shared_ptr<const ParticleGpuBirthTable>& table : { item->nearer, item->other, item->grids }) {
+            if (table && table->ready) {
+                waits->push_back(*table->ready);
+            }
+        }
     }
     if (host->empty()) {
         return true;

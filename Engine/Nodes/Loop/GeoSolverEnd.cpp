@@ -99,12 +99,7 @@ GeoSolverEnd::isGeoSolverEnd(const NodePtr& node)
     }
     const std::string id = node->getPluginID();
 
-    if ((id == PLUGINID_NATRON_GEOSOLVEREND) || (id == PLUGINID_NATRON_PARTICLELOOPEND)) {
-        return true;
-    }
-    const EffectInstancePtr effect = node->getEffectInstance();
-
-    return effect && dynamic_cast<const GeoSolverEnd*>(effect.get());
+    return (id == PLUGINID_NATRON_GEOSOLVEREND) || (id == PLUGINID_NATRON_PARTICLELOOPEND);
 }
 
 std::shared_ptr<GeoSolverEnd>
@@ -626,53 +621,11 @@ GeoSolverEnd::postSolveNote()
     postMessage(type, note);
 }
 
-GeoSolverEnd::FrameSolve
-GeoSolverEnd::FrameSolve::next(const GeoDetailConstPtr& solved) const
-{
-    FrameSolve after = *this;
-    const int nextFrame = frame + 1;
-    const std::function<RenderContextPtr(int, int, const GeoDetailConstPtr&)> of = contextOf;
-
-    after.frame = nextFrame;
-    after.previous = solved;
-    after.context = [of, nextFrame, solved](int substep) {
-        return of(nextFrame, substep, solved);
-    };
-
-    return after;
-}
-
 GeoSolverEnd::FrameSolveEnum
 GeoSolverEnd::solveFrameElsewhere(const FrameSolve& /*solve*/,
                                   GeoDetailConstPtr* /*result*/)
 {
     return eFrameSolveDeclined;
-}
-
-GeoSolverEnd::FrameSolveEnum
-GeoSolverEnd::solveFramesElsewhere(const FrameSolve& first,
-                                   int lastFrame,
-                                   const std::function<bool(int frame, const GeoDetailConstPtr& result)>& deliver)
-{
-    FrameSolve solve = first;
-
-    for (;;) {
-        GeoDetailConstPtr solved;
-        const FrameSolveEnum status = solveFrameElsewhere(solve, &solved);
-        if (status == eFrameSolveStopped) {
-            return eFrameSolveStopped;
-        }
-        if ((status != eFrameSolveDone) || !solved) {
-            return eFrameSolveDeclined;
-        }
-        if (!deliver(solve.frame, solved)) {
-            return eFrameSolveStopped;
-        }
-        if (solve.frame >= lastFrame) {
-            return eFrameSolveDone;
-        }
-        solve = solve.next(solved);
-    }
 }
 
 StatusEnum
@@ -789,6 +742,7 @@ GeoSolverEnd::abortCooksStaleAfterEdit()
 
 StatusEnum
 GeoSolverEnd::cookFrame(const FrameSolve& solve,
+                        const std::function<RenderContextPtr(int substep, const GeoDetailConstPtr& before)>& contextOf,
                         GeoDetailConstPtr* result,
                         std::string* errorMessage)
 {
@@ -796,7 +750,7 @@ GeoSolverEnd::cookFrame(const FrameSolve& solve,
     GeoDetailConstPtr current = solve.previous;
 
     for (int k = 0; k < solve.substeps; ++k) {
-        const RenderContextPtr context = solve.contextOf(solve.frame, k, current);
+        const RenderContextPtr context = contextOf(k, current);
         GeoDetailConstPtr next;
         std::string stepError;
         const auto failStep = [&]() {
@@ -1093,18 +1047,32 @@ GeoSolverEnd::renderGeometry(const GeoRenderActionArgs& args,
     solve.body = body;
     solve.view = args.view;
     solve.byPassCache = args.byPassCache;
-    solve.frame = from;
     solve.substeps = s.substeps;
-    solve.contextOf = [&](int solved, int substep, const GeoDetailConstPtr& before) {
-        return substepContext(base, loopName, s.startFrame, solved, substep, s.substeps, before);
-    };
     solve.stopped = [&]() {
         return running.editedSinceStart() || aborted() || abortIfSuperseded();
     };
-
-    int delivered = from;
-    bool cancelled = false;
-    const auto deliver = [&](int h, const GeoDetailConstPtr& result) {
+    for (int h = from + 1; h <= frame; ++h) {
+        const auto contextOf = [&, h](int substep, const GeoDetailConstPtr& before) {
+            return substepContext(base, loopName, s.startFrame, h, substep, s.substeps, before);
+        };
+        const GeoDetailConstPtr before = previous;
+        solve.frame = h;
+        solve.previous = before;
+        solve.context = [contextOf, before](int substep) {
+            return contextOf(substep, before);
+        };
+        GeoDetailConstPtr result;
+        const FrameSolveEnum elsewhere = solveFrameElsewhere(solve, &result);
+        if (elsewhere == eFrameSolveStopped) {
+            return eStatusFailed;
+        }
+        if ((elsewhere != eFrameSolveDone) || !result) {
+            result.reset();
+            const StatusEnum cooked = cookFrame(solve, contextOf, &result, errorMessage);
+            if (cooked != eStatusOK) {
+                return cooked;
+            }
+        }
         ++_solvedFrames;
         _simCache->insert(series, h, result);
         if (!s.cacheSimulation) {
@@ -1112,37 +1080,8 @@ GeoSolverEnd::renderGeometry(const GeoRenderActionArgs& args,
         }
         recordOutput(series, h, false);
         previous = result;
-        delivered = h;
         if (!progress.solved(h, (double)(h - from) / (double)total)) {
-            cancelled = true;
-
-            return false;
-        }
-
-        return true;
-    };
-    while (delivered < frame) {
-        solve.frame = delivered;
-        solve = solve.next(previous);
-        const FrameSolveEnum status = solveFramesElsewhere(solve, frame, deliver);
-        if (cancelled) {
-            // The frames solved so far are kept, the one asked for is not output.
-            return endCancelledRender(errorMessage);
-        }
-        if (status == eFrameSolveStopped) {
-            return eStatusFailed;
-        }
-        if (delivered == frame) {
-            break;
-        }
-        solve.frame = delivered;
-        solve = solve.next(previous);
-        GeoDetailConstPtr result;
-        const StatusEnum cooked = cookFrame(solve, &result, errorMessage);
-        if (cooked != eStatusOK) {
-            return cooked;
-        }
-        if (!deliver(solve.frame, result)) {
+            // Cancelled: the frames solved so far are kept, the one asked for is not output.
             return endCancelledRender(errorMessage);
         }
     }

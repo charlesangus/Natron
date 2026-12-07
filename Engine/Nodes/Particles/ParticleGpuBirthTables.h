@@ -35,6 +35,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Engine/Geo/ParticleGpuState.h"
@@ -52,6 +53,10 @@ struct ParticleGpuBirthTable {
     std::shared_ptr<gpu::GpuBufferHandle> buffer;
     std::shared_ptr<const ParticleGpuBirthLayout> layout;
     std::size_t words = 0;
+    // What the work reading the table waits for, null once the upload needs no wait; and the
+    // words the upload reads until then.
+    std::shared_ptr<const gpu::TimelineValue> ready;
+    std::shared_ptr<const std::vector<std::uint32_t>> host;
 };
 
 class ParticleGpuBirthFrame;
@@ -79,6 +84,9 @@ std::uint64_t uploadCount();
 
 /** @brief Drops every table kept. */
 void clear();
+
+/** @brief Forgets the frames @p solver gave birth in: its views no longer keep a table. */
+void forget(const void* solver);
 
 /** @brief Places every birth on the CPU, as without the GPU births. */
 void disableForTests(bool disable);
@@ -131,8 +139,13 @@ public:
  **/
 class ParticleGpuBirthFrame {
 public:
-    /** @brief Null when births are placed on the CPU only: no device, no 64-bit integers, or a test asks. */
-    static std::unique_ptr<ParticleGpuBirthFrame> create(const ParticleGpuState& state);
+    /**
+     * @brief A frame of @p view of @p solver. Null when births are placed on the CPU only: no
+     * device, no 64-bit integers, or a test asks.
+     **/
+    static std::unique_ptr<ParticleGpuBirthFrame> create(const ParticleGpuState& state,
+                                                         const void* solver,
+                                                         int view);
 
     ~ParticleGpuBirthFrame();
 
@@ -142,6 +155,24 @@ public:
     }
 
     gpu::GpuRuntime& runtime() const;
+
+    /** @brief The solver view the frame is of. */
+    std::pair<const void*, int> owner() const
+    {
+        return std::make_pair(_solver, _view);
+    }
+
+    /** @brief The frame's number among those of every solver view, from 1. */
+    std::uint64_t serial() const
+    {
+        return _serial;
+    }
+
+    /** @brief The frame's number among those of its solver view, from 1. */
+    std::uint64_t ownerFrame() const
+    {
+        return _ownerFrame;
+    }
 
     /** @brief The largest buffer a birth kernel binds, in 32-bit words. */
     std::uint64_t maxBindWords() const
@@ -180,9 +211,15 @@ public:
                 std::string* error);
 
 private:
-    explicit ParticleGpuBirthFrame(const ParticleGpuState& state);
+    ParticleGpuBirthFrame(const ParticleGpuState& state,
+                          const void* solver,
+                          int view);
 
     const ParticleGpuState& _state;
+    const void* _solver = nullptr;
+    int _view = 0;
+    std::uint64_t _serial = 0;
+    std::uint64_t _ownerFrame = 0;
     std::uint64_t _maxBindWords = 0;
     std::atomic<std::uint64_t> _uploads { 0 };
     std::atomic<std::uint64_t> _uploadBytes { 0 };

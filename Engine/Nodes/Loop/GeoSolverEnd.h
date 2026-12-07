@@ -117,7 +117,7 @@ public:
     explicit GeoSolverEnd(NodePtr node);
     virtual ~GeoSolverEnd();
 
-    /** @brief Whether node is a GeoSolverEnd, a ParticleLoopEnd or any other subclass, which close the same kind of solver. */
+    /** @brief Whether node is a GeoSolverEnd or a ParticleLoopEnd, which close the same kind of solver. */
     static bool isGeoSolverEnd(const NodePtr& node) WARN_UNUSED_RETURN;
 
     /** @brief The one GeoSolverEnd begin opens a solver of, or null for none or several. */
@@ -205,8 +205,6 @@ protected:
         GeoDetailConstPtr previous;
         // The render context of a substep, as the body cooks under it.
         std::function<RenderContextPtr(int substep)> context;
-        // The render context of a substep of any frame, from the result of the frame before it.
-        std::function<RenderContextPtr(int frame, int substep, const GeoDetailConstPtr& previous)> contextOf;
         // Whether the solve must stop: an edit, an abort or a newer render. Asked on the render
         // thread only.
         std::function<bool()> stopped;
@@ -216,9 +214,6 @@ protected:
         {
             return (double)(frame - 1) + (double)(substep + 1) / (double)substeps;
         }
-
-        /** @brief The solve of the frame after this one, from @p solved, this frame's result. */
-        FrameSolve next(const GeoDetailConstPtr& solved) const;
     };
 
     enum FrameSolveEnum {
@@ -235,19 +230,6 @@ protected:
      **/
     virtual FrameSolveEnum solveFrameElsewhere(const FrameSolve& solve,
                                                GeoDetailConstPtr* result) WARN_UNUSED_RETURN;
-
-    /**
-     * @brief Solves the frames first.frame to lastFrame, in order, some other way than by cooking
-     * the body, handing each result to @p deliver as it is solved. Returns how the first frame
-     * not delivered went: eFrameSolveDone once lastFrame is delivered, eFrameSolveDeclined for a
-     * frame the body is to cook, after which the frames after it are asked for again, and
-     * eFrameSolveStopped for a stopped solve or a deliver that returned false, the user having
-     * cancelled the walk. The frames delivered are kept either way. By default asks
-     * solveFrameElsewhere() for one frame at a time.
-     **/
-    virtual FrameSolveEnum solveFramesElsewhere(const FrameSolve& first,
-                                                int lastFrame,
-                                                const std::function<bool(int frame, const GeoDetailConstPtr& result)>& deliver) WARN_UNUSED_RETURN;
 
     /**
      * @brief The message shown, in place of none, once a request this node renders succeeds;
@@ -338,7 +320,9 @@ private:
     class SolveProgress;
 
     // Solves solve.frame from solve.previous by cooking the body substep by substep, into *result.
+    // contextOf gives a substep's render context from the result of the substep before it.
     StatusEnum cookFrame(const FrameSolve& solve,
+                         const std::function<RenderContextPtr(int substep, const GeoDetailConstPtr& before)>& contextOf,
                          GeoDetailConstPtr* result,
                          std::string* errorMessage);
 

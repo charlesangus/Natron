@@ -564,7 +564,8 @@ gatherVolumes(const GeoDetail& source,
         }
         anySdf = anySdf || c.sdf;
         anyFog = anyFog || !c.sdf;
-        if (!v.cdf.empty()) {
+        // A non-finite total counts as no volume, as the split over the grids drops its weight.
+        if (!v.cdf.empty() && std::isfinite(v.cdf.totalVolume) && (v.cdf.totalVolume > 0.)) {
             volumes->push_back(v);
         }
     }
@@ -2425,7 +2426,7 @@ ParticleEmitGpuBirths::placeOnDevice(GeoDetailBuilder& particles,
         }
         GeoParticleCdf split;
         split.assign(weights);
-        if (split.empty() || (split.size() != volumes.size())) {
+        if (split.empty()) {
             return false;
         }
         const GridLayout& gl = static_cast<const GridLayout&>(*grids->layout);

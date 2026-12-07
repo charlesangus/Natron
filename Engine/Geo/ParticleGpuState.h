@@ -224,6 +224,12 @@ public:
     GeoDetail birthSchema() const;
 
     /**
+     * @brief Whether @p births has the point attributes, groups and no primitives of source(), so
+     * its rows can join the particles without new columns.
+     **/
+    bool birthsFit(const GeoDetail& births) const;
+
+    /**
      * @brief Appends @p births, birthSchema() with the points an emitter added, to the particles:
      * their rows join source() and, in context, their resident columns join the live particles
      * after every particle already there, in their order. Nothing is read from the device. The
@@ -320,10 +326,6 @@ private:
                                        const ParticleGpuStagedBirths* staged = nullptr,
                                        std::size_t block = 0,
                                        const ParticleGpuDeviceBirths* device = nullptr);
-
-    // Whether births has the point attributes, groups and no primitives of source(), so its rows
-    // can join the particles without new columns.
-    bool birthsFit(const GeoDetail& births) const;
 
     // source() with births' points after its own and births' detail attributes.
     ParticleGpuAppendEnum joinBirths(const GeoDetail& births,

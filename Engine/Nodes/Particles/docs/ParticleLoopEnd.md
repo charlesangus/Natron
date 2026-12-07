@@ -82,7 +82,8 @@ for something else. Substeps are queued one after the other without waiting for 
 before a ParticleCollide, ParticleAttract or GeoWrangle that reads a side input, which needs that
 input ready on the GPU first.
 
-**Reset Simulation** and an edit upstream of the loop release the GPU memory the particles held.
+**Reset Simulation** releases the GPU memory the particles held at once. After an edit upstream of
+the loop, the memory is released at the next solve, or sooner when the GPU needs it.
 
 Otherwise the frame solves on the CPU, with the same result. When a node of the body is the
 reason, the node shows a message naming it, starting with "Ran on the CPU: ", for example a node

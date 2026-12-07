@@ -2403,7 +2403,8 @@ TEST_F(ParticleLoopGpuGraphTest, ProfileCountsAFramesTransfers)
         EXPECT_GT(profile.transfers.uploadBytes, 0u) << what;
         EXPECT_GT(profile.transfers.readbackBytes, 0u) << what;
         EXPECT_GE(profile.submits, 2u) << what;
-        EXPECT_GE(profile.totalMs, profile.waitMs) << what;
+        EXPECT_GE(profile.totalMs, profile.waitMs + profile.rebaseMs) << what;
+        EXPECT_EQ(1u, profile.rebases) << what;
         EXPECT_EQ(frame > first, profile.residentHit) << what;
     }
     EXPECT_EQ((std::uint64_t)(last - first + 1), end->getGpuSolvedFrameCount());
@@ -3983,6 +3984,122 @@ TEST_F(ParticleLoopGpuGraphTest, AnAbortDuringBirthsStopsPromptly)
 #ifdef NATRON_HAVE_GPU
 namespace {
 
+// Keeps every particle substep submitted while it lives queued on the device, behind a timeline
+// value only it signals.
+class SubstepHold {
+public:
+    explicit SubstepHold(gpu::GpuDevice& device)
+        : _device(device)
+    {
+        if (!_device.createTimelineSemaphore(0, _semaphore).ok()) {
+            _semaphore = VK_NULL_HANDLE;
+
+            return;
+        }
+        const gpu::TimelineValue until { _semaphore, 1 };
+        ParticleLoopEnd::holdSubstepsForTests(&until);
+    }
+
+    ~SubstepHold()
+    {
+        release();
+    }
+
+    SubstepHold(const SubstepHold&) = delete;
+    SubstepHold& operator=(const SubstepHold&) = delete;
+
+    bool created() const { return _semaphore != VK_NULL_HANDLE; }
+
+    void release()
+    {
+        if (_semaphore == VK_NULL_HANDLE) {
+            return;
+        }
+        ParticleLoopEnd::holdSubstepsForTests(nullptr);
+        VkSemaphoreSignalInfo si { VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO };
+        si.semaphore = _semaphore;
+        si.value = 1;
+        EXPECT_EQ(VK_SUCCESS, vkSignalSemaphore(_device.device(), &si));
+        _device.finishRetiring();
+        if (!_device.hasAbandonedWork()) {
+            vkDestroySemaphore(_device.device(), _semaphore, nullptr);
+        }
+        _semaphore = VK_NULL_HANDLE;
+    }
+
+private:
+    gpu::GpuDevice& _device;
+    VkSemaphore _semaphore = VK_NULL_HANDLE;
+};
+
+} // namespace
+#endif
+
+// A stop does not wait for the substeps the device has queued and not yet run: they are left to
+// finish on the device, which keeps what they use until then.
+TEST_F(ParticleLoopGpuGraphTest, AnAbortWithManySubstepsQueuedStopsPromptly)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    ForcedGpuContext gpu;
+    if (!gpu.installed()) {
+        reportNoGpu(gpu.reason());
+
+        return;
+    }
+    ForcedGpuPlacement placement;
+    NodePtr sim = sourceAndGravity();
+    ASSERT_TRUE(sim != NULL);
+    setInt(sim, kGeoSolverEndParamSubsteps, 64);
+    const std::shared_ptr<ParticleLoopEnd> end = solver(sim);
+    ASSERT_TRUE(end != NULL);
+    // Frame 4 then goes on from the particles left on the device, and its births bring no new
+    // attributes, so no substep of it waits before the frame's last.
+    for (int frame = 2; frame <= 3; ++frame) {
+        GeoDetailConstPtr result;
+        std::string error;
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, (double)frame, &result, &error)) << error;
+    }
+    const std::uint64_t solved = end->getGpuSolvedFrameCount();
+    ASSERT_EQ(2u, solved);
+    gpu::GpuRuntime* const runtime = appPTR->getGpuContext()->runtime();
+    ASSERT_TRUE(runtime != NULL);
+    gpu::GpuDevice& device = runtime->device();
+    SubstepHold hold(device);
+    ASSERT_TRUE(hold.created());
+
+    AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+    std::chrono::steady_clock::time_point abortedAt;
+    std::thread aborter([&]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        abortedAt = std::chrono::steady_clock::now();
+        abortInfo->setAborted();
+    });
+    GeoDetailConstPtr result;
+    std::string error;
+    const EffectInstance::RenderRoIRetCode code = pull(sim, 4., &result, &error, abortInfo);
+    const std::chrono::steady_clock::time_point returned = std::chrono::steady_clock::now();
+    aborter.join();
+    const bool retiring = device.hasRetiringWork();
+    hold.release();
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeAborted, code) << error;
+    EXPECT_EQ(solved, end->getGpuSolvedFrameCount());
+    EXPECT_TRUE(retiring);
+    EXPECT_FALSE(device.hasAbandonedWork());
+    const double abortMs = std::chrono::duration<double, std::milli>(returned - abortedAt).count();
+    EXPECT_LT(abortMs, 200.);
+
+    // The device stays usable: the next frame solves on it.
+    error.clear();
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, 4., &result, &error)) << error;
+    EXPECT_EQ(solved + 1, end->getGpuSolvedFrameCount());
+#endif
+}
+
+#ifdef NATRON_HAVE_GPU
+namespace {
+
 // Gives each substep's births as its substep comes for its lifetime.
 class PerSubstepBirths {
 public:
@@ -4469,6 +4586,57 @@ TEST_F(ParticleGpuBirthTest, BirthTablesUploadOncePerSourceChange)
     setDoubles(grid, kGeoPrimitiveParamGridSize, { 2.5, 1.5 });
     expectTableUploads(sim, { 1, 0, 0, 0 });
     EXPECT_EQ(before + 2, ParticleGpuBirthTables::uploadCount());
+#endif
+}
+
+// Each solver's tables age by its own frames, so a still source keeps its table however many
+// other solvers give birth between two of its frames.
+TEST_F(ParticleGpuBirthTest, InterleavedSolversUploadOncePerSourceChange)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    ForcedGpuContext gpu;
+    if (!gpu.installed()) {
+        reportNoGpu(gpu.reason());
+
+        return;
+    }
+    ForcedGpuPlacement placement;
+    ParticleGpuBirthTables::clear();
+    const int kSolvers = 6;
+    std::vector<NodePtr> sims;
+    for (int i = 0; i < kSolvers; ++i) {
+        NodePtr sim = sourceAndGravity();
+        ASSERT_TRUE(sim != NULL);
+        setInt(sim, kGeoSolverEndParamSubsteps, 4);
+        const NodePtr gravity = sim->getInput(0);
+        ASSERT_TRUE(gravity != NULL);
+        const NodePtr source = gravity->getInput(0);
+        ASSERT_TRUE(source != NULL);
+        const NodePtr grid = source->getInput(1);
+        ASSERT_TRUE(grid != NULL);
+        // A source of its own, so that no two solvers share a table.
+        setDoubles(grid, kGeoPrimitiveParamGridSize, { 1. + 0.25 * (double)i, 1.5 });
+        sims.push_back(sim);
+    }
+    const std::uint64_t before = ParticleGpuBirthTables::uploadCount();
+    for (int frame = 2; frame <= 9; ++frame) {
+        for (int i = 0; i < kSolvers; ++i) {
+            GeoDetailConstPtr result;
+            std::string error;
+            ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sims[(std::size_t)i], (double)frame, &result, &error)) << error;
+            const std::shared_ptr<ParticleLoopEnd> end = solver(sims[(std::size_t)i]);
+            ASSERT_TRUE(end != NULL);
+            const ParticleSolveProfile profile = end->lastSolveProfile();
+            const std::string what = "solver " + std::to_string(i) + " frame " + std::to_string(frame);
+            EXPECT_TRUE(profile.gpu) << what;
+            // Frame 2's births add columns and are placed on the CPU, so frame 3 is the first to
+            // upload a table.
+            EXPECT_EQ((frame == 3) ? 1u : 0u, profile.birthTableUploads) << what;
+        }
+    }
+    EXPECT_EQ(before + (std::uint64_t)kSolvers, ParticleGpuBirthTables::uploadCount());
 #endif
 }
 

@@ -38,6 +38,14 @@ struct TracedRay
 
 static const float kHalfPi = 1.57079632679489662;
 
+// LensFlareGhosts::insideClearApertures.
+static const float kClearApertureTolerance = 1e-5;
+
+bool insideClearApertures(float rrel)
+{
+    return rrel <= 1.0 + kClearApertureTolerance;
+}
+
 // Taylor series to the first term below float precision on [-pi/4, pi/4]; the device's sin and cos may be accurate
 // to only 2^-11, which would move a grid vertex on a 20 mm front surface by 0.01 mm.
 float sinNear(float x)

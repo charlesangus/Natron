@@ -74,6 +74,16 @@ const char* const kLensArchive = NATRON_TESTS_FIXTURES_DIR "/../../Gui/Resources
 const char* const kAsphericLenses[] = { "Nikon/Nikon 1 Nikkor 10mm f2.8", "Canon/Canon EF-M22mm f2 STM" };
 
 constexpr double kPositionToleranceMm = 1e-4;
+// The GPU traces a float32 copy of the lens and the ray, so a ray lands as far from the CPU's as a 2^-24 relative change
+// of its start, its direction and each surface would move it, times a few dozen for the roundings of the steps between.
+// That sensitivity is the CPU trace's own, and rays that leave the last surface nearly parallel to the image plane or
+// cross a surface near total internal reflection magnify it a hundred million times: a 1e-4 mm bound fails them however
+// the float trace is written. 128 roundings leaves about three times the worst seen over every built-in lens; most rays
+// stay within a few microns, a fraction of a pixel of a 2K scan of a 36 mm frame.
+constexpr double kFloatRoundings = 128.;
+constexpr double kFloatEpsilon = 0x1p-24;
+// The central difference step of the sensitivity, in mm of start position and in units of direction.
+constexpr double kSensitivityStep = 1e-5;
 constexpr double kReflectanceTolerance = 1e-3;
 constexpr double kIntensityTolerance = 1e-5;
 constexpr double kFStop = 2.8;
@@ -159,6 +169,43 @@ downloadAll(gpu::GpuRuntime& runtime, gpu::GpuBuffer& buffer, size_t count, std:
     return count == 0 || download(runtime, buffer, out.data(), count * sizeof(T));
 }
 
+// How far the CPU's traced ray moves on the image plane per mm of start position and per unit of direction: the most of
+// the central differences along x and y that stay valid.
+struct Sensitivity {
+    double position = 0.;
+    double direction = 0.;
+};
+
+Sensitivity
+traceSensitivity(const TraceSystem& system,
+                 const Optics::Ray& start,
+                 const TraceResult& traced,
+                 int wavelength,
+                 const Optics::GhostPath& path)
+{
+    Sensitivity out;
+    for (int axis = 0; axis < 2; ++axis) {
+        for (const double step : { -kSensitivityStep, kSensitivityStep }) {
+            for (const bool alongDirection : { false, true }) {
+                Optics::Ray moved = start;
+                Vec3& v = alongDirection ? moved.direction : moved.position;
+                (axis == 0 ? v.x : v.y) += step;
+                const TraceResult r = system.traceGhost(moved, wavelength, path.bounce1, path.bounce2);
+                if (!r.valid) {
+                    continue;
+                }
+                const double rate = std::hypot(r.ray.position.x - traced.ray.position.x,
+                                               r.ray.position.y - traced.ray.position.y)
+                    / kSensitivityStep;
+                double& worst = alongDirection ? out.direction : out.position;
+                worst = std::max(worst, rate);
+            }
+        }
+    }
+
+    return out;
+}
+
 TraceResult
 asTraceResult(const gpu::GpuLensFlareRay& ray)
 {
@@ -216,11 +263,13 @@ TEST(LensFlareGpu, TracedPositionsMatchTheCpu)
         size_t positionMismatches = 0;
         size_t reflectanceMismatches = 0;
         double worstPosition = 0.;
+        double worstPositionShare = 0.;
         double worstReflectance = 0.;
         int reported = 0;
         for (size_t g = 0; g < grids.size(); ++g) {
             for (int w = 0; w < (int)system.wavelengths().size(); ++w) {
                 const std::vector<TraceResult> cpu = LensFlareGhosts::traceGrid(system, grids[g], direction, w);
+                const std::vector<Optics::Ray> starts = LensFlareGhosts::gridRays(system, grids[g], direction);
                 for (size_t v = 0; v < cpu.size(); ++v) {
                     const gpu::GpuLensFlareRay& gpuRay
                         = rays[(size_t)w * trace.vertexTotal + trace.ghostRecords[g].vertexOffset + v];
@@ -241,12 +290,19 @@ TEST(LensFlareGpu, TracedPositionsMatchTheCpu)
                     ++compared;
                     const double position
                         = std::hypot(gpuRay.x - cpu[v].ray.position.x, gpuRay.y - cpu[v].ray.position.y);
+                    const Sensitivity sensitivity = traceSensitivity(system, starts[v], cpu[v], w, grids[g].path);
+                    const double tolerance = std::max(
+                        kPositionToleranceMm,
+                        kFloatRoundings * kFloatEpsilon
+                            * (grids[g].radius * sensitivity.position + sensitivity.direction));
                     worstPosition = std::max(worstPosition, position);
-                    if (!(position <= kPositionToleranceMm)) {
+                    worstPositionShare = std::max(worstPositionShare, position / tolerance);
+                    if (!(position <= tolerance)) {
                         ++positionMismatches;
                         if (reported++ < 10) {
                             ADD_FAILURE() << where << ": CPU (" << cpu[v].ray.position.x << ", " << cpu[v].ray.position.y
-                                          << "), GPU (" << gpuRay.x << ", " << gpuRay.y << ")";
+                                          << "), GPU (" << gpuRay.x << ", " << gpuRay.y << "), tolerance " << tolerance
+                                          << " mm";
                         }
                     }
                     if (std::isfinite(cpu[v].reflectance)) {
@@ -268,8 +324,9 @@ TEST(LensFlareGpu, TracedPositionsMatchTheCpu)
         EXPECT_EQ(positionMismatches, (size_t)0);
         EXPECT_EQ(reflectanceMismatches, (size_t)0);
         EXPECT_GT(compared, (size_t)0);
-        std::printf("[  PARITY  ] %s: %zu rays, worst position %.3g mm, worst reflectance %.3g relative\n",
-                    named.id.c_str(), compared, worstPosition, worstReflectance);
+        std::printf("[  PARITY  ] %s: %zu rays, worst position %.3g mm, worst position %.3g of its tolerance, worst "
+                    "reflectance %.3g relative\n",
+                    named.id.c_str(), compared, worstPosition, worstPositionShare, worstReflectance);
     }
 }
 

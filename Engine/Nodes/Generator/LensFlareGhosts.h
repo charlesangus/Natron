@@ -96,6 +96,18 @@ constexpr double kPreprocessWavelengthNm = 560.;
 constexpr double kBlackGhostIntensity = 1e-9;
 // The preprocessing skips traced triangles smaller than this on the image plane, in mm².
 constexpr double kMinPreprocessTriangleArea = 1e-6;
+// How far past a clear aperture, as a fraction of its semi-diameter, a ray still counts as inside
+// it. The initial grid's outer ring lies exactly on the front surface's rim, where rounding alone
+// would put its rays either side of rrel = 1 (and differently on the CPU and the GPU); 1e-5 is
+// tens of float ulps and a fifth of a micron on a 20 mm rim. lensflare_mesh.slang mirrors it.
+constexpr double kClearApertureTolerance = 1e-5;
+
+// Whether a ray of this TraceResult::rrel passed inside every clear aperture.
+inline bool
+insideClearApertures(double rrel)
+{
+    return rrel <= 1. + kClearApertureTolerance;
+}
 
 // One ghost's ray grid on the front surface: a DiscMesh of divisions rings and radius, its x axis
 // turned to the light's azimuth and moved to centre.
@@ -131,7 +143,7 @@ std::vector<Optics::TraceResult> traceGrid(const Optics::TraceSystem& system,
                                            const Optics::Vec3& direction,
                                            int wavelengthIndex);
 
-// The rays a grid is fitted to: traced, inside every clear aperture (rrel <= 1), and through the
+// The rays a grid is fitted to: traced, inside every clear aperture (insideClearApertures), and through the
 // stop within 1 / fStop of its semi-diameter. The stop test is dropped when no ray passes it.
 std::vector<char> raysInsideGhost(const std::vector<Optics::TraceResult>& rays, double fStop);
 

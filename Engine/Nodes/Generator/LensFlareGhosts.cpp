@@ -219,7 +219,7 @@ raysInsideGhost(const std::vector<Optics::TraceResult>& rays,
     bool anyThroughStop = false;
     for (size_t i = 0; i < rays.size(); ++i) {
         const Optics::TraceResult& r = rays[i];
-        inside[i] = r.valid && std::isfinite(r.reflectance) && r.rrel <= 1.;
+        inside[i] = r.valid && std::isfinite(r.reflectance) && insideClearApertures(r.rrel);
         throughStop[i] = std::max(std::fabs(r.stopX), std::fabs(r.stopY)) <= stopLimit;
         anyThroughStop = anyThroughStop || (inside[i] && throughStop[i]);
     }
@@ -254,7 +254,7 @@ measureGhost(const Optics::TraceSystem& system,
         if (!a.valid || !b.valid || !c.valid) {
             continue;
         }
-        if (a.rrel > 1. && b.rrel > 1. && c.rrel > 1.) {
+        if (!insideClearApertures(a.rrel) && !insideClearApertures(b.rrel) && !insideClearApertures(c.rrel)) {
             continue;
         }
         const Optics::Vec3& pa = a.ray.position;
@@ -487,7 +487,8 @@ buildGhostMesh(const GhostGrid& grid,
             if (!usable) {
                 break;
             }
-            housed = housed || r[0]->rrel <= 1. || r[1]->rrel <= 1. || r[2]->rrel <= 1.;
+            housed = housed || insideClearApertures(r[0]->rrel) || insideClearApertures(r[1]->rrel)
+                || insideClearApertures(r[2]->rrel);
             const Vec2 a { r[0]->ray.position.x, r[0]->ray.position.y };
             const Vec2 b { r[1]->ray.position.x, r[1]->ray.position.y };
             const Vec2 c { r[2]->ray.position.x, r[2]->ray.position.y };

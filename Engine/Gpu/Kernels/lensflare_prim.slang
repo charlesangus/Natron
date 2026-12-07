@@ -122,7 +122,8 @@ void lensflare_prim_weights(uint3 tid : SV_DispatchThreadID)
         float intensity = 0.0;
         if (usable && rayUsable(a) && rayUsable(b) && rayUsable(c))
         {
-            housed = housed || a.rrel <= 1.0 || b.rrel <= 1.0 || c.rrel <= 1.0;
+            housed = housed || insideClearApertures(a.rrel) || insideClearApertures(b.rrel)
+                || insideClearApertures(c.rrel);
             intensity = triangleIntensity(
                 float2(a.x, a.y), float2(b.x, b.y), float2(c.x, c.y), job.triangleArea, minArea, minSliver);
         }

@@ -586,7 +586,8 @@ void lensflare_preprocess_triangles(uint3 tid : SV_DispatchThreadID)
     stat.intensity = 0.0;
     stat.kept = 0;
     stat.reserved = 0;
-    if (a.valid != 0 && b.valid != 0 && c.valid != 0 && !(a.rrel > 1.0 && b.rrel > 1.0 && c.rrel > 1.0))
+    const bool housed = insideClearApertures(a.rrel) || insideClearApertures(b.rrel) || insideClearApertures(c.rrel);
+    if (a.valid != 0 && b.valid != 0 && c.valid != 0 && housed)
     {
         const float area = abs(doubleArea(float2(a.x, a.y), float2(b.x, b.y), float2(c.x, c.y))) / 2.0;
         // LensFlareGhosts::kMinPreprocessTriangleArea.
@@ -631,7 +632,7 @@ float groupReduce(float value, uint lid, uint op)
 // raysInsideGhost before its stop test is applied.
 bool rayInside(TracedRay r)
 {
-    return r.valid != 0 && !isinf(r.reflectance) && !isnan(r.reflectance) && r.rrel <= 1.0;
+    return r.valid != 0 && !isinf(r.reflectance) && !isnan(r.reflectance) && insideClearApertures(r.rrel);
 }
 
 bool rayThroughStop(TracedRay r, float stopLimit)

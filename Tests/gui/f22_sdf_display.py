@@ -8,8 +8,11 @@ into the Viewer. The script checks:
   - a click at the centre selects the level set's prim and draws no volume guide for it, as the prim is
     shown as a mesh;
   - a VDBConvert turning the SDF to fog after VDBFromPolygons leaves the volume a volume: no mesh, nothing
-    pending, and a click at the centre selects it and draws its volume guide (screenshot sdf_viewer_fog).
-The viewer draws a volume's guide only while the volume is selected, so each check selects first.
+    pending; with nothing selected the fog draws over the centre, differing from the background by more than
+    FOG_DIFFERENCE levels (screenshot sdf_viewer_fog); and a click at the centre selects it and draws its volume
+    guide.
+The viewer draws a volume's guide only while the volume is selected, so each guide check selects first, and the
+fog is measured with the selection cleared, so no guide lines are drawn over the centre.
 
 Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go to $NATRON_GUI_TEST_OUT
 (default build/gui-test-out/). Exit status 0 only if every check passed.
@@ -26,7 +29,6 @@ MESH_TIMEOUT_S = 60.0
 SETTLE_MS = 800
 CLICK_INTERVAL_S = 0.5
 STARTUP_TIMEOUT_S = 60.0
-PATCH_RADIUS = 4
 CENTRE_DIFFERENCE = 40
 FOG_DIFFERENCE = 25
 SPHERE = 3
@@ -35,13 +37,14 @@ SDF_TO_FOG = 2
 
 try:
     import NatronEngine
-    from PySide6.QtCore import QEvent, QPointF, Qt
-    from PySide6.QtGui import QGuiApplication, QMouseEvent
+    from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
 
     from guitest import (OUT, check, finish, plugin_problem, report, require, run, section, shot, viewer_up,
                          widgets_of)
+    from view_pixels_util import CORNER_INSET, centre_against_background, grab
 
     def make(plugin_id, x, y):
         node = app.createNode(plugin_id)
@@ -93,15 +96,13 @@ try:
     def selection():
         return [str(p) for p in prop("natronSceneSelection") or []]
 
-    def click_centre(v):
-        centre = v.rect().center()
+    def click(v, at):
         for kind, buttons in ((QEvent.MouseButtonPress, Qt.LeftButton), (QEvent.MouseButtonRelease, Qt.NoButton)):
-            QApplication.sendEvent(v, QMouseEvent(kind, QPointF(centre), QPointF(v.mapToGlobal(centre)), Qt.LeftButton,
+            QApplication.sendEvent(v, QMouseEvent(kind, QPointF(at), QPointF(v.mapToGlobal(at)), Qt.LeftButton,
                                                   buttons, Qt.NoModifier))
 
-    def picks_centre(volume):
-        """A poll that clicks the centre of the view until a paint shows what it selected there: true once that is
-        a volume with its guide drawn when volume is set, and once it is a prim with no volume guide otherwise.
+    def clicks_until(at_of, done):
+        """A poll that clicks at at_of(view) until a paint after the first click satisfies done().
 
         It clicks again every CLICK_INTERVAL_S, as a pick the viewer is too busy for, or one made before the scene
         caught up, selects nothing or the prim shown before.
@@ -113,19 +114,30 @@ try:
             if v is None or not scene_drawn():
                 return False
             paints = int(v.property("natronScenePaintCount") or 0)
-            picked = selection()
-            if state["at"] and picked and paints > state["paints"]:
-                if volume == any(path in picked for path in volume_guides()):
-                    return True
+            if state["at"] and paints > state["paints"] and done():
+                return True
             if time.time() - state["at"] > CLICK_INTERVAL_S:
                 if not state["at"]:
                     state["paints"] = paints
-                click_centre(v)
+                click(v, at_of(v))
                 state["at"] = time.time()
             v.update()
             return False
 
         return poll
+
+    def picks_centre(volume):
+        """A poll that clicks the centre of the view until what it selected there is a volume with its guide drawn
+        when volume is set, and a prim with no volume guide otherwise."""
+        def picked():
+            chosen = selection()
+            return bool(chosen) and volume == any(path in chosen for path in volume_guides())
+
+        return clicks_until(lambda w: w.rect().center(), picked)
+
+    def clears_selection():
+        """A poll that clicks the background in the view's top-left corner until nothing is selected."""
+        return clicks_until(lambda w: QPoint(CORNER_INSET, CORNER_INSET), lambda: not selection())
 
     def poke():
         v = view()
@@ -143,17 +155,11 @@ try:
     def up_to_date():
         poke()
         v = view()
-        return scene_drawn() and not v.property("natronSceneOutOfDate")
+        return v is not None and scene_drawn() and not v.property("natronSceneOutOfDate")
 
     def settle():
         poke()
         return ("sleep", SETTLE_MS)
-
-    def grab(widget):
-        QApplication.processEvents()
-        top_left = widget.mapToGlobal(widget.rect().topLeft())
-        image = QGuiApplication.primaryScreen().grabWindow(0).toImage()
-        return image.copy(top_left.x(), top_left.y(), widget.width(), widget.height())
 
     def save(widget, name):
         shot(name + ".png")
@@ -162,14 +168,6 @@ try:
         image.save(path)
         report("SHOT " + path)
         return image
-
-    def median(image, cx, cy):
-        samples = []
-        for y in range(cy - PATCH_RADIUS, cy + PATCH_RADIUS + 1):
-            for x in range(cx - PATCH_RADIUS, cx + PATCH_RADIUS + 1):
-                c = image.pixelColor(x, y)
-                samples.append((c.red(), c.green(), c.blue()))
-        return tuple(sorted(s[i] for s in samples)[len(samples) // 2] for i in range(3))
 
     def show(node, label):
         viewer.disconnectInput(0)
@@ -196,10 +194,7 @@ try:
         QTest.keyClick(v, Qt.Key_A)
         yield settle()
         yield settle()
-        image = save(v, "sdf_viewer")
-        background = median(image, 8 + PATCH_RADIUS, image.height() - 8 - PATCH_RADIUS)
-        centre = median(image, image.width() // 2, image.height() // 2)
-        difference = max(abs(a - b) for a, b in zip(centre, background))
+        centre, background, difference = centre_against_background(save(v, "sdf_viewer"))
         report("NOTE centre %r, background %r" % (centre, background))
         check(difference > CENTRE_DIFFERENCE,
               "the surface covers the centre: it differs from the background by %d levels" % difference)
@@ -214,19 +209,20 @@ try:
         check(ok, "the fog volume is not meshed: no mesh and nothing pending")
         QTest.keyClick(view(), Qt.Key_A)
         yield settle()
-        ok = yield ("until", picks_centre(True), POLL_TIMEOUT_S)
-        report("NOTE selection %r, volume guides %r" % (selection(), volume_guides()))
-        check(ok, "the fog volume is drawn as a volume, not a mesh: selected, it draws its volume guide")
+        ok = yield ("until", clears_selection(), POLL_TIMEOUT_S)
+        check(ok, "a click on the background clears the level set's selection (selection %r)" % selection())
         ok = yield ("until", up_to_date, POLL_TIMEOUT_S)
         check(ok, "the viewer catches up with the fog volume (stale work %r)" % prop("natronSceneStaleWork"))
         yield settle()
-        image = save(view(), "sdf_viewer_fog")
-        background = median(image, 8 + PATCH_RADIUS, image.height() - 8 - PATCH_RADIUS)
-        centre = median(image, image.width() // 2, image.height() // 2)
-        difference = max(abs(a - b) for a, b in zip(centre, background))
+        check(not volume_guides(), "nothing is selected, so no guide is drawn over the fog (volume guides %r)"
+              % volume_guides())
+        centre, background, difference = centre_against_background(save(view(), "sdf_viewer_fog"))
         report("NOTE fog centre %r, background %r" % (centre, background))
         check(difference > FOG_DIFFERENCE,
               "the fog volume draws over the centre: it differs from the background by %d levels" % difference)
+        ok = yield ("until", picks_centre(True), POLL_TIMEOUT_S)
+        report("NOTE selection %r, volume guides %r" % (selection(), volume_guides()))
+        check(ok, "the fog volume is drawn as a volume, not a mesh: selected, it draws its volume guide")
 
         section("back to the level set")
         yield from show(to_vdb, "VDBFromPolygons")

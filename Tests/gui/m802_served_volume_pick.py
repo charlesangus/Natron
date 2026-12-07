@@ -3,10 +3,13 @@
 Graph: GeoPrimitive (sphere of radius 1) into VDBFromPolygons into VDBConvert turning the SDF to fog, into
 the Viewer. The script checks:
   - the geometry is served from the scene index, not staged as a layer, and the fog volume is not meshed;
-  - with the view framed, a click at the centre selects one path, the volume's, and that path has a volume
+  - with the grid hidden, the view framed and nothing selected, the fog draws over the centre: its median there
+    differs from the background's by more than FOG_DIFFERENCE levels;
+  - a click at the centre selects one path, the volume's, and that path has a volume
     guide drawn for it (screenshot m802_served_volume);
   - a click on the background away from the volume clears the selection.
-The viewer draws a volume's guide only while the volume is selected, so the guide check follows the click.
+The viewer draws a volume's guide only while the volume is selected, so the guide check follows the click and
+the fog is measured before it, with no guide lines drawn over the centre.
 
 Run through Tests/gui/run-gui-test.sh. Screenshots and results.txt go to $NATRON_GUI_TEST_OUT
 (default build/gui-test-out/). Exit status 0 only if every check passed.
@@ -22,8 +25,6 @@ POLL_TIMEOUT_S = 30.0
 SETTLE_MS = 800
 CLICK_INTERVAL_S = 0.5
 STARTUP_TIMEOUT_S = 60.0
-CORNER_INSET = 6
-PATCH_RADIUS = 4
 FOG_DIFFERENCE = 25
 SPHERE = 3
 CONVERT_TO_VDB = 1
@@ -32,11 +33,12 @@ SDF_TO_FOG = 2
 try:
     import NatronEngine
     from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
-    from PySide6.QtGui import QGuiApplication, QMouseEvent
+    from PySide6.QtGui import QMouseEvent
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
 
     from guitest import check, finish, plugin_problem, report, require, run, section, shot, viewer_up, widgets_of
+    from view_pixels_util import CORNER_INSET, centre_against_background, grab
 
     def make(plugin_id, x, y):
         node = app.createNode(plugin_id)
@@ -128,21 +130,7 @@ try:
         v = view()
         if v is not None:
             v.update()
-        return scene_drawn() and not v.property("natronSceneOutOfDate")
-
-    def grab(widget):
-        QApplication.processEvents()
-        top_left = widget.mapToGlobal(widget.rect().topLeft())
-        image = QGuiApplication.primaryScreen().grabWindow(0).toImage()
-        return image.copy(top_left.x(), top_left.y(), widget.width(), widget.height())
-
-    def median(image, cx, cy):
-        samples = []
-        for y in range(cy - PATCH_RADIUS, cy + PATCH_RADIUS + 1):
-            for x in range(cx - PATCH_RADIUS, cx + PATCH_RADIUS + 1):
-                c = image.pixelColor(x, y)
-                samples.append((c.red(), c.green(), c.blue()))
-        return tuple(sorted(s[i] for s in samples)[len(samples) // 2] for i in range(3))
+        return v is not None and scene_drawn() and not v.property("natronSceneOutOfDate")
 
     def settle():
         v = view()
@@ -166,22 +154,29 @@ try:
                % (prop("natronGeoLayerStaged"), prop("natronGeoSdfMeshes"), prop("natronGeoSdfPending")))
         require(ok, "the fog volume is served from the scene index, not staged, and not meshed")
 
-        section("a click at the centre picks the volume")
+        section("the fog draws over the centre")
+        if v.property("natronSceneShowGrid"):
+            QTest.keyClick(v, Qt.Key_G, Qt.ControlModifier)
+        ok = yield ("until", lambda: v.property("natronSceneShowGrid") is False, POLL_TIMEOUT_S)
+        require(ok, "Ctrl+G hides the grid")
         QTest.keyClick(v, Qt.Key_A)
         yield settle()
-        ok = yield ("until", clicks_until(lambda w: w.rect().center(), volume_picked), POLL_TIMEOUT_S)
-        report("NOTE selection %r, volume guides %r" % (selection(), volume_guides()))
-        check(ok, "a click at the centre selects the served volume's path, which draws its volume guide")
         ok = yield ("until", up_to_date, POLL_TIMEOUT_S)
         check(ok, "the viewer catches up with the fog volume (stale work %r)" % prop("natronSceneStaleWork"))
         yield settle()
-        image = grab(view())
-        background = median(image, CORNER_INSET + PATCH_RADIUS, image.height() - CORNER_INSET - PATCH_RADIUS)
-        centre = median(image, image.width() // 2, image.height() // 2)
-        difference = max(abs(a - b) for a, b in zip(centre, background))
+        check(not selection() and not volume_guides(),
+              "nothing is selected, so no guide is drawn over the fog (selection %r, volume guides %r)"
+              % (selection(), volume_guides()))
+        centre, background, difference = centre_against_background(grab(view()))
         report("NOTE fog centre %r, background %r" % (centre, background))
         check(difference > FOG_DIFFERENCE,
               "the fog volume draws over the centre: it differs from the background by %d levels" % difference)
+
+        section("a click at the centre picks the volume")
+        ok = yield ("until", clicks_until(lambda w: w.rect().center(), volume_picked), POLL_TIMEOUT_S)
+        report("NOTE selection %r, volume guides %r" % (selection(), volume_guides()))
+        check(ok, "a click at the centre selects the served volume's path, which draws its volume guide")
+        yield settle()
         shot("m802_served_volume.png")
 
         section("a click on the background clears it")

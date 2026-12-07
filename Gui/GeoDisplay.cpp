@@ -2882,32 +2882,36 @@ struct GeoDisplay::Implementation {
         guideOverlayHasPrims = false;
     }
 
-    // Takes the isosurfaces off the paths @p index is about to serve prims on, such as a level set
-    // turned into fog, before it serves them; authorSurface never puts one where a prim is served.
+    // Needs no lock held. A merge folds an overlay mesh into a prim served at the same path, and
+    // authorSurface never puts one where a prim is served, so one already there must leave first.
     void removeSurfacesUnder(const GeoSceneIndex& index,
                              const HdSceneIndexObserver::AddedPrimEntries& added)
     {
-        std::set<SdfPath> served;
-        for (const HdSceneIndexObserver::AddedPrimEntry& entry : added) {
-            if (!entry.primType.IsEmpty()) {
-                served.insert(entry.primPath);
-            }
-        }
         std::lock_guard<std::mutex> lock(mutex);
-        if (!guideOverlay) {
+        if (!guideOverlay || authoredSurfaces.empty()) {
             return;
         }
+        std::map<SdfPath, decltype(authoredSurfaces)::iterator> byOverlayPath;
+        for (auto it = authoredSurfaces.begin(); it != authoredSurfaces.end(); ++it) {
+            byOverlayPath.emplace(index.indexPath(it->first), it);
+        }
         HdSceneIndexObserver::RemovedPrimEntries entries;
-        for (auto it = authoredSurfaces.begin(); it != authoredSurfaces.end();) {
-            const SdfPath overlayPath = index.indexPath(it->first);
-            if (!served.count(overlayPath)) {
-                ++it;
+        for (const HdSceneIndexObserver::AddedPrimEntry& entry : added) {
+            if (byOverlayPath.empty()) {
+                break;
+            }
+            if (entry.primType.IsEmpty()) {
                 continue;
             }
-            if (surfaceSources.erase(overlayPath)) {
-                entries.push_back(HdSceneIndexObserver::RemovedPrimEntry(overlayPath));
+            const auto found = byOverlayPath.find(entry.primPath);
+            if (found == byOverlayPath.end()) {
+                continue;
             }
-            it = authoredSurfaces.erase(it);
+            if (surfaceSources.erase(found->first)) {
+                entries.push_back(HdSceneIndexObserver::RemovedPrimEntry(found->first));
+            }
+            authoredSurfaces.erase(found->second);
+            byOverlayPath.erase(found);
         }
         if (!entries.empty()) {
             guideOverlay->RemovePrims(entries);

@@ -578,7 +578,7 @@ TEST(GeoSceneIndexStorm, AMeshAtAPackedLevelSetDrawsAtEachInstanceCentre)
     geometry->overlay()->RemovePrims({ HdSceneIndexObserver::RemovedPrimEntry(geometry->indexPath(volume)) });
 }
 
-TEST(GeoSceneIndexStorm, ALevelSetTurnedFogDrawsAtItsCentre)
+TEST(GeoSceneIndexStorm, ALevelSetTurnedFogDrawsWhenItsMeshLeavesBeforeTheAdd)
 {
     if (skipWithoutGL()) {
         return;
@@ -609,8 +609,8 @@ TEST(GeoSceneIndexStorm, ALevelSetTurnedFogDrawsAtItsCentre)
     geometry->update(levelSet);
     const SdfPath path = geometry->indexPath(volume);
     // The viewer draws a level set as the mesh it meshes the grid into, at the volume's path. The
-    // view's centre ray runs at (0.3, 0.4), on the top face of a cube of half size 0.4 and on the
-    // sphere's silhouette, so the cube bounds the sphere to cover it.
+    // view's centre ray crosses (0.3, 0.4) on the sphere's silhouette, so the cube must be at least
+    // half size 0.5 to cover it.
     geometry->overlay()->AddPrims({ HdRetainedSceneIndex::AddedPrimEntry { path, HdPrimTypeTokens->mesh, cubeMeshSource(0.5f, volume) } });
     const GfVec4f surface = view.centreColour();
     ASSERT_TRUE(view.error().empty()) << view.error();
@@ -620,8 +620,8 @@ TEST(GeoSceneIndexStorm, ALevelSetTurnedFogDrawsAtItsCentre)
     }
     ASSERT_GT(surfaceDifference, 0.01f) << "empty " << empty << ", with the level set's mesh " << surface;
 
-    // Turned into fog at the same path, the volume is served once the mesh has left, as the viewer
-    // takes it off.
+    // Turned into fog at the same path, the volume is served once the mesh has left. GeoDisplay's
+    // own callback, which this stands in for, is exercised by GeoDisplayMarkers_Test.
     bool meshLeft = false;
     geometry->update(fog, [&](const HdSceneIndexObserver::AddedPrimEntries& added) {
         for (const HdSceneIndexObserver::AddedPrimEntry& entry : added) {

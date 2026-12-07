@@ -3,7 +3,7 @@
 Graph: USDRead of a generated stage into USDRenderSettings (Default Renderer Natron Utility, Render Mode Raster,
 Raster Samples 32, Device GPU where offered) into USDRender into Viewer1. Every stage is written by the script
 (its camera looks down -Z from z = 4 at a 480x270 format, so one world unit at the plate's depth is the same
-number of screen pixels in all of them); the textured plate's 2x1 texture is generated too.
+number of screen pixels in all of them); the textured plate's texture is generated too.
 Motion is SPEED world units per frame, the camera shutter is one frame wide and centred on the frame, so a moving
 edge smears over SPEED world units. The screen pixels per world unit are measured from the sharp card, and the
 expected smear is SPEED * shutter * that scale.
@@ -50,6 +50,7 @@ SLOW_RASTER_SAMPLES = 256
 SPEED = 0.75
 SHUTTER = 1.0
 CARD_WIDTH_UNITS = 2.0
+PLATE_TEXELS = 2048
 # The band of values from EDGE_LOW to EDGE_HIGH of the way between the row's darkest and brightest value is the
 # smear. The viewer's display transform bends a linear ramp, so the accepted width is a range, not a point.
 EDGE_LOW = 0.05
@@ -64,6 +65,7 @@ STOP_TIMEOUT_S = 12.0
 OUTLINE_MIN = 20
 OUTLINE_TOLERANCE = 3
 STEADY_S = 0.75
+FORCE_EVERY_S = 4.0
 
 LIGHTS = """
     def DistantLight "Key"
@@ -188,10 +190,12 @@ try:
 
     half = SHUTTER / 2.0
     texture_path = os.path.join(OUT, "m715-plate-texture.png")
-    texture = QImage(2, 1, QImage.Format_RGB32)
-    texture.setPixelColor(0, 0, QColor(255, 0, 0))
-    texture.setPixelColor(1, 0, QColor(0, 0, 0))
-    require(texture.save(texture_path), "write the 2x1 plate texture")
+    # The renderer filters textures bilinearly whatever the shader's filter inputs say: a 2x1 texture would be one
+    # ramp across the plate, so the texels are made narrower than a screen pixel and the edge stays a step.
+    texture = QImage(PLATE_TEXELS, 1, QImage.Format_RGB32)
+    for x in range(PLATE_TEXELS):
+        texture.setPixelColor(x, 0, QColor(255, 0, 0) if x < PLATE_TEXELS // 2 else QColor(0, 0, 0))
+    require(texture.save(texture_path), "write the %dx1 plate texture" % PLATE_TEXELS)
     stages = {}
     for name, args in (
             ("card-open", (True, False, -half, half)),
@@ -288,10 +292,34 @@ try:
     def smeared(m):
         return m is not None and m["band"] > 2 * SHARP_MAX_PX
 
-    def wait_for(accept, timeout=POLL_TIMEOUT_S):
-        """Steps that wait until accept(measure(centre row)) holds and then until the row stops changing;
-        returns the measurement, or None on timeout."""
-        ok = yield ("until", lambda: accept(measure(centre_row())), timeout)
+    shown = {"row": None}
+    py_viewer = {}
+
+    def force_render(label):
+        """Asks the viewer for a fresh render of the current frame, bypassing the cache: the first request after a
+        USD file change can be dropped, and nothing else asks again."""
+        if "v" not in py_viewer:
+            py_viewer["v"] = app.getViewer(viewer.getScriptName())
+        py_viewer["v"].renderCurrentFrame(False)
+        report("NOTE forced a viewer re-render (%s)" % label)
+
+    def wait_for(accept, timeout=POLL_TIMEOUT_S, label="", force=True):
+        """Steps that wait until accept(measure(centre row)) holds on a row that differs from the last accepted
+        one (so a frame left over from the previous state cannot pass) and then until the row stops changing;
+        returns the measurement, or None on timeout. With force, the viewer is asked to re-render now and
+        every FORCE_EVERY_S until a row is accepted."""
+        state = {"forced": None}
+
+        def fresh():
+            row = centre_row()
+            if row is not None and row != shown["row"] and accept(measure(row)):
+                return True
+            if force and (state["forced"] is None or time.time() - state["forced"] >= FORCE_EVERY_S):
+                state["forced"] = time.time()
+                force_render(label)
+            return False
+
+        ok = yield ("until", fresh, timeout)
         if not ok:
             return None
         state = {"row": None, "since": time.time()}
@@ -304,7 +332,10 @@ try:
             return time.time() - state["since"] >= STEADY_S and accept(measure(row))
 
         ok = yield ("until", steady, timeout)
-        return measure(centre_row()) if ok else None
+        if not ok:
+            return None
+        shown["row"] = state["row"]
+        return measure(state["row"])
 
     def load(path):
         read.getParam("filename").setValue(path)
@@ -356,6 +387,7 @@ try:
         require(viewer.connectInput(0, render), "connect the Viewer to the USDRender")
         ok = yield ("until", lambda: measure(centre_row()) is not None or fell_back(), POLL_TIMEOUT_S)
         require(ok, "the viewer shows a frame within %g s" % POLL_TIMEOUT_S)
+        shown["row"] = centre_row()
         if fell_back():
             report("SKIP Raster rendered as Ray on this device (%r); raster motion blur cannot be checked here"
                    % str(render.getPersistentMessage()))
@@ -366,7 +398,7 @@ try:
         section("card")
         # The closed-shutter stage first: it gives the pixel scale the other checks compare to.
         yield from load(stages["card-closed"])
-        m_sharp_closed = yield from wait_for(sharp)
+        m_sharp_closed = yield from wait_for(sharp, label="closed-shutter card")
         require(m_sharp_closed is not None, "the closed-shutter card is drawn sharp")
         card_px = m_sharp_closed["last"] - m_sharp_closed["first"]
         scale = card_px / CARD_WIDTH_UNITS
@@ -376,7 +408,7 @@ try:
         shot("m715-card-sharp.png")
 
         yield from load(stages["card-open"])
-        m_blur = yield from wait_for(smeared)
+        m_blur = yield from wait_for(smeared, label="open-shutter card")
         if m_blur is None:
             shot("m715-card-blurred.png")
         require(m_blur is not None, "the open-shutter card is drawn smeared within %g s" % POLL_TIMEOUT_S)
@@ -385,7 +417,7 @@ try:
         shot("m715-card-blurred.png")
 
         samples.set(1)
-        m_one = yield from wait_for(sharp)
+        m_one = yield from wait_for(sharp, label="Raster Samples 1")
         check(m_one is not None, "Raster Samples 1: the open-shutter card is drawn sharp")
         if m_one is not None:
             check(m_one["band"] <= 2 * SHARP_MAX_PX,
@@ -394,7 +426,7 @@ try:
 
         section("camera")
         yield from load(stages["plate-open"])
-        m_plate = yield from wait_for(smeared)
+        m_plate = yield from wait_for(smeared, label="plate camera move")
         if m_plate is None:
             shot("m715-plate-camera-move.png")
         require(m_plate is not None, "the static plate is drawn smeared by the camera move within %g s" % POLL_TIMEOUT_S)
@@ -403,13 +435,14 @@ try:
 
         section("stop")
         yield from load(stages["card-open"])
-        m_before = yield from wait_for(smeared)
+        m_before = yield from wait_for(smeared, label="card before stop")
         require(m_before is not None, "the open-shutter card is smeared again before the stop check")
         samples.set(SLOW_RASTER_SAMPLES)
         yield ("sleep", 100)
         started = time.time()
         samples.set(1)
-        m_after = yield from wait_for(sharp, STOP_TIMEOUT_S)
+        # No forced re-render: the viewer refreshing itself on the knob change is what is under test.
+        m_after = yield from wait_for(sharp, STOP_TIMEOUT_S, force=False)
         elapsed = time.time() - started
         check(m_after is not None, "after Raster Samples %d then 1 the viewer shows the sharp frame within %g s (took %.1f s)"
               % (SLOW_RASTER_SAMPLES, STOP_TIMEOUT_S, elapsed))

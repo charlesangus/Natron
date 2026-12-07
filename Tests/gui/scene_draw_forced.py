@@ -240,14 +240,6 @@ try:
                                                                               ("serial", "requested", "idlePending"))))
         yield settle()
 
-    def redrawn(label, edit):
-        """Runs a draw state edit, then waits for the budget the recount brings to reach the screen."""
-        before = int(budget().get("serial", 0))
-        edit()
-        ok = yield ("until", lambda: int(budget().get("serial", 0)) > before and solved(), POLL_TIMEOUT_S)
-        check(ok, "%s: the budget is solved again and applied (%r)" % (label, budget().get("serial")))
-        yield settle()
-
     def geometry_menu():
         b = geometry_button()
         return hold(menu_of(b)) if b is not None else None
@@ -397,9 +389,8 @@ try:
         section("budget")
         limit = TOTAL_FACES // 3
         yield from resolve("Polygon Limit %d" % limit, lambda: viewer.getParam("polygonLimit").setValue(limit))
-        if not check(int(budget().get("exempt", -1)) == PER_GROUP, "the budget leaves the %d forced meshes alone (%r)" %
-                     (PER_GROUP, budget().get("exempt"))):
-            yield from redrawn("forced rows reach the budget", lambda: viewer.getParam("polygonLimit").setValue(limit - 1))
+        ok = yield ("until", lambda: int(budget().get("exempt", -1)) == PER_GROUP and solved(), POLL_TIMEOUT_S)
+        check(ok, "the budget leaves the %d forced meshes alone (%r)" % (PER_GROUP, budget().get("exempt")))
         b = budget()
         demoted = paths("demotedPaths")
         culled = paths("culledPaths")

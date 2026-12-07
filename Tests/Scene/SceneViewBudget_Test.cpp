@@ -523,6 +523,29 @@ TEST(SceneViewBudget, AnExemptUnitBeyondTheCullDistanceStaysDrawn)
     EXPECT_EQ(result.exemptFaces, 120u);
 }
 
+TEST(SceneViewBudget, AnExemptInstancerPastTheFractionDistanceKeepsEveryInstance)
+{
+    std::vector<GfVec3f> positions;
+    for (int index = 0; index < 40; ++index) {
+        positions.push_back(GfVec3f(float(index % 8) - 4.f, float(index / 8) - 2.f, -40.f));
+    }
+    std::vector<Budget::Unit> units { instancer("/Forced", positions, 10), instancer("/Other", positions, 10) };
+    units[0].exempt = true;
+
+    Budget::Settings settings = limitOf(1000000);
+    settings.fractionDistance = 1.;
+    settings.fractionPercent = 25.;
+    const Budget::Result result = Budget::solve(units, cameraAt(kEye), settings, Budget::Result());
+    EXPECT_EQ(result.instancers.count(SdfPath("/Forced")), 0u);
+    for (std::size_t index = 0; index < positions.size(); ++index) {
+        EXPECT_TRUE(result.isInstanceKept(SdfPath("/Forced"), index)) << index;
+    }
+    ASSERT_EQ(result.instancers.count(SdfPath("/Other")), 1u);
+    EXPECT_GT(result.instancers.at(SdfPath("/Other")).fractionedCount, 0u);
+    EXPECT_EQ(result.exemptCount, positions.size());
+    EXPECT_EQ(result.exemptFaces, U64(positions.size()) * 10u);
+}
+
 TEST(SceneViewBudget, AGprimSharingAnExemptNativeInstanceIsExemptToo)
 {
     std::vector<Budget::Unit> units {

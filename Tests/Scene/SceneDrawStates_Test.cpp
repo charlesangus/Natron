@@ -134,6 +134,74 @@ TEST(SceneDrawStates, ForcedRowsListWhereForcednessChanges)
     EXPECT_EQ(expected, rows);
 }
 
+TEST(SceneDrawStates, ForcedRowsEndAtABoxOrPassThroughRowBelowAForcedOne)
+{
+    SceneDrawStates states;
+    states.setState("/World", eSceneDrawStateFullForced);
+    states.setState("/World/box", eSceneDrawStateBBox);
+    states.setState("/World/through", eSceneDrawStatePassThrough);
+    states.setState("/World/through/again", eSceneDrawStateLoadAllForced);
+
+    const SceneDrawStates::ForcedRows expected = {
+        { "/World", true },
+        { "/World/box", false },
+        { "/World/through", false },
+        { "/World/through/again", true },
+    };
+    EXPECT_EQ(expected, states.forcedRows());
+}
+
+TEST(SceneDrawStates, AForcedRowUnderABoxRowIsListedButTheBoxRowWins)
+{
+    SceneDrawStates states;
+    states.setState("/World/a/forced", eSceneDrawStateFullForced);
+    states.setState("/World/a", eSceneDrawStateBBox);
+
+    const SceneDrawStates::ForcedRows expected = {
+        { "/World/a/forced", true },
+    };
+    EXPECT_EQ(expected, states.forcedRows());
+    expectState(states, "/World/a", eSceneDrawStateBBox, eSceneDrawOriginViewer);
+    EXPECT_TRUE(states.resolve("/World/a/forced").blocked);
+}
+
+TEST(SceneDrawStates, TheForcedCountFollowsEveryEdit)
+{
+    SceneDrawStates states;
+    EXPECT_EQ(states.forcedCount(), 0u);
+
+    states.setState("/a", eSceneDrawStateFullForced);
+    states.setState("/b", eSceneDrawStateLoadAllForced);
+    states.setState("/b/c", eSceneDrawStateFullForced);
+    states.setPolicyState("/p", eSceneDrawStateFullForced);
+    EXPECT_EQ(states.forcedCount(), 4u);
+
+    states.setState("/a", eSceneDrawStateFull);
+    EXPECT_EQ(states.forcedCount(), 3u);
+    states.clearStatesBelow("/b");
+    EXPECT_EQ(states.forcedCount(), 2u);
+    states.clearState("/b");
+    EXPECT_EQ(states.forcedCount(), 1u);
+    states.setPolicyState("/p", eSceneDrawStateBBox);
+    EXPECT_EQ(states.forcedCount(), 0u);
+
+    states.mergeSetStates({ { "/m", SceneDrawStates::Stored { eSceneDrawStateFullForced, true } } });
+    EXPECT_EQ(states.forcedCount(), 1u);
+    states.clearSetStates({ "/m" });
+    EXPECT_EQ(states.forcedCount(), 0u);
+
+    states.replaceSetStates({ { "/r", SceneDrawStates::Stored { eSceneDrawStateFullForced, true } },
+                              { "/s", SceneDrawStates::Stored { eSceneDrawStateLoadAllForced, true } } });
+    SceneDrawStates::PolicyStates policy;
+    policy["/q"] = SceneDrawStates::Policy { eSceneDrawStateLoadAllForced, "Rule1" };
+    states.replacePolicyStates(policy);
+    EXPECT_EQ(states.forcedCount(), 3u);
+    states.clearPolicyState("/q");
+    EXPECT_EQ(states.forcedCount(), 2u);
+    states.clearAllStates();
+    EXPECT_EQ(states.forcedCount(), 0u);
+}
+
 TEST(SceneDrawStates, ForcingARowChangesNoRule)
 {
     SceneDrawStates states;

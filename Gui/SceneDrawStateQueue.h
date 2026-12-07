@@ -120,6 +120,8 @@ private:
     // The loads asked for that the stage may not have taken yet, by path, a subtree's together;
     // under _statesMutex.
     IssuedMap _issued;
+    // The last change's forced rows; under _statesMutex.
+    std::shared_ptr<const SceneDrawStates::ForcedRows> _forced;
     std::atomic<bool> _forgetIssued { false };
     mutable std::mutex _setStatesMutex;
     std::shared_ptr<const SetStates> _setStates;

@@ -32,9 +32,12 @@
 #include <atomic>
 #include <condition_variable>
 #include <list>
+#include <map>
 #include <mutex>
+#include <set>
 #include <shared_mutex>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -43,6 +46,7 @@
 #include <QClipboard>
 #include <QComboBox>
 #include <QFrame>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHash>
 #include <QHeaderView>
@@ -61,6 +65,7 @@
 #include <QPixmap>
 #include <QPointer>
 #include <QRegularExpression>
+#include <QScreen>
 #include <QScrollBar>
 #include <QSet>
 #include <QShowEvent>
@@ -366,7 +371,16 @@ drawStatesInMenuOrder()
 const std::vector<SceneDrawStateEnum>&
 geometryStates()
 {
-    static const std::vector<SceneDrawStateEnum> states = { eSceneDrawStateFull, eSceneDrawStateLoadAll, eSceneDrawStateFullForced, eSceneDrawStateLoadAllForced };
+    static const std::vector<SceneDrawStateEnum> states = []() {
+        std::vector<SceneDrawStateEnum> geometry;
+        for (SceneDrawStateEnum state : drawStatesInMenuOrder()) {
+            if (sceneDrawStateIsGeometry(state)) {
+                geometry.push_back(state);
+            }
+        }
+
+        return geometry;
+    }();
 
     return states;
 }
@@ -387,6 +401,14 @@ forcedMarkIcon(bool withOrigin,
                int logicalSize,
                double dpr)
 {
+    // The delegate asks for it on every paint of every forced cell; only the GUI thread paints.
+    typedef std::tuple<bool, QRgb, int, double> Key;
+    static std::map<Key, QIcon> cache;
+    const Key key(withOrigin, color.rgba(), logicalSize, dpr);
+    const std::map<Key, QIcon>::const_iterator found = cache.find(key);
+    if (found != cache.end()) {
+        return found->second;
+    }
     const int width = forcedMarkSize(withOrigin, logicalSize).width();
     QPixmap canvas(QSize(width, logicalSize) * dpr);
     canvas.setDevicePixelRatio(dpr);
@@ -401,7 +423,10 @@ forcedMarkIcon(bool withOrigin,
     painter.drawPixmap(QRect(x, 0, logicalSize, logicalSize), ThemedIcon::cachedPixmap(QString::fromUtf8(NATRON_ICONS_PATH "lucide/lock.svg"), logicalSize, color, dpr));
     painter.end();
 
-    return QIcon(canvas);
+    const QIcon icon(canvas);
+    cache.emplace(key, icon);
+
+    return icon;
 }
 
 // Edits the draw state column with a list of the states that opens with the editor. A state the
@@ -1337,14 +1362,16 @@ struct SceneGraphPanel::Implementation {
         return (entry.second == geometryButton) ? QString::fromUtf8(sceneDrawStateName(geometryVariant())) : entry.first;
     }
 
+    // With a pixmap for the scale of every screen, so it stays sharp when the panel moves.
     static QIcon geometryVariantIcon(SceneDrawStateEnum state,
-                                     double dpr)
+                                     double widgetDpr)
     {
         const int kSize = 16;
         const int kLockSize = 10;
         const QString base = QString::fromUtf8(sceneDrawStateLoadsPayloads(state) ? NATRON_ICONS_PATH "lucide/package-open.svg" : NATRON_ICONS_PATH "lucide/shapes.svg");
         const QString lock = QString::fromUtf8(NATRON_ICONS_PATH "lucide/lock.svg");
-        const auto render = [&](const QColor& color) {
+        const auto render = [&](const QColor& color,
+                                double dpr) {
             QPixmap canvas(QSize(kSize, kSize) * dpr);
             canvas.setDevicePixelRatio(dpr);
             canvas.fill(Qt::transparent);
@@ -1363,11 +1390,17 @@ struct SceneGraphPanel::Implementation {
 
             return canvas;
         };
+        std::set<double> dprs { widgetDpr };
+        for (const QScreen* screen : QGuiApplication::screens()) {
+            dprs.insert(screen->devicePixelRatio());
+        }
         QIcon icon;
-        icon.addPixmap(render(ThemedIcon::themeTextColor()), QIcon::Normal, QIcon::Off);
-        icon.addPixmap(render(ThemedIcon::themeSelectionColor()), QIcon::Normal, QIcon::On);
-        icon.addPixmap(render(ThemedIcon::themeDisabledColor()), QIcon::Disabled, QIcon::Off);
-        icon.addPixmap(render(ThemedIcon::themeDisabledColor()), QIcon::Disabled, QIcon::On);
+        for (double dpr : dprs) {
+            icon.addPixmap(render(ThemedIcon::themeTextColor(), dpr), QIcon::Normal, QIcon::Off);
+            icon.addPixmap(render(ThemedIcon::themeSelectionColor(), dpr), QIcon::Normal, QIcon::On);
+            icon.addPixmap(render(ThemedIcon::themeDisabledColor(), dpr), QIcon::Disabled, QIcon::Off);
+            icon.addPixmap(render(ThemedIcon::themeDisabledColor(), dpr), QIcon::Disabled, QIcon::On);
+        }
 
         return icon;
     }

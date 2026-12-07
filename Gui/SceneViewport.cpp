@@ -6763,7 +6763,7 @@ SceneViewportRenderer::postDrawChange(const SceneDrawChange& change,
     if (posted) {
         postDrawDelta(delta, revealBatch, change.startedAt);
     }
-    // Forcing a row changes no rule, only what the budget may take, so it goes to the counts alone.
+    // Forcing a row changes no rule, only what the budget may take, so it goes to the solve alone.
     if (change.forced && _imp->boxes) {
         _imp->boxes->setForcedRows(change.forced);
     }
@@ -15087,7 +15087,7 @@ struct DrawKey {
 const DrawKey kDrawKeys[] = {
     { kShortcutIDActionViewer3DDrawPassThrough, eSceneDrawStatePassThrough, false },
     { kShortcutIDActionViewer3DDrawGeometry, eSceneDrawStateFull, false },
-    { kShortcutIDActionViewer3DDrawLoadAndDraw, eSceneDrawStateLoadAll, false },
+    { kShortcutIDActionViewer3DDrawGeometryLoad, eSceneDrawStateLoadAll, false },
     { kShortcutIDActionViewer3DDrawParentBBox, eSceneDrawStateBBox, true },
 };
 

@@ -194,6 +194,8 @@ public:
     bool getSetState(const std::string& path, SceneDrawStateEnum* state) const;
     SceneDrawResolved resolve(const std::string& path) const;
     std::size_t storedCount() const;
+    // The set and policy rows whose own state is forced.
+    std::size_t forcedCount() const;
     // Every load the rows ask for as they stand, in path order; visits every stored row.
     std::vector<SceneDrawLoadRequest> wantedLoads() const;
     /**
@@ -263,12 +265,17 @@ private:
     // switchAncestors: whether a set switches the ancestors that would stop it to Pass Through.
     std::string rootOf(const SceneDrawRowEdit& edit, bool switchAncestors) const;
     void applyRowEdit(const SceneDrawRowEdit& edit, bool switchAncestors);
+    // Set or erase a viewer state, keeping _forcedSet.
+    void putState(const std::string& path, const Stored& stored);
+    void eraseState(const std::string& path);
     SceneDrawDelta applyEdit(const std::string& root, const std::vector<std::string>& retryLoads, const Effects& before, std::size_t visited) const;
     // Makes change, which edits only the subtrees of roots, and returns the delta over them.
     SceneDrawDelta editUnder(std::vector<std::string> roots, const std::vector<std::string>& retryLoads, const std::function<void()>& change);
 
     std::map<std::string, Stored, PathLess> _states;
     PolicyStates _policy;
+    std::size_t _forcedSet = 0;
+    std::size_t _forcedPolicy = 0;
 };
 
 /**

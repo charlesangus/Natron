@@ -311,8 +311,6 @@ enum UnitStepEnum {
     eUnitStepUnitPrune
 };
 
-// What the units pass does at a prim whose ancestors the rules draw. A rule of the prim's own
-// decides it; without one, a Children parent makes it a box.
 // Whether the nearest row at or above path in forced is forced.
 bool
 unitForced(const SceneDrawStates::ForcedRows& forced,
@@ -328,6 +326,8 @@ unitForced(const SceneDrawStates::ForcedRows& forced,
     return false;
 }
 
+// What the units pass does at a prim whose ancestors the rules draw. A rule of the prim's own
+// decides it; without one, a Children parent makes it a box.
 UnitStepEnum
 unitStep(const SceneDrawFilter::Rules& rules,
          const UsdPrim& prim,

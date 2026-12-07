@@ -283,8 +283,10 @@ try:
     def editor_labels(path):
         """The labels the Draw column's editor lists on path's row."""
         t = tree()
+        m = model()
+        column = next((c for c in range(m.columnCount()) if str(m.headerData(c, Qt.Horizontal)) == "Draw State"), -1)
         index = find(path)
-        cell = index.siblingAtColumn(1)
+        cell = index.siblingAtColumn(column)
         t.edit(cell)
         QApplication.processEvents()
         QApplication.processEvents()
@@ -376,13 +378,16 @@ try:
         action.trigger()
         ok = yield ("until", lambda: set_here(FAR, DRAW_GEOMETRY_FORCED), POLL_TIMEOUT_S)
         check(ok, "Geometry (Forced) from the menu sets it on %s (%r)" % (FAR, draw(FAR)))
-        check(all(draw(p) is not None and draw(p)[0] == DRAW_GEOMETRY_FORCED for p in meshes_of(FAR)),
-              "the meshes below %s inherit it (%r)" % (FAR, [draw(p) for p in meshes_of(FAR)]))
+        # The model reads the rows below /World/Far on its worker, so they appear a little later.
+        ok = yield ("until", lambda: all(draw(p) is not None and draw(p)[0] == DRAW_GEOMETRY_FORCED for p in meshes_of(FAR)),
+                    POLL_TIMEOUT_S)
+        check(ok, "the meshes below %s inherit it (%r)" % (FAR, [draw(p) for p in meshes_of(FAR)]))
         check(set_here(MIDDLE, DRAW_GEOMETRY) or draw(MIDDLE)[0] == DRAW_GEOMETRY, "%s keeps Geometry (%r)" % (MIDDLE, draw(MIDDLE)))
         check(str(geometry_button().property("natronGeometryVariant")) == "geometryForced",
               "the button now sets geometryForced (%r)" % (geometry_button().property("natronGeometryVariant"),))
-        check("Geometry (Forced)" in str(geometry_button().toolTip()), "the button's tooltip names Geometry (Forced) (%r)" %
-              (str(geometry_button().toolTip()),))
+        # The toolbar's tooltips refresh on the next event loop turn, not inside the pick.
+        ok = yield ("until", lambda: "Geometry (Forced)" in str(geometry_button().toolTip()), POLL_TIMEOUT_S)
+        check(ok, "the button's tooltip names Geometry (Forced) (%r)" % (str(geometry_button().toolTip()),))
         check("Geometry (Forced) set on 1 row" in bulk_status(), "the status says what the pick did (%r)" % (bulk_status(),))
         yield settle()
         tree().expand(find(FAR))

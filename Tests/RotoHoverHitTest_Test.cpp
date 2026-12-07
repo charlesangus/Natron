@@ -163,17 +163,37 @@ public:
 
 } // namespace
 
-// 500 feathered 4-point squares, every shape and every point selected. The GUI bench's hover case
-// has 24 points a shape: RotoHoverHitTest24Points.
+// Feathered 4-point squares on a grid, every shape and every point selected. Tens of shapes are
+// enough for the boxes to reject most of them, and each shape costs two internal nodes and a
+// RotoPaint tree refresh to build, so the equality suites keep the grid small; the RotoHoverSpeed
+// suites build the 500 shapes their bounds are budgets for.
 class RotoHoverHitTest
     : public BaseTest {
 protected:
-    static constexpr int kShapes = 500;
-    static constexpr int kColumns = 25;
-
     virtual int pointsPerShape() const
     {
         return 4;
+    }
+
+    virtual int columns() const
+    {
+        return 10;
+    }
+
+    virtual int rows() const
+    {
+        return 5;
+    }
+
+    // Not a multiple of the 40-unit pitch, so that the grid lands on different spots of each shape.
+    virtual double gridStep() const
+    {
+        return 31.;
+    }
+
+    int shapeCount() const
+    {
+        return columns() * rows();
     }
 
     void SetUp() OVERRIDE
@@ -193,12 +213,13 @@ protected:
         ASSERT_NE(_context, nullptr);
         _time = _context->getTimelineCurrentTime();
         const int points = pointsPerShape();
+        const int shapes = shapeCount();
         if (points == 4) {
             const double size = 30.;
             const double feather = 3.;
-            for (int i = 0; i < kShapes; ++i) {
-                const double x = 5. + 40. * (i % kColumns);
-                const double y = 995. - 40. * (i / kColumns);
+            for (int i = 0; i < shapes; ++i) {
+                const double x = 5. + 40. * (i % columns());
+                const double y = 995. - 40. * (i / columns());
                 BezierPtr shape = _context->makeSquare(x, y, size, _time);
                 ASSERT_NE(shape, nullptr);
                 // Corners in makeSquare's order: top left, top right, bottom right, bottom left.
@@ -209,13 +230,12 @@ protected:
                 _shapes.push_back(shape);
             }
             // Handles on a few shapes, so that tangents can be hovered and their curves bulge.
-            const int withTangents[] = { 0, 263, kShapes - 1 };
-            for (int i : withTangents) {
+            for (int i : tangentShapes()) {
                 _shapes[i]->moveRightBezierPoint(0, _time, 6., 4.);
                 _shapes[i]->moveLeftBezierPoint(2, _time, -5., -7.);
             }
         } else {
-            for (int i = 0; i < kShapes; ++i) {
+            for (int i = 0; i < shapes; ++i) {
                 BezierPtr shape = makeCircle(centreOf(i), points);
                 ASSERT_NE(shape, nullptr);
                 ASSERT_EQ(points, shape->getControlPointsCount());
@@ -252,8 +272,8 @@ protected:
             }
         }
         _ui->computeSelectedCpsBBOX();
-        ASSERT_EQ((std::size_t)kShapes, _ui->selectedItems.size());
-        ASSERT_EQ((std::size_t)kShapes * points, _ui->selectedCps.size());
+        ASSERT_EQ((std::size_t)shapes, _ui->selectedItems.size());
+        ASSERT_EQ((std::size_t)shapes * points, _ui->selectedCps.size());
         _effect->setCurrentViewportForOverlays_public(&_viewport);
 
         // The draw keeps each shape's polygons, which the hit tests then reject shapes with.
@@ -281,9 +301,9 @@ protected:
     static constexpr double kRadius = 10.;
     static constexpr double kFeather = 2.;
 
-    static QPointF centreOf(int shape)
+    QPointF centreOf(int shape) const
     {
-        return QPointF(20. + 40. * (shape % kColumns), 980. - 40. * (shape / kColumns));
+        return QPointF(20. + 40. * (shape % columns()), 980. - 40. * (shape / columns()));
     }
 
     static double angleOf(int point,
@@ -292,24 +312,30 @@ protected:
         return 2. * M_PI * point / points;
     }
 
-    static bool isGridCorner(int shape)
+    bool isGridCorner(int shape) const
     {
-        return (shape == 0) || (shape == kShapes - 1);
+        return (shape == 0) || (shape == shapeCount() - 1);
     }
 
-    static std::vector<int> tangentShapes()
+    // Away from every edge of the grid.
+    int interiorShape() const
     {
-        return std::vector<int> { 0, 263, kShapes - 1 };
+        return (rows() / 2) * columns() + columns() / 2 + 1;
+    }
+
+    std::vector<int> tangentShapes() const
+    {
+        return std::vector<int> { 0, interiorShape(), shapeCount() - 1 };
     }
 
     // The points of a 24-point shape whose handles are pulled out: the diagonals, and on the grid's
     // corner shapes the ones facing out of the grid.
-    static std::vector<int> tangentPointsOf(int shape)
+    std::vector<int> tangentPointsOf(int shape) const
     {
         std::vector<int> points { 3, 9, 15, 21 };
         if (shape == 0) {
             points.push_back(12);
-        } else if (shape == kShapes - 1) {
+        } else if (shape == shapeCount() - 1) {
             points.push_back(0);
             points.push_back(18);
         }
@@ -448,17 +474,28 @@ protected:
         }
     }
 
-    // A sparse grid over the shapes and the gaps between them, and the spots around two shapes,
-    // which carry tangent handles. Every probe costs a pass over all the shapes on the exact path.
-    std::vector<QPointF> hoverPositions() const
+    // A grid over the shapes, the gaps between them and a margin around them wider than every
+    // tolerance, so that some of it hits nothing.
+    std::vector<QPointF> gridPositions() const
     {
         std::vector<QPointF> positions;
-        for (double y = 200.; y <= 1010.; y += 124.) {
-            for (double x = -8.; x <= 1010.; x += 124.) {
+        const double margin = 40.;
+        const double bottom = 1000. - 40. * rows() - margin;
+        const double right = 40. * columns() + margin;
+        for (double y = bottom; y <= 1000. + margin; y += gridStep()) {
+            for (double x = -margin; x <= right; x += gridStep()) {
                 positions.push_back(QPointF(x, y));
             }
         }
-        const int sampled[] = { 0, 263 };
+
+        return positions;
+    }
+
+    // The grid, and the spots around two shapes, which carry tangent handles.
+    std::vector<QPointF> hoverPositions() const
+    {
+        std::vector<QPointF> positions = gridPositions();
+        const int sampled[] = { 0, interiorShape() };
         for (int i : sampled) {
             addShapePositions(_shapes[i], &positions);
         }
@@ -522,7 +559,7 @@ protected:
 
 TEST_F(RotoHoverHitTest, BoxedHitTestsMatchTheExactOnes)
 {
-    ASSERT_EQ((std::size_t)kShapes, shapesWithCachedBox());
+    ASSERT_EQ((std::size_t)shapeCount(), shapesWithCachedBox());
     {
         ExactHitTests exactPath;
         EXPECT_EQ(0u, shapesWithCachedBox());
@@ -531,8 +568,8 @@ TEST_F(RotoHoverHitTest, BoxedHitTestsMatchTheExactOnes)
     const std::vector<QPointF> positions = hoverPositions();
     int curveHits = 0, pointHits = 0, barHits = 0, emptyHits = 0;
     expectSameAsExact(positions, &curveHits, &pointHits, &barHits, nullptr, &emptyHits);
-    std::cout << "RotoHoverHitTest: " << positions.size() << " positions, " << curveHits << " on a curve, " << pointHits
-              << " on a point, " << barHits << " on a feather bar" << std::endl;
+    std::cout << "RotoHoverHitTest: " << positions.size() << " positions over " << shapeCount() << " shapes, " << curveHits
+              << " on a curve, " << pointHits << " on a point, " << barHits << " on a feather bar, " << emptyHits << " on nothing" << std::endl;
     EXPECT_LT(0, curveHits);
     EXPECT_LT(0, pointHits);
     EXPECT_LT(0, barHits);
@@ -540,15 +577,16 @@ TEST_F(RotoHoverHitTest, BoxedHitTestsMatchTheExactOnes)
     EXPECT_LT(curveHits, (int)positions.size());
 
     // Hovering draws nothing and edits nothing, so every box still holds.
-    EXPECT_EQ((std::size_t)kShapes, shapesWithCachedBox());
+    EXPECT_EQ((std::size_t)shapeCount(), shapesWithCachedBox());
 }
 
 // Edits after the draw leave the kept polygons stale: the hit tests must find the shapes where
 // they are now, not where they were drawn.
 TEST_F(RotoHoverHitTest, EditsAfterTheDrawAreHitWhereTheyAreNow)
 {
-    const BezierPtr moved = _shapes[137];
-    const BezierPtr translated = _shapes[300];
+    const int movedIndex = columns() + 3;
+    const BezierPtr moved = _shapes[movedIndex];
+    const BezierPtr translated = _shapes[3 * columns()];
     moved->movePointByIndex(0, _time, 9., 7.);
     KnobDoublePtr translate = translateKnobOf(translated->getKnobs());
     ASSERT_TRUE(translate != nullptr);
@@ -558,7 +596,7 @@ TEST_F(RotoHoverHitTest, EditsAfterTheDrawAreHitWhereTheyAreNow)
     RectD box;
     EXPECT_FALSE(moved->getCachedOverlayBBox(_time, &transform, &box));
     EXPECT_FALSE(translated->getCachedOverlayBBox(_time, &transform, &box));
-    EXPECT_TRUE(_shapes[138]->getCachedOverlayBBox(_time, &transform, &box));
+    EXPECT_TRUE(_shapes[movedIndex + 1]->getCachedOverlayBBox(_time, &transform, &box));
 
     std::vector<QPointF> positions;
     addShapePositions(moved, &positions);
@@ -585,35 +623,9 @@ TEST_F(RotoHoverHitTest, EditsAfterTheDrawAreHitWhereTheyAreNow)
     EXPECT_EQ(2, index);
 }
 
-// The bound is the budget for a hover with 500 selected shapes and 2000 selected points; it
-// catches a return of whole per-shape evaluations on every pen motion.
-TEST_F(RotoHoverHitTest, HoverOver500SelectedShapesIsCheap)
-{
-    const std::vector<QPointF> positions = hoverPositions();
-    std::vector<double> boxed;
-    for (std::size_t i = 0; i < positions.size(); ++i) {
-        boxed.push_back(timedHover(positions[i]));
-    }
-    std::vector<double> exact;
-    {
-        ExactHitTests exactPath;
-        for (std::size_t i = 0; i < positions.size(); ++i) {
-            exact.push_back(timedHover(positions[i]));
-        }
-    }
-    std::sort(boxed.begin(), boxed.end());
-    std::sort(exact.begin(), exact.end());
-    const double medianMs = boxed[boxed.size() / 2];
-    const double exactMedianMs = exact[exact.size() / 2];
-
-    std::cout << "RotoHoverHitTest: " << positions.size() << " hovers over " << kShapes
-              << " selected shapes, median " << medianMs << " ms (max " << boxed.back() << "), exact path median "
-              << exactMedianMs << " ms (max " << exact.back() << ")" << std::endl;
-    EXPECT_LE(medianMs, 10.);
-}
-
-// The GUI bench's hover case: 500 feathered 24-point circles, every shape and every point
-// selected, some with handles pulled out far enough from every point to be hovered on their own.
+// The GUI bench's hover case on a small grid: feathered 24-point circles, every shape and every
+// point selected, some with handles pulled out far enough from every point to be hovered on their
+// own.
 class RotoHoverHitTest24Points
     : public RotoHoverHitTest {
 protected:
@@ -639,21 +651,28 @@ protected:
     }
 
     // Below, left of, right of and above the grid, beyond every handle.
-    static std::vector<QPointF> emptyPositions()
+    std::vector<QPointF> emptyPositions() const
     {
-        return std::vector<QPointF> { QPointF(500., 100.), QPointF(-100., 500.), QPointF(1100., 600.), QPointF(500., 1100.) };
+        const double midX = 20. * columns();
+        const double midY = 1000. - 20. * rows();
+
+        return std::vector<QPointF> { QPointF(midX, 1000. - 40. * rows() - 100.), QPointF(-100., midY), QPointF(40. * columns() + 100., midY), QPointF(midX, 1100.) };
     }
 
     // Where four shapes' corners meet: more than the tolerances from every point and curve.
-    static QPointF gapBelowRightOf(int shape)
+    QPointF gapBelowRightOf(int shape) const
     {
         return centreOf(shape) + QPointF(20., -20.);
     }
 
+    // Below right of a shape on the grid's left edge, away from every pulled handle.
+    int plainGapShape() const
+    {
+        return 2 * columns();
+    }
+
     // On the handles of the pulled points of the shapes with pulled handles, just inside and just
     // outside their tolerance, and just inside and outside the reach of two shapes' handle boxes.
-    // Every probe costs a pass over all the shapes' points on the exact path, so the set is small
-    // but has every kind of spot.
     std::vector<QPointF> tangentAndBoxPositions() const
     {
         std::vector<QPointF> positions;
@@ -661,11 +680,7 @@ protected:
         const double edges[] = { tolerance - 0.01, tolerance + 0.01 };
         for (int i : tangentShapes()) {
             const std::vector<int> pulled = tangentPointsOf(i);
-            // The diagonal points, and the corner shapes' points facing out of the grid.
             for (std::size_t n = 0; n < pulled.size(); ++n) {
-                if ((n >= 2) && (n < 4)) {
-                    continue;
-                }
                 const int k = pulled[n];
                 double lx = 0., ly = 0., rx = 0., ry = 0.;
                 const BezierCPPtr point = _shapes[i]->getControlPointAtIndex(k);
@@ -679,7 +694,7 @@ protected:
                 }
             }
         }
-        const int boxed[] = { 1, kShapes - 1 };
+        const int boxed[] = { 1, shapeCount() - 1 };
         for (int i : boxed) {
             Transform::Matrix3x3 transform;
             RectD box;
@@ -700,18 +715,12 @@ protected:
         return positions;
     }
 
-    // Each exact hover here costs a full pass over every shape, so the grid is sparse.
     std::vector<QPointF> hoverPositions24() const
     {
-        std::vector<QPointF> positions;
-        for (double y = 150.; y <= 1010.; y += 430.) {
-            for (double x = -8.; x <= 1010.; x += 340.) {
-                positions.push_back(QPointF(x, y));
-            }
-        }
+        std::vector<QPointF> positions = gridPositions();
         const std::vector<QPointF> empty = emptyPositions();
         positions.insert(positions.end(), empty.begin(), empty.end());
-        const int gaps[] = { 50, 262 };
+        const int gaps[] = { plainGapShape(), interiorShape() - 1 };
         for (int i : gaps) {
             positions.push_back(gapBelowRightOf(i));
         }
@@ -733,7 +742,7 @@ protected:
 
 TEST_F(RotoHoverHitTest24Points, BoxedHitTestsMatchTheExactOnes)
 {
-    ASSERT_EQ((std::size_t)kShapes, shapesWithCachedHandleBox());
+    ASSERT_EQ((std::size_t)shapeCount(), shapesWithCachedHandleBox());
     {
         ExactHitTests exactPath;
         EXPECT_EQ(0u, shapesWithCachedHandleBox());
@@ -742,15 +751,16 @@ TEST_F(RotoHoverHitTest24Points, BoxedHitTestsMatchTheExactOnes)
     const std::vector<QPointF> positions = hoverPositions24();
     int curveHits = 0, pointHits = 0, barHits = 0, tangentHits = 0, emptyHits = 0;
     expectSameAsExact(positions, &curveHits, &pointHits, &barHits, &tangentHits, &emptyHits);
-    std::cout << "RotoHoverHitTest24Points: " << positions.size() << " positions, " << curveHits << " on a curve, " << pointHits
-              << " on a point, " << barHits << " on a feather bar, " << tangentHits << " on a tangent handle alone" << std::endl;
+    std::cout << "RotoHoverHitTest24Points: " << positions.size() << " positions over " << shapeCount() << " shapes, " << curveHits
+              << " on a curve, " << pointHits << " on a point, " << barHits << " on a feather bar, " << tangentHits
+              << " on a tangent handle alone, " << emptyHits << " on nothing" << std::endl;
     EXPECT_LT(0, curveHits);
     EXPECT_LT(0, pointHits);
     EXPECT_LT(0, tangentHits);
     EXPECT_LT(0, emptyHits);
     EXPECT_LT(curveHits, (int)positions.size());
 
-    EXPECT_EQ((std::size_t)kShapes, shapesWithCachedHandleBox());
+    EXPECT_EQ((std::size_t)shapeCount(), shapesWithCachedHandleBox());
 }
 
 TEST_F(RotoHoverHitTest24Points, EmptySpaceHoverTestsNoTangent)
@@ -763,7 +773,7 @@ TEST_F(RotoHoverHitTest24Points, EmptySpaceHoverTestsNoTangent)
 
     // Between shapes only the handle boxes in reach are tested.
     const double tolerance = kControlPointSelectionTolerance * _ui->getPixelScale().first;
-    const QPointF gap = gapBelowRightOf(50);
+    const QPointF gap = gapBelowRightOf(plainGapShape());
     unsigned long long inReach = 0;
     for (std::size_t i = 0; i < _shapes.size(); ++i) {
         Transform::Matrix3x3 transform;
@@ -781,13 +791,97 @@ TEST_F(RotoHoverHitTest24Points, EmptySpaceHoverTestsNoTangent)
 
     // Without the boxes every selected point is tested.
     ExactHitTests exactPath;
-    EXPECT_EQ((unsigned long long)kShapes * kPoints, tangentTestsOfHover(empty[0]));
+    EXPECT_EQ((unsigned long long)shapeCount() * kPoints, tangentTestsOfHover(empty[0]));
     EXPECT_EQ((int)eCursorDefault, (int)_ui->hoverCursor());
 }
 
-// Testing every selected point's tangents costs about 30 ms a hover here.
-TEST_F(RotoHoverHitTest24Points, HoverOver500Selected24PointShapesIsCheap)
+// Each of the hover's hit tests visits every shape; they share one overlay lookup per shape.
+TEST_F(RotoHoverHitTest24Points, EmptySpaceHoverLooksEachShapeUpOnce)
 {
+    std::vector<QPointF> lookedUp = emptyPositions();
+    lookedUp.push_back(gapBelowRightOf(plainGapShape()));
+    for (std::size_t i = 0; i < lookedUp.size(); ++i) {
+        const U64 before = Bezier::getOverlayHitLookupCount();
+        timedHover(lookedUp[i]);
+        const U64 lookups = Bezier::getOverlayHitLookupCount() - before;
+        EXPECT_LT((U64)0, lookups) << "at " << lookedUp[i].x() << ", " << lookedUp[i].y();
+        EXPECT_LE(lookups, (U64)shapeCount()) << "at " << lookedUp[i].x() << ", " << lookedUp[i].y();
+        EXPECT_EQ((int)eCursorDefault, (int)_ui->hoverCursor());
+    }
+}
+
+// The 500-shape grid the timing bounds are budgets for. Each speed test is its own suite, so that
+// each builds the grid once in a ctest process of its own.
+class RotoHoverSpeed
+    : public RotoHoverHitTest {
+protected:
+    virtual int columns() const OVERRIDE
+    {
+        return 25;
+    }
+
+    virtual int rows() const OVERRIDE
+    {
+        return 20;
+    }
+
+    virtual double gridStep() const OVERRIDE
+    {
+        return 124.;
+    }
+};
+
+// The bound is the budget for a hover with 500 selected shapes and 2000 selected points; it
+// catches a return of whole per-shape evaluations on every pen motion.
+TEST_F(RotoHoverSpeed, HoverOver500SelectedShapesIsCheap)
+{
+    ASSERT_EQ(500, shapeCount());
+    const std::vector<QPointF> positions = hoverPositions();
+    std::vector<double> boxed;
+    for (std::size_t i = 0; i < positions.size(); ++i) {
+        boxed.push_back(timedHover(positions[i]));
+    }
+    std::vector<double> exact;
+    {
+        ExactHitTests exactPath;
+        for (std::size_t i = 0; i < positions.size(); ++i) {
+            exact.push_back(timedHover(positions[i]));
+        }
+    }
+    std::sort(boxed.begin(), boxed.end());
+    std::sort(exact.begin(), exact.end());
+    const double medianMs = boxed[boxed.size() / 2];
+    const double exactMedianMs = exact[exact.size() / 2];
+
+    std::cout << "RotoHoverSpeed: " << positions.size() << " hovers over " << shapeCount()
+              << " selected shapes, median " << medianMs << " ms (max " << boxed.back() << "), exact path median "
+              << exactMedianMs << " ms (max " << exact.back() << ")" << std::endl;
+    EXPECT_LE(medianMs, 10.);
+}
+
+class RotoHoverSpeed24Points
+    : public RotoHoverHitTest24Points {
+protected:
+    virtual int columns() const OVERRIDE
+    {
+        return 25;
+    }
+
+    virtual int rows() const OVERRIDE
+    {
+        return 20;
+    }
+
+    virtual double gridStep() const OVERRIDE
+    {
+        return 124.;
+    }
+};
+
+// Testing every selected point's tangents costs about 30 ms a hover here.
+TEST_F(RotoHoverSpeed24Points, HoverOver500Selected24PointShapesIsCheap)
+{
+    ASSERT_EQ(500, shapeCount());
     const std::vector<QPointF> positions = hoverPositions24();
     std::vector<double> boxed;
     for (std::size_t i = 0; i < positions.size(); ++i) {
@@ -796,28 +890,18 @@ TEST_F(RotoHoverHitTest24Points, HoverOver500Selected24PointShapesIsCheap)
     std::sort(boxed.begin(), boxed.end());
     const double medianMs = boxed[boxed.size() / 2];
 
-    std::cout << "RotoHoverHitTest24Points: " << positions.size() << " hovers over " << kShapes << " selected "
+    std::cout << "RotoHoverSpeed24Points: " << positions.size() << " hovers over " << shapeCount() << " selected "
               << kPoints << "-point shapes, median " << medianMs << " ms (max " << boxed.back() << ")" << std::endl;
     EXPECT_LE(medianMs, 10.);
 }
 
-// Each of the hover's hit tests visits every shape; they share one overlay lookup per shape.
-TEST_F(RotoHoverHitTest24Points, EmptySpaceHoverLooksEachShapeUpOnce)
-{
-    std::vector<QPointF> lookedUp = emptyPositions();
-    lookedUp.push_back(gapBelowRightOf(50));
-    for (std::size_t i = 0; i < lookedUp.size(); ++i) {
-        const U64 before = Bezier::getOverlayHitLookupCount();
-        timedHover(lookedUp[i]);
-        const U64 lookups = Bezier::getOverlayHitLookupCount() - before;
-        EXPECT_LT((U64)0, lookups) << "at " << lookedUp[i].x() << ", " << lookedUp[i].y();
-        EXPECT_LE(lookups, (U64)kShapes) << "at " << lookedUp[i].x() << ", " << lookedUp[i].y();
-        EXPECT_EQ((int)eCursorDefault, (int)_ui->hoverCursor());
-    }
-}
+class RotoHoverSpeed24PointsEmptySpace
+    : public RotoHoverSpeed24Points {
+};
 
-TEST_F(RotoHoverHitTest24Points, EmptySpaceHoverIsCheap)
+TEST_F(RotoHoverSpeed24PointsEmptySpace, EmptySpaceHoverIsCheap)
 {
+    ASSERT_EQ(500, shapeCount());
     const std::vector<QPointF> empty = emptyPositions();
     std::vector<double> times;
     for (int round = 0; round < 25; ++round) {
@@ -828,7 +912,7 @@ TEST_F(RotoHoverHitTest24Points, EmptySpaceHoverIsCheap)
     std::sort(times.begin(), times.end());
     const double medianMs = times[times.size() / 2];
 
-    std::cout << "RotoHoverHitTest24Points: " << times.size() << " empty-space hovers over " << kShapes << " selected "
+    std::cout << "RotoHoverSpeed24PointsEmptySpace: " << times.size() << " empty-space hovers over " << shapeCount() << " selected "
               << kPoints << "-point shapes, median " << medianMs << " ms (max " << times.back() << ")" << std::endl;
     EXPECT_LE(medianMs, 5.);
 }

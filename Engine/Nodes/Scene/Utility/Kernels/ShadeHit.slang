@@ -171,41 +171,41 @@ public ShadedHit shadeHit<let lit : bool>(ShadingTables tables,
         float opacity = surfaceOpacity(textureBindings, images, texels, material, geometry, display, hasSt, st, stWidth);
         const float threshold = material.coverage.y;
 
+        // A return from inside these branches, which every caller inlines, makes Mesa 25.2's lavapipe read a storage
+        // buffer through a null descriptor; the function keeps its single exit.
         if (threshold > 0.0) {
-            if (opacity < threshold) {
-                hit.shows = false;
-                return hit;
-            }
+            hit.shows = opacity >= threshold;
             opacity = 1.0;
         }
 
-        const float3 emissiveConstant = (flags & kMaterialEmissiveFromDisplayColor) != 0 && displayColor ? display.xyz : material.emissiveColor.xyz;
+        if (hit.shows) {
+            const float3 emissiveConstant = (flags & kMaterialEmissiveFromDisplayColor) != 0 && displayColor ? display.xyz : material.emissiveColor.xyz;
 
-        hit.surface.emissiveColor = colorInput(textureBindings, images, texels, material, kSlotEmissiveColor, emissiveConstant, hasSt, st, stWidth);
-        hit.surface.opacity = opacity;
-        hit.color = float4(hit.surface.emissiveColor * opacity, opacity);
-        if (!lit)
-            return hit;
+            hit.surface.emissiveColor = colorInput(textureBindings, images, texels, material, kSlotEmissiveColor, emissiveConstant, hasSt, st, stWidth);
+            hit.surface.opacity = opacity;
+            hit.color = float4(hit.surface.emissiveColor * opacity, opacity);
+        }
+        if (lit && hit.shows) {
+            const float3 smooth = shadingNormal(surfaceNormal(tables.normals, tables.triangles, geometry, primitive, u, v, time), hit.frame.w0, hit.frame.w1, hit.frame.w2, hit.geometric);
+            const float3 normalConstant = float3(material.diffuseColor.w, material.emissiveColor.w, material.coverage.w);
+            const float3 tangentNormal = colorInput(textureBindings, images, texels, material, kSlotNormal, normalConstant, hasSt, st, stWidth);
+            const float3 normal = applyNormalMap(smooth, tangentNormal, p1 - p0, p2 - p0, st1 - st0, st2 - st0);
 
-        const float3 smooth = shadingNormal(surfaceNormal(tables.normals, tables.triangles, geometry, primitive, u, v, time), hit.frame.w0, hit.frame.w1, hit.frame.w2, hit.geometric);
-        const float3 normalConstant = float3(material.diffuseColor.w, material.emissiveColor.w, material.coverage.w);
-        const float3 tangentNormal = colorInput(textureBindings, images, texels, material, kSlotNormal, normalConstant, hasSt, st, stWidth);
-        const float3 normal = applyNormalMap(smooth, tangentNormal, p1 - p0, p2 - p0, st1 - st0, st2 - st0);
+            hit.surface.diffuseColor = colorInput(textureBindings, images, texels, material, kSlotDiffuseColor, diffuseConstant, hasSt, st, stWidth);
+            hit.surface.specularColor = colorInput(textureBindings, images, texels, material, kSlotSpecularColor, material.specularColor.xyz, hasSt, st, stWidth);
+            hit.surface.normal = normal;
+            hit.surface.metallic = floatInput(textureBindings, images, texels, material, kSlotMetallic, material.surface.x, hasSt, st, stWidth);
+            hit.surface.roughness = floatInput(textureBindings, images, texels, material, kSlotRoughness, material.surface.y, hasSt, st, stWidth);
+            hit.surface.clearcoat = floatInput(textureBindings, images, texels, material, kSlotClearcoat, material.surface.z, hasSt, st, stWidth);
+            hit.surface.clearcoatRoughness = floatInput(textureBindings, images, texels, material, kSlotClearcoatRoughness, material.surface.w, hasSt, st, stWidth);
+            hit.surface.ior = floatInput(textureBindings, images, texels, material, kSlotIor, material.coverage.z, hasSt, st, stWidth);
+            hit.surface.useSpecularWorkflow = material.specularColor.w != 0.0;
+            hit.surface.opacityPresence = (flags & kMaterialOpacityPresence) != 0;
 
-        hit.surface.diffuseColor = colorInput(textureBindings, images, texels, material, kSlotDiffuseColor, diffuseConstant, hasSt, st, stWidth);
-        hit.surface.specularColor = colorInput(textureBindings, images, texels, material, kSlotSpecularColor, material.specularColor.xyz, hasSt, st, stWidth);
-        hit.surface.normal = normal;
-        hit.surface.metallic = floatInput(textureBindings, images, texels, material, kSlotMetallic, material.surface.x, hasSt, st, stWidth);
-        hit.surface.roughness = floatInput(textureBindings, images, texels, material, kSlotRoughness, material.surface.y, hasSt, st, stWidth);
-        hit.surface.clearcoat = floatInput(textureBindings, images, texels, material, kSlotClearcoat, material.surface.z, hasSt, st, stWidth);
-        hit.surface.clearcoatRoughness = floatInput(textureBindings, images, texels, material, kSlotClearcoatRoughness, material.surface.w, hasSt, st, stWidth);
-        hit.surface.ior = floatInput(textureBindings, images, texels, material, kSlotIor, material.coverage.z, hasSt, st, stWidth);
-        hit.surface.useSpecularWorkflow = material.specularColor.w != 0.0;
-        hit.surface.opacityPresence = (flags & kMaterialOpacityPresence) != 0;
-
-        hit.albedo = hit.surface.diffuseColor;
-        hit.hasShading = true;
-        hit.shading = normal;
+            hit.albedo = hit.surface.diffuseColor;
+            hit.hasShading = true;
+            hit.shading = normal;
+        }
     }
     return hit;
 }

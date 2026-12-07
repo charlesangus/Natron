@@ -999,6 +999,20 @@ VectorGenerator::updateFormatMessage(const std::string& message)
     }
 }
 
+void
+VectorGenerator::onNodeHashChanged(U64 hash)
+{
+    StagedImageEffect::onNodeHashChanged(hash);
+
+    _cooks.onHashChanged(hash);
+}
+
+void
+VectorGenerator::abortCooksStaleAfterEdit()
+{
+    _cooks.abortStaleAfterEdit();
+}
+
 StatusEnum
 VectorGenerator::renderOp(const RenderActionArgs& args,
                           const StagePlan& /*plan*/)
@@ -1020,6 +1034,7 @@ VectorGenerator::renderOp(const RenderActionArgs& args,
     const bool wantForward = s.forward && (forwardPlane || confidencePlane);
     const bool wantBackward = s.backward && (backwardPlane || confidencePlane);
 
+    const LoopEndCooks::Scope running(&_cooks);
     RenderCancellation cancel(this);
     const int nThreads = appPTR->getNCPUsAvailableForEffect();
     const ParallelFor parallel = [&cancel, nThreads](int count, const std::function<void(int)>& body) {
@@ -1175,7 +1190,7 @@ VectorGenerator::renderOp(const RenderActionArgs& args,
         if (framePointers[kMaxOffset]) {
             FlowContext context;
             context.parallel = parallel;
-            context.aborted = [&cancel]() { return cancel.check(); };
+            context.aborted = [&cancel, &running]() { return running.editedSinceStart() || cancel.check(); };
             const std::function<void(int)> releaseFrame = [&packed](int index) {
                 std::vector<float>().swap(packed[index].pixels);
                 std::vector<float>().swap(packed[index].matte);

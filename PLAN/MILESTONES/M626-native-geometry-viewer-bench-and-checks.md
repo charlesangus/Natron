@@ -51,6 +51,12 @@ Last member of F41 - Native Geometry Scene Index. Prove the cutover: no flash fr
   - verify: unit tests that a points-only update reuses unchanged arrays (identical VtArray data pointers) and still serves exactly the new points; the T3 bench rerun meets the gate (never slower, faster at 1M+).
   - size: L
 
+- [ ] M626.P1.T7 — Polygon budget culls native packed copies one by one
+  - files: `Gui/SceneDrawBoxes.cpp` (`nativeUnits`), `Engine/Nodes/Scene/SceneDrawFilter.cpp` (`applyBudget`), `tools/bench/geo_instancing_bench.py`, tests under `Tests/`
+  - approach: T4's first RTX 3090 run: million_copy_orbit main ~30 fps, Feature 4 fps. `nativeUnits` makes one unit per instancer partition with no per-instance data, so the budget demotes it whole but `applyBudget` cannot mask a served instancer and every copy draws. Give native instancer partitions per-instance units like `readInstances`, and mask served native instancers in `applyBudget` as stage instancers are. Bench: drop `print(..., flush=True)` (StreamCatcher has no flush) and record `natronSceneBudget` per segment.
+  - verify: unit tests for per-copy native units and masking; T4 rerun.
+  - size: L
+
 **Verification gate:** M626.P1.T1 and T2 pass under Xvfb and in the remote GUI checks. The bench shows p95 step-to-screen is never worse than main at any size and clearly faster at 1M points and above, and points-only steps send only `primvars/points` dirties, with no resync. Bench table, coverage results and screenshots go to the user at F41 - Native Geometry Scene Index's UAT.
 
 ## Decisions
@@ -62,3 +68,4 @@ Last member of F41 - Native Geometry Scene Index. Prove the cutover: no flash fr
 - 2026-12-07 — T3 bench (N100, llvmpipe, 2x10 steps), p95 ms main→feature: box 588→740 (1.26x), 1M 5385→6845 (1.27x), 5M 27381→33352 (1.22x), scatter 2901→2914 (same); points-only verdict PASS at every translate size. Fails the never-slower bar; T6 added. Report build/m626-bench/t3b.
 - 2026-12-07 — T6 rebench (886a87038f, gate run 47806796148 green), p95 ms main→feature: box 315→296 (0.94x), 1M 4879→6146 (1.26x), 5M 19796→14618 (0.74x), scatter 1555→1631 (1.05x); 1M median 4037→3300 (0.82x). The 1M p95 is two ~6.1 s outliers (about two cycles in one step, one with an extra dirty); diagnosing with timing spans. Report build/m626-bench/t6.
 - 2026-12-07 — 1M recheck, 2 rounds (40 samples per build, same AppImages): p95 main 7279 → feature 3504 ms (0.48x), median 3852 → 2869. Main also showed 6–9 s spikes in its first round, so the single-round 1M outliers were host noise. Gate met on the N100: box 0.94x, 1M 0.48x, 5M 0.74x, scatter 1.05x (inside the bench's 10% 'same' band); points-only verdict PASS at every translate size, no resyncs. Report build/m626-bench/t6-timing. The bench's draw-timing capture got no records and was dropped; the C++ spans remain for heavy_scene_bench.
+- 2026-12-07 — T4 run 1 (RTX 3090, vsync on): trivial_cube_orbit main 30.0 / feature 30.2 fps; million_copy_orbit main 29.9 (one segment 57.7) / feature 4.0 fps. The 30 fps ceiling is the viewer's two-swaps-per-frame present path under vsync (both builds; inbox entry filed for a viewer milestone); T4 measures with __GL_SYNC_TO_VBLANK=0 so the bench shows work, not vsync. The 4 fps is a Feature regression: T7.

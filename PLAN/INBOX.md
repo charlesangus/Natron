@@ -1,5 +1,9 @@
 ## Pending
 
+### 2026-12-07T17:30:00Z — change-request
+- refs: M626
+- New viewer milestone (needs user OK: it changes F4 - Heavy Scene Viewer's present scheduling): "Viewer Presents Once Per Frame". M626's RTX 3090 orbit bench shows a trivial cube orbiting at 30 fps on both main and F41 (one segment on main hit 57.7). Consultant diagnosis: `paintGL` only shows the last finished frame; the owed frame starts on `frameSwapped` (or a 50 ms fallback, `Gui/SceneViewport.cpp` ~13946-13952, `kFrameStartFallbackMs`), and the fence's `pollPresent()` `update()` makes a second paint that presents it, so every new frame costs two vsync-paced swaps → 30 fps on a 60 Hz display. Fix direction: a camera move starts the owed frame immediately with no "reuse" paint; only `pollPresent` paints and swaps, keeping the frameSwapped wait for the first frame and resizes. Verify on a cloud GPU with vsync on: trivial orbit ≈ refresh rate, paints ≈ presented frames.
+
 ### 2026-12-07T10:30:00Z — change-request
 - refs: M655
 - New milestone in E10: "Icons For The Remaining Native Nodes". M655 - Geometry Submenus And Node Icons gave every geometry node an icon and added `Tests/gui/node_icons_present.py`. 37 other native nodes still have no icon (Metadata*, OCIO*, VDB*, Shuffle, Read, Loop and others) and are listed in the script's `KNOWN_MISSING` set. Draw centred icons for each with `tools/icons/render_node_icons.py` from SVG sources in `tools/icons/src/` (Lucide-based, ISC, credited in SOURCES.txt), empty `KNOWN_MISSING`, and make the script fail on any missing icon.

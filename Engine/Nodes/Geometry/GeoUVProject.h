@@ -139,9 +139,10 @@ public:
                        "frame to 0 to 1, so an image the camera sees lands where it saw it. The uv depends only on "
                        "a point's position, so writing points gives the same texture coordinates as writing "
                        "vertices; a point shared with elements outside the group changes their uv too.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoUVProject.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

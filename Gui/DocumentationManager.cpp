@@ -80,7 +80,13 @@ DocumentationManager::DocumentationManager(QObject *parent)
     (void)QT_TR_NOOP(PLUGIN_GROUP_USD_EDIT);
     (void)QT_TR_NOOP(PLUGIN_GROUP_USD_RENDER);
     (void)QT_TR_NOOP(PLUGIN_GROUP_USD_IO);
-    (void)QT_TR_NOOP(PLUGIN_GROUP_GEOMETRY);
+    (void)QT_TR_NOOP(PLUGIN_GROUP_GEOMETRY_ROOT);
+    (void)QT_TR_NOOP(PLUGIN_GROUP_GEOMETRY_CREATE);
+    (void)QT_TR_NOOP(PLUGIN_GROUP_GEOMETRY_MODIFY);
+    (void)QT_TR_NOOP(PLUGIN_GROUP_GEOMETRY_COMBINE);
+    (void)QT_TR_NOOP(PLUGIN_GROUP_GEOMETRY_SCRIPT);
+    (void)QT_TR_NOOP(PLUGIN_GROUP_GEOMETRY_IO);
+    (void)QT_TR_NOOP(PLUGIN_GROUP_GEOMETRY_USD);
     (void)QT_TR_NOOP(PLUGIN_GROUP_VDB);
     (void)QT_TR_NOOP(PLUGIN_GROUP_DEEP);
     (void)QT_TR_NOOP(PLUGIN_GROUP_METADATA);
@@ -413,7 +419,7 @@ DocumentationManager::handler(QHttpRequest *req,
             groups << QString::fromUtf8(PLUGIN_GROUP_TRANSFORM);
             groups << QString::fromUtf8(PLUGIN_GROUP_3D);
             groups << QString::fromUtf8(PLUGIN_GROUP_USD);
-            groups << QString::fromUtf8(PLUGIN_GROUP_GEOMETRY);
+            groups << QString::fromUtf8(PLUGIN_GROUP_GEOMETRY_ROOT);
             groups << QString::fromUtf8(PLUGIN_GROUP_DEEP);
             groups << QString::fromUtf8(PLUGIN_GROUP_METADATA);
             groups << QString::fromUtf8(PLUGIN_GROUP_LOOP);

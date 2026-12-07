@@ -171,9 +171,10 @@ public:
                        "picks which part of the Prototype each point gets. The copies are either real geometry, "
                        "or packed primitives that share the Prototype, which costs almost nothing per copy. Rules "
                        "choose which attributes of each point land on its copy, and how.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_COMBINE,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoCopyToPoints.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

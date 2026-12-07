@@ -430,6 +430,13 @@ public:
                                ViewIdx view) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual StatusEnum renderGpu(const GpuRenderArgs& args) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    /**
+     * @brief Whether cards are drawn at time and view: Sprite Orientation Card in Space 3D, where
+     * a camera is required. Only then are the card attributes read.
+     **/
+    bool cardsDrawnAt(double time,
+                      ViewIdx view) const WARN_UNUSED_RETURN;
+
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;

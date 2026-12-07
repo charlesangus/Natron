@@ -1364,6 +1364,27 @@ TEST_F(ParticleRenderTest, CardIn2DIsScreenFacingWithInfo)
     EXPECT_NEAR(1., carded.at(20 - carded.originX, 12 - carded.originY, 3), 1e-5);
 }
 
+// Screen-facing sprites read no card attribute, so one that is not numeric cannot fail them.
+TEST_F(ParticleRenderTest, CardAttributesAreReadOnlyWhereCardsAreDrawn)
+{
+    NodePtr render = add(PLUGINID_NATRON_PARTICLERENDER);
+    ASSERT_TRUE(render != NULL);
+    KnobChoicePtr space = std::dynamic_pointer_cast<KnobChoice>(render->getKnobByName(kParticleRenderParamSpace));
+    KnobChoicePtr orientation = std::dynamic_pointer_cast<KnobChoice>(render->getKnobByName(kParticleRenderParamSpriteOrientation));
+    ASSERT_TRUE(space != NULL);
+    ASSERT_TRUE(orientation != NULL);
+    std::shared_ptr<ParticleRender> effect = std::dynamic_pointer_cast<ParticleRender>(render->getEffectInstance());
+    ASSERT_TRUE(effect != NULL);
+
+    orientation->setValue((int)eParticleRenderOrientationCard);
+    space->setValue((int)eGeoParticleSpace2D);
+    EXPECT_FALSE(effect->cardsDrawnAt(1., ViewIdx(0)));
+    space->setValue((int)eGeoParticleSpace3D);
+    EXPECT_TRUE(effect->cardsDrawnAt(1., ViewIdx(0)));
+    orientation->setValue((int)eParticleRenderOrientationScreenFacing);
+    EXPECT_FALSE(effect->cardsDrawnAt(1., ViewIdx(0)));
+}
+
 namespace {
 NodePtr
 movingParticleRender(const std::function<NodePtr(const char*)>& add,

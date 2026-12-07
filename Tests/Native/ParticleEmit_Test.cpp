@@ -48,6 +48,7 @@
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
+#include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Geo/GeoOpenVDB.h"
 
@@ -58,6 +59,7 @@
 #include "Engine/GeoDetail.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
 #include "Engine/Nodes/Geometry/GeoWrangle.h"
 #include "Engine/Nodes/Geometry/VDBFromPolygons.h"
@@ -1098,9 +1100,17 @@ TEST_F(ParticleEmitTest, SourceThroughABeginWarns)
     EXPECT_TRUE(message.contains(QString::fromUtf8("directly to Source"))) << message.toStdString();
     EXPECT_EQ(begin->getScriptName(), std::dynamic_pointer_cast<ParticleEmit>(emitter->getEffectInstance())->beginOnSource());
 
+    // A rename changes no connection, yet the next warning names the Begin as it is now.
+    begin->setScriptName("RenamedBegin");
+    EXPECT_EQ(std::string("RenamedBegin"), std::dynamic_pointer_cast<ParticleEmit>(emitter->getEffectInstance())->beginOnSource());
+    ASSERT_TRUE(pull(sim, kStartFrame + 4) != NULL);
+    message.clear();
+    emitter->getPersistentMessage(&message, &type, false);
+    EXPECT_TRUE(message.contains(QString::fromUtf8("RenamedBegin"))) << message.toStdString();
+
     disconnectNodes(lifted, emitter, true);
     connectNodes(primitive(eGeoShapeGrid), emitter, 1, true);
-    ASSERT_TRUE(pull(sim, kStartFrame + 4) != NULL);
+    ASSERT_TRUE(pull(sim, kStartFrame + 5) != NULL);
     // getPersistentMessage appends, and a clear leaves the type of the message it removed.
     message.clear();
     emitter->getPersistentMessage(&message, &type, false);
@@ -1109,6 +1119,42 @@ TEST_F(ParticleEmitTest, SourceThroughABeginWarns)
         EXPECT_NE((int)eMessageTypeWarning, type) << message.toStdString();
     }
     EXPECT_TRUE(std::dynamic_pointer_cast<ParticleEmit>(emitter->getEffectInstance())->beginOnSource().empty());
+}
+
+TEST_F(ParticleEmitTest, SourceThroughABeginInsideAGroupWarns)
+{
+    NodePtr emitter;
+    NodePtr sim = birthSolver(&emitter);
+    ASSERT_TRUE(sim != NULL);
+    NodePtr begin = emitter->getInput(0);
+    ASSERT_TRUE(begin != NULL);
+
+    CreateNodeArgs groupArgs(PLUGINID_NATRON_GROUP, getApp()->getProject());
+    groupArgs.setProperty<bool>(kCreateNodeArgsPropNodeGroupDisableCreateInitialNodes, true);
+    groupArgs.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+    NodePtr group = getApp()->createNode(groupArgs);
+    ASSERT_TRUE(group != NULL);
+    _nodes.push_back(group);
+    NodeCollectionPtr collection = std::dynamic_pointer_cast<NodeCollection>(group->getEffectInstance());
+    ASSERT_TRUE(collection != NULL);
+    const auto inside = [&](const char* pluginID) {
+        CreateNodeArgs args(pluginID, collection);
+        args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+
+        return getApp()->createNode(args);
+    };
+    NodePtr groupInput = inside(PLUGINID_NATRON_INPUT);
+    NodePtr lift = inside(PLUGINID_NATRON_GEOWRANGLE);
+    NodePtr groupOutput = inside(PLUGINID_NATRON_OUTPUT);
+    ASSERT_TRUE(groupInput && lift && groupOutput);
+    setString(lift, kGeoWrangleParamSnippet, "@P.y += 1.0;");
+    ASSERT_TRUE(lift->connectInput(groupInput, 0));
+    ASSERT_TRUE(groupOutput->connectInput(lift, 0));
+    ASSERT_TRUE(group->connectInput(begin, 0));
+    disconnectNodes(emitter->getInput(1), emitter, true);
+    ASSERT_TRUE(emitter->connectInput(group, 1));
+
+    EXPECT_EQ(begin->getScriptName(), std::dynamic_pointer_cast<ParticleEmit>(emitter->getEffectInstance())->beginOnSource());
 }
 
 TEST_F(ParticleEmitTest, SourceDirectDoesNotWarn)

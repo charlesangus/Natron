@@ -8027,6 +8027,8 @@ SceneViewportRenderer::getViewPose(int width,
             }
         }
         pose->pivotDepth = (depth > 1e-6) ? depth : 1.;
+        const double focusDistance = gfCamera.GetFocusDistance();
+        pose->markerDepth = (focusDistance > 1e-6) ? focusDistance : std::max(_imp->freeCamera.distance, 1e-9);
 
         return true;
     }
@@ -8042,6 +8044,7 @@ SceneViewportRenderer::getViewPose(int width,
     pose->viewHeight = pose->orthographic ? 2. * distance * tanHalf : 2. * tanHalf;
     _imp->freeClipRange(&pose->nearClip, &pose->farClip);
     pose->pivotDepth = distance;
+    pose->markerDepth = distance;
 
     return true;
 }
@@ -18862,13 +18865,13 @@ SceneViewport::paintGL()
         if (_imp->error.isEmpty() && rendererError.isEmpty() && !isComposing() && _imp->renderer.hasScene() && _imp->renderer.getDrawnView(viewProjection, nullptr, nullptr)) {
             _imp->geoDisplay->paintLabels(painter, viewProjection, width(), height(), &labelPaint);
         }
-        // Markers are sized in logical pixels, from what one spans at the depth the view turns
-        // about; a stage camera busy elsewhere keeps the last size.
+        // Markers are sized in logical pixels, from what one spans at the pose's marker depth; a
+        // stage camera busy elsewhere keeps the last size.
         bool viewScaleOwed = false;
         {
             SceneViewportRenderer::CameraPose pose;
             if ((height() > 0) && _imp->renderer.getViewPose(int(width() * dpr), int(height() * dpr), &pose)) {
-                const double worldHeight = pose.orthographic ? pose.viewHeight : pose.viewHeight * pose.pivotDepth;
+                const double worldHeight = pose.orthographic ? pose.viewHeight : pose.viewHeight * pose.markerDepth;
                 viewScaleOwed = _imp->geoDisplay->setViewScale(worldHeight / height());
             }
         }

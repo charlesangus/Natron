@@ -1305,6 +1305,10 @@ TEST_F(SceneViewportStorm, DrawsALookedThroughCameraFromAGivenTransform)
     EXPECT_DOUBLE_EQ(0., movedPose.cameraToWorld[13]);
     EXPECT_DOUBLE_EQ(10., movedPose.cameraToWorld[14]);
     EXPECT_DOUBLE_EQ(primPose.viewHeight, movedPose.viewHeight) << "the lens is the prim's";
+    // Without an authored focus distance, markers are sized at the free camera's distance,
+    // never at a depth taken from the scene's bounds.
+    EXPECT_DOUBLE_EQ(_renderer.getFreeCamera().distance, primPose.markerDepth);
+    EXPECT_DOUBLE_EQ(primPose.markerDepth, movedPose.markerDepth);
 
     _renderer.clearLookThroughTransform();
     EXPECT_FALSE(_renderer.hasLookThroughTransform());

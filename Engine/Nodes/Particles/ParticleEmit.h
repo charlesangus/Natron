@@ -216,8 +216,9 @@ public:
                                   ViewIdx view) const WARN_UNUSED_RETURN;
 
     /**
-     * @brief The script name of the first GeoSolverBegin found walking up from Source, or empty
-     * for none. A solver closed above Source is passed over for what feeds its Begins.
+     * @brief The script name of the first GeoSolverBegin found walking up from Source, through
+     * Groups, or empty for none. A solver closed above Source is passed over for what feeds its
+     * Begins. The name is read when asked, so a renamed Begin is named as it is now.
      **/
     std::string beginOnSource() const WARN_UNUSED_RETURN;
 
@@ -274,7 +275,7 @@ private:
     mutable std::mutex _beginWalkMutex;
     mutable bool _beginWalkDone = false;
     mutable std::uint64_t _beginWalkGeneration = 0;
-    mutable std::string _beginOnSource;
+    mutable NodeWPtr _beginOnSource;
 };
 
 NATRON_NAMESPACE_EXIT

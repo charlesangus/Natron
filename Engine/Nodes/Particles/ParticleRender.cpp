@@ -1942,6 +1942,15 @@ ParticleRender::cardsChosen(double time,
     return orientation && (orientation->getValueAtTime(time, 0, view) == (int)eParticleRenderOrientationCard);
 }
 
+bool
+ParticleRender::cardsDrawnAt(double time,
+                             ViewIdx view) const
+{
+    const KnobChoicePtr space = _space.lock();
+
+    return space && (space->getValueAtTime(time, 0, view) == (int)eGeoParticleSpace3D) && cardsChosen(time, view);
+}
+
 double
 ParticleRender::projectFps() const
 {
@@ -2178,7 +2187,8 @@ ParticleRender::fetchParticles(double time,
     if (const KnobStringPtr rotation = _rotationAttribute.lock()) {
         attributes.rotation = rotation->getValue();
     }
-    attributes.card = cardsChosen(time, view);
+    // Screen-facing sprites never read the card attributes, so a bad one cannot fail them.
+    attributes.card = cardsDrawnAt(time, view);
     if (const KnobStringPtr orient = _orientAttribute.lock()) {
         attributes.orient = orient->getValue();
     }
@@ -2399,10 +2409,7 @@ ParticleRender::canRenderOnGpu(const GpuQuery& query) const
     if (getInput(kInputSprite)) {
         return false;
     }
-    const KnobChoicePtr space = _space.lock();
-    const bool in3D = space && (space->getValueAtTime(query.time, 0, query.view) == (int)eGeoParticleSpace3D);
-
-    return !(in3D && cardsChosen(query.time, query.view));
+    return !cardsDrawnAt(query.time, query.view);
 #else
     Q_UNUSED(query);
 

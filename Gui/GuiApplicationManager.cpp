@@ -2203,13 +2203,17 @@ GuiApplicationManagerPrivate::createLoopPairFromNodesMenu(const QString& kindNam
     if (!kind || !getNodesMenuCreationTarget(&app, &group)) {
         return;
     }
-    // The node a created node would auto-connect to: the last one selected in the target graph.
+    // The node a created node would auto-connect to: the selection when it is exactly one node
+    // that is not a backdrop; with several selected, none.
     NodePtr source;
     NodeGraph* graph = dynamic_cast<NodeGraph*>(group->getNodeGraph());
-    if (graph && !graph->getSelectedNodes().empty()) {
-        source = graph->getSelectedNodes().back()->getNode();
-        if (source && source->isBackdropNode()) {
-            source.reset();
+    if (graph) {
+        const NodesGuiList& selected = graph->getSelectedNodes();
+        if (selected.size() == 1) {
+            source = selected.front()->getNode();
+            if (source && source->isBackdropNode()) {
+                source.reset();
+            }
         }
     }
     const auto makeArgs = [this, &group](CreateNodeArgs& args) {

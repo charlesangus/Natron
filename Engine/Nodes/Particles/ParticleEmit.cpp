@@ -57,6 +57,7 @@
 #include "Engine/Geo/GeoVDB.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
 #include "Engine/Nodes/Loop/GeoSolverBegin.h"
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
@@ -1447,11 +1448,13 @@ ParticleEmit::beginOnSource() const
     {
         std::lock_guard<std::mutex> lock(_beginWalkMutex);
         if (_beginWalkDone && (_beginWalkGeneration == generation)) {
-            return _beginOnSource;
+            const NodePtr begin = _beginOnSource.lock();
+
+            return begin ? begin->getScriptName_mt_safe() : std::string();
         }
     }
 
-    std::string found;
+    NodePtr found;
     const NodePtr node = getNode();
     std::vector<NodePtr> pending;
     std::set<const Node*> visited;
@@ -1465,7 +1468,7 @@ ParticleEmit::beginOnSource() const
             continue;
         }
         if (GeoSolverBegin::isGeoSolverBegin(up)) {
-            found = up->getScriptName_mt_safe();
+            found = up;
             break;
         }
         // A closed solver outputs its own result, not a Begin's previous frame, so its body is no
@@ -1480,6 +1483,11 @@ ParticleEmit::beginOnSource() const
             }
             continue;
         }
+        // getInput() already steps through pass-through Groups and their Inputs; a Group that
+        // renders itself is entered at its Output too.
+        if (NodeGroup* group = up->isEffectGroup()) {
+            pending.push_back(group->getOutputNodeInput(false));
+        }
         for (int i = 0; i < up->getNInputs(); ++i) {
             pending.push_back(up->getInput(i));
         }
@@ -1490,20 +1498,16 @@ ParticleEmit::beginOnSource() const
     _beginWalkGeneration = generation;
     _beginOnSource = found;
 
-    return found;
+    return found ? found->getScriptName_mt_safe() : std::string();
 } // ParticleEmit::beginOnSource
 
 void
 ParticleEmit::postMessage(bool born,
                           const ParticleEmitResult& result)
 {
-    if (!born) {
-        clearPersistentMessage(false);
-
-        return;
-    }
-    const std::string& info = result.info;
-    std::string warning = result.warning;
+    // A failed birth keeps only the Source warning: a Begin on Source is the likeliest cause.
+    const std::string info = born ? result.info : std::string();
+    std::string warning = born ? result.warning : std::string();
     const std::string begin = beginOnSource();
     if (!begin.empty()) {
         const std::string reaches = tr("ParticleEmit: Source reaches %1, which outputs the particles of the frame before, so "

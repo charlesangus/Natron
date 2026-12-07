@@ -12,10 +12,11 @@ Select the geometry the particles should come from, or an image, and choose **Pa
 from the Nodes menu, first in 3D / Particles. One undo step builds:
 
 - a ParticleLoopBegin named `ParticleLoop<N>Begin`;
-- a ParticleEmit between the two, with the selected node, or the graph's current node when
-  several are selected, connected to its Source. A selected image builds a ParticleEmitImage
-  instead, with the image on its Image input, and sets the ParticleLoopEnd's Space to 2D. With
-  nothing selected the ParticleEmit is built with its Source empty, and reports it;
+- a ParticleEmit between the two, with the selected node connected to its Source when exactly
+  one node is selected, as when any node is created from the menu. A selected image builds a
+  ParticleEmitImage instead, with the image on its Image input, and sets the ParticleLoopEnd's
+  Space to 2D. With nothing or several nodes selected the ParticleEmit is built with its Source
+  empty, and reports it;
 - a ParticleLoopEnd named `ParticleLoop<N>End`, whose Loop Name is `ParticleLoop<N>`.
 
 N is the first number from 1 that no ParticleLoopEnd uses as its Loop Name and no node named

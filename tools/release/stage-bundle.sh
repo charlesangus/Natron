@@ -797,6 +797,15 @@ drop_shared_ofx_libraries() {
 section "Resolving plugin libraries against the shared lib/"
 drop_shared_ofx_libraries
 
+# OpenVINO, USD, OpenVDB and MoonRay share one oneTBB; a second copy would run two task schedulers
+# in one process.
+section "Checking that one oneTBB is staged"
+mapfile -t tbb_files < <(find "$STAGE_DIR" -type f -name 'libtbb.so*' 2>/dev/null)
+if [[ ! -e "$STAGE_DIR/lib/libtbb.so.12" || "${#tbb_files[@]}" -ne 1 ]]; then
+    echo "error: expected one oneTBB at lib/libtbb.so.12, found ${#tbb_files[@]}: ${tbb_files[*]}" >&2
+    exit 1
+fi
+
 # The GCC runtime is the one piece of the closure the bundle must not simply
 # impose. A library reached through DT_RUNPATH is resident by SONAME for the
 # whole process, so a bundled libstdc++.so.6 older than the host's also

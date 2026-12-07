@@ -31,8 +31,10 @@
 #include <cstdint>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <new>
+#include <string>
 #include <system_error>
 #include <utility>
 
@@ -48,6 +50,30 @@
 NATRON_NAMESPACE_ENTER
 
 namespace {
+/**
+ * @brief The CPU's model name from /proc/cpuinfo, empty when it has none. Preferences shows it on
+ * the main thread, where asking OpenVINO would load its CPU plugin.
+ **/
+std::string
+cpuModelName()
+{
+    std::ifstream cpuinfo("/proc/cpuinfo");
+    std::string line;
+    while (std::getline(cpuinfo, line)) {
+        if (line.rfind("model name", 0) != 0) {
+            continue;
+        }
+        const std::size_t colon = line.find(':');
+        if (colon == std::string::npos) {
+            continue;
+        }
+        const std::size_t start = line.find_first_not_of(" \t", colon + 1);
+
+        return (start == std::string::npos) ? std::string() : line.substr(start);
+    }
+
+    return std::string();
+}
 
 const char kDevice[] = "CPU";
 const char kGateKey[] = "cpu";
@@ -404,13 +430,9 @@ OpenVinoBackend::detectedProviders() const
         return std::vector<std::string>();
     }
     std::string provider = "OpenVINO " + versionString() + " CPU";
-    try {
-        const std::string fullName = CoreState::get().core()->get_property(kDevice, ov::device::full_name);
-        if (!fullName.empty()) {
-            provider += " (" + fullName + ")";
-        }
-    } catch (const std::exception& e) {
-        InferenceSession::logWarning(std::string("OpenVINO could not name the CPU: ") + e.what());
+    const std::string name = cpuModelName();
+    if (!name.empty()) {
+        provider += " (" + name + ")";
     }
 
     return std::vector<std::string> { provider };

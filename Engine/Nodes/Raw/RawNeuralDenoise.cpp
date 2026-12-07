@@ -689,6 +689,14 @@ RawNeuralDenoise::deriveOutputMetadata(double time,
 }
 
 void
+RawNeuralDenoise::appendNodeContentHash(ContentHasher& h) const
+{
+    if (_modelKnob) {
+        _modelKnob->appendHash(h);
+    }
+}
+
+void
 RawNeuralDenoise::onNodeHashChanged(U64 hash)
 {
     StagedImageEffect::onNodeHashChanged(hash);

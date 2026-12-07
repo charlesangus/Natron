@@ -441,6 +441,9 @@ void
 NeuralUpscale::appendNodeContentHash(ContentHasher& h) const
 {
     _colourspace.appendHash(h);
+    if (_model) {
+        _model->appendHash(h);
+    }
 }
 
 void

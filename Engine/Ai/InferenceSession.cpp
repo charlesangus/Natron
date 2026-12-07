@@ -37,6 +37,8 @@
 #include <system_error>
 #include <tuple>
 
+#include <QThreadPool>
+
 #include "Engine/Ai/AiLog.h"
 #include "Engine/Ai/InferenceBackend.h"
 #include "Engine/Ai/ModelRegistry.h"
@@ -70,6 +72,9 @@ struct CacheKey {
     int64_t mtime;
     // An ncnn model's weights file, which can be replaced on its own. 0 for other models.
     int64_t weightsMtime;
+    // A Vulkan failure caches the fallback session under this key, so a reinstalled fallback
+    // model must change it. 0 without AiSessionOptions::cpuModelPath.
+    int64_t cpuModelMtime;
     AiSessionOptions options;
     const InferenceBackend* backend;
 
@@ -83,6 +88,9 @@ struct CacheKey {
         }
         if (weightsMtime != other.weightsMtime) {
             return weightsMtime < other.weightsMtime;
+        }
+        if (cpuModelMtime != other.cpuModelMtime) {
+            return cpuModelMtime < other.cpuModelMtime;
         }
         if (options < other.options) {
             return true;
@@ -207,8 +215,9 @@ InferenceSession::formatFor(const AiModelEntry& entry,
     return NcnnBackend::runsOnGpu(options) ? AiModelFormat::eNcnn : AiModelFormat::eOnnx;
 }
 
-AiModelFormat
-InferenceSession::formatFor(const AiModelEntry& entry)
+namespace {
+AiSessionOptions
+preferenceOptions()
 {
     AiSessionOptions options = AiSessionOptions::fromPreferences(AiGraphOptimization::eAll);
     SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr();
@@ -217,7 +226,24 @@ InferenceSession::formatFor(const AiModelEntry& entry)
         options.gpuUuid = natronComputeGpuUuid(*settings);
     }
 
-    return formatFor(entry, options);
+    return options;
+}
+} // anonymous namespace
+
+AiModelFormat
+InferenceSession::formatFor(const AiModelEntry& entry)
+{
+    return formatFor(entry, preferenceOptions());
+}
+
+void
+InferenceSession::prepareFormatChoice()
+{
+    if (!InferenceBackend::ncnn()->available()) {
+        return;
+    }
+    const AiSessionOptions options = preferenceOptions();
+    QThreadPool::globalInstance()->start([options]() { (void)NcnnBackend::runsOnGpu(options); });
 }
 
 void
@@ -289,7 +315,12 @@ InferenceSession::open(const std::string& modelPath,
         }
         weightsMtime = (int64_t)weights.time_since_epoch().count();
     }
-    const CacheKey key { modelPath, (int64_t)mtime.time_since_epoch().count(), weightsMtime, options, backend.get() };
+    int64_t cpuModelMtime = 0;
+    if (!options.cpuModelPath.empty()) {
+        const std::filesystem::file_time_type cpuModel = std::filesystem::last_write_time(options.cpuModelPath, ec);
+        cpuModelMtime = ec ? 0 : (int64_t)cpuModel.time_since_epoch().count();
+    }
+    const CacheKey key { modelPath, (int64_t)mtime.time_since_epoch().count(), weightsMtime, cpuModelMtime, options, backend.get() };
     Cache& c = cache();
     std::promise<std::shared_ptr<InferenceSession>> promise;
     {

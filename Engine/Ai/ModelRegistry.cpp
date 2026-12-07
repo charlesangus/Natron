@@ -567,13 +567,27 @@ ModelRegistry::resolve(std::string_view id) const
         return resolve(id, AiModelFormat::eOnnx);
     }
     AiModelResolution resolution = resolve(id, InferenceSession::formatFor(*entry));
-    for (const auto& ref : entry->packages) {
-        if ((resolution.status == AiModelStatus::eInstalled) && (ref.first != resolution.format) && (resolve(id, ref.first).status != AiModelStatus::eInstalled)) {
-            resolution.status = AiModelStatus::eMissing;
-        }
+    if (resolution.status == AiModelStatus::eInstalled) {
+        resolution.status = status(id);
     }
 
     return resolution;
+}
+
+AiModelStatus
+ModelRegistry::status(std::string_view id) const
+{
+    const AiModelEntry* entry = find(id);
+    if (!entry) {
+        return AiModelStatus::eUnknown;
+    }
+    for (const auto& ref : entry->packages) {
+        if (resolve(id, ref.first).status != AiModelStatus::eInstalled) {
+            return AiModelStatus::eMissing;
+        }
+    }
+
+    return AiModelStatus::eInstalled;
 }
 
 NATRON_NAMESPACE_EXIT

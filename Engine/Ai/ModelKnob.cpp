@@ -26,6 +26,8 @@
 #include "ModelKnob.h"
 
 #include <algorithm>
+#include <cstdint>
+#include <filesystem>
 #include <stdexcept>
 #include <utility>
 
@@ -36,6 +38,7 @@
 #include "Engine/Ai/ModelDownloader.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
+#include "Engine/ContentHasher.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
@@ -350,6 +353,29 @@ ModelKnob::resolve(std::string* error)
     return fresh;
 }
 
+void
+ModelKnob::appendHash(ContentHasher& h)
+{
+    std::string ignored;
+    const std::optional<Resolved> resolved = resolve(&ignored);
+    if (!resolved || resolved->files.empty()) {
+        h.appendString(std::string());
+
+        return;
+    }
+    // The resolution is cached per model id, so the file itself is what shows a reinstall.
+    const std::string& path = resolved->files.front();
+    std::error_code sizeError;
+    std::error_code timeError;
+    const std::uintmax_t size = std::filesystem::file_size(path, sizeError);
+    const auto mtime = std::filesystem::last_write_time(path, timeError);
+    h.appendString(std::string(aiModelFormatName(resolved->format)));
+    h.appendString(path);
+    h.appendString(resolved->package->sha256);
+    h.appendU64(sizeError ? 0 : (U64)size);
+    h.appendI64(timeError ? 0 : (std::int64_t)mtime.time_since_epoch().count());
+}
+
 bool
 ModelKnob::knobChanged(KnobI* k)
 {
@@ -364,17 +390,18 @@ ModelKnob::knobChanged(KnobI* k)
     }
 
     const std::string id = modelId();
-    const AiModelResolution resolution = _downloader->registry()->resolve(id);
-    if (resolution.status == AiModelStatus::eUnknown) {
+    const AiModelStatus status = _downloader->registry()->status(id);
+    const AiModelEntry* entry = _downloader->registry()->find(id);
+    if ((status == AiModelStatus::eUnknown) || !entry) {
         postError("unknown model `" + id + "`: this version of Natron does not list it.");
 
         return true;
     }
-    if ((resolution.status == AiModelStatus::eInstalled) || _downloader->isDownloading(id)) {
+    if ((status == AiModelStatus::eInstalled) || _downloader->isDownloading(id)) {
         return true;
     }
     const AppInstancePtr app = _effect->getApp();
-    if (app && (app->questionDialog("Download Model", licenceNotice(*resolution.entry), true, StandardButtons(eStandardButtonYes | eStandardButtonNo), eStandardButtonNo) != eStandardButtonYes)) {
+    if (app && (app->questionDialog("Download Model", licenceNotice(*entry), true, StandardButtons(eStandardButtonYes | eStandardButtonNo), eStandardButtonNo) != eStandardButtonYes)) {
         return true;
     }
     {
@@ -433,11 +460,14 @@ ModelKnob::refreshEntries()
     std::vector<ChoiceOption> options;
     for (AiModelTask task : _tasks) {
         for (const std::string& id : registry.byTask(task)) {
-            const AiModelResolution resolution = registry.resolve(id);
-            const bool installed = (resolution.status == AiModelStatus::eInstalled);
+            const AiModelEntry* entry = registry.find(id);
+            if (!entry) {
+                continue;
+            }
+            const bool installed = (registry.status(id) == AiModelStatus::eInstalled);
             options.emplace_back(id,
-                                 resolution.entry->name + (installed ? std::string() : std::string(" (not installed)")),
-                                 resolution.entry->id);
+                                 entry->name + (installed ? std::string() : std::string(" (not installed)")),
+                                 entry->id);
         }
     }
     model->populateChoices(options);

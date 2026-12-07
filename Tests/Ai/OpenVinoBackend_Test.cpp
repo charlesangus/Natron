@@ -101,29 +101,6 @@ openOnOpenVino(const char* model,
     return InferenceSession::open(AiTest::modelPath(model), AiTest::cpuOptions(threads), openVinoBackend());
 }
 
-// Turns Preferences' "AI Enabled" off for the life of the guard.
-class DisabledAi {
-public:
-    DisabledAi()
-        : _knob(appPTR->getCurrentSettings()->getKnobByNameAndType<KnobBool>("aiEnabled"))
-        , _was(_knob->getValue())
-    {
-        _knob->setValue(false);
-    }
-
-    ~DisabledAi()
-    {
-        _knob->setValue(_was);
-    }
-
-    DisabledAi(const DisabledAi&) = delete;
-    DisabledAi& operator=(const DisabledAi&) = delete;
-
-private:
-    KnobBoolPtr _knob;
-    bool _was;
-};
-
 float
 sourceValue(int c,
             int x,
@@ -409,7 +386,7 @@ TEST(OpenVinoBackendTest, DisablingAiMakesTheSharedBackendUnavailable)
 
         EXPECT_TRUE(on->available()) << on->unavailableReason();
     }
-    DisabledAi disabled;
+    AiTest::DisabledAi disabled;
     const std::shared_ptr<const InferenceBackend> off = InferenceBackend::openvino();
 
     EXPECT_FALSE(off->available());

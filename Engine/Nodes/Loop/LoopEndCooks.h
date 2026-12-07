@@ -87,8 +87,8 @@ private:
  * @brief The viewer cooks of a loop end, or of another effect whose cooks run for seconds such as
  * an AI node, and the hash each started under. An edit keeps the oldest viewer render running,
  * and a loop can cook for minutes, so a cook is aborted once the hash moves or an edit of the
- * effect or of what it reads is held back by the render it cooks in. Not
- * during a drag, which keeps its oldest render as it keeps any render. MT-safe.
+ * effect or of what it reads is held back by the render it cooks in. A drag is the exception: it
+ * keeps its oldest render, as it keeps any render. MT-safe.
  **/
 class LoopEndCooks {
 public:
@@ -115,7 +115,7 @@ public:
 
         /**
          * @brief Aborts the cook and returns true when it is stale. onHashChanged() only hears of
-         * an edit once something rehashes the node, so this asks.
+         * an edit once something rehashes the node, so this rehashes a dirty node and compares.
          **/
         bool editedSinceStart() const WARN_UNUSED_RETURN;
 

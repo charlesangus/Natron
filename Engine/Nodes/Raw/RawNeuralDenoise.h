@@ -128,6 +128,8 @@ private:
     virtual StatusEnum renderOp(const RenderActionArgs& args,
                                 const StagePlan& plan) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE FINAL;
+
     virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
 
     virtual void abortCooksStaleAfterEdit() OVERRIDE FINAL;

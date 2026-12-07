@@ -611,23 +611,7 @@ VectorGenerator::appendNodeContentHash(ContentHasher& h) const
     if (!aiEnabled || !_model || !method || (method->getValue() != (int)eFlowMethodNeural)) {
         return;
     }
-    std::string ignored;
-    const std::optional<ModelKnob::Resolved> resolved = _model->resolve(&ignored);
-    if (!resolved || resolved->files.empty()) {
-        h.appendString(std::string());
-
-        return;
-    }
-    // The registry's resolution is cached per model id, so the file itself is what shows a reinstall.
-    const std::string& path = resolved->files.front();
-    std::error_code sizeError;
-    std::error_code timeError;
-    const std::uintmax_t size = std::filesystem::file_size(path, sizeError);
-    const auto mtime = std::filesystem::last_write_time(path, timeError);
-    h.appendString(path);
-    h.appendString(resolved->package->sha256);
-    h.appendU64(sizeError ? 0 : (U64)size);
-    h.appendI64(timeError ? 0 : (std::int64_t)mtime.time_since_epoch().count());
+    _model->appendHash(h);
 }
 
 void

@@ -52,6 +52,7 @@
 #include "Global/StrUtils.h"
 
 #include "Engine/Ai/InferenceBackend.h"
+#include "Engine/Ai/InferenceSession.h"
 #include "Engine/Ai/ModelRegistry.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
@@ -2941,7 +2942,12 @@ Settings::onKnobValueChanged(KnobI* k,
         appPTR->refreshDiskCacheLocation();
     } else if ((k == _aiEnabled.get()) || (k == _aiOrtLibraryPath.get())) {
         if (!_restoringSettings) {
+            InferenceSession::prepareFormatChoice();
             refreshAiDetectedProviders();
+        }
+    } else if ((k == _aiDevice.get()) || (k == _aiGpuIndex.get())) {
+        if (!_restoringSettings) {
+            InferenceSession::prepareFormatChoice();
         }
     } else if (k == _wipeDiskCache.get()) {
         appPTR->wipeAndCreateDiskCacheStructure();

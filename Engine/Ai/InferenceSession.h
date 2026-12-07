@@ -195,6 +195,14 @@ public:
     // formatFor() under Preferences, with gpuUuid as forModel() sets it for an ncnn file.
     static AiModelFormat formatFor(const AiModelEntry& entry);
 
+    /**
+     * @brief Lists, on a pool thread, the Vulkan devices formatFor() would ask ncnn for under
+     * Preferences, so that a later call on the main thread, as from a node's hash, finds them
+     * listed instead of waiting for the Vulkan instance. Does nothing when formatFor() has no GPU
+     * to look for.
+     **/
+    static void prepareFormatChoice();
+
     static constexpr std::size_t kCacheCapacity = 8;
 
     static void clearCache();

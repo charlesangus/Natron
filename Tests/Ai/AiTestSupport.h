@@ -147,27 +147,45 @@ haveVulkan()
     return false;
 }
 
-// Turns Preferences' "AI Enabled" on for the life of the guard, for the backends that obey it.
-class EnabledAi {
+// Sets Preferences' "AI Enabled" for the life of the guard, for the backends that obey it.
+class AiEnabledSetting {
 public:
-    EnabledAi()
+    explicit AiEnabledSetting(bool enabled)
         : _knob(appPTR->getCurrentSettings()->getKnobByNameAndType<KnobBool>("aiEnabled"))
         , _was(_knob->getValue())
     {
-        _knob->setValue(true);
+        _knob->setValue(enabled);
     }
 
-    ~EnabledAi()
+    ~AiEnabledSetting()
     {
         _knob->setValue(_was);
     }
 
-    EnabledAi(const EnabledAi&) = delete;
-    EnabledAi& operator=(const EnabledAi&) = delete;
+    AiEnabledSetting(const AiEnabledSetting&) = delete;
+    AiEnabledSetting& operator=(const AiEnabledSetting&) = delete;
 
 private:
     KnobBoolPtr _knob;
     bool _was;
+};
+
+class EnabledAi
+    : public AiEnabledSetting {
+public:
+    EnabledAi()
+        : AiEnabledSetting(true)
+    {
+    }
+};
+
+class DisabledAi
+    : public AiEnabledSetting {
+public:
+    DisabledAi()
+        : AiEnabledSetting(false)
+    {
+    }
 };
 
 // Installs a failure injector for the life of the guard.

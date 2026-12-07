@@ -601,7 +601,7 @@ TEST_F(AiRouting, AVulkanDeviceRunsNcnnAndAMissingOneRunsOnnx)
 
 TEST(AiRoutingDisabled, DisabledAiRunsNoNcnn)
 {
-    ASSERT_FALSE(appPTR->getCurrentSettings()->isAiEnabled());
+    const AiTest::DisabledAi disabled;
 
     for (AiDeviceEnum device : kEveryDevice) {
         EXPECT_EQ(AiModelFormat::eOnnx, InferenceSession::formatFor(routedEntry(true), deviceOptions(device))) << (int)device;

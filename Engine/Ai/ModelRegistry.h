@@ -232,6 +232,12 @@ public:
      **/
     AiModelResolution resolve(std::string_view id) const;
 
+    /**
+     * @brief Installed when every format of the model is, as resolve() reports it, without picking
+     * a format: picking one may probe the Vulkan devices, which status displays have no need of.
+     **/
+    AiModelStatus status(std::string_view id) const;
+
 private:
     std::vector<AiModelEntry> _models;
     std::string _modelsDirectory;

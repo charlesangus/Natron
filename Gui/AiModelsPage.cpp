@@ -332,7 +332,7 @@ AiModelsPage::refreshRow(int row)
 
     if (downloading != _progress.end()) {
         status = (downloading->second < 0) ? tr("Downloading") : tr("%1%").arg(downloading->second);
-    } else if (_downloader->registry()->resolve(id).status == AiModelStatus::eInstalled) {
+    } else if (_downloader->registry()->status(id) == AiModelStatus::eInstalled) {
         status = tr("Installed");
     } else {
         status = tr("Missing");
@@ -342,6 +342,9 @@ AiModelsPage::refreshRow(int row)
     item->setToolTip(status);
 
     const AiModelEntry* entry = _downloader->registry()->find(id);
+    if (!entry) {
+        return;
+    }
     QStringList shown;
     QStringList tips;
     for (const auto& ref : entry->packages) {
@@ -367,10 +370,17 @@ AiModelsPage::refreshButtons()
 
         return;
     }
+    const AiModelEntry* entry = _downloader->registry()->find(id);
+    if (!entry) {
+        _downloadButton->setEnabled(false);
+        _deleteButton->setEnabled(false);
+
+        return;
+    }
     const bool downloading = _downloader->isDownloading(id);
-    const bool installed = (_downloader->registry()->resolve(id).status == AiModelStatus::eInstalled);
+    const bool installed = (_downloader->registry()->status(id) == AiModelStatus::eInstalled);
     bool anyInstalled = false;
-    for (const auto& ref : _downloader->registry()->find(id)->packages) {
+    for (const auto& ref : entry->packages) {
         anyInstalled = anyInstalled || (_downloader->registry()->resolve(id, ref.first).status == AiModelStatus::eInstalled);
     }
     _downloadButton->setText(downloading ? tr("Cancel Download") : tr("Download"));

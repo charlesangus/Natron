@@ -888,7 +888,7 @@ SceneGraphUnfolder::progressText(const Progress& progress)
         text = trUnfolder(QT_TRANSLATE_NOOP("SceneGraphUnfolder", "Folded %1")).arg(rows);
     } else if (progress.mode == eModeUnfoldSelected) {
         if (progress.running) {
-            return trUnfolder(QT_TRANSLATE_NOOP("SceneGraphUnfolder", "Unfolding selected: %1 so far; Esc stops")).arg(rows);
+            return trUnfolder(QT_TRANSLATE_NOOP("SceneGraphUnfolder", "Unfolding one level: %1 so far; Esc stops")).arg(rows);
         }
         text = trUnfolder(QT_TRANSLATE_NOOP("SceneGraphUnfolder", "Unfolded %1 one level")).arg(rows);
     } else if (progress.mode == eModeUnfoldToKind) {

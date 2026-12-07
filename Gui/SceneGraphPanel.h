@@ -61,12 +61,12 @@ class SceneGraphModel;
  * (SceneViewport::loadRows(), unloadRows() and setDrawStateOnRowsScoped()); the row menu holds the
  * same commands, and each built-in scope's has an unbound key in the Shortcut Editor.
  *
- * Unfold Selected opens the selected rows one level; Unfold All Below, Unfold To <kind> and Fold
+ * Unfold One Level opens the selected rows one level; Unfold All Below, Unfold To <kind> and Fold
  * All Below open and close whole branches of the tree. All of them work a slice at a time
  * (SceneGraphUnfolder), never loading a payload; Esc, another of them, or another stage stops one
  * under way. They run from the row menu, Shift-click on a branch arrow (all below, or on an open
  * row fold all below), * on the current row, the toolbar's Unfold and Fold buttons in the scope
- * its combo picks, its Unfold Selected button, and unbound keys in the Shortcut Editor.
+ * its combo picks, its Unfold One Level button, and unbound keys in the Shortcut Editor.
  *
  * A node the viewer does not show is read on a worker into a stage of the panel's own, opened with
  * no payload loaded; the rows of the stage left stay up, greyed, until it is read. The stages of

@@ -98,6 +98,13 @@ QString dataKindKey(DataKindEnum kind);
 void triggerAction(QAction* action);
 
 /**
+ * @brief While triggerAction() runs the tab menu's choice, the widget that had keyboard focus when
+ * the menu opened, so that the creation can hand focus back to it; null at any other time, or when
+ * that widget is gone.
+ **/
+QWidget* creationFocusOrigin();
+
+/**
  * @brief Triggers action with a node creation context on graph at scenePos, as triggerAction() does
  * for the tab menu's graph, so that a shortcut bound to a nodes menu action creates its node where a
  * plug-in's own shortcut would. Without a graph the action is triggered as is. A filtered launch's

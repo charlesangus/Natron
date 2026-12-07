@@ -728,7 +728,7 @@ GuiPrivate::refreshToolbarModeButton()
         if (current) {
             QString text = action->text();
             if (_toolbarModeFallback) {
-                text += tr(" (no submenus, showing Universal)");
+                text += tr(" (no submenus, showing every category)");
             }
             _toolbarModeButton->setToolTip(NATRON_NAMESPACE::convertFromPlainText(text, NATRON_NAMESPACE::WhiteSpaceNormal));
         }

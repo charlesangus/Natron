@@ -263,8 +263,8 @@ try:
             check([ptr(gt.menu_of(b)) for b in node_buttons(main_gui)] == [ptr(m) for m in groupings],
                   "the fallback shows one button per plug-in grouping")
             button = mode_button(main_gui)
-            check("showing Universal" in (button.toolTip() or ""),
-                  "the mode button's tooltip says Universal is showing (got %r)" % button.toolTip())
+            check("showing every category" in (button.toolTip() or ""),
+                  "the mode button's tooltip says every category is showing (got %r)" % button.toolTip())
             check(icon_bytes(button.icon()) == icons["universal"], "the mode button draws the Universal icon during the fallback")
             check([a.isChecked() for a in mode_actions(main_gui)] == [n == "geometry" for n, _, _ in MODES],
                   "the Geometry action stays checked during the fallback")
@@ -276,7 +276,7 @@ try:
         rebuild_toolbox(main_gui)
         yield ("sleep", SETTLE_MS)
         check_mode("fallback over", main_gui, main_app, *MODES[2])
-        check("showing Universal" not in (mode_button(main_gui).toolTip() or ""),
+        check("showing every category" not in (mode_button(main_gui).toolTip() or ""),
               "the tooltip drops the fallback note once the submenus are back")
 
         gt.section("saved")

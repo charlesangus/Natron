@@ -2412,9 +2412,15 @@ InspectorNode::refreshActiveInputs(int inputNbChanged,
     Q_EMIT refreshOptionalState();
 }
 
-int
-InspectorNode::getPreferredInputInternal(bool connected) const
+// Inputs in excludedInputs count as connected.
+static int
+inspectorPreferredInput(const InspectorNode& node,
+                        bool connected,
+                        const std::vector<int>& excludedInputs)
 {
+    const auto taken = [&](int i) {
+        return node.getInput(i) || (std::find(excludedInputs.begin(), excludedInputs.end(), i) != excludedInputs.end());
+    };
     bool useInputA = false;
     if (!connected) {
         // For the merge node, use the preference (only when not connected)
@@ -2432,11 +2438,11 @@ InspectorNode::getPreferredInputInternal(bool connected) const
         otherName = "A";
     }
     int foundOther = -1;
-    int maxinputs = getNInputs();
+    int maxinputs = node.getNInputs();
     for (int i = 0; i < maxinputs; ++i) {
-        std::string inputLabel = getInputLabel(i);
+        std::string inputLabel = node.getInputLabel(i);
         if (inputLabel == inputNameToFind) {
-            NodePtr inp = getInput(i);
+            const bool inp = taken(i);
             if ( (connected && inp) || (!connected && !inp) ) {
                 return i;
             }
@@ -2445,21 +2451,27 @@ InspectorNode::getPreferredInputInternal(bool connected) const
         }
     }
     if (foundOther != -1) {
-        NodePtr inp = getInput(foundOther);
+        const bool inp = taken(foundOther);
         if ( (connected && inp) || (!connected && !inp) ) {
             return foundOther;
         }
     }
 
-    int maxInputs = getNInputs();
+    int maxInputs = node.getNInputs();
     for (int i = 0; i < maxInputs; ++i) {
-        NodePtr inp = getInput(i);
+        const bool inp = taken(i);
         if ( (!inp && !connected) || (inp && connected) ) {
             return i;
         }
     }
 
     return -1;
+}
+
+int
+InspectorNode::getPreferredInputInternal(bool connected) const
+{
+    return inspectorPreferredInput(*this, connected, std::vector<int>());
 }
 
 int
@@ -2476,9 +2488,9 @@ InspectorNode::getPreferredInputForConnection() const
 
 int
 InspectorNode::getPreferredInputForConnection(const std::optional<DataKindEnum>& /*upstreamKind*/,
-                                              const std::vector<int>& /*excludedInputs*/) const
+                                              const std::vector<int>& excludedInputs) const
 {
-    return getPreferredInputInternal(false);
+    return inspectorPreferredInput(*this, false, excludedInputs);
 }
 
 void

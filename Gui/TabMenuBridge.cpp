@@ -32,6 +32,7 @@
 #include <unordered_set>
 
 #include <QAction>
+#include <QApplication>
 #include <QCoreApplication>
 #include <QCursor>
 #include <QDir>
@@ -66,6 +67,10 @@ QPointF g_scenePos;
 // The filtered launch's context, until the menu's choice is triggered, the menu closes without
 // one, or the next launch.
 std::shared_ptr<TabMenuBridge::LaunchContext> g_context;
+// The widget that had keyboard focus when the menu last opened, and the one handed to the action
+// being triggered, which reads it through creationFocusOrigin().
+QPointer<QWidget> g_focusOrigin;
+QPointer<QWidget> g_triggerFocusOrigin;
 
 // Puts back the context that was set before, however the action returns, so that an action
 // triggered from inside another one hands the outer action its context back; an app the action
@@ -543,15 +548,29 @@ triggerAction(QAction* action)
     // One choice per launch, and a nested trigger from inside the action is a plain one.
     std::shared_ptr<LaunchContext> context;
     context.swap(g_context);
+    QPointer<QWidget> origin;
+    origin.swap(g_focusOrigin);
     if (!action) {
         return;
     }
+    QPointer<QWidget> outerOrigin = g_triggerFocusOrigin;
+    g_triggerFocusOrigin = origin;
+    struct OriginRestore {
+        QPointer<QWidget> outer;
+        ~OriginRestore() { g_triggerFocusOrigin = outer; }
+    } restoreOrigin { outerOrigin };
     if (context) {
         triggerInContext(action, *context, g_target.data(), g_scenePos);
 
         return;
     }
     triggerActionInGraph(action, g_target.data(), g_scenePos);
+}
+
+QWidget*
+creationFocusOrigin()
+{
+    return g_triggerFocusOrigin.data();
 }
 
 void
@@ -572,6 +591,7 @@ launch(NodeGraph* graph)
     g_target = graph;
     g_scenePos = launchScenePos(graph);
     g_context.reset();
+    g_focusOrigin = QApplication::focusWidget();
     MenuFilter filter;
     const std::optional<NetworkFilter> network = networkFilterOf(graph);
     if (network) {
@@ -593,6 +613,7 @@ launch(NodeGraph* graph,
     g_target = graph;
     g_scenePos = launchScenePos(graph);
     g_context = std::make_shared<LaunchContext>(context);
+    g_focusOrigin = QApplication::focusWidget();
     MenuFilter filter;
     if (g_context->network) {
         filter.network = &*g_context->network;

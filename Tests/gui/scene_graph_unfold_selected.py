@@ -1,13 +1,13 @@
-"""The Scene Graph panel's Unfold Selected: the toolbar button and the row menu entry open the
+"""The Scene Graph panel's Unfold One Level: the toolbar button and the row menu entry open the
 selected rows one level and nothing below them.
 
 Opens a stage written at run time to $NATRON_GUI_TEST_OUT (/World holding A, B and C, each holding
 a group that holds a cube) and checks:
-  - the toolbar has an Unfold Selected button, disabled with no row selected;
+  - the toolbar has an Unfold One Level button, disabled with no row selected;
   - with A and B selected, the button opens exactly A and B; their groups are listed, with their
     arrows, and stay closed; C stays closed; the status line says what it did;
-  - the row menu has Unfold Selected above Unfold All Below, and it opens C alone;
-  - the Shortcut Editor lists Scene Graph: Unfold Selected, unbound.
+  - the row menu has Unfold One Level above Unfold All Below, and it opens C alone;
+  - the Shortcut Editor lists Scene Graph: Unfold One Level, unbound.
 
 Screenshots go to $NATRON_GUI_TEST_OUT (default build/gui-test-out/) for sign-off.
 Run through Tests/gui/run-gui-test.sh. Exit status 0 only if every check passed.
@@ -238,11 +238,11 @@ try:
         shortcut_trees = [w for w in prefs.findChildren(QTreeWidget)
                           if w.columnCount() == 3 and w.headerItem() is not None and w.headerItem().text(0) == "Command"]
         require(len(shortcut_trees) == 1, "found the shortcuts tree")
-        row = find_item(shortcut_trees[0], "Scene Graph: Unfold Selected", "3DViewer")
-        check(row is not None, "the 3DViewer group lists Scene Graph: Unfold Selected")
+        row = find_item(shortcut_trees[0], "Scene Graph: Unfold One Level", "3DViewer")
+        check(row is not None, "the 3DViewer group lists Scene Graph: Unfold One Level")
         if row is not None:
             check(not str(row.siblingAtColumn(1).data() or ""),
-                  "Scene Graph: Unfold Selected is unbound by default (got %r)" % (row.siblingAtColumn(1).data(),))
+                  "Scene Graph: Unfold One Level is unbound by default (got %r)" % (row.siblingAtColumn(1).data(),))
         prefs.close()
         QApplication.processEvents()
 
@@ -265,18 +265,18 @@ try:
         tree().expand(find(WORLD))
         focus_tree()
 
-        require(button() is not None, "the toolbar has an Unfold Selected button")
-        check(str(button().text()) == "Unfold Selected", "the button reads Unfold Selected (got %r)" % button().text())
-        check(str(button().toolTip()) == "Unfold Selected: open the selected rows one level",
+        require(button() is not None, "the toolbar has an Unfold One Level button")
+        check(str(button().text()) == "Unfold One Level", "the button reads Unfold One Level (got %r)" % button().text())
+        check(str(button().toolTip()) == "Unfold One Level: opens the selected rows one level. Esc stops it.",
               "the button's tooltip says what it does (got %r)" % button().toolTip())
         tree().selectionModel().clearSelection()
         QApplication.processEvents()
-        check(not button().isEnabled(), "Unfold Selected is disabled with no row selected")
+        check(not button().isEnabled(), "Unfold One Level is disabled with no row selected")
 
         # The button on A and B.
         select_rows(TOPS[:2])
         ok = yield ("until", lambda: button().isEnabled(), POLL_TIMEOUT_S)
-        require(ok, "Unfold Selected is enabled with A and B selected")
+        require(ok, "Unfold One Level is enabled with A and B selected")
         button().click()
         summary = yield from finished()
         check(summary == "Unfolded 2 rows one level", "the status line says what it did (got %r)" % summary)
@@ -291,13 +291,13 @@ try:
         # The row menu's entry, above Unfold All Below.
         entries = menu_entries(TOPS[2])
         names = [e[0] for e in entries]
-        require("sceneGraphUnfoldSelected" in names, "the row menu has Unfold Selected (got %r)" % names)
+        require("sceneGraphUnfoldSelected" in names, "the row menu has Unfold One Level (got %r)" % names)
         entry = entries[names.index("sceneGraphUnfoldSelected")]
-        check(entry[1] == "Unfold Selected" and entry[2], "the entry reads Unfold Selected and is enabled (got %r)" % (entry,))
+        check(entry[1] == "Unfold One Level" and entry[2], "the entry reads Unfold One Level and is enabled (got %r)" % (entry,))
         check("sceneGraphUnfoldBelow" in names and names.index("sceneGraphUnfoldSelected") + 1 == names.index("sceneGraphUnfoldBelow"),
-              "Unfold Selected sits just above Unfold All Below (got %r)" % names)
+              "Unfold One Level sits just above Unfold All Below (got %r)" % names)
         yield ("sleep", SETTLE_MS)
-        check(pick_in_menu(TOPS[2], "sceneGraphUnfoldSelected"), "the row menu's Unfold Selected triggers")
+        check(pick_in_menu(TOPS[2], "sceneGraphUnfoldSelected"), "the row menu's Unfold One Level triggers")
         summary = yield from finished()
         check(summary == "Unfolded 1 row one level", "the menu entry's status line says what it did (got %r)" % summary)
         check(opened(TOPS) == TOPS, "C opens too (open %r)" % opened(TOPS))

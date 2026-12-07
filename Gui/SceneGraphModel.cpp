@@ -2433,6 +2433,22 @@ SceneGraphModel::setChangedHere(const QSet<QString>& paths)
     _imp->emitColumnsChanged(0, eColumnCount - 1);
 }
 
+namespace {
+SceneDrawStateEnum g_geometryVariant = eSceneDrawStateFull;
+}
+
+SceneDrawStateEnum
+SceneGraphModel::geometryVariant()
+{
+    return g_geometryVariant;
+}
+
+void
+SceneGraphModel::setGeometryVariant(SceneDrawStateEnum state)
+{
+    g_geometryVariant = state;
+}
+
 QString
 SceneGraphModel::drawStateLabel(int state)
 {

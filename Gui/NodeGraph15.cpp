@@ -253,10 +253,7 @@ arrowDataKind(Edge* arrow)
     NodeGuiPtr sourceGui = arrow->getSource();
     NodePtr source = sourceGui ? sourceGui->getNode() : NodePtr();
     if (source) {
-        bool ambiguous = false;
-        const DataKindEnum kind = source->getEffectiveOutputDataKind(&ambiguous);
-
-        return ambiguous ? eDataKindPolymorphic : kind;
+        return source->getOutputDataKindIfKnown().value_or(eDataKindPolymorphic);
     }
     NodeGuiPtr destGui = arrow->isOutputEdge() ? NodeGuiPtr() : arrow->getDest();
     NodePtr dest = destGui ? destGui->getNode() : NodePtr();

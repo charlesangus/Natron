@@ -15183,13 +15183,16 @@ struct DrawKey {
     SceneDrawStateEnum state;
     // Whether the state goes on the parents of the rows rather than on the rows.
     bool toParent;
+    // Whether the key sets the Geometry button's variant (SceneGraphModel::geometryVariant()) in
+    // place of state, so the key and the button set the same thing.
+    bool geometryVariant;
 };
 
 const DrawKey kDrawKeys[] = {
-    { kShortcutIDActionViewer3DDrawPassThrough, eSceneDrawStatePassThrough, false },
-    { kShortcutIDActionViewer3DDrawGeometry, eSceneDrawStateFull, false },
-    { kShortcutIDActionViewer3DDrawGeometryLoad, eSceneDrawStateLoadAll, false },
-    { kShortcutIDActionViewer3DDrawParentBBox, eSceneDrawStateBBox, true },
+    { kShortcutIDActionViewer3DDrawPassThrough, eSceneDrawStatePassThrough, false, false },
+    { kShortcutIDActionViewer3DDrawGeometry, eSceneDrawStateFull, false, true },
+    { kShortcutIDActionViewer3DDrawGeometryLoad, eSceneDrawStateLoadAll, false, false },
+    { kShortcutIDActionViewer3DDrawParentBBox, eSceneDrawStateBBox, true, false },
 };
 
 const DrawKey*
@@ -20183,7 +20186,7 @@ SceneViewport::keyPressEvent(QKeyEvent* e)
         if (_imp->drawStates) {
             const QStringList selection = getSelection();
             const bool toParent = drawKey->toParent;
-            const SceneDrawStateEnum state = drawKey->state;
+            const SceneDrawStateEnum state = drawKey->geometryVariant ? SceneGraphModel::geometryVariant() : drawKey->state;
             // The rows are found as the edit runs, so the key never waits on an edit under way and
             // acts on the states the edits before it left.
             editDrawStates([selection, toParent, state](SceneDrawStates* states) {

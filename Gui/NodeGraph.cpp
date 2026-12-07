@@ -41,6 +41,7 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QApplication>
 #include <QEvent>
 #include <QPaintEvent>
+#include <QPointer>
 #include <QPolygonF>
 #include <QScrollBar>
 #include <QTimer>
@@ -74,6 +75,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
 #include "Gui/PortNodeGui.h"
+#include "Gui/TabMenuBridge.h"
 #include "Gui/UndoHistory.h"
 
 #include "Global/QtCompat.h"
@@ -797,11 +799,12 @@ NodeGraph::createNodeGUI(const NodePtr & node,
         // if the graph is destroyed first.
         CreationFocusGuard* guard = new CreationFocusGuard(this);
         const NodeGuiWPtr createdWeak = node_ui;
-        QTimer::singleShot(0, guard, [this, guard, createdWeak]() {
+        const QPointer<QWidget> origin = TabMenuBridge::creationFocusOrigin();
+        QTimer::singleShot(0, guard, [this, guard, createdWeak, origin]() {
             const bool userMovedFocus = guard->userMovedFocus();
             guard->deleteLater();
             if (!userMovedFocus) {
-                restoreFocusAfterCreation(createdWeak.lock());
+                restoreFocusAfterCreation(createdWeak.lock(), origin.data());
             }
         });
     }
@@ -825,13 +828,17 @@ NodeGraph::createNodeGUI(const NodePtr & node,
 } // NodeGraph::createNodeGUI
 
 void
-NodeGraph::restoreFocusAfterCreation(const NodeGuiPtr& created)
+NodeGraph::restoreFocusAfterCreation(const NodeGuiPtr& created,
+                                     QWidget* origin)
 {
-    if (!isVisible()) {
+    // A Tab menu opened from another panel, such as a viewer, gives focus back there, so creating a
+    // node never moves the user to the graph or raises the graph's window.
+    const bool originOutsideGraph = origin && (origin != this) && !isAncestorOf(origin) && origin->isVisible();
+    if (!originOutsideGraph && !isVisible()) {
         return;
     }
     QWidget* focused = QApplication::focusWidget();
-    if (focused && ((focused == this) || isAncestorOf(focused))) {
+    if (focused && ((focused == this) || isAncestorOf(focused) || (originOutsideGraph && ((focused == origin) || origin->isAncestorOf(focused))))) {
         return;
     }
     if (focused) {
@@ -844,10 +851,11 @@ NodeGraph::restoreFocusAfterCreation(const NodeGuiPtr& created)
             return;
         }
     }
-    setFocus(Qt::OtherFocusReason);
-    QWidget* graphWindow = window();
-    if (graphWindow && !graphWindow->isActiveWindow()) {
-        graphWindow->activateWindow();
+    QWidget* target = originOutsideGraph ? origin : this;
+    target->setFocus(Qt::OtherFocusReason);
+    QWidget* targetWindow = target->window();
+    if (targetWindow && !targetWindow->isActiveWindow()) {
+        targetWindow->activateWindow();
     }
 }
 

@@ -357,13 +357,29 @@ graphOriginIcon()
     return icon;
 }
 
-// The draw states in the order menus list them, the geometry states together.
+// The draw states in the order menus list them: sceneDrawStateList()'s, except that the geometry
+// states sit together where the first of them is.
 const std::vector<SceneDrawStateEnum>&
 drawStatesInMenuOrder()
 {
-    static const std::vector<SceneDrawStateEnum> states = { eSceneDrawStateBBox, eSceneDrawStatePassThrough, eSceneDrawStateFull,
-                                                            eSceneDrawStateLoadAll, eSceneDrawStateFullForced, eSceneDrawStateLoadAllForced,
-                                                            eSceneDrawStateHidden };
+    static const std::vector<SceneDrawStateEnum> states = []() {
+        std::vector<SceneDrawStateEnum> ordered;
+        bool geometryListed = false;
+        for (SceneDrawStateEnum state : sceneDrawStateList()) {
+            if (!sceneDrawStateIsGeometry(state)) {
+                ordered.push_back(state);
+            } else if (!geometryListed) {
+                geometryListed = true;
+                for (SceneDrawStateEnum geometry : sceneDrawStateList()) {
+                    if (sceneDrawStateIsGeometry(geometry)) {
+                        ordered.push_back(geometry);
+                    }
+                }
+            }
+        }
+
+        return ordered;
+    }();
 
     return states;
 }
@@ -1342,14 +1358,6 @@ struct SceneGraphPanel::Implementation {
         }
     }
 
-    // The geometry state the Geometry button sets, shared by every panel for the session.
-    static SceneDrawStateEnum& geometryVariant()
-    {
-        static SceneDrawStateEnum variant = eSceneDrawStateFull;
-
-        return variant;
-    }
-
     // The panels with a Geometry button, to show a new pick in all of them.
     static std::vector<Implementation*>& geometryButtonPanels()
     {
@@ -1361,7 +1369,7 @@ struct SceneGraphPanel::Implementation {
     // The command a toolbar button runs: the Geometry button's is the variant picked last.
     QString bulkActionOf(const std::pair<QString, QToolButton*>& entry) const
     {
-        return (entry.second == geometryButton) ? QString::fromUtf8(sceneDrawStateName(geometryVariant())) : entry.first;
+        return (entry.second == geometryButton) ? QString::fromUtf8(sceneDrawStateName(SceneGraphModel::geometryVariant())) : entry.first;
     }
 
     // With a pixmap for the scale of every screen, so it stays sharp when the panel moves.
@@ -1413,7 +1421,7 @@ struct SceneGraphPanel::Implementation {
         if (!geometryButton) {
             return;
         }
-        const SceneDrawStateEnum variant = geometryVariant();
+        const SceneDrawStateEnum variant = SceneGraphModel::geometryVariant();
         geometryButton->setIcon(geometryVariantIcon(variant, geometryButton->devicePixelRatioF()));
         geometryButton->setProperty("natronGeometryVariant", QString::fromUtf8(sceneDrawStateName(variant)));
         for (QAction* action : geometryMenu->actions()) {
@@ -1425,7 +1433,7 @@ struct SceneGraphPanel::Implementation {
     // sets from now on, in every panel.
     void pickGeometryVariant(SceneDrawStateEnum state)
     {
-        geometryVariant() = state;
+        SceneGraphModel::setGeometryVariant(state);
         for (Implementation* imp : geometryButtonPanels()) {
             imp->refreshGeometryButton();
             imp->bulkRefresh.start();
@@ -1755,7 +1763,7 @@ struct SceneGraphPanel::Implementation {
             return SceneGraphPanel::tr("Fold All Below: closes the selected rows and every row below them, whatever the scope. Esc stops it.");
         }
         if (scope == QString::fromUtf8("oneLevel")) {
-            return SceneGraphPanel::tr("Unfold Selected: open the selected rows one level");
+            return SceneGraphPanel::tr("Unfold One Level: opens the selected rows one level. Esc stops it.");
         }
         if ((scope == QString::fromUtf8("selected")) || (scope == QString::fromUtf8("below"))) {
             return SceneGraphPanel::tr("Unfold All Below: opens every row below the selected rows. Rows of unloaded payloads stay closed "
@@ -2605,7 +2613,7 @@ SceneGraphPanel::SceneGraphPanel(Gui* gui)
 
         return button;
     };
-    _imp->unfoldSelectedButton = addUnfoldButton("sceneGraphUnfoldSelectedButton", tr("Unfold Selected"), NATRON_ICONS_PATH "lucide/chevron-down.svg", false, QString::fromUtf8("oneLevel"));
+    _imp->unfoldSelectedButton = addUnfoldButton("sceneGraphUnfoldSelectedButton", tr("Unfold One Level"), NATRON_ICONS_PATH "lucide/chevron-down.svg", false, QString::fromUtf8("oneLevel"));
     _imp->unfoldButton = addUnfoldButton("sceneGraphUnfold", tr("Unfold"), NATRON_ICONS_PATH "lucide/chevrons-down.svg", false, QString());
     _imp->foldButton = addUnfoldButton("sceneGraphFold", tr("Fold"), NATRON_ICONS_PATH "lucide/chevrons-down-up.svg", true, QString());
     layout->addWidget(toolbar);
@@ -3075,7 +3083,7 @@ SceneGraphPanel::showRowMenu(QAbstractItemView* view, const QPoint& pos)
         entry->setShortcut(Implementation::keySequenceOf(objectName.toUtf8().constData()));
         QObject::connect(entry, &QAction::triggered, this, [this, selection, fold, scope]() { _imp->runUnfold(fold, selection, scope); });
     };
-    addUnfold(&menu, tr("Unfold Selected"), QString::fromUtf8("sceneGraphUnfoldSelected"), false, QString::fromUtf8("oneLevel"));
+    addUnfold(&menu, tr("Unfold One Level"), QString::fromUtf8("sceneGraphUnfoldSelected"), false, QString::fromUtf8("oneLevel"));
     addUnfold(&menu, tr("Unfold All Below"), QString::fromUtf8("sceneGraphUnfoldBelow"), false, QString::fromUtf8("below"));
     QMenu* unfoldTo = menu.addMenu(tr("Unfold To"));
     unfoldTo->setObjectName(QString::fromUtf8("sceneGraphUnfoldToMenu"));

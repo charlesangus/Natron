@@ -101,6 +101,12 @@ public:
     /** @brief The frames this node has begun to solve on the GPU, those that went back to the CPU included. */
     std::uint64_t getGpuAttemptedFrameCount() const WARN_UNUSED_RETURN;
 
+    /** @brief The GPU frames that went on from the particles the frame before left on the device. */
+    std::uint64_t getResidentFrameCount() const WARN_UNUSED_RETURN;
+
+    /** @brief The views whose particles are kept on the device for their next frame. */
+    std::size_t getResidentViewCount() const WARN_UNUSED_RETURN;
+
     /** @brief The uploads of ParticleCollide collider grids this node's GPU solves have made. */
     std::uint64_t getColliderGridUploadCount() const WARN_UNUSED_RETURN;
 
@@ -118,6 +124,8 @@ public:
      * file NATRON_PARTICLE_PROFILE names; an empty path writes none.
      **/
     static void setSolveProfilePathForTests(const std::string& path);
+
+    struct ResidentParticles;
 
 private:
     // A frame the GPU declined, whose substeps the CPU is solving on one render thread.
@@ -147,9 +155,13 @@ private:
     KnobChoiceWPtr _space;
     std::atomic<std::uint64_t> _gpuFrames { 0 };
     std::atomic<std::uint64_t> _gpuAttempts { 0 };
+    std::atomic<std::uint64_t> _residentFrames { 0 };
     // The ParticleCollide collider grids on the device, kept across frames: a still collider is
     // uploaded once per solve rather than once per frame.
     std::unique_ptr<NanoVdbDeviceGridCache> _colliderGrids;
+    // The particles each view's last GPU frame left on the device, from which the next frame goes
+    // on without uploading them again.
+    std::shared_ptr<ResidentParticles> _resident;
     // The render hash of the series the GPU failed in, which solves on the CPU from then on.
     std::mutex _gpuRefusedLock;
     bool _gpuRefused = false;

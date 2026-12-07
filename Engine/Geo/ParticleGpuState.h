@@ -182,7 +182,36 @@ public:
     bool readback(GeoDetail* out,
                   std::string* error);
 
-    /** @brief The transfers this state has made since it was uploaded. */
+    /**
+     * @brief Makes @p output, what the last readback() gave less any point attribute removed since,
+     * the source, leaving the state as upload(runtime(), output, error, ensure) would make it: the
+     * origin column numbers the particles again and the columns of attributes @p output lacks are
+     * zeroed, on the device. Only a state read back since its last step or append can be rebased.
+     * False, with the reason, when it cannot be; the state is then to be dropped. aborted is asked
+     * while the device works.
+     **/
+    bool rebase(const GeoDetail& output,
+                std::span<const GeoAttributeDesc> ensure,
+                const std::function<bool()>& aborted,
+                std::string* error);
+
+    /** @brief The device memory the state holds. */
+    std::size_t deviceBytes() const;
+
+    /**
+     * @brief Lets the buffer pool evict the state's buffers before any other when it needs room.
+     * onEvict runs, at most once and on whichever thread allocates, when it does; it must make the
+     * owner drop the state, and may run after the owner already has.
+     **/
+    void markIdle(std::function<void()> onEvict);
+
+    /**
+     * @brief Ends markIdle(). False when the pool asked for the state's buffers meanwhile, the
+     * state then being dropped rather than used.
+     **/
+    bool takeFromIdle();
+
+    /** @brief The transfers this state has made since it was uploaded or last rebased. */
     const ParticleGpuTransferProfile& profile() const;
 
 private:

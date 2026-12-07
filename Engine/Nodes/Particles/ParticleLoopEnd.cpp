@@ -34,6 +34,7 @@
 #include <cstdlib>
 #include <exception>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -69,6 +70,74 @@
 #endif
 
 NATRON_NAMESPACE_ENTER
+
+struct ParticleLoopEnd::ResidentParticles {
+    struct Slot {
+        std::unique_ptr<ParticleGpuState> state;
+        // The frame's output, as upload(output, ensure) would leave the state.
+        std::weak_ptr<const GeoDetail> result;
+        U64 hash = 0;
+        int frame = 0;
+        const void* runtime = nullptr;
+        std::vector<GeoAttributeDesc> ensure;
+    };
+
+    std::mutex mutex;
+    std::map<int, Slot> views;
+
+    // Slots are handed out rather than destroyed under the lock, so their device memory is freed
+    // outside it.
+    Slot take(int view)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        const std::map<int, Slot>::iterator it = views.find(view);
+        if (it == views.end()) {
+            return Slot();
+        }
+        Slot taken = std::move(it->second);
+        views.erase(it);
+
+        return taken;
+    }
+
+    Slot takeIfHolding(int view,
+                       const ParticleGpuState* state)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        const std::map<int, Slot>::iterator it = views.find(view);
+        if ((it == views.end()) || (it->second.state.get() != state)) {
+            return Slot();
+        }
+        Slot taken = std::move(it->second);
+        views.erase(it);
+
+        return taken;
+    }
+
+    template <typename Pred>
+    std::vector<Slot> takeAll(Pred pred)
+    {
+        std::vector<Slot> taken;
+        std::lock_guard<std::mutex> lock(mutex);
+        for (std::map<int, Slot>::iterator it = views.begin(); it != views.end();) {
+            if (pred(it->second)) {
+                taken.push_back(std::move(it->second));
+                it = views.erase(it);
+            } else {
+                ++it;
+            }
+        }
+
+        return taken;
+    }
+
+    void keep(int view,
+              Slot slot)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        std::swap(views[view], slot);
+    }
+};
 
 namespace {
 
@@ -324,6 +393,61 @@ residentWords(const GeoDetail& detail)
     return words;
 }
 
+struct ResidentRegistry {
+    std::mutex mutex;
+    std::vector<std::weak_ptr<ParticleLoopEnd::ResidentParticles>> all;
+};
+
+ResidentRegistry&
+residentRegistry()
+{
+    static ResidentRegistry* registry = new ResidentRegistry;
+
+    return *registry;
+}
+
+std::vector<std::shared_ptr<ParticleLoopEnd::ResidentParticles>>
+liveResidents()
+{
+    ResidentRegistry& registry = residentRegistry();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    std::vector<std::shared_ptr<ParticleLoopEnd::ResidentParticles>> live;
+    std::vector<std::weak_ptr<ParticleLoopEnd::ResidentParticles>> kept;
+    for (const std::weak_ptr<ParticleLoopEnd::ResidentParticles>& weak : registry.all) {
+        if (std::shared_ptr<ParticleLoopEnd::ResidentParticles> resident = weak.lock()) {
+            live.push_back(resident);
+            kept.push_back(weak);
+        }
+    }
+    registry.all.swap(kept);
+
+    return live;
+}
+
+void
+registerResident(const std::shared_ptr<ParticleLoopEnd::ResidentParticles>& resident)
+{
+    static std::once_flag registered;
+    std::call_once(registered, []() {
+        GpuContext::addLossReleaser([]() {
+            for (const std::shared_ptr<ParticleLoopEnd::ResidentParticles>& r : liveResidents()) {
+                (void)r->takeAll([](const ParticleLoopEnd::ResidentParticles::Slot&) { return true; });
+            }
+        });
+        GpuContext::addTeardownWaiter([](const gpu::GpuRuntime& runtime) {
+            const void* const gone = &runtime;
+            for (const std::shared_ptr<ParticleLoopEnd::ResidentParticles>& r : liveResidents()) {
+                (void)r->takeAll([gone](const ParticleLoopEnd::ResidentParticles::Slot& slot) { return slot.runtime == gone; });
+            }
+
+            return true;
+        });
+    });
+    ResidentRegistry& registry = residentRegistry();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    registry.all.push_back(resident);
+}
+
 #endif // NATRON_HAVE_GPU
 
 } // anonymous namespace
@@ -331,11 +455,17 @@ residentWords(const GeoDetail& detail)
 ParticleLoopEnd::ParticleLoopEnd(NodePtr node)
     : GeoSolverEnd(node)
     , _colliderGrids(new NanoVdbDeviceGridCache)
+    , _resident(std::make_shared<ResidentParticles>())
 {
+#ifdef NATRON_HAVE_GPU
+    registerResident(_resident);
+#endif
 }
 
 ParticleLoopEnd::~ParticleLoopEnd()
 {
+    // A loss releaser or an eviction may hold the holder a while longer; the particles go with the node.
+    (void)_resident->takeAll([](const ResidentParticles::Slot&) { return true; });
 }
 
 const NodeSpec*
@@ -493,6 +623,20 @@ ParticleLoopEnd::getGpuAttemptedFrameCount() const
 }
 
 std::uint64_t
+ParticleLoopEnd::getResidentFrameCount() const
+{
+    return _residentFrames.load();
+}
+
+std::size_t
+ParticleLoopEnd::getResidentViewCount() const
+{
+    std::lock_guard<std::mutex> lock(_resident->mutex);
+
+    return _resident->views.size();
+}
+
+std::uint64_t
 ParticleLoopEnd::getColliderGridUploadCount() const
 {
     return _colliderGrids->uploadCount();
@@ -502,6 +646,7 @@ void
 ParticleLoopEnd::onSimulationReset()
 {
     _colliderGrids->clear();
+    (void)_resident->takeAll([](const ResidentParticles::Slot&) { return true; });
 }
 
 void
@@ -609,6 +754,8 @@ ParticleLoopEnd::solveFrameOnGpu(const FrameSolve& solve,
 
     return eFrameSolveDeclined;
 #else
+    // Taken whatever this frame does: a frame that is not solved here leaves nothing to go on from.
+    ResidentParticles::Slot kept = _resident->take((int)solve.view);
     const auto decline = [this](MessageTypeEnum type,
                                 const std::string& why) {
         setSolveNote(type, why.empty() ? why : "Ran on the CPU: " + why);
@@ -709,9 +856,18 @@ ParticleLoopEnd::solveFrameOnGpu(const FrameSolve& solve,
 
     ++_gpuAttempts;
     std::string error;
-    std::unique_ptr<ParticleGpuState> state = ParticleGpuState::upload(*runtime, *solve.previous, &error, ensure);
-    if (!state) {
-        return refuse(error);
+    std::unique_ptr<ParticleGpuState> state;
+    if (kept.state && (kept.runtime == runtime) && (kept.hash == hash) && (kept.frame + 1 == solve.frame) && (kept.ensure == ensure)
+        && (kept.result.lock() == solve.previous) && kept.state->takeFromIdle()) {
+        state = std::move(kept.state);
+        profile->residentHit = true;
+        ++_residentFrames;
+    } else {
+        kept.state.reset();
+        state = ParticleGpuState::upload(*runtime, *solve.previous, &error, ensure);
+        if (!state) {
+            return refuse(error);
+        }
     }
     const AppInstancePtr app = getApp();
     const double fps = app ? app->getProjectFrameRate() : 0.;
@@ -912,9 +1068,31 @@ ParticleLoopEnd::solveFrameOnGpu(const FrameSolve& solve,
     // The substep's collisions ended with its step, as finishSubstep() ends them.
     GeoDetailBuilder ended { std::move(out) };
     geoSdfCollideEndStep(ended);
-    *result = std::make_shared<const GeoDetail>(ended.finish());
+    const GeoDetailConstPtr output = std::make_shared<const GeoDetail>(ended.finish());
+    *result = output;
     ++_gpuFrames;
     setSolveNote(eMessageTypeInfo, std::string());
+
+    // The next frame goes on from the particles left on the device only when they are what
+    // uploading this frame's output would give; otherwise it uploads them.
+    if (state->rebase(*output, ensure, stopped, &error)) {
+        const int view = (int)solve.view;
+        const std::weak_ptr<ResidentParticles> holder = _resident;
+        const ParticleGpuState* const idle = state.get();
+        state->markIdle([holder, view, idle]() {
+            if (const std::shared_ptr<ResidentParticles> resident = holder.lock()) {
+                (void)resident->takeIfHolding(view, idle);
+            }
+        });
+        ResidentParticles::Slot slot;
+        slot.state = std::move(state);
+        slot.result = output;
+        slot.hash = hash;
+        slot.frame = solve.frame;
+        slot.runtime = runtime;
+        slot.ensure = std::move(ensure);
+        _resident->keep(view, std::move(slot));
+    }
 
     return eFrameSolveDone;
 #endif // NATRON_HAVE_GPU

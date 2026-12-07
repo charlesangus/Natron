@@ -714,6 +714,33 @@ sourceColourLayer(EffectInstance& effect,
     return false;
 }
 
+bool
+inputColourLayer(const EffectInstance& effect,
+                 int inputNb,
+                 double time,
+                 ViewIdx view,
+                 ImageLayerDesc* layer)
+{
+    if ((inputNb < 0) || !effect.getInput(inputNb)) {
+        return false;
+    }
+    ImageLayerDesc metadataLayer;
+    ImageLayerDesc pairedLayer;
+    const NodeMetadataConstPtr metadata = effect.getRenderMetadata(time, view);
+    if (metadata) {
+        EffectInstance::getLayersFromMetadata(*metadata, inputNb, &metadataLayer, &pairedLayer);
+    }
+    if (metadataLayer.getNumComponents() < 1) {
+        metadataLayer = ImageLayerDesc::getRGBAComponents();
+    }
+    if (!metadataLayer.isColorLayer()) {
+        return false;
+    }
+    *layer = metadataLayer;
+
+    return true;
+}
+
 std::shared_ptr<const EdgeFillMatte>
 readColourMatte(EffectInstance& effect,
                 int inputNb,

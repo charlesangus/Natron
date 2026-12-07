@@ -66,7 +66,7 @@ Tolerance:
 
 | Node (ID) | Class | Test constant | Notes |
 |---|---|---|---|
-| EdgePush (EdgePush) | resampling | `kTolerance` | GPU against CPU, exact nearest-edge fill; the edge mask plane renders on the CPU |
+| EdgePush (EdgePush) | resampling | `kTolerance` | GPU against CPU, exact nearest-edge fill and the edge mask plane, read from the source and Matte colour layers |
 
 The CPU properties are in `Tests/Native/NativeEdgePush_Test.cpp` and `Tests/Native/NativeEdgeFillKit_Test.cpp`;
 the GPU parity is in `Tests/Native/NativeEdgePushGpu_Test.cpp`.

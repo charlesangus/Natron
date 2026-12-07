@@ -223,12 +223,12 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
 
 ## Phase 821.5: (d) GPU birth sampling
 
-- [ ] M821.P5.T1 — Query and enable shaderInt64
+- [x] M821.P5.T1 — Query and enable shaderInt64
   - files: `Engine/Gpu/GpuDevice.{h,cpp}`, `Tests/Gpu/GpuDevice_Test.cpp`
   - approach: Read `VkPhysicalDeviceFeatures::shaderInt64` at selection, enable it when present, and expose `supportsInt64()`. Missing support is not an error.
   - verify: `GpuDevice_Test`: `ReportsInt64` (true on lavapipe CI), and a tiny uint64 kernel compiles and runs when supported.
   - size: M
-- [ ] M821.P5.T2 — Fixed-point CDF shared by CPU and GPU picks
+- [x] M821.P5.T2 — Fixed-point CDF shared by CPU and GPU picks
   - files: `Engine/Geo/GeoParticleCdf.h` (new), `Engine/Nodes/Particles/ParticleEmit.cpp`, `Engine/Geo/GeoParticleVolume.{h,cpp}`, `Tests/Native/ParticleEmit_Test.cpp`, `Tests/Native/GeoParticleVolume_Test.cpp`
   - approach:
     - Build cumulative weights as uint64 fixed point. Pick with the high bits of `GeoParticleRandom`'s 64-bit hash, so a GPU search reproduces the element exactly with no float64.
@@ -325,3 +325,4 @@ How a phase is dropped: an option counts as a gain when its target configs' mean
 - 2026-12-07 — P3 (implementer): births never read device state (emitters read only the schema, carry and `__nextid` detail attributes, inputs and knobs; seeds come from the birth index); births are sampled on the solve thread while the previous substep runs on the device (not a worker thread); ParticleCollide still waits each substep (`gpuReadsSideInputs`).
 - 2026-12-07 — **P2.T4 dropped as written (opus consultant, PM):** the async download hides only the DMA (~10–20 ms at 1M, est.); host detail building likely dominates `readback_ms` and stays serial on the render thread. A token-identity overlap is sound (the hidden variable is a one-use feedback lookup key; the GPU path never cooks GeoSolverBegin) but is XL for ≤ ~100 ms in walks only and nothing in single-frame playback. Replaced by M821.P2.T6 (split readback profile + direct host build, which helps every frame). Reopen P2.T4 with the token design if the split shows DMA > ~50 ms.
 - 2026-12-07 — P4 (implementer): ParticleEmitImage is not batched (its fetch and count depend on each other) but its births join the frame's single upload; batched frames post emitter messages after the whole frame is sampled.
+- 2026-12-07 — P5.T2 (implementer, PM accepted): the fixed-point pick keeps the existing stratified uniform `floor((i·2^64 + hash)/count)` instead of raw high hash bits, and a nested `rest` value keeps within-grid stratification; a GPU reproduces both with 64-by-32 divisions.

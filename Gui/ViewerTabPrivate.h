@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <map>
+#include <optional>
 #include <set>
 
 CLANG_DIAG_OFF(deprecated)
@@ -204,6 +205,8 @@ struct ViewerTabPrivate
     ComboBox* timeFormat;
     Button* turboButton;
     QTimer mustSetUpPlaybackButtonsTimer;
+    // The timeline frame this tab's playback was paused on, until it has stopped and shows that frame.
+    std::optional<int> pausedFrame;
 
     ViewerStaleCueTiming staleCueTiming;
     // The inputs applyStaleCueInput() combines: the viewer node's last staleChanged() and the 3D

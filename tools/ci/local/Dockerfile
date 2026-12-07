@@ -43,8 +43,8 @@ FROM aswf/ci-vfxall:2027-clang21.1
 # compressed it adds to the AppImage.
 # NATRON_CYCLES_SHA256 is of <NATRON_CYCLES_REPO>/archive/<commit>.tar.gz.
 ARG NATRON_CYCLES_REPO=https://github.com/charlesangus/cycles
-ARG NATRON_CYCLES_COMMIT=3d9d10a5dc6c04950cfd7c0a69d7c2cef4781c88
-ARG NATRON_CYCLES_SHA256=2a9746a9dee63f54efb0b1469beb622cdbe6da2579d42dc08140249a2b5ef471
+ARG NATRON_CYCLES_COMMIT=d3275b3ec3916fc55689b51ed92f580dd0e7ed9b
+ARG NATRON_CYCLES_SHA256=78b3a3c8be53894f1c9dcd7a966a7241b5e3a6335c4f44b0fa48bc3e98e7ae90
 ARG NATRON_CYCLES_OIDN=ON
 COPY build-cycles.sh /tmp/build-cycles.sh
 RUN NATRON_CYCLES_REPO="$NATRON_CYCLES_REPO" \
@@ -67,7 +67,7 @@ RUN NATRON_CYCLES_REPO="$NATRON_CYCLES_REPO" \
 # is fetched for the build only. Right after Cycles: the other slow layer,
 # changed more often than Cycles, so its rebuilds leave the Cycles layer cached.
 ARG NATRON_MOONRAY_REPO=https://github.com/charlesangus/openmoonray.git
-ARG NATRON_MOONRAY_COMMIT=8aee2ff740218536e24ff46bb851c2036ba35637
+ARG NATRON_MOONRAY_COMMIT=66f5d0281a234aba7d0a49a874f0527a148405db
 ARG NATRON_MOONRAY_ISPC_VERSION=v1.21.0
 ARG NATRON_MOONRAY_ISPC_SHA256=fe658893799af46c9cac0153f0bdc9a2ff93541fff9b17cf6b09ffc7576cfdcc
 COPY build-moonray.sh /tmp/build-moonray.sh

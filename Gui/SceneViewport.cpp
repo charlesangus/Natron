@@ -10260,6 +10260,7 @@ SceneViewportRenderer::getRefineStatus() const
     result.drawnSamples = _imp->drawnSamples;
     result.headlightAsked = status.headlightAsked;
     result.headlight = status.headlight;
+    result.warning = result.active ? QString::fromStdString(status.warning) : QString();
 
     return result;
 }
@@ -16369,6 +16370,7 @@ SceneViewport::publishRefineState()
     setProperty("natronSceneRefining", status.active && !status.stopped && !status.converged);
     setProperty("natronSceneRefinementStopped", status.stopped);
     setProperty("natronSceneRefineConverged", status.converged);
+    setProperty("natronSceneRendererWarning", status.warning);
     setProperty("natronSceneSamples", status.active ? status.samples : -1);
     setProperty("natronSceneDrawnSamples", status.active ? status.drawnSamples : -1);
     setProperty("natronSceneMaxSamples", _imp->renderer.getMaxSamples());
@@ -16641,6 +16643,8 @@ SceneViewport::onFramingComputed(U64 id,
         return;
     }
     _imp->framingDone = id;
+    // For scripts: the world bounds of what the stage draws, as the framing found them.
+    setProperty("natronSceneFramedBounds", bounds.empty ? QVariant() : QVariant(QVariantList { bounds.min[0], bounds.min[1], bounds.min[2], bounds.max[0], bounds.max[1], bounds.max[2] }));
     _imp->renderer.applyFrameBounds(bounds);
     endLockOutsideLookThrough();
     publishState();
@@ -19444,6 +19448,11 @@ SceneViewport::paintGL()
             painter.setPen(QColor(200, 200, 200));
             painter.drawText(rect().adjusted(kHudInsetX, kHudInsetY + int(hudLines.size()) * painter.fontMetrics().height(), -kHudInsetX, -kHudInsetY), Qt::AlignLeft | Qt::AlignTop, _imp->hudMessages.join(QLatin1Char('\n')));
             hudLines << _imp->hudMessages;
+        }
+        if (refine.active && !refine.warning.isEmpty()) {
+            painter.setPen(QColor(230, 160, 80));
+            painter.drawText(rect().adjusted(kHudInsetX, kHudInsetY + int(hudLines.size()) * painter.fontMetrics().height(), -kHudInsetX, -kHudInsetY), Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap, refine.warning);
+            hudLines << refine.warning;
         }
         if (!_imp->lockMessage.isEmpty()) {
             painter.setPen(QColor(230, 160, 80));

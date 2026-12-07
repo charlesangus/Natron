@@ -28,6 +28,7 @@
 
 #include <algorithm> // min, max
 #include <cassert>
+#include <cmath>
 #include <cstdint>
 #include <cstring> // for std::memcpy, std::memset, std::strcmp, std::strchr
 #include <limits>
@@ -621,6 +622,52 @@ ViewerGL::paintGL()
                 pos = _imp->zoomCtx.toZoomCoordinates( 10, height() - fm.height() );
             }
             renderText(pos.x(), pos.y(), tr("Overlays off"), QColor(200, 0, 0), f);
+        }
+
+        {
+            const QString& counter = _imp->refinementOverlay[0].isEmpty() ? _imp->refinementOverlay[1] : _imp->refinementOverlay[0];
+            QRect counterRect;
+            QRect bannerRect;
+            const QFont& f = *_imp->_textFont;
+            QFontMetrics fm(f);
+            const double ratio = _imp->_screenPixelRatio;
+            const int bannerHeight = _imp->displayPersistentMessage ? (int)std::ceil(persistentMessageBannerHeight()) : 0;
+            if (bannerHeight > 0) {
+                bannerRect = QRect(0, 0, width(), bannerHeight);
+            }
+            if (!counter.isEmpty()) {
+                const int padding = 4;
+                const int textWidth = (int)std::ceil(fm.horizontalAdvance(counter) / ratio);
+                const int textHeight = (int)std::ceil(fm.height() / ratio);
+                counterRect = QRect(10 - padding, bannerHeight + 2, textWidth + 2 * padding, textHeight + 2 * padding);
+                QPointF topLeft, bottomRight, pos;
+                {
+                    QMutexLocker k(&_imp->zoomCtxMutex);
+                    topLeft = _imp->zoomCtx.toZoomCoordinates(counterRect.left(), counterRect.top());
+                    bottomRight = _imp->zoomCtx.toZoomCoordinates(counterRect.right() + 1, counterRect.bottom() + 1);
+                    pos = _imp->zoomCtx.toZoomCoordinates(10, counterRect.top() + padding + (int)std::ceil(fm.ascent() / ratio));
+                }
+                {
+                    // The backing keeps the text legible over bright images.
+                    GLProtectAttrib a(GL_COLOR_BUFFER_BIT | GL_ENABLE_BIT);
+                    glEnable(GL_BLEND);
+                    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+                    glColor4f(0., 0., 0., 0.6);
+                    glBegin(GL_POLYGON);
+                    glVertex2f(topLeft.x(), topLeft.y());
+                    glVertex2f(topLeft.x(), bottomRight.y());
+                    glVertex2f(bottomRight.x(), bottomRight.y());
+                    glVertex2f(bottomRight.x(), topLeft.y());
+                    glEnd();
+                }
+                renderText(pos.x(), pos.y(), counter, _imp->textRenderingColor, f);
+            }
+            if (property("natronRefinementOverlayRect").toRect() != counterRect) {
+                setProperty("natronRefinementOverlayRect", counterRect);
+            }
+            if (property("natronPersistentMessageRect").toRect() != bannerRect) {
+                setProperty("natronPersistentMessageRect", bannerRect);
+            }
         }
 
         if (_imp->ms == eMouseStateSelecting) {
@@ -1338,6 +1385,14 @@ wordWrap(const QFontMetrics& fm,
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT
 
+double
+ViewerGL::persistentMessageBannerHeight() const
+{
+    const int lineSpacing = 10;
+    const QFontMetrics fm(*_imp->_textFont);
+
+    return _imp->persistentMessages.size() * (fm.height() / _imp->_screenPixelRatio + lineSpacing);
+}
 
 void
 ViewerGL::drawPersistentMessage()
@@ -1355,7 +1410,7 @@ ViewerGL::drawPersistentMessage()
         double fmHeight = fm.height() / _imp->_screenPixelRatio;
         QMutexLocker l(&_imp->zoomCtxMutex);
         topLeft = _imp->zoomCtx.toZoomCoordinates(0, 0);
-        bottomRight = _imp->zoomCtx.toZoomCoordinates( _imp->zoomCtx.screenWidth(), _imp->persistentMessages.size() * (fmHeight + offset) );
+        bottomRight = _imp->zoomCtx.toZoomCoordinates(_imp->zoomCtx.screenWidth(), persistentMessageBannerHeight());
         offsetZoomCoord = _imp->zoomCtx.toZoomCoordinates(PERSISTENT_MESSAGE_LEFT_OFFSET_PIXELS, offset);
         fmHeightZoomCoord = topLeft.y() - _imp->zoomCtx.toZoomCoordinates( 0, fmHeight ).y();
     }
@@ -1719,6 +1774,9 @@ ViewerGL::endTransferBufferFromRAMToGPU(int textureIndex,
         _imp->displayTextures[textureIndex].offset = offset;
         _imp->displayTextures[textureIndex].mipmapLevel = mipmapLevel;
         _imp->displayTextures[textureIndex].time = time;
+        if (textureIndex == 0) {
+            setProperty("natronDisplayedFrame", time);
+        }
 
         if (_imp->displayTextures[textureIndex].memoryHeldByLastRenderedImages > 0) {
             internalNode->unregisterPluginMemory(_imp->displayTextures[textureIndex].memoryHeldByLastRenderedImages);
@@ -3657,6 +3715,35 @@ ViewerGL::getPAR(int texIndex) const
 }
 
 void
+ViewerGL::setRefinementOverlay(int textureIndex,
+                               int samples,
+                               int targetSamples,
+                               bool paused)
+{
+    assert(qApp && qApp->thread() == QThread::currentThread());
+    assert(textureIndex == 0 || textureIndex == 1);
+    const bool shown = samples >= 0 && targetSamples > 0;
+    _imp->refinementSamples[textureIndex] = shown ? samples : -1;
+    _imp->refinementTarget[textureIndex] = shown ? targetSamples : -1;
+    const QString text = !shown ? QString() : (paused ? tr("%1 / %2 samples (paused)") : tr("%1 / %2 samples")).arg(samples).arg(targetSamples);
+    _imp->refinementOverlay[textureIndex] = text;
+    setProperty("natronRefinementOverlay", _imp->refinementOverlay[0].isEmpty() ? _imp->refinementOverlay[1] : _imp->refinementOverlay[0]);
+}
+
+void
+ViewerGL::setRefinementPaused(int textureIndex,
+                              bool paused)
+{
+    assert(qApp && qApp->thread() == QThread::currentThread());
+    assert(textureIndex == 0 || textureIndex == 1);
+    if (_imp->refinementSamples[textureIndex] < 0) {
+        return;
+    }
+    setRefinementOverlay(textureIndex, _imp->refinementSamples[textureIndex], _imp->refinementTarget[textureIndex], paused);
+    update();
+}
+
+void
 ViewerGL::setDisplayedEdgeMode(int textureIndex,
                                EdgeMode mode)
 {
@@ -5528,6 +5615,21 @@ ViewerGL::pickColorAtRect(const RectD& rect, // rectangle in canonical coordinat
     *fromInput = false;
 
     return getColorAtRect(rect, textureIndex, r, g, b, a, mipmapLevel);
+}
+
+bool
+ViewerGL::getDisplayedTextureTime(int textureIndex,
+                                  int* time) const
+{
+    assert(textureIndex == 0 || textureIndex == 1);
+    QMutexLocker k(&_imp->lastRenderedImageMutex);
+
+    if (!_imp->displayTextures[textureIndex].isVisible) {
+        return false;
+    }
+    *time = _imp->displayTextures[textureIndex].time;
+
+    return true;
 }
 
 int

@@ -54,6 +54,9 @@
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
 #include "Engine/ScenePayload.h"
 
+#include "Engine/Geo/GeoOpenVDB.h"
+#include "Engine/Geo/GeoVDB.h"
+
 NATRON_NAMESPACE_USING
 
 // scene-volume.usda: an unbound volume in front of a white emissive card, seen through /World/Cam
@@ -362,7 +365,35 @@ traceOf(const Render& render)
 {
     const HydraRender::RenderTrace& t = render.trace;
 
-    return std::string(" (") + (t.freshEngine ? "fresh" : "reused") + " engine, " + (t.watched ? "watched" : "trusted") + ", " + std::to_string(t.passes) + " passes, " + std::to_string(t.remakes) + " remakes, " + std::to_string(t.samples) + " samples, resets requested " + std::to_string(t.resetsRequested) + " written " + std::to_string(t.resetsWritten) + " converged " + std::to_string(t.resetsConverged) + ", " + (t.converged ? "converged" : "not converged") + ")";
+    return std::string(" (") + (t.freshEngine ? "fresh" : "reused") + " engine, " + (t.watched ? "watched" : "trusted") + ", " + std::to_string(t.passes) + " passes, " + std::to_string(t.remakes) + " remakes, " + std::to_string(t.mismatches) + " mismatches, " + std::to_string(t.samples) + " samples, resets requested " + std::to_string(t.resetsRequested) + " written " + std::to_string(t.resetsWritten) + " converged " + std::to_string(t.resetsConverged) + ", " + (t.converged ? "converged" : "not converged") + ")";
+}
+
+// The active voxels of grid in the .vdb file at path, or why they could not be counted. Read in
+// this process after the delegate's own reads, so it says whether the file holds an empty grid,
+// not what the delegate loaded.
+std::string
+fileVoxelsOf(const std::string& path,
+             const std::string& grid)
+{
+    GeoVDBGridBaseConstPtr read;
+    std::string error;
+    if (!geoReadVDBGrid(path, grid, &read, &error)) {
+        return path + " (" + grid + "): unreadable: " + error;
+    }
+    if (!read) {
+        return path + " (" + grid + "): no such grid";
+    }
+
+    return path + " (" + grid + "): " + std::to_string((unsigned long long)read->activeVoxelCount()) + " active voxels";
+}
+
+// Everything the render reported, for a failure that may be a volume the delegate rendered empty.
+std::string
+diagnosisOf(const Render& render)
+{
+    const HydraRender::RenderTrace& t = render.trace;
+
+    return traceOf(render) + "\n  delegate memory " + std::to_string(t.memory) + " bytes, load " + std::to_string(t.loadSeconds) + " s of " + std::to_string(t.totalSeconds) + " s, status \"" + t.status + "\"\n  passes that changed the delegate's state (" + std::to_string(t.timeline.omitted()) + " more not kept):\n" + t.timeline.text() + "  warning: " + render.warning + "\n  errors: " + render.errors + "\n  coding errors: " + render.codingErrors;
 }
 
 // Renders of kScene with overrides layered on top by one owner, whose engine and stage last from
@@ -383,18 +414,7 @@ public:
 
             return;
         }
-        _scene = SceneOps::appendLayer(ScenePayload(), _stage->GetRootLayer(), 1);
-        if (!overrides.empty()) {
-            _overrides = PXR_NS::SdfLayer::CreateAnonymous(".usda");
-            if (!_overrides->ImportFromString("#usda 1.0\n" + overrides)) {
-                ADD_FAILURE() << "the overrides do not parse:\n"
-                              << overrides;
-
-                return;
-            }
-            _scene = SceneOps::appendLayer(_scene, _overrides, (U64)std::hash<std::string>()(overrides) | 2);
-        }
-        _valid = true;
+        _valid = replaceOverrides(overrides);
     }
 
     ~Session()
@@ -405,10 +425,53 @@ public:
     Session(const Session&) = delete;
     Session& operator=(const Session&) = delete;
 
+    /**
+     * Layers overrides on kScene in place of the session's, as a new scene for the same owner:
+     * its engine and stage stay, and take the new layers as an edit. False after a gtest failure.
+     **/
+    bool replaceOverrides(const std::string& overrides)
+    {
+        _scene = SceneOps::appendLayer(ScenePayload(), _stage->GetRootLayer(), 1);
+        _overrides.Reset();
+        if (overrides.empty()) {
+            return true;
+        }
+        _overrides = PXR_NS::SdfLayer::CreateAnonymous(".usda");
+        if (!_overrides->ImportFromString("#usda 1.0\n" + overrides)) {
+            ADD_FAILURE() << "the overrides do not parse:\n"
+                          << overrides;
+
+            return false;
+        }
+        _scene = SceneOps::appendLayer(_scene, _overrides, (U64)std::hash<std::string>()(overrides) | 2);
+
+        return true;
+    }
+
     // False after a gtest failure.
     bool render(double time,
                 Render* render)
     {
+        std::string error;
+        bool failed = false;
+        if (tryRender(time, render, &error, &failed)) {
+            return true;
+        }
+        if (!failed) {
+            ADD_FAILURE() << _renderer << " at " << time << ": " << error;
+        }
+
+        return false;
+    }
+
+    // As render(), but a render that fails sets *error rather than failing the test; *failed is
+    // set after a gtest failure.
+    bool tryRender(double time,
+                   Render* render,
+                   std::string* error,
+                   bool* failed)
+    {
+        *failed = true;
         if (!_valid) {
             return false;
         }
@@ -420,9 +483,8 @@ public:
         request.height = kSize;
         request.renderer = _renderer;
         request.threads = _threads;
-        std::string error;
-        if (!HydraRender::cameraFrustum(_stage, PXR_NS::SdfPath(kCamera), request.time, 1., HydraRender::eFitModeExpand, &request.frustum, &error)) {
-            ADD_FAILURE() << error;
+        if (!HydraRender::cameraFrustum(_stage, PXR_NS::SdfPath(kCamera), request.time, 1., HydraRender::eFitModeExpand, &request.frustum, error)) {
+            ADD_FAILURE() << *error;
 
             return false;
         }
@@ -433,11 +495,11 @@ public:
         bool rendered = false;
         {
             const CodingErrors codingErrors;
-            rendered = HydraRender::render(request, &result, &error);
+            rendered = HydraRender::render(request, &result, error);
             render->codingErrors = codingErrors.text();
         }
         if (!rendered) {
-            ADD_FAILURE() << _renderer << " at " << time << ": " << error;
+            *failed = false;
 
             return false;
         }
@@ -529,6 +591,33 @@ rightOf(const Render& render)
 {
     return meanOf(render, kRightX - kHalfWindow, kRightX + kHalfWindow);
 }
+
+// The fraction of the card's lit pixels the volume darkens below 0.9 of the card alone. The
+// sphere covers about 4% of the frame; a volume rendered without its density covers none.
+float
+coverageOf(const Render& render,
+           const Render& card)
+{
+    if (render.rgba.size() != card.rgba.size()) {
+        return 0.f;
+    }
+    int lit = 0;
+    int darkened = 0;
+    for (std::size_t i = 0; i + 3 < card.rgba.size(); i += 4) {
+        const float cardSum = card.rgba[i] + card.rgba[i + 1] + card.rgba[i + 2];
+        if (cardSum < 0.3f) {
+            continue;
+        }
+        ++lit;
+        if (render.rgba[i] + render.rgba[i + 1] + render.rgba[i + 2] < 0.9f * cardSum) {
+            ++darkened;
+        }
+    }
+
+    return (lit > 0) ? (float)darkened / (float)lit : 0.f;
+}
+
+const float kMinCoverage = 0.01f;
 
 bool
 hasVolumeWarning(const Render& render)
@@ -624,10 +713,16 @@ expectALiveFieldEditMovesTheVolume(const std::string& renderer)
     ASSERT_GT(leftOf(card), 0.1f) << renderer << " does not draw the card";
     ASSERT_GT(rightOf(card), 0.1f) << renderer << " does not draw the card";
 
-    EXPECT_LT(leftOf(before), 0.6f * leftOf(card)) << renderer << ": " << kFrame1Grid << " left " << leftOf(before) << ", card " << leftOf(card) << traceOf(before);
-    EXPECT_GT(rightOf(before), 0.9f * rightOf(card)) << renderer << ": " << kFrame1Grid << " right " << rightOf(before) << ", card " << rightOf(card) << traceOf(before);
-    EXPECT_GT(leftOf(after), 0.9f * leftOf(card)) << renderer << ": edited left " << leftOf(after) << ", card " << leftOf(card) << traceOf(after);
-    EXPECT_LT(rightOf(after), 0.6f * rightOf(card)) << renderer << ": edited right " << rightOf(after) << ", card " << rightOf(card) << traceOf(after);
+    // Checked before the position, so a volume rendered empty fails with its own message.
+    const float coverageBefore = coverageOf(before, card);
+    const float coverageAfter = coverageOf(after, card);
+    std::printf("%s live edit: coverage before %g, after %g\nbefore:%s\nafter:%s\n", renderer.c_str(), coverageBefore, coverageAfter, diagnosisOf(before).c_str(), diagnosisOf(after).c_str());
+    EXPECT_GT(coverageBefore, kMinCoverage) << renderer << ": the volume rendered empty before the edit, " << coverageBefore << " of the card darkened; " << fileVoxelsOf(kFrame1Grid, "density") << diagnosisOf(before);
+    EXPECT_GT(coverageAfter, kMinCoverage) << renderer << ": the volume rendered empty after the edit, " << coverageAfter << " of the card darkened; " << fileVoxelsOf(kFrame2Grid, "density") << diagnosisOf(after);
+    EXPECT_LT(leftOf(before), 0.6f * leftOf(card)) << renderer << ": " << kFrame1Grid << " left " << leftOf(before) << ", card " << leftOf(card) << diagnosisOf(before);
+    EXPECT_GT(rightOf(before), 0.9f * rightOf(card)) << renderer << ": " << kFrame1Grid << " right " << rightOf(before) << ", card " << rightOf(card) << diagnosisOf(before);
+    EXPECT_GT(leftOf(after), 0.9f * leftOf(card)) << renderer << ": edited left " << leftOf(after) << ", card " << leftOf(card) << diagnosisOf(after);
+    EXPECT_LT(rightOf(after), 0.6f * rightOf(card)) << renderer << ": edited right " << rightOf(after) << ", card " << rightOf(card) << diagnosisOf(after);
 }
 
 // A density field naming a grid its file lacks draws nothing, and the render warns of it.
@@ -699,6 +794,96 @@ expectTheRateScalesTheVelocity(const std::string& renderer)
     ASSERT_GT(darkened24, 0.05f * stillTrail) << renderer << ": the 24 a second shutter does not blur, still " << stillTrail << traceOf(at24) << at24.errors << at24.codingErrors;
     EXPECT_NEAR(darkened48Same, darkened24, 0.3f * darkened24) << renderer << ": the same seconds at 48 a second blur otherwise" << traceOf(at48SameSeconds) << at48SameSeconds.errors << at48SameSeconds.codingErrors << "; at 24" << traceOf(at24);
     EXPECT_LT(darkened48Half, 0.8f * darkened24) << renderer << ": half the seconds at 48 a second blur as far as at 24" << traceOf(at48HalfSeconds);
+}
+
+// One owner renders at 24 a second, then at 48 with the same shutter in time codes: its engine must
+// take the new rate, which halves how far the velocity moves the volume, though nothing else changed.
+void
+expectALiveStageRateEditChangesTheBlur(const std::string& renderer)
+{
+    const RendererSettings settings(renderer);
+    Render still;
+    ASSERT_TRUE(renderScene(renderer, 1., kDilatedVelocity, &still));
+    Session session(renderer, dilatedVelocityAt(24., 0.25));
+    Render at24;
+    ASSERT_TRUE(session.render(1., &at24));
+    ASSERT_TRUE(session.replaceOverrides(dilatedVelocityAt(48., 0.25)));
+    Render at48;
+    ASSERT_TRUE(session.render(1., &at48));
+    const float stillTrail = meanOf(still, kTrailX0, kTrailX1);
+    const float darkened24 = stillTrail - meanOf(at24, kTrailX0, kTrailX1);
+    const float darkened48 = stillTrail - meanOf(at48, kTrailX0, kTrailX1);
+    ASSERT_GT(darkened24, 0.05f * stillTrail) << renderer << ": the 24 a second shutter does not blur, still " << stillTrail << traceOf(at24) << at24.errors;
+    EXPECT_LT(darkened48, 0.8f * darkened24) << renderer << ": the edit to 48 a second blurs as far as 24 did" << traceOf(at48) << at48.errors;
+}
+
+// "<grid>:<reads>": Cycles engines made while this lasts fail the first reads of that grid, counted
+// afresh for each engine, as a read that fails under load does. It takes the place of
+// RendererSettings' Cycles settings, and puts them back when it ends.
+class FieldLoadFailures {
+public:
+    explicit FieldLoadFailures(const std::string& spec)
+    {
+        HydraRender::setRendererSettings(kRenderDelegateCyclesId, withFailures(spec));
+    }
+
+    ~FieldLoadFailures()
+    {
+        HydraRender::setRendererSettings(kRenderDelegateCyclesId, CyclesTestUtils::fixedSampling(16));
+    }
+
+    FieldLoadFailures(const FieldLoadFailures&) = delete;
+    FieldLoadFailures& operator=(const FieldLoadFailures&) = delete;
+
+private:
+    static std::map<std::string, PXR_NS::VtValue> withFailures(const std::string& spec)
+    {
+        std::map<std::string, PXR_NS::VtValue> settings = CyclesTestUtils::fixedSampling(16);
+        settings["natron:testFieldLoadFailures"] = PXR_NS::VtValue(spec);
+
+        return settings;
+    }
+};
+
+const char* const kVelocityField = "/World/Smoke/velocity";
+
+// A velocity grid whose first read fails is read again: the render blurs as it would have, and
+// says the read failed.
+void
+expectAVelocityFieldThatFailsOnceIsLoadedAgain(const std::string& renderer)
+{
+    const RendererSettings settings(renderer);
+    Render still;
+    ASSERT_TRUE(renderScene(renderer, 1., kDilatedVelocity, &still));
+    Render blurred;
+    {
+        const FieldLoadFailures failures("velocity:1");
+        ASSERT_TRUE(renderScene(renderer, 1., kDilatedVelocityOpenShutter, &blurred));
+    }
+    const float stillTrail = meanOf(still, kTrailX0, kTrailX1);
+    const float blurredTrail = meanOf(blurred, kTrailX0, kTrailX1);
+    EXPECT_LT(blurredTrail, 0.95f * stillTrail) << renderer << ": blurred " << blurredTrail << ", still " << stillTrail << traceOf(blurred) << blurred.errors;
+    EXPECT_NE(std::string::npos, blurred.errors.find(kVelocityField)) << renderer << ": " << blurred.errors;
+}
+
+// A velocity grid that never reads fails the render: a converged frame of the volume standing
+// still would pass for the blurred one.
+void
+expectAVelocityFieldThatNeverLoadsFailsTheRender(const std::string& renderer)
+{
+    const RendererSettings settings(renderer);
+    Session session(renderer, kDilatedVelocityOpenShutter);
+    Render render;
+    std::string error;
+    bool failed = false;
+    bool rendered = false;
+    {
+        const FieldLoadFailures failures("velocity:1000000");
+        rendered = session.tryRender(1., &render, &error, &failed);
+    }
+    ASSERT_FALSE(failed);
+    EXPECT_FALSE(rendered) << renderer << " returned a frame, trail " << meanOf(render, kTrailX0, kTrailX1) << traceOf(render) << render.errors;
+    EXPECT_NE(std::string::npos, error.find(kVelocityField)) << renderer << ": " << error;
 }
 } // anon namespace
 
@@ -777,6 +962,20 @@ TEST(VolumeRenderCycles, AWrongGridNameDrawsNothing)
     expectAWrongGridNameDrawsNothing(kRenderDelegateCyclesId);
 }
 
+// A grid that is not in its file is not a read that failed: the render goes on without it, and
+// says so as a warning rather than an error.
+TEST(VolumeRenderCycles, AnAbsentGridIsAWarningNotAFailure)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    const RendererSettings settings(kRenderDelegateCyclesId);
+    Render wrong;
+    ASSERT_TRUE(renderScene(kRenderDelegateCyclesId, 1., kWrongGridName, &wrong));
+    EXPECT_NE(std::string::npos, wrong.warning.find("A volume renders without a field whose grid is not there: /World/Smoke/density")) << wrong.warning;
+    EXPECT_TRUE(wrong.errors.empty()) << wrong.errors;
+}
+
 TEST(VolumeRenderCycles, ASurfaceOnlyMaterialKeepsTheDefaultVolume)
 {
     if (!CyclesTestUtils::cyclesOrSkip()) {
@@ -801,6 +1000,30 @@ TEST(VolumeRenderCycles, TheStageRateScalesTheVelocity)
         return;
     }
     expectTheRateScalesTheVelocity(kRenderDelegateCyclesId);
+}
+
+TEST(VolumeRenderCycles, ALiveStageRateEditChangesTheBlur)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    expectALiveStageRateEditChangesTheBlur(kRenderDelegateCyclesId);
+}
+
+TEST(VolumeRenderCycles, AVelocityFieldThatFailsOnceIsLoadedAgain)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    expectAVelocityFieldThatFailsOnceIsLoadedAgain(kRenderDelegateCyclesId);
+}
+
+TEST(VolumeRenderCycles, AVelocityFieldThatNeverLoadsFailsTheRender)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    expectAVelocityFieldThatNeverLoadsFailsTheRender(kRenderDelegateCyclesId);
 }
 
 TEST(VolumeRenderMoonRay, TheVolumeDarkensItsSide)

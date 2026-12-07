@@ -81,7 +81,8 @@ struct GeoScatterParams {
  * Houdini gives it: on a triangle the barycentric weights of corners 1 and 2, on a quad the
  * bilinear (u, v) with corner 0 at (0, 0), 1 at (1, 0), 2 at (1, 1) and 3 at (0, 1). On larger
  * polygons it holds the barycentric weights of the fan triangle's second and third corners,
- * with the triangle's place in the fan as the third component. Relaxing spreads points apart but keeps each on its own triangle. Fails,
+ * with the triangle's place in the fan as the third component. No string attribute is copied,
+ * so the points never take the surface's path. Relaxing spreads points apart but keeps each on its own triangle. Fails,
  * with *errorMessage set, for a group name that names no primitive group.
  **/
 bool scatterGeometry(const GeoDetail& input,
@@ -105,7 +106,8 @@ public:
         .description = "Scatter points over the polygons of the input geometry, more where the surface is larger, "
                        "as a given count or as a density per unit of area. The output is points only. They can "
                        "carry the surface's normals (N), texture coordinates (uv) and colour (Cd), interpolated at "
-                       "each point, and which polygon each came from (sourceprim, sourceprimuv). The same seed "
+                       "each point, and which polygon each came from (sourceprim, sourceprimuv). They do not "
+                       "take the polygons' path, so written to USD they become a prim of their own. The same seed "
                        "always gives the same points.",
         .grouping = PLUGIN_GROUP_GEOMETRY,
         .majorVersion = 1,

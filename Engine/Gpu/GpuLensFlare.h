@@ -437,27 +437,166 @@ GpuStatus recordLensFlareGhostImage(GpuRecordContext& ctx,
                                     const GpuLensFlareGhostImageSettings& settings,
                                     const GpuBuffer& out);
 
-// The most recently used ghost images on the device, up to a count, keyed as LensFlareGhostImage::Cache keys them.
-// Safe to call from several threads. Cleared before its device is destroyed.
-class GpuLensFlareGhostImageCache {
+// Mirrors StarburstPass in Kernels/lensflare_starburst.slang.
+struct GpuLensFlareStarburstPass {
+    uint32_t size = 0;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t sampleCount = 0;
+    int32_t windowX1 = 0;
+    int32_t windowY1 = 0;
+    int32_t offsetX = 0;
+    int32_t offsetY = 0;
+    float fractionX = 0.f;
+    float fractionY = 0.f;
+    float mmX = 0.f;
+    float mmY = 0.f;
+    float invTexelMm = 0.f;
+    float pixelTexelsX = 0.f;
+    float pixelTexelsY = 0.f;
+    float reachMm = 0.f;
+    float band = 0.f;
+    float blurPixels = 0.f;
+    float maxAngle = 0.f;
+    float bandStart = 0.f;
+    float bandWidth = 0.f;
+    float strataWidth = 0.f;
+    float norm = 0.f;
+    uint32_t entries = 0;
+};
+static_assert(sizeof(GpuLensFlareStarburstPass) == 96);
+
+// LensFlareStarburst's constants, which NatronGpu cannot include; Tests/Native/NativeLensFlareGpu_Test.cpp checks
+// that they match.
+inline constexpr double kGpuLensFlareStarburstReferenceNm = 560.;
+inline constexpr int kGpuLensFlareStarburstMaxSampleBits = 12;
+inline constexpr double kGpuLensFlareStarburstVignetteBand = 0.25;
+inline constexpr double kGpuLensFlareSpectralMinNm = 390.;
+inline constexpr double kGpuLensFlareSpectralMaxNm = 730.;
+inline constexpr uint32_t kGpuLensFlareStarburstEntries = (uint32_t)(kGpuLensFlareSpectralMaxNm - kGpuLensFlareSpectralMinNm) + 1;
+
+// LensFlareStarburst::Texture on the device: the far field's summed-area table.
+struct GpuLensFlareStarburstTexture {
+    // (size + 1) x (size + 1) float pairs, row y at y * (size + 1): entry (x, y) sums the texels [0, x) x [0, y) as
+    // a high part plus the float nearest what it leaves, which keeps the faint outer pattern a double table keeps.
+    GpuBuffer integral;
+    uint32_t size = 0;
+    // LensFlareStarburst::apertureOpening() of the aperture.
+    double opening = 1.;
+};
+
+// Records LensFlareStarburst::renderTexture into out: the aperture mask of apertureTables (Optics::buildApertureTables()
+// for a resolution x resolution frame, at the light's position when parallax applies) with apertureImage as in
+// recordAperture(), its forward FFT, the power spectrum |F|^2 / N^2, its fftshift, and the summed-area table, scanned
+// along rows and then columns with one thread per line and error-free pair sums. out.integral is a buffer of its own,
+// to be kept in a GpuLensFlareStarburstCache; the mask and the spectrum are scratch buffers of ctx's pool. Refused
+// for a resolution the GPU FFT rejects or a table past the device's storage buffer range. Nothing orders this against
+// later work.
+GpuStatus recordLensFlareStarburstTexture(GpuRecordContext& ctx,
+                                          std::span<const uint32_t> apertureTables,
+                                          const GpuBuffer* apertureImage,
+                                          uint32_t resolution,
+                                          double opening,
+                                          GpuLensFlareStarburstTexture& out);
+
+// LensFlareStarburst::Sampler and Layout, which NatronGpu cannot include.
+struct GpuLensFlareStarburstSettings {
+    int sampleBits = 7;
+    double scale = 1.;
+    double blur = 0.;
+    double rotation = 0.;
+    double rotationWeight = 1.;
+    double vignetting = 1.;
+    double fNumber = 2.8;
+    // Pixels [windowX1, windowX2) x [windowY1, windowY2).
+    int windowX1 = 0;
+    int windowY1 = 0;
+    int windowX2 = 0;
+    int windowY2 = 0;
+    double lightX = 0.;
+    double lightY = 0.;
+    double mmPerPixelX = 0.;
+    double mmPerPixelY = 0.;
+    double renderScale = 1.;
+};
+
+// Records LensFlareStarburst::rasteriseStarburst of texture, adding into image, the window's width x height RGBA floats
+// row windowY1 first, whose alpha is kept. colours holds kGpuLensFlareStarburstEntries colours, as
+// LensFlareStarburst::spectrumTable gives them. Settings the CPU draws nothing for record nothing. Refused for a
+// texture that was not recorded, colours of another length, an image smaller than the window, a window wider or taller
+// than one dispatch, or a light too far off the window for its pixel offsets. The texture must be ordered before this
+// by a computeBarrier() when it was recorded on the same context; nothing orders this against later work.
+GpuStatus recordLensFlareStarburst(GpuRecordContext& ctx,
+                                   const GpuLensFlareStarburstTexture& texture,
+                                   std::span<const std::array<double, 3>> colours,
+                                   const GpuLensFlareStarburstSettings& settings,
+                                   const GpuBuffer& image);
+
+// The most recently used device resources up to a count, keyed as the CPU's cache keys the same resource. Safe to call
+// from several threads. Cleared before its device is destroyed.
+template <typename T>
+class GpuLensFlareCache {
 public:
-    explicit GpuLensFlareGhostImageCache(size_t capacity = 4);
+    explicit GpuLensFlareCache(size_t capacity = 4)
+        : capacity_(std::max<size_t>(capacity, 1))
+    {
+    }
 
-    // The image of key, made the most recent; null on a miss.
-    std::shared_ptr<const GpuBuffer> find(const std::vector<uint64_t>& key);
-    // Adds or replaces the image of key once the work that renders it is done, dropping the least recent past the
+    // The resource of key, made the most recent; null on a miss.
+    std::shared_ptr<const T> find(const std::vector<uint64_t>& key)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto it = entries_.begin(); it != entries_.end(); ++it) {
+            if (it->key == key) {
+                entries_.splice(entries_.begin(), entries_, it);
+                ++hits_;
+                return entries_.front().value;
+            }
+        }
+        ++misses_;
+        return nullptr;
+    }
+
+    // Adds or replaces the resource of key once the work that renders it is done, dropping the least recent past the
     // capacity.
-    void insert(const std::vector<uint64_t>& key, std::shared_ptr<const GpuBuffer> image);
+    void insert(const std::vector<uint64_t>& key, std::shared_ptr<const T> value)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        entries_.remove_if([&](const Entry& e) { return e.key == key; });
+        entries_.push_front(Entry { key, std::move(value) });
+        while (entries_.size() > capacity_) {
+            entries_.pop_back();
+        }
+    }
 
-    size_t size() const;
-    uint64_t hits() const;
-    uint64_t misses() const;
-    void clear();
+    size_t size() const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return entries_.size();
+    }
+
+    uint64_t hits() const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return hits_;
+    }
+
+    uint64_t misses() const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return misses_;
+    }
+
+    void clear()
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        entries_.clear();
+    }
 
 private:
     struct Entry {
         std::vector<uint64_t> key;
-        std::shared_ptr<const GpuBuffer> image;
+        std::shared_ptr<const T> value;
     };
 
     mutable std::mutex mutex_;
@@ -466,5 +605,10 @@ private:
     uint64_t hits_ = 0;
     uint64_t misses_ = 0;
 };
+
+// Ghost images keyed as LensFlareGhostImage::cacheKey keys them.
+using GpuLensFlareGhostImageCache = GpuLensFlareCache<GpuBuffer>;
+// Starburst textures keyed as LensFlareStarburst::cacheKey keys them.
+using GpuLensFlareStarburstCache = GpuLensFlareCache<GpuLensFlareStarburstTexture>;
 
 } // namespace gpu

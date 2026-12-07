@@ -205,6 +205,19 @@ try:
         ok = yield ("until", lambda: settled(count) and name in shown_names(), POLL_TIMEOUT_S)
         return ok
 
+    def wait_names(present, absent=()):
+        def ready():
+            if not settled():
+                return False
+            names = shown_names()
+            return all(n in names for n in present) and not any(n in names for n in absent)
+        ok = yield ("until", ready, POLL_TIMEOUT_S)
+        return ok
+
+    def library_files():
+        added = ["new_prop"] if os.path.exists(os.path.join(library, "new_prop.usda")) else []
+        return shown_files + added
+
     def ancestor_of_class(widget, name):
         w = widget
         while w is not None:
@@ -681,7 +694,7 @@ try:
         layers = menu_action(kind_button, "Variant Layers")
         require(layers is not None, "the Kind menu has Variant Layers")
         layers.setChecked(True)
-        ok = yield from wait_count(len(shown_files) + len(variant_layers))
+        ok = yield from wait_names(variant_layers)
         require(ok, "the variant layers are listed: %r" % shown_names())
         app.clearSelection()
         before = references()
@@ -695,7 +708,7 @@ try:
             check(made[0].getScriptName() == "chair_oak", "it is named after the layer: %r" % made[0].getScriptName())
         shot("m585-19-drop-variant.png")
         layers.setChecked(False)
-        yield from wait_count(len(shown_files))
+        yield from wait_names(library_files(), variant_layers)
 
         app.selectNode(chair, True)
         yield ("sleep", SETTLE_MS)
@@ -837,7 +850,7 @@ try:
             report("NOTE the first scan had already finished when the folders changed")
 
         set_roots([library])
-        yield from wait_count(len(shown_files))
+        yield from wait_names(library_files(), ["lamp", "c0000"])
         requests_before = panel().property("natronAssetGalleryThumbnailRequests")
         require(requests_before is not None, "the panel exposes natronAssetGalleryThumbnailRequests")
 
@@ -895,7 +908,7 @@ try:
         shot("m585-23-big-grid-end.png")
         view().scrollToTop()
         set_roots([library])
-        yield from wait_count(len(shown_files))
+        yield from wait_names(library_files(), ["lamp", "c0000"])
 
     def small_section(split_name):
         section("small")

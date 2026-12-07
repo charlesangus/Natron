@@ -8077,7 +8077,8 @@ SceneViewportRenderer::freeCameraToWorld(const FreeCamera& camera,
 
 SceneViewportRenderer::FreeCamera
 SceneViewportRenderer::freeCameraFromPose(const CameraPose& pose,
-                                          bool zUp)
+                                          bool zUp,
+                                          double orthographicFovY)
 {
     GfMatrix4d cameraToWorld;
     std::copy(pose.cameraToWorld, pose.cameraToWorld + 16, cameraToWorld.GetArray());
@@ -8090,14 +8091,29 @@ SceneViewportRenderer::freeCameraFromPose(const CameraPose& pose,
     camera.pivot[0] = pivot[0];
     camera.pivot[1] = pivot[1];
     camera.pivot[2] = pivot[2];
-    camera.distance = depth;
-    const double sinElevation = std::max(-1., std::min(1., GfDot(back, stageUpAxis(zUp))));
+    const GfVec3d stageUp = stageUpAxis(zUp);
+    const double sinElevation = std::max(-1., std::min(1., GfDot(back, stageUp)));
     camera.elevation = std::max(kMinElevation, std::min(kMaxElevation, radiansToDegrees(std::asin(sinElevation))));
-    camera.azimuth = radiansToDegrees(zUp ? std::atan2(back[0], -back[1]) : std::atan2(back[0], back[2]));
-    // An orthographic view shows at its pivot the height a perspective one would.
-    const double halfHeight = pose.orthographic ? pose.viewHeight * 0.5 / depth : pose.viewHeight * 0.5;
-    camera.fovY = radiansToDegrees(2. * std::atan(halfHeight));
-    camera.viewMode = pose.orthographic ? eViewModeOrthographic : eViewModePerspective;
+    GfVec3d heading = back - stageUp * sinElevation;
+    if (std::abs(sinElevation) > std::sin(degreesToRadians(kMaxElevation))) {
+        // Looking nearly straight up or down, back's level part is too short to trust, and the
+        // heading lies in the camera's up: an unrolled view's up leans away from the eye when it
+        // looks down and towards it when it looks up.
+        const GfVec3d cameraUp = cameraToWorld.TransformDir(GfVec3d(0., 1., 0.));
+        heading = (cameraUp - stageUp * GfDot(cameraUp, stageUp)) * (sinElevation > 0. ? -1. : 1.);
+    }
+    camera.azimuth = radiansToDegrees(zUp ? std::atan2(heading[0], -heading[1]) : std::atan2(heading[0], heading[2]));
+    if (pose.orthographic) {
+        // An orthographic image does not depend on the eye's distance, so the field of view is
+        // kept and the distance gives the view height at the pivot.
+        camera.fovY = orthographicFovY;
+        camera.distance = pose.viewHeight * 0.5 / std::tan(degreesToRadians(orthographicFovY) * 0.5);
+        camera.viewMode = eViewModeOrthographic;
+    } else {
+        camera.distance = depth;
+        camera.fovY = radiansToDegrees(2. * std::atan(pose.viewHeight * 0.5));
+        camera.viewMode = eViewModePerspective;
+    }
 
     return camera;
 }
@@ -8111,8 +8127,7 @@ SceneViewportRenderer::adoptLookThrough()
     CameraPose pose;
     bool busy = false;
     if (getViewPose(1, 1, &pose, &busy)) {
-        _imp->freeCamera = freeCameraFromPose(pose, _imp->zUp);
-        _imp->framedOnce = true;
+        setFreeCamera(freeCameraFromPose(pose, _imp->zUp, _imp->freeCamera.fovY));
     } else if (busy) {
         return false;
     }
@@ -8219,10 +8234,11 @@ void
 SceneViewportRenderer::tumble(double azimuthDegrees,
                               double elevationDegrees)
 {
+    // Noted before the handoff, so that reveal steps holding the stage yield to the next event.
+    _imp->noteCameraMoved();
     if (!adoptLookThrough()) {
         return;
     }
-    _imp->noteCameraMoved();
     // Tumbling an axis view leaves its axis.
     if (_imp->freeCamera.viewMode != eViewModeOrthographic) {
         _imp->freeCamera.viewMode = eViewModePerspective;
@@ -8261,10 +8277,11 @@ SceneViewportRenderer::pan(double dxPixels,
                            double dyPixels,
                            int viewHeight)
 {
+    // Noted before the handoff, so that reveal steps holding the stage yield to the next event.
+    _imp->noteCameraMoved();
     if (!adoptLookThrough()) {
         return;
     }
-    _imp->noteCameraMoved();
     GfVec3d back, viewUp;
     _imp->viewBasis(&back, &viewUp);
     const GfVec3d right = GfCross(viewUp, back).GetNormalized();
@@ -8281,10 +8298,11 @@ SceneViewportRenderer::pan(double dxPixels,
 void
 SceneViewportRenderer::dolly(double factor)
 {
+    // Noted before the handoff, so that reveal steps holding the stage yield to the next event.
+    _imp->noteCameraMoved();
     if (!adoptLookThrough()) {
         return;
     }
-    _imp->noteCameraMoved();
     if (factor > 0.) {
         _imp->freeCamera.distance = std::max(_imp->freeCamera.distance * factor, 1e-9);
     }
@@ -18774,7 +18792,7 @@ SceneViewport::paintGL()
         // elevation and vertical field of view.
         const SceneViewportRenderer::FreeCamera& camera = _imp->renderer.getFreeCamera();
         setProperty("natronSceneFreeCamera", QVariantList { camera.pivot[0], camera.pivot[1], camera.pivot[2], camera.distance, camera.azimuth, camera.elevation, camera.fovY });
-        // A tumble turns an orthographic view to perspective.
+        // A tumble turns an axis view to perspective, and keeps an orthographic one.
         setProperty("natronSceneViewMode", QString::fromUtf8(viewModeName(camera.viewMode)));
         // Free navigation stops looking through a camera.
         setProperty("natronSceneLookThrough", QString::fromStdString(_imp->renderer.getLookThroughCamera()));

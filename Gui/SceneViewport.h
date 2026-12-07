@@ -782,10 +782,13 @@ public:
 
     /**
      * @brief The free camera that sees what pose sees, turning about the point pivotDepth ahead
-     * of it. It has no roll, so a rolled pose loses its roll. Its elevation is held within the
-     * free camera's limits.
+     * of it. It has no roll or film-back offset, so a rolled pose loses its roll and an offset
+     * one its offset. Its elevation is held within the free camera's limits; looking straight up
+     * or down, its heading comes from the pose's up. An orthographic pose keeps orthographicFovY
+     * as the field of view, which Perspective then uses, and sets the distance to match its
+     * view height.
      **/
-    static FreeCamera freeCameraFromPose(const CameraPose& pose, bool zUp);
+    static FreeCamera freeCameraFromPose(const CameraPose& pose, bool zUp, double orthographicFovY);
 
     /**
      * @brief Moves the free camera to the pose of the camera looked through, and stops looking

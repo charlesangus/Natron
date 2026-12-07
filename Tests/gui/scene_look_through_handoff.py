@@ -9,10 +9,10 @@ frames the scene with A, so that the free camera sits elsewhere, looks through t
 context menu, grabs the view, makes the smallest move the view takes (a 4-pixel drag, or a tenth
 of a wheel notch), and grabs it again. The second image must be the first one moved by a few
 pixels at most: the best match over shifts of up to 8 pixels, on images scaled down by 4, differs
-by less than MOVE_LIMIT grey levels on average. The framed free view must differ from the camera's
-view so that a snap back to it would show: their scene footprints (the strongly coloured pixels,
-sampled every MASK_STEP pixels) must share less than 100 - JUMP_FLOOR percent of their union. After the
-move the view no longer looks through the camera, and an orthographic camera hands off as an
+by less than MOVE_LIMIT grey levels on average, and their scene footprints (the strongly coloured
+pixels, sampled every MASK_STEP pixels) differ over less than SHIFT_LIMIT percent of their union. The
+framed free view must differ from the camera's view by more than JUMP_FLOOR percent on the same
+footprint measure, so that a snap back to it fails the SHIFT_LIMIT check. After the move the view no longer looks through the camera, and an orthographic camera hands off as an
 orthographic view (natronSceneViewMode "orthographic").
 
 Mouse and key events are sent to the SceneViewport (synthesized window-system events do not reach
@@ -28,16 +28,19 @@ sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd
 POLL_TIMEOUT_S = 20.0
 SETTLE_MS = 600
 STARTUP_TIMEOUT_S = 60.0
-NUKE = 0
+# Ctrl+Left drag tumbles and Alt+Left drag pans in the first preset.
+NAVIGATION_PRESET_DEFAULT = 0
 # The HUD lines at the top and bottom of the view name the camera, so they are left out.
 HUD_MARGIN = 28
 SCALE_DOWN = 4
 MAX_SHIFT = 2
 MOVE_LIMIT = 6.0
-# Grey levels cannot tell the two views apart: both are mostly flat background around a red cube.
+# Grey levels barely tell the two views apart: both are mostly flat background around a red cube.
 MASK_STEP = 4
 MASK_SATURATION = 40
 JUMP_FLOOR = 25.0
+# The smallest moves shift the footprint by under 5 percent; a snap back to the framed view by over 45.
+SHIFT_LIMIT = 12.0
 
 try:
     import NatronEngine
@@ -48,6 +51,7 @@ try:
 
     from guitest import (FIXTURES, OUT, check, finish, menu_of, plugin_problem, report, require, run, section, shot,
                          widgets_of)
+    import guitest
 
     scene_path = os.path.join(FIXTURES, "scene-reference.usda")
     require(os.path.isfile(scene_path), "fixture exists: " + scene_path)
@@ -55,7 +59,13 @@ try:
     navigation = NatronEngine.natron.getSettings().getParam("viewer3DNavigation")
     require(navigation is not None, "Preferences have a viewer3DNavigation parameter")
     original_navigation = navigation.getValue()
-    navigation.setValue(NUKE)
+    navigation.setValue(NAVIGATION_PRESET_DEFAULT)
+
+    def require(ok, label, detail=""):
+        """A failed require exits the process at once, past any finally, so the preference is put back first."""
+        if not ok:
+            navigation.setValue(original_navigation)
+        guitest.require(ok, label, detail)
 
     def make(plugin_id, x, y):
         node = app.createNode(plugin_id)
@@ -337,15 +347,23 @@ try:
                 report("NOTE %s %s: grey difference through vs after %r" % (label, move, moved))
                 check(jump is not None and jump > JUMP_FLOOR,
                       "the framed free view differs from %s's (%r), so a snap back would show" % (label, jump))
+                check(shifted is not None and shifted < SHIFT_LIMIT,
+                      "the %s moves on from %s's view without a jump (footprint %r)" % (move, label, shifted))
                 check(moved is not None and moved < MOVE_LIMIT,
-                      "the %s moves on from %s's view without a jump (%r)" % (move, label, moved))
+                      "the %s keeps %s's image to within a few pixels (grey %r)" % (move, label, moved))
 
-        navigation.setValue(original_navigation)
+    def restoring(inner):
+        try:
+            yield from inner
+        finally:
+            navigation.setValue(original_navigation)
 
-    run(steps())
+    run(restoring(steps()))
 except Exception:
     try:
         check(False, "setup error: " + traceback.format_exc())
+        if "original_navigation" in globals():
+            navigation.setValue(original_navigation)
         finish()
     except NameError:
         traceback.print_exc()

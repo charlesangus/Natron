@@ -39,6 +39,8 @@ NATRON_NAMESPACE_USING
 namespace {
 
 const double kTolerance = 1e-6;
+// The free camera's field of view when an orthographic pose is handed to it.
+const double kFovY = 45.;
 
 struct Vec3 {
     double x, y, z;
@@ -130,6 +132,45 @@ makePose(const Vec3& eye,
     return pose;
 }
 
+/**
+ * @brief The pose of an unrolled camera at eye, heading towards azimuthDegrees about the stage's
+ * up axis and pitched by pitchDegrees, which may be straight up or down. noise is added to its
+ * back axis, as rounding leaves it in a stage camera's transform.
+ **/
+SceneViewportRenderer::CameraPose
+makePitchedPose(const Vec3& eye,
+                bool zUp,
+                double azimuthDegrees,
+                double pitchDegrees,
+                double noise,
+                bool orthographic)
+{
+    const Vec3 worldUp = zUp ? Vec3 { 0., 0., 1. } : Vec3 { 0., 1., 0. };
+    const double sa = std::sin(radians(azimuthDegrees));
+    const double ca = std::cos(radians(azimuthDegrees));
+    const Vec3 heading = zUp ? Vec3 { sa, ca, 0. } : Vec3 { sa, 0., -ca };
+    const double cp = std::cos(radians(pitchDegrees));
+    const double sp = std::sin(radians(pitchDegrees));
+    const Vec3 forward = Vec3 { heading.x * cp + worldUp.x * sp, heading.y * cp + worldUp.y * sp, heading.z * cp + worldUp.z * sp };
+    const Vec3 up = Vec3 { worldUp.x * cp - heading.x * sp, worldUp.y * cp - heading.y * sp, worldUp.z * cp - heading.z * sp };
+    const Vec3 back = Vec3 { -forward.x + noise * 0.6, -forward.y + noise * 0.3, -forward.z - noise * 0.7 };
+    const Vec3 right = cross(up, back);
+    SceneViewportRenderer::CameraPose pose;
+    const Vec3 rows[4] = { right, up, back, eye };
+
+    for (int i = 0; i < 4; ++i) {
+        pose.cameraToWorld[i * 4] = rows[i].x;
+        pose.cameraToWorld[i * 4 + 1] = rows[i].y;
+        pose.cameraToWorld[i * 4 + 2] = rows[i].z;
+        pose.cameraToWorld[i * 4 + 3] = (i == 3) ? 1. : 0.;
+    }
+    pose.orthographic = orthographic;
+    pose.viewHeight = orthographic ? 6. : 0.8;
+    pose.pivotDepth = 8.;
+
+    return pose;
+}
+
 // The view height the free camera shows, as getViewPose() reports it.
 double
 freeViewHeight(const SceneViewportRenderer::FreeCamera& camera)
@@ -183,15 +224,30 @@ TEST(SceneViewportCamera, AnUnrolledPoseRoundTripsThroughTheFreeCamera)
                 SCOPED_TRACE(describe(forward, zUp, orthographic));
                 const double viewHeight = orthographic ? 6.5 : 0.8;
                 const SceneViewportRenderer::CameraPose pose = makePose(eye, forward, zUp, 0., 1., orthographic, viewHeight, 12.);
-                const SceneViewportRenderer::FreeCamera camera = SceneViewportRenderer::freeCameraFromPose(pose, zUp);
+                const SceneViewportRenderer::FreeCamera camera = SceneViewportRenderer::freeCameraFromPose(pose, zUp, kFovY);
 
                 EXPECT_EQ(orthographic ? SceneViewportRenderer::eViewModeOrthographic : SceneViewportRenderer::eViewModePerspective, camera.viewMode);
-                EXPECT_NEAR(12., camera.distance, kTolerance);
                 EXPECT_NEAR(viewHeight, freeViewHeight(camera), kTolerance);
+                const Vec3 pivot = Vec3 { eye.x + forward.x * 12., eye.y + forward.y * 12., eye.z + forward.z * 12. };
+                EXPECT_NEAR(pivot.x, camera.pivot[0], kTolerance);
+                EXPECT_NEAR(pivot.y, camera.pivot[1], kTolerance);
+                EXPECT_NEAR(pivot.z, camera.pivot[2], kTolerance);
                 double rebuilt[16];
                 SceneViewportRenderer::freeCameraToWorld(camera, zUp, rebuilt);
-                for (int i = 0; i < 16; ++i) {
+                for (int i = 0; i < 12; ++i) {
                     EXPECT_NEAR(pose.cameraToWorld[i], rebuilt[i], kTolerance) << "element " << i;
+                }
+                if (orthographic) {
+                    // The eye may slide along the view axis, which an orthographic image does not show.
+                    EXPECT_NEAR(kFovY, camera.fovY, kTolerance);
+                    const Vec3 slide = row(rebuilt, 3) - row(pose.cameraToWorld, 3);
+                    const Vec3 across = cross(slide, forward);
+                    EXPECT_NEAR(0., std::sqrt(dot(across, across)), kTolerance);
+                } else {
+                    EXPECT_NEAR(12., camera.distance, kTolerance);
+                    for (int i = 12; i < 16; ++i) {
+                        EXPECT_NEAR(pose.cameraToWorld[i], rebuilt[i], kTolerance) << "element " << i;
+                    }
                 }
             }
         }
@@ -203,7 +259,7 @@ TEST(SceneViewportCamera, ThePivotLiesAtThePivotDepthAheadOfTheEye)
     const Vec3 eye { -4., 1.5, 9. };
     const Vec3 forward = normalized(Vec3 { 0.3, -0.2, -1. });
     const SceneViewportRenderer::CameraPose pose = makePose(eye, forward, false, 0., 1., false, 0.6, 5.);
-    const SceneViewportRenderer::FreeCamera camera = SceneViewportRenderer::freeCameraFromPose(pose, false);
+    const SceneViewportRenderer::FreeCamera camera = SceneViewportRenderer::freeCameraFromPose(pose, false, kFovY);
     const Vec3 expected = Vec3 { eye.x + forward.x * 5., eye.y + forward.y * 5., eye.z + forward.z * 5. };
 
     EXPECT_NEAR(expected.x, camera.pivot[0], kTolerance);
@@ -219,7 +275,7 @@ TEST(SceneViewportCamera, AScaledCameraHandsOffItsEyeAndDirection)
     const SceneViewportRenderer::CameraPose unscaled = makePose(eye, forward, false, 0., 1., false, 0.7, 4.);
     double rebuilt[16];
 
-    SceneViewportRenderer::freeCameraToWorld(SceneViewportRenderer::freeCameraFromPose(scaled, false), false, rebuilt);
+    SceneViewportRenderer::freeCameraToWorld(SceneViewportRenderer::freeCameraFromPose(scaled, false, kFovY), false, rebuilt);
     for (int i = 0; i < 16; ++i) {
         EXPECT_NEAR(unscaled.cameraToWorld[i], rebuilt[i], kTolerance) << "element " << i;
     }
@@ -236,7 +292,7 @@ TEST(SceneViewportCamera, ARolledCameraHandsOffWithItsRollDropped)
         const SceneViewportRenderer::CameraPose pose = makePose(eye, forward, zUp, rollDegrees, 1., false, 0.8, 6.);
         double rebuilt[16];
 
-        SceneViewportRenderer::freeCameraToWorld(SceneViewportRenderer::freeCameraFromPose(pose, zUp), zUp, rebuilt);
+        SceneViewportRenderer::freeCameraToWorld(SceneViewportRenderer::freeCameraFromPose(pose, zUp, kFovY), zUp, rebuilt);
         const Vec3 eyeDelta = row(rebuilt, 3) - row(pose.cameraToWorld, 3);
         EXPECT_NEAR(0., std::sqrt(dot(eyeDelta, eyeDelta)), kTolerance);
         EXPECT_NEAR(1., dot(row(rebuilt, 2), row(pose.cameraToWorld, 2)), kTolerance);
@@ -263,4 +319,75 @@ TEST(SceneViewportCamera, TumblingKeepsAHandedOffOrthographicView)
     renderer.setViewMode(SceneViewportRenderer::eViewModeFront);
     renderer.tumble(15., 5.);
     EXPECT_EQ(SceneViewportRenderer::eViewModePerspective, renderer.getViewMode()) << "an axis view still turns to perspective";
+}
+
+TEST(SceneViewportCamera, AStraightUpOrDownCameraKeepsItsImageUprightAtTheFirstTumble)
+{
+    const Vec3 eye { 1., -2., 3. };
+    SceneViewportRenderer renderer;
+
+    for (bool zUp : { false, true }) {
+        for (bool orthographic : { false, true }) {
+            for (double pitch : { -90., -89.9, 89.9, 90. }) {
+                for (double azimuth : { 37., -120., 180. }) {
+                    for (double noise : { 0., 1e-9 }) {
+                        std::ostringstream trace;
+                        trace << (zUp ? "Z-up" : "Y-up") << (orthographic ? " orthographic" : " perspective") << " pitch " << pitch << " heading "
+                              << azimuth << " noise " << noise;
+                        SCOPED_TRACE(trace.str());
+                        const SceneViewportRenderer::CameraPose pose = makePitchedPose(eye, zUp, azimuth, pitch, noise, orthographic);
+                        renderer.setFreeCamera(SceneViewportRenderer::freeCameraFromPose(pose, zUp, kFovY));
+                        renderer.tumble(0.1, 0.1);
+                        double moved[16];
+                        SceneViewportRenderer::freeCameraToWorld(renderer.getFreeCamera(), zUp, moved);
+
+                        const Vec3 poseRight = normalized(row(pose.cameraToWorld, 0));
+                        const Vec3 poseUp = normalized(row(pose.cameraToWorld, 1));
+                        const Vec3 poseBack = normalized(row(pose.cameraToWorld, 2));
+                        const Vec3 movedUp = row(moved, 1);
+                        const double screenRoll = std::atan2(dot(movedUp, poseRight), dot(movedUp, poseUp)) * 180. / M_PI;
+                        EXPECT_NEAR(0., screenRoll, 0.5) << "the image turns on screen";
+                        const double turn = std::acos(std::max(-1., std::min(1., dot(row(moved, 2), poseBack)))) * 180. / M_PI;
+                        EXPECT_LT(turn, 1.5) << "the view direction jumps";
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST(SceneViewportCamera, AnOrthographicHandoffKeepsTheFieldOfView)
+{
+    for (double pivotDepth : { 0.01, 1., 5000. }) {
+        SCOPED_TRACE(pivotDepth);
+        const SceneViewportRenderer::CameraPose pose = makePose(Vec3 { 0., 2., 9. }, Vec3 { 0., 0., -1. }, false, 0., 1., true, 40., pivotDepth);
+        const SceneViewportRenderer::FreeCamera camera = SceneViewportRenderer::freeCameraFromPose(pose, false, 30.);
+
+        EXPECT_NEAR(30., camera.fovY, kTolerance);
+        EXPECT_NEAR(40., freeViewHeight(camera), kTolerance);
+        EXPECT_NEAR(9. - pivotDepth, camera.pivot[2], kTolerance);
+    }
+}
+
+TEST(SceneViewportCamera, AnUnreadableLookThroughCameraLeavesTheFreeCamera)
+{
+    SceneViewportRenderer renderer;
+    SceneViewportRenderer::FreeCamera camera;
+
+    camera.pivot[0] = 1.;
+    camera.distance = 7.;
+    camera.azimuth = 20.;
+    camera.elevation = 15.;
+    camera.fovY = 35.;
+    renderer.setFreeCamera(camera);
+    renderer.setLookThroughCamera("/NoSuchCamera");
+    renderer.tumble(0., 0.);
+
+    EXPECT_EQ(std::string(), renderer.getLookThroughCamera());
+    const SceneViewportRenderer::FreeCamera& after = renderer.getFreeCamera();
+    EXPECT_NEAR(1., after.pivot[0], kTolerance);
+    EXPECT_NEAR(7., after.distance, kTolerance);
+    EXPECT_NEAR(20., after.azimuth, kTolerance);
+    EXPECT_NEAR(15., after.elevation, kTolerance);
+    EXPECT_NEAR(35., after.fovY, kTolerance);
 }

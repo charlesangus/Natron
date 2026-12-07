@@ -311,8 +311,9 @@ struct EdgePushOp {
      * which renderOp() takes from the node's WholeFrameCache; without a fill the source passes
      * through. A gather whose halo exceeds any extent follows, so that the GPU reads the source over
      * the whole fill extent, where its recorder computes the weights, the nearest-edge fill and the
-     * composite (Kernels/edgepush.slang). The GPU takes the colour planes only, no erosion beyond
-     * EdgeFillKit::kGpuMaxErodeRadius, and no fill extent whose fill buffers, EdgePushFill::kGpuBufferFloats floats a pixel,
+     * composite (Kernels/edgepush.slang). The GPU takes the colour planes and the edge mask's plane,
+     * which it computes from the source's colour layer (EdgePush::opPassesSourceLayer()) with the
+     * same weights; no erosion beyond EdgeFillKit::kGpuMaxErodeRadius, and no fill extent whose fill buffers, EdgePushFill::kGpuBufferFloats floats a pixel,
      * exceeds the device's largest scratch buffer or 32-bit indices; those render on the CPU.
      **/
     PassList passes(const Params& params,
@@ -378,13 +379,24 @@ public:
 
 protected:
     /**
-     * @brief The Matte in the layer renderOp() reads it in; every other input in plane.
+     * @brief The Matte in its colour layer (EdgeFillKit::inputColourLayer()), as renderOp() reads
+     * it whichever plane is rendered; every other input in plane.
      **/
     virtual bool opPassesInputLayer(int inputNb,
                                     const ImageLayerDesc& plane,
                                     double time,
                                     ViewIdx view,
                                     ImageLayerDesc* layer) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /**
+     * @brief For the edge mask's plane, the source's colour layer, which the mask is computed from;
+     * plane for every other. False, keeping the mask on the CPU, for a source colour layer of other
+     * than four components.
+     **/
+    virtual bool opPassesSourceLayer(const ImageLayerDesc& plane,
+                                     double time,
+                                     ViewIdx view,
+                                     ImageLayerDesc* layer) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     /**
      * @brief The Matte over the whole fill extent, which the weights cover; every other input over

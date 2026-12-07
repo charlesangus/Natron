@@ -180,6 +180,15 @@ struct EdgeFillKnobs {
                               ImageLayerDesc* layer) const WARN_UNUSED_RETURN;
 
     /**
+     * @brief Whether plane is the layer resolveEdgeMaskLayer() names for effect at time and view.
+     **/
+    bool isEdgeMaskPlane(EffectInstance& effect,
+                         int sourceInput,
+                         double time,
+                         ViewIdx view,
+                         const ImageLayerDesc& plane) const WARN_UNUSED_RETURN;
+
+    /**
      * @brief Takes the kit's knobs of holder by name, for a node that bakes its params outside
      * of its op.
      **/
@@ -394,13 +403,26 @@ RectI wholeExtentInputRoI(const RectI& outputRect) WARN_UNUSED_RETURN;
  * @brief The source's colour layer, which the fill and the edge mask read whichever plane is
  * rendered. A render of the edge mask layer alone resolves the source in that layer, which holds
  * no colour; the colour layer the render's needed list carries for sourceInput is taken then, so
- * that the mask's weights are the colour's. False with no source connected or no colour layer.
+ * that the mask's weights are the colour's. Outside a render action, with no needed list, the
+ * input's metadata colour layer is taken instead. False with no source connected or no colour
+ * layer.
  **/
 bool sourceColourLayer(EffectInstance& effect,
                        int sourceInput,
                        double time,
                        ViewIdx view,
                        ImageLayerDesc* layer) WARN_UNUSED_RETURN;
+
+/**
+ * @brief sourceColourLayer() for input inputNb through a const effect: the layer the GPU reads the
+ * source and the Matte in, the same the CPU reads them in. During GPU placement, with no render
+ * action on the thread, that is the input's metadata colour layer whichever plane is rendered.
+ **/
+bool inputColourLayer(const EffectInstance& effect,
+                      int inputNb,
+                      double time,
+                      ViewIdx view,
+                      ImageLayerDesc* layer) WARN_UNUSED_RETURN;
 
 /**
  * @brief Input inputNb's image in its colour layer (sourceColourLayer()) over window, as a matte;
@@ -498,6 +520,8 @@ bool recordWeightsGpu(gpu::GpuRecordContext& ctx,
  * @brief Records into ctx the edge mask, alpha * (1 - w), into every channel of dst over output:
  * w from weights as recordWeightsGpu() laid them out over window, the alpha component alphaComp of
  * source. Pixels of output outside valid, or outside window, get 0. output lies within dst.bounds.
+ * A node renders its mask plane with this by mapping that plane to the source's colour layer in
+ * StagedImageEffect::opPassesSourceLayer(), so source holds colour while dst is the mask plane.
  * False when a buffer exceeds the kernels' 32-bit indices or the context refuses a dispatch.
  **/
 bool recordEdgeMaskGpu(gpu::GpuRecordContext& ctx,

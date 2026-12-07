@@ -447,6 +447,50 @@ recordEdgePushGpu(const PassGpuIO& io,
 
     return EdgePushGpu::dispatch(ctx, gpu::GpuKernelId::edgepush_composite, b, composite, composite.outWidth, composite.outHeight) ? eStatusOK : eStatusFailed;
 } // recordEdgePushGpu
+
+// Neither mixed nor limited to the processed channels, matching renderOp()'s writeEdgeMaskPlane().
+StatusEnum
+recordEdgePushMaskGpu(const PassGpuIO& io,
+                      const EdgeFillParams& fill,
+                      const std::array<double, 3>& luma,
+                      double erodeX,
+                      double erodeY,
+                      bool matteConnected)
+{
+    gpu::GpuRecordContext& ctx = io.context;
+    const RectI& extent = io.domain;
+    if ((io.sourceNComps != kNPlanes) || !EdgeFillKit::gpuViewHasPixels(io.filtered) || !io.filtered.bounds.contains(io.output) || PassExec::isEmptyRect(io.output)) {
+        return eStatusFailed;
+    }
+    RectI overlap;
+    RectI valid;
+    const bool needsMask = !PassExec::isEmptyRect(extent) && PassExec::intersectRects(io.output, extent, &overlap) && !PassExec::isEmptyRect(overlap) && EdgeFillKit::gpuViewHasPixels(io.source) && PassExec::intersectRects(io.sourceValid, extent, &valid) && !PassExec::isEmptyRect(valid);
+    if (!needsMask) {
+        // The kernel binds a weights buffer even where it writes only zeros.
+        gpu::GpuBuffer* unused = nullptr;
+        if (!ctx.scratch((VkDeviceSize)sizeof(float), unused) || !unused) {
+            return eStatusFailed;
+        }
+
+        return EdgeFillKit::recordEdgeMaskGpu(ctx, extent, *unused, GpuImageView(), kAlphaPlane, RectI(0, 0, 0, 0), io.filtered, io.output) ? eStatusOK : eStatusFailed;
+    }
+
+    const uint64_t pixels = (uint64_t)extent.width() * (uint64_t)extent.height();
+    if ((pixels > UINT32_MAX) || (extent.width() > kMaxSide) || (extent.height() > kMaxSide)) {
+        return eStatusFailed;
+    }
+    gpu::GpuBuffer* weights = nullptr;
+    if (!ctx.scratch((VkDeviceSize)pixels * sizeof(float), weights) || !weights) {
+        return eStatusFailed;
+    }
+    const GpuImageView matte = (kEdgePushInputMatte < (int)io.inputs.size()) ? io.inputs[kEdgePushInputMatte] : GpuImageView();
+    if (!EdgeFillKit::recordWeightsGpu(ctx, fill, luma.data(), extent, io.source, kAlphaPlane, matte, *weights, erodeX, erodeY, matteConnected)) {
+        return eStatusFailed;
+    }
+    ctx.computeBarrier();
+
+    return EdgeFillKit::recordEdgeMaskGpu(ctx, extent, *weights, io.source, kAlphaPlane, valid, io.filtered, io.output) ? eStatusOK : eStatusFailed;
+} // recordEdgePushMaskGpu
 #endif // NATRON_HAVE_GPU
 
 // A float as its exact bits, for a cache key.
@@ -693,18 +737,22 @@ EdgePushOp::passes(const Params& params,
     EdgeFillKit::workingLuma(holder ? holder->getApp() : AppInstancePtr(), luma.data());
     const bool erodes = EdgeFillKit::canErodeOnGpu(erodeX, erodeY);
     const KnobHolder* node = holder;
-    // The edge mask is computed from the source's colour planes, which a query for its own plane
-    // does not read. Each seed or colour buffer, eight floats a pixel of the whole fill extent, is the
-    // largest buffer the recorder allocates; an extent the device cannot bind renders on the CPU.
-    list.gpuAccepts = [erodes, node](const GpuQuery& query) {
-        if (!erodes || !query.plane.isColorLayer()) {
+    const EdgeFillKnobs* knobs = &fillKnobs;
+    // Each seed or colour buffer, eight floats a pixel of the whole fill extent, is the largest
+    // buffer the recorder allocates; an extent the device cannot bind renders on the CPU, the edge
+    // mask's too, so that its plane and the colour planes of one task place alike.
+    list.gpuAccepts = [erodes, node, knobs](const GpuQuery& query) {
+        // Reading the region of definition and the layers does not change the node.
+        StagedImageEffect* effect = const_cast<StagedImageEffect*>(dynamic_cast<const StagedImageEffect*>(node));
+        if (!erodes || !effect) {
             return false;
         }
-        // Reading the region of definition does not change the node.
-        EffectInstance* effect = const_cast<EffectInstance*>(dynamic_cast<const EffectInstance*>(node));
+        if (!query.plane.isColorLayer() && !knobs->isEdgeMaskPlane(*effect, effect->getSourceInput(), query.time, query.view, query.plane)) {
+            return false;
+        }
         RectI extent;
 
-        return effect && EdgeFillKit::fillExtentPixels(*effect, query.time, query.view, query.mappedScale, &extent) && (extent.width() <= kMaxSide) && (extent.height() <= kMaxSide) && wholeFrameFitsGpu(extent, EdgePushFill::kGpuBufferFloats, query.maxScratchBytes);
+        return EdgeFillKit::fillExtentPixels(*effect, query.time, query.view, query.mappedScale, &extent) && (extent.width() <= kMaxSide) && (extent.height() <= kMaxSide) && wholeFrameFitsGpu(extent, EdgePushFill::kGpuBufferFloats, query.maxScratchBytes);
     };
     const EdgeFillParams fill = params.fill;
     const float seamSpread = EdgePushFill::seamSpread();
@@ -712,6 +760,10 @@ EdgePushOp::passes(const Params& params,
     const EffectInstance* matteEffect = dynamic_cast<const EffectInstance*>(node);
     const bool matteConnected = matteEffect && (matteEffect->getInput(kEdgePushInputMatte) != nullptr);
     list.gpu = [fill, luma, erodeX, erodeY, seamSpread, matteConnected](const PassGpuIO& io) {
+        if (!io.plane.isColorLayer()) {
+            return recordEdgePushMaskGpu(io, fill, luma, erodeX, erodeY, matteConnected);
+        }
+
         return recordEdgePushGpu(io, fill, luma, erodeX, erodeY, seamSpread, matteConnected);
     };
 #else
@@ -796,8 +848,24 @@ EdgePush::opPassesInputLayer(int inputNb,
         return true;
     }
 
+    // The layer readColourMatte() reads it in, whichever plane is rendered.
+    return EdgeFillKit::inputColourLayer(*this, kEdgePushInputMatte, time, view, layer);
+}
+
+bool
+EdgePush::opPassesSourceLayer(const ImageLayerDesc& plane,
+                              double time,
+                              ViewIdx view,
+                              ImageLayerDesc* layer) const
+{
+    *layer = plane;
     // Resolving only reads knobs and the inputs' layers.
-    return const_cast<EdgePush*>(this)->resolveInputPlaneForRender(kEdgePushInputMatte, time, view, layer, NULL);
+    if (!_baker.fillKnobs.isEdgeMaskPlane(*const_cast<EdgePush*>(this), getSourceInput(), time, view, plane)) {
+        return true;
+    }
+
+    // recordEdgePushMaskGpu() reads alpha as the fourth component, as the CPU reads the source.
+    return EdgeFillKit::inputColourLayer(*this, getSourceInput(), time, view, layer) && (layer->getNumComponents() == kNPlanes);
 }
 
 RectI

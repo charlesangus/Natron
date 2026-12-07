@@ -434,7 +434,12 @@ struct Pass {
  **/
 struct PassGpuIO {
     gpu::GpuRecordContext& context;
+    // The plane rendered, nComps components; filtered is in it.
+    ImageLayerDesc plane;
     GpuImageView source;
+    // The source's components: nComps, unless opPassesSourceLayer() reads it in another layer than
+    // plane, in which case nothing after the recorder touches filtered, which is the output.
+    int sourceNComps = 0;
     RectI sourceValid;
     // How the source reads outside sourceValid: PassList::edgeMode.
     EdgeMode edgeMode = EdgeMode::Black;
@@ -643,12 +648,14 @@ void runPassListOnScratch(const PassList& list,
                           RenderCancellation& cancel);
 
 /**
- * @brief Whether recordPassesGpu() can run list for query through plan: canRunStagesGpu(), at
- * most 4 channels, a runnable list and, unless it is empty, a GPU recorder.
+ * @brief Whether recordPassesGpu() can run list for query through plan, reading the source in
+ * sourceLayer: canRunStagesGpu(), at most 4 channels, a runnable list and, unless it is empty, a
+ * GPU recorder. A sourceLayer other than query.plane needs a non-empty list and 1 to 4 components.
  **/
 bool canRecordPassesGpu(const StagePlan& plan,
                         const GpuQuery& query,
-                        const PassList& list) WARN_UNUSED_RETURN;
+                        const PassList& list,
+                        const ImageLayerDesc& sourceLayer) WARN_UNUSED_RETURN;
 
 /**
  * @brief Records list over args.outputRect of args.output through plan, as runPassesCpu()
@@ -657,11 +664,15 @@ bool canRecordPassesGpu(const StagePlan& plan,
  * or straight into the output when no stage changes it, and recordStagesGpuFinish() multiplies
  * back, masks and mixes. An empty list, or a mix of 0, finishes from the divided source over the
  * window.
+ *
+ * With the source read in sourceLayer, another layer than the plane rendered, the recorder writes
+ * args.output itself and none of that applies: no division, no finish and no mix.
  **/
 StatusEnum recordPassesGpu(EffectInstance& effect,
                            const StagePlan& plan,
                            const GpuRenderArgs& args,
-                           const PassList& list) WARN_UNUSED_RETURN;
+                           const PassList& list,
+                           const ImageLayerDesc& sourceLayer) WARN_UNUSED_RETURN;
 
 NATRON_NAMESPACE_EXIT
 

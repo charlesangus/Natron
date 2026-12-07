@@ -246,6 +246,18 @@ void workingLuma(const AppInstancePtr& app,
                  double luma[3]);
 
 /**
+ * @brief The matte's luminance or alpha at pixel (x, y), 0 outside its bounds. The luminance is
+ * the luma of red, green and blue from three components or more, the first component from fewer;
+ * the alpha is the fourth component of four, the first of a single one, and 0 for two or three,
+ * which carry none.
+ **/
+float matteValue(const EdgeFillMatte& matte,
+                 bool luminance,
+                 const double luma[3],
+                 int x,
+                 int y) WARN_UNUSED_RETURN;
+
+/**
  * @brief The solid weights of n pixels of row y from x1, into weights. sourceAlpha is the
  * source's alpha over the same n pixels; it is the matte for the source options and is unused for
  * the others. matte may be null for the source options and `matte` None. A matte option with an
@@ -389,6 +401,19 @@ bool sourceColourLayer(EffectInstance& effect,
                        double time,
                        ViewIdx view,
                        ImageLayerDesc* layer) WARN_UNUSED_RETURN;
+
+/**
+ * @brief Input inputNb's image in its colour layer (sourceColourLayer()) over window, as a matte;
+ * null with the input disconnected or holding no colour layer. For the Matte and other auxiliary
+ * inputs, which a render of the edge mask layer would otherwise resolve in that layer, one they
+ * lack, reading nothing; a fill shared between planes must not depend on the plane rendered first.
+ **/
+std::shared_ptr<const EdgeFillMatte> readColourMatte(EffectInstance& effect,
+                                                     int inputNb,
+                                                     double time,
+                                                     const RenderScale& mappedScale,
+                                                     ViewIdx view,
+                                                     const RectI& window) WARN_UNUSED_RETURN;
 
 /**
  * @brief Splits outputs, a render's output layers, into the planes of maskLayer, into masks, and

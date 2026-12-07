@@ -53,7 +53,9 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
 #include "Engine/ImageLayerDesc.h"
+#include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/LayerRegistry.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Filter/EdgePush.h"
 #include "Engine/Nodes/Filter/EdgeSmear.h"
@@ -745,4 +747,81 @@ TEST_F(NativeEdgeSmearTest, FillIsComputedOncePerFrame)
 
     RawNodeSupport::setFrameComputedHookForTests(std::function<void(const char*, U64)>());
     appPTR->clearAllCaches();
+}
+
+namespace {
+const char kEdgeMaskLayerID[] = "edge";
+
+ImageLayerDesc
+edgeMaskDesc()
+{
+    return ImageLayerDesc(kEdgeMaskLayerID, std::vector<std::string>(1, "mask"));
+}
+} // namespace
+
+class NativeEdgeSmearMaskTest
+    : public NativeEdgeSmearTest {
+protected:
+    void addMaskLayer()
+    {
+        std::string error;
+
+        ASSERT_EQ(LayerRegistry::eAddResultAdded, getApp()->getProject()->addLayer(edgeMaskDesc(), LayerRegistryEntry::eOriginUser, &error)) << error;
+    }
+
+    void setMaskLayer(const NodePtr& node,
+                      const std::string& layerID)
+    {
+        KnobLayerSelectPtr knob = std::dynamic_pointer_cast<KnobLayerSelect>(node->getEffectInstance()->getKnobByName(kEdgeFillParamEdgeMaskLayer));
+        ASSERT_TRUE(knob != nullptr);
+        knob->setLayer(layerID);
+    }
+};
+
+// The fill is cached for every plane, so a render of the edge mask layer alone, made first, must
+// read the Matte input's colour layer: a fill made from the Matte's edge mask layer, which it does
+// not have, would find nothing solid and leave the colour black.
+TEST_F(NativeEdgeSmearMaskTest, MaskAloneFirstReadsTheMatteColour)
+{
+    resetProject();
+    addMaskLayer();
+    NodePtr source = makeConstant({ 0.1, 0.5, 0.9, 1. }, NULL);
+    NodePtr matte = makeMatte();
+    ASSERT_TRUE(bool(source) && bool(matte));
+    NodePtr withMask = makeEdgeSmear(source);
+    NodePtr plain = makeEdgeSmear(source);
+    ASSERT_TRUE(bool(withMask) && bool(plain));
+    for (const NodePtr& n : { withMask, plain }) {
+        connectNodes(matte, n, kEdgeSmearInputMatte, true);
+        ASSERT_TRUE(setKnobValue(n, kEdgeFillParamMatte, std::string(kEdgeFillMatteAlpha)));
+    }
+    ASSERT_NO_FATAL_FAILURE(setMaskLayer(withMask, kEdgeMaskLayerID));
+
+    const RectI rod = pixelRoD(withMask);
+    std::list<ImageLayerDesc> layers;
+    layers.push_back(edgeMaskDesc());
+    std::vector<RenderedPlane> planes;
+    std::string error;
+    appPTR->clearAllCaches();
+    ASSERT_TRUE(renderNodePlanesDirect(withMask, kTime, ViewIdx(0), 0, rod, layers, &planes, &error, false)) << error;
+    ASSERT_EQ(1u, planes.size());
+    ASSERT_EQ((std::size_t)rod.area(), planes[0].pixels.size());
+    const int y = (kBox.y1 + kBox.y2) / 2;
+    const std::size_t row = (std::size_t)(y - rod.y1) * rod.width();
+    EXPECT_EQ(0.f, planes[0].pixels[row + (std::size_t)((kBox.x1 + kBox.x2) / 2 - rod.x1)]) << "the matte's box is solid";
+    EXPECT_EQ(1.f, planes[0].pixels[row]) << "past the matte's box is all edge";
+
+    std::vector<RenderedPlane> colourPlanes;
+    const bool colourRendered = renderNodePlanesDirect(withMask, kTime, ViewIdx(0), 0, rod, std::list<ImageLayerDesc>(1, ImageLayerDesc::getRGBAComponents()), &colourPlanes, &error, false);
+    appPTR->clearAllCaches();
+    ASSERT_TRUE(colourRendered) << error;
+    ASSERT_EQ(1u, colourPlanes.size());
+    const RenderedPlane& colour = colourPlanes[0];
+    RenderedPlane expected;
+    ASSERT_TRUE(renderRGBA(plain, rod, &expected));
+    ASSERT_EQ(expected.pixels.size(), colour.pixels.size());
+    for (std::size_t i = 0; i < expected.pixels.size(); ++i) {
+        ASSERT_EQ(expected.pixels[i], colour.pixels[i]) << "float " << i;
+    }
+    EXPECT_FLOAT_EQ(0.5f, at(colour, rod.x1, y, 1));
 }

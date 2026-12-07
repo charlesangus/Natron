@@ -1035,12 +1035,7 @@ EdgeDistort::renderOp(const RenderActionArgs& args,
     const EffectInstancePtr matteInput = getInput(kEdgeDistortInputMatte);
     std::shared_ptr<const EdgeFillMatte> matte;
     if (edgeFillMatteReadsInput(params.fill.matte) && matteInput) {
-        ImageLayerDesc layer;
-        if (resolveInputPlaneForRender(kEdgeDistortInputMatte, args.time, args.view, &layer, NULL)) {
-            RectI roiPixel;
-            const ImagePtr image = getImage(kEdgeDistortInputMatte, args.time, args.mappedScale, args.view, NULL, &layer, false /*mapToClipPrefs*/, false /*dontUpscale*/, eStorageModeRAM, NULL, &roiPixel);
-            matte = EdgeFillMatte::fromImage(image, domain);
-        }
+        matte = EdgeFillKit::readColourMatte(*this, kEdgeDistortInputMatte, args.time, args.mappedScale, args.view, domain);
     }
 
     StatusEnum status = eStatusOK;

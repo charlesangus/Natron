@@ -797,12 +797,7 @@ EdgeSmear::renderOp(const RenderActionArgs& args,
         }
         std::shared_ptr<const EdgeFillMatte> matte;
         if (readsMatte) {
-            ImageLayerDesc layer;
-            if (resolveInputPlaneForRender(kEdgeSmearInputMatte, args.time, args.view, &layer, NULL)) {
-                RectI roiPixel;
-                const ImagePtr image = getImage(kEdgeSmearInputMatte, args.time, args.mappedScale, args.view, NULL, &layer, false /*mapToClipPrefs*/, false /*dontUpscale*/, eStorageModeRAM, NULL, &roiPixel);
-                matte = EdgeFillMatte::fromImage(image, extent);
-            }
+            matte = EdgeFillKit::readColourMatte(*this, kEdgeSmearInputMatte, args.time, args.mappedScale, args.view, extent);
         }
         if (cancel.check() || (src && !PassExec::isFloatImage(src))) {
             return WholeFrameCache::Job();

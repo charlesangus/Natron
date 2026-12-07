@@ -347,43 +347,38 @@ workingLuma(const AppInstancePtr& app,
     }
 }
 
-namespace {
-    // The Matte's luminance or alpha at a pixel: the luma of red, green and blue from three
-    // components, the first component from fewer; the alpha is the fourth component of four, the
-    // first of a single one, and 0 for two or three, which carry none.
-    float
-    matteValue(const EdgeFillMatte& matte,
-               bool luminance,
-               const double luma[3],
-               int x,
-               int y)
-    {
-        if ((x < matte.bounds.x1) || (x >= matte.bounds.x2) || (y < matte.bounds.y1) || (y >= matte.bounds.y2)) {
-            return 0.f;
-        }
-        const float* px = matte.pixels.data() + ((std::size_t)(y - matte.bounds.y1) * (std::size_t)matte.bounds.width() + (std::size_t)(x - matte.bounds.x1)) * (std::size_t)matte.nComps;
-
-        if (luminance) {
-            if (matte.nComps < 3) {
-                return px[0];
-            }
-
-            // Float products summed left to right, as edgeFillMattePixelValue() in
-            // Kernels/edgefillkit.slang does.
-            const float r = (float)luma[0] * px[0];
-            const float g = (float)luma[1] * px[1];
-            const float b = (float)luma[2] * px[2];
-            const float sum = r + g;
-
-            return sum + b;
-        }
-        if (matte.nComps == 4) {
-            return px[3];
-        }
-
-        return (matte.nComps == 1) ? px[0] : 0.f;
+float
+matteValue(const EdgeFillMatte& matte,
+           bool luminance,
+           const double luma[3],
+           int x,
+           int y)
+{
+    if ((x < matte.bounds.x1) || (x >= matte.bounds.x2) || (y < matte.bounds.y1) || (y >= matte.bounds.y2)) {
+        return 0.f;
     }
-} // anonymous namespace
+    const float* px = matte.pixels.data() + ((std::size_t)(y - matte.bounds.y1) * (std::size_t)matte.bounds.width() + (std::size_t)(x - matte.bounds.x1)) * (std::size_t)matte.nComps;
+
+    if (luminance) {
+        if (matte.nComps < 3) {
+            return px[0];
+        }
+
+        // Float products summed left to right, as edgeFillMattePixelValue() in
+        // Kernels/edgefillkit.slang does.
+        const float r = (float)luma[0] * px[0];
+        const float g = (float)luma[1] * px[1];
+        const float b = (float)luma[2] * px[2];
+        const float sum = r + g;
+
+        return sum + b;
+    }
+    if (matte.nComps == 4) {
+        return px[3];
+    }
+
+    return (matte.nComps == 1) ? px[0] : 0.f;
+}
 
 namespace {
     // The matte value of each of n pixels of row y from x1, inverted where the option inverts, for
@@ -717,6 +712,24 @@ sourceColourLayer(EffectInstance& effect,
     }
 
     return false;
+}
+
+std::shared_ptr<const EdgeFillMatte>
+readColourMatte(EffectInstance& effect,
+                int inputNb,
+                double time,
+                const RenderScale& mappedScale,
+                ViewIdx view,
+                const RectI& window)
+{
+    ImageLayerDesc layer;
+    if (!sourceColourLayer(effect, inputNb, time, view, &layer)) {
+        return std::shared_ptr<const EdgeFillMatte>();
+    }
+    RectI roiPixel;
+    const ImagePtr image = effect.getImage(inputNb, time, mappedScale, view, NULL, &layer, false /*mapToClipPrefs*/, false /*dontUpscale*/, eStorageModeRAM, NULL, &roiPixel);
+
+    return EdgeFillMatte::fromImage(image, window);
 }
 
 void

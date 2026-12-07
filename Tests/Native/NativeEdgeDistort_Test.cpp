@@ -48,7 +48,9 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
 #include "Engine/ImageLayerDesc.h"
+#include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/LayerRegistry.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Filter/EdgeDistort.h"
 #include "Engine/Nodes/Filter/EdgeFillKit.h"
@@ -767,4 +769,87 @@ TEST_F(NativeEdgeDistortTest, SameBothWays)
     ASSERT_TRUE(setKnobValues(node, "enableMask_Mask", { 1. }));
     ASSERT_TRUE(setKnobValues(node, kOfxMixParamName, { 0.5 }));
     expectSame("premultiplied-eroded-keys-clamped-vector-mask-mix");
+}
+
+namespace {
+const char kEdgeMaskLayerID[] = "edge";
+
+ImageLayerDesc
+edgeMaskDesc()
+{
+    return ImageLayerDesc(kEdgeMaskLayerID, std::vector<std::string>(1, "mask"));
+}
+} // namespace
+
+class NativeEdgeDistortMaskTest
+    : public NativeEdgeDistortTest {
+protected:
+    void addMaskLayer()
+    {
+        std::string error;
+
+        ASSERT_EQ(LayerRegistry::eAddResultAdded, getApp()->getProject()->addLayer(edgeMaskDesc(), LayerRegistryEntry::eOriginUser, &error)) << error;
+    }
+
+    void setMaskLayer(const NodePtr& node,
+                      const std::string& layerID)
+    {
+        KnobLayerSelectPtr knob = std::dynamic_pointer_cast<KnobLayerSelect>(node->getEffectInstance()->getKnobByName(kEdgeFillParamEdgeMaskLayer));
+        ASSERT_TRUE(knob != nullptr);
+        knob->setLayer(layerID);
+    }
+};
+
+// A render of the edge mask layer alone must read the Matte input's colour layer: read in the edge
+// mask layer, which the Matte does not have, it would find nothing solid and leave the mask all
+// edge. The colour rendered next still matches a node with no mask layer.
+TEST_F(NativeEdgeDistortMaskTest, MaskAloneFirstReadsTheMatteColour)
+{
+    resetProject();
+    addMaskLayer();
+    NodePtr source = makeConstant({ 0.1, 0.5, 0.9, 1. });
+    NodePtr matte = makeDisc();
+    ASSERT_TRUE(bool(source) && bool(matte));
+    NodePtr withMask = makeEdgeDistort(source);
+    NodePtr plain = makeEdgeDistort(source);
+    ASSERT_TRUE(bool(withMask) && bool(plain));
+    for (const NodePtr& n : { withMask, plain }) {
+        connectNodes(matte, n, kEdgeDistortInputMatte, true);
+        ASSERT_TRUE(setKnobValue(n, kEdgeFillParamMatte, std::string(kEdgeFillMatteAlpha)));
+    }
+    ASSERT_NO_FATAL_FAILURE(setMaskLayer(withMask, kEdgeMaskLayerID));
+
+    const RectI rod = pixelRoD(withMask);
+    std::list<ImageLayerDesc> layers;
+    layers.push_back(edgeMaskDesc());
+    std::vector<RenderedPlane> planes;
+    std::string error;
+    appPTR->clearAllCaches();
+    ASSERT_TRUE(renderNodePlanesDirect(withMask, kTime, ViewIdx(0), 0, rod, layers, &planes, &error, false)) << error;
+    ASSERT_EQ(1u, planes.size());
+    ASSERT_EQ((std::size_t)rod.area(), planes[0].pixels.size());
+    const int y = (int)kDiscCentreY;
+    const std::size_t row = (std::size_t)(y - rod.y1) * rod.width();
+    // The region of definition reaches Amount past the source, where there is no source alpha
+    // for the mask to keep.
+    const RectI sourceRoD = pixelRoD(source);
+    ASSERT_LT(rod.x1, sourceRoD.x1);
+    ASSERT_LT(sourceRoD.x1, kDiscBox.x1);
+    EXPECT_EQ(0.f, planes[0].pixels[row + (std::size_t)((int)kDiscCentreX - rod.x1)]) << "the matte's disc is solid";
+    EXPECT_EQ(1.f, planes[0].pixels[row + (std::size_t)(sourceRoD.x1 - rod.x1)]) << "past the matte's disc is all edge";
+    EXPECT_EQ(0.f, planes[0].pixels[row]) << "past the source there is no alpha to mask";
+
+    std::vector<RenderedPlane> colourPlanes;
+    const bool colourRendered = renderNodePlanesDirect(withMask, kTime, ViewIdx(0), 0, rod, std::list<ImageLayerDesc>(1, ImageLayerDesc::getRGBAComponents()), &colourPlanes, &error, false);
+    appPTR->clearAllCaches();
+    ASSERT_TRUE(colourRendered) << error;
+    ASSERT_EQ(1u, colourPlanes.size());
+    const RenderedPlane& colour = colourPlanes[0];
+    RenderedPlane expected;
+    ASSERT_TRUE(renderRGBA(plain, rod, &expected));
+    ASSERT_EQ(expected.pixels.size(), colour.pixels.size());
+    for (std::size_t i = 0; i < expected.pixels.size(); ++i) {
+        ASSERT_EQ(expected.pixels[i], colour.pixels[i]) << "float " << i;
+    }
+    EXPECT_NEAR(0.5f, at(colour, kDiscBox.x1 - 2, y, 1), 1e-5) << "the warp outside the disc reads the flat source";
 }

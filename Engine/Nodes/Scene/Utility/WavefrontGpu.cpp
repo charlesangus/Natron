@@ -69,6 +69,7 @@
 #include "Engine/Nodes/Scene/Utility/WavefrontAnalytic.h"
 
 #include "utility_raster_hits_spirv.h"
+#include "utility_raster_shade_accumulate_spirv.h"
 #include "utility_raygen_spirv.h"
 #include "utility_raygen_uv_spirv.h"
 #include "utility_resolve_hits_spirv.h"
@@ -160,6 +161,7 @@ static_assert(sizeof(KernelResolveParams) == utility_resolve_hits_push_bytes);
 static_assert(utility_raygen_storage_buffers == 3 && utility_shade_surface_storage_buffers == 24 && utility_shade_lights_storage_buffers == 5);
 static_assert(utility_resolve_hits_storage_buffers == 15);
 static_assert(sizeof(KernelRasterHitsParams) == utility_raster_hits_push_bytes && utility_raster_hits_storage_buffers == 5);
+static_assert(sizeof(KernelRasterShadeParams) == utility_raster_shade_accumulate_push_bytes && utility_raster_shade_accumulate_storage_buffers == 11);
 static_assert(sizeof(KernelPathState) == 32);
 static_assert(sizeof(KernelLightRecord) == 144);
 static_assert(sizeof(KernelGeometryRecord) == 80);
@@ -254,6 +256,14 @@ rasterHitsDesc()
 {
     return gpu::GpuKernelDesc {
         utility_raster_hits_spirv, utility_raster_hits_spirv_words, utility_raster_hits_entry, utility_raster_hits_storage_buffers, utility_raster_hits_push_bytes, { utility_raster_hits_group_size[0], utility_raster_hits_group_size[1], utility_raster_hits_group_size[2] }
+    };
+}
+
+gpu::GpuKernelDesc
+rasterShadeAccumulateDesc()
+{
+    return gpu::GpuKernelDesc {
+        utility_raster_shade_accumulate_spirv, utility_raster_shade_accumulate_spirv_words, utility_raster_shade_accumulate_entry, utility_raster_shade_accumulate_storage_buffers, utility_raster_shade_accumulate_push_bytes, { utility_raster_shade_accumulate_group_size[0], utility_raster_shade_accumulate_group_size[1], utility_raster_shade_accumulate_group_size[2] }
     };
 }
 
@@ -905,14 +915,30 @@ struct WavefrontGpu::Implementation {
                        const gpu::GpuBuffer& blocked,
                        const gpu::GpuBuffer& rayLights,
                        const gpu::GpuBuffer& shadowContributions);
+    // A tile of a batch, in pixels from its corner, and the visibility buffer a pass drew it into.
+    struct VisibleTile {
+        WavefrontRect tile;
+        const gpu::GpuBuffer* visibility = nullptr;
+    };
+    // With visible, the draws' tiles go into it rather than into rays, weights and hits, which it leaves alone.
     bool rasterHits(const WavefrontFrame& frame,
                     const WavefrontRect& rect,
                     Recorder& rec,
-                    gpu::GpuBuffer& rays,
-                    gpu::GpuBuffer& weights,
-                    gpu::GpuBuffer& hitValues,
-                    gpu::GpuBuffer& hitIds,
-                    bool cutouts);
+                    gpu::GpuBuffer* rays,
+                    gpu::GpuBuffer* weights,
+                    gpu::GpuBuffer* hitValues,
+                    gpu::GpuBuffer* hitIds,
+                    bool cutouts,
+                    std::vector<VisibleTile>* visible = nullptr);
+    // Draws an eligible Raster batch's pass straight into deviceColor and deviceAovs, as fusesRasterShading() says.
+    bool shadeRasterBatch(const WavefrontFrame& frame,
+                          const WavefrontRect& rect,
+                          Recorder& rec,
+                          UtilityRenderBuffer& deviceColor,
+                          UtilityDeviceAovs* deviceAovs,
+                          std::uint32_t& deepest);
+    bool fusesRasterShading(const WavefrontFrame& frame,
+                            const WavefrontAovs& hostAovs) const;
     // Draws the lists of a frame whose passes are all made, when they can draw it; false when stopped or failed.
     bool buildAnalytic(const UtilityScene::Snapshot& snapshot,
                        const std::vector<WavefrontFrame>& passes,
@@ -992,6 +1018,10 @@ struct WavefrontGpu::Implementation {
     std::shared_ptr<gpu::GpuKernel> resolveKernel;
     // Null when the device cannot draw visibility buffers.
     std::shared_ptr<gpu::GpuKernel> rasterHitsKernel;
+    // Null with rasterHitsKernel, or when the device could not make it, which leaves every frame unfused.
+    std::shared_ptr<gpu::GpuKernel> rasterShadeKernel;
+    bool fusedRasterShading = true;
+    std::size_t fusedRasterBatches = 0;
     // The visibility buffer's attachments, kept while the tiles keep their size.
     std::unique_ptr<gpu::GpuTexture> visibilityColour;
     std::unique_ptr<gpu::GpuTexture> visibilityDepth;
@@ -1125,6 +1155,9 @@ WavefrontGpu::Implementation::warm(const std::atomic<bool>& stop)
         kernels.insert(kernels.end(), { rayGenKernel, rayGenUvKernel, shadeKernel, shadeLightsKernel, resolveKernel });
         if (rasterHitsKernel) {
             kernels.push_back(rasterHitsKernel);
+        }
+        if (rasterShadeKernel) {
+            kernels.push_back(rasterShadeKernel);
         }
         if (filmKernels) {
             const std::vector<std::shared_ptr<gpu::GpuKernel>> film = utilityFilmKernelList(*filmKernels);
@@ -2429,11 +2462,12 @@ bool
 WavefrontGpu::Implementation::rasterHits(const WavefrontFrame& frame,
                                          const WavefrontRect& rect,
                                          Recorder& rec,
-                                         gpu::GpuBuffer& rays,
-                                         gpu::GpuBuffer& weights,
-                                         gpu::GpuBuffer& hitValues,
-                                         gpu::GpuBuffer& hitIds,
-                                         bool cutouts)
+                                         gpu::GpuBuffer* rays,
+                                         gpu::GpuBuffer* weights,
+                                         gpu::GpuBuffer* hitValues,
+                                         gpu::GpuBuffer* hitIds,
+                                         bool cutouts,
+                                         std::vector<VisibleTile>* visible)
 {
     std::shared_ptr<const GpuTracer::RasterScene> scene;
 
@@ -2485,10 +2519,10 @@ WavefrontGpu::Implementation::rasterHits(const WavefrontFrame& frame,
         WavefrontAnalyticTarget target;
         bool halted = false;
 
-        target.rays = &rays;
-        target.weights = &weights;
-        target.hitValues = &hitValues;
-        target.hitIds = &hitIds;
+        target.rays = rays;
+        target.weights = weights;
+        target.hitValues = hitValues;
+        target.hitIds = hitIds;
         target.cutouts = cutouts;
         target.pass = analyticPass;
         if (utilityProfile::enabled()) {
@@ -2694,14 +2728,19 @@ WavefrontGpu::Implementation::rasterHits(const WavefrontFrame& frame,
             return failUnlessStopped("WavefrontGpu could not read a visibility buffer", s);
         }
 
+        if (visible) {
+            visible->push_back(VisibleTile { tile, visibility });
+            continue;
+        }
+
         params.tileX = tileX;
         params.tileY = tileY;
         params.tileWidth = tileWidth;
         params.tileHeight = tileHeight;
 
         const std::array<gpu::GpuBinding, 5> bindings = {
-            gpu::GpuBinding::storage(0, rays), gpu::GpuBinding::storage(1, weights), gpu::GpuBinding::storage(2, hitValues),
-            gpu::GpuBinding::storage(3, hitIds), gpu::GpuBinding::storage(4, *visibility)
+            gpu::GpuBinding::storage(0, *rays), gpu::GpuBinding::storage(1, *weights), gpu::GpuBinding::storage(2, *hitValues),
+            gpu::GpuBinding::storage(3, *hitIds), gpu::GpuBinding::storage(4, *visibility)
         };
 
         const std::uint32_t hitsTimestamp = (fused && utilityProfile::enabled()) ? takeTimestamp() : kNoTimestamp;
@@ -2765,6 +2804,202 @@ WavefrontGpu::Implementation::rasterHits(const WavefrontFrame& frame,
     }
 
     return true;
+}
+
+bool
+WavefrontGpu::Implementation::fusesRasterShading(const WavefrontFrame& frame,
+                                                 const WavefrontAovs& hostAovs) const
+{
+    // A frame a light, a shadow or a bounce reaches needs the batch's hits for its later stages, and the host's
+    // AOVs need its planes in memory to read back.
+    return fusedRasterShading && rasterShadeKernel && frame.raster && untraced && !analytic && frame.mapping == WavefrontMapping::Camera && !hostAovs.any();
+}
+
+bool
+WavefrontGpu::Implementation::shadeRasterBatch(const WavefrontFrame& frame,
+                                               const WavefrontRect& rect,
+                                               Recorder& rec,
+                                               UtilityRenderBuffer& deviceColor,
+                                               UtilityDeviceAovs* deviceAovs,
+                                               std::uint32_t& deepest)
+{
+    const std::size_t count = static_cast<std::size_t>(rect.width) * rect.height;
+    const std::string rayCount = std::to_string(count) + " rays";
+    std::shared_ptr<const GpuTracer::RasterScene> scene;
+
+    if (gpu::GpuStatus s = tracer.rasterScene(scene); !s) {
+        return fail("WavefrontGpu could not hold the scene for drawing", s);
+    }
+    rec.beginBatch();
+    // Charged as the unfused batch's stages are, and all at once: a submission split between the draws and the
+    // shading would free the visibility buffers it reads.
+    if (!rec.reserve(3 * count)) {
+        return false;
+    }
+
+    std::vector<VisibleTile> visible;
+
+    {
+        const utilityProfile::Scope timed(utilityProfile::Stage::Raster);
+
+        if (!rasterHits(frame, rect, rec, nullptr, nullptr, nullptr, nullptr, shadeTables.hasHoles(), &visible)) {
+            return false;
+        }
+    }
+
+    const KernelRayGenParams rayGen = makeRayGenParams(frame, rect);
+    const KernelShadeParams shade = makeShadeParams(frame, static_cast<std::uint32_t>(count));
+    const WavefrontRasterPass& pass = frame.rasterPass;
+    KernelRasterShadeFrame values {};
+
+    std::copy(std::begin(rayGen.nearAtCentre), std::end(rayGen.nearAtCentre), values.nearAtCentre);
+    std::copy(std::begin(rayGen.nearPerX), std::end(rayGen.nearPerX), values.nearPerX);
+    std::copy(std::begin(rayGen.nearPerY), std::end(rayGen.nearPerY), values.nearPerY);
+    std::copy(std::begin(rayGen.farAtCentre), std::end(rayGen.farAtCentre), values.farAtCentre);
+    std::copy(std::begin(rayGen.farPerX), std::end(rayGen.farPerX), values.farPerX);
+    std::copy(std::begin(rayGen.farPerY), std::end(rayGen.farPerY), values.farPerY);
+    std::copy(std::begin(shade.projection), std::end(shade.projection), values.projection);
+    std::copy(std::begin(shade.pixelFootprint), std::end(shade.pixelFootprint), values.pixelFootprint);
+    values.time = pass.time;
+    values.weight = pass.weight;
+    values.jitterX = pass.jitter[0];
+    values.jitterY = pass.jitter[1];
+    values.viewZAtNear = shade.viewZAtNear;
+    values.viewZAtFar = shade.viewZAtFar;
+    values.window[0] = frame.window.width;
+    values.window[1] = frame.window.height;
+    values.window[2] = rect.y - frame.window.y;
+    values.window[3] = rect.x;
+    storeAddress(scene->hitTables ? scene->hitTables->deviceAddress(device) : 0, values.scene[0], values.scene[1]);
+    values.scene[2] = shadeTables.lightCount();
+    values.scene[3] = (wavefrontShowsBackground(frame, shadeTables) ? kKernelRasterShadeBackground : 0u) | (constantProject3D ? kKernelRasterShadeConstantPlate : 0u);
+
+    gpu::GpuBuffer* frameBuffer = nullptr;
+
+    if (gpu::GpuStatus s = rec.scratch(sizeof(values), frameBuffer); !s) {
+        return fail("WavefrontGpu could not hold the camera of " + rayCount, s);
+    }
+
+    gpu::GpuRecordContext& ctx = rec.ctx();
+    const std::atomic<bool>& stop = rec.stop();
+    bool halted = false;
+    const auto record = [&](const UtilityDeviceFilmTarget& film, const UtilityDevicePicksTarget* picks) -> gpu::GpuStatus {
+        std::copy(std::begin(film.clearValue), std::end(film.clearValue), values.clearValue);
+        if (picks) {
+            values.picks[0] = picks->first;
+            values.picks[1] = picks->fresh;
+            values.picks[2] = picks->pixels;
+            values.picks[3] = static_cast<std::uint32_t>(rect.width);
+            std::copy(std::begin(picks->planes), std::end(picks->planes), values.pickPlanes);
+            std::copy(std::begin(picks->misses), std::end(picks->misses), values.pickMisses);
+        }
+        if (gpu::GpuStatus s = ctx.updateBuffer(*frameBuffer, 0, std::as_bytes(std::span(&values, 1))); !s) {
+            return s;
+        }
+        for (const VisibleTile& drawn : visible) {
+            const WavefrontRect& tile = drawn.tile;
+            const std::int64_t top = static_cast<std::int64_t>(rect.y) + tile.y;
+            KernelRasterShadeParams params {};
+            bool picked = picks == nullptr;
+
+            if (stop.load(std::memory_order_relaxed)) {
+                halted = true;
+
+                return gpu::GpuStatus();
+            }
+            params.tileX = tile.x;
+            params.tileY = tile.y;
+            params.tileWidth = tile.width;
+            params.tileHeight = tile.height;
+            params.filmWidth = film.width;
+
+            const auto dispatch = [&](std::uint32_t first, std::uint32_t rows, std::uint32_t writes) {
+                const std::array<gpu::GpuBinding, 11> bindings = {
+                    gpu::GpuBinding::storage(0, *frameBuffer),
+                    gpu::GpuBinding::storage(1, *drawn.visibility),
+                    gpu::GpuBinding::storage(2, tables.addresses.buffer()),
+                    gpu::GpuBinding::storage(3, tables.materials.buffer()),
+                    gpu::GpuBinding::storage(4, tables.textureBindings.buffer()),
+                    gpu::GpuBinding::storage(5, tables.images.buffer()),
+                    gpu::GpuBinding::storage(6, tables.projections.buffer()),
+                    gpu::GpuBinding::storage(7, tables.lights.buffer()),
+                    film.pixelsBand(8, first, rows),
+                    film.accumulationBand(9, first, rows),
+                    picks ? gpu::GpuBinding::storage(10, *picks->picks, 0, picks->bytes) : gpu::GpuBinding::storage(10, *frameBuffer),
+                };
+
+                params.filmRows = rows;
+                params.filmY = static_cast<std::int32_t>(static_cast<std::int64_t>(rect.y) - first);
+                params.writes = writes;
+
+                return ctx.dispatchBindings(rasterShadeKernel, bindings, std::as_bytes(std::span(&params, 1)),
+                                            { static_cast<std::uint32_t>(tile.width) * static_cast<std::uint32_t>(tile.height), 1, 1 });
+            };
+
+            // As the film's own scatter, one dispatch per band of the film the tile's rows reach.
+            for (std::uint32_t first = 0; first < film.height; first += film.bandRows) {
+                const std::uint32_t rows = std::min(film.bandRows, film.height - first);
+
+                if ((top + tile.height <= first) || (top >= static_cast<std::int64_t>(first) + rows)) {
+                    continue;
+                }
+                if (gpu::GpuStatus s = dispatch(first, rows, kKernelRasterShadeWritesFilm | (picked ? 0u : kKernelRasterShadeWritesPicks)); !s) {
+                    return s;
+                }
+                picked = true;
+            }
+            if (!picked) {
+                if (gpu::GpuStatus s = dispatch(0, std::min(film.bandRows, film.height), kKernelRasterShadeWritesPicks); !s) {
+                    return s;
+                }
+            }
+        }
+
+        return gpu::GpuStatus();
+    };
+
+    {
+        const utilityProfile::Scope timed(utilityProfile::Stage::Shade);
+        const std::uint32_t shadeTimestamp = utilityProfile::enabled() ? takeTimestamp() : kNoTimestamp;
+
+        if (shadeTimestamp != kNoTimestamp) {
+            ctx.resetQueries(timestamps, 2 * shadeTimestamp, 2);
+            ctx.writeTimestamp(timestamps, 2 * shadeTimestamp);
+        }
+
+        const gpu::GpuStatus recorded = deviceColor.recordDeviceBatchWith(ctx, [&](const UtilityDeviceFilmTarget& film) {
+            if (!deviceAovs) {
+                return record(film, nullptr);
+            }
+
+            return deviceAovs->recordBatchWith(ctx, rect.y, rect.height, [&](const UtilityDevicePicksTarget& picks) {
+                return record(film, &picks);
+            });
+        });
+
+        if (halted || stop.load(std::memory_order_relaxed)) {
+            return stopped();
+        }
+        if (!recorded) {
+            return fail("WavefrontGpu could not shade a batch's visibility into the film", recorded);
+        }
+        if (shadeTimestamp != kNoTimestamp) {
+            ctx.writeTimestamp(timestamps, 2 * shadeTimestamp + 1);
+            rec.addStageTimestamp(shadeTimestamp, utilityProfile::Stage::Shade);
+        }
+    }
+    ++fusedRasterBatches;
+    deepest = 0;
+    if (frame.passesMayRun) {
+        rec.batchRecorded();
+        if (keepsOpen(frame, rec)) {
+            return true;
+        }
+
+        return rec.defer("WavefrontGpu could not render a batch of " + rayCount) && throttlePasses(rec.stop());
+    }
+
+    return rec.finish("WavefrontGpu could not render a batch of " + rayCount);
 }
 
 bool
@@ -2869,6 +3104,9 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
             }
         }
     }
+    if (deviceColor && fusesRasterShading(frame, aovs)) {
+        return shadeRasterBatch(frame, rect, rec, *deviceColor, deviceAovs, deepest);
+    }
     if (!reserveReadback(count, aovs)) {
         return false;
     }
@@ -2957,7 +3195,7 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
     } else if (frame.raster) {
         const utilityProfile::Scope timed(utilityProfile::Stage::Raster);
 
-        if (!rasterHits(frame, rect, rec, *rays, *weights, *hitValues, *hitIds, untraced && shadeTables.hasHoles())) {
+        if (!rasterHits(frame, rect, rec, rays, weights, hitValues, hitIds, untraced && shadeTables.hasHoles())) {
             return false;
         }
     } else {
@@ -3403,6 +3641,9 @@ WavefrontGpu::WavefrontGpu(gpu::GpuKernelRegistry& registry,
     if (const char* requested = std::getenv("NATRON_UTILITY_CONSTANT_PROJECT3D")) {
         imp.constantProject3D = std::strcmp(requested, "1") == 0;
     }
+    if (const char* requested = std::getenv("NATRON_UTILITY_UNFUSED_RASTER")) {
+        imp.fusedRasterShading = std::strcmp(requested, "1") != 0;
+    }
     if (const char* requested = std::getenv("NATRON_UTILITY_ANALYTIC_JITTERS")) {
         imp.analyticJittersPinned = wavefrontParseWholeNumber(requested, imp.analyticJitters);
     }
@@ -3449,6 +3690,9 @@ WavefrontGpu::WavefrontGpu(gpu::GpuKernelRegistry& registry,
     // Without it the executor still renders in Ray mode, and a frame in Raster mode fails.
     if (missingRasterSupport(imp.device.info()).empty() && gpu::GpuKernel::create(imp.device, rasterHitsDesc(), kernel)) {
         imp.rasterHitsKernel = std::move(kernel);
+        if (gpu::GpuKernel::create(imp.device, rasterShadeAccumulateDesc(), kernel)) {
+            imp.rasterShadeKernel = std::move(kernel);
+        }
     }
     // Made with the executor rather than with the first film on the device, so that warm() compiles them too.
     imp.filmKernelsTried = true;
@@ -3942,6 +4186,24 @@ void
 WavefrontGpu::setConstantProject3D(bool on)
 {
     _imp->constantProject3D = on;
+}
+
+void
+WavefrontGpu::setFusedRasterShading(bool on)
+{
+    _imp->fusedRasterShading = on;
+}
+
+bool
+WavefrontGpu::fusedRasterShading() const
+{
+    return _imp->fusedRasterShading;
+}
+
+std::size_t
+WavefrontGpu::fusedRasterBatches() const
+{
+    return _imp->fusedRasterBatches;
 }
 
 bool

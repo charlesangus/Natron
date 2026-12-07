@@ -124,6 +124,55 @@ struct KernelRasterHitsParams {
 
 static_assert(sizeof(KernelRasterHitsParams) == 128, "KernelRasterHitsParams must match RasterHitsParams");
 
+// Mirrors RasterShadeFrame in Kernels/RasterShadeAccumulate.slang, whose comments say what each field holds. Each
+// position is a float3 with the scalar after it in the same 16 bytes.
+struct KernelRasterShadeFrame {
+    float nearAtCentre[3];
+    float time;
+    float nearPerX[3];
+    float weight;
+    float nearPerY[3];
+    float jitterX;
+    float farAtCentre[3];
+    float jitterY;
+    float farPerX[3];
+    float viewZAtNear;
+    float farPerY[3];
+    float viewZAtFar;
+    float projection[4];
+    float pixelFootprint[4];
+    std::uint32_t clearValue[4];
+    std::int32_t window[4];
+    std::uint32_t scene[4];
+    std::uint32_t picks[4];
+    std::uint32_t pickPlanes[4];
+    std::uint32_t pickMisses[4];
+};
+
+static_assert(sizeof(KernelRasterShadeFrame) == 224, "KernelRasterShadeFrame must match RasterShadeFrame");
+
+// Mirror kFrameBackground and kFrameConstantPlate in Kernels/RasterShadeAccumulate.slang.
+const std::uint32_t kKernelRasterShadeBackground = 1;
+const std::uint32_t kKernelRasterShadeConstantPlate = 2;
+
+// Mirrors RasterShadeParams in Kernels/RasterShadeAccumulate.slang.
+struct KernelRasterShadeParams {
+    std::int32_t tileX;
+    std::int32_t tileY;
+    std::int32_t tileWidth;
+    std::int32_t tileHeight;
+    std::uint32_t filmWidth;
+    std::uint32_t filmRows;
+    std::int32_t filmY;
+    std::uint32_t writes;
+};
+
+static_assert(sizeof(KernelRasterShadeParams) == 32, "KernelRasterShadeParams must match RasterShadeParams");
+
+// Mirror kWritesFilm and kWritesPicks in Kernels/RasterShadeAccumulate.slang.
+const std::uint32_t kKernelRasterShadeWritesFilm = 1;
+const std::uint32_t kKernelRasterShadeWritesPicks = 2;
+
 // Mirror kAnalyticMaxBins and kAnalyticMaxJitters in Kernels/AnalyticCoverage.slang.
 const std::uint32_t kKernelAnalyticMaxBins = 64;
 const std::uint32_t kKernelAnalyticMaxJitters = 64;

@@ -265,6 +265,15 @@ public:
     void setConstantProject3D(bool on);
     bool constantProject3D() const;
 
+    // Shades each pass of a Raster frame that only its camera hits decide, drawn to a film on the device with no AOV
+    // the host takes, straight from its visibility buffer into the film, rather than through the batch's hits and
+    // colours. On unless NATRON_UTILITY_UNFUSED_RASTER is 1 when the executor is made, so that a bench or a test
+    // compares the two.
+    void setFusedRasterShading(bool on);
+    bool fusedRasterShading() const;
+    // The batches since the executor was made shaded straight into the film.
+    std::size_t fusedRasterBatches() const;
+
     WavefrontAnalyticStats analyticRasterStats() const;
 
 private:

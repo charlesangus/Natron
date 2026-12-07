@@ -46,6 +46,10 @@ if(NATRON_GPU)
     # Rebuilds a raster pass's hits from its visibility buffer; device addresses keep it off the CPU.
     slang_add_kernel(utility_raster_hits ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/RasterHits.slang ENTRY utilityRasterHits)
     target_link_libraries(NatronEngine PRIVATE utility_raster_hits)
+    # Shades an unlit raster pass's visibility buffer straight into the film, with no hits or colours in between.
+    slang_add_kernel(utility_raster_shade_accumulate ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/RasterShadeAccumulate.slang
+                     ENTRY utilityRasterShadeAccumulate)
+    target_link_libraries(NatronEngine PRIVATE utility_raster_shade_accumulate)
     # Raster motion blur from each triangle's time coverage per pixel, drawn once for every time bin, and the hits
     # of a range of bins resolved from it.
     slang_add_raster(utility_raster_analytic ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/RasterAnalytic.slang

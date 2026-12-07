@@ -69,12 +69,15 @@ using namespace GeoSceneIndexFixtures;
 
 namespace {
 
-// UsdImaging's scene index over @p detail served through a natrongeo layer on a stage.
+// UsdImaging's scene index over @p detail served through a natrongeo layer on a stage. A
+// non-empty @p inputScene (usda text) is composed underneath the natrongeo layer, which stays
+// the stronger sublayer.
 class Reference {
 public:
     Reference(const std::string& key,
               const GeoDetailConstPtr& detail,
-              const std::string& packedMode = std::string())
+              const std::string& packedMode = std::string(),
+              const std::string& inputScene = std::string())
         : _key(key)
     {
         std::string error;
@@ -82,8 +85,14 @@ public:
         GeoLayers::setProvider(_key, [detail]() { return detail; });
         const SdfLayerRefPtr layer = SdfLayer::FindOrOpen(GeoLayers::identifier(_key, std::string(), packedMode));
         EXPECT_NE(layer, nullptr) << key;
-        if (layer) {
+        if (layer && inputScene.empty()) {
             _stage = UsdStage::Open(layer);
+        } else if (layer) {
+            _input = SdfLayer::CreateAnonymous("input.usda");
+            EXPECT_TRUE(_input->ImportFromString(inputScene)) << key;
+            const SdfLayerRefPtr root = SdfLayer::CreateAnonymous("root.usda");
+            root->SetSubLayerPaths({ layer->GetIdentifier(), _input->GetIdentifier() });
+            _stage = UsdStage::Open(root);
         }
         EXPECT_NE(_stage, nullptr) << key;
         _index = UsdImagingSceneIndex::New(HdRetainedContainerDataSource::New(),
@@ -104,6 +113,7 @@ public:
 
 private:
     std::string _key;
+    SdfLayerRefPtr _input;
     UsdStageRefPtr _stage;
     UsdImagingSceneIndexRefPtr _index;
 };
@@ -123,9 +133,10 @@ void
 expectParity(const char* key,
              const GeoDetailConstPtr& detail,
              const SdfPath& prefix = SdfPath::AbsoluteRootPath(),
-             const std::set<TfToken>& moreTypes = std::set<TfToken>())
+             const std::set<TfToken>& moreTypes = std::set<TfToken>(),
+             const std::string& inputScene = std::string())
 {
-    const Reference reference(key, detail);
+    const Reference reference(key, detail, std::string(), inputScene);
     const GeoSceneIndexRefPtr ours = GeoSceneIndex::New(prefix);
     ours->update(std::make_shared<GeoUsdConvert>(detail, GeoUsdConvertOptions()));
     GeoSceneIndexParity::Options options;
@@ -402,7 +413,13 @@ TEST(GeoSceneIndexParity, PathsAndSubsetsMatchUsdImagingUnderAPrefix)
 
 TEST(GeoSceneIndexParity, AnAncestorTransformMatchesUsdImaging)
 {
-    expectParity("parity-xformed", makeTransformedParent(1., 2., 3.));
+    // A packed USD primitive authors an over of a prim the input scene already defines, so the
+    // reference composes the converted layer over a stage that defines /geo/xf.
+    expectParity("parity-xformed",
+                 makeTransformedParent(1., 2., 3.),
+                 SdfPath::AbsoluteRootPath(),
+                 std::set<TfToken>(),
+                 "#usda 1.0\ndef Xform \"geo\"\n{\n    def Xform \"xf\"\n    {\n    }\n}\n");
 }
 
 TEST(GeoSceneIndexParity, AFogVolumeAndItsFieldsMatchUsdImaging)

@@ -65,6 +65,7 @@
 #endif
 #include <pxr/base/gf/half.h>
 #include <pxr/base/gf/rect2i.h>
+#include <pxr/base/gf/vec2f.h>
 #include <pxr/base/gf/vec2i.h>
 #include <pxr/base/gf/vec3d.h>
 #include <pxr/base/gf/vec4d.h>
@@ -91,6 +92,7 @@
 #include <pxr/usd/sdf/schema.h>
 #include <pxr/usd/usd/primRange.h>
 #include <pxr/usd/usd/tokens.h>
+#include <pxr/usd/usdGeom/camera.h>
 #include <pxr/usdImaging/usdImagingGL/engine.h>
 #include <pxr/usdImaging/usdImagingGL/renderParams.h>
 #ifdef NATRON_HYDRARENDER_RESTORE_EMIT
@@ -187,11 +189,26 @@ const std::chrono::milliseconds kRestartUnseen(2000);
 // NATRON_DELEGATE_STALL_S overrides it, in seconds.
 const std::chrono::seconds kDelegateStall(30);
 
-// The same, for a session that has sent no frame yet. Until its first, its stats can hold still
-// through execComp's start, the scene's load and its render prep, which on a heavy scene and a
-// modest machine take minutes, while a session whose engine never comes ready must still fail.
+// The same, for a session that has sent no frame yet and is neither waiting for its engine nor
+// loading its scene: one whose session is being made, or that holds still in its render prep.
 // NATRON_DELEGATE_STARTUP_STALL_S overrides it, in seconds.
 const std::chrono::seconds kDelegateStartupStall(300);
+
+// The same, for a session hdMoonray still reports as waiting for its engine. Arras holds the scene
+// back until every computation of the session is configured, which sets options and reads no
+// scene, so the wait does not grow with the scene: a session waiting longer has a render process
+// stuck before it could start. NATRON_DELEGATE_ENGINE_STALL_S overrides it, in seconds.
+const std::chrono::seconds kDelegateEngineStall(60);
+
+// hdMoonray's renderProgressAnnotation while its Arras session is connected but not ready.
+const char* const kMoonRayWaitingForEngine = "Waiting for engine";
+
+// hdMoonray's renderProgressAnnotation once it has sent the scene, until its render prep reports.
+// The render process sends nothing while it decodes the scene, which takes as long as the scene is
+// heavy, so no silence then is long enough to call it stuck: the wait is unbounded, and a render
+// that must end sooner is cancelled. A render process that dies is still caught, as Arras reports
+// the session stopped, which changes the annotation.
+const char* const kMoonRayLoadingScene = "Loading scene";
 
 std::chrono::milliseconds
 stallBoundOf(const char* variable,
@@ -209,13 +226,38 @@ stallBoundOf(const char* variable,
     return fallback;
 }
 
+// The error notices MoonRay logged, those of a stalled session then those of log, distinct ones in
+// order, one per line; empty if none.
 std::string
-delegateStallError(std::chrono::milliseconds bound)
+loggedErrorsOf(const std::vector<MoonRayAovs::Notice>& stalledNotices,
+               const MoonRayAovs::LogCapture* log)
+{
+    std::vector<MoonRayAovs::Notice> notices = stalledNotices;
+    if (log) {
+        const std::vector<MoonRayAovs::Notice> current = log->notices();
+        notices.insert(notices.end(), current.begin(), current.end());
+    }
+    std::string errors;
+    std::set<std::string> seen;
+    for (const MoonRayAovs::Notice& notice : notices) {
+        if ((notice.level == MoonRayAovs::Notice::eLevelError) && !notice.text.empty() && seen.insert(notice.text).second) {
+            errors += (errors.empty() ? std::string() : std::string("\n")) + notice.text;
+        }
+    }
+
+    return errors;
+}
+
+std::string
+delegateStallError(std::chrono::milliseconds bound,
+                   bool waitingForEngine,
+                   const std::string& loggedErrors)
 {
     char seconds[32];
     std::snprintf(seconds, sizeof(seconds), "%g", std::chrono::duration<double>(bound).count());
+    const std::string what = waitingForEngine ? std::string("MoonRay's render engine never came ready: its render process sent nothing, and once its session was made again sent nothing for ") + seconds + " s." : std::string("MoonRay's render session stopped answering: its progress held still, and once its session was made again held still for ") + seconds + " s.";
 
-    return std::string("MoonRay's render session stopped answering: its progress held still, and once its session was made again held still for ") + seconds + " s.";
+    return loggedErrors.empty() ? what : what + "\nMoonRay logged:\n" + loggedErrors;
 }
 
 double
@@ -265,8 +307,9 @@ moonRayProgressed(const VtDictionary& stats)
 
 /**
  * Whether a MoonRay session's progress has held still for its bound: its render stats, read after
- * every pass, the same all along. The wait starts at the first read after a reset, and its bound is
- * the startup one until a read shows a frame, the mid-render one from then on.
+ * every pass, the same all along. The wait starts at the first read after a reset. Until a read
+ * shows a frame its bound is the engine one while hdMoonray waits for its engine, none while it
+ * loads the scene, and the startup one otherwise; the mid-render one from the first frame on.
  **/
 class ProgressStall {
 public:
@@ -274,6 +317,8 @@ public:
     {
         _known = false;
         _framed = false;
+        _waitingForEngine = false;
+        _bounded = true;
     }
 
     bool stalled(const VtDictionary& stats,
@@ -284,12 +329,20 @@ public:
             _stats = stats;
             _since = now;
             _framed = _framed || moonRayProgressed(stats);
-            _bound = _framed ? stallBoundOf("NATRON_DELEGATE_STALL_S", kDelegateStall) : stallBoundOf("NATRON_DELEGATE_STARTUP_STALL_S", kDelegateStartupStall);
+            _waitingForEngine = !_framed && annotated(stats, kMoonRayWaitingForEngine);
+            _bounded = _framed || !annotated(stats, kMoonRayLoadingScene);
+            if (_framed) {
+                _bound = stallBoundOf("NATRON_DELEGATE_STALL_S", kDelegateStall);
+            } else if (_waitingForEngine) {
+                _bound = stallBoundOf("NATRON_DELEGATE_ENGINE_STALL_S", kDelegateEngineStall);
+            } else {
+                _bound = stallBoundOf("NATRON_DELEGATE_STARTUP_STALL_S", kDelegateStartupStall);
+            }
 
             return false;
         }
 
-        return now - _since >= _bound;
+        return _bounded && (now - _since >= _bound);
     }
 
     // Whether a read since the last reset showed a frame, so that the mid-render bound applies.
@@ -303,9 +356,25 @@ public:
         return _bound;
     }
 
+    // Whether the stats held still are of a session still waiting for its engine.
+    bool waitingForEngine() const
+    {
+        return _waitingForEngine;
+    }
+
+    static bool annotated(const VtDictionary& stats,
+                          const char* status)
+    {
+        const VtDictionary::const_iterator annotation = stats.find("renderProgressAnnotation");
+
+        return (annotation != stats.end()) && annotation->second.IsHolding<std::string>() && (annotation->second.UncheckedGet<std::string>() == status);
+    }
+
 private:
     bool _known = false;
     bool _framed = false;
+    bool _waitingForEngine = false;
+    bool _bounded = true;
     VtDictionary _stats;
     std::chrono::steady_clock::time_point _since;
     std::chrono::milliseconds _bound = kDelegateStartupStall;
@@ -414,6 +483,196 @@ countOf(const VtDictionary& stats,
     }
 
     return -1;
+}
+
+template <typename T>
+std::optional<T>
+statOf(const VtDictionary& stats,
+       const char* key)
+{
+    const VtDictionary::const_iterator stat = stats.find(key);
+    if ((stat != stats.end()) && stat->second.IsHolding<T>()) {
+        return stat->second.UncheckedGet<T>();
+    }
+
+    return std::nullopt;
+}
+
+std::vector<std::string>
+stringsOf(const VtDictionary& stats,
+          const char* key)
+{
+    const std::optional<VtStringArray> strings = statOf<VtStringArray>(stats, key);
+
+    return strings ? std::vector<std::string>(strings->begin(), strings->end()) : std::vector<std::string>();
+}
+
+// What a frame Cycles says converged is worth, and what to do about it.
+struct CyclesFrameCheck {
+    enum Verdict {
+        eAccept,
+        // A reset or a field's retry came after the one that converged: the frame is not done.
+        eWait,
+        // A new engine syncs and resets the whole scene, as no edit to the old one would be sure to.
+        eRemake,
+        eFail,
+    };
+    Verdict verdict = eAccept;
+    // What the frame left out of what was asked of it.
+    std::string mismatch;
+};
+
+/**
+ * Judges a converged Cycles frame by stats read once it converged. Its counts show the buffers belong
+ * to the last reset, not that the scene then held what the stage gives it: a velocity grid that did not
+ * load renders a still volume that converges like any other. A Cycles build that reports no reset
+ * record is trusted. A field that failed to load was already read again by Cycles, so a new engine
+ * would only read it again in vain.
+ **/
+CyclesFrameCheck
+checkCyclesFrame(const VtDictionary& stats,
+                 const UsdStageRefPtr& stage,
+                 const SdfPath& cameraPath,
+                 const UsdTimeCode& time,
+                 bool remade)
+{
+    CyclesFrameCheck check;
+    const std::optional<std::uint64_t> renderedReset = statOf<std::uint64_t>(stats, "renderedReset");
+    if (!renderedReset) {
+        return check;
+    }
+    const std::int64_t convergedReset = countOf(stats, "resetsConverged");
+    if (((std::int64_t)*renderedReset != convergedReset) || (countOf(stats, "resetsRequested") != convergedReset) || statOf<bool>(stats, "fieldLoadRetryPending").value_or(false)) {
+        check.verdict = CyclesFrameCheck::eWait;
+
+        return check;
+    }
+    std::vector<std::string> mismatches;
+    double shutterOpen = 0.;
+    double shutterClose = 0.;
+    if (!cameraPath.IsEmpty()) {
+        const UsdGeomCamera camera(stage->GetPrimAtPath(cameraPath));
+        (void)camera.GetShutterOpenAttr().Get(&shutterOpen, time);
+        (void)camera.GetShutterCloseAttr().Get(&shutterClose, time);
+    }
+    const bool motionBlur = statOf<bool>(stats, "motionBlur").value_or(false);
+    const bool shutterOpens = motionBlur && (shutterOpen < shutterClose);
+    // Cycles keeps the shutter as floats.
+    const GfVec2f wanted = shutterOpens ? GfVec2f((float)shutterOpen, (float)shutterClose) : GfVec2f(0.f);
+    const GfVec2f shutter = statOf<GfVec2f>(stats, "motionShutter").value_or(wanted);
+    const float kShutterTolerance = 1e-4f;
+    if ((std::abs(shutter[0] - wanted[0]) > kShutterTolerance) || (std::abs(shutter[1] - wanted[1]) > kShutterTolerance)) {
+        mismatches.push_back("it rendered the shutter " + std::to_string(shutter[0]) + " to " + std::to_string(shutter[1]) + " for the camera's " + std::to_string(wanted[0]) + " to " + std::to_string(wanted[1]));
+    }
+    const int withVelocity = statOf<int>(stats, "volumesWithVelocityField").value_or(0);
+    const int withMotion = statOf<int>(stats, "volumesWithMotion").value_or(0);
+    if (shutterOpens && (withMotion < withVelocity)) {
+        mismatches.push_back(std::to_string(withVelocity - withMotion) + " of its " + std::to_string(withVelocity) + " volumes with a velocity field did not move");
+    }
+    const double rate = statOf<double>(stats, "timeCodesPerSecond").value_or(0.);
+    const double stageRate = stage->GetTimeCodesPerSecond();
+    if ((withMotion > 0) && (std::abs(rate - stageRate) > 1e-6 * stageRate)) {
+        mismatches.push_back("its volumes moved at " + std::to_string(rate) + " time codes a second for the stage's " + std::to_string(stageRate));
+    }
+    const std::vector<std::string> failures = stringsOf(stats, "fieldLoadFailures");
+    if (mismatches.empty() && failures.empty()) {
+        return check;
+    }
+    check.verdict = (remade || mismatches.empty()) ? CyclesFrameCheck::eFail : CyclesFrameCheck::eRemake;
+    for (const std::string& failure : failures) {
+        mismatches.insert(mismatches.begin(), "a volume field did not load, " + failure);
+    }
+    for (const std::string& mismatch : mismatches) {
+        check.mismatch += (check.mismatch.empty() ? std::string() : std::string("; ")) + mismatch;
+    }
+
+    return check;
+}
+
+std::string
+cyclesMismatchError(const std::string& rendererName,
+                    const std::string& mismatch)
+{
+    return "The " + rendererName + " render did not render what was asked: " + mismatch;
+}
+
+/**
+ * Whether a Cycles engine made at engineRate time codes a second must be made again for the stage's:
+ * the delegate reads the scene's globals only as it populates, so a volume's velocity keeps the rate
+ * its engine was made at. engineRate is 0 before the engine first rendered.
+ **/
+bool
+cyclesRateMoved(const std::string& renderer,
+                double engineRate,
+                const UsdStageRefPtr& stage)
+{
+    return CyclesAovs::isCycles(renderer) && (engineRate > 0.) && stage && (stage->GetTimeCodesPerSecond() != engineRate);
+}
+
+/**
+ * The lines a Cycles render reports for its volume fields: as errors, the read failures Cycles
+ * recovered from since *recoveredReported, which it then counts; as warnings, the fields whose file
+ * or grid is not there, which render without them.
+ **/
+void
+cyclesFieldNotes(const VtDictionary& stats,
+                 const std::string& rendererName,
+                 std::size_t* recoveredReported,
+                 std::vector<std::string>* errors,
+                 std::vector<std::string>* warnings)
+{
+    const std::vector<std::string> recovered = stringsOf(stats, "fieldLoadFailuresRecovered");
+    for (std::size_t i = std::min(*recoveredReported, recovered.size()); i < recovered.size(); ++i) {
+        errors->push_back("A volume field " + rendererName + " read again after it failed to load: " + recovered[i]);
+    }
+    *recoveredReported = recovered.size();
+    for (const std::string& absent : stringsOf(stats, "fieldsAbsent")) {
+        warnings->push_back("A volume renders without a field whose grid is not there: " + absent);
+    }
+}
+
+double
+secondsOf(const VtDictionary& stats,
+          const char* key)
+{
+    const VtDictionary::const_iterator seconds = stats.find(key);
+    if ((seconds != stats.end()) && seconds->second.IsHolding<double>()) {
+        return seconds->second.UncheckedGet<double>();
+    }
+
+    return -1.;
+}
+
+std::string
+annotationOf(const VtDictionary& stats)
+{
+    const VtDictionary::const_iterator annotation = stats.find("renderProgressAnnotation");
+    if ((annotation != stats.end()) && annotation->second.IsHolding<std::string>()) {
+        return annotation->second.UncheckedGet<std::string>();
+    }
+
+    return std::string();
+}
+
+void
+recordTimeline(HydraRender::RenderTrace* trace,
+               std::chrono::steady_clock::time_point began,
+               bool restartSeen)
+{
+    RenderTimeline::State state;
+    state.requested = trace->resetsRequested;
+    state.written = trace->resetsWritten;
+    state.convergedResets = trace->resetsConverged;
+    state.memory = trace->memory;
+    state.converged = trace->converged;
+    state.restartSeen = restartSeen;
+    state.phase = RenderTimeline::phaseOf(trace->status);
+    if (!trace->timeline.changed(state)) {
+        return;
+    }
+    state.samples = trace->samples;
+    const long long ms = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count();
+    trace->timeline.append(state, trace->passes, ms);
 }
 
 // Whether a layer the stage composes authors time samples, splines or value clips. Read from the
@@ -730,6 +989,27 @@ rememberDeviceFallback(const void* owner,
 }
 #endif
 std::atomic<std::uint64_t> gMoonRayProgressReads(0);
+// The status every MoonRay session reads as stuck in, when a test asks for one; null for none.
+std::atomic<const char*> gMoonRayStuckStatus(nullptr);
+
+// What a render reads of a MoonRay session stuck before its first frame, when a test asks for one:
+// hdMoonray's stats and convergence while it waits, whatever the session sends meanwhile.
+void
+readAsStuckForTests(const std::string& renderer,
+                    VtDictionary* stats,
+                    bool* converged)
+{
+    const char* const status = gMoonRayStuckStatus.load();
+    if (!status || !MoonRayAovs::isMoonRay(renderer)) {
+        return;
+    }
+    VtDictionary waiting;
+    waiting["renderProgressAnnotation"] = VtValue(std::string(status));
+    waiting["percentDone"] = VtValue(0.f);
+    waiting["totalClockTime"] = VtValue(0.);
+    *stats = waiting;
+    *converged = false;
+}
 std::atomic<bool> gStormTranslucentIds(true);
 
 typedef std::map<std::string, VtValue> RendererSettings;
@@ -1072,6 +1352,11 @@ struct EngineEntry {
     bool stopped = false;
     // The render settings the engine was made with: the request's, setRendererSettings()'s on top.
     std::map<std::string, VtValue> settings;
+    // The stage's rate the engine was made at: the delegate reads the scene's globals only as it
+    // populates, so a volume's velocity keeps the rate it was made with.
+    double timeCodesPerSecond = 0.;
+    // How many of the volume fields Cycles read again after a failure the renders have reported.
+    std::size_t fieldFailuresReported = 0;
     // The thread budget a MoonRay engine was made with: its Arras session takes its cores when it starts.
     int threads = 0;
     // The AOV depth is read from, and whether the delegate renders the normal AOV, which only some
@@ -2334,6 +2619,8 @@ RenderThread::makeEngine(EngineEntry& entry,
     if (entry.headlight) {
         setHeadlight(entry.engine.get());
     }
+    entry.timeCodesPerSecond = entry.stage->getStage()->GetTimeCodesPerSecond();
+    entry.fieldFailuresReported = 0;
 
     return true;
 }
@@ -2402,7 +2689,8 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     const bool settingsChanged = settings != entry.settings;
     const bool settingsInPlace = settingsChanged && entry.engine && (renderer == kRenderDelegateUtilityId) && onlyUtilityFrameSettingsDiffer(settings, entry.settings);
     const bool aovsChanged = (request.aovs != entry.aovs) || (request.builtInAovs != entry.builtInAovs);
-    const bool engineChanges = !entry.engine || rendererChanged || (request.headlight != entry.headlight) || (settingsChanged && !settingsInPlace) || budgetChanged || aovsChanged;
+    const bool rateChanged = entry.engine && cyclesRateMoved(renderer, entry.timeCodesPerSecond, entry.stage->getStage());
+    const bool engineChanges = !entry.engine || rendererChanged || (request.headlight != entry.headlight) || (settingsChanged && !settingsInPlace) || budgetChanged || aovsChanged || rateChanged;
     // A Storm engine is made and goes inside the StormGLSection, which comes after the lifecycle
     // section: see EngineLifecycle.h.
     std::optional<EngineLifecycle::Section> lifecycle;
@@ -2598,6 +2886,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
             log.reset(new MoonRayAovs::LogCapture);
         }
         std::chrono::steady_clock::time_point restarted = std::chrono::steady_clock::now();
+        const std::chrono::steady_clock::time_point traceBegan = restarted;
         if (entry.stopped) {
             engine->RestartRenderer();
             entry.stopped = false;
@@ -2621,6 +2910,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
             restartWatch.before(stats, 0);
         }
         std::string sessionFailure;
+        std::string firstMismatch;
         bool cancelled = false;
         // MoonRay shows no restart for kRestartUnseen to catch, nor a session that went silent.
         const bool watchStall = MoonRayAovs::isMoonRay(renderer);
@@ -2644,6 +2934,8 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         bool partial = false;
         ProgressStall stall;
         bool stallRemade = false;
+        // What the stalled session logged, which its remaking drops with its log.
+        std::vector<MoonRayAovs::Notice> stalledNotices;
         bool passRan = false;
         {
             std::unique_ptr<RenderCancel::Attachment> attachment(new RenderCancel::Attachment(cancel, engine));
@@ -2684,16 +2976,42 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 // delegate's word that it converged is about that render. A cancelled pass can have
                 // synced a texture it gave up on as missing, which the engine would keep: even
                 // converged, it goes.
-                const VtDictionary stats = engine->GetRenderStats();
+                VtDictionary stats = engine->GetRenderStats();
+                bool converged = engine->IsConverged();
+                readAsStuckForTests(renderer, &stats, &converged);
                 const bool restartSeen = restartWatch.after(stats, samplesOf(stats, 0));
-                const bool converged = engine->IsConverged();
                 entry.trace.samples = samplesOf(stats, 0);
                 entry.trace.resetsRequested = countOf(stats, "resetsRequested");
                 entry.trace.resetsWritten = countOf(stats, "resetsWritten");
                 entry.trace.resetsConverged = countOf(stats, "resetsConverged");
                 entry.trace.converged = converged;
+                entry.trace.memory = countOf(stats, "totalMemory");
+                entry.trace.loadSeconds = secondsOf(stats, "loadClockTime");
+                entry.trace.totalSeconds = secondsOf(stats, "totalClockTime");
+                entry.trace.status = annotationOf(stats);
+                recordTimeline(&entry.trace, traceBegan, restartSeen);
                 if (restartSeen && restartWatch.converged() && converged && !(cancel && cancel->requested())) {
-                    break;
+                    // Read again: the stats above predate the convergence.
+                    const CyclesFrameCheck check = cycles ? checkCyclesFrame(engine->GetRenderStats(), stage, request.camera, request.time, !firstMismatch.empty()) : CyclesFrameCheck();
+                    if (check.verdict == CyclesFrameCheck::eAccept) {
+                        break;
+                    }
+                    if (check.verdict == CyclesFrameCheck::eFail) {
+                        sessionFailure = cyclesMismatchError(entry.rendererName, check.mismatch);
+                        break;
+                    }
+                    if (check.verdict == CyclesFrameCheck::eRemake) {
+                        firstMismatch = check.mismatch;
+                        ++entry.trace.mismatches;
+                        if (!remakeEngine()) {
+                            return nullptr;
+                        }
+                        stall.reset();
+                        restartWatch.restartFresh();
+                        restarted = std::chrono::steady_clock::now();
+                        passRan = false;
+                        continue;
+                    }
                 }
                 // A MoonRay session that could not start or broke never converges.
                 if (log) {
@@ -2724,8 +3042,11 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                     if (stallRemade) {
                         // Handled as a broken session past the loop, once the engine is no longer
                         // attached to the cancel.
-                        sessionFailure = delegateStallError(stall.bound());
+                        sessionFailure = delegateStallError(stall.bound(), stall.waitingForEngine(), loggedErrorsOf(stalledNotices, log.get()));
                         break;
+                    }
+                    if (log) {
+                        stalledNotices = log->notices();
                     }
                     if (!remakeEngine()) {
                         return nullptr;
@@ -2843,6 +3164,12 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         if (!entry.supportWarning.empty()) {
             entry.warning = entry.supportWarning + (entry.warning.empty() ? std::string() : std::string("\n") + entry.warning);
         }
+        if (CyclesAovs::isCycles(renderer)) {
+            const std::string rejected = CyclesAovs::rejectionText(engine->GetRenderStats());
+            if (!rejected.empty()) {
+                entry.warning += (entry.warning.empty() ? std::string() : std::string("\n")) + rejected;
+            }
+        }
         if (renderer == kRenderDelegateUtilityId) {
             const VtDictionary utilityStats = engine->GetRenderStats();
             const VtDictionary::const_iterator device = utilityStats.find(kUtilityStatDevice);
@@ -2881,7 +3208,25 @@ RenderThread::renderEngine(const HydraRender::Request& request,
             if (!logged.empty()) {
                 entry.warning += (entry.warning.empty() ? std::string() : std::string("\n")) + logged;
             }
+            const std::string rejected = MoonRayAovs::rejectionText(engine->GetRenderStats());
+            if (!rejected.empty()) {
+                entry.warning += (entry.warning.empty() ? std::string() : std::string("\n")) + rejected;
+            }
             entry.errors = MoonRayAovs::errorText(stage, notices);
+        }
+        if (cycles) {
+            std::vector<std::string> lines;
+            std::vector<std::string> warnings;
+            if (!firstMismatch.empty()) {
+                lines.push_back("The " + entry.rendererName + " render was made again: " + firstMismatch + ".");
+            }
+            cyclesFieldNotes(engine->GetRenderStats(), entry.rendererName, &entry.fieldFailuresReported, &lines, &warnings);
+            for (const std::string& line : lines) {
+                entry.errors += (entry.errors.empty() ? std::string() : std::string("\n")) + line;
+            }
+            for (const std::string& line : warnings) {
+                entry.warning += (entry.warning.empty() ? std::string() : std::string("\n")) + line;
+            }
         }
     }
 
@@ -4606,6 +4951,18 @@ setRenderStatsForTests(const std::string& renderer,
     }
 }
 
+void
+setMoonRayEngineNeverReadyForTests(bool neverReady)
+{
+    gMoonRayStuckStatus = neverReady ? kMoonRayWaitingForEngine : nullptr;
+}
+
+void
+setMoonRaySceneLoadingForTests(bool loading)
+{
+    gMoonRayStuckStatus = loading ? kMoonRayLoadingScene : nullptr;
+}
+
 bool
 engineAovSettings(const void* owner,
                   const std::string& aov,
@@ -5095,6 +5452,8 @@ struct ProgressiveRender::Implementation {
     int engineThreads = 0;
     int askedThreads = -1;
     int cyclesHolder = 0;
+    // The stage's rate the engine first rendered at, 0 before: see cyclesRateMoved().
+    double engineTimeCodesPerSecond = 0.;
     // What releaseGpu() and releaseLostGpu() asked of the worker, under mutex.
     bool gpuReleaseAsked = false;
     bool lostGpuReleaseAsked = false;
@@ -5201,6 +5560,7 @@ struct ProgressiveRender::Implementation {
             rendererStopped = false;
             engineHasView = false;
             engineThroughCamera = false;
+            engineTimeCodesPerSecond = 0.;
         }
         dropped.reset();
     }
@@ -5566,6 +5926,7 @@ struct ProgressiveRender::Implementation {
             failedRenderer = id;
             failedEdits = edits;
             status.error = error;
+            status.warning.clear();
             status.active = false;
         }
         lock.unlock();
@@ -5742,6 +6103,11 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
     // render's end, a second silence fails it.
     ProgressStall sessionStall;
     bool sessionStallRemade = false;
+    // A Cycles engine whose converged frame left out what was asked is made again once; until an
+    // edit, or a frame that passes, a second such frame fails the render.
+    bool mismatchRemade = false;
+    // What the stalled session logged, which its engine's dropping drops with its log.
+    std::vector<MoonRayAovs::Notice> stalledNotices;
     bool done = false;
     bool needRestart = true;
     // The engine is being made again for the same render: the frame shown stays until the new one.
@@ -5786,6 +6152,8 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
                 }
                 failedRenderer.clear();
                 sessionStallRemade = false;
+                mismatchRemade = false;
+                stalledNotices.clear();
             }
             if (renderer != failedRenderer) {
                 status.error.clear();
@@ -5956,6 +6324,8 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
             pending = false;
             needRestart = true;
             sessionStallRemade = false;
+            mismatchRemade = false;
+            stalledNotices.clear();
         }
         if (needRestart) {
             needRestart = false;
@@ -6032,6 +6402,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
         bool lightsChanged = false;
         bool viewHeadlight = false;
         bool lightingMoved = false;
+        bool rateMoved = false;
         const std::uint64_t passEngineChanges = engineChanges.load();
         std::atomic<bool> exportCut { false };
         if (hasStage) {
@@ -6062,7 +6433,12 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
             // The lighting mode the snapshot took may have changed after the check that makes the
             // engine again for it.
             lightingMoved = engine && engineLightsKnown && (headlightFor(engineRenderer, v.headlight) != engineViewHeadlight);
-            if (stage && engine && !lightingMoved) {
+            rateMoved = engine && cyclesRateMoved(engineRenderer, engineTimeCodesPerSecond, stage);
+            if (stage && engine && !lightingMoved && !rateMoved) {
+                if (engineTimeCodesPerSecond == 0.) {
+                    // The render below is the one the delegate populates in.
+                    engineTimeCodesPerSecond = stage->GetTimeCodesPerSecond();
+                }
                 if (rendererStopped) {
                     (void)engine->RestartRenderer();
                     rendererStopped = false;
@@ -6127,6 +6503,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
                     rendered = true;
                     converged = engine->IsConverged();
                     stats = engine->GetRenderStats();
+                    readAsStuckForTests(engineRenderer, &stats, &converged);
                     if (log && !converged) {
                         // A MoonRay session that could not start or broke never converges.
                         sessionFailure = MoonRayAovs::sessionFailure(stats, log->notices());
@@ -6151,6 +6528,15 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
             lock.unlock();
             dropEngine();
             lock.lock();
+            keepFrame = true;
+            continue;
+        }
+        if (rateMoved) {
+            const bool lit = headlit;
+            lock.unlock();
+            dropEngine();
+            lock.lock();
+            carriedHeadlight = lit;
             keepFrame = true;
             continue;
         }
@@ -6197,6 +6583,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
             }
             continue;
         }
+        status.warning = CyclesAovs::isCycles(engineRenderer) ? CyclesAovs::rejectionText(stats) : std::string();
         if (readsRestart) {
             firstPass = false;
             restartWatch.before(before, cap);
@@ -6223,10 +6610,11 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
             }
             if (stalled) {
                 if (sessionStallRemade) {
-                    fail(lock, workingRenderer, delegateStallError(sessionStall.bound()), workingEdits);
+                    fail(lock, workingRenderer, delegateStallError(sessionStall.bound(), sessionStall.waitingForEngine(), loggedErrorsOf(stalledNotices, log.get())), workingEdits);
                     continue;
                 }
                 sessionStallRemade = true;
+                stalledNotices = log ? log->notices() : std::vector<MoonRayAovs::Notice>();
                 const bool lit = headlit;
                 lock.unlock();
                 dropEngine();
@@ -6252,7 +6640,41 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
         // stopped short of the cap, once it converged and held still. A delegate's word alone is
         // not enough: Cycles marks its buffers converged when a reset cuts a render short.
         const bool atCap = (cap > 0) && (samples >= cap);
-        const bool finished = restartSeen && converged && restartWatch.converged() && (atCap || (samples < 0) || (now - stallSince >= kConvergedStall));
+        bool finished = restartSeen && converged && restartWatch.converged() && (atCap || (samples < 0) || (now - stallSince >= kConvergedStall));
+        if (finished && CyclesAovs::isCycles(engineRenderer)) {
+            CyclesFrameCheck check;
+            lock.unlock();
+            {
+                std::lock_guard<std::mutex> l(engineMutex);
+                if (engine && workerStage) {
+                    // Read again: the pass's stats predate the convergence.
+                    check = checkCyclesFrame(engine->GetRenderStats(), workerStage->getStage(), v.camera, v.time, mismatchRemade);
+                }
+            }
+            lock.lock();
+            if (quit) {
+                break;
+            }
+            if (generation != passGeneration) {
+                continue;
+            }
+            if (check.verdict == CyclesFrameCheck::eFail) {
+                fail(lock, workingRenderer, cyclesMismatchError(rendererName, check.mismatch), workingEdits);
+                continue;
+            }
+            if (check.verdict == CyclesFrameCheck::eRemake) {
+                mismatchRemade = true;
+                const bool lit = headlit;
+                lock.unlock();
+                dropEngine();
+                lock.lock();
+                carriedHeadlight = lit;
+                ++status.mismatchRemakes;
+                keepFrame = true;
+                continue;
+            }
+            finished = check.verdict == CyclesFrameCheck::eAccept;
+        }
         // Natron Utility's tiles land in no order and count no samples the viewer reads, so its frame is
         // a picture once a whole sample per pixel has landed, and again as each later one lands.
         const bool wholeFrames = engineRenderer == kRenderDelegateUtilityId;
@@ -6306,6 +6728,8 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
         done = finished && publish;
         if (done) {
             sessionStallRemade = false;
+            mismatchRemade = false;
+            stalledNotices.clear();
         }
         status.converged = done;
         if (publish && listener) {

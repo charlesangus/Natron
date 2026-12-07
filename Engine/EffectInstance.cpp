@@ -7751,7 +7751,7 @@ EffectInstance::getDownstreamOutputs(std::list<OutputEffectInstance*>* outputNod
 
     assert(node);
     const NodeGroup* isGroup = dynamic_cast<const NodeGroup*>(this);
-    if (isGroup) {
+    if (isGroup && isGroup->isPassThrough()) {
         NodesList inputOutputs;
         isGroup->getInputsOutputs(&inputOutputs, false);
         for (NodesList::iterator it = inputOutputs.begin(); it != inputOutputs.end(); ++it) {
@@ -7962,7 +7962,8 @@ isFrameVaryingOrAnimated_impl(const EffectInstance* root,
         // Inserted as false before walking the inputs so a node reached again while its inputs are still being walked does not loop.
         Memo::iterator slot = memo.insert(std::make_pair(node, false)).first;
         const bool own = isFrameVaryingOrAnimatedOwn(node);
-        stack.push_back(Frame { node, holder, slot, 0, own ? 0 : node->getNInputs(), own });
+        const bool walkInputs = !own && !node->isOutputTimeInvariantWhateverInputs();
+        stack.push_back(Frame { node, holder, slot, 0, walkInputs ? node->getNInputs() : 0, own });
     };
 
     push(root, EffectInstancePtr());

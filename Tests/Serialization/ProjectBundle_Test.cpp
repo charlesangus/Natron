@@ -1108,6 +1108,47 @@ TEST_F(ProjectSaveTest, ASaveAskedForDuringAnAutoSaveRunsAfterIt)
     EXPECT_EQ(std::string("auto-save released\nsave\n"), QString::fromUtf8(log.readAll()).toStdString());
 }
 
+TEST_F(ProjectSaveTest, AnAutoSaveRequestedBeforeAUserSaveIsSkipped)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    ProjectPtr project = getApp()->getProject();
+    const QString name = QString::fromUtf8("saved.ntpz");
+    const QString autoSavePath = dir.filePath(QString::fromUtf8("saved.ntpz.autosave"));
+
+    const U64 requested = project->getSaveGeneration();
+    QString savedPath;
+    ASSERT_TRUE(project->saveProject(dir.path() + QLatin1Char('/'), name, &savedPath));
+    ASSERT_TRUE(project->isSaveUpToDate());
+
+    EXPECT_FALSE(project->saveProject_imp(dir.path(), name, true, true, 0, requested));
+    EXPECT_TRUE(project->isSaveUpToDate());
+    EXPECT_FALSE(QFile::exists(autoSavePath));
+
+    EXPECT_TRUE(project->saveProject_imp(dir.path(), name, true, true, 0, project->getSaveGeneration()));
+    EXPECT_TRUE(QFile::exists(autoSavePath));
+}
+
+TEST_F(ProjectSaveTest, AnAutoSaveRequestedBeforeALoadIsSkipped)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    ProjectPtr project = getApp()->getProject();
+    const QString name = QString::fromUtf8("loaded.ntpz");
+    const QString autoSavePath = dir.filePath(QString::fromUtf8("loaded.ntpz.autosave"));
+    QString savedPath;
+    ASSERT_TRUE(project->saveProject(dir.path() + QLatin1Char('/'), name, &savedPath));
+    project->reset(false, true);
+
+    const U64 requested = project->getSaveGeneration();
+    ASSERT_TRUE(project->loadProject(dir.path() + QLatin1Char('/'), name, false, false));
+    ASSERT_TRUE(project->isSaveUpToDate());
+
+    EXPECT_FALSE(project->saveProject_imp(dir.path(), name, true, true, 0, requested));
+    EXPECT_TRUE(project->isSaveUpToDate());
+    EXPECT_FALSE(QFile::exists(autoSavePath));
+}
+
 TEST(ProjectBundle, TheMembersMayBeAtTheTopOrInAnyOneFolder)
 {
     const ProjectBundleWriter writer = makeWriter("2026-10-22T10:00:00Z");

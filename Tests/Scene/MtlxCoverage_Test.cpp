@@ -25,6 +25,9 @@
 
 #include "Global/Macros.h"
 
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -41,6 +44,9 @@
 
 #include "Engine/Nodes/Scene/Mtlx/MtlxBackend.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxLibrary.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxMoonRayBackend.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxMoonRayExpansions.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxMoonRaySurfaces.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxSceneIndex.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxTranslator.h"
 
@@ -89,6 +95,58 @@ listPath(const std::string& context)
     return std::string(NATRON_TESTS_FIXTURES_DIR) + "/mtlx/coverage-" + context + ".json";
 }
 
+// The MoonRay backend maps these directly with an expansion that always fails, so that a material
+// using one falls back with the reason in its warning. supports() only sees the mapping, so they
+// are moved to the unsupported side here. ND_surface is not among them: it fails only when nothing
+// upstream is a lama lobe or emission, and translates otherwise.
+void
+addAlwaysFailing(const MtlxBackend& backend,
+                 Unsupported* unsupported,
+                 std::vector<std::string>* supported)
+{
+    if (backend.context() != kMtlxMoonRayContext) {
+        return;
+    }
+    Unsupported failing;
+    for (const MtlxMoonRayUnsupportedSurface& surface : mtlxMoonRayUnsupportedSurfaces()) {
+        failing[surface.nodeDef] = surface.reason;
+    }
+    for (const MaterialX::NodeDefPtr& nodeDef : MtlxLibrary::standard().document()->getNodeDefs()) {
+        const std::string type = nodeDef->getType();
+        if (type == "string" || type == "filename") {
+            failing[nodeDef->getQualifiedName(nodeDef->getName())] = kMtlxMoonRayNoStringBinding;
+        }
+    }
+    std::vector<std::string> remaining;
+    for (const std::string& name : *supported) {
+        const auto entry = failing.find(name);
+        if (entry == failing.end()) {
+            remaining.push_back(name);
+        } else {
+            (*unsupported)[name] = entry->second;
+        }
+    }
+    supported->swap(remaining);
+}
+
+// With no DSO on RDL2_DSO_PATH the backend translates almost nothing, which says nothing about its
+// list.
+bool
+moonRayClassesOrSkip()
+{
+    if (!mtlxMoonRayInstalledShaderClasses().empty()) {
+        return true;
+    }
+    const char* reason = "RDL2_DSO_PATH holds no MoonRay ND_* shader, so the MoonRay backend is not checked";
+    const char* require = std::getenv("NATRON_TEST_REQUIRE_MOONRAY");
+    if (require && (std::strcmp(require, "1") == 0)) {
+        ADD_FAILURE() << "NATRON_TEST_REQUIRE_MOONRAY=1 but " << reason;
+    } else {
+        std::printf("[  SKIPPED ] %s\n", reason);
+    }
+    return false;
+}
+
 bool
 loadList(const std::string& path,
          Unsupported* list)
@@ -122,6 +180,7 @@ unsupportedNodeDefs(const MtlxBackend& backend,
             result[name] = support.reason;
         }
     }
+    addAlwaysFailing(backend, &result, supported);
     return result;
 }
 
@@ -240,6 +299,9 @@ TEST(MtlxCoverage, RegisteredBackendsMatchTheirKnownUnsupportedLists)
     for (const std::string& renderer : MtlxSceneIndex::registeredRenderers()) {
         const std::shared_ptr<const MtlxBackend> backend = MtlxSceneIndex::makeBackend(renderer);
         if (!backend) {
+            continue;
+        }
+        if ((backend->context() == kMtlxMoonRayContext) && !moonRayClassesOrSkip()) {
             continue;
         }
         const std::string list = listPath(backend->context());

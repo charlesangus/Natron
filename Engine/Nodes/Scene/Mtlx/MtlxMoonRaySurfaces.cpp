@@ -364,6 +364,19 @@ lamaEmissionTable()
 }
 
 const Table&
+surfaceUnlitTable()
+{
+    static const Table table = {
+        { "emission", "emission", Conversion::Computed, "times emission_color; shown when not 0", false },
+        { "emission_color", "emission", Conversion::Computed, "times emission", false },
+        { "transmission", "", Conversion::Dropped, "DwaBaseMaterial has no transparency that does not refract", true },
+        { "transmission_color", "", Conversion::Dropped, "DwaBaseMaterial has no transparency that does not refract", true },
+        { "opacity", "presence", Conversion::Direct, "", false },
+    };
+    return table;
+}
+
+const Table&
 surfaceConstructorTable()
 {
     static const Table table = {
@@ -1243,6 +1256,17 @@ expandLamaEmission(MtlxExpansion& e, const std::set<std::string>& classes)
     return b.finish();
 }
 
+bool
+expandSurfaceUnlit(MtlxExpansion& e, const std::set<std::string>& classes)
+{
+    Builder b(e, classes);
+    b.applyDirect(surfaceUnlitTable());
+    b.emission(b.get("emission_color"), b.get("emission"));
+    b.set("show_diffuse", flag(false));
+    b.set("show_specular", flag(false));
+    return b.finish();
+}
+
 const MtlxNode*
 upstreamMaterial(const MtlxExpansion& e, const char* input, bool* connected)
 {
@@ -1341,6 +1365,7 @@ surfaceMappings()
         { "ND_lama_translucent", lamaTranslucentTable, expandLamaTranslucent },
         { "ND_lama_sheen", lamaSheenTable, expandLamaSheen },
         { "ND_lama_emission", lamaEmissionTable, expandLamaEmission },
+        { "ND_surface_unlit", surfaceUnlitTable, expandSurfaceUnlit },
     };
     return mappings;
 }

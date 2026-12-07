@@ -35,6 +35,7 @@
 #include <fstream>
 #include <list>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -54,6 +55,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
+#include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/MoonRayAovs.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDRead.h"
@@ -468,4 +470,56 @@ TEST_F(USDRenderMoonRayMtlxShadersTest, GoldenImageReadsATiledFile)
     EXPECT_GT(rightR, 3.f * rightB) << "the ramp half renders (" << rightR << ", " << rgba.pixels[right + 1] << ", " << rightB << ")";
 
     ProjectionTestUtils::matchGoldenCrop(rgba, RectI(0, 0, kSize, kSize), kGoldenImageFile);
+}
+
+// A solid texture in the live texture store under a URI of its own, so that a scene naming it reads
+// this texture and no other.
+TEST_F(USDRenderMoonRayMtlxShadersTest, ALiveTextureOnAnImageFollowsItsSource)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    struct Solid {
+        const char* name;
+        float red;
+        float blue;
+    };
+    const Solid solids[2] = { { "RedTex", 1.f, 0.f }, { "BlueTex", 0.f, 1.f } };
+    float centre[2][3] = {};
+    for (int n = 0; n < 2; ++n) {
+        std::shared_ptr<LiveTextureBuffer> buffer = LiveTextureBuffer::create(4, 4);
+        ASSERT_TRUE(bool(buffer));
+        for (int y = 0; y < 4; ++y) {
+            float* row = buffer->getRow(y);
+            for (int x = 0; x < 4; ++x) {
+                row[4 * x + 0] = solids[n].red;
+                row[4 * x + 1] = 0.f;
+                row[4 * x + 2] = solids[n].blue;
+                row[4 * x + 3] = 1.f;
+            }
+        }
+        const std::string uri = LiveTextureSource::makeUri(solids[n].name, "rgba", 0x5eedULL + (unsigned long long)n);
+        LiveTextureStore::instance().insert(uri, buffer);
+        const std::string scene = writeScene(n ? "mtlx-live-image-b.usda" : "mtlx-live-image-a.usda", imageFileScene(uri));
+        ASSERT_FALSE(scene.empty());
+        NodePtr render = createGraph(scene);
+        ASSERT_TRUE(bool(render));
+        std::vector<RenderedPlane> planes;
+        std::string error;
+        // Bypassing the caches would empty the store before the render reads it.
+        const bool ok = renderNodePlanesDirect(render, 1., ViewIdx(0), 0, RectI(0, 0, kSize, kSize),
+                                               std::list<ImageLayerDesc>(1, ImageLayerDesc::getRGBAComponents()), &planes, &error, false);
+        EXPECT_TRUE(ok) << error;
+        ASSERT_TRUE(ok && (planes.size() == 1u) && (planes[0].pixels.size() == (std::size_t)kSize * kSize * 4));
+        EXPECT_FALSE(render->hasPersistentMessage()) << messageOf(render);
+        const std::size_t i = pixel(kCentre, kCentre) * 4;
+        for (int c = 0; c < 3; ++c) {
+            centre[n][c] = planes[0].pixels[i + c];
+        }
+        LiveTextureStore::instance().clear();
+    }
+    EXPECT_GT(centre[0][0], 0.05f);
+    EXPECT_GT(centre[0][0], 5.f * centre[0][2]) << "the first texture renders (" << centre[0][0] << ", " << centre[0][1] << ", " << centre[0][2] << ")";
+    EXPECT_GT(centre[1][2], 0.05f);
+    EXPECT_GT(centre[1][2], 5.f * centre[1][0]) << "the second texture renders (" << centre[1][0] << ", " << centre[1][1] << ", " << centre[1][2] << ")";
 }

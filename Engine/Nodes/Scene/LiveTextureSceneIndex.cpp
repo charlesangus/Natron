@@ -199,8 +199,19 @@ fileParameter(const TfToken& type)
         { TfToken("ImageNormalMap"), TfToken("tangent_space_normal_texture") },
     };
     const std::map<TfToken, TfToken>::const_iterator found = files.find(type);
+    if (found != files.end()) {
+        return &found->second;
+    }
+    // MaterialX's image nodes come in one id per value type, so they match by prefix.
+    static const TfToken materialXFile("file");
+    const std::string& id = type.GetString();
+    for (const char* prefix : { "ND_image_", "ND_tiledimage_" }) {
+        if (id.compare(0, std::strlen(prefix), prefix) == 0) {
+            return &materialXFile;
+        }
+    }
 
-    return (found == files.end()) ? nullptr : &found->second;
+    return nullptr;
 }
 
 // The Cycles image nodes whose colour space and alpha are their own sockets, not the

@@ -908,7 +908,9 @@ SceneGraphUnfolder::progressText(const Progress& progress)
                     .arg(groupedCountText(progress.unloaded, QT_TRANSLATE_NOOP("SceneGraphUnfolder", "1 unloaded payload"), QT_TRANSLATE_NOOP("SceneGraphUnfolder", "%1 unloaded payloads")));
     }
     if ((progress.mode != eModeFoldBelow) && (progress.loading > 0)) {
-        text += trUnfolder(QT_TRANSLATE_NOOP("SceneGraphUnfolder", "; %1 still loading, not walked below"))
+        const char* suffix = (progress.mode == eModeUnfoldSelected) ? QT_TRANSLATE_NOOP("SceneGraphUnfolder", "; %1 still loading")
+                                                                    : QT_TRANSLATE_NOOP("SceneGraphUnfolder", "; %1 still loading, not walked below");
+        text += trUnfolder(suffix)
                     .arg(groupedCountText(progress.loading, QT_TRANSLATE_NOOP("SceneGraphUnfolder", "1 payload"), QT_TRANSLATE_NOOP("SceneGraphUnfolder", "%1 payloads")));
     }
     if (progress.cancelled) {

@@ -34,6 +34,7 @@ import traceback
 sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
 
 POLL_TIMEOUT_S = 20.0
+PANEL_WIDTH_BUDGET = 520
 STARTUP_TIMEOUT_S = 60.0
 SETTLE_MS = 400
 GRID_COLUMNS = 24
@@ -315,6 +316,10 @@ try:
         p = panel()
         report("NOTE panel %dx%d, scene view %dx%d" % (p.width(), p.height(), view().width(), view().height()))
         report("NOTE panel minimumSizeHint width %d" % p.minimumSizeHint().width())
+        check(p.minimumSizeHint().width() <= PANEL_WIDTH_BUDGET,
+              "the panel's minimumSizeHint is at most %d px wide (got %d)" % (PANEL_WIDTH_BUDGET, p.minimumSizeHint().width()))
+        inspector_tabs = child(QTabWidget, "sceneGraphInspectorTabs")
+        check(inspector_tabs is not None and inspector_tabs.usesScrollButtons(), "the inspector tab bar scrolls instead of widening the panel")
         report("NOTE panel rows' minimumSizeHint widths: %s" % "; ".join(row_widths(p)))
         check(bool(p.property("natronSceneGraphHasScene")), "natronSceneGraphHasScene is set")
         check(str(p.property("natronSceneGraphNode")) == usd.getScriptName(),

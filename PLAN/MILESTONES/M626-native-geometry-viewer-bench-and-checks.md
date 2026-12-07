@@ -27,7 +27,7 @@ Last member of F41 - Native Geometry Scene Index. Prove the cutover: no flash fr
   - approach: one script covering prim, marquee and component pick, selection tint, display highlight, framing, prim handles, GeoDisplay guides, and a Storm → Cycles → Storm switch with native points visible in each.
   - verify: the script passes under Xvfb and in the remote GUI checks (`build.sh --gui`).
   - size: M
-- [ ] M626.P1.T3 — Before/after drag bench on the N100
+- [x] M626.P1.T3 — Before/after drag bench on the N100
   - files: new `tools/bench/geo_viewer_drag_bench.py`, reusing `tools/bench/edit_latency_bench.py` and `tools/bench/geo_scale.py`
   - approach: one command takes two AppImages (main and the Feature). It runs a GeoTransform drag on a Box, a 1M-point and a 5M-point mesh, plus a GeoScatter count drag, and records p95 step-to-screen latency and the USD resync count per step. It writes a table to the report.
   - verify: the bench runs end to end on the N100 within the 30 min budget and prints both columns.
@@ -45,6 +45,12 @@ Last member of F41 - Native Geometry Scene Index. Prove the cutover: no flash fr
   - verify: a unit test that a points-only update of a served mesh dirties only `primvars/points`, and the bench table shows the locator counts.
   - size: M
 
+- [ ] M626.P1.T6 — Points-only steps cost O(points), with timing spans
+  - files: `Engine/Nodes/Geometry/GeoUsdConvert.cpp` (`adoptUnchangedPartitions`, `buildValues`, `computeSignature`), `Engine/Nodes/Geometry/GeoSceneIndex.cpp` (`update`), `Gui/SceneDrawTiming.h`, `Gui/SceneViewport.cpp`, `Gui/GeoDisplay.cpp`
+  - approach: the T3 bench put translate drags 1.22–1.27x slower at p95 than main (box, 1M, 5M), with exactly one points+extent dirty per step. Reuse the previous VtArrays for every property whose source columns share pages with the previous detail (topology, normals, st, other primvars), so only changed arrays are rebuilt; compare by identity before element-wise; replace the per-vertex signature vectors with column page identity. Add env-gated timing spans (NATRON_DRAW_STATE_TIMING) around editStage and inside GeoSceneIndex::update to split edit cost from Storm sync/draw.
+  - verify: unit tests that a points-only update reuses unchanged arrays (identical VtArray data pointers) and still serves exactly the new points; the T3 bench rerun meets the gate (never slower, faster at 1M+).
+  - size: L
+
 **Verification gate:** M626.P1.T1 and T2 pass under Xvfb and in the remote GUI checks. The bench shows p95 step-to-screen is never worse than main at any size and clearly faster at 1M points and above, and points-only steps send only `primvars/points` dirties, with no resync. Bench table, coverage results and screenshots go to the user at F41 - Native Geometry Scene Index's UAT.
 
 ## Decisions
@@ -53,3 +59,4 @@ Last member of F41 - Native Geometry Scene Index. Prove the cutover: no flash fr
 - 2026-12-07 (natron-executor-4): a translate that leaves the old bounds dirties `extent` along with `primvars/points`, and that is correct, since the extent changed. The gate's 'only `primvars/points` dirties' is read as points, or points plus extent, with no xform, topology or other dirties and no prim added or removed. The bench verdict and `natronGeoIndexDirtied` (pointsOnly, pointsAndExtent, xform, topology, other) report it that way.
 - 2026-12-07 (natron-executor-4): gate g2 (run 47758690645) passed its Test job, including T5's GeoSceneIndex dirty-count tests. GUI-only gate g3 (run 47764197229, g2's AppImage, scripts at bc48e550d5) passed both scripts: m626_geo_drag_coverage 25 checks, m626_geo_viewer_features 90. T1 still needs its negative check on a forced blank frame.
 - 2026-12-07 (natron-executor-4, T1 verify): the first negative run (a build blanking every 5th fresh present) failed translate only, because the scatter scenes were ~4% points and the band was absolute. The check now judges geometry coverage g = 1 − background against [0.6·min, max/0.6] of the before/after frames, frames the scatter, needs 10 or more fresh frames per drag, and always logs every frame. Positive GUI-only run g4 (from g2 run 47758690645) passed with 37-44 fresh frames per drag. Negative run n2 (from run 47765033393) failed all three drags, with 8-9 blank frames each.
+- 2026-12-07 — T3 bench (N100, llvmpipe, 2x10 steps), p95 ms main→feature: box 588→740 (1.26x), 1M 5385→6845 (1.27x), 5M 27381→33352 (1.22x), scatter 2901→2914 (same); points-only verdict PASS at every translate size. Fails the never-slower bar; T6 added. Report build/m626-bench/t3b.

@@ -1,5 +1,13 @@
 ## Pending
 
+### 2026-12-07T08:30:00Z — change-request
+- refs: F39
+- New milestone in E3, after F39 - Edge Extend Family lands: "Edge Mask On The GPU For Every Fill Node". M756 - EdgePush GPU Edge Mask added `StagedImageEffect::opPassesSourceLayer` and a GPU edge-mask path for EdgePush only. EdgeClamp, EdgeSmear, EdgePushVector and EdgeDistort still render their `edge.mask` plane on the CPU, which now matters because the Edge Mask Layer defaults to edge.mask (user, 2026-12-07). Give each the same hook override, a recorder using `recordEdgeMaskGpu`, and mask-plane CPU/GPU parity tests (F39 PR #606 review finding 2).
+
+### 2026-12-07T08:31:00Z — change-request
+- refs: F39
+- New small milestone in E3: "Edge Fill Sizes Respect Pixel Aspect". F39 PR #606 review finding 9: the edge-extend nodes' pixel sizes (erode, blur, push length) ignore the input's pixel aspect ratio, so anamorphic plates extend unevenly. Scale horizontal sizes by the PAR on CPU and GPU in every fill node and EdgeDetail, with tests on a 2:1 PAR plate. This changes output on anamorphic plates.
+
 ### 2026-12-07T01:30:00Z — change-request
 - refs: M766
 - New milestone (E23), "Roto Shape Creation Scaling": building 500 Roto shapes through the API takes ~20 s in release and ~100 s in debug (measured as per-test setup in `Tests/RotoHoverHitTest_Test.cpp` / `RotoOverlayDrawSpeed_Test`, M766 - Roto Overlay Draw Speed). Per shape: two internal nodes (OFX Roto effect + native Merge, `Engine/RotoDrawableItem.cpp:243,288`); `RotoLayer::addItem` → `refreshRotoPaintTree` reconnects every item on each insert (`Engine/RotoLayer.cpp:256`, `Engine/RotoContext.cpp:3585`), each via `findPreviousOfItemInLayer` copying the whole item list (`RotoDrawableItem.cpp:433`) — ~4e7 list-node copies over 500 inserts; `retargetRotoPaintTree` walks the tree per insert; `generateUniqueName` (`Engine/RotoCurveContext.cpp:453`) tries Name1, Name2… each searching all items (~2e7 locked compares); `selectInternal` refreshes proxy knobs/transform ties over the whole selection per select (`RotoCurveContext.cpp:1302`), quadratic for select-all. Goal: linear-time creation/selection (batch the tree refresh, O(1) neighbour lookup, counter-based unique names, one refresh per selection change), with a scaling test. Then shrink the M766 RotoHoverSpeed* timing targets' setup (each ~100 s in debug PR CI today).

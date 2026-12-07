@@ -176,7 +176,7 @@ Member of F43 - USD Asset Pipeline: branches off and merges into `feature/f43-us
 
 ## Phase 585.3: Thumbnails
 
-- [ ] M585.P3.T1 — Lazy thumbnail loader with placeholders
+- [x] M585.P3.T1 — Lazy thumbnail loader with placeholders
   - files: `Gui/AssetGalleryThumbnails.{h,cpp}` (new), `Gui/AssetGalleryModel.cpp`, `Gui/Resources/Images/assetGallery*.png` (placeholders: USD, USDZ, component, broken), `Tests/AssetGalleryThumbnails_Test.cpp`, `Tests/CMakeLists.txt` (`GuiTests_SOURCES`)
   - approach:
     - Requests: `data(DecorationRole)` requests (path, mtime, bucket) and returns a placeholder until the image arrives.
@@ -272,3 +272,4 @@ Member of F43 - USD Asset Pipeline: branches off and merges into `feature/f43-us
 - 2026-12-07 — **Refresh: root and sidecar watcher, rescan on show, manual Refresh (planner):** watching every subfolder of a large library exhausts inotify watches. Root-level changes and teammates' tags arrive by themselves, and deeper changes need F5.
 - 2026-12-07 — **Roots in Preferences (planner):** roots are an app-wide multi-path knob like the PyPlugs search path, so every project sees the same libraries. Project-relative roots are out.
 - 2026-12-07 — **Drop semantics (planner):** one USDReference per asset, named after it so its default prim is `/<asset>`. File goes through `Project::simplifyPath`, so a project path is used when one applies. A drop places nodes unconnected at the cursor; double-click auto-connects. A multi-asset drop is one undo step.
+- 2026-12-07 — P3 (implementer): placeholders are drawn in code (no PNG assets); open follow-ups for review: a plain file's sibling thumbnail is keyed on the asset's mtime, and Qt's default 256 MB image-allocation limit may report >8k thumbnails as broken (Scope wants them decoded at the scaled size).

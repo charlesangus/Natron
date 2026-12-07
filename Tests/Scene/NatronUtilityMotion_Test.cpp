@@ -1209,4 +1209,70 @@ TEST(NatronUtilityMotionDelegate, EachRasterMotionBlurModeIsTheOneTheGpuDraws)
     EXPECT_EQ(analyticFrames, render.stat(kUtilityStatAnalyticFrames)) << "Per Pass drew from analytic lists";
     EXPECT_EQ(std::string(), render.textStat(kUtilityStatAnalyticMode));
 }
+
+// The stripe crosses 8 pixels in the shutter. Two real steps alone would leave it at two places a pixel wide each; the
+// fill spreads each over its half of the move, so the smear covers most of its 8 pixels and keeps the stripe's alpha.
+TEST(NatronUtilityMotionDelegate, ApproximateDrawsItsRealStepsAndSpreadsEachAlongTheMotion)
+{
+    MotionGpuRuntime runtime;
+
+    GPUTEST_DEVICE_OR_SKIP(runtime.unavailable.empty(), runtime.unavailable);
+
+    const std::string missing = runtime.missingSupport();
+
+    if (!missing.empty()) {
+        GPUTEST_SKIP() << missing;
+    }
+
+    const std::string moving = stage(std::string("    point3f[] points = ") + kStripePoints + "\n"
+                                                                                              "    double3 xformOp:translate.timeSamples = { 1: (-4, 0, 0), 2: (4, 0, 0) }\n"
+                                                                                              "    uniform token[] xformOpOrder = [\"xformOp:translate\"]\n");
+    MotionRender render(moving, GfVec2d(0., 1.), 1, 2, 0, kUtilityDeviceGpu);
+
+    render.setSetting(kUtilitySettingRenderMode, VtValue(TfToken(kUtilityRenderModeRaster)));
+    render.setSetting(kUtilitySettingRasterSamples, VtValue(32));
+    render.setSetting(kUtilitySettingRasterMotionBlurMode, VtValue(TfToken(kUtilityRasterMotionBlurApproximate)));
+    render.setSetting(kUtilitySettingRealSteps, VtValue(2));
+    render.render(1.);
+
+    const std::string warning = render.textStat(kUtilityStatWarning);
+
+    if (warning.find("rendered in Ray mode") != std::string::npos) {
+        GPUTEST_SKIP() << warning;
+    }
+
+    const std::size_t frames = render.stat(kUtilityStatApproximateFrames);
+
+    ASSERT_LE(1u, frames) << "the frame drew every pass";
+    EXPECT_EQ(2u * frames, render.stat(kUtilityStatApproximateSteps));
+    EXPECT_EQ(2u * frames, render.stat(kUtilityStatApproximateFills));
+    EXPECT_EQ(0u, render.stat(kUtilityStatApproximateFallbacks));
+    EXPECT_EQ(0u, render.stat(kUtilityStatAnalyticFrames));
+
+    double sum = 0.;
+    float most = 0.f;
+    int covered = 0;
+
+    for (int x = 0; x < kSize; ++x) {
+        const float alpha = render.alphaAt(x);
+
+        sum += alpha;
+        most = std::max(most, alpha);
+        covered += alpha > 0.03f ? 1 : 0;
+    }
+    EXPECT_NEAR(1., sum, 0.25) << "the fill added to or took from the stripe";
+    EXPECT_LE(6, covered) << "the steps were not spread along the motion";
+    EXPECT_GT(0.6f, most) << "a step was left where it was drawn";
+
+    MotionRender still(moving, GfVec2d(0., 0.), 1, 2, 0, kUtilityDeviceGpu);
+
+    still.setSetting(kUtilitySettingRenderMode, VtValue(TfToken(kUtilityRenderModeRaster)));
+    still.setSetting(kUtilitySettingRasterSamples, VtValue(32));
+    still.setSetting(kUtilitySettingRasterMotionBlurMode, VtValue(TfToken(kUtilityRasterMotionBlurApproximate)));
+    still.setSetting(kUtilitySettingRealSteps, VtValue(2));
+    still.render(1.);
+    EXPECT_EQ(0u, still.stat(kUtilityStatApproximateFrames)) << "a closed shutter drew approximately";
+    EXPECT_LT(0.9f, still.alphaAt(kRestPixel - 4)) << "a closed shutter did not draw the frame at the shutter's opening";
+    EXPECT_GT(0.1f, still.alphaAt(kRestPixel)) << "the closed shutter's frame is smeared";
+}
 #endif // NATRON_HAVE_GPU

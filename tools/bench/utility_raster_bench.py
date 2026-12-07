@@ -70,8 +70,10 @@
 #   BENCH_PROFILE_REPORT  a profile JSON-lines file: prints its per-stage tables and fits; needs no Natron
 #   BENCH_ANALYTIC     the Tests binary (build/release/Tests/Tests): runs its BenchAnalyticRasterQualityAndCost
 #                      test, which draws four scenes as Raster frames a pass a time at 32 and 64 passes and from
-#                      analytic lists of 4 and 8 slots at 32 and 64 passes, against a frame drawn a pass a time at
-#                      many passes, then prints each record and tables them; needs no Natron. With
+#                      analytic lists of 4 and 8 slots at 32 and 64 passes, and approximately from 4 and 8 real
+#                      steps spread along their motion, against a frame drawn a pass a time at many passes, then
+#                      prints each record and tables them, the shaded column an approximate mode's real steps;
+#                      needs no Natron. With
 #                      NATRON_UTILITY_PROFILE unset the renderer's profile goes to a temporary file, so the records
 #                      carry GPU time and stages. NATRON_UTILITY_RASTER_BENCH_FULL=1 makes it HD frames against a
 #                      1024-pass reference. Modes are the lines of benchModes() in the test. Exits 3 when the test
@@ -1171,6 +1173,9 @@ def analytic_table(records):
             log("%s, %s: %d frames drawn a pass a time, not from lists%s" % (
                 r["scene"], r["mode"], r["analytic_frames_fallen_back"],
                 " (" + "; ".join(reasons) + ")" if reasons else ""))
+        elif r.get("approximate_fallbacks"):
+            log("%s, %s: %d frames drawn a pass a time, not in approximate steps" % (
+                r["scene"], r["mode"], r["approximate_fallbacks"]))
         elif r["slots"] and r["fallback_tiles"]:
             log("%s, %s: %d of %d tiles drawn a pass a time (%d overflowed, %d reached the near plane)" % (
                 r["scene"], r["mode"], r["fallback_tiles"], r["tiles"], r["overflow_tiles"], r["near_plane_tiles"]))

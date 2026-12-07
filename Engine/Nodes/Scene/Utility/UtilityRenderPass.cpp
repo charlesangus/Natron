@@ -639,7 +639,7 @@ analyticRasterSettings(const HdRenderDelegate& delegate)
     const std::string mode = modeValue.IsEmpty() ? std::string(kUtilityRasterMotionBlurPerPass) : deviceSettingText(modeValue);
 
     analytic.requested = true;
-    if (mode == kUtilityRasterMotionBlurPerPass) {
+    if (mode == kUtilityRasterMotionBlurPerPass || mode == kUtilityRasterMotionBlurApproximate) {
         return analytic;
     }
     if (mode == kUtilityRasterMotionBlurAnalytic) {
@@ -653,7 +653,7 @@ analyticRasterSettings(const HdRenderDelegate& delegate)
     } else if (mode == kUtilityRasterMotionBlurAnalyticCoarse) {
         analytic.shading = WavefrontAnalyticShading::Coarse;
     } else {
-        throw std::runtime_error("The Utility renderer's raster motion blur mode must be " kUtilityRasterMotionBlurPerPass ", " kUtilityRasterMotionBlurAnalytic ", " kUtilityRasterMotionBlurAnalyticMiddle ", " kUtilityRasterMotionBlurAnalyticEnds ", " kUtilityRasterMotionBlurAnalyticBuckets " or " kUtilityRasterMotionBlurAnalyticCoarse ", not \"" + mode + "\"");
+        throw std::runtime_error("The Utility renderer's raster motion blur mode must be " kUtilityRasterMotionBlurPerPass ", " kUtilityRasterMotionBlurAnalytic ", " kUtilityRasterMotionBlurAnalyticMiddle ", " kUtilityRasterMotionBlurAnalyticEnds ", " kUtilityRasterMotionBlurAnalyticBuckets ", " kUtilityRasterMotionBlurAnalyticCoarse " or " kUtilityRasterMotionBlurApproximate ", not \"" + mode + "\"");
     }
     analytic.slotCount = static_cast<std::uint32_t>(std::max(1, intSetting(delegate.GetRenderSetting(TfToken(kUtilitySettingAnalyticSlots)), kUtilityDefaultAnalyticSlots)));
     if (analytic.shading == WavefrontAnalyticShading::Buckets) {
@@ -670,7 +670,36 @@ analyticRasterSettings(const HdRenderDelegate& delegate)
     return analytic;
 }
 
+// The real steps of Raster Motion Blur Mode Approximate (Fast), 0 in every other mode, so that changing Real Steps
+// in them does not restart the frame.
+int
+approximateRasterSteps(const HdRenderDelegate& delegate)
+{
+    const VtValue modeValue = delegate.GetRenderSetting(TfToken(kUtilitySettingRasterMotionBlurMode));
+
+    if (modeValue.IsEmpty() || deviceSettingText(modeValue) != kUtilityRasterMotionBlurApproximate) {
+        return 0;
+    }
+
+    return std::clamp(intSetting(delegate.GetRenderSetting(TfToken(kUtilitySettingRealSteps)), kUtilityDefaultRealSteps), kUtilityMinRealSteps, kUtilityMaxRealSteps);
+}
+
 #ifdef NATRON_HAVE_GPU
+// What the frame between the executor's approximate stats before and after it drew.
+UtilityApproximateReport
+approximateRasterReport(const WavefrontApproximateStats& before,
+                        const WavefrontApproximateStats& after)
+{
+    UtilityApproximateReport report;
+
+    report.frames = after.frames - before.frames;
+    report.steps = after.steps - before.steps;
+    report.fills = after.fills - before.fills;
+    report.fallbacks = after.fallbacks - before.fallbacks;
+
+    return report;
+}
+
 // What the frame between the executor's analytic stats before and after it drew from lists.
 UtilityAnalyticReport
 analyticRasterReport(const WavefrontAnalyticStats& before,
@@ -889,7 +918,7 @@ UtilityRenderPass::FrameKey::operator==(const FrameKey& other) const
     return device == other.device && maxCutouts == other.maxCutouts && maxRayDepth == other.maxRayDepth && reflectionDepth == other.reflectionDepth
         && refractionDepth == other.refractionDepth && version == other.version && worldToView == other.worldToView && projection == other.projection
         && sameWindow(window, other.window) && sameWindow(display, other.display) && mapping == other.mapping && raster == other.raster
-        && rasterSamples == other.rasterSamples && analyticRaster == other.analyticRaster && unwrap == other.unwrap && motionVectors == other.motionVectors && cryptomatteDepth == other.cryptomatteDepth
+        && rasterSamples == other.rasterSamples && analyticRaster == other.analyticRaster && approximateSteps == other.approximateSteps && unwrap == other.unwrap && motionVectors == other.motionVectors && cryptomatteDepth == other.cryptomatteDepth
         && sameSampling(sampling, other.sampling) && motion == other.motion && bindings == other.bindings;
 }
 
@@ -1020,6 +1049,7 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
     frame.raster = rasterSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingRenderMode)));
     frame.rasterSamples = std::max(1, intSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingRasterSamples)), kWavefrontDefaultRasterSamples));
     frame.analyticRaster = analyticRasterSettings(*GetRenderIndex()->GetRenderDelegate());
+    frame.approximateSteps = approximateRasterSteps(*GetRenderIndex()->GetRenderDelegate());
     frame.motionVectors = motionVectorsSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingMotionVectorMode)));
     frame.cryptomatteDepth = static_cast<std::uint32_t>(std::max(1, intSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingCryptomatteDepth)), static_cast<int>(kWavefrontDefaultCryptomatteDepth))));
 
@@ -1052,6 +1082,7 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
     key.raster = frame.raster;
     key.rasterSamples = frame.rasterSamples;
     key.analyticRaster = frame.analyticRaster;
+    key.approximateSteps = frame.approximateSteps;
     key.motionVectors = frame.motionVectors;
     key.cryptomatteDepth = frame.cryptomatteDepth;
     key.unwrap = unwrap;
@@ -1226,8 +1257,10 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
                     renderedOn = "GPU (" + gpu->deviceName() + ")";
 
                     const WavefrontAnalyticStats analyticBefore = gpu->analyticRasterStats();
+                    const WavefrontApproximateStats approximateBefore = gpu->approximateRasterStats();
 
                     finished = drawSamples(*gpu);
+                    _renderParam->addApproximateReport(approximateRasterReport(approximateBefore, gpu->approximateRasterStats()));
                     if (drawn.raster) {
                         analyticReport = analyticRasterReport(analyticBefore, gpu->analyticRasterStats());
                         analyticWarning = analyticRasterWarning(analyticBefore, gpu->analyticRasterStats());

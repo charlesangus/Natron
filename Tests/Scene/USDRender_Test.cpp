@@ -2759,6 +2759,13 @@ TEST(USDRenderRenderers, ChangingTheRasterMotionBlurSettingsKeepsNatronUtilitysE
     ASSERT_TRUE(HydraRender::render(request, &buckets, &error)) << error;
     EXPECT_EQ(builds, HydraRender::getEngineBuildCount()) << "the analytic settings made the engine again";
 
+    request.settings[kUtilitySettingRasterMotionBlurMode] = PXR_NS::VtValue(PXR_NS::TfToken(kUtilityRasterMotionBlurApproximate));
+    request.settings[kUtilitySettingRealSteps] = PXR_NS::VtValue(8);
+    HydraRender::Result approximate;
+    ASSERT_TRUE(HydraRender::render(request, &approximate, &error)) << error;
+    EXPECT_EQ(builds, HydraRender::getEngineBuildCount()) << "Approximate (Fast) and its Real Steps made the engine again";
+
+    request.settings.erase(kUtilitySettingRealSteps);
     request.settings.erase(kUtilitySettingRasterMotionBlurMode);
     request.settings.erase(kUtilitySettingAnalyticSlots);
     request.settings.erase(kUtilitySettingAnalyticShadingBuckets);

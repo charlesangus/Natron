@@ -3218,17 +3218,52 @@ GPU_TEST_F(NatronUtilityRasterPart5, AsManyBucketsAsBinsDrawEveryBinExactly)
 namespace {
 // Sums each pixel's colour and filter weight over its samples, and which surfaces, and whether the background, they
 // saw, so that the pixels where two surfaces or a surface and the background meet over the shutter can be told apart.
+// On the device, as approximate frames need, the colour is the film's means, taken by takeDeviceColor().
 class BenchFilm : public WavefrontFilm {
 public:
     static constexpr std::uint32_t kBackground = 1u << 31;
 
     BenchFilm(int width,
-              int height)
+              int height,
+              bool onDevice = false)
         : width(width)
         , color(static_cast<std::size_t>(width) * height, GfVec3d(0.))
         , weight(static_cast<std::size_t>(width) * height, 0.)
         , seen(static_cast<std::size_t>(width) * height, 0u)
     {
+        if (onDevice) {
+            device.reset(new UtilityRenderBuffer(SdfPath("/color")));
+            EXPECT_TRUE(device->Allocate(GfVec3i(width, height, 1), HdFormatFloat32Vec4, false));
+            device->clear(VtValue(GfVec4f(0.f)));
+        }
+    }
+
+    virtual UtilityRenderBuffer* deviceColor() const override
+    {
+        return device.get();
+    }
+
+    virtual void frameDrawn() override
+    {
+        if (device) {
+            device->publishPass();
+        }
+    }
+
+    void takeDeviceColor()
+    {
+        if (!device) {
+            return;
+        }
+
+        const GfVec4f* pixels = static_cast<const GfVec4f*>(device->Map());
+
+        EXPECT_TRUE(pixels != nullptr);
+        for (std::size_t pixel = 0; pixels && pixel < color.size(); ++pixel) {
+            color[pixel] = GfVec3d(pixels[pixel][0], pixels[pixel][1], pixels[pixel][2]);
+            weight[pixel] = 1.;
+        }
+        device->Unmap();
     }
 
     virtual void writeTile(const WavefrontTile& tile) override
@@ -3272,6 +3307,7 @@ public:
     std::vector<double> weight;
     std::vector<std::uint32_t> seen;
     int passes = 0;
+    std::unique_ptr<UtilityRenderBuffer> device;
 };
 
 int
@@ -3444,6 +3480,7 @@ struct BenchCost {
     double seconds = 0.;
     std::size_t submits = 0;
     WavefrontAnalyticStats lists;
+    WavefrontApproximateStats approximate;
     bool profiled = false;
     double rasterGpuMs = 0.;
     double computeGpuMs = 0.;
@@ -3460,7 +3497,8 @@ struct BenchCost {
 
 // One way to draw the frame: samples passes, each from a visibility buffer of its own when slotCount is 0 and otherwise
 // from lists of that many triangles a pixel, shaded as shading and buckets say, their bins sharing jitters rays a
-// pixel, 0 for one a bin. A line of benchModes() is all a new mode takes.
+// pixel, 0 for one a bin, or, with approximateSteps, that many real steps spread along their motion. A line of
+// benchModes() is all a new mode takes.
 struct BenchMode {
     std::string name;
     int samples;
@@ -3468,6 +3506,7 @@ struct BenchMode {
     WavefrontAnalyticShading shading = WavefrontAnalyticShading::EveryBin;
     std::uint32_t buckets = 8;
     std::uint32_t jitters = 0;
+    int approximateSteps = 0;
 };
 
 std::vector<BenchMode>
@@ -3496,6 +3535,8 @@ benchModes()
         { "buckets8-8x-64", 64, 8, WavefrontAnalyticShading::Buckets, 8 },
         { "buckets16-8x-64", 64, 8, WavefrontAnalyticShading::Buckets, 16 },
         { "coarse-8x-64", 64, 8, WavefrontAnalyticShading::Coarse },
+        { "approximate-4-32", 32, 0, every, 8, 0, 4 },
+        { "approximate-8-32", 32, 0, every, 8, 0, 8 },
     };
 }
 
@@ -3884,10 +3925,12 @@ GPU_TEST_F(NatronUtilityRasterPart5, BenchAnalyticRasterQualityAndCost)
             WavefrontFrame drawn = frame;
 
             drawn.rasterSamples = samples;
+            drawn.approximateSteps = mode.approximateSteps;
             executor.useAnalyticRaster(mode.slotCount, mode.shading, mode.buckets);
             executor.setAnalyticJitters(mode.jitters > 0 ? mode.jitters : environmentJitters);
 
             const WavefrontAnalyticStats before = executor.analyticRasterStats();
+            const WavefrontApproximateStats approximateBefore = executor.approximateRasterStats();
             const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
             bool ok = false;
 
@@ -3941,13 +3984,21 @@ GPU_TEST_F(NatronUtilityRasterPart5, BenchAnalyticRasterQualityAndCost)
             }
             cost.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
             cost.lists = benchStatsSince(executor.analyticRasterStats(), before);
+
+            const WavefrontApproximateStats approximateAfter = executor.approximateRasterStats();
+
+            cost.approximate.frames = approximateAfter.frames - approximateBefore.frames;
+            cost.approximate.steps = approximateAfter.steps - approximateBefore.steps;
+            cost.approximate.fills = approximateAfter.fills - approximateBefore.fills;
+            cost.approximate.fallbacks = approximateAfter.fallbacks - approximateBefore.fallbacks;
+            film.takeDeviceColor();
             EXPECT_TRUE(ok) << executor.status().message;
 
             return ok;
         };
 
-        // Once untimed, a pass at a time and from each slot count's lists, for their kernels' pipelines and the
-        // scene's tables.
+        // Once untimed, a pass at a time, from each slot count's lists and in approximate steps, for their kernels'
+        // pipelines and the scene's tables.
         {
             BenchFilm warm(width, height);
             BenchCost unused;
@@ -3955,11 +4006,13 @@ GPU_TEST_F(NatronUtilityRasterPart5, BenchAnalyticRasterQualityAndCost)
             draw(1, BenchMode { "warm", 1, 0 }, warm, unused);
         }
         for (const BenchMode& mode : modes) {
-            BenchFilm warm(width, height);
+            BenchFilm warm(width, height, mode.approximateSteps > 0);
             BenchCost unused;
 
             if (mode.slotCount > 0) {
                 draw(8, mode, warm, unused);
+            } else if (mode.approximateSteps > 0) {
+                draw(mode.samples, mode, warm, unused);
             }
         }
         EXPECT_TRUE(WavefrontGpu::waitForWarmUps(*_device, std::chrono::milliseconds(60000)));
@@ -3999,7 +4052,11 @@ GPU_TEST_F(NatronUtilityRasterPart5, BenchAnalyticRasterQualityAndCost)
 
             const double values = 3. * pixels;
             // The passes that shaded anything, each shading every pixel once, whether with a sample or a miss.
-            const double shadingSamples = cost.lists.frames > 0 ? static_cast<double>(cost.lists.shadedPasses) / cost.lists.frames : static_cast<double>(samples);
+            double shadingSamples = cost.lists.frames > 0 ? static_cast<double>(cost.lists.shadedPasses) / cost.lists.frames : static_cast<double>(samples);
+
+            if (cost.approximate.frames > 0) {
+                shadingSamples = static_cast<double>(cost.approximate.steps) / cost.approximate.frames;
+            }
             std::string line = "{\"record\":\"utility_raster_analytic\"";
             char numbers[2048];
 
@@ -4014,7 +4071,8 @@ GPU_TEST_F(NatronUtilityRasterPart5, BenchAnalyticRasterQualityAndCost)
                           ",\"shading_samples_per_pixel\":%.3f,\"analytic_tile\":%u,\"analytic_jitters\":%u"
                           ",\"frames_unbinned\":%zu,\"frames_over_budget\":%zu,\"frames_over_vertices\":%zu"
                           ",\"analytic_build_ms\":%.3f,\"analytic_build_gpu_ms\":%.3f,\"analytic_plan_ms\":%.3f"
-                          ",\"analytic_plan_gpu_ms\":%.3f,\"analytic_resolve_ms\":%.3f,\"analytic_resolve_gpu_ms\":%.3f",
+                          ",\"analytic_plan_gpu_ms\":%.3f,\"analytic_resolve_ms\":%.3f,\"analytic_resolve_gpu_ms\":%.3f"
+                          ",\"approximate_frames\":%zu,\"approximate_steps\":%zu,\"approximate_fills\":%zu,\"approximate_fallbacks\":%zu",
                           width,
                           height,
                           samples,
@@ -4052,7 +4110,11 @@ GPU_TEST_F(NatronUtilityRasterPart5, BenchAnalyticRasterQualityAndCost)
                           cost.planMs,
                           cost.planGpuMs,
                           cost.resolveMs,
-                          cost.resolveGpuMs);
+                          cost.resolveGpuMs,
+                          cost.approximate.frames,
+                          cost.approximate.steps,
+                          cost.approximate.fills,
+                          cost.approximate.fallbacks);
             line += numbers;
             line += ",\"stages\":{" + cost.stages + "}}";
             std::printf("[   BENCH  ] %s\n", line.c_str());
@@ -4060,7 +4122,7 @@ GPU_TEST_F(NatronUtilityRasterPart5, BenchAnalyticRasterQualityAndCost)
 
         record("reference", referencePasses, 0, reference, referenceCost);
         for (const BenchMode& mode : modes) {
-            BenchFilm film(width, height);
+            BenchFilm film(width, height, mode.approximateSteps > 0);
             BenchCost cost;
 
             if (draw(mode.samples, mode, film, cost)) {
@@ -4070,6 +4132,11 @@ GPU_TEST_F(NatronUtilityRasterPart5, BenchAnalyticRasterQualityAndCost)
                     if (name == scenes[3] && mode.slotCount >= 8) {
                         EXPECT_EQ(0u, cost.lists.fallbackTiles) << name << ", " << mode.name;
                     }
+                }
+                if (mode.approximateSteps > 0) {
+                    EXPECT_EQ(1u, cost.approximate.frames) << name << ", " << mode.name << " was drawn pass by pass";
+                    EXPECT_EQ(static_cast<std::size_t>(mode.approximateSteps), cost.approximate.steps) << name << ", " << mode.name;
+                    EXPECT_EQ(0u, cost.approximate.fallbacks) << name << ", " << mode.name;
                 }
             }
         }

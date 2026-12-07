@@ -2181,6 +2181,26 @@ wavefrontDrawSamples(WavefrontExecutor& executor,
             atPass.cameraSteps.clear();
             atPass.passesMayRun = true;
         };
+        // A frame whose shutter is closed or that nothing moves in gains nothing from smearing its steps.
+        const bool cameraMoves = std::any_of(motion.cameraViews.begin(), motion.cameraViews.end(), [&motion](const GfMatrix4d& view) { return view != motion.cameraViews.front(); })
+            || std::any_of(motion.cameraProjections.begin(), motion.cameraProjections.end(), [&motion](const GfMatrix4d& projection) { return projection != motion.cameraProjections.front(); });
+        const bool moving = blurred || cameraMoves;
+
+        if (frame.approximateSteps >= 2 && frame.approximateSteps < passes.count && motion.isOpen() && moving) {
+            passes.steps = frame.approximateSteps;
+            passes.stepAt = [&frame, &drawn, &motion, steps = passes.steps](int i, WavefrontFrame& atStep) {
+                WavefrontRasterPass pass = wavefrontRasterPass(frame.sampling, i, steps);
+
+                pass.time = (static_cast<float>(i) + 0.5f) / static_cast<float>(steps);
+                atStep = wavefrontFrameAt(drawn, motion, motion.open + pass.time * (motion.close - motion.open));
+                atStep.rasterPass = pass;
+                atStep.cameraSteps.clear();
+                atStep.passesMayRun = true;
+            };
+            passes.cameraAt = [&drawn, &motion](double shutter, WavefrontFrame& atTime) {
+                atTime = wavefrontFrameAt(drawn, motion, motion.open + shutter * (motion.close - motion.open));
+            };
+        }
     } else {
         const utilityProfile::Scope timed(utilityProfile::Stage::CameraSteps);
 

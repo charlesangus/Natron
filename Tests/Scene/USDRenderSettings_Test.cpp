@@ -485,7 +485,7 @@ TEST_F(USDRenderSettingsTest, NatronUtilityRasterMotionBlurSettingsGreyByModeAnd
     EXPECT_EQ(std::string("Analytic Jitters"), jitters->getLabel());
     EXPECT_EQ(std::string("Analytic Tile Size"), tileSize->getLabel());
     const std::vector<ChoiceOption> entries = blurMode->getEntries_mt_safe();
-    ASSERT_EQ(6u, entries.size());
+    ASSERT_EQ(7u, entries.size());
     EXPECT_EQ(std::string(kUtilityRasterMotionBlurPerPass), entries[0].id);
     EXPECT_EQ(std::string("Per Pass"), entries[0].label);
     EXPECT_EQ(std::string(kUtilityRasterMotionBlurAnalytic), entries[1].id);
@@ -493,6 +493,8 @@ TEST_F(USDRenderSettingsTest, NatronUtilityRasterMotionBlurSettingsGreyByModeAnd
     EXPECT_EQ(std::string(kUtilityRasterMotionBlurAnalyticEnds), entries[3].id);
     EXPECT_EQ(std::string(kUtilityRasterMotionBlurAnalyticBuckets), entries[4].id);
     EXPECT_EQ(std::string(kUtilityRasterMotionBlurAnalyticCoarse), entries[5].id);
+    EXPECT_EQ(std::string(kUtilityRasterMotionBlurApproximate), entries[6].id);
+    EXPECT_EQ(std::string("Approximate (Fast)"), entries[6].label);
     EXPECT_EQ(std::string(kUtilityRasterMotionBlurPerPass), blurMode->getActiveEntry().id);
     EXPECT_EQ(kUtilityDefaultAnalyticSlots, slotsInt->getValue());
     EXPECT_EQ(kUtilityDefaultAnalyticShadingBuckets, bucketsInt->getValue());
@@ -552,6 +554,77 @@ TEST_F(USDRenderSettingsTest, NatronUtilityRasterMotionBlurSettingsGreyByModeAnd
     KnobIPtr loadedBlurMode = loadedKnobs->knob(kRenderDelegateUtilityId, kUtilitySettingRasterMotionBlurMode);
     ASSERT_TRUE(bool(loadedBlurMode));
     EXPECT_FALSE(loadedBlurMode->getIsSecret());
+}
+
+// Real Steps is live under Approximate (Fast) alone, which greys the analytic settings, and the mode and its steps
+// survive saving and loading the project.
+TEST_F(USDRenderSettingsTest, NatronUtilityApproximateMotionBlurSettingsGreyByModeAndRoundTripThroughAProject)
+{
+    NodePtr node = settings(camera("/Cam"));
+    ASSERT_TRUE(bool(node));
+    const std::string name = node->getScriptName();
+    USDRenderSettings* effect = dynamic_cast<USDRenderSettings*>(node->getEffectInstance().get());
+    ASSERT_TRUE(effect != nullptr);
+    const RenderSettingsKnobs* knobs = effect->renderSettings();
+    ASSERT_TRUE(knobs != nullptr);
+
+    KnobIPtr renderModeKnob = knobs->knob(kRenderDelegateUtilityId, kUtilitySettingRenderMode);
+    KnobIPtr blurModeKnob = knobs->knob(kRenderDelegateUtilityId, kUtilitySettingRasterMotionBlurMode);
+    KnobIPtr stepsKnob = knobs->knob(kRenderDelegateUtilityId, kUtilitySettingRealSteps);
+    KnobIPtr slotsKnob = knobs->knob(kRenderDelegateUtilityId, kUtilitySettingAnalyticSlots);
+    ASSERT_TRUE(bool(renderModeKnob));
+    ASSERT_TRUE(bool(blurModeKnob));
+    ASSERT_TRUE(bool(stepsKnob));
+    ASSERT_TRUE(bool(slotsKnob));
+    KnobChoice* renderMode = dynamic_cast<KnobChoice*>(renderModeKnob.get());
+    KnobChoice* blurMode = dynamic_cast<KnobChoice*>(blurModeKnob.get());
+    KnobInt* stepsInt = dynamic_cast<KnobInt*>(stepsKnob.get());
+    ASSERT_TRUE(renderMode != nullptr);
+    ASSERT_TRUE(blurMode != nullptr);
+    ASSERT_TRUE(stepsInt != nullptr);
+
+    EXPECT_EQ(std::string("Real Steps"), stepsKnob->getLabel());
+    EXPECT_EQ(kUtilityDefaultRealSteps, stepsInt->getValue());
+    EXPECT_EQ(kUtilityMinRealSteps, stepsInt->getMinimum());
+    EXPECT_EQ(kUtilityMaxRealSteps, stepsInt->getMaximum());
+    EXPECT_NE(std::string::npos, stepsKnob->getHintToolTip().find("CPU")) << "the tooltip does not say the CPU ignores it";
+
+    (void)renderMode->setValueFromID(kUtilityRenderModeRaster, 0);
+    EXPECT_FALSE(stepsKnob->isEnabled(0)) << "Real Steps is live under Per Pass";
+    (void)blurMode->setValueFromID(kUtilityRasterMotionBlurAnalytic, 0);
+    EXPECT_FALSE(stepsKnob->isEnabled(0)) << "Real Steps is live under Analytic";
+    EXPECT_TRUE(slotsKnob->isEnabled(0));
+
+    (void)blurMode->setValueFromID(kUtilityRasterMotionBlurApproximate, 0);
+    EXPECT_TRUE(stepsKnob->isEnabled(0));
+    EXPECT_FALSE(slotsKnob->isEnabled(0)) << "Analytic Slots is live under Approximate (Fast)";
+    stepsInt->setValue(8);
+
+    RenderSettingsKnobs::Values sent = knobs->values(kRenderDelegateUtilityId);
+    EXPECT_EQ(VtValue(TfToken(kUtilityRasterMotionBlurApproximate)), sent[kUtilitySettingRasterMotionBlurMode]);
+    EXPECT_EQ(VtValue(8), sent[kUtilitySettingRealSteps]);
+
+    ProjectPtr project = getApp()->getProject();
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString dirPath = tmp.path() + QLatin1Char('/');
+    const QString fileName = QString::fromUtf8("approximate-motion-blur.ntpz");
+    QString savedFilePath;
+    ASSERT_TRUE(project->saveProject(dirPath, fileName, &savedFilePath));
+    ASSERT_TRUE(QFile::exists(savedFilePath));
+    project->reset(false, true);
+    ASSERT_TRUE(project->loadProject(dirPath, fileName));
+
+    NodePtr loaded = project->getNodeByName(name);
+    ASSERT_TRUE(bool(loaded));
+    USDRenderSettings* loadedEffect = dynamic_cast<USDRenderSettings*>(loaded->getEffectInstance().get());
+    ASSERT_TRUE(loadedEffect != nullptr);
+    const RenderSettingsKnobs* loadedKnobs = loadedEffect->renderSettings();
+    ASSERT_TRUE(loadedKnobs != nullptr);
+    EXPECT_EQ(sent, loadedKnobs->values(kRenderDelegateUtilityId));
+    KnobIPtr loadedSteps = loadedKnobs->knob(kRenderDelegateUtilityId, kUtilitySettingRealSteps);
+    ASSERT_TRUE(bool(loadedSteps));
+    EXPECT_TRUE(loadedSteps->isEnabled(0));
 }
 
 // Storm declares few settings, each placed by its name: volumes, lights and performance, all open.

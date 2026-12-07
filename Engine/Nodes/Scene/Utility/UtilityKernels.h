@@ -174,6 +174,72 @@ struct KernelRasterShadeParams {
 
 static_assert(sizeof(KernelRasterShadeParams) == 32, "KernelRasterShadeParams must match RasterShadeParams");
 
+// Mirrors ApproximateVelocityFrame in Kernels/ApproximateVelocity.slang, whose comments say what each field holds.
+// Each camera vector takes four floats, the fourth holding the scalar after it.
+struct KernelApproximateVelocityFrame {
+    float nearAtCentre[3];
+    float time;
+    float nearPerX[3];
+    float stepStart;
+    float nearPerY[3];
+    float stepEnd;
+    float farAtCentre[3];
+    float jitterX;
+    float farPerX[3];
+    float jitterY;
+    float farPerY[3];
+    float padding;
+    float startRows[16];
+    float endRows[16];
+    std::int32_t window[4];
+    std::uint32_t tables[4];
+};
+
+static_assert(sizeof(KernelApproximateVelocityFrame) == 256, "KernelApproximateVelocityFrame must match ApproximateVelocityFrame");
+
+// Mirrors ApproximateVelocityParams in Kernels/ApproximateVelocity.slang.
+struct KernelApproximateVelocityParams {
+    std::int32_t tileX;
+    std::int32_t tileY;
+    std::int32_t tileWidth;
+    std::int32_t tileHeight;
+    std::int32_t batchRow;
+    std::int32_t padding[3];
+};
+
+static_assert(sizeof(KernelApproximateVelocityParams) == 32, "KernelApproximateVelocityParams must match ApproximateVelocityParams");
+
+// Mirrors ApproximateBlurParams in Kernels/ApproximateBlur.slang.
+struct KernelApproximateBlurParams {
+    std::uint32_t stage;
+    std::int32_t windowX;
+    std::int32_t windowY;
+    std::int32_t windowWidth;
+    std::int32_t windowHeight;
+    std::uint32_t filmWidth;
+    std::uint32_t filmHeight;
+    std::int32_t filmY;
+    std::uint32_t filmRows;
+    std::uint32_t tilesX;
+    std::uint32_t tilesY;
+    std::uint32_t seed;
+};
+
+static_assert(sizeof(KernelApproximateBlurParams) == 48, "KernelApproximateBlurParams must match ApproximateBlurParams");
+
+// Mirror the kStage* values, kTile and the bytes per pixel of the buffers in Kernels/ApproximateBlur.slang.
+enum KernelApproximateBlurStage : std::uint32_t {
+    eKernelApproximateDelta = 0,
+    eKernelApproximateTileMax,
+    eKernelApproximateSpreadX,
+    eKernelApproximateSpreadY,
+    eKernelApproximateGather,
+    eKernelApproximateResolve,
+};
+const std::uint32_t kKernelApproximateTile = 16;
+const std::uint32_t kKernelApproximateSumBytes = 32;
+const std::uint32_t kKernelApproximateVelocityBytes = 16;
+
 // Mirror kWritesFilm and kWritesPicks in Kernels/RasterShadeAccumulate.slang.
 const std::uint32_t kKernelRasterShadeWritesFilm = 1;
 const std::uint32_t kKernelRasterShadeWritesPicks = 2;

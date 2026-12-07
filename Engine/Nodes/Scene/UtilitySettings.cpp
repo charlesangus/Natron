@@ -73,12 +73,13 @@ make()
     c.settings.push_back(rasterSamples);
 
     const RenderSettingsKnobs::EnabledBy inRaster = { kUtilitySettingRenderMode, false, VtValue(TfToken(kUtilityRenderModeRaster)) };
-    const RenderSettingsKnobs::EnabledBy analyticBlur = { kUtilitySettingRasterMotionBlurMode, true, VtValue(TfToken(kUtilityRasterMotionBlurPerPass)) };
+    const RenderSettingsKnobs::EnabledBy notPerPass = { kUtilitySettingRasterMotionBlurMode, true, VtValue(TfToken(kUtilityRasterMotionBlurPerPass)) };
+    const RenderSettingsKnobs::EnabledBy notApproximate = { kUtilitySettingRasterMotionBlurMode, true, VtValue(TfToken(kUtilityRasterMotionBlurApproximate)) };
     RenderSettingsKnobs::CuratedSetting blurMode;
 
     blurMode.key = kUtilitySettingRasterMotionBlurMode;
     blurMode.name = "rasterMotionBlurMode";
-    blurMode.tooltip = "Experimental. How Raster mode finds what each pixel sees over the shutter. Per Pass draws every pass on its own. The Analytic modes draw the whole shutter at once, solving when each triangle covers each pixel, into lists of up to Analytic Slots surfaces a pixel, so that visibility is exact at every pass's time; they then differ only in how often they shade. Analytic shades every pass as Per Pass does. Analytic Middle shades each surface a pixel sees once, at the middle of the time it is seen, which is fastest and smears flat colour well but loses texture and highlight smear. Analytic Ends shades it at the first and last time it is seen and blends between, keeping part of that smear. Analytic Buckets shades it once in each of Analytic Shading Buckets spans of the shutter, a balance of speed and textured smear. Analytic Coarse cuts the shutter into 16 times, each shaded once, and is Analytic at 16 Raster Samples or fewer. The Analytic modes draw at most 64 Raster Samples; above that the frame is drawn per pass. A tile whose lists run out of slots, or that holds a triangle crossing the camera's near plane, is drawn per pass, and the node warns how many did.";
+    blurMode.tooltip = "Experimental. How Raster mode finds what each pixel sees over the shutter. Per Pass draws every pass on its own. The Analytic modes draw the whole shutter at once, solving when each triangle covers each pixel, into lists of up to Analytic Slots surfaces a pixel, so that visibility is exact at every pass's time; they then differ only in how often they shade. Analytic shades every pass as Per Pass does. Analytic Middle shades each surface a pixel sees once, at the middle of the time it is seen, which is fastest and smears flat colour well but loses texture and highlight smear. Analytic Ends shades it at the first and last time it is seen and blends between, keeping part of that smear. Analytic Buckets shades it once in each of Analytic Shading Buckets spans of the shutter, a balance of speed and textured smear. Analytic Coarse cuts the shutter into 16 times, each shaded once, and is Analytic at 16 Raster Samples or fewer. The Analytic modes draw at most 64 Raster Samples; above that the frame is drawn per pass. A tile whose lists run out of slots, or that holds a triangle crossing the camera's near plane, is drawn per pass, and the node warns how many did. Approximate (Fast) is approximate rather than exact: it draws only Real Steps passes spread over the shutter and smears each along its motion, so where moving objects cross each other or the background the smear can show artefacts. It is used on the GPU only and is ignored on the CPU, where the frame is drawn per pass; a frame without motion, or that does not fit the GPU's memory, is drawn per pass too.";
     blurMode.defaultValue = VtValue(TfToken(kUtilityRasterMotionBlurPerPass));
     blurMode.choices = {
         { "perPass", "Per Pass", VtValue(TfToken(kUtilityRasterMotionBlurPerPass)) },
@@ -87,10 +88,25 @@ make()
         { "analyticEnds", "Analytic Ends", VtValue(TfToken(kUtilityRasterMotionBlurAnalyticEnds)) },
         { "analyticBuckets", "Analytic Buckets", VtValue(TfToken(kUtilityRasterMotionBlurAnalyticBuckets)) },
         { "analyticCoarse", "Analytic Coarse", VtValue(TfToken(kUtilityRasterMotionBlurAnalyticCoarse)) },
+        { "approximate", "Approximate (Fast)", VtValue(TfToken(kUtilityRasterMotionBlurApproximate)) },
     };
     blurMode.enabledBy = { inRaster };
     blurMode.hiddenWhenDisabled = true;
     c.settings.push_back(blurMode);
+
+    RenderSettingsKnobs::CuratedSetting realSteps;
+
+    realSteps.key = kUtilitySettingRealSteps;
+    realSteps.name = "realSteps";
+    realSteps.tooltip = "With Raster Motion Blur Mode Approximate (Fast), how many passes are really drawn, spread evenly over the shutter; each is then smeared along its motion over its share of the shutter. More steps are slower and closer to Per Pass, with fewer artefacts where moving objects cross. The result is approximate. At or above Raster Samples the frame is drawn per pass. Ignored on the CPU, which draws per pass.";
+    realSteps.defaultValue = VtValue(int(kUtilityDefaultRealSteps));
+    realSteps.hasRange = true;
+    realSteps.minimum = kUtilityMinRealSteps;
+    realSteps.displayMaximum = kUtilityMaxRealSteps;
+    realSteps.maximum = kUtilityMaxRealSteps;
+    realSteps.hasMaximum = true;
+    realSteps.enabledBy = { inRaster, { kUtilitySettingRasterMotionBlurMode, false, VtValue(TfToken(kUtilityRasterMotionBlurApproximate)) } };
+    c.settings.push_back(realSteps);
 
     RenderSettingsKnobs::CuratedSetting analyticSlots;
 
@@ -101,7 +117,7 @@ make()
     analyticSlots.hasRange = true;
     analyticSlots.minimum = 1;
     analyticSlots.displayMaximum = 32;
-    analyticSlots.enabledBy = { inRaster, analyticBlur };
+    analyticSlots.enabledBy = { inRaster, notPerPass, notApproximate };
     c.settings.push_back(analyticSlots);
 
     RenderSettingsKnobs::CuratedSetting shadingBuckets;
@@ -125,7 +141,7 @@ make()
     analyticJitters.hasRange = true;
     analyticJitters.minimum = 0;
     analyticJitters.displayMaximum = 64;
-    analyticJitters.enabledBy = { inRaster, analyticBlur };
+    analyticJitters.enabledBy = { inRaster, notPerPass, notApproximate };
     c.settings.push_back(analyticJitters);
 
     RenderSettingsKnobs::CuratedSetting analyticTileSize;
@@ -137,7 +153,7 @@ make()
     analyticTileSize.hasRange = true;
     analyticTileSize.minimum = 0;
     analyticTileSize.displayMaximum = 2048;
-    analyticTileSize.enabledBy = { inRaster, analyticBlur };
+    analyticTileSize.enabledBy = { inRaster, notPerPass, notApproximate };
     c.settings.push_back(analyticTileSize);
 
     RenderSettingsKnobs::CuratedSetting samples;

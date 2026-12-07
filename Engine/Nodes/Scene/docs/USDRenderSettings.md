@@ -113,6 +113,10 @@ with no settings says only that.
   Analytic Slots (8), Analytic Jitters (0, one a pass) and Analytic Tile Size
   (0, which uses 256) apply to every Analytic mode, and Analytic Shading
   Buckets (16) to Analytic Buckets only; each is greyed where it has no effect.
+  Approximate (Fast) draws only Real Steps passes (4, from 2 to 16) and smears
+  each along its motion: faster, but approximate, with possible artefacts
+  where moving objects cross; the CPU ignores it. Real Steps is greyed in the
+  other modes.
   Changing them re-renders without rebuilding the scene.
 - Sampling: Pixel Samples (3, a 3 by 3 grid a pixel), Pixel Filter, Filter
   Width and Seed.

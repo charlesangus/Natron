@@ -231,6 +231,10 @@ struct WavefrontFrame {
     bool raster = false;
     int rasterSamples = kWavefrontDefaultRasterSamples;
     WavefrontAnalyticRaster analyticRaster;
+    // At 2 or more, and fewer than rasterSamples, a moving frame may be drawn from this many real passes spread over
+    // the shutter, each smeared along its motion over its share of it, as WavefrontPasses::steps says; 0 draws every
+    // pass.
+    int approximateSteps = 0;
     WavefrontRasterPass rasterPass;
     // Set by wavefrontDrawSamples(), which calls WavefrontExecutor::finishPasses() before the film shows a pass:
     // render() may then return with the pass's last submission still running on the device, or with the pass
@@ -457,6 +461,13 @@ struct WavefrontPasses {
     int count = 0;
     std::function<void(int, WavefrontFrame&)> frameAt;
     std::function<bool(int)> drawn;
+    // Set for a frame an executor may draw approximately instead: steps real passes, stepAt() giving the frame of
+    // step i, at the middle of the i-th of steps even shares of the shutter, and cameraAt() the frame's camera at a
+    // fraction of the shutter. An executor that draws the frame this way still calls drawn() for each of the count
+    // passes, so that the frame's progress and its film's showing count them as ever. 0 for every other frame.
+    int steps = 0;
+    std::function<void(int, WavefrontFrame&)> stepAt;
+    std::function<void(double, WavefrontFrame&)> cameraAt;
 };
 
 /**

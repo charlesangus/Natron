@@ -95,6 +95,13 @@
 #define kUtilityStatAnalyticBuckets "utilityAnalyticBuckets"
 #define kUtilityStatAnalyticJitters "utilityAnalyticJitters"
 #define kUtilityStatAnalyticTileSide "utilityAnalyticTileSide"
+// Approximate Raster Motion Blur Mode, std::size_ts counted over every frame the delegate drew: the frames drawn
+// approximately, their real steps and the steps spread along their motion, and the frames that asked for it and were
+// drawn per pass instead.
+#define kUtilityStatApproximateFrames "utilityApproximateFrames"
+#define kUtilityStatApproximateSteps "utilityApproximateSteps"
+#define kUtilityStatApproximateFills "utilityApproximateFills"
+#define kUtilityStatApproximateFallbacks "utilityApproximateFallbacks"
 
 // Which device draws: a TfToken, one of the three values below.
 #define kUtilitySettingDevice "device"
@@ -110,8 +117,9 @@
 #define kUtilityRenderModeRaster "raster"
 #define kUtilitySettingRasterSamples "rasterSamples"
 
-// How Raster mode blurs motion: a TfToken, one of the six values below. Per pass draws each pass's visibility on
-// its own; the analytic modes draw it for the whole shutter at once into lists of Analytic Slots, an int, surfaces
+// How Raster mode blurs motion: a TfToken, one of the seven values below. Per pass draws each pass's visibility on
+// its own. Approximate, on the GPU only, draws Real Steps, an int, passes spread over the shutter and smears each
+// along its motion over its share of the shutter, Per Pass standing in where it cannot; the analytic modes draw it for the whole shutter at once into lists of Analytic Slots, an int, surfaces
 // per pixel, and shade every bin, each surface once at the middle of its bins, at their two ends, once in each of
 // Analytic Shading Buckets, an int, runs of bins, or 16 coarse bins. Analytic Jitters, an int, is how many
 // sub-pixel offsets the bins share, 0 one for each pass. Analytic Tile Size, an int, is the side in pixels of the
@@ -123,6 +131,11 @@
 #define kUtilityRasterMotionBlurAnalyticEnds "analyticEnds"
 #define kUtilityRasterMotionBlurAnalyticBuckets "analyticBuckets"
 #define kUtilityRasterMotionBlurAnalyticCoarse "analyticCoarse"
+#define kUtilityRasterMotionBlurApproximate "approximate"
+#define kUtilitySettingRealSteps "realSteps"
+#define kUtilityDefaultRealSteps 4
+#define kUtilityMinRealSteps 2
+#define kUtilityMaxRealSteps 16
 #define kUtilitySettingAnalyticSlots "analyticSlots"
 #define kUtilitySettingAnalyticShadingBuckets "analyticShadingBuckets"
 #define kUtilitySettingAnalyticJitters "analyticJitters"
@@ -226,6 +239,14 @@ struct UtilityAnalyticReport {
     int tileSide = 0;
 };
 
+// What frames drew with Approximate Raster Motion Blur Mode, as the kUtilityStatApproximate* stats report it.
+struct UtilityApproximateReport {
+    std::size_t frames = 0;
+    std::size_t steps = 0;
+    std::size_t fills = 0;
+    std::size_t fallbacks = 0;
+};
+
 /**
  * @brief What the delegate hands its prims when they sync.
  **/
@@ -293,6 +314,9 @@ public:
     // The last frame's analytic lists; analyticReport() returns it with frames the total of every frame's. MT-safe.
     void setAnalyticReport(const UtilityAnalyticReport& report);
     UtilityAnalyticReport analyticReport() const;
+    // Adds a frame's counts to those of the frames before it.
+    void addApproximateReport(const UtilityApproximateReport& report);
+    UtilityApproximateReport approximateReport() const;
     /**
      * @brief Writes the device a frame rendered on, and why it is the CPU when it is, to the terminal log, when
      * either differs from what the delegate last wrote. MT-safe.
@@ -377,6 +401,7 @@ private:
     std::string _reportDevice;
     std::string _reportWarning;
     UtilityAnalyticReport _analyticReport;
+    UtilityApproximateReport _approximateReport;
     std::size_t _analyticFrames = 0;
     bool _deviceLogged = false;
     std::string _loggedDevice;

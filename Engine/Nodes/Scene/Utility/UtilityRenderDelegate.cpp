@@ -436,6 +436,25 @@ UtilityRenderParam::analyticReport() const
 }
 
 void
+UtilityRenderParam::addApproximateReport(const UtilityApproximateReport& report)
+{
+    const std::lock_guard<std::mutex> l(_reportMutex);
+
+    _approximateReport.frames += report.frames;
+    _approximateReport.steps += report.steps;
+    _approximateReport.fills += report.fills;
+    _approximateReport.fallbacks += report.fallbacks;
+}
+
+UtilityApproximateReport
+UtilityRenderParam::approximateReport() const
+{
+    const std::lock_guard<std::mutex> l(_reportMutex);
+
+    return _approximateReport;
+}
+
+void
 UtilityRenderParam::setAovPrimvar(const TfToken& name)
 {
     const std::lock_guard<std::mutex> l(_aovPrimvarMutex);
@@ -911,6 +930,7 @@ UtilityRenderDelegate::settingDescriptors()
         HdRenderSettingDescriptor { "Render Mode", TfToken(kUtilitySettingRenderMode), VtValue(TfToken(kUtilityRenderModeRay)) },
         HdRenderSettingDescriptor { "Raster Samples", TfToken(kUtilitySettingRasterSamples), VtValue(int(kWavefrontDefaultRasterSamples)) },
         HdRenderSettingDescriptor { "Raster Motion Blur Mode", TfToken(kUtilitySettingRasterMotionBlurMode), VtValue(TfToken(kUtilityRasterMotionBlurPerPass)) },
+        HdRenderSettingDescriptor { "Real Steps", TfToken(kUtilitySettingRealSteps), VtValue(int(kUtilityDefaultRealSteps)) },
         HdRenderSettingDescriptor { "Analytic Slots", TfToken(kUtilitySettingAnalyticSlots), VtValue(int(kUtilityDefaultAnalyticSlots)) },
         HdRenderSettingDescriptor { "Analytic Shading Buckets", TfToken(kUtilitySettingAnalyticShadingBuckets), VtValue(int(kUtilityDefaultAnalyticShadingBuckets)) },
         HdRenderSettingDescriptor { "Analytic Jitters", TfToken(kUtilitySettingAnalyticJitters), VtValue(int(0)) },
@@ -996,6 +1016,13 @@ UtilityRenderDelegate::GetRenderStats() const
     dictionary[kUtilityStatAnalyticBuckets] = VtValue(analytic.buckets);
     dictionary[kUtilityStatAnalyticJitters] = VtValue(analytic.jitters);
     dictionary[kUtilityStatAnalyticTileSide] = VtValue(analytic.tileSide);
+
+    const UtilityApproximateReport approximate = _renderParam->approximateReport();
+
+    dictionary[kUtilityStatApproximateFrames] = VtValue(approximate.frames);
+    dictionary[kUtilityStatApproximateSteps] = VtValue(approximate.steps);
+    dictionary[kUtilityStatApproximateFills] = VtValue(approximate.fills);
+    dictionary[kUtilityStatApproximateFallbacks] = VtValue(approximate.fallbacks);
 
     std::string motionWarning;
 

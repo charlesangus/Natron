@@ -104,6 +104,15 @@ struct WavefrontAnalyticStats {
 
 const std::uint32_t kWavefrontAnalyticCoarseBins = 16;
 
+// Since the executor was made: the frames drawn from approximate steps, their real steps, the steps spread along their
+// motion, and the frames given steps that were drawn pass by pass instead.
+struct WavefrontApproximateStats {
+    std::size_t frames = 0;
+    std::size_t steps = 0;
+    std::size_t fills = 0;
+    std::size_t fallbacks = 0;
+};
+
 // Reads NATRON_UTILITY_ANALYTIC_RASTER's form, <slots>[,<variant>[,<buckets>]], the variant one of a to e for
 // EveryBin to Coarse and buckets 8 when not given. False, leaving the outputs alone, for anything else.
 bool wavefrontParseAnalyticRaster(const char* text,
@@ -281,6 +290,11 @@ public:
     std::size_t fusedRasterBatches() const;
 
     WavefrontAnalyticStats analyticRasterStats() const;
+    WavefrontApproximateStats approximateRasterStats() const;
+
+    // Caps the device memory a frame's approximate steps may take, as if that were all the budget left; 0 lifts the
+    // cap. Lets a test send a frame back to its passes.
+    void setApproximateBudgetForTests(std::uint64_t bytes);
 
 private:
     // render()'s work up to its first batch: the scene, its tables, the tracer and the frame's uploads.
@@ -293,6 +307,16 @@ private:
     bool recordPass(const WavefrontFrame& frame,
                     WavefrontFilm& film,
                     const std::atomic<bool>& stop);
+
+    // Draws the frame from passes' approximate steps. False with fellBack set, and nothing drawn, when it cannot,
+    // for renderPasses() to draw every pass; false without it when the frame was stopped or failed.
+    bool renderApproximate(const UtilityScene::Snapshot& snapshot,
+                           const WavefrontFrame& frame,
+                           const WavefrontPasses& passes,
+                           WavefrontFilm& film,
+                           const std::atomic<bool>& stop,
+                           int threads,
+                           bool& fellBack);
 
     struct Implementation;
     std::unique_ptr<Implementation> _imp;

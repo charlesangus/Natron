@@ -117,6 +117,16 @@ overflow); raise Analytic Slots." Analytic Tile Size sets the tiles' side (0
 uses 256), and Analytic Jitters how many sub-pixel offsets the passes share (0
 gives each pass its own).
 
+Approximate (Fast) is not exact. It draws only Real Steps passes (4 by
+default, 2 to 16), spread evenly over the shutter, finds how far each pixel's
+surface moves over that pass's share of the shutter and how far away it is,
+and smears the pass along that motion, nearer surfaces covering farther ones.
+It is much faster than drawing every pass, but where moving objects cross each
+other or the background the smear can show artefacts; more Real Steps show
+fewer. A frame without motion, with a closed shutter, with Real Steps at or
+above Raster Samples, or whose buffers do not fit the GPU's memory is drawn per
+pass. The CPU ignores the mode and draws per pass.
+
 Raster needs the GPU and the Camera projection. A frame that cannot use it
 renders as Ray and the node warns "Render Mode is Raster, but the frame was
 rendered in Ray mode" with the reason: Device is CPU, the GPU cannot draw the

@@ -138,6 +138,8 @@ try:
         locked_readable = False
 
     shown_files = ["chair", "table", "set", "rock", "crate", LONG_NAME]
+    if locked_readable:
+        shown_files.append("hidden")
     variant_layers = ["chair · oak", "chair · pine"]
 
     paths_param = NatronEngine.natron.getSettings().getParam("assetGalleryPaths")
@@ -197,6 +199,10 @@ try:
 
     def wait_count(count):
         ok = yield ("until", lambda: settled(count), POLL_TIMEOUT_S)
+        return ok
+
+    def wait_listed(count, name):
+        ok = yield ("until", lambda: settled(count) and name in shown_names(), POLL_TIMEOUT_S)
         return ok
 
     def ancestor_of_class(widget, name):
@@ -300,7 +306,7 @@ try:
         yield from wait_count(len(shown_files))
 
         set_roots([library, second])
-        ok = yield from wait_count(len(shown_files) + 1)
+        ok = yield from wait_listed(len(shown_files) + 1, "lamp")
         check(ok and "lamp" in shown_names(), "a second library adds its lamp: %r" % shown_names())
         combo = child(QComboBox, "assetGalleryRoot")
         require(combo is not None, "the folder list exists")
@@ -331,7 +337,7 @@ try:
         yield from wait_count(len(shown_files))
 
         write(os.path.join(library, "new_prop.usda"))
-        ok = yield from wait_count(len(shown_files) + 1)
+        ok = yield from wait_listed(len(shown_files) + 1, "new_prop")
         check(ok and "new_prop" in shown_names(), "a file added to the library is listed unasked: %r" % shown_names())
         shot("m585-09-added.png")
 
@@ -463,7 +469,7 @@ try:
         star_action.trigger()
         yield ("sleep", SETTLE_MS)
         check("star" not in read_sidecar().get("sets/set.usda", {}), "Unstar clears the star: %r" % read_sidecar().get("sets/set.usda"))
-        check(read_sidecar().get("sets/rock.usdc", {}).get("tags") == ["outside", "prop"],
+        check(sorted(read_sidecar().get("sets/rock.usdc", {}).get("tags", [])) == ["outside", "prop"],
               "the other program's tag survives the next edit: %r" % read_sidecar().get("sets/rock.usdc"))
 
         if not can_lock:
@@ -501,6 +507,7 @@ try:
         tip = str(m.data(index, Qt.ToolTipRole))
         check(expected in tip, "its tooltip shows the path: %r" % tip)
         view().setCurrentIndex(index)
+        yield ("sleep", SETTLE_MS)
         shot("m585-10-selected.png")
 
     def main_window():

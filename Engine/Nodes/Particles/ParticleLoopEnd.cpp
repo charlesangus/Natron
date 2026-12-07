@@ -226,6 +226,9 @@ profileJsonLine(const std::string& node,
     appendJsonNumber(&line, "upload_ms", profile.transfers.uploadMs);
     appendJsonInteger(&line, "readback_bytes", profile.transfers.readbackBytes);
     appendJsonNumber(&line, "readback_ms", profile.transfers.readbackMs);
+    appendJsonNumber(&line, "readback_sync_ms", profile.transfers.readbackSyncMs);
+    appendJsonNumber(&line, "readback_dma_ms", profile.transfers.readbackDmaMs);
+    appendJsonNumber(&line, "readback_build_ms", profile.transfers.readbackBuildMs);
     appendJsonInteger(&line, "sync_counts_calls", profile.transfers.syncCountsCalls);
     appendJsonNumber(&line, "sync_counts_ms", profile.transfers.syncCountsMs);
     appendJsonInteger(&line, "submits", profile.submits);

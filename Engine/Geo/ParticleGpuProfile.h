@@ -35,14 +35,18 @@ NATRON_NAMESPACE_ENTER
 
 /**
  * @brief The host-device traffic of a ParticleGpuState. Upload covers the initial upload and the
- * births appended, readback the final readback. readbackMs includes the count sync each readback
- * starts with, which syncCountsCalls also counts.
+ * births appended, readback the final readback. readbackMs is the sum of its three parts: the count
+ * sync each readback starts with (which syncCountsCalls and syncCountsMs also count), the download
+ * of the live columns, and building the output detail on the host.
  **/
 struct ParticleGpuTransferProfile {
     std::uint64_t uploadBytes = 0;
     double uploadMs = 0.;
     std::uint64_t readbackBytes = 0;
     double readbackMs = 0.;
+    double readbackSyncMs = 0.;
+    double readbackDmaMs = 0.;
+    double readbackBuildMs = 0.;
     std::uint64_t syncCountsCalls = 0;
     double syncCountsMs = 0.;
 
@@ -52,6 +56,9 @@ struct ParticleGpuTransferProfile {
         uploadMs += other.uploadMs;
         readbackBytes += other.readbackBytes;
         readbackMs += other.readbackMs;
+        readbackSyncMs += other.readbackSyncMs;
+        readbackDmaMs += other.readbackDmaMs;
+        readbackBuildMs += other.readbackBuildMs;
         syncCountsCalls += other.syncCountsCalls;
         syncCountsMs += other.syncCountsMs;
     }

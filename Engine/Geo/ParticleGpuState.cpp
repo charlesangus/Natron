@@ -29,6 +29,7 @@
 #include <array>
 #include <atomic>
 #include <cstring>
+#include <memory>
 #include <span>
 #include <stdexcept>
 
@@ -1114,6 +1115,40 @@ ParticleGpuState::syncCounts(std::string* error)
     return true;
 }
 
+namespace {
+
+// Copies page @p page of a resident attribute out of its dense downloaded columns, one column per
+// component, leaving the elements past the attribute's size at its default.
+template <typename T>
+void
+writeResidentPage(GeoAttribute& target,
+                  std::span<const std::uint32_t* const> columns,
+                  std::size_t page)
+{
+    static_assert(sizeof(T) == sizeof(std::uint32_t));
+    T* values = target.pageForWriting<T>(page);
+    const std::size_t first = page << kGeoPageBits;
+    const std::size_t count = target.pageElementCount(page);
+    const std::size_t tuple = columns.size();
+    for (std::size_t c = 0; c < tuple; ++c) {
+        const std::uint32_t* words = columns[c] + first;
+        for (std::size_t e = 0; e < count; ++e) {
+            std::memcpy(values + e * tuple + c, words + e, sizeof(T));
+        }
+    }
+}
+
+// Whether readback() can build its output from an empty detail: deletePoints() and defragment()
+// would then touch only the point class, which the dense origins describe on their own.
+bool
+pointsOnly(const GeoDetail& source)
+{
+    return source.pointMap().isTrivial() && !source.pointPrecision64() && (source.elementOffsetSize(eGeoAttribClassVertex) == 0)
+        && (source.elementOffsetSize(eGeoAttribClassPrimitive) == 0);
+}
+
+} // anonymous namespace
+
 bool
 ParticleGpuState::readback(GeoDetail* out,
                            std::string* error)
@@ -1123,9 +1158,14 @@ ParticleGpuState::readback(GeoDetail* out,
     if (!syncCounts(error)) {
         return false;
     }
+    const auto synced = std::chrono::steady_clock::now();
     const std::size_t columnCount = imp.columns.size();
     const std::size_t live = liveBound();
-    std::vector<std::vector<std::uint32_t>> dense(columnCount, std::vector<std::uint32_t>(live));
+    // Left uninitialised: the downloads write every word that is read.
+    std::vector<std::unique_ptr<std::uint32_t[]>> dense(columnCount);
+    for (std::unique_ptr<std::uint32_t[]>& words : dense) {
+        words.reset(new std::uint32_t[live]);
+    }
     std::vector<gpu::TimelineValue> done;
     gpu::GpuStatus st;
     std::size_t at = 0;
@@ -1133,7 +1173,7 @@ ParticleGpuState::readback(GeoDetail* out,
         for (std::size_t c = 0; st && c < columnCount && chunk.bound > 0; ++c) {
             gpu::TimelineValue v;
             st = imp.runtime->download(chunk.data.buffer(), VkDeviceSize(c) * chunk.capacity * sizeof(std::uint32_t),
-                                       gpu::HostRange { dense[c].data() + at, VkDeviceSize(chunk.bound) * sizeof(std::uint32_t) }, v);
+                                       gpu::HostRange { dense[c].get() + at, VkDeviceSize(chunk.bound) * sizeof(std::uint32_t) }, v);
             if (st) {
                 done.push_back(v);
             }
@@ -1147,10 +1187,13 @@ ParticleGpuState::readback(GeoDetail* out,
         return false;
     }
     imp.profile.readbackBytes += (std::uint64_t)columnCount * live * sizeof(std::uint32_t);
+    const auto downloaded = std::chrono::steady_clock::now();
 
-    const std::vector<std::uint32_t>& origins = dense[(std::size_t)imp.origin];
-    const std::size_t sourceCount = (std::size_t)imp.source.pointCount();
-    std::vector<GeoOffset> removed;
+    const GeoDetail& source = imp.source;
+    const std::uint32_t* origins = dense[(std::size_t)imp.origin].get();
+    const std::size_t sourceCount = (std::size_t)source.pointCount();
+    std::vector<std::size_t> kept(live);
+    std::vector<GeoIndexRemap::Run> runs;
     std::size_t next = 0;
     for (std::size_t e = 0; e < live; ++e) {
         const std::size_t origin = origins[e];
@@ -1159,53 +1202,112 @@ ParticleGpuState::readback(GeoDetail* out,
 
             return false;
         }
-        for (; next < origin; ++next) {
-            removed.push_back((GeoOffset)next);
+        kept[e] = origin;
+        if (!runs.empty() && ((std::size_t)(runs.back().oldOffset + runs.back().count) == origin)) {
+            ++runs.back().count;
+        } else {
+            runs.push_back(GeoIndexRemap::Run { (GeoOffset)e, (GeoOffset)origin, 1 });
         }
         next = origin + 1;
     }
-    for (; next < sourceCount; ++next) {
-        removed.push_back((GeoOffset)next);
-    }
+    // Origins strictly increase, so every point survived exactly when as many are live.
+    const bool removedAny = (live != sourceCount);
 
-    GeoDetailBuilder builder { GeoDetail(imp.source) };
-    if (!removed.empty()) {
+    const bool direct = pointsOnly(source);
+    GeoDetailBuilder builder { direct ? GeoDetail() : GeoDetail(source) };
+    if (direct) {
+        const GeoIndexRemap remap((GeoOffset)sourceCount, (GeoOffset)live, std::move(runs));
+        (void)builder.appendPoints((GeoIndex)live);
+        for (int c = 0; c < kGeoAttribClassCount; ++c) {
+            const GeoAttribClassEnum cls = (GeoAttribClassEnum)c;
+            for (std::size_t i = 0; i < source.attributeCount(cls); ++i) {
+                const GeoAttribute& attribute = source.attribute(cls, i);
+                const bool point = (cls == eGeoAttribClassPoint);
+                GeoAttribute& added = (point && (attribute.name() == GeoDetail::kPositionName)) ? builder.positionForWriting()
+                                                                                                : builder.addAttribute(cls, attribute.desc());
+                if (point && isResident(attribute)) {
+                    continue;
+                }
+                added = (point && removedAny) ? attribute.gathered(std::span<const std::size_t>(kept)) : attribute;
+            }
+        }
+        for (int c = eGeoAttribClassPoint; c <= eGeoAttribClassPrimitive; ++c) {
+            const GeoAttribClassEnum cls = (GeoAttribClassEnum)c;
+            for (const std::string& name : source.groupNames(cls)) {
+                const GeoElementGroup& group = *source.findGroup(cls, name);
+                builder.addGroup(cls, name) = ((cls == eGeoAttribClassPoint) && removedAny) ? group.remapped(remap) : group;
+            }
+        }
+        const std::vector<std::string> edgeGroups = source.edgeGroupNames();
+        const std::vector<GeoOffset> newFromOld = (removedAny && !edgeGroups.empty()) ? remap.newFromOldTable() : std::vector<GeoOffset>();
+        for (const std::string& name : edgeGroups) {
+            const GeoEdgeGroup& group = *source.findEdgeGroup(name);
+            builder.addEdgeGroup(name) = removedAny ? group.remappedPoints(std::span<const GeoOffset>(newFromOld)) : group;
+        }
+    } else if (removedAny) {
+        std::vector<GeoOffset> removed;
+        removed.reserve(sourceCount - live);
+        std::size_t from = 0;
+        for (const std::size_t origin : kept) {
+            for (; from < origin; ++from) {
+                removed.push_back((GeoOffset)from);
+            }
+            from = origin + 1;
+        }
+        for (; from < sourceCount; ++from) {
+            removed.push_back((GeoOffset)from);
+        }
         builder.deletePoints(std::span<const GeoOffset>(removed), eGeoPointDeleteDegenerate);
         builder.defragment();
     }
-    for (std::size_t i = 0; i < imp.source.attributeCount(eGeoAttribClassPoint); ++i) {
-        const GeoAttribute& attribute = imp.source.attribute(eGeoAttribClassPoint, i);
-        if (!isResident(attribute) || live == 0) {
+
+    struct ResidentWrite {
+        GeoAttribute* target = nullptr;
+        bool isFloat = false;
+        std::vector<const std::uint32_t*> columns;
+    };
+    std::vector<ResidentWrite> writes;
+    for (std::size_t i = 0; i < source.attributeCount(eGeoAttribClassPoint); ++i) {
+        const GeoAttribute& attribute = source.attribute(eGeoAttribClassPoint, i);
+        if (!isResident(attribute)) {
             continue;
-        }
-        const std::size_t tuple = (std::size_t)attribute.tupleSize();
-        const std::size_t first = (std::size_t)column(attribute.name(), 0);
-        std::vector<std::uint32_t> interleaved(live * tuple);
-        for (std::size_t c = 0; c < tuple; ++c) {
-            const std::vector<std::uint32_t>& col = dense[first + c];
-            for (std::size_t e = 0; e < live; ++e) {
-                interleaved[e * tuple + c] = col[e];
-            }
         }
         GeoAttribute* target = (attribute.name() == GeoDetail::kPositionName) ? &builder.positionForWriting()
                                                                               : builder.attributeForWriting(eGeoAttribClassPoint, attribute.name());
-        if (!target) {
+        const int first = column(attribute.name(), 0);
+        if (!target || (first < 0)) {
             setError(error, "the point attribute '" + attribute.name() + "' disappeared");
 
             return false;
         }
-        if (attribute.storage() == eGeoStorageFloat32) {
-            std::vector<float> values(interleaved.size());
-            std::memcpy(values.data(), interleaved.data(), values.size() * sizeof(float));
-            target->scatterDense<float>(0, live, std::span<const float>(values));
-        } else {
-            std::vector<std::int32_t> values(interleaved.size());
-            std::memcpy(values.data(), interleaved.data(), values.size() * sizeof(std::int32_t));
-            target->scatterDense<std::int32_t>(0, live, std::span<const std::int32_t>(values));
+        // Every element is overwritten, so start from the default rather than gathering the source.
+        *target = attribute.gathered(std::span<const std::size_t>());
+        target->resize(live);
+        target->makePageTableUnique();
+        ResidentWrite write;
+        write.target = target;
+        write.isFloat = (attribute.storage() == eGeoStorageFloat32);
+        for (int c = 0; c < attribute.tupleSize(); ++c) {
+            write.columns.push_back(dense[(std::size_t)first + (std::size_t)c].get());
         }
+        writes.push_back(std::move(write));
     }
+    const std::size_t pages = (live + kGeoPageMask) >> kGeoPageBits;
+    geoParallelFor(writes.size() * pages, [&](std::size_t task) {
+        const ResidentWrite& write = writes[task / pages];
+        const std::span<const std::uint32_t* const> columns(write.columns);
+        if (write.isFloat) {
+            writeResidentPage<float>(*write.target, columns, task % pages);
+        } else {
+            writeResidentPage<std::int32_t>(*write.target, columns, task % pages);
+        }
+    });
     *out = builder.finish();
-    imp.profile.readbackMs += particleProfileMsSince(started);
+    const auto built = std::chrono::steady_clock::now();
+    imp.profile.readbackSyncMs += std::chrono::duration<double, std::milli>(synced - started).count();
+    imp.profile.readbackDmaMs += std::chrono::duration<double, std::milli>(downloaded - synced).count();
+    imp.profile.readbackBuildMs += std::chrono::duration<double, std::milli>(built - downloaded).count();
+    imp.profile.readbackMs += std::chrono::duration<double, std::milli>(built - started).count();
     imp.readBack = true;
 
     return true;

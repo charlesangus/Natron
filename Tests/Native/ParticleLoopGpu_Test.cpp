@@ -725,6 +725,170 @@ TEST_F(ParticleLoopGpuTest, DeathsKeepOrderAndIds)
 #endif
 }
 
+#ifdef NATRON_HAVE_GPU
+namespace {
+
+// source with a detail attribute, an empty primitive attribute and an edge group, and with
+// primitives a polygon of immortal points and one that loses a point already dead. Points that
+// are multiples of 5 are immortal and multiples of 113 start dead.
+GeoDetail
+withHostOnlyParts(const GeoDetail& source,
+                  bool primitives)
+{
+    GeoDetailBuilder builder { GeoDetail(source) };
+    GeoAttributeDesc seed { "seed", eGeoStorageInt32, 1, eGeoTypeInfoNone, false };
+    builder.addAttribute(eGeoAttribClassDetail, seed).set<std::int32_t>(0, 42);
+    GeoAttributeDesc material { "material", eGeoStorageString, 1, eGeoTypeInfoNone, false };
+    (void)builder.addAttribute(eGeoAttribClassPrimitive, material);
+    GeoEdgeGroup& edges = builder.addEdgeGroup("seams");
+    (void)edges.add(0, 5);
+    (void)edges.add(5, 10);
+    (void)edges.add(200, 7000);
+    if (primitives) {
+        const GeoOffset kept[3] = { 5, 10, 15 };
+        (void)builder.appendPrimitive(eGeoPrimitivePolygon, std::span<const GeoOffset>(kept, 3));
+        const GeoOffset losing[3] = { 113, 120, 125 };
+        (void)builder.appendPrimitive(eGeoPrimitivePolygon, std::span<const GeoOffset>(losing, 3));
+    }
+
+    return builder.finish();
+}
+
+// What readback gives when the dead are deleted from state's source the way the CPU removes them
+// and each resident attribute is then taken from got whole.
+GeoDetail
+deletedTheDeadOf(const ParticleGpuState& state,
+                 const GeoDetail& got)
+{
+    const GeoDetail& source = state.source();
+    const GeoAttribute* sourceIds = source.findAttribute(eGeoAttribClassPoint, kGeoParticleAttrId);
+    const GeoAttribute* gotIds = got.findAttribute(eGeoAttribClassPoint, kGeoParticleAttrId);
+    std::set<std::int32_t> alive;
+    got.pointMap().forEachLive([&](GeoIndex, GeoOffset offset) { alive.insert(gotIds->get<std::int32_t>((std::size_t)offset)); });
+    std::vector<GeoOffset> dead;
+    source.pointMap().forEachLive([&](GeoIndex, GeoOffset offset) {
+        if (alive.count(sourceIds->get<std::int32_t>((std::size_t)offset)) == 0) {
+            dead.push_back(offset);
+        }
+    });
+    GeoDetailBuilder builder { GeoDetail(source) };
+    builder.deletePoints(std::span<const GeoOffset>(dead), eGeoPointDeleteDegenerate);
+    builder.defragment();
+    const std::size_t n = (std::size_t)got.pointCount();
+    for (std::size_t i = 0; i < source.attributeCount(eGeoAttribClassPoint); ++i) {
+        const GeoAttribute& attribute = source.attribute(eGeoAttribClassPoint, i);
+        if (state.column(attribute.name(), 0) < 0) {
+            continue;
+        }
+        const GeoAttribute& from = *got.findAttribute(eGeoAttribClassPoint, attribute.name());
+        GeoAttribute& to = (attribute.name() == GeoDetail::kPositionName) ? builder.positionForWriting()
+                                                                          : *builder.attributeForWriting(eGeoAttribClassPoint, attribute.name());
+        const std::size_t values = n * (std::size_t)attribute.tupleSize();
+        if (attribute.storage() == eGeoStorageFloat32) {
+            std::vector<float> v(values);
+            from.copyDense<float>(0, n, std::span<float>(v));
+            to.scatterDense<float>(0, n, std::span<const float>(v));
+        } else {
+            std::vector<std::int32_t> v(values);
+            from.copyDense<std::int32_t>(0, n, std::span<std::int32_t>(v));
+            to.scatterDense<std::int32_t>(0, n, std::span<const std::int32_t>(v));
+        }
+    }
+
+    return builder.finish();
+}
+
+void
+expectSameDetail(const GeoDetail& expected,
+                 const GeoDetail& got,
+                 const std::string& what)
+{
+    for (int c = 0; c < kGeoAttribClassCount; ++c) {
+        const GeoAttribClassEnum cls = (GeoAttribClassEnum)c;
+        ASSERT_EQ(expected.attributeCount(cls), got.attributeCount(cls)) << what << ": class " << c;
+        for (std::size_t i = 0; i < expected.attributeCount(cls); ++i) {
+            EXPECT_EQ(expected.attribute(cls, i).name(), got.attribute(cls, i).name()) << what << ": class " << c << " #" << i;
+            EXPECT_EQ(expected.attribute(cls, i).contentHash(), got.attribute(cls, i).contentHash())
+                << what << ": " << expected.attribute(cls, i).name();
+        }
+        EXPECT_EQ(expected.elementOffsetSize(cls), got.elementOffsetSize(cls)) << what << ": class " << c;
+    }
+    for (int c = eGeoAttribClassPoint; c <= eGeoAttribClassPrimitive; ++c) {
+        const GeoAttribClassEnum cls = (GeoAttribClassEnum)c;
+        ASSERT_TRUE(expected.groupNames(cls) == got.groupNames(cls)) << what << ": class " << c;
+        for (const std::string& name : expected.groupNames(cls)) {
+            EXPECT_EQ(expected.findGroup(cls, name)->contentHash(), got.findGroup(cls, name)->contentHash()) << what << ": " << name;
+        }
+    }
+    ASSERT_TRUE(expected.edgeGroupNames() == got.edgeGroupNames()) << what;
+    for (const std::string& name : expected.edgeGroupNames()) {
+        EXPECT_EQ(expected.findEdgeGroup(name)->contentHash(), got.findEdgeGroup(name)->contentHash()) << what << ": " << name;
+    }
+    EXPECT_EQ(expected.primitiveCount(), got.primitiveCount()) << what;
+    EXPECT_EQ(expected.contentHash(), got.contentHash()) << what;
+}
+
+} // namespace
+#endif
+
+TEST_F(ParticleLoopGpuTest, ReadbackMatchesDeletingTheDead)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    for (bool primitives : { false, true }) {
+        const std::string what = primitives ? "with primitives" : "points only";
+        const GeoDetail source = withHostOnlyParts(withScaleAndGroup(makeParticles()), primitives);
+        std::string error;
+        std::unique_ptr<ParticleGpuState> state = ParticleGpuState::upload(runtime->runtime(), source, &error);
+        ASSERT_TRUE(state != nullptr) << what << ": " << error;
+        GeoDetail untouched;
+        ASSERT_TRUE(state->readback(&untouched, &error)) << what << ": " << error;
+        expectSameDetail(deletedTheDeadOf(*state, untouched), untouched, what + ", before a step");
+        for (int s = 0; s < 4; ++s) {
+            ASSERT_EQ(eParticleGpuDone, state->step(eGeoParticleIntegratorSymplecticEuler, 4.f * kDt, false, std::function<bool()>(), &error))
+                << what << ": " << error;
+        }
+        GeoDetail got;
+        ASSERT_TRUE(state->readback(&got, &error)) << what << ": " << error;
+        ASSERT_LT(got.pointCount(), state->source().pointCount()) << what;
+        expectSameDetail(deletedTheDeadOf(*state, got), got, what);
+        if (primitives) {
+            EXPECT_EQ(1, got.primitiveCount()) << what;
+        }
+    }
+#endif
+}
+
+TEST_F(ParticleLoopGpuTest, ReadbackProfileSplitsItsTime)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    std::string error;
+    std::unique_ptr<ParticleGpuState> state = ParticleGpuState::upload(runtime->runtime(), withScaleAndGroup(makeParticles()), &error);
+    ASSERT_TRUE(state != nullptr) << error;
+    ASSERT_EQ(eParticleGpuDone, state->step(eGeoParticleIntegratorEuler, kDt, false, std::function<bool()>(), &error)) << error;
+    GeoDetail got;
+    ASSERT_TRUE(state->readback(&got, &error)) << error;
+    const ParticleGpuTransferProfile& profile = state->profile();
+    EXPECT_GT(profile.readbackMs, 0.);
+    EXPECT_GT(profile.readbackSyncMs, 0.);
+    EXPECT_GT(profile.readbackDmaMs, 0.);
+    EXPECT_GT(profile.readbackBuildMs, 0.);
+    const double parts = profile.readbackSyncMs + profile.readbackDmaMs + profile.readbackBuildMs;
+    EXPECT_NEAR(profile.readbackMs, parts, 0.1 * profile.readbackMs);
+#endif
+}
+
 TEST_F(ParticleLoopGpuTest, SixtyFourBitPositionsStayOnTheCpu)
 {
     const GeoDetail source = makeParticles(true);

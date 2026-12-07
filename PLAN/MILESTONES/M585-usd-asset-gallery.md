@@ -212,7 +212,7 @@ Member of F43 - USD Asset Pipeline: branches off and merges into `feature/f43-us
 
 ## Phase 585.5: Into the graph
 
-- [ ] M585.P5.T1 — Create USDReference nodes from asset paths
+- [x] M585.P5.T1 — Create USDReference nodes from asset paths
   - files: `Gui/AssetGalleryCreate.{h,cpp}` (new), `Engine/AssetGalleryScan.{h,cpp}` (`fileKnobValue`, `nodeNameForAsset`), `Tests/AssetGalleryScan_Test.cpp`
   - approach:
     - Pure helpers: `fileKnobValue(project, absPath)` copies the path and runs `Project::simplifyPath`; `nodeNameForAsset(name)` returns a valid Python identifier.
@@ -223,7 +223,7 @@ Member of F43 - USD Asset Pipeline: branches off and merges into `feature/f43-us
       - without a position: auto-connects.
   - verify: `AssetGalleryScan_Test`: `FileKnobValueUsesProjectPath`, `FileKnobValueAbsoluteWithoutProject`, `FileKnobValueLongestPathVariableWins`, `NodeNameForAssetSanitises`.
   - size: M
-- [ ] M585.P5.T2 — Drag-and-drop, double-click and context menu
+- [x] M585.P5.T2 — Drag-and-drop, double-click and context menu
   - files: `Gui/Gui50.cpp`, `Gui/AssetGalleryPanel.cpp`, `Tests/gui/m585_asset_gallery.py`
   - approach:
     - The view drags with `DragOnly` using the model's `mimeData`.
@@ -273,3 +273,5 @@ Member of F43 - USD Asset Pipeline: branches off and merges into `feature/f43-us
 - 2026-12-07 — **Roots in Preferences (planner):** roots are an app-wide multi-path knob like the PyPlugs search path, so every project sees the same libraries. Project-relative roots are out.
 - 2026-12-07 — **Drop semantics (planner):** one USDReference per asset, named after it so its default prim is `/<asset>`. File goes through `Project::simplifyPath`, so a project path is used when one applies. A drop places nodes unconnected at the cursor; double-click auto-connects. A multi-asset drop is one undo step.
 - 2026-12-07 — P3 (implementer): placeholders are drawn in code (no PNG assets); open follow-ups for review: a plain file's sibling thumbnail is keyed on the asset's mtime, and Qt's default 256 MB image-allocation limit may report >8k thumbnails as broken (Scope wants them decoded at the scaled size).
+- 2026-12-07 — Large thumbnails (PM): images beyond Qt's process-wide allocation limit decode through OpenImageIO in bands at the thumbnail size; the global limit is never changed and nothing is capped.
+- 2026-12-07 — P5 (implementer): `fileKnobValue` only substitutes a project path variable whose folder actually contains the asset (plain `simplifyPath` matched raw text: `/show` turned `/showreel/x.usd` into `[Project]reel/x.usd`).

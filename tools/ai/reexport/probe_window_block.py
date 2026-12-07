@@ -51,6 +51,7 @@ def load_tool(name, filename):
 
 convert = load_tool("convert_ncnn_models", "convert-ncnn-models.py")
 bench = load_tool("bench_inference", "bench-inference.py")
+rank4 = load_tool("reexport_rank4", "reexport/rank4.py")
 
 OPSET = 20
 SEED = 804
@@ -147,45 +148,36 @@ def make_rewritten(ref, cfg, layout):
     scale = head_dim ** -0.5
 
     def partition(x, c):
+        if layout != "nobatch":
+            return rank4.partition(x, window)
         if pad:
             x = F.pad(x, (0, 0, 0, pad, 0, pad))
-        if layout == "nobatch":
-            x = x.reshape(nh, window, nw, window * c).permute(0, 2, 1, 3)
-            return x.reshape(n_win, window * window, c)
-        if n_win > 1:
-            x = x.reshape(1, padded, nw, window * c).permute(0, 2, 1, 3)
-        return x.reshape(1, n_win, window * window, c)
+        x = x.reshape(nh, window, nw, window * c).permute(0, 2, 1, 3)
+        return x.reshape(n_win, window * window, c)
 
     def unpartition(x, c):
-        if layout == "nobatch":
-            x = x.reshape(nh, nw, window_out, window_out * c).permute(0, 2, 1, 3)
-        elif n_win > 1:
-            x = x.reshape(1, nw, padded_out, window_out * c).permute(0, 2, 1, 3)
+        if layout != "nobatch":
+            return rank4.unpartition(x, window_out, size_out)
+        x = x.reshape(nh, nw, window_out, window_out * c).permute(0, 2, 1, 3)
         x = x.reshape(1, padded_out, padded_out, c)
         if padded_out > size_out:
             x = x[:, :size_out, :size_out, :]
         return x
 
     def pool_windows(q, tokens):
-        # Window rows are even, so 2x2 pooling over the stacked rows never straddles two windows.
-        if layout == "nobatch":
-            q = q.reshape(n_win, window, window, dim_out).permute(0, 3, 1, 2)
-            q = ref.pool(q).permute(0, 2, 3, 1)
-            return q.reshape(n_win, tokens // 4, dim_out)
-        q = q.reshape(1, n_win * window, window, dim_out).permute(0, 3, 1, 2)
+        if layout != "nobatch":
+            return rank4.pool_windows(q, ref.pool, window)
+        q = q.reshape(n_win, window, window, dim_out).permute(0, 3, 1, 2)
         q = ref.pool(q).permute(0, 2, 3, 1)
-        return q.reshape(1, n_win, tokens // 4, dim_out)
+        return q.reshape(n_win, tokens // 4, dim_out)
 
     def attend(q, k, v):
-        return ((q * scale) @ k.transpose(-1, -2)).softmax(dim=-1) @ v
+        return rank4.attend(q, k, v, scale)
 
     def attention(x):
         attn = ref.attn
         tokens = window * window
-        qkv = attn.qkv(x)
-        q = qkv[..., :dim_out]
-        k = qkv[..., dim_out:2 * dim_out]
-        v = qkv[..., 2 * dim_out:]
+        q, k, v = rank4.qkv_slices(attn.qkv(x), dim_out)
         if pool:
             q = pool_windows(q, tokens)
         tq = tokens // 4 if pool else tokens
@@ -194,11 +186,8 @@ def make_rewritten(ref, cfg, layout):
                            v[..., h * head_dim:(h + 1) * head_dim]) for h in range(heads)]
             out = outs[0] if heads == 1 else torch.cat(outs, dim=-1)
         elif layout == "b1-headfold":
-            def split(t, n):
-                return t.reshape(n_win, n, heads, head_dim).permute(0, 2, 1, 3).reshape(1, n_win * heads, n, head_dim)
-
-            out = attend(split(q, tq), split(k, tokens), split(v, tokens))
-            out = out.reshape(n_win, heads, tq, head_dim).permute(0, 2, 1, 3).reshape(1, n_win, tq, dim_out)
+            out = attend(rank4.fold_heads(q, heads), rank4.fold_heads(k, heads), rank4.fold_heads(v, heads))
+            out = rank4.unfold_heads(out, n_win)
         else:
             def split(t, n):
                 return t.reshape(n_win, n, heads, head_dim).permute(0, 2, 1, 3)
@@ -231,31 +220,6 @@ def export(module, x, path):
     with torch.no_grad():
         torch.onnx.export(module, (x,), str(path), opset_version=OPSET, dynamo=False,
                           input_names=["input"], output_names=["output"], do_constant_folding=True)
-
-
-def rank_check(path):
-    """Ops whose outputs are above rank 4 or of unknown rank, by op type, after onnx shape inference."""
-    import onnx
-
-    model = onnx.shape_inference.infer_shapes(onnx.load(str(path)), strict_mode=True)
-    ranks = {}
-    for vi in list(model.graph.value_info) + list(model.graph.output) + list(model.graph.input):
-        tt = vi.type.tensor_type
-        ranks[vi.name] = len(tt.shape.dim) if tt.HasField("shape") else None
-    above, unknown = {}, {}
-    for node in model.graph.node:
-        for name in node.output:
-            if not name:
-                continue
-            rank = ranks.get(name)
-            if rank is None:
-                unknown[node.op_type] = unknown.get(node.op_type, 0) + 1
-            elif rank > 4:
-                above[node.op_type] = above.get(node.op_type, 0) + 1
-    for init in model.graph.initializer:
-        if len(init.dims) > 4:
-            above["initializer"] = above.get("initializer", 0) + 1
-    return {"aboveRank4": above, "unknownRank": unknown, "nodes": len(model.graph.node)}
 
 
 def rel_error(ref, got):
@@ -328,7 +292,7 @@ def probe_layout(name, cfg, layout, ref_module, x, ref_out, args, pnnx, vk, bloc
         result["status"] = "export-failed"
         result["detail"] = "%s: %s" % (type(exc).__name__, str(exc)[:400])
         return result
-    result["ranks"] = rank_check(onnx_path)
+    result["ranks"] = rank4.rank_check(onnx_path)
     if result["ranks"]["aboveRank4"] or result["ranks"]["unknownRank"]:
         result["status"] = "rank-above-4"
         return result
@@ -386,7 +350,7 @@ def probe_block(name, cfg, args, pnnx, vk, sam2_utils):
     entry = {"config": cfg, "outputShape": list(ref_out.shape), "layouts": {}}
     try:
         export(ref_module, x, original)
-        entry["originalRanks"] = rank_check(original)
+        entry["originalRanks"] = rank4.rank_check(original)
     except Exception as exc:
         entry["originalRanks"] = {"error": "%s: %s" % (type(exc).__name__, str(exc)[:400])}
     for layout in args.layouts:

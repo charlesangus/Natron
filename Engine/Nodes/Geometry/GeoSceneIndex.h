@@ -178,6 +178,25 @@ public:
     static PXR_NS::GfMatrix4d convertWorld(const GeoUsdConvert& convert,
                                            const PXR_NS::SdfPath& convertPath);
 
+    /** @brief How an instance draws in the viewport: its prototype, or a stand-in, or nothing. */
+    enum ViewportLodEnum {
+        eViewportLodFull = 0,
+        eViewportLodPoints,
+        eViewportLodBox,
+        eViewportLodCentroid,
+        eViewportLodHidden,
+    };
+
+    /**
+     * @brief Per instance of the convert's instancer or native-instances partition @p partition,
+     * in protoIndices order, the level of detail it is served at: its prototype root's
+     * primvars:viewportlod or model:drawMode, then a native instance prim's own, then the packed
+     * primitive's viewportlod attribute. Empty when every instance is served in full. An instance
+     * whose prototype has no root prim is served in full unless hidden.
+     **/
+    static std::vector<ViewportLodEnum> instanceViewportLods(const GeoUsdConvert& convert,
+                                                             std::size_t partition);
+
     /**
      * @brief Serves @p next instead of the current convert. It first adopts the current convert's
      * unchanged partitions, so call it before any field query on @p next. Null serves nothing.

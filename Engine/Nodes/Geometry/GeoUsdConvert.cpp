@@ -5006,6 +5006,7 @@ GeoUsdConvert::buildValues(const Partition& p,
         return true;
     };
     const std::vector<std::size_t>* pointList = &pointElems;
+    std::shared_ptr<const std::vector<std::size_t>> keptPoints;
     if (p.kind == eGeoUsdPrimOverride) {
         if (!p.unmoved) {
             setTransformValues(values, p.path, ownTransform(p), p.commonTransform);
@@ -5084,7 +5085,9 @@ GeoUsdConvert::buildValues(const Partition& p,
             }
             values[indicesPath] = VtValue(indices);
             if (!magnitudes) {
-                p.meshPoints = std::make_shared<const std::vector<std::size_t>>(pointElems);
+                keptPoints = std::make_shared<const std::vector<std::size_t>>(std::move(pointElems));
+                p.meshPoints = keptPoints;
+                pointList = keptPoints.get();
             }
         }
         if ((frames.size() == 1) && (frames.front() == GfMatrix4d(1.))) {

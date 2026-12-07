@@ -928,7 +928,12 @@ from size to size.
 It records p95 step-to-screen (knob change to the first frame presented once the viewer has taken the
 change in and caught up, polled every millisecond from the view's `natronScene*` properties), the USD
 stage's resynced paths per step, the native scene index's prim add and remove notices per step (n/a on a
-build that does not publish them) and the Hydra input dirties per step. Locators of a dirty are not
-published, so "points-only steps send only `primvars/points`" is not provable here. Output:
+build that does not publish them) and the Hydra input dirties per step (one per dirtied prim, not per
+locator). On builds that publish `natronGeoIndexDirtied`, the native scene index's dirties per step are
+split by locator class: points-only/step (exactly `primvars/points`), points+extent/step (points plus
+the extent a move past the old bounds adds) and other/step (xform, topology or anything else). The
+Feature rows carry a points-only verdict: PASS when a translate drag (`box`, `<N>m`) sent points or
+points+extent dirties, no other dirty, and no prim add or remove notice; FAIL otherwise; n/a for main,
+for `scatter`, and where the classes are not published. Output:
 `build/bench/geo-viewer-drag-<time>/report.md` (also printed), `cells.json`, and per launch a
 `natron.log` and `drag_result.json`.

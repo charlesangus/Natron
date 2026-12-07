@@ -462,12 +462,49 @@ movedBy(const GeoDetailConstPtr& detail,
     return finish(b);
 }
 
+// @p detail with the primitive group "sel" and the point group "flag" holding @p primitives and
+// @p points; positions and topology stay @p detail's.
+GeoDetailConstPtr
+withGroups(const GeoDetailConstPtr& detail,
+           const std::vector<GeoOffset>& primitives,
+           const std::vector<GeoOffset>& points)
+{
+    GeoDetailBuilder b(*detail);
+    GeoElementGroup& sel = b.addGroup(eGeoAttribClassPrimitive, "sel");
+    for (const GeoOffset offset : primitives) {
+        sel.add(offset);
+    }
+    GeoElementGroup& flag = b.addGroup(eGeoAttribClassPoint, "flag");
+    for (const GeoOffset offset : points) {
+        flag.add(offset);
+    }
+
+    return finish(b);
+}
+
+// @p detail with @p du added to every vertex's u.
+GeoDetailConstPtr
+uvShiftedBy(const GeoDetailConstPtr& detail,
+            float du)
+{
+    GeoDetailBuilder b(*detail);
+    GeoAttribute* uv = b.attributeForWriting(eGeoAttribClassVertex, "uv");
+    if (uv) {
+        for (GeoOffset v = 0; v < GeoOffset(detail->vertexCount()); ++v) {
+            uv->set<float>(std::size_t(v), uv->get<float>(std::size_t(v)) + du);
+        }
+    }
+
+    return finish(b);
+}
+
 // What a convert of @p detail builds from scratch, against @p values.
 void
 expectAsBuiltFromScratch(const GeoUsdValueMap& values,
-                         const GeoDetailConstPtr& detail)
+                         const GeoDetailConstPtr& detail,
+                         const GeoUsdConvertOptions& options = GeoUsdConvertOptions())
 {
-    const std::shared_ptr<const GeoUsdValueMap> fresh = convertOf(detail)->partitionValues(0);
+    const std::shared_ptr<const GeoUsdValueMap> fresh = convertOf(detail, options)->partitionValues(0);
     ASSERT_NE(fresh, nullptr);
     EXPECT_EQ(values.size(), fresh->size());
     for (const auto& [path, value] : *fresh) {
@@ -480,10 +517,11 @@ expectAsBuiltFromScratch(const GeoUsdValueMap& values,
 // Serves @p first, pulls every prim, then serves @p second, keeping both converts.
 struct KeptTransition {
     KeptTransition(const GeoDetailConstPtr& first,
-                   const GeoDetailConstPtr& second)
+                   const GeoDetailConstPtr& second,
+                   const GeoUsdConvertOptions& options = GeoUsdConvertOptions())
         : index(GeoSceneIndex::New())
-        , before(convertOf(first))
-        , after(convertOf(second))
+        , before(convertOf(first, options))
+        , after(convertOf(second, options))
     {
         index->AddObserver(HdSceneIndexObserverPtr(&recorder));
         index->update(before);
@@ -867,7 +905,7 @@ TEST(GeoSceneIndex, APointsOnlyUpdateReusesTheUnchangedArrays)
     EXPECT_EQ(dirty, locators({ HdPrimvarsSchema::GetPointsLocator(), HdExtentSchema::GetDefaultLocator() })) << describe(dirty);
 }
 
-TEST(GeoSceneIndex, ANonPointAttributeChangeRebuildsOnlyItsArray)
+TEST(GeoSceneIndex, APscaleChangeRebuildsOnlyWidths)
 {
     const GeoDetailConstPtr second = makePoints(0.25f);
     const KeptTransition t(makePoints(0.5f), second);
@@ -893,6 +931,88 @@ TEST(GeoSceneIndex, ANonPointAttributeChangeRebuildsOnlyItsArray)
     EXPECT_EQ(valueAt<VtVec3fArray>(*after, pointsPath).size(), 3u);
     EXPECT_EQ(valueAt<VtVec3fArray>(*after, pointsPath).cdata(), valueAt<VtVec3fArray>(*before, pointsPath).cdata());
     expectAsBuiltFromScratch(*after, second);
+}
+
+TEST(GeoSceneIndex, AGroupChangeWithUnmovedPointsRebuildsTheSubsetAndFlags)
+{
+    const GeoDetailConstPtr cube = makeCube();
+    const GeoDetailConstPtr second = withGroups(cube, { 1, 2 }, { 3 });
+    const KeptTransition t(withGroups(cube, { 0 }, { 0 }), second);
+    const SdfPath meshPath("/geo/mesh_0");
+    ASSERT_NE(t.index->GetPrim(meshPath).dataSource, nullptr);
+    const std::shared_ptr<const GeoUsdValueMap> before = t.before->partitionValues(0);
+    const std::shared_ptr<const GeoUsdValueMap> after = t.after->partitionValues(0);
+    ASSERT_NE(before, nullptr);
+    ASSERT_NE(after, nullptr);
+
+    const SdfPath subsetPath = meshPath.AppendChild(TfToken("sel")).AppendProperty(UsdGeomTokens->indices);
+    EXPECT_EQ(valueAt<VtIntArray>(*before, subsetPath), VtIntArray({ 0 }));
+    EXPECT_EQ(valueAt<VtIntArray>(*after, subsetPath), VtIntArray({ 1, 2 }));
+    const SdfPath flagPath = meshPath.AppendProperty(TfToken("primvars:flag"));
+    ASSERT_EQ(before->count(flagPath), 1u);
+    ASSERT_EQ(after->count(flagPath), 1u);
+    EXPECT_NE(after->at(flagPath), before->at(flagPath));
+
+    const SdfPath pointsPath = meshPath.AppendProperty(UsdGeomTokens->points);
+    EXPECT_FALSE(valueAt<VtVec3fArray>(*after, pointsPath).empty());
+    EXPECT_EQ(valueAt<VtVec3fArray>(*after, pointsPath).cdata(), valueAt<VtVec3fArray>(*before, pointsPath).cdata());
+    expectAsBuiltFromScratch(*after, second);
+}
+
+TEST(GeoSceneIndex, AVertexAttributeChangeWithUnmovedPointsRebuildsItOverTheKeptPointOrder)
+{
+    const GeoDetailConstPtr cube = makeCube();
+    const GeoDetailConstPtr second = uvShiftedBy(cube, 0.5f);
+    const KeptTransition t(cube, second);
+    const SdfPath meshPath("/geo/mesh_0");
+    ASSERT_NE(t.index->GetPrim(meshPath).dataSource, nullptr);
+    const std::shared_ptr<const GeoUsdValueMap> before = t.before->partitionValues(0);
+    const std::shared_ptr<const GeoUsdValueMap> after = t.after->partitionValues(0);
+    ASSERT_NE(before, nullptr);
+    ASSERT_NE(after, nullptr);
+
+    const SdfPath stPath = meshPath.AppendProperty(TfToken("primvars:st"));
+    const VtVec2fArray oldSt = valueAt<VtVec2fArray>(*before, stPath);
+    const VtVec2fArray newSt = valueAt<VtVec2fArray>(*after, stPath);
+    ASSERT_EQ(newSt.size(), oldSt.size());
+    ASSERT_FALSE(newSt.empty());
+    for (std::size_t i = 0; i < newSt.size(); ++i) {
+        EXPECT_FLOAT_EQ(newSt[i][0], oldSt[i][0] + 0.5f) << i;
+        EXPECT_EQ(newSt[i][1], oldSt[i][1]) << i;
+    }
+    for (const TfToken& name : { UsdGeomTokens->faceVertexIndices, UsdGeomTokens->faceVertexCounts }) {
+        const SdfPath path = meshPath.AppendProperty(name);
+        EXPECT_EQ(valueAt<VtIntArray>(*after, path).cdata(), valueAt<VtIntArray>(*before, path).cdata()) << path.GetString();
+    }
+    const SdfPath pointsPath = meshPath.AppendProperty(UsdGeomTokens->points);
+    EXPECT_EQ(valueAt<VtVec3fArray>(*after, pointsPath).cdata(), valueAt<VtVec3fArray>(*before, pointsPath).cdata());
+    expectAsBuiltFromScratch(*after, second);
+}
+
+TEST(GeoSceneIndex, PlacingAtTheSourceCarriesNothingOver)
+{
+    GeoUsdConvertOptions options;
+    options.placeAtSource = true;
+    const GeoDetailConstPtr cube = makeCube();
+    const GeoDetailConstPtr moved = movedBy(cube, 2.);
+    const KeptTransition t(cube, moved, options);
+    const SdfPath meshPath("/geo/mesh_0");
+    ASSERT_NE(t.index->GetPrim(meshPath).dataSource, nullptr);
+    const std::shared_ptr<const GeoUsdValueMap> before = t.before->partitionValues(0);
+    const std::shared_ptr<const GeoUsdValueMap> after = t.after->partitionValues(0);
+    ASSERT_NE(before, nullptr);
+    ASSERT_NE(after, nullptr);
+
+    for (const TfToken& name : { UsdGeomTokens->faceVertexIndices, UsdGeomTokens->faceVertexCounts }) {
+        const SdfPath path = meshPath.AppendProperty(name);
+        const VtIntArray old = valueAt<VtIntArray>(*before, path);
+        ASSERT_FALSE(old.empty()) << path.GetString();
+        EXPECT_EQ(valueAt<VtIntArray>(*after, path), old) << path.GetString();
+        EXPECT_NE(valueAt<VtIntArray>(*after, path).cdata(), old.cdata()) << path.GetString();
+    }
+    const SdfPath stPath = meshPath.AppendProperty(TfToken("primvars:st"));
+    EXPECT_NE(valueAt<VtVec2fArray>(*after, stPath).cdata(), valueAt<VtVec2fArray>(*before, stPath).cdata());
+    expectAsBuiltFromScratch(*after, moved, options);
 }
 
 TEST(GeoSceneIndex, ATopologyChangeServesTheNewTopology)

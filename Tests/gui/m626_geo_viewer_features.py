@@ -6,6 +6,8 @@ every section but the last, on Scatter for the delegate switch. Each section che
 publishes.
 
 Sections:
+  - Native path: once the view first shows the cube, its scene index has added prims
+    (natronGeoIndexAdded > 0), so every later section runs on the native path, not a staged layer;
   - Framing: A frames natronGeoBounds of the translated cube, F the selected cube where it moved to;
   - Prim pick and selection tint: in Objects mode a click on the cube selects it and the cube's
     pixels change; a click on empty space clears it and the pixels return;
@@ -421,6 +423,10 @@ try:
         require(ok, "the viewer is up")
         view().setProperty("natronGeoPublishBounds", True)
         yield from wait_bounds(lambda b: b[0] > 2.0, "the translated cube")
+        yield settle()
+        require(int(prop("natronGeoIndexAdded", 0) or 0) > 0,
+                "Native path: the cube is served by the geometry scene index (%r added, layer staged %r)"
+                % (prop("natronGeoIndexAdded"), prop("natronGeoLayerStaged")))
         pick_tool("sceneToolSelect", "Select")
         pick_tool("geoPickObjects", "Objects")
 

@@ -650,9 +650,9 @@ public:
      * @brief Takes the built values of every partition of @p previous with the same path, kind
      * and signature. Call before any field query on this object. Returns how many it took.
      * Of a mesh, curves or points partition not placed at its source that differs but has the
-     * same elements and topology, the next build reuses the arrays whose source pages are
-     * unchanged, so a moved mesh rebuilds only its points and extent. Pages are compared byte for
-     * byte, not hashed.
+     * same elements and topology, the next build reuses the arrays whose sources are unchanged,
+     * so a moved mesh rebuilds only its points and extent. Numeric attribute pages are compared
+     * byte for byte; string, dictionary and array attributes and groups by content hash.
      **/
     std::size_t adoptUnchangedPartitions(const GeoUsdConvert& previous);
 

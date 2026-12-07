@@ -29,6 +29,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -429,6 +430,76 @@ detailFaces(const GeoDetail& detail,
     return total;
 }
 
+// The points a points stand-in of @p detail draws: its gprims' points, with packed copies
+// flattened. A packed copy's own point is its pivot, which no gprim draws.
+U64
+detailPoints(const GeoDetail& detail,
+             int depth,
+             DetailFaces* known)
+{
+    const DetailFaces::const_iterator found = known->find(&detail);
+    if (found != known->end()) {
+        return found->second;
+    }
+    U64 total = U64(detail.pointCount());
+    const GeoIndexMap& primitives = detail.primitiveMap();
+    for (GeoOffset primitive = 0; primitive < primitives.offsetSize(); ++primitive) {
+        if (!primitives.isLive(primitive) || (detail.primitiveType(primitive) != eGeoPrimitivePackedGeometry)) {
+            continue;
+        }
+        total -= (std::min)(total, U64(1));
+        if (depth < kMaxInstancerNesting) {
+            if (const GeoDetailConstPtr packed = geoPackedDetail(detail, primitive)) {
+                total += detailPoints(*packed, depth + 1, known);
+            }
+        }
+    }
+    known->emplace(&detail, total);
+
+    return total;
+}
+
+// What GeoSceneIndex serves each copy at in the viewport: a hidden copy does not draw, and a copy
+// drawn by a stand-in counts at the stand-in's cost, through a prototype of its own appended after
+// the instancer's, bounded as the full prototype is.
+void
+servedAtViewportLod(const std::vector<GeoSceneIndex::ViewportLodEnum>& lods,
+                    const std::vector<GeoDetailConstPtr>& packedOf,
+                    DetailFaces* knownPoints,
+                    SceneViewBudget::Instances* instances)
+{
+    const std::size_t prototypeCount = instances->prototypes.size();
+    std::map<std::pair<int, int>, int> standIns;
+    for (std::size_t index = 0; index < lods.size(); ++index) {
+        const int k = instances->protoIndices[index];
+        const GeoSceneIndex::ViewportLodEnum lod = lods[index];
+        if ((k < 0) || (std::size_t(k) >= prototypeCount) || (lod == GeoSceneIndex::eViewportLodFull)) {
+            continue;
+        }
+        if (lod == GeoSceneIndex::eViewportLodHidden) {
+            if (instances->mask.empty()) {
+                instances->mask.assign(lods.size(), true);
+            }
+            instances->mask[index] = false;
+            continue;
+        }
+        const auto made = standIns.emplace(std::make_pair(k, int(lod)), int(instances->prototypes.size()));
+        if (made.second) {
+            SceneViewBudget::Prototype standIn = instances->prototypes[std::size_t(k)];
+            if (lod == GeoSceneIndex::eViewportLodBox) {
+                // Twelve two-point curves, each counted as one segment.
+                standIn.faces = 12;
+            } else if (lod == GeoSceneIndex::eViewportLodCentroid) {
+                standIn.faces = 1;
+            } else {
+                standIn.faces = packedOf[std::size_t(k)] ? detailPoints(*packedOf[std::size_t(k)], 1, knownPoints) : 0;
+            }
+            instances->prototypes.push_back(standIn);
+        }
+        instances->protoIndices[index] = made.first->second;
+    }
+}
+
 void
 addInstances(const SceneViewBudget::Instances& instances,
              std::size_t begin,
@@ -507,6 +578,7 @@ nativeInstances(const GeoUsdConvert& convert,
     }
     instances->prototypes.resize(roots.size());
     std::vector<bool> found(roots.size(), false);
+    std::vector<GeoDetailConstPtr> packedOf(roots.size());
     std::size_t remaining = roots.size();
     const GeoDetail& detail = *convert.detail();
     const std::vector<std::size_t>& primitives = convert.partitionPrimitives(partition);
@@ -523,6 +595,7 @@ nativeInstances(const GeoUsdConvert& convert,
         if (!packed) {
             continue;
         }
+        packedOf[std::size_t(k)] = packed;
         SceneViewBudget::Prototype& prototype = instances->prototypes[std::size_t(k)];
         prototype.faces = detailFaces(*packed, 1, known);
         if (!packed->pointMap().empty() || !packed->primitiveMap().empty()) {
@@ -534,6 +607,11 @@ nativeInstances(const GeoUsdConvert& convert,
     }
     for (std::size_t k = 0; k < roots.size(); ++k) {
         instances->prototypes[k].path = roots[k].ReplacePrefix(SdfPath::AbsoluteRootPath(), prefix);
+    }
+    const std::vector<GeoSceneIndex::ViewportLodEnum> lods = GeoSceneIndex::instanceViewportLods(convert, partition);
+    if (lods.size() == instances->protoIndices.size()) {
+        DetailFaces knownPoints;
+        servedAtViewportLod(lods, packedOf, &knownPoints, instances.get());
     }
 
     return instances;

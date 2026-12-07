@@ -1342,7 +1342,7 @@ namespace {
 // Four packed copies of one quad (x 0..1, y 0..1), the copy i moved to x = 2i: a point instancer
 // at /geo/instancer_0.
 std::shared_ptr<GeoUsdConvert>
-packedCopiesConvert()
+packedCopiesConvert(const std::vector<std::string>& lods = std::vector<std::string>())
 {
     GeoDetailBuilder quad;
     const GeoOffset first = quad.appendPoints(4);
@@ -1355,13 +1355,23 @@ packedCopiesConvert()
     const GeoDetailConstPtr contained = std::make_shared<const GeoDetail>(quad.finish());
 
     GeoDetailBuilder b;
+    std::vector<GeoOffset> copies;
     for (int i = 0; i < 4; ++i) {
         const double x = 2. * double(i);
         const GeoOffset pivot = b.appendPoints(1);
         b.setPointPosition(pivot, x, 0., 0.);
         GeoMatrix4 moved = geoMatrixIdentity();
         moved[3] = x;
-        geoAppendPackedGeometry(b, pivot, contained, moved);
+        copies.push_back(geoAppendPackedGeometry(b, pivot, contained, moved));
+    }
+    if (!lods.empty()) {
+        GeoAttributeDesc lodDesc;
+        lodDesc.name = "viewportlod";
+        lodDesc.storage = eGeoStorageString;
+        GeoAttribute& lod = b.addAttribute(eGeoAttribClassPrimitive, lodDesc);
+        for (std::size_t i = 0; (i < lods.size()) && (i < copies.size()); ++i) {
+            lod.setString(std::size_t(copies[i]), lods[i]);
+        }
     }
 
     return std::make_shared<GeoUsdConvert>(std::make_shared<const GeoDetail>(b.finish()), GeoUsdConvertOptions());
@@ -1416,6 +1426,46 @@ TEST(SceneDrawBoxes, ANativeInstancerIsOneUnitCarryingEachCopyWithItsBoundsAndFa
     EXPECT_NEAR(unit->max[1], 1.f, 1e-5f);
 
     EXPECT_FALSE(SceneDrawBoxes::nativeUnits(*convert, SdfPath("/Native"), SceneDrawFilter::Rules(), []() { return true; }, &units));
+}
+
+TEST(SceneDrawBoxes, ANativeInstancerCountsEachCopyAtTheViewportLodItIsServedAt)
+{
+    const std::shared_ptr<GeoUsdConvert> convert = packedCopiesConvert({ "full", "hidden", "box", "points" });
+    std::vector<SceneDrawBoxes::Unit> units;
+
+    ASSERT_TRUE(SceneDrawBoxes::nativeUnits(*convert, SdfPath("/Native"), SceneDrawFilter::Rules(), std::function<bool()>(), &units));
+    const SceneDrawBoxes::Unit* unit = unitAt(units, "/Native/geo/instancer_0");
+    ASSERT_NE(unit, nullptr);
+    ASSERT_NE(unit->instances, nullptr);
+    const SceneDrawBoxes::Instances& instances = *unit->instances;
+    ASSERT_EQ(instances.size(), 4u);
+    EXPECT_TRUE(instances.draws(0));
+    EXPECT_FALSE(instances.draws(1));
+    EXPECT_TRUE(instances.draws(2));
+    EXPECT_TRUE(instances.draws(3));
+    ASSERT_EQ(instances.prototypes.size(), 3u);
+    const SdfPath root("/Native/geo/instancer_0/Prototypes/proto_0");
+    EXPECT_EQ(instances.protoIndices[0], 0);
+    const SceneViewBudget::Prototype& box = instances.prototypes[std::size_t(instances.protoIndices[2])];
+    const SceneViewBudget::Prototype& points = instances.prototypes[std::size_t(instances.protoIndices[3])];
+    EXPECT_EQ(instances.prototypes[0].faces, 1u);
+    EXPECT_EQ(box.faces, 12u);
+    EXPECT_EQ(points.faces, 4u);
+    for (const SceneViewBudget::Prototype& prototype : instances.prototypes) {
+        EXPECT_EQ(prototype.path, root);
+        EXPECT_TRUE(prototype.bounded);
+        EXPECT_EQ(prototype.max, GfVec3f(1, 1, 0));
+    }
+    EXPECT_EQ(unit->faces, 1u + 12u + 4u);
+    EXPECT_NEAR(unit->max[0], 7.f, 1e-5f);
+
+    SceneViewBudget::Camera camera;
+    camera.eye = GfVec3d(-10, 0, 0);
+    camera.valid = true;
+    SceneViewBudget::Settings settings;
+    settings.countWholeScene = true;
+    const SceneViewBudget::Result result = SceneViewBudget::solve(units, camera, settings, SceneViewBudget::Result());
+    EXPECT_EQ(result.counted, 1u + 12u + 4u);
 }
 
 TEST(SceneDrawBoxes, ABudgetBelowANativeInstancersFacesKeepsTheNearCopiesAndMasksTheRestInTheServedInstancer)

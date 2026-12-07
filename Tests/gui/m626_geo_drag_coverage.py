@@ -15,11 +15,13 @@ A drag fails when:
   - a frame presented during it, or while it settles, is a clear or blank paint;
   - the geometry coverage g (1 - background fraction) of any such frame is outside the band the frames
     before and after the drag span, widened by a relative slack, so an all-background frame (g = 0) is
-    out of it however sparse the scene, and so is a partial one;
+    out of it however sparse the scene. A partial frame is caught only when its coverage falls below
+    that band: one between the endpoints, as a count drag's partly drawn frame can be, passes;
   - fewer than MIN_FRESH of its frames were fresh, so a drag that only reused the old frame passes nothing;
-  - the view does not end on the final value: the published natronGeoBounds are not those of the final translate,
-    or the frame it settles on differs in coverage from the one the final value renders when set
-    again from outside the drag.
+  - the view does not end on the final value: the published natronGeoBounds are not those of the final
+    translate, natronGeoShownPoints is not the final count (or the fixed count during the pscale drag),
+    the settled pscale frame covers no more than the one before the drag, or the frame it settles on
+    differs in coverage from the one the final value renders when set again from outside the drag.
 Every frame recorded for the drag is written to results.txt, pass or fail.
 """
 import os
@@ -223,10 +225,14 @@ try:
         count_knob.setValue(COUNT_START)
         yield from settle()
 
-        def count_reason():
-            if int(count_knob.getValue()) != COUNT_END:
-                return "count is %r, not %d" % (count_knob.getValue(), COUNT_END)
+        def shown_points_reason(wanted):
+            shown = int(prop("natronGeoShownPoints", -1) or -1)
+            if shown != wanted:
+                return "the view shows %d points, not %d" % (shown, wanted)
             return ""
+
+        def count_reason():
+            return shown_points_reason(COUNT_END)
 
         after = yield from drag("count", counts, lambda c: count_knob.setValue(c), count_reason)
         again = yield from settled_fraction_again(COUNT_END, lambda c: count_knob.setValue(c), COUNT_START)
@@ -238,9 +244,17 @@ try:
         yield from settle()
         scales = [PSCALE_START + (PSCALE_END - PSCALE_START) * k / STEPS for k in range(1, STEPS + 1)]
 
+        start = last_record()
+
         def pscale_reason():
-            if abs(float(pscale_knob.getValue()) - PSCALE_END) > 1e-9:
-                return "pscale is %r, not %r" % (pscale_knob.getValue(), PSCALE_END)
+            reason = shown_points_reason(SCATTER_COUNT)
+            if reason:
+                return reason
+            end = last_record()
+            g_start = 1.0 - start[2]
+            g_end = 1.0 - end[2]
+            if g_end <= g_start + G_NOISE:
+                return "coverage %.4f did not grow from %.4f as the points widened" % (g_end, g_start)
             return ""
 
         after = yield from drag("pscale", scales, lambda s: pscale_knob.setValue(s), pscale_reason)

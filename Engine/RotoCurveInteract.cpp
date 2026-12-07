@@ -99,7 +99,6 @@ RotoCurveInteract::RotoCurveInteract(EffectInstance* host)
     , mouseCenterOnSizeChange()
     , _host(host)
     , _curvesOverlay()
-    , _curvesOverlayHolds()
     , _curvesExtrasOverlay()
     , _curvesOverlayRebuilds(0)
     , _hoverCursor(eCursorDefault)
@@ -3860,19 +3859,20 @@ RotoCurveInteract::drawCurvesOverlayRun(double time,
     hasher.appendBool(featherVisible);
     OverlayDrawProbe* drawProbe = OverlayDrawProbe::instance();
     const double signatureStartMs = drawProbe ? OverlayDrawProbe::nowMs() : 0.;
+    OverlayDrawListRunKey key;
+    key.first = first->get();
     for (std::list<RotoDrawableItemPtr>::const_iterator it = first; it != last; ++it) {
         appendCurveItemSignature(time, featherVisible, *it, selection, pixelScale, &polygons, &_selectedCpsBoxWalkPolygons, &hasher);
+        key.last = it->get();
+        ++key.count;
     }
     if (drawProbe) {
         drawProbe->noteWalkPart(OverlayDrawProbe::eWalkPartSignature, OverlayDrawProbe::nowMs() - signatureStartMs);
     }
 
-    std::size_t index;
-    OverlayDrawListCache& cache = _curvesOverlay.next(&index);
-    if (index == _curvesOverlayHolds.size()) {
-        _curvesOverlayHolds.push_back(CurvesOverlayRunHold());
-    }
-    CurvesOverlayRunHold& hold = _curvesOverlayHolds[index];
+    OverlayDrawListRunCaches<CurvesOverlayRunHold>::Entry& entry = _curvesOverlay.find(key);
+    OverlayDrawListCache& cache = entry.cache;
+    CurvesOverlayRunHold& hold = entry.hold;
     for (std::vector<RotoDrawableItemWPtr>::const_iterator it = hold.items.begin(); it != hold.items.end(); ++it) {
         if (it->expired()) {
             cache.invalidate();
@@ -3973,7 +3973,6 @@ RotoCurveInteract::drawCurvesOverlay(double time)
         first = last;
     }
     _curvesOverlay.trim();
-    _curvesOverlayHolds.resize(_curvesOverlay.size());
     const double keyStartMs = drawProbe ? OverlayDrawProbe::nowMs() : 0.;
     keySelectedCpsBox(time);
     _selectedCpsBoxWalkPolygons.clear();

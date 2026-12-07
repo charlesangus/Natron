@@ -667,10 +667,9 @@ private:
 
     // The curves in render order: a list per selected item, the only items a pen edit or a hover
     // changes, and one per run of unselected items between them, so that dragging one shape
-    // neither rebuilds nor re-uploads the others.
-    OverlayDrawListSequence _curvesOverlay;
-    // Parallel to _curvesOverlay.
-    std::vector<CurvesOverlayRunHold> _curvesOverlayHolds;
+    // neither rebuilds nor re-uploads the others. A run's list is found by the run it draws, so a
+    // change to the selection rebuilds only the runs it splits or merges.
+    OverlayDrawListRunCaches<CurvesOverlayRunHold> _curvesOverlay;
     // What the host draws over all the curves.
     OverlayDrawListCache _curvesExtrasOverlay;
     unsigned long long _curvesOverlayRebuilds;
@@ -1021,8 +1020,8 @@ public:
                                const std::pair<double, double>& pixelScale,
                                OverlayDrawListPen& pen);
 
-    // Draws the items [first, last) as the next list of _curvesOverlay, rebuilding it only when
-    // their signature changed.
+    // Draws the items [first, last) as the list _curvesOverlay keeps for that run, rebuilding it
+    // only when their signature changed.
     void drawCurvesOverlayRun(double time,
                               bool featherVisible,
                               const CurvesOverlaySelection& selection,

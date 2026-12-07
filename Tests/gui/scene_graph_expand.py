@@ -520,7 +520,7 @@ try:
         check(str(expand_button().text()) == "Unfold" and str(collapse_button().text()) == "Fold",
               "the buttons read Unfold and Fold (got %r, %r)" % (expand_button().text(), collapse_button().text()))
         check_row("toolbar", ["sceneGraphBulkScope", "sceneGraphBulk_load", "sceneGraphBulk_clearBelow", "sceneGraphResetDrawStates",
-                              "sceneGraphUnfold", "sceneGraphFold"])
+                              "sceneGraphUnfoldSelectedButton", "sceneGraphUnfold", "sceneGraphFold"])
         tree().selectionModel().clearSelection()
         QApplication.processEvents()
         check(not expand_button().isEnabled() and not collapse_button().isEnabled(), "Unfold and Fold are disabled with no row selected")

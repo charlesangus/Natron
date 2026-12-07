@@ -539,6 +539,7 @@ struct SceneGraphPanel::Implementation {
     // The model's reset count when leaving a node last stopped a run or cleared its status.
     int expansionLeftAtReset = -1;
     bool bulkStatusFromUnfolder = false;
+    QToolButton* unfoldSelectedButton = nullptr;
     QToolButton* unfoldButton = nullptr;
     QToolButton* foldButton = nullptr;
     QTreeView* changedHereTree = nullptr;
@@ -1400,11 +1401,11 @@ struct SceneGraphPanel::Implementation {
             }
             button->setChecked(all);
         }
-        for (QToolButton* button : { unfoldButton, foldButton }) {
+        for (QToolButton* button : { unfoldSelectedButton, unfoldButton, foldButton }) {
             if (button) {
                 // They act on the tree's rows, not on the filter's results or Changed Here's.
                 button->setEnabled(!selection.isEmpty() && (shownRowsView() == tree));
-                button->setToolTip(unfoldToolTip(button == foldButton, scope));
+                button->setToolTip(unfoldToolTip(button == foldButton, (button == unfoldSelectedButton) ? QString::fromUtf8("oneLevel") : scope));
             }
         }
     }
@@ -1494,8 +1495,8 @@ struct SceneGraphPanel::Implementation {
         return commandForKey(getSceneGraphFoldKeyBindings(), modifiers, key);
     }
 
-    // Unfolds or folds the tree's rows at paths in scope: Selected and Below unfold all below,
-    // a kind unfolds to it; folding is always all below.
+    // Unfolds or folds the tree's rows at paths in scope: oneLevel opens the rows at paths alone,
+    // Selected and Below unfold all below, a kind unfolds to it; folding is always all below.
     void runUnfold(bool fold,
                    const QStringList& paths,
                    const QString& scope)
@@ -1509,6 +1510,8 @@ struct SceneGraphPanel::Implementation {
         }
         if (fold) {
             unfolder->start(SceneGraphUnfolder::eModeFoldBelow, paths);
+        } else if (scope == QString::fromUtf8("oneLevel")) {
+            unfolder->start(SceneGraphUnfolder::eModeUnfoldSelected, paths);
         } else if ((scope == QString::fromUtf8("selected")) || (scope == QString::fromUtf8("below"))) {
             unfolder->start(SceneGraphUnfolder::eModeUnfoldBelow, paths);
         } else {
@@ -1560,6 +1563,9 @@ struct SceneGraphPanel::Implementation {
     {
         if (fold) {
             return SceneGraphPanel::tr("Fold All Below: closes the selected rows and every row below them, whatever the scope. Esc stops it.");
+        }
+        if (scope == QString::fromUtf8("oneLevel")) {
+            return SceneGraphPanel::tr("Unfold Selected: open the selected rows one level");
         }
         if ((scope == QString::fromUtf8("selected")) || (scope == QString::fromUtf8("below"))) {
             return SceneGraphPanel::tr("Unfold All Below: opens every row below the selected rows. Rows of unloaded payloads stay closed "
@@ -2369,20 +2375,22 @@ SceneGraphPanel::SceneGraphPanel(Gui* gui)
     });
     bulkLayout->addWidget(_imp->resetDrawStatesButton);
     addDivider(12);
-    const auto addUnfoldButton = [this, bulkLayout](const char* objectName, const QString& label, const char* iconPath, bool fold) {
+    // An empty scope is the combo's, read at each click.
+    const auto addUnfoldButton = [this, bulkLayout](const char* objectName, const QString& label, const char* iconPath, bool fold, const QString& scope) {
         QToolButton* button = new QToolButton(this);
         button->setObjectName(QString::fromUtf8(objectName));
         button->setText(label);
         button->setIcon(ThemedIcon::icon(QString::fromUtf8(iconPath), 16));
         button->setToolButtonStyle(Qt::ToolButtonIconOnly);
         button->setEnabled(false);
-        QObject::connect(button, &QToolButton::clicked, this, [this, fold]() { _imp->runUnfold(fold, getSelection(), _imp->bulkScopeName()); });
+        QObject::connect(button, &QToolButton::clicked, this, [this, fold, scope]() { _imp->runUnfold(fold, getSelection(), scope.isEmpty() ? _imp->bulkScopeName() : scope); });
         bulkLayout->addWidget(button);
 
         return button;
     };
-    _imp->unfoldButton = addUnfoldButton("sceneGraphUnfold", tr("Unfold"), NATRON_ICONS_PATH "lucide/chevrons-down.svg", false);
-    _imp->foldButton = addUnfoldButton("sceneGraphFold", tr("Fold"), NATRON_ICONS_PATH "lucide/chevrons-down-up.svg", true);
+    _imp->unfoldSelectedButton = addUnfoldButton("sceneGraphUnfoldSelectedButton", tr("Unfold Selected"), NATRON_ICONS_PATH "lucide/chevron-down.svg", false, QString::fromUtf8("oneLevel"));
+    _imp->unfoldButton = addUnfoldButton("sceneGraphUnfold", tr("Unfold"), NATRON_ICONS_PATH "lucide/chevrons-down.svg", false, QString());
+    _imp->foldButton = addUnfoldButton("sceneGraphFold", tr("Fold"), NATRON_ICONS_PATH "lucide/chevrons-down-up.svg", true, QString());
     bulkLayout->addStretch(1);
     layout->addLayout(bulkLayout);
     _imp->bulkStatus = new QLabel(this);
@@ -2849,6 +2857,7 @@ SceneGraphPanel::showRowMenu(QAbstractItemView* view, const QPoint& pos)
         entry->setShortcut(Implementation::keySequenceOf(objectName.toUtf8().constData()));
         QObject::connect(entry, &QAction::triggered, this, [this, selection, fold, scope]() { _imp->runUnfold(fold, selection, scope); });
     };
+    addUnfold(&menu, tr("Unfold Selected"), QString::fromUtf8("sceneGraphUnfoldSelected"), false, QString::fromUtf8("oneLevel"));
     addUnfold(&menu, tr("Unfold All Below"), QString::fromUtf8("sceneGraphUnfoldBelow"), false, QString::fromUtf8("below"));
     QMenu* unfoldTo = menu.addMenu(tr("Unfold To"));
     unfoldTo->setObjectName(QString::fromUtf8("sceneGraphUnfoldToMenu"));

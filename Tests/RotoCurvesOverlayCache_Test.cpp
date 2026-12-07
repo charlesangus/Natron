@@ -25,7 +25,9 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <cmath>
+#include <functional>
 #include <list>
 #include <set>
 #include <string>
@@ -118,6 +120,89 @@ public:
 };
 
 } // namespace
+
+void
+RotoCurvesOverlayCacheTest::warmManyShapes(std::vector<std::size_t>* selected)
+{
+    addGridShapes(_context, _time, &_shapes);
+    ASSERT_EQ((std::size_t)kManyShapes, _shapes.size());
+    selected->clear();
+    for (std::size_t i = 0; i < _shapes.size(); i += 5) {
+        selected->push_back(i);
+    }
+    applySelection(_context, _ui, _shapes, *selected);
+    EXPECT_NE(0u, redraw());
+    EXPECT_EQ(0u, redraw());
+}
+
+unsigned long long
+RotoCurvesOverlayCacheTest::changeAndRedraw(const std::vector<std::size_t>& selected,
+                                            const ShapeChange& change)
+{
+    if (change) {
+        change(_context, &_shapes);
+    }
+    applySelection(_context, _ui, _shapes, selected);
+
+    return redraw();
+}
+
+std::vector<U64>
+RotoCurvesOverlayCacheTest::drawnHashes() const
+{
+    std::vector<U64> hashes;
+    for (std::size_t i = 0; i < _viewport.drawn.size(); ++i) {
+        hashes.push_back(OverlayDrawListPen::contentHash(*_viewport.drawn[i]));
+    }
+
+    return hashes;
+}
+
+std::vector<U64>
+RotoCurvesOverlayCacheTest::drawnByFreshCache(const std::vector<std::size_t>& selected,
+                                              const ShapeChange& change)
+{
+    std::vector<U64> hashes;
+    NodePtr freshNode = createNode(QString::fromUtf8(PLUGINID_NATRON_ROTO));
+    EXPECT_TRUE(freshNode != nullptr);
+    if (!freshNode) {
+        return hashes;
+    }
+    EffectInstancePtr freshEffect = freshNode->getEffectInstance();
+    RotoPaint* freshRoto = dynamic_cast<RotoPaint*>(freshEffect.get());
+    EXPECT_TRUE(freshRoto != nullptr);
+    if (!freshRoto) {
+        return hashes;
+    }
+    RotoPaintInteractPtr freshUi = freshRoto->getInteract();
+    RotoContextPtr freshContext = freshNode->getRotoContext();
+    EXPECT_TRUE(freshUi != nullptr);
+    EXPECT_TRUE(freshContext != nullptr);
+    if (!freshUi || !freshContext) {
+        return hashes;
+    }
+    std::vector<BezierPtr> freshShapes;
+    for (int i = 0; i < 3; ++i) {
+        BezierPtr shape = freshContext->makeSquare(10. + 100. * i, 20., 40., _time);
+        EXPECT_TRUE(shape != nullptr);
+        freshShapes.push_back(shape);
+    }
+    addGridShapes(freshContext, _time, &freshShapes);
+    EXPECT_EQ((std::size_t)kManyShapes, freshShapes.size());
+    if (change) {
+        change(freshContext, &freshShapes);
+    }
+    applySelection(freshContext, freshUi, freshShapes, selected);
+    RecordingViewport freshViewport;
+    freshEffect->setCurrentViewportForOverlays_public(&freshViewport);
+    freshUi->drawCurvesOverlay(_time);
+    freshEffect->setCurrentViewportForOverlays_public(NULL);
+    for (std::size_t i = 0; i < freshViewport.drawn.size(); ++i) {
+        hashes.push_back(OverlayDrawListPen::contentHash(*freshViewport.drawn[i]));
+    }
+
+    return hashes;
+}
 
 // Three shapes in render order with the middle one selected: the curves draw as three lists, and
 // an edit or a hover on one shape rebuilds only the list holding it.
@@ -290,6 +375,28 @@ protected:
 
         return count;
     }
+
+    // Changes the shapes of a context, such as removing or moving one. Applied to the fixture's
+    // context and to a fresh one alike.
+    typedef std::function<void(const RotoContextPtr&, std::vector<BezierPtr>*)> ShapeChange;
+
+    // Sets up kManyShapes shapes with every fifth selected, drawn twice so that the caches are warm.
+    // Fills selected with the selected indices.
+    void warmManyShapes(std::vector<std::size_t>* selected);
+
+    // Applies change to the shapes, selects the shapes at selected and redraws; returns how many
+    // lists the redraw rebuilt.
+    unsigned long long changeAndRedraw(const std::vector<std::size_t>& selected,
+                                       const ShapeChange& change);
+
+    // The content hash of each list the last redraw drew, in drawing order. It covers everything a
+    // list draws, colours and glyphs included.
+    std::vector<U64> drawnHashes() const;
+
+    // Applies the same change and selection to a fresh node, draws it once with empty caches and
+    // returns what it drew.
+    std::vector<U64> drawnByFreshCache(const std::vector<std::size_t>& selected,
+                                       const ShapeChange& change);
 
     NodePtr _node;
     EffectInstancePtr _effect;
@@ -1043,31 +1150,6 @@ applySelection(const RotoContextPtr& context,
     }
 }
 
-// Everything the lists draw, in drawing order.
-std::vector<double>
-flattenDrawn(const std::vector<const OverlayDrawList*>& drawn)
-{
-    std::vector<double> flat;
-    for (std::size_t i = 0; i < drawn.size(); ++i) {
-        const OverlayDrawList* list = drawn[i];
-        flat.push_back(-1.);
-        for (std::size_t p = 0; p < list->points().size(); ++p) {
-            flat.push_back(list->points()[p].x);
-            flat.push_back(list->points()[p].y);
-        }
-        flat.push_back(-2.);
-        for (std::size_t p = 0; p < list->primitives().size(); ++p) {
-            const OverlayDrawList::Primitive& primitive = list->primitives()[p];
-            flat.push_back((double)primitive.type);
-            flat.push_back((double)primitive.count);
-            flat.push_back((double)primitive.width);
-            flat.push_back(primitive.closed ? 1. : 0.);
-        }
-    }
-
-    return flat;
-}
-
 } // namespace
 
 // 100 shapes with every fifth one selected draw as about 40 lists: each selected shape alone and
@@ -1077,26 +1159,16 @@ flattenDrawn(const std::vector<const OverlayDrawList*>& drawn)
 // its content and its build.
 TEST_F(RotoCurvesOverlayCacheTest, SelectingOneOf100ShapesUploadsOnlyTheListsAroundIt)
 {
-    addGridShapes(_context, _time, &_shapes);
-    ASSERT_EQ((std::size_t)kManyShapes, _shapes.size());
     std::vector<std::size_t> selected;
-    for (std::size_t i = 0; i < _shapes.size(); i += 5) {
-        selected.push_back(i);
-    }
-    applySelection(_context, _ui, _shapes, selected);
-
-    EXPECT_NE(0u, redraw());
+    warmManyShapes(&selected);
     ASSERT_LE((std::size_t)kManyShapes / 5, _viewport.drawn.size());
-    EXPECT_EQ(0u, redraw());
     const std::vector<unsigned long long> before = buildIds();
     const std::set<unsigned long long> beforeIds(before.begin(), before.end());
     ASSERT_EQ(before.size(), beforeIds.size());
 
     // Index 52 sits between the selected 50 and 55, in the middle of the render order.
-    const std::size_t changed = 52;
-    selected.insert(selected.begin() + 11, changed);
-    applySelection(_context, _ui, _shapes, selected);
-    const unsigned long long rebuilt = redraw();
+    selected.insert(selected.begin() + 11, 52);
+    const unsigned long long rebuilt = changeAndRedraw(selected, ShapeChange());
     EXPECT_LE(rebuilt, 3u);
     std::size_t newBuilds = 0;
     for (std::size_t i = 0; i < _viewport.drawn.size(); ++i) {
@@ -1107,31 +1179,76 @@ TEST_F(RotoCurvesOverlayCacheTest, SelectingOneOf100ShapesUploadsOnlyTheListsAro
     EXPECT_LE(newBuilds, 3u);
 
     // The lists after the change draw what lists built from nothing draw for the same selection.
-    const std::vector<double> drawnAfter = flattenDrawn(_viewport.drawn);
-    NodePtr freshNode = createNode(QString::fromUtf8(PLUGINID_NATRON_ROTO));
-    ASSERT_TRUE(freshNode != nullptr);
-    EffectInstancePtr freshEffect = freshNode->getEffectInstance();
-    RotoPaint* freshRoto = dynamic_cast<RotoPaint*>(freshEffect.get());
-    ASSERT_TRUE(freshRoto != nullptr);
-    RotoPaintInteractPtr freshUi = freshRoto->getInteract();
-    ASSERT_TRUE(freshUi != nullptr);
-    RotoContextPtr freshContext = freshNode->getRotoContext();
-    ASSERT_TRUE(freshContext != nullptr);
-    std::vector<BezierPtr> freshShapes;
-    for (int i = 0; i < 3; ++i) {
-        BezierPtr shape = freshContext->makeSquare(10. + 100. * i, 20., 40., _time);
-        ASSERT_TRUE(shape != nullptr);
-        freshShapes.push_back(shape);
+    EXPECT_TRUE(drawnHashes() == drawnByFreshCache(selected, ShapeChange()));
+}
+
+// Deselecting the selected shape 50 joins the unselected shapes 46 to 49 before it, itself and the
+// unselected 51 to 54 after it into one run, whose first item, last item and count no list had.
+// That run is the only list rebuilt; the lists on either side keep their runs.
+TEST_F(RotoCurvesOverlayCacheTest, DeselectingOneOf100ShapesRebuildsOnlyTheMergedRun)
+{
+    std::vector<std::size_t> selected;
+    warmManyShapes(&selected);
+    const std::size_t listsBefore = _viewport.drawn.size();
+
+    selected.erase(std::find(selected.begin(), selected.end(), (std::size_t)50));
+    EXPECT_LE(changeAndRedraw(selected, ShapeChange()), 1u);
+    EXPECT_EQ(listsBefore - 2, _viewport.drawn.size());
+    EXPECT_TRUE(drawnHashes() == drawnByFreshCache(selected, ShapeChange()));
+}
+
+// Deleting the unselected shape 52 shortens the run 51 to 54 to three shapes, which is a run no list
+// held. That run is the only list rebuilt, and the number of lists is unchanged.
+TEST_F(RotoCurvesOverlayCacheTest, DeletingOneOf100ShapesRebuildsOnlyItsRun)
+{
+    std::vector<std::size_t> selected;
+    warmManyShapes(&selected);
+    const std::size_t listsBefore = _viewport.drawn.size();
+
+    const ShapeChange removeMiddle = [](const RotoContextPtr& context, std::vector<BezierPtr>* shapes) {
+        context->removeItem((*shapes)[52]);
+        (*shapes)[52].reset();
+    };
+    EXPECT_LE(changeAndRedraw(selected, removeMiddle), 1u);
+    EXPECT_EQ(listsBefore, _viewport.drawn.size());
+    EXPECT_TRUE(drawnHashes() == drawnByFreshCache(selected, removeMiddle));
+}
+
+// A new unselected shape put next to shape 52 lengthens the run 51 to 54 to five shapes, which is a
+// run no list held. That run is the only list rebuilt, and the number of lists is unchanged.
+TEST_F(RotoCurvesOverlayCacheTest, InsertingOneShapeAmong100RebuildsOnlyItsRun)
+{
+    std::vector<std::size_t> selected;
+    warmManyShapes(&selected);
+    const std::size_t listsBefore = _viewport.drawn.size();
+
+    const double time = _time;
+    const ShapeChange insertMiddle = [time](const RotoContextPtr& context, std::vector<BezierPtr>* shapes) {
+        BezierPtr added = context->makeSquare(5., 1100., 30., time);
+        ASSERT_TRUE(added != nullptr);
+        RotoLayerPtr layer = (*shapes)[52]->getParentLayer();
+        ASSERT_TRUE(layer != nullptr);
+        layer->insertItem(added, layer->getChildIndex((*shapes)[52]));
+        shapes->push_back(added);
+    };
+    EXPECT_LE(changeAndRedraw(selected, insertMiddle), 1u);
+    EXPECT_EQ(listsBefore, _viewport.drawn.size());
+    EXPECT_TRUE(drawnHashes() == drawnByFreshCache(selected, insertMiddle));
+}
+
+// With every shape selected each one is its own list.
+TEST_F(RotoCurvesOverlayCacheTest, SelectingAll100ShapesDrawsWhatAFreshCacheDraws)
+{
+    std::vector<std::size_t> selected;
+    warmManyShapes(&selected);
+
+    selected.clear();
+    for (std::size_t i = 0; i < _shapes.size(); ++i) {
+        selected.push_back(i);
     }
-    addGridShapes(freshContext, _time, &freshShapes);
-    ASSERT_EQ((std::size_t)kManyShapes, freshShapes.size());
-    applySelection(freshContext, freshUi, freshShapes, selected);
-    RecordingViewport freshViewport;
-    freshEffect->setCurrentViewportForOverlays_public(&freshViewport);
-    freshUi->drawCurvesOverlay(_time);
-    const std::vector<double> drawnFresh = flattenDrawn(freshViewport.drawn);
-    freshEffect->setCurrentViewportForOverlays_public(NULL);
-    EXPECT_TRUE(drawnAfter == drawnFresh);
+    changeAndRedraw(selected, ShapeChange());
+    EXPECT_EQ(_shapes.size(), _viewport.drawn.size());
+    EXPECT_TRUE(drawnHashes() == drawnByFreshCache(selected, ShapeChange()));
 }
 
 TEST_F(RotoCurvesOverlayCacheTest, SelectingTheSameShapesAgainUploadsNothing)
@@ -1150,36 +1267,37 @@ TEST_F(RotoCurvesOverlayCacheTest, SelectingTheSameShapesAgainUploadsNothing)
     EXPECT_TRUE(before == buildIds());
 }
 
-TEST(OverlayDrawListSequence, ListsKeepTheirAddressAndOnlyChangedOnesRebuild)
+TEST(OverlayDrawListRunCaches, EntriesKeepTheirAddressUntilAPassDoesNotFindThem)
 {
-    OverlayDrawListSequence sequence;
+    OverlayDrawListRunCaches<int> caches;
+    int items[4];
+    const OverlayDrawListRunKey a = { &items[0], &items[1], 2 };
+    const OverlayDrawListRunKey b = { &items[2], &items[3], 2 };
+    const OverlayDrawListRunKey c = { &items[0], &items[3], 4 };
 
-    sequence.restart();
-    for (U64 signature = 1; signature <= 3; ++signature) {
-        OverlayDrawList* list = sequence.next().rebuildFor(signature);
-        ASSERT_NE(list, nullptr);
-        list->addPoint(0., 0.);
-    }
-    sequence.trim();
-    ASSERT_EQ(3u, sequence.size());
-    const OverlayDrawList* addresses[3] = { &sequence.list(0), &sequence.list(1), &sequence.list(2) };
-    const unsigned long long ids[3] = { sequence.list(0).buildId(), sequence.list(1).buildId(), sequence.list(2).buildId() };
+    caches.restart();
+    OverlayDrawListRunCaches<int>::Entry* entryA = &caches.find(a);
+    OverlayDrawListRunCaches<int>::Entry* entryB = &caches.find(b);
+    caches.trim();
+    EXPECT_NE(entryA, entryB);
+    EXPECT_EQ(2u, caches.size());
+    ASSERT_TRUE(entryA->cache.rebuildFor(1) != nullptr);
 
-    sequence.restart();
-    EXPECT_TRUE(sequence.next().rebuildFor(1) == nullptr);
-    EXPECT_TRUE(sequence.next().rebuildFor(20) != nullptr);
-    EXPECT_TRUE(sequence.next().rebuildFor(3) == nullptr);
-    sequence.trim();
-    for (std::size_t i = 0; i < 3; ++i) {
-        EXPECT_EQ(addresses[i], &sequence.list(i)) << i;
-    }
-    EXPECT_EQ(ids[0], sequence.list(0).buildId());
-    EXPECT_NE(ids[1], sequence.list(1).buildId());
-    EXPECT_EQ(ids[2], sequence.list(2).buildId());
+    // Found again: same entry, same address, and nothing to rebuild.
+    caches.restart();
+    EXPECT_EQ(entryA, &caches.find(a));
+    EXPECT_EQ(entryB, &caches.find(b));
+    OverlayDrawListRunCaches<int>::Entry* entryC = &caches.find(c);
+    EXPECT_NE(entryC, entryA);
+    EXPECT_NE(entryC, entryB);
+    caches.trim();
+    EXPECT_EQ(3u, caches.size());
+    EXPECT_TRUE(entryA->cache.rebuildFor(1) == nullptr);
 
-    sequence.restart();
-    EXPECT_TRUE(sequence.next().rebuildFor(1) == nullptr);
-    sequence.trim();
-    EXPECT_EQ(1u, sequence.size());
-    EXPECT_EQ(addresses[0], &sequence.list(0));
+    // Not looked up in a pass: trim() erases it.
+    caches.restart();
+    EXPECT_EQ(entryA, &caches.find(a));
+    caches.trim();
+    EXPECT_EQ(1u, caches.size());
+    EXPECT_EQ(entryA, &caches.find(a));
 }

@@ -228,52 +228,6 @@ private:
 };
 
 /**
- * @brief Cached lists drawn one after another, each with its own signature, so that a change to
- * one part of an overlay rebuilds and re-uploads only that part's list. Each redraw walks the
- * lists from the first with restart() then next(); trim() drops the lists past the last one
- * walked. A list keeps its address until it is dropped, since viewers key their uploaded
- * geometry on it.
- **/
-class OverlayDrawListSequence {
-public:
-    void restart()
-    {
-        _next = 0;
-    }
-
-    OverlayDrawListCache& next(std::size_t* index = nullptr)
-    {
-        if (_next == _caches.size()) {
-            _caches.emplace_back(new OverlayDrawListCache());
-        }
-        if (index) {
-            *index = _next;
-        }
-
-        return *_caches[_next++];
-    }
-
-    void trim()
-    {
-        _caches.resize(_next);
-    }
-
-    std::size_t size() const
-    {
-        return _caches.size();
-    }
-
-    const OverlayDrawList& list(std::size_t index) const
-    {
-        return _caches[index]->list();
-    }
-
-private:
-    std::vector<std::unique_ptr<OverlayDrawListCache>> _caches;
-    std::size_t _next = 0;
-};
-
-/**
  * @brief Names a run of consecutive items drawn as one list: its first and last item and how many
  * items it holds. Runs partition the items, so no two runs of one redraw share a first item.
  **/

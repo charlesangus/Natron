@@ -188,18 +188,22 @@ must be padded to, the output scale and the channel counts.
 
 Models are downloaded on demand from the `.dtmodel` release assets of
 [darktable-ai](https://github.com/darktable-org/darktable-ai), never bundled. `data/ai_models.json`
-pins one release: its tag is under `source`, and each model has its task, the package (asset) it
-comes from, the package files it runs, the asset's URL, sha256 and size, its weight and
+pins one release: its tag is under `source`, and each model has its task, a package (asset) per
+format under `packages` with the files it runs and the asset's URL, sha256 and size, its weight and
 training-data licences, darktable-ai's OSAID classification, and a link to its model card.
 `tools/ai/update-manifest.py` regenerates the darktable-ai entries from a release tag. It refuses a
 model whose weight licence is not GPL-3-compatible. Its output holds ONNX packages only, so the ncnn
 entries below have to be merged back after a regeneration.
 
-The manifest is `"schema": 2`; `ModelRegistry` refuses any other version.
+The manifest is `"schema": 3`; `ModelRegistry` refuses any other version. `packages` maps a format,
+`onnx` or `ncnn`, to its package: every model has an `onnx` package and may have an `ncnn` one.
+Packages are shared between models per format. A model counts as installed only when every one of
+its packages holds its files, and `resolve(id, format)` resolves one format. `resolve(id)` resolves
+the format the model runs in, which `aiModelFormatFor()` picks: ncnn when the model has it.
 
 ### Package formats
 
-A model's `files` are one of two forms, and `modelFilesProblem()` refuses anything else:
+A package's `files` are of its format, and `modelFilesProblem()` refuses anything else:
 
 - **ONNX**: `.onnx` files, run by ONNX Runtime. A package may hold several (a SAM encoder and
   decoder), listed in the order the node expects.
@@ -214,11 +218,11 @@ but must exist for the model to count as installed. A node takes `files.front()`
 An ncnn package is a `.ncnn.dtmodel`, a zip of `<package>.ncnn/` holding the pairs and the same
 `config.json` as the ONNX package (its `backend` may read `onnx` or `ncnn`; `ModelConfig` keys
 per-model attributes by the file stem with `.ncnn.param` or `.onnx` removed). It installs under a
-folder of its own, so an ONNX and an ncnn package of one model family never share files. An entry
-may carry `"fp16"` and `"fp16Storage"`, booleans that default to false and say whether the model's
+folder of its own, so an ONNX and an ncnn package of one model family never share files. An ncnn
+package may carry `"fp16"` and `"fp16Storage"`, booleans that default to false and say whether the model's
 output survives half-precision compute and half-precision weight storage; they are read into
-`AiModelEntry`. The published denoise, raw denoise and BSRGAN 4x models are ncnn packages from the
-charlesangus/natron-models `ncnn-models-1` release; every other model is still ONNX.
+`AiModelPackageRef`. The published denoise, raw denoise and BSRGAN 4x models have ncnn packages from
+the charlesangus/natron-models `ncnn-models-1` release.
 
 darktable-ai ships no optical-flow model, so the `optical-flow` task's model, SEA-RAFT M
 (`optical-flow-searaft-m`, BSD-3-Clause), is a package of Natron's own, listed in the script's
@@ -235,7 +239,8 @@ by task, and the models of a package share its download and its install folder,
 `<user data dir>/models/<package>/`. `ModelRegistry::resolve()` reports a model installed when that
 folder holds `config.json` and every file of the model.
 
-`ModelDownloader` streams a package into `models/.tmp-<package>/`, checks its size and sha256,
+Downloading a model fetches each of its packages that is not installed. `ModelDownloader` streams a
+package into `models/.tmp-<package>/`, checks its size and sha256,
 unpacks it, parses `config.json` for each model of the package, and renames the result into place.
 A failure at any step deletes the temporary folder and leaves what was installed untouched. A second
 request for a package being downloaded joins the first.

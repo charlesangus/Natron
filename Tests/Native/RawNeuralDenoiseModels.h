@@ -59,6 +59,9 @@ public:
     // Written by tools/ai/make-test-rawdenoise.py.
     static constexpr const char* kSha256 = "4e52fc3f3377479d10d1670fec052d0694fe4ecb14d071079fc09773cdf44607";
     static constexpr int kSize = 1917;
+    // Every model needs an ONNX package; the nodes run the ncnn one, so any valid ONNX package does.
+    static constexpr const char* kOnnxSha256 = "eb95dd0d3cfecc9a713799210f0f9fdcb29b1745a8adbf846ddc1b7ad20a92b8";
+    static constexpr int kOnnxSize = 602;
     // The default: times 1000 under match_gain.
     static constexpr const char* kMatchGain = "test-rawdenoise";
     static constexpr const char* kAbsolute = "test-rawdenoise-absolute";
@@ -70,7 +73,7 @@ public:
         const QJsonArray models { entry(kMatchGain, "Raw Denoise Match Gain", "model_bayer"),
                                   entry(kAbsolute, "Raw Denoise Absolute", "model_bayer_absolute"),
                                   entry(kPlanes, "Raw Denoise Planes", "model_bayer_planes") };
-        const QJsonObject root { { QStringLiteral("schema"), 2 }, { QStringLiteral("models"), models } };
+        const QJsonObject root { { QStringLiteral("schema"), 3 }, { QStringLiteral("models"), models } };
         _downloader.reset(new ModelDownloader(std::make_shared<const ModelRegistry>(QJsonDocument(root).toJson().toStdString(),
                                                                                     _directory.path().toStdString())));
         RawNeuralDenoise::setModelDownloaderForTests(_downloader.get());
@@ -93,7 +96,7 @@ public:
         return _directory.isValid();
     }
 
-    // Installs the package, which holds all the models.
+    // Installs the packages, which hold all the models.
     bool install(std::string* error)
     {
         return _downloader->download(kMatchGain, error);
@@ -113,11 +116,25 @@ private:
             { QStringLiteral("id"), QString::fromLatin1(id) },
             { QStringLiteral("task"), QStringLiteral("denoise-raw-bayer") },
             { QStringLiteral("name"), QString::fromLatin1(name) },
-            { QStringLiteral("package"), QStringLiteral("test-rawdenoise") },
-            { QStringLiteral("files"), QJsonArray { QString::fromLatin1(stem) + QStringLiteral(".ncnn.param"), QString::fromLatin1(stem) + QStringLiteral(".ncnn.bin") } },
-            { QStringLiteral("url"), QUrl::fromLocalFile(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/ai/rawdenoise.dtmodel")).toString() },
-            { QStringLiteral("sha256"), QString::fromLatin1(kSha256) },
-            { QStringLiteral("size"), kSize },
+            { QStringLiteral("packages"),
+              QJsonObject {
+                  { QStringLiteral("onnx"),
+                    QJsonObject {
+                        { QStringLiteral("package"), QStringLiteral("test-identity") },
+                        { QStringLiteral("files"), QJsonArray { QStringLiteral("model.onnx") } },
+                        { QStringLiteral("url"), QUrl::fromLocalFile(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/ai/identity.dtmodel")).toString() },
+                        { QStringLiteral("sha256"), QString::fromLatin1(kOnnxSha256) },
+                        { QStringLiteral("size"), kOnnxSize },
+                    } },
+                  { QStringLiteral("ncnn"),
+                    QJsonObject {
+                        { QStringLiteral("package"), QStringLiteral("test-rawdenoise") },
+                        { QStringLiteral("files"), QJsonArray { QString::fromLatin1(stem) + QStringLiteral(".ncnn.param"), QString::fromLatin1(stem) + QStringLiteral(".ncnn.bin") } },
+                        { QStringLiteral("url"), QUrl::fromLocalFile(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/ai/rawdenoise.dtmodel")).toString() },
+                        { QStringLiteral("sha256"), QString::fromLatin1(kSha256) },
+                        { QStringLiteral("size"), kSize },
+                    } },
+              } },
             { QStringLiteral("weightsLicence"), QStringLiteral("MIT") },
             { QStringLiteral("trainingDataLicence"), QStringLiteral("none") },
             { QStringLiteral("osaid"), QStringLiteral("Open Source AI") },

@@ -1145,7 +1145,7 @@ printModelList()
         for (const AiModelEntry& entry : registry->models()) {
             const bool installed = registry->resolve(entry.id).status == AiModelStatus::eInstalled;
             std::cout << entry.id << '\t' << aiModelTaskName(entry.task) << '\t' << (installed ? "Installed" : "Missing")
-                      << '\t' << entry.size << '\t' << entry.weightsLicence << '\t' << entry.trainingDataLicence
+                      << '\t' << entry.downloadSize() << '\t' << entry.weightsLicence << '\t' << entry.trainingDataLicence
                       << '\t' << entry.osaid << std::endl;
         }
     } catch (const ModelRegistryError& e) {

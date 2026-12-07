@@ -19,13 +19,13 @@ export NATRON_AI_MANIFEST="$WORK/manifest.json"
 
 cat > "$NATRON_AI_MANIFEST" <<EOF
 {
- "schema": 2,
+ "schema": 3,
  "source": {"repository": "test", "tag": "test"},
  "models": [
   {
-   "id": "test-identity", "task": "denoise", "name": "Test Identity", "package": "test-identity",
-   "files": ["model.onnx"], "url": "file://$FIXTURE",
-   "sha256": "eb95dd0d3cfecc9a713799210f0f9fdcb29b1745a8adbf846ddc1b7ad20a92b8", "size": 602,
+   "id": "test-identity", "task": "denoise", "name": "Test Identity",
+   "packages": {"onnx": {"package": "test-identity", "files": ["model.onnx"], "url": "file://$FIXTURE",
+    "sha256": "eb95dd0d3cfecc9a713799210f0f9fdcb29b1745a8adbf846ddc1b7ad20a92b8", "size": 602}},
    "weightsLicence": "MIT", "trainingDataLicence": "none", "osaid": "Open Source AI",
    "cardUrl": "https://example.invalid/card", "default": true
   }

@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -58,67 +59,81 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+enum class AiModelFormat {
+    // Run by OpenVINO on the CPU, and by ONNX Runtime.
+    eOnnx,
+    // .ncnn.param and .ncnn.bin pairs, run by ncnn.
+    eNcnn,
+};
+
+// The manifest's spelling: "onnx", "ncnn".
+std::string_view aiModelFormatName(AiModelFormat format);
+std::optional<AiModelFormat> aiModelFormatFromName(std::string_view name);
+
 /**
- * @brief One model of the manifest. Several models may come from one package (a darktable-ai
- * .dtmodel), each using some of its files: they share the package's download and install folder.
+ * @brief One format of a model: the package (a darktable-ai .dtmodel) holding it and the files of
+ * that package the model runs. Several models may share a package of one format, and so its
+ * download and install folder.
  **/
-struct AiModelEntry {
-    std::string id;
-    AiModelTask task = AiModelTask::eDenoise;
-    std::string name;
+struct AiModelPackageRef {
     std::string package;
-    // The files of the package this model runs, relative to the package folder: .onnx files, or
-    // each .ncnn.param followed by its .ncnn.bin.
+    // Relative to the package folder: .onnx files, or each .ncnn.param followed by its .ncnn.bin.
     std::vector<std::string> files;
     std::string url;
     // Lowercase hex digest of the package file.
     std::string sha256;
     std::uint64_t size = 0;
+    // ncnn only: whether the backend may compute in half precision, and whether it may store the
+    // weights as half. Off unless the manifest turns them on for a model that holds up.
+    bool fp16 = false;
+    bool fp16Storage = false;
+};
+
+/**
+ * @brief One model of the manifest, with a package per format it comes in. Every model has an
+ * ONNX package, so that it always runs on the CPU; an ncnn package is optional.
+ **/
+struct AiModelEntry {
+    std::string id;
+    AiModelTask task = AiModelTask::eDenoise;
+    std::string name;
+    std::map<AiModelFormat, AiModelPackageRef> packages;
     std::string weightsLicence;
     std::string trainingDataLicence;
     // darktable-ai's OSAID v1.0 classification: "Open Source AI", "Open Weights" or "Open Model".
     std::string osaid;
     std::string cardUrl;
     bool isDefault = false;
-    // ncnn models only: whether the backend may compute in half precision, and whether it may
-    // store the weights as half. Off unless the manifest turns them on for a model that holds up.
-    bool fp16 = false;
-    bool fp16Storage = false;
-};
 
-enum class AiModelStatus {
-    eInstalled,
-    eMissing,
-    // The id is not in the manifest.
-    eUnknown,
-};
+    // Null when the model does not come in that format.
+    const AiModelPackageRef* package(AiModelFormat format) const;
 
-struct AiModelResolution {
-    AiModelStatus status = AiModelStatus::eUnknown;
-    // Set unless the id is unknown, installed or not.
-    const AiModelEntry* entry = nullptr;
-    // The package folder, which holds config.json and the model's files once installed.
-    std::string directory;
-    // What the model's code opens, as absolute paths in manifest order: each .onnx file, and the
-    // .ncnn.param of each ncnn model, whose .ncnn.bin sits beside it.
-    std::vector<std::string> files;
+    // What downloading the model fetches: every format's package.
+    std::uint64_t downloadSize() const;
 };
 
 /**
- * @brief The models of a manifest and where they install: <modelsDirectory>/<package>/, holding
- * the package's config.json and model files. Immutable once built, so it may be shared between
+ * @brief The format a model is run in when its caller names none: ncnn when the model has an ncnn
+ * package, ONNX otherwise.
+ **/
+AiModelFormat aiModelFormatFor(const AiModelEntry& entry);
+
+/**
+ * @brief The models of a manifest and where they install: <modelsDirectory>/<package>/ for each
+ * package of each format, holding the package's config.json and model files. Immutable once built, so it may be shared between
  * threads; resolve() looks at the disk each time it is called.
  **/
 class ModelRegistry {
 public:
-    static constexpr int kSchemaVersion = 2;
+    static constexpr int kSchemaVersion = 3;
 
     /**
      * @brief Parses manifest, a JSON document in the format of Engine/Ai/data/ai_models.json.
-     * Throws ModelRegistryError naming the first problem: another schema version or an unknown
-     * task, a missing field, a model file list that is not valid (see modelFilesProblem()), a
-     * duplicate id, a package whose entries disagree on its download, or more than one
-     * default for a task.
+     * Throws ModelRegistryError naming the first problem: another schema version, an unknown
+     * task or format, a missing field, a model without an onnx package, a model file list that is
+     * not valid for its format (see modelFilesProblem()), a duplicate id, a package whose entries
+     * disagree on its download, a package name used by two formats, or more than one default for a
+     * task.
      **/
     ModelRegistry(const std::string& manifest, const std::string& modelsDirectory);
 
@@ -170,14 +185,25 @@ public:
     // The task's default model, or the first of its models when none is marked, or null.
     const AiModelEntry* defaultFor(AiModelTask task) const;
 
-    // Every model sharing entry's package, entry included, in manifest order.
+    // Every model whose package of format is entry's, entry included, in manifest order. Empty when
+    // entry does not come in format.
+    std::vector<const AiModelEntry*> packageModels(const AiModelEntry& entry, AiModelFormat format) const;
+
+    // Every model sharing any package of entry's, entry included, in manifest order.
     std::vector<const AiModelEntry*> packageModels(const AiModelEntry& entry) const;
 
-    std::string packageDirectory(const AiModelEntry& entry) const;
+    std::string packageDirectory(const AiModelPackageRef& package) const;
 
     /**
-     * @brief Installed when the package folder holds config.json and every file of the model, both halves
-     * of an ncnn pair included.
+     * @brief The model in one format: installed when that format's package folder holds
+     * config.json and every file of the model, both halves of an ncnn pair included. Missing, with
+     * a null package and no files, when the model does not come in format.
+     **/
+    AiModelResolution resolve(std::string_view id, AiModelFormat format) const;
+
+    /**
+     * @brief The model in the format aiModelFormatFor() picks, installed only when every format of
+     * the model is: a partly installed model is missing, so that downloading it fetches the rest.
      **/
     AiModelResolution resolve(std::string_view id) const;
 

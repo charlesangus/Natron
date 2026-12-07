@@ -85,6 +85,9 @@ namespace {
 const char* const kFixturePackage = "test-upscale";
 const char* const kFixtureSha256 = "93eed359a144fbf0683bbf21244fb21f2df92671ddcf5f1d9bcb9647f7f22662";
 const int kFixtureSize = 1150;
+// Every model needs an ONNX package; the nodes run the ncnn one, so any valid ONNX package does.
+const char* const kOnnxSha256 = "eb95dd0d3cfecc9a713799210f0f9fdcb29b1745a8adbf846ddc1b7ad20a92b8";
+const int kOnnxSize = 602;
 const char* const kModel2x = "test-upscale-x2";
 const char* const kModel4x = "test-upscale-x4";
 
@@ -101,11 +104,25 @@ fixtureEntry(const char* id,
         { QStringLiteral("id"), QString::fromLatin1(id) },
         { QStringLiteral("task"), QString::fromLatin1(task) },
         { QStringLiteral("name"), QString::fromLatin1(name) },
-        { QStringLiteral("package"), QString::fromLatin1(kFixturePackage) },
-        { QStringLiteral("files"), QJsonArray { QString::fromLatin1(stem) + QStringLiteral(".ncnn.param"), QString::fromLatin1(stem) + QStringLiteral(".ncnn.bin") } },
-        { QStringLiteral("url"), QUrl::fromLocalFile(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/ai/upscale.dtmodel")).toString() },
-        { QStringLiteral("sha256"), QString::fromLatin1(kFixtureSha256) },
-        { QStringLiteral("size"), kFixtureSize },
+        { QStringLiteral("packages"),
+          QJsonObject {
+              { QStringLiteral("onnx"),
+                QJsonObject {
+                    { QStringLiteral("package"), QStringLiteral("test-identity") },
+                    { QStringLiteral("files"), QJsonArray { QStringLiteral("model.onnx") } },
+                    { QStringLiteral("url"), QUrl::fromLocalFile(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/ai/identity.dtmodel")).toString() },
+                    { QStringLiteral("sha256"), QString::fromLatin1(kOnnxSha256) },
+                    { QStringLiteral("size"), kOnnxSize },
+                } },
+              { QStringLiteral("ncnn"),
+                QJsonObject {
+                    { QStringLiteral("package"), QString::fromLatin1(kFixturePackage) },
+                    { QStringLiteral("files"), QJsonArray { QString::fromLatin1(stem) + QStringLiteral(".ncnn.param"), QString::fromLatin1(stem) + QStringLiteral(".ncnn.bin") } },
+                    { QStringLiteral("url"), QUrl::fromLocalFile(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/ai/upscale.dtmodel")).toString() },
+                    { QStringLiteral("sha256"), QString::fromLatin1(kFixtureSha256) },
+                    { QStringLiteral("size"), kFixtureSize },
+                } },
+          } },
         { QStringLiteral("weightsLicence"), QStringLiteral("MIT") },
         { QStringLiteral("trainingDataLicence"), QStringLiteral("none") },
         { QStringLiteral("osaid"), QStringLiteral("Open Source AI") },
@@ -142,7 +159,7 @@ protected:
         ASSERT_TRUE(_models.isValid());
         const QJsonArray models { fixtureEntry(kModel2x, "Nearest 2x", "upscale-2x", "model_x2"),
                                   fixtureEntry(kModel4x, "Nearest 4x", "upscale-4x", "model_x4") };
-        const QJsonObject root { { QStringLiteral("schema"), 2 }, { QStringLiteral("models"), models } };
+        const QJsonObject root { { QStringLiteral("schema"), 3 }, { QStringLiteral("models"), models } };
         _downloader.reset(new ModelDownloader(std::make_shared<const ModelRegistry>(QJsonDocument(root).toJson().toStdString(),
                                                                                     _models.path().toStdString())));
         NeuralUpscale::downloaderForTesting() = _downloader.get();

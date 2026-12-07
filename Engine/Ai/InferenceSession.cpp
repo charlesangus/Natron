@@ -159,11 +159,14 @@ AiSessionOptions::forModel(const AiModelEntry& entry,
 {
     AiSessionOptions options = fromPreferences(optimization);
 
-    options.float16 = entry.fp16;
-    options.float16Storage = entry.fp16Storage;
-    SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr();
-    if (settings && !entry.files.empty() && NcnnBackend::isModelPath(entry.files.front())) {
-        options.gpuUuid = natronComputeGpuUuid(*settings);
+    if (aiModelFormatFor(entry) == AiModelFormat::eNcnn) {
+        const AiModelPackageRef& ncnn = *entry.package(AiModelFormat::eNcnn);
+        options.float16 = ncnn.fp16;
+        options.float16Storage = ncnn.fp16Storage;
+        SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr();
+        if (settings) {
+            options.gpuUuid = natronComputeGpuUuid(*settings);
+        }
     }
 
     return options;

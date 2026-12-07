@@ -134,17 +134,21 @@ protected:
             { QStringLiteral("id"), QString::fromLatin1(kFlowModel) },
             { QStringLiteral("task"), QStringLiteral("optical-flow") },
             { QStringLiteral("name"), QStringLiteral("Constant flow") },
-            { QStringLiteral("package"), QString::fromLatin1(kFlowPackage) },
-            { QStringLiteral("files"), QJsonArray { QStringLiteral("model.onnx") } },
-            { QStringLiteral("url"), QUrl::fromLocalFile(QString::fromStdString(path)).toString() },
-            { QStringLiteral("sha256"), QString::fromStdString(sha256OfFile(path)) },
-            { QStringLiteral("size"), (qint64)std::filesystem::file_size(path) },
+            { QStringLiteral("packages"),
+              QJsonObject { { QStringLiteral("onnx"),
+                              QJsonObject {
+                                  { QStringLiteral("package"), QString::fromLatin1(kFlowPackage) },
+                                  { QStringLiteral("files"), QJsonArray { QStringLiteral("model.onnx") } },
+                                  { QStringLiteral("url"), QUrl::fromLocalFile(QString::fromStdString(path)).toString() },
+                                  { QStringLiteral("sha256"), QString::fromStdString(sha256OfFile(path)) },
+                                  { QStringLiteral("size"), (qint64)std::filesystem::file_size(path) },
+                              } } } },
             { QStringLiteral("weightsLicence"), QStringLiteral("MIT") },
             { QStringLiteral("trainingDataLicence"), QStringLiteral("none") },
             { QStringLiteral("osaid"), QStringLiteral("Open Source AI") },
             { QStringLiteral("cardUrl"), QStringLiteral("https://example.invalid/card") },
         };
-        const QJsonObject root { { QStringLiteral("schema"), 2 }, { QStringLiteral("models"), QJsonArray { entry } } };
+        const QJsonObject root { { QStringLiteral("schema"), 3 }, { QStringLiteral("models"), QJsonArray { entry } } };
         VectorGenerator::downloaderForTesting() = nullptr;
         _downloader.reset(new ModelDownloader(std::make_shared<const ModelRegistry>(QJsonDocument(root).toJson().toStdString(), _models.path().toStdString())));
         VectorGenerator::downloaderForTesting() = _downloader.get();

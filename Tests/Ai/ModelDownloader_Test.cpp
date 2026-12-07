@@ -65,6 +65,9 @@ namespace {
 const char* const kFixturePackage = "test-identity";
 const char* const kFixtureSha256 = "eb95dd0d3cfecc9a713799210f0f9fdcb29b1745a8adbf846ddc1b7ad20a92b8";
 const int kFixtureSize = 602;
+const char* const kNcnnPackage = "test-identity-ncnn";
+const char* const kNcnnSha256 = "989564c76befe66f524d8c3e8c1c37b05be754bfac76037895d77e76212bef35";
+const int kNcnnSize = 738;
 
 // darktable-ai release-5.6.0's rawdenoise-nind.dtmodel config.json, model card trimmed.
 const char* const kRawDenoiseConfig = R"json({
@@ -107,18 +110,38 @@ readFile(const std::filesystem::path& path)
 }
 
 QJsonObject
+onnxPackage(const QString& url)
+{
+    return QJsonObject {
+        { QStringLiteral("package"), QString::fromLatin1(kFixturePackage) },
+        { QStringLiteral("files"), QJsonArray { QStringLiteral("model.onnx") } },
+        { QStringLiteral("url"), url },
+        { QStringLiteral("sha256"), QString::fromLatin1(kFixtureSha256) },
+        { QStringLiteral("size"), kFixtureSize },
+    };
+}
+
+QJsonObject
+ncnnPackage()
+{
+    return QJsonObject {
+        { QStringLiteral("package"), QString::fromLatin1(kNcnnPackage) },
+        { QStringLiteral("files"), QJsonArray { QStringLiteral("model.ncnn.param"), QStringLiteral("model.ncnn.bin") } },
+        { QStringLiteral("url"), QUrl::fromLocalFile(QString::fromStdString(fixturePath("identity-ncnn.dtmodel"))).toString() },
+        { QStringLiteral("sha256"), QString::fromLatin1(kNcnnSha256) },
+        { QStringLiteral("size"), kNcnnSize },
+    };
+}
+
+QJsonObject
 fixtureEntry(const std::string& id,
-             const std::string& archive)
+             const QJsonObject& packages)
 {
     return QJsonObject {
         { QStringLiteral("id"), QString::fromStdString(id) },
         { QStringLiteral("task"), QStringLiteral("denoise") },
         { QStringLiteral("name"), QString::fromStdString(id) },
-        { QStringLiteral("package"), QString::fromLatin1(kFixturePackage) },
-        { QStringLiteral("files"), QJsonArray { QStringLiteral("model.onnx") } },
-        { QStringLiteral("url"), QUrl::fromLocalFile(QString::fromStdString(archive)).toString() },
-        { QStringLiteral("sha256"), QString::fromLatin1(kFixtureSha256) },
-        { QStringLiteral("size"), kFixtureSize },
+        { QStringLiteral("packages"), packages },
         { QStringLiteral("weightsLicence"), QStringLiteral("MIT") },
         { QStringLiteral("trainingDataLicence"), QStringLiteral("none") },
         { QStringLiteral("osaid"), QStringLiteral("Open Source AI") },
@@ -127,17 +150,26 @@ fixtureEntry(const std::string& id,
 }
 
 std::shared_ptr<const ModelRegistry>
+registryOf(const QJsonArray& models,
+           const std::string& modelsDirectory)
+{
+    const QJsonObject root { { QStringLiteral("schema"), 3 }, { QStringLiteral("models"), models } };
+
+    return std::make_shared<const ModelRegistry>(QJsonDocument(root).toJson().toStdString(), modelsDirectory);
+}
+
+std::shared_ptr<const ModelRegistry>
 fixtureRegistry(const std::string& modelsDirectory,
                 const std::string& archive,
                 const std::vector<std::string>& ids = { kFixturePackage })
 {
+    const QJsonObject packages { { QStringLiteral("onnx"), onnxPackage(QUrl::fromLocalFile(QString::fromStdString(archive)).toString()) } };
     QJsonArray models;
     for (const std::string& id : ids) {
-        models.append(fixtureEntry(id, archive));
+        models.append(fixtureEntry(id, packages));
     }
-    const QJsonObject root { { QStringLiteral("schema"), 2 }, { QStringLiteral("models"), models } };
 
-    return std::make_shared<const ModelRegistry>(QJsonDocument(root).toJson().toStdString(), modelsDirectory);
+    return registryOf(models, modelsDirectory);
 }
 
 // Nothing but the installed packages, if any, under modelsDirectory.
@@ -353,6 +385,52 @@ TEST(AiModelDownloader, ModelsOfOnePackageShareItsDownload)
     EXPECT_EQ(entries(models), (std::vector<std::string> { kFixturePackage }));
 }
 
+TEST(AiModelDownloader, InstallsEveryFormatOfAModel)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::filesystem::path models = std::filesystem::path(tmp.path().toStdString()) / "models";
+    const QJsonObject packages {
+        { QStringLiteral("onnx"), onnxPackage(QUrl::fromLocalFile(QString::fromStdString(fixturePath("identity.dtmodel"))).toString()) },
+        { QStringLiteral("ncnn"), ncnnPackage() },
+    };
+    ModelDownloader downloader(registryOf(QJsonArray { fixtureEntry("both", packages) }, models.string()));
+
+    std::map<std::string, int> finished;
+    qint64 lastReceived = -1;
+    qint64 lastTotal = -1;
+    QObject::connect(&downloader, &ModelDownloader::finished, [&](const QString& id, bool, const QString&) { ++finished[id.toStdString()]; });
+    QObject::connect(&downloader, &ModelDownloader::progress, [&](const QString&, qint64 received, qint64 total) {
+        lastReceived = received;
+        lastTotal = total;
+    });
+    std::string error;
+    ASSERT_TRUE(downloader.download("both", &error)) << error;
+    EXPECT_EQ(finished, (std::map<std::string, int> { { "both", 1 } }));
+    EXPECT_EQ(lastReceived, kFixtureSize + kNcnnSize);
+    EXPECT_EQ(lastTotal, kFixtureSize + kNcnnSize);
+    EXPECT_EQ(entries(models).size(), 2u);
+    EXPECT_EQ(downloader.registry()->resolve("both", AiModelFormat::eOnnx).status, AiModelStatus::eInstalled);
+    EXPECT_EQ(downloader.registry()->resolve("both", AiModelFormat::eNcnn).status, AiModelStatus::eInstalled);
+    const AiModelResolution installed = downloader.registry()->resolve("both");
+    ASSERT_EQ(installed.status, AiModelStatus::eInstalled);
+    EXPECT_EQ(installed.format, AiModelFormat::eNcnn);
+    EXPECT_EQ(installed.files, (std::vector<std::string> { (models / kNcnnPackage / "model.ncnn.param").string() }));
+
+    // A partial install is missing, and downloading it fetches only the missing package.
+    std::filesystem::remove_all(models / kFixturePackage);
+    EXPECT_EQ(downloader.registry()->resolve("both").status, AiModelStatus::eMissing);
+    const std::filesystem::file_time_type ncnnTime = std::filesystem::last_write_time(models / kNcnnPackage / "model.ncnn.param");
+    ASSERT_TRUE(downloader.download("both", &error)) << error;
+    EXPECT_EQ(lastTotal, kFixtureSize);
+    EXPECT_EQ(downloader.registry()->resolve("both").status, AiModelStatus::eInstalled);
+    EXPECT_EQ(std::filesystem::last_write_time(models / kNcnnPackage / "model.ncnn.param"), ncnnTime);
+
+    ASSERT_TRUE(downloader.remove("both", &error)) << error;
+    EXPECT_TRUE(entries(models).empty());
+    EXPECT_EQ(downloader.registry()->resolve("both", AiModelFormat::eNcnn).status, AiModelStatus::eMissing);
+}
+
 TEST(AiModelDownloader, TlsBackendLoads)
 {
     // The model manifest serves every package over HTTPS, so a tree whose Qt finds no working
@@ -386,10 +464,9 @@ TEST(AiModelDownloader, HttpErrorNamesTheStatus)
     QTemporaryDir tmp;
     ASSERT_TRUE(tmp.isValid());
     const std::filesystem::path models = std::filesystem::path(tmp.path().toStdString()) / "models";
-    QJsonObject entry = fixtureEntry(kFixturePackage, std::string());
-    entry[QStringLiteral("url")] = QStringLiteral("http://127.0.0.1:%1/test-identity.dtmodel").arg(server.serverPort());
-    const QJsonObject root { { QStringLiteral("schema"), 2 }, { QStringLiteral("models"), QJsonArray { entry } } };
-    ModelDownloader downloader(std::make_shared<const ModelRegistry>(QJsonDocument(root).toJson().toStdString(), models.string()));
+    const QString url = QStringLiteral("http://127.0.0.1:%1/test-identity.dtmodel").arg(server.serverPort());
+    const QJsonObject entry = fixtureEntry(kFixturePackage, QJsonObject { { QStringLiteral("onnx"), onnxPackage(url) } });
+    ModelDownloader downloader(registryOf(QJsonArray { entry }, models.string()));
 
     std::string error;
     EXPECT_FALSE(downloader.download(kFixturePackage, &error));

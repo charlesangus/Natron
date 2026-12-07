@@ -625,7 +625,7 @@ VectorGenerator::appendNodeContentHash(ContentHasher& h) const
     const std::uintmax_t size = std::filesystem::file_size(path, sizeError);
     const auto mtime = std::filesystem::last_write_time(path, timeError);
     h.appendString(path);
-    h.appendString(resolved->entry->sha256);
+    h.appendString(resolved->package->sha256);
     h.appendU64(sizeError ? 0 : (U64)size);
     h.appendI64(timeError ? 0 : (std::int64_t)mtime.time_since_epoch().count());
 }

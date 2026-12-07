@@ -90,6 +90,9 @@ const char* const kLinearRec2020 = "Linear Rec.2020";
 // An sRGB model whose output differs from its input: scale2.ncnn.param and .bin, packed by the test.
 const char* const kScaleModel = "test-denoise-scale2";
 const char* const kScalePackage = "test-scale2";
+// Every model needs an ONNX package; the nodes run the ncnn one, so any valid ONNX package does.
+const char* const kOnnxSha256 = "eb95dd0d3cfecc9a713799210f0f9fdcb29b1745a8adbf846ddc1b7ad20a92b8";
+const int kOnnxSize = 602;
 
 QJsonObject
 modelEntry(const char* id,
@@ -104,11 +107,25 @@ modelEntry(const char* id,
         { QStringLiteral("id"), QString::fromLatin1(id) },
         { QStringLiteral("task"), QString::fromLatin1(task) },
         { QStringLiteral("name"), QString::fromLatin1(name) },
-        { QStringLiteral("package"), QString::fromLatin1(package) },
-        { QStringLiteral("files"), QJsonArray { QStringLiteral("model.ncnn.param"), QStringLiteral("model.ncnn.bin") } },
-        { QStringLiteral("url"), QUrl::fromLocalFile(path).toString() },
-        { QStringLiteral("sha256"), QString::fromStdString(sha256) },
-        { QStringLiteral("size"), size },
+        { QStringLiteral("packages"),
+          QJsonObject {
+              { QStringLiteral("onnx"),
+                QJsonObject {
+                    { QStringLiteral("package"), QStringLiteral("test-identity") },
+                    { QStringLiteral("files"), QJsonArray { QStringLiteral("model.onnx") } },
+                    { QStringLiteral("url"), QUrl::fromLocalFile(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/ai/identity.dtmodel")).toString() },
+                    { QStringLiteral("sha256"), QString::fromLatin1(kOnnxSha256) },
+                    { QStringLiteral("size"), kOnnxSize },
+                } },
+              { QStringLiteral("ncnn"),
+                QJsonObject {
+                    { QStringLiteral("package"), QString::fromLatin1(package) },
+                    { QStringLiteral("files"), QJsonArray { QStringLiteral("model.ncnn.param"), QStringLiteral("model.ncnn.bin") } },
+                    { QStringLiteral("url"), QUrl::fromLocalFile(path).toString() },
+                    { QStringLiteral("sha256"), QString::fromStdString(sha256) },
+                    { QStringLiteral("size"), size },
+                } },
+          } },
         { QStringLiteral("weightsLicence"), QStringLiteral("MIT") },
         { QStringLiteral("trainingDataLicence"), QStringLiteral("none") },
         { QStringLiteral("osaid"), QStringLiteral("Open Source AI") },
@@ -191,7 +208,7 @@ protected:
 
     void useModels(const QJsonArray& models)
     {
-        const QJsonObject root { { QStringLiteral("schema"), 2 }, { QStringLiteral("models"), models } };
+        const QJsonObject root { { QStringLiteral("schema"), 3 }, { QStringLiteral("models"), models } };
         useRegistry(std::make_shared<const ModelRegistry>(QJsonDocument(root).toJson().toStdString(), _models.path().toStdString()));
     }
 

@@ -328,10 +328,12 @@ ModelKnob::resolve(std::string* error)
     }
     Resolved fresh;
     fresh.entry = resolution.entry;
+    fresh.format = resolution.format;
+    fresh.package = resolution.package;
     fresh.directory = resolution.directory;
     fresh.files = resolution.files;
     try {
-        fresh.config = readModelConfig(resolution.directory, resolution.entry->files.empty() ? std::string() : resolution.entry->files.front());
+        fresh.config = readModelConfig(resolution.directory, resolution.package->files.front());
     } catch (const std::exception& e) {
         *error = "The model " + id + " is installed but its config.json cannot be read: " + e.what();
 

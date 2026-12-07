@@ -54,9 +54,12 @@ class ModelKnob {
 public:
     struct Resolved {
         const AiModelEntry* entry = nullptr;
+        // The format the model runs in, and its package.
+        AiModelFormat format = AiModelFormat::eOnnx;
+        const AiModelPackageRef* package = nullptr;
         // The package folder, which holds config.json.
         std::string directory;
-        // The model's ONNX files as absolute paths, in manifest order.
+        // What the model's code opens, as absolute paths in manifest order (see AiModelResolution).
         std::vector<std::string> files;
         ModelConfig config;
     };

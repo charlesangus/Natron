@@ -912,16 +912,20 @@ const char* const kGoldenDisplacement = "MoonRayMtlxDisplacementFloat";
 const char* const kGoldenVolume = "MoonRayMtlxVolumeAbsorption";
 const char* const kGoldenVolumeEmission = "MoonRayMtlxVolumeEmission";
 
+// The fixture's World with prim bound to the MaterialX document's material; primBody is added to
+// the prim.
 std::string
 fixtureStage(const char* fixture,
-             const char* prim)
+             const char* prim,
+             const std::string& primBody = std::string())
 {
     return "#usda 1.0\n(\n    defaultPrim = \"World\"\n    metersPerUnit = 1\n    upAxis = \"Y\"\n)\n\n"
            "def Xform \"World\" (\n    references = @"
         + std::string(NATRON_TESTS_FIXTURES_DIR) + "/" + fixture + "@</World>\n)\n{\n"
         + "    over \"" + prim + "\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
-                                 "        rel material:binding = </MaterialX/Materials/Mat>\n    }\n}\n\n"
-                                 "def Scope \"MaterialX\" (\n    references = @./material.mtlx@</MaterialX>\n)\n{\n}\n";
+                                 "        rel material:binding = </MaterialX/Materials/Mat>\n"
+        + primBody + "    }\n}\n\n"
+                     "def Scope \"MaterialX\" (\n    references = @./material.mtlx@</MaterialX>\n)\n{\n}\n";
 }
 
 std::string
@@ -1175,7 +1179,12 @@ TEST_F(USDRenderMoonRayMtlxTerminalsTest, GoldenVolumeEdfEmitsIntoTheVolume)
     if (!moonRayOrSkip()) {
         return;
     }
-    _stageText = fixtureStage("scene-volume.usda", "Smoke");
+    // MoonRay's emission is the BaseVolume's times an RGB emission grid, which the fixture's smoke
+    // lacks: its velocity grid, (30, 0, 0) inside the sphere, serves as one.
+    const std::string emissionField = "        rel field:emission = </World/Smoke/emission>\n"
+                                      "        def OpenVDBAsset \"emission\" (\n            prepend references = @"
+        + std::string(NATRON_TESTS_FIXTURES_DIR) + "/scene-volume.usda@</World/Smoke/velocity>\n        )\n        {\n        }\n";
+    _stageText = fixtureStage("scene-volume.usda", "Smoke", emissionField);
     const std::string emitter = "  <uniform_edf name=\"Edf\" type=\"EDF\">\n    <input name=\"color\" type=\"color3\" value=\"40, 0, 0\" />\n  </uniform_edf>\n";
     const std::string edfInput = "    <input name=\"edf\" type=\"EDF\" nodename=\"Edf\" />\n";
     RenderedPlane clear;

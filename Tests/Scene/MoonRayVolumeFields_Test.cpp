@@ -244,6 +244,28 @@ expected(const std::vector<std::pair<const char*, const char*>>& fields)
 
     return result;
 }
+
+// The material /Mine with one shader, connected to terminal in context's network.
+HdContainerDataSourceHandle
+materialSource(const char* context,
+               const TfToken& terminal)
+{
+    const TfToken shader("/Mine/Shader");
+    const HdDataSourceBaseHandle node = HdMaterialNodeSchema::Builder()
+                                            .SetNodeIdentifier(HdRetainedTypedSampledDataSource<TfToken>::New(TfToken("BaseVolume")))
+                                            .Build();
+    const HdDataSourceBaseHandle connection = HdMaterialConnectionSchema::Builder()
+                                                  .SetUpstreamNodePath(HdRetainedTypedSampledDataSource<TfToken>::New(shader))
+                                                  .SetUpstreamNodeOutputName(HdRetainedTypedSampledDataSource<TfToken>::New(TfToken("out")))
+                                                  .Build();
+    const HdDataSourceBaseHandle network = HdMaterialNetworkSchema::Builder()
+                                               .SetNodes(HdRetainedContainerDataSource::New(shader, node))
+                                               .SetTerminals(HdRetainedContainerDataSource::New(terminal, connection))
+                                               .Build();
+    const TfToken name(context);
+
+    return HdRetainedContainerDataSource::New(HdMaterialSchema::GetSchemaToken(), HdMaterialSchema::BuildRetained(1, &name, &network));
+}
 } // anonymous namespace
 
 TEST(MoonRayVolumeFields, AVolumeMoonRayRendersAsItIsIsUntouched)
@@ -397,4 +419,68 @@ TEST(MoonRayVolumeFields, PlanFieldsFollowsTheLimits)
         { TfToken("unknown"), std::string(), false },
     };
     EXPECT_EQ(TfToken("unknown"), DelegateSupport::planFields(vectorsOnly, moonRay).density);
+}
+
+// hdMoonray gives a volume bound to a material without a volume terminal no volume shader, which
+// crashes MoonRay, so the volume renders as an unbound one instead.
+TEST(MoonRayVolumeFields, AMaterialWithoutAVolumeTerminalIsUnbound)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string file = writeFire(dir);
+    const HdRetainedSceneIndexRefPtr scene = sceneOf({ { "density", file, "density" } }, true);
+    scene->AddPrims({ { kMine, HdPrimTypeTokens->material, materialSource("moonray", HdMaterialSchemaTokens->surface) } });
+    const HdSceneIndexBaseRefPtr filter = MoonRayVolumeFields::New(scene);
+
+    EXPECT_TRUE(boundMaterial(filter, HdMaterialBindingsSchemaTokens->allPurpose).IsEmpty());
+    EXPECT_EQ(expected({ { "density", "density" } }), fieldsOf(filter));
+}
+
+TEST(MoonRayVolumeFields, AMaterialWithoutAVolumeTerminalGivesWayToTheEmissionMaterial)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string file = writeFire(dir);
+    const HdRetainedSceneIndexRefPtr scene = sceneOf({ { "density", file, "density" }, { "emission", file, "emission" } }, true);
+    scene->AddPrims({ { kMine, HdPrimTypeTokens->material, materialSource("mtlx", HdMaterialSchemaTokens->surface) } });
+    const HdSceneIndexBaseRefPtr filter = MoonRayVolumeFields::New(scene);
+
+    EXPECT_EQ(MoonRayVolumeFields::getEmissionMaterialPath(), boundMaterial(filter, HdMaterialBindingsSchemaTokens->allPurpose));
+}
+
+TEST(MoonRayVolumeFields, AMaterialWithAMoonRayOrMaterialXVolumeTerminalIsKept)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string file = writeFire(dir);
+    for (const char* context : { "moonray", "mtlx" }) {
+        const HdRetainedSceneIndexRefPtr scene = sceneOf({ { "density", file, "density" } }, true);
+        scene->AddPrims({ { kMine, HdPrimTypeTokens->material, materialSource(context, HdMaterialSchemaTokens->volume) } });
+        const HdSceneIndexBaseRefPtr filter = MoonRayVolumeFields::New(scene);
+
+        EXPECT_EQ(kMine, boundMaterial(filter, HdMaterialBindingsSchemaTokens->allPurpose)) << context;
+    }
+}
+
+// The binding depends on the material's terminals, so a change of the material dirties the volume.
+TEST(MoonRayVolumeFields, AMaterialThatGainsAVolumeTerminalIsBoundAgain)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string file = writeFire(dir);
+    const HdRetainedSceneIndexRefPtr scene = sceneOf({ { "density", file, "density" } }, true);
+    scene->AddPrims({ { kMine, HdPrimTypeTokens->material, materialSource("moonray", HdMaterialSchemaTokens->surface) } });
+    const HdSceneIndexBaseRefPtr filter = MoonRayVolumeFields::New(scene);
+    DirtyRecorder recorder;
+    filter->AddObserver(HdSceneIndexObserverPtr(&recorder));
+    EXPECT_TRUE(boundMaterial(filter, HdMaterialBindingsSchemaTokens->allPurpose).IsEmpty());
+
+    scene->DirtyPrims({ { kMine, HdMaterialSchema::GetDefaultLocator() } });
+    EXPECT_TRUE(contains(recorder.refielded, kVolume));
+    recorder.refielded.clear();
+
+    scene->AddPrims({ { kMine, HdPrimTypeTokens->material, materialSource("moonray", HdMaterialSchemaTokens->volume) } });
+    EXPECT_TRUE(contains(recorder.refielded, kVolume));
+    EXPECT_EQ(kMine, boundMaterial(filter, HdMaterialBindingsSchemaTokens->allPurpose));
+    filter->RemoveObserver(HdSceneIndexObserverPtr(&recorder));
 }

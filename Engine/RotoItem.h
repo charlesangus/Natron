@@ -179,6 +179,12 @@ public:
     U64 getGeometryGeneration() const;
 
     /**
+     * @brief The part of getContentHash() that is not geometry: activation, render-hashed knobs
+     * and ancestor transforms. MT-safe.
+     **/
+    U64 getLiveContentHash() const;
+
+    /**
      * @brief Must follow every change to the state appendGeometryContentHash() covers.
      * Lock-free, so it may be called with itemMutex held.
      **/

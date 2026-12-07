@@ -5,7 +5,10 @@ Defines a `Mesh` at Prim Path (default `/` and the node's name, such as
 centred on the origin. Size and Subdivisions are along the scene's axes whatever
 the Up Axis. Each face is divided by the Subdivisions of the two axes it spans
 (at least 1, default 2); faces share their edge points, so the mesh is closed.
-Every face carries the whole [0, 1] `st` square, upright as seen from outside
+The `st` primvar is a 3 x 2 atlas: each face has its own cell, a third of the
+width and half the height of the [0, 1] square, so no two faces share texels.
+Row 0 (v 0 to 1/2) holds +X, -X and +Y from left to right; row 1 (v 1/2 to 1)
+holds -Y, +Z and -Z. Within its cell each face is upright as seen from outside
 (the top and bottom faces upright as seen from the front).
 
 Every face winds counter-clockwise seen from outside. Normals are authored

@@ -47,6 +47,7 @@ class QAction;
 #include "Engine/EngineFwd.h"
 #include "Engine/Knob.h"
 #include "Engine/OverlayPath.h"
+#include "Engine/ScenePayload.h"
 #include "Engine/UndoGesture.h"
 #include "Engine/ViewIdx.h"
 #include "Engine/ViewerInstance.h"
@@ -95,6 +96,8 @@ struct ViewerTabPrivate
     NodeWPtr sceneLoadsNode;
     // The node the scene view last showed, for sceneViewedNodeChanged().
     NodeWPtr sceneViewedNode;
+    // The scene last handed to sceneViewport, empty after an error or a clear.
+    ScenePayload sceneHandedOver;
     // Reselect for the scene view; null until the scene view exists.
     std::shared_ptr<SceneSelectionActions::ReselectSession> reselect;
     // Over sceneViewport's top-left corner; null until the scene view exists.
@@ -167,6 +170,7 @@ struct ViewerTabPrivate
     Button* checkerboardButton;
     Button* mapSiblingOverlaysButton;
     Button* pickerButton;
+    Button* view3DButton = NULL;
     ComboBox* viewsComboBox;
     /*Info*/
     InfoViewerWidget* infoWidget[2];

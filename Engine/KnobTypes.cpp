@@ -3188,6 +3188,42 @@ KnobTable::removeRow(int index)
     setTable(table);
 }
 
+std::vector<std::string>
+KnobRowTable::makeNewRow()
+{
+    std::list<std::vector<std::string>> table;
+    getTable(&table);
+    std::vector<std::string> row;
+    for (std::size_t c = 0; c < _columns.size(); ++c) {
+        const Column& column = _columns[c];
+        std::string value = column.defaultValue;
+        if (column.uniqueValues) {
+            const auto taken = [&table, c](const std::string& candidate) {
+                for (const std::vector<std::string>& existing : table) {
+                    if ((c < existing.size()) && (existing[c] == candidate)) {
+                        return true;
+                    }
+                }
+
+                return false;
+            };
+            for (int n = 1; taken(value); ++n) {
+                value = column.defaultValue + std::to_string(n);
+            }
+        }
+        row.push_back(value);
+    }
+
+    return row;
+}
+
+const std::string KnobRowTable::_typeNameStr("RowTable");
+const std::string&
+KnobRowTable::typeNameStatic()
+{
+    return _typeNameStr;
+}
+
 const std::string KnobRenderVars::_typeNameStr("RenderVars");
 const std::string&
 KnobRenderVars::typeNameStatic()
@@ -3290,23 +3326,29 @@ KnobAttributeRules::getColumnTag(int col) const
     }
 }
 
-std::vector<std::string>
+std::vector<ChoiceOption>
 KnobAttributeRules::getColumnChoices(int col) const
 {
+    std::vector<const char*> ids;
     switch (col) {
     case eColumnEnabled:
-
-        return { "on", "off" };
+        ids = { "on", "off" };
+        break;
     case eColumnApplyTo:
-
-        return { "points", "vertices", "primitives" };
+        ids = { "points", "vertices", "primitives" };
+        break;
     case eColumnApplyMethod:
-
-        return { "copy", "multiply", "add", "subtract", "nothing" };
+        ids = { "copy", "multiply", "add", "subtract", "nothing" };
+        break;
     default:
-
-        return std::vector<std::string>();
+        break;
     }
+    std::vector<ChoiceOption> choices;
+    for (const char* id : ids) {
+        choices.push_back(ChoiceOption(id, id, ""));
+    }
+
+    return choices;
 }
 
 std::vector<std::string>

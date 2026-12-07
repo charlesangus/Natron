@@ -36,6 +36,7 @@
 #include <future>
 #include <iterator>
 #include <limits>
+#include <list>
 #include <new>
 #include <stdexcept>
 #include <thread>
@@ -46,23 +47,25 @@
 
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/ContentHasher.h"
+#include "Engine/EffectInstance.h"
 #include "Engine/Image.h"
 #include "Engine/ImageLayerDesc.h"
+#include "Engine/LargeBuffer.h"
 #include "Engine/Node.h"
 #include "Engine/NodeColorSampler.h"
 #include "Engine/Nodes/Scene/LiveTextureOiio/LiveTextureFile.h"
 #include "Engine/Nodes/Scene/LiveTextureSharedMemory.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
+#include "Engine/Nodes/Scene/TexelPages.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
+#include "Engine/ParallelRenderArgs.h"
 #include "Engine/RectI.h"
+#include "Engine/RenderContext.h"
 
 NATRON_NAMESPACE_ENTER
 
 namespace {
 using NatronLiveTexture::kHeaderSize;
-
-// Enough for a few HD sequences' worth of frames held for scrubbing, or one 8K texture.
-const std::size_t kDefaultByteBudget = std::size_t(2) << 30;
 
 template <typename PIX>
 void
@@ -71,6 +74,7 @@ copyRow(const Image::ReadAccess& access,
         int y,
         int numComps,
         float scale,
+        bool premultiplied,
         float* row)
 {
     for (int x = rect.x1; x < rect.x2; ++x, row += 4) {
@@ -81,8 +85,10 @@ copyRow(const Image::ReadAccess& access,
         }
         switch (numComps) {
         case 1:
-            // An alpha-only image: its one channel is the first, which scalar inputs read.
-            row[0] = row[1] = row[2] = row[3] = pix[0] * scale;
+            // An alpha-only image: its one channel is the first, which scalar inputs read. A
+            // premultiplied delivery is composited by its alpha, and a plane without one covers fully.
+            row[0] = row[1] = row[2] = pix[0] * scale;
+            row[3] = premultiplied ? 1.f : row[0];
             break;
         case 2:
             row[0] = pix[0] * scale;
@@ -101,7 +107,7 @@ copyRow(const Image::ReadAccess& access,
             // colour by the alpha the material's opacity reads, so it is divided out here.
             const float alpha = pix[3] * scale;
             // The reciprocal of a subnormal alpha is infinite, and would turn a zero colour to NaN.
-            const float unpremult = (alpha >= std::numeric_limits<float>::min()) ? (1.f / alpha) : 1.f;
+            const float unpremult = (!premultiplied && (alpha >= std::numeric_limits<float>::min())) ? (1.f / alpha) : 1.f;
             row[0] = pix[0] * scale * unpremult;
             row[1] = pix[1] * scale * unpremult;
             row[2] = pix[2] * scale * unpremult;
@@ -120,17 +126,18 @@ copyRow(const Image::ReadAccess& access,
  * their neighbours one step nearer, weighted by alpha next to the covered texels, in time linear in
  * the texels. Farther texels, texels with an alpha, and every alpha are left as rendered.
  **/
+template <typename RowAt>
 void
-fillTransparentColour(LiveTextureBuffer& buffer)
+fillTransparentColour(int width,
+                      int height,
+                      const RowAt& rowAt)
 {
-    const int width = buffer.getWidth();
-    const int height = buffer.getHeight();
     const unsigned char unreached = std::numeric_limits<unsigned char>::max();
     std::vector<unsigned char> distance(std::size_t(width) * std::size_t(height), unreached);
     bool anyTransparent = false;
 
     for (int y = 0; y < height; ++y) {
-        const float* row = buffer.getRow(y);
+        const float* row = rowAt(y);
         for (int x = 0; x < width; ++x) {
             if (row[4 * x + 3] > 0.f) {
                 distance[std::size_t(y) * std::size_t(width) + std::size_t(x)] = 0;
@@ -144,7 +151,7 @@ fillTransparentColour(LiveTextureBuffer& buffer)
     }
 
     const auto texelAt = [&](std::size_t i) {
-        return buffer.getRow(int(i / std::size_t(width))) + 4 * (i % std::size_t(width));
+        return rowAt(int(i / std::size_t(width))) + 4 * (i % std::size_t(width));
     };
     std::vector<std::size_t> frontier;
     for (int y = 0; y < height; ++y) {
@@ -213,6 +220,12 @@ fillTransparentColour(LiveTextureBuffer& buffer)
     }
 } // fillTransparentColour
 
+void
+fillTransparentColour(LiveTextureBuffer& buffer)
+{
+    fillTransparentColour(buffer.getWidth(), buffer.getHeight(), [&buffer](int y) { return buffer.getRow(y); });
+}
+
 // The URI names no view and the layers that hold it are not per view, so a texture has one.
 const ViewIdx kLiveTextureView(0);
 
@@ -255,10 +268,20 @@ noRoomMessage(const std::string& uri,
         + ") to reach the renderer and only " + megabytes(available) + " is free: the render stops. Free space or make the image smaller to render it";
 }
 
+/**
+ * The texture of source at frame, or of its UDIM tile when tile is not 0. format receives the
+ * format the texture was to span when it could be told, so a stand-in can be of its size. A tile
+ * whose format cannot be told sets untiledFormat to the source's format outside any tile, when
+ * that can be told.
+ **/
 LiveTextureBufferConstPtr
 renderSource(const LiveTextureSource& source,
              double frame,
              ViewIdx view,
+             int tile,
+             RectI* format,
+             RectI* untiledFormat,
+             RectI* held,
              const AbortableRenderInfoPtr& abortInfo,
              std::string* failure)
 {
@@ -278,27 +301,69 @@ renderSource(const LiveTextureSource& source,
 
         return LiveTextureBufferConstPtr();
     }
-    // The texture holds the whole window its layer authored texture coordinates for: the format
-    // with the overscan around it, transparent black where the image does not reach.
     char frameText[32];
     std::snprintf(frameText, sizeof(frameText), "%g", frame);
-    LiveTextureWindow window = source.getWindow(frame);
-    if (window.isNull() && !getNodeImageWindow(node, frame, view, &window.format, &window.window)) {
-        *failure = node->getFullyQualifiedName() + " could not be rendered at frame " + frameText;
+    const std::string what = node->getFullyQualifiedName() + (tile ? " for UDIM tile " + std::to_string(tile) : std::string()) + " at frame " + frameText;
+    const RenderContextPtr context = tile ? RenderContext::Builder().set(RenderContextName::udimTile(), RenderContextValue(std::int64_t(tile))).build() : RenderContextPtr();
+    LiveTextureWindow window;
+    if (tile) {
+        // A tile spans its format exactly: texture coordinates pick the tile, so no transform can
+        // map them into an overscan. The format is the one the source has under the tile.
+        bool hasFormat;
+        {
+            ActionContextScope underTile(true, context);
+            hasFormat = getNodeImageWindow(node, frame, view, &window.format, &window.window);
+        }
+        if (!hasFormat) {
+            LiveTextureWindow untiled;
+            if (getNodeImageWindow(node, frame, view, &untiled.format, &untiled.window)) {
+                *untiledFormat = untiled.format;
+            }
+            *failure = what + " has no format";
 
-        return LiveTextureBufferConstPtr();
+            return LiveTextureBufferConstPtr();
+        }
+        window.window = window.format;
+    } else {
+        // The texture holds the whole window its layer authored texture coordinates for: the
+        // format with the overscan around it, transparent black where the image does not reach.
+        window = source.getWindow(frame);
+        if (window.isNull() && !getNodeImageWindow(node, frame, view, &window.format, &window.window)) {
+            *failure = what + " could not be rendered";
+
+            return LiveTextureBufferConstPtr();
+        }
     }
+    *format = window.format;
+    *held = window.window;
     RectI rect;
     ImagePtr image;
-    const bool rendered = renderNodeImageOverWindow(node, frame, view, ImageLayerDesc::getRGBAComponents(), window.window, &image, &rect, abortInfo);
+    ImageLayerDesc plane = ImageLayerDesc::getRGBAComponents();
+    if (!source.layer.empty() && (source.layer != plane.getLayerID())) {
+        std::list<ImageLayerDesc> available;
+        {
+            ActionContextScope underTile((bool)context, context);
+            node->getEffectInstance()->getAvailableLayers(frame, view, -1, &available);
+        }
+        const std::list<ImageLayerDesc>::const_iterator found = std::find_if(available.begin(), available.end(), [&source](const ImageLayerDesc& candidate) {
+            return candidate.getLayerID() == source.layer;
+        });
+        if (found == available.end()) {
+            *failure = what + " has no plane " + source.layer;
+
+            return LiveTextureBufferConstPtr();
+        }
+        plane = *found;
+    }
+    const bool rendered = renderNodeImageOverWindow(node, frame, view, plane, window.window, &image, &rect, context, abortInfo);
     if (!rendered || (image && rect.isNull())) {
-        *failure = node->getFullyQualifiedName() + " could not be rendered at frame " + frameText;
+        *failure = what + " could not be rendered";
 
         return LiveTextureBufferConstPtr();
     }
     const std::shared_ptr<LiveTextureBuffer> buffer = LiveTextureBuffer::create(window.window.width(), window.window.height());
     if (!buffer) {
-        *failure = "the image of " + node->getFullyQualifiedName() + " at frame " + frameText + " is too large to hold";
+        *failure = "the image of " + what + " is too large to hold";
 
         return LiveTextureBufferConstPtr();
     }
@@ -311,27 +376,152 @@ renderSource(const LiveTextureSource& source,
         float* row = buffer->getRow(y - window.window.y1) + std::size_t(rect.x1 - window.window.x1) * 4;
         switch (image->getBitDepth()) {
         case eImageBitDepthByte:
-            copyRow<unsigned char>(access, rect, y, numComps, 1.f / 255.f, row);
+            copyRow<unsigned char>(access, rect, y, numComps, 1.f / 255.f, source.premultiplied, row);
             break;
         case eImageBitDepthShort:
-            copyRow<unsigned short>(access, rect, y, numComps, 1.f / 65535.f, row);
+            copyRow<unsigned short>(access, rect, y, numComps, 1.f / 65535.f, source.premultiplied, row);
             break;
         case eImageBitDepthFloat:
-            copyRow<float>(access, rect, y, numComps, 1.f, row);
+            copyRow<float>(access, rect, y, numComps, 1.f, source.premultiplied, row);
             break;
         default:
-            *failure = "the image of " + node->getFullyQualifiedName() + " has a bit depth live textures do not read";
+            *failure = "the image of " + what + " has a bit depth live textures do not read";
 
             return LiveTextureBufferConstPtr();
         }
     }
     // Only RGBA colour is unpremultiplied, and an alpha-only image's colour is its alpha.
-    if (numComps >= 4) {
+    if ((numComps >= 4) && !source.premultiplied) {
         fillTransparentColour(*buffer);
     }
 
     return buffer;
 } // renderSource
+
+// Storm reads every tile of a set at the size of the first, so a stand-in for that one keeps the
+// size the tile would have had, when it is known.
+LiveTextureBufferConstPtr
+makeMagenta(const RectI& format)
+{
+    std::shared_ptr<LiveTextureBuffer> buffer = format.isNull() ? std::shared_ptr<LiveTextureBuffer>() : LiveTextureBuffer::create(format.width(), format.height());
+
+    if (!buffer) {
+        buffer = LiveTextureBuffer::create(1, 1);
+    }
+    if (!buffer) {
+        return buffer;
+    }
+    for (int y = 0; y < buffer->getHeight(); ++y) {
+        float* row = buffer->getRow(y);
+        for (int x = 0; x < buffer->getWidth(); ++x, row += 4) {
+            std::copy(kLiveTextureMissingColour, kLiveTextureMissingColour + 4, row);
+        }
+    }
+
+    return buffer;
+}
+
+/**
+ * One texture prepare() makes: a source's single texture, tile 0, or one tile of its UDIM set.
+ **/
+struct PrepareJob {
+    const LiveTextureSource* source = nullptr;
+    std::string uri;
+    std::string setUri;
+    int tile = 0;
+};
+
+LiveTextureOrigin
+makeOrigin(const PrepareJob& job,
+           double frame,
+           const RectI& window)
+{
+    const LiveTextureSource& source = *job.source;
+    LiveTextureOrigin origin;
+
+    origin.node = source.node.lock().get();
+    origin.contentHash = source.contentHash;
+    origin.layer = source.layer;
+    origin.premultiplied = source.premultiplied;
+    origin.varying = source.varying;
+    origin.frame = source.getSourceFrame(frame);
+    origin.tile = job.tile;
+    origin.window = window;
+    if (job.tile) {
+        origin.setUri = job.setUri;
+        for (int tile : source.getTiles(frame)) {
+            if (tile <= LiveTextureSource::kLastUsdUdimTile) {
+                origin.setTiles.push_back(tile);
+            }
+        }
+    }
+
+    return origin;
+}
+
+std::vector<PrepareJob>
+makeJobs(const LiveTextureSourceList& sources,
+         double frame)
+{
+    std::vector<PrepareJob> jobs;
+
+    for (const LiveTextureSource& source : sources) {
+        PrepareJob job;
+        job.source = &source;
+        job.setUri = source.getUri(frame);
+        if (!source.isUdim()) {
+            job.uri = job.setUri;
+            jobs.push_back(job);
+            continue;
+        }
+        for (int tile : source.getTiles(frame)) {
+            job.tile = tile;
+            job.uri = source.getTileUri(frame, tile);
+            jobs.push_back(job);
+        }
+    }
+
+    return jobs;
+}
+
+/**
+ * What the tile of job shows at frame, by source, layer, tile, frame and tile version, 0 when its
+ * source no longer exists. Walks the graph upstream of the source.
+ **/
+U64
+makeTileKey(const PrepareJob& job,
+            double frame)
+{
+    const LiveTextureSource& source = *job.source;
+    const NodePtr node = source.node.lock();
+
+    if (!node) {
+        return 0;
+    }
+    const double sourceFrame = source.getSourceFrame(frame);
+    ContentHasher h;
+    h.appendString(source.nodeName);
+    h.appendString(source.layer);
+    h.appendBool(source.premultiplied);
+    h.appendI64(job.tile);
+    // A frame-varying image changes with the frame where its version does not.
+    h.appendDouble(source.varying ? sourceFrame : 0.);
+    h.appendU64(udimTileVersion(node, job.tile, sourceFrame, kLiveTextureView));
+
+    return h.finalize();
+}
+
+std::string
+joinTiles(const std::vector<int>& tiles)
+{
+    std::string text;
+
+    for (int tile : tiles) {
+        text += (text.empty() ? "" : ", ") + std::to_string(tile);
+    }
+
+    return text;
+}
 } // anonymous namespace
 
 std::shared_ptr<LiveTextureBuffer>
@@ -346,14 +536,14 @@ LiveTextureBuffer::create(int width,
         return std::shared_ptr<LiveTextureBuffer>();
     }
     const std::size_t byteSize = kHeaderSize + numFloats * sizeof(float);
-    char* bytes = static_cast<char*>(::operator new(byteSize, std::nothrow));
+    char* bytes = static_cast<char*>(LargeBuffer::allocate(byteSize));
     if (!bytes) {
         return std::shared_ptr<LiveTextureBuffer>();
     }
     NatronLiveTexture::writeHeader(bytes, width, height);
 
     std::shared_ptr<LiveTextureBuffer> buffer(new LiveTextureBuffer());
-    buffer->_bytes = std::shared_ptr<const char>(bytes, [](const char* p) { ::operator delete(const_cast<char*>(p)); });
+    buffer->_bytes = std::shared_ptr<const char>(bytes, [byteSize](const char* p) { LargeBuffer::release(const_cast<char*>(p), byteSize); });
     buffer->_byteSize = byteSize;
     buffer->_pixels = reinterpret_cast<float*>(bytes + kHeaderSize);
     buffer->_width = width;
@@ -425,29 +615,89 @@ LiveTextureSource::getSourceFrame(double frame) const
     return std::min(last, std::max(first, std::floor(frame)));
 }
 
-std::string
-LiveTextureSource::getUri(double frame) const
+U64
+LiveTextureSource::getVersion(double frame) const
 {
-    if (!varying) {
-        return makeUri(nodeName, layer, contentHash);
+    if (!varying && tiles.empty()) {
+        return contentHash;
     }
     ContentHasher h;
     h.appendU64(contentHash);
-    h.appendDouble(getSourceFrame(frame));
+    if (varying) {
+        h.appendDouble(getSourceFrame(frame));
+    }
+    // Storm keeps a set it has loaded under its URI, so a set of other tiles needs another.
+    const std::vector<int>& tilesAtFrame = getTiles(frame);
+    h.appendU64(tilesAtFrame.size());
+    for (int tile : tilesAtFrame) {
+        h.appendI64(tile);
+    }
 
-    return makeUri(nodeName, layer, h.finalize());
+    return h.finalize();
+}
+
+std::string
+LiveTextureSource::getUri(double frame) const
+{
+    return makeUri(nodeName, tiles.empty() ? layer : layer + "." kLiveTextureUdimToken, getVersion(frame), premultiplied);
+}
+
+std::string
+LiveTextureSource::getTileUri(double frame,
+                              int tile) const
+{
+    return makeUri(nodeName, layer + "." + std::to_string(tile), getVersion(frame), premultiplied);
+}
+
+const std::vector<int>&
+LiveTextureSource::getTiles(double frame) const
+{
+    const double index = getRecordedIndex(frame);
+
+    if (!frameTiles || (index < 0.) || (index >= (double)frameTiles->size())) {
+        return tiles;
+    }
+
+    return (*frameTiles)[(std::size_t)index];
+}
+
+std::vector<int>
+LiveTextureSource::getTilesBeyondUsd(double frame) const
+{
+    const std::vector<int>& tilesAtFrame = getTiles(frame);
+
+    return std::vector<int>(std::upper_bound(tilesAtFrame.begin(), tilesAtFrame.end(), kLastUsdUdimTile), tilesAtFrame.end());
+}
+
+std::string
+LiveTextureSource::getTilesBeyondUsdWarning(double frame) const
+{
+    const std::vector<int> beyond = getTilesBeyondUsd(frame);
+
+    if (beyond.empty()) {
+        return std::string();
+    }
+
+    return "The UDIM tiles " + joinTiles(beyond) + " of the live texture " + getUri(frame) + " are above " + std::to_string(kLastUsdUdimTile)
+        + ", the last tile USD looks for, and do not show.";
+}
+
+double
+LiveTextureSource::getRecordedIndex(double frame) const
+{
+    return varying ? getSourceFrame(frame) - std::ceil(firstFrame) : 0.;
 }
 
 LiveTextureWindow
 LiveTextureSource::getWindow(double frame) const
 {
-    const double index = varying ? getSourceFrame(frame) - std::ceil(firstFrame) : 0.;
+    const double index = getRecordedIndex(frame);
 
-    if ((index < 0.) || (index >= (double)windows.size())) {
+    if (!windows || (index < 0.) || (index >= (double)windows->size())) {
         return LiveTextureWindow();
     }
 
-    return windows[(std::size_t)index];
+    return (*windows)[(std::size_t)index];
 }
 
 void
@@ -469,17 +719,50 @@ LiveTextureWindow::getUvTransform(double scale[2],
 std::string
 LiveTextureSource::makeUri(const std::string& nodeName,
                            const std::string& layer,
-                           U64 version)
+                           U64 version,
+                           bool premultiplied)
 {
     char hex[17];
     std::snprintf(hex, sizeof(hex), "%016llx", (unsigned long long)version);
 
-    return std::string(kLiveTextureScheme "://") + nodeName + "/" + layer + "?v=" + hex;
+    // The same image served both ways is two textures, which the store and Storm key by URI.
+    return std::string(kLiveTextureScheme "://") + nodeName + "/" + layer + "?v=" + hex + (premultiplied ? "&premultiplied=1" : "");
 }
 
 LiveTextureStore::LiveTextureStore()
-    : _byteBudget(kDefaultByteBudget)
+    : _byteBudget(0)
 {
+    PaintMemory::Versions versions;
+    versions.residentBytes = [this]() { return getByteSize(); };
+    versions.coldest = [this](std::uint64_t* used) {
+        std::lock_guard<std::mutex> lock(_mutex);
+        const std::list<std::string>::iterator use = coldestLocked();
+        if (use == _uses.end()) {
+            return false;
+        }
+        *used = _entries.find(*use)->second.used;
+
+        return true;
+    };
+    versions.dropColdest = [this]() {
+        LiveTextureBufferConstPtr dropped;
+        std::lock_guard<std::mutex> lock(_mutex);
+        const std::list<std::string>::iterator use = coldestLocked();
+        if (use == _uses.end()) {
+            return false;
+        }
+        const std::map<std::string, Entry>::iterator victim = _entries.find(*use);
+        dropped = victim->second.buffer;
+        eraseLocked(victim);
+
+        return true;
+    };
+    PaintMemory::setVersions(versions);
+}
+
+LiveTextureStore::~LiveTextureStore()
+{
+    PaintMemory::setVersions(PaintMemory::Versions());
 }
 
 LiveTextureStore&
@@ -497,21 +780,98 @@ LiveTextureStore::insert(const std::string& uri,
     if (!buffer) {
         return;
     }
-    std::lock_guard<std::mutex> lock(_mutex);
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        insertLocked(uri, buffer, false);
+        _failures.erase(uri);
+        evictLocked();
+    }
+    (void)PaintMemory::balance();
+}
+
+void
+LiveTextureStore::insertLocked(const std::string& uri,
+                               const LiveTextureBufferConstPtr& buffer,
+                               bool fallback,
+                               const LiveTextureOrigin& origin)
+{
     std::map<std::string, Entry>::iterator found = _entries.find(uri);
     if (found != _entries.end()) {
-        _byteSize -= found->second.buffer->getByteSize();
-        _uses.erase(found->second.use);
-        _entries.erase(found);
+        eraseLocked(found);
     }
     _uses.push_front(uri);
     _noRoom.erase(uri);
     Entry& entry = _entries[uri];
     entry.buffer = buffer;
     entry.use = _uses.begin();
-    _byteSize += buffer->getByteSize();
-    _failures.erase(uri);
-    evictLocked();
+    entry.used = PaintMemory::now();
+    entry.fallback = fallback;
+    entry.origin = origin;
+    if (++_bufferUses[buffer.get()] == 1) {
+        _byteSize += buffer->getByteSize();
+    }
+}
+
+void
+LiveTextureStore::eraseLocked(std::map<std::string, Entry>::iterator entry)
+{
+    std::map<const LiveTextureBuffer*, int>::iterator uses = _bufferUses.find(entry->second.buffer.get());
+    if ((uses != _bufferUses.end()) && (--uses->second == 0)) {
+        _byteSize -= entry->second.buffer->getByteSize();
+        _bufferUses.erase(uses);
+    }
+    _uses.erase(entry->second.use);
+    _entries.erase(entry);
+}
+
+void
+LiveTextureStore::replaceBufferLocked(std::map<std::string, Entry>::iterator entry,
+                                      const LiveTextureBufferConstPtr& buffer)
+{
+    const LiveTextureBufferConstPtr old = entry->second.buffer;
+    if (old == buffer) {
+        return;
+    }
+    std::map<const LiveTextureBuffer*, int>::iterator uses = _bufferUses.find(old.get());
+    if ((uses != _bufferUses.end()) && (--uses->second == 0)) {
+        _byteSize -= old->getByteSize();
+        _bufferUses.erase(uses);
+        // The tile it held is reused from its file from now on.
+        for (std::pair<const U64, std::weak_ptr<const LiveTextureBuffer>>& tile : _tiles) {
+            if (tile.second.lock() == old) {
+                tile.second = buffer;
+            }
+        }
+    }
+    entry->second.buffer = buffer;
+    if (++_bufferUses[buffer.get()] == 1) {
+        _byteSize += buffer->getByteSize();
+    }
+}
+
+void
+LiveTextureStore::setFailureLocked(const std::string& uri,
+                                   const std::string& failure,
+                                   const std::vector<int>& tiles)
+{
+    if (failure.empty()) {
+        _failures.erase(uri);
+        _failedTiles.erase(uri);
+
+        return;
+    }
+    // A varying source's every frame and every edit has a URI of its own, most of which are never
+    // tried again, so erasing on success alone would not bound this.
+    if ((_failures.size() >= kMaxFailures) && (_failures.find(uri) == _failures.end())) {
+        _failures.clear();
+        _failedTiles.clear();
+    }
+    _failures[uri] = failure;
+    if (tiles.empty()) {
+        _failedTiles.erase(uri);
+    } else {
+        _failedTiles[uri] = tiles;
+    }
 }
 
 LiveTextureBufferConstPtr
@@ -522,7 +882,7 @@ LiveTextureStore::find(const std::string& uri)
     if (found == _entries.end()) {
         return LiveTextureBufferConstPtr();
     }
-    _uses.splice(_uses.begin(), _uses, found->second.use);
+    touchLocked(found);
 
     return found->second.buffer;
 }
@@ -543,7 +903,10 @@ LiveTextureStore::clear()
     _uses.clear();
     _failures.clear();
     _noRoom.clear();
+    _failedTiles.clear();
     _lastPrepared.clear();
+    _bufferUses.clear();
+    _tiles.clear();
     _byteSize = 0;
 }
 
@@ -563,6 +926,24 @@ LiveTextureStore::getByteBudget() const
     return _byteBudget;
 }
 
+LiveTextureStore::Stats
+LiveTextureStore::getStats() const
+{
+    Stats stats;
+    stats.prepareCount = _prepareCount.load(std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(_mutex);
+    stats.bytes = _byteSize;
+    stats.versions = _entries.size();
+    std::map<std::string, std::size_t> perKey;
+    for (const std::pair<const std::string, Entry>& entry : _entries) {
+        const std::size_t query = entry.first.find('?');
+        const std::size_t count = ++perKey[entry.first.substr(0, query)];
+        stats.maxVersionsPerKey = std::max(stats.maxVersionsPerKey, count);
+    }
+
+    return stats;
+}
+
 std::size_t
 LiveTextureStore::getByteSize() const
 {
@@ -572,13 +953,21 @@ LiveTextureStore::getByteSize() const
 }
 
 void
-LiveTextureStore::evictLocked()
+LiveTextureStore::touchLocked(std::map<std::string, Entry>::iterator entry)
+{
+    _uses.splice(_uses.begin(), _uses, entry->second.use);
+    entry->second.used = PaintMemory::now();
+}
+
+std::list<std::string>::iterator
+LiveTextureStore::coldestLocked()
 {
     // The most recent texture stays even over budget: it is the one about to be read. So do the
     // ones a frame on screen or being prepared reads: going over budget costs memory, while
-    // dropping one shows Storm's fallback with nothing to say why.
+    // dropping one shows Storm's fallback with nothing to say why. So do the ones a stroke paints
+    // in place: the renderer holding one would miss every later dab.
     std::list<std::string>::iterator use = _uses.end();
-    while ((_byteSize > _byteBudget) && (use != _uses.begin())) {
+    while (use != _uses.begin()) {
         --use;
         if (use == _uses.begin()) {
             break;
@@ -586,25 +975,53 @@ LiveTextureStore::evictLocked()
         if ((_pinned.find(*use) != _pinned.end()) || (_lastPrepared.find(*use) != _lastPrepared.end())) {
             continue;
         }
-        std::map<std::string, Entry>::iterator victim = _entries.find(*use);
-        if (victim != _entries.end()) {
-            _byteSize -= victim->second.buffer->getByteSize();
-            _entries.erase(victim);
+        const std::map<std::string, Entry>::const_iterator entry = _entries.find(*use);
+        if (entry == _entries.end()) {
+            use = _uses.erase(use);
+            continue;
         }
-        use = _uses.erase(use);
+        if (isFrozenTargetLocked(entry->second)) {
+            continue;
+        }
+
+        return use;
     }
+
+    return _uses.end();
+}
+
+bool
+LiveTextureStore::isFrozenTargetLocked(const Entry& entry) const
+{
+    if (!entry.origin.node || entry.fallback) {
+        return false;
+    }
+    const std::map<const Node*, Frozen>::const_iterator frozen = _frozen.find(entry.origin.node);
+
+    return (frozen != _frozen.end()) && (frozen->second.contentHash == entry.origin.contentHash);
 }
 
 void
-LiveTextureStore::recordFailureLocked(const std::string& uri,
-                                      const std::string& failure)
+LiveTextureStore::evictLocked()
 {
-    // A varying source's every frame and every edit has a URI of its own, most of which are never
-    // tried again, so erasing on success alone would not bound this.
-    if ((_failures.size() >= kMaxFailures) && (_failures.find(uri) == _failures.end())) {
-        _failures.clear();
+    for (;;) {
+        const std::list<std::string>::iterator use = coldestLocked();
+        if (use == _uses.end()) {
+            return;
+        }
+        const std::map<std::string, Entry>::iterator victim = _entries.find(*use);
+        bool drop = (_byteBudget != 0) && (_byteSize > _byteBudget);
+        // Pages used before this texture spill first, which PaintMemory::balance() does once
+        // this lock is let go: spilling writes files.
+        if (!drop && (_byteSize + PaintMemory::pageBytes() > PaintMemory::limitBytes())) {
+            std::uint64_t page = 0;
+            drop = !PaintMemory::coldestPage(&page) || (victim->second.used < page);
+        }
+        if (!drop) {
+            return;
+        }
+        eraseLocked(victim);
     }
-    _failures[uri] = failure;
 }
 
 void
@@ -643,10 +1060,10 @@ LiveTextureStore::releaseUnusedFilesLocked(const std::string& keptUri,
             continue;
         }
         freed += victim->second.buffer->getByteSize();
-        _byteSize -= victim->second.buffer->getByteSize();
         released.push_back(victim->second.buffer);
-        _entries.erase(victim);
-        use = _uses.erase(use);
+        const std::list<std::string>::iterator next = std::next(use);
+        eraseLocked(victim);
+        use = next;
     }
 
     return released;
@@ -743,13 +1160,12 @@ LiveTextureStore::exportToSharedMemory(const std::string& uri)
         const std::map<std::string, std::weak_ptr<const LiveTextureBuffer>>::iterator file = _exported.find(uri);
         const LiveTextureBufferConstPtr alive = (file == _exported.end()) ? LiveTextureBufferConstPtr() : file->second.lock();
         if (found != _entries.end()) {
-            _uses.splice(_uses.begin(), _uses, found->second.use);
+            touchLocked(found);
         }
         if (alive) {
             if (found != _entries.end()) {
                 replaced = found->second.buffer;
-                _byteSize += alive->getByteSize() - replaced->getByteSize();
-                found->second.buffer = alive;
+                replaceBufferLocked(found, alive);
                 evictLocked();
             }
 
@@ -757,7 +1173,7 @@ LiveTextureStore::exportToSharedMemory(const std::string& uri)
         }
         if (found == _entries.end()) {
             if (_failures.find(uri) == _failures.end()) {
-                recordFailureLocked(uri, "the image of " + nodeNameOfUri(uri) + " was not rendered for this renderer");
+                setFailureLocked(uri, "the image of " + nodeNameOfUri(uri) + " was not rendered for this renderer");
             }
 
             return LiveTextureBufferConstPtr();
@@ -805,12 +1221,14 @@ LiveTextureStore::exportToSharedMemory(const std::string& uri)
                 it = it->second.expired() ? _exported.erase(it) : std::next(it);
             }
             _exported[uri] = result;
-            _failures.erase(uri);
+            // A tile's magenta stand-in reaches the renderer, but its texture still failed.
+            if ((found == _entries.end()) || !found->second.fallback) {
+                _failures.erase(uri);
+            }
             _noRoom.erase(uri);
             if (found != _entries.end()) {
                 replaced = found->second.buffer;
-                _byteSize += result->getByteSize() - replaced->getByteSize();
-                found->second.buffer = result;
+                replaceBufferLocked(found, result);
                 evictLocked();
             }
         } else {
@@ -821,7 +1239,7 @@ LiveTextureStore::exportToSharedMemory(const std::string& uri)
             } else {
                 failure = "the image of " + nodeNameOfUri(uri) + " does not fit in shared memory (" + what + ": " + std::strerror(errorNumber) + ")";
             }
-            recordFailureLocked(uri, failure);
+            setFailureLocked(uri, failure);
             if ((found != _entries.end()) && !warned) {
                 consumers = found->second.consumers;
             }
@@ -886,20 +1304,52 @@ LiveTextureStore::getFailure(const std::string& uri) const
     return (found == _failures.end()) ? std::string() : found->second;
 }
 
+std::vector<int>
+LiveTextureStore::getFailedTiles(const std::string& uri) const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    const std::map<std::string, std::vector<int>>::const_iterator found = _failedTiles.find(uri);
+
+    return (found == _failedTiles.end()) ? std::vector<int>() : found->second;
+}
+
 int
 LiveTextureStore::prepare(const LiveTextureSourceList& sources,
                           double frame,
                           const std::function<bool()>& aborted)
 {
+    _prepareCount.fetch_add(1, std::memory_order_relaxed);
+    // Consumer warnings, joined and set once, so one texture's does not hide another's.
+    std::map<NodePtr, std::vector<std::string>> warnings;
+    const auto warn = [&warnings](const LiveTextureSource& source,
+                                  const std::string& message) {
+        const NodePtr consumer = source.consumer.lock();
+        if (!consumer) {
+            return;
+        }
+        std::vector<std::string>& messages = warnings[consumer];
+        if (std::find(messages.begin(), messages.end(), message) == messages.end()) {
+            messages.push_back(message);
+        }
+    };
+    const auto flushWarnings = [&warnings]() {
+        for (const std::pair<const NodePtr, std::vector<std::string>>& messages : warnings) {
+            std::string text;
+            for (const std::string& message : messages.second) {
+                text += (text.empty() ? "" : "\n") + message;
+            }
+            messages.first->setPersistentMessage(eMessageTypeWarning, text);
+        }
+    };
+
     // A render on the main thread would block the UI and could deadlock against it.
     QCoreApplication* app = QCoreApplication::instance();
     if (app && (QThread::currentThread() == app->thread())) {
         // Warn rather than leave the consumer silently showing the fallback.
-        std::map<NodePtr, std::string> missingByConsumer;
+        std::map<const LiveTextureSource*, std::string> missingBySource;
         int numMissing = 0;
-        for (const LiveTextureSource& source : sources) {
-            const std::string uri = source.getUri(frame);
-            if (contains(uri)) {
+        for (const PrepareJob& job : makeJobs(sources, frame)) {
+            if (contains(job.uri)) {
                 continue;
             }
             ++numMissing;
@@ -907,14 +1357,19 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
             // from any thread, would otherwise clear the warning below.
             {
                 std::lock_guard<std::mutex> lock(_mutex);
-                if (_failures.find(uri) == _failures.end()) {
-                    recordFailureLocked(uri, "the image of " + nodeNameOfUri(uri) + " is not rendered on the main thread");
+                if (_failures.find(job.uri) == _failures.end()) {
+                    setFailureLocked(job.uri, "the image of " + nodeNameOfUri(job.uri) + " is not rendered on the main thread");
                 }
             }
-            const NodePtr consumer = source.consumer.lock();
+            std::string& uris = missingBySource[job.source];
+            uris += (uris.empty() ? "" : ", ") + job.uri;
+        }
+        std::map<NodePtr, std::string> missingByConsumer;
+        for (const std::pair<const LiveTextureSource* const, std::string>& missing : missingBySource) {
+            const NodePtr consumer = missing.first->consumer.lock();
             if (consumer) {
                 std::string& uris = missingByConsumer[consumer];
-                uris += (uris.empty() ? "" : ", ") + uri;
+                uris += (uris.empty() ? "" : ", ") + missing.second;
             }
         }
         for (const std::pair<const NodePtr, std::string>& missing : missingByConsumer) {
@@ -929,9 +1384,10 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
         return 0;
     }
 
+    const std::vector<PrepareJob> jobs = makeJobs(sources, frame);
     std::set<std::string> uris;
-    for (const LiveTextureSource& source : sources) {
-        uris.insert(source.getUri(frame));
+    for (const PrepareJob& job : jobs) {
+        uris.insert(job.uri);
     }
     {
         std::lock_guard<std::mutex> lock(_mutex);
@@ -944,12 +1400,54 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
     const auto isAborted = [&aborted]() { return aborted && aborted(); };
     int numFailed = 0;
     bool gaveUp = false;
-    for (const LiveTextureSource& source : sources) {
-        const std::string uri = source.getUri(frame);
+    // The failures of each UDIM set's tiles, which getFailure() gives for the set's URI.
+    std::map<std::string, std::string> setFailures;
+    std::map<std::string, std::vector<int>> setFailedTiles;
+    // The warnings of the textures that failed in this call, which are neither rendered nor
+    // counted again for another source naming them.
+    std::map<std::string, std::string> failedHere;
+    // A format of each UDIM set's tiles, for the stand-in of a tile whose own is not known.
+    std::map<std::string, RectI> setFormats;
+    const auto noteSetFormat = [&setFormats](const PrepareJob& job,
+                                             const LiveTextureBufferConstPtr& buffer) {
+        if (job.tile && buffer) {
+            setFormats.insert(std::make_pair(job.setUri, RectI(0, 0, buffer->getWidth(), buffer->getHeight())));
+        }
+    };
+    // Failed tiles whose format is not known, stood in for once every tile of their set is tried.
+    struct UnsizedTile {
+        std::string uri;
+        std::string setUri;
+        RectI untiledFormat;
+    };
+    std::vector<UnsizedTile> unsizedTiles;
+    for (const PrepareJob& job : jobs) {
+        const LiveTextureSource& source = *job.source;
+        if (job.tile) {
+            setFailures.insert(std::make_pair(job.setUri, std::string()));
+        }
+        const std::map<std::string, std::string>::const_iterator failedEarlier = failedHere.find(job.uri);
+        if (failedEarlier != failedHere.end()) {
+            warn(source, failedEarlier->second);
+            continue;
+        }
+        // Computed only for a tile the store lacks, as it walks the whole graph upstream.
+        U64 tileKey = 0;
+        if (job.tile) {
+            bool stored;
+            {
+                std::lock_guard<std::mutex> lock(_mutex);
+                const std::map<std::string, Entry>::const_iterator found = _entries.find(job.uri);
+                stored = (found != _entries.end()) && !found->second.fallback;
+            }
+            if (!stored) {
+                tileKey = makeTileKey(job, frame);
+            }
+        }
         {
             std::unique_lock<std::mutex> lock(_mutex);
             // Another consumer rendering the same texture: wait for it rather than render twice.
-            const auto idle = [&]() { return _rendering.find(uri) == _rendering.end(); };
+            const auto idle = [&]() { return _rendering.find(job.uri) == _rendering.end(); };
             if (!idle()) {
                 const utilityProfile::Span waited("live_texture_wait", [&source]() { return source.nodeName; });
 
@@ -961,18 +1459,41 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
                 gaveUp = true;
                 break;
             }
-            std::map<std::string, Entry>::iterator found = _entries.find(uri);
-            if (found != _entries.end()) {
-                _uses.splice(_uses.begin(), _uses, found->second.use);
-                addConsumerLocked(uri, source.consumer);
+            std::map<std::string, Entry>::iterator found = _entries.find(job.uri);
+            if ((found != _entries.end()) && !found->second.fallback) {
+                touchLocked(found);
+                addConsumerLocked(job.uri, source.consumer);
+                noteSetFormat(job, found->second.buffer);
                 continue;
             }
-            _rendering.insert(uri);
+            if (tileKey) {
+                std::map<U64, std::weak_ptr<const LiveTextureBuffer>>::iterator held = _tiles.find(tileKey);
+                const LiveTextureBufferConstPtr buffer = (held == _tiles.end()) ? LiveTextureBufferConstPtr() : held->second.lock();
+                if (buffer) {
+                    // A tile is rendered over its format whichever URI it was rendered for.
+                    RectI window;
+                    for (const std::pair<const std::string, Entry>& other : _entries) {
+                        if ((other.second.buffer == buffer) && other.second.origin.node) {
+                            window = other.second.origin.window;
+                            break;
+                        }
+                    }
+                    insertLocked(job.uri, buffer, false, window.isNull() ? LiveTextureOrigin() : makeOrigin(job, frame, window));
+                    _failures.erase(job.uri);
+                    addConsumerLocked(job.uri, source.consumer);
+                    noteSetFormat(job, buffer);
+                    continue;
+                }
+            }
+            _rendering.insert(job.uri);
         }
 
         // On a thread of its own: a render resets the render state of the thread it runs on, and
         // the caller may be in the middle of a render of its own (USDRender).
         std::string failure;
+        RectI format;
+        RectI untiledFormat;
+        RectI held;
         LiveTextureBufferConstPtr buffer;
         const AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
         std::promise<void> finished;
@@ -982,7 +1503,7 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
 
             std::thread renderer([&]() {
                 try {
-                    buffer = renderSource(source, source.getSourceFrame(frame), kLiveTextureView, abortInfo, &failure);
+                    buffer = renderSource(source, source.getSourceFrame(frame), kLiveTextureView, job.tile, &format, &untiledFormat, &held, abortInfo, &failure);
                 } catch (const std::exception& e) {
                     buffer.reset();
                     failure = e.what();
@@ -1000,42 +1521,99 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
             }
             renderer.join();
         }
-        // A render stopped half way says nothing about the texture, so it is neither kept nor
-        // recorded as failed, and the next prepare() renders it again.
+        // A render stopped half way says nothing about the texture, so it is neither kept, stood
+        // in for nor recorded as failed, and the next prepare() renders it again.
         const bool stopped = abortInfo->isAborted();
         if (stopped) {
             buffer.reset();
         }
-        if (buffer) {
-            insert(uri, buffer);
+        if (job.tile && !format.isNull()) {
+            setFormats.insert(std::make_pair(job.setUri, format));
         }
+        noteSetFormat(job, buffer);
+        const bool unsized = !buffer && !stopped && job.tile && format.isNull();
+        const LiveTextureBufferConstPtr magenta = (!buffer && !stopped && job.tile && !unsized) ? makeMagenta(format) : LiveTextureBufferConstPtr();
         {
             std::lock_guard<std::mutex> lock(_mutex);
-            _rendering.erase(uri);
-            if (buffer) {
-                _failures.erase(uri);
-                addConsumerLocked(uri, source.consumer);
-            } else if (!stopped) {
-                recordFailureLocked(uri, failure);
+            _rendering.erase(job.uri);
+            if (!stopped) {
+                ++_renderCounts[job.tile];
             }
+            if (buffer) {
+                insertLocked(job.uri, buffer, false, makeOrigin(job, frame, held));
+                addConsumerLocked(job.uri, source.consumer);
+                if (tileKey) {
+                    _tiles[tileKey] = buffer;
+                }
+            } else if (magenta) {
+                insertLocked(job.uri, magenta, true);
+            }
+            if (!stopped) {
+                setFailureLocked(job.uri, buffer ? std::string() : failure);
+            }
+            evictLocked();
         }
         _rendered.notify_all();
 
         if (!buffer && !stopped) {
             ++numFailed;
-            const NodePtr consumer = source.consumer.lock();
-            if (consumer) {
-                consumer->setPersistentMessage(eMessageTypeWarning, fallbackWarning(uri, failure));
+            std::string message;
+            if (job.tile) {
+                std::string& tileFailures = setFailures[job.setUri];
+                tileFailures += (tileFailures.empty() ? "" : "; ") + failure;
+                setFailedTiles[job.setUri].push_back(job.tile);
+                message = "The UDIM tile " + std::to_string(job.tile) + " of the live texture " + job.setUri + " shows magenta: " + failure + ".";
+                if (unsized) {
+                    UnsizedTile pending;
+                    pending.uri = job.uri;
+                    pending.setUri = job.setUri;
+                    pending.untiledFormat = untiledFormat;
+                    unsizedTiles.push_back(pending);
+                }
+            } else {
+                message = fallbackWarning(job.uri, failure);
             }
+            failedHere[job.uri] = message;
+            warn(source, message);
         }
         if (stopped || isAborted()) {
             gaveUp = true;
             break;
         }
     }
+    // Storm sizes a whole set from its lowest tile, so a 1x1 stand-in there would shrink every
+    // other tile to a texel.
+    for (const UnsizedTile& pending : unsizedTiles) {
+        const std::map<std::string, RectI>::const_iterator known = setFormats.find(pending.setUri);
+        const LiveTextureBufferConstPtr magenta = makeMagenta((known != setFormats.end()) ? known->second : pending.untiledFormat);
+        if (!magenta) {
+            continue;
+        }
+        std::lock_guard<std::mutex> lock(_mutex);
+        const std::map<std::string, Entry>::const_iterator found = _entries.find(pending.uri);
+        if ((found == _entries.end()) || found->second.fallback) {
+            insertLocked(pending.uri, magenta, true);
+            evictLocked();
+        }
+    }
+    for (const LiveTextureSource& source : sources) {
+        const std::string beyond = source.getTilesBeyondUsdWarning(frame);
+        if (!beyond.empty()) {
+            warn(source, beyond);
+        }
+        if (source.isUdim() && !source.missingTilesWarning.empty()) {
+            warn(source, source.missingTilesWarning);
+        }
+    }
 
     {
         std::lock_guard<std::mutex> lock(_mutex);
+        // A set left part way by an abort keeps what its tiles recorded before.
+        if (!gaveUp) {
+            for (const std::pair<const std::string, std::string>& set : setFailures) {
+                setFailureLocked(set.first, set.second, setFailedTiles[set.first]);
+            }
+        }
         for (const std::string& uri : uris) {
             std::map<std::string, int>::iterator pin = _pinned.find(uri);
             if (--pin->second == 0) {
@@ -1047,10 +1625,306 @@ LiveTextureStore::prepare(const LiveTextureSourceList& sources,
             _lastPrepared.swap(uris);
         }
         evictLocked();
+        for (std::map<U64, std::weak_ptr<const LiveTextureBuffer>>::iterator it = _tiles.begin(); it != _tiles.end();) {
+            if (it->second.expired()) {
+                it = _tiles.erase(it);
+            } else {
+                ++it;
+            }
+        }
     }
+    (void)PaintMemory::balance();
+    flushWarnings();
 
     return numFailed;
 } // LiveTextureStore::prepare
+
+std::map<int, std::size_t>
+LiveTextureStore::getRenderCounts() const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+
+    return _renderCounts;
+}
+
+void
+LiveTextureStore::insert(const std::string& uri,
+                         const LiveTextureBufferConstPtr& buffer,
+                         const LiveTextureOrigin& origin)
+{
+    if (!buffer) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        insertLocked(uri, buffer, false, origin);
+        _failures.erase(uri);
+        evictLocked();
+    }
+    (void)PaintMemory::balance();
+}
+
+void
+LiveTextureStore::freeze(const Node* node,
+                         U64 contentHash,
+                         bool varying)
+{
+    if (!node) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(_mutex);
+    if (_frozen.find(node) == _frozen.end()) {
+        Frozen& frozen = _frozen[node];
+        frozen.contentHash = contentHash;
+        frozen.varying = varying;
+    }
+}
+
+bool
+LiveTextureStore::getFrozen(const Node* node,
+                            U64* contentHash,
+                            bool* varying) const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    const std::map<const Node*, Frozen>::const_iterator found = _frozen.find(node);
+    if (found == _frozen.end()) {
+        return false;
+    }
+    *contentHash = found->second.contentHash;
+    if (varying) {
+        *varying = found->second.varying;
+    }
+
+    return true;
+}
+
+bool
+LiveTextureStore::thaw(const Node* node)
+{
+    // Waits for a patch under way, so that none lands after the node's hash moves on.
+    std::lock_guard<std::mutex> patching(_patchMutex);
+    std::lock_guard<std::mutex> lock(_mutex);
+    const std::map<const Node*, Frozen>::iterator found = _frozen.find(node);
+    if (found == _frozen.end()) {
+        return false;
+    }
+    const bool whole = !found->second.incomplete;
+    _frozen.erase(found);
+
+    return whole;
+}
+
+std::vector<LiveTexturePatch>
+LiveTextureStore::patchFrozen(const Node* node,
+                              double frame,
+                              int tile,
+                              bool untiled,
+                              const RectI& rect,
+                              const PatchRender& render)
+{
+    std::vector<LiveTexturePatch> patches;
+    bool grew = false;
+
+    if (!node || rect.isNull() || !render) {
+        return patches;
+    }
+    std::lock_guard<std::mutex> patching(_patchMutex);
+    struct Target {
+        std::string uri;
+        LiveTextureOrigin origin;
+        LiveTextureBufferConstPtr buffer;
+    };
+    std::vector<Target> targets;
+    const auto markIncomplete = [this, node]() {
+        std::lock_guard<std::mutex> lock(_mutex);
+        const std::map<const Node*, Frozen>::iterator frozen = _frozen.find(node);
+        if (frozen != _frozen.end()) {
+            frozen->second.incomplete = true;
+        }
+    };
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        const std::map<const Node*, Frozen>::iterator frozen = _frozen.find(node);
+        if (frozen == _frozen.end()) {
+            return patches;
+        }
+        for (const std::string& known : frozen->second.targets) {
+            if (_entries.find(known) == _entries.end()) {
+                frozen->second.incomplete = true;
+            }
+        }
+        for (std::map<std::string, Entry>::iterator entry = _entries.begin(); entry != _entries.end(); ++entry) {
+            const LiveTextureOrigin& origin = entry->second.origin;
+            if ((origin.node != node) || (origin.contentHash != frozen->second.contentHash) || entry->second.fallback || !entry->second.buffer) {
+                continue;
+            }
+            if ((origin.tile != tile) && !((origin.tile == 0) && untiled)) {
+                continue;
+            }
+            if (origin.varying && (origin.frame != frame)) {
+                continue;
+            }
+            // A texture in shared memory is mapped read-only.
+            if (!entry->second.buffer->getFilePath().empty()) {
+                if (!rect.intersect(origin.window).isNull()) {
+                    frozen->second.incomplete = true;
+                }
+                continue;
+            }
+            touchLocked(entry);
+            frozen->second.targets.insert(entry->first);
+            Target target;
+            target.uri = entry->first;
+            target.origin = origin;
+            target.buffer = entry->second.buffer;
+            targets.push_back(target);
+        }
+    }
+
+    const int band = LiveTextureBuffer::kTransparentFillBand;
+    for (const Target& target : targets) {
+        const RectI& window = target.origin.window;
+        const int width = target.buffer->getWidth();
+        const int height = target.buffer->getHeight();
+        RectI painted = rect.intersect(window);
+        if (painted.isNull()) {
+            continue;
+        }
+        if ((window.width() != width) || (window.height() != height)) {
+            markIncomplete();
+            continue;
+        }
+        const bool fill = !target.origin.premultiplied;
+        // The fill of a texel reads only texels within band of it, so a texel within band of the
+        // painted rectangle is filled exactly as the whole texture would fill it from those
+        // within twice the band.
+        RectI written = painted;
+        RectI rendered = painted;
+        if (fill) {
+            written = RectI(painted.x1 - band, painted.y1 - band, painted.x2 + band, painted.y2 + band).intersect(window);
+            rendered = RectI(painted.x1 - 2 * band, painted.y1 - 2 * band, painted.x2 + 2 * band, painted.y2 + 2 * band).intersect(window);
+        }
+        std::vector<float> texels;
+        if (!render(target.origin.tile ? target.origin.tile : tile, target.origin.layer, rendered, &texels) || (texels.size() != std::size_t(rendered.width()) * std::size_t(rendered.height()) * 4)) {
+            markIncomplete();
+            continue;
+        }
+        if (fill) {
+            for (std::size_t i = 0; i < texels.size(); i += 4) {
+                const float alpha = texels[i + 3];
+                // As copyRow() divides it out.
+                const float unpremult = (alpha >= std::numeric_limits<float>::min()) ? (1.f / alpha) : 1.f;
+                texels[i] *= unpremult;
+                texels[i + 1] *= unpremult;
+                texels[i + 2] *= unpremult;
+            }
+            const int scratchWidth = rendered.width();
+            fillTransparentColour(scratchWidth, rendered.height(), [&texels, scratchWidth](int y) {
+                return texels.data() + std::size_t(y) * std::size_t(scratchWidth) * 4;
+            });
+        }
+
+        LiveTexturePatch patch;
+        patch.uri = target.origin.tile ? target.origin.setUri : target.uri;
+        if (target.origin.tile) {
+            const std::vector<int>& setTiles = target.origin.setTiles;
+            const std::vector<int>::const_iterator at = std::find(setTiles.begin(), setTiles.end(), target.origin.tile);
+            patch.layer = (at == setTiles.end()) ? -1 : int(at - setTiles.begin());
+        }
+        patch.width = width;
+        patch.height = height;
+        patch.rect = RectI(written.x1 - window.x1, written.y1 - window.y1, written.x2 - window.x1, written.y2 - window.y1);
+        std::shared_ptr<std::vector<float>> rgba = std::make_shared<std::vector<float>>(std::size_t(written.width()) * std::size_t(written.height()) * 4);
+        for (int y = written.y1; y < written.y2; ++y) {
+            const float* from = texels.data() + (std::size_t(y - rendered.y1) * std::size_t(rendered.width()) + std::size_t(written.x1 - rendered.x1)) * 4;
+            std::copy(from, from + std::size_t(written.width()) * 4, rgba->data() + std::size_t(y - written.y1) * std::size_t(written.width()) * 4);
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            const std::map<const Node*, Frozen>::iterator frozen = _frozen.find(node);
+            const std::map<std::string, Entry>::iterator entry = _entries.find(target.uri);
+            if (frozen == _frozen.end()) {
+                continue;
+            }
+            if (entry == _entries.end()) {
+                frozen->second.incomplete = true;
+                continue;
+            }
+            // Rendered again meanwhile, from paint this patch may postdate.
+            if (entry->second.buffer != target.buffer) {
+                frozen->second.incomplete = true;
+                continue;
+            }
+            LiveTextureBufferConstPtr buffer = target.buffer;
+            if (!frozen->second.patched.count(buffer)) {
+                const std::map<const LiveTextureBuffer*, int>::const_iterator uses = _bufferUses.find(buffer.get());
+                // Another URI showing the same texels keeps them: this one gets a copy.
+                if ((uses != _bufferUses.end()) && (uses->second > 1)) {
+                    const std::shared_ptr<LiveTextureBuffer> copy = LiveTextureBuffer::create(width, height);
+                    if (!copy) {
+                        frozen->second.incomplete = true;
+                        continue;
+                    }
+                    for (int y = 0; y < height; ++y) {
+                        std::copy(buffer->getRow(y), buffer->getRow(y) + std::size_t(width) * 4, copy->getRow(y));
+                    }
+                    replaceBufferLocked(entry, copy);
+                    buffer = copy;
+                    grew = true;
+                } else {
+                    // What it shows no longer matches the key it would be reused under.
+                    for (std::map<U64, std::weak_ptr<const LiveTextureBuffer>>::iterator held = _tiles.begin(); held != _tiles.end();) {
+                        if (held->second.lock() == buffer) {
+                            held = _tiles.erase(held);
+                        } else {
+                            ++held;
+                        }
+                    }
+                }
+                frozen->second.patched.insert(buffer);
+            }
+            // Only patchFrozen() writes a stored texture, and only one it holds for a frozen node.
+            LiveTextureBuffer* const writable = const_cast<LiveTextureBuffer*>(buffer.get());
+            for (int y = patch.rect.y1; y < patch.rect.y2; ++y) {
+                const float* from = rgba->data() + std::size_t(y - patch.rect.y1) * std::size_t(patch.rect.width()) * 4;
+                std::copy(from, from + std::size_t(patch.rect.width()) * 4, writable->getRow(y) + std::size_t(patch.rect.x1) * 4);
+            }
+        }
+        if (target.origin.tile && (patch.layer < 0)) {
+            continue;
+        }
+        patch.rgba = rgba;
+        patches.push_back(patch);
+    }
+    if (!patches.empty()) {
+        for (const std::pair<const int, PatchListener>& listener : _patchListeners) {
+            listener.second(patches);
+        }
+    }
+    if (grew) {
+        (void)PaintMemory::balance();
+    }
+
+    return patches;
+} // LiveTextureStore::patchFrozen
+
+int
+LiveTextureStore::addPatchListener(const PatchListener& listener)
+{
+    std::lock_guard<std::mutex> patching(_patchMutex);
+    const int id = _nextPatchListener++;
+    _patchListeners[id] = listener;
+
+    return id;
+}
+
+void
+LiveTextureStore::removePatchListener(int id)
+{
+    std::lock_guard<std::mutex> patching(_patchMutex);
+    _patchListeners.erase(id);
+}
 
 namespace SceneCaches {
 void

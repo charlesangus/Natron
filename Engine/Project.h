@@ -856,8 +856,8 @@ private:
     // single emission after all nodes are restored, see ProjectPrivate::restoreFromSerialization).
     void notifyLayersChanged();
 
-    // Re-keys the nodes whose hash includes the project frame range.
-    void rehashNodesUsingFrameRange();
+    // Re-keys the nodes whose hash includes the project frame range. True if any was re-keyed.
+    bool rehashNodesUsingFrameRange();
 
     // The file-path parameters of the project's nodes whose value uses one of names under env, or
     // under previousEnv when that is not empty.

@@ -294,7 +294,11 @@ buildCubeData(const std::array<double, 3>& size,
         { 2, 1, 0, 1, 1, 1 },
         { 2, -1, 0, -1, 1, 1 },
     };
-    for (const Face& f : faces) {
+    for (int faceIndex = 0; faceIndex < 6; ++faceIndex) {
+        const Face& f = faces[faceIndex];
+        // Faces tile a 3 x 2 atlas in the order above, three per row, so no two share texels.
+        const double cellU = (double)(faceIndex % 3) / 3.;
+        const double cellV = (double)(faceIndex / 3) / 2.;
         const int nRight = n[f.rightAxis];
         const int nUp = n[f.upAxis];
         Vec3f normal { 0.f, 0.f, 0.f };
@@ -307,11 +311,15 @@ buildCubeData(const std::array<double, 3>& size,
 
             return l;
         };
-        const int firstSt = b.addSt(0., 0.);
+        const auto cellSt = [&](int s, int t) {
+            return std::make_pair(cellU + (double)s / (double)nRight / 3., cellV + (double)t / (double)nUp / 2.);
+        };
+        const int firstSt = b.addSt(cellSt(0, 0).first, cellSt(0, 0).second);
         for (int t = 0; t <= nUp; ++t) {
             for (int s = 0; s <= nRight; ++s) {
                 if ((s > 0) || (t > 0)) {
-                    b.addSt((double)s / (double)nRight, (double)t / (double)nUp);
+                    const auto st = cellSt(s, t);
+                    b.addSt(st.first, st.second);
                 }
             }
         }

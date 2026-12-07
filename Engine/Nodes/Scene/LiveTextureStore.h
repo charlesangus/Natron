@@ -29,8 +29,10 @@
 #include "Global/GlobalDefines.h"
 #include "Global/Macros.h"
 
+#include <atomic>
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <list>
 #include <map>
@@ -46,8 +48,12 @@
 
 // Free of USD: the store is filled by Natron renders, which know nothing of pxr.
 
-// The URI scheme live textures are served under: natron://<node>/<layer>?v=<hash>.
+// The URI scheme live textures are served under: natron://<node>/<layer>?v=<hash>, and for a UDIM
+// set natron://<node>/<layer>.<UDIM>?v=<hash>, whose tiles are natron://<node>/<layer>.1001?v=<hash>
+// and so on. USD and Storm find a set's tiles by putting each tile number from 1001 to 1100 in
+// place of the token and resolving the result, so the query after it reaches every tile URI.
 #define kLiveTextureScheme "natron"
+#define kLiveTextureUdimToken "<UDIM>"
 
 NATRON_NAMESPACE_ENTER
 
@@ -56,11 +62,12 @@ NATRON_NAMESPACE_ENTER
 constexpr float kLiveTextureMissingColour[4] = { 1.f, 0.f, 1.f, 1.f };
 
 /**
- * @brief One rendered live texture, immutable once stored: width x height RGBA float pixels, rows
- * bottom-up as Natron renders them, after a small header, as LiveTextureFile.h lays them out. The colour is not premultiplied, as USD
+ * @brief One rendered live texture, immutable once stored but for LiveTextureStore::patchFrozen():
+ * width x height RGBA float pixels, rows bottom-up as Natron renders them, after a small header, as LiveTextureFile.h lays them out. The colour is not premultiplied, as USD
  * textures are not: where an RGBA image's alpha is 0, within kTransparentFillBand texels of one
  * with an alpha, the colour is that of the nearest texels with an alpha, so filtering across its
- * edges blends in no black; farther out it is as rendered. The header and the pixels are one
+ * edges blends in no black; farther out it is as rendered. A source delivered premultiplied
+ * (LiveTextureSource::premultiplied) keeps the colour as rendered, which filters without the fill. The header and the pixels are one
  * buffer, which is what the natron:// asset serves without a copy.
  **/
 class LiveTextureBuffer {
@@ -175,6 +182,9 @@ struct LiveTextureSource {
     std::string nodeName;
     std::string layer;
     U64 contentHash = 0;
+    // Serves the colour as rendered, premultiplied by alpha, for a shader that composites it over
+    // another value itself and would otherwise have to premultiply it again.
+    bool premultiplied = false;
     // Whether the image changes over time; a static one has one URI at every frame.
     bool varying = false;
     // The frames the layer authors samples at, as SceneNodeAuthoring::getSampleFrames does.
@@ -182,30 +192,113 @@ struct LiveTextureSource {
     double lastFrame = 0.;
     // Filled by SceneNodeAuthoring::recordLiveTexture: one window per frame from firstFrame when
     // varying, else one. A texture is rendered over the window its layer authored coordinates for.
-    std::vector<LiveTextureWindow> windows;
+    // Shared, as the copies of a source made for each of its frames read the same windows.
+    std::shared_ptr<const std::vector<LiveTextureWindow>> windows;
+    // The UDIM tiles the source declares (kNatronMetadataKeyUdimTiles), sorted and without
+    // duplicates; empty for a single texture. With frameTiles, every tile any frame declares. Each
+    // tile is rendered over the format the source has under that tile, without the overscan, and
+    // windows are not read.
+    std::vector<int> tiles;
+    // Filled by SceneNodeAuthoring::getLiveTextureSource for a varying UDIM source: the tiles
+    // declared at each frame from firstFrame, as windows are, empty where a frame declares none or
+    // does not parse. Otherwise null, and tiles holds the set at every frame. Shared as windows are.
+    std::shared_ptr<const std::vector<std::vector<int>>> frameTiles;
+    // For a varying UDIM source, the warning naming the frames that declare no tiles, or whose
+    // declaration does not parse, where the set shows nothing; empty when every frame has tiles.
+    std::string missingTilesWarning;
+
+    // The last tile USD and Storm look for: tiles above it are rendered but never read.
+    static constexpr int kLastUsdUdimTile = 1100;
 
     // The frame whose image the texture shows at frame: USD holds the sample at or before it.
     double getSourceFrame(double frame) const;
 
+    bool isUdim() const
+    {
+        return !tiles.empty();
+    }
+
+    // The texture's URI at frame; a UDIM set's holds kLiveTextureUdimToken where its tiles' differ.
     std::string getUri(double frame) const;
+
+    // The URI of tile of a UDIM set at frame: getUri(frame) with the tile number for the token.
+    std::string getTileUri(double frame,
+                           int tile) const;
+
+    // The tiles of a UDIM set at frame: those frameTiles holds for it, else tiles.
+    const std::vector<int>& getTiles(double frame) const;
+
+    // The tiles at frame above kLastUsdUdimTile, which nothing reading the set through USD sees.
+    std::vector<int> getTilesBeyondUsd(double frame) const;
+
+    // The warning naming getTilesBeyondUsd() for the set at frame, empty when there are none.
+    std::string getTilesBeyondUsdWarning(double frame) const;
 
     // The window recorded for frame, null when none was.
     LiveTextureWindow getWindow(double frame) const;
 
     static std::string makeUri(const std::string& nodeName,
                                const std::string& layer,
-                               U64 version);
+                               U64 version,
+                               bool premultiplied = false);
+
+private:
+    U64 getVersion(double frame) const;
+
+    // The index of frame in windows and frameTiles: 0 for a source that does not vary.
+    double getRecordedIndex(double frame) const;
 };
 
 typedef std::vector<LiveTextureSource> LiveTextureSourceList;
 
 /**
+ * @brief What a stored texture was rendered from, which LiveTextureStore::patchFrozen() matches
+ * a painted rectangle against. node is compared, never dereferenced.
+ **/
+struct LiveTextureOrigin {
+    const Node* node = nullptr;
+    U64 contentHash = 0;
+    std::string layer;
+    bool premultiplied = false;
+    // The frame of the source's image the texture shows, which only a varying source's depends on.
+    bool varying = false;
+    double frame = 0.;
+    // 0 for a single texture.
+    int tile = 0;
+    // The pixels of the source's image the texture holds, as LiveTextureWindow::window.
+    RectI window;
+    // For a UDIM tile, the set's URI and tiles.
+    std::string setUri;
+    std::vector<int> setTiles;
+};
+
+/**
+ * @brief Texels LiveTextureStore::patchFrozen() rewrote in a stored texture, for a renderer that
+ * holds the texture to rewrite them too.
+ **/
+struct LiveTexturePatch {
+    // The URI a material names: a single texture's, or a UDIM set's holding kLiveTextureUdimToken.
+    std::string uri;
+    // For a UDIM set, the tile's index among the set's tiles up to kLastUsdUdimTile, which is
+    // where Storm puts it in its texture array; -1 for a single texture.
+    int layer = -1;
+    int width = 0;
+    int height = 0;
+    // In the texture's pixels, from its bottom-left.
+    RectI rect;
+    // rect's texels as the texture holds them: RGBA, rows bottom-up.
+    std::shared_ptr<const std::vector<float>> rgba;
+};
+
+/**
  * @brief The rendered live textures by URI, which the natron:// resolver serves. Filled only by
- * renders (prepare()), never by the resolver, and bounded by a byte budget that drops the least
- * recently used, except the textures of a prepare() under way and of the last one finished, which
- * stay even over budget. Cleared on cache purge and Free GPU Memory: a texture Storm needs again is
+ * renders (prepare()), never by the resolver, and held to PaintMemory's budget, which drops the
+ * least recently used of them and the paint pages together, except the textures of a prepare()
+ * under way and of the last one finished, which stay even over budget. Cleared on cache purge and Free GPU Memory: a texture Storm needs again is
  * rendered again by the consumer that needs it. A texture is always of the project's first view:
- * neither its URI nor the layers authoring it are per view. MT-safe.
+ * neither its URI nor the layers authoring it are per view. One buffer may be stored under several
+ * URIs, the same UDIM tile under successive versions of its set, and counts against the budget
+ * once. MT-safe.
  **/
 class LiveTextureStore {
 public:
@@ -221,20 +314,46 @@ public:
 
     void clear();
 
+    // A budget of the store's own, besides PaintMemory's; 0, the default, for none.
     void setByteBudget(std::size_t bytes);
     std::size_t getByteBudget() const;
     std::size_t getByteSize() const;
+
+    struct Stats {
+        // Calls to prepare() since the process began.
+        std::size_t prepareCount = 0;
+        // Bytes of every distinct buffer held, patched and frozen ones included.
+        std::size_t bytes = 0;
+        // Stored URIs, and the most that differ only in their version query.
+        std::size_t versions = 0;
+        std::size_t maxVersionsPerKey = 0;
+    };
+
+    Stats getStats() const;
 
     /**
      * @brief Renders the texture of every source in sources at frame that the store lacks, and
      * waits for them: each on a thread of its own, so a caller in the middle of a render (USDRender)
      * keeps its render state. Renders nothing on the main thread, which must never wait on a render.
      * A texture that cannot be rendered, there or elsewhere, stays missing, which every renderer
-     * shows as kLiveTextureMissingColour, and its consumer gets a warning. Returns how many it could not render.
+     * shows as kLiveTextureMissingColour, and its consumer gets a warning.
+     *
+     * A UDIM source has a texture per tile, each rendered under that tile's render context
+     * (RenderContextName::udimTile()). A tile whose udimTileVersion() at the source frame is held
+     * under an earlier URI of its set is stored under the new one too, without rendering: an edit
+     * that changes some tiles renders only those. A tile that cannot be rendered is stored as
+     * kLiveTextureMissingColour, so the set still finds it and shows what is missing, and is tried
+     * again on the next call; its consumer gets a warning naming the tile. A stand-in whose tile's
+     * format is not known takes another tile's format, else the source's outside any tile. Tiles
+     * above LiveTextureSource::kLastUsdUdimTile are rendered and warned about, and so are the frames
+     * a set's missingTilesWarning names. A texture that fails is tried once per call, however many
+     * sources name it.
      *
      * Once aborted, called on the calling thread only, returns true, the texture being rendered is
      * stopped and prepare() returns without the rest: what it did not finish is not a failure and
      * warns no one, and a later prepare() renders it.
+     *
+     * Returns how many textures, counting each tile, it could not render.
      **/
     int prepare(const LiveTextureSourceList& sources,
                 double frame,
@@ -285,26 +404,120 @@ public:
     // The same for any texture the latest prepare() calls asked for.
     std::string getAnyNoRoom() const;
 
-    // The reason uri could not be rendered or exported, empty if it was not tried or succeeded.
+    /**
+     * @brief The reason uri could not be rendered or exported, empty if it was not tried or
+     * succeeded. For the URI of a UDIM set, its tiles' reasons.
+     **/
     std::string getFailure(const std::string& uri) const;
+
+    /**
+     * @brief The tile numbers of the UDIM set uri that could not be rendered, in the order tried;
+     * empty if none failed.
+     **/
+    std::vector<int> getFailedTiles(const std::string& uri) const;
+
+    /**
+     * @brief How many times prepare() has rendered each tile, by tile number; 0 stands for a
+     * texture that is not a UDIM tile. Tiles reused from an earlier URI or already stored count
+     * nothing.
+     **/
+    std::map<int, std::size_t> getRenderCounts() const;
+
+    // insert(), recording what the texture was rendered from, as prepare() does.
+    void insert(const std::string& uri,
+                const LiveTextureBufferConstPtr& buffer,
+                const LiveTextureOrigin& origin);
+
+    /**
+     * @brief While a stroke is painted, the textures of node keep the address they had when it
+     * began, contentHash, so that no renderer reloads a whole texture for each dab: patchFrozen()
+     * rewrites what the dabs changed in place. varying is whether the node varied over frames
+     * then: a stroke's own items may make it vary, which would move the address too. A node
+     * already frozen keeps what it was first frozen with.
+     **/
+    void freeze(const Node* node,
+                U64 contentHash,
+                bool varying = false);
+
+    // False when node is not frozen.
+    bool getFrozen(const Node* node,
+                   U64* contentHash,
+                   bool* varying = nullptr) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Ends freeze(). The patched textures stay under their URIs, for renderers still
+     * reading them. They show what the strokes painted, so the node either keeps its frozen
+     * address for what it now renders, which they then match, or moves to one that differs from
+     * every address it had while frozen. Returns whether every patch since freeze() was written
+     * in full: false when one was skipped or failed, leaving a stored texture of the frozen
+     * address unlike the node's render.
+     **/
+    bool thaw(const Node* node);
+
+    /**
+     * @brief Called with rect, in the pixels of the source's image (of tile for a UDIM tile), and
+     * a layer as LiveTextureSource::layer names it: fills rgba with rect's RGBA texels,
+     * premultiplied as Natron renders them, rows bottom-up. False when it cannot.
+     **/
+    typedef std::function<bool(int tile, const std::string& layer, const RectI& rect, std::vector<float>* rgba)> PatchRender;
+
+    /**
+     * @brief Rewrites, in every stored texture of node's frozen hash showing tile at frame, and
+     * with untiled in its single textures too, the texels rect changed: the rectangle itself and the kTransparentFillBand texels
+     * around it whose fill reads it, from render's texels over a band twice as wide. Textures in
+     * shared memory are left alone. Tells the patch listeners, then returns, what it rewrote.
+     **/
+    std::vector<LiveTexturePatch> patchFrozen(const Node* node,
+                                              double frame,
+                                              int tile,
+                                              bool untiled,
+                                              const RectI& rect,
+                                              const PatchRender& render);
+
+    typedef std::function<void(const std::vector<LiveTexturePatch>&)> PatchListener;
+
+    // listener is called on the thread that patches, never after removePatchListener() returns.
+    int addPatchListener(const PatchListener& listener);
+    void removePatchListener(int id);
 
 private:
     LiveTextureStore();
-
-    void evictLocked();
-    void recordFailureLocked(const std::string& uri,
-                             const std::string& failure);
-    void addConsumerLocked(const std::string& uri,
-                           const NodeWPtr& consumer);
-    std::vector<LiveTextureBufferConstPtr> releaseUnusedFilesLocked(const std::string& keptUri,
-                                                                    std::size_t bytes);
+    ~LiveTextureStore();
 
     struct Entry {
         LiveTextureBufferConstPtr buffer;
         std::list<std::string>::iterator use;
+        // PaintMemory::now() when last used.
+        std::uint64_t used = 0;
+        // Stands in for a texture that could not be rendered.
+        bool fallback = false;
         // Whom to warn if a delegate's export fails, long after prepare() returned.
         std::vector<NodeWPtr> consumers;
+        LiveTextureOrigin origin;
     };
+
+    void evictLocked();
+    // Marks entry the most recently used.
+    void touchLocked(std::map<std::string, Entry>::iterator entry);
+    // The least recently used entry evictLocked() may drop, or end().
+    std::list<std::string>::iterator coldestLocked();
+    // Whether entry is one patchFrozen() paints in place for a frozen node.
+    bool isFrozenTargetLocked(const Entry& entry) const;
+    void insertLocked(const std::string& uri,
+                      const LiveTextureBufferConstPtr& buffer,
+                      bool fallback,
+                      const LiveTextureOrigin& origin = LiveTextureOrigin());
+    void eraseLocked(std::map<std::string, Entry>::iterator entry);
+    void setFailureLocked(const std::string& uri,
+                          const std::string& failure,
+                          const std::vector<int>& tiles = std::vector<int>());
+    // Points entry at buffer, which holds the same image, keeping the counts of shared buffers.
+    void replaceBufferLocked(std::map<std::string, Entry>::iterator entry,
+                             const LiveTextureBufferConstPtr& buffer);
+    void addConsumerLocked(const std::string& uri,
+                           const NodeWPtr& consumer);
+    std::vector<LiveTextureBufferConstPtr> releaseUnusedFilesLocked(const std::string& keptUri,
+                                                                    std::size_t bytes);
 
     mutable std::mutex _mutex;
     std::condition_variable _rendered;
@@ -317,12 +530,36 @@ private:
     // rendered again must not write a second file under the same URI.
     std::map<std::string, std::weak_ptr<const LiveTextureBuffer>> _exported;
     std::map<std::string, std::string> _failures;
+    std::map<std::string, std::vector<int>> _failedTiles;
+    std::map<int, std::size_t> _renderCounts;
     std::map<std::string, std::string> _noRoom;
     // The URIs of the prepare() calls under way, with how many hold each.
     std::map<std::string, int> _pinned;
     std::set<std::string> _lastPrepared;
+    // How many URIs hold each buffer, which counts in _byteSize once.
+    std::map<const LiveTextureBuffer*, int> _bufferUses;
+    // The rendered UDIM tiles by what they show (source, layer, tile, frame and tile version), for
+    // as long as a URI holds them.
+    std::map<U64, std::weak_ptr<const LiveTextureBuffer>> _tiles;
     std::size_t _byteSize = 0;
+    std::atomic<std::size_t> _prepareCount { 0 };
     std::size_t _byteBudget;
+    struct Frozen {
+        U64 contentHash = 0;
+        bool varying = false;
+        // What patchFrozen() rewrote, owned by this URI alone.
+        std::set<LiveTextureBufferConstPtr> patched;
+        // A texture the patched rectangle reaches was left as it was.
+        bool incomplete = false;
+        // Every URI patchFrozen() found to paint: one gone since holds none of the later dabs,
+        // while a renderer may still show it.
+        std::set<std::string> targets;
+    };
+    std::map<const Node*, Frozen> _frozen;
+    // Held while patchFrozen() writes and while listeners are added or removed.
+    mutable std::mutex _patchMutex;
+    std::map<int, PatchListener> _patchListeners;
+    int _nextPatchListener = 1;
 };
 
 NATRON_NAMESPACE_EXIT

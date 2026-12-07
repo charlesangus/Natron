@@ -324,10 +324,12 @@ void
 KnobGuiChoice::onEntriesPopulated()
 {
     KnobChoicePtr knob = _knob.lock();
+
+    // A row not built yet, deferred until shown or on a toolbar page, has no combo box:
+    // createWidget() fills it from the entries of the moment.
     if (!knob || !_comboBox) {
         return;
     }
-
     _comboBox->clear();
     std::vector<ChoiceOption> entries = knob->getEntries_mt_safe();
 

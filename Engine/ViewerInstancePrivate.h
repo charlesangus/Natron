@@ -56,6 +56,7 @@
 #include "Engine/FrameEntry.h"
 #include "Engine/Image.h"
 #include "Engine/ImageLayerDesc.h"
+#include "Engine/Nodes/Scene/SceneDisplayBinding.h"
 #include "Engine/OutputSchedulerThread.h"
 #include "Engine/ProjectColorManagement.h"
 #include "Engine/ScenePayload.h"
@@ -701,6 +702,7 @@ public:
         KnobDoubleWPtr fractionPercent;
         KnobChoiceWPtr budgetBoxes;
         KnobBoolWPtr applyCameraExposure;
+        KnobBoolWPtr view3D;
     };
     Knobs knobs;
 
@@ -752,11 +754,13 @@ public:
     bool notifiedWipeDisabled = false;
     // An empty input reads as an image, yet the viewer may keep showing a scene through it.
     bool notifiedHasInputA = false;
+    ViewerInstance::ActiveDisplayEnum notifiedDisplay = ViewerInstance::eActiveDisplayImage;
+    bool notifiedCanSwitchTo3D = false;
 
     // Held from the age check of a scene or geometry evaluation to its publish, so a slower,
     // older evaluation never replaces the detail or scene of a newer one.
     std::mutex scenePublishMutex;
-    mutable std::mutex lastSceneMutex; // protects lastScene, lastSceneError, lastSceneOk, lastSceneLoadSet, lastSceneReach, geometryLayers
+    mutable std::mutex lastSceneMutex; // protects lastScene, lastSceneError, lastSceneOk, lastSceneLoadSet, lastSceneReach, lastSceneDisplay*, geometryLayers
     ScenePayload lastScene[2];
     // Made on the first geometry the input of each texture shows.
     std::shared_ptr<GeoViewerLayer> geometryLayers[2];
@@ -764,6 +768,17 @@ public:
     bool lastSceneOk[2];
     SceneLoadSetPtr lastSceneLoadSet[2];
     SceneLoadReachPtr lastSceneReach[2];
+    // The image node whose display source lastScene was evaluated from, and the camera it renders
+    // through. Unset for a scene evaluated from the input itself.
+    NodeWPtr lastSceneDisplaySource[2];
+    std::string lastSceneDisplayCamera[2];
+    std::vector<std::string> lastSceneMessages[2];
+    // One per texture, so each keeps its own memoized binding layers.
+    mutable SceneDisplayBinding displayBinding[2];
+    mutable std::mutex geometryPaintPreviewMutex; // protects geometryPaintPreview and geometryPaintPreviewApplied
+    NodeWPtr geometryPaintPreview;
+    // geometryPaintPreview while it applies; the node this viewer is registered with.
+    NodeWPtr geometryPaintPreviewApplied;
 
     // Keeps the nodes' memoized layers for this viewer's evaluations apart from other evaluators'.
     const U64 sceneContextId = SceneEvaluationContext::makeId();

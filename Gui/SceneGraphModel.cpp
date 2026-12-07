@@ -49,6 +49,7 @@
 #include <QtGui/QIcon>
 
 #include "Engine/NodeCreationStageLog.h"
+#include "Engine/Nodes/Scene/SceneDisplayBinding.h"
 #include "Engine/Nodes/Scene/SceneDrawStates.h"
 #include "Engine/Nodes/Scene/SceneKindWalk.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -80,11 +81,21 @@ const std::size_t kMaxPendingPaths = 4096;
 // Above this many children, finding a child by name goes through a map.
 const std::size_t kRowMapThreshold = 32;
 
-// Unfiltered, as a run of prims the walk rejects is as long to skip as a run it lists: the
-// predicate is applied by the caller, where the budget can be checked between prims.
+TfTokenVector
+visibleChildNames(const UsdPrim& prim)
+{
+    TfTokenVector names = prim.GetFilteredChildrenNames(childPredicate());
+    if (prim.IsPseudoRoot()) {
+        const TfToken previewName = SdfPath(kSceneDisplayBindingRootPath).GetNameToken();
+        names.erase(std::remove(names.begin(), names.end(), previewName), names.end());
+    }
+
+    return names;
+}
+
 UsdPrim
-nextPrimOfWalk(const UsdPrim& prim,
-               bool descend)
+rawNextPrimOfWalk(const UsdPrim& prim,
+                  bool descend)
 {
     static const Usd_PrimFlagsPredicate allPrims = UsdTraverseInstanceProxies(UsdPrimAllPrimsPredicate);
 
@@ -102,6 +113,20 @@ nextPrimOfWalk(const UsdPrim& prim,
     }
 
     return UsdPrim();
+}
+
+// Unfiltered, as a run of prims the walk rejects is as long to skip as a run it lists: the
+// predicate is applied by the caller, where the budget can be checked between prims.
+UsdPrim
+nextPrimOfWalk(const UsdPrim& prim,
+               bool descend)
+{
+    UsdPrim next = rawNextPrimOfWalk(prim, descend);
+    while (isScenePreviewRoot(next)) {
+        next = rawNextPrimOfWalk(next, false);
+    }
+
+    return next;
 }
 
 struct PrimData {
@@ -192,7 +217,7 @@ readPrimData(const UsdPrim& prim)
         const UsdAttribute hint = prim.IsModel() ? UsdGeomModelAPI(prim).GetExtentsHintAttr() : UsdAttribute();
         data.unknownBounds = !(hint && hint.HasAuthoredValue());
     }
-    data.hasChildren = !prim.GetFilteredChildren(childPredicate()).empty() || (data.payload == SceneGraphModel::ePayloadStateUnloaded);
+    data.hasChildren = !visibleChildNames(prim).empty() || (data.payload == SceneGraphModel::ePayloadStateUnloaded);
 
     return data;
 }
@@ -454,7 +479,7 @@ gatherUpdate(const UsdStageRefPtr& stage,
     update.readChildren = true;
     std::shared_ptr<TfTokenVector> names = std::make_shared<TfTokenVector>();
     if (prim) {
-        *names = prim.GetFilteredChildrenNames(childPredicate());
+        *names = visibleChildNames(prim);
     }
     std::unordered_map<TfToken, std::size_t, TfToken::HashFunctor> newPosition;
     for (std::size_t i = 0; i < names->size(); ++i) {
@@ -721,7 +746,7 @@ struct GatherRequest {
         for (FetchLevel& level : levels) {
             if (!level.names) {
                 const UsdPrim prim = usdStage->GetPrimAtPath(level.path);
-                level.names = prim ? std::make_shared<const TfTokenVector>(prim.GetFilteredChildrenNames(childPredicate())) : noNames();
+                level.names = prim ? std::make_shared<const TfTokenVector>(visibleChildNames(prim)) : noNames();
             }
             const TfTokenVector& names = *level.names;
             std::size_t through = 0;
@@ -1783,7 +1808,7 @@ struct SceneGraphModel::Implementation {
             const UsdStageRefPtr& stage = sceneStage->getStage();
             if (!namesRead) {
                 const UsdPrim prim = stage->GetPrimAtPath(item->path);
-                names = prim ? std::make_shared<const TfTokenVector>(prim.GetFilteredChildrenNames(childPredicate())) : noNames();
+                names = prim ? std::make_shared<const TfTokenVector>(visibleChildNames(prim)) : noNames();
                 namesRead = true;
             }
             const TfTokenVector& allNames = *names;
@@ -1832,6 +1857,13 @@ struct SceneGraphModel::Implementation {
         return item;
     }
 };
+
+// The viewer's display binding authors its preview materials here; they belong to no scene.
+bool
+isScenePreviewRoot(const UsdPrim& prim)
+{
+    return prim && prim.GetParent().IsPseudoRoot() && (prim.GetName() == SdfPath(kSceneDisplayBindingRootPath).GetNameToken());
+}
 
 Usd_PrimFlagsPredicate
 childPredicate()
@@ -2301,7 +2333,7 @@ SceneGraphPathRowsBuilder::readBatch(const SceneStage* stage)
     if (!parent.namesRead) {
         const UsdPrim prim = usdStage->GetPrimAtPath(parent.path);
         if (prim) {
-            parent.names = prim.GetFilteredChildrenNames(childPredicate());
+            parent.names = visibleChildNames(prim);
         }
         parent.namesRead = true;
         for (std::size_t i = 0; i < parent.names.size(); ++i) {

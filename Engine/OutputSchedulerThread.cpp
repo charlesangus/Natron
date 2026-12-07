@@ -3944,6 +3944,17 @@ ViewerCurrentFrameRequestScheduler::renderCurrentFrame(bool enableRenderStats,
     RotoStrokeItemPtr curStroke;
     bool isDrawing = false;
     _imp->viewer->getApp()->getActiveRotoDrawingStroke(&rotoPaintNode, &curStroke, &isDrawing);
+    if (rotoPaintNode) {
+        // A paint node this viewer does not show (texture painting feeds the scene, not the viewer) must not have
+        // its stroke and neat renders taken here: its pen events would then wait on this viewer's unrelated frames.
+        std::list<ViewerInstance*> viewers;
+        rotoPaintNode->hasViewersConnected(&viewers);
+        if (std::find(viewers.begin(), viewers.end(), _imp->viewer) == viewers.end()) {
+            rotoPaintNode.reset();
+            curStroke.reset();
+            isDrawing = false;
+        }
+    }
 
     bool isRotoNeatRender = false;
     if (!isDrawing) {

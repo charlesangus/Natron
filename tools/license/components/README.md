@@ -25,6 +25,7 @@ Natron binaries include components from the following libraries:
 * qhttpserver (BSD) https://github.com/nikhilm/qhttpserver
 * hoedown (BSD) https://github.com/hoedown/hoedown
 * libtess (SGI Free Software License B, X11-like) ftp://ftp.freedesktop.org/pub/mesa/glu/
+* MikkTSpace (zlib) https://github.com/mmikk/MikkTSpace -- the tangent space the texture bake's normal maps are encoded in, compiled unchanged from libs/mikktspace at commit 3e895b49d05ea07e4c2133156cfa94369e19e409 (LICENSE-mikktspace.txt)
 * rawspeed (LGPL 2.1) https://github.com/darktable-org/rawspeed -- the camera raw decoder, linked statically into Natron at commit c835b05aecfacb7343f7c424abd620aa12116c3f (the revision darktable release-5.6.2 pins); its camera database, cameras.xml, ships under Resources/rawspeed
 * pugixml (MIT) https://pugixml.org (used by Natron via rawspeed, to read cameras.xml)
 * lensfun (LGPL 3.0) https://lensfun.github.io -- the lens correction library, linked statically into Natron at commit 052c3ec6380aaa172caa6d7ea3a5eaafe0b052da of its master branch (LICENSE-LGPL-3.0.txt, which supplements LICENSE-GPL-3.0.txt)

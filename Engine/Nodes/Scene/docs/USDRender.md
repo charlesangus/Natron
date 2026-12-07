@@ -107,6 +107,22 @@ frame that shows it starts.
 
 The other delegates (Cycles, MoonRay) render on the CPU on their own threads.
 
+## Viewing in 3D
+
+With USDRender in the Viewer, the 3D button at the left of the Viewer's first toolbar row
+(the Viewer's View 3D setting) switches from the rendered image to the 3D view
+of the scene on its Scene input. The view keeps its own camera and renderer, not
+the render's, and the setting stays on while the Viewer shows other nodes: a
+node with no 3D view shows its image, and the button is disabled for it.
+
+The Look Through menu of the 3D view lists Render Camera (<camera path>) first,
+the camera the render looks through: the Settings Prim's camera, else the first
+camera of the scene. The view never looks through it unless it is picked. It is
+found on the scene the Viewer shows, so it follows edits made in 3D without a
+render. The Viewer loads no payload to find it: when the first camera may be
+inside a payload the Viewer has not loaded, the entry appears once that payload
+is loaded in the Viewer.
+
 ## Controls
 
 - Settings Prim (`settingsPrim`): the RenderSettings prim to render with.

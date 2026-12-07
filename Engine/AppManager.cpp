@@ -131,6 +131,7 @@
 #include "Engine/FileSystemModel.h"
 #include "Engine/GPUContextPool.h"
 #include "Engine/Geo/GeoVDB.h"
+#include "Engine/MallocDefaults.h"
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GpuDevice.h"
 #endif
@@ -178,6 +179,7 @@
 #include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
 #include "Engine/Nodes/Scene/USDMaterialBuilder.h"
+#include "Engine/Nodes/Scene/USDTexturePaintBaker.h"
 #include "Engine/Nodes/Test/OverlayImageGuiTestNode.h"
 #include "Engine/Nodes/Test/OverlayTestNode.h"
 #include "Engine/Nodes/Test/PortTestNode.h"
@@ -640,6 +642,8 @@ AppManager::AppManager()
     assert(!_instance);
     _instance = this;
 
+    applyMallocDefaults();
+
     CacheRetention::readAdmissionPolicyOverrideFromEnvironment();
 
     QObject::connect( this, SIGNAL(s_requestOFXDialogOnMainThread(OfxImageEffectInstance*,void*)), this, SLOT(onOFXDialogOnMainThreadReceived(OfxImageEffectInstance*,void*)) );
@@ -848,6 +852,12 @@ AppManager::~AppManager()
             appsEmpty = _imp->_appInstances.empty();
         }
     }
+
+    // No event loop deletes retired bakers or lands bakes any more: every texture paint bake is
+    // stopped and joined here, the files of those that never landed go back, and every file step
+    // runs whole, while the plug-ins and statics they use still exist.
+    setTeardownStage("stopping the texture paint bakers");
+    USDTexturePaintBaker::shutdownAll();
 
     // The nodes are gone, so every scene job is cancelled; they read the caches, Python and the
     // QApplication torn down below. Bounded: a job stuck past it is left to the process exit.

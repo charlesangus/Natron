@@ -503,6 +503,8 @@ public Q_SLOTS:
 
     void onPickerButtonClicked(bool);
 
+    void onView3DButtonClicked(bool checked);
+
     void onSpinboxFpsChanged(double fps);
 
     void onEngineStopped();
@@ -619,6 +621,9 @@ private:
     // Also hands Max Samples and Refinement Paused to the scene view.
     void refreshSceneRenderFromKnobs();
     void refreshMapSiblingOverlaysFromKnob();
+
+    // Checked and enabled from the viewer's effective display and whether input A can switch.
+    void refreshView3DButton();
 
     // The fps playback runs at: the input's or the project's while the fps is locked.
     double getLockedFps() const;

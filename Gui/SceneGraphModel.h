@@ -46,6 +46,7 @@
 
 PXR_NAMESPACE_OPEN_SCOPE
 class Usd_PrimFlagsPredicate;
+class UsdPrim;
 PXR_NAMESPACE_CLOSE_SCOPE
 
 class QIcon;
@@ -58,6 +59,9 @@ NATRON_NAMESPACE_ENTER
  * and unloaded payloads included. Whatever lists a prim's children uses it, so they agree.
  **/
 PXR_NS::Usd_PrimFlagsPredicate childPredicate();
+
+// True for the viewer's private preview root at the stage root, which no listing shows.
+bool isScenePreviewRoot(const PXR_NS::UsdPrim& prim);
 
 // The icon the scene graph gives a prim of this type name, null when it has none.
 QIcon iconForType(const QString& type);

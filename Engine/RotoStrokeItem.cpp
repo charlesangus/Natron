@@ -26,10 +26,11 @@
 #include "RotoStrokeItem.h"
 
 #include <algorithm> // min, max
-#include <sstream>
-#include <locale>
-#include <limits>
 #include <cassert>
+#include <iterator>
+#include <limits>
+#include <locale>
+#include <sstream>
 #include <stdexcept>
 
 #include <QLineF>
@@ -48,6 +49,7 @@
 #include "Engine/Interpolation.h"
 #include "Engine/RenderStats.h"
 #include "Engine/RotoContextPrivate.h"
+#include "Engine/RotoCurveContext.h"
 #include "Engine/RotoLayer.h"
 #include "Engine/RotoPoint.h"
 #include "Engine/Settings.h"
@@ -777,9 +779,10 @@ RectD
 RotoStrokeItem::getBoundingBox(double time,
                                bool /*useGuiCurves*/) const
 {
-    bool isActivated = getActivatedKnob()->getValueAtTime(time);
+    const RotoCurveContextPtr context = getContext();
+    const bool lifetimesIgnored = context && context->getIgnoreItemLifetimes();
 
-    if (!isActivated) {
+    if (!lifetimesIgnored && !getActivatedKnob()->getValueAtTime(time)) {
         return RectD();
     }
 
@@ -815,8 +818,9 @@ RotoStrokeItem::getYControlPoints() const
 void
 RotoStrokeItem::evaluateStroke(unsigned int mipmapLevel,
                                double time,
-                               std::list<std::list<std::pair<Point, double> > >* strokes,
-                               RectD* bbox) const
+                               std::list<std::list<std::pair<Point, double>>>* strokes,
+                               RectD* bbox,
+                               bool settledOnly) const
 {
     double brushSize = getBrushSizeKnob()->getValueAtTime(time) / 2.;
     bool pressureAffectsSize = getPressureSizeKnob()->getValueAtTime(time);
@@ -834,6 +838,20 @@ RotoStrokeItem::evaluateStroke(unsigned int mipmapLevel,
             pSet = it->pressureCurve->getKeyFrames_mt_safe();
         }
         assert( xSet.size() == ySet.size() && xSet.size() == pSet.size() );
+        if (settledOnly && (it + 1 == _imp->strokes.end())) {
+            if (xSet.empty() || (xSet.size() != ySet.size()) || (xSet.size() != pSet.size())) {
+                continue;
+            }
+            xSet.erase(std::prev(xSet.end()));
+            ySet.erase(std::prev(ySet.end()));
+            pSet.erase(std::prev(pSet.end()));
+            // A lone point is drawn as a dot on it, but once a second point comes the stroke's dabs
+            // carry on the spacing of the strokes before it and fall elsewhere; the first stroke
+            // starts its spacing at its first point, where the dot is.
+            if (xSet.empty() || ((xSet.size() == 1) && (it != _imp->strokes.begin()))) {
+                continue;
+            }
+        }
 
         std::list<std::pair<Point, double> > points;
         RectD strokeBbox;

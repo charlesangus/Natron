@@ -27,6 +27,8 @@
 
 #include <pxr/base/gf/vec2f.h>
 #include <pxr/imaging/hd/materialNetwork2Interface.h>
+#include <pxr/usd/sdf/layer.h>
+#include <pxr/usd/usdShade/udimUtils.h>
 
 #include "Global/Macros.h"
 
@@ -42,16 +44,24 @@
 #include <atomic>
 #include <cerrno>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <list>
+#include <map>
 #include <memory>
+#include <mutex>
+#include <set>
 #include <string>
 #include <thread>
+#include <variant>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include <QString>
+#include <QStringList>
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QThread>
 
@@ -59,25 +69,43 @@
 #include "CountingTestEffect.h"
 
 #include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
 #include "Engine/Bezier.h"
+#include "Engine/ContentHasher.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
+#include "Engine/Image.h"
+#include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobChannelSet.h"
+#include "Engine/KnobLayerSelect.h"
+#include "Engine/KnobShuffleMap.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/LayerRegistry.h"
+#include "Engine/LibraryBinary.h"
 #include "Engine/Node.h"
 #include "Engine/NodeColorSampler.h"
+#include "Engine/NodeMetadata.h"
+#include "Engine/Nodes/Channel/Shuffle.h"
 #include "Engine/Nodes/Color/Invert.h"
 #include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
+#include "Engine/Nodes/Metadata/ImageMetadata.h"
+#include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/NodeSpec.h"
 #include "Engine/Nodes/Scene/LiveTextureImage.h"
 #include "Engine/Nodes/Scene/LiveTextureOiio/LiveTextureFile.h"
 #include "Engine/Nodes/Scene/LiveTextureSceneIndex.h"
 #include "Engine/Nodes/Scene/LiveTextureSharedMemory.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
+#include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
+#include "Engine/Plugin.h"
 #include "Engine/Project.h"
+#include "Engine/RenderContext.h"
 #include "Engine/RotoContext.h"
 #include "Engine/ViewIdx.h"
+
+#include "UdimTilesTestEffect.h"
 
 NATRON_NAMESPACE_USING
 
@@ -418,6 +446,26 @@ TEST_F(LiveTextureTest, AVaryingSourceHasOneUriPerHeldFrame)
     EXPECT_EQ(0u, source.getUri(1.).find("natron://Read1/rgba?v="));
 }
 
+TEST_F(LiveTextureTest, ANodesOwnOutputIsASingleStaticTexture)
+{
+    NodePtr constant = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    NodePtr consumer = createNode(QString::fromUtf8(PLUGINID_NATRON_INVERT));
+    ASSERT_TRUE(constant && consumer);
+
+    LiveTextureSource source;
+    std::string udimError;
+    ASSERT_TRUE(SceneNodeAuthoring::getOwnLiveTextureSource(*constant->getEffectInstance(), *consumer->getEffectInstance(), "rgba", &source, &udimError));
+    EXPECT_TRUE(udimError.empty()) << udimError;
+    EXPECT_EQ(constant, source.node.lock());
+    EXPECT_EQ(consumer, source.consumer.lock());
+    EXPECT_EQ(constant->getFullyQualifiedName(), source.nodeName);
+    EXPECT_EQ(constant->getEffectInstance()->getHash(), source.contentHash);
+    EXPECT_FALSE(source.varying);
+    EXPECT_FALSE(source.isUdim());
+    EXPECT_TRUE(source.tiles.empty());
+    EXPECT_EQ(source.getUri(1.), source.getUri(5.));
+}
+
 namespace {
 // Constant -> Roto with one square keyed at frame 1, read as a texture over frames 1 to 5.
 struct KeyedRoto {
@@ -622,6 +670,176 @@ TEST_F(LiveTextureTest, ASubnormalAlphaLeavesTheColourFinite)
     }
 }
 
+// A premultiplied delivery serves the colour as rendered, under its own URI, beside the default one.
+TEST_F(LiveTextureTest, APremultipliedDeliveryKeepsTheRenderedColour)
+{
+    NodePtr constant = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    ASSERT_TRUE(bool(constant));
+    KnobColor* color = dynamic_cast<KnobColor*>(constant->getKnobByName(kConstantParamColor).get());
+    ASSERT_TRUE(color != NULL);
+    color->setValue(0.4, ViewSpec::all(), 0);
+    color->setValue(0.2, ViewSpec::all(), 1);
+    color->setValue(0.1, ViewSpec::all(), 2);
+    color->setValue(0.5, ViewSpec::all(), 3);
+
+    LiveTextureSource straight;
+    straight.node = constant;
+    straight.nodeName = constant->getFullyQualifiedName();
+    straight.layer = "rgba";
+    straight.contentHash = constant->getEffectInstance()->getHash();
+    straight.firstFrame = 1.;
+    straight.lastFrame = 1.;
+    LiveTextureSource premultiplied = straight;
+    premultiplied.premultiplied = true;
+    ASSERT_NE(straight.getUri(1.), premultiplied.getUri(1.));
+
+    LiveTextureSourceList sources;
+    sources.push_back(straight);
+    sources.push_back(premultiplied);
+    ASSERT_EQ(0, prepareOffMainThread(sources, 1.)) << LiveTextureStore::instance().getFailure(premultiplied.getUri(1.));
+    const LiveTextureBufferConstPtr buffer = LiveTextureStore::instance().find(premultiplied.getUri(1.));
+    ASSERT_TRUE(bool(buffer));
+    const float* center = buffer->getRow(buffer->getHeight() / 2) + 4 * (buffer->getWidth() / 2);
+    EXPECT_NEAR(0.4, center[0], 1e-5);
+    EXPECT_NEAR(0.2, center[1], 1e-5);
+    EXPECT_NEAR(0.1, center[2], 1e-5);
+    EXPECT_NEAR(0.5, center[3], 1e-5);
+    const LiveTextureBufferConstPtr straightBuffer = LiveTextureStore::instance().find(straight.getUri(1.));
+    ASSERT_TRUE(bool(straightBuffer));
+    const float* straightCenter = straightBuffer->getRow(straightBuffer->getHeight() / 2) + 4 * (straightBuffer->getWidth() / 2);
+    EXPECT_NEAR(0.8, straightCenter[0], 1e-5);
+}
+
+// A source naming a plane other than rgba is served that plane, not the node's colour.
+TEST_F(LiveTextureTest, ANamedPlaneIsRenderedInsteadOfTheColour)
+{
+    std::string error;
+    const std::vector<std::string> channels = { "R", "G", "B", "A" };
+    ASSERT_EQ(LayerRegistry::eAddResultAdded, getApp()->getProject()->addLayer(ImageLayerDesc("paint", channels), LayerRegistryEntry::eOriginUser, &error)) << error;
+
+    NodePtr constant = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    ASSERT_TRUE(bool(constant));
+    KnobColor* color = dynamic_cast<KnobColor*>(constant->getKnobByName(kConstantParamColor).get());
+    ASSERT_TRUE(color != NULL);
+    color->setValue(0.4, ViewSpec::all(), 0);
+    color->setValue(0.2, ViewSpec::all(), 1);
+    color->setValue(0.1, ViewSpec::all(), 2);
+    color->setValue(1., ViewSpec::all(), 3);
+    NodePtr shuffle = createNode(QString::fromUtf8(PLUGINID_NATRON_SHUFFLE));
+    ASSERT_TRUE(bool(shuffle));
+    connectNodes(constant, shuffle, Shuffle::eInputMain, true);
+    KnobLayerSelectPtr out = std::dynamic_pointer_cast<KnobLayerSelect>(shuffle->getKnobByName(kShuffleParamOut1));
+    ASSERT_TRUE(bool(out));
+    out->setLayer("paint");
+    KnobShuffleMapPtr mapping = std::dynamic_pointer_cast<KnobShuffleMap>(shuffle->getKnobByName(kShuffleParamMapping));
+    ASSERT_TRUE(bool(mapping));
+    mapping->setSource(1, 0, ShuffleSource::makeZero());
+    mapping->setSource(1, 1, ShuffleSource::makeOne());
+    mapping->setSource(1, 2, ShuffleSource::makeOne());
+    mapping->setSource(1, 3, ShuffleSource::makeOne());
+
+    LiveTextureSource source;
+    source.node = shuffle;
+    source.nodeName = shuffle->getFullyQualifiedName();
+    source.layer = "paint";
+    source.contentHash = shuffle->getEffectInstance()->getHash();
+    source.firstFrame = 1.;
+    source.lastFrame = 1.;
+    LiveTextureSource colour = source;
+    colour.layer = "rgba";
+    ASSERT_NE(source.getUri(1.), colour.getUri(1.));
+
+    LiveTextureSourceList sources;
+    sources.push_back(source);
+    sources.push_back(colour);
+    ASSERT_EQ(0, prepareOffMainThread(sources, 1.)) << LiveTextureStore::instance().getFailure(source.getUri(1.));
+    const LiveTextureBufferConstPtr buffer = LiveTextureStore::instance().find(source.getUri(1.));
+    ASSERT_TRUE(bool(buffer));
+    const float* center = buffer->getRow(buffer->getHeight() / 2) + 4 * (buffer->getWidth() / 2);
+    EXPECT_NEAR(0., center[0], 1e-5);
+    EXPECT_NEAR(1., center[1], 1e-5);
+    EXPECT_NEAR(1., center[2], 1e-5);
+    EXPECT_NEAR(1., center[3], 1e-5);
+    const LiveTextureBufferConstPtr colourBuffer = LiveTextureStore::instance().find(colour.getUri(1.));
+    ASSERT_TRUE(bool(colourBuffer));
+    const float* colourCenter = colourBuffer->getRow(colourBuffer->getHeight() / 2) + 4 * (colourBuffer->getWidth() / 2);
+    EXPECT_NEAR(0.4, colourCenter[0], 1e-5);
+    EXPECT_NEAR(0.2, colourCenter[1], 1e-5);
+    EXPECT_NEAR(0.1, colourCenter[2], 1e-5);
+}
+
+// A one-channel plane delivered premultiplied has no alpha, so it covers fully; delivered straight,
+// its one channel is also its alpha.
+TEST_F(LiveTextureTest, APremultipliedOneChannelPlaneIsOpaque)
+{
+    std::string error;
+    ASSERT_EQ(LayerRegistry::eAddResultAdded,
+              getApp()->getProject()->addLayer(ImageLayerDesc("mask", std::vector<std::string>(1, "A")), LayerRegistryEntry::eOriginUser, &error))
+        << error;
+
+    NodePtr constant = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    ASSERT_TRUE(bool(constant));
+    KnobColor* color = dynamic_cast<KnobColor*>(constant->getKnobByName(kConstantParamColor).get());
+    ASSERT_TRUE(color != NULL);
+    color->setValue(0.4, ViewSpec::all(), 0);
+    color->setValue(0.2, ViewSpec::all(), 1);
+    color->setValue(0.1, ViewSpec::all(), 2);
+    color->setValue(1., ViewSpec::all(), 3);
+    NodePtr shuffle = createNode(QString::fromUtf8(PLUGINID_NATRON_SHUFFLE));
+    ASSERT_TRUE(bool(shuffle));
+    connectNodes(constant, shuffle, Shuffle::eInputMain, true);
+    KnobLayerSelectPtr out = std::dynamic_pointer_cast<KnobLayerSelect>(shuffle->getKnobByName(kShuffleParamOut1));
+    ASSERT_TRUE(bool(out));
+    out->setLayer("mask");
+
+    LiveTextureSource straight;
+    straight.node = shuffle;
+    straight.nodeName = shuffle->getFullyQualifiedName();
+    straight.layer = "mask";
+    straight.contentHash = shuffle->getEffectInstance()->getHash();
+    straight.firstFrame = 1.;
+    straight.lastFrame = 1.;
+    LiveTextureSource premultiplied = straight;
+    premultiplied.premultiplied = true;
+
+    LiveTextureSourceList sources;
+    sources.push_back(straight);
+    sources.push_back(premultiplied);
+    ASSERT_EQ(0, prepareOffMainThread(sources, 1.)) << LiveTextureStore::instance().getFailure(premultiplied.getUri(1.));
+    const LiveTextureBufferConstPtr buffer = LiveTextureStore::instance().find(premultiplied.getUri(1.));
+    ASSERT_TRUE(bool(buffer));
+    const float* center = buffer->getRow(buffer->getHeight() / 2) + 4 * (buffer->getWidth() / 2);
+    for (int channel = 0; channel < 3; ++channel) {
+        EXPECT_NEAR(0.4, center[channel], 1e-5) << channel;
+    }
+    EXPECT_NEAR(1., center[3], 1e-5);
+    const LiveTextureBufferConstPtr straightBuffer = LiveTextureStore::instance().find(straight.getUri(1.));
+    ASSERT_TRUE(bool(straightBuffer));
+    const float* straightCenter = straightBuffer->getRow(straightBuffer->getHeight() / 2) + 4 * (straightBuffer->getWidth() / 2);
+    for (int channel = 0; channel < 4; ++channel) {
+        EXPECT_NEAR(0.4, straightCenter[channel], 1e-5) << channel;
+    }
+}
+
+// A plane the node does not have fails, naming the plane, rather than serving another.
+TEST_F(LiveTextureTest, AMissingPlaneFailsNamingIt)
+{
+    NodePtr constant = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    ASSERT_TRUE(bool(constant));
+
+    LiveTextureSource source;
+    source.node = constant;
+    source.nodeName = constant->getFullyQualifiedName();
+    source.layer = "noSuchPlane";
+    source.contentHash = constant->getEffectInstance()->getHash();
+    source.firstFrame = 1.;
+    source.lastFrame = 1.;
+
+    EXPECT_EQ(1, prepareOffMainThread(LiveTextureSourceList(1, source), 1.));
+    EXPECT_FALSE(LiveTextureStore::instance().contains(source.getUri(1.)));
+    EXPECT_NE(std::string::npos, LiveTextureStore::instance().getFailure(source.getUri(1.)).find("has no plane noSuchPlane"));
+}
+
 // Going over budget costs memory; dropping a texture of the frame shows the fallback.
 TEST_F(LiveTextureTest, TheBudgetEvictsNoTextureOfTheLastFramePrepared)
 {
@@ -769,9 +987,10 @@ TEST_F(LiveTextureTest, TheTextureHoldsTheOverscanAroundTheFormat)
 
     // A recorded window is the one rendered, whatever the image's own.
     LiveTextureStore::instance().clear();
-    source.windows.assign(1, LiveTextureWindow());
-    source.windows[0].format = window.format;
-    source.windows[0].window = window.format;
+    LiveTextureWindow recorded;
+    recorded.format = window.format;
+    recorded.window = window.format;
+    source.windows = std::make_shared<std::vector<LiveTextureWindow>>(1, recorded);
     ASSERT_EQ(0, prepareOffMainThread(LiveTextureSourceList(1, source), 1.)) << LiveTextureStore::instance().getFailure(uri);
     const LiveTextureBufferConstPtr formatOnly = LiveTextureStore::instance().find(uri);
     ASSERT_TRUE(bool(formatOnly));
@@ -816,9 +1035,10 @@ TEST_F(LiveTextureTest, TransparentTexelsTakeTheColourOfTheNearestCoveredOnes)
     source.contentHash = constant->getEffectInstance()->getHash();
     source.firstFrame = 1.;
     source.lastFrame = 1.;
-    source.windows.assign(1, LiveTextureWindow());
-    source.windows[0].format = RectI(format.x1, format.y1, format.x2, format.y2);
-    source.windows[0].window = source.windows[0].format;
+    LiveTextureWindow formatOnly;
+    formatOnly.format = RectI(format.x1, format.y1, format.x2, format.y2);
+    formatOnly.window = formatOnly.format;
+    source.windows = std::make_shared<std::vector<LiveTextureWindow>>(1, formatOnly);
     const std::string uri = source.getUri(1.);
 
     ASSERT_EQ(0, prepareOffMainThread(LiveTextureSourceList(1, source), 1.)) << LiveTextureStore::instance().getFailure(uri);
@@ -963,6 +1183,254 @@ TEST_F(LiveTextureTest, TheFailuresKeptAreBounded)
     }
     EXPECT_TRUE(LiveTextureStore::instance().getFailure(first).empty());
     EXPECT_FALSE(LiveTextureStore::instance().getFailure(source.getUri(1.)).empty());
+}
+
+class LiveTextureUdimTest
+    : public LiveTextureTest {
+protected:
+    virtual void SetUp() OVERRIDE
+    {
+        LiveTextureTest::SetUp();
+        registerUdimTilesTestEffectOnce();
+    }
+
+    NodePtr createTiles(UdimTilesTestEffect** effect)
+    {
+        NodePtr node = createNode(QString::fromUtf8(kUdimTilesTestPluginID));
+        *effect = node ? dynamic_cast<UdimTilesTestEffect*>(node->getEffectInstance().get()) : NULL;
+        EXPECT_TRUE(*effect != NULL);
+
+        return node;
+    }
+
+    // The set node declares in its metadata, as it stands now.
+    static LiveTextureSource udimSource(const NodePtr& node,
+                                        const NodePtr& consumer = NodePtr())
+    {
+        LiveTextureSource source;
+        source.node = node;
+        source.consumer = consumer;
+        source.nodeName = node->getFullyQualifiedName();
+        source.layer = "rgba";
+        source.contentHash = node->getEffectInstance()->getHash();
+        source.firstFrame = 1.;
+        source.lastFrame = 1.;
+        std::string error;
+        EXPECT_TRUE(parseUdimTiles(ImageMetadata::Value(std::string("1001-1002,1011")), &source.tiles, &error)) << error;
+
+        return source;
+    }
+
+    static std::string messageOf(const NodePtr& node)
+    {
+        QString message;
+        int type = 0;
+        node->getPersistentMessage(&message, &type, false);
+
+        return message.toStdString();
+    }
+};
+
+TEST_F(LiveTextureUdimTest, ASetHasAUdimTokenUriAndOneUriPerTile)
+{
+    LiveTextureSource source;
+    source.nodeName = "Paint1";
+    source.layer = "rgba";
+    source.contentHash = 42;
+    EXPECT_EQ(LiveTextureSource::makeUri("Paint1", "rgba", 42), source.getUri(1.));
+
+    source.tiles = { 1001, 1002, 1011 };
+    const std::string set = source.getUri(1.);
+    EXPECT_EQ(0u, set.find("natron://Paint1/rgba.<UDIM>?v=")) << set;
+    // USD finds a tile by putting its number for the token, which keeps the version after it.
+    EXPECT_EQ(source.getTileUri(1., 1002), PXR_NS::UsdShadeUdimUtils::ReplaceUdimPattern(set, "1002"));
+    EXPECT_EQ(0u, source.getTileUri(1., 1002).find("natron://Paint1/rgba.1002?v="));
+    EXPECT_TRUE(source.getTilesBeyondUsd(1.).empty());
+    EXPECT_TRUE(source.getTilesBeyondUsdWarning(1.).empty());
+
+    // Another set of tiles is another set to Storm, which keeps the sets it loaded by URI.
+    LiveTextureSource fewer = source;
+    fewer.tiles = { 1001, 1002 };
+    EXPECT_NE(set, fewer.getUri(1.));
+}
+
+TEST_F(LiveTextureUdimTest, UsdResolvesExactlyTheDeclaredTilesEachAtItsSize)
+{
+    UdimTilesTestEffect* effect = NULL;
+    NodePtr node = createTiles(&effect);
+    ASSERT_TRUE(effect != NULL);
+    const LiveTextureSource source = udimSource(node);
+    const std::string set = source.getUri(1.);
+
+    ASSERT_EQ(0, prepareOffMainThread(LiveTextureSourceList(1, source), 1.)) << LiveTextureStore::instance().getFailure(set);
+    EXPECT_EQ(1, effect->renders(1001));
+    EXPECT_EQ(1, effect->renders(1002));
+    EXPECT_EQ(1, effect->renders(1011));
+    // The set URI is no texture of its own.
+    EXPECT_FALSE(LiveTextureStore::instance().contains(set));
+
+    const PXR_NS::SdfLayerRefPtr anonymous = PXR_NS::SdfLayer::CreateAnonymous("udim.usda");
+    for (const PXR_NS::SdfLayerHandle& layer : { PXR_NS::SdfLayerHandle(), PXR_NS::SdfLayerHandle(anonymous) }) {
+        const std::vector<PXR_NS::UsdShadeUdimUtils::ResolvedPathAndTile> resolved = PXR_NS::UsdShadeUdimUtils::ResolveUdimTilePaths(set, layer);
+        std::vector<int> tiles;
+        for (const PXR_NS::UsdShadeUdimUtils::ResolvedPathAndTile& tile : resolved) {
+            EXPECT_EQ(source.getTileUri(1., std::stoi(tile.second)), tile.first);
+            tiles.push_back(std::stoi(tile.second));
+        }
+        EXPECT_EQ(source.tiles, tiles);
+    }
+
+    for (int tile : source.tiles) {
+        const PXR_NS::HioImageSharedPtr image = PXR_NS::HioImage::OpenForReading(source.getTileUri(1., tile));
+        ASSERT_TRUE(bool(image)) << tile;
+        const RectI format = UdimTilesTestEffect::tileFormat(tile);
+        EXPECT_EQ(format.width(), image->GetWidth()) << tile;
+        EXPECT_EQ(format.height(), image->GetHeight()) << tile;
+        std::vector<float> pixels(4 * format.width() * format.height(), -1.f);
+        PXR_NS::HioImage::StorageSpec storage;
+        storage.width = format.width();
+        storage.height = format.height();
+        storage.format = PXR_NS::HioFormatFloat32Vec4;
+        storage.data = pixels.data();
+        ASSERT_TRUE(image->Read(storage)) << tile;
+        EXPECT_FLOAT_EQ((float)(tile - 1000), pixels[0]) << tile;
+        EXPECT_FLOAT_EQ((float)(tile - 1000), pixels[pixels.size() - 4]) << tile;
+        EXPECT_FLOAT_EQ(1.f, pixels[3]) << tile;
+    }
+}
+
+// The edit of one tile gives the set a new URI, under which only that tile is rendered: the others
+// are the buffers already held, which count against the budget once.
+TEST_F(LiveTextureUdimTest, AnEditOfOneTileRendersOnlyThatTile)
+{
+    UdimTilesTestEffect* effect = NULL;
+    NodePtr node = createTiles(&effect);
+    ASSERT_TRUE(effect != NULL);
+    const LiveTextureSource before = udimSource(node);
+    ASSERT_EQ(0, prepareOffMainThread(LiveTextureSourceList(1, before), 1.)) << LiveTextureStore::instance().getFailure(before.getUri(1.));
+    const std::size_t bytesBefore = LiveTextureStore::instance().getByteSize();
+
+    effect->paint(1002);
+    const LiveTextureSource after = udimSource(node);
+    ASSERT_NE(before.getUri(1.), after.getUri(1.));
+    ASSERT_EQ(0, prepareOffMainThread(LiveTextureSourceList(1, after), 1.)) << LiveTextureStore::instance().getFailure(after.getUri(1.));
+    EXPECT_EQ(1, effect->renders(1001));
+    EXPECT_EQ(2, effect->renders(1002));
+    EXPECT_EQ(1, effect->renders(1011));
+
+    LiveTextureStore& store = LiveTextureStore::instance();
+    EXPECT_EQ(store.find(before.getTileUri(1., 1001)), store.find(after.getTileUri(1., 1001)));
+    EXPECT_EQ(store.find(before.getTileUri(1., 1011)), store.find(after.getTileUri(1., 1011)));
+    EXPECT_NE(store.find(before.getTileUri(1., 1002)), store.find(after.getTileUri(1., 1002)));
+    EXPECT_EQ(bytesBefore + store.find(after.getTileUri(1., 1002))->getByteSize(), store.getByteSize());
+
+    // Unchanged since: nothing is rendered.
+    ASSERT_EQ(0, prepareOffMainThread(LiveTextureSourceList(1, after), 1.));
+    EXPECT_EQ(1, effect->renders(1001));
+    EXPECT_EQ(2, effect->renders(1002));
+    EXPECT_EQ(1, effect->renders(1011));
+}
+
+TEST_F(LiveTextureUdimTest, AFailedTileShowsMagentaAndIsTriedAgain)
+{
+    UdimTilesTestEffect* effect = NULL;
+    NodePtr node = createTiles(&effect);
+    NodePtr consumer = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    ASSERT_TRUE(effect != NULL);
+    ASSERT_TRUE(bool(consumer));
+    const LiveTextureSource source = udimSource(node, consumer);
+    const std::string failed = source.getTileUri(1., 1011);
+
+    effect->setFailing(1011, true);
+    EXPECT_EQ(1, prepareOffMainThread(LiveTextureSourceList(1, source), 1.));
+    LiveTextureStore& store = LiveTextureStore::instance();
+    const LiveTextureBufferConstPtr magenta = store.find(failed);
+    ASSERT_TRUE(bool(magenta));
+    EXPECT_EQ(4, magenta->getWidth());
+    EXPECT_EQ(4, magenta->getHeight());
+    EXPECT_FLOAT_EQ(1.f, magenta->getRow(0)[0]);
+    EXPECT_FLOAT_EQ(0.f, magenta->getRow(0)[1]);
+    EXPECT_FLOAT_EQ(1.f, magenta->getRow(0)[2]);
+    EXPECT_FALSE(store.getFailure(failed).empty());
+    EXPECT_FALSE(store.getFailure(source.getUri(1.)).empty());
+    EXPECT_TRUE(store.getFailure(source.getTileUri(1., 1001)).empty());
+    EXPECT_NE(std::string::npos, messageOf(consumer).find("UDIM tile 1011")) << messageOf(consumer);
+
+    effect->setFailing(1011, false);
+    EXPECT_EQ(0, prepareOffMainThread(LiveTextureSourceList(1, source), 1.));
+    EXPECT_NE(magenta, store.find(failed));
+    EXPECT_TRUE(store.getFailure(failed).empty());
+    EXPECT_TRUE(store.getFailure(source.getUri(1.)).empty());
+    EXPECT_EQ(1, effect->renders(1001));
+    EXPECT_EQ(2, effect->renders(1011));
+}
+
+// The lowest tile sizes the whole set in Storm, so its stand-in takes the size of a tile that has one.
+TEST_F(LiveTextureUdimTest, AnUnsizedLowestTileStandsInAtTheSizeOfAnotherTile)
+{
+    UdimTilesTestEffect* effect = NULL;
+    NodePtr node = createTiles(&effect);
+    NodePtr consumer = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    ASSERT_TRUE(effect != NULL);
+    ASSERT_TRUE(bool(consumer));
+    effect->setFormatFailing(1001);
+    const LiveTextureSource source = udimSource(node, consumer);
+
+    EXPECT_EQ(1, prepareOffMainThread(LiveTextureSourceList(1, source), 1.));
+    EXPECT_EQ(0, effect->renders(1001));
+    LiveTextureStore& store = LiveTextureStore::instance();
+    const LiveTextureBufferConstPtr magenta = store.find(source.getTileUri(1., 1001));
+    ASSERT_TRUE(bool(magenta));
+    const RectI known = UdimTilesTestEffect::tileFormat(1002);
+    EXPECT_EQ(known.width(), magenta->getWidth());
+    EXPECT_EQ(known.height(), magenta->getHeight());
+    EXPECT_FLOAT_EQ(1.f, magenta->getRow(0)[0]);
+    EXPECT_FLOAT_EQ(0.f, magenta->getRow(0)[1]);
+    EXPECT_FLOAT_EQ(1.f, magenta->getRow(0)[2]);
+    EXPECT_FALSE(store.getFailure(source.getTileUri(1., 1001)).empty());
+    EXPECT_NE(std::string::npos, messageOf(consumer).find("UDIM tile 1001")) << messageOf(consumer);
+}
+
+TEST_F(LiveTextureUdimTest, AFailedTileOfASharedSetRendersOnceAndWarnsEveryConsumer)
+{
+    UdimTilesTestEffect* effect = NULL;
+    NodePtr node = createTiles(&effect);
+    NodePtr first = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    NodePtr second = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    ASSERT_TRUE(effect != NULL);
+    ASSERT_TRUE(first && second);
+    effect->setFailing(1011, true);
+    LiveTextureSourceList sources;
+    sources.push_back(udimSource(node, first));
+    sources.push_back(udimSource(node, second));
+    ASSERT_EQ(sources[0].getUri(1.), sources[1].getUri(1.));
+
+    EXPECT_EQ(1, prepareOffMainThread(sources, 1.));
+    EXPECT_EQ(1, effect->renders(1001));
+    EXPECT_EQ(1, effect->renders(1002));
+    EXPECT_EQ(1, effect->renders(1011));
+    for (const NodePtr& consumer : { first, second }) {
+        EXPECT_NE(std::string::npos, messageOf(consumer).find("UDIM tile 1011")) << consumer->getScriptName() << ": " << messageOf(consumer);
+    }
+}
+
+TEST_F(LiveTextureUdimTest, TilesAboveWhatUsdReadsAreWarned)
+{
+    UdimTilesTestEffect* effect = NULL;
+    NodePtr node = createTiles(&effect);
+    NodePtr consumer = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    ASSERT_TRUE(effect != NULL);
+    ASSERT_TRUE(bool(consumer));
+    LiveTextureSource source = udimSource(node, consumer);
+    source.tiles = { 1001, 1101 };
+
+    EXPECT_EQ(std::vector<int>(1, 1101), source.getTilesBeyondUsd(1.));
+    EXPECT_EQ(0, prepareOffMainThread(LiveTextureSourceList(1, source), 1.));
+    EXPECT_TRUE(LiveTextureStore::instance().contains(source.getTileUri(1., 1101)));
+    EXPECT_NE(std::string::npos, messageOf(consumer).find("1101")) << messageOf(consumer);
+    const std::vector<PXR_NS::UsdShadeUdimUtils::ResolvedPathAndTile> resolved = PXR_NS::UsdShadeUdimUtils::ResolveUdimTilePaths(source.getUri(1.), PXR_NS::SdfLayerHandle());
+    ASSERT_EQ(1u, resolved.size());
+    EXPECT_EQ("1001", resolved[0].second);
 }
 
 // The mapping and the file name are the two ways a render delegate's process gets at the pixels.
@@ -1750,4 +2218,164 @@ TEST_F(LiveTextureTest, AnAbortedPrepareStopsWaitingForAnotherRendersTexture)
 
     firstAborted = true;
     first.join();
+}
+
+TEST_F(LiveTextureTest, PatchingAFrozenTextureRewritesOnlyTheDabAndItsFillBand)
+{
+    const int size = 96;
+    const int band = LiveTextureBuffer::kTransparentFillBand;
+    // Never dereferenced: the store keys frozen textures by the node's address alone.
+    static const char nodeToken = 0;
+    const Node* node = reinterpret_cast<const Node*>(&nodeToken);
+    const U64 hash = 0x5eed;
+    const std::string uri = "natron://patch-test/rgba";
+
+    const std::shared_ptr<LiveTextureBuffer> buffer = LiveTextureBuffer::create(size, size);
+    ASSERT_TRUE(bool(buffer));
+    for (int y = 0; y < size; ++y) {
+        std::fill(buffer->getRow(y), buffer->getRow(y) + std::size_t(size) * 4, 0.f);
+    }
+    LiveTextureOrigin origin;
+    origin.node = node;
+    origin.contentHash = hash;
+    origin.layer = "rgba";
+    origin.window = RectI(0, 0, size, size);
+    LiveTextureStore& store = LiveTextureStore::instance();
+    store.insert(uri, buffer, origin);
+
+    std::vector<LiveTexturePatch> heard;
+    const int listener = store.addPatchListener([&heard](const std::vector<LiveTexturePatch>& patches) {
+        heard.insert(heard.end(), patches.begin(), patches.end());
+    });
+    // A dab of opaque red over dab, transparent elsewhere, as the node renders it premultiplied.
+    const RectI dab(40, 40, 44, 44);
+    std::vector<RectI> asked;
+    const LiveTextureStore::PatchRender render = [&](int /*tile*/, const std::string& layer, const RectI& rect, std::vector<float>* rgba) {
+        EXPECT_EQ(std::string("rgba"), layer);
+        asked.push_back(rect);
+        rgba->assign(std::size_t(rect.width()) * std::size_t(rect.height()) * 4, 0.f);
+        for (int y = rect.y1; y < rect.y2; ++y) {
+            for (int x = rect.x1; x < rect.x2; ++x) {
+                if ((x >= dab.x1) && (x < dab.x2) && (y >= dab.y1) && (y < dab.y2)) {
+                    float* texel = rgba->data() + (std::size_t(y - rect.y1) * std::size_t(rect.width()) + std::size_t(x - rect.x1)) * 4;
+                    texel[0] = 1.f;
+                    texel[3] = 1.f;
+                }
+            }
+        }
+
+        return true;
+    };
+
+    EXPECT_TRUE(store.patchFrozen(node, 1., 0, true, dab, render).empty()) << "nothing is patched before the node is frozen";
+    store.freeze(node, hash);
+    U64 frozen = 0;
+    ASSERT_TRUE(store.getFrozen(node, &frozen));
+    EXPECT_EQ(hash, frozen);
+    EXPECT_TRUE(store.patchFrozen(node, 1., 1002, false, dab, render).empty()) << "a single texture shows no UDIM tile";
+
+    const std::vector<LiveTexturePatch> patches = store.patchFrozen(node, 1., 0, true, dab, render);
+    ASSERT_EQ(1u, patches.size());
+    ASSERT_EQ(1u, asked.size());
+    EXPECT_EQ(RectI(dab.x1 - 2 * band, dab.y1 - 2 * band, dab.x2 + 2 * band, dab.y2 + 2 * band), asked.front()) << "the fill reads twice the band";
+    const LiveTexturePatch& patch = patches.front();
+    EXPECT_EQ(uri, patch.uri);
+    EXPECT_EQ(-1, patch.layer);
+    EXPECT_EQ(size, patch.width);
+    EXPECT_EQ(size, patch.height);
+    const RectI written(dab.x1 - band, dab.y1 - band, dab.x2 + band, dab.y2 + band);
+    EXPECT_EQ(written, patch.rect);
+    ASSERT_TRUE(bool(patch.rgba));
+    EXPECT_EQ(std::size_t(written.width()) * std::size_t(written.height()) * 4, patch.rgba->size());
+    ASSERT_EQ(1u, heard.size()) << "the listeners hear of the patch";
+    EXPECT_EQ(patch.rect, heard.front().rect);
+
+    const LiveTextureBufferConstPtr held = store.find(uri);
+    ASSERT_TRUE(bool(held));
+    EXPECT_EQ(buffer.get(), held.get()) << "the texture keeps its address and buffer";
+    for (int y = 0; y < size; ++y) {
+        const float* row = held->getRow(y);
+        for (int x = 0; x < size; ++x) {
+            const float* texel = row + 4 * x;
+            const bool inDab = (x >= dab.x1) && (x < dab.x2) && (y >= dab.y1) && (y < dab.y2);
+            const bool inBand = !inDab && (x >= written.x1) && (x < written.x2) && (y >= written.y1) && (y < written.y2);
+            if (inDab) {
+                EXPECT_EQ(1.f, texel[0]) << "dab texel " << x << ", " << y;
+                EXPECT_EQ(1.f, texel[3]) << "dab texel " << x << ", " << y;
+            } else if (inBand) {
+                EXPECT_NEAR(1., texel[0], 1e-5) << "band texel takes the dab's colour " << x << ", " << y;
+                EXPECT_EQ(0.f, texel[3]) << "band texel stays transparent " << x << ", " << y;
+            } else {
+                for (int c = 0; c < 4; ++c) {
+                    EXPECT_EQ(0.f, texel[c]) << "texel beyond the band is untouched " << x << ", " << y << ", channel " << c;
+                }
+            }
+            if (HasFailure()) {
+                break;
+            }
+        }
+        if (HasFailure()) {
+            break;
+        }
+    }
+
+    store.removePatchListener(listener);
+    store.thaw(node);
+    EXPECT_FALSE(store.getFrozen(node, &frozen));
+    EXPECT_TRUE(store.patchFrozen(node, 1., 0, true, dab, render).empty()) << "a thawed node is not patched";
+    EXPECT_EQ(1u, heard.size()) << "a removed listener hears nothing";
+}
+
+TEST_F(LiveTextureTest, TheBudgetKeepsATextureAStrokePaintsInPlace)
+{
+    const int size = 16;
+    static const char nodeToken = 0;
+    const Node* node = reinterpret_cast<const Node*>(&nodeToken);
+    const U64 hash = 0x5eed;
+    const std::string painted = "natron://evict-test/rgba";
+    const std::string other = "natron://evict-test-other/rgba";
+
+    const auto makeBuffer = [size]() {
+        const std::shared_ptr<LiveTextureBuffer> buffer = LiveTextureBuffer::create(size, size);
+        if (buffer) {
+            for (int y = 0; y < size; ++y) {
+                std::fill(buffer->getRow(y), buffer->getRow(y) + std::size_t(size) * 4, 0.f);
+            }
+        }
+
+        return buffer;
+    };
+    const std::shared_ptr<LiveTextureBuffer> paintedBuffer = makeBuffer();
+    const std::shared_ptr<LiveTextureBuffer> otherBuffer = makeBuffer();
+    ASSERT_TRUE(bool(paintedBuffer));
+    ASSERT_TRUE(bool(otherBuffer));
+    LiveTextureOrigin origin;
+    origin.node = node;
+    origin.contentHash = hash;
+    origin.layer = "rgba";
+    origin.window = RectI(0, 0, size, size);
+    LiveTextureStore& store = LiveTextureStore::instance();
+    store.insert(painted, paintedBuffer, origin);
+    store.freeze(node, hash);
+
+    const RectI dab(4, 4, 6, 6);
+    const LiveTextureStore::PatchRender render = [](int /*tile*/, const std::string& /*layer*/, const RectI& rect, std::vector<float>* rgba) {
+        rgba->assign(std::size_t(rect.width()) * std::size_t(rect.height()) * 4, 1.f);
+
+        return true;
+    };
+    EXPECT_EQ(1u, store.patchFrozen(node, 1., 0, true, dab, render).size());
+
+    // Another texture prepared since, as a second viewer would, leaves the painted one the coldest.
+    store.insert(other, otherBuffer);
+    store.setByteBudget(1);
+    EXPECT_TRUE(store.contains(painted)) << "the texture being painted is not evicted";
+    EXPECT_EQ(1u, store.patchFrozen(node, 1., 0, true, dab, render).size()) << "later dabs still reach it";
+    EXPECT_TRUE(store.thaw(node)) << "every dab reached the texture";
+
+    store.freeze(node, hash);
+    EXPECT_EQ(1u, store.patchFrozen(node, 1., 0, true, dab, render).size());
+    store.clear();
+    EXPECT_TRUE(store.patchFrozen(node, 1., 0, true, dab, render).empty());
+    EXPECT_FALSE(store.thaw(node)) << "a painted texture gone mid-stroke leaves the stroke incomplete";
 }

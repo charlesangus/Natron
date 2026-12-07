@@ -3287,7 +3287,10 @@ Project::onKnobValueChanged(KnobI* knob,
     } else if (knob == _imp->frameRange.get()) {
         int first = _imp->frameRange->getValue(0);
         int last = _imp->frameRange->getValue(1);
-        rehashNodesUsingFrameRange();
+        // The range does not evaluate on change, so the re-keyed nodes would show stale images.
+        if (rehashNodesUsingFrameRange()) {
+            getApp()->renderAllViewers(true);
+        }
         Q_EMIT frameRangeChanged(first, last);
         shouldAutoSave = true;
     } else if (knob == _imp->gpuSupport.get()) {
@@ -4658,6 +4661,16 @@ Project::fixFilePath(const std::string& projectPathName,
          || ( filePath.substr( 1, projectPathName.size() ) != projectPathName) ) {
         return false;
     }
+    {
+        // Until the variable points somewhere, such as before a new project's first save, the
+        // path names no folder to keep: it stays relative to wherever the variable comes to point.
+        std::map<std::string, std::string> env;
+        getEnvironmentVariables(env);
+        const std::map<std::string, std::string>::const_iterator current = env.find(projectPathName);
+        if ((current == env.end()) || current->second.empty()) {
+            return false;
+        }
+    }
 
     canonicalizePath(filePath);
 
@@ -5020,18 +5033,22 @@ Project::recomputeFrameRangeFromReaders()
     }
 }
 
-void
+bool
 Project::rehashNodesUsingFrameRange()
 {
     NodesList nodes;
     getNodes_recursive(nodes, false);
 
+    bool marked = false;
     for (NodesList::iterator it = nodes.begin(); it != nodes.end(); ++it) {
         if (!(*it)->isNodeCreated() || !(*it)->dependsOnProjectFrameRange()) {
             continue;
         }
         (*it)->markHashDirty();
+        marked = true;
     }
+
+    return marked;
 }
 
 void

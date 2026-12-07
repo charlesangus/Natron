@@ -365,6 +365,14 @@ public:
     U64 getStoredBaseContentHash() const;
 
     /**
+     * @brief The content hash with each connected input folded in as inputHash gives it instead of
+     * by its stored hash, so a caller can ask what the node's hash would be over other input
+     * hashes. Refreshes the dirty hashes first; inputHash runs with hash recomputation suspended,
+     * so the hashes it reads are the stored ones. MT-safe.
+     **/
+    U64 computeContentHashOverInputs(const std::function<U64(const Node&)>& inputHash) const;
+
+    /**
      * @brief Digest of the render-hashed knobs by name, memoized until the effect's knobs content
      * generation moves. hasExpression is set if any knob, hashed or not, has an expression.
      * Scene nodes key their memoized layer on it (SceneLayerMemo): unlike the content hash, it
@@ -585,6 +593,20 @@ public:
 
     /*Returns in viewers the list of all the viewers connected to this node*/
     void hasViewersConnected(std::list<ViewerInstance* >* viewers) const;
+
+    /**
+     * @brief Registers a viewer node that shows what this node outputs without being downstream of
+     * it, as one previewing it. Walks downstream of this node (hasViewersConnected(), the render
+     * and abort walks of an edit) reach it as if it were an output, and marking this node's hash
+     * dirty marks it. Held weakly; adding one twice adds it once. MT-safe.
+     **/
+    void addOffGraphViewer(const NodePtr& viewer);
+    void removeOffGraphViewer(const Node* viewer);
+
+    /**
+     * @brief Appends the live viewers addOffGraphViewer() registered. MT-safe.
+     **/
+    void appendOffGraphViewers(std::vector<NodePtr>* viewers) const;
 
     /**
      * @brief False when no walk downstream of this node can reach a viewer: it is not one, and no

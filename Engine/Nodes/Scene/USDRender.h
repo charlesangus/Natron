@@ -176,6 +176,10 @@ public:
                                ViewIdx view) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual StatusEnum renderGpu(const GpuRenderArgs& args) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    virtual bool getSceneDisplaySource(double time,
+                                       ViewIdx view,
+                                       SceneDisplaySource* source) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
     // Drops the stage and Storm engine the node keeps between renders.
     virtual void purgeCaches() OVERRIDE FINAL;
 
@@ -202,6 +206,21 @@ public:
      * a renderer no plug-in has, or the Settings Prim names no RenderSettings prim.
      **/
     bool activeRenderer(double time, ViewIdx view, std::string* rendererId, std::string* error) const;
+
+    /**
+     * @brief The camera a render of scene at time looks through, read on scene composed with the
+     * payloads of loadSet: the active render settings prim's camera (the one at settingsPrim, else
+     * the stage's), else the first camera; none for a UV Unwrap bake whose prim's camera is no
+     * camera. renderer is the Renderer menu's id. Empty when the settings cannot be read, there is
+     * no camera, or an unloaded payload comes before the first camera loadSet loads. fps is the
+     * project's frame rate. MT-safe.
+     **/
+    static std::string renderCameraOf(const ScenePayload& scene,
+                                      const std::shared_ptr<const SceneLoadSet>& loadSet,
+                                      double time,
+                                      double fps,
+                                      const std::string& settingsPrim,
+                                      const std::string& renderer);
 
     // Of every render's setup, how many were read from the input's stage and how many reused one read
     // before for the same time, view, level, renderer, knobs and project format, and the same input

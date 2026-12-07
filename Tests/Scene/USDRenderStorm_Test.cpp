@@ -78,9 +78,11 @@
 #include "Engine/Nodes/Image/EdgeModeKnob.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Metadata/ImageMetadata.h"
+#include "Engine/Nodes/Metadata/MetadataModify.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
+#include "Engine/Nodes/Scene/SceneCaches.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
@@ -102,6 +104,7 @@
 #include "Engine/Nodes/Transform/Crop.h"
 #include "Engine/Nodes/Transform/Transform.h"
 #include "Engine/Project.h"
+#include "Engine/Settings.h"
 #include "Engine/ViewIdx.h"
 #include "RenderBothWays.h"
 #include "RenderSettingsTestUtils.h"
@@ -128,6 +131,7 @@ const char* const kGoldenCaseProject3DGeometryHeld = "StormProject3DGeometryHeld
 const char* const kGoldenCaseProject3DOverscan = "StormProject3DOverscan";
 // A crop, not the whole frame: <dir>/USDRender/StormAssignMaterial.exr, half float, zip.
 const char* const kGoldenCaseAssignMaterial = "StormAssignMaterial";
+const char* const kGoldenCaseUdimTiles = "StormUdimTiles";
 
 // An asset whose box is bound directly to a grey material of its own.
 const char* const kGreyAsset = "#usda 1.0\n"
@@ -2962,6 +2966,136 @@ TEST_F(USDRenderStormTest, OverscanShowsWhereTextureCoordinatesLeaveZeroToOne)
     EXPECT_LT(formatRight[0], 0.05) << "0.5 < u < 1 is the format's right half the image does not cover, red " << formatRight[0];
 }
 
+// A quad whose texture coordinates run 0 to 2 in u, textured by a Constant whose red is 1 only in
+// tile 1002 and green only in tile 1001, declared as a two-tile UDIM set by a MetadataModify: the
+// left half of the quad shows tile 1001, green, and the right half tile 1002, red.
+TEST_F(USDRenderStormTest, EveryTileOfAUdimLiveTextureShows)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString quadPath = tmp.path() + QString::fromUtf8("/quad.usda");
+    {
+        QFile file(quadPath);
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly | QIODevice::Text));
+        file.write("#usda 1.0\n"
+                   "(\n    upAxis = \"Y\"\n    metersPerUnit = 1\n)\n"
+                   "def Mesh \"Quad\" (\n    prepend apiSchemas = [\"MaterialBindingAPI\"]\n)\n{\n"
+                   "    int[] faceVertexCounts = [4]\n"
+                   "    int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                   "    point3f[] points = [(-1.5, -0.5, 0), (1.5, -0.5, 0), (1.5, 0.5, 0), (-1.5, 0.5, 0)]\n"
+                   "    texCoord2f[] primvars:st = [(0, 0), (2, 0), (2, 1), (0, 1)] (\n        interpolation = \"vertex\"\n    )\n"
+                   "    uniform token subdivisionScheme = \"none\"\n"
+                   "    rel material:binding = </Live>\n"
+                   "}\n");
+    }
+
+    NodePtr constant = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    NodePtr modify = createNode(QString::fromUtf8(PLUGINID_NATRON_METADATAMODIFY));
+    NodePtr material = createNode(QString::fromUtf8(PLUGINID_NATRON_USDEMISSIVEMATERIAL));
+    NodePtr reader = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+    NodePtr camera = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCAMERA));
+    NodePtr merge = createNode(QString::fromUtf8(PLUGINID_NATRON_USDMERGE));
+    NodePtr render = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    NodePtr settings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
+    ASSERT_TRUE(constant && modify && material && reader && camera && merge && render && settings);
+    KnobColor* color = knob<KnobColor>(constant, kConstantParamColor);
+    KnobFile* file = knob<KnobFile>(reader, kUSDReadParamFile);
+    KnobBool* useAlpha = knob<KnobBool>(material, kUSDEmissiveMaterialParamUseAlpha);
+    ASSERT_TRUE(color && file && useAlpha);
+    color->setValue(0., ViewSpec::all(), 2);
+    color->setValue(1., ViewSpec::all(), 3);
+    ASSERT_NO_THROW(color->setExpression(0, "1 if (udim.tile or 0) == 1002 else 0", false, true));
+    ASSERT_NO_THROW(color->setExpression(1, "1 if (udim.tile or 0) == 1001 else 0", false, true));
+    dynamic_cast<KnobChoice*>(modify->getKnobByName("operation1").get())->setValue((int)MetadataModify::eOperationSet);
+    dynamic_cast<KnobStringBase*>(modify->getKnobByName("key1").get())->setValue(std::string(kNatronMetadataKeyUdimTiles));
+    dynamic_cast<KnobChoice*>(modify->getKnobByName("type1").get())->setValue((int)MetadataModify::eValueTypeString);
+    dynamic_cast<KnobStringBase*>(modify->getKnobByName("stringValue1").get())->setValue(std::string("1001,1002"));
+    file->setValue(quadPath.toStdString());
+    ASSERT_TRUE(setString(material, kSceneParamPrimPath, "/Live"));
+    // The quad is found by its prim id, which Storm does not write for a surface with an opacity.
+    useAlpha->setValue(false);
+    ASSERT_TRUE(setString(camera, kSceneParamPrimPath, "/Cam"));
+    ASSERT_TRUE(setTriple(camera, kSceneParamTranslate, 0., 0., 10.));
+    connectNodes(constant, modify, 0, true);
+    connectNodes(modify, material, kUSDEmissiveMaterialInputEmissive, true);
+    connectNodes(reader, merge, 0, true);
+    connectNodes(material, merge, 1, true);
+    connectNodes(camera, merge, 2, true);
+    connectNodes(merge, settings, 0, true);
+    connectNodes(settings, render, 0, true);
+    ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, "/Cam", kWidth, kHeight));
+
+    const std::map<int, std::size_t> before = LiveTextureStore::instance().getRenderCounts();
+    const auto rendersOf = [&before](int tile) {
+        const std::map<int, std::size_t> now = LiveTextureStore::instance().getRenderCounts();
+        const std::map<int, std::size_t>::const_iterator n = now.find(tile);
+        const std::map<int, std::size_t>::const_iterator b = before.find(tile);
+
+        return (n == now.end() ? 0u : n->second) - (b == before.end() ? 0u : b->second);
+    };
+
+    std::vector<RenderedPlane> planes;
+    std::string error;
+    ASSERT_TRUE(renderOffMainThread(render, 1., &planes, &error)) << error;
+    ASSERT_EQ(3u, planes.size());
+    EXPECT_FALSE(render->hasPersistentMessage());
+    EXPECT_GE(rendersOf(1001), 1u);
+    EXPECT_GE(rendersOf(1002), 1u);
+    EXPECT_EQ(0u, rendersOf(0)) << "a tile set renders no single texture";
+
+    const std::vector<float>& rgba = planes[0].pixels;
+    const std::vector<float>& primId = planes[2].pixels;
+    const std::uint32_t quadId = bitsOf(HydraRender::hashToFloat(HydraRender::primPathHash("/Quad")));
+    int left = kWidth;
+    int right = -1;
+    for (int y = 0; y < kHeight; ++y) {
+        for (int x = 0; x < kWidth; ++x) {
+            if (bitsOf(primId[(std::size_t)y * (std::size_t)kWidth + (std::size_t)x]) == quadId) {
+                left = std::min(left, x);
+                right = std::max(right, x);
+            }
+        }
+    }
+    ASSERT_GT(right - left, 60) << "the quad is drawn";
+    const auto meanOver = [&](double from,
+                              double to,
+                              double rg[2]) {
+        int count = 0;
+        rg[0] = rg[1] = 0.;
+        for (int y = 0; y < kHeight; ++y) {
+            for (int x = 0; x < kWidth; ++x) {
+                const std::size_t i = (std::size_t)y * (std::size_t)kWidth + (std::size_t)x;
+                const double across = (x - left + 0.5) / (double)(right - left + 1);
+                if ((bitsOf(primId[i]) != quadId) || (across < from) || (across > to)) {
+                    continue;
+                }
+                rg[0] += rgba[i * 4 + 0];
+                rg[1] += rgba[i * 4 + 1];
+                ++count;
+            }
+        }
+        if (count) {
+            rg[0] /= count;
+            rg[1] /= count;
+        }
+
+        return count;
+    };
+    double first[2];
+    double second[2];
+    ASSERT_GT(meanOver(0.1, 0.4, first), 50);
+    ASSERT_GT(meanOver(0.6, 0.9, second), 50);
+    EXPECT_GT(first[1], 0.9) << "u in 0 to 1 is tile 1001, green " << first[1];
+    EXPECT_LT(first[0], 0.05);
+    EXPECT_GT(second[0], 0.9) << "u in 1 to 2 is tile 1002, red " << second[0];
+    EXPECT_LT(second[1], 0.05);
+
+    checkCropAgainstReference(planes[0], RectI(0, 0, kWidth, kHeight), kGoldenCaseUdimTiles);
+}
+
 TEST_F(USDRenderStormTest, ASharedMaterialAssignedByPatternRendersAsBound)
 {
     if (skipWithoutGL()) {
@@ -3045,6 +3179,267 @@ TEST_F(USDRenderStormTest, AnExceptionFromHydraFailsTheRenderAndTheNextRenderSuc
     ASSERT_TRUE(renderOffMainThread(node, 1., &planes, &error)) << error;
     ASSERT_EQ(3u, planes.size());
     checkAgainstReference(planes[0], kGoldenCase);
+}
+
+namespace {
+const char* const kLayeredShaderFile = "natronLayeredPreviewSurface.glslfx";
+
+// The installed layered surface, absolute; empty, failing the test, when it is not installed.
+std::string
+layeredShaderPath()
+{
+    SceneCaches::registerLiveTextures(nullptr);
+    const PXR_NS::PlugPluginPtr plugin = PXR_NS::PlugRegistry::GetInstance().GetPluginWithName("natronLiveTexture");
+    const std::string path = plugin ? plugin->FindPluginResource(kLayeredShaderFile, true) : std::string();
+    EXPECT_FALSE(path.empty()) << kLayeredShaderFile << " is not installed beside the natronLiveTexture plug-in";
+
+    return path;
+}
+
+// A 64 texel square RGBA float texture at path, left on its left half and right on its right.
+void
+writeHalvesTexture(const std::string& path,
+                   const float left[4],
+                   const float right[4])
+{
+    const int size = 64;
+    OIIO::ImageSpec spec(size, size, 4, OIIO::TypeDesc::FLOAT);
+    std::vector<float> pixels;
+    for (int y = 0; y < size; ++y) {
+        for (int x = 0; x < size; ++x) {
+            const float* color = (x < size / 2) ? left : right;
+            pixels.insert(pixels.end(), color, color + 4);
+        }
+    }
+    OIIO::ImageOutput::unique_ptr out = OIIO::ImageOutput::create(path);
+    ASSERT_TRUE(out != nullptr);
+    ASSERT_TRUE(out->open(path, spec)) << out->geterror();
+    ASSERT_TRUE(out->write_image(OIIO::TypeDesc::FLOAT, pixels.data())) << out->geterror();
+    ASSERT_TRUE(out->close()) << out->geterror();
+}
+
+/**
+ * A quad half the card's size facing the camera, its st running 0 to 1 with x, bound to a material
+ * whose universal surface is a red UsdPreviewSurface and whose glslfx surface is the layered one,
+ * red too, with the texture at texture connected to its input layer.
+ **/
+void
+writeLayeredQuad(const std::string& path,
+                 const std::string& shaderPath,
+                 const std::string& texture,
+                 const char* layer)
+{
+    const std::string usda = std::string(R"usda(#usda 1.0
+(
+    upAxis = "Y"
+)
+
+def Mesh "Quad" (
+    prepend apiSchemas = ["MaterialBindingAPI"]
+)
+{
+    int[] faceVertexCounts = [4]
+    int[] faceVertexIndices = [0, 1, 2, 3]
+    point3f[] points = [(-4, -2, 0), (4, -2, 0), (4, 2, 0), (-4, 2, 0)]
+    texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (
+        interpolation = "vertex"
+    )
+    rel material:binding = </Looks/Layered>
+}
+
+def Scope "Looks"
+{
+    def Material "Layered"
+    {
+        token outputs:surface.connect = </Looks/Layered/Preview.outputs:surface>
+        token outputs:glslfx:surface.connect = </Looks/Layered/Surface.outputs:surface>
+
+        def Shader "Preview"
+        {
+            uniform token info:id = "UsdPreviewSurface"
+            color3f inputs:diffuseColor = (1, 0, 0)
+            token outputs:surface
+        }
+
+        def Shader "Surface"
+        {
+            uniform token info:implementationSource = "sourceAsset"
+            uniform asset info:glslfx:sourceAsset = @)usda")
+        + shaderPath + R"usda(@
+            color3f inputs:diffuseColor = (1, 0, 0)
+            float4 inputs:)usda"
+        + layer + R"usda(.connect = </Looks/Layered/Texture.outputs:rgba>
+            token outputs:surface
+        }
+
+        def Shader "Texture"
+        {
+            uniform token info:id = "UsdUVTexture"
+            asset inputs:file = @)usda"
+        + texture + R"usda(@
+            token inputs:sourceColorSpace = "raw"
+            float2 inputs:st.connect = </Looks/Layered/Reader.outputs:result>
+            float4 outputs:rgba
+        }
+
+        def Shader "Reader"
+        {
+            uniform token info:id = "UsdPrimvarReader_float2"
+            string inputs:varname = "st"
+            float2 outputs:result
+        }
+    }
+}
+)usda";
+    QFile file(QString::fromStdString(path));
+    ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+    ASSERT_GT(file.write(usda.c_str(), (qint64)usda.size()), 0);
+}
+
+// The mean colour and alpha of the 5 by 5 pixels of rgba around (x, y).
+void
+meanAround(const std::vector<float>& rgba,
+           int x,
+           int y,
+           double out[4])
+{
+    for (int k = 0; k < 4; ++k) {
+        out[k] = 0.;
+    }
+    for (int j = y - 2; j <= y + 2; ++j) {
+        for (int i = x - 2; i <= x + 2; ++i) {
+            const std::size_t p = (std::size_t)j * (std::size_t)kWidth + (std::size_t)i;
+            for (int k = 0; k < 4; ++k) {
+                out[k] += rgba[p * 4 + k] / 25.;
+            }
+        }
+    }
+}
+} // anonymous namespace
+
+class USDRenderStormLayeredTest
+    : public USDRenderStormTest {
+protected:
+    // The colour plane of writeLayeredQuad's scene under the headlight, empty after a gtest failure.
+    std::vector<float> renderLayered(const QTemporaryDir& dir,
+                                     const char* layer,
+                                     const float left[4],
+                                     const float right[4])
+    {
+        std::vector<float> rgba;
+        const std::string shader = layeredShaderPath();
+        if (shader.empty()) {
+            return rgba;
+        }
+        const std::string texture = (dir.path() + QString::fromUtf8("/layer.exr")).toStdString();
+        const std::string scene = (dir.path() + QString::fromUtf8("/layered.usda")).toStdString();
+        writeHalvesTexture(texture, left, right);
+        writeLayeredQuad(scene, shader, texture, layer);
+        if (::testing::Test::HasFatalFailure()) {
+            return rgba;
+        }
+
+        NodePtr constant;
+        NodePtr render = createLiveTextureGraph(&constant, false);
+        NodePtr reader = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+        KnobFile* file = reader ? knob<KnobFile>(reader, kUSDReadParamFile) : NULL;
+        KnobBool* headlight = render ? knob<KnobBool>(render, kUSDRenderParamHeadlight) : NULL;
+        if (!render || !file || !headlight) {
+            ADD_FAILURE() << "could not set up the layered graph";
+
+            return rgba;
+        }
+        file->setValue(scene);
+        headlight->setValue(true);
+        NodePtr merge = render->getInput(0)->getInput(0);
+        merge->disconnectInput(0);
+        connectNodes(reader, merge, 0, true);
+        {
+            // Software GL reports a few MB free, under the automatic budget's headroom, so that
+            // budget would load no file texture and every layer would read the texture's fallback.
+            const FixedTextureBudget budget(256);
+            renderColour(render, layer, &rgba);
+        }
+
+        return rgba;
+    }
+
+private:
+    class FixedTextureBudget {
+    public:
+        explicit FixedTextureBudget(int megabytes)
+            : _knob(appPTR->getCurrentSettings()->getKnobByNameAndType<KnobInt>("gpuTextureBudget"))
+            , _previous(_knob ? _knob->getValue() : 0)
+        {
+            EXPECT_TRUE(_knob != nullptr) << "the settings have no gpuTextureBudget";
+            if (_knob) {
+                _knob->setValue(megabytes);
+            }
+        }
+
+        ~FixedTextureBudget()
+        {
+            if (_knob) {
+                _knob->setValue(_previous);
+            }
+        }
+
+    private:
+        KnobIntPtr _knob;
+        int _previous;
+    };
+};
+
+// The universal surface is plain red: green on the left proves Storm renders the glslfx surface,
+// and the layer's mix over its red diffuseColor.
+TEST_F(USDRenderStormLayeredTest, StormLayeredSurfaceMixesItsPaintBeforeLighting)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const float green[4] = { 0.f, 1.f, 0.f, 1.f };
+    const float none[4] = { 0.f, 0.f, 0.f, 0.f };
+    const std::vector<float> rgba = renderLayered(dir, "diffuseColorPaint", green, none);
+    ASSERT_EQ((std::size_t)kWidth * kHeight * 4, rgba.size());
+
+    double left[4], right[4];
+    meanAround(rgba, kWidth / 2 - kWidth / 10, kHeight / 2, left);
+    meanAround(rgba, kWidth / 2 + kWidth / 10, kHeight / 2, right);
+    EXPECT_NEAR(1., left[3], 0.01) << "the quad covers the left sample";
+    EXPECT_NEAR(1., right[3], 0.01) << "the quad covers the right sample";
+    EXPECT_GT(left[1], 0.1) << "left " << left[0] << ", " << left[1] << ", " << left[2];
+    EXPECT_GT(left[1], 5. * left[0]);
+    EXPECT_GT(left[1], 5. * left[2]);
+    EXPECT_GT(right[0], 0.1) << "right " << right[0] << ", " << right[1] << ", " << right[2];
+    EXPECT_GT(right[0], 5. * right[1]);
+    EXPECT_GT(right[0], 5. * right[2]);
+}
+
+// The left half's layer is the tangent +x normal at half coverage, as painted: 0.5 + 0.5 * n, then
+// premultiplied. Over the flat (0, 0, 1) it mixes to (0.5, 0, 0.5), which normalized tilts the
+// surface 45 degrees from the headlight, so its diffuse is cos 45 of the flat right half's. The
+// specular is white, so red less green leaves the diffuse alone.
+TEST_F(USDRenderStormLayeredTest, StormLayeredSurfaceNormalMixIsUnitLength)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const float tilted[4] = { 0.5f, 0.25f, 0.25f, 0.5f };
+    const float none[4] = { 0.f, 0.f, 0.f, 0.f };
+    const std::vector<float> rgba = renderLayered(dir, "normalPaint", tilted, none);
+    ASSERT_EQ((std::size_t)kWidth * kHeight * 4, rgba.size());
+
+    double left[4], right[4];
+    meanAround(rgba, kWidth / 2 - kWidth / 10, kHeight / 2, left);
+    meanAround(rgba, kWidth / 2 + kWidth / 10, kHeight / 2, right);
+    const double flat = right[0] - right[1];
+    const double mixed = left[0] - left[1];
+    ASSERT_GT(flat, 0.05) << "right " << right[0] << ", " << right[1] << ", " << right[2];
+    EXPECT_NEAR(std::sqrt(0.5), mixed / flat, 0.08) << "left " << left[0] << ", " << left[1] << ", " << left[2];
 }
 
 // A material's interface input (inputs:tint on the Material prim) with time samples drives a

@@ -43,6 +43,7 @@
 #include <QtCore/QRect>
 #include <QtCore/QString>
 #include <QtCore/QStringList>
+#include <QtCore/QVariant>
 
 #include <OpenColorIO/OpenColorIO.h>
 
@@ -69,6 +70,8 @@ class QResizeEvent;
 class QWheelEvent;
 
 NATRON_NAMESPACE_ENTER
+
+struct LiveTexturePatch;
 
 namespace EngineLifecycle {
 class TryWaiter;
@@ -273,6 +276,17 @@ public:
      * run. Cleared by the owner before it is destroyed.
      **/
     void setLoadsWakeCallback(const std::function<void()>& callback);
+
+    /**
+     * @brief Queues, from any thread, texels a stroke rewrote in live textures, for the next frame
+     * to write into the textures its Storm engine holds. True when a Storm engine reads any of them.
+     **/
+    bool queueLiveTexturePatches(const std::vector<LiveTexturePatch>& patches);
+
+    /**
+     * @brief The number of frames that wrote queued live-texture patches into a Storm engine so far.
+     **/
+    quint64 getLivePatchUploadCount() const;
 
     // The shown stage's edit count, without the lock: 0 before the first sync.
     U64 getStageEditCount() const;
@@ -1547,6 +1561,13 @@ public:
     // Shows message instead of a scene.
     void setError(const QString& message);
 
+    // Informational lines under the HUD, such as what a display source's binding leaves untextured. Replaces the previous lines.
+    void setHudMessages(const QStringList& messages);
+
+    // The camera the viewer's image-scene display renders through, offered first in the Look
+    // Through menu while the stage has it. Never looked through unless picked. Empty for none.
+    void setRenderCameraPath(const QString& path);
+
     // The 2D viewer's stale cue, drawn over the view the same way, with a line naming the work in
     // progress beside the corner dot. Scripts read natronStaleCueVisible, natronSceneStaleWork (the
     // work's name, empty once current) and natronSceneStaleCueText (the line shown).
@@ -1785,6 +1806,30 @@ public:
     bool drawsHandleOf(const NodePtr& node) const;
 
     /**
+     * @brief Sets the function that names the texture paint node the view paints: one with its
+     * settings panel open, or null for none. While it names one, a left drag with no modifier
+     * paints that node through the view's camera, unless the mouse bindings give it to
+     * navigation; the other bindings keep their actions. Navigating, and the Bake Paint key,
+     * close the session being painted and queue its bake.
+     **/
+    void setPaintNodeProvider(const std::function<NodePtr()>& provider);
+
+    /**
+     * @brief Sets the function that names the GeoAttribPaint node the view paints: one with its
+     * settings panel open, or null for none. While it names one, the view shows its Attribute, and
+     * left or middle drags with no modifier, Shift or Ctrl paint the operation its knobs bind
+     * there, unless the mouse bindings give the drag to navigation. Ctrl+Shift with a left drag or
+     * the wheel resizes the brush.
+     **/
+    void setAttribPaintNodeProvider(const std::function<NodePtr()>& provider);
+
+    /**
+     * @brief Reads the GeoAttribPaint node to paint again: one that stops being it ends its open
+     * stroke and stops showing its Attribute. Called when a settings panel opens or closes.
+     **/
+    void refreshAttribPaintTarget();
+
+    /**
      * @brief Where drags of the transform widget on the selection are written. Without one, or
      * while the natronSceneTransformRecordOnly property is true, they are only recorded into the
      * natronSceneTransformDelta property.
@@ -2005,6 +2050,27 @@ public:
 
     // unloadRows(), with *queued set to whether it asked for an unload.
     QString unloadRows(const QStringList& paths, const QString& scope, bool* queued);
+
+    /**
+     * @brief For paint benchmarks: publishes the counters publishPaintCounters() does, and what
+     * the paint nodes, tile files, image cache and allocator hold. Scripts call it before reading
+     * them, since syncs alone may never come. Main thread.
+     **/
+    Q_INVOKABLE void refreshPaintCounters();
+
+    /**
+     * @brief Returns the process' VmRSS in kB before and after malloc_trim(0) as rssBeforeKb and
+     * rssAfterKb, and publishes them as natronRssBeforeTrimKb and natronRssAfterTrimKb. Main thread.
+     * For paint benchmarks only: the trim stalls the main thread, which the measure needs, since
+     * no frame may allocate between the two readings.
+     **/
+    Q_INVOKABLE QVariantMap measureMallocTrim();
+
+    /**
+     * @brief Writes malloc_info() XML, every arena's free chunks by size, to path, creating its
+     * directory. Returns false, with nothing written, when it cannot. Main thread.
+     **/
+    Q_INVOKABLE bool dumpMallocInfo(const QString& path);
 
 public Q_SLOTS:
     // Replaces the selection. A slot, so that scripts reach it through the meta object.
@@ -2296,6 +2362,57 @@ private:
     // Forgets the mouse gesture under way.
     void clearGesture();
 
+    /**
+     * @brief Offers a Ctrl+left press at pos (widget coordinates) to the painted node as its clone
+     * source. True when the node took it, the gesture then cleared; the caller accepts the event.
+     **/
+    bool pressSetsCloneSource(const QPointF& pos, Qt::MouseButton button, Qt::KeyboardModifiers modifiers);
+
+    /**
+     * @brief Begins a stroke on the painted node at pos (widget coordinates) with pressure. False
+     * when no node is painted or its tool is not a brush.
+     **/
+    bool beginPaint(const QPointF& pos, double pressure, double timestamp);
+
+    void continuePaint(const QPointF& pos, double pressure, double timestamp);
+
+    void endPaint();
+
+    // Closes the painted node's session, queueing its bake: the camera moved, or Bake Paint.
+    void closePaintSession();
+
+    // Follows the painted node: connects to its baker's progress, drops the overlays of another node.
+    void followPaintNode();
+
+    // Asks for refreshPaintOverlays() at most every 100 ms.
+    void schedulePaintRefresh();
+
+    /**
+     * @brief Renders the strokes of the session being painted, and of the closed ones whose bake
+     * has not landed, into the images paintGL() draws over the view. A closed session's image is
+     * kept as it was painted and dropped when its bake lands. The rendering runs on a worker, one
+     * refresh at a time; the images are swapped in here when it ends.
+     **/
+    void refreshPaintOverlays();
+
+    // Draws the unbaked buffers, brush ring and bake progress; paintGL(), inside its painter.
+    void drawPaintOverlays(QPainter& painter, bool poseKnown, const SceneViewportRenderer::CameraPose& pose);
+
+    /**
+     * @brief Draws the preview of the painted node's active paint-through input and, in Screen
+     * mode, its handles. Asks for a refresh when the preview shown or rendering is not of the
+     * current state, and aborts a render whose camera the view has left.
+     **/
+    void drawPaintThroughPreview(QPainter& painter, bool poseKnown, const SceneViewportRenderer::CameraPose& pose);
+
+    // Begins dragging the paint-through handle under pos (widget coordinates); false when none is there.
+    bool beginPaintThroughDrag(const QPointF& pos);
+
+    void dragPaintThrough(const QPointF& pos);
+
+    // Ends the handle drag, writing the placement as one undo step when commit is set and it moved.
+    void endPaintThroughDrag(bool commit);
+
     // Whether navigation moves the camera looked through, not the free camera.
     bool navigatesLockedCamera() const;
 
@@ -2459,6 +2576,18 @@ private:
 
     // Emits outOfDateChanged() when isOutOfDate() has changed since the last call.
     void publishOutOfDate();
+
+    // The counters a paint benchmark reads: syncs, their last duration, and what the live textures and paint pages hold.
+    void publishPaintCounters();
+
+    // What refreshPaintCounters() adds to publishPaintCounters(), too costly for every sync.
+    void publishPaintAttribution();
+
+    // Where the last stroke's paint time went, and pen-up to its last frame carrying a patch.
+    void publishStrokePhases();
+
+    // Publishes the dab-to-display timings of the stroke that just ended, or clears them at pen-down.
+    void publishStrokeTiming(bool finished);
 
     bool isComposing() const;
 

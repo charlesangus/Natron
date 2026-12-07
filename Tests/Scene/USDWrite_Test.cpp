@@ -27,8 +27,10 @@
 
 #include <pxr/usd/sdf/variantSetSpec.h>
 #include <pxr/usd/sdf/variantSpec.h>
+#include <pxr/usd/usd/collectionAPI.h>
 #include <pxr/usd/usd/primRange.h>
 #include <pxr/usd/usdGeom/basisCurves.h>
+#include <pxr/usd/usdShade/udimUtils.h>
 #include <pxr/usd/usdSkel/animation.h>
 
 #include "Global/Macros.h"
@@ -36,6 +38,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <functional>
 #include <list>
 #include <map>
@@ -57,6 +60,7 @@
 
 #include "BaseTest.h"
 #include "SceneTestEffect.h"
+#include "UdimTilesTestEffect.h"
 
 #include "Engine/AppInstance.h"
 #include "Engine/EffectInstance.h"
@@ -67,8 +71,11 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
+#include "Engine/Nodes/Metadata/ImageMetadata.h"
+#include "Engine/Nodes/Metadata/MetadataModify.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
+#include "Engine/Nodes/Scene/MaterialBake.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -96,6 +103,7 @@
 #include "Engine/Nodes/Scene/USDXformPrim.h"
 #include "Engine/Project.h"
 #include "Engine/ScenePayload.h"
+#include "Engine/TimeLine.h"
 #include "Engine/ViewIdx.h"
 #include "Tests/Scene/CyclesTestUtils.h"
 #include "Tests/Scene/LiveViewerRender.h"
@@ -170,6 +178,13 @@ QStringList
 fileNames(const QString& dir)
 {
     return QDir(dir).entryList(QDir::Files | QDir::Hidden, QDir::Name);
+}
+
+// The image files in dir, without the record of the tile files the exports wrote there.
+QStringList
+exrNames(const QString& dir)
+{
+    return QDir(dir).entryList(QStringList() << QString::fromUtf8("*.exr"), QDir::Files | QDir::Hidden, QDir::Name);
 }
 
 std::map<QString, QByteArray>
@@ -831,7 +846,7 @@ TEST_F(USDWriteLiveTextureTest, AnAnimatedLiveTextureIsExportedOneFilePerFrame)
     ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 3));
     EXPECT_FALSE(writer->hasPersistentMessage());
 
-    const QString texturesDir = outDir + QString::fromUtf8("/scene_textures");
+    const QString texturesDir = outDir + QString::fromUtf8("/scene.usda_textures");
     const QStringList expected = QStringList() << QString::fromUtf8("Constant1_rgba.0001.exr") << QString::fromUtf8("Constant1_rgba.0002.exr")
                                                << QString::fromUtf8("Constant1_rgba.0003.exr");
     EXPECT_EQ(expected, fileNames(texturesDir));
@@ -846,7 +861,7 @@ TEST_F(USDWriteLiveTextureTest, AnAnimatedLiveTextureIsExportedOneFilePerFrame)
     for (int i = 0; i < 3; ++i) {
         PXR_NS::SdfAssetPath asset;
         ASSERT_TRUE(file.Get(&asset, PXR_NS::UsdTimeCode(times[i])));
-        EXPECT_EQ("./scene_textures/" + expected[i].toStdString(), asset.GetAssetPath());
+        EXPECT_EQ("./scene.usda_textures/" + expected[i].toStdString(), asset.GetAssetPath());
         const QString exported = texturesDir + QLatin1Char('/') + expected[i];
         EXPECT_EQ(cleanAbsolute(exported).toStdString(), QDir::cleanPath(QString::fromStdString(asset.GetResolvedPath())).toStdString());
         // Half floats: 0.1, 0.2 and 0.3 to within their precision.
@@ -865,7 +880,7 @@ TEST_F(USDWriteLiveTextureTest, AStaticLiveTextureIsExportedOnce)
     ASSERT_TRUE(writer && getWriter(writer));
     ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 3));
 
-    const QString texturesDir = tmp.path() + QString::fromUtf8("/scene_textures");
+    const QString texturesDir = tmp.path() + QString::fromUtf8("/scene.usda_textures");
     EXPECT_EQ(QStringList() << QString::fromUtf8("Constant1_rgba.exr"), fileNames(texturesDir));
     PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(path.toStdString());
     const PXR_NS::UsdAttribute file = diffuseFileOf(stage);
@@ -873,8 +888,355 @@ TEST_F(USDWriteLiveTextureTest, AStaticLiveTextureIsExportedOnce)
     EXPECT_EQ((std::size_t)0, file.GetNumTimeSamples());
     PXR_NS::SdfAssetPath asset;
     ASSERT_TRUE(file.Get(&asset));
-    EXPECT_EQ(std::string("./scene_textures/Constant1_rgba.exr"), asset.GetAssetPath());
+    EXPECT_EQ(std::string("./scene.usda_textures/Constant1_rgba.exr"), asset.GetAssetPath());
     EXPECT_NEAR(0.1, centreRedOf(texturesDir + QString::fromUtf8("/Constant1_rgba.exr")), 1e-3);
+}
+
+// A USDPreviewSurface whose Diffuse Color input is a Constant declaring tiles 1001 and 1002.
+class USDWriteUdimTest
+    : public USDWriteLiveTextureTest {
+protected:
+    NodePtr createUdimMaterial()
+    {
+        NodePtr material = createMaterial(false);
+        NodePtr modify = createNode(QString::fromUtf8(PLUGINID_NATRON_METADATAMODIFY));
+        if (!material || !modify) {
+            ADD_FAILURE() << "MetadataModify or USDPreviewSurface is not registered";
+
+            return NodePtr();
+        }
+        NodePtr constant = material->getInput(kUSDPreviewSurfaceInputDiffuseColor);
+        EXPECT_TRUE(modify->connectInput(constant, 0));
+        dynamic_cast<KnobChoice*>(modify->getKnobByName("operation1").get())->setValue((int)MetadataModify::eOperationSet);
+        dynamic_cast<KnobStringBase*>(modify->getKnobByName("key1").get())->setValue(std::string(kNatronMetadataKeyUdimTiles));
+        dynamic_cast<KnobChoice*>(modify->getKnobByName("type1").get())->setValue((int)MetadataModify::eValueTypeString);
+        dynamic_cast<KnobStringBase*>(modify->getKnobByName("stringValue1").get())->setValue(std::string("1001,1002"));
+        material->disconnectInput(kUSDPreviewSurfaceInputDiffuseColor);
+        EXPECT_TRUE(material->connectInput(modify, kUSDPreviewSurfaceInputDiffuseColor));
+
+        return material;
+    }
+
+    // A USDPreviewSurface whose Diffuse Color input is a Tiles1 UdimTilesTestEffect, which declares tiles
+    // 1001, 1002 and 1011 and fills each with its number less 1000 in red.
+    NodePtr createTilesMaterial(UdimTilesTestEffect** effect)
+    {
+        registerUdimTilesTestEffectOnce();
+        NodePtr tiles = createNode(QString::fromUtf8(kUdimTilesTestPluginID));
+        NodePtr material = createNode(QString::fromUtf8(PLUGINID_NATRON_USDPREVIEWSURFACE));
+        *effect = tiles ? dynamic_cast<UdimTilesTestEffect*>(tiles->getEffectInstance().get()) : NULL;
+        if (!*effect || !material) {
+            ADD_FAILURE() << "The UDIM tiles test effect or USDPreviewSurface is not registered";
+
+            return NodePtr();
+        }
+        tiles->setScriptName("Tiles1");
+        material->setScriptName("Material1");
+        EXPECT_TRUE(material->connectInput(tiles, kUSDPreviewSurfaceInputDiffuseColor));
+
+        return material;
+    }
+
+    static QString warningOf(const NodePtr& node)
+    {
+        QString message;
+        int type = 0;
+        node->getPersistentMessage(&message, &type, false);
+
+        return message;
+    }
+};
+
+TEST_F(USDWriteUdimTest, ATileSetIsExportedOneFilePerTileUnderAUdimPath)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr material = createUdimMaterial();
+    ASSERT_TRUE(bool(material));
+    const QString path = tmp.path() + QString::fromUtf8("/scene.usda");
+    NodePtr writer = createWriter(material, path, USDWrite::eExportModeFlattened, 1, 1);
+    ASSERT_TRUE(writer && getWriter(writer));
+    ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 1));
+    EXPECT_FALSE(writer->hasPersistentMessage());
+
+    const QString texturesDir = tmp.path() + QString::fromUtf8("/scene.usda_textures");
+    const QStringList written = exrNames(texturesDir);
+    ASSERT_EQ(2, written.size());
+    EXPECT_TRUE(written[0].endsWith(QString::fromUtf8(".udim.1001.exr"))) << written[0].toStdString();
+    EXPECT_TRUE(written[1].endsWith(QString::fromUtf8(".udim.1002.exr"))) << written[1].toStdString();
+
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(path.toStdString());
+    const PXR_NS::UsdAttribute file = diffuseFileOf(stage);
+    ASSERT_TRUE(bool(file));
+    PXR_NS::SdfAssetPath asset;
+    ASSERT_TRUE(file.Get(&asset));
+    const std::string prefix = "./scene.usda_textures/";
+    const std::string assetPath = asset.GetAssetPath();
+    EXPECT_EQ(prefix, assetPath.substr(0, prefix.size())) << assetPath;
+    EXPECT_NE(std::string::npos, assetPath.find(".udim.<UDIM>.exr")) << assetPath;
+    const std::vector<PXR_NS::UsdShadeUdimUtils::ResolvedPathAndTile> resolved = PXR_NS::UsdShadeUdimUtils::ResolveUdimTilePaths(assetPath, stage->GetRootLayer());
+    ASSERT_EQ((std::size_t)2, resolved.size());
+    EXPECT_EQ("1001", resolved[0].second);
+    EXPECT_EQ("1002", resolved[1].second);
+    for (const PXR_NS::UsdShadeUdimUtils::ResolvedPathAndTile& tile : resolved) {
+        EXPECT_NEAR(0.1, centreRedOf(QString::fromStdString(tile.first)), 1e-3) << tile.first;
+    }
+}
+
+TEST_F(USDWriteUdimTest, EachTileFileHoldsTheRenderOfItsTile)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr material = createUdimMaterial();
+    ASSERT_TRUE(bool(material));
+    KnobColor* color = getKnob<KnobColor>(material->getInput(kUSDPreviewSurfaceInputDiffuseColor)->getInput(0), kConstantParamColor);
+    ASSERT_TRUE(color != NULL);
+    ASSERT_NO_THROW(color->setExpression(0, "((udim.tile or 1000) - 1000) * 0.25", false, true));
+    const QString path = tmp.path() + QString::fromUtf8("/scene.usda");
+    NodePtr writer = createWriter(material, path, USDWrite::eExportModeFlattened, 1, 1);
+    ASSERT_TRUE(writer && getWriter(writer));
+    ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 1));
+    EXPECT_FALSE(writer->hasPersistentMessage()) << warningOf(writer).toStdString();
+
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(path.toStdString());
+    const PXR_NS::UsdAttribute file = diffuseFileOf(stage);
+    ASSERT_TRUE(bool(file));
+    PXR_NS::SdfAssetPath asset;
+    ASSERT_TRUE(file.Get(&asset, PXR_NS::UsdTimeCode(1.)));
+    const std::vector<PXR_NS::UsdShadeUdimUtils::ResolvedPathAndTile> resolved = PXR_NS::UsdShadeUdimUtils::ResolveUdimTilePaths(asset.GetAssetPath(), stage->GetRootLayer());
+    ASSERT_EQ((std::size_t)2, resolved.size()) << asset.GetAssetPath();
+    EXPECT_EQ("1001", resolved[0].second);
+    EXPECT_EQ("1002", resolved[1].second);
+    EXPECT_NEAR(0.25, centreRedOf(QString::fromStdString(resolved[0].first)), 1e-3) << resolved[0].first;
+    EXPECT_NEAR(0.5, centreRedOf(QString::fromStdString(resolved[1].first)), 1e-3) << resolved[1].first;
+}
+
+TEST_F(USDWriteUdimTest, AFailedTileIsWarnedAndItsEarlierFileRemoved)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    UdimTilesTestEffect* effect = NULL;
+    NodePtr material = createTilesMaterial(&effect);
+    ASSERT_TRUE(material && effect);
+    const QString path = tmp.path() + QString::fromUtf8("/scene.usda");
+    NodePtr writer = createWriter(material, path, USDWrite::eExportModeFlattened, 1, 1);
+    ASSERT_TRUE(writer && getWriter(writer));
+    const QString texturesDir = tmp.path() + QString::fromUtf8("/scene.usda_textures");
+    const QString failedTile = texturesDir + QString::fromUtf8("/Tiles1_rgba.udim.1002.exr");
+
+    ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 1));
+    EXPECT_FALSE(writer->hasPersistentMessage()) << warningOf(writer).toStdString();
+    ASSERT_TRUE(QFileInfo(failedTile).exists());
+
+    // Painting the tile gives it a new version, so the second export renders it again.
+    effect->setFailing(1002, true);
+    effect->paint(1002);
+    ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 1));
+    EXPECT_EQ(QStringList() << QString::fromUtf8("Tiles1_rgba.udim.1001.exr") << QString::fromUtf8("Tiles1_rgba.udim.1011.exr"), exrNames(texturesDir));
+    EXPECT_FALSE(QFileInfo(failedTile).exists());
+    ASSERT_TRUE(writer->hasPersistentMessage());
+    const QString warning = warningOf(writer);
+    EXPECT_TRUE(warning.contains(QString::fromUtf8("UDIM tile 1002"))) << warning.toStdString();
+    EXPECT_FALSE(warning.contains(QString::fromUtf8("UDIM tile 1001"))) << warning.toStdString();
+}
+
+TEST_F(USDWriteUdimTest, ATileNoLongerDeclaredLosesItsFileFromAnEarlierExport)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr material = createUdimMaterial();
+    ASSERT_TRUE(bool(material));
+    NodePtr modify = material->getInput(kUSDPreviewSurfaceInputDiffuseColor);
+    KnobStringBase* tiles = dynamic_cast<KnobStringBase*>(modify->getKnobByName("stringValue1").get());
+    ASSERT_TRUE(tiles != NULL);
+    tiles->setValue(std::string("1001,1002,1003"));
+    const QString path = tmp.path() + QString::fromUtf8("/scene.usda");
+    NodePtr writer = createWriter(material, path, USDWrite::eExportModeFlattened, 1, 1);
+    ASSERT_TRUE(writer && getWriter(writer));
+    const QString texturesDir = tmp.path() + QString::fromUtf8("/scene.usda_textures");
+    ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 1));
+    const QStringList first = exrNames(texturesDir);
+    ASSERT_EQ(3, first.size());
+    ASSERT_TRUE(first[2].endsWith(QString::fromUtf8(".udim.1003.exr"))) << first[2].toStdString();
+    // Files no export wrote are the user's, even named as a tile of this very set.
+    QString userTile = first[0];
+    userTile.replace(QString::fromUtf8(".udim.1001.exr"), QString::fromUtf8(".udim.1004.exr"));
+    for (const QString& name : { QString::fromUtf8("Other_rgba.udim.1003.exr"), userTile }) {
+        QFile f(texturesDir + QLatin1Char('/') + name);
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly)) << name.toStdString();
+    }
+
+    tiles->setValue(std::string("1001,1002"));
+    ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 1));
+    EXPECT_FALSE(writer->hasPersistentMessage()) << warningOf(writer).toStdString();
+    EXPECT_EQ(QStringList() << first[0] << first[1] << userTile << QString::fromUtf8("Other_rgba.udim.1003.exr"), exrNames(texturesDir));
+}
+
+TEST_F(USDWriteUdimTest, ASourceWhoseTilesChangeOverTimeIsExportedWithEachFramesTiles)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    UdimTilesTestEffect* effect = NULL;
+    NodePtr material = createTilesMaterial(&effect);
+    ASSERT_TRUE(material && effect);
+    std::map<int, std::string> byFrame;
+    byFrame[1] = "1001,1002";
+    byFrame[2] = "1001,1003";
+    effect->setTilesByFrame(byFrame);
+    const QString path = tmp.path() + QString::fromUtf8("/scene.usda");
+    NodePtr writer = createWriter(material, path, USDWrite::eExportModeFlattened, 1, 2);
+    ASSERT_TRUE(writer && getWriter(writer));
+    ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 2));
+    EXPECT_FALSE(writer->hasPersistentMessage()) << warningOf(writer).toStdString();
+
+    const QString texturesDir = tmp.path() + QString::fromUtf8("/scene.usda_textures");
+    const QStringList expected = QStringList() << QString::fromUtf8("Tiles1_rgba.udim.1001.0001.exr") << QString::fromUtf8("Tiles1_rgba.udim.1001.0002.exr")
+                                               << QString::fromUtf8("Tiles1_rgba.udim.1002.0001.exr") << QString::fromUtf8("Tiles1_rgba.udim.1003.0002.exr");
+    EXPECT_EQ(expected, exrNames(texturesDir));
+
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(path.toStdString());
+    const PXR_NS::UsdAttribute file = diffuseFileOf(stage);
+    ASSERT_TRUE(bool(file));
+    const char* frameTiles[2][2] = { { "1001", "1002" }, { "1001", "1003" } };
+    for (int frame = 1; frame <= 2; ++frame) {
+        PXR_NS::SdfAssetPath asset;
+        ASSERT_TRUE(file.Get(&asset, PXR_NS::UsdTimeCode(frame)));
+        const std::vector<PXR_NS::UsdShadeUdimUtils::ResolvedPathAndTile> resolved = PXR_NS::UsdShadeUdimUtils::ResolveUdimTilePaths(asset.GetAssetPath(), stage->GetRootLayer());
+        ASSERT_EQ((std::size_t)2, resolved.size()) << asset.GetAssetPath();
+        for (int i = 0; i < 2; ++i) {
+            EXPECT_EQ(frameTiles[frame - 1][i], resolved[i].second) << asset.GetAssetPath();
+            EXPECT_NEAR(std::atoi(frameTiles[frame - 1][i]) - 1000, centreRedOf(QString::fromStdString(resolved[i].first)), 1e-3) << resolved[i].first;
+        }
+    }
+}
+
+TEST_F(USDWriteUdimTest, AFrameTileNoLongerDeclaredLosesItsFileFromAnEarlierExport)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    UdimTilesTestEffect* effect = NULL;
+    NodePtr material = createTilesMaterial(&effect);
+    ASSERT_TRUE(material && effect);
+    std::map<int, std::string> byFrame;
+    byFrame[1] = "1001,1002";
+    byFrame[2] = "1001,1003";
+    effect->setTilesByFrame(byFrame);
+    const QString path = tmp.path() + QString::fromUtf8("/scene.usda");
+    NodePtr writer = createWriter(material, path, USDWrite::eExportModeFlattened, 1, 2);
+    ASSERT_TRUE(writer && getWriter(writer));
+    const QString texturesDir = tmp.path() + QString::fromUtf8("/scene.usda_textures");
+    ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 2));
+    ASSERT_TRUE(QFileInfo(texturesDir + QString::fromUtf8("/Tiles1_rgba.udim.1003.0002.exr")).exists());
+
+    byFrame[2] = "1001";
+    effect->setTilesByFrame(byFrame);
+    ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 2));
+    EXPECT_FALSE(writer->hasPersistentMessage()) << warningOf(writer).toStdString();
+    EXPECT_EQ(QStringList() << QString::fromUtf8("Tiles1_rgba.udim.1001.0001.exr") << QString::fromUtf8("Tiles1_rgba.udim.1001.0002.exr")
+                            << QString::fromUtf8("Tiles1_rgba.udim.1002.0001.exr"),
+              exrNames(texturesDir));
+}
+
+TEST_F(USDWriteUdimTest, OutputsSharingAFolderKeepTheirTilesApart)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr material = createUdimMaterial();
+    ASSERT_TRUE(bool(material));
+    NodePtr modify = material->getInput(kUSDPreviewSurfaceInputDiffuseColor);
+    KnobStringBase* tiles = dynamic_cast<KnobStringBase*>(modify->getKnobByName("stringValue1").get());
+    ASSERT_TRUE(tiles != NULL);
+    NodePtr text = createWriter(material, tmp.path() + QString::fromUtf8("/scene.usda"), USDWrite::eExportModeFlattened, 1, 1);
+    NodePtr binary = createWriter(material, tmp.path() + QString::fromUtf8("/scene.usdc"), USDWrite::eExportModeFlattened, 1, 1);
+    ASSERT_TRUE(text && getWriter(text) && binary && getWriter(binary));
+    ASSERT_EQ(eStatusOK, writeOffMainThread(text, 1, 1));
+    ASSERT_EQ(eStatusOK, writeOffMainThread(binary, 1, 1));
+    const QString textTextures = tmp.path() + QString::fromUtf8("/scene.usda_textures");
+    const QString binaryTextures = tmp.path() + QString::fromUtf8("/scene.usdc_textures");
+    const QStringList both = exrNames(textTextures);
+    ASSERT_EQ(2, both.size());
+    ASSERT_EQ(both, exrNames(binaryTextures));
+
+    tiles->setValue(std::string("1001"));
+    ASSERT_EQ(eStatusOK, writeOffMainThread(text, 1, 1));
+    EXPECT_EQ(QStringList() << both[0], exrNames(textTextures));
+    EXPECT_EQ(both, exrNames(binaryTextures));
+}
+
+TEST_F(USDWriteUdimTest, AFrameDeclaringNoTilesIsWarnedWhateverTheCurrentFrame)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    UdimTilesTestEffect* effect = NULL;
+    NodePtr material = createTilesMaterial(&effect);
+    ASSERT_TRUE(material && effect);
+    std::map<int, std::string> byFrame;
+    byFrame[1] = "1001,1002";
+    byFrame[2] = std::string();
+    effect->setTilesByFrame(byFrame);
+    const QString path = tmp.path() + QString::fromUtf8("/scene.usda");
+    NodePtr writer = createWriter(material, path, USDWrite::eExportModeFlattened, 1, 2);
+    ASSERT_TRUE(writer && getWriter(writer));
+    const QString texturesDir = tmp.path() + QString::fromUtf8("/scene.usda_textures");
+
+    std::vector<std::string> firstPaths;
+    QStringList firstFiles;
+    for (SequenceTime current = 1; current <= 2; ++current) {
+        getApp()->getTimeLine()->seekFrame(current, false, NULL, eTimelineChangeReasonOtherSeek);
+        ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 2)) << current;
+        const QString warning = warningOf(writer);
+        EXPECT_TRUE(warning.contains(QString::fromUtf8("frame 2"))) << current << ": " << warning.toStdString();
+        EXPECT_FALSE(warning.contains(QString::fromUtf8("frame 1"))) << current << ": " << warning.toStdString();
+        const QStringList files = exrNames(texturesDir);
+        EXPECT_EQ(QStringList() << QString::fromUtf8("Tiles1_rgba.udim.1001.0001.exr") << QString::fromUtf8("Tiles1_rgba.udim.1002.0001.exr"), files) << current;
+
+        PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(path.toStdString());
+        const PXR_NS::UsdAttribute file = diffuseFileOf(stage);
+        ASSERT_TRUE(bool(file)) << current;
+        std::vector<std::string> paths;
+        for (int frame = 1; frame <= 2; ++frame) {
+            PXR_NS::SdfAssetPath asset;
+            ASSERT_TRUE(file.Get(&asset, PXR_NS::UsdTimeCode(frame))) << current;
+            EXPECT_NE(std::string::npos, asset.GetAssetPath().find(kLiveTextureUdimToken)) << asset.GetAssetPath();
+            paths.push_back(asset.GetAssetPath());
+        }
+        if (current == 1) {
+            firstPaths = paths;
+            firstFiles = files;
+        } else {
+            EXPECT_EQ(firstPaths, paths);
+            EXPECT_EQ(firstFiles, files);
+        }
+    }
+}
+
+TEST_F(USDWriteUdimTest, WithoutExportTheTileSetUriIsKeptWithAWarning)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr material = createUdimMaterial();
+    ASSERT_TRUE(bool(material));
+    const QString path = tmp.path() + QString::fromUtf8("/scene.usda");
+    NodePtr writer = createWriter(material, path, USDWrite::eExportModeLayered, 1, 1);
+    ASSERT_TRUE(writer && getWriter(writer));
+    getKnob<KnobBool>(writer, kUSDWriteParamExportLiveTextures)->setValue(false);
+    ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 1));
+
+    EXPECT_FALSE(QFileInfo(tmp.path() + QString::fromUtf8("/scene.usda_textures")).exists());
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(path.toStdString());
+    const PXR_NS::UsdAttribute file = diffuseFileOf(stage);
+    ASSERT_TRUE(bool(file));
+    PXR_NS::SdfAssetPath asset;
+    ASSERT_TRUE(file.Get(&asset));
+    const std::string uri = asset.GetAssetPath();
+    EXPECT_EQ(0u, uri.rfind(std::string(kLiveTextureScheme) + "://", 0)) << uri;
+    EXPECT_NE(std::string::npos, uri.find(kLiveTextureUdimToken)) << uri;
+    ASSERT_TRUE(writer->hasPersistentMessage());
+    QString message;
+    int type = 0;
+    writer->getPersistentMessage(&message, &type, false);
+    EXPECT_EQ((int)eMessageTypeWarning, type);
+    EXPECT_TRUE(message.contains(QString::fromStdString(uri))) << message.toStdString();
 }
 
 TEST_F(USDWriteLiveTextureTest, ATextureThatCannotBeWrittenLeavesNoUsdFile)
@@ -884,7 +1246,7 @@ TEST_F(USDWriteLiveTextureTest, ATextureThatCannotBeWrittenLeavesNoUsdFile)
     NodePtr material = createMaterial(false);
     ASSERT_TRUE(bool(material));
     // A file where the textures' folder goes.
-    QFile blocker(tmp.path() + QString::fromUtf8("/scene_textures"));
+    QFile blocker(tmp.path() + QString::fromUtf8("/scene.usda_textures"));
     ASSERT_TRUE(blocker.open(QIODevice::WriteOnly));
     blocker.close();
     const QString path = tmp.path() + QString::fromUtf8("/scene.usda");
@@ -991,7 +1353,7 @@ TEST_F(USDWriteLiveTextureTest, WithoutExportTheUrisAreWrittenWithAWarning)
     exportLiveTextures->setValue(false);
     ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 3));
 
-    EXPECT_FALSE(QFileInfo(tmp.path() + QString::fromUtf8("/scene_textures")).exists());
+    EXPECT_FALSE(QFileInfo(tmp.path() + QString::fromUtf8("/scene.usda_textures")).exists());
     PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(path.toStdString());
     const PXR_NS::UsdAttribute file = diffuseFileOf(stage);
     ASSERT_TRUE(bool(file));
@@ -1084,7 +1446,8 @@ protected:
 
     // The rig's projection held at frame 1, assigned to pattern in the scene at file, in place of the card.
     NodePtr createHeldAssignOf(const QString& file,
-                               const std::string& pattern)
+                               const std::string& pattern,
+                               NodePtr* readerOut = nullptr)
     {
         createRig();
         NodePtr reader = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
@@ -1093,6 +1456,9 @@ protected:
             ADD_FAILURE() << "a node is not registered";
 
             return NodePtr();
+        }
+        if (readerOut) {
+            *readerOut = reader;
         }
         card->disconnectInput(0);
         getKnob<KnobChoice>(projector, kUSDProject3DParamProjectionSpace)->setValue((int)USDProject3D::eProjectionSpaceGeometry);
@@ -1243,7 +1609,7 @@ TEST_F(USDWriteProjectionTest, AProjectionIsBakedToUVsAndAPreviewSurface)
     ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 3));
     // Facing the camera, the card's UVs are exact: no warning.
     EXPECT_FALSE(writer->hasPersistentMessage()) << messageOf(writer).toStdString();
-    EXPECT_EQ(QStringList() << QString::fromUtf8("Plate1_rgba.exr"), fileNames(tmp.path() + QString::fromUtf8("/scene_textures")));
+    EXPECT_EQ(QStringList() << QString::fromUtf8("Plate1_rgba.exr"), fileNames(tmp.path() + QString::fromUtf8("/scene.usda_textures")));
 
     PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(path.toStdString());
     ASSERT_TRUE(bool(stage));
@@ -1281,7 +1647,7 @@ TEST_F(USDWriteProjectionTest, AProjectionIsBakedToUVsAndAPreviewSurface)
     EXPECT_EQ(std::string("rgb"), sourceName.GetString());
     PXR_NS::SdfAssetPath file;
     ASSERT_TRUE(PXR_NS::UsdShadeShader(source.GetPrim()).GetInput(PXR_NS::TfToken("file")).Get(&file));
-    EXPECT_EQ(std::string("./scene_textures/Plate1_rgba.exr"), file.GetAssetPath());
+    EXPECT_EQ(std::string("./scene.usda_textures/Plate1_rgba.exr"), file.GetAssetPath());
     // Unlit and alpha-blended, as the live projection is: the plate's straight colour is the
     // emission, its alpha the opacity in the presence mode that multiplies the two.
     const PXR_NS::SdfPath texturePath = source.GetPath();
@@ -1739,6 +2105,561 @@ TEST_F(USDWriteProjectionTest, ADeformingMeshBakesOneSetOfUVsFromItsPointsAtTheH
     }
 }
 
+// A box from z = 0 to z = 4 around the projector, which sits at z = 50 / 18: its z = 0 cap faces
+// the projector inside the frame, on tile 1001; its z = 4 cap is behind the projector, on tile
+// 1002; its sides keep to the lower left of tile 1001.
+// zOffset moves its points along z.
+static void
+defineUdimBox(const PXR_NS::UsdStageRefPtr& stage,
+              const char* path,
+              float zOffset = 0.f)
+{
+    PXR_NS::UsdGeomMesh mesh = PXR_NS::UsdGeomMesh::Define(stage, PXR_NS::SdfPath(path));
+    PXR_NS::VtVec3fArray points(8);
+    for (int i = 0; i < 8; ++i) {
+        points[i] = PXR_NS::GfVec3f((i & 1) ? 0.5f : -0.5f, (i & 2) ? 0.5f : -0.5f, ((i & 4) ? 4.f : 0.f) + zOffset);
+    }
+    const int faces[6][4] = { { 0, 1, 3, 2 }, { 4, 5, 7, 6 }, { 0, 2, 6, 4 }, { 1, 5, 7, 3 }, { 0, 4, 5, 1 }, { 2, 3, 7, 6 } };
+    PXR_NS::VtIntArray indices;
+    PXR_NS::VtVec2fArray st;
+    for (int f = 0; f < 6; ++f) {
+        float u0 = 0.5f, v0 = 0.5f, u1 = 1.f, v1 = 1.f;
+        if (f == 1) {
+            u0 = 1.f;
+            v0 = 0.f;
+            u1 = 2.f;
+        } else if (f > 1) {
+            u0 = 0.1f * (float)(f - 2);
+            v0 = 0.f;
+            u1 = u0 + 0.08f;
+            v1 = 0.4f;
+        }
+        const PXR_NS::GfVec2f corners[4] = { PXR_NS::GfVec2f(u0, v0), PXR_NS::GfVec2f(u1, v0), PXR_NS::GfVec2f(u1, v1), PXR_NS::GfVec2f(u0, v1) };
+        for (int c = 0; c < 4; ++c) {
+            indices.push_back(faces[f][c]);
+            st.push_back(corners[c]);
+        }
+    }
+    mesh.CreatePointsAttr().Set(points);
+    mesh.CreateFaceVertexCountsAttr().Set(PXR_NS::VtIntArray(6, 4));
+    mesh.CreateFaceVertexIndicesAttr().Set(indices);
+    PXR_NS::UsdGeomPrimvarsAPI(mesh.GetPrim()).CreatePrimvar(PXR_NS::TfToken("st"), PXR_NS::SdfValueTypeNames->TexCoord2fArray, PXR_NS::UsdGeomTokens->faceVarying).Set(st);
+}
+
+// The RGBA of one texel of a baked tile.
+static PXR_NS::GfVec4f
+bakedTexel(const QString& path,
+           int size,
+           int x,
+           int y)
+{
+    std::vector<float> rgba;
+    bool resampled = false;
+    std::string error;
+
+    EXPECT_TRUE(MaterialBake::readBaseTile(path.toStdString(), size, &rgba, &resampled, &error)) << path.toStdString() << ": " << error;
+    EXPECT_FALSE(resampled);
+    if (rgba.size() != (std::size_t)size * size * 4) {
+        ADD_FAILURE() << path.toStdString() << " holds " << rgba.size() << " values";
+
+        return PXR_NS::GfVec4f(-1.f);
+    }
+    const std::size_t i = ((std::size_t)y * size + x) * 4;
+
+    return PXR_NS::GfVec4f(rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]);
+}
+
+// With Bake To Texture on, a mesh with UVs of its own keeps them and reads the projection from
+// UDIM tiles baked through them; off, the projection is baked to UVs written over them.
+TEST_F(USDWriteProjectionTest, BakeToTextureBakesAMeshWithItsOwnUVsToUdimTiles)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString source = tmp.path() + QString::fromUtf8("/source.usda");
+    {
+        const PXR_NS::UsdStageRefPtr file = PXR_NS::UsdStage::CreateNew(source.toStdString());
+        ASSERT_TRUE(bool(file));
+        defineUdimBox(file, "/Box");
+        ASSERT_TRUE(file->GetRootLayer()->Save());
+    }
+    PXR_NS::VtVec2fArray authored;
+    {
+        const PXR_NS::UsdStageRefPtr file = PXR_NS::UsdStage::Open(source.toStdString());
+        ASSERT_TRUE(bool(file));
+        ASSERT_TRUE(PXR_NS::UsdGeomPrimvarsAPI(file->GetPrimAtPath(PXR_NS::SdfPath("/Box"))).GetPrimvar(PXR_NS::TfToken("st")).ComputeFlattened(&authored));
+        ASSERT_EQ((std::size_t)24, authored.size());
+    }
+    NodePtr assign = createHeldAssignOf(source, "/Box");
+    ASSERT_TRUE(bool(assign));
+    KnobColor* colour = getKnob<KnobColor>(plate, kConstantParamColor);
+    ASSERT_NE(colour, nullptr);
+    const double plateColour[4] = { 0.25, 0.5, 0.75, 0.5 };
+    for (int c = 0; c < 4; ++c) {
+        colour->setValue(plateColour[c], ViewSpec::all(), c);
+    }
+    getKnob<KnobChoice>(projector, kUSDProject3DParamOutside)->setValue((int)USDProject3D::eOutsideBlack);
+
+    const int resolution = 64;
+    for (const bool bake : { false, true }) {
+        const char* what = bake ? "on" : "off";
+        const QString dir = tmp.path() + QString::fromUtf8(bake ? "/on" : "/off");
+        ASSERT_TRUE(QDir().mkpath(dir));
+        const QString path = dir + QString::fromUtf8("/scene.usda");
+        NodePtr writer = createWriter(assign, path, USDWrite::eExportModeFlattened, 1, 3);
+        ASSERT_TRUE(writer && getWriter(writer));
+        KnobBool* bakeToTexture = getKnob<KnobBool>(writer, kUSDWriteParamBakeToTexture);
+        KnobOutputFile* bakeTexturePath = getKnob<KnobOutputFile>(writer, kUSDWriteParamBakeTexturePath);
+        KnobChoice* bakeGrouping = getKnob<KnobChoice>(writer, kUSDWriteParamBakeGrouping);
+        KnobInt* bakeResolution = getKnob<KnobInt>(writer, kUSDWriteParamBakeResolution);
+        ASSERT_NE(bakeToTexture, nullptr);
+        ASSERT_NE(bakeTexturePath, nullptr);
+        ASSERT_NE(bakeGrouping, nullptr);
+        ASSERT_NE(bakeResolution, nullptr);
+        EXPECT_EQ(std::string("Bake To Texture"), bakeToTexture->getLabel());
+        EXPECT_EQ(std::string("Bake Texture Path"), bakeTexturePath->getLabel());
+        EXPECT_EQ(std::string("Bake Grouping"), bakeGrouping->getLabel());
+        EXPECT_EQ(std::string("Bake Resolution"), bakeResolution->getLabel());
+        EXPECT_FALSE(bakeToTexture->getValue());
+        EXPECT_EQ(std::string("<file>_textures/<group>/proj.<UDIM>.exr"), bakeTexturePath->getValue());
+        EXPECT_EQ((int)USDWrite::eBakeGroupingPerMesh, bakeGrouping->getValue());
+        EXPECT_EQ(2, bakeGrouping->getNumEntries());
+        EXPECT_FALSE(bakeTexturePath->getHintToolTip().empty());
+        EXPECT_FALSE(bakeGrouping->getHintToolTip().empty());
+        EXPECT_FALSE(bakeTexturePath->isEnabled(0));
+        EXPECT_FALSE(bakeGrouping->isEnabled(0));
+        EXPECT_FALSE(bakeResolution->isEnabled(0));
+        bakeToTexture->setValue(bake);
+        EXPECT_EQ(bake, bakeTexturePath->isEnabled(0)) << what;
+        EXPECT_EQ(bake, bakeGrouping->isEnabled(0)) << what;
+        EXPECT_EQ(bake, bakeResolution->isEnabled(0)) << what;
+        bakeResolution->setValue(resolution);
+
+        ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 3)) << what;
+        const QString message = messageOf(writer);
+        const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(path.toStdString());
+        ASSERT_TRUE(bool(stage)) << what;
+        const PXR_NS::UsdPrim box = stage->GetPrimAtPath(PXR_NS::SdfPath("/Box"));
+        ASSERT_TRUE(bool(box)) << what;
+        const PXR_NS::UsdGeomPrimvar st = PXR_NS::UsdGeomPrimvarsAPI(box).GetPrimvar(PXR_NS::TfToken("st"));
+        ASSERT_TRUE(bool(st)) << what;
+        EXPECT_EQ((std::size_t)0, st.GetAttr().GetNumTimeSamples()) << what;
+        PXR_NS::VtVec2fArray uvs;
+        ASSERT_TRUE(st.ComputeFlattened(&uvs)) << what;
+        const QString tile1001 = dir + QString::fromUtf8("/scene.usda_textures/Box/proj.1001.exr");
+        const QString tile1002 = dir + QString::fromUtf8("/scene.usda_textures/Box/proj.1002.exr");
+
+        if (!bake) {
+            EXPECT_NE(authored, uvs) << "the projection's UVs replace the box's own";
+            EXPECT_FALSE(QFileInfo::exists(tile1001));
+            EXPECT_FALSE(QFileInfo::exists(tile1002));
+            bakeToTexture->setValue(true);
+            EXPECT_TRUE(bakeTexturePath->isEnabled(0));
+            EXPECT_TRUE(bakeResolution->isEnabled(0));
+            bakeToTexture->setValue(false);
+            EXPECT_FALSE(bakeTexturePath->isEnabled(0));
+            EXPECT_FALSE(bakeResolution->isEnabled(0));
+            continue;
+        }
+
+        EXPECT_EQ(authored, uvs) << "the box's own UVs are written as they were";
+        EXPECT_FALSE(message.contains(QString::fromUtf8("behind"))) << message.toStdString();
+        EXPECT_EQ(QStringList() << QString::fromUtf8("proj.1001.exr") << QString::fromUtf8("proj.1002.exr"),
+                  fileNames(dir + QString::fromUtf8("/scene.usda_textures/Box")));
+
+        // The plate's pixels are premultiplied, so the files hold their straight colour with the alpha, which the surface reads as opacity.
+        const double expectedTexel[4] = { plateColour[0] / plateColour[3], plateColour[1] / plateColour[3], plateColour[2] / plateColour[3], plateColour[3] };
+        const PXR_NS::GfVec4f front = bakedTexel(tile1001, resolution, resolution * 3 / 4, resolution * 3 / 4);
+        for (int c = 0; c < 4; ++c) {
+            EXPECT_NEAR(expectedTexel[c], front[c], 1e-3f) << "channel " << c;
+        }
+        // Behind the projector, Outside Black.
+        const PXR_NS::GfVec4f back = bakedTexel(tile1002, resolution, resolution / 2, resolution / 2);
+        EXPECT_NEAR(0.f, back[0], 1e-5f);
+        EXPECT_NEAR(0.f, back[1], 1e-5f);
+        EXPECT_NEAR(0.f, back[2], 1e-5f);
+        EXPECT_NEAR(1.f, back[3], 1e-5f);
+
+        const PXR_NS::UsdShadeMaterial material = PXR_NS::UsdShadeMaterialBindingAPI(box).ComputeBoundMaterial();
+        ASSERT_TRUE(bool(material));
+        const PXR_NS::UsdShadeShader surface = material.ComputeSurfaceSource();
+        ASSERT_TRUE(bool(surface));
+        PXR_NS::TfToken id;
+        ASSERT_TRUE(surface.GetShaderId(&id));
+        EXPECT_EQ(std::string("UsdPreviewSurface"), id.GetString());
+        PXR_NS::UsdShadeConnectableAPI texture;
+        PXR_NS::TfToken sourceName;
+        PXR_NS::UsdShadeAttributeType sourceType;
+        ASSERT_TRUE(surface.GetInput(PXR_NS::TfToken("emissiveColor")).GetConnectedSource(&texture, &sourceName, &sourceType));
+        EXPECT_EQ(std::string("rgb"), sourceName.GetString());
+        const PXR_NS::UsdShadeShader textureShader(texture.GetPrim());
+        PXR_NS::SdfAssetPath file;
+        ASSERT_TRUE(textureShader.GetInput(PXR_NS::TfToken("file")).Get(&file));
+        EXPECT_EQ(std::string("./scene.usda_textures/Box/proj.<UDIM>.exr"), file.GetAssetPath());
+        EXPECT_EQ((std::size_t)0, textureShader.GetInput(PXR_NS::TfToken("file")).GetAttr().GetNumTimeSamples());
+        PXR_NS::UsdShadeConnectableAPI reader;
+        ASSERT_TRUE(textureShader.GetInput(PXR_NS::TfToken("st")).GetConnectedSource(&reader, &sourceName, &sourceType));
+        std::string varname;
+        ASSERT_TRUE(PXR_NS::UsdShadeShader(reader.GetPrim()).GetInput(PXR_NS::TfToken("varname")).Get(&varname));
+        EXPECT_EQ(std::string("st"), varname);
+        expectNoProjectionData(dir, what);
+    }
+}
+
+// Two meshes under one projection, so bound to one material, both laid out over tile 1001. Per
+// Mesh, each bakes files of its own, read by a material of its own: the box facing the projector
+// holds the plate, the one wholly behind it Outside Black. Per Material, they bake into one set
+// named after the material, which reads it.
+TEST_F(USDWriteProjectionTest, BakeGroupingBakesEachMeshOrEachMaterialIntoFilesOfItsOwn)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString source = tmp.path() + QString::fromUtf8("/source.usda");
+    {
+        const PXR_NS::UsdStageRefPtr file = PXR_NS::UsdStage::CreateNew(source.toStdString());
+        ASSERT_TRUE(bool(file));
+        defineUdimBox(file, "/Box");
+        PXR_NS::UsdGeomXform::Define(file, PXR_NS::SdfPath("/Far"));
+        defineUdimBox(file, "/Far/Box", 10.f);
+        ASSERT_TRUE(file->GetRootLayer()->Save());
+    }
+    NodePtr assign = createHeldAssignOf(source, "/Box /Far/Box");
+    ASSERT_TRUE(bool(assign));
+    KnobColor* colour = getKnob<KnobColor>(plate, kConstantParamColor);
+    ASSERT_NE(colour, nullptr);
+    const double plateColour[4] = { 0.25, 0.5, 0.75, 0.5 };
+    for (int c = 0; c < 4; ++c) {
+        colour->setValue(plateColour[c], ViewSpec::all(), c);
+    }
+    getKnob<KnobChoice>(projector, kUSDProject3DParamOutside)->setValue((int)USDProject3D::eOutsideBlack);
+
+    const auto fileOf = [](const PXR_NS::UsdShadeMaterial& material) {
+        const PXR_NS::UsdShadeShader surface = material.ComputeSurfaceSource();
+        PXR_NS::UsdShadeConnectableAPI texture;
+        PXR_NS::TfToken sourceName;
+        PXR_NS::UsdShadeAttributeType sourceType;
+        PXR_NS::SdfAssetPath file;
+        if (surface && surface.GetInput(PXR_NS::TfToken("emissiveColor")).GetConnectedSource(&texture, &sourceName, &sourceType)) {
+            PXR_NS::UsdShadeShader(texture.GetPrim()).GetInput(PXR_NS::TfToken("file")).Get(&file);
+        }
+
+        return file.GetAssetPath();
+    };
+    const int resolution = 64;
+    for (const bool perMaterial : { false, true }) {
+        const char* what = perMaterial ? "per material" : "per mesh";
+        const QString dir = tmp.path() + QString::fromUtf8(perMaterial ? "/material" : "/mesh");
+        ASSERT_TRUE(QDir().mkpath(dir));
+        const QString path = dir + QString::fromUtf8("/scene.usda");
+        NodePtr writer = createWriter(assign, path, USDWrite::eExportModeFlattened, 1, 3);
+        ASSERT_TRUE(writer && getWriter(writer));
+        KnobBool* bakeToTexture = getKnob<KnobBool>(writer, kUSDWriteParamBakeToTexture);
+        KnobChoice* bakeGrouping = getKnob<KnobChoice>(writer, kUSDWriteParamBakeGrouping);
+        KnobInt* bakeResolution = getKnob<KnobInt>(writer, kUSDWriteParamBakeResolution);
+        ASSERT_NE(bakeToTexture, nullptr);
+        ASSERT_NE(bakeGrouping, nullptr);
+        ASSERT_NE(bakeResolution, nullptr);
+        bakeToTexture->setValue(true);
+        bakeGrouping->setValue((int)(perMaterial ? USDWrite::eBakeGroupingPerMaterial : USDWrite::eBakeGroupingPerMesh));
+        bakeResolution->setValue(resolution);
+
+        ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 3)) << what << ": " << messageOf(writer).toStdString();
+        const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(path.toStdString());
+        ASSERT_TRUE(bool(stage)) << what;
+        const auto materialOf = [&stage](const char* prim) {
+            return PXR_NS::UsdShadeMaterialBindingAPI(stage->GetPrimAtPath(PXR_NS::SdfPath(prim))).ComputeBoundMaterial();
+        };
+        const PXR_NS::UsdShadeMaterial facing = materialOf("/Box");
+        const PXR_NS::UsdShadeMaterial behind = materialOf("/Far/Box");
+        ASSERT_TRUE(bool(facing)) << what;
+        ASSERT_TRUE(bool(behind)) << what;
+        const QDir textures(dir + QString::fromUtf8("/scene.usda_textures"));
+        const QStringList tiles = QStringList() << QString::fromUtf8("proj.1001.exr") << QString::fromUtf8("proj.1002.exr");
+
+        if (perMaterial) {
+            EXPECT_EQ(facing.GetPath(), behind.GetPath());
+            const QString folder = QString::fromStdString(facing.GetPath().GetString().substr(1)).replace(QLatin1Char('/'), QLatin1Char('_'));
+            EXPECT_EQ(QStringList() << folder, textures.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name));
+            EXPECT_EQ(tiles, fileNames(textures.filePath(folder)));
+            EXPECT_EQ("./scene.usda_textures/" + folder.toStdString() + "/proj.<UDIM>.exr", fileOf(facing));
+            expectNoProjectionData(dir, what);
+            continue;
+        }
+
+        EXPECT_EQ(QStringList() << QString::fromUtf8("Box") << QString::fromUtf8("Far_Box"), textures.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name));
+        EXPECT_EQ(tiles, fileNames(textures.filePath(QString::fromUtf8("Box"))));
+        EXPECT_EQ(tiles, fileNames(textures.filePath(QString::fromUtf8("Far_Box"))));
+        // The plate's pixels are premultiplied, so the files hold their straight colour with the alpha.
+        const double expectedTexel[4] = { plateColour[0] / plateColour[3], plateColour[1] / plateColour[3], plateColour[2] / plateColour[3], plateColour[3] };
+        const PXR_NS::GfVec4f front = bakedTexel(textures.filePath(QString::fromUtf8("Box/proj.1001.exr")), resolution, resolution * 3 / 4, resolution * 3 / 4);
+        for (int c = 0; c < 4; ++c) {
+            EXPECT_NEAR(expectedTexel[c], front[c], 1e-3f) << "channel " << c;
+        }
+        const PXR_NS::GfVec4f hidden = bakedTexel(textures.filePath(QString::fromUtf8("Far_Box/proj.1001.exr")), resolution, resolution * 3 / 4, resolution * 3 / 4);
+        EXPECT_NEAR(0.f, hidden[0], 1e-5f);
+        EXPECT_NEAR(0.f, hidden[1], 1e-5f);
+        EXPECT_NEAR(0.f, hidden[2], 1e-5f);
+        EXPECT_NEAR(1.f, hidden[3], 1e-5f);
+
+        EXPECT_NE(facing.GetPath(), behind.GetPath());
+        EXPECT_NE(std::string::npos, facing.GetPath().GetName().find("_Box_bakedTexture")) << facing.GetPath().GetString();
+        EXPECT_EQ(std::string::npos, facing.GetPath().GetName().find("Far")) << facing.GetPath().GetString();
+        EXPECT_NE(std::string::npos, behind.GetPath().GetName().find("_Far_Box_bakedTexture")) << behind.GetPath().GetString();
+        EXPECT_EQ(std::string("./scene.usda_textures/Box/proj.<UDIM>.exr"), fileOf(facing));
+        EXPECT_EQ(std::string("./scene.usda_textures/Far_Box/proj.<UDIM>.exr"), fileOf(behind));
+        expectNoProjectionData(dir, what);
+    }
+}
+
+// An ancestor binding the projection's material strongerThanDescendants would still win over the
+// baked mesh's own binding, so the baked mesh is taken by a collection binding on that ancestor,
+// and its sibling without UVs of its own keeps the ancestor's binding. A collection of the same
+// name already on the ancestor keeps its members out of that binding.
+TEST_F(USDWriteProjectionTest, ABakedMeshBeatsAnAncestorBindingStrongerThanItsDescendants)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString source = tmp.path() + QString::fromUtf8("/source.usda");
+    // Authors the scene at path with /Group binding bound strongerThanDescendants when it is not empty,
+    // and a collection named collision on /Group holding the unbaked quad when that is not empty.
+    const auto author = [](const QString& path, const std::string& bound, const std::string& collision) {
+        const PXR_NS::UsdStageRefPtr file = PXR_NS::UsdStage::CreateNew(path.toStdString());
+        ASSERT_TRUE(bool(file));
+        const PXR_NS::UsdGeomXform group = PXR_NS::UsdGeomXform::Define(file, PXR_NS::SdfPath("/Group"));
+        defineUdimBox(file, "/Group/Box");
+        defineFrameQuad(file, "/Group/Quad").CreatePointsAttr().Set(framePoints(0.f));
+        if (!bound.empty()) {
+            const PXR_NS::UsdShadeMaterial material(file->DefinePrim(PXR_NS::SdfPath(bound), PXR_NS::TfToken("Material")));
+            ASSERT_TRUE(PXR_NS::UsdShadeMaterialBindingAPI::Apply(group.GetPrim()).Bind(material, PXR_NS::UsdShadeTokens->strongerThanDescendants));
+        }
+        if (!collision.empty()) {
+            const PXR_NS::UsdCollectionAPI taken = PXR_NS::UsdCollectionAPI::Apply(group.GetPrim(), PXR_NS::TfToken(collision));
+            ASSERT_TRUE(taken.CreateIncludesRel().AddTarget(PXR_NS::SdfPath("/Group/Quad")));
+        }
+        ASSERT_TRUE(file->GetRootLayer()->Save());
+    };
+    author(source, std::string(), std::string());
+    NodePtr reader;
+    NodePtr assign = createHeldAssignOf(source, "/Group/Box", &reader);
+    ASSERT_TRUE(bool(assign));
+    ASSERT_TRUE(bool(reader));
+
+    // The projection's material has the path the project's scope gives it, which only the scene knows.
+    const QString probePath = tmp.path() + QString::fromUtf8("/probe.usda");
+    NodePtr probe = createWriter(assign, probePath, USDWrite::eExportModeFlattened, 1, 3);
+    ASSERT_TRUE(probe && getWriter(probe));
+    ASSERT_EQ(eStatusOK, writeOffMainThread(probe, 1, 3)) << messageOf(probe).toStdString();
+    const PXR_NS::UsdStageRefPtr probed = PXR_NS::UsdStage::Open(probePath.toStdString());
+    ASSERT_TRUE(bool(probed));
+    std::string projectionMaterial;
+    for (const PXR_NS::UsdPrim& prim : probed->Traverse()) {
+        if (projectionMaterial.empty() && prim.IsA<PXR_NS::UsdShadeMaterial>()) {
+            projectionMaterial = prim.GetPath().GetString();
+        }
+    }
+    ASSERT_FALSE(projectionMaterial.empty());
+
+    std::string bakedName;
+    for (const bool collide : { false, true }) {
+        const QString scene = tmp.path() + QString::fromUtf8(collide ? "/collide.usda" : "/bound.usda");
+        author(scene, projectionMaterial, collide ? bakedName : std::string());
+        getKnob<KnobFile>(reader, kUSDReadParamFile)->setValue(scene.toStdString());
+
+        const QString path = tmp.path() + QString::fromUtf8(collide ? "/out_collide.usda" : "/out.usda");
+        NodePtr writer = createWriter(assign, path, USDWrite::eExportModeFlattened, 1, 3);
+        ASSERT_TRUE(writer && getWriter(writer));
+        getKnob<KnobBool>(writer, kUSDWriteParamBakeToTexture)->setValue(true);
+        getKnob<KnobInt>(writer, kUSDWriteParamBakeResolution)->setValue(64);
+
+        ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 3)) << collide << ": " << messageOf(writer).toStdString();
+        const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(path.toStdString());
+        ASSERT_TRUE(bool(stage)) << collide;
+        const PXR_NS::UsdShadeMaterialBindingAPI groupBinding(stage->GetPrimAtPath(PXR_NS::SdfPath("/Group")));
+        ASSERT_TRUE(bool(groupBinding.GetDirectBindingRel())) << collide;
+        EXPECT_EQ(PXR_NS::UsdShadeTokens->strongerThanDescendants, PXR_NS::UsdShadeMaterialBindingAPI::GetMaterialBindingStrength(groupBinding.GetDirectBindingRel())) << collide;
+        const PXR_NS::UsdShadeMaterial group = groupBinding.ComputeBoundMaterial();
+        const PXR_NS::UsdShadeMaterial box = PXR_NS::UsdShadeMaterialBindingAPI(stage->GetPrimAtPath(PXR_NS::SdfPath("/Group/Box"))).ComputeBoundMaterial();
+        const PXR_NS::UsdShadeMaterial quad = PXR_NS::UsdShadeMaterialBindingAPI(stage->GetPrimAtPath(PXR_NS::SdfPath("/Group/Quad"))).ComputeBoundMaterial();
+        ASSERT_TRUE(bool(group)) << collide;
+        ASSERT_TRUE(bool(box)) << collide;
+        ASSERT_TRUE(bool(quad)) << collide;
+        EXPECT_NE(group.GetPath(), box.GetPath()) << collide;
+        EXPECT_NE(std::string::npos, box.GetPath().GetName().find("_bakedTexture")) << box.GetPath().GetString();
+        EXPECT_EQ(group.GetPath(), quad.GetPath()) << collide;
+        bakedName = box.GetPath().GetName();
+    }
+}
+
+// A relative Bake Texture Path is relative to File's folder, and the exported scene refers to the
+// files relative to itself or by their absolute path as Asset Paths says.
+TEST_F(USDWriteProjectionTest, BakedTexturesFollowAssetPaths)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString source = tmp.path() + QString::fromUtf8("/source.usda");
+    {
+        const PXR_NS::UsdStageRefPtr file = PXR_NS::UsdStage::CreateNew(source.toStdString());
+        ASSERT_TRUE(bool(file));
+        defineUdimBox(file, "/Box");
+        ASSERT_TRUE(file->GetRootLayer()->Save());
+    }
+    NodePtr assign = createHeldAssignOf(source, "/Box");
+    ASSERT_TRUE(bool(assign));
+
+    for (const bool absolute : { false, true }) {
+        const char* what = absolute ? "absolute" : "relative";
+        const QString dir = QDir::cleanPath(tmp.path() + QString::fromUtf8(absolute ? "/absolute/usd" : "/relative/usd"));
+        ASSERT_TRUE(QDir().mkpath(dir));
+        const QString path = dir + QString::fromUtf8("/scene.usda");
+        NodePtr writer = createWriter(assign, path, USDWrite::eExportModeFlattened, 1, 1);
+        ASSERT_TRUE(writer && getWriter(writer));
+        KnobBool* bakeToTexture = getKnob<KnobBool>(writer, kUSDWriteParamBakeToTexture);
+        KnobOutputFile* bakeTexturePath = getKnob<KnobOutputFile>(writer, kUSDWriteParamBakeTexturePath);
+        KnobInt* bakeResolution = getKnob<KnobInt>(writer, kUSDWriteParamBakeResolution);
+        KnobChoice* pathMode = getKnob<KnobChoice>(writer, kUSDWriteParamPathMode);
+        ASSERT_NE(bakeToTexture, nullptr);
+        ASSERT_NE(bakeTexturePath, nullptr);
+        ASSERT_NE(bakeResolution, nullptr);
+        ASSERT_NE(pathMode, nullptr);
+        bakeToTexture->setValue(true);
+        bakeTexturePath->setValue("../textures/<group>/proj.<UDIM>.exr");
+        bakeResolution->setValue(16);
+        pathMode->setValue((int)(absolute ? USDWrite::ePathModeAbsolute : USDWrite::ePathModeRelative));
+
+        ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 1)) << what << ": " << messageOf(writer).toStdString();
+        const QString textures = QDir::cleanPath(dir + QString::fromUtf8("/../textures/Box"));
+        EXPECT_EQ(QStringList() << QString::fromUtf8("proj.1001.exr") << QString::fromUtf8("proj.1002.exr"), fileNames(textures)) << what;
+
+        const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(path.toStdString());
+        ASSERT_TRUE(bool(stage)) << what;
+        const PXR_NS::UsdShadeMaterial material = PXR_NS::UsdShadeMaterialBindingAPI(stage->GetPrimAtPath(PXR_NS::SdfPath("/Box"))).ComputeBoundMaterial();
+        ASSERT_TRUE(bool(material)) << what;
+        const PXR_NS::UsdShadeShader surface = material.ComputeSurfaceSource();
+        ASSERT_TRUE(bool(surface)) << what;
+        PXR_NS::UsdShadeConnectableAPI texture;
+        PXR_NS::TfToken sourceName;
+        PXR_NS::UsdShadeAttributeType sourceType;
+        ASSERT_TRUE(surface.GetInput(PXR_NS::TfToken("emissiveColor")).GetConnectedSource(&texture, &sourceName, &sourceType)) << what;
+        PXR_NS::SdfAssetPath file;
+        ASSERT_TRUE(PXR_NS::UsdShadeShader(texture.GetPrim()).GetInput(PXR_NS::TfToken("file")).Get(&file)) << what;
+        const std::string expected = absolute ? (textures + QString::fromUtf8("/proj.<UDIM>.exr")).toStdString() : std::string("../textures/Box/proj.<UDIM>.exr");
+        EXPECT_EQ(expected, file.GetAssetPath()) << what;
+    }
+}
+
+// The Bake To Texture settings are part of the background export check: a bad Bake Texture Path
+// is the node's error before anything renders it, and it clears as soon as the path is fixed or
+// Bake To Texture is turned off.
+TEST_F(USDWriteProjectionTest, ABadBakeTexturePathIsTheNodesErrorBeforeARender)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString source = tmp.path() + QString::fromUtf8("/source.usda");
+    {
+        const PXR_NS::UsdStageRefPtr file = PXR_NS::UsdStage::CreateNew(source.toStdString());
+        ASSERT_TRUE(bool(file));
+        defineUdimBox(file, "/Box");
+        ASSERT_TRUE(file->GetRootLayer()->Save());
+    }
+    NodePtr assign = createHeldAssignOf(source, "/Box");
+    ASSERT_TRUE(bool(assign));
+
+    const QString dir = tmp.path() + QString::fromUtf8("/out");
+    NodePtr writer = createWriter(assign, dir + QString::fromUtf8("/scene.usda"), USDWrite::eExportModeFlattened, 1, 1);
+    ASSERT_TRUE(writer && getWriter(writer));
+    KnobBool* bakeToTexture = getKnob<KnobBool>(writer, kUSDWriteParamBakeToTexture);
+    KnobOutputFile* bakeTexturePath = getKnob<KnobOutputFile>(writer, kUSDWriteParamBakeTexturePath);
+    ASSERT_NE(bakeToTexture, nullptr);
+    ASSERT_NE(bakeTexturePath, nullptr);
+
+    const auto pumpUntil = [](const std::function<bool()>& condition) {
+        const std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (!condition() && (std::chrono::steady_clock::now() < end)) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+
+        return condition();
+    };
+    const auto shown = [&writer]() {
+        return writer->hasPersistentMessage() ? messageOf(writer) : QString();
+    };
+    const auto showsUdimError = [&shown]() {
+        return shown().contains(QString::fromUtf8("no <UDIM> token"));
+    };
+
+    bakeTexturePath->setValue("<file>_textures/<group>/proj.exr");
+    bakeToTexture->setValue(true);
+    ASSERT_TRUE(pumpUntil(showsUdimError)) << shown().toStdString();
+    EXPECT_TRUE(shown().contains(dir + QString::fromUtf8("/scene.usda_textures/<group>/proj.exr"))) << shown().toStdString();
+    EXPECT_EQ(0u, getWriter(writer)->getWriteCount());
+    EXPECT_FALSE(QFileInfo::exists(dir));
+
+    bakeTexturePath->setValue("<file>_textures/<group>/proj.<UDIM>.exr");
+    EXPECT_TRUE(pumpUntil([&writer]() { return !writer->hasPersistentMessage(); })) << shown().toStdString();
+
+    bakeTexturePath->setValue("<file>_textures/<group>/proj.<UDIM>.tif");
+    ASSERT_TRUE(pumpUntil([&shown]() { return shown().contains(QString::fromUtf8("not an OpenEXR file name")); })) << shown().toStdString();
+    bakeToTexture->setValue(false);
+    EXPECT_TRUE(pumpUntil([&writer]() { return !writer->hasPersistentMessage(); })) << shown().toStdString();
+
+    bakeTexturePath->setValue("<file>_textures/<group>/proj.exr");
+    bakeToTexture->setValue(true);
+    ASSERT_TRUE(pumpUntil(showsUdimError)) << shown().toStdString();
+    EXPECT_EQ(eStatusFailed, writeOffMainThread(writer, 1, 1));
+    EXPECT_TRUE(showsUdimError()) << shown().toStdString();
+    EXPECT_EQ(0u, getWriter(writer)->getWriteCount());
+    EXPECT_FALSE(QFileInfo::exists(dir + QString::fromUtf8("/scene.usda")));
+}
+
+// The default Bake Texture Path is named after the whole file name, as live textures are, so that
+// outputs differing only in their extension bake into folders of their own.
+TEST_F(USDWriteProjectionTest, OutputsSharingAFolderKeepTheirBakesApart)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString source = tmp.path() + QString::fromUtf8("/source.usda");
+    {
+        const PXR_NS::UsdStageRefPtr file = PXR_NS::UsdStage::CreateNew(source.toStdString());
+        ASSERT_TRUE(bool(file));
+        defineUdimBox(file, "/Box");
+        ASSERT_TRUE(file->GetRootLayer()->Save());
+    }
+    NodePtr assign = createHeldAssignOf(source, "/Box");
+    ASSERT_TRUE(bool(assign));
+
+    const QString dir = tmp.path() + QString::fromUtf8("/out");
+    const QStringList tiles = QStringList() << QString::fromUtf8("proj.1001.exr") << QString::fromUtf8("proj.1002.exr");
+    for (const char* name : { "scene.usda", "scene.usdc" }) {
+        const QString path = dir + QLatin1Char('/') + QString::fromUtf8(name);
+        NodePtr writer = createWriter(assign, path, USDWrite::eExportModeFlattened, 1, 1);
+        ASSERT_TRUE(writer && getWriter(writer)) << name;
+        KnobBool* bakeToTexture = getKnob<KnobBool>(writer, kUSDWriteParamBakeToTexture);
+        KnobInt* bakeResolution = getKnob<KnobInt>(writer, kUSDWriteParamBakeResolution);
+        ASSERT_NE(bakeToTexture, nullptr);
+        ASSERT_NE(bakeResolution, nullptr);
+        bakeToTexture->setValue(true);
+        bakeResolution->setValue(16);
+        ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 1)) << name << ": " << messageOf(writer).toStdString();
+
+        const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(path.toStdString());
+        ASSERT_TRUE(bool(stage)) << name;
+        const PXR_NS::UsdShadeMaterial material = PXR_NS::UsdShadeMaterialBindingAPI(stage->GetPrimAtPath(PXR_NS::SdfPath("/Box"))).ComputeBoundMaterial();
+        ASSERT_TRUE(bool(material)) << name;
+        const PXR_NS::UsdShadeShader surface = material.ComputeSurfaceSource();
+        ASSERT_TRUE(bool(surface)) << name;
+        PXR_NS::UsdShadeConnectableAPI texture;
+        PXR_NS::TfToken sourceName;
+        PXR_NS::UsdShadeAttributeType sourceType;
+        ASSERT_TRUE(surface.GetInput(PXR_NS::TfToken("emissiveColor")).GetConnectedSource(&texture, &sourceName, &sourceType)) << name;
+        PXR_NS::SdfAssetPath file;
+        ASSERT_TRUE(PXR_NS::UsdShadeShader(texture.GetPrim()).GetInput(PXR_NS::TfToken("file")).Get(&file)) << name;
+        EXPECT_EQ("./" + std::string(name) + "_textures/Box/proj.<UDIM>.exr", file.GetAssetPath());
+    }
+    EXPECT_EQ(tiles, exrNames(dir + QString::fromUtf8("/scene.usda_textures/Box")));
+    EXPECT_EQ(tiles, exrNames(dir + QString::fromUtf8("/scene.usdc_textures/Box")));
+    EXPECT_FALSE(QFileInfo::exists(dir + QString::fromUtf8("/scene_textures")));
+}
+
 TEST_F(USDWriteProjectionTest, ASkinnedMeshBakesOneSetOfUVsFromItsSkinnedPointsAtTheHold)
 {
     QTemporaryDir tmp;
@@ -2040,7 +2961,7 @@ TEST_F(USDWriteProjectionTest, AnOverscanPlateBakesUVsSpanningItsFormat)
     EXPECT_NEAR(2200.f / 2400.f, bounds.second[0], 1e-4f);
     EXPECT_NEAR(1100.f / 1200.f, bounds.second[1], 1e-4f);
     // The exported texture holds the whole data window, overscan included.
-    EXPECT_EQ(std::make_pair(2400, 1200), sizeOf(tmp.path() + QString::fromUtf8("/scene_textures/Plate1_rgba.exr")));
+    EXPECT_EQ(std::make_pair(2400, 1200), sizeOf(tmp.path() + QString::fromUtf8("/scene.usda_textures/Plate1_rgba.exr")));
 }
 
 TEST_F(USDWriteTest, ExportsCarryNoNatronCustomData)

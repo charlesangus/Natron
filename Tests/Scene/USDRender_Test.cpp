@@ -849,6 +849,113 @@ TEST_F(USDRenderNodeTest, ThePrimsResolutionIsTheFormat)
 }
 
 namespace {
+struct DisplaySourceAnswer {
+    bool offered = false;
+    int sceneInput = -1;
+    bool hasCamera = false;
+    // The camera found on the node's input scene at frame 1 with loadSet's payloads.
+    std::string cameraPath;
+    bool bound = false;
+};
+
+// What the node's display hook says at frame 1, asked off the main thread as the viewer does.
+DisplaySourceAnswer
+displaySourceOffTheMainThread(const EffectInstance* effect,
+                              const SceneLoadSetPtr& loadSet = std::make_shared<const SceneLoadSet>(SceneLoadSet::none()))
+{
+    return std::async(std::launch::async, [effect, loadSet]() {
+        DisplaySourceAnswer answer;
+        SceneDisplaySource source;
+        source.sceneInput = -1;
+        answer.offered = effect->getSceneDisplaySource(1., ViewIdx(0), &source);
+        answer.sceneInput = source.sceneInput;
+        answer.hasCamera = bool(source.camera);
+        answer.bound = source.bindOutput.has_value();
+        const EffectInstancePtr input = effect->getInput(0);
+        ScenePayload scene;
+        std::string error;
+        const U64 contextId = SceneEvaluationContext::makeId();
+        if (input && (input->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0), SceneEvaluationContext(contextId, loadSet)), &scene, &error) != EffectInstance::eRenderRoIRetCodeOk)) {
+            ADD_FAILURE() << error;
+        }
+        EffectInstance::retireSceneContextId(contextId);
+        if (source.camera) {
+            answer.cameraPath = source.camera(scene, loadSet);
+        }
+
+        return answer; }).get();
+}
+} // anonymous namespace
+
+TEST_F(USDRenderNodeTest, TheDisplaySourceCameraIsTheSettingsPrimsWithoutARender)
+{
+    NodePtr settings;
+    NodePtr node = createRender(kFixture, &settings);
+    ASSERT_TRUE(node != nullptr);
+    ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, "/World/Cam2", kWidth, kHeight));
+    const DisplaySourceAnswer answer = displaySourceOffTheMainThread(node->getEffectInstance().get());
+    EXPECT_TRUE(answer.offered);
+    EXPECT_EQ(0, answer.sceneInput);
+    EXPECT_TRUE(answer.hasCamera);
+    EXPECT_EQ(std::string("/World/Cam2"), answer.cameraPath);
+    EXPECT_FALSE(answer.bound);
+
+    ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, "/World/Cam", kWidth, kHeight));
+    EXPECT_EQ(std::string("/World/Cam"), displaySourceOffTheMainThread(node->getEffectInstance().get()).cameraPath);
+}
+
+TEST_F(USDRenderNodeTest, TheDisplaySourceCameraWithoutASettingsPrimIsTheFirstCamera)
+{
+    NodePtr reader = createReader(kFixture);
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    ASSERT_TRUE(reader != nullptr);
+    ASSERT_TRUE(node != nullptr);
+    connectNodes(reader, node, 0, true);
+    const DisplaySourceAnswer answer = displaySourceOffTheMainThread(node->getEffectInstance().get());
+    EXPECT_TRUE(answer.offered);
+    EXPECT_EQ(0, answer.sceneInput);
+    EXPECT_EQ(std::string("/World/Cam"), answer.cameraPath);
+}
+
+TEST_F(USDRenderNodeTest, TheDisplaySourceWithoutAnInputHasNoCamera)
+{
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    ASSERT_TRUE(node != nullptr);
+    const DisplaySourceAnswer answer = displaySourceOffTheMainThread(node->getEffectInstance().get());
+    EXPECT_TRUE(answer.offered);
+    EXPECT_EQ(0, answer.sceneInput);
+    EXPECT_TRUE(answer.cameraPath.empty());
+    EXPECT_FALSE(answer.bound);
+}
+
+// The first camera of a render loading every payload may sit in a payload the load set leaves
+// unloaded: none is given then, rather than a later camera, and none is loaded to find it.
+TEST_F(USDRenderNodeTest, TheDisplaySourceCameraWaitsForAnUnloadedPayloadBeforeTheFirstCamera)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string setPath = (dir.path() + QString::fromUtf8("/set.usda")).toStdString();
+    const std::string rootPath = (dir.path() + QString::fromUtf8("/root.usda")).toStdString();
+    {
+        std::FILE* set = std::fopen(setPath.c_str(), "w");
+        ASSERT_TRUE(set != nullptr);
+        std::fputs("#usda 1.0\n(\n    defaultPrim = \"Set\"\n)\n\ndef Xform \"Set\"\n{\n    def Camera \"Cam\"\n    {\n    }\n}\n", set);
+        std::fclose(set);
+        std::FILE* root = std::fopen(rootPath.c_str(), "w");
+        ASSERT_TRUE(root != nullptr);
+        std::fputs("#usda 1.0\n\ndef Xform \"A\" (\n    prepend payload = @./set.usda@\n)\n{\n}\n\ndef Xform \"World\"\n{\n    def Camera \"Cam\"\n    {\n    }\n}\n", root);
+        std::fclose(root);
+    }
+    NodePtr reader = createReader(rootPath.c_str());
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    ASSERT_TRUE(reader != nullptr);
+    ASSERT_TRUE(node != nullptr);
+    connectNodes(reader, node, 0, true);
+    EXPECT_TRUE(displaySourceOffTheMainThread(node->getEffectInstance().get()).cameraPath.empty());
+    EXPECT_EQ(std::string("/A/Cam"), displaySourceOffTheMainThread(node->getEffectInstance().get(), SceneLoadSet::everything()).cameraPath);
+}
+
+namespace {
 // The region of definition of node at time as a viewer request reads it on a render thread: a playback
 // frame when playback is set, a request already cancelled when cancelled is. The interaction flag
 // makes it a viewer's request, the tree's root being node rather than a viewer.

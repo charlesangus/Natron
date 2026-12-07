@@ -998,6 +998,20 @@ Node::getStoredBaseContentHash() const
     return _imp->baseContentHash;
 }
 
+U64
+Node::computeContentHashOverInputs(const std::function<U64(const Node&)>& inputHash) const
+{
+    if (!_imp->effect) {
+        return 0;
+    }
+    (void)getContentHash();
+    HashInputs inputs;
+    getHashInputs(&inputs);
+    HashComputeScope computing;
+
+    return computeContentHash(0, inputs, &inputHash);
+}
+
 bool
 Node::isHashComputeInProgress()
 {
@@ -1865,6 +1879,7 @@ Node::getHashDependents(std::vector<NodePtr>* dependents,
         }
     }
     effect->appendExtraHashDependents(dependents);
+    appendOffGraphViewers(dependents);
     getHashLeafDependents(dependents, leaves);
 }
 
@@ -5500,6 +5515,7 @@ walkDownstreamUntil(const Node* start,
         return;
     }
     start->appendOutputsWithGroupRedirection(&outputs);
+    start->appendOffGraphViewers(&outputs);
     stack.insert(stack.end(), outputs.rbegin(), outputs.rend());
     while (!stack.empty()) {
         NodePtr node = std::move(stack.back());
@@ -5514,6 +5530,7 @@ walkDownstreamUntil(const Node* start,
         }
         outputs.clear();
         node->appendOutputsWithGroupRedirection(&outputs);
+        node->appendOffGraphViewers(&outputs);
         stack.insert(stack.end(), outputs.rbegin(), outputs.rend());
     }
 }
@@ -5865,8 +5882,62 @@ Node::abortCooksStaleAfterEditFindingOutputs(std::list<OutputEffectInstance*>* o
 bool
 Node::couldReachConnectedViewer() const
 {
-    // A walk downstream of any other node reaches a viewer only through that viewer's inputs.
-    return dynamic_cast<ViewerInstance*>(getEffectInstance().get()) || ViewerInstance::isAnyViewerConnected();
+    // A walk downstream of any other node reaches a viewer only through that viewer's inputs, or
+    // through a node one shows off the graph.
+    return dynamic_cast<ViewerInstance*>(getEffectInstance().get()) || ViewerInstance::isAnyViewerConnected() || _imp->hasOffGraphViewers.load();
+}
+
+void
+Node::addOffGraphViewer(const NodePtr& viewer)
+{
+    if (!viewer) {
+        return;
+    }
+    std::lock_guard<std::mutex> k(_imp->offGraphViewersMutex);
+    for (const NodeWPtr& registered : _imp->offGraphViewers) {
+        if (registered.lock() == viewer) {
+            return;
+        }
+    }
+    _imp->offGraphViewers.push_back(viewer);
+    _imp->hasOffGraphViewers.store(true);
+}
+
+void
+Node::removeOffGraphViewer(const Node* viewer)
+{
+    std::lock_guard<std::mutex> k(_imp->offGraphViewersMutex);
+    std::vector<NodeWPtr>& viewers = _imp->offGraphViewers;
+    const auto drops = [viewer](const NodeWPtr& registered) {
+        const NodePtr node = registered.lock();
+
+        return !node || (node.get() == viewer);
+    };
+    viewers.erase(std::remove_if(viewers.begin(), viewers.end(), drops), viewers.end());
+    _imp->hasOffGraphViewers.store(!viewers.empty());
+}
+
+void
+Node::appendOffGraphViewers(std::vector<NodePtr>* viewers) const
+{
+    if (!_imp->hasOffGraphViewers.load()) {
+        return;
+    }
+    std::vector<NodePtr> live;
+    {
+        std::lock_guard<std::mutex> k(_imp->offGraphViewersMutex);
+        for (const NodeWPtr& registered : _imp->offGraphViewers) {
+            if (NodePtr node = registered.lock()) {
+                live.push_back(std::move(node));
+            }
+        }
+    }
+    // A deleted viewer stays alive for its undo, out of the graph.
+    for (NodePtr& node : live) {
+        if (node->isActivated()) {
+            viewers->push_back(std::move(node));
+        }
+    }
 }
 
 void

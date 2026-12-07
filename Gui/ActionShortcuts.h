@@ -384,6 +384,9 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDMouseViewer3DMarquee "marquee"
 #define kShortcutDescMouseViewer3DMarquee "Marquee Select"
 
+#define kShortcutIDMouseViewer3DSetCloneSource "setCloneSource"
+#define kShortcutDescMouseViewer3DSetCloneSource "Set Clone Source"
+
 #define kShortcutIDActionViewer3DFrameSelection "frameSelection"
 #define kShortcutDescActionViewer3DFrameSelection "Frame Selection"
 
@@ -485,6 +488,9 @@ CLANG_DIAG_ON(uninitialized)
 
 #define kShortcutIDActionViewer3DCreateFromSelection "createNodeFromSelection"
 #define kShortcutDescActionViewer3DCreateFromSelection "Create Node from Selection"
+
+#define kShortcutIDActionViewer3DBakePaint "bakePaint"
+#define kShortcutDescActionViewer3DBakePaint "Bake Paint"
 
 #define kShortcutIDActionViewer3DDrawPassThrough "drawStatePassThrough"
 #define kShortcutDescActionViewer3DDrawPassThrough "Draw Pass Through"

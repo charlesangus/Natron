@@ -47,6 +47,7 @@
 
 #include <QDebug>
 
+#include "Engine/LargeBuffer.h"
 #include "Engine/Nodes/IO/OiioReadSupport.h"
 #include "Engine/Nodes/KnobReader.h"
 
@@ -353,7 +354,7 @@ namespace {
                    const RowSource& rowSource,
                    const CancelCheck& cancelled,
                    std::size_t bandBytes,
-                   std::vector<float>& band,
+                   LargeBuffer::Vector<float>& band,
                    std::string* error)
     {
         const OIIO::ImageSpec& spec = output.spec();
@@ -712,7 +713,7 @@ writeFile(const std::string& path,
     }
 
     const RowOrder order = rowOrderFor(*output, target);
-    std::vector<float> band;
+    LargeBuffer::Vector<float> band;
     for (int i = 0; i < partCount; ++i) {
         bool opened = false;
         {

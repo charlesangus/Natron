@@ -65,6 +65,7 @@
 #include <pxr/imaging/hd/sceneIndexObserver.h>
 #include <pxr/imaging/hd/sceneIndexPluginRegistry.h>
 #include <pxr/imaging/hdSt/textureUtils.h>
+#include <pxr/imaging/hdSt/tokens.h>
 #include <pxr/imaging/hdSt/udimTextureObject.h>
 #include <pxr/imaging/hgi/types.h>
 #include <pxr/imaging/hio/glslfx.h>
@@ -81,6 +82,7 @@
 
 #include "Engine/AppManager.h"
 #include "Engine/Nodes/Scene/GpuTextureBudget.h"
+#include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/StormPtexBudget.h"
 #include "Engine/Settings.h"
 
@@ -545,11 +547,145 @@ replaceWithFallback(HdMaterialNetworkInterface* network,
     network->DeleteNode(texture);
 }
 
+std::mutex g_liveIdentifiersMutex;
+// By viewer and material.
+std::map<std::pair<std::uint64_t, std::string>, std::vector<StormTextureBudget::LiveTextureIdentifier>> g_liveIdentifiers;
+
+std::string
+resolveAssetPath(const VtValue& value)
+{
+    if (value.IsHolding<SdfAssetPath>()) {
+        const SdfAssetPath& asset = value.UncheckedGet<SdfAssetPath>();
+
+        return asset.GetResolvedPath().empty() ? asset.GetAssetPath() : asset.GetResolvedPath();
+    }
+    if (value.IsHolding<std::string>()) {
+        return value.UncheckedGet<std::string>();
+    }
+
+    return std::string();
+}
+
+template <typename T>
+bool
+resolveParameter(const HdMaterialNetworkInterface& network,
+                 const TfToken& node,
+                 const SdrShaderNodeConstPtr& sdrNode,
+                 const TfToken& name,
+                 T* value)
+{
+    const VtValue authored = network.GetNodeParameterValue(node, name);
+    if (authored.IsHolding<T>()) {
+        *value = authored.UncheckedGet<T>();
+
+        return true;
+    }
+    if (sdrNode) {
+        if (const SdrShaderPropertyConstPtr input = sdrNode->GetShaderInput(name)) {
+            const VtValue& fallback = input->GetDefaultValue();
+            if (fallback.IsHolding<T>()) {
+                *value = fallback.UncheckedGet<T>();
+
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+/**
+ * Records the identifiers of the natron:// textures a UsdPreviewSurface terminal reads, following
+ * hdSt/materialNetwork.cpp: _GetMaterialTag() (the masked tag of an opacityThreshold above 0;
+ * UsdPreviewSurface's glslfx sets no tag), _MakeMaterialParamsForTexture() (a texture is
+ * premultiplied on load for the diffuseColor input when the terminal's first opacity connection
+ * is the same node's a output, unless masked; sourceColorSpace as a token, else a string, else
+ * auto) and _GetSubtextureIdentifier() (HwUvTexture_1 flipped, a <UDIM> path a UDIM set). Each
+ * terminal input makes a texture of its own, so a node read twice has two.
+ **/
+void
+recordLiveTextures(const HdMaterialNetworkInterface& network,
+                   std::uint64_t scope)
+{
+    static const TfToken surface("surface");
+    static const TfToken diffuseColor("diffuseColor");
+    static const TfToken opacity("opacity");
+    static const TfToken opacityThreshold("opacityThreshold");
+    static const TfToken alphaOutput("a");
+    static const TfToken sourceColorSpaceInput("sourceColorSpace");
+    static const TfToken legacyTexture("HwUvTexture_1");
+    static const std::string scheme(kLiveTextureScheme "://");
+
+    static const TfToken previewSurface("UsdPreviewSurface");
+    std::vector<StormTextureBudget::LiveTextureIdentifier> identifiers;
+    const HdMaterialNetworkInterface::InputConnectionResult terminal = network.GetTerminalConnection(surface);
+    // Storm generates the shaders of other networks, MaterialX's, with textures of their own.
+    if (terminal.first && (network.GetNodeType(terminal.second.upstreamNodeName) == previewSurface)) {
+        const TfToken& terminalNode = terminal.second.upstreamNodeName;
+        const VtValue threshold = network.GetNodeParameterValue(terminalNode, opacityThreshold);
+        const bool masked = threshold.IsHolding<float>() && (threshold.UncheckedGet<float>() > 0.f);
+        const HdMaterialNetworkInterface::InputConnectionVector opacityConnections = network.GetNodeInputConnection(terminalNode, opacity);
+        const SdrShaderNodeConstPtr terminalSdr = SdrRegistry::GetInstance().GetShaderNodeByIdentifier(previewSurface, { HioGlslfxTokens->glslfx });
+        for (const TfToken& input : network.GetNodeInputConnectionNames(terminalNode)) {
+            const HdMaterialNetworkInterface::InputConnectionVector connections = network.GetNodeInputConnection(terminalNode, input);
+            // Storm makes textures for the inputs the terminal's shader declares alone.
+            if (connections.empty() || !terminalSdr || !terminalSdr->GetShaderInput(input)) {
+                continue;
+            }
+            const TfToken& textureNode = connections.front().upstreamNodeName;
+            const TfToken nodeType = network.GetNodeType(textureNode);
+            const TextureNodeKind* kind = findTextureNodeKind(nodeType);
+            if (!kind || kind->ptex) {
+                continue;
+            }
+            StormTextureBudget::LiveTextureIdentifier identifier;
+            identifier.filePath = resolveAssetPath(network.GetNodeParameterValue(textureNode, kind->fileInput));
+            if (identifier.filePath.compare(0, scheme.size(), scheme) != 0) {
+                continue;
+            }
+            identifier.udim = HdStIsSupportedUdimTexture(identifier.filePath);
+            identifier.flipVertically = !identifier.udim && (nodeType == legacyTexture);
+            if ((input == diffuseColor) && !masked && !opacityConnections.empty()) {
+                const HdMaterialNetworkInterface::InputConnection& alpha = opacityConnections.front();
+                identifier.premultiplyAlpha = (alpha.upstreamNodeName == textureNode) && (alpha.upstreamOutputName == alphaOutput);
+            }
+            const SdrShaderNodeConstPtr sdrNode = SdrRegistry::GetInstance().GetShaderNodeByIdentifier(nodeType, { HioGlslfxTokens->glslfx, TfToken("mtlx") });
+            TfToken colorSpace;
+            if (!resolveParameter(network, textureNode, sdrNode, sourceColorSpaceInput, &colorSpace) || colorSpace.IsEmpty()) {
+                std::string text;
+                if (!resolveParameter(network, textureNode, sdrNode, sourceColorSpaceInput, &text)) {
+                    text = HdStTokens->colorSpaceAuto.GetString();
+                }
+                colorSpace = TfToken(text);
+            }
+            identifier.sourceColorSpace = colorSpace.GetString();
+            if (std::find(identifiers.begin(), identifiers.end(), identifier) == identifiers.end()) {
+                identifiers.push_back(identifier);
+            }
+        }
+    }
+    const std::pair<std::uint64_t, std::string> key(scope, network.GetMaterialPrimPath().GetString());
+    std::lock_guard<std::mutex> lock(g_liveIdentifiersMutex);
+    if (identifiers.empty()) {
+        g_liveIdentifiers.erase(key);
+    } else {
+        g_liveIdentifiers[key] = std::move(identifiers);
+    }
+} // recordLiveTextures
+
+void
+forgetLiveTextures(std::uint64_t scope)
+{
+    std::lock_guard<std::mutex> lock(g_liveIdentifiersMutex);
+    g_liveIdentifiers.erase(g_liveIdentifiers.lower_bound(std::make_pair(scope, std::string())), g_liveIdentifiers.lower_bound(std::make_pair(scope + 1, std::string())));
+}
+
 void
 filterNetwork(HdMaterialNetworkInterface* network,
               std::uint64_t scope,
               bool defer)
 {
+    recordLiveTextures(*network, scope);
     static const TfToken textureMemoryInput("textureMemory");
     struct Texture {
         TfToken node;
@@ -670,6 +806,7 @@ public:
             }
         }
         _GetInputSceneIndex()->RemoveObserver(HdSceneIndexObserverPtr(&_changes));
+        forgetLiveTextures(_scope);
         StormTextureBudget::budget().releaseScope(_scope);
     }
 
@@ -901,6 +1038,36 @@ budget()
     static GpuTextureBudget instance(automaticGpuTextureBudget(0));
 
     return instance;
+}
+
+std::vector<LiveTextureIdentifier>
+getLiveTextureIdentifiers(const std::string& renderInstanceId,
+                          const std::string& filePath)
+{
+    std::uint64_t scope = 0;
+    if (!renderInstanceId.empty()) {
+        std::lock_guard<std::mutex> lock(g_indicesMutex);
+        const std::map<std::string, TextureBudgetSceneIndex*>::const_iterator index = g_indices.find(renderInstanceId);
+        if (index == g_indices.end()) {
+            return std::vector<LiveTextureIdentifier>();
+        }
+        scope = index->second->getScope();
+    }
+    std::vector<LiveTextureIdentifier> found;
+    std::lock_guard<std::mutex> lock(g_liveIdentifiersMutex);
+
+    for (const std::pair<const std::pair<std::uint64_t, std::string>, std::vector<LiveTextureIdentifier>>& material : g_liveIdentifiers) {
+        if (scope && (material.first.first != scope)) {
+            continue;
+        }
+        for (const LiveTextureIdentifier& identifier : material.second) {
+            if ((identifier.filePath == filePath) && (std::find(found.begin(), found.end(), identifier) == found.end())) {
+                found.push_back(identifier);
+            }
+        }
+    }
+
+    return found;
 }
 } // namespace StormTextureBudget
 

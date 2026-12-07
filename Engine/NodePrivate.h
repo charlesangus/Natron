@@ -467,6 +467,11 @@ public:
     U64 hashFlushDeferredVisit = 0; //< the flush pass whose leaf mark of the node left a walk from it owed to a later reach; same locking
     QMutex hashRecomputeMutex; //< serializes recomputes of this node; no other node's is taken under it
 
+    // Read by every downstream walk, so the flag spares the lock when there are none.
+    std::atomic<bool> hasOffGraphViewers { false };
+    mutable std::mutex offGraphViewersMutex; //< protects offGraphViewers; no other lock is taken under it
+    std::vector<NodeWPtr> offGraphViewers;
+
     mutable std::mutex contextReadsMutex; //< protects the two below; no other lock is taken under it
     mutable U64 contextReadsGeneration = 0; //< the read-sets generation contextReads was computed at
     mutable RenderContextReadSetConstPtr contextReads;

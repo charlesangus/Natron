@@ -1204,15 +1204,18 @@ else
     cp "${OPENVINO_SRC}/LICENSE" "${OPENVINO_STAGE}/LICENSE"
     mkdir -p "${OPENVINO_STAGE}/licenses"
     cp "${OPENVINO_SRC}"/licensing/*.txt "${OPENVINO_STAGE}/licenses/"
+    # With library versioning on, a frontend that is not linkable (IR) installs only as
+    # libopenvino_ir_frontend.so.<soversion>; the bare .so name exists for linkable targets only.
     for installed in runtime/lib/intel64/libopenvino.so \
                      runtime/lib/intel64/libopenvino_intel_cpu_plugin.so \
                      runtime/lib/intel64/libopenvino_onnx_frontend.so \
-                     runtime/lib/intel64/libopenvino_ir_frontend.so \
+                     'runtime/lib/intel64/libopenvino_ir_frontend.so*' \
                      runtime/cmake/OpenVINOConfig.cmake \
                      runtime/include/openvino/openvino.hpp \
                      LICENSE licenses/third-party-programs.txt; do
-        if [ ! -e "${OPENVINO_STAGE}/${installed}" ]; then
+        if ! compgen -G "${OPENVINO_STAGE}/${installed}" > /dev/null; then
             echo "[openvino] ERROR: the install produced no ${installed}" >&2
+            ls -la "${OPENVINO_STAGE}/runtime/lib/intel64" >&2 || true
             exit 1
         fi
     done

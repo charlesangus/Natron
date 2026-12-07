@@ -121,88 +121,45 @@ public:
 
 } // namespace
 
+namespace {
+
+const int kManyShapes = 100;
+const int kManyShapesColumns = 25;
+
+// Adds shapes to context until it holds kManyShapes, laid out on a grid clear of the fixture's first
+// three. The shapes are appended to shapes.
 void
-RotoCurvesOverlayCacheTest::warmManyShapes(std::vector<std::size_t>* selected)
+addGridShapes(const RotoContextPtr& context,
+              double time,
+              std::vector<BezierPtr>* shapes)
 {
-    addGridShapes(_context, _time, &_shapes);
-    ASSERT_EQ((std::size_t)kManyShapes, _shapes.size());
-    selected->clear();
-    for (std::size_t i = 0; i < _shapes.size(); i += 5) {
-        selected->push_back(i);
+    const int first = (int)shapes->size();
+    for (int i = first; i < kManyShapes; ++i) {
+        const int cell = i - first;
+        const double x = 5. + 40. * (cell % kManyShapesColumns);
+        const double y = 995. - 40. * (cell / kManyShapesColumns);
+        BezierPtr shape = context->makeSquare(x, y, 30., time);
+        ASSERT_TRUE(shape != nullptr);
+        shapes->push_back(shape);
     }
-    applySelection(_context, _ui, _shapes, *selected);
-    EXPECT_NE(0u, redraw());
-    EXPECT_EQ(0u, redraw());
 }
 
-unsigned long long
-RotoCurvesOverlayCacheTest::changeAndRedraw(const std::vector<std::size_t>& selected,
-                                            const ShapeChange& change)
+// Makes exactly the shapes at the indices selected, as the interact's selection holds them.
+void
+applySelection(const RotoContextPtr& context,
+               const RotoPaintInteractPtr& ui,
+               const std::vector<BezierPtr>& shapes,
+               const std::vector<std::size_t>& indices)
 {
-    if (change) {
-        change(_context, &_shapes);
+    context->clearSelection(RotoItem::eSelectionReasonOther);
+    ui->selectedItems.clear();
+    for (std::size_t i = 0; i < indices.size(); ++i) {
+        context->select(shapes[indices[i]], RotoItem::eSelectionReasonOverlayInteract);
+        ui->selectedItems.push_back(shapes[indices[i]]);
     }
-    applySelection(_context, _ui, _shapes, selected);
-
-    return redraw();
 }
 
-std::vector<U64>
-RotoCurvesOverlayCacheTest::drawnHashes() const
-{
-    std::vector<U64> hashes;
-    for (std::size_t i = 0; i < _viewport.drawn.size(); ++i) {
-        hashes.push_back(OverlayDrawListPen::contentHash(*_viewport.drawn[i]));
-    }
-
-    return hashes;
-}
-
-std::vector<U64>
-RotoCurvesOverlayCacheTest::drawnByFreshCache(const std::vector<std::size_t>& selected,
-                                              const ShapeChange& change)
-{
-    std::vector<U64> hashes;
-    NodePtr freshNode = createNode(QString::fromUtf8(PLUGINID_NATRON_ROTO));
-    EXPECT_TRUE(freshNode != nullptr);
-    if (!freshNode) {
-        return hashes;
-    }
-    EffectInstancePtr freshEffect = freshNode->getEffectInstance();
-    RotoPaint* freshRoto = dynamic_cast<RotoPaint*>(freshEffect.get());
-    EXPECT_TRUE(freshRoto != nullptr);
-    if (!freshRoto) {
-        return hashes;
-    }
-    RotoPaintInteractPtr freshUi = freshRoto->getInteract();
-    RotoContextPtr freshContext = freshNode->getRotoContext();
-    EXPECT_TRUE(freshUi != nullptr);
-    EXPECT_TRUE(freshContext != nullptr);
-    if (!freshUi || !freshContext) {
-        return hashes;
-    }
-    std::vector<BezierPtr> freshShapes;
-    for (int i = 0; i < 3; ++i) {
-        BezierPtr shape = freshContext->makeSquare(10. + 100. * i, 20., 40., _time);
-        EXPECT_TRUE(shape != nullptr);
-        freshShapes.push_back(shape);
-    }
-    addGridShapes(freshContext, _time, &freshShapes);
-    EXPECT_EQ((std::size_t)kManyShapes, freshShapes.size());
-    if (change) {
-        change(freshContext, &freshShapes);
-    }
-    applySelection(freshContext, freshUi, freshShapes, selected);
-    RecordingViewport freshViewport;
-    freshEffect->setCurrentViewportForOverlays_public(&freshViewport);
-    freshUi->drawCurvesOverlay(_time);
-    freshEffect->setCurrentViewportForOverlays_public(NULL);
-    for (std::size_t i = 0; i < freshViewport.drawn.size(); ++i) {
-        hashes.push_back(OverlayDrawListPen::contentHash(*freshViewport.drawn[i]));
-    }
-
-    return hashes;
-}
+} // namespace
 
 // Three shapes in render order with the middle one selected: the curves draw as three lists, and
 // an edit or a hover on one shape rebuilds only the list holding it.
@@ -406,6 +363,89 @@ protected:
     RecordingViewport _viewport;
     double _time = 0.;
 };
+
+void
+RotoCurvesOverlayCacheTest::warmManyShapes(std::vector<std::size_t>* selected)
+{
+    addGridShapes(_context, _time, &_shapes);
+    ASSERT_EQ((std::size_t)kManyShapes, _shapes.size());
+    selected->clear();
+    for (std::size_t i = 0; i < _shapes.size(); i += 5) {
+        selected->push_back(i);
+    }
+    applySelection(_context, _ui, _shapes, *selected);
+    EXPECT_NE(0u, redraw());
+    EXPECT_EQ(0u, redraw());
+}
+
+unsigned long long
+RotoCurvesOverlayCacheTest::changeAndRedraw(const std::vector<std::size_t>& selected,
+                                            const ShapeChange& change)
+{
+    if (change) {
+        change(_context, &_shapes);
+    }
+    applySelection(_context, _ui, _shapes, selected);
+
+    return redraw();
+}
+
+std::vector<U64>
+RotoCurvesOverlayCacheTest::drawnHashes() const
+{
+    std::vector<U64> hashes;
+    for (std::size_t i = 0; i < _viewport.drawn.size(); ++i) {
+        hashes.push_back(OverlayDrawListPen::contentHash(*_viewport.drawn[i]));
+    }
+
+    return hashes;
+}
+
+std::vector<U64>
+RotoCurvesOverlayCacheTest::drawnByFreshCache(const std::vector<std::size_t>& selected,
+                                              const ShapeChange& change)
+{
+    std::vector<U64> hashes;
+    NodePtr freshNode = createNode(QString::fromUtf8(PLUGINID_NATRON_ROTO));
+    EXPECT_TRUE(freshNode != nullptr);
+    if (!freshNode) {
+        return hashes;
+    }
+    EffectInstancePtr freshEffect = freshNode->getEffectInstance();
+    RotoPaint* freshRoto = dynamic_cast<RotoPaint*>(freshEffect.get());
+    EXPECT_TRUE(freshRoto != nullptr);
+    if (!freshRoto) {
+        return hashes;
+    }
+    RotoPaintInteractPtr freshUi = freshRoto->getInteract();
+    RotoContextPtr freshContext = freshNode->getRotoContext();
+    EXPECT_TRUE(freshUi != nullptr);
+    EXPECT_TRUE(freshContext != nullptr);
+    if (!freshUi || !freshContext) {
+        return hashes;
+    }
+    std::vector<BezierPtr> freshShapes;
+    for (int i = 0; i < 3; ++i) {
+        BezierPtr shape = freshContext->makeSquare(10. + 100. * i, 20., 40., _time);
+        EXPECT_TRUE(shape != nullptr);
+        freshShapes.push_back(shape);
+    }
+    addGridShapes(freshContext, _time, &freshShapes);
+    EXPECT_EQ((std::size_t)kManyShapes, freshShapes.size());
+    if (change) {
+        change(freshContext, &freshShapes);
+    }
+    applySelection(freshContext, freshUi, freshShapes, selected);
+    RecordingViewport freshViewport;
+    freshEffect->setCurrentViewportForOverlays_public(&freshViewport);
+    freshUi->drawCurvesOverlay(_time);
+    freshEffect->setCurrentViewportForOverlays_public(NULL);
+    for (std::size_t i = 0; i < freshViewport.drawn.size(); ++i) {
+        hashes.push_back(OverlayDrawListPen::contentHash(*freshViewport.drawn[i]));
+    }
+
+    return hashes;
+}
 
 TEST_F(RotoCurvesOverlayCacheTest, OneListPerSelectedShapeAndPerRunBetween)
 {
@@ -1111,46 +1151,6 @@ TEST_F(RotoCurvesOverlayCacheTest, SegmentPointCountFollowsItsScreenLength)
         EXPECT_TRUE(onSide) << x << " " << y;
     }
 }
-
-namespace {
-
-const int kManyShapes = 100;
-const int kManyShapesColumns = 25;
-
-// Adds shapes to context until it holds kManyShapes, laid out on a grid clear of the fixture's first
-// three. The shapes are appended to shapes.
-void
-addGridShapes(const RotoContextPtr& context,
-              double time,
-              std::vector<BezierPtr>* shapes)
-{
-    const int first = (int)shapes->size();
-    for (int i = first; i < kManyShapes; ++i) {
-        const int cell = i - first;
-        const double x = 5. + 40. * (cell % kManyShapesColumns);
-        const double y = 995. - 40. * (cell / kManyShapesColumns);
-        BezierPtr shape = context->makeSquare(x, y, 30., time);
-        ASSERT_TRUE(shape != nullptr);
-        shapes->push_back(shape);
-    }
-}
-
-// Makes exactly the shapes at the indices selected, as the interact's selection holds them.
-void
-applySelection(const RotoContextPtr& context,
-               const RotoPaintInteractPtr& ui,
-               const std::vector<BezierPtr>& shapes,
-               const std::vector<std::size_t>& indices)
-{
-    context->clearSelection(RotoItem::eSelectionReasonOther);
-    ui->selectedItems.clear();
-    for (std::size_t i = 0; i < indices.size(); ++i) {
-        context->select(shapes[indices[i]], RotoItem::eSelectionReasonOverlayInteract);
-        ui->selectedItems.push_back(shapes[indices[i]]);
-    }
-}
-
-} // namespace
 
 // 100 shapes with every fifth one selected draw as about 40 lists: each selected shape alone and
 // the unselected shapes between two selected ones together. Selecting an unselected shape inside a

@@ -24,7 +24,7 @@ A press on a mapped overlay must not be refused just because the pen map is stil
 
 ## Phase 816.1: Hold the press
 
-- [ ] M816.P1.T1 — Read the press path and record the hold design
+- [x] M816.P1.T1 — Read the press path and record the hold design
   - files: `Gui/ViewerTab20.cpp` (`mapPenThroughChain`, its caller ~257), `Gui/ViewerTabPrivate.h` (~327), `Engine/OverlayPointMap.{h,cpp}` (readiness query and completion signal)
   - approach: find how readiness is known and what signals completion; choose deferred replay (preferred) or bounded synchronous preparation, set the bound, and add a `## Decisions` entry here.
   - verify: the Decision names the mechanism, the bound and the cancel conditions.
@@ -45,3 +45,6 @@ A press on a mapped overlay must not be refused just because the pen map is stil
   - size: M
 
 **Verification gate:** the P1.T2 tests, `m435_overlays_through_warps.py` green across three consecutive remote GUI runs, and a check under Xvfb that the viewer stays responsive while a press is held.
+
+## Decisions
+- 2026-12-07 — P1.T1 hold design (opus consultant): deferred replay. When `mapPenThroughChain` finds the pressed overlay's pen chain pending (no prepared forward/inverse, or pending legs at press time), `ViewerTabPrivate` holds the press (position, zoom, pen type, pressure, buttons, modifiers, time/view, node) and queues the following motions and release in order (cap 1024, oldest merged); ViewerGL enters a held mouse state so nothing reaches rectangle selection. Re-check on a 20 ms single-shot timer while a hold exists and on the leg nodes' `overlayMapChanged`; each re-check re-resolves the current state, so an edit during the hold waits for the new map within the original deadline. Bound 3000 ms from the press (named constant); on expiry the gesture is dropped (input swallowed until release), never handed to rectangle selection, so the Roto selection survives. Cancel: a key press or a second press drops the hold and is handled normally; node gone or time/view change drops it. Departure from the edge-case list: a release does not cancel a held press, it ends the queue and the whole press-motions-release gesture is replayed, because a quick press-drag-release (and the GUI harness's synchronous gestures) would otherwise never work. Testable core in pure `Gui/HeldOverlayPress.{h,cpp}` with injected time (pattern of `Gui/ViewerStaleCueTiming.h`); `PyViewer.isOverlayPenMapReady()` and `PyViewer.hasHeldOverlayPress()` for the GUI script. Same refusal in `mapPenThroughSurface` (3D surface overlays) left out of scope.

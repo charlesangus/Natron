@@ -875,7 +875,7 @@ future core work has solid ground to build on.
 | M813 | LensFlare Multi-Planar Render | todo | M469 |  | E24 | F31 |  | [M813-lensflare-multi-planar-render.md](PLAN/MILESTONES/M813-lensflare-multi-planar-render.md) |
 | M814 | Overlay Jobs Before Renders | todo | M766 |  | E23 | F25 |  | [M814-overlay-jobs-before-renders.md](PLAN/MILESTONES/M814-overlay-jobs-before-renders.md) |
 | M815 | Roto Selection Run Cache | done | M766 | natron-executor-5 | E23 | F25 |  | [M815-roto-selection-run-cache.md](PLAN/MILESTONES/M815-roto-selection-run-cache.md) |
-| M816 | Overlay Press Waits For Pen Map | todo | M435 |  | E23 | F25 |  | [M816-overlay-press-waits-for-pen-map.md](PLAN/MILESTONES/M816-overlay-press-waits-for-pen-map.md) |
+| M816 | Overlay Press Waits For Pen Map | doing | M435 | natron-executor-5 | E23 | F25 |  | [M816-overlay-press-waits-for-pen-map.md](PLAN/MILESTONES/M816-overlay-press-waits-for-pen-map.md) |
 | M817 | PopCollide 2D Mode Collisions | done | M407, M412 | natron-executor-2 | E22 | F19 |  | [M817-popcollide-2d-mode-collisions.md](PLAN/MILESTONES/M817-popcollide-2d-mode-collisions.md) |
 | M820 | Particles UAT Round 1 | done | M817 | natron-executor-2 | E22 | F19 |  | [M820-particles-uat-round-1.md](PLAN/MILESTONES/M820-particles-uat-round-1.md) |
 | M821 | Particle GPU Transfer And Births | done | M820 | natron-executor-2 | E22 | F19 |  | [M821-particle-gpu-transfer-and-births.md](PLAN/MILESTONES/M821-particle-gpu-transfer-and-births.md) |

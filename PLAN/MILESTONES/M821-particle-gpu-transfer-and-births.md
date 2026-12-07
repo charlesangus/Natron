@@ -164,7 +164,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
   - approach: Add `readback_sync_ms`, `readback_dma_ms` and `readback_build_ms` to the profile, the JSON lines, the bench RESULT and the table. Rebuild `readback()`'s host side to build the output directly from the dense downloaded columns: copy only the surviving source rows (via the origin column) and scatter de-interleaved per attribute, skipping the full `GeoDetail(source)` copy, `deletePoints` and `defragment`. Output must stay bit-identical.
   - verify: `ParticleLoopGpu_Test`: `RebasedStateMatchesAFreshUpload`, `ResidentFramesMatchTheCpu`, `SourceAndGravityMatchTheCpuIn3D`/`In2D` pass; new `ReadbackProfileSplitsItsTime` (the three parts are > 0 and sum to within 10% of readback ms).
   - size: L
-- [ ] M821.P2.T5 — PM: option (a) bench, Phase 821.1 build against Phase 821.2 build
+- [x] M821.P2.T5 — PM: option (a) bench, Phase 821.1 build against Phase 821.2 build
   - files: none
   - approach: one VM, `particle_gpu_sweep.sh option-a out before.AppImage after.AppImage`, ≤ 45 min. Drop rule below.
   - verify: table recorded in Decisions with the Δ% per config.
@@ -327,3 +327,14 @@ How a phase is dropped: an option counts as a gain when its target configs' mean
 - 2026-12-07 — P4 (implementer): ParticleEmitImage is not batched (its fetch and count depend on each other) but its births join the frame's single upload; batched frames post emitter messages after the whole frame is sampled.
 - 2026-12-07 — P5.T2 (implementer, PM accepted): the fixed-point pick keeps the existing stratified uniform `floor((i·2^64 + hash)/count)` instead of raw high hash bits, and a nested `rest` value keeps within-grid stratification; a GPU reproduces both with 64-by-32 divisions.
 - 2026-12-07 — P5.T3–T5 (implementer): GPU births fall back to the CPU for weighted surface/curves (the CPU rejection step compares doubles), births that would add a new column, inherited attributes other than f32/f64 scalars and vectors, non-linear VDB transforms and devices without int64; GPU births match the CPU within 1e-4 (float placement), so the bit-exact batch tests force CPU births. Needs a CMake reconfigure (new .cpp under the Nodes glob).
+- 2026-12-07 — **Option (a) kept: −42% to −53% frame time** (Phase 821.1 build fee06ce857 vs Phase 821.2 build d81d5e7e4d, same VM in one sitting: RTX 5060 Ti 16 GB, driver 580.95.05, EPYC 7K62 ×11, 49 GB; run cloud-gpu-20261207T080337Z; 48 frames × 3 reps). Not comparable with the baseline VM.
+
+  | config | before ms | after ms | Δ | upload ms before → after | readback ms before → after |
+  |---|---|---|---|---|---|
+  | surface 1M, s1, 0/s | 271.5 | 156.0 | −42.5% | 122 → 5 | 78 → 83 |
+  | surface 1M, s4, 0/s | 275.3 | 159.5 | −42.0% | 123 → 5 | 74 → 81 |
+  | surface 1M, s1, 1M/s | 419.0 | 207.8 | −50.4% | 113 → 2 | 127 → 121 |
+  | surface 1M, s4, 1M/s | 437.9 | 207.9 | −52.5% | 121 → 7 | 127 → 116 |
+  | surface 5M, s4, 0/s | — | — | solve 1259 → 627 ms | 659 → 32 | 536 → 536 |
+
+  Readback is now the dominant cost (P2.T6 targets its host build).

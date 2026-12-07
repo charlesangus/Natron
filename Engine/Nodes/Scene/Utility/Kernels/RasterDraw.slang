@@ -27,8 +27,7 @@ public struct VisibilityParams
     public uint2 instances;
     public uint2 rows;
     public uint pointSteps;
-    // Non-zero to draw only the instances that hold still, the others collapsing to a point off the attachment.
-    public uint staticOnly;
+    public uint unused;
 };
 
 public struct VisibilityVarying
@@ -61,13 +60,6 @@ public VisibilityVarying visibilityVertexOf(VisibilityParams params, uint vertex
     const uint placement = instances[2 * instance];
     const uint first = instances[2 * instance + 1];
 
-    if (params.staticOnly != 0 && (params.pointSteps > 1 || asuint(Float4Table(params.rows)[first].x) != 0)) {
-        VisibilityVarying culled;
-        culled.position = float4(0.0, 0.0, -1.0, 1.0);
-        culled.placement = placement;
-        return culled;
-    }
-
     const FloatTable points = FloatTable(params.points);
     float3 local;
     if (params.pointSteps > 1) {
@@ -91,14 +83,6 @@ public VisibilityVarying visibilityVertexOf(VisibilityParams params, uint vertex
     o.position = clip;
     o.placement = placement;
     return o;
-}
-
-// Whether the placement's triangles move within the shutter: its transform has steps or its points do. tables is
-// as worldCorners() reads it.
-public bool placementMoves(Uint4Table tables, uint4 placement)
-{
-    const Float4Table rows = Float4Table(tables[0].xy);
-    return asuint(rows[placement.y].x) != 0 || tables[placement.z + 1].y > 1;
 }
 
 // The camera ray through a window pixel's centre plus jitter, in pixels, as RayGen's frustumRay() makes it:

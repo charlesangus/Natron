@@ -2618,7 +2618,7 @@ WavefrontGpu::Implementation::batchRaysFor(const WavefrontFrame& frame,
 /**
  * @brief The passes drawn and shaded together: as many as the kernel takes, or limitRasterLayers() allows, when
  * a visibility buffer per pass over the whole window fits half the device's free memory, as batchRaysFor() leaves
- * the rest to other nodes, and one binding, and their work over the whole window fits one submission's; else as
+ * the rest to other nodes, and one scratch buffer, and their work over the whole window fits one submission's; else as
  * many as do fit, and at least one.
  **/
 std::uint32_t
@@ -2635,7 +2635,9 @@ WavefrontGpu::Implementation::rasterLayersFor(const WavefrontFrame& frame,
         spare = std::min(spare, rasterLayerBudgetForTests);
     }
 
-    const std::uint64_t fitting = std::min<std::uint64_t>(spare, device.info().maxStorageBufferRange) / layerBytes;
+    // The layers share one scratch buffer, which the pool's size classes bound below the device's binding range.
+    const std::uint64_t bindable = gpu::GpuRecordContext::maxScratchBytesFor(device.info().maxStorageBufferRange);
+    const std::uint64_t fitting = std::min<std::uint64_t>(spare, bindable) / layerBytes;
     const std::uint64_t most = rasterLayerLimit > 0 ? std::min(rasterLayerLimit, kKernelRasterShadeMaxLayers) : kKernelRasterShadeMaxLayers;
     const std::uint64_t left = static_cast<std::uint64_t>(std::max(passesLeft, 1));
     // shadeRasterBatch() reserves a batch's passes all at once, and a batch may be the whole window: more passes
@@ -4030,9 +4032,7 @@ WavefrontGpu::prepareFrame(const UtilityScene::Snapshot& snapshot,
 
     imp.outcome = Tracer::Outcome();
     imp.sceneFailed = false;
-    imp.submissions = 0;
     imp.untraced = false;
-    resetBouncesTraced();
     if (!imp.usable) {
         imp.outcome = imp.unusable;
 
@@ -4367,12 +4367,6 @@ void
 WavefrontGpu::setFusedRasterShading(bool on)
 {
     _imp->fusedRasterShading = on;
-}
-
-bool
-WavefrontGpu::fusedRasterShading() const
-{
-    return _imp->fusedRasterShading;
 }
 
 std::size_t

@@ -22,7 +22,8 @@ its centre row (the same grab guitest.viewer_centre_colour reads). Checks:
      shows the sharp frame within STOP_TIMEOUT_S, not the stale blurred one or a half-refined one, and the
      frame stays that way.
 Where the device cannot rasterize (the node warns "Render Mode is Raster, but ...", or natron.log says GPU compute
-is unavailable) the setup checks run, a NOTE says so, and the script ends without failing.
+is unavailable) the setup checks run, a SKIP says so, and the script ends: failing when NATRON_TEST_REQUIRE_GPU is
+set, passing otherwise.
 
 Screenshots (full window, one file each): m715-card-blurred.png, m715-card-sharp.png, m715-plate-camera-move.png.
 
@@ -334,14 +335,18 @@ try:
         require(choose(mode, "Raster"), "Render Mode is Raster")
         samples.set(RASTER_SAMPLES)
         if gpu_compute_unavailable():
-            report("NOTE GPU compute is unavailable on this host (natron.log); raster motion blur cannot be checked here")
+            report("SKIP GPU compute is unavailable on this host (natron.log); raster motion blur cannot be checked here")
+            check(not os.environ.get("NATRON_TEST_REQUIRE_GPU"),
+                  "NATRON_TEST_REQUIRE_GPU is set but GPU compute is unavailable")
             return
         require(viewer.connectInput(0, render), "connect the Viewer to the USDRender")
         ok = yield ("until", lambda: measure(centre_row()) is not None or fell_back(), POLL_TIMEOUT_S)
         require(ok, "the viewer shows a frame within %g s" % POLL_TIMEOUT_S)
         if fell_back():
-            report("NOTE Raster rendered as Ray on this device (%r); raster motion blur cannot be checked here"
+            report("SKIP Raster rendered as Ray on this device (%r); raster motion blur cannot be checked here"
                    % str(render.getPersistentMessage()))
+            check(not os.environ.get("NATRON_TEST_REQUIRE_GPU"),
+                  "NATRON_TEST_REQUIRE_GPU is set but the device cannot rasterize (%r)" % str(render.getPersistentMessage()))
             return
 
         section("card")

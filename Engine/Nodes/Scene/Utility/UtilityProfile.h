@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -121,12 +122,26 @@ bool gpuTimeNested(Stage stage);
 
 bool enabledFromEnvironment();
 
+inline std::atomic<bool>&
+enabledFlag()
+{
+    static std::atomic<bool> on(enabledFromEnvironment());
+
+    return on;
+}
+
 inline bool
 enabled()
 {
-    static const bool on = enabledFromEnvironment();
+    return enabledFlag().load(std::memory_order_relaxed);
+}
 
-    return on;
+// Times frames whatever NATRON_UTILITY_PROFILE says, so that a test checks what a profiled frame records. Frames
+// still append their records only to the file the variable names.
+inline void
+setEnabledForTests(bool on)
+{
+    enabledFlag().store(on, std::memory_order_relaxed);
 }
 
 class Scope;

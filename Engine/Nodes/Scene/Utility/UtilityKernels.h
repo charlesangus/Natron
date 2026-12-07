@@ -62,7 +62,7 @@ struct KernelVisibilityParams {
     std::uint32_t rowsLow;
     std::uint32_t rowsHigh;
     std::uint32_t pointSteps;
-    std::uint32_t staticOnly;
+    std::uint32_t unused;
 };
 
 static_assert(sizeof(KernelVisibilityParams) == 112, "KernelVisibilityParams must match VisibilityParams");

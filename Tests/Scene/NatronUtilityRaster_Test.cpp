@@ -2656,18 +2656,31 @@ GPU_TEST_F(NatronUtilityRasterPart3, AFrameThatShadowsOrReflectsIsTraced)
 
 namespace {
 class NatronUtilityRasterPart5 : public NatronUtilityRaster { };
-} // anon namespace
 
-// With NATRON_UTILITY_PROFILE set, the device times the shading of a batch and, where the draws are recorded into
-// the compute submissions, the visibility-to-hits dispatch inside the raster draw's time.
-GPU_TEST_F(NatronUtilityRasterPart5, ProfiledFramesTimeTheShadingOnTheDevice)
-{
-    if (!utilityProfile::enabled()) {
-        std::printf("[  SKIPPED ] set NATRON_UTILITY_PROFILE to time the stages on the device\n");
-
-        return;
+// Turns profiling on for its lifetime, whether or not NATRON_UTILITY_PROFILE is set.
+class ProfilingOn {
+public:
+    ProfilingOn()
+        : _was(utilityProfile::enabled())
+    {
+        utilityProfile::setEnabledForTests(true);
     }
 
+    ~ProfilingOn() { utilityProfile::setEnabledForTests(_was); }
+
+    ProfilingOn(const ProfilingOn&) = delete;
+    ProfilingOn& operator=(const ProfilingOn&) = delete;
+
+private:
+    bool _was;
+};
+} // anon namespace
+
+// A profiled frame has the device time the shading of a batch and, where the draws are recorded into the compute
+// submissions, the visibility-to-hits dispatch inside the raster draw's time.
+GPU_TEST_F(NatronUtilityRasterPart5, ProfiledFramesTimeTheShadingOnTheDevice)
+{
+    const ProfilingOn profiling;
     UtilityScene scene;
 
     movingStripe(scene, -0.25, 3.);
@@ -3087,9 +3100,32 @@ slidingCamera()
     return motion;
 }
 
-// Pixels whose colour differs from expected's by more than 1e-4 in a channel, or whose depth or ids differ at all
-// when withPicks. The fused kernel runs the unfused stages' code, but a driver may contract a multiply and an add
-// differently once they share one shader, which moves a texture lookup's last bits; nothing else may differ.
+// Whether two films' depth and ids hold one value a pixel each, for the same pixels, so that comparing them pixel
+// by pixel cannot pass on buffers that came back empty.
+bool
+picksComparable(const std::vector<float>& depth,
+                const std::vector<float>& expectedDepth,
+                const std::vector<std::int32_t>& primId,
+                const std::vector<std::int32_t>& expectedPrimId,
+                const std::vector<std::int32_t>& instanceId,
+                const std::vector<std::int32_t>& expectedInstanceId)
+{
+    EXPECT_GT(expectedDepth.size(), 0u);
+    EXPECT_EQ(expectedDepth.size(), depth.size());
+    EXPECT_EQ(expectedDepth.size(), primId.size());
+    EXPECT_EQ(expectedDepth.size(), expectedPrimId.size());
+    EXPECT_EQ(expectedDepth.size(), instanceId.size());
+    EXPECT_EQ(expectedDepth.size(), expectedInstanceId.size());
+
+    const std::size_t n = expectedDepth.size();
+
+    return (n > 0) && (depth.size() == n) && (primId.size() == n) && (expectedPrimId.size() == n) && (instanceId.size() == n) && (expectedInstanceId.size() == n);
+}
+
+// Pixels whose colour differs from expected's by more than 1e-4 in a channel, or, when withPicks, whose depth differs
+// by more than 1e-6 or whose ids differ at all. The fused kernel runs the unfused stages' code, but a driver may
+// contract a multiply and an add differently once they share one shader, which moves a texture lookup's or a
+// depth's last bits; nothing else may differ.
 int
 fusedMismatches(DeviceFilm& drawn,
                 DeviceFilm& expected,
@@ -3124,7 +3160,10 @@ fusedMismatches(DeviceFilm& drawn,
     const std::vector<std::int32_t> instanceId = drawn.read<std::int32_t>(drawn.instanceId);
     const std::vector<std::int32_t> expectedInstanceId = expected.read<std::int32_t>(expected.instanceId);
 
-    for (std::size_t pixel = 0; pixel < depth.size() && pixel < expectedDepth.size(); ++pixel) {
+    if (!picksComparable(depth, expectedDepth, primId, expectedPrimId, instanceId, expectedInstanceId)) {
+        return mismatches + 1;
+    }
+    for (std::size_t pixel = 0; pixel < depth.size(); ++pixel) {
         if (((std::fabs(depth[pixel] - expectedDepth[pixel]) > 1e-6f) || (primId[pixel] != expectedPrimId[pixel]) || (instanceId[pixel] != expectedInstanceId[pixel]))
             && (++mismatches <= 8)) {
             ADD_FAILURE() << "pixel " << pixel << ": " << depth[pixel] << "/" << primId[pixel] << "/" << instanceId[pixel] << ", expected " << expectedDepth[pixel] << "/"
@@ -3250,7 +3289,10 @@ exactMismatches(DeviceFilm& drawn,
     const std::vector<std::int32_t> instanceId = drawn.read<std::int32_t>(drawn.instanceId);
     const std::vector<std::int32_t> expectedInstanceId = expected.read<std::int32_t>(expected.instanceId);
 
-    for (std::size_t pixel = 0; pixel < depth.size() && pixel < expectedDepth.size(); ++pixel) {
+    if (!picksComparable(depth, expectedDepth, primId, expectedPrimId, instanceId, expectedInstanceId)) {
+        return mismatches + 1;
+    }
+    for (std::size_t pixel = 0; pixel < depth.size(); ++pixel) {
         if (((depth[pixel] != expectedDepth[pixel]) || (primId[pixel] != expectedPrimId[pixel]) || (instanceId[pixel] != expectedInstanceId[pixel])) && (++mismatches <= 8)) {
             ADD_FAILURE() << "pixel " << pixel << ": " << depth[pixel] << "/" << primId[pixel] << "/" << instanceId[pixel] << ", expected " << expectedDepth[pixel] << "/"
                           << expectedPrimId[pixel] << "/" << expectedInstanceId[pixel];
@@ -3516,15 +3558,10 @@ GPU_TEST_F(NatronUtilityRasterPart5, AStopWhileFusedPassesAreLeftRunningEndsTheF
     EXPECT_EQ(0, colourMismatches(colour, expected));
 }
 
-// With NATRON_UTILITY_PROFILE set, the device times a fused frame's shading as the Shade stage.
+// A profiled fused frame has the device time its shading as the Shade stage.
 GPU_TEST_F(NatronUtilityRasterPart5, ProfiledFusedFramesTimeTheShadingOnTheDevice)
 {
-    if (!utilityProfile::enabled()) {
-        std::printf("[  SKIPPED ] set NATRON_UTILITY_PROFILE to time the stages on the device\n");
-
-        return;
-    }
-
+    const ProfilingOn profiling;
     UtilityScene scene;
 
     unlitCardAndCube(scene);

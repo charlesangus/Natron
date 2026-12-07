@@ -42,7 +42,6 @@
 #include <pxr/base/gf/rect2i.h>
 #include <pxr/base/gf/vec2d.h>
 #include <pxr/base/gf/vec4f.h>
-#include <pxr/base/tf/stringUtils.h>
 #include <pxr/base/vt/types.h>
 #include <pxr/base/vt/value.h>
 #include <pxr/imaging/cameraUtil/framing.h>

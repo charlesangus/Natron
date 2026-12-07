@@ -197,9 +197,6 @@ public:
         std::span<const gpu::GpuBuffer* const> cutoutBuffers;
         // The window pixel of the attachment's first texel, which the cutout test's camera rays go through.
         int origin[2] = { 0, 0 };
-        // Draws only the instances that hold still within the shutter and whose points do: an instance with
-        // transform steps or a geometry with point steps leaves its texels to the others.
-        bool staticOnly = false;
     };
 
     /**

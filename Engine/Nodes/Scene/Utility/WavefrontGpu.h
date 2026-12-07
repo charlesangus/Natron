@@ -211,7 +211,6 @@ public:
     // colours. On unless NATRON_UTILITY_UNFUSED_RASTER is 1 when the executor is made, so that a bench or a test
     // compares the two.
     void setFusedRasterShading(bool on);
-    bool fusedRasterShading() const;
     // The batches since the executor was made shaded straight into the film.
     std::size_t fusedRasterBatches() const;
 

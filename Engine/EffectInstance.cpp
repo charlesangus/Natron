@@ -7494,6 +7494,12 @@ EffectInstance::getNearestNonDisabled(double time) const
     if (!node->isNodeDisabled(time)) {
         return node->getEffectInstance();
     } else {
+        const int mainInput = getMainInput();
+        if (mainInput >= 0) {
+            const EffectInstancePtr input = getInput(mainInput);
+
+            return input ? input->getNearestNonDisabled(time) : node->getEffectInstance();
+        }
         ///Test all inputs recursively, going from last to first, preferring non optional inputs.
         std::list<EffectInstancePtr> nonOptionalInputs;
         std::list<EffectInstancePtr> optionalInputs;

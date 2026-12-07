@@ -202,6 +202,8 @@ public:
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,
+        // Source is the geometry particles are born from; the particles flow through Particles.
+        .mainInput = 0,
     };
 
     static EffectInstance* BuildEffect(NodePtr node)

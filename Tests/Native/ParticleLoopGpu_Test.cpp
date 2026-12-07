@@ -2150,6 +2150,30 @@ TEST_F(ParticleLoopGpuGraphTest, AttractToTargetsMatchesTheCpu)
 #endif
 }
 
+// A disabled emitter in the body passes the particles through on the GPU too: its Source input,
+// geometry without a GPU form, would otherwise send the block to the CPU.
+TEST_F(ParticleLoopGpuGraphTest, ADisabledEmitterPassesTheParticlesThrough)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    NodePtr disabledEmitter = add(PLUGINID_NATRON_PARTICLEEMIT);
+    NodePtr sphere = primitive(eGeoShapeSphere);
+    ASSERT_TRUE(disabledEmitter != NULL);
+    ASSERT_TRUE(sphere != NULL);
+    connectNodes(sphere, disabledEmitter, 1, true);
+    disabledEmitter->getDisabledKnob()->setValue(true);
+    expectGpuSolveMatchesTheCpu(eGeoParticleSpace3D, disabledEmitter);
+    if (::testing::Test::HasFatalFailure()) {
+        return;
+    }
+    const NodePtr upstream = disabledEmitter->getPreferredInputNode();
+    ASSERT_TRUE(upstream != NULL);
+    EXPECT_EQ(std::string(PLUGINID_NATRON_PARTICLEEMIT), upstream->getPluginID());
+    EXPECT_FALSE(upstream->isNodeDisabled());
+#endif
+}
+
 TEST_F(ParticleLoopGpuGraphTest, ANodeWithoutAGpuFormRunsTheBlockOnTheCpu)
 {
 #ifndef NATRON_HAVE_GPU
@@ -3876,7 +3900,8 @@ TEST_F(ParticleLoopGpuTest, BirthsBringingAnAttributeAreRefused)
 }
 
 // The emitter's births go up without reading the particles back: the frame's only wait is for its
-// readback, and the only count sync the readback's own.
+// readback, and the only count sync the readback's own. Frame 2 is exempt: its births bring life
+// and pscale, which the empty start frame lacks, so they join the particles read back.
 TEST_F(ParticleLoopGpuGraphTest, TheEmitterPathWaitsOncePerFrame)
 {
 #ifndef NATRON_HAVE_GPU
@@ -3894,7 +3919,7 @@ TEST_F(ParticleLoopGpuGraphTest, TheEmitterPathWaitsOncePerFrame)
     setInt(sim, kGeoSolverEndParamSubsteps, 4);
     const std::shared_ptr<ParticleLoopEnd> end = solver(sim);
     ASSERT_TRUE(end != NULL);
-    for (int frame = 2; frame <= 5; ++frame) {
+    for (int frame = 2; frame <= 6; ++frame) {
         GeoDetailConstPtr result;
         std::string error;
         ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, (double)frame, &result, &error)) << error;
@@ -3903,11 +3928,14 @@ TEST_F(ParticleLoopGpuGraphTest, TheEmitterPathWaitsOncePerFrame)
         const std::string what = "frame " + std::to_string(frame);
         EXPECT_TRUE(profile.gpu) << what;
         EXPECT_GT(profile.births, 0u) << what;
+        if (frame == 2) {
+            continue;
+        }
         EXPECT_EQ(1u, profile.waits) << what;
         EXPECT_EQ(1u, profile.transfers.syncCountsCalls) << what;
         EXPECT_EQ(4u, profile.submits) << what;
     }
-    EXPECT_EQ(4u, end->getGpuSolvedFrameCount());
+    EXPECT_EQ(5u, end->getGpuSolvedFrameCount());
 #endif
 }
 
@@ -4090,7 +4118,9 @@ protected:
     /**
      * @brief Solves frames 2 to 7 of sim on the CPU, on the GPU a substep's births at a time and on
      * the GPU a frame's births at a time: the two GPU solves match bit for bit, and both the CPU.
-     * batchedFrames are the frames expected to give their births together.
+     * batchedFrames are the frames expected to give their births together. Frame 2 never is: its
+     * births bring life and pscale, which the empty start frame lacks, and births adding columns
+     * join the particles read back instead.
      **/
     void expectBatchesMatch(const NodePtr& sim,
                             const std::set<int>& batchedFrames)
@@ -4155,7 +4185,7 @@ TEST_F(ParticleBirthBatchTest, BatchedBirthsMatchPerSubstepBirths)
     NodePtr sim = sourceAndGravity();
     ASSERT_TRUE(sim != NULL);
     setInt(sim, kGeoSolverEndParamSubsteps, 8);
-    expectBatchesMatch(sim, { 2, 3, 4, 5, 6, 7 });
+    expectBatchesMatch(sim, { 3, 4, 5, 6, 7 });
 #endif
 }
 
@@ -4182,7 +4212,7 @@ TEST_F(ParticleBirthBatchTest, AnAnimatedSourceBatchesAtEachSubstepTime)
     ASSERT_TRUE(rate != NULL);
     rate->setValueAtTime(1., 500., ViewSpec::all(), 0);
     rate->setValueAtTime(7., 3000., ViewSpec::all(), 0);
-    expectBatchesMatch(sim, { 2, 3, 4, 5, 6, 7 });
+    expectBatchesMatch(sim, { 3, 4, 5, 6, 7 });
 #endif
 }
 
@@ -4203,11 +4233,12 @@ TEST_F(ParticleBirthBatchTest, APlanChangingMidFrameBirthsPerSubstep)
     disabled->setValueAtTime(1., false, ViewSpec::all(), 0);
     disabled->setValueAtTime(3.6, true, ViewSpec::all(), 0);
     disabled->setValueAtTime(6.1, false, ViewSpec::all(), 0);
-    expectBatchesMatch(sim, { 2, 3, 7 });
+    expectBatchesMatch(sim, { 3, 7 });
 #endif
 }
 
-// A frame's births go up in one upload, whatever its substeps.
+// A frame's births go up in one upload, whatever its substeps. Frame 2's births add columns, as
+// expectBatchesMatch() tells, so only later frames count.
 TEST_F(ParticleBirthBatchTest, AFramesBirthsGoUpOnce)
 {
 #ifndef NATRON_HAVE_GPU
@@ -4235,16 +4266,19 @@ TEST_F(ParticleBirthBatchTest, AFramesBirthsGoUpOnce)
         const std::string what = "frame " + std::to_string(2 + (int)i);
         EXPECT_TRUE(profile.gpu) << what;
         EXPECT_GT(profile.births, 0u) << what;
+        if (i == 0) {
+            continue;
+        }
         EXPECT_EQ(1u, profile.birthBatches) << what;
         EXPECT_EQ(1u, profile.transfers.birthUploads) << what;
     }
 
     PerSubstepBirths unbatched;
-    solveFrames(sim, 2, 3, &frames, &profiles);
+    solveFrames(sim, 2, 4, &frames, &profiles);
     if (::testing::Test::HasFatalFailure()) {
         return;
     }
-    for (std::size_t i = 0; i < profiles.size(); ++i) {
+    for (std::size_t i = 1; i < profiles.size(); ++i) {
         const std::string what = "per substep, frame " + std::to_string(2 + (int)i);
         EXPECT_EQ(0u, profiles[i].birthBatches) << what;
         EXPECT_GE(profiles[i].transfers.birthUploads, 8u) << what;
@@ -4327,7 +4361,8 @@ protected:
 
     /**
      * @brief Solves frames 2 to 11 of sim on the CPU, then on the GPU: every frame matches, the
-     * emitter tells the same, and the device placed every birth when onDevice, else none.
+     * emitter tells the same, and the device placed every birth when onDevice, else none. Frame
+     * 2's births are placed on the CPU either way, since they add columns (see expectBatchesMatch()).
      **/
     void expectGpuBirthsMatchTheCpu(const NodePtr& sim,
                                     bool onDevice)
@@ -4366,7 +4401,7 @@ protected:
             EXPECT_TRUE(profile.gpu) << what;
             EXPECT_GT(profile.births, 0u) << what;
             EXPECT_EQ(cpuProfiles[i].births, profile.births) << what;
-            EXPECT_EQ(onDevice ? profile.births : 0u, profile.gpuBirths) << what;
+            EXPECT_EQ((onDevice && (frame > first)) ? profile.births : 0u, profile.gpuBirths) << what;
             EXPECT_TRUE(pointAttributeNames(cpu[i]) == pointAttributeNames(frames[i])) << what;
             expectSameParticles(cpu[i], frames[i], what);
             if (::testing::Test::HasFatalFailure()) {
@@ -4376,14 +4411,15 @@ protected:
         EXPECT_EQ(cpuMessage, persistentMessage(emitterNode));
     }
 
-    // Solves sim on the GPU from frame 2, one frame per entry of uploads, each placing every birth there
-    // and uploading as many tables as its entry.
+    // Solves sim on the GPU from frame 2, whose births add columns and so are placed on the CPU
+    // without a table, then one frame per entry of uploads, each placing every birth there and
+    // uploading as many tables as its entry.
     void expectTableUploads(const NodePtr& sim,
                             const std::vector<std::uint64_t>& uploads)
     {
         std::vector<GeoDetail> frames;
         std::vector<ParticleSolveProfile> profiles;
-        solveFrames(sim, 2, 1 + (int)uploads.size(), &frames, &profiles);
+        solveFrames(sim, 2, 2 + (int)uploads.size(), &frames, &profiles);
         if (::testing::Test::HasFatalFailure()) {
             return;
         }
@@ -4391,8 +4427,8 @@ protected:
             const std::string what = "frame " + std::to_string(2 + (int)i);
             EXPECT_TRUE(profiles[i].gpu) << what;
             EXPECT_GT(profiles[i].births, 0u) << what;
-            EXPECT_EQ(profiles[i].births, profiles[i].gpuBirths) << what;
-            EXPECT_EQ(uploads[i], profiles[i].birthTableUploads) << what;
+            EXPECT_EQ((i == 0) ? 0u : profiles[i].births, profiles[i].gpuBirths) << what;
+            EXPECT_EQ((i == 0) ? 0u : uploads[i - 1], profiles[i].birthTableUploads) << what;
         }
     }
 #endif // NATRON_HAVE_GPU
@@ -4470,18 +4506,23 @@ TEST_F(ParticleGpuBirthTest, AnAnimatedSourceUploadsItsEndpointsPerFrame)
         return;
     }
     // Each frame's births read the source at the frame before and at the frame, whose table the
-    // next frame reads again: every endpoint goes up once.
+    // next frame reads again: every endpoint goes up once. Frame 2's births add columns and are
+    // placed on the CPU, so frame 3 is the first to upload tables.
+    ASSERT_FALSE(profiles.empty());
+    EXPECT_TRUE(profiles[0].gpu) << "frame 2";
+    EXPECT_EQ(0u, profiles[0].gpuBirths) << "frame 2";
+    EXPECT_EQ(0u, profiles[0].birthTableUploads) << "frame 2";
     std::uint64_t total = 0;
-    for (std::size_t i = 0; i < profiles.size(); ++i) {
+    for (std::size_t i = 1; i < profiles.size(); ++i) {
         const std::string what = "frame " + std::to_string(2 + (int)i);
         EXPECT_TRUE(profiles[i].gpu) << what;
         EXPECT_GT(profiles[i].births, 0u) << what;
         EXPECT_EQ(profiles[i].births, profiles[i].gpuBirths) << what;
         EXPECT_GE(profiles[i].birthTableUploads, 1u) << what;
-        EXPECT_LE(profiles[i].birthTableUploads, i == 0 ? 2u : 1u) << what;
+        EXPECT_LE(profiles[i].birthTableUploads, i == 1 ? 2u : 1u) << what;
         total += profiles[i].birthTableUploads;
     }
-    EXPECT_EQ((std::uint64_t)profiles.size() + 1, total);
+    EXPECT_EQ((std::uint64_t)profiles.size(), total);
 #endif
 }
 

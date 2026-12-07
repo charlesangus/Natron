@@ -1798,6 +1798,17 @@ Node::getPreferredInputInternal(bool connected) const
     if (nInputs == 0) {
         return -1;
     }
+    const int mainInput = _imp->effect->getMainInput();
+    if ((mainInput >= 0) && (mainInput < nInputs)) {
+        const bool mainConnected = bool(getInput(mainInput));
+        // A disabled node without its main stream outputs nothing rather than a side input.
+        if (connected) {
+            return mainConnected ? mainInput : -1;
+        }
+        if (!mainConnected) {
+            return mainInput;
+        }
+    }
     std::vector<NodePtr> inputs(nInputs);
     std::vector<std::string> inputLabels(nInputs);
     int inputA = -1;

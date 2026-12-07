@@ -207,7 +207,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
 
 ## Phase 821.4: (c) Batched births per frame
 
-- [ ] M821.P4.T1 — Birth a frame's substeps in one batch
+- [x] M821.P4.T1 — Birth a frame's substeps in one batch
   - files: `Engine/Nodes/Particles/ParticleLoopEnd.{h,cpp}`, `Engine/Nodes/Particles/ParticleGpuForm.h`, `Engine/Nodes/Particles/ParticleEmit.cpp`, `Engine/Nodes/Particles/ParticleEmitImage.cpp`, `Tests/Native/ParticleLoopGpu_Test.cpp`
   - approach:
     - When `planBody` gives the same emitters in the same order for every substep, compute the counts, carries and id ranges sequentially first (cheap). Then sample every substep's rows in parallel, each at its own `substepTime`, context and `GeoParticleRandom` substep.
@@ -324,3 +324,4 @@ How a phase is dropped: an option counts as a gain when its target configs' mean
   The 5k/s configs never reached the GPU (life 200 s keeps the live count at ~7.4k, below the GPU threshold), and 5M was skipped (12 GB card). Option (a) targets the ~350–430 ms of upload+readback; (b) the sync and wait columns, which grow with substeps.
 - 2026-12-07 — P3 (implementer): births never read device state (emitters read only the schema, carry and `__nextid` detail attributes, inputs and knobs; seeds come from the birth index); births are sampled on the solve thread while the previous substep runs on the device (not a worker thread); ParticleCollide still waits each substep (`gpuReadsSideInputs`).
 - 2026-12-07 — **P2.T4 dropped as written (opus consultant, PM):** the async download hides only the DMA (~10–20 ms at 1M, est.); host detail building likely dominates `readback_ms` and stays serial on the render thread. A token-identity overlap is sound (the hidden variable is a one-use feedback lookup key; the GPU path never cooks GeoSolverBegin) but is XL for ≤ ~100 ms in walks only and nothing in single-frame playback. Replaced by M821.P2.T6 (split readback profile + direct host build, which helps every frame). Reopen P2.T4 with the token design if the split shows DMA > ~50 ms.
+- 2026-12-07 — P4 (implementer): ParticleEmitImage is not batched (its fetch and count depend on each other) but its births join the frame's single upload; batched frames post emitter messages after the whole frame is sampled.

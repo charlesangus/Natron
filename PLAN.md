@@ -861,7 +861,7 @@ future core work has solid ground to build on.
 | M799 | 3D Viewer Camera Gates | todo | - |  | E30 |  | | [M799-3d-viewer-camera-gates.md](PLAN/MILESTONES/M799-3d-viewer-camera-gates.md) |
 | M800 | Shader Network File Knobs | todo | M352 |  | E9 |  |  | [M800-shader-network-file-knobs.md](PLAN/MILESTONES/M800-shader-network-file-knobs.md) |
 | M801 | Shader Network OCIO Colour Knobs | todo | M352 |  | E9 |  |  | [M801-shader-network-ocio-colour-knobs.md](PLAN/MILESTONES/M801-shader-network-ocio-colour-knobs.md) |
-| M802 | Native Geometry Viewer Volumes | doing | M625 | natron-executor-4 | E9 | F41 |  | [M802-native-geometry-viewer-volumes.md](PLAN/MILESTONES/M802-native-geometry-viewer-volumes.md) |
+| M802 | Native Geometry Viewer Volumes | done | M625 | natron-executor-4 | E9 | F41 |  | [M802-native-geometry-viewer-volumes.md](PLAN/MILESTONES/M802-native-geometry-viewer-volumes.md) |
 | M803 | Native Geometry Hover Bounds | done | M624 | natron-executor-4 | E9 | F41 |  | [M803-native-geometry-hover-bounds.md](PLAN/MILESTONES/M803-native-geometry-hover-bounds.md) |
 | M804 | ncnn Segmentation Re-exports | doing | M770, M772 | natron-executor-3 | E16 | F49 |  | [M804-ncnn-segmentation-re-exports.md](PLAN/MILESTONES/M804-ncnn-segmentation-re-exports.md) |
 | M805 | ncnn Upscale Denoise Re-exports | todo | M770, M772, M804 |  | E16 | F49 |  | [M805-ncnn-upscale-denoise-re-exports.md](PLAN/MILESTONES/M805-ncnn-upscale-denoise-re-exports.md) |

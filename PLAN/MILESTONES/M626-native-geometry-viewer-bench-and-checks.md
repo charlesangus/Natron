@@ -50,3 +50,4 @@ Last member of F41 - Native Geometry Scene Index. Prove the cutover: no flash fr
 ## Decisions
 - 2026-11-26 — Perf bar (user): faster on heavy, never slower. An absolute fps target was rejected as a guess before measurement.
 - 2026-12-07 (natron-executor-4): no viewer property names the dirtied locators, so the bench could not show that points-only steps send only `primvars/points` dirties. Added T5 to publish locator counts.
+- 2026-12-07 (natron-executor-4): a translate that leaves the old bounds dirties `extent` along with `primvars/points`, and that is correct, since the extent changed. The gate's 'only `primvars/points` dirties' is read as points, or points plus extent, with no xform, topology or other dirties and no prim added or removed. The bench verdict and `natronGeoIndexDirtied` (pointsOnly, pointsAndExtent, xform, topology, other) report it that way.

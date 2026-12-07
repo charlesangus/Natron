@@ -113,7 +113,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
 
 ## Phase 821.2: (a) Resident state across frames
 
-- [ ] M821.P2.T1 — GeoSolverEnd: multi-frame solve hook with in-order delivery
+- [x] M821.P2.T1 — GeoSolverEnd: multi-frame solve hook with in-order delivery
   - files: `Engine/Nodes/Loop/GeoSolverEnd.{h,cpp}`, `Tests/Native/GeoSolver_Test.cpp`
   - approach:
     - Add a protected virtual `solveFramesElsewhere(const FrameSolve& first, int lastFrame, const std::function<bool(int frame, const GeoDetailConstPtr&)>& deliver)` that returns the `FrameSolveEnum` of the first undelivered frame.
@@ -122,7 +122,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
     - `FrameSolve` for frame h+1 takes the detail delivered for h.
   - verify: `GeoSolver_Test` passes unchanged. New `ADeliveringSolverFillsTheCacheInOrder` (a test subclass delivers frames 2..6, and `getKeptFrames` lists them all). `ACancelMidWalkKeepsTheDeliveredFrames`.
   - size: L
-- [ ] M821.P2.T2 — ParticleGpuState can continue from what it read back
+- [x] M821.P2.T2 — ParticleGpuState can continue from what it read back
   - files: `Engine/Geo/ParticleGpuState.{h,cpp}`, `Tests/Native/ParticleLoopGpu_Test.cpp`
   - approach:
     - Add `bool rebase(const GeoDetail& output, std::string* error)`. After a final `readback()` and the host end-step (`geoSdfCollideEndStep`, which drops `__collideshift`), it makes `output` the new `source()`.
@@ -131,7 +131,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
     - Add `deviceBytes()` and `markIdle(std::function<void()> onEvict)` / `takeFromIdle()` wrapping `GpuBufferPool::markCached`/`clearEvictable` for every buffer of the state.
   - verify: `ParticleLoopGpu_Test`: `RebasedStateMatchesAFreshUpload` (step with emitter births, collide and deaths; readback; rebase; step again) gives a readback bit-identical to upload-then-step of the same output. `AnIdleStateIsEvictedUnderPressure` uses the pool test hooks.
   - size: L
-- [ ] M821.P2.T3 — ParticleLoopEnd reuses the resident state on a forward solve
+- [x] M821.P2.T3 — ParticleLoopEnd reuses the resident state on a forward solve
   - files: `Engine/Nodes/Particles/ParticleLoopEnd.{h,cpp}`, `Tests/Native/ParticleLoopGpu_Test.cpp`
   - approach:
     - Keep `_resident` per view: the state, the result detail pointer it produced, the hash, the frame and the runtime generation.
@@ -300,3 +300,5 @@ How a phase is dropped: an option counts as a gain when its target configs' mean
 - 2026-12-07 — Elaborated at claim (opus consultant): idle resident states and birth tables are marked cached in `GpuBufferPool`, so memory pressure evicts them first. Nothing caps user data.
 - 2026-12-07 — Elaborated at claim (opus consultant): (d) uses a uint64 fixed-point CDF on both CPU and GPU, needing shaderInt64 but not float64, for exact element picks. The CPU birth results change (no backward compat).
 - 2026-12-07 — Volume bench source uses VDBFromPolygons (VDBConvert does not convert polygons to SDF); sweep defaults to 48 frames; baseline preset runs with one AppImage (~24 min), a before/after baseline is ~48 min (implementer, PM accepted).
+- 2026-12-07 — M821.P2.T4 (async readback overlapped with the next frame) runs after M821.P3.T3: frame h+1's contexts, knob reads and emitter births are built from h's output, so the overlap needs births sampled ahead (PM, on the implementer's finding).
+- 2026-12-07 — P2 deviations (implementer): `rebase(output, ensure, aborted, error)` refuses unless read back since the last step; frame 2 always uploads (frame 1 is the start frame), resident hits from frame 3; `isGeoSolverEnd` also accepts subclasses.

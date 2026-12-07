@@ -159,7 +159,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
     - Abort cancels the pending download and drops the state.
   - verify: `ParticleLoopGpu_Test`: `AWalkMatchesFrameByFrameSolves` (a walk of 1..12 equals 12 single-frame renders, bit-identical). `AWalkOverlapsReadback` (the profile shows readback waits issued after the next frame's submit for every frame but the last). `ACancelledWalkKeepsDeliveredFrames`.
   - size: L
-- [ ] M821.P2.T6 — Split the readback profile and build the output straight from the device columns
+- [x] M821.P2.T6 — Split the readback profile and build the output straight from the device columns
   - files: `Engine/Geo/ParticleGpuProfile.h`, `Engine/Geo/ParticleGpuState.{h,cpp}`, `Engine/Nodes/Particles/ParticleLoopEnd.cpp`, `tools/bench/particle_gpu_bench.py`, `tools/bench/particle_gpu_table.py`, `Tests/Native/ParticleLoopGpu_Test.cpp`
   - approach: Add `readback_sync_ms`, `readback_dma_ms` and `readback_build_ms` to the profile, the JSON lines, the bench RESULT and the table. Rebuild `readback()`'s host side to build the output directly from the dense downloaded columns: copy only the surviving source rows (via the origin column) and scatter de-interleaved per attribute, skipping the full `GeoDetail(source)` copy, `deletePoints` and `defragment`. Output must stay bit-identical.
   - verify: `ParticleLoopGpu_Test`: `RebasedStateMatchesAFreshUpload`, `ResidentFramesMatchTheCpu`, `SourceAndGravityMatchTheCpuIn3D`/`In2D` pass; new `ReadbackProfileSplitsItsTime` (the three parts are > 0 and sum to within 10% of readback ms).

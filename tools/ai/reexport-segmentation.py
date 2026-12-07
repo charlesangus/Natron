@@ -111,6 +111,12 @@ DECODER_INPUTS = {
                 ("prev_mask", [1, 1, INPUT_SIZE, INPUT_SIZE])],
 }
 DECODER_OUTPUTS = {"sam2": ["masks", "iou_predictions"], "segnext": ["mask"]}
+# Outputs in [0, 1] are judged by absolute error: an IoU prediction near 0 (a contradictory prompt
+# set) makes a ratio to the reference's largest value explode on rounding noise.
+PROBABILITY_OUTPUTS = {"sam2": ("iou_predictions",), "segnext": ("mask",)}
+# (output, threshold) the host binarises: SAM masks are logits, SegNext's are probabilities.
+MASK_OUTPUT = {"sam2": ("masks", 0.0), "segnext": ("mask", 0.5)}
+MASK_IOU_MIN = 0.99
 DECODER_REWRITE = {"sam2": "host prompt encoding, %d slots, additive token-key bias" % SAM_SLOTS,
                    "segnext": "host click maps, rank 4, " + LAYOUT}
 SAM_OUTPUT_TOKENS = 6
@@ -940,6 +946,63 @@ def as_list(out):
     return [t.numpy() for t in out] if isinstance(out, (tuple, list)) else [out.numpy()]
 
 
+def mask_ious(ref, got, threshold):
+    """IoU of ref > threshold and got > threshold per mask channel (1 when both are empty), and the
+    count of pixels that differ."""
+    r = np.asarray(ref)
+    a = r.reshape(-1, r.shape[-2] * r.shape[-1]) > threshold
+    b = np.asarray(got).reshape(a.shape) > threshold
+    inter = np.count_nonzero(a & b, axis=1)
+    union = np.count_nonzero(a | b, axis=1)
+    ious = [float(i) / u if u else 1.0 for i, u in zip(inter, union)]
+    return ious, int(np.count_nonzero(a != b))
+
+
+def decoder_compare(arch, ref, got):
+    """Per-output errors on each output's own scale (relative to the reference's largest value for
+    logits, absolute for probabilities), the node tolerances on that scale, binary-mask IoU, and for
+    SAM whether the highest IoU prediction picks the same mask."""
+    names = DECODER_OUTPUTS[arch]
+    if len(ref) != len(names) or len(got) != len(names):
+        return {"error": "output counts %d / %d, expected %d" % (len(ref), len(got), len(names))}
+    out = {"outputs": {}, "nonFinite": 0}
+    for name, r, g in zip(names, ref, got):
+        cmp = bench.compare([r], [g])
+        if "maxRel" not in cmp:
+            return {"error": {name: cmp}}
+        prob = name in PROBABILITY_OUTPUTS[arch]
+        cmp["scale"] = "abs" if prob else "rel"
+        cmp["scaledMax"] = cmp["maxAbs"] if prob else cmp["maxRel"]
+        cmp["scaledMean"] = cmp["meanAbs"] if prob else cmp["meanRel"]
+        out["outputs"][name] = cmp
+        out["nonFinite"] += cmp.get("nonFinite", 0) + cmp.get("refNonFinite", 0)
+    scaled = list(out["outputs"].values())
+    out["scaledMax"] = max(c["scaledMax"] for c in scaled)
+    out["scaledMean"] = max(c["scaledMean"] for c in scaled)
+    out["maxAbs"] = max(c["maxAbs"] for c in scaled)
+    out["meanAbs"] = max(c["meanAbs"] for c in scaled)
+    out["node"] = out["scaledMax"] <= bench.NODE_MAX_TOL and out["scaledMean"] <= bench.NODE_MEAN_TOL
+    mask_name, threshold = MASK_OUTPUT[arch]
+    k = names.index(mask_name)
+    out["maskIous"], out["maskPixelsDiffer"] = mask_ious(ref[k], got[k], threshold)
+    out["maskIou"] = min(out["maskIous"])
+    if arch == "sam2":
+        r_iou = np.asarray(ref[names.index("iou_predictions")], np.float64).reshape(-1)
+        g_iou = np.asarray(got[names.index("iou_predictions")], np.float64).reshape(-1)
+        top = np.sort(r_iou)[::-1]
+        out["bestMask"] = [int(np.argmax(r_iou)), int(np.argmax(g_iou))]
+        # A near-tie can flip on rounding; only a flip the reference's margin rules out is an error.
+        out["bestMarginRef"] = float(top[0] - top[1]) if top.size > 1 else float("inf")
+    return out
+
+
+def decoder_passes(c, tol):
+    if "error" in c or c["nonFinite"] or c["scaledMax"] > tol or c["maskIou"] < MASK_IOU_MIN:
+        return False
+    best = c.get("bestMask")
+    return best is None or best[0] == best[1] or c["bestMarginRef"] <= c["outputs"]["iou_predictions"]["maxAbs"]
+
+
 def decoder_torch_parity(arch, upstream_wrapper, host_wrapper, enc, prompts, weights):
     """The host-prompt decoder under the patches against the upstream decoder, in PyTorch."""
     import torch
@@ -950,7 +1013,7 @@ def decoder_torch_parity(arch, upstream_wrapper, host_wrapper, enc, prompts, wei
         ref = as_list(upstream_wrapper(*[torch.from_numpy(legacy[n]) for n in LEGACY_INPUTS[arch]]))
         with decoder_patches(arch):
             got = as_list(host_wrapper(*[torch.from_numpy(host[n]) for n, _ in DECODER_INPUTS[arch]]))
-    return bench.compare(ref, got)
+    return decoder_compare(arch, ref, got)
 
 
 def export_host_decoder(arch, upstream, wrapper, feed, path):
@@ -1071,10 +1134,11 @@ def run_decoder(model_id, args, upstreams, rep):
 
     print("  torch parity, host-prompt decoder vs upstream", flush=True)
     rep["torch"] = {}
-    for name, prompts in sets[1:3]:
+    for name, prompts in sets:
         cmp = decoder_torch_parity(arch, reference, host_wrapper, enc, prompts, weights)
-        rep["torch"][name] = cell(cmp)
-        if not passes(cmp, TORCH_REL):
+        rep["torch"][name] = cmp
+        print("    %-34s %s" % (name, decoder_fmt(cmp)), flush=True)
+        if not decoder_passes(cmp, TORCH_REL):
             rep["failures"].append("host-prompt decoder differs from upstream in PyTorch for %s" % name)
 
     print("  decoder export", flush=True)
@@ -1133,12 +1197,12 @@ def run_decoder(model_id, args, upstreams, rep):
     def parity(name, prompts, prev):
         ref = old_sess.run(None, decoder_feed(arch, enc, prompts, prev))
         got = new_sess.run(None, decoder_feed(arch, enc, prompts, prev, True, weights))
-        cmp = bench.compare(ref, got)
+        cmp = decoder_compare(arch, ref, got)
         label = name + (", mask feedback" if prev is not None else "")
-        rep["ort"].append({"set": name, "maskFeedback": prev is not None, **cell(cmp)})
-        print("    %-34s %s" % (label, fmt(cell(cmp))), flush=True)
-        if not passes(cmp, TARGET_REL):
-            rep["failures"].append("ORT %s max rel above %g" % (label, TARGET_REL))
+        rep["ort"].append({"set": name, "maskFeedback": prev is not None, **cmp})
+        print("    %-34s %s" % (label, decoder_fmt(cmp)), flush=True)
+        if not decoder_passes(cmp, TARGET_REL):
+            rep["failures"].append("ORT %s: %s" % (label, decoder_fmt(cmp)))
         return ref
 
     first = None
@@ -1175,6 +1239,30 @@ def fmt(c):
     return "%.2e" % c["maxRel"]
 
 
+def decoder_fmt(c):
+    if "error" in c:
+        return "error %s" % (c["error"],)
+    if c["nonFinite"]:
+        return "NaN(%d)" % c["nonFinite"]
+    parts = ["%s %.2e %s" % (name, o["scaledMax"], o["scale"]) for name, o in c["outputs"].items()]
+    parts.append("mean %.1e" % c["scaledMean"])
+    parts.append("mask IoU %.4f (%d px)" % (c["maskIou"], c["maskPixelsDiffer"]))
+    if "bestMask" in c:
+        parts.append("best %d/%d (ref margin %.1e)" % (c["bestMask"][0], c["bestMask"][1], c["bestMarginRef"]))
+    parts.append("node " + ("ok" if c["node"] else "FAILED"))
+    return ", ".join(parts)
+
+
+def decoder_worst(cells):
+    good = [c for c in cells if "error" not in c]
+    if len(good) != len(cells) or not good:
+        return "error"
+    w = max(good, key=lambda c: (bool(c["nonFinite"]), c["scaledMax"]))
+    if w["nonFinite"]:
+        return "NaN(%d)" % w["nonFinite"]
+    return "%.2e, IoU >= %.4f" % (w["scaledMax"], min(c["maskIou"] for c in good))
+
+
 def write_report(out):
     reports = {}
     for model_id in MODELS:
@@ -1209,13 +1297,6 @@ def write_report(out):
     return md
 
 
-def worst(cells):
-    good = [c for c in cells if "maxRel" in c]
-    if len(good) != len(cells) or not good:
-        return {"error": "missing"}
-    return max(good, key=lambda c: (bool(c.get("nonFinite") or c.get("refNonFinite")), c["maxRel"]))
-
-
 def write_decoder_report(out):
     reports = {}
     for model_id in MODELS:
@@ -1223,6 +1304,7 @@ def write_decoder_report(out):
         if path.is_file():
             reports[model_id] = json.loads(path.read_text())
     combined = {"targetMaxRel": TARGET_REL, "torchMaxRel": TORCH_REL, "embeddingMaxAbs": EMBED_TOL,
+                "maskIouMin": MASK_IOU_MIN, "nodeMaxTol": bench.NODE_MAX_TOL, "nodeMeanTol": bench.NODE_MEAN_TOL,
                 "forbiddenOps": list(FORBIDDEN_OPS), "promptPoints": SAM_SLOTS,
                 "pins": {"darktable-ai": DTAI_COMMIT, "sam2": SAM2_COMMIT, "SegNext": SEGNEXT_COMMIT,
                          "torch": TORCH_VERSION, "onnx": ONNX_VERSION, "onnxsim": ONNXSIM_VERSION,
@@ -1231,7 +1313,12 @@ def write_decoder_report(out):
     (out / "decoders-report.json").write_text(json.dumps(combined, indent=1) + "\n")
     lines = ["Decoder re-exports with host-supplied prompts; ORT CPU, new decoder fed host-encoded prompts vs "
              "the shipped decoder fed the same prompts the old way, both on the shipped encoder's outputs for "
-             "the crop; target max rel <= %g." % TARGET_REL,
+             "the crop. Each output is judged on its own scale: logits (SAM masks) by max abs error over the "
+             "reference's max abs, probabilities (IoU predictions, SegNext masks) by max abs error; target <= %g "
+             "(PyTorch %g), binary-mask IoU >= %g per mask channel, and SAM's highest IoU prediction picking the "
+             "same mask unless the reference's top two are within the IoU error. Node tolerances (max %g, mean %g) "
+             "on the same scale are reported alongside." % (TARGET_REL, TORCH_REL, MASK_IOU_MIN, bench.NODE_MAX_TOL,
+                                                            bench.NODE_MEAN_TOL),
              "Forbidden op types (none may remain): %s. Shape-machinery ops listed when present: %s."
              % (", ".join(FORBIDDEN_OPS), ", ".join(SHAPE_OPS)),
              "", "| model | status | reproduction | weights vs shipped | host prompts vs torch | torch | "
@@ -1260,15 +1347,19 @@ def write_decoder_report(out):
         fed = [c for c in ort if c["maskFeedback"]]
         lines.append("| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
             model_id, r["status"], repro_cell, weights_cell, golden_cell,
-            fmt(worst(list(r.get("torch", {}).values()))),
+            decoder_worst(list(r.get("torch", {}).values())) if r.get("torch") else "not run",
             ops.get("forbiddenBefore", "?"), ops.get("forbiddenAfter", "?"), ops.get("shapeOpsAfter", "?"),
             total(after) if "aboveRank4" in after else "error",
-            fmt(worst(plain)) if plain else "not run", fmt(worst(fed)) if fed else "not run",
+            decoder_worst(plain) if plain else "not run", decoder_worst(fed) if fed else "not run",
             r.get("deterministic", "not run"), r.get("seconds", "")))
     for model_id, r in reports.items():
+        if r.get("torch"):
+            lines += ["", "%s, PyTorch host-prompt vs upstream per prompt set:" % model_id, ""]
+            lines += ["- %s: %s" % (name, decoder_fmt(c)) for name, c in r["torch"].items()]
         if r.get("ort"):
-            lines += ["", "%s, ORT max rel per prompt set:" % model_id, ""]
-            lines += ["- %s%s: %s" % (c["set"], ", mask feedback" if c["maskFeedback"] else "", fmt(c)) for c in r["ort"]]
+            lines += ["", "%s, ORT per prompt set:" % model_id, ""]
+            lines += ["- %s%s: %s" % (c["set"], ", mask feedback" if c["maskFeedback"] else "", decoder_fmt(c))
+                      for c in r["ort"]]
     for model_id, r in reports.items():
         if r["failures"]:
             lines += ["", "%s failures:" % model_id] + ["- " + f for f in r["failures"]]

@@ -245,6 +245,22 @@ if(NOT EXISTS "${NATRON_NCNN_ROOT}/lib/cmake/ncnn/ncnnConfig.cmake")
 endif()
 find_package(ncnn CONFIG REQUIRED PATHS "${NATRON_NCNN_ROOT}/lib/cmake/ncnn" NO_DEFAULT_PATH)
 
+# OpenVINO is shared and built against the image's oneTBB (fetch-assets.sh), so the config must
+# resolve the same TBB rather than hunt for another.
+set(NATRON_OPENVINO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/build/assets/openvino" CACHE PATH "The OpenVINO install fetch-assets.sh produces")
+if(NOT EXISTS "${NATRON_OPENVINO_ROOT}/runtime/cmake/OpenVINOConfig.cmake")
+    message(FATAL_ERROR "OpenVINO is not installed at ${NATRON_OPENVINO_ROOT}. Run tools/ci/local/fetch-assets.sh first.")
+endif()
+if(NOT TBB_DIR)
+    foreach(tbb_candidate /usr/local/lib64/cmake/TBB /usr/local/lib/cmake/TBB)
+        if(EXISTS "${tbb_candidate}/TBBConfig.cmake")
+            set(TBB_DIR "${tbb_candidate}" CACHE PATH "oneTBB package the OpenVINO build used")
+            break()
+        endif()
+    endforeach()
+endif()
+find_package(OpenVINO CONFIG REQUIRED COMPONENTS Runtime ONNX PATHS "${NATRON_OPENVINO_ROOT}/runtime/cmake" NO_DEFAULT_PATH)
+
 get_target_property(PYSIDE_INCLUDE_DIRS PySide6::pyside6 INTERFACE_INCLUDE_DIRECTORIES)
 set(QTCORE_INCLUDE_DIRS ${Qt6Core_INCLUDE_DIRS})
 set(QTGUI_INCLUDE_DIRS ${Qt6Gui_INCLUDE_DIRS})

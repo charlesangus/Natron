@@ -546,6 +546,34 @@ mkdir -p "$STAGE_DIR/lib/onnxruntime"
 cp -a "$ORT_ASSETS"/lib/libonnxruntime.so* "$STAGE_DIR/lib/onnxruntime/"
 cp "$ORT_ASSETS/LICENSE" "$ORT_ASSETS/ThirdPartyNotices.txt" "$STAGE_DIR/lib/onnxruntime/"
 
+# libopenvino.so is linked, but the core dlopen()s the CPU plugin and the ONNX and IR frontends
+# from the directory it was loaded from, so the ldd walk never reaches them. OpenVINO's own TBB is
+# never staged: the walk pulls in the image's oneTBB, the one USD, OpenVDB and MoonRay already use.
+OPENVINO_ASSETS="$ASSETS_DIR/openvino"
+OPENVINO_LIBS="$OPENVINO_ASSETS/runtime/lib/intel64"
+section "Staging OpenVINO from $OPENVINO_ASSETS"
+for openvino_pattern in libopenvino.so libopenvino_intel_cpu_plugin.so libopenvino_onnx_frontend.so libopenvino_ir_frontend.so; do
+    if ! compgen -G "$OPENVINO_LIBS/$openvino_pattern*" > /dev/null; then
+        echo "error: no $openvino_pattern under $OPENVINO_LIBS" >&2
+        echo "error: Run tools/ci/local/fetch-assets.sh and stage again." >&2
+        exit 1
+    fi
+    cp -a "$OPENVINO_LIBS"/$openvino_pattern* "$STAGE_DIR/lib/"
+    for openvino_file in "$STAGE_DIR"/lib/$openvino_pattern*; do
+        [[ -L "$openvino_file" ]] || stage_elf "$openvino_file"
+    done
+done
+for openvino_licence in "$OPENVINO_ASSETS/LICENSE" "$OPENVINO_ASSETS"/licenses/*.txt; do
+    if [[ ! -f "$openvino_licence" ]]; then
+        echo "error: no OpenVINO licence at $openvino_licence" >&2
+        echo "error: Run tools/ci/local/fetch-assets.sh and stage again." >&2
+        exit 1
+    fi
+done
+mkdir -p "$STAGE_DIR/lib/openvino/licenses"
+cp "$OPENVINO_ASSETS/LICENSE" "$STAGE_DIR/lib/openvino/"
+cp "$OPENVINO_ASSETS"/licenses/*.txt "$STAGE_DIR/lib/openvino/licenses/"
+
 # ncnn links statically into the Engine, so only its licence ships.
 NCNN_ASSETS="$ASSETS_DIR/ncnn"
 if [ ! -f "$NCNN_ASSETS/LICENSE.txt" ]; then

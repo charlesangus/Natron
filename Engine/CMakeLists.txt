@@ -333,6 +333,7 @@ target_link_libraries(NatronEngine
     PRIVATE
         ${SHIBOKEN_LIB}
         ncnn
+        openvino::runtime
         ${PYSIDE_LIB}
         OpenImageIO::OpenImageIO
         Qt::Core

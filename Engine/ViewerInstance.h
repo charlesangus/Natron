@@ -440,6 +440,33 @@ public:
      **/
     static bool isFrameEligibleForScheduler(const SchedulerEligibility& eligibility, const char** reason);
 
+    /**
+     * @brief The node nearest to input, input included, among input and the nodes upstream of it, that returned
+     * a partial pass in the request of info. Null when none did.
+     **/
+    static EffectInstancePtr getRefinementSource(const EffectInstancePtr& input, const AbortableRenderInfoPtr& info);
+
+    /**
+     * @brief Whether the viewer asks for the pass after the one it shows from input: true when a node upstream of
+     * input, input included, returned a partial pass in the request of info and does not hold it under Pause
+     * Refinement. With info null, true when an upstream USDRender may give a further pass (USDRender::mayRefine()).
+     * Main thread only when info is null.
+     **/
+    static bool wantsRefinementFollowUp(const EffectInstancePtr& input, const AbortableRenderInfoPtr& info);
+
+    /**
+     * @brief Sets the sample counts and paused state of params from source, the node getRefinementSource()
+     * gave, when params is a refining pass of a USDRender: the counts source gave params->abortInfo, not those
+     * of another request rendering it. Clears them otherwise.
+     **/
+    static void noteRefinementProgress(const EffectInstancePtr& source, UpdateViewerParams* params);
+
+    /**
+     * @brief Sets the paused mark of the counter on each viewer texture whose counter counts source, without
+     * rendering. Does nothing off the main thread.
+     **/
+    static void noteRefinementPauseChanged(const EffectInstancePtr& source, bool paused);
+
     typedef std::function<void(const FrameRenderContextPtr& context, std::map<ImageLayerDesc, ImagePtr>* rootPlanes)>
         SchedulerResultHook;
 

@@ -1259,6 +1259,14 @@ public:
     ParallelRenderArgsPtr getFrameArgs() const;
 
     /**
+     * @brief The render request of the frame the calling thread renders this effect for when it lets
+     * a progressive renderer return a partial frame (AbortableRenderInfo::acceptsRefinement()), else
+     * null. An effect that returns one says so with markRefining(getNode().get()), which keeps its
+     * output, and the outputs downstream of it, out of the image cache.
+     **/
+    AbortableRenderInfoPtr getRefinementInfo() const WARN_UNUSED_RETURN;
+
+    /**
      * @brief The hash of the frame args the calling thread renders this effect under that carry no
      * render context: the one evaluateGeometry() mixes a context's key into for the cache key, and
      * the one onNodeHashChanged() reports in. getHash() when the thread has no frame args.

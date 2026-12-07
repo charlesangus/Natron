@@ -114,6 +114,9 @@ public:
         , isSequential(false)
         , isPartialRect(false)
         , refining(false)
+        , refineSamples(-1)
+        , refineTargetSamples(-1)
+        , refinePaused(false)
         , isViewerPaused(false)
         , recenterViewport(false)
         , viewportCenter()
@@ -200,6 +203,13 @@ public:
 
     // The frame is a pass of a render still refining: shown, never cached, and asked for again once shown.
     bool refining;
+
+    // The samples gathered and wanted by the USDRender the frame is a pass of, -1 where the renderer reported none.
+    int refineSamples;
+    int refineTargetSamples;
+
+    // Pause Refinement is on for that USDRender, so no pass follows this one.
+    bool refinePaused;
 
     // Is the viewer paused ?
     bool isViewerPaused;

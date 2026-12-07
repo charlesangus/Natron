@@ -601,6 +601,15 @@ EffectInstance::getFrameArgs() const
     return FrameArgsOverlay::lookup(getTLSHolder());
 }
 
+AbortableRenderInfoPtr
+EffectInstance::getRefinementInfo() const
+{
+    const ParallelRenderArgsPtr args = getFrameArgs();
+    const AbortableRenderInfoPtr info = args ? args->abortInfo.lock() : AbortableRenderInfoPtr();
+
+    return (info && info->acceptsRefinement()) ? info : AbortableRenderInfoPtr();
+}
+
 bool
 EffectInstance::isRenderingTLS() const
 {

@@ -657,6 +657,11 @@ namespace {
             _last = nullptr;
         }
 
+        std::size_t pageCount() const
+        {
+            return _pages.size();
+        }
+
         std::uint64_t tests = 0;
         std::uint64_t reused = 0;
 
@@ -2025,6 +2030,7 @@ struct LiveStroke::Implementation {
         grown.clear();
         written.clear();
         visibility.clear();
+        subStrokes = 0;
     }
 
     bool keepsJournal;
@@ -2032,6 +2038,8 @@ struct LiveStroke::Implementation {
     bool started = false;
     // Whether a failure left the pages between two updates, so that the stroke must be laid again.
     bool broken = false;
+    // How many sub-strokes the stroke had when it was last laid.
+    std::size_t subStrokes = 0;
     // Whether takeJournal() has been called, or a stroke with no journal was written.
     bool settled = false;
     int restarts = 0;
@@ -2103,8 +2111,12 @@ LiveStroke::paint(const Context& context,
         st.clear();
         ++st.restarts;
     }
-    if (!st.started) {
+    // A carried stroke keeps no visibility from its earlier sub-strokes: the cache would otherwise
+    // grow by every page ever touched, and a later sub-stroke seldom revisits those texels.
+    if (!st.started || (stroke.points.size() != st.subStrokes)) {
         st.visibility.clear();
+    }
+    if (!st.started) {
         st.context = context;
         st.context.beforeWrite = nullptr;
         st.context.cancelled = nullptr;
@@ -2279,6 +2291,7 @@ LiveStroke::paint(const Context& context,
     st.dabs.swap(dabs);
     st.smears.swap(smears);
     st.started = true;
+    st.subStrokes = stroke.points.size();
     st.broken = false;
     if (!st.keepsJournal && !outs.empty()) {
         st.settled = true;
@@ -2324,6 +2337,12 @@ std::uint64_t
 LiveStroke::visibilityReused() const
 {
     return _imp->visibility.reused;
+}
+
+std::size_t
+LiveStroke::visibilityPages() const
+{
+    return _imp->visibility.pageCount();
 }
 
 bool

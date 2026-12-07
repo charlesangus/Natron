@@ -220,6 +220,9 @@ public:
     std::uint64_t visibilityTests() const;
     std::uint64_t visibilityReused() const;
 
+    // The pages the visibility tests kept for the sub-stroke being laid.
+    std::size_t visibilityPages() const;
+
 private:
     struct Implementation;
     std::unique_ptr<Implementation> _imp;

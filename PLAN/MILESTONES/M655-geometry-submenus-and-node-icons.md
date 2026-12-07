@@ -90,3 +90,6 @@ GeoFileCache are grouped under `PLUGIN_GROUP_3D`, not Geometry.
 **Verification gate:** the build passes. The GUI scripts `geometry_toolbar_submenus.py` and
 `node_icons_present.py` pass under Xvfb, plus `node_icon_centring.py` once M654 is on the branch. The user
 approves screenshots of the Geometry menu, its submenus and the USD menu showing the new icons.
+
+## Decisions
+- 2026-12-07 — GeoForEach/GeoSolver Begin and End stay in Loop (its menu adds them as pairs) but get geometry-style icons. GeoAttribTransfer moved from Combine to Modify: Combine means the output holds geometry from more than one input. The bare macro is renamed PLUGIN_GROUP_GEOMETRY_ROOT.

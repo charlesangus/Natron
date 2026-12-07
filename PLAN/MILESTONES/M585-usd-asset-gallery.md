@@ -241,12 +241,12 @@ Member of F43 - USD Asset Pipeline: branches off and merges into `feature/f43-us
 
 ## Phase 585.6: Docs and scale
 
-- [ ] M585.P6.T1 — User doc and cross-links
+- [x] M585.P6.T1 — User doc and cross-links
   - files: `docs/asset-gallery.md` (new), `Engine/Nodes/Scene/docs/USDComponentOutput.md`, `Gui/AssetGalleryPanel.cpp` (tooltips)
   - approach: Document the roots, the recognition rules (including the folder-name rule and what is hidden), thumbnails and placeholders, the sidecar format with an example, filters, drops and relative paths, and refresh behaviour. Add one sentence and a link in "Folder layout". Tooltips on every toolbar control. Never mention other applications.
   - verify: the doc's rules match `AssetGalleryScan_Test` names; a `rg -i 'houdini|nuke|solaris'` over the new files finds nothing.
   - size: M
-- [ ] M585.P6.T2 — Large-library responsiveness check
+- [x] M585.P6.T2 — Large-library responsiveness check
   - files: `Tests/gui/m585_asset_gallery.py`
   - approach:
     - Generate 5000 component folders (tiny usda plus a 64 px PNG) under `$NATRON_GUI_TEST_OUT`.
@@ -275,3 +275,4 @@ Member of F43 - USD Asset Pipeline: branches off and merges into `feature/f43-us
 - 2026-12-07 — P3 (implementer): placeholders are drawn in code (no PNG assets); open follow-ups for review: a plain file's sibling thumbnail is keyed on the asset's mtime, and Qt's default 256 MB image-allocation limit may report >8k thumbnails as broken (Scope wants them decoded at the scaled size).
 - 2026-12-07 — Large thumbnails (PM): images beyond Qt's process-wide allocation limit decode through OpenImageIO in bands at the thumbnail size; the global limit is never changed and nothing is capped.
 - 2026-12-07 — P5 (implementer): `fileKnobValue` only substitutes a project path variable whose folder actually contains the asset (plain `simplifyPath` matched raw text: `/show` turned `/showreel/x.usd` into `[Project]reel/x.usd`).
+- 2026-12-07 — Gallery drags dropped outside a node graph (including back onto the gallery) create nothing (PM); this narrows the Scope edge case "a drop outside any graph uses the top-level graph", which still applies to plain files dropped from outside Natron.

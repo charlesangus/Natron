@@ -191,9 +191,11 @@ Models are downloaded on demand from the `.dtmodel` release assets of
 pins one release: its tag is under `source`, and each model has its task, a package (asset) per
 format under `packages` with the files it runs and the asset's URL, sha256 and size, its weight and
 training-data licences, darktable-ai's OSAID classification, and a link to its model card.
-`tools/ai/update-manifest.py` regenerates the darktable-ai entries from a release tag. It refuses a
-model whose weight licence is not GPL-3-compatible. Its output holds ONNX packages only, so the ncnn
-entries below have to be merged back after a regeneration.
+`tools/ai/update-manifest.py` regenerates the whole manifest from a release tag: the darktable-ai
+entries' `onnx` packages, plus each `ncnn` package merged in from `tools/ai/ncnn-manifest-fragment.json`
+(its entries name their ONNX model in `sourceId`). It refuses a model whose weight licence is not
+GPL-3-compatible, and a fragment entry whose task, name, licences or default differ from its model's.
+`--check` exits non-zero when the committed file differs from what it would write.
 
 The manifest is `"schema": 3`; `ModelRegistry` refuses any other version. `packages` maps a format,
 `onnx` or `ncnn`, to its package: every model has an `onnx` package and may have an `ncnn` one.

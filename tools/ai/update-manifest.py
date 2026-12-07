@@ -21,6 +21,12 @@ listed in NATRON_MODELS, which carries each one's entry as is; they follow the
 darktable-ai models in the manifest. tools/ai/export-flow-model.py writes the
 optical-flow package and prints the sha256 and size recorded there.
 
+A model may also carry an ncnn package, hosted on Natron's own releases. Those
+come from tools/ai/ncnn-manifest-fragment.json, whose entries name the model
+they convert in "sourceId"; the ncnn package is merged into that model's
+"packages" next to its onnx one. The fragment's task, name, licences and
+default must agree with the model it extends.
+
 An entry whose weight licence is not on the GPL-3-compatible allow-list is
 refused, as darktable-ai's selection criteria require.
 
@@ -41,7 +47,7 @@ import urllib.request
 import zipfile
 
 REPOSITORY = "darktable-org/darktable-ai"
-SCHEMA = 2
+SCHEMA = 3
 
 # GPL-3.0-compatible licences, as SPDX identifiers.
 WEIGHTS_LICENCE_ALLOW_LIST = {
@@ -92,6 +98,8 @@ VARIANTS = [
 
 NATRON_RELEASES = "https://github.com/charlesangus/natron-models/releases/download/ai-models-1/"
 
+ONNX_PACKAGE_KEYS = ["package", "files", "url", "sha256", "size"]
+
 NATRON_MODELS = [
     {
         "id": "optical-flow-searaft-m",
@@ -112,6 +120,12 @@ NATRON_MODELS = [
         "default": True,
     },
 ]
+
+
+NCNN_FRAGMENT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ncnn-manifest-fragment.json")
+
+NCNN_PACKAGE_KEYS = ["package", "files", "url", "sha256", "size", "fp16", "fp16Storage"]
+SHARED_KEYS = ["task", "name", "weightsLicence", "trainingDataLicence", "osaid", "cardUrl", "default"]
 
 
 def request(url, headers=None, method="GET"):
@@ -189,6 +203,22 @@ def osaid(tag, package):
     return match.group(1)
 
 
+def add_ncnn_packages(models):
+    with open(NCNN_FRAGMENT, encoding="utf-8") as f:
+        fragment = json.load(f)["models"]
+    by_id = {m["id"]: m for m in models}
+    for entry in fragment:
+        source = by_id.get(entry["sourceId"])
+        if source is None:
+            sys.exit("%s: sourceId %s is not a model in the manifest" % (entry["id"], entry["sourceId"]))
+        if "ncnn" in source["packages"]:
+            sys.exit("%s: %s already has an ncnn package" % (entry["id"], entry["sourceId"]))
+        for key in SHARED_KEYS:
+            if entry[key] != source[key]:
+                sys.exit("%s: %s differs from %s's" % (entry["id"], key, entry["sourceId"]))
+        source["packages"]["ncnn"] = {k: entry[k] for k in NCNN_PACKAGE_KEYS if k in entry}
+
+
 def build(tag):
     release = github_api("repos/%s/releases/tags/%s" % (REPOSITORY, tag))
     assets = {a["name"]: a for a in release["assets"]}
@@ -229,11 +259,13 @@ def build(tag):
             "id": model_id,
             "task": task,
             "name": name,
-            "package": package,
-            "files": files,
-            "url": p["url"],
-            "sha256": p["sha256"],
-            "size": p["size"],
+            "packages": {"onnx": {
+                "package": package,
+                "files": files,
+                "url": p["url"],
+                "sha256": p["sha256"],
+                "size": p["size"],
+            }},
             "weightsLicence": p["weightsLicence"],
             "trainingDataLicence": p["trainingDataLicence"],
             "osaid": p["osaid"],
@@ -245,7 +277,12 @@ def build(tag):
         if entry["weightsLicence"] not in WEIGHTS_LICENCE_ALLOW_LIST:
             sys.exit("%s: weight licence %r is not on the GPL-3-compatible allow-list"
                      % (entry["id"], entry["weightsLicence"]))
-        models.append(dict(entry))
+        natron = {k: entry[k] for k in ["id", "task", "name"]}
+        natron["packages"] = {"onnx": {k: entry[k] for k in ONNX_PACKAGE_KEYS}}
+        natron.update((k, entry[k]) for k in SHARED_KEYS[2:])
+        models.append(natron)
+
+    add_ncnn_packages(models)
 
     manifest = {
         "schema": SCHEMA,

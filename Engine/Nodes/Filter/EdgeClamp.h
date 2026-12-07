@@ -118,8 +118,8 @@ inline constexpr InputSpec kEdgeClampInputs[] = {
  * clamp to the edge.
  *
  * The source's straight colour is its colour, divided by its alpha where that exceeds
- * kAlphaEpsilon with sourcePremultiplied. EdgeFillKit gives each pixel a solid weight w from the
- * matte. Every pixel of positive weight is a seed, and every pixel of the whole fill extent takes
+ * EdgeFillKit::kAlphaEpsilon with sourcePremultiplied. EdgeFillKit gives each pixel a solid
+ * weight w from the matte. Every pixel of positive weight is a seed, and every pixel of the whole fill extent takes
  * the straight colour of its nearest seed, found exactly (EdgeFillKit::nearestSeeds()), the lowest
  * index when two are equally near; a seed is its own nearest. With smoothing, the fill is then
  * blurred along its rows and then its columns by a Gaussian whose radius at each pixel is
@@ -154,7 +154,7 @@ struct EdgeClampOp {
                        "\n"
                        "Source Premultiplied: check it when the input's colour is premultiplied by its alpha, as a keyer outputs it; the colour is then unpremultiplied before it is filled. Leave it unchecked for a straight (unpremultiplied) input.\n"
                        "\n"
-                       "Edge Mask Layer: the layer to write the edge mask to, or None. The edge mask is the input's alpha times one minus the solid weight, the part of the alpha the fill replaces; it is 0 outside the input's region. The colour and alpha output do not depend on it.\n"
+                       "Edge Mask Layer: the layer to write the edge mask to, edge.mask by default, the layer EdgeDetail reads its mask from by default, or None. The edge mask is the input's alpha times one minus the solid weight, the part of the alpha the fill replaces; it is 0 outside the input's region. The colour and alpha output do not depend on it.\n"
                        "\n"
                        "The output alpha is always the input's. The output colour is the filled colour, straight (unpremultiplied); with Premultiply Output it is multiplied by the input's alpha, which gives a premultiplied image whose soft edges carry the filled colour.\n"
                        "\n"
@@ -250,11 +250,6 @@ public:
                                       const RectD& renderWindow,
                                       ViewIdx view,
                                       RoIMap* ret) OVERRIDE FINAL;
-
-    /**
-     * @brief The alpha at or below which unpremultiplying the source leaves its colour as it is.
-     **/
-    static constexpr float kAlphaEpsilon = 1e-6f;
 
     /**
      * @brief The smoothing radius in pixels at scale.

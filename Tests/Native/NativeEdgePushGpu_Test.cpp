@@ -142,13 +142,23 @@ protected:
 
     // An EdgePush of `source`, its Matte `matte` when there is one.
     NodePtr makeNode(const NodePtr& source,
-                     const NodePtr& matte)
+                     const NodePtr& matte,
+                     bool keepDefaultEdgeMask = false)
     {
         NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_EDGEPUSH), PLUGIN_MAJOR_NATRON_EDGEPUSH);
 
         EXPECT_TRUE(bool(node));
         if (!node) {
             return node;
+        }
+        if (!keepDefaultEdgeMask) {
+            // As the frame's root the node renders every plane it produces, and the default edge.mask
+            // would add a plane these colour cases do not compare.
+            KnobLayerSelectPtr knob = std::dynamic_pointer_cast<KnobLayerSelect>(node->getEffectInstance()->getKnobByName(kEdgeFillParamEdgeMaskLayer));
+            EXPECT_TRUE(knob != nullptr);
+            if (knob) {
+                knob->setLayer(std::string());
+            }
         }
         if (source) {
             connectNodes(source, node, 0, true);
@@ -169,7 +179,8 @@ protected:
     {
         std::string error;
 
-        ASSERT_EQ(LayerRegistry::eAddResultAdded, getApp()->getProject()->addLayer(desc, LayerRegistryEntry::eOriginUser, &error)) << error;
+        const LayerRegistry::AddResultEnum added = getApp()->getProject()->addLayer(desc, LayerRegistryEntry::eOriginUser, &error);
+        ASSERT_TRUE((added == LayerRegistry::eAddResultAdded) || (added == LayerRegistry::eAddResultUnchanged)) << error;
     }
 
     void setMaskLayer(const NodePtr& node,
@@ -343,8 +354,8 @@ protected:
 };
 
 // Every setting renders on the GPU, but for an erosion beyond the GPU's radius, of either sign.
-// The edge mask's plane renders there once the Edge Mask Layer names it, read from the source's
-// and the Matte's colour layers.
+// The edge mask's plane renders there while the Edge Mask Layer names it, as it does by default,
+// read from the source's and the Matte's colour layers.
 TEST_F(NativeEdgePushGpuTest, EligibilityFollowsTheErosionAndThePlane)
 {
 #ifdef NATRON_HAVE_GPU
@@ -355,7 +366,7 @@ TEST_F(NativeEdgePushGpuTest, EligibilityFollowsTheErosionAndThePlane)
     addMaskLayer();
     NodePtr source = makeSource(kSourceX, kSourceY, false);
     NodePtr matte = makeSource(0, 0, true);
-    NodePtr node = makeNode(source, matte);
+    NodePtr node = makeNode(source, matte, true);
     StagedImageEffect* effect = effectOf(node);
     ASSERT_TRUE(effect != NULL);
 
@@ -379,7 +390,10 @@ TEST_F(NativeEdgePushGpuTest, EligibilityFollowsTheErosionAndThePlane)
     GpuQuery mask = colourQuery();
     mask.plane = edgeMaskDesc();
     mask.nComps = 1;
+    EXPECT_EQ(supported, effect->canRenderOnGpu(mask)) << "the edge mask's plane, named by the default Edge Mask Layer";
+    setMaskLayer(node, std::string());
     EXPECT_FALSE(effect->canRenderOnGpu(mask)) << "a plane the Edge Mask Layer does not name";
+    EXPECT_EQ(supported, effect->canRenderOnGpu(colourQuery())) << "the colour planes with no edge mask layer";
     setMaskLayer(node, kEdgeMaskLayerID);
     EXPECT_EQ(supported, effect->canRenderOnGpu(colourQuery())) << "the colour planes with an edge mask layer";
     EXPECT_EQ(supported, effect->canRenderOnGpu(mask)) << "the edge mask's plane";

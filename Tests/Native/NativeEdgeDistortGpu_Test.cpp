@@ -50,6 +50,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/LayerRegistry.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Color/Grade.h"
 #include "Engine/Nodes/Filter/EdgeDistort.h"
 #include "Engine/Nodes/Filter/EdgeFillKit.h"
 #include "Engine/Nodes/Image/GpuRender.h"
@@ -127,13 +128,23 @@ protected:
     // An EdgeDistort of `source`, its Matte `matte` and its Vector `vector` when given.
     NodePtr makeNode(const NodePtr& source,
                      const NodePtr& matte,
-                     const NodePtr& vector)
+                     const NodePtr& vector,
+                     bool keepDefaultEdgeMask = false)
     {
         NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_EDGEDISTORT), PLUGIN_MAJOR_NATRON_EDGEDISTORT);
 
         EXPECT_TRUE(bool(node));
         if (!node) {
             return node;
+        }
+        if (!keepDefaultEdgeMask) {
+            // As the frame's root the node renders every plane it produces, and the default edge.mask
+            // would add a plane these colour cases do not compare.
+            KnobLayerSelectPtr knob = std::dynamic_pointer_cast<KnobLayerSelect>(node->getEffectInstance()->getKnobByName(kEdgeFillParamEdgeMaskLayer));
+            EXPECT_TRUE(knob != nullptr);
+            if (knob) {
+                knob->setLayer(std::string());
+            }
         }
         if (source) {
             connectNodes(source, node, 0, true);
@@ -166,7 +177,12 @@ protected:
     {
         std::string error;
 
-        ASSERT_EQ(LayerRegistry::eAddResultAdded, getApp()->getProject()->addLayer(edgeMaskDesc(), LayerRegistryEntry::eOriginUser, &error)) << error;
+        {
+
+            const LayerRegistry::AddResultEnum added = getApp()->getProject()->addLayer(edgeMaskDesc(), LayerRegistryEntry::eOriginUser, &error);
+
+            ASSERT_TRUE((added == LayerRegistry::eAddResultAdded) || (added == LayerRegistry::eAddResultUnchanged)) << error;
+        }
     }
 
     void setMaskLayer(const NodePtr& node,
@@ -220,7 +236,7 @@ TEST_F(NativeEdgeDistortGpuTest, EligibilityFollowsTheErosionAndThePlane)
     addMaskLayer();
     NodePtr source = makeSource(kSourceX, kSourceY, false);
     NodePtr matte = makeSource(0, 0, true);
-    NodePtr node = makeNode(source, matte, NodePtr());
+    NodePtr node = makeNode(source, matte, NodePtr(), true);
     StagedImageEffect* effect = effectOf(node);
     ASSERT_TRUE(effect != NULL);
 
@@ -379,6 +395,73 @@ TEST_F(NativeEdgeDistortGpuTest, MatchesTheCpuWithTheVectorInput)
                 expectParity({ source, vector, node }, node, pixelRoD(node), name);
             }
         }
+    }
+}
+
+// With an edge mask layer the GPU reads the Matte in its colour layer, as the CPU does: read in
+// the edge mask layer, which it lacks, the Matte would be empty and the fill would differ.
+TEST_F(NativeEdgeDistortGpuTest, MatteMatchesTheCpuWithAnEdgeMaskLayer)
+{
+    addMaskLayer();
+    NodePtr source = makeSource(kSourceX, kSourceY, true);
+    NodePtr matte = makeSource(4, 2, true);
+    NodePtr node = makeNode(source, matte, NodePtr());
+    ASSERT_TRUE(bool(node));
+    ASSERT_TRUE(setKnobValue(node, kEdgeFillParamMatte, std::string(kEdgeFillMatteAlpha)));
+    ASSERT_TRUE(setKnobValues(node, kEdgeDistortParamAmount, { 10. }));
+    setMaskLayer(node, kEdgeMaskLayerID);
+    NodePtr grade = createNode(QString::fromUtf8(PLUGINID_NATRON_GRADE));
+    ASSERT_TRUE(bool(grade));
+    connectNodes(node, grade, 0, true);
+    ASSERT_TRUE(setKnobValues(grade, "multiply", std::vector<double>(4, 1.5)));
+
+    const RectI window = pixelRoD(node);
+    const EndToEndResult result = renderEndToEnd(std::vector<NodePtr>({ source, matte, node, grade }), grade, window, kTime);
+    if (result.skipped) {
+        return;
+    }
+    ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_TRUE(result.ranInRegion(node));
+    EXPECT_EQ(1u, result.gpuTasksPerNode.count(node->getScriptName_mt_safe())) << "the region fell back to the CPU";
+    ASSERT_EQ(result.cpu.size(), result.gpu.size());
+    EXPECT_EQ((std::size_t)window.area() * 4, result.gpu.size());
+    const ImageDiff diff = compareImages(result.cpu, result.gpu, kTolerance);
+    EXPECT_GT(diff.compared, 0u);
+    if (diff.mismatches) {
+        ADD_FAILURE() << describeGpuMismatch(result, std::vector<float>(), kTolerance);
+    }
+}
+
+// With an edge mask layer the GPU reads the Vector in its colour layer, as the CPU does: read in
+// the edge mask layer, which it lacks, the Vector would displace nothing.
+TEST_F(NativeEdgeDistortGpuTest, VectorMatchesTheCpuWithAnEdgeMaskLayer)
+{
+    addMaskLayer();
+    NodePtr source = makeSource(kSourceX, kSourceY, true);
+    NodePtr vector = makeSource(3, -2, true);
+    NodePtr node = makeNode(source, NodePtr(), vector);
+    ASSERT_TRUE(bool(node));
+    ASSERT_TRUE(setKnobValues(node, kEdgeDistortParamAmount, { 10. }));
+    setMaskLayer(node, kEdgeMaskLayerID);
+    NodePtr grade = createNode(QString::fromUtf8(PLUGINID_NATRON_GRADE));
+    ASSERT_TRUE(bool(grade));
+    connectNodes(node, grade, 0, true);
+    ASSERT_TRUE(setKnobValues(grade, "multiply", std::vector<double>(4, 1.5)));
+
+    const RectI window = pixelRoD(node);
+    const EndToEndResult result = renderEndToEnd(std::vector<NodePtr>({ source, vector, node, grade }), grade, window, kTime);
+    if (result.skipped) {
+        return;
+    }
+    ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_TRUE(result.ranInRegion(node));
+    EXPECT_EQ(1u, result.gpuTasksPerNode.count(node->getScriptName_mt_safe())) << "the region fell back to the CPU";
+    ASSERT_EQ(result.cpu.size(), result.gpu.size());
+    EXPECT_EQ((std::size_t)window.area() * 4, result.gpu.size());
+    const ImageDiff diff = compareImages(result.cpu, result.gpu, kTolerance);
+    EXPECT_GT(diff.compared, 0u);
+    if (diff.mismatches) {
+        ADD_FAILURE() << describeGpuMismatch(result, std::vector<float>(), kTolerance);
     }
 }
 

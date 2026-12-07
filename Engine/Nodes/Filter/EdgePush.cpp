@@ -77,17 +77,9 @@ const std::size_t kFillCacheCapacity = 2;
 
 } // anonymous namespace
 
-float
-EdgePushFill::straightColour(float colour,
-                             float alpha,
-                             bool sourcePremultiplied)
-{
-    return (sourcePremultiplied && (alpha > EdgePush::kAlphaEpsilon)) ? (colour / alpha) : colour;
-}
-
 namespace {
 
-using EdgePushFill::straightColour;
+using EdgeFillKit::straightColour;
 
 // The seam blur's default spread, how fast the blend between two pushed colours widens with a
 // pixel's distance to its seed: a pixel at distance d averages over a box of half-width
@@ -276,52 +268,6 @@ nearestEdgeFill(const std::vector<float>& weights,
         } }, spread, fill, nThreads, cancel);
 } // nearestEdgeFill
 
-// The output rows: w * straight + (1 - w) * fill, times the source's alpha with premultiplyOutput;
-// the source's alpha is kept. fill is the whole extent's (EdgePushFill::compute()); without it, or
-// unless the four channels are processed, the source passes through.
-std::function<PassRowFn(const PassScratch&)>
-fillWorker(const EdgeFillParams& fill,
-           const WholeFrameCache::Result& filled,
-           const RectI& extent)
-{
-    return [fill, filled, extent](const PassScratch& scratch) -> PassRowFn {
-        return [&scratch, fill, filled, extent](int row) {
-            if ((scratch.nPlanes != kNPlanes) || !filled || filled->empty()) {
-                return;
-            }
-            const int y = scratch.rect.y1 + row;
-            const int x1 = std::max(scratch.rect.x1, extent.x1);
-            const int x2 = std::min(scratch.rect.x2, extent.x2);
-            if ((y < extent.y1) || (y >= extent.y2) || (x1 >= x2)) {
-                return;
-            }
-            const std::size_t extentPixels = (std::size_t)extent.width() * (std::size_t)extent.height();
-            const std::size_t offset = (std::size_t)row * scratch.width + (std::size_t)(x1 - scratch.rect.x1);
-            const std::size_t at = (std::size_t)(y - extent.y1) * extent.width() + (std::size_t)(x1 - extent.x1);
-            const int n = x2 - x1;
-            const float* alpha = scratch.plane(0, kAlphaPlane) + offset;
-            const float* weights = filled->data() + at;
-
-            for (int p = 0; p < kAlphaPlane; ++p) {
-                float* colour = scratch.plane(0, p) + offset;
-                const float* fillRow = filled->data() + (std::size_t)(p + 1) * extentPixels + at;
-                for (int i = 0; i < n; ++i) {
-                    const float w = weights[i];
-                    float v;
-                    if (w >= 1.f) {
-                        v = straightColour(colour[i], alpha[i], fill.sourcePremultiplied);
-                    } else if (w > 0.f) {
-                        v = w * straightColour(colour[i], alpha[i], fill.sourcePremultiplied) + (1.f - w) * fillRow[i];
-                    } else {
-                        v = fillRow[i];
-                    }
-                    colour[i] = fill.premultiplyOutput ? (v * alpha[i]) : v;
-                }
-            }
-        };
-    };
-} // fillWorker
-
 #ifdef NATRON_HAVE_GPU
 using EdgePushGpu::kFlagFill;
 using EdgePushGpu::kFlagPremultiplyOutput;
@@ -505,67 +451,6 @@ exactKey(double v)
 
 } // anonymous namespace
 
-PassList
-EdgePushFill::compositePasses(const EdgeFillParams& fill,
-                              const WholeFrameCache::Result& filled,
-                              const RectI& extent)
-{
-    PassList list;
-    // Past the source its colour and alpha are 0, and the scratch is the window within the region
-    // of definition, the fill extent.
-    list.edgeMode = EdgeMode::Black;
-    list.clipToRegion = true;
-    list.scratchSlots = 1;
-    list.resultSlot = 0;
-    list.passes.push_back(Pass::point(false /*perPlane*/, fillWorker(fill, filled, extent)));
-
-    return list;
-}
-
-PassList
-EdgePushFill::wholeExtentPasses()
-{
-    PassList list = compositePasses(EdgeFillParams());
-    Pass halo = Pass::gather(EdgeFillKit::kWholeExtentHalo, EdgeFillKit::kWholeExtentHalo, false /*perPlane*/, std::function<PassRowFn(const PassScratch&)>());
-
-    halo.growX = 0;
-    halo.growY = 0;
-    list.passes.push_back(std::move(halo));
-
-    return list;
-}
-
-bool
-EdgePushFill::readSourcePlanes(const ImagePtr& src,
-                               const RectI& extent,
-                               int nThreads,
-                               RenderCancellation& cancel,
-                               std::vector<float>* planes)
-{
-    const int width = extent.width();
-    const std::size_t n = (std::size_t)width * (std::size_t)extent.height();
-
-    planes->assign(n * kNPlanes, 0.f);
-    if (!src) {
-        return true;
-    }
-    const Image::ReadAccess access(src.get());
-    const RectI bounds = src->getBounds();
-    const int srcNComps = (int)src->getComponentsCount();
-    float* out = planes->data();
-
-    return EdgeFillKit::forEachRow(extent.height(), (std::size_t)width * kNPlanes, nThreads, cancel, [&](int r) {
-        std::vector<float> row((std::size_t)width * kNPlanes);
-        PassExec::readSourceRow(src.get(), &access, bounds, srcNComps, extent.x1, extent.y1 + r, width, kNPlanes, row.data());
-        const std::size_t first = (std::size_t)r * width;
-        for (int i = 0; i < width; ++i) {
-            for (int p = 0; p < kNPlanes; ++p) {
-                out[(std::size_t)p * n + first + i] = row[(std::size_t)i * kNPlanes + p];
-            }
-        }
-    });
-}
-
 #ifdef NATRON_HAVE_GPU
 bool
 EdgePushGpu::dispatch(gpu::GpuRecordContext& ctx,
@@ -726,9 +611,9 @@ PassList
 EdgePushOp::passes(const Params& params,
                    const PassContext& context) const
 {
-    PassList list = EdgePushFill::wholeExtentPasses();
+    PassList list = EdgeFillKit::wholeExtentPasses();
 
-    list.passes.front() = EdgePushFill::compositePasses(params.fill).passes.front();
+    list.passes.front() = EdgeFillKit::compositePasses(params.fill).passes.front();
 #ifdef NATRON_HAVE_GPU
     double erodeX = 0.;
     double erodeY = 0.;
@@ -908,7 +793,7 @@ EdgePush::renderOp(const RenderActionArgs& args,
 
     const EdgePushParams params = _baker.bake(KnobReader(args.time, args.view));
     RectI extent;
-    if (!passScratchRect(*this, plan, EdgePushFill::wholeExtentPasses(), args.roi, args.time, args.mappedScale, args.view, &extent)) {
+    if (!passScratchRect(*this, plan, EdgeFillKit::wholeExtentPasses(), args.roi, args.time, args.mappedScale, args.view, &extent)) {
         return eStatusFailed;
     }
 
@@ -920,23 +805,16 @@ EdgePush::renderOp(const RenderActionArgs& args,
         EdgeFillKit::splitEdgeMaskPlanes(maskLayer, args.outputLayers, &colourArgs.outputLayers, &maskPlanes);
     }
 
-    bool fourChannels = false;
-    for (std::list<std::pair<ImageLayerDesc, ImagePtr>>::const_iterator it = colourArgs.outputLayers.begin(); it != colourArgs.outputLayers.end(); ++it) {
-        if (it->second && ((int)it->second->getComponentsCount() == kNPlanes) && ((int)PassExec::processedBitsForImage(it->first, kNPlanes, args.processChannels).count() == kNPlanes)) {
-            fourChannels = true;
-        }
-    }
+    const bool fourChannels = EdgeFillKit::processesFourChannels(colourArgs.outputLayers, args.processChannels);
     RectI overlap;
     const bool overlapsExtent = !PassExec::isEmptyRect(extent) && PassExec::intersectRects(args.roi, extent, &overlap) && !PassExec::isEmptyRect(overlap);
     const bool needsFill = fourChannels && (plan.mix != 0.) && overlapsExtent;
     const bool needsMask = !maskPlanes.empty() && overlapsExtent && hasFrame;
     const RectI noExtent(0, 0, 0, 0);
     if (!needsFill && !needsMask) {
-        StatusEnum status = colourArgs.outputLayers.empty() ? eStatusOK : runPassesCpu(*this, plan, colourArgs, EdgePushFill::compositePasses(params.fill));
-        for (const ImagePtr& dst : maskPlanes) {
-            if (status == eStatusOK) {
-                status = EdgeFillKit::writeEdgeMaskPlane(dst, args.roi, noExtent, noExtent, nullptr, ImagePtr());
-            }
+        StatusEnum status = colourArgs.outputLayers.empty() ? eStatusOK : runPassesCpu(*this, plan, colourArgs, EdgeFillKit::compositePasses(params.fill));
+        if (status == eStatusOK) {
+            status = EdgeFillKit::writeEdgeMaskPlanes(maskPlanes, args.roi, noExtent, noExtent, nullptr, ImagePtr());
         }
 
         return status;
@@ -986,7 +864,7 @@ EdgePush::renderOp(const RenderActionArgs& args,
         }
 
         std::shared_ptr<std::vector<float>> source = std::make_shared<std::vector<float>>();
-        if (!EdgePushFill::readSourcePlanes(src, extent, nThreads, cancel, source.get())) {
+        if (!EdgeFillKit::readSourcePlanes(src, extent, nThreads, cancel, source.get())) {
             return WholeFrameCache::Job();
         }
 
@@ -1005,7 +883,7 @@ EdgePush::renderOp(const RenderActionArgs& args,
         return eStatusFailed;
     }
 
-    StatusEnum status = colourArgs.outputLayers.empty() ? eStatusOK : (needsFill ? runPassesCpu(*this, plan, colourArgs, EdgePushFill::compositePasses(params.fill, filled, extent)) : runPassesCpu(*this, plan, colourArgs, EdgePushFill::compositePasses(params.fill)));
+    StatusEnum status = colourArgs.outputLayers.empty() ? eStatusOK : (needsFill ? runPassesCpu(*this, plan, colourArgs, EdgeFillKit::compositePasses(params.fill, filled, extent)) : runPassesCpu(*this, plan, colourArgs, EdgeFillKit::compositePasses(params.fill)));
     if (!maskPlanes.empty()) {
         RectI valid = noExtent;
         if (!PassExec::intersectRects(sourceFrame, extent, &valid)) {
@@ -1018,10 +896,8 @@ EdgePush::renderOp(const RenderActionArgs& args,
         }
         // The result's first plane is the solid weights over the extent.
         const float* weights = (needsMask && !filled->empty()) ? filled->data() : nullptr;
-        for (const ImagePtr& dst : maskPlanes) {
-            if (status == eStatusOK) {
-                status = EdgeFillKit::writeEdgeMaskPlane(dst, args.roi, valid, extent, weights, maskSource);
-            }
+        if (status == eStatusOK) {
+            status = EdgeFillKit::writeEdgeMaskPlanes(maskPlanes, args.roi, valid, extent, weights, maskSource);
         }
     }
 

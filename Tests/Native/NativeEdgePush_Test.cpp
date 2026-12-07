@@ -1126,7 +1126,12 @@ protected:
     {
         std::string error;
 
-        ASSERT_EQ(LayerRegistry::eAddResultAdded, getApp()->getProject()->addLayer(edgeMaskDesc(), LayerRegistryEntry::eOriginUser, &error)) << error;
+        {
+
+            const LayerRegistry::AddResultEnum added = getApp()->getProject()->addLayer(edgeMaskDesc(), LayerRegistryEntry::eOriginUser, &error);
+
+            ASSERT_TRUE((added == LayerRegistry::eAddResultAdded) || (added == LayerRegistry::eAddResultUnchanged)) << error;
+        }
     }
 
     void setMaskLayer(const NodePtr& node,
@@ -1199,9 +1204,8 @@ TEST_F(NativeEdgePushMaskTest, MaskOfSoftSourceMatchesAnalytically)
         ASSERT_TRUE(setKnobValues(n, kEdgeFillParamThreshold, { 0.5 }));
         ASSERT_TRUE(setKnobValues(n, kEdgeFillParamSoftness, { 1. }));
     }
-    EXPECT_FALSE(producesLayer(withMask, kEdgeMaskLayerID));
-    ASSERT_NO_FATAL_FAILURE(setMaskLayer(withMask, kEdgeMaskLayerID));
-    EXPECT_TRUE(producesLayer(withMask, kEdgeMaskLayerID));
+    EXPECT_TRUE(producesLayer(withMask, kEdgeMaskLayerID)) << "the default Edge Mask Layer";
+    ASSERT_NO_FATAL_FAILURE(setMaskLayer(without, std::string()));
     EXPECT_FALSE(producesLayer(without, kEdgeMaskLayerID));
 
     const RectI rod = pixelRoD(withMask);
@@ -1334,6 +1338,7 @@ TEST_F(NativeEdgePushMaskTest, MaskAloneFirstReadsTheMatteColour)
         ASSERT_TRUE(setKnobValue(n, kEdgeFillParamMatte, std::string(kEdgeFillMatteAlpha)));
     }
     ASSERT_NO_FATAL_FAILURE(setMaskLayer(withMask, kEdgeMaskLayerID));
+    ASSERT_NO_FATAL_FAILURE(setMaskLayer(plain, std::string()));
 
     const RectI rod = pixelRoD(withMask);
     std::list<ImageLayerDesc> layers;

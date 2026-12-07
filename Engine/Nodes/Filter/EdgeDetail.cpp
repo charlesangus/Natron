@@ -48,7 +48,6 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Filter/BlurKernels.h"
 #include "Engine/Nodes/Filter/EdgeFillKit.h"
-#include "Engine/Nodes/Filter/EdgePush.h"
 #include "Engine/Nodes/Image/PassExecutor.h"
 #include "Engine/Nodes/KnobReader.h"
 #include "Engine/Nodes/NativeEffectBase.h"
@@ -75,7 +74,7 @@ const double kBlurSizePerSigma = 2.4;
 // Sizes past any image, so that the conversions to int stay defined.
 const double kMaxSizePixels = (double)(1 << 24);
 
-using EdgePushFill::straightColour;
+using EdgeFillKit::straightColour;
 
 // The detail to add, a red, a green then a blue plane over extent, rows from the bottom.
 using DetailPlanes = std::shared_ptr<const std::vector<float>>;
@@ -169,7 +168,7 @@ highPass(const ImagePtr& original,
          std::vector<float>* detail)
 {
     std::vector<float> planes;
-    if (!EdgePushFill::readSourcePlanes(original, domain, nThreads, cancel, &planes)) {
+    if (!EdgeFillKit::readSourcePlanes(original, domain, nThreads, cancel, &planes)) {
         return false;
     }
     const int width = domain.width();
@@ -607,7 +606,7 @@ EdgeDetailOp::createKnobs(KnobHolder* holder,
     maskLayerKnob->setAnimationEnabled(false);
     maskLayerKnob->setIsMetadataSlave(true);
     maskLayerKnob->setDefaultValue(maskLayerKnob->encode(kEdgeDetailDefaultMaskLayer));
-    maskLayerKnob->setHintToolTip(EffectInstance::tr("The channel of the Source, in any of its layers, that holds the mask with Mask Source set to Source Layer: by default the edge mask an edge extension node writes. "
+    maskLayerKnob->setHintToolTip(EffectInstance::tr("The channel of the Source, in any of its layers, that holds the mask with Mask Source set to Source Layer: by default edge.mask, the layer an edge extension node writes its edge mask to by default, so the default chain needs no setup. "
                                                      "A channel the Source does not have, or None, passes the Source through."));
     page->addKnob(maskLayerKnob);
     maskLayer = maskLayerKnob;
@@ -921,12 +920,7 @@ EdgeDetail::renderOp(const RenderActionArgs& args,
         return eStatusFailed;
     }
 
-    bool fourChannels = false;
-    for (std::list<std::pair<ImageLayerDesc, ImagePtr>>::const_iterator it = args.outputLayers.begin(); it != args.outputLayers.end(); ++it) {
-        if (it->second && ((int)it->second->getComponentsCount() == kNPlanes) && ((int)PassExec::processedBitsForImage(it->first, kNPlanes, args.processChannels).count() == kNPlanes)) {
-            fourChannels = true;
-        }
-    }
+    const bool fourChannels = EdgeFillKit::processesFourChannels(args.outputLayers, args.processChannels);
     RectI extent;
     const bool overlapsDomain = !PassExec::isEmptyRect(domain) && PassExec::intersectRects(args.roi, domain, &extent) && !PassExec::isEmptyRect(extent);
     if (!fourChannels || !overlapsDomain || restoresNothing(params)) {

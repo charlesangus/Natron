@@ -416,7 +416,10 @@ TEST_F(NativeEdgeDetailTest, PicksUpEdgePushMaskLayer)
 {
     resetProject();
     std::string error;
-    ASSERT_EQ(LayerRegistry::eAddResultAdded, getApp()->getProject()->addLayer(edgeLayerDesc(), LayerRegistryEntry::eOriginUser, &error)) << error;
+    {
+        const LayerRegistry::AddResultEnum added = getApp()->getProject()->addLayer(edgeLayerDesc(), LayerRegistryEntry::eOriginUser, &error);
+        ASSERT_TRUE((added == LayerRegistry::eAddResultAdded) || (added == LayerRegistry::eAddResultUnchanged)) << error;
+    }
 
     NodePtr black = makeFlat({ 0., 0., 0., 0. });
     NodePtr ring = makeFlat({ 0.1 * kRingAlpha, 0.9 * kRingAlpha, 0.1 * kRingAlpha, kRingAlpha }, &kRing);
@@ -480,6 +483,57 @@ TEST_F(NativeEdgeDetailTest, PicksUpEdgePushMaskLayer)
     }
     EXPECT_GT(ringPixels, 100);
     EXPECT_GT(restored, 100);
+}
+
+// A fresh EdgePush wired into a fresh EdgeDetail's Source, with the image before it on the
+// Original, restores detail with every knob at its default and no layer created by hand.
+TEST_F(NativeEdgeDetailTest, DefaultEdgePushChainRestoresDetail)
+{
+    resetProject();
+    ImageLayerDesc registered;
+    ASSERT_FALSE(getApp()->getProject()->findLayer(kEdgeLayerID, &registered)) << "a reset project has no edge layer";
+
+    NodePtr black = makeFlat({ 0., 0., 0., 0. });
+    NodePtr ring = makeFlat({ 0.1 * kRingAlpha, 0.9 * kRingAlpha, 0.1 * kRingAlpha, kRingAlpha }, &kRing);
+    NodePtr box = makeFlat({ 0.8, 0.4, 0.2, 1. }, &kBox);
+    NodePtr plate = makeOverMerge(makeOverMerge(black, ring), box);
+    ASSERT_TRUE(bool(plate));
+    NodePtr push = createNode(QString::fromUtf8(PLUGINID_NATRON_EDGEPUSH), PLUGIN_MAJOR_NATRON_EDGEPUSH);
+    ASSERT_TRUE(isNativeNode(push));
+    connectNodes(plate, push, 0, true);
+    NodePtr node = makeEdgeDetail(push, plate, NodePtr());
+    ASSERT_TRUE(bool(node));
+
+    const RectI window = nodePixelRoD(node);
+    std::list<ImageLayerDesc> layers;
+    layers.push_back(ImageLayerDesc::getRGBAComponents());
+    layers.push_back(edgeLayerDesc());
+    std::vector<RenderedPlane> pushPlanes;
+    ASSERT_TRUE(renderLayers(push, window, layers, &pushPlanes));
+    ASSERT_EQ(2u, pushPlanes.size());
+    const RenderedPlane& src = pushPlanes[0];
+    const RenderedPlane& edge = pushPlanes[1];
+    RenderedPlane out;
+    ASSERT_TRUE(renderColour(node, window, &out));
+    ASSERT_EQ(src.pixels.size(), out.pixels.size());
+
+    int masked = 0;
+    int changed = 0;
+    for (int y = window.y1; y < window.y2; ++y) {
+        for (int x = window.x1; x < window.x2; ++x) {
+            if (pixel(edge, x, y, 0) > 0.f) {
+                ++masked;
+            }
+            for (int c = 0; c < 3; ++c) {
+                if (std::fabs(pixel(out, x, y, c) - pixel(src, x, y, c)) > 1e-4f) {
+                    ++changed;
+                    break;
+                }
+            }
+        }
+    }
+    EXPECT_GT(masked, 100) << "the default Edge Mask Layer wrote no mask";
+    EXPECT_GT(changed, 0) << "the default chain passed EdgePush's colour through unchanged";
 }
 
 // An Original whose region is offset from the Source's adds no detail past its own region: there

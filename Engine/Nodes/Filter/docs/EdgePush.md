@@ -4,6 +4,8 @@ Fills the area a matte leaves clear with the colour of the nearest solid pixels.
 transparent areas take the colour of the nearest edge, so later filtering and despill do not pull
 in black. The output alpha is always the input's.
 
+Search tags: extend, edge extend, push, nearest, fill.
+
 ## Stages
 
 1. **Matte selection.** The Matte choice picks each pixel's matte value.
@@ -20,7 +22,7 @@ in black. The output alpha is always the input's.
 5. **Composite.** The output colour is `w * straight source + (1 - w) * fill`, so there is no hard
    line at the threshold. The straight source is the input's colour, unpremultiplied first when
    Source Premultiplied is on. With Premultiply Output on it is then multiplied by the input's alpha.
-6. **Edge mask.** With an Edge Mask Layer chosen, the layer receives `alpha * (1 - w)`, the part of
+6. **Edge mask.** The Edge Mask Layer, edge.mask by default, receives `alpha * (1 - w)`, the part of
    the alpha the fill replaces.
 
 ## Knobs
@@ -42,8 +44,10 @@ in black. The output alpha is always the input's.
   is the source's region of definition. Source RoD And Format is that together with the project
   format; there the source's colour and alpha past its region are 0, so those pixels take the fill
   colour and an edge mask of 0.
-- **Edge Mask Layer** (default none): the layer to write the edge mask to, produced the way Shuffle
-  produces its output layer. The colour and alpha output do not depend on it.
+- **Edge Mask Layer** (default edge.mask): the layer to write the edge mask to, produced the way
+  Shuffle produces its output layer, or None for no mask. edge.mask is the layer EdgeDetail reads
+  its mask from by default, so an EdgeDetail downstream restores the edge detail with no setup. The
+  colour and alpha output do not depend on it.
 - **Premultiply Output** (default off): multiply the filled colour by the input's alpha. Off, the
   output colour is straight.
 

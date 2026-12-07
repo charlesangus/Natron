@@ -66,7 +66,7 @@ static const uint kDetailFlagHasDetail = 16;
 static const uint kDetailFlagMaskInput = 32;
 static const uint kDetailFlagMaskLuminance = 64;
 
-// EdgePush::kAlphaEpsilon.
+// EdgeFillKit::kAlphaEpsilon.
 static const float kAlphaEpsilon = 1e-6;
 
 bool hasFlag(uint flag)

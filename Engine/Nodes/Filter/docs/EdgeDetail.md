@@ -5,7 +5,7 @@ image before the edge was extended, are added back to the Source under a mask, s
 extension node filled in regain the grain and texture of the plate around them. The output alpha is
 always the Source's.
 
-Search tags: detail, extend, edge extend, grain, high pass, restore.
+Search tags: extend, edge extend, detail, grain, high pass, restore.
 
 ## Stages
 
@@ -40,7 +40,9 @@ Search tags: detail, extend, edge extend, grain, high pass, restore.
   connection. Mask Alpha reads the alpha of the Mask input and Mask Luminance its luminance, using
   the working space's luma weights.
 - **Mask Layer** (default edge.mask): the channel of the Source that Source Layer reads. It is the
-  layer an edge extension node writes its Edge Mask Layer to.
+  layer an edge extension node writes its edge mask to by default, so an edge extension node with
+  its defaults, wired into Source, with the image before it wired into Original, restores the
+  detail with no setup.
 - **Source Premultiplied** (default off): check it when the Source's colour is premultiplied by its
   alpha, as a keyer outputs it; it is then unpremultiplied before the detail is added.
 - **Original Premultiplied** (default off): the same for the Original.

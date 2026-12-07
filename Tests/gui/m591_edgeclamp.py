@@ -1,10 +1,10 @@
 """EdgeClamp at 1920x1080: a CheckerBoard keyed into the alpha of a soft Rectangle as the source (so the
 clamped edge colours show against the empty area), a smaller Radial on the Matte input and a Viewer. The script cycles every Matte option, Erode +3 and -3, Softness 0 and 0.2, Smoothing 0, 1, 40 and
-200, both Fill Extent options and the Edge Mask Layer set to a new layer, checking after each change that the viewer
+200, both Fill Extent options and the Edge Mask Layer, edge.mask by default, set to None, checking after each change that the viewer
 renders and the node reports no error. The properties panel, opened at its natural size, must fit
 without a scrollbar, with every knob label on screen. Screenshots go to
 $NATRON_GUI_TEST_OUT/shots/, one file each: edgeclamp_panel.png, and the viewer for the default,
-matte_alpha, erode_pos, erode_neg, softness, smoothing, smoothing_large, format_extent and edge_mask
+matte_alpha, erode_pos, erode_neg, softness, smoothing, smoothing_large, format_extent and no_mask
 states as edgeclamp_viewer_<state>.png. For matte_alpha the viewer is also pointed at the source alone and at
 the matte's alpha alone, saved as edgeclamp_viewer_matte_alpha_source.png and
 edgeclamp_viewer_matte_alpha_matte.png, so that the result can be judged against its inputs.
@@ -41,7 +41,6 @@ KNOB_LABELS = (
     "Edge Mask Layer", "Premultiply Output",
 )
 MASK_LAYER_ID = "edge"
-MASK_LAYER_CHANNELS = ["mask"]
 
 try:
     from PySide6.QtCore import QMetaObject, QRect
@@ -260,6 +259,8 @@ try:
         mask_layer = node.getParam("edgeMaskLayer")
         smoothing = node.getParam("smoothing")
         require(None not in (matte_knob, erode, softness, smoothing, extent, mask_layer), "EdgeClamp has its matte, erode, softness, smoothing, fillExtent and edgeMaskLayer knobs")
+        check(mask_layer.getLayer() == MASK_LAYER_ID, "Edge Mask Layer defaults to %s, got %r" % (MASK_LAYER_ID, mask_layer.getLayer()))
+        check(app.getProjectLayer(MASK_LAYER_ID) is not None, "a fresh EdgeClamp adds the project layer %s" % MASK_LAYER_ID)
         check(smoothing.getValue() == 0.0, "Smoothing defaults to 0, got %r" % (smoothing.getValue(),))
         check(tuple(matte_knob.getOptions()) == MATTE_OPTIONS, "Matte offers its seven options in order, got %r" % (matte_knob.getOptions(),))
         check(tuple(extent.getOptions()) == EXTENT_OPTIONS, "Fill Extent offers two options, got %r" % (extent.getOptions(),))
@@ -352,13 +353,12 @@ try:
         extent.set("sourceRoD")
         yield from settle("Fill Extent sourceRoD", before)
 
-        require(app.addProjectLayer(MASK_LAYER_ID, MASK_LAYER_CHANNELS) is not None, "add the project layer %s.%s" % (MASK_LAYER_ID, MASK_LAYER_CHANNELS[0]))
         before = stale_transitions()
-        mask_layer.setLayer(MASK_LAYER_ID)
-        yield from settle("Edge Mask Layer", before)
-        check(mask_layer.getLayer() == MASK_LAYER_ID, "Edge Mask Layer holds %s, got %r" % (MASK_LAYER_ID, mask_layer.getLayer()))
-        state_ok("Edge Mask Layer")
-        viewer_shot("edge_mask")
+        mask_layer.setLayer("")
+        yield from settle("Edge Mask Layer None", before)
+        check(mask_layer.getLayer() == "", "Edge Mask Layer holds None, got %r" % (mask_layer.getLayer(),))
+        state_ok("Edge Mask Layer None")
+        viewer_shot("no_mask")
         panel_fits(panel_of(node))
 
 

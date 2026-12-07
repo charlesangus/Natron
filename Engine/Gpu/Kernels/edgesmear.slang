@@ -63,7 +63,7 @@ static const uint kSmearFlagClamp = 2;
 // The filter samples on the Jacobians of the coordinates.
 static const uint kSmearFlagJacobian = 4;
 
-// EdgePush::kAlphaEpsilon.
+// EdgeFillKit::kAlphaEpsilon.
 static const float kAlphaEpsilon = 1e-6;
 
 float4 readIn(uint x, uint y)

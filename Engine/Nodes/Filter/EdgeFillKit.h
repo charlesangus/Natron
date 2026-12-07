@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -37,6 +38,8 @@
 #include <vector>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Nodes/Image/PassExecutor.h"
+#include "Engine/Nodes/Image/WholeFrame.h"
 #include "Engine/Nodes/NodeSpec.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/RectI.h"
@@ -49,6 +52,9 @@
 #define kEdgeFillParamFillExtent "fillExtent"
 #define kEdgeFillParamEdgeMaskLayer "edgeMaskLayer"
 #define kEdgeFillParamPremultiplyOutput "premultiplyOutput"
+
+#define kEdgeFillDefaultEdgeMaskLayer "edge"
+#define kEdgeFillDefaultEdgeMaskChannel "mask"
 
 #define kEdgeFillMatteNone "none"
 #define kEdgeFillMatteSourceAlpha "sourceAlpha"
@@ -163,7 +169,8 @@ struct EdgeFillKnobs {
                               const KnobPagePtr& page);
 
     /**
-     * @brief Creates Edge Mask Layer then Premultiply Output, the last knobs of the panel.
+     * @brief Creates Edge Mask Layer then Premultiply Output, the last knobs of the panel, and
+     * adds the default edge mask layer, edge.mask, to the holder's project.
      **/
     void createOutputKnobs(KnobHolder* holder,
                            const KnobPagePtr& page);
@@ -459,6 +466,68 @@ StatusEnum writeEdgeMaskPlane(const ImagePtr& dst,
                               const RectI& extent,
                               const float* weights,
                               const ImagePtr& src) WARN_UNUSED_RETURN;
+
+/**
+ * @brief writeEdgeMaskPlane() into each of dsts in turn, stopping at the first that fails and
+ * returning its status.
+ **/
+StatusEnum writeEdgeMaskPlanes(const std::list<ImagePtr>& dsts,
+                               const RectI& roi,
+                               const RectI& valid,
+                               const RectI& extent,
+                               const float* weights,
+                               const ImagePtr& src) WARN_UNUSED_RETURN;
+
+/**
+ * @brief Whether one of outputs, a render's colour layers, is a four-component image of which
+ * processChannels processes every channel: only then does a fill change the colour.
+ **/
+bool processesFourChannels(const std::list<std::pair<ImageLayerDesc, ImagePtr>>& outputs,
+                           const std::bitset<4>& processChannels) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The alpha at or below which unpremultiplying the source leaves its colour as it is.
+ **/
+inline constexpr float kAlphaEpsilon = 1e-6f;
+
+/**
+ * @brief The colour a fill reads from a source pixel: colour divided by alpha with
+ * sourcePremultiplied where alpha exceeds kAlphaEpsilon, colour otherwise.
+ **/
+inline float
+straightColour(float colour,
+               float alpha,
+               bool sourcePremultiplied)
+{
+    return (sourcePremultiplied && (alpha > kAlphaEpsilon)) ? (colour / alpha) : colour;
+}
+
+/**
+ * @brief The red, green, blue and alpha planes of src over extent, one after the other, each
+ * extent.width() x extent.height() floats from the bottom row, read past src as black, as the
+ * pass scratch reads it; all zeros without src. Returns false if cancel was set.
+ **/
+bool readSourcePlanes(const ImagePtr& src,
+                      const RectI& extent,
+                      int nThreads,
+                      RenderCancellation& cancel,
+                      std::vector<float>* planes) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The composite pass of a fill result laid out as the fills lay it out, the weights then a
+ * red, green and blue fill over extent: w * straight + (1 - w) * fill, times the source's alpha
+ * with premultiplyOutput, and the source's alpha. Without filled, or unless the four channels are
+ * processed, the source passes through.
+ **/
+PassList compositePasses(const EdgeFillParams& fill,
+                         const WholeFrameCache::Result& filled = WholeFrameCache::Result(),
+                         const RectI& extent = RectI(0, 0, 0, 0));
+
+/**
+ * @brief compositePasses() followed by a gather whose halo makes the scratch, and the GPU's
+ * domain, the whole fill extent.
+ **/
+PassList wholeExtentPasses();
 
 #ifdef NATRON_HAVE_GPU
 /**

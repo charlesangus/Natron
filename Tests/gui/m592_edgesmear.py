@@ -1,12 +1,12 @@
 """EdgeSmear at 1920x1080: a CheckerBoard keyed into the alpha of a soft Rectangle as the source (so the
 smeared checker squares show against the empty area), a smaller Radial on the Matte input and a Viewer. The script
 cycles every Matte option, Erode +3 and -3, Softness 0 and 0.2, the Filter through Cubic, Impulse, Keys (with Clamp),
-Sinc (with Lobes 2) and Bicubic (with B 0 and C 0.75), both Fill Extent options and the Edge Mask Layer set to a new
-layer, checking after each change that the viewer renders and the node reports no error. The properties panel,
+Sinc (with Lobes 2) and Bicubic (with B 0 and C 0.75), both Fill Extent options and the Edge Mask Layer, edge.mask by default,
+set to None, checking after each change that the viewer renders and the node reports no error. The properties panel,
 opened at its natural size, must fit without a scrollbar, with every knob label the filter shows on screen.
 Screenshots go to $NATRON_GUI_TEST_OUT/shots/, one file each: edgesmear_panel.png, edgesmear_panel_sinc.png and
 edgesmear_panel_bicubic.png, and the viewer for the default, matte_alpha, erode_pos, erode_neg, softness,
-filter_impulse, filter_keys_clamp, filter_sinc, filter_bicubic, format_extent and edge_mask states as
+filter_impulse, filter_keys_clamp, filter_sinc, filter_bicubic, format_extent and no_mask states as
 edgesmear_viewer_<state>.png. For matte_alpha the viewer is also pointed at the source alone and at the matte's
 alpha alone, saved as edgesmear_viewer_matte_alpha_source.png and edgesmear_viewer_matte_alpha_matte.png, so that
 the result can be judged against its inputs.
@@ -50,7 +50,6 @@ FILTER_STATES = (
     ("bicubic", "filter_bicubic", ("Bicubic B", "Bicubic C")),
 )
 MASK_LAYER_ID = "edge"
-MASK_LAYER_CHANNELS = ["mask"]
 
 try:
     from PySide6.QtCore import QMetaObject, QRect
@@ -274,6 +273,8 @@ try:
         bicubic_c = node.getParam("bicubicC")
         require(None not in (matte_knob, erode, softness, filter_knob, clamp, lobes, bicubic_b, bicubic_c, extent, mask_layer),
                 "EdgeSmear has its matte, erode, softness, filter, clamp, lobes, bicubicB, bicubicC, fillExtent and edgeMaskLayer knobs")
+        check(mask_layer.getLayer() == MASK_LAYER_ID, "Edge Mask Layer defaults to %s, got %r" % (MASK_LAYER_ID, mask_layer.getLayer()))
+        check(app.getProjectLayer(MASK_LAYER_ID) is not None, "a fresh EdgeSmear adds the project layer %s" % MASK_LAYER_ID)
         filters = list(filter_knob.getOptions())
         check(filters[filter_knob.getValue()] == "cubic", "Filter defaults to cubic, got %r" % (filters[filter_knob.getValue()],))
         check(not clamp.getValue(), "Clamp defaults to off")
@@ -379,13 +380,12 @@ try:
         extent.set("sourceRoD")
         yield from settle("Fill Extent sourceRoD", before)
 
-        require(app.addProjectLayer(MASK_LAYER_ID, MASK_LAYER_CHANNELS) is not None, "add the project layer %s.%s" % (MASK_LAYER_ID, MASK_LAYER_CHANNELS[0]))
         before = stale_transitions()
-        mask_layer.setLayer(MASK_LAYER_ID)
-        yield from settle("Edge Mask Layer", before)
-        check(mask_layer.getLayer() == MASK_LAYER_ID, "Edge Mask Layer holds %s, got %r" % (MASK_LAYER_ID, mask_layer.getLayer()))
-        state_ok("Edge Mask Layer")
-        viewer_shot("edge_mask")
+        mask_layer.setLayer("")
+        yield from settle("Edge Mask Layer None", before)
+        check(mask_layer.getLayer() == "", "Edge Mask Layer holds None, got %r" % (mask_layer.getLayer(),))
+        state_ok("Edge Mask Layer None")
+        viewer_shot("no_mask")
         panel_fits(panel_of(node))
 
 

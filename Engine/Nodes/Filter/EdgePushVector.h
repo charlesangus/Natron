@@ -96,10 +96,10 @@ int reach(const Settings& settings,
  * and skips the pixels whose centres lie further than length from c, so that no push moves the
  * colour further than length (and one shorter than a pixel moves none), and puts the averages Pp and Ap under its own: P += (1 - A) * Pp, A += (1 - A) * Ap. A gradient of
  * zero, or not finite, pushes nothing. The blurs and the gradient clamp their reads to window. The
- * fill is P / A where A exceeds EdgePush::kAlphaEpsilon, 0 elsewhere.
+ * fill is P / A where A exceeds EdgeFillKit::kAlphaEpsilon, 0 elsewhere.
  *
  * source holds the red, green, blue and alpha planes of the source over window
- * (EdgePushFill::readSourcePlanes()). The fill of a pixel depends only on what lies within
+ * (EdgeFillKit::readSourcePlanes()). The fill of a pixel depends only on what lies within
  * reach() of it, so a pixel that far inside window gets the same fill from any window. Each value
  * is computed by one thread in a fixed order, so the result does not depend on nThreads. Returns
  * false if cancel was set, result unspecified.
@@ -149,7 +149,7 @@ struct EdgePushVectorOp {
                        "\n"
                        "Source Premultiplied: check it when the input's colour is premultiplied by its alpha, as a keyer outputs it; the colour is then unpremultiplied before it is filled. Leave it unchecked for a straight (unpremultiplied) input.\n"
                        "\n"
-                       "Edge Mask Layer: the layer to write the edge mask to, or None. The edge mask is the input's alpha times one minus the solid weight, the part of the alpha the fill replaces; it is 0 outside the input's region. The colour and alpha output do not depend on it.\n"
+                       "Edge Mask Layer: the layer to write the edge mask to, edge.mask by default, the layer EdgeDetail reads its mask from by default, or None. The edge mask is the input's alpha times one minus the solid weight, the part of the alpha the fill replaces; it is 0 outside the input's region. The colour and alpha output do not depend on it.\n"
                        "\n"
                        "The output alpha is always the input's. The output colour is the pushed colour, straight (unpremultiplied); with Premultiply Output it is multiplied by the input's alpha, which gives a premultiplied image whose soft edges carry the pushed colour.\n"
                        "\n"
@@ -193,7 +193,7 @@ struct EdgePushVectorOp {
                     const PassContext& context) WARN_UNUSED_RETURN;
 
     /**
-     * @brief EdgePush's composite (EdgePushFill::compositePasses()) followed by a gather of halo
+     * @brief The kit's composite (EdgeFillKit::compositePasses()) followed by a gather of halo
      * pixels, which makes the scratch, and the GPU's domain, the window grown by the halo within
      * the region of definition.
      **/

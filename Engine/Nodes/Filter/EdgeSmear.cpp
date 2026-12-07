@@ -77,7 +77,7 @@ const int kCoordYPlane = 4;
 
 const std::size_t kFillCacheCapacity = 2;
 
-using EdgePushFill::straightColour;
+using EdgeFillKit::straightColour;
 
 // The pixels a resample reads along one axis, for the work a row is charged.
 uint64_t
@@ -540,9 +540,9 @@ PassList
 EdgeSmearOp::passes(const Params& params,
                     const PassContext& context) const
 {
-    PassList list = EdgePushFill::wholeExtentPasses();
+    PassList list = EdgeFillKit::wholeExtentPasses();
 
-    list.passes.front() = EdgePushFill::compositePasses(params.fill).passes.front();
+    list.passes.front() = EdgeFillKit::compositePasses(params.fill).passes.front();
 #ifdef NATRON_HAVE_GPU
     double erodeX = 0.;
     double erodeY = 0.;
@@ -551,8 +551,7 @@ EdgeSmearOp::passes(const Params& params,
     EdgeFillKit::workingLuma(holder ? holder->getApp() : AppInstancePtr(), luma.data());
     const bool erodes = EdgeFillKit::canErodeOnGpu(erodeX, erodeY);
     const KnobHolder* node = holder;
-    // The edge mask is computed from the source's colour planes, which a query for its own plane
-    // does not read. Each of the three fill buffers, eight floats a pixel of the whole fill extent,
+    // The recorder writes colour only, so the edge mask's plane renders on the CPU. Each of the three fill buffers, eight floats a pixel of the whole fill extent,
     // is the largest buffer the recorder allocates; an extent the device cannot bind renders on the
     // CPU.
     list.gpuAccepts = [erodes, node](const GpuQuery& query) {
@@ -680,8 +679,8 @@ EdgeSmear::opPassesInputLayer(int inputNb,
         return true;
     }
 
-    // Resolving only reads knobs and the inputs' layers.
-    return const_cast<EdgeSmear*>(this)->resolveInputPlaneForRender(kEdgeSmearInputMatte, time, view, layer, NULL);
+    // The layer readColourMatte() reads it in, whichever plane is rendered.
+    return EdgeFillKit::inputColourLayer(*this, kEdgeSmearInputMatte, time, view, layer);
 }
 
 RectI
@@ -724,7 +723,7 @@ EdgeSmear::renderOp(const RenderActionArgs& args,
 
     const EdgeSmearParams params = op().bake(KnobReader(args.time, args.view));
     RectI extent;
-    if (!passScratchRect(*this, plan, EdgePushFill::wholeExtentPasses(), args.roi, args.time, args.mappedScale, args.view, &extent)) {
+    if (!passScratchRect(*this, plan, EdgeFillKit::wholeExtentPasses(), args.roi, args.time, args.mappedScale, args.view, &extent)) {
         return eStatusFailed;
     }
 
@@ -736,23 +735,16 @@ EdgeSmear::renderOp(const RenderActionArgs& args,
         EdgeFillKit::splitEdgeMaskPlanes(maskLayer, args.outputLayers, &colourArgs.outputLayers, &maskPlanes);
     }
 
-    bool fourChannels = false;
-    for (std::list<std::pair<ImageLayerDesc, ImagePtr>>::const_iterator it = colourArgs.outputLayers.begin(); it != colourArgs.outputLayers.end(); ++it) {
-        if (it->second && ((int)it->second->getComponentsCount() == kNPlanes) && ((int)PassExec::processedBitsForImage(it->first, kNPlanes, args.processChannels).count() == kNPlanes)) {
-            fourChannels = true;
-        }
-    }
+    const bool fourChannels = EdgeFillKit::processesFourChannels(colourArgs.outputLayers, args.processChannels);
     RectI overlap;
     const bool overlapsExtent = !PassExec::isEmptyRect(extent) && PassExec::intersectRects(args.roi, extent, &overlap) && !PassExec::isEmptyRect(overlap);
     const bool needsFill = fourChannels && (plan.mix != 0.) && overlapsExtent;
     const bool needsMask = !maskPlanes.empty() && overlapsExtent && hasFrame;
     const RectI noExtent(0, 0, 0, 0);
     if (!needsFill && !needsMask) {
-        StatusEnum status = colourArgs.outputLayers.empty() ? eStatusOK : runPassesCpu(*this, plan, colourArgs, EdgePushFill::compositePasses(params.fill));
-        for (const ImagePtr& dst : maskPlanes) {
-            if (status == eStatusOK) {
-                status = EdgeFillKit::writeEdgeMaskPlane(dst, args.roi, noExtent, noExtent, nullptr, ImagePtr());
-            }
+        StatusEnum status = colourArgs.outputLayers.empty() ? eStatusOK : runPassesCpu(*this, plan, colourArgs, EdgeFillKit::compositePasses(params.fill));
+        if (status == eStatusOK) {
+            status = EdgeFillKit::writeEdgeMaskPlanes(maskPlanes, args.roi, noExtent, noExtent, nullptr, ImagePtr());
         }
 
         return status;
@@ -804,7 +796,7 @@ EdgeSmear::renderOp(const RenderActionArgs& args,
         }
 
         std::shared_ptr<std::vector<float>> source = std::make_shared<std::vector<float>>();
-        if (!EdgePushFill::readSourcePlanes(src, extent, nThreads, cancel, source.get())) {
+        if (!EdgeFillKit::readSourcePlanes(src, extent, nThreads, cancel, source.get())) {
             return WholeFrameCache::Job();
         }
 
@@ -825,7 +817,7 @@ EdgeSmear::renderOp(const RenderActionArgs& args,
         return eStatusFailed;
     }
 
-    StatusEnum status = colourArgs.outputLayers.empty() ? eStatusOK : (needsFill ? runPassesCpu(*this, plan, colourArgs, EdgePushFill::compositePasses(params.fill, filled, extent)) : runPassesCpu(*this, plan, colourArgs, EdgePushFill::compositePasses(params.fill)));
+    StatusEnum status = colourArgs.outputLayers.empty() ? eStatusOK : (needsFill ? runPassesCpu(*this, plan, colourArgs, EdgeFillKit::compositePasses(params.fill, filled, extent)) : runPassesCpu(*this, plan, colourArgs, EdgeFillKit::compositePasses(params.fill)));
     if (!maskPlanes.empty()) {
         RectI valid = noExtent;
         if (!PassExec::intersectRects(sourceFrame, extent, &valid)) {
@@ -838,10 +830,8 @@ EdgeSmear::renderOp(const RenderActionArgs& args,
         }
         // The result's first plane is the solid weights over the extent.
         const float* weights = (needsMask && !filled->empty()) ? filled->data() : nullptr;
-        for (const ImagePtr& dst : maskPlanes) {
-            if (status == eStatusOK) {
-                status = EdgeFillKit::writeEdgeMaskPlane(dst, args.roi, valid, extent, weights, maskSource);
-            }
+        if (status == eStatusOK) {
+            status = EdgeFillKit::writeEdgeMaskPlanes(maskPlanes, args.roi, valid, extent, weights, maskSource);
         }
     }
 

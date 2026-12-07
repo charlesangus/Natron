@@ -92,14 +92,6 @@ bool nearestSeeds(const std::vector<float>& weights,
                   RenderCancellation& cancel) WARN_UNUSED_RETURN;
 
 /**
- * @brief The colour the fill reads from a source pixel: colour divided by alpha with
- * sourcePremultiplied where alpha exceeds EdgePush::kAlphaEpsilon, colour otherwise.
- **/
-float straightColour(float colour,
-                     float alpha,
-                     bool sourcePremultiplied);
-
-/**
  * @brief Blurs each of planes[0] to planes[nChannels - 1] along its rows and then its columns by a
  * box whose half-width is spread times the pixel's distance, from distances, as fillFromSeeds()
  * does. Returns false if cancel was set, planes unspecified.
@@ -173,33 +165,6 @@ fillFromSeeds(const std::vector<uint32_t>& seeds,
 } // fillFromSeeds
 
 /**
- * @brief The red, green, blue and alpha planes of src over extent, one after the other, each
- * extent.width() x extent.height() floats from the bottom row, read past src as black, as the
- * pass scratch reads it; all zeros without src. Returns false if cancel was set.
- **/
-bool readSourcePlanes(const ImagePtr& src,
-                      const RectI& extent,
-                      int nThreads,
-                      RenderCancellation& cancel,
-                      std::vector<float>* planes) WARN_UNUSED_RETURN;
-
-/**
- * @brief The composite pass of a fill result laid out as compute() lays it out, the weights then
- * a red, green and blue fill over extent: w * straight + (1 - w) * fill, times the source's alpha
- * with premultiplyOutput, and the source's alpha. Without filled, or unless the four channels are
- * processed, the source passes through.
- **/
-PassList compositePasses(const EdgeFillParams& fill,
-                         const WholeFrameCache::Result& filled = WholeFrameCache::Result(),
-                         const RectI& extent = RectI(0, 0, 0, 0));
-
-/**
- * @brief compositePasses() followed by a gather whose halo makes the scratch, and the GPU's
- * domain, the whole fill extent.
- **/
-PassList wholeExtentPasses();
-
-/**
  * @brief The solid weights and the nearest-edge fill of the extent, the work every window of a frame
  * shares. source holds the red, green, blue and alpha planes of the source over extent, one after
  * the other, each extent.width() x extent.height() floats from the bottom row. result gets the
@@ -241,8 +206,8 @@ inline constexpr InputSpec kEdgePushInputs[] = {
  * @brief EdgePush: fills where a matte is clear with the colour of its nearest solid pixels.
  *
  * The source's straight colour is its colour, divided by its alpha where that exceeds
- * kAlphaEpsilon with sourcePremultiplied. EdgeFillKit gives each pixel a solid weight w from the
- * matte. The seeds are the solid pixels (w > 0) that are, or have among their eight neighbours, a
+ * EdgeFillKit::kAlphaEpsilon with sourcePremultiplied. EdgeFillKit gives each pixel a solid
+ * weight w from the matte. The seeds are the solid pixels (w > 0) that are, or have among their eight neighbours, a
  * pixel of less than full weight: the boundary of the solid region. Every pixel of the whole fill
  * extent takes the straight colour of its nearest seed, found exactly, and the result is
  * blurred by a box whose half-width is a quarter of the pixel's distance to its seed, so the
@@ -275,13 +240,13 @@ struct EdgePushOp {
                        "\n"
                        "Source Premultiplied: check it when the input's colour is premultiplied by its alpha, as a keyer outputs it; the colour is then unpremultiplied before it is filled. Leave it unchecked for a straight (unpremultiplied) input.\n"
                        "\n"
-                       "Edge Mask Layer: the layer to write the edge mask to, or None. The edge mask is the input's alpha times one minus the solid weight, the part of the alpha the fill replaces; it is 0 outside the input's region. The colour and alpha output do not depend on it.\n"
+                       "Edge Mask Layer: the layer to write the edge mask to, edge.mask by default, the layer EdgeDetail reads its mask from by default, or None. The edge mask is the input's alpha times one minus the solid weight, the part of the alpha the fill replaces; it is 0 outside the input's region. The colour and alpha output do not depend on it.\n"
                        "\n"
                        "The output alpha is always the input's. The output colour is the filled colour, straight (unpremultiplied); with Premultiply Output it is multiplied by the input's alpha, which gives a premultiplied image whose soft edges carry the filled colour.\n"
                        "\n"
                        "The node needs the red, green, blue and alpha channels: with fewer of them processed, it passes the input through.\n"
                        "\n"
-                       "Search tags: extend, edge extend, push-pull.",
+                       "Search tags: extend, edge extend, push, nearest, fill.",
         .grouping = PLUGIN_GROUP_FILTER,
         .majorVersion = PLUGIN_MAJOR_NATRON_EDGEPUSH,
         .minorVersion = 0,
@@ -371,11 +336,6 @@ public:
                                       const RectD& renderWindow,
                                       ViewIdx view,
                                       RoIMap* ret) OVERRIDE FINAL;
-
-    /**
-     * @brief The alpha at or below which unpremultiplying the source leaves its colour as it is.
-     **/
-    static constexpr float kAlphaEpsilon = 1e-6f;
 
 protected:
     /**

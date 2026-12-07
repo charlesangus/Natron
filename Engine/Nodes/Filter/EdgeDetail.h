@@ -110,13 +110,13 @@ struct EdgeDetailOp {
                        "\n"
                        "Amount (default 1) scales the detail; 0 leaves the Source unchanged. Size (default 2) is the size of the Gaussian, in pixels, as the Blur node's FIR Gaussian takes it: a larger Size restores coarser detail. It follows the render scale.\n"
                        "\n"
-                       "Mask Source chooses the mask: Source Layer (default) reads the Mask Layer channel of the Source, edge.mask by default, the layer an edge extension node writes its edge mask to, so that the node needs no extra connection; Mask Alpha and Mask Luminance read the alpha or the luminance of the Mask input. With the Mask Layer missing from the Source, or the Mask input disconnected when it is chosen, the Source passes through.\n"
+                       "Mask Source chooses the mask: Source Layer (default) reads the Mask Layer channel of the Source, edge.mask by default, the layer an edge extension node writes its edge mask to by default, so that an edge extension node with its defaults, wired into the Source with the image before it wired into the Original, has its detail restored with no setup; Mask Alpha and Mask Luminance read the alpha or the luminance of the Mask input. With the Mask Layer missing from the Source, or the Mask input disconnected when it is chosen, the Source passes through.\n"
                        "\n"
                        "Source Premultiplied and Original Premultiplied: check them when that input's colour is premultiplied by its alpha; it is then unpremultiplied first. The output alpha is always the Source's. The output colour is straight; with Premultiply Output it is multiplied by the Source's alpha.\n"
                        "\n"
                        "Without the Original connected, the Source passes through. The node needs the red, green, blue and alpha channels: with fewer of them processed, it passes the Source through.\n"
                        "\n"
-                       "Search tags: edge, edge extend, detail, grain, high pass, restore.",
+                       "Search tags: extend, edge extend, detail, grain, high pass, restore.",
         .grouping = PLUGIN_GROUP_FILTER,
         .majorVersion = PLUGIN_MAJOR_NATRON_EDGEDETAIL,
         .minorVersion = 0,

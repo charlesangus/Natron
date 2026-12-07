@@ -73,7 +73,7 @@ static const uint kFlagPremultiplyOutput = 2;
 // composite: fill the extent, rather than pass the source through.
 static const uint kFlagFill = 4;
 
-// EdgePush::kAlphaEpsilon.
+// EdgeFillKit::kAlphaEpsilon.
 static const float kAlphaEpsilon = 1e-6;
 
 float4 readIn(uint x, uint y)

@@ -81,7 +81,7 @@ const int kMaxIterations = 100;
 const double kMaxLength = 1000.;
 const double kMaxBlur = 100.;
 
-using EdgePushFill::straightColour;
+using EdgeFillKit::straightColour;
 
 // One row of one axis of a Gaussian blur of a width x height plane, its reads clamped to the plane.
 void
@@ -601,7 +601,7 @@ EdgePushVectorFill::compute(const EdgeFillParams& params,
                 const std::size_t i = (std::size_t)row * width + x;
                 const float a = state[i * kStateChannels + kCoverage];
                 for (int c = 0; c < kCoverage; ++c) {
-                    out[(1 + c) * n + i] = (a > EdgePush::kAlphaEpsilon) ? (state[i * kStateChannels + c] / a) : 0.f;
+                    out[(1 + c) * n + i] = (a > EdgeFillKit::kAlphaEpsilon) ? (state[i * kStateChannels + c] / a) : 0.f;
                 }
             }
         })) {
@@ -638,7 +638,7 @@ EdgePushVectorOp::createKnobs(KnobHolder* holder,
     iterationsKnob->setHintToolTip(EffectInstance::tr("How many pushes are made, each from the edge the previous one grew, with the normal taken again from the grown matte, so that the colour follows the edge's curves. 0 leaves the fill black."));
     iterationsKnob->setMinimum(0);
     iterationsKnob->setMaximum(kMaxIterations);
-    iterationsKnob->setDisplayMinimum(1);
+    iterationsKnob->setDisplayMinimum(0);
     iterationsKnob->setDisplayMaximum(20);
     iterationsKnob->setDefaultValue(5);
     page->addKnob(iterationsKnob);
@@ -729,7 +729,7 @@ EdgePushVectorOp::halo(const Params& params,
 PassList
 EdgePushVectorOp::haloPasses(int halo)
 {
-    PassList list = EdgePushFill::compositePasses(EdgeFillParams());
+    PassList list = EdgeFillKit::compositePasses(EdgeFillParams());
     Pass gather = Pass::gather(halo, halo, false /*perPlane*/, std::function<PassRowFn(const PassScratch&)>());
 
     gather.growX = 0;
@@ -745,7 +745,7 @@ EdgePushVectorOp::passes(const Params& params,
 {
     PassList list = haloPasses(halo(params, context));
 
-    list.passes.front() = EdgePushFill::compositePasses(params.fill).passes.front();
+    list.passes.front() = EdgeFillKit::compositePasses(params.fill).passes.front();
 #ifdef NATRON_HAVE_GPU
     double erodeX = 0.;
     double erodeY = 0.;
@@ -754,8 +754,7 @@ EdgePushVectorOp::passes(const Params& params,
     EdgeFillKit::workingLuma(holder ? holder->getApp() : AppInstancePtr(), luma.data());
     const bool erodes = EdgeFillKit::canErodeOnGpu(erodeX, erodeY);
     const KnobHolder* node = holder;
-    // The edge mask is computed from the source's colour planes, which a query for its own plane
-    // does not read. The domain lies within the output's region, whose state buffers, four floats
+    // The recorder writes colour only, so the edge mask's plane renders on the CPU. The domain lies within the output's region, whose state buffers, four floats
     // a pixel, are the largest the recorder allocates; a region the device cannot bind renders on
     // the CPU.
     list.gpuAccepts = [erodes, node](const GpuQuery& query) {
@@ -860,8 +859,8 @@ EdgePushVector::opPassesInputLayer(int inputNb,
         return true;
     }
 
-    // Resolving only reads knobs and the inputs' layers.
-    return const_cast<EdgePushVector*>(this)->resolveInputPlaneForRender(kEdgePushVectorInputMatte, time, view, layer, NULL);
+    // The layer readColourMatte() reads it in, whichever plane is rendered.
+    return EdgeFillKit::inputColourLayer(*this, kEdgePushVectorInputMatte, time, view, layer);
 }
 
 RectI
@@ -912,12 +911,7 @@ EdgePushVector::renderOp(const RenderActionArgs& args,
         EdgeFillKit::splitEdgeMaskPlanes(maskLayer, args.outputLayers, &colourArgs.outputLayers, &maskPlanes);
     }
 
-    bool fourChannels = false;
-    for (std::list<std::pair<ImageLayerDesc, ImagePtr>>::const_iterator it = colourArgs.outputLayers.begin(); it != colourArgs.outputLayers.end(); ++it) {
-        if (it->second && ((int)it->second->getComponentsCount() == kNPlanes) && ((int)PassExec::processedBitsForImage(it->first, kNPlanes, args.processChannels).count() == kNPlanes)) {
-            fourChannels = true;
-        }
-    }
+    const bool fourChannels = EdgeFillKit::processesFourChannels(colourArgs.outputLayers, args.processChannels);
     const RectI sourceFrame = passInputRoDPixels(*this, sourceInput, args.time, args.mappedScale, args.view);
     const bool hasFrame = !PassExec::isEmptyRect(sourceFrame);
     RectI overlap;
@@ -926,11 +920,9 @@ EdgePushVector::renderOp(const RenderActionArgs& args,
     const bool needsMask = !maskPlanes.empty() && overlapsExtent && hasFrame;
     const RectI noExtent(0, 0, 0, 0);
     if (!needsFill && !needsMask) {
-        StatusEnum status = colourArgs.outputLayers.empty() ? eStatusOK : runPassesCpu(*this, plan, colourArgs, EdgePushFill::compositePasses(params.fill));
-        for (const ImagePtr& dst : maskPlanes) {
-            if (status == eStatusOK) {
-                status = EdgeFillKit::writeEdgeMaskPlane(dst, args.roi, noExtent, noExtent, nullptr, ImagePtr());
-            }
+        StatusEnum status = colourArgs.outputLayers.empty() ? eStatusOK : runPassesCpu(*this, plan, colourArgs, EdgeFillKit::compositePasses(params.fill));
+        if (status == eStatusOK) {
+            status = EdgeFillKit::writeEdgeMaskPlanes(maskPlanes, args.roi, noExtent, noExtent, nullptr, ImagePtr());
         }
 
         return status;
@@ -963,7 +955,7 @@ EdgePushVector::renderOp(const RenderActionArgs& args,
     }
 
     std::vector<float> source;
-    if (!EdgePushFill::readSourcePlanes(src, extent, nThreads, cancel, &source)) {
+    if (!EdgeFillKit::readSourcePlanes(src, extent, nThreads, cancel, &source)) {
         return eStatusFailed;
     }
     std::shared_ptr<std::vector<float>> result = std::make_shared<std::vector<float>>();
@@ -972,7 +964,7 @@ EdgePushVector::renderOp(const RenderActionArgs& args,
     }
     const WholeFrameCache::Result filled = result;
 
-    StatusEnum status = colourArgs.outputLayers.empty() ? eStatusOK : (needsFill ? runPassesCpu(*this, plan, colourArgs, EdgePushFill::compositePasses(params.fill, filled, extent)) : runPassesCpu(*this, plan, colourArgs, EdgePushFill::compositePasses(params.fill)));
+    StatusEnum status = colourArgs.outputLayers.empty() ? eStatusOK : (needsFill ? runPassesCpu(*this, plan, colourArgs, EdgeFillKit::compositePasses(params.fill, filled, extent)) : runPassesCpu(*this, plan, colourArgs, EdgeFillKit::compositePasses(params.fill)));
     if (!maskPlanes.empty()) {
         RectI valid = noExtent;
         if (!PassExec::intersectRects(sourceFrame, extent, &valid)) {
@@ -981,10 +973,8 @@ EdgePushVector::renderOp(const RenderActionArgs& args,
         // The result's first plane is the solid weights over the extent.
         const float* weights = (needsMask && !filled->empty()) ? filled->data() : nullptr;
         const ImagePtr maskSource = needsMask ? src : ImagePtr();
-        for (const ImagePtr& dst : maskPlanes) {
-            if (status == eStatusOK) {
-                status = EdgeFillKit::writeEdgeMaskPlane(dst, args.roi, valid, extent, weights, maskSource);
-            }
+        if (status == eStatusOK) {
+            status = EdgeFillKit::writeEdgeMaskPlanes(maskPlanes, args.roi, valid, extent, weights, maskSource);
         }
     }
 

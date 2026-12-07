@@ -28,7 +28,7 @@ Search tags: extend, edge extend, distort, edge distort.
    black. A pixel whose displacement is 0 keeps its colour exactly, whatever the filter.
 7. **Output.** The output colour is the warped colour, straight; with Premultiply Output on it is
    multiplied by the input's alpha.
-8. **Edge mask.** With an Edge Mask Layer chosen, the layer receives `alpha * (1 - w)`, where `w`
+8. **Edge mask.** The Edge Mask Layer, edge.mask by default, receives `alpha * (1 - w)`, where `w`
    is the solid weight Threshold and Softness give the eroded matte.
 
 ## Knobs
@@ -59,8 +59,10 @@ Search tags: extend, edge extend, distort, edge distort.
 - **Lobes** (default 4): the lobes of the Sinc filter, shown for that filter only.
 - **Bicubic B** and **Bicubic C** (default 1/3 each): the parameters of the Bicubic filter, shown for
   that filter only.
-- **Edge Mask Layer** (default none): the layer to write the edge mask to, produced the way Shuffle
-  produces its output layer. The colour and alpha output do not depend on it.
+- **Edge Mask Layer** (default edge.mask): the layer to write the edge mask to, produced the way
+  Shuffle produces its output layer, or None for no mask. edge.mask is the layer EdgeDetail reads
+  its mask from by default, so an EdgeDetail downstream restores the edge detail with no setup. The
+  colour and alpha output do not depend on it.
 - **Premultiply Output** (default off): multiply the warped colour by the input's alpha. Off, the
   output colour is straight.
 

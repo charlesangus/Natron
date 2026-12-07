@@ -62,7 +62,7 @@ RWStructuredBuffer<float> outBuf;
 // Mirrored in Engine/Nodes/Filter/EdgePushVector.cpp.
 static const uint kFlagSourcePremultiplied = 1;
 
-// EdgePush::kAlphaEpsilon.
+// EdgeFillKit::kAlphaEpsilon.
 static const float kAlphaEpsilon = 1e-6;
 // The gradient no longer than which gives no direction.
 static const float kGradientEpsilon = 1e-6;
@@ -88,7 +88,7 @@ void writeState(uint i, float4 v)
     outBuf[i * 4u + 3u] = v.w;
 }
 
-// EdgePushFill::straightColour().
+// EdgeFillKit::straightColour().
 float straightColour(float colour, float a, bool premultiplied)
 {
     precise float straight = (premultiplied && a > kAlphaEpsilon) ? (colour / a) : colour;

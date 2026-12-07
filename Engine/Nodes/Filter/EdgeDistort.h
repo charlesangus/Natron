@@ -189,7 +189,7 @@ struct EdgeDistortOp {
                        "\n"
                        "Source Premultiplied: check it when the input's colour is premultiplied by its alpha, as a keyer outputs it; the colour is then unpremultiplied before it is sampled. Leave it unchecked for a straight (unpremultiplied) input.\n"
                        "\n"
-                       "Edge Mask Layer: the layer to write the edge mask to, or None. The edge mask is the input's alpha times one minus the solid weight that Threshold and Softness give the matte; it is 0 outside the input's region. The colour and alpha output do not depend on it.\n"
+                       "Edge Mask Layer: the layer to write the edge mask to, edge.mask by default, the layer EdgeDetail reads its mask from by default, or None. The edge mask is the input's alpha times one minus the solid weight that Threshold and Softness give the matte; it is 0 outside the input's region. The colour and alpha output do not depend on it.\n"
                        "\n"
                        "The output alpha is always the input's. The output colour is the sampled colour, straight (unpremultiplied); with Premultiply Output it is multiplied by the input's alpha. The output region is the input's grown by Amount.\n"
                        "\n"
@@ -220,7 +220,7 @@ struct EdgeDistortOp {
                     const PassContext& context) const;
 
     /**
-     * @brief EdgePushFill::compositePasses() with the warp in place of the colour fill, then a
+     * @brief EdgeFillKit::compositePasses() with the warp in place of the colour fill, then a
      * gather of geometry().halo that grows the region of definition by the amount; renderOp()
      * computes the warp over the window. On the GPU the recorder computes the matte, its blur, the
      * displacement, the straight plate and the warp with the composite (Kernels/edgedistort.slang).

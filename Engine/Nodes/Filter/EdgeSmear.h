@@ -114,13 +114,13 @@ struct EdgeSmearOp {
                        "\n"
                        "Source Premultiplied: check it when the input's colour is premultiplied by its alpha, as a keyer outputs it; the colour is then unpremultiplied before it is filled. Leave it unchecked for a straight (unpremultiplied) input.\n"
                        "\n"
-                       "Edge Mask Layer: the layer to write the edge mask to, or None. The edge mask is the input's alpha times one minus the solid weight, the part of the alpha the fill replaces; it is 0 outside the input's region. The colour and alpha output do not depend on it.\n"
+                       "Edge Mask Layer: the layer to write the edge mask to, edge.mask by default, the layer EdgeDetail reads its mask from by default, or None. The edge mask is the input's alpha times one minus the solid weight, the part of the alpha the fill replaces; it is 0 outside the input's region. The colour and alpha output do not depend on it.\n"
                        "\n"
                        "The output alpha is always the input's. The output colour is the smeared colour, straight (unpremultiplied); with Premultiply Output it is multiplied by the input's alpha, which gives a premultiplied image whose soft edges carry the smeared colour.\n"
                        "\n"
                        "The node needs the red, green, blue and alpha channels: with fewer of them processed, it passes the input through.\n"
                        "\n"
-                       "Search tags: extend, edge extend, smear, push-pull.",
+                       "Search tags: extend, edge extend, smear, nearest, fill.",
         .grouping = PLUGIN_GROUP_FILTER,
         .majorVersion = PLUGIN_MAJOR_NATRON_EDGESMEAR,
         .minorVersion = 0,
@@ -145,7 +145,7 @@ struct EdgeSmearOp {
                     const PassContext& context) const;
 
     /**
-     * @brief EdgePush's passes (EdgePushFill::wholeExtentPasses()), with the smear in place of the
+     * @brief The kit's passes (EdgeFillKit::wholeExtentPasses()), with the smear in place of the
      * colour fill; renderOp() takes it from the node's WholeFrameCache. On the GPU the recorder
      * computes the weights, the coordinate and colour fills, the clean plate, its resampling, in
      * bands of rows, and the composite (Kernels/edgepush.slang, Kernels/edgesmear.slang). The GPU

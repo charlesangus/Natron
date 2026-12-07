@@ -808,7 +808,12 @@ protected:
     {
         std::string error;
 
-        ASSERT_EQ(LayerRegistry::eAddResultAdded, getApp()->getProject()->addLayer(edgeMaskDesc(), LayerRegistryEntry::eOriginUser, &error)) << error;
+        {
+
+            const LayerRegistry::AddResultEnum added = getApp()->getProject()->addLayer(edgeMaskDesc(), LayerRegistryEntry::eOriginUser, &error);
+
+            ASSERT_TRUE((added == LayerRegistry::eAddResultAdded) || (added == LayerRegistry::eAddResultUnchanged)) << error;
+        }
     }
 
     void setMaskLayer(const NodePtr& node,
@@ -838,6 +843,7 @@ TEST_F(NativeEdgePushVectorMaskTest, MaskAloneFirstReadsTheMatteColour)
         ASSERT_TRUE(setKnobValue(n, kEdgeFillParamMatte, std::string(kEdgeFillMatteAlpha)));
     }
     ASSERT_NO_FATAL_FAILURE(setMaskLayer(withMask, kEdgeMaskLayerID));
+    ASSERT_NO_FATAL_FAILURE(setMaskLayer(plain, std::string()));
 
     const RectI rod = pixelRoD(withMask);
     std::list<ImageLayerDesc> layers;

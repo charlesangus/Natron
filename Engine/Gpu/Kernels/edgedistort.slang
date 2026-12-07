@@ -87,7 +87,7 @@ static const uint kDistortFlagPassThrough = 32;
 // EdgeDistortWarp::kMaxJacobian.
 static const float kMaxJacobian = 4.0;
 
-// EdgePush::kAlphaEpsilon.
+// EdgeFillKit::kAlphaEpsilon.
 static const float kAlphaEpsilon = 1e-6;
 
 // Component c of srcBuf's image at (x, y), 0 past its pixels.

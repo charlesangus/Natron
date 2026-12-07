@@ -2,13 +2,13 @@
 distorted checker squares show where the edge is pulled outwards), a smaller Radial on the Matte input, a Constant
 for the Vector input and a Viewer. The script cycles every Matte option, Erode +3 and -3, Softness 0 and 0.2, Amount
 0, 30 and back to 10, Blur 2 and 40, the Filter through Cubic, Impulse, Keys (with Clamp), Sinc (with Lobes 2) and
-Bicubic (with B 0 and C 0.75), the Vector input connected and disconnected, and the Edge Mask Layer set to a new
-layer, checking after each change that the viewer renders and the node reports no error. The properties panel,
+Bicubic (with B 0 and C 0.75), the Vector input connected and disconnected, and the Edge Mask Layer, edge.mask by default,
+set to None, checking after each change that the viewer renders and the node reports no error. The properties panel,
 opened at its natural size, must fit without a scrollbar, with every knob label the filter shows on screen.
 Screenshots go to $NATRON_GUI_TEST_OUT/shots/, one file each: edgedistort_panel.png, edgedistort_panel_sinc.png and
 edgedistort_panel_bicubic.png, and the viewer for the default, matte_alpha, erode_pos, erode_neg, softness,
 amount_zero, amount_large, blur_small, blur_large, filter_impulse, filter_keys_clamp, filter_sinc, filter_bicubic,
-vector and edge_mask states as edgedistort_viewer_<state>.png. For matte_alpha the viewer is also pointed at the
+vector and no_mask states as edgedistort_viewer_<state>.png. For matte_alpha the viewer is also pointed at the
 source alone and at the matte's alpha alone, saved as edgedistort_viewer_matte_alpha_source.png and
 edgedistort_viewer_matte_alpha_matte.png, so that the result can be judged against its inputs.
 
@@ -52,7 +52,6 @@ FILTER_STATES = (
     ("bicubic", "filter_bicubic", ("Bicubic B", "Bicubic C")),
 )
 MASK_LAYER_ID = "edge"
-MASK_LAYER_CHANNELS = ["mask"]
 
 try:
     from PySide6.QtCore import QMetaObject, QRect
@@ -279,6 +278,8 @@ try:
         bicubic_c = node.getParam("bicubicC")
         require(None not in (matte_knob, erode, softness, amount, blur, filter_knob, clamp, lobes, bicubic_b, bicubic_c, mask_layer),
                 "EdgeDistort has its matte, erode, softness, amount, blur, filter, clamp, lobes, bicubicB, bicubicC and edgeMaskLayer knobs")
+        check(mask_layer.getLayer() == MASK_LAYER_ID, "Edge Mask Layer defaults to %s, got %r" % (MASK_LAYER_ID, mask_layer.getLayer()))
+        check(app.getProjectLayer(MASK_LAYER_ID) is not None, "a fresh EdgeDistort adds the project layer %s" % MASK_LAYER_ID)
         filters = list(filter_knob.getOptions())
         check(filters[filter_knob.getValue()] == "cubic", "Filter defaults to cubic, got %r" % (filters[filter_knob.getValue()],))
         check(not clamp.getValue(), "Clamp defaults to off")
@@ -406,13 +407,12 @@ try:
         yield from settle("Vector disconnected", before, True)
         state_ok("Vector disconnected")
 
-        require(app.addProjectLayer(MASK_LAYER_ID, MASK_LAYER_CHANNELS) is not None, "add the project layer %s.%s" % (MASK_LAYER_ID, MASK_LAYER_CHANNELS[0]))
         before = stale_transitions()
-        mask_layer.setLayer(MASK_LAYER_ID)
-        yield from settle("Edge Mask Layer", before)
-        check(mask_layer.getLayer() == MASK_LAYER_ID, "Edge Mask Layer holds %s, got %r" % (MASK_LAYER_ID, mask_layer.getLayer()))
-        state_ok("Edge Mask Layer")
-        viewer_shot("edge_mask")
+        mask_layer.setLayer("")
+        yield from settle("Edge Mask Layer None", before)
+        check(mask_layer.getLayer() == "", "Edge Mask Layer holds None, got %r" % (mask_layer.getLayer(),))
+        state_ok("Edge Mask Layer None")
+        viewer_shot("no_mask")
         panel_fits(panel_of(node))
 
 

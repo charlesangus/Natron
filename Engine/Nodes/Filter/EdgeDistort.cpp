@@ -49,8 +49,8 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Filter/BlurKernels.h"
 #include "Engine/Nodes/Filter/EdgeFillKit.h"
-#include "Engine/Nodes/Filter/EdgePush.h"
 #include "Engine/Nodes/Image/PassExecutor.h"
+#include "Engine/Nodes/Image/WholeFrame.h"
 #include "Engine/Nodes/KnobReader.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/RectD.h"
@@ -62,7 +62,6 @@
 
 #include "Engine/Gpu/GpuRecord.h"
 #include "Engine/Nodes/Image/GpuRender.h"
-#include "Engine/Nodes/Image/WholeFrame.h"
 #endif
 
 NATRON_NAMESPACE_ENTER
@@ -79,7 +78,7 @@ const double kBlurSizePerSigma = 2.4;
 // Sizes past any image, so that the conversions to int stay defined.
 const double kMaxSizePixels = (double)(1 << 24);
 
-using EdgePushFill::straightColour;
+using EdgeFillKit::straightColour;
 
 // The matte the displacement follows: the eroded matte value itself, which a threshold of 0.5 and
 // a softness of 1 pass through unchanged.
@@ -100,7 +99,7 @@ distortPasses(const EdgeFillParams& fill,
               const WholeFrameCache::Result& warped = WholeFrameCache::Result(),
               const RectI& extent = RectI(0, 0, 0, 0))
 {
-    PassList list = EdgePushFill::compositePasses(fill, warped, extent);
+    PassList list = EdgeFillKit::compositePasses(fill, warped, extent);
     Pass halo = Pass::gather(geometry.halo, geometry.halo, false /*perPlane*/, std::function<PassRowFn(const PassScratch&)>());
 
     halo.growX = geometry.amountPixelsX;
@@ -795,8 +794,7 @@ EdgeDistortOp::passes(const Params& params,
     const bool erodes = EdgeFillKit::canErodeOnGpu(g.erodeX, g.erodeY);
     const KnobHolder* node = holder;
     const int halo = g.halo;
-    // The edge mask is computed from the source's colour planes, which a query for its own plane
-    // does not read. The plate, kGpuPlateComps floats a pixel of the domain, is the largest buffer
+    // The recorder writes colour only, so the edge mask's plane renders on the CPU. The plate, kGpuPlateComps floats a pixel of the domain, is the largest buffer
     // the recorder allocates, and the domain is at most the region of definition grown by the
     // halo; a region the device cannot bind renders on the CPU.
     list.gpuAccepts = [erodes, node, halo](const GpuQuery& query) {
@@ -946,8 +944,8 @@ EdgeDistort::opPassesInputLayer(int inputNb,
         return true;
     }
 
-    // Resolving only reads knobs and the inputs' layers.
-    return const_cast<EdgeDistort*>(this)->resolveInputPlaneForRender(inputNb, time, view, layer, NULL);
+    // The layer renderOp() reads it in, whichever plane is rendered.
+    return EdgeFillKit::inputColourLayer(*this, inputNb, time, view, layer);
 }
 
 RectI
@@ -987,12 +985,7 @@ EdgeDistort::renderOp(const RenderActionArgs& args,
         EdgeFillKit::splitEdgeMaskPlanes(maskLayer, args.outputLayers, &colourArgs.outputLayers, &maskPlanes);
     }
 
-    bool fourChannels = false;
-    for (std::list<std::pair<ImageLayerDesc, ImagePtr>>::const_iterator it = colourArgs.outputLayers.begin(); it != colourArgs.outputLayers.end(); ++it) {
-        if (it->second && ((int)it->second->getComponentsCount() == kNPlanes) && ((int)PassExec::processedBitsForImage(it->first, kNPlanes, args.processChannels).count() == kNPlanes)) {
-            fourChannels = true;
-        }
-    }
+    const bool fourChannels = EdgeFillKit::processesFourChannels(colourArgs.outputLayers, args.processChannels);
     RectI window;
     const bool overlapsDomain = !PassExec::isEmptyRect(domain) && PassExec::intersectRects(args.roi, domain, &window) && !PassExec::isEmptyRect(window);
     const bool needsWarp = fourChannels && (plan.mix != 0.) && overlapsDomain;
@@ -1000,10 +993,8 @@ EdgeDistort::renderOp(const RenderActionArgs& args,
     const RectI noExtent(0, 0, 0, 0);
     if (!needsWarp && !needsMask) {
         StatusEnum status = colourArgs.outputLayers.empty() ? eStatusOK : runPassesCpu(*this, plan, colourArgs, distortPasses(params.fill, geometry));
-        for (const ImagePtr& dst : maskPlanes) {
-            if (status == eStatusOK) {
-                status = EdgeFillKit::writeEdgeMaskPlane(dst, args.roi, noExtent, noExtent, nullptr, ImagePtr());
-            }
+        if (status == eStatusOK) {
+            status = EdgeFillKit::writeEdgeMaskPlanes(maskPlanes, args.roi, noExtent, noExtent, nullptr, ImagePtr());
         }
 
         return status;
@@ -1026,7 +1017,7 @@ EdgeDistort::renderOp(const RenderActionArgs& args,
         return eStatusFailed;
     }
     std::vector<float> source;
-    if (!EdgePushFill::readSourcePlanes(src, domain, nThreads, cancel, &source)) {
+    if (!EdgeFillKit::readSourcePlanes(src, domain, nThreads, cancel, &source)) {
         return eStatusFailed;
     }
     const std::size_t domainPixels = (std::size_t)domain.width() * (std::size_t)domain.height();
@@ -1048,7 +1039,7 @@ EdgeDistort::renderOp(const RenderActionArgs& args,
         if (getInput(kEdgeDistortInputVector)) {
             ImagePtr image;
             ImageLayerDesc layer;
-            if (resolveInputPlaneForRender(kEdgeDistortInputVector, args.time, args.view, &layer, NULL)) {
+            if (EdgeFillKit::sourceColourLayer(*this, kEdgeDistortInputVector, args.time, args.view, &layer)) {
                 RectI roiPixel;
                 image = getImage(kEdgeDistortInputVector, args.time, args.mappedScale, args.view, NULL, &layer, false /*mapToClipPrefs*/, false /*dontUpscale*/, eStorageModeRAM, NULL, &roiPixel);
             }
@@ -1099,10 +1090,8 @@ EdgeDistort::renderOp(const RenderActionArgs& args,
         } else if ((status == eStatusOK) && !EdgeFillKit::computeWeights(params.fill, luma.data(), domain, sourceAlpha, matte.get(), &solid, geometry.erodeX, geometry.erodeY, nThreads, cancel)) {
             return eStatusFailed;
         }
-        for (const ImagePtr& dst : maskPlanes) {
-            if (status == eStatusOK) {
-                status = EdgeFillKit::writeEdgeMaskPlane(dst, args.roi, valid, domain, masks ? solid.data() : nullptr, masks ? src : ImagePtr());
-            }
+        if (status == eStatusOK) {
+            status = EdgeFillKit::writeEdgeMaskPlanes(maskPlanes, args.roi, valid, domain, masks ? solid.data() : nullptr, masks ? src : ImagePtr());
         }
     }
 

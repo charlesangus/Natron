@@ -74,14 +74,7 @@ const int kAlphaPlane = 3;
 // WholeFrameCache's default sized for one plane; two still cover a viewer and a second render.
 const std::size_t kFillCacheCapacity = 2;
 
-float
-straightColour(float colour,
-               float alpha,
-               bool sourcePremultiplied)
-{
-    return (sourcePremultiplied && (alpha > EdgeClamp::kAlphaEpsilon)) ? (colour / alpha) : colour;
-}
-
+using EdgeFillKit::straightColour;
 using EdgePushMath::kNoSeed;
 
 } // anonymous namespace
@@ -203,83 +196,6 @@ clampFill(const std::vector<float>& weights,
 
     return !(smoothing > 0.f) || smoothFill(fill, distances, width, height, smoothing, nThreads, cancel);
 } // clampFill
-
-// The output rows: w * straight + (1 - w) * fill, times the source's alpha with premultiplyOutput;
-// the source's alpha is kept. fill is the whole extent's (EdgeClampFill::compute()); without it, or
-// unless the four channels are processed, the source passes through.
-std::function<PassRowFn(const PassScratch&)>
-fillWorker(const EdgeFillParams& fill,
-           const WholeFrameCache::Result& filled,
-           const RectI& extent)
-{
-    return [fill, filled, extent](const PassScratch& scratch) -> PassRowFn {
-        return [&scratch, fill, filled, extent](int row) {
-            if ((scratch.nPlanes != kNPlanes) || !filled || filled->empty()) {
-                return;
-            }
-            const int y = scratch.rect.y1 + row;
-            const int x1 = std::max(scratch.rect.x1, extent.x1);
-            const int x2 = std::min(scratch.rect.x2, extent.x2);
-            if ((y < extent.y1) || (y >= extent.y2) || (x1 >= x2)) {
-                return;
-            }
-            const std::size_t extentPixels = (std::size_t)extent.width() * (std::size_t)extent.height();
-            const std::size_t offset = (std::size_t)row * scratch.width + (std::size_t)(x1 - scratch.rect.x1);
-            const std::size_t at = (std::size_t)(y - extent.y1) * extent.width() + (std::size_t)(x1 - extent.x1);
-            const int n = x2 - x1;
-            const float* alpha = scratch.plane(0, kAlphaPlane) + offset;
-            const float* weights = filled->data() + at;
-
-            for (int p = 0; p < kAlphaPlane; ++p) {
-                float* colour = scratch.plane(0, p) + offset;
-                const float* fillRow = filled->data() + (std::size_t)(p + 1) * extentPixels + at;
-                for (int i = 0; i < n; ++i) {
-                    const float w = weights[i];
-                    float v;
-                    if (w >= 1.f) {
-                        v = straightColour(colour[i], alpha[i], fill.sourcePremultiplied);
-                    } else if (w > 0.f) {
-                        v = w * straightColour(colour[i], alpha[i], fill.sourcePremultiplied) + (1.f - w) * fillRow[i];
-                    } else {
-                        v = fillRow[i];
-                    }
-                    colour[i] = fill.premultiplyOutput ? (v * alpha[i]) : v;
-                }
-            }
-        };
-    };
-} // fillWorker
-
-PassList
-edgeClampPasses(const EdgeClampParams& params,
-                const WholeFrameCache::Result& filled = WholeFrameCache::Result(),
-                const RectI& extent = RectI(0, 0, 0, 0))
-{
-    PassList list;
-    // Past the source its colour and alpha are 0, and the scratch is the window within the region
-    // of definition, the fill extent.
-    list.edgeMode = EdgeMode::Black;
-    list.clipToRegion = true;
-    list.scratchSlots = 1;
-    list.resultSlot = 0;
-    list.passes.push_back(Pass::point(false /*perPlane*/, fillWorker(params.fill, filled, extent)));
-
-    return list;
-}
-
-// A list that only sizes a scratch: its halo makes the scratch the whole fill extent.
-PassList
-wholeExtentList()
-{
-    PassList list = edgeClampPasses(EdgeClampParams());
-    Pass halo = Pass::gather(EdgeFillKit::kWholeExtentHalo, EdgeFillKit::kWholeExtentHalo, false /*perPlane*/, std::function<PassRowFn(const PassScratch&)>());
-
-    halo.growX = 0;
-    halo.growY = 0;
-    list.passes.push_back(std::move(halo));
-
-    return list;
-}
 
 #ifdef NATRON_HAVE_GPU
 // Mirrors EdgeClampParams in Kernels/edgeclamp.slang.
@@ -624,9 +540,9 @@ PassList
 EdgeClampOp::passes(const Params& params,
                     const PassContext& context) const
 {
-    PassList list = wholeExtentList();
+    PassList list = EdgeFillKit::wholeExtentPasses();
 
-    list.passes.front() = edgeClampPasses(params).passes.front();
+    list.passes.front() = EdgeFillKit::compositePasses(params.fill).passes.front();
 #ifdef NATRON_HAVE_GPU
     double erodeX = 0.;
     double erodeY = 0.;
@@ -635,8 +551,7 @@ EdgeClampOp::passes(const Params& params,
     EdgeFillKit::workingLuma(holder ? holder->getApp() : AppInstancePtr(), luma.data());
     const bool erodes = EdgeFillKit::canErodeOnGpu(erodeX, erodeY);
     const KnobHolder* node = holder;
-    // The edge mask is computed from the source's colour planes, which a query for its own plane
-    // does not read. Each seed or colour buffer, four floats a pixel of the whole fill extent, is the
+    // The recorder writes colour only, so the edge mask's plane renders on the CPU. Each seed or colour buffer, four floats a pixel of the whole fill extent, is the
     // largest buffer the recorder allocates; an extent the device cannot bind renders on the CPU.
     list.gpuAccepts = [erodes, node](const GpuQuery& query) {
         if (!erodes || !query.plane.isColorLayer()) {
@@ -738,8 +653,8 @@ EdgeClamp::opPassesInputLayer(int inputNb,
         return true;
     }
 
-    // Resolving only reads knobs and the inputs' layers.
-    return const_cast<EdgeClamp*>(this)->resolveInputPlaneForRender(kEdgeClampInputMatte, time, view, layer, NULL);
+    // The layer readColourMatte() reads it in, whichever plane is rendered.
+    return EdgeFillKit::inputColourLayer(*this, kEdgeClampInputMatte, time, view, layer);
 }
 
 RectI
@@ -789,7 +704,7 @@ EdgeClamp::renderOp(const RenderActionArgs& args,
 
     const EdgeClampParams params = _baker.bake(KnobReader(args.time, args.view));
     RectI extent;
-    if (!passScratchRect(*this, plan, wholeExtentList(), args.roi, args.time, args.mappedScale, args.view, &extent)) {
+    if (!passScratchRect(*this, plan, EdgeFillKit::wholeExtentPasses(), args.roi, args.time, args.mappedScale, args.view, &extent)) {
         return eStatusFailed;
     }
 
@@ -801,23 +716,16 @@ EdgeClamp::renderOp(const RenderActionArgs& args,
         EdgeFillKit::splitEdgeMaskPlanes(maskLayer, args.outputLayers, &colourArgs.outputLayers, &maskPlanes);
     }
 
-    bool fourChannels = false;
-    for (std::list<std::pair<ImageLayerDesc, ImagePtr>>::const_iterator it = colourArgs.outputLayers.begin(); it != colourArgs.outputLayers.end(); ++it) {
-        if (it->second && ((int)it->second->getComponentsCount() == kNPlanes) && ((int)PassExec::processedBitsForImage(it->first, kNPlanes, args.processChannels).count() == kNPlanes)) {
-            fourChannels = true;
-        }
-    }
+    const bool fourChannels = EdgeFillKit::processesFourChannels(colourArgs.outputLayers, args.processChannels);
     RectI overlap;
     const bool overlapsExtent = !PassExec::isEmptyRect(extent) && PassExec::intersectRects(args.roi, extent, &overlap) && !PassExec::isEmptyRect(overlap);
     const bool needsFill = fourChannels && (plan.mix != 0.) && overlapsExtent;
     const bool needsMask = !maskPlanes.empty() && overlapsExtent && hasFrame;
     const RectI noExtent(0, 0, 0, 0);
     if (!needsFill && !needsMask) {
-        StatusEnum status = colourArgs.outputLayers.empty() ? eStatusOK : runPassesCpu(*this, plan, colourArgs, edgeClampPasses(params));
-        for (const ImagePtr& dst : maskPlanes) {
-            if (status == eStatusOK) {
-                status = EdgeFillKit::writeEdgeMaskPlane(dst, args.roi, noExtent, noExtent, nullptr, ImagePtr());
-            }
+        StatusEnum status = colourArgs.outputLayers.empty() ? eStatusOK : runPassesCpu(*this, plan, colourArgs, EdgeFillKit::compositePasses(params.fill));
+        if (status == eStatusOK) {
+            status = EdgeFillKit::writeEdgeMaskPlanes(maskPlanes, args.roi, noExtent, noExtent, nullptr, ImagePtr());
         }
 
         return status;
@@ -866,27 +774,9 @@ EdgeClamp::renderOp(const RenderActionArgs& args,
             return WholeFrameCache::Job();
         }
 
-        // The source's planes over the extent, read past its image as black, as the scratch reads it.
-        const int width = extent.width();
-        const std::size_t n = (std::size_t)width * (std::size_t)extent.height();
-        std::shared_ptr<std::vector<float>> source = std::make_shared<std::vector<float>>(n * kNPlanes, 0.f);
-        if (src) {
-            const Image::ReadAccess access(src.get());
-            const RectI bounds = src->getBounds();
-            const int srcNComps = (int)src->getComponentsCount();
-            float* planes = source->data();
-            if (!EdgeFillKit::forEachRow(extent.height(), (std::size_t)width * kNPlanes, nThreads, cancel, [&](int r) {
-                    std::vector<float> row((std::size_t)width * kNPlanes);
-                    PassExec::readSourceRow(src.get(), &access, bounds, srcNComps, extent.x1, extent.y1 + r, width, kNPlanes, row.data());
-                    const std::size_t first = (std::size_t)r * width;
-                    for (int i = 0; i < width; ++i) {
-                        for (int p = 0; p < kNPlanes; ++p) {
-                            planes[(std::size_t)p * n + first + i] = row[(std::size_t)i * kNPlanes + p];
-                        }
-                    }
-                })) {
-                return WholeFrameCache::Job();
-            }
+        std::shared_ptr<std::vector<float>> source = std::make_shared<std::vector<float>>();
+        if (!EdgeFillKit::readSourcePlanes(src, extent, nThreads, cancel, source.get())) {
+            return WholeFrameCache::Job();
         }
 
         const EdgeFillParams fill = params.fill;
@@ -904,7 +794,7 @@ EdgeClamp::renderOp(const RenderActionArgs& args,
         return eStatusFailed;
     }
 
-    StatusEnum status = colourArgs.outputLayers.empty() ? eStatusOK : (needsFill ? runPassesCpu(*this, plan, colourArgs, edgeClampPasses(params, filled, extent)) : runPassesCpu(*this, plan, colourArgs, edgeClampPasses(params)));
+    StatusEnum status = colourArgs.outputLayers.empty() ? eStatusOK : (needsFill ? runPassesCpu(*this, plan, colourArgs, EdgeFillKit::compositePasses(params.fill, filled, extent)) : runPassesCpu(*this, plan, colourArgs, EdgeFillKit::compositePasses(params.fill)));
     if (!maskPlanes.empty()) {
         RectI valid = noExtent;
         if (!PassExec::intersectRects(sourceFrame, extent, &valid)) {
@@ -917,10 +807,8 @@ EdgeClamp::renderOp(const RenderActionArgs& args,
         }
         // The result's first plane is the solid weights over the extent.
         const float* weights = (needsMask && !filled->empty()) ? filled->data() : nullptr;
-        for (const ImagePtr& dst : maskPlanes) {
-            if (status == eStatusOK) {
-                status = EdgeFillKit::writeEdgeMaskPlane(dst, args.roi, valid, extent, weights, maskSource);
-            }
+        if (status == eStatusOK) {
+            status = EdgeFillKit::writeEdgeMaskPlanes(maskPlanes, args.roi, valid, extent, weights, maskSource);
         }
     }
 

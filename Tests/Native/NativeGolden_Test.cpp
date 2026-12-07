@@ -182,6 +182,31 @@ filterMaskMix(const Apply& setting)
     });
 }
 
+// The fill nodes write their edge mask to edge.mask by default. Their cases are recorded with no
+// mask plane, so each starts at None; a case that wants the plane names the layer itself.
+std::vector<GoldenVariant>
+withoutEdgeMask(const std::vector<GoldenVariant>& variants)
+{
+    std::vector<GoldenVariant> wrapped = variants;
+
+    for (GoldenVariant& v : wrapped) {
+        const Apply apply = v.apply;
+        v.apply = [apply](const GoldenGraph& g) {
+            KnobLayerSelectPtr knob = std::dynamic_pointer_cast<KnobLayerSelect>(g.node->getEffectInstance()->getKnobByName(kEdgeFillParamEdgeMaskLayer));
+            if (!knob) {
+                ADD_FAILURE() << g.node->getPluginID() << " has no " << kEdgeFillParamEdgeMaskLayer << " knob";
+
+                return false;
+            }
+            knob->setLayer(std::string());
+
+            return !apply || apply(g);
+        };
+    }
+
+    return wrapped;
+}
+
 GoldenNodeSpec
 filterSpec(const std::string& name,
            const std::string& id,
@@ -491,15 +516,17 @@ edgeDetailAfterEdgePush(const GoldenGraph& g,
     if (!setKnobValue(push, kEdgeFillParamMatte, std::string(kEdgeFillMatteAlpha)) || !setKnobValues(push, kEdgeFillParamErode, { 2. })) {
         return false;
     }
-    if (!edgeMask) {
-        return true;
-    }
-    std::string error;
-    ProjectPtr project = app->getProject();
     KnobLayerSelectPtr knob = std::dynamic_pointer_cast<KnobLayerSelect>(push->getEffectInstance()->getKnobByName(kEdgeFillParamEdgeMaskLayer));
     if (!knob) {
         return false;
     }
+    if (!edgeMask) {
+        knob->setLayer(std::string());
+
+        return true;
+    }
+    std::string error;
+    ProjectPtr project = app->getProject();
     const ImageLayerDesc desc("edge", std::vector<std::string>(1, "mask"));
     const LayerRegistry::AddResultEnum added = project->addLayer(desc, LayerRegistryEntry::eOriginUser, &error);
     if (added != LayerRegistry::eAddResultAdded && added != LayerRegistry::eAddResultUnchanged) {
@@ -901,7 +928,7 @@ TEST_F(NativeGoldenTest, EdgeClamp)
     v.push_back(filterMaskMix(keep));
     GoldenNodeSpec spec = filterSpec("EdgeClamp", PLUGINID_NATRON_EDGECLAMP, PLUGIN_MAJOR_NATRON_EDGECLAMP);
     spec.extraInputs.push_back(kEdgeFillInputMatteLabel);
-    run(spec, v);
+    run(spec, withoutEdgeMask(v));
 }
 
 TEST_F(NativeGoldenTest, EdgePush)
@@ -938,7 +965,7 @@ TEST_F(NativeGoldenTest, EdgePush)
     v.push_back(filterMaskMix(keep));
     GoldenNodeSpec spec = filterSpec("EdgePush", PLUGINID_NATRON_EDGEPUSH, PLUGIN_MAJOR_NATRON_EDGEPUSH);
     spec.extraInputs.push_back(kEdgeFillInputMatteLabel);
-    run(spec, v);
+    run(spec, withoutEdgeMask(v));
 }
 
 TEST_F(NativeGoldenTest, EdgePushVector)
@@ -959,7 +986,7 @@ TEST_F(NativeGoldenTest, EdgePushVector)
     v.push_back(filterMaskMix(keep));
     GoldenNodeSpec spec = filterSpec("EdgePushVector", PLUGINID_NATRON_EDGEPUSHVECTOR, PLUGIN_MAJOR_NATRON_EDGEPUSHVECTOR);
     spec.extraInputs.push_back(kEdgeFillInputMatteLabel);
-    run(spec, v);
+    run(spec, withoutEdgeMask(v));
 }
 
 TEST_F(NativeGoldenTest, EdgeSmear)
@@ -977,7 +1004,7 @@ TEST_F(NativeGoldenTest, EdgeSmear)
     v.push_back(filterMaskMix(keep));
     GoldenNodeSpec spec = filterSpec("EdgeSmear", PLUGINID_NATRON_EDGESMEAR, PLUGIN_MAJOR_NATRON_EDGESMEAR);
     spec.extraInputs.push_back(kEdgeFillInputMatteLabel);
-    run(spec, v);
+    run(spec, withoutEdgeMask(v));
 }
 
 TEST_F(NativeGoldenTest, EdgeDistort)
@@ -997,7 +1024,7 @@ TEST_F(NativeGoldenTest, EdgeDistort)
     v.push_back(filterMaskMix(keep));
     GoldenNodeSpec spec = filterSpec("EdgeDistort", PLUGINID_NATRON_EDGEDISTORT, PLUGIN_MAJOR_NATRON_EDGEDISTORT);
     spec.extraInputs.push_back(kEdgeFillInputMatteLabel);
-    run(spec, v);
+    run(spec, withoutEdgeMask(v));
 }
 
 TEST_F(NativeGoldenTest, EdgeDistortVector)
@@ -1009,7 +1036,7 @@ TEST_F(NativeGoldenTest, EdgeDistortVector)
     GoldenNodeSpec spec = filterSpec("EdgeDistortVector", PLUGINID_NATRON_EDGEDISTORT, PLUGIN_MAJOR_NATRON_EDGEDISTORT);
     spec.extraInputs.push_back(kEdgeFillInputMatteLabel);
     spec.extraInputs.push_back(kEdgeDistortInputVectorLabel);
-    run(spec, v);
+    run(spec, withoutEdgeMask(v));
 }
 
 TEST_F(NativeGoldenTest, EdgeDetail)

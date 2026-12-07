@@ -1,5 +1,6 @@
 """EdgeDetail at 1920x1080: a CheckerBoard keyed into the alpha of a soft Rectangle as the plate, an EdgePush on it
-with a smaller Radial on its Matte and its Edge Mask Layer set to a new edge.mask layer, the EdgePush on
+with a smaller Radial on its Matte and its Edge Mask Layer left at its default, edge.mask, with no layer created by
+hand, the EdgePush on
 EdgeDetail's Source, the plate on its Original, a Radial on its Mask input and a Viewer. The script checks the
 node's three inputs and its knobs by label, then cycles Amount 0, 3 and back to 1, Size 0.5 and 8, Mask Source
 through Source Layer, Mask Alpha and Mask Luminance (with the Mask input connected and disconnected), Source
@@ -49,7 +50,6 @@ CONTENT_STEP = 3
 CONTENT_LIT = 24
 CONTENT_MIN_LIT_SHARE = 0.2
 CONTENT_MIN_STDDEV = 8.0
-MASK_LAYER_CHANNELS = ["mask"]
 
 try:
     from PySide6.QtCore import QMetaObject, QRect
@@ -262,11 +262,10 @@ try:
         require(push.connectInput(0, plate), "connect the plate to EdgePush")
         require(push.connectInput(MATTE_INPUT, matte), "connect the matte to EdgePush's Matte input")
         push.getParam("matte").set("matteAlpha")
-        require(app.addProjectLayer(MASK_LAYER_ID, MASK_LAYER_CHANNELS) is not None, "add the project layer %s.%s" % (MASK_LAYER_ID, MASK_LAYER_CHANNELS[0]))
         push_mask_layer = push.getParam("edgeMaskLayer")
         require(push_mask_layer is not None, "EdgePush has an edgeMaskLayer knob")
-        push_mask_layer.setLayer(MASK_LAYER_ID)
-        check(push_mask_layer.getLayer() == MASK_LAYER_ID, "EdgePush's Edge Mask Layer holds %s, got %r" % (MASK_LAYER_ID, push_mask_layer.getLayer()))
+        check(push_mask_layer.getLayer() == MASK_LAYER_ID, "EdgePush's Edge Mask Layer defaults to %s, got %r" % (MASK_LAYER_ID, push_mask_layer.getLayer()))
+        check(app.getProjectLayer(MASK_LAYER_ID) is not None, "a fresh EdgePush adds the project layer %s" % MASK_LAYER_ID)
 
         node = make_node("EdgeDetail", "EdgeDetail", 0, 200)
         require(node.connectInput(0, push), "connect EdgePush to EdgeDetail's Source")

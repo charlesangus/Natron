@@ -45,10 +45,15 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
 #include "Engine/ImageLayerDesc.h"
+#include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Filter/EdgeClamp.h"
+#include "Engine/Nodes/Filter/EdgeDistort.h"
 #include "Engine/Nodes/Filter/EdgeFillKit.h"
 #include "Engine/Nodes/Filter/EdgePush.h"
+#include "Engine/Nodes/Filter/EdgePushVector.h"
+#include "Engine/Nodes/Filter/EdgeSmear.h"
 #include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Merge/Merge.h"
@@ -545,6 +550,53 @@ TEST_F(NativeEdgeFillKitTest, KnobDefaultsAndOrder)
     ASSERT_EQ(extents.size(), fillExtent->getNumEntries());
     for (std::size_t i = 0; i < extents.size(); ++i) {
         EXPECT_EQ(extents[i], fillExtent->getEntry((int)i).id) << "extent option " << i;
+    }
+}
+
+// Every fill node, created in a fresh project, writes its edge mask to edge.mask: the project
+// gains the layer, so the node produces the plane EdgeDetail reads by default with no setup.
+TEST_F(NativeEdgeFillKitTest, FreshNodesWriteTheEdgeMaskByDefault)
+{
+    const std::vector<std::pair<std::string, int>> plugins = {
+        { PLUGINID_NATRON_EDGEPUSH, PLUGIN_MAJOR_NATRON_EDGEPUSH },
+        { PLUGINID_NATRON_EDGECLAMP, PLUGIN_MAJOR_NATRON_EDGECLAMP },
+        { PLUGINID_NATRON_EDGESMEAR, PLUGIN_MAJOR_NATRON_EDGESMEAR },
+        { PLUGINID_NATRON_EDGEPUSHVECTOR, PLUGIN_MAJOR_NATRON_EDGEPUSHVECTOR },
+        { PLUGINID_NATRON_EDGEDISTORT, PLUGIN_MAJOR_NATRON_EDGEDISTORT },
+    };
+
+    for (const std::pair<std::string, int>& plugin : plugins) {
+        resetProject();
+        ProjectPtr project = getApp()->getProject();
+        ImageLayerDesc found;
+        ASSERT_FALSE(project->findLayer(kEdgeFillDefaultEdgeMaskLayer, &found)) << "a reset project has no edge layer";
+        NodePtr source = makeConstant({ kColour, kColour, kColour, 1. }, &kBox);
+        NodePtr node = createNode(QString::fromUtf8(plugin.first.c_str()), plugin.second);
+        ASSERT_TRUE(bool(source) && bool(node)) << plugin.first;
+        connectNodes(source, node, 0, true);
+
+        KnobLayerSelectPtr knob = std::dynamic_pointer_cast<KnobLayerSelect>(node->getKnobByName(kEdgeFillParamEdgeMaskLayer));
+        ASSERT_TRUE(knob != nullptr) << plugin.first;
+        EXPECT_EQ(std::string(kEdgeFillDefaultEdgeMaskLayer), knob->getLayer()) << plugin.first;
+        EXPECT_TRUE(knob->getChannels().empty()) << plugin.first;
+        ASSERT_TRUE(project->findLayer(kEdgeFillDefaultEdgeMaskLayer, &found)) << plugin.first;
+        ASSERT_EQ(1, found.getNumComponents()) << plugin.first;
+        EXPECT_EQ(std::string(kEdgeFillDefaultEdgeMaskChannel), found.getChannels()[0]) << plugin.first;
+
+        std::list<ImageLayerDesc> present;
+        node->getEffectInstance()->getPresentLayers(1., ViewIdx(0), -1, &present);
+        bool hasMask = false;
+        for (const ImageLayerDesc& layer : present) {
+            hasMask = hasMask || (layer.getLayerID() == kEdgeFillDefaultEdgeMaskLayer);
+        }
+        EXPECT_TRUE(hasMask) << plugin.first << " does not produce edge.mask by default";
+
+        knob->setLayer(std::string());
+        present.clear();
+        node->getEffectInstance()->getPresentLayers(1., ViewIdx(0), -1, &present);
+        for (const ImageLayerDesc& layer : present) {
+            EXPECT_NE(std::string(kEdgeFillDefaultEdgeMaskLayer), layer.getLayerID()) << plugin.first << " produces the edge mask with None";
+        }
     }
 }
 

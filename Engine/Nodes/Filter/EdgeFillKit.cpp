@@ -26,10 +26,12 @@
 #include "EdgeFillKit.h"
 
 #include <algorithm>
+#include <bitset>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <list>
 #include <memory>
 #include <string>
@@ -96,7 +98,7 @@ EdgeFillKnobs::createMatteKnobs(KnobHolder* holder,
 
     KnobBoolPtr premultKnob = AppManager::createKnob<KnobBool>(holder, EffectInstance::tr("Source Premultiplied"));
     premultKnob->setName(kEdgeFillParamSourcePremultiplied);
-    premultKnob->setHintToolTip(EffectInstance::tr("Check it when the input's colour is premultiplied by its alpha, as a keyer outputs it: the colour is divided by the alpha before it is filled. Leave it unchecked for a straight (unpremultiplied) input, whose colour is filled as it is."));
+    premultKnob->setHintToolTip(EffectInstance::tr("Check it when the input's colour is premultiplied by its alpha, as a keyer outputs it: the colour is divided by the alpha before the node uses it. Leave it unchecked for a straight (unpremultiplied) input, whose colour is used as it is."));
     premultKnob->setDefaultValue(false);
     page->addKnob(premultKnob);
     sourcePremultiplied = premultKnob;
@@ -128,7 +130,7 @@ EdgeFillKnobs::createMatteKnobs(KnobHolder* holder,
     KnobDoublePtr erodeKnob = AppManager::createKnob<KnobDouble>(holder, EffectInstance::tr("Erode"));
     erodeKnob->setName(kEdgeFillParamErode);
     erodeKnob->setValueRole(eValueRoleSize);
-    erodeKnob->setHintToolTip(EffectInstance::tr("Shrinks the solid region by this many pixels before the Threshold applies, so that the colour is taken from further inside the matte, away from contaminated edge pixels. A negative value grows it. Fractional values blend between whole pixels, and the size follows the render scale. The erosion stops at the edge of the fill extent, so a solid region that touches it is not shrunk from that side. 0 leaves the matte as it is."));
+    erodeKnob->setHintToolTip(EffectInstance::tr("Shrinks the solid region by this many pixels before the Threshold applies, so that the solid edge lies further inside the matte, away from contaminated edge pixels. A negative value grows it. Fractional values blend between whole pixels, and the size follows the render scale. The erosion stops at the edge of the region the node works on, so a solid region that touches it is not shrunk from that side. 0 leaves the matte as it is."));
     erodeKnob->setSpatial(true);
     erodeKnob->setMinimum(-1000.);
     erodeKnob->setMaximum(1000.);
@@ -169,14 +171,23 @@ EdgeFillKnobs::createOutputKnobs(KnobHolder* holder,
     maskKnob->setAllowNone(true);
     maskKnob->setAnimationEnabled(false);
     maskKnob->setIsMetadataSlave(true);
-    maskKnob->setDefaultValue(maskKnob->encode(std::string(), std::vector<std::string>()));
-    maskKnob->setHintToolTip(EffectInstance::tr("The layer the edge mask is written to, or None for no mask. The mask is the source's alpha times one minus the solid weight: the part of the alpha the fill replaces, 0 where the source is fully solid and outside the source's region. Choosing \"New layer...\" creates a project layer. The colour and alpha output are the same either way."));
+    maskKnob->setDefaultValue(maskKnob->encode(kEdgeFillDefaultEdgeMaskLayer, std::vector<std::string>()));
+    maskKnob->setHintToolTip(EffectInstance::tr("The layer the edge mask is written to, or None for no mask. The default, edge.mask, is the layer EdgeDetail reads its mask from by default, so EdgeDetail downstream restores the edge detail with no setup. The mask is the source's alpha times one minus the solid weight: the part of the alpha the fill replaces, 0 where the source is fully solid and outside the source's region. Choosing \"New layer...\" creates a project layer. The colour and alpha output are the same either way."));
     page->addKnob(maskKnob);
     edgeMaskLayer = maskKnob;
 
+    // The default only resolves to a plane once the project knows the layer: without it a fresh
+    // node would write no mask until the user created edge.mask by hand.
+    AppInstancePtr app = holder->getApp();
+    ProjectPtr project = app ? app->getProject() : ProjectPtr();
+    if (project) {
+        std::string error;
+        project->addLayer(ImageLayerDesc(kEdgeFillDefaultEdgeMaskLayer, std::vector<std::string>(1, kEdgeFillDefaultEdgeMaskChannel)), LayerRegistryEntry::eOriginPlugin, &error);
+    }
+
     KnobBoolPtr outKnob = AppManager::createKnob<KnobBool>(holder, EffectInstance::tr("Premultiply Output"));
     outKnob->setName(kEdgeFillParamPremultiplyOutput);
-    outKnob->setHintToolTip(EffectInstance::tr("Multiply the filled colour by the input's alpha: a premultiplied image whose soft edges carry the filled colour. Unchecked, the output colour is the filled colour, straight. The output alpha is the input's either way."));
+    outKnob->setHintToolTip(EffectInstance::tr("Multiply the output colour by the input's alpha: a premultiplied image whose soft edges carry the node's colour. Unchecked, the output colour is straight. The output alpha is the input's either way."));
     outKnob->setDefaultValue(false);
     page->addKnob(outKnob);
     premultiplyOutput = outKnob;
@@ -853,6 +864,150 @@ writeEdgeMaskPlane(const ImagePtr& dst,
 
     return eStatusOK;
 } // writeEdgeMaskPlane
+
+StatusEnum
+writeEdgeMaskPlanes(const std::list<ImagePtr>& dsts,
+                    const RectI& roi,
+                    const RectI& valid,
+                    const RectI& extent,
+                    const float* weights,
+                    const ImagePtr& src)
+{
+    for (const ImagePtr& dst : dsts) {
+        const StatusEnum status = writeEdgeMaskPlane(dst, roi, valid, extent, weights, src);
+        if (status != eStatusOK) {
+            return status;
+        }
+    }
+
+    return eStatusOK;
+}
+
+bool
+processesFourChannels(const std::list<std::pair<ImageLayerDesc, ImagePtr>>& outputs,
+                      const std::bitset<4>& processChannels)
+{
+    const int kNPlanes = 4;
+    for (const std::pair<ImageLayerDesc, ImagePtr>& output : outputs) {
+        if (output.second && ((int)output.second->getComponentsCount() == kNPlanes) && ((int)PassExec::processedBitsForImage(output.first, kNPlanes, processChannels).count() == kNPlanes)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+bool
+readSourcePlanes(const ImagePtr& src,
+                 const RectI& extent,
+                 int nThreads,
+                 RenderCancellation& cancel,
+                 std::vector<float>* planes)
+{
+    const int kNPlanes = 4;
+    const int width = extent.width();
+    const std::size_t n = (std::size_t)width * (std::size_t)extent.height();
+
+    planes->assign(n * kNPlanes, 0.f);
+    if (!src) {
+        return true;
+    }
+    const Image::ReadAccess access(src.get());
+    const RectI bounds = src->getBounds();
+    const int srcNComps = (int)src->getComponentsCount();
+    float* out = planes->data();
+
+    return forEachRow(extent.height(), (std::size_t)width * kNPlanes, nThreads, cancel, [&](int r) {
+        std::vector<float> row((std::size_t)width * kNPlanes);
+        PassExec::readSourceRow(src.get(), &access, bounds, srcNComps, extent.x1, extent.y1 + r, width, kNPlanes, row.data());
+        const std::size_t first = (std::size_t)r * width;
+        for (int i = 0; i < width; ++i) {
+            for (int p = 0; p < kNPlanes; ++p) {
+                out[(std::size_t)p * n + first + i] = row[(std::size_t)i * kNPlanes + p];
+            }
+        }
+    });
+}
+
+namespace {
+    // The output rows: w * straight + (1 - w) * fill, times the source's alpha with premultiplyOutput;
+    // the source's alpha is kept. Without filled, or unless the four channels are processed, the
+    // source passes through.
+    std::function<PassRowFn(const PassScratch&)>
+    fillWorker(const EdgeFillParams& fill,
+               const WholeFrameCache::Result& filled,
+               const RectI& extent)
+    {
+        return [fill, filled, extent](const PassScratch& scratch) -> PassRowFn {
+            return [&scratch, fill, filled, extent](int row) {
+                const int kNPlanes = 4;
+                const int kAlphaPlane = 3;
+                if ((scratch.nPlanes != kNPlanes) || !filled || filled->empty()) {
+                    return;
+                }
+                const int y = scratch.rect.y1 + row;
+                const int x1 = std::max(scratch.rect.x1, extent.x1);
+                const int x2 = std::min(scratch.rect.x2, extent.x2);
+                if ((y < extent.y1) || (y >= extent.y2) || (x1 >= x2)) {
+                    return;
+                }
+                const std::size_t extentPixels = (std::size_t)extent.width() * (std::size_t)extent.height();
+                const std::size_t offset = (std::size_t)row * scratch.width + (std::size_t)(x1 - scratch.rect.x1);
+                const std::size_t at = (std::size_t)(y - extent.y1) * extent.width() + (std::size_t)(x1 - extent.x1);
+                const int n = x2 - x1;
+                const float* alpha = scratch.plane(0, kAlphaPlane) + offset;
+                const float* weights = filled->data() + at;
+
+                for (int p = 0; p < kAlphaPlane; ++p) {
+                    float* colour = scratch.plane(0, p) + offset;
+                    const float* fillRow = filled->data() + (std::size_t)(p + 1) * extentPixels + at;
+                    for (int i = 0; i < n; ++i) {
+                        const float w = weights[i];
+                        float v;
+                        if (w >= 1.f) {
+                            v = straightColour(colour[i], alpha[i], fill.sourcePremultiplied);
+                        } else if (w > 0.f) {
+                            v = w * straightColour(colour[i], alpha[i], fill.sourcePremultiplied) + (1.f - w) * fillRow[i];
+                        } else {
+                            v = fillRow[i];
+                        }
+                        colour[i] = fill.premultiplyOutput ? (v * alpha[i]) : v;
+                    }
+                }
+            };
+        };
+    } // fillWorker
+} // anonymous namespace
+
+PassList
+compositePasses(const EdgeFillParams& fill,
+                const WholeFrameCache::Result& filled,
+                const RectI& extent)
+{
+    PassList list;
+    // Past the source its colour and alpha are 0, and the scratch is the window within the region
+    // of definition, the fill extent.
+    list.edgeMode = EdgeMode::Black;
+    list.clipToRegion = true;
+    list.scratchSlots = 1;
+    list.resultSlot = 0;
+    list.passes.push_back(Pass::point(false /*perPlane*/, fillWorker(fill, filled, extent)));
+
+    return list;
+}
+
+PassList
+wholeExtentPasses()
+{
+    PassList list = compositePasses(EdgeFillParams());
+    Pass halo = Pass::gather(kWholeExtentHalo, kWholeExtentHalo, false /*perPlane*/, std::function<PassRowFn(const PassScratch&)>());
+
+    halo.growX = 0;
+    halo.growY = 0;
+    list.passes.push_back(std::move(halo));
+
+    return list;
+}
 
 #ifdef NATRON_HAVE_GPU
 bool

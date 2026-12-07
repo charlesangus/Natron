@@ -55,6 +55,7 @@
 #include "Engine/Ai/OrtLoader.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
+#include "Engine/AssetGalleryScan.h"
 #include "Engine/CacheRetention.h"
 #include "Engine/ContentHasher.h"
 #include "Engine/GpuDeviceList.h"
@@ -690,6 +691,14 @@ Settings::initializeKnobsProjectSetup()
     _fixPathsOnProjectPathChanged->setName("autoFixRelativePaths");
 
     _projectsPage->addKnob(_fixPathsOnProjectPathChanged);
+
+    _assetGalleryPaths = AppManager::createKnob<KnobPath>(this, tr("Asset Gallery Paths"));
+    _assetGalleryPaths->setName("assetGalleryPaths");
+    _assetGalleryPaths->setHintToolTip(tr("The library folders the Asset Gallery lists USD assets from. Each folder is searched "
+                                          "with its subfolders; a folder inside another listed folder is listed on its own. "
+                                          "Paths are absolute or start with ~."));
+    _assetGalleryPaths->setMultiPath(true);
+    _projectsPage->addKnob(_assetGalleryPaths);
 }
 
 void
@@ -4472,6 +4481,76 @@ Settings::appendPythonGroupsPath(const std::string& path)
     _templatesPluginPaths->appendPath(path);
     QSettings settings( QString::fromUtf8(NATRON_ORGANIZATION_NAME), QString::fromUtf8(NATRON_APPLICATION_NAME) );
     settings.setValue( QString::fromUtf8( _templatesPluginPaths->getName().c_str() ), QVariant( QString::fromUtf8( _templatesPluginPaths->getValue(0).c_str() ) ) );
+}
+
+namespace {
+
+QString
+canonicalAssetGalleryPath(const std::string& path)
+{
+    const QStringList canonical = AssetGalleryScan::canonicalRoots(QStringList(QString::fromUtf8(path.c_str())));
+
+    return canonical.isEmpty() ? QString() : canonical.front();
+}
+
+void
+persistPathKnob(const KnobPathPtr& knob)
+{
+    QSettings settings(QString::fromUtf8(NATRON_ORGANIZATION_NAME), QString::fromUtf8(NATRON_APPLICATION_NAME));
+    settings.setValue(QString::fromUtf8(knob->getName().c_str()), QVariant(QString::fromUtf8(knob->getValue(0).c_str())));
+}
+
+} // anon namespace
+
+void
+Settings::getAssetGalleryPaths(std::list<std::string>* paths) const
+{
+    _assetGalleryPaths->getPaths(paths);
+}
+
+bool
+Settings::appendAssetGalleryPath(const std::string& path)
+{
+    const QString canonical = canonicalAssetGalleryPath(path);
+    if (canonical.isEmpty()) {
+        return false;
+    }
+    std::list<std::string> existing;
+    _assetGalleryPaths->getPaths(&existing);
+    for (const std::string& other : existing) {
+        if (canonicalAssetGalleryPath(other) == canonical) {
+            return false;
+        }
+    }
+    _assetGalleryPaths->appendPath(QString::fromUtf8(path.c_str()).trimmed().toStdString());
+    persistPathKnob(_assetGalleryPaths);
+
+    return true;
+}
+
+bool
+Settings::removeAssetGalleryPath(const std::string& path)
+{
+    const QString canonical = canonicalAssetGalleryPath(path);
+    std::list<std::vector<std::string>> table;
+    _assetGalleryPaths->getTable(&table);
+    const std::size_t before = table.size();
+    table.remove_if([&](const std::vector<std::string>& row) {
+        return (row.size() == 2) && ((row[1] == path) || (!canonical.isEmpty() && (canonicalAssetGalleryPath(row[1]) == canonical)));
+    });
+    if (table.size() == before) {
+        return false;
+    }
+    _assetGalleryPaths->setTable(table);
+    persistPathKnob(_assetGalleryPaths);
+
+    return true;
+}
+
+KnobPathPtr
+Settings::getAssetGalleryPathsKnob() const
+{
+    return _assetGalleryPaths;
 }
 
 std::string

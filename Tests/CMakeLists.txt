@@ -40,6 +40,9 @@ set(Tests_SOURCES
     CacheStressConcurrent_Test.cpp
     CacheStressSelf_Test.cpp
     AbortableRenderInfo_Test.cpp
+    AssetGalleryScan_Test.cpp
+    AssetGallerySettings_Test.cpp
+    AssetGallerySidecar_Test.cpp
     BlockingRenderIdle_Test.cpp
     ChannelSetRender_Test.cpp
     CLArgs_Test.cpp

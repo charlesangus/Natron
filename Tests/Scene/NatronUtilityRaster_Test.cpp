@@ -2218,7 +2218,9 @@ GPU_TEST_F(NatronUtilityRasterPart4, PassesBatchedIntoOneSubmissionDrawWhatPasse
 }
 
 // A stop between submissions ends the frame at once, dropping the passes recorded and not yet submitted, and the
-// next frame draws all its passes as though none had been.
+// next frame draws all its passes as though none had been. Passes shaded together are recorded as one, so a stop
+// lands between them only at their group's ends: one pass to a batch, it ends the frame between any two passes,
+// and with several, at least after the first pass, which is always drawn alone.
 GPU_TEST_F(NatronUtilityRasterPart4, AStopBetweenBatchedSubmissionsEndsTheFrameAndTheNextDrawsWhole)
 {
     UtilityScene scene;
@@ -2233,35 +2235,46 @@ GPU_TEST_F(NatronUtilityRasterPart4, AStopBetweenBatchedSubmissionsEndsTheFrameA
     executor.fixPassTimeForTesting(kFastPassNsPerWork);
 
     ASSERT_TRUE(wavefrontDrawSamples(executor, scene.snapshot(), frame, openShutter(), waited, stop, 2, std::function<void(std::size_t)>())) << executor.status().message;
-
-    const std::size_t joinedBefore = executor.batchesJoined();
-    std::size_t passesDone = 0;
-    LastPassFilm stopped;
-    const auto stopAfterFour = [&stop, &passesDone](std::size_t done) {
-        passesDone = done;
-        if (done == 4) {
-            stop.store(true);
-        }
-    };
-
-    EXPECT_FALSE(wavefrontDrawSamples(executor, scene.snapshot(), frame, openShutter(), stopped, stop, 2, stopAfterFour));
-    EXPECT_EQ(Tracer::Status::Stopped, executor.status().status) << executor.status().message;
-    EXPECT_EQ(4u, passesDone);
-    EXPECT_GT(executor.batchesJoined(), joinedBefore);
-    EXPECT_FALSE(stopped.resolved);
-
-    stop.store(false);
-
-    LastPassFilm whole;
-
-    ASSERT_TRUE(wavefrontDrawSamples(executor, scene.snapshot(), frame, openShutter(), whole, stop, 2, std::function<void(std::size_t)>())) << executor.status().message;
-    ASSERT_TRUE(whole.resolved);
+    EXPECT_GT(executor.rasterLayersDrawn(), 1u);
 
     const std::vector<GfVec4f> expected = waited.read<GfVec4f>(waited.color);
-    const std::vector<GfVec4f> colour = whole.read<GfVec4f>(whole.color);
 
-    ASSERT_EQ(expected.size(), colour.size());
-    EXPECT_EQ(0, colourMismatches(colour, expected));
+    for (const std::uint32_t layers : { 1u, 0u }) {
+        SCOPED_TRACE(layers == 1 ? "one pass to a batch" : "several passes to a batch");
+
+        const std::size_t stopAt = layers == 1 ? 4 : 1;
+        const std::size_t joinedBefore = executor.batchesJoined();
+        std::size_t passesDone = 0;
+        LastPassFilm stopped;
+        const auto stopAfter = [&stop, &passesDone, stopAt](std::size_t done) {
+            passesDone = done;
+            if (done == stopAt) {
+                stop.store(true);
+            }
+        };
+
+        executor.limitRasterLayers(layers);
+        EXPECT_FALSE(wavefrontDrawSamples(executor, scene.snapshot(), frame, openShutter(), stopped, stop, 2, stopAfter));
+        EXPECT_EQ(Tracer::Status::Stopped, executor.status().status) << executor.status().message;
+        EXPECT_EQ(stopAt, passesDone);
+        if (layers == 1) {
+            EXPECT_GT(executor.batchesJoined(), joinedBefore);
+        }
+        EXPECT_FALSE(stopped.resolved);
+
+        stop.store(false);
+        executor.limitRasterLayers(0);
+
+        LastPassFilm whole;
+
+        ASSERT_TRUE(wavefrontDrawSamples(executor, scene.snapshot(), frame, openShutter(), whole, stop, 2, std::function<void(std::size_t)>())) << executor.status().message;
+        ASSERT_TRUE(whole.resolved);
+
+        const std::vector<GfVec4f> colour = whole.read<GfVec4f>(whole.color);
+
+        ASSERT_EQ(expected.size(), colour.size());
+        EXPECT_EQ(0, colourMismatches(colour, expected));
+    }
 }
 
 namespace {
@@ -3939,6 +3952,55 @@ GPU_TEST_F(NatronUtilityRasterPart4, FusedPassesThatDoNotFitTogetherAreShadedFew
 
     ASSERT_TRUE(wavefrontDrawSamples(executor, scene.snapshot(), frame, slidingCamera(), again, stop, 2, std::function<void(std::size_t)>())) << executor.status().message;
     EXPECT_EQ(togetherLayers, executor.rasterLayersDrawn());
+}
+
+// Passes drawn together reserve their work in one go, so as many go to a batch as one submission's work holds over
+// the whole window, down to one at a time, and draw what they draw one at a time.
+GPU_TEST_F(NatronUtilityRasterPart4, FusedPassesAreShadedNoMoreToABatchThanOneSubmissionHolds)
+{
+    UtilityScene scene;
+
+    unlitCardAndCube(scene);
+
+    WavefrontGpu executor(*_registry, *_pool, std::make_shared<int>(0));
+    const std::atomic<bool> stop(false);
+    WavefrontFrame frame = batchedRasterFrame();
+    const std::uint64_t passWork = 3 * static_cast<std::uint64_t>(frame.window.width) * static_cast<std::uint64_t>(frame.window.height);
+    DeviceFilm alone;
+
+    executor.useAnalyticRaster(0);
+    executor.fixPassTimeForTesting(kFastPassNsPerWork);
+    frame.maxRayDepth = kWavefrontDefaultMaxRayDepth;
+    executor.limitRasterLayers(1);
+    ASSERT_TRUE(wavefrontDrawSamples(executor, scene.snapshot(), frame, slidingCamera(), alone, stop, 2, std::function<void(std::size_t)>())) << executor.status().message;
+    ASSERT_TRUE(alone.resolved);
+    EXPECT_EQ(1u, executor.rasterLayersDrawn());
+    executor.limitRasterLayers(0);
+
+    DeviceFilm together;
+
+    ASSERT_TRUE(wavefrontDrawSamples(executor, scene.snapshot(), frame, slidingCamera(), together, stop, 2, std::function<void(std::size_t)>())) << executor.status().message;
+    ASSERT_TRUE(together.resolved);
+    EXPECT_GT(executor.rasterLayersDrawn(), 2u);
+    EXPECT_EQ(0, exactMismatches(together, alone, true));
+
+    for (const std::uint32_t holding : { 2u, 1u }) {
+        SCOPED_TRACE(std::to_string(holding) + " passes' work fits a submission");
+
+        DeviceFilm film;
+
+        executor.setSubmitWorkForTests(holding * passWork + passWork / 2);
+        ASSERT_TRUE(wavefrontDrawSamples(executor, scene.snapshot(), frame, slidingCamera(), film, stop, 2, std::function<void(std::size_t)>())) << executor.status().message;
+        ASSERT_TRUE(film.resolved);
+        EXPECT_EQ(holding, executor.rasterLayersDrawn());
+        EXPECT_EQ(0, exactMismatches(film, alone, true));
+    }
+    executor.setSubmitWorkForTests(0);
+
+    DeviceFilm again;
+
+    ASSERT_TRUE(wavefrontDrawSamples(executor, scene.snapshot(), frame, slidingCamera(), again, stop, 2, std::function<void(std::size_t)>())) << executor.status().message;
+    EXPECT_GT(executor.rasterLayersDrawn(), 2u);
 }
 
 // A stop while a fused frame of many passes is left running ends it quickly, and the next frame draws whole.

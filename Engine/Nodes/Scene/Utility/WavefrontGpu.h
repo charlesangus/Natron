@@ -296,6 +296,9 @@ public:
     // Caps the device memory the passes drawn together may take, as if that were all the budget left, so that a
     // test sees them fall back to one at a time; 0 lifts the cap.
     void setRasterLayerBudgetForTests(std::uint64_t bytes);
+    // Caps the work, in kernel threads, any one submission is given, as if the device had been timed that slow, so
+    // that a test sees fewer passes drawn together; 0 lifts the cap.
+    void setSubmitWorkForTests(std::uint64_t work);
     // The most passes one batch of the last renderPasses() drew and shaded together.
     std::uint32_t rasterLayersDrawn() const;
 

@@ -1118,6 +1118,8 @@ struct WavefrontGpu::Implementation {
     // limitRasterLayers()'s, 0 for kKernelRasterShadeMaxLayers.
     std::uint32_t rasterLayerLimit = 0;
     std::uint64_t rasterLayerBudgetForTests = 0;
+    // setSubmitWorkForTests()'s, 0 for no cap.
+    std::uint64_t submitWorkForTests = 0;
     // The most passes one batch of the last renderPasses() shaded.
     std::uint32_t rasterLayersDrawn = 0;
     // The visibility buffer's attachments, kept while the tiles keep their size.
@@ -2331,15 +2333,16 @@ std::uint64_t
 WavefrontGpu::Implementation::recordWorkFor(const WavefrontFrame& frame) const
 {
     const std::uint64_t learned = submitWorkFor(frame);
+    std::uint64_t work = learned;
 
-    if (!frame.raster || passNsPerWork[1] <= 0.) {
-        return learned;
+    if (frame.raster && passNsPerWork[1] > 0.) {
+        const double target = static_cast<double>(frame.interactive ? kInteractiveSubmitTargetNs : kSubmitTargetNs);
+        const double timed = target / passNsPerWork[1];
+
+        work = timed >= static_cast<double>(kMaxLearnedSubmitWork) ? kMaxLearnedSubmitWork : std::max(learned, static_cast<std::uint64_t>(timed));
     }
 
-    const double target = static_cast<double>(frame.interactive ? kInteractiveSubmitTargetNs : kSubmitTargetNs);
-    const double timed = target / passNsPerWork[1];
-
-    return timed >= static_cast<double>(kMaxLearnedSubmitWork) ? kMaxLearnedSubmitWork : std::max(learned, static_cast<std::uint64_t>(timed));
+    return submitWorkForTests > 0 ? std::min(work, submitWorkForTests) : work;
 }
 
 bool
@@ -2678,7 +2681,8 @@ WavefrontGpu::Implementation::batchRaysFor(const WavefrontFrame& frame,
 /**
  * @brief The passes drawn and shaded together: as many as the kernel takes, or limitRasterLayers() allows, when
  * a visibility buffer per pass over the whole window fits half the device's free memory, as batchRaysFor() leaves
- * the rest to other nodes, and one binding; else as many as do fit, and at least one.
+ * the rest to other nodes, and one binding, and their work over the whole window fits one submission's; else as
+ * many as do fit, and at least one.
  **/
 std::uint32_t
 WavefrontGpu::Implementation::rasterLayersFor(const WavefrontFrame& frame,
@@ -2697,8 +2701,11 @@ WavefrontGpu::Implementation::rasterLayersFor(const WavefrontFrame& frame,
     const std::uint64_t fitting = std::min<std::uint64_t>(spare, device.info().maxStorageBufferRange) / layerBytes;
     const std::uint64_t most = rasterLayerLimit > 0 ? std::min(rasterLayerLimit, kKernelRasterShadeMaxLayers) : kKernelRasterShadeMaxLayers;
     const std::uint64_t left = static_cast<std::uint64_t>(std::max(passesLeft, 1));
+    // shadeRasterBatch() reserves a batch's passes all at once, and a batch may be the whole window: more passes
+    // than one submission's work holds would keep the device busy that much longer after a stop.
+    const std::uint64_t timely = recordWorkFor(frame) / std::max<std::uint64_t>(3 * window, 1);
 
-    return static_cast<std::uint32_t>(std::max<std::uint64_t>(1, std::min({ most, left, fitting })));
+    return static_cast<std::uint32_t>(std::max<std::uint64_t>(1, std::min({ most, left, fitting, timely })));
 }
 
 bool
@@ -4946,6 +4953,12 @@ void
 WavefrontGpu::setRasterLayerBudgetForTests(std::uint64_t bytes)
 {
     _imp->rasterLayerBudgetForTests = bytes;
+}
+
+void
+WavefrontGpu::setSubmitWorkForTests(std::uint64_t work)
+{
+    _imp->submitWorkForTests = work;
 }
 
 std::uint32_t

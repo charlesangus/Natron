@@ -35,11 +35,13 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import sys
 import time
 import urllib.parse
 import urllib.request
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -199,7 +201,7 @@ def hiera_block_forward(self, x):
     """sam2 MultiScaleBlock.forward at rank 4."""
     from sam2.modeling.backbones.hieradet import do_pool
 
-    size = x.shape[1]
+    size = int(x.shape[1])
     shortcut = x
     x = self.norm1(x)
     if self.dim != self.dim_out:
@@ -374,6 +376,77 @@ def torch_parity(wrapper, arch, cases):
     return bench.compare(ref, got)
 
 
+def ort_load_error(path):
+    """None if ORT CPU loads the model, else the error and the node it names."""
+    import onnxruntime
+
+    try:
+        sess = onnxruntime.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+    except Exception as exc:
+        msg = str(exc)
+        node = re.search(r"Node \(([^)]*)\)", msg)
+        return {"node": node.group(1) if node else None, "error": msg[:600]}
+    del sess
+    return None
+
+
+def hiera_block_checks(model, cases, work):
+    """Every trunk block, patched, against the unpatched block on the input it gets in the encoder:
+    in PyTorch, and exported alone at the encoder's opset and run on ORT CPU. Eager parity cannot
+    see shape arithmetic that the exporter traces differently; the per-block export can, and names
+    the block."""
+    import onnxruntime
+    import torch
+
+    blocks = model.image_encoder.trunk.blocks
+    inputs = {}
+
+    def grab(i):
+        return lambda module, args: inputs.setdefault(i, args[0].detach().clone())
+
+    hooks = [b.register_forward_pre_hook(grab(i)) for i, b in enumerate(blocks)]
+    try:
+        with torch.no_grad():
+            model.image_encoder(torch.from_numpy(cases["seeded"]["image"]))
+    finally:
+        for hook in hooks:
+            hook.remove()
+    path = work / "blocks" / "block.onnx"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for i, block in enumerate(blocks):
+        x = inputs[i]
+        row = {"block": i, "size": int(x.shape[1]), "dim": block.dim, "dimOut": block.dim_out,
+               "heads": block.attn.num_heads, "window": block.window_size,
+               "qStride": list(block.q_stride) if block.q_stride else None}
+        with torch.no_grad():
+            ref = block(x).numpy()
+            with rank4_patches("sam2"):
+                got = block(x).numpy()
+        row["torch"] = cell(bench.compare([ref], [got]))
+        try:
+            with rank4_patches("sam2"), warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                torch.onnx.export(block, (x,), str(path), opset_version=OPSET, input_names=["x"],
+                                  output_names=["y"])
+            load = ort_load_error(path)
+            if load:
+                row["ort"] = {"error": load}
+            else:
+                sess = onnxruntime.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+                row["ort"] = cell(bench.compare([ref], sess.run(None, {"x": x.numpy()})))
+                del sess
+        except Exception as exc:
+            row["ort"] = {"error": "%s: %s" % (type(exc).__name__, str(exc)[:400])}
+        row["ok"] = passes(row["torch"], TORCH_REL) and passes(row["ort"], TORCH_REL)
+        print("    block %d size %d dim %d->%d heads %d window %d q_stride %s: torch %s, ORT %s%s" % (
+            i, row["size"], row["dim"], row["dimOut"], row["heads"], row["window"], row["qStride"],
+            fmt(row["torch"]), fmt(row["ort"]), "" if row["ok"] else "  FAILED"), flush=True)
+        rows.append(row)
+    path.unlink(missing_ok=True)
+    return rows
+
+
 def cell(cmp):
     keys = ("maxRel", "maxAbs", "meanRel", "nonFinite", "refNonFinite")
     return {k: cmp[k] for k in keys if k in cmp} if "maxRel" in cmp else {"error": cmp}
@@ -387,10 +460,10 @@ def total(ranks):
     return sum(ranks.get("aboveRank4", {}).values())
 
 
-def run_model(model_id, args, upstreams):
+def run_model(model_id, args, upstreams, rep):
+    """Fills rep in place, so a step that raises leaves the results of the steps before it."""
     cfg = MODELS[model_id]
     arch = cfg["arch"]
-    rep = {"id": model_id, "arch": arch, "layout": LAYOUT, "failures": []}
     started = time.time()
     work = args.work / model_id
     if work.exists():
@@ -436,12 +509,31 @@ def run_model(model_id, args, upstreams):
     rep["torchSeeded"] = cell(tcmp)
     if not passes(tcmp, TORCH_REL):
         rep["failures"].append("patched encoder differs from upstream in PyTorch")
+    if arch == "sam2":
+        print("  per-block parity, patched vs upstream, PyTorch and per-block ORT", flush=True)
+        rep["blocks"] = hiera_block_checks(model, cases, work)
+        bad = [r["block"] for r in rep["blocks"] if not r["ok"]]
+        if bad:
+            rep["failures"].append("patched trunk blocks %s differ from upstream (see blocks)" % bad)
 
     print("  rank-4 export", flush=True)
     final = args.out / "encoders" / model_id / "encoder.onnx"
     final.parent.mkdir(parents=True, exist_ok=True)
-    with rank4_patches(arch):
-        upstream_export(upstream, model, final)
+    if final.exists():
+        final.unlink()
+    try:
+        with rank4_patches(arch):
+            upstream_export(upstream, model, final)
+    except Exception as exc:
+        rep["failures"].append("rank-4 export: %s: %s" % (type(exc).__name__, str(exc)[:600]))
+    if not final.is_file():
+        return rep
+    load = ort_load_error(final)
+    if load:
+        rep["ortLoad"] = load
+        if not any(f.startswith("rank-4 export") for f in rep["failures"]):
+            rep["failures"].append("ORT cannot load the rank-4 encoder at node %s: %s" % (load["node"], load["error"]))
+        return rep
     finalize(final, model_id)
     rep["encoder"] = {"path": str(final.relative_to(args.out)), "sha256": convert.sha256_file(final),
                       "size": final.stat().st_size}
@@ -487,7 +579,6 @@ def run_model(model_id, args, upstreams):
 
     shutil.rmtree(shipped.parent, ignore_errors=True)
     rep["seconds"] = round(time.time() - started, 1)
-    rep["status"] = "ok" if not rep["failures"] else "failed"
     return rep
 
 
@@ -518,9 +609,10 @@ def write_report(out):
              "torch | ORT seeded | ORT crop | deterministic | s |", "|---" * 11 + "|"]
     for model_id, r in reports.items():
         before, after = r.get("ranksBefore", {}), r.get("ranksAfter", {})
-        repro = r.get("reproduction", {})
+        repro = r.get("reproduction")
+        repro_cell = (repro["level"] + ("" if repro.get("ok") else ", FAILED")) if repro else "not run"
         lines.append("| %s | %s | %s | %s (%s) | %s | %s | %s | %s | %s | %s | %s |" % (
-            model_id, r["status"], repro.get("level", "") + ("" if repro.get("ok") else ", FAILED"),
+            model_id, r["status"], repro_cell,
             total(before) if "aboveRank4" in before else "?", before.get("expectedTotal", "?"),
             total(after) if "aboveRank4" in after else "error",
             sum(after.get("unknownRank", {}).values()) if "unknownRank" in after else "error",
@@ -564,14 +656,15 @@ def main():
     failed = []
     for model_id in models:
         print(model_id, flush=True)
+        rep = {"id": model_id, "arch": MODELS[model_id]["arch"], "layout": LAYOUT, "failures": []}
         try:
-            rep = run_model(model_id, args, upstreams)
+            run_model(model_id, args, upstreams, rep)
         except Exception as exc:
             import traceback
 
             traceback.print_exc()
-            rep = {"id": model_id, "arch": MODELS[model_id]["arch"], "status": "failed",
-                   "failures": ["%s: %s" % (type(exc).__name__, str(exc)[:600])]}
+            rep["failures"].append("%s: %s" % (type(exc).__name__, str(exc)[:600]))
+        rep["status"] = "ok" if not rep["failures"] else "failed"
         rep["versions"] = versions
         (args.out / "encoders" / (model_id + ".json")).write_text(json.dumps(rep, indent=1) + "\n")
         print("  %s%s" % (rep["status"], "".join("\n    " + f for f in rep["failures"])), flush=True)

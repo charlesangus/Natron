@@ -17,14 +17,18 @@ import math
 def window_grid(size, window):
     """(window, windows per side, padded size) of a square map; window 0 is one global window."""
     window = window or size
-    per_side = -(-size // window)
+    # The ONNX exporter lowers a traced floor_divide to a truncating Div, so a ceil written as
+    # -(-a // b) exports as a floor; keep every operand non-negative.
+    per_side = (size + window - 1) // window
     return window, per_side, per_side * window
 
 
 def partition(x, window):
     """[1, H, W, C] with H == W into [1, windows, window * window, C], zero-padding H and W up to a
     multiple of window as the upstream window_partition does."""
-    size, width, c = x.shape[1], x.shape[2], x.shape[3]
+    # Plain ints: a traced size would mix exported shape arithmetic with values the tracer freezes
+    # (Python branches, isqrt), and the two disagree whenever the arithmetic exports differently.
+    size, width, c = int(x.shape[1]), int(x.shape[2]), int(x.shape[3])
     if size != width:
         raise ValueError("partition needs a square map, got %dx%d" % (size, width))
     window, per_side, padded = window_grid(size, window)
@@ -40,7 +44,7 @@ def partition(x, window):
 def unpartition(x, window, size):
     """Inverse of partition: [1, windows, window * window, C] into [1, size, size, C], cropping the
     padding."""
-    n_win, c = x.shape[1], x.shape[3]
+    n_win, c, size = int(x.shape[1]), int(x.shape[3]), int(size)
     per_side = math.isqrt(n_win)
     if per_side * per_side != n_win:
         raise ValueError("%d windows do not tile a square map" % n_win)

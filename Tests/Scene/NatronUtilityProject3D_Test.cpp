@@ -49,6 +49,7 @@
 #include <QTemporaryDir>
 
 #include <pxr/base/gf/frustum.h>
+#include <pxr/base/gf/half.h>
 #include <pxr/base/gf/matrix4d.h>
 #include <pxr/base/gf/ray.h>
 #include <pxr/base/gf/rotation.h>
@@ -115,6 +116,16 @@ plateTexel(int x,
     return GfVec4f(60.f * x + 15.f, 60.f * rowFromTop + 15.f, 255.f - 30.f * (x + rowFromTop), 255.f) / 255.f;
 }
 
+// The plate's texel as the texel table holds it, which stores half-float.
+GfVec4f
+storedPlateTexel(int x,
+                 int rowFromTop)
+{
+    const GfVec4f v = plateTexel(x, rowFromTop);
+
+    return GfVec4f(float(GfHalf(v[0])), float(GfHalf(v[1])), float(GfHalf(v[2])), float(GfHalf(v[3])));
+}
+
 // The premultiplied colour the plate's lookup gives at (u, v), in texels from its bottom left. The lookup
 // is bilinear over the straight colour; outside the plate the default wrap reads transparent black, so
 // past the outer texels' centres it fades, and the premultiply after the blend scales the colour again.
@@ -136,7 +147,7 @@ platePremultipliedAt(double u,
             const int row = y0 + dy;
 
             if (column >= 0 && row >= 0 && column < kPlateSize && row < kPlateSize) {
-                sum += GfVec4d(plateTexel(column, kPlateSize - 1 - row)) * ((dx ? ax : 1. - ax) * (dy ? ay : 1. - ay));
+                sum += GfVec4d(storedPlateTexel(column, kPlateSize - 1 - row)) * ((dx ? ax : 1. - ax) * (dy ? ay : 1. - ay));
             }
         }
     }
@@ -388,7 +399,7 @@ TEST(NatronUtilityProject3D, APlateProjectedFromTheRenderCameraReproducesThePlat
         for (int x = 0; x < kPlateSize; ++x) {
             const ProjectedCard::Shaded shaded = card.shade(camera, (x + 0.5) / kPlateSize, (y + 0.5) / kPlateSize);
 
-            expectNear(plateTexel(x, kPlateSize - 1 - y), shaded.color, 1e-4f, "pixel " + std::to_string(x) + ", " + std::to_string(y));
+            expectNear(storedPlateTexel(x, kPlateSize - 1 - y), shaded.color, 1e-4f, "pixel " + std::to_string(x) + ", " + std::to_string(y));
             EXPECT_EQ(7, shaded.primId);
         }
     }
@@ -513,7 +524,7 @@ TEST(NatronUtilityProject3D, ProjectingOnBackFacesLeavesAFacingCardToTheOutsideM
 
     ProjectedCard front(projection, path);
 
-    expectNear(plateTexel(1, 2), front.shade(camera, 0.375, 0.375).color, 1e-4f, "front");
+    expectNear(storedPlateTexel(1, 2), front.shade(camera, 0.375, 0.375).color, 1e-4f, "front");
 }
 
 class NatronUtilityProject3DTest
@@ -859,7 +870,7 @@ TEST_P(NatronUtilityProject3DBackend, APlateProjectedFromTheRenderCameraReproduc
         for (int x = 0; x < kPlateSize; ++x) {
             const std::size_t pixel = (y * perTexel + perTexel / 2) * size + x * perTexel + perTexel / 2;
 
-            expectNear(plateTexel(x, kPlateSize - 1 - y), film.colors[pixel], 1e-3f, "texel " + std::to_string(x) + ", " + std::to_string(y));
+            expectNear(storedPlateTexel(x, kPlateSize - 1 - y), film.colors[pixel], 1e-3f, "texel " + std::to_string(x) + ", " + std::to_string(y));
             EXPECT_EQ(7, film.primIds[pixel]);
         }
     }

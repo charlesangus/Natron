@@ -163,3 +163,4 @@
 - 2026-12-05 — overlays-show-through-holds: overlays through any hold show on every frame as at the held frame, editable at the held frame; supersedes M432 FrameHold rule (user) → DECISIONS/2026-12-05-overlays-show-through-holds.md
 - 2026-12-05 — environment-set-dressing: E30/F50 set-dressing plan; reopens M606 geometry snapping and M576 modify/retime/assign; Scatter Instances port → DECISIONS/2026-12-05-environment-set-dressing.md
 - 2026-12-06 — f19-uat-visible-defaults-and-body-viewing: PopSource visible defaults (pscale 0.05, 5000/s, upward velocity); body nodes view End's cached t-1 state → DECISIONS/2026-12-06-f19-uat-visible-defaults-and-body-viewing.md
+- 2026-12-06 — packed-usd-children-in-native-viewer: native viewer draws geometry under packed USD overrides; parity reference composes over a defined parent (user) → DECISIONS/2026-12-06-packed-usd-children-in-native-viewer.md

@@ -4123,29 +4123,59 @@ KnobHelper::setExpressionMissingNode(int dimension,
         return;
     }
     const std::string nodeName = node->getFullyQualifiedName();
+    bool wasInvalid = false;
+    bool recorded = false;
     {
         QMutexLocker k(&_imp->expressionMutex);
         Expr& e = _imp->expressions[dimension];
         if (e.originalExpression.empty()) {
             return;
         }
-        if (e.exprInvalid.empty()) {
+        wasInvalid = !e.exprInvalid.empty();
+        if (!wasInvalid) {
             e.missingNodes.clear();
-            e.missingNodes.push_back(std::make_pair(NodeWPtr(node), nodeName));
-        } else if (!e.missingNodes.empty()) {
-            bool known = false;
-            for (std::size_t i = 0; i < e.missingNodes.size(); ++i) {
-                if (e.missingNodes[i].first.lock() == node) {
-                    known = true;
-                    break;
-                }
-            }
-            if (!known) {
-                e.missingNodes.push_back(std::make_pair(NodeWPtr(node), nodeName));
+        }
+        // Already invalid for another reason, it still needs the record: a run while the node is
+        // still reachable would otherwise make it valid again on the node's values.
+        bool known = false;
+        for (std::size_t i = 0; i < e.missingNodes.size(); ++i) {
+            if (e.missingNodes[i].first.lock() == node) {
+                known = true;
+                break;
             }
         }
+        if (!known) {
+            e.missingNodes.push_back(std::make_pair(NodeWPtr(node), nodeName));
+            recorded = true;
+        }
     }
+    // Results cached from the node would otherwise still be served in place of the knob's own value.
+    clearExpressionsResults(dimension);
     setExpressionInvalid(dimension, false, error);
+    if (wasInvalid && recorded) {
+        // Indexed when it became invalid, before the node was recorded.
+        const KnobHelperPrivate::HeldHolder held = _imp->pinHolder();
+        const AppInstancePtr app = held.holder ? held.holder->getApp() : AppInstancePtr();
+        if (app) {
+            app->addInvalidExpressionKnob(shared_from_this());
+        }
+    }
+}
+
+void
+KnobHelper::getExpressionMissingNodeNames(int dimension,
+                                          std::set<std::string>* names) const
+{
+    if ((dimension < 0) || (dimension >= getDimension())) {
+        return;
+    }
+    QMutexLocker k(&_imp->expressionMutex);
+    const Expr& e = _imp->expressions[dimension];
+    for (std::size_t i = 0; i < e.missingNodes.size(); ++i) {
+        const std::string& fullName = e.missingNodes[i].second;
+        const std::size_t dot = fullName.rfind('.');
+        names->insert((dot == std::string::npos) ? fullName : fullName.substr(dot + 1));
+    }
 }
 
 bool
@@ -5310,6 +5340,14 @@ KnobHelper::executeExpression(double time,
         // Validation failed, so what is stored is the text as typed, not a call of a defined
         // function. Only a recheck can bring it back; running it would report a meaningless error.
         if (!e.exprInvalid.empty() && (e.expression == e.originalExpression)) {
+            *ret = 0;
+            *error = e.exprInvalid;
+
+            return false;
+        }
+        // A deleted node stays reachable from Python until its deactivation ends, and a successful
+        // run would mark the expression valid again. Only the node's return revives it.
+        if (!e.exprInvalid.empty() && !e.missingNodes.empty()) {
             *ret = 0;
             *error = e.exprInvalid;
 

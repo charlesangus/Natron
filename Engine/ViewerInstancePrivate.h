@@ -273,6 +273,21 @@ public:
     // of both textures share one, and one a newer request superseded asks for nothing.
     void requestRefinement(const UpdateViewerParamsPtr& params);
 
+    // The input texture textureIndex shows now. Main thread only.
+    EffectInstancePtr currentRefinementInput(int textureIndex) const;
+
+    // Writes the sample counter of params over its texture, none for a pass of what the texture no longer shows.
+    void showRefinementOverlay(const UpdateViewerParams& params);
+
+    // Removes the counter of each texture whose input no longer has the counted node upstream. Main thread only.
+    void clearStaleRefinementOverlays();
+
+    /**
+     * @brief Once playback has stopped, asks for the current frame again when playback showed a partial pass, so
+     * that frame refines. Retries up to attempts times while the playback scheduler is still winding down.
+     **/
+    void refineAfterPlayback(int attempts);
+
     // Everything updateViewer() does once the texture holds the frame of params, or before the tiles of a CPU frame.
     void showFrame(const UpdateViewerParamsPtr& params,
                    TexturePtr texture,
@@ -406,10 +421,11 @@ public:
         }
 
         AbortableRenderInfoPtr info = AbortableRenderInfo::create(canAbort, ret);
-        // A current-frame request may show a frame still refining and ask for the next pass; playback waits for each
-        // frame to finish.
-        if (!isSequential) {
-            info->setAcceptsRefinement();
+        // A current-frame request may show a frame still refining and ask for the next pass; a playback frame may be
+        // one partial pass, which the frame playback stops on refines from once it is asked for again.
+        info->setAcceptsRefinement();
+        if (isSequential) {
+            info->setPlaybackFrame();
         }
 
         // Playback renders several frames at once, each still wanted: only a current-frame
@@ -584,6 +600,11 @@ public:
     bool forceRender[2]; /*!< true when we want to by-pass the cache*/
     // Only accessed from MT
     RefinementFollowUp refinement;
+    // Main thread only: whether playback showed a partial pass since it last stopped.
+    bool playbackShowedPartial = false;
+    // Main thread only: whether each texture shows a sample counter, and the node it counts.
+    bool refinementCounterShown[2] = { false, false };
+    NodeWPtr refinementCounterSource[2];
     mutable QMutex adaptiveDraftMutex;
     AdaptiveDraft adaptiveDraft;
     mutable QMutex isViewerPausedMutex;

@@ -3807,7 +3807,7 @@ private:
     AbortableRenderInfoPtr refinementOf(const Member& member) const
     {
         const AbortableRenderInfoPtr& abortInfo = _context->getAbortInfo();
-        if (!abortInfo || !abortInfo->acceptsRefinement() || (member.outSlot < 0) || !_slots[member.outSlot].deviceRoot) {
+        if (!abortInfo || !abortInfo->acceptsRefinement() || (member.outSlot < 0)) {
             return AbortableRenderInfoPtr();
         }
 

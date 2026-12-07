@@ -35,7 +35,6 @@
 #include <limits>
 #include <memory>
 #include <string>
-#include <thread>
 #include <variant>
 #include <vector>
 
@@ -46,6 +45,7 @@
 #include "Engine/Geo/GeoPacked.h"
 #include "Engine/Geo/GeoSpreadsheet.h"
 #include "Engine/Geo/GeoVDB.h"
+#include "Engine/TLSHolder.h"
 
 NATRON_NAMESPACE_USING
 
@@ -400,6 +400,43 @@ elementRange(std::int64_t n)
 // More rows than one sort chunk, so the merge passes run, with many ties.
 constexpr std::int64_t kOrderRows = 200000;
 
+std::int64_t
+nowUs()
+{
+    return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// geoSpreadsheetSetSortStepHook() takes a plain function, so what it reaches lives here.
+std::atomic<bool> s_orderCancelled(false);
+std::atomic<std::int64_t> s_sortSteps(0);
+std::atomic<std::int64_t> s_cancelAtSortStep(0);
+std::atomic<std::int64_t> s_sortCancelledAt(0);
+
+void
+countSortStep()
+{
+    if (++s_sortSteps == s_cancelAtSortStep.load()) {
+        s_sortCancelledAt = nowUs();
+        s_orderCancelled = true;
+    }
+}
+
+class SortStepHookScope {
+public:
+    SortStepHookScope()
+    {
+        geoSpreadsheetSetSortStepHook(&countSortStep);
+    }
+
+    ~SortStepHookScope()
+    {
+        geoSpreadsheetSetSortStepHook(nullptr);
+    }
+
+    SortStepHookScope(const SortStepHookScope&) = delete;
+    SortStepHookScope& operator=(const SortStepHookScope&) = delete;
+};
+
 } // namespace
 
 TEST(GeoSpreadsheetOrderTest, FloatColumnAscendingAndDescendingKeepTiesInElementOrder)
@@ -482,22 +519,65 @@ TEST(GeoSpreadsheetOrderTest, MaskKeepsOnlyItsElementsAndNoSortKeepsElementOrder
     EXPECT_EQ(buildOrder(src, nullptr, -1, false), elementRange(1000));
 }
 
+// Each cancel fires from inside the build, in a key read or at a sort step, so it always lands while that phase
+// still has work left, and what is bounded is the work done after it, which a loaded runner cannot stretch.
 TEST(GeoSpreadsheetOrderTest, CancellingMidSortReturnsPromptly)
 {
     constexpr std::int64_t kRows = 10000000;
-    const FakeSource src(kRows, [](std::int64_t r) { return GeoSpreadsheetSortKey(double((r * 2654435761u) % 1000003)); });
-    std::atomic<bool> cancelled(false);
-    std::atomic<std::int64_t> setAt(0);
-    std::thread canceller([&]() {
-        std::this_thread::sleep_for(std::chrono::milliseconds(150));
-        setAt = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-        cancelled = true;
+    // Pins the threads the bounds on work after the cancel scale with, so they stay far below the work left.
+    constexpr int kThreads = 8;
+    const AppTLS::ThreadBudgetScope budget(kThreads);
+    // A thread can be between its look at the flag and its step when the flag is set, and the caller works too.
+    constexpr std::int64_t kStepsAfterCancel = 2 * (kThreads + 1);
+    std::atomic<std::int64_t> reads(0);
+    std::atomic<std::int64_t> cancelAtRead(0);
+    const FakeSource src(kRows, [&](std::int64_t r) {
+        if (++reads == cancelAtRead.load()) {
+            s_orderCancelled = true;
+        }
+        return GeoSpreadsheetSortKey(double((r * 2654435761u) % 1000003));
     });
-    const auto order = geoSpreadsheetBuildOrder(src, eGeoAttribClassPoint, nullptr, 0, false, cancelled);
-    const std::int64_t doneAt = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    canceller.join();
-    EXPECT_FALSE(order);
-    EXPECT_LT(doneAt - setAt.load(), 100000);
+    const SortStepHookScope hook;
+    const auto reset = [&](std::int64_t atRead,
+                           std::int64_t atStep) {
+        s_orderCancelled = false;
+        reads = 0;
+        cancelAtRead = atRead;
+        s_sortSteps = 0;
+        s_cancelAtSortStep = atStep;
+        s_sortCancelledAt = 0;
+    };
+
+    reset(0, 0);
+    const auto whole = geoSpreadsheetBuildOrder(src, eGeoAttribClassPoint, nullptr, 0, false, s_orderCancelled);
+    ASSERT_TRUE(whole != nullptr);
+    ASSERT_EQ(std::size_t(kRows), whole->size());
+    const std::int64_t chunks = std::int64_t((std::size_t(kRows) + kGeoSpreadsheetOrderChunk - 1) / kGeoSpreadsheetOrderChunk);
+    const std::int64_t wholeSteps = s_sortSteps.load();
+    ASSERT_GT(wholeSteps, chunks + 8 * kStepsAfterCancel);
+
+    constexpr std::int64_t kCancelAt = kRows / 20;
+    reset(kCancelAt, 0);
+    const std::int64_t keyStart = nowUs();
+    const auto cancelledInKeys = geoSpreadsheetBuildOrder(src, eGeoAttribClassPoint, nullptr, 0, false, s_orderCancelled);
+    const std::int64_t keyDone = nowUs();
+    EXPECT_FALSE(cancelledInKeys);
+    EXPECT_LT(reads.load() - kCancelAt, std::int64_t((kThreads + 1) * kGeoSpreadsheetOrderChunk * 2));
+    EXPECT_EQ(0, s_sortSteps.load());
+    EXPECT_LT(keyDone - keyStart, 5000000);
+
+    // The first sort steps are the chunk sorts; the merge's first pass follows, with about as many steps, so the
+    // second point lands early in it. Either phase without its own polling would run out the rest of its steps.
+    for (const std::int64_t atStep : { chunks / 16, chunks + 4 }) {
+        reset(0, atStep);
+        const auto cancelledInSort = geoSpreadsheetBuildOrder(src, eGeoAttribClassPoint, nullptr, 0, false, s_orderCancelled);
+        const std::int64_t sortDone = nowUs();
+        EXPECT_FALSE(cancelledInSort) << "cancelled at sort step " << atStep;
+        EXPECT_EQ(kRows, reads.load());
+        EXPECT_LT(s_sortSteps.load() - atStep, kStepsAfterCancel)
+            << "cancelled at sort step " << atStep << " of " << wholeSteps;
+        EXPECT_LT(sortDone - s_sortCancelledAt.load(), 5000000);
+    }
 }
 
 TEST(GeoSpreadsheetOrderTest, NaNSortsLastAscendingAndDescending)

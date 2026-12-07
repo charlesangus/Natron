@@ -128,6 +128,8 @@
 #include "Engine/Nodes/Image/StagedImageEffect.h"
 #include "Engine/Nodes/Loop/LoopEnd.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Network/NetworkBuilder.h"
+#include "Engine/Nodes/Network/NetworkNode.h"
 
 #include "Serialization/NodeSerialization.h"
 #include "Serialization/Ops/GraphOp.h"
@@ -340,7 +342,7 @@ isSkippedByHashInputs(const Node& node)
 {
     const EffectInstancePtr effect = node.getEffectInstance();
 
-    return node.isEffectGroup() || dynamic_cast<GroupInput*>(effect.get()) || dynamic_cast<GroupOutput*>(effect.get()) || dynamic_cast<PrecompNode*>(effect.get());
+    return node.isPassThroughGroup() || dynamic_cast<GroupInput*>(effect.get()) || dynamic_cast<GroupOutput*>(effect.get()) || dynamic_cast<PrecompNode*>(effect.get());
 }
 } // anonymous namespace
 
@@ -1849,6 +1851,15 @@ Node::getHashDependents(std::vector<NodePtr>* dependents,
             if (const EffectInstancePtr outputEffect = output->_imp->effectForWorker()) {
                 outputEffect->appendHashLeafDependents(leaves);
             }
+        } else if (NodeGroup* builder = output->isEffectGroup()) {
+            // getHashInputs() follows the GroupInput nodes of a group with a result of its own out
+            // to what feeds the group, so the nodes they feed fold that in too.
+            if (!builder->isPassThrough() && (std::find(passedThrough.begin(), passedThrough.end(), output.get()) == passedThrough.end())) {
+                passedThrough.push_back(output.get());
+                NodesList inputsOutputs;
+                builder->getInputsOutputs(&inputsOutputs, false);
+                dependents->insert(dependents->end(), inputsOutputs.begin(), inputsOutputs.end());
+            }
         }
         (*dependents)[write++] = std::move(output);
     }
@@ -1858,6 +1869,14 @@ Node::getHashDependents(std::vector<NodePtr>* dependents,
         NodesList paintTree;
         _imp->rotoContext->getRotoPaintTreeNodes(&paintTree);
         dependents->insert(dependents->end(), paintTree.begin(), paintTree.end());
+    }
+    // A group with a result of its own makes it from the nodes inside, which have no output
+    // leading to it.
+    const NodeGroupPtr enclosing = std::dynamic_pointer_cast<NodeGroup>(getGroup());
+    if (enclosing && !enclosing->isPassThrough()) {
+        if (const NodePtr enclosingNode = enclosing->getNode()) {
+            dependents->push_back(enclosingNode);
+        }
     }
     effect->appendExtraHashDependents(dependents);
     appendOffGraphViewers(dependents);
@@ -2927,7 +2946,8 @@ isRegisteredAdapter(DataKindEnum from,
 // it shows raw values as they are for display (RawDisplay) and hands a scene or geometry to its 3D
 // view instead of rendering it as an image. They are kept out of the table above so that no other
 // image input, whatever its virtual answers, can take raw without a RawToImage, or a scene or
-// geometry at all.
+// geometry at all. Network has a row in neither: a network node joins network inputs only, and a
+// Viewer never shows one.
 static bool
 isViewerOnlyAdapter(const EffectInstancePtr& effect,
                     DataKindEnum from,
@@ -5232,8 +5252,9 @@ Node::initializeKnobs(bool loadingSerialization)
     assert( QThread::currentThread() == qApp->thread() );
     assert(!_imp->knobsInitialized);
 
-    ///For groups, declare the plugin knobs after the node knobs because we want to use the Node page
-    bool effectIsGroup = getPluginID() == PLUGINID_NATRON_GROUP;
+    /// For groups, declare the plugin knobs after the node knobs because we want to use the Node page
+    // A network builder is a NodeGroup too: its initializeKnobs() adds to the Node page.
+    bool effectIsGroup = getPluginID() == PLUGINID_NATRON_GROUP || dynamic_cast<NetworkBuilder*>(_imp->effect.get());
 
     if (!effectIsGroup) {
         //Initialize plug-in knobs
@@ -5831,7 +5852,7 @@ abortCooksStaleAfterEditBelow(const std::vector<const Node*>& stops,
 bool
 Node::abortCooksStaleAfterEditFindingOutputs(std::list<OutputEffectInstance*>* outputs)
 {
-    if ((removalBatchDepth > 0) || isEffectGroup() || getAttachedRotoItem()) {
+    if ((removalBatchDepth > 0) || isPassThroughGroup() || getAttachedRotoItem()) {
         return false;
     }
     const bool rendering = isNodeRendering();
@@ -5937,7 +5958,7 @@ Node::abortViewerRendersForInputEdit(std::list<ViewerInstance*>* viewersDownstre
 {
     // A group or a paint tree's node aborts from other nodes than its viewers are found from, and
     // the walks of a removal batch share what they visited.
-    if ((removalBatchDepth > 0) || isEffectGroup() || getAttachedRotoItem()) {
+    if ((removalBatchDepth > 0) || isPassThroughGroup() || getAttachedRotoItem()) {
         _imp->effect->abortViewerRendersForEdit();
 
         return false;
@@ -6916,6 +6937,9 @@ Node::makePreviewImage(SequenceTime time,
     if (!_imp->effect) {
         return false;
     }
+    if (effect->getNode()->getEffectiveOutputDataKind() == eDataKindNetwork) {
+        return false;
+    }
     // A group's hash does not cover its inner graph, so the output node's own hash must key its
     // actions cache here.
     U64 nodeHash = effect->getHash();
@@ -7098,6 +7122,14 @@ NodeGroup*
 Node::isEffectGroup() const
 {
     return dynamic_cast<NodeGroup*>( _imp->effect.get() );
+}
+
+NodeGroup*
+Node::isPassThroughGroup() const
+{
+    NodeGroup* group = isEffectGroup();
+
+    return (group && group->isPassThrough()) ? group : NULL;
 }
 
 RotoContextPtr
@@ -10939,7 +10971,7 @@ Node::appendInputEditSources(std::vector<NodePtr>* sources) const
         if (!input) {
             continue;
         }
-        if (NodeGroup* isGroup = input->isEffectGroup()) {
+        if (NodeGroup* isGroup = input->isPassThroughGroup()) {
             NodePtr output = isGroup->getOutputNode(false);
             if (output) {
                 sources->push_back(std::move(output));
@@ -10949,6 +10981,11 @@ Node::appendInputEditSources(std::vector<NodePtr>* sources) const
             if (output) {
                 upstreamStampsReadAPrecompOutput = true;
                 sources->push_back(std::move(output));
+            }
+        } else if (NetworkBuilder* isBuilder = dynamic_cast<NetworkBuilder*>(input->getEffectInstance().get())) {
+            NodePtr result = isBuilder->getResultNode();
+            if (result) {
+                sources->push_back(std::move(result));
             }
         }
         sources->push_back(std::move(input));
@@ -11110,6 +11147,7 @@ Node::invalidateUpstreamInputEditStampsFromHere() const
                 pushNode(parentGroup->getNode());
             }
         }
+        pushNode(node->getBuilderOfResultNode());
     }
 }
 
@@ -12479,6 +12517,21 @@ Node::getHostMixingValue(double time,
     return mix ? mix->getValueAtTime(time, 0, view) : 1.;
 }
 
+std::optional<PortDescriptor>
+Node::getInputPortDescriptor(int inputNb) const
+{
+    const NetworkNode* network = dynamic_cast<const NetworkNode*>(_imp->effect.get());
+
+    return network ? network->getInputPortDescriptor(inputNb) : std::nullopt;
+}
+
+std::vector<OutputPortDescriptor>
+Node::getOutputPorts() const
+{
+    const NetworkNode* network = dynamic_cast<const NetworkNode*>(_imp->effect.get());
+
+    return network ? network->getOutputPorts() : std::vector<OutputPortDescriptor>();
+}
 
 NATRON_NAMESPACE_EXIT
 

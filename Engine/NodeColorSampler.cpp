@@ -241,6 +241,7 @@ renderNodeImageImpl(const NodePtr& node,
     // Raw values are camera-native, per-photosite on a mosaic: no RGBA reading of them means anything.
     case eDataKindRaw:
     case eDataKindGeometry:
+    case eDataKindNetwork:
         return ImagePtr();
     case eDataKindImage:
     case eDataKindScene:

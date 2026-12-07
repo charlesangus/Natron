@@ -88,6 +88,7 @@
 #include "Engine/PoolParallelFor.h"
 #include "Engine/RenderContext.h"
 #include "Engine/SceneLoadSet.h"
+#include "Engine/ViewerInstance.h"
 
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/usd/usd/primRange.h>
@@ -331,6 +332,51 @@ USDRender::initializeKnobs()
     page->addKnob(renderer);
     _renderer = renderer;
 
+    KnobBoolPtr progressive = createKnob<KnobBool>(tr("Progressive"));
+    progressive->setName(kUSDRenderParamProgressive);
+    progressive->setHintToolTip(tr("A path-tracing renderer shows the viewer its image as it gathers samples, each "
+                                   "pass replacing the last, until it reaches the samples its settings ask for. Off, "
+                                   "the viewer waits for the final samples. Renders for a file always wait for them. "
+                                   "Storm renders in one pass, so this does not apply to it."));
+    progressive->setDefaultValue(true);
+    progressive->setAnimationEnabled(false);
+    // How the viewer receives the frame does not change the frame.
+    progressive->setHashExempt(true);
+    page->addKnob(progressive);
+    _progressive = progressive;
+
+    KnobBoolPtr pauseRefinement = createKnob<KnobBool>(tr("Pause Refinement"));
+    pauseRefinement->setName(kUSDRenderParamPauseRefinement);
+    pauseRefinement->setHintToolTip(tr("Holds the viewer on the pass it shows, gathering no more samples. Turning it off "
+                                       "continues from the samples already gathered. Storm renders in one pass, so this "
+                                       "does not apply to it."));
+    pauseRefinement->setDefaultValue(false);
+    pauseRefinement->setAnimationEnabled(false);
+    pauseRefinement->setHashExempt(true);
+    // Pausing must not render another pass; unpausing asks the viewers itself in knobChanged().
+    pauseRefinement->setEvaluateOnChange(false);
+    page->addKnob(pauseRefinement);
+    _pauseRefinement = pauseRefinement;
+
+    KnobChoicePtr playbackSamples = createKnob<KnobChoice>(tr("Playback Samples"));
+    playbackSamples->setName(kUSDRenderParamPlaybackSamples);
+    playbackSamples->setHintToolTip(tr("What the viewer shows for each frame while playing. First Pass shows one quick "
+                                       "pass per frame and refines the frame playback stops on. Final Samples waits for "
+                                       "every frame's final samples. Storm renders in one pass, so this does not apply "
+                                       "to it."));
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption(kUSDRenderPlaybackFirstPassId, tr("First Pass").toStdString(), ""));
+        options.push_back(ChoiceOption(kUSDRenderPlaybackFinalSamplesId, tr("Final Samples").toStdString(), ""));
+        playbackSamples->populateChoices(options);
+        playbackSamples->setDefaultValue(0);
+    }
+    playbackSamples->setAnimationEnabled(false);
+    playbackSamples->setHashExempt(true);
+    playbackSamples->setEvaluateOnChange(false);
+    page->addKnob(playbackSamples);
+    _playbackSamples = playbackSamples;
+
     KnobBoolPtr headlight = createKnob<KnobBool>(tr("Headlight"));
     headlight->setName(kUSDRenderParamHeadlight);
     headlight->setHintToolTip(tr("Adds a light at the camera to the scene's own lights. Off, only the scene's lights light "
@@ -386,7 +432,59 @@ USDRender::knobChanged(KnobI* k,
     KnobChoicePtr renderer = _renderer.lock();
     KnobChoicePtr settingsPrim = _settingsPrim.lock();
 
-    return (renderer && (k == renderer.get())) || (settingsPrim && (k == settingsPrim.get()));
+    if (renderer && (k == renderer.get())) {
+        updateRefinementKnobs();
+
+        return true;
+    }
+    if (_pauseRefinement.lock().get() == k) {
+        _pauseRefinementEdit.store(refinementPaused() ? 1 : 0);
+        ViewerInstance::noteRefinementPauseChanged(shared_from_this(), refinementPaused());
+        if (refinementPaused()) {
+            // Cycles and MoonRay go on drawing a frame left refining on their own threads until paused.
+            HydraRender::pauseRefining(this);
+        } else {
+            std::list<ViewerInstance*> viewers;
+            getNode()->hasViewersConnected(&viewers);
+            for (ViewerInstance* viewer : viewers) {
+                viewer->renderCurrentFrame(true);
+            }
+        }
+
+        return true;
+    }
+
+    return settingsPrim && (k == settingsPrim.get());
+}
+
+bool
+USDRender::currentRendererIsStorm() const
+{
+    std::string rendererId = rendererOverride();
+    if (rendererId == kRenderDelegateSceneDefaultId) {
+        const SettingsSummary summary = getSettingsSummary(getCurrentTime(), ViewIdx(0));
+        rendererId = summary.read ? summary.renderer : std::string();
+    }
+
+    return !rendererId.empty() && RenderDelegates::isStorm(rendererId);
+}
+
+bool
+USDRender::mayRefine() const
+{
+    return progressive() && !refinementPaused() && !currentRendererIsStorm();
+}
+
+void
+USDRender::updateRefinementKnobs()
+{
+    const bool enabled = !currentRendererIsStorm();
+    const KnobIPtr knobs[] = { _progressive.lock(), _pauseRefinement.lock(), _playbackSamples.lock() };
+    for (const KnobIPtr& knob : knobs) {
+        if (knob && (knob->isEnabled(0) != enabled)) {
+            knob->setAllDimensionsEnabled(enabled);
+        }
+    }
 }
 
 void
@@ -452,6 +550,7 @@ USDRender::scheduleSettingsPrimMenuRefresh()
     // The hooks that call this fire mid-recompute of a hash, before the upstream scene settled.
     QMetaObject::invokeMethod(this, [this]() {
         _settingsPrimMenuRefreshPending = false;
+        updateRefinementKnobs();
         refreshSettingsPrimMenu(); }, Qt::QueuedConnection);
 }
 
@@ -1185,6 +1284,7 @@ USDRender::postSettingsRead(U64 hash) const
                     const std::shared_ptr<const EffectInstance> self = weak.lock();
                     if (const USDRender* r = dynamic_cast<const USDRender*>(self.get())) {
                         const_cast<USDRender*>(r)->invalidateOutputMetadata();
+                        const_cast<USDRender*>(r)->updateRefinementKnobs();
                     } }, Qt::QueuedConnection);
             }
         }
@@ -1312,7 +1412,11 @@ USDRender::readSettingsSummary(U64 hash,
     } guard { this, reading, owns };
 
     const SettingsSummary summary = summarizeSettings(time, view, eSettingsLoadSettingsPrim);
-    storeSettingsSummary(hash, time, view, summary);
+    // A read the request cancelled says nothing of the settings, and stored it would give every later
+    // reader of this frame the project's format.
+    if (summary.read || !aborted()) {
+        storeSettingsSummary(hash, time, view, summary);
+    }
 
     return summary;
 }
@@ -1343,8 +1447,11 @@ USDRender::storeSettingsSummary(U64 hash,
             _settingsSummaries.clear();
         }
         _settingsSummaries[key] = summary;
-        _lastSettingsSummary = summary;
-        _hasLastSettingsSummary = true;
+        // The stand-in for frames not read yet: a failed read of one frame says nothing of the others.
+        if (summary.read) {
+            _lastSettingsSummary = summary;
+            _hasLastSettingsSummary = true;
+        }
         if (givenForHash) {
             differs = !(given->second.summary == summary);
             _settingsSummariesGiven.erase(given);
@@ -1867,7 +1974,7 @@ USDRender::appendNodeContentHash(ContentHasher& h) const
     }
 } // USDRender::appendNodeContentHash
 
-void
+bool
 USDRender::outputFormat(double time,
                         ViewIdx view,
                         RectI* format,
@@ -1890,13 +1997,15 @@ USDRender::outputFormat(double time,
             *format = RectI(0, 0, width, height);
             *par = aspect;
 
-            return;
+            return true;
         }
     }
     Format projectFormat;
     getApp()->getProject()->getProjectDefaultFormat(&projectFormat);
     *format = projectFormat;
     *par = projectFormat.getPixelAspectRatio();
+
+    return summary.read;
 }
 
 StatusEnum
@@ -1928,7 +2037,10 @@ USDRender::getRegionOfDefinition(U64 /*hash*/,
     double par;
     int overscan;
 
-    outputFormat(time, view, &format, &par, &overscan);
+    // A cancelled request reads no settings: the project's format would be cached as this frame's RoD.
+    if (!outputFormat(time, view, &format, &par, &overscan) && aborted()) {
+        return eStatusFailed;
+    }
     *rod = withOverscan(Format(format, par).toCanonicalFormat(), overscan, par);
 
     return eStatusOK;
@@ -2781,6 +2893,21 @@ USDRender::render(const RenderActionArgs& args)
     };
     request.aborted = [this, noRoom]() { return aborted() || !noRoom().empty(); };
     request.interactive = rendersForViewer();
+    const AbortableRenderInfoPtr refinement = getRefinementInfo();
+    const U64 renderHash = getRenderHash();
+    const bool tracer = (request.renderer == kRenderDelegateCyclesId) || MoonRayAovs::isMoonRay(request.renderer);
+    if (request.interactive && tracer && refines(refinement)) {
+        ContentHasher key;
+        key.appendString("refine");
+        key.appendU64(renderHash);
+        key.appendDouble(args.time);
+        key.appendI64((int)args.view);
+        key.appendI64((std::int64_t)args.mappedScale.toMipmapLevel());
+        request.refineKey = key.finalize();
+        request.refine = engineLosses(request.refineKey, false) < 2;
+        request.hold = refinementPaused();
+        request.sequence = refinement->getRenderSequence();
+    }
     // Cycles and MoonRay make their engine again under a new count, so they get the preferences' count
     // rather than the pool's momentary one; the copy into the planes below follows the pool's load.
     request.threads = appPTR->getStableNCPUsForEffect();
@@ -2798,7 +2925,23 @@ USDRender::render(const RenderActionArgs& args)
     }
 
     HydraRender::Result result;
-    const bool rendered = HydraRender::render(request, &result, &error);
+    bool rendered = HydraRender::render(request, &result, &error);
+    if (rendered && result.engineLost && request.refine && (engineLosses(request.refineKey, true) >= 2)) {
+        // An engine lost while refining starts the frame again; lost twice, the frame renders to
+        // its final samples at once rather than risk losing it a third time.
+        request.refine = false;
+        result = HydraRender::Result();
+        rendered = HydraRender::render(request, &result, &error);
+        if (rendered) {
+            RenderDelegates::Delegate delegate;
+            const std::string name = RenderDelegates::find(request.renderer, &delegate) ? delegate.displayName : request.renderer;
+            std::lock_guard<std::mutex> lock(_refinementMutex);
+            _engineLossHash = renderHash;
+            _engineLossWarning = tr("The %1 engine was lost twice while refining; rendered the final samples without refinement.")
+                                     .arg(QString::fromStdString(name))
+                                     .toStdString();
+        }
+    }
     const std::string noRoomMessage = noRoom();
     if (!noRoomMessage.empty()) {
         return fail(noRoomMessage);
@@ -2810,6 +2953,10 @@ USDRender::render(const RenderActionArgs& args)
         }
 
         return fail(error);
+    }
+    noteRefinement((request.refineKey != 0) ? result : HydraRender::Result());
+    if ((request.refineKey != 0) && result.partial && request.refine) {
+        refinement->markRefining(getNode().get(), result.samples, result.targetSamples);
     }
 
     const std::size_t width = (std::size_t)pixels.width();
@@ -2914,10 +3061,101 @@ USDRender::render(const RenderActionArgs& args)
     if (!aovWarning.empty()) {
         warning = warning.empty() ? aovWarning : warning + "\n" + aovWarning;
     }
+    const std::string lossWarning = engineLossWarning(renderHash);
+    if (!lossWarning.empty()) {
+        warning = warning.empty() ? lossWarning : warning + "\n" + lossWarning;
+    }
     showRenderMessages(warning, result.warning, result.errors, result.device);
 
     return eStatusOK;
 } // USDRender::render
+
+bool
+USDRender::progressive() const
+{
+    const KnobBoolPtr knob = _progressive.lock();
+
+    return knob && knob->getValue();
+}
+
+bool
+USDRender::refines(const AbortableRenderInfoPtr& refinement) const
+{
+    if (!refinement || !progressive()) {
+        return false;
+    }
+    if (!refinement->isPlaybackFrame()) {
+        return true;
+    }
+    const KnobChoicePtr playback = _playbackSamples.lock();
+
+    return playback && (playback->getActiveEntry().id == kUSDRenderPlaybackFirstPassId);
+}
+
+bool
+USDRender::refinementPaused() const
+{
+    const KnobBoolPtr knob = _pauseRefinement.lock();
+    if (!knob) {
+        return false;
+    }
+    // An edit made while the node renders reaches the value other threads read only once no render
+    // is left, so the pass rendering as Pause Refinement turns on would read it still off.
+    const int edited = _pauseRefinementEdit.load();
+    if ((edited >= 0) && !onMainThread()) {
+        return edited != 0;
+    }
+
+    return knob->getValue();
+}
+
+void
+USDRender::noteRefinement(const HydraRender::Result& result)
+{
+    std::lock_guard<std::mutex> lock(_refinementMutex);
+    _refinementProgress.samples = result.samples;
+    _refinementProgress.targetSamples = result.targetSamples;
+    _refinementProgress.partial = result.partial;
+}
+
+USDRender::RefinementProgress
+USDRender::refinementProgress() const
+{
+    std::lock_guard<std::mutex> lock(_refinementMutex);
+
+    return _refinementProgress;
+}
+
+int
+USDRender::engineLosses(std::uint64_t refineKey,
+                        bool lost)
+{
+    std::lock_guard<std::mutex> lock(_refinementMutex);
+    if (_lostRefineKey != refineKey) {
+        if (!lost) {
+            return 0;
+        }
+        _lostRefineKey = refineKey;
+        _engineLosses = 0;
+    }
+    if (lost) {
+        ++_engineLosses;
+    }
+
+    return _engineLosses;
+}
+
+std::string
+USDRender::engineLossWarning(U64 hash)
+{
+    std::lock_guard<std::mutex> lock(_refinementMutex);
+    if (_engineLossHash != hash) {
+        _engineLossHash = 0;
+        _engineLossWarning.clear();
+    }
+
+    return _engineLossWarning;
+}
 
 std::string
 USDRender::followRenderedAovs(U64 hash,
@@ -3209,16 +3447,18 @@ USDRender::renderGpu(const GpuRenderArgs& args)
         setup.request.aborted = [this]() { return aborted(); };
         setup.request.threads = appPTR->getNCPUsAvailableForEffect();
         setup.request.interactive = rendersForViewer();
-        if (args.refinement) {
+        if (refines(args.refinement)) {
             setup.request.refine = setup.request.interactive;
+            setup.request.hold = refinementPaused();
             setup.request.sequence = args.refinement->getRenderSequence();
         }
         HydraRender::Result info;
         if (!HydraRender::recordDeviceWindow(setup.request, window, args.context, args.output, args.outputRect, &info, &error)) {
             return eStatusFailed;
         }
+        noteRefinement(info);
         if (info.partial && args.refinement) {
-            args.refinement->markRefining();
+            args.refinement->markRefining(getNode().get(), info.samples, info.targetSamples);
         }
         showRenderMessages(setup.warning, info.warning, info.errors, info.device);
 

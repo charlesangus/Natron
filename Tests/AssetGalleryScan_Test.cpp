@@ -35,8 +35,10 @@
 
 // clang-format off
 CLANG_DIAG_OFF(deprecated-declarations)
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QFileDevice>
 #include <QFileInfo>
 #include <QString>
 #include <QStringList>
@@ -243,6 +245,13 @@ TEST(AssetGalleryScan, PlainFilesAllExtensions)
         ASSERT_TRUE(touch(root, QString::fromLatin1(file)));
     }
 
+    const QDateTime thumbnailTime = QDateTime::fromMSecsSinceEpoch(1000000000000LL);
+    {
+        QFile thumbnail(QDir(root).filePath(QString::fromLatin1("sets/deep/d_thumbnail.png")));
+        ASSERT_TRUE(thumbnail.open(QIODevice::ReadWrite));
+        ASSERT_TRUE(thumbnail.setFileTime(thumbnailTime, QFileDevice::FileModificationTime));
+    }
+
     const ScanResult result = scan(root);
 
     EXPECT_EQ(strings({ "a.usd", "e.USDA", "sets/b.usda", "sets/c.usdc", "sets/deep/d.usdz" }), sortedRelPaths(result.entries, AssetKind::File));
@@ -251,12 +260,15 @@ TEST(AssetGalleryScan, PlainFilesAllExtensions)
     ASSERT_TRUE(d != nullptr);
     EXPECT_EQ(std::string("d"), d->name.toStdString());
     EXPECT_EQ(QDir(root).filePath(QString::fromLatin1("sets/deep/d_thumbnail.png")).toStdString(), d->thumbnailPath.toStdString());
+    EXPECT_EQ(thumbnailTime.toMSecsSinceEpoch(), d->thumbnailMtime);
+    EXPECT_NE(d->mtime, d->thumbnailMtime);
     const AssetEntry* c = findEntry(result.entries, "sets/c.usdc");
     ASSERT_TRUE(c != nullptr);
     EXPECT_EQ(QDir(root).filePath(QString::fromLatin1("sets/c_thumbnail.jpg")).toStdString(), c->thumbnailPath.toStdString());
     const AssetEntry* a = findEntry(result.entries, "a.usd");
     ASSERT_TRUE(a != nullptr);
     EXPECT_TRUE(a->thumbnailPath.isEmpty());
+    EXPECT_EQ(qint64(0), a->thumbnailMtime);
 }
 
 TEST(AssetGalleryScan, SidecarLayerFilesHidden)

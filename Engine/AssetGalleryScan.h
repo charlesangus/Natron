@@ -75,6 +75,8 @@ struct AssetEntry {
     // Milliseconds since the epoch. A component takes the newer of its top file's and thumbnail's,
     // so republishing only the thumbnail still reads as a change.
     qint64 mtime = 0;
+    // The thumbnail file's own modification time, 0 without one; it keys the thumbnail cache.
+    qint64 thumbnailMtime = 0;
     qint64 size = 0;
 };
 

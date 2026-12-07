@@ -12,6 +12,9 @@ Checks:
   - search, Starred, Tags, Kind and the folder menu narrow the list;
   - the unreadable folder is reported in the status line;
   - another writer's edit of natron-gallery.json and a file added to the library show up unasked;
+  - the star overlay, Star/Unstar and Ctrl+B star the selection, and the tag dialog (tri-state for a
+    mixed selection) tags it; natron-gallery.json holds the edits, the Starred and Tags filters show
+    them, an outside tag edit appears unasked, and a read-only library refuses with a message;
   - an asset drags out as its absolute path, and its tooltip shows that path;
   - the grid at 48, 128 and 512 px and the list view; long names do not widen the cells;
   - at 320x240 the panel folds its filters into one menu and every toolbar widget fits.
@@ -34,6 +37,7 @@ SETTLE_MS = 300
 PANEL = "assetGallery"
 MIME = "application/x-natron-asset-paths"
 ROLE_ABS_PATH = 4
+ROLE_STAR = 6
 SIDECAR = "natron-gallery.json"
 LONG_NAME = "a_very_long_asset_name_that_cannot_fit_under_any_thumbnail_in_the_grid"
 SMALL_W = 320
@@ -45,9 +49,10 @@ TABLE_COLOUR = (90, 90, 110)
 
 
 try:
-    from PySide6.QtCore import QRect, Qt
-    from PySide6.QtGui import QAction, QColor, QImage
-    from PySide6.QtWidgets import QComboBox, QLabel, QLineEdit, QListView, QSlider, QToolButton, QWidget
+    from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
+    from PySide6.QtGui import QAction, QColor, QImage, QMouseEvent
+    from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QDialogButtonBox, QLabel, QLineEdit, QListView, QSlider, QToolButton, QWidget
+    from PySide6.QtCore import QItemSelectionModel
 
     import NatronEngine
 
@@ -56,6 +61,7 @@ try:
     work = os.path.join(OUT, "work", "m585-%d" % int(time.time() * 1000))
     library = os.path.join(work, "library")
     second = os.path.join(work, "second")
+    readonly = os.path.join(work, "readonly")
 
     def write(path, text="#usda 1.0\n"):
         folder = os.path.dirname(path)
@@ -103,6 +109,10 @@ try:
         "assets/table/table.usd": {"tags": ["metal"]},
     })
     write_component(second, "lamp", (), (200, 200, 120))
+    write(os.path.join(readonly, "ro.usda"))
+    can_lock = os.geteuid() != 0
+    if can_lock:
+        os.chmod(readonly, stat.S_IRUSR | stat.S_IXUSR)
 
     try:
         os.listdir(locked)
@@ -308,6 +318,154 @@ try:
         check(ok and "new_prop" in shown_names(), "a file added to the library is listed unasked: %r" % shown_names())
         shot("m585-09-added.png")
 
+    def read_sidecar():
+        with open(os.path.join(os.path.realpath(library), SIDECAR)) as f:
+            return json.load(f)["assets"]
+
+    def select_names(names):
+        selection = view().selectionModel()
+        selection.clearSelection()
+        for name in names:
+            index = row_of(name)
+            require(index is not None, "%s is listed" % name)
+            selection.select(index, QItemSelectionModel.Select)
+        yield ("sleep", SETTLE_MS)
+
+    def open_tag_dialog():
+        child(QAction, "assetGalleryEditTagsAction").trigger()
+        ok = yield ("until", lambda: bool(widgets_of("AssetGalleryTagDialog")), POLL_TIMEOUT_S)
+        require(ok, "the tag dialog opens")
+        dialog = hold(widgets_of("AssetGalleryTagDialog")[0])
+        yield ("sleep", SETTLE_MS)
+        return dialog
+
+    def dialog_box(dialog, tag):
+        return hold(dialog.findChild(QCheckBox, "assetGalleryTag_" + tag))
+
+    def click_star_overlay(name, icon_size):
+        index = row_of(name)
+        view().scrollTo(index)
+        rect = view().visualRect(index)
+        side = max(12, min(28, icon_size // 6))
+        x = rect.x() + (rect.width() - icon_size) // 2 + icon_size - side - 2 + side // 2
+        y = rect.y() + 6 + 2 + side // 2
+        viewport = view().viewport()
+        local = QPointF(x, y)
+        glob = QPointF(viewport.mapToGlobal(QPoint(x, y)))
+        for kind in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease):
+            event = hold(QMouseEvent(kind, local, glob, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier))
+            QApplication.sendEvent(viewport, event)
+
+    def edit_section():
+        section("edit")
+        list_action = child(QAction, "assetGalleryViewModeAction")
+        list_action.setChecked(False)
+        child(QSlider, "assetGallerySize").setValue(128)
+        yield ("sleep", SETTLE_MS)
+        star_action = child(QAction, "assetGalleryStarAction")
+        require(star_action is not None, "the Star action exists")
+        require(child(QAction, "assetGalleryEditTagsAction") is not None, "the Edit Tags action exists")
+        message = child(QLabel, "assetGalleryMessage")
+        key = os.path.join(os.path.realpath(library), SIDECAR)
+
+        yield from select_names([])
+        check(not star_action.isEnabled(), "Star is disabled without a selection")
+        click_star_overlay("rock", 128)
+        yield ("sleep", SETTLE_MS)
+        check(read_sidecar().get("sets/rock.usdc", {}).get("star") is True,
+              "clicking the star overlay stars the rock: %r" % read_sidecar().get("sets/rock.usdc"))
+        shot("m585-16-star-click.png")
+
+        yield from select_names(["set", "rock"])
+        check(star_action.text() == "Star", "a mixed selection offers Star: %r" % star_action.text())
+        check(star_action.shortcut().toString() == "Ctrl+B", "Star is on Ctrl+B: %r" % star_action.shortcut().toString())
+        star_action.trigger()
+        yield ("sleep", SETTLE_MS)
+        assets = read_sidecar()
+        check(assets.get("sets/set.usda", {}).get("star") is True and assets.get("sets/rock.usdc", {}).get("star") is True,
+              "Star stars both selected assets: %r" % {k: assets.get(k) for k in ("sets/set.usda", "sets/rock.usdc")})
+        check(assets.get("assets/chair/chair.usd", {}).get("tags") == ["wood"], "the other entries are kept: %r" % assets.get("assets/chair/chair.usd"))
+        check(star_action.text() == "Unstar", "with both starred the action offers Unstar: %r" % star_action.text())
+        shot("m585-17-star.png")
+
+        dialog = yield from open_tag_dialog()
+        check(dialog_box(dialog, "wood") is not None and dialog_box(dialog, "wood").checkState() == Qt.Unchecked,
+              "the dialog lists the tags in use, unchecked for this selection")
+        word = hold(dialog.findChild(QLineEdit, "assetGalleryTagWord"))
+        word.setText("prop")
+        word.returnPressed.emit()
+        box = dialog_box(dialog, "prop")
+        check(box is not None and box.checkState() == Qt.Checked, "a typed word becomes a checked tag")
+        shot("m585-18-tag-dialog.png")
+        hold(dialog.findChild(QDialogButtonBox, "assetGalleryTagButtons")).button(QDialogButtonBox.Ok).click()
+        yield ("sleep", SETTLE_MS)
+        assets = read_sidecar()
+        check(assets.get("sets/set.usda") == {"star": True, "tags": ["prop"]}
+              and assets.get("sets/rock.usdc") == {"star": True, "tags": ["prop"]},
+              "the sidecar holds both edits: %r" % {k: assets.get(k) for k in ("sets/set.usda", "sets/rock.usdc")})
+
+        yield from select_names(["chair", "set"])
+        dialog = yield from open_tag_dialog()
+        wood = dialog_box(dialog, "wood")
+        prop = dialog_box(dialog, "prop")
+        check(wood is not None and wood.checkState() == Qt.PartiallyChecked
+              and prop is not None and prop.checkState() == Qt.PartiallyChecked,
+              "a mixed selection shows its tags as partial")
+        shot("m585-19-tag-partial.png")
+        hold(dialog.findChild(QDialogButtonBox, "assetGalleryTagButtons")).button(QDialogButtonBox.Cancel).click()
+        yield ("sleep", SETTLE_MS)
+        check(read_sidecar().get("assets/chair/chair.usd", {}).get("tags") == ["wood"], "cancelling changes nothing")
+
+        starred = child(QAction, "assetGalleryStarredAction")
+        starred.setChecked(True)
+        ok = yield from wait_count(4)
+        check(ok and shown_names() == ["chair", "rock", "set", "table"], "Starred lists the four starred assets: %r" % shown_names())
+        shot("m585-20-starred-edit.png")
+        starred.setChecked(False)
+        yield from wait_count(len(shown_files) + 1)
+
+        prop_action = menu_action(child(QToolButton, "assetGalleryTags"), "prop")
+        check(prop_action is not None, "the Tags menu offers the new tag")
+        if prop_action is not None:
+            prop_action.setChecked(True)
+            ok = yield from wait_count(2)
+            check(ok and shown_names() == ["rock", "set"], "the prop tag lists the two tagged assets: %r" % shown_names())
+            shot("m585-21-tag-filter.png")
+            prop_action.setChecked(False)
+            yield from wait_count(len(shown_files) + 1)
+
+        outside = json.load(open(key))
+        outside["assets"]["sets/rock.usdc"]["tags"].append("outside")
+        with open(key, "w") as f:
+            json.dump(outside, f)
+        ok = yield ("until", lambda: menu_action(child(QToolButton, "assetGalleryTags"), "outside") is not None, POLL_TIMEOUT_S)
+        check(ok, "a tag added by another program joins the Tags menu without Refresh")
+        shot("m585-22-outside-tag.png")
+
+        yield from select_names(["set"])
+        star_action.trigger()
+        yield ("sleep", SETTLE_MS)
+        check("star" not in read_sidecar().get("sets/set.usda", {}), "Unstar clears the star: %r" % read_sidecar().get("sets/set.usda"))
+        check(read_sidecar().get("sets/rock.usdc", {}).get("tags") == ["outside", "prop"],
+              "the other program's tag survives the next edit: %r" % read_sidecar().get("sets/rock.usdc"))
+
+        if not can_lock:
+            report("NOTE running as root: a read-only folder is still writable, so the refusal is not checked")
+            return
+        set_roots([library, readonly])
+        ok = yield from wait_count(len(shown_files) + 2)
+        require(ok, "the read-only library is listed")
+        yield from select_names(["ro"])
+        star_action.trigger()
+        yield ("sleep", SETTLE_MS)
+        text = message.text() if message is not None else ""
+        check(bool(text) and message.isVisible(), "a write to a read-only folder shows a message: %r" % text)
+        check(not os.path.exists(os.path.join(readonly, SIDECAR)), "and writes nothing")
+        check(not proxy().data(row_of("ro"), Qt.UserRole + ROLE_STAR), "and the star is not shown")
+        shot("m585-23-read-only.png")
+        set_roots([library])
+        yield from wait_count(len(shown_files) + 1)
+
     def drag_section():
         section("drag")
         m = proxy()
@@ -446,11 +604,13 @@ try:
         yield from listing_section()
         yield from filter_section()
         yield from live_section()
+        yield from edit_section()
         yield from drag_section()
         yield from grid_section()
         yield from small_section(split_name)
         set_roots([])
         os.chmod(locked, stat.S_IRWXU)
+        os.chmod(readonly, stat.S_IRWXU)
 
     run(steps())
 except Exception:

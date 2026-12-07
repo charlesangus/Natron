@@ -24,8 +24,12 @@
 
 #include "Gui/AssetGalleryPanel.h"
 
+#include <functional>
 #include <list>
+#include <map>
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <QtCore/QDir>
@@ -38,6 +42,7 @@
 #include <QtGui/QKeySequence>
 #include <QtGui/QMouseEvent>
 #include <QtGui/QShortcut>
+#include <QtWidgets/QAbstractItemView>
 #include <QtWidgets/QComboBox>
 #include <QtWidgets/QHBoxLayout>
 #include <QtWidgets/QLabel>
@@ -54,11 +59,13 @@
 
 #include "Engine/AppManager.h"
 #include "Engine/AssetGalleryScan.h"
+#include "Engine/AssetGallerySidecar.h"
 #include "Engine/Knob.h"
 #include "Engine/Settings.h"
 #include "Gui/AssetGalleryDelegate.h"
 #include "Gui/AssetGalleryModel.h"
 #include "Gui/AssetGalleryScanner.h"
+#include "Gui/AssetGalleryTagDialog.h"
 #include "Gui/Gui.h"
 #include "Gui/SequenceFileDialog.h"
 
@@ -124,8 +131,12 @@ struct AssetGalleryPanel::Implementation {
     QWidget* empty = nullptr;
     QListView* view = nullptr;
     QLabel* status = nullptr;
+    QLabel* message = nullptr;
+    QAction* starAction = nullptr;
+    QAction* editTagsAction = nullptr;
 
     QTimer publishTimer;
+    QTimer messageTimer;
     QString selectedRoot;
     bool collapsed = false;
 
@@ -153,6 +164,15 @@ struct AssetGalleryPanel::Implementation {
     void removeSelectedFolder();
     void saveState() const;
     void restoreState();
+    std::vector<int> selectedRows(const QModelIndex& extra = QModelIndex()) const;
+    bool allStarred(const std::vector<int>& rows) const;
+    void updateEditActions();
+    void toggleStar(const std::vector<int>& rows, bool starred);
+    void editTags();
+    void showContextMenu(const QPoint& pos);
+    void onStarClicked(const QModelIndex& proxyIndex);
+    bool applyEdit(const std::vector<int>& rows, const std::function<void(AssetGallerySidecar::Edit*)>& fill);
+    void showMessage(const QString& text);
 };
 
 void
@@ -355,9 +375,185 @@ AssetGalleryPanel::Implementation::buildBody()
     QObject::connect(view->verticalScrollBar(), &QScrollBar::valueChanged, panel, [this]() { model->invalidateThumbnailRequests(); });
     QObject::connect(filter, &QAbstractItemModel::layoutChanged, panel, [this]() { model->invalidateThumbnailRequests(); });
 
+    starAction = new QAction(QObject::tr("Star"), panel);
+    starAction->setObjectName(str("assetGalleryStarAction"));
+    starAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_B));
+    starAction->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    starAction->setToolTip(QObject::tr("Stars the selected assets, or removes the star when they all have one (Ctrl+B)."));
+    editTagsAction = new QAction(QObject::tr("Edit Tags…"), panel);
+    editTagsAction->setObjectName(str("assetGalleryEditTagsAction"));
+    editTagsAction->setToolTip(QObject::tr("Adds or removes tags on the selected assets."));
+    panel->addAction(starAction);
+    panel->addAction(editTagsAction);
+    view->setContextMenuPolicy(Qt::CustomContextMenu);
+    QObject::connect(starAction, &QAction::triggered, panel, [this]() {
+        const std::vector<int> rows = selectedRows();
+        toggleStar(rows, !allStarred(rows));
+    });
+    QObject::connect(editTagsAction, &QAction::triggered, panel, [this]() { editTags(); });
+    QObject::connect(view, &QWidget::customContextMenuRequested, panel, [this](const QPoint& pos) { showContextMenu(pos); });
+    QObject::connect(view->selectionModel(), &QItemSelectionModel::selectionChanged, panel, [this]() { updateEditActions(); });
+    QObject::connect(filter, &QAbstractItemModel::dataChanged, panel, [this](const QModelIndex&, const QModelIndex&, const QList<int>& roles) {
+        if (roles.isEmpty() || roles.contains(AssetGalleryModel::eRoleStar)) {
+            updateEditActions();
+        }
+    });
+    QObject::connect(filter, &QAbstractItemModel::modelReset, panel, [this]() { updateEditActions(); });
+    QObject::connect(delegate, &AssetGalleryDelegate::starClicked, panel, [this](const QModelIndex& index) { onStarClicked(index); });
+    updateEditActions();
+
     body = new QStackedLayout;
     body->addWidget(empty);
     body->addWidget(view);
+}
+
+std::vector<int>
+AssetGalleryPanel::Implementation::selectedRows(const QModelIndex& extra) const
+{
+    std::vector<int> rows;
+    std::set<std::pair<QString, QString>> seen;
+    const auto add = [&](const QModelIndex& proxyIndex) {
+        const int row = filter->mapToSource(proxyIndex).row();
+        if (row < 0) {
+            return;
+        }
+        if (seen.insert(std::make_pair(model->entryAt(row).root, model->sidecarKeyAt(row))).second) {
+            rows.push_back(row);
+        }
+    };
+    if (extra.isValid()) {
+        add(extra);
+
+        return rows;
+    }
+    for (const QModelIndex& index : view->selectionModel()->selectedIndexes()) {
+        add(index);
+    }
+
+    return rows;
+}
+
+bool
+AssetGalleryPanel::Implementation::allStarred(const std::vector<int>& rows) const
+{
+    for (int row : rows) {
+        if (!model->starAt(row)) {
+            return false;
+        }
+    }
+
+    return !rows.empty();
+}
+
+void
+AssetGalleryPanel::Implementation::updateEditActions()
+{
+    const std::vector<int> rows = selectedRows();
+    starAction->setText(allStarred(rows) ? QObject::tr("Unstar") : QObject::tr("Star"));
+    starAction->setEnabled(!rows.empty());
+    editTagsAction->setEnabled(!rows.empty());
+}
+
+void
+AssetGalleryPanel::Implementation::showMessage(const QString& text)
+{
+    message->setText(text);
+    message->setToolTip(text);
+    message->setVisible(!text.isEmpty());
+    panel->setProperty("natronAssetGalleryMessage", text);
+    if (text.isEmpty()) {
+        messageTimer.stop();
+    } else {
+        messageTimer.start();
+    }
+}
+
+bool
+AssetGalleryPanel::Implementation::applyEdit(const std::vector<int>& rows,
+                                             const std::function<void(AssetGallerySidecar::Edit*)>& fill)
+{
+    std::map<QString, AssetGallerySidecar::Edit> edits;
+    for (int row : rows) {
+        edits[model->entryAt(row).root].relPaths.push_back(model->sidecarKeyAt(row));
+    }
+    QStringList errors;
+    for (auto& rootEdit : edits) {
+        fill(&rootEdit.second);
+        QString error;
+        if (AssetGallerySidecar::apply(rootEdit.first, rootEdit.second, &error)) {
+            model->setSidecar(rootEdit.first, AssetGallerySidecar::load(rootEdit.first));
+        } else {
+            errors.push_back(error);
+        }
+    }
+    showMessage(errors.join(QLatin1Char('\n')));
+    updateEditActions();
+
+    return errors.isEmpty();
+}
+
+void
+AssetGalleryPanel::Implementation::toggleStar(const std::vector<int>& rows,
+                                              bool starred)
+{
+    if (rows.empty()) {
+        return;
+    }
+    applyEdit(rows, [starred](AssetGallerySidecar::Edit* edit) { edit->setStar = starred; });
+}
+
+void
+AssetGalleryPanel::Implementation::onStarClicked(const QModelIndex& proxyIndex)
+{
+    const int clicked = filter->mapToSource(proxyIndex).row();
+    if (clicked < 0) {
+        return;
+    }
+    const bool starred = !model->starAt(clicked);
+    const bool inSelection = view->selectionModel()->isSelected(proxyIndex);
+    toggleStar(selectedRows(inSelection ? QModelIndex() : proxyIndex), starred);
+}
+
+void
+AssetGalleryPanel::Implementation::editTags()
+{
+    const std::vector<int> rows = selectedRows();
+    if (rows.empty()) {
+        return;
+    }
+    std::vector<QStringList> assetTags;
+    for (int row : rows) {
+        assetTags.push_back(model->tagsAt(row));
+    }
+    AssetGalleryTagDialog* dialog = new AssetGalleryTagDialog(panel, model->allTags(), assetTags);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    QObject::connect(dialog, &QDialog::accepted, panel, [this, dialog, rows]() {
+        const QStringList added = dialog->addedTags();
+        const QStringList removed = dialog->removedTags();
+        if (added.isEmpty() && removed.isEmpty()) {
+            return;
+        }
+        applyEdit(rows, [&added, &removed](AssetGallerySidecar::Edit* edit) {
+            edit->addTags = added;
+            edit->removeTags = removed;
+        });
+    });
+    dialog->open();
+}
+
+void
+AssetGalleryPanel::Implementation::showContextMenu(const QPoint& pos)
+{
+    const QModelIndex under = view->indexAt(pos);
+    if (under.isValid() && !view->selectionModel()->isSelected(under)) {
+        view->setCurrentIndex(under);
+    }
+    updateEditActions();
+    QMenu menu(panel);
+    menu.setObjectName(str("assetGalleryContextMenu"));
+    menu.addAction(starAction);
+    menu.addAction(editTagsAction);
+    menu.exec(view->viewport()->mapToGlobal(pos));
 }
 
 void
@@ -660,6 +856,18 @@ AssetGalleryPanel::AssetGalleryPanel(Gui* gui)
     // A long error line must not set the panel's minimum width.
     _imp->status->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     layout->addWidget(_imp->status);
+
+    _imp->message = new QLabel(this);
+    _imp->message->setObjectName(str("assetGalleryMessage"));
+    _imp->message->setContentsMargins(4, 0, 4, 0);
+    _imp->message->setWordWrap(true);
+    _imp->message->setStyleSheet(str("color: #e08a7a;"));
+    _imp->message->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    _imp->message->hide();
+    layout->insertWidget(layout->indexOf(_imp->status), _imp->message);
+    _imp->messageTimer.setSingleShot(true);
+    _imp->messageTimer.setInterval(15000);
+    QObject::connect(&_imp->messageTimer, &QTimer::timeout, this, [this]() { _imp->showMessage(QString()); });
 
     _imp->restoreState();
 

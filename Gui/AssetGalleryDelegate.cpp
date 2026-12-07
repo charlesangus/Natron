@@ -30,6 +30,7 @@
 #include <QtCore/QDateTime>
 #include <QtCore/QLocale>
 #include <QtCore/QMetaType>
+#include <QtGui/QMouseEvent>
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
 #include <QtGui/QPixmap>
@@ -232,6 +233,24 @@ AssetGalleryDelegate::starRect(const QRect& rect) const
     const QRect thumbnail(rect.x() + (rect.width() - _iconSize) / 2, rect.y() + kMargin, _iconSize, _iconSize);
 
     return QRect(thumbnail.right() - side - 2, thumbnail.top() + 2, side, side);
+}
+
+bool
+AssetGalleryDelegate::editorEvent(QEvent* event,
+                                  QAbstractItemModel* model,
+                                  const QStyleOptionViewItem& option,
+                                  const QModelIndex& index)
+{
+    if (event->type() == QEvent::MouseButtonPress) {
+        const QMouseEvent* mouse = static_cast<const QMouseEvent*>(event);
+        if ((mouse->button() == Qt::LeftButton) && starRect(option.rect).adjusted(-3, -3, 3, 3).contains(mouse->position().toPoint())) {
+            Q_EMIT starClicked(index);
+
+            return true;
+        }
+    }
+
+    return QStyledItemDelegate::editorEvent(event, model, option, index);
 }
 
 void

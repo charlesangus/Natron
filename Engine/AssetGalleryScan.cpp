@@ -150,11 +150,13 @@ namespace {
                 const QFileInfo thumbnailInfo(dir.filePath(fileName));
                 if (thumbnailInfo.isFile()) {
                     component.thumbnailPath = thumbnailInfo.absoluteFilePath();
-                    component.mtime = std::max(component.mtime, modifiedMs(thumbnailInfo));
+                    component.thumbnailMtime = modifiedMs(thumbnailInfo);
+                    component.mtime = std::max(component.mtime, component.thumbnailMtime);
                     break;
                 }
             }
             const QString thumbnailPath = component.thumbnailPath;
+            const qint64 thumbnailMtime = component.thumbnailMtime;
             const QString componentRelPath = component.relPath;
             if (!add(std::move(component))) {
                 return false;
@@ -188,6 +190,7 @@ namespace {
                 layer.relPath = joinRel(joinRel(relDir, variantsName), fileName);
                 layer.componentRelPath = componentRelPath;
                 layer.thumbnailPath = thumbnailPath;
+                layer.thumbnailMtime = thumbnailMtime;
                 layer.mtime = modifiedMs(variantFile);
                 layer.size = variantFile.size();
                 if (!add(std::move(layer))) {
@@ -224,8 +227,10 @@ namespace {
                 entry.size = file.size();
                 for (const char* thumbnailSuffix : { "_thumbnail.png", "_thumbnail.jpg" }) {
                     const QString thumbnailName = stem + QString::fromLatin1(thumbnailSuffix);
-                    if (names.contains(thumbnailName) && QFileInfo(dir.filePath(thumbnailName)).isFile()) {
+                    const QFileInfo thumbnailInfo(dir.filePath(thumbnailName));
+                    if (names.contains(thumbnailName) && thumbnailInfo.isFile()) {
                         entry.thumbnailPath = dir.absoluteFilePath(thumbnailName);
+                        entry.thumbnailMtime = modifiedMs(thumbnailInfo);
                         break;
                     }
                 }

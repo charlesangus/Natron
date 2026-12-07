@@ -76,6 +76,14 @@ public:
     void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override;
     QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override;
 
+    // Takes a left press on the star, so the item is neither selected nor dragged by it.
+    bool editorEvent(QEvent* event, QAbstractItemModel* model, const QStyleOptionViewItem& option, const QModelIndex& index) override;
+
+Q_SIGNALS:
+
+    // The star of `index` was pressed.
+    void starClicked(const QModelIndex& index);
+
 private:
     void paintGrid(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const;
     void paintList(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const;

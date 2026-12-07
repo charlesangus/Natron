@@ -221,6 +221,7 @@ TEST(AssetGalleryThumbnails, PlainFileUsesSiblingThumbnailElsePlaceholder)
     rock.kind = AssetKind::File;
     rock.name = QStringLiteral("rock");
     rock.mtime = 1;
+    rock.thumbnailMtime = 1;
     rock.thumbnailPath = sibling;
     AssetEntry plain = rock;
     plain.relPath = QStringLiteral("plain.usd");
@@ -265,4 +266,43 @@ TEST(AssetGalleryThumbnails, PlainFileUsesSiblingThumbnailElsePlaceholder)
     EXPECT_NE(usd.toImage(), component.toImage());
     EXPECT_NE(usd.toImage(), loaded.toImage());
     EXPECT_EQ(quint64(1), model.thumbnails()->decodesQueued());
+}
+
+TEST(AssetGalleryThumbnails, SiblingThumbnailMtimeChangeReloads)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QString root = QDir(dir.path()).canonicalPath();
+    const QString sibling = writePng(dir, "rock_thumbnail.png", 32, 32, QColor(0, 200, 0));
+
+    AssetEntry rock;
+    rock.root = root;
+    rock.relPath = QStringLiteral("rock.usd");
+    rock.kind = AssetKind::File;
+    rock.name = QStringLiteral("rock");
+    rock.mtime = 1;
+    rock.thumbnailMtime = 10;
+    rock.thumbnailPath = sibling;
+
+    AssetGalleryModel model;
+    model.setRoots(QStringList(root));
+    std::vector<AssetEntry> first { rock };
+    model.addBatch(std::move(first));
+    model.setThumbnailSize(64);
+    const QModelIndex index = model.index(model.rowOfPath(root + QStringLiteral("/rock.usd")), 0);
+
+    QSignalSpy changed(&model, &QAbstractItemModel::dataChanged);
+    model.data(index, Qt::DecorationRole);
+    ASSERT_TRUE(changed.wait(kWaitMs));
+    EXPECT_EQ(200, centreColour(model.data(index, Qt::DecorationRole).value<QPixmap>()).green());
+
+    writePng(dir, "rock_thumbnail.png", 32, 32, QColor(0, 0, 200));
+    rock.thumbnailMtime = 20;
+    std::vector<AssetEntry> second { rock };
+    model.addBatch(std::move(second));
+    EXPECT_EQ(int(AssetGalleryThumbnails::eStateLoading), model.data(index, AssetGalleryModel::eRoleThumbnailState).toInt());
+    changed.clear();
+    ASSERT_TRUE(changed.wait(kWaitMs));
+    EXPECT_EQ(int(AssetGalleryThumbnails::eStateReady), model.data(index, AssetGalleryModel::eRoleThumbnailState).toInt());
+    EXPECT_EQ(200, centreColour(model.data(index, Qt::DecorationRole).value<QPixmap>()).blue());
 }

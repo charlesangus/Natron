@@ -48,7 +48,7 @@ bool
 sameListing(const AssetEntry& a,
             const AssetEntry& b)
 {
-    return (a.mtime == b.mtime) && (a.size == b.size) && (a.thumbnailPath == b.thumbnailPath) && (a.name == b.name)
+    return (a.mtime == b.mtime) && (a.thumbnailMtime == b.thumbnailMtime) && (a.size == b.size) && (a.thumbnailPath == b.thumbnailPath) && (a.name == b.name)
         && (a.kind == b.kind) && (a.componentRelPath == b.componentRelPath) && (a.variant == b.variant);
 }
 
@@ -372,7 +372,7 @@ AssetGalleryModel::thumbnailOf(int row) const
     Thumbnail result;
     result.state = AssetGalleryThumbnails::eStateLoading;
     if (!entry.thumbnailPath.isEmpty()) {
-        const AssetGalleryThumbnails::Lookup lookup = _thumbnails->request(entry.thumbnailPath, entry.mtime, _thumbnailBucket, r.absPath);
+        const AssetGalleryThumbnails::Lookup lookup = _thumbnails->request(entry.thumbnailPath, entry.thumbnailMtime, _thumbnailBucket, r.absPath);
         result.state = lookup.state;
         if (lookup.state == AssetGalleryThumbnails::eStateReady) {
             result.pixmap = lookup.pixmap;
@@ -431,7 +431,7 @@ AssetGalleryModel::data(const QModelIndex& index,
             lines.push_back(tr("Tags: %1").arg(tags.join(QString::fromUtf8(", "))));
         }
         if (!entry.thumbnailPath.isEmpty()) {
-            const AssetGalleryThumbnails::Lookup thumbnail = _thumbnails->peek(entry.thumbnailPath, entry.mtime, _thumbnailBucket);
+            const AssetGalleryThumbnails::Lookup thumbnail = _thumbnails->peek(entry.thumbnailPath, entry.thumbnailMtime, _thumbnailBucket);
             if (thumbnail.state == AssetGalleryThumbnails::eStateBroken) {
                 lines.push_back(tr("Thumbnail unreadable: %1").arg(thumbnail.error));
             }

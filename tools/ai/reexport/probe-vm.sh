@@ -12,9 +12,11 @@ SAM2_COMMIT=2b90b9f5ceec907a1c18123530e92e794ad901a4
 SAM2_URL=https://github.com/facebookresearch/sam2
 
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq
-# ncnn's wheel loads libvulkan.so.1 at run time; the NVIDIA driver only ships the ICD.
-apt-get install -y -qq ca-certificates curl git libvulkan1 >/dev/null
+if ! command -v curl >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1 || ! ldconfig -p | grep -q libvulkan.so.1; then
+    apt-get update -qq
+    # ncnn's wheel loads libvulkan.so.1 at run time; the NVIDIA driver only ships the ICD.
+    apt-get install -y -qq ca-certificates curl git libvulkan1 >/dev/null
+fi
 
 mkdir -p "$OUT" "$WORK"
 # onnxruntime 1.32 needs Python >= 3.11, newer than the image's system python, so uv supplies its own.

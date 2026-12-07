@@ -27,8 +27,10 @@ SEGNEXT_COMMIT=db045f6d6bab73029457e2ced4fec4a92cc69600
 SEGNEXT_URL=https://github.com/uncbiag/SegNext
 
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq
-apt-get install -y -qq ca-certificates curl git >/dev/null
+if ! command -v curl >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1; then
+    apt-get update -qq
+    apt-get install -y -qq ca-certificates curl git >/dev/null
+fi
 
 mkdir -p "$OUT" "$WORK"
 free -g | tee "$OUT/$PART-machine.txt"

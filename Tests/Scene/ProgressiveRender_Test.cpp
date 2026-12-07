@@ -97,6 +97,8 @@ namespace {
 const char* const kFixture = NATRON_TESTS_FIXTURES_DIR "/scene-cycles.usda";
 // /World/Glow, a 2-unit emissive card facing the camera ten units away, over nothing.
 const char* const kEmissionFixture = NATRON_TESTS_FIXTURES_DIR "/scene-cycles-emission.usda";
+// /World/Box under a material with parts Cycles cannot take, seen from /World/Cam.
+const char* const kRejectedFixture = NATRON_TESTS_FIXTURES_DIR "/scene-cycles-rejected.usda";
 const char* const kCamera = "/World/Cam";
 const int kSize = 32;
 const int kSamples = 256;
@@ -432,6 +434,74 @@ moonRayOrSkip()
     return false;
 }
 
+// /World/Smoke, a volume whose density and velocity fields come from volume-sphere.0001.vdb on frame
+// 1, a sphere left of centre, seen through /World/Cam.
+const char* const kVolumeFixture = NATRON_TESTS_FIXTURES_DIR "/scene-volume.usda";
+const int kVolumeSize = 64;
+
+// base, of the volume fixture, on a stage of timeCodesPerSecond, its camera's shutter open
+// halfShutter frames either side of the frame, and its fields on frame 1 from
+// volume-sphere-dilated.0001.vdb, whose velocity reaches past its density.
+ScenePayload
+volumeAt(const ScenePayload& base,
+         double timeCodesPerSecond,
+         double halfShutter,
+         U64 hash)
+{
+    char text[4096];
+    std::snprintf(text, sizeof(text),
+                  "#usda 1.0\n"
+                  "(\n"
+                  "    timeCodesPerSecond = %g\n"
+                  ")\n"
+                  "over \"World\"\n"
+                  "{\n"
+                  "    over \"Cam\"\n"
+                  "    {\n"
+                  "        double shutter:close = %g\n"
+                  "        double shutter:open = %g\n"
+                  "    }\n"
+                  "    over \"Smoke\"\n"
+                  "    {\n"
+                  "        over \"density\"\n"
+                  "        {\n"
+                  "            asset filePath.timeSamples = { 1: @" NATRON_TESTS_FIXTURES_DIR "/volume-sphere-dilated.0001.vdb@ }\n"
+                  "        }\n"
+                  "        over \"velocity\"\n"
+                  "        {\n"
+                  "            asset filePath.timeSamples = { 1: @" NATRON_TESTS_FIXTURES_DIR "/volume-sphere-dilated.0001.vdb@ }\n"
+                  "        }\n"
+                  "    }\n"
+                  "}\n",
+                  timeCodesPerSecond, halfShutter, -halfShutter);
+    PXR_NS::SdfLayerRefPtr layer = SceneOps::createNodeLayer("ProgressiveRenderTestVolume");
+    if (!layer->ImportFromString(text)) {
+        ADD_FAILURE() << "the volume overrides do not parse";
+
+        return base;
+    }
+
+    return SceneOps::appendLayer(base, layer, hash);
+}
+
+// The mean of the red, green and blue of a volume frame just right of the frame 1 sphere, where its
+// velocity blurs it over the card behind.
+float
+trailOf(const ProgressiveRender::Frame& frame)
+{
+    float sum = 0.f;
+    int count = 0;
+    for (int y = frame.height / 2 - 2; y <= frame.height / 2 + 2; ++y) {
+        for (int x = 31; x <= 34; ++x) {
+            const PXR_NS::GfVec4f pixel = pixelOf(frame, x, y);
+            sum += pixel[0] + pixel[1] + pixel[2];
+            count += 3;
+        }
+    }
+
+    return sum / (float)count;
+}
+
 long long
 millisecondsSince(const std::chrono::steady_clock::time_point& from)
 {
@@ -457,6 +527,7 @@ protected:
     virtual void TearDown() OVERRIDE
     {
         _watchdog.setPhase("teardown");
+        HydraRender::setMoonRayEngineNeverReadyForTests(false);
         ProgressiveRender::setPassHook(std::function<void()>());
         ProgressiveRender::setSnapshotHook(std::function<void()>());
         hold(false);
@@ -899,6 +970,7 @@ TEST_F(ProgressiveRenderTest, RefinesToTheCapAndStops)
     std::vector<std::shared_ptr<const ProgressiveRender::Frame>> frames;
     ASSERT_TRUE(collectUntilDone(0, &frames));
     ASSERT_FALSE(frames.empty());
+    EXPECT_TRUE(_render->getStatus().warning.empty()) << _render->getStatus().warning;
 
     EXPECT_EQ(kSamples, _render->getMaxSamples());
     std::cout << "[   NOTE   ] samples per frame:";
@@ -970,6 +1042,24 @@ TEST_F(ProgressiveRenderTest, FramesAreSceneLinearWithTheirAlpha)
     EXPECT_NEAR(0.f, corner[3], 1e-3f);
     for (int c = 0; c < 3; ++c) {
         EXPECT_NEAR(0.f, corner[c], 1e-3f) << "channel " << c;
+    }
+}
+
+// What Cycles cannot take of the scene reaches the status the view shows, naming the material and
+// its parts, while the rest renders.
+TEST_F(ProgressiveRenderTest, WhatCyclesRejectsReachesTheStatus)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    ASSERT_TRUE(start(std::map<std::string, PXR_NS::VtValue>(), kRenderDelegateCyclesId, kRejectedFixture));
+    std::vector<std::shared_ptr<const ProgressiveRender::Frame>> frames;
+    ASSERT_TRUE(collectUntilDone(0, &frames));
+    ASSERT_FALSE(frames.empty());
+    const std::string warning = _render->getStatus().warning;
+    for (const char* part : { "/World/Looks/Bad", "not_a_socket", "cycles_no_such_node" }) {
+        EXPECT_NE(std::string::npos, warning.find(part)) << "the status does not name " << part << ":\n"
+                                                         << warning;
     }
 }
 
@@ -2574,6 +2664,27 @@ TEST_F(ProgressiveRenderTest, AMoonRaySessionThatStopsAnsweringIsMadeAgainOnceTh
     EXPECT_TRUE(stopper.continueAndReap()) << "a stopped render process outlived its session";
 }
 
+// A MoonRay session whose engine never comes ready is made again once after the engine bound, and
+// when the next one never comes ready either the render fails and says so, without waiting out the
+// startup bound meant for heavy scenes.
+TEST_F(ProgressiveRenderTest, AMoonRayEngineThatNeverComesReadyIsMadeAgainOnceThenFails)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    const ScopedEnv engineStallBound("NATRON_DELEGATE_ENGINE_STALL_S", "2");
+    const ScopedEnv stallBound("NATRON_DELEGATE_STALL_S", "600");
+    const ScopedEnv startupStallBound("NATRON_DELEGATE_STARTUP_STALL_S", "600");
+    HydraRender::setMoonRayEngineNeverReadyForTests(true);
+    ASSERT_TRUE(start(std::map<std::string, PXR_NS::VtValue>(), kMoonRayRendererId));
+
+    ASSERT_TRUE(waitUntil([this]() { return !_render->getStatus().error.empty(); }, "the render's failure"));
+    const ProgressiveRender::Status status = _render->getStatus();
+    EXPECT_NE(std::string::npos, status.error.find("never came ready")) << status.error;
+    EXPECT_EQ(1u, status.stallRemakes);
+    EXPECT_FALSE(status.converged);
+}
+
 // A pass waiting on a texture export stops waiting when a change makes its engine again, and the
 // render goes on with a new engine, which asks for the texture afresh.
 TEST_F(ProgressiveRenderTest, AnEngineChangeCutsTheTextureExportThePassWaitsOn)
@@ -2656,4 +2767,46 @@ TEST_F(ProgressiveRenderTest, AnEngineChangeCutsTheTextureExportThePassWaitsOn)
     preparing.join();
     CountingTestRegistry::reset();
     EXPECT_TRUE(started) << "the source never started rendering";
+}
+
+// A live edit of the stage's rate reaches Cycles: the delegate reads the rate only as its engine
+// populates, so an engine that went on would blur the volume's velocity at the old rate. A shutter
+// of the same time codes at 48 a second lasts half as long as at 24, and blurs the volume less.
+TEST_F(ProgressiveRenderTest, ALiveStageRateEditChangesTheVolumesBlur)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    HydraRender::setRendererSettings(kRenderDelegateCyclesId, fixedSampling(16));
+    ASSERT_TRUE(start(std::map<std::string, PXR_NS::VtValue>(), kRenderDelegateCyclesId, kVolumeFixture));
+    PXR_NS::UsdGeomCamera camera(_stage->getStage()->GetPrimAtPath(PXR_NS::SdfPath(kCamera)));
+    _view.camera = PXR_NS::SdfPath(kCamera);
+    _view.time = PXR_NS::UsdTimeCode(1.);
+    _view.frustum = camera.GetCamera(_view.time).GetFrustum();
+    _view.width = kVolumeSize;
+    _view.height = kVolumeSize;
+    _render->setView(_view);
+    _render->setMaxSamples(16);
+
+    std::size_t mark = publishedCount();
+    sync(volumeAt(_base, 24., 0., 0x5711ULL));
+    const std::shared_ptr<const ProgressiveRender::Frame> still = lastWhenDone(mark);
+    ASSERT_TRUE(bool(still));
+    mark = publishedCount();
+    sync(volumeAt(_base, 24., 0.25, 0x2424ULL));
+    const std::shared_ptr<const ProgressiveRender::Frame> at24 = lastWhenDone(mark);
+    ASSERT_TRUE(bool(at24));
+    const U64 builds = HydraRender::getEngineBuildCount();
+    mark = publishedCount();
+    sync(volumeAt(_base, 48., 0.25, 0x4848ULL));
+    const std::shared_ptr<const ProgressiveRender::Frame> at48 = lastWhenDone(mark);
+    ASSERT_TRUE(bool(at48));
+
+    const float stillTrail = trailOf(*still);
+    const float darkened24 = stillTrail - trailOf(*at24);
+    const float darkened48 = stillTrail - trailOf(*at48);
+    ASSERT_GT(darkened24, 0.05f * stillTrail) << "the 24 a second shutter does not blur, still " << stillTrail << describeStatus();
+    EXPECT_LT(darkened48, 0.8f * darkened24) << "the edit to 48 a second blurs as far as 24 did" << describeStatus();
+    EXPECT_GT(HydraRender::getEngineBuildCount(), builds) << "the rate edit did not make the engine again";
+    EXPECT_EQ(0u, _render->getStatus().mismatchRemakes) << describeStatus();
 }

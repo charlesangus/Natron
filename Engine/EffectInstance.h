@@ -1250,6 +1250,14 @@ public:
     ParallelRenderArgsPtr getFrameArgs() const;
 
     /**
+     * @brief The render request of the frame the calling thread renders this effect for when it lets
+     * a progressive renderer return a partial frame (AbortableRenderInfo::acceptsRefinement()), else
+     * null. An effect that returns one says so with markRefining(getNode().get()), which keeps its
+     * output, and the outputs downstream of it, out of the image cache.
+     **/
+    AbortableRenderInfoPtr getRefinementInfo() const WARN_UNUSED_RETURN;
+
+    /**
      * @brief The hash of the frame args the calling thread renders this effect under that carry no
      * render context: the one evaluateGeometry() mixes a context's key into for the cache key, and
      * the one onNodeHashChanged() reports in. getHash() when the thread has no frame args.
@@ -1678,6 +1686,16 @@ public:
      * @brief Same as above, sharing the memo across calls so that evaluating many nodes of one graph visits each node once.
      **/
     bool isFrameVaryingOrAnimated_Recursive(std::map<const EffectInstance*, bool>* memo) const;
+
+    /**
+     * @brief Whether the output stays the same at every frame however the inputs vary, because
+     * the effect reads its inputs at a fixed frame. isFrameVaryingOrAnimated_Recursive() then
+     * looks at this node's own animation and metadata only, not at its inputs.
+     **/
+    virtual bool isOutputTimeInvariantWhateverInputs() const
+    {
+        return false;
+    }
 
     ///////////////////////End Metadatas related////////////////////////
 
@@ -3074,6 +3092,12 @@ public:
      * @brief Called everytimes an input connection is changed
      **/
     virtual void onInputChanged(int inputNo);
+
+    /**
+     * @brief Called every time an input connection is changed, including while a project or node
+     * tree is loading, when onInputChanged() is not called.
+     **/
+    virtual void onInputConnectionChanged(int /*inputNo*/) { }
 
     /**
      * @brief Called when deleting the node named sourceName left input inputNo empty. Disconnecting

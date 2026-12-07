@@ -31,6 +31,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstdlib>
 #include <deque>
 #include <fstream>
 #include <iterator>
@@ -13334,6 +13335,9 @@ struct SceneViewport::Implementation {
 
     // Whether the framebuffer holds a frame of a scene, which a composing status can stay out of.
     bool presentedScene = false;
+    // Presents recorded for scripts, newest last; the cap bounds what the property carries.
+    unsigned long long presentCount = 0;
+    std::deque<QVariant> presentRecords;
     // Whether the latest request edits the stack already asked for, as a knob drag upstream does.
     bool composesInPlace = false;
 
@@ -14922,6 +14926,44 @@ SceneViewport::noteBlankPaint()
 }
 
 void
+SceneViewport::notePresent(const char* branch)
+{
+    // A readback stalls the GPU, so only a test that asks for the records pays for it. Read at each
+    // present, not once, because a GUI script sets it after the application has started.
+    if (!qEnvironmentVariableIsSet("NATRON_SCENE_RECORD_PRESENTS")) {
+        return;
+    }
+    constexpr int kRecordCap = 2000;
+    constexpr int kTolerance = 4;
+    const qreal dpr = devicePixelRatio();
+    const int w = int(width() * dpr);
+    const int h = int(height() * dpr);
+    if ((w <= 0) || (h <= 0)) {
+        return;
+    }
+    std::vector<unsigned char> pixels(size_t(w) * size_t(h) * 4);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, defaultFramebufferObject());
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    // The frame's own bottom-left corner stands for its background, so a frame of any one colour
+    // reads as all background, whichever colour that is.
+    size_t background = 0;
+    for (size_t i = 0; i < pixels.size(); i += 4) {
+        if ((std::abs(int(pixels[i]) - int(pixels[0])) <= kTolerance) && (std::abs(int(pixels[i + 1]) - int(pixels[1])) <= kTolerance) && (std::abs(int(pixels[i + 2]) - int(pixels[2])) <= kTolerance)) {
+            ++background;
+        }
+    }
+    Implementation* imp = _imp.get();
+    ++imp->presentCount;
+    imp->presentRecords.push_back(QVariantList { QVariant::fromValue<qulonglong>(imp->presentCount), QString::fromUtf8(branch), double(background) / (double(w) * double(h)), epochMs() });
+    while (imp->presentRecords.size() > size_t(kRecordCap)) {
+        imp->presentRecords.pop_front();
+    }
+    setProperty("natronScenePresentCount", QVariant::fromValue<qulonglong>(imp->presentCount));
+    setProperty("natronScenePresents", QVariant(QVariantList(imp->presentRecords.begin(), imp->presentRecords.end())));
+}
+
+void
 SceneViewport::paintComposingStatus()
 {
     if (!_imp->presentedScene) {
@@ -14930,6 +14972,7 @@ SceneViewport::paintComposingStatus()
         _imp->renderer.getBackgroundColor(background);
         glClearColor(background[0], background[1], background[2], 1.f);
         glClear(GL_COLOR_BUFFER_BIT);
+        notePresent("blank");
     }
     setProperty("natronSceneComposingPaints", QVariant::fromValue<qulonglong>(property("natronSceneComposingPaints").toULongLong() + 1));
     const QString text = tr("Composing scene...");
@@ -18826,6 +18869,7 @@ SceneViewport::paintGL()
         _imp->renderer.getBackgroundColor(background);
         glClearColor(background[0], background[1], background[2], 1.f);
         glClear(GL_COLOR_BUFFER_BIT);
+        notePresent("blank");
 
         return;
     }
@@ -18933,6 +18977,7 @@ SceneViewport::paintGL()
         const GLuint fbo = defaultFramebufferObject();
         if (imp->frontFrame && !blank && !standInShown) {
             imp->presentRenderTarget(fbo, w, h);
+            notePresent(fresh ? "fresh" : "reuse");
             status = imp->frontFrame->status;
             newStormFrame = bool(fresh);
         } else {
@@ -18948,6 +18993,7 @@ SceneViewport::paintGL()
             glClearColor(background[0], background[1], background[2], 1.f);
             glClearDepth(1.);
             glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            notePresent(standInShown ? "standin" : "clear");
             status = SceneViewportRenderer::eRenderStatusDone;
         }
         if (imp->renderer.hasScene() && imp->renderer.getRendererError().empty()) {

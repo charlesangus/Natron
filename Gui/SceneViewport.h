@@ -2441,6 +2441,7 @@ private:
     // Draws the composing status over what the framebuffer has, or the background if it has no scene.
     void paintComposingStatus();
     void noteBlankPaint();
+    void notePresent(const char* branch);
 
     // What keeps the frame shown from being the frame of the view's state, eStaleWorkNone when it is.
     enum StaleWorkEnum {

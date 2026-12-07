@@ -33,6 +33,7 @@
 #include <thread>
 
 #include "Engine/Ai/NcnnBackend.h"
+#include "Engine/Ai/OpenVinoBackend.h"
 #include "Engine/Ai/OrtLoader.h"
 #include "Engine/AppManager.h"
 #include "Engine/Settings.h"
@@ -214,11 +215,22 @@ InferenceBackend::ncnn()
     return enabledSettings() ? *enabled : *disabled;
 }
 
+std::shared_ptr<const InferenceBackend>
+InferenceBackend::openvino()
+{
+    // Never destroyed, like ncnn()'s backends, for the sessions the cache keeps until exit.
+    static const std::shared_ptr<const InferenceBackend>* const disabled = new std::shared_ptr<const InferenceBackend>(std::make_shared<OpenVinoBackend>(disabledReason()));
+    static const std::shared_ptr<const InferenceBackend>* const enabled = new std::shared_ptr<const InferenceBackend>(std::make_shared<OpenVinoBackend>());
+
+    return enabledSettings() ? *enabled : *disabled;
+}
+
 void
 InferenceBackend::shutdown()
 {
     InferenceSession::clearCache();
     NcnnBackend::releaseGpu();
+    OpenVinoBackend::releaseCore();
 }
 
 std::shared_ptr<const InferenceBackend>

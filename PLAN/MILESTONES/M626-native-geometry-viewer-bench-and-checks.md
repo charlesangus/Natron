@@ -39,7 +39,14 @@ Last member of F41 - Native Geometry Scene Index. Prove the cutover: no flash fr
   - verify: the trivial scene reports well above 30 fps; `million_copy_orbit` after the cutover orbits at ≥30 fps on a cloud RTX 3090 (user target, 2026-11-30); numbers in `## Decisions`.
   - size: M
 
+- [ ] M626.P1.T5 — Publish dirtied locators so the bench can prove points-only steps
+  - files: `Engine/Nodes/Geometry/GeoSceneIndex.cpp` (dirty notices), `Gui/SceneViewport.cpp` (property publishing), `tools/bench/geo_viewer_drag_bench.py`
+  - approach: count the dirty locators the native scene index sends, keyed by locator (e.g. `primvars/points`, `xform`, topology, other), cheaply enough to stay on in release, and publish the counts as a viewer property next to `natronGeoIndexAdded`; the bench reads them per step and reports whether points-only steps sent only `primvars/points`.
+  - verify: a unit test that a points-only update of a served mesh dirties only `primvars/points`, and the bench table shows the locator counts.
+  - size: M
+
 **Verification gate:** M626.P1.T1 and T2 pass under Xvfb and in the remote GUI checks. The bench shows p95 step-to-screen is never worse than main at any size and clearly faster at 1M points and above, and points-only steps send only `primvars/points` dirties, with no resync. Bench table, coverage results and screenshots go to the user at F41 - Native Geometry Scene Index's UAT.
 
 ## Decisions
 - 2026-11-26 — Perf bar (user): faster on heavy, never slower. An absolute fps target was rejected as a guess before measurement.
+- 2026-12-07 (natron-executor-4): no viewer property names the dirtied locators, so the bench could not show that points-only steps send only `primvars/points` dirties. Added T5 to publish locator counts.

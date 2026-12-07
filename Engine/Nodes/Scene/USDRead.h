@@ -92,6 +92,7 @@ public:
         .grouping = PLUGIN_GROUP_USD_IO,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/USDRead.png",
         .isWriter = false,
         .outputKind = eDataKindScene,
     };

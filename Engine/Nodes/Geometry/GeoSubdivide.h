@@ -113,9 +113,10 @@ public:
                        "triangles, or Bilinear to split faces without smoothing. Point and vertex attributes, uv "
                        "included, are interpolated across the new faces, which keep their parent's primitive "
                        "attributes and groups.",
-        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .grouping = PLUGIN_GROUP_GEOMETRY_MODIFY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/GeoSubdivide.png",
         .isWriter = false,
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,

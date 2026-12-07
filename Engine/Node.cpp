@@ -7305,7 +7305,7 @@ Node::domainCategoryFromGrouping(const std::list<std::string>& grouping,
 
         return true;
     }
-    if (major == PLUGIN_GROUP_GEOMETRY) {
+    if (major == PLUGIN_GROUP_GEOMETRY_ROOT) {
         *category = eNodeCategoryNative3D;
 
         return true;

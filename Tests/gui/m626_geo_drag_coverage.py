@@ -13,13 +13,14 @@ changes with a short wait after each, as a slider drag is (see m559_geo_drag_kee
 
 A drag fails when:
   - a frame presented during it, or while it settles, is a clear or blank paint;
-  - the background fraction of any such frame is outside the band the frame before the drag and the
-    frame after it span, so a frame that is all background or a partial one is out of it;
-  - fewer than MIN_PRESENTS frames were recorded, so the check saw nothing;
+  - the geometry coverage g (1 - background fraction) of any such frame is outside the band the frames
+    before and after the drag span, widened by a relative slack, so an all-background frame (g = 0) is
+    out of it however sparse the scene, and so is a partial one;
+  - fewer than MIN_FRESH of its frames were fresh, so a drag that only reused the old frame passes nothing;
   - the view does not end on the final value: the published natronGeoBounds are not those of the final translate,
     or the frame it settles on differs in coverage from the one the final value renders when set
     again from outside the drag.
-Every frame recorded for the drag is written to results.txt on failure.
+Every frame recorded for the drag is written to results.txt, pass or fail.
 """
 import os
 import sys
@@ -34,20 +35,26 @@ SETTLE_MS = 700
 STEP_MS = 40
 STEPS = 30
 CUBE = 2
-MARGIN = 0.02
-MIN_PRESENTS = 3
+LOW_FACTOR = 0.6
+HIGH_FACTOR = 1.0 / LOW_FACTOR
+G_NOISE = 0.005
+MIN_FRESH = STEPS // 3
 SAME_FRAME_TOL = 0.005
 BOUNDS_TOL = 1e-3
 TRANSLATE_START = (0.0, 0.0, 0.0)
 TRANSLATE_END = (0.6, 0.3, 0.0)
 COUNT_START = 100
 COUNT_END = 800
-PSCALE_FIXED = 0.02
-PSCALE_START = 0.02
-PSCALE_END = 0.05
+PSCALE_FIXED = 0.05
+PSCALE_START = 0.04
+PSCALE_END = 0.09
 SCATTER_COUNT = 200
 
 try:
+    from PySide6.QtTest import QTest
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+
     from guitest import check, finish, plugin_problem, report, require, run, section, shot, viewer_up, widgets_of
 
     def make(plugin_id, name, x, y):
@@ -110,6 +117,14 @@ try:
         yield ("sleep", SETTLE_MS)
         return ok
 
+    def frame_all():
+        v = view()
+        v.activateWindow()
+        v.setFocus()
+        QApplication.processEvents()
+        QTest.keyClick(v, Qt.Key_A, Qt.NoModifier)
+        QApplication.processEvents()
+
     def show(node):
         viewer.disconnectInput(0)
         require(viewer.connectInput(0, node), "connect the Viewer to " + node.getScriptName())
@@ -137,27 +152,37 @@ try:
         check(ok, label + ": the view settles with no error (%r)" % (prop("natronSceneError"),))
         after = last_record()
         window = [r for r in records() if r[0] > first]
-        lo = min(before[2], after[2]) - MARGIN
-        hi = max(before[2], after[2]) + MARGIN
+        g_before = 1.0 - before[2]
+        g_after = 1.0 - after[2]
+        lo = min(g_before, g_after) * LOW_FACTOR - G_NOISE
+        hi = max(g_before, g_after) * HIGH_FACTOR + G_NOISE
+
+        def inside(r):
+            return lo <= 1.0 - r[2] <= hi
+
+        branches = {}
+        for r in window:
+            branches[r[1]] = branches.get(r[1], 0) + 1
+        fresh = branches.get("fresh", 0)
         cleared = [r for r in window if r[1] in ("clear", "blank")]
-        outside = [r for r in window if not (lo <= r[2] <= hi)]
+        outside = [r for r in window if not inside(r)]
         problems = []
-        if len(window) < MIN_PRESENTS:
-            problems.append("only %d frames presented" % len(window))
+        if fresh < MIN_FRESH:
+            problems.append("only %d fresh frames presented, need %d" % (fresh, MIN_FRESH))
         if cleared:
             problems.append("%d frames were cleared to the background" % len(cleared))
         if outside:
-            problems.append("%d frames have a background fraction outside [%.3f, %.3f]" % (len(outside), lo, hi))
+            problems.append("%d frames have coverage outside [%.4f, %.4f]" % (len(outside), lo, hi))
         reason = final_ok()
         if reason:
             problems.append(reason)
-        ok = check(not problems, "%s: no grey or partial frame presented, and the drag ends on its final value%s"
-                   % (label, (" (" + "; ".join(problems) + ")") if problems else ""))
-        if not ok:
-            report("NOTE %s: before %r, after %r, %d frames presented" % (label, before, after, len(window)))
-            for r in window:
-                report("NOTE %s: frame %d branch %s background %.4f at %.1f%s" % (
-                    label, r[0], r[1], r[2], r[3], "  <- OUT OF BAND" if not (lo <= r[2] <= hi) else ""))
+        check(not problems, "%s: no grey or partial frame presented, and the drag ends on its final value%s"
+              % (label, (" (" + "; ".join(problems) + ")") if problems else ""))
+        report("NOTE %s: before %r, after %r, %d frames presented, branches %r, coverage band [%.4f, %.4f]" % (
+            label, before, after, len(window), branches, lo, hi))
+        for r in window:
+            report("NOTE %s: frame %d branch %s background %.4f coverage %.4f at %.1f%s" % (
+                label, r[0], r[1], r[2], 1.0 - r[2], r[3], "" if inside(r) else "  <- OUT OF BAND"))
         shot("m626-" + label + ".png")
         return after
 
@@ -190,6 +215,8 @@ try:
 
         yield from show(scatter)
         translate.set(*TRANSLATE_START)
+        yield from settle()
+        frame_all()
         yield from settle()
 
         counts = [int(COUNT_START + (COUNT_END - COUNT_START) * k / STEPS) for k in range(1, STEPS + 1)]

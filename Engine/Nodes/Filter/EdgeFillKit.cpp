@@ -196,6 +196,18 @@ EdgeFillKnobs::bind(const KnobHolder* holder)
 }
 
 bool
+EdgeFillKnobs::isEdgeMaskPlane(EffectInstance& effect,
+                               int sourceInput,
+                               double time,
+                               ViewIdx view,
+                               const ImageLayerDesc& plane) const
+{
+    ImageLayerDesc maskLayer;
+
+    return !plane.isColorLayer() && resolveEdgeMaskLayer(effect, sourceInput, time, view, &maskLayer) && (maskLayer.getLayerID() == plane.getLayerID());
+}
+
+bool
 EdgeFillKnobs::resolveEdgeMaskLayer(EffectInstance& effect,
                                     int sourceInput,
                                     double time,
@@ -696,7 +708,23 @@ sourceColourLayer(EffectInstance& effect,
         return true;
     }
     EffectInstance::ComponentsNeededMapPtr needed;
-    if (!effect.getThreadLocalNeededComponents(&needed) || !needed) {
+    if (!effect.getThreadLocalNeededComponents(&needed)) {
+        // Outside a render action the resolve above names the layer knob's selection, the edge
+        // mask layer say; a render plans the input's metadata colour layer beside it.
+        ImageLayerDesc metadataLayer;
+        ImageLayerDesc pairedLayer;
+        const NodeMetadataConstPtr metadata = effect.getRenderMetadata(time, view);
+        if (metadata) {
+            EffectInstance::getLayersFromMetadata(*metadata, sourceInput, &metadataLayer, &pairedLayer);
+        }
+        if ((metadataLayer.getNumComponents() < 1) || !metadataLayer.isColorLayer()) {
+            return false;
+        }
+        *layer = metadataLayer;
+
+        return true;
+    }
+    if (!needed) {
         return false;
     }
     const EffectInstance::ComponentsNeededMap::const_iterator found = needed->find(sourceInput);
@@ -721,24 +749,8 @@ inputColourLayer(const EffectInstance& effect,
                  ViewIdx view,
                  ImageLayerDesc* layer)
 {
-    if ((inputNb < 0) || !effect.getInput(inputNb)) {
-        return false;
-    }
-    ImageLayerDesc metadataLayer;
-    ImageLayerDesc pairedLayer;
-    const NodeMetadataConstPtr metadata = effect.getRenderMetadata(time, view);
-    if (metadata) {
-        EffectInstance::getLayersFromMetadata(*metadata, inputNb, &metadataLayer, &pairedLayer);
-    }
-    if (metadataLayer.getNumComponents() < 1) {
-        metadataLayer = ImageLayerDesc::getRGBAComponents();
-    }
-    if (!metadataLayer.isColorLayer()) {
-        return false;
-    }
-    *layer = metadataLayer;
-
-    return true;
+    // Resolving only reads knobs, the inputs' layers and the thread's render state.
+    return sourceColourLayer(const_cast<EffectInstance&>(effect), inputNb, time, view, layer);
 }
 
 std::shared_ptr<const EdgeFillMatte>

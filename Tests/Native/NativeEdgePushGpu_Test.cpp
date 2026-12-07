@@ -81,11 +81,18 @@ const RectI kSourceExtent(kSourceX, kSourceY, kSourceX + kParitySourceWidth, kSo
 const RectI kFormatExtent(0, 0, kSourceX + kParitySourceWidth, kSourceY + kParitySourceHeight);
 
 const char kEdgeMaskLayerID[] = "edge";
+const char kWideEdgeMaskLayerID[] = "edge4";
 
 ImageLayerDesc
 edgeMaskDesc()
 {
     return ImageLayerDesc(kEdgeMaskLayerID, std::vector<std::string>(1, "mask"));
+}
+
+ImageLayerDesc
+wideEdgeMaskDesc()
+{
+    return ImageLayerDesc(kWideEdgeMaskLayerID, std::vector<std::string>({ "m0", "m1", "m2", "m3" }));
 }
 
 GpuQuery
@@ -158,11 +165,11 @@ protected:
         return node ? dynamic_cast<StagedImageEffect*>(node->getEffectInstance().get()) : NULL;
     }
 
-    void addMaskLayer()
+    void addMaskLayer(const ImageLayerDesc& desc = edgeMaskDesc())
     {
         std::string error;
 
-        ASSERT_EQ(LayerRegistry::eAddResultAdded, getApp()->getProject()->addLayer(edgeMaskDesc(), LayerRegistryEntry::eOriginUser, &error)) << error;
+        ASSERT_EQ(LayerRegistry::eAddResultAdded, getApp()->getProject()->addLayer(desc, LayerRegistryEntry::eOriginUser, &error)) << error;
     }
 
     void setMaskLayer(const NodePtr& node,
@@ -240,6 +247,41 @@ protected:
         mapping->setSource(1, 1, colour ? ShuffleSource::makeInput(1, 0) : ShuffleSource::makeZero());
         mapping->setSource(1, 2, colour ? ShuffleSource::makeInput(1, 1) : ShuffleSource::makeZero());
         mapping->setSource(1, 3, colour ? ShuffleSource::makeInput(1, 3) : ShuffleSource::makeZero());
+
+        return shuffle;
+    }
+
+    // A Shuffle on the CPU writing the first nChannels channels of node's layerID to red, green,
+    // blue and alpha, zero past them; node is asked for that plane alone.
+    NodePtr makeLayerReader(const NodePtr& node,
+                            const std::string& layerID,
+                            int nChannels)
+    {
+        NodePtr shuffle = createNode(QString::fromUtf8(PLUGINID_NATRON_SHUFFLE));
+
+        EXPECT_TRUE(bool(shuffle));
+        if (!shuffle) {
+            return NodePtr();
+        }
+        connectNodes(node, shuffle, Shuffle::eInputMain, true);
+        const char* knobs[] = { kShuffleParamIn1, kShuffleParamIn2, kShuffleParamOut1, kShuffleParamOut2 };
+        const std::string layers[] = { layerID, std::string(), kNatronColorViewRGBA, std::string() };
+        for (int i = 0; i < 4; ++i) {
+            KnobLayerSelectPtr knob = std::dynamic_pointer_cast<KnobLayerSelect>(shuffle->getKnobByName(knobs[i]));
+            EXPECT_TRUE(bool(knob)) << knobs[i];
+            if (!knob) {
+                return NodePtr();
+            }
+            knob->setLayer(layers[i]);
+        }
+        KnobShuffleMapPtr mapping = std::dynamic_pointer_cast<KnobShuffleMap>(shuffle->getKnobByName(kShuffleParamMapping));
+        EXPECT_TRUE(bool(mapping));
+        if (!mapping) {
+            return NodePtr();
+        }
+        for (int c = 0; c < 4; ++c) {
+            mapping->setSource(1, c, (c < nChannels) ? ShuffleSource::makeInput(1, c) : ShuffleSource::makeZero());
+        }
 
         return shuffle;
     }
@@ -612,6 +654,9 @@ TEST_F(NativeEdgePushGpuTest, MaskPlaneMatchesTheCpu)
     setMaskLayer(node, kEdgeMaskLayerID);
     NodePtr reader = makeMaskReader(node, true);
     ASSERT_TRUE(bool(reader));
+    // Asked for the mask alone, the node's only GPU task is the mask's.
+    NodePtr maskReader = makeMaskReader(node, false);
+    ASSERT_TRUE(bool(maskReader));
 
     for (const char* extent : { kEdgeFillExtentSourceRoD, kEdgeFillExtentSourceRoDAndFormat }) {
         ASSERT_TRUE(setKnobValue(node, kEdgeFillParamFillExtent, std::string(extent)));
@@ -620,7 +665,15 @@ TEST_F(NativeEdgePushGpuTest, MaskPlaneMatchesTheCpu)
                                     kEdgeFillMatteInvertedLuminance, kEdgeFillMatteAlpha, kEdgeFillMatteInvertedAlpha }) {
             ASSERT_TRUE(setKnobValue(node, kEdgeFillParamMatte, std::string(option)));
             const std::string name = std::string(extent) + ", " + option;
+            const std::vector<float> alone = expectMaskParity(std::vector<NodePtr>({ source, matte, node }), node, maskReader, window, name + ", mask alone");
             const std::vector<float> gpu = expectMaskParity(std::vector<NodePtr>({ source, matte, node }), node, reader, window, name);
+            if (!alone.empty() && (alone.size() == gpu.size())) {
+                std::size_t differ = 0;
+                for (std::size_t i = 0; i < gpu.size(); i += 4) {
+                    differ += (alone[i] != gpu[i]) ? 1 : 0;
+                }
+                EXPECT_EQ(0u, differ) << name << ": the mask alone differs from the mask beside colour";
+            }
             if (gpu.empty()) {
                 if (HasFailure()) {
                     return;
@@ -712,4 +765,170 @@ TEST_F(NativeEdgePushGpuTest, MaskAloneFirstReadsTheMatteColourOnTheGpu)
     }
     EXPECT_GT(solid, 0) << "the Matte's solid pixels leave no mark on the mask";
     EXPECT_GT(solid, edge);
+}
+
+// A Matte of fewer components than RGBA is read in the same layer on both paths: the reader takes
+// the colour planes and the edge mask's.
+TEST_F(NativeEdgePushGpuTest, MatchesTheCpuWithAnRgbOrAlphaMatte)
+{
+    addMaskLayer();
+    for (const char* components : { "rgb", "alpha" }) {
+        NodePtr source = makeSource(kSourceX, kSourceY, true);
+        NodePtr matte = makeSource(4, 2, true);
+        ASSERT_TRUE(bool(matte));
+        setParitySourceComponents(matte, components);
+        NodePtr node = makeNode(source, matte);
+        ASSERT_TRUE(bool(node));
+        ASSERT_TRUE(setKnobValue(node, kEdgeFillParamFillExtent, std::string(kEdgeFillExtentSourceRoDAndFormat)));
+        setMaskLayer(node, kEdgeMaskLayerID);
+        NodePtr reader = makeMaskReader(node, true);
+        ASSERT_TRUE(bool(reader));
+        for (const char* option : { kEdgeFillMatteLuminance, kEdgeFillMatteAlpha, kEdgeFillMatteInvertedAlpha }) {
+            ASSERT_TRUE(setKnobValue(node, kEdgeFillParamMatte, std::string(option)));
+            const std::string name = std::string(components) + " matte, " + option;
+            (void)expectMaskParity(std::vector<NodePtr>({ source, matte, node }), node, reader, kFormatExtent, name);
+            if (HasFailure()) {
+                return;
+            }
+        }
+    }
+}
+
+// A window past the fill extent: the edge mask is 0 outside the extent on both paths.
+TEST_F(NativeEdgePushGpuTest, MaskPlaneIsZeroOutsideTheExtent)
+{
+    addMaskLayer();
+    NodePtr source = makeSource(kSourceX, kSourceY, true);
+    NodePtr node = makeNode(source, NodePtr());
+    ASSERT_TRUE(bool(node));
+    ASSERT_TRUE(setKnobValue(node, kEdgeFillParamMatte, std::string(kEdgeFillMatteSourceAlpha)));
+    ASSERT_TRUE(setKnobValue(node, kEdgeFillParamFillExtent, std::string(kEdgeFillExtentSourceRoD)));
+    setMaskLayer(node, kEdgeMaskLayerID);
+    NodePtr reader = makeMaskReader(node, false);
+    ASSERT_TRUE(bool(reader));
+
+    const std::vector<float> gpu = expectMaskParity(std::vector<NodePtr>({ source, node }), node, reader, kFormatExtent, "window past the extent");
+    if (gpu.empty()) {
+        return;
+    }
+    std::size_t lit = 0;
+    bool anyEdge = false;
+    for (int y = kFormatExtent.y1; y < kFormatExtent.y2; ++y) {
+        for (int x = kFormatExtent.x1; x < kFormatExtent.x2; ++x) {
+            const float mask = gpu[((std::size_t)(y - kFormatExtent.y1) * kFormatExtent.width() + (std::size_t)(x - kFormatExtent.x1)) * 4];
+            if ((x >= kSourceExtent.x1) && (x < kSourceExtent.x2) && (y >= kSourceExtent.y1) && (y < kSourceExtent.y2)) {
+                anyEdge = anyEdge || (mask > 0.f);
+            } else {
+                lit += (mask != 0.f) ? 1 : 0;
+            }
+        }
+    }
+    EXPECT_EQ(0u, lit) << "the mask outside the extent";
+    EXPECT_TRUE(anyEdge) << "the mask inside the extent is black";
+}
+
+// A window of the edge mask's plane wholly outside the fill extent, recorded directly: the
+// recorder writes zeros there and nothing past the window.
+TEST_F(NativeEdgePushGpuTest, MaskWindowOutsideTheExtentRecordsZero)
+{
+#ifdef NATRON_HAVE_GPU
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    addMaskLayer();
+    NodePtr source = makeSource(kSourceX, kSourceY, true);
+    NodePtr node = makeNode(source, NodePtr());
+    StagedImageEffect* effect = effectOf(node);
+    ASSERT_TRUE(effect != NULL);
+    ASSERT_TRUE(setKnobValue(node, kEdgeFillParamMatte, std::string(kEdgeFillMatteSourceAlpha)));
+    ASSERT_TRUE(setKnobValue(node, kEdgeFillParamFillExtent, std::string(kEdgeFillExtentSourceRoD)));
+    setMaskLayer(node, kEdgeMaskLayerID);
+
+    std::vector<RenderedPlane> planes;
+    std::string error;
+    ASSERT_TRUE(renderNodePlanesDirect(source, kTime, ViewIdx(0), 0, kSourceExtent, std::list<ImageLayerDesc>(1, ImageLayerDesc::getRGBAComponents()), &planes, &error)) << error;
+    ASSERT_FALSE(planes.empty());
+    std::vector<GpuParityImage> inputs(1);
+    inputs[0].bounds = kSourceExtent;
+    inputs[0].nComps = 4;
+    inputs[0].pixels = planes[0].pixels;
+    ASSERT_EQ((std::size_t)kSourceExtent.area() * 4, inputs[0].pixels.size());
+
+    GpuQuery query = colourQuery();
+    query.plane = edgeMaskDesc();
+    query.nComps = 1;
+    const RectI window(kSourceExtent.x2 + 2, kSourceExtent.y1, kSourceExtent.x2 + 9, kSourceExtent.y1 + 6);
+    const GpuRunResult run = runRenderGpu(*runtime, *effect, query, inputs, nullptr, window);
+    ASSERT_TRUE(run.ok);
+    EXPECT_EQ(0u, run.writtenOutside);
+    ASSERT_EQ((std::size_t)window.area(), run.pixels.size());
+    std::size_t lit = 0;
+    for (float v : run.pixels) {
+        lit += (v != 0.f) ? 1 : 0;
+    }
+    EXPECT_EQ(0u, lit);
+#endif
+}
+
+// The node's own Mask input and Mix leave the edge mask alone, on the GPU as on the CPU.
+TEST_F(NativeEdgePushGpuTest, MaskPlaneIgnoresTheMaskInputAndMix)
+{
+    addMaskLayer();
+    NodePtr source = makeSource(kSourceX, kSourceY, true);
+    NodePtr node = makeNode(source, NodePtr());
+    StagedImageEffect* effect = effectOf(node);
+    ASSERT_TRUE(effect != NULL);
+    ASSERT_TRUE(setKnobValue(node, kEdgeFillParamMatte, std::string(kEdgeFillMatteSourceAlpha)));
+    ASSERT_TRUE(setKnobValue(node, kEdgeFillParamFillExtent, std::string(kEdgeFillExtentSourceRoDAndFormat)));
+    setMaskLayer(node, kEdgeMaskLayerID);
+    NodePtr reader = makeMaskReader(node, false);
+    ASSERT_TRUE(bool(reader));
+
+    const std::vector<float> plain = expectMaskParity(std::vector<NodePtr>({ source, node }), node, reader, kFormatExtent, "no mask, mix 1");
+    if (plain.empty()) {
+        return;
+    }
+
+    NodePtr mask = makeSource(8, 4, true);
+    ASSERT_TRUE(bool(mask));
+    const int maskInput = effect->getMaskInput();
+    ASSERT_GE(maskInput, 0);
+    connectNodes(mask, node, maskInput, true);
+    ASSERT_TRUE(setKnobValues(node, "enableMask_Mask", { 1. }));
+    ASSERT_TRUE(setKnobValues(node, kOfxMixParamName, { 0.5 }));
+    const std::vector<float> masked = expectMaskParity(std::vector<NodePtr>({ source, mask, node }), node, reader, kFormatExtent, "mask, mix 0.5");
+    ASSERT_EQ(plain.size(), masked.size());
+    const ImageDiff diff = compareImages(plain, masked, ParityTolerance::exact());
+    EXPECT_GT(diff.compared, 0u);
+    EXPECT_EQ(0u, diff.mismatches) << "first at float " << diff.firstMismatchIndex << ", worst " << diff.worstAbsolute;
+}
+
+// An Edge Mask Layer of four channels gets the mask in every one, on the GPU as on the CPU.
+TEST_F(NativeEdgePushGpuTest, MaskPlaneOfFourChannels)
+{
+    addMaskLayer(wideEdgeMaskDesc());
+    NodePtr source = makeSource(kSourceX, kSourceY, true);
+    NodePtr node = makeNode(source, NodePtr());
+    ASSERT_TRUE(bool(node));
+    ASSERT_TRUE(setKnobValue(node, kEdgeFillParamMatte, std::string(kEdgeFillMatteSourceAlpha)));
+    ASSERT_TRUE(setKnobValue(node, kEdgeFillParamFillExtent, std::string(kEdgeFillExtentSourceRoDAndFormat)));
+    setMaskLayer(node, kWideEdgeMaskLayerID);
+    NodePtr reader = makeLayerReader(node, kWideEdgeMaskLayerID, 4);
+    ASSERT_TRUE(bool(reader));
+
+    const std::vector<float> gpu = expectMaskParity(std::vector<NodePtr>({ source, node }), node, reader, kFormatExtent, "four channels");
+    if (gpu.empty()) {
+        return;
+    }
+    std::size_t differ = 0;
+    bool anyEdge = false;
+    for (std::size_t i = 0; i < gpu.size(); i += 4) {
+        anyEdge = anyEdge || (gpu[i] > 0.f);
+        for (int c = 1; c < 4; ++c) {
+            differ += (gpu[i + c] != gpu[i]) ? 1 : 0;
+        }
+    }
+    EXPECT_TRUE(anyEdge) << "the mask is black";
+    EXPECT_EQ(0u, differ) << "a channel differs from the first";
 }

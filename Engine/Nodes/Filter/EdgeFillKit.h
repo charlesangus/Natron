@@ -180,6 +180,15 @@ struct EdgeFillKnobs {
                               ImageLayerDesc* layer) const WARN_UNUSED_RETURN;
 
     /**
+     * @brief Whether plane is the layer resolveEdgeMaskLayer() names for effect at time and view.
+     **/
+    bool isEdgeMaskPlane(EffectInstance& effect,
+                         int sourceInput,
+                         double time,
+                         ViewIdx view,
+                         const ImageLayerDesc& plane) const WARN_UNUSED_RETURN;
+
+    /**
      * @brief Takes the kit's knobs of holder by name, for a node that bakes its params outside
      * of its op.
      **/
@@ -394,7 +403,9 @@ RectI wholeExtentInputRoI(const RectI& outputRect) WARN_UNUSED_RETURN;
  * @brief The source's colour layer, which the fill and the edge mask read whichever plane is
  * rendered. A render of the edge mask layer alone resolves the source in that layer, which holds
  * no colour; the colour layer the render's needed list carries for sourceInput is taken then, so
- * that the mask's weights are the colour's. False with no source connected or no colour layer.
+ * that the mask's weights are the colour's. Outside a render action, with no needed list, the
+ * input's metadata colour layer is taken instead. False with no source connected or no colour
+ * layer.
  **/
 bool sourceColourLayer(EffectInstance& effect,
                        int sourceInput,
@@ -403,10 +414,9 @@ bool sourceColourLayer(EffectInstance& effect,
                        ImageLayerDesc* layer) WARN_UNUSED_RETURN;
 
 /**
- * @brief The colour layer the render requests of input inputNb, from the effect's metadata (RGBA
- * when they declare none), whichever plane is being rendered and on any thread: the layer the GPU
- * reads the source and the Matte in for a render of the edge mask layer. False with the input
- * disconnected or a metadata layer other than colour.
+ * @brief sourceColourLayer() for input inputNb through a const effect: the layer the GPU reads the
+ * source and the Matte in, the same the CPU reads them in. During GPU placement, with no render
+ * action on the thread, that is the input's metadata colour layer whichever plane is rendered.
  **/
 bool inputColourLayer(const EffectInstance& effect,
                       int inputNb,

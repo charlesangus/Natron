@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <list>
@@ -80,6 +81,9 @@ std::atomic<bool> gMapsCoverage(true);
 // When set, the op hands over no passes.
 std::atomic<bool> gNoPasses(false);
 
+// When set, the GPU also takes the colour planes, which the recorder fills with zero.
+std::atomic<bool> gAcceptsColour(false);
+
 // What the recorder last saw, -1 before it runs.
 std::atomic<int> gRecordedSourceNComps(-1);
 std::atomic<int> gRecordedNComps(-1);
@@ -101,10 +105,17 @@ recordCoverage(const PassGpuIO& io)
 {
     gRecordedSourceNComps = io.sourceNComps;
     gRecordedNComps = io.nComps;
+    gpu::GpuRecordContext& ctx = io.context;
+    if (io.plane.isColorLayer()) {
+        if ((io.sourceNComps != io.nComps) || !io.filtered.buffer || (io.filtered.byteOffset != 0) || (io.filtered.bounds != io.output) || (io.filtered.rowStrideFloats != io.output.width() * io.nComps)) {
+            return eStatusFailed;
+        }
+
+        return ctx.fillBuffer(*io.filtered.buffer, (VkDeviceSize)io.output.area() * io.nComps * sizeof(float), 0u) ? eStatusOK : eStatusFailed;
+    }
     if (io.plane.getLayerID() != kCoverageLayerID) {
         return eStatusFailed;
     }
-    gpu::GpuRecordContext& ctx = io.context;
     const RectI& window = io.domain;
     const std::uint64_t pixels = std::max<std::uint64_t>(1, (std::uint64_t)std::max(0, window.width()) * (std::uint64_t)std::max(0, window.height()));
     gpu::GpuBuffer* weights = nullptr;
@@ -162,7 +173,7 @@ struct PassesSourceLayerTestOp {
         }));
 #ifdef NATRON_HAVE_GPU
         list.gpuAccepts = [](const GpuQuery& query) {
-            return query.plane.getLayerID() == kCoverageLayerID;
+            return (query.plane.getLayerID() == kCoverageLayerID) || (gAcceptsColour.load() && query.plane.isColorLayer());
         };
         list.gpu = recordCoverage;
 #endif
@@ -300,6 +311,7 @@ protected:
     {
         gMapsCoverage = true;
         gNoPasses = false;
+        gAcceptsColour = false;
         gRecordedSourceNComps = -1;
         gRecordedNComps = -1;
         BaseTest::TearDown();
@@ -421,5 +433,64 @@ TEST_F(PassesSourceLayerGpuTest, RendersThePlaneFromTheSourceLayer)
         }
         EXPECT_EQ(0u, mismatches) << name;
     }
+#endif
+}
+
+// A colour plane of the same op still reads the source in its own layer and is finished against
+// it: the recorder's zeros are mixed with the source in the processed channels, and the others
+// pass the source through.
+TEST_F(PassesSourceLayerGpuTest, ColourPlaneIsStillFinished)
+{
+#ifdef NATRON_HAVE_GPU
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    gAcceptsColour = true;
+    NodePtr source;
+    NodePtr node = makeNode(&source);
+    StagedImageEffect* effect = effectOf(node);
+    ASSERT_TRUE(effect != nullptr);
+
+    ImageLayerDesc layer;
+    ASSERT_TRUE(effect->getGpuInputLayer(0, ImageLayerDesc::getRGBAComponents(), kTime, ViewIdx(0), &layer));
+    EXPECT_EQ(ImageLayerDesc::getRGBAComponents(), layer);
+
+    const RectI rod = paritySourceWindow(source, kTime, 0);
+    ASSERT_GT(rod.width(), 4);
+    ASSERT_GT(rod.height(), 4);
+    const RectI window(rod.x1 + 1, rod.y1 + 2, rod.x2 - 1, rod.y2 - 2);
+    const GpuParityImage image = makeSourceImage(rod);
+
+    GpuQuery query = rgbaQuery();
+    query.mix = 0.5;
+    query.processChannels[0] = false;
+    query.processChannels[3] = false;
+    ASSERT_TRUE(effect->canRenderOnGpu(query));
+    const GpuRunResult run = runRenderGpu(*runtime, *effect, query, std::vector<GpuParityImage>(1, image), nullptr, window);
+    ASSERT_TRUE(run.ok);
+    EXPECT_EQ(4, gRecordedSourceNComps.load());
+    EXPECT_EQ(4, gRecordedNComps.load());
+    EXPECT_EQ(0u, run.writtenOutside);
+    ASSERT_EQ((std::size_t)window.area() * 4, run.pixels.size());
+
+    std::size_t mismatches = 0;
+    for (int y = window.y1; y < window.y2; ++y) {
+        for (int x = window.x1; x < window.x2; ++x) {
+            const std::size_t at = ((std::size_t)(y - rod.y1) * rod.width() + (std::size_t)(x - rod.x1)) * 4;
+            const std::size_t i = ((std::size_t)(y - window.y1) * window.width() + (std::size_t)(x - window.x1)) * 4;
+            for (int c = 0; c < 4; ++c) {
+                const float src = image.pixels[at + c];
+                const float want = query.processChannels[c] ? 0.5f * src : src;
+                if (std::fabs(run.pixels[i + c] - want) > 1e-6f) {
+                    if (mismatches == 0) {
+                        ADD_FAILURE() << "pixel (" << x << ", " << y << ") channel " << c << ": gpu " << run.pixels[i + c] << " want " << want;
+                    }
+                    ++mismatches;
+                }
+            }
+        }
+    }
+    EXPECT_EQ(0u, mismatches);
 #endif
 }

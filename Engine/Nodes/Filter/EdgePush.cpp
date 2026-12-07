@@ -448,10 +448,7 @@ recordEdgePushGpu(const PassGpuIO& io,
     return EdgePushGpu::dispatch(ctx, gpu::GpuKernelId::edgepush_composite, b, composite, composite.outWidth, composite.outHeight) ? eStatusOK : eStatusFailed;
 } // recordEdgePushGpu
 
-// Records renderOp()'s edge mask into io.filtered over io.output, io.source holding the source in
-// its colour layer: the weights over the whole extent, io.domain, as recordEdgePushGpu() computes
-// them, then alpha * (1 - w) where the source's frame meets the extent and 0 elsewhere. The mask
-// is neither mixed nor limited to the processed channels, as on the CPU.
+// Neither mixed nor limited to the processed channels, matching renderOp()'s writeEdgeMaskPlane().
 StatusEnum
 recordEdgePushMaskGpu(const PassGpuIO& io,
                       const EdgeFillParams& fill,
@@ -750,11 +747,8 @@ EdgePushOp::passes(const Params& params,
         if (!erodes || !effect) {
             return false;
         }
-        if (!query.plane.isColorLayer()) {
-            ImageLayerDesc maskLayer;
-            if (!knobs->resolveEdgeMaskLayer(*effect, effect->getSourceInput(), query.time, query.view, &maskLayer) || (maskLayer.getLayerID() != query.plane.getLayerID())) {
-                return false;
-            }
+        if (!query.plane.isColorLayer() && !knobs->isEdgeMaskPlane(*effect, effect->getSourceInput(), query.time, query.view, query.plane)) {
+            return false;
         }
         RectI extent;
 
@@ -854,8 +848,7 @@ EdgePush::opPassesInputLayer(int inputNb,
         return true;
     }
 
-    // Not resolveInputPlaneForRender(): inside a render of the edge mask layer it names that layer,
-    // which the Matte lacks.
+    // The layer readColourMatte() reads it in, whichever plane is rendered.
     return EdgeFillKit::inputColourLayer(*this, kEdgePushInputMatte, time, view, layer);
 }
 
@@ -866,12 +859,8 @@ EdgePush::opPassesSourceLayer(const ImageLayerDesc& plane,
                               ImageLayerDesc* layer) const
 {
     *layer = plane;
-    if (plane.isColorLayer()) {
-        return true;
-    }
-    ImageLayerDesc maskLayer;
     // Resolving only reads knobs and the inputs' layers.
-    if (!_baker.fillKnobs.resolveEdgeMaskLayer(*const_cast<EdgePush*>(this), getSourceInput(), time, view, &maskLayer) || (maskLayer.getLayerID() != plane.getLayerID())) {
+    if (!_baker.fillKnobs.isEdgeMaskPlane(*const_cast<EdgePush*>(this), getSourceInput(), time, view, plane)) {
         return true;
     }
 

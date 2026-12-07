@@ -995,6 +995,20 @@ future core work has solid ground to build on.
 | F50 | Set Dressing Tools | open |  |  | feature/f50-set-dressing-tools | Dress an environment by hand in the viewer: pick, paint, snap, drop, align and edit point instances, accepted in one UAT. |
 
 # Open questions
+
+- **F33 - Graph Diff And Merge UAT round 3 (user, 2026-12-07):** asked for 15 changes, being fixed on the Feature branch in batches; Needs stays uat.
+  - **Template node:** organise its knobs; they are one undivided list now.
+  - **Panels:** remove the node diff panel, which on-graph display replaces, and the merge conflicts panel.
+  - **Node popup:** list what changed, e.g. "Roto shapes changed".
+  - **Phantom changes:** Roto and RotoPaint shapes are often reported changed when they aren't.
+  - **Compare and update:** merge "compare with" and "update to" into one "update to target", which compares and offers the update.
+  - **Wording:** "take" becomes "knob <label> differs, use: [ours] [theirs]"; "revert" becomes "revert local changes".
+  - **Duplicate names:** updating to a new template version produced two nodes with the same name, which also confused the differ. This must be impossible.
+  - **"Changed input":** it counts only when there is no longer a path from the input to the old input node. Inserting nodes in a chain is not a changed input.
+  - **Ghost colours:** nodes being added get a positive colour (green or blue); red is only for nodes the update removes.
+  - **Template report:** add OK and undo-update buttons.
+  - **Layout:** added nodes never overlap; surrounding nodes are pushed out to make room.
+  - **Target version list:** it seems to update on its own. Find out how, and replace it with a refresh button (no auto-detection).
 - **M826 - Raster In The Region Recorder: readback model (/cat-plan, 2026-12-07):** queue model B chosen (user). Still open: how LensFlare gets its per-light ghost preprocess statistics inside a region — R1 mid-region readback, R2 compute before the region, R3 ghost selection on the GPU. Trade-offs put to the user 2026-12-07; planner recommends R2.
 
 

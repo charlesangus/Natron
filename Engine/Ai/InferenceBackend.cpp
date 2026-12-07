@@ -32,6 +32,7 @@
 #include <mutex>
 #include <thread>
 
+#include "Engine/Ai/NcnnBackend.h"
 #include "Engine/Ai/OrtLoader.h"
 #include "Engine/AppManager.h"
 #include "Engine/Settings.h"
@@ -60,6 +61,14 @@ runCost(AiDeviceEnum device,
     }
 
     return threads > 0 ? threads : cpuCores();
+}
+
+SettingsPtr
+enabledSettings()
+{
+    SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr();
+
+    return (settings && settings->isAiEnabled()) ? settings : SettingsPtr();
 }
 
 } // namespace
@@ -171,8 +180,8 @@ InferenceBackend::throwFailure(const std::string& context,
 std::shared_ptr<const InferenceBackend>
 InferenceBackend::process()
 {
-    SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr();
-    if (!settings || !settings->isAiEnabled()) {
+    const SettingsPtr settings = enabledSettings();
+    if (!settings) {
         static const std::shared_ptr<const InferenceBackend> disabled = OrtLoader::backend(std::shared_ptr<const OrtLoader>(), disabledReason());
 
         return disabled;
@@ -193,6 +202,29 @@ InferenceBackend::process()
     }
 
     return *current;
+}
+
+std::shared_ptr<const InferenceBackend>
+InferenceBackend::ncnn()
+{
+    // Never destroyed, like process()'s backend, for the sessions the cache keeps until exit.
+    static const std::shared_ptr<const InferenceBackend>* const disabled = new std::shared_ptr<const InferenceBackend>(std::make_shared<NcnnBackend>(disabledReason()));
+    static const std::shared_ptr<const InferenceBackend>* const enabled = new std::shared_ptr<const InferenceBackend>(std::make_shared<NcnnBackend>());
+
+    return enabledSettings() ? *enabled : *disabled;
+}
+
+void
+InferenceBackend::shutdown()
+{
+    InferenceSession::clearCache();
+    NcnnBackend::releaseGpu();
+}
+
+std::shared_ptr<const InferenceBackend>
+InferenceBackend::forModel(const std::string& modelPath)
+{
+    return NcnnBackend::isModelPath(modelPath) ? ncnn() : process();
 }
 
 NATRON_NAMESPACE_EXIT

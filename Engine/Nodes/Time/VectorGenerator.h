@@ -337,6 +337,7 @@ private:
     // The session of the model at path, kept while the path and the Preferences' session options stay the same. Null with message set
     // when it cannot be opened.
     std::shared_ptr<InferenceSession> neuralSession(const std::string& path,
+                                                    const AiModelEntry& entry,
                                                     std::string* message);
 
     KnobChoiceWPtr _method;

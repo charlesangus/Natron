@@ -118,6 +118,7 @@
 #include "Global/StrUtils.h"
 
 #include "Engine/AbortWatchdog.h"
+#include "Engine/Ai/InferenceBackend.h"
 #include "Engine/Ai/ModelDownloader.h"
 #include "Engine/Ai/ModelRegistry.h"
 #include "Engine/AppInstance.h"
@@ -915,6 +916,9 @@ AppManager::~AppManager()
         QMutexLocker k(&_imp->renderSchedulerMutex);
         _imp->renderScheduler.reset();
     }
+
+    setTeardownStage("releasing the AI sessions");
+    InferenceBackend::shutdown();
 
     setTeardownStage("stopping the caches");
     _imp->dropDeviceTier();

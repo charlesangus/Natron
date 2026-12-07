@@ -17,7 +17,6 @@ find_package(Threads REQUIRED)
 enable_language(C)
 
 include("${NATRON_GPU_CMAKE_DIR}/FetchSlang.cmake")
-include("${NATRON_GPU_CMAKE_DIR}/FetchGlslang.cmake")
 include("${NATRON_GPU_CMAKE_DIR}/SlangKernels.cmake")
 
 # Each Kernels/*.cmake holds the slang_add_kernel or slang_add_raster lines of the .slang it is named after.
@@ -72,8 +71,8 @@ target_link_libraries(NatronGpu
         ${NatronGpu_KERNELS}
         ${NatronGpu_RASTERS}
     PRIVATE
-        glslang
-        glslang-default-resource-limits
+        glslang::glslang
+        glslang::glslang-default-resource-limits
 )
 target_compile_options(NatronGpu PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 set_target_properties(NatronGpu PROPERTIES POSITION_INDEPENDENT_CODE ON)

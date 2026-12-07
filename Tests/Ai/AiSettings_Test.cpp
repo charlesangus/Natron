@@ -146,7 +146,7 @@ TEST(AiSettings, DefaultsAreOffAutoAndZero)
     for (const ChoiceOption& entry : device->getEntries_mt_safe()) {
         ids.push_back(entry.id);
     }
-    const std::vector<std::string> expected { "auto", "cpu", "cuda", "migraphx", "rocm", "openvino" };
+    const std::vector<std::string> expected { "auto", "cpu", "cuda", "migraphx", "rocm", "openvino", "vulkan" };
     EXPECT_EQ(expected, ids);
 }
 
@@ -181,6 +181,13 @@ TEST(AiSettings, EnabledAiListsEveryProviderTheLibraryReports)
     std::string expected = "ONNX Runtime " + ort->versionString() + ": ";
     for (std::size_t i = 0; i < ort->providers().size(); ++i) {
         expected += (i == 0 ? "" : ", ") + ort->providers()[i];
+    }
+    const std::shared_ptr<const InferenceBackend> ncnn = InferenceBackend::ncnn();
+    ASSERT_TRUE(ncnn->available()) << ncnn->unavailableReason();
+    expected += "\n" + ncnn->name() + ": ";
+    const std::vector<std::string> ncnnProviders = ncnn->detectedProviders();
+    for (std::size_t i = 0; i < ncnnProviders.size(); ++i) {
+        expected += (i == 0 ? "" : ", ") + ncnnProviders[i];
     }
     settings->refreshAiDetectedProviders();
     EXPECT_EQ(expected, settings->getKnobByNameAndType<KnobString>("aiDetectedProviders")->getValue());

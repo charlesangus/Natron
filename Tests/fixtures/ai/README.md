@@ -1,11 +1,15 @@
 # AI test models
 
-Tiny ONNX models that `Tests/Ai` runs against the real ONNX Runtime. `tools/ai/make-test-models.py`
+Tiny ONNX models that `Tests/Ai` runs against the real ONNX Runtime, and ncnn networks it runs against ncnn. `tools/ai/make-test-models.py`
 writes them. They are committed so that building and testing never need the `onnx` Python package.
 Only regenerating them does (`pip install onnx`). The script's output is byte-identical from run to
 run, and `make-test-models.py --check` reports any committed model that has drifted from it.
 
-Every model uses opset 17 and IR version 8. The image models take one NCHW float input, `image`,
+The ncnn networks (`*.ncnn.param` with `*.ncnn.bin`) are written as text and raw floats by
+`tools/ai/ncnn_fixtures.py`, which `make-test-models.py` drives, so regenerating them needs only the standard
+library; `make-test-models.py` leaves the `.onnx` files alone when `onnx` is missing.
+
+Every ONNX model uses opset 17 and IR version 8. The image models take one NCHW float input, `image`,
 shaped `[1, 3, height, width]`, and return one output, `output`.
 
 | File | What it does |
@@ -25,5 +29,10 @@ shaped `[1, 3, height, width]`, and return one output, `output`.
 | `flow-position.onnx` | the same inputs and output, with dx the column and dy the row of each pixel of the padded input, so a crop at the wrong offset shows |
 | `flow-iterations.onnx` | the same images and output plus a third input, `iterations`, float `[1]`, as the packaged SEA-RAFT model takes; the flow is dx 1 and dy 2 per iteration at every pixel, so `OpticalFlow_Test` sees the iteration count the runner feeds |
 | `identity.dtmodel` | `identity.onnx` packed as a darktable-ai package, `test-identity`, by `tools/ai/make-test-dtmodel.py` |
-| `rawdenoise.dtmodel` | `test-rawdenoise`, by `tools/ai/make-test-rawdenoise.py`: two Bayer stand-ins with a static `[1, 4, 128, 128]` input that set each output 2x2 block to its block's (R, mean G, B), `model_bayer.onnx` times 1000 under `match_gain` and `model_bayer_absolute.onnx` as is under `absolute` |
-| `upscale.dtmodel` | the two nearest-neighbour upscales packed as `test-upscale` (`model_x2.onnx`, `model_x4.onnx`, 32-pixel tiles), by `tools/ai/make-test-dtmodel.py` |
+| `rawdenoise.dtmodel` | `test-rawdenoise`, by `tools/ai/make-test-rawdenoise.py`: ncnn Bayer stand-ins with a static `[1, 4, 128, 128]` input that set each output 2x2 block to its block's (R, mean G, B), `model_bayer` times 1000 under `match_gain`, `model_bayer_absolute` as is under `absolute`, and `model_bayer_planes` reading neighbouring blocks, each as `.ncnn.param` and `.ncnn.bin` |
+| `upscale.dtmodel` | the two nearest-neighbour ncnn upscales packed as `test-upscale` (`model_x2.ncnn.*`, `model_x4.ncnn.*`, 32-pixel tiles), by `tools/ai/make-test-dtmodel.py` |
+| `identity.ncnn.*` | float32 identity as a 1x1 convolution with identity weights, any height and width. There is no float16 network: ncnn stores a float32 model at half precision when the session's `float16` option asks |
+| `identity-64.ncnn.*` | the same with an Input layer declaring `[3, 64, 64]` |
+| `scale2.ncnn.*` | the same convolution with weights 2 |
+| `upscale2-nearest.ncnn.*`, `upscale4-nearest.ncnn.*` | the identity convolution then an `Interp` in nearest mode: output pixel (x, y) is input pixel (x/2, y/2) or (x/4, y/4) |
+| `identity-ncnn.dtmodel` | `identity.ncnn.*` packed as `test-identity-ncnn` with `backend: ncnn`, by `tools/ai/make-test-dtmodel.py` |

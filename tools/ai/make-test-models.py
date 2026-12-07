@@ -17,8 +17,14 @@ import argparse
 import os
 import sys
 
-import onnx
-from onnx import TensorProto, helper
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ncnn_fixtures
+
+try:
+    import onnx
+    from onnx import TensorProto, helper
+except ImportError:
+    onnx = None
 
 OPSET = 17
 IR_VERSION = 8
@@ -299,6 +305,32 @@ MODELS = {
 }
 
 
+# Each is written as <name>.ncnn.param and <name>.ncnn.bin. There is no float16 variant: ncnn
+# stores a float32 model at half precision when the session asks for it.
+NCNN_MODELS = {
+    "identity": ncnn_fixtures.identity,
+    "identity-64": lambda: ncnn_fixtures.identity(64, 64),
+    "scale2": ncnn_fixtures.scale2,
+    "upscale2-nearest": lambda: ncnn_fixtures.upscale_nearest(2),
+    "upscale4-nearest": lambda: ncnn_fixtures.upscale_nearest(4),
+}
+
+
+def outputs():
+    """Every file to write, by name: ONNX models while onnx is importable, then the ncnn networks."""
+    files = {}
+    if onnx is None:
+        print("onnx is not installed: leaving the .onnx models alone", file=sys.stderr)
+    else:
+        for name, make in MODELS.items():
+            files[name] = make().SerializeToString(deterministic=True)
+    for name, make in NCNN_MODELS.items():
+        param, weights = make()
+        files[name + ".ncnn.param"] = param.encode("ascii")
+        files[name + ".ncnn.bin"] = weights
+    return files
+
+
 def main():
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -309,8 +341,7 @@ def main():
 
     stale = []
     os.makedirs(args.out, exist_ok=True)
-    for name, make in sorted(MODELS.items()):
-        data = make().SerializeToString(deterministic=True)
+    for name, data in sorted(outputs().items()):
         path = os.path.join(args.out, name)
         if args.check:
             try:

@@ -34,6 +34,7 @@
 
 #include "Engine/Ai/InferenceBackend.h"
 #include "Engine/Ai/InferenceSession.h"
+#include "Engine/Ai/NcnnBackend.h"
 #include "Engine/Ai/OrtLoader.h"
 
 NATRON_NAMESPACE_ENTER
@@ -73,6 +74,18 @@ backend()
     static const std::shared_ptr<const InferenceBackend> wrapped = OrtLoader::backend(loader());
 
     return wrapped;
+}
+
+/**
+ * @brief An ncnn backend, created once, independently of the Preferences "AI Enabled" switch that
+ * InferenceBackend::ncnn() obeys, so sessions opened through it share the cache.
+ **/
+inline const std::shared_ptr<const InferenceBackend>&
+ncnnBackend()
+{
+    static const std::shared_ptr<const InferenceBackend> created = std::make_shared<const NcnnBackend>();
+
+    return created;
 }
 
 inline AiSessionOptions

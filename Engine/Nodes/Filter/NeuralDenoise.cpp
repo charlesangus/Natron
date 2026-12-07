@@ -809,9 +809,9 @@ NeuralDenoise::renderOp(const RenderActionArgs& args,
 
     std::shared_ptr<InferenceSession> session;
     try {
-        session = InferenceSession::open(resolved->files.front(), AiSessionOptions::fromPreferences(AiGraphOptimization::eAll));
+        session = InferenceSession::open(resolved->files.front(), AiSessionOptions::forModel(*resolved->entry, AiGraphOptimization::eAll));
     } catch (const AiError& e) {
-        const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::process();
+        const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::forModel(resolved->files.front());
         postError((backend && !backend->available()) ? backend->unavailableReason() : std::string(e.what()));
 
         return eStatusFailed;

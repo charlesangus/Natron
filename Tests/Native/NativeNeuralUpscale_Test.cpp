@@ -80,11 +80,11 @@ using namespace OcioNodeTest;
 
 namespace {
 
-// Written by tools/ai/make-test-dtmodel.py: upscale2-nearest.onnx and upscale4-nearest.onnx,
+// Written by tools/ai/make-test-dtmodel.py: the ncnn networks upscale2-nearest and upscale4-nearest,
 // which repeat each pixel 2 or 4 times along each axis.
 const char* const kFixturePackage = "test-upscale";
-const char* const kFixtureSha256 = "68d24c04d52412e5af8d7bf4ec5da451e01534c9e0878016cb40890203d9e2b3";
-const int kFixtureSize = 1105;
+const char* const kFixtureSha256 = "93eed359a144fbf0683bbf21244fb21f2df92671ddcf5f1d9bcb9647f7f22662";
+const int kFixtureSize = 1150;
 const char* const kModel2x = "test-upscale-x2";
 const char* const kModel4x = "test-upscale-x4";
 
@@ -95,14 +95,14 @@ QJsonObject
 fixtureEntry(const char* id,
              const char* name,
              const char* task,
-             const char* file)
+             const char* stem)
 {
     return QJsonObject {
         { QStringLiteral("id"), QString::fromLatin1(id) },
         { QStringLiteral("task"), QString::fromLatin1(task) },
         { QStringLiteral("name"), QString::fromLatin1(name) },
         { QStringLiteral("package"), QString::fromLatin1(kFixturePackage) },
-        { QStringLiteral("files"), QJsonArray { QString::fromLatin1(file) } },
+        { QStringLiteral("files"), QJsonArray { QString::fromLatin1(stem) + QStringLiteral(".ncnn.param"), QString::fromLatin1(stem) + QStringLiteral(".ncnn.bin") } },
         { QStringLiteral("url"), QUrl::fromLocalFile(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/ai/upscale.dtmodel")).toString() },
         { QStringLiteral("sha256"), QString::fromLatin1(kFixtureSha256) },
         { QStringLiteral("size"), kFixtureSize },
@@ -140,9 +140,9 @@ protected:
         setConfig(getApp(), kStudioURI);
 
         ASSERT_TRUE(_models.isValid());
-        const QJsonArray models { fixtureEntry(kModel2x, "Nearest 2x", "upscale-2x", "model_x2.onnx"),
-                                  fixtureEntry(kModel4x, "Nearest 4x", "upscale-4x", "model_x4.onnx") };
-        const QJsonObject root { { QStringLiteral("schema"), 1 }, { QStringLiteral("models"), models } };
+        const QJsonArray models { fixtureEntry(kModel2x, "Nearest 2x", "upscale-2x", "model_x2"),
+                                  fixtureEntry(kModel4x, "Nearest 4x", "upscale-4x", "model_x4") };
+        const QJsonObject root { { QStringLiteral("schema"), 2 }, { QStringLiteral("models"), models } };
         _downloader.reset(new ModelDownloader(std::make_shared<const ModelRegistry>(QJsonDocument(root).toJson().toStdString(),
                                                                                     _models.path().toStdString())));
         NeuralUpscale::downloaderForTesting() = _downloader.get();
@@ -190,13 +190,16 @@ protected:
             return error;
         }
 
-        return ortUnavailable();
+        return unavailable(InferenceBackend::ncnn());
     }
 
     static std::string ortUnavailable()
     {
-        const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::process();
+        return unavailable(InferenceBackend::process());
+    }
 
+    static std::string unavailable(const std::shared_ptr<const InferenceBackend>& backend)
+    {
         return backend->available() ? std::string() : "AI inference is unavailable: " + backend->unavailableReason();
     }
 

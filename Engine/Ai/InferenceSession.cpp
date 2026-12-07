@@ -39,7 +39,10 @@
 
 #include "Engine/Ai/AiLog.h"
 #include "Engine/Ai/InferenceBackend.h"
+#include "Engine/Ai/ModelRegistry.h"
+#include "Engine/Ai/NcnnBackend.h"
 #include "Engine/AppManager.h"
+#include "Engine/GpuContext.h"
 #include "Engine/Settings.h"
 
 NATRON_NAMESPACE_ENTER
@@ -65,6 +68,8 @@ injector()
 struct CacheKey {
     std::string path;
     int64_t mtime;
+    // An ncnn model's weights file, which can be replaced on its own. 0 for other models.
+    int64_t weightsMtime;
     AiSessionOptions options;
     const InferenceBackend* backend;
 
@@ -75,6 +80,9 @@ struct CacheKey {
         }
         if (mtime != other.mtime) {
             return mtime < other.mtime;
+        }
+        if (weightsMtime != other.weightsMtime) {
+            return weightsMtime < other.weightsMtime;
         }
         if (options < other.options) {
             return true;
@@ -108,6 +116,23 @@ cache()
     return *c;
 }
 
+std::string
+natronComputeGpuUuid(const Settings& settings)
+{
+    if (settings.getGpuComputeMode() == eGpuComputeModeOff) {
+        return std::string();
+    }
+    const GpuContext* gpu = appPTR->getGpuContext();
+    if (gpu && gpu->isAvailable()) {
+        return gpu->deviceUuid();
+    }
+    if (!gpu || gpu->isInitializing()) {
+        return settings.getGpuDevice();
+    }
+
+    return std::string();
+}
+
 } // namespace
 
 AiSessionOptions
@@ -128,17 +153,26 @@ AiSessionOptions::fromPreferences(AiGraphOptimization optimization)
     return options;
 }
 
+AiSessionOptions
+AiSessionOptions::forModel(const AiModelEntry& entry,
+                           AiGraphOptimization optimization)
+{
+    AiSessionOptions options = fromPreferences(optimization);
+
+    options.float16 = entry.fp16;
+    options.float16Storage = entry.fp16Storage;
+    SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr();
+    if (settings && !entry.files.empty() && NcnnBackend::isModelPath(entry.files.front())) {
+        options.gpuUuid = natronComputeGpuUuid(*settings);
+    }
+
+    return options;
+}
+
 bool
 AiSessionOptions::operator<(const AiSessionOptions& other) const
 {
-    return std::make_tuple((int)device, gpuIndex, threads, (int)optimization) < std::make_tuple((int)other.device, other.gpuIndex, other.threads, (int)other.optimization);
-}
-
-std::string
-InferenceSession::deviceGateKey(AiDeviceEnum device,
-                                int gpuIndex)
-{
-    return InferenceBackend::process()->deviceGateKey(device, gpuIndex);
+    return std::tie(device, gpuIndex, threads, optimization, gpuUuid, float16, float16Storage) < std::tie(other.device, other.gpuIndex, other.threads, other.optimization, other.gpuUuid, other.float16, other.float16Storage);
 }
 
 void
@@ -186,7 +220,7 @@ std::shared_ptr<InferenceSession>
 InferenceSession::open(const std::string& modelPath,
                        const AiSessionOptions& options)
 {
-    return open(modelPath, options, InferenceBackend::process());
+    return open(modelPath, options, InferenceBackend::forModel(modelPath));
 }
 
 std::shared_ptr<InferenceSession>
@@ -202,7 +236,15 @@ InferenceSession::open(const std::string& modelPath,
     if (ec) {
         throw AiError(modelPath + ": " + ec.message());
     }
-    const CacheKey key { modelPath, (int64_t)mtime.time_since_epoch().count(), options, backend.get() };
+    int64_t weightsMtime = 0;
+    if (NcnnBackend::isModelPath(modelPath)) {
+        const std::filesystem::file_time_type weights = std::filesystem::last_write_time(NcnnBackend::weightsPath(modelPath), ec);
+        if (ec) {
+            throw AiError(modelPath + ": " + ec.message());
+        }
+        weightsMtime = (int64_t)weights.time_since_epoch().count();
+    }
+    const CacheKey key { modelPath, (int64_t)mtime.time_since_epoch().count(), weightsMtime, options, backend.get() };
     Cache& c = cache();
     std::promise<std::shared_ptr<InferenceSession>> promise;
     {
@@ -282,6 +324,21 @@ InferenceSession::cacheSize()
 }
 
 InferenceSession::InferenceSession() = default;
+
+std::shared_ptr<InferenceSession>
+InferenceSession::cpuFallback() const
+{
+    std::lock_guard<std::mutex> lock(_fallbackMutex);
+
+    return _cpuFallback;
+}
+
+void
+InferenceSession::setCpuFallback(const std::shared_ptr<InferenceSession>& session) const
+{
+    std::lock_guard<std::mutex> lock(_fallbackMutex);
+    _cpuFallback = session;
+}
 
 InferenceSession::~InferenceSession() = default;
 

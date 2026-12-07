@@ -33,6 +33,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -89,6 +90,8 @@ enum class AiGraphOptimization {
     eAll,
 };
 
+struct AiModelEntry;
+
 struct AiSessionOptions {
     // eAiDeviceAuto tries the GPU devices the backend chooses for Auto, in its order, then the CPU.
     AiDeviceEnum device = eAiDeviceAuto;
@@ -96,9 +99,28 @@ struct AiSessionOptions {
     // Intra-op threads on the CPU. 0 lets the backend choose.
     int threads = 0;
     AiGraphOptimization optimization = AiGraphOptimization::eAll;
+    /**
+     * @brief The Vulkan device, as 32 lowercase hex characters of its UUID, that ncnn models run on
+     * under eAiDeviceAuto when it is a hardware device. Empty, or naming a software device, runs
+     * them on the CPU. An explicit device ignores it and goes by gpuIndex.
+     **/
+    std::string gpuUuid;
+    // Whether the GPU may store and compute in float16. Off keeps a float32 model's precision.
+    bool float16 = false;
+    // Whether the GPU may store the weights as float16 while computing in float32.
+    bool float16Storage = false;
 
     // device, gpuIndex and threads from Preferences, with its NATRON_AI_DEVICE override applied.
     static AiSessionOptions fromPreferences(AiGraphOptimization optimization);
+
+    /**
+     * @brief fromPreferences() with the float16 choices the model's manifest entry allows and, for
+     * an ncnn model, gpuUuid naming the GPU Natron computes on: the running GPU context's device,
+     * the GPU device Preferences names while that context is still starting, and none while GPU
+     * compute is off or failed. ONNX models leave gpuUuid empty, so that a GPU context starting or
+     * stopping does not reopen their sessions.
+     **/
+    static AiSessionOptions forModel(const AiModelEntry& entry, AiGraphOptimization optimization);
 
     bool operator<(const AiSessionOptions& other) const;
 };
@@ -136,13 +158,6 @@ public:
 
     static void clearCache();
     static std::size_t cacheSize();
-
-    /**
-     * @brief The physical device a run on this device and GPU index occupies, as
-     * InferenceBackend::process() computes it (InferenceBackend::deviceGateKey()). Runs whose keys
-     * match share one device gate.
-     **/
-    static std::string deviceGateKey(AiDeviceEnum device, int gpuIndex);
 
     /**
      * @brief A test hook called at the start of every run with the shapes of the model's inputs, in
@@ -214,6 +229,14 @@ public:
         return _outputs;
     }
 
+    /**
+     * @brief The CPU session that runs take instead of this GPU session once its smallest tile ran
+     * out of memory, or null. Kept on the session, so that it lasts as long as the cached session
+     * for these options and model files does.
+     **/
+    std::shared_ptr<InferenceSession> cpuFallback() const;
+    void setCpuFallback(const std::shared_ptr<InferenceSession>& session) const;
+
 private:
     InferenceSession();
 
@@ -227,6 +250,8 @@ private:
     AiDeviceEnum _device = eAiDeviceCpu;
     std::vector<AiTensorInfo> _inputs;
     std::vector<AiTensorInfo> _outputs;
+    mutable std::mutex _fallbackMutex;
+    mutable std::shared_ptr<InferenceSession> _cpuFallback;
 };
 
 NATRON_NAMESPACE_EXIT

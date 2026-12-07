@@ -19,7 +19,7 @@ export NATRON_AI_MANIFEST="$WORK/manifest.json"
 
 cat > "$NATRON_AI_MANIFEST" <<EOF
 {
- "schema": 1,
+ "schema": 2,
  "source": {"repository": "test", "tag": "test"},
  "models": [
   {

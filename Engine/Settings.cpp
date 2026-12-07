@@ -535,7 +535,7 @@ Settings::setGpuStatus(const std::string& status)
 
 namespace {
 // Indexed by AiDeviceEnum.
-const char* const kAiDeviceIDs[] = { "auto", "cpu", "cuda", "migraphx", "rocm", "openvino" };
+const char* const kAiDeviceIDs[] = { "auto", "cpu", "cuda", "migraphx", "rocm", "openvino", "vulkan" };
 }
 
 void
@@ -555,7 +555,11 @@ Settings::initializeKnobsAi()
     {
         std::vector<ChoiceOption> entries;
         entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceAuto], tr("Auto").toStdString(),
-                                       tr("The first of CUDA, MIGraphX, ROCm and CPU that ONNX Runtime offers.").toStdString()));
+                                       tr("ncnn models run with Vulkan on the GPU %1 computes on, unless it is a software "
+                                          "device such as lavapipe, and on the CPU otherwise. ONNX models run on the first of "
+                                          "CUDA, MIGraphX, ROCm and CPU that ONNX Runtime offers.")
+                                           .arg(QString::fromUtf8(NATRON_APPLICATION_NAME))
+                                           .toStdString()));
         entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceCpu], tr("CPU").toStdString(), std::string()));
         entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceCuda], tr("CUDA").toStdString(),
                                        tr("NVIDIA GPUs. Needs an ONNX Runtime CUDA build.").toStdString()));
@@ -565,17 +569,26 @@ Settings::initializeKnobsAi()
                                        tr("AMD GPUs. Needs an ONNX Runtime ROCm build.").toStdString()));
         entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceOpenvino], tr("OpenVINO").toStdString(),
                                        tr("Intel CPUs and GPUs. Needs an ONNX Runtime OpenVINO build.").toStdString()));
+        entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceVulkan], tr("Vulkan").toStdString(),
+                                       tr("Any Vulkan GPU, software devices such as lavapipe included. Runs ncnn models only; "
+                                          "ONNX models run as they do under Auto.")
+                                           .toStdString()));
         assert(entries.size() == sizeof(kAiDeviceIDs) / sizeof(kAiDeviceIDs[0]));
         _aiDevice->populateChoices(entries);
     }
-    _aiDevice->setHintToolTip(tr("The ONNX Runtime execution provider the AI nodes run on. A provider the loaded ONNX Runtime "
-                                 "does not offer falls back to the CPU. The NATRON_AI_DEVICE environment variable (auto, cpu, "
-                                 "cuda, migraphx, rocm or openvino) takes precedence over this setting."));
+    _aiDevice->setHintToolTip(tr("The device the AI nodes run on. ONNX models run on the ONNX Runtime execution provider "
+                                 "chosen here, and a provider the loaded ONNX Runtime does not offer falls back to the CPU. "
+                                 "ncnn models run with Vulkan for any GPU choice, on the GPU it names, and on the CPU for CPU and "
+                                 "OpenVINO. The NATRON_AI_DEVICE environment variable (auto, cpu, cuda, migraphx, rocm, "
+                                 "openvino or vulkan) takes precedence over this setting."));
     _aiPage->addKnob(_aiDevice);
 
     _aiGpuIndex = AppManager::createKnob<KnobInt>(this, tr("AI GPU Index"));
     _aiGpuIndex->setName("aiGpuIndex");
-    _aiGpuIndex->setHintToolTip(tr("The index, as the GPU's own driver counts them, of the GPU the AI nodes run on."));
+    _aiGpuIndex->setHintToolTip(tr("The index, as the GPU's own driver counts them, of the GPU the AI nodes run on. For "
+                                   "Vulkan it counts every Vulkan device, in the order of the GPU device menu; for an ncnn "
+                                   "model given CUDA, it counts the NVIDIA Vulkan devices, and given MIGraphX or ROCm, the AMD "
+                                   "ones. Auto ignores it for ncnn models."));
     _aiGpuIndex->setMinimum(0);
     _aiGpuIndex->disableSlider();
     _aiPage->addKnob(_aiGpuIndex);
@@ -601,8 +614,8 @@ Settings::initializeKnobsAi()
 
     _aiDetectedProviders = AppManager::createKnob<KnobString>(this, tr("AI Detected Providers"));
     _aiDetectedProviders->setName("aiDetectedProviders");
-    _aiDetectedProviders->setHintToolTip(tr("The ONNX Runtime in use and the execution providers it offers, or why the AI nodes "
-                                            "cannot run."));
+    _aiDetectedProviders->setHintToolTip(tr("The ONNX Runtime in use and the execution providers it offers, then ncnn and the "
+                                            "devices it runs on, or why either cannot run."));
     _aiDetectedProviders->setIsPersistent(false);
     _aiDetectedProviders->setAsLabel();
     _aiPage->addKnob(_aiDetectedProviders);
@@ -617,17 +630,23 @@ Settings::initializeKnobsAi()
 void
 Settings::refreshAiDetectedProviders()
 {
-    const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::process();
     std::string text;
 
-    if (backend->available()) {
-        text = backend->name() + ": ";
-        const std::vector<std::string> providers = backend->detectedProviders();
-        for (std::size_t i = 0; i < providers.size(); ++i) {
-            text += (i == 0 ? "" : ", ") + providers[i];
+    for (const std::shared_ptr<const InferenceBackend>& backend : { InferenceBackend::process(), InferenceBackend::ncnn() }) {
+        std::string line;
+        if (backend->available()) {
+            line = backend->name() + ": ";
+            const std::vector<std::string> providers = backend->detectedProviders();
+            for (std::size_t i = 0; i < providers.size(); ++i) {
+                line += (i == 0 ? "" : ", ") + providers[i];
+            }
+        } else {
+            line = backend->unavailableReason();
         }
-    } else {
-        text = backend->unavailableReason();
+        // While AI is disabled both backends give the same reason.
+        if (text != line) {
+            text += (text.empty() ? "" : "\n") + line;
+        }
     }
     // A Settings knob change invalidates every node's hash, so an unchanged line is not rewritten.
     if (_aiDetectedProviders->getValue() != text) {

@@ -438,16 +438,16 @@ TEST_F(AiAbortTiming, AnAbortDuringAFastRunDiscardsItsOutputs)
 
 TEST_F(AiInferenceSession, ProvidersOnOnePhysicalDeviceShareAGateKey)
 {
-    EXPECT_EQ(InferenceSession::deviceGateKey(eAiDeviceMigraphx, 0), InferenceSession::deviceGateKey(eAiDeviceRocm, 0));
-    EXPECT_EQ(InferenceSession::deviceGateKey(eAiDeviceMigraphx, 1), InferenceSession::deviceGateKey(eAiDeviceRocm, 1));
-    EXPECT_NE(InferenceSession::deviceGateKey(eAiDeviceRocm, 0), InferenceSession::deviceGateKey(eAiDeviceRocm, 1));
-    EXPECT_NE(InferenceSession::deviceGateKey(eAiDeviceCuda, 0), InferenceSession::deviceGateKey(eAiDeviceRocm, 0));
-    EXPECT_NE(InferenceSession::deviceGateKey(eAiDeviceOpenvino, 0), InferenceSession::deviceGateKey(eAiDeviceRocm, 0));
-    EXPECT_NE(InferenceSession::deviceGateKey(eAiDeviceOpenvino, 0), InferenceSession::deviceGateKey(eAiDeviceCuda, 0));
-    EXPECT_NE(InferenceSession::deviceGateKey(eAiDeviceCpu, 0), InferenceSession::deviceGateKey(eAiDeviceCuda, 0));
-    EXPECT_EQ(InferenceSession::deviceGateKey(eAiDeviceCpu, 0), InferenceSession::deviceGateKey(eAiDeviceCpu, 3));
-    EXPECT_EQ(InferenceSession::deviceGateKey(eAiDeviceRocm, 1), AiTest::backend()->deviceGateKey(eAiDeviceRocm, 1));
-    EXPECT_EQ(InferenceSession::deviceGateKey(eAiDeviceCuda, 2), AiTest::backend()->deviceGateKey(eAiDeviceCuda, 2));
+    const InferenceBackend& ort = *AiTest::backend();
+
+    EXPECT_EQ(ort.deviceGateKey(eAiDeviceMigraphx, 0), ort.deviceGateKey(eAiDeviceRocm, 0));
+    EXPECT_EQ(ort.deviceGateKey(eAiDeviceMigraphx, 1), ort.deviceGateKey(eAiDeviceRocm, 1));
+    EXPECT_NE(ort.deviceGateKey(eAiDeviceRocm, 0), ort.deviceGateKey(eAiDeviceRocm, 1));
+    EXPECT_NE(ort.deviceGateKey(eAiDeviceCuda, 0), ort.deviceGateKey(eAiDeviceRocm, 0));
+    EXPECT_NE(ort.deviceGateKey(eAiDeviceOpenvino, 0), ort.deviceGateKey(eAiDeviceRocm, 0));
+    EXPECT_NE(ort.deviceGateKey(eAiDeviceOpenvino, 0), ort.deviceGateKey(eAiDeviceCuda, 0));
+    EXPECT_NE(ort.deviceGateKey(eAiDeviceCpu, 0), ort.deviceGateKey(eAiDeviceCuda, 0));
+    EXPECT_EQ(ort.deviceGateKey(eAiDeviceCpu, 0), ort.deviceGateKey(eAiDeviceCpu, 3));
 }
 
 TEST_F(AiAbortTiming, AnAbortStopsARunningModelWithin200Milliseconds)

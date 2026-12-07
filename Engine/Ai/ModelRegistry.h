@@ -67,7 +67,8 @@ struct AiModelEntry {
     AiModelTask task = AiModelTask::eDenoise;
     std::string name;
     std::string package;
-    // The ONNX files of the package this model runs, relative to the package folder.
+    // The files of the package this model runs, relative to the package folder: .onnx files, or
+    // each .ncnn.param followed by its .ncnn.bin.
     std::vector<std::string> files;
     std::string url;
     // Lowercase hex digest of the package file.
@@ -79,6 +80,10 @@ struct AiModelEntry {
     std::string osaid;
     std::string cardUrl;
     bool isDefault = false;
+    // ncnn models only: whether the backend may compute in half precision, and whether it may
+    // store the weights as half. Off unless the manifest turns them on for a model that holds up.
+    bool fp16 = false;
+    bool fp16Storage = false;
 };
 
 enum class AiModelStatus {
@@ -94,23 +99,25 @@ struct AiModelResolution {
     const AiModelEntry* entry = nullptr;
     // The package folder, which holds config.json and the model's files once installed.
     std::string directory;
-    // The model's files as absolute paths, in manifest order.
+    // What the model's code opens, as absolute paths in manifest order: each .onnx file, and the
+    // .ncnn.param of each ncnn model, whose .ncnn.bin sits beside it.
     std::vector<std::string> files;
 };
 
 /**
  * @brief The models of a manifest and where they install: <modelsDirectory>/<package>/, holding
- * the package's config.json and ONNX files. Immutable once built, so it may be shared between
+ * the package's config.json and model files. Immutable once built, so it may be shared between
  * threads; resolve() looks at the disk each time it is called.
  **/
 class ModelRegistry {
 public:
-    static constexpr int kSchemaVersion = 1;
+    static constexpr int kSchemaVersion = 2;
 
     /**
      * @brief Parses manifest, a JSON document in the format of Engine/Ai/data/ai_models.json.
-     * Throws ModelRegistryError naming the first problem: an unknown schema or task, a missing
-     * field, a duplicate id, a package whose entries disagree on its download, or more than one
+     * Throws ModelRegistryError naming the first problem: another schema version or an unknown
+     * task, a missing field, a model file list that is not valid (see modelFilesProblem()), a
+     * duplicate id, a package whose entries disagree on its download, or more than one
      * default for a task.
      **/
     ModelRegistry(const std::string& manifest, const std::string& modelsDirectory);
@@ -169,7 +176,8 @@ public:
     std::string packageDirectory(const AiModelEntry& entry) const;
 
     /**
-     * @brief Installed when the package folder holds config.json and every file of the model.
+     * @brief Installed when the package folder holds config.json and every file of the model, both halves
+     * of an ncnn pair included.
      **/
     AiModelResolution resolve(std::string_view id) const;
 

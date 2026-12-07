@@ -79,15 +79,15 @@ using namespace OcioNodeTest;
 
 namespace {
 
-// Written by tools/ai/make-test-dtmodel.py: identity.onnx, any height and width.
-const char* const kFixturePackage = "test-identity";
-const char* const kFixtureSha256 = "eb95dd0d3cfecc9a713799210f0f9fdcb29b1745a8adbf846ddc1b7ad20a92b8";
-const int kFixtureSize = 602;
+// Written by tools/ai/make-test-dtmodel.py: identity.ncnn.param and .bin, any height and width.
+const char* const kFixturePackage = "test-identity-ncnn";
+const char* const kFixtureSha256 = "989564c76befe66f524d8c3e8c1c37b05be754bfac76037895d77e76212bef35";
+const int kFixtureSize = 738;
 // One model per task, both the identity package.
 const char* const kSrgbModel = "test-denoise";
 const char* const kLinearModel = "test-denoise-linear";
 const char* const kLinearRec2020 = "Linear Rec.2020";
-// An sRGB model whose output differs from its input: scale2.onnx, packed by the test.
+// An sRGB model whose output differs from its input: scale2.ncnn.param and .bin, packed by the test.
 const char* const kScaleModel = "test-denoise-scale2";
 const char* const kScalePackage = "test-scale2";
 
@@ -105,7 +105,7 @@ modelEntry(const char* id,
         { QStringLiteral("task"), QString::fromLatin1(task) },
         { QStringLiteral("name"), QString::fromLatin1(name) },
         { QStringLiteral("package"), QString::fromLatin1(package) },
-        { QStringLiteral("files"), QJsonArray { QStringLiteral("model.onnx") } },
+        { QStringLiteral("files"), QJsonArray { QStringLiteral("model.ncnn.param"), QStringLiteral("model.ncnn.bin") } },
         { QStringLiteral("url"), QUrl::fromLocalFile(path).toString() },
         { QStringLiteral("sha256"), QString::fromStdString(sha256) },
         { QStringLiteral("size"), size },
@@ -121,7 +121,7 @@ fixtureEntry(const char* id,
              const char* name,
              const char* task)
 {
-    return modelEntry(id, name, task, kFixturePackage, QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/ai/identity.dtmodel"), kFixtureSha256, kFixtureSize);
+    return modelEntry(id, name, task, kFixturePackage, QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/ai/identity-ncnn.dtmodel"), kFixtureSha256, kFixtureSize);
 }
 
 // The mean of the source's noise is 0, so its standard deviation is the root mean square of
@@ -191,24 +191,28 @@ protected:
 
     void useModels(const QJsonArray& models)
     {
-        const QJsonObject root { { QStringLiteral("schema"), 1 }, { QStringLiteral("models"), models } };
+        const QJsonObject root { { QStringLiteral("schema"), 2 }, { QStringLiteral("models"), models } };
         useRegistry(std::make_shared<const ModelRegistry>(QJsonDocument(root).toJson().toStdString(), _models.path().toStdString()));
     }
 
-    // Packs scale2.onnx as an sRGB denoise package and returns its manifest entry.
+    // Packs scale2.ncnn.param and .bin as an sRGB denoise package and returns its manifest entry.
     QJsonObject scaleEntry()
     {
         EXPECT_TRUE(_packages.isValid());
-        std::ifstream onnx(NATRON_TESTS_FIXTURES_DIR "/ai/scale2.onnx", std::ios::binary);
-        const std::string model((std::istreambuf_iterator<char>(onnx)), std::istreambuf_iterator<char>());
-        EXPECT_FALSE(model.empty());
-        const std::string config = std::string(R"json({ "id": ")json") + kScalePackage + R"json(", "name": "test scale2", "task": "denoise", "backend": "onnx", "tiling": true })json";
+        std::ifstream paramFile(NATRON_TESTS_FIXTURES_DIR "/ai/scale2.ncnn.param", std::ios::binary);
+        const std::string param((std::istreambuf_iterator<char>(paramFile)), std::istreambuf_iterator<char>());
+        std::ifstream binFile(NATRON_TESTS_FIXTURES_DIR "/ai/scale2.ncnn.bin", std::ios::binary);
+        const std::string weights((std::istreambuf_iterator<char>(binFile)), std::istreambuf_iterator<char>());
+        EXPECT_FALSE(param.empty());
+        EXPECT_FALSE(weights.empty());
+        const std::string config = std::string(R"json({ "id": ")json") + kScalePackage + R"json(", "name": "test scale2", "task": "denoise", "backend": "ncnn", "tiling": true })json";
 
         const std::string path = _packages.filePath(QStringLiteral("scale2.dtmodel")).toStdString();
         {
             Serialization::ZipWriter writer(path, "application/octet-stream", kScalePackage);
             writer.addMember("config.json", std::as_bytes(std::span<const char>(config.data(), config.size())));
-            writer.addMember("model.onnx", std::as_bytes(std::span<const char>(model.data(), model.size())));
+            writer.addMember("model.ncnn.param", std::as_bytes(std::span<const char>(param.data(), param.size())));
+            writer.addMember("model.ncnn.bin", std::as_bytes(std::span<const char>(weights.data(), weights.size())));
             writer.finish();
         }
 
@@ -235,7 +239,7 @@ protected:
 
             return error;
         }
-        const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::process();
+        const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::ncnn();
 
         return backend->available() ? std::string() : "AI inference is unavailable: " + backend->unavailableReason();
     }
@@ -299,7 +303,7 @@ protected:
 
             return;
         }
-        const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::process();
+        const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::ncnn();
         if (!backend->available()) {
             reportSkip("AI inference is unavailable: " + backend->unavailableReason());
 
@@ -860,7 +864,7 @@ TEST_F(NativeNeuralDenoiseTest, SrgbStrengthHalfAddsHalfTheFilteredResidualToThe
                            scaleEntry() });
     std::string error;
     ASSERT_TRUE(_downloader->download(kScaleModel, &error)) << error;
-    const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::process();
+    const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::ncnn();
     if (!backend->available()) {
         reportSkip("AI inference is unavailable: " + backend->unavailableReason());
 

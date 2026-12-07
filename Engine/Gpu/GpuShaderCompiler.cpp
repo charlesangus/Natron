@@ -7,9 +7,9 @@
 #include <sstream>
 #include <unordered_map>
 
-#include <SPIRV/GlslangToSpv.h>
 #include <glslang/Public/ResourceLimits.h>
 #include <glslang/Public/ShaderLang.h>
+#include <glslang/SPIRV/GlslangToSpv.h>
 
 namespace gpu {
 

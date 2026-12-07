@@ -18,13 +18,18 @@
 #   build/assets/lensfun/                  (lensfun, linked statically into
 #                                           Natron itself, with its lens
 #                                           database)
+#   build/assets/glslang/                  (glslang 16.6.0, static: the one
+#                                           copy Natron's GPU code and ncnn
+#                                           both link; LICENSE.txt alongside)
+#   build/assets/ncnn/                     (ncnn with its Vulkan backend, linked
+#                                           statically; LICENSE.txt alongside)
 #   build/assets/onnxruntime/              (the official ONNX Runtime CPU
 #                                           release: headers for the build,
 #                                           the library for the bundle)
 #
 # A second run does no network or compile work if the plugin bundles already look
 # complete and the plugin stamp matches the pins below, and rawspeed's and
-# lensfun's installs and the ONNX Runtime unpack are complete and their own
+# lensfun's, glslang's and ncnn's installs and the ONNX Runtime unpack are complete and their own
 # stamps match their pins.
 #
 # --- Why the plugins are BUILT here, not downloaded -----------------------
@@ -267,6 +272,20 @@ DARKTABLE_MASTER_REF="fee19b421fdbf1bddd74307b68499943394993b6"
 LENSFUN_REPO="https://github.com/lensfun/lensfun.git"
 LENSFUN_REF="052c3ec6380aaa172caa6d7ea3a5eaafe0b052da"
 
+# GLSLANG_VERSION: KhronosGroup/glslang, built and installed statically as the
+# only glslang in the process. ncnn is configured against this install instead
+# of its bundled fork: two different static glslangs in one binary would mix
+# SpvOptions layouts.
+GLSLANG_VERSION="16.6.0"
+GLSLANG_SHA256="9c09b901149c729df745057dafa815278aaa101b84d2b6e14f16a42de52f97f2"
+GLSLANG_URL="https://github.com/KhronosGroup/glslang/archive/refs/tags/${GLSLANG_VERSION}.tar.gz"
+
+# NCNN_REF: Tencent/ncnn at the commit of release tag 20261020. Built
+# statically with its Vulkan backend against the glslang above, with its own
+# stamp, into a directory CI caches.
+NCNN_REPO="https://github.com/Tencent/ncnn.git"
+NCNN_REF="7e36d25cb153092ba87a60530455c7376fedf452"
+
 # ONNXRUNTIME_VERSION: the Microsoft.ML.OnnxRuntime NuGet package (the official
 # Linux x64 CPU build), downloaded prebuilt and checked against the sha256
 # below. Natron never links it: Engine/Ai includes onnxruntime_c_api.h and
@@ -299,6 +318,14 @@ LENSFUN_PREFIX="${ASSETS_DIR}/lensfun"
 LENSFUN_STAMP="${LENSFUN_PREFIX}/.natron-lensfun-pin"
 LENSFUN_WANT="lensfun=${LENSFUN_REF} recipe=1"
 
+GLSLANG_PREFIX="${ASSETS_DIR}/glslang"
+GLSLANG_STAMP="${GLSLANG_PREFIX}/.natron-glslang-pin"
+GLSLANG_WANT="glslang=${GLSLANG_VERSION} sha256=${GLSLANG_SHA256} recipe=1"
+
+NCNN_PREFIX="${ASSETS_DIR}/ncnn"
+NCNN_STAMP="${NCNN_PREFIX}/.natron-ncnn-pin"
+NCNN_WANT="ncnn=${NCNN_REF} recipe=2 glslang=${GLSLANG_VERSION}"
+
 ONNXRUNTIME_PREFIX="${ASSETS_DIR}/onnxruntime"
 ONNXRUNTIME_STAMP="${ONNXRUNTIME_PREFIX}/.natron-onnxruntime-pin"
 ONNXRUNTIME_WANT="onnxruntime=${ONNXRUNTIME_VERSION} sha256=${ONNXRUNTIME_SHA256}"
@@ -321,6 +348,18 @@ if [[ "${CHECK_PINS}" -eq 1 ]]; then
         echo "fetch-assets.sh: ${LENSFUN_PREFIX} was not built at the pinned ref." >&2
         echo "  built:  $(cat "${LENSFUN_STAMP}" 2>/dev/null || echo "<no stamp>")" >&2
         echo "  pinned: ${LENSFUN_WANT}" >&2
+        pins_ok=0
+    fi
+    if [ ! -f "${GLSLANG_STAMP}" ] || [ "$(cat "${GLSLANG_STAMP}")" != "${GLSLANG_WANT}" ]; then
+        echo "fetch-assets.sh: ${GLSLANG_PREFIX} was not built at the pinned version." >&2
+        echo "  built:  $(cat "${GLSLANG_STAMP}" 2>/dev/null || echo "<no stamp>")" >&2
+        echo "  pinned: ${GLSLANG_WANT}" >&2
+        pins_ok=0
+    fi
+    if [ ! -f "${NCNN_STAMP}" ] || [ "$(cat "${NCNN_STAMP}")" != "${NCNN_WANT}" ]; then
+        echo "fetch-assets.sh: ${NCNN_PREFIX} was not built at the pinned ref." >&2
+        echo "  built:  $(cat "${NCNN_STAMP}" 2>/dev/null || echo "<no stamp>")" >&2
+        echo "  pinned: ${NCNN_WANT}" >&2
         pins_ok=0
     fi
     if [ ! -f "${ONNXRUNTIME_STAMP}" ] || [ "$(cat "${ONNXRUNTIME_STAMP}")" != "${ONNXRUNTIME_WANT}" ]; then
@@ -894,6 +933,144 @@ CONFIG
     rm -rf "${LENSFUN_PREFIX}"
     mv "${LENSFUN_STAGE}" "${LENSFUN_PREFIX}"
     echo "[lensfun] done -> ${LENSFUN_PREFIX}"
+fi
+
+# ---------------------------------------------------------------------------
+# glslang (built from source, linked statically)
+# ---------------------------------------------------------------------------
+#
+# Flags:
+#   ENABLE_OPT=OFF                   -- no SPIRV-Tools: the driver optimizes, and
+#                                       it would add roughly 10 MB.
+#   ENABLE_HLSL=OFF, ENABLE_GLSLANG_BINARIES=OFF, GLSLANG_TESTS=OFF,
+#   BUILD_EXTERNAL=OFF               -- only the libraries are needed.
+#   GLSLANG_ENABLE_INSTALL=ON        -- installs the glslang::* targets that
+#                                       ncnn and Natron import.
+#   CMAKE_INSTALL_LIBDIR=lib         -- not lib64, so the paths below are fixed.
+GLSLANG_LIB="${GLSLANG_PREFIX}/lib/libglslang.a"
+GLSLANG_CONFIG="${GLSLANG_PREFIX}/lib/cmake/glslang/glslang-config.cmake"
+GLSLANG_LICENSE="${GLSLANG_PREFIX}/LICENSE.txt"
+
+if [ -f "${GLSLANG_STAMP}" ] && [ "$(cat "${GLSLANG_STAMP}")" = "${GLSLANG_WANT}" ] \
+    && [ -f "${GLSLANG_LIB}" ] && [ -f "${GLSLANG_CONFIG}" ] && [ -f "${GLSLANG_LICENSE}" ]; then
+    echo "[glslang] already built at the pinned version -- skipping."
+    echo "[glslang]   ${GLSLANG_WANT}"
+else
+    echo "[glslang] building glslang from source..."
+    echo "[glslang]   ${GLSLANG_WANT}"
+
+    mkdir -p "${PLUGINS_SRC_DIR}"
+    GLSLANG_SRC="${PLUGINS_SRC_DIR}/glslang"
+    GLSLANG_BUILD="${PLUGINS_SRC_DIR}/glslang-build"
+    GLSLANG_STAGE="${GLSLANG_PREFIX}.partial"
+    GLSLANG_TARBALL="${ASSETS_DIR}/glslang-${GLSLANG_VERSION}.tar.gz"
+    curl -fsSL --retry 3 -o "${GLSLANG_TARBALL}" "${GLSLANG_URL}"
+    if ! echo "${GLSLANG_SHA256}  ${GLSLANG_TARBALL}" | sha256sum -c --quiet -; then
+        echo "[glslang] ERROR: ${GLSLANG_URL} does not match the pinned sha256" >&2
+        rm -f "${GLSLANG_TARBALL}"
+        exit 1
+    fi
+    rm -rf "${GLSLANG_SRC}"
+    mkdir -p "${GLSLANG_SRC}"
+    tar -xzf "${GLSLANG_TARBALL}" -C "${GLSLANG_SRC}" --strip-components=1
+    rm -f "${GLSLANG_TARBALL}"
+
+    rm -rf "${GLSLANG_BUILD}"
+    cmake -S "${GLSLANG_SRC}" -B "${GLSLANG_BUILD}" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_LIBDIR=lib \
+        -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+        -DBUILD_SHARED_LIBS=OFF \
+        -DENABLE_OPT=OFF \
+        -DENABLE_HLSL=OFF \
+        -DENABLE_GLSLANG_BINARIES=OFF \
+        -DGLSLANG_TESTS=OFF \
+        -DBUILD_EXTERNAL=OFF \
+        -DGLSLANG_ENABLE_INSTALL=ON \
+        > /dev/null
+    cmake --build "${GLSLANG_BUILD}" -j "$(nproc)"
+
+    rm -rf "${GLSLANG_STAGE}"
+    cmake --install "${GLSLANG_BUILD}" --prefix "${GLSLANG_STAGE}" > /dev/null
+    cp "${GLSLANG_SRC}/LICENSE.txt" "${GLSLANG_STAGE}/LICENSE.txt"
+    for installed in lib/libglslang.a lib/libglslang-default-resource-limits.a lib/cmake/glslang/glslang-config.cmake include/glslang/Public/ShaderLang.h LICENSE.txt; do
+        if [ ! -f "${GLSLANG_STAGE}/${installed}" ]; then
+            echo "[glslang] ERROR: the install produced no ${installed}" >&2
+            exit 1
+        fi
+    done
+
+    echo "${GLSLANG_WANT}" > "${GLSLANG_STAGE}/.natron-glslang-pin"
+    rm -rf "${GLSLANG_PREFIX}"
+    mv "${GLSLANG_STAGE}" "${GLSLANG_PREFIX}"
+    echo "[glslang] done -> ${GLSLANG_PREFIX}"
+fi
+
+# ---------------------------------------------------------------------------
+# ncnn (built from source, linked statically)
+# ---------------------------------------------------------------------------
+#
+# Flags:
+#   NCNN_VULKAN=ON, NCNN_SIMPLEVK=ON -- the Vulkan backend, loading the Vulkan
+#                                       loader at run time instead of linking it.
+#   NCNN_SHARED_LIB=OFF              -- libncnn.a; CMAKE_POSITION_INDEPENDENT_CODE
+#                                       makes it linkable into any Natron target.
+#   NCNN_BUILD_TOOLS/EXAMPLES/BENCHMARK/TESTS=OFF -- only the library is needed.
+#   CMAKE_INSTALL_LIBDIR=lib         -- not lib64, so the paths below are fixed.
+#
+# ncnn installs no licence file, so LICENSE.txt is copied beside the install.
+NCNN_LIB="${NCNN_PREFIX}/lib/libncnn.a"
+NCNN_CONFIG="${NCNN_PREFIX}/lib/cmake/ncnn/ncnnConfig.cmake"
+NCNN_LICENSE="${NCNN_PREFIX}/LICENSE.txt"
+
+if [ -f "${NCNN_STAMP}" ] && [ "$(cat "${NCNN_STAMP}")" = "${NCNN_WANT}" ] \
+    && [ -f "${NCNN_LIB}" ] && [ -f "${NCNN_CONFIG}" ] && [ -f "${NCNN_LICENSE}" ]; then
+    echo "[ncnn] already built at the pinned ref -- skipping."
+    echo "[ncnn]   ${NCNN_WANT}"
+else
+    echo "[ncnn] building ncnn from source..."
+    echo "[ncnn]   ${NCNN_WANT}"
+
+    mkdir -p "${PLUGINS_SRC_DIR}"
+    NCNN_SRC="${PLUGINS_SRC_DIR}/ncnn"
+    NCNN_BUILD="${PLUGINS_SRC_DIR}/ncnn-build"
+    NCNN_STAGE="${NCNN_PREFIX}.partial"
+    clone_at_ref "${NCNN_REPO}" "${NCNN_REF}" "${NCNN_SRC}"
+    # With the submodule present, ncnn's source-root include path would find the
+    # fork's headers before the installed glslang's.
+    git -C "${NCNN_SRC}" submodule deinit -f glslang
+
+    rm -rf "${NCNN_BUILD}"
+    cmake -S "${NCNN_SRC}" -B "${NCNN_BUILD}" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_LIBDIR=lib \
+        -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+        -DNCNN_VULKAN=ON \
+        -DNCNN_SIMPLEVK=ON \
+        -DNCNN_SHARED_LIB=OFF \
+        -DNCNN_SYSTEM_GLSLANG=ON \
+        -Dglslang_DIR="${GLSLANG_PREFIX}/lib/cmake/glslang" \
+        -DNCNN_BUILD_TOOLS=OFF \
+        -DNCNN_BUILD_EXAMPLES=OFF \
+        -DNCNN_BUILD_BENCHMARK=OFF \
+        -DNCNN_BUILD_TESTS=OFF \
+        > /dev/null
+    cmake --build "${NCNN_BUILD}" -j "$(nproc)"
+
+    rm -rf "${NCNN_STAGE}"
+    cmake --install "${NCNN_BUILD}" --prefix "${NCNN_STAGE}" > /dev/null
+    cp "${NCNN_SRC}/LICENSE.txt" "${NCNN_STAGE}/LICENSE.txt"
+    for installed in lib/libncnn.a lib/cmake/ncnn/ncnnConfig.cmake include/ncnn/net.h LICENSE.txt; do
+        if [ ! -f "${NCNN_STAGE}/${installed}" ]; then
+            echo "[ncnn] ERROR: the install produced no ${installed}" >&2
+            exit 1
+        fi
+    done
+
+    echo "${NCNN_WANT}" > "${NCNN_STAGE}/.natron-ncnn-pin"
+    rm -rf "${NCNN_PREFIX}"
+    mv "${NCNN_STAGE}" "${NCNN_PREFIX}"
+    echo "[ncnn] done -> ${NCNN_PREFIX}"
 fi
 
 # ---------------------------------------------------------------------------

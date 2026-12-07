@@ -135,7 +135,7 @@ fixtureRegistry(const std::string& modelsDirectory,
     for (const std::string& id : ids) {
         models.append(fixtureEntry(id, archive));
     }
-    const QJsonObject root { { QStringLiteral("schema"), 1 }, { QStringLiteral("models"), models } };
+    const QJsonObject root { { QStringLiteral("schema"), 2 }, { QStringLiteral("models"), models } };
 
     return std::make_shared<const ModelRegistry>(QJsonDocument(root).toJson().toStdString(), modelsDirectory);
 }
@@ -194,6 +194,29 @@ TEST(AiModelPackage, ParsesVariantAttributes)
     const ModelConfig mask = parseModelConfig(R"({ "id": "m", "backend": "onnx", "task": "mask", "tiling": false })", "encoder.onnx");
     EXPECT_FALSE(mask.tiling);
     EXPECT_EQ(mask.tileSize(), 0);
+}
+
+TEST(AiModelPackage, NcnnFilesKeyTheSameVariantAsOnnx)
+{
+    const ModelConfig bayer = parseModelConfig(kRawDenoiseConfig, "model_bayer.ncnn.param");
+    EXPECT_EQ(bayer.variant, "model_bayer");
+    EXPECT_EQ(bayer.colourSpace, AiColourSpace::eCamera);
+    EXPECT_EQ(parseModelConfig(kUpscaleConfig, "model_x4.ncnn.param").tileSize(), 256);
+    EXPECT_NO_THROW(parseModelConfig(R"({ "id": "m", "backend": "ncnn" })", "model.ncnn.param"));
+}
+
+TEST(AiModelPackage, ValidatesModelFiles)
+{
+    EXPECT_TRUE(modelFilesProblem({ "model.onnx" }).empty());
+    EXPECT_TRUE(modelFilesProblem({ "encoder.onnx", "decoder.onnx" }).empty());
+    EXPECT_TRUE(modelFilesProblem({ "model.ncnn.param", "model.ncnn.bin" }).empty());
+    EXPECT_TRUE(modelFilesProblem({ "a.ncnn.param", "a.ncnn.bin", "b.ncnn.param", "b.ncnn.bin" }).empty());
+
+    EXPECT_FALSE(modelFilesProblem({ "model.ncnn.param" }).empty());
+    EXPECT_FALSE(modelFilesProblem({ "model.ncnn.bin" }).empty());
+    EXPECT_FALSE(modelFilesProblem({ "model.ncnn.bin", "model.ncnn.param" }).empty());
+    EXPECT_FALSE(modelFilesProblem({ "a.ncnn.param", "b.ncnn.bin" }).empty());
+    EXPECT_FALSE(modelFilesProblem({ "model.pt" }).empty());
 }
 
 TEST(AiModelPackage, RefusesBadConfigs)
@@ -365,7 +388,7 @@ TEST(AiModelDownloader, HttpErrorNamesTheStatus)
     const std::filesystem::path models = std::filesystem::path(tmp.path().toStdString()) / "models";
     QJsonObject entry = fixtureEntry(kFixturePackage, std::string());
     entry[QStringLiteral("url")] = QStringLiteral("http://127.0.0.1:%1/test-identity.dtmodel").arg(server.serverPort());
-    const QJsonObject root { { QStringLiteral("schema"), 1 }, { QStringLiteral("models"), QJsonArray { entry } } };
+    const QJsonObject root { { QStringLiteral("schema"), 2 }, { QStringLiteral("models"), QJsonArray { entry } } };
     ModelDownloader downloader(std::make_shared<const ModelRegistry>(QJsonDocument(root).toJson().toStdString(), models.string()));
 
     std::string error;

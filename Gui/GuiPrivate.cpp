@@ -88,6 +88,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 
 #include "Gui/AboutWindow.h"
 #include "Gui/ActionShortcuts.h"
+#include "Gui/AssetGalleryPanel.h"
 #include "Gui/Button.h"
 #include "Gui/CurveEditor.h"
 #include "Gui/CurveWidget.h"
@@ -210,6 +211,7 @@ GuiPrivate::GuiPrivate(const GuiAppInstancePtr& app,
     , _progressPanel(0)
     , _sceneGraphPanel(0)
     , _geoSpreadsheetPanel(0)
+    , _assetGalleryPanel(0)
     , _dopeSheetEditor(0)
     , _toolBox(0)
     , _propertiesBin(0)
@@ -472,6 +474,16 @@ GuiPrivate::createGeoSpreadsheetPanelGui()
     _geoSpreadsheetPanel->setLabel(tr("Geometry Spreadsheet").toStdString());
     _geoSpreadsheetPanel->setVisible(false);
     _gui->registerTab(_geoSpreadsheetPanel, _geoSpreadsheetPanel);
+}
+
+void
+GuiPrivate::createAssetGalleryPanelGui()
+{
+    _assetGalleryPanel = new AssetGalleryPanel(_gui);
+    _assetGalleryPanel->setScriptName("assetGallery");
+    _assetGalleryPanel->setLabel(tr("Asset Gallery").toStdString());
+    _assetGalleryPanel->setVisible(false);
+    _gui->registerTab(_assetGalleryPanel, _assetGalleryPanel);
 }
 
 TabWidget*

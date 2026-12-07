@@ -125,6 +125,7 @@ Gui::setupUi()
     _imp->createProgressPanelGui();
     _imp->createSceneGraphPanelGui();
     _imp->createGeoSpreadsheetPanelGui();
+    _imp->createAssetGalleryPanelGui();
     ///Must be absolutely called once _nodeGraphArea has been initialized.
     _imp->createPropertiesBinGui();
 

@@ -35,8 +35,8 @@ NATRON_NAMESPACE_ENTER
 
 /**
  * @brief The host-device traffic of a ParticleGpuState. Upload covers the initial upload and the
- * births appended, readback the final readback and the round trips of chunk growth. readbackMs
- * includes the count sync each readback starts with, which syncCountsCalls also counts.
+ * births appended, readback the final readback. readbackMs includes the count sync each readback
+ * starts with, which syncCountsCalls also counts.
  **/
 struct ParticleGpuTransferProfile {
     std::uint64_t uploadBytes = 0;
@@ -70,7 +70,8 @@ struct ParticleSolveProfile {
     int substeps = 0;
     ParticleGpuTransferProfile transfers;
     std::uint64_t submits = 0;
-    // Time blocked waiting for the device's submitted work.
+    // The times the host blocked on the device's submitted work, and how long it did.
+    std::uint64_t waits = 0;
     double waitMs = 0.;
     // Time the emitters took to give birth on the host.
     double birthCpuMs = 0.;

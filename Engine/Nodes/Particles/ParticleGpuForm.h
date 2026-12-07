@@ -127,8 +127,10 @@ public:
     /**
      * @brief Appends to @p particles the particles born over the substep @p args describes, as
      * the node's render does to its Particles input, and shows the messages the render shows.
-     * Of @p particles, only the detail attributes and the attributes and groups no GPU form
-     * writes hold current values. Returns false with @p error set when the render would fail, or
+     * @p particles may hold no points, only the particles' point attributes, groups and detail
+     * attributes, so the births must depend on nothing but those, the inputs and the parameters;
+     * when it does hold the particles, only the detail attributes and the attributes and groups
+     * no GPU form writes hold current values. Returns false with @p error set when the render would fail, or
      * when @p args.aborted returns true.
      **/
     virtual bool gpuEmit(GeoDetailBuilder& particles,

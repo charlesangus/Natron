@@ -3534,3 +3534,252 @@ TEST_F(ParticleLoopGpuGraphTest, TwoSolversShareTheDevice)
     }
 #endif
 }
+
+#ifdef NATRON_HAVE_GPU
+namespace {
+
+// Steps source once on the device, appends born particles to it there without reading it back,
+// and compares the particles read back with the stepped particles read back and the births
+// appended on the host. growth also expects a chunk to have grown.
+void
+expectBirthsAppendOnTheDevice(gpu::GpuRuntime& runtime,
+                              const GeoDetail& source,
+                              GeoIndex born,
+                              bool growth,
+                              const std::string& what)
+{
+    const float dt = 0.04f;
+    std::string error;
+    GeoDetail stepped;
+    {
+        std::unique_ptr<ParticleGpuState> reference = ParticleGpuState::upload(runtime, source, &error);
+        ASSERT_TRUE(reference != nullptr) << what << ": " << error;
+        ASSERT_EQ(eParticleGpuDone, reference->step(eGeoParticleIntegratorSymplecticEuler, dt, false, std::function<bool()>(), &error)) << what << ": " << error;
+        ASSERT_TRUE(reference->readback(&stepped, &error)) << what << ": " << error;
+    }
+    ASSERT_LT(stepped.pointCount(), source.pointCount()) << what;
+
+    std::unique_ptr<ParticleGpuState> state = ParticleGpuState::upload(runtime, source, &error);
+    ASSERT_TRUE(state != nullptr) << what << ": " << error;
+    ASSERT_EQ(eParticleGpuDone, state->step(eGeoParticleIntegratorSymplecticEuler, dt, false, std::function<bool()>(), &error)) << what << ": " << error;
+    std::size_t capacity = 0;
+    for (std::size_t c = 0; c < state->chunkCount(); ++c) {
+        capacity += state->chunk(c).capacity;
+    }
+    const std::size_t chunks = state->chunkCount();
+
+    GeoDetailBuilder schema { state->birthSchema() };
+    ASSERT_EQ((GeoIndex)0, schema.detail().pointCount()) << what;
+    const GeoOffset first = schema.appendPoints(born);
+    GeoAttribute* flavour = schema.attributeForWriting(eGeoAttribClassPoint, "flavour");
+    GeoAttribute* temperature = schema.attributeForWriting(eGeoAttribClassPoint, "temperature");
+    ASSERT_TRUE(flavour != nullptr && temperature != nullptr) << what;
+    for (GeoIndex i = 0; i < born; ++i) {
+        const std::size_t offset = (std::size_t)(first + i);
+        schema.setPointPosition((GeoOffset)offset, 0.001 * (double)i, -0.002 * (double)i, 0.5);
+        flavour->set<std::int32_t>(offset, (std::int32_t)(1000000 + i));
+        temperature->set<float>(offset, (float)i);
+    }
+    const GeoDetail births = schema.finish();
+
+    GeoDetail expected;
+    {
+        GeoDetailBuilder host { defragmented(stepped) };
+        const GeoOffset at = host.appendPoints(born);
+        std::vector<std::pair<GeoOffset, GeoOffset>> pairs((std::size_t)born);
+        for (GeoIndex i = 0; i < born; ++i) {
+            pairs[(std::size_t)i] = std::make_pair(at + (GeoOffset)i, first + (GeoOffset)i);
+        }
+        geoCopyElements(host, births, eGeoAttribClassPoint, std::span<const std::pair<GeoOffset, GeoOffset>>(pairs));
+        expected = host.finish();
+    }
+
+    std::unique_ptr<gpu::GpuRecordContext> context;
+    gpu::GpuStatus st = runtime.newRecordContext(context);
+    ASSERT_TRUE(bool(st) && context != nullptr) << what << ": " << st.message;
+    std::vector<gpu::TimelineValue> uploads;
+    ASSERT_EQ(eParticleGpuAppended, state->appendBirths(*context, births, &uploads, &error)) << what << ": " << error;
+    EXPECT_FALSE(uploads.empty()) << what;
+    for (const gpu::TimelineValue& upload : uploads) {
+        st = runtime.wait(upload);
+        ASSERT_TRUE(bool(st)) << what << ": " << st.message;
+    }
+    st = context->submitAndWait();
+    ASSERT_TRUE(bool(st)) << what << ": " << st.message;
+    EXPECT_EQ(0u, state->profile().syncCountsCalls) << what;
+    EXPECT_EQ(source.pointCount() + born, state->source().pointCount()) << what;
+    if (growth) {
+        std::size_t grown = 0;
+        for (std::size_t c = 0; c < state->chunkCount(); ++c) {
+            grown += state->chunk(c).capacity;
+        }
+        EXPECT_GT(grown, capacity) << what;
+        EXPECT_EQ(chunks, state->chunkCount()) << what;
+    }
+
+    GeoDetail got;
+    ASSERT_TRUE(state->readback(&got, &error)) << what << ": " << error;
+    EXPECT_EQ(1u, state->profile().syncCountsCalls) << what;
+    expectSameParticles(defragmented(expected), defragmented(got), what);
+}
+
+} // namespace
+#endif // NATRON_HAVE_GPU
+
+TEST_F(ParticleLoopGpuTest, BirthsAppendAfterTheLiveParticlesWithoutSyncingCounts)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    expectBirthsAppendOnTheDevice(runtime->runtime(), makeParticles(), 37, false, "few births");
+#endif
+}
+
+TEST_F(ParticleLoopGpuTest, GrowthCopiesOnTheDevice)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    expectBirthsAppendOnTheDevice(runtime->runtime(), makeParticles(), 3 * kGeoPageSize + 17, true, "growth");
+#endif
+}
+
+TEST_F(ParticleLoopGpuTest, BirthsSpillIntoNewChunks)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    const GeoDetail source = makeParticles();
+    std::string error;
+    std::size_t columns = 0;
+    {
+        std::unique_ptr<ParticleGpuState> whole = ParticleGpuState::upload(runtime->runtime(), source, &error);
+        ASSERT_TRUE(whole != nullptr) << error;
+        columns = whole->columns().size();
+    }
+    const std::uint64_t pageBytes = std::uint64_t(columns) * 4u * kGeoPageSize;
+    std::uint64_t limit = pageBytes;
+    while (gpu::largestSizeWithin(limit) < pageBytes) {
+        limit += pageBytes / 8 + 1;
+    }
+    gpu::GpuRecordContext::setMaxStorageBufferBytesForTests(limit);
+    expectBirthsAppendOnTheDevice(runtime->runtime(), source, 2 * kGeoPageSize + 5, false, "chunked");
+    gpu::GpuRecordContext::setMaxStorageBufferBytesForTests(0);
+#endif
+}
+
+TEST_F(ParticleLoopGpuTest, BirthsBringingAnAttributeAreRefused)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    std::string error;
+    std::unique_ptr<ParticleGpuState> state = ParticleGpuState::upload(runtime->runtime(), makeParticles(), &error);
+    ASSERT_TRUE(state != nullptr) << error;
+    const GeoIndex before = state->source().pointCount();
+    GeoDetailBuilder schema { state->birthSchema() };
+    schema.appendPoints(4);
+    addPointAttribute(schema, "brandnew", eGeoStorageFloat32, 1);
+    std::unique_ptr<gpu::GpuRecordContext> context;
+    gpu::GpuStatus st = runtime->runtime().newRecordContext(context);
+    ASSERT_TRUE(bool(st) && context != nullptr) << st.message;
+    std::vector<gpu::TimelineValue> uploads;
+    EXPECT_EQ(eParticleGpuAppendColumns, state->appendBirths(*context, schema.finish(), &uploads, &error)) << error;
+    EXPECT_TRUE(uploads.empty());
+    EXPECT_EQ(before, state->source().pointCount());
+    st = context->submitAndWait();
+    EXPECT_TRUE(bool(st)) << st.message;
+#endif
+}
+
+// The emitter's births go up without reading the particles back: the frame's only wait is for its
+// readback, and the only count sync the readback's own.
+TEST_F(ParticleLoopGpuGraphTest, TheEmitterPathWaitsOncePerFrame)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    ForcedGpuContext gpu;
+    if (!gpu.installed()) {
+        reportNoGpu(gpu.reason());
+
+        return;
+    }
+    ForcedGpuPlacement placement;
+    NodePtr sim = sourceAndGravity();
+    ASSERT_TRUE(sim != NULL);
+    setInt(sim, kGeoSolverEndParamSubsteps, 4);
+    const std::shared_ptr<ParticleLoopEnd> end = solver(sim);
+    ASSERT_TRUE(end != NULL);
+    for (int frame = 2; frame <= 5; ++frame) {
+        GeoDetailConstPtr result;
+        std::string error;
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, (double)frame, &result, &error)) << error;
+        ASSERT_TRUE(result != NULL);
+        const ParticleSolveProfile profile = end->lastSolveProfile();
+        const std::string what = "frame " + std::to_string(frame);
+        EXPECT_TRUE(profile.gpu) << what;
+        EXPECT_GT(profile.births, 0u) << what;
+        EXPECT_EQ(1u, profile.waits) << what;
+        EXPECT_EQ(1u, profile.transfers.syncCountsCalls) << what;
+        EXPECT_EQ(4u, profile.submits) << what;
+    }
+    EXPECT_EQ(4u, end->getGpuSolvedFrameCount());
+#endif
+}
+
+TEST_F(ParticleLoopGpuGraphTest, AnAbortDuringBirthsStopsPromptly)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    ForcedGpuContext gpu;
+    if (!gpu.installed()) {
+        reportNoGpu(gpu.reason());
+
+        return;
+    }
+    ForcedGpuPlacement placement;
+    NodePtr sim = sourceAndGravity();
+    ASSERT_TRUE(sim != NULL);
+    setInt(sim, kGeoSolverEndParamSubsteps, 8);
+    const std::shared_ptr<ParticleLoopEnd> end = solver(sim);
+    ASSERT_TRUE(end != NULL);
+
+    AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+    std::atomic<bool> done(false);
+    std::chrono::steady_clock::time_point abortedAt;
+    std::thread aborter([&]() {
+        while (!done.load() && (end->getGpuSolvedFrameCount() < 5)) {
+            std::this_thread::yield();
+        }
+        abortedAt = std::chrono::steady_clock::now();
+        abortInfo->setAborted();
+    });
+    GeoDetailConstPtr result;
+    std::string error;
+    const EffectInstance::RenderRoIRetCode code = pull(sim, 3000., &result, &error, abortInfo);
+    const std::chrono::steady_clock::time_point returned = std::chrono::steady_clock::now();
+    done = true;
+    aborter.join();
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeAborted, code) << error;
+    EXPECT_GE(end->getGpuSolvedFrameCount(), 5u);
+    EXPECT_LT(std::chrono::duration<double, std::milli>(returned - abortedAt).count(), 200.);
+#endif
+}

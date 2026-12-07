@@ -48,6 +48,7 @@ namespace gpu {
 class GpuBuffer;
 class GpuRecordContext;
 class GpuRuntime;
+struct TimelineValue;
 }
 
 NATRON_NAMESPACE_ENTER
@@ -168,9 +169,30 @@ public:
      * the same offsets; the points after them join the particles as live ones, after every
      * particle already there and in their order. Returns eParticleGpuAppendColumns, changing
      * nothing, when the resident attributes of @p next would give other columns than columns().
+     * Waits for the device.
      **/
     ParticleGpuAppendEnum append(GeoDetail next,
                                  std::string* error);
+
+    /**
+     * @brief A detail without points holding what an emitter reads of the particles: source()'s
+     * point attributes, with their defaults, its point groups and its detail attributes.
+     **/
+    GeoDetail birthSchema() const;
+
+    /**
+     * @brief Appends @p births, birthSchema() with the points an emitter added, to the particles:
+     * their rows join source() and, in context, their resident columns join the live particles
+     * after every particle already there, in their order. Nothing is read from the device. The
+     * uploads the recorded work reads are added to @p waits, which the submit of context must
+     * wait for. Returns eParticleGpuAppendColumns, changing nothing, when @p births brings point
+     * attributes, groups or primitives source() lacks; the births are then to be given again to
+     * the particles read back. After a failure the state is to be dropped.
+     **/
+    ParticleGpuAppendEnum appendBirths(gpu::GpuRecordContext& context,
+                                       GeoDetail births,
+                                       std::vector<gpu::TimelineValue>* waits,
+                                       std::string* error);
 
     /** @brief Downloads the live count of every chunk into its bound. */
     bool syncCounts(std::string* error);
@@ -216,6 +238,16 @@ public:
 
 private:
     struct Impl;
+
+    // Records appending born points of rows, from its point first, after the live particles,
+    // their origins numbered from originBase.
+    ParticleGpuAppendEnum recordAppend(gpu::GpuRecordContext& context,
+                                       const GeoDetail& rows,
+                                       std::size_t first,
+                                       std::size_t born,
+                                       std::size_t originBase,
+                                       std::vector<gpu::TimelineValue>* waits,
+                                       std::string* error);
 
     ParticleGpuState();
 

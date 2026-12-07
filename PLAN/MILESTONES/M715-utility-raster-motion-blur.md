@@ -186,7 +186,7 @@ Survey: `.local/tmp/m715-fast-motion-blur-options.md`. Per-pass cost looks like 
   - approach: for raster frames that trace nothing (no lights/shadows/bounces), one compute kernel per pass reads the visibility texel, rebuilds the hit with RasterHits' maths, shades with the same Slang functions and accumulates in registers into the film. Lit frames and data AOVs (ids, cryptomatte, light groups) keep today's path. Cancel stays per pass. Mind the lavapipe pitfalls (few heavy call sites; ForceUnroll small array fills).
   - verify: fused output matches the existing path (bit-identical, or within the documented float tolerance) on the bench scenes, camera motion included; a stop test; lavapipe green.
   - size: L
-- [ ] M715.P7.T4 — K time samples per fused dispatch
+- [x] M715.P7.T4 — K time samples per fused dispatch
   - files: `WavefrontGpu.{h,cpp}`, `Kernels/RasterShadeAccumulate.slang`, the raster visibility target setup
   - approach: draw K samples into K visibility layers (12 B × K per pixel) and accumulate them in one dispatch; pick K against the VRAM budget, falling back to K=1.
   - verify: output identical to K=1; per-pass GPU time drops in the bench; the VRAM fallback is tested.
@@ -212,11 +212,17 @@ Survey: `.local/tmp/m715-fast-motion-blur-options.md`. Per-pass cost looks like 
   - approach: render N real time steps (4-8), then fill each gap with a depth-aware tile-max velocity blur over 1/N of the motion. A render setting, off by default, labelled as approximate; the exact path stays the default.
   - verify: a test sets the mode and checks N real passes plus the fill ran; error against the 1024-pass reference is reported by the bench; the setting round-trips through save/load.
   - size: L
-- [ ] M715.P7.T7 — VM bench and user decision
+- [x] M715.P7.T7 — VM bench and user decision
   - files: this file's Decisions, `tools/bench/README.md`
   - approach: cloud-gpu, 1080p, before and after in one sitting, 2 reps: per-pass, fused K=1/K, with and without samplers, the approximate mode at N=4/8, against the 1024-pass reference; viewer and Write frames.
   - verify: numbers recorded; the user decides what ships (and whether the analytic modes stay).
   - size: M
+
+- [ ] M715.P7.T11 — Remove the analytic and approximate raster modes
+  - files: `Engine/Nodes/Scene/Utility/WavefrontAnalytic.{h,cpp}`, `Kernels/RasterAnalytic*.slang`, `Kernels/Approximate{Velocity,Blur}.slang`, the CMakeLists kernel lists, `WavefrontGpu.{h,cpp}` and `Wavefront.{h,cpp}` analytic/approximate branches, the Raster Motion Blur settings (`UtilityRenderDelegate.{h,cpp}`, `UtilitySettings.cpp`, USDRenderSettings knobs, docs), analytic/approximate tests and bench modes (`NatronUtilityRaster_Test.cpp` `BenchAnalyticRasterQualityAndCost`, `NatronUtilityMotion_Test.cpp`, `USDRenderSettings_Test.cpp`, `USDRender_Test.cpp`, `tools/bench`)
+  - approach: delete both modes and every setting, kernel, branch, test and bench mode that exists only for them. Keep fused exact per-pass with grouped samples as the only raster motion blur, and keep the bench's per-pass quality/cost records. No compatibility shims (clean break).
+  - verify: release gate green; no remaining references (grep `analytic`, `approximate`, `realSteps`, `rasterMotionBlurMode`); raster tests still pass.
+  - size: L
 
 **Verification gate:** P7 tests green in the release gate and PR CI (lavapipe); VM numbers recorded; user decision recorded.
 
@@ -225,6 +231,14 @@ Survey: `.local/tmp/m715-fast-motion-blur-options.md`. Per-pass cost looks like 
 - Answered 2026-12-05 by the user's decision to drop the stochastic path (see Decisions): the MSAA-free variant, the frame-level fallback and the knob question no longer apply.
 
 ## Decisions
+- 2026-12-07 (user, P7.T7): ship fused exact raster with grouped samples only; drop the analytic and approximate modes (P7.T11).
+  - Fused cost per sample: 0.87 against 2.82 ms on an RTX 4060 Ti at 1080p.
+  - Three animated 4K plates: from 2.4 s per frame to about 0.7 s.
+  - Static textures: 32 samples add about 6 ms of frame wall over 1 sample.
+  - Analytic build and resolve alone cost as much as a whole fused frame.
+  - Approximate-8 saves about 3 ms at 2.4-11x the error.
+  - Report: `.local/tmp/m715-p7t7-results.md`; run: `.local/vast/runs/cloud-gpu-20261207T101444Z`.
+  - The cancel cap (a883422b2f) bounds group size per submission. Re-bench group sizes on a slower GPU at P5.T1.
 - 2026-12-06 (user, after P7.T2): textures: the cheap wins plus a half-float table. These are parallel loading and fast convert (P7.T8); GPU mips, persistent staging and per-texture re-upload (P7.T9); and half-float texels (P7.T10). Bindless hardware samplers (P7.T5) are cancelled, since sampling maths is about 5 ms of a 32-pass frame.
 - 2026-12-06 (P7.T2, RTX 4060 Ti, 1080p, `.local/vast/runs/cloud-gpu-20261206T231816Z`; analysis `.local/tmp/m715-p7t2-results.md`):
   - P7.T3 is a GO. On the production device film, a pass costs raster 1.63 ms, shade 1.18 ms and film_accumulate 1.16 ms. The constant-colour Project3D switch takes only 0.17 ms off shade, so the shading maths is about 4% of a pass and memory traffic is the rest (about 300 B per pixel per pass).

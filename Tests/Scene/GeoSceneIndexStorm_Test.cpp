@@ -608,8 +608,10 @@ TEST(GeoSceneIndexStorm, ALevelSetTurnedFogDrawsAtItsCentre)
     ASSERT_TRUE(view.error().empty()) << view.error();
     geometry->update(levelSet);
     const SdfPath path = geometry->indexPath(volume);
-    // The viewer draws a level set as the mesh it meshes the grid into, at the volume's path.
-    geometry->overlay()->AddPrims({ HdRetainedSceneIndex::AddedPrimEntry { path, HdPrimTypeTokens->mesh, cubeMeshSource(0.4f, volume) } });
+    // The viewer draws a level set as the mesh it meshes the grid into, at the volume's path. The
+    // view's centre ray runs at (0.3, 0.4), on the top face of a cube of half size 0.4 and on the
+    // sphere's silhouette, so the cube bounds the sphere to cover it.
+    geometry->overlay()->AddPrims({ HdRetainedSceneIndex::AddedPrimEntry { path, HdPrimTypeTokens->mesh, cubeMeshSource(0.5f, volume) } });
     const GfVec4f surface = view.centreColour();
     ASSERT_TRUE(view.error().empty()) << view.error();
     float surfaceDifference = 0.f;

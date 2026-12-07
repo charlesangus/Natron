@@ -6,6 +6,8 @@ usage: python3 -I bench-inference.py --converted <dir> [--out <dir>] [--models <
                                      [--skip-vulkan] [--no-trim]
                                      [--fragment ncnn-manifest-fragment.json]
                                      [--parity-max-tol 3e-2] [--parity-mean-tol 2e-3]
+                                     [--reference-manifest <ai_models.json>] [--reference-src <dir>]
+       python3 -I bench-inference.py --self-test
        python3 -I bench-inference.py --refilter <bench-report.json> --fragment <fragment> [--out <dir>]
 
 --converted is the --out directory of convert-ncnn-models.py (its src/ holds the original .onnx
@@ -49,6 +51,16 @@ Tests/Native/NativeRawNeuralDenoise_Test.cpp). Reasons go to the report. --refil
 filter to a saved bench-report.json, with no engine run; cells from a report written before the mean
 rel error was recorded are judged on max rel error alone, and the reason says so.
 
+With --reference-manifest the reference is not the candidate's own ORT run: each model id is looked
+up in that manifest and ORT CPU runs its original package, read from --reference-src/<package>/
+(default <converted>/src), while every engine, ORT included, runs the --manifest package under
+<converted>/src and is compared to that reference. Where the two are the same file the bench behaves
+as without the option. A decoder whose inputs changed gets the same prompts in both layouts: the
+original takes point_coords and point_labels with the host's (0,0)/-1 point appended; a re-exported
+SAM decoder takes sparse_embeddings and sparse_bias encoded as the host does it from the package's
+prompt_encoder weights file, a re-exported SegNext decoder takes click_maps. Both decoders are fed
+the original encoder's outputs. The resized cases keep their own OpenVINO reference.
+
 Inputs are seeded (numpy default_rng, seed 770) in the range the node feeds the model: [0, 1] for
 the denoisers, upscalers and the SegNext encoder (which normalises inside), and for the RawNIND
 models, which RawNeuralDenoise and NeuralDenoise feed normalised photosites and scene-linear
@@ -65,6 +77,7 @@ import json
 import multiprocessing
 import os
 import statistics
+import struct
 import sys
 import time
 from pathlib import Path
@@ -94,8 +107,35 @@ NODE_MAX_TOL = 3e-2
 NODE_MEAN_TOL = 2e-3
 
 
+PROMPTS = [(512.0, 512.0, 1), (300.0, 700.0, 0)]
+SAM_PROMPT_SLOTS = 32
+SAM_PAD_BIAS = -1e4
+SAM_NOT_A_POINT_SLOTS = 2
+PROMPT_WEIGHTS_MAGIC = b"NPEW"
+PROMPT_WEIGHTS_DEFAULT = "prompt_encoder.bin"
+SEGNEXT_CLICK_RADIUS = 5
+DEFAULT_INPUT_SIZE = 1024
+
+
 class Unavailable(Exception):
     pass
+
+
+def entry_id(entry):
+    return entry["id"]
+
+
+def entry_package(entry):
+    """The ONNX package name, from a flat entry or one with per-format packages."""
+    if "package" in entry:
+        return entry["package"]
+    return entry["packages"]["onnx"].get("package", entry["id"])
+
+
+def entry_files(entry):
+    if "files" in entry:
+        return entry["files"]
+    return entry["packages"]["onnx"]["files"]
 
 
 def graph_io(path):
@@ -186,8 +226,140 @@ def other_size(fixed, tiles):
     return (t, t)
 
 
-def make_cases(package, stem, inputs, task, tiles, encoder_outputs):
-    """Seeded and, where it makes sense, real-crop feeds for one model file."""
+def read_prompt_weights(path):
+    """G [2,F], point_embeddings [L,D] and not_a_point [D] from a prompt-encoder weights file."""
+    data = Path(path).read_bytes()
+    if len(data) < 20 or data[:4] != PROMPT_WEIGHTS_MAGIC:
+        raise ValueError("%s is not a prompt-encoder weights file" % path)
+    version, dim, freqs, labels = struct.unpack("<4I", data[4:20])
+    if version != 1:
+        raise ValueError("%s: unsupported version %d" % (path, version))
+    count = 2 * freqs + labels * dim + dim
+    if len(data) != 20 + 4 * count:
+        raise ValueError("%s: size %d does not match its header" % (path, len(data)))
+    flat = np.frombuffer(data, "<f4", count, 20).astype(np.float32)
+    gauss = flat[:2 * freqs].reshape(2, freqs)
+    points = flat[2 * freqs:2 * freqs + labels * dim].reshape(labels, dim)
+    return gauss, points, flat[2 * freqs + labels * dim:]
+
+
+def encode_sam_prompts(prompts, weights, slots=SAM_PROMPT_SLOTS, input_size=DEFAULT_INPUT_SIZE, scale=1.0):
+    """sparse_embeddings [1,slots,2*F] and sparse_bias [1,slots]. The prompts, then the two
+    not_a_point slots today's decoder sees, are live; the rest are not_a_point with a -1e4 bias."""
+    gauss, points, not_a_point = weights
+    dim = not_a_point.shape[0]
+    live = len(prompts) + SAM_NOT_A_POINT_SLOTS
+    if live > slots:
+        raise ValueError("%d prompts need %d slots, the model has %d" % (len(prompts), live, slots))
+    emb = np.tile(not_a_point, (slots, 1)).astype(np.float32)
+    bias = np.full([slots], SAM_PAD_BIAS, np.float32)
+    bias[:live] = 0.0
+    two_pi = np.float32(2.0 * np.pi)
+    for i, (x, y, label) in enumerate(prompts):
+        u = np.array([x, y], np.float32) * np.float32(scale) + np.float32(0.5)
+        u = np.float32(2.0) * (u / np.float32(input_size)) - np.float32(1.0)
+        angle = (u[0] * gauss[0] + u[1] * gauss[1]) * two_pi
+        pe = np.concatenate([np.sin(angle), np.cos(angle)]).astype(np.float32)
+        if pe.shape[0] != dim:
+            raise ValueError("positional encoding has %d values, the embeddings %d" % (pe.shape[0], dim))
+        emb[i] = pe + points[int(label)]
+    return emb[None], bias[None]
+
+
+def click_maps(prompts, size=DEFAULT_INPUT_SIZE, radius=SEGNEXT_CLICK_RADIUS, scale=1.0):
+    """[1,2,size,size] disks: channel 0 around label 1 prompts, channel 1 around label 0, the squared
+    distance computed in float32 one operation at a time so no fused multiply-add can move an edge."""
+    rows = np.arange(size, dtype=np.float32)[:, None]
+    cols = np.arange(size, dtype=np.float32)[None, :]
+    limit = np.float32(radius * radius)
+    out = np.zeros([1, 2, size, size], np.float32)
+    for x, y, label in prompts:
+        if label not in (0, 1):
+            continue
+        dy = rows - np.float32(y * scale)
+        dx = cols - np.float32(x * scale)
+        d2 = dy * dy + dx * dx
+        out[0, 1 - int(label)][d2 <= limit] = 1.0
+    return out
+
+
+def self_test():
+    """Checks the prompt encodings against values worked out by hand."""
+    freqs, dim = 4, 8
+    gauss = np.zeros([2, freqs], np.float32)
+    gauss[0, 0] = 0.25
+    gauss[1, 1] = 0.5
+    points = np.arange(4 * dim, dtype=np.float32).reshape(4, dim) * 0.001
+    not_a_point = np.full([dim], 7.0, np.float32)
+    emb, bias = encode_sam_prompts([(0.0, 511.5, 1)], (gauss, points, not_a_point), slots=6, input_size=1024)
+    ux, uy = -1.0 + 2.0 ** -10, 0.0
+    angle = [2 * np.pi * ux * 0.25, 2 * np.pi * uy * 0.5, 0.0, 0.0]
+    want = np.array([np.sin(a) for a in angle] + [np.cos(a) for a in angle]) + points[1]
+    assert emb.shape == (1, 6, dim) and bias.shape == (1, 6)
+    assert np.allclose(emb[0, 0], want, atol=1e-6), (emb[0, 0], want)
+    assert np.array_equal(emb[0, 1:], np.tile(not_a_point, (5, 1)))
+    assert bias[0].tolist() == [0.0, 0.0, 0.0, SAM_PAD_BIAS, SAM_PAD_BIAS, SAM_PAD_BIAS]
+    try:
+        encode_sam_prompts([(0.0, 0.0, 1)] * 5, (gauss, points, not_a_point), slots=6)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("too many prompts accepted")
+
+    maps = click_maps([(3.0, 2.0, 1)], size=16, radius=5)
+    assert maps.shape == (1, 2, 16, 16)
+    assert maps[0, 0, 2, 8] == 1.0 and maps[0, 0, 2, 9] == 0.0
+    assert maps[0, 0, 5, 7] == 1.0 and maps[0, 0, 6, 7] == 0.0
+    assert maps[0, 0].sum() == sum(1 for r in range(16) for c in range(16) if (r - 2) ** 2 + (c - 3) ** 2 <= 25)
+    assert not maps[0, 1].any()
+
+    blob = (PROMPT_WEIGHTS_MAGIC + struct.pack("<4I", 1, dim, freqs, 4)
+            + gauss.tobytes() + points.tobytes() + not_a_point.tobytes())
+    tmp = Path(os.environ.get("TMPDIR", "/tmp")) / ("bench-self-test-%d.bin" % os.getpid())
+    tmp.write_bytes(blob)
+    try:
+        g, p, n = read_prompt_weights(tmp)
+        assert np.array_equal(g, gauss) and np.array_equal(p, points) and np.array_equal(n, not_a_point)
+        tmp.write_bytes(blob[:-4])
+        try:
+            read_prompt_weights(tmp)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("short file accepted")
+    finally:
+        tmp.unlink()
+    print("self-test ok")
+
+
+def package_attributes(package_dir):
+    path = Path(package_dir) / "config.json"
+    if not path.is_file():
+        return {}
+    return json.loads(path.read_text()).get("attributes", {})
+
+
+def decoder_prompt_feeds(inputs, package_dir):
+    """The prompt tensors of a decoder in whichever layout it takes, for PROMPTS."""
+    names = [i["name"] for i in inputs]
+    if "sparse_embeddings" in names:
+        attrs = package_attributes(package_dir)
+        weights = read_prompt_weights(Path(package_dir) / attrs.get("prompt_encoder", PROMPT_WEIGHTS_DEFAULT))
+        slots = next(i["dims"][1] for i in inputs if i["name"] == "sparse_embeddings") or SAM_PROMPT_SLOTS
+        emb, bias = encode_sam_prompts(PROMPTS, weights, slots, attrs.get("input_size", DEFAULT_INPUT_SIZE))
+        return {"sparse_embeddings": emb, "sparse_bias": bias}
+    if "click_maps" in names:
+        attrs = package_attributes(package_dir)
+        size = attrs.get("input_size", DEFAULT_INPUT_SIZE)
+        return {"click_maps": click_maps(PROMPTS, size, attrs.get("click_radius", SEGNEXT_CLICK_RADIUS))}
+    coords = [[x, y] for x, y, _ in PROMPTS] + [[0.0, 0.0]]
+    labels = [[float(label) for _, _, label in PROMPTS] + [-1.0]]
+    return {"coords": np.array([coords], np.float32), "labels": np.array(labels, np.float32)}
+
+
+def make_cases(package, stem, inputs, task, tiles, encoder_outputs, package_dir=None):
+    """Seeded and, where it makes sense, real-crop feeds for one model file. package_dir is where a
+    re-exported decoder's config.json and prompt weights are."""
     rng = np.random.default_rng(SEED)
     cases = []
     is_sam_encoder = task == "mask-object" and stem == "encoder" and package.startswith("mask-object-sam")
@@ -195,15 +367,18 @@ def make_cases(package, stem, inputs, task, tiles, encoder_outputs):
     kind = classify(inputs)
 
     if is_decoder:
+        prompt = decoder_prompt_feeds(inputs, package_dir)
         feeds = {}
         for inp in inputs:
             n = inp["name"]
             if n in encoder_outputs:
                 feeds[n] = encoder_outputs[n]
+            elif n in prompt:
+                feeds[n] = prompt[n]
             elif "coord" in n:
-                feeds[n] = np.array([[[512.0, 512.0], [0.0, 0.0]]], np.float32)
+                feeds[n] = prompt["coords"].astype(inp["dtype"])
             elif "label" in n:
-                feeds[n] = np.array([[1.0, -1.0]], np.float32)
+                feeds[n] = prompt["labels"].astype(inp["dtype"])
             elif "has" in n:
                 feeds[n] = np.zeros([1], np.float32)
             else:
@@ -662,6 +837,10 @@ def main():
     ap.add_argument("--out", type=Path, help="where bench-report.json and .md go; default --converted, or with --refilter the report's directory")
     ap.add_argument("--refilter", type=Path, metavar="BENCH_REPORT", help="run only the --fragment filter on this saved bench-report.json")
     ap.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
+    ap.add_argument("--reference-manifest", type=Path, default=DEFAULT_MANIFEST,
+                    help="manifest whose original packages give the ORT CPU reference; default the shipped ai_models.json")
+    ap.add_argument("--reference-src", type=Path, help="directory holding the reference manifest's packages; default <converted>/src")
+    ap.add_argument("--self-test", action="store_true", help="check the prompt encodings against hand-computed values and exit")
     ap.add_argument("--models", default="", help="comma list of manifest ids or package names; default all")
     ap.add_argument("--reps", type=int, default=3)
     ap.add_argument("--tile-sizes", default="256,512")
@@ -676,6 +855,9 @@ def main():
     ap.add_argument("--parity-mean-tol", type=float, default=NODE_MEAN_TOL,
                     help="largest mean rel error, as --parity-max-tol; default the node tests' mean tolerance")
     args = ap.parse_args()
+    if args.self_test:
+        self_test()
+        return
     if args.fragment and not args.fragment.is_file():
         sys.exit("no fragment at %s" % args.fragment)
 
@@ -694,8 +876,10 @@ def main():
 
     tiles = [int(t) for t in args.tile_sizes.split(",")]
     manifest = json.loads(args.manifest.read_text())
+    reference_entries = {entry_id(e): e for e in json.loads(args.reference_manifest.read_text())["models"]}
+    reference_src = args.reference_src or args.converted / "src"
     wanted = {m for m in args.models.split(",") if m}
-    entries = [e for e in manifest["models"] if not wanted or e["id"] in wanted or e["package"] in wanted]
+    entries = [e for e in manifest["models"] if not wanted or entry_id(e) in wanted or entry_package(e) in wanted]
     vk = {"available": False, "why": "--skip-vulkan"} if args.skip_vulkan else vulkan_state()
     out_dir = args.out or args.converted
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -708,32 +892,51 @@ def main():
 
     encoder_cache = {}
     for e in entries:
-        trimmed = e["package"] in TRIMMED and not args.no_trim
+        package = entry_package(e)
+        trimmed = package in TRIMMED and not args.no_trim
         engines = TRIMMED_ENGINES if trimmed else ENGINES
-        files = report["models"].setdefault(e["id"], {})
-        for fname in e["files"]:
+        files = report["models"].setdefault(entry_id(e), {})
+        ref_entry = reference_entries.get(entry_id(e))
+        ref_package = entry_package(ref_entry) if ref_entry else None
+        for fname in entry_files(e):
             stem = Path(fname).stem
-            onnx_path = args.converted / "src" / e["package"] / fname
-            paths = (onnx_path, args.converted / "ncnn" / e["package"] / (stem + ".ncnn.param"),
-                     args.converted / "ncnn" / e["package"] / (stem + ".ncnn.bin"))
+            package_dir = args.converted / "src" / package
+            onnx_path = package_dir / fname
+            paths = (onnx_path, args.converted / "ncnn" / package / (stem + ".ncnn.param"),
+                     args.converted / "ncnn" / package / (stem + ".ncnn.bin"))
             cases_out = files.setdefault(fname, {})
-            print("== %s %s" % (e["id"], fname), flush=True)
+            print("== %s %s" % (entry_id(e), fname), flush=True)
+            if ref_entry is None:
+                cases_out["-"] = {"error": "id not in the reference manifest %s" % args.reference_manifest}
+                continue
+            ref_path = reference_src / ref_package / fname
+            ref_paths = (ref_path, None, None)
+            distinct = ref_path.resolve() != onnx_path.resolve()
             if not onnx_path.is_file():
                 cases_out["-"] = {"error": "original .onnx missing under %s" % onnx_path}
+                continue
+            if distinct and not ref_path.is_file():
+                cases_out["-"] = {"error": "reference .onnx missing under %s" % ref_path}
                 continue
             try:
                 inputs, outputs = graph_io(onnx_path)
                 enc_out = {}
                 if e["task"] == "mask-object" and stem == "decoder":
-                    key = (e["package"],)
+                    key = (ref_package,)
                     if key not in encoder_cache:
-                        enc_path = args.converted / "src" / e["package"] / "encoder.onnx"
+                        enc_path = reference_src / ref_package / "encoder.onnx"
                         enc_in, enc_outs = graph_io(enc_path)
-                        enc_case = make_cases(e["package"], "encoder", enc_in, e["task"], tiles, {})[0]
+                        enc_case = make_cases(ref_package, "encoder", enc_in, e["task"], tiles, {})[0]
                         enc_runner = ort_runner(enc_path, args.threads, enc_in, enc_outs, enc_case)
                         encoder_cache[key] = dict(zip([o["name"] for o in enc_outs], enc_runner.call()))
                     enc_out = encoder_cache[key]
-                cases = make_cases(e["package"], stem, inputs, e["task"], tiles, enc_out)
+                cases = make_cases(package, stem, inputs, e["task"], tiles, enc_out, package_dir)
+                ref_cases = ref_inputs = ref_outputs = None
+                if distinct:
+                    ref_inputs, ref_outputs = graph_io(ref_path)
+                    ref_cases = make_cases(ref_package, stem, ref_inputs, e["task"], tiles, enc_out, ref_path.parent)
+                    if [c.label for c in cases if not c.resized] != [c.label for c in ref_cases if not c.resized]:
+                        raise RuntimeError("the reference and candidate graphs give different cases")
             except Exception as exc:
                 cases_out["-"] = {"error": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
                 continue
@@ -753,14 +956,24 @@ def main():
                         print("   %-18s %-10s %s" % (case.label, engine, fmt_cell(res[engine])), flush=True)
                     cases_out[case.label] = case_out
                     continue
+                if distinct:
+                    ref_case = ref_cases[case_index]
+                    r, ref = run_isolated(args.engine_timeout, "ort", args, vk, ref_paths, ref_inputs, ref_outputs, ref_case, None, True)
+                    if ref is None:
+                        res["ort-reference"] = r
+                        cases_out[case.label] = {"engines": res}
+                        print("   %-18s reference %s" % (case.label, fmt_cell(r)), flush=True)
+                        continue
                 for engine in engines:
                     r, first = run_isolated(args.engine_timeout, engine, args, vk, paths, inputs, outputs, case, ref, trimmed, case_index == 0)
                     res[engine] = r
-                    if engine == "ort" and first is not None:
+                    if engine == "ort" and first is not None and not distinct:
                         ref = first
                         # Any difference here bounds how closely another engine can be expected to match.
                         res["ort-self"] = run_isolated(args.engine_timeout, "ort", args, vk, paths, inputs, outputs, case, ref, True)[0]
                     print("   %-18s %-10s %s" % (case.label, engine, fmt_cell(r)), flush=True)
+                if distinct:
+                    res["ort-self"] = run_isolated(args.engine_timeout, "ort", args, vk, ref_paths, ref_inputs, ref_outputs, ref_case, ref, True)[0]
                 cases_out[case.label] = {"engines": res}
 
     report["seconds"] = round(time.time() - t_start, 1)

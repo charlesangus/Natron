@@ -29,7 +29,7 @@ A native **EdgeDetail** node, the edge-extend family's detail restoration (`PLAN
 
 ## Phase 595.1: CPU
 
-- [ ] M595.P1.T1 — EdgeDetail node (CPU)
+- [x] M595.P1.T1 — EdgeDetail node (CPU)
   - files: `Engine/Nodes/Filter/EdgeDetail.{h,cpp,reg.inc}` (new), `Engine/Nodes/Filter/EdgeFillKit.{h,cpp}` (reuse the premultiply helpers and the luminance path), CMake, `Tests/Native/NativeEdgeDetail_Test.cpp` (new)
   - approach: per the Scope. The Gaussian is Blur's FIR Gaussian. The Source-layer read uses the same layer resolution as Shuffle's inputs. The RoI on Original grows by the blur radius.
   - verify: `amount` 0 is identity; on noise inside the mask, the restored band's variance is within 10% of Original's; each disconnected or missing-mask case is identity; the edge.mask layer written by EdgePush is picked up with no extra wiring.
@@ -37,12 +37,12 @@ A native **EdgeDetail** node, the edge-extend family's detail restoration (`PLAN
 
 ## Phase 595.2: GPU and sign-off
 
-- [ ] M595.P2.T1 — EdgeDetail on the GPU
+- [x] M595.P2.T1 — EdgeDetail on the GPU
   - files: `Engine/Gpu/Kernels/edgedetail.{slang,cmake}` (new), `Engine/Nodes/Filter/EdgeDetail.cpp`, `Tests/Native/NativeEdgeDetailGpu_Test.cpp` (new)
   - approach: one blur and one combine pass; resident, no CPU fallback; set gpuWeight.
   - verify: `ctest -R NativeEdgeDetailGpu` within 1e-4 relative on RADV for each `maskSource`.
   - size: M
-- [ ] M595.P2.T2 — Goldens, docs and GUI check
+- [x] M595.P2.T2 — Goldens, docs and GUI check
   - files: `Tests/Native/NativeGolden_Test.cpp`, `Tests/fixtures/native-golden/EdgeDetail/`, `Engine/Nodes/Filter/docs/EdgeDetail.md` (new), `Tests/gui/m595_edgedetail.py` (new)
   - approach: a golden of EdgePush → EdgeDetail on a noisy keyed disc (≤256 px crops); a doc naming every knob, with a "detail" and "extend" search tag; GUI check at 1920x1080: wire EdgePush (edge mask on) into EdgeDetail, with screenshots.
   - verify: `ctest -R NativeGolden`; the GUI check passes on the remote runner.
@@ -55,3 +55,5 @@ A native **EdgeDetail** node, the edge-extend family's detail restoration (`PLAN
 - 2026-11-24 — Separate node, additive high-pass with Amount and Size (user).
 - 2026-11-24 — The mask defaults to the Source layer `edge.mask`, with a Mask input override (user), so Source + Original is the only wiring needed.
 - 2026-12-06 — P1.T1 code e4fa41036d (unbuilt). The variance check uses a Source that is the Original blurred by the same Gaussian, because a high-pass of size 2 on a flat fill keeps only about 66% of white-noise variance. The Mask input is a plain auxiliary input (no host mix or invert), and pass-through cases skip the premultiply toggles.
+- 2026-12-07 — The GUI check's black viewer shots exposed a family-wide bug. When only the produced edge.mask plane was requested, every edge-extend node resolved its Matte in the edge layer. EdgePush, EdgeClamp and EdgeSmear then cached the resulting black fill and reused it for colour. All five now read the Matte via EdgeFillKit::readColourMatte, with a test per node. The GUI script now asserts viewer content.
+- 2026-12-07 — Review round 1 (Claude): 7 fixed, 1 deferred to the inbox (shared Slang fill helpers). Gate4 run 47734799875 green: ctest 1343/1343, GUI 141/141. The other F39 GUI scripts passed in gate3. Goldens re-recorded in 897d20e2aa. Merged into F39 - Edge Extend Family as 543cdcbeba (PR #603). UAT and screenshots are at the Feature (user).

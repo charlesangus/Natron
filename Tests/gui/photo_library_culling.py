@@ -284,8 +284,13 @@ try:
         yield ("sleep", SETTLE_MS)
         view.doubleClicked.emit(model.index(take_row, 0))
         yield ("sleep", SETTLE_MS)
+        # The open path's early returns leave only a status-line message, so the failure must show it.
         yield from expect(lambda: "img_002.jpg - main - v002" in title() and value(take_row, TAKE_VERSION) == 2,
-                          "double-clicking opens the catalog's v002, not the stray v003", title, 30.0)
+                          "double-clicking opens the catalog's v002, not the stray v003",
+                          lambda: "%s; status %r; row %d take %r v%r; selected %r" % (
+                              title(), panel.property("natronPhotoLibraryMessage"), take_row,
+                              value(take_row, TAKE_ID), value(take_row, TAKE_VERSION),
+                              [i.row() for i in view.selectionModel().selectedIndexes()]), 30.0)
         discard_timer.stop()
 
         faulthandler.cancel_dump_traceback_later()

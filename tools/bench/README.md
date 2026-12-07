@@ -600,6 +600,12 @@ interaction stand-in Off) for `BENCH_ORBIT_REPS` segments (default 3) of `BENCH_
 only on a real GPU; elsewhere the verdict is `not_valid`. A run takes a few minutes, far inside the
 bench runtime budget. Preset `copy_orbit_10k` (or `BENCH_COPIES`) is a cheap check that the bench runs.
 
+The driver issues an Alt-drag move whenever the viewer has presented a frame since the last move (with a
+100 ms fallback), rather than on a fixed timer, so it never paces the result. `orbit_fps` (also
+`presentedFps`) is the presented-frame count over each segment's wall time; `driveRate` is the mouse moves
+issued per second. Preset `trivial_cube_orbit` (one 0.5 cube, no copies) must report well above 30 fps on
+a GPU; if it does not, the driver or the viewer's frame path is the cap rather than the copies.
+
 On the GPU host, from the repository root, with the display and AppImage of a heavy scene run:
 
 ```
@@ -610,7 +616,7 @@ GUI_TEST_HOST_DISPLAY="$DISPLAY" BENCH_GPU=1 GUI_TEST_TIMEOUT=1800 \
 
 On a cloud GPU, run the same command through the cloud-gpu skill's VM (a real Xorg on its NVIDIA
 GPU), with the AppImage staged there. The result is the `RESULT` line in `results.txt` and one JSON
-line in `million_copy_orbit.json`, both under `NATRON_GUI_TEST_OUT`.
+line in `<preset>.json`, both under `NATRON_GUI_TEST_OUT`.
 
 A before and after comparison runs in one sitting on one host: run the command for the AppImage
 without the change and again for the one with it, one after the other, each with its own

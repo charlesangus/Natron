@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Re-export the SAM 2.1 and SegNext object-select encoders with no tensor above rank 4.
+"""Re-export the SAM 2.1 and SegNext object-select models for ncnn: encoders with no tensor above
+rank 4, decoders that take host-encoded prompts.
 
 usage: python -I reexport-segmentation.py --dtai <darktable-ai checkout> --out <dir> [--work <dir>]
-                                          [--models <id>,...] [--manifest <ai_models.json>]
-                                          [--checkpoint <id>=<path> ...] [--no-repeat]
+                                          [--models <id>,...] [--parts encoders,decoders]
+                                          [--manifest <ai_models.json>] [--checkpoint <id>=<path> ...]
+                                          [--no-repeat]
 
 Runs inside a venv made by `uv sync --frozen --group sam21` (SAM models) or `--group segnext`
 (SegNext) in a darktable-ai checkout at the pinned release commit, with vendor/sam2 and
@@ -11,7 +13,7 @@ vendor/SegNext checked out at their pinned commits; tools/ai/reexport/encoders-v
 The export code is darktable-ai's own convert.py, imported from the checkout and run unchanged,
 so the toolchain is the one the shipped packages were built with.
 
-Per model:
+Encoders, per model:
   1. Fetch the shipped package named in the manifest (sha256-checked) and the upstream checkpoint.
   2. Run the unmodified upstream encoder export and check that it reproduces the shipped
      encoder.onnx: byte-identical, or the same initializers, or (failing both) ORT outputs within
@@ -24,8 +26,28 @@ Per model:
      the new one), and compare the new encoder with the shipped one on ORT CPU on a seeded random
      image and on the Tests/fixtures/moonray-texture.png crop.
 
-Writes <out>/encoders/<id>.json per model and regenerates <out>/encoders-report.{json,md} from all
-of them. Exits non-zero if any model of this run fails a check.
+Decoders, per model, into <out>/decoders/<id>/:
+  1. Reproduce the shipped decoder.onnx with the unmodified upstream export, as for the encoders.
+  2. SAM: write prompt_encoder.bin (G, the four label embeddings and not_a_point from the
+     checkpoint), read it back, and find each array bit for bit among the shipped decoder's
+     constants.
+  3. Encode fixed prompt sets the way the host does (bench-inference.py's encode_sam_prompts and
+     click_maps), check them against upstream's PyTorch prompt encoding, and write them with the
+     reference embeddings (SAM) or click-map hashes (SegNext) to golden-prompts.json.
+  4. Export the decoder with fixed shapes and the prompt-masking subgraph replaced by the host
+     inputs: SAM takes sparse_embeddings [1,32,256] and sparse_bias [1,32], which masks the token
+     keys of its four token-attention sites; SegNext takes click_maps [1,2,1024,1024], with its
+     fusion-block qkv split at rank 4. Load it in ORT, fix its metadata, and export it again to
+     check the bytes are identical.
+  5. Check the input/output signature, that none of FORBIDDEN_OPS and no tensor above rank 4
+     remain, and that the new decoder fed host-encoded prompts matches the shipped decoder fed the
+     same prompts on ORT CPU, both on the shipped encoder's outputs for the crop, for every prompt
+     set and once with mask feedback.
+  6. Write config.json with the prompt attributes (SAM: prompt_points, prompt_encoder; SegNext:
+     click_radius).
+
+Writes <out>/<part>/<id>.json per model and regenerates <out>/<part>-report.{json,md} from all of
+them. Exits non-zero if any model of this run fails a check.
 """
 
 import argparse
@@ -78,6 +100,28 @@ MODELS = {
 UPSTREAM_SCRIPT = {"sam2": "models/mask-object-sam21-small/convert.py",
                    "segnext": "models/mask-object-segnext-b2hq/convert.py"}
 OUTPUT_NAMES = {"sam2": ["high_res_feats_0", "high_res_feats_1", "image_embed"], "segnext": ["image_feats"]}
+PARTS = ("encoders", "decoders")
+SAM_SLOTS = 32
+
+DECODER_INPUTS = {
+    "sam2": [("image_embed", [1, 256, 64, 64]), ("high_res_feats_0", [1, 32, 256, 256]),
+             ("high_res_feats_1", [1, 64, 128, 128]), ("sparse_embeddings", [1, SAM_SLOTS, 256]),
+             ("sparse_bias", [1, SAM_SLOTS]), ("mask_input", [1, 1, 256, 256]), ("has_mask_input", [1])],
+    "segnext": [("image_feats", [1, 768, 64, 64]), ("click_maps", [1, 2, INPUT_SIZE, INPUT_SIZE]),
+                ("prev_mask", [1, 1, INPUT_SIZE, INPUT_SIZE])],
+}
+DECODER_OUTPUTS = {"sam2": ["masks", "iou_predictions"], "segnext": ["mask"]}
+DECODER_REWRITE = {"sam2": "host prompt encoding, %d slots, additive token-key bias" % SAM_SLOTS,
+                   "segnext": "host click maps, rank 4, " + LAYOUT}
+SAM_OUTPUT_TOKENS = 6
+# Prompt masking and index arithmetic over a dynamic point count; ncnn has none of them. Every Cast
+# in today's decoders is either label selection or the sqrt(head_dim) of an attention computed from
+# a runtime Shape, which constant-folds once all shapes are fixed, so no Cast may survive either.
+FORBIDDEN_OPS = ("Equal", "Where", "Not", "Range", "Cast", "ScatterND", "OneHot", "LessOrEqual", "Less",
+                 "Greater", "GreaterOrEqual", "And", "Or", "Xor", "NonZero")
+# Allowed, but listed in the report: their presence means some shape was left to run time.
+SHAPE_OPS = ("Shape", "ConstantOfShape", "Expand", "Tile", "ReduceMin")
+EMBED_TOL = 1e-5
 
 
 def load_file_module(name, path):
@@ -128,7 +172,8 @@ def onnx_package(entry):
     return {k: pkg[k] for k in ("url", "sha256", "size")}
 
 
-def shipped_encoder(model_id, manifest, work):
+def shipped_package(model_id, manifest, work, need):
+    """The shipped package's files by name, unpacked into a new directory under <work>/packages."""
     entries = {m["id"]: m for m in json.loads(manifest.read_text())["models"]}
     if model_id not in entries:
         raise RuntimeError("%s is not in %s" % (model_id, manifest))
@@ -138,8 +183,14 @@ def shipped_encoder(model_id, manifest, work):
     unpacked = convert.fresh_dir(work / "packages", model_id + "-x-")
     files = {f.name: f for f in convert.unpack(archive, unpacked)}
     shutil.rmtree(dl)
-    if "encoder.onnx" not in files:
-        raise RuntimeError("no encoder.onnx in %s" % pkg["url"])
+    missing = [n for n in need if n not in files]
+    if missing:
+        raise RuntimeError("no %s in %s" % (", ".join(missing), pkg["url"]))
+    return files, pkg
+
+
+def shipped_encoder(model_id, manifest, work):
+    files, pkg = shipped_package(model_id, manifest, work, ["encoder.onnx"])
     return files["encoder.onnx"], pkg
 
 
@@ -271,6 +322,13 @@ def rank4_patches(arch):
         patches = [(models_vit.Attention, "forward", vit_attention_forward),
                    (models_vit.VisionTransformer, "window_split", vit_window_split),
                    (models_vit.VisionTransformer, "window_split_reverse", vit_window_split_reverse)]
+    with patched(patches):
+        yield
+
+
+@contextlib.contextmanager
+def patched(patches):
+    """Sets (owner, name, fn) attributes for the duration and restores the originals."""
     saved = [(owner, name, owner.__dict__[name]) for owner, name, _ in patches]
     try:
         for owner, name, fn in patches:
@@ -289,7 +347,7 @@ def upstream_export(upstream, model, path):
     upstream.run_encoder_export(model, output=str(path), opset=OPSET)
 
 
-def finalize(path, model_id):
+def finalize(path, model_id, part="encoder", rewrite="rank 4, " + LAYOUT):
     """Rewrites the export with fixed metadata and no doc strings, so reruns are byte-identical."""
     import onnx
 
@@ -301,8 +359,8 @@ def finalize(path, model_id):
     for node in m.graph.node:
         node.doc_string = ""
     del m.metadata_props[:]
-    for key, value in (("source", "darktable-ai %s, %s encoder" % (DTAI_COMMIT, model_id)),
-                       ("rewrite", "rank 4, %s" % LAYOUT)):
+    for key, value in (("source", "darktable-ai %s, %s %s" % (DTAI_COMMIT, model_id, part)),
+                       ("rewrite", rewrite)):
         m.metadata_props.add(key=key, value=value)
     onnx.save(m, str(path))
 
@@ -582,6 +640,531 @@ def run_model(model_id, args, upstreams, rep):
     return rep
 
 
+LEGACY_INPUTS = {"sam2": ["image_embed", "high_res_feats_0", "high_res_feats_1", "point_coords", "point_labels",
+                          "mask_input", "has_mask_input"],
+                 "segnext": ["image_feats", "point_coords", "point_labels", "prev_mask"]}
+
+
+def sam_attention_forward(original):
+    """sam2's Attention.forward, plus token_key_bias added to the logits before the softmax when an
+    instance has one set; instances without it run the original."""
+
+    def forward(self, q, k, v):
+        bias = getattr(self, "token_key_bias", None)
+        if bias is None:
+            return original(self, q, k, v)
+        import torch.nn.functional as F
+
+        q = self._separate_heads(self.q_proj(q), self.num_heads)
+        k = self._separate_heads(self.k_proj(k), self.num_heads)
+        v = self._separate_heads(self.v_proj(v), self.num_heads)
+        dropout_p = getattr(self, "dropout_p", 0.0) if self.training else 0.0
+        # A float mask exports as one Add on the logits; a bool mask would export as Where.
+        out = F.scaled_dot_product_attention(q, k, v, attn_mask=bias, dropout_p=dropout_p)
+        return self.out_proj(self._recombine_heads(out))
+
+    return forward
+
+
+@contextlib.contextmanager
+def decoder_patches(arch):
+    if arch == "sam2":
+        from sam2.modeling.sam import transformer
+
+        original = transformer.Attention.__dict__["forward"]
+        patches = [(transformer.Attention, "forward", sam_attention_forward(original))]
+    else:
+        from isegm.model.modeling import models_vit
+
+        patches = [(models_vit.Attention, "forward", vit_attention_forward)]
+    with patched(patches):
+        yield
+
+
+def sam_host_decoder(upstream, model):
+    """Upstream's SAM decoder wrapper with the point encoding taken from the inputs: its
+    point_coords and point_labels positions become sparse_embeddings and sparse_bias. The bias,
+    behind zeros for the output tokens, masks the token keys of self_attn and
+    cross_attn_image_to_token in every layer; tokens are only queries everywhere else, and only the
+    output tokens are read, so padding slots cannot reach the masks."""
+    import torch
+
+    dec = model.sam_mask_decoder
+    sites = [a for layer in dec.transformer.layers for a in (layer.self_attn, layer.cross_attn_image_to_token)]
+    n_out = dec.num_mask_tokens + 1 + (1 if getattr(dec, "pred_obj_scores", False) else 0)
+    if len(sites) != 4 or n_out != SAM_OUTPUT_TOKENS:
+        raise RuntimeError("SAM decoder has %d token-key attentions and %d output tokens, the contract "
+                           "says 4 and %d" % (len(sites), n_out, SAM_OUTPUT_TOKENS))
+
+    class HostPromptSamDecoder(upstream.SAM2DecoderOnnxModel):
+        def _embed_points(self, sparse_embeddings, sparse_bias):
+            slots = int(sparse_bias.shape[1])
+            bias = torch.cat([torch.zeros(1, n_out, dtype=sparse_bias.dtype), sparse_bias], dim=1)
+            bias = bias.reshape(1, 1, 1, n_out + slots)
+            for attn in sites:
+                attn.token_key_bias = bias
+            return sparse_embeddings
+
+        def forward(self, *inputs):
+            try:
+                return super().forward(*inputs)
+            finally:
+                for attn in sites:
+                    attn.token_key_bias = None
+
+    return HostPromptSamDecoder(model, multimask_output=True).eval()
+
+
+def segnext_host_decoder(upstream, model):
+    """Upstream's SegNext decoder wrapper taking the click maps instead of computing them."""
+
+    class HostClickSegNextDecoder(upstream.SegNextDecoderOnnx):
+        def forward(self, image_feats, click_maps, prev_mask):
+            return super().forward(image_feats, click_maps, None, prev_mask)
+
+        def _compute_dist_maps(self, click_maps, labels):
+            return click_maps
+
+    return HostClickSegNextDecoder(model).eval()
+
+
+def upstream_decoder(arch, upstream, model):
+    if arch == "sam2":
+        return upstream.SAM2DecoderOnnxModel(model, multimask_output=True).eval()
+    return upstream.SegNextDecoderOnnx(model).eval()
+
+
+def f32(values):
+    """float32 values as the shortest decimal that reads back to the same float32."""
+    return [float(str(v)) for v in np.asarray(values, np.float32).reshape(-1)]
+
+
+def spread_points(n, seed):
+    """n prompts at 1/64-pixel positions, two positive to one negative."""
+    rng = np.random.default_rng(seed)
+    xy = np.round(rng.uniform(24.0, INPUT_SIZE - 24.0, (n, 2)) * 64.0) / 64.0
+    return [(float(x), float(y), 0 if i % 3 == 2 else 1) for i, (x, y) in enumerate(xy)]
+
+
+def prompt_sets(arch):
+    """(name, prompts) in decoder pixels, enc.scale already applied. The SAM sets end with the most
+    prompts the slots hold (all live, no padding slot) and one fewer (one padding slot)."""
+    three = [(400.5, 380.25, 1), (610.75, 620.5, 0), (512.0, 700.125, 1)]
+    if arch == "sam2":
+        box = [(300.25, 280.5, 2), (720.75, 760.25, 3)]
+        most = SAM_SLOTS - bench.SAM_NOT_A_POINT_SLOTS
+        return [("1 point", [(512.25, 498.75, 1)]), ("3 points", three), ("box", box),
+                ("box + 2 points", box + [(500.5, 520.25, 1), (350.75, 700.5, 0)]),
+                ("%d points" % (most - 1), spread_points(most - 1, SEED + 1)),
+                ("%d points" % most, spread_points(most, SEED + 2))]
+    # Off-grid coordinates put pixel centres right at a disk edge; the corners clip disks.
+    return [("1 click", [(512.25, 498.75, 1)]), ("3 clicks", three),
+            ("24 clicks", spread_points(24, SEED + 1)),
+            ("overlaps and borders", [(500.3, 500.7, 1), (503.6, 502.2, 0), (1.25, 1022.75, 1), (0.0, 0.0, 0),
+                                      (1023.0, 4.5, 0), (507.0, 497.0, 1)])]
+
+
+def legacy_prompt_feeds(arch, prompts):
+    """Today's decoder inputs as Segmenter::decodeLocked builds them: SAM gets a trailing (0, 0)
+    point labelled -1."""
+    coords = [[x, y] for x, y, _ in prompts]
+    labels = [float(label) for _, _, label in prompts]
+    if arch == "sam2":
+        coords.append([0.0, 0.0])
+        labels.append(-1.0)
+    return {"point_coords": np.array([coords], np.float32), "point_labels": np.array([labels], np.float32)}
+
+
+def host_prompt_feeds(arch, prompts, weights):
+    if arch == "sam2":
+        emb, bias = bench.encode_sam_prompts(prompts, weights, SAM_SLOTS, INPUT_SIZE)
+        return {"sparse_embeddings": emb, "sparse_bias": bias}
+    return {"click_maps": bench.click_maps(prompts, INPUT_SIZE, bench.SEGNEXT_CLICK_RADIUS)}
+
+
+def mask_feeds(arch, prev):
+    if arch == "sam2":
+        mask = np.zeros([1, 1, 256, 256], np.float32) if prev is None else prev
+        return {"mask_input": mask, "has_mask_input": np.array([0.0 if prev is None else 1.0], np.float32)}
+    return {"prev_mask": np.zeros([1, 1, INPUT_SIZE, INPUT_SIZE], np.float32) if prev is None else prev}
+
+
+def decoder_feed(arch, enc, prompts, prev, host=False, weights=None):
+    """Today's decoder inputs, or with host=True the new decoder's."""
+    feed = dict(enc)
+    feed.update(host_prompt_feeds(arch, prompts, weights) if host else legacy_prompt_feeds(arch, prompts))
+    feed.update(mask_feeds(arch, prev))
+    return feed
+
+
+def feedback_mask(arch, outputs):
+    """What Segmenter feeds back: SAM's highest-IoU mask (first on ties), SegNext's mask."""
+    if arch == "sam2":
+        masks, iou = outputs
+        best = int(np.argmax(iou[0]))
+        return np.ascontiguousarray(masks[:, best:best + 1], np.float32)
+    return np.ascontiguousarray(outputs[0], np.float32)
+
+
+def sam_prompt_weights(model):
+    pe = model.sam_prompt_encoder
+    gauss = pe.pe_layer.positional_encoding_gaussian_matrix.detach().numpy().astype(np.float32)
+    points = np.concatenate([pe.point_embeddings[i].weight.detach().numpy()
+                             for i in range(pe.num_point_embeddings)]).astype(np.float32)
+    not_a_point = pe.not_a_point_embed.weight.detach().numpy().reshape(-1).astype(np.float32)
+    return gauss, points, not_a_point
+
+
+def write_prompt_weights(path, weights):
+    """The NPEW file: magic, uint32 version 1, embed_dim, num_freqs, num_labels, then float32 G
+    [2][num_freqs], point_embeddings [num_labels][embed_dim] and not_a_point [embed_dim], all
+    little-endian."""
+    import struct
+
+    gauss, points, not_a_point = weights
+    if gauss.shape != (2, 128) or points.shape != (4, 256) or not_a_point.shape != (256,):
+        raise RuntimeError("prompt encoder shapes %s %s %s, the contract says (2,128) (4,256) (256,)"
+                           % (gauss.shape, points.shape, not_a_point.shape))
+    blob = (bench.PROMPT_WEIGHTS_MAGIC + struct.pack("<4I", 1, not_a_point.shape[0], gauss.shape[1], points.shape[0])
+            + gauss.astype("<f4").tobytes() + points.astype("<f4").tobytes() + not_a_point.astype("<f4").tobytes())
+    path.write_bytes(blob)
+    return len(blob)
+
+
+def onnx_float_constants(path):
+    import onnx
+    from onnx import numpy_helper
+
+    m = onnx.load(str(path))
+    arrays = [numpy_helper.to_array(t) for t in m.graph.initializer]
+    for node in m.graph.node:
+        if node.op_type == "Constant":
+            arrays += [numpy_helper.to_array(a.t) for a in node.attribute if a.name == "value"]
+    return [a for a in arrays if a.dtype == np.float32]
+
+
+def weights_cross_check(weights, shipped_decoder):
+    """Where each prompt-encoder array appears bit for bit among the shipped decoder's constants."""
+    constants = onnx_float_constants(shipped_decoder)
+    gauss, points, not_a_point = weights
+    wanted = ([("G", gauss)] + [("point_embeddings[%d]" % i, points[i]) for i in range(len(points))]
+              + [("not_a_point", not_a_point)])
+    out = {}
+    for name, want in wanted:
+        flat = want.reshape(-1)
+        same = [a.reshape(-1) for a in constants if a.size == flat.size]
+        if any(np.array_equal(a, flat) for a in same):
+            out[name] = "exact"
+        elif want.ndim == 2 and any(np.array_equal(a, want.T.reshape(-1)) for a in same):
+            out[name] = "exact, transposed"
+        else:
+            out[name] = {"closestMaxAbs": min((float(np.abs(a - flat).max()) for a in same), default=None)}
+    return out
+
+
+def golden_prompts(arch, model_id, reference, sets, weights, rep):
+    """golden-prompts.json content, and the host encoding checked against the upstream PyTorch
+    encoding of the same prompts."""
+    import torch
+
+    golden = {"model": model_id, "arch": arch, "inputSize": INPUT_SIZE,
+              "coordinates": "decoder input pixels, enc.scale applied; (x, y) with x the column",
+              "sets": []}
+    if arch == "sam2":
+        golden.update(promptPoints=SAM_SLOTS, notAPointSlots=bench.SAM_NOT_A_POINT_SLOTS,
+                      padBias=float(bench.SAM_PAD_BIAS), promptEncoder=bench.PROMPT_WEIGHTS_DEFAULT,
+                      sparseEmbeddings="reference rows of the live slots (prompts, then 2 not_a_point); "
+                                       "the remaining slots hold not_a_point")
+    else:
+        golden.update(clickRadius=bench.SEGNEXT_CLICK_RADIUS,
+                      clickMaps="sha256 of the float32 little-endian [1,2,%d,%d] maps, channel 0 label 1, "
+                                "channel 1 label 0" % (INPUT_SIZE, INPUT_SIZE))
+    checks = []
+    for name, prompts in sets:
+        legacy = legacy_prompt_feeds(arch, prompts)
+        coords, labels = torch.from_numpy(legacy["point_coords"]), torch.from_numpy(legacy["point_labels"])
+        host = host_prompt_feeds(arch, prompts, weights)
+        entry = {"name": name, "points": [f32([x, y]) for x, y, _ in prompts], "labels": [int(l) for _, _, l in prompts]}
+        with torch.no_grad():
+            if arch == "sam2":
+                ref = reference._embed_points(coords, labels).numpy()[0]
+                live = ref.shape[0]
+                emb, bias = host["sparse_embeddings"][0], host["sparse_bias"][0]
+                diff = float(np.abs(emb[:live] - ref).max())
+                pad_ok = bool(np.array_equal(emb[live:], np.tile(weights[2], (SAM_SLOTS - live, 1))))
+                bias_ok = bool(np.all(bias[:live] == 0.0) and np.all(bias[live:] == np.float32(bench.SAM_PAD_BIAS)))
+                entry.update(liveSlots=live, sparseEmbeddings=[f32(row) for row in ref], sparseBias=f32(bias))
+                check = {"set": name, "liveSlots": live, "hostVsTorchMaxAbs": diff, "paddingIsNotAPoint": pad_ok,
+                         "bias": bias_ok, "ok": diff <= EMBED_TOL and pad_ok and bias_ok}
+            else:
+                ref = reference._compute_dist_maps(coords, labels).numpy()
+                maps = host["click_maps"]
+                differ = int(np.count_nonzero(ref != maps))
+                entry.update(clickMapSha256=hashlib.sha256(maps.astype("<f4").tobytes()).hexdigest(),
+                             onPixels=[int(maps[0, c].sum()) for c in range(2)])
+                check = {"set": name, "pixelsDifferingFromTorch": differ, "onPixels": entry["onPixels"],
+                         "ok": differ == 0}
+        golden["sets"].append(entry)
+        checks.append(check)
+        if not check["ok"]:
+            rep["failures"].append("host prompt encoding differs from upstream PyTorch for %s" % name)
+    return golden, checks
+
+
+def decoder_signature(path):
+    import onnx
+
+    g = onnx.load(str(path)).graph
+    inits = {i.name for i in g.initializer}
+
+    def dims(vi):
+        return [d.dim_value if d.HasField("dim_value") else (d.dim_param or None) for d in vi.type.tensor_type.shape.dim]
+
+    return [[i.name, dims(i)] for i in g.input if i.name not in inits], [o.name for o in g.output]
+
+
+def op_counts(path):
+    import onnx
+
+    counts = {}
+    for node in onnx.load(str(path)).graph.node:
+        counts[node.op_type] = counts.get(node.op_type, 0) + 1
+    return counts
+
+
+def pick(counts, names):
+    return {k: counts[k] for k in names if counts.get(k)}
+
+
+def as_list(out):
+    return [t.numpy() for t in out] if isinstance(out, (tuple, list)) else [out.numpy()]
+
+
+def decoder_torch_parity(arch, upstream_wrapper, host_wrapper, enc, prompts, weights):
+    """The host-prompt decoder under the patches against the upstream decoder, in PyTorch."""
+    import torch
+
+    legacy = decoder_feed(arch, enc, prompts, None)
+    host = decoder_feed(arch, enc, prompts, None, True, weights)
+    with torch.no_grad():
+        ref = as_list(upstream_wrapper(*[torch.from_numpy(legacy[n]) for n in LEGACY_INPUTS[arch]]))
+        with decoder_patches(arch):
+            got = as_list(host_wrapper(*[torch.from_numpy(host[n]) for n, _ in DECODER_INPUTS[arch]]))
+    return bench.compare(ref, got)
+
+
+def export_host_decoder(arch, upstream, wrapper, feed, path):
+    import torch
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        path.unlink()
+    names = [n for n, _ in DECODER_INPUTS[arch]]
+    args = tuple(torch.from_numpy(np.ascontiguousarray(feed[n])) for n in names)
+    torch.manual_seed(SEED)
+    with decoder_patches(arch), warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        torch.onnx.export(wrapper, args, str(path), export_params=True, verbose=False, opset_version=OPSET,
+                          do_constant_folding=True, input_names=names, output_names=DECODER_OUTPUTS[arch],
+                          dynamo=False)
+    upstream.simplify_model(str(path))
+
+
+def upstream_decoder_export(arch, upstream, model, enc, path):
+    import torch
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    t = {k: torch.from_numpy(v) for k, v in enc.items()}
+    torch.manual_seed(SEED)
+    if arch == "sam2":
+        upstream.run_decoder_export(model, output=str(path), opset=OPSET, high_res_feats_0=t["high_res_feats_0"],
+                                    high_res_feats_1=t["high_res_feats_1"], image_embed=t["image_embed"])
+    else:
+        upstream.run_decoder_export(model, str(path), OPSET, t["image_feats"])
+
+
+def check_contract_constants():
+    want = {"SAM_PROMPT_SLOTS": SAM_SLOTS, "SAM_PAD_BIAS": -1e4, "SAM_NOT_A_POINT_SLOTS": 2,
+            "SEGNEXT_CLICK_RADIUS": 5, "PROMPT_WEIGHTS_MAGIC": b"NPEW", "PROMPT_WEIGHTS_DEFAULT": "prompt_encoder.bin"}
+    wrong = ["%s=%r" % (k, getattr(bench, k)) for k, v in want.items() if getattr(bench, k) != v]
+    if wrong:
+        raise RuntimeError("bench-inference.py's host prompt encoding disagrees with the contract: " + ", ".join(wrong))
+
+
+def run_decoder(model_id, args, upstreams, rep):
+    """Fills rep in place, so a step that raises leaves the results of the steps before it."""
+    import onnxruntime
+
+    check_contract_constants()
+    cfg = MODELS[model_id]
+    arch = cfg["arch"]
+    started = time.time()
+    work = args.work / (model_id + "-decoder")
+    if work.exists():
+        shutil.rmtree(work)
+    work.mkdir(parents=True)
+    out_dir = args.out / "decoders" / model_id
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    out_dir.mkdir(parents=True)
+
+    files, pkg = shipped_package(model_id, args.manifest, args.work, ["encoder.onnx", "decoder.onnx", "config.json"])
+    rep["shippedPackage"] = pkg
+    shipped = files["decoder.onnx"]
+    ckpt, ckpt_sha = checkpoint(model_id, cfg, args.work, args.checkpoints)
+    rep["checkpoint"] = {"file": ckpt.name, "sha256": ckpt_sha, "size": ckpt.stat().st_size}
+    if arch not in upstreams:
+        upstreams[arch] = load_upstream(arch, args.dtai)
+    upstream = upstreams[arch]
+    model, _ = build(arch, upstream, cfg.get("config"), ckpt)
+    reference = upstream_decoder(arch, upstream, model)
+    host_wrapper = sam_host_decoder(upstream, model) if arch == "sam2" else segnext_host_decoder(upstream, model)
+
+    legacy_inputs, legacy_outputs = decoder_signature(shipped)
+    if [n for n, _ in legacy_inputs] != LEGACY_INPUTS[arch] or legacy_outputs != DECODER_OUTPUTS[arch]:
+        raise RuntimeError("shipped decoder takes %s and gives %s" % (legacy_inputs, legacy_outputs))
+
+    print("  shipped encoder on the crop", flush=True)
+    names, outs = ort_outputs(files["encoder.onnx"], {"crop": feeds(arch)["crop"]})
+    enc = dict(zip(names, outs["crop"]))
+    sets = prompt_sets(arch)
+
+    print("  unmodified upstream decoder export", flush=True)
+    repro_path = work / "upstream" / "decoder.onnx"
+    upstream_decoder_export(arch, upstream, model, enc, repro_path)
+    repro = compare_models(shipped, repro_path)
+    if repro["level"] == "different":
+        feed = decoder_feed(arch, enc, sets[1][1], None)
+        _, a = ort_outputs(shipped, {"x": feed})
+        _, b = ort_outputs(repro_path, {"x": feed})
+        cmp = bench.compare(a["x"], b["x"])
+        repro["ort"] = cell(cmp)
+        repro["ok"] = passes(cmp, REPRO_REL)
+        repro["level"] = "same-outputs" if repro["ok"] else "different"
+    else:
+        repro["ok"] = True
+    rep["reproduction"] = repro
+    if not repro["ok"]:
+        rep["failures"].append("the unmodified upstream export does not reproduce the shipped decoder")
+    repro_path.unlink()
+
+    weights = None
+    if arch == "sam2":
+        print("  prompt encoder weights", flush=True)
+        source = sam_prompt_weights(model)
+        bin_path = out_dir / bench.PROMPT_WEIGHTS_DEFAULT
+        size = write_prompt_weights(bin_path, source)
+        weights = bench.read_prompt_weights(bin_path)
+        read_back = all(np.array_equal(a, b) for a, b in zip(weights, source))
+        cross = weights_cross_check(source, shipped)
+        rep["promptEncoder"] = {"file": bin_path.name, "size": size, "sha256": convert.sha256_file(bin_path),
+                                "readBackExact": read_back, "vsShippedDecoder": cross}
+        if size != 6164 or not read_back:
+            rep["failures"].append("%s is %d bytes or does not read back exactly" % (bin_path.name, size))
+        bad = [k for k, v in cross.items() if not (isinstance(v, str) and v.startswith("exact"))]
+        if bad:
+            rep["failures"].append("prompt encoder arrays %s are not constants of the shipped decoder" % bad)
+
+    print("  golden prompts", flush=True)
+    golden, checks = golden_prompts(arch, model_id, reference, sets, weights, rep)
+    rep["goldenChecks"] = checks
+
+    print("  torch parity, host-prompt decoder vs upstream", flush=True)
+    rep["torch"] = {}
+    for name, prompts in sets[1:3]:
+        cmp = decoder_torch_parity(arch, reference, host_wrapper, enc, prompts, weights)
+        rep["torch"][name] = cell(cmp)
+        if not passes(cmp, TORCH_REL):
+            rep["failures"].append("host-prompt decoder differs from upstream in PyTorch for %s" % name)
+
+    print("  decoder export", flush=True)
+    final = out_dir / "decoder.onnx"
+    export_feed = decoder_feed(arch, enc, sets[1][1], None, True, weights)
+    try:
+        export_host_decoder(arch, upstream, host_wrapper, export_feed, final)
+    except Exception as exc:
+        rep["failures"].append("decoder export: %s: %s" % (type(exc).__name__, str(exc)[:600]))
+    if not final.is_file():
+        return rep
+    load = ort_load_error(final)
+    if load:
+        rep["ortLoad"] = load
+        rep["failures"].append("ORT cannot load the new decoder at node %s: %s" % (load["node"], load["error"]))
+        return rep
+    finalize(final, model_id, "decoder", DECODER_REWRITE[arch])
+    rep["decoder"] = {"path": str(final.relative_to(args.out)), "sha256": convert.sha256_file(final),
+                      "size": final.stat().st_size}
+    if args.repeat:
+        print("  decoder export, repeat", flush=True)
+        again = work / "repeat" / "decoder.onnx"
+        export_host_decoder(arch, upstream, host_wrapper, export_feed, again)
+        finalize(again, model_id, "decoder", DECODER_REWRITE[arch])
+        rep["deterministic"] = convert.sha256_file(again) == rep["decoder"]["sha256"]
+        if not rep["deterministic"]:
+            rep["failures"].append("two decoder exports differ in bytes")
+        again.unlink()
+
+    print("  graph checks", flush=True)
+    inputs, outputs = decoder_signature(final)
+    rep["signature"] = {"inputs": inputs, "outputs": outputs}
+    if inputs != [[n, s] for n, s in DECODER_INPUTS[arch]] or outputs != DECODER_OUTPUTS[arch]:
+        rep["failures"].append("new decoder signature %s -> %s is not the contract's" % (inputs, outputs))
+    before, after = op_counts(shipped), op_counts(final)
+    rep["ops"] = {"before": before, "after": after, "forbidden": list(FORBIDDEN_OPS),
+                  "forbiddenBefore": pick(before, FORBIDDEN_OPS), "forbiddenAfter": pick(after, FORBIDDEN_OPS),
+                  "shapeOpsAfter": pick(after, SHAPE_OPS)}
+    if rep["ops"]["forbiddenAfter"]:
+        rep["failures"].append("new decoder still has %s" % rep["ops"]["forbiddenAfter"])
+    rep["ranksBefore"] = rank4.rank_check(shipped, strict=False)
+    try:
+        rep["ranksAfter"] = rank4.rank_check(final)
+    except Exception as exc:
+        rep["ranksAfter"] = {"error": "%s: %s" % (type(exc).__name__, str(exc)[:400])}
+        rep["failures"].append("strict shape inference fails on the new decoder")
+    after_ranks = rep["ranksAfter"]
+    if after_ranks.get("aboveRank4") or after_ranks.get("unknownRank"):
+        rep["failures"].append("new decoder has ops above rank 4 or of unknown rank")
+
+    print("  ORT parity, new decoder with host prompts vs shipped decoder", flush=True)
+    old_sess = onnxruntime.InferenceSession(str(shipped), providers=["CPUExecutionProvider"])
+    new_sess = onnxruntime.InferenceSession(str(final), providers=["CPUExecutionProvider"])
+    rep["ort"] = []
+
+    def parity(name, prompts, prev):
+        ref = old_sess.run(None, decoder_feed(arch, enc, prompts, prev))
+        got = new_sess.run(None, decoder_feed(arch, enc, prompts, prev, True, weights))
+        cmp = bench.compare(ref, got)
+        label = name + (", mask feedback" if prev is not None else "")
+        rep["ort"].append({"set": name, "maskFeedback": prev is not None, **cell(cmp)})
+        print("    %-34s %s" % (label, fmt(cell(cmp))), flush=True)
+        if not passes(cmp, TARGET_REL):
+            rep["failures"].append("ORT %s max rel above %g" % (label, TARGET_REL))
+        return ref
+
+    first = None
+    for name, prompts in sets:
+        ref = parity(name, prompts, None)
+        if first is None:
+            first = ref
+    # Both decoders get the shipped decoder's mask from the first set, so only the prompt path differs.
+    parity(sets[1][0], sets[1][1], feedback_mask(arch, first))
+    del old_sess, new_sess
+    gc.collect()
+
+    config = json.loads(files["config.json"].read_text())
+    attrs = config.setdefault("attributes", {})
+    if arch == "sam2":
+        attrs.update(prompt_points=SAM_SLOTS, prompt_encoder=bench.PROMPT_WEIGHTS_DEFAULT)
+    else:
+        attrs["click_radius"] = bench.SEGNEXT_CLICK_RADIUS
+    (out_dir / "config.json").write_text(json.dumps(config, indent=4) + "\n")
+    (out_dir / "golden-prompts.json").write_text(json.dumps(golden, indent=1) + "\n")
+    rep["golden"] = {"file": "golden-prompts.json", "sets": [s["name"] for s in golden["sets"]],
+                     "size": (out_dir / "golden-prompts.json").stat().st_size}
+
+    shutil.rmtree(shipped.parent, ignore_errors=True)
+    rep["seconds"] = round(time.time() - started, 1)
+    return rep
 
 
 def fmt(c):
@@ -626,6 +1209,74 @@ def write_report(out):
     return md
 
 
+def worst(cells):
+    good = [c for c in cells if "maxRel" in c]
+    if len(good) != len(cells) or not good:
+        return {"error": "missing"}
+    return max(good, key=lambda c: (bool(c.get("nonFinite") or c.get("refNonFinite")), c["maxRel"]))
+
+
+def write_decoder_report(out):
+    reports = {}
+    for model_id in MODELS:
+        path = out / "decoders" / (model_id + ".json")
+        if path.is_file():
+            reports[model_id] = json.loads(path.read_text())
+    combined = {"targetMaxRel": TARGET_REL, "torchMaxRel": TORCH_REL, "embeddingMaxAbs": EMBED_TOL,
+                "forbiddenOps": list(FORBIDDEN_OPS), "promptPoints": SAM_SLOTS,
+                "pins": {"darktable-ai": DTAI_COMMIT, "sam2": SAM2_COMMIT, "SegNext": SEGNEXT_COMMIT,
+                         "torch": TORCH_VERSION, "onnx": ONNX_VERSION, "onnxsim": ONNXSIM_VERSION,
+                         "onnxruntime": ONNXRUNTIME_VERSION, "opset": OPSET},
+                "models": reports}
+    (out / "decoders-report.json").write_text(json.dumps(combined, indent=1) + "\n")
+    lines = ["Decoder re-exports with host-supplied prompts; ORT CPU, new decoder fed host-encoded prompts vs "
+             "the shipped decoder fed the same prompts the old way, both on the shipped encoder's outputs for "
+             "the crop; target max rel <= %g." % TARGET_REL,
+             "Forbidden op types (none may remain): %s. Shape-machinery ops listed when present: %s."
+             % (", ".join(FORBIDDEN_OPS), ", ".join(SHAPE_OPS)),
+             "", "| model | status | reproduction | weights vs shipped | host prompts vs torch | torch | "
+             "forbidden before | forbidden after | shape ops after | >4D after | worst ORT | mask feedback | "
+             "deterministic | s |", "|---" * 14 + "|"]
+    for model_id, r in reports.items():
+        repro = r.get("reproduction")
+        repro_cell = (repro["level"] + ("" if repro.get("ok") else ", FAILED")) if repro else "not run"
+        pe = r.get("promptEncoder")
+        if pe:
+            weights_cell = "ok" if all(isinstance(v, str) for v in pe["vsShippedDecoder"].values()) else "FAILED"
+        else:
+            weights_cell = "n/a"
+        checks = r.get("goldenChecks", [])
+        if not checks:
+            golden_cell = "not run"
+        elif r["arch"] == "sam2":
+            golden_cell = "%.1e abs%s" % (max(c["hostVsTorchMaxAbs"] for c in checks),
+                                         "" if all(c["ok"] for c in checks) else ", FAILED")
+        else:
+            golden_cell = "%d px differ" % sum(c["pixelsDifferingFromTorch"] for c in checks)
+        ops = r.get("ops", {})
+        after = r.get("ranksAfter", {})
+        ort = r.get("ort", [])
+        plain = [c for c in ort if not c["maskFeedback"]]
+        fed = [c for c in ort if c["maskFeedback"]]
+        lines.append("| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
+            model_id, r["status"], repro_cell, weights_cell, golden_cell,
+            fmt(worst(list(r.get("torch", {}).values()))),
+            ops.get("forbiddenBefore", "?"), ops.get("forbiddenAfter", "?"), ops.get("shapeOpsAfter", "?"),
+            total(after) if "aboveRank4" in after else "error",
+            fmt(worst(plain)) if plain else "not run", fmt(worst(fed)) if fed else "not run",
+            r.get("deterministic", "not run"), r.get("seconds", "")))
+    for model_id, r in reports.items():
+        if r.get("ort"):
+            lines += ["", "%s, ORT max rel per prompt set:" % model_id, ""]
+            lines += ["- %s%s: %s" % (c["set"], ", mask feedback" if c["maskFeedback"] else "", fmt(c)) for c in r["ort"]]
+    for model_id, r in reports.items():
+        if r["failures"]:
+            lines += ["", "%s failures:" % model_id] + ["- " + f for f in r["failures"]]
+    md = "\n".join(lines) + "\n"
+    (out / "decoders-report.md").write_text(md)
+    return md
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--dtai", type=Path, required=True, help="darktable-ai checkout at the pinned commit")
@@ -637,7 +1288,12 @@ def main():
                     help="use a local checkpoint file instead of downloading it")
     ap.add_argument("--no-repeat", dest="repeat", action="store_false",
                     help="skip the second export that checks the output is byte-identical")
+    ap.add_argument("--parts", default=",".join(PARTS), help="encoders, decoders or both, comma-separated")
     args = ap.parse_args()
+
+    parts = [p for p in args.parts.split(",") if p]
+    if not parts or any(p not in PARTS for p in parts):
+        sys.exit("--parts takes %s" % ", ".join(PARTS))
 
     models = [m for m in args.models.split(",") if m]
     unknown = [m for m in models if m not in MODELS]
@@ -650,32 +1306,35 @@ def main():
     check_checkout(args.dtai)
     versions = check_versions()
     print("versions: %s" % json.dumps(versions), flush=True)
-    (args.out / "encoders").mkdir(parents=True, exist_ok=True)
 
     upstreams = {}
     failed = []
-    for model_id in models:
-        print(model_id, flush=True)
-        rep = {"id": model_id, "arch": MODELS[model_id]["arch"], "layout": LAYOUT, "failures": []}
-        try:
-            run_model(model_id, args, upstreams, rep)
-        except Exception as exc:
-            import traceback
+    for part in parts:
+        (args.out / part).mkdir(parents=True, exist_ok=True)
+        for model_id in models:
+            arch = MODELS[model_id]["arch"]
+            print("%s, %s" % (model_id, part), flush=True)
+            if part == "encoders":
+                rep, run = {"id": model_id, "arch": arch, "layout": LAYOUT, "failures": []}, run_model
+            else:
+                rep, run = {"id": model_id, "arch": arch, "rewrite": DECODER_REWRITE[arch], "failures": []}, run_decoder
+            try:
+                run(model_id, args, upstreams, rep)
+            except Exception as exc:
+                import traceback
 
-            traceback.print_exc()
-            rep["failures"].append("%s: %s" % (type(exc).__name__, str(exc)[:600]))
-        rep["status"] = "ok" if not rep["failures"] else "failed"
-        rep["versions"] = versions
-        (args.out / "encoders" / (model_id + ".json")).write_text(json.dumps(rep, indent=1) + "\n")
-        print("  %s%s" % (rep["status"], "".join("\n    " + f for f in rep["failures"])), flush=True)
-        if rep["status"] != "ok":
-            failed.append(model_id)
-        gc.collect()
-
-    print("\n" + write_report(args.out), flush=True)
+                traceback.print_exc()
+                rep["failures"].append("%s: %s" % (type(exc).__name__, str(exc)[:600]))
+            rep["status"] = "ok" if not rep["failures"] else "failed"
+            rep["versions"] = versions
+            (args.out / part / (model_id + ".json")).write_text(json.dumps(rep, indent=1) + "\n")
+            print("  %s%s" % (rep["status"], "".join("\n    " + f for f in rep["failures"])), flush=True)
+            if rep["status"] != "ok":
+                failed.append("%s %s" % (model_id, part[:-1]))
+            gc.collect()
+        print("\n" + (write_report if part == "encoders" else write_decoder_report)(args.out), flush=True)
     if failed:
         sys.exit("failed: %s" % ", ".join(failed))
-
 
 if __name__ == "__main__":
     main()

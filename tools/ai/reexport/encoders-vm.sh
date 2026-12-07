@@ -1,16 +1,22 @@
 #!/usr/bin/env bash
-# Runs reexport-segmentation.py (encoders) on a cloud VM, from the repo root (/root/work/repo):
+# Runs reexport-segmentation.py on a cloud VM, from the repo root (/root/work/repo):
 #   bash tools/ai/reexport/encoders-vm.sh [reexport-segmentation.py options]
+# PART (encoders or decoders, default encoders) picks the half; decoders-vm.sh sets it to decoders.
 # MODELS (comma list, default all four) picks the models. Needs about 32 GB RAM and 60 GB disk;
 # no GPU is used. Checks out darktable-ai at the release-5.6.0 commit with its sam2 and SegNext
 # submodules, builds its locked venvs (uv sync --frozen, one per dependency group, as its release
-# workflow does) and writes encoders/<id>/encoder.onnx, encoders/<id>.json,
-# encoders-report.{json,md}, the pip freezes and the logs to $OUT (default /root/work/out).
+# workflow does) and writes $PART/<id>/..., $PART/<id>.json, $PART-report.{json,md}, the pip
+# freezes and the logs to $OUT (default /root/work/out).
 set -euo pipefail
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 OUT=${OUT:-/root/work/out}
 WORK=${WORK:-/root/work/reexport}
+PART=${PART:-encoders}
+case "$PART" in
+    encoders | decoders) ;;
+    *) echo "PART must be encoders or decoders" >&2; exit 2 ;;
+esac
 MODELS=${MODELS:-mask-object-sam21-tiny,mask-object-sam21-small,mask-object-sam21-base-plus,mask-object-segnext-b2hq}
 DTAI_COMMIT=6bcd41c6f296ca692e6f845b25cf7cdb8148305c
 DTAI_URL=https://github.com/darktable-org/darktable-ai
@@ -24,8 +30,8 @@ apt-get update -qq
 apt-get install -y -qq ca-certificates curl git >/dev/null
 
 mkdir -p "$OUT" "$WORK"
-free -g | tee "$OUT/encoders-machine.txt"
-nproc | tee -a "$OUT/encoders-machine.txt"
+free -g | tee "$OUT/$PART-machine.txt"
+nproc | tee -a "$OUT/$PART-machine.txt"
 
 export UV_UNMANAGED_INSTALL="$WORK/uv-bin"
 if [ ! -x "$UV_UNMANAGED_INSTALL/uv" ]; then
@@ -68,7 +74,7 @@ run_group() {
     "$UV" pip freeze --python "$venv/bin/python" >"$OUT/pip-freeze-$group.txt"
     set +e
     "$venv/bin/python" -I "$REPO/tools/ai/reexport-segmentation.py" --dtai "$DTAI" --out "$OUT" \
-        --work "$WORK/runs" --models "$models" "${@:3}" 2>&1 | tee "$OUT/encoders-$group.log"
+        --work "$WORK/runs" --models "$models" --parts "$PART" "${@:3}" 2>&1 | tee "$OUT/$PART-$group.log"
     local rc=${PIPESTATUS[0]}
     set -e
     if [ "$rc" -ne 0 ]; then
@@ -78,5 +84,5 @@ run_group() {
 run_group sam21 "$SAM_MODELS" "$@"
 run_group segnext "$SEGNEXT_MODELS" "$@"
 
-cat "$OUT/encoders-report.md" || true
+cat "$OUT/$PART-report.md" || true
 exit "$status"

@@ -61,3 +61,8 @@ Code (origin/main `Gui/SceneViewport.cpp`, 2026-11-29):
 
 **Verification gate:** the build passes, and ctest `SceneViewportCamera` and the GUI scripts
 `scene_look_through_handoff.py` plus the existing `scene_viewer_*` scripts pass under Xvfb.
+
+## Decisions
+- 2026-12-07 — Stage cameras only: the viewer has no light look-through (`getViewPose` resolves only UsdGeomCamera), so the USDLight case in T2 is dropped. Lights get the handoff automatically once they can be looked through.
+- 2026-12-07 — Added an angled orthographic free-camera mode (`eViewModeOrthographic`, appended to the enum) so an off-axis ortho camera hands off at its own angle. It shows as "Free camera" with no view-mode menu entry yet.
+- 2026-12-07 — Code 4af6aa83ac (unbuilt); gate1 launched.

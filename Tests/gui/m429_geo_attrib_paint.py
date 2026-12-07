@@ -77,6 +77,8 @@ try:
     require(paint.connectInput(0, grid), "connect the GeoAttribPaint to the grid")
     paint.getParam("radius").setValue(RADIUS)
     to_usd = make("GeoToUSD")
+    # The Path Prefix default follows the node name; pin it so MESH is stable.
+    to_usd.getParam("pathPrefix").setValue("/geo")
     require(to_usd.connectInput(0, paint), "connect the GeoToUSD to the GeoAttribPaint")
     viewer = app.getNode("Viewer1")
     if viewer is None:

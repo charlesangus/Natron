@@ -16490,12 +16490,14 @@ SceneViewport::setScene(const ScenePayload& payload,
 {
     const NodePtr viewed = _imp->viewedNodeProvider ? _imp->viewedNodeProvider() : NodePtr();
     // The very scene asked for last, which a node painting into textures that keep their address
-    // evaluates to again, leaves nothing to sync: the textures were patched in place.
+    // evaluates to again, leaves nothing to sync: the textures were patched in place. A viewer
+    // geometry layer also keeps its stack across new details, but only a sync refreshes it.
     const ScenePayload& requested = _imp->requestedPayload;
     const bool stageCurrent = (_imp->syncedSerial < _imp->requestedSerial) || (_imp->error.isEmpty() && _imp->renderer.hasScene());
     if (!payload.isEmpty() && payload.isSameStack(requested) && (payload.getStackHash() == requested.getStackHash()) && (payload.getDrawRules() == requested.getDrawRules())
         && _imp->requestedError.isEmpty() && stageCurrent && (frame == _imp->frame) && (framesPerSecond == _imp->framesPerSecond) && (viewed == _imp->sceneNode.lock())
-        && !_imp->previewAwaitsSync && !_imp->lockedMoveAwaitsSync && sameLoadSet(_imp->requestedLoadSet, _imp->sentLoadSet) && sameReach(_imp->requestedReach, _imp->sentReach)) {
+        && !_imp->previewAwaitsSync && !_imp->lockedMoveAwaitsSync && sameLoadSet(_imp->requestedLoadSet, _imp->sentLoadSet) && sameReach(_imp->requestedReach, _imp->sentReach)
+        && GeoViewerLayer::findLayers(payload).empty()) {
         _imp->requestedLoadSet.reset();
         _imp->requestedReach.reset();
 

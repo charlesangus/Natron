@@ -199,7 +199,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
     - Births whose context depends on the substep are computed under that substep's `ActionContextScope`.
   - verify: `ParticleLoopGpu_Test`: `TheEmitterPathWaitsOncePerFrame` (4 substeps, emitter, force and drag give 1 wait in the profile). `OverlappedBirthsMatchTheCpu`. `AnAbortDuringOverlappedBirthsStopsPromptly` (abort set from another thread, solve returns Stopped within 200 ms on lavapipe). `AnAbortDoesNotWaitForAWrangleCompile` passes.
   - size: L
-- [ ] M821.P3.T4 — PM: option (b) bench, Phase 821.2 build against Phase 821.3 build
+- [x] M821.P3.T4 — PM: option (b) bench, Phase 821.2 build against Phase 821.3 build
   - files: none
   - approach: `option-b` preset, one VM, one sitting, ≤ 45 min.
   - verify: table in Decisions.
@@ -215,7 +215,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
     - A plan that changes mid-frame takes the per-substep path from P3.T3.
   - verify: `ParticleLoopGpu_Test`: `BatchedBirthsMatchPerSubstepBirths` (bit-identical, 8 substeps). `AnAnimatedSourceBatchesAtEachSubstepTime` (moving source, parity with the CPU). `APlanChangingMidFrameBirthsPerSubstep`. The profile shows 1 birth upload per frame.
   - size: L
-- [ ] M821.P4.T2 — PM: option (c) bench, Phase 821.3 build against Phase 821.4 build
+- [x] M821.P4.T2 — PM: option (c) bench, Phase 821.3 build against Phase 821.4 build
   - files: none
   - approach: `option-c` preset (substeps 4 and 8, rates 5k and 1M), one VM, ≤ 45 min.
   - verify: table in Decisions.
@@ -270,7 +270,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
     - The emitter's info and warning messages match the CPU's.
   - verify: graph parity with GPU births forced for each emission type over 10 frames × 4 substeps. `AnUnsupportedInheritedAttributeBirthsOnTheCpu`. `NoInt64BirthsOnTheCpu` (test hook). `SourceAndGravityMatchTheCpuIn3D`/`In2D` pass.
   - size: L
-- [ ] M821.P5.T6 — PM: option (d) bench, Phase 821.4 build against Phase 821.5 build
+- [x] M821.P5.T6 — PM: option (d) bench, Phase 821.4 build against Phase 821.5 build
   - files: none
   - approach: `option-d` preset (all three emission types, rates 5k and 1M, 1M and 5M particles), one VM, ≤ 45 min.
   - verify: table in Decisions.
@@ -286,7 +286,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
     - Use knob labels equal to readable script names.
   - verify: the docs render in the node help; `rg` finds no stale mention of per-frame uploads.
   - size: M
-- [ ] M821.P6.T2 — PM: final bench against the baseline
+- [x] M821.P6.T2 — PM: final bench against the baseline
   - files: none
   - approach: one VM, `particle_gpu_sweep.sh baseline out before.AppImage after.AppImage`, with the Phase 821.1 AppImage as before and the final AppImage as after, ≤ 45 min.
   - verify: the final table is recorded in Decisions.
@@ -341,3 +341,19 @@ How a phase is dropped: an option counts as a gain when its target configs' mean
 - 2026-12-07 — Frame 2 of a solve births on the CPU by design: the start frame's particles lack `life` and `pscale`, which the first births add (`eParticleGpuAppendColumns` path); tests pin frame 2 to 0 GPU births and check batching/GPU births from frame 3 (opus fixer).
 - 2026-12-07 — **Disabled-node pass-through fixed here (PM):** a disabled node passed through any input labelled "Source" (`Node::getPreferredInput`), so a disabled ParticleEmit output its emitter geometry instead of the particles; F19 - Particles must not ship with it. Native nodes now declare their pass-through input; audited across native nodes.
 - 2026-12-07 — Options (b), (c) and (d) landed in one gated build, so they are benched together: Phase 821.2 build vs final (option-d preset) on the same VM as the final baseline comparison (Phase 821.1 build vs final); the profile's per-cause columns attribute the gain (PM).
+- 2026-12-07 — **Final bench: all options kept** (Phase 821.1 build fee06ce857 and Phase 821.2 build d81d5e7e4d vs final build 400b4c8212, one sitting; cloud VM RTX 3060 12 GB, Xeon E5-2673 v4 ×19; run cloud-gpu-20261207T125416Z; 48 frames × 3 reps). The GPU path went from 2.4× slower than the CPU to 1.5× faster at 1M particles, 4 substeps, 1M births/s.
+
+  | config | Phase 821.1 ms | final ms | Δ |
+  |---|---|---|---|
+  | surface 1M, s1, 0/s | 395.7 | 160.4 | −59.5% |
+  | surface 1M, s4, 0/s | 416.3 | 204.1 | −51.0% |
+  | surface 1M, s8, 0/s | 423.8 | 198.0 | −53.3% |
+  | surface 1M, s1, 1M/s | 592.2 | 190.2 | −67.9% |
+  | surface 1M, s4, 1M/s | 701.1 | 194.0 | −72.3% |
+  | surface 1M, s8, 1M/s | 831.7 | 165.2 | −80.1% |
+  | points 1M, s4, 1M/s | 715.8 | 189.2 | −73.6% |
+  | volume 1M, s4, 1M/s | 712.4 | 201.1 | −71.8% |
+  | surface 100k, s4, 1M/s | 91.1 | 48.5 | −46.7% |
+  | CPU path 1M, s4, 1M/s (reference) | 294.6 | 292.8 | −0.6% |
+
+  Attribution (surface 1M, s4, 1M/s; Phase 821.2 build → final): upload 166 → 0.2 ms (a); count syncs 5 → 1 and waits 90 → 22 ms (b, c); CPU births 33 → 1.5 ms (c, d); readback 190 → 53 ms (P2.T6), of which sync 4.7, DMA 10.1, build 38.0 ms — DMA well under 50 ms, so P2.T4 stays dropped. On this VM the Phase 821.2 build did not reuse its resident state (upload 166 ms/frame, unlike the earlier VM's 6.7 ms), consistent with the stale-eviction-callback defect found in review round 1 and fixed in 9dfc78f7da; the final build reuses it. The 5k/s configs stay on the CPU path in both builds (live count ~7.4k).

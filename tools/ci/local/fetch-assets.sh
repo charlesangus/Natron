@@ -23,14 +23,18 @@
 #                                           both link; LICENSE.txt alongside)
 #   build/assets/ncnn/                     (ncnn with its Vulkan backend, linked
 #                                           statically; LICENSE.txt alongside)
+#   build/assets/openvino/                 (OpenVINO, shared: the CPU plugin and
+#                                           the ONNX and IR frontends, linked
+#                                           against the image's oneTBB; LICENSE
+#                                           and third-party notices alongside)
 #   build/assets/onnxruntime/              (the official ONNX Runtime CPU
 #                                           release: headers for the build,
 #                                           the library for the bundle)
 #
 # A second run does no network or compile work if the plugin bundles already look
 # complete and the plugin stamp matches the pins below, and rawspeed's and
-# lensfun's, glslang's and ncnn's installs and the ONNX Runtime unpack are complete and their own
-# stamps match their pins.
+# lensfun's, glslang's, ncnn's and OpenVINO's installs and the ONNX Runtime unpack are complete
+# and their own stamps match their pins.
 #
 # --- Why the plugins are BUILT here, not downloaded -----------------------
 #
@@ -286,6 +290,19 @@ GLSLANG_URL="https://github.com/KhronosGroup/glslang/archive/refs/tags/${GLSLANG
 NCNN_REPO="https://github.com/Tencent/ncnn.git"
 NCNN_REF="7e36d25cb153092ba87a60530455c7376fedf452"
 
+# OPENVINO_REF: openvinotoolkit/openvino (Apache-2.0) at the commit of release
+# tag 2026.5.0. Built from source rather than taken from the official archive
+# because that archive ships its own libtbb.so.12, which would collide with the
+# image's oneTBB that USD, OpenVDB and MoonRay already load. Shared, because
+# the core dlopens its device plugin and frontends from beside itself.
+#
+# OPENVINO_TBB_VERSION: the oneTBB aswf/ci-vfxall 2027 installs in /usr/local.
+# The build refuses any other, so an image bump that changes oneTBB has to
+# bump this pin too, and that rebuilds OpenVINO against it.
+OPENVINO_REPO="https://github.com/openvinotoolkit/openvino.git"
+OPENVINO_REF="f36b4c17f38cabca6d928606a1a0c996698fa5eb"
+OPENVINO_TBB_VERSION="2023.1.0"
+
 # ONNXRUNTIME_VERSION: the Microsoft.ML.OnnxRuntime NuGet package (the official
 # Linux x64 CPU build), downloaded prebuilt and checked against the sha256
 # below. Natron never links it: Engine/Ai includes onnxruntime_c_api.h and
@@ -326,6 +343,10 @@ NCNN_PREFIX="${ASSETS_DIR}/ncnn"
 NCNN_STAMP="${NCNN_PREFIX}/.natron-ncnn-pin"
 NCNN_WANT="ncnn=${NCNN_REF} recipe=2 glslang=${GLSLANG_VERSION}"
 
+OPENVINO_PREFIX="${ASSETS_DIR}/openvino"
+OPENVINO_STAMP="${OPENVINO_PREFIX}/.natron-openvino-pin"
+OPENVINO_WANT="openvino=${OPENVINO_REF} recipe=1 tbb=${OPENVINO_TBB_VERSION}"
+
 ONNXRUNTIME_PREFIX="${ASSETS_DIR}/onnxruntime"
 ONNXRUNTIME_STAMP="${ONNXRUNTIME_PREFIX}/.natron-onnxruntime-pin"
 ONNXRUNTIME_WANT="onnxruntime=${ONNXRUNTIME_VERSION} sha256=${ONNXRUNTIME_SHA256}"
@@ -360,6 +381,12 @@ if [[ "${CHECK_PINS}" -eq 1 ]]; then
         echo "fetch-assets.sh: ${NCNN_PREFIX} was not built at the pinned ref." >&2
         echo "  built:  $(cat "${NCNN_STAMP}" 2>/dev/null || echo "<no stamp>")" >&2
         echo "  pinned: ${NCNN_WANT}" >&2
+        pins_ok=0
+    fi
+    if [ ! -f "${OPENVINO_STAMP}" ] || [ "$(cat "${OPENVINO_STAMP}")" != "${OPENVINO_WANT}" ]; then
+        echo "fetch-assets.sh: ${OPENVINO_PREFIX} was not built at the pinned ref." >&2
+        echo "  built:  $(cat "${OPENVINO_STAMP}" 2>/dev/null || echo "<no stamp>")" >&2
+        echo "  pinned: ${OPENVINO_WANT}" >&2
         pins_ok=0
     fi
     if [ ! -f "${ONNXRUNTIME_STAMP}" ] || [ "$(cat "${ONNXRUNTIME_STAMP}")" != "${ONNXRUNTIME_WANT}" ]; then
@@ -1071,6 +1098,142 @@ else
     rm -rf "${NCNN_PREFIX}"
     mv "${NCNN_STAGE}" "${NCNN_PREFIX}"
     echo "[ncnn] done -> ${NCNN_PREFIX}"
+fi
+
+# ---------------------------------------------------------------------------
+# OpenVINO (built from source, shared, against the image's oneTBB)
+# ---------------------------------------------------------------------------
+#
+# Flags:
+#   ENABLE_INTEL_CPU=ON, ENABLE_INTEL_GPU/NPU=OFF, ENABLE_TEMPLATE/PROXY=OFF,
+#   ENABLE_AUTO/HETERO/MULTI/AUTO_BATCH=OFF
+#                                    -- the CPU plugin is the only device;
+#                                       ncnn's Vulkan backend owns the GPU.
+#   ENABLE_OV_ONNX_FRONTEND=ON, ENABLE_OV_IR_FRONTEND=ON, every other
+#   ENABLE_OV_*_FRONTEND=OFF         -- models are read as .onnx; IR is small
+#                                       and keeps compiled-model caching open.
+#   THREADING=TBB, ENABLE_SYSTEM_TBB=ON, TBB_DIR=<image oneTBB>
+#                                    -- one libtbb.so.12 in the process. When
+#                                       TBB_DIR does not resolve, OpenVINO's
+#                                       CMake silently downloads its own TBB, so
+#                                       the install is checked for that below.
+#   ENABLE_TBBBIND_2_5=OFF           -- also a prebuilt download; oneTBB loads
+#                                       its own tbbbind when it is present.
+#   ENABLE_PLUGINS_XML=OFF           -- the plugin list is compiled in, and the
+#                                       core finds the plugin beside itself.
+#   ENABLE_PYTHON/JS/SAMPLES/TESTS=OFF -- only the C++ runtime is needed.
+#   ENABLE_CLANG_FORMAT/NCC_STYLE=OFF, CMAKE_COMPILE_WARNING_AS_ERROR=OFF
+#                                    -- upstream's style checks and -Werror
+#                                       target its own CI, not this toolchain.
+OPENVINO_LIBDIR="${OPENVINO_PREFIX}/runtime/lib/intel64"
+OPENVINO_LIB="${OPENVINO_LIBDIR}/libopenvino.so"
+OPENVINO_CONFIG="${OPENVINO_PREFIX}/runtime/cmake/OpenVINOConfig.cmake"
+OPENVINO_LICENSE="${OPENVINO_PREFIX}/LICENSE"
+
+if [ -f "${OPENVINO_STAMP}" ] && [ "$(cat "${OPENVINO_STAMP}")" = "${OPENVINO_WANT}" ] \
+    && [ -f "${OPENVINO_LIB}" ] && [ -f "${OPENVINO_CONFIG}" ] && [ -f "${OPENVINO_LICENSE}" ]; then
+    echo "[openvino] already built at the pinned ref -- skipping."
+    echo "[openvino]   ${OPENVINO_WANT}"
+else
+    echo "[openvino] building OpenVINO from source..."
+    echo "[openvino]   ${OPENVINO_WANT}"
+
+    OPENVINO_TBB_DIR=""
+    for candidate in /usr/local/lib64/cmake/TBB /usr/local/lib/cmake/TBB; do
+        if [ -f "${candidate}/TBBConfig.cmake" ]; then
+            OPENVINO_TBB_DIR="${candidate}"
+            break
+        fi
+    done
+    if [ -z "${OPENVINO_TBB_DIR}" ]; then
+        echo "[openvino] ERROR: no oneTBB CMake package under /usr/local/lib{64,}/cmake/TBB" >&2
+        exit 1
+    fi
+    OPENVINO_TBB_FOUND="$(sed -n 's/^set(PACKAGE_VERSION "\([^"]*\)").*/\1/p' "${OPENVINO_TBB_DIR}/TBBConfigVersion.cmake" 2>/dev/null)"
+    if [ "${OPENVINO_TBB_FOUND}" != "${OPENVINO_TBB_VERSION}" ]; then
+        echo "[openvino] ERROR: the image has oneTBB ${OPENVINO_TBB_FOUND:-<unknown>} at ${OPENVINO_TBB_DIR}," >&2
+        echo "[openvino]   but OPENVINO_TBB_VERSION pins ${OPENVINO_TBB_VERSION}." >&2
+        exit 1
+    fi
+    OPENVINO_TBB_LIBDIR="${OPENVINO_TBB_DIR%/cmake/TBB}"
+
+    mkdir -p "${PLUGINS_SRC_DIR}"
+    OPENVINO_SRC="${PLUGINS_SRC_DIR}/openvino"
+    OPENVINO_BUILD="${PLUGINS_SRC_DIR}/openvino-build"
+    OPENVINO_STAGE="${OPENVINO_PREFIX}.partial"
+    clone_at_ref "${OPENVINO_REPO}" "${OPENVINO_REF}" "${OPENVINO_SRC}"
+
+    rm -rf "${OPENVINO_BUILD}"
+    cmake -S "${OPENVINO_SRC}" -B "${OPENVINO_BUILD}" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DBUILD_SHARED_LIBS=ON \
+        -DENABLE_INTEL_CPU=ON \
+        -DENABLE_INTEL_GPU=OFF \
+        -DENABLE_INTEL_NPU=OFF \
+        -DENABLE_TEMPLATE=OFF \
+        -DENABLE_PROXY=OFF \
+        -DENABLE_AUTO=OFF \
+        -DENABLE_HETERO=OFF \
+        -DENABLE_MULTI=OFF \
+        -DENABLE_AUTO_BATCH=OFF \
+        -DENABLE_OV_ONNX_FRONTEND=ON \
+        -DENABLE_OV_IR_FRONTEND=ON \
+        -DENABLE_OV_PADDLE_FRONTEND=OFF \
+        -DENABLE_OV_TF_FRONTEND=OFF \
+        -DENABLE_OV_TF_LITE_FRONTEND=OFF \
+        -DENABLE_OV_PYTORCH_FRONTEND=OFF \
+        -DENABLE_OV_JAX_FRONTEND=OFF \
+        -DENABLE_OV_GGUF_FRONTEND=OFF \
+        -DTHREADING=TBB \
+        -DENABLE_SYSTEM_TBB=ON \
+        -DTBB_DIR="${OPENVINO_TBB_DIR}" \
+        -DENABLE_TBBBIND_2_5=OFF \
+        -DENABLE_PLUGINS_XML=OFF \
+        -DENABLE_PYTHON=OFF \
+        -DENABLE_JS=OFF \
+        -DENABLE_SAMPLES=OFF \
+        -DENABLE_TESTS=OFF \
+        -DENABLE_CLANG_FORMAT=OFF \
+        -DENABLE_NCC_STYLE=OFF \
+        -DCMAKE_COMPILE_WARNING_AS_ERROR=OFF \
+        > /dev/null
+    cmake --build "${OPENVINO_BUILD}" -j "$(nproc)"
+
+    rm -rf "${OPENVINO_STAGE}"
+    cmake --install "${OPENVINO_BUILD}" --prefix "${OPENVINO_STAGE}" > /dev/null
+    cp "${OPENVINO_SRC}/LICENSE" "${OPENVINO_STAGE}/LICENSE"
+    mkdir -p "${OPENVINO_STAGE}/licenses"
+    cp "${OPENVINO_SRC}"/licensing/*.txt "${OPENVINO_STAGE}/licenses/"
+    for installed in runtime/lib/intel64/libopenvino.so \
+                     runtime/lib/intel64/libopenvino_intel_cpu_plugin.so \
+                     runtime/lib/intel64/libopenvino_onnx_frontend.so \
+                     runtime/lib/intel64/libopenvino_ir_frontend.so \
+                     runtime/cmake/OpenVINOConfig.cmake \
+                     runtime/include/openvino/openvino.hpp \
+                     LICENSE licenses/third-party-programs.txt; do
+        if [ ! -e "${OPENVINO_STAGE}/${installed}" ]; then
+            echo "[openvino] ERROR: the install produced no ${installed}" >&2
+            exit 1
+        fi
+    done
+    if [ -n "$(find "${OPENVINO_STAGE}" -name 'libtbb*' -print -quit)" ]; then
+        echo "[openvino] ERROR: the install carries its own TBB; it must use ${OPENVINO_TBB_DIR}" >&2
+        exit 1
+    fi
+    OPENVINO_TBB_RESOLVED="$(ldd "${OPENVINO_STAGE}/runtime/lib/intel64/libopenvino.so" | awk '$1 == "libtbb.so.12" { print $3 }')"
+    if [ -z "${OPENVINO_TBB_RESOLVED}" ] || [ ! -f "${OPENVINO_TBB_RESOLVED}" ] \
+        || [ "$(realpath "$(dirname "${OPENVINO_TBB_RESOLVED}")")" != "$(realpath "${OPENVINO_TBB_LIBDIR}")" ]; then
+        echo "[openvino] ERROR: libopenvino.so resolves libtbb.so.12 to '${OPENVINO_TBB_RESOLVED:-not found}', not ${OPENVINO_TBB_LIBDIR}" >&2
+        exit 1
+    fi
+
+    echo "${OPENVINO_WANT}" > "${OPENVINO_STAGE}/.natron-openvino-pin"
+    rm -rf "${OPENVINO_PREFIX}"
+    mv "${OPENVINO_STAGE}" "${OPENVINO_PREFIX}"
+    # The build tree and submodule checkouts run to several GB on a runner
+    # whose disk is already tight, and nothing reads them after the install.
+    rm -rf "${OPENVINO_BUILD}" "${OPENVINO_SRC}"
+    echo "[openvino] done -> ${OPENVINO_PREFIX}"
 fi
 
 # ---------------------------------------------------------------------------

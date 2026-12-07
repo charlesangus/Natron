@@ -296,6 +296,11 @@ struct ViewerTabPrivate
     Qt::KeyboardModifiers heldPressModifiers;
     QTimer* heldPressTimer = nullptr;
     std::vector<QMetaObject::Connection> heldPressConnections;
+    OverlayPressPath lastPressPath = OverlayPressPath::None;
+
+    // Which pen map placed the pen in the last overlayTimeAndPosition() that succeeded; Direct
+    // when it needed none.
+    OverlayPressPath penPlacedBy = OverlayPressPath::Direct;
 
     // Per overlay node placed through a non-linear chain, where the pen last mapped back to: the
     // seeds and fold choice for the next event, the position held while a drag is unmappable, the

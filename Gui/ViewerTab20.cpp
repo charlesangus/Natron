@@ -295,6 +295,7 @@ ViewerTab::overlayTimeAndPosition(const NodePtr& node,
     if (pending) {
         *pending = false;
     }
+    _imp->penPlacedBy = OverlayPressPath::Direct;
     const double viewerTime = getGui()->getApp()->getTimeLine()->currentFrame();
     const OverlayPathResult placement = _imp->resolveOverlay(viewerTime, getCurrentView(), node);
 
@@ -420,8 +421,10 @@ ViewerTabPrivate::mapPenThroughChain(const NodePtr& node,
      */
     OverlayPointMap::PreparedOverlayMapChainConstPtr forward = placement.chain.preparedIfReady(time, view);
     OverlayPointMap::PreparedOverlayMapChainConstPtr inverse;
+    bool currentMap = false;
     if (forward) {
         inverse = placement.chain.inverted().preparedIfReady(time, view);
+        currentMap = (bool)inverse;
         state.preparedChain = placement.chain;
     } else {
         const bool sameRequest = state.requested.sameLegs(placement.chain);
@@ -478,6 +481,7 @@ ViewerTabPrivate::mapPenThroughChain(const NodePtr& node,
     bool pendingLegs = false;
     const bool usable = inverse && OverlayPointMap::isUsable(OverlayPointMap::invertPoint(*inverse, target, seedSets, hasReference ? &reference : 0, &mapped, &seeds, &pendingLegs));
     if (usable) {
+        penPlacedBy = currentMap ? OverlayPressPath::CurrentMap : OverlayPressPath::EarlierMap;
         state.valid = true;
         state.time = time;
         state.view = (int)view;
@@ -498,6 +502,9 @@ ViewerTabPrivate::mapPenThroughChain(const NodePtr& node,
         }
 
         return false;
+    } else {
+        // The drag's last position stands in, placed by an earlier map.
+        penPlacedBy = OverlayPressPath::EarlierMap;
     }
     if (state.hasPixelScale) {
         viewer->setPixelScaleOverride(state.pixelScaleX, state.pixelScaleY);
@@ -697,6 +704,9 @@ ViewerTab::dispatchOverlaysPenDown(const RenderScale& renderScale,
                                    bool* held)
 {
     *held = false;
+    if (!replaying) {
+        _imp->lastPressPath = OverlayPressPath::None;
+    }
     PixelScaleOverrideScope pixelScaleScope(_imp->viewer);
     if ( !getGui()->getApp() || getGui()->getApp()->isClosing() ) {
         return false;
@@ -724,6 +734,10 @@ ViewerTab::dispatchOverlaysPenDown(const RenderScale& renderScale,
     for (NodesList::const_iterator it = nodes.begin(); it != nodes.end(); ++it) {
         bool pending = false;
         if (notifyOverlaysPenDown_internal(*it, renderScale, pen, viewportPos, pos, pressure, timestamp, &pending)) {
+            if (!replaying) {
+                _imp->lastPressPath = _imp->penPlacedBy;
+            }
+
             return true;
         }
         if (pending) {
@@ -736,6 +750,7 @@ ViewerTab::dispatchOverlaysPenDown(const RenderScale& renderScale,
             if (replaying) {
                 return false;
             }
+            _imp->lastPressPath = OverlayPressPath::Held;
             holdOverlayPress(*it, pen, viewportPos, pos, pressure, timestamp, modifiers);
 
             return true;
@@ -949,6 +964,12 @@ bool
 ViewerTab::hasHeldOverlayPress() const
 {
     return _imp->heldPress.waiting();
+}
+
+OverlayPressPath
+ViewerTab::lastOverlayPressPath() const
+{
+    return _imp->lastPressPath;
 }
 
 bool

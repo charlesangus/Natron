@@ -29,6 +29,25 @@
 
 NATRON_NAMESPACE_ENTER
 
+const char*
+overlayPressPathName(OverlayPressPath path)
+{
+    switch (path) {
+    case OverlayPressPath::None:
+        return "none";
+    case OverlayPressPath::Direct:
+        return "direct";
+    case OverlayPressPath::CurrentMap:
+        return "current";
+    case OverlayPressPath::EarlierMap:
+        return "earlier";
+    case OverlayPressPath::Held:
+        return "held";
+    }
+
+    return "none";
+}
+
 void
 HeldOverlayPress::hold(const PenEvent& press,
                        std::int64_t nowMs)

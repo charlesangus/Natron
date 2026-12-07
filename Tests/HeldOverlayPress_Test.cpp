@@ -267,3 +267,13 @@ TEST(HeldOverlayPress, MotionCapMergesTheOldest)
     ASSERT_EQ(ActionKind::Replay, action.kind);
     EXPECT_EQ(Kind::Release, action.events.back().kind);
 }
+
+// Scripts compare these names to tell a held press from one an overlay took at once.
+TEST(HeldOverlayPress, PressPathNamesAreTheScriptNames)
+{
+    EXPECT_STREQ("none", overlayPressPathName(OverlayPressPath::None));
+    EXPECT_STREQ("direct", overlayPressPathName(OverlayPressPath::Direct));
+    EXPECT_STREQ("current", overlayPressPathName(OverlayPressPath::CurrentMap));
+    EXPECT_STREQ("earlier", overlayPressPathName(OverlayPressPath::EarlierMap));
+    EXPECT_STREQ("held", overlayPressPathName(OverlayPressPath::Held));
+}

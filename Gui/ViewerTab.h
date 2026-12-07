@@ -36,8 +36,9 @@
 #include "Engine/ViewIdx.h"
 #include "Engine/EngineFwd.h"
 
-#include "Gui/PanelWidget.h"
 #include "Gui/GuiFwd.h"
+#include "Gui/HeldOverlayPress.h"
+#include "Gui/PanelWidget.h"
 
 #include <functional>
 
@@ -143,9 +144,14 @@ public:
 
     /**
      * @brief Whether every overlay mapped through a chain that would take a press has its chain
-     * and inverse prepared at the current frame and view. Starts preparing the chains that are not.
+     * and inverse prepared for the current state at the current frame and view. Starts preparing
+     * the chains that are not. While false, a press is still mapped, and so not held, where the
+     * map last prepared for the same legs, frame and view stands in for the one preparing.
      **/
     bool isOverlayPenMapReady();
+
+    // The path the last press that arrived at the overlays took, before any replay.
+    OverlayPressPath lastOverlayPressPath() const;
 
     /**
      * @brief Whether an active overlay takes an Alt+left press at pos, which would otherwise pan

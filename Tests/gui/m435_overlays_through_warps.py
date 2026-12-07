@@ -475,14 +475,22 @@ try:
         ready_before = viewer.isOverlayPenMapReady()
         mouse(QEvent.MouseButtonPress, press_at[0], press_at[1], Qt.LeftButton, Qt.LeftButton)
         held_after_press = viewer.hasHeldOverlayPress()
+        path = viewer.getLastOverlayPressPath()
         for i in range(1, DRAG_STEPS + 1):
             mouse(QEvent.MouseMove, press_at[0] + (end[0] - press_at[0]) * i / DRAG_STEPS,
                   press_at[1] + (end[1] - press_at[1]) * i / DRAG_STEPS, Qt.NoButton, Qt.LeftButton)
         mouse(QEvent.MouseButtonRelease, end[0], end[1], Qt.LeftButton, Qt.NoButton)
-        report("NOTE %s: pen map ready before the press: %r; press held right after it: %r"
-               % (label, ready_before, held_after_press))
+        report("NOTE %s: pen map ready before the press: %r; press path: %s; held right after it: %r"
+               % (label, ready_before, path, held_after_press))
+        # While the map for the new mix prepares, the map prepared for the same warps, frame and view
+        # before the edit stands in ("earlier"), or the new one may land before the press ("current").
+        # Only with neither must the press be held; it must never fall through ("none", "direct").
         if not ready_before:
-            check(held_after_press, "%s: a press while the pen map was preparing is held" % label)
+            check(path in ("held", "earlier", "current"),
+                  "%s: a press while the pen map was preparing is held or taken through a prepared map (path %s)"
+                  % (label, path))
+        check(held_after_press == (path == "held"),
+              "%s: the press is held exactly when its path says so (held %r, path %s)" % (label, held_after_press, path))
         ok = yield ("until", lambda: not viewer.hasHeldOverlayPress(), CUE_CLEAR_TIMEOUT_S)
         check(ok, "%s: the held press is replayed or dropped" % label)
         yield from wait_cue_clear(label)

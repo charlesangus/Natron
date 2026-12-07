@@ -30,6 +30,23 @@
 
 NATRON_NAMESPACE_ENTER
 
+// How a press arriving at the viewer's overlays was dispatched, before any replay.
+enum class OverlayPressPath {
+    // No overlay took it.
+    None,
+    // An overlay took it without a warp chain's pen map.
+    Direct,
+    // An overlay took it through its chain's map for the current state.
+    CurrentMap,
+    // An overlay took it through the map last prepared for the same legs, frame and view.
+    EarlierMap,
+    // It waits for an overlay's pen map.
+    Held
+};
+
+// The name a script sees: "none", "direct", "current", "earlier" or "held".
+const char* overlayPressPathName(OverlayPressPath path);
+
 /*
  * Holds a viewer press whose overlay cannot yet map the pen back through its warps, with the
  * motions and the release that follow it, until the map is ready, then hands the whole gesture

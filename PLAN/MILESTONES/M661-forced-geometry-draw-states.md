@@ -51,7 +51,7 @@ Code:
 
 ## Phase 661.1: States
 
-- [ ] M661.P1.T1 — Forced draw states in the engine
+- [x] M661.P1.T1 — Forced draw states in the engine
   - files: `Engine/ScenePayload.h`, `Engine/Nodes/Scene/SceneDrawStates.cpp`,
     `Engine/Nodes/Scene/SceneDrawStates.h`, `Engine/Nodes/Scene/SceneDrawFilter.cpp`,
     `Tests/Scene/SceneDrawStates_Test.cpp` (or the existing draw-state test; grep `sceneDrawStateName`
@@ -67,7 +67,7 @@ Code:
     and draw-state tests still pass.
   - size: M
 
-- [ ] M661.P1.T2 — Budget exemption
+- [x] M661.P1.T2 — Budget exemption
   - files: `Engine/Nodes/Scene/SceneViewBudget.h`, `Engine/Nodes/Scene/SceneViewBudget.cpp`,
     `Gui/SceneDrawBoxes.cpp`, `Tests/SceneViewBudget_Test.cpp`
   - approach: add `bool exempt` to `SceneViewBudget::Unit`, set it in `SceneDrawBoxes` from the unit's
@@ -80,7 +80,7 @@ Code:
 
 ## Phase 661.2: Scene Graph UI
 
-- [ ] M661.P2.T1 — Geometry split button and labels
+- [x] M661.P2.T1 — Geometry split button and labels
   - files: `Gui/SceneGraphPanel.cpp`, `Gui/SceneGraphModel.cpp`
   - approach: in `addBulkButtons`, replace the Geometry and Load + Draw buttons with one `QToolButton`
     using `setPopupMode(QToolButton::MenuButtonPopup)`. Its default action applies the variant last
@@ -108,3 +108,4 @@ pass under Xvfb.
   texture budget still apply (user).
 - 2026-11-29 — The split button's click applies the last-picked variant, remembered for the session only
   (user).
+- 2026-12-07 — The remembered Geometry variant is session-wide across panels (unconfirmed with the user; flagged in the report). Review round 1: 9 fixed (cached forced rows, no boxes rerun on force), 2 declined, 1 deferred. Gate5 run 47915514014 green (ctest 1323/1323, GUI 14/14) with F44 containing M659 and M660; M655 and M656 merged after it with a clean trial merge. Merged into F44 - UI Polish Batch III as e83fc1634a (PR #612).

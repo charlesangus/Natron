@@ -500,6 +500,13 @@ struct KnobHelperPrivate
 
     // Detaching and re-adding a knob on the main thread rewrite this while render threads read it.
     std::atomic<KnobHolder*> holder;
+
+    // Set once on the main thread and never cleared. holderLifetime is written before the release store
+    // of holderLifetimeOwner, so a reader that acquires a non-null owner sees it complete, even when
+    // the backfill runs after the knob already names its holder.
+    // holderLifetimeOwner is the holder holderLifetime references, which the knob may have left since.
+    std::atomic<KnobHolder*> holderLifetimeOwner { nullptr };
+    std::weak_ptr<KnobHolder> holderLifetime;
     mutable QMutex labelMutex;
     std::string label; //< the text label that will be displayed  on the GUI
     std::string iconFilePath[2]; //< an icon to replace the label (one when checked, one when unchecked, for toggable buttons)
@@ -712,6 +719,7 @@ struct KnobHelperPrivate
         if (holder_ && !holder_->canKnobsAnimate()) {
             isAnimationEnabled = false;
         }
+        adoptHolderLifetime(holder_);
 
         mustCloneGuiCurves.resize(dimension);
         guiCurveChangedOutsideLink.resize(dimension);
@@ -751,28 +759,79 @@ struct KnobHelperPrivate
     // in its strings and comments, where the parse for listeners finds the parameters read too.
     std::string declarePythonVariables(bool addTab, int dimension, const std::string& expression, bool namesInCodeOnly);
 
-    // The holder, and when it is an effect the reference that keeps it alive.
+    void adoptHolderLifetime(KnobHolder* owner)
+    {
+        if (holderLifetimeOwner.load(std::memory_order_relaxed) || !owner) {
+            return;
+        }
+        std::weak_ptr<KnobHolder> lifetime = owner->getLifetimeReference();
+        if (lifetime.expired()) {
+            return;
+        }
+        holderLifetime = std::move(lifetime);
+        holderLifetimeOwner.store(owner, std::memory_order_release);
+    }
+
+    // The holder, and when a shared pointer owns it the reference that keeps it alive. A holder whose
+    // last owner let go is reported as none.
     struct HeldHolder {
         KnobHolder* holder = 0;
-        EffectInstancePtr effect;
+        KnobHolderPtr pin;
     };
 
-    HeldHolder lockHolder() const
+    HeldHolder pinHolder() const
     {
         HeldHolder held;
-        held.effect = EffectInstance::lockHolder(*publicInterface, &held.holder);
+        KnobHolder* h = holder.load(std::memory_order_acquire);
+
+        if (!h) {
+            return held;
+        }
+        KnobHolder* owner = holderLifetimeOwner.load(std::memory_order_acquire);
+        if (!owner) {
+            held.holder = h;
+
+            return held;
+        }
+        if (h == owner) {
+            held.pin = holderLifetime.lock();
+            if (held.pin) {
+                held.holder = h;
+
+                return held;
+            }
+            // A new effect may have been allocated where the knob's first one was freed. Only a
+            // registered, still owned effect is accepted, so a dying holder stays reported as none.
+            KnobHolder* registered = 0;
+            EffectInstancePtr effect = EffectInstance::lockHolder(*publicInterface, &registered);
+            if (effect) {
+                held.holder = registered;
+                held.pin = std::move(effect);
+            }
+
+            return held;
+        }
+        held.pin = EffectInstance::lockHolder(*publicInterface, &held.holder);
 
         return held;
     }
 
     bool shouldUseGuiCurve() const
     {
-        KnobHolder* h = holder.load(std::memory_order_acquire);
-        if (!h) {
+        const HeldHolder held = pinHolder();
+        if (!held.holder) {
             return false;
         }
 
-        return !h->isSetValueCurrentlyPossible() && gui.lock();
+        return !held.holder->isSetValueCurrentlyPossible() && gui.lock();
+    }
+
+    NodePtr pinHolderNode() const
+    {
+        const HeldHolder held = pinHolder();
+        const EffectInstance* effect = dynamic_cast<const EffectInstance*>(held.holder);
+
+        return effect ? effect->getNode() : NodePtr();
     }
 };
 
@@ -2136,7 +2195,7 @@ KnobHelper::getDimension() const
 void
 KnobHelper::beginChanges()
 {
-    const KnobHelperPrivate::HeldHolder held = _imp->lockHolder();
+    const KnobHelperPrivate::HeldHolder held = _imp->pinHolder();
     if (held.holder) {
         held.holder->beginChanges();
     }
@@ -2145,7 +2204,7 @@ KnobHelper::beginChanges()
 void
 KnobHelper::endChanges()
 {
-    const KnobHelperPrivate::HeldHolder held = _imp->lockHolder();
+    const KnobHelperPrivate::HeldHolder held = _imp->pinHolder();
     if (held.holder) {
         held.holder->endChanges();
     }
@@ -2209,7 +2268,7 @@ KnobHelper::evaluateValueChangeInternal(int dimension,
     AppInstancePtr app;
     // Once, so the begin/end bracket below stays on one holder, which it keeps alive: a render thread
     // setting a value reaches this.
-    const KnobHelperPrivate::HeldHolder held = _imp->lockHolder();
+    const KnobHelperPrivate::HeldHolder held = _imp->pinHolder();
     KnobHolder* holder = held.holder;
 
     if (holder) {
@@ -3136,7 +3195,7 @@ KnobHelperPrivate::declarePythonVariables(bool addTab,
                                           bool namesInCodeOnly)
 {
     // Compiling an expression, as a loop's stop condition does, runs on render threads.
-    const HeldHolder held = lockHolder();
+    const HeldHolder held = pinHolder();
     KnobHolder* holder = held.holder;
     if (!holder) {
         throw std::runtime_error("This parameter cannot have an expression");
@@ -3858,7 +3917,8 @@ KnobHelper::validateExpressionInternal(const std::string& expression,
         }
     }
 
-    KnobHolder* holder = getHolder();
+    const KnobHelperPrivate::HeldHolder held = _imp->pinHolder();
+    KnobHolder* holder = held.holder;
     if (!holder) {
         throw std::runtime_error("This parameter cannot have an expression");
     }
@@ -3967,8 +4027,8 @@ KnobHelper::checkInvalidExpressions()
 {
     // A destroyed node's effect can outlive it while a render thread or a script still holds it.
     // Its knobs have no node to declare in an expression's scope and nothing will run them again.
-    const KnobHelperPrivate::HeldHolder held = _imp->lockHolder();
-    const EffectInstance* holderEffect = held.effect.get();
+    const KnobHelperPrivate::HeldHolder held = _imp->pinHolder();
+    const EffectInstance* holderEffect = dynamic_cast<const EffectInstance*>(held.holder);
     if (holderEffect) {
         const NodePtr holderNode = holderEffect->getNode();
         if (!holderNode || !holderNode->hostsEffect(holderEffect)) {
@@ -4063,29 +4123,59 @@ KnobHelper::setExpressionMissingNode(int dimension,
         return;
     }
     const std::string nodeName = node->getFullyQualifiedName();
+    bool wasInvalid = false;
+    bool recorded = false;
     {
         QMutexLocker k(&_imp->expressionMutex);
         Expr& e = _imp->expressions[dimension];
         if (e.originalExpression.empty()) {
             return;
         }
-        if (e.exprInvalid.empty()) {
+        wasInvalid = !e.exprInvalid.empty();
+        if (!wasInvalid) {
             e.missingNodes.clear();
-            e.missingNodes.push_back(std::make_pair(NodeWPtr(node), nodeName));
-        } else if (!e.missingNodes.empty()) {
-            bool known = false;
-            for (std::size_t i = 0; i < e.missingNodes.size(); ++i) {
-                if (e.missingNodes[i].first.lock() == node) {
-                    known = true;
-                    break;
-                }
-            }
-            if (!known) {
-                e.missingNodes.push_back(std::make_pair(NodeWPtr(node), nodeName));
+        }
+        // Already invalid for another reason, it still needs the record: a run while the node is
+        // still reachable would otherwise make it valid again on the node's values.
+        bool known = false;
+        for (std::size_t i = 0; i < e.missingNodes.size(); ++i) {
+            if (e.missingNodes[i].first.lock() == node) {
+                known = true;
+                break;
             }
         }
+        if (!known) {
+            e.missingNodes.push_back(std::make_pair(NodeWPtr(node), nodeName));
+            recorded = true;
+        }
     }
+    // Results cached from the node would otherwise still be served in place of the knob's own value.
+    clearExpressionsResults(dimension);
     setExpressionInvalid(dimension, false, error);
+    if (wasInvalid && recorded) {
+        // Indexed when it became invalid, before the node was recorded.
+        const KnobHelperPrivate::HeldHolder held = _imp->pinHolder();
+        const AppInstancePtr app = held.holder ? held.holder->getApp() : AppInstancePtr();
+        if (app) {
+            app->addInvalidExpressionKnob(shared_from_this());
+        }
+    }
+}
+
+void
+KnobHelper::getExpressionMissingNodeNames(int dimension,
+                                          std::set<std::string>* names) const
+{
+    if ((dimension < 0) || (dimension >= getDimension())) {
+        return;
+    }
+    QMutexLocker k(&_imp->expressionMutex);
+    const Expr& e = _imp->expressions[dimension];
+    for (std::size_t i = 0; i < e.missingNodes.size(); ++i) {
+        const std::string& fullName = e.missingNodes[i].second;
+        const std::size_t dot = fullName.rfind('.');
+        names->insert((dot == std::string::npos) ? fullName : fullName.substr(dot + 1));
+    }
 }
 
 bool
@@ -4140,7 +4230,7 @@ KnobHelper::setExpressionInvalid(int dimension,
     }
     invalidateContentHash();
     // A failing expression read lands here on a render thread.
-    const KnobHelperPrivate::HeldHolder held = _imp->lockHolder();
+    const KnobHelperPrivate::HeldHolder held = _imp->pinHolder();
     const AppInstancePtr app = held.holder ? held.holder->getApp() : AppInstancePtr();
     if (app) {
         if (wasValid && !valid) {
@@ -4653,7 +4743,9 @@ KnobHelper::computeExpressionTimeIndependence(int dimension) const
             break;
         }
         knobNames.insert(knob->getName());
-        EffectInstance* owner = dynamic_cast<EffectInstance*>(knob->getHolder());
+        KnobHolderPtr pin;
+        const KnobHelper* knobHelper = dynamic_cast<const KnobHelper*>(knob.get());
+        const EffectInstance* owner = dynamic_cast<const EffectInstance*>(knobHelper ? knobHelper->pinHolder(&pin) : 0);
         if (owner) {
             ownerNames.insert(owner->getScriptName_mt_safe());
         }
@@ -4684,8 +4776,7 @@ KnobHelper::addMetadataDependency(int dimension,
     if (!node || (dimension < 0) || (dimension >= _imp->dimension)) {
         return;
     }
-    const EffectInstance* holderEffect = dynamic_cast<const EffectInstance*>(_imp->holder.load(std::memory_order_acquire));
-    const NodePtr holderNode = holderEffect ? holderEffect->getNode() : NodePtr();
+    const NodePtr holderNode = _imp->pinHolderNode();
     const bool ownNode = holderNode == node;
 
     // Each hash would fold the other's last value, so every recompute would move both again.
@@ -4836,7 +4927,8 @@ KnobHelper::settleHolderHash() const
     if (Node::isHashComputeInProgress()) {
         return;
     }
-    const EffectInstance* effect = dynamic_cast<const EffectInstance*>(getHolder());
+    const KnobHelperPrivate::HeldHolder held = _imp->pinHolder();
+    const EffectInstance* effect = dynamic_cast<const EffectInstance*>(held.holder);
     if (effect) {
         (void)effect->getHash();
     }
@@ -4872,8 +4964,7 @@ KnobHelper::appendHashedMetadataSources(int dimension,
         dependencies = expr.dependencies;
         metadataDependencies = expr.metadataDependencies;
     }
-    const EffectInstance* holderEffect = dynamic_cast<const EffectInstance*>(_imp->holder.load(std::memory_order_acquire));
-    const NodePtr holderNode = holderEffect ? holderEffect->getNode() : NodePtr();
+    const NodePtr holderNode = _imp->pinHolderNode();
     for (std::list<NodeWPtr>::const_iterator it = metadataDependencies.begin(); it != metadataDependencies.end(); ++it) {
         NodePtr source = it->lock();
         if (source && (source != holderNode) && (std::find(sources->begin(), sources->end(), source) == sources->end())) {
@@ -4904,8 +4995,7 @@ KnobHelper::expressionReadClosesMetadataCycle(int dimension,
     if (sources.empty()) {
         return false;
     }
-    const EffectInstance* holderEffect = dynamic_cast<const EffectInstance*>(_imp->holder.load(std::memory_order_acquire));
-    const NodePtr holderNode = holderEffect ? holderEffect->getNode() : NodePtr();
+    const NodePtr holderNode = _imp->pinHolderNode();
     const Node* foldingNode = (holderNode && holderNode->knobMetadataReadsFoldIntoHash(*this)) ? holderNode.get() : 0;
     for (std::vector<NodePtr>::const_iterator it = sources.begin(); it != sources.end(); ++it) {
         if ((it->get() == foldingNode) || (*it)->hashDependsOn(foldingNode, this, dimension)) {
@@ -5255,6 +5345,14 @@ KnobHelper::executeExpression(double time,
 
             return false;
         }
+        // A deleted node stays reachable from Python until its deactivation ends, and a successful
+        // run would mark the expression valid again. Only the node's return revives it.
+        if (!e.exprInvalid.empty() && !e.missingNodes.empty()) {
+            *ret = 0;
+            *error = e.exprInvalid;
+
+            return false;
+        }
         expr = e.expression;
         if (e.functionGeneration == generation) {
             // Null when the lookup under this generation failed.
@@ -5519,6 +5617,16 @@ KnobHolder*
 KnobHelper::getHolder() const
 {
     return _imp->holder.load(std::memory_order_acquire);
+}
+
+KnobHolder*
+KnobHelper::pinHolder(KnobHolderPtr* pin) const
+{
+    KnobHelperPrivate::HeldHolder held = _imp->pinHolder();
+
+    *pin = std::move(held.pin);
+
+    return held.holder;
 }
 
 void
@@ -6261,7 +6369,7 @@ KnobHelper::checkAnimationLevel(ViewSpec view,
 {
     bool changed = false;
     // Edits made from a render thread, and endChanges() there, reach this.
-    const KnobHelperPrivate::HeldHolder held = _imp->lockHolder();
+    const KnobHelperPrivate::HeldHolder held = _imp->pinHolder();
     const AppInstancePtr app = held.holder ? held.holder->getApp() : AppInstancePtr();
 
     for (int i = 0; i < _imp->dimension; ++i) {
@@ -7004,7 +7112,8 @@ KnobHelper::getCurrentTime() const
         return tExpressionTime;
     }
 
-    KnobHolder* holder = getHolder();
+    const KnobHelperPrivate::HeldHolder held = _imp->pinHolder();
+    KnobHolder* holder = held.holder;
 
     return holder && holder->getApp() ? holder->getCurrentTime() : 0;
 }
@@ -7023,7 +7132,8 @@ KnobHelper::getExpressionEvaluationTime(double* time)
 ViewIdx
 KnobHelper::getCurrentView() const
 {
-    KnobHolder* holder = getHolder();
+    const KnobHelperPrivate::HeldHolder held = _imp->pinHolder();
+    KnobHolder* holder = held.holder;
 
     return ( holder && holder->getApp() ) ? holder->getCurrentView() : ViewIdx(0);
 }
@@ -7087,10 +7197,10 @@ KnobHelper::randomSeed(double time,
                        unsigned int seed) const
 {
     U64 hash = 0;
-    KnobHolder* holder = getHolder();
+    const KnobHelperPrivate::HeldHolder held = _imp->pinHolder();
 
-    if (holder) {
-        EffectInstance* effect = dynamic_cast<EffectInstance*>(holder);
+    if (held.holder) {
+        EffectInstance* effect = dynamic_cast<EffectInstance*>(held.holder);
         if (effect) {
             hash = effect->getHash();
         }
@@ -8600,8 +8710,7 @@ KnobHelper::getDimensionContentHashRecursive(int dimension,
     // A node's metadata is a function of its hash, and of its revision when it changes under the
     // same hash. The holder's own node hash is left out: it folds this one in, and its metadata
     // already follows the rest of its hash. A revision only counts within this session.
-    const EffectInstance* holderEffect = dynamic_cast<const EffectInstance*>(_imp->holder.load(std::memory_order_acquire));
-    const NodePtr holderNode = holderEffect ? holderEffect->getNode() : NodePtr();
+    const NodePtr holderNode = _imp->pinHolderNode();
     for (std::list<NodeWPtr>::const_iterator it = metadataDependencies.begin(); it != metadataDependencies.end(); ++it) {
         NodePtr source = it->lock();
         h.appendBool(bool(source));
@@ -8709,7 +8818,8 @@ KnobHelper::invalidateContentHash()
     if (_imp->contentGenerationObserver) {
         _imp->contentGenerationObserver->fetch_add(1, std::memory_order_acq_rel);
     }
-    KnobHolder* holder = _imp->holder.load(std::memory_order_acquire);
+    const KnobHelperPrivate::HeldHolder held = _imp->pinHolder();
+    KnobHolder* holder = held.holder;
     if (holder) {
         holder->bumpKnobsContentGeneration(this);
         if (GraphEditRecorder::isActive()) {
@@ -8739,7 +8849,9 @@ KnobHelper::invalidateContentHash()
         }
         KnobIPtr listener = toVisit.back();
         toVisit.pop_back();
-        KnobHolder* listenerHolder = listener->getHolder();
+        const KnobHelper* listenerHelper = dynamic_cast<const KnobHelper*>(listener.get());
+        KnobHolderPtr listenerPin;
+        KnobHolder* listenerHolder = listenerHelper ? listenerHelper->pinHolder(&listenerPin) : 0;
         if (listenerHolder) {
             listenerHolder->onKnobContentChanged(listener.get());
         }
@@ -9183,7 +9295,8 @@ KnobHelper::getExpressionContextKey(U64* key,
     }
     // A knob not on a node, such as a project variable's, reads under the context rfv gives its
     // expression: one result per context, rather than the first one's for all.
-    const EffectInstance* effect = dynamic_cast<const EffectInstance*>(getHolder());
+    const KnobHelperPrivate::HeldHolder held = _imp->pinHolder();
+    const EffectInstance* effect = dynamic_cast<const EffectInstance*>(held.holder);
     RenderContextPtr current = effect ? effect->getCurrentRenderContext() : PyRFV::getProjectExpressionContext();
     // Outside a render, loop and loops read the enclosing loops' preview iteration: one result per
     // preview, so that changing it is seen.
@@ -9363,7 +9476,8 @@ KnobHelper::getDriverValue(double time,
     if (!driver) {
         return false;
     }
-    const EffectInstance* effect = dynamic_cast<const EffectInstance*>(getHolder());
+    const KnobHelperPrivate::HeldHolder held = _imp->pinHolder();
+    const EffectInstance* effect = dynamic_cast<const EffectInstance*>(held.holder);
     if (!effect) {
         return false;
     }
@@ -9588,7 +9702,9 @@ KnobHelper::getAllExpressionDependenciesRecursive(std::set<NodePtr>& nodes,
         }
 
         for (std::set<KnobIPtr>::iterator it = deps.begin(); it != deps.end(); ++it) {
-            KnobHolder* holder = (*it)->getHolder();
+            const KnobHelper* depHelper = dynamic_cast<const KnobHelper*>(it->get());
+            KnobHolderPtr pin;
+            KnobHolder* holder = depHelper ? depHelper->pinHolder(&pin) : (*it)->getHolder();
             EffectInstance* effect = dynamic_cast<EffectInstance*>(holder);
             NodePtr node;
             if (effect) {
@@ -9603,7 +9719,6 @@ KnobHelper::getAllExpressionDependenciesRecursive(std::set<NodePtr>& nodes,
                 continue;
             }
             nodes.insert(node);
-            const KnobHelper* depHelper = dynamic_cast<const KnobHelper*>(it->get());
             if (depHelper && !visited.count(depHelper)) {
                 pending.push_back(depHelper);
                 held.push_back(*it);
@@ -9750,6 +9865,34 @@ KnobHolder::detachKnobs()
 }
 
 void
+KnobHolder::adoptKnobLifetimes()
+{
+    QMutexLocker k(&_imp->knobsMutex);
+    for (KnobsVec::const_iterator it = _imp->knobs.begin(); it != _imp->knobs.end(); ++it) {
+        KnobHelper* helper = dynamic_cast<KnobHelper*>(it->get());
+        if (helper && (helper->_imp->holder.load(std::memory_order_acquire) == this)) {
+            helper->_imp->adoptHolderLifetime(this);
+        }
+    }
+}
+
+void
+KnobHolder::attachKnob(KnobI* knob)
+{
+    KnobHelper* helper = dynamic_cast<KnobHelper*>(knob);
+    if (!helper) {
+        return;
+    }
+    // A render clone adds the knobs it shares with its original, which stays their holder.
+    KnobHolder* current = helper->_imp->holder.load(std::memory_order_acquire);
+    if (!current || (current == this)) {
+        helper->_imp->adoptHolderLifetime(this);
+    }
+    KnobHolder* expected = 0;
+    helper->_imp->holder.compare_exchange_strong(expected, this, std::memory_order_acq_rel);
+}
+
+void
 KnobHolder::addKnobToViewerUI(const KnobIPtr& knob)
 {
     assert( QThread::currentThread() == qApp->thread() );
@@ -9810,11 +9953,7 @@ KnobHolder::addKnob(const KnobIPtr& k)
         }
     }
     _imp->knobs.push_back(k);
-    KnobHelper* helper = dynamic_cast<KnobHelper*>(k.get());
-    if (helper) {
-        KnobHolder* expected = 0;
-        helper->_imp->holder.compare_exchange_strong(expected, this, std::memory_order_acq_rel);
-    }
+    attachKnob(k.get());
     _imp->knobListGeneration.fetch_add(1, std::memory_order_acq_rel);
     bumpKnobsContentGeneration(k.get());
     KnobHelper::moveHashedMetadataSourcesGeneration();
@@ -9843,11 +9982,7 @@ KnobHolder::insertKnob(int index,
         std::advance(it, index);
         _imp->knobs.insert(it, k);
     }
-    KnobHelper* helper = dynamic_cast<KnobHelper*>(k.get());
-    if (helper) {
-        KnobHolder* expected = 0;
-        helper->_imp->holder.compare_exchange_strong(expected, this, std::memory_order_acq_rel);
-    }
+    attachKnob(k.get());
     _imp->knobListGeneration.fetch_add(1, std::memory_order_acq_rel);
     bumpKnobsContentGeneration(k.get());
     KnobHelper::moveHashedMetadataSourcesGeneration();

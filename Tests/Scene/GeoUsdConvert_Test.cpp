@@ -140,18 +140,21 @@ expectMatrixNear(const GfMatrix4d& expected,
     }
 }
 
-// Reading from USD marks every primitive, which changes what GeoToUSD authors and so stays in
-// the content hash; the round trip is otherwise the identity.
+// Reading from USD records on every primitive the prim it came from, which changes what GeoToUSD
+// authors and so stays in the content hash, and the transforms baked into it; the round trip is
+// otherwise the identity.
 GeoDetail
 withoutUsdSource(const GeoDetail& detail)
 {
-    const GeoAttribute* marker = detail.findAttribute(eGeoAttribClassPrimitive, kGeoUsdSourceAttr);
-    EXPECT_TRUE(marker != nullptr);
-    for (GeoIndex p = 0; marker && p < detail.primitiveCount(); ++p) {
-        EXPECT_EQ(1, marker->get<std::int32_t>(std::size_t(p))) << p;
+    const GeoAttribute* source = detail.findAttribute(eGeoAttribClassPrimitive, kGeoUsdSourcePathAttr);
+    EXPECT_TRUE(source != nullptr);
+    for (GeoIndex p = 0; source && p < detail.primitiveCount(); ++p) {
+        EXPECT_FALSE(source->getString(std::size_t(p)).empty()) << p;
     }
     GeoDetailBuilder b(detail);
-    b.removeAttribute(eGeoAttribClassPrimitive, kGeoUsdSourceAttr);
+    for (const char* recorded : { kGeoUsdSourcePathAttr, kGeoUsdRootPathAttr, kGeoUsdXformAttr, kGeoUsdRootXformAttr }) {
+        b.removeAttribute(eGeoAttribClassPrimitive, recorded);
+    }
 
     return b.finish();
 }

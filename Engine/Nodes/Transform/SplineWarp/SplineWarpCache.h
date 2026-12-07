@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <chrono>
 #include <cstddef>
 #include <functional>
 #include <future>
@@ -39,8 +40,22 @@
 NATRON_NAMESPACE_ENTER
 
 /**
+ * @brief Polled while a field or mask is built, or waited for; returning true abandons the build
+ * or the wait.
+ **/
+typedef std::function<bool()> SplineWarpAbortProbe;
+
+/**
+ * @brief Thrown by a field or mask build, or a wait for one, whose abort probe returned true. It
+ * does not derive from std::exception so that no catch-all for real failures swallows it.
+ **/
+struct SplineWarpBuildAborted { };
+
+/**
  * @brief A small MT-safe most-recently-used cache. A value is computed once: threads asking for a
  * key being computed wait for it rather than computing it again, and other keys are not held up.
+ * A waiter given an abort probe asks it between short waits and throws SplineWarpBuildAborted when
+ * it returns true, leaving the build to its owner.
  **/
 template <typename Key, typename Value>
 class SplineWarpLruCache {
@@ -53,11 +68,12 @@ public:
     }
 
     ValuePtr get(const Key& key,
-                 const std::function<Value()>& compute)
+                 const std::function<Value()>& compute,
+                 const SplineWarpAbortProbe& aborted = SplineWarpAbortProbe())
     {
         return get(key, std::function<bool(const Key&)>(), [&compute](const ValuePtr&) {
             return compute();
-        });
+        }, aborted);
     }
 
     /**
@@ -66,7 +82,8 @@ public:
      **/
     ValuePtr get(const Key& key,
                  const std::function<bool(const Key&)>& covers,
-                 const std::function<Value(const ValuePtr& cover)>& compute)
+                 const std::function<Value(const ValuePtr& cover)>& compute,
+                 const SplineWarpAbortProbe& aborted = SplineWarpAbortProbe())
     {
         std::shared_future<ValuePtr> future;
         std::shared_future<ValuePtr> coverFuture;
@@ -99,20 +116,25 @@ public:
             }
         }
         if (promise) {
-            ValuePtr cover;
-            if (coverFuture.valid()) {
-                try {
-                    cover = coverFuture.get();
-                } catch (...) {
-                    cover.reset();
-                }
-            }
             try {
+                ValuePtr cover;
+                if (coverFuture.valid()) {
+                    waitFor(coverFuture, aborted);
+                    try {
+                        cover = coverFuture.get();
+                    } catch (...) {
+                        cover.reset();
+                    }
+                }
                 promise->set_value(std::make_shared<const Value>(compute(cover)));
             } catch (...) {
-                promise->set_exception(std::current_exception());
+                // Out of the list before the waiters wake, so a retry computes afresh rather than
+                // finding this failure again.
                 remove(key);
+                promise->set_exception(std::current_exception());
             }
+        } else {
+            waitFor(future, aborted);
         }
 
         return future.get();
@@ -140,6 +162,22 @@ public:
 
 private:
     typedef std::pair<Key, std::shared_future<ValuePtr>> Entry;
+
+    static constexpr std::chrono::milliseconds kAbortPollInterval { 10 };
+
+    // Returns once future is ready; throws SplineWarpBuildAborted when aborted returns true first.
+    static void waitFor(const std::shared_future<ValuePtr>& future,
+                        const SplineWarpAbortProbe& aborted)
+    {
+        if (!aborted) {
+            return;
+        }
+        while (future.wait_for(kAbortPollInterval) != std::future_status::ready) {
+            if (aborted()) {
+                throw SplineWarpBuildAborted();
+            }
+        }
+    }
 
     void remove(const Key& key)
     {

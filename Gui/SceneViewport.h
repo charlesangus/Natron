@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <array>
 #include <chrono>
 #include <functional>
 #include <map>
@@ -51,11 +52,13 @@
 #include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
 
+#include "Gui/SceneHover.h"
 #include "Gui/StaleCueLook.h"
 
 // Free of USD: the viewer tab includes it, and USD's headers need the full Python API. Everything
 // that touches pxr lives in SceneViewport.cpp.
 
+class QAction;
 class QContextMenuEvent;
 class QKeyEvent;
 class QMenu;
@@ -72,15 +75,20 @@ class TryWaiter;
 }
 
 class SceneStage;
+struct GeoNodeHandle;
 struct SceneDrawDelta;
 struct SceneDrawChange;
 class SceneDrawStates;
 class SceneDrawTiming;
 class SceneStageEditor;
 struct GeoDisplayOptions;
+struct GeoLabelPaint;
 class UndoHistory;
 class SceneTransformTarget;
 struct SceneTransformDrag;
+namespace SceneTransform {
+struct Change;
+}
 
 /**
  * @brief The overlays of 2D nodes on the surfaces their images are projected or textured onto, in
@@ -250,6 +258,8 @@ public:
         // with one: a delegate that cannot renders the stage's lights instead.
         bool headlightAsked = false;
         bool headlight = false;
+        // What the delegate could not take of the scene as of its last pass, empty if nothing.
+        QString warning;
     };
 
     /**
@@ -748,7 +758,7 @@ public:
 
     double getGuideSize() const;
 
-    // Whether prims of the proxy, render and guide purposes are drawn: proxy only by default.
+    // Whether prims of the proxy, render and guide purposes are drawn: all of them by default.
     void setShowProxy(bool show);
 
     bool getShowProxy() const;
@@ -921,12 +931,13 @@ public:
     void clearTransformHandles();
 
     /**
-     * @brief Draws translate handles along the world axes at @p origin (world space), for dragging
-     * picked geometry components, until clearComponentHandles(). They take the place of the
+     * @brief Draws the current tool's handles on the frame at @p origin with @p axes (three world
+     * axes, X first), for dragging picked geometry components, until clearComponentHandles(); with
+     * @p peak, also the handle that moves points along their normals. They take the place of the
      * selection's and the op's handles, and a drag of them previews nothing on the stage: the
      * caller edits the geometry instead.
      **/
-    void setComponentHandles(const double origin[3]);
+    void setComponentHandles(const double origin[3], const double axes[9], bool peak);
 
     void clearComponentHandles();
 
@@ -935,6 +946,22 @@ public:
 
     // Whether the drag under way is of the component handles.
     bool isComponentTransformDrag() const;
+
+    /**
+     * @brief Draws a geometry node's handle until clearGeoHandles(): the parts it offers at its
+     * frame, filtered by the tool and pivot-move mode, and its outline. Parts in @p readOnly
+     * (indexed by handle) are drawn grey and can't be picked. They take the place of the
+     * selection's and the op's handles, and a drag of them previews nothing on the stage: the
+     * caller writes the node's knobs instead.
+     **/
+    void setGeoHandles(const GeoNodeHandle& handle, const std::array<bool, 13>& readOnly);
+
+    void clearGeoHandles();
+
+    bool hasGeoHandles() const;
+
+    // Whether the drag under way is of a geometry node's handle.
+    bool isGeoTransformDrag() const;
 
     /**
      * @brief The transform widget's tool, frame and origin (SceneTransform::ToolEnum, SpaceEnum
@@ -951,6 +978,54 @@ public:
     void setTransformPivot(int pivot);
 
     int getTransformPivot() const;
+
+    /**
+     * @brief Pivot-move mode: the selection's handles show only their translate parts, and a drag
+     * moves where the handles sit, not the prims; getPivotDrag() reads it at the release.
+     **/
+    void setTransformPivotMode(bool pivotMode);
+
+    bool isTransformPivotMode() const;
+
+    // How many times kHandleLengthPixels the handles are on screen.
+    void setTransformHandleScale(double scale);
+
+    double getTransformHandleScale() const;
+
+    /**
+     * @brief Persistent: the selection's handles stay on the prims selected now, whatever is
+     * selected later, and clear when none of them is left.
+     **/
+    void setTransformPersistent(bool persistent);
+
+    bool isTransformPersistent() const;
+
+    /**
+     * @brief Detached: the selection's handles stay where they are as the selection changes or
+     * moves by other means, and a drag of them moves the selection by the same delta and the
+     * handles with it.
+     **/
+    void setTransformDetached(bool detached);
+
+    bool isTransformDetached() const;
+
+    /**
+     * @brief The Edited pivot of the prim at path, a point in the prim's own space, so that it
+     * follows the prim. Any other current prim's Edited pivot sits on its origin.
+     **/
+    void setEditedPivot(const std::string& path, const double local[3]);
+
+    // No prim has an Edited pivot, so the Edited pivot sits on the current prim's origin.
+    void clearEditedPivot();
+
+    // Whether the drag under way moves the selection's pivot rather than its prims.
+    bool isPivotTransformDrag() const;
+
+    /**
+     * @brief The pivot drag under way, for a change: drag->pivot is where it leaves the handles,
+     * set as the current prim's edited pivot. False if no pivot drag is under way.
+     **/
+    bool getPivotDrag(const SceneTransform::Change& change, double frame, SceneTransformDrag* drag);
 
     // Whether handles are drawn: the transform widget's on the selection or the op's.
     bool hasTransformHandles() const;
@@ -991,24 +1066,63 @@ public:
     bool isSelectionTransformDrag() const;
 
     /**
-     * @brief The change a drag to the pixel (x, y) makes since beginTransformDrag(): the amount
-     * added to the translate or rotate value of the handle's axis, or the factor its scale value
-     * is multiplied by. False if the drag says nothing, as for a ring seen edge-on.
+     * @brief How a drag snaps: mode is a SceneGizmo::SnapModeEnum, the steps are as in
+     * SceneGizmo::SnapSettings. Grid snapping uses getDragGridSpacing().
      **/
-    bool getTransformDragChange(double x, double y, int width, int height, double* change, bool* busy = nullptr) const;
+    struct TransformSnap {
+        // A constructor rather than member initializers, so TransformSnap() can be a default
+        // argument inside this class.
+        TransformSnap()
+            : mode(0)
+            , translateStep(0.)
+            , rotateStep(0.)
+            , scaleStep(0.)
+        {
+        }
+
+        int mode;
+        double translateStep;
+        double rotateStep;
+        double scaleStep;
+    };
+
+    // The spacing of the grid as drawn when the drag under way began, in scene units; 0 with none.
+    double getDragGridSpacing() const;
+
+    /**
+     * @brief The change a drag to the pixel (x, y) makes since beginTransformDrag(), as
+     * SceneGizmo::computeDragChange() measures it: the amount added to the translate or rotate
+     * value of the handle's axis, the factor its scale value is multiplied by, or a plane's two
+     * amounts, rounded as snap says. False if the drag says nothing, as for a ring seen edge-on.
+     **/
+    bool getTransformDragChange(double x, double y, int width, int height, SceneTransform::Change* change, bool* busy = nullptr, const TransformSnap& snap = TransformSnap()) const;
 
     /**
      * @brief Draws the prims the drag under way moves as a change of change would leave them,
      * without editing any node: a transient transform on the renderer's own layer. Returns
      * whether any prim is drawn moved.
      **/
-    bool previewTransformDrag(double change, bool* busy = nullptr);
+    bool previewTransformDrag(const SceneTransform::Change& change, bool* busy = nullptr);
 
     /**
-     * @brief The selection drag under way, for a change, as a target writes it. False if the drag
-     * under way does not move the selection.
+     * @brief The selection drag under way, for a change, as a target writes it; detached handles
+     * stay where it leaves them. False if the drag under way does not move the selection.
      **/
-    bool getTransformDrag(double change, double frame, SceneTransformDrag* drag) const;
+    bool getTransformDrag(const SceneTransform::Change& change, double frame, SceneTransformDrag* drag) const;
+
+    /**
+     * @brief For a drag of an op's handles that moves the op's result by a world change, in any
+     * space or about any pivot but the op's own, that change for change (a Gf matrix stored row
+     * by row), the space placing the op's result, and the part of it a centre-box drag scales by.
+     * False for any other drag, and for the op's own handles, which write one value each.
+     **/
+    bool getOpHandleDrag(const SceneTransform::Change& change, double space[16], double delta[16], double* uniformScale) const;
+
+    /**
+     * @brief The prims the selection's handles move now, as a drag of them would start with, in
+     * drag->prims, at frame and with an identity delta. False if no selection handles are drawn.
+     **/
+    bool getSelectionTransformPrims(double frame, SceneTransformDrag* drag, bool* busy = nullptr) const;
 
     void endTransformDrag();
 
@@ -1095,6 +1209,16 @@ public:
 
     // Draws overlays after the scene, solid where they are in front and faint where it hides them; null for none.
     void setSurfaceOverlays(const std::shared_ptr<const SceneSurfaceOverlays>& overlays);
+
+    /**
+     * @brief Draws over the frame, at half strength, what a click would pick under the pointer:
+     * @p shape for components, else the bounds of the prim @p primPath. Drawn only, never picked.
+     * An empty shape and path clear it.
+     **/
+    void setHoverHighlight(const SceneHoverShape& shape,
+                           const std::string& primPath);
+
+    bool hasHoverHighlight() const;
 
     // Destroys the engine. Needs the context of render() current.
     void releaseGL();
@@ -1517,8 +1641,6 @@ public:
 
     void setLookThroughCamera(const QString& path);
 
-    void frameScene();
-
     void frameSelection();
 
     enum PickwalkEnum {
@@ -1664,8 +1786,36 @@ public:
     // Ends reselecting, putting back the pick mode and selection beginReselect() replaced.
     void endReselect();
 
+    /**
+     * @brief Sets whether the geometry reselecting selects in is still being evaluated. While it is,
+     * selectByPattern() keeps the pattern for applyQueuedPattern() instead of selecting.
+     **/
+    void setReselectLoading(bool loading);
+
+    /**
+     * @brief Ends the loading setReselectLoading() started and selects the pattern kept meanwhile, if any,
+     * in @p detail in place of the selection just loaded. False with @p error set when the pattern doesn't match.
+     **/
+    bool applyQueuedPattern(const GeoDetail& detail, std::string* error);
+
     // Combines @p picked with the component selection as select() combines prims.
     void selectComponents(const GeoComponentSelection& picked, SelectionModeEnum mode);
+
+    /**
+     * @brief Shows the pattern field over the view. Enter selects the components the pattern
+     * typed there matches, as selectByPattern() does, and closes it; Escape closes it.
+     **/
+    void openPatternSelect();
+
+    /**
+     * @brief Replaces the component selection with what the group @p pattern selects in the
+     * geometry shown, in the pick mode's type, or points while prims are picked. False with
+     * @p error set for a malformed pattern or when no geometry is shown.
+     **/
+    bool selectByPattern(const std::string& pattern, std::string* error);
+
+    // Selects what pattern matches in detail, as selectByPattern() does.
+    bool applyPattern(const GeoDetail& detail, const std::string& pattern, std::string* error);
 
     // The component of the pick mode nearest pos (widget coordinates); busy as for pickPrimAt().
     GeoComponentSelection pickComponentsAt(const QPoint& pos, bool* busy = nullptr);
@@ -1674,12 +1824,26 @@ public:
     GeoComponentSelection pickComponentsIn(const QRect& rect, bool* busy = nullptr);
 
     /**
-     * @brief Sets the function that names the node whose transform handles are drawn while the
-     * transform widget shows none on the selection: a USDEditTransform with its settings panel
-     * open, or null for none. Dragging a handle sets the node's Translate, Rotate or Scale once,
-     * at the release, as one undoable edit.
+     * @brief Sets the function that names the node being edited: the node, with its settings
+     * panel open, whose plug-in offers a handle tool (NodeViewerContext::registerHandleTool()),
+     * or null for none. Only the node handle tool (SceneTransform::eToolNodeHandle) draws that
+     * node's handle; it cannot be chosen while there is none, and gives way to Select when the
+     * node's panel closes. Dragging a USDEditTransform's handle sets the node's Translate, Rotate
+     * or Scale once, at the release, as one undoable edit.
      **/
     void setTransformNodeProvider(const std::function<NodePtr()>& provider);
+
+    // The node the provider names now, null for none.
+    NodePtr getHandleNode() const;
+
+    /**
+     * @brief Whether the view can draw and drag @p node's handle, which a provider checks before
+     * naming it: a registered handle tool the view cannot draw would enable the node handle tool
+     * with nothing to show, and hide a node it can draw. A USDEditTransform's handle is drawn
+     * only on a stage, a geometry node's only on geometry and only while it has one to offer (a
+     * camera projection GeoUVProject has none).
+     **/
+    bool drawsHandleOf(const NodePtr& node) const;
 
     /**
      * @brief Where drags of the transform widget on the selection are written. Without one, or
@@ -1699,6 +1863,69 @@ public:
     void setTransformSpace(int space);
 
     void setTransformPivot(int pivot);
+
+    /**
+     * @brief The selection handles' options, as SceneViewportRenderer has them. The handle scale
+     * is also saved as the Viewer 3D Handle Size preference. Refused while a handle is dragged.
+     **/
+    void setTransformPivotMode(bool pivotMode);
+
+    void setTransformHandleScale(double scale);
+
+    void setTransformPersistent(bool persistent);
+
+    void setTransformDetached(bool detached);
+
+    /**
+     * @brief Keys every transform knob the selection's handles drive at the current frame, as one
+     * undo step; with none to key, shows a message over the view instead. Returns whether any
+     * knob was keyed.
+     **/
+    bool keyTransforms();
+
+    /**
+     * @brief The actions the view's bars and its context menu share, so both always show one state:
+     * one per transform tool and per draw mode (named after their script names), the proxy, render
+     * and guide purposes, one per lighting mode, and Show Grid. Their shortcuts only show in menus;
+     * the keys themselves go through the view's own key handling.
+     **/
+    const QList<QAction*>& getTransformToolActions() const;
+    // One per transform space and per pivot, named after their script names.
+    const QList<QAction*>& getTransformSpaceActions() const;
+    const QList<QAction*>& getTransformPivotActions() const;
+    // Pivot Mode, Persistent Handle and Detached Handle.
+    const QList<QAction*>& getTransformOptionActions() const;
+    const QList<QAction*>& getDrawModeActions() const;
+    const QList<QAction*>& getPurposeActions() const;
+    const QList<QAction*>& getLightingActions() const;
+    QAction* getShowGridAction() const;
+    // Snapping, then its Grid and Increments modes, named snap, snapGrid and snapIncrements.
+    const QList<QAction*>& getSnapActions() const;
+
+    /**
+     * @brief Snapping, and its mode, as the Viewer 3D Snap preferences, shared by every scene
+     * viewer. A drag snaps to increments while Ctrl is down, and the other way from the preference
+     * while the snap hold key is down; isSnapping() says how a drag without Ctrl would snap now.
+     **/
+    void setSnap(bool snap);
+    void setSnapMode(int mode);
+    bool isSnapping() const;
+    void setSnapHeld(bool held);
+
+    // Gives the shared actions the keys bound to them now, for a menu about to show them.
+    void refreshActionShortcuts();
+
+    /**
+     * @brief Empties menu and fills it with the context menu's Renderer, Look Through, View or
+     * Clipping entries as the view stands now, for a bar to rebuild each time its menu opens.
+     **/
+    void populateRendererMenu(QMenu* menu);
+    void populateLookThroughMenu(QMenu* menu);
+    void populateViewMenu(QMenu* menu);
+    void populateClippingMenu(QMenu* menu);
+
+    // Called with the context menu before it opens, to add entries the view does not own.
+    void setContextMenuExtender(const std::function<void(QMenu*)>& extend);
 
     // The node whose scene is shown: new cameras are placed near it, in its group.
     void setViewedNodeProvider(const std::function<NodePtr()>& provider);
@@ -1844,6 +2071,10 @@ public Q_SLOTS:
     // Replaces the selection. A slot, so that scripts reach it through the meta object.
     void selectPaths(const QStringList& paths);
 
+    // A slot, so that scripts reach it through the meta object; natronSceneFramedBounds then
+    // holds the bounds it framed.
+    void frameScene();
+
     // Prim paths. A slot, so that scripts reach it through the meta object.
     void requestLoad(const QStringList& paths, bool withDescendants);
 
@@ -1937,6 +2168,13 @@ Q_SIGNALS:
     // Whenever the natronSceneSamples family of properties is published.
     void refineStateChanged();
 
+    /**
+     * @brief The draw mode, grid, purposes, lighting, transform tool, space or pivot, renderer,
+     * camera looked through, view mode, view lock or automatic clipping changed, by key, menu or
+     * bar, or the node being edited (getHandleNode()) changed.
+     **/
+    void displayStateChanged();
+
     // The exposure of the camera looked through changed (getRenderer().getCameraExposure()), or
     // the camera did. Queued after the paint that read it.
     void cameraExposureChanged();
@@ -1978,6 +2216,7 @@ protected:
     void mouseMoveEvent(QMouseEvent* e) override;
     void mouseReleaseEvent(QMouseEvent* e) override;
     void wheelEvent(QWheelEvent* e) override;
+    void leaveEvent(QEvent* e) override;
     bool event(QEvent* e) override;
     void keyPressEvent(QKeyEvent* e) override;
     void keyReleaseEvent(QKeyEvent* e) override;
@@ -2006,6 +2245,26 @@ private:
 
     void publishRefineState();
 
+    void createDisplayActions();
+
+    /**
+     * @brief Checks the shared actions from the view's state, and emits displayStateChanged() if
+     * that state differs from the last one announced.
+     **/
+    void syncDisplayActions();
+
+    /**
+     * @brief Greys out the Space and Pivot entries meaningless for the handle shown: a geometry
+     * node's has no parent space and no current prim, and without a pivot no pivot to choose.
+     **/
+    void syncTransformChoices();
+
+    // False for the node handle tool while no node offers a handle, so that its key passes on.
+    bool offersTransformTool(int tool) const;
+
+    // Gives the node handle tool way to Select once no node offers a handle and no drag holds it.
+    void leaveNodeHandleToolWithoutNode();
+
     /**
      * @brief Hands the pick mode and component selection to the view's guides and highlight, and
      * mirrors them into natronGeoPickMode ("objects", "points", "edges" or "primitives"),
@@ -2017,8 +2276,10 @@ private:
     // Maps the component selection onto the geometry last synced, for the engine to highlight.
     void refreshComponentHighlight();
 
-    // Starts dragging the transform handle at pos (widget coordinates). False if none is there, or
-    // with busy set if an edit holds the stage and it can't tell.
+    /**
+     * @brief Starts dragging the transform handle at pos (widget coordinates). False if none is there, or with busy set if
+     * an edit holds the stage and it can't tell.
+     **/
     bool beginHandleDrag(const QPoint& pos, bool* busy = nullptr);
 
     void dragHandle(const QPoint& pos);
@@ -2027,21 +2288,63 @@ private:
 
     void highlightHandleAt(const QPoint& pos);
 
+    // The pointer moved to pos with no button down: the hover highlight is picked again when due.
+    void hoverMoved(const QPoint& pos);
+
+    // Picks what a click at the pointer would, for the hover highlight, if a pick is due.
+    void pickHover();
+
+    // Clears the hover highlight; with suspend, none is picked until the next release.
+    void clearHover(bool suspend);
+
+    // Schedules the next hover pick in delayMs, none for a negative delay.
+    void scheduleHover(int delayMs);
+
     // Writes the change of the op handle drag under way to its node, as one undo step.
-    bool commitOpHandleDrag(double change);
+    bool commitOpHandleDrag(const SceneTransform::Change& drag);
 
     /**
-     * @brief Draws translate handles at the centre of the picked components while the view shows
-     * a GeoEdit node whose edits apply to the geometry shown, and none otherwise.
+     * @brief Draws handles on the frame of the picked components' first piece, as the GeoEdit's
+     * transform space sets it, while the view shows a GeoEdit node whose edits apply to the
+     * geometry shown, and none otherwise.
      **/
     void refreshComponentHandles();
 
+    // Colours the points the component drag under way reaches by their weight, when it has a soft radius.
+    void showComponentFalloff();
+
     /**
-     * @brief Writes the component drag under way, moved by change, to its GeoEdit's edits: with
+     * @brief Writes the component drag under way, by change, to its GeoEdit's edits: each piece
+     * follows the handles in its own frame, or moves along its normals for the peak handle. With
      * @p commit, as one undo step (restoring the edits from before the drag when change moves
      * nothing), else without one, as a live preview. True if a commit wrote an edit.
      **/
-    bool writeComponentDrag(double change, bool commit);
+    bool writeComponentDrag(const SceneTransform::Change& change, bool commit);
+
+    /**
+     * @brief The geometry node handle the tool and the Preferences' transform target pick: the
+     * open panel's node for the node handle tool; otherwise the Owner policy's GeoTransform, the
+     * open GeoTransform, or for Always Edit the viewed GeoTransform whose group is exactly the
+     * selection, else a handle at the selection's centre with @p creates set, for a GeoTransform
+     * made on release. False with @p problem set when the policy finds nothing to move.
+     **/
+    bool resolveGeoHandle(NodePtr* node, GeoNodeHandle* handle, bool* creates, QString* problem) const;
+
+    // Draws the handle resolveGeoHandle() finds, and none otherwise; a status message says why none.
+    // Picked GeoEdit components' own handles take precedence, with no message. The resolution is
+    // kept until the view, the selection, the tool, the policy, the frame or the nodes it read change.
+    void refreshGeoHandles();
+
+    // Remembers the handle and the knobs it binds as they are when its drag starts.
+    void beginGeoDrag();
+
+    /**
+     * @brief Writes the geometry handle drag under way, moved by change, to the knobs it binds,
+     * auto-keying animated ones: with @p commit as one undo step, creating the GeoTransform first
+     * when the drag makes one, else without one, as a live preview. A change that moves nothing
+     * restores what the drag wrote. True if a commit wrote an edit.
+     **/
+    bool writeGeoDrag(const SceneTransform::Change& change, bool commit);
 
     /**
      * @brief Mirrors the handles drawn into natronSceneTransformHandles (handle, x, y in widget
@@ -2050,6 +2353,9 @@ private:
      * natronSceneTransformPivot.
      **/
     void publishTransformState();
+
+    // Mirrors snapping into natronSceneSnap, natronSceneSnapHeld and natronSceneSnapMode.
+    void publishSnapState();
 
     // Forgets the mouse gesture under way.
     void clearGesture();
@@ -2071,6 +2377,12 @@ private:
     void endCameraLock();
 
     void showContextMenu(const QPoint& globalPos);
+
+    // The menu of the transform handle's options, for a right click on the handle.
+    void showHandleMenu(const QPoint& globalPos);
+
+    // Shows message over the view for a few seconds.
+    void showTransformMessage(const QString& message);
 
     // A menu of the cameras at paths, under the pointer: the one picked is looked through, locked.
     void showLockCameraMenu(const std::vector<std::string>& paths);
@@ -2197,6 +2509,14 @@ private:
     void placeStaleCue();
 
     void publishGeoBounds();
+
+    /**
+     * @brief For scripts: the guide prims of the geometry display as natronGeoGuides (name to
+     * count, width and points version), the labels painted of each kind as natronGeoLabelKinds,
+     * their line height as natronGeoLabelHeight and, while natronGeoPublishLabels is set, each
+     * label's kind, text and position as natronGeoLabelList.
+     **/
+    void publishGeoMarkers(const GeoLabelPaint& paint);
 
     // Publishes natronGeoPick for the selected prims and the geometry synced last.
     void publishGeoPick();

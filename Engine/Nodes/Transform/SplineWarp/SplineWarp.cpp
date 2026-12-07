@@ -1325,9 +1325,27 @@ SplineWarp::computeCookieMask(double time,
     key.scaleY = scaleY;
     key.invert = settings.invert;
 
-    return _cookieMasks.get(key, [&]() {
-        return renderSplineWarpCookieMask(curves, time, window, scaleX, scaleY);
-    });
+    RenderCancellation cancel(this);
+    const SplineWarpAbortProbe abortProbe = [&cancel]() {
+        return cancel.check();
+    };
+    for (;;) {
+        try {
+            return _cookieMasks.get(key, [&]() {
+                SplineWarpCookieMask mask = renderSplineWarpCookieMask(curves, time, window, scaleX, scaleY, &cancel);
+                if (cancel.check()) {
+                    throw SplineWarpBuildAborted();
+                }
+
+                return mask; }, abortProbe);
+        } catch (const SplineWarpBuildAborted&) {
+            // The build waited on may have been given up by another render's abort, which is no
+            // reason for this one to stop; the next try builds the mask afresh.
+            if (cancel.check()) {
+                return SplineWarpCookieMaskConstPtr();
+            }
+        }
+    }
 }
 
 bool
@@ -1746,21 +1764,30 @@ SplineWarp::computeField(const Warp& warp,
                          const RectI& window,
                          double scaleX,
                          double scaleY,
-                         bool subFrame)
+                         bool subFrame,
+                         const SplineWarpAbortProbe& aborted)
 {
-    if (warp.identity || !warp.samples) {
+    if (warp.identity || (!warp.samples) || (!warp.mesh && !warp.map)) {
         return SplineWarpFieldConstPtr();
     }
     // Sub-frames have a cache of their own, so they never evict the unblurred fields.
     SplineWarpFieldCache& cache = subFrame ? _subFrameFields : _fields;
-    if (warp.mesh) {
-        return cache.get(warp.hash, *warp.mesh, warp.samples->boundaries, window, scaleX, scaleY, settings.fieldResolution);
-    }
-    if (!warp.map) {
-        return SplineWarpFieldConstPtr();
-    }
+    for (;;) {
+        try {
+            if (warp.mesh) {
+                return cache.get(warp.hash, *warp.mesh, warp.samples->boundaries, window, scaleX, scaleY, settings.fieldResolution, aborted);
+            }
 
-    return cache.get(warp.hash, *warp.map, warp.samples->boundaries, window, scaleX, scaleY, settings.fieldResolution);
+            return cache.get(warp.hash, *warp.map, warp.samples->boundaries, window, scaleX, scaleY, settings.fieldResolution, aborted);
+        } catch (const SplineWarpBuildAborted&) {
+            // The build this call waited on may belong to another render, whose abort is no
+            // reason to give up here; the failed build has left the cache, so the next try
+            // builds afresh.
+            if (aborted && aborted()) {
+                return SplineWarpFieldConstPtr();
+            }
+        }
+    }
 }
 
 double
@@ -2176,6 +2203,9 @@ SplineWarp::getRegionsOfInterest(double time,
 
     RectD region = renderWindow;
     std::vector<TimedWarp> warps;
+    const SplineWarpAbortProbe abortProbe = [this]() {
+        return aborted();
+    };
     if (computeShutterWarps(time, view, settings, &warps)) {
         const RectI window = PassExec::toPixelEnclosing(renderWindow, scale, par);
         const bool subFrames = warps.size() > 1;
@@ -2183,7 +2213,10 @@ SplineWarp::getRegionsOfInterest(double time,
             if (warps[i].warp.identity) {
                 continue;
             }
-            SplineWarpFieldConstPtr field = computeField(warps[i].warp, settings, window, s.x / par, s.y, subFrames);
+            SplineWarpFieldConstPtr field = computeField(warps[i].warp, settings, window, s.x / par, s.y, subFrames, abortProbe);
+            if (aborted()) {
+                return;
+            }
             if (field && !field->isIdentity()) {
                 double scaleX = 1.;
                 double scaleY = 1.;
@@ -2275,10 +2308,19 @@ SplineWarp::renderOp(const RenderActionArgs& args,
     // One field per time the render averages; a null one leaves every pixel in place.
     std::vector<TimedWarp> warps;
     computeShutterWarps(args.time, args.view, settings, &warps);
+    if (aborted()) {
+        return eStatusOK;
+    }
     const bool subFrames = warps.size() > 1;
+    const SplineWarpAbortProbe abortProbe = [this]() {
+        return aborted();
+    };
     std::vector<SplineWarpFieldConstPtr> fields;
     for (std::size_t i = 0; i < warps.size(); ++i) {
-        SplineWarpFieldConstPtr field = computeField(warps[i].warp, settings, roi, s.x / par, s.y, subFrames);
+        SplineWarpFieldConstPtr field = computeField(warps[i].warp, settings, roi, s.x / par, s.y, subFrames, abortProbe);
+        if (aborted()) {
+            return eStatusOK;
+        }
         fields.push_back(field ? field : std::make_shared<const SplineWarpField>());
     }
     const InverseWarpChainConstPtr chain = (sourceInput >= 0) ? getPreparedWarpChain(sourceInput, args.time, args.view, args.mappedScale, PassExec::toCanonical(roi, args.mappedScale, par)) : InverseWarpChainConstPtr();
@@ -2368,6 +2410,9 @@ SplineWarp::renderOp(const RenderActionArgs& args,
     if (anyMaskPlane) {
         cookie = computeCookieMask(args.time, settings, args.mappedScale, par);
     }
+    if (aborted()) {
+        return eStatusOK;
+    }
 
     // Images are locked and their bounds read here, on the calling thread; the band threads only
     // read through these.
@@ -2413,6 +2458,9 @@ SplineWarp::renderOp(const RenderActionArgs& args,
                 const int readWidth = readBounds.width();
                 plane.converted.assign((std::size_t)readWidth * readBounds.height() * nComps, 0.f);
                 for (int y = readBounds.y1; y < readBounds.y2; ++y) {
+                    if ((((y - readBounds.y1) % PassExec::kAbortCheckLines) == 0) && aborted()) {
+                        return eStatusOK;
+                    }
                     float* row = &plane.converted[(std::size_t)(y - readBounds.y1) * readWidth * nComps];
                     PassExec::readSourceRow(plane.src.get(), plane.srcAccess.get(), plane.srcBounds, srcNComps, readBounds.x1, y, readWidth, nComps, row);
                 }
@@ -2713,6 +2761,10 @@ SplineWarp::renderOpGpu(const GpuRenderArgs& args)
     SplineWarpCookieMaskConstPtr cookie;
     if (maskPlane) {
         cookie = computeCookieMask(query.time, settings, query.mappedScale, par);
+        if (!cookie && aborted()) {
+            // The region task reads a failed recording as the abort, not an error, once the render's abort info is set.
+            return eStatusFailed;
+        }
     }
     GpuImageView cookieView;
     if (cookie && cookie->data()) {

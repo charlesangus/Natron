@@ -31,6 +31,7 @@
 #include <list>
 #include <stdexcept>
 
+#include "Engine/AbortPollHook.h"
 #include "Engine/Nodes/Image/Resampler.h"
 #include "Engine/Nodes/Transform/SplineWarp/SplineWarpMesh.h"
 #include "Engine/Nodes/Transform/SplineWarp/SplineWarpTps.h"
@@ -162,7 +163,8 @@ SplineWarpField::SplineWarpField(const SplineWarpTps& map,
                                  const RectI& window,
                                  double scaleX,
                                  double scaleY,
-                                 double fieldResolution)
+                                 double fieldResolution,
+                                 const SplineWarpAbortProbe& aborted)
     : _window(window)
     , _scaleX((scaleX > 0.) ? scaleX : 1.)
     , _scaleY((scaleY > 0.) ? scaleY : 1.)
@@ -174,7 +176,7 @@ SplineWarpField::SplineWarpField(const SplineWarpTps& map,
     , _nx(0)
     , _ny(0)
 {
-    build(&map, 0);
+    build(&map, 0, aborted);
 }
 
 SplineWarpField::SplineWarpField(const SplineWarpMesh& mesh,
@@ -182,7 +184,8 @@ SplineWarpField::SplineWarpField(const SplineWarpMesh& mesh,
                                  const RectI& window,
                                  double scaleX,
                                  double scaleY,
-                                 double fieldResolution)
+                                 double fieldResolution,
+                                 const SplineWarpAbortProbe& aborted)
     : _window(window)
     , _scaleX((scaleX > 0.) ? scaleX : 1.)
     , _scaleY((scaleY > 0.) ? scaleY : 1.)
@@ -195,9 +198,9 @@ SplineWarpField::SplineWarpField(const SplineWarpMesh& mesh,
     , _ny(0)
 {
     if (mesh.usesFallback()) {
-        build(&mesh.getFallback(), 0);
+        build(&mesh.getFallback(), 0, aborted);
     } else {
-        build(0, &mesh);
+        build(0, &mesh, aborted);
     }
 }
 
@@ -261,7 +264,8 @@ SplineWarpField::layOutGrid()
 
 void
 SplineWarpField::build(const SplineWarpTps* map,
-                       const SplineWarpMesh* mesh)
+                       const SplineWarpMesh* mesh,
+                       const SplineWarpAbortProbe& aborted)
 {
     if (_window.isNull() || (map && map->isIdentity()) || (!map && (!mesh || mesh->isIdentity()))) {
         return;
@@ -277,12 +281,16 @@ SplineWarpField::build(const SplineWarpTps* map,
     for (std::size_t b = 0; b < _boundaries.size(); ++b) {
         featherBounds.push_back(boundsOf(_boundaries[b].feather));
     }
-    if (!map) {
-        mesh->rasterize(_i0, _j0, _nx, _ny, _step, _sourceX.data(), _sourceY.data());
+    if (!map && !mesh->rasterize(_i0, _j0, _nx, _ny, _step, _sourceX.data(), _sourceY.data(), aborted)) {
+        throw SplineWarpBuildAborted();
     }
 
     forEachRowBand(RectI(0, 0, _nx, _ny), kMinParallelGridPoints, [&](int j1, int j2) {
         for (int j = j1; j < j2; ++j) {
+            AbortPollHook::reached("SplineWarpFieldRows");
+            if (aborted && aborted()) {
+                throw SplineWarpBuildAborted();
+            }
             const double y = (_j0 + j) * _step;
             for (int i = 0; i < _nx; ++i) {
                 const double x = (_i0 + i) * _step;
@@ -738,7 +746,8 @@ SplineWarpFieldCache::getResolutions() const
 
 SplineWarpFieldConstPtr
 SplineWarpFieldCache::get(const Key& key,
-                          const std::function<SplineWarpField()>& solve)
+                          const std::function<SplineWarpField()>& solve,
+                          const SplineWarpAbortProbe& aborted)
 {
     const std::function<bool(const Key&)> covers = [&key](const Key& cached) {
         return !key.window.isNull() && key.sameWarp(cached) && cached.window.contains(key.window);
@@ -751,7 +760,7 @@ SplineWarpFieldCache::get(const Key& key,
         ++_solves;
 
         return solve();
-    });
+    }, aborted);
 }
 
 SplineWarpFieldConstPtr
@@ -761,7 +770,8 @@ SplineWarpFieldCache::get(U64 warpHash,
                           const RectI& window,
                           double scaleX,
                           double scaleY,
-                          double fieldResolution)
+                          double fieldResolution,
+                          const SplineWarpAbortProbe& aborted)
 {
     Key key;
 
@@ -773,8 +783,8 @@ SplineWarpFieldCache::get(U64 warpHash,
     key.window = window;
 
     return get(key, [&]() {
-        return SplineWarpField(map, boundaries, window, scaleX, scaleY, fieldResolution);
-    });
+        return SplineWarpField(map, boundaries, window, scaleX, scaleY, fieldResolution, aborted);
+    }, aborted);
 }
 
 SplineWarpFieldConstPtr
@@ -784,7 +794,8 @@ SplineWarpFieldCache::get(U64 warpHash,
                           const RectI& window,
                           double scaleX,
                           double scaleY,
-                          double fieldResolution)
+                          double fieldResolution,
+                          const SplineWarpAbortProbe& aborted)
 {
     Key key;
 
@@ -796,8 +807,8 @@ SplineWarpFieldCache::get(U64 warpHash,
     key.window = window;
 
     return get(key, [&]() {
-        return SplineWarpField(mesh, boundaries, window, scaleX, scaleY, fieldResolution);
-    });
+        return SplineWarpField(mesh, boundaries, window, scaleX, scaleY, fieldResolution, aborted);
+    }, aborted);
 }
 
 NATRON_NAMESPACE_EXIT

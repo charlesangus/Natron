@@ -96,13 +96,15 @@ public:
      * @param window Pixels at the render scale.
      * @param scaleX, scaleY Pixels per canonical unit along each axis.
      * @param fieldResolution The grid step, in canonical pixels.
+     * @throws SplineWarpBuildAborted when aborted returns true.
      **/
     SplineWarpField(const SplineWarpTps& map,
                     const std::vector<SplineWarpBoundaryShape>& boundaries,
                     const RectI& window,
                     double scaleX,
                     double scaleY,
-                    double fieldResolution);
+                    double fieldResolution,
+                    const SplineWarpAbortProbe& aborted = SplineWarpAbortProbe());
 
     /**
      * @brief The same over a mesh: its triangles are scan-converted onto the grid.
@@ -112,7 +114,8 @@ public:
                     const RectI& window,
                     double scaleX,
                     double scaleY,
-                    double fieldResolution);
+                    double fieldResolution,
+                    const SplineWarpAbortProbe& aborted = SplineWarpAbortProbe());
 
     /**
      * @brief What the field built over window gives, taken from from without solving again; from's
@@ -201,7 +204,7 @@ public:
 
 private:
     // Solves the grid through map, or through mesh when map is null.
-    void build(const SplineWarpTps* map, const SplineWarpMesh* mesh);
+    void build(const SplineWarpTps* map, const SplineWarpMesh* mesh, const SplineWarpAbortProbe& aborted);
     // The grid over the window: _i0, _j0, _nx, _ny.
     void layOutGrid();
     // From the grid's sources: whether any moved, and if so their Jacobians.
@@ -255,6 +258,9 @@ public:
      * @param warpHash Identifies the map and the boundaries: the sample set's hash combined with
      * whatever else the map was solved with. A field depends on nothing else, so a warp that holds
      * still across frames reuses one field for all of them.
+     * @throws SplineWarpBuildAborted when aborted returns true while this call builds the field
+     * or waits for another call's build of it, or when that other build is abandoned; an abandoned
+     * build is not cached.
      **/
     SplineWarpFieldConstPtr get(U64 warpHash,
                                 const SplineWarpTps& map,
@@ -262,7 +268,8 @@ public:
                                 const RectI& window,
                                 double scaleX,
                                 double scaleY,
-                                double fieldResolution);
+                                double fieldResolution,
+                                const SplineWarpAbortProbe& aborted = SplineWarpAbortProbe());
 
     SplineWarpFieldConstPtr get(U64 warpHash,
                                 const SplineWarpMesh& mesh,
@@ -270,7 +277,8 @@ public:
                                 const RectI& window,
                                 double scaleX,
                                 double scaleY,
-                                double fieldResolution);
+                                double fieldResolution,
+                                const SplineWarpAbortProbe& aborted = SplineWarpAbortProbe());
 
     void clear()
     {
@@ -306,7 +314,7 @@ private:
         }
     };
 
-    SplineWarpFieldConstPtr get(const Key& key, const std::function<SplineWarpField()>& solve);
+    SplineWarpFieldConstPtr get(const Key& key, const std::function<SplineWarpField()>& solve, const SplineWarpAbortProbe& aborted);
 
     SplineWarpLruCache<Key, SplineWarpField> _cache;
     std::atomic<std::size_t> _solves;

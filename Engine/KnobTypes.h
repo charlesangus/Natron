@@ -1232,6 +1232,38 @@ public:
         return _primPathHint;
     }
 
+    // The field holds a geometry group pattern read against the detail on input geoGroupInput;
+    // geoGroupTypeKnob, when set, names the choice knob whose option id picks the element class.
+    void setGeoGroupHint(const std::string& geoGroupTypeKnob,
+                         int geoGroupInput,
+                         unsigned int geoGroupClasses)
+    {
+        _geoGroupHint = true;
+        _geoGroupTypeKnob = geoGroupTypeKnob;
+        _geoGroupInput = geoGroupInput;
+        _geoGroupClasses = geoGroupClasses;
+    }
+
+    bool hasGeoGroupHint() const
+    {
+        return _geoGroupHint;
+    }
+
+    const std::string& getGeoGroupTypeKnob() const
+    {
+        return _geoGroupTypeKnob;
+    }
+
+    int getGeoGroupInput() const
+    {
+        return _geoGroupInput;
+    }
+
+    unsigned int getGeoGroupClasses() const
+    {
+        return _geoGroupClasses;
+    }
+
     virtual bool supportsInViewerContext() const OVERRIDE FINAL WARN_UNUSED_RETURN
     {
         return !_multiLine;
@@ -1257,6 +1289,10 @@ private:
     bool _isLabel;
     bool _isCustom;
     PrimPathHintEnum _primPathHint = ePrimPathHintNone;
+    bool _geoGroupHint = false;
+    std::string _geoGroupTypeKnob;
+    int _geoGroupInput = 0;
+    unsigned int _geoGroupClasses = 0;
 };
 
 /******************************KnobGroup**************************************/

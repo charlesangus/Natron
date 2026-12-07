@@ -30,6 +30,7 @@
 
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <vector>
 
@@ -42,6 +43,8 @@ CLANG_DIAG_OFF(uninitialized)
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
+class QAction;
+
 #include "Global/Enums.h"
 
 #include "Engine/EngineFwd.h"
@@ -52,6 +55,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/UndoGesture.h"
 #include "Engine/ViewIdx.h"
 #include "Engine/ViewerInstance.h"
+#include "Serialization/NodeSerialization.h"
 
 #include "Gui/ComboBox.h"
 #include "Gui/GuiFwd.h"
@@ -60,8 +64,14 @@ CLANG_DIAG_ON(uninitialized)
 
 NATRON_NAMESPACE_ENTER
 
+namespace SceneSelectionActions {
+class ReselectSession;
+}
+
 class SceneBreadcrumbBar;
-class GeoDisplayBar;
+class SceneDisplayBar;
+class SceneToolBar;
+class SceneTopBar;
 class SceneViewport;
 
 // A held overlay is drawn and edited at the held frame, so getCurrentTime(), which knob reads and
@@ -106,21 +116,29 @@ struct ViewerTabPrivate
     NodeWPtr sceneLoadsNode;
     // The node the scene view last showed, for sceneViewedNodeChanged().
     NodeWPtr sceneViewedNode;
+    // Reselect for the scene view; null until the scene view exists.
+    std::shared_ptr<SceneSelectionActions::ReselectSession> reselect;
+    // Over sceneViewport's top-left corner; null until the scene view exists.
+    GeoGroupList* groupList = nullptr;
     QVBoxLayout* mainLayout;
 
     /*Viewer Settings*/
     QWidget* firstSettingsRow, *secondSettingsRow;
     QHBoxLayout* firstRowLayout, *secondRowLayout;
-    // The progressive render's controls, shown with the scene view and enabled while it renders with
-    // other than Storm.
-    QWidget* sceneRenderRow;
-    QHBoxLayout* sceneRenderRowLayout;
+    // The 3D view's bars: tools on the left, display on the right, menus and render controls on top.
+    SceneToolBar* sceneToolBar;
+    SceneDisplayBar* sceneDisplayBar;
+    SceneTopBar* sceneTopBar;
+    // The top bar's progressive render controls, kept here for the slots that read them.
     SpinBox* maxSamplesBox;
     Button* refinementPausedButton;
     Button* renderEverythingButton;
     Label* refineSamplesLabel;
-    // The geometry display toggles, shown while the scene view shows geometry.
-    GeoDisplayBar* geoDisplayRow;
+    // Which bars the user shows, saved with the viewer; the 2D flags apply while it shows an image.
+    Serialization::ViewerBarsSerialization bars;
+    QAction* toggleToolBarAction;
+    QAction* toggleDisplayBarAction;
+    QAction* toggleTopBarAction;
 
     /*1st row*/
     //ComboBox* viewerLayers;
@@ -204,6 +222,8 @@ struct ViewerTabPrivate
     ComboBox* timeFormat;
     Button* turboButton;
     QTimer mustSetUpPlaybackButtonsTimer;
+    // The timeline frame this tab's playback was paused on, until it has stopped and shows that frame.
+    std::optional<int> pausedFrame;
 
     ViewerStaleCueTiming staleCueTiming;
     // The inputs applyStaleCueInput() combines: the viewer node's last staleChanged() and the 3D

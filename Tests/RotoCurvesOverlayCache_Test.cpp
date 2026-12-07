@@ -27,6 +27,7 @@
 
 #include <cmath>
 #include <list>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -1002,6 +1003,151 @@ TEST_F(RotoCurvesOverlayCacheTest, SegmentPointCountFollowsItsScreenLength)
         const bool onSide = (std::abs(x - 10.) < 1e-3) || (std::abs(x - 50.) < 1e-3) || (std::abs(y - 20.) < 1e-3) || (std::abs(y + 20.) < 1e-3);
         EXPECT_TRUE(onSide) << x << " " << y;
     }
+}
+
+namespace {
+
+const int kManyShapes = 500;
+const int kManyShapesColumns = 25;
+
+// Adds shapes to context until it holds kManyShapes, laid out on a grid clear of the fixture's first
+// three. The shapes are appended to shapes.
+void
+addGridShapes(const RotoContextPtr& context,
+              double time,
+              std::vector<BezierPtr>* shapes)
+{
+    const int first = (int)shapes->size();
+    for (int i = first; i < kManyShapes; ++i) {
+        const int cell = i - first;
+        const double x = 5. + 40. * (cell % kManyShapesColumns);
+        const double y = 995. - 40. * (cell / kManyShapesColumns);
+        BezierPtr shape = context->makeSquare(x, y, 30., time);
+        ASSERT_TRUE(shape != nullptr);
+        shapes->push_back(shape);
+    }
+}
+
+// Makes exactly the shapes at the indices selected, as the interact's selection holds them.
+void
+applySelection(const RotoContextPtr& context,
+               const RotoPaintInteractPtr& ui,
+               const std::vector<BezierPtr>& shapes,
+               const std::vector<std::size_t>& indices)
+{
+    context->clearSelection(RotoItem::eSelectionReasonOther);
+    ui->selectedItems.clear();
+    for (std::size_t i = 0; i < indices.size(); ++i) {
+        context->select(shapes[indices[i]], RotoItem::eSelectionReasonOverlayInteract);
+        ui->selectedItems.push_back(shapes[indices[i]]);
+    }
+}
+
+// Everything the lists draw, in drawing order.
+std::vector<double>
+flattenDrawn(const std::vector<const OverlayDrawList*>& drawn)
+{
+    std::vector<double> flat;
+    for (std::size_t i = 0; i < drawn.size(); ++i) {
+        const OverlayDrawList* list = drawn[i];
+        flat.push_back(-1.);
+        for (std::size_t p = 0; p < list->points().size(); ++p) {
+            flat.push_back(list->points()[p].x);
+            flat.push_back(list->points()[p].y);
+        }
+        flat.push_back(-2.);
+        for (std::size_t p = 0; p < list->primitives().size(); ++p) {
+            const OverlayDrawList::Primitive& primitive = list->primitives()[p];
+            flat.push_back((double)primitive.type);
+            flat.push_back((double)primitive.count);
+            flat.push_back((double)primitive.width);
+            flat.push_back(primitive.closed ? 1. : 0.);
+        }
+    }
+
+    return flat;
+}
+
+} // namespace
+
+// 500 shapes with every fifth one selected draw as about 200 lists: each selected shape alone and
+// the unselected shapes between two selected ones together. Selecting an unselected shape inside a
+// run of unselected shapes splits that run into the shapes before it, the shape itself and the shapes
+// after it. So at most three lists hold content that no list held before, and every other list keeps
+// its content and its build.
+TEST_F(RotoCurvesOverlayCacheTest, SelectingOneOf500ShapesUploadsOnlyTheListsAroundIt)
+{
+    addGridShapes(_context, _time, &_shapes);
+    ASSERT_EQ((std::size_t)kManyShapes, _shapes.size());
+    std::vector<std::size_t> selected;
+    for (std::size_t i = 0; i < _shapes.size(); i += 5) {
+        selected.push_back(i);
+    }
+    applySelection(_context, _ui, _shapes, selected);
+
+    EXPECT_NE(0u, redraw());
+    ASSERT_LE((std::size_t)kManyShapes / 5, _viewport.drawn.size());
+    EXPECT_EQ(0u, redraw());
+    const std::vector<unsigned long long> before = buildIds();
+    const std::set<unsigned long long> beforeIds(before.begin(), before.end());
+    ASSERT_EQ(before.size(), beforeIds.size());
+
+    // Index 252 sits between the selected 250 and 255, in the middle of the render order.
+    const std::size_t changed = 252;
+    selected.insert(selected.begin() + 51, changed);
+    applySelection(_context, _ui, _shapes, selected);
+    const unsigned long long rebuilt = redraw();
+    EXPECT_LE(rebuilt, 3u);
+    std::size_t newBuilds = 0;
+    for (std::size_t i = 0; i < _viewport.drawn.size(); ++i) {
+        if (beforeIds.find(_viewport.drawn[i]->buildId()) == beforeIds.end()) {
+            ++newBuilds;
+        }
+    }
+    EXPECT_LE(newBuilds, 3u);
+
+    // The lists after the change draw what lists built from nothing draw for the same selection.
+    const std::vector<double> drawnAfter = flattenDrawn(_viewport.drawn);
+    NodePtr freshNode = createNode(QString::fromUtf8(PLUGINID_NATRON_ROTO));
+    ASSERT_TRUE(freshNode != nullptr);
+    EffectInstancePtr freshEffect = freshNode->getEffectInstance();
+    RotoPaint* freshRoto = dynamic_cast<RotoPaint*>(freshEffect.get());
+    ASSERT_TRUE(freshRoto != nullptr);
+    RotoPaintInteractPtr freshUi = freshRoto->getInteract();
+    ASSERT_TRUE(freshUi != nullptr);
+    RotoContextPtr freshContext = freshNode->getRotoContext();
+    ASSERT_TRUE(freshContext != nullptr);
+    std::vector<BezierPtr> freshShapes;
+    for (int i = 0; i < 3; ++i) {
+        BezierPtr shape = freshContext->makeSquare(10. + 100. * i, 20., 40., _time);
+        ASSERT_TRUE(shape != nullptr);
+        freshShapes.push_back(shape);
+    }
+    addGridShapes(freshContext, _time, &freshShapes);
+    ASSERT_EQ((std::size_t)kManyShapes, freshShapes.size());
+    applySelection(freshContext, freshUi, freshShapes, selected);
+    RecordingViewport freshViewport;
+    freshEffect->setCurrentViewportForOverlays_public(&freshViewport);
+    freshUi->drawCurvesOverlay(_time);
+    const std::vector<double> drawnFresh = flattenDrawn(freshViewport.drawn);
+    freshEffect->setCurrentViewportForOverlays_public(NULL);
+    EXPECT_TRUE(drawnAfter == drawnFresh);
+}
+
+TEST_F(RotoCurvesOverlayCacheTest, SelectingTheSameShapesAgainUploadsNothing)
+{
+    addGridShapes(_context, _time, &_shapes);
+    std::vector<std::size_t> selected;
+    for (std::size_t i = 0; i < _shapes.size(); i += 5) {
+        selected.push_back(i);
+    }
+    applySelection(_context, _ui, _shapes, selected);
+    redraw();
+    const std::vector<unsigned long long> before = buildIds();
+
+    applySelection(_context, _ui, _shapes, selected);
+    EXPECT_EQ(0u, redraw());
+    EXPECT_TRUE(before == buildIds());
 }
 
 TEST(OverlayDrawListSequence, ListsKeepTheirAddressAndOnlyChangedOnesRebuild)

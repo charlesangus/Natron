@@ -1884,6 +1884,17 @@ struct SceneViewportRenderer::Implementation {
     {
         freeCamera.azimuth = 35.;
         freeCamera.elevation = 25.;
+        if (drawTiming) {
+            geoSceneIndex->setTimingCallback([this](const char* phase, double ms) {
+                noteSpan(phase, ms);
+            });
+        }
+    }
+
+    // The scene index is reference counted and may outlive this.
+    ~Implementation()
+    {
+        geoSceneIndex->setTimingCallback({});
     }
 
     // The stage shown, null when none is. Needs stageMutex.
@@ -6595,7 +6606,12 @@ SceneViewportRenderer::syncScene(const ScenePayload& payload,
         }
         restart = restart || editedOutside;
         bool renderChanged = false;
-        if (editor && editor->editStage(*_imp->sceneStage, &renderChanged)) {
+        bool edited = false;
+        if (editor) {
+            const Implementation::Span span(_imp.get(), "editStage");
+            edited = editor->editStage(*_imp->sceneStage, &renderChanged);
+        }
+        if (edited) {
             _imp->sceneStage->noteLayerEdit();
             // Guide-purpose prims never reach the final render.
             restart = restart || renderChanged;
@@ -6646,7 +6662,12 @@ SceneViewportRenderer::refreshStageEdits()
             return false;
         }
         const bool editedOutside = _imp->sceneStage->getEditCount() != _imp->stageEditCount;
-        if (!editor->editStage(*_imp->sceneStage, &renderChanged)) {
+        bool edited = false;
+        {
+            const Implementation::Span span(_imp.get(), "editStage");
+            edited = editor->editStage(*_imp->sceneStage, &renderChanged);
+        }
+        if (!edited) {
             return false;
         }
         _imp->sceneStage->noteLayerEdit();

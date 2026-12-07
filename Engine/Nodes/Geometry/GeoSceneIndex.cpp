@@ -29,6 +29,7 @@
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 
 #include <algorithm>
+#include <chrono>
 #include <functional>
 #include <iterator>
 #include <map>
@@ -756,6 +757,50 @@ mayHaveUsdViewportLod(const GeoUsdConvert& convert,
 
     return convert.hasSpec(path.AppendProperty(primvar)) || convert.hasSpec(path.AppendProperty(UsdGeomTokens->modelDrawMode));
 }
+
+using TimingClock = std::chrono::steady_clock;
+
+double
+millisecondsSince(TimingClock::time_point start)
+{
+    return std::chrono::duration<double, std::milli>(TimingClock::now() - start).count();
+}
+
+// Reports one phase of update() when it ends or goes out of scope; reads no clock with no callback.
+class PhaseTimer {
+public:
+    PhaseTimer(const GeoSceneIndex::TimingCallback& callback,
+               const char* phase)
+        : _callback(callback)
+        , _phase(callback ? phase : nullptr)
+    {
+        if (_phase) {
+            _start = TimingClock::now();
+        }
+    }
+
+    PhaseTimer(const PhaseTimer&) = delete;
+    PhaseTimer& operator=(const PhaseTimer&) = delete;
+
+    ~PhaseTimer()
+    {
+        stop();
+    }
+
+    // Reports the phase less @p excludedMs spent in work reported under another phase.
+    void stop(double excludedMs = 0.)
+    {
+        if (_phase) {
+            _callback(_phase, millisecondsSince(_start) - excludedMs);
+            _phase = nullptr;
+        }
+    }
+
+private:
+    const GeoSceneIndex::TimingCallback& _callback;
+    const char* _phase;
+    TimingClock::time_point _start;
+};
 
 } // anon namespace
 
@@ -1530,9 +1575,11 @@ GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next,
     // Partition signatures hash the detail only, so they say nothing across differing options.
     const bool sameSource = next && before->convert && sameOptions(next->options(), before->convert->options());
     if (sameSource) {
+        const PhaseTimer adoptTimer(_timing, "geoAdopt");
         next->adoptUnchangedPartitions(*before->convert);
     }
 
+    PhaseTimer snapshotTimer(_timing, "geoSnapshot");
     auto after = std::make_shared<Snapshot>();
     after->convert = next;
     after->prims.emplace(SdfPath::AbsoluteRootPath(), std::make_unique<Prim>());
@@ -1659,6 +1706,8 @@ GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next,
         }
     }
 
+    snapshotTimer.stop();
+
     HdSceneIndexObserver::RemovedPrimEntries removed;
     HdSceneIndexObserver::AddedPrimEntries added;
     HdSceneIndexObserver::DirtiedPrimEntries dirtied;
@@ -1666,6 +1715,18 @@ GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next,
     // by traversal; dirtied locators matter to observers only.
     const bool observed = _IsObserved();
     {
+        PhaseTimer compareTimer(_timing, "geoCompare");
+        double valuesMs = 0.;
+        const auto valuesOf = [&](const GeoUsdConvert& c, std::size_t partition) -> std::shared_ptr<const GeoUsdValueMap> {
+            if (!_timing) {
+                return c.partitionValues(partition);
+            }
+            const TimingClock::time_point start = TimingClock::now();
+            std::shared_ptr<const GeoUsdValueMap> values = c.partitionValues(partition);
+            valuesMs += millisecondsSince(start);
+
+            return values;
+        };
         auto retyped = [&](const Prim& a, const Prim& b) {
             return a.type != b.type || (a.partition >= 0) != (b.partition >= 0) || a.source.IsEmpty() != b.source.IsEmpty() || a.instancer != b.instancer || a.prototypeRoot != b.prototypeRoot || a.native != b.native;
         };
@@ -1735,7 +1796,16 @@ GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next,
                 const GeoUsdConvert& nc = *next;
                 const std::size_t op = std::size_t(a->partition), np = std::size_t(b.partition);
                 const bool inPrototype = !b.outerPrototype.IsEmpty();
-                bool changed = !sameSource || oc.partitionSignature(op) != nc.partitionSignature(np);
+                // Adopted values are the predecessor's own map, so identity answers without hashing
+                // the pages; the signatures only decide when the old values were never built.
+                bool changed = !sameSource;
+                if (!changed) {
+                    if (oc.isPartitionBuilt(op)) {
+                        changed = !nc.isPartitionBuilt(np) || valuesOf(nc, np) != valuesOf(oc, op);
+                    } else {
+                        changed = oc.partitionSignature(op) != nc.partitionSignature(np);
+                    }
+                }
                 if (changed && inPrototype && sameSource) {
                     // An instance change alters the instancer's signature, not its prototypes'.
                     const U64 h = prototypeHash(afterHashes, nc, np, b.outerPrototype);
@@ -1749,8 +1819,8 @@ GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next,
                         // Nothing read the old values, so there is nothing to compare them with.
                         locators.insert(partitionLocators(b.type));
                     } else {
-                        const std::shared_ptr<const GeoUsdValueMap> ov = inPrototype ? nullptr : oc.partitionValues(op);
-                        const std::shared_ptr<const GeoUsdValueMap> nv = inPrototype ? nullptr : nc.partitionValues(np);
+                        const std::shared_ptr<const GeoUsdValueMap> ov = inPrototype ? nullptr : valuesOf(oc, op);
+                        const std::shared_ptr<const GeoUsdValueMap> nv = inPrototype ? nullptr : valuesOf(nc, np);
                         std::set<TfToken> properties(a->properties.begin(), a->properties.end());
                         properties.insert(b.properties.begin(), b.properties.end());
                         for (const TfToken& property : properties) {
@@ -1784,8 +1854,13 @@ GeoSceneIndex::update(std::shared_ptr<GeoUsdConvert> next,
                 dirtied.emplace_back(path, locators);
             }
         }
+        compareTimer.stop(valuesMs);
+        if (_timing) {
+            _timing("geoValues", valuesMs);
+        }
     }
 
+    const PhaseTimer sendTimer(_timing, "geoSend");
     if (beforeAdding && !added.empty()) {
         beforeAdding(added);
     }
@@ -1872,6 +1947,12 @@ std::size_t
 GeoSceneIndex::generation() const
 {
     return _generation;
+}
+
+void
+GeoSceneIndex::setTimingCallback(TimingCallback callback)
+{
+    _timing = std::move(callback);
 }
 
 NATRON_NAMESPACE_EXIT

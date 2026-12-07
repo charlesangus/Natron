@@ -241,6 +241,14 @@ public:
      **/
     std::size_t generation() const;
 
+    /**
+     * @brief Receives how long each phase of update() took, in milliseconds, by phase name:
+     * geoAdopt, geoSnapshot, geoValues, geoCompare and geoSend. Unset, update() reads no clock.
+     * Set it before the first update(); it is called on update()'s thread.
+     **/
+    using TimingCallback = std::function<void(const char* phase, double ms)>;
+    void setTimingCallback(TimingCallback callback);
+
     PXR_NS::HdSceneIndexPrim GetPrim(const PXR_NS::SdfPath& primPath) const override;
     PXR_NS::SdfPathVector GetChildPrimPaths(const PXR_NS::SdfPath& primPath) const override;
 
@@ -264,6 +272,7 @@ private:
     std::atomic<std::size_t> _dirtyXform { 0 };
     std::atomic<std::size_t> _dirtyTopology { 0 };
     std::atomic<std::size_t> _dirtyOther { 0 };
+    TimingCallback _timing;
 };
 
 NATRON_NAMESPACE_EXIT

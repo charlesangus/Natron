@@ -367,13 +367,9 @@ setGpuMask(const GpuViewFields& f,
     p->maskChannels = f.channels;
 }
 
-// Records renderOp()'s output into io.filtered over io.output: the Original's straight plate over
-// the detail domain, the output grown by the Gaussian's radius and cut to the Original's region of
-// definition, which io's inputs are already cropped to; its FIR Gaussian, which repeats the
-// domain's edge past it as the CPU's does; then the composite of the Source with the masked
-// detail. Without four processed channels, or with nothing to restore, the source passes through
-// as on the CPU. Every dispatch covers bands of rows sized to about batchWork(), which an abort
-// can fall between.
+// The detail domain is cut to the Original's region of definition, so that the Gaussian repeats
+// that region's edge as the CPU's does. Dispatches cover bands of rows sized to about batchWork(),
+// so that an abort can fall between them.
 StatusEnum
 recordEdgeDetailGpu(const PassGpuIO& io,
                     const EdgeDetailGpuPlan& plan)
@@ -481,7 +477,8 @@ recordEdgeDetailGpu(const PassGpuIO& io,
     const GpuImageView original = (kEdgeDetailInputOriginal < (int)io.inputs.size()) ? io.inputs[kEdgeDetailInputOriginal] : GpuImageView();
     RectI detailDomain;
     const bool hasDetail = (mask.channels != 0) && EdgeFillKit::gpuViewHasPixels(original) && (original.nComps <= 4) && PassExec::intersectRects(grownRect(io.output, plan.radiusX, plan.radiusY), original.bounds, &detailDomain) && !PassExec::isEmptyRect(detailDomain);
-    if (!hasDetail) {
+    RectI covered;
+    if (!hasDetail || !PassExec::intersectRects(io.output, detailDomain, &covered) || PassExec::isEmptyRect(covered)) {
         return recordCombineBands(p, b) ? eStatusOK : eStatusFailed;
     }
 
@@ -529,10 +526,6 @@ recordEdgeDetailGpu(const PassGpuIO& io,
     plateImage.strideFloats = (uint32_t)detailDomain.width() * (uint32_t)kColourPlanes;
     gpu::GpuBlurImage blurImage = plateImage;
     blurImage.buffer = blurred;
-    RectI covered;
-    if (!PassExec::intersectRects(io.output, detailDomain, &covered) || PassExec::isEmptyRect(covered)) {
-        return recordCombineBands(p, b) ? eStatusOK : eStatusFailed;
-    }
     gpu::GpuSeparableBlur blur;
     blur.src = plateImage;
     blur.srcValid = plateImage.bounds;

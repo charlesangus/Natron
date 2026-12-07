@@ -47,20 +47,31 @@ Search tags: detail, extend, edge extend, grain, high pass, restore.
 - **Premultiply Output** (default off): multiply the output colour by the Source's alpha. Off, the
   output colour is straight.
 
-Mix and the host's own mask are the host's stages.
+The node has no Mix and no host mask: the Mask input is read only by Mask Alpha and Mask Luminance.
 
 ## Edge cases
 
-- **Amount 0**: the Source passes through, apart from the premultiply round trip.
+- **Amount 0**: the Source passes through unchanged, bit for bit; the premultiply options are
+  ignored, as in the other cases where the Source passes through.
 - **No Original connected**: the Source passes through.
 - **Mask Layer missing from the Source**, with Source Layer chosen: the Source passes through.
 - **Mask input disconnected**, with Mask Alpha or Mask Luminance chosen: the Source passes through.
-- **Outside the Original's region**: no detail is added.
+- **Outside the Original's region**: no detail is added. Inside it, near its edge, the Gaussian
+  repeats the edge pixels past it.
 - **Channels**: the node needs the red, green, blue and alpha channels. With fewer processed it
   passes the Source through.
 - **Tiles**: the Gaussian runs over a region the tile grows by its radius, so a tiled render
   matches a whole-frame render.
 
-The node renders on the CPU. The CPU properties are in `Tests/Native/NativeEdgeDetail_Test.cpp`
-and the goldens in `Tests/Native/NativeGolden_Test.cpp` (`EdgeDetail`, an EdgePush feeding the
-Source).
+The colour planes render on the GPU while the Gaussian's radius is at most 512 pixels along each
+axis; past that, and for any other plane, the node renders on the CPU.
+
+Tolerance:
+
+| Node (ID) | Class | Test constant | Notes |
+|---|---|---|---|
+| EdgeDetail (EdgeDetail) | resampling | `kTolerance` | GPU against CPU within 1e-4 relative, FIR Gaussian, for every Mask Source and premultiply option and with the Original's region offset from the Source's; other planes render on the CPU |
+
+The CPU properties are in `Tests/Native/NativeEdgeDetail_Test.cpp`, the GPU parity in
+`Tests/Native/NativeEdgeDetailGpu_Test.cpp`, and the goldens in `Tests/Native/NativeGolden_Test.cpp`
+(`EdgeDetail`, an EdgePush feeding the Source).

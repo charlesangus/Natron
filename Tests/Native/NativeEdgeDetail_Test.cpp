@@ -481,3 +481,122 @@ TEST_F(NativeEdgeDetailTest, PicksUpEdgePushMaskLayer)
     EXPECT_GT(ringPixels, 100);
     EXPECT_GT(restored, 100);
 }
+
+// An Original whose region is offset from the Source's adds no detail past its own region: there
+// the output is the Source, bit for bit, while inside it the detail changes the Source.
+TEST_F(NativeEdgeDetailTest, NoDetailOutsideTheOriginalRegion)
+{
+    resetProject();
+    NodePtr source = makeParity(false);
+    NodePtr original = makeParity(true);
+    NodePtr mask = makeFlat({ 1., 1., 1., 1. });
+    ASSERT_TRUE(source && original && mask);
+    const int originalX = 10;
+    const int originalY = 8;
+    setParitySourceOrigin(original, originalX, originalY);
+    NodePtr node = makeEdgeDetail(source, original, mask);
+    ASSERT_TRUE(bool(node));
+    ASSERT_TRUE(setKnobValue(node, kEdgeDetailParamMaskSource, std::string(kEdgeDetailMaskSourceMaskAlpha)));
+
+    const RectI rod = nodePixelRoD(source);
+    const RectI originalRoD = nodePixelRoD(original);
+    ASSERT_EQ(originalX, originalRoD.x1);
+    ASSERT_EQ(originalY, originalRoD.y1);
+    RenderedPlane in, out;
+    ASSERT_TRUE(renderColour(source, rod, &in));
+    ASSERT_TRUE(renderColour(node, rod, &out));
+    ASSERT_EQ(in.pixels.size(), out.pixels.size());
+
+    int outside = 0;
+    int changedInside = 0;
+    for (int y = rod.y1; y < rod.y2; ++y) {
+        for (int x = rod.x1; x < rod.x2; ++x) {
+            const bool inOriginal = originalRoD.contains(x, y);
+            outside += inOriginal ? 0 : 1;
+            for (int c = 0; c < 4; ++c) {
+                const float s = pixel(in, x, y, c);
+                const float o = pixel(out, x, y, c);
+                if (!inOriginal) {
+                    ASSERT_EQ(0, std::memcmp(&s, &o, sizeof(float))) << "(" << x << "," << y << ") channel " << c;
+                } else if ((c < 3) && (s != o)) {
+                    ++changedInside;
+                }
+            }
+        }
+    }
+    EXPECT_GT(outside, 100);
+    EXPECT_GT(changedInside, 100);
+}
+
+// Size is in pixels at the render scale: at half scale the Gaussian is the one a full-scale render
+// of half the Size uses, and along x it is divided by the pixel aspect ratio.
+TEST_F(NativeEdgeDetailTest, SizeFollowsTheRenderScale)
+{
+    EdgeDetailParams params;
+    params.size = 8.;
+    PassContext half;
+    half.scale = RenderScale::fromMipmapLevel(1);
+    const EdgeDetailGeometry scaled = EdgeDetailOp::geometry(params, half);
+
+    EdgeDetailParams halfSize = params;
+    halfSize.size = 4.;
+    PassContext full;
+    full.scale = RenderScale::identity;
+    const EdgeDetailGeometry reference = EdgeDetailOp::geometry(halfSize, full);
+    const EdgeDetailGeometry unscaled = EdgeDetailOp::geometry(params, full);
+
+    EXPECT_GT(scaled.radiusX, 0);
+    EXPECT_DOUBLE_EQ(reference.sigmaX, scaled.sigmaX);
+    EXPECT_DOUBLE_EQ(reference.sigmaY, scaled.sigmaY);
+    EXPECT_EQ(reference.radiusX, scaled.radiusX);
+    EXPECT_EQ(reference.radiusY, scaled.radiusY);
+    EXPECT_DOUBLE_EQ(2. * scaled.sigmaY, unscaled.sigmaY);
+    EXPECT_LT(scaled.radiusY, unscaled.radiusY);
+
+    PassContext wide = full;
+    wide.pixelAspectRatio = 2.;
+    const EdgeDetailGeometry anamorphic = EdgeDetailOp::geometry(params, wide);
+    EXPECT_DOUBLE_EQ(reference.sigmaX, anamorphic.sigmaX);
+    EXPECT_DOUBLE_EQ(unscaled.sigmaY, anamorphic.sigmaY);
+}
+
+// With Source Premultiplied and Premultiply Output the detail is added to the straight Source and
+// the sum multiplied by its alpha: out = (source / alpha + detail) * alpha. The detail is read from
+// the same Original added to an opaque black Source.
+TEST_F(NativeEdgeDetailTest, PremultipliedSourceFollowsTheFormula)
+{
+    resetProject();
+    const double alpha = 0.5;
+    const double straight[3] = { 0.4, 0.6, 0.2 };
+    NodePtr source = makeFlat({ straight[0] * alpha, straight[1] * alpha, straight[2] * alpha, alpha });
+    NodePtr black = makeFlat({ 0., 0., 0., 1. });
+    NodePtr original = makeParity(true);
+    NodePtr mask = makeFlat({ 1., 1., 1., 1. });
+    ASSERT_TRUE(source && black && original && mask);
+    NodePtr node = makeEdgeDetail(source, original, mask);
+    NodePtr detailOnly = makeEdgeDetail(black, original, mask);
+    ASSERT_TRUE(node && detailOnly);
+    for (const NodePtr& n : { node, detailOnly }) {
+        ASSERT_TRUE(setKnobValue(n, kEdgeDetailParamMaskSource, std::string(kEdgeDetailMaskSourceMaskAlpha)));
+    }
+    ASSERT_TRUE(setKnobValues(node, kEdgeFillParamSourcePremultiplied, { 1. }));
+    ASSERT_TRUE(setKnobValues(node, kEdgeFillParamPremultiplyOutput, { 1. }));
+
+    const RectI window = nodePixelRoD(original);
+    RenderedPlane out, detail;
+    ASSERT_TRUE(renderColour(node, window, &out));
+    ASSERT_TRUE(renderColour(detailOnly, window, &detail));
+
+    int restored = 0;
+    for (int y = window.y1; y < window.y2; ++y) {
+        for (int x = window.x1; x < window.x2; ++x) {
+            for (int c = 0; c < 3; ++c) {
+                const double d = pixel(detail, x, y, c);
+                ASSERT_NEAR((straight[c] + d) * alpha, pixel(out, x, y, c), 1e-6) << "(" << x << "," << y << ") channel " << c;
+                restored += (std::fabs(d) > 1e-4) ? 1 : 0;
+            }
+            ASSERT_EQ((float)alpha, pixel(out, x, y, 3)) << "(" << x << "," << y << ")";
+        }
+    }
+    EXPECT_GT(restored, 100);
+}

@@ -1,11 +1,5 @@
-// EdgeDetail's high pass (Engine/Nodes/Filter/EdgeDetail.cpp), recorded by its pass list's GPU
-// recorder: the plate, the straight colour of the Original over the detail domain; the plate's FIR
-// Gaussian, Blur's own blurPass (Engine/Gpu/GpuBlur.cpp); then the combine, which adds the amount
-// times the plate minus its blur, times the mask, to the Source's straight colour.
-//
-// The plate and its blur are tightly packed, three floats a pixel of the detail domain from its
-// bottom row. The arithmetic the CPU rounds step by step is `precise`, so that nothing is
-// reassociated or fused.
+// The arithmetic the CPU rounds step by step is `precise`, so that nothing is reassociated or
+// fused and the GPU matches EdgeDetail's CPU render.
 //
 // EdgeDetailParams mirrors EdgeDetailGpuParams in Engine/Nodes/Filter/EdgeDetail.cpp.
 

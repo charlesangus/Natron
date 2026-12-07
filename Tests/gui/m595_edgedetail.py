@@ -3,8 +3,9 @@ with a smaller Radial on its Matte and its Edge Mask Layer set to a new edge.mas
 EdgeDetail's Source, the plate on its Original, a Radial on its Mask input and a Viewer. The script checks the
 node's three inputs and its knobs by label, then cycles Amount 0, 3 and back to 1, Size 0.5 and 8, Mask Source
 through Source Layer, Mask Alpha and Mask Luminance (with the Mask input connected and disconnected), Source
-Premultiplied, Original Premultiplied and Premultiply Output, checking after each change that the viewer renders
-and shows no message. The Original is also disconnected, when the Source must pass through. The properties panel,
+Premultiplied, Original Premultiplied and Premultiply Output, checking after each change that the viewer renders,
+shows no message and draws the image: the centre of the frame must hold lit pixels that vary. The Original is also
+disconnected, when the Source must pass through. The properties panel,
 opened at its natural size, must fit without a scrollbar, with every knob label on screen. Screenshots go to
 $NATRON_GUI_TEST_OUT/shots/, one file each: edgedetail_panel.png, and the viewer for the default, amount_zero,
 amount_large, size_small, size_large, mask_alpha, mask_luminance, mask_missing, premultiplied and no_original states
@@ -41,6 +42,13 @@ KNOB_LABELS = (
     "Premultiply Output",
 )
 MASK_LAYER_ID = "edge"
+# The share of the viewer, as (x1, x2, y1, y2) fractions of its width and height, sampled for content: it lies
+# inside the framed 1920x1080 frame, clear of its border and label, and covers the plate.
+CONTENT_AREA = (0.35, 0.65, 0.2, 0.8)
+CONTENT_STEP = 3
+CONTENT_LIT = 24
+CONTENT_MIN_LIT_SHARE = 0.2
+CONTENT_MIN_STDDEV = 8.0
 MASK_LAYER_CHANNELS = ["mask"]
 
 try:
@@ -172,6 +180,21 @@ try:
         img = QGuiApplication.primaryScreen().grabWindow(0).toImage()
         return img.copy(top_left.x(), top_left.y(), widget.width(), widget.height())
 
+    def content_stats(img):
+        """The share of sampled pixels in CONTENT_AREA whose brightest channel exceeds CONTENT_LIT, and the
+        standard deviation of that channel, from 0 to 255."""
+        w, h = img.width(), img.height()
+        values = []
+        for y in range(int(h * CONTENT_AREA[2]), int(h * CONTENT_AREA[3]), CONTENT_STEP):
+            for x in range(int(w * CONTENT_AREA[0]), int(w * CONTENT_AREA[1]), CONTENT_STEP):
+                p = img.pixel(x, y)
+                values.append(max((p >> 16) & 0xff, (p >> 8) & 0xff, p & 0xff))
+        if not values:
+            return 0.0, 0.0
+        mean = sum(values) / float(len(values))
+        variance = sum((v - mean) ** 2 for v in values) / float(len(values))
+        return sum(1 for v in values if v > CONTENT_LIT) / float(len(values)), variance ** 0.5
+
     def render_finished(transitions_before, need_render):
         """True once a render requested after transitions_before has been displayed, the stale cue is gone
         and two grabs STABLE_S apart match. Without need_render, NO_RENDER_GRACE_S with no stale transition
@@ -286,6 +309,14 @@ try:
 
         def viewer_shot(state):
             crop("edgedetail_viewer_" + state, viewer_widget())
+            img = grab_viewer()
+            check(img is not None, "%s: the viewer can be grabbed" % state)
+            if img is None:
+                return
+            lit, spread = content_stats(img)
+            check(lit >= CONTENT_MIN_LIT_SHARE and spread >= CONTENT_MIN_STDDEV,
+                  "%s: the viewer draws the image, %.0f%% lit (at least %.0f%%), spread %.1f (at least %.1f)"
+                  % (state, 100 * lit, 100 * CONTENT_MIN_LIT_SHARE, spread, CONTENT_MIN_STDDEV))
 
         def settle(label, transitions_before, need_render=False):
             ok = yield ("until", render_finished(transitions_before, need_render), RENDER_TIMEOUT_S)

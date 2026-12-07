@@ -221,7 +221,7 @@ wavefrontAppendDomeCdf(const UtilityTextureImage& image,
                        std::uint32_t* width,
                        std::uint32_t* height)
 {
-    if (image.width <= 0 || image.height <= 0 || image.texels.size() < static_cast<std::size_t>(image.width) * image.height) {
+    if (image.width <= 0 || image.height <= 0 || image.texelCount() < static_cast<std::size_t>(image.width) * image.height) {
         return false;
     }
 
@@ -250,7 +250,7 @@ wavefrontAppendDomeCdf(const UtilityTextureImage& image,
 
             for (int ty = texelRows.first; ty < texelRows.second; ++ty) {
                 for (int tx = texelColumns.first; tx < texelColumns.second; ++tx) {
-                    const GfVec4f& t = image.texels[static_cast<std::size_t>(ty) * image.width + tx];
+                    const GfVec4f t = image.texel(static_cast<std::size_t>(ty) * image.width + tx);
 
                     luminance += 0.2126 * t[0] + 0.7152 * t[1] + 0.0722 * t[2];
                 }
@@ -1191,8 +1191,8 @@ WavefrontShadeTables::buffers() const
     buffers.textureBindingCount = _textureBindings.size();
     buffers.images = _images.data();
     buffers.imageCount = _images.size() / 4;
-    buffers.texels = _texelsOnDevice ? nullptr : reinterpret_cast<const float*>(_texels.data());
-    buffers.texelCount = _texelsOnDevice ? _texelTotal : _texels.size();
+    buffers.texels = _texelsOnDevice ? nullptr : _texels.data();
+    buffers.texelBytes = _texelsOnDevice ? _texelTotal * kTexelUnitBytes : _texels.size();
     buffers.projections = _projections.data();
     buffers.projectionCount = _projections.size();
     buffers.points = reinterpret_cast<const float*>(_points.data());
@@ -1252,28 +1252,30 @@ sameTexelSize(const WavefrontShadeTables::TexelSlot& a,
         return !a.image && !b.image;
     }
 
-    return a.image->width == b.image->width && a.image->height == b.image->height && a.offset == b.offset;
+    return a.image->width == b.image->width && a.image->height == b.image->height && a.image->storesFloat == b.image->storesFloat && a.offset == b.offset;
 }
 
-// Copies count texels to texels from offset, appending those past its end. Returns false when stop ended it.
+// Copies count bytes to texels from offset, appending those past its end. Returns false when stop ended it.
 bool
-copyTexels(const GfVec4f* from,
+copyTexels(const unsigned char* from,
            std::size_t count,
-           std::vector<GfVec4f>* texels,
+           std::vector<unsigned char>* texels,
            std::size_t offset,
            const std::atomic<bool>* stop)
 {
-    for (std::size_t first = 0; first < count; first += kCopyChunk) {
+    const std::size_t chunkBytes = kCopyChunk * sizeof(GfVec4f);
+
+    for (std::size_t first = 0; first < count; first += chunkBytes) {
         if (stop && stop->load(std::memory_order_relaxed)) {
             return false;
         }
 
-        const std::size_t chunk = std::min(kCopyChunk, count - first);
+        const std::size_t chunk = std::min(chunkBytes, count - first);
 
         if (offset + first == texels->size()) {
             texels->insert(texels->end(), from + first, from + first + chunk);
         } else {
-            std::copy(from + first, from + first + chunk, texels->begin() + static_cast<std::ptrdiff_t>(offset + first));
+            std::memcpy(texels->data() + offset + first, from + first, chunk);
         }
     }
 
@@ -1311,7 +1313,7 @@ WavefrontShadeTables::buildTexels(const std::atomic<bool>* stop)
 
             slot.image = tile;
             slot.offset = total;
-            slot.count = tile ? utilityMipChainTexels(tile->width, tile->height) : 0;
+            slot.count = tile ? utilityMipChainTexels(tile->width, tile->height) * (tile->storesFloat ? 2 : 1) : 0;
             total += slot.count;
             slots.push_back(slot);
         }
@@ -1330,11 +1332,13 @@ WavefrontShadeTables::buildTexels(const std::atomic<bool>* stop)
         if (!slot.image) {
             _images.insert(_images.end(), { 0u, 0u, 0u, 0u });
         } else {
-            _images.insert(_images.end(), { static_cast<std::uint32_t>(slot.image->width), static_cast<std::uint32_t>(slot.image->height), static_cast<std::uint32_t>(utilityMipLevels(slot.image->width, slot.image->height)), static_cast<std::uint32_t>(slot.offset) });
+            const std::uint32_t levels = static_cast<std::uint32_t>(utilityMipLevels(slot.image->width, slot.image->height)) | (slot.image->storesFloat ? kKernelImageFloatTexels : 0u);
+
+            _images.insert(_images.end(), { static_cast<std::uint32_t>(slot.image->width), static_cast<std::uint32_t>(slot.image->height), levels, static_cast<std::uint32_t>(slot.offset) });
         }
     }
     if (_texelsOnDevice) {
-        std::vector<GfVec4f>().swap(_texels);
+        std::vector<unsigned char>().swap(_texels);
         _packedSerials.clear();
         ++_texelVersion;
         _texelsComplete = true;
@@ -1344,13 +1348,15 @@ WavefrontShadeTables::buildTexels(const std::atomic<bool>* stop)
 
     // A slot keeps its texels while its image is the one they came from, so changing one texture recopies that
     // texture alone; any change of size or of the set of images repacks the whole table.
-    if (!sameLayout || _texels.size() != total || _packedSerials.size() != _texelSlots.size()) {
+    const std::size_t totalBytes = total * kTexelUnitBytes;
+
+    if (!sameLayout || _texels.size() != totalBytes || _packedSerials.size() != _texelSlots.size()) {
         _texels.clear();
-        _texels.reserve(total);
+        _texels.reserve(totalBytes);
         _packedSerials.assign(_texelSlots.size(), 0);
     }
 
-    const bool repacking = _texels.size() != total;
+    const bool repacking = _texels.size() != totalBytes;
 
     for (std::size_t i = 0; i < _texelSlots.size(); ++i) {
         const UtilityTextureImageConstPtr& image = _texelSlots[i].image;
@@ -1359,16 +1365,16 @@ WavefrontShadeTables::buildTexels(const std::atomic<bool>* stop)
             continue;
         }
 
-        const std::size_t base = image->texels.size();
-        const GfVec4f* mips = image->mips(stop);
+        const std::size_t base = image->texelCount() * image->texelBytes();
+        const unsigned char* mips = image->mips(stop);
 
         _packedSerials[i] = 0;
         if (!mips) {
             return false;
         }
-        const std::size_t offset = _texelSlots[i].offset;
+        const std::size_t offset = _texelSlots[i].offset * kTexelUnitBytes;
 
-        if (!copyTexels(image->texels.data(), base, &_texels, offset, stop) || !copyTexels(mips, _texelSlots[i].count - base, &_texels, offset + base, stop)) {
+        if (!copyTexels(image->fullLevel(), base, &_texels, offset, stop) || !copyTexels(mips, _texelSlots[i].count * kTexelUnitBytes - base, &_texels, offset + base, stop)) {
             return false;
         }
         _packedSerials[i] = image->serial;

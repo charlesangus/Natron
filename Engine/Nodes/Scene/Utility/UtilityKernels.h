@@ -151,6 +151,11 @@ struct KernelRasterShadeFrame {
 
 static_assert(sizeof(KernelRasterShadeFrame) == 224, "KernelRasterShadeFrame must match RasterShadeFrame");
 
+// Mirror kImageFloatTexels and kImageLevels in Kernels/UtilityTypes.slang: the flag of an image record's levels word
+// for an image stored float, and the bits that count its levels.
+const std::uint32_t kKernelImageFloatTexels = 0x80000000u;
+const std::uint32_t kKernelImageLevels = 0xffffu;
+
 // Mirror kFrameBackground and kFrameConstantPlate in Kernels/RasterShadeAccumulate.slang.
 const std::uint32_t kKernelRasterShadeBackground = 1;
 const std::uint32_t kKernelRasterShadeConstantPlate = 2;
@@ -602,10 +607,13 @@ struct KernelShadeBuffers {
     std::size_t materialCount = 0;
     const KernelTextureBinding* textureBindings = nullptr;
     std::size_t textureBindingCount = 0;
-    const std::uint32_t* images = nullptr; // four per image: width, height, levels, first texel
+    // Four per image: width, height, levels with kKernelImageFloatTexels set for an image stored float, and the
+    // 8-byte unit of texels its full-size level starts at.
+    const std::uint32_t* images = nullptr;
     std::size_t imageCount = 0;
-    const float* texels = nullptr; // four per texel
-    std::size_t texelCount = 0;
+    // Half-float RGBA texels of 8 bytes, or float RGBA of 16 for an image stored float.
+    const unsigned char* texels = nullptr;
+    std::size_t texelBytes = 0;
     const KernelProjectionRecord* projections = nullptr;
     std::size_t projectionCount = 0;
     const float* points = nullptr; // four per point

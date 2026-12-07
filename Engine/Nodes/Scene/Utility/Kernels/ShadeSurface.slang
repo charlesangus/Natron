@@ -85,7 +85,7 @@ property Float4Table normals { get { return Float4Table(tableAddresses[kTableNor
 property FloatTable lightData { get { return FloatTable(tableAddresses[kTableLightData]); } }
 // Per instance, the light-link mask then the shadow-link mask, lighting.z words each; bit l is light l.
 property UintTable linkMasks { get { return UintTable(tableAddresses[kTableLinkMasks]); } }
-property Float4Table texels { get { return Float4Table(tableAddresses[kTableTexels]); } }
+property TexelTable texels { get { return TexelTable(tableAddresses[kTableTexels]); } }
 property UintTable instanceMotion { get { return UintTable(tableAddresses[kTableInstanceMotion]); } }
 property Float4Table motionRows { get { return Float4Table(tableAddresses[kTableMotionRows]); } }
 property Float4Table primvars { get { return Float4Table(tableAddresses[kTablePrimvars]); } }

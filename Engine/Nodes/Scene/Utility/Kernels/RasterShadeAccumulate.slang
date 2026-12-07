@@ -74,7 +74,7 @@ static const uint kWritesPicks = 2;
 float4 background(uint lightCount, float3 direction)
 {
     const float3 toward = normalize(direction);
-    const Float4Table texels = Float4Table(tableAddresses[kTableTexels]);
+    const TexelTable texels = TexelTable(tableAddresses[kTableTexels]);
     float3 radiance = float3(0.0);
     bool dome = false;
 

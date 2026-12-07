@@ -714,7 +714,9 @@ public:
     // Changes whenever the texels do, so a device copy of them can be kept otherwise.
     std::uint64_t texelVersion() const;
 
-    // Where one image's levels sit in the texel table: count texels from offset, the full-size level first.
+    // Where one image's levels sit in the texel table: count units from offset, the full-size level first. A unit
+    // is kTexelUnitBytes, one half texel, and a float texel takes two.
+    static constexpr std::size_t kTexelUnitBytes = 8;
     struct TexelSlot {
         UtilityTextureImageConstPtr image;
         std::size_t offset = 0;
@@ -779,10 +781,12 @@ private:
     std::vector<KernelTextureBinding> _textureBindings;
     std::vector<KernelProjectionRecord> _projections;
     std::vector<std::uint32_t> _images;
-    std::vector<PXR_NS::GfVec4f> _texels;
+    // The texel table's bytes, kTexelUnitBytes per unit.
+    std::vector<unsigned char> _texels;
     std::vector<TexelSlot> _texelSlots;
     // Per slot, the UtilityTextureImage::serial whose levels _texels holds there, 0 for none.
     std::vector<std::uint64_t> _packedSerials;
+    // The units of the texel table.
     std::size_t _texelTotal = 0;
     bool _texelsOnDevice = false;
     std::vector<UtilityTextureAssetConstPtr> _textureAssets;

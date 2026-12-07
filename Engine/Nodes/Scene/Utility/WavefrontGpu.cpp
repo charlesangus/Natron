@@ -286,8 +286,9 @@ struct KernelTextureMipParams {
     std::uint32_t sourceHeight;
     std::uint32_t width;
     std::uint32_t height;
+    std::uint32_t floatTexels;
 };
-static_assert(sizeof(KernelTextureMipParams) == 32, "TextureMipParams is 32 bytes");
+static_assert(sizeof(KernelTextureMipParams) == 36, "TextureMipParams is 36 bytes");
 
 // The rows of the row-vector matrix that takes OpenGL's clip space, which the frame's projection maps into, to
 // Vulkan's over one tile of the window: depth from 0 to w rather than from -w to w, and x and y stretched so that
@@ -1143,9 +1144,9 @@ struct WavefrontGpu::Implementation {
     std::size_t shadeTablesUploaded = 0;
     std::size_t shadeTableSetsKept = 0;
     std::uint64_t texelBytesUploaded = 0;
-    // What tables.texels holds, slot by slot of shadeTables.texelSlots(): each image's size, 0 by 0 for a missing
-    // tile, and the UtilityTextureImage::serial whose levels it holds there, 0 for none.
-    std::vector<std::array<int, 2>> texelSizes;
+    // What tables.texels holds, slot by slot of shadeTables.texelSlots(): each image's size and whether it stores
+    // float, 0 by 0 for a missing tile, and the UtilityTextureImage::serial whose levels it holds there, 0 for none.
+    std::vector<std::array<int, 3>> texelSizes;
     std::vector<std::uint64_t> texelSerials;
     std::size_t texelTotal = 0;
     // Kept from upload to upload, so that a frame's uploads allocate no host memory once the first has.
@@ -1451,6 +1452,7 @@ WavefrontGpu::Implementation::recordMips(gpu::GpuRecordContext& ctx,
         params.destinationOffset = static_cast<std::uint32_t>(texelSlot.offset);
         params.width = static_cast<std::uint32_t>(texelSlot.image->width);
         params.height = static_cast<std::uint32_t>(texelSlot.image->height);
+        params.floatTexels = texelSlot.image->storesFloat ? 1u : 0u;
         chains.push_back(params);
     }
     for (bool any = true; any;) {
@@ -1462,7 +1464,7 @@ WavefrontGpu::Implementation::recordMips(gpu::GpuRecordContext& ctx,
             p.sourceOffset = p.destinationOffset;
             p.sourceWidth = p.width;
             p.sourceHeight = p.height;
-            p.destinationOffset += p.width * p.height;
+            p.destinationOffset += p.width * p.height * (p.floatTexels ? 2u : 1u);
             p.width = std::max(1u, p.width / 2);
             p.height = std::max(1u, p.height / 2);
             if (gpu::GpuStatus s = ctx.dispatchBindings(textureMipKernel, std::span<const gpu::GpuBinding>(), std::as_bytes(std::span(&p, 1)), { p.width, p.height, 1 }); !s) {
@@ -1488,15 +1490,15 @@ WavefrontGpu::Implementation::uploadTexels(gpu::GpuBufferHandle& buffer,
 {
     const utilityProfile::Scope timed(utilityProfile::Stage::TextureUpload);
     const std::vector<WavefrontShadeTables::TexelSlot>& layout = shadeTables.texelSlots();
-    std::vector<std::array<int, 2>> sizes;
+    std::vector<std::array<int, 3>> sizes;
     std::size_t total = 0;
 
     for (const WavefrontShadeTables::TexelSlot& slot : layout) {
-        sizes.push_back(slot.image ? std::array<int, 2> { slot.image->width, slot.image->height } : std::array<int, 2> { 0, 0 });
+        sizes.push_back(slot.image ? std::array<int, 3> { slot.image->width, slot.image->height, slot.image->storesFloat ? 1 : 0 } : std::array<int, 3> { 0, 0, 0 });
         total = std::max(total, slot.offset + slot.count);
     }
 
-    const std::size_t bytes = total * sizeof(PXR_NS::GfVec4f);
+    const std::size_t bytes = total * WavefrontShadeTables::kTexelUnitBytes;
 
     // Any image of another size moves the ones after it, which a repack of them all handles as well as a move.
     if (!buffer || sizes != texelSizes || total != texelTotal || texelSerials.size() != layout.size()) {
@@ -1520,7 +1522,7 @@ WavefrontGpu::Implementation::uploadTexels(gpu::GpuBufferHandle& buffer,
         }
         texelSerials[slot] = 0;
         changed.push_back(slot);
-        pieces.push_back(HostPiece { reinterpret_cast<const unsigned char*>(image->texels.data()), image->texels.size() * sizeof(PXR_NS::GfVec4f), layout[slot].offset * sizeof(PXR_NS::GfVec4f) });
+        pieces.push_back(HostPiece { image->fullLevel(), image->texelCount() * image->texelBytes(), layout[slot].offset * WavefrontShadeTables::kTexelUnitBytes });
     }
     if (changed.empty()) {
         return true;
@@ -4612,7 +4614,7 @@ WavefrontGpu::texelBytesUploaded() const
 }
 
 bool
-WavefrontGpu::texelsForTesting(std::vector<PXR_NS::GfVec4f>* texels) const
+WavefrontGpu::texelsForTesting(std::vector<unsigned char>* texels) const
 {
     Implementation& imp = *_imp;
 
@@ -4621,7 +4623,7 @@ WavefrontGpu::texelsForTesting(std::vector<PXR_NS::GfVec4f>* texels) const
         return false;
     }
 
-    const VkDeviceSize bytes = imp.texelTotal * sizeof(PXR_NS::GfVec4f);
+    const VkDeviceSize bytes = imp.texelTotal * WavefrontShadeTables::kTexelUnitBytes;
 
     if (!bytes) {
         return true;
@@ -4636,8 +4638,8 @@ WavefrontGpu::texelsForTesting(std::vector<PXR_NS::GfVec4f>* texels) const
         || !ctx->submitAndWait(kSubmitTimeoutNs)) {
         return false;
     }
-    texels->resize(imp.texelTotal);
-    std::memcpy(static_cast<void*>(texels->data()), readback.mapped(), bytes);
+    texels->resize(bytes);
+    std::memcpy(texels->data(), readback.mapped(), bytes);
 
     return true;
 }

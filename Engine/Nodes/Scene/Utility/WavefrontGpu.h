@@ -231,7 +231,7 @@ public:
     std::uint64_t texelBytesUploaded() const;
     // For tests: the texel table on the device, mips included, as the last frame drew it; false with no table
     // or when it cannot be read back. Call it with no frame drawing.
-    bool texelsForTesting(std::vector<PXR_NS::GfVec4f>* texels) const;
+    bool texelsForTesting(std::vector<unsigned char>* texels) const;
     // The batches since the executor was made recorded into the submission of the batches before them.
     std::size_t batchesJoined() const;
 

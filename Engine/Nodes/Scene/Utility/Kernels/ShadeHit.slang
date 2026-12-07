@@ -19,7 +19,7 @@ public struct ShadingTables
     public Float4Table instanceTransforms;
     public Float2Table sts;
     public Float4Table normals;
-    public Float4Table texels;
+    public TexelTable texels;
     public UintTable instanceMotion;
     public Float4Table motionRows;
 };
@@ -34,7 +34,7 @@ public ShadingTables shadingTables(StructuredBuffer<uint2> addresses)
     tables.instanceTransforms = Float4Table(addresses[kTableInstanceTransforms]);
     tables.sts = Float2Table(addresses[kTableSts]);
     tables.normals = Float4Table(addresses[kTableNormals]);
-    tables.texels = Float4Table(addresses[kTableTexels]);
+    tables.texels = TexelTable(addresses[kTableTexels]);
     tables.instanceMotion = UintTable(addresses[kTableInstanceMotion]);
     tables.motionRows = Float4Table(addresses[kTableMotionRows]);
     return tables;
@@ -52,14 +52,14 @@ public float windowDepth(float4 projection, float viewZAtNear, float viewZAtFar,
     return 0.5 * clipZ / clipW + 0.5;
 }
 
-float3 colorInput(StructuredBuffer<TextureBinding> bindings, StructuredBuffer<uint4> images, Float4Table texels,
+float3 colorInput(StructuredBuffer<TextureBinding> bindings, StructuredBuffer<uint4> images, TexelTable texels,
                   MaterialRecord material, uint slot, float3 constant, bool hasSt, float2 st, float footprint)
 {
     const int binding = textureOf(material, slot);
     return binding == kNoTexture ? constant : readTexture(bindings, images, texels, binding, hasSt, st, footprint).xyz;
 }
 
-float floatInput(StructuredBuffer<TextureBinding> bindings, StructuredBuffer<uint4> images, Float4Table texels,
+float floatInput(StructuredBuffer<TextureBinding> bindings, StructuredBuffer<uint4> images, TexelTable texels,
                  MaterialRecord material, uint slot, float constant, bool hasSt, float2 st, float footprint)
 {
     const int binding = textureOf(material, slot);
@@ -106,7 +106,7 @@ public ShadedHit shadeHit<let lit : bool>(ShadingTables tables,
                           bool constantPlate)
 {
     ShadedHit hit;
-    const Float4Table texels = tables.texels;
+    const TexelTable texels = tables.texels;
 
     hit.shows = true;
     hit.position = origin + t * direction;

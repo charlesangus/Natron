@@ -632,6 +632,7 @@ imageLitAt(int width,
     image.width = width;
     image.height = height;
     image.levels = 1;
+    image.storesFloat = true;
     image.texels.assign(static_cast<std::size_t>(width) * height, GfVec4f(0.f, 0.f, 0.f, 1.f));
     image.texels[static_cast<std::size_t>(y) * width + x] = GfVec4f(1.f, 1.f, 1.f, 1.f);
 

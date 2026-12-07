@@ -40,6 +40,7 @@
 #include <vector>
 
 #include <pxr/base/gf/vec4f.h>
+#include <pxr/base/gf/vec4h.h>
 #include <pxr/imaging/hio/types.h>
 
 #include "Global/Macros.h"
@@ -51,8 +52,8 @@ NATRON_NAMESPACE_ENTER
 struct UtilityTextureImage;
 
 /**
- * @brief The levels of an image below its full-size one, built from it on first use and kept. A copy holds the
- * levels built so far.
+ * @brief The levels of an image below its full-size one, built from it on first use and kept, stored as its
+ * full-size level is. A copy holds the levels built so far.
  **/
 class UtilityTextureMips {
 public:
@@ -62,13 +63,14 @@ public:
     ~UtilityTextureMips();
 
     // Null when stop ended the build, which the next call then starts again. MT-safe.
-    const PXR_NS::GfVec4f* get(const UtilityTextureImage& image,
-                               const std::atomic<bool>* stop,
-                               int threads) const;
+    const unsigned char* get(const UtilityTextureImage& image,
+                             const std::atomic<bool>* stop,
+                             int threads) const;
 
 private:
     mutable std::mutex _mutex;
-    mutable std::vector<PXR_NS::GfVec4f> _texels;
+    mutable std::vector<PXR_NS::GfVec4f> _floats;
+    mutable std::vector<PXR_NS::GfVec4h> _halves;
     mutable std::atomic<bool> _built { false };
 };
 
@@ -76,14 +78,21 @@ private:
  * @brief One decoded image, linear RGBA, and its box-filtered mips. Each level halves the one before, never below
  * one texel, and its rows run from the bottom as texture coordinates do. The mips are built only when something
  * asks for them on the host: a device builds its own from the full-size level.
+ *
+ * The texels are half-float RGBA, unless some value of the image is past half's range, which keeps them float.
+ * Every level of an image is stored the same way, each mip averaged in float from the level above and then stored.
  **/
 struct UtilityTextureImage {
     int width = 0;
     int height = 0;
     // Every level, the full-size one included, whether mips() has built them yet or not.
     int levels = 0;
-    // The full-size level alone.
+    // Whether the texels are float RGBA, in texels, rather than half-float RGBA, in halfTexels.
+    bool storesFloat = false;
+    // The full-size level of an image that stores float, empty otherwise.
     std::vector<PXR_NS::GfVec4f> texels;
+    // The full-size level of an image that stores half, empty otherwise.
+    std::vector<PXR_NS::GfVec4h> halfTexels;
     // The file's own wrap modes for s and t, which a useMetadata wrap reads; black when it has none.
     UtilityTextureRef::Wrap metadataWrap[2] = { UtilityTextureRef::eWrapBlack, UtilityTextureRef::eWrapBlack };
     // Some texel of the full-size level has an alpha below 1.
@@ -93,12 +102,29 @@ struct UtilityTextureImage {
     std::uint64_t serial = 0;
     UtilityTextureMips mipCache;
 
+    // The bytes of one texel: 16 for float, 8 for half.
+    std::size_t texelBytes() const;
+    // The texels of the full-size level.
+    std::size_t texelCount() const;
+    // The full-size level as stored, texelCount() texels of texelBytes() each.
+    const unsigned char* fullLevel() const;
+    // A texel of the full-size level as float.
+    PXR_NS::GfVec4f texel(std::size_t index) const;
+
     // The levels below the full-size one, each after the one it halves, as many texels as utilityMipChainTexels()
-    // counts past the full-size level, built on the first call on up to threads threads of the global pool, 0 taking the calling task's budget. Null when stop
-    // ended the build. MT-safe.
-    const PXR_NS::GfVec4f* mips(const std::atomic<bool>* stop = nullptr,
-                                int threads = 0) const;
+    // counts past the full-size level and stored as it is, built on the first call on up to threads threads of the
+    // global pool, 0 taking the calling task's budget. Null when stop ended the build. MT-safe.
+    const unsigned char* mips(const std::atomic<bool>* stop = nullptr,
+                              int threads = 0) const;
 };
+
+// Texel index of texels, stored float or half as storesFloat says, as float.
+PXR_NS::GfVec4f utilityTexelAt(const unsigned char* texels,
+                               bool storesFloat,
+                               std::size_t index);
+
+// Whether half-float holds v without overflowing to infinity; a NaN it holds as a NaN.
+bool utilityHalfHolds(float v);
 
 // The texels of every level of a width by height image, the full-size one included.
 std::size_t utilityMipChainTexels(int width,
@@ -177,18 +203,19 @@ private:
 typedef std::shared_ptr<UtilityTexturePool> UtilityTexturePoolPtr;
 
 /**
- * @brief Converts pixelCount pixels of components channels of type, packed as HioImage reads them, to linear RGBA
- * texels as UtilityTexturePool::loadImage() does, on up to threads threads of the global pool, 0 taking the calling
- * task's budget. decode takes colour channels through the sRGB transfer, never alpha. Sets translucent to whether a
- * texel's alpha is below 1, and returns false, leaving the texels partly written, when stop ended it.
+ * @brief Converts pixelCount pixels of components channels of type, packed as HioImage reads them, to the linear RGBA
+ * texels of image's full-size level as UtilityTexturePool::loadImage() does, on up to threads threads of the global
+ * pool, 0 taking the calling task's budget. decode takes colour channels through the sRGB transfer, never alpha. The
+ * texels are stored half unless a value is past half's range, which stores them float. Sets image's storesFloat,
+ * texels, halfTexels and translucent, whether a texel's alpha is below 1, and returns false, leaving them partly
+ * written, when stop ended it.
  **/
 bool utilityConvertTexels(const unsigned char* pixels,
                           std::size_t pixelCount,
                           PXR_NS::HioType type,
                           int components,
                           bool decode,
-                          PXR_NS::GfVec4f* texels,
-                          bool* translucent,
+                          UtilityTextureImage* image,
                           const std::atomic<bool>* stop = nullptr,
                           int threads = 0);
 

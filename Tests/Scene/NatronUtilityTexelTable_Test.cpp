@@ -43,16 +43,21 @@
 #include <QTemporaryDir>
 
 #include <pxr/base/gf/frustum.h>
+#include <pxr/base/gf/half.h>
 #include <pxr/base/gf/matrix4d.h>
 #include <pxr/base/gf/vec2f.h>
 #include <pxr/base/gf/vec3d.h>
 #include <pxr/base/gf/vec3f.h>
 #include <pxr/base/gf/vec3i.h>
 #include <pxr/base/gf/vec4f.h>
+#include <pxr/base/gf/vec4h.h>
 #include <pxr/base/vt/types.h>
 #include <pxr/imaging/hio/image.h>
 #include <pxr/usd/sdf/path.h>
 
+#include "Engine/Nodes/Scene/LiveTextureImage.h"
+#include "Engine/Nodes/Scene/LiveTextureStore.h"
+#include "Engine/Nodes/Scene/SceneCaches.h"
 #include "Engine/Nodes/Scene/Utility/UtilityKernels.h"
 #include "Engine/Nodes/Scene/Utility/UtilityMaterial.h"
 #include "Engine/Nodes/Scene/Utility/UtilityScene.h"
@@ -136,10 +141,18 @@ public:
         if (!writeTexture(path, width, height, seed)) {
             return false;
         }
+        setAsset(i, path);
 
+        return true;
+    }
+
+    // Points texture i at asset.
+    void setAsset(int i,
+                  const std::string& asset)
+    {
         UtilityTextureRef texture;
 
-        texture.asset = path;
+        texture.asset = asset;
         texture.colorSpace = UtilityTextureRef::eColorSpaceRaw;
 
         UtilityMaterialDesc material;
@@ -148,8 +161,6 @@ public:
         material.textureRefs.push_back(texture);
         material.textures[UtilityMaterialDesc::eSlotEmissiveColor] = 0;
         scene.setMaterial(SdfPath("/Material" + std::to_string(i)), std::make_shared<const UtilityMaterialDesc>(material));
-
-        return true;
     }
 
     UtilityScene scene;
@@ -158,49 +169,92 @@ private:
     const QTemporaryDir& _dir;
 };
 
+// The bytes of a width by height full-size level an 8-bit file loads to, half-float RGBA.
 std::size_t
 baseBytes(int width,
           int height)
 {
-    return static_cast<std::size_t>(width) * height * sizeof(GfVec4f);
+    return static_cast<std::size_t>(width) * height * sizeof(GfVec4h);
 }
 
-// Each image's full-size level is the same bit for bit, and each mip the same within float rounding.
+// Each image's levels are the same bit for bit: the full-size level is copied, and a mip of a half image rounds its
+// float mean to half the same way on either side. A float image's mips are the same within float rounding.
 void
 expectSameTexels(const KernelShadeBuffers& expected,
-                 const GfVec4f* actual,
-                 std::size_t actualCount)
+                 const std::vector<unsigned char>& actual)
 {
-    ASSERT_EQ(expected.texelCount, actualCount);
-
-    const GfVec4f* texels = reinterpret_cast<const GfVec4f*>(expected.texels);
+    ASSERT_EQ(expected.texelBytes, actual.size());
 
     for (std::size_t image = 0; image < expected.imageCount; ++image) {
         const std::uint32_t* record = expected.images + 4 * image;
+        const bool storesFloat = (record[2] & kKernelImageFloatTexels) != 0;
+        const std::size_t texelBytes = storesFloat ? sizeof(GfVec4f) : sizeof(GfVec4h);
         const std::size_t base = static_cast<std::size_t>(record[0]) * record[1];
         const std::size_t chain = utilityMipChainTexels(static_cast<int>(record[0]), static_cast<int>(record[1]));
+        const std::size_t first = static_cast<std::size_t>(record[3]) * WavefrontShadeTables::kTexelUnitBytes;
 
         if (!base) {
             continue;
         }
-        ASSERT_LE(record[3] + chain, actualCount) << "image " << image;
-        EXPECT_EQ(0, std::memcmp(texels + record[3], actual + record[3], base * sizeof(GfVec4f))) << "image " << image;
-        for (std::size_t i = base; i < chain; ++i) {
-            for (int c = 0; c < 4; ++c) {
-                const float want = texels[record[3] + i][c];
-                const float got = actual[record[3] + i][c];
+        ASSERT_LE(first + chain * texelBytes, actual.size()) << "image " << image;
 
-                ASSERT_NEAR(want, got, 1e-6f * std::max(1.f, std::fabs(want))) << "image " << image << " texel " << i << " channel " << c;
+        const unsigned char* want = expected.texels + first;
+        const unsigned char* got = actual.data() + first;
+
+        if (!storesFloat) {
+            EXPECT_EQ(0, std::memcmp(want, got, chain * texelBytes)) << "image " << image;
+            continue;
+        }
+        EXPECT_EQ(0, std::memcmp(want, got, base * texelBytes)) << "image " << image;
+        for (std::size_t i = base; i < chain; ++i) {
+            const GfVec4f a = utilityTexelAt(want, true, i);
+            const GfVec4f b = utilityTexelAt(got, true, i);
+
+            for (int c = 0; c < 4; ++c) {
+                ASSERT_NEAR(a[c], b[c], 1e-6f * std::max(1.f, std::fabs(a[c]))) << "image " << image << " texel " << i << " channel " << c;
             }
         }
     }
 }
 
-void
-expectSameTexels(const KernelShadeBuffers& expected,
-                 const std::vector<GfVec4f>& actual)
+GfVec4f
+widen(const GfVec4h& v)
 {
-    expectSameTexels(expected, actual.data(), actual.size());
+    return GfVec4f(float(v[0]), float(v[1]), float(v[2]), float(v[3]));
+}
+
+GfVec4h
+narrow(const GfVec4f& v)
+{
+    return GfVec4h(GfHalf(v[0]), GfHalf(v[1]), GfHalf(v[2]), GfHalf(v[3]));
+}
+
+// A width by height live plate holding a ramp whose top-right texel is past half's range, and its URI.
+std::string
+insertHdrPlate(int width,
+               int height)
+{
+    std::shared_ptr<LiveTextureBuffer> buffer = LiveTextureBuffer::create(width, height);
+
+    if (!buffer) {
+        return std::string();
+    }
+    for (int y = 0; y < height; ++y) {
+        float* row = buffer->getRow(y);
+
+        for (int x = 0; x < width; ++x) {
+            row[4 * x + 0] = 0.1f * x + 0.01f * y;
+            row[4 * x + 1] = 1.f / (1.f + x + y);
+            row[4 * x + 2] = (x == width - 1 && y == height - 1) ? 100000.f : 3.f;
+            row[4 * x + 3] = 1.f;
+        }
+    }
+
+    const std::string uri = LiveTextureSource::makeUri("Hdr1", "rgba", 0x71510ULL);
+
+    LiveTextureStore::instance().insert(uri, buffer);
+
+    return uri;
 }
 } // anon namespace
 
@@ -218,35 +272,42 @@ TEST(NatronUtilityTexelTable, ImageMipsAreBoxFilteredOnFirstUseAndKept)
     ASSERT_TRUE(bool(image)) << error;
     EXPECT_EQ(3, image->levels);
     EXPECT_NE(0u, image->serial);
-    ASSERT_EQ(21u, image->texels.size());
+    // An 8-bit file stores half.
+    EXPECT_FALSE(image->storesFloat);
+    EXPECT_TRUE(image->texels.empty());
+    ASSERT_EQ(21u, image->halfTexels.size());
+    EXPECT_EQ(sizeof(GfVec4h), image->texelBytes());
 
-    const GfVec4f* mips = image->mips();
+    const unsigned char* bytes = image->mips();
 
-    ASSERT_TRUE(mips != nullptr);
-    EXPECT_EQ(mips, image->mips());
+    ASSERT_TRUE(bytes != nullptr);
+    EXPECT_EQ(bytes, image->mips());
 
-    // 7 by 3 halves to 3 by 1, then to 1 by 1; the last column and row clamp to the edge.
-    const GfVec4f* full = image->texels.data();
+    // 7 by 3 halves to 3 by 1, then to 1 by 1; the last column and row clamp to the edge. Each mean is taken in
+    // float and stored half.
+    const GfVec4h* full = image->halfTexels.data();
+    const GfVec4h* mips = reinterpret_cast<const GfVec4h*>(bytes);
 
     for (int x = 0; x < 3; ++x) {
-        const GfVec4f expected = 0.25f * (full[2 * x] + full[2 * x + 1] + full[7 + 2 * x] + full[7 + 2 * x + 1]);
+        const GfVec4h expected = narrow(0.25f * (widen(full[2 * x]) + widen(full[2 * x + 1]) + widen(full[7 + 2 * x]) + widen(full[7 + 2 * x + 1])));
 
-        EXPECT_EQ(0, std::memcmp(&expected, &mips[x], sizeof(GfVec4f))) << x;
+        EXPECT_EQ(0, std::memcmp(&expected, &mips[x], sizeof(GfVec4h))) << x;
     }
 
-    const GfVec4f last = 0.25f * (mips[0] + mips[1] + mips[0] + mips[1]);
+    const GfVec4h last = narrow(0.25f * (widen(mips[0]) + widen(mips[1]) + widen(mips[0]) + widen(mips[1])));
 
-    EXPECT_EQ(0, std::memcmp(&last, &mips[3], sizeof(GfVec4f)));
+    EXPECT_EQ(0, std::memcmp(&last, &mips[3], sizeof(GfVec4h)));
 
     const UtilityTextureImage copy = *image;
 
-    EXPECT_EQ(0, std::memcmp(copy.mips(), mips, 4 * sizeof(GfVec4f)));
+    EXPECT_EQ(0, std::memcmp(copy.mips(), mips, 4 * sizeof(GfVec4h)));
 
     const std::atomic<bool> stop(true);
     UtilityTextureImage unbuilt;
 
     unbuilt.width = 4;
     unbuilt.height = 4;
+    unbuilt.storesFloat = true;
     unbuilt.texels.assign(16, GfVec4f(1.f));
     EXPECT_TRUE(unbuilt.mips(&stop) == nullptr);
     EXPECT_TRUE(unbuilt.mips() != nullptr);
@@ -281,8 +342,8 @@ TEST(NatronUtilityTexelTable, ChangingOneTextureRepacksToWhatAFreshTableHolds)
     ASSERT_EQ(3u, a.imageCount);
     ASSERT_EQ(b.imageCount, a.imageCount);
     EXPECT_EQ(0, std::memcmp(a.images, b.images, 4 * a.imageCount * sizeof(std::uint32_t)));
-    ASSERT_EQ(b.texelCount, a.texelCount);
-    EXPECT_EQ(0, std::memcmp(a.texels, b.texels, a.texelCount * sizeof(GfVec4f)));
+    ASSERT_EQ(b.texelBytes, a.texelBytes);
+    EXPECT_EQ(0, std::memcmp(a.texels, b.texels, a.texelBytes));
 
     // Another size moves the textures after it, and the table is packed anew.
     ASSERT_TRUE(textures.setTexture(0, 11, 5, 9));
@@ -291,8 +352,83 @@ TEST(NatronUtilityTexelTable, ChangingOneTextureRepacksToWhatAFreshTableHolds)
     WavefrontShadeTables resized;
 
     ASSERT_TRUE(resized.update(textures.scene.snapshot()));
-    ASSERT_EQ(resized.buffers().texelCount, kept.buffers().texelCount);
-    EXPECT_EQ(0, std::memcmp(kept.buffers().texels, resized.buffers().texels, kept.buffers().texelCount * sizeof(GfVec4f)));
+    ASSERT_EQ(resized.buffers().texelBytes, kept.buffers().texelBytes);
+    EXPECT_EQ(0, std::memcmp(kept.buffers().texels, resized.buffers().texels, kept.buffers().texelBytes));
+}
+
+// 8-bit files store half: the table holds 8 bytes a texel, every level included, and no record is flagged float.
+TEST(NatronUtilityTexelTable, AnLdrSetTakesHalfTheBytesOfFloat)
+{
+    QTemporaryDir dir;
+    ThreeTextures textures(dir);
+    std::size_t chains = 0;
+
+    for (int i = 0; i < 3; ++i) {
+        ASSERT_TRUE(textures.setTexture(i, kSizes[i][0], kSizes[i][1], i));
+        chains += utilityMipChainTexels(kSizes[i][0], kSizes[i][1]);
+    }
+
+    WavefrontShadeTables tables;
+
+    ASSERT_TRUE(tables.update(textures.scene.snapshot()));
+
+    const KernelShadeBuffers buffers = tables.buffers();
+
+    ASSERT_EQ(3u, buffers.imageCount);
+    EXPECT_EQ(chains * sizeof(GfVec4h), buffers.texelBytes);
+    EXPECT_EQ(chains * sizeof(GfVec4f), 2 * buffers.texelBytes);
+    for (std::size_t i = 0; i < buffers.imageCount; ++i) {
+        EXPECT_EQ(0u, buffers.images[4 * i + 2] & kKernelImageFloatTexels) << i;
+    }
+}
+
+// A plate with a value past half's range stores float, flagged in its record, between two that store half, and
+// each image's texels read back as stored.
+TEST(NatronUtilityTexelTable, AnImagePastHalfRangeKeepsFloatBesideHalfOnes)
+{
+    std::string error;
+
+    ASSERT_TRUE(SceneCaches::registerLiveTextures(&error)) << error;
+
+    QTemporaryDir dir;
+    ThreeTextures textures(dir);
+
+    ASSERT_TRUE(textures.setTexture(0, kSizes[0][0], kSizes[0][1], 0));
+    ASSERT_TRUE(textures.setTexture(2, kSizes[2][0], kSizes[2][1], 2));
+
+    const std::string uri = insertHdrPlate(kSizes[1][0], kSizes[1][1]);
+
+    ASSERT_FALSE(uri.empty());
+    textures.setAsset(1, uri);
+
+    WavefrontShadeTables tables;
+    const bool updated = tables.update(textures.scene.snapshot());
+
+    LiveTextureStore::instance().clear();
+    ASSERT_TRUE(updated);
+
+    const KernelShadeBuffers buffers = tables.buffers();
+
+    ASSERT_EQ(3u, buffers.imageCount);
+
+    std::size_t units = 0;
+
+    for (std::size_t i = 0; i < 3; ++i) {
+        const std::uint32_t* record = buffers.images + 4 * i;
+        const bool storesFloat = (record[2] & kKernelImageFloatTexels) != 0;
+
+        EXPECT_EQ(i == 1, storesFloat) << i;
+        EXPECT_EQ(static_cast<std::uint32_t>(utilityMipLevels(kSizes[i][0], kSizes[i][1])), record[2] & kKernelImageLevels) << i;
+        units += utilityMipChainTexels(kSizes[i][0], kSizes[i][1]) * (storesFloat ? 2 : 1);
+    }
+    EXPECT_EQ(units * WavefrontShadeTables::kTexelUnitBytes, buffers.texelBytes);
+
+    const std::uint32_t* hdr = buffers.images + 4;
+    const unsigned char* texels = buffers.texels + static_cast<std::size_t>(hdr[3]) * WavefrontShadeTables::kTexelUnitBytes;
+    const std::size_t last = static_cast<std::size_t>(kSizes[1][0]) * kSizes[1][1] - 1;
+
+    EXPECT_EQ(100000.f, utilityTexelAt(texels, true, last)[2]);
+    EXPECT_EQ(0.1f * 3 + 0.01f * 2, utilityTexelAt(texels, true, 2 * kSizes[1][0] + 3)[0]);
 }
 
 #ifdef NATRON_HAVE_GPU
@@ -374,10 +510,11 @@ GPU_TEST_F(NatronUtilityTexelTableGpu, TheDeviceBuildsTheMipsTheHostWouldAndReup
         allBase += baseBytes(kSizes[i][0], kSizes[i][1]);
     }
     ASSERT_TRUE(draw(textures.scene)) << _executor->status().message;
-    // Only the full-size levels cross from the host.
+    // Only the full-size levels cross from the host, half-float: half the bytes float RGBA would take.
     EXPECT_EQ(allBase, _executor->texelBytesUploaded());
+    EXPECT_EQ(allBase * 2, (static_cast<std::size_t>(kSizes[0][0]) * kSizes[0][1] + static_cast<std::size_t>(kSizes[1][0]) * kSizes[1][1] + static_cast<std::size_t>(kSizes[2][0]) * kSizes[2][1]) * sizeof(GfVec4f));
 
-    std::vector<GfVec4f> device;
+    std::vector<unsigned char> device;
 
     ASSERT_TRUE(_executor->texelsForTesting(&device));
     {
@@ -416,6 +553,41 @@ GPU_TEST_F(NatronUtilityTexelTableGpu, TheDeviceBuildsTheMipsTheHostWouldAndReup
         ASSERT_TRUE(host.update(textures.scene.snapshot()));
         expectSameTexels(host.buffers(), device);
     }
+}
+
+// A float image between half ones: the device builds each image's mips in its own format, and the samples the
+// device shades from them are the host's.
+GPU_TEST_F(NatronUtilityTexelTableGpu, ADeviceTableMixingFloatAndHalfImagesIsTheHosts)
+{
+    std::string error;
+
+    ASSERT_TRUE(SceneCaches::registerLiveTextures(&error)) << error;
+
+    QTemporaryDir dir;
+    ThreeTextures textures(dir);
+
+    ASSERT_TRUE(textures.setTexture(0, kSizes[0][0], kSizes[0][1], 0));
+    ASSERT_TRUE(textures.setTexture(2, kSizes[2][0], kSizes[2][1], 2));
+
+    const std::string uri = insertHdrPlate(kSizes[1][0], kSizes[1][1]);
+
+    ASSERT_FALSE(uri.empty());
+    textures.setAsset(1, uri);
+
+    const bool drawn = draw(textures.scene);
+    WavefrontShadeTables host;
+    const bool updated = host.update(textures.scene.snapshot());
+
+    LiveTextureStore::instance().clear();
+    ASSERT_TRUE(drawn) << _executor->status().message;
+    ASSERT_TRUE(updated);
+    EXPECT_EQ(baseBytes(kSizes[0][0], kSizes[0][1]) + 2 * baseBytes(kSizes[1][0], kSizes[1][1]) + baseBytes(kSizes[2][0], kSizes[2][1]), _executor->texelBytesUploaded());
+
+    std::vector<unsigned char> device;
+
+    ASSERT_TRUE(_executor->texelsForTesting(&device));
+    EXPECT_NE(0u, host.buffers().images[6] & kKernelImageFloatTexels);
+    expectSameTexels(host.buffers(), device);
 }
 
 #endif // NATRON_HAVE_GPU

@@ -50,9 +50,12 @@
 #define NATRON_USDRENDERMOONRAYMTLX_TEST_RESTORE_EMIT
 #undef emit
 #endif
+#include <pxr/base/gf/vec2f.h>
 #include <pxr/base/gf/vec3f.h>
 #include <pxr/base/plug/registry.h>
 #include <pxr/base/vt/value.h>
+#include <pxr/imaging/hd/material.h>
+#include <pxr/imaging/hd/materialNetwork2Interface.h>
 #ifdef NATRON_USDRENDERMOONRAYMTLX_TEST_RESTORE_EMIT
 #undef NATRON_USDRENDERMOONRAYMTLX_TEST_RESTORE_EMIT
 #define emit
@@ -68,8 +71,11 @@
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/MoonRayAovs.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxBackend.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxLibrary.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxMoonRayBackend.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxMoonRaySurfaces.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxSceneIndex.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxTranslator.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Nodes/Scene/USDRender.h"
@@ -469,4 +475,433 @@ TEST_F(USDRenderMoonRayMtlxTest, ClosureNetworkRendersMagentaWithAWarning)
     const std::string message = messageOf(render);
     EXPECT_NE(std::string::npos, message.find("cannot translate MaterialX node ND_dielectric_bsdf")) << message;
     EXPECT_EQ(std::string::npos, message.find("ND_surface ")) << message;
+}
+
+namespace {
+std::string
+materialDocument(const std::string& category,
+                 const std::string& inputs)
+{
+    return "<?xml version=\"1.0\"?>\n<materialx version=\"1.39\" colorspace=\"lin_rec709\">\n  <" + category
+        + " name=\"Surface\" type=\"surfaceshader\">\n" + inputs + "  </" + category + ">\n"
+        + "  <surfacematerial name=\"Mat\" type=\"material\">\n"
+        + "    <input name=\"surfaceshader\" type=\"surfaceshader\" nodename=\"Surface\" />\n"
+        + "  </surfacematerial>\n</materialx>\n";
+}
+
+// A lama lobe, of closureType BSDF or EDF, under a surface constructor.
+std::string
+lamaDocument(const std::string& category,
+             const std::string& closureType,
+             const std::string& inputs)
+{
+    const std::string input = closureType == "EDF" ? "edf" : "bsdf";
+    return "<?xml version=\"1.0\"?>\n<materialx version=\"1.39\" colorspace=\"lin_rec709\">\n  <" + category
+        + " name=\"Lobe\" type=\"" + closureType + "\">\n" + inputs + "  </" + category + ">\n"
+        + "  <surface name=\"Surface\" type=\"surfaceshader\">\n"
+        + "    <input name=\"" + input + "\" type=\"" + closureType + "\" nodename=\"Lobe\" />\n"
+        + "  </surface>\n"
+        + "  <surfacematerial name=\"Mat\" type=\"material\">\n"
+        + "    <input name=\"surfaceshader\" type=\"surfaceshader\" nodename=\"Surface\" />\n"
+        + "  </surfacematerial>\n</materialx>\n";
+}
+
+std::string
+input(const char* name,
+      const char* type,
+      const char* value)
+{
+    return std::string("    <input name=\"") + name + "\" type=\"" + type + "\" value=\"" + value + "\" />\n";
+}
+
+std::string
+number(const char* name,
+       const char* value)
+{
+    return input(name, "float", value);
+}
+
+std::string
+rgb(const char* name,
+    const char* value)
+{
+    return input(name, "color3", value);
+}
+
+std::string
+integer(const char* name,
+        const char* value)
+{
+    return input(name, "integer", value);
+}
+
+struct SurfaceCase {
+    const char* golden;
+    std::string document;
+};
+
+// Each surface at its defaults, then one setting per lobe it maps.
+std::vector<SurfaceCase>
+surfaceCases()
+{
+    const std::string red = "1, 0.05, 0.05";
+    return {
+        { "MoonRayMtlxStandardDefaults", materialDocument("standard_surface", std::string()) },
+        { "MoonRayMtlxStandardRedBase", materialDocument("standard_surface", rgb("base_color", red.c_str())) },
+        { "MoonRayMtlxStandardMetal", materialDocument("standard_surface", number("metalness", "1") + rgb("base_color", "0.9, 0.6, 0.2") + number("specular_roughness", "0.3")) },
+        { "MoonRayMtlxStandardGlass", materialDocument("standard_surface", number("transmission", "1") + rgb("transmission_color", red.c_str()) + number("specular_roughness", "0.05")) },
+        { "MoonRayMtlxStandardSubsurface", materialDocument("standard_surface", number("subsurface", "1") + rgb("subsurface_color", red.c_str()) + number("subsurface_scale", "0.2")) },
+        { "MoonRayMtlxStandardSheen", materialDocument("standard_surface", number("sheen", "1") + rgb("sheen_color", "0.1, 0.9, 0.1")) },
+        { "MoonRayMtlxStandardCoat", materialDocument("standard_surface", number("coat", "1") + rgb("coat_color", red.c_str()) + number("coat_roughness", "0.05")) },
+        { "MoonRayMtlxStandardEmission", materialDocument("standard_surface", number("emission", "1") + rgb("emission_color", "0.1, 0.9, 0.1")) },
+        { "MoonRayMtlxStandardOpacity", materialDocument("standard_surface", rgb("opacity", "0.3, 0.3, 0.3")) },
+
+        { "MoonRayMtlxOpenPbrDefaults", materialDocument("open_pbr_surface", std::string()) },
+        { "MoonRayMtlxOpenPbrRedBase", materialDocument("open_pbr_surface", rgb("base_color", red.c_str())) },
+        { "MoonRayMtlxOpenPbrMetal", materialDocument("open_pbr_surface", number("base_metalness", "1") + rgb("base_color", "0.9, 0.6, 0.2") + number("specular_roughness", "0.3")) },
+        { "MoonRayMtlxOpenPbrGlass", materialDocument("open_pbr_surface", number("transmission_weight", "1") + rgb("transmission_color", red.c_str()) + number("specular_roughness", "0.05")) },
+        { "MoonRayMtlxOpenPbrSubsurface", materialDocument("open_pbr_surface", number("subsurface_weight", "1") + rgb("subsurface_color", red.c_str()) + number("subsurface_radius", "0.2")) },
+        { "MoonRayMtlxOpenPbrFuzz", materialDocument("open_pbr_surface", number("fuzz_weight", "1") + rgb("fuzz_color", "0.1, 0.9, 0.1")) },
+        { "MoonRayMtlxOpenPbrCoat", materialDocument("open_pbr_surface", number("coat_weight", "1") + rgb("coat_color", red.c_str()) + number("coat_roughness", "0.05")) },
+        { "MoonRayMtlxOpenPbrEmission", materialDocument("open_pbr_surface", number("emission_luminance", "1") + rgb("emission_color", "0.1, 0.9, 0.1")) },
+        { "MoonRayMtlxOpenPbrOpacity", materialDocument("open_pbr_surface", number("geometry_opacity", "0.3")) },
+
+        { "MoonRayMtlxPreviewDefaults", materialDocument("UsdPreviewSurface", std::string()) },
+        { "MoonRayMtlxPreviewRedDiffuse", materialDocument("UsdPreviewSurface", rgb("diffuseColor", red.c_str())) },
+        { "MoonRayMtlxPreviewMetal", materialDocument("UsdPreviewSurface", number("metallic", "1") + rgb("diffuseColor", "0.9, 0.6, 0.2") + number("roughness", "0.3")) },
+        { "MoonRayMtlxPreviewSpecularWorkflow", materialDocument("UsdPreviewSurface", integer("useSpecularWorkflow", "1") + rgb("specularColor", "0.2, 0.2, 0.2") + number("roughness", "0.2")) },
+        { "MoonRayMtlxPreviewClearcoat", materialDocument("UsdPreviewSurface", number("clearcoat", "1") + number("clearcoatRoughness", "0.05")) },
+        { "MoonRayMtlxPreviewEmission", materialDocument("UsdPreviewSurface", rgb("emissiveColor", "0.1, 0.9, 0.1")) },
+        { "MoonRayMtlxPreviewOpacity", materialDocument("UsdPreviewSurface", number("opacity", "0.3")) },
+
+        { "MoonRayMtlxGltfDefaults", materialDocument("gltf_pbr", std::string()) },
+        { "MoonRayMtlxGltfRedBase", materialDocument("gltf_pbr", rgb("base_color", red.c_str()) + number("metallic", "0")) },
+        { "MoonRayMtlxGltfMetal", materialDocument("gltf_pbr", rgb("base_color", "0.9, 0.6, 0.2") + number("roughness", "0.3")) },
+        { "MoonRayMtlxGltfGlass", materialDocument("gltf_pbr", number("transmission", "1") + rgb("base_color", red.c_str()) + number("metallic", "0") + number("roughness", "0.05")) },
+        { "MoonRayMtlxGltfSheen", materialDocument("gltf_pbr", rgb("sheen_color", "0.1, 0.9, 0.1") + number("metallic", "0")) },
+        { "MoonRayMtlxGltfClearcoat", materialDocument("gltf_pbr", number("clearcoat", "1") + number("metallic", "0")) },
+        { "MoonRayMtlxGltfEmission", materialDocument("gltf_pbr", rgb("emissive", "0.1, 0.9, 0.1") + number("metallic", "0")) },
+        { "MoonRayMtlxGltfBlend", materialDocument("gltf_pbr", number("alpha", "0.3") + integer("alpha_mode", "2")) },
+
+        { "MoonRayMtlxDisneyDefaults", materialDocument("disney_principled", std::string()) },
+        { "MoonRayMtlxDisneyRedBase", materialDocument("disney_principled", rgb("baseColor", red.c_str())) },
+        { "MoonRayMtlxDisneyMetal", materialDocument("disney_principled", number("metallic", "1") + rgb("baseColor", "0.9, 0.6, 0.2") + number("roughness", "0.3")) },
+        { "MoonRayMtlxDisneyGlass", materialDocument("disney_principled", number("specTrans", "1") + rgb("baseColor", red.c_str()) + number("roughness", "0.05")) },
+        { "MoonRayMtlxDisneySheen", materialDocument("disney_principled", number("sheen", "1") + number("sheenTint", "1") + rgb("baseColor", "0.1, 0.9, 0.1")) },
+        { "MoonRayMtlxDisneyClearcoat", materialDocument("disney_principled", number("clearcoat", "1") + number("clearcoatGloss", "0.95")) },
+        { "MoonRayMtlxDisneySubsurface", materialDocument("disney_principled", number("subsurface", "0.2") + rgb("baseColor", red.c_str())) },
+
+        { "MoonRayMtlxLamaDiffuse", lamaDocument("lama_diffuse", "BSDF", rgb("color", red.c_str())) },
+        { "MoonRayMtlxLamaConductor", lamaDocument("lama_conductor", "BSDF", rgb("reflectivity", "0.9, 0.6, 0.2") + number("roughness", "0.3")) },
+        { "MoonRayMtlxLamaConductorScientific", lamaDocument("lama_conductor", "BSDF", integer("fresnelMode", "1") + number("roughness", "0.3")) },
+        { "MoonRayMtlxLamaDielectric", lamaDocument("lama_dielectric", "BSDF", rgb("transmissionTint", red.c_str()) + number("roughness", "0.05")) },
+        { "MoonRayMtlxLamaSss", lamaDocument("lama_sss", "BSDF", rgb("color", red.c_str()) + rgb("sssRadius", "1, 0.5, 0.25") + number("sssScale", "50")) },
+        { "MoonRayMtlxLamaTranslucent", lamaDocument("lama_translucent", "BSDF", rgb("color", red.c_str())) },
+        { "MoonRayMtlxLamaSheen", lamaDocument("lama_sheen", "BSDF", rgb("color", "0.1, 0.9, 0.1")) },
+        { "MoonRayMtlxLamaEmission", lamaDocument("lama_emission", "EDF", rgb("color", "0.1, 0.9, 0.1")) },
+    };
+}
+
+PXR_NS::HdMaterialNode2
+hydraNode(const char* nodeDef)
+{
+    PXR_NS::HdMaterialNode2 node;
+    node.nodeTypeId = PXR_NS::TfToken(nodeDef);
+    return node;
+}
+
+void
+connect(PXR_NS::HdMaterialNetwork2* network,
+        const char* node,
+        const char* input,
+        const char* upstream)
+{
+    network->nodes[PXR_NS::SdfPath(node)].inputConnections[PXR_NS::TfToken(input)]
+        = { PXR_NS::HdMaterialConnection2 { PXR_NS::SdfPath(upstream), PXR_NS::TfToken("out") } };
+}
+
+// A network whose surface terminal is the node at /Mat/Surface.
+PXR_NS::HdMaterialNetwork2
+surfaceNetwork(const char* nodeDef)
+{
+    PXR_NS::HdMaterialNetwork2 network;
+    network.nodes[PXR_NS::SdfPath("/Mat/Surface")] = hydraNode(nodeDef);
+    network.terminals[PXR_NS::TfToken("surface")] = PXR_NS::HdMaterialConnection2 { PXR_NS::SdfPath("/Mat/Surface"), PXR_NS::TfToken("out") };
+    return network;
+}
+
+// The geometric properties a surface's normal and tangent default to read through these.
+MtlxTranslation
+translate(PXR_NS::HdMaterialNetwork2& network,
+          const std::set<std::string>& shaderClasses)
+{
+    std::set<std::string> classes = shaderClasses;
+    classes.insert({ "ND_normal_vector3", "ND_tangent_vector3", "ND_texcoord_vector2" });
+    const std::shared_ptr<const MtlxBackend> backend = mtlxMoonRayBackend(classes);
+    PXR_NS::HdMaterialNetwork2Interface networkInterface(PXR_NS::SdfPath("/Mat"), &network);
+    return MtlxTranslator(*backend).translate(&networkInterface);
+}
+
+std::string
+describe(const MtlxTranslation& translation)
+{
+    std::string out;
+    for (const MtlxUntranslatable& u : translation.untranslatable) {
+        out += u.node + ' ' + u.nodeDef + ' ' + u.detail + '\n';
+    }
+    return out;
+}
+
+const MtlxNode*
+terminalNode(const MtlxTranslation& translation)
+{
+    const auto terminal = translation.network.terminals.find("surface");
+    if (terminal == translation.network.terminals.end()) {
+        return nullptr;
+    }
+    const auto node = translation.network.nodes.find(terminal->second.node);
+    return node == translation.network.nodes.end() ? nullptr : &node->second;
+}
+
+template <class T>
+bool
+parameterIs(const MtlxNode& node,
+            const char* name,
+            const T& expected)
+{
+    const auto it = node.parameters.find(name);
+    return it != node.parameters.end() && it->second.value.IsHolding<T>() && it->second.value.UncheckedGet<T>() == expected;
+}
+
+bool
+approximated(const MtlxTranslation& translation,
+             const char* input)
+{
+    for (const MtlxApproximation& a : translation.approximations) {
+        if (a.input == input) {
+            return true;
+        }
+    }
+    return false;
+}
+} // anon namespace
+
+class USDRenderMoonRayMtlxSurfacesTest
+    : public USDRenderMoonRayMtlxTest {
+};
+
+TEST_F(USDRenderMoonRayMtlxSurfacesTest, EveryInputOfEachSurfaceIsInItsTable)
+{
+    const std::shared_ptr<const MtlxBackend> backend = mtlxMoonRayBackend(std::set<std::string>());
+    // The DwaBaseMaterial attributes the tables may write, from its class JSON.
+    const std::set<std::string> attributes = { "albedo", "diffuse_roughness", "metallic", "metallic_color", "metallic_edge_color", "specular", "roughness", "refractive_index", "anisotropy", "shading_tangent", "transmission", "transmission_color", "dispersion_abbe_number", "use_dispersion", "independent_transmission_roughness", "independent_transmission_refractive_index", "scattering_radius", "scattering_color", "bssrdf", "fuzz", "fuzz_albedo", "fuzz_roughness", "clearcoat", "clearcoat_attenuation_color", "clearcoat_roughness", "clearcoat_refractive_index", "emission", "presence", "thin_geometry", "diffuse_transmission_color" };
+    const std::vector<MtlxMoonRaySurfaceTable>& tables = mtlxMoonRaySurfaceTables();
+    std::set<std::string> mapped;
+    for (const MtlxMoonRaySurfaceTable& table : tables) {
+        mapped.insert(table.nodeDef);
+    }
+    for (const char* surface : { "ND_open_pbr_surface_surfaceshader", "ND_standard_surface_surfaceshader", "ND_UsdPreviewSurface_surfaceshader", "ND_gltf_pbr_surfaceshader", "ND_disney_principled", "ND_surface" }) {
+        EXPECT_EQ(1u, mapped.count(surface)) << surface;
+    }
+    for (const MtlxMoonRaySurfaceTable& table : tables) {
+        SCOPED_TRACE(table.nodeDef);
+        const MaterialX::NodeDefPtr nodeDef = MtlxLibrary::standard().nodeDef(table.nodeDef);
+        ASSERT_TRUE(nodeDef != nullptr);
+        std::set<std::string> declared;
+        for (const MaterialX::InputPtr& declaredInput : nodeDef->getActiveInputs()) {
+            declared.insert(declaredInput->getName());
+        }
+        std::set<std::string> tabled;
+        for (const MtlxMoonRaySurfaceInput& row : table.inputs) {
+            SCOPED_TRACE(row.input);
+            EXPECT_TRUE(tabled.insert(row.input).second) << "listed twice";
+            EXPECT_EQ(1u, declared.count(row.input)) << "not an input of the nodedef";
+            if (row.conversion == MtlxMoonRayConversion::Dropped) {
+                EXPECT_EQ(std::string(), std::string(row.attribute));
+                EXPECT_NE(std::string(), std::string(row.note)) << "a dropped input says why";
+            } else if (std::string(row.input) != "bsdf") {
+                EXPECT_EQ(1u, attributes.count(row.attribute)) << "not a DwaBaseMaterial attribute: " << row.attribute;
+            }
+            if (row.conversion == MtlxMoonRayConversion::Computed) {
+                EXPECT_NE(std::string(), std::string(row.note)) << "a computed input says how";
+            }
+        }
+        for (const std::string& name : declared) {
+            EXPECT_EQ(1u, tabled.count(name)) << "input '" << name << "' is not in the table";
+        }
+
+        EXPECT_TRUE(backend->mapsDirectly(table.nodeDef));
+        const MtlxNodeMapping* mapping = backend->mapping(table.nodeDef);
+        ASSERT_TRUE(mapping != nullptr);
+        EXPECT_TRUE(bool(mapping->expand));
+        for (const MtlxMoonRaySurfaceInput& row : table.inputs) {
+            const auto it = mapping->inputs.find(row.input);
+            ASSERT_TRUE(it != mapping->inputs.end()) << row.input;
+            EXPECT_EQ(row.approximate, it->second.approximate) << row.input;
+            EXPECT_EQ(row.conversion == MtlxMoonRayConversion::Dropped, it->second.drop) << row.input;
+        }
+    }
+    EXPECT_TRUE(backend->mapsDirectly("ND_standard_surface_surfaceshader_100"));
+    for (const MtlxMoonRayUnsupportedSurface& surface : mtlxMoonRayUnsupportedSurfaces()) {
+        SCOPED_TRACE(surface.nodeDef);
+        EXPECT_TRUE(MtlxLibrary::standard().nodeDef(surface.nodeDef) != nullptr);
+        EXPECT_EQ(0u, mapped.count(surface.nodeDef));
+        EXPECT_NE(std::string(), std::string(surface.reason));
+        EXPECT_TRUE(backend->mapsDirectly(surface.nodeDef));
+    }
+}
+
+// Constant weights fold into the material's values, so no map shader is needed.
+TEST_F(USDRenderMoonRayMtlxSurfacesTest, ConstantWeightsFoldIntoOneMaterial)
+{
+    PXR_NS::HdMaterialNetwork2 network = surfaceNetwork("ND_standard_surface_surfaceshader");
+    PXR_NS::HdMaterialNode2& surface = network.nodes[PXR_NS::SdfPath("/Mat/Surface")];
+    surface.parameters[PXR_NS::TfToken("base")] = PXR_NS::VtValue(0.5f);
+    surface.parameters[PXR_NS::TfToken("base_color")] = PXR_NS::VtValue(PXR_NS::GfVec3f(1.f, 0.5f, 0.f));
+    surface.parameters[PXR_NS::TfToken("coat")] = PXR_NS::VtValue(0.7f);
+    surface.parameters[PXR_NS::TfToken("emission")] = PXR_NS::VtValue(2.f);
+    surface.parameters[PXR_NS::TfToken("emission_color")] = PXR_NS::VtValue(PXR_NS::GfVec3f(0.f, 1.f, 0.f));
+    surface.parameters[PXR_NS::TfToken("specular_rotation")] = PXR_NS::VtValue(0.25f);
+
+    const MtlxTranslation translation = translate(network, std::set<std::string>());
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    const MtlxNode* node = terminalNode(translation);
+    ASSERT_TRUE(node != nullptr);
+    EXPECT_EQ(std::string(kMtlxMoonRayMaterial), node->nodeDef);
+    EXPECT_TRUE(parameterIs(*node, "albedo", PXR_NS::GfVec3f(0.5f, 0.25f, 0.f)));
+    EXPECT_TRUE(parameterIs(*node, "metallic_color", PXR_NS::GfVec3f(0.5f, 0.25f, 0.f)));
+    EXPECT_TRUE(parameterIs(*node, "clearcoat", 0.7f));
+    EXPECT_TRUE(parameterIs(*node, "show_clearcoat", true));
+    EXPECT_TRUE(parameterIs(*node, "show_fuzz", false));
+    EXPECT_TRUE(parameterIs(*node, "emission", PXR_NS::GfVec3f(0.f, 2.f, 0.f)));
+    EXPECT_TRUE(parameterIs(*node, "show_emission", true));
+    const auto tangent = node->parameters.find("shading_tangent");
+    ASSERT_TRUE(tangent != node->parameters.end());
+    ASSERT_TRUE(tangent->second.value.IsHolding<PXR_NS::GfVec2f>());
+    EXPECT_NEAR(0.f, tangent->second.value.UncheckedGet<PXR_NS::GfVec2f>()[0], 1e-6f);
+    EXPECT_NEAR(1.f, tangent->second.value.UncheckedGet<PXR_NS::GfVec2f>()[1], 1e-6f);
+    EXPECT_TRUE(translation.approximations.empty());
+}
+
+// Below its threshold a preview surface's opacity cuts the surface out; above it the surface is whole.
+TEST_F(USDRenderMoonRayMtlxSurfacesTest, OpacityThresholdCutsOut)
+{
+    for (const float opacity : { 0.3f, 0.7f }) {
+        SCOPED_TRACE(opacity);
+        PXR_NS::HdMaterialNetwork2 network = surfaceNetwork("ND_UsdPreviewSurface_surfaceshader");
+        PXR_NS::HdMaterialNode2& surface = network.nodes[PXR_NS::SdfPath("/Mat/Surface")];
+        surface.parameters[PXR_NS::TfToken("opacity")] = PXR_NS::VtValue(opacity);
+        surface.parameters[PXR_NS::TfToken("opacityThreshold")] = PXR_NS::VtValue(0.5f);
+
+        const MtlxTranslation translation = translate(network, std::set<std::string>());
+        ASSERT_TRUE(translation.translated()) << describe(translation);
+        const MtlxNode* node = terminalNode(translation);
+        ASSERT_TRUE(node != nullptr);
+        EXPECT_TRUE(parameterIs(*node, "presence", opacity > 0.5f ? 1.f : 0.f));
+    }
+}
+
+// A connected weight is multiplied by a map shader, which must be installed.
+TEST_F(USDRenderMoonRayMtlxSurfacesTest, ConnectedWeightNeedsItsMapShader)
+{
+    PXR_NS::HdMaterialNetwork2 network = surfaceNetwork("ND_standard_surface_surfaceshader");
+    network.nodes[PXR_NS::SdfPath("/Mat/Weight")] = hydraNode("ND_add_float");
+    connect(&network, "/Mat/Surface", "base", "/Mat/Weight");
+
+    const MtlxTranslation missing = translate(network, { "ND_add_float" });
+    EXPECT_FALSE(missing.translated());
+    EXPECT_NE(std::string::npos, describe(missing).find("ND_multiply_color3FA")) << describe(missing);
+
+    const MtlxTranslation translation = translate(network, { "ND_add_float", "ND_multiply_color3FA" });
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    const MtlxNode* material = terminalNode(translation);
+    ASSERT_TRUE(material != nullptr);
+    ASSERT_EQ(1u, material->connections.count("albedo"));
+    const MtlxNode& product = translation.network.nodes.at(material->connections.at("albedo").node);
+    EXPECT_EQ(std::string("ND_multiply_color3FA"), product.nodeDef);
+}
+
+// A parameter DwaBaseMaterial cannot express renders the approximation and only notes it.
+TEST_F(USDRenderMoonRayMtlxSurfacesTest, InexpressibleParameterIsAnApproximationNote)
+{
+    PXR_NS::HdMaterialNetwork2 network = surfaceNetwork("ND_standard_surface_surfaceshader");
+    PXR_NS::HdMaterialNode2& surface = network.nodes[PXR_NS::SdfPath("/Mat/Surface")];
+    surface.parameters[PXR_NS::TfToken("thin_film_thickness")] = PXR_NS::VtValue(500.f);
+    surface.parameters[PXR_NS::TfToken("transmission_dispersion")] = PXR_NS::VtValue(30.f);
+
+    const MtlxTranslation translation = translate(network, std::set<std::string>());
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    EXPECT_TRUE(approximated(translation, "thin_film_thickness"));
+    EXPECT_TRUE(approximated(translation, "transmission_dispersion"));
+    EXPECT_FALSE(approximated(translation, "thin_film_IOR"));
+    const MtlxNode* node = terminalNode(translation);
+    ASSERT_TRUE(node != nullptr);
+    EXPECT_TRUE(parameterIs(*node, "use_dispersion", true));
+    EXPECT_TRUE(parameterIs(*node, "dispersion_abbe_number", 30.f));
+
+    PXR_NS::HdMaterialNetwork2 untouched = surfaceNetwork("ND_standard_surface_surfaceshader");
+    const MtlxTranslation defaults = translate(untouched, std::set<std::string>());
+    ASSERT_TRUE(defaults.translated()) << describe(defaults);
+    EXPECT_TRUE(defaults.approximations.empty());
+}
+
+// A lama lobe under a surface constructor is that lobe's material, with the emission merged in.
+TEST_F(USDRenderMoonRayMtlxSurfacesTest, LamaLobesThroughASurfaceBecomeOneMaterial)
+{
+    PXR_NS::HdMaterialNetwork2 network = surfaceNetwork("ND_surface");
+    network.nodes[PXR_NS::SdfPath("/Mat/Metal")] = hydraNode("ND_lama_conductor");
+    network.nodes[PXR_NS::SdfPath("/Mat/Metal")].parameters[PXR_NS::TfToken("reflectivity")] = PXR_NS::VtValue(PXR_NS::GfVec3f(0.9f, 0.6f, 0.2f));
+    network.nodes[PXR_NS::SdfPath("/Mat/Light")] = hydraNode("ND_lama_emission");
+    network.nodes[PXR_NS::SdfPath("/Mat/Light")].parameters[PXR_NS::TfToken("color")] = PXR_NS::VtValue(PXR_NS::GfVec3f(0.f, 1.f, 0.f));
+    connect(&network, "/Mat/Surface", "bsdf", "/Mat/Metal");
+    connect(&network, "/Mat/Surface", "edf", "/Mat/Light");
+
+    const MtlxTranslation translation = translate(network, std::set<std::string>());
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    const MtlxNode* material = terminalNode(translation);
+    ASSERT_TRUE(material != nullptr);
+    EXPECT_EQ(std::string(kMtlxMoonRayMaterial), material->nodeDef);
+    EXPECT_TRUE(parameterIs(*material, "metallic", 1.f));
+    EXPECT_TRUE(parameterIs(*material, "metallic_color", PXR_NS::GfVec3f(0.9f, 0.6f, 0.2f)));
+    EXPECT_TRUE(parameterIs(*material, "emission", PXR_NS::GfVec3f(0.f, 1.f, 0.f)));
+    EXPECT_TRUE(parameterIs(*material, "show_emission", true));
+}
+
+TEST_F(USDRenderMoonRayMtlxSurfacesTest, UnsupportedLamaNodesFailWithTheirReason)
+{
+    for (const MtlxMoonRayUnsupportedSurface& unsupported : mtlxMoonRayUnsupportedSurfaces()) {
+        SCOPED_TRACE(unsupported.nodeDef);
+        const std::string name(unsupported.nodeDef);
+        const bool emissive = name.size() > 4 && name.compare(name.size() - 4, 4, "_edf") == 0;
+        PXR_NS::HdMaterialNetwork2 network = surfaceNetwork("ND_surface");
+        network.nodes[PXR_NS::SdfPath("/Mat/Lobe")] = hydraNode(unsupported.nodeDef);
+        connect(&network, "/Mat/Surface", emissive ? "edf" : "bsdf", "/Mat/Lobe");
+
+        const MtlxTranslation translation = translate(network, std::set<std::string>());
+        EXPECT_FALSE(translation.translated());
+        EXPECT_NE(std::string::npos, describe(translation).find(unsupported.reason)) << describe(translation);
+    }
+}
+
+TEST_F(USDRenderMoonRayMtlxSurfacesTest, EverySurfaceRendersAtDefaultsAndPerLobe)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    for (const SurfaceCase& surface : surfaceCases()) {
+        SCOPED_TRACE(surface.golden);
+        RenderedPlane rgba;
+        NodePtr render;
+        ASSERT_TRUE(renderMaterial(surface.document, &rgba, &render));
+        EXPECT_FALSE(hasWarning(render)) << messageOf(render);
+
+        const std::size_t centre = pixel(kCentre, kCentre) * 4;
+        float sum = 0.f;
+        for (int c = 0; c < 3; ++c) {
+            EXPECT_TRUE(std::isfinite(rgba.pixels[centre + c]));
+            sum += rgba.pixels[centre + c];
+        }
+        EXPECT_GT(sum, 0.01f) << "the sphere renders black";
+        ProjectionTestUtils::matchGoldenCrop(rgba, RectI(0, 0, kSize, kSize), surface.golden);
+    }
 }

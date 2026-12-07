@@ -1,0 +1,485 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <functional>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include "Native/NativeGpuParity.h"
+
+#include "Engine/Nodes/Generator/LensFlareGhosts.h"
+#include "Engine/Optics/Coating.h"
+#include "Engine/Optics/Glass.h"
+#include "Engine/Optics/LensDatabase.h"
+#include "Engine/Optics/Prescription.h"
+#include "Engine/Optics/Spectral.h"
+#include "Engine/Optics/Trace.h"
+
+#ifdef NATRON_HAVE_GPU
+#include "Engine/Gpu/GpuBuffer.h"
+#include "Engine/Gpu/GpuLensFlare.h"
+#include "Engine/Gpu/GpuRecord.h"
+#include "Engine/Gpu/GpuRuntime.h"
+#include "Engine/Gpu/GpuTransfer.h"
+#endif
+
+NATRON_NAMESPACE_USING
+
+#ifdef NATRON_HAVE_GPU
+
+namespace {
+
+using LensFlareGhosts::GhostGrid;
+using LensFlareGhosts::GhostStats;
+using Optics::Prescription;
+using Optics::TraceResult;
+using Optics::TraceSystem;
+using Optics::Vec3;
+
+const Optics::GlassCatalogue kNoCatalogue;
+const char* const kLensArchive = NATRON_TESTS_FIXTURES_DIR "/../../Gui/Resources/Optics/lenses.zmx.gz";
+const char* const kAsphericLenses[] = { "Nikon/Nikon 1 Nikkor 10mm f2.8", "Canon/Canon EF-M22mm f2 STM" };
+
+constexpr double kPositionToleranceMm = 1e-4;
+constexpr double kReflectanceTolerance = 1e-3;
+constexpr double kIntensityTolerance = 1e-5;
+constexpr double kFStop = 2.8;
+constexpr uint32_t kInstances = 4;
+
+struct NamedLens {
+    std::string id;
+    Prescription lens;
+};
+
+std::vector<NamedLens>
+parityLenses()
+{
+    std::vector<NamedLens> out;
+    for (const std::string& id : Optics::builtinLensIds()) {
+        NamedLens l { id, Prescription() };
+        EXPECT_TRUE(Optics::builtinLens(id, &l.lens)) << id;
+        out.push_back(l);
+    }
+    Optics::LensDatabase database(kLensArchive);
+    for (const char* id : kAsphericLenses) {
+        NamedLens l { id, Prescription() };
+        std::string error;
+        EXPECT_TRUE(database.prescription(id, &l.lens, &error)) << error;
+        EXPECT_TRUE(l.lens.hasAspheres()) << id;
+        out.push_back(l);
+    }
+
+    return out;
+}
+
+TraceSystem
+makeSystem(const Prescription& lens, std::vector<double> wavelengths)
+{
+    TraceSystem system(lens, kNoCatalogue, std::string(), 0., std::move(wavelengths));
+    system.setUseAspheric(true);
+    system.setCoatings(Optics::generateCoatings(lens, 7, { 390., 730. }, { 1.2, 1.6 }));
+
+    return system;
+}
+
+// A light two thirds of the way from the centre to the top-right corner of a full-frame 3:2 film.
+Vec3
+offAxis()
+{
+    const LensFlareGhosts::FilmFormat format { 0., 0., 1920., 1280. };
+
+    return LensFlareGhosts::lightDirection(1600., 1067., format, 36., 50.);
+}
+
+std::vector<GhostGrid>
+initialGrids(const Prescription& lens, const Vec3& direction)
+{
+    const std::vector<Optics::GhostPath> paths = Optics::enumerateGhosts(lens);
+    std::vector<GhostGrid> grids;
+    for (size_t i = 0; i < paths.size(); ++i) {
+        grids.push_back(LensFlareGhosts::initialGrid(lens, paths[i], (int)i, direction));
+    }
+
+    return grids;
+}
+
+bool
+download(gpu::GpuRuntime& runtime, gpu::GpuBuffer& buffer, void* data, std::size_t bytes)
+{
+    gpu::TimelineValue done;
+    const gpu::HostRange range { data, bytes };
+    gpu::GpuStatus s = runtime.download(buffer, 0, range, done);
+    if (s) {
+        s = runtime.wait(done);
+    }
+    EXPECT_TRUE(bool(s)) << s.message;
+
+    return bool(s);
+}
+
+template <typename T>
+bool
+downloadAll(gpu::GpuRuntime& runtime, gpu::GpuBuffer& buffer, size_t count, std::vector<T>& out)
+{
+    out.assign(count, T {});
+
+    return count == 0 || download(runtime, buffer, out.data(), count * sizeof(T));
+}
+
+TraceResult
+asTraceResult(const gpu::GpuLensFlareRay& ray)
+{
+    TraceResult r;
+    r.valid = ray.valid != 0;
+    r.ray.position = Vec3 { ray.x, ray.y, 0. };
+    r.ray.direction = Vec3 { ray.dx, ray.dy, ray.dz };
+    r.rrel = ray.rrel;
+    r.reflectance = ray.reflectance;
+    r.stopX = ray.stopX;
+    r.stopY = ray.stopY;
+
+    return r;
+}
+
+} // namespace
+
+TEST(LensFlareGpu, TracedPositionsMatchTheCpu)
+{
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    gpu::GpuRuntime& vk = runtime->runtime();
+    const Vec3 direction = offAxis();
+
+    for (const NamedLens& named : parityLenses()) {
+        SCOPED_TRACE(named.id);
+        const TraceSystem system = makeSystem(named.lens, Optics::sampleWavelengths(3));
+        const std::vector<GhostGrid> grids = initialGrids(named.lens, direction);
+        if (grids.empty()) {
+            continue;
+        }
+        gpu::GpuLensFlareLensDesc desc;
+        std::string why;
+        ASSERT_TRUE(gpu::describeLensFlareLens(system, desc, &why)) << why;
+
+        std::unique_ptr<gpu::GpuRecordContext> context;
+        ASSERT_TRUE(bool(vk.newRecordContext(context)));
+        gpu::GpuLensFlareLens lens;
+        gpu::GpuStatus s = gpu::recordLensFlareLens(*context, desc, lens);
+        ASSERT_TRUE(bool(s)) << s.message;
+        gpu::GpuLensFlareTrace trace;
+        s = gpu::recordLensFlareTrace(*context, lens, grids, direction, kFStop, trace);
+        ASSERT_TRUE(bool(s)) << s.message;
+        s = context->submitAndWait();
+        ASSERT_TRUE(bool(s)) << s.message;
+        context.reset();
+
+        std::vector<gpu::GpuLensFlareRay> rays;
+        ASSERT_TRUE(downloadAll(vk, trace.rays, (size_t)trace.vertexTotal * trace.wavelengthCount, rays));
+
+        size_t compared = 0;
+        size_t validityMismatches = 0;
+        size_t positionMismatches = 0;
+        size_t reflectanceMismatches = 0;
+        double worstPosition = 0.;
+        double worstReflectance = 0.;
+        int reported = 0;
+        for (size_t g = 0; g < grids.size(); ++g) {
+            for (int w = 0; w < (int)system.wavelengths().size(); ++w) {
+                const std::vector<TraceResult> cpu = LensFlareGhosts::traceGrid(system, grids[g], direction, w);
+                for (size_t v = 0; v < cpu.size(); ++v) {
+                    const gpu::GpuLensFlareRay& gpuRay
+                        = rays[(size_t)w * trace.vertexTotal + trace.ghostRecords[g].vertexOffset + v];
+                    const std::string where = "ghost " + std::to_string(g) + " (" + std::to_string(grids[g].path.bounce1)
+                        + ", " + std::to_string(grids[g].path.bounce2) + ") wavelength " + std::to_string(w) + " vertex "
+                        + std::to_string(v);
+                    if (cpu[v].valid != (gpuRay.valid != 0)) {
+                        ++validityMismatches;
+                        if (reported++ < 10) {
+                            ADD_FAILURE() << where << ": the CPU ray is " << (cpu[v].valid ? "valid" : "invalid")
+                                          << ", the GPU ray is not";
+                        }
+                        continue;
+                    }
+                    if (!cpu[v].valid) {
+                        continue;
+                    }
+                    ++compared;
+                    const double position
+                        = std::hypot(gpuRay.x - cpu[v].ray.position.x, gpuRay.y - cpu[v].ray.position.y);
+                    worstPosition = std::max(worstPosition, position);
+                    if (!(position <= kPositionToleranceMm)) {
+                        ++positionMismatches;
+                        if (reported++ < 10) {
+                            ADD_FAILURE() << where << ": CPU (" << cpu[v].ray.position.x << ", " << cpu[v].ray.position.y
+                                          << "), GPU (" << gpuRay.x << ", " << gpuRay.y << ")";
+                        }
+                    }
+                    if (std::isfinite(cpu[v].reflectance)) {
+                        const double scale = std::max(std::fabs(cpu[v].reflectance), 1e-9);
+                        const double reflectance = std::fabs(gpuRay.reflectance - cpu[v].reflectance) / scale;
+                        worstReflectance = std::max(worstReflectance, reflectance);
+                        if (!(reflectance <= kReflectanceTolerance)) {
+                            ++reflectanceMismatches;
+                            if (reported++ < 10) {
+                                ADD_FAILURE() << where << ": CPU reflectance " << cpu[v].reflectance << ", GPU "
+                                              << gpuRay.reflectance;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        EXPECT_EQ(validityMismatches, (size_t)0);
+        EXPECT_EQ(positionMismatches, (size_t)0);
+        EXPECT_EQ(reflectanceMismatches, (size_t)0);
+        EXPECT_GT(compared, (size_t)0);
+        std::printf("[  PARITY  ] %s: %zu rays, worst position %.3g mm, worst reflectance %.3g relative\n",
+                    named.id.c_str(), compared, worstPosition, worstReflectance);
+    }
+}
+
+TEST(LensFlareGpu, PreprocessingSelectsTheCpuGhosts)
+{
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    gpu::GpuRuntime& vk = runtime->runtime();
+    const Vec3 direction = offAxis();
+    const LensFlareGhosts::PreprocessSettings settings;
+
+    for (const NamedLens& named : parityLenses()) {
+        SCOPED_TRACE(named.id);
+        const TraceSystem system = makeSystem(named.lens, { LensFlareGhosts::kPreprocessWavelengthNm });
+        const std::vector<GhostGrid> grids = initialGrids(named.lens, direction);
+        if (grids.empty()) {
+            continue;
+        }
+        std::vector<GhostGrid> cpu;
+        ASSERT_TRUE(LensFlareGhosts::preprocessGhosts(system, 0, direction, settings, 4, std::function<bool()>(), &cpu));
+
+        gpu::GpuLensFlareLensDesc desc;
+        std::string why;
+        ASSERT_TRUE(gpu::describeLensFlareLens(system, desc, &why)) << why;
+        std::unique_ptr<gpu::GpuRecordContext> context;
+        ASSERT_TRUE(bool(vk.newRecordContext(context)));
+        gpu::GpuLensFlareLens lens;
+        gpu::GpuStatus s = gpu::recordLensFlareLens(*context, desc, lens);
+        ASSERT_TRUE(bool(s)) << s.message;
+        gpu::GpuLensFlarePreprocess pre;
+        s = gpu::recordLensFlarePreprocess(*context, lens, grids, direction, settings.fStop, pre);
+        ASSERT_TRUE(bool(s)) << s.message;
+        s = context->submitAndWait();
+        ASSERT_TRUE(bool(s)) << s.message;
+        context.reset();
+
+        const std::vector<GhostStats> stats = gpu::lensFlarePreprocessStats(pre);
+        ASSERT_EQ(stats.size(), grids.size());
+        const std::vector<GhostGrid> selected = LensFlareGhosts::selectGhosts(grids, stats, settings);
+
+        std::vector<int> cpuIds;
+        std::vector<int> gpuIds;
+        for (const GhostGrid& g : cpu) {
+            cpuIds.push_back(g.ghostIndex);
+        }
+        for (const GhostGrid& g : selected) {
+            gpuIds.push_back(g.ghostIndex);
+        }
+        EXPECT_EQ(cpuIds, gpuIds);
+        if (cpuIds != gpuIds) {
+            for (size_t i = 0; i < grids.size(); ++i) {
+                const GhostStats c = LensFlareGhosts::measureGhost(system, grids[i], direction, 0, settings.fStop);
+                std::printf("ghost %zu: CPU intensity %.9g area %.9g variance %.9g bounds %d; GPU %.9g %.9g %.9g %d\n",
+                            i, c.meanIntensity, c.meanArea, c.areaVariance, (int)c.hasBounds, stats[i].meanIntensity,
+                            stats[i].meanArea, stats[i].areaVariance, (int)stats[i].hasBounds);
+            }
+            continue;
+        }
+        for (size_t i = 0; i < cpu.size(); ++i) {
+            EXPECT_EQ(cpu[i].divisions, selected[i].divisions) << "ghost " << cpu[i].ghostIndex;
+            EXPECT_NEAR(cpu[i].radius, selected[i].radius, 1e-4) << "ghost " << cpu[i].ghostIndex;
+            EXPECT_NEAR(cpu[i].centre.x, selected[i].centre.x, 1e-4) << "ghost " << cpu[i].ghostIndex;
+            EXPECT_NEAR(cpu[i].centre.y, selected[i].centre.y, 1e-4) << "ghost " << cpu[i].ghostIndex;
+        }
+    }
+}
+
+TEST(LensFlareGpu, TriangleWeightsMatchTheCpu)
+{
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    gpu::GpuRuntime& vk = runtime->runtime();
+    const Vec3 direction = offAxis();
+    Prescription defaultLens;
+    ASSERT_TRUE(Optics::builtinLens("dgauss50", &defaultLens));
+
+    const TraceSystem single = makeSystem(defaultLens, { LensFlareGhosts::kPreprocessWavelengthNm });
+    std::vector<GhostGrid> grids;
+    ASSERT_TRUE(LensFlareGhosts::preprocessGhosts(
+        single, 0, direction, LensFlareGhosts::PreprocessSettings(), 4, std::function<bool()>(), &grids));
+    ASSERT_FALSE(grids.empty());
+    const TraceSystem spectral = makeSystem(defaultLens, Optics::sampleWavelengths(3));
+    const LensFlareGhosts::TriangleSettings settings;
+
+    gpu::GpuLensFlareLensDesc desc;
+    std::string why;
+    ASSERT_TRUE(gpu::describeLensFlareLens(spectral, desc, &why)) << why;
+    std::unique_ptr<gpu::GpuRecordContext> context;
+    ASSERT_TRUE(bool(vk.newRecordContext(context)));
+    gpu::GpuLensFlareLens lens;
+    gpu::GpuStatus s = gpu::recordLensFlareLens(*context, desc, lens);
+    ASSERT_TRUE(bool(s)) << s.message;
+    gpu::GpuLensFlareTrace trace;
+    s = gpu::recordLensFlareTrace(*context, lens, grids, direction, kFStop, trace);
+    ASSERT_TRUE(bool(s)) << s.message;
+    context->computeBarrier();
+    gpu::GpuLensFlareTriangles triangles;
+    s = gpu::recordLensFlareTriangles(*context, trace, settings, kInstances, triangles);
+    ASSERT_TRUE(bool(s)) << s.message;
+    s = context->submitAndWait();
+    ASSERT_TRUE(bool(s)) << s.message;
+    context.reset();
+
+    const size_t wavelengths = trace.wavelengthCount;
+    std::vector<gpu::GpuLensFlareRay> rays;
+    std::vector<float> intensities;
+    std::vector<uint32_t> kept;
+    std::vector<uint32_t> counts;
+    std::vector<uint32_t> indices;
+    std::vector<uint32_t> commands;
+    ASSERT_TRUE(downloadAll(vk, trace.rays, (size_t)trace.vertexTotal * wavelengths, rays));
+    ASSERT_TRUE(downloadAll(vk, triangles.intensities, (size_t)trace.triangleTotal * wavelengths, intensities));
+    ASSERT_TRUE(downloadAll(vk, triangles.kept, trace.triangleTotal, kept));
+    ASSERT_TRUE(downloadAll(vk, triangles.counts, trace.ghostCount, counts));
+    ASSERT_TRUE(downloadAll(vk, triangles.indices, 3 * (size_t)trace.triangleTotal, indices));
+    ASSERT_TRUE(downloadAll(vk, triangles.commands, 5 * (size_t)trace.ghostCount, commands));
+
+    size_t survivors = 0;
+    size_t weighed = 0;
+    for (size_t g = 0; g < grids.size(); ++g) {
+        SCOPED_TRACE("ghost " + std::to_string(grids[g].ghostIndex));
+        const GhostGrid& grid = grids[g];
+        const gpu::GpuLensFlareGhost& record = trace.ghostRecords[g];
+        const size_t vertexCount = (size_t)LensFlareGhosts::DiscMesh::vertexCount(grid.divisions);
+        const std::vector<std::array<int, 3>> mesh = LensFlareGhosts::DiscMesh::triangles(grid.divisions);
+
+        std::vector<std::vector<TraceResult>> cpuRays(wavelengths);
+        std::vector<std::vector<TraceResult>> gpuRays(wavelengths);
+        for (size_t w = 0; w < wavelengths; ++w) {
+            cpuRays[w] = LensFlareGhosts::traceGrid(spectral, grid, direction, (int)w);
+            for (size_t v = 0; v < vertexCount; ++v) {
+                gpuRays[w].push_back(asTraceResult(rays[w * trace.vertexTotal + record.vertexOffset + v]));
+            }
+        }
+        const LensFlareGhosts::GhostMesh cpuMesh = LensFlareGhosts::buildGhostMesh(grid, cpuRays, settings);
+        const LensFlareGhosts::GhostMesh onGpuRays = LensFlareGhosts::buildGhostMesh(grid, gpuRays, settings);
+
+        EXPECT_EQ(cpuMesh.indices.size() / 3, (size_t)counts[g]);
+        survivors += counts[g];
+
+        EXPECT_EQ(commands[5 * g], 3 * counts[g]);
+        EXPECT_EQ(commands[5 * g + 1], kInstances);
+        EXPECT_EQ(commands[5 * g + 2], 3 * record.triangleOffset);
+        EXPECT_EQ(commands[5 * g + 3], 0u);
+        EXPECT_EQ(commands[5 * g + 4], 0u);
+
+        std::set<std::array<uint32_t, 3>> expected;
+        for (size_t i = 0; i + 2 < onGpuRays.indices.size(); i += 3) {
+            expected.insert({ record.vertexOffset + (uint32_t)onGpuRays.indices[i],
+                              record.vertexOffset + (uint32_t)onGpuRays.indices[i + 1],
+                              record.vertexOffset + (uint32_t)onGpuRays.indices[i + 2] });
+        }
+        std::set<std::array<uint32_t, 3>> compacted;
+        for (uint32_t k = 0; k < counts[g] && 3 * (size_t)(record.triangleOffset + k) + 2 < indices.size(); ++k) {
+            const size_t first = 3 * (size_t)(record.triangleOffset + k);
+            compacted.insert({ indices[first], indices[first + 1], indices[first + 2] });
+        }
+        EXPECT_EQ(compacted.size(), (size_t)counts[g]);
+        EXPECT_TRUE(expected == compacted) << expected.size() << " triangles kept on the GPU's rays, " << compacted.size()
+                                           << " compacted";
+
+        const double originalArea = LensFlareGhosts::DiscMesh::triangleArea(grid.radius, grid.divisions);
+        std::vector<char> keptOnGpuRays(mesh.size(), 0);
+        {
+            std::set<std::array<int, 3>> keptTriangles;
+            for (size_t i = 0; i + 2 < onGpuRays.indices.size(); i += 3) {
+                keptTriangles.insert({ onGpuRays.indices[i], onGpuRays.indices[i + 1], onGpuRays.indices[i + 2] });
+            }
+            for (size_t t = 0; t < mesh.size(); ++t) {
+                keptOnGpuRays[t] = keptTriangles.count(mesh[t]) ? 1 : 0;
+            }
+        }
+        for (size_t t = 0; t < mesh.size(); ++t) {
+            EXPECT_EQ((uint32_t)keptOnGpuRays[t], kept[record.triangleOffset + t]) << "triangle " << t;
+            if (!keptOnGpuRays[t]) {
+                continue;
+            }
+            for (size_t w = 0; w < wavelengths; ++w) {
+                const TraceResult& a = gpuRays[w][mesh[t][0]];
+                const TraceResult& b = gpuRays[w][mesh[t][1]];
+                const TraceResult& c = gpuRays[w][mesh[t][2]];
+                const LensFlareGhosts::Vec2 pa { a.ray.position.x, a.ray.position.y };
+                const LensFlareGhosts::Vec2 pb { b.ray.position.x, b.ray.position.y };
+                const LensFlareGhosts::Vec2 pc { c.ray.position.x, c.ray.position.y };
+                const double cpu = LensFlareGhosts::triangleIntensity(pa, pb, pc, originalArea, settings);
+                const double onGpu = intensities[w * trace.triangleTotal + record.triangleOffset + t];
+                // Where the sliver fade is near zero its smoothstep turns the area's rounding into a large relative
+                // error of a negligible weight, so the bound also scales with the unfaded weight.
+                const double area = std::fabs((pa.x - pb.x) * (pc.y - pa.y) - (pa.y - pb.y) * (pc.x - pa.x)) / 2.;
+                const double unfaded = originalArea / std::max(area, settings.minArea * originalArea);
+                EXPECT_LE(std::fabs(onGpu - cpu), kIntensityTolerance * (std::fabs(cpu) + 0.1 * unfaded))
+                    << "triangle " << t << " wavelength " << w << ": CPU " << cpu << ", GPU " << onGpu;
+                ++weighed;
+            }
+        }
+    }
+    EXPECT_GT(survivors, (size_t)0);
+    std::printf("[  PARITY  ] dgauss50: %zu ghosts, %zu kept triangles, %zu weights compared\n", grids.size(),
+                survivors, weighed);
+}
+
+#else // NATRON_HAVE_GPU
+
+TEST(LensFlareGpu, TracedPositionsMatchTheCpu)
+{
+    reportNoGpu("built without GPU support");
+}
+
+#endif // NATRON_HAVE_GPU

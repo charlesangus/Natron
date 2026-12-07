@@ -40,107 +40,6 @@ NATRON_NAMESPACE_ENTER
 
 namespace LensFlareGhosts {
 
-namespace {
-
-    // preprocess.comp skips triangles smaller than this on the image plane.
-    constexpr double kMinTriangleArea = 1e-6;
-
-    struct GhostStats {
-        bool hasTriangles = false;
-        double meanIntensity = 0.;
-        double meanArea = 0.;
-        double areaVariance = 0.;
-        bool hasBounds = false;
-        Vec2 boundsCentre;
-        double boundsRadius = 0.;
-    };
-
-    GhostStats
-    measureGhost(const Optics::TraceSystem& system,
-                 const GhostGrid& grid,
-                 const Optics::Vec3& direction,
-                 int wavelengthIndex,
-                 double fStop)
-    {
-        GhostStats stats;
-        const std::vector<Optics::TraceResult> rays = traceGrid(system, grid, direction, wavelengthIndex);
-        const std::vector<std::array<int, 3>> triangles = DiscMesh::triangles(grid.divisions);
-        const double originalArea = DiscMesh::triangleArea(grid.radius, grid.divisions);
-
-        std::vector<double> areas;
-        areas.reserve(triangles.size());
-        double intensitySum = 0.;
-        for (const std::array<int, 3>& t : triangles) {
-            const Optics::TraceResult& a = rays[t[0]];
-            const Optics::TraceResult& b = rays[t[1]];
-            const Optics::TraceResult& c = rays[t[2]];
-            if (!a.valid || !b.valid || !c.valid) {
-                continue;
-            }
-            if (a.rrel > 1. && b.rrel > 1. && c.rrel > 1.) {
-                continue;
-            }
-            const Optics::Vec3& pa = a.ray.position;
-            const Optics::Vec3& pb = b.ray.position;
-            const Optics::Vec3& pc = c.ray.position;
-            const double area = std::fabs((pa.x - pb.x) * (pc.y - pa.y) - (pa.y - pb.y) * (pc.x - pa.x)) / 2.;
-            if (area < kMinTriangleArea) {
-                continue;
-            }
-            const double reflectance = (a.reflectance + b.reflectance + c.reflectance) / 3.;
-            areas.push_back(area);
-            intensitySum += reflectance * originalArea / area;
-        }
-
-        if (!areas.empty()) {
-            const double n = (double)areas.size();
-            double sum = 0.;
-            for (double a : areas) {
-                sum += a;
-            }
-            const double mean = sum / n;
-            double squares = 0.;
-            for (double a : areas) {
-                squares += (a - mean) * (a - mean);
-            }
-            stats.hasTriangles = true;
-            stats.meanIntensity = intensitySum / n;
-            stats.meanArea = mean;
-            stats.areaVariance = squares / n;
-        }
-
-        const std::vector<char> inside = raysInsideGhost(rays, fStop);
-        const std::vector<Vec2> positions = DiscMesh::vertices(grid.radius, grid.divisions);
-        double minX = std::numeric_limits<double>::infinity();
-        double minY = minX;
-        double maxX = -minX;
-        double maxY = -minX;
-        for (size_t i = 0; i < positions.size(); ++i) {
-            if (!inside[i]) {
-                continue;
-            }
-            minX = std::min(minX, positions[i].x);
-            minY = std::min(minY, positions[i].y);
-            maxX = std::max(maxX, positions[i].x);
-            maxY = std::max(maxY, positions[i].y);
-            stats.hasBounds = true;
-        }
-        if (stats.hasBounds) {
-            stats.boundsCentre = Vec2 { (minX + maxX) / 2., (minY + maxY) / 2. };
-            double radius = 0.;
-            for (size_t i = 0; i < positions.size(); ++i) {
-                if (inside[i]) {
-                    radius = std::max(radius, std::hypot(positions[i].x - stats.boundsCentre.x, positions[i].y - stats.boundsCentre.y));
-                }
-            }
-            stats.boundsRadius = radius + grid.radius / grid.divisions;
-        }
-
-        return stats;
-    }
-
-} // namespace
-
 int
 DiscMesh::vertexIndex(int ring,
                       int point)
@@ -333,39 +232,97 @@ raysInsideGhost(const std::vector<Optics::TraceResult>& rays,
     return inside;
 }
 
-bool
-preprocessGhosts(const Optics::TraceSystem& system,
-                 int wavelengthIndex,
-                 const Optics::Vec3& direction,
-                 const PreprocessSettings& settings,
-                 int maxThreads,
-                 const std::function<bool()>& aborted,
-                 std::vector<GhostGrid>* survivors)
+GhostStats
+measureGhost(const Optics::TraceSystem& system,
+             const GhostGrid& grid,
+             const Optics::Vec3& direction,
+             int wavelengthIndex,
+             double fStop)
 {
-    survivors->clear();
-    const std::vector<Optics::GhostPath> paths = Optics::enumerateGhosts(system.prescription());
-    const int count = (int)paths.size();
-    std::vector<GhostGrid> grids(count);
-    std::vector<GhostStats> stats(count);
-    for (int i = 0; i < count; ++i) {
-        grids[i] = initialGrid(system.prescription(), paths[i], i, direction);
+    GhostStats stats;
+    const std::vector<Optics::TraceResult> rays = traceGrid(system, grid, direction, wavelengthIndex);
+    const std::vector<std::array<int, 3>> triangles = DiscMesh::triangles(grid.divisions);
+    const double originalArea = DiscMesh::triangleArea(grid.radius, grid.divisions);
+
+    std::vector<double> areas;
+    areas.reserve(triangles.size());
+    double intensitySum = 0.;
+    for (const std::array<int, 3>& t : triangles) {
+        const Optics::TraceResult& a = rays[t[0]];
+        const Optics::TraceResult& b = rays[t[1]];
+        const Optics::TraceResult& c = rays[t[2]];
+        if (!a.valid || !b.valid || !c.valid) {
+            continue;
+        }
+        if (a.rrel > 1. && b.rrel > 1. && c.rrel > 1.) {
+            continue;
+        }
+        const Optics::Vec3& pa = a.ray.position;
+        const Optics::Vec3& pb = b.ray.position;
+        const Optics::Vec3& pc = c.ray.position;
+        const double area = std::fabs((pa.x - pb.x) * (pc.y - pa.y) - (pa.y - pb.y) * (pc.x - pa.x)) / 2.;
+        if (area < kMinPreprocessTriangleArea) {
+            continue;
+        }
+        const double reflectance = (a.reflectance + b.reflectance + c.reflectance) / 3.;
+        areas.push_back(area);
+        intensitySum += reflectance * originalArea / area;
     }
 
-    std::atomic<bool> stopped(false);
-    parallelForOnGlobalPool(count, maxThreads, [&](int i) {
-        if (stopped.load(std::memory_order_relaxed)) {
-            return;
+    if (!areas.empty()) {
+        const double n = (double)areas.size();
+        double sum = 0.;
+        for (double a : areas) {
+            sum += a;
         }
-        if (aborted && aborted()) {
-            stopped.store(true, std::memory_order_relaxed);
-            return;
+        const double mean = sum / n;
+        double squares = 0.;
+        for (double a : areas) {
+            squares += (a - mean) * (a - mean);
         }
-        stats[i] = measureGhost(system, grids[i], direction, wavelengthIndex, settings.fStop);
-    });
-    if (stopped.load() || (aborted && aborted())) {
-        return false;
+        stats.hasTriangles = true;
+        stats.meanIntensity = intensitySum / n;
+        stats.meanArea = mean;
+        stats.areaVariance = squares / n;
     }
 
+    const std::vector<char> inside = raysInsideGhost(rays, fStop);
+    const std::vector<Vec2> positions = DiscMesh::vertices(grid.radius, grid.divisions);
+    double minX = std::numeric_limits<double>::infinity();
+    double minY = minX;
+    double maxX = -minX;
+    double maxY = -minX;
+    for (size_t i = 0; i < positions.size(); ++i) {
+        if (!inside[i]) {
+            continue;
+        }
+        minX = std::min(minX, positions[i].x);
+        minY = std::min(minY, positions[i].y);
+        maxX = std::max(maxX, positions[i].x);
+        maxY = std::max(maxY, positions[i].y);
+        stats.hasBounds = true;
+    }
+    if (stats.hasBounds) {
+        stats.boundsCentre = Vec2 { (minX + maxX) / 2., (minY + maxY) / 2. };
+        double radius = 0.;
+        for (size_t i = 0; i < positions.size(); ++i) {
+            if (inside[i]) {
+                radius = std::max(radius, std::hypot(positions[i].x - stats.boundsCentre.x, positions[i].y - stats.boundsCentre.y));
+            }
+        }
+        stats.boundsRadius = radius + grid.radius / grid.divisions;
+    }
+
+    return stats;
+}
+
+std::vector<GhostGrid>
+selectGhosts(const std::vector<GhostGrid>& grids,
+             const std::vector<GhostStats>& stats,
+             const PreprocessSettings& settings)
+{
+    const int count = (int)std::min(grids.size(), stats.size());
+    std::vector<GhostGrid> survivors;
     std::vector<char> kept(count, 0);
     if (settings.isolateGhost >= 0) {
         if (settings.isolateGhost < count) {
@@ -427,8 +384,46 @@ preprocessGhosts(const Optics::TraceSystem& system,
             grid.centre = grids[i].position(s.boundsCentre);
             grid.radius = s.boundsRadius;
         }
-        survivors->push_back(grid);
+        survivors.push_back(grid);
     }
+
+    return survivors;
+}
+
+bool
+preprocessGhosts(const Optics::TraceSystem& system,
+                 int wavelengthIndex,
+                 const Optics::Vec3& direction,
+                 const PreprocessSettings& settings,
+                 int maxThreads,
+                 const std::function<bool()>& aborted,
+                 std::vector<GhostGrid>* survivors)
+{
+    survivors->clear();
+    const std::vector<Optics::GhostPath> paths = Optics::enumerateGhosts(system.prescription());
+    const int count = (int)paths.size();
+    std::vector<GhostGrid> grids(count);
+    std::vector<GhostStats> stats(count);
+    for (int i = 0; i < count; ++i) {
+        grids[i] = initialGrid(system.prescription(), paths[i], i, direction);
+    }
+
+    std::atomic<bool> stopped(false);
+    parallelForOnGlobalPool(count, maxThreads, [&](int i) {
+        if (stopped.load(std::memory_order_relaxed)) {
+            return;
+        }
+        if (aborted && aborted()) {
+            stopped.store(true, std::memory_order_relaxed);
+            return;
+        }
+        stats[i] = measureGhost(system, grids[i], direction, wavelengthIndex, settings.fStop);
+    });
+    if (stopped.load() || (aborted && aborted())) {
+        return false;
+    }
+
+    *survivors = selectGhosts(grids, stats, settings);
 
     return true;
 }

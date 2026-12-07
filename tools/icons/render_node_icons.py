@@ -14,6 +14,7 @@ The first rasteriser found is used: the cairosvg module, rsvg-convert, or PySide
 """
 import argparse
 import io
+import re
 import shutil
 import subprocess
 import sys
@@ -30,14 +31,33 @@ CONTENT = 112
 ICON_GREY = "#c8c8c8"
 
 
+ROOT_TAG = re.compile(r"<svg\b[^>]*>")
+SOURCE_VIEWBOX = re.compile(r'\sviewBox\s*=\s*"\s*0[\s,]+0[\s,]+24[\s,]+24\s*"')
+
+
+def set_attribute(tag, name, value):
+    """The tag with its name attribute set; the lookbehind keeps width from matching stroke-width."""
+    attr = re.compile(r'(?<![\w-])%s\s*=\s*"[^"]*"' % name)
+    text = '%s="%s"' % (name, value)
+    if attr.search(tag):
+        return attr.sub(text, tag, count=1)
+    return tag[:-1].rstrip("/").rstrip() + " " + text + (" />" if tag.endswith("/>") else ">")
+
+
 def prepared_svg(path):
     """The source with currentColor resolved and its 24-unit box scaled into the canvas's content area."""
     text = Path(path).read_text().replace("currentColor", ICON_GREY)
+    root = ROOT_TAG.search(text)
+    if root is None:
+        sys.exit("%s: no <svg> element" % path)
+    tag = root.group(0)
+    if not SOURCE_VIEWBOX.search(tag):
+        sys.exit('%s: the <svg> element needs viewBox="0 0 24 24"' % path)
     margin = 24 * (CANVAS - CONTENT) / CONTENT / 2
-    view = "%g %g %g %g" % (-margin, -margin, 24 + 2 * margin, 24 + 2 * margin)
-    text = text.replace('viewBox="0 0 24 24"', 'viewBox="%s"' % view, 1)
-    text = text.replace('width="24"', 'width="%d"' % CANVAS, 1).replace('height="24"', 'height="%d"' % CANVAS, 1)
-    return text.encode()
+    tag = set_attribute(tag, "viewBox", "%g %g %g %g" % (-margin, -margin, 24 + 2 * margin, 24 + 2 * margin))
+    tag = set_attribute(tag, "width", CANVAS)
+    tag = set_attribute(tag, "height", CANVAS)
+    return (text[:root.start()] + tag + text[root.end():]).encode()
 
 
 def rasterise_cairosvg(svg):

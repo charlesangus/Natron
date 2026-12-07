@@ -36,8 +36,9 @@ Decoders, per model, into <out>/decoders/<id>/:
      reference embeddings (SAM) or click-map hashes (SegNext) to golden-prompts.json.
   4. Export the decoder with fixed shapes and the prompt-masking subgraph replaced by the host
      inputs: SAM takes sparse_embeddings [1,32,256] and sparse_bias [1,32], which masks the token
-     keys of its four token-attention sites; SegNext takes click_maps [1,2,1024,1024], with its
-     fusion-block qkv split at rank 4. Load it in ORT, fix its metadata, and export it again to
+     keys of its four token-attention sites, and computes LayerNorm2d's channel means as a 1x1
+     convolution; SegNext takes click_maps [1,2,1024,1024], with its fusion-block qkv split at
+     rank 4. Load it in ORT, fix its metadata, and export it again to
      check the bytes are identical.
   5. Check the input/output signature, that none of FORBIDDEN_OPS and no tensor above rank 4
      remain, and that the new decoder fed host-encoded prompts matches the shipped decoder fed the
@@ -128,7 +129,8 @@ PROBABILITY_OUTPUTS = {"sam2": ("iou_predictions",), "segnext": ("mask",)}
 # (output, threshold) the host binarises: SAM masks are logits, SegNext's are probabilities.
 MASK_OUTPUT = {"sam2": ("masks", 0.0), "segnext": ("mask", 0.5)}
 MASK_IOU_MIN = 0.99
-DECODER_REWRITE = {"sam2": "host prompt encoding, %d slots, additive token-key bias" % SAM_SLOTS,
+DECODER_REWRITE = {"sam2": "host prompt encoding, %d slots, additive token-key bias, channel mean by 1x1 conv"
+                           % SAM_SLOTS,
                    "segnext": "host click maps, rank 4, " + LAYOUT}
 SAM_OUTPUT_TOKENS = 6
 # Prompt masking and index arithmetic over a dynamic point count; ncnn has none of them. Every Cast
@@ -683,13 +685,33 @@ def sam_attention_forward(original):
     return forward
 
 
+def layer_norm_2d_forward(self, x):
+    """sam2's LayerNorm2d with each channel mean taken by a 1x1 convolution of weight 1/C.
+
+    pnnx 20261020 turns the ReduceMean over the channel axis into an ncnn Reduction with an empty
+    axis list, so ncnn does not average over channels and the LayerNorm2d layers of the mask
+    downscaling and the output upscaling come out wrong. A Convolution has no axis to lose. C is a
+    power of two in every SAM 2.1 decoder, so x/C is exact and only the summation order differs."""
+    import torch
+    import torch.nn.functional as F
+
+    channels = x.shape[1]
+    ones = torch.full((1, channels, 1, 1), 1.0 / channels, dtype=x.dtype)
+    u = F.conv2d(x, ones)
+    s = F.conv2d((x - u).pow(2), ones)
+    x = (x - u) / torch.sqrt(s + self.eps)
+    return self.weight[:, None, None] * x + self.bias[:, None, None]
+
+
 @contextlib.contextmanager
 def decoder_patches(arch):
     if arch == "sam2":
+        from sam2.modeling import sam2_utils
         from sam2.modeling.sam import transformer
 
         original = transformer.Attention.__dict__["forward"]
-        patches = [(transformer.Attention, "forward", sam_attention_forward(original))]
+        patches = [(transformer.Attention, "forward", sam_attention_forward(original)),
+                   (sam2_utils.LayerNorm2d, "forward", layer_norm_2d_forward)]
     else:
         from isegm.model.modeling import models_vit
 

@@ -56,18 +56,9 @@ fi
 
 CHECK_WORK=${CHECK_WORK:-/root/work/convcheck}
 PY="$CHECK_WORK/venv/bin/python"
-setup_venv() {
-    mkdir -p "$CHECK_WORK"
-    if [ ! -x "$PY" ]; then
-        "$UV" venv -q --clear --python 3.12 "$CHECK_WORK/venv" || return 1
-    fi
-    # The pins of reexport-vm.sh's convert check, the converter and the bench.
-    "$UV" pip install -q --python "$PY" --index-url https://download.pytorch.org/whl/cpu torch==2.6.0 &&
-        "$UV" pip install -q --python "$PY" pnnx==20261020 onnx==1.23.2 onnxruntime==1.32.0 ncnn==1.0.20261020 \
-            openvino==2026.5.0 numpy pillow tqdm &&
-        "$UV" pip freeze --python "$PY" >"$OUT/pip-freeze-convcheck.txt"
-}
-step venv setup_venv
+# shellcheck source=convcheck-venv.sh
+. "$HERE/convcheck-venv.sh"
+step venv setup_convcheck_venv
 
 {
     nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader 2>&1 || echo "no nvidia-smi"

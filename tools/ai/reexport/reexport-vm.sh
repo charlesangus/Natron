@@ -23,18 +23,12 @@ done
 [ -n "$CONVERT_CHECK" ] || exit 0
 
 CHECK_WORK=${CHECK_WORK:-/root/work/convcheck}
-mkdir -p "$CHECK_WORK"
 export UV_UNMANAGED_INSTALL="$WORK/uv-bin"
 UV="$UV_UNMANAGED_INSTALL/uv"
 PY="$CHECK_WORK/venv/bin/python"
-if [ ! -x "$PY" ]; then
-    "$UV" venv -q --clear --python 3.12 "$CHECK_WORK/venv"
-fi
-# Versions are those of probe-vm.sh and the converter's pins (onnx 1.23.2, pnnx 20261020).
-"$UV" pip install -q --python "$PY" --index-url https://download.pytorch.org/whl/cpu torch==2.6.0
-"$UV" pip install -q --python "$PY" pnnx==20261020 onnx==1.23.2 onnxruntime==1.32.0 ncnn==1.0.20261020 \
-    openvino==2026.5.0 numpy pillow tqdm
-"$UV" pip freeze --python "$PY" >"$OUT/pip-freeze-convcheck.txt"
+# shellcheck source=convcheck-venv.sh
+. "$HERE/convcheck-venv.sh"
+setup_convcheck_venv
 
 rm -rf "${OUT:?}/convert-check"
 "$PY" -I "$REPO/tools/ai/convert-ncnn-models.py" --manifest "$OUT/reexport-manifest.json" \

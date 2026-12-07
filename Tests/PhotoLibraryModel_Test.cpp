@@ -409,8 +409,19 @@ TEST_F(PhotoLibraryModelTest, AVersionBumpKeepsTheTakeTileSelected)
     std::int64_t bwTake = 0;
     ASSERT_EQ("", _catalog.setTakeLatestVersion(id, "bw", 1, &bwTake));
     ASSERT_TRUE(waitFor([&] { return model.rowOfTake(bwTake) >= 0; }));
-    EXPECT_EQ(kImages + 2, model.rowCount());
+    EXPECT_EQ(kImages + 3, model.rowCount());
     EXPECT_EQ(takeRow, model.rowOfTake(mainTake));
+    EXPECT_EQ(takeRow + 1, model.rowOfTake(bwTake));
+    EXPECT_EQ(takeRow + 2, model.rowOfImage(rows[3].id));
+    int mainRows = 0;
+    int bwRows = 0;
+    for (int r = 0; r < model.rowCount(); ++r) {
+        const std::int64_t take = model.data(model.index(r), PhotoLibraryModel::TakeIdRole).toLongLong();
+        mainRows += take == mainTake ? 1 : 0;
+        bwRows += take == bwTake ? 1 : 0;
+    }
+    EXPECT_EQ(1, mainRows);
+    EXPECT_EQ(1, bwRows);
 }
 
 TEST_F(PhotoLibraryModelTest, ATakeNamedMainIsNotTheMainTake)

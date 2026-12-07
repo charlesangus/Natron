@@ -139,7 +139,8 @@ public:
 
     // How the free camera looks at its pivot: in perspective, or orthographic along an axis of
     // the stage. Front looks along -Z on a Y-up stage and along +Y on a Z-up one, Right along -X,
-    // and Top down the up axis.
+    // and Top down the up axis. Orthographic looks along the perspective view's angles, as an
+    // orthographic camera looked through does, and stays orthographic when tumbled.
     enum ViewModeEnum {
         eViewModePerspective = 0,
         eViewModeFront,
@@ -147,7 +148,8 @@ public:
         eViewModeRight,
         eViewModeLeft,
         eViewModeTop,
-        eViewModeBottom
+        eViewModeBottom,
+        eViewModeOrthographic
     };
 
     // The camera that is not a prim of the stage: it orbits pivot at distance, azimuth and
@@ -774,6 +776,24 @@ public:
      **/
     bool getViewPose(int width, int height, CameraPose* pose, bool* busy = nullptr) const;
 
+    // The free camera's camera-to-world (a Gf row-major matrix), before an orthographic view
+    // backs its eye off, on a stage whose up axis is Z when zUp is set, else Y.
+    static void freeCameraToWorld(const FreeCamera& camera, bool zUp, double cameraToWorld[16]);
+
+    /**
+     * @brief The free camera that sees what pose sees, turning about the point pivotDepth ahead
+     * of it. It has no roll, so a rolled pose loses its roll. Its elevation is held within the
+     * free camera's limits.
+     **/
+    static FreeCamera freeCameraFromPose(const CameraPose& pose, bool zUp);
+
+    /**
+     * @brief Moves the free camera to the pose of the camera looked through, and stops looking
+     * through that camera. Changes nothing and returns false when the stage is busy. A camera
+     * that cannot be read leaves the free camera where it was.
+     **/
+    bool adoptLookThrough();
+
     // What a framing frames, worked out apart from moving the camera.
     struct FrameBounds {
         double min[3] = { 0., 0., 0. };
@@ -802,7 +822,8 @@ public:
      **/
     void frameSelection();
 
-    // Turns the free camera by degrees, in perspective.
+    // Turns the free camera by degrees, in perspective unless the view is Orthographic. Looking
+    // through a camera, this and pan() and dolly() start from its pose.
     void tumble(double azimuthDegrees, double elevationDegrees);
 
     // Slides the free camera's pivot in the view plane by a pixel delta of a view height pixels high.

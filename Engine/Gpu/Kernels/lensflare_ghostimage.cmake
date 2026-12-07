@@ -1,0 +1,3 @@
+slang_add_kernel(lensflare_ghostimage_transfer Kernels/lensflare_ghostimage.slang ENTRY lensflare_ghostimage_transfer REGISTRY NatronGpu FLAGS -fp-mode precise)
+slang_add_kernel(lensflare_ghostimage_maximum Kernels/lensflare_ghostimage.slang ENTRY lensflare_ghostimage_maximum REGISTRY NatronGpu FLAGS -fp-mode precise)
+slang_add_kernel(lensflare_ghostimage_normalise Kernels/lensflare_ghostimage.slang ENTRY lensflare_ghostimage_normalise REGISTRY NatronGpu FLAGS -fp-mode precise)

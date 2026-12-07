@@ -33,6 +33,7 @@
 #include <functional>
 #include <memory>
 #include <set>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -40,7 +41,10 @@
 
 #include "Native/NativeGpuParity.h"
 
+#include "Engine/Nodes/Generator/LensFlareGhostImage.h"
 #include "Engine/Nodes/Generator/LensFlareGhosts.h"
+#include "Engine/Nodes/Generator/LensFlareRaster.h"
+#include "Engine/Optics/Aperture.h"
 #include "Engine/Optics/Coating.h"
 #include "Engine/Optics/Glass.h"
 #include "Engine/Optics/LensDatabase.h"
@@ -530,6 +534,343 @@ TEST(LensFlareGpu, TriangleWeightsMatchTheCpu)
     EXPECT_GT(survivors, (size_t)0);
     std::printf("[  PARITY  ] dgauss50: %zu ghosts, %zu kept triangles, %zu weights compared\n", grids.size(),
                 survivors, weighed);
+}
+
+namespace {
+
+// The raster's tolerances: a pixel within this fraction of the CPU image's peak, the image's sum within kRasterEnergy.
+constexpr double kRasterPixel = 1e-3;
+constexpr double kRasterEnergy = 0.005;
+// The wireframe's quads match LensFlareRaster's lines only where their snapped ends cross the same pixel centres.
+constexpr double kWireframeEnergy = 0.05;
+constexpr int kRasterSubWavelengths = 2;
+constexpr int kGhostImageSize = 64;
+
+struct RasterCase {
+    const char* name = "";
+    Vec3 direction { 0., 0., 1. };
+    bool supersample = false;
+    bool wireframe = false;
+    bool isolate = false;
+    bool ghostImage = false;
+};
+
+// A smooth ring that dims towards the edge, so the lookup's bilinear weights all show.
+std::vector<float>
+syntheticGhostImage()
+{
+    std::vector<float> pixels((size_t)kGhostImageSize * kGhostImageSize);
+    for (int y = 0; y < kGhostImageSize; ++y) {
+        for (int x = 0; x < kGhostImageSize; ++x) {
+            const double u = (x + 0.5) / kGhostImageSize * 2. - 1.;
+            const double v = (y + 0.5) / kGhostImageSize * 2. - 1.;
+            const double r = std::hypot(u, v);
+            pixels[(size_t)y * kGhostImageSize + x] = (float)(r < 1. ? 0.25 + 0.75 * std::cos(3. * r) * std::cos(3. * r) * (1. - r) : 0.);
+        }
+    }
+
+    return pixels;
+}
+
+// The GPU raster of the default lens's ghosts against LensFlareRaster::rasteriseGhosts of meshes built from the GPU's
+// own traced rays: float32 tracing moves grazing rays by more than a pixel (see kFloatRoundings), which the raster
+// tolerance is not meant to absorb.
+void
+expectRasterParity(gpu::GpuRuntime& vk, const RasterCase& c)
+{
+    SCOPED_TRACE(c.name);
+    Prescription defaultLens;
+    ASSERT_TRUE(Optics::builtinLens("dgauss50", &defaultLens));
+    const TraceSystem single = makeSystem(defaultLens, { LensFlareGhosts::kPreprocessWavelengthNm });
+    std::vector<GhostGrid> grids;
+    ASSERT_TRUE(LensFlareGhosts::preprocessGhosts(
+        single, 0, c.direction, LensFlareGhosts::PreprocessSettings(), 4, std::function<bool()>(), &grids));
+    ASSERT_FALSE(grids.empty());
+    const std::vector<double> traced = Optics::sampleWavelengths(3);
+    const TraceSystem spectral = makeSystem(defaultLens, traced);
+    const LensFlareGhosts::TriangleSettings triangleSettings;
+
+    std::vector<Optics::Rgb> colours;
+    std::string error;
+    ASSERT_TRUE(LensFlareRaster::sampleColours(traced, kRasterSubWavelengths, "D65", Optics::kXyzD65ToRec709,
+                                               Optics::SpectralWhite::Physical, { 1., 1., 1. }, 1., &colours, &error))
+        << error;
+
+    LensFlareRaster::RasterSettings cpuSettings;
+    cpuSettings.format = LensFlareGhosts::FilmFormat { 0., 0., 1920., 1280. };
+    cpuSettings.sensorWidthMm = 36.;
+    cpuSettings.renderScale = 0.5;
+    cpuSettings.window = LensFlareRaster::PixelWindow { 0, 0, 960, 640 };
+    cpuSettings.stopScale = 1.25;
+    cpuSettings.subWavelengths = kRasterSubWavelengths;
+    cpuSettings.supersample = c.supersample;
+    cpuSettings.wireframe = c.wireframe;
+    if (c.isolate) {
+        cpuSettings.isolateGhost = std::max_element(grids.begin(), grids.end(), [](const GhostGrid& a, const GhostGrid& b) {
+                                       return a.meanIntensity < b.meanIntensity;
+                                   })->ghostIndex;
+    }
+    gpu::GpuLensFlareRasterSettings gpuSettings;
+    gpuSettings.format = cpuSettings.format;
+    gpuSettings.sensorWidthMm = cpuSettings.sensorWidthMm;
+    gpuSettings.pixelAspectRatio = cpuSettings.pixelAspectRatio;
+    gpuSettings.renderScale = cpuSettings.renderScale;
+    gpuSettings.windowX1 = cpuSettings.window.x1;
+    gpuSettings.windowY1 = cpuSettings.window.y1;
+    gpuSettings.windowX2 = cpuSettings.window.x2;
+    gpuSettings.windowY2 = cpuSettings.window.y2;
+    gpuSettings.stopScale = cpuSettings.stopScale;
+    gpuSettings.subWavelengths = cpuSettings.subWavelengths;
+    gpuSettings.supersample = cpuSettings.supersample;
+    gpuSettings.wireframe = cpuSettings.wireframe;
+    gpuSettings.isolateGhost = cpuSettings.isolateGhost;
+    const uint32_t samples = gpu::lensFlareSampleCount((uint32_t)traced.size(), kRasterSubWavelengths);
+    ASSERT_EQ((size_t)samples, colours.size());
+
+    const std::vector<float> ghostImage = c.ghostImage ? syntheticGhostImage() : std::vector<float>();
+
+    gpu::GpuLensFlareLensDesc desc;
+    std::string why;
+    ASSERT_TRUE(gpu::describeLensFlareLens(spectral, desc, &why)) << why;
+    std::unique_ptr<gpu::GpuRecordContext> context;
+    gpu::GpuStatus s = gpu::GpuRecordContext::createRaster(vk.registry(), context, &vk.pool(), &vk.pipelines());
+    ASSERT_TRUE(bool(s)) << s.message;
+    gpu::GpuBuffer imageBuffer;
+    if (c.ghostImage) {
+        const std::span<const std::byte> bytes = std::as_bytes(std::span(ghostImage));
+        s = gpu::GpuBuffer::createDeviceLocal(vk.device(), bytes.size(), gpu::kGpuBufferDefaultUsage, imageBuffer);
+        ASSERT_TRUE(bool(s)) << s.message;
+        s = context->updateBuffer(imageBuffer, 0, bytes);
+        ASSERT_TRUE(bool(s)) << s.message;
+    }
+    gpu::GpuLensFlareLens lens;
+    s = gpu::recordLensFlareLens(*context, desc, lens);
+    ASSERT_TRUE(bool(s)) << s.message;
+    gpu::GpuLensFlareTrace trace;
+    s = gpu::recordLensFlareTrace(*context, lens, grids, c.direction, kFStop, trace);
+    ASSERT_TRUE(bool(s)) << s.message;
+    context->computeBarrier();
+    gpu::GpuLensFlareTriangles triangles;
+    s = gpu::recordLensFlareTriangles(*context, trace, triangleSettings, samples, triangles);
+    ASSERT_TRUE(bool(s)) << s.message;
+    context->computeBarrier();
+    std::vector<std::array<double, 3>> gpuColours(colours.begin(), colours.end());
+    gpu::GpuLensFlareRaster raster;
+    s = gpu::recordLensFlareRaster(*context, trace, triangles, c.ghostImage ? &imageBuffer : nullptr, kGhostImageSize,
+                                   kGhostImageSize, gpuColours, gpuSettings, raster);
+    ASSERT_TRUE(bool(s)) << s.message;
+    s = context->submitAndWait();
+    ASSERT_TRUE(bool(s)) << s.message;
+    context.reset();
+
+    const size_t width = (size_t)cpuSettings.window.width();
+    const size_t height = (size_t)cpuSettings.window.height();
+    ASSERT_EQ(raster.width, width);
+    ASSERT_EQ(raster.height, height);
+    std::vector<float> onGpu;
+    ASSERT_TRUE(downloadAll(vk, raster.image, width * height * 4, onGpu));
+    std::vector<gpu::GpuLensFlareRay> rays;
+    ASSERT_TRUE(downloadAll(vk, trace.rays, (size_t)trace.vertexTotal * trace.wavelengthCount, rays));
+
+    std::vector<LensFlareGhosts::GhostMesh> meshes;
+    for (size_t g = 0; g < grids.size(); ++g) {
+        const size_t vertexCount = (size_t)LensFlareGhosts::DiscMesh::vertexCount(grids[g].divisions);
+        std::vector<std::vector<TraceResult>> gpuRays(trace.wavelengthCount);
+        for (size_t w = 0; w < trace.wavelengthCount; ++w) {
+            for (size_t v = 0; v < vertexCount; ++v) {
+                gpuRays[w].push_back(asTraceResult(rays[w * trace.vertexTotal + trace.ghostRecords[g].vertexOffset + v]));
+            }
+        }
+        meshes.push_back(LensFlareGhosts::buildGhostMesh(grids[g], gpuRays, triangleSettings));
+    }
+    LensFlareRaster::GhostImage cpuImage;
+    if (c.ghostImage) {
+        cpuImage = LensFlareRaster::GhostImage { ghostImage.data(), kGhostImageSize, kGhostImageSize };
+    }
+    std::vector<float> cpu(width * height * 3, 0.f);
+    ASSERT_TRUE(LensFlareRaster::rasteriseGhosts(meshes, cpuImage, colours, cpuSettings, 4, std::function<bool()>(),
+                                                 cpu.data()));
+
+    double peak = 0.;
+    double cpuEnergy = 0.;
+    double gpuEnergy = 0.;
+    for (size_t p = 0; p < width * height; ++p) {
+        for (size_t channel = 0; channel < 3; ++channel) {
+            peak = std::max(peak, std::fabs((double)cpu[3 * p + channel]));
+            cpuEnergy += cpu[3 * p + channel];
+            gpuEnergy += onGpu[4 * p + channel];
+        }
+    }
+    ASSERT_GT(peak, 0.);
+    const double energyError = std::fabs(gpuEnergy - cpuEnergy) / std::fabs(cpuEnergy);
+    EXPECT_LE(energyError, c.wireframe ? kWireframeEnergy : kRasterEnergy)
+        << "CPU energy " << cpuEnergy << ", GPU " << gpuEnergy;
+    double worst = 0.;
+    size_t worstPixel = 0;
+    for (size_t p = 0; p < width * height; ++p) {
+        for (size_t channel = 0; channel < 3; ++channel) {
+            const double d = std::fabs((double)onGpu[4 * p + channel] - (double)cpu[3 * p + channel]);
+            if (d > worst) {
+                worst = d;
+                worstPixel = p;
+            }
+        }
+    }
+    if (!c.wireframe) {
+        EXPECT_LE(worst, kRasterPixel * peak) << "pixel (" << worstPixel % width << ", " << worstPixel / width
+                                              << "): CPU " << cpu[3 * worstPixel] << ", GPU " << onGpu[4 * worstPixel];
+    }
+    std::printf("[  PARITY  ] raster %s: %zu ghosts, peak %.6g, worst pixel %.3g of the peak, energy %.3g\n", c.name,
+                grids.size(), peak, worst / peak, energyError);
+}
+
+bool
+canBlendFloat(gpu::GpuRuntime& vk)
+{
+    if (!vk.device().info().rasterFloatBlend) {
+        reportNoGpu("the device cannot blend float colour attachments");
+        return false;
+    }
+
+    return true;
+}
+
+} // namespace
+
+TEST(LensFlareGpu, RasterMatchesTheCpuOnAxis)
+{
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime) || !canBlendFloat(runtime->runtime())) {
+        return;
+    }
+    RasterCase c;
+    c.name = "on axis with a ghost image";
+    c.ghostImage = true;
+    expectRasterParity(runtime->runtime(), c);
+}
+
+TEST(LensFlareGpu, RasterMatchesTheCpuOffAxis)
+{
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime) || !canBlendFloat(runtime->runtime())) {
+        return;
+    }
+    RasterCase c;
+    c.name = "off axis";
+    c.direction = offAxis();
+    expectRasterParity(runtime->runtime(), c);
+}
+
+TEST(LensFlareGpu, RasterMatchesTheCpuSupersampled)
+{
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime) || !canBlendFloat(runtime->runtime())) {
+        return;
+    }
+    RasterCase c;
+    c.name = "supersampled";
+    c.direction = offAxis();
+    c.supersample = true;
+    expectRasterParity(runtime->runtime(), c);
+}
+
+TEST(LensFlareGpu, RasterMatchesTheCpuForAnIsolatedGhost)
+{
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime) || !canBlendFloat(runtime->runtime())) {
+        return;
+    }
+    RasterCase c;
+    c.name = "isolated ghost";
+    c.direction = offAxis();
+    c.isolate = true;
+    c.ghostImage = true;
+    expectRasterParity(runtime->runtime(), c);
+}
+
+TEST(LensFlareGpu, WireframeMatchesTheCpuEnergy)
+{
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime) || !canBlendFloat(runtime->runtime())) {
+        return;
+    }
+    RasterCase c;
+    c.name = "wireframe";
+    c.direction = offAxis();
+    c.wireframe = true;
+    expectRasterParity(runtime->runtime(), c);
+}
+
+TEST(LensFlareGpu, GhostImageMatchesTheCpu)
+{
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    gpu::GpuRuntime& vk = runtime->runtime();
+    LensFlareGhostImage::Settings cpuSettings;
+    cpuSettings.resolution = 1024;
+    std::vector<float> cpu;
+    ASSERT_TRUE(LensFlareGhostImage::renderGhostImage(cpuSettings, 4, std::function<bool()>(), &cpu));
+
+    gpu::GpuLensFlareGhostImageSettings settings;
+    settings.resolution = (uint32_t)cpuSettings.resolution;
+    settings.distance = cpuSettings.distance;
+    settings.vignette = cpuSettings.vignette;
+    settings.wavelengthMetres = LensFlareGhostImage::kWavelengthMetres;
+    settings.windowMetres = LensFlareGhostImage::kWindowMetres;
+    Optics::ApertureFrame frame;
+    frame.width = cpuSettings.resolution;
+    frame.height = cpuSettings.resolution;
+    const std::vector<uint32_t> tables = Optics::buildApertureTables(cpuSettings.aperture, frame, 0, 0);
+    const size_t pixels = (size_t)settings.resolution * settings.resolution;
+    ASSERT_EQ(cpu.size(), pixels);
+
+    gpu::GpuBuffer image;
+    gpu::GpuStatus s = gpu::GpuBuffer::createDeviceLocal(vk.device(), pixels * sizeof(float),
+                                                         gpu::kGpuBufferDefaultUsage, image);
+    ASSERT_TRUE(bool(s)) << s.message;
+    std::unique_ptr<gpu::GpuRecordContext> context;
+    s = vk.newRecordContext(context);
+    ASSERT_TRUE(bool(s)) << s.message;
+    s = gpu::recordLensFlareGhostImage(*context, tables, nullptr, settings, image);
+    ASSERT_TRUE(bool(s)) << s.message;
+    s = context->submitAndWait();
+    ASSERT_TRUE(bool(s)) << s.message;
+    context.reset();
+    std::vector<float> onGpu;
+    ASSERT_TRUE(downloadAll(vk, image, pixels, onGpu));
+
+    double peak = 0.;
+    double worst = 0.;
+    size_t worstPixel = 0;
+    for (size_t i = 0; i < pixels; ++i) {
+        peak = std::max(peak, (double)cpu[i]);
+        const double d = std::fabs((double)onGpu[i] - (double)cpu[i]);
+        if (d > worst) {
+            worst = d;
+            worstPixel = i;
+        }
+    }
+    ASSERT_GT(peak, 0.);
+    EXPECT_LE(worst, 1e-4 * peak) << "pixel (" << worstPixel % settings.resolution << ", "
+                                  << worstPixel / settings.resolution << "): CPU " << cpu[worstPixel] << ", GPU "
+                                  << onGpu[worstPixel];
+    std::printf("[  PARITY  ] ghost image %u^2: worst pixel %.3g of the peak\n", settings.resolution, worst / peak);
+
+    gpu::GpuLensFlareGhostImageCache cache;
+    const std::vector<uint64_t> key = LensFlareGhostImage::cacheKey(cpuSettings);
+    EXPECT_TRUE(cache.find(key) == nullptr);
+    const auto cached = std::make_shared<const gpu::GpuBuffer>(std::move(image));
+    cache.insert(key, cached);
+    EXPECT_TRUE(cache.find(key) == cached);
+    LensFlareGhostImage::Settings farther = cpuSettings;
+    farther.distance = 3.;
+    EXPECT_TRUE(cache.find(LensFlareGhostImage::cacheKey(farther)) == nullptr);
+    EXPECT_EQ(cache.hits(), 1u);
+    EXPECT_EQ(cache.misses(), 2u);
+    cache.clear();
+    EXPECT_EQ(cache.size(), 0u);
 }
 
 #else // NATRON_HAVE_GPU

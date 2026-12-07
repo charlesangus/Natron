@@ -4093,7 +4093,7 @@ TEST_F(USDRenderCyclesDeepTest, DeepMaxSamplesCapsEveryPixel)
 }
 
 // At Cycles' default Deep Working Samples, 16, the deep buffers of a 256x256 frame hold 16 slots of
-// 32 bytes a pixel and its sample count.
+// 32 bytes a pixel, its sample count and its camera path count.
 TEST_F(USDRenderCyclesDeepTest, DeepBuffersAreBoundedByTheWorkingSamples)
 {
     if (!cyclesOrSkip()) {
@@ -4105,7 +4105,7 @@ TEST_F(USDRenderCyclesDeepTest, DeepBuffersAreBoundedByTheWorkingSamples)
     ASSERT_TRUE(result.deep.valid()) << result.deepFailure;
     const std::int64_t pixels = (std::int64_t)size * size;
     EXPECT_GT(result.trace.deepBytes, 0);
-    EXPECT_LE(result.trace.deepBytes, pixels * (16 * 32 + (std::int64_t)sizeof(std::uint32_t)));
+    EXPECT_LE(result.trace.deepBytes, pixels * (16 * 32 + 2 * (std::int64_t)sizeof(std::uint32_t)));
 }
 
 // Forty cards over a pixel, more than its 16 working samples, still flatten to the colour: a path
@@ -4253,6 +4253,75 @@ TEST_F(USDRenderCyclesDeepTest, OpacityOnlyKeepsTheAlphaOfFullInLessMemory)
     EXPECT_LT(opacity.trace.deepBytes, full.trace.deepBytes);
 }
 
+// Opacity Only renders without lighting; a Full render after it on the same engine is lit with the
+// integrator settings it had before, so it matches the Full render before it.
+TEST_F(USDRenderCyclesDeepTest, FullAfterOpacityOnlyMatchesFullBeforeIt)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string path = (tmp.path() + QString::fromUtf8("/deep-lit.usda")).toStdString();
+    {
+        // The cards lit by a distant light from behind the camera, so the colour depends on
+        // direct light.
+        std::string scene = deepCardsScene();
+        ASSERT_GE(scene.size(), (std::size_t)2);
+        scene.insert(scene.size() - 2, "    def DistantLight \"Sun\"\n    {\n        float inputs:intensity = 3\n    }\n");
+        std::ofstream file(path.c_str());
+        file << scene;
+        ASSERT_TRUE((bool)file) << "cannot write " << path;
+    }
+    std::map<std::string, PXR_NS::VtValue> settings = fixedSampling(64);
+    settings["cycles:integrator:use_denoise"] = PXR_NS::VtValue(false);
+    HydraRender::setRendererSettings(kRenderDelegateCyclesId, settings);
+    NodePtr reader;
+    NodePtr node = createGraph(&reader, path.c_str());
+    ASSERT_TRUE(node != nullptr);
+    static const int owner = 0;
+    HydraRender::Request request;
+    ASSERT_TRUE(cyclesRequest(reader, &owner, &request));
+    request.width = kSize;
+    request.height = kSize;
+    HydraRender::Aov deepAov;
+    deepAov.name = CyclesAovs::deepAov();
+    request.aovs.push_back(deepAov);
+
+    std::string error;
+    HydraRender::Result before;
+    ASSERT_TRUE(HydraRender::render(request, &before, &error)) << error;
+    ASSERT_TRUE(before.deep.valid()) << before.deepFailure;
+    const std::uint64_t builds = HydraRender::getEngineBuildCount();
+
+    request.aovs.back().settings[kHydraDeepAovSettingContent] = PXR_NS::VtValue(std::string(kHydraDeepAovContentOpacity));
+    HydraRender::Result opacity;
+    ASSERT_TRUE(HydraRender::render(request, &opacity, &error)) << error;
+    ASSERT_TRUE(opacity.deep.valid()) << opacity.deepFailure;
+    EXPECT_EQ((std::set<std::string> { "A", "Z", "ZBack" }), std::set<std::string>(opacity.deep.channelNames.begin(), opacity.deep.channelNames.end()));
+
+    request.aovs.back().settings.clear();
+    HydraRender::Result after;
+    ASSERT_TRUE(HydraRender::render(request, &after, &error)) << error;
+    ASSERT_TRUE(after.deep.valid()) << after.deepFailure;
+    EXPECT_EQ(builds, HydraRender::getEngineBuildCount());
+    HydraRender::release(&owner);
+
+    const std::size_t pixels = (std::size_t)kSize * kSize;
+    ASSERT_EQ(pixels * 4, before.rgba.size());
+    ASSERT_EQ(pixels * 4, after.rgba.size());
+    // The light reaches the cards, so a render left unlit would differ.
+    const std::size_t centre = pixelIndex(kDeepCentre, kDeepCentre);
+    EXPECT_GT(before.rgba[centre * 4] + before.rgba[centre * 4 + 1] + before.rgba[centre * 4 + 2], 0.05f);
+    const std::size_t differing = differingPixels(after.rgba, before.rgba);
+    EXPECT_LE((double)differing, kDifferingFraction * (double)pixels) << differing << " of " << pixels << " pixels differ from the Full render before Opacity Only";
+    const std::array<double, 4> flatBefore = flattenDeep(before.deep, centre);
+    const std::array<double, 4> flatAfter = flattenDeep(after.deep, centre);
+    for (int c = 0; c < 4; ++c) {
+        EXPECT_NEAR(flatBefore[c], flatAfter[c], kChannelTolerance) << "channel " << c;
+    }
+}
+
 namespace {
 // An absorbing, emitting fog of density 0.5 (it scatters nothing, so lighting plays no part) filling
 // a box over the whole of /World/Cam's view from z = 1 back to z = back, a homogeneous volume.
@@ -4380,11 +4449,12 @@ volumeSamples(const HydraDeepBuffer& deep,
 }
 } // anon namespace
 
-// A fog box is one sample a pixel, from where the camera ray enters it to where it leaves, that
-// flattens to the colour. Its opacity is the box's along the pixel's ray, which crosses the 2 units
-// of fog at a slant away from the centre of the frame: /World/Cam's default 15.2908 mm vertical
-// aperture over its 50 mm focal length spans the square frame, as the render fills it.
-TEST_F(USDRenderCyclesDeepTest, AFogBoxIsASegmentFromItsEntryToItsExit)
+// A fog box's segments in a pixel run without gap or overlap from where the camera ray enters it to
+// where it leaves, and flatten to the colour. Its opacity is the box's along the pixel's ray, which
+// crosses the 2 units of fog at a slant away from the centre of the frame: /World/Cam's default
+// 15.2908 mm vertical aperture over its 50 mm focal length spans the square frame, as the render
+// fills it.
+TEST_F(USDRenderCyclesDeepTest, AFogBoxIsCoveredFromItsEntryToItsExit)
 {
     if (!cyclesOrSkip()) {
         return;
@@ -4398,10 +4468,14 @@ TEST_F(USDRenderCyclesDeepTest, AFogBoxIsASegmentFromItsEntryToItsExit)
 
     const std::size_t pixels = (std::size_t)kSize * kSize;
     for (std::size_t p = 0; p < pixels; ++p) {
-        const std::vector<std::pair<float, float>> segments = volumeSamples(result.deep, z, zBack, p);
-        ASSERT_EQ((std::size_t)1, segments.size()) << "pixel " << p;
-        EXPECT_NEAR(9., segments[0].first, 1e-2) << "pixel " << p;
-        EXPECT_NEAR(11., segments[0].second, 1e-2) << "pixel " << p;
+        std::vector<std::pair<float, float>> segments = volumeSamples(result.deep, z, zBack, p);
+        ASSERT_FALSE(segments.empty()) << "pixel " << p;
+        std::sort(segments.begin(), segments.end());
+        EXPECT_NEAR(9., segments.front().first, 1e-2) << "pixel " << p;
+        EXPECT_NEAR(11., segments.back().second, 1e-2) << "pixel " << p;
+        for (std::size_t s = 1; s < segments.size(); ++s) {
+            EXPECT_NEAR(segments[s - 1].second, segments[s].first, 1e-3) << "pixel " << p << ", segment " << s;
+        }
         const double halfTangent = 15.2908 / (2. * 50.);
         const double tx = (((double)(p % kSize) + 0.5) / kSize * 2. - 1.) * halfTangent;
         const double ty = (((double)(p / kSize) + 0.5) / kSize * 2. - 1.) * halfTangent;
@@ -4410,6 +4484,97 @@ TEST_F(USDRenderCyclesDeepTest, AFogBoxIsASegmentFromItsEntryToItsExit)
     }
     std::string worstPixel;
     EXPECT_LE(flattenError(result, false, &worstPixel), 1e-3) << worstPixel;
+}
+
+// The fog box's uniform density shows in deep as several segments a pixel spread over the box's
+// 2 units of depth, none longer than half of it, each with the opacity of its own length of fog:
+// 1 - exp(-0.5 * length * slant), the slant being the ray's length per unit of depth.
+TEST_F(USDRenderCyclesDeepTest, AUniformFogBoxSpreadsItsSamplesOverItsDepth)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    HydraRender::Result result;
+    ASSERT_TRUE(renderDeepResult(fogBoxScene(-1.), kSize, transparentFilm(), false, &result));
+    ASSERT_TRUE(result.deep.valid()) << result.deepFailure;
+    const int z = deepChannel(result.deep, "Z");
+    const int zBack = deepChannel(result.deep, "ZBack");
+    const int a = deepChannel(result.deep, "A");
+    ASSERT_TRUE(z >= 0 && zBack >= 0 && a >= 0);
+
+    const std::size_t pixels = (std::size_t)kSize * kSize;
+    for (std::size_t p = 0; p < pixels; ++p) {
+        const double halfTangent = 15.2908 / (2. * 50.);
+        const double tx = (((double)(p % kSize) + 0.5) / kSize * 2. - 1.) * halfTangent;
+        const double ty = (((double)(p / kSize) + 0.5) / kSize * 2. - 1.) * halfTangent;
+        const double slant = std::sqrt(1. + tx * tx + ty * ty);
+        const std::uint64_t offset = result.deep.samples->offsets[p];
+        int segments = 0;
+        for (std::uint32_t s = 0; s < result.deep.samples->sampleCounts[p]; ++s) {
+            const double front = result.deep.samples->channels[z][offset + s];
+            const double back = result.deep.samples->channels[zBack][offset + s];
+            if (back <= front + 1e-3) {
+                continue;
+            }
+            ++segments;
+            EXPECT_LE(back - front, 1. + 1e-2) << "pixel " << p << ", segment " << front << " to " << back;
+            EXPECT_NEAR(1. - std::exp(-0.5 * (back - front) * slant), result.deep.samples->channels[a][offset + s], 1e-3)
+                << "pixel " << p << ", segment " << front << " to " << back;
+        }
+        ASSERT_GE(segments, 2) << "pixel " << p << " holds the fog box as " << segments << " segment(s)";
+    }
+}
+
+// The silhouette of an emitting sphere: an edge pixel's samples cover no more than the pixel's
+// colour says is covered, together composite to that coverage, and hold premultiplied colour no
+// brighter than their alpha, since the sphere emits 0.8 and nothing lights it.
+TEST_F(USDRenderCyclesDeepTest, AnEdgePixelsSamplesAddUpToItsCoverage)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    const std::string scene = "#usda 1.0\n(\n    upAxis = \"Y\"\n)\n\ndef Xform \"World\"\n{\n"
+                              "    def Material \"Glow\"\n    {\n"
+                              "        token outputs:surface.connect = </World/Glow/Surface.outputs:surface>\n"
+                              "        def Shader \"Surface\"\n        {\n"
+                              "            uniform token info:id = \"UsdPreviewSurface\"\n"
+                              "            color3f inputs:diffuseColor = (0, 0, 0)\n"
+                              "            color3f inputs:emissiveColor = (0.8, 0.8, 0.8)\n"
+                              "            token outputs:surface\n        }\n    }\n"
+                              "    def Sphere \"Ball\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
+                              "        double radius = 0.9\n"
+                              "        rel material:binding = </World/Glow>\n    }\n"
+                              "    def Camera \"Cam\"\n    {\n        double3 xformOp:translate = (0, 0, 10)\n"
+                              "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n    }\n}\n";
+    HydraRender::Result result;
+    ASSERT_TRUE(renderDeepResult(scene, kSize, transparentFilm(), false, &result));
+    ASSERT_TRUE(result.deep.valid()) << result.deepFailure;
+    const int a = deepChannel(result.deep, "A");
+    const int colour[3] = { deepChannel(result.deep, "R"), deepChannel(result.deep, "G"), deepChannel(result.deep, "B") };
+    ASSERT_TRUE(a >= 0 && colour[0] >= 0 && colour[1] >= 0 && colour[2] >= 0);
+
+    const std::size_t pixels = (std::size_t)kSize * kSize;
+    ASSERT_EQ(pixels * 4, result.rgba.size());
+    int edgePixels = 0;
+    for (std::size_t p = 0; p < pixels; ++p) {
+        const float coverage = result.rgba[p * 4 + 3];
+        if ((coverage < 0.02f) || (coverage > 0.98f)) {
+            continue;
+        }
+        ++edgePixels;
+        const std::uint64_t offset = result.deep.samples->offsets[p];
+        const std::uint32_t count = result.deep.samples->sampleCounts[p];
+        ASSERT_GT(count, 0u) << "pixel " << p << " is " << coverage << " covered";
+        for (std::uint32_t s = 0; s < count; ++s) {
+            const float alpha = result.deep.samples->channels[a][offset + s];
+            EXPECT_LE(alpha, coverage + 1e-3f) << "pixel " << p << ", sample " << s;
+            for (int c = 0; c < 3; ++c) {
+                EXPECT_LE(result.deep.samples->channels[colour[c]][offset + s], alpha + 1e-3f) << "pixel " << p << ", sample " << s << ", channel " << c;
+            }
+        }
+        EXPECT_NEAR(coverage, flattenDeep(result.deep, p)[3], 1e-3) << "pixel " << p;
+    }
+    EXPECT_GT(edgePixels, 20);
 }
 
 // A VDB fog gives segment samples where the camera sees its sphere, within the sphere's depths. The

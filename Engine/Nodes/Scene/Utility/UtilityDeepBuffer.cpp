@@ -59,6 +59,8 @@ channelNamesOf(const std::string& aovName,
 
 // The depths every sample has before its alpha, colour and AOVs.
 const std::size_t kDepthChannels = 2;
+// Below this, what the samples in front leave uncovered shows nothing of the samples behind them.
+const float kMinUncovered = 1e-6f;
 } // anon namespace
 
 std::vector<UtilityDeepAovChannels>
@@ -442,6 +444,11 @@ UtilityDeepBuffer::resolveLocked(const std::atomic<bool>* cancel)
             if (pixelWeight <= 0.f) {
                 continue;
             }
+
+            // The bins hold shares of the pixel, which add; a sample holds its share over what the samples in front
+            // leave uncovered, so that compositing them front to back adds the shares up again.
+            float uncovered = 1.f;
+
             for (std::uint32_t i = 0; i < used; ++i) {
                 const float* bin = _bins.bin(x, y, i);
                 const float weight = bin[kKernelDeepWeightSum];
@@ -451,14 +458,17 @@ UtilityDeepBuffer::resolveLocked(const std::atomic<bool>* cancel)
                 }
 
                 const float* aovData = bin + _bins.baseFloats();
-                const float alpha = bin[kKernelDeepAlpha] / pixelWeight;
+                const float share = bin[kKernelDeepAlpha] / pixelWeight;
+                const float toSample = (uncovered > kMinUncovered) ? 1.f / (pixelWeight * uncovered) : 0.f;
+                const float alpha = std::min(1.f, bin[kKernelDeepAlpha] * toSample);
                 const std::size_t k = static_cast<std::size_t>(count);
 
+                uncovered = std::max(0.f, uncovered - share);
                 z[k] = bin[kKernelDeepZSum] / weight;
                 zback[k] = z[k];
                 scratch[0][k] = alpha;
                 for (std::size_t c = 0; c < colourChannels; ++c) {
-                    scratch[1 + c][k] = bin[kKernelDeepColor + c] / pixelWeight;
+                    scratch[1 + c][k] = bin[kKernelDeepColor + c] * toSample;
                 }
 
                 std::size_t channel = 1 + colourChannels;
@@ -470,13 +480,13 @@ UtilityDeepBuffer::resolveLocked(const std::atomic<bool>* cancel)
 
                         switch (aov.kind) {
                         case UtilityDeepAovChannels::eMean:
-                            value = raw / pixelWeight;
+                            value = raw * toSample;
                             break;
                         case UtilityDeepAovChannels::eClosest:
                             value = raw * alpha;
                             break;
                         case UtilityDeepAovChannels::eColour:
-                            value = raw / pixelWeight;
+                            value = raw * toSample;
                             break;
                         case UtilityDeepAovChannels::eId:
                             // Kept as the bins' int32 bits: a float value would name a neighbouring index past 2^24.

@@ -3162,6 +3162,162 @@ TEST_F(USDRenderMoonRayDeepTest, OpacityOnlyHasOnlyAlphaAndDepthsAndTheCoverageO
     EXPECT_LE(worst, 1e-4);
 }
 
+/**
+ * The deep AOV of request's scene and its flat colour, from one render as USDRender's deep output
+ * asks for them: no flat pixel read, and with opacityOnly only the opacity set. The caller
+ * releases request's owner. False after a gtest failure.
+ **/
+bool
+renderDeepAndColour(HydraRender::Request request,
+                    bool opacityOnly,
+                    HydraRender::Result* result)
+{
+    request.aovs.clear();
+    request.planes = 1u << HydraRender::ePlaneColor;
+    HydraRender::Aov deepAov;
+    deepAov.name = PXR_NS::TfToken("deep");
+    deepAov.settings[kHydraDeepAovSettingFlatUnread] = PXR_NS::VtValue(true);
+    if (opacityOnly) {
+        deepAov.settings[kHydraDeepAovSettingContent] = PXR_NS::VtValue(std::string(kHydraDeepAovContentOpacity));
+    }
+    request.aovs.push_back(deepAov);
+    std::string error;
+    TestWatchdog::setPhase(opacityOnly ? "render opacity only" : "render full");
+    const bool rendered = HydraRender::render(request, result, &error);
+    TestWatchdog::setPhase("test body");
+    EXPECT_TRUE(rendered) << error;
+    if (!rendered) {
+        return false;
+    }
+    EXPECT_TRUE(result->deep.valid()) << (result->deepFailure.empty() ? result->deep.invalidReason() : result->deepFailure);
+    EXPECT_EQ((std::size_t)kSize * kSize * 4, result->rgba.size());
+
+    return result->deep.valid() && (result->rgba.size() == (std::size_t)kSize * kSize * 4);
+}
+
+// Pixel (x, y) of deep, its samples composited front to back, in the order of names; a channel
+// deep lacks is 0.
+std::vector<double>
+flattenedChannels(const HydraDeepBuffer& deep,
+                  int x,
+                  int y,
+                  const std::vector<std::string>& names)
+{
+    std::vector<double> flat(names.size(), 0.);
+    const int alpha = deep.channelIndex("A");
+    if (alpha < 0) {
+        return flat;
+    }
+    const std::uint32_t count = deep.sampleCount((std::uint32_t)x, (std::uint32_t)y);
+    const float* alphas = deep.channel(alpha, (std::uint32_t)x, (std::uint32_t)y);
+    double remaining = 1.;
+    for (std::uint32_t s = 0; s < count; ++s) {
+        for (std::size_t c = 0; c < names.size(); ++c) {
+            const int index = deep.channelIndex(names[c]);
+            if (index >= 0) {
+                flat[c] += remaining * deep.channel(index, (std::uint32_t)x, (std::uint32_t)y)[s];
+            }
+        }
+        remaining *= 1. - alphas[s];
+    }
+
+    return flat;
+}
+
+// Opacity Only draws no light, even in the flat colour rendered beside it, and the delegate it
+// rendered with gives a Full render after it the light, colour and alpha of the one before it.
+TEST_F(USDRenderMoonRayDeepTest, OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string path = writeDeepScene(tmp, "veil-back.usda", deepScene(true, 0.));
+    ASSERT_FALSE(path.empty());
+    NodePtr reader;
+    NodePtr node = createGraph(path.c_str(), &reader);
+    ASSERT_TRUE(node && reader);
+    static const int owner = 0;
+    HydraRender::Request request;
+    ASSERT_TRUE(moonRayRequest(reader, &owner, &request));
+    HydraRender::Result before;
+    HydraRender::Result opacity;
+    HydraRender::Result after;
+    const bool rendered = renderDeepAndColour(request, false, &before) && renderDeepAndColour(request, true, &opacity) && renderDeepAndColour(request, false, &after);
+    HydraRender::release(&owner);
+    ASSERT_TRUE(rendered);
+
+    EXPECT_LT(opacity.deep.channelIndex("R"), 0);
+    // Column 12 of the middle row sees the lit Veil.
+    const std::size_t veil = pixel(kSize / 2, 12) * 4;
+    EXPECT_GT(before.rgba[veil], 0.02f) << "the Veil's red, lit";
+    for (int c = 0; c < 3; ++c) {
+        EXPECT_LE(std::abs(opacity.rgba[veil + c]), 1e-4f) << "channel " << c << " of the Veil under Opacity Only";
+    }
+
+    const std::vector<std::string> rgba = { "R", "G", "B", "A" };
+    double worstDeep = 0.;
+    double worstFlat = 0.;
+    for (int y = 0; y < kSize; ++y) {
+        for (int x = 0; x < kSize; ++x) {
+            const std::vector<double> a = flattenedChannels(before.deep, x, y, rgba);
+            const std::vector<double> b = flattenedChannels(after.deep, x, y, rgba);
+            for (std::size_t c = 0; c < rgba.size(); ++c) {
+                worstDeep = std::max(worstDeep, std::abs(a[c] - b[c]));
+                const std::size_t i = pixel(y, x) * 4 + c;
+                worstFlat = std::max(worstFlat, (double)std::abs(before.rgba[i] - after.rgba[i]));
+            }
+        }
+    }
+    EXPECT_LE(worstDeep, 2e-3) << "the deep frame of the Full render after Opacity Only";
+    EXPECT_LE(worstFlat, 2e-3) << "the flat colour of the Full render after Opacity Only";
+}
+
+// Opacity Only gives fog with a card inside it the coverage Full gives: tracing camera rays alone
+// keeps the volume's transmittance.
+TEST_F(USDRenderMoonRayDeepTest, OpacityOnlyGivesFogTheCoverageOfFull)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string path = writeDeepScene(tmp, "veil-back-fog.usda", deepScene(true, -5.));
+    ASSERT_FALSE(path.empty());
+    NodePtr reader;
+    NodePtr node = createGraph(path.c_str(), &reader);
+    ASSERT_TRUE(node && reader);
+    static const int owner = 0;
+    HydraRender::Request request;
+    ASSERT_TRUE(moonRayRequest(reader, &owner, &request));
+    HydraRender::Result full;
+    HydraRender::Result opacity;
+    const bool rendered = renderDeepAndColour(request, false, &full) && renderDeepAndColour(request, true, &opacity);
+    HydraRender::release(&owner);
+    ASSERT_TRUE(rendered);
+
+    const std::vector<std::string> alpha = { "A" };
+    double worst = 0.;
+    int worstX = 0;
+    int worstY = 0;
+    double least = 1.;
+    for (int y = 0; y < kSize; ++y) {
+        for (int x = 0; x < kSize; ++x) {
+            const double fullAlpha = flattenedChannels(full.deep, x, y, alpha)[0];
+            least = std::min(least, fullAlpha);
+            const double d = std::abs(flattenedChannels(opacity.deep, x, y, alpha)[0] - fullAlpha);
+            if (d > worst) {
+                worst = d;
+                worstX = x;
+                worstY = y;
+            }
+        }
+    }
+    EXPECT_GT(least, 0.) << "a pixel the fog does not cover";
+    EXPECT_LE(worst, 0.01) << "at pixel " << worstX << "," << worstY;
+}
+
 // An opaque card behind the Veil, held out by MoonRay's deep render, keeps what the Veil lets
 // through: the card times one minus the flat render's alpha.
 TEST_F(USDRenderMoonRayDeepTest, ACardBehindAHalfPresenceCardIsHeldOutAsTheFlatRenderSays)

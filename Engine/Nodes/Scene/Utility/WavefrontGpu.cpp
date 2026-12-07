@@ -877,7 +877,8 @@ struct WavefrontGpu::Implementation {
                      WavefrontFilm& film,
                      UtilityRenderBuffer* deviceColor,
                      UtilityDeviceAovs* deviceAovs,
-                     std::uint32_t& deepest);
+                     std::uint32_t& deepest,
+                     std::uint64_t& shadowRaysTraced);
     void learnSubmitWork(std::uint64_t work,
                          std::uint64_t ns);
     std::uint64_t submitWorkFor(const WavefrontFrame& frame) const;
@@ -2069,7 +2070,7 @@ WavefrontGpu::Implementation::batchBytesPerRay(const WavefrontFrame& frame,
     const bool transmission = shadeTables.hasTransmission();
     const bool resolveShadows = holes || transmission;
     const std::uint32_t limit = wavefrontBounceLimit(frame, transmission || deep);
-    const std::uint64_t lights = std::min<std::uint64_t>(shadeTables.lightCount(), kLightBatch);
+    const std::uint64_t lights = (deep && deep->opacityOnly()) ? 0 : std::min<std::uint64_t>(shadeTables.lightCount(), kLightBatch);
     const std::uint64_t resolve = kRayArrays * f + 2 * kHitArrays * f;
     // The rays, weights, hits, hit ids, colours, depths, prim and instance ids, the visibility buffer, and the AOVs
     // with the light group planes, a Cryptomatte level's id among them; its ranks are kept on the host.
@@ -2458,7 +2459,8 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
                                           WavefrontFilm& film,
                                           UtilityRenderBuffer* deviceColor,
                                           UtilityDeviceAovs* deviceAovs,
-                                          std::uint32_t& deepest)
+                                          std::uint32_t& deepest,
+                                          std::uint64_t& shadowRaysTraced)
 {
     const std::size_t count = static_cast<std::size_t>(rect.width) * rect.height;
     const std::array<std::uint32_t, 3> threads = { static_cast<std::uint32_t>(count), 1, 1 };
@@ -2467,6 +2469,8 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
     const WavefrontDeepBins* deepBins = deepBinsOf(film);
     // The ids are not among aovOut's AOVs, so a deep frame that carries them has the shading write them after its planes.
     const bool deepIds = deepBins && (wanted.has(UtilityAov::PrimId) || wanted.has(UtilityAov::InstanceId));
+    // Opacity is all the camera rays find, so no light is sampled and no path bounces.
+    const bool opacityOnly = deepBins && deepBins->opacityOnly();
 
     aovs.mask &= wavefrontProducedAovs().mask;
 
@@ -2689,7 +2693,7 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
         }
     }
 
-    const std::uint32_t lightCount = shadeTables.lightCount();
+    const std::uint32_t lightCount = opacityOnly ? 0u : shadeTables.lightCount();
     const std::uint64_t bindable = std::min(rec.ctx().maxScratchBytes(), rec.ctx().maxStorageBufferBytes()) / (kRayArrays * sizeof(float));
     const std::uint32_t batch = untraced ? 0u : static_cast<std::uint32_t>(std::min<std::uint64_t>({ lightCount, kLightBatch, std::max<std::uint64_t>(1, bindable / count) }));
     const std::size_t shadowCount = count * batch;
@@ -2747,6 +2751,7 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
     shadeParams.aovLayout[2] = lightGroups > 0 ? groupPlaneValues.back() : kKernelNoLightGroup;
     shadeParams.aovLayout[3] = deepIds ? 1u : 0u;
     shadeParams.deep[0] = deepBins ? 1u : 0u;
+    shadeParams.deep[1] = opacityOnly ? 1u : 0u;
 
     const auto shadeBindingsOf = [&](const gpu::GpuBuffer& bounceRays,
                                      const gpu::GpuBuffer& bounceValues,
@@ -2817,6 +2822,7 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
             if (!rec.reserve(shadowCount)) {
                 return false;
             }
+            shadowRaysTraced += shadowCount;
             if (resolveShadows) {
                 KernelResolveParams shadowParams = resolveParams;
 
@@ -3283,7 +3289,7 @@ WavefrontGpu::render(const UtilityScene::Snapshot& snapshot,
     imp.sceneFailed = false;
     imp.submissions = 0;
     imp.untraced = false;
-    resetBouncesTraced();
+    resetTraceCounts();
     if (!imp.usable) {
         imp.outcome = imp.unusable;
 
@@ -3465,11 +3471,13 @@ WavefrontGpu::render(const UtilityScene::Snapshot& snapshot,
         rect.width = window.width;
         rect.height = static_cast<int>(rows);
         std::uint32_t deepest = 0;
+        std::uint64_t shadowRays = 0;
 
-        if (!imp.renderBatch(frame, rect, rec, film, deviceColor, deviceAovs, deepest)) {
+        if (!imp.renderBatch(frame, rect, rec, film, deviceColor, deviceAovs, deepest, shadowRays)) {
             return false;
         }
         noteBounceTraced(deepest);
+        noteShadowRaysTraced(shadowRays);
         row += rect.height;
     }
     if (deviceAovs) {

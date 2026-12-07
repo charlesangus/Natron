@@ -409,6 +409,13 @@ struct WavefrontDeepBins {
     // The floats of colour each bin keeps: kKernelDeepColorFloats, or 0 for bins that hold opacity only.
     std::uint32_t colorFloats = kKernelDeepColorFloats;
 
+    // Whether the bins hold opacity only, which the camera rays decide alone: an executor then samples no lights and
+    // follows no bounce, its rays going on only through the surfaces that let them.
+    bool opacityOnly() const
+    {
+        return colorFloats == 0;
+    }
+
     // Where a bin's AOV floats start.
     std::size_t baseFloats() const
     {
@@ -557,6 +564,12 @@ public:
         return _bouncesTraced.load(std::memory_order_relaxed);
     }
 
+    // The shadow rays the last render() traced, one per light sample.
+    std::uint64_t shadowRaysTraced() const
+    {
+        return _shadowRaysTraced.load(std::memory_order_relaxed);
+    }
+
     /**
      * @brief The scene at the ends of the shutter's segments, as UtilityScene::atShutter() takes it. The last
      * one is kept and given again for the same scene version and shutter, since taking it walks every moving
@@ -576,9 +589,16 @@ public:
     }
 
 protected:
-    void resetBouncesTraced()
+    // Starts bouncesTraced() and shadowRaysTraced() over for a render().
+    void resetTraceCounts()
     {
         _bouncesTraced.store(0, std::memory_order_relaxed);
+        _shadowRaysTraced.store(0, std::memory_order_relaxed);
+    }
+
+    void noteShadowRaysTraced(std::uint64_t count)
+    {
+        _shadowRaysTraced.fetch_add(count, std::memory_order_relaxed);
     }
 
     void noteBounceTraced(std::uint32_t bounce)
@@ -591,6 +611,7 @@ protected:
 
 private:
     std::atomic<std::uint32_t> _bouncesTraced { 0 };
+    std::atomic<std::uint64_t> _shadowRaysTraced { 0 };
     bool _shutterKept = false;
     std::uint64_t _shutterVersion = 0;
     double _shutterOpen = 0.;

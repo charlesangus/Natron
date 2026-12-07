@@ -38,6 +38,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -57,6 +58,7 @@
 #include "Engine/Nodes/Scene/Utility/UtilityAovs.h"
 #include "Engine/Nodes/Scene/Utility/UtilityDeepBuffer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityKernels.h"
+#include "Engine/Nodes/Scene/Utility/UtilityLight.h"
 #include "Engine/Nodes/Scene/Utility/UtilityMaterial.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderBuffer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderPass.h"
@@ -136,12 +138,13 @@ public:
         return static_cast<std::uint32_t>(_bins.pixel(x, y)[kKernelDeepBinsUsed]);
     }
 
-    // The share of the pixel's samples the bin covers.
+    // The alpha of the bin as its deep sample holds it: the share of the pixel it covers over what the bins in front
+    // leave uncovered.
     float alpha(std::uint32_t x,
                 std::uint32_t y,
                 std::uint32_t bin) const
     {
-        return _bins.bin(x, y, bin)[kKernelDeepAlpha] / _bins.pixel(x, y)[kKernelDeepPixelWeight];
+        return _bins.bin(x, y, bin)[kKernelDeepAlpha] / (_bins.pixel(x, y)[kKernelDeepPixelWeight] * uncovered(x, y, bin));
     }
 
     float depth(std::uint32_t x,
@@ -157,18 +160,18 @@ public:
               std::uint32_t y,
               std::uint32_t bin) const
     {
-        return _bins.bin(x, y, bin)[kKernelDeepColor] / _bins.pixel(x, y)[kKernelDeepPixelWeight];
+        return _bins.bin(x, y, bin)[kKernelDeepColor] / (_bins.pixel(x, y)[kKernelDeepPixelWeight] * uncovered(x, y, bin));
     }
 
     // component of aov in the bin as a deep sample holds it: summed over the fragments premultiplied by their alpha,
-    // as the colour is, per the pixel's weight.
+    // as the colour is, and scaled as the sample's colour is.
     float aovSum(std::uint32_t x,
                  std::uint32_t y,
                  std::uint32_t bin,
                  UtilityAov aov,
                  std::uint32_t component) const
     {
-        return _bins.bin(x, y, bin)[_bins.baseFloats() + aovOffset(aov) + component] / _bins.pixel(x, y)[kKernelDeepPixelWeight];
+        return _bins.bin(x, y, bin)[_bins.baseFloats() + aovOffset(aov) + component] / (_bins.pixel(x, y)[kKernelDeepPixelWeight] * uncovered(x, y, bin));
     }
 
     // An id AOV of the bin, which the bin keeps as the bits of an int.
@@ -185,6 +188,20 @@ public:
     }
 
 private:
+    // What the bins in front of bin leave uncovered of the pixel, their shares taken away.
+    float uncovered(std::uint32_t x,
+                    std::uint32_t y,
+                    std::uint32_t bin) const
+    {
+        float left = 1.f;
+
+        for (std::uint32_t front = 0; front < bin; ++front) {
+            left -= _bins.bin(x, y, front)[kKernelDeepAlpha] / _bins.pixel(x, y)[kKernelDeepPixelWeight];
+        }
+
+        return left;
+    }
+
     std::size_t aovOffset(UtilityAov aov) const
     {
         return kernelDataAovStart(wavefrontDeepAovs(_aovs), static_cast<std::uint32_t>(utilityAovIndex(aov)));
@@ -285,6 +302,36 @@ protected:
         _scene.setMaterialId(id, SdfPath(material));
     }
 
+    // A red emitting card at the given opacity, through the camera's whole view, turned about the y axis so that its
+    // depth grows by slope with every unit to the right.
+    void addSlantedCard(const std::string& name,
+                        float opacity,
+                        float slope)
+    {
+        UtilityMaterialDesc desc;
+
+        desc.diffuseColor = GfVec3f(0.f);
+        desc.emissiveColor = GfVec3f(1.f, 0.f, 0.f);
+        desc.metallic = 1.f;
+        desc.roughness = 0.f;
+        desc.opacity = opacity;
+        desc.ior = 1.f;
+
+        const std::string material = "/Materials/" + name;
+        const UtilityScene::GeometryId id = _scene.addGeometry(SdfPath("/" + name), _nextPrimId++);
+        const float halfWidth = 3.f;
+        const float halfHeight = 100.f;
+        const float edge = slope * halfWidth;
+
+        _scene.setMaterial(SdfPath(material), std::make_shared<const UtilityMaterialDesc>(desc));
+        _scene.setTopology(id,
+                           VtVec3fArray { GfVec3f(-halfWidth, -halfHeight, edge), GfVec3f(halfWidth, -halfHeight, -edge), GfVec3f(halfWidth, halfHeight, -edge), GfVec3f(-halfWidth, halfHeight, edge) },
+                           VtVec3iArray { GfVec3i(0, 1, 2), GfVec3i(0, 2, 3) });
+        _scene.setColors(id, UtilityScene::eColorBindingConstant, VtVec4fArray { GfVec4f(1.f, 1.f, 1.f, 1.f) });
+        _scene.setInstances(id, { GfMatrix4d(1.) });
+        _scene.setMaterialId(id, SdfPath(material));
+    }
+
     WavefrontFrame makeFrame(int sampleIndex = 0) const
     {
         GfFrustum camera;
@@ -298,7 +345,7 @@ protected:
         frame.projection = camera.ComputeProjectionMatrix();
         frame.window.width = kSize;
         frame.window.height = kSize;
-        frame.sampling.samplesPerSide = 1;
+        frame.sampling.samplesPerSide = _samplesPerSide;
         frame.sampling.filter = eKernelPixelFilterBox;
         frame.sampling.filterWidth = 1.f;
         frame.sampling.seed = 11;
@@ -346,6 +393,25 @@ protected:
         }
 #endif
         EXPECT_TRUE(wavefrontDrawSamples(*executor, _scene.snapshot(), makeFrame(), WavefrontMotion(), film, stop, 2, std::function<void(std::size_t)>()));
+    }
+
+    // Draws the film as drawFilm() does, and gives the deepest bounce and the shadow rays its last render() traced.
+    void drawFilmTracing(WavefrontFilm& film,
+                         std::uint32_t* bounces,
+                         std::uint64_t* shadowRays)
+    {
+        const std::atomic<bool> stop(false);
+        WavefrontCpu cpu;
+        WavefrontExecutor* executor = &cpu;
+
+#ifdef NATRON_HAVE_GPU
+        if (GetParam() == Backend::Gpu) {
+            executor = _gpu.get();
+        }
+#endif
+        EXPECT_TRUE(wavefrontDrawSamples(*executor, _scene.snapshot(), makeFrame(), WavefrontMotion(), film, stop, 2, std::function<void(std::size_t)>()));
+        *bounces = executor->bouncesTraced();
+        *shadowRays = executor->shadowRaysTraced();
     }
 
     struct Rendered {
@@ -405,8 +471,15 @@ protected:
         return out;
     }
 
+    // Renders a slanted card at the opacity with sixteen samples a pixel, at a merge distance smaller than the depths
+    // between its samples and at one larger than its depth across a pixel, and checks that both flatten alike and to
+    // the flat colour.
+    void expectSlantedCardFlattensAlike(float opacity);
+
     UtilityScene _scene;
     int _nextPrimId = 1;
+    // The samples on each side of a pixel that drawFilm() draws.
+    int _samplesPerSide = 1;
 
 private:
     bool _available = false;
@@ -624,6 +697,83 @@ TEST_P(NatronUtilityDeep, AnOpacityOnlyFrameResolvesToAlphaAndDepthAlone)
     }
 }
 
+// Opacity only needs nothing past where the camera rays stop: no light is sampled and nothing bounces off the mirror,
+// while the samples keep the alpha and depth a full frame gives them.
+TEST_P(NatronUtilityDeep, AnOpacityOnlyFrameTracesCameraRaysAlone)
+{
+    if (!available()) {
+        return;
+    }
+    UtilityLightDesc sun;
+
+    sun.type = UtilityLightDesc::eTypeDistant;
+    sun.angleDegrees = 0.f;
+    _scene.setLight(SdfPath("/Sun"), std::make_shared<const UtilityLightDesc>(sun));
+    addCard("Near", 0., 0.5f);
+    addCard("Mirror", -5., 1.f, true);
+
+    UtilityDeepSettings full;
+
+    full.compaction.mergeDistance = 0.f;
+
+    UtilityDeepSettings opacity = full;
+
+    opacity.opacityOnly = true;
+
+    UtilityDeepBuffer fullBuffer(SdfPath("/aov_deep_full"));
+    UtilityDeepBuffer opacityBuffer(SdfPath("/aov_deep_opacity"));
+
+    ASSERT_TRUE(fullBuffer.Allocate(GfVec3i(kSize, kSize, 1), HdFormatFloat32Vec4, false));
+    ASSERT_TRUE(opacityBuffer.Allocate(GfVec3i(kSize, kSize, 1), HdFormatFloat32Vec4, false));
+
+    UtilityDeepFilm fullFilm(fullBuffer, wavefrontBaseAovs(), std::string(), full);
+    UtilityDeepFilm opacityFilm(opacityBuffer, wavefrontBaseAovs(), std::string(), opacity);
+    std::uint32_t fullBounces = 0;
+    std::uint64_t fullShadowRays = 0;
+    std::uint32_t opacityBounces = 0;
+    std::uint64_t opacityShadowRays = 0;
+
+    drawFilmTracing(fullFilm, &fullBounces, &fullShadowRays);
+    drawFilmTracing(opacityFilm, &opacityBounces, &opacityShadowRays);
+
+    // The full frame lights both cards and follows the mirror's reflection past the chain through the near card.
+    EXPECT_GT(fullShadowRays, 0u);
+    EXPECT_GE(fullBounces, 2u);
+    // The opacity frame only goes on through the near card to the mirror, which ends it.
+    EXPECT_EQ(0u, opacityShadowRays);
+    EXPECT_EQ(1u, opacityBounces);
+
+    const VtValue fullResource = fullBuffer.GetResource(false);
+    const VtValue opacityResource = opacityBuffer.GetResource(false);
+
+    ASSERT_TRUE(fullResource.IsHolding<HydraDeepBuffer>());
+    ASSERT_TRUE(opacityResource.IsHolding<HydraDeepBuffer>());
+
+    const HydraDeepBuffer fullDeep = fullResource.UncheckedGet<HydraDeepBuffer>();
+    const HydraDeepBuffer opacityDeep = opacityResource.UncheckedGet<HydraDeepBuffer>();
+
+    ASSERT_TRUE(fullDeep.valid());
+    ASSERT_TRUE(opacityDeep.valid());
+    EXPECT_TRUE(opacityDeep.opacityOnly());
+    for (const char* name : { "Z", "ZBack", "A" }) {
+        const int fullIndex = fullDeep.channelIndex(name);
+        const int opacityIndex = opacityDeep.channelIndex(name);
+
+        ASSERT_GE(fullIndex, 0) << name;
+        ASSERT_GE(opacityIndex, 0) << name;
+        for (std::uint32_t y = 0; y < kSize; ++y) {
+            for (std::uint32_t x = 0; x < kSize; ++x) {
+                ASSERT_EQ(2u, fullDeep.sampleCount(x, y)) << x << ", " << y;
+                ASSERT_EQ(fullDeep.sampleCount(x, y), opacityDeep.sampleCount(x, y)) << x << ", " << y;
+                for (std::uint32_t sample = 0; sample < 2; ++sample) {
+                    EXPECT_NEAR(fullDeep.channel(fullIndex, x, y)[sample], opacityDeep.channel(opacityIndex, x, y)[sample], kTolerance)
+                        << name << " of sample " << sample << " at " << x << ", " << y;
+                }
+            }
+        }
+    }
+}
+
 TEST_P(NatronUtilityDeep, EverySampleCarriesTheBoundNormalAndPrimId)
 {
     if (!available()) {
@@ -835,6 +985,86 @@ TEST_P(NatronUtilityDeep, TheResolvedBufferFlattensToTheFlatColourWithCompaction
             }
         }
     }
+}
+
+namespace {
+// The variance of the flattened channel over every pixel of the film.
+double
+flattenedVariance(const HydraDeepBuffer& deep,
+                  int channel)
+{
+    double sum = 0.;
+    double squares = 0.;
+
+    for (std::uint32_t y = 0; y < kSize; ++y) {
+        for (std::uint32_t x = 0; x < kSize; ++x) {
+            const double value = flatten(deep, x, y)[channel];
+
+            sum += value;
+            squares += value * value;
+        }
+    }
+
+    const double count = double(kSize) * kSize;
+    const double mean = sum / count;
+
+    return std::max(0., squares / count - mean * mean);
+}
+
+void
+NatronUtilityDeep::expectSlantedCardFlattensAlike(float opacity)
+{
+    _samplesPerSide = 4;
+    addSlantedCard("Card", opacity, 1.f);
+
+    UtilityDeepSettings close = compactionOff();
+    UtilityDeepSettings far = compactionOff();
+
+    close.compaction.mergeDistance = 0.0005f;
+    far.compaction.mergeDistance = 10.f;
+
+    const Rendered split = renderColorAndDeep(true, close);
+    const Rendered merged = renderColorAndDeep(true, far);
+
+    ASSERT_TRUE(split.deep.valid());
+    ASSERT_TRUE(merged.deep.valid());
+    ASSERT_EQ(static_cast<std::size_t>(kSize * kSize), split.color.size());
+    for (std::uint32_t y = 0; y < kSize; ++y) {
+        for (std::uint32_t x = 0; x < kSize; ++x) {
+            const GfVec4f flatSplit = flatten(split.deep, x, y);
+            const GfVec4f flatMerged = flatten(merged.deep, x, y);
+            const GfVec4f expected = split.color[std::size_t(y) * kSize + x];
+
+            // The pixel's samples lie further apart in depth than the small distance, so they stay apart.
+            EXPECT_GT(split.deep.sampleCount(x, y), 1u) << x << ", " << y;
+            EXPECT_EQ(1u, merged.deep.sampleCount(x, y)) << x << ", " << y;
+            EXPECT_NEAR(opacity, expected[3], 1e-3f) << x << ", " << y;
+            for (int c = 0; c < 4; ++c) {
+                EXPECT_NEAR(flatMerged[c], flatSplit[c], 1e-3f) << "channel " << c << " of pixel " << x << ", " << y;
+                EXPECT_NEAR(expected[c], flatSplit[c], 1e-3f) << "channel " << c << " of pixel " << x << ", " << y;
+            }
+        }
+    }
+    for (int c : { 0, 3 }) {
+        EXPECT_LE(flattenedVariance(split.deep, c), flattenedVariance(merged.deep, c) + 1e-6) << "channel " << c;
+    }
+}
+} // anon namespace
+
+TEST_P(NatronUtilityDeep, AnOpaqueSlantedCardFlattensTheSameAtAnyMergeDistance)
+{
+    if (!available()) {
+        return;
+    }
+    expectSlantedCardFlattensAlike(1.f);
+}
+
+TEST_P(NatronUtilityDeep, AHalfOpaqueSlantedCardFlattensTheSameAtAnyMergeDistance)
+{
+    if (!available()) {
+        return;
+    }
+    expectSlantedCardFlattensAlike(0.5f);
 }
 
 TEST_P(NatronUtilityDeep, MaxSamplesTwoCapsEveryPixel)

@@ -17,7 +17,9 @@ import AovData;
 // bounce writes at its path's pixel; the light group planes after the AOVs; the plane emission and
 // surfaces that show themselves go to, or kNoLightGroup; when aovLayout.w is nonzero, the primId and instanceId of each hit follow
 // those planes, a float of each per camera ray. deep.x: nonzero for a deep frame, whose camera rays go on
-// through the surfaces that do not end them, each hit being a fragment DeepBins.slang records.
+// through the surfaces that do not end them, each hit being a fragment DeepBins.slang records. deep.y:
+// nonzero for a deep frame of opacity only, whose camera rays sample no lights and bounce off nothing,
+// going on only through the surfaces that do not end them.
 struct ShadeParams
 {
     float4 projection;
@@ -156,6 +158,12 @@ uint lobeOf(PathState path)
 bool onDeepChain(PathState path)
 {
     return params.deep.x != 0 && (path.counters.y >> kDeepSlotShift) == 0;
+}
+
+// Whether the frame is a deep one of opacity only, which needs nothing past where its camera rays stop.
+bool opacityOnly()
+{
+    return params.deep.x != 0 && params.deep.y != 0;
 }
 
 // Every bounce draws its own light samples and directions.
@@ -849,11 +857,16 @@ void utilityShadeSurface(uint3 id : SV_DispatchThreadID)
 
         const float3 radiance = surface.emissiveColor;
         shaded = float4(radiance * opacity, opacity);
-        sampleLights(id.x, path, instance, surface, worldPosition, geometric, -direction);
+        if (opacityOnly())
+            writeNoShadows(id.x, path);
+        else
+            sampleLights(id.x, path, instance, surface, worldPosition, geometric, -direction);
         if (writesContinuations()) {
             // A surface that is neither opaque nor bends light is one the camera ray goes on through.
             if (onDeepChain(path) && saturate(surface.opacity) < 1.0 && !refracts(surface))
                 continueDeepChain(id.x, path, worldPosition, direction, geometric);
+            else if (opacityOnly())
+                endPath(id.x, path);
             else
                 continuePath(id.x, path, surface, worldPosition, direction, geometric, dot(outward, direction) < 0.0);
         }

@@ -58,14 +58,19 @@ struct DeepBinsParams
 [[vk::binding(11, 0)]] RWStructuredBuffer<float4> colorTotal;
 [[vk::push_constant]] ConstantBuffer<DeepBinsParams> params;
 
-// The header: the weight of every sample of the pixel, misses included, which the bins' weights are shares of, and
-// the number of bins in use, kept in front-to-back order of their mean depth.
-static const uint kHeaderFloats = 2;
-// A bin: the sums over its fragments of weight times depth and of weight and alpha; the tag of the last pixel sample
-// to add to it and the alpha that sample has given it; then weight times each premultiplied colour channel, which an
-// opacity-only frame leaves out (colorFloats is 0). Then the AOVs: a weighted sum for every one that is not in
-// closestAovs, premultiplied by the fragment's alpha unless it is a lighting AOV, which comes premultiplied like the
-// colour; for those in closestAovs the value of the fragment that covered most of the bin.
+// The header: the weight of every sample of the pixel, misses included, which the bins' weights are shares of; the
+// number of bins in use, kept in front-to-back order of their mean depth; and the transmittance, through the
+// fragments of the pixel's current sample, in front of the latest of them.
+static const uint kHeaderFloats = 3;
+static const uint kHeaderShown = 2;
+// A bin: the sums over its fragments of weight times depth, of weight, and of weight times the alpha the fragment
+// shows (its alpha times the transmittance of its sample's fragments in front of it); the tag of the last pixel
+// sample to add to it and the alpha that sample's own fragments in it have, composited over one another; then weight
+// times each premultiplied colour channel as shown, which an opacity-only frame leaves out (colorFloats is 0). Then
+// the AOVs: a weighted sum as shown for every one that is not in closestAovs, premultiplied by the fragment's alpha
+// unless it is a lighting AOV, which comes premultiplied like the colour; for those in closestAovs the value of the
+// fragment that showed most in the bin. Every sum is a share of the pixel, so bins add, whichever fragments they
+// hold, and the shares of all the bins add up to the pixel's flat colour.
 static const uint kBaseFloats = 5;
 static const uint kZSum = 0;
 static const uint kWeightSum = 1;
@@ -196,8 +201,7 @@ void addAovs(uint at, uint pixel, float colourShare, float alphaShare, bool heav
     }
 }
 
-// keep scales what the back bin adds to the summed AOVs, as it does to its colour.
-void mergeAovs(uint front, uint back, bool heavier, float keep)
+void mergeAovs(uint front, uint back, bool heavier)
 {
     for (uint aov = 0; aov < 32; ++aov) {
         if (!aovWanted(params.binAovs, aov))
@@ -209,14 +213,14 @@ void mergeAovs(uint front, uint back, bool heavier, float keep)
 
         for (uint c = 0; c < components; ++c) {
             if (!closest)
-                bins[front + offset + c] += keep * bins[back + offset + c];
+                bins[front + offset + c] += bins[back + offset + c];
             else if (heavier)
                 bins[front + offset + c] = bins[back + offset + c];
         }
     }
     for (uint group = 0; group < params.lightGroups; ++group) {
         for (uint c = 0; c < 3; ++c)
-            bins[lightGroupTarget(front, group) + c] += keep * bins[lightGroupTarget(back, group) + c];
+            bins[lightGroupTarget(front, group) + c] += bins[lightGroupTarget(back, group) + c];
     }
 }
 
@@ -246,70 +250,79 @@ void takeLighting(uint at, uint pixel, float weight, bool keep)
     }
 }
 
-void startBin(uint at, uint pixel, float z, float3 color, float alpha, float weight, float tag)
+// The transmittance through the fragments the pixel's sample tag has added so far, which all lie in front of the
+// next one: each bin the sample reached lets through what its fragments of the sample leave uncovered.
+float sampleTransmittance(uint pixelStart, float tag)
+{
+    const uint used = uint(bins[pixelStart + 1]);
+    float shown = 1.0;
+
+    for (uint i = 0; i < used; ++i) {
+        const uint at = binAt(pixelStart, i);
+
+        if (bins[at + kTag] == tag)
+            shown *= 1.0 - bins[at + kSampleAlpha];
+    }
+
+    return max(0.0, shown);
+}
+
+// shown: the transmittance of the fragment's sample in front of it, which scales all it adds to the bin.
+void startBin(uint at, uint pixel, float z, float3 color, float alpha, float weight, float tag, float shown)
 {
     bins[at + kZSum] = weight * z;
     bins[at + kWeightSum] = weight;
-    bins[at + kAlpha] = weight * alpha;
+    bins[at + kAlpha] = weight * alpha * shown;
     bins[at + kTag] = tag;
     bins[at + kSampleAlpha] = alpha;
-    setColour(at, weight * color);
-    startAovs(at, pixel, weight, weight * alpha);
+    setColour(at, weight * shown * color);
+    startAovs(at, pixel, weight * shown, weight * alpha * shown);
 }
 
-// Within one pixel sample the fragments are in front-to-back order of arrival, so a fragment landing in a bin that
-// holds the sample already is composited behind it: alpha, colour and the premultiplied AOVs all take the
-// transmittance of what is in front, which keeps the bin flattening like the fragments did. Across samples the
-// bin's sums are plain weighted additions.
-void mergeFragment(uint at, uint pixel, float z, float3 color, float alpha, float weight, float tag)
+// A fragment adds what it shows through its sample's fragments in front of it, in this bin or any other, so the bin
+// holds the same share of the pixel however the fragments were binned.
+void mergeFragment(uint at, uint pixel, float z, float3 color, float alpha, float weight, float tag, float shown)
 {
-    float transmittance = 1.0;
-
     if (bins[at + kTag] == tag) {
-        transmittance = 1.0 - bins[at + kSampleAlpha];
-        bins[at + kSampleAlpha] += alpha * transmittance;
+        bins[at + kSampleAlpha] += alpha * (1.0 - bins[at + kSampleAlpha]);
     } else {
         bins[at + kTag] = tag;
         bins[at + kSampleAlpha] = alpha;
     }
 
-    const float added = alpha * transmittance;
+    const float added = weight * alpha * shown;
 
-    addAovs(at, pixel, weight * transmittance, weight * added, weight * added > bins[at + kAlpha]);
+    addAovs(at, pixel, weight * shown, added, added > bins[at + kAlpha]);
     bins[at + kZSum] += weight * z;
     bins[at + kWeightSum] += weight;
-    addColour(at, color, weight * transmittance);
-    bins[at + kAlpha] += weight * added;
+    addColour(at, color, weight * shown);
+    bins[at + kAlpha] += added;
 }
 
-// Where both bins hold the pixel sample now being added, the back one's share of it lies behind the front one's
-// and loses the front's alpha of it. The bins keep no per-sample parts, so that share is taken as proportional to
-// the back bin's alpha, which is exact when the sample is all the back bin holds.
-void mergeBins(uint front, uint back, float tag, float weight)
+// The bins' shares add. Where both hold the pixel sample now being added, the merged bin covers what either covered
+// of it, which keeps the transmittance of the sample's fragments the same.
+void mergeBins(uint front, uint back, float tag)
 {
     const bool frontNow = bins[front + kTag] == tag;
     const bool backNow = bins[back + kTag] == tag;
-    float keep = 1.0;
 
     if (frontNow && backNow) {
         const float a = bins[front + kSampleAlpha];
         const float b = bins[back + kSampleAlpha];
 
-        if (bins[back + kAlpha] > 0.0)
-            keep = 1.0 - a * min(1.0, weight * b / bins[back + kAlpha]);
         bins[front + kSampleAlpha] = a + b * (1.0 - a);
     } else if (backNow) {
         bins[front + kTag] = tag;
         bins[front + kSampleAlpha] = bins[back + kSampleAlpha];
     }
-    mergeAovs(front, back, bins[back + kAlpha] > bins[front + kAlpha], keep);
+    mergeAovs(front, back, bins[back + kAlpha] > bins[front + kAlpha]);
     bins[front + kZSum] += bins[back + kZSum];
     bins[front + kWeightSum] += bins[back + kWeightSum];
     if (params.colorFloats != 0) {
         for (uint c = 0; c < 3; ++c)
-            bins[front + kColor + c] += keep * bins[back + kColor + c];
+            bins[front + kColor + c] += bins[back + kColor + c];
     }
-    bins[front + kAlpha] += keep * bins[back + kAlpha];
+    bins[front + kAlpha] += bins[back + kAlpha];
 }
 
 /**
@@ -321,6 +334,9 @@ void mergeBins(uint front, uint back, float tag, float weight)
 uint insertFragment(uint pixelStart, uint pixel, float z, float3 color, float alpha, float weight, float tag)
 {
     const uint slots = params.slotCount;
+    const float shown = sampleTransmittance(pixelStart, tag);
+
+    bins[pixelStart + kHeaderShown] = shown;
     uint used = uint(bins[pixelStart + 1]);
     uint nearest = used;
     float nearestGap = 0.0;
@@ -338,7 +354,7 @@ uint insertFragment(uint pixelStart, uint pixel, float z, float3 color, float al
             place = i;
     }
     if (nearest < used) {
-        mergeFragment(binAt(pixelStart, nearest), pixel, z, color, alpha, weight, tag);
+        mergeFragment(binAt(pixelStart, nearest), pixel, z, color, alpha, weight, tag, shown);
 
         return nearest;
     }
@@ -373,12 +389,12 @@ uint insertFragment(uint pixelStart, uint pixel, float z, float3 color, float al
             at = place;
         }
         if (kind == 1) {
-            mergeFragment(binAt(pixelStart, at), pixel, z, color, alpha, weight, tag);
+            mergeFragment(binAt(pixelStart, at), pixel, z, color, alpha, weight, tag, shown);
 
             return at;
         }
 
-        mergeBins(binAt(pixelStart, at), binAt(pixelStart, at + 1), tag, weight);
+        mergeBins(binAt(pixelStart, at), binAt(pixelStart, at + 1), tag);
         for (uint i = at + 1; i + 1 < used; ++i)
             copyBin(binAt(pixelStart, i), binAt(pixelStart, i + 1));
         --used;
@@ -388,15 +404,17 @@ uint insertFragment(uint pixelStart, uint pixel, float z, float3 color, float al
 
     for (uint i = used; i > place; --i)
         copyBin(binAt(pixelStart, i), binAt(pixelStart, i - 1));
-    startBin(binAt(pixelStart, place), pixel, z, color, alpha, weight, tag);
+    startBin(binAt(pixelStart, place), pixel, z, color, alpha, weight, tag, shown);
     bins[pixelStart + 1] = float(used + 1);
 
     return place;
 }
 
-// Light does not cover more of the pixel, so only the colour and lighting AOVs grow.
-void addToBin(uint at, uint pixel, float3 value, float weight)
+// Light does not cover more of the pixel, so only the colour and lighting AOVs grow, by what shows of it through
+// the fragments in front of the one that ended the sample, its latest.
+void addToBin(uint pixelStart, uint at, uint pixel, float3 value, float weight)
 {
+    weight *= bins[pixelStart + kHeaderShown];
     takeLighting(at, pixel, weight, true);
     addColour(at, value, weight);
 }
@@ -451,7 +469,7 @@ void utilityDeepBins(uint3 id : SV_DispatchThreadID)
 
     if (ended != 0) {
         if (ended - 1 < uint(bins[pixelStart + 1]))
-            addToBin(binAt(pixelStart, ended - 1), index, color.xyz, weight);
+            addToBin(pixelStart, binAt(pixelStart, ended - 1), index, color.xyz, weight);
         else
             takeLighting(0, index, weight, false);
         return;

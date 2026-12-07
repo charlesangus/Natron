@@ -77,7 +77,7 @@ struct UtilityDeepAovChannels {
     std::vector<std::string> names;
     // Where the first of its floats lies among a bin's AOV floats.
     std::size_t firstFloat = 0;
-    // How its values reach a sample: a sum weighted and premultiplied by alpha, to divide by the pixel's weight (Mean), the value of the heavier
+    // How its values reach a sample: a sum weighted and premultiplied by alpha, scaled as the sample's colour is (Mean), the value of the heavier
     // contributor (Closest), a colour added over the pixel's samples (Colour), or such an id kept as its int32 bits (Id).
     enum KindEnum {
         eMean,

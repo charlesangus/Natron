@@ -170,7 +170,8 @@ struct KernelShadeParams {
     // show themselves, or kKernelNoLightGroup. A nonzero fourth adds two floats per camera ray after the light
     // group planes: the primId and instanceId of the hit, as the bits of an int, which a deep frame's fragments take.
     std::uint32_t aovLayout[4];
-    // Nonzero for a deep frame, whose camera rays go on through the surfaces that do not end them.
+    // First nonzero for a deep frame, whose camera rays go on through the surfaces that do not end them; second
+    // nonzero when its bins hold opacity only, so that its rays sample no lights and bounce off nothing.
     std::uint32_t deep[4];
 };
 
@@ -300,11 +301,13 @@ struct KernelCryptomatteParams {
 // each of its bins, then the colour's three unless the bins are opacity-only, which the floats of the bound AOVs
 // follow, laid out as aovStart() in Kernels/AovData.slang does for one ray: the AOVs of
 // KernelDeepBinsParams::binAovs, then three floats for each light group.
-const std::uint32_t kKernelDeepHeaderFloats = 2;
+const std::uint32_t kKernelDeepHeaderFloats = 3;
 const std::uint32_t kKernelDeepBaseFloats = 5;
 const std::uint32_t kKernelDeepColorFloats = 3;
-// Where a bin keeps the sum of its fragments' weight times depth, their weight and weight times alpha, then the
-// colour's weight times each channel, and where a pixel's header keeps the weight of all its samples and its bins in use.
+// Where a bin keeps the sum of its fragments' weight times depth, their weight and weight times the alpha they show,
+// then weight times each channel of the colour they show, and where a pixel's header keeps the weight of all its
+// samples and its bins in use. What a fragment shows is scaled by the transmittance of its sample's fragments in
+// front of it, so the bins' sums add up to the pixel's flat colour and alpha.
 const std::uint32_t kKernelDeepZSum = 0;
 const std::uint32_t kKernelDeepWeightSum = 1;
 const std::uint32_t kKernelDeepAlpha = 2;

@@ -403,6 +403,19 @@ bool sourceColourLayer(EffectInstance& effect,
                        ImageLayerDesc* layer) WARN_UNUSED_RETURN;
 
 /**
+ * @brief Input inputNb's image in its colour layer (sourceColourLayer()) over window, as a matte;
+ * null with the input disconnected or holding no colour layer. For the Matte and other auxiliary
+ * inputs, which a render of the edge mask layer would otherwise resolve in that layer, one they
+ * lack, reading nothing; a fill shared between planes must not depend on the plane rendered first.
+ **/
+std::shared_ptr<const EdgeFillMatte> readColourMatte(EffectInstance& effect,
+                                                     int inputNb,
+                                                     double time,
+                                                     const RenderScale& mappedScale,
+                                                     ViewIdx view,
+                                                     const RectI& window) WARN_UNUSED_RETURN;
+
+/**
  * @brief Splits outputs, a render's output layers, into the planes of maskLayer, into masks, and
  * every other layer, into colour (cleared first). Mask entries with no image are dropped.
  **/

@@ -714,6 +714,24 @@ sourceColourLayer(EffectInstance& effect,
     return false;
 }
 
+std::shared_ptr<const EdgeFillMatte>
+readColourMatte(EffectInstance& effect,
+                int inputNb,
+                double time,
+                const RenderScale& mappedScale,
+                ViewIdx view,
+                const RectI& window)
+{
+    ImageLayerDesc layer;
+    if (!sourceColourLayer(effect, inputNb, time, view, &layer)) {
+        return std::shared_ptr<const EdgeFillMatte>();
+    }
+    RectI roiPixel;
+    const ImagePtr image = effect.getImage(inputNb, time, mappedScale, view, NULL, &layer, false /*mapToClipPrefs*/, false /*dontUpscale*/, eStorageModeRAM, NULL, &roiPixel);
+
+    return EdgeFillMatte::fromImage(image, window);
+}
+
 void
 splitEdgeMaskPlanes(const ImageLayerDesc& maskLayer,
                     const std::list<std::pair<ImageLayerDesc, ImagePtr>>& outputs,

@@ -911,14 +911,7 @@ EdgePush::renderOp(const RenderActionArgs& args,
         }
         std::shared_ptr<const EdgeFillMatte> matte;
         if (readsMatte) {
-            // Rendering the edge mask layer would resolve the Matte in that layer, which a matte
-            // lacks; the fill, cached for every plane, must read the Matte's colour.
-            ImageLayerDesc layer;
-            if (EdgeFillKit::sourceColourLayer(*this, kEdgePushInputMatte, args.time, args.view, &layer)) {
-                RectI roiPixel;
-                const ImagePtr image = getImage(kEdgePushInputMatte, args.time, args.mappedScale, args.view, NULL, &layer, false /*mapToClipPrefs*/, false /*dontUpscale*/, eStorageModeRAM, NULL, &roiPixel);
-                matte = EdgeFillMatte::fromImage(image, extent);
-            }
+            matte = EdgeFillKit::readColourMatte(*this, kEdgePushInputMatte, args.time, args.mappedScale, args.view, extent);
         }
         if (cancel.check() || (src && !PassExec::isFloatImage(src))) {
             return WholeFrameCache::Job();

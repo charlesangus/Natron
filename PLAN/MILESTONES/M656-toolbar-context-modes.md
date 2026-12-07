@@ -32,7 +32,7 @@ The toolbar is built in `GuiPrivate::rebuildNodesToolBox` (`Gui/GuiPrivate.cpp` 
 
 ## Phase 656.1: Modes
 
-- [ ] M656.P1.T1 — Toolbar mode state and rebuild
+- [x] M656.P1.T1 — Toolbar mode state and rebuild
   - files: `Gui/GuiPrivate.h`, `Gui/GuiPrivate.cpp`, `Gui/Gui.h`, `Gui/Gui20.cpp`
   - approach: add an enum `ToolbarModeEnum { Universal, USD, Geometry }` and a member on `GuiPrivate`.
     `rebuildNodesToolBox` branches on it. Universal stays as today. USD/Geometry find the category's
@@ -45,7 +45,7 @@ The toolbar is built in `GuiPrivate::rebuildNodesToolBox` (`Gui/GuiPrivate.cpp` 
     test-only `Gui` slot invoked by name.
   - size: M
 
-- [ ] M656.P1.T2 — Mode button and persistence
+- [x] M656.P1.T2 — Mode button and persistence
   - files: `Gui/GuiPrivate.cpp` (toolbar construction, `Gui/Gui05.cpp` ~108), `Engine/Settings.h`,
     `Engine/Settings.cpp`, `Gui/ActionShortcuts.h`, `Gui/GuiApplicationManager10.cpp`
   - approach: insert an `AutoRaiseToolButton` at the top of the toolbar, before the plugin buttons, sized
@@ -60,7 +60,7 @@ The toolbar is built in `GuiPrivate::rebuildNodesToolBox` (`Gui/GuiPrivate.cpp` 
     each mode go to the user.
   - size: M
 
-- [ ] M656.P1.T3 — Python access
+- [x] M656.P1.T3 — Python access
   - files: `Gui/PyGuiApp.h`, `Gui/PyGuiApp.cpp`, the Gui typesystem XML, `Tests/gui/toolbar_modes.py`
   - approach: add `GuiApp.setToolbarMode(str)` and `GuiApp.getToolbarMode()`, taking "universal", "usd" or
     "geometry", and raising on anything else. Switch the GUI script to use them.
@@ -72,3 +72,4 @@ The toolbar is built in `GuiPrivate::rebuildNodesToolBox` (`Gui/GuiPrivate.cpp` 
 
 ## Decisions
 - 2026-12-07 — Fallback display: when a group has no submenus, the mode button shows the Universal icon and a "(no submenus, showing Universal)" tooltip suffix. The saved mode stays checked and `getToolbarMode()` keeps returning it. A mode change does not update other open windows.
+- 2026-12-07 — Review round 1: 3 fixed, 2 declined (restart check is a second window; the VDB script fix belongs here). Gate4 run 47899258490 green (ctest 1323/1323, GUI 11/11) on M656 + M655 + F44 with M659. Merged into F44 - UI Polish Batch III as a7c0f7119a (PR #613, retargeted from M655's branch).

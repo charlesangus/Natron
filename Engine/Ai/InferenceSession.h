@@ -66,6 +66,20 @@ public:
     }
 };
 
+/**
+ * @brief An ncnn model that has an ONNX counterpart found no GPU to run on or failed to open on
+ * it. InferenceSession::open() catches it and opens the counterpart with OpenVINO instead, so that
+ * the CPU always runs the ONNX format.
+ **/
+class AiGpuUnavailable
+    : public AiError {
+public:
+    explicit AiGpuUnavailable(const std::string& message)
+        : AiError(message)
+    {
+    }
+};
+
 // The abort predicate fired. Whatever the run produced is incomplete and must be discarded.
 class AiAborted
     : public AiError {
@@ -91,6 +105,7 @@ enum class AiGraphOptimization {
 };
 
 struct AiModelEntry;
+enum class AiModelFormat;
 
 struct AiSessionOptions {
     // eAiDeviceAuto tries the GPU devices the backend chooses for Auto, in its order, then the CPU.
@@ -109,18 +124,29 @@ struct AiSessionOptions {
     bool float16 = false;
     // Whether the GPU may store the weights as float16 while computing in float32.
     bool float16Storage = false;
+    /**
+     * @brief For an ncnn model, its ONNX counterpart. When set, the ncnn model only ever runs on a
+     * GPU: without one, the counterpart runs on the CPU with OpenVINO, under cpuModelOptions().
+     **/
+    std::string cpuModelPath;
 
     // device, gpuIndex and threads from Preferences, with its NATRON_AI_DEVICE override applied.
     static AiSessionOptions fromPreferences(AiGraphOptimization optimization);
 
     /**
-     * @brief fromPreferences() with the float16 choices the model's manifest entry allows and, for
-     * an ncnn model, gpuUuid naming the GPU Natron computes on: the running GPU context's device,
-     * the GPU device Preferences names while that context is still starting, and none while GPU
-     * compute is off or failed. ONNX models leave gpuUuid empty, so that a GPU context starting or
-     * stopping does not reopen their sessions.
+     * @brief fromPreferences() for modelPath, a file of entry in the format formatFor() picked.
+     * For an ncnn file it adds the float16 choices entry's ncnn package allows, gpuUuid naming the
+     * GPU Natron computes on (the running GPU context's device, the GPU device Preferences names
+     * while that context is still starting, none while GPU compute is off or failed) and
+     * cpuModelPath when the ONNX counterpart is installed. ONNX files leave gpuUuid empty, so that a
+     * GPU context starting or stopping does not reopen their sessions.
      **/
-    static AiSessionOptions forModel(const AiModelEntry& entry, AiGraphOptimization optimization);
+    static AiSessionOptions forModel(const AiModelEntry& entry,
+                                     const std::string& modelPath,
+                                     AiGraphOptimization optimization);
+
+    // The CPU with the same threads and optimization, everything else left at its default.
+    AiSessionOptions cpuModelOptions() const;
 
     bool operator<(const AiSessionOptions& other) const;
 };
@@ -149,10 +175,25 @@ public:
     static std::shared_ptr<InferenceSession> open(const std::string& modelPath,
                                                   const AiSessionOptions& options);
 
-    // As above, with an explicit backend instead of InferenceBackend::process().
+    /**
+     * @brief As above, with an explicit backend instead of InferenceBackend::forModel(). When the
+     * backend throws AiGpuUnavailable, returns the session of options.cpuModelPath opened with
+     * InferenceBackend::openvino(), cached under this key too so the GPU is not tried again.
+     **/
     static std::shared_ptr<InferenceSession> open(const std::string& modelPath,
                                                   const AiSessionOptions& options,
                                                   const std::shared_ptr<const InferenceBackend>& backend);
+
+    /**
+     * @brief The format entry runs in under options: ncnn when entry has an ncnn package and
+     * ncnn finds a GPU for options (InferenceBackend::ncnn() available, a hardware Vulkan device
+     * matching gpuUuid under Auto, the device an explicit choice names otherwise), ONNX otherwise.
+     **/
+    static AiModelFormat formatFor(const AiModelEntry& entry,
+                                   const AiSessionOptions& options);
+
+    // formatFor() under Preferences, with gpuUuid as forModel() sets it for an ncnn file.
+    static AiModelFormat formatFor(const AiModelEntry& entry);
 
     static constexpr std::size_t kCacheCapacity = 8;
 

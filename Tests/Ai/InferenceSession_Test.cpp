@@ -28,6 +28,8 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <future>
 #include <iostream>
 #include <map>
@@ -35,10 +37,14 @@
 #include <thread>
 #include <vector>
 
+#include <unistd.h>
+
 #include <gtest/gtest.h>
 
 #include "Engine/Ai/InferenceBackend.h"
 #include "Engine/Ai/InferenceSession.h"
+#include "Engine/Ai/ModelRegistry.h"
+#include "Engine/Ai/NcnnBackend.h"
 #include "Engine/Ai/OrtLoader.h"
 #include "Engine/Ai/Tensor.h"
 #include "Tests/Ai/AiTestSupport.h"
@@ -93,6 +99,64 @@ protected:
 
 class AiAbortTiming
     : public AiInferenceSession {
+};
+
+// A model with an ONNX package and, when withNcnn, an ncnn one.
+AiModelEntry
+routedEntry(bool withNcnn)
+{
+    AiModelEntry entry;
+
+    entry.id = "routed";
+    AiModelPackageRef onnx;
+    onnx.package = "routed-onnx";
+    onnx.files = { "encoder.onnx", "decoder.onnx" };
+    entry.packages[AiModelFormat::eOnnx] = onnx;
+    if (withNcnn) {
+        AiModelPackageRef ncnn;
+        ncnn.package = "routed-ncnn";
+        ncnn.files = { "encoder.ncnn.param", "encoder.ncnn.bin", "decoder.ncnn.param", "decoder.ncnn.bin" };
+        ncnn.fp16 = true;
+        entry.packages[AiModelFormat::eNcnn] = ncnn;
+    }
+
+    return entry;
+}
+
+AiSessionOptions
+deviceOptions(AiDeviceEnum device,
+              int gpuIndex = 0)
+{
+    AiSessionOptions options;
+
+    options.device = device;
+    options.gpuIndex = gpuIndex;
+
+    return options;
+}
+
+const AiDeviceEnum kEveryDevice[] = { eAiDeviceAuto, eAiDeviceCpu, eAiDeviceCuda, eAiDeviceMigraphx, eAiDeviceRocm, eAiDeviceVulkan };
+
+class AiRouting
+    : public ::testing::Test {
+protected:
+    AiTest::EnabledAi _enabled;
+};
+
+class GpuOpenFailure {
+public:
+    GpuOpenFailure()
+    {
+        NcnnBackend::setGpuOpenFailureForTesting(true);
+    }
+
+    ~GpuOpenFailure()
+    {
+        NcnnBackend::setGpuOpenFailureForTesting(false);
+    }
+
+    GpuOpenFailure(const GpuOpenFailure&) = delete;
+    GpuOpenFailure& operator=(const GpuOpenFailure&) = delete;
 };
 
 } // namespace
@@ -444,8 +508,6 @@ TEST_F(AiInferenceSession, ProvidersOnOnePhysicalDeviceShareAGateKey)
     EXPECT_EQ(ort.deviceGateKey(eAiDeviceMigraphx, 1), ort.deviceGateKey(eAiDeviceRocm, 1));
     EXPECT_NE(ort.deviceGateKey(eAiDeviceRocm, 0), ort.deviceGateKey(eAiDeviceRocm, 1));
     EXPECT_NE(ort.deviceGateKey(eAiDeviceCuda, 0), ort.deviceGateKey(eAiDeviceRocm, 0));
-    EXPECT_NE(ort.deviceGateKey(eAiDeviceOpenvino, 0), ort.deviceGateKey(eAiDeviceRocm, 0));
-    EXPECT_NE(ort.deviceGateKey(eAiDeviceOpenvino, 0), ort.deviceGateKey(eAiDeviceCuda, 0));
     EXPECT_NE(ort.deviceGateKey(eAiDeviceCpu, 0), ort.deviceGateKey(eAiDeviceCuda, 0));
     EXPECT_EQ(ort.deviceGateKey(eAiDeviceCpu, 0), ort.deviceGateKey(eAiDeviceCpu, 3));
 }
@@ -485,4 +547,141 @@ TEST_F(AiAbortTiming, AnAbortStopsARunningModelWithin200Milliseconds)
     ASSERT_EQ(std::future_status::ready, status) << "the run ignored the abort";
     EXPECT_EQ("aborted", run.get());
     EXPECT_LT(std::chrono::duration_cast<std::chrono::milliseconds>(endedAt - flippedAt).count(), 200);
+}
+
+TEST_F(AiRouting, OnnxModelsRunWithOnnxRuntimeOnlyForItsOwnGpuProviders)
+{
+    const std::string onnx = AiTest::modelPath("identity.onnx");
+
+    EXPECT_EQ(InferenceBackend::openvino().get(), InferenceBackend::forModel(onnx, deviceOptions(eAiDeviceAuto)).get());
+    EXPECT_EQ(InferenceBackend::openvino().get(), InferenceBackend::forModel(onnx, deviceOptions(eAiDeviceCpu)).get());
+    EXPECT_EQ(InferenceBackend::openvino().get(), InferenceBackend::forModel(onnx, deviceOptions(eAiDeviceVulkan)).get());
+    EXPECT_EQ(InferenceBackend::process().get(), InferenceBackend::forModel(onnx, deviceOptions(eAiDeviceCuda)).get());
+    EXPECT_EQ(InferenceBackend::process().get(), InferenceBackend::forModel(onnx, deviceOptions(eAiDeviceMigraphx)).get());
+    EXPECT_EQ(InferenceBackend::process().get(), InferenceBackend::forModel(onnx, deviceOptions(eAiDeviceRocm)).get());
+    for (AiDeviceEnum device : kEveryDevice) {
+        EXPECT_EQ(InferenceBackend::ncnn().get(), InferenceBackend::forModel(AiTest::modelPath("identity.ncnn.param"), deviceOptions(device)).get()) << (int)device;
+    }
+}
+
+TEST_F(AiRouting, AModelWithoutAnNcnnPackageRunsInOnnxOnEveryDevice)
+{
+    const AiModelEntry entry = routedEntry(false);
+
+    for (AiDeviceEnum device : kEveryDevice) {
+        AiSessionOptions options = deviceOptions(device);
+        options.gpuUuid = "00000000000000000000000000000000";
+        EXPECT_EQ(AiModelFormat::eOnnx, InferenceSession::formatFor(entry, options)) << (int)device;
+    }
+}
+
+TEST_F(AiRouting, TheCpuAndAutoWithoutNatronsGpuRunOnnx)
+{
+    const AiModelEntry entry = routedEntry(true);
+
+    EXPECT_EQ(AiModelFormat::eOnnx, InferenceSession::formatFor(entry, deviceOptions(eAiDeviceCpu)));
+    // Auto takes only the GPU Natron computes on, and with GPU compute off there is none.
+    EXPECT_EQ(AiModelFormat::eOnnx, InferenceSession::formatFor(entry, deviceOptions(eAiDeviceAuto)));
+    AiSessionOptions unknown = deviceOptions(eAiDeviceAuto);
+    unknown.gpuUuid = "ffffffffffffffffffffffffffffffff";
+    EXPECT_EQ(AiModelFormat::eOnnx, InferenceSession::formatFor(entry, unknown));
+}
+
+TEST_F(AiRouting, AVulkanDeviceRunsNcnnAndAMissingOneRunsOnnx)
+{
+    if (!AiTest::haveVulkan()) {
+        return;
+    }
+    const AiModelEntry entry = routedEntry(true);
+
+    EXPECT_EQ(AiModelFormat::eNcnn, InferenceSession::formatFor(entry, deviceOptions(eAiDeviceVulkan, 0)));
+    EXPECT_EQ(AiModelFormat::eOnnx, InferenceSession::formatFor(entry, deviceOptions(eAiDeviceVulkan, 1000)));
+    EXPECT_EQ(AiModelFormat::eOnnx, InferenceSession::formatFor(routedEntry(false), deviceOptions(eAiDeviceVulkan, 0)));
+}
+
+TEST(AiRoutingDisabled, DisabledAiRunsNoNcnn)
+{
+    ASSERT_FALSE(appPTR->getCurrentSettings()->isAiEnabled());
+
+    for (AiDeviceEnum device : kEveryDevice) {
+        EXPECT_EQ(AiModelFormat::eOnnx, InferenceSession::formatFor(routedEntry(true), deviceOptions(device))) << (int)device;
+    }
+}
+
+TEST_F(AiRouting, AnNcnnFileGetsItsInstalledOnnxCounterpart)
+{
+    const std::filesystem::path root = std::filesystem::temp_directory_path() / ("natron-ai-routing-" + std::to_string((long long)::getpid()));
+    std::filesystem::create_directories(root / "routed-ncnn");
+    std::filesystem::create_directories(root / "routed-onnx");
+    const AiModelEntry entry = routedEntry(true);
+    const std::string encoder = (root / "routed-ncnn" / "encoder.ncnn.param").string();
+    const std::string decoder = (root / "routed-ncnn" / "decoder.ncnn.param").string();
+    const std::string onnxDecoder = (root / "routed-onnx" / "decoder.onnx").string();
+
+    EXPECT_EQ((root / "routed-onnx" / "encoder.onnx").string(), aiOnnxCounterpart(entry, encoder));
+    EXPECT_EQ(onnxDecoder, aiOnnxCounterpart(entry, decoder));
+    EXPECT_EQ(std::string(), aiOnnxCounterpart(entry, (root / "elsewhere" / "decoder.ncnn.param").string()));
+    EXPECT_EQ(std::string(), aiOnnxCounterpart(routedEntry(false), decoder));
+
+    EXPECT_EQ(std::string(), AiSessionOptions::forModel(entry, decoder, AiGraphOptimization::eAll).cpuModelPath) << "not installed";
+    std::ofstream(onnxDecoder) << "stand-in";
+    const AiSessionOptions ncnn = AiSessionOptions::forModel(entry, decoder, AiGraphOptimization::eBasic);
+    EXPECT_EQ(onnxDecoder, ncnn.cpuModelPath);
+    EXPECT_TRUE(ncnn.float16);
+    const AiSessionOptions onnx = AiSessionOptions::forModel(entry, onnxDecoder, AiGraphOptimization::eBasic);
+    EXPECT_EQ(std::string(), onnx.cpuModelPath);
+    EXPECT_EQ(std::string(), onnx.gpuUuid);
+    EXPECT_FALSE(onnx.float16);
+
+    const AiSessionOptions cpu = ncnn.cpuModelOptions();
+    EXPECT_EQ(eAiDeviceCpu, cpu.device);
+    EXPECT_EQ(ncnn.threads, cpu.threads);
+    EXPECT_EQ(AiGraphOptimization::eBasic, cpu.optimization);
+    EXPECT_EQ(std::string(), cpu.cpuModelPath);
+    EXPECT_FALSE(cpu.float16);
+
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+}
+
+TEST_F(AiRouting, AnNcnnModelWithACounterpartNeverRunsOnTheCpu)
+{
+    ASSERT_TRUE(InferenceBackend::openvino()->available()) << InferenceBackend::openvino()->unavailableReason();
+    AiSessionOptions options = deviceOptions(eAiDeviceCpu);
+    options.cpuModelPath = AiTest::modelPath("identity.onnx");
+
+    const std::shared_ptr<InferenceSession> session = InferenceSession::open(AiTest::modelPath("identity.ncnn.param"), options);
+    EXPECT_EQ(InferenceBackend::openvino().get(), session->backend().get());
+    EXPECT_EQ(options.cpuModelPath, session->modelPath());
+    EXPECT_EQ(eAiDeviceCpu, session->device());
+    const Tensor in = rampImage(5, 7);
+    const Tensor out = session->run(in);
+    ASSERT_EQ(in.shape(), out.shape());
+    for (std::size_t i = 0; i < in.size(); ++i) {
+        ASSERT_EQ(in.data()[i], out.data()[i]) << "element " << i;
+    }
+    EXPECT_EQ(session.get(), InferenceSession::open(options.cpuModelPath, options.cpuModelOptions(), InferenceBackend::openvino()).get());
+}
+
+TEST_F(AiRouting, AFailedVulkanOpenRunsTheOnnxCounterpartWithOpenvino)
+{
+    if (!AiTest::haveVulkan()) {
+        return;
+    }
+    AiSessionOptions options = deviceOptions(eAiDeviceVulkan, 0);
+    options.threads = 3;
+    options.cpuModelPath = AiTest::modelPath("identity.onnx");
+    GpuOpenFailure failure;
+
+    const std::shared_ptr<InferenceSession> session = InferenceSession::open(AiTest::modelPath("identity.ncnn.param"), options);
+    EXPECT_EQ(InferenceBackend::openvino().get(), session->backend().get());
+    EXPECT_EQ(options.cpuModelPath, session->modelPath());
+    EXPECT_EQ(eAiDeviceCpu, session->device());
+    EXPECT_EQ(3, session->requestedOptions().threads);
+    EXPECT_EQ(session.get(), InferenceSession::open(AiTest::modelPath("identity.ncnn.param"), options).get()) << "the fallback is cached";
+
+    options.cpuModelPath.clear();
+    const std::shared_ptr<InferenceSession> alone = InferenceSession::open(AiTest::modelPath("identity.ncnn.param"), options);
+    EXPECT_EQ(InferenceBackend::ncnn().get(), alone->backend().get()) << "without a counterpart ncnn runs it on the CPU";
+    EXPECT_EQ(eAiDeviceCpu, alone->device());
 }

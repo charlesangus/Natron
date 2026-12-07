@@ -234,9 +234,24 @@ InferenceBackend::shutdown()
 }
 
 std::shared_ptr<const InferenceBackend>
-InferenceBackend::forModel(const std::string& modelPath)
+InferenceBackend::forModel(const std::string& modelPath,
+                           const AiSessionOptions& options)
 {
-    return NcnnBackend::isModelPath(modelPath) ? ncnn() : process();
+    if (NcnnBackend::isModelPath(modelPath)) {
+        return ncnn();
+    }
+    switch (options.device) {
+    case eAiDeviceCuda:
+    case eAiDeviceMigraphx:
+    case eAiDeviceRocm:
+        return process();
+    case eAiDeviceAuto:
+    case eAiDeviceCpu:
+    case eAiDeviceVulkan:
+        break;
+    }
+
+    return openvino();
 }
 
 NATRON_NAMESPACE_EXIT

@@ -535,7 +535,7 @@ Settings::setGpuStatus(const std::string& status)
 
 namespace {
 // Indexed by AiDeviceEnum.
-const char* const kAiDeviceIDs[] = { "auto", "cpu", "cuda", "migraphx", "rocm", "openvino", "vulkan" };
+const char* const kAiDeviceIDs[] = { "auto", "cpu", "cuda", "migraphx", "rocm", "vulkan" };
 }
 
 void
@@ -546,7 +546,7 @@ Settings::initializeKnobsAi()
 
     _aiEnabled = AppManager::createKnob<KnobBool>(this, tr("AI Enabled"));
     _aiEnabled->setName("aiEnabled");
-    _aiEnabled->setHintToolTip(tr("Whether the AI nodes may run. While this is off, ONNX Runtime is never loaded and the AI "
+    _aiEnabled->setHintToolTip(tr("Whether the AI nodes may run. While this is off, no inference engine is loaded and the AI "
                                   "nodes report that AI is disabled in Preferences."));
     _aiPage->addKnob(_aiEnabled);
 
@@ -555,32 +555,43 @@ Settings::initializeKnobsAi()
     {
         std::vector<ChoiceOption> entries;
         entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceAuto], tr("Auto").toStdString(),
-                                       tr("ncnn models run with Vulkan on the GPU %1 computes on, unless it is a software "
-                                          "device such as lavapipe, and on the CPU otherwise. ONNX models run on the first of "
-                                          "CUDA, MIGraphX, ROCm and CPU that ONNX Runtime offers.")
+                                       tr("A model that comes in the ncnn format runs with ncnn and Vulkan on the GPU %1 computes "
+                                          "on, unless that is a software device such as lavapipe or GPU compute is off. Every other "
+                                          "model, and every model without such a GPU, runs on the CPU with OpenVINO.")
                                            .arg(QString::fromUtf8(NATRON_APPLICATION_NAME))
                                            .toStdString()));
-        entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceCpu], tr("CPU").toStdString(), std::string()));
+        entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceCpu], tr("CPU").toStdString(),
+                                       tr("Every model runs on the CPU with OpenVINO.").toStdString()));
         entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceCuda], tr("CUDA").toStdString(),
-                                       tr("NVIDIA GPUs. Needs an ONNX Runtime CUDA build.").toStdString()));
+                                       tr("NVIDIA GPUs. A model in the ncnn format runs with Vulkan on the NVIDIA GPU AI GPU "
+                                          "Index counts to; every other model runs with ONNX Runtime's CUDA provider, which needs "
+                                          "an ONNX Runtime CUDA build.")
+                                           .toStdString()));
         entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceMigraphx], tr("MIGraphX").toStdString(),
-                                       tr("AMD GPUs. Needs an ONNX Runtime MIGraphX build.").toStdString()));
+                                       tr("AMD GPUs. A model in the ncnn format runs with Vulkan on the AMD GPU AI GPU Index "
+                                          "counts to; every other model runs with ONNX Runtime's MIGraphX provider, which needs an "
+                                          "ONNX Runtime MIGraphX build.")
+                                           .toStdString()));
         entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceRocm], tr("ROCm").toStdString(),
-                                       tr("AMD GPUs. Needs an ONNX Runtime ROCm build.").toStdString()));
-        entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceOpenvino], tr("OpenVINO").toStdString(),
-                                       tr("Intel CPUs and GPUs. Needs an ONNX Runtime OpenVINO build.").toStdString()));
+                                       tr("AMD GPUs. A model in the ncnn format runs with Vulkan on the AMD GPU AI GPU Index "
+                                          "counts to; every other model runs with ONNX Runtime's ROCm provider, which needs an "
+                                          "ONNX Runtime ROCm build.")
+                                           .toStdString()));
         entries.push_back(ChoiceOption(kAiDeviceIDs[eAiDeviceVulkan], tr("Vulkan").toStdString(),
-                                       tr("Any Vulkan GPU, software devices such as lavapipe included. Runs ncnn models only; "
-                                          "ONNX models run as they do under Auto.")
+                                       tr("Any Vulkan GPU, software devices such as lavapipe included. A model in the ncnn format "
+                                          "runs with ncnn on the GPU AI GPU Index counts to; every other model runs on the CPU "
+                                          "with OpenVINO.")
                                            .toStdString()));
         assert(entries.size() == sizeof(kAiDeviceIDs) / sizeof(kAiDeviceIDs[0]));
         _aiDevice->populateChoices(entries);
     }
-    _aiDevice->setHintToolTip(tr("The device the AI nodes run on. ONNX models run on the ONNX Runtime execution provider "
-                                 "chosen here, and a provider the loaded ONNX Runtime does not offer falls back to the CPU. "
-                                 "ncnn models run with Vulkan for any GPU choice, on the GPU it names, and on the CPU for CPU and "
-                                 "OpenVINO. The NATRON_AI_DEVICE environment variable (auto, cpu, cuda, migraphx, rocm, "
-                                 "openvino or vulkan) takes precedence over this setting."));
+    _aiDevice->setHintToolTip(tr("The device the AI nodes run on. A model in the ncnn format runs with ncnn and Vulkan when "
+                                 "the choice finds a Vulkan GPU, and in the ONNX format otherwise: with ONNX Runtime under "
+                                 "CUDA, MIGraphX and ROCm, falling back to the CPU when the loaded ONNX Runtime lacks the "
+                                 "provider, and on the CPU with OpenVINO under every other choice. A model that fails to open "
+                                 "with Vulkan, or runs out of GPU memory, runs on the CPU with OpenVINO. The NATRON_AI_DEVICE "
+                                 "environment variable (auto, cpu, cuda, migraphx, rocm or vulkan) takes precedence over this "
+                                 "setting."));
     _aiPage->addKnob(_aiDevice);
 
     _aiGpuIndex = AppManager::createKnob<KnobInt>(this, tr("AI GPU Index"));
@@ -595,7 +606,7 @@ Settings::initializeKnobsAi()
 
     _aiThreads = AppManager::createKnob<KnobInt>(this, tr("AI Threads"));
     _aiThreads->setName("aiThreads");
-    _aiThreads->setHintToolTip(tr("The number of CPU threads ONNX Runtime uses for each inference on the CPU. 0 lets ONNX Runtime "
+    _aiThreads->setHintToolTip(tr("The number of CPU threads each inference on the CPU uses. 0 lets the inference engine "
                                   "choose."));
     _aiThreads->setMinimum(0);
     _aiThreads->disableSlider();
@@ -615,7 +626,8 @@ Settings::initializeKnobsAi()
     _aiDetectedProviders = AppManager::createKnob<KnobString>(this, tr("AI Detected Providers"));
     _aiDetectedProviders->setName("aiDetectedProviders");
     _aiDetectedProviders->setHintToolTip(tr("The ONNX Runtime in use and the execution providers it offers, then ncnn and the "
-                                            "devices it runs on, or why either cannot run."));
+                                            "devices it runs on, then OpenVINO and the devices it reports, or why each cannot "
+                                            "run."));
     _aiDetectedProviders->setIsPersistent(false);
     _aiDetectedProviders->setAsLabel();
     _aiPage->addKnob(_aiDetectedProviders);
@@ -631,8 +643,9 @@ void
 Settings::refreshAiDetectedProviders()
 {
     std::string text;
+    std::vector<std::string> lines;
 
-    for (const std::shared_ptr<const InferenceBackend>& backend : { InferenceBackend::process(), InferenceBackend::ncnn() }) {
+    for (const std::shared_ptr<const InferenceBackend>& backend : { InferenceBackend::process(), InferenceBackend::ncnn(), InferenceBackend::openvino() }) {
         std::string line;
         if (backend->available()) {
             line = backend->name() + ": ";
@@ -643,9 +656,10 @@ Settings::refreshAiDetectedProviders()
         } else {
             line = backend->unavailableReason();
         }
-        // While AI is disabled both backends give the same reason.
-        if (text != line) {
+        // While AI is disabled every backend gives the same reason.
+        if (std::find(lines.begin(), lines.end(), line) == lines.end()) {
             text += (text.empty() ? "" : "\n") + line;
+            lines.push_back(line);
         }
     }
     // A Settings knob change invalidates every node's hash, so an unchanged line is not rewritten.

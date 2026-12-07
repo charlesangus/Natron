@@ -42,6 +42,7 @@
 #include <QJsonValue>
 #include <QString>
 
+#include "Engine/Ai/InferenceSession.h"
 #include "Engine/Ai/ModelPackage.h"
 #include "Engine/StandardPaths.h"
 
@@ -297,10 +298,39 @@ AiModelEntry::downloadSize() const
     return total;
 }
 
-AiModelFormat
-aiModelFormatFor(const AiModelEntry& entry)
+std::string
+aiOnnxCounterpart(const AiModelEntry& entry,
+                  const std::string& ncnnPath)
 {
-    return entry.package(AiModelFormat::eNcnn) ? AiModelFormat::eNcnn : AiModelFormat::eOnnx;
+    const AiModelPackageRef* ncnn = entry.package(AiModelFormat::eNcnn);
+    const AiModelPackageRef* onnx = entry.package(AiModelFormat::eOnnx);
+    if (!ncnn || !onnx) {
+        return std::string();
+    }
+    std::vector<std::string> onnxFiles;
+    for (const std::string& file : onnx->files) {
+        if (!isNcnnBinFile(file)) {
+            onnxFiles.push_back(file);
+        }
+    }
+    std::size_t position = 0;
+    for (const std::string& file : ncnn->files) {
+        if (isNcnnBinFile(file)) {
+            continue;
+        }
+        const std::string tail = "/" + ncnn->package + "/" + file;
+        if ((ncnnPath.size() > tail.size()) && (ncnnPath.compare(ncnnPath.size() - tail.size(), tail.size(), tail) == 0)) {
+            if (position >= onnxFiles.size()) {
+                return std::string();
+            }
+            const std::string root = ncnnPath.substr(0, ncnnPath.size() - tail.size());
+
+            return (std::filesystem::path(root) / onnx->package / onnxFiles[position]).string();
+        }
+        ++position;
+    }
+
+    return std::string();
 }
 
 ModelRegistry::ModelRegistry(const std::string& manifest,
@@ -536,7 +566,7 @@ ModelRegistry::resolve(std::string_view id) const
     if (!entry) {
         return resolve(id, AiModelFormat::eOnnx);
     }
-    AiModelResolution resolution = resolve(id, aiModelFormatFor(*entry));
+    AiModelResolution resolution = resolve(id, InferenceSession::formatFor(*entry));
     for (const auto& ref : entry->packages) {
         if ((resolution.status == AiModelStatus::eInstalled) && (ref.first != resolution.format) && (resolve(id, ref.first).status != AiModelStatus::eInstalled)) {
             resolution.status = AiModelStatus::eMissing;

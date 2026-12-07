@@ -32,6 +32,8 @@
 #include <string>
 #include <utility>
 
+#include "Engine/Ai/InferenceBackend.h"
+
 NATRON_NAMESPACE_ENTER
 
 namespace {
@@ -296,10 +298,11 @@ runTiled(const std::shared_ptr<InferenceSession>& session,
             }
             if (current->isGpu()) {
                 warnCpuFallbackOnce(*current, e.what());
-                AiSessionOptions cpu = current->requestedOptions();
-                cpu.device = eAiDeviceCpu;
+                const AiSessionOptions& requested = current->requestedOptions();
+                const std::string cpuPath = requested.cpuModelPath.empty() ? current->modelPath() : requested.cpuModelPath;
+                const AiSessionOptions cpu = requested.cpuModelOptions();
                 const std::shared_ptr<InferenceSession> gpuSession = current;
-                current = InferenceSession::open(current->modelPath(), cpu, current->backend());
+                current = InferenceSession::open(cpuPath, cpu, InferenceBackend::forModel(cpuPath, cpu));
                 // Retrying the GPU on every later frame would repeat the failing allocations, which
                 // some ncnn layers do not survive.
                 gpuSession->setCpuFallback(current);

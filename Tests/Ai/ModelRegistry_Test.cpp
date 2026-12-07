@@ -196,7 +196,6 @@ TEST(AiModelRegistry, PublishedModelsHaveNcnnPackagesAndAllHaveOnnx)
             EXPECT_FALSE(ncnnRef->fp16);
             EXPECT_FALSE(ncnnRef->fp16Storage);
         }
-        EXPECT_EQ(aiModelFormatFor(entry), ncnnRef ? AiModelFormat::eNcnn : AiModelFormat::eOnnx);
     }
     const AiModelEntry* bsrgan = registry.find("upscale-bsrgan-x4");
     ASSERT_TRUE(bsrgan != nullptr);
@@ -240,8 +239,9 @@ TEST(AiModelRegistry, NcnnResolutionOpensTheParamFile)
     touch(onnx / "model_bayer.onnx");
     const AiModelResolution installed = registry.resolve("rawdenoise-nind-bayer");
     EXPECT_EQ(installed.status, AiModelStatus::eInstalled);
-    EXPECT_EQ(installed.format, AiModelFormat::eNcnn);
-    EXPECT_EQ(installed.files, ncnn.files);
+    // With AI disabled ncnn finds no GPU, so the model runs in its ONNX format.
+    EXPECT_EQ(installed.format, AiModelFormat::eOnnx);
+    EXPECT_EQ(installed.files, (std::vector<std::string> { (onnx / "model_bayer.onnx").string() }));
 }
 
 TEST(AiModelRegistry, FlagsFp16PerModel)
@@ -353,8 +353,8 @@ TEST(AiModelRegistry, ResolvesPerFormat)
     // Half installed is missing, and still names the files the model runs from.
     const AiModelResolution partial = registry.resolve("a");
     EXPECT_EQ(partial.status, AiModelStatus::eMissing);
-    EXPECT_EQ(partial.format, AiModelFormat::eNcnn);
-    EXPECT_EQ(partial.files, ncnn.files);
+    EXPECT_EQ(partial.format, AiModelFormat::eOnnx);
+    EXPECT_EQ(partial.files, onnx.files);
 
     touch(models / "pa" / "config.json");
     touch(models / "pa" / "model.onnx");

@@ -80,14 +80,15 @@ using namespace OcioNodeTest;
 
 namespace {
 
-// Written by tools/ai/make-test-dtmodel.py: the ncnn networks upscale2-nearest and upscale4-nearest,
-// which repeat each pixel 2 or 4 times along each axis.
+// Written by tools/ai/make-test-dtmodel.py: the networks upscale2-nearest and upscale4-nearest,
+// which repeat each pixel 2 or 4 times along each axis, as ncnn and as ONNX. On the CPU the nodes
+// run the ONNX package, with OpenVINO.
 const char* const kFixturePackage = "test-upscale";
 const char* const kFixtureSha256 = "93eed359a144fbf0683bbf21244fb21f2df92671ddcf5f1d9bcb9647f7f22662";
 const int kFixtureSize = 1150;
-// Every model needs an ONNX package; the nodes run the ncnn one, so any valid ONNX package does.
-const char* const kOnnxSha256 = "eb95dd0d3cfecc9a713799210f0f9fdcb29b1745a8adbf846ddc1b7ad20a92b8";
-const int kOnnxSize = 602;
+const char* const kOnnxPackage = "test-upscale-onnx";
+const char* const kOnnxSha256 = "3d403a168813063c68c6a0a9f6769438aed38df78eac259c7cddcdfe319f234a";
+const int kOnnxSize = 1139;
 const char* const kModel2x = "test-upscale-x2";
 const char* const kModel4x = "test-upscale-x4";
 
@@ -108,9 +109,9 @@ fixtureEntry(const char* id,
           QJsonObject {
               { QStringLiteral("onnx"),
                 QJsonObject {
-                    { QStringLiteral("package"), QStringLiteral("test-identity") },
-                    { QStringLiteral("files"), QJsonArray { QStringLiteral("model.onnx") } },
-                    { QStringLiteral("url"), QUrl::fromLocalFile(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/ai/identity.dtmodel")).toString() },
+                    { QStringLiteral("package"), QString::fromLatin1(kOnnxPackage) },
+                    { QStringLiteral("files"), QJsonArray { QString::fromLatin1(stem) + QStringLiteral(".onnx") } },
+                    { QStringLiteral("url"), QUrl::fromLocalFile(QString::fromUtf8(NATRON_TESTS_FIXTURES_DIR "/ai/upscale-onnx.dtmodel")).toString() },
                     { QStringLiteral("sha256"), QString::fromLatin1(kOnnxSha256) },
                     { QStringLiteral("size"), kOnnxSize },
                 } },
@@ -207,12 +208,12 @@ protected:
             return error;
         }
 
-        return unavailable(InferenceBackend::ncnn());
+        return cpuUnavailable();
     }
 
-    static std::string ortUnavailable()
+    static std::string cpuUnavailable()
     {
-        return unavailable(InferenceBackend::process());
+        return unavailable(InferenceBackend::openvino());
     }
 
     static std::string unavailable(const std::shared_ptr<const InferenceBackend>& backend)
@@ -232,9 +233,9 @@ protected:
         if (registry->resolve(kRealModel2x).status != AiModelStatus::eInstalled) {
             return std::string(kRealModel2x) + " is not installed in " + dir + " (set NATRON_TEST_AI_MODELS_DIR to the models directory)";
         }
-        const std::string ort = ortUnavailable();
-        if (!ort.empty()) {
-            return ort;
+        const std::string cpu = cpuUnavailable();
+        if (!cpu.empty()) {
+            return cpu;
         }
         _realDownloader.reset(new ModelDownloader(registry));
         NeuralUpscale::downloaderForTesting() = _realDownloader.get();

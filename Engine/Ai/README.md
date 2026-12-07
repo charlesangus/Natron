@@ -26,12 +26,14 @@ AI node runs on the CPU as far as the scheduler is concerned (see "AI nodes" in
 
 ## The backend interface
 
-Nothing outside `Engine/Ai` sees ORT. Callers go through `InferenceBackend::process()`, the
-configured backend, which reports whether it is available and why not (`unavailableReason()`), the
-devices it can run on (`devices()`), everything the engine reports for Preferences
-(`detectedProviders()`), and opens models for `InferenceSession`. ORT is the only backend:
-`InferenceBackend::process()` wraps `OrtLoader::process()`, and `OrtLoader::backend()` wraps any
-other loader, as the tests do. The per-device gate (`InferenceBackend::DeviceLock`) is shared by
+Nothing outside `Engine/Ai` sees an engine. Callers go through an `InferenceBackend`, which reports
+whether it is available and why not (`unavailableReason()`), the devices it can run on
+(`devices()`), everything the engine reports for Preferences (`detectedProviders()`), and opens
+models for `InferenceSession`. There are three: `InferenceBackend::process()` is ONNX Runtime and
+wraps `OrtLoader::process()` (`OrtLoader::backend()` wraps any other loader, as the tests do),
+`InferenceBackend::ncnn()` runs ncnn models, with Vulkan or on the CPU, and
+`InferenceBackend::openvino()` runs ONNX models on the CPU. All three are unavailable while
+"AI Enabled" is off. The per-device gate (`InferenceBackend::DeviceLock`) is shared by
 every backend, and each backend names the physical device a run occupies
 (`InferenceBackend::deviceGateKey()`); each session gates on the key of the device it opened on.
 While ORT and ncnn are both in the tree, an ORT model on CUDA (`nvidia:<n>`) and an ncnn model
@@ -73,14 +75,36 @@ out. The Preferences "AI Detected Providers" line shows the result in full, thro
 
 ## Choosing the execution provider
 
-`AiSessionOptions` carries the device (Auto, CPU, CUDA, MIGraphX, ROCm or OpenVINO), the GPU index,
+`AiSessionOptions` carries the device (Auto, CPU, CUDA, MIGraphX, ROCm or Vulkan), the GPU index,
 the CPU thread count and a graph optimisation level. `fromPreferences()` fills in the first three,
 and the environment variable `NATRON_AI_DEVICE` overrides the device. The optimisation level is the
 caller's, as in darktable: the node passes it to `fromPreferences()`, and neither the manifest nor
-`config.json` carries one.
+`config.json` carries one. A node opening a registry model builds its options with
+`AiSessionOptions::forModel(entry, path, optimisation)`, which adds the ncnn package's precision
+flags, the UUID of the GPU Natron computes on, and `cpuModelPath`, the installed ONNX file of the
+same model, which `aiOnnxCounterpart()` finds.
 
-`OrtLoader::providerOrder()` turns the requested device into a list of EPs to try, and the
-list always ends with the CPU:
+## Choosing the engine
+
+`InferenceSession::formatFor(entry, options)` picks the format a model runs in, and
+`InferenceBackend::forModel(path, options)` the backend for the file of that format:
+
+| Device | The model has an ncnn package and ncnn finds a GPU for the device | Otherwise |
+| --- | --- | --- |
+| Auto | ncnn with Vulkan on the GPU Natron computes on | ONNX with OpenVINO |
+| CPU | (never) | ONNX with OpenVINO |
+| Vulkan | ncnn with Vulkan on the Vulkan device at the GPU index | ONNX with OpenVINO |
+| CUDA, MIGraphX, ROCm | ncnn with Vulkan on that vendor's GPU at the GPU index | ONNX with ONNX Runtime on that EP |
+
+Auto finds no GPU when GPU compute is off in Preferences or Natron's GPU is not a hardware Vulkan
+device. With AI disabled, or without an ncnn package, a model runs in ONNX. When the Vulkan open
+fails or no GPU is free, `NcnnBackend` throws `AiGpuUnavailable` for options with a `cpuModelPath`,
+and `InferenceSession::open` opens that ONNX file with OpenVINO instead, under the CPU options
+(`cpuModelOptions()`), caching the result under both keys. A model whose smallest tile still runs out
+of memory on a GPU reopens the same way, so even an ONNX Runtime GPU session falls back to OpenVINO.
+
+ONNX Runtime only receives CUDA, MIGraphX and ROCm. `OrtLoader::providerOrder()` turns the
+requested device into a list of EPs to try, and the list always ends with the CPU:
 
 - **Auto** tries CUDA, then MIGraphX, then ROCm, then the CPU. It skips any EP the library lacks.
 - **A named device the library lacks** falls back to the CPU, with a one-time warning that names
@@ -88,8 +112,6 @@ list always ends with the CPU:
 - **An EP that is present but fails to open the model** moves on to the next EP. A typical case is
   a CUDA build installed on a machine without cuDNN or a matching driver. The failure is logged.
   Only a failure on the CPU becomes an error.
-- **OpenVINO** is attached with `device_type` set to `GPU`, or to `GPU.<index>` for a nonzero GPU
-  index.
 
 EPs are attached without ORT's provider option structs (`OrtCUDAProviderOptions`,
 `OrtROCMProviderOptions`, `OrtMIGraphXProviderOptions`), because a library older than Natron's
@@ -105,7 +127,6 @@ headers may lay them out differently. Only calls already in OrtApi version
   library's generic append doesn't know MIGraphX, Natron falls back to the exported
   `OrtSessionOptionsAppendExecutionProvider_MIGraphX(options, device_id)`. That function leaves every
   other option at the library's default.
-- **OpenVINO:** the key/value `SessionOptionsAppendExecutionProvider("OpenVINO", device_type)`.
 
 `session->device()` reports the EP the session actually runs on.
 
@@ -201,19 +222,19 @@ The manifest is `"schema": 3`; `ModelRegistry` refuses any other version. `packa
 `onnx` or `ncnn`, to its package: every model has an `onnx` package and may have an `ncnn` one.
 Packages are shared between models per format. A model counts as installed only when every one of
 its packages holds its files, and `resolve(id, format)` resolves one format. `resolve(id)` resolves
-the format the model runs in, which `aiModelFormatFor()` picks: ncnn when the model has it.
+the format the model runs in, which `InferenceSession::formatFor()` picks under Preferences.
 
 ### Package formats
 
 A package's `files` are of its format, and `modelFilesProblem()` refuses anything else:
 
-- **ONNX**: `.onnx` files, run by ONNX Runtime. A package may hold several (a SAM encoder and
+- **ONNX**: `.onnx` files, run by OpenVINO or ONNX Runtime. A package may hold several (a SAM encoder and
   decoder), listed in the order the node expects.
 - **ncnn**: `.ncnn.param` and `.ncnn.bin` pairs, run by `NcnnBackend`. Each `.ncnn.param` is listed
   before the `.ncnn.bin` of its stem, and a pair with either half missing is refused.
 
-`InferenceBackend::forModel()` picks the backend from the path, so the path a node passes to
-`InferenceSession::open` decides it. `ModelRegistry::resolve()` returns, in `files`, only what is
+`InferenceBackend::forModel()` picks the backend from the path and the device, so the path a node
+passes to `InferenceSession::open` decides the engine family. `ModelRegistry::resolve()` returns, in `files`, only what is
 opened: each `.onnx`, and for an ncnn model its `.ncnn.param`; the `.bin` beside it is not listed
 but must exist for the model to count as installed. A node takes `files.front()` as before.
 

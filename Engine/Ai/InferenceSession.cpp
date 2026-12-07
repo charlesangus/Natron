@@ -155,27 +155,69 @@ AiSessionOptions::fromPreferences(AiGraphOptimization optimization)
 
 AiSessionOptions
 AiSessionOptions::forModel(const AiModelEntry& entry,
+                           const std::string& modelPath,
                            AiGraphOptimization optimization)
 {
     AiSessionOptions options = fromPreferences(optimization);
+    const AiModelPackageRef* ncnn = entry.package(AiModelFormat::eNcnn);
 
-    if (aiModelFormatFor(entry) == AiModelFormat::eNcnn) {
-        const AiModelPackageRef& ncnn = *entry.package(AiModelFormat::eNcnn);
-        options.float16 = ncnn.fp16;
-        options.float16Storage = ncnn.fp16Storage;
+    if (ncnn && NcnnBackend::isModelPath(modelPath)) {
+        options.float16 = ncnn->fp16;
+        options.float16Storage = ncnn->fp16Storage;
         SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr();
         if (settings) {
             options.gpuUuid = natronComputeGpuUuid(*settings);
+        }
+        const std::string onnx = aiOnnxCounterpart(entry, modelPath);
+        std::error_code ec;
+        if (!onnx.empty() && std::filesystem::is_regular_file(onnx, ec)) {
+            options.cpuModelPath = onnx;
         }
     }
 
     return options;
 }
 
+AiSessionOptions
+AiSessionOptions::cpuModelOptions() const
+{
+    AiSessionOptions cpu;
+
+    cpu.device = eAiDeviceCpu;
+    cpu.threads = threads;
+    cpu.optimization = optimization;
+
+    return cpu;
+}
+
 bool
 AiSessionOptions::operator<(const AiSessionOptions& other) const
 {
-    return std::tie(device, gpuIndex, threads, optimization, gpuUuid, float16, float16Storage) < std::tie(other.device, other.gpuIndex, other.threads, other.optimization, other.gpuUuid, other.float16, other.float16Storage);
+    return std::tie(device, gpuIndex, threads, optimization, gpuUuid, float16, float16Storage, cpuModelPath) < std::tie(other.device, other.gpuIndex, other.threads, other.optimization, other.gpuUuid, other.float16, other.float16Storage, other.cpuModelPath);
+}
+
+AiModelFormat
+InferenceSession::formatFor(const AiModelEntry& entry,
+                            const AiSessionOptions& options)
+{
+    if (!entry.package(AiModelFormat::eNcnn) || !InferenceBackend::ncnn()->available()) {
+        return AiModelFormat::eOnnx;
+    }
+
+    return NcnnBackend::runsOnGpu(options) ? AiModelFormat::eNcnn : AiModelFormat::eOnnx;
+}
+
+AiModelFormat
+InferenceSession::formatFor(const AiModelEntry& entry)
+{
+    AiSessionOptions options = AiSessionOptions::fromPreferences(AiGraphOptimization::eAll);
+    SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr();
+
+    if (settings) {
+        options.gpuUuid = natronComputeGpuUuid(*settings);
+    }
+
+    return formatFor(entry, options);
 }
 
 void
@@ -223,7 +265,7 @@ std::shared_ptr<InferenceSession>
 InferenceSession::open(const std::string& modelPath,
                        const AiSessionOptions& options)
 {
-    return open(modelPath, options, InferenceBackend::forModel(modelPath));
+    return open(modelPath, options, InferenceBackend::forModel(modelPath, options));
 }
 
 std::shared_ptr<InferenceSession>
@@ -268,14 +310,21 @@ InferenceSession::open(const std::string& modelPath,
 
     std::shared_ptr<InferenceSession> session;
     try {
-        session.reset(new InferenceSession);
-        session->_impl = backend->openSession(modelPath, options);
-        session->_backend = backend;
-        session->_modelPath = modelPath;
-        session->_options = options;
-        session->_device = session->_impl->device();
-        session->_inputs = session->_impl->inputs();
-        session->_outputs = session->_impl->outputs();
+        try {
+            session.reset(new InferenceSession);
+            session->_impl = backend->openSession(modelPath, options);
+            session->_backend = backend;
+            session->_modelPath = modelPath;
+            session->_options = options;
+            session->_device = session->_impl->device();
+            session->_inputs = session->_impl->inputs();
+            session->_outputs = session->_impl->outputs();
+        } catch (const AiGpuUnavailable&) {
+            if (options.cpuModelPath.empty()) {
+                throw;
+            }
+            session = open(options.cpuModelPath, options.cpuModelOptions(), InferenceBackend::openvino());
+        }
     } catch (...) {
         promise.set_exception(std::current_exception());
         std::lock_guard<std::mutex> lock(c.mutex);

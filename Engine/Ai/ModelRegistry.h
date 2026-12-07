@@ -112,11 +112,35 @@ struct AiModelEntry {
     std::uint64_t downloadSize() const;
 };
 
+enum class AiModelStatus {
+    eInstalled,
+    eMissing,
+    // The id is not in the manifest.
+    eUnknown,
+};
+
+struct AiModelResolution {
+    AiModelStatus status = AiModelStatus::eUnknown;
+    // Set unless the id is unknown, installed or not.
+    const AiModelEntry* entry = nullptr;
+    AiModelFormat format = AiModelFormat::eOnnx;
+    // The package of format, or null when the model does not come in it.
+    const AiModelPackageRef* package = nullptr;
+    // The package folder, which holds config.json and the model's files once installed.
+    std::string directory;
+    // What the model's code opens, as absolute paths in manifest order: each .onnx file, and the
+    // .ncnn.param of each ncnn model, whose .ncnn.bin sits beside it.
+    std::vector<std::string> files;
+};
+
 /**
- * @brief The format a model is run in when its caller names none: ncnn when the model has an ncnn
- * package, ONNX otherwise.
+ * @brief The ONNX file that runs instead of ncnnPath, a file of entry's ncnn package, when that
+ * ncnn model cannot run on a GPU: the file at the same position among the non-weights files of
+ * entry's ONNX package, in the ONNX package's folder beside the ncnn one. Empty when ncnnPath is no
+ * such file or entry has no ONNX package.
  **/
-AiModelFormat aiModelFormatFor(const AiModelEntry& entry);
+std::string aiOnnxCounterpart(const AiModelEntry& entry,
+                              const std::string& ncnnPath);
 
 /**
  * @brief The models of a manifest and where they install: <modelsDirectory>/<package>/ for each
@@ -202,8 +226,9 @@ public:
     AiModelResolution resolve(std::string_view id, AiModelFormat format) const;
 
     /**
-     * @brief The model in the format aiModelFormatFor() picks, installed only when every format of
-     * the model is: a partly installed model is missing, so that downloading it fetches the rest.
+     * @brief The model in the format InferenceSession::formatFor() picks for Preferences, installed
+     * only when every format of the model is: a partly installed model is missing, so that
+     * downloading it fetches the rest.
      **/
     AiModelResolution resolve(std::string_view id) const;
 

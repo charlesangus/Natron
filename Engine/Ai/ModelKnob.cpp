@@ -32,6 +32,7 @@
 #include <QObject>
 #include <QString>
 
+#include "Engine/Ai/InferenceSession.h"
 #include "Engine/Ai/ModelDownloader.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
@@ -288,11 +289,15 @@ ModelKnob::resolve(std::string* error)
     }
 
     const std::string id = modelId();
+    std::optional<Resolved> cached;
     {
         QMutexLocker locker(&_mutex);
-        if (_resolved && (_resolved->entry->id == id)) {
-            return _resolved;
-        }
+        cached = _resolved;
+    }
+    // The format follows the AI Device and the GPU Natron computes on, which change without the
+    // model changing.
+    if (cached && (cached->entry->id == id) && (cached->format == InferenceSession::formatFor(*cached->entry))) {
+        return cached;
     }
     if (id.empty()) {
         *error = "No model is selected.";

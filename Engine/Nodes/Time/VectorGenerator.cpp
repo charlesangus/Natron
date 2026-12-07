@@ -644,7 +644,7 @@ VectorGenerator::neuralSession(const std::string& path,
                                const AiModelEntry& entry,
                                std::string* message)
 {
-    const AiSessionOptions options = AiSessionOptions::forModel(entry, AiGraphOptimization::eAll);
+    const AiSessionOptions options = AiSessionOptions::forModel(entry, path, AiGraphOptimization::eAll);
     std::lock_guard<std::mutex> locker(_sessionMutex);
     if (_session && (_sessionPath == path) && !(options < _sessionOptions) && !(_sessionOptions < options)) {
         return _session;
@@ -657,7 +657,7 @@ VectorGenerator::neuralSession(const std::string& path,
         _session.reset();
         _sessionPath.clear();
         _sessionOptions = AiSessionOptions();
-        const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::forModel(path);
+        const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::forModel(path, options);
         *message = (backend && !backend->available()) ? backend->unavailableReason() : std::string(e.what());
     }
 

@@ -56,7 +56,6 @@ const struct
     { "OrtSessionOptionsAppendExecutionProvider_CUDA", "CUDAExecutionProvider" },
     { "OrtSessionOptionsAppendExecutionProvider_MIGraphX", "MIGraphXExecutionProvider" },
     { "OrtSessionOptionsAppendExecutionProvider_ROCM", "ROCMExecutionProvider" },
-    { "OrtSessionOptionsAppendExecutionProvider_OpenVINO", "OpenVINOExecutionProvider" },
 };
 
 // The library file a candidate names: the path itself when it is a file, otherwise the first
@@ -310,8 +309,6 @@ OrtLoader::providerName(AiDeviceEnum device)
         return "MIGraphXExecutionProvider";
     case eAiDeviceRocm:
         return "ROCMExecutionProvider";
-    case eAiDeviceOpenvino:
-        return "OpenVINOExecutionProvider";
     case eAiDeviceAuto:
     case eAiDeviceCpu:
     case eAiDeviceVulkan:

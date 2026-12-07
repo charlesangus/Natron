@@ -1,6 +1,10 @@
 ## Pending
 
 ### 2026-12-07T01:30:00Z — change-request
+- refs: M766
+- New milestone (E23), "Roto Shape Creation Scaling": building 500 Roto shapes through the API takes ~20 s in release and ~100 s in debug (measured as per-test setup in `Tests/RotoHoverHitTest_Test.cpp` / `RotoOverlayDrawSpeed_Test`, M766 - Roto Overlay Draw Speed). Per shape: two internal nodes (OFX Roto effect + native Merge, `Engine/RotoDrawableItem.cpp:243,288`); `RotoLayer::addItem` → `refreshRotoPaintTree` reconnects every item on each insert (`Engine/RotoLayer.cpp:256`, `Engine/RotoContext.cpp:3585`), each via `findPreviousOfItemInLayer` copying the whole item list (`RotoDrawableItem.cpp:433`) — ~4e7 list-node copies over 500 inserts; `retargetRotoPaintTree` walks the tree per insert; `generateUniqueName` (`Engine/RotoCurveContext.cpp:453`) tries Name1, Name2… each searching all items (~2e7 locked compares); `selectInternal` refreshes proxy knobs/transform ties over the whole selection per select (`RotoCurveContext.cpp:1302`), quadratic for select-all. Goal: linear-time creation/selection (batch the tree refresh, O(1) neighbour lookup, counter-based unique names, one refresh per selection change), with a scaling test. Then shrink the M766 RotoHoverSpeed* timing targets' setup (each ~100 s in debug PR CI today).
+
+### 2026-12-07T01:30:00Z — change-request
 - refs: M595
 - New small cleanup milestone in E3, after F39 - Edge Extend Family lands: "Shared Fill Kernel Helpers". Review of M595 - Native EdgeDetail (PR #603, finding 6, deferred) found `kAlphaEpsilon` and `straightColour` duplicated across six Slang fill kernels in the edge-extend family, most of which don't import `edgefillkit`. Move them into one shared Slang module that every edge kernel imports, and keep the CPU/GPU parity tests green for EdgePush, EdgeClamp, EdgeSmear, EdgePushVector, EdgeDistort and EdgeDetail.
 

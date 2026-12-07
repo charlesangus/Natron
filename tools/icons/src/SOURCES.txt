@@ -1,6 +1,7 @@
 file | origin | licence
-*.svg | drawn for Natron; rendered to Gui/Resources/Images/NativeNodes by tools/icons/render_node_icons.py | GPL-3.0-or-later
+all other *.svg | drawn for Natron; rendered to Gui/Resources/Images/NativeNodes by tools/icons/render_node_icons.py | GPL-3.0-or-later
 GeoFile.svg, GeoImportOBJ.svg | page outline after Lucide file/file-input (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
 GeoFileCache.svg | cylinder after Lucide database (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
 GeoMountain.svg | outline after Lucide mountain (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
 GeoPython.svg | prompt after Lucide square-terminal (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC
+GeoSolverBegin.svg, GeoSolverEnd.svg | circular arrow after Lucide rotate-cw (commit 70562c1ee1c4fdcf736fe97bc893fb8511927934) | ISC

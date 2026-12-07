@@ -1,12 +1,14 @@
 """Every native node's entry in the nodes menu draws an icon.
 
-The native plug-in IDs are read from the NodeSpec literals under Engine/Nodes (Python has no view of
-the native registry): every spec with an .id that is not internal-use-only, its PLUGINID_* macro
-resolved through the #defines under Engine. No nodes-menu action of such an ID that is registered in
-this build may have a null icon; IDs the menu does not list (deprecated or hidden nodes) are
-reported. KNOWN_MISSING lists the native nodes that have no icon yet; they are reported, not failed,
-and an entry that has gained an icon is reported as stale. The Geometry menu is opened and saved to
-$NATRON_GUI_TEST_OUT/node-icons-geometry.png.
+The native plug-in IDs are read from the NodeSpecs under Engine/Nodes (Python has no view of the
+native registry): the braced NodeSpec literals that are not internal-use-only and the spec.id
+assignments of the specs built in code, each PLUGINID_* macro resolved through the #defines under
+Engine. Every PLUGINID_* defined under Engine/Nodes must be found that way or be listed in
+NOT_NODESPEC, so a spec written in a form the scan misses fails the test. No nodes-menu action of such
+an ID that is registered in this build may have a null icon; IDs the menu does not list (deprecated or
+hidden nodes) are reported. KNOWN_MISSING lists the native nodes that have no icon yet; they are
+reported, not failed, and an entry that has gained an icon fails so the list only shrinks. The
+Geometry menu's Modify submenu is opened and saved to $NATRON_GUI_TEST_OUT/node-icons-geometry.png.
 
 Usage: Tests/gui/run-gui-test.sh Tests/gui/node_icons_present.py [natron-binary]
 """
@@ -28,8 +30,7 @@ PROP_ID = "natronPluginID"
 PROP_GROUPING = "natronGrouping"
 
 KNOWN_MISSING = frozenset({
-    "AddLayers", "AppendClip", "GeoForEachBegin", "GeoForEachEnd", "GeoSolverBegin", "GeoSolverEnd",
-    "LoopBegin", "LoopEnd", "MetadataCompare", "MetadataContribute", "MetadataCopy", "MetadataModify",
+    "AddLayers", "AppendClip", "LoopBegin", "LoopEnd", "MetadataCompare", "MetadataContribute", "MetadataCopy", "MetadataModify",
     "MetadataRemove", "MetadataTimeCode", "MetadataView", "OCIOCDLTransform", "OCIOColorSpace",
     "OCIODisplay", "OCIOFileTransform", "OCIOLookTransform", "Read", "RemoveLayers", "Shuffle",
     "ShuffleCopy", "TypedPassthrough", "VDBAnalysis", "VDBCombine", "VDBConvert", "VDBFromParticles",
@@ -37,35 +38,54 @@ KNOWN_MISSING = frozenset({
     "VDBWrite", "VolumeWrangle",
 })
 
+# These register through a shader layout or a getPluginID() override, not a NodeSpec.
+NOT_NODESPEC = frozenset({
+    "PLUGINID_NATRON_SHADEROUTPUT", "PLUGINID_NATRON_SHADERPARAMETER", "PLUGINID_NATRON_USDMATERIALBUILDER",
+})
+SHOT_SUBMENU = "Modify"
+
 SPEC_BLOCK = re.compile(r"NodeSpec\s+\w+\s*=\s*\{(.*?)\n\s*\};", re.S)
 SPEC_ID = re.compile(r"\.id\s*=\s*([A-Z_0-9]+|\"[^\"]+\")")
+SPEC_ASSIGN = re.compile(r"\bspec\.id\s*=\s*(PLUGINID_\w+|\"[^\"]+\")")
 SPEC_INTERNAL = re.compile(r"\.internal\s*=\s*true")
 PLUGINID_DEFINE = re.compile(r'#define\s+(PLUGINID_\w+)\s+"([^"]+)"')
 
 
 def native_plugin_ids():
-    """(resolved IDs, unresolved (file, token) pairs) of the non-internal NodeSpec literals."""
-    defines = {}
+    """(resolved IDs, unresolved (file, token) pairs, PLUGINID_* defined under Engine/Nodes that no spec
+    names) of the native node specs that are not internal-use-only."""
+    defines, node_defines = {}, set()
     for f in (ROOT / "Engine").rglob("*.h"):
         for m in PLUGINID_DEFINE.finditer(f.read_text(errors="ignore")):
             defines[m.group(1)] = m.group(2)
-    ids, unresolved = set(), []
+            if (ROOT / "Engine" / "Nodes") in f.parents:
+                node_defines.add(m.group(1))
+    ids, unresolved, named = set(), [], set()
+
+    def add(fname, token):
+        pid = token.strip('"') if token.startswith('"') else defines.get(token)
+        if pid is None:
+            unresolved.append((fname, token))
+        else:
+            ids.add(pid)
+
     for f in sorted((ROOT / "Engine" / "Nodes").rglob("*")):
         if f.suffix not in (".h", ".cpp"):
             continue
-        for m in SPEC_BLOCK.finditer(f.read_text(errors="ignore")):
+        text = f.read_text(errors="ignore")
+        for m in SPEC_BLOCK.finditer(text):
             body = m.group(1)
             idm = SPEC_ID.search(body)
-            if idm is None or SPEC_INTERNAL.search(body):
+            if idm is None:
                 continue
-            token = idm.group(1)
-            pid = token.strip('"') if token.startswith('"') else defines.get(token)
-            if pid is None:
-                unresolved.append((f.name, token))
-            else:
-                ids.add(pid)
-    return ids, unresolved
-
+            named.add(idm.group(1))
+            if not SPEC_INTERNAL.search(body):
+                add(f.name, idm.group(1))
+        for m in SPEC_ASSIGN.finditer(text):
+            named.add(m.group(1))
+            add(f.name, m.group(1))
+    uncovered = sorted(node_defines - named - NOT_NODESPEC)
+    return ids, unresolved, uncovered
 
 try:
     import NatronGui
@@ -95,9 +115,10 @@ try:
         yield ("sleep", SETTLE_MS)
 
         gt.section("native plug-ins")
-        native, unresolved = native_plugin_ids()
+        native, unresolved, uncovered = native_plugin_ids()
         require(len(native) > 100, "the NodeSpec scan finds the native nodes (%d)" % len(native))
         check(not unresolved, "every NodeSpec id resolves to a plug-in ID (unresolved %r)" % unresolved)
+        check(not uncovered, "every PLUGINID_* under Engine/Nodes is a scanned NodeSpec id (missed %r)" % uncovered)
         registered = set(NatronGui.natron.getPluginIDs())
         expected = sorted(native & registered)
         report("NOTE %d native nodes registered, %d native IDs not in this build: %r"
@@ -115,27 +136,40 @@ try:
         check(not unexpected, "every native node's menu entry has an icon (iconless %r)" % unexpected)
         known = [pid for pid in iconless if pid in KNOWN_MISSING]
         report("NOTE native nodes known to have no icon yet: %r" % known)
-        stale = sorted(pid for pid in KNOWN_MISSING if pid in actions and pid not in iconless)
-        if stale:
-            report("NOTE KNOWN_MISSING entries that now have an icon: %r" % stale)
+        check(KNOWN_MISSING <= native, "every KNOWN_MISSING entry is a native node (unknown %r)"
+              % sorted(KNOWN_MISSING - native))
+        stale = sorted(pid for pid in KNOWN_MISSING if pid in expected and pid in actions and pid not in iconless)
+        check(not stale, "no KNOWN_MISSING entry has an icon (stale %r)" % stale)
 
         gt.section("shot")
-        geo_menu = None
+        geo_menu, modify_action = None, None
         for a in menu.actions():
             if a.property(PROP_OWNED) and a.property(PROP_GROUPING) == "Geometry" and gt.menu_of(a) is not None:
                 geo_menu = gt.menu_of(a)
-        if geo_menu is None:
-            report("NOTE no Geometry menu to photograph")
-        else:
-            # popup() returns at once and leaves the menu open for the shot; exec() would block this step.
-            geo_menu.popup(QPoint(100, 100))
+        if geo_menu is not None:
+            for a in geo_menu.actions():
+                if a.property(PROP_GROUPING) == SHOT_SUBMENU and gt.menu_of(a) is not None:
+                    modify_action = a
+        require(modify_action is not None, "the Geometry menu has a %s submenu" % SHOT_SUBMENU)
+        sub = gt.menu_of(modify_action)
+        # popup() returns at once and leaves the menu open for the shot; exec() would block this step.
+        geo_menu.popup(QPoint(100, 100))
+        yield ("sleep", SETTLE_MS)
+        geo_menu.setActiveAction(modify_action)
+        ok = yield ("until", lambda: sub.isVisible(), 2.0)
+        if not ok:
+            sub.popup(geo_menu.mapToGlobal(geo_menu.actionGeometry(modify_action).topRight()))
             yield ("sleep", SETTLE_MS)
-            gt.shot("node-icons-geometry.png")
-            geo_menu.close()
-            popup = QApplication.activePopupWidget()
-            if isinstance(popup, QMenu):
-                popup.close()
-            yield ("sleep", SETTLE_MS)
+        shown = [a for a in sub.actions() if a.property(PROP_ID)]
+        check(sub.isVisible() and bool(shown) and not any(a.icon().isNull() for a in shown),
+              "the %s submenu is open with an icon on each of its %d nodes" % (SHOT_SUBMENU, len(shown)))
+        gt.shot("node-icons-geometry.png")
+        sub.close()
+        geo_menu.close()
+        popup = QApplication.activePopupWidget()
+        if isinstance(popup, QMenu):
+            popup.close()
+        yield ("sleep", SETTLE_MS)
 
         faulthandler.cancel_dump_traceback_later()
 

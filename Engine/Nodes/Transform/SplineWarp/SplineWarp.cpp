@@ -2005,7 +2005,17 @@ SplineWarp::getInverseWarpMap(double time,
     const OfxPointD s = scale.toOfxPointD();
     SplineWarpFieldConstPtr field;
     if (!window.isNull()) {
-        field = computeField(warp, settings, PassExec::toPixelEnclosing(window, scale, par), s.x / par, s.y, false);
+        // The consumer taking the chain renders in place of this node, so the field is built
+        // here, inside its render, and stops on its abort as a field built by renderOp() does.
+        const SplineWarpAbortProbe abortProbe = [this]() {
+            return aborted();
+        };
+        field = computeField(warp, settings, PassExec::toPixelEnclosing(window, scale, par), s.x / par, s.y, false, abortProbe);
+        // An aborted render gives no map, so nothing upstream of it is built or fetched for a
+        // result that is thrown away.
+        if (aborted()) {
+            return InverseWarpMapConstPtr();
+        }
     }
     if (field && field->isIdentity()) {
         field.reset();

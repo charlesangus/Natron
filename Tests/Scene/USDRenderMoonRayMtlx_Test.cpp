@@ -107,15 +107,16 @@ const char* const kStage = "#usda 1.0\n(\n    defaultPrim = \"World\"\n    meter
                            "def Scope \"MaterialX\" (\n    references = @./material.mtlx@</MaterialX>\n)\n{\n}\n";
 
 // Object-space position into a 3D noise of 0.5 +/- 0.5, tinted by (1, 0.5, 0.25), as a diffuse
-// standard_surface's base colour.
+// standard_surface's base colour. The noise is a float so that every channel carries the same noise
+// and the tint's ratios hold per pixel: a color3 noise draws each channel from its own noise.
 const char* const kNoiseSurface = "<?xml version=\"1.0\"?>\n<materialx version=\"1.39\" colorspace=\"lin_rec709\">\n"
-                                  "  <noise3d name=\"Noise\" type=\"color3\">\n"
-                                  "    <input name=\"amplitude\" type=\"color3\" value=\"0.5, 0.5, 0.5\" />\n"
+                                  "  <noise3d name=\"Noise\" type=\"float\">\n"
+                                  "    <input name=\"amplitude\" type=\"float\" value=\"0.5\" />\n"
                                   "    <input name=\"pivot\" type=\"float\" value=\"0.5\" />\n"
                                   "  </noise3d>\n"
                                   "  <multiply name=\"Tint\" type=\"color3\">\n"
-                                  "    <input name=\"in1\" type=\"color3\" nodename=\"Noise\" />\n"
-                                  "    <input name=\"in2\" type=\"color3\" value=\"1, 0.5, 0.25\" />\n"
+                                  "    <input name=\"in1\" type=\"color3\" value=\"1, 0.5, 0.25\" />\n"
+                                  "    <input name=\"in2\" type=\"float\" nodename=\"Noise\" />\n"
                                   "  </multiply>\n"
                                   "  <standard_surface name=\"Surface\" type=\"surfaceshader\">\n"
                                   "    <input name=\"base\" type=\"float\" value=\"1\" />\n"
@@ -1093,6 +1094,26 @@ TEST_F(USDRenderMoonRayMtlxTerminalsTest, VolumeClosuresBecomeOneBaseVolume)
         EXPECT_EQ(1u, attributes.count(written.first)) << "not a BaseVolume attribute this mapping writes: " << written.first;
     }
     EXPECT_TRUE(volume->connections.empty());
+}
+
+// An absorbing medium attenuates by its absorption and scatters nothing back.
+TEST_F(USDRenderMoonRayMtlxTerminalsTest, AbsorptionVdfAttenuatesWithoutScattering)
+{
+    PXR_NS::HdMaterialNetwork2 network;
+    PXR_NS::HdMaterialNode2& medium = network.nodes[PXR_NS::SdfPath("/Mat/Medium")];
+    medium.nodeTypeId = PXR_NS::TfToken("ND_absorption_vdf");
+    medium.parameters[PXR_NS::TfToken("absorption")] = PXR_NS::VtValue(PXR_NS::GfVec3f(3.f, 2.f, 1.f));
+    network.nodes[PXR_NS::SdfPath("/Mat/Volume")].nodeTypeId = PXR_NS::TfToken("ND_volume");
+    connect(&network, "/Mat/Volume", "vdf", "/Mat/Medium");
+    network.terminals[PXR_NS::TfToken("volume")] = PXR_NS::HdMaterialConnection2 { PXR_NS::SdfPath("/Mat/Volume"), PXR_NS::TfToken("out") };
+
+    const MtlxTranslation translation = translate(network, std::set<std::string>());
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    const MtlxNode* volume = nodeAtTerminal(translation, "volume");
+    ASSERT_TRUE(volume != nullptr);
+    EXPECT_EQ(std::string("BaseVolume"), volume->nodeDef);
+    EXPECT_TRUE(parameterIs(*volume, "attenuation_color", PXR_NS::GfVec3f(3.f, 2.f, 1.f)));
+    EXPECT_TRUE(parameterIs(*volume, "diffuse_color", PXR_NS::GfVec3f(0.f)));
 }
 
 TEST_F(USDRenderMoonRayMtlxTerminalsTest, VolumeWithoutAVdfAttenuatesNothing)

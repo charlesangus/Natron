@@ -130,6 +130,8 @@ expandAbsorptionVdf(MtlxExpansion& e)
 {
     MtlxNode volume = volumeNode();
     carry(e.source(), "absorption", "attenuation_color", &volume);
+    // BaseVolume's scattering albedo defaults to white, which would scatter back all it attenuates.
+    volume.parameters["diffuse_color"] = parameter(VtValue(GfVec3f(0.f)), "color3");
     e.setOutput("out", MtlxConnection { e.addNode(std::string(), std::move(volume)), "out" });
     return true;
 }

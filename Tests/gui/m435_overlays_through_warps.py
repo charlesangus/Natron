@@ -372,7 +372,7 @@ try:
 
         ok = yield ("until", clear, CUE_CLEAR_TIMEOUT_S)
         check(ok, "%s: the Overlay mapping pending cue clears" % label)
-        ok = yield ("until", lambda: held["viewer"].isOverlayPenMapReady(), CUE_CLEAR_TIMEOUT_S)
+        ok = yield ("until", lambda: held["pyviewer"].isOverlayPenMapReady(), CUE_CLEAR_TIMEOUT_S)
         check(ok, "%s: the overlay pen map is ready" % label)
         yield ("sleep", SETTLE_MS)
 
@@ -464,7 +464,7 @@ try:
         """A state change, then a press-drag-release at once, without waiting for the pen map. The press must
         be held and replayed, not fall to a rectangle selection that clears the Roto selection."""
         gt.section("%s-quick-press" % label)
-        viewer = held["viewer"]
+        viewer = held["pyviewer"]
         before = shape.getControlPointPosition(T_CORNER, t)
         sx, sy = mapping()[2], mapping()[3]
         param(held["warp_node"], "mix").set(0.99)
@@ -565,6 +565,8 @@ try:
             viewer = app.createNode("Viewer")
         gt.require(viewer is not None, "the project has a viewer", gt.plugin_problem("Viewer"))
         held["viewer"] = viewer
+        held["pyviewer"] = app.getViewer(viewer.getScriptName())
+        gt.require(held["pyviewer"] is not None, "the Viewer has a Python handle")
         probe = create("Constant")
         show(probe)
         ok = yield ("until", gt.viewer_up, STARTUP_TIMEOUT_S)

@@ -176,7 +176,7 @@ Survey: `.local/tmp/m715-fast-motion-blur-options.md`. Per-pass cost looks like 
   - approach: GPU timestamps around the draw, `RasterHits`, `ShadeSurface` and `FilmScatter` (and the bench's readback) for one pass per batch, reported as per-stage `gpu_ms` in the profile; an env switch that makes Project3D return a constant colour, for an A/B of shading maths against traffic.
   - verify: a test sees non-zero per-stage GPU ms on lavapipe; the bench prints the split; output unchanged with the switch off.
   - size: M
-- [ ] M715.P7.T2 — VM run of the timing split
+- [x] M715.P7.T2 — VM run of the timing split
   - files: this file's Decisions
   - approach: cloud-gpu, 1080p, production device film (`utility_raster_bench.sh`) and the bench scenes, switch off and on. If `ShadeSurface` arithmetic is over ~60% of the pass, report back before P7.T3. Also a heavy-texture case: a few animated 4K+ textures (a new image per frame, e.g. projected plates from image sequences), measuring per-frame texture cost (decode/convert, `buildTexels` packing, upload) against passes and Write, to confirm or refute the user's expectation that texture movement dominates per frame. Add the bench scene if none exists (synthetic sequences, kept out of LFS).
   - verify: numbers recorded with the go/no-go for P7.T3.
@@ -214,6 +214,11 @@ Survey: `.local/tmp/m715-fast-motion-blur-options.md`. Per-pass cost looks like 
 - Answered 2026-12-05 by the user's decision to drop the stochastic path (see Decisions): the MSAA-free variant, the frame-level fallback and the knob question no longer apply.
 
 ## Decisions
+- 2026-12-06 (P7.T2, RTX 4060 Ti, 1080p, `.local/vast/runs/cloud-gpu-20261206T231816Z`; analysis `.local/tmp/m715-p7t2-results.md`):
+  - P7.T3 is a GO. On the production device film, a pass costs raster 1.63 ms, shade 1.18 ms and film_accumulate 1.16 ms. The constant-colour Project3D switch takes only 0.17 ms off shade, so the shading maths is about 4% of a pass and memory traffic is the rest (about 300 B per pixel per pass).
+  - Correction to the P6.T4 entries: their "shading dominates" came from the gtest bench's compute time, which is about 97% unattributed (host-film readback). Production is 2.45 ms per pass.
+  - Three animated 4K plates cost about 2.2 s per frame against about 0.16 s for the render and 53 ms for the Write. Live render 557, decode 320, convert 362, mips 460, pack 67-89, host upload 329 (device 42) ms, all serial on one thread. Static plates cost nothing; the texture pool caches them.
+  - Bench report bugs: the Write column, overlapping stage totals, and a cached frame 1.
 - 2026-12-06 (user): P7.T5 is held until P7.T2 measures texture cost. The implementer found that hardware sampling means a bindless texture array: descriptor indexing, GpuKernel/GpuRaster binding changes, GpuTexture mips and cancel-aware upload, with the storage-table path kept as fallback and for the CPU build. The alternatives are a cheaper software table (mip offsets, half texels) or an atlas per mip. The user expects textures to be heavy (4K+), and that with a few animated high-res textures the per-frame texture movement will dominate every other cost. P7.T2 measures that case too, and the P7.T5 option goes back to the user with those numbers.
 - 2026-12-06 (user): after the survey, do all of it: the timing split, the fused shade-accumulate kernel (with K samples per dispatch), hardware texture samplers, and an opt-in approximate "few real steps + depth-aware gap fill" mode. The approximate mode is an explicit user exception to Scope's "Out: post-process velocity blur": opt-in only, never the default. Phase 715.7 added; P6.T4's ship/drop call for analytic moves to P7.T7.
 - 2026-12-06 (user, P6.T6 UAT): analytic fell back so often in interactive testing that it was about the same as per-pass. Camera motion always falls back: `wavefrontAnalyticBins` requires one camera across samples. The user wants to investigate whether another option gives really fast motion blur; a consultant survey runs before the P6.T4 ship/drop decision.

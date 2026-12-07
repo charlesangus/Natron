@@ -102,7 +102,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
     - README: a "Particle GPU sweep" section with the vast.sh command.
   - verify: `--list` for `baseline` and for each option preset estimates ≤ 40 min with the default frames and reps. `particle_gpu_table.py` on a hand-made 2-config jsonl fixture under `build/` prints the expected rows.
   - size: M
-- [ ] M821.P1.T4 — PM: baseline bench on a cloud VM
+- [x] M821.P1.T4 — PM: baseline bench on a cloud VM
   - files: none (`.local/vast/runs/<label>/`)
   - approach:
     - The PM builds the Phase 821.1 AppImage (`--appimage` gate) and queues one VM (vm-queue.sh).
@@ -302,3 +302,18 @@ How a phase is dropped: an option counts as a gain when its target configs' mean
 - 2026-12-07 — Volume bench source uses VDBFromPolygons (VDBConvert does not convert polygons to SDF); sweep defaults to 48 frames; baseline preset runs with one AppImage (~24 min), a before/after baseline is ~48 min (implementer, PM accepted).
 - 2026-12-07 — M821.P2.T4 (async readback overlapped with the next frame) runs after M821.P3.T3: frame h+1's contexts, knob reads and emitter births are built from h's output, so the overlap needs births sampled ahead (PM, on the implementer's finding).
 - 2026-12-07 — P2 deviations (implementer): `rebase(output, ensure, aborted, error)` refuses unless read back since the last step; frame 2 always uploads (frame 1 is the start frame), resident hits from frame 3; `isGeoSolverEnd` also accepts subclasses.
+- 2026-12-07 — **Baseline (Phase 821.1 build fee06ce857; cloud VM: RTX 3060 12 GB, driver 580.95.05, Xeon E5-2699 v4 ×21, 49 GB; 48 frames × 3 reps; run cloud-gpu-20261207T062226Z).** The GPU path is slower than the CPU today; whole-state transfers dominate:
+
+  | config | GPU frame ms | CPU frame ms | upload ms | readback ms | sync ms | wait ms | CPU births ms | solve ms |
+  |---|---|---|---|---|---|---|---|---|
+  | surface 1M, s1, 0/s | 449 | — | 196 | 158 | 8 | 14 | 1 | 376 |
+  | surface 1M, s1, 1M/s | 719 | — | 215 | 217 | 20 | 20 | 24 | 610 |
+  | surface 1M, s4, 0/s | 443 | — | 181 | 145 | 8 | 39 | 1 | 373 |
+  | surface 1M, s4, 1M/s | 778 | 300 | 212 | 221 | 50 | 66 | 35 | 703 |
+  | surface 1M, s8, 0/s | 490 | — | 187 | 150 | 8 | 66 | 1 | 414 |
+  | surface 1M, s8, 1M/s | 866 | — | 214 | 213 | 88 | 109 | 40 | 790 |
+  | points 1M, s4, 1M/s | 798 | — | 216 | 220 | 50 | 66 | 48 | 723 |
+  | volume 1M, s4, 1M/s | 770 | — | 208 | 216 | 50 | 63 | 39 | 693 |
+  | surface 100k, s4, 1M/s | 121 | 68 | 22 | 27 | 12 | 11 | 25 | 103 |
+
+  The 5k/s configs never reached the GPU (life 200 s keeps the live count at ~7.4k, below the GPU threshold), and 5M was skipped (12 GB card). Option (a) targets the ~350–430 ms of upload+readback; (b) the sync and wait columns, which grow with substeps.

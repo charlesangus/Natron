@@ -244,6 +244,9 @@ struct ViewerGL::Implementation
     /////// currentViewerInfo
     QString currentViewerInfo_btmLeftBBOXoverlay[2]; /*!< The string holding the bottom left corner coordinates of the dataWindow*/
     QString currentViewerInfo_topRightBBOXoverlay[2]; /*!< The string holding the top right corner coordinates of the dataWindow*/
+    int refinementSamples[2]; /*!< The counts behind refinementOverlay, negative when it is empty*/
+    int refinementTarget[2];
+    QString refinementOverlay[2]; /*!< "N / M samples" while the texture shown is a pass of a refining render, empty otherwise*/
     QString currentViewerInfo_resolutionOverlay[2]; /*!< The string holding the resolution overlay, e.g: "1920x1080"*/
 
     ///////Picker info, used only by the main-thread

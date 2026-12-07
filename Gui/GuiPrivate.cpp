@@ -216,6 +216,7 @@ GuiPrivate::GuiPrivate(const GuiAppInstancePtr& app,
     , _toolBox(0)
     , _toolbarMode(eToolbarModeUniversal)
     , _toolbarModeButton(0)
+    , _toolbarModeFallback(false)
     , _propertiesBin(0)
     , _propertiesScrollArea(0)
     , _propertiesContainer(0)
@@ -709,12 +710,17 @@ GuiPrivate::refreshToolbarModeButton()
     if (!_toolbarModeButton) {
         return;
     }
-    _toolbarModeButton->setIcon(toolbarModeIcon(_toolbarMode));
+    // The saved mode stays checked so that it comes back once its category has submenus.
+    _toolbarModeButton->setIcon(toolbarModeIcon(_toolbarModeFallback ? eToolbarModeUniversal : _toolbarMode));
     for (QAction* action : _toolbarModeActions) {
         const bool current = action->data().toInt() == (int)_toolbarMode;
         action->setChecked(current);
         if (current) {
-            _toolbarModeButton->setToolTip(NATRON_NAMESPACE::convertFromPlainText(action->text(), NATRON_NAMESPACE::WhiteSpaceNormal));
+            QString text = action->text();
+            if (_toolbarModeFallback) {
+                text += tr(" (no submenus, showing Universal)");
+            }
+            _toolbarModeButton->setToolTip(NATRON_NAMESPACE::convertFromPlainText(text, NATRON_NAMESPACE::WhiteSpaceNormal));
         }
     }
 }
@@ -749,9 +755,12 @@ GuiPrivate::addToolbarModeToolButtons(QMenu* nodesMenu)
     }
     if (submenus.empty()) {
         // Before the plug-ins are loaded the nodes menu has no grouping yet: nothing is missing.
-        if (anyGrouping && _toolbarModeFallbackWarned.insert(_toolbarMode).second) {
-            appPTR->writeToErrorLog_mt_safe(tr("Toolbar Mode"), QDateTime::currentDateTime(),
-                                            tr("The %1 node category has no submenus, so the left toolbar shows every category.").arg(grouping));
+        if (anyGrouping) {
+            _toolbarModeFallback = true;
+            if (_toolbarModeFallbackWarned.insert(_toolbarMode).second) {
+                appPTR->writeToErrorLog_mt_safe(tr("Toolbar Mode"), QDateTime::currentDateTime(),
+                                                tr("The %1 node category has no submenus, so the left toolbar shows every category.").arg(grouping));
+            }
         }
 
         return false;
@@ -1067,16 +1076,22 @@ GuiPrivate::rebuildNodesToolBox()
     std::vector<std::string> targets;
     std::optional<std::vector<std::string>> pluginIds;
     _nodesToolBoxContext = nodesToolBoxContext(&targets, &pluginIds);
+    _toolbarModeFallback = false;
     if (!_nodesToolBoxContext.empty()) {
         addNetworkToolButtons(targets, pluginIds);
+        refreshToolbarModeButton();
 
         return;
     }
     QMenu* nodesMenu = appPTR->getNodesMenu();
     if (!nodesMenu) {
+        refreshToolbarModeButton();
+
         return;
     }
-    if (addToolbarModeToolButtons(nodesMenu)) {
+    const bool modeShown = addToolbarModeToolButtons(nodesMenu);
+    refreshToolbarModeButton();
+    if (modeShown) {
         return;
     }
     QList<QAction*> actions = nodesMenu->actions();

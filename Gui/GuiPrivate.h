@@ -49,7 +49,6 @@ CLANG_DIAG_ON(uninitialized)
 
 #include "Global/Enums.h"
 
-#include "Gui/Gui.h"
 #include "Gui/GuiDefines.h"
 #include "Gui/GuiFwd.h"
 #include "Gui/LogWindow.h"
@@ -208,6 +207,8 @@ public:
     QToolButton* _toolbarModeButton;
     std::vector<QAction*> _toolbarModeActions;
     std::set<ToolbarModeEnum> _toolbarModeFallbackWarned;
+    // The saved mode shows the Universal buttons because its category has no submenus.
+    bool _toolbarModeFallback;
 
     ///holds the properties dock
     PropertiesBinWrapper *_propertiesBin;

@@ -35,7 +35,7 @@ try:
     import NatronEngine
     import NatronGui
     import shiboken6
-    from PySide6.QtCore import QSettings, QTimer
+    from PySide6.QtCore import QMetaObject, QSettings, QTimer
     from PySide6.QtWidgets import QApplication, QMenu, QToolBar
 
     import guitest as gt
@@ -156,6 +156,11 @@ try:
         else:
             report("NOTE %s: the %s grouping has no nodes outside its submenus" % (area, grouping))
 
+    def rebuild_toolbox():
+        # The same signal a plug-in activation or PyPlug reload raises once the nodes menu is rebuilt.
+        QMetaObject.invokeMethod(QApplication.instance(), "nodesMenuRebuilt")
+        QApplication.processEvents()
+
     def open_popups():
         return [w for w in QApplication.topLevelWidgets() if isinstance(w, QMenu) and w.isVisible()]
 
@@ -218,6 +223,55 @@ try:
         main_app.setToolbarMode("geometry")
         yield ("sleep", SETTLE_MS)
         check_mode("setToolbarMode geometry", main_gui, main_app, *MODES[2])
+
+        gt.section("nodes menu rebuilt")
+        rebuild_toolbox()
+        yield ("sleep", SETTLE_MS)
+        check_mode("rebuilt geometry", main_gui, main_app, *MODES[2])
+        check(saved_mode() == "geometry", "a rebuild keeps nodeToolbarMode at geometry (got %r)" % saved_mode())
+        window_actions = [ptr(a) for a in main_gui.actions()]
+        for a in mode_actions(main_gui):
+            check(ptr(a) in window_actions, "%s is also an action of the window, so its shortcut works with the menu closed" % a.text())
+            check(a.shortcut().isEmpty(), "%s has no key bound by default (got %r)" % (a.text(), a.shortcut().toString()))
+
+        gt.section("category without submenus")
+        category = top_level("Geometry")
+        require(category is not None, "the nodes menu has a Geometry grouping")
+        entries = list(category.actions())
+        _held.extend(entries)
+        submenu_actions = [a for a in entries if gt.menu_of(a) is not None]
+        require(len(submenu_actions) > 0, "the Geometry grouping has submenus to take away")
+        for a in entries:
+            category.removeAction(a)
+        for a in entries:
+            if a not in submenu_actions:
+                category.addAction(a)
+        try:
+            rebuild_toolbox()
+            yield ("sleep", SETTLE_MS)
+            check(main_app.getToolbarMode() == "geometry",
+                  "the fallback keeps the saved mode (got %r)" % main_app.getToolbarMode())
+            check(saved_mode() == "geometry", "the fallback keeps nodeToolbarMode at geometry (got %r)" % saved_mode())
+            groupings = [gt.menu_of(a) for a in NatronGui.natron.nodesMenu().actions()
+                         if owned(a) and gt.menu_of(a) is not None]
+            check([ptr(gt.menu_of(b)) for b in node_buttons(main_gui)] == [ptr(m) for m in groupings],
+                  "the fallback shows one button per plug-in grouping")
+            button = mode_button(main_gui)
+            check("showing Universal" in (button.toolTip() or ""),
+                  "the mode button's tooltip says Universal is showing (got %r)" % button.toolTip())
+            check(icon_bytes(button.icon()) == icons["universal"], "the mode button draws the Universal icon during the fallback")
+            check([a.isChecked() for a in mode_actions(main_gui)] == [n == "geometry" for n, _, _ in MODES],
+                  "the Geometry action stays checked during the fallback")
+        finally:
+            for a in entries:
+                category.removeAction(a)
+            for a in entries:
+                category.addAction(a)
+        rebuild_toolbox()
+        yield ("sleep", SETTLE_MS)
+        check_mode("fallback over", main_gui, main_app, *MODES[2])
+        check("showing Universal" not in (mode_button(main_gui).toolTip() or ""),
+              "the tooltip drops the fallback note once the submenus are back")
 
         gt.section("saved")
         check(saved_mode() == "geometry", "nodeToolbarMode is geometry (got %r)" % saved_mode())

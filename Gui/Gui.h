@@ -60,14 +60,6 @@ NATRON_NAMESPACE_ENTER
 
 struct GuiPrivate;
 
-// What the left toolbar's buttons offer: one per grouping of the nodes menu, or one per submenu
-// of the USD or Geometry grouping.
-enum ToolbarModeEnum {
-    eToolbarModeUniversal = 0,
-    eToolbarModeUSD,
-    eToolbarModeGeometry
-};
-
 class Gui
 #ifndef __NATRON_WIN32__
     : public QMainWindow

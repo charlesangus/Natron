@@ -3947,7 +3947,8 @@ TEST_F(ParticleLoopGpuGraphTest, AnAbortDuringBirthsStopsPromptly)
     aborter.join();
     EXPECT_EQ(EffectInstance::eRenderRoIRetCodeAborted, code) << error;
     EXPECT_GE(end->getGpuSolvedFrameCount(), 5u);
-    EXPECT_LT(std::chrono::duration<double, std::milli>(returned - abortedAt).count(), 200.);
+    const double abortMs = std::chrono::duration<double, std::milli>(returned - abortedAt).count();
+    EXPECT_LT(abortMs, 200.);
 #endif
 }
 

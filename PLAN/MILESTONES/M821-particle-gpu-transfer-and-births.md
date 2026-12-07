@@ -167,7 +167,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
 
 ## Phase 821.3: (b) Overlapped births and on-GPU counts
 
-- [ ] M821.P3.T1 — Emitters give births only, not a copy of the live particles
+- [x] M821.P3.T1 — Emitters give births only, not a copy of the live particles
   - files: `Engine/Nodes/Particles/ParticleGpuForm.h`, `Engine/Nodes/Particles/ParticleEmit.cpp`, `Engine/Nodes/Particles/ParticleEmitImage.cpp`, `Engine/Geo/ParticleGpuState.{h,cpp}`, `Engine/Nodes/Particles/ParticleLoopEnd.cpp`, `Tests/Native/ParticleLoopGpu_Test.cpp`
   - approach:
     - `ParticleGpuEmitter::gpuEmit` gets a births builder seeded by `ParticleGpuState::birthSchema()`: zero points, the state's point attributes and groups, and the detail attributes (next id, carry).
@@ -176,7 +176,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
     - Confirm the Assumption that births never read device state.
   - verify: `SourceAndGravityMatchTheCpuIn3D`/`In2D`, ParticleEmitImage graph parity and `AFailingEmitterKeepsTheSolveOnTheCpuUntilItsInputsChange` pass. New `BirthsDoNotReadTheParticlesBack` (profile readback bytes = final readback only, over 4 substeps with deaths).
   - size: L
-- [ ] M821.P3.T2 — GPU-side append and device-side growth, no syncCounts
+- [x] M821.P3.T2 — GPU-side append and device-side growth, no syncCounts
   - files: `Engine/Gpu/Kernels/particleappend.{slang,cmake}` (new), `Engine/Geo/ParticleGpuState.{h,cpp}`, `Tests/Native/ParticleLoopGpu_Test.cpp`
   - approach:
     - Births go into a staging buffer. One `particleappend` dispatch per append reads `meta[0]`, writes rows in order at that offset and bumps `meta[0]`. The host keeps `bound += births` as the upper bound.
@@ -185,7 +185,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
     - Parameters go in a buffer, with no push-constant loops.
   - verify: `ParticleLoopGpu_Test`: `AppendKeepsOrderWithoutSyncingCounts` (the profile reports 0 syncCounts calls between substeps). `GrowthCopiesOnTheDevice` (appends past capacity across chunks match the CPU, readback bytes final only). `ChunksKeepTheOrderOfRemoveDead` and `DeathsKeepOrderAndIds` pass on lavapipe.
   - size: L
-- [ ] M821.P3.T3 — Timeline-chained substeps with births sampled ahead
+- [x] M821.P3.T3 — Timeline-chained substeps with births sampled ahead
   - files: `Engine/Nodes/Particles/ParticleLoopEnd.{h,cpp}`, `Tests/Native/ParticleLoopGpu_Test.cpp`
   - approach:
     - Replace per-substep `submitAndWait` and the pre-emitter submit with `submit(waits, signal, stopped)` on a timeline.
@@ -317,3 +317,4 @@ How a phase is dropped: an option counts as a gain when its target configs' mean
   | surface 100k, s4, 1M/s | 121 | 68 | 22 | 27 | 12 | 11 | 25 | 103 |
 
   The 5k/s configs never reached the GPU (life 200 s keeps the live count at ~7.4k, below the GPU threshold), and 5M was skipped (12 GB card). Option (a) targets the ~350–430 ms of upload+readback; (b) the sync and wait columns, which grow with substeps.
+- 2026-12-07 — P3 (implementer): births never read device state (emitters read only the schema, carry and `__nextid` detail attributes, inputs and knobs; seeds come from the birth index); births are sampled on the solve thread while the previous substep runs on the device (not a worker thread); ParticleCollide still waits each substep (`gpuReadsSideInputs`).

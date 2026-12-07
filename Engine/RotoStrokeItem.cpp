@@ -845,7 +845,10 @@ RotoStrokeItem::evaluateStroke(unsigned int mipmapLevel,
             xSet.erase(std::prev(xSet.end()));
             ySet.erase(std::prev(ySet.end()));
             pSet.erase(std::prev(pSet.end()));
-            if (xSet.empty()) {
+            // A lone point is drawn as a dot on it, but once a second point comes the stroke's dabs
+            // carry on the spacing of the strokes before it and fall elsewhere; the first stroke
+            // starts its spacing at its first point, where the dot is.
+            if (xSet.empty() || ((xSet.size() == 1) && (it != _imp->strokes.begin()))) {
                 continue;
             }
         }

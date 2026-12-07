@@ -384,6 +384,9 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDMouseViewer3DMarquee "marquee"
 #define kShortcutDescMouseViewer3DMarquee "Marquee Select"
 
+#define kShortcutIDMouseViewer3DSetCloneSource "setCloneSource"
+#define kShortcutDescMouseViewer3DSetCloneSource "Set Clone Source"
+
 #define kShortcutIDActionViewer3DFrameSelection "frameSelection"
 #define kShortcutDescActionViewer3DFrameSelection "Frame Selection"
 

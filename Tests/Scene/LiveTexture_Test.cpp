@@ -2325,3 +2325,57 @@ TEST_F(LiveTextureTest, PatchingAFrozenTextureRewritesOnlyTheDabAndItsFillBand)
     EXPECT_TRUE(store.patchFrozen(node, 1., 0, true, dab, render).empty()) << "a thawed node is not patched";
     EXPECT_EQ(1u, heard.size()) << "a removed listener hears nothing";
 }
+
+TEST_F(LiveTextureTest, TheBudgetKeepsATextureAStrokePaintsInPlace)
+{
+    const int size = 16;
+    static const char nodeToken = 0;
+    const Node* node = reinterpret_cast<const Node*>(&nodeToken);
+    const U64 hash = 0x5eed;
+    const std::string painted = "natron://evict-test/rgba";
+    const std::string other = "natron://evict-test-other/rgba";
+
+    const auto makeBuffer = [size]() {
+        const std::shared_ptr<LiveTextureBuffer> buffer = LiveTextureBuffer::create(size, size);
+        if (buffer) {
+            for (int y = 0; y < size; ++y) {
+                std::fill(buffer->getRow(y), buffer->getRow(y) + std::size_t(size) * 4, 0.f);
+            }
+        }
+
+        return buffer;
+    };
+    const std::shared_ptr<LiveTextureBuffer> paintedBuffer = makeBuffer();
+    const std::shared_ptr<LiveTextureBuffer> otherBuffer = makeBuffer();
+    ASSERT_TRUE(bool(paintedBuffer));
+    ASSERT_TRUE(bool(otherBuffer));
+    LiveTextureOrigin origin;
+    origin.node = node;
+    origin.contentHash = hash;
+    origin.layer = "rgba";
+    origin.window = RectI(0, 0, size, size);
+    LiveTextureStore& store = LiveTextureStore::instance();
+    store.insert(painted, paintedBuffer, origin);
+    store.freeze(node, hash);
+
+    const RectI dab(4, 4, 6, 6);
+    const LiveTextureStore::PatchRender render = [](int /*tile*/, const std::string& /*layer*/, const RectI& rect, std::vector<float>* rgba) {
+        rgba->assign(std::size_t(rect.width()) * std::size_t(rect.height()) * 4, 1.f);
+
+        return true;
+    };
+    EXPECT_EQ(1u, store.patchFrozen(node, 1., 0, true, dab, render).size());
+
+    // Another texture prepared since, as a second viewer would, leaves the painted one the coldest.
+    store.insert(other, otherBuffer);
+    store.setByteBudget(1);
+    EXPECT_TRUE(store.contains(painted)) << "the texture being painted is not evicted";
+    EXPECT_EQ(1u, store.patchFrozen(node, 1., 0, true, dab, render).size()) << "later dabs still reach it";
+    EXPECT_TRUE(store.thaw(node)) << "every dab reached the texture";
+
+    store.freeze(node, hash);
+    EXPECT_EQ(1u, store.patchFrozen(node, 1., 0, true, dab, render).size());
+    store.clear();
+    EXPECT_TRUE(store.patchFrozen(node, 1., 0, true, dab, render).empty());
+    EXPECT_FALSE(store.thaw(node)) << "a painted texture gone mid-stroke leaves the stroke incomplete";
+}

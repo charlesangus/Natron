@@ -192,9 +192,8 @@ PXR_NS::UsdGeomMesh
 onlyAuthoredMesh(const PXR_NS::UsdStageRefPtr& stage)
 {
     std::vector<PXR_NS::UsdGeomMesh> meshes;
-    const PXR_NS::SdfPath root("/geo");
     for (const PXR_NS::UsdPrim& prim : stage->Traverse()) {
-        if (prim.GetPath().HasPrefix(root) && prim.IsA<PXR_NS::UsdGeomMesh>()) {
+        if (prim.IsA<PXR_NS::UsdGeomMesh>()) {
             meshes.push_back(PXR_NS::UsdGeomMesh(prim));
         }
     }

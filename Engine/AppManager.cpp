@@ -131,6 +131,7 @@
 #include "Engine/FileSystemModel.h"
 #include "Engine/GPUContextPool.h"
 #include "Engine/Geo/GeoVDB.h"
+#include "Engine/MallocDefaults.h"
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GpuDevice.h"
 #endif
@@ -640,6 +641,8 @@ AppManager::AppManager()
 {
     assert(!_instance);
     _instance = this;
+
+    applyMallocDefaults();
 
     CacheRetention::readAdmissionPolicyOverrideFromEnvironment();
 

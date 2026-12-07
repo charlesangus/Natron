@@ -55,7 +55,7 @@
 #define kUSDTexturePaintThroughViewParamNearClip "nearClip"
 #define kUSDTexturePaintThroughViewParamFarClip "farClip"
 #define kUSDTexturePaintThroughViewParamPrimPattern "primPattern"
-#define kUSDTexturePaintThroughViewParamMode "mode"
+#define kUSDTexturePaintThroughViewParamProjection "projection"
 #define kUSDTexturePaintThroughViewParamCameraPath "cameraPath"
 #define kUSDTexturePaintThroughViewParamFitMode "fitMode"
 #define kUSDTexturePaintThroughViewParamTranslate "translate"
@@ -73,8 +73,8 @@ struct ExplicitCamera;
  * it: an image over the session's paint space (USDTexturePaintView::paintSpaceBounds of the
  * session camera's aspect).
  *
- * In Screen mode the Image input is fitted to the paint space's height and centred, unplaced: a
- * stroke's own Transform carries the placement it was painted with. In Camera mode each pixel
+ * In Viewport projection the Image input is fitted to the paint space's height and centred, unplaced: a
+ * stroke's own Transform carries the placement it was painted with. In Camera projection each pixel
  * holds the Image input as the scene camera at Camera Path projects it onto the meshes Prim
  * Pattern selects, seen through the session camera; pixels with no mesh, or whose surface point is
  * behind that camera or outside its frame, are transparent black. An empty Camera Path stands for
@@ -146,12 +146,12 @@ public:
     // Main thread. Only the values that differ are set, so an unchanged view keeps its cached image.
     void setCamera(const SceneRaster::ExplicitCamera& camera);
     void setPrimPattern(const std::string& pattern);
-    void setMode(PaintThrough::ModeEnum mode);
+    void setProjection(PaintThrough::ProjectionEnum projection);
     void setCameraPath(const std::string& path);
     void setFitMode(PaintThrough::FitModeEnum fit);
 
     /**
-     * @brief Places the Image input in Screen mode. A session's view is never placed: its strokes
+     * @brief Places the Image input in Viewport projection. A session's view is never placed: its strokes
      * carry their own Transform. Only a preview sets this.
      **/
     void setPlacement(const PaintThrough::Placement& placement);
@@ -197,7 +197,7 @@ private:
     KnobDoubleWPtr _nearClip;
     KnobDoubleWPtr _farClip;
     KnobStringWPtr _primPattern;
-    KnobChoiceWPtr _mode;
+    KnobChoiceWPtr _projection;
     KnobStringWPtr _cameraPath;
     KnobChoiceWPtr _fitMode;
     KnobDoubleWPtr _translate;

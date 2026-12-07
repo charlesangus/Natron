@@ -43,6 +43,9 @@
 
 #include <OpenImageIO/imageio.h>
 
+#include "Engine/AppManager.h"
+#include "Engine/CacheTier.h"
+#include "Engine/LargeBuffer.h"
 #include "Engine/MemoryInfo.h"
 #include "Engine/Nodes/IO/OiioReadSupport.h"
 
@@ -111,6 +114,56 @@ expandChannels(const float* raw,
         out[2] = grey ? in[0] : in[2];
         out[3] = (channels == 2) ? in[1] : ((channels == 4) ? in[3] : 1.f);
     }
+}
+
+// A page's texels come from a band of this many file rows, decoded once for every page in it.
+const int kBandRows = 64;
+// Bands held across reads; with the width of a file this bounds the memory they hold.
+const std::size_t kMaxBands = 4;
+
+std::atomic<std::size_t> g_bandBytes(0);
+
+struct FileBand {
+    ~FileBand()
+    {
+        g_bandBytes.fetch_sub(data.size() * sizeof(float));
+    }
+
+    std::mutex mutex;
+    bool ready = false;
+    std::string path;
+    FileIdentity identity;
+    int width = 0;
+    int height = 0;
+    int channels = 0;
+    RectI window;
+    int row1 = 0;
+    int row2 = 0;
+    LargeBuffer::Vector<float> data;
+};
+
+typedef std::shared_ptr<FileBand> FileBandPtr;
+
+std::mutex g_bandMutex;
+// Most recently used first.
+std::list<FileBandPtr> g_bands;
+std::atomic<std::uint64_t> g_bandDecodes(0);
+
+// With g_bandMutex held.
+bool
+findGeometry(const std::string& path,
+             const FileIdentity& identity,
+             const FileBand** geometry)
+{
+    for (const FileBandPtr& band : g_bands) {
+        if ((band->path == path) && (band->identity == identity)) {
+            *geometry = band.get();
+
+            return true;
+        }
+    }
+
+    return false;
 }
 
 // Slots of kPageBytes in an unlinked temporary file. Pages keep their file alive, so the
@@ -235,14 +288,22 @@ struct SpillFile {
  */
 class TexelPages::Budget {
 public:
+    // A budget of 0 bytes is PaintMemory's.
     explicit Budget(std::size_t bytes)
-        : limit(std::max<std::size_t>(1, bytes / kPageBytes))
+        : limit((bytes == 0) ? 0 : std::max<std::size_t>(1, bytes / kPageBytes))
     {
     }
 
+    struct Use {
+        std::weak_ptr<const Page> page;
+        // Kept here rather than in the page: reading it must not take a strong reference.
+        std::uint64_t used = 0;
+    };
+
     std::mutex mutex;
     // Resident pages, most recently used first.
-    std::list<std::weak_ptr<const Page>> lru;
+    std::list<Use> lru;
+    // In pages; 0 for PaintMemory's.
     const std::size_t limit;
 
     // With the page's mutex held.
@@ -250,6 +311,20 @@ public:
 
     // Spills or drops the pages used least recently until the resident ones fit.
     bool balance(std::string* error);
+
+    /**
+     * @brief Takes up to count of the least recently used pages off the list, only those used
+     * before before, and never the most recent one. Under no lock.
+     **/
+    std::vector<PagePtr> takeColdest(std::size_t count,
+                                     std::uint64_t before);
+
+    // Under mutex.
+    bool coldestLocked(std::uint64_t* used) const;
+
+    // Every victim is either evicted or listed again, even past a failure.
+    static bool evict(const std::vector<PagePtr>& victims,
+                      std::string* error);
 };
 
 struct TexelPages::Page {
@@ -266,7 +341,7 @@ struct TexelPages::Page {
 
     // Under the budget's mutex.
     mutable bool listed = false;
-    mutable std::list<std::weak_ptr<const Page>>::iterator lru;
+    mutable std::list<Budget::Use>::iterator lru;
 
     ~Page()
     {
@@ -368,57 +443,106 @@ struct TexelPages::Page {
 void
 TexelPages::Budget::touch(const PagePtr& page)
 {
+    const std::uint64_t used = PaintMemory::now();
     std::lock_guard<std::mutex> lock(mutex);
 
     if (page->listed) {
         lru.splice(lru.begin(), lru, page->lru);
     } else {
-        lru.push_front(page);
+        Use use;
+        use.page = page;
+        lru.push_front(std::move(use));
         page->lru = lru.begin();
         page->listed = true;
     }
+    page->lru->used = used;
+}
+
+std::vector<TexelPages::PagePtr>
+TexelPages::Budget::takeColdest(std::size_t count,
+                                std::uint64_t before)
+{
+    std::vector<PagePtr> victims;
+    std::lock_guard<std::mutex> lock(mutex);
+    std::list<Use>::iterator it = lru.end();
+
+    while ((victims.size() < count) && (it != lru.begin())) {
+        --it;
+        if (it == lru.begin()) {
+            break;
+        }
+        if (it->used >= before) {
+            break;
+        }
+        PagePtr page = it->page.lock();
+        if (!page) {
+            // Dying: its destructor takes it off the list.
+            continue;
+        }
+        page->listed = false;
+        it = lru.erase(it);
+        victims.push_back(std::move(page));
+    }
+
+    return victims;
+}
+
+bool
+TexelPages::Budget::coldestLocked(std::uint64_t* used) const
+{
+    if (lru.size() < 2) {
+        return false;
+    }
+    for (std::list<Use>::const_reverse_iterator it = lru.rbegin(); std::next(it) != lru.rend(); ++it) {
+        if (!it->page.expired()) {
+            *used = it->used;
+
+            return true;
+        }
+    }
+
+    return false;
+}
+
+bool
+TexelPages::Budget::evict(const std::vector<PagePtr>& victims,
+                          std::string* error)
+{
+    bool evicted = true;
+
+    for (const PagePtr& victim : victims) {
+        std::string evictError;
+        if (!victim->evict(victim, &evictError) && evicted) {
+            evicted = false;
+            if (error) {
+                *error = evictError;
+            }
+        }
+    }
+
+    return evicted;
 }
 
 bool
 TexelPages::Budget::balance(std::string* error)
 {
+    if (limit == 0) {
+        return PaintMemory::balance(error);
+    }
     for (;;) {
-        std::vector<PagePtr> victims;
+        std::size_t excess = 0;
         {
             std::lock_guard<std::mutex> lock(mutex);
             if (lru.size() <= limit) {
                 return true;
             }
-            std::size_t excess = lru.size() - limit;
-            std::list<std::weak_ptr<const Page>>::iterator it = lru.end();
-            while ((excess > 0) && (it != lru.begin())) {
-                --it;
-                PagePtr page = it->lock();
-                if (!page) {
-                    // Dying: its destructor takes it off the list.
-                    continue;
-                }
-                page->listed = false;
-                it = lru.erase(it);
-                --excess;
-                victims.push_back(std::move(page));
-            }
+            excess = lru.size() - limit;
         }
+        const std::vector<PagePtr> victims = takeColdest(excess, std::numeric_limits<std::uint64_t>::max());
         if (victims.empty()) {
             return true;
         }
-        // Every victim is either evicted or listed again, even past a failure.
-        bool evicted = true;
-        for (const PagePtr& victim : victims) {
-            std::string evictError;
-            if (!victim->evict(victim, &evictError) && evicted) {
-                evicted = false;
-                if (error) {
-                    *error = evictError;
-                }
-            }
-        }
-        if (!evicted) {
+        if (!evict(victims, error)) {
             return false;
         }
     }
@@ -563,20 +687,168 @@ TexelPages::~TexelPages()
 {
 }
 
-std::size_t
-TexelPages::defaultBudget()
-{
-    const U64 ram = getSystemTotalRAM();
-
-    return std::max<std::size_t>(kPageBytes * 64, (std::size_t)(ram / 4));
-}
-
 TexelPages::BudgetPtr
 TexelPages::sharedBudget()
 {
-    static const BudgetPtr budget = std::make_shared<Budget>(defaultBudget());
+    static const BudgetPtr budget = std::make_shared<Budget>(0);
 
     return budget;
+}
+
+std::size_t
+TexelPages::sharedResidentBytes()
+{
+    return PaintMemory::pageBytes();
+}
+
+std::size_t
+TexelPages::sharedLimitBytes()
+{
+    return PaintMemory::limitBytes();
+}
+
+namespace {
+struct PaintMemoryState {
+    std::atomic<std::uint64_t> clock { 0 };
+    std::atomic<std::size_t> limitOverride { 0 };
+    // Concurrent callers see the same excess and would each let it go: one balances at a time,
+    // and goes round again for those that came meanwhile.
+    std::atomic<bool> balancing { false };
+    std::atomic<bool> rebalance { false };
+    std::mutex versionsMutex;
+    std::shared_ptr<const PaintMemory::Versions> versions = std::make_shared<PaintMemory::Versions>();
+
+    std::shared_ptr<const PaintMemory::Versions> getVersions()
+    {
+        std::lock_guard<std::mutex> lock(versionsMutex);
+
+        return versions;
+    }
+};
+
+PaintMemoryState&
+paintMemory()
+{
+    static PaintMemoryState state;
+
+    return state;
+}
+} // anonymous namespace
+
+void
+PaintMemory::setVersions(const Versions& versions)
+{
+    PaintMemoryState& state = paintMemory();
+    std::lock_guard<std::mutex> lock(state.versionsMutex);
+
+    state.versions = std::make_shared<const Versions>(versions);
+}
+
+std::uint64_t
+PaintMemory::now()
+{
+    return paintMemory().clock.fetch_add(1, std::memory_order_relaxed) + 1;
+}
+
+std::size_t
+PaintMemory::limitBytes()
+{
+    const std::size_t forced = paintMemory().limitOverride.load();
+    if (forced != 0) {
+        return forced;
+    }
+    static const std::size_t ram = (std::size_t)getSystemTotalRAM_conditionnally();
+    // The image cache's RAM share is a preference that may change at any time.
+    const std::size_t cache = (appPTR && appPTR->getNodeCacheHost()) ? appPTR->getNodeCacheHostTier().limit() : 0;
+    const std::size_t left = (ram > cache) ? (ram - cache) / 2 : 0;
+
+    return std::max(std::max<std::size_t>(ram / 16, TexelPages::kPageBytes * 64), left);
+}
+
+void
+PaintMemory::setLimitBytes(std::size_t bytes)
+{
+    paintMemory().limitOverride.store(bytes);
+    (void)balance();
+}
+
+std::size_t
+PaintMemory::pageBytes()
+{
+    const TexelPages::BudgetPtr pages = TexelPages::sharedBudget();
+    std::lock_guard<std::mutex> lock(pages->mutex);
+
+    return pages->lru.size() * TexelPages::kPageBytes;
+}
+
+bool
+PaintMemory::coldestPage(std::uint64_t* used)
+{
+    const TexelPages::BudgetPtr pages = TexelPages::sharedBudget();
+    std::lock_guard<std::mutex> lock(pages->mutex);
+
+    return pages->coldestLocked(used);
+}
+
+std::size_t
+PaintMemory::residentBytes()
+{
+    const std::shared_ptr<const Versions> versions = paintMemory().getVersions();
+
+    return pageBytes() + (versions->residentBytes ? versions->residentBytes() : 0);
+}
+
+bool
+PaintMemory::balance(std::string* error)
+{
+    PaintMemoryState& state = paintMemory();
+
+    state.rebalance.store(true);
+    while (state.rebalance.load()) {
+        bool idle = false;
+        if (!state.balancing.compare_exchange_strong(idle, true)) {
+            return true;
+        }
+        state.rebalance.store(false);
+        const bool balanced = balanceOnce(error);
+        state.balancing.store(false);
+        if (!balanced) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool
+PaintMemory::balanceOnce(std::string* error)
+{
+    const std::shared_ptr<const Versions> held = paintMemory().getVersions();
+    const Versions& versions = *held;
+    const TexelPages::BudgetPtr pages = TexelPages::sharedBudget();
+
+    for (;;) {
+        const std::size_t limit = limitBytes();
+        const std::size_t resident = pageBytes() + (versions.residentBytes ? versions.residentBytes() : 0);
+        if (resident <= limit) {
+            return true;
+        }
+        std::uint64_t versionUsed = std::numeric_limits<std::uint64_t>::max();
+        const bool version = versions.coldest && versions.coldest(&versionUsed);
+        const std::size_t excessPages = (resident - limit + TexelPages::kPageBytes - 1) / TexelPages::kPageBytes;
+        const std::vector<TexelPages::PagePtr> victims = pages->takeColdest(excessPages, versionUsed);
+        if (!victims.empty()) {
+            if (!TexelPages::Budget::evict(victims, error)) {
+                return false;
+            }
+            continue;
+        }
+        if (version && versions.dropColdest && versions.dropColdest()) {
+            continue;
+        }
+
+        return true;
+    }
 }
 
 bool
@@ -904,6 +1176,25 @@ TexelPages::clear()
     _imp->spill = std::make_shared<SpillFile>(_imp->spillDirectory);
 }
 
+std::uint64_t
+TexelPages::bandDecodeCount()
+{
+    return g_bandDecodes.load();
+}
+
+std::size_t
+TexelPages::bandCacheBytes()
+{
+    return g_bandBytes.load();
+}
+
+void
+TexelPages::clearBandCache()
+{
+    std::lock_guard<std::mutex> lock(g_bandMutex);
+    g_bands.clear();
+}
+
 bool
 TexelPages::readFileRegion(const std::string& path,
                            int size,
@@ -914,23 +1205,43 @@ TexelPages::readFileRegion(const std::string& path,
     if ((size <= 0) || texels.isNull()) {
         return fail(error, "The tile is empty.");
     }
-    std::error_code ec;
-    if (!std::filesystem::is_regular_file(path, ec)) {
+    const FileIdentity identity = FileStampRegistry::statNow(path);
+    if (!identity.exists) {
         return fail(error, "The file " + path + " is missing.");
     }
     std::string readError;
-    const std::shared_ptr<const OiioReadSupport::Header> header = OiioReadSupport::readHeader(path, &readError, FilePin::eDisk);
-    if (!header || header->subimages.empty()) {
-        return fail(error, "The file " + path + " could not be read: " + readError);
+    int width = 0;
+    int height = 0;
+    int channels = 0;
+    RectI window;
+    {
+        std::lock_guard<std::mutex> lock(g_bandMutex);
+        const FileBand* known = nullptr;
+        if (findGeometry(path, identity, &known)) {
+            width = known->width;
+            height = known->height;
+            channels = known->channels;
+            window = known->window;
+        }
     }
-    const OIIO::ImageSpec& spec = header->subimages.front();
-    const RectI window = OiioReadSupport::dataWindowOf(spec);
-    const int channels = std::min(spec.nchannels, 4);
-    if (window.isNull() || (channels <= 0)) {
-        return fail(error, "The file " + path + " holds no pixels.");
+    if (width <= 0) {
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(path, ec)) {
+            return fail(error, "The file " + path + " is missing.");
+        }
+        const std::shared_ptr<const OiioReadSupport::Header> header = OiioReadSupport::readHeader(path, &readError, FilePin::eDisk);
+        if (!header || header->subimages.empty()) {
+            return fail(error, "The file " + path + " could not be read: " + readError);
+        }
+        const OIIO::ImageSpec& spec = header->subimages.front();
+        window = OiioReadSupport::dataWindowOf(spec);
+        channels = std::min(spec.nchannels, 4);
+        if (window.isNull() || (channels <= 0)) {
+            return fail(error, "The file " + path + " holds no pixels.");
+        }
+        width = window.width();
+        height = window.height();
     }
-    const int width = window.width();
-    const int height = window.height();
 
     // The file's pixels, relative to its data window, a region of them is decoded into.
     RectI source;
@@ -958,10 +1269,56 @@ TexelPages::readFileRegion(const std::string& path,
     }
     const std::size_t sw = (std::size_t)source.width();
     const std::size_t sh = (std::size_t)source.height();
-    std::vector<float> raw(sw * sh * (std::size_t)channels);
-    const RectI decodeWindow(window.x1 + source.x1, window.y1 + source.y1, window.x1 + source.x2, window.y1 + source.y2);
-    if (!OiioReadSupport::decode(path, 0, 0, channels, decodeWindow, raw.data(), sw * (std::size_t)channels, &readError, FilePin::eDisk)) {
-        return fail(error, "The file " + path + " could not be read: " + readError);
+    LargeBuffer::Vector<float> raw(sw * sh * (std::size_t)channels);
+    for (int row1 = source.y1 / kBandRows * kBandRows; row1 < source.y2; row1 += kBandRows) {
+        FileBandPtr band;
+        {
+            std::lock_guard<std::mutex> lock(g_bandMutex);
+            for (std::list<FileBandPtr>::iterator it = g_bands.begin(); it != g_bands.end(); ++it) {
+                if (((*it)->row1 == row1) && ((*it)->path == path) && ((*it)->identity == identity)) {
+                    band = *it;
+                    g_bands.splice(g_bands.begin(), g_bands, it);
+                    break;
+                }
+            }
+            if (!band) {
+                band = std::make_shared<FileBand>();
+                band->path = path;
+                band->identity = identity;
+                band->width = width;
+                band->height = height;
+                band->channels = channels;
+                band->window = window;
+                band->row1 = row1;
+                band->row2 = std::min(row1 + kBandRows, height);
+                g_bands.push_front(band);
+                while (g_bands.size() > kMaxBands) {
+                    g_bands.pop_back();
+                }
+            }
+        }
+        {
+            // A thread that finds the band being decoded waits for it rather than decoding it again.
+            std::lock_guard<std::mutex> lock(band->mutex);
+            if (!band->ready) {
+                const std::size_t bandRows = (std::size_t)(band->row2 - band->row1);
+                LargeBuffer::Vector<float> data((std::size_t)width * bandRows * (std::size_t)channels);
+                const RectI decodeWindow(window.x1, window.y1 + band->row1, window.x2, window.y1 + band->row2);
+                if (!OiioReadSupport::decode(path, 0, 0, channels, decodeWindow, data.data(), (std::size_t)width * (std::size_t)channels, &readError, FilePin::eDisk)) {
+                    return fail(error, "The file " + path + " could not be read: " + readError);
+                }
+                band->data = std::move(data);
+                g_bandBytes.fetch_add(band->data.size() * sizeof(float));
+                band->ready = true;
+                ++g_bandDecodes;
+            }
+        }
+        const int y1 = std::max(source.y1, band->row1);
+        const int y2 = std::min(source.y2, band->row2);
+        for (int y = y1; y < y2; ++y) {
+            const float* in = band->data.data() + ((std::size_t)(y - band->row1) * (std::size_t)width + (std::size_t)source.x1) * (std::size_t)channels;
+            std::copy(in, in + sw * (std::size_t)channels, raw.data() + (std::size_t)(y - source.y1) * sw * (std::size_t)channels);
+        }
     }
     const std::size_t outWidth = (std::size_t)texels.width();
     if ((width == size) && (height == size)) {

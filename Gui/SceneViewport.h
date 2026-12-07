@@ -43,6 +43,7 @@
 #include <QtCore/QRect>
 #include <QtCore/QString>
 #include <QtCore/QStringList>
+#include <QtCore/QVariant>
 
 #include <OpenColorIO/OpenColorIO.h>
 
@@ -281,6 +282,11 @@ public:
      * to write into the textures its Storm engine holds. True when a Storm engine reads any of them.
      **/
     bool queueLiveTexturePatches(const std::vector<LiveTexturePatch>& patches);
+
+    /**
+     * @brief The number of frames that wrote queued live-texture patches into a Storm engine so far.
+     **/
+    quint64 getLivePatchUploadCount() const;
 
     // The shown stage's edit count, without the lock: 0 before the first sync.
     U64 getStageEditCount() const;
@@ -2045,6 +2051,27 @@ public:
     // unloadRows(), with *queued set to whether it asked for an unload.
     QString unloadRows(const QStringList& paths, const QString& scope, bool* queued);
 
+    /**
+     * @brief For paint benchmarks: publishes the counters publishPaintCounters() does, and what
+     * the paint nodes, tile files, image cache and allocator hold. Scripts call it before reading
+     * them, since syncs alone may never come. Main thread.
+     **/
+    Q_INVOKABLE void refreshPaintCounters();
+
+    /**
+     * @brief Returns the process' VmRSS in kB before and after malloc_trim(0) as rssBeforeKb and
+     * rssAfterKb, and publishes them as natronRssBeforeTrimKb and natronRssAfterTrimKb. Main thread.
+     * For paint benchmarks only: the trim stalls the main thread, which the measure needs, since
+     * no frame may allocate between the two readings.
+     **/
+    Q_INVOKABLE QVariantMap measureMallocTrim();
+
+    /**
+     * @brief Writes malloc_info() XML, every arena's free chunks by size, to path, creating its
+     * directory. Returns false, with nothing written, when it cannot. Main thread.
+     **/
+    Q_INVOKABLE bool dumpMallocInfo(const QString& path);
+
 public Q_SLOTS:
     // Replaces the selection. A slot, so that scripts reach it through the meta object.
     void selectPaths(const QStringList& paths);
@@ -2549,6 +2576,18 @@ private:
 
     // Emits outOfDateChanged() when isOutOfDate() has changed since the last call.
     void publishOutOfDate();
+
+    // The counters a paint benchmark reads: syncs, their last duration, and what the live textures and paint pages hold.
+    void publishPaintCounters();
+
+    // What refreshPaintCounters() adds to publishPaintCounters(), too costly for every sync.
+    void publishPaintAttribution();
+
+    // Where the last stroke's paint time went, and pen-up to its last frame carrying a patch.
+    void publishStrokePhases();
+
+    // Publishes the dab-to-display timings of the stroke that just ended, or clears them at pen-down.
+    void publishStrokeTiming(bool finished);
 
     bool isComposing() const;
 

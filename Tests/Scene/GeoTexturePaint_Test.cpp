@@ -730,8 +730,8 @@ TEST_F(GeoTexturePaintTest, CreatesWithInputs)
         EXPECT_TRUE(effect->isInputOptional(i)) << label;
     }
     EXPECT_EQ(std::make_pair(3, 9), effect->paintThroughInputs());
-    EXPECT_TRUE(bool(node->getKnobByName("bg2Mode")));
-    EXPECT_TRUE(bool(node->getKnobByName("bg10Mode")));
+    EXPECT_TRUE(bool(node->getKnobByName("bg2Projection")));
+    EXPECT_TRUE(bool(node->getKnobByName("bg10Projection")));
 
     KnobStringPtr group = getKnob<KnobString>(node, kGeoTexturePaintParamGroup);
     ASSERT_TRUE(bool(group));
@@ -1370,13 +1370,13 @@ TEST_F(GeoTexturePaintParity, Direct)
     expectSameTiles(1.);
 }
 
-TEST_F(GeoTexturePaintParity, PaintThroughScreen)
+TEST_F(GeoTexturePaintParity, PaintThroughViewport)
 {
     ASSERT_TRUE(createPair());
     NodePtr checker = createNode(QString::fromUtf8(PLUGINID_NATRON_CHECKERBOARD));
     ASSERT_TRUE(bool(checker));
-    getKnob<KnobChoice>(_geo, "bg2Mode")->setValueFromID("screen", 0);
-    getKnob<KnobChoice>(_usd, "bg2Mode")->setValueFromID("screen", 0);
+    getKnob<KnobChoice>(_geo, "bg2Projection")->setValueFromID("viewport", 0);
+    getKnob<KnobChoice>(_usd, "bg2Projection")->setValueFromID("viewport", 0);
     connectNodes(checker, _geo, GeoTexturePaint::kFirstPaintThroughInput, true);
     connectNodes(checker, _usd, 1, true);
     paintBoth(true);

@@ -503,6 +503,11 @@ public:
      **/
     U64 getContentHash() const;
 
+    /**
+     * @brief As getContentHash(), but blind to skipped, an item of the base layer. MT-safe.
+     **/
+    U64 getContentHashWithout(const RotoItem* skipped) const;
+
     virtual void toSerialization(Serialization::RotoContextSerialization* serialization) const;
 
     /**

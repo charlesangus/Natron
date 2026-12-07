@@ -2112,6 +2112,53 @@ TEST_F(USDTexturePaintTest, DirectPenStrokesPaintTheTileWithoutASessionBake)
     EXPECT_FALSE(effect->isSessionBakePending(session));
 }
 
+// The view's overlay draws an open Buffer session, so the tiles leave it out until its bake composes it.
+TEST_F(USDTexturePaintTest, AnOpenBufferSessionLeavesTheTileKeyUntilItCloses)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr unused;
+    NodePtr paint = createPaintedQuads(dir, &unused);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    setPaintModel(paint, USDTexturePaint::ePaintModelBuffer);
+    pickBrush(effect);
+    const double time = paint->getRotoContext()->getTimelineCurrentTime();
+    const std::vector<float> before = tileTexels(renderTile(paint));
+    const quint64 generation = effect->getBakeGeneration();
+
+    USDTexturePaintInteract* view = effect->getViewInteract();
+    ASSERT_TRUE(view != nullptr);
+    const auto stroke = [&](double v, double timestamp) {
+        ASSERT_TRUE(view->penDown(viewCamera(), 1500, 1000, kRedU, v, 1., timestamp, time));
+        EXPECT_TRUE(view->penMotion(kRedU + 0.02, v, 1., timestamp + 1.));
+        EXPECT_TRUE(view->penMotion(kRedU + 0.04, v, 1., timestamp + 2.));
+        EXPECT_TRUE(view->penUp());
+        EXPECT_TRUE(pumpUntil([&]() { return !effect->isBaking() && !effect->getPaintInteract()->isPaintStrokePending(); }, 30000));
+    };
+
+    stroke(0.5, 1.);
+    const RotoLayerPtr session = view->getOpenSession();
+    ASSERT_TRUE(bool(session));
+    ASSERT_EQ(USDTexturePaint::ePaintModelBuffer, USDTexturePaint::getSessionPaintModel(session));
+    const U64 open = effect->getTileCacheKeyForTesting(time);
+    const U64 strokes = session->getContentHash();
+    EXPECT_EQ(0u, countDifferences(before, tileTexels(renderTile(paint)), 1e-3f)) << "the tiles hold none of the open session's paint";
+
+    stroke(0.45, 10.);
+    EXPECT_EQ(session, view->getOpenSession());
+    EXPECT_NE(strokes, session->getContentHash()) << "the second stroke changed the session";
+    EXPECT_EQ(open, effect->getTileCacheKeyForTesting(time)) << "the open session's strokes are not in the key";
+    EXPECT_EQ(0u, countDifferences(before, tileTexels(renderTile(paint)), 1e-3f));
+
+    EXPECT_TRUE(view->closeSession(time)) << "closing queues the session's bake";
+    EXPECT_NE(open, effect->getTileCacheKeyForTesting(time)) << "the closed session is in the key";
+    EXPECT_TRUE(pumpUntil([&]() { return !effect->isBaking() && !effect->isSessionBakePending(session); }, 30000));
+    EXPECT_GT(effect->getBakeGeneration(), generation);
+    EXPECT_GT(countDifferences(before, tileTexels(renderTile(paint)), 0.f), 0u) << "the bake composed the session into the tiles";
+}
+
 TEST_F(USDTexturePaintTest, NewNodesAndSessionsPaintDirect)
 {
     NodePtr paint = BaseTest::createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
@@ -2204,6 +2251,127 @@ TEST_F(USDTexturePaintTest, UndoingADirectStrokeIsExactFromTheJournalAndFromARep
     appPTR->clearAllCaches();
     EXPECT_EQ(0u, countDifferences(painted, tileTexels(renderTile(paint)), 0.f)) << "redone after the replay";
     EXPECT_EQ(privateReplays, effect->getDirectPrivateReplayCount());
+}
+
+TEST_F(USDTexturePaintTest, PaintMemoryStatsFollowFiveDirectStrokes)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedQuads(dir, &session);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    USDTexturePaint::setSessionPaintModel(session, USDTexturePaint::ePaintModelDirect);
+    const TexturePaintBase::PaintMemoryStats before = TexturePaintBase::getPaintMemoryStats();
+    const USDTexturePaintCache::TileIoStats tilesBefore = USDTexturePaintCache::getTileIoStats();
+    EXPECT_GE(before.nodes, 1u);
+
+    for (int i = 0; i < 5; ++i) {
+        setColor(addBrushStroke(paint, session, eRotoStrokeTypeSolid, "stroke" + std::to_string(i), kRedU + 0.02 * i, 0.5), 1., 0., 0.);
+        endStroke(paint);
+        awaitDirectCatchUp(paint, session);
+    }
+    ASSERT_TRUE(bool(renderTile(paint)));
+    EXPECT_TRUE(pumpUntil([&]() { return TexturePaintBase::getPaintMemoryStats().directBusy == 0; }, 30000));
+
+    const TexturePaintBase::PaintMemoryStats after = TexturePaintBase::getPaintMemoryStats();
+    const USDTexturePaintCache::TileIoStats tiles = USDTexturePaintCache::getTileIoStats();
+    EXPECT_GE(after.nodes, 1u);
+    EXPECT_GT(after.renders, before.renders);
+    EXPECT_GE(after.tileBuilds, before.tileBuilds);
+    EXPECT_GE(after.strokeCommits, before.strokeCommits);
+    EXPECT_GE(after.directReplays, effect->getDirectReplayCount());
+    EXPECT_GE(after.directPrivateReplays, effect->getDirectPrivateReplayCount());
+    EXPECT_GE(after.directLiveRestarts, effect->getDirectLiveRestartCount());
+    EXPECT_GE(after.directReplays, before.directReplays);
+    EXPECT_GE(after.directPrivateReplays, before.directPrivateReplays);
+    EXPECT_GE(after.directPaints, 1u);
+    EXPECT_GE(after.directPublishes, before.directPublishes + 5);
+    EXPECT_EQ(0u, after.directBusy);
+    EXPECT_GT(after.journalBytes, 0u) << "each settled stroke keeps a journal";
+    EXPECT_GT(after.journalBudgetBytes, after.journalBytes);
+    EXPECT_GT(after.pagesResidentBytes, 0u);
+    EXPECT_EQ(0u, after.pagesSpilledBytes);
+    EXPECT_LE(after.baseResidentBytes + after.belowResidentBytes + after.pagesResidentBytes, (quint64)TexelPages::sharedResidentBytes());
+    EXPECT_GT((quint64)TexelPages::sharedLimitBytes(), 0u);
+    EXPECT_GT(after.coverageBytes, 0u);
+    EXPECT_GE(tiles.reads, tilesBefore.reads);
+    EXPECT_GE(tiles.readBytes, tilesBefore.readBytes);
+    EXPECT_GE(tiles.writes, tilesBefore.writes);
+    EXPECT_GE(tiles.writeBytes, tilesBefore.writeBytes);
+}
+
+TEST_F(USDTexturePaintTest, PaintMemoryHoldsPagesVersionsAndJournalsToOneBudget)
+{
+    struct Restore {
+        ~Restore()
+        {
+            PaintMemory::setLimitBytes(0);
+            LiveTextureStore::instance().clear();
+        }
+    } restore;
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedQuads(dir, &session);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    USDTexturePaint::setSessionPaintModel(session, USDTexturePaint::ePaintModelDirect);
+    LiveTextureStore& store = LiveTextureStore::instance();
+    store.clear();
+    const auto stroke = [&](int i) {
+        setColor(addBrushStroke(paint, session, eRotoStrokeTypeSolid, "stroke" + std::to_string(i), kRedU, 0.5), 1., 0., 0.);
+        endStroke(paint);
+        awaitDirectCatchUp(paint, session);
+        EXPECT_TRUE(pumpUntil([&]() { return TexturePaintBase::getPaintMemoryStats().directBusy == 0; }, 30000));
+    };
+
+    stroke(0);
+    stroke(1);
+    const quint64 earlierJournals = TexturePaintBase::getPaintMemoryStats().journalBytes;
+    stroke(2);
+    const quint64 strokeJournal = TexturePaintBase::getPaintMemoryStats().journalBytes - earlierJournals;
+    ASSERT_GT(strokeJournal, (quint64)TexelPages::kPageBytes) << "a stroke over paint journals the pages it covers";
+
+    // Room for four strokes' journals, so the ones after push the oldest out.
+    const std::size_t limit = std::max<std::size_t>((std::size_t)strokeJournal * 4, TexelPages::kPageBytes * 64);
+    PaintMemory::setLimitBytes(limit);
+    EXPECT_EQ(limit, PaintMemory::limitBytes());
+    EXPECT_LE(PaintMemory::residentBytes(), limit);
+    for (int i = 3; i < 11; ++i) {
+        stroke(i);
+        EXPECT_LE(PaintMemory::residentBytes(), limit) << "after stroke " << i;
+    }
+    const TexturePaintBase::PaintMemoryStats painted = TexturePaintBase::getPaintMemoryStats();
+    EXPECT_EQ((quint64)limit, painted.journalBudgetBytes);
+    EXPECT_LE(painted.journalBytes, (quint64)limit) << "the oldest journals went";
+    EXPECT_GT(painted.journalBytes, 0u);
+    ASSERT_GT(PaintMemory::pageBytes(), (std::size_t)TexelPages::kPageBytes);
+
+    // Versions each a quarter of the budget, all used after every page: the pages spill before
+    // any version goes, then the oldest versions go.
+    const int side = std::max(1, (int)std::sqrt((double)(limit / 4) / (4. * sizeof(float))));
+    std::vector<std::string> uris;
+    std::size_t versionBytes = 0;
+    for (int i = 0; i < 8; ++i) {
+        const std::shared_ptr<LiveTextureBuffer> buffer = LiveTextureBuffer::create(side, side);
+        ASSERT_TRUE(bool(buffer));
+        versionBytes = buffer->getByteSize();
+        uris.push_back("natron://paintMemoryTest/rgba?v=" + std::to_string(i));
+        store.insert(uris.back(), buffer);
+        EXPECT_LE(PaintMemory::residentBytes(), limit) << "after version " << i;
+    }
+    EXPECT_TRUE(store.contains(uris.back()));
+    EXPECT_FALSE(store.contains(uris.front()));
+    EXPECT_GT(store.getByteSize() + PaintMemory::pageBytes() + versionBytes, limit) << "no more went than had to";
+    EXPECT_GE(store.getByteSize(), 2 * versionBytes) << "versions went only once the pages had spilled";
+    EXPECT_LE(PaintMemory::pageBytes(), (std::size_t)TexelPages::kPageBytes);
+    EXPECT_GT(TexturePaintBase::getPaintMemoryStats().pagesSpilledBytes, 0u);
+
+    // The paint is all still there, read back from its spill files.
+    ASSERT_TRUE(bool(renderTile(paint)));
+    EXPECT_LE(PaintMemory::residentBytes(), limit);
 }
 
 TEST_F(USDTexturePaintTest, AStaleDirectRenderPaintsApartAndLeavesTheBakersTexelsAlone)
@@ -2367,6 +2535,38 @@ TEST_F(USDTexturePaintTest, PaintIdleWaitsForTheDirectPaintAndTheCatchUpOfStroke
     EXPECT_FALSE(effect->isBaking());
     EXPECT_FALSE(effect->isSessionBakePending(buffer));
     effect->setDirectPaintHookForTesting(nullptr);
+}
+
+TEST_F(USDTexturePaintTest, PaintIdleIsSetInTheTurnTheLastBakeCompletes)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedQuads(dir, &session);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    ASSERT_TRUE(bool(getKnob<KnobBool>(paint, kUSDTexturePaintParamPaintIdle)));
+    const double time = paint->getRotoContext()->getTimelineCurrentTime();
+    RotoLayerPtr buffer = effect->addSession(viewCamera());
+    ASSERT_TRUE(bool(buffer));
+    USDTexturePaint::setSessionPaintModel(buffer, USDTexturePaint::ePaintModelBuffer);
+    setColor(addBrushStroke(paint, buffer, eRotoStrokeTypeSolid, "buffered", kRedU, 0.5), 1., 0., 0.);
+    ASSERT_TRUE(effect->enqueueSessionBake(buffer, time, ViewIdx(0)));
+    EXPECT_FALSE(paintIdleKnob(paint)) << "a bake is queued";
+
+    // Checked after every event-loop turn, so that the 50 ms poll cannot account for it.
+    bool idleOnFirstTurn = false;
+    EXPECT_TRUE(pumpUntil([&]() {
+        if (effect->isBaking() || effect->isSessionBakePending(buffer)) {
+            return false;
+        }
+        idleOnFirstTurn = paintIdleKnob(paint);
+
+        return true;
+    },
+                          60000));
+    EXPECT_TRUE(idleOnFirstTurn) << "paintIdle trailed the last completion";
 }
 
 TEST_F(USDTexturePaintTest, PaintIdleWaitsForAnOpenPenStroke)
@@ -5369,11 +5569,17 @@ TEST_F(USDTexturePaintTest, PaintThroughInputsAreBg2ToBg10)
         KnobIPtr group = node->getKnobByName(prefix);
         ASSERT_TRUE(bool(group)) << prefix;
         EXPECT_EQ(label, group->getLabel());
-        for (const char* suffix : { "Mode", "Camera", "CameraPath", "FitMode", "Translate", "Rotate", "Scale" }) {
+        for (const char* suffix : { "Projection", "Camera", "CameraPath", "FitMode", "Translate", "Rotate", "Scale" }) {
             EXPECT_TRUE(bool(node->getKnobByName(prefix + suffix))) << prefix << suffix;
         }
         EXPECT_EQ(label + " Fit Mode", node->getKnobByName(prefix + "FitMode")->getLabel());
-        EXPECT_TRUE(bool(effect->getPaintThroughKnobs(i).mode.lock())) << label;
+        EXPECT_TRUE(bool(effect->getPaintThroughKnobs(i).projection.lock())) << label;
+        KnobChoicePtr projection = std::dynamic_pointer_cast<KnobChoice>(node->getKnobByName(prefix + "Projection"));
+        ASSERT_TRUE(bool(projection)) << prefix;
+        EXPECT_EQ(label + " Projection", projection->getLabel());
+        EXPECT_EQ(2, projection->getNumEntries());
+        EXPECT_EQ(std::string("viewport"), projection->getEntry(0).id);
+        EXPECT_EQ(std::string("camera"), projection->getEntry(1).id);
     }
     KnobDoublePtr opacity = getKnob<KnobDouble>(node, "previewOpacity");
     ASSERT_TRUE(bool(opacity));
@@ -5389,7 +5595,7 @@ TEST_F(USDTexturePaintTest, PaintThroughKnobsSurviveSaveAndLoad)
     const std::string name = node->getScriptName();
 
     getKnob<KnobDouble>(node, "previewOpacity")->setValue(0.25);
-    getKnob<KnobChoice>(node, "bg3Mode")->setValueFromID("camera", 0);
+    getKnob<KnobChoice>(node, "bg3Projection")->setValueFromID("camera", 0);
     getKnob<KnobString>(node, "bg3CameraPath")->setValue(std::string("/World/Cam"));
     getKnob<KnobChoice>(node, "bg3FitMode")->setValueFromID("horizontal", 0);
     getKnob<KnobDouble>(node, "bg3Translate")->setValue(0.1, ViewSpec::all(), 0);
@@ -5412,7 +5618,7 @@ TEST_F(USDTexturePaintTest, PaintThroughKnobsSurviveSaveAndLoad)
     NodePtr loaded = project->getNodeByName(name);
     ASSERT_TRUE(bool(loaded));
     EXPECT_DOUBLE_EQ(0.25, getKnob<KnobDouble>(loaded, "previewOpacity")->getValue());
-    EXPECT_EQ(std::string("camera"), getKnob<KnobChoice>(loaded, "bg3Mode")->getActiveEntry().id);
+    EXPECT_EQ(std::string("camera"), getKnob<KnobChoice>(loaded, "bg3Projection")->getActiveEntry().id);
     EXPECT_EQ(std::string("/World/Cam"), getKnob<KnobString>(loaded, "bg3CameraPath")->getValue());
     EXPECT_EQ(std::string("horizontal"), getKnob<KnobChoice>(loaded, "bg3FitMode")->getActiveEntry().id);
     EXPECT_DOUBLE_EQ(0.1, getKnob<KnobDouble>(loaded, "bg3Translate")->getValue(0));
@@ -5547,7 +5753,7 @@ pixelOf(const std::vector<float>& rgba,
 }
 } // anonymous namespace
 
-TEST_F(USDTexturePaintTest, PaintThroughViewScreenFitsTheInput)
+TEST_F(USDTexturePaintTest, PaintThroughViewViewportFitsTheInput)
 {
     NodePtr view = createPaintThroughView(getApp());
     USDTexturePaintThroughView* effect = getPaintThroughView(view);
@@ -5560,7 +5766,7 @@ TEST_F(USDTexturePaintTest, PaintThroughViewScreenFitsTheInput)
     SceneRaster::ExplicitCamera camera = viewCamera();
     camera.aspect = 2.5;
     effect->setCamera(camera);
-    effect->setMode(PaintThrough::eModeScreen);
+    effect->setProjection(PaintThrough::eProjectionViewport);
 
     const unsigned int level = 3;
     const double pixelSize = 8.;
@@ -5649,7 +5855,7 @@ TEST_F(USDTexturePaintTest, PaintThroughViewProjectsThroughTheAnimatedCamera)
     ASSERT_TRUE(view->connectInputBase(ramp, kUSDTexturePaintThroughViewInputImage));
     effect->setCamera(viewCamera());
     effect->setPrimPattern("//*");
-    effect->setMode(PaintThrough::eModeCamera);
+    effect->setProjection(PaintThrough::eProjectionCamera);
     effect->setCameraPath("/World/Projector");
     effect->setFitMode(PaintThrough::eFitModeFill);
 
@@ -5712,7 +5918,7 @@ TEST_F(USDTexturePaintTest, PaintThroughViewProjectsThroughTheAnimatedCamera)
         color1->setValue(1., ViewSpec::all(), c);                                                         \
     }                                                                                                     \
     getKnob<KnobChoice>(paint, kUSDTexturePaintParamTextureMode)->setValueFromID(textureMode, 0);         \
-    getKnob<KnobChoice>(paint, "bg2Mode")->setValueFromID("camera", 0);                                   \
+    getKnob<KnobChoice>(paint, "bg2Projection")->setValueFromID("camera", 0);                             \
     getKnob<KnobString>(paint, "bg2CameraPath")->setValue(std::string("/World/Projector"));               \
     connectNodes(ramp, paint, 1, true);                                                                   \
     RotoStrokeItemPtr reveal = addBrushStroke(paint, session, eRotoStrokeTypeReveal, "reveal", 0.5, 0.5); \
@@ -5862,7 +6068,7 @@ TEST_F(USDTexturePaintTest, RevealThroughCameraLandsTheProjectedPlateInTheTile)
         color0->setValue((c == 3) ? 1. : 0., ViewSpec::all(), c);
         color1->setValue(1., ViewSpec::all(), c);
     }
-    getKnob<KnobChoice>(paint, "bg2Mode")->setValueFromID("camera", 0);
+    getKnob<KnobChoice>(paint, "bg2Projection")->setValueFromID("camera", 0);
     getKnob<KnobString>(paint, "bg2CameraPath")->setValue(std::string("/World/Projector"));
     connectNodes(ramp, paint, 1, true);
 
@@ -5922,7 +6128,7 @@ expectDirectRevealMatchesBuffer(const std::vector<float>& buffered,
 }
 } // anon namespace
 
-TEST_F(USDTexturePaintTest, DirectRevealMatchesBufferRevealWithinATexelOfItsEdgeInScreenMode)
+TEST_F(USDTexturePaintTest, DirectRevealMatchesBufferRevealWithinATexelOfItsEdgeInViewportProjection)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -5968,7 +6174,7 @@ TEST_F(USDTexturePaintTest, DirectRevealMatchesBufferRevealWithinATexelOfItsEdge
     NodePtr ramp = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP));
     ASSERT_TRUE(bool(ramp));
     ASSERT_TRUE(makeHorizontalRamp(getApp(), ramp));
-    getKnob<KnobChoice>(paint, "bg2Mode")->setValueFromID("camera", 0);
+    getKnob<KnobChoice>(paint, "bg2Projection")->setValueFromID("camera", 0);
     getKnob<KnobString>(paint, "bg2CameraPath")->setValue(std::string("/World/Projector"));
     connectNodes(ramp, paint, 1, true);
 
@@ -5997,7 +6203,7 @@ TEST_F(USDTexturePaintTest, DirectRevealThroughAMissingCameraWarnsWithThePath)
     NodePtr ramp = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP));
     ASSERT_TRUE(bool(ramp));
     ASSERT_TRUE(makeHorizontalRamp(getApp(), ramp));
-    getKnob<KnobChoice>(paint, "bg2Mode")->setValueFromID("camera", 0);
+    getKnob<KnobChoice>(paint, "bg2Projection")->setValueFromID("camera", 0);
     KnobStringPtr cameraPath = getKnob<KnobString>(paint, "bg2CameraPath");
     cameraPath->setValue(std::string("/World/NoSuchCamera"));
     connectNodes(ramp, paint, 1, true);
@@ -6044,7 +6250,7 @@ TEST_F(USDTexturePaintTest, BufferRevealThroughAMissingCameraWarnsWithThePath)
     NodePtr ramp = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP));
     ASSERT_TRUE(bool(ramp));
     ASSERT_TRUE(makeHorizontalRamp(getApp(), ramp));
-    getKnob<KnobChoice>(paint, "bg2Mode")->setValueFromID("camera", 0);
+    getKnob<KnobChoice>(paint, "bg2Projection")->setValueFromID("camera", 0);
     KnobStringPtr cameraPath = getKnob<KnobString>(paint, "bg2CameraPath");
     cameraPath->setValue(std::string("/World/NoSuchCamera"));
     connectNodes(ramp, paint, 1, true);
@@ -6091,7 +6297,7 @@ TEST_F(USDTexturePaintTest, BufferThroughWarningGoesWhenNoStrokeReadsTheInput)
     NodePtr ramp = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP));
     ASSERT_TRUE(bool(ramp));
     ASSERT_TRUE(makeHorizontalRamp(getApp(), ramp));
-    getKnob<KnobChoice>(paint, "bg2Mode")->setValueFromID("camera", 0);
+    getKnob<KnobChoice>(paint, "bg2Projection")->setValueFromID("camera", 0);
     getKnob<KnobString>(paint, "bg2CameraPath")->setValue(std::string("/World/NoSuchCamera"));
     connectNodes(ramp, paint, 1, true);
 
@@ -6314,7 +6520,7 @@ TEST_F(USDTexturePaintTest, PaintThroughPreviewMatchesTheView)
     SceneRaster::ExplicitCamera camera = viewCamera();
     camera.aspect = 2.;
     viewEffect->setCamera(camera);
-    viewEffect->setMode(PaintThrough::eModeScreen);
+    viewEffect->setProjection(PaintThrough::eProjectionViewport);
 
     const unsigned int level = 3;
     const RectI viewPixels = USDTexturePaintView::paintSpaceBounds(camera.aspect).toPixelEnclosing(level, 1.);
@@ -6369,7 +6575,7 @@ TEST_F(USDTexturePaintTest, PaintThroughPreviewKeepsEachOwnersCamera)
     SceneRaster::ExplicitCamera tall = viewCamera();
     tall.aspect = 0.5;
     viewEffect->setCamera(wide);
-    viewEffect->setMode(PaintThrough::eModeScreen);
+    viewEffect->setProjection(PaintThrough::eProjectionViewport);
 
     const unsigned int level = 3;
     const RectI viewPixels = USDTexturePaintView::paintSpaceBounds(wide.aspect).toPixelEnclosing(level, 1.);
@@ -6507,7 +6713,36 @@ TEST_F(USDTexturePaintTest, CheckerboardCubeShowsThePaintOverTheCheckerboardAfte
     EXPECT_TRUE(varies) << "the checkerboard's squares";
 }
 
-TEST_F(USDTexturePaintTest, ADirectPenStrokeKeepsItsTextureAddressUntilPenUp)
+namespace {
+std::vector<RotoStrokeItemPtr>
+allStrokes(const NodePtr& paint)
+{
+    std::vector<RotoStrokeItemPtr> strokes;
+    for (const RotoLayerPtr& layer : paint->getCurveContext()->getLayers()) {
+        for (const RotoItemPtr& item : layer->getItems()) {
+            RotoStrokeItemPtr stroke = std::dynamic_pointer_cast<RotoStrokeItem>(item);
+            if (stroke && (std::find(strokes.begin(), strokes.end(), stroke) == strokes.end())) {
+                strokes.push_back(stroke);
+            }
+        }
+    }
+
+    return strokes;
+}
+
+std::size_t
+totalRenders()
+{
+    std::size_t total = 0;
+    for (const std::pair<const int, std::size_t>& count : LiveTextureStore::instance().getRenderCounts()) {
+        total += count.second;
+    }
+
+    return total;
+}
+} // anon namespace
+
+TEST_F(USDTexturePaintTest, ADirectPenStrokeCommitsIntoItsTextureInPlace)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -6574,6 +6809,8 @@ TEST_F(USDTexturePaintTest, ADirectPenStrokeKeepsItsTextureAddressUntilPenUp)
     }
     ASSERT_FALSE(heldUris.empty());
 
+    const std::vector<RotoStrokeItemPtr> strokesBefore = allStrokes(paint);
+    const TexturePaintBase::LiveAdoptStats adoptBefore = TexturePaintBase::getLiveAdoptStats();
     USDTexturePaintInteract* view = effect->getViewInteract();
     ASSERT_TRUE(view != nullptr);
     ASSERT_TRUE(view->penDown(viewCamera(), 1500, 1000, kRedU, 0.5, 1., 1., time));
@@ -6608,18 +6845,111 @@ TEST_F(USDTexturePaintTest, ADirectPenStrokeKeepsItsTextureAddressUntilPenUp)
     EXPECT_TRUE(view->penUp());
     EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint); }, 30000));
     EXPECT_FALSE(effect->isStrokeFrozen());
-
-    LiveTextureSource after;
-    ASSERT_TRUE(readSource(&after));
-    EXPECT_NE(before.contentHash, after.contentHash) << "pen-up moves the texture to a new address";
-    EXPECT_NE(uri, after.getUri(time));
     EXPECT_GT(landings->getValue(), generation);
     const int landed = landings->getValue();
     pumpFor(500);
-    LiveTextureSource settled;
-    ASSERT_TRUE(readSource(&settled));
-    EXPECT_EQ(after.contentHash, settled.contentHash) << "the address changes once";
     EXPECT_EQ(landed, landings->getValue());
+
+    // The stroke's landing moved the node's hash, but not the texture's address.
+    LiveTextureSource after;
+    ASSERT_TRUE(readSource(&after));
+    EXPECT_EQ(before.contentHash, after.contentHash) << "pen-up keeps the texture's address";
+    EXPECT_EQ(uri, after.getUri(time));
+
+    // A viewer preparing the committed scene finds every texture stored.
+    const std::size_t rendersBefore = totalRenders();
+    const LiveTextureStore::Stats statsBefore = LiveTextureStore::instance().getStats();
+    prepared = false;
+    failed = -1;
+    std::thread again([&]() {
+        failed = LiveTextureStore::instance().prepare(LiveTextureSourceList(1, after), time);
+        prepared = true;
+    });
+    EXPECT_TRUE(pumpUntil([&]() { return prepared.load(); }, 60000));
+    again.join();
+    EXPECT_EQ(0, failed.load());
+    EXPECT_EQ(rendersBefore, totalRenders()) << "nothing is rendered again";
+    EXPECT_EQ(statsBefore.versions, LiveTextureStore::instance().getStats().versions);
+
+    // The stored texture holds what the last patch painted.
+    LiveTexturePatch last;
+    {
+        std::lock_guard<std::mutex> lock(heardMutex);
+        ASSERT_FALSE(heard.empty());
+        last = heard.back();
+    }
+    ASSERT_TRUE(bool(last.rgba));
+    ASSERT_FALSE(last.rect.isNull());
+    bool found = false;
+    for (const std::string& held : heldUris) {
+        const LiveTextureBufferConstPtr buffer = LiveTextureStore::instance().find(held);
+        ASSERT_TRUE(bool(buffer)) << held;
+        if ((buffer->getWidth() != last.width) || (buffer->getHeight() != last.height)) {
+            continue;
+        }
+        std::size_t differences = 0;
+        for (int y = last.rect.y1; y < last.rect.y2; ++y) {
+            const float* expected = last.rgba->data() + std::size_t(y - last.rect.y1) * std::size_t(last.rect.width()) * 4;
+            const float* stored = buffer->getRow(y) + std::size_t(last.rect.x1) * 4;
+            for (std::size_t i = 0; i < std::size_t(last.rect.width()) * 4; ++i) {
+                differences += (expected[i] != stored[i]) ? 1 : 0;
+            }
+        }
+        found = found || (differences == 0);
+    }
+    EXPECT_TRUE(found) << "the committed paint is in the stored texture";
+
+    // Each later stroke adopts too, though the settings panel selects the stroke it paints, which
+    // shows that stroke's knobs on the node's item knobs.
+    const int kLaterStrokes = 4;
+    for (int later = 0; later < kLaterStrokes; ++later) {
+        const std::vector<RotoStrokeItemPtr> strokesBeforeLater = allStrokes(paint);
+        ASSERT_TRUE(view->penDown(viewCamera(), 1500, 1000, kRedU, 0.5, 1., 1., time)) << "stroke " << later;
+        EXPECT_TRUE(effect->isStrokeFrozen()) << "stroke " << later;
+        EXPECT_TRUE(view->penMotion(kRedU + 0.02 * (later + 1), 0.5, 1., 2.)) << "stroke " << later;
+        for (const RotoStrokeItemPtr& candidate : allStrokes(paint)) {
+            if (std::find(strokesBeforeLater.begin(), strokesBeforeLater.end(), candidate) == strokesBeforeLater.end()) {
+                paint->getRotoContext()->clearSelection(RotoItem::eSelectionReasonOther);
+                paint->getRotoContext()->select(candidate, RotoItem::eSelectionReasonOther);
+            }
+        }
+        EXPECT_TRUE(view->penUp()) << "stroke " << later;
+        EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint) && !effect->isStrokeFrozen(); }, 30000)) << "stroke " << later;
+        LiveTextureSource now;
+        ASSERT_TRUE(readSource(&now)) << "stroke " << later;
+        EXPECT_EQ(before.contentHash, now.contentHash) << "stroke " << later << " keeps the texture's address";
+    }
+    const TexturePaintBase::LiveAdoptStats adoptAfter = TexturePaintBase::getLiveAdoptStats();
+    EXPECT_EQ(adoptBefore.adopted + 1 + kLaterStrokes, adoptAfter.adopted);
+    EXPECT_EQ(adoptBefore.refusedNoFinalPaint, adoptAfter.refusedNoFinalPaint);
+    EXPECT_EQ(adoptBefore.refusedNotFrozen, adoptAfter.refusedNotFrozen);
+    EXPECT_EQ(adoptBefore.refusedUnpatched, adoptAfter.refusedUnpatched);
+    EXPECT_EQ(adoptBefore.refusedNonPaintInvalid, adoptAfter.refusedNonPaintInvalid);
+    EXPECT_EQ(adoptBefore.refusedVaryingAtFreeze, adoptAfter.refusedVaryingAtFreeze);
+    EXPECT_EQ(adoptBefore.refusedVaryingNow, adoptAfter.refusedVaryingNow);
+    EXPECT_EQ(adoptBefore.refusedNonPaintChanged, adoptAfter.refusedNonPaintChanged) << TexturePaintBase::getLiveAdoptLastChange();
+    EXPECT_EQ(adoptBefore.refusedIncompletePatch, adoptAfter.refusedIncompletePatch);
+    EXPECT_EQ(adoptBefore.guardBrokenNonPaint, adoptAfter.guardBrokenNonPaint) << TexturePaintBase::getLiveAdoptLastChange();
+    EXPECT_EQ(adoptBefore.guardBrokenStrokes, adoptAfter.guardBrokenStrokes);
+
+    // Undoing the stroke gives the texture a new address.
+    RotoStrokeItemPtr stroke;
+    for (const RotoStrokeItemPtr& candidate : allStrokes(paint)) {
+        if (std::find(strokesBefore.begin(), strokesBefore.end(), candidate) == strokesBefore.end()) {
+            stroke = candidate;
+        }
+    }
+    ASSERT_TRUE(bool(stroke));
+    RotoCurveInteractPtr interact = RotoCurveInteract::create(effect);
+    ASSERT_TRUE(bool(interact));
+    AddStrokeUndoCommand command(interact, stroke);
+    command.redo();
+    command.undo();
+    EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint); }, 30000));
+    LiveTextureSource undone;
+    ASSERT_TRUE(readSource(&undone));
+    EXPECT_NE(before.contentHash, undone.contentHash) << "an undo moves the texture to a new address";
+    EXPECT_NE(uri, undone.getUri(time));
 }
 
 namespace {
@@ -6777,4 +7107,194 @@ TEST_F(USDTexturePaintTest, PaintOnlyStrokesStayPremultipliedWhereTheyOverlap)
     }
     EXPECT_GT(soft, 0u) << "soft brushes leave partial coverage";
     EXPECT_EQ(0u, unpremultiplied);
+}
+
+namespace {
+// Stores the texture source gives as a viewer's prepare() would, and counts the texels of it whose
+// alpha is partial, and of those the ones whose colour exceeds the alpha, which a premultiplied
+// colour never does.
+void
+countStoredTexels(const LiveTextureSource& source,
+                  double time,
+                  std::size_t* soft,
+                  std::size_t* exceeding)
+{
+    std::atomic<int> failed(-1);
+    std::thread preparer([&]() { failed = LiveTextureStore::instance().prepare(LiveTextureSourceList(1, source), time); });
+    EXPECT_TRUE(pumpUntil([&]() { return failed.load() != -1; }, 60000));
+    preparer.join();
+    ASSERT_EQ(0, failed.load());
+    // A UDIM texture is held per tile, under the tile's URI.
+    std::vector<std::string> uris;
+    if (source.isUdim()) {
+        for (int tile : source.getTiles(time)) {
+            uris.push_back(source.getTileUri(time, tile));
+        }
+    } else {
+        uris.push_back(source.getUri(time));
+    }
+    ASSERT_FALSE(uris.empty());
+    *soft = 0;
+    *exceeding = 0;
+    for (const std::string& uri : uris) {
+        const LiveTextureBufferConstPtr buffer = LiveTextureStore::instance().find(uri);
+        ASSERT_TRUE(bool(buffer)) << uri;
+        for (int y = 0; y < buffer->getHeight(); ++y) {
+            const float* row = buffer->getRow(y);
+            for (int x = 0; x < buffer->getWidth(); ++x) {
+                const float* t = row + std::size_t(x) * 4;
+                if ((t[3] > 0.05f) && (t[3] < 0.95f)) {
+                    ++*soft;
+                    for (int c = 0; c < 3; ++c) {
+                        if (t[c] > t[3] + 1e-3f) {
+                            ++*exceeding;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+} // anonymous namespace
+
+TEST_F(USDTexturePaintTest, PaintOnlyLiveTextureIsServedPremultipliedWhereTheConsumerReadsNoOpacity)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedQuads(dir, &session);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    setPaintOnly(paint, true);
+    RotoStrokeItemPtr green = addBrushStroke(paint, session, eRotoStrokeTypeSolid, "green", kRedU, 0.5);
+    setColor(green, 0., 1., 0.);
+    green->getBrushHardnessKnob()->setValue(0.);
+    EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint); }, 30000));
+
+    NodePtr consumer = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLAYERTEXTUREPAINT));
+    ASSERT_TRUE(bool(consumer));
+    const double time = paint->getRotoContext()->getTimelineCurrentTime();
+    LiveTextureSource straight;
+    std::string error;
+    ASSERT_TRUE(SceneNodeAuthoring::getOwnLiveTextureSource(*paint->getEffectInstance(), *consumer->getEffectInstance(), "rgba", &straight, &error));
+    EXPECT_FALSE(straight.premultiplied);
+    ASSERT_TRUE(SceneNodeAuthoring::isPremultipliedPaintSource(straight));
+
+    LiveTextureSource premultiplied = straight;
+    premultiplied.premultiplied = SceneNodeAuthoring::isPremultipliedPaintSource(premultiplied);
+    std::size_t soft = 0;
+    std::size_t exceeding = 0;
+    countStoredTexels(premultiplied, time, &soft, &exceeding);
+    EXPECT_GT(soft, 0u) << "a soft brush leaves partial coverage";
+    EXPECT_EQ(0u, exceeding) << "the colour is the paint scaled by its coverage";
+
+    std::size_t softStraight = 0;
+    std::size_t exceedingStraight = 0;
+    countStoredTexels(straight, time, &softStraight, &exceedingStraight);
+    EXPECT_GT(exceedingStraight, 0u) << "a source not served premultiplied keeps the colour divided by its alpha";
+
+    setPaintOnly(paint, false);
+    LiveTextureSource overBase;
+    ASSERT_TRUE(SceneNodeAuthoring::getOwnLiveTextureSource(*paint->getEffectInstance(), *consumer->getEffectInstance(), "rgba", &overBase, &error));
+    EXPECT_FALSE(SceneNodeAuthoring::isPremultipliedPaintSource(overBase));
+}
+
+namespace {
+/**
+ * Paints strokeCount pen strokes with Multi-Stroke on and returns the dabs each one laid. Paced, the
+ * event loop runs after every pen event, as under a real pen, so that the baker paints mid-stroke.
+ **/
+std::vector<quint64>
+paintPenStrokes(const NodePtr& paint,
+                USDTexturePaint* effect,
+                int strokeCount,
+                bool paced)
+{
+    std::vector<quint64> laid;
+    USDTexturePaintInteract* view = effect->getViewInteract();
+    EXPECT_TRUE(view != nullptr);
+    if (!view) {
+        return laid;
+    }
+    const double time = paint->getRotoContext()->getTimelineCurrentTime();
+    const auto pace = [&]() {
+        if (paced) {
+            EXPECT_TRUE(pumpUntil([&]() { return !effect->isBaking(); }, 30000));
+        }
+    };
+    double timestamp = 1.;
+    for (int n = 0; n < strokeCount; ++n) {
+        // The rows repeat after eight strokes, so the later strokes cross pages earlier ones painted.
+        const double v = 0.35 + 0.04 * (double)(n % 8);
+        const quint64 dabsBefore = effect->getDirectDabsLaidCount();
+        EXPECT_TRUE(view->penDown(viewCamera(), 1500, 1000, kRedU - 0.06, v, 1., timestamp, time)) << "stroke " << n;
+        pace();
+        for (int i = 1; i <= 4; ++i) {
+            timestamp += 1.;
+            EXPECT_TRUE(view->penMotion(kRedU - 0.06 + 0.02 * i, v, 1., timestamp)) << "stroke " << n;
+            pace();
+        }
+        EXPECT_TRUE(view->penUp());
+        timestamp += 1.;
+        EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint); }, 30000)) << "stroke " << n;
+        laid.push_back(effect->getDirectDabsLaidCount() - dabsBefore);
+    }
+
+    return laid;
+}
+
+void
+expectEachPenStrokeLaysOnlyItsOwnDabs(const NodePtr& paint,
+                                      bool paced)
+{
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    ASSERT_TRUE(effect != nullptr);
+    setPaintModel(paint, USDTexturePaint::ePaintModelDirect);
+    pickBrush(effect);
+    EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint); }, 30000));
+    const std::vector<float> before = tileTexels(renderTile(paint));
+    const std::size_t itemsBefore = allStrokes(paint).size();
+    const quint64 replays = effect->getDirectReplayCount();
+    const quint64 privateReplays = effect->getDirectPrivateReplayCount();
+    const quint64 restarts = effect->getDirectLiveRestartCount();
+
+    const int strokeCount = 12;
+    const std::vector<quint64> laid = paintPenStrokes(paint, effect, strokeCount, paced);
+
+    EXPECT_EQ(itemsBefore + 1, allStrokes(paint).size()) << "Multi-Stroke keeps the strokes in one item";
+    ASSERT_EQ((std::size_t)strokeCount, laid.size());
+    EXPECT_GT(laid[1], 0u);
+    EXPECT_LE((double)laid.back(), 1.5 * (double)laid[1]) << "the last stroke laid " << laid.back() << " dabs, the second " << laid[1];
+    EXPECT_EQ(replays, effect->getDirectReplayCount());
+    EXPECT_EQ(privateReplays, effect->getDirectPrivateReplayCount());
+    EXPECT_EQ(restarts, effect->getDirectLiveRestartCount()) << "each paint continued the dabs the one before laid";
+    EXPECT_GT(countDifferences(before, tileTexels(renderTile(paint)), 0.f), 0u);
+}
+} // anon namespace
+
+// Multi-Stroke adds every pen stroke to one item, so laying the item again whole would make each
+// stroke cost all the strokes before it.
+TEST_F(USDTexturePaintTest, EachDirectPenStrokeLaysOnlyItsOwnDabs)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr unused;
+    NodePtr paint = createPaintedQuads(dir, &unused);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    expectEachPenStrokeLaysOnlyItsOwnDabs(paint, false);
+}
+
+// A stroke painted while the pen is still down first lays a lone point of it, which must not
+// differ from where the stroke's dabs fall once it grows.
+TEST_F(USDTexturePaintTest, EachDirectPenStrokePaintedMidStrokeLaysOnlyItsOwnDabs)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr unused;
+    NodePtr paint = createPaintedQuads(dir, &unused);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    expectEachPenStrokeLaysOnlyItsOwnDabs(paint, true);
 }

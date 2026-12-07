@@ -136,10 +136,17 @@ public:
      **/
     void appendTransformContentHash(ContentHasher& h) const;
 
+    /**
+     * @brief As getContentHash(), but blind to skipped, one of the layer's items. MT-safe.
+     **/
+    U64 getContentHashWithout(const RotoItem* skipped) const;
+
 protected:
     virtual void appendLiveContentHash(ContentHasher& h) const OVERRIDE;
 
 private:
+    void appendLiveContentHashWithout(ContentHasher& h,
+                                      const RotoItem* skipped) const;
     void onTransformKnobChanged();
 
 private:

@@ -29,8 +29,10 @@
 #include "Global/GlobalDefines.h"
 #include "Global/Macros.h"
 
+#include <atomic>
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <list>
 #include <map>
@@ -290,9 +292,9 @@ struct LiveTexturePatch {
 
 /**
  * @brief The rendered live textures by URI, which the natron:// resolver serves. Filled only by
- * renders (prepare()), never by the resolver, and bounded by a byte budget that drops the least
- * recently used, except the textures of a prepare() under way and of the last one finished, which
- * stay even over budget. Cleared on cache purge and Free GPU Memory: a texture Storm needs again is
+ * renders (prepare()), never by the resolver, and held to PaintMemory's budget, which drops the
+ * least recently used of them and the paint pages together, except the textures of a prepare()
+ * under way and of the last one finished, which stay even over budget. Cleared on cache purge and Free GPU Memory: a texture Storm needs again is
  * rendered again by the consumer that needs it. A texture is always of the project's first view:
  * neither its URI nor the layers authoring it are per view. One buffer may be stored under several
  * URIs, the same UDIM tile under successive versions of its set, and counts against the budget
@@ -312,9 +314,22 @@ public:
 
     void clear();
 
+    // A budget of the store's own, besides PaintMemory's; 0, the default, for none.
     void setByteBudget(std::size_t bytes);
     std::size_t getByteBudget() const;
     std::size_t getByteSize() const;
+
+    struct Stats {
+        // Calls to prepare() since the process began.
+        std::size_t prepareCount = 0;
+        // Bytes of every distinct buffer held, patched and frozen ones included.
+        std::size_t bytes = 0;
+        // Stored URIs, and the most that differ only in their version query.
+        std::size_t versions = 0;
+        std::size_t maxVersionsPerKey = 0;
+    };
+
+    Stats getStats() const;
 
     /**
      * @brief Renders the texture of every source in sources at frame that the store lacks, and
@@ -430,11 +445,14 @@ public:
                    bool* varying = nullptr) const WARN_UNUSED_RETURN;
 
     /**
-     * @brief Ends freeze(). The node's hash must then differ from every one it had while frozen,
-     * as the patched textures, left for renderers still reading them, show what the strokes
-     * painted rather than what their URIs name.
+     * @brief Ends freeze(). The patched textures stay under their URIs, for renderers still
+     * reading them. They show what the strokes painted, so the node either keeps its frozen
+     * address for what it now renders, which they then match, or moves to one that differs from
+     * every address it had while frozen. Returns whether every patch since freeze() was written
+     * in full: false when one was skipped or failed, leaving a stored texture of the frozen
+     * address unlike the node's render.
      **/
-    void thaw(const Node* node);
+    bool thaw(const Node* node);
 
     /**
      * @brief Called with rect, in the pixels of the source's image (of tile for a UDIM tile), and
@@ -464,10 +482,13 @@ public:
 
 private:
     LiveTextureStore();
+    ~LiveTextureStore();
 
     struct Entry {
         LiveTextureBufferConstPtr buffer;
         std::list<std::string>::iterator use;
+        // PaintMemory::now() when last used.
+        std::uint64_t used = 0;
         // Stands in for a texture that could not be rendered.
         bool fallback = false;
         // Whom to warn if a delegate's export fails, long after prepare() returned.
@@ -476,6 +497,12 @@ private:
     };
 
     void evictLocked();
+    // Marks entry the most recently used.
+    void touchLocked(std::map<std::string, Entry>::iterator entry);
+    // The least recently used entry evictLocked() may drop, or end().
+    std::list<std::string>::iterator coldestLocked();
+    // Whether entry is one patchFrozen() paints in place for a frozen node.
+    bool isFrozenTargetLocked(const Entry& entry) const;
     void insertLocked(const std::string& uri,
                       const LiveTextureBufferConstPtr& buffer,
                       bool fallback,
@@ -515,12 +542,18 @@ private:
     // as long as a URI holds them.
     std::map<U64, std::weak_ptr<const LiveTextureBuffer>> _tiles;
     std::size_t _byteSize = 0;
+    std::atomic<std::size_t> _prepareCount { 0 };
     std::size_t _byteBudget;
     struct Frozen {
         U64 contentHash = 0;
         bool varying = false;
         // What patchFrozen() rewrote, owned by this URI alone.
         std::set<LiveTextureBufferConstPtr> patched;
+        // A texture the patched rectangle reaches was left as it was.
+        bool incomplete = false;
+        // Every URI patchFrozen() found to paint: one gone since holds none of the later dabs,
+        // while a renderer may still show it.
+        std::set<std::string> targets;
     };
     std::map<const Node*, Frozen> _frozen;
     // Held while patchFrozen() writes and while listeners are added or removed.

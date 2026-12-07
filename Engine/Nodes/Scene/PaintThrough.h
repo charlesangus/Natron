@@ -40,12 +40,12 @@ NATRON_NAMESPACE_ENTER
 
 /**
  * @brief The extra 2D inputs of a texture paint node that are painted onto the surface: each is
- * placed on the paint view (Screen) or projected through a scene camera (Camera).
+ * projected from the paint view (Viewport) or through a scene camera (Camera).
  **/
 namespace PaintThrough {
-enum ModeEnum {
-    eModeScreen = 0,
-    eModeCamera
+enum ProjectionEnum {
+    eProjectionViewport = 0,
+    eProjectionCamera
 };
 
 // The fit modes, in the order of the fit mode knob's entries.
@@ -56,7 +56,7 @@ enum FitModeEnum {
 };
 
 /**
- * @brief Where a Screen input sits on the paint view. translate is in view heights, from the view's
+ * @brief Where a Viewport input sits on the paint view. translate is in view heights, from the view's
  * centre; the input is rotated about its own centre and scaled before it is moved.
  **/
 struct Placement {
@@ -73,20 +73,20 @@ typedef std::array<double, 9> Matrix3;
  **/
 struct Knobs {
     KnobGroupWPtr group;
-    KnobChoiceWPtr mode;
+    KnobChoiceWPtr projection;
     SceneCameraPathKnobs camera;
     KnobChoiceWPtr fitMode;
     KnobDoubleWPtr translate;
     KnobDoubleWPtr rotate;
     KnobDoubleWPtr scale;
 
-    ModeEnum getMode() const;
+    ProjectionEnum getProjection() const;
     FitModeEnum getFitMode() const;
     Placement getPlacement(double time) const;
 };
 
 /**
- * @brief Builds the collapsed group bg<N> on page, holding bg<N>Mode, bg<N>Camera,
+ * @brief Builds the collapsed group bg<N> on page, holding bg<N>Projection, bg<N>Camera,
  * bg<N>CameraPath, bg<N>FitMode, bg<N>Translate, bg<N>Rotate and bg<N>Scale. inputLabel is the
  * name of the input the group places, such as "Bg2"; N is its number.
  **/

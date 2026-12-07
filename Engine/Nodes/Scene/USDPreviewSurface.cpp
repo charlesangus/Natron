@@ -594,7 +594,10 @@ USDPreviewSurface::authorLayer(const SceneLayerEdit& edit,
         AuthorFileFunc authorFile;
         LiveTextureSource live;
         if (t.live) {
-            live = SceneNodeAuthoring::recordLiveTexture(edit, *t.live);
+            // Storm multiplies a colour by the alpha its opacity reads, so only a texture whose alpha is not the opacity is served premultiplied.
+            LiveTextureSource input = *t.live;
+            input.premultiplied = (t.name != opacityFrom) && SceneNodeAuthoring::isPremultipliedPaintSource(input);
+            live = SceneNodeAuthoring::recordLiveTexture(edit, input);
             authorFile = [&edit, &live](const PXR_NS::UsdAttribute& file) {
                 return authorValue(file, edit, live.varying, [&live](double frame) { return PXR_NS::SdfAssetPath(live.getUri(frame)); });
             };

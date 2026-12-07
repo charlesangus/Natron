@@ -32,7 +32,7 @@
 
 #include "Engine/Nodes/Scene/PaintThrough.h"
 
-// The geometry of the handles that place a Screen paint-through input on the paint view, free of
+// The geometry of the handles that place a Viewport paint-through input on the paint view, free of
 // GL: where each handle sits in view pixels, which handle a pixel is on, and the placement a drag
 // from one pixel to another gives. Pixels are counted from the view's top left.
 

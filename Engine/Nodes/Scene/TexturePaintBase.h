@@ -235,6 +235,13 @@ public:
     // What paints this node from a 3D view, created on first use. Main thread.
     USDTexturePaintInteract* getViewInteract();
 
+    /**
+     * @brief Records the session the view paints into, null once it is closed. A Buffer one is
+     * drawn by the view's overlay while it is open, so the tiles leave it out until it closes and
+     * its bake composes it. Main thread.
+     **/
+    void setOpenSession(const RotoLayerPtr& session);
+
     virtual bool isMultiPlanar() const OVERRIDE FINAL WARN_UNUSED_RETURN
     {
         return true;
@@ -305,9 +312,12 @@ public:
 
     /**
      * @brief Ends freezeStroke(): the node's hash moves on from every one it had while frozen and,
-     * with land, the paint lands and the node is evaluated. Main thread.
+     * with land, the paint lands and the node is evaluated. inPlace is for a Direct stroke whose
+     * last paint was patched into the textures: when every patch was written in full and nothing
+     * but the strokes changed since the freeze, the textures keep their address, now showing what
+     * the node renders, so no renderer reloads them (getLiveTextureAddress()). Main thread.
      **/
-    void commitStroke(bool land);
+    void commitStroke(bool land, bool inPlace = false);
 
     // Ends freezeStroke() for a stroke that began nothing, leaving the hash as it is. Main thread.
     void abandonStroke();
@@ -316,6 +326,13 @@ public:
     {
         return _strokeFrozen.load();
     }
+
+    /**
+     * @brief The address, a hash the node had, that its live textures keep after strokes
+     * committed in place; false when they take the node's hash. It holds until anything else
+     * changes: a stroke undone or redone, a knob, an input, the project. MT-safe.
+     **/
+    bool getLiveTextureAddress(U64* contentHash) const WARN_UNUSED_RETURN;
 
     // Drops the page journal of every Direct session, so that what an undo takes off is replayed.
     void clearDirectJournalsForTesting();
@@ -361,8 +378,80 @@ public:
     // How many times a render found a Direct session's published texels stale and painted its own.
     quint64 getDirectPrivateReplayCount() const WARN_UNUSED_RETURN;
 
-    // How many times a stroke being painted was laid again from its start, counted as it settles.
+    // How many times a stroke being painted was laid again from its start.
     quint64 getDirectLiveRestartCount() const WARN_UNUSED_RETURN;
+
+    // How many dabs the Direct paints laid, a stroke laid again from its start counting all of its dabs again.
+    quint64 getDirectDabsLaidCount() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief What every paint node of the process holds and has done, for attributing memory and
+     * time while painting. Bytes are those resident in memory; counts are since each node was made.
+     **/
+    struct PaintMemoryStats {
+        quint64 nodes = 0;
+        quint64 renders = 0;
+        quint64 tileBuilds = 0;
+        quint64 strokeCommits = 0;
+        quint64 directReplays = 0;
+        quint64 directPrivateReplays = 0;
+        quint64 directLiveRestarts = 0;
+        quint64 directDabsLaid = 0;
+        // The Direct sessions' texel sets kept, and the publishes of their texels.
+        quint64 directPaints = 0;
+        quint64 directPublishes = 0;
+        // Texel sets the baker was writing, whose pages and coverage are left out.
+        quint64 directBusy = 0;
+        // The undo journals of every Direct paint, a page counted whether resident or spilled.
+        quint64 journalBytes = 0;
+        quint64 journalBudgetBytes = 0;
+        // Resident pages of the Direct texel sets by role: the base, the sessions below, the paint.
+        quint64 baseResidentBytes = 0;
+        quint64 belowResidentBytes = 0;
+        quint64 pagesResidentBytes = 0;
+        quint64 pagesSpilledBytes = 0;
+        quint64 coverageBytes = 0;
+    };
+
+    // Main thread or any; never waits on the baker.
+    static PaintMemoryStats getPaintMemoryStats() WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Over the process: the Direct strokes whose commit kept their textures' address, each
+     * one that did not by the first condition it failed, and the kept addresses later dropped as
+     * the digest or the strokes they were held to moved.
+     **/
+    struct LiveAdoptStats {
+        quint64 adopted = 0;
+        // Committed by the idle poll, as the stroke's last paint landed nothing.
+        quint64 refusedNoFinalPaint = 0;
+        quint64 refusedNotFrozen = 0;
+        quint64 refusedUnpatched = 0;
+        quint64 refusedNonPaintInvalid = 0;
+        quint64 refusedVaryingAtFreeze = 0;
+        quint64 refusedVaryingNow = 0;
+        quint64 refusedNonPaintChanged = 0;
+        quint64 refusedIncompletePatch = 0;
+        quint64 guardBrokenNonPaint = 0;
+        quint64 guardBrokenStrokes = 0;
+    };
+
+    static LiveAdoptStats getLiveAdoptStats() WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Over the process, nanoseconds summed since start: inside paintDirect() (including any
+     * wait for its texel set), inside patchFrozenTextures(), and inside the commitStroke() that
+     * ends a frozen stroke. Any thread.
+     **/
+    struct PaintPhaseStats {
+        quint64 paintDirectNs = 0;
+        quint64 patchFrozenNs = 0;
+        quint64 commitStrokeNs = 0;
+    };
+
+    static PaintPhaseStats getPaintPhaseStats() WARN_UNUSED_RETURN;
+    // The digest parts that differed at the last nonPaint refusal or guard break, comma-separated.
+    static std::string getLiveAdoptLastChange() WARN_UNUSED_RETURN;
 
     // The scene input is read by the node itself, not pulled as an image.
     virtual FramesNeededMap getFramesNeeded(double time, ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -1149,11 +1238,14 @@ private:
      * @brief The sessions a tile lays over its base, in order. With only, the sessions that are
      * not frozen are those of only alone. With stopAt, only the sessions before it in order, so
      * that a Direct session is painted over what lies under it. *narrowed tells whether that left
-     * any out.
+     * any out. getUncomposedSession(only) is never laid, nor counted as left out.
      **/
     std::vector<RotoLayerPtr> getLaidSessions(const std::vector<RotoLayerPtr>* only,
                                               bool* narrowed,
                                               const RotoLayer* stopAt = nullptr) const WARN_UNUSED_RETURN;
+
+    // The open Buffer session the tiles leave out, unless only names it; null when there is none.
+    RotoLayerPtr getUncomposedSession(const std::vector<RotoLayerPtr>* only) const WARN_UNUSED_RETURN;
 
     /**
      * @brief What the tiles of view are cached under; changes with anything they depend on. In
@@ -1317,6 +1409,10 @@ private:
     // Queues the request requestDirectPaint() recorded on the baker. Main thread.
     void enqueueDirectPaint();
     void pollPaintIdle();
+    // Sets paintIdle now when nothing is left, without waiting for the poll. Main thread.
+    void settlePaintIdle();
+    // The catch-up scheduleDirectCatchUp() posted, now rather than when it is delivered. Main thread.
+    void runPostedDirectCatchUp();
     // isPaintIdle() but for a frozen stroke. Main thread.
     bool isPaintWorkIdle() const WARN_UNUSED_RETURN;
     /**
@@ -1324,6 +1420,16 @@ private:
      * the last patch, or since the freeze. The baker.
      **/
     void patchFrozenTextures(USDTexturePaintDirect& direct);
+    /**
+     * @brief A digest of what the node's hash folds but its strokes and the counters their
+     * landing bumps: its other knobs, its inputs and the project. False when a knob has an
+     * expression, which can read what this does not see.
+     **/
+    typedef std::vector<std::pair<std::string, U64>> NonPaintParts;
+    bool getNonPaintDigest(U64* digest, NonPaintParts* parts = nullptr) const WARN_UNUSED_RETURN;
+    // nonPaint with the strokes, which getLiveTextureAddress() holds to.
+    U64 getLiveTextureGuard(U64 nonPaint) const WARN_UNUSED_RETURN;
+    void forgetLiveTextureAddress();
     // Drops the paint-through inputs and samplers of every texel set of session. The baker.
     void dropDirectPaintThrough(const RotoLayerPtr& session);
     // Lands the paint now when final, else once 100 ms passed since the last landing. Main thread.
@@ -1395,6 +1501,8 @@ private:
     KnobIntWPtr _bakeGeneration;
     KnobBoolWPtr _paintIdle;
     bool _paintIdlePollQueued = false;
+    // The stroke commits when memory was last trimmed. Main thread.
+    quint64 _trimmedCommits = 0;
     KnobIntWPtr _outputTile;
     KnobChoiceWPtr _outputMode;
     PaintThrough::Knobs _paintThrough[kMaxPaintThroughInputs];
@@ -1416,6 +1524,9 @@ private:
     std::function<bool(std::string*)> _directPaintHookForTesting;
     // quitBackgroundWork clears this from a destroyNode watcher thread, and a queued
     // clear could outlive the node, so the map is guarded rather than main-thread only.
+    // Render threads read it while the main thread sets it.
+    mutable std::mutex _openSessionMutex;
+    RotoLayerWPtr _openSession;
     mutable std::mutex _pendingSessionBakesMutex;
     // Session bakes queued and not landed, by session.
     std::map<const RotoLayer*, int> _pendingSessionBakes;
@@ -1426,6 +1537,9 @@ private:
     std::atomic<quint64> _directReplays { 0 };
     std::atomic<quint64> _directPrivateReplays { 0 };
     std::atomic<quint64> _directLiveRestarts { 0 };
+    std::atomic<quint64> _directDabsLaid { 0 };
+    std::atomic<quint64> _renderCalls { 0 };
+    std::atomic<quint64> _tileBuildCalls { 0 };
     // The baker's thread, the one writer of the Direct sessions' texels; set before its first bake.
     std::atomic<const QThread*> _bakerThread { nullptr };
     // The Direct session requestDirectPaint() is painting, whose published texels renders take as they are.
@@ -1450,6 +1564,17 @@ private:
     // The closed session whose paint-through inputs the next paint drops once it settles.
     RotoLayerWPtr _directRelease;
     bool _directQueued = false;
+    // The session, texture time and view the queued paint paints. Main thread.
+    const RotoLayer* _directQueuedSession = nullptr;
+    double _directQueuedTime = 0.;
+    int _directQueuedView = 0;
+    /*
+     * A frozen stroke's in-stroke requests that the running paint may take up itself, painting again
+     * on the baker's thread rather than waiting for its completion to reach the main thread; any
+     * other request closes that until the next paint is queued, and is left to the completion.
+     */
+    std::atomic<quint64> _directRepaintAsks { 0 };
+    std::atomic<bool> _directRepaintClosed { false };
     bool _directLandQueued = false;
     std::chrono::steady_clock::time_point _directLanded;
     // Between freezeStroke() and its commit, the node the store holds frozen, which the
@@ -1460,6 +1585,19 @@ private:
     std::atomic<quint64> _strokeFreezes { 0 };
     // Bumped by each commit, in the node's hash.
     std::atomic<quint64> _strokeCommits { 0 };
+    // A frozen stroke painted a plane the textures were not patched with.
+    std::atomic<bool> _strokeUnpatched { false };
+    // getNonPaintDigest() when the stroke was frozen; main thread.
+    bool _frozenNonPaintValid = false;
+    U64 _frozenNonPaint = 0;
+    NonPaintParts _frozenNonPaintParts;
+    // The address a stroke committed in place left, 0 for none, and getLiveTextureGuard() then.
+    mutable std::mutex _liveAddressMutex;
+    mutable U64 _liveAddress = 0;
+    mutable U64 _liveAddressGuard = 0;
+    // What the guard was made of, to tell which half of it a drop of the address follows.
+    mutable U64 _liveAddressNonPaint = 0;
+    mutable NonPaintParts _liveAddressParts;
 };
 
 NATRON_NAMESPACE_EXIT

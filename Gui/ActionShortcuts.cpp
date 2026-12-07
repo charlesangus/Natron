@@ -749,6 +749,8 @@ getViewer3DNavigationPresetBindings(int preset,
         pushBinding(bindings, Qt::ControlModifier, Qt::LeftButton);
     } else if (id == kShortcutIDMouseViewer3DMarquee) {
         pushBinding(bindings, none, Qt::LeftButton);
+    } else if (id == kShortcutIDMouseViewer3DSetCloneSource) {
+        pushBinding(bindings, Qt::ShiftModifier | Qt::ControlModifier, Qt::LeftButton);
     } else if (id == kShortcutIDMouseViewer3DDollyWheel) {
         pushBinding(bindings, none, Qt::NoButton);
     } else if (id == kShortcutIDMouseViewer3DTumble) {

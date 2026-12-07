@@ -105,7 +105,7 @@ paintThroughSourceFor(const TexturePaintBase& node,
 
     const PaintThrough::Knobs through = node.getPaintThroughKnobs(input);
     over.placed = true;
-    if (through.getMode() == PaintThrough::eModeScreen) {
+    if (through.getProjection() == PaintThrough::eProjectionViewport) {
         const NodePtr bg = node.getNode()->getInput(input);
         const EffectInstancePtr effect = bg ? bg->getEffectInstance() : EffectInstancePtr();
         double inputAspect = PaintThrough::inputAspect(effect, time, ViewIdx(0));
@@ -291,6 +291,7 @@ USDTexturePaintInteract::penDown(const SceneRaster::ExplicitCamera& camera,
             return false;
         }
         _session = session;
+        _node->setOpenSession(session);
         _sessionTool = (int)paint->selectedTool;
         _sessionPainted = false;
     }
@@ -415,6 +416,7 @@ USDTexturePaintInteract::closeSession(double time)
     const RotoLayerPtr session = _session.lock();
     const bool painted = _sessionPainted;
     _session.reset();
+    _node->setOpenSession(RotoLayerPtr());
     _sessionPainted = false;
     // A stroke still waiting for the previous one's render lands in the session later: the bake
     // only fills the tile cache, which the session's next render rebuilds if that stroke misses it.

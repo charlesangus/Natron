@@ -31,8 +31,10 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstdio>
 #include <cstring>
 #include <deque>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <limits>
@@ -43,11 +45,13 @@
 #include <shared_mutex>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <unordered_set>
 #include <utility>
 #include <vector>
 
+#include <malloc.h>
 #include <pthread.h>
 
 #include <QActionGroup>
@@ -102,6 +106,7 @@
 #include "Engine/Geo/GeoPacked.h"
 #include "Engine/GpuContext.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/LargeBuffer.h"
 #include "Engine/Node.h"
 #include "Engine/NodeCreationStageLog.h"
 #include "Engine/Nodes/Geometry/GeoEdit.h"
@@ -112,6 +117,7 @@
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
+#include "Engine/Nodes/Scene/GpuTextureBudget.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/LiveTextureSceneIndex.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
@@ -131,10 +137,12 @@
 #include "Engine/Nodes/Scene/StormPtexBindingFilter.h"
 #include "Engine/Nodes/Scene/StormPtexBudget.h"
 #include "Engine/Nodes/Scene/StormTextureBudget.h"
+#include "Engine/Nodes/Scene/TexelPages.h"
 #include "Engine/Nodes/Scene/TexturePaintBase.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/USDEditTransform.h"
 #include "Engine/Nodes/Scene/USDTexturePaintBaker.h"
+#include "Engine/Nodes/Scene/USDTexturePaintCache.h"
 #include "Engine/Nodes/Scene/USDTexturePaintInteract.h"
 #include "Engine/Nodes/Scene/USDTexturePaintView.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
@@ -1252,6 +1260,7 @@ struct SceneViewportRenderer::Implementation {
     std::mutex livePatchesMutex;
     std::vector<LiveTexturePatch> livePatches;
     std::atomic<bool> livePatchesOwed { false };
+    std::atomic<quint64> livePatchUploads { 0 };
     // The passes the last Storm frame ran, and whether the fill was complete when it began.
     std::atomic<int> lastFramePasses { 0 };
     std::atomic<bool> lastFrameFillComplete { false };
@@ -2682,6 +2691,7 @@ struct SceneViewportRenderer::Implementation {
         }
         if (!patches.empty() && engine && RenderDelegates::isStorm(rendererId)) {
             uploadLiveTexturePatches(engine->GetHgi(), engineInstanceId, patches);
+            livePatchUploads.fetch_add(1, std::memory_order_relaxed);
         }
     }
 
@@ -6649,6 +6659,12 @@ SceneViewportRenderer::queueLiveTexturePatches(const std::vector<LiveTexturePatc
     _imp->livePatchesOwed = true;
 
     return true;
+}
+
+quint64
+SceneViewportRenderer::getLivePatchUploadCount() const
+{
+    return _imp->livePatchUploads.load(std::memory_order_relaxed);
 }
 
 void
@@ -12081,6 +12097,134 @@ struct SceneViewport::Implementation {
     bool painting = false;
     bool tabletPainting = false;
 
+    // Main thread only. Timings are in steady-clock milliseconds; the samples are rings, so a long
+    // stroke keeps its latest kStrokeSamples and the counts stay exact.
+    struct StrokeTiming {
+        static constexpr size_t kStrokeSamples = 4096;
+        using Clock = std::chrono::steady_clock;
+
+        std::vector<double> intervals;
+        std::vector<double> latencies;
+        size_t intervalNext = 0;
+        size_t latencyNext = 0;
+        quint64 frames = 0;
+        quint64 moves = 0;
+        bool active = false;
+        bool moveOwed = false;
+        bool haveFrame = false;
+        Clock::time_point oldestMove;
+        Clock::time_point lastFrame;
+        quint64 seenUploads = 0;
+        // Unlike the frame samples, these outlive the stroke: pen-up to the last frame that carried
+        // a patch, which is the final one once painting has gone idle.
+        bool begun = false;
+        bool penUp = false;
+        bool havePatchFrame = false;
+        bool haveFirstFrame = false;
+        Clock::time_point penDownAt;
+        Clock::time_point firstPatchFrame;
+        Clock::time_point penUpAt;
+        Clock::time_point lastPatchFrame;
+        TexturePaintBase::PaintPhaseStats phaseAtBegin;
+        TexturePaintBase::PaintPhaseStats phaseAtPenUp;
+
+        StrokeTiming()
+        {
+            intervals.reserve(kStrokeSamples);
+            latencies.reserve(kStrokeSamples);
+        }
+
+        static void push(std::vector<double>& ring, size_t& next, double ms)
+        {
+            if (ring.size() < kStrokeSamples) {
+                ring.push_back(ms);
+            } else {
+                ring[next] = ms;
+                next = (next + 1) % kStrokeSamples;
+            }
+        }
+
+        void begin(quint64 uploads)
+        {
+            begun = true;
+            penUp = false;
+            haveFirstFrame = false;
+            penDownAt = Clock::now();
+            havePatchFrame = false;
+            phaseAtBegin = TexturePaintBase::getPaintPhaseStats();
+            intervals.clear();
+            latencies.clear();
+            intervalNext = 0;
+            latencyNext = 0;
+            frames = 0;
+            moves = 0;
+            moveOwed = false;
+            haveFrame = false;
+            seenUploads = uploads;
+            active = true;
+        }
+
+        void notePenUp()
+        {
+            penUp = true;
+            havePatchFrame = false;
+            penUpAt = Clock::now();
+            phaseAtPenUp = TexturePaintBase::getPaintPhaseStats();
+        }
+
+        void noteMove()
+        {
+            if (!active) {
+                return;
+            }
+            ++moves;
+            if (!moveOwed) {
+                moveOwed = true;
+                oldestMove = Clock::now();
+            }
+        }
+
+        void noteFrame(quint64 uploads)
+        {
+            const bool carried = (uploads != seenUploads);
+            seenUploads = uploads;
+            if (begun && !haveFirstFrame && carried) {
+                firstPatchFrame = Clock::now();
+                haveFirstFrame = true;
+            }
+            if (penUp && carried) {
+                lastPatchFrame = Clock::now();
+                havePatchFrame = true;
+            }
+            if (!active || !carried) {
+                return;
+            }
+            const Clock::time_point now = Clock::now();
+            ++frames;
+            if (haveFrame) {
+                push(intervals, intervalNext, std::chrono::duration<double, std::milli>(now - lastFrame).count());
+            }
+            if (moveOwed) {
+                push(latencies, latencyNext, std::chrono::duration<double, std::milli>(now - oldestMove).count());
+                moveOwed = false;
+            }
+            lastFrame = now;
+            haveFrame = true;
+        }
+
+        // The p-th percentile (0..1, nearest rank) of the samples, or null when there are none.
+        static QVariant percentile(std::vector<double> samples, double p)
+        {
+            if (samples.empty()) {
+                return QVariant();
+            }
+            std::sort(samples.begin(), samples.end());
+            const size_t rank = static_cast<size_t>(std::ceil(p * static_cast<double>(samples.size())));
+
+            return samples[std::min(samples.size() - 1, rank > 0 ? rank - 1 : 0)];
+        }
+    } strokeTiming;
+
     // Painting the GeoAttribPaint node named by its provider.
     std::unique_ptr<GeoAttribPaintTool> attribPaint;
 
@@ -12146,7 +12290,7 @@ struct SceneViewport::Implementation {
     // What the preview of a paint-through input is rendered from: requests alike give the same image.
     struct ThroughRequest {
         int input = -1;
-        PaintThrough::ModeEnum mode = PaintThrough::eModeScreen;
+        PaintThrough::ProjectionEnum mode = PaintThrough::eProjectionViewport;
         SceneRaster::ExplicitCamera camera;
         int width = 0;
         int height = 0;
@@ -12158,14 +12302,14 @@ struct SceneViewport::Implementation {
         U64 imageMarks = 0;
         U64 sceneMarks = 0;
     };
-    // A Screen-mode preview only depends on the view's aspect, a Camera-mode one on the whole camera.
+    // A Viewport-projection preview only depends on the view's aspect, a Camera-projection one on the whole camera.
     static bool sameThroughCamera(const ThroughRequest& a,
                                   const ThroughRequest& b)
     {
         if ((a.mode != b.mode) || (a.width != b.width) || (a.height != b.height) || (a.camera.aspect != b.camera.aspect)) {
             return false;
         }
-        if (a.mode == PaintThrough::eModeScreen) {
+        if (a.mode == PaintThrough::eProjectionViewport) {
             return true;
         }
 
@@ -12209,18 +12353,18 @@ struct SceneViewport::Implementation {
         }
         const PaintThrough::Knobs knobs = effect->getPaintThroughKnobs(input);
         request->input = input;
-        request->mode = knobs.getMode();
+        request->mode = knobs.getProjection();
         request->camera = explicitCamera(pose);
         request->width = width;
         request->height = height;
         request->time = frame;
         request->placement = knobs.getPlacement(frame);
         request->fitMode = (int)knobs.getFitMode();
-        request->cameraPath = (request->mode == PaintThrough::eModeCamera) ? knobs.camera.getPath() : std::string();
-        request->primPattern = (request->mode == PaintThrough::eModeCamera) ? effect->getPrimPatternExpression() : std::string();
+        request->cameraPath = (request->mode == PaintThrough::eProjectionCamera) ? knobs.camera.getPath() : std::string();
+        request->primPattern = (request->mode == PaintThrough::eProjectionCamera) ? effect->getPrimPatternExpression() : std::string();
         const NodePtr image = effect->getNode()->getInput(input);
         request->imageMarks = image ? image->getHashMarkCount() : 0;
-        const NodePtr scene = (request->mode == PaintThrough::eModeCamera) ? effect->getNode()->getInput(0) : NodePtr();
+        const NodePtr scene = (request->mode == PaintThrough::eProjectionCamera) ? effect->getNode()->getInput(0) : NodePtr();
         request->sceneMarks = scene ? scene->getHashMarkCount() : 0;
 
         return true;
@@ -12259,7 +12403,7 @@ struct SceneViewport::Implementation {
             return PaintThroughHandles::eHandleNone;
         }
         const PaintThrough::Knobs knobs = effect->getPaintThroughKnobs(*input);
-        if (knobs.getMode() != PaintThrough::eModeScreen) {
+        if (knobs.getProjection() != PaintThrough::eProjectionViewport) {
             return PaintThroughHandles::eHandleNone;
         }
         view->inputAspect = throughPreview.inputAspect;
@@ -12821,9 +12965,11 @@ struct SceneViewport::Implementation {
     U64 pendingSerial = 0;
     SceneLoadSetPtr pendingLoadSet;
     SceneLoadReachPtr pendingReach;
-    // Main thread: what the next requestSync()'s payload was evaluated for.
+    // Main thread: what the next requestSync()'s payload was evaluated for, and the last one's.
     SceneLoadSetPtr requestedLoadSet;
     SceneLoadReachPtr requestedReach;
+    SceneLoadSetPtr sentLoadSet;
+    SceneLoadReachPtr sentReach;
 
     // The draw rules of the scene the worker last matched, and how many times they changed; the
     // load thread matches them again after each load, so a pattern finds what the load brought.
@@ -12958,6 +13104,10 @@ struct SceneViewport::Implementation {
     // frame it had until the worker has rendered them, so Hydra never asks for one not stored.
     U64 requestedSerial = 0;
     U64 syncedSerial = 0;
+    // When the oldest unsynced request was made, the sync count, and the last sync's duration.
+    QElapsedTimer syncTimer;
+    qulonglong syncCount = 0;
+    qint64 lastSyncMs = 0;
     // A framing the worker has yet to take, newest only; the ids it was asked for and last answered.
     U64 pendingFramingId = 0;
     std::vector<std::string> pendingFramingSelection;
@@ -14394,12 +14544,17 @@ SceneViewport::requestSync(const ScenePayload& payload,
         _imp->pendingLiveTextures.swap(liveTextures);
         _imp->pendingFrame = _imp->frame;
         _imp->pendingFramesPerSecond = _imp->framesPerSecond;
+        if (_imp->syncedSerial >= _imp->requestedSerial) {
+            _imp->syncTimer.start();
+        }
         _imp->pendingSerial = ++_imp->requestedSerial;
         if (mayMatch) {
             _imp->policyRequestSerial = _imp->requestedSerial;
         }
         _imp->pendingLoadSet = payload.isEmpty() ? SceneLoadSetPtr() : _imp->requestedLoadSet;
         _imp->pendingReach = payload.isEmpty() ? SceneLoadReachPtr() : _imp->requestedReach;
+        _imp->sentLoadSet = _imp->pendingLoadSet;
+        _imp->sentReach = _imp->pendingReach;
     }
     _imp->requestedLoadSet.reset();
     _imp->requestedReach.reset();
@@ -14416,6 +14571,200 @@ SceneViewport::requestSync(const ScenePayload& payload,
 }
 
 void
+SceneViewport::publishPaintCounters()
+{
+    const LiveTextureStore::Stats stats = LiveTextureStore::instance().getStats();
+    setProperty("natronSceneSyncCount", QVariant::fromValue<qulonglong>(_imp->syncCount));
+    setProperty("natronLastSyncMs", QVariant::fromValue<qlonglong>(_imp->lastSyncMs));
+    setProperty("natronLiveTextureBytes", QVariant::fromValue<qulonglong>(stats.bytes));
+    setProperty("natronLiveTextureVersions", QVariant::fromValue<qulonglong>(stats.versions));
+    setProperty("natronLiveTextureMaxVersionsPerKey", QVariant::fromValue<qulonglong>(stats.maxVersionsPerKey));
+    setProperty("natronLivePrepareCount", QVariant::fromValue<qulonglong>(stats.prepareCount));
+    setProperty("natronPaintPagesBytes", QVariant::fromValue<qulonglong>(TexelPages::sharedResidentBytes()));
+    setProperty("natronCountersPublishedMs", QVariant::fromValue<qlonglong>(QDateTime::currentMSecsSinceEpoch()));
+}
+
+namespace {
+// VmRSS of /proc/self/status in kB, or -1.
+qlonglong
+residentKb()
+{
+    std::ifstream status("/proc/self/status");
+    std::string line;
+    while (std::getline(status, line)) {
+        if (line.compare(0, 6, "VmRSS:") == 0) {
+            try {
+                return std::stoll(line.substr(6));
+            } catch (const std::exception&) {
+                return -1;
+            }
+        }
+    }
+
+    return -1;
+}
+} // anon namespace
+
+void
+SceneViewport::publishPaintAttribution()
+{
+    const TexturePaintBase::PaintMemoryStats paint = TexturePaintBase::getPaintMemoryStats();
+    const auto publish = [this](const char* name, quint64 value) {
+        setProperty(name, QVariant::fromValue<qulonglong>(value));
+    };
+    publish("natronPaintNodes", paint.nodes);
+    publish("natronPaintRenderCount", paint.renders);
+    publish("natronPaintTileBuildCount", paint.tileBuilds);
+    publish("natronPaintStrokeCommits", paint.strokeCommits);
+    publish("natronDirectReplayCount", paint.directReplays);
+    publish("natronDirectPrivateReplayCount", paint.directPrivateReplays);
+    publish("natronDirectLiveRestartCount", paint.directLiveRestarts);
+    publish("natronDirectDabsLaidCount", paint.directDabsLaid);
+    publish("natronDirectPaints", paint.directPaints);
+    publish("natronDirectPublishCount", paint.directPublishes);
+    publish("natronDirectBusy", paint.directBusy);
+    publish("natronDirectJournalBytes", paint.journalBytes);
+    publish("natronDirectJournalBudgetBytes", paint.journalBudgetBytes);
+    publish("natronDirectBaseResidentBytes", paint.baseResidentBytes);
+    publish("natronDirectBelowResidentBytes", paint.belowResidentBytes);
+    publish("natronDirectPagesResidentBytes", paint.pagesResidentBytes);
+    publish("natronDirectPagesSpilledBytes", paint.pagesSpilledBytes);
+    publish("natronDirectCoverageBytes", paint.coverageBytes);
+    publish("natronPaintPagesLimitBytes", TexelPages::sharedLimitBytes());
+    publish("natronPaintBandBytes", TexelPages::bandCacheBytes());
+
+    const USDTexturePaintCache::TileIoStats tiles = USDTexturePaintCache::getTileIoStats();
+    publish("natronTileReadCount", tiles.reads);
+    publish("natronTileReadBytes", tiles.readBytes);
+    publish("natronTileWriteCount", tiles.writes);
+    publish("natronTileWriteBytes", tiles.writeBytes);
+
+    publish("natronImageCacheBytes", appPTR ? appPTR->getCachesTotalMemorySize() : 0);
+    publish("natronStormTextureBytes", StormTextureBudget::budget().getBasis().usedBytes);
+
+    const TexturePaintBase::LiveAdoptStats adopt = TexturePaintBase::getLiveAdoptStats();
+    publish("natronLiveAdoptCount", adopt.adopted);
+    publish("natronLiveAdoptRefusedNoFinalPaint", adopt.refusedNoFinalPaint);
+    publish("natronLiveAdoptRefusedNotFrozen", adopt.refusedNotFrozen);
+    publish("natronLiveAdoptRefusedUnpatched", adopt.refusedUnpatched);
+    publish("natronLiveAdoptRefusedNonPaintInvalid", adopt.refusedNonPaintInvalid);
+    publish("natronLiveAdoptRefusedVaryingAtFreeze", adopt.refusedVaryingAtFreeze);
+    publish("natronLiveAdoptRefusedVaryingNow", adopt.refusedVaryingNow);
+    publish("natronLiveAdoptRefusedNonPaintChanged", adopt.refusedNonPaintChanged);
+    publish("natronLiveAdoptRefusedIncompletePatch", adopt.refusedIncompletePatch);
+    publish("natronLiveAdoptGuardBrokenNonPaint", adopt.guardBrokenNonPaint);
+    publish("natronLiveAdoptGuardBrokenStrokes", adopt.guardBrokenStrokes);
+    setProperty("natronLiveAdoptLastChange", QString::fromStdString(TexturePaintBase::getLiveAdoptLastChange()));
+
+    const LargeBuffer::Stats large = LargeBuffer::getStats();
+    publish("natronLargeBufferMappedBytes", large.mappedBytes);
+    publish("natronLargeBufferMaps", large.maps);
+
+    publishStrokePhases();
+
+    const struct mallinfo2 heap = mallinfo2();
+    publish("natronMallocArenaBytes", heap.arena);
+    publish("natronMallocMmapBytes", heap.hblkhd);
+    publish("natronMallocInUseBytes", heap.uordblks + heap.hblkhd);
+    publish("natronMallocFreeBytes", heap.fordblks);
+}
+
+void
+SceneViewport::publishStrokeTiming(bool finished)
+{
+    const Implementation::StrokeTiming& timing = _imp->strokeTiming;
+    const auto percentile = [finished](const std::vector<double>& samples, double p) {
+        return finished ? Implementation::StrokeTiming::percentile(samples, p) : QVariant();
+    };
+    const auto maximum = [finished](const std::vector<double>& samples) {
+        return (finished && !samples.empty()) ? QVariant(*std::max_element(samples.begin(), samples.end())) : QVariant();
+    };
+    setProperty("natronStrokeFrames", QVariant::fromValue<qulonglong>(finished ? timing.frames : 0));
+    setProperty("natronStrokeMoves", QVariant::fromValue<qulonglong>(finished ? timing.moves : 0));
+    setProperty("natronStrokeFrameIntervalP50Ms", percentile(timing.intervals, 0.5));
+    setProperty("natronStrokeFrameIntervalP95Ms", percentile(timing.intervals, 0.95));
+    setProperty("natronStrokeFrameIntervalMaxMs", maximum(timing.intervals));
+    setProperty("natronStrokeMoveToFrameP50Ms", percentile(timing.latencies, 0.5));
+    setProperty("natronStrokeMoveToFrameP95Ms", percentile(timing.latencies, 0.95));
+    setProperty("natronStrokeMoveToFrameMaxMs", maximum(timing.latencies));
+}
+
+void
+SceneViewport::publishStrokePhases()
+{
+    const Implementation::StrokeTiming& timing = _imp->strokeTiming;
+    const auto ms = [](quint64 ns) {
+        return QVariant(static_cast<double>(ns) / 1e6);
+    };
+    QVariant paintInStroke;
+    QVariant paintAfterPenUp;
+    QVariant patchFrozen;
+    QVariant commit;
+    QVariant penUpToFinal;
+    QVariant penDownToFirst;
+    if (timing.begun) {
+        if (timing.haveFirstFrame) {
+            penDownToFirst = std::chrono::duration<double, std::milli>(timing.firstPatchFrame - timing.penDownAt).count();
+        }
+        const TexturePaintBase::PaintPhaseStats now = TexturePaintBase::getPaintPhaseStats();
+        const TexturePaintBase::PaintPhaseStats& begin = timing.phaseAtBegin;
+        patchFrozen = ms(now.patchFrozenNs - begin.patchFrozenNs);
+        commit = ms(now.commitStrokeNs - begin.commitStrokeNs);
+        if (timing.penUp) {
+            paintInStroke = ms(timing.phaseAtPenUp.paintDirectNs - begin.paintDirectNs);
+            paintAfterPenUp = ms(now.paintDirectNs - timing.phaseAtPenUp.paintDirectNs);
+            if (timing.havePatchFrame) {
+                penUpToFinal = std::chrono::duration<double, std::milli>(timing.lastPatchFrame - timing.penUpAt).count();
+            }
+        }
+    }
+    setProperty("natronStrokePaintDirectInStrokeMs", paintInStroke);
+    setProperty("natronStrokePaintDirectAfterPenUpMs", paintAfterPenUp);
+    setProperty("natronStrokePatchFrozenMs", patchFrozen);
+    setProperty("natronStrokeCommitMs", commit);
+    setProperty("natronPenUpToFinalFrameMs", penUpToFinal);
+    setProperty("natronPenDownToFirstFrameMs", penDownToFirst);
+}
+
+void
+SceneViewport::refreshPaintCounters()
+{
+    publishPaintCounters();
+    publishPaintAttribution();
+}
+
+QVariantMap
+SceneViewport::measureMallocTrim()
+{
+    const qlonglong before = residentKb();
+    malloc_trim(0);
+    const qlonglong after = residentKb();
+    setProperty("natronRssBeforeTrimKb", before);
+    setProperty("natronRssAfterTrimKb", after);
+    QVariantMap measured;
+    measured.insert(QString::fromUtf8("rssBeforeKb"), before);
+    measured.insert(QString::fromUtf8("rssAfterKb"), after);
+
+    return measured;
+}
+
+bool
+SceneViewport::dumpMallocInfo(const QString& path)
+{
+    const std::filesystem::path file(path.toStdString());
+    std::error_code ignored;
+    if (file.has_parent_path()) {
+        std::filesystem::create_directories(file.parent_path(), ignored);
+    }
+    FILE* out = std::fopen(file.c_str(), "w");
+    if (!out) {
+        return false;
+    }
+    const bool ok = (malloc_info(0, out) == 0);
+    return (std::fclose(out) == 0) && ok;
+}
+
+void
 SceneViewport::onSynced(U64 serial,
                         bool ok,
                         const QString& error,
@@ -14423,6 +14772,12 @@ SceneViewport::onSynced(U64 serial,
                         U64 awaitedMatch)
 {
     _imp->syncedSerial = std::max(_imp->syncedSerial, serial);
+    ++_imp->syncCount;
+    if (_imp->syncTimer.isValid() && (_imp->syncedSerial >= _imp->requestedSerial)) {
+        _imp->lastSyncMs = _imp->syncTimer.elapsed();
+        _imp->syncTimer.invalidate();
+    }
+    publishPaintCounters();
     _imp->editedPivotDirty = true;
     const bool firstOfNode = (_imp->newNodeSerial != 0) && (serial >= _imp->newNodeSerial);
     if (firstOfNode) {
@@ -16112,18 +16467,46 @@ SceneViewport::cancelPendingLoads()
     noteDrawPolicySettled();
 }
 
+namespace {
+bool
+sameLoadSet(const SceneLoadSetPtr& a,
+            const SceneLoadSetPtr& b)
+{
+    return (a == b) || (a && b && (*a == *b));
+}
+
+bool
+sameReach(const SceneLoadReachPtr& a,
+          const SceneLoadReachPtr& b)
+{
+    return (a == b) || (a && b && (a->getPrefixes() == b->getPrefixes()));
+}
+} // anon namespace
+
 void
 SceneViewport::setScene(const ScenePayload& payload,
                         double frame,
                         double framesPerSecond)
 {
+    const NodePtr viewed = _imp->viewedNodeProvider ? _imp->viewedNodeProvider() : NodePtr();
+    // The very scene asked for last, which a node painting into textures that keep their address
+    // evaluates to again, leaves nothing to sync: the textures were patched in place.
+    const ScenePayload& requested = _imp->requestedPayload;
+    const bool stageCurrent = (_imp->syncedSerial < _imp->requestedSerial) || (_imp->error.isEmpty() && _imp->renderer.hasScene());
+    if (!payload.isEmpty() && payload.isSameStack(requested) && (payload.getStackHash() == requested.getStackHash()) && (payload.getDrawRules() == requested.getDrawRules())
+        && _imp->requestedError.isEmpty() && stageCurrent && (frame == _imp->frame) && (framesPerSecond == _imp->framesPerSecond) && (viewed == _imp->sceneNode.lock())
+        && !_imp->previewAwaitsSync && !_imp->lockedMoveAwaitsSync && sameLoadSet(_imp->requestedLoadSet, _imp->sentLoadSet) && sameReach(_imp->requestedReach, _imp->sentReach)) {
+        _imp->requestedLoadSet.reset();
+        _imp->requestedReach.reset();
+
+        return;
+    }
     _imp->frame = frame;
     _imp->framesPerSecond = framesPerSecond;
     // The same stack as asked for last most likely leaves the stage as it is, so a frame rendering it
     // goes on. It still goes through the worker, which syncs what the stage really holds and
     // passes on what the scene was evaluated for.
     const bool keepsFrame = !payload.isEmpty() && _imp->requestedError.isEmpty() && !_imp->requestedLiveTextures && payload.isSameStack(_imp->requestedPayload);
-    const NodePtr viewed = _imp->viewedNodeProvider ? _imp->viewedNodeProvider() : NodePtr();
     const bool newNode = viewed != _imp->sceneNode.lock();
     _imp->sceneNode = viewed;
     requestSync(payload, QString(), keepsFrame);
@@ -16286,6 +16669,7 @@ SceneViewport::publishState()
         setProperty("natronLiveTextureRenders", tileRenders);
     }
     setProperty("natronSceneShown", _imp->renderer.hasScene());
+    publishPaintCounters();
     setProperty("natronSceneSynced", isSceneSynced());
     setProperty("natronSceneComposing", isComposing());
     publishOutOfDate();
@@ -19050,6 +19434,11 @@ SceneViewport::resizeEvent(QResizeEvent* e)
 void
 SceneViewport::paintGL()
 {
+    // Every exit counts, as a frame with queued patches may leave early.
+    struct StrokeFrameNote {
+        SceneViewport::Implementation* imp;
+        ~StrokeFrameNote() { imp->strokeTiming.noteFrame(imp->renderer.getLivePatchUploadCount()); }
+    } strokeFrameNote { _imp.get() };
     NodeCreationStageLog::Scope creationStage("sceneViewportPaint");
     _imp->refreshEditedPivot();
     if (_imp->overlayGLReleaseOwed) {
@@ -19699,7 +20088,7 @@ SceneViewport::followPaintNode()
     const std::pair<int, int> throughInputs = effect->paintThroughInputs();
     for (int i = 0; i < throughInputs.second; ++i) {
         const PaintThrough::Knobs knobs = effect->getPaintThroughKnobs(throughInputs.first + i);
-        previewKnobs.push_back(knobs.mode.lock());
+        previewKnobs.push_back(knobs.projection.lock());
         previewKnobs.push_back(knobs.camera.path.lock());
         previewKnobs.push_back(knobs.fitMode.lock());
         previewKnobs.push_back(knobs.translate.lock());
@@ -20045,7 +20434,7 @@ SceneViewport::drawPaintThroughPreview(QPainter& painter,
         const Implementation::ThroughPreview& shown = _imp->throughPreview;
         const bool dragging = (_imp->throughHandle != PaintThroughHandles::eHandleNone) && (_imp->throughInput == wanted.input);
         const PaintThrough::Placement placement = dragging ? _imp->throughDragPlacement : wanted.placement;
-        const bool screen = (wanted.mode == PaintThrough::eModeScreen);
+        const bool screen = (wanted.mode == PaintThrough::eProjectionViewport);
         if (!shown.image.isNull() && (shown.request.input == wanted.input) && Implementation::sameThroughCamera(shown.request, wanted)) {
             painter.save();
             painter.setRenderHint(QPainter::SmoothPixmapTransform);
@@ -20172,9 +20561,9 @@ SceneViewport::pressSetsCloneSource(const QPointF& pos,
                                     Qt::MouseButton button,
                                     Qt::KeyboardModifiers modifiers)
 {
-    // Ctrl+click chooses the clone source while a Clone or Reveal brush is selected: the paint node
-    // is offered the press before navigation, which binds Ctrl+drag by default.
-    if ((button != Qt::LeftButton) || (modifiers != Qt::ControlModifier) || _imp->spaceHeld) {
+    // The paint node is offered this press before navigation so a clone-source click is never taken
+    // as a tumble, whatever the preset binds.
+    if (!viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DSetCloneSource, mouseBindingModifiers(modifiers, _imp->spaceHeld), button)) {
         return false;
     }
     NodePtr cloneNode;
@@ -20601,6 +20990,8 @@ SceneViewport::beginPaint(const QPointF& pos,
     }
     _imp->paintNode = node;
     _imp->painting = true;
+    _imp->strokeTiming.begin(_imp->renderer.getLivePatchUploadCount());
+    publishStrokeTiming(false);
     schedulePaintRefresh();
 
     return true;
@@ -20619,6 +21010,7 @@ SceneViewport::continuePaint(const QPointF& pos,
     const double u = pos.x() / std::max(1, width());
     const double v = 1. - pos.y() / std::max(1, height());
     (void)effect->getViewInteract()->penMotion(u, v, pressure, timestamp);
+    _imp->strokeTiming.noteMove();
     schedulePaintRefresh();
 }
 
@@ -20632,6 +21024,11 @@ SceneViewport::endPaint()
     _imp->painting = false;
     _imp->tabletPainting = false;
     _imp->paintNode.reset();
+    if (painting) {
+        _imp->strokeTiming.active = false;
+        _imp->strokeTiming.notePenUp();
+        publishStrokeTiming(true);
+    }
     if (painting && effect) {
         (void)effect->getViewInteract()->penUp();
         refreshPaintOverlays();

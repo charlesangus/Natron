@@ -173,16 +173,16 @@ USDTexturePaintThroughView::initializeKnobs()
     primPattern->setDefaultValue("//*");
     _primPattern = primPattern;
 
-    KnobChoicePtr mode = createKnob<KnobChoice>(tr("Mode"));
-    mode->setName(kUSDTexturePaintThroughViewParamMode);
+    KnobChoicePtr projection = createKnob<KnobChoice>(tr("Projection"));
+    projection->setName(kUSDTexturePaintThroughViewParamProjection);
     {
         std::vector<ChoiceOption> options;
-        options.push_back(ChoiceOption("screen", tr("Screen").toStdString(), ""));
+        options.push_back(ChoiceOption("viewport", tr("Viewport").toStdString(), ""));
         options.push_back(ChoiceOption("camera", tr("Camera").toStdString(), ""));
-        mode->populateChoices(options);
+        projection->populateChoices(options);
     }
-    mode->setDefaultValue((int)PaintThrough::eModeScreen);
-    _mode = mode;
+    projection->setDefaultValue((int)PaintThrough::eProjectionViewport);
+    _projection = projection;
 
     KnobStringPtr cameraPath = createKnob<KnobString>(tr("Camera Path"));
     cameraPath->setName(kUSDTexturePaintThroughViewParamCameraPath);
@@ -217,7 +217,7 @@ USDTexturePaintThroughView::initializeKnobs()
     scale->setDefaultValue(1., 1);
     _scale = scale;
 
-    for (const KnobIPtr& knob : std::vector<KnobIPtr> { cameraToWorld, viewHeight, aspect, orthographic, nearClip, farClip, primPattern, mode, cameraPath, fitMode, translate, rotate, scale }) {
+    for (const KnobIPtr& knob : std::vector<KnobIPtr> { cameraToWorld, viewHeight, aspect, orthographic, nearClip, farClip, primPattern, projection, cameraPath, fitMode, translate, rotate, scale }) {
         knob->setAnimationEnabled(false);
         page->addKnob(knob);
     }
@@ -247,9 +247,9 @@ USDTexturePaintThroughView::setPrimPattern(const std::string& pattern)
 }
 
 void
-USDTexturePaintThroughView::setMode(PaintThrough::ModeEnum mode)
+USDTexturePaintThroughView::setProjection(PaintThrough::ProjectionEnum projection)
 {
-    setIfDifferent(_mode.lock(), (int)mode);
+    setIfDifferent(_projection.lock(), (int)projection);
 }
 
 void
@@ -399,8 +399,8 @@ USDTexturePaintThroughView::renderView(double time,
 
     rgba->assign((std::size_t)width * (std::size_t)window.height() * 4, 0.f);
 
-    KnobChoicePtr modeKnob = _mode.lock();
-    if (!modeKnob || (modeKnob->getValue() != (int)PaintThrough::eModeCamera)) {
+    KnobChoicePtr projectionKnob = _projection.lock();
+    if (!projectionKnob || (projectionKnob->getValue() != (int)PaintThrough::eProjectionCamera)) {
         PaintThrough::Placement placement;
         KnobDoublePtr translateKnob = _translate.lock();
         KnobDoublePtr scaleKnob = _scale.lock();

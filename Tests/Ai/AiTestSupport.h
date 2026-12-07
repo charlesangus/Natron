@@ -28,9 +28,13 @@
 
 #include "Global/Macros.h"
 
+#include <cstdint>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "Engine/Ai/InferenceBackend.h"
 #include "Engine/Ai/InferenceSession.h"
@@ -46,6 +50,15 @@ inline std::string
 modelPath(const char* name)
 {
     return std::string(NATRON_TESTS_FIXTURES_DIR "/ai/") + name;
+}
+
+// A fixture's bytes, or none when it cannot be read.
+inline std::vector<uint8_t>
+fixtureBytes(const char* name)
+{
+    std::ifstream in(modelPath(name), std::ios::binary);
+
+    return std::vector<uint8_t>((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 }
 
 // The directory fetch-assets.sh unpacks the pinned ONNX Runtime release into.

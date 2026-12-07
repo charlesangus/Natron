@@ -95,6 +95,12 @@ try:
         config = {"id": model_id, "name": model_id, "task": "mask", "arch": arch, "backend": "onnx",
                   "version": "1.0", "model_card": {"license": "MIT", "training_data_license": "none"},
                   "attributes": {"input_size": 64}}
+        if arch == "segnext":
+            config["attributes"]["click_radius"] = 5
+        else:
+            config["attributes"].update({"prompt_points": 32, "prompt_encoder": "prompt_encoder.bin"})
+            shutil.copyfile(os.path.join(gt.FIXTURES, "ai", "%s-prompt-encoder.bin" % prefix),
+                            os.path.join(folder, "prompt_encoder.bin"))
         with open(os.path.join(folder, "config.json"), "w") as f:
             json.dump(config, f, indent=1)
         for part in ("encoder", "decoder"):

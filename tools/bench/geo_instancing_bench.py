@@ -25,7 +25,9 @@ presented with the scene in the viewer), orbit_fps per segment, their median, an
 fps budget is 30 on a real GPU. orbit_fps is the viewer's presented-frame count over each segment's wall
 time, so it is independent of how fast the driver moves the mouse; presentedFps repeats the median and
 driveRate is the median of mouse moves issued per second. The driver issues a move as soon as the previous
-one has presented a frame, with a 100 ms fallback so a stalled viewer still gets input.
+one has presented a frame, with a 100 ms fallback so a stalled viewer still gets input. Each segment
+also holds the viewer's natronSceneBudget map as it stood when the segment ended (drawn, limit,
+aloneOverLimit, ...), its path lists given as counts.
 """
 import json
 import os
@@ -117,6 +119,17 @@ try:
     def presented():
         return int(prop("natronScenePresentedFrames", 0) or 0)
 
+    def budget_snapshot():
+        published = prop("natronSceneBudget", {}) or {}
+        snapshot = {}
+        for key, value in dict(published).items():
+            # Per-instance path lists run to millions of entries on a big instancer.
+            if key in ("demotedPaths", "culledPaths", "fractionedPaths"):
+                snapshot[key + "Count"] = len(value or [])
+            else:
+                snapshot[str(key)] = value
+        return json.loads(json.dumps(snapshot, default=str))
+
     def scene_drawn():
         v = view()
         return (v is not None and bool(v.property("natronSceneSynced")) and bool(v.property("natronSceneShown"))
@@ -188,9 +201,11 @@ try:
                 frames = presented() - before
                 fps = round(frames / elapsed, 1) if elapsed > 0 else None
                 drive = round(moves / elapsed, 1) if elapsed > 0 else None
+                budget = budget_snapshot()
                 segments.append({"rep": rep, "frames": frames, "seconds": round(elapsed, 2), "fps": fps,
-                                 "presentedFps": fps, "moves": moves, "driveRate": drive})
+                                 "presentedFps": fps, "moves": moves, "driveRate": drive, "budget": budget})
                 report("NOTE orbit %d: %d frames in %.2f s, %s fps, %s moves/s" % (rep, frames, elapsed, fps, drive))
+                report("NOTE budget %d: drawn %r of limit %r, aloneOverLimit %r" % (rep, budget.get("drawn"), budget.get("limit"), budget.get("aloneOverLimit")))
                 yield ("sleep", 500)
         finally:
             navigation.setValue(original)
@@ -211,7 +226,7 @@ try:
                   "orbit_fps_verdict": verdict, "time": round(time.time(), 3)}
         line = json.dumps(record)
         report("RESULT " + line)
-        print(line, flush=True)
+        print(line)
         with open(os.path.join(OUT, PRESET + ".json"), "w") as f:
             f.write(line + "\n")
         check(len(rates) == REPS, "every orbit segment presented frames")

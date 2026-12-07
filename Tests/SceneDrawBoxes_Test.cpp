@@ -38,7 +38,9 @@
 
 #include <gtest/gtest.h>
 
+#include "Engine/Geo/GeoPacked.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoSceneIndex.h"
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
 #include "Gui/SceneDrawBoxes.h"
 
@@ -48,6 +50,8 @@
 #include <pxr/base/gf/frustum.h>
 #include <pxr/base/gf/vec2d.h>
 #include <pxr/base/gf/vec3d.h>
+#include <pxr/imaging/hd/instancerTopologySchema.h>
+#include <pxr/imaging/hd/tokens.h>
 #include <pxr/usd/sdf/layer.h>
 #include <pxr/usd/usd/stage.h>
 #include <pxr/usd/usdGeom/pointInstancer.h>
@@ -1332,6 +1336,131 @@ TEST(SceneDrawBoxes, NativeUnitsArePartitionsUnderThePrefixWithTheirBoundsAndFac
     EXPECT_TRUE(units.empty());
 
     EXPECT_FALSE(SceneDrawBoxes::nativeUnits(*convert, SdfPath("/Native"), SceneDrawFilter::Rules(), []() { return true; }, &units));
+}
+
+namespace {
+// Four packed copies of one quad (x 0..1, y 0..1), the copy i moved to x = 2i: a point instancer
+// at /geo/instancer_0.
+std::shared_ptr<GeoUsdConvert>
+packedCopiesConvert()
+{
+    GeoDetailBuilder quad;
+    const GeoOffset first = quad.appendPoints(4);
+    quad.setPointPosition(first, 0., 0., 0.);
+    quad.setPointPosition(first + 1, 1., 0., 0.);
+    quad.setPointPosition(first + 2, 1., 1., 0.);
+    quad.setPointPosition(first + 3, 0., 1., 0.);
+    const GeoOffset corners[4] = { first, first + 1, first + 2, first + 3 };
+    quad.appendPrimitive(eGeoPrimitivePolygon, corners);
+    const GeoDetailConstPtr contained = std::make_shared<const GeoDetail>(quad.finish());
+
+    GeoDetailBuilder b;
+    for (int i = 0; i < 4; ++i) {
+        const double x = 2. * double(i);
+        const GeoOffset pivot = b.appendPoints(1);
+        b.setPointPosition(pivot, x, 0., 0.);
+        GeoMatrix4 moved = geoMatrixIdentity();
+        moved[3] = x;
+        geoAppendPackedGeometry(b, pivot, contained, moved);
+    }
+
+    return std::make_shared<GeoUsdConvert>(std::make_shared<const GeoDetail>(b.finish()), GeoUsdConvertOptions());
+}
+
+const SceneDrawBoxes::Unit*
+unitAt(const std::vector<SceneDrawBoxes::Unit>& units,
+       const char* path)
+{
+    for (const SceneDrawBoxes::Unit& unit : units) {
+        if (unit.path == SdfPath(path)) {
+            return &unit;
+        }
+    }
+
+    return nullptr;
+}
+} // anon namespace
+
+TEST(SceneDrawBoxes, ANativeInstancerIsOneUnitCarryingEachCopyWithItsBoundsAndFaces)
+{
+    const std::shared_ptr<GeoUsdConvert> convert = packedCopiesConvert();
+    std::vector<SceneDrawBoxes::Unit> units;
+
+    ASSERT_TRUE(SceneDrawBoxes::nativeUnits(*convert, SdfPath("/Native"), SceneDrawFilter::Rules(), std::function<bool()>(), &units));
+    EXPECT_EQ(units.size(), 1u);
+    const SceneDrawBoxes::Unit* unit = unitAt(units, "/Native/geo/instancer_0");
+    ASSERT_NE(unit, nullptr);
+    ASSERT_NE(unit->instances, nullptr);
+    const SceneDrawBoxes::Instances& instances = *unit->instances;
+    ASSERT_EQ(instances.size(), 4u);
+    ASSERT_EQ(instances.prototypes.size(), 1u);
+    EXPECT_EQ(instances.prototypes[0].path, SdfPath("/Native/geo/instancer_0/Prototypes/proto_0"));
+    EXPECT_EQ(instances.prototypes[0].faces, 1u);
+    EXPECT_TRUE(instances.prototypes[0].bounded);
+    EXPECT_EQ(instances.prototypes[0].min, GfVec3f(0, 0, 0));
+    EXPECT_EQ(instances.prototypes[0].max, GfVec3f(1, 1, 0));
+    for (std::size_t i = 0; i < 4; ++i) {
+        EXPECT_TRUE(instances.draws(i));
+        EXPECT_EQ(instances.protoIndices[i], 0);
+        const GfVec3d at = instances.instanceTransform(i).ExtractTranslation();
+        EXPECT_NEAR(at[0], 2. * double(i), 1e-6);
+        EXPECT_NEAR(at[1], 0., 1e-6);
+        EXPECT_NEAR(at[2], 0., 1e-6);
+    }
+    EXPECT_EQ(unit->faces, 4u);
+    EXPECT_FALSE(unit->mesh);
+    EXPECT_TRUE(unit->bounded);
+    EXPECT_NEAR(unit->min[0], 0.f, 1e-5f);
+    EXPECT_NEAR(unit->min[1], 0.f, 1e-5f);
+    EXPECT_NEAR(unit->max[0], 7.f, 1e-5f);
+    EXPECT_NEAR(unit->max[1], 1.f, 1e-5f);
+
+    EXPECT_FALSE(SceneDrawBoxes::nativeUnits(*convert, SdfPath("/Native"), SceneDrawFilter::Rules(), []() { return true; }, &units));
+}
+
+TEST(SceneDrawBoxes, ABudgetBelowANativeInstancersFacesKeepsTheNearCopiesAndMasksTheRestInTheServedInstancer)
+{
+    const std::shared_ptr<GeoUsdConvert> convert = packedCopiesConvert();
+    std::vector<SceneDrawBoxes::Unit> units;
+    ASSERT_TRUE(SceneDrawBoxes::nativeUnits(*convert, SdfPath("/Native"), SceneDrawFilter::Rules(), std::function<bool()>(), &units));
+
+    SceneViewBudget::Camera camera;
+    camera.eye = GfVec3d(-10, 0, 0);
+    camera.valid = true;
+    SceneViewBudget::Settings settings;
+    settings.countWholeScene = true;
+    settings.limit = 2;
+    const SceneViewBudget::Result result = SceneViewBudget::solve(units, camera, settings, SceneViewBudget::Result());
+    EXPECT_EQ(result.counted, 4u);
+    EXPECT_EQ(result.drawn, 2u);
+    EXPECT_TRUE(result.aloneOverLimit.IsEmpty());
+    const SdfPath instancer("/Native/geo/instancer_0");
+    EXPECT_FALSE(result.isInstanceDemoted(instancer, 0));
+    EXPECT_FALSE(result.isInstanceDemoted(instancer, 1));
+    EXPECT_TRUE(result.isInstanceDemoted(instancer, 2));
+    EXPECT_TRUE(result.isInstanceDemoted(instancer, 3));
+
+    const SceneDrawFilter::Budget budget = SceneDrawFilter::budgetFrom(result, units);
+    ASSERT_EQ(budget.instances.count(instancer), 1u);
+    EXPECT_EQ(budget.instances.at(instancer), (std::vector<bool> { false, false, true, true }));
+
+    const GeoSceneIndexRefPtr served = GeoSceneIndex::New(SdfPath("/Native"));
+    served->update(convert);
+    const TfRefPtr<SceneDrawFilter> filter = SceneDrawFilter::New(served);
+    filter->setBudgetBound(true);
+    filter->applyBudget(budget);
+
+    const HdSceneIndexPrim prim = filter->GetPrim(instancer);
+    EXPECT_EQ(prim.primType, HdPrimTypeTokens->instancer);
+    const HdBoolArrayDataSourceHandle mask = HdInstancerTopologySchema::GetFromParent(prim.dataSource).GetMask();
+    ASSERT_TRUE(mask != nullptr);
+    const VtArray<bool> values = mask->GetTypedValue(0.f);
+    EXPECT_EQ(std::vector<bool>(values.cbegin(), values.cend()), (std::vector<bool> { true, true, false, false }));
+    EXPECT_EQ(filter->getBudgetMaskedInstanceCount(), 2u);
+
+    filter->clearBudget();
+    const HdBoolArrayDataSourceHandle cleared = HdInstancerTopologySchema::GetFromParent(filter->GetPrim(instancer).dataSource).GetMask();
+    EXPECT_TRUE(cleared == nullptr);
 }
 
 TEST(SceneDrawBoxes, TheUnitsCountTheNativeGeometryAfterTheStage)

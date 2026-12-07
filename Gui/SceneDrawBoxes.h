@@ -317,7 +317,10 @@ public:
     /**
      * @brief One unit per partition of convert the rules draw, at its path under prefix: its world
      * box from its detail, and its faces as gprimFaces() counts the prim it becomes, a packed
-     * primitive counting its embedded detail's. False, with units partial, once cancelled() is true.
+     * primitive counting its embedded detail's. A point instancer partition is one unit carrying
+     * its instances as a stage PointInstancer's does, so the budget weighs each copy apart and
+     * its world box and faces are its drawn instances'. False, with units partial, once
+     * cancelled() is true.
      */
     static bool nativeUnits(const GeoUsdConvert& convert,
                             const PXR_NS::SdfPath& prefix,

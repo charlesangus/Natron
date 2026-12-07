@@ -166,8 +166,9 @@ struct KernelShadeParams {
     // The bounce shaded, 0 for camera rays; the bounces the frame traces; the most by reflection and by
     // refraction.
     std::uint32_t bounce[4];
-    // The camera rays aovOut holds, the light group planes after its AOVs, and the plane of what surfaces
-    // show themselves, or kKernelNoLightGroup.
+    // The camera rays aovOut holds, the light group planes after its AOVs, the plane of what surfaces
+    // show themselves, or kKernelNoLightGroup, and 1 when direct paths' misses hide the domes
+    // (WavefrontFrame::domeCameraVisibility off), else 0.
     std::uint32_t aovLayout[4];
 };
 

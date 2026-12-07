@@ -119,6 +119,32 @@ struct SceneLayerRegion {
 
 typedef std::shared_ptr<const SceneLayerRegion> SceneLayerRegionPtr;
 
+/**
+ * @brief The part of a USD component a layer authors, with the variant it is a variant of. The
+ * entry carries it through merges and re-stacking, and it moves the stack hash.
+ **/
+struct SceneComponentPart {
+    enum Part {
+        eComponentPartNone,
+        eComponentPartGeometry,
+        eComponentPartMaterial
+    };
+
+    Part part = eComponentPartNone;
+    std::string variantSet;
+    std::string variantName;
+
+    bool operator==(const SceneComponentPart& other) const
+    {
+        return (part == other.part) && (variantSet == other.variantSet) && (variantName == other.variantName);
+    }
+
+    bool operator!=(const SceneComponentPart& other) const
+    {
+        return !(*this == other);
+    }
+};
+
 struct SceneLayerEntry {
     PXR_NS::SdfLayerRefPtr layer;
     U64 hash = 0;
@@ -134,6 +160,7 @@ struct SceneLayerEntry {
     // The layer sits above a USDLayerBreak: it composes like any other, but an export that strips
     // breaks leaves it out of what it writes.
     bool context = false;
+    SceneComponentPart componentPart;
     // The innermost region the layer belongs to; null outside every region.
     SceneLayerRegionPtr region;
     // A boundary of a layer region (a file read, a break, another region) lies above the layer on

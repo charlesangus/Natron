@@ -362,6 +362,14 @@ std::vector<SceneLayerEntry> getLayers(const ScenePayload& payload);
 ScenePayload markContext(const ScenePayload& payload);
 
 /**
+ * @brief payload with the component part of its top entry, the layer its node emitted, set to
+ * part: the same layers and metadata, regions left open as they were, under another stack hash.
+ * payload itself when it has no layer or the entry already carries part.
+ **/
+ScenePayload tagComponentPart(const ScenePayload& payload,
+                              const SceneComponentPart& part);
+
+/**
  * @brief True when an entry of payload is flagged as context.
  **/
 bool hasContext(const ScenePayload& payload);

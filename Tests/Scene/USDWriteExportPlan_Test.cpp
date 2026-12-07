@@ -28,11 +28,15 @@
 #include "Global/Macros.h"
 
 #include <atomic>
+#include <cstddef>
 #include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include <QDir>
+#include <QFileInfo>
+#include <QRegularExpression>
 #include <QString>
 #include <QTemporaryDir>
 
@@ -51,8 +55,11 @@
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Nodes/Scene/USDReference.h"
 #include "Engine/Nodes/Scene/USDWriteExportPlan.h"
+#include "Engine/Nodes/Scene/USDWriteFiles.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
+
+#include <pxr/usd/sdf/listOp.h>
 
 NATRON_NAMESPACE_USING
 
@@ -163,6 +170,54 @@ protected:
         EXPECT_TRUE(reference->connectInput(source, 1));
 
         return reference;
+    }
+
+    static ExportSettings layeredSettings(const QString& path)
+    {
+        ExportSettings settings;
+        settings.outputPath = path;
+        settings.exportMode = USDWrite::eExportModeLayered;
+
+        return settings;
+    }
+
+    static std::size_t countSidecars(const ExportPlan& plan,
+                                     const QString& output)
+    {
+        const QRegularExpression sidecar = UsdExportLayout::sidecarNamePattern(QFileInfo(output));
+        std::size_t count = 0;
+        for (const ExportPlanFile& file : plan.files) {
+            if (sidecar.match(QFileInfo(file.path).fileName()).hasMatch()) {
+                ++count;
+            }
+        }
+
+        return count;
+    }
+
+    // The asset paths of the references and payloads layer authors.
+    static std::vector<std::string> arcAssetPaths(const PXR_NS::SdfLayerRefPtr& layer)
+    {
+        std::vector<std::string> paths;
+        layer->Traverse(PXR_NS::SdfPath::AbsoluteRootPath(), [&](const PXR_NS::SdfPath& path) {
+            if (!path.IsPrimPath()) {
+                return;
+            }
+            PXR_NS::SdfReferenceListOp references;
+            if (layer->HasField(path, PXR_NS::SdfFieldKeys->References, &references)) {
+                for (const PXR_NS::SdfReference& reference : references.GetAppliedItems()) {
+                    paths.push_back(reference.GetAssetPath());
+                }
+            }
+            PXR_NS::SdfPayloadListOp payloads;
+            if (layer->HasField(path, PXR_NS::SdfFieldKeys->Payload, &payloads)) {
+                for (const PXR_NS::SdfPayload& payload : payloads.GetAppliedItems()) {
+                    paths.push_back(payload.GetAssetPath());
+                }
+            }
+        });
+
+        return paths;
     }
 
     static bool listsFile(const ExportPreview& preview,
@@ -378,4 +433,130 @@ TEST_F(USDWriteExportPlanTest, DescribeFlattenLayersShowsAReferencedStackWhereIt
     EXPECT_EQ(exportPlan.files[0].path, marker->files[0]);
     EXPECT_TRUE(listsFile(preview, "m52-referenced.usda"));
     EXPECT_TRUE(find(preview, "/World/Asset/Geo") != NULL) << "the main read file is flattened in too";
+}
+
+TEST_F(USDWriteExportPlanTest, NamedStackPathsReplaceLayerSidecars)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr reference = referenceGraph();
+    ASSERT_TRUE(bool(reference));
+    const QString output = QDir::cleanPath(tmp.path() + QString::fromUtf8("/shot.usda"));
+    ScenePayload scene;
+    const ExportPlan sidecarPlan = planFor(reference, output, USDWrite::eExportModeLayered, false, &scene);
+    ASSERT_TRUE(sidecarPlan.errors.empty());
+    ASSERT_TRUE(sidecarPlan.layout.get() != NULL);
+    ASSERT_EQ((std::size_t)1, sidecarPlan.layout->stackOfLayer.size());
+    const std::string referenced = sidecarPlan.layout->stackOfLayer.begin()->first;
+    const UsdExportLayout::WrittenStack& sidecarStack = sidecarPlan.layout->stacks[sidecarPlan.layout->stackOfLayer.begin()->second];
+    EXPECT_FALSE(sidecarStack.named);
+    EXPECT_TRUE(UsdExportLayout::sidecarNamePattern(QFileInfo(output)).match(QFileInfo(sidecarStack.path).fileName()).hasMatch()) << sidecarStack.path.toStdString();
+
+    ExportSettings settings = layeredSettings(output);
+    settings.stackPaths[referenced] = QString::fromUtf8("geo.usdc");
+    const QString geo = QDir::cleanPath(tmp.path() + QString::fromUtf8("/geo.usdc"));
+    const ExportPlan namedPlan = planExport(scene, settings);
+    ASSERT_TRUE(namedPlan.errors.empty()) << namedPlan.errors.front().message.toStdString();
+    ASSERT_TRUE(namedPlan.layout.get() != NULL);
+    ASSERT_EQ((std::size_t)1, namedPlan.layout->stackOfLayer.count(referenced));
+    const UsdExportLayout::WrittenStack& namedStack = namedPlan.layout->stacks[namedPlan.layout->stackOfLayer.at(referenced)];
+    EXPECT_TRUE(namedStack.named);
+    EXPECT_EQ(geo.toStdString(), namedStack.path.toStdString());
+    EXPECT_EQ((std::size_t)1, namedPlan.layout->keep.count(geo));
+    bool listed = false;
+    for (const ExportPlanFile& file : namedPlan.files) {
+        listed = listed || (file.path == geo);
+    }
+    EXPECT_TRUE(listed);
+    EXPECT_EQ(countSidecars(sidecarPlan, output), countSidecars(namedPlan, output) + 1) << "the named stack takes no sidecar";
+
+    UsdExport::ExportReport report;
+    ASSERT_TRUE(UsdExport::writeScene(scene, settings, &report)) << report.error.toStdString();
+    EXPECT_TRUE(QFileInfo::exists(output));
+    EXPECT_TRUE(QFileInfo::exists(geo));
+    EXPECT_FALSE(QFileInfo::exists(sidecarStack.path)) << sidecarStack.path.toStdString();
+    ASSERT_FALSE(report.files.empty());
+    EXPECT_EQ(output.toStdString(), QDir::cleanPath(report.files.front()).toStdString());
+    bool reported = false;
+    for (const QString& file : report.files) {
+        reported = reported || (QDir::cleanPath(file) == geo);
+    }
+    EXPECT_TRUE(reported);
+}
+
+TEST_F(USDWriteExportPlanTest, NamedStackPathCollisionIsError)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr reference = referenceGraph();
+    ASSERT_TRUE(bool(reference));
+    const QString output = QDir::cleanPath(tmp.path() + QString::fromUtf8("/shot.usda"));
+    ScenePayload scene;
+    const ExportPlan sidecarPlan = planFor(reference, output, USDWrite::eExportModeLayered, false, &scene);
+    ASSERT_TRUE(sidecarPlan.layout.get() != NULL);
+    ASSERT_EQ((std::size_t)1, sidecarPlan.layout->stackOfLayer.size());
+    const std::string referenced = sidecarPlan.layout->stackOfLayer.begin()->first;
+
+    std::vector<ExportSettings> colliding;
+    // The output file.
+    colliding.push_back(layeredSettings(output));
+    colliding.back().stackPaths[referenced] = QString::fromUtf8("shot.usda");
+    // Another stack's file, spelt another way.
+    colliding.push_back(layeredSettings(output));
+    colliding.back().stackPaths[referenced] = QString::fromUtf8("parts/geo.usdc");
+    colliding.back().stackPaths["anon:0xother:natron-unmet"] = tmp.path() + QString::fromUtf8("/parts/../parts/geo.usdc");
+    // A file the scene reads.
+    colliding.push_back(layeredSettings(output));
+    colliding.back().stackPaths[referenced] = QString::fromUtf8(kLayerStackScene);
+
+    for (std::size_t i = 0; i < colliding.size(); ++i) {
+        const ExportPlan collision = planExport(scene, colliding[i]);
+        EXPECT_FALSE(collision.errors.empty()) << i;
+        EXPECT_TRUE(collision.layout.get() == NULL) << i;
+        EXPECT_TRUE(collision.files.empty()) << i;
+
+        UsdExport::ExportReport report;
+        EXPECT_FALSE(UsdExport::writeScene(scene, colliding[i], &report)) << i;
+        EXPECT_FALSE(report.error.isEmpty()) << i;
+        EXPECT_TRUE(report.files.empty()) << i;
+    }
+    EXPECT_TRUE(QDir(tmp.path()).entryList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot).isEmpty()) << "nothing is written";
+}
+
+TEST_F(USDWriteExportPlanTest, NamedStackArcsStayRelativeInAbsoluteMode)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr reference = referenceGraph();
+    ASSERT_TRUE(bool(reference));
+    const QString output = QDir::cleanPath(tmp.path() + QString::fromUtf8("/shot.usda"));
+    ScenePayload scene;
+    const ExportPlan sidecarPlan = planFor(reference, output, USDWrite::eExportModeLayered, false, &scene);
+    ASSERT_TRUE(sidecarPlan.layout.get() != NULL);
+    ASSERT_EQ((std::size_t)1, sidecarPlan.layout->stackOfLayer.size());
+    const std::string referenced = sidecarPlan.layout->stackOfLayer.begin()->first;
+
+    ExportSettings settings = layeredSettings(output);
+    settings.pathMode = USDWrite::ePathModeAbsolute;
+    settings.stackPaths[referenced] = QString::fromUtf8("parts/geo.usdc");
+    UsdExport::ExportReport report;
+    ASSERT_TRUE(UsdExport::writeScene(scene, settings, &report)) << report.error.toStdString();
+    ASSERT_TRUE(QFileInfo::exists(tmp.path() + QString::fromUtf8("/parts/geo.usdc")));
+
+    PXR_NS::SdfLayerRefPtr written = PXR_NS::SdfLayer::FindOrOpen(output.toStdString());
+    ASSERT_TRUE(static_cast<bool>(written));
+    const std::vector<std::string> arcs = arcAssetPaths(written);
+    bool named = false;
+    for (const std::string& arc : arcs) {
+        EXPECT_FALSE(PXR_NS::SdfLayer::IsAnonymousLayerIdentifier(arc)) << arc;
+        named = named || (arc == "./parts/geo.usdc");
+    }
+    EXPECT_TRUE(named) << "the arc to the named stack is relative";
+
+    // Absolute mode still applies to the files the scene reads.
+    const std::vector<std::string> subLayers = written->GetSubLayerPaths();
+    ASSERT_FALSE(subLayers.empty());
+    for (const std::string& subLayer : subLayers) {
+        EXPECT_TRUE(QDir::isAbsolutePath(QString::fromStdString(subLayer))) << subLayer;
+    }
 }

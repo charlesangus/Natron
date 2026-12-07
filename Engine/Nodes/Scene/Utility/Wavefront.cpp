@@ -629,6 +629,7 @@ makeShadeParams(const WavefrontFrame& frame,
     params.aovs = 0;
     params.aovLayout[0] = count;
     params.aovLayout[2] = kKernelNoLightGroup;
+    params.aovLayout[3] = frame.domeCameraVisibility ? 0u : 1u;
 
     // A pixel's width on the near and far planes; between them it grows linearly along every ray.
     const GfMatrix4d toWorld = (frame.worldToView * projection).GetInverse();
@@ -1271,7 +1272,7 @@ bool
 wavefrontShowsBackground(const WavefrontFrame& frame,
                          const WavefrontShadeTables& tables)
 {
-    return tables.hasBackground() && frame.mapping != WavefrontMapping::UvUnwrap;
+    return tables.hasBackground() && frame.domeCameraVisibility && frame.mapping != WavefrontMapping::UvUnwrap;
 }
 
 const TfToken&

@@ -1,5 +1,9 @@
 ## Pending
 
+### 2026-12-07T09:00:00Z — change-request
+- refs: M467
+- New engine milestone, blocking M467.P3.T1 (user decision 2026-12-07: option B): "Raster In The Region Recorder". Give the GPU region recorder raster capability, so a node can record hardware-raster draws (M472 - GPU Raster Pipelines: RGBA32F additive attachment, drawIndexedIndirect) inside the region's own submission, ordered after upstream GPU work such as a GPU-resident aperture image input. It revisits the M472 compute/raster queue split (raster was opt-in through a separate context). The design must also let a node do a mid-region submit-and-readback (LensFlare reads per-ghost preprocess statistics back once per light), or show how such a node can avoid it. The node hook: an opt-in custom GPU render for Point/generator ops in StagedImageEffect, whose canRenderOnGpu/renderGpu are FINAL today and Custom ops are refused for ImageNode/GeneratorNode. Consumers: LensFlare (F31 - Lens Flares) first. Research the engine scheduler and M472 code before designing; put the queue-split trade-offs to the user.
+
 ### 2026-12-07T08:30:00Z — change-request
 - refs: F39
 - New milestone in E3, after F39 - Edge Extend Family lands: "Edge Mask On The GPU For Every Fill Node". M756 - EdgePush GPU Edge Mask added `StagedImageEffect::opPassesSourceLayer` and a GPU edge-mask path for EdgePush only. EdgeClamp, EdgeSmear, EdgePushVector and EdgeDistort still render their `edge.mask` plane on the CPU, which now matters because the Edge Mask Layer defaults to edge.mask (user, 2026-12-07). Give each the same hook override, a recorder using `recordEdgeMaskGpu`, and mask-plane CPU/GPU parity tests (F39 PR #606 review finding 2).

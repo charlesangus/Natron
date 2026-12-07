@@ -67,6 +67,10 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
 
 - 2026-12-07 — GPU-VM bench after P2.T10 (7e946c8552; RTX 5060 Ti, 11-core EPYC 7K62; data .local/vast/runs/cloud-gpu-20261207T004419Z): settle p50 531 / p95 1276 ms (was 1395 / 3157); pen-down → first frame 146 / 272 ms; move → frame 169 / 254 ms; frame interval ~160 ms (about 5 frames per stroke); pen-up → final frame 364 / 1137 ms. In-stroke paintDirect ~416 ms of a 0.5 s stroke (~5 ms per dab), patchFrozen 108 / 471 ms. Syncs flat, 1 version, cue only on stroke 0. RSS growth over strokes 5-40 rose to +177 MB (was +54 MB before T10), above the 64 MB gate. Remote gate run 47720092757 green (ctest 1309/1309, 8 paint GUI scripts). Feasibility of the latency targets on the CPU paint path sent to an opus consultant.
 
+- 2026-12-07 — Feasibility (consultant, opus): the exact CPU texel path tops out around 40-60 / 30-50 / 80-150 ms (first dab / move → frame / pen-up) on an 11-core EPYC and ~3× that on an N100, because every displayed frame waits on CPU paint, patch and upload. The RSS regression from P2.T10 is its visibility cache, never cleared while the live stroke carries across sub-strokes (+~48 KB per page touched).
+- 2026-12-07 — Paint latency route (user): GPU dab rendering, planned as its own Feature (texel-space GPU rasteriser with depth-map visibility; paint straight into Storm's UDIM texture; async undo tiles and page/EXR sync; all brushes). No provisional overlay. M819 ships with interim latency numbers and no further CPU latency tasks; the 33 / 16 / 50 ms targets move to that Feature.
+- 2026-12-07 — RSS gate (user): growth over strokes 5-40 excludes memory attributable to newly painted pages (RSS + /dev/shm growth minus the growth of natronPaintPagesBytes ≤ 64 MB), so it catches leaks without penalising painting new areas.
+
 ## Phase 819.1: Measure
 
 - [x] M819.P1.T1 — Expose paint performance counters on the viewport and the store
@@ -173,6 +177,12 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
   - verify: the paced bench on the GPU VM shows move → frame p95 ≤ 16 ms and pen-up → final frame p95 ≤ 50 ms.
   - size: L
 
+- [ ] M819.P2.T12 — Clear the stroke's visibility cache at each sub-stroke
+  - files: `Engine/Nodes/Scene/TexelSplat.{h,cpp}` (LiveStroke::paint ~2108), `Tests/Scene/TexelSplat_Test.cpp`
+  - approach: the cache from P2.T10 is cleared when a carried live stroke starts a new sub-stroke (stroke.points.size() changes), keeping reuse within one sub-stroke; the carry path is unchanged.
+  - verify: TexelSplat.ACarriedStrokeDropsVisibilityAtANewSubStroke passes; the GPU-VM bench's malloc in-use at stroke 39 is back near the pre-T10 level.
+  - size: M
+
 ## Phase 819.3: Small fixes
 
 - [x] M819.P3.T1 — Make the 3D clone source a navigation-safe binding
@@ -193,4 +203,4 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
   - verify: a gtest finds knob bgProjection with choice IDs {viewport, camera}; m314 passes.
   - size: M
 
-**Verification gate:** on a cloud GPU VM (cloud-gpu skill, real Xorg) running the branch AppImage, `m819_paint_perf.py` with a 4K texture, 1 UDIM and 40 strokes: with a drag paced at 60 Hz: pen-down → first dab drawn p95 ≤ 33 ms; dab → displayed frame p95 ≤ 16 ms during a stroke; pen-up → final frame drawn and viewer settled (paint idle) p95 ≤ 50 ms with no "Updating scene" status after any stroke; natronSceneSyncCount does not increase during strokes; RSS + /dev/shm growth over strokes 5–40 ≤ 64 MB; natronLiveTextureVersions ≤ 1 per UDIM. The same script passes on the remote Xvfb runner (counters only); the P3 GUI checks pass; ctest green on the ship branch. User-facing checks go to F11's UAT round 2.
+**Verification gate:** on a cloud GPU VM (cloud-gpu skill, real Xorg) running the branch AppImage, `m819_paint_perf.py` with a 4K texture, 1 UDIM and 40 strokes: with a drag paced at 60 Hz: no "Updating scene" status after any stroke; natronSceneSyncCount does not increase during strokes; RSS + /dev/shm growth over strokes 5–40, minus the growth of natronPaintPagesBytes, ≤ 64 MB; latency (pen-down → first frame, move → frame, pen-up → final frame, settle) recorded as interim numbers, its 33 / 16 / 50 ms targets owned by the GPU dab rendering Feature; natronLiveTextureVersions ≤ 1 per UDIM. The same script passes on the remote Xvfb runner (counters only); the P3 GUI checks pass; ctest green on the ship branch. User-facing checks go to F11's UAT round 2.

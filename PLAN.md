@@ -471,7 +471,7 @@ future core work has solid ground to build on.
 | M464 | FFT Library | done | - | | E24 | F31 | | [M464-fft-library.md](PLAN/MILESTONES/M464-fft-library.md) |
 | M472 | GPU Raster Pipelines | done | - | | E5 |  | | [M472-gpu-raster-pipelines.md](PLAN/MILESTONES/M472-gpu-raster-pipelines.md) |
 | M466 | LensFlare Ghost Tracing | done | M462, M463, M464, M465 | | E24 | F31 | | [M466-lensflare-ghost-tracing.md](PLAN/MILESTONES/M466-lensflare-ghost-tracing.md) |
-| M467 | LensFlare GPU Ghosts | doing | M466, M468, M472 | natron-executor-6 | E24 | F31 | | [M467-lensflare-gpu-ghosts.md](PLAN/MILESTONES/M467-lensflare-gpu-ghosts.md) |
+| M467 | LensFlare GPU Ghosts | blocked | M466, M468, M472 | natron-executor-6 | E24 | F31 | | [M467-lensflare-gpu-ghosts.md](PLAN/MILESTONES/M467-lensflare-gpu-ghosts.md) |
 | M468 | LensFlare Starburst | done | M464, M465, M466 | | E24 | F31 | | [M468-lensflare-starburst.md](PLAN/MILESTONES/M468-lensflare-starburst.md) |
 | M469 | LensFlare Layers And Diagram | done | M466, M468 | | E24 | F31 | | [M469-lensflare-layers-and-diagram.md](PLAN/MILESTONES/M469-lensflare-layers-and-diagram.md) |
 | M470 | LensFlare From USD Lights | todo | M466, M468 |  | E24 | F31 | | [M470-lensflare-from-usd-lights.md](PLAN/MILESTONES/M470-lensflare-from-usd-lights.md) |
@@ -972,8 +972,8 @@ future core work has solid ground to build on.
 | F50 | Set Dressing Tools | open |  |  | feature/f50-set-dressing-tools | Dress an environment by hand in the viewer: pick, paint, snap, drop, align and edit point instances, accepted in one UAT. |
 
 # Open questions
+- **M467 - LensFlare GPU Ghosts (natron-executor-6, 2026-12-07):** blocked on a not-yet-planned engine milestone, "Raster In The Region Recorder" (user chose GPU placement via the region recorder; inbox 2026-12-07T09:00). Everything else in M467 is done and green; resume P3.T1 once that milestone lands.
 
-- **M654 - Centred Node Icons (natron-executor-6, 2026-12-04):** approve the reworked node menus (24 px icons, tight text gap, intentionally off-centre icons restored; screenshot sent in chat)?
 
 
 - **M265 - Native Expression Evaluator — parked (user, 2026-12-03):** kept for future reference, blocked and unclaimed, and untagged from F12 - Expression Speed so F12 can ship without it (user). M264 - Expression Result Cache measured cold first-frame expression time at 5,000 mixed nodes at 54.4 ms, under the 100 ms threshold; revisit only if real projects show expression time mattering. Unblock by a human decision.

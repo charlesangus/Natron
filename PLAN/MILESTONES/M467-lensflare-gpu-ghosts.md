@@ -55,7 +55,7 @@ Run LensFlare's ghost path on the GPU: the spectral ghost tracer, preprocessing,
   - verify: gtest: with a GPU the node renders on it (placement counter) and matches the CPU within the P2.T1 tolerance; with `rasterFloatBlend` forced false it renders on the CPU; abort during a GPU render returns within 1 s.
   - size: M
 
-- [ ] M467.P3.T2 — Starburst on the GPU
+- [x] M467.P3.T2 — Starburst on the GPU
   - files: `Engine/Gpu/Kernels/lensflare_starburst.slang` (new), `Engine/Gpu/Kernels/lensflare_starburst.cmake` (new), `Engine/Gpu/GpuLensFlare.{h,cpp}`, `Tests/Native/NativeLensFlareGpu_Test.cpp`
   - approach: M465's GPU aperture → M464's GPU FFT → power spectrum and fftshift → mip chain, resident and cached; the sampler as one compute pass with the same PCG hash and maths, adding into the flare image from M467.P3.T1. Follow the existing `.cmake` registration pattern.
   - verify: parity with M468.P1.T2 within 1e-3 of the peak at 2K with 7 sample bits, on RADV and llvmpipe.
@@ -75,3 +75,4 @@ Run LensFlare's ghost path on the GPU: the spectral ghost tracer, preprocessing,
 - 2026-12-07 — Phase 2 code 66a88c6cbb; gate3 run 47758086818 green (1333/1333): raster on-axis, off-axis, supersampled and isolated-ghost parity, wireframe energy, ghost image at 1024². Raster parity compares meshes built from the GPU trace on both sides, because float32 tracing moves grazing rays by more than a pixel.
 - 2026-12-07 — **GPU placement goes through raster in the region recorder (user, option B over a node-recorded hook):** the engine region recorder gains raster capability, so LensFlare draws inside the region's own submission, ordered after upstream work. This also orders aperture-image inputs, so the "aperture input" question is moot. P3.T1 waits on that engine milestone (filed to the inbox). The per-light preprocess readback must be supported there (a mid-region submit and wait), or the culling must move fully onto the GPU.
 - 2026-12-07 — **GPU starburst uses a split-float summed-area table (user):** float32 high + low parts, keeping the CPU's exact box integral; parity within 1e-3 of the peak. This replaces the spec's mip chain.
+- 2026-12-07 — P3.T2 code 27123296a6; gate4 run 47821984199 green (1333/1333; starburst at 2K and with blur and rotation). Blocked: P3.T1 waits on the engine milestone "Raster In The Region Recorder" (inbox 2026-12-07T09:00). Branch milestone/m467-lensflare-gpu-ghosts is pushed with phases 1–2 and P3.T2.

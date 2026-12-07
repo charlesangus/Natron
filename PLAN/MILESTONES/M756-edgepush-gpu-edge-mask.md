@@ -42,7 +42,7 @@ natron-executor-6 during M238.P2.T2 (inbox 2026-12-03T09:30). Work happens on th
 
 ## Phase 756.1: Source colour layer for a non-colour plane
 
-- [ ] M756.P1.T1 — Passes ops can read the source's colour layer for another output plane
+- [x] M756.P1.T1 — Passes ops can read the source's colour layer for another output plane
   - files: `Engine/Nodes/Image/StagedImageEffect.h` (beside `opPassesInputLayer` ~484-502), `Engine/Nodes/Image/StagedImageEffect.cpp` (`getGpuInputLayer` ~247-272, `canRenderOnGpu` ~187, the record call ~356), `Engine/Nodes/Image/PassExecutor.h` (`PassGpuIO` ~435-463), `Engine/Nodes/Image/PassExecutor.cpp` (`canRecordPassesGpu` ~1393, `recordPassesGpu` ~1413-1595: the `isUsableGpuView(src, nComps)` check ~1426 and the finish ~1450-1510), `Tests/Native/` (a new or existing Passes-executor test file, e.g. beside `Tests/Native/NativeGpuCapability_Test.cpp`)
   - approach: add a virtual `opPassesSourceLayer(const ImageLayerDesc& plane, double time, ViewIdx view, ImageLayerDesc* layer) const` (default: `*layer = plane`, return true). In `getGpuInputLayer`, for a Passes op's source input, use it instead of `stageGpuInputLayer`'s plane (the mask input keeps its own rule). In `recordPassesGpu`, when the source layer differs from the output plane, check the source view against its own component count, set new `PassGpuIO` fields `plane` (the output plane) and `sourceNComps`, and skip the finish stages (no MaskMix, no passthrough of unprocessed channels: they would read a different layer); leave every other op and plane on today's path bit for bit. Set `io.plane` on every call so recorders can branch on it.
   - verify: a test Passes op whose hook maps a custom one-channel plane to RGBA and whose recorder writes the source alpha into the output: rendering that plane on the GPU gives the source alpha, `canRenderOnGpu` accepts it, and a colour-plane render of the same op is unchanged; existing `NativeEdgePushGpu*`, `NativeGpuCapability*` and other Passes-op GPU tests pass.
@@ -50,16 +50,17 @@ natron-executor-6 during M238.P2.T2 (inbox 2026-12-03T09:30). Work happens on th
 
 ## Phase 756.2: EdgePush edge mask on the GPU
 
-- [ ] M756.P2.T1 — Route EdgePush's edge-mask plane through recordEdgeMaskGpu
+- [x] M756.P2.T1 — Route EdgePush's edge-mask plane through recordEdgeMaskGpu
   - files: `Engine/Nodes/Filter/EdgePush.h` (~247-301), `Engine/Nodes/Filter/EdgePush.cpp` (`EdgePushOp::passes` `gpuAccepts` ~676-688 and `list.gpu` ~694, `recordEdgePushGpu` ~429-556, `addProducedPlanes` ~743), `Engine/Nodes/Filter/EdgeFillKit.cpp` (`recordEdgeMaskGpu` ~1125, `resolveEdgeMaskLayer` ~193), `Tests/Native/NativeEdgePushGpu_Test.cpp`
   - approach: override `opPassesSourceLayer` on EdgePush: for the plane `resolveEdgeMaskLayer` returns, read the source in its colour layer (RGBA). `gpuAccepts` admits that plane under the same erosion / extent / scratch limits as colour. In the recorder, when `io.plane` is the mask plane: record `recordWeightsGpu` over the whole fill extent exactly as the colour path does (~495-503), then `recordEdgeMaskGpu(ctx, extent, *weights, io.source, kAlphaPlane, sourceFrame, io.filtered or the output view, io.output)`, matching the CPU's `writeEdgeMaskPlane(dst, args.roi, valid, extent, weights, maskSource)` (~958), including the all-zero case outside the extent or without a source frame (~850). Do not add a CPU fallback for the mask inside the GPU recorder.
   - verify: in `NativeEdgePushGpu_Test.cpp`, change `EligibilityFollowsTheErosionAndThePlane` (~205-243) so the mask plane is accepted when supported (and refused past the erosion limit); add `MaskPlaneMatchesTheCpu` (mask layer rendered via an end-to-end render that reads the mask plane, e.g. a Shuffle of the mask layer into RGBA downstream, every matte option and both fill extents, `gpuTasksPerNode` counts the mask task, CPU and GPU match within `kTolerance`) and `MaskPlaneWithFewerProcessedChannels`; `MatchesTheCpuWithAnEdgeMaskLayer` (~371) and all `NativeEdgePush*` tests keep passing.
   - size: M
 
-- [ ] M756.P2.T2 — Document the hook for the Edge Extend Family
+- [x] M756.P2.T2 — Document the hook for the Edge Extend Family
   - files: `Engine/Nodes/Filter/EdgeFillKit.h` (the `recordEdgeMaskGpu` comment ~452-466), `Engine/Nodes/Filter/docs/EdgePush.md` (the parity table row ~69 says "the edge mask plane renders on the CPU")
   - approach: state in `EdgeFillKit.h` that a node producing the edge-mask plane maps it to the source's colour layer with `opPassesSourceLayer` and records it with `recordEdgeMaskGpu`, so the next F39 node follows EdgePush. Change the EdgePush doc's parity row (~69) to say the edge mask plane is held to the CPU at `kTolerance` too. No other application names.
   - verify: `git grep -n "renders on the CPU" Engine/Nodes/Filter/docs/EdgePush.md` is empty; the comment references the hook by its real name.
   - size: M
 
 **Verification gate:** the branch builds; ctest `NativeEdgePush*`, `NativeEdgePushGpu*`, `NativeEdgeFillKit*`, `NativeGpuCapability*` and the new Passes-executor test pass; PR CI green against `feature/f39-edge-extend-family`; `Tests/gui/m238_edgepush.py` still passes in a remote `--gui` gate.
+- 2026-12-07 — CPU and GPU share one colour-layer choice (`sourceColourLayer`; `inputColourLayer` wraps it). A "none" matte gives an all-zero edge mask on both paths. Review round 1 (Claude): 9 fixed. Gate3 run 47756659998 passed all six F39 GUI scripts. Gate4 run 47763803344 was green apart from the known WarpChainAbortLatency flake, which passed on retry. Merged into F39 - Edge Extend Family as 2820b7ac82 (PR #605).

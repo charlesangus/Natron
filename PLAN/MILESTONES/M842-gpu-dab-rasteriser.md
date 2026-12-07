@@ -88,3 +88,7 @@ This milestone builds a texel-space GPU rasteriser in the GPU framework (`Engine
   - size: M
 
 **Verification gate:** a remote gate with full ctest green, including `GpuTexelPaint_Test`, `GpuTexelSplatParity_Test` and the existing TexelSplat, TexelPages, LiveTexture and USDTexturePaint suites on lavapipe in debug and release. The F11 paint GUI scripts pass (`m53_usd_texture_paint`, `m53_usd_texture_paint_overlay`, `m314_paint_through`, `m315_direct_texel_paint`, `m427_geo_texture_paint`, `m430_viewer_2d_3d_switch`, `m767_tablet_clone_source`, `m819_paint_perf`). On the GPU-VM bench (P4.T1), every Solid stroke is laid on the GPU with zero fallbacks, and the RSS steady-window line passes. Latency numbers are recorded, not gated. User checks are collected at F11 - Texture Painting's UAT.
+
+## Decisions
+
+- 2026-12-07 — The dab rasteriser runs in Vulkan on the GPU framework with the GlInterop hand-off into Storm's GL texture, not in Storm's GL context (user confirmed /cat-plan's default, 2026-12-07).

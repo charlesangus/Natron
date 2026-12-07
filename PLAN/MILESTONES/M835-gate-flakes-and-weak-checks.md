@@ -112,3 +112,7 @@ Six gate failures and weak checks that surfaced on remote gates and in reviews, 
 **Phase 835.6 gate:** one remote GUI gate over the changed scripts, zero FAIL lines.
 
 **Verification gate:** every phase's repeat or GUI gate green with zero `FAILED`/`FAIL` lines counted (not PASSED), and a final full remote gate (`build.sh --tests --gui` with the changed GUI scripts) that stays green; PR CI (debug, release) green.
+
+## Decisions
+
+- 2026-12-07 — If the NatronUtilityCancelLatency miss is one indivisible library call, stop and ask the user; never raise the 500 ms bound on your own (user OK, 2026-12-07).

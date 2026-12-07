@@ -70,3 +70,7 @@ Undo tiles are captured as each 64×64 page is first touched in a stroke. A page
   - size: M
 
 **Verification gate:** a remote gate with full ctest green on lavapipe in debug and release, including the undo and sync gtests. The F11 paint GUI scripts pass, with `m819_paint_perf` waiting on `paintSynced` before it reads file-backed counters. On the GPU-VM bench (P3.T2), the p95 pen-down → first dab drawn ≤ 33 ms, move → displayed frame ≤ 16 ms, and pen-up → final frame drawn and paint idle ≤ 50 ms all hold, at full threads and at 4 CPU threads. The RSS steady-window check holds (strokes 8-39, growth minus paint-page growth ≤ 64 MB). User checks, interactive painting on the user's own machines including an N100-class laptop, are collected at F11 - Texture Painting's UAT.
+
+## Decisions
+
+- 2026-12-07 — "Paint idle" at pen-up means the final frame is drawn and the next stroke can start; page/EXR writes finish in the background behind a barrier (user confirmed, 2026-12-07). The targets apply to every brush (user).

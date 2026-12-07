@@ -995,7 +995,7 @@ future core work has solid ground to build on.
 | F50 | Set Dressing Tools | open |  |  | feature/f50-set-dressing-tools | Dress an environment by hand in the viewer: pick, paint, snap, drop, align and edit point instances, accepted in one UAT. |
 
 # Open questions
-- **M826 - Raster In The Region Recorder: queue split and readback (/cat-plan, 2026-12-07):** stub, blocks M467 - LensFlare GPU Ghosts P3.T1 (everything else in M467 is done). Pick a queue model — **A** raster segments opened only where a raster member appears (async compute kept; extra submit + queue-family ownership transfers per switch), **B** a region with any raster member records wholly on the graphics queue (simplest; that region loses async overlap — a scoped form of the option rejected for M472 on 2026-11-19), or **C** the node records into its own raster context waiting on the region timeline (breaks record-then-submit; close to the node-recorded hook rejected 2026-12-07) — and a readback model for LensFlare's per-light ghost statistics: **R1** an explicit mid-region host sync point (reuses the strip path's per-segment submit), **R2** avoid it by computing the statistics in a pre-region hook (they depend only on knobs and light direction), or **R3** move ghost selection to a GPU kernel feeding drawIndexedIndirect. Planner leans A + R2.
+- **M826 - Raster In The Region Recorder: readback model (/cat-plan, 2026-12-07):** queue model B chosen (user). Still open: how LensFlare gets its per-light ghost preprocess statistics inside a region — R1 mid-region readback, R2 compute before the region, R3 ghost selection on the GPU. Trade-offs put to the user 2026-12-07; planner recommends R2.
 
 
 

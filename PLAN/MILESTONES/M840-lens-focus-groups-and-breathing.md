@@ -85,4 +85,4 @@ Traced lenses focus by shifting the image plane only: `LensTable.cpp` (~1633) ca
 
 ## Decisions
 
-- 2026-12-07 — Focus positions are per focus distance only, interpolated in reciprocal distance and clamped at the closest position with a node message, as the default pending the user's answer on extrapolation (inbox, /cat-plan drain).
+- 2026-12-07 — Focus positions are per focus distance only, interpolated in reciprocal distance and clamped at the closest position with a node message, (inbox, /cat-plan drain; user OK 2026-12-07).

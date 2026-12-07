@@ -64,8 +64,12 @@ Fourth member of the GPU dab rendering work in F11 - Texture Painting (inbox 202
 
 - [ ] M845.P3.T1 — Per-brush GPU-VM bench
   - files: `Tests/gui/m819_paint_perf.py` (`PAINT_PERF_BRUSH`), `tools/bench/paint_perf_summary.py`, the `## Decisions` of this file
-  - approach: with the cloud-gpu skill, in one sitting, run the bench for each brush type (fewer strokes per brush, within the bench runtime budget) on the branch's AppImage. For Clone, Smear and Solid, also run the build this branch started from. Record the three targets' p50/p95 per brush in Decisions, and set any brush that misses a target beside the Solid numbers, for the user.
-  - verify: the Decisions entry lists every brush with `natronGpuDabFallbacks` 0 and its three p95 numbers.
+  - approach: with the cloud-gpu skill, in one sitting, run the bench for each brush type (fewer strokes per brush, within the bench runtime budget) on the branch's AppImage. For Clone, Smear and Solid, also run the build this branch started from. Record the three targets' p50/p95 per brush in Decisions. Every brush must meet the targets (p95 pen-down ≤ 33 ms, move ≤ 16 ms, pen-up ≤ 50 ms); a brush that misses is a defect to fix in this milestone, not a number to report.
+  - verify: the Decisions entry lists every brush with `natronGpuDabFallbacks` 0 and its three p95 numbers, each within the targets.
   - size: M
 
-**Verification gate:** a remote gate with full ctest green on lavapipe in debug and release, with `GpuTexelSplatParity_Test` covering every brush type. The F11 paint GUI scripts pass, including `m767_tablet_clone_source` and `m314_paint_through`. The per-brush GPU-VM bench (P3.T1) shows zero CPU fallbacks for every brush and records each brush's p95 numbers. User checks of each brush's look and feel are collected at F11 - Texture Painting's UAT.
+**Verification gate:** a remote gate with full ctest green on lavapipe in debug and release, with `GpuTexelSplatParity_Test` covering every brush type. The F11 paint GUI scripts pass, including `m767_tablet_clone_source` and `m314_paint_through`. The per-brush GPU-VM bench (P3.T1) shows zero CPU fallbacks for every brush, and every brush meets the p95 targets (pen-down ≤ 33 ms, move ≤ 16 ms, pen-up ≤ 50 ms). User checks of each brush's look and feel are collected at F11 - Texture Painting's UAT.
+
+## Decisions
+
+- 2026-12-07 — The 33/16/50 ms p95 targets apply to every brush, not only Solid (user, 2026-12-07).

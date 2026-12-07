@@ -109,3 +109,7 @@ This milestone starts after F39 - Edge Extend Family is merged to main. The scou
   - size: M
 
 **Verification gate:** a full remote gate (`build.sh --tests`, GPU legs included) that stays green with zero FAILED lines; the six CPU and six GPU edge-fill suites with no golden or parity reference changed (any diff at par 1 is a defect); the 2:1 sweep passes; PR CI (debug, release) green.
+
+## Decisions
+
+- 2026-12-07 — The nearest-seed distance search stays isotropic; only size knobs scale by the pixel aspect ratio (user OK, 2026-12-07).

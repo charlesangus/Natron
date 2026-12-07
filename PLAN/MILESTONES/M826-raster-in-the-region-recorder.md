@@ -19,3 +19,7 @@ Acceptance sketch:
 **Out:**
 - LensFlare's own GPU ghost rendering: M467 - LensFlare GPU Ghosts (P3.T1).
 - Raster contexts outside the region recorder (the Utility tracer, particles), which keep their own contexts.
+
+## Decisions
+
+- 2026-12-07 — Queue model B: a region with any raster member records wholly on the graphics queue; compute-only regions keep the async compute queue (user, 2026-12-07). The readback model (R1/R2/R3) is still open.

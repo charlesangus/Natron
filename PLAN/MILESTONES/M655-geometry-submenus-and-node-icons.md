@@ -93,3 +93,4 @@ approves screenshots of the Geometry menu, its submenus and the USD menu showing
 
 ## Decisions
 - 2026-12-07 — GeoForEach/GeoSolver Begin and End stay in Loop (its menu adds them as pairs) but get geometry-style icons. GeoAttribTransfer moved from Combine to Modify: Combine means the output holds geometry from more than one input. The bare macro is renamed PLUGIN_GROUP_GEOMETRY_ROOT.
+- 2026-12-07 — **Toolbar menus flow into columns (user):** any toolbar menu taller than the screen lays its entries out in extra columns instead of scrolling. This applies to every toolbar menu, not just Geometry > Modify (about 36 nodes, which scrolled at 1080).

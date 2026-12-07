@@ -1,8 +1,8 @@
 """Navigating while looking through a camera, unlocked, starts from the camera's view.
 
 Graph: USDRead(scene-reference.usda), a perspective USDCamera (AimCam, at (-6, -1, 7) turned to
-look at the red cube from below and the far side) and an orthographic USDCamera (OrthoCam, a 6-unit
-high view from (5, 4, 8)) merged into Viewer1. The view draws unshaded, with no grid and no guides.
+look at the red cube from below and the far side) and an orthographic USDCamera (OrthoCam, whose view is
+6 scene units tall, aperture set from the project's metres per unit, from (5, 4, 8)) merged into Viewer1. The view draws unshaded, with no grid and no guides.
 
 For each camera and for a pan (Alt+left), a tumble (Ctrl+left) and a fine wheel step, the script
 frames the scene with A, so that the free camera sits elsewhere, looks through the camera from the
@@ -10,7 +10,8 @@ context menu, grabs the view, makes the smallest move the view takes (a 4-pixel 
 of a wheel notch), and grabs it again. The second image must be the first one moved by a few
 pixels at most: the best match over shifts of up to 8 pixels, on images scaled down by 4, differs
 by less than MOVE_LIMIT grey levels on average. The framed free view must differ from the camera's
-view by more than JUMP_FLOOR at its best shift, so that a snap back to it would show. After the
+view so that a snap back to it would show: their scene footprints (the strongly coloured pixels,
+sampled every MASK_STEP pixels) must share less than 100 - JUMP_FLOOR percent of their union. After the
 move the view no longer looks through the camera, and an orthographic camera hands off as an
 orthographic view (natronSceneViewMode "orthographic").
 
@@ -33,7 +34,10 @@ HUD_MARGIN = 28
 SCALE_DOWN = 4
 MAX_SHIFT = 2
 MOVE_LIMIT = 6.0
-JUMP_FLOOR = 12.0
+# Grey levels cannot tell the two views apart: both are mostly flat background around a red cube.
+MASK_STEP = 4
+MASK_SATURATION = 40
+JUMP_FLOOR = 25.0
 
 try:
     import NatronEngine
@@ -71,8 +75,11 @@ try:
     ortho_cam.getParam("translate").set(5.0, 4.0, 8.0)
     ortho_cam.getParam("rotate").set(-20.0, 30.0, 0.0)
     ortho_cam.getParam("projection").setValue(1)
-    ortho_cam.getParam("horizontalAperture").setValue(60.0)
-    ortho_cam.getParam("verticalAperture").setValue(60.0)
+    mpu = app.getProjectParam("metersPerUnit").getValue()
+    # Aperture knobs are millimetres; this gives a view 6 scene units tall.
+    aperture = 6.0 * 1000.0 * mpu
+    ortho_cam.getParam("horizontalAperture").setValue(aperture)
+    ortho_cam.getParam("verticalAperture").setValue(aperture)
     merge = make("USDMerge", 100, 120)
     require(merge.connectInput(0, usd), "connect the USDRead into the merge")
     require(merge.connectInput(1, aim_cam), "connect AimCam into the merge")
@@ -189,6 +196,31 @@ try:
                 best = mean if best is None or mean < best else best
         return best
 
+    def footprint(image):
+        """The sampled positions of the scene's coloured pixels; the background and HUD are grey."""
+        rgb = image.convertToFormat(QImage.Format_RGB888)
+        data = bytes(rgb.constBits())
+        stride = rgb.bytesPerLine()
+        points = set()
+        for y in range(HUD_MARGIN, rgb.height() - HUD_MARGIN, MASK_STEP):
+            row = y * stride
+            for x in range(0, rgb.width(), MASK_STEP):
+                i = row + 3 * x
+                c = data[i:i + 3]
+                if max(c) - min(c) > MASK_SATURATION:
+                    points.add((x, y))
+        return points
+
+    def footprint_difference(a, b):
+        """The percentage of the union of the two footprints that only one of them covers."""
+        if a is None or b is None or a.size() != b.size():
+            return None
+        fa, fb = footprint(a), footprint(b)
+        union = len(fa | fb)
+        if union == 0:
+            return 0.0
+        return 100.0 * (1.0 - len(fa & fb) / float(union))
+
     def red_pixels(image, step=4):
         count = 0
         for y in range(HUD_MARGIN, image.height() - HUD_MARGIN, step):
@@ -297,9 +329,12 @@ try:
                 check(v.property("natronSceneViewMode") == mode,
                       "%s hands off as a %s view (%r)" % (label, mode, v.property("natronSceneViewMode")))
 
-                jump = best_shift_difference(through_image, free_image)
+                jump = footprint_difference(through_image, free_image)
+                shifted = footprint_difference(through_image, after_image)
                 moved = best_shift_difference(through_image, after_image)
-                report("NOTE %s %s: through vs framed %r, through vs after %r" % (label, move, jump, moved))
+                report("NOTE %s %s: footprint difference through vs framed %r, through vs after %r"
+                       % (label, move, jump, shifted))
+                report("NOTE %s %s: grey difference through vs after %r" % (label, move, moved))
                 check(jump is not None and jump > JUMP_FLOOR,
                       "the framed free view differs from %s's (%r), so a snap back would show" % (label, jump))
                 check(moved is not None and moved < MOVE_LIMIT,

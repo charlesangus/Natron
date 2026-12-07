@@ -73,6 +73,7 @@
 #include "Gui/AssetGalleryModel.h"
 #include "Gui/AssetGalleryScanner.h"
 #include "Gui/AssetGalleryTagDialog.h"
+#include "Gui/AssetGalleryThumbnails.h"
 #include "Gui/Gui.h"
 #include "Gui/SequenceFileDialog.h"
 

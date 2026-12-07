@@ -74,6 +74,8 @@ Root cause (consultant, opus, 2026-12-06): `commitStroke` (TexturePaintBase.cpp 
 - 2026-12-07 — P2.T12 (2ae5116c39): gate run 47741017075 green (ctest 1309/1309, 8 paint GUI scripts). Final GPU-VM bench (cloud-gpu-20261207T035506Z; RTX 3060, older 9-core Xeon E5-2680 v2): 40/40 strokes, syncs flat at 1, 1 live version, cue only on stroke 0, shm 0. Memory: strokes 8-39 (repainting painted areas) RSS +27 MB with malloc in-use -4 MB (no leak); strokes 5-8 (new areas) +154 MB, of which page bytes +36 MB and the rest the live stroke's per-page working buffers. Interim latency on this CPU (p50/p95): pen-down → first frame 193/332 ms, move → frame 240/315 ms, pen-up → final frame 813/1321 ms, settle 1055/1539 ms.
 - 2026-12-07 — Memory gate reading (user): the live stroke's per-page working buffers count as memory attributable to newly painted pages; the leak check is the steady window (strokes 8-39). Gate passes.
 
+- 2026-12-07 — Shipped: PR #607 squash-merged into ship/f11-texture-painting as 17c4628b74. Review round 1 (Claude opus; Codex out of quota): 9 findings, 6 fixed (56d64b04da; a texture painted in place is kept out of PaintMemory eviction), 3 declined with reasons. The review-fix gate first died on the ONNX Runtime 1.31.1 GitHub URL (404; main fetches it from NuGet), so main was merged into the ship branch (adeff39a0c, 8 conflicts) and into this branch; the GeoAttribPaint bridge test then needed main's GeoToUSD path prefix (7466c3781e). Gate: ctest 1364 and 9 GUI scripts green across 9d21a39f50 + 7466c3781e. No PR checks run on PRs into the ship branch, so the gate stood in.
+
 ## Phase 819.1: Measure
 
 - [x] M819.P1.T1 — Expose paint performance counters on the viewport and the store

@@ -353,12 +353,16 @@ public:
                        const NodeCreationPropertyMap& props = NodeCreationPropertyMap()) const;
     /**
      * @brief Creates a loop's begin and end nodes together, the end fed by the begin and placed
-     * below it, both selected, as one undo step. kind is one of "GeoForEach", "GeoSolver" and
-     * "Loop". Returns [begin, end], or an empty list when kind names no loop pair or a node could
-     * not be created. group is as for createNode().
+     * below it, all selected, as one undo step. kind is one of "GeoForEach", "GeoSolver", "Loop"
+     * and "ParticleLoop". A "ParticleLoop" also gets a ParticleEmit between its begin and end,
+     * with source on the emitter's Source, or a ParticleEmitImage and a 2D Space when source
+     * outputs an image. Returns [begin, end, then the nodes the kind built between them], or an
+     * empty list when kind names no loop pair or a node could not be created. group is as for
+     * createNode(); source must be in that group and is otherwise ignored.
      **/
     std::list<Effect*> createLoopPair(const QString& kind,
-                                      Group* group = 0) const;
+                                      Group* group = 0,
+                                      Effect* source = 0) const;
 
     Effect* createReader(const QString& filename,
                          Group* group = 0,

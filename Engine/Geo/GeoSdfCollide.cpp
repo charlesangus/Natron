@@ -511,7 +511,7 @@ struct ParticleIn {
     Vec3 v;
     // force / mass.
     Vec3 a;
-    // Where the step really starts less P: a PopCollide before this one in the substep moved P so
+    // Where the step really starts less P: a ParticleCollide before this one in the substep moved P so
     // that the integrator lands the particle where that one sent it.
     Vec3 shift { 0. };
     bool stuck = false;
@@ -1487,7 +1487,7 @@ collidePages(const GeoIndexMap& map,
                 }
                 // The integrator still runs on what this writes: P and v are set so that it ends
                 // the step at (o.p, o.v) under the particle's own force, and the shift keeps
-                // where the step really starts for the next PopCollide.
+                // where the step really starts for the next ParticleCollide.
                 const Vec3 v = o.v - in.a * dt;
                 Vec3 start;
                 switch (step.integrator) {
@@ -1564,7 +1564,7 @@ geoSdfCollide(GeoDetailBuilder& particles,
         if ((params.response == eGeoSdfCollideResponseKill) && !particles.detail().findAttribute(eGeoAttribClassPoint, kGeoParticleAttrDead)) {
             particles.addAttribute(eGeoAttribClassPoint, pointDesc(kGeoParticleAttrDead, eGeoStorageInt32, 1, eGeoTypeInfoNone));
         }
-        // The first PopCollide of a substep clears the hits of the last one; the ones after it
+        // The first ParticleCollide of a substep clears the hits of the last one; the ones after it
         // in the same substep add theirs.
         if (!particles.detail().findAttribute(eGeoAttribClassPoint, kGeoParticleAttrCollideShift)) {
             (void)zeroed(particles, pointDesc(kGeoParticleAttrHitNum, eGeoStorageInt32, 1, eGeoTypeInfoNone));

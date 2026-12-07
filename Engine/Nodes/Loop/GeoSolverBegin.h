@@ -88,10 +88,17 @@ public:
     explicit GeoSolverBegin(NodePtr node);
     virtual ~GeoSolverBegin();
 
-    /** @brief Whether node is a GeoSolverBegin or a ParticleSolverBegin, which open the same kind of solver. */
+    /** @brief Whether node is a GeoSolverBegin or a ParticleLoopBegin, which open the same kind of solver. */
     static bool isGeoSolverBegin(const NodePtr& node) WARN_UNUSED_RETURN;
 
     GeoSolverBeginMethodEnum getMethod() const WARN_UNUSED_RETURN;
+
+protected:
+    // Without the Method knob the node always outputs the previous frame's result.
+    virtual bool offersMethod() const WARN_UNUSED_RETURN
+    {
+        return true;
+    }
 
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE WARN_UNUSED_RETURN;

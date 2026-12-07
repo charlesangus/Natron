@@ -120,7 +120,12 @@ struct ViewerMarkerOptions {
     }
 };
 
-// The world-space widths a category's guides are drawn at, from the automatic ones sized by the geometry's bounds.
+// The automatic diameters of point markers and lines, in logical pixels of the view.
+const double kViewerMarkerPointPixels = 4.;
+const double kViewerMarkerLinePixels = 1.5;
+
+// The world-space widths a category's guides are drawn at, from the automatic ones: the automatic
+// pixel sizes at the view's world size of a pixel.
 inline float
 viewerMarkerPointWidth(const ViewerMarkerSettings& settings,
                        float automatic,

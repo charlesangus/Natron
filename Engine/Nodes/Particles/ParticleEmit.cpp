@@ -1,0 +1,1592 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "ParticleEmit.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <exception>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <set>
+#include <span>
+#include <string>
+#include <vector>
+
+#include <QtCore/QString>
+#include <QtCore/QThread>
+
+#include "Engine/AbortableRenderInfo.h"
+#include "Engine/AppInstance.h"
+#include "Engine/ChoiceOption.h"
+#include "Engine/ContentHasher.h"
+#include "Engine/EffectInstance.h"
+#include "Engine/Geo/GeoAttribute.h"
+#include "Engine/Geo/GeoOpUtils.h"
+#include "Engine/Geo/GeoParticleBirth.h"
+#include "Engine/Geo/GeoParticleVolume.h"
+#include "Engine/Geo/GeoParticles.h"
+#include "Engine/Geo/GeoSampler.h"
+#include "Engine/Geo/GeoVDB.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Geometry/GeoInterpolate.h"
+#include "Engine/Nodes/Loop/GeoSolverBegin.h"
+#include "Engine/Nodes/Loop/GeoSolverEnd.h"
+#include "Engine/Nodes/Loop/LoopEnd.h"
+#include "Engine/Nodes/Particles/ParticleLoopEnd.h"
+#include "Engine/ParallelRenderArgs.h"
+#include "Engine/RenderContext.h"
+
+NATRON_NAMESPACE_ENTER
+
+namespace {
+// Tries at placing a particle where the density attribute accepts it, before taking the last.
+constexpr int kMaxPlacementAttempts = 32;
+
+// Abort is polled once every 4096 births: a mask of the birth number.
+constexpr std::size_t kAbortCheckBirths = 4095;
+
+// Random dimensions of a particle: its pick, its life, its velocity, then three per placement attempt.
+constexpr std::uint64_t kDimensionPick = 0;
+constexpr std::uint64_t kDimensionLife = 1;
+constexpr std::uint64_t kDimensionVelocity = 2;
+constexpr std::uint64_t kDimensionPlacement = 5;
+
+typedef GeoParticleRandom BirthRandom;
+
+struct SourceAttribute {
+    const GeoAttribute* attribute = nullptr;
+    GeoAttribClassEnum cls = eGeoAttribClassPoint;
+};
+
+// Points read point attributes only. A volume's vertex is no corner of anything, so volumes read
+// their primitive's and its point's.
+bool
+readsClass(ParticleEmitEmissionEnum emission,
+           GeoAttribClassEnum cls)
+{
+    switch (emission) {
+    case eParticleEmitEmissionPoints:
+        return cls == eGeoAttribClassPoint;
+    case eParticleEmitEmissionVolume:
+        return cls != eGeoAttribClassVertex;
+    case eParticleEmitEmissionSurface:
+    case eParticleEmitEmissionCurves:
+    default:
+        break;
+    }
+
+    return true;
+}
+
+// The most specific class carrying the name, so per-corner values beat per-point ones and those
+// beat per-primitive ones.
+SourceAttribute
+findSourceAttribute(const GeoDetail& source,
+                    std::string_view name,
+                    ParticleEmitEmissionEnum emission)
+{
+    SourceAttribute found;
+    const GeoAttribClassEnum order[] = { eGeoAttribClassVertex, eGeoAttribClassPoint, eGeoAttribClassPrimitive };
+
+    for (GeoAttribClassEnum cls : order) {
+        if (!readsClass(emission, cls)) {
+            continue;
+        }
+        if (const GeoAttribute* a = source.findAttribute(cls, name)) {
+            found.attribute = a;
+            found.cls = cls;
+
+            return found;
+        }
+    }
+
+    return found;
+}
+
+// Where a particle is born: a source point, a point of a segment or a point of a triangle,
+// with the corners it is interpolated from.
+struct Placement {
+    GeoSampleVec3 p { 0., 0., 0. };
+    int corners = 1;
+    std::array<GeoOffset, 3> points {};
+    std::array<GeoOffset, 3> vertices {};
+    GeoOffset primitive = GeoIndexMap::kInvalidOffset;
+    std::array<double, 3> w { 1., 0., 0. };
+};
+
+// The offsets of a's class that placement interpolates from, and their weights.
+int
+cornersOf(const SourceAttribute& a,
+          const Placement& placement,
+          std::array<GeoOffset, 3>* offsets,
+          std::array<double, 3>* weights)
+{
+    switch (a.cls) {
+    case eGeoAttribClassVertex:
+        *offsets = placement.vertices;
+        *weights = placement.w;
+
+        return placement.corners;
+    case eGeoAttribClassPrimitive:
+        (*offsets)[0] = placement.primitive;
+        (*weights)[0] = 1.;
+
+        return 1;
+    case eGeoAttribClassPoint:
+    case eGeoAttribClassDetail:
+    default:
+        break;
+    }
+    *offsets = placement.points;
+    *weights = placement.w;
+
+    return placement.corners;
+}
+
+double
+readDensity(const GeoAttribute& a,
+            GeoOffset offset)
+{
+    double values[GeoAttribute::kMaxTupleSize];
+
+    geoReadNumeric(a, (std::size_t)offset, std::span<double>(values, (std::size_t)a.tupleSize()));
+
+    // A NaN clamps to zero as well.
+    return (values[0] > 0.) ? values[0] : 0.;
+}
+
+std::array<double, 3>
+densityCorners(const SourceAttribute& a,
+               const Placement& corners)
+{
+    std::array<GeoOffset, 3> offsets {};
+    std::array<double, 3> weights {};
+    const int count = cornersOf(a, corners, &offsets, &weights);
+    std::array<double, 3> d { 0., 0., 0. };
+
+    for (int c = 0; c < corners.corners; ++c) {
+        d[c] = readDensity(*a.attribute, offsets[count == 1 ? 0 : c]);
+    }
+
+    return d;
+}
+
+double
+interpolated(const std::array<double, 3>& d,
+             const std::array<double, 3>& w,
+             int corners)
+{
+    double out = 0.;
+    for (int c = 0; c < corners; ++c) {
+        out += d[c] * w[c];
+    }
+
+    return out;
+}
+
+double
+mean(const std::array<double, 3>& d,
+     int corners)
+{
+    double sum = 0.;
+    for (int c = 0; c < corners; ++c) {
+        sum += d[c];
+    }
+
+    return sum / (double)corners;
+}
+
+double
+largest(const std::array<double, 3>& d,
+        int corners)
+{
+    return *std::max_element(d.begin(), d.begin() + corners);
+}
+
+Placement
+trianglePlacement(const GeoSampleTriangle& t)
+{
+    Placement out;
+    out.corners = 3;
+    out.points = t.points;
+    out.vertices = t.vertices;
+    out.primitive = t.primitive;
+
+    return out;
+}
+
+Placement
+segmentPlacement(const GeoSampleSegment& s)
+{
+    Placement out;
+    out.corners = 2;
+    out.points = { s.points[0], s.points[1], s.points[1] };
+    out.vertices = { s.vertices[0], s.vertices[1], s.vertices[1] };
+    out.primitive = s.primitive;
+
+    return out;
+}
+
+bool
+checkDensityAttribute(const SourceAttribute& density,
+                      const std::string& name,
+                      ParticleEmitEmissionEnum emission,
+                      std::string* errorMessage)
+{
+    if (!density.attribute) {
+        *errorMessage = (emission == eParticleEmitEmissionPoints)
+            ? "ParticleEmit: the source has no point attribute '" + name + "' to weight the density by"
+            : "ParticleEmit: the source has no attribute '" + name + "' to weight the density by";
+
+        return false;
+    }
+    if (!geoIsNumeric(*density.attribute)) {
+        *errorMessage = "ParticleEmit: the density attribute '" + name + "' is " + geoKindOf(density.attribute->desc()) + ", not a number";
+
+        return false;
+    }
+
+    return true;
+}
+
+// Places count particles over the source, stratified along the weighted pick so they cover it
+// more evenly than independent picks. Returns false with *info set when the source offers no
+// place to put them. Stops early, with *stopped set, as soon as aborted returns true.
+bool
+placeParticles(const GeoDetail& source,
+               const ParticleEmitParams& params,
+               const GeoElementMask& selected,
+               const SourceAttribute& density,
+               const BirthRandom& random,
+               GeoIndex count,
+               const std::function<bool()>& aborted,
+               std::vector<Placement>* placements,
+               std::string* info,
+               bool* stopped)
+{
+    const bool weighted = density.attribute != nullptr;
+    const std::string weightNote = weighted ? " where the density attribute '" + params.densityAttribute + "' is above zero" : std::string();
+    auto pickFor = [&](GeoIndex i, double total) {
+        return ((double)i + random((std::uint64_t)i, kDimensionPick)) / (double)count * total;
+    };
+
+    const auto stop = [&](GeoIndex i) {
+        *stopped = *stopped || (aborted && (((std::size_t)i & kAbortCheckBirths) == 0) && aborted());
+
+        return *stopped;
+    };
+
+    placements->clear();
+    placements->reserve((std::size_t)count);
+
+    switch (params.emission) {
+    case eParticleEmitEmissionPoints: {
+        std::vector<GeoOffset> points;
+        std::vector<double> weights;
+        source.pointMap().forEachLive([&](GeoIndex,
+                                          GeoOffset point) {
+            if (!selected[(std::size_t)point]) {
+                return;
+            }
+            points.push_back(point);
+            weights.push_back(weighted ? readDensity(*density.attribute, point) : 1.);
+        });
+        GeoWeightedPick pick;
+        pick.assign(weights);
+        if (pick.empty()) {
+            *info = "ParticleEmit: the source has no points to give birth from" + weightNote + ".";
+
+            return false;
+        }
+        for (GeoIndex i = 0; (i < count) && !stop(i); ++i) {
+            Placement placement;
+            placement.points[0] = points[pick.find(pickFor(i, pick.total()))];
+            placement.p = source.pointPosition(placement.points[0]);
+            placements->push_back(placement);
+        }
+
+        return true;
+    }
+    case eParticleEmitEmissionCurves: {
+        GeoCurveSampler sampler(source, &selected);
+        std::vector<std::array<double, 3>> corners;
+        if (weighted) {
+            std::vector<double> weights;
+            corners.reserve(sampler.segments().size());
+            weights.reserve(sampler.segments().size());
+            for (const GeoSampleSegment& s : sampler.segments()) {
+                corners.push_back(densityCorners(density, segmentPlacement(s)));
+                weights.push_back(mean(corners.back(), 2));
+            }
+            sampler.setWeights(weights);
+        }
+        if (sampler.empty()) {
+            *info = "ParticleEmit: the source has no polylines to give birth from" + weightNote + ".";
+
+            return false;
+        }
+        for (GeoIndex i = 0; (i < count) && !stop(i); ++i) {
+            const std::size_t index = sampler.segmentAt(pickFor(i, sampler.total()));
+            const GeoSampleSegment& s = sampler.segments()[index];
+            Placement placement = segmentPlacement(s);
+            for (int a = 0; a < kMaxPlacementAttempts; ++a) {
+                const std::uint64_t dimension = kDimensionPlacement + 3 * (std::uint64_t)a;
+                const double t = random((std::uint64_t)i, dimension);
+                placement.w = { 1. - t, t, 0. };
+                if (!weighted) {
+                    break;
+                }
+                const std::array<double, 3>& d = corners[index];
+                if (random((std::uint64_t)i, dimension + 1) * largest(d, 2) < interpolated(d, placement.w, 2)) {
+                    break;
+                }
+            }
+            placement.p = GeoCurveSampler::position(s, placement.w[1]);
+            placements->push_back(placement);
+        }
+
+        return true;
+    }
+    case eParticleEmitEmissionSurface:
+    default:
+        break;
+    }
+
+    GeoSurfaceSampler sampler(source, &selected);
+    std::vector<std::array<double, 3>> corners;
+    if (weighted) {
+        std::vector<double> weights;
+        corners.reserve(sampler.triangles().size());
+        weights.reserve(sampler.triangles().size());
+        for (const GeoSampleTriangle& t : sampler.triangles()) {
+            corners.push_back(densityCorners(density, trianglePlacement(t)));
+            weights.push_back(mean(corners.back(), 3));
+        }
+        sampler.setWeights(weights);
+    }
+    if (sampler.empty()) {
+        *info = "ParticleEmit: the source has no polygons to give birth from" + weightNote + ".";
+
+        return false;
+    }
+    for (GeoIndex i = 0; (i < count) && !stop(i); ++i) {
+        const std::size_t index = sampler.triangleAt(pickFor(i, sampler.total()));
+        const GeoSampleTriangle& t = sampler.triangles()[index];
+        Placement placement = trianglePlacement(t);
+        for (int a = 0; a < kMaxPlacementAttempts; ++a) {
+            const std::uint64_t dimension = kDimensionPlacement + 3 * (std::uint64_t)a;
+            placement.w = GeoSurfaceSampler::uniformBarycentric(random((std::uint64_t)i, dimension), random((std::uint64_t)i, dimension + 1));
+            if (!weighted) {
+                break;
+            }
+            // Rejection within the triangle makes the density follow the attribute linearly
+            // across it, not only from one triangle to the next.
+            const std::array<double, 3>& d = corners[index];
+            if (random((std::uint64_t)i, dimension + 2) * largest(d, 3) < interpolated(d, placement.w, 3)) {
+                break;
+            }
+        }
+        placement.p = GeoSurfaceSampler::position(t, placement.w);
+        placements->push_back(placement);
+    }
+
+    return true;
+} // placeParticles
+
+struct VolumeSource {
+    GeoOffset primitive = GeoIndexMap::kInvalidOffset;
+    GeoOffset point = GeoIndexMap::kInvalidOffset;
+    GeoParticleVolumeCdf cdf;
+    bool sdf = false;
+};
+
+std::string
+gridLabel(const GeoDetail& source,
+          GeoOffset primitive)
+{
+    const std::string_view name = geoVDBName(source, primitive);
+
+    return name.empty() ? "primitive " + std::to_string((long long)source.primitiveMap().indexFromOffset(primitive)) : "'" + std::string(name) + "'";
+}
+
+// The selected float grids the volume mode takes, with their birth distributions. Returns false
+// with *stopped set when aborted; *info says why there is nowhere to give birth, *warning names
+// the grids passed over for not being float.
+bool
+gatherVolumes(const GeoDetail& source,
+              const ParticleEmitParams& params,
+              const GeoElementMask& selected,
+              const std::function<bool()>& aborted,
+              std::vector<VolumeSource>* volumes,
+              std::string* info,
+              std::string* warning,
+              bool* stopped)
+{
+    struct Candidate {
+        GeoOffset primitive;
+        GeoVDBGridConstPtr grid;
+        bool sdf;
+    };
+    std::vector<Candidate> candidates;
+    std::vector<std::string> skipped;
+    const bool named = !params.volumeGrid.empty();
+
+    source.primitiveMap().forEachLive([&](GeoIndex,
+                                          GeoOffset primitive) {
+        if (!selected[(std::size_t)primitive] || (source.primitiveType(primitive) != eGeoPrimitiveVDB)) {
+            return;
+        }
+        if (named && !geoNameMatchesPattern(params.volumeGrid, geoVDBName(source, primitive))) {
+            return;
+        }
+        const GeoVDBGridConstPtr& grid = geoVDB(source, primitive);
+        if (!grid || !grid->grid()) {
+            return;
+        }
+        if (!grid->grid()->isType<openvdb::FloatGrid>()) {
+            skipped.push_back(gridLabel(source, primitive));
+
+            return;
+        }
+        const bool levelSet = grid->grid()->getGridClass() == openvdb::GRID_LEVEL_SET;
+        bool sdf = levelSet;
+        if (params.volumeMode != eParticleEmitVolumeAuto) {
+            sdf = params.volumeMode == eParticleEmitVolumeInsideSdf;
+            // Unnamed, a forced mode takes only the grids of its own kind; named grids it takes as asked.
+            if (!named && (sdf != levelSet)) {
+                return;
+            }
+        }
+        candidates.push_back(Candidate { primitive, grid, sdf });
+    });
+
+    if (!skipped.empty()) {
+        std::string list;
+        for (const std::string& s : skipped) {
+            list += (list.empty() ? "" : ", ") + s;
+        }
+        *warning = "ParticleEmit: passed over the VDB grids that are not float: " + list + ".";
+    }
+
+    const char* kind = (params.volumeMode == eParticleEmitVolumeInsideSdf) ? " level set"
+        : (params.volumeMode == eParticleEmitVolumeFogDensity)             ? " fog"
+                                                                           : "";
+    if (candidates.empty()) {
+        *info = std::string("ParticleEmit: the source has no float") + kind + " VDB grid to give birth in" + (named ? " named '" + params.volumeGrid + "'" : std::string()) + ".";
+
+        return true;
+    }
+
+    bool anySdf = false;
+    bool anyFog = false;
+    for (const Candidate& c : candidates) {
+        VolumeSource v;
+        v.primitive = c.primitive;
+        v.sdf = c.sdf;
+        const GeoVertexRange range = source.primitiveVertices(c.primitive);
+        if (range.count > 0) {
+            v.point = source.vertexPoint(range.start);
+        }
+        if (!GeoParticleVolume::cached(*c.grid, c.sdf ? eGeoParticleVolumeInsideSdf : eGeoParticleVolumeFogDensity, params.densityScale, &v.cdf, aborted)) {
+            *stopped = true;
+
+            return false;
+        }
+        anySdf = anySdf || c.sdf;
+        anyFog = anyFog || !c.sdf;
+        if (!v.cdf.empty()) {
+            volumes->push_back(v);
+        }
+    }
+    if (volumes->empty()) {
+        *info = (anySdf && !anyFog) ? "ParticleEmit: the level set has no interior to give birth in."
+            : (anyFog && !anySdf)   ? "ParticleEmit: the fog has zero total density to give birth in."
+                                    : "ParticleEmit: the volumes have no interior and no density to give birth in.";
+    }
+
+    return true;
+} // gatherVolumes
+
+double
+summedVolume(const std::vector<VolumeSource>& volumes)
+{
+    double total = 0.;
+    for (const VolumeSource& v : volumes) {
+        total += v.cdf.totalVolume;
+    }
+
+    return total;
+}
+
+// Places count particles in the volumes, stratified along the pick over all of them, so each
+// grid takes its share of its volume.
+void
+placeInVolumes(const std::vector<VolumeSource>& volumes,
+               const BirthRandom& random,
+               GeoIndex count,
+               const std::function<bool()>& aborted,
+               std::vector<Placement>* placements,
+               bool* stopped)
+{
+    std::vector<double> cumulative;
+    double running = 0.;
+    for (const VolumeSource& v : volumes) {
+        running += v.cdf.totalVolume;
+        cumulative.push_back(running);
+    }
+    placements->clear();
+    if (volumes.empty() || !(running > 0.)) {
+        return;
+    }
+    placements->reserve((std::size_t)count);
+    for (GeoIndex i = 0; i < count; ++i) {
+        if (aborted && (((std::size_t)i & kAbortCheckBirths) == 0) && aborted()) {
+            *stopped = true;
+
+            return;
+        }
+        const std::uint64_t n = (std::uint64_t)i;
+        const double pick = ((double)i + random(n, kDimensionPick)) / (double)count * running;
+        const std::size_t k = std::min((std::size_t)(std::upper_bound(cumulative.begin(), cumulative.end(), pick) - cumulative.begin()), volumes.size() - 1);
+        const VolumeSource& v = volumes[k];
+        const double start = (k == 0) ? 0. : cumulative[k - 1];
+        const double fraction = (pick - start) / v.cdf.totalVolume;
+        const std::array<double, 3> jitter { random(n, kDimensionPlacement), random(n, kDimensionPlacement + 1), random(n, kDimensionPlacement + 2) };
+
+        Placement placement;
+        placement.p = GeoParticleVolume::position(v.cdf, fraction, jitter);
+        placement.primitive = v.primitive;
+        placement.points[0] = v.point;
+        placements->push_back(placement);
+    }
+} // placeInVolumes
+
+bool
+isParticleOwnedName(const std::string& name)
+{
+    static const char* const owned[] = { GeoDetail::kPositionName, kGeoParticleAttrId, kGeoParticleAttrAge, kGeoParticleAttrLife,
+                                         kGeoParticleAttrDead, kGeoParticleAttrVelocity, kGeoParticleAttrForce };
+    for (const char* n : owned) {
+        if (name == n) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+// The particle attributes the solver reads as a float, which an inherited one is converted to.
+bool
+isFloatScalarParticleName(const std::string& name)
+{
+    return (name == kGeoParticleAttrMass) || (name == kGeoParticleAttrPscale);
+}
+
+GeoAttributeDesc
+scalarDesc(const char* name,
+           GeoStorageEnum storage)
+{
+    GeoAttributeDesc desc;
+    desc.name = name;
+    desc.storage = storage;
+
+    return desc;
+}
+
+void
+fillAll(GeoDetailBuilder& particles,
+        const char* name,
+        float value)
+{
+    if (GeoAttribute* a = particles.attributeForWriting(eGeoAttribClassPoint, name)) {
+        a->fill<float>(0, a->size(), std::span<const float>(&value, 1));
+    }
+}
+
+} // anonymous namespace
+
+bool
+particleEmitBirth(GeoDetailBuilder& particles,
+                  const GeoDetail& source,
+                  const ParticleEmitParams& params,
+                  const ParticleEmitStep& step,
+                  ParticleEmitResult* result,
+                  std::string* errorMessage,
+                  const std::function<bool()>& aborted)
+{
+    ParticleEmitResult local;
+    ParticleEmitResult& out = result ? *result : local;
+    std::string localError;
+    std::string& error = errorMessage ? *errorMessage : localError;
+
+    out = ParticleEmitResult();
+    try {
+        GeoParticleBirth::prepare(particles);
+    } catch (const std::exception& e) {
+        error = std::string("ParticleEmit: ") + e.what();
+
+        return false;
+    }
+
+    const ParticleEmitEmissionEnum emission = params.emission;
+    const bool volume = emission == eParticleEmitEmissionVolume;
+    GeoElementMask selected;
+    if (!geoSelectElements(source, emission == eParticleEmitEmissionPoints ? eGeoAttribClassPoint : eGeoAttribClassPrimitive, params.group,
+                           &selected, &error)) {
+        error = "ParticleEmit: " + error;
+
+        return false;
+    }
+    SourceAttribute density;
+    if (!params.densityAttribute.empty() && !volume) {
+        density = findSourceAttribute(source, params.densityAttribute, emission);
+        if (!checkDensityAttribute(density, params.densityAttribute, emission, &error)) {
+            return false;
+        }
+    }
+
+    bool stopped = false;
+    std::vector<VolumeSource> volumes;
+    double birthRate = params.birthRate;
+    if (volume) {
+        if (!gatherVolumes(source, params, selected, aborted, &volumes, &out.info, &out.warning, &stopped)) {
+            error = "ParticleEmit: aborted.";
+
+            return false;
+        }
+        if (params.rateMode == eParticleEmitRatePerUnitVolume) {
+            birthRate *= summedVolume(volumes);
+        }
+    }
+
+    double carry = 0.;
+    const GeoIndex count = GeoParticleBirth::count(particles.detail(), step, birthRate, params.impulseCount, &carry);
+
+    const BirthRandom random(params.seed, step.frame, step.substep, step.emitter);
+    std::vector<Placement> placements;
+    if (volume) {
+        if (count > 0) {
+            placeInVolumes(volumes, random, count, aborted, &placements, &stopped);
+        }
+    } else if ((count > 0) && !placeParticles(source, params, selected, density, random, count, aborted, &placements, &out.info, &stopped)) {
+        placements.clear();
+    }
+    if (stopped) {
+        error = "ParticleEmit: aborted.";
+
+        return false;
+    }
+    const GeoIndex born = (GeoIndex)placements.size();
+
+    // Inherited attributes: every source attribute the list names, but those the particles own.
+    std::vector<std::pair<SourceAttribute, std::string>> inherited;
+    {
+        std::map<std::string, SourceAttribute> byName;
+        const GeoAttribClassEnum classes[] = { eGeoAttribClassVertex, eGeoAttribClassPoint, eGeoAttribClassPrimitive };
+        for (GeoAttribClassEnum cls : classes) {
+            if (!readsClass(emission, cls)) {
+                continue;
+            }
+            for (std::size_t i = 0; i < source.attributeCount(cls); ++i) {
+                const GeoAttribute& a = source.attribute(cls, i);
+                if (isParticleOwnedName(a.name()) || byName.count(a.name()) || !geoNameMatchesPattern(params.inheritAttributes, a.name())) {
+                    continue;
+                }
+                if (isFloatScalarParticleName(a.name()) && !geoIsNumeric(a)) {
+                    continue;
+                }
+                SourceAttribute s;
+                s.attribute = &a;
+                s.cls = cls;
+                byName[a.name()] = s;
+            }
+        }
+        for (const auto& [name, attribute] : byName) {
+            const bool created = !particles.detail().findAttribute(eGeoAttribClassPoint, name);
+            if (isFloatScalarParticleName(name)) {
+                geoConformAttribute(particles, eGeoAttribClassPoint, scalarDesc(name.c_str(), eGeoStorageFloat32));
+                if (created && (name == kGeoParticleAttrMass)) {
+                    fillAll(particles, kGeoParticleAttrMass, 1.f);
+                } else if (created && (name == kGeoParticleAttrPscale)) {
+                    fillAll(particles, kGeoParticleAttrPscale, 1.f);
+                }
+            } else if (created) {
+                particles.addAttribute(eGeoAttribClassPoint, attribute.attribute->desc());
+            }
+            inherited.push_back(std::make_pair(attribute, name));
+        }
+    }
+    const SourceAttribute sourceVelocity = findSourceAttribute(source, kGeoParticleAttrVelocity, emission);
+    const bool inheritVelocity = sourceVelocity.attribute && geoIsNumeric(*sourceVelocity.attribute) && (params.inheritVelocity != 0.);
+    const bool massInherited = std::any_of(inherited.begin(), inherited.end(), [](const std::pair<SourceAttribute, std::string>& a) {
+        return a.second == kGeoParticleAttrMass;
+    });
+    const bool pscaleInherited = std::any_of(inherited.begin(), inherited.end(), [](const std::pair<SourceAttribute, std::string>& a) {
+        return a.second == kGeoParticleAttrPscale;
+    });
+    if (!pscaleInherited && !particles.detail().findAttribute(eGeoAttribClassPoint, kGeoParticleAttrPscale)) {
+        particles.addAttribute(eGeoAttribClassPoint, scalarDesc(kGeoParticleAttrPscale, eGeoStorageFloat32));
+        fillAll(particles, kGeoParticleAttrPscale, 1.f);
+    }
+
+    const std::int64_t nextId = GeoParticleBirth::nextId(particles.detail());
+    const GeoOffset first = (born > 0) ? particles.appendPoints(born) : 0;
+
+    const GeoParticleBirth::Writer writer(particles, !massInherited);
+    GeoAttribute* velocity = particles.attributeForWriting(eGeoAttribClassPoint, kGeoParticleAttrVelocity);
+    GeoAttribute* pscale = pscaleInherited ? nullptr : particles.attributeForWriting(eGeoAttribClassPoint, kGeoParticleAttrPscale);
+    if (pscale && (!geoIsNumeric(*pscale) || pscale->isArray())) {
+        pscale = nullptr;
+    }
+    std::vector<double> pscaleTuple(pscale ? (std::size_t)pscale->tupleSize() : 0, step.planar ? params.pixelPscale : params.pscale);
+    std::vector<GeoAttribute*> destinations;
+    destinations.reserve(inherited.size());
+    for (const auto& [attribute, name] : inherited) {
+        destinations.push_back(particles.attributeForWriting(eGeoAttribClassPoint, name));
+    }
+
+    for (GeoIndex i = 0; i < born; ++i) {
+        if (aborted && (((std::size_t)i & kAbortCheckBirths) == 0) && aborted()) {
+            error = "ParticleEmit: aborted.";
+
+            return false;
+        }
+        const Placement& placement = placements[(std::size_t)i];
+        const GeoOffset point = first + (GeoOffset)i;
+        const std::size_t offset = (std::size_t)point;
+        const std::uint64_t n = (std::uint64_t)i;
+
+        particles.setPointPosition(point, placement.p[0], placement.p[1], step.planar ? 0. : placement.p[2]);
+        writer.write(offset, nextId + i, GeoParticleBirth::lifeOf(params.life, params.lifeVariance, random(n, kDimensionLife)));
+        if (velocity) {
+            const std::array<double, 3>& initial = step.planar ? params.pixelInitialVelocity : params.initialVelocity;
+            const std::array<double, 3>& variance = step.planar ? params.pixelVelocityVariance : params.velocityVariance;
+            double v[3];
+            for (int c = 0; c < 3; ++c) {
+                v[c] = initial[c] + variance[c] * (2. * random(n, kDimensionVelocity + (std::uint64_t)c) - 1.);
+            }
+            if (inheritVelocity) {
+                std::array<GeoOffset, 3> offsets {};
+                std::array<double, 3> weights {};
+                const int corners = cornersOf(sourceVelocity, placement, &offsets, &weights);
+                const GeoAttribute& sv = *sourceVelocity.attribute;
+                double value[GeoAttribute::kMaxTupleSize];
+                for (int k = 0; (k < corners) && (offsets[0] != GeoIndexMap::kInvalidOffset); ++k) {
+                    geoReadNumeric(sv, (std::size_t)offsets[k], std::span<double>(value, (std::size_t)sv.tupleSize()));
+                    for (int c = 0; c < std::min(3, sv.tupleSize()); ++c) {
+                        v[c] += params.inheritVelocity * weights[k] * value[c];
+                    }
+                }
+            }
+            const float vf[3] = { (float)v[0], (float)v[1], step.planar ? 0.f : (float)v[2] };
+            velocity->setTuple<float>(offset, std::span<const float>(vf, 3));
+        }
+        if (pscale) {
+            geoWriteNumeric(*pscale, offset, std::span<const double>(pscaleTuple.data(), pscaleTuple.size()));
+        }
+        for (std::size_t a = 0; a < inherited.size(); ++a) {
+            if (!destinations[a]) {
+                continue;
+            }
+            std::array<GeoOffset, 3> offsets {};
+            std::array<double, 3> weights {};
+            const int corners = cornersOf(inherited[a].first, placement, &offsets, &weights);
+            if (offsets[0] == GeoIndexMap::kInvalidOffset) {
+                continue;
+            }
+            geoTransferBlended(*destinations[a], offset, *inherited[a].first.attribute, std::span<const GeoOffset>(offsets.data(), (std::size_t)corners),
+                               std::span<const double>(weights.data(), (std::size_t)corners), 1.);
+        }
+    }
+
+    GeoParticleBirth::finish(particles, step, carry, nextId + born);
+    out.born = born;
+
+    return true;
+} // particleEmitBirth
+
+GeoDetailConstPtr
+particleEmitInterpolate(const GeoDetailConstPtr& a,
+                        const GeoDetailConstPtr& b,
+                        double t)
+{
+    if (!a || !b || (a == b)) {
+        return a ? a : b;
+    }
+    if (t <= 0.) {
+        return a;
+    }
+    if (t >= 1.) {
+        return b;
+    }
+    const GeoDetailConstPtr nearer = (t < 0.5) ? a : b;
+    const GeoDetailConstPtr other = (t < 0.5) ? b : a;
+    if ((a->pointCount() != b->pointCount()) || (a->elementOffsetSize(eGeoAttribClassPoint) != b->elementOffsetSize(eGeoAttribClassPoint))) {
+        return nearer;
+    }
+    bool samePoints = true;
+    a->pointMap().forEachLive([&](GeoIndex,
+                                  GeoOffset point) {
+        samePoints = samePoints && b->pointMap().isLive(point);
+    });
+    if (!samePoints) {
+        return nearer;
+    }
+    // Linear blends would denormalize normals and quaternions: those stay the nearer frame's.
+    std::vector<std::pair<std::string, const GeoAttribute*>> blended;
+    for (std::size_t i = 0; i < nearer->attributeCount(eGeoAttribClassPoint); ++i) {
+        const GeoAttribute& n = nearer->attribute(eGeoAttribClassPoint, i);
+        const GeoStorageEnum storage = n.storage();
+        const GeoTypeInfoEnum info = n.typeInfo();
+        if ((n.name() == GeoDetail::kPositionName) || n.isArray() || ((storage != eGeoStorageFloat32) && (storage != eGeoStorageFloat64)) || (info == eGeoTypeInfoNormal) || (info == eGeoTypeInfoQuaternion)) {
+            continue;
+        }
+        const GeoAttribute* o = other->findAttribute(eGeoAttribClassPoint, n.name());
+        if (o && (o->desc() == n.desc())) {
+            blended.push_back(std::make_pair(std::string(n.name()), o));
+        }
+    }
+
+    // The fraction from the nearer frame towards the other.
+    const double s = (t < 0.5) ? t : 1. - t;
+    GeoDetailBuilder builder(*nearer);
+    nearer->pointMap().forEachLive([&](GeoIndex,
+                                       GeoOffset point) {
+        const std::array<double, 3> pn = nearer->pointPosition(point);
+        const std::array<double, 3> po = other->pointPosition(point);
+        builder.setPointPosition(point, pn[0] + s * (po[0] - pn[0]), pn[1] + s * (po[1] - pn[1]), pn[2] + s * (po[2] - pn[2]));
+    });
+    for (const auto& [name, o] : blended) {
+        GeoAttribute* out = builder.attributeForWriting(eGeoAttribClassPoint, name);
+        const GeoAttribute* n = nearer->findAttribute(eGeoAttribClassPoint, name);
+        if (!out || !n) {
+            continue;
+        }
+        const std::size_t tuple = (std::size_t)n->tupleSize();
+        nearer->pointMap().forEachLive([&](GeoIndex,
+                                           GeoOffset point) {
+            double vn[GeoAttribute::kMaxTupleSize];
+            double vo[GeoAttribute::kMaxTupleSize];
+            geoReadNumeric(*n, (std::size_t)point, std::span<double>(vn, tuple));
+            geoReadNumeric(*o, (std::size_t)point, std::span<double>(vo, tuple));
+            for (std::size_t c = 0; c < tuple; ++c) {
+                vn[c] += s * (vo[c] - vn[c]);
+            }
+            geoWriteNumeric(*out, (std::size_t)point, std::span<const double>(vn, tuple));
+        });
+    }
+
+    return std::make_shared<const GeoDetail>(builder.finish());
+}
+
+ParticleEmit::ParticleEmit(NodePtr node)
+    : NativeEffectBase(node)
+{
+}
+
+ParticleEmit::~ParticleEmit()
+{
+}
+
+const NodeSpec*
+ParticleEmit::nodeSpec() const
+{
+    return staticNodeSpec<kNodeSpec>();
+}
+
+void
+ParticleEmit::initializeKnobs()
+{
+    const ParticleEmitParams defaults;
+    KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
+
+    KnobChoicePtr emissionType = createKnob<KnobChoice>(tr("Emission Type").toStdString());
+    emissionType->setName(kParticleEmitParamEmissionType);
+    emissionType->setHintToolTip(tr("What of the Source geometry particles are born from.").toStdString());
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("points", tr("Points").toStdString(),
+                                       tr("At the source's points, picked at random.").toStdString()));
+        options.push_back(ChoiceOption("surface", tr("Surface").toStdString(),
+                                       tr("Anywhere on the source's polygons, more where the surface is larger.").toStdString()));
+        options.push_back(ChoiceOption("curves", tr("Curves").toStdString(),
+                                       tr("Anywhere along the source's polylines, more where they are longer.").toStdString()));
+        options.push_back(ChoiceOption("volume", tr("Volume").toStdString(),
+                                       tr("Inside the source's float VDB grids: uniformly inside a level set, more where a "
+                                          "fog is denser.")
+                                           .toStdString()));
+        emissionType->populateChoices(options);
+    }
+    emissionType->setDefaultValue((int)eParticleEmitEmissionSurface);
+    emissionType->setAnimationEnabled(false);
+    page->addKnob(emissionType);
+    _emissionType = emissionType;
+
+    KnobChoicePtr volumeMode = createKnob<KnobChoice>(tr("Volume Mode").toStdString());
+    volumeMode->setName(kParticleEmitParamVolumeMode);
+    volumeMode->setHintToolTip(tr("How a grid is read with Emission Type Volume.").toStdString());
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("auto", tr("Auto").toStdString(),
+                                       tr("Inside SDF for a grid whose class is level set, Fog Density for any other.").toStdString()));
+        options.push_back(ChoiceOption("insideSdf", tr("Inside SDF").toStdString(),
+                                       tr("Uniformly wherever the signed distance is below zero, the deep interior "
+                                          "included. With Volume Grid empty, only level set grids are used.")
+                                           .toStdString()));
+        options.push_back(ChoiceOption("fogDensity", tr("Fog Density").toStdString(),
+                                       tr("In the active voxels, as many more where the density is twice as high; zero "
+                                          "and negative densities give no birth. With Volume Grid empty, only grids "
+                                          "that are not level sets are used.")
+                                           .toStdString()));
+        volumeMode->populateChoices(options);
+    }
+    volumeMode->setDefaultValue((int)defaults.volumeMode);
+    volumeMode->setAnimationEnabled(false);
+    page->addKnob(volumeMode);
+    _volumeMode = volumeMode;
+
+    KnobStringPtr volumeGrid = createKnob<KnobString>(tr("Volume Grid").toStdString());
+    volumeGrid->setName(kParticleEmitParamVolumeGrid);
+    volumeGrid->setHintToolTip(tr("The VDB grids of the source particles are born in: names or globs separated by "
+                                  "spaces, ^ before one to leave it out. Empty uses every float grid Volume Mode "
+                                  "reads. Births are split between grids by their volume. Grids that are not float "
+                                  "are passed over with a warning.")
+                                   .toStdString());
+    volumeGrid->setAnimationEnabled(false);
+    page->addKnob(volumeGrid);
+    _volumeGrid = volumeGrid;
+
+    KnobDoublePtr densityScale = createKnob<KnobDouble>(tr("Density Scale").toStdString());
+    densityScale->setName(kParticleEmitParamDensityScale);
+    densityScale->setHintToolTip(tr("Multiplies a fog's density. Where births go does not change, but with Rate Mode "
+                                    "Per Unit Volume it scales how many there are, and it weights a fog against "
+                                    "the other grids.")
+                                     .toStdString());
+    densityScale->setDefaultValue(defaults.densityScale);
+    densityScale->setMinimum(0.);
+    densityScale->setDisplayMinimum(0.);
+    densityScale->setDisplayMaximum(10.);
+    page->addKnob(densityScale);
+    _densityScale = densityScale;
+
+    KnobStringPtr group = createKnob<KnobString>(tr("Group").toStdString());
+    group->setName(kParticleEmitParamGroup);
+    group->setHintToolTip(tr("The part of the source particles are born from: a group pattern over its points with "
+                             "Emission Type Points, over its primitives otherwise (group names, globs, element "
+                             "numbers, @attr comparisons, ! and ^). Empty uses all of it.")
+                              .toStdString());
+    group->setAnimationEnabled(false);
+    page->addKnob(group);
+    _group = group;
+
+    KnobDoublePtr birthRate = createKnob<KnobDouble>(tr("Birth Rate").toStdString());
+    birthRate->setName(kParticleEmitParamBirthRate);
+    birthRate->setHintToolTip(tr("Particles born per second. It can be animated; the fraction of a particle each substep "
+                                 "leaves over is carried to the next, so the count over a simulation is exact.")
+                                  .toStdString());
+    birthRate->setDefaultValue(defaults.birthRate);
+    birthRate->setMinimum(0.);
+    birthRate->setDisplayMinimum(0.);
+    birthRate->setDisplayMaximum(10000.);
+    page->addKnob(birthRate);
+    _birthRate = birthRate;
+
+    KnobChoicePtr rateMode = createKnob<KnobChoice>(tr("Rate Mode").toStdString());
+    rateMode->setName(kParticleEmitParamRateMode);
+    rateMode->setHintToolTip(tr("What Birth Rate counts with Emission Type Volume.").toStdString());
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("total", tr("Total").toStdString(),
+                                       tr("Birth Rate particles per second in all the grids together.").toStdString()));
+        options.push_back(ChoiceOption("perUnitVolume", tr("Per Unit Volume").toStdString(),
+                                       tr("Birth Rate particles per second per scene unit cubed of the grids, a fog's "
+                                          "volume weighted by its density times Density Scale. A grid with no volume "
+                                          "gives no birth.")
+                                           .toStdString()));
+        rateMode->populateChoices(options);
+    }
+    rateMode->setDefaultValue((int)defaults.rateMode);
+    rateMode->setAnimationEnabled(false);
+    page->addKnob(rateMode);
+    _rateMode = rateMode;
+
+    KnobIntPtr impulseCount = createKnob<KnobInt>(tr("Impulse Count").toStdString());
+    impulseCount->setName(kParticleEmitParamImpulseCount);
+    impulseCount->setHintToolTip(tr("Particles born at once on the first substep of every frame, besides Birth Rate. "
+                                    "Animate it to give birth to bursts on chosen frames.")
+                                     .toStdString());
+    impulseCount->setDefaultValue(0);
+    impulseCount->setMinimum(0);
+    impulseCount->setDisplayMinimum(0);
+    impulseCount->setDisplayMaximum(10000);
+    page->addKnob(impulseCount);
+    _impulseCount = impulseCount;
+
+    KnobStringPtr densityAttribute = createKnob<KnobString>(tr("Density Attribute").toStdString());
+    densityAttribute->setName(kParticleEmitParamDensityAttribute);
+    densityAttribute->setHintToolTip(tr("A numeric attribute of the source whose first component weights where particles "
+                                        "are born: twice the value, twice the particles. Negative values count as zero. "
+                                        "It is read from the points with Emission Type Points, and otherwise from the "
+                                        "vertices, points or primitives, the first that has it. Empty weights nothing.")
+                                         .toStdString());
+    densityAttribute->setAnimationEnabled(false);
+    page->addKnob(densityAttribute);
+    _densityAttribute = densityAttribute;
+
+    KnobIntPtr seed = createKnob<KnobInt>(tr("Seed").toStdString());
+    seed->setName(kParticleEmitParamSeed);
+    seed->setHintToolTip(tr("Changes where particles are born and their random variations. The same seed always "
+                            "gives the same particles, whatever the number of threads.")
+                             .toStdString());
+    seed->setDefaultValue(0);
+    page->addKnob(seed);
+    _seed = seed;
+
+    KnobDoublePtr life = createKnob<KnobDouble>(tr("Life").toStdString());
+    life->setName(kParticleEmitParamLife);
+    life->setHintToolTip(tr("Seconds each particle lives, written to its life attribute.").toStdString());
+    life->setDefaultValue(100.);
+    life->setMinimum(0.);
+    life->setDisplayMinimum(0.);
+    life->setDisplayMaximum(10.);
+    page->addKnob(life);
+    _life = life;
+
+    KnobDoublePtr lifeVariance = createKnob<KnobDouble>(tr("Life Variance").toStdString());
+    lifeVariance->setName(kParticleEmitParamLifeVariance);
+    lifeVariance->setHintToolTip(tr("Each particle's life is Life plus or minus up to this many seconds, at random, "
+                                    "and never below zero.")
+                                     .toStdString());
+    lifeVariance->setDefaultValue(0.);
+    lifeVariance->setMinimum(0.);
+    lifeVariance->setDisplayMinimum(0.);
+    lifeVariance->setDisplayMaximum(10.);
+    page->addKnob(lifeVariance);
+    _lifeVariance = lifeVariance;
+
+    KnobDoublePtr initialVelocity = createKnob<KnobDouble>(tr("Initial Velocity").toStdString(), 3);
+    initialVelocity->setName(kParticleEmitParamInitialVelocity);
+    initialVelocity->setHintToolTip(tr("The velocity v each particle is born with in a solver whose Space is 3D, in scene "
+                                       "units per second.")
+                                        .toStdString());
+    for (int i = 0; i < 3; ++i) {
+        initialVelocity->setDefaultValue(defaults.initialVelocity[i], i);
+        initialVelocity->setDisplayMinimum(-10., i);
+        initialVelocity->setDisplayMaximum(10., i);
+    }
+    page->addKnob(initialVelocity);
+    _initialVelocity = initialVelocity;
+
+    KnobDoublePtr velocityVariance = createKnob<KnobDouble>(tr("Velocity Variance").toStdString(), 3);
+    velocityVariance->setName(kParticleEmitParamVelocityVariance);
+    velocityVariance->setHintToolTip(tr("In a solver whose Space is 3D, each component of a particle's initial velocity "
+                                        "varies by up to this much either way, at random, in scene units per second.")
+                                         .toStdString());
+    for (int i = 0; i < 3; ++i) {
+        velocityVariance->setDefaultValue(0., i);
+        velocityVariance->setMinimum(0., i);
+        velocityVariance->setDisplayMinimum(0., i);
+        velocityVariance->setDisplayMaximum(10., i);
+    }
+    page->addKnob(velocityVariance);
+    _velocityVariance = velocityVariance;
+
+    KnobDoublePtr pixelInitialVelocity = createKnob<KnobDouble>(tr("Pixel Initial Velocity").toStdString(), 3);
+    pixelInitialVelocity->setName(kParticleEmitParamPixelInitialVelocity);
+    pixelInitialVelocity->setHintToolTip(tr("The velocity v each particle is born with in a solver whose Space is 2D, in "
+                                            "pixels per second.")
+                                             .toStdString());
+    for (int i = 0; i < 3; ++i) {
+        pixelInitialVelocity->setDefaultValue(defaults.pixelInitialVelocity[i], i);
+        pixelInitialVelocity->setDisplayMinimum(-500., i);
+        pixelInitialVelocity->setDisplayMaximum(500., i);
+    }
+    page->addKnob(pixelInitialVelocity);
+    _pixelInitialVelocity = pixelInitialVelocity;
+
+    KnobDoublePtr pixelVelocityVariance = createKnob<KnobDouble>(tr("Pixel Velocity Variance").toStdString(), 3);
+    pixelVelocityVariance->setName(kParticleEmitParamPixelVelocityVariance);
+    pixelVelocityVariance->setHintToolTip(tr("In a solver whose Space is 2D, each component of a particle's initial "
+                                             "velocity varies by up to this much either way, at random, in pixels per "
+                                             "second.")
+                                              .toStdString());
+    for (int i = 0; i < 3; ++i) {
+        pixelVelocityVariance->setDefaultValue(defaults.pixelVelocityVariance[i], i);
+        pixelVelocityVariance->setMinimum(0., i);
+        pixelVelocityVariance->setDisplayMinimum(0., i);
+        pixelVelocityVariance->setDisplayMaximum(500., i);
+    }
+    page->addKnob(pixelVelocityVariance);
+    _pixelVelocityVariance = pixelVelocityVariance;
+
+    KnobDoublePtr inheritVelocity = createKnob<KnobDouble>(tr("Inherit Velocity").toStdString());
+    inheritVelocity->setName(kParticleEmitParamInheritVelocity);
+    inheritVelocity->setHintToolTip(tr("How much of the source's velocity attribute v, where a particle is born, is "
+                                       "added to its initial velocity: 1 all of it, 0 none.")
+                                        .toStdString());
+    inheritVelocity->setDefaultValue(1.);
+    inheritVelocity->setDisplayMinimum(0.);
+    inheritVelocity->setDisplayMaximum(2.);
+    page->addKnob(inheritVelocity);
+    _inheritVelocity = inheritVelocity;
+
+    KnobStringPtr inheritAttributes = createKnob<KnobString>(tr("Inherit Attributes").toStdString());
+    inheritAttributes->setName(kParticleEmitParamInheritAttributes);
+    inheritAttributes->setHintToolTip(tr("Source attributes each particle takes, interpolated where it is born: names or "
+                                         "globs separated by spaces, ^ before one to leave it out. P, v, id, age, life, "
+                                         "dead and force belong to the particles and are never taken.")
+                                          .toStdString());
+    inheritAttributes->setDefaultValue("Cd");
+    inheritAttributes->setAnimationEnabled(false);
+    page->addKnob(inheritAttributes);
+    _inheritAttributes = inheritAttributes;
+
+    KnobDoublePtr pscale = createKnob<KnobDouble>(tr("Pscale").toStdString());
+    pscale->setName(kParticleEmitParamPscale);
+    pscale->setHintToolTip(tr("The size each particle is born with in a solver whose Space is 3D, in scene units, "
+                              "written to its pscale attribute: the viewer draws each particle's point this wide. "
+                              "A pscale taken from the source through Inherit Attributes replaces it.")
+                               .toStdString());
+    pscale->setDefaultValue(defaults.pscale);
+    pscale->setMinimum(0.);
+    pscale->setDisplayMinimum(0.);
+    pscale->setDisplayMaximum(1.);
+    page->addKnob(pscale);
+    _pscale = pscale;
+
+    KnobDoublePtr pixelPscale = createKnob<KnobDouble>(tr("Pixel Pscale").toStdString());
+    pixelPscale->setName(kParticleEmitParamPixelPscale);
+    pixelPscale->setHintToolTip(tr("The size each particle is born with in a solver whose Space is 2D, in pixels, "
+                                   "written to its pscale attribute: Particle Render draws each particle as a disc "
+                                   "of this radius. A pscale taken from the source through Inherit Attributes "
+                                   "replaces it.")
+                                    .toStdString());
+    pixelPscale->setDefaultValue(defaults.pixelPscale);
+    pixelPscale->setMinimum(0.);
+    pixelPscale->setDisplayMinimum(0.);
+    pixelPscale->setDisplayMaximum(20.);
+    page->addKnob(pixelPscale);
+    _pixelPscale = pixelPscale;
+
+    updateVisibility();
+} // ParticleEmit::initializeKnobs
+
+void
+ParticleEmit::updateVisibility()
+{
+    const KnobChoicePtr emissionType = _emissionType.lock();
+    const KnobChoicePtr volumeMode = _volumeMode.lock();
+    if (!emissionType || !volumeMode) {
+        return;
+    }
+    const bool volume = emissionType->getValue() == (int)eParticleEmitEmissionVolume;
+    const bool sdfOnly = volumeMode->getValue() == (int)eParticleEmitVolumeInsideSdf;
+
+    volumeMode->setSecret(!volume);
+    if (const KnobStringPtr volumeGrid = _volumeGrid.lock()) {
+        volumeGrid->setSecret(!volume);
+    }
+    if (const KnobDoublePtr densityScale = _densityScale.lock()) {
+        densityScale->setSecret(!volume || sdfOnly);
+    }
+    if (const KnobChoicePtr rateMode = _rateMode.lock()) {
+        rateMode->setSecret(!volume);
+    }
+    if (const KnobStringPtr densityAttribute = _densityAttribute.lock()) {
+        densityAttribute->setSecret(volume);
+    }
+}
+
+void
+ParticleEmit::onKnobsLoaded()
+{
+    updateVisibility();
+}
+
+bool
+ParticleEmit::knobChanged(KnobI* k,
+                          ValueChangedReasonEnum /*reason*/,
+                          ViewSpec /*view*/,
+                          double /*time*/,
+                          bool /*originatedFromMainThread*/)
+{
+    const KnobChoicePtr emissionType = _emissionType.lock();
+    const KnobChoicePtr volumeMode = _volumeMode.lock();
+    if ((emissionType && (k == emissionType.get())) || (volumeMode && (k == volumeMode.get()))) {
+        updateVisibility();
+
+        return true;
+    }
+
+    return false;
+}
+
+ParticleEmitParams
+ParticleEmit::readParams(double time,
+                         ViewIdx view) const
+{
+    ParticleEmitParams p;
+
+    if (const KnobChoicePtr emissionType = _emissionType.lock()) {
+        const int value = emissionType->getValueAtTime(time, 0, view);
+        p.emission = (value == (int)eParticleEmitEmissionPoints) ? eParticleEmitEmissionPoints
+            : (value == (int)eParticleEmitEmissionCurves)        ? eParticleEmitEmissionCurves
+            : (value == (int)eParticleEmitEmissionVolume)        ? eParticleEmitEmissionVolume
+                                                                 : eParticleEmitEmissionSurface;
+    }
+    if (const KnobChoicePtr volumeMode = _volumeMode.lock()) {
+        const int value = volumeMode->getValueAtTime(time, 0, view);
+        p.volumeMode = (value == (int)eParticleEmitVolumeInsideSdf) ? eParticleEmitVolumeInsideSdf
+            : (value == (int)eParticleEmitVolumeFogDensity)         ? eParticleEmitVolumeFogDensity
+                                                                    : eParticleEmitVolumeAuto;
+    }
+    if (const KnobStringPtr volumeGrid = _volumeGrid.lock()) {
+        p.volumeGrid = volumeGrid->getValueAtTime(time, 0, view);
+    }
+    if (const KnobDoublePtr densityScale = _densityScale.lock()) {
+        p.densityScale = densityScale->getValueAtTime(time, 0, view);
+    }
+    if (const KnobChoicePtr rateMode = _rateMode.lock()) {
+        p.rateMode = (rateMode->getValueAtTime(time, 0, view) == (int)eParticleEmitRatePerUnitVolume) ? eParticleEmitRatePerUnitVolume : eParticleEmitRateTotal;
+    }
+    if (const KnobStringPtr group = _group.lock()) {
+        p.group = group->getValueAtTime(time, 0, view);
+    }
+    if (const KnobDoublePtr birthRate = _birthRate.lock()) {
+        p.birthRate = birthRate->getValueAtTime(time, 0, view);
+    }
+    if (const KnobIntPtr impulseCount = _impulseCount.lock()) {
+        p.impulseCount = impulseCount->getValueAtTime(time, 0, view);
+    }
+    if (const KnobStringPtr densityAttribute = _densityAttribute.lock()) {
+        p.densityAttribute = densityAttribute->getValueAtTime(time, 0, view);
+    }
+    if (const KnobIntPtr seed = _seed.lock()) {
+        p.seed = seed->getValueAtTime(time, 0, view);
+    }
+    if (const KnobDoublePtr life = _life.lock()) {
+        p.life = life->getValueAtTime(time, 0, view);
+    }
+    if (const KnobDoublePtr lifeVariance = _lifeVariance.lock()) {
+        p.lifeVariance = lifeVariance->getValueAtTime(time, 0, view);
+    }
+    if (const KnobDoublePtr initialVelocity = _initialVelocity.lock()) {
+        for (int i = 0; i < 3; ++i) {
+            p.initialVelocity[i] = initialVelocity->getValueAtTime(time, i, view);
+        }
+    }
+    if (const KnobDoublePtr velocityVariance = _velocityVariance.lock()) {
+        for (int i = 0; i < 3; ++i) {
+            p.velocityVariance[i] = velocityVariance->getValueAtTime(time, i, view);
+        }
+    }
+    if (const KnobDoublePtr pixelInitialVelocity = _pixelInitialVelocity.lock()) {
+        for (int i = 0; i < 3; ++i) {
+            p.pixelInitialVelocity[i] = pixelInitialVelocity->getValueAtTime(time, i, view);
+        }
+    }
+    if (const KnobDoublePtr pixelVelocityVariance = _pixelVelocityVariance.lock()) {
+        for (int i = 0; i < 3; ++i) {
+            p.pixelVelocityVariance[i] = pixelVelocityVariance->getValueAtTime(time, i, view);
+        }
+    }
+    if (const KnobDoublePtr inheritVelocity = _inheritVelocity.lock()) {
+        p.inheritVelocity = inheritVelocity->getValueAtTime(time, 0, view);
+    }
+    if (const KnobStringPtr inheritAttributes = _inheritAttributes.lock()) {
+        p.inheritAttributes = inheritAttributes->getValueAtTime(time, 0, view);
+    }
+    if (const KnobDoublePtr pscale = _pscale.lock()) {
+        p.pscale = pscale->getValueAtTime(time, 0, view);
+    }
+    if (const KnobDoublePtr pixelPscale = _pixelPscale.lock()) {
+        p.pixelPscale = pixelPscale->getValueAtTime(time, 0, view);
+    }
+
+    return p;
+} // ParticleEmit::readParams
+
+FramesNeededMap
+ParticleEmit::getFramesNeeded(double time,
+                              ViewIdx view)
+{
+    FramesNeededMap frames = NativeEffectBase::getFramesNeeded(time, view);
+    FramesNeededMap::iterator source = frames.find(1);
+
+    // A substep falls between frames: the source is read at the frames on either side.
+    if (source != frames.end()) {
+        std::vector<RangeD> ranges;
+        RangeD before;
+        before.min = before.max = std::floor(time);
+        ranges.push_back(before);
+        if (std::ceil(time) != std::floor(time)) {
+            RangeD after;
+            after.min = after.max = std::ceil(time);
+            ranges.push_back(after);
+        }
+        source->second.clear();
+        source->second[view] = ranges;
+    }
+
+    return frames;
+}
+
+RenderContextReadSet
+ParticleEmit::getExtraContextReads() const
+{
+    RenderContextReadSet reads;
+
+    GeoParticleBirth::addContextReads(&reads);
+
+    return reads;
+}
+
+void
+ParticleEmit::appendNodeContentHash(ContentHasher& h) const
+{
+    // The full name tells emitters apart and names the detail attribute of the birth carry. The
+    // enclosing solver's space flattens births; ParticleLoopEnd::appendExtraHashDependents()
+    // makes this node hash again when it changes.
+    h.appendString(getFullyQualifiedName());
+    h.appendBool(ParticleLoopEnd::spaceEnclosing(getNode()) == eGeoParticleSpace2D);
+}
+
+void
+ParticleEmit::onScriptNameChanged(const std::string& /*fullyQualifiedName*/)
+{
+    if (const NodePtr node = getNode()) {
+        node->markHashDirty();
+    }
+}
+
+StatusEnum
+ParticleEmit::renderGeometry(const GeoRenderActionArgs& args,
+                             GeoDetailConstPtr* outputDetail,
+                             std::string* errorMessage)
+{
+    const ParticleEmitParams params = readParams(args.time, args.view);
+    const double before = std::floor(args.time);
+    const double after = std::ceil(args.time);
+    const GeoDetailConstPtr first = args.getInputDetail(1, before);
+    const GeoDetailConstPtr second = (after != before) ? args.getInputDetail(1, after) : first;
+    const GeoDetailConstPtr source = particleEmitInterpolate(first, second, args.time - before);
+
+    if (!source) {
+        if (errorMessage) {
+            *errorMessage = tr("ParticleEmit needs geometry on its Source input.").toStdString();
+        }
+
+        return eStatusFailed;
+    }
+
+    // Outside a particle solver a step is a frame, the frame at the time rendered.
+    const RenderContextPtr context = getCurrentRenderContext();
+    ParticleEmitStep step = GeoParticleBirth::stepFromContext(getFullyQualifiedName(), args.time, getApp() ? getApp()->getProjectFrameRate() : 0., context.get());
+    step.planar = ParticleLoopEnd::spaceEnclosing(getNode()) == eGeoParticleSpace2D;
+
+    // The render's abort info is read too, in case the birth runs off the render thread.
+    const ParallelRenderArgsPtr frameArgs = getFrameArgs();
+    const AbortableRenderInfoPtr render = frameArgs ? frameArgs->abortInfo.lock() : AbortableRenderInfoPtr();
+    const QThread* const renderThread = QThread::currentThread();
+    const std::function<bool()> isAborted = [this, render, renderThread]() {
+        return (render && render->isAborted()) || ((QThread::currentThread() == renderThread) && aborted());
+    };
+
+    ParticleEmitResult result;
+    const GeoBuildFunc birth = [&](GeoDetailBuilder& particles,
+                                   std::string* error) {
+        try {
+            return particleEmitBirth(particles, *source, params, step, &result, error, isAborted) ? eStatusOK : eStatusFailed;
+        } catch (const std::exception& e) {
+            *error = std::string("ParticleEmit: ") + e.what();
+
+            return eStatusFailed;
+        }
+    };
+    // With nothing on Particles the node starts a stream of its own.
+    const StatusEnum status = args.getInputDetail(0) ? renderGeometryFromInput(args, 0, birth, outputDetail, errorMessage)
+                                                     : renderGeometryGenerator(birth, outputDetail, errorMessage);
+    postMessage(status == eStatusOK, result);
+
+    return status;
+} // ParticleEmit::renderGeometry
+
+std::string
+ParticleEmit::beginOnSource() const
+{
+    const std::uint64_t generation = LoopEnd::getGraphGeneration();
+    {
+        std::lock_guard<std::mutex> lock(_beginWalkMutex);
+        if (_beginWalkDone && (_beginWalkGeneration == generation)) {
+            const NodePtr begin = _beginOnSource.lock();
+
+            return begin ? begin->getScriptName_mt_safe() : std::string();
+        }
+    }
+
+    NodePtr found;
+    const NodePtr node = getNode();
+    std::vector<NodePtr> pending;
+    std::set<const Node*> visited;
+    if (node) {
+        pending.push_back(node->getInput(1));
+    }
+    while (!pending.empty()) {
+        const NodePtr up = pending.back();
+        pending.pop_back();
+        if (!up || !visited.insert(up.get()).second) {
+            continue;
+        }
+        if (GeoSolverBegin::isGeoSolverBegin(up)) {
+            found = up;
+            break;
+        }
+        // A closed solver outputs its own result, not a Begin's previous frame, so its body is no
+        // part of the source; what starts it is.
+        const GeoSolverEnd* end = GeoSolverEnd::isGeoSolverEnd(up) ? dynamic_cast<const GeoSolverEnd*>(up->getEffectInstance().get()) : nullptr;
+        if (end) {
+            for (const NodePtr& begin : end->getBegins()) {
+                visited.insert(begin.get());
+                for (int i = 0; i < begin->getNInputs(); ++i) {
+                    pending.push_back(begin->getInput(i));
+                }
+            }
+            continue;
+        }
+        // getInput() already steps through pass-through Groups and their Inputs; a Group that
+        // renders itself is entered at its Output too.
+        if (NodeGroup* group = up->isEffectGroup()) {
+            pending.push_back(group->getOutputNodeInput(false));
+        }
+        for (int i = 0; i < up->getNInputs(); ++i) {
+            pending.push_back(up->getInput(i));
+        }
+    }
+
+    std::lock_guard<std::mutex> lock(_beginWalkMutex);
+    _beginWalkDone = true;
+    _beginWalkGeneration = generation;
+    _beginOnSource = found;
+
+    return found ? found->getScriptName_mt_safe() : std::string();
+} // ParticleEmit::beginOnSource
+
+void
+ParticleEmit::postMessage(bool born,
+                          const ParticleEmitResult& result)
+{
+    // A failed birth keeps only the Source warning: a Begin on Source is the likeliest cause.
+    const std::string info = born ? result.info : std::string();
+    std::string warning = born ? result.warning : std::string();
+    const std::string begin = beginOnSource();
+    if (!begin.empty()) {
+        const std::string reaches = tr("ParticleEmit: Source reaches %1, which outputs the particles of the frame before, so "
+                                       "they become the geometry particles are born from. Connect the emitter geometry "
+                                       "directly to Source.")
+                                        .arg(QString::fromStdString(begin))
+                                        .toStdString();
+        warning = warning.empty() ? reaches : reaches + "\n" + warning;
+    }
+    if (!warning.empty()) {
+        if (!info.empty()) {
+            warning += "\n" + info;
+        }
+        setPersistentMessage(eMessageTypeWarning, warning);
+    } else if (!info.empty()) {
+        setPersistentMessage(eMessageTypeInfo, info);
+    } else {
+        clearPersistentMessage(false);
+    }
+}
+
+bool
+ParticleEmit::gpuEmit(GeoDetailBuilder& particles,
+                      const ParticleGpuEmitArgs& args,
+                      std::string* error)
+{
+    const ParticleEmitParams params = readParams(args.time, args.view);
+    const double before = std::floor(args.time);
+    const double after = std::ceil(args.time);
+    const EffectInstancePtr input = getInput(1);
+    const auto evaluate = [&](double t,
+                              GeoDetailConstPtr* detail) {
+        if (!input || !input->producesGeometryData()) {
+            return true;
+        }
+        std::string inputError;
+        const RenderRoIRetCode code = input->evaluateGeometry(EvaluateGeometryArgs(t, args.view, args.byPassCache, args.context), detail, &inputError);
+        if (code != eRenderRoIRetCodeOk) {
+            *error = (code == eRenderRoIRetCodeAborted) ? std::string("aborted") : inputError;
+
+            return false;
+        }
+
+        return true;
+    };
+    GeoDetailConstPtr first;
+    GeoDetailConstPtr second;
+    if (!evaluate(before, &first)) {
+        return false;
+    }
+    if (after == before) {
+        second = first;
+    } else if (!evaluate(after, &second)) {
+        return false;
+    }
+    const GeoDetailConstPtr source = particleEmitInterpolate(first, second, args.time - before);
+    if (!source) {
+        *error = tr("ParticleEmit needs geometry on its Source input.").toStdString();
+
+        return false;
+    }
+    if (args.aborted && args.aborted()) {
+        *error = "aborted";
+
+        return false;
+    }
+
+    ParticleEmitStep step = GeoParticleBirth::stepFromContext(getFullyQualifiedName(), args.time, getApp() ? getApp()->getProjectFrameRate() : 0., args.context.get());
+    step.planar = ParticleLoopEnd::spaceEnclosing(getNode()) == eGeoParticleSpace2D;
+    ParticleEmitResult result;
+    bool born = false;
+    try {
+        born = particleEmitBirth(particles, *source, params, step, &result, error, args.aborted);
+    } catch (const std::exception& e) {
+        *error = std::string("ParticleEmit: ") + e.what();
+    }
+    postMessage(born, result);
+
+    return born;
+} // ParticleEmit::gpuEmit
+
+NATRON_NAMESPACE_EXIT

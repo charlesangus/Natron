@@ -1,16 +1,16 @@
-"""A particle fountain in the GUI: PopSource inside a particle solver block, gravity from a GeoWrangle,
+"""A particle fountain in the GUI: ParticleEmit inside a particle solver block, gravity from a GeoWrangle,
 GeoToUSD and the 3D view.
 
-Graph: an empty point stream -> ParticleSolverBegin (Prev Frame) -> PopSource (Source: a raised grid)
--> GeoWrangle (v@force = {0, -9.8, 0}) -> ParticleSolverEnd -> GeoToUSD -> Viewer1. The block's two
-ends are made by app.createLoopPair("ParticleSolver"). The grid emits BIRTH_RATE particles a second
+Graph: an empty point stream -> ParticleLoopBegin -> ParticleEmit (Source: a raised grid)
+-> GeoWrangle (v@force = {0, -9.8, 0}) -> ParticleLoopEnd -> GeoToUSD -> Viewer1. The block's two
+ends and its ParticleEmit are made by app.createLoopPair("ParticleLoop", None, grid). The grid emits BIRTH_RATE particles a second
 upwards with a spread, each living about LIFE seconds, so by frame 48 early particles have died.
 The stage is read by flattening the GeoToUSD to a .usda through a probe USDWrite and opening it
 with pxr.
 
 Checks:
-  - pair: createLoopPair("ParticleSolver") returns a ParticleSolverBegin and a ParticleSolverEnd,
-    the begin feeding the end;
+  - pair: createLoopPair("ParticleLoop", None, grid) returns a ParticleLoopBegin, a ParticleLoopEnd
+    and a ParticleEmit, the begin feeding the emitter, whose Source is the grid;
   - playback: the timeline steps through frames 1 to LAST_FRAME, each shown in the scene view with
     no error; frames EARLY_FRAME and LAST_FRAME are screenshot;
   - frame 48 stage: a Points prim holds more than 0 points and fewer than the particles born by
@@ -46,14 +46,13 @@ VELOCITY_VARIANCE = (1.5, 1.5, 1.5)
 GRID_HEIGHT = 0.5
 GRAVITY = "v@force = {0, -9.8, 0}; f@pscale = 0.04;"
 EMPTY_STREAM = "int r = removepoint(0, @ptnum);"
-# GeoPrimitive's Type, GeoWrangle's Run Over, ParticleSolverBegin's Method.
+# GeoPrimitive's Type, GeoWrangle's Run Over, ParticleLoopBegin's Method.
 SHAPE_GRID = 1
 SHAPE_CUBE = 2
 RUN_OVER_POINTS = 0
-METHOD_PREV_FRAME = 0
-PAIR_KIND = "ParticleSolver"
-BEGIN_ID = "ParticleSolverBegin"
-END_ID = "ParticleSolverEnd"
+PAIR_KIND = "ParticleLoop"
+BEGIN_ID = "ParticleLoopBegin"
+END_ID = "ParticleLoopEnd"
 
 try:
     from PySide6.QtCore import QPoint, Qt
@@ -129,17 +128,13 @@ try:
     param(clear, "runOver").setValue(RUN_OVER_POINTS)
     param(clear, "snippet").setValue(EMPTY_STREAM)
 
-    pair = app.createLoopPair(PAIR_KIND)
-    require(len(pair) == 2, "createLoopPair(%r) returns two nodes (%d)" % (PAIR_KIND, len(pair)))
-    begin, end = pair
+    pair = app.createLoopPair(PAIR_KIND, None, raise_grid)
+    require(len(pair) == 3, "createLoopPair(%r) returns the begin, the end and the emitter (%d)" % (PAIR_KIND, len(pair)))
+    begin, end, source = pair
     begin.setPosition(0, 200)
+    source.setPosition(0, 300)
     end.setPosition(0, 500)
-    require(begin.connectInput(0, clear), "connect the empty stream into the ParticleSolverBegin")
-    param(begin, "method").setValue(METHOD_PREV_FRAME)
-
-    source = make("PopSource", 0, 300)
-    require(source.connectInput(0, begin), "connect the ParticleSolverBegin into the PopSource's Particles input")
-    require(source.connectInput(1, raise_grid), "connect the raised grid into the PopSource's Source input")
+    require(begin.connectInput(0, clear), "connect the empty stream into the ParticleLoopBegin")
     param(source, "birthRate").setValue(BIRTH_RATE)
     param(source, "life").setValue(LIFE)
     param(source, "lifeVariance").setValue(LIFE_VARIANCE)
@@ -147,14 +142,14 @@ try:
     param(source, "velocityVariance").set(*VELOCITY_VARIANCE)
 
     gravity = make("GeoWrangle", 0, 400)
-    require(gravity.connectInput(0, source), "connect the PopSource into the gravity wrangle")
+    require(gravity.connectInput(0, source), "connect the ParticleEmit into the gravity wrangle")
     param(gravity, "runOver").setValue(RUN_OVER_POINTS)
     param(gravity, "snippet").setValue(GRAVITY)
     end.disconnectInput(0)
-    require(end.connectInput(0, gravity), "connect the gravity wrangle into the ParticleSolverEnd")
+    require(end.connectInput(0, gravity), "connect the gravity wrangle into the ParticleLoopEnd")
 
     to_usd = make("GeoToUSD", 0, 600)
-    require(to_usd.connectInput(0, end), "connect the ParticleSolverEnd into the GeoToUSD")
+    require(to_usd.connectInput(0, end), "connect the ParticleLoopEnd into the GeoToUSD")
 
     viewer = app.getNode("Viewer1")
     if viewer is None:
@@ -249,7 +244,7 @@ try:
             g.centerOn(200, 350)
 
     def born_by(frame):
-        """The particles PopSource has birthed by frame: Birth Rate times the seconds since the first frame."""
+        """The particles ParticleEmit has birthed by frame: Birth Rate times the seconds since the first frame."""
         return BIRTH_RATE * (frame - 1) / fps
 
     def check_stage(frame, label):
@@ -268,7 +263,9 @@ try:
         check(begin.getPluginID() == BEGIN_ID and end.getPluginID() == END_ID,
               "createLoopPair(%r) gives [%s, %s] (got %s, %s)" % (PAIR_KIND, BEGIN_ID, END_ID,
                                                               begin.getPluginID(), end.getPluginID()))
-        check(source.getPluginID().endswith("PopSource"), "the body holds a PopSource")
+        check(source.getPluginID().endswith("ParticleEmit"), "the body holds a ParticleEmit")
+        check(input_name(source, 0) == begin.getScriptName(), "the ParticleLoopBegin feeds the ParticleEmit")
+        check(input_name(source, 1) == raise_grid.getScriptName(), "the raised grid is the ParticleEmit's Source")
 
         section("playback")
         require(viewer.connectInput(0, to_usd), "connect the Viewer to the GeoToUSD")

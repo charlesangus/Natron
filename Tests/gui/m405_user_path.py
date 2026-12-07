@@ -1,24 +1,25 @@
-"""The particle solver as a user first builds it, on every default, viewed straight from the solver.
+"""The particle loop as a user first builds it, on every default, viewed straight from its ParticleLoopEnd.
 
-Graph: app.createLoopPair("ParticleSolver") with nothing into its ParticleSolverBegin; a PopSource
-(Emission Type Points, every other control on its default) fed the default GeoPrimitive grid on its
-Source input; a PopForce on its defaults; ParticleSolverEnd; Viewer1 connected straight to the
-ParticleSolverEnd. The scene view keeps its default camera: nothing frames it.
+Graph: app.createLoopPair("ParticleLoop", None, grid) builds ParticleLoop1Begin with nothing into it,
+a ParticleEmit (Emission Type Points, every other control on its default) fed the default
+GeoPrimitive grid on its Source input, and ParticleLoop1End; a ParticleForce on its defaults goes
+between the emitter and the End; Viewer1 is connected straight to the ParticleLoopEnd. The scene view keeps its default camera: nothing frames it.
 
 The scene view publishes no count of the points it draws, so what it draws is measured in pixels:
 the pixels of the scene view's area unlike its most common colour, less those of frame 1, when no
 particle is born yet.
 
 Checks:
+  - build: the pair is named ParticleLoop1Begin and ParticleLoop1End, and the emitter sits between them;
   - playback: frames 1 to LAST_FRAME are each shown in the scene view with no error;
-  - frame 48: the ParticleSolverEnd's stream, flattened through a probe GeoToUSD and USDWrite, holds
+  - frame 48: the ParticleLoopEnd's stream, flattened through a probe GeoToUSD and USDWrite, holds
     points, and the scene view draws clearly more than at frame 1;
-  - a body node: with frames 1 to 48 kept by the solver, the viewer moved to the PopForce at frame
+  - a body node: with frames 1 to 48 kept by the loop, the viewer moved to the ParticleForce at frame
     SECOND_FRAME draws the simulation state there, not one frame of births: about what the
-    ParticleSolverEnd drew at that frame, and far more than it drew at frame 2, when one frame of
+    ParticleLoopEnd drew at that frame, and far more than it drew at frame 2, when one frame of
     particles had been born.
 Screenshots: m405-user-path-frame1.png, m405-user-path-frame48.png and
-m405-user-path-popforce24.png in $NATRON_GUI_TEST_OUT.
+m405-user-path-particleforce24.png in $NATRON_GUI_TEST_OUT.
 
 Usage: Tests/gui/run-gui-test.sh Tests/gui/m405_user_path.py
 """
@@ -35,15 +36,15 @@ STARTUP_TIMEOUT_S = 60.0
 SETTLE_MS = 700
 LAST_FRAME = 48
 SECOND_FRAME = 24
-# GeoPrimitive's Type and PopSource's Emission Type.
+# GeoPrimitive's Type and ParticleEmit's Emission Type.
 SHAPE_GRID = 1
 EMISSION_POINTS = 0
-PAIR_KIND = "ParticleSolver"
+PAIR_KIND = "ParticleLoop"
 # A pixel this far from the background colour, in any channel, is drawn.
 COLOUR_TOLERANCE = 24
 # Fewer pixels than this over frame 1's is not clearly more.
 CLEARLY_MORE_PIXELS = 100
-# The body node's drawing against the ParticleSolverEnd's at the same frame, and against frame 2's.
+# The body node's drawing against the ParticleLoopEnd's at the same frame, and against frame 2's.
 SAME_FRAME_SHARE = 0.5
 ONE_FRAME_FACTOR = 3.0
 
@@ -124,21 +125,22 @@ try:
     grid = make("GeoPrimitive", 300, 0)
     param(grid, "type").setValue(SHAPE_GRID)
 
-    pair = app.createLoopPair(PAIR_KIND)
-    require(len(pair) == 2, "createLoopPair(%r) returns two nodes (%d)" % (PAIR_KIND, len(pair)))
-    begin, end = pair
+    pair = app.createLoopPair(PAIR_KIND, None, grid)
+    require(len(pair) == 3, "createLoopPair(%r) returns the begin, the end and the emitter (%d)" % (PAIR_KIND, len(pair)))
+    begin, end, source = pair
+    check(begin.getScriptName() == "ParticleLoop1Begin" and end.getScriptName() == "ParticleLoop1End",
+          "createLoopPair names the pair ParticleLoop1Begin and ParticleLoop1End (%s, %s)"
+          % (begin.getScriptName(), end.getScriptName()))
+    require(source.getPluginID().endswith("ParticleEmit"), "createLoopPair builds a ParticleEmit (%s)" % source.getPluginID())
     begin.setPosition(0, 0)
+    source.setPosition(0, 150)
     end.setPosition(0, 400)
-
-    source = make("PopSource", 0, 150)
     param(source, "emissionType").setValue(EMISSION_POINTS)
-    require(source.connectInput(0, begin), "connect the ParticleSolverBegin into the PopSource's Particles input")
-    require(source.connectInput(1, grid), "connect the grid into the PopSource's Source input")
 
-    force = make("PopForce", 0, 270)
-    require(force.connectInput(0, source), "connect the PopSource into the PopForce")
+    force = make("ParticleForce", 0, 270)
+    require(force.connectInput(0, source), "connect the ParticleEmit into the ParticleForce")
     end.disconnectInput(0)
-    require(end.connectInput(0, force), "connect the PopForce into the ParticleSolverEnd")
+    require(end.connectInput(0, force), "connect the ParticleForce into the ParticleLoopEnd")
 
     viewer = app.getNode("Viewer1")
     if viewer is None:
@@ -165,9 +167,9 @@ try:
         yield ("until", scene_drawn, POLL_TIMEOUT_S)
 
     def end_points(frame):
-        """The points of the ParticleSolverEnd's stream at frame, flattened to a .usda through a probe."""
+        """The points of the ParticleLoopEnd's stream at frame, flattened to a .usda through a probe."""
         to_usd = make("GeoToUSD", 300, 500)
-        require(to_usd.connectInput(0, end), "connect the ParticleSolverEnd into the probe GeoToUSD")
+        require(to_usd.connectInput(0, end), "connect the ParticleLoopEnd into the probe GeoToUSD")
         probe = make("USDWrite", 300, 600)
         require(probe.connectInput(0, to_usd), "connect the probe writer to the GeoToUSD")
         path = os.path.join(work_dir, "user-path%d.usda" % frame)
@@ -177,7 +179,7 @@ try:
         probe.getParam("exportMode").setValue(1)  # flattened
         app.renderBlocking(probe, frame, frame)
         stage = Usd.Stage.Open(path) if os.path.isfile(path) else None
-        require(stage is not None, "the probe flattens the ParticleSolverEnd to a stage at frame %d" % frame)
+        require(stage is not None, "the probe flattens the ParticleLoopEnd to a stage at frame %d" % frame)
         for prim in stage.Traverse():
             if prim.IsA(UsdGeom.Points):
                 return len(UsdGeom.Points(prim).GetPointsAttr().Get() or [])
@@ -185,18 +187,18 @@ try:
 
     def steps():
         section("playback")
-        require(viewer.connectInput(0, end), "connect the Viewer to the ParticleSolverEnd")
+        require(viewer.connectInput(0, end), "connect the Viewer to the ParticleLoopEnd")
         ok = yield ("until", lambda: view() is not None, STARTUP_TIMEOUT_S)
         require(ok, "the scene view is up")
         drawn = {}
         for frame in range(1, LAST_FRAME + 1):
-            yield from show(frame, "ParticleSolverEnd")
+            yield from show(frame, "ParticleLoopEnd")
             if frame in (1, 2, SECOND_FRAME, LAST_FRAME):
                 yield from settle()
                 drawn[frame] = drawn_pixels()
                 if frame in (1, LAST_FRAME):
                     shot("m405-user-path-frame%d.png" % frame)
-        report("NOTE ParticleSolverEnd drawn pixels by frame: %r" % (drawn,))
+        report("NOTE ParticleLoopEnd drawn pixels by frame: %r" % (drawn,))
 
         section("frame 48")
         more = {f: drawn[f] - drawn[1] for f in drawn}
@@ -205,24 +207,24 @@ try:
 
         section("a body node")
         viewer.disconnectInput(0)
-        require(viewer.connectInput(0, force), "connect the Viewer to the PopForce")
-        yield from show(SECOND_FRAME, "PopForce")
+        require(viewer.connectInput(0, force), "connect the Viewer to the ParticleForce")
+        yield from show(SECOND_FRAME, "ParticleForce")
         yield from settle()
         body = drawn_pixels() - drawn[1]
-        shot("m405-user-path-popforce%d.png" % SECOND_FRAME)
-        report("NOTE PopForce at frame %d: %d pixels over frame 1; ParticleSolverEnd: %d there, %d at frame 2"
+        shot("m405-user-path-particleforce%d.png" % SECOND_FRAME)
+        report("NOTE ParticleForce at frame %d: %d pixels over frame 1; ParticleLoopEnd: %d there, %d at frame 2"
                % (SECOND_FRAME, body, more[SECOND_FRAME], more[2]))
         check(body >= SAME_FRAME_SHARE * more[SECOND_FRAME],
-              "the PopForce at frame %d draws about what the ParticleSolverEnd drew there (%d against %d pixels)"
+              "the ParticleForce at frame %d draws about what the ParticleLoopEnd drew there (%d against %d pixels)"
               % (SECOND_FRAME, body, more[SECOND_FRAME]))
         check(body > ONE_FRAME_FACTOR * max(more[2], 1),
-              "the PopForce at frame %d draws far more than one frame of births (%d against %d pixels at frame 2)"
+              "the ParticleForce at frame %d draws far more than one frame of births (%d against %d pixels at frame 2)"
               % (SECOND_FRAME, body, more[2]))
 
-        section("ParticleSolverEnd stream")
+        section("ParticleLoopEnd stream")
         n = end_points(LAST_FRAME)
         report("NOTE frame %d: %d points" % (LAST_FRAME, n))
-        check(n > 0, "frame %d: the ParticleSolverEnd's stream holds particles (%d)" % (LAST_FRAME, n))
+        check(n > 0, "frame %d: the ParticleLoopEnd's stream holds particles (%d)" % (LAST_FRAME, n))
 
     run(steps())
 except Exception:

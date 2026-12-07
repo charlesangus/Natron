@@ -42,8 +42,11 @@ import sys
 import tempfile
 import time
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-REPO = os.path.dirname(os.path.dirname(HERE))
+# Natron runs a script without defining __file__, so inside it the root comes from the environment.
+if "__file__" in globals():
+    REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+else:
+    REPO = os.environ.get("NATRON_GUI_TEST_ROOT", "")
 RESULT_NAME = "drag_result.json"
 
 # Seconds: process startup, then the first scene and one step per size, guessed for software GL.
@@ -136,7 +139,7 @@ def launch(app_run, size, args, out_dir, home, timeout_s):
             "DISPLAY": display, "LIBGL_ALWAYS_SOFTWARE": "1", "NATRON_GUI_TEST_ROOT": REPO,
             "NATRON_GUI_TEST_OUT": out_dir, "GUI_TEST_SCREEN_SIZE": "1920x1080", "NATRON_GUI_TEST_NODES": "1",
             "BENCH_GEO_SIZE": size, "BENCH_GEO_REPS": str(args.reps), "BENCH_GEO_STEPS": str(args.steps),
-            "BENCH_GEO_FIRST_TIMEOUT_S": str(int(min(600, timeout_s))), "BENCH_GEO_STEP_TIMEOUT_S": str(args.step_timeout),
+            "BENCH_GEO_FIRST_TIMEOUT_S": str(int(max(30, min(600, timeout_s - STARTUP_S - 30)))), "BENCH_GEO_STEP_TIMEOUT_S": str(args.step_timeout),
         })
         env.pop("WAYLAND_DISPLAY", None)
         result_path = os.path.join(out_dir, RESULT_NAME)
@@ -149,7 +152,13 @@ def launch(app_run, size, args, out_dir, home, timeout_s):
             except OSError as e:
                 return {"error": str(e)}
         if not os.path.exists(result_path):
-            return {"error": "no result (see %s)" % os.path.join(out_dir, "natron.log")}
+            why = ""
+            results_path = os.path.join(out_dir, "results.txt")
+            if os.path.exists(results_path):
+                with open(results_path) as f:
+                    fails = [line.strip() for line in f if "FAIL" in line]
+                why = ": " + "; ".join(fails[:3])[:300] if fails else ""
+            return {"error": "no result%s (see %s)" % (why, os.path.join(out_dir, "natron.log"))}
         with open(result_path) as f:
             return json.load(f)
     finally:

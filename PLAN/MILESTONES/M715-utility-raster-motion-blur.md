@@ -191,10 +191,21 @@ Survey: `.local/tmp/m715-fast-motion-blur-options.md`. Per-pass cost looks like 
   - approach: draw K samples into K visibility layers (12 B × K per pixel) and accumulate them in one dispatch; pick K against the VRAM budget, falling back to K=1.
   - verify: output identical to K=1; per-pass GPU time drops in the bench; the VRAM fallback is tested.
   - size: L
-- [ ] M715.P7.T5 — Hardware texture samplers with mips (held until P7.T2's numbers; option chosen by the user then)
-  - files: `Kernels/Texture.slang` (software trilinear over `Float4Table`, 23-72), texture upload in `Engine/Gpu` and the Utility texture tables, `Kernels/Project3D.slang`, affected goldens
-  - approach: upload textures as sampled images with mips and sample through hardware samplers in every mode; keep footprint/LOD behaviour equivalent. Rounding-only golden diffs are re-recorded.
-  - verify: texture tests and projection tests pass (re-recorded goldens with rounding-only diffs); texture cost drops in the bench.
+- [ ] ~~M715.P7.T5 — Hardware texture samplers with mips~~ (cancelled 2026-12-06 by the user's choice after P7.T2: cheap wins plus a half-float table instead, P7.T8-P7.T10)
+- [ ] M715.P7.T8 — Animated textures load in parallel, with a fast convert
+  - files: `Engine/Nodes/Scene/Utility/UtilityTextures.cpp` (`loadImage`; convert loop ~269-289), `UtilityTexturePool` acquire, `Engine/Nodes/Scene/LiveTextureStore.cpp` (live plate render/export), the shade-table build that requests textures
+  - approach: decode, convert and mip the textures a frame needs concurrently, one task per texture on the existing thread pool, instead of one after another. Make convert vectorised and skip it entirely when the source is already linear float RGBA. Check whether live plates can render concurrently or overlap the previous frame's GPU work without breaking cancel.
+  - verify: the converted texels match the current output exactly; with three animated 4K plates the profile shows the texture stages overlapping and the per-frame texture time well below the 2.2 s sum; a stop during texture loading returns quickly.
+  - size: L
+- [ ] M715.P7.T9 — Mips on the GPU, persistent staging and per-texture re-upload
+  - files: `Engine/Nodes/Scene/Utility/Wavefront.cpp` (`buildTexels` ~1223-1262), `WavefrontGpu.cpp` (`uploadChunked` ~1172-1229), the texel table layout, a mip-generation compute kernel
+  - approach: upload only base levels and build mips with a compute kernel into the table; keep a persistent staging buffer and stream chunks without waiting after each one; when only some textures changed, update just their table ranges instead of repacking and re-uploading the whole table. Respect the VRAM budget, and keep cancel fast.
+  - verify: the table contents match the CPU-built table (mips within rounding); host upload time drops (target ≥ 8 GB/s effective); a frame where one of three plates changes re-uploads only that plate.
+  - size: L
+- [ ] M715.P7.T10 — Half-float texel table
+  - files: the texel table format (`Float4Table` producers in `Wavefront.cpp`, `Kernels/Texture.slang` reads), the CPU renderer's C++ build of the same kernels, goldens
+  - approach: store texels as half-float RGBA, halving pack, upload and VRAM; reads convert to float in the kernel. Keep float storage where a texture needs it (HDR values over half range, data textures), chosen per texture.
+  - verify: texture and projection tests pass with re-recorded goldens whose diffs are rounding only; pack and upload time and table VRAM about halve in the bench.
   - size: L
 - [ ] M715.P7.T6 — Opt-in fast approximate motion blur: a few real steps plus a depth-aware gap fill
   - files: Natron Utility render settings (`UtilityRenderDelegate.{h,cpp}`, the USDRenderSettings knobs that mirror them), a new reconstruction kernel, `WavefrontGpu.cpp`
@@ -214,6 +225,7 @@ Survey: `.local/tmp/m715-fast-motion-blur-options.md`. Per-pass cost looks like 
 - Answered 2026-12-05 by the user's decision to drop the stochastic path (see Decisions): the MSAA-free variant, the frame-level fallback and the knob question no longer apply.
 
 ## Decisions
+- 2026-12-06 (user, after P7.T2): textures: the cheap wins plus a half-float table. These are parallel loading and fast convert (P7.T8); GPU mips, persistent staging and per-texture re-upload (P7.T9); and half-float texels (P7.T10). Bindless hardware samplers (P7.T5) are cancelled, since sampling maths is about 5 ms of a 32-pass frame.
 - 2026-12-06 (P7.T2, RTX 4060 Ti, 1080p, `.local/vast/runs/cloud-gpu-20261206T231816Z`; analysis `.local/tmp/m715-p7t2-results.md`):
   - P7.T3 is a GO. On the production device film, a pass costs raster 1.63 ms, shade 1.18 ms and film_accumulate 1.16 ms. The constant-colour Project3D switch takes only 0.17 ms off shade, so the shading maths is about 4% of a pass and memory traffic is the rest (about 300 B per pixel per pass).
   - Correction to the P6.T4 entries: their "shading dominates" came from the gtest bench's compute time, which is about 97% unattributed (host-film readback). Production is 2.45 ms per pass.

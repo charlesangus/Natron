@@ -258,15 +258,17 @@ try:
         check(str(samples.getLabel()) == "Raster Samples", "the Raster Samples label matches its script name (%r)" % samples.getLabel())
         lowered = [o.lower() for o in options(mode)]
         check(lowered == ["ray", "raster"], "Render Mode offers Ray and Raster (%r)" % options(mode))
-        if "ray" in lowered:
-            check(mode.getDefaultValue() == lowered.index("ray"), "Render Mode defaults to Ray (%r)" % mode.getDefaultValue())
-            check(mode.get() == lowered.index("ray"), "Render Mode starts on Ray (%r)" % mode.get())
+        if "raster" in lowered:
+            check(mode.getDefaultValue() == lowered.index("raster"), "Render Mode defaults to Raster (%r)" % mode.getDefaultValue())
+            check(mode.get() == lowered.index("raster"), "Render Mode starts on Raster (%r)" % mode.get())
         check(samples.getDefaultValue() == DEFAULT_RASTER_SAMPLES, "Raster Samples defaults to %d (%r)" % (DEFAULT_RASTER_SAMPLES, samples.getDefaultValue()))
         check(samples.getMinimum() == MIN_RASTER_SAMPLES, "Raster Samples has a minimum of %d (%r)" % (MIN_RASTER_SAMPLES, samples.getMinimum()))
         check(samples.getDisplayMaximum(0) == DISPLAY_MAX_RASTER_SAMPLES,
               "Raster Samples has a display maximum of %d (%r)" % (DISPLAY_MAX_RASTER_SAMPLES, samples.getDisplayMaximum(0)))
 
         section("ray")
+        require(choose(mode, "Ray"), "Render Mode switches to Ray")
+        yield ("sleep", SETTLE_MS)
         check(not samples_shown(samples), "Raster Samples is hidden or disabled in Ray (visible %r, enabled %r)"
               % (samples.getIsVisible(), samples.getIsEnabled()))
         result, messages = render_to_png("m514-ray")

@@ -55,7 +55,7 @@ make()
     renderMode.key = kUtilitySettingRenderMode;
     renderMode.name = "renderMode";
     renderMode.tooltip = "How the camera finds what each pixel sees. Ray traces a ray through every sample. Raster draws the frame Raster Samples times on the GPU, each pass at one sub-pixel offset and one moment of the shutter, and traces only the shading, shadows, reflections and refractions from there; it is faster on simple scenes, most of all with motion blur. Raster needs the GPU and the Camera projection: on the CPU, on a GPU that cannot draw it, or with another projection the frame renders as Ray, with a warning.";
-    renderMode.defaultValue = VtValue(TfToken(kUtilityRenderModeRay));
+    renderMode.defaultValue = VtValue(TfToken(kUtilityRenderModeRaster));
     renderMode.choices = { { "ray", "Ray", VtValue(TfToken(kUtilityRenderModeRay)) }, { "raster", "Raster", VtValue(TfToken(kUtilityRenderModeRaster)) } };
     c.settings.push_back(renderMode);
 
@@ -141,7 +141,7 @@ make()
     reflectionDepth.key = kUtilitySettingReflectionDepth;
     reflectionDepth.name = "reflectionDepth";
     reflectionDepth.tooltip = "How many reflections a ray from the camera takes, Max Ray Depth permitting. 1 shows what a surface reflects, 2 also what the reflection reflects. At 0 surfaces reflect only the lights, and dome lights as highlights.";
-    reflectionDepth.defaultValue = VtValue(static_cast<int>(kWavefrontDefaultReflectionDepth));
+    reflectionDepth.defaultValue = VtValue(0);
     reflectionDepth.hasRange = true;
     reflectionDepth.minimum = 0;
     reflectionDepth.displayMaximum = 8;
@@ -152,7 +152,7 @@ make()
     refractionDepth.key = kUtilitySettingRefractionDepth;
     refractionDepth.name = "refractionDepth";
     refractionDepth.tooltip = "How many refractions a ray from the camera takes through surfaces with an opacity below 1 and an ior other than 1, Max Ray Depth permitting; a total internal reflection counts as one. Going into a solid and out again takes 2. Light through surfaces with an ior of 1 goes on straight and counts against Max Ray Depth only. Each face is an interface on its own: which way its normal points, from its winding, decides which side is inside, so a closed solid needs its faces pointing outward.";
-    refractionDepth.defaultValue = VtValue(static_cast<int>(kWavefrontDefaultRefractionDepth));
+    refractionDepth.defaultValue = VtValue(0);
     refractionDepth.hasRange = true;
     refractionDepth.minimum = 0;
     refractionDepth.displayMaximum = 8;

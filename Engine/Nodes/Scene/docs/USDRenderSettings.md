@@ -99,7 +99,7 @@ with no settings says only that.
 ### Natron Utility
 
 - Device: Auto, GPU or CPU (see USDRender).
-- Render Mode: Ray (the default) or Raster, how the camera finds what each
+- Render Mode: Ray or Raster (the default), how the camera finds what each
   pixel sees (see USDRender). Raster Samples (32), shown only in Raster, is
   how many passes Raster draws a frame in. Each pass is one sample of every
   pixel at one sub-pixel offset and one moment of the shutter, so a low value
@@ -110,8 +110,8 @@ with no settings says only that.
 - Sampling: Pixel Samples (3, a 3 by 3 grid a pixel), Pixel Filter, Filter
   Width and Seed.
 - Ray depths: Max Cutouts, the surfaces a ray passes through before it gives
-  up, and Max Ray Depth, Reflection Depth and Refraction Depth, how far rays go
-  on past the first surface they meet.
+  up, and Max Ray Depth (10), Reflection Depth (0) and Refraction Depth (0),
+  how far rays go on past the first surface they meet.
 - Motion blur: Override Shutter, Shutter, Shutter Offset, Shutter Custom Offset
   and Shutter Segments, and Camera Motion Blur, Transform Motion Blur and
   Deformation Motion Blur to turn each kind of motion off.

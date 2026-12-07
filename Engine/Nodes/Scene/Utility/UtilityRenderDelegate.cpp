@@ -888,7 +888,7 @@ UtilityRenderDelegate::settingDescriptors()
 {
     return {
         HdRenderSettingDescriptor { "Device", TfToken(kUtilitySettingDevice), VtValue(TfToken(kUtilityDeviceAuto)) },
-        HdRenderSettingDescriptor { "Render Mode", TfToken(kUtilitySettingRenderMode), VtValue(TfToken(kUtilityRenderModeRay)) },
+        HdRenderSettingDescriptor { "Render Mode", TfToken(kUtilitySettingRenderMode), VtValue(TfToken(kUtilityRenderModeRaster)) },
         HdRenderSettingDescriptor { "Raster Samples", TfToken(kUtilitySettingRasterSamples), VtValue(int(kWavefrontDefaultRasterSamples)) },
         HdRenderSettingDescriptor { "Pixel Samples", TfToken(kUtilitySettingPixelSamples), VtValue(int(kUtilityDefaultPixelSamples)) },
         HdRenderSettingDescriptor { "Pixel Filter", TfToken(kUtilitySettingPixelFilter), VtValue(TfToken(kUtilityFilterBlackmanHarris)) },

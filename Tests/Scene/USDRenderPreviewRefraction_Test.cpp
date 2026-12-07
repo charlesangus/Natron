@@ -850,6 +850,7 @@ protected:
         settings[kUtilitySettingDevice] = PXR_NS::VtValue(PXR_NS::TfToken(kUtilityDeviceCpu));
         settings[kUtilitySettingPixelSamples] = PXR_NS::VtValue(pixelSamples());
         settings[kUtilitySettingSubdivLevel] = PXR_NS::VtValue(0);
+        settings[kUtilitySettingRenderMode] = PXR_NS::VtValue(PXR_NS::TfToken(kUtilityRenderModeRay));
         settings[kUtilitySettingMaxRayDepth] = PXR_NS::VtValue(4);
         settings[kUtilitySettingRefractionDepth] = PXR_NS::VtValue(4);
         HydraRender::setRendererSettings(kRenderDelegateUtilityId, settings);

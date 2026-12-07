@@ -50,6 +50,7 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/Geo/GeoAttribute.h"
 #include "Engine/Geo/GeoImageSampler.h"
+#include "Engine/Geo/GeoParticles.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/Image.h"
 #include "Engine/ImageLayerDesc.h"

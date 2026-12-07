@@ -554,14 +554,65 @@ public:
     void noteAuthoredGeometry(const Table& table)
     {
         const MtlxNode& source = e.source();
+        const bool normalMapped = bindNormalMap();
         for (const MtlxMoonRaySurfaceInput& row : table) {
             if ((row.conversion != Conversion::Dropped) || row.approximate) {
+                continue;
+            }
+            if (normalMapped && std::string(row.input) == "normal") {
                 continue;
             }
             if (source.connections.count(row.input) && !source.defaulted.count(row.input)) {
                 e.approximate(row.input);
             }
         }
+    }
+
+    // MoonRay's shading normal is a NormalMap scene object bound to input_normal, which a Map
+    // cannot stand in for, so a normalmap node feeding the normal input hands its colour to an
+    // RgbToNormalMap instead. Returns whether the normal input was taken that way.
+    bool bindNormalMap()
+    {
+        const MtlxNode& source = e.source();
+        const auto connection = source.connections.find("normal");
+        if (connection == source.connections.end() || source.defaulted.count("normal")) {
+            return false;
+        }
+        const MtlxNode* map = e.nativeNode(connection->second.node);
+        if (!map || map->nodeDef.compare(0, 13, "ND_normalmap_") != 0) {
+            return false;
+        }
+        MtlxNode converter;
+        converter.nodeDef = "RgbToNormalMap";
+        converter.category = "RgbToNormalMap";
+        converter.type = "vector3";
+        const auto colour = map->connections.find("in");
+        if (colour != map->connections.end()) {
+            converter.connections["input"] = colour->second;
+        } else {
+            const auto value = map->parameters.find("in");
+            if (value != map->parameters.end()) {
+                converter.parameters["input"] = MtlxParameter { value->second.value, "color3", value->second.colorSpace };
+            }
+        }
+        float scale = 1.f;
+        const auto amount = map->parameters.find("scale");
+        if (map->connections.count("scale")) {
+            e.approximate("normal");
+        } else if (amount != map->parameters.end()) {
+            const VtValue& v = amount->second.value;
+            if (v.IsHolding<float>()) {
+                scale = v.UncheckedGet<float>();
+            } else if (v.IsHolding<GfVec2f>()) {
+                scale = v.UncheckedGet<GfVec2f>()[0];
+            }
+        }
+        if (scale != 1.f) {
+            e.approximate("normal");
+            _node.parameters["input_normal_dial"] = MtlxParameter { VtValue(std::min(std::max(scale, 0.f), 1.f)), "float", std::string() };
+        }
+        _node.connections["input_normal"] = MtlxConnection { e.addNode("normal_map", std::move(converter)), "out" };
+        return true;
     }
 
     bool nonZero(const Value& v) const

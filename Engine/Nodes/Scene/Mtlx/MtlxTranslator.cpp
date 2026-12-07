@@ -460,12 +460,38 @@ public:
             for (auto it = translation.network.nodes.begin(); it != translation.network.nodes.end();) {
                 it = it->second.foldedOnly ? translation.network.nodes.erase(it) : std::next(it);
             }
+            if (_backend.prunesUnusedNodes() && !translation.network.terminals.empty()) {
+                pruneUnreachable(&translation.network);
+            }
             translation.approximations = std::move(_approximations);
         }
         return translation;
     }
 
 private:
+    static void pruneUnreachable(MtlxNetwork* network)
+    {
+        std::set<std::string> reached;
+        std::vector<std::string> pending;
+        for (const auto& terminal : network->terminals) {
+            pending.push_back(terminal.second.node);
+        }
+        while (!pending.empty()) {
+            const std::string name = std::move(pending.back());
+            pending.pop_back();
+            const auto node = network->nodes.find(name);
+            if (node == network->nodes.end() || !reached.insert(name).second) {
+                continue;
+            }
+            for (const auto& connection : node->second.connections) {
+                pending.push_back(connection.second.node);
+            }
+        }
+        for (auto it = network->nodes.begin(); it != network->nodes.end();) {
+            it = reached.count(it->first) ? std::next(it) : network->nodes.erase(it);
+        }
+    }
+
     void report(MtlxUntranslatable::Reason reason, const std::string& node, const std::string& nodeDef, const std::string& detail)
     {
         const std::string key = std::to_string(static_cast<int>(reason)) + '\n' + node + '\n' + nodeDef;

@@ -46,6 +46,7 @@
 #define emit
 #endif
 
+#include "Engine/Nodes/Scene/Mtlx/MtlxMoonRayExpansions.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxMoonRaySurfaces.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxMoonRayTerminals.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxSceneIndex.h"
@@ -141,6 +142,8 @@ mtlxMoonRayBackend(const std::set<std::string>& shaderClasses)
     // After the atomic classes, so a surface keeps its direct mapping even if a DSO shares its name.
     mapMtlxMoonRaySurfaces(*backend, shaderClasses);
     mapMtlxMoonRayTerminals(*backend);
+    mapMtlxMoonRayExpansions(*backend, shaderClasses);
+    backend->setPrunesUnusedNodes(true);
     backend->setTerminal(MtlxTerminal::Surface, "surface");
     backend->setFallback(fallbackNetwork());
     return backend;

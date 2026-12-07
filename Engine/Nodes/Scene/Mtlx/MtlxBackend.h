@@ -268,6 +268,20 @@ public:
     void setFallback(MtlxNetwork network);
 
     /**
+     * @brief Makes the translated network drop every native node no terminal reaches. For a backend
+     * whose expansions add nodes for outputs that nothing reads.
+     **/
+    void setPrunesUnusedNodes(bool prune)
+    {
+        _prunesUnusedNodes = prune;
+    }
+
+    bool prunesUnusedNodes() const
+    {
+        return _prunesUnusedNodes;
+    }
+
+    /**
      * @brief Makes a translated network that has terminal also carry the material config key set
      * to value, unless the material already sets that key.
      **/
@@ -300,6 +314,7 @@ private:
     std::map<MtlxTerminal, std::string> _terminals;
     std::map<MtlxTerminal, std::map<std::string, PXR_NS::VtValue>> _terminalConfig;
     MtlxNetwork _fallback;
+    bool _prunesUnusedNodes = false;
 };
 
 NATRON_NAMESPACE_EXIT

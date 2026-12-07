@@ -8,7 +8,9 @@ NOT_NODESPEC, so a spec written in a form the scan misses fails the test. No nod
 an ID that is registered in this build may have a null icon; IDs the menu does not list (deprecated or
 hidden nodes) are reported. KNOWN_MISSING lists the native nodes that have no icon yet; they are
 reported, not failed, and an entry that has gained an icon fails so the list only shrinks. The
-Geometry menu's Modify submenu is opened and saved to $NATRON_GUI_TEST_OUT/node-icons-geometry.png.
+Geometry menu's Modify submenu is opened and saved to $NATRON_GUI_TEST_OUT/node-icons-geometry.png;
+too tall for one column on the 1920x1080 screen, it must lie inside the screen's available area with
+every entry in view and its entries flowed into more than one column, rather than scrolling.
 
 Usage: Tests/gui/run-gui-test.sh Tests/gui/node_icons_present.py [natron-binary]
 """
@@ -164,6 +166,24 @@ try:
         check(sub.isVisible() and bool(shown) and not any(a.icon().isNull() for a in shown),
               "the %s submenu is open with an icon on each of its %d nodes" % (SHOT_SUBMENU, len(shown)))
         gt.shot("node-icons-geometry.png")
+
+        gt.section("columns")
+        area = sub.screen().availableGeometry()
+        frame = sub.geometry()
+        report("NOTE %s menu %dx%d at (%d, %d), screen area %dx%d at (%d, %d)"
+               % (SHOT_SUBMENU, frame.width(), frame.height(), frame.x(), frame.y(),
+                  area.width(), area.height(), area.x(), area.y()))
+        check(area.contains(frame), "the %s menu lies inside the screen's available area" % SHOT_SUBMENU)
+        entries = [sub.actionGeometry(a) for a in sub.actions() if a.isVisible() and not a.isSeparator()]
+        hidden = [r for r in entries if not sub.rect().contains(r)]
+        check(bool(entries) and not hidden, "all %d %s entries are in view, none behind a scroll arrow (%d outside)"
+              % (len(entries), SHOT_SUBMENU, len(hidden)))
+        lefts = sorted({r.x() for r in entries})
+        report("NOTE %s menu columns start at x %r" % (SHOT_SUBMENU, lefts))
+        top = min((r.y() for r in entries), default=0)
+        top_row = sorted({r.x() for r in entries if r.y() == top})
+        check(len(top_row) > 1 and top_row[-1] - top_row[0] >= min(r.width() for r in entries),
+              "the %s menu flows into more than one column (top-row entries at x %r)" % (SHOT_SUBMENU, top_row))
         sub.close()
         geo_menu.close()
         popup = QApplication.activePopupWidget()

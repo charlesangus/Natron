@@ -47,6 +47,7 @@
 #include <QScreen>
 GCC_DIAG_UNUSED_PRIVATE_FIELD_OFF
 // /opt/local/include/QtGui/qmime.h:119:10: warning: private field 'type' is not used [-Wunused-private-field]
+#include <QActionEvent>
 #include <QCloseEvent>
 GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include <QApplication>
@@ -523,6 +524,15 @@ public:
     }
 
 private:
+    // QToolButton::setMenu adds the menu's action to the button, so every menu a toolbar button is
+    // given, wherever it is built, arrives here.
+    virtual void actionEvent(QActionEvent* e) OVERRIDE FINAL
+    {
+        if ((e->type() == QEvent::ActionAdded) && e->action()) {
+            flowMenuIntoColumns(e->action()->menu());
+        }
+        QToolButton::actionEvent(e);
+    }
 
     virtual void mousePressEvent(QMouseEvent* e) OVERRIDE FINAL
     {

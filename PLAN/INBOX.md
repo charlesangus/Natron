@@ -134,3 +134,7 @@
 ### 2026-12-07T19:40:00Z — change-request
 - refs: none
 - Main bug (found on F11 - Texture Painting's ship gate, natron-executor-3): `Tests/gui/m362_geometry_operators_ii.py`'s `problem(node)` treats any persistent message as an error (`node.getPersistentMessage()`), but F42 - Geometry USD Bridge Controls (79c8ac7210) made GeoToUSD post an info-level "Prims written:" report via `setQuietInfoMessage`, so the check "[GeoToUSD] the GeoToUSD cooks without an error" fails on main too. Fix: expose the persistent message type to Python (or add an error/warning-only accessor) and have scripts ignore info messages. Small milestone or fold into a main-fix batch.
+
+### 2026-12-07T21:10:00Z — change-request
+- refs: M806
+- From M773 - OpenVINO CPU Backend (natron-executor-3): OpenVINO (and ncnn) can only cancel a run between graph nodes; an ONNX `Loop` runs its whole body as one node. `optical-flow-searaft-m` takes an `iterations` input and may contain a `Loop`, in which case a render abort waits for every iteration on the current tile (possibly seconds on large tiles), against the "renders cancel fast" rule. M806's SEA-RAFT re-export should check for a Loop and unroll it (or split iterations into separately-run steps the host drives) so abort latency stays one node.

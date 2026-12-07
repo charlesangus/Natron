@@ -2206,7 +2206,7 @@ pumpEventsFor(int ms)
 
 } // namespace
 
-TEST(SceneGraphUnfolder, UnfoldSelectedWaitsForAnUnreadRootThenOpensItOneLevel)
+TEST(SceneGraphUnfolder, UnfoldSelectedOpensAnUnreadRootAndWaitsForItsChildren)
 {
     const int groupCount = 6;
     std::shared_ptr<GatedStageSource> source = std::make_shared<GatedStageSource>();
@@ -2227,7 +2227,13 @@ TEST(SceneGraphUnfolder, UnfoldSelectedWaitsForAnUnreadRootThenOpensItOneLevel)
     unfolder.start(SceneGraphUnfolder::eModeUnfoldSelected, QStringList({ root }));
     pumpEventsFor(100);
     EXPECT_TRUE(unfolder.isRunning());
-    EXPECT_FALSE(tree.isExpanded(model.indexOfPath(root, false)));
+    {
+        const QModelIndex gatedRoot = model.indexOfPath(root, false);
+        ASSERT_TRUE(gatedRoot.isValid());
+        EXPECT_TRUE(tree.isExpanded(gatedRoot));
+        EXPECT_FALSE(model.hasFetchedAll(gatedRoot));
+        EXPECT_LT(model.rowCount(gatedRoot), groupCount);
+    }
 
     source->open();
     ASSERT_TRUE(processEventsUntil([&]() { return !unfolder.isRunning(); }));
@@ -2235,16 +2241,18 @@ TEST(SceneGraphUnfolder, UnfoldSelectedWaitsForAnUnreadRootThenOpensItOneLevel)
     const QModelIndex rootIndex = model.indexOfPath(root, false);
     ASSERT_TRUE(rootIndex.isValid());
     EXPECT_TRUE(tree.isExpanded(rootIndex));
+    EXPECT_TRUE(model.hasFetchedAll(rootIndex));
     EXPECT_EQ(groupCount, model.rowCount(rootIndex));
     for (int i = 0; i < groupCount; ++i) {
         EXPECT_FALSE(tree.isExpanded(model.indexOfPath(groupPath(i), false))) << groupPath(i).toStdString();
     }
 }
 
-TEST(SceneGraphUnfolder, CancellingUnfoldSelectedWhileItWaitsStopsItWithoutOpeningTheRoot)
+TEST(SceneGraphUnfolder, CancellingUnfoldSelectedWhileItWaitsStopsItWithoutOpeningBelowTheRoot)
 {
+    const int groupCount = 6;
     std::shared_ptr<GatedStageSource> source = std::make_shared<GatedStageSource>();
-    source->sync(expandableGroups(6));
+    source->sync(expandableGroups(groupCount));
 
     SceneGraphModel model;
     model.setReadsOnWorker(true);
@@ -2269,9 +2277,17 @@ TEST(SceneGraphUnfolder, CancellingUnfoldSelectedWhileItWaitsStopsItWithoutOpeni
     EXPECT_TRUE(text.contains(QString::fromUtf8("one level"))) << text.toStdString();
 
     source->open();
+    ASSERT_TRUE(processEventsUntil([&]() {
+        const QModelIndex at = model.indexOfPath(root, false);
+
+        return at.isValid() && (model.rowCount(at) == groupCount);
+    }));
     pumpEventsFor(100);
     EXPECT_FALSE(unfolder.isRunning());
-    EXPECT_FALSE(tree.isExpanded(model.indexOfPath(root, false)));
+    EXPECT_TRUE(tree.isExpanded(model.indexOfPath(root, false)));
+    for (int i = 0; i < groupCount; ++i) {
+        EXPECT_FALSE(tree.isExpanded(model.indexOfPath(groupPath(i), false))) << groupPath(i).toStdString();
+    }
 }
 
 TEST(SceneGraphUnfolder, UnfoldSelectedOpensOnlyTheSelectedRows)

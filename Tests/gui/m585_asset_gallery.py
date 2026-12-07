@@ -66,7 +66,7 @@ REFERENCE_ID = "USDReference"
 try:
     from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt, QTimer
     from PySide6.QtGui import QAction, QColor, QDragEnterEvent, QDropEvent, QImage, QMouseEvent
-    from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialogButtonBox, QLabel, QLineEdit, QListView, QMainWindow,
+    from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QLabel, QLineEdit, QListView, QMainWindow,
                                    QSlider, QToolButton, QWidget)
     from PySide6.QtCore import QItemSelectionModel
 
@@ -512,13 +512,44 @@ try:
 
     def main_window():
         for w in QApplication.topLevelWidgets():
-            if isinstance(w, QMainWindow) and w.isVisible() and class_name(w) == "Gui":
-                return hold(w)
+            try:
+                if isinstance(w, QMainWindow) and class_name(w) == "Gui":
+                    return hold(w)
+            except RuntimeError:
+                continue
         return None
 
+    def show_graph_tab():
+        for i in range(1, 9):
+            pane = app.getTabWidget("pane%d" % i)
+            if pane is None:
+                continue
+            for t in range(pane.count()):
+                if pane.getTabLabel(t) == "Node Graph":
+                    pane.setCurrentIndex(t)
+                    QApplication.processEvents()
+                    return True
+        return False
+
     def root_graph():
-        graphs = [w for w in widgets_of("NodeGraph") if w.isVisible()]
-        return hold(graphs[0]) if graphs else None
+        for attempt in range(2):
+            graphs = [w for w in widgets_of("NodeGraph") if not w.objectName() and w.isVisible()]
+            if graphs:
+                return hold(graphs[0])
+            if attempt == 0:
+                show_graph_tab()
+        return None
+
+    def close_stray_windows():
+        win = main_window()
+        for w in QApplication.topLevelWidgets():
+            try:
+                if w is not win and w.isVisible() and isinstance(w, QDialog) and class_name(w) != "AssetGalleryTagDialog":
+                    report("NOTE closing a leftover dialog: %s" % class_name(w))
+                    w.close()
+            except RuntimeError:
+                continue
+        QApplication.processEvents()
 
     def references():
         return dict((n.getScriptName(), n) for n in app.getChildren() if n.getPluginID() == REFERENCE_ID)
@@ -545,7 +576,10 @@ try:
         drop is preceded by its enter."""
         win = main_window()
         graph = root_graph()
-        require(win is not None and graph is not None, "the main window and its node graph are up")
+        require(win is not None and graph is not None,
+                "the main window and its node graph are up (window %r, graph %r, NodeGraph widgets %r)"
+                % (win is not None, graph is not None,
+                   [(w.objectName(), w.isVisible()) for w in widgets_of("NodeGraph")]))
         indexes = [row_of(name) for name in names]
         require(all(i is not None for i in indexes), "%r are listed" % (names,))
         mime = hold(proxy().mimeData(indexes))
@@ -596,6 +630,8 @@ try:
                 check(kind == "component", "/chair keeps its component kind: %r" % kind)
         writer.destroy()
         yield ("sleep", SETTLE_MS)
+        close_stray_windows()
+        show_graph_tab()
 
     def graph_section():
         section("graph")

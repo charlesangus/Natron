@@ -461,3 +461,81 @@ TEST(SceneViewBudget, AUnitJustPastTheViewsSideStillCountsAsInView)
     EXPECT_FALSE(result.isDemoted(SdfPath("/Edge")));
     EXPECT_TRUE(result.isDemoted(SdfPath("/Beyond")));
 }
+
+TEST(SceneViewBudget, AnExemptHeavyMeshStaysWholeWhileTheOthersDemote)
+{
+    std::vector<Budget::Unit> units {
+        gprim("/Near", GfVec3f(0, 0, 0), 100),
+        gprim("/Forced", GfVec3f(0, 0, -40), 5000),
+        gprim("/Middle", GfVec3f(0, 0, -10), 100),
+        gprim("/Far", GfVec3f(0, 0, -20), 100),
+    };
+    units[1].exempt = true;
+
+    Budget::Settings settings = limitOf(250);
+    // Only the forced mesh is past it.
+    settings.fractionDistance = 45.;
+    settings.fractionPercent = 25.;
+    const Budget::Result result = Budget::solve(units, cameraAt(kEye), settings, Budget::Result());
+    ASSERT_TRUE(result.valid);
+    EXPECT_FALSE(result.isDemoted(SdfPath("/Forced")));
+    EXPECT_FALSE(result.isCulled(SdfPath("/Forced")));
+    EXPECT_EQ(result.keptFaceFraction.count(SdfPath("/Forced")), 0u);
+    EXPECT_TRUE(result.aloneOverLimit.IsEmpty());
+    // Its faces count toward nothing, so the others demote exactly as they would without it.
+    EXPECT_TRUE(result.isDemoted(SdfPath("/Far")));
+    EXPECT_FALSE(result.isDemoted(SdfPath("/Middle")));
+    EXPECT_FALSE(result.isDemoted(SdfPath("/Near")));
+    EXPECT_EQ(result.demotedCount, 1u);
+    EXPECT_EQ(result.counted, 300u);
+    EXPECT_EQ(result.drawn, 200u);
+    EXPECT_EQ(result.exemptCount, 1u);
+    EXPECT_EQ(result.exemptFaces, 5000u);
+
+    std::vector<Budget::Unit> without(units);
+    without.erase(without.begin() + 1);
+    const Budget::Result unforced = Budget::solve(without, cameraAt(kEye), settings, Budget::Result());
+    EXPECT_EQ(unforced.demoted, result.demoted);
+    EXPECT_EQ(unforced.drawn, result.drawn);
+    EXPECT_EQ(unforced.exemptCount, 0u);
+}
+
+TEST(SceneViewBudget, AnExemptUnitBeyondTheCullDistanceStaysDrawn)
+{
+    std::vector<Budget::Unit> units {
+        gprim("/Near", GfVec3f(0, 0, 0), 100),
+        gprim("/Forced", GfVec3f(0, 0, -20), 100),
+        gprim("/Far", GfVec3f(0, 0, -20), 100),
+        instancer("/Instancer", { GfVec3f(1, 0, 0), GfVec3f(1, 0, -20) }, 10),
+    };
+    units[1].exempt = true;
+    units[3].exempt = true;
+
+    Budget::Settings settings = limitOf(1000);
+    settings.cullDistance = 15.;
+    const Budget::Result result = Budget::solve(units, cameraAt(kEye), settings, Budget::Result());
+    EXPECT_FALSE(result.isCulled(SdfPath("/Forced")));
+    EXPECT_FALSE(result.isInstanceCulled(SdfPath("/Instancer"), 1));
+    EXPECT_TRUE(result.isCulled(SdfPath("/Far")));
+    EXPECT_EQ(result.culledCount, 1u);
+    EXPECT_EQ(result.counted, 100u);
+    EXPECT_EQ(result.exemptCount, 3u);
+    EXPECT_EQ(result.exemptFaces, 120u);
+}
+
+TEST(SceneViewBudget, AGprimSharingAnExemptNativeInstanceIsExemptToo)
+{
+    std::vector<Budget::Unit> units {
+        gprim("/Near", GfVec3f(0, 0, 0), 100),
+        gprim("/Instance/Body", GfVec3f(0, 0, -30), 100),
+        gprim("/Instance/Wheel", GfVec3f(0, 0, -30), 100),
+    };
+    units[1].nativeInstance = SdfPath("/Instance");
+    units[2].nativeInstance = SdfPath("/Instance");
+    units[1].exempt = true;
+
+    const Budget::Result result = Budget::solve(units, cameraAt(kEye), limitOf(50), Budget::Result());
+    EXPECT_FALSE(result.isDemoted(SdfPath("/Instance/Body")));
+    EXPECT_FALSE(result.isDemoted(SdfPath("/Instance/Wheel")));
+    EXPECT_EQ(result.exemptCount, 2u);
+}

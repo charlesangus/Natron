@@ -577,7 +577,9 @@ getSceneGraphBulkKeyBindings()
             { "bbox", "Draw BBox" },
             { "passThrough", "Draw Pass Through" },
             { "geometry", "Draw Geometry" },
-            { "loadAndDraw", "Load + Draw" },
+            { "geometryLoad", "Draw Geometry (Load Payloads)" },
+            { "geometryForced", "Draw Geometry (Forced)" },
+            { "geometryLoadForced", "Draw Geometry (Load, Forced)" },
             { "hide", "Hide" },
             { "clearBelow", "Clear Below" },
         };

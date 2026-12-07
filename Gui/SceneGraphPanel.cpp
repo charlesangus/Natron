@@ -351,9 +351,63 @@ graphOriginIcon()
     return icon;
 }
 
+// The draw states in the order menus list them, the geometry states together.
+const std::vector<SceneDrawStateEnum>&
+drawStatesInMenuOrder()
+{
+    static const std::vector<SceneDrawStateEnum> states = { eSceneDrawStateBBox, eSceneDrawStatePassThrough, eSceneDrawStateFull,
+                                                            eSceneDrawStateLoadAll, eSceneDrawStateFullForced, eSceneDrawStateLoadAllForced,
+                                                            eSceneDrawStateHidden };
+
+    return states;
+}
+
+// The geometry states, as the Geometry button's menu lists them.
+const std::vector<SceneDrawStateEnum>&
+geometryStates()
+{
+    static const std::vector<SceneDrawStateEnum> states = { eSceneDrawStateFull, eSceneDrawStateLoadAll, eSceneDrawStateFullForced, eSceneDrawStateLoadAllForced };
+
+    return states;
+}
+
+// A lock in color at logicalSize, drawn after the graph-origin diamond when that is wanted too.
+const int kForcedMarkGap = 2;
+
+QSize
+forcedMarkSize(bool withOrigin,
+               int logicalSize)
+{
+    return QSize(withOrigin ? (2 * logicalSize + kForcedMarkGap) : logicalSize, logicalSize);
+}
+
+QIcon
+forcedMarkIcon(bool withOrigin,
+               const QColor& color,
+               int logicalSize,
+               double dpr)
+{
+    const int width = forcedMarkSize(withOrigin, logicalSize).width();
+    QPixmap canvas(QSize(width, logicalSize) * dpr);
+    canvas.setDevicePixelRatio(dpr);
+    canvas.fill(Qt::transparent);
+    QPainter painter(&canvas);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    int x = 0;
+    if (withOrigin) {
+        graphOriginIcon().paint(&painter, QRect(0, 0, logicalSize, logicalSize));
+        x = logicalSize + kForcedMarkGap;
+    }
+    painter.drawPixmap(QRect(x, 0, logicalSize, logicalSize), ThemedIcon::cachedPixmap(QString::fromUtf8(NATRON_ICONS_PATH "lucide/lock.svg"), logicalSize, color, dpr));
+    painter.end();
+
+    return QIcon(canvas);
+}
+
 // Edits the draw state column with a list of the states that opens with the editor. A state the
 // viewer sets reads plain, one a node's rule sets on the row has a diamond in front of it, and
-// one the row inherits is drawn dimmed and in italics, so that the rows set stand out.
+// one the row inherits is drawn dimmed and in italics, so that the rows set stand out. A forced
+// state has a lock in front of it.
 class DrawStateDelegate
     : public QStyledItemDelegate {
 public:
@@ -365,8 +419,8 @@ public:
     {
         QComboBox* editor = new QComboBox(parent);
         editor->setObjectName(QString::fromUtf8("sceneGraphDrawStateEditor"));
-        for (int state = (int)eSceneDrawStateBBox; state <= (int)eSceneDrawStateHidden; ++state) {
-            editor->addItem(SceneGraphModel::drawStateLabel(state), state);
+        for (SceneDrawStateEnum state : drawStatesInMenuOrder()) {
+            editor->addItem(SceneGraphModel::drawStateLabel((int)state), (int)state);
         }
         editor->addItem(SceneGraphPanel::tr("Reset to Graph"), -1);
         editor->setItemData(editor->count() - 1, SceneGraphPanel::tr("Clears the state of the row and of every row below it."), Qt::ToolTipRole);
@@ -406,12 +460,23 @@ protected:
                          const QModelIndex& index) const override
     {
         QStyledItemDelegate::initStyleOption(option, index);
-        if (index.data(SceneGraphModel::eDrawStateInheritedRole).toBool()) {
+        const bool inherited = index.data(SceneGraphModel::eDrawStateInheritedRole).toBool();
+        if (inherited) {
             option->palette.setColor(QPalette::Text, option->palette.color(QPalette::Disabled, QPalette::Text));
             option->palette.setColor(QPalette::HighlightedText, option->palette.color(QPalette::Disabled, QPalette::HighlightedText));
         }
-        if (index.data(SceneGraphModel::eDrawStateOriginRole).toInt() == (int)eSceneDrawOriginGraphPolicy) {
-            const int kMarkSize = 10;
+        const int kMarkSize = 10;
+        const bool fromGraph = (index.data(SceneGraphModel::eDrawStateOriginRole).toInt() == (int)eSceneDrawOriginGraphPolicy);
+        const QVariant state = index.data(SceneGraphModel::eDrawStateRole);
+        if (state.isValid() && sceneDrawStateIsForced((SceneDrawStateEnum)state.toInt())) {
+            const double dpr = option->widget ? option->widget->devicePixelRatioF() : 1.;
+            const QColor color = inherited ? ThemedIcon::themeDisabledColor() : ThemedIcon::themeTextColor();
+            const QIcon mark = forcedMarkIcon(fromGraph, color, kMarkSize, dpr);
+            option->features |= QStyleOptionViewItem::HasDecoration;
+            option->icon = mark;
+            option->decorationSize = forcedMarkSize(fromGraph, kMarkSize);
+            option->decorationPosition = QStyleOptionViewItem::Left;
+        } else if (fromGraph) {
             option->features |= QStyleOptionViewItem::HasDecoration;
             option->icon = graphOriginIcon();
             option->decorationSize = QSize(kMarkSize, kMarkSize);
@@ -528,6 +593,9 @@ struct SceneGraphPanel::Implementation {
     // The scope the toolbar's commands act in: "selected", "below" or a kind, per panel, not saved.
     QComboBox* bulkScope = nullptr;
     std::vector<std::pair<QString, QToolButton*>> bulkButtons;
+    // Sets the geometry state last picked from its menu, in every panel alike.
+    QToolButton* geometryButton = nullptr;
+    QMenu* geometryMenu = nullptr;
     QLabel* bulkStatus = nullptr;
     QTimer bulkRefresh;
     // Opens and closes branches of the tree a slice at a time; its rows never load a payload.
@@ -1247,6 +1315,89 @@ struct SceneGraphPanel::Implementation {
         }
     }
 
+    // The geometry state the Geometry button sets, shared by every panel for the session.
+    static SceneDrawStateEnum& geometryVariant()
+    {
+        static SceneDrawStateEnum variant = eSceneDrawStateFull;
+
+        return variant;
+    }
+
+    // The panels with a Geometry button, to show a new pick in all of them.
+    static std::vector<Implementation*>& geometryButtonPanels()
+    {
+        static std::vector<Implementation*> panels;
+
+        return panels;
+    }
+
+    // The command a toolbar button runs: the Geometry button's is the variant picked last.
+    QString bulkActionOf(const std::pair<QString, QToolButton*>& entry) const
+    {
+        return (entry.second == geometryButton) ? QString::fromUtf8(sceneDrawStateName(geometryVariant())) : entry.first;
+    }
+
+    static QIcon geometryVariantIcon(SceneDrawStateEnum state,
+                                     double dpr)
+    {
+        const int kSize = 16;
+        const int kLockSize = 10;
+        const QString base = QString::fromUtf8(sceneDrawStateLoadsPayloads(state) ? NATRON_ICONS_PATH "lucide/package-open.svg" : NATRON_ICONS_PATH "lucide/shapes.svg");
+        const QString lock = QString::fromUtf8(NATRON_ICONS_PATH "lucide/lock.svg");
+        const auto render = [&](const QColor& color) {
+            QPixmap canvas(QSize(kSize, kSize) * dpr);
+            canvas.setDevicePixelRatio(dpr);
+            canvas.fill(Qt::transparent);
+            QPainter painter(&canvas);
+            painter.setRenderHint(QPainter::SmoothPixmapTransform);
+            painter.drawPixmap(QRect(0, 0, kSize, kSize), ThemedIcon::cachedPixmap(base, kSize, color, dpr));
+            if (sceneDrawStateIsForced(state)) {
+                // Clears a margin around the lock so it reads over the base glyph.
+                const QRect badge(kSize - kLockSize, kSize - kLockSize, kLockSize, kLockSize);
+                painter.setCompositionMode(QPainter::CompositionMode_Clear);
+                painter.fillRect(badge.adjusted(-1, -1, 0, 0), Qt::transparent);
+                painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+                painter.drawPixmap(badge, ThemedIcon::cachedPixmap(lock, kLockSize, color, dpr));
+            }
+            painter.end();
+
+            return canvas;
+        };
+        QIcon icon;
+        icon.addPixmap(render(ThemedIcon::themeTextColor()), QIcon::Normal, QIcon::Off);
+        icon.addPixmap(render(ThemedIcon::themeSelectionColor()), QIcon::Normal, QIcon::On);
+        icon.addPixmap(render(ThemedIcon::themeDisabledColor()), QIcon::Disabled, QIcon::Off);
+        icon.addPixmap(render(ThemedIcon::themeDisabledColor()), QIcon::Disabled, QIcon::On);
+
+        return icon;
+    }
+
+    // Shows the variant picked last on the Geometry button and checks it in its menu.
+    void refreshGeometryButton()
+    {
+        if (!geometryButton) {
+            return;
+        }
+        const SceneDrawStateEnum variant = geometryVariant();
+        geometryButton->setIcon(geometryVariantIcon(variant, geometryButton->devicePixelRatioF()));
+        geometryButton->setProperty("natronGeometryVariant", QString::fromUtf8(sceneDrawStateName(variant)));
+        for (QAction* action : geometryMenu->actions()) {
+            action->setChecked(action->data().toInt() == (int)variant);
+        }
+    }
+
+    // A pick from the Geometry menu: sets the state on the selection and makes it what the button
+    // sets from now on, in every panel.
+    void pickGeometryVariant(SceneDrawStateEnum state)
+    {
+        geometryVariant() = state;
+        for (Implementation* imp : geometryButtonPanels()) {
+            imp->refreshGeometryButton();
+            imp->bulkRefresh.start();
+        }
+        runBulk(QString::fromUtf8(sceneDrawStateName(state)), panel->getSelection(), bulkScopeName());
+    }
+
     static bool isBulkDrawAction(const QString& action)
     {
         SceneDrawStateEnum state;
@@ -1381,13 +1532,18 @@ struct SceneGraphPanel::Implementation {
 
         for (const std::pair<QString, QToolButton*>& entry : bulkButtons) {
             QToolButton* button = entry.second;
-            button->setEnabled(bulkActionEnabled(entry.first, scope, selection));
-            button->setToolTip(bulkToolTip(entry.first, scope));
+            const QString action = bulkActionOf(entry);
+            button->setEnabled(bulkActionEnabled(action, scope, selection));
+            QString tip = bulkToolTip(action, scope);
+            if (button == geometryButton) {
+                tip += QLatin1Char('\n') + SceneGraphPanel::tr("The arrow or a right-click picks another geometry state, which the button then sets.");
+            }
+            button->setToolTip(tip);
             if (!button->isCheckable()) {
                 continue;
             }
             SceneDrawStateEnum state = eSceneDrawStateFull;
-            sceneDrawStateFromName(entry.first.toStdString(), &state);
+            sceneDrawStateFromName(action.toStdString(), &state);
             bool all = viewport && !selection.isEmpty();
             for (const QString& path : selection) {
                 if (!all) {
@@ -2265,7 +2421,7 @@ SceneGraphPanel::SceneGraphPanel(Gui* gui)
     _imp->cancelLoadsButton->setObjectName(QString::fromUtf8("sceneGraphCancelLoads"));
     _imp->cancelLoadsButton->setText(tr("Cancel Loads"));
     _imp->cancelLoadsButton->setToolTip(tr("Drops the payload loads not started yet on the stage the rows are read from: the linked viewer's, "
-                                           "queued for prims set to Geometry or Load + Draw, as switching the viewer to another node does, or the "
+                                           "queued for prims set to a Geometry state, as switching the viewer to another node does, or the "
                                            "pinned node's. A Load To walk stops after the level under way. A load under way finishes, and what is "
                                            "loaded stays."));
     _imp->cancelLoadsButton->setEnabled(false);
@@ -2335,7 +2491,30 @@ SceneGraphPanel::SceneGraphPanel(Gui* gui)
         const char* action;
         const char* label;
     };
-    const auto addBulkButtons = [this, bulkLayout](const std::vector<BulkButton>& buttons) {
+    const auto addGeometryMenu = [this](QToolButton* button) {
+        _imp->geometryButton = button;
+        _imp->geometryMenu = new QMenu(button);
+        _imp->geometryMenu->setObjectName(QString::fromUtf8("sceneGraphGeometryMenu"));
+        for (SceneDrawStateEnum state : geometryStates()) {
+            QAction* action = _imp->geometryMenu->addAction(SceneGraphModel::drawStateLabel((int)state));
+            action->setObjectName(QString::fromUtf8("sceneGraphGeometry_") + QString::fromUtf8(sceneDrawStateName(state)));
+            action->setCheckable(true);
+            action->setData((int)state);
+            QObject::connect(action, &QAction::triggered, this, [this, state]() { _imp->pickGeometryVariant(state); });
+        }
+        button->setMenu(_imp->geometryMenu);
+        button->setPopupMode(QToolButton::MenuButtonPopup);
+        button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        button->setContextMenuPolicy(Qt::CustomContextMenu);
+        QObject::connect(button, &QWidget::customContextMenuRequested, this, [this, button](const QPoint& pos) {
+            _imp->geometryMenu->exec(button->mapToGlobal(pos));
+        });
+        Implementation::geometryButtonPanels().push_back(_imp.get());
+        _imp->refreshGeometryButton();
+        Implementation* imp = _imp.get();
+        ThemedIcon::connectThemeChanged(button, [imp]() { imp->refreshGeometryButton(); });
+    };
+    const auto addBulkButtons = [this, bulkLayout, &addGeometryMenu](const std::vector<BulkButton>& buttons) {
         for (const BulkButton& entry : buttons) {
             const QString action = QString::fromUtf8(entry.action);
             QToolButton* button = new QToolButton(this);
@@ -2343,10 +2522,14 @@ SceneGraphPanel::SceneGraphPanel(Gui* gui)
             button->setText(tr(entry.label));
             button->setCheckable(Implementation::isBulkDrawAction(action));
             button->setEnabled(false);
-            QObject::connect(button, &QToolButton::clicked, this, [this, action]() {
-                _imp->runBulk(action, getSelection(), _imp->bulkScopeName());
-            });
             _imp->bulkButtons.push_back(std::make_pair(action, button));
+            if (action == QString::fromUtf8("geometry")) {
+                addGeometryMenu(button);
+            }
+            const std::pair<QString, QToolButton*> entry = _imp->bulkButtons.back();
+            QObject::connect(button, &QToolButton::clicked, this, [this, entry]() {
+                _imp->runBulk(_imp->bulkActionOf(entry), getSelection(), _imp->bulkScopeName());
+            });
             bulkLayout->addWidget(button);
         }
     };
@@ -2360,7 +2543,6 @@ SceneGraphPanel::SceneGraphPanel(Gui* gui)
         { "bbox", QT_TR_NOOP("BBox") },
         { "passThrough", QT_TR_NOOP("Pass Through") },
         { "geometry", QT_TR_NOOP("Geometry") },
-        { "loadAndDraw", QT_TR_NOOP("Load + Draw") },
         { "hide", QT_TR_NOOP("Hide") },
     });
     addDivider(12);
@@ -2650,6 +2832,8 @@ SceneGraphPanel::SceneGraphPanel(Gui* gui)
 
 SceneGraphPanel::~SceneGraphPanel()
 {
+    std::vector<Implementation*>& geometryPanels = Implementation::geometryButtonPanels();
+    geometryPanels.erase(std::remove(geometryPanels.begin(), geometryPanels.end(), _imp.get()), geometryPanels.end());
     _imp->inspector->stop();
     _imp->stopChangedHere();
     std::vector<std::shared_ptr<SceneNodeStageSource>> sources;
@@ -2906,8 +3090,9 @@ SceneGraphPanel::showRowMenu(QAbstractItemView* view, const QPoint& pos)
     drawMenu->setObjectName(QString::fromUtf8("sceneGraphDrawStateMenu"));
     drawMenu->setEnabled(!drawViewer.isNull() && !selection.isEmpty());
     const QVariant shownState = (selection.size() == 1) ? _imp->model->indexOfPath(selection.front(), false).data(SceneGraphModel::eDrawStateRole) : QVariant();
-    for (int state = (int)eSceneDrawStateBBox; state <= (int)eSceneDrawStateHidden; ++state) {
-        const QString name = QString::fromUtf8(sceneDrawStateName((SceneDrawStateEnum)state));
+    for (SceneDrawStateEnum drawState : drawStatesInMenuOrder()) {
+        const int state = (int)drawState;
+        const QString name = QString::fromUtf8(sceneDrawStateName(drawState));
         QAction* action = drawMenu->addAction(SceneGraphModel::drawStateLabel(state));
         action->setObjectName(QString::fromUtf8("sceneGraphDrawState_") + name);
         action->setCheckable(true);
@@ -2939,16 +3124,16 @@ SceneGraphPanel::showRowMenu(QAbstractItemView* view, const QPoint& pos)
     const bool canDraw = !drawViewer.isNull() && !selection.isEmpty();
     QMenu* drawBelow = drawMenu->addMenu(tr("Below"));
     drawBelow->setObjectName(QString::fromUtf8("sceneGraphDrawStateBelowMenu"));
-    for (int state = (int)eSceneDrawStateBBox; state <= (int)eSceneDrawStateHidden; ++state) {
-        const QString name = QString::fromUtf8(sceneDrawStateName((SceneDrawStateEnum)state));
-        addBulk(drawBelow, SceneGraphModel::drawStateLabel(state), QString::fromUtf8("sceneGraphDrawStateBelow_") + name, name, QString::fromUtf8("below"), canDraw);
+    for (SceneDrawStateEnum drawState : drawStatesInMenuOrder()) {
+        const QString name = QString::fromUtf8(sceneDrawStateName(drawState));
+        addBulk(drawBelow, SceneGraphModel::drawStateLabel((int)drawState), QString::fromUtf8("sceneGraphDrawStateBelow_") + name, name, QString::fromUtf8("below"), canDraw);
     }
     for (const std::pair<QString, QString>& kind : kindScopes) {
         QMenu* drawTo = drawMenu->addMenu(tr("To %1").arg(kind.second));
         drawTo->setObjectName(QString::fromUtf8("sceneGraphDrawStateToMenu_") + kind.first);
-        for (int state = (int)eSceneDrawStateBBox; state <= (int)eSceneDrawStateHidden; ++state) {
-            const QString name = QString::fromUtf8(sceneDrawStateName((SceneDrawStateEnum)state));
-            addBulk(drawTo, SceneGraphModel::drawStateLabel(state), QString::fromUtf8("sceneGraphDrawStateTo_") + kind.first + QLatin1Char('_') + name, name, kind.first, canDraw);
+        for (SceneDrawStateEnum drawState : drawStatesInMenuOrder()) {
+            const QString name = QString::fromUtf8(sceneDrawStateName(drawState));
+            addBulk(drawTo, SceneGraphModel::drawStateLabel((int)drawState), QString::fromUtf8("sceneGraphDrawStateTo_") + kind.first + QLatin1Char('_') + name, name, kind.first, canDraw);
         }
         drawTo->addSeparator();
         addBulk(drawTo, tr("Clear Below Each"), QString::fromUtf8("sceneGraphDrawStateClearBelowEach_") + kind.first, QString::fromUtf8("clearBelow"), kind.first, canDraw);

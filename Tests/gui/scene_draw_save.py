@@ -1,7 +1,7 @@
 """A viewer's draw states and payload loads are saved with the project and restored on reopening.
 
 Graph: USDRead of a four-block heavy_city.usda (tools/bench/heavy_scene_make.py) into Viewer1, every
-payload unloaded, with the file of /World/Block3/B3 deleted. The script sets Load + Draw on Block0,
+payload unloaded, with the file of /World/Block3/B3 deleted. The script sets Geometry (Load Payloads) on Block0,
 Pass Through on Block1/B1, BBox on Block2, Geometry on Block2/B3 (which switches Block2 to Pass Through), Hide on
 Block3/B0, and asks for the payloads of Block3/B2 and Block3/B3 as a twirl does. Then it checks:
   - the saved project holds the viewer's sceneView, with the missing payload's path in the load set;
@@ -37,7 +37,7 @@ CITY_FLOORS = 16
 CITY_PRIMS = len(BLOCKS) * BUILDINGS_PER_BLOCK * 400 + len(BLOCKS) + 1
 BUILDINGS = ["%s/B%d" % (block, i) for block in BLOCKS for i in range(BUILDINGS_PER_BLOCK)]
 STATES = [
-    ("/World/Block0", "loadAndDraw"),
+    ("/World/Block0", "geometryLoad"),
     ("/World/Block1/B1", "passThrough"),
     ("/World/Block2", "bbox"),
     ("/World/Block2/B3", "geometry"),
@@ -192,8 +192,8 @@ try:
         require(QMetaObject.invokeMethod(view(), "setDrawState", Q_ARG("QString", row), Q_ARG("QString", state)),
                 "%s %s: the scene view has setDrawState" % (state, row))
         posted = int(draw_stats().get("posted", 0))
-        if state == "loadAndDraw":
-            # Load + Draw under Geometry rows draws what Geometry draws, so with the reveal off it posts no draw
+        if state == "geometryLoad":
+            # Geometry (Load Payloads) under Geometry rows draws what Geometry draws, so with the reveal off it posts no draw
             # change: what it changes is the loads of the payloads below it.
             below = [p for p in BUILDINGS if p.startswith(row + "/")]
             ok = yield ("until", lambda: all(payload_state(p) in (STATE_LOADING, STATE_LOADED) for p in below), LOAD_TIMEOUT_S)

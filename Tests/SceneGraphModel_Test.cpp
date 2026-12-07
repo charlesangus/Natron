@@ -1660,7 +1660,7 @@ TEST(SceneGraphModel, TheDrawStateColumnShowsTheViewersStatesAndEditsThem)
     EXPECT_EQ(QString::fromUtf8("BBox"), drawCell(cam).data().toString());
 
     EXPECT_TRUE(model.setData(drawCell(cam), (int)eSceneDrawStateLoadAll));
-    EXPECT_EQ(QString::fromUtf8("Load + Draw"), drawCell(cam).data().toString());
+    EXPECT_EQ(QString::fromUtf8("Geometry (Load Payloads)"), drawCell(cam).data().toString());
     EXPECT_TRUE(model.setData(drawCell(box), (int)eSceneDrawStateHidden));
     EXPECT_EQ(QString::fromUtf8("Hide"), drawCell(box).data().toString());
 

@@ -145,6 +145,7 @@ SceneDrawStateQueue::run(const Edit& edit,
     for (const SceneDrawLoadRequest& load : change.delta.loads) {
         _issued[load.path] = load;
     }
+    change.forced = std::make_shared<const SceneDrawStates::ForcedRows>(_states.forcedRows());
     std::shared_ptr<const SetStates> setStates = std::make_shared<const SetStates>(_states.getSetStates());
     {
         std::lock_guard<std::mutex> lock(_setStatesMutex);

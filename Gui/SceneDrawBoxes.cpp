@@ -313,6 +313,21 @@ enum UnitStepEnum {
 
 // What the units pass does at a prim whose ancestors the rules draw. A rule of the prim's own
 // decides it; without one, a Children parent makes it a box.
+// Whether the nearest row at or above path in forced is forced.
+bool
+unitForced(const SceneDrawStates::ForcedRows& forced,
+           const SdfPath& path)
+{
+    for (SdfPath at = path; !at.IsEmpty(); at = at.GetParentPath()) {
+        const SceneDrawStates::ForcedRows::const_iterator found = forced.find(at.GetString());
+        if (found != forced.end()) {
+            return found->second;
+        }
+    }
+
+    return false;
+}
+
 UnitStepEnum
 unitStep(const SceneDrawFilter::Rules& rules,
          const UsdPrim& prim,
@@ -377,6 +392,25 @@ SceneDrawBoxes::setRules(const SceneDrawFilter::Rules& rules)
             return;
         }
         _rules = rules;
+        ++_generation;
+        ++_drawnGeneration;
+        ++_contentGeneration;
+        ++_editGeneration;
+    }
+    _changed.notify_all();
+}
+
+void
+SceneDrawBoxes::setForcedRows(const ForcedRowsPtr& forced)
+{
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        const bool wasEmpty = !_forced || _forced->empty();
+        const bool isEmpty = !forced || forced->empty();
+        if ((wasEmpty && isEmpty) || (!wasEmpty && !isEmpty && (*_forced == *forced))) {
+            return;
+        }
+        _forced = forced;
         ++_generation;
         ++_drawnGeneration;
         ++_contentGeneration;
@@ -1602,6 +1636,7 @@ SceneDrawBoxes::run()
             }
             if (_taken != _generation) {
                 request.rules = _rules;
+                request.forced = _forced;
                 request.time = _time;
                 request.generation = _generation;
                 request.contentGeneration = _contentGeneration;
@@ -1978,6 +2013,11 @@ SceneDrawBoxes::countUnits(const Request& taken)
         }
         found->second.settle = false;
         unit = found->second.unit;
+    }
+    if (request.forced && !request.forced->empty()) {
+        for (Unit& unit : units) {
+            unit.exempt = unitForced(*request.forced, unit.path);
+        }
     }
     publishUnits(request, std::move(units), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - passStart).count(), readMs);
 

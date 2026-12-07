@@ -599,7 +599,7 @@ try:
 
             # The USDRead draws /World in full and the scene has no payload, so Load All changes no unit
             # and needs no new solve; the budget on screen must still answer the latest request.
-            QMetaObject.invokeMethod(view(), "setDrawState", Q_ARG("QString", "/World"), Q_ARG("QString", "loadAndDraw"))
+            QMetaObject.invokeMethod(view(), "setDrawState", Q_ARG("QString", "/World"), Q_ARG("QString", "geometryLoad"))
             yield settle()
             ok = yield ("until", solved, POLL_TIMEOUT_S)
             check(ok, "Load All on /World: the applied budget answers the latest request (%r)" % budget().get("serial"))
@@ -846,7 +846,7 @@ try:
         ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
         require(ok, "the scene view shows %s" % instance_scene_path)
         yield from draw_edit("Load All on /World/Island", "setDrawState", Q_ARG("QString", "/World/Island"),
-                             Q_ARG("QString", "loadAndDraw"))
+                             Q_ARG("QString", "geometryLoad"))
         ok = yield ("until", lambda: scene_drawn() and int(view().property("natronSceneLoadsPending") or 0) == 0,
                     POLL_TIMEOUT_S)
         check(ok, "Load All on /World/Island loads the mountain's payload")
@@ -903,7 +903,7 @@ try:
             require(ok, "the scene view shows %s" % town_scene_path)
 
         def load_town():
-            QMetaObject.invokeMethod(view(), "setDrawState", Q_ARG("QString", "/World/Town"), Q_ARG("QString", "loadAndDraw"))
+            QMetaObject.invokeMethod(view(), "setDrawState", Q_ARG("QString", "/World/Town"), Q_ARG("QString", "geometryLoad"))
 
         all_faces = TOWN_HOUSES * HOUSE_FACES
         prune.getParam("primPattern").setValue("/World/Nothing")
@@ -1079,7 +1079,7 @@ try:
               (faces_before, city_faces))
         before = churn()
         blank_before = blank_paints()
-        QMetaObject.invokeMethod(view(), "setDrawState", Q_ARG("QString", "/World/City"), Q_ARG("QString", "loadAndDraw"))
+        QMetaObject.invokeMethod(view(), "setDrawState", Q_ARG("QString", "/World/City"), Q_ARG("QString", "geometryLoad"))
         # Sampled between load chunks: a paint that clears the view to the background while the loads
         # run is the grey flash, however soon the next frame covers it.
         flashes = []
@@ -1172,7 +1172,7 @@ try:
         yield settle()
         ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
         require(ok, "the scene view shows %s" % sea_scene_path)
-        QMetaObject.invokeMethod(view(), "setDrawState", Q_ARG("QString", "/World/Sea"), Q_ARG("QString", "loadAndDraw"))
+        QMetaObject.invokeMethod(view(), "setDrawState", Q_ARG("QString", "/World/Sea"), Q_ARG("QString", "geometryLoad"))
         sea_faces = SEA_INSTANCES * WATER_FACES
         ok = yield ("until", lambda: not loads_pending() and loaded_faces() == sea_faces, POLL_TIMEOUT_S)
         check(ok, "Load All loads the water inside every instance (%d of %d faces)" % (loaded_faces(), sea_faces))

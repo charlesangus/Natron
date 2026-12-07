@@ -72,7 +72,10 @@ NATRON_NAMESPACE_ENTER
  *   them whose faces fit in what the counted units leave of the limit. A camera move onto them
  *   shows boxes until the next solve, never more than the limit.
  * Only drawn, loaded units change; a boxed, hidden or unloaded one counts nothing and is never in a
- * result. The hashes depend on the path and the instance or face index alone, so the kept subset
+ * result. An exempt unit, which a forced draw state draws, is never culled, fractioned or demoted
+ * and counts nothing toward the limit, so it changes nothing of what happens to the others. A gprim
+ * sharing a native instance with an exempt one is exempt too, as demoting it would hide the
+ * instance whole. The hashes depend on the path and the instance or face index alone, so the kept subset
  * never changes with the camera.
  *
  * Near each boundary the previous result holds: a unit within 5% of the demotion, cull or fraction
@@ -154,6 +157,8 @@ public:
         // The nearest native instance above a gprim inside one, which the gprim's demotion hides
         // whole.
         PXR_NS::SdfPath nativeInstance;
+        // Drawn whatever the budget: a forced draw state governs it.
+        bool exempt = false;
     };
 
     struct Camera {
@@ -205,6 +210,10 @@ public:
         // Units, an instance being one.
         std::size_t demotedCount = 0;
         std::size_t culledCount = 0;
+        // The drawn units left alone as exempt, an instance being one, and their faces, which
+        // neither counted nor drawn includes.
+        std::size_t exemptCount = 0;
+        U64 exemptFaces = 0;
         // Units are demoted from this distance on; infinite when none is.
         double demoteDistance = std::numeric_limits<double>::infinity();
         // The nearest unit whose faces alone exceed the limit, empty for none. For an instance,

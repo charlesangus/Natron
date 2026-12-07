@@ -39,6 +39,7 @@
 #include <vector>
 
 #include "Engine/Nodes/Scene/SceneDrawFilter.h"
+#include "Engine/Nodes/Scene/SceneDrawStates.h"
 #include "Engine/Nodes/Scene/SceneViewBudget.h"
 #include "Global/GlobalDefines.h"
 
@@ -246,6 +247,9 @@ public:
     ~SceneDrawBoxes();
 
     void setRules(const SceneDrawFilter::Rules& rules);
+    // The rows whose units the budget leaves alone, as SceneDrawStates::forcedRows() gives them.
+    using ForcedRowsPtr = std::shared_ptr<const SceneDrawStates::ForcedRows>;
+    void setForcedRows(const ForcedRowsPtr& forced);
     void setTime(double time);
     // loadVersion changes with every load or unload, version with every other edit.
     void setStageVersion(U64 version, U64 loadVersion = 0);
@@ -412,6 +416,7 @@ public:
 private:
     struct Request {
         SceneDrawFilter::Rules rules;
+        ForcedRowsPtr forced;
         double time = 0.;
         U64 generation = 0;
         U64 contentGeneration = 0;
@@ -494,6 +499,7 @@ private:
     mutable std::mutex _mutex;
     mutable std::condition_variable _changed;
     SceneDrawFilter::Rules _rules;
+    ForcedRowsPtr _forced;
     double _time = 0.;
     U64 _stageVersion = 0;
     U64 _loadVersion = 0;

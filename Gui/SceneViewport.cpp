@@ -5448,6 +5448,8 @@ struct SceneViewportRenderer::Implementation {
         stats.limit = result.limit;
         stats.demoted = result.demotedCount;
         stats.culled = result.culledCount;
+        stats.exempt = result.exemptCount;
+        stats.exemptFaces = result.exemptFaces;
         stats.aloneOverLimit = result.aloneOverLimit.IsEmpty() ? std::string() : result.aloneOverLimit.GetString();
         stats.aloneOverLimitInstance = result.aloneOverLimitIsInstance ? (long long)result.aloneOverLimitInstance : -1;
         stats.hidden = filter ? filter->getBudgetHiddenCount() : 0;
@@ -6760,6 +6762,10 @@ SceneViewportRenderer::postDrawChange(const SceneDrawChange& change,
 
     if (posted) {
         postDrawDelta(delta, revealBatch, change.startedAt);
+    }
+    // Forcing a row changes no rule, only what the budget may take, so it goes to the counts alone.
+    if (change.forced && _imp->boxes) {
+        _imp->boxes->setForcedRows(change.forced);
     }
     if (!change.cancelledLoads.empty()) {
         cancelStageLoads(change.cancelledLoads);
@@ -17485,6 +17491,9 @@ SceneViewport::publishBudget()
     QString hud;
     if (on && (stats.serial != 0)) {
         hud = tr("Budget: %1 / %2 polys, %3 demoted, %4 culled").arg(stats.drawn).arg(stats.limit).arg(stats.demoted).arg(stats.culled);
+        if (stats.exempt != 0) {
+            hud += tr(", %1 forced").arg(stats.exempt);
+        }
         if (!stats.aloneOverLimit.empty()) {
             QString alone = QString::fromStdString(stats.aloneOverLimit);
             if (stats.aloneOverLimitInstance >= 0) {
@@ -17505,6 +17514,8 @@ SceneViewport::publishBudget()
     published[QString::fromUtf8("limit")] = QVariant::fromValue<qulonglong>(stats.limit);
     published[QString::fromUtf8("demoted")] = QVariant::fromValue<qulonglong>(stats.demoted);
     published[QString::fromUtf8("culled")] = QVariant::fromValue<qulonglong>(stats.culled);
+    published[QString::fromUtf8("exempt")] = QVariant::fromValue<qulonglong>(stats.exempt);
+    published[QString::fromUtf8("exemptFaces")] = QVariant::fromValue<qulonglong>(stats.exemptFaces);
     published[QString::fromUtf8("aloneOverLimit")] = QString::fromStdString(stats.aloneOverLimit);
     published[QString::fromUtf8("aloneOverLimitInstance")] = QVariant::fromValue<qlonglong>(stats.aloneOverLimitInstance);
     published[QString::fromUtf8("hidden")] = QVariant::fromValue<qulonglong>(stats.hidden);

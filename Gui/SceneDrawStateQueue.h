@@ -51,6 +51,8 @@ struct SceneDrawChange {
     // Loads an earlier change asked for that no row asks for any more.
     std::vector<std::string> cancelledLoads;
     std::chrono::steady_clock::time_point startedAt;
+    // SceneDrawStates::forcedRows() as the edit left them.
+    std::shared_ptr<const SceneDrawStates::ForcedRows> forced;
 };
 
 /**

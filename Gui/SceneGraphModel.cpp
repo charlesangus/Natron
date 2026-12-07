@@ -2444,9 +2444,13 @@ SceneGraphModel::drawStateLabel(int state)
     case eSceneDrawStateFull:
         return tr("Geometry");
     case eSceneDrawStateLoadAll:
-        return tr("Load + Draw");
+        return tr("Geometry (Load Payloads)");
     case eSceneDrawStateHidden:
         return tr("Hide");
+    case eSceneDrawStateFullForced:
+        return tr("Geometry (Forced)");
+    case eSceneDrawStateLoadAllForced:
+        return tr("Geometry (Load, Forced)");
     default:
         return QString();
     }
@@ -2812,7 +2816,7 @@ SceneGraphModel::setData(const QModelIndex& index,
     }
     bool isInt = false;
     const int state = value.toInt(&isInt);
-    if (!isInt || (state < -1) || (state > (int)eSceneDrawStateHidden)) {
+    if (!isInt || (state < -1) || (state > (int)eSceneDrawStateLoadAllForced)) {
         return false;
     }
     // The viewer's change comes back through refreshDrawStates().

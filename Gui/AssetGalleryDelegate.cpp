@@ -28,10 +28,8 @@
 #include <cmath>
 
 #include <QtCore/QDateTime>
-#include <QtCore/QFileInfo>
 #include <QtCore/QLocale>
-#include <QtGui/QIcon>
-#include <QtGui/QImage>
+#include <QtCore/QMetaType>
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
 #include <QtGui/QPixmap>
@@ -112,69 +110,23 @@ paintStar(QPainter* painter,
 }
 
 QPixmap
-decorationOf(const QModelIndex& index,
-             const QSize& size)
+decorationOf(const QModelIndex& index)
 {
     const QVariant decoration = index.data(Qt::DecorationRole);
-    if (decoration.canConvert<QIcon>()) {
-        const QIcon icon = decoration.value<QIcon>();
-        if (!icon.isNull()) {
-            return icon.pixmap(size);
-        }
-    }
-    if (decoration.canConvert<QPixmap>()) {
-        const QPixmap pixmap = decoration.value<QPixmap>();
-        if (!pixmap.isNull()) {
-            return pixmap;
-        }
-    }
-    if (decoration.canConvert<QImage>()) {
-        const QImage image = decoration.value<QImage>();
-        if (!image.isNull()) {
-            return QPixmap::fromImage(image);
-        }
+    if (decoration.metaType() == QMetaType::fromType<QPixmap>()) {
+        return decoration.value<QPixmap>();
     }
 
     return QPixmap();
 }
 
-// Until a thumbnail is drawn, the item shows what it is: the file's extension, as USD, USDZ...
-void
-paintPlaceholder(QPainter* painter,
-                 const QRect& rect,
-                 const QModelIndex& index,
-                 const QStyleOptionViewItem& option)
-{
-    painter->save();
-    painter->setRenderHint(QPainter::Antialiasing, true);
-    QColor fill = option.palette.color(QPalette::Base);
-    QColor border = option.palette.color(QPalette::Mid);
-    painter->setPen(QPen(border, 1.));
-    painter->setBrush(fill);
-    const double radius = std::max(2., rect.width() * 0.06);
-    painter->drawRoundedRect(QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5), radius, radius);
-    const QString label = QFileInfo(index.data(AssetGalleryModel::eRoleRelPath).toString()).suffix().toUpper();
-    QFont font = option.font;
-    font.setBold(true);
-    font.setPixelSize(std::max(7, rect.height() / 5));
-    painter->setFont(font);
-    QColor text = option.palette.color(QPalette::Text);
-    text.setAlpha(150);
-    painter->setPen(text);
-    painter->drawText(rect, Qt::AlignCenter, QFontMetrics(font).elidedText(label, Qt::ElideRight, rect.width() - 4));
-    painter->restore();
-}
-
 void
 paintThumbnail(QPainter* painter,
                const QRect& rect,
-               const QModelIndex& index,
-               const QStyleOptionViewItem& option)
+               const QModelIndex& index)
 {
-    const QPixmap pixmap = decorationOf(index, rect.size());
+    const QPixmap pixmap = decorationOf(index);
     if (pixmap.isNull()) {
-        paintPlaceholder(painter, rect, index, option);
-
         return;
     }
     const QSize logical = pixmap.size() / pixmap.devicePixelRatio();
@@ -302,7 +254,7 @@ AssetGalleryDelegate::paintGrid(QPainter* painter,
     paintBackground(painter, option);
     const QRect rect = option.rect;
     const QRect thumbnail(rect.x() + (rect.width() - _iconSize) / 2, rect.y() + kMargin, _iconSize, _iconSize);
-    paintThumbnail(painter, thumbnail, index, option);
+    paintThumbnail(painter, thumbnail, index);
 
     if (index.data(AssetGalleryModel::eRoleKind).toInt() == int(AssetKind::VariantLayer)) {
         QFont badgeFont = smallerFont(option.font);
@@ -353,7 +305,7 @@ AssetGalleryDelegate::paintList(QPainter* painter,
     paintBackground(painter, option);
     const QRect rect = option.rect;
     const QRect icon(rect.x() + kListRowPadding, rect.y() + (rect.height() - kListIconSize) / 2, kListIconSize, kListIconSize);
-    paintThumbnail(painter, icon, index, option);
+    paintThumbnail(painter, icon, index);
     const QRect star = starRect(rect);
     paintStar(painter, star, index.data(AssetGalleryModel::eRoleStar).toBool(), option.palette);
 

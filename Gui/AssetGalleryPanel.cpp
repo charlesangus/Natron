@@ -45,6 +45,7 @@
 #include <QtWidgets/QListView>
 #include <QtWidgets/QMenu>
 #include <QtWidgets/QPushButton>
+#include <QtWidgets/QScrollBar>
 #include <QtWidgets/QSlider>
 #include <QtWidgets/QStackedLayout>
 #include <QtWidgets/QStyle>
@@ -351,6 +352,8 @@ AssetGalleryPanel::Implementation::buildBody()
     view->setMouseTracking(true);
     view->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     view->setMinimumSize(0, 0);
+    QObject::connect(view->verticalScrollBar(), &QScrollBar::valueChanged, panel, [this]() { model->invalidateThumbnailRequests(); });
+    QObject::connect(filter, &QAbstractItemModel::layoutChanged, panel, [this]() { model->invalidateThumbnailRequests(); });
 
     body = new QStackedLayout;
     body->addWidget(empty);
@@ -491,6 +494,7 @@ void
 AssetGalleryPanel::Implementation::setListMode(bool list)
 {
     delegate->setMode(list ? AssetGalleryDelegate::eModeList : AssetGalleryDelegate::eModeGrid);
+    model->invalidateThumbnailRequests();
     view->setViewMode(list ? QListView::ListMode : QListView::IconMode);
     // IconMode turns on free movement and ListMode turns wrapping off; the gallery wants neither.
     view->setMovement(QListView::Static);
@@ -508,6 +512,7 @@ void
 AssetGalleryPanel::Implementation::setIconSize(int size)
 {
     delegate->setIconSize(size);
+    model->setThumbnailSize(delegate->iconSize());
     // Changing the icon size is what makes the view lay its items out again at the new cell size.
     view->setIconSize(QSize(delegate->iconSize(), delegate->iconSize()));
     panel->setProperty("natronAssetGalleryIconSize", delegate->iconSize());
@@ -735,6 +740,7 @@ void
 AssetGalleryPanel::resizeEvent(QResizeEvent* e)
 {
     QWidget::resizeEvent(e);
+    _imp->model->invalidateThumbnailRequests();
     _imp->updateCollapsed();
 }
 

@@ -38,6 +38,10 @@ SIDECAR = "natron-gallery.json"
 LONG_NAME = "a_very_long_asset_name_that_cannot_fit_under_any_thumbnail_in_the_grid"
 SMALL_W = 320
 SMALL_H = 240
+THUMB_LOADING = 0
+THUMB_READY = 1
+CHAIR_COLOUR = (160, 110, 60)
+TABLE_COLOUR = (90, 90, 110)
 
 
 try:
@@ -83,8 +87,8 @@ try:
     def write_sidecar(root, assets):
         write(os.path.join(root, SIDECAR), json.dumps({"format": 1, "assets": assets}, indent=2))
 
-    write_component(os.path.join(library, "assets"), "chair", ("oak", "pine"), (160, 110, 60))
-    write_component(os.path.join(library, "assets"), "table", (), (90, 90, 110))
+    write_component(os.path.join(library, "assets"), "chair", ("oak", "pine"), CHAIR_COLOUR)
+    write_component(os.path.join(library, "assets"), "table", (), TABLE_COLOUR)
     write(os.path.join(library, "sets", "set.usda"))
     write(os.path.join(library, "sets", "set_layer1.usda"))
     write(os.path.join(library, "sets", "rock.usdc"), "PXR-USDC")
@@ -330,6 +334,32 @@ try:
                 return view().visualRect(m.index(r, 0)).width()
         return -1
 
+    def row_of(name):
+        m = proxy()
+        for r in range(m.rowCount()):
+            if m.data(m.index(r, 0), Qt.DisplayRole) == name:
+                return m.index(r, 0)
+        return None
+
+    def state_role():
+        for role, name in proxy().roleNames().items():
+            if bytes(name).decode() == "thumbnailState":
+                return role
+        return None
+
+    def thumbnail_state(name):
+        index = row_of(name)
+        return None if index is None else proxy().data(index, state_role())
+
+    def thumbnail_colour(name):
+        pixmap = proxy().data(row_of(name), Qt.DecorationRole)
+        image = pixmap.toImage()
+        c = image.pixelColor(image.width() // 2, image.height() // 2)
+        return (c.red(), c.green(), c.blue())
+
+    def thumbnails_ready():
+        return thumbnail_state("chair") == THUMB_READY and thumbnail_state("table") == THUMB_READY
+
     def grid_section():
         section("grid")
         slider = child(QSlider, "assetGallerySize")
@@ -337,9 +367,20 @@ try:
         list_action = child(QAction, "assetGalleryViewModeAction")
         require(list_action is not None, "the List View action exists")
         list_action.setChecked(False)
+        slider.setValue(128)
+        yield ("sleep", SETTLE_MS)
+        ok = yield ("until", thumbnails_ready, POLL_TIMEOUT_S)
+        check(ok, "the components' thumbnails load (chair %r, table %r)" % (thumbnail_state("chair"), thumbnail_state("table")))
+        check(thumbnail_state("rock") == THUMB_LOADING, "a plain file without a sibling thumbnail keeps its placeholder")
+        check(thumbnail_colour("chair") == CHAIR_COLOUR, "the chair's decoration is its thumbnail image, not a placeholder: %r" % (thumbnail_colour("chair"),))
+        check(thumbnail_colour("table") == TABLE_COLOUR, "the table's decoration is its thumbnail image: %r" % (thumbnail_colour("table"),))
+        check(thumbnail_colour("rock") != CHAIR_COLOUR and thumbnail_colour("rock") != thumbnail_colour("chair"),
+              "the plain file's decoration differs from a component's thumbnail")
         for n, size in enumerate((48, 128, 512)):
             slider.setValue(size)
             yield ("sleep", SETTLE_MS)
+            ok = yield ("until", thumbnails_ready, POLL_TIMEOUT_S)
+            check(ok, "the thumbnails are loaded at %d px" % size)
             m = proxy()
             short = cell_width(m, "chair")
             long_cell = cell_width(m, LONG_NAME)

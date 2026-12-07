@@ -35,11 +35,16 @@
 #include <QtCore/QHash>
 #include <QtCore/QSortFilterProxyModel>
 #include <QtCore/QStringList>
+#include <QtGui/QPixmap>
 
 #include "Engine/AssetGalleryScan.h"
 #include "Engine/AssetGallerySidecar.h"
 
 class QMimeData;
+
+NATRON_NAMESPACE_ENTER
+class AssetGalleryThumbnails;
+NATRON_NAMESPACE_EXIT
 
 NATRON_NAMESPACE_ENTER
 
@@ -74,7 +79,11 @@ public:
         eRoleRoot,
         eRoleVariant,
         eRoleSize,
-        eRoleComponentRelPath
+        eRoleComponentRelPath,
+        // An AssetGalleryThumbnails::StateEnum as an int: whether Qt::DecorationRole is the
+        // thumbnail (eStateReady), a broken placeholder (eStateBroken) or a placeholder still
+        // waiting for it (eStateLoading).
+        eRoleThumbnailState
     };
 
     explicit AssetGalleryModel(QObject* parent = nullptr);
@@ -131,6 +140,14 @@ public:
 
     int rootIndexAt(int row) const;
 
+    // The decoration buckets follow the icon size, and a changed size drops the queued decodes.
+    void setThumbnailSize(int iconSize);
+
+    // Drops the queued decodes: the rows to show changed (scrolled, resized, refiltered).
+    void invalidateThumbnailRequests();
+
+    AssetGalleryThumbnails* thumbnails() const;
+
     // -1 when no row has that absolute path.
     int rowOfPath(const QString& absPath) const;
 
@@ -160,6 +177,14 @@ private:
     };
 
     const AssetGallerySidecar::AssetTags* tagsOf(int row) const;
+    void onThumbnailsLoaded(const QStringList& requesters);
+
+    struct Thumbnail {
+        int state = 0;
+        QPixmap pixmap;
+    };
+
+    Thumbnail thumbnailOf(int row) const;
     void removeRowsWhere(const std::function<bool(const Row&)>& remove);
     void rebuildIndex();
 
@@ -167,6 +192,8 @@ private:
     QHash<QString, int> _rowOfPath;
     QStringList _roots;
     std::map<QString, Sidecar> _sidecars;
+    AssetGalleryThumbnails* _thumbnails = nullptr;
+    int _thumbnailBucket = 128;
 };
 
 /**

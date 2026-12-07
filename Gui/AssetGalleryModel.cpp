@@ -24,6 +24,8 @@
 
 #include "Gui/AssetGalleryModel.h"
 
+#include "Gui/AssetGalleryThumbnails.h"
+
 #include <algorithm>
 #include <set>
 #include <utility>
@@ -62,6 +64,8 @@ joinPath(const QString& root,
 AssetGalleryModel::AssetGalleryModel(QObject* parent)
     : QAbstractListModel(parent)
 {
+    _thumbnails = new AssetGalleryThumbnails(this);
+    connect(_thumbnails, &AssetGalleryThumbnails::loaded, this, &AssetGalleryModel::onThumbnailsLoaded);
 }
 
 AssetGalleryModel::~AssetGalleryModel()
@@ -337,6 +341,65 @@ AssetGalleryModel::rowOfPath(const QString& absPath) const
     return _rowOfPath.value(absPath, -1);
 }
 
+AssetGalleryThumbnails*
+AssetGalleryModel::thumbnails() const
+{
+    return _thumbnails;
+}
+
+void
+AssetGalleryModel::setThumbnailSize(int iconSize)
+{
+    _thumbnailBucket = AssetGalleryThumbnails::bucketFor(iconSize);
+    _thumbnails->bumpGeneration();
+}
+
+void
+AssetGalleryModel::invalidateThumbnailRequests()
+{
+    _thumbnails->bumpGeneration();
+}
+
+AssetGalleryModel::Thumbnail
+AssetGalleryModel::thumbnailOf(int row) const
+{
+    const Row& r = _rows[row];
+    const AssetEntry& entry = r.entry;
+    AssetGalleryThumbnails::PlaceholderEnum kind = AssetGalleryThumbnails::ePlaceholderComponent;
+    if (entry.kind == AssetKind::File) {
+        kind = r.absPath.endsWith(QStringLiteral(".usdz"), Qt::CaseInsensitive) ? AssetGalleryThumbnails::ePlaceholderUsdz : AssetGalleryThumbnails::ePlaceholderUsd;
+    }
+    Thumbnail result;
+    result.state = AssetGalleryThumbnails::eStateLoading;
+    if (!entry.thumbnailPath.isEmpty()) {
+        const AssetGalleryThumbnails::Lookup lookup = _thumbnails->request(entry.thumbnailPath, entry.mtime, _thumbnailBucket, r.absPath);
+        result.state = lookup.state;
+        if (lookup.state == AssetGalleryThumbnails::eStateReady) {
+            result.pixmap = lookup.pixmap;
+
+            return result;
+        }
+        if (lookup.state == AssetGalleryThumbnails::eStateBroken) {
+            kind = AssetGalleryThumbnails::ePlaceholderBroken;
+        }
+    }
+    result.pixmap = _thumbnails->placeholder(kind, _thumbnailBucket);
+
+    return result;
+}
+
+void
+AssetGalleryModel::onThumbnailsLoaded(const QStringList& requesters)
+{
+    for (const QString& path : requesters) {
+        const int row = rowOfPath(path);
+        if (row >= 0) {
+            const QModelIndex changed = index(row, 0);
+            Q_EMIT dataChanged(changed, changed, { Qt::DecorationRole, Qt::ToolTipRole, eRoleThumbnailState });
+        }
+    }
+}
+
 int
 AssetGalleryModel::rowCount(const QModelIndex& parent) const
 {
@@ -367,6 +430,12 @@ AssetGalleryModel::data(const QModelIndex& index,
         if (!tags.isEmpty()) {
             lines.push_back(tr("Tags: %1").arg(tags.join(QString::fromUtf8(", "))));
         }
+        if (!entry.thumbnailPath.isEmpty()) {
+            const AssetGalleryThumbnails::Lookup thumbnail = _thumbnails->peek(entry.thumbnailPath, entry.mtime, _thumbnailBucket);
+            if (thumbnail.state == AssetGalleryThumbnails::eStateBroken) {
+                lines.push_back(tr("Thumbnail unreadable: %1").arg(thumbnail.error));
+            }
+        }
 
         return lines.join(QLatin1Char('\n'));
     }
@@ -394,6 +463,10 @@ AssetGalleryModel::data(const QModelIndex& index,
         return entry.size;
     case eRoleComponentRelPath:
         return entry.componentRelPath;
+    case Qt::DecorationRole:
+        return thumbnailOf(row).pixmap;
+    case eRoleThumbnailState:
+        return int(thumbnailOf(row).state);
     default:
         return QVariant();
     }
@@ -465,6 +538,7 @@ AssetGalleryModel::roleNames() const
     names.insert(eRoleVariant, "variant");
     names.insert(eRoleSize, "size");
     names.insert(eRoleComponentRelPath, "componentRelPath");
+    names.insert(eRoleThumbnailState, "thumbnailState");
 
     return names;
 }

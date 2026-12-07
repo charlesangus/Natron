@@ -41,6 +41,7 @@
 
 #include "Engine/Geo/GeoAttribute.h"
 #include "Engine/Geo/GeoParticles.h"
+#include "Engine/Geo/ParticleGpuProfile.h"
 #include "Engine/GeoDetail.h"
 
 namespace gpu {
@@ -180,6 +181,9 @@ public:
      **/
     bool readback(GeoDetail* out,
                   std::string* error);
+
+    /** @brief The transfers this state has made since it was uploaded. */
+    const ParticleGpuTransferProfile& profile() const;
 
 private:
     struct Impl;

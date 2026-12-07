@@ -33,6 +33,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -43,6 +45,8 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+#include <unistd.h>
 
 #include <gtest/gtest.h>
 
@@ -2147,6 +2151,110 @@ TEST_F(ParticleLoopGpuGraphTest, AnAbortDoesNotWaitForAWrangleCompile)
     EXPECT_GT(result->pointCount(), (GeoIndex)0);
     EXPECT_GT(end->getGpuSolvedFrameCount(), 0u);
 #endif
+}
+
+TEST_F(ParticleLoopGpuGraphTest, ProfileCountsAFramesTransfers)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    NodePtr sim = sourceAndGravity();
+    ASSERT_TRUE(sim != NULL);
+    const std::shared_ptr<ParticleLoopEnd> end = solver(sim);
+    ASSERT_TRUE(end != NULL);
+    const int first = 2;
+    const int last = 3;
+
+    std::vector<ParticleSolveProfile> cpu;
+    for (int frame = first; frame <= last; ++frame) {
+        GeoDetailConstPtr result;
+        std::string error;
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, (double)frame, &result, &error)) << error;
+        ASSERT_TRUE(result != NULL);
+        const ParticleSolveProfile profile = end->lastSolveProfile();
+        EXPECT_EQ(frame, profile.frame);
+        EXPECT_FALSE(profile.gpu);
+        EXPECT_EQ(2, profile.substeps);
+        EXPECT_EQ((std::uint64_t)result->pointCount(), profile.live);
+        EXPECT_GT(profile.totalMs, 0.);
+        cpu.push_back(profile);
+    }
+    EXPECT_GT(cpu.front().births, 0u);
+
+    ForcedGpuContext gpu;
+    if (!gpu.installed()) {
+        reportNoGpu(gpu.reason());
+
+        return;
+    }
+    ForcedGpuPlacement placement;
+    end->resetSimulation();
+    for (int frame = first; frame <= last; ++frame) {
+        GeoDetailConstPtr result;
+        std::string error;
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, (double)frame, &result, &error)) << error;
+        ASSERT_TRUE(result != NULL);
+        const ParticleSolveProfile profile = end->lastSolveProfile();
+        const std::string what = "frame " + std::to_string(frame);
+        EXPECT_EQ(frame, profile.frame) << what;
+        EXPECT_TRUE(profile.gpu) << what;
+        EXPECT_EQ(2, profile.substeps) << what;
+        EXPECT_EQ(cpu[(std::size_t)(frame - first)].births, profile.births) << what;
+        EXPECT_EQ((std::uint64_t)result->pointCount(), profile.live) << what;
+        EXPECT_GT(profile.transfers.uploadBytes, 0u) << what;
+        EXPECT_GT(profile.transfers.readbackBytes, 0u) << what;
+        EXPECT_GE(profile.submits, 2u) << what;
+        EXPECT_GE(profile.totalMs, profile.waitMs) << what;
+        EXPECT_FALSE(profile.residentHit) << what;
+    }
+    EXPECT_EQ((std::uint64_t)(last - first + 1), end->getGpuSolvedFrameCount());
+#endif
+}
+
+TEST_F(ParticleLoopGpuGraphTest, ProfileWritesJsonLines)
+{
+    const std::filesystem::path path = std::filesystem::temp_directory_path() / ("natron-particle-profile-" + std::to_string((long)::getpid()) + ".jsonl");
+    std::filesystem::remove(path);
+    struct ProfilePath {
+        explicit ProfilePath(const std::string& to) { ParticleLoopEnd::setSolveProfilePathForTests(to); }
+        ~ProfilePath() { ParticleLoopEnd::setSolveProfilePathForTests(std::string()); }
+    } profilePath(path.string());
+
+    NodePtr sim = sourceAndGravity();
+    ASSERT_TRUE(sim != NULL);
+    const int first = 2;
+    const int last = 3;
+    for (int frame = first; frame <= last; ++frame) {
+        GeoDetailConstPtr result;
+        std::string error;
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, (double)frame, &result, &error)) << error;
+        ASSERT_TRUE(result != NULL);
+    }
+
+    std::ifstream in(path);
+    ASSERT_TRUE(in.good()) << path.string();
+    std::vector<std::string> lines;
+    for (std::string line; std::getline(in, line);) {
+        lines.push_back(line);
+    }
+    in.close();
+    std::filesystem::remove(path);
+    ASSERT_EQ((std::size_t)(last - first + 1), lines.size());
+    const std::string node = sim->getFullyQualifiedName();
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        const std::string& line = lines[i];
+        ASSERT_FALSE(line.empty());
+        EXPECT_EQ('{', line.front()) << line;
+        EXPECT_EQ('}', line.back()) << line;
+        EXPECT_NE(std::string::npos, line.find("\"node\":\"" + node + "\"")) << line;
+        EXPECT_NE(std::string::npos, line.find("\"frame\":" + std::to_string(first + (int)i) + ",")) << line;
+        EXPECT_NE(std::string::npos, line.find("\"path\":\"cpu\"")) << line;
+        for (const char* key : { "live", "births", "substeps", "upload_bytes", "upload_ms", "readback_bytes", "readback_ms",
+                                 "sync_counts_calls", "sync_counts_ms", "submits", "wait_ms", "birth_cpu_ms", "record_ms",
+                                 "total_ms", "resident_hit" }) {
+            EXPECT_NE(std::string::npos, line.find("\"" + std::string(key) + "\":")) << key << " in " << line;
+        }
+    }
 }
 
 namespace {

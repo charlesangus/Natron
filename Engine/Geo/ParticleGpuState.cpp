@@ -139,6 +139,7 @@ struct ParticleGpuState::Impl {
     GeoDetail source;
     std::vector<ParticleGpuColumn> columns;
     int origin = -1;
+    ParticleGpuTransferProfile profile;
 #ifdef NATRON_HAVE_GPU
     struct Chunk {
         gpu::GpuBufferHandle data;
@@ -236,6 +237,12 @@ ParticleGpuState::originColumn() const
     return _imp->origin;
 }
 
+const ParticleGpuTransferProfile&
+ParticleGpuState::profile() const
+{
+    return _imp->profile;
+}
+
 #ifndef NATRON_HAVE_GPU
 
 std::unique_ptr<ParticleGpuState>
@@ -330,6 +337,7 @@ ParticleGpuState::upload(gpu::GpuRuntime& runtime,
 
         return nullptr;
     }
+    const auto started = std::chrono::steady_clock::now();
     std::unique_ptr<ParticleGpuState> state(new ParticleGpuState);
     Impl& imp = *state->_imp;
     imp.runtime = &runtime;
@@ -463,6 +471,7 @@ ParticleGpuState::upload(gpu::GpuRuntime& runtime,
 
             return nullptr;
         }
+        imp.profile.uploadBytes += words.size() * sizeof(std::uint32_t) + sizeof meta;
         imp.maxCapacity = std::max(imp.maxCapacity, chunk.capacity);
         imp.chunks.push_back(std::move(chunk));
     }
@@ -482,6 +491,7 @@ ParticleGpuState::upload(gpu::GpuRuntime& runtime,
             return nullptr;
         }
     }
+    imp.profile.uploadMs += particleProfileMsSince(started);
 
     return state;
 }
@@ -712,6 +722,7 @@ ParticleGpuState::append(GeoDetail next,
             std::vector<std::uint32_t> words(capacity * columnCount, 0u);
             std::vector<gpu::TimelineValue> done;
             gpu::GpuStatus st;
+            const auto downloading = std::chrono::steady_clock::now();
             for (std::size_t c = 0; st && c < columnCount && chunk.bound > 0; ++c) {
                 gpu::TimelineValue v;
                 st = runtime.download(chunk.data.buffer(), VkDeviceSize(c) * chunk.capacity * sizeof(std::uint32_t),
@@ -726,6 +737,8 @@ ParticleGpuState::append(GeoDetail next,
 
                 return eParticleGpuAppendFailed;
             }
+            imp.profile.readbackBytes += (std::uint64_t)columnCount * chunk.bound * sizeof(std::uint32_t);
+            imp.profile.readbackMs += particleProfileMsSince(downloading);
             gpu::GpuBufferHandle data;
             st = runtime.acquire(VkDeviceSize(words.size() * sizeof(std::uint32_t)), data);
             if (st && data && !chunk.meta) {
@@ -735,6 +748,7 @@ ParticleGpuState::append(GeoDetail next,
                 return noRoom(st);
             }
             gpu::TimelineValue v;
+            const auto uploading = std::chrono::steady_clock::now();
             st = runtime.upload(gpu::HostRange { words.data(), VkDeviceSize(words.size() * sizeof(std::uint32_t)) }, data.buffer(), 0, v);
             if (st) {
                 st = runtime.wait(v);
@@ -742,12 +756,15 @@ ParticleGpuState::append(GeoDetail next,
             if (!st) {
                 return transferFailed(st);
             }
+            imp.profile.uploadBytes += words.size() * sizeof(std::uint32_t);
+            imp.profile.uploadMs += particleProfileMsSince(uploading);
             chunk.data = std::move(data);
             chunk.capacity = (std::uint32_t)capacity;
         }
 
         std::vector<gpu::TimelineValue> done;
         gpu::GpuStatus st;
+        const auto uploading = std::chrono::steady_clock::now();
         for (std::size_t c = 0; st && c < columnCount; ++c) {
             gpu::TimelineValue v;
             st = runtime.upload(gpu::HostRange { dense[c].data() + at, VkDeviceSize(take) * sizeof(std::uint32_t) }, chunk.data.buffer(),
@@ -768,6 +785,8 @@ ParticleGpuState::append(GeoDetail next,
         if (!st) {
             return transferFailed(st);
         }
+        imp.profile.uploadBytes += (std::uint64_t)columnCount * take * sizeof(std::uint32_t) + sizeof meta;
+        imp.profile.uploadMs += particleProfileMsSince(uploading);
         chunk.bound = (std::uint32_t)needed;
         at += take;
     }
@@ -805,6 +824,7 @@ bool
 ParticleGpuState::syncCounts(std::string* error)
 {
     Impl& imp = *_imp;
+    const auto started = std::chrono::steady_clock::now();
     std::vector<std::array<std::uint32_t, kMetaWords>> metas(imp.chunks.size());
     std::vector<gpu::TimelineValue> done;
     gpu::GpuStatus st;
@@ -824,6 +844,8 @@ ParticleGpuState::syncCounts(std::string* error)
     for (std::size_t i = 0; i < imp.chunks.size(); ++i) {
         imp.chunks[i].bound = std::min(metas[i][kMetaCount], imp.chunks[i].bound);
     }
+    ++imp.profile.syncCountsCalls;
+    imp.profile.syncCountsMs += particleProfileMsSince(started);
 
     return true;
 }
@@ -833,6 +855,7 @@ ParticleGpuState::readback(GeoDetail* out,
                            std::string* error)
 {
     Impl& imp = *_imp;
+    const auto started = std::chrono::steady_clock::now();
     if (!syncCounts(error)) {
         return false;
     }
@@ -859,6 +882,7 @@ ParticleGpuState::readback(GeoDetail* out,
 
         return false;
     }
+    imp.profile.readbackBytes += (std::uint64_t)columnCount * live * sizeof(std::uint32_t);
 
     const std::vector<std::uint32_t>& origins = dense[(std::size_t)imp.origin];
     const std::size_t sourceCount = (std::size_t)imp.source.pointCount();
@@ -917,6 +941,7 @@ ParticleGpuState::readback(GeoDetail* out,
         }
     }
     *out = builder.finish();
+    imp.profile.readbackMs += particleProfileMsSince(started);
 
     return true;
 }

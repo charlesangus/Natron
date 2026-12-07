@@ -29,14 +29,18 @@
 #include "Global/Macros.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/GeoParticles.h"
+#include "Engine/Geo/ParticleGpuProfile.h"
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
 
 #define PLUGINID_NATRON_PARTICLELOOPEND "ParticleLoopEnd"
@@ -106,9 +110,30 @@ public:
      **/
     static void forceGpuPlacementForTests(bool force);
 
+    /** @brief The profile of the last frame this node solved, on the GPU or the CPU. */
+    ParticleSolveProfile lastSolveProfile() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Writes every particle solver's profile lines to @p path from now on, in place of the
+     * file NATRON_PARTICLE_PROFILE names; an empty path writes none.
+     **/
+    static void setSolveProfilePathForTests(const std::string& path);
+
 private:
+    // A frame the GPU declined, whose substeps the CPU is solving on one render thread.
+    struct CpuSolve {
+        std::chrono::steady_clock::time_point started;
+        ParticleSolveProfile profile;
+        std::uint64_t lastCount = 0;
+        int finished = 0;
+    };
+
     virtual FrameSolveEnum solveFrameElsewhere(const FrameSolve& solve,
                                                GeoDetailConstPtr* result) OVERRIDE FINAL WARN_UNUSED_RETURN;
+    FrameSolveEnum solveFrameOnGpu(const FrameSolve& solve,
+                                   GeoDetailConstPtr* result,
+                                   ParticleSolveProfile* profile) WARN_UNUSED_RETURN;
+    void publishSolveProfile(const ParticleSolveProfile& profile);
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeSolverKnobs(const KnobPagePtr& page) OVERRIDE FINAL;
     virtual StatusEnum finishSubstep(const GeoDetailConstPtr& bodyOutput,
@@ -129,6 +154,9 @@ private:
     std::mutex _gpuRefusedLock;
     bool _gpuRefused = false;
     std::uint64_t _gpuRefusedHash = 0;
+    mutable std::mutex _profileLock;
+    ParticleSolveProfile _lastProfile;
+    std::map<std::thread::id, CpuSolve> _cpuSolves;
 };
 
 NATRON_NAMESPACE_EXIT

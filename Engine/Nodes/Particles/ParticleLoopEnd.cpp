@@ -27,13 +27,18 @@
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
+#include <chrono>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <QtCore/QString>
@@ -68,6 +73,101 @@ NATRON_NAMESPACE_ENTER
 namespace {
 
 std::atomic<bool> gForceGpuPlacement { false };
+
+struct ProfileSink {
+    std::mutex lock;
+    std::string path;
+    std::atomic<bool> enabled { false };
+};
+
+ProfileSink&
+profileSink()
+{
+    // Never destroyed: a render thread may still finish a frame while the process exits.
+    static ProfileSink* const sink = []() {
+        ProfileSink* made = new ProfileSink;
+        const char* const path = std::getenv("NATRON_PARTICLE_PROFILE");
+        if (path && *path) {
+            made->path = path;
+            made->enabled.store(true);
+        }
+
+        return made;
+    }();
+
+    return *sink;
+}
+
+void
+appendJsonNumber(std::string* line,
+                 const char* key,
+                 double value)
+{
+    char buffer[64];
+    const std::to_chars_result r = std::to_chars(buffer, buffer + sizeof(buffer), value, std::chars_format::fixed, 3);
+    *line += ",\"";
+    *line += key;
+    *line += "\":";
+    line->append(buffer, r.ptr);
+}
+
+void
+appendJsonInteger(std::string* line,
+                  const char* key,
+                  std::uint64_t value)
+{
+    *line += ",\"";
+    *line += key;
+    *line += "\":";
+    *line += std::to_string(value);
+}
+
+std::string
+jsonString(const std::string& text)
+{
+    std::string quoted = "\"";
+    for (const char c : text) {
+        if ((c == '"') || (c == '\\')) {
+            quoted += '\\';
+            quoted += c;
+        } else if ((unsigned char)c < 0x20) {
+            char escaped[8];
+            std::snprintf(escaped, sizeof(escaped), "\\u%04x", (unsigned)(unsigned char)c);
+            quoted += escaped;
+        } else {
+            quoted += c;
+        }
+    }
+
+    return quoted + "\"";
+}
+
+std::string
+profileJsonLine(const std::string& node,
+                const ParticleSolveProfile& profile)
+{
+    std::string line = "{\"node\":" + jsonString(node);
+    line += ",\"frame\":" + std::to_string(profile.frame);
+    line += ",\"view\":" + std::to_string(profile.view);
+    line += profile.gpu ? ",\"path\":\"gpu\"" : ",\"path\":\"cpu\"";
+    appendJsonInteger(&line, "live", profile.live);
+    appendJsonInteger(&line, "births", profile.births);
+    line += ",\"substeps\":" + std::to_string(profile.substeps);
+    appendJsonInteger(&line, "upload_bytes", profile.transfers.uploadBytes);
+    appendJsonNumber(&line, "upload_ms", profile.transfers.uploadMs);
+    appendJsonInteger(&line, "readback_bytes", profile.transfers.readbackBytes);
+    appendJsonNumber(&line, "readback_ms", profile.transfers.readbackMs);
+    appendJsonInteger(&line, "sync_counts_calls", profile.transfers.syncCountsCalls);
+    appendJsonNumber(&line, "sync_counts_ms", profile.transfers.syncCountsMs);
+    appendJsonInteger(&line, "submits", profile.submits);
+    appendJsonNumber(&line, "wait_ms", profile.waitMs);
+    appendJsonNumber(&line, "birth_cpu_ms", profile.birthCpuMs);
+    appendJsonNumber(&line, "record_ms", profile.recordMs);
+    appendJsonNumber(&line, "total_ms", profile.totalMs);
+    line += profile.residentHit ? ",\"resident_hit\":true}\n" : ",\"resident_hit\":false}\n";
+
+    return line;
+}
 
 #ifdef NATRON_HAVE_GPU
 
@@ -348,9 +448,34 @@ ParticleLoopEnd::finishSubstep(const GeoDetailConstPtr& bodyOutput,
         if (errorMessage) {
             *errorMessage = e.what();
         }
+        std::lock_guard<std::mutex> lock(_profileLock);
+        _cpuSolves.erase(std::this_thread::get_id());
 
         return eStatusFailed;
     }
+
+    ParticleSolveProfile solved;
+    {
+        std::lock_guard<std::mutex> lock(_profileLock);
+        const std::map<std::thread::id, CpuSolve>::iterator found = _cpuSolves.find(std::this_thread::get_id());
+        if (found == _cpuSolves.end()) {
+            return eStatusOK;
+        }
+        CpuSolve& cpu = found->second;
+        const std::uint64_t bodyCount = (std::uint64_t)bodyOutput->pointCount();
+        if (bodyCount > cpu.lastCount) {
+            cpu.profile.births += bodyCount - cpu.lastCount;
+        }
+        cpu.lastCount = (std::uint64_t)(*result)->pointCount();
+        if (++cpu.finished < cpu.profile.substeps) {
+            return eStatusOK;
+        }
+        solved = cpu.profile;
+        solved.live = cpu.lastCount;
+        solved.totalMs = particleProfileMsSince(cpu.started);
+        _cpuSolves.erase(found);
+    }
+    publishSolveProfile(solved);
 
     return eStatusOK;
 }
@@ -398,13 +523,89 @@ ParticleLoopEnd::forceGpuPlacementForTests(bool force)
     gForceGpuPlacement.store(force);
 }
 
+ParticleSolveProfile
+ParticleLoopEnd::lastSolveProfile() const
+{
+    std::lock_guard<std::mutex> lock(_profileLock);
+
+    return _lastProfile;
+}
+
+void
+ParticleLoopEnd::setSolveProfilePathForTests(const std::string& path)
+{
+    ProfileSink& sink = profileSink();
+    std::lock_guard<std::mutex> lock(sink.lock);
+
+    sink.path = path;
+    sink.enabled.store(!path.empty());
+}
+
+void
+ParticleLoopEnd::publishSolveProfile(const ParticleSolveProfile& profile)
+{
+    {
+        std::lock_guard<std::mutex> lock(_profileLock);
+        _lastProfile = profile;
+    }
+    ProfileSink& sink = profileSink();
+    if (!sink.enabled.load(std::memory_order_relaxed)) {
+        return;
+    }
+    const NodePtr node = getNode();
+    const std::string line = profileJsonLine(node ? node->getFullyQualifiedName() : std::string(), profile);
+    std::lock_guard<std::mutex> lock(sink.lock);
+    if (sink.path.empty()) {
+        return;
+    }
+    if (std::FILE* const file = std::fopen(sink.path.c_str(), "a")) {
+        std::fwrite(line.data(), 1, line.size(), file);
+        std::fclose(file);
+    }
+}
+
 GeoSolverEnd::FrameSolveEnum
 ParticleLoopEnd::solveFrameElsewhere(const FrameSolve& solve,
                                      GeoDetailConstPtr* result)
 {
+    const std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
+    ParticleSolveProfile profile;
+    profile.frame = solve.frame;
+    profile.view = (int)solve.view;
+    profile.substeps = solve.substeps;
+    const FrameSolveEnum solved = solveFrameOnGpu(solve, result, &profile);
+    if ((solved == eFrameSolveDone) && *result) {
+        profile.gpu = true;
+        profile.live = (std::uint64_t)(*result)->pointCount();
+        profile.totalMs = particleProfileMsSince(started);
+        {
+            std::lock_guard<std::mutex> lock(_profileLock);
+            _cpuSolves.erase(std::this_thread::get_id());
+        }
+        publishSolveProfile(profile);
+    } else if (solved == eFrameSolveDeclined) {
+        CpuSolve cpu;
+        cpu.started = started;
+        cpu.profile.frame = solve.frame;
+        cpu.profile.view = (int)solve.view;
+        cpu.profile.substeps = solve.substeps;
+        cpu.lastCount = solve.previous ? (std::uint64_t)solve.previous->pointCount() : 0;
+        std::lock_guard<std::mutex> lock(_profileLock);
+        _cpuSolves[std::this_thread::get_id()] = cpu;
+    }
+
+    return solved;
+}
+
+GeoSolverEnd::FrameSolveEnum
+ParticleLoopEnd::solveFrameOnGpu(const FrameSolve& solve,
+                                 GeoDetailConstPtr* result,
+                                 ParticleSolveProfile* profile)
+{
 #ifndef NATRON_HAVE_GPU
     (void)solve;
     (void)result;
+    (void)profile;
 
     return eFrameSolveDeclined;
 #else
@@ -525,7 +726,9 @@ ParticleLoopEnd::solveFrameElsewhere(const FrameSolve& solve,
         if (recording) {
             return true;
         }
+        const std::chrono::steady_clock::time_point recordStarted = std::chrono::steady_clock::now();
         const gpu::GpuStatus st = runtime->newRecordContext(recording);
+        profile->recordMs += particleProfileMsSince(recordStarted);
         if (!st || !recording) {
             error = "the GPU could not record" + (st.message.empty() ? std::string() : ": " + st.message);
             recording.reset();
@@ -537,7 +740,10 @@ ParticleLoopEnd::solveFrameElsewhere(const FrameSolve& solve,
         return true;
     };
     const auto submit = [&]() {
+        const std::chrono::steady_clock::time_point waitStarted = std::chrono::steady_clock::now();
         const gpu::GpuStatus st = runtime->note(recording->submitAndWait(30'000'000'000ull, stopped));
+        profile->waitMs += particleProfileMsSince(waitStarted);
+        ++profile->submits;
         recording.reset();
         if (st) {
             return eParticleGpuDone;
@@ -604,10 +810,19 @@ ParticleLoopEnd::solveFrameElsewhere(const FrameSolve& solve,
                     desc.storage = eGeoStorageInt32;
                     geoConformAttribute(particles, eGeoAttribClassDetail, desc).set<std::int32_t>(0, (std::int32_t)GeoParticleBirth::nextId(live));
                 }
-                if (!step.emitter->gpuEmit(particles, emitArgs, &error)) {
+                const std::chrono::steady_clock::time_point birthStarted = std::chrono::steady_clock::now();
+                const bool emitted = step.emitter->gpuEmit(particles, emitArgs, &error);
+                profile->birthCpuMs += particleProfileMsSince(birthStarted);
+                if (!emitted) {
                     return stopped() ? eFrameSolveStopped : refuse(std::string());
                 }
-                const ParticleGpuAppendEnum appended = state->append(particles.finish(), &error);
+                GeoDetail births = particles.finish();
+                const std::uint64_t sourceCount = (std::uint64_t)state->source().pointCount();
+                const std::uint64_t emittedCount = (std::uint64_t)births.pointCount();
+                if (emittedCount > sourceCount) {
+                    profile->births += emittedCount - sourceCount;
+                }
+                const ParticleGpuAppendEnum appended = state->append(std::move(births), &error);
                 if (appended == eParticleGpuAppendFailed) {
                     return refuse(error);
                 }
@@ -619,10 +834,14 @@ ParticleLoopEnd::solveFrameElsewhere(const FrameSolve& solve,
                         return refuse(error);
                     }
                     GeoDetailBuilder again { std::move(live) };
-                    if (!step.emitter->gpuEmit(again, emitArgs, &error)) {
+                    const std::chrono::steady_clock::time_point againStarted = std::chrono::steady_clock::now();
+                    const bool emittedAgain = step.emitter->gpuEmit(again, emitArgs, &error);
+                    profile->birthCpuMs += particleProfileMsSince(againStarted);
+                    if (!emittedAgain) {
                         return stopped() ? eFrameSolveStopped : refuse(std::string());
                     }
                     const GeoDetail next = again.finish();
+                    profile->transfers.add(state->profile());
                     state.reset();
                     state = ParticleGpuState::upload(*runtime, next, &error, ensure);
                     if (!state) {
@@ -645,12 +864,14 @@ ParticleLoopEnd::solveFrameElsewhere(const FrameSolve& solve,
                 return refuse(error);
             }
             ParticleGpuStatusEnum recorded = eParticleGpuFailed;
+            const std::chrono::steady_clock::time_point recordStarted = std::chrono::steady_clock::now();
             if (const ParticleCollide* collide = dynamic_cast<const ParticleCollide*>(step.effect.get())) {
                 recorded = collide->recordGpuCollide(*state, *recording, time, solve.view, solve.byPassCache, !collided, _colliderGrids.get(), &error);
                 collided = true;
             } else {
                 recorded = step.form->recordGpuForm(*state, *recording, time, solve.view, solve.byPassCache, &error);
             }
+            profile->recordMs += particleProfileMsSince(recordStarted);
             if (recorded == eParticleGpuAborted) {
                 return eFrameSolveStopped;
             }
@@ -661,7 +882,9 @@ ParticleLoopEnd::solveFrameElsewhere(const FrameSolve& solve,
         if (!record()) {
             return refuse(error);
         }
+        const std::chrono::steady_clock::time_point stepStarted = std::chrono::steady_clock::now();
         const ParticleGpuStatusEnum recorded = state->recordStep(*recording, integrator, dt, planar, &error);
+        profile->recordMs += particleProfileMsSince(stepStarted);
         if (recorded == eParticleGpuAborted) {
             return eFrameSolveStopped;
         }
@@ -685,6 +908,7 @@ ParticleLoopEnd::solveFrameElsewhere(const FrameSolve& solve,
     if (!state->readback(&out, &error)) {
         return refuse(error);
     }
+    profile->transfers.add(state->profile());
     // The substep's collisions ended with its step, as finishSubstep() ends them.
     GeoDetailBuilder ended { std::move(out) };
     geoSdfCollideEndStep(ended);
@@ -694,6 +918,6 @@ ParticleLoopEnd::solveFrameElsewhere(const FrameSolve& solve,
 
     return eFrameSolveDone;
 #endif // NATRON_HAVE_GPU
-} // ParticleLoopEnd::solveFrameElsewhere
+} // ParticleLoopEnd::solveFrameOnGpu
 
 NATRON_NAMESPACE_EXIT

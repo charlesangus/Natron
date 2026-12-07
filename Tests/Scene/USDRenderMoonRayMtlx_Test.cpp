@@ -273,7 +273,7 @@ protected:
         const QString stage = QDir(_dir.path()).filePath(QString::fromUtf8("stage") + QString::number(_files) + QString::fromUtf8(".usda"));
         const QString mtlx = QDir(_dir.path()).filePath(materialName);
         ++_files;
-        std::string stageText = kStage;
+        std::string stageText = _stageText;
         const std::string placeholder = "material.mtlx";
         stageText.replace(stageText.find(placeholder), placeholder.size(), materialName.toStdString());
         if (!write(stage, stageText) || !write(mtlx, document)) {
@@ -333,6 +333,7 @@ protected:
     TestWatchdog _watchdog;
     QTemporaryDir _dir;
     int _files = 0;
+    std::string _stageText = kStage;
 };
 
 TEST_F(USDRenderMoonRayMtlxTest, BackendIsRegisteredForMoonRay)
@@ -904,4 +905,285 @@ TEST_F(USDRenderMoonRayMtlxSurfacesTest, EverySurfaceRendersAtDefaultsAndPerLobe
         EXPECT_GT(sum, 0.01f) << "the sphere renders black";
         ProjectionTestUtils::matchGoldenCrop(rgba, RectI(0, 0, kSize, kSize), surface.golden);
     }
+}
+
+namespace {
+const char* const kGoldenDisplacement = "MoonRayMtlxDisplacementFloat";
+const char* const kGoldenVolume = "MoonRayMtlxVolumeAbsorption";
+const char* const kGoldenVolumeEmission = "MoonRayMtlxVolumeEmission";
+
+std::string
+fixtureStage(const char* fixture,
+             const char* prim)
+{
+    return "#usda 1.0\n(\n    defaultPrim = \"World\"\n    metersPerUnit = 1\n    upAxis = \"Y\"\n)\n\n"
+           "def Xform \"World\" (\n    references = @"
+        + std::string(NATRON_TESTS_FIXTURES_DIR) + "/" + fixture + "@</World>\n)\n{\n"
+        + "    over \"" + prim + "\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
+                                 "        rel material:binding = </MaterialX/Materials/Mat>\n    }\n}\n\n"
+                                 "def Scope \"MaterialX\" (\n    references = @./material.mtlx@</MaterialX>\n)\n{\n}\n";
+}
+
+std::string
+materialWith(const std::string& nodes,
+             const std::string& terminals)
+{
+    return "<?xml version=\"1.0\"?>\n<materialx version=\"1.39\" colorspace=\"lin_rec709\">\n" + nodes
+        + "  <standard_surface name=\"Surface\" type=\"surfaceshader\">\n"
+          "    <input name=\"base\" type=\"float\" value=\"0.8\" />\n    <input name=\"specular\" type=\"float\" value=\"0\" />\n"
+          "  </standard_surface>\n"
+          "  <surfacematerial name=\"Mat\" type=\"material\">\n"
+          "    <input name=\"surfaceshader\" type=\"surfaceshader\" nodename=\"Surface\" />\n"
+        + terminals + "  </surfacematerial>\n</materialx>\n";
+}
+
+// A displacement node of the given input type raising the surface by value, scaled by scale.
+std::string
+displacementDocument(bool vector,
+                     const char* value,
+                     const char* scale)
+{
+    const std::string type = vector ? "vector3" : "float";
+    const std::string nodes = "  <displacement name=\"Disp\" type=\"displacementshader\">\n"
+                              "    <input name=\"displacement\" type=\""
+        + type + "\" value=\"" + value + "\" />\n"
+                                         "    <input name=\"scale\" type=\"float\" value=\""
+        + scale + "\" />\n  </displacement>\n";
+    return materialWith(nodes, "    <input name=\"displacementshader\" type=\"displacementshader\" nodename=\"Disp\" />\n");
+}
+
+// The volume of the given closure nodes, or a material with no volume terminal when volumeInputs is empty.
+std::string
+volumeDocument(const std::string& closures,
+               const std::string& volumeInputs)
+{
+    if (volumeInputs.empty()) {
+        return materialWith(std::string(), std::string());
+    }
+    const std::string nodes = closures + "  <volume name=\"Vol\" type=\"volumeshader\">\n" + volumeInputs + "  </volume>\n";
+    return materialWith(nodes, "    <input name=\"volumeshader\" type=\"volumeshader\" nodename=\"Vol\" />\n");
+}
+
+const char* const kAbsorption = "  <absorption_vdf name=\"Vdf\" type=\"VDF\">\n    <input name=\"absorption\" type=\"vector3\" value=\"50, 50, 50\" />\n  </absorption_vdf>\n";
+const char* const kVdfInput = "    <input name=\"vdf\" type=\"VDF\" nodename=\"Vdf\" />\n";
+const char* const kClear = "  <absorption_vdf name=\"Vdf\" type=\"VDF\">\n    <input name=\"absorption\" type=\"vector3\" value=\"0, 0, 0\" />\n  </absorption_vdf>\n";
+
+const MtlxNode*
+nodeAtTerminal(const MtlxTranslation& translation,
+               const char* terminal)
+{
+    const auto found = translation.network.terminals.find(terminal);
+    if (found == translation.network.terminals.end()) {
+        return nullptr;
+    }
+    const auto node = translation.network.nodes.find(found->second.node);
+    return node == translation.network.nodes.end() ? nullptr : &node->second;
+}
+
+double
+meanDifference(const RenderedPlane& a,
+               const RenderedPlane& b)
+{
+    double sum = 0.;
+    for (std::size_t i = 0; i < a.pixels.size(); ++i) {
+        sum += std::fabs(a.pixels[i] - b.pixels[i]);
+    }
+    return a.pixels.empty() ? 0. : sum / (double)a.pixels.size();
+}
+
+double
+channelMean(const RenderedPlane& plane,
+            int channel)
+{
+    double sum = 0.;
+    for (std::size_t i = (std::size_t)channel; i < plane.pixels.size(); i += 4) {
+        sum += plane.pixels[i];
+    }
+    return sum / (double)(plane.pixels.size() / 4);
+}
+
+// A render that differs from another by at least this mean per channel changed; one within
+// kSameMean of it did not.
+const double kChangedMean = 0.005;
+const double kSameMean = 1e-3;
+} // anon namespace
+
+class USDRenderMoonRayMtlxTerminalsTest
+    : public USDRenderMoonRayMtlxTest {
+protected:
+    // A network whose displacement terminal is a node of nodeDef carrying the given inputs.
+    static PXR_NS::HdMaterialNetwork2 displacementNetwork(const char* nodeDef,
+                                                          const PXR_NS::VtValue& displacement,
+                                                          float scale)
+    {
+        PXR_NS::HdMaterialNetwork2 network;
+        PXR_NS::HdMaterialNode2& node = network.nodes[PXR_NS::SdfPath("/Mat/Disp")];
+        node.nodeTypeId = PXR_NS::TfToken(nodeDef);
+        node.parameters[PXR_NS::TfToken("displacement")] = displacement;
+        node.parameters[PXR_NS::TfToken("scale")] = PXR_NS::VtValue(scale);
+        network.terminals[PXR_NS::TfToken("displacement")] = PXR_NS::HdMaterialConnection2 { PXR_NS::SdfPath("/Mat/Disp"), PXR_NS::TfToken("out") };
+        return network;
+    }
+};
+
+TEST_F(USDRenderMoonRayMtlxTerminalsTest, DisplacementFloatBecomesANormalDisplacement)
+{
+    PXR_NS::HdMaterialNetwork2 network = displacementNetwork("ND_displacement_float", PXR_NS::VtValue(0.25f), 2.f);
+    const MtlxTranslation translation = translate(network, std::set<std::string>());
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    const MtlxNode* node = nodeAtTerminal(translation, "displacement");
+    ASSERT_TRUE(node != nullptr);
+    EXPECT_EQ(std::string("NormalDisplacement"), node->nodeDef);
+    EXPECT_TRUE(parameterIs(*node, "height", 0.25f));
+    EXPECT_TRUE(parameterIs(*node, "height_multiplier", 2.f));
+    EXPECT_EQ(2u, node->parameters.size());
+}
+
+TEST_F(USDRenderMoonRayMtlxTerminalsTest, DisplacementVector3BecomesAVectorDisplacementInTbnSpace)
+{
+    PXR_NS::HdMaterialNetwork2 network = displacementNetwork("ND_displacement_vector3", PXR_NS::VtValue(PXR_NS::GfVec3f(0.f, 0.f, 0.5f)), 3.f);
+    const MtlxTranslation translation = translate(network, std::set<std::string>());
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    const MtlxNode* node = nodeAtTerminal(translation, "displacement");
+    ASSERT_TRUE(node != nullptr);
+    EXPECT_EQ(std::string("VectorDisplacement"), node->nodeDef);
+    EXPECT_TRUE(parameterIs(*node, "vector", PXR_NS::GfVec3f(0.f, 0.f, 0.5f)));
+    EXPECT_TRUE(parameterIs(*node, "factor", 3.f));
+    EXPECT_TRUE(parameterIs(*node, "tangent_space_style", 1));
+}
+
+// Every volume closure lands on BaseVolume's attenuation, scattering, anisotropy and emission, and
+// only those attributes are written.
+TEST_F(USDRenderMoonRayMtlxTerminalsTest, VolumeClosuresBecomeOneBaseVolume)
+{
+    PXR_NS::HdMaterialNetwork2 network;
+    const auto add = [&network](const char* path, const char* nodeDef) -> PXR_NS::HdMaterialNode2& {
+        PXR_NS::HdMaterialNode2& node = network.nodes[PXR_NS::SdfPath(path)];
+        node.nodeTypeId = PXR_NS::TfToken(nodeDef);
+        return node;
+    };
+    PXR_NS::HdMaterialNode2& medium = add("/Mat/Medium", "ND_anisotropic_vdf");
+    medium.parameters[PXR_NS::TfToken("absorption")] = PXR_NS::VtValue(PXR_NS::GfVec3f(1.f, 0.f, 0.f));
+    medium.parameters[PXR_NS::TfToken("scattering")] = PXR_NS::VtValue(PXR_NS::GfVec3f(1.f, 2.f, 0.f));
+    medium.parameters[PXR_NS::TfToken("anisotropy")] = PXR_NS::VtValue(0.3f);
+    add("/Mat/Weighted", "ND_multiply_vdfF").parameters[PXR_NS::TfToken("in2")] = PXR_NS::VtValue(4.f);
+    add("/Mat/Light", "ND_uniform_edf").parameters[PXR_NS::TfToken("color")] = PXR_NS::VtValue(PXR_NS::GfVec3f(0.f, 1.f, 0.f));
+    add("/Mat/Volume", "ND_volume");
+    connect(&network, "/Mat/Weighted", "in1", "/Mat/Medium");
+    connect(&network, "/Mat/Volume", "vdf", "/Mat/Weighted");
+    connect(&network, "/Mat/Volume", "edf", "/Mat/Light");
+    network.terminals[PXR_NS::TfToken("volume")] = PXR_NS::HdMaterialConnection2 { PXR_NS::SdfPath("/Mat/Volume"), PXR_NS::TfToken("out") };
+
+    const MtlxTranslation translation = translate(network, std::set<std::string>());
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    const MtlxNode* volume = nodeAtTerminal(translation, "volume");
+    ASSERT_TRUE(volume != nullptr);
+    EXPECT_EQ(std::string("BaseVolume"), volume->nodeDef);
+    EXPECT_TRUE(parameterIs(*volume, "attenuation_color", PXR_NS::GfVec3f(2.f, 2.f, 0.f)));
+    EXPECT_TRUE(parameterIs(*volume, "diffuse_color", PXR_NS::GfVec3f(0.5f, 1.f, 0.f)));
+    EXPECT_TRUE(parameterIs(*volume, "anisotropy", 0.3f));
+    EXPECT_TRUE(parameterIs(*volume, "attenuation_intensity", 4.f));
+    EXPECT_TRUE(parameterIs(*volume, "emission_color", PXR_NS::GfVec3f(0.f, 1.f, 0.f)));
+    const std::set<std::string> attributes = { "attenuation_color", "attenuation_intensity", "diffuse_color", "anisotropy", "emission_color", "emission_intensity" };
+    for (const auto& written : volume->parameters) {
+        EXPECT_EQ(1u, attributes.count(written.first)) << "not a BaseVolume attribute this mapping writes: " << written.first;
+    }
+    EXPECT_TRUE(volume->connections.empty());
+}
+
+TEST_F(USDRenderMoonRayMtlxTerminalsTest, VolumeWithoutAVdfAttenuatesNothing)
+{
+    PXR_NS::HdMaterialNetwork2 network;
+    network.nodes[PXR_NS::SdfPath("/Mat/Volume")].nodeTypeId = PXR_NS::TfToken("ND_volume");
+    network.terminals[PXR_NS::TfToken("volume")] = PXR_NS::HdMaterialConnection2 { PXR_NS::SdfPath("/Mat/Volume"), PXR_NS::TfToken("out") };
+    const MtlxTranslation translation = translate(network, std::set<std::string>());
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    const MtlxNode* volume = nodeAtTerminal(translation, "volume");
+    ASSERT_TRUE(volume != nullptr);
+    EXPECT_TRUE(parameterIs(*volume, "attenuation_intensity", 0.f));
+}
+
+// A tilted, dense plane raised along its normal moves in the image; a scale of zero leaves it where
+// it was, and a material without the terminal is the flat plane again.
+TEST_F(USDRenderMoonRayMtlxTerminalsTest, GoldenDisplacementMovesThePlaneAndRemovingTheTerminalRestoresIt)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    _stageText = fixtureStage("scene-moonray-shaders.usda", "Plane");
+    RenderedPlane flat;
+    RenderedPlane raised;
+    RenderedPlane scaledAway;
+    RenderedPlane restored;
+    NodePtr render;
+    ASSERT_TRUE(renderMaterial(materialWith(std::string(), std::string()), &flat, &render));
+    ASSERT_TRUE(renderMaterial(displacementDocument(false, "0.4", "1"), &raised, &render));
+    EXPECT_FALSE(hasWarning(render)) << messageOf(render);
+    ASSERT_TRUE(renderMaterial(displacementDocument(false, "0.4", "0"), &scaledAway, &render));
+    ASSERT_TRUE(renderMaterial(materialWith(std::string(), std::string()), &restored, &render));
+
+    EXPECT_GT(meanDifference(flat, raised), kChangedMean);
+    EXPECT_LT(meanDifference(flat, scaledAway), kSameMean);
+    EXPECT_LT(meanDifference(flat, restored), kSameMean);
+    ProjectionTestUtils::matchGoldenCrop(raised, RectI(0, 0, kSize, kSize), kGoldenDisplacement);
+}
+
+// The vector (0, 0, h) of MaterialX's tangent space is a rise along the normal, as a float
+// displacement of h is.
+TEST_F(USDRenderMoonRayMtlxTerminalsTest, DisplacementVector3AlongTheNormalMatchesTheFloat)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    _stageText = fixtureStage("scene-moonray-shaders.usda", "Plane");
+    RenderedPlane flat;
+    RenderedPlane scalar;
+    RenderedPlane vector;
+    NodePtr render;
+    ASSERT_TRUE(renderMaterial(materialWith(std::string(), std::string()), &flat, &render));
+    ASSERT_TRUE(renderMaterial(displacementDocument(false, "0.4", "1"), &scalar, &render));
+    ASSERT_TRUE(renderMaterial(displacementDocument(true, "0, 0, 0.4", "1"), &vector, &render));
+    EXPECT_FALSE(hasWarning(render)) << messageOf(render);
+    EXPECT_GT(meanDifference(flat, vector), kChangedMean);
+    EXPECT_LT(meanDifference(scalar, vector), meanDifference(flat, scalar));
+}
+
+// The smoke in front of the emissive backdrop: an absorbing medium darkens it, and with the volume
+// terminal gone the render changes back to the default volume's.
+TEST_F(USDRenderMoonRayMtlxTerminalsTest, GoldenVolumeAbsorbsAndRemovingTheTerminalRemovesIt)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    _stageText = fixtureStage("scene-volume.usda", "Smoke");
+    RenderedPlane clear;
+    RenderedPlane absorbed;
+    RenderedPlane removed;
+    NodePtr render;
+    ASSERT_TRUE(renderMaterial(volumeDocument(kClear, kVdfInput), &clear, &render));
+    ASSERT_TRUE(renderMaterial(volumeDocument(kAbsorption, kVdfInput), &absorbed, &render));
+    EXPECT_FALSE(hasWarning(render)) << messageOf(render);
+    ASSERT_TRUE(renderMaterial(volumeDocument(std::string(), std::string()), &removed, &render));
+
+    EXPECT_LT(channelMean(absorbed, 1), 0.98 * channelMean(clear, 1));
+    EXPECT_GT(meanDifference(absorbed, removed), kChangedMean);
+    ProjectionTestUtils::matchGoldenCrop(absorbed, RectI(0, 0, kSize, kSize), kGoldenVolume);
+}
+
+TEST_F(USDRenderMoonRayMtlxTerminalsTest, GoldenVolumeEdfEmitsIntoTheVolume)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    _stageText = fixtureStage("scene-volume.usda", "Smoke");
+    const std::string emitter = "  <uniform_edf name=\"Edf\" type=\"EDF\">\n    <input name=\"color\" type=\"color3\" value=\"40, 0, 0\" />\n  </uniform_edf>\n";
+    const std::string edfInput = "    <input name=\"edf\" type=\"EDF\" nodename=\"Edf\" />\n";
+    RenderedPlane clear;
+    RenderedPlane emitting;
+    NodePtr render;
+    ASSERT_TRUE(renderMaterial(volumeDocument(kClear, kVdfInput), &clear, &render));
+    ASSERT_TRUE(renderMaterial(volumeDocument(kClear + emitter, std::string(kVdfInput) + edfInput), &emitting, &render));
+    EXPECT_FALSE(hasWarning(render)) << messageOf(render);
+    EXPECT_GT(channelMean(emitting, 0), channelMean(clear, 0) + kChangedMean);
+    ProjectionTestUtils::matchGoldenCrop(emitting, RectI(0, 0, kSize, kSize), kGoldenVolumeEmission);
 }

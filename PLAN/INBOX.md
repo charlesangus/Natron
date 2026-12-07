@@ -1,5 +1,9 @@
 ## Pending
 
+### 2026-12-07T01:30:00Z — change-request
+- refs: M595
+- New small cleanup milestone in E3, after F39 - Edge Extend Family lands: "Shared Fill Kernel Helpers". Review of M595 - Native EdgeDetail (PR #603, finding 6, deferred) found `kAlphaEpsilon` and `straightColour` duplicated across six Slang fill kernels in the edge-extend family, most of which don't import `edgefillkit`. Move them into one shared Slang module that every edge kernel imports, and keep the CPU/GPU parity tests green for EdgePush, EdgeClamp, EdgeSmear, EdgePushVector, EdgeDistort and EdgeDetail.
+
 ### 2026-12-06T21:30:00Z — change-request
 - refs: M766
 - New milestone outside F25 - Overlay Flow (user, 2026-12-06: "merge, file followup, outside of this feature as possible flake"), E23: "Lone Roto Bench Stalls". After M766 - Roto Overlay Draw Speed, the cloud roto bench (`.local/vast/runs/cloud-gpu-20261206T205358Z/out/m766`, EPYC 7K62, `tools/bench/gui/run.sh --host --preset overlay-warp` and `--preset overlay`) shows 2 stalls across all presets (was 33): all/100 one 63.7 ms with hover pen 0.4 ms (not hover), and overlay/100 one 53.4 ms overlapping a single 15 ms roto hover (preset p95 0.45 ms). The previous sitting (20261206T135436Z) had one ~53 ms stall in overlay/30 instead, so they move between presets and may be VM/bench noise. Goal: attribute each from `stalls.jsonl`/`overlay-draw.jsonl`/`natron.log` (GC, Python, cache eviction, X server, the bench's own work), fix any product cause, or show they are bench/VM artifacts and make the bench say so. Follow the user rule that viewer stalls are not a known limitation.

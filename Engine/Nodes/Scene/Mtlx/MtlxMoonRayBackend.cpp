@@ -64,6 +64,14 @@ namespace {
 // wrong look, and MoonRay maps cannot sample their neighbours to run them as they are.
 const char* const kRejectedCategories[] = { "blur", "heighttonormal" };
 
+// Shipped shaders that cannot stand for their nodedef. exp_vector4, range_color4 and remap_color4
+// reference attribute keys they do not define, so they fail to load. constant samples no boolean, and
+// mcrt crashes on it. The mix variants with a per-channel mix all build as color3_color3, because
+// MoonRay's variant ids have no entry for them, so the four-wide ones lose their fourth channel.
+const char* const kUnusableClasses[] = {
+    "ND_constant_boolean", "ND_exp_vector4", "ND_mix_color4_color4", "ND_mix_vector4_vector4", "ND_range_color4", "ND_remap_color4"
+};
+
 MtlxParameter
 parameter(VtValue value, const char* type)
 {
@@ -76,6 +84,11 @@ rejectedClass(const std::string& name)
     for (const char* category : kRejectedCategories) {
         const std::string prefix = std::string("ND_") + category + '_';
         if (name.compare(0, prefix.size(), prefix) == 0) {
+            return true;
+        }
+    }
+    for (const char* unusable : kUnusableClasses) {
+        if (name == unusable) {
             return true;
         }
     }

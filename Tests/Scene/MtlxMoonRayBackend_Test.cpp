@@ -68,7 +68,8 @@ shaderClasses()
         "ND_extract_vector3", "ND_extract_vector2", "ND_extract_color3", "ND_constant_float", "ND_noise3d_float",
         "ND_noise3d_vector3", "ND_normalmap_float", "ND_normalmap_vector2", "ND_position_vector3", "ND_normal_vector3",
         "ND_tangent_vector3", "ND_bitangent_vector3", "ND_texcoord_vector2", "ND_geompropvalue_float",
-        "ND_multiply_vector2", "ND_atan2_float"
+        "ND_multiply_vector2", "ND_atan2_float", "ND_switch_float", "ND_inside_float", "ND_outside_float",
+        "ND_worleynoise2d_float", "ND_rotate2d_vector2", "ND_multiply_float", "ND_ramptb_float", "ND_cloverleaf_float"
     };
     return classes;
 }
@@ -429,4 +430,169 @@ TEST(MtlxMoonRayBackend, Fractal2dWithoutAShaderIsUnsupported)
         listed = listed || u.nodeDef.find("fractal2d") != std::string::npos;
     }
     EXPECT_TRUE(listed) << describe(translation);
+}
+
+namespace {
+const MtlxNode*
+nativeNodeOf(const MtlxTranslation& translation,
+             const std::string& nodeDef)
+{
+    for (const auto& node : translation.network.nodes) {
+        if (node.second.nodeDef == nodeDef) {
+            return &node.second;
+        }
+    }
+    return nullptr;
+}
+} // anon namespace
+
+TEST(MtlxMoonRayBackend, SwitchPastIn5MovesTheSelectedInputToIn1)
+{
+    HdMaterialNetwork2 network = surfaceNetwork();
+    HdMaterialNode2& choice = addNode(network, "Choice", "ND_switch_float");
+    choice.parameters[TfToken("in1")] = VtValue(0.25f);
+    choice.parameters[TfToken("in8")] = VtValue(0.75f);
+    choice.parameters[TfToken("which")] = VtValue(7.f);
+    connect(network, "Choice", "out", "Surface", "specular_roughness");
+
+    const MtlxTranslation translation = translate(network);
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    const MtlxNode* found = nativeNodeOf(translation, "ND_switch_float");
+    ASSERT_NE(nullptr, found);
+    EXPECT_EQ(0.75f, found->parameters.at("in1").value.Get<float>());
+    EXPECT_EQ(0.f, found->parameters.at("which").value.Get<float>());
+    for (const char* input : { "in6", "in7", "in8", "in9", "in10" }) {
+        EXPECT_EQ(0u, found->parameters.count(input)) << input;
+    }
+}
+
+TEST(MtlxMoonRayBackend, SwitchWithAConnectedWhichAndValuesPastIn5IsUnsupported)
+{
+    HdMaterialNetwork2 network = surfaceNetwork();
+    addNode(network, "Choice", "ND_switch_float").parameters[TfToken("in6")] = VtValue(0.5f);
+    addNode(network, "Selector", "ND_constant_float").parameters[TfToken("value")] = VtValue(2.f);
+    connect(network, "Selector", "out", "Choice", "which");
+    connect(network, "Choice", "out", "Surface", "specular_roughness");
+
+    const MtlxTranslation translation = translate(network);
+
+    EXPECT_FALSE(translation.translated());
+}
+
+TEST(MtlxMoonRayBackend, SwitchWithAConnectedWhichIsNotedAsApproximate)
+{
+    HdMaterialNetwork2 network = surfaceNetwork();
+    addNode(network, "Choice", "ND_switch_float");
+    addNode(network, "Selector", "ND_constant_float").parameters[TfToken("value")] = VtValue(2.f);
+    connect(network, "Selector", "out", "Choice", "which");
+    connect(network, "Choice", "out", "Surface", "specular_roughness");
+
+    const MtlxTranslation translation = translate(network);
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    bool noted = false;
+    for (const MtlxApproximation& approximation : translation.approximations) {
+        noted = noted || approximation.input == "which";
+    }
+    EXPECT_TRUE(noted);
+}
+
+TEST(MtlxMoonRayBackend, InsideRunsMoonRaysOutsideShader)
+{
+    HdMaterialNetwork2 network = surfaceNetwork();
+    addNode(network, "Masked", "ND_inside_float").parameters[TfToken("mask")] = VtValue(0.25f);
+    connect(network, "Masked", "out", "Surface", "specular_roughness");
+
+    const MtlxTranslation translation = translate(network);
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    EXPECT_EQ(nullptr, nativeNodeOf(translation, "ND_inside_float"));
+    EXPECT_NE(nullptr, nativeNodeOf(translation, "ND_outside_float"));
+}
+
+TEST(MtlxMoonRayBackend, WorleyStyleIsDroppedOnlyAtDistance)
+{
+    for (const int style : { 0, 1 }) {
+        HdMaterialNetwork2 network = surfaceNetwork();
+        addNode(network, "Cells", "ND_worleynoise2d_float").parameters[TfToken("style")] = VtValue(style);
+        connect(network, "Cells", "out", "Surface", "specular_roughness");
+
+        const MtlxTranslation translation = translate(network);
+
+        EXPECT_EQ(style == 0, translation.translated()) << style << ": " << describe(translation);
+        const MtlxNode* found = nativeNodeOf(translation, "ND_worleynoise2d_float");
+        if (found) {
+            EXPECT_EQ(0u, found->parameters.count("style"));
+        }
+    }
+}
+
+TEST(MtlxMoonRayBackend, RotateTurnsByTheNegatedAmount)
+{
+    HdMaterialNetwork2 network = surfaceNetwork();
+    addNode(network, "Turn", "ND_rotate2d_vector2").parameters[TfToken("amount")] = VtValue(30.f);
+    addNode(network, "Pick", "ND_extract_vector2");
+    connect(network, "Turn", "out", "Pick", "in");
+    connect(network, "Pick", "out", "Surface", "specular_roughness");
+
+    const MtlxTranslation translation = translate(network);
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    const MtlxNode* found = nativeNodeOf(translation, "ND_rotate2d_vector2");
+    ASSERT_NE(nullptr, found);
+    EXPECT_EQ(-30.f, found->parameters.at("amount").value.Get<float>());
+}
+
+TEST(MtlxMoonRayBackend, RotateByAConnectedAmountGoesThroughANegatingMultiply)
+{
+    HdMaterialNetwork2 network = surfaceNetwork();
+    addNode(network, "Turn", "ND_rotate2d_vector2");
+    addNode(network, "Angle", "ND_constant_float").parameters[TfToken("value")] = VtValue(30.f);
+    addNode(network, "Pick", "ND_extract_vector2");
+    connect(network, "Angle", "out", "Turn", "amount");
+    connect(network, "Turn", "out", "Pick", "in");
+    connect(network, "Pick", "out", "Surface", "specular_roughness");
+
+    const MtlxTranslation translation = translate(network);
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    const MtlxNode* negate = nativeNodeOf(translation, "ND_multiply_float");
+    ASSERT_NE(nullptr, negate);
+    EXPECT_EQ(-1.f, negate->parameters.at("in2").value.Get<float>());
+    const MtlxNode* found = nativeNodeOf(translation, "ND_rotate2d_vector2");
+    ASSERT_NE(nullptr, found);
+    ASSERT_EQ(1u, found->connections.count("amount"));
+    EXPECT_EQ(negate, &translation.network.nodes.at(found->connections.at("amount").node));
+}
+
+TEST(MtlxMoonRayBackend, RampTopAndBottomValuesTradePlaces)
+{
+    HdMaterialNetwork2 network = surfaceNetwork();
+    HdMaterialNode2& ramp = addNode(network, "Ramp", "ND_ramptb_float");
+    ramp.parameters[TfToken("valuet")] = VtValue(0.25f);
+    ramp.parameters[TfToken("valueb")] = VtValue(0.75f);
+    connect(network, "Ramp", "out", "Surface", "specular_roughness");
+
+    const MtlxTranslation translation = translate(network);
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    const MtlxNode* found = nativeNodeOf(translation, "ND_ramptb_float");
+    ASSERT_NE(nullptr, found);
+    EXPECT_EQ(0.75f, found->parameters.at("valuet").value.Get<float>());
+    EXPECT_EQ(0.25f, found->parameters.at("valueb").value.Get<float>());
+}
+
+TEST(MtlxMoonRayBackend, CloverleafCenterIsDoubled)
+{
+    HdMaterialNetwork2 network = surfaceNetwork();
+    addNode(network, "Leaves", "ND_cloverleaf_float").parameters[TfToken("center")] = VtValue(GfVec2f(0.5f, 0.25f));
+    connect(network, "Leaves", "out", "Surface", "specular_roughness");
+
+    const MtlxTranslation translation = translate(network);
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    const MtlxNode* found = nativeNodeOf(translation, "ND_cloverleaf_float");
+    ASSERT_NE(nullptr, found);
+    EXPECT_EQ(GfVec2f(1.f, 0.5f), found->parameters.at("center").value.Get<GfVec2f>());
 }

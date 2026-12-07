@@ -236,12 +236,23 @@ from closures.
   express (diffuse, conductor, dielectric, subsurface, translucent, sheen and emission) combined by
   `surface`. An input the material cannot express is dropped or approximated, as listed below.
 - **Patterns:** every `ND_*` map shader MoonRay ships is passed through with its id unchanged, so
-  the noise, maths, logic, colour, geometry and texture nodes follow MaterialX's definitions.
+  the noise, maths, logic, colour, geometry and texture nodes follow MaterialX's definitions. The
+  shipped shaders that cannot run as their node are left out (see Not translated), and `inside`
+  and `outside` run each other's shader, since MoonRay's compute the reverse of MaterialX's.
   A node the library implements as a nodegraph is expanded into those, so the nodes of the
   standard library not listed under Not translated work wherever their parts do.
 - **Expansions:** MoonRay maps have one output, so `separate2`, `separate3` and `separate4` become
   one `extract` per connected output. `dot` nodes are removed and their links joined, and an
   unconnected `dot` becomes a constant of its type. `normalmap` feeds the material's normal input.
+  MoonRay's `switch` stops at `in5`, so a constant `which` that selects `in6` to `in10` has that
+  input moved to `in1`. The worley `style` input is dropped at its default, the distance style,
+  which is the only one MoonRay's worley noise has. Matrix values are passed in single precision,
+  and the `amount` of `hsvadjust` on color4 and the inputs of `mix` on vector2 with a vector2 mix
+  are widened to the width MoonRay's shaders declare.
+  `rotate2d` and `rotate3d` get their `amount` negated, since MoonRay turns the other way;
+  `cloverleaf` gets its `center` doubled, since MoonRay centres the leaves on half of it; and
+  `ramptb`, `splittb` and `ramp4` get their top and bottom values swapped, since MoonRay puts the
+  top ones at v = 0. A connected `amount` or `center` goes through a `multiply`.
 - **Displacement:** `displacement` with a float becomes a `NormalDisplacement`, its scale the
   height multiplier. With a vector it becomes a `VectorDisplacement` read in tangent, binormal,
   normal order; a connected scale on it cannot be translated, since its factor takes no connection.
@@ -276,6 +287,10 @@ magenta (see Magenta fallback). The list is the one in
 - MoonRay has no ND_viewdirection shader: `ND_viewdirection_vector3`.
 - MoonRay shader attributes take a string or a filename as a value, never from a connection: `ND_UsdPrimvarReader_filename`, `ND_UsdPrimvarReader_string`, `ND_constant_filename`, `ND_constant_string`, `ND_dot_filename`, `ND_dot_string`, `ND_geompropvalueuniform_filename`, `ND_geompropvalueuniform_string`.
 - OSL-only closure; MoonRay takes no OSL shader nodes from MaterialX: `ND_osl_set_ci`.
+- MoonRay's DSO for it does not load, as it references an attribute key it does not define: `ND_exp_vector4`, `ND_remap_color4`, and `ND_range_color4`, whose nodegraph needs `ND_remap_color4`.
+- MoonRay's constant shader samples no boolean value, and mcrt crashes on it: `ND_constant_boolean`.
+- MoonRay builds these as `mix_color3_color3`, so the fourth channel is lost: `ND_mix_color4_color4`, `ND_mix_vector4_vector4`.
+- Worley noise in the solid cell style (`style` 1); MoonRay's worley noise has only the distance style: `worleynoise2d`, `worleynoise3d`, and `unifiednoise2d` and `unifiednoise3d` of the worley type.
 
 A raw closure network wired by hand (`dielectric_bsdf`, `layer` and the like) is one of the
 closure nodes above: it falls back with a warning naming the first closure.
@@ -319,6 +334,9 @@ other than 1, or a connected one, is approximate.
   and `albedoInversionMethod`; a connected `sssRadius` keeps the colour but loses its scale.
 - *surface_unlit*: `transmission` and `transmission_color` (no transparency that does not refract).
 - *multiply of a VDF or EDF*: a weight that is not a constant.
+- *switch*: a connected `which`, while `in6` to `in10` are 0 and unconnected (MaterialX gives 0
+  from `which` 5 on, MoonRay gives `in1`). With any of them set or connected the node is not
+  translated.
 
 The per-input tables are in `Engine/Nodes/Scene/Mtlx/MtlxMoonRaySurfaces.cpp`; each row names the
 `DwaBaseMaterial` attribute, the conversion and whether it is approximate.

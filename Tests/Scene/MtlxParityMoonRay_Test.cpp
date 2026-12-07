@@ -203,6 +203,22 @@ nonDefaultValue(const std::string& type,
     return text.str();
 }
 
+// The first listed value other than the default: any other integer is out of the enum's range,
+// where each implementation falls back its own way.
+std::string
+nonDefaultEnumValue(const MaterialX::InputPtr& input)
+{
+    std::istringstream values(input->getAttribute("enumvalues"));
+    std::string value;
+    while (std::getline(values, value, ',')) {
+        if (std::atoi(value.c_str()) != std::atoi(input->getValueString().c_str())) {
+            return value;
+        }
+    }
+
+    return input->getValueString();
+}
+
 struct ParityVariant {
     std::string nodeDef;
     std::string category;
@@ -302,6 +318,8 @@ nonDefaultCase(const ParityVariant& variant,
             // that reaches 0 or 1 makes ln, burn and dodge average a pole.
             parityCase->inputs[input->getName()] = MtlxParity::Binding::texcoord(0.6f, 0.2f);
             varied = true;
+        } else if (type == "integer" && input->hasAttribute("enumvalues")) {
+            parityCase->inputs[input->getName()] = MtlxParity::Binding::constant(nonDefaultEnumValue(input));
         } else {
             parityCase->inputs[input->getName()] = MtlxParity::Binding::constant(nonDefaultValue(type, index));
         }
@@ -388,6 +406,8 @@ protected:
     {
         BaseTest::SetUp();
         _tolerances.fallback = kTolerance;
+        // The card's DwaBaseMaterial emits nothing for a negative emission value.
+        _tolerances.negativeShownAsZero = true;
         std::map<std::string, PXR_NS::VtValue> settings;
         settings["moonray:sceneVariable:pixel_samples"] = PXR_NS::VtValue(1);
         // The reference evaluates at pixel centres, so the pixel filter must not spread or jitter the sample.

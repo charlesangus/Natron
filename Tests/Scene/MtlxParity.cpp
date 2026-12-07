@@ -806,6 +806,11 @@ compareThroughUSDRender(ReferenceEvaluator& evaluator,
 
         return result;
     }
+    if (tolerances.negativeShownAsZero) {
+        for (float& value : reference.pixels) {
+            value = std::max(value, 0.f);
+        }
+    }
     const int channels = (reference.channels < 3) ? reference.channels : 3;
 
     return compareImages(reference, candidate, channels, tolerances.of(parityCase.nodeDef));

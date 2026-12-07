@@ -348,13 +348,28 @@ TEST_F(USDRenderMoonRayMtlxTest, BackendIsRegisteredForMoonRay)
     EXPECT_TRUE(backend->mapsDirectly("ND_standard_surface_surfaceshader"));
     EXPECT_TRUE(backend->rejectsCategory("blur"));
 
+    // The shaders whose inputs, values or outputs differ from MaterialX's go through an expansion that
+    // keeps the shader and adapts around it: whole categories, single classes, and every class with a
+    // matrix44 input. inside and outside each run the other's shader.
+    const std::set<std::string> adaptedCategories = { "atan2", "switch", "worleynoise2d", "worleynoise3d", "unifiednoise2d", "unifiednoise3d", "rotate2d", "rotate3d", "cloverleaf", "ramptb", "splittb", "ramp4" };
+    const std::set<std::string> adaptedClasses = { "ND_texcoord_vector2", "ND_hsvadjust_color4", "ND_mix_vector2_vector2" };
     for (const std::string& shaderClass : mtlxMoonRayInstalledShaderClasses()) {
         EXPECT_TRUE(backend->isAtomic(shaderClass)) << shaderClass;
         const MtlxNodeMapping* mapping = backend->mapping(shaderClass);
         ASSERT_TRUE(mapping != nullptr) << shaderClass;
-        EXPECT_EQ(shaderClass, mapping->target);
+        const MaterialX::NodeDefPtr nodeDef = MtlxLibrary::standard().nodeDef(shaderClass);
+        const std::string category = nodeDef ? nodeDef->getNodeString() : std::string();
+        bool adapted = adaptedCategories.count(category) != 0 || adaptedClasses.count(shaderClass) != 0;
+        for (const MaterialX::InputPtr& input : nodeDef ? nodeDef->getActiveInputs() : std::vector<MaterialX::InputPtr>()) {
+            adapted = adapted || input->getType() == "matrix44";
+        }
+        std::string target = shaderClass;
+        if (category == "inside" || category == "outside") {
+            target = "ND_" + std::string(category == "inside" ? "outside" : "inside") + shaderClass.substr(3 + category.size());
+        }
+        EXPECT_EQ(target, mapping->target);
         EXPECT_TRUE(mapping->inputs.empty()) << shaderClass;
-        EXPECT_FALSE(bool(mapping->expand)) << shaderClass;
+        EXPECT_EQ(adapted, bool(mapping->expand)) << shaderClass;
     }
     if (!moonRayOrSkip()) {
         return;
@@ -364,14 +379,14 @@ TEST_F(USDRenderMoonRayMtlxTest, BackendIsRegisteredForMoonRay)
     }
 }
 
-// Only ND_*.so files count, a missing directory is skipped, and a rejected category stays out of the
-// atomic set even when MoonRay ships a DSO for it.
+// Only ND_*.so files count, a missing directory is skipped, and a rejected category or an unusable
+// class stays out of the atomic set even when MoonRay ships a DSO for it.
 TEST_F(USDRenderMoonRayMtlxTest, ShaderClassesComeFromTheDsoDirectories)
 {
     QTemporaryDir first;
     QTemporaryDir second;
     ASSERT_TRUE(first.isValid() && second.isValid());
-    for (const char* name : { "ND_add_float.so", "ND_add_float.so.proxy", "DwaBaseMaterial.so", "ND_blur_float.so", "readme.txt" }) {
+    for (const char* name : { "ND_add_float.so", "ND_add_float.so.proxy", "DwaBaseMaterial.so", "ND_blur_float.so", "ND_remap_color4.so", "readme.txt" }) {
         ASSERT_TRUE(touch(QDir(first.path()).filePath(QString::fromUtf8(name))));
     }
     ASSERT_TRUE(touch(QDir(second.path()).filePath(QString::fromUtf8("ND_noise3d_color3.so"))));
@@ -387,6 +402,7 @@ TEST_F(USDRenderMoonRayMtlxTest, ShaderClassesComeFromTheDsoDirectories)
     EXPECT_TRUE(backend->isAtomic("ND_noise3d_color3"));
     EXPECT_FALSE(backend->isAtomic("ND_multiply_color3"));
     EXPECT_FALSE(backend->isAtomic("ND_blur_float"));
+    EXPECT_FALSE(backend->isAtomic("ND_remap_color4"));
 }
 
 TEST_F(USDRenderMoonRayMtlxTest, FallbackIsAFlatMagentaDwaBaseMaterial)
@@ -593,14 +609,14 @@ surfaceCases()
         { "MoonRayMtlxDisneyClearcoat", materialDocument("disney_principled", number("clearcoat", "1") + number("clearcoatGloss", "0.95")) },
         { "MoonRayMtlxDisneySubsurface", materialDocument("disney_principled", number("subsurface", "0.2") + rgb("baseColor", red.c_str())) },
 
-        { "MoonRayMtlxLamaDiffuse", lamaDocument("lama_diffuse", "BSDF", rgb("color", red.c_str())) },
-        { "MoonRayMtlxLamaConductor", lamaDocument("lama_conductor", "BSDF", rgb("reflectivity", "0.9, 0.6, 0.2") + number("roughness", "0.3")) },
-        { "MoonRayMtlxLamaConductorScientific", lamaDocument("lama_conductor", "BSDF", integer("fresnelMode", "1") + number("roughness", "0.3")) },
-        { "MoonRayMtlxLamaDielectric", lamaDocument("lama_dielectric", "BSDF", rgb("transmissionTint", red.c_str()) + number("roughness", "0.05")) },
-        { "MoonRayMtlxLamaSss", lamaDocument("lama_sss", "BSDF", rgb("color", red.c_str()) + rgb("sssRadius", "1, 0.5, 0.25") + number("sssScale", "50")) },
-        { "MoonRayMtlxLamaTranslucent", lamaDocument("lama_translucent", "BSDF", rgb("color", red.c_str())) },
-        { "MoonRayMtlxLamaSheen", lamaDocument("lama_sheen", "BSDF", rgb("color", "0.1, 0.9, 0.1")) },
-        { "MoonRayMtlxLamaEmission", lamaDocument("lama_emission", "EDF", rgb("color", "0.1, 0.9, 0.1")) },
+        { "MoonRayMtlxLamaDiffuse", lamaDocument("LamaDiffuse", "BSDF", rgb("color", red.c_str())) },
+        { "MoonRayMtlxLamaConductor", lamaDocument("LamaConductor", "BSDF", rgb("reflectivity", "0.9, 0.6, 0.2") + number("roughness", "0.3")) },
+        { "MoonRayMtlxLamaConductorScientific", lamaDocument("LamaConductor", "BSDF", integer("fresnelMode", "1") + number("roughness", "0.3")) },
+        { "MoonRayMtlxLamaDielectric", lamaDocument("LamaDielectric", "BSDF", rgb("transmissionTint", red.c_str()) + number("roughness", "0.05")) },
+        { "MoonRayMtlxLamaSss", lamaDocument("LamaSSS", "BSDF", rgb("color", red.c_str()) + rgb("sssRadius", "1, 0.5, 0.25") + number("sssScale", "50")) },
+        { "MoonRayMtlxLamaTranslucent", lamaDocument("LamaTranslucent", "BSDF", rgb("color", red.c_str())) },
+        { "MoonRayMtlxLamaSheen", lamaDocument("LamaSheen", "BSDF", rgb("color", "0.1, 0.9, 0.1")) },
+        { "MoonRayMtlxLamaEmission", lamaDocument("LamaEmission", "EDF", rgb("color", "0.1, 0.9, 0.1")) },
     };
 }
 
@@ -690,6 +706,36 @@ approximated(const MtlxTranslation& translation,
 
 class USDRenderMoonRayMtlxSurfacesTest
     : public USDRenderMoonRayMtlxTest {
+protected:
+    // Renders every surface case whose golden name starts with prefix and matches it to its golden.
+    void renderGoldens(const std::string& prefix)
+    {
+        if (!moonRayOrSkip()) {
+            return;
+        }
+        std::size_t rendered = 0;
+        for (const SurfaceCase& surface : surfaceCases()) {
+            if (std::string(surface.golden).compare(0, prefix.size(), prefix) != 0) {
+                continue;
+            }
+            ++rendered;
+            SCOPED_TRACE(surface.golden);
+            RenderedPlane rgba;
+            NodePtr render;
+            ASSERT_TRUE(renderMaterial(surface.document, &rgba, &render));
+            EXPECT_FALSE(hasWarning(render)) << messageOf(render);
+
+            const std::size_t centre = pixel(kCentre, kCentre) * 4;
+            float sum = 0.f;
+            for (int c = 0; c < 3; ++c) {
+                EXPECT_TRUE(std::isfinite(rgba.pixels[centre + c]));
+                sum += rgba.pixels[centre + c];
+            }
+            EXPECT_GT(sum, 0.01f) << "the sphere renders black";
+            ProjectionTestUtils::matchGoldenCrop(rgba, RectI(0, 0, kSize, kSize), surface.golden);
+        }
+        EXPECT_GT(rendered, 0u) << prefix;
+    }
 };
 
 TEST_F(USDRenderMoonRayMtlxSurfacesTest, EveryInputOfEachSurfaceIsInItsTable)
@@ -885,26 +931,31 @@ TEST_F(USDRenderMoonRayMtlxSurfacesTest, UnsupportedLamaNodesFailWithTheirReason
     }
 }
 
-TEST_F(USDRenderMoonRayMtlxSurfacesTest, GoldenEverySurfaceRendersAtDefaultsAndPerLobe)
-{
-    if (!moonRayOrSkip()) {
-        return;
+// One case per surface family: the watchdog's limit is per case, and the renders of all families
+// together take longer than that on a runner loaded by the other suites.
+#define MOONRAY_MTLX_SURFACE_GOLDENS(family)                                              \
+    TEST_F(USDRenderMoonRayMtlxSurfacesTest, Golden##family##RendersAtDefaultsAndPerLobe) \
+    {                                                                                     \
+        renderGoldens("MoonRayMtlx" #family);                                             \
     }
-    for (const SurfaceCase& surface : surfaceCases()) {
-        SCOPED_TRACE(surface.golden);
-        RenderedPlane rgba;
-        NodePtr render;
-        ASSERT_TRUE(renderMaterial(surface.document, &rgba, &render));
-        EXPECT_FALSE(hasWarning(render)) << messageOf(render);
 
-        const std::size_t centre = pixel(kCentre, kCentre) * 4;
-        float sum = 0.f;
-        for (int c = 0; c < 3; ++c) {
-            EXPECT_TRUE(std::isfinite(rgba.pixels[centre + c]));
-            sum += rgba.pixels[centre + c];
+MOONRAY_MTLX_SURFACE_GOLDENS(Standard)
+MOONRAY_MTLX_SURFACE_GOLDENS(OpenPbr)
+MOONRAY_MTLX_SURFACE_GOLDENS(Preview)
+MOONRAY_MTLX_SURFACE_GOLDENS(Gltf)
+MOONRAY_MTLX_SURFACE_GOLDENS(Disney)
+MOONRAY_MTLX_SURFACE_GOLDENS(Lama)
+
+TEST_F(USDRenderMoonRayMtlxSurfacesTest, EverySurfaceCaseBelongsToAFamily)
+{
+    for (const SurfaceCase& surface : surfaceCases()) {
+        const std::string golden = surface.golden;
+        bool found = false;
+        for (const char* family : { "Standard", "OpenPbr", "Preview", "Gltf", "Disney", "Lama" }) {
+            const std::string prefix = std::string("MoonRayMtlx") + family;
+            found = found || (golden.compare(0, prefix.size(), prefix) == 0);
         }
-        EXPECT_GT(sum, 0.01f) << "the sphere renders black";
-        ProjectionTestUtils::matchGoldenCrop(rgba, RectI(0, 0, kSize, kSize), surface.golden);
+        EXPECT_TRUE(found) << golden;
     }
 }
 
@@ -1233,12 +1284,14 @@ TEST_F(USDRenderMoonRayMtlxTerminalsTest, GoldenVolumeEdfEmitsIntoTheVolume)
         return;
     }
     // MoonRay's emission is the BaseVolume's times an RGB emission grid, which the fixture's smoke
-    // lacks: its velocity grid, (30, 0, 0) inside the sphere, serves as one.
+    // lacks: its velocity grid, (30, 0, 0) inside the sphere, serves as one. The colour keeps the
+    // smoke's radiance to a few units, where the half-float golden still resolves the channel
+    // tolerance; at hundreds, its rounding alone would fail the comparison.
     const std::string emissionField = "        rel field:emission = </World/Smoke/emission>\n"
                                       "        def OpenVDBAsset \"emission\" (\n            prepend references = @"
         + std::string(NATRON_TESTS_FIXTURES_DIR) + "/scene-volume.usda@</World/Smoke/velocity>\n        )\n        {\n        }\n";
     _stageText = fixtureStage("scene-volume.usda", "Smoke", emissionField);
-    const std::string emitter = "  <uniform_edf name=\"Edf\" type=\"EDF\">\n    <input name=\"color\" type=\"color3\" value=\"40, 0, 0\" />\n  </uniform_edf>\n";
+    const std::string emitter = "  <uniform_edf name=\"Edf\" type=\"EDF\">\n    <input name=\"color\" type=\"color3\" value=\"0.2, 0, 0\" />\n  </uniform_edf>\n";
     const std::string edfInput = "    <input name=\"edf\" type=\"EDF\" nodename=\"Edf\" />\n";
     RenderedPlane clear;
     RenderedPlane emitting;

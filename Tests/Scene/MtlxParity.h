@@ -135,6 +135,9 @@ Comparison compareImages(const Image& reference,
 struct Tolerances {
     double fallback = 1e-5;
     std::map<std::string, double> perNode;
+    // For a renderer whose card emits nothing for a negative value: the reference is floored at 0, so
+    // a node that goes negative is held to its result only where that result is not.
+    bool negativeShownAsZero = false;
 
     double of(const std::string& nodeDef) const;
 };
@@ -202,7 +205,8 @@ bool renderCard(ReferenceEvaluator& evaluator,
 
 /**
  * @brief Evaluates the case on both sides and compares the channels both carry, held to
- * `tolerances.of(parityCase.nodeDef)`.
+ * `tolerances.of(parityCase.nodeDef)`, after flooring the reference when
+ * `tolerances.negativeShownAsZero` is set.
  **/
 Comparison compareThroughUSDRender(ReferenceEvaluator& evaluator,
                                    const AppInstancePtr& app,

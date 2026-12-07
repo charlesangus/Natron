@@ -55,7 +55,8 @@ extern const char kMtlxMoonRayMaterial[];
 /**
  * @brief The MaterialX shader classes (ND_*) whose DSOs (ND_<nodedef>.so) sit directly in the
  * directories of searchPath, a colon-separated list as RDL2_DSO_PATH holds. Classes of a category
- * the backend rejects are left out. Missing directories are skipped.
+ * the backend rejects, and shipped classes that cannot run as their nodedef, are left out. Missing
+ * directories are skipped.
  **/
 std::set<std::string> mtlxMoonRayShaderClasses(const std::string& searchPath);
 

@@ -122,7 +122,7 @@ Acceptance sketch:
 
 ## Phase 715.5: Ship
 
-- [ ] M715.P5.T1 — VM bench, GUI check, UAT
+- [x] M715.P5.T1 — VM bench, GUI check, UAT
   - files: `tools/bench/README.md`, this file's Decisions, a UAT steps `.md`
   - approach: before and after in one sitting, 2 reps, frame 1 and frames 2+ reported separately; release gate with `--gui` (a viewer motion-blur scene, checking what is drawn); UAT AppImage with steps.
   - verify: the gates above met and recorded; UAT accepted.
@@ -231,6 +231,7 @@ Survey: `.local/tmp/m715-fast-motion-blur-options.md`. Per-pass cost looks like 
 - Answered 2026-12-05 by the user's decision to drop the stochastic path (see Decisions): the MSAA-free variant, the frame-level fallback and the knob question no longer apply.
 
 ## Decisions
+- 2026-12-07 (user): UAT approved with one change, which needs no further UAT: Natron Utility defaults to Raster render mode, and the reflection and refraction defaults are 0.
 - 2026-12-07 (P5.T1 GUI check, RTX 3060 VM, `.local/vast/runs/cloud-gpu-20261207T183044Z`): `m715_raster_motion_blur.py` passes on the fused and unfused paths.
   - Measurements, fused: card smear 64.5 px, camera-move plate 66 px, both against 75 px expected; Raster Samples 1 and a closed shutter are sharp. The m514 control passes too.
   - CI's GUI runners have no GPU compute, so this check runs on a GPU VM (`build/vast-logs/m715-gui.sh`, with `NATRON_TEST_REQUIRE_GPU=1`).

@@ -38,13 +38,13 @@ Makes OpenVINO the CPU inference engine behind M771 - Inference Backend Interfac
 
 ## Phase 773.1: Build and bundle OpenVINO
 
-- [ ] M773.P1.T1 — Build OpenVINO from source in fetch-assets.sh
+- [x] M773.P1.T1 — Build OpenVINO from source in fetch-assets.sh
   - files: `tools/ci/local/fetch-assets.sh` (pins beside `NCNN_REF` ~283-300, prefix/stamp/WANT ~325-331, `--check-pins` ~359-370, build block after ncnn ~1010-1060), `.github/workflows/{ci,nightly,release,remote-build}.yml` (add `build/assets/openvino` to each asset cache `path:`)
   - approach: `OPENVINO_REPO=https://github.com/openvinotoolkit/openvino.git`, `OPENVINO_REF=<commit of tag 2026.5.0>`; `clone_at_ref` (inits submodules: oneDNN, onnx, protobuf, pugixml, xbyak). Configure Release, shared, using the pinned tag's `cmake/features.cmake` names: `ENABLE_INTEL_CPU=ON`, `ENABLE_INTEL_GPU/NPU=OFF`, `ENABLE_OV_ONNX_FRONTEND=ON`, `ENABLE_OV_IR_FRONTEND=ON`, Paddle/TF/TFLite/PyTorch/JAX frontends OFF, `ENABLE_AUTO/HETERO/MULTI/AUTO_BATCH=OFF`, `ENABLE_PYTHON/SAMPLES/TESTS=OFF`, `THREADING=TBB` with `ENABLE_SYSTEM_TBB=ON` against the image's oneTBB, `ENABLE_TBBBIND_2_5=OFF`, `ENABLE_PLUGINS_XML=OFF`. Install to `${OPENVINO_PREFIX}.partial`, then move into place. Copy `LICENSE` and the `licensing/` third-party notices beside the install. Stamp `.natron-openvino-pin` (`openvino=<ref> recipe=1 tbb=<image tbb version>`). Header comment records the source URL and Apache-2.0. A cache bust from this edit is expected.
   - verify: remote gate (no Docker here). The asset step log shows `[openvino] building`, then `ldd build/assets/openvino/runtime/lib/intel64/libopenvino.so` resolves `libtbb.so.12` to `/usr/local/lib`. `--check-pins` exits 0. Locally `bash -n tools/ci/local/fetch-assets.sh`.
   - size: L
 
-- [ ] M773.P1.T2 — Wire OpenVINO into CMake and stage it in the bundle
+- [x] M773.P1.T2 — Wire OpenVINO into CMake and stage it in the bundle
   - files: `CMakeLists.txt` (beside the ncnn block ~233-246), `Engine/CMakeLists.txt` (~328-335), `Tests/CMakeLists.txt` (test env ~437), `tools/release/stage-bundle.sh` (beside the ORT/ncnn blocks ~535-558)
   - approach: `NATRON_OPENVINO_ROOT` defaulting to `build/assets/openvino` with a FATAL_ERROR pointing at fetch-assets.sh; `find_package(OpenVINO CONFIG REQUIRED COMPONENTS Runtime ONNX PATHS ... NO_DEFAULT_PATH)`; link `openvino::runtime` into the Engine library. In `stage-bundle.sh`, copy `libopenvino.so*` and the dlopened `libopenvino_intel_cpu_plugin.so`, `libopenvino_onnx_frontend.so*` and `libopenvino_ir_frontend.so*` into the same bundle directory. The core looks for plugins and frontends next to `libopenvino.so`. Run them through `set_bundle_runpath`, never stage OpenVINO's own TBB, and copy the licences into `lib/openvino/`. Fail staging when any of them is missing.
   - verify: `bash -n tools/release/stage-bundle.sh`. At the remote gate: the build configures and links; the extracted AppImage holds all four libraries in one directory and exactly one `libtbb.so.12`, and `ldd` of the plugin shows no "not found" with `LD_LIBRARY_PATH` unset.
@@ -52,13 +52,13 @@ Makes OpenVINO the CPU inference engine behind M771 - Inference Backend Interfac
 
 ## Phase 773.2: Manifest schema 3
 
-- [ ] M773.P2.T1 — Per-format packages in the registry, downloader and model knob
+- [x] M773.P2.T1 — Per-format packages in the registry, downloader and model knob
   - files: `Engine/Ai/ModelRegistry.h`/`.cpp` (`AiModelEntry`, parse ~129-245, `resolve`), `Engine/Ai/ModelPackage.h`/`.cpp`, `Engine/Ai/ModelDownloader.cpp`, `Engine/Ai/ModelKnob.cpp` (~332), `Engine/AppManager.cpp` (~1146, ~1170), `Gui/AiModelsPage.cpp`, `Tests/Ai/ModelRegistry_Test.cpp`, `Tests/Ai/ModelDownloader_Test.cpp`, `Tests/Ai/ModelKnob_Test.cpp`
   - approach: `kSchemaVersion = 3`. An entry holds `std::map<AiModelFormat, AiModelPackageRef>` (`eOnnx`, `eNcnn`; each has package, files, url, sha256, size, and fp16/fp16Storage for ncnn). `onnx` is required and `ncnn` optional, and packages are shared between models per format as today. `resolve(id, format)` returns that format's files and status, and `resolve(id)` resolves the format `InferenceSession::formatFor()` (P3.T2) picks. Until P3.T2 lands it picks ncnn when present. Downloading a model fetches all of its formats together (user, 2026-12-07); install and status stay per package. The models page shows which formats are installed. No schema-2 reading (no backward compat).
   - verify: new/updated ModelRegistry cases (missing `onnx` rejected, shared packages per format, `resolve` per format, schema 2 rejected) and a downloader case installing one format pass at the remote gate.
   - size: L
 
-- [ ] M773.P2.T2 — Write the schema-3 manifest and its generator
+- [x] M773.P2.T2 — Write the schema-3 manifest and its generator
   - files: `tools/ai/update-manifest.py`, `Engine/Ai/data/ai_models.json`, `tools/ai/test-model-cli.sh`, `tools/ai/make-test-dtmodel.py` (if it writes manifests), `Engine/Ai/README.md` (manifest section)
   - approach: teach `update-manifest.py` to emit schema 3. `packages.onnx` comes from the darktable-ai entries, and for denoise-nind, rawdenoise-nind and upscale-bsrgan x4 that means the original packages, with url/sha256/size as at 9e73c7d496. `packages.ncnn` comes from `ncnn-manifest-fragment.json`. Regenerate the manifest rather than hand-edit it, and update the CLI test's inline manifest. Run with `python3 -I`.
   - verify: `python3 -I tools/ai/update-manifest.py` reproduces the committed manifest. `curl -sIL` on the three restored ONNX urls returns 200, and their sha256 matches (download into a fresh empty dir). The gate runs `test-model-cli.sh`.
@@ -66,13 +66,13 @@ Makes OpenVINO the CPU inference engine behind M771 - Inference Backend Interfac
 
 ## Phase 773.3: Backend and selection
 
-- [ ] M773.P3.T1 — Implement OpenVinoBackend on the CPU
+- [x] M773.P3.T1 — Implement OpenVinoBackend on the CPU
   - files: `Engine/Ai/OpenVinoBackend.h`/`.cpp` (new), `Engine/Ai/InferenceBackend.h`/`.cpp` (`openvino()` accessor, `shutdown()` releases the core), `Engine/CMakeLists.txt`
   - approach: one lazily created `ov::Core` (never destroyed before `shutdown()`). `openSession` does `read_model(.onnx)` and `compile_model("CPU", {performance_mode LATENCY, num_streams 1, inference_precision f32, enable_cpu_pinning false, inference_num_threads if > 0})`. Tensor info comes from the model's inputs and outputs; f32 and f16 are accepted, anything else is refused as `AiError`. `run()` takes an `InferRequest` from the session pool, wraps the input `Tensor`s without copying where the layout allows, and does async start + abort polling + `cancel()` as in Edge cases. Outputs are copied back. `ov::Exception`/`std::bad_alloc` go through `throwFailure` (out-of-memory text → `AiOutOfMemory`). `deviceGateKey` returns `"cpu"` and `devices()` returns {CPU}. `detectedProviders()` gives `"OpenVINO <ov::get_openvino_version()> CPU (<ov::device::full_name>)"`. Obeys "AI Enabled" like `ncnn()`.
   - verify: the Engine compiles and links at the remote gate; a minimal open-and-run gtest on `identity.onnx` in `Tests/Ai/OpenVinoBackend_Test.cpp` passes there (P4.T1 extends it).
   - size: L
 
-- [ ] M773.P3.T2 — Route models and devices to OpenVINO
+- [x] M773.P3.T2 — Route models and devices to OpenVINO
   - files: `Engine/Ai/InferenceSession.h`/`.cpp` (`formatFor`, `AiSessionOptions::forModel`), `Engine/Ai/InferenceBackend.cpp` (`forModel` ~225), `Engine/Ai/NcnnBackend.cpp` (`deviceLabel`/`vendorOf`/`wantsGpu` ~98-160), `Engine/Ai/OrtBackend.cpp`/`OrtLoader.cpp` (drop the OpenVINO EP), `Global/Enums.h` (drop `eAiDeviceOpenvino`), `Engine/Settings.cpp`/`.h` (`kAiDeviceIDs` ~538, entries and tooltips ~553-621, `refreshAiDetectedProviders` ~631, `resolveAiDevice` ~4332), `Engine/RotoObjectSelect.cpp`, `Engine/Ai/README.md`
   - approach: `formatFor(entry, options)` picks ncnn when the entry has an ncnn package and ncnn's `runGpu(options)` finds a GPU. Otherwise it picks onnx. `forModel(path, options)` sends `.ncnn.param` to ncnn. It sends `.onnx` to OpenVINO, except under CUDA/MIGraphX/ROCm, where it goes to ORT as an interim until M774. Remove the `openvino` id: unknown stored values and `NATRON_AI_DEVICE=openvino` read as Auto. Rewrite the CPU, Auto, AI Threads and Detected Providers tooltips so CPU says OpenVINO. The providers label lists ORT, ncnn and OpenVINO.
   - verify: updated `AiSettings_Test` (device ids, `openvino` → Auto) and `InferenceSession_Test` (formatFor and backend choice per device) pass at the remote gate. `grep -rn eAiDeviceOpenvino Engine Gui Global Tests` is empty.
@@ -80,13 +80,13 @@ Makes OpenVINO the CPU inference engine behind M771 - Inference Backend Interfac
 
 ## Phase 773.4: Tests and measurement
 
-- [ ] M773.P4.T1 — OpenVINO backend gtests
+- [x] M773.P4.T1 — OpenVINO backend gtests
   - files: `Tests/Ai/OpenVinoBackend_Test.cpp`, `Tests/CMakeLists.txt` (~255), `Tests/Ai/AiTestSupport.h`
   - approach: on `Tests/fixtures/ai/` ONNX fixtures, check that identity and scale2 match exactly or within 1e-6, and that identity-fp16 accepts f16. Two tile sizes through `TiledInference` on one session (dynamic shapes, no reopen). Concurrent `run()` from 4 threads on one session gives the same results. `slow-loop.onnx` aborted after 50 ms returns `AiAborted` in < 1 s. A model on the `"cpu"` gate under DeviceLock. "AI Enabled" off makes it unavailable. Old gtest only: `INSTANTIATE_TEST_CASE_P`, no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`.
   - verify: the gate's ctest lists OpenVinoBackend_Test passing. Count FAILED lines, not PASSED.
   - size: M
 
-- [ ] M773.P4.T2 — GUI check of the AI nodes on OpenVINO
+- [x] M773.P4.T2 — GUI check of the AI nodes on OpenVINO
   - files: `Tests/gui/m773_openvino_nodes.py` (new, modelled on `Tests/gui/m772_ncnn_nodes.py`)
   - approach: with AI Device = CPU, run NeuralDenoise, NeuralUpscale, RawNeuralDenoise, VectorGenerator (neural) and Roto Object Select with downloaded models. Each must render non-trivial output (no NaN/Inf, not all zero, not flat). Check that the Preferences menu has no OpenVINO entry, that "AI Detected Providers" names OpenVINO, and that the error log has no ORT/OpenVINO failures. Cancel a render mid-inference and confirm the node goes idle within 2 s.
   - verify: remote `build.sh ... --gui "Tests/gui/m773_openvino_nodes.py Tests/gui/m772_ncnn_nodes.py"`: both pass.
@@ -113,3 +113,4 @@ Makes OpenVINO the CPU inference engine behind M771 - Inference Backend Interfac
 - 2026-12-07 — Model download fetches both formats (user): ONNX and ncnn together, about 2× disk (SegNext ~0.85 GB), so switching AI Device never needs a download and a Vulkan failure falls back to the faster OpenVINO CPU path.
 - 2026-12-07 — OpenVINO honours `cancel()` only between graph nodes; a `Loop` node (its whole body) runs to completion, so abort latency is the longest node on one tile. The OpenVINO abort test uses `slow-chain.onnx` (1000 chained MatMuls, cancels within ~15 ms); `slow-loop.onnx` stays for the ONNX Runtime tests until M774 - Remove ONNX Runtime. A run is not abandoned on abort (inputs alias the caller's memory and a dropped request would keep the cores busy). SEA-RAFT's `iterations` input may be a Loop: raised for M806 - ncnn Flow Model Re-export via the inbox.
 - 2026-12-07 — First full build (f1bd7d0676): compiles, links and packages with OpenVINO; m772/m204/m205 GUI pass. Fixed: the abort test hang (above), the ncnn OOM fallback test (AI must be enabled for the Preferences ncnn backend), the downloader test (format now follows formatFor), and the GUI cancel check (its CPU window never refreshed after the change).
+- 2026-12-07 — Gate run 47903975590 (782d589d9c) green: ctest 1321/1321 (OpenVinoBackend_Test, AiSettings, InferenceSession, ModelRegistry, ModelDownloader included), GUI m773_openvino_nodes 180/180, m772 237/237, m204, m205; AppImage with OpenVINO packaged. Cancel: an invalidating edit used to let the oldest viewer render run AI inference to completion (5.6 s on the runner) because AI nodes never learned of the held edit; NeuralUpscale, NeuralDenoise, RawNeuralDenoise and VectorGenerator now use LoopEndCooks (as loop ends do), so OpenVINO sees the abort within 5 ms — idle 0.95 s after the edit on the runner. This affected ncnn and ORT too.

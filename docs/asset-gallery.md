@@ -53,6 +53,8 @@ A component's `variants/<name>_<variant>.usd` files (written by USDComponentOutp
 are found by the scan but hidden by default. Show them with Kind, Variant Layers. Each appears as
 "`<component>` · `<variant>`" with its component's thumbnail. Dropping one references that file.
 The gallery does not read variant sets out of USD; choose variants after the drop with USDVariant.
+A variant layer has no star or tags of its own: it shares its component's, so starring or tagging
+one stars or tags the component and every one of its variant layers.
 
 ### Plain files
 
@@ -75,7 +77,8 @@ The Kind menu has Components, Files and Variant Layers; Components and Files are
 
 Images load in the background, and only for the items in view; items scrolled away before their
 image arrives are dropped from the queue. Large images are decoded at the thumbnail's size. A
-republished thumbnail is picked up when its file changes.
+republished thumbnail is picked up at the next scan of its library folder. Changes below a
+folder's top level are not watched, so press Refresh (F5) to see one there (see Refresh).
 
 ## Views and filters
 
@@ -135,7 +138,8 @@ its default prim path is `/<asset>`.
   graph creates the nodes inside the group. A drop anywhere that is not a node graph, including
   the gallery itself, creates nothing.
 - **Double-click**, Enter, or Create USDReference in the context menu creates the nodes in the
-  active node graph and connects them to the selected node.
+  active node graph. Each one is connected to the node that was selected before, side by side;
+  they are not chained. The new nodes are selected afterwards.
 - Dragging also offers the assets' paths as plain file URLs, so other applications can take them.
 
 The node's File is the asset's absolute path, written through the project's path variables when
@@ -157,6 +161,7 @@ Other context menu entries: Copy Path (absolute paths, one per line) and Open Co
   library would exhaust the system's file watches. Press Refresh or F5 to rescan; unchanged
   entries are kept and only differences are applied.
 - The panel rescans when it is shown again, and does not scan while it is hidden.
-- Changing the library folders cancels a scan in progress and starts a new one.
+- Changing the library folders cancels a scan in progress and starts a new one. A change seen on
+  disk during a scan waits for that scan to end, then rescans only the folder that changed.
 - Scans run on a worker thread and hand over their results in batches, so the interface stays
   responsive while a large library fills in. The status line reads "Scanning…" until it is done.

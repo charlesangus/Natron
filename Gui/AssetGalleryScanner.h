@@ -27,10 +27,13 @@
 
 #include "Global/Macros.h"
 
+#include <functional>
 #include <memory>
 
 #include <QtCore/QObject>
 #include <QtCore/QStringList>
+
+#include "Engine/AssetGallerySidecar.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -39,11 +42,13 @@ class AssetGalleryModel;
 /**
  * @brief Fills an AssetGalleryModel from its roots on worker threads and keeps it current.
  *
- * Each scan runs on its own thread, which first joins the one it replaces, so the main thread never
- * waits on a walk and two walks never compete for the disk. Changing the roots, refreshing or going
- * inactive cancels the scan under way; its rows stay until the next scan of their root diffs them.
- * While active, the roots and their sidecar files are watched: a change to a root's top level
- * rescans that root, an edit of a sidecar reloads only the tags and stars.
+ * One long-lived thread walks the roots, so two walks never compete for the disk; a new scan
+ * replaces the one waiting to run and cancels the one under way. Changing the roots, refreshing or
+ * going inactive cancels the scan under way; its rows stay until the next scan of their root diffs
+ * them. A second thread does every other file access: the watcher, sidecar reads and writes, and
+ * root canonicalisation, so the main thread never touches the disk. While active, the roots and
+ * their sidecar files are watched: a change to a root's top level rescans that root once the scan
+ * under way ends, an edit of a sidecar reloads only the tags and stars.
  */
 class AssetGalleryScanner
     : public QObject {
@@ -55,7 +60,8 @@ public:
     explicit AssetGalleryScanner(AssetGalleryModel* model,
                                  QObject* parent = nullptr);
 
-    // Cancels and joins the scans under way.
+    // Cancels the work under way and waits a short while for it; a thread stuck on an unresponsive
+    // disk is left to finish on its own and reports nothing.
     ~AssetGalleryScanner() override;
 
     // Canonical roots (AssetGalleryScan::canonicalRoots); the model drops the rows of the others at
@@ -76,8 +82,16 @@ public:
     // The problems of the last scan of each root and of its sidecar, one readable line each.
     QStringList errors() const;
 
-    // Folders that could not be listed, over every root.
-    int unreadableFolderCount() const;
+    // AssetGalleryScan::canonicalRoots off the main thread; done runs on the main thread, and not at
+    // all once the scanner is destroyed.
+    void canonicalize(const QStringList& paths,
+                      const std::function<void(const QStringList&)>& done);
+
+    // Writes the edit into the root's sidecar off the main thread and reloads the sidecar into the
+    // model; done runs on the main thread, and not at all once the scanner is destroyed.
+    void applySidecarEdit(const QString& root,
+                          const AssetGallerySidecar::Edit& edit,
+                          const std::function<void(bool ok, const QString& error)>& done);
 
     quint64 scansStarted() const;
 

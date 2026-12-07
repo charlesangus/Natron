@@ -66,6 +66,9 @@ AssetGalleryModel::AssetGalleryModel(QObject* parent)
 {
     _thumbnails = new AssetGalleryThumbnails(this);
     connect(_thumbnails, &AssetGalleryThumbnails::loaded, this, &AssetGalleryModel::onThumbnailsLoaded);
+    _rerequestTimer.setSingleShot(true);
+    _rerequestTimer.setInterval(kRerequestDelayMs);
+    connect(&_rerequestTimer, &QTimer::timeout, this, &AssetGalleryModel::announceDroppedThumbnails);
 }
 
 AssetGalleryModel::~AssetGalleryModel()
@@ -135,17 +138,6 @@ const QStringList&
 AssetGalleryModel::roots() const
 {
     return _roots;
-}
-
-void
-AssetGalleryModel::clear()
-{
-    beginResetModel();
-    _rows.clear();
-    _rowOfPath.clear();
-    _sidecars.clear();
-    endResetModel();
-    Q_EMIT tagsChanged();
 }
 
 void
@@ -239,14 +231,6 @@ AssetGalleryModel::setSidecar(const QString& root,
         Q_EMIT dataChanged(index(first, 0), index(last, 0), { eRoleStar, eRoleTags, Qt::ToolTipRole });
     }
     Q_EMIT tagsChanged();
-}
-
-QString
-AssetGalleryModel::sidecarError(const QString& root) const
-{
-    const auto found = _sidecars.find(root);
-
-    return (found == _sidecars.end()) ? QString() : found->second.error;
 }
 
 bool
@@ -350,14 +334,53 @@ AssetGalleryModel::thumbnails() const
 void
 AssetGalleryModel::setThumbnailSize(int iconSize)
 {
-    _thumbnailBucket = AssetGalleryThumbnails::bucketFor(iconSize);
-    _thumbnails->bumpGeneration();
+    const int bucket = AssetGalleryThumbnails::bucketFor(iconSize);
+    if (bucket == _thumbnailBucket) {
+        return;
+    }
+    _thumbnailBucket = bucket;
+    dropThumbnailRequests();
+}
+
+int
+AssetGalleryModel::thumbnailBucket() const
+{
+    return _thumbnailBucket;
 }
 
 void
 AssetGalleryModel::invalidateThumbnailRequests()
 {
-    _thumbnails->bumpGeneration();
+    dropThumbnailRequests();
+}
+
+void
+AssetGalleryModel::dropThumbnailRequests()
+{
+    const QStringList dropped = _thumbnails->bumpGeneration();
+    for (const QString& requester : dropped) {
+        _droppedRequesters.insert(requester);
+    }
+    if (!_droppedRequesters.isEmpty()) {
+        _rerequestTimer.start();
+    }
+}
+
+// A view repaints only what scrolled into view, so rows that stayed visible while their decode was
+// dropped would keep the loading placeholder; announcing them makes the view repaint, and so
+// request again, just the ones it still shows.
+void
+AssetGalleryModel::announceDroppedThumbnails()
+{
+    const QSet<QString> dropped = std::move(_droppedRequesters);
+    _droppedRequesters.clear();
+    for (const QString& path : dropped) {
+        const int row = rowOfPath(path);
+        if (row >= 0) {
+            const QModelIndex changed = index(row, 0);
+            Q_EMIT dataChanged(changed, changed, { Qt::DecorationRole, eRoleThumbnailState });
+        }
+    }
 }
 
 AssetGalleryModel::Thumbnail
@@ -386,6 +409,17 @@ AssetGalleryModel::thumbnailOf(int row) const
     result.pixmap = _thumbnails->placeholder(kind, _thumbnailBucket);
 
     return result;
+}
+
+int
+AssetGalleryModel::thumbnailStateOf(int row) const
+{
+    const AssetEntry& entry = _rows[row].entry;
+    if (entry.thumbnailPath.isEmpty()) {
+        return AssetGalleryThumbnails::eStateLoading;
+    }
+
+    return _thumbnails->peek(entry.thumbnailPath, entry.thumbnailMtime, _thumbnailBucket).state;
 }
 
 void
@@ -466,7 +500,7 @@ AssetGalleryModel::data(const QModelIndex& index,
     case Qt::DecorationRole:
         return thumbnailOf(row).pixmap;
     case eRoleThumbnailState:
-        return int(thumbnailOf(row).state);
+        return thumbnailStateOf(row);
     default:
         return QVariant();
     }

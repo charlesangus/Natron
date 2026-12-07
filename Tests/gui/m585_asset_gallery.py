@@ -21,12 +21,14 @@ Checks:
     holds the component's /chair prim;
   - dropping two assets makes two nodes side by side, and one undo removes both;
   - dropping a variant layer references its variants/ file;
-  - double-clicking an asset makes a USDReference connected to the selected node;
+  - double-clicking an asset makes a USDReference connected to the selected node, and Enter on two
+    selected assets connects each new node to that node rather than chaining them;
   - the grid at 48, 128 and 512 px and the list view; long names do not widen the cells;
   - dropping gallery assets onto the gallery itself creates no node;
   - 5000 component folders (a tiny usda and a 64 px PNG each) under $NATRON_GUI_TEST_OUT: a 50 ms
     timer keeps firing with no gap over 500 ms while they are scanned, the rows arrive in batches,
-    scrolling to the end requests thumbnails for about the rows in view only, and changing the
+    scrolling to the end requests thumbnails for about the rows in view only, a view scrolled a few
+    pixels at a time while thumbnails load ends with every row in view ready, and changing the
     folders mid-scan clears the busy flag and lists the new folder;
   - at 320x240 the panel folds its filters into one menu and every toolbar widget fits.
 
@@ -65,7 +67,7 @@ REFERENCE_ID = "USDReference"
 
 try:
     from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt, QTimer
-    from PySide6.QtGui import QAction, QColor, QDragEnterEvent, QDropEvent, QImage, QMouseEvent
+    from PySide6.QtGui import QAction, QColor, QDragEnterEvent, QDropEvent, QImage, QKeyEvent, QMouseEvent
     from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QLabel, QLineEdit, QListView, QMainWindow,
                                    QSlider, QToolButton, QWidget)
     from PySide6.QtCore import QItemSelectionModel
@@ -710,6 +712,14 @@ try:
         layers.setChecked(False)
         yield from wait_names(library_files(), variant_layers)
 
+        def chair_inputs(node):
+            found = []
+            for i in range(node.getMaxInputCount()):
+                src = node.getInput(i)
+                if src is not None and src.getScriptName() == "chair":
+                    found.append(i)
+            return found
+
         app.selectNode(chair, True)
         yield ("sleep", SETTLE_MS)
         before = references()
@@ -717,17 +727,27 @@ try:
         made = created_since(before)
         check(len(made) == 1, "double-clicking the table makes one node: %r" % [n.getScriptName() for n in made])
         if made:
-            def chair_inputs(node):
-                found = []
-                for i in range(node.getMaxInputCount()):
-                    src = node.getInput(i)
-                    if src is not None and src.getScriptName() == "chair":
-                        found.append(i)
-                return found
-
             require(len(chair_inputs(made[0])) == 1, "it is connected to the selected chair on one input: %r" % (chair_inputs(made[0]),))
             check(made[0].getParam("file").getValue().endswith("assets/table/table.usd"), "it references the table")
         shot("m585-20-double-click.png")
+        app.clearSelection()
+
+        app.selectNode(chair, True)
+        yield ("sleep", SETTLE_MS)
+        before = references()
+        yield from select_names(["table", "rock"])
+        view().selectionModel().setCurrentIndex(row_of("table"), QItemSelectionModel.NoUpdate)
+        view().setFocus()
+        for kind in (QEvent.KeyPress, QEvent.KeyRelease):
+            QApplication.sendEvent(view(), hold(QKeyEvent(kind, Qt.Key_Return, Qt.NoModifier)))
+        yield ("sleep", SETTLE_MS)
+        made = created_since(before)
+        check(len(made) == 2, "Enter on two selected assets makes two nodes: %r" % [n.getScriptName() for n in made])
+        for node in made:
+            check(len(chair_inputs(node)) == 1,
+                  "%s is connected to the selected chair on one input, not to the other new node: %r"
+                  % (node.getScriptName(), chair_inputs(node)))
+        shot("m585-20b-enter-two.png")
         app.clearSelection()
 
     def cell_width(m, name):
@@ -912,6 +932,25 @@ try:
               "thumbnails were requested for about the visible rows only: %d requests, %d rows in view, limit %d"
               % (requested, max(first_screen, last_screen), limit))
         shot("m585-23-big-grid-end.png")
+
+        # Small pixel scrolls while the newly exposed rows load: Qt repaints only the exposed strip,
+        # so rows that stay in view must still end up with their thumbnails.
+        bar = view().verticalScrollBar()
+        bar.setValue(max(0, bar.value() - 3 * view().viewport().height()))
+        for _ in range(6):
+            yield ("sleep", 15)
+            bar.setValue(bar.value() + 3)
+        port = view().viewport().rect()
+        in_view = [m.index(r, 0) for r in range(m.rowCount()) if view().visualRect(m.index(r, 0)).intersects(port)]
+        role = state_role()
+
+        def not_ready():
+            return [i.row() for i in in_view if m.data(i, role) != THUMB_READY]
+
+        ok = yield ("until", lambda: not not_ready(), POLL_TIMEOUT_S)
+        check(ok and in_view, "after scrolling stops every row in view shows its thumbnail (%d rows, %d not ready)"
+              % (len(in_view), len(not_ready())))
+        shot("m585-23b-big-grid-scrolled.png")
         view().scrollToTop()
         set_roots([library])
         yield from wait_names(library_files(), ["lamp", "c0000"])

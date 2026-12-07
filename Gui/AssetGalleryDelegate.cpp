@@ -246,11 +246,14 @@ AssetGalleryDelegate::editorEvent(QEvent* event,
                                   const QStyleOptionViewItem& option,
                                   const QModelIndex& index)
 {
-    // Taking the double-click too keeps a quick second click on the star from creating a node.
     if ((event->type() == QEvent::MouseButtonPress) || (event->type() == QEvent::MouseButtonDblClick)) {
         const QMouseEvent* mouse = static_cast<const QMouseEvent*>(event);
         if ((mouse->button() == Qt::LeftButton) && starRect(option.rect).adjusted(-3, -3, 3, 3).contains(mouse->position().toPoint())) {
-            Q_EMIT starClicked(index);
+            // A double-click arrives after its first press already toggled the star: it is swallowed
+            // so it neither toggles the star back nor creates a node.
+            if (event->type() == QEvent::MouseButtonPress) {
+                Q_EMIT starClicked(index);
+            }
 
             return true;
         }

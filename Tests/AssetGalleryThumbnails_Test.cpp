@@ -24,6 +24,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -202,7 +203,7 @@ TEST(AssetGalleryThumbnails, StaleGenerationDropped)
 
     const quint64 generation = thumbnails.generation();
     thumbnails.request(path, 1, 64, QStringLiteral("row"));
-    thumbnails.bumpGeneration();
+    EXPECT_EQ(QStringList(QStringLiteral("row")), thumbnails.bumpGeneration());
     EXPECT_EQ(generation + 1, thumbnails.generation());
     thumbnails.waitForJobs();
     QCoreApplication::processEvents();
@@ -330,7 +331,92 @@ TEST(AssetGalleryThumbnails, SiblingThumbnailMtimeChangeReloads)
     model.addBatch(std::move(second));
     EXPECT_EQ(int(AssetGalleryThumbnails::eStateLoading), model.data(index, AssetGalleryModel::eRoleThumbnailState).toInt());
     changed.clear();
+    model.data(index, Qt::DecorationRole);
     ASSERT_TRUE(changed.wait(kWaitMs));
     EXPECT_EQ(int(AssetGalleryThumbnails::eStateReady), model.data(index, AssetGalleryModel::eRoleThumbnailState).toInt());
     EXPECT_EQ(200, centreColour(model.data(index, Qt::DecorationRole).value<QPixmap>()).blue());
+}
+
+TEST(AssetGalleryThumbnails, RunningDecodeKeptWhenRequestedAgain)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QString path = writePng(dir, "t.png", 32, 32, QColor(0, 0, 200));
+    AssetGalleryThumbnails thumbnails;
+    QSignalSpy spy(&thumbnails, &AssetGalleryThumbnails::loaded);
+
+    thumbnails.request(path, 1, 64, QStringLiteral("row"));
+    thumbnails.waitForJobs();
+    thumbnails.bumpGeneration();
+    EXPECT_EQ(AssetGalleryThumbnails::eStateLoading, thumbnails.request(path, 1, 64, QStringLiteral("row")).state);
+    thumbnails.waitForJobs();
+    QCoreApplication::processEvents();
+
+    EXPECT_EQ(1, spy.count());
+    EXPECT_EQ(AssetGalleryThumbnails::eStateReady, thumbnails.peek(path, 1, 64).state);
+}
+
+// A view repaints only the strip a scroll exposes, so the rows whose decode a scroll dropped must be
+// announced again; the one still requested then loads, and the one nobody asks for stays queued out.
+TEST(AssetGalleryThumbnails, DroppedRequestsAnnouncedAgainUntilLoaded)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QString root = QDir(dir.path()).canonicalPath();
+    const QString shownThumbnail = writePng(dir, "shown.png", 32, 32, QColor(200, 0, 0));
+    const QString goneThumbnail = writePng(dir, "gone.png", 32, 32, QColor(0, 200, 0));
+
+    AssetEntry shown;
+    shown.root = root;
+    shown.relPath = QStringLiteral("shown/shown.usd");
+    shown.kind = AssetKind::Component;
+    shown.name = QStringLiteral("shown");
+    shown.mtime = 1;
+    shown.thumbnailMtime = 1;
+    shown.thumbnailPath = shownThumbnail;
+    AssetEntry gone = shown;
+    gone.relPath = QStringLiteral("gone/gone.usd");
+    gone.name = QStringLiteral("gone");
+    gone.thumbnailPath = goneThumbnail;
+
+    AssetGalleryModel model;
+    model.setRoots(QStringList(root));
+    std::vector<AssetEntry> batch { shown, gone };
+    model.addBatch(std::move(batch));
+    model.setThumbnailSize(64);
+    const QModelIndex shownIndex = model.index(model.rowOfPath(root + QStringLiteral("/shown/shown.usd")), 0);
+    const QModelIndex goneIndex = model.index(model.rowOfPath(root + QStringLiteral("/gone/gone.usd")), 0);
+    ASSERT_TRUE(shownIndex.isValid());
+    ASSERT_TRUE(goneIndex.isValid());
+
+    QSignalSpy changed(&model, &QAbstractItemModel::dataChanged);
+    model.data(shownIndex, Qt::DecorationRole);
+    model.data(goneIndex, Qt::DecorationRole);
+    model.invalidateThumbnailRequests();
+    model.invalidateThumbnailRequests();
+    model.thumbnails()->waitForJobs();
+    QCoreApplication::processEvents();
+    EXPECT_EQ(int(AssetGalleryThumbnails::eStateLoading), model.data(shownIndex, AssetGalleryModel::eRoleThumbnailState).toInt());
+
+    if (changed.count() == 0) {
+        ASSERT_TRUE(changed.wait(kWaitMs));
+    }
+    std::vector<int> announced;
+    for (int i = 0; i < changed.count(); ++i) {
+        const QModelIndex topLeft = changed.at(i).at(0).value<QModelIndex>();
+        const QList<int> roles = changed.at(i).at(2).value<QList<int>>();
+        EXPECT_TRUE(roles.contains(Qt::DecorationRole));
+        announced.push_back(topLeft.row());
+    }
+    std::sort(announced.begin(), announced.end());
+    const std::vector<int> expected { std::min(shownIndex.row(), goneIndex.row()), std::max(shownIndex.row(), goneIndex.row()) };
+    EXPECT_EQ(expected, announced);
+
+    changed.clear();
+    model.data(shownIndex, Qt::DecorationRole);
+    ASSERT_TRUE(changed.wait(kWaitMs));
+    EXPECT_EQ(int(AssetGalleryThumbnails::eStateReady), model.data(shownIndex, AssetGalleryModel::eRoleThumbnailState).toInt());
+    EXPECT_EQ(200, centreColour(model.data(shownIndex, Qt::DecorationRole).value<QPixmap>()).red());
+    EXPECT_EQ(int(AssetGalleryThumbnails::eStateLoading), model.data(goneIndex, AssetGalleryModel::eRoleThumbnailState).toInt());
+    EXPECT_EQ(quint64(3), model.thumbnails()->decodesQueued());
 }

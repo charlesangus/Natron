@@ -286,3 +286,60 @@ TEST(AssetGalleryScanner, InactiveScansNothing)
     ASSERT_TRUE(processEventsUntil([&]() { return scanner.scansFinished() == 2; }));
     EXPECT_EQ(model.rowCount(), 2);
 }
+
+TEST(AssetGalleryScanner, EditsAndCanonicalRootsReportOnTheMainThread)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QString root = canonical(dir.path());
+    ASSERT_TRUE(component(root, QString(), str("chair")));
+
+    AssetGalleryModel model;
+    AssetGalleryScanner scanner(&model);
+
+    bool canonicalized = false;
+    QStringList canonicalRoots;
+    scanner.canonicalize(QStringList(dir.path()), [&](const QStringList& result) {
+        canonicalized = true;
+        canonicalRoots = result;
+    });
+    EXPECT_FALSE(canonicalized);
+    ASSERT_TRUE(processEventsUntil([&]() { return canonicalized; }));
+    EXPECT_EQ(canonicalRoots, QStringList(root));
+
+    scanner.setActive(true);
+    scanner.setRoots(QStringList(root));
+    ASSERT_TRUE(processEventsUntil([&]() { return scanner.scansFinished() == 1; }));
+    const int chair = model.rowOfPath(QDir(root).filePath(str("chair/chair.usd")));
+    ASSERT_GE(chair, 0);
+
+    AssetGallerySidecar::Edit edit;
+    edit.relPaths.push_back(str("chair/chair.usd"));
+    edit.setStar = true;
+    int calls = 0;
+    bool written = false;
+    scanner.applySidecarEdit(root, edit, [&](bool ok, const QString& error) {
+        ++calls;
+        written = ok;
+        EXPECT_TRUE(error.isEmpty()) << error.toStdString();
+    });
+    EXPECT_FALSE(model.starAt(chair));
+    ASSERT_TRUE(processEventsUntil([&]() { return calls == 1; }));
+    EXPECT_TRUE(written);
+    EXPECT_TRUE(model.starAt(chair));
+    EXPECT_TRUE(AssetGallerySidecar::load(root).editable);
+}
+
+TEST(AssetGalleryScanner, DestroyedScannerDropsPendingCallbacks)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    bool called = false;
+    {
+        AssetGalleryModel model;
+        AssetGalleryScanner scanner(&model);
+        scanner.canonicalize(QStringList(dir.path()), [&](const QStringList&) { called = true; });
+    }
+    spin(200);
+    EXPECT_FALSE(called);
+}

@@ -45,8 +45,9 @@ namespace AssetGalleryCreate {
  *
  * Each node is named after its file (AssetGalleryScan::nodeNameForAsset()), so its prim is
  * /<name>, and its File is the path as AssetGalleryScan::fileKnobValue() spells it. With
- * scenePos the nodes are placed there unconnected, side by side; without it they auto-connect to
- * the selection like any node created from the toolbar.
+ * scenePos the nodes are placed there unconnected, side by side; without it each one auto-connects
+ * to the graph's selection as it was before the call, like a node created from the toolbar, and the
+ * created nodes end up selected.
  */
 std::vector<NodePtr> createReferences(Gui* gui,
                                       const QStringList& paths,

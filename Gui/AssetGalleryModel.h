@@ -33,8 +33,10 @@
 
 #include <QtCore/QAbstractListModel>
 #include <QtCore/QHash>
+#include <QtCore/QSet>
 #include <QtCore/QSortFilterProxyModel>
 #include <QtCore/QStringList>
+#include <QtCore/QTimer>
 #include <QtGui/QPixmap>
 
 #include "Engine/AssetGalleryScan.h"
@@ -82,7 +84,8 @@ public:
         eRoleComponentRelPath,
         // An AssetGalleryThumbnails::StateEnum as an int: whether Qt::DecorationRole is the
         // thumbnail (eStateReady), a broken placeholder (eStateBroken) or a placeholder still
-        // waiting for it (eStateLoading).
+        // waiting for it (eStateLoading). Reading it never requests a decode, so it shows what the
+        // view's own requests achieved.
         eRoleThumbnailState
     };
 
@@ -102,8 +105,6 @@ public:
 
     const QStringList& roots() const;
 
-    void clear();
-
     // Inserts the entries not listed yet and updates those whose mtime, size or thumbnail changed.
     // Entries of a root not in roots() are ignored.
     void addBatch(std::vector<AssetGalleryScan::AssetEntry>&& batch);
@@ -119,9 +120,7 @@ public:
     void setSidecar(const QString& root,
                     const AssetGallerySidecar::LoadResult& sidecar);
 
-    // The sidecar's load error for root, empty when it read (or does not exist).
-    QString sidecarError(const QString& root) const;
-
+    // False when the root's sidecar is malformed or of an unknown format, so it is never written.
     bool isSidecarEditable(const QString& root) const;
 
     // Every tag the sidecars of the listed roots name, sorted.
@@ -143,8 +142,15 @@ public:
     // The decoration buckets follow the icon size, and a changed size drops the queued decodes.
     void setThumbnailSize(int iconSize);
 
-    // Drops the queued decodes: the rows to show changed (scrolled, resized, refiltered).
+    int thumbnailBucket() const;
+
+    // Drops the queued decodes: the rows to show changed (scrolled, resized, refiltered). Shortly
+    // after the last call, the rows whose decode was dropped get a dataChanged for their
+    // decoration, so a view asks again for those it still shows and ignores the others.
     void invalidateThumbnailRequests();
+
+    // How long after the last invalidation the dropped rows are announced.
+    static const int kRerequestDelayMs = 40;
 
     AssetGalleryThumbnails* thumbnails() const;
 
@@ -185,6 +191,9 @@ private:
     };
 
     Thumbnail thumbnailOf(int row) const;
+    int thumbnailStateOf(int row) const;
+    void dropThumbnailRequests();
+    void announceDroppedThumbnails();
     void removeRowsWhere(const std::function<bool(const Row&)>& remove);
     void rebuildIndex();
 
@@ -194,6 +203,8 @@ private:
     std::map<QString, Sidecar> _sidecars;
     AssetGalleryThumbnails* _thumbnails = nullptr;
     int _thumbnailBucket = 128;
+    QSet<QString> _droppedRequesters;
+    QTimer _rerequestTimer;
 };
 
 /**

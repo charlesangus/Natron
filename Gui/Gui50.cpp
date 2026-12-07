@@ -1243,10 +1243,22 @@ Gui::dragEnterEvent(QDragEnterEvent* e)
     e->acceptProposedAction();
 }
 
+static NodeGraph* isNodeGraphChild(QWidget* w);
+
 void
 Gui::dragMoveEvent(QDragMoveEvent* e)
 {
-    if (!e->mimeData()->hasFormat(AssetGalleryModel::assetsMimeType()) && !e->mimeData()->hasUrls()) {
+    if (e->mimeData()->hasFormat(AssetGalleryModel::assetsMimeType())) {
+        // Only a node graph takes a gallery drop, so the cursor must not promise one anywhere else.
+        if (isNodeGraphChild(QApplication::widgetAt(mapToGlobal(e->position().toPoint())))) {
+            e->acceptProposedAction();
+        } else {
+            e->ignore();
+        }
+
+        return;
+    }
+    if (!e->mimeData()->hasUrls()) {
         return;
     }
 

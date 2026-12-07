@@ -48,8 +48,9 @@ NATRON_NAMESPACE_ENTER
  * cache with a byte budget.
  *
  * Only images that are requested are decoded. Each request carries the generation current when it
- * was made; bumpGeneration() makes every job and result of an older generation drop, so scrolling
- * away from a queued thumbnail never decodes it. Entries are keyed on (path, mtime, bucket), so a
+ * was made; bumpGeneration() makes every queued job of an older generation drop, so scrolling away
+ * from a queued thumbnail never decodes it. A decode already running when the generation bumps is
+ * kept only if its key was requested again since. Entries are keyed on (path, mtime, bucket), so a
  * republished file reloads.
  */
 class AssetGalleryThumbnails
@@ -105,7 +106,9 @@ public:
     // Like request() but never queues a decode and does not refresh the entry's recency.
     Lookup peek(const QString& path, qint64 mtime, int bucket) const;
 
-    void bumpGeneration();
+    // Drops every pending request and returns the requesters that were waiting, so the owner can
+    // ask again for those still on screen.
+    QStringList bumpGeneration();
 
     quint64 generation() const;
 
@@ -137,7 +140,7 @@ private:
     };
 
     void queueDecode(const Key& key);
-    void onDecoded(const Key& key, quint64 generation, const QImage& image, const QString& error);
+    void onDecoded(const Key& key, const QImage& image, const QString& error);
     void evict();
     static Lookup lookupOf(const Entry& entry);
 

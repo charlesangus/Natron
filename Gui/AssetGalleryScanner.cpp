@@ -25,8 +25,10 @@
 #include "Gui/AssetGalleryScanner.h"
 
 #include <atomic>
-#include <functional>
+#include <chrono>
+#include <condition_variable>
 #include <map>
+#include <mutex>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -37,10 +39,10 @@
 #include <QtCore/QFileSystemWatcher>
 #include <QtCore/QMetaObject>
 #include <QtCore/QSet>
+#include <QtCore/QThread>
 #include <QtCore/QTimer>
 
 #include "Engine/AssetGalleryScan.h"
-#include "Engine/AssetGallerySidecar.h"
 #include "Gui/AssetGalleryModel.h"
 
 NATRON_NAMESPACE_ENTER
@@ -52,6 +54,10 @@ namespace {
 
 // Lets a burst of change notifications (a copy into the root, an atomic save) cost one pass.
 const int kWatchSettleMs = 150;
+
+// Long enough for a walk or a sidecar write to notice the cancel, short enough that closing the
+// panel never hangs on a disk that stopped answering.
+const int kStopWaitMs = 300;
 
 // The names and times of a root's top-level entries: the watcher only says the root changed, and
 // a sidecar save (written beside it, then renamed over it) must not rescan the whole library.
@@ -74,14 +80,7 @@ topLevelSignature(const QString& root)
 } // anon namespace
 
 struct AssetGalleryScanner::Implementation {
-    enum JobKindEnum {
-        eJobScan,
-        // Reads the sidecar and the top-level signature only.
-        eJobProbe
-    };
-
     struct Job {
-        JobKindEnum kind = eJobScan;
         QStringList roots;
         QStringList allRoots;
         std::atomic<bool> cancelled { false };
@@ -89,26 +88,59 @@ struct AssetGalleryScanner::Implementation {
 
     typedef std::shared_ptr<Job> JobPtr;
 
+    // Owned jointly with the worker threads, which may outlive the scanner when a disk hangs: once
+    // imp is cleared nothing they report reaches the main thread.
+    struct Shared {
+        std::mutex mutex;
+        std::condition_variable wake;
+        Implementation* imp = nullptr;
+        AssetGalleryScanner* receiver = nullptr;
+        JobPtr pending;
+        bool stopping = false;
+        bool workerExited = false;
+
+        void post(std::function<void(Implementation*)> call)
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (!imp) {
+                return;
+            }
+            Implementation* target = imp;
+            QMetaObject::invokeMethod(receiver, [target, call = std::move(call)]() { call(target); }, Qt::QueuedConnection);
+        }
+    };
+
+    typedef std::shared_ptr<Shared> SharedPtr;
+
+    // Touched only on the file thread.
+    struct Watching {
+        QFileSystemWatcher* watcher = nullptr;
+    };
+
     AssetGalleryScanner* q;
     AssetGalleryModel* model;
     QStringList roots;
     bool active = false;
     bool busy = false;
 
+    SharedPtr shared;
+    std::thread worker;
+    QThread* fileThread = nullptr;
+    QObject* fileContext = nullptr;
+    std::shared_ptr<Watching> watching;
+
     JobPtr scan;
+    QStringList scanStartedRoots;
     QStringList scanDoneRoots;
-    std::vector<JobPtr> running;
-    std::thread scanTail;
-    std::thread probeTail;
+    QSet<QString> rootsToRescan;
 
     std::map<QString, QStringList> scanErrors;
-    std::map<QString, int> unreadable;
     std::map<QString, QString> sidecarErrors;
     std::map<QString, QString> signatures;
 
-    QFileSystemWatcher* watcher = nullptr;
     QTimer probeTimer;
     QSet<QString> rootsToProbe;
+    bool probing = false;
 
     quint64 started = 0;
     quint64 finished = 0;
@@ -119,49 +151,78 @@ struct AssetGalleryScanner::Implementation {
                    AssetGalleryModel* model)
         : q(q)
         , model(model)
+        , shared(std::make_shared<Shared>())
+        , watching(std::make_shared<Watching>())
     {
+        shared->imp = this;
+        shared->receiver = q;
+        fileThread = new QThread();
+        fileThread->setObjectName(QString::fromUtf8("AssetGalleryFiles"));
+        fileContext = new QObject();
+        fileContext->moveToThread(fileThread);
+        QObject::connect(fileThread, &QThread::finished, fileContext, &QObject::deleteLater);
+        fileThread->start();
     }
 
-    void post(std::function<void()> call)
+    void runOnFileThread(std::function<void()> call)
     {
-        QMetaObject::invokeMethod(q, std::move(call), Qt::QueuedConnection);
+        QMetaObject::invokeMethod(fileContext, [call = std::move(call)]() { call(); }, Qt::QueuedConnection);
     }
 
-    void run(const JobPtr& job,
-             std::thread previous)
+    static void runScan(const SharedPtr& shared,
+                        const JobPtr& job)
     {
-        if (previous.joinable()) {
-            previous.join();
-        }
         for (const QString& root : job->roots) {
             if (job->cancelled) {
                 break;
             }
             const QString signature = topLevelSignature(root);
             const AssetGallerySidecar::LoadResult sidecar = AssetGallerySidecar::load(root);
-            if (job->kind == eJobProbe) {
-                post([this, root, signature, sidecar]() { onProbed(root, signature, sidecar); });
-                continue;
-            }
-            post([this, job, root, signature, sidecar]() { onRootStarted(job, root, signature, sidecar); });
-            const ScanReport report = AssetGalleryScan::scanRoot(root, AssetGalleryScan::nestedRoots(root, job->allRoots), job->cancelled, [this, job](std::vector<AssetEntry>&& batch) {
-                std::shared_ptr<std::vector<AssetEntry>> shared = std::make_shared<std::vector<AssetEntry>>(std::move(batch));
-                post([this, job, shared]() { onBatch(job, shared); });
+            shared->post([job, root, signature, sidecar](Implementation* imp) { imp->onRootStarted(job, root, signature, sidecar); });
+            const ScanReport report = AssetGalleryScan::scanRoot(root, AssetGalleryScan::nestedRoots(root, job->allRoots), job->cancelled, [&shared, job](std::vector<AssetEntry>&& batch) {
+                std::shared_ptr<std::vector<AssetEntry>> moved = std::make_shared<std::vector<AssetEntry>>(std::move(batch));
+                shared->post([job, moved](Implementation* imp) { imp->onBatch(job, moved); });
             });
             if (report.cancelled || job->cancelled) {
                 break;
             }
-            post([this, job, root, report]() { onRootDone(job, root, report); });
+            shared->post([job, root, report](Implementation* imp) { imp->onRootDone(job, root, report); });
         }
-        post([this, job]() { onJobEnded(job); });
+        shared->post([job](Implementation* imp) { imp->onJobEnded(job); });
+    }
+
+    static void scanLoop(SharedPtr shared)
+    {
+        for (;;) {
+            JobPtr job;
+            {
+                std::unique_lock<std::mutex> lock(shared->mutex);
+                shared->wake.wait(lock, [&shared]() { return shared->stopping || shared->pending; });
+                if (shared->stopping) {
+                    break;
+                }
+                job = std::move(shared->pending);
+                shared->pending.reset();
+            }
+            runScan(shared, job);
+        }
+        {
+            std::lock_guard<std::mutex> lock(shared->mutex);
+            shared->workerExited = true;
+        }
+        shared->wake.notify_all();
     }
 
     void launch(const JobPtr& job)
     {
-        std::thread& tail = (job->kind == eJobScan) ? scanTail : probeTail;
-        std::thread previous = std::move(tail);
-        running.push_back(job);
-        tail = std::thread([this, job, previous = std::move(previous)]() mutable { run(job, std::move(previous)); });
+        {
+            std::lock_guard<std::mutex> lock(shared->mutex);
+            shared->pending = job;
+        }
+        shared->wake.notify_all();
+        if (!worker.joinable()) {
+            worker = std::thread(&Implementation::scanLoop, shared);
+        }
     }
 
     void setBusy(bool newBusy)
@@ -181,6 +242,7 @@ struct AssetGalleryScanner::Implementation {
         scan->cancelled = true;
         ++cancelledCount;
         scan.reset();
+        scanStartedRoots.clear();
         scanDoneRoots.clear();
     }
 
@@ -189,7 +251,8 @@ struct AssetGalleryScanner::Implementation {
         if (!active) {
             return;
         }
-        QSet<QString> toScan;
+        QSet<QString> toScan = rootsToRescan;
+        rootsToRescan.clear();
         for (const QString& root : wanted) {
             toScan.insert(root);
         }
@@ -202,7 +265,6 @@ struct AssetGalleryScanner::Implementation {
             cancelScan();
         }
         JobPtr job = std::make_shared<Job>();
-        job->kind = eJobScan;
         job->allRoots = roots;
         for (const QString& root : roots) {
             if (toScan.contains(root)) {
@@ -220,6 +282,20 @@ struct AssetGalleryScanner::Implementation {
         launch(job);
     }
 
+    // A change seen while another root is being walked waits for that walk instead of restarting it.
+    void rescanChanged(const QString& root)
+    {
+        if (!scan) {
+            startScan(QStringList(root));
+
+            return;
+        }
+        if (scan->roots.contains(root) && !scanStartedRoots.contains(root)) {
+            return;
+        }
+        rootsToRescan.insert(root);
+    }
+
     void startProbe()
     {
         if (!active) {
@@ -227,16 +303,36 @@ struct AssetGalleryScanner::Implementation {
 
             return;
         }
-        JobPtr job = std::make_shared<Job>();
-        job->kind = eJobProbe;
+        if (probing) {
+            return;
+        }
+        QStringList toProbe;
         for (const QString& root : roots) {
             if (rootsToProbe.contains(root)) {
-                job->roots.push_back(root);
+                toProbe.push_back(root);
             }
         }
         rootsToProbe.clear();
-        if (!job->roots.isEmpty()) {
-            launch(job);
+        if (toProbe.isEmpty()) {
+            return;
+        }
+        probing = true;
+        SharedPtr target = shared;
+        runOnFileThread([target, toProbe]() {
+            for (const QString& root : toProbe) {
+                const QString signature = topLevelSignature(root);
+                const AssetGallerySidecar::LoadResult sidecar = AssetGallerySidecar::load(root);
+                target->post([root, signature, sidecar](Implementation* imp) { imp->onProbed(root, signature, sidecar); });
+            }
+            target->post([](Implementation* imp) { imp->onProbesDone(); });
+        });
+    }
+
+    void onProbesDone()
+    {
+        probing = false;
+        if (!rootsToProbe.isEmpty()) {
+            probeTimer.start();
         }
     }
 
@@ -249,12 +345,35 @@ struct AssetGalleryScanner::Implementation {
         probeTimer.start();
     }
 
+    void onSidecarChanged(const QString& path)
+    {
+        for (const QString& root : roots) {
+            if (AssetGallerySidecar::sidecarPath(root) == path) {
+                requestProbe(root);
+            }
+        }
+    }
+
     void updateWatching()
     {
-        const QStringList watched = watcher->files() + watcher->directories();
-        QStringList wanted;
-        if (active) {
-            for (const QString& root : roots) {
+        const QStringList wantedRoots = active ? roots : QStringList();
+        SharedPtr target = shared;
+        std::shared_ptr<Watching> state = watching;
+        QObject* context = fileContext;
+        runOnFileThread([target, state, context, wantedRoots]() {
+            if (!state->watcher) {
+                state->watcher = new QFileSystemWatcher(context);
+                QObject::connect(state->watcher, &QFileSystemWatcher::directoryChanged, context, [target](const QString& path) {
+                    target->post([path](Implementation* imp) { imp->requestProbe(path); });
+                });
+                QObject::connect(state->watcher, &QFileSystemWatcher::fileChanged, context, [target](const QString& path) {
+                    target->post([path](Implementation* imp) { imp->onSidecarChanged(path); });
+                });
+            }
+            QFileSystemWatcher* watcher = state->watcher;
+            const QStringList watched = watcher->files() + watcher->directories();
+            QStringList wanted;
+            for (const QString& root : wantedRoots) {
                 if (QFileInfo(root).isDir()) {
                     wanted.push_back(root);
                     const QString sidecar = AssetGallerySidecar::sidecarPath(root);
@@ -263,25 +382,25 @@ struct AssetGalleryScanner::Implementation {
                     }
                 }
             }
-        }
-        QStringList stale;
-        for (const QString& path : watched) {
-            if (!wanted.contains(path)) {
-                stale.push_back(path);
+            QStringList stale;
+            for (const QString& path : watched) {
+                if (!wanted.contains(path)) {
+                    stale.push_back(path);
+                }
             }
-        }
-        if (!stale.isEmpty()) {
-            watcher->removePaths(stale);
-        }
-        QStringList fresh;
-        for (const QString& path : wanted) {
-            if (!watched.contains(path)) {
-                fresh.push_back(path);
+            if (!stale.isEmpty()) {
+                watcher->removePaths(stale);
             }
-        }
-        if (!fresh.isEmpty()) {
-            watcher->addPaths(fresh);
-        }
+            QStringList fresh;
+            for (const QString& path : wanted) {
+                if (!watched.contains(path)) {
+                    fresh.push_back(path);
+                }
+            }
+            if (!fresh.isEmpty()) {
+                watcher->addPaths(fresh);
+            }
+        });
     }
 
     void storeSidecar(const QString& root,
@@ -301,6 +420,7 @@ struct AssetGalleryScanner::Implementation {
         if ((job != scan) || !roots.contains(root)) {
             return;
         }
+        scanStartedRoots.push_back(root);
         signatures[root] = signature;
         model->beginRescan(root);
         storeSidecar(root, sidecar);
@@ -331,7 +451,6 @@ struct AssetGalleryScanner::Implementation {
             lines.push_back(AssetGalleryScanner::tr("Cannot list %1").arg(dir));
         }
         scanErrors[root] = lines;
-        unreadable[root] = int(report.unreadableDirs.size());
         scanDoneRoots.push_back(root);
         updateWatching();
         Q_EMIT q->errorsChanged();
@@ -339,19 +458,18 @@ struct AssetGalleryScanner::Implementation {
 
     void onJobEnded(const JobPtr& job)
     {
-        for (auto it = running.begin(); it != running.end(); ++it) {
-            if (*it == job) {
-                running.erase(it);
-                break;
-            }
-        }
         if (job != scan) {
             return;
         }
         scan.reset();
+        scanStartedRoots.clear();
         scanDoneRoots.clear();
         ++finished;
-        setBusy(false);
+        if (rootsToRescan.isEmpty()) {
+            setBusy(false);
+        } else {
+            startScan(QStringList());
+        }
         Q_EMIT q->scanFinished();
     }
 
@@ -366,7 +484,7 @@ struct AssetGalleryScanner::Implementation {
         storeSidecar(root, sidecar);
         const auto known = signatures.find(root);
         if ((known != signatures.end()) && (known->second != signature)) {
-            startScan(QStringList(root));
+            rescanChanged(root);
         }
     }
 
@@ -385,22 +503,50 @@ struct AssetGalleryScanner::Implementation {
     void forgetRemovedRoots()
     {
         forgetRemovedRoots(&scanErrors);
-        forgetRemovedRoots(&unreadable);
         forgetRemovedRoots(&sidecarErrors);
         forgetRemovedRoots(&signatures);
+        for (auto it = rootsToRescan.begin(); it != rootsToRescan.end();) {
+            if (roots.contains(*it)) {
+                ++it;
+            } else {
+                it = rootsToRescan.erase(it);
+            }
+        }
     }
 
     void stop()
     {
-        for (const JobPtr& job : running) {
-            job->cancelled = true;
+        probeTimer.stop();
+        {
+            std::lock_guard<std::mutex> lock(shared->mutex);
+            shared->imp = nullptr;
+            shared->receiver = nullptr;
+            shared->stopping = true;
+            shared->pending.reset();
+            if (scan) {
+                scan->cancelled = true;
+            }
         }
-        if (scanTail.joinable()) {
-            scanTail.join();
+        shared->wake.notify_all();
+        if (worker.joinable()) {
+            bool exited = false;
+            {
+                std::unique_lock<std::mutex> lock(shared->mutex);
+                exited = shared->wake.wait_for(lock, std::chrono::milliseconds(kStopWaitMs), [this]() { return shared->workerExited; });
+            }
+            if (exited) {
+                worker.join();
+            } else {
+                worker.detach();
+            }
         }
-        if (probeTail.joinable()) {
-            probeTail.join();
+        fileThread->quit();
+        if (fileThread->wait(kStopWaitMs)) {
+            delete fileThread;
+        } else {
+            QObject::connect(fileThread, &QThread::finished, fileThread, &QObject::deleteLater);
         }
+        fileThread = nullptr;
     }
 };
 
@@ -409,18 +555,9 @@ AssetGalleryScanner::AssetGalleryScanner(AssetGalleryModel* model,
     : QObject(parent)
     , _imp(new Implementation(this, model))
 {
-    _imp->watcher = new QFileSystemWatcher(this);
     _imp->probeTimer.setSingleShot(true);
     _imp->probeTimer.setInterval(kWatchSettleMs);
     QObject::connect(&_imp->probeTimer, &QTimer::timeout, this, [this]() { _imp->startProbe(); });
-    QObject::connect(_imp->watcher, &QFileSystemWatcher::directoryChanged, this, [this](const QString& path) { _imp->requestProbe(path); });
-    QObject::connect(_imp->watcher, &QFileSystemWatcher::fileChanged, this, [this](const QString& path) {
-        for (const QString& root : _imp->roots) {
-            if (AssetGallerySidecar::sidecarPath(root) == path) {
-                _imp->requestProbe(root);
-            }
-        }
-    });
 }
 
 AssetGalleryScanner::~AssetGalleryScanner()
@@ -465,6 +602,7 @@ AssetGalleryScanner::setActive(bool active)
     } else {
         _imp->probeTimer.stop();
         _imp->rootsToProbe.clear();
+        _imp->rootsToRescan.clear();
         _imp->cancelScan();
         _imp->setBusy(false);
         _imp->updateWatching();
@@ -507,15 +645,37 @@ AssetGalleryScanner::errors() const
     return lines;
 }
 
-int
-AssetGalleryScanner::unreadableFolderCount() const
+void
+AssetGalleryScanner::canonicalize(const QStringList& paths,
+                                  const std::function<void(const QStringList&)>& done)
 {
-    int count = 0;
-    for (const auto& root : _imp->unreadable) {
-        count += root.second;
-    }
+    Implementation::SharedPtr target = _imp->shared;
+    _imp->runOnFileThread([target, paths, done]() {
+        const QStringList canonical = AssetGalleryScan::canonicalRoots(paths);
+        target->post([canonical, done](Implementation*) { done(canonical); });
+    });
+}
 
-    return count;
+void
+AssetGalleryScanner::applySidecarEdit(const QString& root,
+                                      const AssetGallerySidecar::Edit& edit,
+                                      const std::function<void(bool ok, const QString& error)>& done)
+{
+    Implementation::SharedPtr target = _imp->shared;
+    _imp->runOnFileThread([target, root, edit, done]() {
+        QString error;
+        const bool ok = AssetGallerySidecar::apply(root, edit, &error);
+        AssetGallerySidecar::LoadResult sidecar;
+        if (ok) {
+            sidecar = AssetGallerySidecar::load(root);
+        }
+        target->post([root, ok, error, sidecar, done](Implementation* imp) {
+            if (ok && imp->roots.contains(root)) {
+                imp->storeSidecar(root, sidecar);
+            }
+            done(ok, error);
+        });
+    });
 }
 
 quint64

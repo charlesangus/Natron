@@ -25,9 +25,11 @@
 #include "Gui/AssetGalleryPanel.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <functional>
 #include <list>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -150,6 +152,8 @@ struct AssetGalleryPanel::Implementation {
     QTimer messageTimer;
     QString selectedRoot;
     bool collapsed = false;
+    int rootsRequested = 0;
+    int rootsApplied = 0;
 
     Implementation(AssetGalleryPanel* panel,
                    Gui* gui)
@@ -179,12 +183,13 @@ struct AssetGalleryPanel::Implementation {
     QStringList selectedPaths(const QModelIndex& extra = QModelIndex()) const;
     void createReferences(const QStringList& paths);
     bool allStarred(const std::vector<int>& rows) const;
+    QString uneditableRoot(const std::vector<int>& rows) const;
     void updateEditActions();
     void toggleStar(const std::vector<int>& rows, bool starred);
     void editTags();
     void showContextMenu(const QPoint& pos);
     void onStarClicked(const QModelIndex& proxyIndex);
-    bool applyEdit(const std::vector<int>& rows, const std::function<void(AssetGallerySidecar::Edit*)>& fill);
+    void applyEdit(const std::vector<int>& rows, const std::function<void(AssetGallerySidecar::Edit*)>& fill);
     void showMessage(const QString& text);
 };
 
@@ -400,7 +405,7 @@ AssetGalleryPanel::Implementation::buildBody()
     createAction = new QAction(QObject::tr("Create USDReference"), panel);
     createAction->setObjectName(str("assetGalleryCreateAction"));
     createAction->setToolTip(QObject::tr("Creates a USDReference node for each selected asset in the active node graph, "
-                                         "connected to its selected node. Double-click or Enter does the same."));
+                                         "each connected to the selected node. Double-click or Enter does the same."));
     copyPathAction = new QAction(QObject::tr("Copy Path"), panel);
     copyPathAction->setObjectName(str("assetGalleryCopyPathAction"));
     copyPathAction->setToolTip(QObject::tr("Copies the absolute paths of the selected assets, one per line."));
@@ -521,13 +526,27 @@ AssetGalleryPanel::Implementation::allStarred(const std::vector<int>& rows) cons
     return !rows.empty();
 }
 
+QString
+AssetGalleryPanel::Implementation::uneditableRoot(const std::vector<int>& rows) const
+{
+    for (int row : rows) {
+        const QString& root = model->entryAt(row).root;
+        if (!model->isSidecarEditable(root)) {
+            return root;
+        }
+    }
+
+    return QString();
+}
+
 void
 AssetGalleryPanel::Implementation::updateEditActions()
 {
     const std::vector<int> rows = selectedRows();
+    const bool editable = !rows.empty() && uneditableRoot(rows).isEmpty();
     starAction->setText(allStarred(rows) ? QObject::tr("Unstar") : QObject::tr("Star"));
-    starAction->setEnabled(!rows.empty());
-    editTagsAction->setEnabled(!rows.empty());
+    starAction->setEnabled(editable);
+    editTagsAction->setEnabled(editable);
     createAction->setEnabled(!rows.empty());
     copyPathAction->setEnabled(!rows.empty());
     openFolderAction->setEnabled(!rows.empty());
@@ -547,28 +566,35 @@ AssetGalleryPanel::Implementation::showMessage(const QString& text)
     }
 }
 
-bool
+void
 AssetGalleryPanel::Implementation::applyEdit(const std::vector<int>& rows,
                                              const std::function<void(AssetGallerySidecar::Edit*)>& fill)
 {
+    const QString uneditable = uneditableRoot(rows);
+    if (!uneditable.isEmpty()) {
+        showMessage(QObject::tr("The tags file of %1 cannot be read, so its stars and tags are left as they are.").arg(uneditable));
+        updateEditActions();
+
+        return;
+    }
     std::map<QString, AssetGallerySidecar::Edit> edits;
     for (int row : rows) {
         edits[model->entryAt(row).root].relPaths.push_back(model->sidecarKeyAt(row));
     }
-    QStringList errors;
+    std::shared_ptr<QStringList> errors = std::make_shared<QStringList>();
+    std::shared_ptr<std::size_t> remaining = std::make_shared<std::size_t>(edits.size());
     for (auto& rootEdit : edits) {
         fill(&rootEdit.second);
-        QString error;
-        if (AssetGallerySidecar::apply(rootEdit.first, rootEdit.second, &error)) {
-            model->setSidecar(rootEdit.first, AssetGallerySidecar::load(rootEdit.first));
-        } else {
-            errors.push_back(error);
-        }
+        scanner->applySidecarEdit(rootEdit.first, rootEdit.second, [this, errors, remaining](bool ok, const QString& error) {
+            if (!ok) {
+                errors->push_back(error);
+            }
+            if (--*remaining == 0) {
+                showMessage(errors->join(QLatin1Char('\n')));
+                updateEditActions();
+            }
+        });
     }
-    showMessage(errors.join(QLatin1Char('\n')));
-    updateEditActions();
-
-    return errors.isEmpty();
 }
 
 void
@@ -652,12 +678,18 @@ AssetGalleryPanel::Implementation::reloadRoots()
             roots.push_back(trimmed);
         }
     }
-    roots = AssetGalleryScan::canonicalRoots(roots);
-    if (roots == scanner->roots()) {
-        return;
-    }
-    scanner->setRoots(roots);
-    rebuildRootCombo();
+    const int request = ++rootsRequested;
+    scanner->canonicalize(roots, [this, request](const QStringList& canonical) {
+        if (request != rootsRequested) {
+            return;
+        }
+        rootsApplied = request;
+        if (canonical != scanner->roots()) {
+            scanner->setRoots(canonical);
+            rebuildRootCombo();
+        }
+        publishState();
+    });
     publishState();
 }
 
@@ -774,6 +806,7 @@ void
 AssetGalleryPanel::Implementation::setListMode(bool list)
 {
     delegate->setMode(list ? AssetGalleryDelegate::eModeList : AssetGalleryDelegate::eModeGrid);
+    model->setThumbnailSize(list ? int(AssetGalleryDelegate::kListIconSize) : delegate->iconSize());
     model->invalidateThumbnailRequests();
     view->setViewMode(list ? QListView::ListMode : QListView::IconMode);
     // IconMode turns on free movement and ListMode turns wrapping off; the gallery wants neither.
@@ -792,7 +825,9 @@ void
 AssetGalleryPanel::Implementation::setIconSize(int size)
 {
     delegate->setIconSize(size);
-    model->setThumbnailSize(delegate->iconSize());
+    if (delegate->mode() == AssetGalleryDelegate::eModeGrid) {
+        model->setThumbnailSize(delegate->iconSize());
+    }
     // Changing the icon size is what makes the view lay its items out again at the new cell size.
     view->setIconSize(QSize(delegate->iconSize(), delegate->iconSize()));
     panel->setProperty("natronAssetGalleryIconSize", delegate->iconSize());
@@ -833,11 +868,13 @@ AssetGalleryPanel::Implementation::addFolderFromDialog()
     if (chosen.empty()) {
         return;
     }
-    selectedRoot = AssetGalleryScan::canonicalRoots(QStringList(QString::fromUtf8(chosen.c_str()))).value(0);
-    saveState();
-    if (!appPTR->getCurrentSettings()->appendAssetGalleryPath(chosen)) {
-        rebuildRootCombo();
-    }
+    scanner->canonicalize(QStringList(QString::fromUtf8(chosen.c_str())), [this, chosen](const QStringList& canonical) {
+        selectedRoot = canonical.value(0);
+        saveState();
+        if (!appPTR->getCurrentSettings()->appendAssetGalleryPath(chosen)) {
+            rebuildRootCombo();
+        }
+    });
 }
 
 void
@@ -906,14 +943,15 @@ AssetGalleryPanel::AssetGalleryPanel(Gui* gui)
     QObject::connect(&_imp->publishTimer, &QTimer::timeout, this, [this]() {
         const int shown = _imp->filter->rowCount();
         const int total = _imp->model->rowCount();
-        const bool busy = _imp->scanner->isBusy();
+        const bool rootsPending = _imp->rootsApplied != _imp->rootsRequested;
+        const bool busy = _imp->scanner->isBusy() || rootsPending;
         const QStringList errors = _imp->scanner->errors();
         setProperty("natronAssetGalleryCount", shown);
         setProperty("natronAssetGalleryTotal", total);
         setProperty("natronAssetGalleryBusy", busy);
         setProperty("natronAssetGalleryErrors", errors);
         setProperty("natronAssetGalleryScansFinished", qulonglong(_imp->scanner->scansFinished()));
-        _imp->body->setCurrentWidget(_imp->model->roots().isEmpty() ? _imp->empty : static_cast<QWidget*>(_imp->view));
+        _imp->body->setCurrentWidget((_imp->model->roots().isEmpty() && !rootsPending) ? _imp->empty : static_cast<QWidget*>(_imp->view));
 
         QString text = (shown == total) ? tr("%n asset(s)", "", shown) : tr("%1 of %n asset(s)", "", total).arg(shown);
         if (busy) {
@@ -990,8 +1028,18 @@ AssetGalleryPanel::AssetGalleryPanel(Gui* gui)
     _imp->publishState();
 }
 
+// The children outlive this body and _imp; nothing they signal may reach the panel once it is going.
 AssetGalleryPanel::~AssetGalleryPanel()
 {
+    _imp->publishTimer.stop();
+    _imp->messageTimer.stop();
+    QObject::disconnect(appPTR->getCurrentSettings().get(), nullptr, this, nullptr);
+    delete _imp->scanner;
+    _imp->scanner = nullptr;
+    const QList<QObject*> children = findChildren<QObject*>();
+    for (QObject* child : children) {
+        QObject::disconnect(child, nullptr, this, nullptr);
+    }
 }
 
 qulonglong

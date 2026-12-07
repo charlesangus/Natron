@@ -386,20 +386,19 @@ AssetGalleryThumbnails::queueDecode(const Key& key)
     const quint64 generation = _generation.load();
     ++_decodesQueued;
     _pool.start(new DecodeJob(&_generation, generation, std::get<0>(key), std::get<2>(key),
-                              [this, key, generation](const QImage& image, const QString& error) {
-                                  QMetaObject::invokeMethod(this, [this, key, generation, image, error]() { onDecoded(key, generation, image, error); }, Qt::QueuedConnection);
+                              [this, key](const QImage& image, const QString& error) {
+                                  QMetaObject::invokeMethod(this, [this, key, image, error]() { onDecoded(key, image, error); }, Qt::QueuedConnection);
                               }));
 }
 
 void
 AssetGalleryThumbnails::onDecoded(const Key& key,
-                                  quint64 generation,
                                   const QImage& image,
                                   const QString& error)
 {
-    if (generation != _generation.load()) {
-        return;
-    }
+    // Only results someone still waits for are kept: a bump cleared the requests of older
+    // generations, and a key requested again since may take the result of a decode that was
+    // already running.
     const auto pending = _pending.find(key);
     if (pending == _pending.end()) {
         return;
@@ -437,11 +436,18 @@ AssetGalleryThumbnails::evict()
     }
 }
 
-void
+QStringList
 AssetGalleryThumbnails::bumpGeneration()
 {
     ++_generation;
+    QStringList dropped;
+    for (const auto& pending : _pending) {
+        dropped += pending.second;
+    }
     _pending.clear();
+    dropped.removeDuplicates();
+
+    return dropped;
 }
 
 quint64

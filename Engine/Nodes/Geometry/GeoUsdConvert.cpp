@@ -4815,11 +4815,7 @@ GeoUsdConvert::buildValues(const Partition& p,
                     widths[i] = 2.f * src[i];
                 }
             }
-            if (!plan.singleValue) {
-                values[path] = VtValue(widths);
-            } else if (!widths.empty()) {
-                values[path] = VtValue(widths[0]);
-            }
+            values[path] = VtValue(widths);
             continue;
         }
         // The distinct blocks among the elements, in the order they first appear, and each
@@ -4982,8 +4978,6 @@ GeoUsdConvert::buildValues(const Partition& p,
                 for (const float width : widths->UncheckedGet<VtFloatArray>()) {
                     widest = std::max(widest, width);
                 }
-            } else if (widths && widths->IsHolding<float>()) {
-                widest = std::max(widest, widths->UncheckedGet<float>());
             }
         }
         if (widest > 0.f) {

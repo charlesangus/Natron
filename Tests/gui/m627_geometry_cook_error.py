@@ -64,17 +64,14 @@ try:
         return (v is not None and bool(v.property("natronSceneSynced")) and bool(v.property("natronSceneShown"))
                 and not v.property("natronSceneError"))
 
-    def error_shown():
-        return bool(prop("natronSceneError", ""))
-
     def blank_with_error():
         v = view()
         return (v is not None and bool(v.property("natronSceneSynced")) and not v.property("natronSceneShown")
                 and bool(v.property("natronSceneError")))
 
-    def break_with(text, label):
+    def break_with(text, label, previous_error=None):
         snippet.setValue(text)
-        ok = yield ("until", blank_with_error, POLL_TIMEOUT_S)
+        ok = yield ("until", lambda: blank_with_error() and prop("natronSceneError") != previous_error, POLL_TIMEOUT_S)
         check(ok, "%s: the 3D view is blank with the error up (shown %r, error %r)"
               % (label, prop("natronSceneShown"), prop("natronSceneError")))
         report("NOTE %s error: %r" % (label, prop("natronSceneError")))
@@ -112,10 +109,13 @@ try:
 
         yield from break_with(BROKEN_SNIPPET, "first error")
         shot("m627-cook-error-first.png")
-        yield from break_with(OTHER_BROKEN_SNIPPET, "second error in a row")
+        first_error = prop("natronSceneError")
+        yield from break_with(OTHER_BROKEN_SNIPPET, "second error in a row", first_error)
         shot("m627-cook-error-second.png")
 
+        refreshes = int(prop("natronGeoRefreshes", 0) or 0)
         yield from fix_with(GOOD_SNIPPET, "back to the snippet shown before the errors")
+        report("NOTE restore refreshes before %d after %r" % (refreshes, prop("natronGeoRefreshes")))
         shot("m627-cook-error-restored.png")
 
         yield from break_with(BROKEN_SNIPPET, "error after recovering")

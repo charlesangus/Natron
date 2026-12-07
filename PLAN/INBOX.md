@@ -138,3 +138,7 @@
 ### 2026-12-07T21:10:00Z — change-request
 - refs: M806
 - From M773 - OpenVINO CPU Backend (natron-executor-3): OpenVINO (and ncnn) can only cancel a run between graph nodes; an ONNX `Loop` runs its whole body as one node. `optical-flow-searaft-m` takes an `iterations` input and may contain a `Loop`, in which case a render abort waits for every iteration on the current tile (possibly seconds on large tiles), against the "renders cancel fast" rule. M806's SEA-RAFT re-export should check for a Loop and unroll it (or split iterations into separately-run steps the host drives) so abort latency stays one node.
+
+### 2026-12-07T22:30:00Z — change-request
+- refs: M806
+- From M773 - OpenVINO CPU Backend's review (finding 5, natron-executor-3): `Segmentation.cpp` opens the decoder with plain CPU options and no ONNX counterpart path. Once M806 publishes ncnn packages for the mask models, the encoder can fall back to ONNX/OpenVINO while the decoder runs on ncnn CPU, a mixed pair the routing table doesn't describe. When M806 adds those packages, route the Segmentation decoder through the same formatFor/forModel path as its encoder (same engine for both halves).

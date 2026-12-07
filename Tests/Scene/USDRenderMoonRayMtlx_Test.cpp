@@ -1,0 +1,472 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Engine/Nodes/Scene/UsdIncludes.h"
+
+#include "Global/Macros.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <list>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include <QDir>
+#include <QString>
+#include <QTemporaryDir>
+
+#ifdef emit
+#define NATRON_USDRENDERMOONRAYMTLX_TEST_RESTORE_EMIT
+#undef emit
+#endif
+#include <pxr/base/gf/vec3f.h>
+#include <pxr/base/plug/registry.h>
+#include <pxr/base/vt/value.h>
+#ifdef NATRON_USDRENDERMOONRAYMTLX_TEST_RESTORE_EMIT
+#undef NATRON_USDRENDERMOONRAYMTLX_TEST_RESTORE_EMIT
+#define emit
+#endif
+
+#include "BaseTest.h"
+
+#include "Engine/AppManager.h"
+#include "Engine/ImageLayerDesc.h"
+#include "Engine/KnobFile.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/Nodes/Scene/HydraRenderImpl.h"
+#include "Engine/Nodes/Scene/MoonRayAovs.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxBackend.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxMoonRayBackend.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxSceneIndex.h"
+#include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/USDRead.h"
+#include "Engine/Nodes/Scene/USDRender.h"
+#include "Engine/Nodes/Scene/USDRenderSettings.h"
+#include "Engine/ViewIdx.h"
+#include "ProjectionTestUtils.h"
+#include "RenderBothWays.h"
+#include "RenderSettingsTestUtils.h"
+#include "Tests/TestWatchdog.h"
+#include "ofxNatron.h"
+
+NATRON_NAMESPACE_USING
+
+namespace {
+const int kSize = 64;
+const int kCentre = kSize / 2;
+const char* const kCamera = "/World/Cam";
+const char* const kGoldenNoiseSurface = "MoonRayMtlxNoiseIntoStandardSurface";
+
+// A sphere under a white dome, its material read from material.mtlx next to the stage.
+const char* const kStage = "#usda 1.0\n(\n    defaultPrim = \"World\"\n    metersPerUnit = 1\n    upAxis = \"Y\"\n)\n\n"
+                           "def Xform \"World\"\n{\n"
+                           "    def Camera \"Cam\"\n    {\n        float focalLength = 35\n        float horizontalAperture = 36\n"
+                           "        float verticalAperture = 36\n        float2 clippingRange = (0.1, 100)\n"
+                           "        double3 xformOp:translate = (0, 0, 6)\n        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n    }\n"
+                           "    def DomeLight \"Fill\"\n    {\n        float inputs:intensity = 1\n    }\n"
+                           "    def Sphere \"Ball\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
+                           "        double radius = 1.5\n        rel material:binding = </MaterialX/Materials/Mat>\n    }\n}\n\n"
+                           "def Scope \"MaterialX\" (\n    references = @./material.mtlx@</MaterialX>\n)\n{\n}\n";
+
+// Object-space position into a 3D noise of 0.5 +/- 0.5, tinted by (1, 0.5, 0.25), as a diffuse
+// standard_surface's base colour.
+const char* const kNoiseSurface = "<?xml version=\"1.0\"?>\n<materialx version=\"1.39\" colorspace=\"lin_rec709\">\n"
+                                  "  <noise3d name=\"Noise\" type=\"color3\">\n"
+                                  "    <input name=\"amplitude\" type=\"color3\" value=\"0.5, 0.5, 0.5\" />\n"
+                                  "    <input name=\"pivot\" type=\"float\" value=\"0.5\" />\n"
+                                  "  </noise3d>\n"
+                                  "  <multiply name=\"Tint\" type=\"color3\">\n"
+                                  "    <input name=\"in1\" type=\"color3\" nodename=\"Noise\" />\n"
+                                  "    <input name=\"in2\" type=\"color3\" value=\"1, 0.5, 0.25\" />\n"
+                                  "  </multiply>\n"
+                                  "  <standard_surface name=\"Surface\" type=\"surfaceshader\">\n"
+                                  "    <input name=\"base\" type=\"float\" value=\"1\" />\n"
+                                  "    <input name=\"base_color\" type=\"color3\" nodename=\"Tint\" />\n"
+                                  "    <input name=\"specular\" type=\"float\" value=\"0\" />\n"
+                                  "    <input name=\"specular_roughness\" type=\"float\" value=\"1\" />\n"
+                                  "  </standard_surface>\n"
+                                  "  <surfacematerial name=\"Mat\" type=\"material\">\n"
+                                  "    <input name=\"surfaceshader\" type=\"surfaceshader\" nodename=\"Surface\" />\n"
+                                  "  </surfacematerial>\n</materialx>\n";
+
+// A pbrlib closure wired by hand into a surface constructor: MoonRay has no closure shaders.
+const char* const kClosureSurface = "<?xml version=\"1.0\"?>\n<materialx version=\"1.39\" colorspace=\"lin_rec709\">\n"
+                                    "  <dielectric_bsdf name=\"Glass\" type=\"BSDF\">\n"
+                                    "    <input name=\"tint\" type=\"color3\" value=\"0.2, 0.6, 0.9\" />\n"
+                                    "    <input name=\"roughness\" type=\"vector2\" value=\"0.1, 0.1\" />\n"
+                                    "  </dielectric_bsdf>\n"
+                                    "  <surface name=\"Surface\" type=\"surfaceshader\">\n"
+                                    "    <input name=\"bsdf\" type=\"BSDF\" nodename=\"Glass\" />\n"
+                                    "  </surface>\n"
+                                    "  <surfacematerial name=\"Mat\" type=\"material\">\n"
+                                    "    <input name=\"surfaceshader\" type=\"surfaceshader\" nodename=\"Surface\" />\n"
+                                    "  </surfacematerial>\n</materialx>\n";
+
+// The bundled gtest has no GTEST_SKIP, so the test returns early on false;
+// NATRON_TEST_REQUIRE_MOONRAY=1 turns that skip into a failure.
+bool
+moonRayOrSkip()
+{
+    if (PXR_NS::PlugRegistry::GetInstance().GetPluginWithName("hd_moonray")) {
+        return true;
+    }
+    const char* reason = "OpenUSD has no hd_moonray plug-in registered; this build image predates the "
+                         "MoonRay render delegate (tools/ci/local/build-moonray.sh), or the CPU lacks AVX2";
+    const char* require = std::getenv("NATRON_TEST_REQUIRE_MOONRAY");
+    if (require && (std::strcmp(require, "1") == 0)) {
+        ADD_FAILURE() << "NATRON_TEST_REQUIRE_MOONRAY=1 but " << reason;
+    } else {
+        std::printf("[  SKIPPED ] %s\n", reason);
+    }
+
+    return false;
+}
+
+std::size_t
+pixel(int row,
+      int column)
+{
+    return (std::size_t)row * kSize + (std::size_t)column;
+}
+
+std::string
+messageOf(const NodePtr& node)
+{
+    QString message;
+    int type = 0;
+    node->getPersistentMessage(&message, &type, false);
+
+    return message.toStdString();
+}
+
+// Whether the node holds a warning or error; an info message only notes an approximated input.
+bool
+hasWarning(const NodePtr& node)
+{
+    QString message;
+    int type = 0;
+    node->getPersistentMessage(&message, &type, false);
+
+    return node->hasPersistentMessage() && type != eMessageTypeInfo;
+}
+
+bool
+touch(const QString& path)
+{
+    std::ofstream out(path.toStdString().c_str());
+
+    return bool(out);
+}
+
+const MtlxNode*
+onlyNode(const MtlxNetwork& network)
+{
+    return network.nodes.size() == 1u ? &network.nodes.begin()->second : nullptr;
+}
+} // anon namespace
+
+class USDRenderMoonRayMtlxTest
+    : public BaseTest {
+protected:
+    virtual void SetUp() OVERRIDE
+    {
+        _watchdog.start();
+        TestWatchdog::setPhase("setup");
+        BaseTest::SetUp();
+        std::map<std::string, PXR_NS::VtValue> settings;
+        settings["moonray:sceneVariable:pixel_samples"] = PXR_NS::VtValue(4);
+        HydraRender::setRendererSettings(kMoonRayRendererId, settings);
+        TestWatchdog::setPhase("test body");
+    }
+
+    virtual void TearDown() OVERRIDE
+    {
+        _watchdog.start();
+        TestWatchdog::setPhase("teardown: renderer settings");
+        HydraRender::setRendererSettings(kMoonRayRendererId, std::map<std::string, PXR_NS::VtValue>());
+        TestWatchdog::setPhase("teardown: release cpu engines");
+        HydraRender::releaseAllCpuEngines();
+        TestWatchdog::setPhase("teardown: release scene queries");
+        SceneQueryPool::instance().releaseIdle();
+        TestWatchdog::setPhase("teardown: base");
+        BaseTest::TearDown();
+        _watchdog.stop();
+    }
+
+    static bool write(const QString& path,
+                      const std::string& text)
+    {
+        std::ofstream out(path.toStdString().c_str());
+        out << text;
+
+        return bool(out);
+    }
+
+    static bool selectRenderer(KnobChoice* knob,
+                               const std::string& id)
+    {
+        const std::vector<ChoiceOption> entries = knob->getEntries_mt_safe();
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            if (entries[i].id == id) {
+                knob->setValue((int)i);
+
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // Renders the sphere of a stage whose material is document with MoonRay, on a fresh engine; the
+    // render node is kept in *render for its messages. False after a gtest failure.
+    bool renderMaterial(const std::string& document,
+                        RenderedPlane* rgba,
+                        NodePtr* render)
+    {
+        HydraRender::releaseAllCpuEngines();
+        if (!_dir.isValid()) {
+            ADD_FAILURE() << "no temporary directory";
+
+            return false;
+        }
+        // A path of its own per render: the layer registry hands back a layer still open under the
+        // same path with its old contents.
+        const QString materialName = QString::fromUtf8("material") + QString::number(_files) + QString::fromUtf8(".mtlx");
+        const QString stage = QDir(_dir.path()).filePath(QString::fromUtf8("stage") + QString::number(_files) + QString::fromUtf8(".usda"));
+        const QString mtlx = QDir(_dir.path()).filePath(materialName);
+        ++_files;
+        std::string stageText = kStage;
+        const std::string placeholder = "material.mtlx";
+        stageText.replace(stageText.find(placeholder), placeholder.size(), materialName.toStdString());
+        if (!write(stage, stageText) || !write(mtlx, document)) {
+            ADD_FAILURE() << "cannot write the stage under " << _dir.path().toStdString();
+
+            return false;
+        }
+
+        NodePtr read = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+        NodePtr settings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
+        *render = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+        if (!read || !settings || !*render) {
+            ADD_FAILURE() << "a 3D node is not registered";
+
+            return false;
+        }
+        KnobFile* file = dynamic_cast<KnobFile*>(read->getKnobByName(kUSDReadParamFile).get());
+        KnobChoice* renderer = dynamic_cast<KnobChoice*>((*render)->getKnobByName(kUSDRenderParamRenderer).get());
+        if (!file || !renderer) {
+            ADD_FAILURE() << "USDRead or USDRender lacks a knob";
+
+            return false;
+        }
+        file->setValue(stage.toStdString());
+        if (!selectRenderer(renderer, kMoonRayRendererId)) {
+            ADD_FAILURE() << "the Renderer menu has no " << kMoonRayRendererId;
+
+            return false;
+        }
+        connectNodes(read, settings, 0, true);
+        connectNodes(settings, *render, 0, true);
+        if (!RenderSettingsTestUtils::configure(settings, kCamera, kSize, kSize)) {
+            return false;
+        }
+
+        std::vector<RenderedPlane> planes;
+        std::string error;
+        TestWatchdog::setPhase("render");
+        const bool ok = renderNodePlanesDirect(*render, 1., ViewIdx(0), 0, RectI(0, 0, kSize, kSize),
+                                               std::list<ImageLayerDesc>(1, ImageLayerDesc::getRGBAComponents()), &planes, &error);
+        TestWatchdog::setPhase("test body");
+        if (!ok) {
+            ADD_FAILURE() << error;
+
+            return false;
+        }
+        if ((planes.size() != 1u) || (planes[0].pixels.size() != (std::size_t)kSize * kSize * 4)) {
+            ADD_FAILURE() << "no RGBA plane of the format's size";
+
+            return false;
+        }
+        *rgba = planes[0];
+
+        return true;
+    }
+
+    TestWatchdog _watchdog;
+    QTemporaryDir _dir;
+    int _files = 0;
+};
+
+TEST_F(USDRenderMoonRayMtlxTest, BackendIsRegisteredForMoonRay)
+{
+    const std::vector<std::string> renderers = MtlxSceneIndex::registeredRenderers();
+    EXPECT_TRUE(std::find(renderers.begin(), renderers.end(), std::string(kMtlxMoonRayRenderer)) != renderers.end());
+    const std::shared_ptr<const MtlxBackend> backend = MtlxSceneIndex::makeBackend(kMtlxMoonRayRenderer);
+    ASSERT_TRUE(backend != nullptr);
+    EXPECT_EQ(std::string("moonray"), backend->context());
+    EXPECT_EQ(std::string("surface"), backend->terminal(MtlxTerminal::Surface));
+    EXPECT_TRUE(backend->mapsDirectly("ND_standard_surface_surfaceshader"));
+    EXPECT_TRUE(backend->rejectsCategory("blur"));
+
+    for (const std::string& shaderClass : mtlxMoonRayInstalledShaderClasses()) {
+        EXPECT_TRUE(backend->isAtomic(shaderClass)) << shaderClass;
+        const MtlxNodeMapping* mapping = backend->mapping(shaderClass);
+        ASSERT_TRUE(mapping != nullptr) << shaderClass;
+        EXPECT_EQ(shaderClass, mapping->target);
+        EXPECT_TRUE(mapping->inputs.empty()) << shaderClass;
+        EXPECT_FALSE(bool(mapping->expand)) << shaderClass;
+    }
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    for (const char* shaderClass : { "ND_noise3d_color3", "ND_multiply_color3", "ND_position_vector3", "ND_image_color3" }) {
+        EXPECT_TRUE(backend->isAtomic(shaderClass)) << shaderClass << " is not in the installed rdl2dso";
+    }
+}
+
+// Only ND_*.so files count, a missing directory is skipped, and a rejected category stays out of the
+// atomic set even when MoonRay ships a DSO for it.
+TEST_F(USDRenderMoonRayMtlxTest, ShaderClassesComeFromTheDsoDirectories)
+{
+    QTemporaryDir first;
+    QTemporaryDir second;
+    ASSERT_TRUE(first.isValid() && second.isValid());
+    for (const char* name : { "ND_add_float.so", "ND_add_float.so.proxy", "DwaBaseMaterial.so", "ND_blur_float.so", "readme.txt" }) {
+        ASSERT_TRUE(touch(QDir(first.path()).filePath(QString::fromUtf8(name))));
+    }
+    ASSERT_TRUE(touch(QDir(second.path()).filePath(QString::fromUtf8("ND_noise3d_color3.so"))));
+    ASSERT_TRUE(touch(QDir(second.path()).filePath(QString::fromUtf8("ND_add_float.so"))));
+    const std::string path = first.path().toStdString() + ":" + first.path().toStdString() + "/missing::" + second.path().toStdString();
+
+    const std::set<std::string> classes = mtlxMoonRayShaderClasses(path);
+    EXPECT_EQ((std::set<std::string> { "ND_add_float", "ND_noise3d_color3" }), classes);
+    EXPECT_TRUE(mtlxMoonRayShaderClasses(std::string()).empty());
+
+    const std::shared_ptr<const MtlxBackend> backend = mtlxMoonRayBackend(classes);
+    EXPECT_TRUE(backend->isAtomic("ND_add_float"));
+    EXPECT_TRUE(backend->isAtomic("ND_noise3d_color3"));
+    EXPECT_FALSE(backend->isAtomic("ND_multiply_color3"));
+    EXPECT_FALSE(backend->isAtomic("ND_blur_float"));
+}
+
+TEST_F(USDRenderMoonRayMtlxTest, FallbackIsAFlatMagentaDwaBaseMaterial)
+{
+    const MtlxNetwork fallback = mtlxMoonRayBackend(std::set<std::string>())->fallback();
+    const MtlxNode* node = onlyNode(fallback);
+    ASSERT_TRUE(node != nullptr);
+    EXPECT_EQ(std::string(kMtlxMoonRayMaterial), node->nodeDef);
+    ASSERT_EQ(1u, fallback.terminals.count("surface"));
+    EXPECT_EQ(fallback.nodes.begin()->first, fallback.terminals.at("surface").node);
+
+    const auto emission = node->parameters.find("emission");
+    ASSERT_TRUE(emission != node->parameters.end());
+    ASSERT_TRUE(emission->second.value.IsHolding<PXR_NS::GfVec3f>());
+    EXPECT_EQ(MtlxBackend::fallbackColour(), emission->second.value.UncheckedGet<PXR_NS::GfVec3f>());
+    for (const char* lobe : { "show_diffuse", "show_specular" }) {
+        const auto shown = node->parameters.find(lobe);
+        ASSERT_TRUE(shown != node->parameters.end()) << lobe;
+        EXPECT_EQ(PXR_NS::VtValue(false), shown->second.value) << lobe;
+    }
+}
+
+// A noise is neither black, which an unbound multiply gives, nor flat, which a default base colour
+// gives, and keeps the multiply's tint whatever its value.
+TEST_F(USDRenderMoonRayMtlxTest, GoldenNoiseIntoMultiplyIntoStandardSurface)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    RenderedPlane rgba;
+    NodePtr render;
+    ASSERT_TRUE(renderMaterial(kNoiseSurface, &rgba, &render));
+    EXPECT_FALSE(hasWarning(render)) << messageOf(render);
+
+    const int inside = 10;
+    float lowest = 1e30f;
+    float highest = -1e30f;
+    double red = 0.;
+    double green = 0.;
+    double blue = 0.;
+    std::size_t count = 0;
+    for (int y = kCentre - inside; y <= kCentre + inside; ++y) {
+        for (int x = kCentre - inside; x <= kCentre + inside; ++x) {
+            if ((x - kCentre) * (x - kCentre) + (y - kCentre) * (y - kCentre) > inside * inside) {
+                continue;
+            }
+            const std::size_t i = pixel(y, x) * 4;
+            lowest = std::min(lowest, rgba.pixels[i]);
+            highest = std::max(highest, rgba.pixels[i]);
+            red += rgba.pixels[i];
+            green += rgba.pixels[i + 1];
+            blue += rgba.pixels[i + 2];
+            ++count;
+        }
+    }
+    ASSERT_GT(count, 0u);
+    red /= (double)count;
+    green /= (double)count;
+    blue /= (double)count;
+    EXPECT_GT(red, 0.05) << "the sphere renders black";
+    EXPECT_GT(highest - lowest, 0.05f) << "the sphere's red is flat at " << lowest;
+    EXPECT_NEAR(0.5, green / red, 0.1) << "mean (" << red << ", " << green << ", " << blue << ")";
+    EXPECT_NEAR(0.25, blue / red, 0.1) << "mean (" << red << ", " << green << ", " << blue << ")";
+
+    ProjectionTestUtils::matchGoldenCrop(rgba, RectI(0, 0, kSize, kSize), kGoldenNoiseSurface);
+}
+
+// The closure network cannot be translated, so the sphere gets the flat magenta fallback and the
+// render names the closure that stopped it.
+TEST_F(USDRenderMoonRayMtlxTest, ClosureNetworkRendersMagentaWithAWarning)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    RenderedPlane rgba;
+    NodePtr render;
+    ASSERT_TRUE(renderMaterial(kClosureSurface, &rgba, &render));
+
+    const std::size_t centre = pixel(kCentre, kCentre) * 4;
+    const float red = rgba.pixels[centre];
+    const float green = rgba.pixels[centre + 1];
+    const float blue = rgba.pixels[centre + 2];
+    EXPECT_GT(red, 0.5f);
+    EXPECT_NEAR(red, blue, 0.1f * red);
+    EXPECT_LT(green, 0.1f * red);
+
+    ASSERT_TRUE(hasWarning(render));
+    const std::string message = messageOf(render);
+    EXPECT_NE(std::string::npos, message.find("cannot translate MaterialX node ND_dielectric_bsdf")) << message;
+    EXPECT_EQ(std::string::npos, message.find("ND_surface ")) << message;
+}

@@ -5157,6 +5157,17 @@ TexturePaintBase::requestDirectPaint(const RotoLayerPtr& session,
     if (!session || (getSessionPaintModel(session) != ePaintModelDirect)) {
         return;
     }
+    if (_directQueued && (_directQueuedStops != _directStops.load())) {
+        _directQueued = false;
+    }
+    if (_directQueued) {
+        const bool servable = !final && !_directFinal && _directRelease.expired() && (session.get() == _directQueuedSession) && (time == _directQueuedTime) && (view.value() == _directQueuedView);
+        if (servable) {
+            ++_directRepaintAsks;
+        } else {
+            _directRepaintClosed = true;
+        }
+    }
     _directPenDown = !final;
     _directPainting = session.get();
     _directSession = session;
@@ -5164,9 +5175,6 @@ TexturePaintBase::requestDirectPaint(const RotoLayerPtr& session,
     _directView = view.value();
     _directDirty = true;
     _directFinal = _directFinal || final;
-    if (_directQueued && (_directQueuedStops != _directStops.load())) {
-        _directQueued = false;
-    }
     if (!_directQueued) {
         _directEditsAtQueue = _directEdits.load();
         enqueueDirectPaint();
@@ -5211,10 +5219,13 @@ TexturePaintBase::enqueueDirectPaint()
     const std::weak_ptr<TexturePaintBase> weak = weakSelf();
     const RotoLayerWPtr weakSession = session;
     const std::shared_ptr<std::string> failure = std::make_shared<std::string>();
+    const std::shared_ptr<std::atomic<quint64>> served = std::make_shared<std::atomic<quint64>>(_directRepaintAsks.load());
+    USDTexturePaintBaker* const baker = getBaker();
+    const quint64 stops = _directStops.load();
     USDTexturePaintBaker::Bake bake;
     bake.label = tr("Painting");
     bake.showsProgress = false;
-    bake.work = [weak, weakSession, time, view, failure, final, release](USDTexturePaintBaker::Context& context) -> bool {
+    bake.work = [weak, weakSession, time, view, failure, final, release, served, baker, stops](USDTexturePaintBaker::Context& context) -> bool {
         const std::shared_ptr<TexturePaintBase> self = weak.lock();
         if (!holdForBake(self, context)) {
             return false;
@@ -5237,23 +5248,37 @@ TexturePaintBase::enqueueDirectPaint()
         }
         const std::shared_ptr<USDTexturePaintDirect> direct = self->findDirectPaint(layer, nullptr, self->getTextureTime(time), view);
 
-        // Until the stroke ends, it stays open, so that the next paint lays only the dabs it gains.
-        if (!self->paintDirect(*direct, layer, nullptr, !final, cancelled, nullptr, failure.get())) {
-            return false;
+        quint64 asked = self->_directRepaintAsks.load();
+        for (;;) {
+            // Until the stroke ends, it stays open, so that the next paint lays only the dabs it gains.
+            if (!self->paintDirect(*direct, layer, nullptr, !final, cancelled, nullptr, failure.get())) {
+                return false;
+            }
+            self->patchFrozenTextures(*direct);
+            served->store(asked);
+            // Another bake waiting on the baker, or a stroke that lands through the completion, ends the run.
+            const quint64 now = self->_directRepaintAsks.load();
+            if (final || (now == asked) || self->_directRepaintClosed.load() || !self->_strokeFrozen.load() || context.cancelled() || (self->_directStops.load() != stops) || (baker->getPendingCount() > 1)) {
+                break;
+            }
+            asked = now;
         }
-        self->patchFrozenTextures(*direct);
         if (const RotoLayerPtr closed = release.lock()) {
             self->dropDirectPaintThrough(closed);
         }
 
         return true;
     };
-    bake.completion = [weak, failure, final](bool ok) {
+    bake.completion = [weak, failure, final, served](bool ok) {
         const std::shared_ptr<TexturePaintBase> self = weak.lock();
         if (!self) {
             return;
         }
         self->_directQueued = false;
+        // The paint took up every request made since it was queued.
+        if (ok && !self->_directRepaintClosed.load() && (self->_directRepaintAsks.load() == served->load())) {
+            self->_directDirty = false;
+        }
         const bool again = self->_directDirty || self->_directFinal || !self->_directRelease.expired();
         if (!again) {
             self->_directPainting = nullptr;
@@ -5276,7 +5301,11 @@ TexturePaintBase::enqueueDirectPaint()
         self->notePaintBusy();
     };
     _directQueued = true;
-    _directQueuedStops = _directStops.load();
+    _directQueuedStops = stops;
+    _directQueuedSession = session.get();
+    _directQueuedTime = time;
+    _directQueuedView = view.value();
+    _directRepaintClosed = false;
     notePaintBusy();
     if (!getBaker()->enqueue(bake)) {
         _directQueued = false;

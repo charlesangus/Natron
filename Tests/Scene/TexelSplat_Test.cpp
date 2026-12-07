@@ -1081,3 +1081,67 @@ TEST(TexelSplat, ALiveStrokeWhoseStartChangedIsLaidAgain)
     ASSERT_TRUE(pages.restore(journal, &error)) << error;
     EXPECT_TRUE(pages.paintedPages().empty());
 }
+
+// A texel's visibility tested once and shared by every dab over it, across the updates of a growing
+// stroke, paints what testing every texel of every dab on its own does, a strip in front of the
+// quad hiding part of it.
+TEST(TexelSplat, SharedVisibilityTestsPaintAsTestingEveryDab)
+{
+    SceneRaster::TriangulatedMesh strip;
+    strip.path = SdfPath("/Strip");
+    const GfVec3f corners[4] = { GfVec3f(-0.15f, -2.f, 0.6f), GfVec3f(0.15f, -2.f, 0.6f), GfVec3f(0.15f, 2.f, 0.6f), GfVec3f(-0.15f, 2.f, 0.6f) };
+    const GfVec2f st[4] = { GfVec2f(1.05f, 0.05f), GfVec2f(1.95f, 0.05f), GfVec2f(1.95f, 0.95f), GfVec2f(1.05f, 0.95f) };
+    addQuad(&strip, corners, st);
+    PaintMeshIndex index;
+    buildIndex(&index, { frontQuad(), strip });
+    const SceneRaster::ExplicitCamera camera = lookAtCamera(GfVec3d(0.5, 0.3, 4.), GfVec3d(0.));
+
+    std::vector<std::pair<double, double>> points;
+    for (int i = 0; i <= 24; ++i) {
+        double x = 0.;
+        double y = 0.;
+        paintSpacePoint(camera, GfVec3d(-0.8 + 1.6 * i / 24., 0.2, 0.), &x, &y);
+        points.push_back(std::make_pair(x, y));
+    }
+    const auto strokeOf = [&camera](const std::vector<std::pair<double, double>>& part) {
+        TexelSplat::Stroke stroke;
+        stroke.points = strokeThrough(part);
+        stroke.brush.brushSizePixel = brushSizeAt(camera, GfVec3d(0.), 0.4);
+        stroke.brush.brushHardness = 0.4;
+        stroke.brush.brushSpacing = 0.1;
+        stroke.buildUp = true;
+        stroke.opacity = 0.6;
+        stroke.color[1] = 0.3;
+
+        return stroke;
+    };
+
+    const TexelSplat::FootprintEnum footprints[2] = { TexelSplat::eFootprintSurface, TexelSplat::eFootprintView };
+    for (TexelSplat::FootprintEnum footprint : footprints) {
+        const std::string what = "footprint " + std::to_string((int)footprint);
+        TexelPages reference(kQuadTile, constantBase(0.1f, 0.2f, 0.3f, 1.f));
+        TexelSplat::Context context = contextFor(index, camera, &reference);
+        context.footprint = footprint;
+        context.reuseVisibility = false;
+        paintStroke(context, strokeOf(points));
+        EXPECT_GT(touchedIn(exportOf(reference, 1001), RectI(0, 0, kQuadTile, kQuadTile)), 100) << what;
+        EXPECT_GT(touchedIn(exportOf(reference, 1002), RectI(0, 0, kQuadTile, kQuadTile)), 100) << what;
+
+        TexelPages shared(kQuadTile, constantBase(0.1f, 0.2f, 0.3f, 1.f));
+        context.pages = &shared;
+        context.reuseVisibility = true;
+        TexelSplat::LiveStroke live;
+        for (std::size_t n = 1; n <= points.size(); n += 3) {
+            const std::vector<std::pair<double, double>> part(points.begin(), points.begin() + (std::ptrdiff_t)n);
+            std::string error;
+            ASSERT_TRUE(live.paint(context, strokeOf(part), &error)) << what << ": " << error;
+        }
+        std::string error;
+        ASSERT_TRUE(live.paint(context, strokeOf(points), &error)) << what << ": " << error;
+        EXPECT_EQ(0, live.restarts()) << what;
+        expectSameTiles(reference, shared, what);
+        // Each texel lies under several dabs, and most of them are tested only for the first.
+        EXPECT_GT(live.visibilityTests(), 0u) << what;
+        EXPECT_GT(live.visibilityReused(), 2 * live.visibilityTests()) << what;
+    }
+}

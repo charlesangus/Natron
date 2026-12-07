@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
@@ -118,6 +119,12 @@ struct Context {
     // 0 for the effect's share of the machine.
     int threads = 0;
     /**
+     * Whether a texel's visibility, tested once, serves every dab over it for the rest of the stroke.
+     * False tests every texel of every dab on its own and sorts each dab's texels whole: the same
+     * paint, slower, kept to check the shared tests against.
+     **/
+    bool reuseVisibility = true;
+    /**
      * Called with pages before the first write to any of them, so that they can be journalled; may
      * be called more than once per stroke, with pages not passed before.
      **/
@@ -205,6 +212,13 @@ public:
     int restarts() const;
 
     std::size_t dabCount() const;
+
+    /**
+     * Over the stroke's life, the texel hits whose visibility from the camera was tested, and those
+     * that took a test made before, for another dab or an earlier paint().
+     **/
+    std::uint64_t visibilityTests() const;
+    std::uint64_t visibilityReused() const;
 
 private:
     struct Implementation;

@@ -1564,6 +1564,17 @@ private:
     // The closed session whose paint-through inputs the next paint drops once it settles.
     RotoLayerWPtr _directRelease;
     bool _directQueued = false;
+    // The session, texture time and view the queued paint paints. Main thread.
+    const RotoLayer* _directQueuedSession = nullptr;
+    double _directQueuedTime = 0.;
+    int _directQueuedView = 0;
+    /*
+     * A frozen stroke's in-stroke requests that the running paint may take up itself, painting again
+     * on the baker's thread rather than waiting for its completion to reach the main thread; any
+     * other request closes that until the next paint is queued, and is left to the completion.
+     */
+    std::atomic<quint64> _directRepaintAsks { 0 };
+    std::atomic<bool> _directRepaintClosed { false };
     bool _directLandQueued = false;
     std::chrono::steady_clock::time_point _directLanded;
     // Between freezeStroke() and its commit, the node the store holds frozen, which the

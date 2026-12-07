@@ -293,12 +293,16 @@ namespace {
         }
     };
 
+    class VisibilityCache;
+
     struct Setup {
         const Context* context = nullptr;
         const PaintMeshIndex* index = nullptr;
         View view;
         int size = 0;
         int threads = 1;
+        // Null for footprints() to test every texel it finds.
+        VisibilityCache* visibility = nullptr;
 
         bool cancelled() const
         {
@@ -582,6 +586,119 @@ namespace {
     }
 
     /**
+     * Whether the camera sees each texel a triangle covers, as PaintMeshIndex::visible() found it. A
+     * texel's point and normal on a triangle are the same whichever dab covers it, so under one
+     * camera a single test serves every dab of a stroke over that texel. Each texel has one slot,
+     * held by the first triangle tested there; another triangle's texel is tested every time.
+     **/
+    class VisibilityCache {
+    public:
+        static constexpr std::int32_t kUnknown = -3;
+        static constexpr std::int32_t kHidden = -2;
+        static constexpr std::int32_t kVisible = -1;
+
+        // state is kHidden or kVisible, or while footprints() runs, the index of a test pending.
+        struct Slot {
+            std::int32_t mesh = -1;
+            std::int32_t triangle = -1;
+            std::int32_t state = kUnknown;
+        };
+
+        // Reads under no lock, so only while nothing adds to the cache.
+        class Reader {
+        public:
+            explicit Reader(const VisibilityCache& cache)
+                : _cache(cache)
+            {
+            }
+
+            std::int32_t state(const TexelHit& hit)
+            {
+                const PageKey key = TexelPages::pageOf(hit.tile, 0, hit.x, hit.y);
+                if (!_page || (key != _key)) {
+                    const std::map<PageKey, std::vector<Slot>>::const_iterator it = _cache._pages.find(key);
+                    _key = key;
+                    _page = (it != _cache._pages.end()) ? &it->second : &_none;
+                }
+                if (_page->empty()) {
+                    return kUnknown;
+                }
+                const Slot& slot = (*_page)[localIndex(hit.x, hit.y)];
+
+                return ((slot.mesh == hit.mesh) && (slot.triangle == hit.triangle) && (slot.state < 0)) ? slot.state : kUnknown;
+            }
+
+        private:
+            const VisibilityCache& _cache;
+            const std::vector<Slot> _none;
+            PageKey _key;
+            const std::vector<Slot>* _page = nullptr;
+        };
+
+        // The slot of hit's texel, made when missing; the caller adds to the cache alone.
+        Slot& slot(const TexelHit& hit)
+        {
+            const PageKey key = TexelPages::pageOf(hit.tile, 0, hit.x, hit.y);
+            if (!_last || (key != _lastKey)) {
+                std::vector<Slot>& page = _pages[key];
+                if (page.empty()) {
+                    page.resize(TexelPages::kPageTexels);
+                }
+                _lastKey = key;
+                _last = &page;
+            }
+
+            return (*_last)[localIndex(hit.x, hit.y)];
+        }
+
+        void clear()
+        {
+            _pages.clear();
+            _last = nullptr;
+        }
+
+        std::uint64_t tests = 0;
+        std::uint64_t reused = 0;
+
+    private:
+        std::map<PageKey, std::vector<Slot>> _pages;
+        PageKey _lastKey;
+        std::vector<Slot>* _last = nullptr;
+    };
+
+    /**
+     * Orders hits by texelBefore as std::stable_sort() does, merging the runs between bounds pairwise
+     * in place, each run being already in order as splatTriangle() finds it; any run out of order
+     * falls back to std::stable_sort().
+     **/
+    void
+    sortRuns(std::vector<TexelHit>* hits,
+             std::vector<std::size_t> bounds)
+    {
+        const std::vector<TexelHit>::iterator begin = hits->begin();
+        for (std::size_t r = 0; r + 1 < bounds.size(); ++r) {
+            if (!std::is_sorted(begin + (std::ptrdiff_t)bounds[r], begin + (std::ptrdiff_t)bounds[r + 1], texelBefore)) {
+                std::stable_sort(hits->begin(), hits->end(), texelBefore);
+
+                return;
+            }
+        }
+        while (bounds.size() > 2) {
+            std::vector<std::size_t> merged;
+            merged.reserve(bounds.size() / 2 + 2);
+            std::size_t r = 0;
+            for (; r + 2 < bounds.size(); r += 2) {
+                std::inplace_merge(begin + (std::ptrdiff_t)bounds[r], begin + (std::ptrdiff_t)bounds[r + 1], begin + (std::ptrdiff_t)bounds[r + 2], texelBefore);
+                merged.push_back(bounds[r]);
+            }
+            for (; r < bounds.size(); ++r) {
+                merged.push_back(bounds[r]);
+            }
+            bounds.swap(merged);
+        }
+    }
+
+    /**
      * The texels each dab covers, visible from the camera: per dab ordered by tile, row and column,
      * each texel once, with the greatest opacity any of its triangles gives it.
      **/
@@ -632,36 +749,107 @@ namespace {
             firstPair[pairs[p].first] = p;
         }
 
-        std::vector<std::vector<TexelHit>> result(count);
+        VisibilityCache local;
+        VisibilityCache& cache = s.visibility ? *s.visibility : local;
+        const bool reuse = s.context->reuseVisibility;
+
+        // Sorting before the hidden hits are dropped leaves the visible ones as sorting after would.
+        std::vector<std::vector<TexelHit>> all(count);
+        std::vector<std::vector<std::int32_t>> states(count);
         parallelForOnGlobalPool(count, s.threads, [&](int i) {
             if (!plans[i].valid) {
                 return;
             }
-            std::vector<TexelHit> all;
+            std::vector<TexelHit>& hits = all[i];
+            std::vector<std::size_t> bounds(1, 0);
+            std::size_t total = 0;
             for (std::size_t p = firstPair[i]; (p < pairs.size()) && (pairs[p].first == i); ++p) {
-                all.insert(all.end(), pairHits[p].begin(), pairHits[p].end());
+                total += pairHits[p].size();
             }
-            if (all.empty()) {
+            hits.reserve(total);
+            for (std::size_t p = firstPair[i]; (p < pairs.size()) && (pairs[p].first == i); ++p) {
+                if (pairHits[p].empty()) {
+                    continue;
+                }
+                hits.insert(hits.end(), pairHits[p].begin(), pairHits[p].end());
+                bounds.push_back(hits.size());
+                std::vector<TexelHit>().swap(pairHits[p]);
+            }
+            std::vector<std::int32_t>& state = states[i];
+            state.assign(hits.size(), VisibilityCache::kUnknown);
+            if (!reuse) {
+                std::stable_sort(hits.begin(), hits.end(), texelBefore);
+
                 return;
             }
-            std::vector<GfVec3f> points(all.size());
-            std::vector<GfVec3f> normals(all.size());
-            for (std::size_t h = 0; h < all.size(); ++h) {
-                points[h] = all[h].position;
-                normals[h] = all[h].normal;
+            sortRuns(&hits, bounds);
+            VisibilityCache::Reader reader(cache);
+            for (std::size_t h = 0; h < hits.size(); ++h) {
+                state[h] = reader.state(hits[h]);
             }
-            std::vector<std::uint8_t> seen(all.size(), 0);
-            s.index->visible(points.data(), normals.data(), all.size(), s.view.frustum, s.context->depthBias, seen.data());
-            std::vector<TexelHit> kept;
-            kept.reserve(all.size());
-            for (std::size_t h = 0; h < all.size(); ++h) {
-                if (seen[h]) {
-                    kept.push_back(all[h]);
+        });
+
+        // One test per texel and triangle not seen before, however many dabs cover it.
+        std::vector<GfVec3f> points;
+        std::vector<GfVec3f> normals;
+        std::vector<VisibilityCache::Slot*> slots;
+        std::uint64_t hitCount = 0;
+        for (int i = 0; i < count; ++i) {
+            hitCount += all[i].size();
+            for (std::size_t h = 0; h < all[i].size(); ++h) {
+                std::int32_t& state = states[i][h];
+                if (state != VisibilityCache::kUnknown) {
+                    continue;
+                }
+                const TexelHit& hit = all[i][h];
+                if (!reuse) {
+                    state = (std::int32_t)points.size();
+                    points.push_back(hit.position);
+                    normals.push_back(hit.normal);
+                    slots.push_back(nullptr);
+                    continue;
+                }
+                VisibilityCache::Slot& slot = cache.slot(hit);
+                const bool empty = slot.mesh < 0;
+                if (!empty && (slot.mesh == hit.mesh) && (slot.triangle == hit.triangle)) {
+                    state = slot.state;
+                    continue;
+                }
+                state = (std::int32_t)points.size();
+                points.push_back(hit.position);
+                normals.push_back(hit.normal);
+                slots.push_back(empty ? &slot : nullptr);
+                if (empty) {
+                    slot.mesh = hit.mesh;
+                    slot.triangle = hit.triangle;
+                    slot.state = state;
                 }
             }
-            std::stable_sort(kept.begin(), kept.end(), texelBefore);
+        }
+        const std::size_t tests = points.size();
+        std::vector<std::uint8_t> seen(tests, 0);
+        const std::size_t kChunk = 4096;
+        parallelForOnGlobalPool((int)((tests + kChunk - 1) / kChunk), s.threads, [&](int c) {
+            const std::size_t start = (std::size_t)c * kChunk;
+            s.index->visible(points.data() + start, normals.data() + start, std::min(kChunk, tests - start), s.view.frustum, s.context->depthBias, seen.data() + start);
+        });
+        for (std::size_t t = 0; t < tests; ++t) {
+            if (slots[t]) {
+                slots[t]->state = seen[t] ? VisibilityCache::kVisible : VisibilityCache::kHidden;
+            }
+        }
+        cache.tests += tests;
+        cache.reused += hitCount - tests;
+
+        std::vector<std::vector<TexelHit>> result(count);
+        parallelForOnGlobalPool(count, s.threads, [&](int i) {
             std::vector<TexelHit>& out = result[i];
-            for (const TexelHit& hit : kept) {
+            for (std::size_t h = 0; h < all[i].size(); ++h) {
+                const std::int32_t state = states[i][h];
+                if (!((state >= 0) ? (seen[state] != 0) : (state == VisibilityCache::kVisible))) {
+                    continue;
+                }
+                const TexelHit& hit = all[i][h];
                 if (!out.empty() && !texelBefore(out.back(), hit)) {
                     if (hit.alpha > out.back().alpha) {
                         out.back() = hit;
@@ -1196,10 +1384,14 @@ namespace {
             return false;
         }
         for (int d = 0; d < (int)dabs.size(); ++d) {
+            // A footprint runs along rows, so most hits fall on the page before them.
+            Works::iterator it = changed->end();
             for (int h = 0; h < (int)hits[d].size(); ++h) {
                 const TexelHit& hit = hits[d][h];
                 const PageKey key = TexelPages::pageOf(hit.tile, plane, hit.x, hit.y);
-                Works::iterator it = changed->find(key);
+                if ((it == changed->end()) || (it->first != key)) {
+                    it = changed->find(key);
+                }
                 if (it == changed->end()) {
                     const Works::const_iterator old = works.find(key);
                     it = changed->insert(std::make_pair(key, (old != works.end()) ? old->second : PageWork())).first;
@@ -1832,6 +2024,7 @@ struct LiveStroke::Implementation {
         works.clear();
         grown.clear();
         written.clear();
+        visibility.clear();
     }
 
     bool keepsJournal;
@@ -1850,6 +2043,7 @@ struct LiveStroke::Implementation {
     Works works;
     std::map<PageKey, Grown> grown;
     std::map<PageKey, Written> written;
+    VisibilityCache visibility;
 };
 
 LiveStroke::LiveStroke(bool keepsJournal)
@@ -1910,6 +2104,7 @@ LiveStroke::paint(const Context& context,
         ++st.restarts;
     }
     if (!st.started) {
+        st.visibility.clear();
         st.context = context;
         st.context.beforeWrite = nullptr;
         st.context.cancelled = nullptr;
@@ -1917,6 +2112,7 @@ LiveStroke::paint(const Context& context,
         st.settings.points.clear();
     }
 
+    s.visibility = &st.visibility;
     const PageSource before(context.pages, &st.written);
     Works changed;
     if (smear && (smears.size() > st.smears.size())) {
@@ -1959,7 +2155,8 @@ LiveStroke::paint(const Context& context,
     struct Out {
         PageKey key;
         bool laid = false;
-        PageData data;
+        // Null when the page is what the brush laid on it, which is written from the stroke's works.
+        std::unique_ptr<PageData> data;
     };
     std::vector<Out> outs;
     for (const PageKey& key : keys) {
@@ -1983,16 +2180,19 @@ LiveStroke::paint(const Context& context,
             continue;
         }
         out.laid = true;
+        if (work && !gutter) {
+            outs.push_back(std::move(out));
+            continue;
+        }
+        out.data.reset(new PageData);
         if (work) {
-            out.data = work->data;
-        } else if (!before.read(key, &out.data, error)) {
+            *out.data = work->data;
+        } else if (!before.read(key, out.data.get(), error)) {
             return false;
         }
-        if (gutter) {
-            for (const std::pair<int, std::array<float, 5>>& texel : *g) {
-                std::copy_n(texel.second.data(), 4, out.data.rgba.data() + (std::size_t)texel.first * 4);
-                out.data.touched[texel.first] = texel.second[4];
-            }
+        for (const std::pair<int, std::array<float, 5>>& texel : *g) {
+            std::copy_n(texel.second.data(), 4, out.data->rgba.data() + (std::size_t)texel.first * 4);
+            out.data->touched[texel.first] = texel.second[4];
         }
         outs.push_back(std::move(out));
     }
@@ -2041,12 +2241,32 @@ LiveStroke::paint(const Context& context,
     for (std::pair<const PageKey, Written>& entry : added) {
         st.written[entry.first] = std::move(entry.second);
     }
+    std::vector<const Out*> toWrite;
+    for (const Out& out : outs) {
+        if (out.laid) {
+            toWrite.push_back(&out);
+        }
+    }
+    // Each write packs its page to halves, which is most of its cost.
+    std::vector<std::string> writeErrors(toWrite.size());
+    std::vector<std::uint8_t> writeFailed(toWrite.size(), 0);
+    parallelForOnGlobalPool((int)toWrite.size(), s.threads, [&](int w) {
+        const Out& out = *toWrite[w];
+        const PageData& data = out.data ? *out.data : st.works.find(out.key)->second.data;
+        if (!context.pages->write(out.key, data, &writeErrors[w])) {
+            writeFailed[w] = 1;
+        }
+    });
+    for (std::size_t w = 0; w < toWrite.size(); ++w) {
+        if (writeFailed[w]) {
+            *error = writeErrors[w];
+
+            return false;
+        }
+    }
     std::vector<TexelPages::Snapshot> putBack;
     for (const Out& out : outs) {
         if (out.laid) {
-            if (!context.pages->write(out.key, out.data, error)) {
-                return false;
-            }
             continue;
         }
         const std::map<PageKey, Written>::iterator it = st.written.find(out.key);
@@ -2092,6 +2312,18 @@ std::size_t
 LiveStroke::dabCount() const
 {
     return _imp->dabs.size() + _imp->smears.size();
+}
+
+std::uint64_t
+LiveStroke::visibilityTests() const
+{
+    return _imp->visibility.tests;
+}
+
+std::uint64_t
+LiveStroke::visibilityReused() const
+{
+    return _imp->visibility.reused;
 }
 
 bool

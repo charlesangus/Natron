@@ -627,6 +627,15 @@ TEST_F(NativeEdgePushGpuTest, MaskPlaneMatchesTheCpu)
                 }
                 continue;
             }
+            if (std::string(option) == kEdgeFillMatteNone) {
+                // Every pixel is solid with no matte, so the edge mask, alpha * (1 - weight), is 0.
+                std::size_t lit = 0;
+                for (float v : gpu) {
+                    lit += (v != 0.f) ? 1 : 0;
+                }
+                EXPECT_EQ(0u, lit) << name << ": the mask is not black";
+                continue;
+            }
             bool anyEdge = false;
             for (std::size_t i = 0; i < gpu.size(); i += 4) {
                 anyEdge = anyEdge || (gpu[i] > 0.f);

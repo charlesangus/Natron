@@ -46,6 +46,7 @@
 
 namespace gpu {
 class GpuBuffer;
+class GpuBufferHandle;
 class GpuRecordContext;
 class GpuRuntime;
 struct TimelineValue;
@@ -83,6 +84,24 @@ enum ParticleGpuAppendEnum {
     // The appended detail's resident columns differ from the state's: read back and upload again.
     eParticleGpuAppendColumns,
     eParticleGpuAppendFailed,
+};
+
+/**
+ * @brief The births of several appends, uploaded to the device together by
+ * ParticleGpuState::stageBirths() and appended one after the other by
+ * ParticleGpuState::appendStagedBirths(), each reading its own rows of the one staging buffer.
+ **/
+struct ParticleGpuStagedBirths {
+    std::vector<GeoDetail> births;
+    // The first word of each births' rows in staging, which holds the resident columns of each,
+    // column after column, and the origins they take.
+    std::vector<std::size_t> blocks;
+    // The point count source() has when each births is appended, which numbers their origins.
+    std::vector<std::size_t> originBases;
+    // Null when the births would not fit one binding: each is then uploaded as it is appended.
+    std::shared_ptr<gpu::GpuBufferHandle> staging;
+    std::shared_ptr<std::vector<std::uint32_t>> words;
+    std::size_t next = 0;
 };
 
 enum ParticleGpuStatusEnum {
@@ -194,6 +213,27 @@ public:
                                        std::vector<gpu::TimelineValue>* waits,
                                        std::string* error);
 
+    /**
+     * @brief Uploads the resident columns of every births of @p births, each birthSchema() with the
+     * points an emitter added, in one transfer, for appendStagedBirths() to append in order with
+     * nothing else appended meanwhile. The upload is added to @p waits, which the submit of the
+     * first context appending them must wait for. Returns eParticleGpuAppendColumns, staging
+     * nothing, when any births brings point attributes, groups or primitives source() lacks.
+     **/
+    ParticleGpuAppendEnum stageBirths(std::vector<GeoDetail> births,
+                                      ParticleGpuStagedBirths* staged,
+                                      std::vector<gpu::TimelineValue>* waits,
+                                      std::string* error);
+
+    /**
+     * @brief appendBirths() of the next births of @p staged, reading their rows from the staging
+     * buffer rather than uploading them.
+     **/
+    ParticleGpuAppendEnum appendStagedBirths(gpu::GpuRecordContext& context,
+                                             ParticleGpuStagedBirths& staged,
+                                             std::vector<gpu::TimelineValue>* waits,
+                                             std::string* error);
+
     /** @brief Downloads the live count of every chunk into its bound. */
     bool syncCounts(std::string* error);
 
@@ -240,14 +280,26 @@ private:
     struct Impl;
 
     // Records appending born points of rows, from its point first, after the live particles,
-    // their origins numbered from originBase.
+    // their origins numbered from originBase. With staged, the rows are read from its staging
+    // buffer, from the word block on, rather than uploaded.
     ParticleGpuAppendEnum recordAppend(gpu::GpuRecordContext& context,
                                        const GeoDetail& rows,
                                        std::size_t first,
                                        std::size_t born,
                                        std::size_t originBase,
                                        std::vector<gpu::TimelineValue>* waits,
-                                       std::string* error);
+                                       std::string* error,
+                                       const ParticleGpuStagedBirths* staged = nullptr,
+                                       std::size_t block = 0);
+
+    // Whether births has the point attributes, groups and no primitives of source(), so its rows
+    // can join the particles without new columns.
+    bool birthsFit(const GeoDetail& births) const;
+
+    // source() with births' points after its own and births' detail attributes.
+    ParticleGpuAppendEnum joinBirths(const GeoDetail& births,
+                                     GeoDetail* next,
+                                     std::string* error) const;
 
     ParticleGpuState();
 

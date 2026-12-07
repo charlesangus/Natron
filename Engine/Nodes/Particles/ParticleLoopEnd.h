@@ -31,6 +31,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -51,6 +52,7 @@
 NATRON_NAMESPACE_ENTER
 
 class NanoVdbDeviceGridCache;
+class ParticleGpuEmitter;
 
 /**
  * @brief Closes a particle solver: a GeoSolverEnd that, after each substep's body, integrates the
@@ -116,6 +118,13 @@ public:
      **/
     static void forceGpuPlacementForTests(bool force);
 
+    /**
+     * @brief Makes GPU solves give each substep's births as its substep comes, as frames whose
+     * substeps differ in their emitters do, so tests can compare them with the frame's births
+     * given together.
+     **/
+    static void disableBirthBatchesForTests(bool disable);
+
     /** @brief The profile of the last frame this node solved, on the GPU or the CPU. */
     ParticleSolveProfile lastSolveProfile() const WARN_UNUSED_RETURN;
 
@@ -136,6 +145,25 @@ private:
         int finished = 0;
     };
 
+    enum FrameBirthsEnum {
+        eFrameBirthsSampled = 0,
+        eFrameBirthsStopped,
+        eFrameBirthsFailed,
+    };
+
+    /**
+     * @brief The births of every substep of @p solve, emitters in the order of @p emitters within
+     * each substep, as the substeps would give them one after the other from @p schema, the
+     * births schema the frame starts from. Each substep reads its parameters and inputs under its
+     * own context on this thread; the births themselves are placed on the global thread pool.
+     **/
+    FrameBirthsEnum sampleFrameBirths(const FrameSolve& solve,
+                                      const std::vector<ParticleGpuEmitter*>& emitters,
+                                      GeoDetail schema,
+                                      const AbortableRenderInfoPtr& render,
+                                      const std::function<bool()>& stopped,
+                                      std::vector<GeoDetail>* births,
+                                      ParticleSolveProfile* profile) WARN_UNUSED_RETURN;
     virtual FrameSolveEnum solveFrameElsewhere(const FrameSolve& solve,
                                                GeoDetailConstPtr* result) OVERRIDE FINAL WARN_UNUSED_RETURN;
     FrameSolveEnum solveFrameOnGpu(const FrameSolve& solve,

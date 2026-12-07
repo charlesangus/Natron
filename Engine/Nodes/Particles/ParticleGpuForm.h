@@ -31,6 +31,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -117,12 +118,66 @@ struct ParticleGpuEmitArgs {
 };
 
 /**
+ * @brief The births of one substep of an emitter, split so a solver can give every substep of a
+ * frame its births before any runs: prepare() and sample() may run on any thread, alongside other
+ * substeps' births, and count() runs on the solve thread, substep after substep. Together they
+ * give what ParticleGpuEmitter::gpuEmit() gives for the substep.
+ **/
+class ParticleGpuBirths {
+public:
+    virtual ~ParticleGpuBirths() = default;
+
+    /**
+     * @brief Readies what the births are placed with. False, with @p error set, when gpuEmit()
+     * would fail, or when @p aborted returns true.
+     **/
+    virtual bool prepare(const std::function<bool()>& aborted,
+                         std::string* error)
+        = 0;
+
+    /**
+     * @brief After prepare(): sets the detail attributes of @p particles, a births builder as
+     * gpuEmit() takes it, to what the births leave for the next substep, as gpuEmit() would, without
+     * adding any point.
+     **/
+    virtual void count(GeoDetailBuilder& particles) = 0;
+
+    /**
+     * @brief After prepare(): appends the births to @p particles, which holds the detail attributes
+     * count() was given, as gpuEmit() does. False, with @p error set, when gpuEmit() would fail, or
+     * when @p aborted returns true.
+     **/
+    virtual bool sample(GeoDetailBuilder& particles,
+                        const std::function<bool()>& aborted,
+                        std::string* error)
+        = 0;
+
+    /** @brief On the solve thread: shows the messages gpuEmit() would, @p born being whether the births succeeded. */
+    virtual void report(bool born) = 0;
+};
+
+/**
  * @brief A node in the body of a particle solver that gives birth to particles. With the body on
  * the GPU, the births are computed on the CPU and the particles born are uploaded.
  **/
 class ParticleGpuEmitter {
 public:
     virtual ~ParticleGpuEmitter() = default;
+
+    /**
+     * @brief On the solve thread, under the substep's context: reads what the births of the
+     * substep @p args describes need of the parameters and the inputs, into @p births. Leaves
+     * @p births null when the emitter gives birth through gpuEmit() alone, as it does by default.
+     * False, with @p error set, when gpuEmit() would fail, or when @p args.aborted returns true.
+     **/
+    virtual bool gpuBirths(const ParticleGpuEmitArgs& /*args*/,
+                           std::unique_ptr<ParticleGpuBirths>* births,
+                           std::string* /*error*/)
+    {
+        births->reset();
+
+        return true;
+    }
 
     /**
      * @brief Appends to @p particles the particles born over the substep @p args describes, as

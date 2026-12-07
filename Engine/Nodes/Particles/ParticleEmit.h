@@ -226,7 +226,19 @@ public:
                          const ParticleGpuEmitArgs& args,
                          std::string* error) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    virtual bool gpuBirths(const ParticleGpuEmitArgs& args,
+                           std::unique_ptr<ParticleGpuBirths>* births,
+                           std::string* error) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
 private:
+    friend class ParticleEmitGpuBirths;
+
+    // Source at time, as gpuEmit() evaluates it: null when nothing on Source gives geometry.
+    bool evaluateSource(double time,
+                        const ParticleGpuEmitArgs& args,
+                        GeoDetailConstPtr* detail,
+                        std::string* error) const WARN_UNUSED_RETURN;
+
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
     virtual FramesNeededMap getFramesNeeded(double time,

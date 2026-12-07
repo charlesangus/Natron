@@ -6,10 +6,11 @@
 
 [[vk::binding(0, 0)]] RWStructuredBuffer<uint> data;
 [[vk::binding(1, 0)]] RWStructuredBuffer<uint> meta;
-// take rows of every column, column after column: word c * take + i is row i of column c.
+// Rows of every column, column after column: word base + c * column + i is row i of column c.
 [[vk::binding(2, 0)]] StructuredBuffer<uint> staged;
-// take, stride, row, words: word w of staged goes to column w / take of data, whose columns are
-// stride words apart, one word per thread, with row threads to a row of the dispatch.
+// take, stride, row, words, base, column: take rows of each column of staged, words in all, go to
+// data, whose columns are stride words apart, one word per thread, with row threads to a row of the
+// dispatch. A frame's births share one staged buffer, each append reading its own rows.
 [[vk::binding(3, 0)]] StructuredBuffer<uint> appendParams;
 
 [shader("compute")]
@@ -21,7 +22,8 @@ void particles_append(uint3 tid : SV_DispatchThreadID)
     {
         const uint take = appendParams[0];
         const uint c = w / take;
-        data[c * appendParams[1] + meta[0] + (w - c * take)] = staged[w];
+        const uint i = w - c * take;
+        data[c * appendParams[1] + meta[0] + i] = staged[appendParams[4] + c * appendParams[5] + i];
     }
 }
 

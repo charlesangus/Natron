@@ -150,8 +150,6 @@ private:
         WavefrontMapping mapping = WavefrontMapping::Camera;
         bool raster = false;
         int rasterSamples = 0;
-        WavefrontAnalyticRaster analyticRaster;
-        int approximateSteps = 0;
         WavefrontMotionVectors motionVectors = WavefrontMotionVectors::PixelsPerFrame;
         std::uint32_t cryptomatteDepth = 0;
         UtilityUnwrapTarget unwrap;

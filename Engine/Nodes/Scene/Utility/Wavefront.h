@@ -99,38 +99,6 @@ struct WavefrontRasterPass {
 // The default for WavefrontFrame::rasterSamples.
 const int kWavefrontDefaultRasterSamples = 32;
 
-// How a frame drawn from lists shades its pixels, every variant seeing exactly what the bins see. EveryBin shades
-// every bin. Middle shades each surface a pixel sees once, at the bin nearest the middle of those that see it,
-// weighing all of them. Ends shades it at the first and the last of them, blending the two linearly across the bins
-// between. Buckets cuts the shutter into buckets runs of bins and shades each surface once in each run as Middle
-// does. Coarse cuts the shutter into 16 bins only, each shaded once.
-enum class WavefrontAnalyticShading {
-    EveryBin,
-    Middle,
-    Ends,
-    Buckets,
-    Coarse,
-};
-
-// How a motion-blurred Raster frame is asked to draw its passes, as WavefrontGpu::useAnalyticRaster(),
-// setAnalyticTileSide() and setAnalyticJitters() take them: slots 0 draws every pass, any other number draws them
-// from lists of that many triangles per pixel. An executor that was given one of them itself, or that read it from
-// its environment, keeps its own for that one, so that tests and benches pin it.
-struct WavefrontAnalyticRaster {
-    // False leaves the executor's own for all of them.
-    bool requested = false;
-    std::uint32_t slotCount = 0;
-    WavefrontAnalyticShading shading = WavefrontAnalyticShading::EveryBin;
-    std::uint32_t buckets = 8;
-    std::uint32_t tileSide = 0;
-    std::uint32_t jitters = 0;
-
-    bool operator==(const WavefrontAnalyticRaster& other) const
-    {
-        return requested == other.requested && slotCount == other.slotCount && shading == other.shading && buckets == other.buckets && tileSide == other.tileSide && jitters == other.jitters;
-    }
-};
-
 // How pixels map to rays. Camera is the USD camera's frustum. Spherical is a 360 by 180 degree
 // lat-long and Cylindrical a 360 degree band of the camera's vertical view, both about the camera's
 // position in its orientation, the display window's centre looking along the camera. UvUnwrap gives
@@ -230,11 +198,6 @@ struct WavefrontFrame {
     // cameraSteps.
     bool raster = false;
     int rasterSamples = kWavefrontDefaultRasterSamples;
-    WavefrontAnalyticRaster analyticRaster;
-    // At 2 or more, and fewer than rasterSamples, a moving frame may be drawn from this many real passes spread over
-    // the shutter, each smeared along its motion over its share of it, as WavefrontPasses::steps says; 0 draws every
-    // pass.
-    int approximateSteps = 0;
     WavefrontRasterPass rasterPass;
     // Set by wavefrontDrawSamples(), which calls WavefrontExecutor::finishPasses() before the film shows a pass:
     // render() may then return with the pass's last submission still running on the device, or with the pass
@@ -461,13 +424,6 @@ struct WavefrontPasses {
     int count = 0;
     std::function<void(int, WavefrontFrame&)> frameAt;
     std::function<bool(int)> drawn;
-    // Set for a frame an executor may draw approximately instead: steps real passes, stepAt() giving the frame of
-    // step i, at the middle of the i-th of steps even shares of the shutter, and cameraAt() the frame's camera at a
-    // fraction of the shutter. An executor that draws the frame this way still calls drawn() for each of the count
-    // passes, so that the frame's progress and its film's showing count them as ever. 0 for every other frame.
-    int steps = 0;
-    std::function<void(int, WavefrontFrame&)> stepAt;
-    std::function<void(double, WavefrontFrame&)> cameraAt;
 };
 
 /**

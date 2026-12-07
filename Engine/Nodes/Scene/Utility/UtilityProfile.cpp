@@ -464,12 +464,6 @@ stageName(Stage stage)
         return "pass_execute";
     case Stage::SceneSnapshot:
         return "scene_snapshot";
-    case Stage::AnalyticBuild:
-        return "analytic_build";
-    case Stage::AnalyticPlan:
-        return "analytic_plan";
-    case Stage::AnalyticResolve:
-        return "analytic_resolve";
     case Stage::TextureDecode:
         return "texture_decode";
     case Stage::TextureConvert:
@@ -490,8 +484,7 @@ stageName(Stage stage)
 bool
 gpuTimeNested(Stage stage)
 {
-    return stage == Stage::AnalyticPlan || stage == Stage::AnalyticResolve || stage == Stage::Raster || stage == Stage::RasterHits
-        || stage == Stage::Shade || stage == Stage::FilmAccumulate;
+    return stage == Stage::Raster || stage == Stage::RasterHits || stage == Stage::Shade || stage == Stage::FilmAccumulate;
 }
 
 bool

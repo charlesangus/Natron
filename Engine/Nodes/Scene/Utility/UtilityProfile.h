@@ -99,12 +99,6 @@ enum class Stage : std::size_t {
     // The render pass's Execute on the calling thread, up to handing the frame to its own thread.
     PassExecute,
     SceneSnapshot,
-    // A Raster frame's analytic lists: drawing them, on the graphics queue in a submission of their own, and on the
-    // compute queue, inside the passes' submissions, planning each pixel's shading samples and resolving the bins'
-    // hits from them.
-    AnalyticBuild,
-    AnalyticPlan,
-    AnalyticResolve,
     // A texture's file opened and its pixels read, its pixels converted to linear float, its mip levels built, all
     // inside ShadeTables on the thread that loads it; then every image and level packed into the one texel table,
     // and that table copied to the device, whose gpu_ms is the copies' device time.

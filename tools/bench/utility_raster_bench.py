@@ -68,17 +68,13 @@
 #   BENCH_BLUR_CHECK   space-separated PNG paths: prints each one's blur record and exits 3 if any shows no blur;
 #                      needs no Natron
 #   BENCH_PROFILE_REPORT  a profile JSON-lines file: prints its per-stage tables and fits; needs no Natron
-#   BENCH_ANALYTIC     the Tests binary (build/release/Tests/Tests): runs its BenchAnalyticRasterQualityAndCost
-#                      test, which draws four scenes as Raster frames a pass a time at 32 and 64 passes and from
-#                      analytic lists of 4 and 8 slots at 32 and 64 passes, and approximately from 4 and 8 real
-#                      steps spread along their motion, against a frame drawn a pass a time at many passes, then
-#                      prints each record and tables them, the shaded column an approximate mode's real steps;
-#                      needs no Natron. With
+#   BENCH_RASTER_PASSES  the Tests binary (build/release/Tests/Tests): runs its BenchRasterPassesQualityAndCost
+#                      test, which draws four scenes as Raster frames at 32 and 64 passes against a frame of many
+#                      more passes, then prints each record and tables them; needs no Natron. With
 #                      NATRON_UTILITY_PROFILE unset the renderer's profile goes to a temporary file, so the records
 #                      carry GPU time and stages. NATRON_UTILITY_RASTER_BENCH_FULL=1 makes it HD frames against a
-#                      1024-pass reference. Modes are the lines of benchModes() in the test. Exits 3 when the test
-#                      fails or prints no record
-#   BENCH_ANALYTIC_LOG  the saved output of that test: prints its records and table; needs no Natron
+#                      1024-pass reference. Exits 3 when the test fails or prints no record
+#   BENCH_RASTER_PASSES_LOG  the saved output of that test: prints its records and table; needs no Natron
 #
 # A render that comes back with the "Render Mode is Raster, but the frame was rendered in Ray mode" warning, or
 # that errors, is recorded with its message and makes the script exit 3, so a Ray time is never read as Raster.
@@ -1098,30 +1094,26 @@ def report_profile(path):
     return 0
 
 
-ANALYTIC = os.environ.get("BENCH_ANALYTIC", "")
-ANALYTIC_LOG = os.environ.get("BENCH_ANALYTIC_LOG", "")
-ANALYTIC_MARK = "[   BENCH  ] "
-ANALYTIC_RECORD = "utility_raster_analytic"
+RASTER_PASSES = os.environ.get("BENCH_RASTER_PASSES", "")
+RASTER_PASSES_LOG = os.environ.get("BENCH_RASTER_PASSES_LOG", "")
+RASTER_PASSES_MARK = "[   BENCH  ] "
+RASTER_PASSES_RECORD = "utility_raster_passes"
 
 
-def analytic_records(lines):
+def raster_passes_records(lines):
     records = []
     for line in lines:
-        at = line.find(ANALYTIC_MARK + "{")
+        at = line.find(RASTER_PASSES_MARK + "{")
         if at < 0:
             continue
         try:
-            record = json.loads(line[at + len(ANALYTIC_MARK):])
+            record = json.loads(line[at + len(RASTER_PASSES_MARK):])
         except ValueError:
             log("unparsed bench line: " + line.strip())
             continue
-        if record.get("record") == ANALYTIC_RECORD:
+        if record.get("record") == RASTER_PASSES_RECORD:
             records.append(record)
     return records
-
-
-def analytic_ms(record, key):
-    return "%8.2f" % record[key] if record.get("profiled") and key in record else "%8s" % "-"
 
 
 def stage_gpu_ms(record, name):
@@ -1137,61 +1129,31 @@ def split_table(records):
             stage_gpu_ms(r, "shade"), stage_gpu_ms(r, "film_accumulate")))
 
 
-def analytic_table(records):
-    head = "%-34s %-18s %6s %6s %7s %8s %9s %9s %9s %9s %9s %9s %6s %6s %4s %5s %8s %8s %8s %8s" % (
-        "scene", "mode", "passes", "shaded", "submits", "seconds", "rmse", "mean_err", "overlap", "edge",
-        "raster_ms", "gpu_ms", "tiles", "fallbk", "J", "tile", "build", "build_gp", "resolve", "resol_gp")
-    log(head)
+def raster_passes_table(records):
+    log("%-34s %-18s %6s %7s %8s %9s %9s %9s %9s %9s %9s" % (
+        "scene", "mode", "passes", "submits", "seconds", "rmse", "mean_err", "overlap", "edge", "raster_ms", "gpu_ms"))
     for r in records:
         overlap = "%9.5f" % r["overlap_rmse"] if r["overlap_pixels"] else "%9s" % "-"
         edge = "%9.5f" % r["edge_rmse"] if r["edge_pixels"] else "%9s" % "-"
         raster = "%9.2f" % r["raster_gpu_ms"] if r.get("profiled") else "%9s" % "-"
         total = "%9.2f" % r["frame_gpu_ms"] if r.get("profiled") else "%9s" % "-"
-        tiles = "%6d" % r["tiles"] if r["slots"] else "%6s" % "-"
-        fallback = "%6d" % r["fallback_tiles"] if r["slots"] else "%6s" % "-"
-        shaded = "%6.1f" % r["shading_samples_per_pixel"] if "shading_samples_per_pixel" in r else "%6s" % "-"
-        jitters = "%4d" % r["analytic_jitters"] if r["slots"] and "analytic_jitters" in r else "%4s" % "-"
-        tile = "%5d" % r["analytic_tile"] if r["slots"] and "analytic_tile" in r else "%5s" % "-"
-        resolve = "-"
-        resolve_gpu = "-"
-        if r.get("profiled") and "analytic_resolve_ms" in r:
-            resolve = "%.2f" % (r["analytic_plan_ms"] + r["analytic_resolve_ms"])
-            resolve_gpu = "%.2f" % (r["analytic_plan_gpu_ms"] + r["analytic_resolve_gpu_ms"])
-        log("%-34s %-18s %6d %s %7d %8.3f %9.5f %9.5f %s %s %s %s %s %s %s %s %s %s %8s %8s" % (
-            r["scene"], r["mode"], r["passes"], shaded, r["submits"], r["seconds"], r["rmse"], r["mean_error"],
-            overlap, edge, raster, total, tiles, fallback, jitters, tile, analytic_ms(r, "analytic_build_ms"),
-            analytic_ms(r, "analytic_build_gpu_ms"), resolve, resolve_gpu))
+        log("%-34s %-18s %6d %7d %8.3f %9.5f %9.5f %s %s %s %s" % (
+            r["scene"], r["mode"], r["passes"], r["submits"], r["seconds"], r["rmse"], r["mean_error"],
+            overlap, edge, raster, total))
     split_table(records)
-    for r in records:
-        if r["slots"] and r["analytic_frames_fallen_back"]:
-            reasons = []
-            for key, why in (("frames_unbinned", "its passes share no bins"),
-                             ("frames_over_budget", "its lists outgrow the memory budget"),
-                             ("frames_over_vertices", "its hulls outgrow the vertex budget")):
-                if r.get(key):
-                    reasons.append("%d %s" % (r[key], why))
-            log("%s, %s: %d frames drawn a pass a time, not from lists%s" % (
-                r["scene"], r["mode"], r["analytic_frames_fallen_back"],
-                " (" + "; ".join(reasons) + ")" if reasons else ""))
-        elif r.get("approximate_fallbacks"):
-            log("%s, %s: %d frames drawn a pass a time, not in approximate steps" % (
-                r["scene"], r["mode"], r["approximate_fallbacks"]))
-        elif r["slots"] and r["fallback_tiles"]:
-            log("%s, %s: %d of %d tiles drawn a pass a time (%d overflowed, %d reached the near plane)" % (
-                r["scene"], r["mode"], r["fallback_tiles"], r["tiles"], r["overflow_tiles"], r["near_plane_tiles"]))
 
 
-def report_analytic(lines):
-    records = analytic_records(lines)
+def report_raster_passes(lines):
+    records = raster_passes_records(lines)
     for record in records:
         print(json.dumps(record))
         emit(record)
     if records:
-        analytic_table(records)
+        raster_passes_table(records)
     return records
 
 
-def run_analytic(binary):
+def run_raster_passes(binary):
     import subprocess
     import tempfile
 
@@ -1201,16 +1163,16 @@ def run_analytic(binary):
     if not env.get("NATRON_UTILITY_PROFILE"):
         scratch = tempfile.mkdtemp(prefix="utility-raster-bench-")
         env["NATRON_UTILITY_PROFILE"] = os.path.join(scratch, "profile.jsonl")
-    command = [binary, "--gtest_filter=*BenchAnalyticRasterQualityAndCost*"]
+    command = [binary, "--gtest_filter=*BenchRasterPassesQualityAndCost*"]
     log("running " + " ".join(command))
     process = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
     lines = []
     for line in process.stdout:
         lines.append(line)
-        if not line.startswith(ANALYTIC_MARK):
+        if not line.startswith(RASTER_PASSES_MARK):
             sys.stdout.write(line)
     status = process.wait()
-    records = report_analytic(lines)
+    records = report_raster_passes(lines)
     if scratch:
         log("profile left in " + env["NATRON_UTILITY_PROFILE"])
     if status != 0:
@@ -1223,11 +1185,11 @@ def run_analytic(binary):
 
 
 def main():
-    if ANALYTIC:
-        return run_analytic(ANALYTIC)
-    if ANALYTIC_LOG:
-        with open(ANALYTIC_LOG) as f:
-            return 0 if report_analytic(f.readlines()) else 3
+    if RASTER_PASSES:
+        return run_raster_passes(RASTER_PASSES)
+    if RASTER_PASSES_LOG:
+        with open(RASTER_PASSES_LOG) as f:
+            return 0 if report_raster_passes(f.readlines()) else 3
     if BLUR_CHECK:
         return check_blur(BLUR_CHECK)
     if PROFILE_REPORT:

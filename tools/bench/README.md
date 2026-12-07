@@ -331,21 +331,16 @@ The last line runs only the blur gate on existing PNGs. The gtest version of the
 without the node graph: `NATRON_UTILITY_RASTER_BENCH=1 build/release/Tests/Tests --gtest_filter='NatronUtilityRasterPart2.Bench*'`.
 On llvmpipe the numbers say nothing about hardware; run it on the GPU host.
 
-Raster motion blur drawn from analytic lists against a pass a time: the `BenchAnalyticRasterQualityAndCost` test
-draws four scenes (overlapping fast quads, a spinning card, a deforming mesh, a static and a moving card carrying a
-projected plate) a pass a time at 32 and 64 passes, from lists of 4 and 8 slots a pixel at 32 and 64 passes, and in
-the Approximate (Fast) mode from 4 and 8 real steps spread along their motion (`approximate-4-32`,
-`approximate-8-32`, drawn on a device film; `approximate_steps` and `approximate_fallbacks` say whether the frame
-really was approximate), and prints one JSON record each (`utility_raster_analytic`) with the RMSE, mean error, and the error where surfaces
-overlap and along edges against a frame drawn a pass a time at 256 passes, with the passes, submissions, raster, compute
-and total GPU time, the raster stage's CPU time, the profile stages, and the lists' tiles, overflowed, near-plane and
-fallback tiles. The lists' resolve has no stage of its own, so its time is inside those. Modes are the lines of
-`benchModes()` in the test. `NATRON_UTILITY_RASTER_BENCH_FULL=1` draws 1920x1080 against 1024 passes. It runs on
-lavapipe too, where only the errors mean anything:
+Raster quality against pass count: the `BenchRasterPassesQualityAndCost` test draws four scenes (overlapping fast
+quads, a spinning card, a deforming mesh, a static and a moving card carrying a projected plate) at 32 and 64 passes
+and prints one JSON record each (`utility_raster_passes`) with the RMSE, mean error, and the error where surfaces
+overlap and along edges against a frame drawn at 256 passes, with the passes, submissions, raster, compute and total
+GPU time, the raster stage's CPU time and the profile stages. `NATRON_UTILITY_RASTER_BENCH_FULL=1` draws 1920x1080
+against 1024 passes. It runs on lavapipe too, where only the errors mean anything:
 
 ```
-BENCH_ANALYTIC=build/release/Tests/Tests python3 -I tools/bench/utility_raster_bench.py
-BENCH_ANALYTIC_LOG=saved-test-output.txt python3 -I tools/bench/utility_raster_bench.py
+BENCH_RASTER_PASSES=build/release/Tests/Tests python3 -I tools/bench/utility_raster_bench.py
+BENCH_RASTER_PASSES_LOG=saved-test-output.txt python3 -I tools/bench/utility_raster_bench.py
 ```
 
 ## Page-fault bench

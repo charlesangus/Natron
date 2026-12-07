@@ -50,20 +50,6 @@ if(NATRON_GPU)
     slang_add_kernel(utility_raster_shade_accumulate ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/RasterShadeAccumulate.slang
                      ENTRY utilityRasterShadeAccumulate)
     target_link_libraries(NatronEngine PRIVATE utility_raster_shade_accumulate)
-    # Approximate raster motion blur: each real step's motion and depth from its visibility buffer, and the step
-    # spread along that motion into the film.
-    slang_add_kernel(utility_approximate_velocity ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/ApproximateVelocity.slang
-                     ENTRY utilityApproximateVelocity)
-    slang_add_kernel(utility_approximate_blur ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/ApproximateBlur.slang
-                     ENTRY utilityApproximateBlur)
-    target_link_libraries(NatronEngine PRIVATE utility_approximate_velocity utility_approximate_blur)
-    # Raster motion blur from each triangle's time coverage per pixel, drawn once for every time bin, and the hits
-    # of a range of bins resolved from it.
-    slang_add_raster(utility_raster_analytic ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/RasterAnalytic.slang
-                     VERTEX analyticVertex FRAGMENT analyticFragment)
-    slang_add_kernel(utility_raster_analytic_resolve ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/RasterAnalyticResolve.slang
-                     ENTRY utilityRasterAnalyticResolve)
-    target_link_libraries(NatronEngine PRIVATE utility_raster_analytic utility_raster_analytic_resolve)
     # Builds the texel table's mips on the device from the full-size levels uploaded, sparing the host the work.
     slang_add_kernel(utility_texture_mip ${CMAKE_CURRENT_SOURCE_DIR}/Kernels/TextureMip.slang ENTRY utilityTextureMip)
     target_link_libraries(NatronEngine PRIVATE utility_texture_mip)

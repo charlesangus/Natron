@@ -629,169 +629,6 @@ rasterSetting(const VtValue& value)
     throw std::runtime_error("The Utility renderer's render mode must be " kUtilityRenderModeRay " or " kUtilityRenderModeRaster ", not \"" + mode + "\"");
 }
 
-// Raster Motion Blur Mode and the settings of its analytic modes. Per Pass leaves the others at their defaults, so
-// that changing a setting it does not use does not restart the frame.
-WavefrontAnalyticRaster
-analyticRasterSettings(const HdRenderDelegate& delegate)
-{
-    WavefrontAnalyticRaster analytic;
-    const VtValue modeValue = delegate.GetRenderSetting(TfToken(kUtilitySettingRasterMotionBlurMode));
-    const std::string mode = modeValue.IsEmpty() ? std::string(kUtilityRasterMotionBlurPerPass) : deviceSettingText(modeValue);
-
-    analytic.requested = true;
-    if (mode == kUtilityRasterMotionBlurPerPass || mode == kUtilityRasterMotionBlurApproximate) {
-        return analytic;
-    }
-    if (mode == kUtilityRasterMotionBlurAnalytic) {
-        analytic.shading = WavefrontAnalyticShading::EveryBin;
-    } else if (mode == kUtilityRasterMotionBlurAnalyticMiddle) {
-        analytic.shading = WavefrontAnalyticShading::Middle;
-    } else if (mode == kUtilityRasterMotionBlurAnalyticEnds) {
-        analytic.shading = WavefrontAnalyticShading::Ends;
-    } else if (mode == kUtilityRasterMotionBlurAnalyticBuckets) {
-        analytic.shading = WavefrontAnalyticShading::Buckets;
-    } else if (mode == kUtilityRasterMotionBlurAnalyticCoarse) {
-        analytic.shading = WavefrontAnalyticShading::Coarse;
-    } else {
-        throw std::runtime_error("The Utility renderer's raster motion blur mode must be " kUtilityRasterMotionBlurPerPass ", " kUtilityRasterMotionBlurAnalytic ", " kUtilityRasterMotionBlurAnalyticMiddle ", " kUtilityRasterMotionBlurAnalyticEnds ", " kUtilityRasterMotionBlurAnalyticBuckets ", " kUtilityRasterMotionBlurAnalyticCoarse " or " kUtilityRasterMotionBlurApproximate ", not \"" + mode + "\"");
-    }
-    analytic.slotCount = static_cast<std::uint32_t>(std::max(1, intSetting(delegate.GetRenderSetting(TfToken(kUtilitySettingAnalyticSlots)), kUtilityDefaultAnalyticSlots)));
-    if (analytic.shading == WavefrontAnalyticShading::Buckets) {
-        analytic.buckets = static_cast<std::uint32_t>(std::max(1, intSetting(delegate.GetRenderSetting(TfToken(kUtilitySettingAnalyticShadingBuckets)), kUtilityDefaultAnalyticShadingBuckets)));
-    }
-    analytic.jitters = static_cast<std::uint32_t>(std::max(0, intSetting(delegate.GetRenderSetting(TfToken(kUtilitySettingAnalyticJitters)), 0)));
-
-    // A tile as large as memory allows covers a whole HD frame, so that one list running out of slots sent the whole
-    // frame back to per-pass drawing.
-    const int tileSize = std::max(0, intSetting(delegate.GetRenderSetting(TfToken(kUtilitySettingAnalyticTileSize)), 0));
-
-    analytic.tileSide = static_cast<std::uint32_t>(tileSize > 0 ? tileSize : kUtilityDefaultAnalyticTileSize);
-
-    return analytic;
-}
-
-// The real steps of Raster Motion Blur Mode Approximate (Fast), 0 in every other mode, so that changing Real Steps
-// in them does not restart the frame.
-int
-approximateRasterSteps(const HdRenderDelegate& delegate)
-{
-    const VtValue modeValue = delegate.GetRenderSetting(TfToken(kUtilitySettingRasterMotionBlurMode));
-
-    if (modeValue.IsEmpty() || deviceSettingText(modeValue) != kUtilityRasterMotionBlurApproximate) {
-        return 0;
-    }
-
-    return std::clamp(intSetting(delegate.GetRenderSetting(TfToken(kUtilitySettingRealSteps)), kUtilityDefaultRealSteps), kUtilityMinRealSteps, kUtilityMaxRealSteps);
-}
-
-#ifdef NATRON_HAVE_GPU
-// What the frame between the executor's approximate stats before and after it drew.
-UtilityApproximateReport
-approximateRasterReport(const WavefrontApproximateStats& before,
-                        const WavefrontApproximateStats& after)
-{
-    UtilityApproximateReport report;
-
-    report.frames = after.frames - before.frames;
-    report.steps = after.steps - before.steps;
-    report.fills = after.fills - before.fills;
-    report.fallbacks = after.fallbacks - before.fallbacks;
-
-    return report;
-}
-
-// What the frame between the executor's analytic stats before and after it drew from lists.
-UtilityAnalyticReport
-analyticRasterReport(const WavefrontAnalyticStats& before,
-                     const WavefrontAnalyticStats& after)
-{
-    UtilityAnalyticReport report;
-
-    if (after.frames == before.frames) {
-        return report;
-    }
-    report.frames = after.frames - before.frames;
-    report.tiles = after.tiles - before.tiles;
-    report.fallbackTiles = after.fallbackTiles - before.fallbackTiles;
-    switch (after.shading) {
-    case WavefrontAnalyticShading::EveryBin:
-        report.mode = kUtilityRasterMotionBlurAnalytic;
-        break;
-    case WavefrontAnalyticShading::Middle:
-        report.mode = kUtilityRasterMotionBlurAnalyticMiddle;
-        break;
-    case WavefrontAnalyticShading::Ends:
-        report.mode = kUtilityRasterMotionBlurAnalyticEnds;
-        break;
-    case WavefrontAnalyticShading::Buckets:
-        report.mode = kUtilityRasterMotionBlurAnalyticBuckets;
-        break;
-    case WavefrontAnalyticShading::Coarse:
-        report.mode = kUtilityRasterMotionBlurAnalyticCoarse;
-        break;
-    }
-    report.slotCount = static_cast<int>(after.slotCount);
-    report.buckets = static_cast<int>(after.buckets);
-    report.jitters = static_cast<int>(after.jitters);
-    report.tileSide = static_cast<int>(after.tileSide);
-
-    return report;
-}
-
-// What a frame asked to draw from analytic lists drew pass by pass instead, from the executor's analytic stats
-// before and after it; empty when nothing did.
-std::string
-analyticRasterWarning(const WavefrontAnalyticStats& before,
-                      const WavefrontAnalyticStats& after)
-{
-    std::vector<std::string> reasons;
-
-    if (after.framesUnbinned > before.framesUnbinned) {
-        reasons.push_back("the camera moves within the shutter or the passes are not spread evenly over it");
-    }
-    if (after.framesOverBudget > before.framesOverBudget) {
-        reasons.push_back("its lists do not fit the GPU's free memory; lower Analytic Slots or Analytic Tile Size");
-    }
-    if (after.framesOverVertices > before.framesOverVertices) {
-        reasons.push_back("it has more moving triangles than one draw takes");
-    }
-
-    std::string warning;
-
-    if (after.framesFallenBack > before.framesFallenBack) {
-        warning = "Analytic raster: the frame drew per pass";
-        if (!reasons.empty()) {
-            warning += ": " + TfStringJoin(reasons, "; ");
-        }
-        warning += ".";
-    }
-
-    const std::size_t tiles = after.tiles - before.tiles;
-    const std::size_t fallen = after.fallbackTiles - before.fallbackTiles;
-    const std::size_t overflowed = after.overflowTiles - before.overflowTiles;
-    const std::size_t nearPlane = after.nearPlaneTiles - before.nearPlaneTiles;
-
-    if (fallen > 0) {
-        std::string why;
-
-        if (overflowed > 0 && nearPlane > 0) {
-            why = "list overflow in " + std::to_string(overflowed) + ", a triangle crossing the near plane in " + std::to_string(nearPlane);
-        } else if (overflowed > 0) {
-            why = "list overflow";
-        } else {
-            why = "a triangle crossing the near plane";
-        }
-        if (!warning.empty()) {
-            warning += "\n";
-        }
-        warning += "Analytic raster: " + std::to_string(fallen) + " of " + std::to_string(tiles) + " tiles drew per pass (" + why + ")";
-        warning += overflowed > 0 ? "; raise Analytic Slots." : ".";
-    }
-
-    return warning;
-}
-#endif
-
 WavefrontMotionVectors
 motionVectorsSetting(const VtValue& value)
 {
@@ -918,7 +755,7 @@ UtilityRenderPass::FrameKey::operator==(const FrameKey& other) const
     return device == other.device && maxCutouts == other.maxCutouts && maxRayDepth == other.maxRayDepth && reflectionDepth == other.reflectionDepth
         && refractionDepth == other.refractionDepth && version == other.version && worldToView == other.worldToView && projection == other.projection
         && sameWindow(window, other.window) && sameWindow(display, other.display) && mapping == other.mapping && raster == other.raster
-        && rasterSamples == other.rasterSamples && analyticRaster == other.analyticRaster && approximateSteps == other.approximateSteps && unwrap == other.unwrap && motionVectors == other.motionVectors && cryptomatteDepth == other.cryptomatteDepth
+        && rasterSamples == other.rasterSamples && unwrap == other.unwrap && motionVectors == other.motionVectors && cryptomatteDepth == other.cryptomatteDepth
         && sameSampling(sampling, other.sampling) && motion == other.motion && bindings == other.bindings;
 }
 
@@ -1048,8 +885,6 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
     frame.sampling = samplingSettings(*GetRenderIndex()->GetRenderDelegate());
     frame.raster = rasterSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingRenderMode)));
     frame.rasterSamples = std::max(1, intSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingRasterSamples)), kWavefrontDefaultRasterSamples));
-    frame.analyticRaster = analyticRasterSettings(*GetRenderIndex()->GetRenderDelegate());
-    frame.approximateSteps = approximateRasterSteps(*GetRenderIndex()->GetRenderDelegate());
     frame.motionVectors = motionVectorsSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingMotionVectorMode)));
     frame.cryptomatteDepth = static_cast<std::uint32_t>(std::max(1, intSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingCryptomatteDepth)), static_cast<int>(kWavefrontDefaultCryptomatteDepth))));
 
@@ -1081,8 +916,6 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
     key.mapping = frame.mapping;
     key.raster = frame.raster;
     key.rasterSamples = frame.rasterSamples;
-    key.analyticRaster = frame.analyticRaster;
-    key.approximateSteps = frame.approximateSteps;
     key.motionVectors = frame.motionVectors;
     key.cryptomatteDepth = frame.cryptomatteDepth;
     key.unwrap = unwrap;
@@ -1185,8 +1018,6 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
                 }
             };
             std::string renderedOn = "CPU";
-            std::string analyticWarning;
-            UtilityAnalyticReport analyticReport;
             const auto drawSamples = [&](WavefrontExecutor& executor) {
                 const std::size_t wanted = static_cast<std::size_t>(drawn.raster ? drawn.rasterSamples : drawn.sampling.samplesPerPixel());
                 UtilityProfileFrame profile(drawn.raster ? "Raster" : "Ray", renderedOn, drawn.window.width, drawn.window.height, static_cast<int>(wanted));
@@ -1255,19 +1086,7 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
                         }
                     }
                     renderedOn = "GPU (" + gpu->deviceName() + ")";
-
-                    const WavefrontAnalyticStats analyticBefore = gpu->analyticRasterStats();
-                    const WavefrontApproximateStats approximateBefore = gpu->approximateRasterStats();
-
                     finished = drawSamples(*gpu);
-                    _renderParam->addApproximateReport(approximateRasterReport(approximateBefore, gpu->approximateRasterStats()));
-                    if (drawn.raster) {
-                        analyticReport = analyticRasterReport(analyticBefore, gpu->analyticRasterStats());
-                        analyticWarning = analyticRasterWarning(analyticBefore, gpu->analyticRasterStats());
-                        if (drawn.analyticRaster.slotCount > 0 && drawn.rasterSamples > static_cast<int>(kKernelAnalyticMaxBins)) {
-                            analyticWarning = joinedWarnings(analyticWarning, "Analytic raster: the frame drew per pass, as the Analytic modes draw at most " + std::to_string(kKernelAnalyticMaxBins) + " Raster Samples.");
-                        }
-                    }
                     if (!finished) {
                         film.leaveDevice();
                     }
@@ -1307,8 +1126,6 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
             if (onCpu) {
                 // The device warning already names why the frame is on the CPU.
                 drawInRay("the frame was rendered on the CPU");
-                analyticReport = UtilityAnalyticReport();
-                analyticWarning.clear();
                 finished = drawSamples(*_renderParam->executor());
             }
             if (onCpu || renderedOn != "CPU") {
@@ -1317,8 +1134,7 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
 
                 _renderParam->logFrameDevice(renderedOn, onCpu ? why : std::string());
             }
-            _renderParam->setAnalyticReport(analyticReport);
-            _renderParam->setFrameReport(renderedOn, joinedWarnings(joinedWarnings(warning, rasterWarning), analyticWarning));
+            _renderParam->setFrameReport(renderedOn, joinedWarnings(warning, rasterWarning));
         } catch (const std::exception& e) {
             failure = e.what();
             if (failure.empty()) {

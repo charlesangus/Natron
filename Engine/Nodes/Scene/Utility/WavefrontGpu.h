@@ -74,58 +74,6 @@ std::uint64_t utilityGpuBudget();
 
 #ifdef NATRON_HAVE_GPU
 
-// What WavefrontGpu::useAnalyticRaster()'s lists drew since the executor was made: the frames drawn from them, the
-// frames that asked for them and were drawn pass by pass instead, the tiles of their lists, the tiles whose lists
-// ran out of slots or held a triangle reaching the near plane, and the tiles drawn pass by pass for either reason.
-// Of the frames drawn pass by pass, framesUnbinned are those whose passes the lists cannot draw, not one camera's
-// at the bins' times, framesOverBudget those whose lists did not fit the free memory or one binding, and
-// framesOverVertices those drawing more hull vertices than one draw takes. shadedPasses counts the passes of the
-// frames drawn from lists that shaded anything, skippedPasses those that did not, as their pixels' fewer samples
-// were all shaded by then. jitters and tileSide are those of the last frame drawn from lists: how many rays each
-// pixel's bins share, and the side of its tiles in pixels; so are its shading, after Coarse at no more bins than
-// Coarse takes became EveryBin, its slots per pixel, and its buckets.
-struct WavefrontAnalyticStats {
-    std::size_t frames = 0;
-    std::size_t framesFallenBack = 0;
-    std::size_t framesUnbinned = 0;
-    std::size_t framesOverBudget = 0;
-    std::size_t framesOverVertices = 0;
-    std::size_t tiles = 0;
-    std::size_t overflowTiles = 0;
-    std::size_t nearPlaneTiles = 0;
-    std::size_t fallbackTiles = 0;
-    std::size_t shadedPasses = 0;
-    std::size_t skippedPasses = 0;
-    std::uint32_t jitters = 0;
-    std::uint32_t tileSide = 0;
-    WavefrontAnalyticShading shading = WavefrontAnalyticShading::EveryBin;
-    std::uint32_t slotCount = 0;
-    std::uint32_t buckets = 0;
-};
-
-const std::uint32_t kWavefrontAnalyticCoarseBins = 16;
-
-// Since the executor was made: the frames drawn from approximate steps, their real steps, the steps spread along their
-// motion, and the frames given steps that were drawn pass by pass instead.
-struct WavefrontApproximateStats {
-    std::size_t frames = 0;
-    std::size_t steps = 0;
-    std::size_t fills = 0;
-    std::size_t fallbacks = 0;
-};
-
-// Reads NATRON_UTILITY_ANALYTIC_RASTER's form, <slots>[,<variant>[,<buckets>]], the variant one of a to e for
-// EveryBin to Coarse and buckets 8 when not given. False, leaving the outputs alone, for anything else.
-bool wavefrontParseAnalyticRaster(const char* text,
-                                  std::uint32_t& slotCount,
-                                  WavefrontAnalyticShading& shading,
-                                  std::uint32_t& buckets);
-
-// NATRON_UTILITY_ANALYTIC_TILE's and NATRON_UTILITY_ANALYTIC_JITTERS' form: a whole number and nothing else, which
-// sets value, clamped to the largest it holds. False, leaving value, for any other text.
-bool wavefrontParseWholeNumber(const char* text,
-                               std::uint32_t& value);
-
 /**
  * @brief Draws frames on the device with the SPIR-V builds of the kernels WavefrontCpu runs on the CPU,
  * tracing with a GpuTracer. Each batch of whole rows, of about a quarter of a million pixels so that a
@@ -253,29 +201,6 @@ public:
     // that tests compare the two.
     void renderPassesOneByOne(bool on);
 
-    // Draws the passes of a motion-blurred Raster frame from lists of up to slotCount triangles per pixel, made by
-    // one draw over the whole shutter, rather than from a visibility buffer drawn per pass; 0 draws every pass.
-    // A tile whose lists ran short, or a frame the lists cannot draw, is drawn pass by pass. The executor starts
-    // with the value of NATRON_UTILITY_ANALYTIC_RASTER, read by wavefrontParseAnalyticRaster(), 0 slots when it is
-    // unset or not of that form. shading is how the lists' pixels are shaded, buckets used by Buckets only. Each of
-    // the three, once given here or by its variable, overrides what frames ask for in WavefrontFrame::analyticRaster.
-    void useAnalyticRaster(std::uint32_t slotCount,
-                           WavefrontAnalyticShading shading = WavefrontAnalyticShading::EveryBin,
-                           std::uint32_t buckets = 8);
-
-    // Caps the side of the analytic lists' tiles in pixels below what memory and the device allow, so that a list
-    // running short sends only its own tile pass by pass; 0 leaves the tiles as large as allowed. The executor
-    // starts with the value of NATRON_UTILITY_ANALYTIC_TILE, 0 when it is unset or not a whole number.
-    void setAnalyticTileSide(std::uint32_t pixels);
-    std::uint32_t analyticTileSide() const;
-
-    // How many rays through each pixel the analytic lists' bins share, ray j the jitter of the frame's pass j and the
-    // bin of pass p taking ray p % jitters; never more than the bins, and fewer when the statics for that many do
-    // not fit the free memory. 0 takes one for each bin, every bin then seeing what its pass alone would. The executor starts with the value of NATRON_UTILITY_ANALYTIC_JITTERS, 0 when it is unset
-    // or not a whole number.
-    void setAnalyticJitters(std::uint32_t jitters);
-    std::uint32_t analyticJitters() const;
-
     // Shades Project3D plates as one constant colour rather than reading them, so that a bench tells the shading's
     // maths from its memory traffic. The executor starts with it on when NATRON_UTILITY_CONSTANT_PROJECT3D is 1.
     void setConstantProject3D(bool on);
@@ -302,13 +227,6 @@ public:
     // The most passes one batch of the last renderPasses() drew and shaded together.
     std::uint32_t rasterLayersDrawn() const;
 
-    WavefrontAnalyticStats analyticRasterStats() const;
-    WavefrontApproximateStats approximateRasterStats() const;
-
-    // Caps the device memory a frame's approximate steps may take, as if that were all the budget left; 0 lifts the
-    // cap. Lets a test send a frame back to its passes.
-    void setApproximateBudgetForTests(std::uint64_t bytes);
-
 private:
     // render()'s work up to its first batch: the scene, its tables, the tracer and the frame's uploads.
     bool prepareFrame(const UtilityScene::Snapshot& snapshot,
@@ -321,16 +239,6 @@ private:
     bool recordPass(std::span<const WavefrontFrame> frames,
                     WavefrontFilm& film,
                     const std::atomic<bool>& stop);
-
-    // Draws the frame from passes' approximate steps. False with fellBack set, and nothing drawn, when it cannot,
-    // for renderPasses() to draw every pass; false without it when the frame was stopped or failed.
-    bool renderApproximate(const UtilityScene::Snapshot& snapshot,
-                           const WavefrontFrame& frame,
-                           const WavefrontPasses& passes,
-                           WavefrontFilm& film,
-                           const std::atomic<bool>& stop,
-                           int threads,
-                           bool& fellBack);
 
     struct Implementation;
     std::unique_ptr<Implementation> _imp;

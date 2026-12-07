@@ -26,7 +26,6 @@
 #include "WavefrontGpu.h"
 
 #include <atomic>
-#include <cctype>
 #include <chrono>
 
 #include "Engine/AppManager.h"
@@ -67,10 +66,7 @@
 #include "Engine/Nodes/Scene/Utility/UtilityKernels.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderBuffer.h"
-#include "Engine/Nodes/Scene/Utility/WavefrontAnalytic.h"
 
-#include "utility_approximate_blur_spirv.h"
-#include "utility_approximate_velocity_spirv.h"
 #include "utility_raster_hits_spirv.h"
 #include "utility_raster_shade_accumulate_spirv.h"
 #include "utility_raygen_spirv.h"
@@ -166,8 +162,6 @@ static_assert(utility_raygen_storage_buffers == 3 && utility_shade_surface_stora
 static_assert(utility_resolve_hits_storage_buffers == 15);
 static_assert(sizeof(KernelRasterHitsParams) == utility_raster_hits_push_bytes && utility_raster_hits_storage_buffers == 5);
 static_assert(sizeof(KernelRasterShadeParams) == utility_raster_shade_accumulate_push_bytes && utility_raster_shade_accumulate_storage_buffers == 11);
-static_assert(sizeof(KernelApproximateVelocityParams) == utility_approximate_velocity_push_bytes && utility_approximate_velocity_storage_buffers == 3);
-static_assert(sizeof(KernelApproximateBlurParams) == utility_approximate_blur_push_bytes && utility_approximate_blur_storage_buffers == 7);
 static_assert(sizeof(KernelPathState) == 32);
 static_assert(sizeof(KernelLightRecord) == 144);
 static_assert(sizeof(KernelGeometryRecord) == 80);
@@ -262,22 +256,6 @@ rasterHitsDesc()
 {
     return gpu::GpuKernelDesc {
         utility_raster_hits_spirv, utility_raster_hits_spirv_words, utility_raster_hits_entry, utility_raster_hits_storage_buffers, utility_raster_hits_push_bytes, { utility_raster_hits_group_size[0], utility_raster_hits_group_size[1], utility_raster_hits_group_size[2] }
-    };
-}
-
-gpu::GpuKernelDesc
-approximateVelocityDesc()
-{
-    return gpu::GpuKernelDesc {
-        utility_approximate_velocity_spirv, utility_approximate_velocity_spirv_words, utility_approximate_velocity_entry, utility_approximate_velocity_storage_buffers, utility_approximate_velocity_push_bytes, { utility_approximate_velocity_group_size[0], utility_approximate_velocity_group_size[1], utility_approximate_velocity_group_size[2] }
-    };
-}
-
-gpu::GpuKernelDesc
-approximateBlurDesc()
-{
-    return gpu::GpuKernelDesc {
-        utility_approximate_blur_spirv, utility_approximate_blur_spirv_words, utility_approximate_blur_entry, utility_approximate_blur_storage_buffers, utility_approximate_blur_push_bytes, { utility_approximate_blur_group_size[0], utility_approximate_blur_group_size[1], utility_approximate_blur_group_size[2] }
     };
 }
 
@@ -847,7 +825,7 @@ struct WavefrontGpu::Implementation {
         void beginBatch();
         // Whether its batches share their scratch buffers: not when another queue's draws write a batch's hits
         // before the work recorded here for the batches ahead of it runs.
-        bool reuses() const { return !_raster || (fused() && !_imp.analytic); }
+        bool reuses() const { return !_raster || fused(); }
         // A scratch buffer of the current context's for the batch being recorded: one an earlier batch of the
         // submission asked for of the same size, else a new one.
         gpu::GpuStatus scratch(VkDeviceSize bytes,
@@ -989,7 +967,7 @@ struct WavefrontGpu::Implementation {
         const gpu::GpuBuffer* visibility = nullptr;
     };
     // With visible, the draws' tiles go into it rather than into rays, weights and hits, which it leaves alone. Only
-    // with visible may frames hold more than one pass, and then neither from lists nor an approximate step.
+    // with visible may frames hold more than one pass.
     bool rasterHits(std::span<const WavefrontFrame> frames,
                     const WavefrontRect& rect,
                     Recorder& rec,
@@ -1009,10 +987,6 @@ struct WavefrontGpu::Implementation {
                           std::uint32_t& deepest);
     bool fusesRasterShading(const WavefrontFrame& frame,
                             const WavefrontAovs& hostAovs) const;
-    // Draws the lists of a frame whose passes are all made, when they can draw it; false when stopped or failed.
-    bool buildAnalytic(const UtilityScene::Snapshot& snapshot,
-                       const std::vector<WavefrontFrame>& passes,
-                       const std::atomic<bool>& stop);
     // More than one of frames only for passes the batch shades straight into the film.
     bool renderBatch(std::span<const WavefrontFrame> frames,
                      const WavefrontRect& rect,
@@ -1095,22 +1069,6 @@ struct WavefrontGpu::Implementation {
     std::shared_ptr<gpu::GpuKernel> rasterHitsKernel;
     // Null with rasterHitsKernel, or when the device could not make it, which leaves every frame unfused.
     std::shared_ptr<gpu::GpuKernel> rasterShadeKernel;
-    // Null with rasterHitsKernel, or when the device could not make them, which draws every frame pass by pass.
-    std::shared_ptr<gpu::GpuKernel> approximateVelocityKernel;
-    std::shared_ptr<gpu::GpuKernel> approximateBlurKernel;
-    // The buffers of the frame renderApproximate() draws, laid out as Kernels/ApproximateBlur.slang binds them, and
-    // the step rasterHits() writes the motion of; null for any other frame.
-    struct Approximate {
-        gpu::GpuBufferHandle kept;
-        gpu::GpuBufferHandle step;
-        gpu::GpuBufferHandle velocity;
-        gpu::GpuBufferHandle tiles;
-        gpu::GpuBufferHandle longest;
-        KernelApproximateVelocityFrame frame {};
-    };
-    std::shared_ptr<Approximate> approximate;
-    WavefrontApproximateStats approximateStats;
-    std::uint64_t approximateBudgetForTests = 0;
     bool fusedRasterShading = true;
     std::size_t fusedRasterBatches = 0;
     // Whether every batch of the pass recordPass() drew last was shaded straight into the film.
@@ -1128,25 +1086,7 @@ struct WavefrontGpu::Implementation {
     std::uint32_t rasterTileLimit = 0;
     bool alwaysTraceRaster = false;
     bool rasterApart = false;
-    // useAnalyticRaster()'s slots per pixel, 0 to draw every pass, and its shading.
-    std::uint32_t analyticSlots = 0;
-    WavefrontAnalyticShading analyticShading = WavefrontAnalyticShading::EveryBin;
-    std::uint32_t analyticBuckets = 8;
-    // setAnalyticTileSide()'s and setAnalyticJitters()'s.
-    std::uint32_t analyticTileSide = 0;
-    std::uint32_t analyticJitters = 0;
-    // Which of the three above were given, by a setter or the environment, and so override the frame's.
-    bool analyticListsPinned = false;
-    bool analyticTileSidePinned = false;
-    bool analyticJittersPinned = false;
     bool constantProject3D = false;
-    // What the frame renderPasses() draws uses: the frame's analyticRaster, each pinned value in its place.
-    WavefrontAnalyticRaster analyticDrawn;
-    WavefrontAnalyticKernels analyticKernels;
-    WavefrontAnalyticStats analyticStats;
-    // The lists of the frame renderPasses() draws, null when its passes draw one by one, and the pass it records.
-    std::shared_ptr<WavefrontAnalyticLists> analytic;
-    std::uint32_t analyticPass = 0;
     // Whether the frame render() draws is a Raster one whose pixels its camera hits decide alone.
     bool untraced = false;
     const std::shared_ptr<void> runtimeHold;
@@ -1269,9 +1209,6 @@ WavefrontGpu::Implementation::warm(const std::atomic<bool>& stop)
         }
         if (rasterShadeKernel) {
             kernels.push_back(rasterShadeKernel);
-        }
-        if (approximateVelocityKernel && approximateBlurKernel) {
-            kernels.insert(kernels.end(), { approximateVelocityKernel, approximateBlurKernel });
         }
         if (filmKernels) {
             const std::vector<std::shared_ptr<gpu::GpuKernel>> film = utilityFilmKernelList(*filmKernels);
@@ -2846,7 +2783,7 @@ WavefrontGpu::Implementation::rasterHits(std::span<const WavefrontFrame> frames,
     const WavefrontFrame& frame = frames.front();
     const std::size_t layers = frames.size();
 
-    if ((layers > 1) && (!visible || analytic || approximate)) {
+    if ((layers > 1) && !visible) {
         outcome = Outcome { Status::Failed, "WavefrontGpu draws several passes into one batch only to shade them straight into the film" };
 
         return false;
@@ -2900,72 +2837,21 @@ WavefrontGpu::Implementation::rasterHits(std::span<const WavefrontFrame> frames,
     const auto failUnlessStopped = [this, &stop](const std::string& what, const gpu::GpuStatus& s) {
         return (s.aborted || stop.load(std::memory_order_relaxed)) ? stopped() : fail(what, s);
     };
-    // The parts of the batch, in pixels from its corner, drawn from this pass's visibility buffers: all of it, or
-    // with a frame's lists only the tiles whose lists could not be trusted.
-    std::vector<WavefrontRect> parts;
-
-    if (analytic) {
-        WavefrontAnalyticTarget target;
-        bool halted = false;
-
-        target.rays = rays;
-        target.weights = weights;
-        target.hitValues = hitValues;
-        target.hitIds = hitIds;
-        target.cutouts = cutouts;
-        target.pass = analyticPass;
-        if (utilityProfile::enabled()) {
-            const bool plans = analyticPass == 0 && analytic->planSamples > 0;
-            const std::uint32_t plan = plans ? takeTimestamp() : kNoTimestamp;
-            const std::uint32_t resolve = takeTimestamp();
-
-            target.timestamps = timestamps;
-            if (plan != kNoTimestamp) {
-                target.planTimestamp = 2 * plan;
-                rec.addStageTimestamp(plan, utilityProfile::Stage::AnalyticPlan);
-            }
-            if (resolve != kNoTimestamp) {
-                target.resolveTimestamp = 2 * resolve;
-                rec.addStageTimestamp(resolve, utilityProfile::Stage::AnalyticResolve);
-            }
-        }
-        if (cutouts) {
-            target.cutoutTables = { &tables.addresses.buffer(), &tables.materials.buffer(), &tables.textureBindings.buffer(),
-                                    &tables.images.buffer(), &tables.projections.buffer() };
-        }
-        if (gpu::GpuStatus s = wavefrontRecordAnalyticHits(rec.ctx(), analyticKernels, analytic, frame, rect, target, stop, parts, halted); !s || halted) {
-            return halted ? stopped() : failUnlessStopped("WavefrontGpu could not rebuild a pass's hits from its lists", s);
-        }
-        if (parts.empty()) {
-            return true;
-        }
-    } else {
-        WavefrontRect whole;
-
-        whole.width = rect.width;
-        whole.height = rect.height;
-        parts.push_back(whole);
-    }
-
     std::vector<WavefrontRect> tiles;
 
-    for (const WavefrontRect& part : parts) {
-        for (int y = 0; y < part.height; y += step) {
-            for (int x = 0; x < part.width; x += step) {
-                WavefrontRect tile;
+    for (int y = 0; y < rect.height; y += step) {
+        for (int x = 0; x < rect.width; x += step) {
+            WavefrontRect tile;
 
-                tile.x = part.x + x;
-                tile.y = part.y + y;
-                tile.width = std::min(step, part.width - x);
-                tile.height = std::min(step, part.height - y);
-                tiles.push_back(tile);
-            }
+            tile.x = x;
+            tile.y = y;
+            tile.width = std::min(step, rect.width - x);
+            tile.height = std::min(step, rect.height - y);
+            tiles.push_back(tile);
         }
     }
 
-    // A frame's lists keep drawing the tiles they could not be trusted with in a submission of their own, so that
-    // those hits and the ones the lists rebuild land in the order they always have.
-    const bool fused = rec.fused() && !analytic;
+    const bool fused = rec.fused();
     std::unique_ptr<gpu::GpuRecordContext> apart;
 
     if (stop.load(std::memory_order_relaxed)) {
@@ -3055,35 +2941,6 @@ WavefrontGpu::Implementation::rasterHits(std::span<const WavefrontFrame> frames,
             ctx.hold(tablesCopiedHolder);
         }
     }
-    // The camera of the approximate step this pass draws, whose motion each tile writes beside its visibility.
-    gpu::GpuBuffer* approximateFrame = nullptr;
-
-    if (approximate) {
-        KernelApproximateVelocityFrame velocityFrame = approximate->frame;
-
-        std::copy(std::begin(params.nearAtCentre), std::end(params.nearAtCentre), velocityFrame.nearAtCentre);
-        std::copy(std::begin(params.nearPerX), std::end(params.nearPerX), velocityFrame.nearPerX);
-        std::copy(std::begin(params.nearPerY), std::end(params.nearPerY), velocityFrame.nearPerY);
-        std::copy(std::begin(params.farAtCentre), std::end(params.farAtCentre), velocityFrame.farAtCentre);
-        std::copy(std::begin(params.farPerX), std::end(params.farPerX), velocityFrame.farPerX);
-        std::copy(std::begin(params.farPerY), std::end(params.farPerY), velocityFrame.farPerY);
-        velocityFrame.time = pass.time;
-        velocityFrame.jitterX = pass.jitter[0];
-        velocityFrame.jitterY = pass.jitter[1];
-        velocityFrame.window[0] = window.width;
-        velocityFrame.window[1] = window.height;
-        velocityFrame.tables[0] = params.tablesLow;
-        velocityFrame.tables[1] = params.tablesHigh;
-        if (gpu::GpuStatus s = scratchFor(sizeof(velocityFrame), approximateFrame); !s) {
-            return fail("WavefrontGpu could not hold the camera of an approximate step", s);
-        }
-        if (gpu::GpuStatus s = ctx.updateBuffer(*approximateFrame, 0, std::as_bytes(std::span(&velocityFrame, 1))); !s) {
-            return failUnlessStopped("WavefrontGpu could not set the camera of an approximate step", s);
-        }
-        // The step before may still be reading the motion this pass overwrites.
-        ctx.computeBarrier();
-        ctx.hold(approximate);
-    }
     for (const WavefrontRect& tile : tiles) {
         const int tileX = tile.x;
         const int tileY = tile.y;
@@ -3151,25 +3008,6 @@ WavefrontGpu::Implementation::rasterHits(std::span<const WavefrontFrame> frames,
                 return failUnlessStopped("WavefrontGpu could not read a visibility buffer", s);
             }
         }
-        if (approximateFrame) {
-            KernelApproximateVelocityParams velocityParams {};
-
-            velocityParams.tileX = tileX;
-            velocityParams.tileY = tileY;
-            velocityParams.tileWidth = tileWidth;
-            velocityParams.tileHeight = tileHeight;
-            velocityParams.batchRow = params.batchRow;
-
-            const std::array<gpu::GpuBinding, 3> velocityBindings = {
-                gpu::GpuBinding::storage(0, *approximateFrame), gpu::GpuBinding::storage(1, *visibility),
-                gpu::GpuBinding::storage(2, approximate->velocity.buffer())
-            };
-
-            if (gpu::GpuStatus s = ctx.dispatchBindings(approximateVelocityKernel, velocityBindings, std::as_bytes(std::span(&velocityParams, 1)), { static_cast<std::uint32_t>(texels), 1, 1 }); !s) {
-                return failUnlessStopped("WavefrontGpu could not take the motion of a visibility pass", s);
-            }
-        }
-
         if (visible) {
             visible->push_back(VisibleTile { tile, visibility });
             continue;
@@ -3254,7 +3092,7 @@ WavefrontGpu::Implementation::fusesRasterShading(const WavefrontFrame& frame,
 {
     // A frame a light, a shadow or a bounce reaches needs the batch's hits for its later stages, and the host's
     // AOVs need its planes in memory to read back.
-    return fusedRasterShading && rasterShadeKernel && frame.raster && untraced && !analytic && frame.mapping == WavefrontMapping::Camera && !hostAovs.any();
+    return fusedRasterShading && rasterShadeKernel && frame.raster && untraced && frame.mapping == WavefrontMapping::Camera && !hostAovs.any();
 }
 
 bool
@@ -3457,83 +3295,6 @@ WavefrontGpu::Implementation::shadeRasterBatch(std::span<const WavefrontFrame> f
     }
 
     return rec.finish("WavefrontGpu could not render a batch of " + rayCount);
-}
-
-bool
-WavefrontGpu::Implementation::buildAnalytic(const UtilityScene::Snapshot& snapshot,
-                                            const std::vector<WavefrontFrame>& passes,
-                                            const std::atomic<bool>& stop)
-{
-    std::vector<std::uint32_t> bins;
-
-    analytic.reset();
-    if (!wavefrontAnalyticBins(passes, bins)) {
-        ++analyticStats.framesFallenBack;
-        ++analyticStats.framesUnbinned;
-
-        return true;
-    }
-    analyticKernels.registerWith(registry);
-
-    const WavefrontRect window = passes.front().window;
-    WavefrontAnalyticBuild build;
-
-    build.device = &device;
-    build.registry = &registry;
-    build.pool = &pool;
-    build.pipelines = pipelines;
-    build.tracer = &tracer;
-    build.kernels = analyticKernels;
-    build.slotCount = analyticDrawn.slotCount;
-    build.shading = analyticDrawn.shading;
-    build.buckets = analyticDrawn.buckets;
-    build.tileLimit = rasterTileLimit;
-    build.tileSide = analyticDrawn.tileSide;
-    build.jitters = analyticDrawn.jitters;
-    build.spans = wavefrontAnalyticSpans(snapshot, static_cast<std::uint32_t>(bins.size()));
-    // As rasterHits() is told for each pass.
-    build.cutouts = untraced && shadeTables.hasHoles();
-    build.tileClip = [window](int column, int row, int width, int height) {
-        return tileClip(window, column, row, width, height);
-    };
-
-    const std::uint32_t timestamp = utilityProfile::enabled() ? takeRasterTimestamp() : kNoTimestamp;
-
-    if (timestamp != kNoTimestamp) {
-        build.timestamps = rasterTimestamps;
-        build.firstTimestamp = 2 * timestamp;
-    }
-
-    std::shared_ptr<WavefrontAnalyticLists> lists;
-    gpu::GpuStatus error;
-    WavefrontAnalyticOutcome outcome;
-
-    {
-        const utilityProfile::Scope timed(utilityProfile::Stage::AnalyticBuild);
-
-        outcome = wavefrontBuildAnalyticLists(build, passes, bins, stop, lists, analyticStats, error);
-    }
-    switch (outcome) {
-    case WavefrontAnalyticOutcome::Built:
-        analytic = std::move(lists);
-        ++analyticStats.frames;
-        // The lists' draw was waited for, so its pair is written and free again.
-        if (const std::uint64_t ns = readPair(rasterTimestamps, timestamp, rasterTimestampMask); ns > 0) {
-            utilityProfile::addGpuTime(utilityProfile::Stage::AnalyticBuild, static_cast<double>(ns) / 1e6);
-        }
-
-        return true;
-    case WavefrontAnalyticOutcome::FallBack:
-        ++analyticStats.framesFallenBack;
-
-        return true;
-    case WavefrontAnalyticOutcome::Stopped:
-        return stopped();
-    case WavefrontAnalyticOutcome::Failed:
-        break;
-    }
-
-    return fail("WavefrontGpu could not draw the lists of a motion-blurred frame", error);
 }
 
 bool
@@ -4097,20 +3858,11 @@ WavefrontGpu::WavefrontGpu(gpu::GpuKernelRegistry& registry,
 {
     Implementation& imp = *_imp;
 
-    if (const char* requested = std::getenv("NATRON_UTILITY_ANALYTIC_RASTER")) {
-        imp.analyticListsPinned = wavefrontParseAnalyticRaster(requested, imp.analyticSlots, imp.analyticShading, imp.analyticBuckets);
-    }
-    if (const char* requested = std::getenv("NATRON_UTILITY_ANALYTIC_TILE")) {
-        imp.analyticTileSidePinned = wavefrontParseWholeNumber(requested, imp.analyticTileSide);
-    }
     if (const char* requested = std::getenv("NATRON_UTILITY_CONSTANT_PROJECT3D")) {
         imp.constantProject3D = std::strcmp(requested, "1") == 0;
     }
     if (const char* requested = std::getenv("NATRON_UTILITY_UNFUSED_RASTER")) {
         imp.fusedRasterShading = std::strcmp(requested, "1") != 0;
-    }
-    if (const char* requested = std::getenv("NATRON_UTILITY_ANALYTIC_JITTERS")) {
-        imp.analyticJittersPinned = wavefrontParseWholeNumber(requested, imp.analyticJitters);
     }
     const Tracer::Outcome tracerStatus = imp.tracer.status();
 
@@ -4164,14 +3916,6 @@ WavefrontGpu::WavefrontGpu(gpu::GpuKernelRegistry& registry,
         imp.rasterHitsKernel = std::move(kernel);
         if (gpu::GpuKernel::create(imp.device, rasterShadeAccumulateDesc(), kernel)) {
             imp.rasterShadeKernel = std::move(kernel);
-        }
-        if (gpu::GpuKernel::create(imp.device, approximateVelocityDesc(), kernel)) {
-            imp.approximateVelocityKernel = std::move(kernel);
-            if (gpu::GpuKernel::create(imp.device, approximateBlurDesc(), kernel)) {
-                imp.approximateBlurKernel = std::move(kernel);
-            } else {
-                imp.approximateVelocityKernel.reset();
-            }
         }
     }
     // Made with the executor rather than with the first film on the device, so that warm() compiles them too.
@@ -4535,42 +4279,6 @@ WavefrontGpu::renderPasses(const UtilityScene::Snapshot& snapshot,
     Implementation& imp = *_imp;
     Implementation::FrameGuard guard { imp };
     WavefrontFrame pass = frame;
-    const WavefrontAnalyticRaster& asked = frame.analyticRaster;
-
-    imp.analyticDrawn.slotCount = (asked.requested && !imp.analyticListsPinned) ? asked.slotCount : imp.analyticSlots;
-    imp.analyticDrawn.shading = (asked.requested && !imp.analyticListsPinned) ? asked.shading : imp.analyticShading;
-    imp.analyticDrawn.buckets = (asked.requested && !imp.analyticListsPinned) ? asked.buckets : imp.analyticBuckets;
-    imp.analyticDrawn.tileSide = (asked.requested && !imp.analyticTileSidePinned) ? asked.tileSide : imp.analyticTileSide;
-    imp.analyticDrawn.jitters = (asked.requested && !imp.analyticJittersPinned) ? asked.jitters : imp.analyticJitters;
-
-    // The lists draw every pass at once, so their frames are all made first.
-    const bool analytic = imp.analyticDrawn.slotCount > 0 && frame.raster && frame.mapping == WavefrontMapping::Camera && passes.count >= 2 && passes.count <= static_cast<int>(kKernelAnalyticMaxBins);
-    std::vector<WavefrontFrame> analyticPasses;
-    // A frame's lists end with it, however it ends.
-    struct AnalyticEnd {
-        Implementation& imp;
-        ~AnalyticEnd() { imp.analytic.reset(); }
-    } analyticEnd { imp };
-
-    if (passes.steps >= 2 && !analytic) {
-        bool fellBack = false;
-
-        if (renderApproximate(snapshot, frame, passes, film, stop, threads, fellBack)) {
-            guard.keep = true;
-
-            return true;
-        }
-        if (!fellBack) {
-            return false;
-        }
-    }
-    if (analytic) {
-        analyticPasses.reserve(static_cast<std::size_t>(passes.count));
-        for (int i = 0; i < passes.count; ++i) {
-            passes.frameAt(i, pass);
-            analyticPasses.push_back(pass);
-        }
-    }
     std::vector<WavefrontFrame> group;
 
     imp.rasterLayersDrawn = 0;
@@ -4578,11 +4286,7 @@ WavefrontGpu::renderPasses(const UtilityScene::Snapshot& snapshot,
         const utilityProfile::Pass timedPass;
         int layers = 1;
 
-        if (analytic) {
-            pass = analyticPasses[static_cast<std::size_t>(i)];
-        } else {
-            passes.frameAt(i, pass);
-        }
+        passes.frameAt(i, pass);
         group.assign(1, pass);
         {
             const utilityProfile::Scope timed(utilityProfile::Stage::PassRender);
@@ -4591,30 +4295,19 @@ WavefrontGpu::renderPasses(const UtilityScene::Snapshot& snapshot,
                 if (!prepareFrame(snapshot, pass, stop, threads)) {
                     return false;
                 }
-                if (analytic && !imp.buildAnalytic(snapshot, analyticPasses, stop)) {
-                    return false;
-                }
             } else if (imp.open && !pass.passesMayRun && !imp.finishPasses(&stop)) {
                 return false;
             }
             // The first pass, drawn alone, tells whether every batch of the frame shades straight into the film,
             // which alone draws several passes at once; it is shown as soon as it would be without them.
-            if ((i > 0) && imp.passShadedFused && !imp.analytic && !imp.approximate) {
+            if ((i > 0) && imp.passShadedFused) {
                 layers = static_cast<int>(imp.rasterLayersFor(pass, passes.count - i));
                 for (int k = 1; k < layers; ++k) {
                     passes.frameAt(i + k, pass);
                     group.push_back(pass);
                 }
             }
-
-            const bool draws = !imp.analytic || wavefrontAnalyticPassDraws(*imp.analytic, static_cast<std::uint32_t>(i));
-
-            if (imp.analytic) {
-                imp.analyticPass = static_cast<std::uint32_t>(i);
-                ++(draws ? imp.analyticStats.shadedPasses : imp.analyticStats.skippedPasses);
-            }
-            // A pass that draws nothing still counts as drawn, so that the film ends the frame as it would.
-            if (draws && !recordPass(group, film, stop)) {
+            if (!recordPass(group, film, stop)) {
                 return false;
             }
         }
@@ -4630,230 +4323,6 @@ WavefrontGpu::renderPasses(const UtilityScene::Snapshot& snapshot,
         i += layers;
     }
     guard.keep = true;
-
-    return true;
-}
-
-namespace {
-
-void
-storeClipRows(const WavefrontFrame& frame,
-              float* rows)
-{
-    const PXR_NS::GfMatrix4d worldToClip = frame.worldToView * frame.projection;
-
-    for (int r = 0; r < 4; ++r) {
-        for (int c = 0; c < 4; ++c) {
-            rows[4 * r + c] = static_cast<float>(worldToClip[r][c]);
-        }
-    }
-}
-
-} // namespace
-
-bool
-WavefrontGpu::renderApproximate(const UtilityScene::Snapshot& snapshot,
-                                const WavefrontFrame& frame,
-                                const WavefrontPasses& passes,
-                                WavefrontFilm& film,
-                                const std::atomic<bool>& stop,
-                                int threads,
-                                bool& fellBack)
-{
-    Implementation& imp = *_imp;
-    const WavefrontRect& window = frame.window;
-    UtilityRenderBuffer* deviceColor = imp.deviceColorOf(film);
-
-    fellBack = true;
-    if (!imp.approximateVelocityKernel || !imp.approximateBlurKernel || !frame.raster || frame.mapping != WavefrontMapping::Camera || !deviceColor
-        || window.width <= 0 || window.height <= 0 || !passes.stepAt || !passes.cameraAt) {
-        ++imp.approximateStats.fallbacks;
-
-        return false;
-    }
-
-    const std::uint64_t texels = static_cast<std::uint64_t>(window.width) * static_cast<std::uint64_t>(window.height);
-    const std::uint32_t tilesX = (static_cast<std::uint32_t>(window.width) + kKernelApproximateTile - 1) / kKernelApproximateTile;
-    const std::uint32_t tilesY = (static_cast<std::uint32_t>(window.height) + kKernelApproximateTile - 1) / kKernelApproximateTile;
-    const std::uint64_t sumBytes = texels * kKernelApproximateSumBytes;
-    const std::uint64_t velocityBytes = texels * kKernelApproximateVelocityBytes;
-    const std::uint64_t tileBytes = 2ull * tilesX * tilesY * 4ull * sizeof(float);
-    const std::uint64_t budget = imp.pool.budget();
-    const std::uint64_t live = imp.pool.stats().liveBytes;
-    // Half the free memory, as the analytic lists take: the steps' own batches need the rest.
-    std::uint64_t spare = budget > live ? (budget - live) / 2 : 0;
-
-    if (imp.approximateBudgetForTests > 0) {
-        spare = std::min(spare, imp.approximateBudgetForTests);
-    }
-    if (2 * sumBytes + velocityBytes + tileBytes + sizeof(std::uint32_t) > spare || sumBytes > imp.device.info().maxStorageBufferRange) {
-        ++imp.approximateStats.fallbacks;
-
-        return false;
-    }
-
-    std::shared_ptr<Implementation::Approximate> state = std::make_shared<Implementation::Approximate>();
-
-    if (!imp.pool.acquire(sumBytes, state->kept) || !imp.pool.acquire(sumBytes, state->step) || !imp.pool.acquire(velocityBytes, state->velocity)
-        || !imp.pool.acquire(tileBytes, state->tiles) || !imp.pool.acquire(sizeof(std::uint32_t), state->longest)) {
-        ++imp.approximateStats.fallbacks;
-
-        return false;
-    }
-    fellBack = false;
-
-    // The steps' buffers end with the frame, however it ends; the contexts that use them hold them until done.
-    struct ApproximateEnd {
-        Implementation& imp;
-        ~ApproximateEnd() { imp.approximate.reset(); }
-    } approximateEnd { imp };
-
-    imp.approximate = state;
-    ++imp.approximateStats.frames;
-
-    const int steps = passes.steps;
-    // Another queue draws the visibility, so a step's motion must not land while the step before still reads it.
-    const bool waitsBetweenSteps = !imp.fusesRaster();
-    WavefrontFrame step = frame;
-    WavefrontFrame camera;
-    int shown = 0;
-
-    for (int i = 0; i < steps; ++i) {
-        const utilityProfile::Pass timedPass;
-
-        if (stop.load(std::memory_order_relaxed)) {
-            return imp.stopped();
-        }
-        passes.stepAt(i, step);
-        passes.cameraAt(static_cast<double>(i) / steps, camera);
-        storeClipRows(camera, state->frame.startRows);
-        passes.cameraAt(static_cast<double>(i + 1) / steps, camera);
-        storeClipRows(camera, state->frame.endRows);
-        state->frame.stepStart = static_cast<float>(i) / static_cast<float>(steps);
-        state->frame.stepEnd = static_cast<float>(i + 1) / static_cast<float>(steps);
-        {
-            const utilityProfile::Scope timed(utilityProfile::Stage::PassRender);
-
-            if (i == 0) {
-                if (!prepareFrame(snapshot, step, stop, threads)) {
-                    return false;
-                }
-            } else if (waitsBetweenSteps && !imp.finishPasses(&stop)) {
-                return false;
-            }
-            if (!recordPass(std::span(&step, 1), film, stop)) {
-                return false;
-            }
-        }
-        ++imp.approximateStats.steps;
-
-        std::unique_ptr<Implementation::Recorder> recorder = std::move(imp.open);
-
-        if (!recorder || !recorder->pending()) {
-            recorder = std::make_unique<Implementation::Recorder>(imp, stop, imp.recordWorkFor(step), false);
-            if (!recorder->begin()) {
-                return false;
-            }
-        }
-
-        Implementation::Recorder& rec = *recorder;
-
-        if (!rec.reserve(texels)) {
-            return false;
-        }
-
-        gpu::GpuRecordContext& ctx = rec.ctx();
-        KernelApproximateBlurParams params {};
-
-        params.windowX = window.x;
-        params.windowY = window.y;
-        params.windowWidth = window.width;
-        params.windowHeight = window.height;
-        params.tilesX = tilesX;
-        params.tilesY = tilesY;
-        params.seed = frame.sampling.seed ^ (static_cast<std::uint32_t>(i) * 0x9e3779b9u);
-        ctx.hold(state);
-
-        const auto record = [&](const UtilityDeviceFilmTarget& target) -> gpu::GpuStatus {
-            params.filmWidth = target.width;
-            params.filmHeight = target.height;
-
-            const auto dispatch = [&](std::uint32_t stage, std::uint64_t count, std::uint32_t first, std::uint32_t rows) {
-                const std::array<gpu::GpuBinding, 7> bindings = {
-                    target.pixelsBand(0, first, rows),
-                    target.accumulationBand(1, first, rows),
-                    gpu::GpuBinding::storage(2, state->kept.buffer()),
-                    gpu::GpuBinding::storage(3, state->step.buffer()),
-                    gpu::GpuBinding::storage(4, state->velocity.buffer()),
-                    gpu::GpuBinding::storage(5, state->tiles.buffer()),
-                    gpu::GpuBinding::storage(6, state->longest.buffer()),
-                };
-                const std::uint32_t across = static_cast<std::uint32_t>(std::min<std::uint64_t>(count, kUtilityMaxDispatchRays));
-                const std::uint32_t down = static_cast<std::uint32_t>((count + kUtilityMaxDispatchRays - 1) / kUtilityMaxDispatchRays);
-
-                params.stage = stage;
-                params.filmY = static_cast<std::int32_t>(first);
-                params.filmRows = rows;
-
-                return ctx.dispatchBindings(imp.approximateBlurKernel, bindings, std::as_bytes(std::span(&params, 1)), { across, down, 1 });
-            };
-            const auto everyBand = [&](std::uint32_t stage) {
-                for (std::uint32_t first = 0; first < target.height; first += target.bandRows) {
-                    if (gpu::GpuStatus s = dispatch(stage, texels, first, std::min(target.bandRows, target.height - first)); !s) {
-                        return s;
-                    }
-                }
-
-                return gpu::GpuStatus();
-            };
-            const std::uint32_t firstBand = std::min(target.bandRows, target.height);
-            const std::uint64_t tileCount = static_cast<std::uint64_t>(tilesX) * tilesY;
-
-            if (i == 0) {
-                if (gpu::GpuStatus s = ctx.fillBuffer(state->kept.buffer(), sumBytes, 0); !s) {
-                    return s;
-                }
-            }
-            if (gpu::GpuStatus s = ctx.fillBuffer(state->longest.buffer(), sizeof(std::uint32_t), 0); !s) {
-                return s;
-            }
-            if (gpu::GpuStatus s = everyBand(eKernelApproximateDelta); !s) {
-                return s;
-            }
-            ctx.computeBarrier();
-            for (const std::uint32_t stage : { eKernelApproximateTileMax, eKernelApproximateSpreadX, eKernelApproximateSpreadY }) {
-                if (gpu::GpuStatus s = dispatch(stage, tileCount, 0, firstBand); !s) {
-                    return s;
-                }
-                ctx.computeBarrier();
-            }
-            if (gpu::GpuStatus s = dispatch(eKernelApproximateGather, texels, 0, firstBand); !s) {
-                return s;
-            }
-            ctx.computeBarrier();
-
-            return everyBand(eKernelApproximateResolve);
-        };
-
-        if (gpu::GpuStatus s = deviceColor->recordDeviceBatchWith(ctx, record); !s) {
-            return (s.aborted || stop.load(std::memory_order_relaxed)) ? imp.stopped() : imp.fail("WavefrontGpu could not spread a step of an approximate frame", s);
-        }
-        ++imp.approximateStats.fills;
-        rec.batchRecorded();
-        if (!rec.defer("WavefrontGpu could not spread a step of an approximate frame") || !imp.throttlePasses(stop)) {
-            return false;
-        }
-        recorder.reset();
-
-        // The steps stand in for every pass, so that the frame's progress and its film's showing count as ever.
-        const int through = static_cast<int>((static_cast<std::int64_t>(i) + 1) * passes.count / steps);
-
-        for (; shown < through; ++shown) {
-            if (!passes.drawn(shown)) {
-                return false;
-            }
-        }
-    }
 
     return true;
 }
@@ -4886,37 +4355,6 @@ void
 WavefrontGpu::renderPassesOneByOne(bool on)
 {
     _imp->passesOneByOne = on;
-}
-
-void
-WavefrontGpu::useAnalyticRaster(std::uint32_t slotCount,
-                                WavefrontAnalyticShading shading,
-                                std::uint32_t buckets)
-{
-    _imp->analyticSlots = slotCount;
-    _imp->analyticShading = shading;
-    _imp->analyticBuckets = buckets;
-    _imp->analyticListsPinned = true;
-}
-
-void
-WavefrontGpu::setAnalyticTileSide(std::uint32_t pixels)
-{
-    _imp->analyticTileSide = pixels;
-    _imp->analyticTileSidePinned = true;
-}
-
-std::uint32_t
-WavefrontGpu::analyticTileSide() const
-{
-    return _imp->analyticTileSide;
-}
-
-void
-WavefrontGpu::setAnalyticJitters(std::uint32_t jitters)
-{
-    _imp->analyticJitters = jitters;
-    _imp->analyticJittersPinned = true;
 }
 
 void
@@ -4971,113 +4409,6 @@ bool
 WavefrontGpu::constantProject3D() const
 {
     return _imp->constantProject3D;
-}
-
-std::uint32_t
-WavefrontGpu::analyticJitters() const
-{
-    return _imp->analyticJitters;
-}
-
-bool
-wavefrontParseWholeNumber(const char* text,
-                          std::uint32_t& value)
-{
-    if (!text || !std::isdigit(static_cast<unsigned char>(*text))) {
-        return false;
-    }
-
-    char* end = nullptr;
-    const unsigned long long parsed = std::strtoull(text, &end, 10);
-
-    if (*end != '\0') {
-        return false;
-    }
-    value = static_cast<std::uint32_t>(std::min<unsigned long long>(parsed, std::numeric_limits<std::uint32_t>::max()));
-
-    return true;
-}
-
-bool
-wavefrontParseAnalyticRaster(const char* text,
-                             std::uint32_t& slotCount,
-                             WavefrontAnalyticShading& shading,
-                             std::uint32_t& buckets)
-{
-    const auto number = [](const char*& at, std::uint32_t& value) {
-        char* end = nullptr;
-        const unsigned long long parsed = std::strtoull(at, &end, 10);
-
-        if (end == at || *at == '-' || *at == '+') {
-            return false;
-        }
-        value = static_cast<std::uint32_t>(std::min<unsigned long long>(parsed, std::numeric_limits<std::uint32_t>::max()));
-        at = end;
-
-        return true;
-    };
-    const char* at = text;
-    std::uint32_t parsedSlots = 0;
-    WavefrontAnalyticShading variant = WavefrontAnalyticShading::EveryBin;
-    std::uint32_t count = 8;
-
-    if (!text || !number(at, parsedSlots)) {
-        return false;
-    }
-    if (*at == ',') {
-        switch (std::tolower(static_cast<unsigned char>(at[1]))) {
-        case 'a':
-            variant = WavefrontAnalyticShading::EveryBin;
-            break;
-        case 'b':
-            variant = WavefrontAnalyticShading::Middle;
-            break;
-        case 'c':
-            variant = WavefrontAnalyticShading::Ends;
-            break;
-        case 'd':
-            variant = WavefrontAnalyticShading::Buckets;
-            break;
-        case 'e':
-            variant = WavefrontAnalyticShading::Coarse;
-            break;
-        default:
-            return false;
-        }
-        at += 2;
-        if (*at == ',') {
-            ++at;
-            if (!number(at, count) || count == 0) {
-                return false;
-            }
-        }
-    }
-    if (*at != '\0') {
-        return false;
-    }
-    slotCount = parsedSlots;
-    shading = variant;
-    buckets = count;
-
-    return true;
-}
-
-WavefrontAnalyticStats
-WavefrontGpu::analyticRasterStats() const
-{
-    return _imp->analyticStats;
-}
-
-WavefrontApproximateStats
-WavefrontGpu::approximateRasterStats() const
-{
-    return _imp->approximateStats;
-}
-
-void
-WavefrontGpu::setApproximateBudgetForTests(std::uint64_t bytes)
-{
-    _imp->approximateBudgetForTests = bytes;
 }
 
 std::size_t

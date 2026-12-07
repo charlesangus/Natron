@@ -1,7 +1,7 @@
 """Navigating while looking through a camera, unlocked, starts from the camera's view.
 
-Graph: USDRead(scene-reference.usda), a perspective USDCamera (AimCam, at (4, 3, 9) turned to
-look at the red cube from above and to the side) and an orthographic USDCamera (OrthoCam, a 6-unit
+Graph: USDRead(scene-reference.usda), a perspective USDCamera (AimCam, at (-6, -1, 7) turned to
+look at the red cube from below and the far side) and an orthographic USDCamera (OrthoCam, a 6-unit
 high view from (5, 4, 8)) merged into Viewer1. The view draws unshaded, with no grid and no guides.
 
 For each camera and for a pan (Alt+left), a tumble (Ctrl+left) and a fine wheel step, the script
@@ -64,8 +64,8 @@ try:
     usd.getParam("filename").setValue(scene_path)
     aim_cam = make("USDCamera", 200, 0)
     aim_cam.setScriptName("AimCam")
-    aim_cam.getParam("translate").set(4.0, 3.0, 9.0)
-    aim_cam.getParam("rotate").set(-15.0, 22.0, 0.0)
+    aim_cam.getParam("translate").set(-6.0, -1.0, 7.0)
+    aim_cam.getParam("rotate").set(6.0, -41.0, 0.0)
     ortho_cam = make("USDCamera", 400, 0)
     ortho_cam.setScriptName("OrthoCam")
     ortho_cam.getParam("translate").set(5.0, 4.0, 8.0)

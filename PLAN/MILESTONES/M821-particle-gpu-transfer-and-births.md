@@ -236,7 +236,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
     - Changes CPU results (no backward compat), so re-record the expected values.
   - verify: `ParticleEmit_Test` and `GeoParticleVolume_Test` distribution tests pass within their tolerances. New `FixedPointCdfMatchesWeights` (counts follow the weights within 1% at 1M picks, zero-weight elements never picked).
   - size: M
-- [ ] M821.P5.T3 — Birth tables uploaded once per source change
+- [x] M821.P5.T3 — Birth tables uploaded once per source change
   - files: `Engine/Nodes/Particles/ParticleGpuBirthTables.{h,cpp}` (new), `Engine/Nodes/Particles/ParticleEmit.{h,cpp}`, `Tests/Native/ParticleLoopGpu_Test.cpp`
   - approach:
     - Per emitter, cache device tables keyed by the source content hash and the table-shaping params (emission, group, density attribute, volume mode, grid, density scale, inherited attributes).
@@ -245,7 +245,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
     - Tables are marked cached in the pool. An `acquire` refusal reports "CPU births".
   - verify: `ParticleLoopGpu_Test`: `BirthTablesUploadOncePerSourceChange` (still source: 1 upload over 10 frames, an edit gives 1 more). `AnAnimatedSourceUploadsItsEndpointsPerFrame`.
   - size: L
-- [ ] M821.P5.T4 — Birth kernels for points, surface, curves and volume
+- [x] M821.P5.T4 — Birth kernels for points, surface, curves and volume
   - files: `Engine/Gpu/Kernels/particlebirth.{slang,cmake}` (new), `Engine/Nodes/Particles/ParticleGpuBirthTables.{h,cpp}`, `Tests/Native/ParticleLoopGpu_Test.cpp`
   - approach:
     - One small entry point per emission type. Each takes the slice's first index, the count, the first id, the seed, frame, substep and emitter, and endpoint t.
@@ -262,7 +262,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
     - `GpuBirthsMatchTheCpuAffineVolume`
     - `GpuBirthsMatchTheCpuIn2D`
   - size: L
-- [ ] M821.P5.T5 — Solve with GPU births, falling back per emitter
+- [x] M821.P5.T5 — Solve with GPU births, falling back per emitter
   - files: `Engine/Nodes/Particles/ParticleGpuForm.h`, `Engine/Nodes/Particles/ParticleEmit.cpp`, `Engine/Nodes/Particles/ParticleLoopEnd.cpp`, `Tests/Native/ParticleLoopGpu_Test.cpp`
   - approach:
     - Add `ParticleGpuEmitter::recordGpuBirths(state, context, args, counts) → Done/Unsupported`. The host computes counts, carry and next id, and records the birth dispatch in place of the CPU rows. Unsupported takes the P4.T1/P3.T3 CPU path.
@@ -326,3 +326,4 @@ How a phase is dropped: an option counts as a gain when its target configs' mean
 - 2026-12-07 — **P2.T4 dropped as written (opus consultant, PM):** the async download hides only the DMA (~10–20 ms at 1M, est.); host detail building likely dominates `readback_ms` and stays serial on the render thread. A token-identity overlap is sound (the hidden variable is a one-use feedback lookup key; the GPU path never cooks GeoSolverBegin) but is XL for ≤ ~100 ms in walks only and nothing in single-frame playback. Replaced by M821.P2.T6 (split readback profile + direct host build, which helps every frame). Reopen P2.T4 with the token design if the split shows DMA > ~50 ms.
 - 2026-12-07 — P4 (implementer): ParticleEmitImage is not batched (its fetch and count depend on each other) but its births join the frame's single upload; batched frames post emitter messages after the whole frame is sampled.
 - 2026-12-07 — P5.T2 (implementer, PM accepted): the fixed-point pick keeps the existing stratified uniform `floor((i·2^64 + hash)/count)` instead of raw high hash bits, and a nested `rest` value keeps within-grid stratification; a GPU reproduces both with 64-by-32 divisions.
+- 2026-12-07 — P5.T3–T5 (implementer): GPU births fall back to the CPU for weighted surface/curves (the CPU rejection step compares doubles), births that would add a new column, inherited attributes other than f32/f64 scalars and vectors, non-linear VDB transforms and devices without int64; GPU births match the CPU within 1e-4 (float placement), so the bit-exact batch tests force CPU births. Needs a CMake reconfigure (new .cpp under the Nodes glob).

@@ -13,6 +13,7 @@
 #   convert-repeat/            the same conversion again, compared file by file and zip by zip
 #   bench/                     bench-inference.py's report and parity-filtered fragment
 #   host-path-iou.json         SAM end to end: original on ORT CPU vs converted re-export on ncnn Vulkan
+#   vulkan-before-host-path.txt  X server, vulkaninfo and NVIDIA kernel messages just before host-path-iou.py
 #   staged/segmentation/       the kept models' .ncnn.dtmodel and re-exported .dtmodel, and the fragment
 #   ncnn-reexport-segmentation-fragment.json, stage-report.json, bench-report.md, machine.txt, *.log
 # Exits 0 when bench-report.md was written, whatever the models' verdicts; the steps' exit statuses
@@ -98,6 +99,11 @@ step bench "$PY" -I "$REPO/tools/ai/bench-inference.py" --converted "$OUT/conver
     --reference-src "$OUT/reference-src" --fragment "$OUT/convert/ncnn-fragment.json" \
     --models "$MODELS" --reps "$REPS" --no-trim
 
+{
+    echo "DISPLAY=${DISPLAY:-unset}; Xorg running: $(pgrep -x Xorg >/dev/null && echo yes || echo no)"
+    vulkaninfo --summary 2>&1 | grep -E 'deviceName|driverInfo|ERROR' || echo "vulkaninfo listed no device"
+    dmesg 2>/dev/null | grep -iE 'NVRM|Xid' | tail -n 20
+} >"$OUT/vulkan-before-host-path.txt"
 step host-path "$PY" -I "$HERE/host-path-iou.py" --reference-src "$OUT/reference-src" --converted "$OUT/convert" \
     --manifest "$OUT/reexport-manifest.json" --models "$MODELS" --out "$OUT/host-path-iou.json"
 

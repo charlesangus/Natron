@@ -119,6 +119,8 @@ def onnx_parity(bench, files, max_tol, mean_tol):
         return "not benched"
     counted = 0
     for fname, cases in files.items():
+        if not bench.is_model_file(fname):
+            continue
         for label, res in cases.items():
             if "error" in res:
                 return "%s: %s" % (fname, res["error"])
@@ -132,11 +134,13 @@ def onnx_parity(bench, files, max_tol, mean_tol):
     return None if counted else "no case checked against ORT"
 
 
-def worst(files, engine):
+def worst(bench, files, engine):
     """Largest max rel and mean rel error of one engine over a model's ORT-checked cases, or the first
     cell status that is not ok."""
     max_rel = mean_rel = 0.0
     for fname, cases in (files or {}).items():
+        if not bench.is_model_file(fname):
+            continue
         for label, res in cases.items():
             if "error" in res:
                 return "error"
@@ -247,12 +251,12 @@ def stage(args):
     summary = {"maxTol": max_tol, "meanTol": mean_tol, "models": decisions, "determinism": same,
                "steps": {s[0]: (s[1] if len(s) > 1 else "") for s in steps}}
     (out / "stage-report.json").write_text(json.dumps(summary, indent=2) + "\n")
-    write_markdown(out, args, bench_rep, convert_rep, iou_rep, same, decisions, steps, max_tol, mean_tol, fragment)
+    write_markdown(bench, out, args, bench_rep, convert_rep, iou_rep, same, decisions, steps, max_tol, mean_tol, fragment)
     print("kept %d of %d; fragment %s; report %s" % (len(ncnn_entries), len(decisions),
                                                      out / FRAGMENT_NAME, out / "bench-report.md"))
 
 
-def write_markdown(out, args, bench_rep, convert_rep, iou_rep, same, decisions, steps, max_tol, mean_tol, fragment):
+def write_markdown(bench, out, args, bench_rep, convert_rep, iou_rep, same, decisions, steps, max_tol, mean_tol, fragment):
     L = ["# Segmentation re-exports: conversion, parity and staging", ""]
     host = out / "machine.txt"
     if host.is_file():
@@ -275,7 +279,7 @@ def write_markdown(out, args, bench_rep, convert_rep, iou_rep, same, decisions, 
               "original encoder's outputs), against the original package on ORT CPU.", ""]
         rows = []
         for mid, files in bench_rep.get("models", {}).items():
-            rows.append([mid] + [worst(files, e) for e in ENGINE_SUMMARY])
+            rows.append([mid] + [worst(bench, files, e) for e in ENGINE_SUMMARY])
         L += md_table(["model"] + ENGINE_SUMMARY, rows) + [""]
         verdicts = bench_rep.get("parityFilter", {}).get("models", {})
         if verdicts:

@@ -138,6 +138,11 @@ def entry_files(entry):
     return entry["packages"]["onnx"]["files"]
 
 
+def is_model_file(name):
+    """Packages also list data files such as prompt_encoder.bin; only the .onnx members are models."""
+    return name.endswith(".onnx")
+
+
 def graph_io(path):
     import onnx
 
@@ -312,6 +317,8 @@ def self_test():
     assert maps[0, 0, 5, 7] == 1.0 and maps[0, 0, 6, 7] == 0.0
     assert maps[0, 0].sum() == sum(1 for r in range(16) for c in range(16) if (r - 2) ** 2 + (c - 3) ** 2 <= 25)
     assert not maps[0, 1].any()
+    assert pnnx_order(["out1", "out0"], "out", 2) == ["out0", "out1"]
+    assert pnnx_order(["in0", "in2", "in1"], "in", 3) == ["in0", "in1", "in2"]
 
     blob = (PROMPT_WEIGHTS_MAGIC + struct.pack("<4I", 1, dim, freqs, 4)
             + gauss.tobytes() + points.tobytes() + not_a_point.tobytes())
@@ -438,7 +445,7 @@ def make_cases(package, stem, inputs, task, tiles, encoder_outputs, package_dir=
     return cases
 
 
-def vulkan_state():
+def probe_vulkan():
     try:
         import ncnn
 
@@ -451,6 +458,32 @@ def vulkan_state():
         return {"available": True, "device": name, "software": "llvmpipe" in name.lower() or "lavapipe" in name.lower()}
     except Exception as exc:
         return {"available": False, "why": "ncnn Vulkan: %s" % exc}
+
+
+def vulkan_state(timeout=120):
+    """probe_vulkan in a spawned process, as the engines run, so the caller never holds a Vulkan
+    instance. Without a device and with DISPLAY set, probes again without it and, if that finds one,
+    drops DISPLAY from this process's environment for the workers it spawns afterwards."""
+
+    def probe():
+        try:
+            return run_in_child(timeout, probe_vulkan)
+        except ChildFailed as exc:
+            return {"available": False, "why": "Vulkan probe: %s" % exc}
+
+    state = probe()
+    display = os.environ.get("DISPLAY")
+    if state["available"] or not display:
+        return state
+    # NVIDIA's ICD fails vkEnumeratePhysicalDevices when DISPLAY names an X server it cannot reach;
+    # compute needs no display.
+    del os.environ["DISPLAY"]
+    retry = probe()
+    if retry["available"]:
+        retry["displayDropped"] = "%s (with it: %s)" % (display, state["why"])
+        return retry
+    os.environ["DISPLAY"] = display
+    return state
 
 
 class Runner:
@@ -469,6 +502,17 @@ def ort_runner(onnx_path, threads, inputs, outputs, case):
     so.log_severity_level = 3
     sess = ort.InferenceSession(str(onnx_path), so, providers=["CPUExecutionProvider"])
     return Runner(lambda: sess.run([o["name"] for o in outputs], case.feeds))
+
+
+def pnnx_order(names, prefix, count):
+    """Blob names in ONNX graph order. pnnx names the graph's k-th input in<k> and k-th output out<k>,
+    but the param file, and so net.input_names()/output_names(), lists them in layer order."""
+    if len(names) != count:
+        raise RuntimeError("converted net has %d %sputs, the ONNX graph %d" % (len(names), prefix, count))
+    want = ["%s%d" % (prefix, k) for k in range(count)]
+    if sorted(names) != sorted(want):
+        raise RuntimeError("converted net's %sput blobs %s are not pnnx's %s" % (prefix, names, want))
+    return want
 
 
 def ncnn_runner(param, bin_path, inputs, outputs, case, mode, threads):
@@ -497,10 +541,8 @@ def ncnn_runner(param, bin_path, inputs, outputs, case, mode, threads):
             opt.use_bf16_storage = False
     if net.load_param(str(param)) != 0 or net.load_model(str(bin_path)) != 0:
         raise RuntimeError("ncnn could not load the converted files")
-    in_names = net.input_names()
-    out_names = net.output_names()
-    if len(in_names) != len(inputs):
-        raise RuntimeError("converted net has %d inputs, the ONNX graph %d" % (len(in_names), len(inputs)))
+    in_names = pnnx_order(list(net.input_names()), "in", len(inputs))
+    out_names = pnnx_order(list(net.output_names()), "out", len(outputs))
 
     mats = []
     for name, inp in zip(in_names, inputs):
@@ -631,33 +673,48 @@ def run_engine(engine, args, vk, paths, inputs, outputs, case, ref, trimmed, fir
             runner.close()
 
 
-def _child(conn, *call_args):
+class ChildFailed(Exception):
+    pass
+
+
+def _child(conn, fn, args):
     try:
-        conn.send(run_engine(*call_args))
+        conn.send((True, fn(*args)))
     except BaseException as exc:
-        conn.send(({"status": "error", "detail": "%s: %s" % (type(exc).__name__, str(exc)[:300])}, None))
+        conn.send((False, "%s: %s" % (type(exc).__name__, str(exc)[:300])))
     conn.close()
 
 
-def run_isolated(timeout, *call_args):
-    """run_engine in its own process: engine memory is returned to the OS, and a kill by the OOM
-    killer or a hang costs one cell, not the run."""
+def run_in_child(timeout, fn, *args):
+    """fn(*args) in its own spawned process: engine memory is returned to the OS, and a kill by the
+    OOM killer, a hang or an exception raises ChildFailed here instead of ending the run. fn must be
+    a module-level function of an importable module or of the main script."""
     ctx = multiprocessing.get_context("spawn")
     recv, send = ctx.Pipe(False)
-    proc = ctx.Process(target=_child, args=(send,) + call_args)
+    proc = ctx.Process(target=_child, args=(send, fn, args))
     proc.start()
     send.close()
     try:
-        if recv.poll(timeout):
-            result = recv.recv()
-        else:
+        if not recv.poll(timeout):
             proc.kill()
-            result = ({"status": "error", "detail": "no result in %d s" % timeout}, None)
+            proc.join()
+            raise ChildFailed("no result in %d s" % timeout)
+        ok, value = recv.recv()
     except EOFError:
         proc.join()
-        result = ({"status": "error", "detail": "worker died (exit %s)" % proc.exitcode}, None)
+        raise ChildFailed("worker died (exit %s)" % proc.exitcode)
     proc.join()
-    return result
+    if not ok:
+        raise ChildFailed(value)
+    return value
+
+
+def run_isolated(timeout, *call_args):
+    """run_engine in its own process; a failure costs one cell, not the run."""
+    try:
+        return run_in_child(timeout, run_engine, *call_args)
+    except ChildFailed as exc:
+        return {"status": "error", "detail": str(exc)}, None
 
 
 def fmt_cell(r):
@@ -762,6 +819,8 @@ def parity_verdict(files, max_tol, mean_tol):
     nondet = []
     counted = 0
     for fname, cases in files.items():
+        if not is_model_file(fname):
+            continue
         for label, res in cases.items():
             if "error" in res:
                 return {"kept": False, "why": "%s: %s" % (fname, res["error"]), "fp16": False, "fp16Storage": False}
@@ -889,6 +948,8 @@ def main():
     t_start = time.time()
     print("threads: %d (%d physical cores, %d logical CPUs available)" % (args.threads, report["physicalCores"], report["logicalCpus"]), flush=True)
     print("vulkan: %s" % (vk.get("device") or vk.get("why")), flush=True)
+    if vk.get("displayDropped"):
+        print("vulkan: found only without DISPLAY=%s" % vk["displayDropped"], flush=True)
 
     encoder_cache = {}
     for e in entries:
@@ -898,7 +959,7 @@ def main():
         files = report["models"].setdefault(entry_id(e), {})
         ref_entry = reference_entries.get(entry_id(e))
         ref_package = entry_package(ref_entry) if ref_entry else None
-        for fname in entry_files(e):
+        for fname in [f for f in entry_files(e) if is_model_file(f)]:
             stem = Path(fname).stem
             package_dir = args.converted / "src" / package
             onnx_path = package_dir / fname

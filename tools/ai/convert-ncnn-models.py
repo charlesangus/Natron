@@ -29,6 +29,7 @@ converted at their own size.
 
 import argparse
 import hashlib
+import http.client
 import importlib.metadata
 import json
 import os
@@ -39,6 +40,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -54,6 +57,12 @@ REPO = Path(__file__).resolve().parent.parent.parent
 DEFAULT_MANIFEST = REPO / "Engine" / "Ai" / "data" / "ai_models.json"
 LOG_TAIL_LINES = 40
 ZIP_DATE = (1980, 1, 1, 0, 0, 0)
+
+# Release assets run to hundreds of MB and a read can stall on a busy link, so reads get a long
+# timeout and a failed fetch is retried with backoff.
+DOWNLOAD_ATTEMPTS = 5
+DOWNLOAD_READ_TIMEOUT = 600
+DOWNLOAD_BACKOFF = 15
 
 ONNX_DTYPES = {1: "f32", 10: "f16", 6: "i32", 7: "i64", 2: "u8", 3: "i8"}
 
@@ -71,6 +80,30 @@ def fresh_dir(parent, prefix):
     return Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
 
 
+class ShortRead(Exception):
+    pass
+
+
+def transient(exc):
+    """Whether a failed fetch is worth retrying: network errors, server-side HTTP errors, short bodies."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code >= 500 or exc.code in (408, 429)
+    return isinstance(exc, (OSError, http.client.HTTPException, ShortRead))
+
+
+def fetch(url, size, target):
+    req = urllib.request.Request(url, headers={"User-Agent": "convert-ncnn-models"})
+    with urllib.request.urlopen(req, timeout=DOWNLOAD_READ_TIMEOUT) as resp, open(target, "wb") as out:
+        written = 0
+        for chunk in iter(lambda: resp.read(1 << 20), b""):
+            written += len(chunk)
+            if written > size:
+                raise RuntimeError("more than the manifest's %d bytes" % size)
+            out.write(chunk)
+    if target.stat().st_size != size:
+        raise ShortRead("size %d, manifest says %d" % (target.stat().st_size, size))
+
+
 def download(url, sha256, size, dest_dir, cache_dir):
     """Fetch url into dest_dir (a new empty directory); returns the verified file."""
     name = url.rsplit("/", 1)[-1]
@@ -80,16 +113,17 @@ def download(url, sha256, size, dest_dir, cache_dir):
         if cached.is_file() and sha256_file(cached) == sha256:
             shutil.copyfile(cached, target)
             return target
-    req = urllib.request.Request(url, headers={"User-Agent": "convert-ncnn-models"})
-    with urllib.request.urlopen(req, timeout=120) as resp, open(target, "wb") as out:
-        written = 0
-        for chunk in iter(lambda: resp.read(1 << 20), b""):
-            written += len(chunk)
-            if written > size:
-                raise RuntimeError("more than the manifest's %d bytes" % size)
-            out.write(chunk)
-    if target.stat().st_size != size:
-        raise RuntimeError("size %d, manifest says %d" % (target.stat().st_size, size))
+    attempts = 1 if url.startswith("file:") else DOWNLOAD_ATTEMPTS
+    for attempt in range(attempts):
+        try:
+            fetch(url, size, target)
+            break
+        except Exception as exc:
+            if attempt + 1 == attempts or not transient(exc):
+                raise
+            delay = DOWNLOAD_BACKOFF * 2 ** attempt
+            print("download %s: %s: %s; retrying in %d s" % (name, type(exc).__name__, exc, delay), flush=True)
+            time.sleep(delay)
     got = sha256_file(target)
     if got != sha256:
         raise RuntimeError("sha256 %s, manifest says %s" % (got, sha256))

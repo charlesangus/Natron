@@ -46,6 +46,8 @@ CANDIDATES = ["ort-reexport", "ncnn-vk32", "ncnn-vk16"]
 def load_bench():
     spec = importlib.util.spec_from_file_location("bench_inference", HERE.parent / "bench-inference.py")
     module = importlib.util.module_from_spec(spec)
+    # The spawned workers unpickle bench_inference functions by module name.
+    sys.modules["bench_inference"] = module
     spec.loader.exec_module(module)
     return module
 
@@ -188,35 +190,48 @@ def compare(ref, got):
     }
 
 
-def run_model(model_id, package, ref_dir, cand_src, cand_ncnn, image, scale, prompts, vk, threads):
-    weights = bench.read_prompt_weights(cand_src / bench.package_attributes(cand_src).get("prompt_encoder", bench.PROMPT_WEIGHTS_DEFAULT))
-    slots = bench.SAM_PROMPT_SLOTS
-    result = {"package": package, "scale": scale, "prompts": {}, "engines": {}}
+def reference_outputs(ref_dir, image, prompts, scale, threads):
     reference = Engine("ort", ref_dir / "encoder.onnx", ref_dir / "decoder.onnx", threads=threads)
     ref_enc = reference.encode(image)
-    ref_out = {name: reference.decode(ref_enc, legacy_prompts(p, scale)) for name, p in prompts.items()}
+    return {name: reference.decode(ref_enc, legacy_prompts(p, scale)) for name, p in prompts.items()}
 
-    candidates = {"ort-reexport": Engine("ort", cand_src / "encoder.onnx", cand_src / "decoder.onnx", threads=threads)}
-    for label, mode in (("ncnn-vk32", "vk32"), ("ncnn-vk16", "vk16")):
-        candidates[label] = Engine("ncnn", cand_src / "encoder.onnx", cand_src / "decoder.onnx", cand_ncnn, mode, threads)
-    slots = next((i["dims"][1] for i in candidates["ort-reexport"].dec_in if i["name"] == "sparse_embeddings"), slots)
 
+def candidate_cell(kind, mode, cand_src, cand_ncnn, threads, image, prompts, ref_out, weights, slots, scale):
+    engine = Engine(kind, cand_src / "encoder.onnx", cand_src / "decoder.onnx", cand_ncnn, mode, threads)
+    cell = {}
+    t0 = time.time()
+    enc = engine.encode(image)
+    for name, p in prompts.items():
+        emb, bias = bench.encode_sam_prompts(p, weights, slots, INPUT_SIZE, scale)
+        got = engine.decode(enc, {"sparse_embeddings": emb, "sparse_bias": bias})
+        cell[name] = compare(ref_out[name], got)
+    cell["seconds"] = round(time.time() - t0, 2)
+    return cell
+
+
+def run_model(package, ref_dir, cand_src, cand_ncnn, image, scale, prompts, vk, threads, timeout):
+    """Each engine runs in its own spawned process, as in bench-inference.py, so the ncnn Vulkan
+    runs get the same process setup as the bench's and one engine's crash costs one cell."""
+    weights = bench.read_prompt_weights(cand_src / bench.package_attributes(cand_src).get("prompt_encoder", bench.PROMPT_WEIGHTS_DEFAULT))
+    result = {"package": package, "scale": scale, "prompts": {}, "engines": {}}
+    missing = [str(p) for p in (ref_dir / "encoder.onnx", ref_dir / "decoder.onnx") if not p.is_file()]
+    if missing:
+        raise RuntimeError("reference .onnx missing: %s" % ", ".join(missing))
+    ref_out = bench.run_in_child(timeout, reference_outputs, ref_dir, image, prompts, scale, threads)
+
+    dec_in, _ = bench.graph_io(cand_src / "decoder.onnx")
+    slots = next((i["dims"][1] for i in dec_in if i["name"] == "sparse_embeddings"), bench.SAM_PROMPT_SLOTS)
+    engines = {"ort-reexport": ("ort", None), "ncnn-vk32": ("ncnn", "vk32"), "ncnn-vk16": ("ncnn", "vk16")}
     for label in CANDIDATES:
-        engine = candidates[label]
-        cell = result["engines"].setdefault(label, {})
-        if engine.kind == "ncnn" and not vk.get("available"):
-            cell["error"] = "Vulkan unavailable: %s" % vk.get("why")
+        kind, mode = engines[label]
+        if kind == "ncnn" and not vk.get("available"):
+            result["engines"][label] = {"error": "Vulkan unavailable: %s" % vk.get("why")}
             continue
         try:
-            t0 = time.time()
-            enc = engine.encode(image)
-            for name, p in prompts.items():
-                emb, bias = bench.encode_sam_prompts(p, weights, slots, INPUT_SIZE, scale)
-                got = engine.decode(enc, {"sparse_embeddings": emb, "sparse_bias": bias})
-                cell[name] = compare(ref_out[name], got)
-            cell["seconds"] = round(time.time() - t0, 2)
-        except Exception as exc:
-            cell["error"] = "%s: %s" % (type(exc).__name__, str(exc)[:300])
+            result["engines"][label] = bench.run_in_child(timeout, candidate_cell, kind, mode, cand_src, cand_ncnn, threads,
+                                                          image, prompts, ref_out, weights, slots, scale)
+        except bench.ChildFailed as exc:
+            result["engines"][label] = {"error": str(exc)}
     result["prompts"] = {k: [list(map(float, p)) for p in v] for k, v in prompts.items()}
     return result
 
@@ -230,6 +245,7 @@ def main():
     ap.add_argument("--models", default="")
     ap.add_argument("--target", type=float, default=0.99)
     ap.add_argument("--threads", type=int, default=bench.physical_cores())
+    ap.add_argument("--engine-timeout", type=int, default=1800, help="seconds before one engine's run on one model is abandoned")
     args = ap.parse_args()
 
     from PIL import Image
@@ -247,6 +263,9 @@ def main():
     sam = [m for m in wanted if m.startswith("mask-object-sam") and m in packages]
 
     vk = bench.vulkan_state()
+    print("vulkan: %s" % (vk.get("device") or vk.get("why")), flush=True)
+    if vk.get("displayDropped"):
+        print("vulkan: found only without DISPLAY=%s" % vk["displayDropped"], flush=True)
     report = {"crop": str(CROP.relative_to(REPO)), "cropSize": [width, height], "target": args.target,
               "judged": JUDGED, "threshold": "logit > 0 at the decoder's 256x256 output", "vulkan": vk, "models": {}}
     failed = []
@@ -254,8 +273,8 @@ def main():
         package = packages[model_id]
         print("== %s" % model_id, flush=True)
         try:
-            res = run_model(model_id, package, args.reference_src / package, args.converted / "src" / package,
-                            args.converted / "ncnn" / package, image, scale, prompts, vk, args.threads)
+            res = run_model(package, args.reference_src / package, args.converted / "src" / package,
+                            args.converted / "ncnn" / package, image, scale, prompts, vk, args.threads, args.engine_timeout)
         except Exception as exc:
             res = {"package": package, "error": "%s: %s" % (type(exc).__name__, str(exc)[:300])}
         judged = res.get("engines", {}).get(JUDGED, {})

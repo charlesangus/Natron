@@ -46,7 +46,7 @@ Code (origin/main, 2026-11-29):
 
 ## Phase 662.1: Rule
 
-- [ ] M662.P1.T1 — Kind-aware preferred input
+- [x] M662.P1.T1 — Kind-aware preferred input
   - files: `Engine/Node.h`, `Engine/NodeInputs.cpp`, `Tests/NodeAutoConnect_Test.cpp` (new, or extend the
     existing auto-connect test; grep `getPreferredInputForConnection` under `Tests/`)
   - approach: add an overload `getPreferredInputForConnection(std::optional<DataKindEnum> upstreamKind)`
@@ -58,7 +58,7 @@ Code (origin/main, 2026-11-29):
     and USDProject3D.
   - size: M
 
-- [ ] M662.P1.T2 — Auto-connect passes the kind
+- [x] M662.P1.T2 — Auto-connect passes the kind
   - files: `Gui/NodeGraph05.cpp`, `Engine/NodeGroup.cpp`
   - approach: at each `getPreferredInputForConnection()` call site, pass the connecting upstream node's
     `getOutputDataKind()`. For the insert-above case, pass the kind of the input's current source.
@@ -69,7 +69,7 @@ Code (origin/main, 2026-11-29):
 
 ## Phase 662.2: Node inputs
 
-- [ ] M662.P2.T1 — USDProject3D image as the main input
+- [x] M662.P2.T1 — USDProject3D image as the main input
   - files: `Engine/Nodes/Scene/USDProject3D.h`, `Tests/Scene/USDProject3D_Test.cpp`
   - approach: change the Image `InputSpec` role from Aux to Source and keep it optional. Check everything
     that keyed off its Aux role (the graph's input arrow placement, `isInputMask`/aux logic) still behaves
@@ -77,7 +77,7 @@ Code (origin/main, 2026-11-29):
   - verify: `USDProject3D_Test` passes, and a gtest checks the untyped `getPreferredInput()` is now 0.
   - size: M
 
-- [ ] M662.P2.T2 — Rename GeoCopyToPoints inputs
+- [x] M662.P2.T2 — Rename GeoCopyToPoints inputs
   - files: `Engine/Nodes/Geometry/GeoCopyToPoints.h`, `Engine/Nodes/Geometry/GeoCopyToPoints.cpp`, the
     node's doc/description string, any in-tree docs (`Documentation/` grep "CopyToPoints")
   - approach: change labels to "Prototype" (0) and "Points" (1), keeping the order. Update the error text
@@ -92,3 +92,4 @@ Code (origin/main, 2026-11-29):
 ## Decisions
 - 2026-12-06 — P2.T1: the preferred-input rule never read InputSpec roles, so an input with role Source now counts like an input labelled "Source". USDProject3D Image becomes role Source and its untyped choice becomes 0.
 - 2026-12-06 — GeoCopyToPoints knob labels (Source Group, Target Group, …) stay: they match their script names, and only the input labels change.
+- 2026-12-06 — Code through a1cb6dee5e on milestone/m662-type-aware-input-wiring. Gate2 run 47708604355: everything green except NodeIconCentring on USDShaderTweak.png, merged from main, which is recentred in a1cb6dee5e; that check was re-run locally rather than re-gating for one icon. A disabled USDProject3D forwards Camera through the new opt-in NodeSpec::disabledInput. PR #602, reviewed by Claude because Codex quota is spent.

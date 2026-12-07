@@ -717,9 +717,22 @@ try:
         made = created_since(before)
         check(len(made) == 1, "double-clicking the table makes one node: %r" % [n.getScriptName() for n in made])
         if made:
-            source = made[0].getInput(0)
-            check(source is not None and source.getScriptName() == "chair",
-                  "it is connected to the selected chair: %r" % (source.getScriptName() if source is not None else None))
+            def chair_inputs(node):
+                found = []
+                for i in range(node.getMaxInputCount()):
+                    src = node.getInput(i)
+                    if src is not None and src.getScriptName() == "chair":
+                        found.append(i)
+                return found
+
+            probe = app.createNode(REFERENCE_ID)
+            expected_inputs = chair_inputs(probe) if probe is not None else []
+            if probe is not None:
+                probe.destroy()
+            actual_inputs = chair_inputs(made[0])
+            check(len(expected_inputs) == 1, "a menu-created USDReference connects the selected chair to one input: %r" % expected_inputs)
+            check(len(actual_inputs) == 1 and actual_inputs == expected_inputs,
+                  "it is connected to the selected chair on the same input as a menu-created USDReference: %r vs %r" % (actual_inputs, expected_inputs))
             check(made[0].getParam("file").getValue().endswith("assets/table/table.usd"), "it references the table")
         shot("m585-20-double-click.png")
         app.clearSelection()

@@ -218,7 +218,7 @@ Survey: `.local/tmp/m715-fast-motion-blur-options.md`. Per-pass cost looks like 
   - verify: numbers recorded; the user decides what ships (and whether the analytic modes stay).
   - size: M
 
-- [ ] M715.P7.T11 — Remove the analytic and approximate raster modes
+- [x] M715.P7.T11 — Remove the analytic and approximate raster modes
   - files: `Engine/Nodes/Scene/Utility/WavefrontAnalytic.{h,cpp}`, `Kernels/RasterAnalytic*.slang`, `Kernels/Approximate{Velocity,Blur}.slang`, the CMakeLists kernel lists, `WavefrontGpu.{h,cpp}` and `Wavefront.{h,cpp}` analytic/approximate branches, the Raster Motion Blur settings (`UtilityRenderDelegate.{h,cpp}`, `UtilitySettings.cpp`, USDRenderSettings knobs, docs), analytic/approximate tests and bench modes (`NatronUtilityRaster_Test.cpp` `BenchAnalyticRasterQualityAndCost`, `NatronUtilityMotion_Test.cpp`, `USDRenderSettings_Test.cpp`, `USDRender_Test.cpp`, `tools/bench`)
   - approach: delete both modes and every setting, kernel, branch, test and bench mode that exists only for them. Keep fused exact per-pass with grouped samples as the only raster motion blur, and keep the bench's per-pass quality/cost records. No compatibility shims (clean break).
   - verify: release gate green; no remaining references (grep `analytic`, `approximate`, `realSteps`, `rasterMotionBlurMode`); raster tests still pass.

@@ -79,8 +79,10 @@ class SceneGraphModel;
  * sceneGraphResults, sceneGraphFilter, sceneGraphApplyToNode, sceneGraphFilterMessage, sceneGraphPin, sceneGraphFollow, sceneGraphNode,
  * sceneGraphChangedHere, sceneGraphStatus, sceneGraphBulkScope, sceneGraphBulk_<action>,
  * sceneGraphBulkLoadIcon, sceneGraphBulkDisplayIcon, sceneGraphBulkStatus, sceneGraphResetDrawStates,
- * sceneGraphBakeDrawStates, sceneGraphCancelLoads, sceneGraphUnfoldSelectedButton, sceneGraphUnfold,
- * sceneGraphFold and sceneGraphTreePane, the row menu's sceneGraphUnfoldSelected, sceneGraphUnfoldBelow, sceneGraphUnfoldTo_<kind> and
+ * sceneGraphBakeDrawStates, sceneGraphCancelLoads, sceneGraphUnfoldSelectedButton, sceneGraphUnfold, sceneGraphFold,
+ * sceneGraphTreePane, the Geometry button's sceneGraphGeometryMenu with its sceneGraphGeometry_<state>
+ * entries (the button's natronGeometryVariant property names the state a click sets), the row menu's
+ * sceneGraphUnfoldSelected, sceneGraphUnfoldBelow, sceneGraphUnfoldTo_<kind> and
  * sceneGraphFoldBelow, and the inspector's. Rows the shown node's own layers
  * author something on, and their ancestors, are marked (SceneGraphModel::eChangedHereRole); the
  * Changed Here button swaps the tree for one listing only those (SceneChangedHereModel), leaving

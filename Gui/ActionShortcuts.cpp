@@ -580,7 +580,9 @@ getSceneGraphBulkKeyBindings()
             { "bbox", "Draw BBox" },
             { "passThrough", "Draw Pass Through" },
             { "geometry", "Draw Geometry" },
-            { "loadAndDraw", "Load + Draw" },
+            { "geometryLoad", "Draw Geometry (Load Payloads)" },
+            { "geometryForced", "Draw Geometry (Forced)" },
+            { "geometryLoadForced", "Draw Geometry (Load, Forced)" },
             { "hide", "Hide" },
             { "clearBelow", "Clear Below" },
         };
@@ -689,7 +691,7 @@ getViewer3DDefaultKeyBindings()
         // Draw states of the picked box or the selection: down opens rows up, up boxes their parents.
         { kShortcutIDActionViewer3DDrawPassThrough, kShortcutDescActionViewer3DDrawPassThrough, Qt::NoModifier, Qt::Key_Down, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DDrawGeometry, kShortcutDescActionViewer3DDrawGeometry, Qt::ShiftModifier, Qt::Key_Down, Qt::NoModifier, Qt::Key(0) },
-        { kShortcutIDActionViewer3DDrawLoadAndDraw, kShortcutDescActionViewer3DDrawLoadAndDraw, Qt::ControlModifier | Qt::ShiftModifier, Qt::Key_Down, Qt::NoModifier, Qt::Key(0) },
+        { kShortcutIDActionViewer3DDrawGeometryLoad, kShortcutDescActionViewer3DDrawGeometryLoad, Qt::ControlModifier | Qt::ShiftModifier, Qt::Key_Down, Qt::NoModifier, Qt::Key(0) },
         { kShortcutIDActionViewer3DDrawParentBBox, kShortcutDescActionViewer3DDrawParentBBox, Qt::NoModifier, Qt::Key_Up, Qt::NoModifier, Qt::Key(0) },
         // Maya's pickwalk, on Alt: the plain arrows step frames and set draw states.
         { kShortcutIDActionViewer3DPickwalkParent, kShortcutDescActionViewer3DPickwalkParent, Qt::AltModifier, Qt::Key_Left, Qt::NoModifier, Qt::Key(0) },

@@ -33,7 +33,7 @@ scene_graph_bulk.pxrplugins registers), each holding a subcomponent payload, and
     closes their open rows;
   - Draw To walked a prim per slice runs on, says Esc stops, applies once done, and Esc stops a
     second one with nothing changed;
-  - Load + Draw Below sets Load + Draw on the island and clears the states below it, as one change;
+  - Geometry (Load Payloads) Below sets Geometry (Load Payloads) on the island and clears the states below it, as one change;
   - BBox To Component from the row menu, found by its object name;
   - with Scene Graph: Draw BBox To Component bound to J in the Shortcut Editor, J in the tree boxes
     the components, whatever the scope combo says;
@@ -71,7 +71,7 @@ BERRIES = BUSH + "/Berries"
 CRATE = "/World/Props/Crate"
 COMPONENTS = [TREE_A, TREE_B, ROCK, BUSH]
 SUBCOMPONENTS = [LEAVES_A, LEAVES_B, MOSS, BERRIES]
-BUTTONS = ["load", "unload", "bbox", "passThrough", "geometry", "loadAndDraw", "hide", "clearBelow"]
+BUTTONS = ["load", "unload", "bbox", "passThrough", "geometry", "hide", "clearBelow"]
 
 STATE_NONE, STATE_UNLOADED, STATE_LOADING, STATE_LOADED, STATE_FAILED = range(5)
 DRAW_BBOX, DRAW_PASS_THROUGH, DRAW_GEOMETRY, DRAW_LOAD_AND_DRAW, DRAW_HIDE = range(5)
@@ -505,7 +505,7 @@ try:
         filter_row = check_row("filter", ["sceneGraphFilter", "sceneGraphChangedHere"])
         toolbar_row = check_toolbar(["sceneGraphBulkScope", "sceneGraphBulkLoadIcon", "sceneGraphBulk_load", "sceneGraphBulk_unload",
                                      "sceneGraphBulkDisplayIcon", "sceneGraphBulk_bbox", "sceneGraphBulk_passThrough",
-                                     "sceneGraphBulk_geometry", "sceneGraphBulk_loadAndDraw", "sceneGraphBulk_hide",
+                                     "sceneGraphBulk_geometry", "sceneGraphBulk_hide",
                                      "sceneGraphBulk_clearBelow", "sceneGraphResetDrawStates"])
         for header in ("sceneGraphBulkLoadIcon", "sceneGraphBulkDisplayIcon"):
             header_label = child(QLabel, header)
@@ -513,8 +513,8 @@ try:
             check(header_pixmap is not None and not header_pixmap.isNull(), "the %s section header shows an icon" % header)
         node_row = check_row("node", ["sceneGraphApplyToNode", "sceneGraphBakeDrawStates", "sceneGraphCancelLoads"])
         labels = [str(button(a).text()) for a in BUTTONS]
-        check(labels == ["Load", "Unload", "BBox", "Pass Through", "Geometry", "Load + Draw", "Hide", "Clear Below"],
-              "the toolbar buttons read Load, Unload, BBox, Pass Through, Geometry, Load + Draw, Hide, Clear Below (got %r)" % (labels,))
+        check(labels == ["Load", "Unload", "BBox", "Pass Through", "Geometry", "Hide", "Clear Below"],
+              "the toolbar buttons read Load, Unload, BBox, Pass Through, Geometry, Hide, Clear Below (got %r)" % (labels,))
         tree_rect = panel_rect(tree())
         tree_pane = child(QWidget, "sceneGraphTreePane")
         check(tree_pane is not None and tree_pane.isAncestorOf(child(QWidget, "sceneGraphApplyToNode")),
@@ -755,14 +755,14 @@ try:
         check(all(set_here(p, DRAW_GEOMETRY) for p in COMPONENTS), "a stopped walk changes nothing (got %r)" % ([draw(p) for p in COMPONENTS],))
         QMetaObject.invokeMethod(view(), "setScopedDrawSliceMs", Qt.DirectConnection, Q_ARG("int", 12))
 
-        # Load + Draw Below, by invokeMethod.
-        summary = invoke("setDrawStateOnRowsScoped", [ISLAND], "loadAndDraw", "below")
-        check(summary == "Load + Draw set on 1 row, states below cleared", "setDrawStateOnRowsScoped returns what it did (got %r)" % (summary,))
+        # Geometry (Load Payloads) Below, by invokeMethod.
+        summary = invoke("setDrawStateOnRowsScoped", [ISLAND], "geometryLoad", "below")
+        check(summary == "Geometry (Load Payloads) set on 1 row, states below cleared", "setDrawStateOnRowsScoped returns what it did (got %r)" % (summary,))
         ok = yield ("until", lambda: set_here(ISLAND, DRAW_LOAD_AND_DRAW) and all(draw(p) is not None and draw(p)[1] != ORIGIN_VIEWER for p in COMPONENTS + [GROVE]),
                     POLL_TIMEOUT_S)
-        check(ok, "Load + Draw Below sets the island and clears the states below it (got %r, %r)" % (draw(ISLAND), [draw(p) for p in COMPONENTS + [GROVE]]))
+        check(ok, "Geometry (Load Payloads) Below sets the island and clears the states below it (got %r, %r)" % (draw(ISLAND), [draw(p) for p in COMPONENTS + [GROVE]]))
         ok = yield ("until", all_loaded(SUBCOMPONENTS), POLL_TIMEOUT_S)
-        check(ok, "Load + Draw on the island loads the payloads below it (states %r)" % ([state(p) for p in SUBCOMPONENTS],))
+        check(ok, "Geometry (Load Payloads) on the island loads the payloads below it (states %r)" % ([state(p) for p in SUBCOMPONENTS],))
         shot("scene-graph-bulk-load-and-draw-below.png")
 
         # A bound bulk shortcut, pressed in the tree, runs in its own scope.

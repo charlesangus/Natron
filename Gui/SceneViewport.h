@@ -1379,6 +1379,9 @@ public:
         unsigned long long limit = 0;
         unsigned long long demoted = 0;
         unsigned long long culled = 0;
+        // The units a forced draw state keeps from the budget, an instance being one, and their faces.
+        unsigned long long exempt = 0;
+        unsigned long long exemptFaces = 0;
         // The unit too heavy to draw within the limit on its own, empty for none.
         std::string aloneOverLimit;
         long long aloneOverLimitInstance = -1;
@@ -2047,8 +2050,8 @@ public Q_SLOTS:
     void cancelPendingLoads();
 
     /**
-     * @brief This viewer's draw state on a prim path, by script name: bbox, expand, geometry, loadAndDraw
-     * or hide. False if the path or the name is not one. Never edits a stage or waits on Hydra.
+     * @brief This viewer's draw state on a prim path, by script name: bbox, passThrough, geometry,
+     * geometryLoad, geometryForced, geometryLoadForced or hide. False if the path or the name is not one. Never edits a stage or waits on Hydra.
      **/
     bool setDrawState(const QString& path, const QString& state);
     void clearDrawState(const QString& path);

@@ -492,8 +492,8 @@ CLANG_DIAG_ON(uninitialized)
 #define kShortcutIDActionViewer3DDrawGeometry "drawStateGeometry"
 #define kShortcutDescActionViewer3DDrawGeometry "Draw Geometry"
 
-#define kShortcutIDActionViewer3DDrawLoadAndDraw "drawStateLoadAndDraw"
-#define kShortcutDescActionViewer3DDrawLoadAndDraw "Load + Draw"
+#define kShortcutIDActionViewer3DDrawGeometryLoad "drawStateGeometryLoad"
+#define kShortcutDescActionViewer3DDrawGeometryLoad "Draw Geometry (Load Payloads)"
 
 #define kShortcutIDActionViewer3DDrawParentBBox "drawStateParentBBox"
 #define kShortcutDescActionViewer3DDrawParentBBox "BBox Parent"

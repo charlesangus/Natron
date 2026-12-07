@@ -57,14 +57,158 @@ expectState(const SceneDrawStates& states,
 
 TEST(SceneDrawStates, StateNamesReadAsScriptNames)
 {
-    for (SceneDrawStateEnum state : { eSceneDrawStateBBox, eSceneDrawStatePassThrough, eSceneDrawStateFull, eSceneDrawStateLoadAll, eSceneDrawStateHidden }) {
-        SceneDrawStateEnum parsed = eSceneDrawStateFull;
+    const std::vector<SceneDrawStateEnum> all = { eSceneDrawStateBBox, eSceneDrawStatePassThrough, eSceneDrawStateFull,
+                                                  eSceneDrawStateLoadAll, eSceneDrawStateHidden, eSceneDrawStateFullForced,
+                                                  eSceneDrawStateLoadAllForced };
+    EXPECT_EQ(all, sceneDrawStateList());
+    for (SceneDrawStateEnum state : all) {
+        SceneDrawStateEnum parsed = eSceneDrawStateBBox;
         ASSERT_TRUE(sceneDrawStateFromName(sceneDrawStateName(state), &parsed));
         EXPECT_EQ(state, parsed);
     }
-    EXPECT_STREQ("loadAndDraw", sceneDrawStateName(eSceneDrawStateLoadAll));
+    EXPECT_STREQ("geometry", sceneDrawStateName(eSceneDrawStateFull));
+    EXPECT_STREQ("geometryLoad", sceneDrawStateName(eSceneDrawStateLoadAll));
+    EXPECT_STREQ("geometryForced", sceneDrawStateName(eSceneDrawStateFullForced));
+    EXPECT_STREQ("geometryLoadForced", sceneDrawStateName(eSceneDrawStateLoadAllForced));
     SceneDrawStateEnum parsed = eSceneDrawStateFull;
-    EXPECT_FALSE(sceneDrawStateFromName("Load + Draw", &parsed));
+    EXPECT_FALSE(sceneDrawStateFromName("Geometry (Load Payloads)", &parsed));
+    EXPECT_FALSE(sceneDrawStateFromName("loadAndDraw", &parsed));
+}
+
+TEST(SceneDrawStates, ForcedStatesAreGeometryStates)
+{
+    EXPECT_TRUE(sceneDrawStateIsForced(eSceneDrawStateFullForced));
+    EXPECT_TRUE(sceneDrawStateIsForced(eSceneDrawStateLoadAllForced));
+    EXPECT_FALSE(sceneDrawStateIsForced(eSceneDrawStateFull));
+    EXPECT_FALSE(sceneDrawStateIsForced(eSceneDrawStateLoadAll));
+    EXPECT_EQ(eSceneDrawStateFull, sceneDrawStateUnforced(eSceneDrawStateFullForced));
+    EXPECT_EQ(eSceneDrawStateLoadAll, sceneDrawStateUnforced(eSceneDrawStateLoadAllForced));
+    EXPECT_EQ(eSceneDrawStateBBox, sceneDrawStateUnforced(eSceneDrawStateBBox));
+    for (SceneDrawStateEnum state : sceneDrawStateList()) {
+        const SceneDrawStateEnum unforced = sceneDrawStateUnforced(state);
+        EXPECT_EQ(sceneDrawStateIsGeometry(unforced), sceneDrawStateIsGeometry(state)) << sceneDrawStateName(state);
+        EXPECT_EQ(sceneDrawStateLoadsPayloads(unforced), sceneDrawStateLoadsPayloads(state)) << sceneDrawStateName(state);
+    }
+    EXPECT_TRUE(sceneDrawStateIsGeometry(eSceneDrawStateFull));
+    EXPECT_FALSE(sceneDrawStateIsGeometry(eSceneDrawStatePassThrough));
+    EXPECT_TRUE(sceneDrawStateLoadsPayloads(eSceneDrawStateLoadAllForced));
+    EXPECT_FALSE(sceneDrawStateLoadsPayloads(eSceneDrawStateFullForced));
+}
+
+TEST(SceneDrawStates, ForcedStatesInheritAndADescendantsOwnStateWins)
+{
+    for (SceneDrawStateEnum forced : { eSceneDrawStateFullForced, eSceneDrawStateLoadAllForced }) {
+        SceneDrawStates states;
+        states.setState("/World", forced);
+        states.setState("/World/a/b", eSceneDrawStateFull);
+        states.setState("/World/c", eSceneDrawStateBBox);
+
+        expectState(states, "/World", forced, eSceneDrawOriginViewer);
+        expectState(states, "/World/a", forced, eSceneDrawOriginInherited);
+        expectState(states, "/World/a/deep", forced, eSceneDrawOriginInherited);
+        expectState(states, "/World/a/b", eSceneDrawStateFull, eSceneDrawOriginViewer);
+        expectState(states, "/World/a/b/deep", eSceneDrawStateFull, eSceneDrawOriginInherited);
+        expectState(states, "/World/c/deep", eSceneDrawStateBBox, eSceneDrawOriginInherited, true);
+    }
+}
+
+TEST(SceneDrawStates, ForcedRowsListWhereForcednessChanges)
+{
+    SceneDrawStates states;
+    EXPECT_TRUE(states.forcedRows().empty());
+
+    states.setState("/World", eSceneDrawStateFullForced);
+    states.setState("/World/a", eSceneDrawStateFull);
+    states.setState("/World/a/b", eSceneDrawStateLoadAllForced);
+    states.setState("/World/a/b/c", eSceneDrawStateLoadAllForced);
+    states.setState("/World/d", eSceneDrawStateLoadAllForced);
+    states.setPolicyState("/Other", eSceneDrawStateFullForced);
+
+    const SceneDrawStates::ForcedRows rows = states.forcedRows();
+    const SceneDrawStates::ForcedRows expected = {
+        { "/Other", true },
+        { "/World", true },
+        { "/World/a", false },
+        { "/World/a/b", true },
+    };
+    EXPECT_EQ(expected, rows);
+}
+
+TEST(SceneDrawStates, ForcedRowsEndAtABoxOrPassThroughRowBelowAForcedOne)
+{
+    SceneDrawStates states;
+    states.setState("/World", eSceneDrawStateFullForced);
+    states.setState("/World/box", eSceneDrawStateBBox);
+    states.setState("/World/through", eSceneDrawStatePassThrough);
+    states.setState("/World/through/again", eSceneDrawStateLoadAllForced);
+
+    const SceneDrawStates::ForcedRows expected = {
+        { "/World", true },
+        { "/World/box", false },
+        { "/World/through", false },
+        { "/World/through/again", true },
+    };
+    EXPECT_EQ(expected, states.forcedRows());
+}
+
+TEST(SceneDrawStates, AForcedRowUnderABoxRowIsListedButTheBoxRowWins)
+{
+    SceneDrawStates states;
+    states.setState("/World/a/forced", eSceneDrawStateFullForced);
+    states.setState("/World/a", eSceneDrawStateBBox);
+
+    const SceneDrawStates::ForcedRows expected = {
+        { "/World/a/forced", true },
+    };
+    EXPECT_EQ(expected, states.forcedRows());
+    expectState(states, "/World/a", eSceneDrawStateBBox, eSceneDrawOriginViewer);
+    EXPECT_TRUE(states.resolve("/World/a/forced").blocked);
+}
+
+TEST(SceneDrawStates, TheForcedCountFollowsEveryEdit)
+{
+    SceneDrawStates states;
+    EXPECT_EQ(states.forcedCount(), 0u);
+
+    states.setState("/a", eSceneDrawStateFullForced);
+    states.setState("/b", eSceneDrawStateLoadAllForced);
+    states.setState("/b/c", eSceneDrawStateFullForced);
+    states.setPolicyState("/p", eSceneDrawStateFullForced);
+    EXPECT_EQ(states.forcedCount(), 4u);
+
+    states.setState("/a", eSceneDrawStateFull);
+    EXPECT_EQ(states.forcedCount(), 3u);
+    states.clearStatesBelow("/b");
+    EXPECT_EQ(states.forcedCount(), 2u);
+    states.clearState("/b");
+    EXPECT_EQ(states.forcedCount(), 1u);
+    states.setPolicyState("/p", eSceneDrawStateBBox);
+    EXPECT_EQ(states.forcedCount(), 0u);
+
+    states.mergeSetStates({ { "/m", SceneDrawStates::Stored { eSceneDrawStateFullForced, true } } });
+    EXPECT_EQ(states.forcedCount(), 1u);
+    states.clearSetStates({ "/m" });
+    EXPECT_EQ(states.forcedCount(), 0u);
+
+    states.replaceSetStates({ { "/r", SceneDrawStates::Stored { eSceneDrawStateFullForced, true } },
+                              { "/s", SceneDrawStates::Stored { eSceneDrawStateLoadAllForced, true } } });
+    SceneDrawStates::PolicyStates policy;
+    policy["/q"] = SceneDrawStates::Policy { eSceneDrawStateLoadAllForced, "Rule1" };
+    states.replacePolicyStates(policy);
+    EXPECT_EQ(states.forcedCount(), 3u);
+    states.clearPolicyState("/q");
+    EXPECT_EQ(states.forcedCount(), 2u);
+    states.clearAllStates();
+    EXPECT_EQ(states.forcedCount(), 0u);
+}
+
+TEST(SceneDrawStates, ForcingARowChangesNoRule)
+{
+    SceneDrawStates states;
+    states.setState("/a", eSceneDrawStateFull);
+
+    EXPECT_TRUE(states.setState("/a", eSceneDrawStateFullForced).isEmpty());
+    expectState(states, "/a/b", eSceneDrawStateFullForced, eSceneDrawOriginInherited);
 }
 
 TEST(SceneDrawStates, NothingSetResolvesToFull)
@@ -332,6 +476,41 @@ TEST(SceneDrawStates, LoadAllExcludesBBoxAndHiddenRowsBelow)
     EXPECT_EQ("/a", delta.loads[0].path);
     EXPECT_TRUE(delta.loads[0].withDescendants);
     EXPECT_EQ((Paths { "/a/box", "/a/gone" }), delta.loads[0].excluded);
+}
+
+TEST(SceneDrawStates, ForcedLoadAllLoadsAsLoadAll)
+{
+    std::vector<SceneDrawDelta> deltas;
+    for (SceneDrawStateEnum state : { eSceneDrawStateLoadAll, eSceneDrawStateLoadAllForced }) {
+        SceneDrawStates states;
+        states.setState("/a/box", eSceneDrawStateBBox);
+        states.setState("/a/gone", eSceneDrawStateHidden);
+        states.setState("/a/keep", eSceneDrawStateFull);
+        states.setState("/a/kids", eSceneDrawStatePassThrough);
+        states.setState("/b", eSceneDrawStateHidden);
+        states.setState("/b/c", eSceneDrawStateFull);
+
+        deltas.push_back(states.setState("/a", state));
+        deltas.push_back(states.setState("/b/c", state));
+        deltas.push_back(states.clearState("/a/box"));
+        EXPECT_EQ(states.wantedLoads().size(), states.wantedLoadsUnder("/").size());
+    }
+    ASSERT_EQ(6u, deltas.size());
+    for (std::size_t i = 0; i < 3; ++i) {
+        const SceneDrawDelta& loadAll = deltas[i];
+        const SceneDrawDelta& forced = deltas[i + 3];
+        ASSERT_EQ(loadAll.loads.size(), forced.loads.size()) << i;
+        for (std::size_t j = 0; j < loadAll.loads.size(); ++j) {
+            EXPECT_EQ(loadAll.loads[j].path, forced.loads[j].path) << i;
+            EXPECT_EQ(loadAll.loads[j].withDescendants, forced.loads[j].withDescendants) << i;
+            EXPECT_EQ(loadAll.loads[j].excluded, forced.loads[j].excluded) << i;
+        }
+        EXPECT_EQ(loadAll.drawn, forced.drawn) << i;
+        EXPECT_EQ(loadAll.passThrough, forced.passThrough) << i;
+        EXPECT_EQ(loadAll.boxed, forced.boxed) << i;
+        EXPECT_EQ(loadAll.hidden, forced.hidden) << i;
+    }
+    EXPECT_FALSE(deltas[0].loads.empty());
 }
 
 TEST(SceneDrawStates, ALoadAllExcludesOnlyTheTopmostRowOfAStoppedBranch)

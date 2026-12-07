@@ -54,7 +54,7 @@
 #define kUSDReadInitialDrawLevels "levels"
 #define kUSDReadInitialDrawToKind "toKind"
 #define kUSDReadInitialDrawGeometry "geometry"
-#define kUSDReadInitialDrawLoadAndDraw "loadAndDraw"
+#define kUSDReadInitialDrawGeometryLoad "geometryLoad"
 
 NATRON_NAMESPACE_ENTER
 

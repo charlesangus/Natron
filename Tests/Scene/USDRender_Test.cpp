@@ -2248,7 +2248,7 @@ protected:
         USDRenderRendererTest::SetUp();
         // Natron Utility too traces one ray through each pixel's centre, and Storm renders the cage,
         // which a level above 0 would refine on the Utility side. Storm has no reflections.
-        HydraRender::setRendererSettings(kRenderDelegateUtilityId, { { kUtilitySettingPixelSamples, PXR_NS::VtValue(1) }, { kUtilitySettingSubdivLevel, PXR_NS::VtValue(0) }, { kUtilitySettingMaxRayDepth, PXR_NS::VtValue(0) } });
+        HydraRender::setRendererSettings(kRenderDelegateUtilityId, { { kUtilitySettingPixelSamples, PXR_NS::VtValue(1) }, { kUtilitySettingSubdivLevel, PXR_NS::VtValue(0) }, { kUtilitySettingMaxRayDepth, PXR_NS::VtValue(0) }, { kUtilitySettingRenderMode, PXR_NS::VtValue(PXR_NS::TfToken(kUtilityRenderModeRay)) } });
         const char* samples = std::getenv("HDX_MSAA_SAMPLE_COUNT");
         ASSERT_TRUE(samples && (std::strcmp(samples, "1") == 0)) << "run this suite alone with HDX_MSAA_SAMPLE_COUNT=1, as ctest does";
     }
@@ -2326,6 +2326,7 @@ TEST_F(USDRenderSingleSampleTest, NatronUtilityPicksNestedInstancesAsStormDoes)
     expectNestedInstancesInPlace(storm);
     request.owner = &utilityOwner;
     request.renderer = kRenderDelegateUtilityId;
+    request.settings[kUtilitySettingRenderMode] = PXR_NS::VtValue(PXR_NS::TfToken(kUtilityRenderModeRay));
     ASSERT_TRUE(HydraRender::render(request, &utility, &error)) << error;
     EXPECT_GT(expectMatchesSingleSampleStorm(storm.depth, storm.primId, utility.depth, utility.primId), 100u);
     HydraRender::releaseAll();
@@ -2483,8 +2484,9 @@ TEST_F(USDRenderRendererTest, ARayRenderAfterARasterFallbackClearsTheFallbackWar
     const std::string id = kRenderDelegateUtilityId;
     const std::string onCpu = std::string("        token ") + RenderSettingsPrim::attributeName(id, kUtilitySettingDevice) + " = \"" + kUtilityDeviceCpu + "\"\n";
     const std::string raster = onCpu + "        token " + RenderSettingsPrim::attributeName(id, kUtilitySettingRenderMode) + " = \"" + kUtilityRenderModeRaster + "\"\n";
+    const std::string ray = onCpu + "        token " + RenderSettingsPrim::attributeName(id, kUtilitySettingRenderMode) + " = \"" + kUtilityRenderModeRay + "\"\n";
     std::vector<std::string> paths;
-    for (const std::pair<const char*, std::string>& c : { std::make_pair("raster", raster), std::make_pair("ray", onCpu) }) {
+    for (const std::pair<const char*, std::string>& c : { std::make_pair("raster", raster), std::make_pair("ray", ray) }) {
         const QString filePath = tmp.path() + QString::fromUtf8("/mode-") + QString::fromUtf8(c.first) + QString::fromUtf8(".usda");
         QFile file(filePath);
         ASSERT_TRUE(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
@@ -3014,6 +3016,7 @@ TEST(USDRenderRenderers, ANewSeedKeepsNatronUtilitysEngine)
     HydraRender::Request request = referenceRequest(stage, 1., &owner);
     request.renderer = kRenderDelegateUtilityId;
     request.settings[kUtilitySettingDevice] = PXR_NS::VtValue(PXR_NS::TfToken(kUtilityDeviceCpu));
+    request.settings[kUtilitySettingRenderMode] = PXR_NS::VtValue(PXR_NS::TfToken(kUtilityRenderModeRay));
     request.settings[kUtilitySettingPixelSamples] = PXR_NS::VtValue(2);
     request.settings[kUtilitySettingSeed] = PXR_NS::VtValue(1);
     HydraRender::Result first;
@@ -3064,6 +3067,7 @@ TEST(USDRenderRenderers, ChangingASettingFromOrToItsDefaultKeepsNatronUtilitysEn
     HydraRender::Request request = referenceRequest(stage, 1., &owner);
     request.renderer = kRenderDelegateUtilityId;
     request.settings[kUtilitySettingDevice] = PXR_NS::VtValue(PXR_NS::TfToken(kUtilityDeviceCpu));
+    request.settings[kUtilitySettingRenderMode] = PXR_NS::VtValue(PXR_NS::TfToken(kUtilityRenderModeRay));
     HydraRender::Result first;
     std::string error;
 

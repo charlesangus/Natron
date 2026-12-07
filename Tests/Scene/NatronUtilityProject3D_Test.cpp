@@ -666,6 +666,7 @@ TEST_F(NatronUtilityProject3DTest, NatronUtilityMatchesStormOnInteriorPixels)
     ASSERT_TRUE(HydraRender::render(request, &storm, &error)) << error;
     request.renderer = kRenderDelegateUtilityId;
     request.settings[kUtilitySettingDevice] = VtValue(TfToken(kUtilityDeviceCpu));
+    request.settings[kUtilitySettingRenderMode] = VtValue(TfToken(kUtilityRenderModeRay));
     ASSERT_TRUE(HydraRender::render(request, &utility, &error)) << error;
     EXPECT_EQ(std::string(), utility.warning);
 

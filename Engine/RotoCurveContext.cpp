@@ -2882,6 +2882,21 @@ RotoCurveContext::getContentHash() const
     return h.finalize();
 }
 
+U64
+RotoCurveContext::getContentHashWithout(const RotoItem* skipped) const
+{
+    RotoLayerPtr base = getBaseLayer();
+
+    ContentHasher h;
+    h.appendBool(bool(base));
+    if (base) {
+        h.appendU64(base->getContentHashWithout(skipped));
+    }
+    appendHostContentHash(h);
+
+    return h.finalize();
+}
+
 void
 RotoCurveContext::onItemLockedChanged(const RotoItemPtr& item,
                                       RotoItem::SelectionReasonEnum reason)

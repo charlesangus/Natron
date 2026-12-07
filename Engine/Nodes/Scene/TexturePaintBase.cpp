@@ -1641,17 +1641,9 @@ TexturePaintBase::getTileCacheKey(double time,
             hasher.appendU64(session->getContentHash());
         }
     } else if (uncomposed) {
-        // As the context's hash, but blind to the open session, so that its strokes never change
-        // the key while the overlay draws them.
-        const RotoLayerPtr base = context ? context->getBaseLayer() : RotoLayerPtr();
-        if (base) {
-            base->appendTransformContentHash(hasher);
-            for (const RotoItemPtr& item : base->getItems_mt_safe()) {
-                if (item != uncomposed) {
-                    hasher.appendU64(item->getContentHash());
-                }
-            }
-        }
+        // Blind to the open session, so that its strokes never change the key while the overlay
+        // draws them.
+        hasher.appendU64(context ? context->getContentHashWithout(uncomposed.get()) : 0);
         hasher.appendBool(false);
     } else {
         hasher.appendU64(context ? context->getContentHash() : 0);
@@ -5676,6 +5668,8 @@ TexturePaintBase::getNonPaintDigest(U64* digest,
         if (strokes && strokes->isItemProxyKnob(knob)) {
             continue;
         }
+        // A link is read afresh by every digest, the guard's included, so only an expression,
+        // which may read what no hash holds, refuses.
         bool expression = false;
         bool readsOutside = false;
         knob->getContentHashDependencies(&expression, &readsOutside);

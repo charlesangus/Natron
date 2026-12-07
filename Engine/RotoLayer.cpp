@@ -384,6 +384,24 @@ RotoLayer::getHostKnobByName(const std::string& name) const
 void
 RotoLayer::appendLiveContentHash(ContentHasher& h) const
 {
+    appendLiveContentHashWithout(h, nullptr);
+}
+
+U64
+RotoLayer::getContentHashWithout(const RotoItem* skipped) const
+{
+    ContentHasher h;
+
+    appendGeometryContentHash(h);
+    appendLiveContentHashWithout(h, skipped);
+
+    return h.finalize();
+}
+
+void
+RotoLayer::appendLiveContentHashWithout(ContentHasher& h,
+                                        const RotoItem* skipped) const
+{
     RotoItem::appendLiveContentHash(h);
     appendTransformContentHash(h);
 
@@ -395,9 +413,11 @@ RotoLayer::appendLiveContentHash(ContentHasher& h) const
 
     // Children render in reverse list order, so the order is part of the content.
     RotoItems items = getItems_mt_safe();
-    h.appendU64(items.size());
+    h.appendU64(items.size() - std::size_t(std::count_if(items.begin(), items.end(), [skipped](const RotoItemPtr& item) { return item.get() == skipped; })));
     for (RotoItems::const_iterator it = items.begin(); it != items.end(); ++it) {
-        h.appendU64((*it)->getContentHash());
+        if (it->get() != skipped) {
+            h.appendU64((*it)->getContentHash());
+        }
     }
 }
 

@@ -230,6 +230,9 @@ public:
     /// The bands readFileRegion() has decoded so far.
     static std::uint64_t bandDecodeCount();
 
+    /// What the decoded bands hold, those a reader still uses since they left the cache included.
+    static std::size_t bandCacheBytes();
+
     static void clearBandCache();
 
 private:
@@ -278,8 +281,12 @@ public:
     static std::size_t pageBytes();
     static bool coldestPage(std::uint64_t* used);
 
-    // Lets the coldest go until what is resident fits, or nothing more may go.
+    // Lets the coldest go until what is resident fits, or nothing more may go. A call made while
+    // another balances returns at once, leaving it to that one.
     static bool balance(std::string* error = nullptr);
+
+private:
+    static bool balanceOnce(std::string* error);
 };
 
 NATRON_NAMESPACE_EXIT

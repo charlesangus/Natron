@@ -14630,6 +14630,7 @@ SceneViewport::publishPaintAttribution()
     publish("natronDirectPagesSpilledBytes", paint.pagesSpilledBytes);
     publish("natronDirectCoverageBytes", paint.coverageBytes);
     publish("natronPaintPagesLimitBytes", TexelPages::sharedLimitBytes());
+    publish("natronPaintBandBytes", TexelPages::bandCacheBytes());
 
     const USDTexturePaintCache::TileIoStats tiles = USDTexturePaintCache::getTileIoStats();
     publish("natronTileReadCount", tiles.reads);

@@ -964,7 +964,8 @@ LiveTextureStore::coldestLocked()
 {
     // The most recent texture stays even over budget: it is the one about to be read. So do the
     // ones a frame on screen or being prepared reads: going over budget costs memory, while
-    // dropping one shows Storm's fallback with nothing to say why.
+    // dropping one shows Storm's fallback with nothing to say why. So do the ones a stroke paints
+    // in place: the renderer holding one would miss every later dab.
     std::list<std::string>::iterator use = _uses.end();
     while (use != _uses.begin()) {
         --use;
@@ -974,8 +975,12 @@ LiveTextureStore::coldestLocked()
         if ((_pinned.find(*use) != _pinned.end()) || (_lastPrepared.find(*use) != _lastPrepared.end())) {
             continue;
         }
-        if (_entries.find(*use) == _entries.end()) {
+        const std::map<std::string, Entry>::const_iterator entry = _entries.find(*use);
+        if (entry == _entries.end()) {
             use = _uses.erase(use);
+            continue;
+        }
+        if (isFrozenTargetLocked(entry->second)) {
             continue;
         }
 
@@ -983,6 +988,17 @@ LiveTextureStore::coldestLocked()
     }
 
     return _uses.end();
+}
+
+bool
+LiveTextureStore::isFrozenTargetLocked(const Entry& entry) const
+{
+    if (!entry.origin.node || entry.fallback) {
+        return false;
+    }
+    const std::map<const Node*, Frozen>::const_iterator frozen = _frozen.find(entry.origin.node);
+
+    return (frozen != _frozen.end()) && (frozen->second.contentHash == entry.origin.contentHash);
 }
 
 void
@@ -1732,9 +1748,14 @@ LiveTextureStore::patchFrozen(const Node* node,
         if (frozen == _frozen.end()) {
             return patches;
         }
-        for (const std::pair<const std::string, Entry>& entry : _entries) {
-            const LiveTextureOrigin& origin = entry.second.origin;
-            if ((origin.node != node) || (origin.contentHash != frozen->second.contentHash) || entry.second.fallback || !entry.second.buffer) {
+        for (const std::string& known : frozen->second.targets) {
+            if (_entries.find(known) == _entries.end()) {
+                frozen->second.incomplete = true;
+            }
+        }
+        for (std::map<std::string, Entry>::iterator entry = _entries.begin(); entry != _entries.end(); ++entry) {
+            const LiveTextureOrigin& origin = entry->second.origin;
+            if ((origin.node != node) || (origin.contentHash != frozen->second.contentHash) || entry->second.fallback || !entry->second.buffer) {
                 continue;
             }
             if ((origin.tile != tile) && !((origin.tile == 0) && untiled)) {
@@ -1744,16 +1765,18 @@ LiveTextureStore::patchFrozen(const Node* node,
                 continue;
             }
             // A texture in shared memory is mapped read-only.
-            if (!entry.second.buffer->getFilePath().empty()) {
+            if (!entry->second.buffer->getFilePath().empty()) {
                 if (!rect.intersect(origin.window).isNull()) {
                     frozen->second.incomplete = true;
                 }
                 continue;
             }
+            touchLocked(entry);
+            frozen->second.targets.insert(entry->first);
             Target target;
-            target.uri = entry.first;
+            target.uri = entry->first;
             target.origin = origin;
-            target.buffer = entry.second.buffer;
+            target.buffer = entry->second.buffer;
             targets.push_back(target);
         }
     }
@@ -1821,7 +1844,11 @@ LiveTextureStore::patchFrozen(const Node* node,
             std::lock_guard<std::mutex> lock(_mutex);
             const std::map<const Node*, Frozen>::iterator frozen = _frozen.find(node);
             const std::map<std::string, Entry>::iterator entry = _entries.find(target.uri);
-            if ((frozen == _frozen.end()) || (entry == _entries.end())) {
+            if (frozen == _frozen.end()) {
+                continue;
+            }
+            if (entry == _entries.end()) {
+                frozen->second.incomplete = true;
                 continue;
             }
             // Rendered again meanwhile, from paint this patch may postdate.

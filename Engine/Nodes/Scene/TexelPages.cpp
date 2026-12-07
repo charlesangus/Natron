@@ -45,6 +45,7 @@
 
 #include "Engine/AppManager.h"
 #include "Engine/CacheTier.h"
+#include "Engine/LargeBuffer.h"
 #include "Engine/MemoryInfo.h"
 #include "Engine/Nodes/IO/OiioReadSupport.h"
 
@@ -120,7 +121,14 @@ const int kBandRows = 64;
 // Bands held across reads; with the width of a file this bounds the memory they hold.
 const std::size_t kMaxBands = 4;
 
+std::atomic<std::size_t> g_bandBytes(0);
+
 struct FileBand {
+    ~FileBand()
+    {
+        g_bandBytes.fetch_sub(data.size() * sizeof(float));
+    }
+
     std::mutex mutex;
     bool ready = false;
     std::string path;
@@ -131,7 +139,7 @@ struct FileBand {
     RectI window;
     int row1 = 0;
     int row2 = 0;
-    std::vector<float> data;
+    LargeBuffer::Vector<float> data;
 };
 
 typedef std::shared_ptr<FileBand> FileBandPtr;
@@ -703,6 +711,10 @@ namespace {
 struct PaintMemoryState {
     std::atomic<std::uint64_t> clock { 0 };
     std::atomic<std::size_t> limitOverride { 0 };
+    // Concurrent callers see the same excess and would each let it go: one balances at a time,
+    // and goes round again for those that came meanwhile.
+    std::atomic<bool> balancing { false };
+    std::atomic<bool> rebalance { false };
     std::mutex versionsMutex;
     std::shared_ptr<const PaintMemory::Versions> versions = std::make_shared<PaintMemory::Versions>();
 
@@ -788,6 +800,28 @@ PaintMemory::residentBytes()
 
 bool
 PaintMemory::balance(std::string* error)
+{
+    PaintMemoryState& state = paintMemory();
+
+    state.rebalance.store(true);
+    while (state.rebalance.load()) {
+        bool idle = false;
+        if (!state.balancing.compare_exchange_strong(idle, true)) {
+            return true;
+        }
+        state.rebalance.store(false);
+        const bool balanced = balanceOnce(error);
+        state.balancing.store(false);
+        if (!balanced) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool
+PaintMemory::balanceOnce(std::string* error)
 {
     const std::shared_ptr<const Versions> held = paintMemory().getVersions();
     const Versions& versions = *held;
@@ -1148,6 +1182,12 @@ TexelPages::bandDecodeCount()
     return g_bandDecodes.load();
 }
 
+std::size_t
+TexelPages::bandCacheBytes()
+{
+    return g_bandBytes.load();
+}
+
 void
 TexelPages::clearBandCache()
 {
@@ -1229,7 +1269,7 @@ TexelPages::readFileRegion(const std::string& path,
     }
     const std::size_t sw = (std::size_t)source.width();
     const std::size_t sh = (std::size_t)source.height();
-    std::vector<float> raw(sw * sh * (std::size_t)channels);
+    LargeBuffer::Vector<float> raw(sw * sh * (std::size_t)channels);
     for (int row1 = source.y1 / kBandRows * kBandRows; row1 < source.y2; row1 += kBandRows) {
         FileBandPtr band;
         {
@@ -1262,12 +1302,13 @@ TexelPages::readFileRegion(const std::string& path,
             std::lock_guard<std::mutex> lock(band->mutex);
             if (!band->ready) {
                 const std::size_t bandRows = (std::size_t)(band->row2 - band->row1);
-                std::vector<float> data((std::size_t)width * bandRows * (std::size_t)channels);
+                LargeBuffer::Vector<float> data((std::size_t)width * bandRows * (std::size_t)channels);
                 const RectI decodeWindow(window.x1, window.y1 + band->row1, window.x2, window.y1 + band->row2);
                 if (!OiioReadSupport::decode(path, 0, 0, channels, decodeWindow, data.data(), (std::size_t)width * (std::size_t)channels, &readError, FilePin::eDisk)) {
                     return fail(error, "The file " + path + " could not be read: " + readError);
                 }
                 band->data = std::move(data);
+                g_bandBytes.fetch_add(band->data.size() * sizeof(float));
                 band->ready = true;
                 ++g_bandDecodes;
             }

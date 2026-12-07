@@ -501,6 +501,8 @@ private:
     void touchLocked(std::map<std::string, Entry>::iterator entry);
     // The least recently used entry evictLocked() may drop, or end().
     std::list<std::string>::iterator coldestLocked();
+    // Whether entry is one patchFrozen() paints in place for a frozen node.
+    bool isFrozenTargetLocked(const Entry& entry) const;
     void insertLocked(const std::string& uri,
                       const LiveTextureBufferConstPtr& buffer,
                       bool fallback,
@@ -549,6 +551,9 @@ private:
         std::set<LiveTextureBufferConstPtr> patched;
         // A texture the patched rectangle reaches was left as it was.
         bool incomplete = false;
+        // Every URI patchFrozen() found to paint: one gone since holds none of the later dabs,
+        // while a renderer may still show it.
+        std::set<std::string> targets;
     };
     std::map<const Node*, Frozen> _frozen;
     // Held while patchFrozen() writes and while listeners are added or removed.

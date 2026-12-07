@@ -2061,6 +2061,8 @@ public:
     /**
      * @brief Returns the process' VmRSS in kB before and after malloc_trim(0) as rssBeforeKb and
      * rssAfterKb, and publishes them as natronRssBeforeTrimKb and natronRssAfterTrimKb. Main thread.
+     * For paint benchmarks only: the trim stalls the main thread, which the measure needs, since
+     * no frame may allocate between the two readings.
      **/
     Q_INVOKABLE QVariantMap measureMallocTrim();
 

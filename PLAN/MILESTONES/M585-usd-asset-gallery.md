@@ -121,7 +121,7 @@ Member of F43 - USD Asset Pipeline: branches off and merges into `feature/f43-us
 
 ## Phase 585.2: Model and panel
 
-- [ ] M585.P2.T1 — Gallery model and filter proxy
+- [x] M585.P2.T1 — Gallery model and filter proxy
   - files: `Gui/AssetGalleryModel.{h,cpp}` (new), `Tests/AssetGalleryModel_Test.cpp`, `Tests/CMakeLists.txt` (`GuiTests_SOURCES`)
   - approach:
     - A `QAbstractListModel` over `AssetEntry` plus sidecar state. Roles: name, kind, relPath, absPath, tags, star, thumbnailPath, mtime, rootIndex.
@@ -137,7 +137,7 @@ Member of F43 - USD Asset Pipeline: branches off and merges into `feature/f43-us
     - `MimeDataRoundTrip`;
     - `TenThousandEntriesFilterUnderABudgetOfRowsTouched` (count `filterAcceptsRow` calls; no timing).
   - size: M
-- [ ] M585.P2.T2 — Background scan controller and root watcher
+- [x] M585.P2.T2 — Background scan controller and root watcher
   - files: `Gui/AssetGalleryScanner.{h,cpp}` (new), `Tests/AssetGalleryScanner_Test.cpp`, `Tests/CMakeLists.txt` (`GuiTests_SOURCES`)
   - approach:
     - Workers: a `std::thread` with an atomic cancel, as in `Gui/GeoSpreadsheetPanel.cpp:468`. It calls `AssetGalleryScan::scanRoot` per root and posts batches (about 200 entries or 50 ms) to the model with queued `QMetaObject::invokeMethod`.
@@ -150,7 +150,7 @@ Member of F43 - USD Asset Pipeline: branches off and merges into `feature/f43-us
     - `SidecarEditByAnotherWriterReloads`;
     - `InactiveScansNothing`.
   - size: M
-- [ ] M585.P2.T3 — Asset Gallery panel, registration and first GUI checks
+- [x] M585.P2.T3 — Asset Gallery panel, registration and first GUI checks
   - files: `Gui/AssetGalleryPanel.{h,cpp}` (new), `Gui/GuiPrivate.{h,cpp}`, `Gui/Gui.h`, `Gui/Gui40.cpp`, `Gui/Gui05.cpp`, `Gui/TabWidget.{h,cpp}`, `Gui/GuiFwd.h`, `Tests/gui/m585_asset_gallery.py` (new, shaped like `m586_component_builder.py`)
   - approach:
     - A `QWidget` + `PanelWidget` created hidden and registered like `createGeoSpreadsheetPanelGui`, with the pane-menu slot `moveAssetGalleryHere`.
@@ -165,7 +165,7 @@ Member of F43 - USD Asset Pipeline: branches off and merges into `feature/f43-us
     - the panel fits at 320×240;
     - one screenshot per check.
   - size: L
-- [ ] M585.P2.T4 — Grid and list item delegate
+- [x] M585.P2.T4 — Grid and list item delegate
   - files: `Gui/AssetGalleryDelegate.{h,cpp}` (new), `Gui/AssetGalleryPanel.cpp`, `Tests/gui/m585_asset_gallery.py`
   - approach:
     - Grid cell: decoration, elided name, star outline or filled in the top right, a tag line, and a badge for variant layers.

@@ -94,3 +94,4 @@ approves screenshots of the Geometry menu, its submenus and the USD menu showing
 ## Decisions
 - 2026-12-07 — GeoForEach/GeoSolver Begin and End stay in Loop (its menu adds them as pairs) but get geometry-style icons. GeoAttribTransfer moved from Combine to Modify: Combine means the output holds geometry from more than one input. The bare macro is renamed PLUGIN_GROUP_GEOMETRY_ROOT.
 - 2026-12-07 — **Toolbar menus flow into columns (user):** any toolbar menu taller than the screen lays its entries out in extra columns instead of scrolling. This applies to every toolbar menu, not just Geometry > Modify (about 36 nodes, which scrolled at 1080).
+- 2026-12-07 — Gate4 run 47887580199 green (ctest 1322/1322, GUI 7/7; Modify is two columns, 402x1060). After merging F44 (with M659), the merge gate is M656 - Toolbar Context Modes' gate4: M656 contains M655 and the same F44, so M655's merged tree is a subset of that gated tree (PM, saves one cold gate).

@@ -4282,17 +4282,17 @@ protected:
                        GeoParticleSpaceEnum space = eGeoParticleSpace3D)
     {
         NodePtr sim = sourceAndGravity();
-        const NodePtr emit = emitter();
+        const NodePtr emitterNode = emitter();
 
-        if (!sim || !source || !emit) {
+        if (!sim || !source || !emitterNode) {
             return NodePtr();
         }
-        const NodePtr grid = emit->getInput(1);
+        const NodePtr grid = emitterNode->getInput(1);
         if (grid) {
-            disconnectNodes(grid, emit, true);
+            disconnectNodes(grid, emitterNode, true);
         }
-        connectNodes(source, emit, 1, true);
-        setChoice(emit, kParticleEmitParamEmissionType, (int)emission);
+        connectNodes(source, emitterNode, 1, true);
+        setChoice(emitterNode, kParticleEmitParamEmissionType, (int)emission);
         setInt(sim, kGeoSolverEndParamSubsteps, 4);
         setChoice(sim, kParticleLoopEndParamSpace, (int)space);
 
@@ -4334,8 +4334,8 @@ protected:
     {
         const int first = 2;
         const int last = 11;
-        const NodePtr emit = emitter();
-        ASSERT_TRUE(emit != NULL);
+        const NodePtr emitterNode = emitter();
+        ASSERT_TRUE(emitterNode != NULL);
         ParticleGpuBirthTables::clear();
         std::vector<GeoDetail> cpu;
         std::vector<ParticleSolveProfile> cpuProfiles;
@@ -4344,7 +4344,7 @@ protected:
             return;
         }
         ASSERT_GT(cpu.back().pointCount(), (GeoIndex)0);
-        const std::string cpuMessage = persistentMessage(emit);
+        const std::string cpuMessage = persistentMessage(emitterNode);
 
         ForcedGpuContext gpu;
         if (!gpu.installed()) {
@@ -4373,7 +4373,7 @@ protected:
                 return;
             }
         }
-        EXPECT_EQ(cpuMessage, persistentMessage(emit));
+        EXPECT_EQ(cpuMessage, persistentMessage(emitterNode));
     }
 
     // Solves sim on the GPU from frame 2, one frame per entry of uploads, each placing every birth there

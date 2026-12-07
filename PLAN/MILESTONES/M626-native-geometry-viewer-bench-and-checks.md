@@ -17,7 +17,7 @@ Last member of F41 - Native Geometry Scene Index. Prove the cutover: no flash fr
 
 ## Phase 626.1: Checks and bench
 
-- [ ] M626.P1.T1 — Presented-frame coverage check on knob drags
+- [x] M626.P1.T1 — Presented-frame coverage check on knob drags
   - files: `Gui/SceneViewport.cpp` (`presentRenderTarget`), new `Tests/gui/m626_geo_drag_coverage.py`
   - approach: add an env-gated per-present record of the fraction of background pixels, and which `paintGL` branch drew the frame. The script drags GeoTransform translate on a Box, GeoScatter count and GeoScatter pscale (inside a range where points don't merge), and fails on any presented frame whose coverage drops below the steady frames, or if the drag doesn't end on the final value.
   - verify: the script passes on the Feature build under Xvfb, and fails when a blank clear is forced (temporary local edit, not committed).
@@ -52,3 +52,4 @@ Last member of F41 - Native Geometry Scene Index. Prove the cutover: no flash fr
 - 2026-12-07 (natron-executor-4): no viewer property names the dirtied locators, so the bench could not show that points-only steps send only `primvars/points` dirties. Added T5 to publish locator counts.
 - 2026-12-07 (natron-executor-4): a translate that leaves the old bounds dirties `extent` along with `primvars/points`, and that is correct, since the extent changed. The gate's 'only `primvars/points` dirties' is read as points, or points plus extent, with no xform, topology or other dirties and no prim added or removed. The bench verdict and `natronGeoIndexDirtied` (pointsOnly, pointsAndExtent, xform, topology, other) report it that way.
 - 2026-12-07 (natron-executor-4): gate g2 (run 47758690645) passed its Test job, including T5's GeoSceneIndex dirty-count tests. GUI-only gate g3 (run 47764197229, g2's AppImage, scripts at bc48e550d5) passed both scripts: m626_geo_drag_coverage 25 checks, m626_geo_viewer_features 90. T1 still needs its negative check on a forced blank frame.
+- 2026-12-07 (natron-executor-4, T1 verify): the first negative run (a build blanking every 5th fresh present) failed translate only, because the scatter scenes were ~4% points and the band was absolute. The check now judges geometry coverage g = 1 − background against [0.6·min, max/0.6] of the before/after frames, frames the scatter, needs 10 or more fresh frames per drag, and always logs every frame. Positive GUI-only run g4 (from g2 run 47758690645) passed with 37-44 fresh frames per drag. Negative run n2 (from run 47765033393) failed all three drags, with 8-9 blank frames each.

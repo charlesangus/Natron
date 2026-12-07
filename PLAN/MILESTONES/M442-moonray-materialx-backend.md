@@ -57,6 +57,12 @@ Render MaterialX materials in MoonRay, in `USDRender` and the progressive viewer
   - verify: gtest — an `ND_image_color3` reading a `natron://` texture renders the texture's content in MoonRay, and changing the source texture changes the next render.
   - size: M
 
+- [ ] M442.P1.T6 — Full-precision tiles and volume-only shading in the hdMoonray fork
+  - files: hdMoonray fork `sessions/hd_single.sessiondef.in`, `sessions/hd_multi.sessiondef.in`, `lib/hydramoonray/Material.cc`; openmoonray super-repo gitlink; `NATRON_MOONRAY_COMMIT` pin; every MoonRay golden under `Tests/fixtures/native-golden/` whose render shifts
+  - approach: set `"packTilePrecision": "full32"` in both session defs so the final pass is never quantised to 8-bit/half; in `Material::get`, give a volume prim no surface shader. Push the hdMoonray fork, bump its gitlink in openmoonray on a `natron/m442-*` branch built on M441's `natron/m441-materialx-shaders-v2` (b0167d0), then the pin (M354's rule; no force-push). Rebuild the MoonRay image at the gate and re-record every MoonRay golden that shifts (ulp-level re-records, never architecture changes).
+  - verify: `MtlxParityMoonRayTest.AConstantCardMatchesItsReference` passes at 1e-3; a material with surface + volume on a VDB renders no box; every MoonRay golden suite passes after re-recording.
+  - size: L
+
 ## Phase 442.2: Proof
 
 - [ ] M442.P2.T1 — Coverage list and pattern parity
@@ -84,3 +90,5 @@ Render MaterialX materials in MoonRay, in `USDRender` and the progressive viewer
 - 2026-12-06 — **Takes over the `natron://` live-texture case from M441 - MoonRay MaterialX Shaders Build:** an `ND_image_color3` (and `ND_tiledimage_*`) reading a `natron://` texture must render and update when its source changes. Needs `Engine/Nodes/Scene/LiveTextureSceneIndex.cpp` to rewrite `natron://` for `ND_image_*`/`ND_tiledimage_*` inputs (today only UsdUVTexture and Cycles image nodes), plus a test case in `Tests/Scene/USDRenderMoonRayMtlxShaders_Test.cpp`. Add it as a task when this milestone starts.
 - 2026-12-07 — **P1.T5's test swaps the texture by URI (PM):** `ALiveTextureOnAnImageFollowsItsSource` renders an ND image from one `natron://` buffer, then from a second under a new URI. Re-dirtying on an edit of a live source node goes through the same `holds.get`/`SetNodeParameterValue` path as UsdUVTexture, which existing tests cover, so it isn't exercised again for ND images. Code: 757251ba03.
 - 2026-12-07 — **MoonRay coverage lists follow the Cycles fixture convention (PM):** `Tests/fixtures/mtlx/coverage-moonray.json` and `parity-exceptions-moonray.json`, read through the same `coverage-<context>.json` path as Cycles, instead of the planned `Tests/Scene/data/mtlx/moonray-unsupported.json`. Of 807 nodedefs, 678 translate and 129 are listed (emulated; the first gate run confirms). `surface_unlit` was mapped so parity cards render. Code: 1a4d69db3c.
+- 2026-12-07 — **Fork fixes inside M442 (user):** MoonRay's Hydra session sends AUTO16 tiles (the final pass at 1 sample arrives 8-bit gamma 2.2, ~0.5% error, user-visible), and hdMoonray gives a volume prim its material's surface shader (a box around the VDB). Both are fixed in the hdMoonray fork within M442 (P1.T6), with the pin bump and a repo-wide MoonRay golden re-record, rather than a separate milestone.
+- 2026-12-07 — **MoonRay shader quirks compensated in the backend (PM):** `ND_texcoord_vector2` returns (u, -v), so texcoord is followed by a (1, -1) multiply; MoonRay's atan2 keeps `in1`/`in2`. Parity runs one variant per node family by default (`NATRON_MTLX_PARITY_FULL=1` for all). Code: 84aa3da75c.

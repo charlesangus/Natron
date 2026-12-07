@@ -217,7 +217,7 @@ private:
     static Row makeTakeRow(const Row& image, const PhotoCatalog::TakeRow& take);
     std::vector<Row> takeRowsOf(const Row& image);
     void rebuildIndex();
-    void insertTakeRows(int imageRow);
+    void insertTakeRows(int imageRow, const std::vector<Row>& takes);
     void removeTakeRows(int imageRow);
     void syncStack(std::int64_t imageId);
     int takeRowCountAfter(int imageRow) const;

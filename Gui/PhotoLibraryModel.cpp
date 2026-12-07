@@ -460,9 +460,8 @@ PhotoLibraryModel::takeRowCountAfter(int imageRow) const
 }
 
 void
-PhotoLibraryModel::insertTakeRows(int imageRow)
+PhotoLibraryModel::insertTakeRows(int imageRow, const std::vector<Row>& takes)
 {
-    const std::vector<Row> takes = takeRowsOf(_rows[imageRow]);
     if (takes.empty()) {
         return;
     }
@@ -531,7 +530,7 @@ PhotoLibraryModel::setStackExpanded(std::int64_t imageId, bool expanded)
             return;
         }
         _expanded.insert(imageId);
-        insertTakeRows(row);
+        insertTakeRows(row, takeRowsOf(_rows[row]));
     } else {
         _expanded.remove(imageId);
         removeTakeRows(row);
@@ -545,9 +544,22 @@ PhotoLibraryModel::syncStack(std::int64_t imageId)
     if (row < 0 || !_expanded.contains(imageId)) {
         return;
     }
+    const std::vector<Row> takes = _rows[row].takeCount > 0 ? takeRowsOf(_rows[row]) : std::vector<Row>();
+    const int shown = takeRowCountAfter(row);
+    bool sameTakes = !takes.empty() && static_cast<int>(takes.size()) == shown;
+    for (int i = 0; sameTakes && i < shown; ++i) {
+        sameTakes = _rows[row + 1 + i].takeId == takes[i].takeId;
+    }
+    if (sameTakes) {
+        // Removing and inserting the rows would drop them from the view's selection and current
+        // index, so a version bump would leave nothing for Open Take or a double-click to act on.
+        std::copy(takes.begin(), takes.end(), _rows.begin() + row + 1);
+        Q_EMIT dataChanged(index(row + 1), index(row + shown));
+        return;
+    }
     removeTakeRows(row);
     if (_rows[row].takeCount > 0) {
-        insertTakeRows(row);
+        insertTakeRows(row, takes);
     } else {
         _expanded.remove(imageId);
     }

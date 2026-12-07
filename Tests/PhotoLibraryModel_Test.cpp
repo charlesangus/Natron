@@ -43,6 +43,7 @@
 #include <QBuffer>
 #include <QByteArray>
 #include <QImage>
+#include <QItemSelectionModel>
 #include <QSignalSpy>
 #include <QTest>
 
@@ -374,6 +375,42 @@ TEST_F(PhotoLibraryModelTest, StacksExpandIntoTakeRowsWithTheirOwnRatings)
     model.setStackExpanded(id, false);
     EXPECT_EQ(kImages + 1, model.rowCount());
     EXPECT_EQ(-1, model.rowOfTake(bwTake));
+}
+
+TEST_F(PhotoLibraryModelTest, AVersionBumpKeepsTheTakeTileSelected)
+{
+    std::vector<PhotoCatalog::ImageRow> rows;
+    ASSERT_EQ("", _catalog.listImages(0, true, &rows));
+    const std::int64_t id = rows[2].id;
+    std::int64_t mainTake = 0;
+    ASSERT_EQ("", _catalog.setTakeLatestVersion(id, "", 1, &mainTake));
+
+    PhotoLibraryModel model;
+    model.setCatalog(&_catalog);
+    ASSERT_TRUE(settled(model));
+    model.setStackExpanded(id, true);
+    const int takeRow = model.rowOfTake(mainTake);
+    ASSERT_EQ(3, takeRow);
+
+    QItemSelectionModel selection(&model);
+    selection.setCurrentIndex(model.index(takeRow), QItemSelectionModel::ClearAndSelect);
+    ASSERT_TRUE(selection.isSelected(model.index(takeRow)));
+
+    QSignalSpy removed(&model, &QAbstractItemModel::rowsRemoved);
+    QSignalSpy changed(&model, &QAbstractItemModel::dataChanged);
+    ASSERT_EQ("", _catalog.setTakeLatestVersion(id, "", 2, nullptr, true));
+    ASSERT_TRUE(waitFor([&] { return model.data(model.index(takeRow), PhotoLibraryModel::TakeVersionRole).toInt() == 2; }));
+    EXPECT_EQ(0, removed.count());
+    EXPECT_GE(changed.count(), 1);
+    EXPECT_EQ(mainTake, model.data(model.index(takeRow), PhotoLibraryModel::TakeIdRole).toLongLong());
+    EXPECT_TRUE(selection.isSelected(model.index(takeRow)));
+    EXPECT_EQ(takeRow, selection.currentIndex().row());
+
+    std::int64_t bwTake = 0;
+    ASSERT_EQ("", _catalog.setTakeLatestVersion(id, "bw", 1, &bwTake));
+    ASSERT_TRUE(waitFor([&] { return model.rowOfTake(bwTake) >= 0; }));
+    EXPECT_EQ(kImages + 2, model.rowCount());
+    EXPECT_EQ(takeRow, model.rowOfTake(mainTake));
 }
 
 TEST_F(PhotoLibraryModelTest, ATakeNamedMainIsNotTheMainTake)

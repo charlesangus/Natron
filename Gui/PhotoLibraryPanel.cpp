@@ -516,6 +516,8 @@ struct PhotoLibraryPanel::Implementation {
     /// The tile metadata is copied from and takes open from: currentTile(). False when nothing is
     /// selected.
     bool sourceTile(PhotoCatalog::ItemKind* kind, std::int64_t* id, QString* name) const;
+    /// The catalog item an index shows and its display name. False for an invalid index.
+    static bool tileAt(const QModelIndex& index, PhotoCatalog::ItemKind* kind, std::int64_t* id, QString* name);
     bool pickFields(const QString& title, const QString& intro, const QString& applyText, const PhotoCatalog::MetadataFields& fields,
                     const char* settingsKey, unsigned* mask);
     void copyMetadata();
@@ -529,7 +531,9 @@ struct PhotoLibraryPanel::Implementation {
     /// records it. False after reporting a catalog error; *found tells whether there is a take.
     bool takeOfTile(PhotoCatalog::ItemKind kind, std::int64_t id, TakeName* take, bool* found);
     void openTileTake();
-    void openWrittenTileTake();
+    /// Opens the take of the given tile, so a double-click acts on the tile clicked whatever the selection is.
+    void openTakeOfTile(const QModelIndex& index);
+    void openWrittenTileTake(PhotoCatalog::ItemKind kind, std::int64_t id, const QString& name);
     void newTileTake();
     void createWrittenTake(std::int64_t imageId, const std::string& takeName);
     void openTakeFile(const TakeName& take);
@@ -674,7 +678,7 @@ PhotoLibraryPanel::Implementation::buildUi()
     QObject::connect(view, &QWidget::customContextMenuRequested, panel, [this](const QPoint& pos) { showContextMenu(pos); });
     QObject::connect(view, &QAbstractItemView::doubleClicked, panel, [this](const QModelIndex& index) {
         if (index.isValid() && !index.data(PhotoLibraryModel::MissingRole).toBool()) {
-            openTileTake();
+            openTakeOfTile(index);
         }
     });
 
@@ -1672,7 +1676,12 @@ PhotoLibraryPanel::Implementation::currentTile() const
 bool
 PhotoLibraryPanel::Implementation::sourceTile(PhotoCatalog::ItemKind* kind, std::int64_t* id, QString* name) const
 {
-    const QModelIndex index = currentTile();
+    return tileAt(currentTile(), kind, id, name);
+}
+
+bool
+PhotoLibraryPanel::Implementation::tileAt(const QModelIndex& index, PhotoCatalog::ItemKind* kind, std::int64_t* id, QString* name)
+{
     if (!index.isValid()) {
         return false;
     }
@@ -2158,19 +2167,36 @@ PhotoLibraryPanel::Implementation::takeOfTile(PhotoCatalog::ItemKind kind, std::
 void
 PhotoLibraryPanel::Implementation::openTileTake()
 {
-    if (catalog && !busy()) {
-        // Pane edits still on their way hold the catalog, so the take's row would be refused.
-        metadata->whenWritten([this]() { openWrittenTileTake(); });
-    }
+    openTakeOfTile(currentTile());
 }
 
 void
-PhotoLibraryPanel::Implementation::openWrittenTileTake()
+PhotoLibraryPanel::Implementation::openTakeOfTile(const QModelIndex& index)
 {
     PhotoCatalog::ItemKind kind = PhotoCatalog::ItemKind::eImage;
     std::int64_t id = 0;
     QString name;
-    if (!catalog || busy() || !sourceTile(&kind, &id, &name)) {
+    if (!catalog || !tileAt(index, &kind, &id, &name)) {
+        return;
+    }
+    if (busy()) {
+        succeeded(PhotoCatalog::busyError());
+        return;
+    }
+    // Pane edits still on their way hold the catalog, so the take's row would be refused.
+    const std::weak_ptr<PhotoCatalog> origin = catalog;
+    metadata->whenWritten([this, origin, kind, id, name]() {
+        if (catalog && catalog == origin.lock()) {
+            openWrittenTileTake(kind, id, name);
+        }
+    });
+}
+
+void
+PhotoLibraryPanel::Implementation::openWrittenTileTake(PhotoCatalog::ItemKind kind, std::int64_t id, const QString& name)
+{
+    if (busy()) {
+        succeeded(PhotoCatalog::busyError());
         return;
     }
     TakeName take;

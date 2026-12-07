@@ -9,7 +9,9 @@ edge smears over SPEED world units. The screen pixels per world unit are measure
 expected smear is SPEED * shutter * that scale.
 
 What is read back is what the viewer draws: a screen grab of the first visible ViewerGL, the red channel along
-its centre row (the same grab guitest.viewer_centre_colour reads). Checks:
+its centre row (the same grab guitest.viewer_centre_colour reads), skipping the viewer's neutral-grey format
+outline. The camera's shutter:open and shutter:close are authored as double, their schema type: a float opinion
+reads as no value, a closed shutter. Checks:
   1. blurred card (fast card, shutter open, Raster Samples 32): each of the card's two edges is a band of
      intermediate values as wide as the motion over the shutter (BAND_MIN..BAND_MAX of it), with full-strength
      values between the bands;
@@ -57,6 +59,10 @@ BAND_MAX = 1.3
 SHARP_MAX_PX = 4
 MIN_CONTRAST = 60
 STOP_TIMEOUT_S = 12.0
+# The viewer draws the format's outline in neutral grey across the centre row. On a black frame it alone has
+# contrast, and it reads as a sharp edge as wide as the format; the scene's colours here are never neutral.
+OUTLINE_MIN = 20
+OUTLINE_TOLERANCE = 3
 STEADY_S = 0.75
 
 LIGHTS = """
@@ -163,8 +169,8 @@ def Xform "World"
         float horizontalAperture = 36
         float verticalAperture = 20.25
         float2 clippingRange = (0.1, 200)
-        float shutter:open = %g
-        float shutter:close = %g
+        double shutter:open = %g
+        double shutter:close = %g
         %s
         uniform token[] xformOpOrder = ["xformOp:translate"]
     }
@@ -233,8 +239,13 @@ try:
         except (IOError, OSError):
             return False
 
+    def outline(c):
+        return (c.red() >= OUTLINE_MIN and abs(c.red() - c.green()) <= OUTLINE_TOLERANCE
+                and abs(c.green() - c.blue()) <= OUTLINE_TOLERANCE)
+
     def centre_row():
-        """The red channel of the first visible viewer's centre row, left to right, from a screen grab."""
+        """The red channel of the first visible viewer's centre row, left to right, from a screen grab, with the
+        format outline's pixels replaced by their left neighbour's value."""
         visible = [w for w in widgets_of("ViewerGL") if w.isVisible()]
         if not visible:
             return None
@@ -244,8 +255,11 @@ try:
         y = top_left.y() + w.height() // 2
         if y < 0 or y >= image.height():
             return None
-        return [image.pixelColor(x, y).red()
-                for x in range(max(top_left.x(), 0), min(top_left.x() + w.width(), image.width()))]
+        row = []
+        for x in range(max(top_left.x(), 0), min(top_left.x() + w.width(), image.width())):
+            c = image.pixelColor(x, y)
+            row.append((row[-1] if row else 0) if outline(c) else c.red())
+        return row
 
     def measure(row):
         """Where the row's bright region is and how wide its edge bands are, or None if the row has no contrast.
@@ -363,6 +377,8 @@ try:
 
         yield from load(stages["card-open"])
         m_blur = yield from wait_for(smeared)
+        if m_blur is None:
+            shot("m715-card-blurred.png")
         require(m_blur is not None, "the open-shutter card is drawn smeared within %g s" % POLL_TIMEOUT_S)
         check_band("blurred card", m_blur, scale, 2)
         check(m_blur["plateau"] > 0, "blurred card: full-strength values remain between the bands (%d px)" % m_blur["plateau"])
@@ -379,6 +395,8 @@ try:
         section("camera")
         yield from load(stages["plate-open"])
         m_plate = yield from wait_for(smeared)
+        if m_plate is None:
+            shot("m715-plate-camera-move.png")
         require(m_plate is not None, "the static plate is drawn smeared by the camera move within %g s" % POLL_TIMEOUT_S)
         check_band("camera move over the plate", m_plate, scale, 1)
         shot("m715-plate-camera-move.png")

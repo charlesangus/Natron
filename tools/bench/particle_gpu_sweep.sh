@@ -22,7 +22,8 @@
 # Every run's record, with config, build (before or after) and rep added, is appended to
 # <out-dir>/<preset>.jsonl; particle_gpu_table.py turns it into a table. Per-run outputs and logs
 # are under <out-dir>/runs/<config>/<build>-r<rep>, the device and CPU in <out-dir>/sweep-host.txt.
-# Each AppImage is extracted once into <out-dir>/apps/<build>.
+# Each AppImage is extracted once into BENCH_APPS_DIR/<build> (default .bench-apps beside the
+# output directory), so results stay small.
 #
 # Environment:
 #   BENCH_FRAMES   frames per run (default 48: two seconds at 24 fps)
@@ -163,7 +164,8 @@ BEFORE=$(realpath "$3")
 AFTER=${4:+$(realpath "$4")}
 
 CONFIGS=$(configs run "$PRESET") || exit 2
-mkdir -p "$OUT/runs" "$OUT/apps"
+APPS="${BENCH_APPS_DIR:-$(dirname "$(realpath "$OUT")")/.bench-apps}"
+mkdir -p "$OUT/runs" "$APPS"
 RESULTS="$OUT/$PRESET.jsonl"
 
 {
@@ -173,9 +175,9 @@ RESULTS="$OUT/$PRESET.jsonl"
 } > "$OUT/sweep-host.txt"
 configs list "$PRESET" | tee "$OUT/$PRESET.plan.txt"
 
-# Extracts AppImage $2 once into $OUT/apps/$1 and prints its AppRun.
+# Extracts AppImage $2 once into BENCH_APPS_DIR/$1 and prints its AppRun.
 extract() {
-    local dir="$OUT/apps/$1"
+    local dir="$APPS/$1"
     if [ ! -x "$dir/squashfs-root/AppRun" ]; then
         mkdir -p "$dir"
         chmod +x "$2" 2> /dev/null

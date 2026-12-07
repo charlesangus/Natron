@@ -88,7 +88,7 @@ Member of F43 - USD Asset Pipeline: branches off and merges into `feature/f43-us
 
 ## Phase 585.1: Library scan and sidecar
 
-- [ ] M585.P1.T1 — Filesystem scanner for gallery roots
+- [x] M585.P1.T1 — Filesystem scanner for gallery roots
   - files: `Engine/AssetGalleryScan.{h,cpp}` (new; the top-level Engine glob picks them up), `Tests/AssetGalleryScan_Test.cpp`, `Tests/CMakeLists.txt`
   - approach: `AssetGalleryScan::scanRoot(root, skipRoots, const std::atomic<bool>& cancelled, batchCallback) → ScanReport{errors}`. Each `AssetEntry` holds `{root, relPath, kind Component|File|VariantLayer, name, thumbnailPath, componentRelPath, mtime, size}`. Implement the recognition rules, symlink loop guard, hidden-folder skip, `_layerN` hiding, nested-root skip and canonical dedupe (`canonicalRoots(list)`) exactly as in Scope. No USD and no Qt GUI.
   - verify: `AssetGalleryScan_Test`:
@@ -102,7 +102,7 @@ Member of F43 - USD Asset Pipeline: branches off and merges into `feature/f43-us
     - `UnreadableSubfolderReported`;
     - `CancelStopsEarly` (callback count well below the 5000-folder total).
   - size: M
-- [ ] M585.P1.T2 — Shareable tags and stars sidecar
+- [x] M585.P1.T2 — Shareable tags and stars sidecar
   - files: `Engine/AssetGallerySidecar.{h,cpp}` (new), `Tests/AssetGallerySidecar_Test.cpp`, `Tests/CMakeLists.txt`
   - approach: `AssetGallerySidecar::load(root) → {map relPath → {star, tags}, error}`. `apply(root, Edit{relPaths, setStar?, addTags, removeTags}, &error)` re-reads the file, applies only the edit, keeps unknown keys and entries, and writes `natron-gallery.json` with `QSaveFile` and `QJsonDocument`. A malformed file or an unknown `format` refuses to write. A read-only root returns an error. Tags are trimmed, without duplicates, and sorted.
   - verify: `AssetGallerySidecar_Test`:
@@ -113,7 +113,7 @@ Member of F43 - USD Asset Pipeline: branches off and merges into `feature/f43-us
     - `ReadOnlyRootRefused`;
     - `MissingAssetEntriesKept`.
   - size: M
-- [ ] M585.P1.T3 — Asset Gallery Paths preference
+- [x] M585.P1.T3 — Asset Gallery Paths preference
   - files: `Engine/Settings.{h,cpp}`, `Tests/AssetGallerySettings_Test.cpp`, `Tests/CMakeLists.txt`
   - approach: Add the multi-path `KnobPath` `assetGalleryPaths` "Asset Gallery Paths" on the Projects page. Add `getAssetGalleryPaths`, `appendAssetGalleryPath` and `removeAssetGalleryPath`, persisted like `appendPythonGroupsPath` (`Engine/Settings.cpp:4466-4475`). The panel listens to `settingChanged(KnobI*)`.
   - verify: `AssetGallerySettings_Test`: `AppendRemoveRoundTrip`, `DuplicateRootNotAppended`, `SettingChangedEmitted`.

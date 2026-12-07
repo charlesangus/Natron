@@ -22,7 +22,7 @@ Last member of F41 - Native Geometry Scene Index. Prove the cutover: no flash fr
   - approach: add an env-gated per-present record of the fraction of background pixels, and which `paintGL` branch drew the frame. The script drags GeoTransform translate on a Box, GeoScatter count and GeoScatter pscale (inside a range where points don't merge), and fails on any presented frame whose coverage drops below the steady frames, or if the drag doesn't end on the final value.
   - verify: the script passes on the Feature build under Xvfb, and fails when a blank clear is forced (temporary local edit, not committed).
   - size: M
-- [ ] M626.P1.T2 — Native geometry viewer GUI regression set
+- [x] M626.P1.T2 — Native geometry viewer GUI regression set
   - files: new `Tests/gui/m626_geo_viewer_features.py`, the remote GUI check list
   - approach: one script covering prim, marquee and component pick, selection tint, display highlight, framing, prim handles, GeoDisplay guides, and a Storm → Cycles → Storm switch with native points visible in each.
   - verify: the script passes under Xvfb and in the remote GUI checks (`build.sh --gui`).
@@ -39,7 +39,7 @@ Last member of F41 - Native Geometry Scene Index. Prove the cutover: no flash fr
   - verify: the trivial scene reports well above 30 fps; `million_copy_orbit` after the cutover orbits at ≥30 fps on a cloud RTX 3090 (user target, 2026-11-30); numbers in `## Decisions`.
   - size: M
 
-- [ ] M626.P1.T5 — Publish dirtied locators so the bench can prove points-only steps
+- [x] M626.P1.T5 — Publish dirtied locators so the bench can prove points-only steps
   - files: `Engine/Nodes/Geometry/GeoSceneIndex.cpp` (dirty notices), `Gui/SceneViewport.cpp` (property publishing), `tools/bench/geo_viewer_drag_bench.py`
   - approach: count the dirty locators the native scene index sends, keyed by locator (e.g. `primvars/points`, `xform`, topology, other), cheaply enough to stay on in release, and publish the counts as a viewer property next to `natronGeoIndexAdded`; the bench reads them per step and reports whether points-only steps sent only `primvars/points`.
   - verify: a unit test that a points-only update of a served mesh dirties only `primvars/points`, and the bench table shows the locator counts.
@@ -51,3 +51,4 @@ Last member of F41 - Native Geometry Scene Index. Prove the cutover: no flash fr
 - 2026-11-26 — Perf bar (user): faster on heavy, never slower. An absolute fps target was rejected as a guess before measurement.
 - 2026-12-07 (natron-executor-4): no viewer property names the dirtied locators, so the bench could not show that points-only steps send only `primvars/points` dirties. Added T5 to publish locator counts.
 - 2026-12-07 (natron-executor-4): a translate that leaves the old bounds dirties `extent` along with `primvars/points`, and that is correct, since the extent changed. The gate's 'only `primvars/points` dirties' is read as points, or points plus extent, with no xform, topology or other dirties and no prim added or removed. The bench verdict and `natronGeoIndexDirtied` (pointsOnly, pointsAndExtent, xform, topology, other) report it that way.
+- 2026-12-07 (natron-executor-4): gate g2 (run 47758690645) passed its Test job, including T5's GeoSceneIndex dirty-count tests. GUI-only gate g3 (run 47764197229, g2's AppImage, scripts at bc48e550d5) passed both scripts: m626_geo_drag_coverage 25 checks, m626_geo_viewer_features 90. T1 still needs its negative check on a forced blank frame.

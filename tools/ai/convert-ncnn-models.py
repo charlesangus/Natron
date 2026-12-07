@@ -17,7 +17,8 @@ unpacks it with zipfile (nothing in it is ever executed), runs pnnx on every .on
                                           and the upstream LICENSE*/README* files
                                           plus any non-ONNX files the manifest lists (e.g. prompt_encoder.bin), unchanged
   <out>/ncnn/<package>/                   the same param/bin files, loose
-  <out>/src/<package>/                    the original .onnx and config.json (bench-inference.py reads these)
+  <out>/src/<package>/                    the original .onnx, config.json and the listed non-ONNX files
+                                          (bench-inference.py reads these)
   <out>/convert-report.json               per-file status, shapes, unsupported ops, pnnx log tail on failure
   <fragment-out>                          manifest entries for the converted models, for the ncnn backend
 
@@ -371,7 +372,7 @@ def main():
                 extra_names.add(Path(prompt_file).name)
         keep = [p for p in extracted if p.name == "config.json" or p.name in extra_names
                 or p.name.upper().startswith(("LICENSE", "README", "COPYING"))]
-        for p in onnx_files + [k for k in keep if k.name == "config.json"]:
+        for p in onnx_files + [k for k in keep if k.name == "config.json" or k.name in extra_names]:
             shutil.copyfile(p, src_dir / p.name)
 
         zip_members = []

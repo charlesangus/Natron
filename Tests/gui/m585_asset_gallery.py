@@ -16,6 +16,12 @@ Checks:
     mixed selection) tags it; natron-gallery.json holds the edits, the Starred and Tags filters show
     them, an outside tag edit appears unasked, and a read-only library refuses with a message;
   - an asset drags out as its absolute path, and its tooltip shows that path;
+  - dropping the chair on the node graph of a saved project makes one USDReference at the drop,
+    named chair with prim /chair and File [Project]/library/assets/chair/chair.usd, whose scene
+    holds the component's /chair prim;
+  - dropping two assets makes two nodes side by side, and one undo removes both;
+  - dropping a variant layer references its variants/ file;
+  - double-clicking an asset makes a USDReference connected to the selected node;
   - the grid at 48, 128 and 512 px and the list view; long names do not widen the cells;
   - at 320x240 the panel folds its filters into one menu and every toolbar widget fits.
 
@@ -46,17 +52,19 @@ THUMB_LOADING = 0
 THUMB_READY = 1
 CHAIR_COLOUR = (160, 110, 60)
 TABLE_COLOUR = (90, 90, 110)
+REFERENCE_ID = "USDReference"
 
 
 try:
     from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
-    from PySide6.QtGui import QAction, QColor, QImage, QMouseEvent
-    from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QDialogButtonBox, QLabel, QLineEdit, QListView, QSlider, QToolButton, QWidget
+    from PySide6.QtGui import QAction, QColor, QDragEnterEvent, QDropEvent, QImage, QMouseEvent
+    from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialogButtonBox, QLabel, QLineEdit, QListView, QMainWindow,
+                                   QSlider, QToolButton, QWidget)
     from PySide6.QtCore import QItemSelectionModel
 
     import NatronEngine
 
-    from guitest import OUT, check, finish, menu_of, report, require, run, section, shot, widgets_of
+    from guitest import OUT, check, class_name, finish, menu_of, report, require, run, section, shot, widgets_of
 
     work = os.path.join(OUT, "work", "m585-%d" % int(time.time() * 1000))
     library = os.path.join(work, "library")
@@ -486,6 +494,171 @@ try:
         view().setCurrentIndex(index)
         shot("m585-10-selected.png")
 
+    def main_window():
+        for w in QApplication.topLevelWidgets():
+            if isinstance(w, QMainWindow) and w.isVisible() and class_name(w) == "Gui":
+                return hold(w)
+        return None
+
+    def root_graph():
+        graphs = [w for w in widgets_of("NodeGraph") if w.isVisible()]
+        return hold(graphs[0]) if graphs else None
+
+    def references():
+        return dict((n.getScriptName(), n) for n in app.getChildren() if n.getPluginID() == REFERENCE_ID)
+
+    def created_since(before):
+        now = references()
+        return [now[name] for name in sorted(now) if name not in before]
+
+    def edit_menu_action(prefix):
+        win = main_window()
+        if win is None or win.menuBar() is None:
+            return None
+        for act in win.menuBar().actions():
+            menu = menu_of(hold(act))
+            if menu is not None and act.text().replace("&", "").lower().startswith("edit"):
+                for a in menu.actions():
+                    if a.text().replace("&", "").lower().startswith(prefix):
+                        return hold(a)
+        return None
+
+    def drop_assets(names, fx=0.5, fy=0.5):
+        """Drops the named assets' drag data on the node graph at (fx, fy) of its size and returns
+        the drop's scene position. Qt 6 delivers a drop only to the widget the drag entered, so the
+        drop is preceded by its enter."""
+        win = main_window()
+        graph = root_graph()
+        require(win is not None and graph is not None, "the main window and its node graph are up")
+        indexes = [row_of(name) for name in names]
+        require(all(i is not None for i in indexes), "%r are listed" % (names,))
+        mime = hold(proxy().mimeData(indexes))
+        local = QPoint(int(graph.width() * fx), int(graph.height() * fy))
+        at = QPointF(win.mapFromGlobal(graph.mapToGlobal(local)))
+        scene = graph.mapToScene(local)
+        QApplication.sendEvent(win, QDragEnterEvent(at.toPoint(), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+        QApplication.sendEvent(win, QDropEvent(at, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+        yield ("sleep", SETTLE_MS)
+        return scene
+
+    def double_click(name):
+        index = row_of(name)
+        require(index is not None, "%s is listed" % name)
+        view().scrollTo(index)
+        yield ("sleep", SETTLE_MS)
+        centre = view().visualRect(index).center()
+        viewport = view().viewport()
+        local = QPointF(centre)
+        glob = QPointF(viewport.mapToGlobal(centre))
+        for kind, buttons in ((QEvent.MouseButtonPress, Qt.LeftButton), (QEvent.MouseButtonRelease, Qt.NoButton),
+                              (QEvent.MouseButtonDblClick, Qt.LeftButton), (QEvent.MouseButtonRelease, Qt.NoButton)):
+            event = hold(QMouseEvent(kind, local, glob, Qt.LeftButton, buttons, Qt.NoModifier))
+            QApplication.sendEvent(viewport, event)
+        yield ("sleep", SETTLE_MS)
+
+    def scene_section(node):
+        try:
+            from pxr import Usd
+        except ImportError:
+            check(False, "pxr imports in the GUI's Python")
+            return
+        writer = app.createNode("USDWrite")
+        require(writer is not None, "create USDWrite")
+        writer.setPosition(node.getPosition()[0], node.getPosition()[1] + 150)
+        writer.connectInput(0, node)
+        out = os.path.join(work, "m585-scene.usda")
+        writer.getParam("filename").setValue(out)
+        app.renderBlocking(writer, 1, 1)
+        ok = os.path.isfile(out)
+        check(ok, "the dropped chair's scene writes out: %r" % (writer.getPersistentMessage() or ""))
+        if ok:
+            stage = Usd.Stage.Open(out)
+            prim = stage.GetPrimAtPath("/chair") if stage else None
+            check(prim is not None and prim.IsValid(), "the scene holds the component's /chair prim")
+            if prim is not None and prim.IsValid():
+                kind = Usd.ModelAPI(prim).GetKind()
+                check(kind == "component", "/chair keeps its component kind: %r" % kind)
+        writer.destroy()
+        yield ("sleep", SETTLE_MS)
+
+    def graph_section():
+        section("graph")
+        project = os.path.join(os.path.realpath(work), "m585.ntpz")
+        require(app.saveProjectAs(project), "save the project as " + project)
+        project_root = os.path.dirname(project)
+        assets = os.path.join(os.path.realpath(library), "assets")
+        expected_file = "[Project]/" + os.path.relpath(os.path.join(assets, "chair", "chair.usd"), project_root)
+
+        app.clearSelection()
+        before = references()
+        scene = yield from drop_assets(["chair"], 0.3, 0.4)
+        made = created_since(before)
+        check(len(made) == 1, "dropping the chair makes one USDReference: %r" % [n.getScriptName() for n in made])
+        require(made, "the chair drop made a node")
+        chair = made[0]
+        check(chair.getScriptName() == "chair", "it is named after the asset: %r" % chair.getScriptName())
+        file_value = chair.getParam("file").getValue()
+        check(file_value == expected_file, "its File is %r: %r" % (expected_file, file_value))
+        prim_path = chair.getParam("primPath").getValue()
+        check(prim_path == "/chair", "its prim is /chair: %r" % prim_path)
+        x, y = chair.getPosition()
+        check(abs(x - scene.x()) < 50 and abs(y - scene.y()) < 50,
+              "it sits at the drop (%.0f, %.0f), not elsewhere (%.0f, %.0f)" % (scene.x(), scene.y(), x, y))
+        check(chair.getInput(0) is None, "a dropped node is not connected")
+        shot("m585-16-drop.png")
+        yield from scene_section(chair)
+
+        app.clearSelection()
+        before = references()
+        yield from drop_assets(["chair", "table"], 0.3, 0.7)
+        made = created_since(before)
+        check(len(made) == 2, "dropping two assets makes two nodes: %r" % [n.getScriptName() for n in made])
+        if len(made) == 2:
+            ys = [n.getPosition()[1] for n in made]
+            xs = sorted(n.getPosition()[0] for n in made)
+            check(abs(ys[0] - ys[1]) < 1 and xs[1] > xs[0], "they sit side by side: %r" % [n.getPosition() for n in made])
+        shot("m585-17-drop-two.png")
+        undo = edit_menu_action("undo")
+        require(undo is not None, "the Edit menu has Undo")
+        undo.trigger()
+        yield ("sleep", SETTLE_MS)
+        check(sorted(references()) == sorted(before), "one undo removes both: %r" % sorted(references()))
+        shot("m585-18-drop-undone.png")
+
+        kind_button = child(QToolButton, "assetGalleryKind")
+        layers = menu_action(kind_button, "Variant Layers")
+        require(layers is not None, "the Kind menu has Variant Layers")
+        layers.setChecked(True)
+        ok = yield from wait_count(len(shown_files) + len(variant_layers))
+        require(ok, "the variant layers are listed: %r" % shown_names())
+        app.clearSelection()
+        before = references()
+        yield from drop_assets([variant_layers[0]], 0.6, 0.4)
+        made = created_since(before)
+        check(len(made) == 1, "dropping a variant layer makes one node: %r" % [n.getScriptName() for n in made])
+        if made:
+            expected_variant = "[Project]/" + os.path.relpath(os.path.join(assets, "chair", "variants", "chair_oak.usd"), project_root)
+            value = made[0].getParam("file").getValue()
+            check(value == expected_variant, "it references %r: %r" % (expected_variant, value))
+            check(made[0].getScriptName() == "chair_oak", "it is named after the layer: %r" % made[0].getScriptName())
+        shot("m585-19-drop-variant.png")
+        layers.setChecked(False)
+        yield from wait_count(len(shown_files))
+
+        app.selectNode(chair, True)
+        yield ("sleep", SETTLE_MS)
+        before = references()
+        yield from double_click("table")
+        made = created_since(before)
+        check(len(made) == 1, "double-clicking the table makes one node: %r" % [n.getScriptName() for n in made])
+        if made:
+            source = made[0].getInput(0)
+            check(source is not None and source.getScriptName() == "chair",
+                  "it is connected to the selected chair: %r" % (source.getScriptName() if source is not None else None))
+            check(made[0].getParam("file").getValue().endswith("assets/table/table.usd"), "it references the table")
+        shot("m585-20-double-click.png")
+        app.clearSelection()
+
     def cell_width(m, name):
         for r in range(m.rowCount()):
             if m.data(m.index(r, 0), Qt.DisplayRole) == name:
@@ -606,6 +779,7 @@ try:
         yield from live_section()
         yield from edit_section()
         yield from drag_section()
+        yield from graph_section()
         yield from grid_section()
         yield from small_section(split_name)
         set_roots([])

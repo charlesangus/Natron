@@ -33,6 +33,7 @@
 #include <QDir>
 #include <QFile>
 #include <QImage>
+#include <QImageReader>
 #include <QSignalSpy>
 #include <QString>
 #include <QStringList>
@@ -143,6 +144,33 @@ TEST(AssetGalleryThumbnails, BrokenPngGivesBrokenStateAndReason)
     const AssetGalleryThumbnails::Lookup c = loadOne(thumbnails, dir.filePath(QStringLiteral("missing.png")), 1, 128);
     EXPECT_EQ(AssetGalleryThumbnails::eStateBroken, c.state);
     EXPECT_FALSE(c.error.isEmpty());
+}
+
+TEST(AssetGalleryThumbnails, LargeThumbnailDecodesScaled)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    QImage image(9000, 9000, QImage::Format_Grayscale8);
+    image.fill(150);
+    const QString path = dir.filePath(QStringLiteral("large.png"));
+    ASSERT_TRUE(image.save(path));
+    image = QImage();
+
+    QImageReader header(path);
+    EXPECT_TRUE(AssetGalleryThumbnails::exceedsReaderAllocationLimit(header.size(), header.imageFormat()));
+    EXPECT_FALSE(AssetGalleryThumbnails::exceedsReaderAllocationLimit(QSize(600, 300), QImage::Format_RGB32));
+
+    AssetGalleryThumbnails thumbnails;
+    const AssetGalleryThumbnails::Lookup large = loadOne(thumbnails, path, 1, 128);
+    ASSERT_EQ(AssetGalleryThumbnails::eStateReady, large.state);
+    EXPECT_TRUE(large.error.isEmpty());
+    EXPECT_EQ(128, large.pixmap.width());
+    EXPECT_EQ(128, large.pixmap.height());
+    const QColor centre = centreColour(large.pixmap);
+    EXPECT_EQ(150, centre.red());
+    EXPECT_EQ(150, centre.green());
+    EXPECT_EQ(150, centre.blue());
+    EXPECT_EQ(255, centre.alpha());
 }
 
 TEST(AssetGalleryThumbnails, MtimeChangeReloads)

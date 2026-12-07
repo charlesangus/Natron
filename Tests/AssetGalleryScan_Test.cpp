@@ -28,6 +28,7 @@
 #include <atomic>
 #include <initializer_list>
 #include <iostream>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -436,4 +437,59 @@ TEST(AssetGalleryScan, CancelStopsEarly)
     EXPECT_EQ(3, callbacks);
     EXPECT_EQ(3u, received);
     EXPECT_LT(report.dirsVisited, static_cast<std::size_t>(folderCount / 100));
+}
+
+TEST(AssetGalleryScan, FileKnobValueUsesProjectPath)
+{
+    std::map<std::string, std::string> variables;
+    variables[NATRON_PROJECT_ENV_VAR_NAME] = "/work/show";
+    variables["OCIO"] = "/opt/ocio";
+
+    EXPECT_EQ(QString::fromUtf8("[Project]/library/assets/chair/chair.usd"),
+              AssetGalleryScan::fileKnobValue(variables, QString::fromUtf8("/work/show/library/assets/chair/chair.usd")));
+    EXPECT_EQ(QString::fromUtf8("[Project]/library/Möbel/stühl.usd"),
+              AssetGalleryScan::fileKnobValue(variables, QString::fromUtf8("/work/show/library/Möbel/stühl.usd")));
+    EXPECT_EQ(QString::fromUtf8("/work/showreel/chair.usd"),
+              AssetGalleryScan::fileKnobValue(variables, QString::fromUtf8("/work/showreel/chair.usd")));
+}
+
+TEST(AssetGalleryScan, FileKnobValueAbsoluteWithoutProject)
+{
+    const QString path = QString::fromUtf8("/library/assets/chair/chair.usd");
+
+    EXPECT_EQ(path, AssetGalleryScan::fileKnobValue(std::map<std::string, std::string>(), path));
+    EXPECT_EQ(path, AssetGalleryScan::fileKnobValue(ProjectPtr(), path));
+
+    std::map<std::string, std::string> variables;
+    variables["OCIO"] = "/opt/ocio";
+    EXPECT_EQ(path, AssetGalleryScan::fileKnobValue(variables, path));
+}
+
+TEST(AssetGalleryScan, FileKnobValueLongestPathVariableWins)
+{
+    std::map<std::string, std::string> variables;
+    variables[NATRON_PROJECT_ENV_VAR_NAME] = "/show";
+    variables["Library"] = "/show/library";
+
+    EXPECT_EQ(QString::fromUtf8("[Library]/assets/chair/chair.usd"),
+              AssetGalleryScan::fileKnobValue(variables, QString::fromUtf8("/show/library/assets/chair/chair.usd")));
+    EXPECT_EQ(QString::fromUtf8("[Project]/sets/set.usda"),
+              AssetGalleryScan::fileKnobValue(variables, QString::fromUtf8("/show/sets/set.usda")));
+    EXPECT_EQ(QString::fromUtf8("[Project]/library2/rock.usdc"),
+              AssetGalleryScan::fileKnobValue(variables, QString::fromUtf8("/show/library2/rock.usdc")));
+}
+
+TEST(AssetGalleryScan, NodeNameForAssetSanitises)
+{
+    const auto name = [](const char* text) { return AssetGalleryScan::nodeNameForAsset(QString::fromUtf8(text)).toStdString(); };
+
+    EXPECT_EQ("chair", name("chair"));
+    EXPECT_EQ("chair_oak", name("chair_oak"));
+    EXPECT_EQ("my_chair_v2_1", name("my chair-v2.1"));
+    EXPECT_EQ("p3d_rock", name("3d_rock"));
+    EXPECT_EQ("Stuhl_Mobel", name("Stühl Möbel"));
+    EXPECT_EQ("chair", name("__chair__"));
+    EXPECT_EQ("class_", name("class"));
+    EXPECT_EQ("Asset", name("椅子"));
+    EXPECT_EQ("Asset", name(""));
 }

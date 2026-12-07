@@ -34,9 +34,11 @@
 #include <utility>
 
 #include <QtCore/QObject>
+#include <QtCore/QSize>
 #include <QtCore/QString>
 #include <QtCore/QStringList>
 #include <QtCore/QThreadPool>
+#include <QtGui/QImage>
 #include <QtGui/QPixmap>
 
 NATRON_NAMESPACE_ENTER
@@ -87,6 +89,11 @@ public:
 
     // The smallest size bucket (a power of two, at least 64) that holds iconSize.
     static int bucketFor(int iconSize);
+
+    // Whether QImageReader would refuse a full-size decode of an image this size under its
+    // process-wide allocation limit; such images are decoded and scaled by OpenImageIO instead.
+    // At least 4 bytes per pixel are counted because the reader may expand narrower formats.
+    static bool exceedsReaderAllocationLimit(const QSize& size, QImage::Format format);
 
     // A neutral placeholder drawn in code, cached per bucket. Not thread-safe: GUI thread only.
     QPixmap placeholder(PlaceholderEnum kind, int bucket);

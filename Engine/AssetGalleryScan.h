@@ -30,6 +30,8 @@
 #include <atomic>
 #include <cstddef>
 #include <functional>
+#include <map>
+#include <string>
 #include <vector>
 
 // clang-format off
@@ -39,6 +41,8 @@ CLANG_DIAG_OFF(deprecated-declarations)
 #include <QtGlobal>
 CLANG_DIAG_ON(deprecated-declarations)
 // clang-format on
+
+#include "Engine/EngineFwd.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -114,6 +118,29 @@ ScanReport scanRoot(const QString& root,
                     const BatchCallback& onBatch,
                     std::size_t batchSize = 200,
                     int batchIntervalMs = 50);
+
+/**
+ * @brief How a File knob spells absPath: through the longest of pathVariables (name to absolute
+ * folder, as Project::getPathVariableTargets() gives them) whose folder holds it, as
+ * "[Name]/rest", else absPath itself.
+ *
+ * Unlike Project::simplifyPath(), a variable only applies to paths inside its folder: "/a/proj"
+ * does not turn "/a/project2/x.usd" into "[Project]ect2/x.usd".
+ */
+QString fileKnobValue(const std::map<std::string, std::string>& pathVariables,
+                      const QString& absPath);
+
+// fileKnobValue() with the project's path variables; absPath itself without a project, or while
+// an unsaved project leaves [Project] empty.
+QString fileKnobValue(const ProjectPtr& project,
+                      const QString& absPath);
+
+/**
+ * @brief A node script name for an asset called name: ASCII letters, digits and single
+ * underscores, accents dropped from accented letters, a 'p' before a leading digit and an
+ * underscore after a Python keyword. "Asset" when nothing is left.
+ */
+QString nodeNameForAsset(const QString& name);
 
 } // namespace AssetGalleryScan
 

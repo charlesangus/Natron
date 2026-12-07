@@ -24,9 +24,11 @@
 
 #include "Gui/AssetGalleryPanel.h"
 
+#include <algorithm>
 #include <functional>
 #include <list>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -36,8 +38,12 @@
 #include <QtCore/QFileInfo>
 #include <QtCore/QSettings>
 #include <QtCore/QTimer>
+#include <QtCore/QUrl>
 #include <QtGui/QAction>
 #include <QtGui/QActionGroup>
+#include <QtGui/QClipboard>
+#include <QtGui/QDesktopServices>
+#include <QtGui/QGuiApplication>
 #include <QtGui/QKeyEvent>
 #include <QtGui/QKeySequence>
 #include <QtGui/QMouseEvent>
@@ -62,6 +68,7 @@
 #include "Engine/AssetGallerySidecar.h"
 #include "Engine/Knob.h"
 #include "Engine/Settings.h"
+#include "Gui/AssetGalleryCreate.h"
 #include "Gui/AssetGalleryDelegate.h"
 #include "Gui/AssetGalleryModel.h"
 #include "Gui/AssetGalleryScanner.h"
@@ -134,6 +141,9 @@ struct AssetGalleryPanel::Implementation {
     QLabel* message = nullptr;
     QAction* starAction = nullptr;
     QAction* editTagsAction = nullptr;
+    QAction* createAction = nullptr;
+    QAction* copyPathAction = nullptr;
+    QAction* openFolderAction = nullptr;
 
     QTimer publishTimer;
     QTimer messageTimer;
@@ -165,6 +175,8 @@ struct AssetGalleryPanel::Implementation {
     void saveState() const;
     void restoreState();
     std::vector<int> selectedRows(const QModelIndex& extra = QModelIndex()) const;
+    QStringList selectedPaths(const QModelIndex& extra = QModelIndex()) const;
+    void createReferences(const QStringList& paths);
     bool allStarred(const std::vector<int>& rows) const;
     void updateEditActions();
     void toggleStar(const std::vector<int>& rows, bool starred);
@@ -383,8 +395,36 @@ AssetGalleryPanel::Implementation::buildBody()
     editTagsAction = new QAction(QObject::tr("Edit Tags…"), panel);
     editTagsAction->setObjectName(str("assetGalleryEditTagsAction"));
     editTagsAction->setToolTip(QObject::tr("Adds or removes tags on the selected assets."));
+    createAction = new QAction(QObject::tr("Create USDReference"), panel);
+    createAction->setObjectName(str("assetGalleryCreateAction"));
+    createAction->setToolTip(QObject::tr("Creates a USDReference node for each selected asset in the active node graph, "
+                                         "connected to its selected node. Double-click or Enter does the same."));
+    copyPathAction = new QAction(QObject::tr("Copy Path"), panel);
+    copyPathAction->setObjectName(str("assetGalleryCopyPathAction"));
+    copyPathAction->setToolTip(QObject::tr("Copies the absolute paths of the selected assets, one per line."));
+    openFolderAction = new QAction(QObject::tr("Open Containing Folder"), panel);
+    openFolderAction->setObjectName(str("assetGalleryOpenFolderAction"));
+    openFolderAction->setToolTip(QObject::tr("Opens the folder holding the current asset in the file manager."));
     panel->addAction(starAction);
     panel->addAction(editTagsAction);
+    QObject::connect(createAction, &QAction::triggered, panel, [this]() { createReferences(selectedPaths()); });
+    QObject::connect(copyPathAction, &QAction::triggered, panel, [this]() {
+        const QStringList paths = selectedPaths();
+        if (!paths.isEmpty()) {
+            QGuiApplication::clipboard()->setText(paths.join(QLatin1Char('\n')));
+        }
+    });
+    QObject::connect(openFolderAction, &QAction::triggered, panel, [this]() {
+        const QModelIndex current = view->currentIndex();
+        const QStringList paths = selectedPaths(view->selectionModel()->isSelected(current) ? current : QModelIndex());
+        if (!paths.isEmpty()) {
+            QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(paths.front()).absolutePath()));
+        }
+    });
+    // activated is a double-click or Enter, following the platform's item view convention.
+    QObject::connect(view, &QAbstractItemView::activated, panel, [this](const QModelIndex& index) {
+        createReferences(selectedPaths(view->selectionModel()->isSelected(index) ? QModelIndex() : index));
+    });
     view->setContextMenuPolicy(Qt::CustomContextMenu);
     QObject::connect(starAction, &QAction::triggered, panel, [this]() {
         const std::vector<int> rows = selectedRows();
@@ -433,6 +473,40 @@ AssetGalleryPanel::Implementation::selectedRows(const QModelIndex& extra) const
     return rows;
 }
 
+QStringList
+AssetGalleryPanel::Implementation::selectedPaths(const QModelIndex& extra) const
+{
+    QModelIndexList indexes;
+    if (extra.isValid()) {
+        indexes.push_back(extra);
+    } else {
+        indexes = view->selectionModel()->selectedIndexes();
+        std::sort(indexes.begin(), indexes.end(), [](const QModelIndex& a, const QModelIndex& b) { return a.row() < b.row(); });
+    }
+    QStringList paths;
+    for (const QModelIndex& index : indexes) {
+        const int row = filter->mapToSource(index).row();
+        if (row >= 0) {
+            paths.push_back(model->absPathAt(row));
+        }
+    }
+
+    return paths;
+}
+
+void
+AssetGalleryPanel::Implementation::createReferences(const QStringList& paths)
+{
+    if (!gui || paths.isEmpty()) {
+        return;
+    }
+    NodeGraph* graph = gui->getLastSelectedGraph();
+    if (!graph) {
+        graph = gui->getNodeGraph();
+    }
+    AssetGalleryCreate::createReferences(gui, paths, graph, std::nullopt);
+}
+
 bool
 AssetGalleryPanel::Implementation::allStarred(const std::vector<int>& rows) const
 {
@@ -452,6 +526,9 @@ AssetGalleryPanel::Implementation::updateEditActions()
     starAction->setText(allStarred(rows) ? QObject::tr("Unstar") : QObject::tr("Star"));
     starAction->setEnabled(!rows.empty());
     editTagsAction->setEnabled(!rows.empty());
+    createAction->setEnabled(!rows.empty());
+    copyPathAction->setEnabled(!rows.empty());
+    openFolderAction->setEnabled(!rows.empty());
 }
 
 void
@@ -551,8 +628,13 @@ AssetGalleryPanel::Implementation::showContextMenu(const QPoint& pos)
     updateEditActions();
     QMenu menu(panel);
     menu.setObjectName(str("assetGalleryContextMenu"));
+    menu.addAction(createAction);
+    menu.addSeparator();
     menu.addAction(starAction);
     menu.addAction(editTagsAction);
+    menu.addSeparator();
+    menu.addAction(copyPathAction);
+    menu.addAction(openFolderAction);
     menu.exec(view->viewport()->mapToGlobal(pos));
 }
 

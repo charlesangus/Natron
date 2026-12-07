@@ -25,8 +25,11 @@
 #include "Gui/AssetGalleryThumbnails.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <functional>
+#include <memory>
 #include <utility>
+#include <vector>
 
 #include <QtCore/QMetaObject>
 #include <QtCore/QRunnable>
@@ -37,6 +40,9 @@
 #include <QtGui/QPainter>
 #include <QtGui/QPen>
 #include <QtGui/QPolygonF>
+#include <QtGui/QTransform>
+
+#include <OpenImageIO/imageio.h>
 
 NATRON_NAMESPACE_ENTER
 
@@ -46,6 +52,123 @@ const int kMinBucket = 64;
 
 // What a broken entry is charged against the budget, so a folder of broken files is still bounded.
 const qint64 kBrokenCost = 512;
+
+QImage
+applyOrientation(const QImage& image,
+                 int orientation)
+{
+    switch (orientation) {
+    case 2:
+        return image.mirrored(true, false);
+    case 3:
+        return image.transformed(QTransform().rotate(180));
+    case 4:
+        return image.mirrored(false, true);
+    case 5:
+        return image.transformed(QTransform().rotate(90)).mirrored(true, false);
+    case 6:
+        return image.transformed(QTransform().rotate(90));
+    case 7:
+        return image.transformed(QTransform().rotate(90)).mirrored(false, true);
+    case 8:
+        return image.transformed(QTransform().rotate(270));
+    default:
+        return image;
+    }
+}
+
+// Streams the file a band of scanlines at a time and box-averages it into a bucket-sized image,
+// so memory stays at one band however large the source is. OpenImageIO hands back premultiplied
+// alpha.
+QImage
+decodeScaledWithOiio(const QString& path,
+                     int bucket,
+                     const std::function<bool()>& cancelled,
+                     QString* error)
+{
+    std::unique_ptr<OIIO::ImageInput> input = OIIO::ImageInput::open(path.toStdString());
+    if (!input) {
+        *error = QString::fromStdString(OIIO::geterror());
+
+        return QImage();
+    }
+    const OIIO::ImageSpec spec = input->spec();
+    const int width = spec.width;
+    const int height = spec.height;
+    const int channels = std::min(spec.nchannels, 4);
+    if ((width <= 0) || (height <= 0) || (channels <= 0)) {
+        *error = QObject::tr("The image has no pixels.");
+
+        return QImage();
+    }
+    const QSize target = QSize(width, height).scaled(std::min(bucket, width), std::min(bucket, height), Qt::KeepAspectRatio).expandedTo(QSize(1, 1));
+    const int targetWidth = target.width();
+    const int targetHeight = target.height();
+
+    std::vector<int> column(width);
+    for (int x = 0; x < width; ++x) {
+        column[x] = static_cast<int>((static_cast<std::int64_t>(x) * targetWidth) / width);
+    }
+    QImage image(target, QImage::Format_RGBA8888_Premultiplied);
+    std::vector<std::uint64_t> sums(static_cast<std::size_t>(targetWidth) * 4);
+    std::vector<std::uint64_t> counts(targetWidth);
+    int targetRow = 0;
+    const auto flush = [&]() {
+        uchar* line = image.scanLine(targetRow);
+        for (int x = 0; x < targetWidth; ++x) {
+            const std::uint64_t n = std::max<std::uint64_t>(counts[x], 1);
+            for (int c = 0; c < 4; ++c) {
+                line[x * 4 + c] = static_cast<uchar>((sums[x * 4 + c] + n / 2) / n);
+            }
+        }
+        std::fill(sums.begin(), sums.end(), 0);
+        std::fill(counts.begin(), counts.end(), 0);
+    };
+
+    const int band = 64;
+    std::vector<unsigned char> pixels(static_cast<std::size_t>(width) * channels * band);
+    for (int y0 = 0; y0 < height; y0 += band) {
+        if (cancelled()) {
+            return QImage();
+        }
+        const int rows = std::min(band, height - y0);
+        if (!input->read_scanlines(0, 0, spec.y + y0, spec.y + y0 + rows, 0, 0, channels, OIIO::TypeDesc::UINT8, pixels.data())) {
+            *error = QString::fromStdString(input->geterror());
+            if (error->isEmpty()) {
+                *error = QObject::tr("The image could not be read.");
+            }
+
+            return QImage();
+        }
+        for (int r = 0; r < rows; ++r) {
+            const int row = static_cast<int>((static_cast<std::int64_t>(y0 + r) * targetHeight) / height);
+            if (row != targetRow) {
+                flush();
+                targetRow = row;
+            }
+            const unsigned char* source = pixels.data() + static_cast<std::size_t>(r) * width * channels;
+            for (int x = 0; x < width; ++x) {
+                const unsigned char* p = source + static_cast<std::size_t>(x) * channels;
+                std::uint64_t* sum = sums.data() + static_cast<std::size_t>(column[x]) * 4;
+                if (channels <= 2) {
+                    sum[0] += p[0];
+                    sum[1] += p[0];
+                    sum[2] += p[0];
+                    sum[3] += (channels == 2) ? p[1] : 255;
+                } else {
+                    sum[0] += p[0];
+                    sum[1] += p[1];
+                    sum[2] += p[2];
+                    sum[3] += (channels == 4) ? p[3] : 255;
+                }
+                ++counts[column[x]];
+            }
+        }
+    }
+    flush();
+
+    return applyOrientation(image, spec.get_int_attribute("Orientation", 1));
+}
 
 class DecodeJob
     : public QRunnable {
@@ -72,11 +195,20 @@ public:
         QImageReader reader(_path);
         reader.setAutoTransform(true);
         const QSize full = reader.size();
+        QString error;
+        if (full.isValid() && AssetGalleryThumbnails::exceedsReaderAllocationLimit(full, reader.imageFormat())) {
+            QImage image = decodeScaledWithOiio(_path, _bucket, [this]() { return _generation->load() != _jobGeneration; }, &error);
+            if (image.isNull() && error.isEmpty()) {
+                return;
+            }
+            _done(image.isNull() ? image : image.convertToFormat(QImage::Format_ARGB32_Premultiplied), error);
+
+            return;
+        }
         if (full.isValid() && ((full.width() > _bucket) || (full.height() > _bucket))) {
             reader.setScaledSize(full.scaled(_bucket, _bucket, Qt::KeepAspectRatio));
         }
         QImage image = reader.read();
-        QString error;
         if (image.isNull()) {
             error = reader.errorString();
             if (error.isEmpty()) {
@@ -161,6 +293,20 @@ AssetGalleryThumbnails::~AssetGalleryThumbnails()
     ++_generation;
     _pool.clear();
     _pool.waitForDone();
+}
+
+bool
+AssetGalleryThumbnails::exceedsReaderAllocationLimit(const QSize& size,
+                                                     QImage::Format format)
+{
+    const int limitMegabytes = QImageReader::allocationLimit();
+    if ((limitMegabytes <= 0) || size.isEmpty()) {
+        return false;
+    }
+    const int bitsPerPixel = (format == QImage::Format_Invalid) ? 32 : QImage::toPixelFormat(format).bitsPerPixel();
+    const qint64 bytesPerPixel = std::max<qint64>(4, (bitsPerPixel + 7) / 8);
+
+    return (static_cast<qint64>(size.width()) * size.height() * bytesPerPixel) > (static_cast<qint64>(limitMegabytes) * 1024 * 1024);
 }
 
 int

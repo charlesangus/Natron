@@ -39,6 +39,8 @@ CLANG_DIAG_OFF(deprecated-declarations)
 CLANG_DIAG_ON(deprecated-declarations)
 // clang-format on
 
+#include "Engine/Project.h"
+
 NATRON_NAMESPACE_ENTER
 
 namespace AssetGalleryScan {
@@ -435,6 +437,81 @@ scanRoot(const QString& root,
 
     return report;
 } // scanRoot
+
+QString
+fileKnobValue(const std::map<std::string, std::string>& pathVariables,
+              const QString& absPath)
+{
+    const std::string path = QDir::cleanPath(absPath).toStdString();
+    std::map<std::string, std::string> holding;
+    for (const auto& variable : pathVariables) {
+        const std::string& folder = variable.second;
+        if (folder.empty() || (path.compare(0, folder.size(), folder) != 0)) {
+            continue;
+        }
+        if ((path.size() == folder.size()) || (folder.back() == '/') || (path[folder.size()] == '/')) {
+            holding.insert(variable);
+        }
+    }
+    std::string value = path;
+    Project::findReplaceVariable(holding, value);
+
+    return QString::fromStdString(value);
+}
+
+QString
+fileKnobValue(const ProjectPtr& project,
+              const QString& absPath)
+{
+    std::map<std::string, std::string> pathVariables;
+    if (project) {
+        project->getPathVariableTargets(pathVariables);
+    }
+
+    return fileKnobValue(pathVariables, absPath);
+}
+
+QString
+nodeNameForAsset(const QString& name)
+{
+    static const char* const keywords[] = {
+        "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue",
+        "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import", "in",
+        "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while", "with", "yield"
+    };
+
+    QString out;
+    bool separate = false;
+    for (const QChar c : name.normalized(QString::NormalizationForm_KD)) {
+        if (c.category() == QChar::Mark_NonSpacing) {
+            continue;
+        }
+        const char16_t u = c.unicode();
+        const bool letter = ((u >= u'a') && (u <= u'z')) || ((u >= u'A') && (u <= u'Z'));
+        const bool digit = (u >= u'0') && (u <= u'9');
+        if (!letter && !digit) {
+            separate = true;
+            continue;
+        }
+        if (out.isEmpty() && digit) {
+            out += QLatin1Char('p');
+        } else if (separate && !out.isEmpty()) {
+            out += QLatin1Char('_');
+        }
+        separate = false;
+        out += c;
+    }
+    if (out.isEmpty()) {
+        return QStringLiteral("Asset");
+    }
+    for (const char* keyword : keywords) {
+        if (out == QLatin1String(keyword)) {
+            return out + QLatin1Char('_');
+        }
+    }
+
+    return out;
+}
 
 } // namespace AssetGalleryScan
 

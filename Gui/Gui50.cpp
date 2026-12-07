@@ -75,6 +75,8 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Engine/ViewerInstance.h"
 
 #include "Gui/ActionShortcuts.h"
+#include "Gui/AssetGalleryCreate.h"
+#include "Gui/AssetGalleryModel.h"
 #include "Gui/ColorTrackballGlobalMode.h"
 #include "Gui/ColorTrackballTarget.h"
 #include "Gui/ComboBox.h"
@@ -1234,26 +1236,21 @@ Gui::fileSequencesFromUrls(const QList<QUrl>& urls,
 void
 Gui::dragEnterEvent(QDragEnterEvent* e)
 {
-
-    if ( !e->mimeData()->hasUrls() ) {
+    if (!e->mimeData()->hasFormat(AssetGalleryModel::assetsMimeType()) && !e->mimeData()->hasUrls()) {
         return;
     }
 
     e->acceptProposedAction();
-
 }
 
 void
 Gui::dragMoveEvent(QDragMoveEvent* e)
 {
-
-    if ( !e->mimeData()->hasUrls() ) {
+    if (!e->mimeData()->hasFormat(AssetGalleryModel::assetsMimeType()) && !e->mimeData()->hasUrls()) {
         return;
     }
 
-
     e->acceptProposedAction();
-
 }
 
 void
@@ -1365,6 +1362,22 @@ Gui::handleOpenFilesFromUrls(const QList<QUrl>& urls,
 void
 Gui::dropEvent(QDropEvent* e)
 {
+    // A gallery drag also carries its files as URLs, which would open them as images.
+    const QStringList assetPaths = AssetGalleryModel::pathsFromMimeData(e->mimeData());
+    if (!assetPaths.isEmpty()) {
+        e->acceptProposedAction();
+        const QPoint globalPos = mapToGlobal(e->position().toPoint());
+        NodeGraph* graph = isNodeGraphChild(QApplication::widgetAt(globalPos));
+        if (!graph) {
+            graph = _imp->_nodeGraphArea;
+        }
+        if (graph) {
+            AssetGalleryCreate::createReferences(this, assetPaths, graph, graph->mapToScene(graph->mapFromGlobal(globalPos)));
+        }
+
+        return;
+    }
+
     if ( !e->mimeData()->hasUrls() ) {
         return;
     }

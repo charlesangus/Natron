@@ -231,6 +231,10 @@ Survey: `.local/tmp/m715-fast-motion-blur-options.md`. Per-pass cost looks like 
 - Answered 2026-12-05 by the user's decision to drop the stochastic path (see Decisions): the MSAA-free variant, the frame-level fallback and the knob question no longer apply.
 
 ## Decisions
+- 2026-12-07 (P5.T1 GUI check, RTX 3060 VM, `.local/vast/runs/cloud-gpu-20261207T183044Z`): `m715_raster_motion_blur.py` passes on the fused and unfused paths.
+  - Measurements, fused: card smear 64.5 px, camera-move plate 66 px, both against 75 px expected; Raster Samples 1 and a closed shutter are sharp. The m514 control passes too.
+  - CI's GUI runners have no GPU compute, so this check runs on a GPU VM (`build/vast-logs/m715-gui.sh`, with `NATRON_TEST_REQUIRE_GPU=1`).
+  - The earlier "1 / 32" stall was a viewer race, not the fused path: after a USD reload, the first viewer request renders nothing and nothing re-requests. It is filed to the inbox as "Viewer Renders After USD Reload". The script forces a re-render after each stage load and accepts only fresh frames.
 - 2026-12-07 (user, P7.T7): ship fused exact raster with grouped samples only; drop the analytic and approximate modes (P7.T11).
   - Fused cost per sample: 0.87 against 2.82 ms on an RTX 4060 Ti at 1080p.
   - Three animated 4K plates: from 2.4 s per frame to about 0.7 s.

@@ -903,3 +903,26 @@ files take the variants' names, so variants do not overwrite each other. A quick
 BISECT=noglthread ONLY_LABELS=accept-island,accept-island-loaded DISPLAY=:0 \
     tools/bench/heavy_scene_gpu_host.sh acceptance /path/to/Natron.AppImage
 ```
+
+## Geometry viewer drag bench (geo_viewer_drag_bench.py)
+
+Before/after knob drags in the 3D view, a main AppImage against the Feature's, in one sitting. One
+command, no Docker; each size is one Natron launch per AppImage under a private Xvfb with
+`LD_LIBRARY_PATH` unset and a fresh HOME that has `checkForUpdates=false`:
+
+    python3 tools/bench/geo_viewer_drag_bench.py <main.AppImage> <feature.AppImage>
+
+Sizes (`--sizes`, default `box,1m,5m,scatter`): `box` drags GeoTransform translate on a cube; `<N>m`
+(`1m`, `5m`, `2.5m`) the same on a GeoPrimitive grid of about N million points; `scatter` drags
+GeoScatter count. `--reps` drags per launch (2), `--steps` knob changes per drag (10), `--rounds`
+repeats of the whole sequence (1), `--budget-min` (30) after which a launch is skipped. The estimated
+runtime is printed first (about 27 min for the defaults on the N100); builds alternate which goes first
+from size to size.
+
+It records p95 step-to-screen (knob change to the first frame presented once the viewer has taken the
+change in and caught up, polled every millisecond from the view's `natronScene*` properties), the USD
+stage's resynced paths per step, the native scene index's prim add and remove notices per step (n/a on a
+build that does not publish them) and the Hydra input dirties per step. Locators of a dirty are not
+published, so "points-only steps send only `primvars/points`" is not provable here. Output:
+`build/bench/geo-viewer-drag-<time>/report.md` (also printed), `cells.json`, and per launch a
+`natron.log` and `drag_result.json`.

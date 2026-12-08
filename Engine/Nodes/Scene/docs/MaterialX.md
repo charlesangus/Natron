@@ -251,6 +251,9 @@ from closures.
   MoonRay's `switch` stops at `in5`, so a constant `which` that selects `in6` to `in10` has that
   input moved to `in1`. The worley `style` input is dropped at its default, the distance style,
   which is the only one MoonRay's worley noise has. Matrix values are passed in single precision,
+  and `transformmatrix` of a vector3 by a matrix44 or a vector2 by a matrix33 runs MoonRay's
+  vector4 or vector3 transform on the point (x, y, z, 1) or (x, y, 1), since its own forms drop the
+  matrix's translation row,
   and the `amount` of `hsvadjust` on color4 and the inputs of `mix` on vector2 with a vector2 mix
   are widened to the width MoonRay's shaders declare.
   `rotate2d` and `rotate3d` get their `amount` negated, since MoonRay turns the other way;

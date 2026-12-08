@@ -43,6 +43,10 @@
 #define NATRON_MTLXMOONRAYBACKEND_TEST_RESTORE_EMIT
 #undef emit
 #endif
+#include <pxr/base/gf/matrix3d.h>
+#include <pxr/base/gf/matrix3f.h>
+#include <pxr/base/gf/matrix4d.h>
+#include <pxr/base/gf/matrix4f.h>
 #include <pxr/base/gf/vec2f.h>
 #include <pxr/base/gf/vec3f.h>
 #include <pxr/base/tf/token.h>
@@ -766,6 +770,7 @@ TEST(MtlxMoonRayBackend, DisplayP3TakesMaterialXsMatrixOneChannelAtATime)
     const std::set<std::string> classes = withClasses({ "ND_convert_color3_vector3", "ND_dotproduct_vector3", "ND_combine3_color3", "ND_srgb_texture_to_lin_rec709_color3" });
     for (const char* nodeDef : { "ND_lin_displayp3_to_lin_rec709_color3", "ND_srgb_displayp3_to_lin_rec709_color3" }) {
         HdMaterialNetwork2 network = surfaceNetwork();
+        network.nodes[SdfPath(kSurface)].parameters[TfToken("base")] = VtValue(1.f);
         addNode(network, "Space", nodeDef).parameters[TfToken("in")] = VtValue(GfVec3f(0.5f, 0.25f, 1.f));
         connect(network, "Space", "out", "Surface", "base_color");
 
@@ -774,7 +779,8 @@ TEST(MtlxMoonRayBackend, DisplayP3TakesMaterialXsMatrixOneChannelAtATime)
         ASSERT_TRUE(translation.translated()) << nodeDef << ": " << describe(translation);
         const MtlxNode* material = materialOf(translation);
         ASSERT_NE(nullptr, material);
-        const MtlxNode* combine = upstreamOf(translation, *material, "base_color");
+        // base_color times a base of 1 reaches the material's metallic_color unscaled.
+        const MtlxNode* combine = upstreamOf(translation, *material, "metallic_color");
         ASSERT_NE(nullptr, combine);
         EXPECT_EQ("ND_combine3_color3", combine->nodeDef);
         const MtlxNode* red = upstreamOf(translation, *combine, "in1");
@@ -799,4 +805,105 @@ TEST(MtlxMoonRayBackend, DisplayP3TakesMaterialXsMatrixOneChannelAtATime)
             EXPECT_EQ("ND_srgb_texture_to_lin_rec709_color3", decode->nodeDef);
         }
     }
+}
+
+// MaterialX moves a vector3 by a matrix44's translation row, as the point (x, y, z, 1).
+TEST(MtlxMoonRayBackend, TransformMatrixVector3M4KeepsTheTranslationRow)
+{
+    const std::set<std::string> classes = withClasses({ "ND_transformmatrix_vector3M4", "ND_combine2_vector4VF", "ND_transformmatrix_vector4", "ND_convert_vector4_vector3" });
+    GfMatrix4d shift(1.);
+    shift.SetRow(3, GfVec4d(0.25, 0.5, 0.75, 1.));
+    HdMaterialNetwork2 network = surfaceNetwork();
+    HdMaterialNode2& moved = addNode(network, "Moved", "ND_transformmatrix_vector3M4");
+    moved.parameters[TfToken("in")] = VtValue(GfVec3f(0.5f, 0.25f, 1.f));
+    moved.parameters[TfToken("mat")] = VtValue(shift);
+    addNode(network, "Pick", "ND_extract_vector3").parameters[TfToken("index")] = VtValue(2);
+    connect(network, "Moved", "out", "Pick", "in");
+    connect(network, "Pick", "out", "Surface", "specular_roughness");
+
+    const MtlxTranslation translation = translateWith(network, classes);
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    EXPECT_EQ(0, countNodes(translation, "ND_transformmatrix_vector3M4"));
+    const MtlxNode* extract = nativeNodeOf(translation, "ND_extract_vector3");
+    ASSERT_NE(nullptr, extract);
+    const MtlxNode* drop = upstreamOf(translation, *extract, "in");
+    ASSERT_NE(nullptr, drop);
+    EXPECT_EQ("ND_convert_vector4_vector3", drop->nodeDef);
+    const MtlxNode* transform = upstreamOf(translation, *drop, "in");
+    ASSERT_NE(nullptr, transform);
+    EXPECT_EQ("ND_transformmatrix_vector4", transform->nodeDef);
+    ASSERT_EQ(1u, transform->parameters.count("mat"));
+    ASSERT_TRUE(transform->parameters.at("mat").value.IsHolding<GfMatrix4f>());
+    EXPECT_EQ(GfMatrix4f(shift), transform->parameters.at("mat").value.UncheckedGet<GfMatrix4f>());
+    const MtlxNode* point = upstreamOf(translation, *transform, "in");
+    ASSERT_NE(nullptr, point);
+    EXPECT_EQ("ND_combine2_vector4VF", point->nodeDef);
+    ASSERT_EQ(1u, point->parameters.count("in1"));
+    EXPECT_EQ(GfVec3f(0.5f, 0.25f, 1.f), point->parameters.at("in1").value.Get<GfVec3f>());
+    ASSERT_EQ(1u, point->parameters.count("in2"));
+    EXPECT_EQ(1.f, point->parameters.at("in2").value.Get<float>());
+
+    std::set<std::string> without = classes;
+    without.erase("ND_transformmatrix_vector4");
+    HdMaterialNetwork2 missingNetwork = surfaceNetwork();
+    addNode(missingNetwork, "Moved", "ND_transformmatrix_vector3M4");
+    addNode(missingNetwork, "Pick", "ND_extract_vector3");
+    connect(missingNetwork, "Moved", "out", "Pick", "in");
+    connect(missingNetwork, "Pick", "out", "Surface", "specular_roughness");
+    const MtlxTranslation missing = translateWith(missingNetwork, without);
+    EXPECT_FALSE(missing.translated());
+    EXPECT_TRUE(hasDetail(missing, "MoonRay computes this node with ND_transformmatrix_vector4, which is not installed")) << describe(missing);
+}
+
+// MaterialX moves a vector2 by a matrix33's translation row, as the point (x, y, 1).
+TEST(MtlxMoonRayBackend, TransformMatrixVector2M3KeepsTheTranslationRow)
+{
+    const std::set<std::string> classes = withClasses({ "ND_transformmatrix_vector2M3", "ND_combine2_vector4VV", "ND_convert_vector4_vector3", "ND_transformmatrix_vector3", "ND_convert_vector3_vector2" });
+    GfMatrix3d shift(1.);
+    shift.SetRow(2, GfVec3d(0.25, 0.5, 1.));
+    HdMaterialNetwork2 network = surfaceNetwork();
+    HdMaterialNode2& moved = addNode(network, "Moved", "ND_transformmatrix_vector2M3");
+    moved.parameters[TfToken("in")] = VtValue(GfVec2f(0.5f, 0.25f));
+    moved.parameters[TfToken("mat")] = VtValue(shift);
+    addNode(network, "Pick", "ND_extract_vector2").parameters[TfToken("index")] = VtValue(1);
+    connect(network, "Moved", "out", "Pick", "in");
+    connect(network, "Pick", "out", "Surface", "specular_roughness");
+
+    const MtlxTranslation translation = translateWith(network, classes);
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    EXPECT_EQ(0, countNodes(translation, "ND_transformmatrix_vector2M3"));
+    const MtlxNode* extract = nativeNodeOf(translation, "ND_extract_vector2");
+    ASSERT_NE(nullptr, extract);
+    const MtlxNode* drop = upstreamOf(translation, *extract, "in");
+    ASSERT_NE(nullptr, drop);
+    EXPECT_EQ("ND_convert_vector3_vector2", drop->nodeDef);
+    const MtlxNode* transform = upstreamOf(translation, *drop, "in");
+    ASSERT_NE(nullptr, transform);
+    EXPECT_EQ("ND_transformmatrix_vector3", transform->nodeDef);
+    ASSERT_EQ(1u, transform->parameters.count("mat"));
+    ASSERT_TRUE(transform->parameters.at("mat").value.IsHolding<GfMatrix3f>());
+    EXPECT_EQ(GfMatrix3f(shift), transform->parameters.at("mat").value.UncheckedGet<GfMatrix3f>());
+    const MtlxNode* point = upstreamOf(translation, *transform, "in");
+    ASSERT_NE(nullptr, point);
+    EXPECT_EQ("ND_convert_vector4_vector3", point->nodeDef);
+    const MtlxNode* padded = upstreamOf(translation, *point, "in");
+    ASSERT_NE(nullptr, padded);
+    EXPECT_EQ("ND_combine2_vector4VV", padded->nodeDef);
+    ASSERT_EQ(1u, padded->parameters.count("in1"));
+    EXPECT_EQ(GfVec2f(0.5f, 0.25f), padded->parameters.at("in1").value.Get<GfVec2f>());
+    ASSERT_EQ(1u, padded->parameters.count("in2"));
+    EXPECT_EQ(GfVec2f(1.f, 0.f), padded->parameters.at("in2").value.Get<GfVec2f>());
+
+    std::set<std::string> without = classes;
+    without.erase("ND_transformmatrix_vector3");
+    HdMaterialNetwork2 missingNetwork = surfaceNetwork();
+    addNode(missingNetwork, "Moved", "ND_transformmatrix_vector2M3");
+    addNode(missingNetwork, "Pick", "ND_extract_vector2");
+    connect(missingNetwork, "Moved", "out", "Pick", "in");
+    connect(missingNetwork, "Pick", "out", "Surface", "specular_roughness");
+    const MtlxTranslation missing = translateWith(missingNetwork, without);
+    EXPECT_FALSE(missing.translated());
+    EXPECT_TRUE(hasDetail(missing, "MoonRay computes this node with ND_transformmatrix_vector3, which is not installed")) << describe(missing);
 }

@@ -42,6 +42,7 @@
     "ND_reflect_vector3": "at the defaults the MaterialX reference evaluator returns NaN in every channel while MoonRay returns (1, 0, 0), so the defaults case has no value to compare",
     "ND_refract_vector3": "at the defaults the MaterialX reference evaluator returns NaN in every channel while MoonRay returns (1, 0, 0), so the defaults case has no value to compare",
     "ND_smoothstep_color3": "with low above high, MoonRay swaps them and returns 1 minus the curve; MaterialX returns 1 for an input at or above high and 0 at or below low before any curve",
+    "ND_tiledhexagons_color3": "with staggered on, MaterialX's reference renders no hexagon at any pixel: its hexagon nodegraph tests the square root of a sum that is negative inside the shape, which GLSL leaves undefined, and the compiled staggered pattern takes every inside pixel as outside; MoonRay runs the same nodegraph and draws the hexagons, as unstaggered both agree",
     "ND_unifiednoise2d_float": "MoonRay's worley search places the feature points with its own hash and returns the clamped square root of the distance, so the cells differ from MaterialX's",
     "ND_unifiednoise3d_float": "MoonRay's worley search places the feature points with its own hash and returns the clamped square root of the distance, so the cells differ from MaterialX's",
     "ND_worleynoise2d_float": "MoonRay's worley search places the feature points with its own hash and returns the clamped square root of the distance, so the cells differ from MaterialX's",
@@ -99,6 +100,10 @@
     "ND_splittb_vector4": {
       "pixels": 32,
       "reason": "MaterialX anti-aliases the split edge over the screen-space derivative of the coordinate (aastep), MoonRay's split is a hard step; on the 16-pixel card that band is at most two lines of pixels"
+    },
+    "ND_tiledcircles_color3": {
+      "pixels": 1,
+      "reason": "with staggered on, one pixel centre lies within 4e-6 of a circle's squared radius, where the single-precision texture coordinate of MoonRay's camera ray and the reference's interpolated one round to opposite sides of the edge"
     }
   }
 }

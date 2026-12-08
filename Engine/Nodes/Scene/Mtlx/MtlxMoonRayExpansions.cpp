@@ -32,6 +32,8 @@
 #include <utility>
 #include <vector>
 
+#include <pxr/base/gf/matrix3d.h>
+#include <pxr/base/gf/matrix3f.h>
 #include <pxr/base/gf/matrix4d.h>
 #include <pxr/base/gf/matrix4f.h>
 #include <pxr/base/gf/vec2f.h>
@@ -370,6 +372,68 @@ expandMatrix44(MtlxExpansion& e)
     });
 }
 
+template <typename MatrixD, typename MatrixF>
+void
+narrowMatrix(MtlxNode* node, const std::string& input)
+{
+    const auto matrix = node->parameters.find(input);
+    if ((matrix != node->parameters.end()) && matrix->second.value.IsHolding<MatrixD>()) {
+        matrix->second.value = PXR_NS::VtValue(MatrixF(matrix->second.value.UncheckedGet<MatrixD>()));
+    }
+}
+
+// MaterialX transforms a vector3 by a matrix44 as the point (x, y, z, 1), and a vector2 by a matrix33
+// as (x, y, 1), keeping the translation row, where MoonRay's vector3M4 and vector2M3 shaders drop it.
+// Its vector4 and vector3 shaders multiply the row vector by the whole matrix, so the vector goes in
+// with the extra component set to 1 and comes out with it dropped, without the homogeneous divide
+// MaterialX does not do either.
+bool
+expandTransformMatrixVector3M4(MtlxExpansion& e, const Classes& classes)
+{
+    if (!e.source().trailing.empty()) {
+        return e.fail("input 'in' is connected to a value of several native connections");
+    }
+    if (!requireClasses(e, classes, { "ND_combine2_vector4VF", "ND_transformmatrix_vector4", "ND_convert_vector4_vector3" })) {
+        return false;
+    }
+    MtlxNode point = helperNode("ND_combine2_vector4VF", "combine2", "vector4");
+    copyInput(e.source(), "in", &point, "in1");
+    point.parameters["in2"] = MtlxParameter { PXR_NS::VtValue(1.f), "float", std::string() };
+    MtlxNode transform = helperNode("ND_transformmatrix_vector4", "transformmatrix", "vector4");
+    transform.connections["in"] = MtlxConnection { e.addNode("point", std::move(point)), "out" };
+    copyInput(e.source(), "mat", &transform, "mat");
+    narrowMatrix<PXR_NS::GfMatrix4d, PXR_NS::GfMatrix4f>(&transform, "mat");
+    MtlxNode drop = helperNode("ND_convert_vector4_vector3", "convert", "vector3");
+    drop.connections["in"] = MtlxConnection { e.addNode("transform", std::move(transform)), "out" };
+    e.setOutput("out", MtlxConnection { e.addNode(std::string(), std::move(drop)), "out" });
+    return true;
+}
+
+// The vector2 is padded to (x, y, 1, 0) by a vector2 pair so no component has to be split out.
+bool
+expandTransformMatrixVector2M3(MtlxExpansion& e, const Classes& classes)
+{
+    if (!e.source().trailing.empty()) {
+        return e.fail("input 'in' is connected to a value of several native connections");
+    }
+    if (!requireClasses(e, classes, { "ND_combine2_vector4VV", "ND_convert_vector4_vector3", "ND_transformmatrix_vector3", "ND_convert_vector3_vector2" })) {
+        return false;
+    }
+    MtlxNode padded = helperNode("ND_combine2_vector4VV", "combine2", "vector4");
+    copyInput(e.source(), "in", &padded, "in1");
+    padded.parameters["in2"] = MtlxParameter { PXR_NS::VtValue(PXR_NS::GfVec2f(1.f, 0.f)), "vector2", std::string() };
+    MtlxNode point = helperNode("ND_convert_vector4_vector3", "convert", "vector3");
+    point.connections["in"] = MtlxConnection { e.addNode("padded", std::move(padded)), "out" };
+    MtlxNode transform = helperNode("ND_transformmatrix_vector3", "transformmatrix", "vector3");
+    transform.connections["in"] = MtlxConnection { e.addNode("point", std::move(point)), "out" };
+    copyInput(e.source(), "mat", &transform, "mat");
+    narrowMatrix<PXR_NS::GfMatrix3d, PXR_NS::GfMatrix3f>(&transform, "mat");
+    MtlxNode drop = helperNode("ND_convert_vector3_vector2", "convert", "vector2");
+    drop.connections["in"] = MtlxConnection { e.addNode("transform", std::move(transform)), "out" };
+    e.setOutput("out", MtlxConnection { e.addNode(std::string(), std::move(drop)), "out" });
+    return true;
+}
+
 // The shader declares these inputs one component wider than the nodedef, and hdMoonray converts no
 // value between widths; the extra component is one the shader never reads.
 bool
@@ -601,6 +665,12 @@ mapMtlxMoonRayExpansions(MtlxBackend& backend, const std::set<std::string>& shad
         } else if (category == "ramp4") {
             mapping.target = name;
             mapping.expand = [](MtlxExpansion& e) { return expandTopBottom(e, { { "valuetl", "valuebl" }, { "valuetr", "valuebr" } }); };
+        } else if (name == "ND_transformmatrix_vector3M4") {
+            mapping.target = name;
+            mapping.expand = [classes](MtlxExpansion& e) { return expandTransformMatrixVector3M4(e, classes); };
+        } else if (name == "ND_transformmatrix_vector2M3") {
+            mapping.target = name;
+            mapping.expand = [classes](MtlxExpansion& e) { return expandTransformMatrixVector2M3(e, classes); };
         } else if (hasMatrix44Input(nodeDef)) {
             mapping.target = name;
             mapping.expand = expandMatrix44;

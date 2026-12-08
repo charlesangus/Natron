@@ -53,3 +53,6 @@ LensFlare is not multi-planar, so a render requesting several layers (comp plus 
   - size: M
 
 **Verification gate:** `ctest -R "NativeLensFlare|NativeGolden"` green with no golden changed, plane-alone versus all-planes equality holds, the all-layers timing is recorded before and after (CPU, headless, local), and PR CI is green.
+
+## Decisions
+- 2026-12-08 — Host-planned multi-planar layers are an explicit opt-in (`EffectInstance::hostPlansMultiPlanarLayers`, LensFlare only). A generic "multi-planar with a layer knob" rule had caught the native Write node and broke NativeWritePull and NativeWriteReadBack. After: 6 planes in one request take 1 draw, 1 ghost raster and 1 trace, 333 ms (gate2 run 48088908136, release, quick settings); before: one draw per plane (6). Record-only, no timing gate.

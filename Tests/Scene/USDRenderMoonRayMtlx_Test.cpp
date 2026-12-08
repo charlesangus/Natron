@@ -353,7 +353,7 @@ TEST_F(USDRenderMoonRayMtlxTest, BackendIsRegisteredForMoonRay)
     // matrix44 input. inside and outside each run the other's shader.
     const std::set<std::string> adaptedCategories = { "atan2", "switch", "worleynoise2d", "worleynoise3d", "unifiednoise2d", "unifiednoise3d", "rotate2d", "rotate3d", "place2d", "cloverleaf", "ramptb", "splittb", "ramp4" };
     const std::set<std::string> adaptedClasses = { "ND_texcoord_vector2", "ND_hsvadjust_color4", "ND_mix_vector2_vector2", "ND_adobergb_to_lin_rec709_color3",
-                                                   "ND_lin_adobergb_to_lin_rec709_color3", "ND_lin_displayp3_to_lin_rec709_color3", "ND_srgb_displayp3_to_lin_rec709_color3" };
+                                                   "ND_lin_adobergb_to_lin_rec709_color3", "ND_lin_displayp3_to_lin_rec709_color3", "ND_srgb_displayp3_to_lin_rec709_color3", "ND_transformmatrix_vector2M3" };
     for (const std::string& shaderClass : mtlxMoonRayInstalledShaderClasses()) {
         EXPECT_TRUE(backend->isAtomic(shaderClass)) << shaderClass;
         const MtlxNodeMapping* mapping = backend->mapping(shaderClass);

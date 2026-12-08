@@ -1404,8 +1404,8 @@ namespace {
         return (type == eRotoStrokeTypeClone) || ((type == eRotoStrokeTypeReveal) && stroke.through) || (type == eRotoStrokeTypeBlur) || (type == eRotoStrokeTypeSharpen);
     }
 
-    // The brushes the GPU lays: those that read the texel, its base, the paint or base the view
-    // shows elsewhere, or a through image the device can sample.
+    // The brushes the GPU lays: those that read the texel, its base, the paint around it on the
+    // surface, the paint or base the view shows elsewhere, or a through image the device can sample.
     bool
     layableOnDevice(const Stroke& stroke)
     {
@@ -1415,6 +1415,8 @@ namespace {
         case eRotoStrokeTypeEraser:
         case eRotoStrokeTypeDodge:
         case eRotoStrokeTypeBurn:
+        case eRotoStrokeTypeBlur:
+        case eRotoStrokeTypeSharpen:
             return true;
         case eRotoStrokeTypeReveal:
         case eRotoStrokeTypeClone:
@@ -2609,6 +2611,12 @@ struct LiveStroke::Implementation {
         case eRotoStrokeTypeClone:
             brush.mode = stroke.through ? DevicePaint::Mode::throughPaint : (stroke.cloneFromBase ? DevicePaint::Mode::cloneBase : DevicePaint::Mode::clone);
             break;
+        case eRotoStrokeTypeBlur:
+            brush.mode = DevicePaint::Mode::blur;
+            break;
+        case eRotoStrokeTypeSharpen:
+            brush.mode = DevicePaint::Mode::sharpen;
+            break;
         default:
             brush.mode = DevicePaint::Mode::solid;
             break;
@@ -2635,6 +2643,7 @@ struct LiveStroke::Implementation {
         brush.channels = { stroke.channels[0], stroke.channels[1], stroke.channels[2], stroke.channels[3] };
         brush.depthBias = now.depthBias;
         brush.gutter = now.coverage != nullptr;
+        brush.effectStrength = stroke.effectStrength;
 
         const PageSource before(now.pages, &written);
         std::string readError;

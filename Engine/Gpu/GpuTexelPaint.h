@@ -74,6 +74,9 @@ public:
         // The paint space the View footprint measures dab radii in.
         double viewWidth = 0.;
         double viewHeight = 0.;
+        // The world units a paint-space pixel spans, per unit of view depth for a perspective
+        // camera, as PaintView::worldPerUnit() measures it.
+        double worldPerUnit = 0.;
         // The depth map's resolution.
         uint32_t mapWidth = 0;
         uint32_t mapHeight = 0;
@@ -125,6 +128,10 @@ public:
         // where its surface point projects into a camera image.
         throughPaint,
         throughWorld,
+        // A Gaussian of the paint before the stroke over the surface around the texel, and the
+        // texel pushed away from that.
+        blur,
+        sharpen,
     };
 
     // A through sampler's image as the throughPaint and throughWorld modes read it.
@@ -176,6 +183,8 @@ public:
         // times (x, y, 1), row-major.
         std::array<double, 9> sourceTransform { 1., 0., 0., 0., 1., 0., 0., 0., 1. };
         Image image;
+        // The blur and sharpen modes' Gaussian width in paint-space pixels, 2.4 per sigma.
+        double effectStrength = 0.;
     };
 
     // What the surface map holds at one texel: the target mesh and triangle covering it, -1 for
@@ -371,6 +380,9 @@ private:
     GpuStatus useRegion(const std::array<int, 4>& region, Upload& upload);
     // Uploads the brush's image unless it is the one on the device.
     GpuStatus planImage(const Image& image, Upload& upload);
+    // Builds the bounding volume hierarchy of the drawn triangles the blur modes cast rays through,
+    // into upload, unless the device holds it already.
+    GpuStatus planHierarchy(Upload& upload);
     // The pages paintDabSources marks after the probe pass, for the plane of `plane`.
     std::vector<PageKey> markedSources(int plane) const;
     GpuStatus assignPaintSlots(std::span<const PageKey> keys);
@@ -419,6 +431,14 @@ private:
     GpuBuffer viewOwners_;
     std::vector<int32_t> drawnTargets_;
     bool meshesSet_ = false;
+    // The drawn triangles' points and corners as uploaded, kept for planHierarchy(), and its
+    // hierarchy: per node eight words, as paint_blur reads them, and the triangles by leaf.
+    std::vector<float> drawnPoints_;
+    std::vector<uint32_t> drawnCorners_;
+    GpuBuffer hierarchyNodes_;
+    GpuBuffer hierarchyOrder_;
+    uint32_t hierarchyNodeCount_ = 0;
+    bool hierarchyCurrent_ = false;
 
     Camera camera_;
     bool cameraSet_ = false;

@@ -61,6 +61,8 @@ static const uint kPaintDabClone = 5u;
 static const uint kPaintDabCloneBase = 6u;
 static const uint kPaintDabThroughPaint = 7u;
 static const uint kPaintDabThroughWorld = 8u;
+static const uint kPaintDabBlur = 9u;
+static const uint kPaintDabSharpen = 10u;
 
 // In flags: the probe pass, which marks the pages the clone modes read and lays nothing.
 static const uint kPaintDabProbe = 128u;
@@ -434,6 +436,11 @@ void paint_dabs(uint3 tid : SV_DispatchThreadID)
     }
     paintDabMask[texel] = mask;
     if (!(mask > 0.0)) {
+        return;
+    }
+    // paint_blur lays these, after its probe pass has the pages their Gaussian reads uploaded.
+    if ((mode == kPaintDabBlur) || (mode == kPaintDabSharpen)) {
+        paintDabLaid[texel] = 2u;
         return;
     }
     const uint rgba = paintSlot * 20480u + 4u * local;

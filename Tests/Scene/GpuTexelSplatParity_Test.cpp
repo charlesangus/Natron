@@ -385,6 +385,12 @@ PrintTo(const Case& c,
     case eRotoStrokeTypeClone:
         *os << "Clone";
         break;
+    case eRotoStrokeTypeBlur:
+        *os << "Blur";
+        break;
+    case eRotoStrokeTypeSharpen:
+        *os << "Sharpen";
+        break;
     default:
         break;
     }
@@ -431,7 +437,7 @@ std::vector<Case>
 parityCases()
 {
     std::vector<Case> cases = allCases();
-    const RotoStrokeType types[] = { eRotoStrokeTypeEraser, eRotoStrokeTypeDodge, eRotoStrokeTypeBurn, eRotoStrokeTypeReveal };
+    const RotoStrokeType types[] = { eRotoStrokeTypeEraser, eRotoStrokeTypeDodge, eRotoStrokeTypeBurn, eRotoStrokeTypeReveal, eRotoStrokeTypeBlur, eRotoStrokeTypeSharpen };
     for (RotoStrokeType type : types) {
         for (int k = 0; k < 4; ++k) {
             Case c;
@@ -537,6 +543,10 @@ deviceMode(const Case& c)
             return Paint::Mode::throughPaint;
         }
         return c.fromBase ? Paint::Mode::cloneBase : Paint::Mode::clone;
+    case eRotoStrokeTypeBlur:
+        return Paint::Mode::blur;
+    case eRotoStrokeTypeSharpen:
+        return Paint::Mode::sharpen;
     default:
         return Paint::Mode::solid;
     }
@@ -953,6 +963,7 @@ protected:
         brush.channels = { stroke.channels[0], stroke.channels[1], stroke.channels[2], stroke.channels[3] };
         brush.depthBias = kDepthBias;
         brush.gutter = true;
+        brush.effectStrength = stroke.effectStrength;
 
         std::vector<Paint::PageKey> keys;
         for (int tile : tiles) {

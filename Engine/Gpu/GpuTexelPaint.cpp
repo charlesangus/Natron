@@ -110,6 +110,122 @@ namespace {
     };
     static_assert(sizeof(GutterPush) == 16);
 
+    struct BlurPush {
+        uint32_t pageCount;
+        uint32_t flags;
+        int32_t size;
+        int32_t side;
+        float sigmaScale;
+        uint32_t nodeCount;
+        uint32_t pad0;
+        uint32_t pad1;
+    };
+    static_assert(sizeof(BlurPush) == 32);
+
+    constexpr uint32_t kBlurProbe = 1u;
+    constexpr uint32_t kBlurSharpen = 2u;
+    constexpr uint32_t kBlurPerspective = 4u;
+    constexpr uint32_t kHierarchyNodeWords = 8;
+    constexpr std::size_t kHierarchyLeafTriangles = 4;
+
+    // A bounding volume hierarchy over triangles, split at the median along the longest axis of
+    // their centres, its nodes in depth-first order so that a ray walks it without a stack.
+    class Hierarchy {
+    public:
+        std::vector<uint32_t> nodes;
+        std::vector<uint32_t> order;
+
+        Hierarchy(const std::vector<float>& points,
+                  const std::vector<uint32_t>& corners)
+        {
+            const std::size_t count = corners.size() / 3;
+            _bounds.resize(count);
+            _centres.resize(count);
+            float extent = 0.f;
+            for (std::size_t t = 0; t < count; ++t) {
+                std::array<float, 6>& box = _bounds[t];
+                for (std::size_t i = 0; i < 3; ++i) {
+                    box[i] = std::numeric_limits<float>::max();
+                    box[i + 3] = -std::numeric_limits<float>::max();
+                }
+                for (std::size_t k = 0; k < 3; ++k) {
+                    const std::size_t point = corners[3 * t + k];
+                    for (std::size_t i = 0; i < 3; ++i) {
+                        const float v = points[3 * point + i];
+                        box[i] = std::min(box[i], v);
+                        box[i + 3] = std::max(box[i + 3], v);
+                        extent = std::max(extent, std::abs(v));
+                    }
+                }
+                for (std::size_t i = 0; i < 3; ++i) {
+                    _centres[t][i] = 0.5f * (box[i] + box[i + 3]);
+                }
+            }
+            // Boxes grow by more than the slab test's rounding, so that a ray meeting a triangle in
+            // a flat box's face still enters the box.
+            _pad = std::max(extent * 1e-6f, std::numeric_limits<float>::min());
+            order.resize(count);
+            for (std::size_t t = 0; t < count; ++t) {
+                order[t] = uint32_t(t);
+            }
+            if (count > 0) {
+                add(0, count);
+            }
+        }
+
+    private:
+        // The median split keeps the depth near log2 of the triangle count.
+        void add(std::size_t first,
+                 std::size_t last)
+        {
+            const std::size_t node = nodes.size();
+            nodes.resize(node + kHierarchyNodeWords, 0u);
+            float box[6];
+            float low[3];
+            float high[3];
+            for (std::size_t i = 0; i < 3; ++i) {
+                box[i] = low[i] = std::numeric_limits<float>::max();
+                box[i + 3] = high[i] = -std::numeric_limits<float>::max();
+            }
+            for (std::size_t k = first; k < last; ++k) {
+                const std::size_t t = order[k];
+                for (std::size_t i = 0; i < 3; ++i) {
+                    box[i] = std::min(box[i], _bounds[t][i]);
+                    box[i + 3] = std::max(box[i + 3], _bounds[t][i + 3]);
+                    low[i] = std::min(low[i], _centres[t][i]);
+                    high[i] = std::max(high[i], _centres[t][i]);
+                }
+            }
+            for (std::size_t i = 0; i < 3; ++i) {
+                const float lo = box[i] - _pad;
+                const float hi = box[i + 3] + _pad;
+                std::memcpy(&nodes[node + i], &lo, sizeof(float));
+                std::memcpy(&nodes[node + i + 3], &hi, sizeof(float));
+            }
+            const std::size_t size = last - first;
+            if (size <= kHierarchyLeafTriangles) {
+                nodes[node + 7] = (uint32_t(first) << 3) | uint32_t(size);
+            } else {
+                std::size_t axis = 0;
+                for (std::size_t i = 1; i < 3; ++i) {
+                    if (high[i] - low[i] > high[axis] - low[axis]) {
+                        axis = i;
+                    }
+                }
+                const std::size_t middle = first + size / 2;
+                std::nth_element(order.begin() + std::ptrdiff_t(first), order.begin() + std::ptrdiff_t(middle), order.begin() + std::ptrdiff_t(last),
+                                 [this, axis](uint32_t a, uint32_t b) { return _centres[a][axis] < _centres[b][axis]; });
+                add(first, middle);
+                add(middle, last);
+            }
+            nodes[node + 6] = uint32_t(nodes.size() / kHierarchyNodeWords);
+        }
+
+        std::vector<std::array<float, 6>> _bounds;
+        std::vector<std::array<float, 3>> _centres;
+        float _pad = 0.f;
+    };
+
     GpuStatus
     failure(VkResult result, const std::string& what)
     {
@@ -377,7 +493,7 @@ uint64_t
 GpuTexelPaint::viewMapBytes() const
 {
     return (viewColour_ ? uint64_t(viewColour_->packedBytes()) : 0u) + (viewDepth_ ? uint64_t(viewDepth_->packedBytes()) : 0u) + uint64_t(viewMap_.size())
-        + uint64_t(sources_.size()) + uint64_t(image_.size());
+        + uint64_t(sources_.size()) + uint64_t(image_.size()) + uint64_t(hierarchyNodes_.size()) + uint64_t(hierarchyOrder_.size());
 }
 
 int64_t
@@ -677,6 +793,7 @@ GpuTexelPaint::setMeshes(std::span<const Mesh> targets,
     meshesSet_ = false;
     depthCurrent_ = false;
     viewCurrent_ = false;
+    hierarchyCurrent_ = false;
     dropSurface();
     GpuStatus s = ensureBuffer(depthPoints_, points.size() * sizeof(float));
     if (s.ok()) {
@@ -716,6 +833,8 @@ GpuTexelPaint::setMeshes(std::span<const Mesh> targets,
     }
     depthTriangleCount_ = uint32_t(depthTriangles.size() / 3);
     targetTriangleCount_ = uint32_t(flags.size());
+    drawnPoints_ = std::move(points);
+    drawnCorners_ = std::move(depthTriangles);
     meshesSet_ = true;
     ++counters_.meshUploads;
 
@@ -1085,6 +1204,47 @@ GpuTexelPaint::planImage(const Image& image,
         upload.copy(std::as_bytes(image.rgba.first(std::size_t(bytes / sizeof(float)))), image_);
         imageOwner_ = image.owner;
     }
+
+    return s;
+}
+
+GpuStatus
+GpuTexelPaint::planHierarchy(Upload& upload)
+{
+    if (hierarchyCurrent_) {
+        return {};
+    }
+    // A leaf holds its first triangle's place in 29 bits.
+    if (drawnCorners_.size() / 3 >= (std::size_t(1) << 29)) {
+        return failure(kTooLarge, "the scene has too many triangles to cast blur rays through");
+    }
+    const Hierarchy hierarchy(drawnPoints_, drawnCorners_);
+    const VkDeviceSize nodeBytes = hierarchy.nodes.size() * sizeof(uint32_t);
+    const VkDeviceSize orderBytes = hierarchy.order.size() * sizeof(uint32_t);
+    const VkDeviceSize range = device_.info().maxStorageBufferRange;
+    if ((range > 0) && (std::max(nodeBytes, orderBytes) > range)) {
+        return failure(kTooLarge, "the scene's ray hierarchy is past the device's storage buffer range");
+    }
+    hierarchyNodes_.reset();
+    hierarchyOrder_.reset();
+    hierarchyNodeCount_ = 0;
+    GpuStatus s = withinBudget(nodeBytes + orderBytes);
+    if (s.ok()) {
+        s = ensureBuffer(hierarchyNodes_, nodeBytes);
+    }
+    if (s.ok()) {
+        s = ensureBuffer(hierarchyOrder_, orderBytes);
+    }
+    if (!s.ok()) {
+        hierarchyNodes_.reset();
+        hierarchyOrder_.reset();
+
+        return s;
+    }
+    upload.copy(bytesOf(hierarchy.nodes), hierarchyNodes_);
+    upload.copy(bytesOf(hierarchy.order), hierarchyOrder_);
+    hierarchyNodeCount_ = uint32_t(hierarchy.nodes.size() / kHierarchyNodeWords);
+    hierarchyCurrent_ = true;
 
     return s;
 }
@@ -1647,6 +1807,9 @@ GpuTexelPaint::layDabs(const Brush& brush,
     const bool cloning = (brush.mode == Mode::clone) || (brush.mode == Mode::cloneBase);
     const bool through = (brush.mode == Mode::throughPaint) || (brush.mode == Mode::throughWorld);
     const bool readsView = cloning || ((brush.mode == Mode::throughPaint) && (brush.image.kind == Image::Kind::projected));
+    const bool blurring = (brush.mode == Mode::blur) || (brush.mode == Mode::sharpen);
+    // The modes that read pages no dab reaches, found by a probe pass.
+    const bool probing = cloning || blurring;
 
     // The region and image are planned with this call's upload; where it never reaches the device
     // they are taken as not there, so that the next call uploads them again.
@@ -1654,11 +1817,15 @@ GpuTexelPaint::layDabs(const Brush& brush,
         viewRegion_ = {};
         viewCurrent_ = false;
         imageOwner_.reset();
+        hierarchyCurrent_ = false;
     };
     Upload upload;
     GpuStatus s = readsView ? planViewRegion(brush, dabs, upload) : GpuStatus();
     if (s.ok() && through) {
         s = planImage(brush.image, upload);
+    }
+    if (s.ok() && blurring) {
+        s = planHierarchy(upload);
     }
     if (!s.ok()) {
         forgetPlanned();
@@ -1797,13 +1964,13 @@ GpuTexelPaint::layDabs(const Brush& brush,
     if (s.ok()) {
         s = ensureBuffer(placeholder_, std::max(kPaintSlotBytes, kBaseSlotBytes));
     }
-    // The clone modes' table of the pages they read: per page of the tiles the targets reach.
-    const std::size_t sourceEntries = cloning ? std::size_t(compactTileCount_) * std::size_t(side) * std::size_t(side) : 0;
+    // The probing modes' table of the pages they read: per page of the tiles the targets reach.
+    const std::size_t sourceEntries = probing ? std::size_t(compactTileCount_) * std::size_t(side) * std::size_t(side) : 0;
     const VkDeviceSize sourceBytes = VkDeviceSize(std::max<std::size_t>(sourceEntries, 1)) * sizeof(uint32_t);
-    if (s.ok() && cloning) {
+    if (s.ok() && probing) {
         s = withinBudget(sourceBytes <= sources_.size() ? 0 : 2 * sourceBytes);
         if (s.ok() && (sourceBytes > device_.info().maxStorageBufferRange) && (device_.info().maxStorageBufferRange > 0)) {
-            s = failure(kTooLarge, "the pages a clone may read are past the device's storage buffer range");
+            s = failure(kTooLarge, "the pages a clone or blur may read are past the device's storage buffer range");
         }
         if (s.ok()) {
             s = ensureBuffer(sources_, sourceBytes);
@@ -1856,6 +2023,16 @@ GpuTexelPaint::layDabs(const Brush& brush,
     DabPush probePush = dabPush;
     probePush.flags |= kProbeFlag;
     const GutterPush gutterPush { uint32_t(targets.size()), int32_t(size_), 0u, 0u };
+    BlurPush blurPush { uint32_t(candidates.size()),
+                        ((brush.mode == Mode::sharpen) ? kBlurSharpen : 0u) | (camera_.perspective ? kBlurPerspective : 0u) | (flags & 0x78u),
+                        int32_t(size_),
+                        int32_t(side),
+                        float(brush.effectStrength / 2.4 * camera_.worldPerUnit),
+                        hierarchyNodeCount_,
+                        0u,
+                        0u };
+    BlurPush blurProbePush = blurPush;
+    blurProbePush.flags |= kBlurProbe;
     const bool drawDepth = !depthCurrent_;
     const bool drawView = readsView && !viewCurrent_;
     const auto bound = [this](GpuBuffer& buffer) -> GpuBuffer* { return (buffer.size() > 0) ? &buffer : &placeholder_; };
@@ -1887,6 +2064,26 @@ GpuTexelPaint::layDabs(const Brush& brush,
                               through ? &imageParams_ : &placeholder_ },
                             push, { uint32_t(kPageTexels), uint32_t(candidates.size()), 1u });
     };
+    const auto blurDispatch = [&](GpuRecordContext& ctx, const BlurPush& push) {
+        return ctx.dispatch(GpuKernelId::paint_blur,
+                            { &dabEntries_,
+                              &surfaceAtlas_,
+                              &targetTriangles_,
+                              &cameraBuffer_,
+                              &pre_,
+                              &out_,
+                              &mask_,
+                              &laid_,
+                              &depthPoints_,
+                              &depthTriangles_,
+                              &viewOwners_,
+                              &targetSt_,
+                              &tileIndex_,
+                              &sources_,
+                              bound(hierarchyNodes_),
+                              bound(hierarchyOrder_) },
+                            push, { uint32_t(kPageTexels), uint32_t(candidates.size()), 1u });
+    };
     const auto mapsDrawn = [&]() {
         if (drawDepth) {
             depthCurrent_ = true;
@@ -1906,11 +2103,12 @@ GpuTexelPaint::layDabs(const Brush& brush,
         return status;
     };
 
-    // A clone reads pages no dab reaches: a first pass marks them, so that they are read and
-    // uploaded before the dabs are laid. A stroke's clone copies the paint as it was before the
-    // stroke, never its own dabs, so one pass of each serves every dab in the call.
+    // A clone or blur reads pages no dab reaches: a first pass marks them, so that they are read and
+    // uploaded before the dabs are laid. A stroke's clone and blur read the paint as it was before
+    // the stroke, never its own dabs, so one pass of each serves every dab in the call. The blur's
+    // dabs lay their masks in the first pass, which its probe reads.
     bool mapsInFirstPass = false;
-    if (cloning) {
+    if (probing) {
         s = run([&](GpuRecordContext& ctx) {
             GpuStatus r = recordUpload(ctx, upload);
             if (r.ok() && drawDepth) {
@@ -1927,7 +2125,11 @@ GpuTexelPaint::layDabs(const Brush& brush,
             }
             if (r.ok()) {
                 ctx.computeBarrier();
-                r = layDispatch(ctx, probePush);
+                r = layDispatch(ctx, blurring ? dabPush : probePush);
+            }
+            if (r.ok() && blurring) {
+                ctx.computeBarrier();
+                r = blurDispatch(ctx, blurProbePush);
             }
             if (r.ok()) {
                 r = ctx.copyBuffer(sources_, 0, sourcesStaging_, 0, sourceBytes);
@@ -1984,7 +2186,7 @@ GpuTexelPaint::layDabs(const Brush& brush,
         }
         if (r.ok()) {
             ctx.computeBarrier();
-            r = layDispatch(ctx, dabPush);
+            r = blurring ? blurDispatch(ctx, blurPush) : layDispatch(ctx, dabPush);
         }
         if (r.ok() && !targets.empty()) {
             ctx.computeBarrier();

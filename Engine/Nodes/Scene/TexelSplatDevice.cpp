@@ -50,6 +50,7 @@ camera(const TexelSplat::PaintView& view,
     out.towardCamera = { toward[0], toward[1], toward[2] };
     out.viewWidth = view.width;
     out.viewHeight = view.height;
+    out.worldPerUnit = (view.height > 0.) ? view.viewHeight / view.height : 0.;
     const double longer = std::max(view.width, view.height);
     const auto side = [mapSize, longer](double extent) {
         return (std::uint32_t)std::max(1., std::round((double)mapSize * extent / longer));

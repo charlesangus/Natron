@@ -1180,7 +1180,8 @@ TEST(BokehKernel, TracedSpotMeshDrawsTheTracedCornerSpot)
     std::vector<double> hx, hy;
     ASSERT_TRUE(table->tracePoint(u, 1., 1, 400, &hx, &hy));
     const double toPx = rInf / table->thinLensRadiusAtInfinityMm();
-    // Splatted as the kernel splats the stop, and cut where the kernel's quantisation drops a tap.
+    // Splatted as the kernel splats the stop; the fan and the kernel's taps are both cut at the same
+    // fraction of their peaks, under which a handful of the 400 traced rays says little about a tap.
     std::map<std::pair<int, int>, double> hits;
     for (size_t i = 0; i < hx.size(); ++i) {
         const double x = hx[i] * toPx, y = hy[i] * toPx;
@@ -1195,15 +1196,20 @@ TEST(BokehKernel, TracedSpotMeshDrawsTheTracedCornerSpot)
     for (const auto& h : hits) {
         peak = std::max(peak, h.second);
     }
+    const double cut = 1. / 256.;
     std::set<std::pair<int, int>> fan, taps;
     for (const auto& h : hits) {
-        if (h.second * 2 * BokehKernel::kTracedLevels >= peak) {
+        if (h.second >= cut * peak) {
             fan.insert(h.first);
         }
     }
+    float meshedPeak = 0.f;
+    for (const float w : meshed.weights()) {
+        meshedPeak = std::max(meshedPeak, w);
+    }
     for (int dy = -meshed.haloY(); dy <= meshed.haloY(); ++dy) {
         for (int dx = -meshed.haloX(); dx <= meshed.haloX(); ++dx) {
-            if (meshed.at(dx, dy) > 0.f) {
+            if (meshed.at(dx, dy) >= cut * meshedPeak) {
                 taps.emplace(dx, dy);
             }
         }
@@ -1885,7 +1891,7 @@ TEST(BokehKernel, TracedQuantisationKeepsTheCentroidAndSpread)
         }
         ASSERT_EQ(exact.haloX(), gathered.haloX()) << f.name;
         ASSERT_EQ(exact.haloY(), gathered.haloY()) << f.name;
-        EXPECT_EQ(exact.quantised(BokehKernel::kTracedLevels).weights(), gathered.weights()) << f.name;
+        EXPECT_EQ(exact.tracedQuantised().weights(), gathered.weights()) << f.name;
         EXPECT_NEAR(kernelSum(gathered), 1., 1e-5) << f.name;
 
         const KernelMoments e = kernelMoments(exact);
@@ -1900,10 +1906,10 @@ TEST(BokehKernel, TracedQuantisationKeepsTheCentroidAndSpread)
         const KernelMoments c = kernelMoments(coarse);
         const std::size_t coarseRuns = coarse.runs().size();
         const std::size_t gatheredRuns = gathered.runs().size();
-        std::printf("%s: centroid (%.3f, %.3f) px, kept %.4f at %d levels, %.4f at %d; spread %+.4f, %+.4f; "
-                    "runs %zu at %d levels, %zu at %d (x%.2f), exact %zu\n",
-                    f.name, e.x, e.y, kept, BokehKernel::kTracedLevels, centroidKept(c, e), BokehKernel::kTextureLevels,
-                    g.spread / e.spread - 1., c.spread / e.spread - 1., gatheredRuns, BokehKernel::kTracedLevels, coarseRuns,
-                    BokehKernel::kTextureLevels, coarseRuns ? (double)gatheredRuns / (double)coarseRuns : 0., exact.runs().size());
+        std::printf("%s: centroid (%.3f, %.3f) px, kept %.4f traced, %.4f at %d levels; spread %+.4f, %+.4f; "
+                    "runs %zu traced, %zu at %d levels (x%.2f), exact %zu\n",
+                    f.name, e.x, e.y, kept, centroidKept(c, e), BokehKernel::kTextureLevels, g.spread / e.spread - 1.,
+                    c.spread / e.spread - 1., gatheredRuns, coarseRuns, BokehKernel::kTextureLevels,
+                    coarseRuns ? (double)gatheredRuns / (double)coarseRuns : 0., exact.runs().size());
     }
 }

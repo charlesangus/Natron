@@ -416,16 +416,6 @@ public:
      **/
     static constexpr int kTextureLevels = 32;
 
-    /**
-     * @brief The levels a traced kernel's weights are rounded to. A traced spot is often a caustic,
-     * its peak tens of times its mean weight, so that at kTextureLevels most of its light sits within
-     * a few levels of 0: the rounding then drops or coarsens the faint, lopsided part that carries
-     * the centroid of coma, a pupil phase or a cat-eye cut. At this many levels the centroid and the
-     * spread stay within a few percent of the exact kernel's, for about twice the runs. A finer
-     * level for the faint weights alone costs more runs where most of the light is faint.
-     **/
-    static constexpr int kTracedLevels = 128;
-
     /// Whether shape's texture or aperture extras make the weights of shaped() vary inside the shape.
     static bool isTextured(const BokehShapeParams& shape) WARN_UNUSED_RETURN;
 
@@ -448,12 +438,25 @@ public:
     BokehKernel quantised(int levels) const WARN_UNUSED_RETURN;
 
     /**
+     * @brief This kernel with its weights rounded for the gather as fromTraced() rounds them. A
+     * traced spot is often a caustic, its peak a hundred times its mean weight, with much of its light
+     * in a wide, faint spread that carries the centroid of coma, a pupil phase or a cat-eye cut; levels
+     * of the peak drop that spread. Each weight is instead rounded to a few steps per octave below the
+     * peak, down to a floor some octaves under it, and then the sum is normalised to 1 again: the
+     * rounding error is relative, so the faint spread keeps its light. Of a few step counts and
+     * floors, the one with the fewest runs that keeps the centroid within 2% of its shift (plus 0.02
+     * px) and the spread, the mean squared distance from the centroid, within 1.5% is used, or the
+     * weights unrounded when none does. Equal weights stay equal.
+     **/
+    BokehKernel tracedQuantised() const WARN_UNUSED_RETURN;
+
+    /**
      * @brief The kernel of a traced lens at thin-lens radii radiusX and radiusY, in pixels, as the
      * defocus filters gather it. iris's Disc or Blades shape is the stop: it is mapped through the
      * lens's 2x2 map, cut by its rim outline, shifted by its coma and weighted by its radial profile,
      * then by iris's texture (inner ring, catadioptric hole, filter shape; its spherical aberration
-     * and clip are the lens's own here and are ignored) and aperture extras, normalised to sum to 1 and quantised() to
-     * kTracedLevels. traced.character blends the map, shift, rims and profile towards the ideal
+     * and clip are the lens's own here and are ignored) and aperture extras, normalised to sum to 1 and
+     * tracedQuantised(). traced.character blends the map, shift, rims and profile towards the ideal
      * lens; at 0 the kernel is exactly gatherKernel() of iris without its spherical aberration or
      * clip. A map that leaves the kernel under half a pixel gives the single tap.
      * Where lens.useMesh and traced's radii at infinity are set, the lens's spot mesh draws the
@@ -471,7 +474,7 @@ public:
                                   double* clipped = nullptr) WARN_UNUSED_RETURN;
 
     /**
-     * @brief fromTraced() before its weights are rounded: normalised to sum to 1 but not quantised(),
+     * @brief fromTraced() before its weights are rounded: normalised to sum to 1 but not tracedQuantised(),
      * and at character 0 exactly shaped() of iris without its spherical aberration or clip.
      **/
     static BokehKernel fromTracedExact(const LensTrace::KernelLookup& lens,

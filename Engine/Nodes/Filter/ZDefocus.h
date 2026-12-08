@@ -308,7 +308,9 @@ public:
     /**
      * @brief The unsigned circles of confusion of Auto's slices on a side of focus whose largest
      * is side, ascending and ending at side, for a kernel radiusPerCoc canonical pixels of radius
-     * per unit of circle of confusion; the slice in focus is not among them.
+     * per unit of circle of confusion; the slice in focus is not among them. Past the step's knee
+     * the slices sit at each whole pixel of radius up to it, then at a constant ratio up to side;
+     * otherwise they are spaced evenly in radius.
      **/
     static std::vector<double> autoSideCocs(ZDefocusAutoLayerStep step,
                                             double side,

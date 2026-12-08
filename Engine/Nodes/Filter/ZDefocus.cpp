@@ -36,6 +36,7 @@
 #include <cstdint>
 #include <functional>
 #include <future>
+#include <limits>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -2439,24 +2440,21 @@ autoWarp(ZDefocusAutoLayerStep step,
     }
 }
 
+// The radius up to which step places its slices a whole pixel apart, in canonical pixels.
 double
-autoUnwarp(ZDefocusAutoLayerStep step,
-           double u)
+autoKnee(ZDefocusAutoLayerStep step)
 {
-    const double logStep = std::log1p(ZDefocus::kAutoRelativeStep);
     switch (step) {
     case ZDefocusAutoLayerStep::Absolute:
 
-        return u;
+        return std::numeric_limits<double>::infinity();
     case ZDefocusAutoLayerStep::Relative:
 
-        return (u <= 1.) ? u : std::exp((u - 1.) * logStep);
+        return 1.;
     case ZDefocusAutoLayerStep::Hybrid:
-    default: {
-        const double knee = ZDefocus::kAutoHybridKnee;
+    default:
 
-        return (u <= knee) ? u : (knee * std::exp((u - knee) * logStep));
-    }
+        return ZDefocus::kAutoHybridKnee;
     }
 }
 } // anon namespace
@@ -2483,9 +2481,24 @@ ZDefocus::autoSideCocs(ZDefocusAutoLayerStep step,
     if (n == 0) {
         return result;
     }
-    const double uMax = autoWarp(step, radius);
-    for (int i = 1; i < n; ++i) {
-        result.push_back(side * autoUnwarp(step, uMax * i / n) / radius);
+    // Up to the knee the slices sit on whole pixels of radius, where Absolute's do, rather than on an
+    // even spacing just under a pixel: the occlusion groups are chained from slice to slice, so a
+    // slightly different spacing cuts them elsewhere and the sharp kernels' edges come out unlike
+    // a denser slicing of the same depths.
+    const double knee = autoKnee(step);
+    const int whole = (radius > knee) ? (int)knee : 0;
+    const int rest = n - whole;
+    if ((whole == 0) || (rest < 1)) {
+        for (int i = 1; i < n; ++i) {
+            result.push_back(side * i / n);
+        }
+    } else {
+        for (int i = 1; i <= whole; ++i) {
+            result.push_back(side * (double)i / radius);
+        }
+        for (int j = 1; j < rest; ++j) {
+            result.push_back(side * (knee * std::pow(radius / knee, (double)j / rest)) / radius);
+        }
     }
     result.push_back(side);
 

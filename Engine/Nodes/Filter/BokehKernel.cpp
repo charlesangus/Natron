@@ -1462,6 +1462,136 @@ BokehKernel::quantised(int levels) const
     return kernel;
 }
 
+namespace {
+// The centroid and spread tracedQuantised() keeps. The floor keeps a near-symmetric kernel, whose
+// centroid barely moves, from demanding unrounded weights for a hundredth of a pixel.
+constexpr double kTracedShiftKept = 0.02;
+constexpr double kTracedShiftFloorPx = 0.02;
+constexpr double kTracedSpreadKept = 0.015;
+
+// Splat noise in a faint spread crosses a fine step on nearly every pixel, so fewer steps can mean
+// fewer runs even where the floor must sit lower.
+constexpr int kTracedStepsPerOctave[] = { 2, 3, 4 };
+constexpr int kTracedOctaves[] = { 4, 6, 8, 10, 12, 16, 20 };
+
+struct WeightMoments {
+    double x = 0.;
+    double y = 0.;
+    double spread = 0.;
+};
+
+WeightMoments
+weightMoments(const std::vector<float>& weights,
+              int haloX,
+              int haloY)
+{
+    const int w = 2 * haloX + 1;
+    double sum = 0., mx = 0., my = 0., mrr = 0.;
+
+    for (int dy = -haloY; dy <= haloY; ++dy) {
+        const float* row = &weights[(std::size_t)(dy + haloY) * w];
+        for (int dx = -haloX; dx <= haloX; ++dx) {
+            const double v = row[dx + haloX];
+            sum += v;
+            mx += v * dx;
+            my += v * dy;
+            mrr += v * ((double)dx * dx + (double)dy * dy);
+        }
+    }
+    WeightMoments m;
+    if (sum > 0.) {
+        m.x = mx / sum;
+        m.y = my / sum;
+        m.spread = mrr / sum - m.x * m.x - m.y * m.y;
+    }
+
+    return m;
+}
+
+// The runs BokehKernel::runs() would give for weights in rows of width.
+std::size_t
+runCount(const std::vector<float>& weights,
+         int width)
+{
+    std::size_t n = 0;
+
+    for (std::size_t start = 0; start + width <= weights.size(); start += width) {
+        for (int k = 0; k < width; ++k) {
+            const float v = weights[start + k];
+            if ((v != 0.f) && ((k == 0) || (v != weights[start + k - 1]))) {
+                ++n;
+            }
+        }
+    }
+
+    return n;
+}
+
+// Each weight rounded to steps steps per octave below peak, the octave of weights more than octaves
+// octaves under it taking the steps of the last.
+std::vector<float>
+octaveRounded(const std::vector<float>& weights,
+              float peak,
+              int steps,
+              int octaves)
+{
+    std::vector<float> out(weights.size(), 0.f);
+
+    for (std::size_t i = 0; i < weights.size(); ++i) {
+        const float w = weights[i];
+        if (!(w > 0.f)) {
+            continue;
+        }
+        const int octave = std::clamp(std::ilogb((double)peak / (double)w), 0, octaves);
+        const double step = std::ldexp((double)peak / steps, -(octave + 1));
+        out[i] = (float)(std::round(w / step) * step);
+    }
+
+    return out;
+}
+} // anonymous namespace
+
+BokehKernel
+BokehKernel::tracedQuantised() const
+{
+    if (isIdentity()) {
+        return *this;
+    }
+    float peak = 0.f;
+    for (float w : _weights) {
+        peak = std::max(peak, w);
+    }
+    if (!(peak > 0.f)) {
+        return *this;
+    }
+    const int w = width();
+    const WeightMoments exact = weightMoments(_weights, _haloX, _haloY);
+    const double shiftTolerance = kTracedShiftKept * std::hypot(exact.x, exact.y) + kTracedShiftFloorPx;
+    const double spreadTolerance = kTracedSpreadKept * exact.spread;
+    BokehKernel best = *this;
+    std::size_t bestRuns = runCount(_weights, w);
+    for (const int steps : kTracedStepsPerOctave) {
+        for (const int octaves : kTracedOctaves) {
+            BokehKernel kernel(_haloX, _haloY, octaveRounded(_weights, peak, steps, octaves));
+            if (!kernel.normalise()) {
+                continue;
+            }
+            const WeightMoments m = weightMoments(kernel._weights, _haloX, _haloY);
+            if ((std::hypot(m.x - exact.x, m.y - exact.y) > shiftTolerance) || (std::abs(m.spread - exact.spread) > spreadTolerance)) {
+                continue;
+            }
+            const std::size_t runs = runCount(kernel._weights, w);
+            if (runs < bestRuns) {
+                best = std::move(kernel);
+                bestRuns = runs;
+            }
+            break;
+        }
+    }
+
+    return best;
+}
+
 BokehKernel
 BokehKernel::fromTraced(const LensTrace::KernelLookup& lens,
                         double radiusX,
@@ -1621,7 +1751,7 @@ BokehKernel::buildTraced(const LensTrace::KernelLookup& lens,
             return BokehKernel();
         }
 
-        return exact ? kernel : kernel.quantised(kTracedLevels);
+        return exact ? kernel : kernel.tracedQuantised();
     }
     // The lens's map relative to the ideal lens, whose stop image is the iris as drawn; the stop's
     // inversion through focus is folded into the sign of the rims' side, o.
@@ -1757,7 +1887,7 @@ BokehKernel::buildTraced(const LensTrace::KernelLookup& lens,
         return BokehKernel();
     }
 
-    return exact ? kernel : kernel.quantised(kTracedLevels);
+    return exact ? kernel : kernel.tracedQuantised();
 } // BokehKernel::buildTraced
 
 double

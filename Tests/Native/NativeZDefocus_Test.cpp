@@ -3568,8 +3568,7 @@ TEST_F(NativeZDefocusPupilPhaseTest, FlatPupilPhaseKernelIsTheKernelOfNoPhase)
 // The kernel's mesh is shifted by the table's recorded ray slopes; the prediction here traces the
 // rays again with the sensor plane moved by the same image (LensTable's
 // PupilPhaseMovesTheMeshAsATraceToTheMovedSensorDoes holds the mesh to the trace itself). The drawn
-// kernel is quantised to 32 levels of its peak so that its runs stay long, which drops the thin tail
-// the phase stretches the light into: its centroid moves about two thirds of the traced shift.
+// kernel's rounding keeps the faint tail the phase stretches the light into, and with it the shift.
 TEST_F(NativeZDefocusPupilPhaseTest, PupilPhaseRampShiftsTheKernelByTheTracedLandings)
 {
     const Optics::PupilTerms terms = phaseTerms(1., true, 0.f);

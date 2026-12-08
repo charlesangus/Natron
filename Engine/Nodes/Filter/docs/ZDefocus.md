@@ -33,10 +33,12 @@ Defocus's (see `Defocus.md`); the kernel library is `BokehKernel`.
    as its largest bokeh needs at the `autoLayerStep` spacing, in bokeh radius R (canonical pixels,
    of the widest axis of the most scaled channel): Hybrid (the default) at most 1 pixel apart up
    to R = 16 and 5% of the radius apart past it, Absolute at most 1 pixel apart, Relative 5% apart
-   past R = 1. A side whose largest radius is R gets ceil(u(R)) slices, at most 256, evenly spaced
-   in u, where u(R) = R for Absolute, 16 + ln(R / 16) / ln(1.05) past 16 for Hybrid, and
+   past R = 1. A side whose largest radius is R gets ceil(u(R)) slices, at most 256, where
+   u(R) = R for Absolute, 16 + ln(R / 16) / ln(1.05) past 16 for Hybrid, and
    1 + ln(R) / ln(1.05) past 1 for Relative: a 256-pixel Max Size, radius 128, gives Hybrid 59
-   slices a side. The slices depend on the parameters alone, sit at the same diameters at every
+   slices a side. A side whose R is past the knee (16 for Hybrid, 1 for Relative) has a slice at
+   every whole pixel of radius up to the knee, as Absolute does, and the rest at a constant ratio
+   from the knee to R; otherwise its slices are evenly spaced in radius up to R. The slices depend on the parameters alone, sit at the same diameters at every
    render scale, and a slice no pixel falls in is skipped. A pixel falls between two slices and is
    shared between them by a tent weight. A pixel whose bokeh would be below half a pixel of radius
    is in focus.

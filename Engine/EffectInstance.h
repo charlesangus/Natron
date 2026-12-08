@@ -1748,9 +1748,16 @@ public:
 
     bool getThreadLocalRotoPaintTreeNodes(NodesList* nodes) const;
 
-    // A multi-planar effect is handed every plane of a render in one render action. Unless it has
-    // a host layer knob, it also plans its own planes and gets no per-plane channels.
     virtual bool isMultiPlanar() const
+    {
+        return false;
+    }
+
+    // A multi-planar effect that overrides this to true still has its planes and the channels of
+    // each planned from its host layer knob, like a non-multi-planar effect, and gets those
+    // per-plane channels in RenderActionArgs::processChannelsPerPlane. Every other multi-planar
+    // effect plans its own planes.
+    virtual bool hostPlansMultiPlanarLayers() const
     {
         return false;
     }
@@ -1871,8 +1878,8 @@ public:
         bool useOpenGL;
         EffectInstance::OpenGLContextEffectDataPtr glContextData;
         std::bitset<4> processChannels;
-        // The channels processed on each output plane, for an effect handed several planes in one
-        // action; a plane missing from it takes processChannels.
+        // The channels processed on each output plane, filled only for an effect whose
+        // hostPlansMultiPlanarLayers() is true; a plane missing from it takes processChannels.
         ProcessChannelsPerPlaneMap processChannelsPerPlane;
     };
 

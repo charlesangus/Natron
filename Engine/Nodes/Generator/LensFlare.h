@@ -420,6 +420,12 @@ public:
         return true;
     }
 
+    // The output layer knob still chooses the planes and their channels.
+    virtual bool hostPlansMultiPlanarLayers() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return true;
+    }
+
     virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE;
 
     virtual void purgeCaches() OVERRIDE;

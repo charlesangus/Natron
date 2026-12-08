@@ -3694,18 +3694,10 @@ EffectInstance::Implementation::tiledRenderingFunctor(const RectToRender& rectTo
     }
 } // EffectInstance::tiledRenderingFunctor
 
-// Whether the host's layer knob plans the effect's planes and the channels of each, as for every
-// effect that is not multi-planar. A multi-planar effect with a layer knob is planned the same way
-// and only differs in being handed all its planes in one render action; one without plans its own.
 static bool
 hostPlansPlanes(const EffectInstance& effect)
 {
-    if (!effect.isMultiPlanar()) {
-        return true;
-    }
-    const NodePtr node = effect.getNode();
-
-    return node && node->getLayerKnob();
+    return !effect.isMultiPlanar() || effect.hostPlansMultiPlanarLayers();
 }
 
 // The channels the node processes on the given output plane: the layer knob's bits for that
@@ -3855,7 +3847,9 @@ EffectInstance::Implementation::renderHandler(const EffectTLSDataPtr& tls,
     RenderActionArgs actionArgs;
     actionArgs.byPassCache = byPassCache;
     actionArgs.processChannels = processChannels;
-    actionArgs.processChannelsPerPlane = layers.processChannelsPerPlane;
+    if (_publicInterface->isMultiPlanar() && _publicInterface->hostPlansMultiPlanarLayers()) {
+        actionArgs.processChannelsPerPlane = layers.processChannelsPerPlane;
+    }
     actionArgs.mappedScale = RenderScale::fromMipmapLevel(firstLayer.renderMappedImage->getMipmapLevel());
     assert(isSupportedRenderScale(_publicInterface->supportsRenderScaleMaybe(), actionArgs.mappedScale));
     actionArgs.originalScale = RenderScale::fromMipmapLevel(mipmapLevel);

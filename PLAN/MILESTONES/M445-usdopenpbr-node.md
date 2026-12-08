@@ -29,25 +29,25 @@ A new `USDOpenPBR` node for quick lookdev: one OpenPBR material per node, author
 
 ## Phase 445.1: Node
 
-- [ ] M445.P1.T1 — Add USDOpenPBR with every input as a knob
+- [x] M445.P1.T1 — Add USDOpenPBR with every input as a knob
   - files: `Engine/Nodes/Scene/USDOpenPBR.{h,cpp}`, `Engine/Nodes/Scene/USDOpenPBR.reg.inc`, `Engine/CMakeLists.txt`, `Tests/Scene/USDOpenPBR_Test.cpp`, `Tests/CMakeLists.txt`
   - approach: mirror `USDPreviewSurface`'s structure (`USDPreviewSurface.h`, its `.reg.inc`, Prim Path behaviour and Material-input wiring). Generate the 41 knobs from a committed table of the nodedef's inputs (name, type, default, folder), with labels derived from script names. Author the material prim, an `OpenPBR` shader with `info:id` `ND_open_pbr_surface_surfaceshader`, non-default values only, and `outputs:mtlx:surface`. Animated knobs author time samples.
   - verify: gtest — a default node authors the shader with no input values and the mtlx surface output; setting `coat_weight` authors that value; an animated `base_color` authors time samples; the knob table matches the nodedef in the image's MaterialX libraries input for input.
   - size: L
 
-- [ ] M445.P1.T2 — Texture files on every texturable input
+- [x] M445.P1.T2 — Texture files on every texturable input
   - files: `Engine/Nodes/Scene/USDOpenPBR.cpp`, `Tests/Scene/USDOpenPBR_Test.cpp`
   - approach: a file knob for each of the 40 texturable inputs; when set, author an `ND_image_<type>` node named after the input and read at a shared `ND_texcoord_vector2` on `st`, connected to the input. Colour inputs carry the chosen colour space. Normal and coat normal go through `ND_normalmap`. Warn on a path that doesn't resolve.
   - verify: gtest — a set colour texture authors image, texcoord and connection with its colour space; a roughness texture is read raw; a normal texture goes through normalmap; a missing path warns naming it.
   - size: M
 
-- [ ] M445.P1.T3 — Live image inputs and Use Alpha
+- [x] M445.P1.T3 — Live image inputs and Use Alpha
   - files: `Engine/Nodes/Scene/USDOpenPBR.cpp`, `Tests/Scene/USDOpenPBR_Test.cpp`
   - approach: the eight image inputs in Scope **In**, served as `natron://` paths exactly as `USDPreviewSurface`'s are (default path for a static image, per-frame time samples for an animated one), and winning over the file knob. Use Alpha drives `geometry_opacity` from the Base Color input's alpha, or Emission Color's, as `USDPreviewSurface` does.
   - verify: gtest — a connected Base Color input authors a `natron://` image node; an animated source authors per-frame paths; with Use Alpha on, opacity is wired from the image's alpha; with it off, no opacity is authored.
   - size: M
 
-- [ ] M445.P1.T4 — Author the universal preview approximation
+- [x] M445.P1.T4 — Author the universal preview approximation
   - files: `Engine/Nodes/Scene/USDOpenPBR.cpp`, `Tests/Scene/USDOpenPBR_Test.cpp`
   - approach: alongside the MaterialX network, author a `UsdPreviewSurface` on `outputs:surface` with the mappings in Scope **In**; textures and live inputs on mapped inputs become `UsdUVTexture`s, as on `USDPreviewSurface`.
   - verify: gtest — the preview's diffuseColor is base colour × weight; a base colour texture appears on both networks; `USDWrite` output holds both outputs.
@@ -55,13 +55,13 @@ A new `USDOpenPBR` node for quick lookdev: one OpenPBR material per node, author
 
 ## Phase 445.2: Proof
 
-- [ ] M445.P2.T1 — Render in every renderer
+- [x] M445.P2.T1 — Render in every renderer
   - files: `Tests/Scene/USDOpenPBRRender_Test.cpp`, reference crops (≤256 px, half-float, zip)
   - approach: render a sphere with OpenPBR presets (plastic, metal, glass, coated, subsurface) through `USDRender` in Cycles and MoonRay, plus one live-texture case per renderer. Storm is checked only structurally in CI (the material reaches hdSt with its mtlx network, no fallback warning), because the CI's headless GL is below 4.5 and Storm renders black there; the Storm look check is part of F26 - MaterialX Rendering's UAT.
   - verify: gtest — each preset matches its per-renderer reference crop (Cycles, MoonRay) with no fallback warning; the live-texture case updates when its source changes; the Storm structural check passes.
   - size: M
 
-- [ ] M445.P2.T2 — Docs, icon and panel layout
+- [x] M445.P2.T2 — Docs, icon and panel layout
   - files: `Engine/Nodes/Scene/docs/USDOpenPBR.md`, `Gui/Resources/Images/` icon, `Tests/gui/scene_openpbr_layout.py`
   - approach: node docs covering every knob group, the textures and inputs, Use Alpha, and the preview approximation, and pointing to `USDMaterialBuilder` for comprehensive shading. A GUI script that opens the panel and screenshots each group at 1920x1080.
   - verify: the script passes under Xvfb; one screenshot per group is sent to the user as separate files.

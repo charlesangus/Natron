@@ -47,6 +47,7 @@
 #define emit
 #endif
 
+#include "Engine/Nodes/Scene/Mtlx/MtlxLibrary.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxMoonRayExpansions.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxMoonRaySurfaces.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxMoonRayTerminals.h"
@@ -125,6 +126,22 @@ rejectedClass(const std::string& name)
     return false;
 }
 
+// hdMoonray sets a shader's String attribute only from a string, and an asset path left on a file
+// input renders as no file at all.
+void
+markFileInputs(const std::string& shaderClass, MtlxNodeMapping* mapping)
+{
+    const MaterialX::NodeDefPtr nodeDef = MtlxLibrary::standard().nodeDef(shaderClass);
+    if (!nodeDef) {
+        return;
+    }
+    for (const MaterialX::InputPtr& input : nodeDef->getActiveInputs()) {
+        if (input->getType() == "filename") {
+            mapping->inputs[input->getName()].assetAsString = true;
+        }
+    }
+}
+
 MtlxNetwork
 fallbackNetwork()
 {
@@ -193,6 +210,7 @@ mtlxMoonRayBackend(const std::set<std::string>& shaderClasses)
     for (const std::string& shaderClass : shaderClasses) {
         MtlxNodeMapping atomic;
         atomic.target = shaderClass;
+        markFileInputs(shaderClass, &atomic);
         backend->map(shaderClass, std::move(atomic));
     }
     for (const char* category : kRejectedCategories) {

@@ -144,6 +144,7 @@ public:
 private:
     std::shared_ptr<UtilityDeviceFilm> _film;
 };
+#endif // NATRON_HAVE_GPU
 
 class UtilityRenderBuffer;
 class UtilityPickSnapshot;
@@ -264,7 +265,6 @@ private:
     unsigned int _width = 0;
     unsigned int _height = 0;
 };
-#endif
 
 /**
  * @brief One frame's depth, prim id and instance id kept on the device: for each pixel of the window the frame

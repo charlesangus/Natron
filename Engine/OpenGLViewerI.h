@@ -131,6 +131,31 @@ public:
         (void)mode;
     }
 
+    /**
+     * @brief The sample counts to write over the viewer for the frame of textureIndex about to be shown, samples
+     * being negative once no refinement is under way. Text only: the image and its placement are untouched.
+     **/
+    virtual void setRefinementOverlay(int textureIndex,
+                                      int samples,
+                                      int targetSamples,
+                                      bool paused)
+    {
+        (void)textureIndex;
+        (void)samples;
+        (void)targetSamples;
+        (void)paused;
+    }
+
+    /**
+     * @brief Marks the counter of textureIndex as paused or not without touching its counts or the image.
+     **/
+    virtual void setRefinementPaused(int textureIndex,
+                                     bool paused)
+    {
+        (void)textureIndex;
+        (void)paused;
+    }
+
     virtual void endTransferBufferFromRAMToGPU(int textureIndex,
                                                const TexturePtr& texture,
                                                const ImagePtr& image,

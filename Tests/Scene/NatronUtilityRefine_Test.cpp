@@ -188,7 +188,7 @@ TEST(NatronUtilityRefineInfo, RefinementBitsStartUnsetAndStaySet)
     EXPECT_FALSE(info->acceptsRefinement());
     EXPECT_FALSE(info->isRefining());
     info->setAcceptsRefinement();
-    info->markRefining();
+    info->markRefining(nullptr);
     EXPECT_TRUE(info->acceptsRefinement());
     EXPECT_TRUE(info->isRefining());
     info->setSuperseded();
@@ -203,7 +203,7 @@ TEST(NatronUtilityRefineFollowUp, APassShownIsFollowedUpAfterItsRenderDroppedThe
     AbortableRenderInfoPtr shown = AbortableRenderInfo::create(true, 0);
 
     shown->setAcceptsRefinement();
-    shown->markRefining();
+    shown->markRefining(nullptr);
     ASSERT_TRUE(followUp.note(0, shown)) << "the first pass shown should schedule a follow-up";
     shown.reset();
     EXPECT_TRUE(followUp.take()) << "the follow-up lost a request only it still held";

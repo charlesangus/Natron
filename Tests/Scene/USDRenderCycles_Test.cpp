@@ -4719,7 +4719,87 @@ TEST_F(USDRenderCyclesDeepTest, ASoftEdgedCardsSamplesStayWithinItsCoverage)
         }
         EXPECT_NEAR(coverage, flattenDeep(result.deep, p)[3], 1e-3) << "pixel " << p;
     }
-    EXPECT_GT(edgePixels, 10 * kSize);
+    // The ramp is 0.5 wide, about ten and a half pixels: ten columns have their centres on it.
+    EXPECT_GE(edgePixels, 10 * kSize);
+}
+
+// A card half transparent, its other half two diffuse closures, whose sample weights add up to twice
+// the transparent one's: picked by sample weight, a path would go through it a third of the time
+// and carry on with one and a half times its weight, taking back more than its sample holds. Its
+// samples' alpha is never below 0 or above 1, each pixel flattens to its coverage, and over the
+// inside of the card the coverage averages to the card's opacity of 0.5: each of about 1400 pixels
+// of 64 paths that stop or go through has a standard deviation of 0.0625, so the mean's is 0.0017,
+// and 0.01 is six.
+TEST_F(USDRenderCyclesDeepTest, ACardWhoseOtherClosuresOutweighItsTransparencyStopsNoLessThanNothing)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    const std::string scene = "#usda 1.0\n(\n    upAxis = \"Y\"\n)\n\ndef Xform \"World\"\n{\n"
+                              "    def Material \"Half\"\n    {\n"
+                              "        token outputs:cycles:surface.connect = </World/Half/Mix.outputs:closure>\n"
+                              "        def Shader \"Matte\"\n        {\n"
+                              "            uniform token info:id = \"cycles_diffuse_bsdf\"\n"
+                              "            color3f inputs:color = (1, 1, 1)\n"
+                              "            token outputs:BSDF\n        }\n"
+                              "        def Shader \"Sheet\"\n        {\n"
+                              "            uniform token info:id = \"cycles_diffuse_bsdf\"\n"
+                              "            color3f inputs:color = (1, 1, 1)\n"
+                              "            token outputs:BSDF\n        }\n"
+                              "        def Shader \"Both\"\n        {\n"
+                              "            uniform token info:id = \"cycles_add_closure\"\n"
+                              "            token inputs:closure1.connect = </World/Half/Matte.outputs:BSDF>\n"
+                              "            token inputs:closure2.connect = </World/Half/Sheet.outputs:BSDF>\n"
+                              "            token outputs:closure\n        }\n"
+                              "        def Shader \"Clear\"\n        {\n"
+                              "            uniform token info:id = \"cycles_transparent_bsdf\"\n"
+                              "            color3f inputs:color = (1, 1, 1)\n"
+                              "            token outputs:BSDF\n        }\n"
+                              "        def Shader \"Mix\"\n        {\n"
+                              "            uniform token info:id = \"cycles_mix_closure\"\n"
+                              "            float inputs:fac = 0.5\n"
+                              "            token inputs:closure1.connect = </World/Half/Both.outputs:closure>\n"
+                              "            token inputs:closure2.connect = </World/Half/Clear.outputs:BSDF>\n"
+                              "            token outputs:closure\n        }\n    }\n"
+                              "    def Mesh \"Card\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
+                              "        int[] faceVertexCounts = [4]\n        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                              "        point3f[] points = [(-1, -1, 0), (1, -1, 0), (1, 1, 0), (-1, 1, 0)]\n"
+                              "        uniform token subdivisionScheme = \"none\"\n        uniform bool doubleSided = 1\n"
+                              "        rel material:binding = </World/Half>\n    }\n"
+                              "    def Camera \"Cam\"\n    {\n        double3 xformOp:translate = (0, 0, 10)\n"
+                              "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n    }\n}\n";
+    HydraRender::Result result;
+    ASSERT_TRUE(renderDeepResult(scene, kSize, transparentFilm(), false, &result));
+    ASSERT_TRUE(result.deep.valid()) << result.deepFailure;
+    const int a = deepChannel(result.deep, "A");
+    ASSERT_GE(a, 0);
+
+    // The width of a pixel on the z = 0 plane, 10 units from the camera.
+    const double pixelWidth = 10. * 15.2908 / 50. / kSize;
+    const std::size_t pixels = (std::size_t)kSize * kSize;
+    ASSERT_EQ(pixels * 4, result.rgba.size());
+    double insideSum = 0.;
+    int inside = 0;
+    for (std::size_t p = 0; p < pixels; ++p) {
+        const float coverage = result.rgba[p * 4 + 3];
+        const std::uint64_t offset = result.deep.samples->offsets[p];
+        const std::uint32_t count = result.deep.samples->sampleCounts[p];
+        for (std::uint32_t s = 0; s < count; ++s) {
+            const float alpha = result.deep.samples->channels[a][offset + s];
+            EXPECT_GE(alpha, 0.f) << "pixel " << p << ", sample " << s;
+            EXPECT_LE(alpha, 1.f + 1e-3f) << "pixel " << p << ", sample " << s;
+        }
+        EXPECT_NEAR(coverage, flattenDeep(result.deep, p)[3], 1e-3) << "pixel " << p;
+        const double x = ((double)(p % kSize) + 0.5 - kSize / 2.) * pixelWidth;
+        const double y = ((double)(p / kSize) + 0.5 - kSize / 2.) * pixelWidth;
+        // The pixel filter reaches past the pixel, so the card's edges are left out.
+        if ((std::abs(x) < 1. - 2. * pixelWidth) && (std::abs(y) < 1. - 2. * pixelWidth)) {
+            insideSum += coverage;
+            ++inside;
+        }
+    }
+    ASSERT_GT(inside, 900);
+    EXPECT_NEAR(0.5, insideSum / inside, 0.01);
 }
 
 // A fog whose density falls from 2 within 0.1 of its centre to 0 at 0.45, as does its emission, so
@@ -4773,7 +4853,10 @@ TEST_F(USDRenderCyclesDeepTest, ASoftFogsEdgeSamplesStayWithinItsCoverage)
     const int colour[3] = { deepChannel(result.deep, "R"), deepChannel(result.deep, "G"), deepChannel(result.deep, "B") };
     ASSERT_TRUE(a >= 0 && colour[0] >= 0 && colour[1] >= 0 && colour[2] >= 0);
     const float emission[3] = { 1.f, 0.5f, 0.25f };
-    // The noise of 64 paths' light, which the samples' alpha, marched on its own, does not share.
+    // A path's stops add up to what its throughput gave up, which is the colour pass's alpha, so
+    // the samples flatten to the coverage. Its light is what the fog emitted along the same
+    // throughput, which adds up to the emission colour times that alpha only over many paths: the
+    // noise of 64.
     const float noise = 0.03f;
 
     const std::size_t pixels = (std::size_t)kSize * kSize;
@@ -4791,13 +4874,13 @@ TEST_F(USDRenderCyclesDeepTest, ASoftFogsEdgeSamplesStayWithinItsCoverage)
         for (std::uint32_t s = 0; s < count; ++s) {
             const float alpha = result.deep.samples->channels[a][offset + s];
             EXPECT_GE(alpha, 0.f) << "pixel " << p << ", sample " << s;
-            EXPECT_LE(alpha, coverage + noise) << "pixel " << p << " is " << coverage << " covered, sample " << s;
+            EXPECT_LE(alpha, coverage + 1e-3f) << "pixel " << p << " is " << coverage << " covered, sample " << s;
             for (int c = 0; c < 3; ++c) {
                 EXPECT_LE(result.deep.samples->channels[colour[c]][offset + s], emission[c] * alpha + noise)
                     << "pixel " << p << ", sample " << s << ", channel " << c;
             }
         }
-        EXPECT_NEAR(coverage, flattenDeep(result.deep, p)[3], noise) << "pixel " << p;
+        EXPECT_NEAR(coverage, flattenDeep(result.deep, p)[3], 1e-3) << "pixel " << p;
     }
     EXPECT_GT(edgePixels, 20);
 }

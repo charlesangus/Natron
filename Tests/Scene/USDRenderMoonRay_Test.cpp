@@ -3224,6 +3224,30 @@ flattenedChannels(const HydraDeepBuffer& deep,
     return flat;
 }
 
+// The worst difference, over every pixel and channel, between a's and b's flattened deep frames, and
+// between their flat colours.
+void
+worstDifferences(const HydraRender::Result& a,
+                 const HydraRender::Result& b,
+                 double* worstDeep,
+                 double* worstFlat)
+{
+    const std::vector<std::string> rgba = { "R", "G", "B", "A" };
+    *worstDeep = 0.;
+    *worstFlat = 0.;
+    for (int y = 0; y < kSize; ++y) {
+        for (int x = 0; x < kSize; ++x) {
+            const std::vector<double> deepA = flattenedChannels(a.deep, x, y, rgba);
+            const std::vector<double> deepB = flattenedChannels(b.deep, x, y, rgba);
+            for (std::size_t c = 0; c < rgba.size(); ++c) {
+                *worstDeep = std::max(*worstDeep, std::abs(deepA[c] - deepB[c]));
+                const std::size_t i = pixel(y, x) * 4 + c;
+                *worstFlat = std::max(*worstFlat, (double)std::abs(a.rgba[i] - b.rgba[i]));
+            }
+        }
+    }
+}
+
 // Opacity Only draws no light, even in the flat colour rendered beside it, and the delegate it
 // rendered with gives a Full render after it the light, colour and alpha of the one before it.
 TEST_F(USDRenderMoonRayDeepTest, OpacityOnlyDrawsNoLightAndAFullRenderAfterItMatchesOneBefore)
@@ -3248,37 +3272,43 @@ TEST_F(USDRenderMoonRayDeepTest, OpacityOnlyDrawsNoLightAndAFullRenderAfterItMat
     static const int owner = 0;
     HydraRender::Request request;
     ASSERT_TRUE(moonRayRequest(reader, &owner, &request));
+    // Two Full renders by engines made apart measure how far MoonRay's lit renders of this scene
+    // differ from run to run; the engine made after Opacity Only is held to that.
     HydraRender::Result before;
+    HydraRender::Result repeat;
     HydraRender::Result opacity;
     HydraRender::Result after;
-    const bool rendered = renderDeepAndColour(request, false, &before) && renderDeepAndColour(request, true, &opacity) && renderDeepAndColour(request, false, &after);
+    const std::uint64_t builds = HydraRender::getEngineBuildCount();
+    bool rendered = renderDeepAndColour(request, false, &before);
+    HydraRender::release(&owner);
+    rendered = rendered && renderDeepAndColour(request, false, &repeat) && renderDeepAndColour(request, true, &opacity);
+    const std::uint64_t buildsBeforeAfter = HydraRender::getEngineBuildCount();
+    rendered = rendered && renderDeepAndColour(request, false, &after);
+    const std::uint64_t buildsAfter = HydraRender::getEngineBuildCount();
     HydraRender::release(&owner);
     ASSERT_TRUE(rendered);
+    EXPECT_EQ(builds + 3, buildsBeforeAfter) << "an engine for each of the first three renders";
+    EXPECT_EQ(buildsBeforeAfter + 1, buildsAfter) << "the Full render after Opacity Only has an engine of its own";
 
     EXPECT_LT(opacity.deep.channelIndex("R"), 0);
     // Column 12 of the middle row sees the lit Veil.
     const std::size_t veil = pixel(kSize / 2, 12) * 4;
     EXPECT_GT(before.rgba[veil], 0.02f) << "the Veil's red, lit";
+    EXPECT_GT(after.rgba[veil], 0.02f) << "the Veil's red, lit after Opacity Only";
     for (int c = 0; c < 3; ++c) {
         EXPECT_LE(std::abs(opacity.rgba[veil + c]), 1e-4f) << "channel " << c << " of the Veil under Opacity Only";
     }
 
-    const std::vector<std::string> rgba = { "R", "G", "B", "A" };
+    double repeatDeep = 0.;
+    double repeatFlat = 0.;
+    worstDifferences(before, repeat, &repeatDeep, &repeatFlat);
     double worstDeep = 0.;
     double worstFlat = 0.;
-    for (int y = 0; y < kSize; ++y) {
-        for (int x = 0; x < kSize; ++x) {
-            const std::vector<double> a = flattenedChannels(before.deep, x, y, rgba);
-            const std::vector<double> b = flattenedChannels(after.deep, x, y, rgba);
-            for (std::size_t c = 0; c < rgba.size(); ++c) {
-                worstDeep = std::max(worstDeep, std::abs(a[c] - b[c]));
-                const std::size_t i = pixel(y, x) * 4 + c;
-                worstFlat = std::max(worstFlat, (double)std::abs(before.rgba[i] - after.rgba[i]));
-            }
-        }
-    }
-    EXPECT_LE(worstDeep, 2e-3) << "the deep frame of the Full render after Opacity Only";
-    EXPECT_LE(worstFlat, 2e-3) << "the flat colour of the Full render after Opacity Only";
+    worstDifferences(before, after, &worstDeep, &worstFlat);
+    // The worst of 4096 values from two independent renders: another pair's worst stays within half
+    // as much again of it, and 2e-3 covers the half-float rounding of a pair that happens to match.
+    EXPECT_LE(worstDeep, 1.5 * repeatDeep + 2e-3) << "the deep frame of the Full render after Opacity Only; two Full renders differ by " << repeatDeep;
+    EXPECT_LE(worstFlat, 1.5 * repeatFlat + 2e-3) << "the flat colour of the Full render after Opacity Only; two Full renders differ by " << repeatFlat;
 }
 
 // Opacity Only gives fog with a card inside it the coverage Full gives: tracing camera rays alone

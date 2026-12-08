@@ -19,7 +19,8 @@ realplksr:
      remains, rewrite each file a second time to check the bytes are identical, and write the
      rewritten files with the package's other members to <out>/realplksr/.
   5. With --ort, run the original and the rewritten model on ORT CPU on a seeded random image and on
-     the Tests/fixtures/moonray-texture.png crop, and fail above max rel TARGET_REL.
+     the Tests/fixtures/moonray-texture.png crop, and fail above max rel DATA_MOVEMENT_REL: the
+     rewrite only moves data, so anything above float rounding of the input is an error.
   Writes <out>/realplksr-report.json and exits non-zero if any check fails.
 
 nafnet:
@@ -34,7 +35,14 @@ nafnet:
     GlobalAveragePool and GlobalMaxPool -> kept (pnnx writes them as global ncnn Pooling).
     Any other reduction -> not rewritten and the command fails, naming it.
   The graph's input and output names and shapes are unchanged. Checks ranks and determinism as
-  realplksr does; with --ort, compares on ORT CPU against the original at max rel TARGET_REL.
+  realplksr does; with --ort, compares on ORT CPU against the original at max rel REDUCTION_REL
+  when a reduction was rewritten (DATA_MOVEMENT_REL when none was). Each 1x1 Conv sums its C
+  channels in a different order than ORT's ReduceMean, which moves the mean by a few float32 ulps;
+  NAFNet chains 36 blocks of these, and the ulps carried through the residual path reach about
+  1.4e-6 of the output's scale on the full model (seeded and crop), so a 1e-6 gate would reject
+  an exact rewrite. 1e-5 is about 80 float32 ulps relative and still two orders of magnitude below
+  the 1e-3 that marks a real divergence in ncnn-blob-compare.py.
+  Each model's report entry records the gate it was held to ("gate": kind and maxRel).
 
 Both commands write the rewritten files to <out>/<command>/ and the package, with the source's
 member names in the source's order, to <out>/packages/<package>.dtmodel.
@@ -45,7 +53,8 @@ numpy evaluator (and ORT with --ort) that the rewritten graph gives identical ou
 DepthToSpace output is the nearest-neighbour upsampled input plus the feature term. It also builds
 LayerNorm2d graphs as NAFNet exports them (axes as an input at opset 20, as an attribute at
 opset 17) with a channel-attention pool and a spatial mean, rewrites them, and checks the outputs
-against the originals at max rel TARGET_REL on numpy (and ORT with --ort).
+against the originals at max rel DATA_MOVEMENT_REL on numpy (and ORT with --ort); tiny graphs stay
+well inside it.
 """
 
 import argparse
@@ -67,7 +76,8 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 MANIFEST = REPO / "Engine" / "Ai" / "data" / "ai_models.json"
 SEED = 805
-TARGET_REL = 1e-6
+DATA_MOVEMENT_REL = 1e-6
+REDUCTION_REL = 1e-5
 REALPLKSR_PACKAGE = "upscale-realplksr"
 REWRITE_NOTE = "channel tile as a Concat of per-channel Slices, rank 4"
 NAFNET_PACKAGE = "denoise-nafnet"
@@ -580,7 +590,7 @@ def sha256_bytes(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def ort_compare(original, rewritten, seed):
+def ort_compare(original, rewritten, seed, target_rel):
     import onnxruntime
 
     sa = onnxruntime.InferenceSession(str(original), providers=["CPUExecutionProvider"])
@@ -599,7 +609,7 @@ def ort_compare(original, rewritten, seed):
         rb = sb.run(None, {ib.name: img})
         cmp = bench.compare(ra, rb)
         cmp["bitIdentical"] = all(np.array_equal(a, b) for a, b in zip(ra, rb))
-        cmp["ok"] = cmp.get("maxRel", float("inf")) <= TARGET_REL and not cmp.get("nonFinite")
+        cmp["ok"] = cmp.get("maxRel", float("inf")) <= target_rel and not cmp.get("nonFinite")
         out[name] = cmp
         out["ok"] = out["ok"] and cmp["ok"]
     return out
@@ -638,7 +648,7 @@ def write_source_package(archive, files, path):
     return names
 
 
-def run_rewrite(args, command, package, rewrite, show):
+def run_rewrite(args, command, package, rewrite, show, gate):
     out_dir = Path(args.out).resolve()
     work = Path(args.work).resolve()
     pkg, onnx_names = package_files(args.manifest, package)
@@ -656,7 +666,7 @@ def run_rewrite(args, command, package, rewrite, show):
         shutil.rmtree(dest)
     dest.mkdir(parents=True)
     rep = {"package": package, "source": pkg, "sourceFiles": [f.name for f in members],
-           "unpacked": str(unpacked), "targetMaxRel": TARGET_REL, "models": {}, "failures": []}
+           "unpacked": str(unpacked), "models": {}, "failures": []}
     for f in members:
         if f.name not in onnx_names:
             shutil.copyfile(f, dest / f.name)
@@ -667,8 +677,9 @@ def run_rewrite(args, command, package, rewrite, show):
         again = rewrite(data)[0]
         target = dest / f.name
         target.write_bytes(new)
+        kind, target_rel = gate(sites)
         m = {"sourceSha256": sha256_bytes(data), "sha256": sha256_bytes(new), "size": len(new),
-             "deterministic": again == new, "sites": sites, **info}
+             "deterministic": again == new, "sites": sites, "gate": {"kind": kind, "maxRel": target_rel}, **info}
         del data, again
         with tempfile.TemporaryDirectory(dir=work) as tmp:
             src_copy = Path(tmp) / f.name
@@ -680,16 +691,17 @@ def run_rewrite(args, command, package, rewrite, show):
         if not m["ranksAfter"]["ok"]:
             rep["failures"].append("%s: ranks after rewrite %s" % (f.name, m["ranksAfter"]))
         if args.ort:
-            m["ort"] = ort_compare(f, target, SEED)
+            m["ort"] = ort_compare(f, target, SEED, target_rel)
             if not m["ort"]["ok"]:
-                rep["failures"].append("%s: ORT rewritten vs original above max rel %g" % (f.name, TARGET_REL))
+                rep["failures"].append("%s: ORT rewritten vs original above max rel %g (%s gate)" % (
+                    f.name, target_rel, kind))
         rep["models"][f.name] = m
         print("%s: %s -> %s, removed %d nodes, ranks after %s, deterministic %s%s" % (
             f.name, m["sourceSha256"][:12], m["sha256"][:12], len(info["removedNodes"]),
             m["ranksAfter"], m["deterministic"],
-            "" if not args.ort else ", ORT seeded maxRel %g crop maxRel %g" % (
+            "" if not args.ort else ", ORT seeded maxRel %g crop maxRel %g (%s gate %g)" % (
                 m["ort"].get("seeded", {}).get("maxRel", float("nan")),
-                m["ort"].get("crop", {}).get("maxRel", float("nan")))))
+                m["ort"].get("crop", {}).get("maxRel", float("nan")), kind, target_rel)))
     zip_path = out_dir / "packages" / (package + ".dtmodel")
     rep["packageMembers"] = write_source_package(archive, {p.name: p for p in dest.iterdir()}, zip_path)
     rep["packageSha256"] = convert.sha256_file(zip_path)
@@ -706,11 +718,18 @@ def cmd_realplksr(args):
         for k, site in enumerate(sites):
             print_site("%s site %d" % (name, k), site)
 
-    return run_rewrite(args, "realplksr", REALPLKSR_PACKAGE, rewrite_channel_tiles, show)
+    return run_rewrite(args, "realplksr", REALPLKSR_PACKAGE, rewrite_channel_tiles, show,
+                       lambda sites: ("data-movement", DATA_MOVEMENT_REL))
+
+
+def reduction_gate(sites):
+    if any(d["action"] != "kept" for d in sites):
+        return "reduction", REDUCTION_REL
+    return "data-movement", DATA_MOVEMENT_REL
 
 
 def cmd_nafnet(args):
-    return run_rewrite(args, "nafnet", NAFNET_PACKAGE, rewrite_reductions, print_reductions)
+    return run_rewrite(args, "nafnet", NAFNET_PACKAGE, rewrite_reductions, print_reductions, reduction_gate)
 
 
 def tiny_tile_model(c, r, bs, h, w):
@@ -831,7 +850,7 @@ def reduction_self_test(args, tmp):
         ref = run_numpy(model, feeds)[0]
         got = run_numpy(rewritten, feeds)[0]
         rel = max_rel(ref, got)
-        assert rel <= TARGET_REL, rel
+        assert rel <= DATA_MOVEMENT_REL, rel
         line = "self-test LayerNorm2d C=%d opset %d %dx%d: numpy max rel %.3g, ranks ok" % (c, opset, h, w, rel)
         if args.ort:
             import onnxruntime
@@ -841,7 +860,7 @@ def reduction_self_test(args, tmp):
             outs = [onnxruntime.InferenceSession(str(p), providers=["CPUExecutionProvider"]).run(None, feeds)[0]
                     for p in (orig_path, path)]
             ort_rel = max_rel(outs[0], outs[1])
-            assert ort_rel <= TARGET_REL, ort_rel
+            assert ort_rel <= DATA_MOVEMENT_REL, ort_rel
             assert max_rel(ref, outs[0]) <= 1e-5
             line += ", ORT max rel %.3g" % ort_rel
         print(line)
@@ -856,6 +875,8 @@ def reduction_self_test(args, tmp):
     else:
         raise AssertionError("a channel ReduceMax was not refused")
     print("self-test: an unhandled reduction is refused")
+    assert reduction_gate(sites) == ("reduction", REDUCTION_REL)
+    assert reduction_gate([{"action": "kept"}]) == ("data-movement", DATA_MOVEMENT_REL)
 
 
 def cmd_self_test(args):

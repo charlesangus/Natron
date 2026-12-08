@@ -6,8 +6,9 @@ usage: python3 -I ncnn-blob-compare.py (--onnx <model.onnx> | --model <id|packag
                                        [--param <x.ncnn.param> [--bin <x.ncnn.bin>]] [--tile-sizes 256,512]
                                        [--size 256] [--shape [name=]1,3,256,256 ...] [--image <png> [--linear]]
                                        [--seed 770] [--modes cpu,vk32] [--threshold 1e-3] [--threshold-vk <t>]
-                                       [--abs-floor 1e-4] [--chunk N] [--threads N] [--timeout 1800]
-                                       [--work <dir>]
+                                       [--abs-floor 1e-4] [--chunk 128] [--threads N] [--timeout 1800]
+                                       [--free-spatial] [--outputs-only [--output-tol 1e-4]]
+                                       [--keep-ncnn-blobs] [--work <dir>]
        python3 -I ncnn-blob-compare.py --self-test
 
 The model is either an .onnx file or a manifest entry (downloaded by sha256 into a fresh directory and
@@ -17,13 +18,27 @@ as convert-ncnn-models.py converts it (same inputshape/inputshape2 from --tile-s
 Inputs: every graph input gets seeded uniform [0, 1) noise of its shape (--shape, or the ONNX dims with
 batch 1, a dynamic channel axis 3 and dynamic spatial axes --size). --image replaces the first 3-channel
 4D input with that picture as float [0, 1], cropped from the top left and reflect-padded to the size.
+A model exported at one fixed size ignores --size; --free-spatial clears the height and width of its 4D
+inputs and outputs first (convert-ncnn-models.py --free-spatial, whose caveats apply: fully
+convolutional graphs only), so both ORT and the pnnx trace (--tile-sizes) use the smaller size. Every
+blob of the walk is held at once by ncnn or ORT at some point, so the input size sets the memory: NAFNet
+at its fixed 768x768 was killed on a 48 GB VM; at 256x256 it needs about a ninth of that.
 
-Reference: a copy of the graph with every float node output added as a graph output runs on ORT CPU
-with graph optimisation off. If ORT refuses that many outputs (or runs out of memory) the outputs are
-split into chunks, halving until a chunk runs; --chunk fixes the chunk size.
+--outputs-only: ORT runs the plain graph, each ncnn mode extracts only the graph outputs (light mode
+on), and each output passes when its maxRel is at most --output-tol. This is the cheap parity check;
+run the blob walk only when it fails.
 
-ncnn: each mode (cpu, vk32 = Vulkan with every fp16/bf16 option off) runs in a forked process, with
-light mode off, and every layer output blob of the .ncnn.param is extracted by name. ncnn has no batch
+Reference: a copy of the graph with float node outputs added as graph outputs runs on ORT CPU with graph
+optimisation off, --chunk outputs per session (on an ORT error the chunk is halved and the run
+restarted). Each tensor is written to <work>/ort-tensors/ as it arrives and read back memory-mapped,
+so the process holds one chunk in RAM and the page cache holds the rest.
+
+ncnn: each mode (cpu, vk32 = Vulkan with every fp16/bf16 option off) runs in a forked process and
+extracts every layer output blob of the .ncnn.param by name, in layer order, comparing each as it
+comes and keeping only its statistics. The extractor runs in light mode: ncnn frees a blob once its
+one consumer (ncnn gives every blob one consumer, adding Split layers) has run, and extracting in
+layer order reaches each blob before its consumer, so nothing is computed twice and ncnn holds only
+the live blobs. --keep-ncnn-blobs turns light mode off (ncnn keeps every blob). ncnn has no batch
 axis, so a batch-1 ONNX tensor and its ncnn blob agree once both are flattened (NCHW with N=1 and ncnn's
 CHW, or (1,N,D) and ncnn's h=N, w=D, have the same element order); shapes are compared with unit axes
 dropped only to flag a layout change.
@@ -59,8 +74,9 @@ Also the first layer where harmful divergence starts (a blob is harmful when it 
 an output through mismatching blobs), which skips mismatches nothing downstream depends on, and the
 param lint of decoder-ncnn-diag.py. Writes <work>/blob-compare-report.json with every blob's error.
 
-Exits 0 when every requested mode ran (whatever it found), 1 when a mode failed to run, 2 on a setup
-error. Needs the convcheck venv (pnnx, onnx, onnxruntime, ncnn, numpy, pillow); --self-test needs only
+Exits 0 when every requested mode ran (whatever the walk found; with --outputs-only, and every output
+was within --output-tol), 3 when every mode ran but an output exceeded --output-tol (--outputs-only),
+1 when a mode failed to run, 2 on a setup error. Needs the convcheck venv (pnnx, onnx, onnxruntime, ncnn, numpy, pillow); --self-test needs only
 onnx and numpy.
 """
 
@@ -81,6 +97,8 @@ DEFAULT_ABS_FLOOR = 1e-4
 SAMPLE = 2048
 SHORTLIST = 4
 REPORT_FIRST = 8
+DEFAULT_CHUNK = 128
+DEFAULT_OUTPUT_TOL = 1e-4
 
 
 def load_file_module(name, path):
@@ -213,19 +231,33 @@ def ort_session_factory(threads):
     return make
 
 
-def run_reference(graph, feeds, make_session, chunk=None, min_chunk=8):
-    """Every exposable tensor and the graph outputs from ORT, in chunks of outputs; returns (tensors, chunk)."""
+def run_reference(graph, feeds, make_session, chunk=None, min_chunk=8, spill=None):
+    """Every exposable tensor and the graph outputs from ORT, in chunks of outputs; returns (tensors, chunk).
+    With spill (a directory), the tensors come back memory-mapped from .npy files written there."""
     extra = graph.exposable
-    size = chunk or max(len(extra), 1)
+    size = min(chunk or DEFAULT_CHUNK, max(len(extra), 1))
     while True:
         tensors = {}
+        # A fresh directory per attempt: rewriting a file an earlier attempt still maps would fault.
+        where = None if spill is None else spill / ("chunk-%d" % size)
+        if where is not None:
+            where.mkdir(parents=True, exist_ok=True)
         try:
             for start in range(0, max(len(extra), 1), size):
                 part = extra[start:start + size]
                 sess = make_session(graph.with_outputs(part))
                 names = [o.name for o in sess.get_outputs()]
                 for name, arr in zip(names, sess.run(None, feeds)):
-                    tensors[name] = np.asarray(arr, np.float32) if np.asarray(arr).dtype.kind == "f" else np.asarray(arr)
+                    if name in tensors:
+                        continue
+                    arr = np.asarray(arr)
+                    if arr.dtype.kind == "f":
+                        arr = arr.astype(np.float32, copy=False)
+                    if where is not None:
+                        path = where / ("%05d.npy" % len(tensors))
+                        np.save(path, arr)
+                        arr = np.load(path, mmap_mode="r")
+                    tensors[name] = arr
                 del sess
             return tensors, size
         except Exception as exc:
@@ -303,7 +335,8 @@ def squeezed(shape):
 
 
 def compare_mode(graph, tensors, matcher, layers, blobs, errors, threshold, floor):
-    """Pairs every blob in layer order and finds the first divergence; returns the mode's result dict."""
+    """Pairs every blob in layer order and finds the first divergence; returns the mode's result dict.
+    blobs.get(blob) is called once per blob, in layer order, and may record a failure in errors."""
     status = {}
     in_names = ["in%d" % k for k in range(len(graph.inputs))]
     out_names = ["out%d" % k for k in range(len(graph.outputs))]
@@ -325,10 +358,10 @@ def compare_mode(graph, tensors, matcher, layers, blobs, errors, threshold, floo
 
     for layer in layers:
         for blob in layer["outputs"]:
+            got = blobs.get(blob)
             if blob in errors:
                 status[blob] = {"how": "error", "error": errors[blob], "maxRel": float("inf")}
                 continue
-            got = blobs.get(blob)
             if got is None:
                 continue
             name = anchors.get(blob)
@@ -442,6 +475,11 @@ def print_mode(mode, r):
     if "error" in r:
         print("  %s: FAILED %s" % (mode, r["error"]), flush=True)
         return
+    if r.get("outputsOnly"):
+        print("  %s outputs only (tolerance %.0e): %s: %s" % (
+            mode, r["tolerance"], ", ".join("%s %s" % (b, fmt(s["maxRel"])) for b, s in r["outputs"].items()),
+            "pass" if r["pass"] else "FAIL"), flush=True)
+        return
     c = r["counts"]
     print("  %s (threshold %.0e): outputs %s; %d blobs, %d exceeding, %d unpaired, %d not extracted" % (
         mode, r["threshold"], ", ".join("%s %s" % (b, fmt(s["maxRel"])) for b, s in r["outputs"].items()),
@@ -456,16 +494,59 @@ def print_mode(mode, r):
         print("    no harmful divergence", flush=True)
 
 
-def ncnn_mode_child(conn, mode, param, binf, threads, inputs, feeds, compare_args):
+def extractor(net, inputs, feeds, light):
+    import ncnn
+
+    in_names = bench.pnnx_order(list(net.input_names()), "in", len(inputs))
+    ex = net.create_extractor()
+    if hasattr(ex, "set_light_mode"):
+        ex.set_light_mode(light)
+    for name, inp in zip(in_names, inputs):
+        arr = feeds[inp["name"]]
+        if arr.ndim > 1:
+            arr = arr[0]
+        ex.input(name, ncnn.Mat(np.ascontiguousarray(arr, np.float32)).clone())
+    return ex
+
+
+class StreamedBlobs:
+    """Blobs extracted on request and not kept; a failed extraction is recorded in errors."""
+
+    def __init__(self, ex, errors):
+        self.ex = ex
+        self.errors = errors
+
+    def get(self, blob):
+        ret, mat = self.ex.extract(blob)
+        if ret != 0:
+            self.errors[blob] = "extract returned %d" % ret
+            return None
+        return np.array(mat)
+
+
+def compare_outputs(ex, out_blobs, onnx_names, reference, tol, floor):
+    outputs = {}
+    for blob, name in zip(out_blobs, onnx_names):
+        ret, mat = ex.extract(blob)
+        if ret != 0:
+            outputs[blob] = {"onnx": name, "error": "extract returned %d" % ret, "maxRel": float("inf")}
+            continue
+        got = np.array(mat)
+        outputs[blob] = {"onnx": name, **blob_error(reference[name], got, floor), "shape": list(got.shape)}
+    return {"outputsOnly": True, "tolerance": tol, "outputs": outputs,
+            "pass": all(o["maxRel"] <= tol for o in outputs.values())}
+
+
+def ncnn_mode_child(conn, mode, param, binf, threads, measure):
     try:
         net = diag.ncnn_net(param, binf, mode, threads)
-        blobs, errors, _ = diag.ncnn_blobs(net, diag.parse_param(param), inputs, feeds)
+        result = measure(net)
         net.clear()
         if mode != "cpu":
             import ncnn
 
             ncnn.destroy_gpu_instance()
-        conn.send(compare_mode(*compare_args(blobs, errors)))
+        conn.send(result)
     except BaseException as exc:
         conn.send({"error": "%s: %s" % (type(exc).__name__, exc), "traceback": traceback.format_exc()})
     finally:
@@ -473,8 +554,8 @@ def ncnn_mode_child(conn, mode, param, binf, threads, inputs, feeds, compare_arg
 
 
 def run_mode_forked(timeout, *args):
-    # fork, not spawn: the child inherits the ORT tensors (often GBs) instead of receiving them, and a
-    # Vulkan driver crash takes down only that mode. The parent never touches ncnn, so no GPU instance
+    # fork, not spawn: the child inherits the ORT tensors (memory maps and the matcher's samples)
+    # instead of receiving them pickled, and a Vulkan driver crash takes down only that mode. The parent never touches ncnn, so no GPU instance
     # or OpenMP pool is copied into the child.
     ctx = multiprocessing.get_context("fork")
     recv, send = ctx.Pipe(duplex=False)
@@ -584,6 +665,13 @@ def run(args):
 
     args.work.mkdir(parents=True, exist_ok=True)
     onnx_path = args.onnx.resolve() if args.onnx else fetch_model(args, args.work)
+    freed = None
+    if args.free_spatial:
+        free_dir = args.work / "free"
+        free_dir.mkdir(parents=True, exist_ok=True)
+        freed = convert.free_spatial(onnx_path, free_dir / onnx_path.name)
+        onnx_path = free_dir / onnx_path.name
+        print("free spatial axes: %s were %s" % (onnx_path.name, freed), flush=True)
     tiles = [int(t) for t in args.tile_sizes.split(",")]
     if args.param:
         param, binf = args.param, args.bin or args.param.with_suffix(".bin")
@@ -591,28 +679,54 @@ def run(args):
         param, binf = convert_model(onnx_path, tiles, args.timeout, args.work)
     layers = diag.parse_param(param)
     findings = diag.lint(layers)
-    attributes = pnnx_attributes(param)
-    memory_named = [layer["name"] for layer in layers if layer["type"] == "MemoryData"]
 
-    inputs, _ = bench.graph_io(onnx_path)
+    inputs, outputs = bench.graph_io(onnx_path)
     feeds, described = make_feeds(inputs, parse_shapes(args.shape), args.size, args.seed, args.image, args.linear)
-    graph = OnnxGraph(onnx.load(str(onnx_path)))
-    print("ONNX %s: %d nodes, %d float tensors exposed, %d untyped skipped; ncnn %s: %d layers" % (
-        onnx_path.name, len(graph.nodes), len(graph.exposable), len(graph.untyped), param.name, len(layers)),
-        flush=True)
-    tensors, chunk = run_reference(graph, feeds, ort_session_factory(args.threads), args.chunk)
-    tensors.update(graph.initializers())
-    tensors.update({k: np.asarray(v, np.float32) for k, v in feeds.items()})
-    matcher = Matcher(tensors, graph.ids, args.abs_floor)
-
     report = {"onnx": str(onnx_path), "param": str(param), "inputs": described, "seed": args.seed,
-              "absFloor": args.abs_floor, "ortChunk": chunk, "exposed": len(graph.exposable),
-              "untyped": graph.untyped, "lint": findings,
-              "constantAnchors": {"memoryData": len(memory_named),
-                                  "namedInOnnx": sum(1 for n in memory_named
-                                                     if n in tensors or n.removesuffix(".data") in tensors),
-                                  "pnnxAttributes": attributes},
-              "modes": {}}
+              "absFloor": args.abs_floor, "freedSpatial": freed, "outputsOnly": args.outputs_only,
+              "lightMode": not args.keep_ncnn_blobs, "lint": findings, "modes": {}}
+    make_session = ort_session_factory(args.threads)
+    spill = args.work / "ort-tensors"
+    shutil.rmtree(spill, ignore_errors=True)
+
+    if args.outputs_only:
+        onnx_names = [o["name"] for o in outputs]
+        sess = make_session(onnx_path.read_bytes())
+        reference = {o.name: np.asarray(a) for o, a in zip(sess.get_outputs(), sess.run(None, feeds))}
+        del sess
+        print("ONNX %s: ORT outputs %s; ncnn %s: %d layers" % (
+            onnx_path.name, {k: list(v.shape) for k, v in reference.items()}, param.name, len(layers)), flush=True)
+
+        def measure_for(threshold):
+            def measure(net):
+                out_blobs = bench.pnnx_order(list(net.output_names()), "out", len(onnx_names))
+                ex = extractor(net, inputs, feeds, True)
+                return compare_outputs(ex, out_blobs, onnx_names, reference, args.output_tol, args.abs_floor)
+            return measure
+    else:
+        attributes = pnnx_attributes(param)
+        memory_named = [layer["name"] for layer in layers if layer["type"] == "MemoryData"]
+        graph = OnnxGraph(onnx.load(str(onnx_path)))
+        print("ONNX %s: %d nodes, %d float tensors exposed, %d untyped skipped; ncnn %s: %d layers" % (
+            onnx_path.name, len(graph.nodes), len(graph.exposable), len(graph.untyped), param.name, len(layers)),
+            flush=True)
+        tensors, chunk = run_reference(graph, feeds, make_session, args.chunk, spill=spill)
+        tensors.update(graph.initializers())
+        tensors.update({k: np.asarray(v, np.float32) for k, v in feeds.items()})
+        matcher = Matcher(tensors, graph.ids, args.abs_floor)
+        report.update({"ortChunk": chunk, "exposed": len(graph.exposable), "untyped": graph.untyped,
+                       "constantAnchors": {"memoryData": len(memory_named),
+                                           "namedInOnnx": sum(1 for n in memory_named
+                                                              if n in tensors or n.removesuffix(".data") in tensors),
+                                           "pnnxAttributes": attributes}})
+
+        def measure_for(threshold):
+            def measure(net):
+                errors = {}
+                blobs = StreamedBlobs(extractor(net, inputs, feeds, not args.keep_ncnn_blobs), errors)
+                return compare_mode(graph, tensors, matcher, layers, blobs, errors, threshold, args.abs_floor)
+            return measure
+
     print("lint: %d finding(s)" % len(findings), flush=True)
     for f in findings:
         print("  %s: %s" % (f["layer"], f["line"]), flush=True)
@@ -622,24 +736,22 @@ def run(args):
         vk = bench.vulkan_state()
         report["vulkan"] = vk
         print("vulkan: %s" % json.dumps(vk), flush=True)
-    status = 0
+    failed = exceeded = False
     for mode in modes:
         threshold = args.threshold_vk if (mode != "cpu" and args.threshold_vk is not None) else args.threshold
         if mode != "cpu" and not report["vulkan"].get("available"):
             result = {"error": "no Vulkan device: %s" % report["vulkan"].get("why")}
         else:
-            def compare_args(blobs, errors, threshold=threshold):
-                return graph, tensors, matcher, layers, blobs, errors, threshold, args.abs_floor
-
-            result = run_mode_forked(args.timeout, mode, param, binf, args.threads, inputs, feeds, compare_args)
+            result = run_mode_forked(args.timeout, mode, param, binf, args.threads, measure_for(threshold))
         report["modes"][mode] = result
-        if "error" in result:
-            status = 1
+        failed = failed or "error" in result
+        exceeded = exceeded or (args.outputs_only and not result.get("pass", True))
         print_mode(mode, result)
     out = args.work / "blob-compare-report.json"
     out.write_text(json.dumps(report, indent=1, default=str))
     print("wrote %s" % out, flush=True)
-    return status
+    shutil.rmtree(spill, ignore_errors=True)
+    return 1 if failed else 3 if exceeded else 0
 
 
 def self_test():
@@ -759,6 +871,43 @@ BinaryOp add_0 2 1 10 8 out0 0=0
                      DEFAULT_ABS_FLOOR)
     assert r["firstExceeding"]["blob"] == "out0" and r["firstExceeding"]["maxRel"] == float("inf"), r["firstExceeding"]
 
+    spilled, spill_chunk = run_reference(graph, {"x": x}, factory(4), min_chunk=1, spill=tmp / "ort")
+    assert spill_chunk == 3 and set(spilled) == set(ref) - {"x"}, (spill_chunk, sorted(spilled))
+    assert all(isinstance(v, np.memmap) and np.array_equal(v, ref[k]) for k, v in spilled.items())
+
+    class FakeExtractor:
+        def __init__(self, blobs, broken):
+            self.blobs, self.broken, self.calls = blobs, broken, []
+
+        def extract(self, name):
+            self.calls.append(name)
+            if name in self.broken:
+                return -100, None
+            return 0, self.blobs[name]
+
+    errors = {}
+    fake = FakeExtractor(good, {"10"})
+    r = compare_mode(graph, tensors, Matcher(tensors, ids, DEFAULT_ABS_FLOOR), layers, StreamedBlobs(fake, errors),
+                     errors, DEFAULT_THRESHOLD, DEFAULT_ABS_FLOOR)
+    assert fake.calls == [b for layer in layers for b in layer["outputs"]], fake.calls
+    assert errors == {"10": "extract returned -100"} and r["counts"]["extractErrors"] == 1, (errors, r["counts"])
+    assert r["firstExceeding"]["blob"] == "10" and r["outputs"]["out0"]["maxRel"] < 1e-5, r["firstExceeding"]
+
+    z = {"z": y.reshape(1, 4, 64)}
+    ok = compare_outputs(FakeExtractor(good, set()), ["out0"], ["z"], z, DEFAULT_OUTPUT_TOL, DEFAULT_ABS_FLOOR)
+    assert ok["pass"] and ok["outputs"]["out0"]["onnx"] == "z", ok
+    bad = compare_outputs(FakeExtractor(wrong, set()), ["out0"], ["z"], z, DEFAULT_OUTPUT_TOL, DEFAULT_ABS_FLOOR)
+    assert not bad["pass"] and bad["outputs"]["out0"]["maxRel"] > DEFAULT_OUTPUT_TOL, bad
+    gone = compare_outputs(FakeExtractor(good, {"out0"}), ["out0"], ["z"], z, DEFAULT_OUTPUT_TOL, DEFAULT_ABS_FLOOR)
+    assert not gone["pass"] and "error" in gone["outputs"]["out0"], gone
+
+    onnx.save(model, str(tmp / "fixed.onnx"))
+    fixed = convert.free_spatial(tmp / "fixed.onnx", tmp / "free.onnx")
+    assert fixed == {"x": [1, 3, 8, 8]}, fixed
+    assert convert.graph_inputs(tmp / "free.onnx")[0]["dims"] == [1, 3, None, None]
+    freed = onnx.load(str(tmp / "free.onnx"))
+    assert [d.dim_value for d in freed.graph.output[0].type.tensor_type.shape.dim] == [1, 4, 64]
+
     shutil.rmtree(tmp)
     print("self-test passed")
     return 0
@@ -783,9 +932,16 @@ def main():
     ap.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD)
     ap.add_argument("--threshold-vk", type=float, help="threshold for Vulkan modes; default --threshold")
     ap.add_argument("--abs-floor", type=float, default=DEFAULT_ABS_FLOOR)
-    ap.add_argument("--chunk", type=int, help="extra ORT outputs per session; default all, halved on failure")
+    ap.add_argument("--chunk", type=int, help="extra ORT outputs per session; default %d, halved on an ORT error"
+                    % DEFAULT_CHUNK)
     ap.add_argument("--threads", type=int)
     ap.add_argument("--timeout", type=int, default=1800, help="seconds, for pnnx and for each ncnn mode")
+    ap.add_argument("--free-spatial", action="store_true",
+                    help="treat a fixed-size model's height and width as dynamic, so --size applies")
+    ap.add_argument("--outputs-only", action="store_true", help="compare only the graph outputs")
+    ap.add_argument("--output-tol", type=float, default=DEFAULT_OUTPUT_TOL,
+                    help="max rel an output may have with --outputs-only")
+    ap.add_argument("--keep-ncnn-blobs", action="store_true", help="extractor light mode off")
     ap.add_argument("--work", type=Path, default=Path("ncnn-blob-compare"))
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args()

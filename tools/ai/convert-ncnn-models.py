@@ -3,7 +3,7 @@
 
 usage: python3 -I convert-ncnn-models.py --out <dir> [--models <id|package>,...] [--files <name.onnx>,...]
                                          [--tile-sizes 256,512] [--cache-dir <dir>]
-                                         [--weights-fp16] [--timeout <seconds>]
+                                         [--weights-fp16] [--timeout <seconds>] [--free-spatial]
                                          [--fragment-out ncnn-manifest-fragment.json
                                           --release-base-url <url>]
 
@@ -25,7 +25,13 @@ unpacks it with zipfile (nothing in it is ever executed), runs pnnx on every .on
 
 Models with a dynamic axis are traced at the first tile size (and two prompt points) and given the
 second tile size (and three points) as pnnx's inputshape2, so the converted network keeps a dynamic shape. Fixed-size models are
-converted at their own size.
+converted at their own size, unless --free-spatial is given: then the height and width of every 4D
+graph input and output are cleared and the graph's recorded intermediate shapes dropped before pnnx
+runs, so the model is traced at the tile sizes like a dynamic one. That is only right for a fully
+convolutional graph exported at one size, whose ops take their sizes from scales or Shape rather than
+from constants (BSRGAN: Conv, LeakyRelu, Concat and a Resize by scales); pnnx folds the trace size
+into everything else. The report records the original dims under "freedSpatial", and each model's
+inputshape and inputshape2 are printed and recorded.
 
 --files converts only the named .onnx files of the selected packages (e.g. one model of a package that
 holds two). The manifest may be flat (package, files, url, sha256, size on each entry, as a re-export
@@ -177,6 +183,27 @@ def graph_inputs(onnx_path):
             dims.append(d.dim_value if d.HasField("dim_value") and d.dim_value > 0 else None)
         result.append({"name": value.name, "dtype": ONNX_DTYPES.get(tt.elem_type), "dims": dims})
     return result
+
+
+def free_spatial(src, dest):
+    """Writes src to dest with the height and width of its 4D inputs and outputs cleared and no
+    intermediate shapes; returns {name: original dims} of the tensors it changed."""
+    import onnx
+
+    model = onnx.load(str(src))
+    g = model.graph
+    inits = {i.name for i in g.initializer}
+    fixed = {}
+    for value in list(g.input) + list(g.output):
+        dims = value.type.tensor_type.shape.dim
+        if value.name in inits or len(dims) != 4:
+            continue
+        fixed[value.name] = [d.dim_value if d.HasField("dim_value") else d.dim_param or None for d in dims]
+        for d in dims[2:]:
+            d.Clear()
+    del g.value_info[:]
+    onnx.save(model, str(dest))
+    return fixed
 
 
 def shapes_for(inputs, tile, other=2):
@@ -354,6 +381,8 @@ def main():
     ap.add_argument("--pnnx", help="pnnx ELF binary; default is the one in the installed pnnx package")
     ap.add_argument("--weights-fp16", action="store_true", help="store weights as fp16 (pnnx's own default); halves the size, costs parity")
     ap.add_argument("--timeout", type=int, default=3600, help="seconds allowed per pnnx run")
+    ap.add_argument("--free-spatial", action="store_true",
+                    help="trace fixed-size 4D models at --tile-sizes too (fully convolutional graphs only)")
     ap.add_argument("--fragment-out", type=Path, help="write the manifest fragment here (needs --release-base-url)")
     ap.add_argument("--release-base-url", help="where the .ncnn.dtmodel assets will be published, no trailing slash")
     args = ap.parse_args()
@@ -381,7 +410,8 @@ def main():
         packages.setdefault(e["package"], []).append(e)
 
     report = {"pnnx": PNNX_VERSION, "pnnxBinSha256": PNNX_BIN_SHA256, "onnx": ONNX_VERSION,
-              "weightsFp16": args.weights_fp16, "tileSizes": tiles, "files": sorted(wanted_files), "packages": {}}
+              "weightsFp16": args.weights_fp16, "tileSizes": tiles, "freeSpatial": args.free_spatial,
+              "files": sorted(wanted_files), "packages": {}}
     fragment = []
 
     for package, members in packages.items():
@@ -439,14 +469,22 @@ def main():
             print("   %s" % onnx_path.name, flush=True)
             entry = {}
             prep["models"][onnx_path.name] = entry
+            traced = onnx_path
             try:
-                inputs = graph_inputs(onnx_path)
+                if args.free_spatial:
+                    traced = fresh_dir(work_root, "free-") / onnx_path.name
+                    entry["freedSpatial"] = free_spatial(onnx_path, traced)
+                inputs = graph_inputs(traced)
             except Exception as exc:
                 entry.update(status="failed", error="reading the ONNX graph: %s" % exc)
                 continue
             work = fresh_dir(work_root, "pnnx-")
             try:
-                ok, info, files = run_pnnx(pnnx, onnx_path, inputs, tiles, args.weights_fp16, args.timeout, work)
+                print("      inputshape %s inputshape2 %s" % (
+                    shape_arg(inputs, shapes_for(inputs, tiles[0])),
+                    shape_arg(inputs, shapes_for(inputs, tiles[1], 3)) if has_dynamic_axes(inputs) else "-"),
+                    flush=True)
+                ok, info, files = run_pnnx(pnnx, traced, inputs, tiles, args.weights_fp16, args.timeout, work)
                 entry.update(info)
                 for f in files:
                     shutil.copyfile(f, ncnn_dir / f.name)
@@ -456,6 +494,8 @@ def main():
                 entry.update(status="failed", error="%s: %s" % (type(exc).__name__, exc))
             finally:
                 shutil.rmtree(work, ignore_errors=True)
+                if traced != onnx_path:
+                    shutil.rmtree(traced.parent, ignore_errors=True)
             print("      %s" % entry["status"], flush=True)
 
         if not zip_members:

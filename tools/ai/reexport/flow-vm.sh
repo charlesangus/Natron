@@ -78,11 +78,11 @@ LOOP_PACKAGE="$WORK/published/$PACKAGE.dtmodel"
 
 fetch_sources() {
     if [ ! -d "$SEA_RAFT/core" ]; then
-        curl -fsSL "https://github.com/princeton-vl/SEA-RAFT/archive/$COMMIT.tar.gz" | tar -xz -C "$WORK" || return 1
+        curl --retry 6 --retry-delay 20 --retry-all-errors -fsSL "https://github.com/princeton-vl/SEA-RAFT/archive/$COMMIT.tar.gz" | tar -xz -C "$WORK" || return 1
     fi
     mkdir -p "$WORK/weights" "$WORK/published"
     if [ ! -f "$WEIGHTS" ]; then
-        curl -fsSL -o "$WEIGHTS.part" \
+        curl --retry 6 --retry-delay 20 --retry-all-errors -fsSL -o "$WEIGHTS.part" \
             https://huggingface.co/MemorySlices/Tartan-C-T-TSKH-spring540x960-M/resolve/main/model.safetensors &&
             mv "$WEIGHTS.part" "$WEIGHTS" || return 1
     fi
@@ -95,7 +95,7 @@ for m in json.load(open(sys.argv[1]))["models"]:
     sha=${url#* }
     url=${url% *}
     if [ ! -f "$LOOP_PACKAGE" ]; then
-        curl -fsSL -o "$LOOP_PACKAGE" "$url" || return 1
+        curl --retry 6 --retry-delay 20 --retry-all-errors -fsSL -o "$LOOP_PACKAGE" "$url" || return 1
     fi
     echo "$sha  $LOOP_PACKAGE" | sha256sum -c -
 }

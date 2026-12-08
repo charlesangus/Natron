@@ -336,6 +336,49 @@ expandRotate(MtlxExpansion& e, const Classes& classes)
     return addAdjusted(e, [&e, &classes](MtlxNode& node) { return scaleInput(e, node, "amount", "float", -1.f, classes); });
 }
 
+// A vector2 value is inverted where it stands; a connection is inverted by a divide node in front
+// of the input, 1 / in.
+bool
+invertInput(MtlxExpansion& e, MtlxNode& node, const std::string& input, const Classes& classes)
+{
+    const auto connection = node.connections.find(input);
+    if (connection != node.connections.end()) {
+        const std::string divide = "ND_divide_vector2";
+        if (classes->count(divide) == 0) {
+            return e.fail("input '" + input + "' is inverted by " + divide + ", which is not installed");
+        }
+        MtlxNode invert;
+        invert.nodeDef = divide;
+        invert.category = "divide";
+        invert.type = "vector2";
+        invert.parameters["in1"] = MtlxParameter { PXR_NS::VtValue(PXR_NS::GfVec2f(1.f)), "vector2", std::string() };
+        invert.connections["in2"] = connection->second;
+        connection->second = MtlxConnection { e.addNode("invert_" + input, std::move(invert)), "out" };
+        return true;
+    }
+    const auto parameter = node.parameters.find(input);
+    if (parameter == node.parameters.end()) {
+        return true;
+    }
+    if (!parameter->second.value.IsHolding<PXR_NS::GfVec2f>()) {
+        return e.fail("input '" + input + "' holds no vector2");
+    }
+    const PXR_NS::GfVec2f v = parameter->second.value.UncheckedGet<PXR_NS::GfVec2f>();
+    parameter->second.value = PXR_NS::VtValue(PXR_NS::GfVec2f(1.f / v[0], 1.f / v[1]));
+    return true;
+}
+
+// MoonRay's place2d multiplies by scale, adds offset and rotates counterclockwise, where
+// MaterialX's divides by scale, subtracts offset and rotates clockwise, in both operation orders.
+bool
+expandPlace2d(MtlxExpansion& e, const Classes& classes)
+{
+    return addAdjusted(e, [&e, &classes](MtlxNode& node) {
+        return scaleInput(e, node, "rotate", "float", -1.f, classes) && scaleInput(e, node, "offset", "vector2", -1.f, classes)
+            && invertInput(e, node, "scale", classes);
+    });
+}
+
 // MoonRay centres the leaves on half the center input.
 bool
 expandCloverleaf(MtlxExpansion& e, const Classes& classes)
@@ -422,6 +465,9 @@ mapMtlxMoonRayExpansions(MtlxBackend& backend, const std::set<std::string>& shad
         } else if (category == "rotate2d" || category == "rotate3d") {
             mapping.target = name;
             mapping.expand = [classes](MtlxExpansion& e) { return expandRotate(e, classes); };
+        } else if (category == "place2d") {
+            mapping.target = name;
+            mapping.expand = [classes](MtlxExpansion& e) { return expandPlace2d(e, classes); };
         } else if (category == "cloverleaf") {
             mapping.target = name;
             mapping.expand = [classes](MtlxExpansion& e) { return expandCloverleaf(e, classes); };

@@ -69,7 +69,8 @@ shaderClasses()
         "ND_noise3d_vector3", "ND_normalmap_float", "ND_normalmap_vector2", "ND_position_vector3", "ND_normal_vector3",
         "ND_tangent_vector3", "ND_bitangent_vector3", "ND_texcoord_vector2", "ND_geompropvalue_float",
         "ND_multiply_vector2", "ND_atan2_float", "ND_switch_float", "ND_inside_float", "ND_outside_float",
-        "ND_worleynoise2d_float", "ND_rotate2d_vector2", "ND_multiply_float", "ND_ramptb_float", "ND_cloverleaf_float"
+        "ND_worleynoise2d_float", "ND_rotate2d_vector2", "ND_multiply_float", "ND_ramptb_float", "ND_cloverleaf_float",
+        "ND_place2d_vector2", "ND_divide_vector2"
     };
     return classes;
 }
@@ -564,6 +565,49 @@ TEST(MtlxMoonRayBackend, RotateByAConnectedAmountGoesThroughANegatingMultiply)
     ASSERT_NE(nullptr, found);
     ASSERT_EQ(1u, found->connections.count("amount"));
     EXPECT_EQ(negate, &translation.network.nodes.at(found->connections.at("amount").node));
+}
+
+TEST(MtlxMoonRayBackend, Place2dTakesMaterialXsScaleOffsetAndRotation)
+{
+    HdMaterialNetwork2 network = surfaceNetwork();
+    HdMaterialNode2& place = addNode(network, "Place", "ND_place2d_vector2");
+    place.parameters[TfToken("scale")] = VtValue(GfVec2f(0.5f, 4.f));
+    place.parameters[TfToken("offset")] = VtValue(GfVec2f(0.25f, -0.5f));
+    place.parameters[TfToken("rotate")] = VtValue(30.f);
+    addNode(network, "Pick", "ND_extract_vector2");
+    connect(network, "Place", "out", "Pick", "in");
+    connect(network, "Pick", "out", "Surface", "specular_roughness");
+
+    const MtlxTranslation translation = translate(network);
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    const MtlxNode* found = nativeNodeOf(translation, "ND_place2d_vector2");
+    ASSERT_NE(nullptr, found);
+    EXPECT_EQ(GfVec2f(2.f, 0.25f), found->parameters.at("scale").value.Get<GfVec2f>());
+    EXPECT_EQ(GfVec2f(-0.25f, 0.5f), found->parameters.at("offset").value.Get<GfVec2f>());
+    EXPECT_EQ(-30.f, found->parameters.at("rotate").value.Get<float>());
+}
+
+TEST(MtlxMoonRayBackend, Place2dScaleFromAConnectionGoesThroughAReciprocal)
+{
+    HdMaterialNetwork2 network = surfaceNetwork();
+    addNode(network, "Place", "ND_place2d_vector2");
+    addNode(network, "Size", "ND_texcoord_vector2");
+    addNode(network, "Pick", "ND_extract_vector2");
+    connect(network, "Size", "out", "Place", "scale");
+    connect(network, "Place", "out", "Pick", "in");
+    connect(network, "Pick", "out", "Surface", "specular_roughness");
+
+    const MtlxTranslation translation = translate(network);
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    const MtlxNode* invert = nativeNodeOf(translation, "ND_divide_vector2");
+    ASSERT_NE(nullptr, invert);
+    EXPECT_EQ(GfVec2f(1.f), invert->parameters.at("in1").value.Get<GfVec2f>());
+    const MtlxNode* found = nativeNodeOf(translation, "ND_place2d_vector2");
+    ASSERT_NE(nullptr, found);
+    ASSERT_EQ(1u, found->connections.count("scale"));
+    EXPECT_EQ(invert, &translation.network.nodes.at(found->connections.at("scale").node));
 }
 
 TEST(MtlxMoonRayBackend, RampTopAndBottomValuesTradePlaces)

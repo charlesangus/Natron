@@ -7316,6 +7316,11 @@ Node::domainCategoryFromGrouping(const std::list<std::string>& grouping,
 
         return true;
     }
+    if (major == PLUGIN_GROUP_PARTICLES) {
+        *category = eNodeCategoryNative3D;
+
+        return true;
+    }
     if (major == PLUGIN_GROUP_3D) {
         *category = eNodeCategoryNative3D;
 

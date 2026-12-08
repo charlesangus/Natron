@@ -1629,6 +1629,15 @@ TEST_F(ParticleLoopGpuTest, CpuOnlyNoiseDeclinesTheGpuForm)
         EXPECT_FALSE(ParticleNoise::gpuSupports(params, &direct)) << o.named;
         EXPECT_EQ(reason, direct) << o.named;
     }
+    // A disabled node leaves the GPU eligibility alone, whatever it is set to.
+    type->setValue(NoiseCore::kNoiseTypeCubic);
+    KnobBoolPtr enable = std::dynamic_pointer_cast<KnobBool>(node->getKnobByName(kParticleForceParamEnable));
+    ASSERT_TRUE(enable != NULL);
+    enable->setValue(false);
+    reason.clear();
+    EXPECT_TRUE(form->gpuFormRuns(0., ViewIdx(0), &reason)) << reason;
+    enable->setValue(true);
+
     // Cellular with a GPU metric and output runs on the GPU again.
     type->setValue(NoiseCore::kNoiseTypeCellular);
     metric->setValue(NoiseCore::kNoiseMetricChebyshev);

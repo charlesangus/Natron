@@ -571,10 +571,29 @@ TEST_F(ParticleNoiseTest, ZeroFrequencyGivesNoNaN)
                     if (allZero && (which != eParticleNoiseFieldVector)) {
                         expectVec({ 0., 0., 0. }, toVec(v), 0., "zero frequency");
                     }
+                    if (allZero && (which == eParticleNoiseFieldVector)) {
+                        expectVec(toVec(particleNoiseField(params, Vec3 { 0., 0., 0. })), toVec(v), 0., "uniform vector at zero frequency");
+                    }
                 }
             }
         }
     }
+}
+
+TEST_F(ParticleNoiseTest, FieldParamsAreBoundedLikeTheNoiseNode)
+{
+    ParticleNoiseParams params;
+    params.weightedStrength = 5.;
+    params.smoothness = -3.;
+    params.jitter = 2.;
+    params.lacunarity = 1e300;
+    params.gain = std::numeric_limits<double>::quiet_NaN();
+    const NoiseCore::NoiseParams n = ParticleNoise::fieldParams(params).noise;
+    EXPECT_EQ(1.f, n.weightedStrength);
+    EXPECT_EQ(0.f, n.smoothness);
+    EXPECT_EQ(1.f, n.jitter);
+    EXPECT_EQ(NoiseCore::kNoiseMaxFrequency, n.lacunarity);
+    EXPECT_EQ(0.5f, n.gain);
 }
 
 TEST_F(ParticleNoiseTest, NonFiniteGivesZero)

@@ -73,7 +73,8 @@ where scale is the value of Scale Attribute, 1 without one.
 - **Gain** (`gain`) is the amplitude ratio between one octave and the next. It starts at 0.5. It
   is shown when Fractal is not None.
 - **Weighted Strength** (`weightedStrength`) is, for fBm, Turbulence and Ridged, how much a low
-  value of one octave damps the next, from 0 to 1. It is shown when Fractal is not None.
+  value of one octave damps the next, from 0 to 1. It is shown when Fractal is fBm, Turbulence or
+  Ridged.
 - **Metric** (`metric`) is the distance used by Cellular: Euclidean, Manhattan, Chebyshev or Natural.
   It is shown when Type is Cellular.
 - **Output** (`output`) is what Cellular's value is made of: F1, F2, F2 - F1, Cell Value, Distance
@@ -116,6 +117,7 @@ told when the loop's Space changes; only the ones that match the loop's Space ar
 - A particle without a `mass` attribute has a mass of 1. In Force mode, a particle whose mass is 0
   or less takes no force, as in the loop, and the node shows a warning with the number of such
   particles.
-- Not-finite positions or a Frequency of 0 on every axis give a field of 0, not an error.
+- Not-finite positions give a field of 0, not an error. A Frequency of 0 on every axis gives 0 for
+  Curl and Gradient, and for Vector one uniform vector, the noise at Offset.
 - The node never adds or removes points. It adds `v` and `force` (float vectors) when they are
   absent; a `v`, `force` or `mass` of another type is an error naming it.

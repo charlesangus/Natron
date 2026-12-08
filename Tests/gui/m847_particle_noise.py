@@ -59,6 +59,7 @@ TYPE_PERLIN = 0
 TYPE_CELLULAR = 3
 FRACTAL_NONE = 0
 FRACTAL_FBM = 1
+FRACTAL_HYBRID = 4
 OUTPUT_F1 = 0
 OUTPUT_SMOOTH_F1 = 5
 OUTPUT_RANKED = 6
@@ -285,9 +286,9 @@ try:
         return None
 
     def mean_displacement(a, b):
-        """The mean distance between corresponding points; the point count when the two sets differ in size."""
+        """The mean distance between corresponding points; None when the two sets differ in size."""
         if len(a) != len(b):
-            return float(abs(len(a) - len(b)) + 1)
+            return None
         if not a:
             return 0.0
         return sum(sum((p[c] - q[c]) ** 2 for c in range(3)) ** 0.5 for p, q in zip(a, b)) / len(a)
@@ -345,6 +346,12 @@ try:
         param(lone, "fractal").setValue(FRACTAL_FBM)
         yield ("sleep", SETTLE_MS)
         expect_visible(lone, FRACTAL_KNOBS, True, "Fractal fBm")
+        param(lone, "fractal").setValue(FRACTAL_HYBRID)
+        yield ("sleep", SETTLE_MS)
+        expect_visible(lone, ("weightedStrength",), False, "Fractal Hybrid")
+        expect_visible(lone, ("octaves", "lacunarity", "gain"), True, "Fractal Hybrid")
+        param(lone, "fractal").setValue(FRACTAL_FBM)
+        yield ("sleep", SETTLE_MS)
         param(lone, "warpType").setValue(WARP_PERLIN)
         yield ("sleep", SETTLE_MS)
         expect_visible(lone, WARP_KNOBS, True, "Warp Type Perlin")
@@ -387,6 +394,8 @@ try:
         moved = mean_displacement(with_noise, without)
         report("NOTE frame %d: %d particles with the noise, %d without; mean displacement %.4f"
                % (LAST_FRAME, len(with_noise), len(without), moved))
+        check(moved is not None, "the loop with and without the noise has the same particle count (%d, %d)" % (len(with_noise), len(without)))
+        moved = moved or 0.0
         check(moved > MIN_DISPLACEMENT, "the noise moves the particles away from the loop without it (%.4f)" % moved)
 
         section("fields")
@@ -400,6 +409,8 @@ try:
             check(not message_of(noise), "Field %s: the node shows no message (%r)" % (label, message_of(noise)))
             if positions:
                 differs = mean_displacement(curl, positions)
+                check(differs is not None, "Field %s keeps the particle count of Curl" % label)
+                differs = differs or 0.0
                 check(differs > MIN_DISPLACEMENT, "Field %s moves the particles differently from Curl (%.4f)" % (label, differs))
         param(noise, "field").setValue(0)
 

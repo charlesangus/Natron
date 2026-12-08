@@ -89,6 +89,21 @@ isRankedOutput(int output)
 {
     return output >= NoiseCore::kNoiseCellularRanked;
 }
+
+constexpr double kMaxWarpAmount = 1e9;
+constexpr double kMaxSmoothness = 1e6;
+
+float
+boundedParam(double v,
+             double fallback,
+             double limit)
+{
+    if (v != v) {
+        v = fallback;
+    }
+
+    return (float)(std::max)(-limit, (std::min)(limit, v));
+}
 } // anonymous namespace
 
 ParticleNoiseFieldParams
@@ -100,16 +115,16 @@ ParticleNoise::fieldParams(const ParticleNoiseParams& params)
     n.seed = (std::uint32_t)params.seed;
     n.fractal = params.fractal;
     n.octaves = std::clamp(params.octaves, 1, NoiseCore::kNoiseMaxOctaves);
-    n.lacunarity = (float)params.lacunarity;
-    n.gain = (float)params.gain;
-    n.weightedStrength = (float)params.weightedStrength;
+    n.lacunarity = boundedParam(params.lacunarity, 2., NoiseCore::kNoiseMaxFrequency);
+    n.gain = boundedParam(params.gain, 0.5, NoiseCore::kNoiseMaxAmplitude);
+    n.weightedStrength = std::clamp(boundedParam(params.weightedStrength, 0., 1.), 0.f, 1.f);
     n.cellularMetric = params.metric;
     n.cellularOutput = params.output;
-    n.jitter = (float)params.jitter;
-    n.smoothness = (float)params.smoothness;
+    n.jitter = std::clamp(boundedParam(params.jitter, 1., 1.), 0.f, 1.f);
+    n.smoothness = std::clamp(boundedParam(params.smoothness, 0.1, kMaxSmoothness), 0.f, (float)kMaxSmoothness);
     n.warpType = params.warpType;
-    n.warpAmount = (float)params.warpAmount;
-    n.warpFrequency = (float)params.warpFrequency;
+    n.warpAmount = boundedParam(params.warpAmount, 0., kMaxWarpAmount);
+    n.warpFrequency = boundedParam(params.warpFrequency, 1., NoiseCore::kNoiseMaxFrequency);
     f.ranks.index0 = params.rank0;
     f.ranks.index1 = params.rank1;
     f.field = params.field;
@@ -399,6 +414,10 @@ ParticleNoise::gpuFormRuns(double time,
                            ViewSpec view,
                            std::string* reason) const
 {
+    if (!readCommonParams(time, view).enable) {
+        return true;
+    }
+
     return commonGpuFormRuns(time, view, reason) && gpuSupports(readParams(time, view), reason);
 }
 
@@ -629,7 +648,7 @@ ParticleNoise::updateVisibility()
     show(_octaves.lock(), fractalOn);
     show(_lacunarity.lock(), fractalOn);
     show(_gain.lock(), fractalOn);
-    show(_weightedStrength.lock(), fractalOn);
+    show(_weightedStrength.lock(), fractalOn && fractal->getValue() != NoiseCore::kNoiseFractalHybrid);
     show(_metric.lock(), cellular);
     show(output, cellular);
     show(_rank0.lock(), ranked);

@@ -44,6 +44,10 @@
 #include "Engine/RectI.h"
 #include "Engine/RotoStrokeDabs.h"
 
+namespace gpu {
+class GpuTexelPaint;
+}
+
 NATRON_NAMESPACE_ENTER
 
 /**
@@ -193,6 +197,17 @@ struct Context {
     std::function<bool()> cancelled;
     // Shared by the strokes laid with it, one at a time or not; not part of what a stroke is laid with.
     std::shared_ptr<DeviceCache> device;
+    /**
+     * Whether a stroke laid on the GPU keeps what it lays there, for laidOnDevice to hand on, until a
+     * paint() without it reads the pages the stroke changed back into pages, once. Neither this nor
+     * the two below are part of what a stroke is laid with.
+     **/
+    bool holdOnDevice = false;
+    // Called, with the device's paint to itself, once a paint() laid its dabs on the GPU, before
+    // anything is read back.
+    std::function<void(gpu::GpuTexelPaint& paint)> laidOnDevice;
+    // Called before the device paint that laidOnDevice was handed is released.
+    std::function<void()> releasingDevice;
 };
 
 // What a stroke's paint()s cost on the GPU.

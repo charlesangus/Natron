@@ -1701,8 +1701,8 @@ LiveTextureStore::getFrozen(const Node* node,
 bool
 LiveTextureStore::thaw(const Node* node)
 {
-    // Waits for a patch under way, so that none lands after the node's hash moves on.
-    std::lock_guard<std::mutex> patching(_patchMutex);
+    // Waits for a rewrite under way, so that none lands after the node's hash moves on.
+    std::lock_guard<std::mutex> rewriting(_rewriteMutex);
     std::lock_guard<std::mutex> lock(_mutex);
     const std::map<const Node*, Frozen>::iterator found = _frozen.find(node);
     if (found == _frozen.end()) {
@@ -1714,21 +1714,100 @@ LiveTextureStore::thaw(const Node* node)
     return whole;
 }
 
-std::vector<LiveTexturePatch>
-LiveTextureStore::patchFrozen(const Node* node,
-                              double frame,
-                              int tile,
-                              bool untiled,
-                              const RectI& rect,
-                              const PatchRender& render)
+namespace {
+LiveTextureTarget
+targetOf(const std::string& uri,
+         const LiveTextureOrigin& origin,
+         const LiveTextureBuffer& buffer)
 {
-    std::vector<LiveTexturePatch> patches;
+    LiveTextureTarget target;
+    target.uri = origin.tile ? origin.setUri : uri;
+    if (origin.tile) {
+        const std::vector<int>& setTiles = origin.setTiles;
+        const std::vector<int>::const_iterator at = std::find(setTiles.begin(), setTiles.end(), origin.tile);
+        target.layer = (at == setTiles.end()) ? -1 : int(at - setTiles.begin());
+    }
+    target.width = buffer.getWidth();
+    target.height = buffer.getHeight();
+    target.tile = origin.tile;
+    target.sourceLayer = origin.layer;
+    target.window = origin.window;
+    target.premultiplied = origin.premultiplied;
+
+    return target;
+}
+} // anon namespace
+
+std::vector<LiveTextureTarget>
+LiveTextureStore::getFrozenTargets(const Node* node,
+                                   double frame,
+                                   int tile,
+                                   bool untiled)
+{
+    std::vector<LiveTextureTarget> targets;
+    std::lock_guard<std::mutex> lock(_mutex);
+    const std::map<const Node*, Frozen>::iterator frozen = _frozen.find(node);
+
+    if (!node || (frozen == _frozen.end())) {
+        return targets;
+    }
+    for (std::map<std::string, Entry>::iterator entry = _entries.begin(); entry != _entries.end(); ++entry) {
+        const LiveTextureOrigin& origin = entry->second.origin;
+        if ((origin.node != node) || (origin.contentHash != frozen->second.contentHash) || entry->second.fallback || !entry->second.buffer) {
+            continue;
+        }
+        if ((origin.tile != tile) && !((origin.tile == 0) && untiled)) {
+            continue;
+        }
+        if ((origin.varying && (origin.frame != frame)) || !entry->second.buffer->getFilePath().empty()) {
+            continue;
+        }
+        const LiveTextureTarget target = targetOf(entry->first, origin, *entry->second.buffer);
+        if (origin.tile && (target.layer < 0)) {
+            continue;
+        }
+        frozen->second.targets.insert(entry->first);
+        targets.push_back(target);
+    }
+
+    return targets;
+}
+
+void
+LiveTextureStore::unpremultiplyAndFill(int width,
+                                       int height,
+                                       std::vector<float>* rgba)
+{
+    std::vector<float>& texels = *rgba;
+    for (std::size_t i = 0; i < texels.size(); i += 4) {
+        const float alpha = texels[i + 3];
+        // As copyRow() divides it out.
+        const float unpremult = (alpha >= std::numeric_limits<float>::min()) ? (1.f / alpha) : 1.f;
+        texels[i] *= unpremult;
+        texels[i + 1] *= unpremult;
+        texels[i + 2] *= unpremult;
+    }
+    fillTransparentColour(width, height, [&texels, width](int y) {
+        return texels.data() + std::size_t(y) * std::size_t(width) * 4;
+    });
+}
+
+std::size_t
+LiveTextureStore::rewriteFrozen(const Node* node,
+                                double frame,
+                                int tile,
+                                bool untiled,
+                                const RectI& rect,
+                                const TexelRender& render,
+                                const Rewritten& rewritten)
+{
+    std::size_t count = 0;
     bool grew = false;
 
     if (!node || rect.isNull() || !render) {
-        return patches;
+        return count;
     }
-    std::lock_guard<std::mutex> patching(_patchMutex);
+    std::lock_guard<std::mutex> rewriting(_rewriteMutex);
     struct Target {
         std::string uri;
         LiveTextureOrigin origin;
@@ -1746,7 +1825,7 @@ LiveTextureStore::patchFrozen(const Node* node,
         std::lock_guard<std::mutex> lock(_mutex);
         const std::map<const Node*, Frozen>::iterator frozen = _frozen.find(node);
         if (frozen == _frozen.end()) {
-            return patches;
+            return count;
         }
         for (const std::string& known : frozen->second.targets) {
             if (_entries.find(known) == _entries.end()) {
@@ -1810,34 +1889,15 @@ LiveTextureStore::patchFrozen(const Node* node,
             continue;
         }
         if (fill) {
-            for (std::size_t i = 0; i < texels.size(); i += 4) {
-                const float alpha = texels[i + 3];
-                // As copyRow() divides it out.
-                const float unpremult = (alpha >= std::numeric_limits<float>::min()) ? (1.f / alpha) : 1.f;
-                texels[i] *= unpremult;
-                texels[i + 1] *= unpremult;
-                texels[i + 2] *= unpremult;
-            }
-            const int scratchWidth = rendered.width();
-            fillTransparentColour(scratchWidth, rendered.height(), [&texels, scratchWidth](int y) {
-                return texels.data() + std::size_t(y) * std::size_t(scratchWidth) * 4;
-            });
+            unpremultiplyAndFill(rendered.width(), rendered.height(), &texels);
         }
 
-        LiveTexturePatch patch;
-        patch.uri = target.origin.tile ? target.origin.setUri : target.uri;
-        if (target.origin.tile) {
-            const std::vector<int>& setTiles = target.origin.setTiles;
-            const std::vector<int>::const_iterator at = std::find(setTiles.begin(), setTiles.end(), target.origin.tile);
-            patch.layer = (at == setTiles.end()) ? -1 : int(at - setTiles.begin());
-        }
-        patch.width = width;
-        patch.height = height;
-        patch.rect = RectI(written.x1 - window.x1, written.y1 - window.y1, written.x2 - window.x1, written.y2 - window.y1);
-        std::shared_ptr<std::vector<float>> rgba = std::make_shared<std::vector<float>>(std::size_t(written.width()) * std::size_t(written.height()) * 4);
+        // In the texture's pixels, from its bottom-left.
+        const RectI at(written.x1 - window.x1, written.y1 - window.y1, written.x2 - window.x1, written.y2 - window.y1);
+        std::vector<float> rgba(std::size_t(written.width()) * std::size_t(written.height()) * 4);
         for (int y = written.y1; y < written.y2; ++y) {
             const float* from = texels.data() + (std::size_t(y - rendered.y1) * std::size_t(rendered.width()) + std::size_t(written.x1 - rendered.x1)) * 4;
-            std::copy(from, from + std::size_t(written.width()) * 4, rgba->data() + std::size_t(y - written.y1) * std::size_t(written.width()) * 4);
+            std::copy(from, from + std::size_t(written.width()) * 4, rgba.data() + std::size_t(y - written.y1) * std::size_t(written.width()) * 4);
         }
 
         {
@@ -1851,7 +1911,7 @@ LiveTextureStore::patchFrozen(const Node* node,
                 frozen->second.incomplete = true;
                 continue;
             }
-            // Rendered again meanwhile, from paint this patch may postdate.
+            // Rendered again meanwhile, from paint this rewrite may postdate.
             if (entry->second.buffer != target.buffer) {
                 frozen->second.incomplete = true;
                 continue;
@@ -1884,47 +1944,25 @@ LiveTextureStore::patchFrozen(const Node* node,
                 }
                 frozen->second.patched.insert(buffer);
             }
-            // Only patchFrozen() writes a stored texture, and only one it holds for a frozen node.
+            // Only rewriteFrozen() writes a stored texture, and only one it holds for a frozen node.
             LiveTextureBuffer* const writable = const_cast<LiveTextureBuffer*>(buffer.get());
-            for (int y = patch.rect.y1; y < patch.rect.y2; ++y) {
-                const float* from = rgba->data() + std::size_t(y - patch.rect.y1) * std::size_t(patch.rect.width()) * 4;
-                std::copy(from, from + std::size_t(patch.rect.width()) * 4, writable->getRow(y) + std::size_t(patch.rect.x1) * 4);
+            for (int y = at.y1; y < at.y2; ++y) {
+                const float* from = rgba.data() + std::size_t(y - at.y1) * std::size_t(at.width()) * 4;
+                std::copy(from, from + std::size_t(at.width()) * 4, writable->getRow(y) + std::size_t(at.x1) * 4);
             }
         }
-        if (target.origin.tile && (patch.layer < 0)) {
-            continue;
-        }
-        patch.rgba = rgba;
-        patches.push_back(patch);
-    }
-    if (!patches.empty()) {
-        for (const std::pair<const int, PatchListener>& listener : _patchListeners) {
-            listener.second(patches);
+        ++count;
+        const LiveTextureTarget into = targetOf(target.uri, target.origin, *target.buffer);
+        if (rewritten && !(target.origin.tile && (into.layer < 0))) {
+            rewritten(into, written, rgba);
         }
     }
     if (grew) {
         (void)PaintMemory::balance();
     }
 
-    return patches;
-} // LiveTextureStore::patchFrozen
-
-int
-LiveTextureStore::addPatchListener(const PatchListener& listener)
-{
-    std::lock_guard<std::mutex> patching(_patchMutex);
-    const int id = _nextPatchListener++;
-    _patchListeners[id] = listener;
-
-    return id;
-}
-
-void
-LiveTextureStore::removePatchListener(int id)
-{
-    std::lock_guard<std::mutex> patching(_patchMutex);
-    _patchListeners.erase(id);
-}
+    return count;
+} // LiveTextureStore::rewriteFrozen
 
 namespace SceneCaches {
 void

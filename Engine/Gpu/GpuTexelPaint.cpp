@@ -1477,7 +1477,7 @@ GpuTexelPaint::compose(const Compose& request,
         return {};
     }
 
-    // As TexturePaintBase's changedTexels() joins a row's pages and patchFrozen() grows them.
+    // As TexturePaintBase's pageRuns() joins a row's pages and LiveTextureStore::rewriteFrozen() grows them.
     struct Planned {
         ComposedRect rect;
         int rendered[4] = { 0, 0, 0, 0 };

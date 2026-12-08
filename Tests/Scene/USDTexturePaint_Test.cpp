@@ -6954,8 +6954,55 @@ totalRenders()
 
     return total;
 }
+
+#ifdef NATRON_HAVE_GPU
+// What a viewport on the Readback rung writes into a texture from one delivery: rect in the
+// texture's texels, rgba its rows bottom-up.
+struct Delivered {
+    std::string uri;
+    int layer = -1;
+    int width = 0;
+    int height = 0;
+    RectI rect;
+    std::vector<float> rgba;
+};
+
+// Takes subscriber's deliveries, all in host memory as it names no rung, as a viewport uploads them.
+void
+takeDeliveries(int subscriber,
+               std::vector<Delivered>* into)
+{
+    LivePaintFeed::instance().consume(subscriber, [into](const LivePaintFeed::Delivery& delivery) {
+        LivePaintFeed::Consumed consumed;
+        if (!delivery.host) {
+            ADD_FAILURE() << "a subscriber with no rung takes its deliveries from host memory";
+            consumed.failed = true;
+
+            return consumed;
+        }
+        for (const LivePaintFeed::Upload& upload : delivery.uploads) {
+            Delivered one;
+            one.uri = upload.uri;
+            one.layer = upload.layer;
+            one.width = upload.width;
+            one.height = upload.height;
+            one.rect = upload.rect;
+            const float* from = delivery.host->data() + upload.offset / sizeof(float);
+            for (int y = 0; y < upload.rect.height(); ++y) {
+                const float* row = from + std::size_t(y) * std::size_t(upload.rowLength) * 4;
+                one.rgba.insert(one.rgba.end(), row, row + std::size_t(upload.rect.width()) * 4);
+            }
+            into->push_back(std::move(one));
+        }
+
+        return consumed;
+    });
+}
+#endif // NATRON_HAVE_GPU
 } // anon namespace
 
+#ifdef NATRON_HAVE_GPU
+// Without the GPU hand-off no viewport is shown the stroke as it is laid, so none adopts in place.
 TEST_F(USDTexturePaintTest, ADirectPenStrokeCommitsIntoItsTextureInPlace)
 {
     QTemporaryDir dir;
@@ -6993,21 +7040,14 @@ TEST_F(USDTexturePaintTest, ADirectPenStrokeCommitsIntoItsTextureInPlace)
     preparer.join();
     ASSERT_EQ(0, failed.load());
 
-    std::mutex heardMutex;
-    std::vector<LiveTexturePatch> heard;
-    // Removed on any return: the store outlives this test's locals.
-    struct Listening {
+    // A viewport showing the texture, which the stroke hands what it lays.
+    std::atomic<int> delivered(0);
+    // Unsubscribed on any return: the feed outlives this test's locals.
+    struct Subscribed {
         int id;
-        ~Listening() { LiveTextureStore::instance().removePatchListener(id); }
-    } listening { LiveTextureStore::instance().addPatchListener([&](const std::vector<LiveTexturePatch>& patches) {
-        std::lock_guard<std::mutex> lock(heardMutex);
-        heard.insert(heard.end(), patches.begin(), patches.end());
-    }) };
-    const auto heardCount = [&]() {
-        std::lock_guard<std::mutex> lock(heardMutex);
-
-        return heard.size();
-    };
+        ~Subscribed() { LivePaintFeed::instance().unsubscribe(id); }
+    } const subscribed { LivePaintFeed::instance().subscribe([uri](const std::string& wanted) { return wanted == uri; }, [&delivered]() { ++delivered; }) };
+    std::vector<Delivered> heard;
     // The landed bakes; the baker's own count also takes each paint the stroke lays.
     const KnobIntPtr landings = getKnob<KnobInt>(paint, kUSDTexturePaintParamBakeGeneration);
     ASSERT_TRUE(bool(landings));
@@ -7032,11 +7072,11 @@ TEST_F(USDTexturePaintTest, ADirectPenStrokeCommitsIntoItsTextureInPlace)
     double u = kRedU;
     double motionTime = 2.;
     for (int landing = 0; landing < 3; ++landing) {
-        const std::size_t heardBefore = heardCount();
+        const int deliveredBefore = delivered.load();
         u += 0.02;
         EXPECT_TRUE(view->penMotion(u, 0.5, 1., motionTime));
         motionTime += 1.;
-        EXPECT_TRUE(pumpUntil([&]() { return heardCount() > heardBefore; }, 30000)) << "landing " << landing << " patches the held texture";
+        EXPECT_TRUE(pumpUntil([&]() { return delivered.load() > deliveredBefore; }, 30000)) << "landing " << landing << " reaches the viewport's texture";
 
         LiveTextureSource during;
         ASSERT_TRUE(readSource(&during));
@@ -7047,13 +7087,12 @@ TEST_F(USDTexturePaintTest, ADirectPenStrokeCommitsIntoItsTextureInPlace)
             EXPECT_TRUE(LiveTextureStore::instance().contains(held)) << "landing " << landing << ": " << held;
         }
     }
-    {
-        std::lock_guard<std::mutex> lock(heardMutex);
-        for (const LiveTexturePatch& patch : heard) {
-            EXPECT_EQ(uri, patch.uri);
-            EXPECT_EQ(before.isUdim(), patch.layer >= 0);
-            EXPECT_TRUE(bool(patch.rgba));
-        }
+    takeDeliveries(subscribed.id, &heard);
+    EXPECT_FALSE(heard.empty());
+    for (const Delivered& one : heard) {
+        EXPECT_EQ(uri, one.uri);
+        EXPECT_EQ(before.isUdim(), one.layer >= 0);
+        EXPECT_EQ(std::size_t(one.rect.width()) * std::size_t(one.rect.height()) * 4, one.rgba.size());
     }
 
     EXPECT_TRUE(view->penUp());
@@ -7085,14 +7124,10 @@ TEST_F(USDTexturePaintTest, ADirectPenStrokeCommitsIntoItsTextureInPlace)
     EXPECT_EQ(rendersBefore, totalRenders()) << "nothing is rendered again";
     EXPECT_EQ(statsBefore.versions, LiveTextureStore::instance().getStats().versions);
 
-    // The stored texture holds what the last patch painted.
-    LiveTexturePatch last;
-    {
-        std::lock_guard<std::mutex> lock(heardMutex);
-        ASSERT_FALSE(heard.empty());
-        last = heard.back();
-    }
-    ASSERT_TRUE(bool(last.rgba));
+    // The pen-up sync handed the viewport what it wrote last into the stored texture.
+    takeDeliveries(subscribed.id, &heard);
+    ASSERT_FALSE(heard.empty());
+    const Delivered last = heard.back();
     ASSERT_FALSE(last.rect.isNull());
     bool found = false;
     for (const std::string& held : heldUris) {
@@ -7103,7 +7138,7 @@ TEST_F(USDTexturePaintTest, ADirectPenStrokeCommitsIntoItsTextureInPlace)
         }
         std::size_t differences = 0;
         for (int y = last.rect.y1; y < last.rect.y2; ++y) {
-            const float* expected = last.rgba->data() + std::size_t(y - last.rect.y1) * std::size_t(last.rect.width()) * 4;
+            const float* expected = last.rgba.data() + std::size_t(y - last.rect.y1) * std::size_t(last.rect.width()) * 4;
             const float* stored = buffer->getRow(y) + std::size_t(last.rect.x1) * 4;
             for (std::size_t i = 0; i < std::size_t(last.rect.width()) * 4; ++i) {
                 differences += (expected[i] != stored[i]) ? 1 : 0;
@@ -7165,6 +7200,120 @@ TEST_F(USDTexturePaintTest, ADirectPenStrokeCommitsIntoItsTextureInPlace)
     EXPECT_NE(before.contentHash, undone.contentHash) << "an undo moves the texture to a new address";
     EXPECT_NE(uri, undone.getUri(time));
 }
+
+// The pen-up sync leaves each stored texture of the painted tiles, which the stroke rewrote in
+// place, as the node renders the tile: on the GPU where a device exists, on the CPU where none does.
+TEST_F(USDTexturePaintTest, AfterPenUpTheStoredTextureIsTheNodesRender)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr unused;
+    NodePtr paint = createPaintedQuads(dir, &unused);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    setPaintModel(paint, USDTexturePaint::ePaintModelDirect);
+    pickBrush(effect);
+    EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint); }, 30000));
+
+    NodePtr material = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLAYERTEXTUREPAINT));
+    ASSERT_TRUE(bool(material));
+    ASSERT_TRUE(material->connectInput(paint, kUSDLayerTexturePaintInputPaint));
+    const double time = paint->getRotoContext()->getTimelineCurrentTime();
+    LiveTextureSource source;
+    std::string sourceError;
+    ASSERT_TRUE(SceneNodeAuthoring::getLiveTextureSource(*material->getEffectInstance(), kUSDLayerTexturePaintInputPaint, "rgba", &source, &sourceError)) << sourceError;
+    ASSERT_FALSE(source.premultiplied) << "the texture compared is filled as a straight one";
+
+    // The store holds the texture as a viewer's prepare() leaves it, for the stroke to rewrite.
+    std::atomic<bool> prepared(false);
+    std::atomic<int> failed(-1);
+    std::thread preparer([&]() {
+        failed = LiveTextureStore::instance().prepare(LiveTextureSourceList(1, source), time);
+        prepared = true;
+    });
+    EXPECT_TRUE(pumpUntil([&]() { return prepared.load(); }, 60000));
+    preparer.join();
+    ASSERT_EQ(0, failed.load());
+
+    // Each tile with the texture showing it, 0 for a single texture, and its texels before the stroke.
+    struct Held {
+        int tile = 0;
+        std::string uri;
+        std::vector<float> before;
+    };
+    std::vector<Held> held;
+    if (source.isUdim()) {
+        for (int tile : source.getTiles(time)) {
+            held.push_back(Held { tile, source.getTileUri(time, tile), std::vector<float>() });
+        }
+    } else {
+        held.push_back(Held { 0, source.getUri(time), std::vector<float>() });
+    }
+    ASSERT_FALSE(held.empty());
+    for (Held& one : held) {
+        const LiveTextureBufferConstPtr buffer = LiveTextureStore::instance().find(one.uri);
+        ASSERT_TRUE(bool(buffer)) << one.uri;
+        ASSERT_EQ(kSmallTile, buffer->getWidth()) << one.uri;
+        ASSERT_EQ(kSmallTile, buffer->getHeight()) << one.uri;
+        for (int y = 0; y < kSmallTile; ++y) {
+            one.before.insert(one.before.end(), buffer->getRow(y), buffer->getRow(y) + std::size_t(kSmallTile) * 4);
+        }
+    }
+
+    USDTexturePaintInteract* view = effect->getViewInteract();
+    ASSERT_TRUE(view != nullptr);
+    ASSERT_TRUE(view->penDown(viewCamera(), 1500, 1000, kRedU, 0.5, 1., 1., time));
+    EXPECT_TRUE(effect->isStrokeFrozen());
+    double u = kRedU;
+    for (int motion = 0; motion < 4; ++motion) {
+        u += 0.02;
+        EXPECT_TRUE(view->penMotion(u, 0.5, 1., 2. + motion));
+        pumpFor(50);
+    }
+    EXPECT_TRUE(view->penUp());
+    EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint) && !effect->isStrokeFrozen(); }, 30000));
+
+    std::size_t changed = 0;
+    for (const Held& one : held) {
+        SCOPED_TRACE(one.uri);
+        const LiveTextureBufferConstPtr buffer = LiveTextureStore::instance().find(one.uri);
+        ASSERT_TRUE(bool(buffer)) << "the stroke keeps the texture stored";
+        const ImagePtr image = source.isUdim() ? renderUdimTile(paint, one.tile) : renderTile(paint);
+        ASSERT_TRUE(bool(image));
+        ASSERT_TRUE(image->getBounds().contains(RectI(0, 0, kSmallTile, kSmallTile)));
+        ASSERT_EQ(4u, (unsigned)image->getComponentsCount());
+        std::vector<float> rendered;
+        rendered.reserve(std::size_t(kSmallTile) * std::size_t(kSmallTile) * 4);
+        {
+            Image::ReadAccess access(image.get());
+            for (int y = 0; y < kSmallTile; ++y) {
+                const float* row = reinterpret_cast<const float*>(access.pixelAt(0, y));
+                ASSERT_TRUE(row != nullptr);
+                rendered.insert(rendered.end(), row, row + std::size_t(kSmallTile) * 4);
+            }
+        }
+        // As a texture that is not premultiplied holds the render.
+        LiveTextureStore::unpremultiplyAndFill(kSmallTile, kSmallTile, &rendered);
+        std::size_t differences = 0;
+        for (int y = 0; y < kSmallTile; ++y) {
+            const float* stored = buffer->getRow(y);
+            for (int x = 0; x < kSmallTile * 4; ++x) {
+                const std::size_t i = std::size_t(y) * std::size_t(kSmallTile) * 4 + std::size_t(x);
+                changed += (stored[x] != one.before[i]) ? 1 : 0;
+                if (std::fabs(stored[x] - rendered[i]) > 1e-4f) {
+                    if (differences == 0) {
+                        ADD_FAILURE() << "texel " << (x / 4) << ", " << y << " channel " << (x % 4) << " holds " << stored[x] << ", the node renders " << rendered[i];
+                    }
+                    ++differences;
+                }
+            }
+        }
+        EXPECT_EQ(0u, differences);
+    }
+    EXPECT_GT(changed, 0u) << "the stroke reached the stored texture";
+}
+#endif // NATRON_HAVE_GPU
 
 namespace {
 // Writes a kSmallTile square texture at path whose red and blue alternate texel by texel, with no

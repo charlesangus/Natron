@@ -123,6 +123,12 @@
 #include "Engine/Transform.h"
 #include "Serialization/NodeSerialization.h"
 
+#ifdef NATRON_HAVE_GPU
+#include "Engine/Gpu/GpuTexelPaint.h"
+#include "Engine/Nodes/Scene/LivePaintFeed.h"
+#include "Engine/Nodes/Scene/TexelSplatDevice.h"
+#endif
+
 NATRON_NAMESPACE_ENTER
 
 namespace {
@@ -457,7 +463,7 @@ paintNodes()
 // Written by the baker thread and the main thread, read by the benches.
 struct PaintPhaseCounters {
     std::atomic<quint64> paintDirectNs { 0 };
-    std::atomic<quint64> patchFrozenNs { 0 };
+    std::atomic<quint64> penUpSyncNs { 0 };
     std::atomic<quint64> commitStrokeNs { 0 };
     std::atomic<quint64> gpuDabStrokes { 0 };
     std::atomic<quint64> gpuDabNs { 0 };
@@ -507,7 +513,7 @@ TexturePaintBase::getPaintPhaseStats()
     PaintPhaseCounters& counters = paintPhaseCounters();
     PaintPhaseStats stats;
     stats.paintDirectNs = counters.paintDirectNs.load();
-    stats.patchFrozenNs = counters.patchFrozenNs.load();
+    stats.penUpSyncNs = counters.penUpSyncNs.load();
     stats.commitStrokeNs = counters.commitStrokeNs.load();
     stats.gpuDabStrokes = counters.gpuDabStrokes.load();
     stats.gpuDabNs = counters.gpuDabNs.load();
@@ -4113,10 +4119,14 @@ struct USDTexturePaintDirect {
     std::shared_ptr<const Published> published;
     // Bumped by each publish, so that a render's replay does not replace a newer one.
     U64 publishes = 0;
-    // The pages the frozen textures were last patched from, and the freeze they were patched
-    // under: TexturePaintBase::patchFrozenTextures().
-    TexelPages::Painted patchedFrom;
-    quint64 patchedFreeze = 0;
+    // Under publishMutex. The pages the frozen textures were last rewritten from, and the freeze
+    // they were rewritten under: TexturePaintBase::rewriteFrozenTextures().
+    TexelPages::Painted rewrittenFrom;
+    quint64 rewrittenFreeze = 0;
+    // Under publishMutex. The pages the GPU handed the viewports since the freeze, which the pen-up
+    // sync rewrites whatever the pages hold of them by then: an undo meanwhile takes paint off
+    // that only the viewports' textures show.
+    std::set<TexelPages::PageKey> deviceComposed;
     // Renders that found the published pages stale replay the strokes one at a time.
     std::mutex replayMutex;
 
@@ -4221,22 +4231,25 @@ layPublished(const USDTexturePaintDirect::Published& published,
     return true;
 }
 
-/**
- * The texels of plane 0 whose pages differ between two publishes, by tile: a rectangle for each
- * run of changed pages along a row of pages, so that a stroke across a tile patches only what it
- * crossed rather than the box around it.
- **/
-std::map<int, std::vector<RectI>>
-changedTexels(const TexelPages::Painted& before,
-              const TexelPages::Painted& after,
-              int size)
+// Whether key is a page of plane 0 within a tile of size texels.
+bool
+isColourPage(const TexelPages::PageKey& key,
+             int size)
+{
+    return (key.plane == 0) && (key.px * TexelPages::kPageSize < size) && (key.py * TexelPages::kPageSize < size);
+}
+
+// The pages of plane 0 that differ between two publishes.
+std::set<TexelPages::PageKey>
+changedPages(const TexelPages::Painted& before,
+             const TexelPages::Painted& after,
+             int size)
 {
     std::set<TexelPages::PageKey> keys;
     const auto add = [&keys, size](const TexelPages::PageKey& key) {
-        if ((key.plane != 0) || (key.px * TexelPages::kPageSize >= size) || (key.py * TexelPages::kPageSize >= size)) {
-            return;
+        if (isColourPage(key, size)) {
+            keys.insert(key);
         }
-        keys.insert(key);
     };
     const auto addRow = [&add](const std::shared_ptr<const TexelPages::PageRow>& row) {
         if (!row) {
@@ -4281,6 +4294,17 @@ changedTexels(const TexelPages::Painted& before,
         }
     }
 
+    return keys;
+} // changedPages
+
+/**
+ * The texels of keys by tile: a rectangle for each run of pages along a row of pages, so that a
+ * stroke across a tile rewrites only what it crossed rather than the box around it.
+ **/
+std::map<int, std::vector<RectI>>
+pageRuns(const std::set<TexelPages::PageKey>& keys,
+         int size)
+{
     // PageKey orders by tile, then row, then column, so a run's pages come one after the other.
     std::map<int, std::vector<RectI>> changed;
     const TexelPages::PageKey* runStart = nullptr;
@@ -4305,7 +4329,7 @@ changedTexels(const TexelPages::Painted& before,
     close();
 
     return changed;
-} // changedTexels
+} // pageRuns
 
 // The published page at key, null when the publish holds none there.
 TexelPages::PagePtr
@@ -4325,6 +4349,88 @@ publishedPage(const USDTexturePaintDirect::Published& published,
 
     return (page == row->second->end()) ? TexelPages::PagePtr() : page->second;
 }
+
+#ifdef NATRON_HAVE_GPU
+// A viewport's view of a texture of node's: what LivePaintFeed hands it texels for.
+LivePaintFeed::Target
+feedTarget(const LiveTextureTarget& target)
+{
+    LivePaintFeed::Target into;
+    into.uri = target.uri;
+    into.layer = target.layer;
+    into.width = target.width;
+    into.height = target.height;
+    into.window = target.window;
+
+    return into;
+}
+
+/**
+ * Hands the colour texels the GPU laid into direct's pages since the last hand-off, composed on the
+ * device as the node renders them, to the viewports showing node's frozen textures, and notes the
+ * pages for the pen-up sync. The textures of a tile are composed alike: those not premultiplied as
+ * the first is wait for the pen-up sync.
+ **/
+void
+handOffDevicePaint(USDTexturePaintDirect& direct,
+                   const Node* node,
+                   int untiledTile,
+                   gpu::GpuTexelPaint& paint)
+{
+    const std::vector<gpu::GpuTexelPaint::PageKey> dirty = paint.dirtyPages();
+    if (dirty.empty()) {
+        return;
+    }
+    std::set<int> tiles;
+    {
+        std::lock_guard<std::mutex> lock(direct.publishMutex);
+        for (const gpu::GpuTexelPaint::PageKey& key : dirty) {
+            direct.deviceComposed.insert(TexelSplatDevice::pageKey(key));
+        }
+        // A viewport that joined meanwhile is owed the pages of the stroke's other tiles too.
+        for (const TexelPages::PageKey& key : direct.deviceComposed) {
+            tiles.insert(key.tile);
+        }
+    }
+    const std::string colour = ImageLayerDesc::getRGBAComponents().getLayerID();
+    LivePaintFeed::Targets targets;
+    gpu::GpuTexelPaint::Compose request;
+    bool first = true;
+    for (int tile : tiles) {
+        for (const LiveTextureTarget& target : LiveTextureStore::instance().getFrozenTargets(node, direct.time, tile, tile == untiledTile)) {
+            if (!target.sourceLayer.empty() && (target.sourceLayer != colour)) {
+                continue;
+            }
+            if (first) {
+                request.premultiplied = target.premultiplied;
+                first = false;
+            } else if (target.premultiplied != request.premultiplied) {
+                continue;
+            }
+            targets[std::make_pair(tile, 0)].push_back(feedTarget(target));
+        }
+    }
+    if (targets.empty()) {
+        return;
+    }
+    TexelPages* const pages = direct.pages.get();
+    request.below = [pages](std::span<const gpu::GpuTexelPaint::PageKey> keys,
+                            float* data,
+                            std::string* error) {
+        TexelPages::PageData page;
+        for (std::size_t i = 0; i < keys.size(); ++i) {
+            if (!pages->read(TexelSplatDevice::pageKey(keys[i]), &page, error)) {
+                return false;
+            }
+            TexelSplatDevice::toFloats(page, data + i * (std::size_t)gpu::GpuTexelPaint::kPageFloats);
+        }
+
+        return true;
+    };
+    // A failed hand-off leaves the pages owed to the viewports, and the pen-up sync rewrites them.
+    (void)LivePaintFeed::instance().publish(node, paint, request, targets, nullptr);
+} // handOffDevicePaint
+#endif // NATRON_HAVE_GPU
 
 /**
  * What item paints at time, as the buffer model's stroke render reads it. False when it draws
@@ -4976,6 +5082,27 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
     context.plane = 0;
     context.cancelled = cancelled;
     context.device = direct.device;
+#ifdef NATRON_HAVE_GPU
+    /*
+     * While a frozen stroke is drawn, what the GPU lays of its colour stays there, handed straight to
+     * the viewports showing the frozen textures; the pages take it once, when the stroke is painted
+     * whole at pen-up, and rewriteFrozenTextures() then brings the textures up to date from them.
+     */
+    const Node* const frozenNode = _frozenNode.load();
+    const bool handOff = keepLive && frozenNode && _strokeFrozen.load() && direct.plane.isColorLayer();
+    std::function<void(gpu::GpuTexelPaint&)> laidOnDevice;
+    if (handOff) {
+        const KnobIntPtr outputTile = _outputTile.lock();
+        const int untiledTile = outputTile ? outputTile->getValue() : 1001;
+        USDTexturePaintDirect* const owner = &direct;
+        laidOnDevice = [owner, frozenNode, untiledTile](gpu::GpuTexelPaint& paint) {
+            handOffDevicePaint(*owner, frozenNode, untiledTile, paint);
+        };
+        context.releasingDevice = [frozenNode]() {
+            LivePaintFeed::instance().dropNode(frozenNode);
+        };
+    }
+#endif
     const std::size_t attempts = direct.coverage->tiles().size() + 1;
     for (std::size_t i = (carry && !replay) ? prefix : direct.laid.size(); i < items.size(); ++i) {
         if (cancelled && cancelled()) {
@@ -5000,6 +5127,10 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
         }
         USDTexturePaintDirect::Laid& entry = direct.laid.back();
         const bool settledOnly = keepLive && (i + 1 == items.size());
+#ifdef NATRON_HAVE_GPU
+        context.holdOnDevice = handOff && settledOnly;
+        context.laidOnDevice = context.holdOnDevice ? laidOnDevice : nullptr;
+#endif
         TexelSplat::Stroke stroke;
         if (directStrokeOf(*items[i], direct.time, channels, settledOnly, &stroke)) {
             if (!setDirectPaintThrough(direct, *items[i], cancelled, &stroke, &entry.throughWarning, error)) {
@@ -5344,7 +5475,7 @@ TexturePaintBase::enqueueDirectPaint()
             if (!self->paintDirect(*direct, layer, nullptr, !final, cancelled, nullptr, failure.get())) {
                 return false;
             }
-            self->patchFrozenTextures(*direct);
+            self->rewriteFrozenTextures(*direct, final);
             served->store(asked);
             // Another bake waiting on the baker, or a stroke that lands through the completion, ends the run.
             const quint64 now = self->_directRepaintAsks.load();
@@ -5406,7 +5537,7 @@ TexturePaintBase::enqueueDirectPaint()
 void
 TexturePaintBase::landDirectPaint(bool final)
 {
-    // A frozen stroke lands once, as it ends: until then its paint is patched into the textures.
+    // A frozen stroke lands once, as it ends: until then its paint is written into the textures.
     if (_strokeFrozen.load()) {
         if (final && !_directPenDown.load()) {
             commitStroke(true, true);
@@ -5444,43 +5575,75 @@ TexturePaintBase::landDirectPaint(bool final)
 }
 
 void
-TexturePaintBase::patchFrozenTextures(USDTexturePaintDirect& direct)
+TexturePaintBase::rewriteFrozenTextures(USDTexturePaintDirect& direct,
+                                        bool final)
 {
-    PhaseTimer phase(paintPhaseCounters().patchFrozenNs);
     const Node* const node = _frozenNode.load();
 
     if (!node || !_strokeFrozen.load()) {
         return;
     }
+    std::unique_ptr<PhaseTimer> phase;
+    if (final) {
+        phase.reset(new PhaseTimer(paintPhaseCounters().penUpSyncNs));
+    }
     const quint64 freezes = _strokeFreezes.load();
     TexelPages::Painted before;
     std::shared_ptr<const USDTexturePaintDirect::Published> after;
+    std::set<TexelPages::PageKey> handed;
     {
         std::lock_guard<std::mutex> lock(direct.publishMutex);
         // A session first painted under this freeze was in no texture before it.
-        if (direct.patchedFreeze != freezes) {
-            direct.patchedFrom.reset();
-            direct.patchedFreeze = freezes;
+        if (direct.rewrittenFreeze != freezes) {
+            direct.rewrittenFrom.reset();
+            direct.rewrittenFreeze = freezes;
         }
-        before = direct.patchedFrom;
+        before = direct.rewrittenFrom;
         after = direct.published;
         if (after) {
-            direct.patchedFrom = after->pages;
+            direct.rewrittenFrom = after->pages;
+        }
+        if (final) {
+            handed.swap(direct.deviceComposed);
         }
     }
+#ifdef NATRON_HAVE_GPU
+    // Once the textures hold the stroke, a viewport that joins is owed none of its pages.
+    struct EndStroke {
+        const Node* node;
+        bool final;
+
+        ~EndStroke()
+        {
+            if (final) {
+                LivePaintFeed::instance().endStroke(node);
+            }
+        }
+    } const endStroke { node, final };
+#endif
     if (!after) {
         return;
     }
-    // Only colour is patched; any other painted plane shows once the stroke lands.
+    // Only colour is rewritten; any other painted plane shows once the stroke lands.
     if (!direct.plane.isColorLayer()) {
         _strokeUnpatched = true;
 
         return;
     }
-    const std::map<int, std::vector<RectI>> changed = changedTexels(before, after->pages, direct.size);
-    if (changed.empty()) {
+    std::set<TexelPages::PageKey> keys = changedPages(before, after->pages, direct.size);
+    for (const TexelPages::PageKey& key : handed) {
+        if (isColourPage(key, direct.size)) {
+            keys.insert(key);
+        }
+    }
+    if (keys.empty()) {
         return;
     }
+#ifndef NATRON_HAVE_GPU
+    // No viewport takes the texels: the textures it holds no longer show what the node renders.
+    _strokeUnpatched = true;
+#endif
+    const std::map<int, std::vector<RectI>> changed = pageRuns(keys, direct.size);
     const KnobIntPtr outputTile = _outputTile.lock();
     const int untiledTile = outputTile ? outputTile->getValue() : 1001;
     const int size = direct.size;
@@ -5492,7 +5655,7 @@ TexturePaintBase::patchFrozenTextures(USDTexturePaintDirect& direct)
      * reads come from the tile under the session: from the pages of below, which keep it in memory
      * once read, the tile files being half floats as the pages are.
      */
-    const LiveTextureStore::PatchRender render = [owner, after, size, colour](int tile, const std::string& layer, const RectI& rect, std::vector<float>* rgba) -> bool {
+    const LiveTextureStore::TexelRender render = [owner, after, size, colour](int tile, const std::string& layer, const RectI& rect, std::vector<float>* rgba) -> bool {
         if (!layer.empty() && (layer != colour)) {
             return false;
         }
@@ -5522,11 +5685,30 @@ TexturePaintBase::patchFrozenTextures(USDTexturePaintDirect& direct)
         return true;
     };
     for (const std::pair<const int, std::vector<RectI>>& tile : changed) {
+        LiveTextureStore::Rewritten rewritten;
+#ifdef NATRON_HAVE_GPU
+        // The viewports showing a texture take what was written into it from host memory, as the
+        // Readback rung does.
+        const int at = tile.first;
+        rewritten = [node, at](const LiveTextureTarget& target, const RectI& rect, const std::vector<float>& rgba) {
+            LivePaintFeed::ComposedRect composed;
+            composed.tile = at;
+            composed.plane = 0;
+            composed.x = rect.x1;
+            composed.y = rect.y1;
+            composed.width = rect.width();
+            composed.height = rect.height();
+            composed.painted = { rect.x1, rect.y1, rect.x2, rect.y2 };
+            LivePaintFeed::Targets targets;
+            targets[std::make_pair(at, 0)].push_back(feedTarget(target));
+            LivePaintFeed::instance().publishHost(node, std::vector<LivePaintFeed::ComposedRect>(1, composed), std::make_shared<const std::vector<float>>(rgba), targets);
+        };
+#endif
         for (const RectI& rect : tile.second) {
-            (void)LiveTextureStore::instance().patchFrozen(node, direct.time, tile.first, tile.first == untiledTile, rect, render);
+            (void)LiveTextureStore::instance().rewriteFrozen(node, direct.time, tile.first, tile.first == untiledTile, rect, render, rewritten);
         }
     }
-} // TexturePaintBase::patchFrozenTextures
+} // TexturePaintBase::rewriteFrozenTextures
 
 bool
 TexturePaintBase::freezeStroke()
@@ -5550,8 +5732,9 @@ TexturePaintBase::freezeStroke()
         std::lock_guard<std::mutex> lock(_directMutex);
         for (const std::shared_ptr<USDTexturePaintDirect>& direct : _directPaints) {
             std::lock_guard<std::mutex> published(direct->publishMutex);
-            direct->patchedFrom = direct->published ? direct->published->pages : TexelPages::Painted();
-            direct->patchedFreeze = freezes;
+            direct->rewrittenFrom = direct->published ? direct->published->pages : TexelPages::Painted();
+            direct->deviceComposed.clear();
+            direct->rewrittenFreeze = freezes;
         }
     }
     _strokeFrozen = true;
@@ -5721,9 +5904,13 @@ TexturePaintBase::abandonStroke()
     if (!_strokeFrozen.exchange(false)) {
         return;
     }
-    // Whatever was patched meanwhile is in the textures of the address held.
+    // Whatever was written meanwhile is in the textures of the address held.
     forgetLiveTextureAddress();
-    (void)LiveTextureStore::instance().thaw(_frozenNode.exchange(nullptr));
+    const Node* const frozen = _frozenNode.exchange(nullptr);
+#ifdef NATRON_HAVE_GPU
+    LivePaintFeed::instance().endStroke(frozen);
+#endif
+    (void)LiveTextureStore::instance().thaw(frozen);
     notePaintBusy();
 }
 
@@ -5995,7 +6182,7 @@ TexturePaintBase::isDirectSessionPatchedLive(const RotoLayerPtr& session,
         return false;
     }
 
-    // As patchFrozenTextures(), which patches only colour.
+    // As rewriteFrozenTextures(), which writes only colour.
     return getPaintedPlane(getTextureTime(time), view).isColorLayer();
 }
 

@@ -71,8 +71,6 @@ class QWheelEvent;
 
 NATRON_NAMESPACE_ENTER
 
-struct LiveTexturePatch;
-
 namespace EngineLifecycle {
 class TryWaiter;
 }
@@ -278,13 +276,7 @@ public:
     void setLoadsWakeCallback(const std::function<void()>& callback);
 
     /**
-     * @brief Queues, from any thread, texels a stroke rewrote in live textures, for the next frame
-     * to write into the textures its Storm engine holds. True when a Storm engine reads any of them.
-     **/
-    bool queueLiveTexturePatches(const std::vector<LiveTexturePatch>& patches);
-
-    /**
-     * @brief The number of frames that wrote queued live-texture patches into a Storm engine so far.
+     * @brief The number of frames that wrote live paint into a Storm engine so far.
      **/
     quint64 getLivePatchUploadCount() const;
 

@@ -875,31 +875,6 @@ LivePaintGl::~LivePaintGl()
 #endif
 }
 
-void
-LivePaintGl::upload(const std::vector<LiveTexturePatch>& patches,
-                    const LiveGlTextures& textures)
-{
-    if (patches.empty()) {
-        return;
-    }
-    const PixelStoreState pixelStore;
-    std::vector<MipTarget> mips;
-    std::vector<float> scratch;
-    for (const LiveTexturePatch& patch : patches) {
-        const RectI& rect = patch.rect;
-        if (!patch.rgba || (rect.x1 < 0) || (rect.y1 < 0) || (rect.x2 > patch.width) || (rect.y2 > patch.height) || (rect.x1 >= rect.x2) || (rect.y1 >= rect.y2)) {
-            continue;
-        }
-        if (patch.rgba->size() != std::size_t(rect.width()) * std::size_t(rect.height()) * 4) {
-            continue;
-        }
-        for (const LiveGlTexture& texture : textures(patch.uri, patch.layer, patch.width, patch.height)) {
-            _imp->writeFromHost(patch.rgba->data(), rect.width(), rect, texture, mips, scratch);
-        }
-    }
-    _imp->rebuildMips(mips);
-}
-
 #ifdef NATRON_HAVE_GPU
 bool
 LivePaintGl::pending() const

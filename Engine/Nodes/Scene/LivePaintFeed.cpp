@@ -135,7 +135,7 @@ uploadsFor(const Subscriber& subscriber,
         for (const LivePaintFeed::Target& target : found->second) {
             const RectI& window = target.window;
             const RectI inside = composed.intersect(window);
-            // As patchFrozen() leaves a texture whose buffer does not cover its window.
+            // As LiveTextureStore::rewriteFrozen() leaves a texture whose buffer does not cover its window.
             if (inside.isNull() || (window.width() != target.width) || (window.height() != target.height) || !subscriber.wants(target.uri)) {
                 continue;
             }

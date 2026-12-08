@@ -2073,10 +2073,21 @@ namespace {
         std::uint64_t meshBuild = 0;
         // The stroke whose pages the device holds, 0 for none.
         std::uint64_t pagesOwner = 0;
+        // Context::releasingDevice of the last stroke that handed its paint on.
+        std::function<void()> releasing;
+
+        ~DevicePainter()
+        {
+            release();
+        }
 
         // Under mutex.
         void release()
         {
+            if (paint && releasing) {
+                releasing();
+            }
+            releasing = nullptr;
             paint.reset();
             hold.reset();
             runtime = nullptr;
@@ -2274,6 +2285,8 @@ struct LiveStroke::Implementation {
         context = now;
         context.beforeWrite = nullptr;
         context.cancelled = nullptr;
+        context.laidOnDevice = nullptr;
+        context.releasingDevice = nullptr;
         settings = stroke;
         settings.points.clear();
     }
@@ -2476,7 +2489,8 @@ struct LiveStroke::Implementation {
         releaseDevice();
     }
 
-    // Lays the dabs the device does not hold yet and reads back the pages they changed, as outs.
+    // Lays the dabs the device does not hold yet and, unless the context holds them there, reads back
+    // the pages the stroke changed, as outs.
     DeviceOutcomeEnum layDevice(const Setup& s,
                                 const Context& now,
                                 const Stroke& stroke,
@@ -2495,6 +2509,10 @@ struct LiveStroke::Implementation {
         }
         const DeviceTally tally(*paint, &deviceStats);
         DevicePainter* const painter = device.get();
+        const bool hold = now.holdOnDevice;
+        if (now.laidOnDevice) {
+            device->releasing = now.releasingDevice;
+        }
         paint->setStop([&s, painter]() { return painter->yielding.load() || s.cancelled(); });
         struct StopGuard {
             DevicePaint* paint;
@@ -2690,7 +2708,7 @@ struct LiveStroke::Implementation {
                     dabPages[i].push_back(TexelSplatDevice::pageKey(key));
                 }
             }
-            // The last batch reads back every page the stroke changed in its own submit.
+            // Unless held, the last batch reads back every page the stroke changed in its own submit.
             std::set<PageKey> changed = pending;
             changed.insert(pages.begin(), pages.end());
             if (brush.gutter) {
@@ -2698,7 +2716,7 @@ struct LiveStroke::Implementation {
                     changed.insert(TexelSplatDevice::pageKey(key));
                 }
             }
-            const bool last = end == walked.size();
+            const bool last = (end == walked.size()) && !hold;
             if (last) {
                 readKeys.assign(changed.begin(), changed.end());
                 readDeviceKeys.clear();
@@ -2728,6 +2746,12 @@ struct LiveStroke::Implementation {
         }
         if (s.cancelled()) {
             return eDeviceStopped;
+        }
+        if (now.laidOnDevice) {
+            now.laidOnDevice(*paint);
+        }
+        if (hold) {
+            return eDeviceLaid;
         }
 
         if (!readDone) {
@@ -2778,12 +2802,14 @@ struct LiveStroke::Implementation {
         if (outcome != eDeviceLaid) {
             return outcome;
         }
-        const PageSource before(now.pages, &written);
-        std::map<PageKey, Written> added;
-        if (!journalFirst(now, before, outs, &added, error) || !writeOuts(now, s.threads, added, outs, error)) {
-            return eDeviceStopped;
+        if (!now.holdOnDevice) {
+            const PageSource before(now.pages, &written);
+            std::map<PageKey, Written> added;
+            if (!journalFirst(now, before, outs, &added, error) || !writeOuts(now, s.threads, added, outs, error)) {
+                return eDeviceStopped;
+            }
+            pending.clear();
         }
-        pending.clear();
         std::vector<SmearDab> noSmears;
         finish(walked, noSmears, stroke, outs);
         if (settled) {

@@ -75,8 +75,6 @@ const std::size_t kStormPtexMemoryRequest = 512 * 1024 * 1024;
  **/
 void applyStormPtexBudget(PXR_NS::Hgi* hgi);
 
-struct LiveTexturePatch;
-
 // A GL texture image live paint writes into: level 0 and every mip level below it.
 struct LiveGlTexture {
     unsigned int id = 0;
@@ -94,7 +92,7 @@ struct LiveGlTexture {
     bool premultiply = false;
 };
 
-// The images the texels of uri land in: layer, width and height as LiveTexturePatch has them.
+// The images the texels of uri land in: layer, width and height as LiveTextureTarget has them.
 using LiveGlTextures = std::function<std::vector<LiveGlTexture>(const std::string& uri, int layer, int width, int height)>;
 
 /**
@@ -129,9 +127,6 @@ public:
     ~LivePaintGl();
     LivePaintGl(const LivePaintGl&) = delete;
     LivePaintGl& operator=(const LivePaintGl&) = delete;
-
-    // Writes the texels of patches as the Readback rung writes a delivery.
-    void upload(const std::vector<LiveTexturePatch>& patches, const LiveGlTextures& textures);
 
 #ifdef NATRON_HAVE_GPU
     // Whether the feed has a delivery for this context. Any thread.

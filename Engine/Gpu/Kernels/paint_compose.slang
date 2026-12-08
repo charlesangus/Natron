@@ -1,5 +1,5 @@
 // Composes the texels a stroke changed into the colour a frozen texture shows, as
-// LiveTextureStore::patchFrozen() rewrites them: each rectangle's pages are read as TexelPages
+// LiveTextureStore::rewriteFrozen() rewrites them: each rectangle's pages are read as TexelPages
 // publishes them, else as the tile under the stroke holds them; a straight texture divides out the
 // alpha and fills the colour of the transparent texels within kTransparentFillBand of a covered one.
 //

@@ -868,7 +868,7 @@ protected:
 
     // Lays a dab over the middle pages of a tile whose texture under the stroke has transparent
     // stripes, composes the changed pages on the device, and checks every texel of every rectangle
-    // against what LiveTextureStore::patchFrozen() writes for the same pages. Through an exportable
+    // against what LiveTextureStore::rewriteFrozen() writes for the same pages. Through an exportable
     // buffer where the device has one, composed twice: the second compose takes the buffer back from
     // the first and waits for its semaphore.
     void checkCompose(bool premultiplied)
@@ -978,7 +978,7 @@ protected:
         ASSERT_TRUE(s.ok()) << s.message;
         const std::string colour = "rgba";
         Paint* const paint = _paint.get();
-        const LiveTextureStore::PatchRender render = [&, paint](int tile, const std::string& layer, const RectI& rect, std::vector<float>* rgba) {
+        const LiveTextureStore::TexelRender render = [&, paint](int tile, const std::string& layer, const RectI& rect, std::vector<float>* rgba) {
             EXPECT_EQ(1001, tile);
             EXPECT_EQ(colour, layer);
             rgba->assign(std::size_t(rect.width()) * std::size_t(rect.height()) * 4, 0.f);
@@ -1033,18 +1033,27 @@ protected:
             EXPECT_EQ(int(r + 1) * Paint::kPageSize, rect.painted[1]);
             EXPECT_EQ(4 * Paint::kPageSize, rect.painted[2]);
             const RectI painted(rect.painted[0], rect.painted[1], rect.painted[2], rect.painted[3]);
-            const std::vector<LiveTexturePatch> patches = store.patchFrozen(node, 0., 1001, true, painted, render);
-            ASSERT_EQ(1u, patches.size());
-            const LiveTexturePatch& patch = patches.front();
-            ASSERT_EQ(RectI(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height), patch.rect);
-            ASSERT_TRUE(bool(patch.rgba));
+            RectI writtenRect;
+            std::vector<float> written;
+            const LiveTextureStore::Rewritten rewritten = [&writtenRect, &written](const LiveTextureTarget& /*target*/, const RectI& at, const std::vector<float>& rgba) {
+                writtenRect = at;
+                written = rgba;
+            };
+            ASSERT_EQ(1u, store.rewriteFrozen(node, 0., 1001, true, painted, render, rewritten));
+            ASSERT_EQ(RectI(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height), writtenRect);
             const std::size_t count = std::size_t(rect.width) * std::size_t(rect.height) * 4;
-            ASSERT_EQ(count, patch.rgba->size());
+            ASSERT_EQ(count, written.size());
+            // What the stored texture holds is what rewritten heard.
+            for (int y = writtenRect.y1; y < writtenRect.y2; ++y) {
+                const float* stored = buffer->getRow(y) + std::size_t(writtenRect.x1) * 4;
+                const float* heard = written.data() + std::size_t(y - writtenRect.y1) * std::size_t(writtenRect.width()) * 4;
+                ASSERT_TRUE(std::equal(heard, heard + std::size_t(writtenRect.width()) * 4, stored)) << "row " << y;
+            }
             ASSERT_EQ(0u, rect.offset % sizeof(float));
             ASSERT_LE(rect.offset / sizeof(float) + count, texels.size());
             const float* got = texels.data() + rect.offset / sizeof(float);
             for (std::size_t i = 0; i < count; ++i) {
-                const double want = (*patch.rgba)[i];
+                const double want = written[i];
                 EXPECT_LE(std::abs(double(got[i]) - want), halfUlp(want))
                     << "rect " << r << " texel " << (i / 4) % std::size_t(rect.width) << ", " << (i / 4) / std::size_t(rect.width) << " channel "
                     << i % 4 << ": " << got[i] << " against " << want;
@@ -1054,7 +1063,7 @@ protected:
                 }
             }
             for (std::size_t t = 0; t < count; t += 4) {
-                const float* texel = patch.rgba->data() + t;
+                const float* texel = written.data() + t;
                 const int x = rect.x + int(t / 4) % rect.width;
                 const int y = rect.y + int(t / 4) / rect.width;
                 const std::array<float, 4> was = under(x, y);
@@ -1349,12 +1358,12 @@ GPU_TEST_F(GpuTexelPaintTest, StrokeSurfaceFootprint)
     checkStroke(brush, strokeDabs(true), 10);
 }
 
-GPU_TEST_F(GpuTexelPaintTest, ComposeStraightMatchesPatchFrozen)
+GPU_TEST_F(GpuTexelPaintTest, ComposeStraightMatchesRewriteFrozen)
 {
     checkCompose(false);
 }
 
-GPU_TEST_F(GpuTexelPaintTest, ComposePremultipliedMatchesPatchFrozen)
+GPU_TEST_F(GpuTexelPaintTest, ComposePremultipliedMatchesRewriteFrozen)
 {
     checkCompose(true);
 }
@@ -1374,7 +1383,7 @@ GPU_TEST_F(GpuTexelPaintTest, LivePaintReadback)
     checkLivePaint(gpu::GlHandoffPath::Readback);
 }
 
-// Overlapping, unaligned patches into a plain GL texture array of Storm's format: every level then
+// Overlapping, unaligned host deliveries into a plain GL texture array of Storm's format: every level then
 // matches the whole chain regenerated from the same level 0, with nothing read back to the host.
 class LivePaintMipTest : public ::testing::TestWithParam<bool> {
 };
@@ -1392,29 +1401,42 @@ TEST_P(LivePaintMipTest, DirtyRegionsMatchGeneratedMips)
         return float(((x * (7 + seed) + y * (13 + c) + c * 5 + seed * 3) % 37)) / 36.f;
     };
     const RectI rects[] = { RectI(13, 7, 61, 50), RectI(40, 33, 101, 90), RectI(99, 88, 100, 89), RectI(201, 200, 256, 256), RectI(0, 255, 3, 256) };
-    std::vector<LiveTexturePatch> patches;
+    const std::string uri = "natron://live-paint-mips/rgba";
+    std::vector<LivePaintFeed::ComposedRect> composed;
+    std::vector<float> rgba;
     for (std::size_t r = 0; r < sizeof(rects) / sizeof(rects[0]); ++r) {
-        LiveTexturePatch patch;
-        patch.uri = "natron://live-paint-mips/rgba";
-        patch.layer = layer;
-        patch.width = size;
-        patch.height = size;
-        patch.rect = rects[r];
-        std::shared_ptr<std::vector<float>> rgba = std::make_shared<std::vector<float>>();
-        for (int y = patch.rect.y1; y < patch.rect.y2; ++y) {
-            for (int x = patch.rect.x1; x < patch.rect.x2; ++x) {
+        LivePaintFeed::ComposedRect rect;
+        rect.tile = 1001;
+        rect.plane = 0;
+        rect.x = rects[r].x1;
+        rect.y = rects[r].y1;
+        rect.width = rects[r].width();
+        rect.height = rects[r].height();
+        rect.offset = rgba.size() * sizeof(float);
+        composed.push_back(rect);
+        for (int y = rects[r].y1; y < rects[r].y2; ++y) {
+            for (int x = rects[r].x1; x < rects[r].x2; ++x) {
                 for (int c = 0; c < 4; ++c) {
-                    rgba->push_back(texel(x, y, c, int(r) + 1));
+                    rgba.push_back(texel(x, y, c, int(r) + 1));
                 }
             }
         }
-        patch.rgba = rgba;
-        patches.push_back(patch);
     }
+    LivePaintFeed::Targets targets;
+    LivePaintFeed::Target target;
+    target.uri = uri;
+    target.layer = layer;
+    target.width = size;
+    target.height = size;
+    target.window = RectI(0, 0, size, size);
+    targets[std::make_pair(1001, 0)].push_back(target);
+    // Never dereferenced: the feed keys deliveries by the node's address alone.
+    static const char nodeToken = 0;
+    const Node* node = reinterpret_cast<const Node*>(&nodeToken);
 
     std::string error;
     uint64_t readbacks = 1;
-    ASSERT_TRUE(HydraRender::withContext([&](const std::function<void*(const char*)>&) {
+    ASSERT_TRUE(HydraRender::withContext([&](const std::function<void*(const char*)>& getProcAddress) {
         const GLuint painted = makeTextureArray(size, 2, levels, half);
         const GLuint generated = makeTextureArray(size, 2, levels, half);
         std::vector<float> base(std::size_t(size) * std::size_t(size) * 4);
@@ -1429,8 +1451,10 @@ TEST_P(LivePaintMipTest, DirtyRegionsMatchGeneratedMips)
         glTextureSubImage3D(painted, 0, 0, 0, layer, size, size, 1, GL_RGBA, GL_FLOAT, base.data());
         glGenerateTextureMipmap(painted);
 
-        LivePaintGl live([](const std::string&) { return true; }, []() {});
-        live.upload(patches, [&](const std::string&, int at, int width, int height) {
+        LivePaintGl live([uri](const std::string& wanted) { return wanted == uri; }, []() {});
+        LivePaintFeed::instance().publishHost(node, composed, std::make_shared<const std::vector<float>>(rgba), targets);
+        EXPECT_TRUE(live.pending());
+        live.consume([&](const std::string&, int at, int width, int height) {
             std::vector<LiveGlTexture> found;
             if ((at == layer) && (width == size) && (height == size)) {
                 LiveGlTexture texture;
@@ -1444,7 +1468,9 @@ TEST_P(LivePaintMipTest, DirtyRegionsMatchGeneratedMips)
                 found.push_back(texture);
             }
             return found;
-        });
+        },
+                     getProcAddress);
+        EXPECT_FALSE(live.pending());
         readbacks = live.readbacks();
 
         glCopyImageSubData(painted, GL_TEXTURE_2D_ARRAY, 0, 0, 0, 0, generated, GL_TEXTURE_2D_ARRAY, 0, 0, 0, 0, size, size, 2);
@@ -1466,6 +1492,7 @@ TEST_P(LivePaintMipTest, DirtyRegionsMatchGeneratedMips)
     },
                                          &error))
         << error;
+    LivePaintFeed::instance().dropNode(node);
     EXPECT_EQ(0u, readbacks) << "mip levels are rebuilt on the GPU";
 }
 

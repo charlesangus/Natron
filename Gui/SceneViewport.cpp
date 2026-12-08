@@ -1256,9 +1256,7 @@ struct SceneViewportRenderer::Implementation {
     // Set by the render thread after a render, read by the main thread to ask for the frames that
     // bring the held textures in.
     std::atomic<bool> texturesOwed { false };
-    // Texels for the engine's held live textures, queued by a stroke's thread for the next frame.
-    std::mutex livePatchesMutex;
-    std::vector<LiveTexturePatch> livePatches;
+    // Set when live paint for the engine's held textures arrives, for the next frame to write.
     std::atomic<bool> livePatchesOwed { false };
     std::atomic<quint64> livePatchUploads { 0 };
     // Writes live paint into the engine's textures in this context; made and dropped under stageMutex.
@@ -2685,31 +2683,17 @@ struct SceneViewportRenderer::Implementation {
     // Needs stageMutex and a current GL context, between renders.
     void uploadLivePatches()
     {
-        std::vector<LiveTexturePatch> patches;
-        {
-            std::lock_guard<std::mutex> lock(livePatchesMutex);
-            patches.swap(livePatches);
-            livePatchesOwed = false;
-        }
+        livePatchesOwed = false;
         if (!livePaint || !engine || !RenderDelegates::isStorm(rendererId)) {
             return;
-        }
-        const LiveGlTextures textures = stormLiveTextures(engine->GetHgi(), engineInstanceId);
-        bool uploaded = false;
-        if (!patches.empty()) {
-            livePaint->upload(patches, textures);
-            uploaded = true;
         }
 #ifdef NATRON_HAVE_GPU
         QOpenGLContext* context = QOpenGLContext::currentContext();
         if (context && livePaint->pending()) {
-            livePaint->consume(textures, [context](const char* name) { return (void*)context->getProcAddress(name); });
-            uploaded = true;
-        }
-#endif
-        if (uploaded) {
+            livePaint->consume(stormLiveTextures(engine->GetHgi(), engineInstanceId), [context](const char* name) { return (void*)context->getProcAddress(name); });
             livePatchUploads.fetch_add(1, std::memory_order_relaxed);
         }
+#endif
     }
 
     // After the renders of a frame that streamed textures: what they and the frame cost sizes the
@@ -6659,26 +6643,6 @@ void
 SceneViewportRenderer::setReadEndedCallback(const std::function<void()>& callback)
 {
     _imp->readEnded = callback;
-}
-
-bool
-SceneViewportRenderer::queueLiveTexturePatches(const std::vector<LiveTexturePatch>& patches)
-{
-    std::vector<LiveTexturePatch> held;
-    for (const LiveTexturePatch& patch : patches) {
-        // Any engine's: the render thread owns which is this one's, and the frame looks again.
-        if (!StormTextureBudget::getLiveTextureIdentifiers(std::string(), patch.uri).empty()) {
-            held.push_back(patch);
-        }
-    }
-    if (held.empty()) {
-        return false;
-    }
-    std::lock_guard<std::mutex> lock(_imp->livePatchesMutex);
-    _imp->livePatches.insert(_imp->livePatches.end(), held.begin(), held.end());
-    _imp->livePatchesOwed = true;
-
-    return true;
 }
 
 quint64
@@ -12974,8 +12938,6 @@ struct SceneViewport::Implementation {
     // the mutex its destructor takes: a QPointer is no guard across threads.
     std::mutex viewMutex;
     SceneViewport* openView = nullptr;
-    // LiveTextureStore's listener id for the texels strokes rewrite.
-    int livePatchListener = 0;
 
     template <typename Fn>
     void postToView(Fn&& fn)
@@ -14280,12 +14242,6 @@ SceneViewport::SceneViewport(QWidget* parent)
     _imp->renderJobPosted = [this]() { refreshPaintHold(); };
     // Queued: these run on the render thread, under the loop's mutex.
     _imp->renderLoopIdle = [this, imp = _imp.get()]() { imp->postToView([this]() { refreshPaintHold(); }); };
-    // Runs on a stroke's thread; a frame held back is asked for by a paint.
-    _imp->livePatchListener = LiveTextureStore::instance().addPatchListener([this, imp = _imp.get()](const std::vector<LiveTexturePatch>& patches) {
-        if (imp->renderer.queueLiveTexturePatches(patches)) {
-            imp->postToView([this]() { update(); });
-        }
-    });
     // Runs on a painting node's thread.
     _imp->renderer.watchLivePaint([this, imp = _imp.get()]() { imp->postToView([this]() { update(); }); });
     _imp->renderLoopSignalled = [this, imp = _imp.get()](GLsync fence) {
@@ -14546,7 +14502,6 @@ SceneViewport::~SceneViewport()
     for (const QPointer<SceneStaleCueOverlay>& edge : _imp->staleCueEdges) {
         delete edge.data();
     }
-    LiveTextureStore::instance().removePatchListener(_imp->livePatchListener);
     _imp->closeView();
     _imp->renderer.watchLivePaint(std::function<void()>());
     _imp->drawStates.reset();
@@ -14793,7 +14748,7 @@ SceneViewport::publishStrokePhases()
     };
     QVariant paintInStroke;
     QVariant paintAfterPenUp;
-    QVariant patchFrozen;
+    QVariant penUpSync;
     QVariant commit;
     QVariant penUpToFinal;
     QVariant penDownToFirst;
@@ -14803,7 +14758,7 @@ SceneViewport::publishStrokePhases()
         }
         const TexturePaintBase::PaintPhaseStats now = TexturePaintBase::getPaintPhaseStats();
         const TexturePaintBase::PaintPhaseStats& begin = timing.phaseAtBegin;
-        patchFrozen = ms(now.patchFrozenNs - begin.patchFrozenNs);
+        penUpSync = ms(now.penUpSyncNs - begin.penUpSyncNs);
         commit = ms(now.commitStrokeNs - begin.commitStrokeNs);
         if (timing.penUp) {
             paintInStroke = ms(timing.phaseAtPenUp.paintDirectNs - begin.paintDirectNs);
@@ -14815,7 +14770,7 @@ SceneViewport::publishStrokePhases()
     }
     setProperty("natronStrokePaintDirectInStrokeMs", paintInStroke);
     setProperty("natronStrokePaintDirectAfterPenUpMs", paintAfterPenUp);
-    setProperty("natronStrokePatchFrozenMs", patchFrozen);
+    setProperty("natronStrokePenUpSyncMs", penUpSync);
     setProperty("natronStrokeCommitMs", commit);
     setProperty("natronPenUpToFinalFrameMs", penUpToFinal);
     setProperty("natronPenDownToFirstFrameMs", penDownToFirst);

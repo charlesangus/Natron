@@ -66,8 +66,8 @@ public:
     using PageKey = gpu::GpuTexelPaint::PageKey;
     using ComposedRect = gpu::GpuTexelPaint::ComposedRect;
 
-    // A texture the composed texels of a tile and plane land in, as LiveTextureStore::patchFrozen()
-    // finds its targets: uri and layer as LiveTexturePatch has them, window in the tile's texels.
+    // A texture the composed texels of a tile and plane land in, as
+    // LiveTextureStore::getFrozenTargets() finds it: window in the tile's texels.
     struct Target {
         std::string uri;
         int layer = -1;
@@ -77,9 +77,8 @@ public:
     };
     using Targets = std::map<std::pair<int, int>, std::vector<Target>>;
 
-    // One rectangle to write: rect in the texels of the texture from the bottom-left, as
-    // LiveTexturePatch::rect; its first texel `offset` bytes into the delivery's texels, rowLength
-    // texels between the starts of two rows.
+    // One rectangle to write: rect in the texels of the texture from the bottom-left; its first texel
+    // `offset` bytes into the delivery's texels, rowLength texels between the starts of two rows.
     struct Upload {
         std::string uri;
         int layer = -1;

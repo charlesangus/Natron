@@ -242,8 +242,8 @@ public:
     // The pages layDabs() changed since the last compose(), sorted.
     std::vector<PageKey> dirtyPages() const;
 
-    // Composes the texels LiveTextureStore::patchFrozen() rewrites for each run of changed pages of a
-    // row, as TexturePaintBase patches a frozen texture: the run's texels, grown by the fill band for
+    // Composes the texels LiveTextureStore::rewriteFrozen() writes for each run of changed pages of a
+    // row, as TexturePaintBase rewrites a frozen texture: the run's texels, grown by the fill band for
     // a straight texture, from the pages as TexelPages publishes them, else as compose.below reads
     // them. Each run's texels go to composed() at its rect's offset, in the order of rects. The pages
     // composed stop counting as changed.

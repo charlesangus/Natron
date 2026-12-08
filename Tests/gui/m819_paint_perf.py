@@ -17,8 +17,8 @@ with settle_ms (pen-up to settled), cue_ms (how long the stale cue was seen, sam
 landed, bake_generation, the process's VmRSS and RssShmem in kB, shm_bytes (everything under /dev/shm) and
 the view's properties in PROPERTIES, null where the view does not set one. The drag is paced in real time (30
 moves, 16 ms apart) so frames draw mid-stroke. Six properties time a stroke's phases: natronStrokePaintDirectInStrokeMs
-and natronStrokePaintDirectAfterPenUpMs (time inside paintDirect before and after pen-up), natronStrokePatchFrozenMs
-(patching the frozen textures), natronStrokeCommitMs (commitStroke), natronPenDownToFirstFrameMs (pen-down to the
+and natronStrokePaintDirectAfterPenUpMs (time inside paintDirect before and after pen-up), natronStrokePenUpSyncMs
+(bringing the frozen textures up to date at pen-up), natronStrokeCommitMs (commitStroke), natronPenDownToFirstFrameMs (pen-down to the
 first frame carrying a live patch) and natronPenUpToFinalFrameMs (pen-up to the last such frame).
 natronStrokeMoveToFrameMs is the list of every move's wait for the next patch frame, in move order. Before each row the script calls
 the view's refreshPaintCounters(), since the view publishes its counters only on syncs; natronCountersAgeMs
@@ -68,7 +68,7 @@ PROPERTIES = ("natronSceneSyncCount", "natronLastSyncMs", "natronLiveTextureByte
               "natronStrokeFrameIntervalP50Ms", "natronStrokeFrameIntervalP95Ms", "natronStrokeFrameIntervalMaxMs",
               "natronStrokeMoveToFrameP50Ms", "natronStrokeMoveToFrameP95Ms", "natronStrokeMoveToFrameMaxMs",
               "natronStrokeMoveToFrameMs",
-              "natronStrokePaintDirectInStrokeMs", "natronStrokePaintDirectAfterPenUpMs", "natronStrokePatchFrozenMs",
+              "natronStrokePaintDirectInStrokeMs", "natronStrokePaintDirectAfterPenUpMs", "natronStrokePenUpSyncMs",
               "natronStrokeCommitMs", "natronPenUpToFinalFrameMs", "natronPenDownToFirstFrameMs",
               "natronPaintNodes", "natronPaintRenderCount", "natronPaintTileBuildCount", "natronPaintStrokeCommits",
               "natronDirectReplayCount", "natronDirectPrivateReplayCount", "natronDirectLiveRestartCount", "natronDirectDabsLaidCount",

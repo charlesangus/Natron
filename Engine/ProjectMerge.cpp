@@ -2016,6 +2016,10 @@ namespace {
 
         Serialization::ProjectSerialization mine;
         project->toSerialization(&mine);
+        // Base and theirs are read from files, so mine is put in the saved form too: a knob saved
+        // even at its default (a channel set) compares equal to the file's copy instead of reading
+        // as an edit, which would keep a node the version removes.
+        toSavedKnobs(&mine);
         const Serialization::ProjectSerialization& base = *entry.base;
         const Serialization::MergePlan plan = Serialization::planMerge(base, mine, theirs, templateKey);
         Serialization::MergeResult merged = Serialization::threeWayMerge(base, mine, theirs, plan, options);
@@ -2055,6 +2059,19 @@ namespace {
         Serialization::ProjectSerialization placed = Serialization::editableState(theirs);
         applyRoomMade(prepared.updated->pushed, prepared.updated->grown, &placed.nodes.nodes);
         prepared.version = theirsAsMine(placed, plan);
+        // The merge gives each node the version adds an ID of its own, which the version takes too,
+        // or every input fed by such a node would compare as rewired.
+        FlatNodes afterNodes;
+        std::vector<std::string> afterOrder;
+        flatten(prepared.after.nodes.nodes, std::string(), &afterNodes, &afterOrder);
+        Serialization::NodeCorrespondence addedIds;
+        for (const std::pair<const std::string, FlatNode>& entry : afterNodes) {
+            const Serialization::NodeOriginSerialization& origin = entry.second.node->origin;
+            if (!mineNodes.count(entry.first) && origin.isSet() && (origin.templateKey == templateKey) && !origin.nodeId.empty()) {
+                addedIds.baseToOther[origin.nodeId] = entry.first;
+            }
+        }
+        remapNodeIds(prepared.version.nodes.nodes, addedIds);
         prepared.scope = plan.scope;
         prepared.ops = Serialization::diffSnapshots(prepared.before, prepared.after);
         prepared.conflicts = std::move(merged.conflicts);

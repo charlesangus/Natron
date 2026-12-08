@@ -690,6 +690,10 @@ try:
         check(got == sorted(members + ["Blur3"]), "Remove from Template takes Mid, and only Mid, out (%r)" % got)
 
         gt.section("a new node joins the template")
+        # The update pushed Local to just below Blur3, where a node made from Blur3 lands; a
+        # right-click there would pick Local up too.
+        local_x, local_y = app.getNode(LOCAL).getPosition()
+        app.getNode(LOCAL).setPosition(local_x - 600, local_y)
         app.setSelection([app.getNode("Blur3")])
         QApplication.processEvents()
         made = app.createNodeInGraph(BLUR)

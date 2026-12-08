@@ -354,7 +354,7 @@ public:
                        "over the shutter. The output is premultiplied. With Space 3D, the particles are in world "
                        "space, seen through the camera on Camera: each drawn where it projects, its size "
                        "shrinking with distance, the nearer over the farther.",
-        .grouping = PLUGIN_GROUP_3D "/Particles",
+        .grouping = PLUGIN_GROUP_PARTICLES,
         .majorVersion = 1,
         .minorVersion = 0,
         .icon = NATRON_ICONS_PATH "natron/particle-render.svg",

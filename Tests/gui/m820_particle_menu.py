@@ -1,17 +1,17 @@
-"""Checks the order of the nodes menu's 3D/Particles submenu and the contents of its Forces submenu.
+"""Checks the order of the nodes menu's top-level Particles submenu and the contents of its Forces submenu.
 
 Usage, from the repository root: Tests/gui/run-gui-test.sh Tests/gui/m820_particle_menu.py
 
 Sections:
   - registry: every particle plug-in the menu should list is registered;
-  - particles: the 3D/Particles submenu's plug-in-owned entries are, in order, the ParticleLoop pair
+  - particles: the Particles submenu's plug-in-owned entries are, in order, the ParticleLoop pair
     action, ParticleEmit, ParticleEmitImage, the Forces submenu, ParticleInteract, ParticleCollide,
     ParticleKill, ParticleWrangle, ParticleRender; neither ParticleLoopBegin nor ParticleLoopEnd
     is listed, and no force node sits directly under it;
   - loop: the Loop submenu lists ParticleLoopBegin and ParticleLoopEnd, each with an icon;
-  - forces: the Forces submenu lists exactly the seven force nodes, by text, and nothing else;
+  - forces: the Forces submenu lists exactly the eight force nodes, by text, and nothing else;
   - icons: every plug-in-owned entry in both submenus (the ParticleLoop pair action included), the
-    Forces submenu entry and the Particles submenu entry in 3D have a non-null icon.
+    Forces submenu entry and the top-level Particles entry have a non-null icon.
 
 Shots: m820-particles-menu.png (the open Particles submenu), m820-forces-menu.png (the open Forces
 submenu).
@@ -31,13 +31,13 @@ PROP_ID = "natronPluginID"
 PROP_GROUPING = "natronGrouping"
 PROP_LOOP_PAIR = "natronLoopPair"
 
-PARTICLES_PATH = ["3D", "Particles"]
+PARTICLES_PATH = ["Particles"]
 FORCES_GROUPING = "Forces"
 LOOP_PAIR = "ParticleLoop"
 
 FORCE_IDS = [
     "ParticleAttract", "ParticleAxisForce", "ParticleCurlNoise", "ParticleDrag", "ParticleForce",
-    "ParticleSpeedLimit", "ParticleWind",
+    "ParticleNoise", "ParticleSpeedLimit", "ParticleWind",
 ]
 # Plug-in entries are keyed by ID, the pair action by "pair:<kind>" and a submenu by "menu:<grouping>".
 PARTICLES_ORDER = [
@@ -122,15 +122,15 @@ try:
 
         gt.section("particles")
         particles = menu_at(PARTICLES_PATH)
-        require(particles is not None, "the nodes menu has a 3D/Particles submenu")
+        require(particles is not None, "the nodes menu has a top-level Particles submenu")
         entries = owned_entries(particles)
         keys = [entry_key(a) for a in entries]
-        report("NOTE 3D/Particles entries: %r" % keys)
-        check(keys == PARTICLES_ORDER, "3D/Particles lists its entries in loop-building order (got %r)" % keys)
+        report("NOTE Particles entries: %r" % keys)
+        check(keys == PARTICLES_ORDER, "Particles lists its entries in loop-building order (got %r)" % keys)
         texts = [a.text() for a in entries]
         check(texts[:1] == [LOOP_PAIR], "the first entry is the %s pair action (got %r)" % (LOOP_PAIR, texts[:1]))
         stray = sorted(set(keys) & (set(FORCE_IDS) | set(LOOP_PLUGIN_IDS)))
-        check(not stray, "no force node is listed directly under 3D/Particles (%r)" % stray)
+        check(not stray, "no force node is listed directly under Particles (%r)" % stray)
         yield from show_and_shoot(particles, "m820-particles-menu.png")
 
         gt.section("loop")
@@ -144,19 +144,17 @@ try:
 
         gt.section("forces")
         forces = submenu_named(particles, FORCES_GROUPING)
-        require(forces is not None, "3D/Particles has a Forces submenu")
+        require(forces is not None, "Particles has a Forces submenu")
         force_entries = owned_entries(forces)
         force_keys = [entry_key(a) for a in force_entries]
         report("NOTE Forces entries: %r" % force_keys)
-        check(force_keys == FORCE_IDS, "Forces lists exactly the seven force nodes, by text (got %r)" % force_keys)
+        check(force_keys == FORCE_IDS, "Forces lists exactly the eight force nodes, by text (got %r)" % force_keys)
         force_texts = [a.text() for a in force_entries]
         check(force_texts == sorted(force_texts), "the Forces entries are sorted by text (got %r)" % force_texts)
         yield from show_and_shoot(forces, "m820-forces-menu.png")
 
         gt.section("icons")
-        three_d = menu_at(PARTICLES_PATH[:1])
-        require(three_d is not None, "the nodes menu has a 3D submenu")
-        for parent, grouping in ((three_d, PARTICLES_PATH[1]), (particles, FORCES_GROUPING)):
+        for parent, grouping in ((NatronGui.natron.nodesMenu(), PARTICLES_PATH[0]), (particles, FORCES_GROUPING)):
             holder = [a for a in parent.actions()
                       if owned(a) and a.property(PROP_GROUPING) == grouping and gt.menu_of(a) is not None]
             check(len(holder) == 1 and not holder[0].icon().isNull(), "the %s submenu entry has an icon" % grouping)

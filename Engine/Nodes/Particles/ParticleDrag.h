@@ -60,7 +60,7 @@ public:
         .description = "Slows the particles down inside a particle loop. Each particle takes a force of Drag "
                        "times its velocity, against its motion, so it slows until it stops; heavier particles "
                        "take longer. To slow particles toward a moving air instead, use ParticleWind.",
-        .grouping = PLUGIN_GROUP_3D "/Particles/Forces",
+        .grouping = PLUGIN_GROUP_PARTICLES "/Forces",
         .majorVersion = 1,
         .minorVersion = 0,
         .icon = NATRON_ICONS_PATH "natron/particle-drag.svg",

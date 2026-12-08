@@ -90,7 +90,7 @@ public:
         .description = "Pulls the particles to targets with a damped spring inside a particle loop. The target is a "
                        "goal position, or a point of the Targets input matched to each particle by id or as the "
                        "nearest. Strength pulls the particles in and Damping stops them overshooting.",
-        .grouping = PLUGIN_GROUP_3D "/Particles/Forces",
+        .grouping = PLUGIN_GROUP_PARTICLES "/Forces",
         .majorVersion = 1,
         .minorVersion = 0,
         .icon = NATRON_ICONS_PATH "natron/particle-attract.svg",

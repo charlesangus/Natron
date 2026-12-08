@@ -113,7 +113,7 @@ public:
                        "around the axis, can draw the particles toward it and lift them along it, and fades with "
                        "distance from the axis. Each particle is pulled to the air's velocity where it is, as with "
                        "ParticleWind.",
-        .grouping = PLUGIN_GROUP_3D "/Particles/Forces",
+        .grouping = PLUGIN_GROUP_PARTICLES "/Forces",
         .majorVersion = 1,
         .minorVersion = 0,
         .icon = NATRON_ICONS_PATH "natron/particle-axis-force.svg",

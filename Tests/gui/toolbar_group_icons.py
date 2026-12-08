@@ -1,5 +1,7 @@
-"""Checks that the Raw and Loop node-toolbar category buttons carry their own icons rather than the
-default puzzle icon, and saves a screenshot of the toolbar. Usage:
+"""Checks that the Raw, Loop and Particles node-toolbar category buttons carry their own icons rather
+than the default puzzle icon, that the Particles icon also differs from the 3D and Loop icons, that
+Raw sits right after Image and Particles right after VDB, and saves a screenshot of the toolbar.
+Usage:
 Tests/gui/run-gui-test.sh Tests/gui/toolbar_group_icons.py <natron>
 """
 import os
@@ -65,6 +67,12 @@ try:
         loop = find_button(buttons, "Loop")
         require(raw is not None, "a toolbox button for the Raw category")
         require(loop is not None, "a toolbox button for the Loop category")
+        particles = find_button(buttons, "Particles")
+        three_d = find_button(buttons, "3D")
+        vdb = find_button(buttons, "VDB")
+        require(particles is not None, "a toolbox button for the Particles category")
+        require(three_d is not None, "a toolbox button for the 3D category")
+        require(vdb is not None, "a toolbox button for the VDB category")
         puzzle = QIcon(":/Resources/Icons/lucide/puzzle.svg")
         puzzle_mask = mask_bytes(puzzle)
         raw_mask = mask_bytes(raw.icon())
@@ -74,11 +82,18 @@ try:
         check(raw_mask != puzzle_mask, "the Raw icon shape differs from the puzzle shape")
         check(loop_mask != puzzle_mask, "the Loop icon shape differs from the puzzle shape")
         check(raw_mask != loop_mask, "the Raw and Loop icons differ from each other")
+        particles_mask = mask_bytes(particles.icon())
+        check(not particles.icon().isNull(), "the Particles button has an icon")
+        check(particles_mask != puzzle_mask, "the Particles icon shape differs from the puzzle shape")
+        check(particles_mask != mask_bytes(three_d.icon()), "the Particles icon shape differs from the 3D shape")
+        check(particles_mask != loop_mask, "the Particles icon shape differs from the Loop shape")
         names = [(b.toolTip() or "") for b in buttons]
         raw_pos = buttons.index(raw)
         image_pos = [i for i, n in enumerate(names) if n.strip().lower() == "image"]
         if image_pos:
             check(raw_pos == image_pos[0] + 1, "Raw sits right after Image in the toolbox")
+        check(buttons.index(particles) == buttons.index(vdb) + 1,
+              "Particles sits right after VDB in the toolbox (got %r)" % names)
         gt.shot("toolbar-group-icons.png")
         faulthandler.cancel_dump_traceback_later()
 

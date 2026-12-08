@@ -60,7 +60,7 @@ typedef void (*LoopPairBuildHook)(const AppInstancePtr& app,
 /**
  * @brief A kind of loop whose begin and end nodes can be created together, as a working empty
  * loop. name is how the nodes menu and the Python API name the pair. The nodes menu lists the
- * pair in the submenu at the grouping path group (for example "3D/Particles"), or in the Loop
+ * pair in the submenu at the grouping path group (for example "Particles"), or in the Loop
  * submenu when group is null. With blockBase set, each pair is named blockBase<N> after the first
  * N free in its node collection: the begin blockBase<N>Begin, the end blockBase<N>End, with Loop
  * Name blockBase<N>. With build set, the pair is created unconnected to the selection and build

@@ -106,7 +106,7 @@ public:
                        "of a smooth vector noise, so it has no sources or sinks: particles follow its eddies without "
                        "bunching up or thinning out. It animates smoothly through the substeps. It can push the "
                        "particles as a force or steer their velocity toward the field.",
-        .grouping = PLUGIN_GROUP_3D "/Particles/Forces",
+        .grouping = PLUGIN_GROUP_PARTICLES "/Forces",
         .majorVersion = 1,
         .minorVersion = 0,
         .icon = NATRON_ICONS_PATH "natron/particle-curl-noise.svg",

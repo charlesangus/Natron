@@ -88,7 +88,7 @@ public:
                        "than Radius, and with Attraction above 0 pull together those a little farther apart. "
                        "Every push and pull is equal and opposite between the two particles, so the particles' "
                        "total momentum is kept.",
-        .grouping = PLUGIN_GROUP_3D "/Particles",
+        .grouping = PLUGIN_GROUP_PARTICLES,
         .majorVersion = 1,
         .minorVersion = 0,
         .icon = NATRON_ICONS_PATH "natron/particle-interact.svg",

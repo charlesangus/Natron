@@ -487,6 +487,9 @@ pixmapEnumToPath(PixmapEnum e)
     case NATRON_PIXMAP_VDB_GROUPING:
         path = NATRON_ICONS_PATH "natron/vdb.svg";
         break;
+    case NATRON_PIXMAP_PARTICLES_GROUPING:
+        path = NATRON_ICONS_PATH "natron/particle-group.svg";
+        break;
     case NATRON_PIXMAP_USD_GROUPING:
         path = NATRON_ICONS_PATH "natron/usd.svg";
         break;
@@ -1376,8 +1379,7 @@ pluginSubmenuIconPath(const QString& grouping)
         { PLUGIN_GROUP_DEEP_TRANSFORM, NATRON_ICONS_PATH "natron/deep-group-transform.svg" },
         { PLUGIN_GROUP_DEEP_CHANNEL, NATRON_ICONS_PATH "natron/deep-group-channel.svg" },
         { PLUGIN_GROUP_DEEP_UTILITY, NATRON_ICONS_PATH "natron/deep-group-utility.svg" },
-        { PLUGIN_GROUP_3D "/Particles", NATRON_ICONS_PATH "natron/particle-group.svg" },
-        { PLUGIN_GROUP_3D "/Particles/Forces", NATRON_ICONS_PATH "natron/particle-force.svg" },
+        { PLUGIN_GROUP_PARTICLES "/Forces", NATRON_ICONS_PATH "natron/particle-force.svg" },
     };
 
     for (const auto& entry : kSubmenuIcons) {
@@ -1409,6 +1411,7 @@ const char* const namedGroupsOrdered[] = {
     PLUGIN_GROUP_USD,
     PLUGIN_GROUP_GEOMETRY,
     PLUGIN_GROUP_VDB,
+    PLUGIN_GROUP_PARTICLES,
     PLUGIN_GROUP_DEEP,
     PLUGIN_GROUP_METADATA,
     PLUGIN_GROUP_LOOP,
@@ -1454,6 +1457,8 @@ getIconForGrouping(QIcon* icon,
         e = NATRON_PIXMAP_3D_GROUPING;
     } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_VDB)) {
         e = NATRON_PIXMAP_VDB_GROUPING;
+    } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_PARTICLES)) {
+        e = NATRON_PIXMAP_PARTICLES_GROUPING;
     } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_USD)) {
         e = NATRON_PIXMAP_USD_GROUPING;
     } else if (grouping == QString::fromUtf8(PLUGIN_GROUP_DEEP)) {
@@ -1941,7 +1946,7 @@ sortPluginOwnedSubmenus(QMenu* menu,
             const QString path = parentPath.isEmpty() ? grouping : parentPath + QLatin1Char('/') + grouping;
             if (grouping == QString::fromUtf8(PLUGIN_GROUP_USD)) {
                 orderPluginOwnedActions(actions[i]->menu(), usdSubmenuLessThan);
-            } else if (path == QString::fromUtf8(PLUGIN_GROUP_3D "/Particles")) {
+            } else if (path == QString::fromUtf8(PLUGIN_GROUP_PARTICLES)) {
                 orderPluginOwnedActions(actions[i]->menu(), particleMenuLessThan);
             } else {
                 orderPluginOwnedActions(actions[i]->menu(), actionTextLessThan);

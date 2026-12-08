@@ -77,7 +77,7 @@ public:
                        "changes the length of each particle's velocity, not its direction, before the loop moves "
                        "the particle, so the forces of the substep still act after it. A particle at rest stays at "
                        "rest whatever the minimum.",
-        .grouping = PLUGIN_GROUP_3D "/Particles/Forces",
+        .grouping = PLUGIN_GROUP_PARTICLES "/Forces",
         .majorVersion = 1,
         .minorVersion = 0,
         .icon = NATRON_ICONS_PATH "natron/particle-speed-limit.svg",
